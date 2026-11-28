@@ -1,3 +1,6 @@
+import {installPublicSculpt,readPublicSculptDraft,portableSculptDraft} from './sculpt-public.js';
+let publicSculpt=null;
+import {assertProjectBytes} from './project-limits.js';
 import {referencePointIndex} from './reference-point-index.js';
 import {applyBodyMeshPaint,bodyAppearances,bodyColorHex,bodyColorValue,bodyMaterialOptions,faceColorsByBody,importBodyAppearance,inheritBodyColors,remapBodyFaceColors,setBodyColor,setBodyFaceColor} from './body-appearance.js';
 import {customBodyName,inheritBodyNames,setBodyName} from './body-names.js';
@@ -1458,6 +1461,7 @@ async function travel(isRedo){
 $('undo').onclick=()=>travel(false);$('redo').onclick=()=>travel(true);
 let escapePressed=false;
 function handleToolEscape(e){
+ if(document.querySelector("#forma-sculpt[open]"))return;
  if(!['Escape','Esc'].includes(e.key)&&e.code!=='Escape')return;
  if(e.isComposing||e.keyCode===229){e.stopImmediatePropagation();return;}
  e.preventDefault();e.stopImmediatePropagation();
@@ -1900,6 +1904,7 @@ const projectLoadPreview=createProjectLoadPreview({
    modified=!!item.displayRepair?.count;
    host.dataset.projectDisplayRepair=JSON.stringify(item.displayRepair||{count:0,warnings:[]});
    attachProjectFile({name:item.file.name,handle:item.handle,libraryId:item.libraryId,loaded:true,compressed:item.compressed});
+   publicSculpt?.restore(item.sculptDraft);
    past.length=0;
    future.length=0;
    renderTree();
@@ -1934,22 +1939,24 @@ async function readProjectDocument(text){
  try{supportFailure=printSupportFailureFromDocument(documentData);}catch(error){supportFailureWarning=error.message;}
  const progressive=needsProgressiveProjectDisplay(validated);
  const repair=!progressive&&validated.some(f=>(f.cadResult?.outputs||f.outputs||[]).some(o=>o.brep))?await kernelClient.run(validated,{type:'repairProjectDisplay'}):{records:[],warnings:[]};
- const next=importBodyAppearance(applyProjectDisplayRepairs(validated,repair.records),documentData.modelInfo);await legacyRebuild.prepare(next);return {next,dimensions:readNamedDimensions(documentData.namedDimensions),drawingData:readDrawingState(documentData.drawing),measurementData:readMeasurementState(documentData.measurements),preview:repair.records.length?null:documentData.preview,compressed,progressive,displayRepair:{count:repair.records.length,warnings:repair.warnings},supportFailure,supportFailureWarning};
+ const next=importBodyAppearance(applyProjectDisplayRepairs(validated,repair.records),documentData.modelInfo);await legacyRebuild.prepare(next);return {next,dimensions:readNamedDimensions(documentData.namedDimensions),drawingData:readDrawingState(documentData.drawing),measurementData:readMeasurementState(documentData.measurements),preview:repair.records.length?null:documentData.preview,compressed,progressive,displayRepair:{count:repair.records.length,warnings:repair.warnings},supportFailure,supportFailureWarning,sculptDraft:readPublicSculptDraft(documentData)};
 }
 const projectLibrary=createProjectLibrary({parse:readProjectDocument,onChoose:item=>projectLoadPreview.show(item),getRevision:()=>toolCancelRevision,getModified:()=>modified});
 $('load-images').onclick=()=>{projectLoadPreview.cancel();projectLibrary.open();};
 async function projectSaveSnapshot({compress=projectFileCompressed}={}){
+ const sculptSnapshot=publicSculpt?.capture();
  const source=features,dimensions=namedDimensions,drawing=drawingController?.getState()||null,measurements=dimensionMeasure?.getState()||null,documentRevision=projectDocumentRevision,drawingText=JSON.stringify(drawing),measurementsText=JSON.stringify(measurements);
  let previewImage=null;try{previewImage=captureProjectPreview({renderer,camera,meshes:meshes.values(),sketches:sketchGroup.children});}catch(e){console.warn('モデル画像を保存できませんでした',e);}
  let savedFeatures=source;
  if(source.some(f=>(f.cadResult?.outputs||f.outputs||[]).some(o=>o.brep)))try{const compact=await kernelClient.run(source,{type:'compactProject'});savedFeatures=compactProjectFeatures(source,compact.records);}catch(error){if(error.code==='cancelled')throw error;console.warn('保存データの最適化を省略し、元のデータを保存します',error);}
- const encoded=await encodeProjectDocument({format:'forma-cad',version:1,units:'mm',features:savedFeatures,drawing,measurements,...(Object.keys(dimensions).length?{namedDimensions:dimensions}:{}),...(previewImage?{preview:previewImage}:{})},{compress});
- return {...encoded,data:{next:savedFeatures,preview:previewImage},source,dimensions,drawingText,measurementsText,documentRevision};
+ const sculptDraft=await portableSculptDraft(sculptSnapshot?.draft,{features:source,namedDimensions:dimensions},{features:savedFeatures,namedDimensions:dimensions});
+ const encoded=await encodeProjectDocument({format:'forma-cad',version:1,units:'mm',features:savedFeatures,drawing,measurements,...(publicSculpt?{sculptDraft}:{}),...(Object.keys(dimensions).length?{namedDimensions:dimensions}:{}),...(previewImage?{preview:previewImage}:{})},{compress});
+ return {...encoded,data:{next:savedFeatures,preview:previewImage},source,dimensions,drawingText,measurementsText,documentRevision,sculptSnapshot};
 }
 function markProjectSaved(snapshot,{downloaded=false}={}){
  if(snapshot.documentRevision!==projectDocumentRevision)return;
  projectSavedAt=new Date();projectLoaded=false;projectSaveError=null;projectSaving=false;projectDownloaded=downloaded;
- if(snapshot.source===features&&snapshot.dimensions===namedDimensions&&snapshot.drawingText===JSON.stringify(drawingController?.getState()||null)&&snapshot.measurementsText===JSON.stringify(dimensionMeasure?.getState()||null)){modified=false;projectDrafts?.saved();}
+ if((!publicSculpt||publicSculpt.isSnapshotCurrent(snapshot.sculptSnapshot))&&snapshot.source===features&&snapshot.dimensions===namedDimensions&&snapshot.drawingText===JSON.stringify(drawingController?.getState()||null)&&snapshot.measurementsText===JSON.stringify(dimensionMeasure?.getState()||null)){modified=false;projectDrafts?.saved();}
  renderTree();
 }
 async function rememberProjectSave(snapshot,name,replaceId=null){
@@ -1988,7 +1995,7 @@ $('save-overwrite').onclick=async()=>{
 window.addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'){e.preventDefault();if(!e.repeat&&!document.querySelector('dialog[open]'))$(e.shiftKey?'save':'save-overwrite').click();}});
 let projectReadRevision=0;
 async function previewProjectFile(file,handle,request,read){
- try{if(file.size>80_000_000)throw Error('ファイルは80MB以下にしてください。');const text=await file.text();if(request!==toolCancelRevision||read!==projectReadRevision)return;const data=await readProjectDocument(text),{id:libraryId}=await projectLibraryEntry({name:file.name,text});if(request!==toolCancelRevision||read!==projectReadRevision)return;projectLoadPreview.show({file,handle,libraryId,...data,modified,request,read});}
+ try{assertProjectBytes(file.size,'ファイル');const text=await file.text();if(request!==toolCancelRevision||read!==projectReadRevision)return;const data=await readProjectDocument(text),{id:libraryId}=await projectLibraryEntry({name:file.name,text});if(request!==toolCancelRevision||read!==projectReadRevision)return;projectLoadPreview.show({file,handle,libraryId,...data,modified,request,read});}
  catch(e){if(request===toolCancelRevision&&read===projectReadRevision)notify('読み込みできません: '+e.message);}
 }
 async function chooseProjectFile(){
@@ -2435,8 +2442,8 @@ $('export-enclosure').onclick=async()=>{
  finally{button.disabled=false;}
 };
 const sample=()=>[{...defaults,id:'sample-base',name:'ベースプレート',width:80,height:60,depth:4},{...defaults,id:'sample-wall',name:'薄い押し出し',mode:'thin',width:80,height:60,wall:3,depth:26,z:4,operation:'join',target:'sample-base'}];
-$('sample').onclick=()=>{if(projectFileTarget.busy)return;if(modified&&!confirm('未保存の変更があります。サンプルを開きますか？'))return;setProject(sample(),{inheritConstraints:false});attachProjectFile();drawingController?.loadState(null);dimensionMeasure?.loadState(null);hiddenBodies.clear();for(const m of meshes.values())m.visible=true;selectFeature('sample-wall');dropPreview();setView('iso');fit();notify('底面＋壁厚3mmのサンプルです');};
-$('clear').onclick=()=>{if(projectFileTarget.busy)return;if(features.length&&!confirm('新しいデザインを作成しますか？現在の作業は「戻す」で復元できます。'))return;projectDrafts?.leave();cancelAllTools();sectionControl?.reset();setProject([],{dimensions:readNamedDimensions()});attachProjectFile();drawingController?.loadState(null);dimensionMeasure?.loadState(null);hiddenBodies.clear();stage='model';selected=null;chosenRegion=null;pendingExtrude=false;draftTouched=false;fillForm({...defaults,name:'スケッチ'});dropPreview();syncFields();fit();};
+$('sample').onclick=()=>{if(projectFileTarget.busy)return;if(modified&&!confirm('未保存の変更があります。サンプルを開きますか？'))return;setProject(sample(),{inheritConstraints:false});attachProjectFile();publicSculpt?.restore(null);drawingController?.loadState(null);dimensionMeasure?.loadState(null);hiddenBodies.clear();for(const m of meshes.values())m.visible=true;selectFeature('sample-wall');dropPreview();setView('iso');fit();notify('底面＋壁厚3mmのサンプルです');};
+$('clear').onclick=()=>{if(projectFileTarget.busy)return;if(features.length&&!confirm('新しいデザインを作成しますか？現在の作業は「戻す」で復元できます。'))return;projectDrafts?.leave();cancelAllTools();sectionControl?.reset();setProject([],{dimensions:readNamedDimensions()});attachProjectFile();publicSculpt?.restore(null);drawingController?.loadState(null);dimensionMeasure?.loadState(null);hiddenBodies.clear();stage='model';selected=null;chosenRegion=null;pendingExtrude=false;draftTouched=false;fillForm({...defaults,name:'スケッチ'});dropPreview();syncFields();fit();};
 fillForm({...defaults,name:'スケッチ'});setProject([],{record:false});stage='model';selected=null;syncFields();dropPreview();modified=false;renderTree();fit();$('status').textContent='スケッチを作成し、閉じた領域から立体を作ります';
 // A single real action is shared by the visible editor and WebMCP.
 const context=document.modelContext;
@@ -6346,7 +6353,7 @@ projectDrafts=installProjectDrafts({
  notify,
  getSnapshot:()=>modified?{
   name:projectFileName,compressed:projectFileCompressed,
-  document:{format:'forma-cad',version:1,units:'mm',features,namedDimensions,
+  document:{format:'forma-cad',version:1,units:'mm',features,namedDimensions,...(publicSculpt?{sculptDraft:publicSculpt.draft}:{}),
    drawing:drawingController?.getState()||null,measurements:dimensionMeasure?.getState()||null}
  }:null,
  async restore(entry,text,isCurrent){
@@ -6361,8 +6368,19 @@ projectDrafts=installProjectDrafts({
   dimensionMeasure?.loadState(data.measurementData);
   hiddenBodies.clear();for(const mesh of meshes.values())mesh.visible=true;
   attachProjectFile({name:entry.name,compressed:!!entry.compressed});
+   publicSculpt?.restore(data.sculptDraft);
   modified=true;syncFields();renderTree();fit();
  }
 });
 
 favoriteCommandsController=installFavoriteCommands({bar:document.querySelector('.command-toolbar'),notify});
+
+// The chat build installs its existing workspace-aware sculpt entry instead.
+if(typeof FORMA_CHAT_BUILD==='undefined'||!FORMA_CHAT_BUILD)publicSculpt=installPublicSculpt({
+ anchor:document.querySelector('.command-toolbar'),notify,
+ capture(){return {reference:features,dimensions:namedDimensions,revision:projectDocumentRevision,ready:stage==='model'&&!extrusionBusy&&!pendingExtrude&&!projectSaving&&!projectFileTarget.busy&&!document.querySelector('dialog[open]'),document:{features:clone(features),namedDimensions:clone(namedDimensions)},context:{bodies:availableTargets().filter(b=>meshes.has(b.id)).map(b=>({id:b.id,name:b.name})),selected:selectionBodyIds()}};},
+ isCurrent(snapshot){return features===snapshot.reference&&namedDimensions===snapshot.dimensions&&snapshot.revision===projectDocumentRevision&&stage==='model'&&!extrusionBusy&&!pendingExtrude&&!document.querySelector('dialog[open]:not(#forma-sculpt)');},
+ run:(features,spec)=>kernelClient.run(features,spec,{foreground:true}),cancel:()=>kernelClient.reset(),
+ modified(){modified=true;renderProjectSaveStatus();},
+ async commit(next,snapshot,isActive){const current=()=>this.isCurrent(snapshot)&&isActive();if(!current())throw Error('モデルが変更されたため確定を中止しました。');await prepareLegacyForUI(next);if(!current())throw Error('モデルが変更されたため確定を中止しました。');setProject(next,{dimensions:readNamedDimensions(snapshot.dimensions)});stage='model';selected=null;clearEdgeSelection();updateTargets();syncFields();renderTree();fit();notify('スカルプトを確定しました。「戻す」で取り消せます。');}
+});

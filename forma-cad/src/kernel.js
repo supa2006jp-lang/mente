@@ -1,3 +1,4 @@
+import {makeSculptSolid,sculptPreview} from './sculpt-solid.js';
 import {volumeParts} from './volume-colors.js';
 import {bodyAppearances} from './body-appearance.js';
 import {volumeColorTransfer} from './volume-color-kernel.js';
@@ -809,6 +810,8 @@ if(spec.type==='compactProject'){const records=[],cache=new Map(),entries=featur
    return result;
   }finally{made.shape?.delete();made.blockers?.forEach(s=>s.delete());}
  }
+ else if(p.type==='sculptPreview'){return {mesh:sculptPreview(base,p,onProgress)};}
+ else if(p.type==='sculpt'){const shape=makeSculptSolid(base,p,onProgress);try{emit(p.target,shape);}finally{shape.delete();}}
  else if(p.type==='assemblyInfo'){analysis=assemblyReference(bodies,p.reference,p.mode);}
  else if(p.type==='assemblyMate'){
   const plan=assemblyPlan(features,bodies,p),result=runOperation(features,{type:'move',id:p.id,targets:plan.targets,target:plan.targets[0],...plan.transform},onProgress);

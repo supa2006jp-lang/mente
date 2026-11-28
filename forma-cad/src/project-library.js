@@ -1,3 +1,4 @@
+import {assertProjectBytes} from './project-limits.js';
 import {previewImageSource} from './project-preview.js';
 import {createProjectLibraryStore,projectLibraryEntry} from './project-library-store.js';
 
@@ -43,7 +44,7 @@ export function createProjectLibrary({parse,onChoose,getRevision,getModified,sto
    for(const file of selected){
     if(current!==revision||!dialog.open||request!==getRevision())return;
     status('ファイルを確認中… '+(loaded+failed+1)+' / '+selected.length);
-    try{if(file.size>80_000_000)throw Error('80 MBを超えています');const text=await file.text();if(current!==revision||!dialog.open||request!==getRevision())return;const data=await parse(text);if(current!==revision||!dialog.open||request!==getRevision())return;const item=await register({name:file.name,text,data,savedAt:file.lastModified||Date.now(),relativePath:file.webkitRelativePath||''},true);loaded++;if(!item.persisted)temporary++;}
+    try{assertProjectBytes(file.size,'ファイル');const text=await file.text();if(current!==revision||!dialog.open||request!==getRevision())return;const data=await parse(text);if(current!==revision||!dialog.open||request!==getRevision())return;const item=await register({name:file.name,text,data,savedAt:file.lastModified||Date.now(),relativePath:file.webkitRelativePath||''},true);loaded++;if(!item.persisted)temporary++;}
     catch{failed++;}
     await new Promise(resolve=>setTimeout(resolve,0));
    }
