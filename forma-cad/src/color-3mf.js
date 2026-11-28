@@ -1,3 +1,4 @@
+import {readPrintProfile} from './project-session.js';
 import {bodyPaint} from './body-face-paint.js';
 import {cadPosition} from './cad-coordinates.js';
 import {bodyColorHex,bodyColorValue} from './body-appearance.js';
@@ -125,7 +126,7 @@ export function bambuPaintCode(filament){
  return (extra%15).toString(16).toUpperCase()+'F'.repeat(Math.floor(extra/15))+'C';
 }
 
-export function packColor3mf(parts,{assemblyName,bambuA1Mini=false,placement}={}){
+export function packColor3mf(parts,{assemblyName,bambuA1Mini=false,placement,printProfile}={}){
  const objects=[],palette=new Map(),build=[],groups=new Map();
  const assembly=assemblyName&&parts.length>1?{id:Symbol(),name:assemblyName}:null;
  for(const [index,part] of parts.entries()){
@@ -182,9 +183,9 @@ export function packColor3mf(parts,{assemblyName,bambuA1Mini=false,placement}={}
  const meta=(key,value)=>'<metadata key="'+key+'" value="'+xmlAttribute(String(value))+'"/>';
  const objectsConfig=build.map(item=>'<object id="'+item.id+'">'+meta('name',item.name)+meta('extruder',item.filament??1)+(item.parts||[]).map(part=>'<part id="'+part.id+'" subtype="normal_part">'+meta('name',part.name)+meta('extruder',part.filament)+meta('matrix','1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1')+'</part>').join('')+'</object>').join('');
  const plate='<plate>'+meta('plater_id',1)+build.map((item,index)=>'<model_instance>'+meta('object_id',item.id)+meta('instance_id',0)+meta('identify_id',index+1)+'</model_instance>').join('')+'</plate>';
- const config={};
+ const config={};if(printProfile)config['Metadata/forma_print_profile.json']=JSON.stringify(readPrintProfile(printProfile));
  if(bambuA1Mini||groups.size)config['Metadata/model_settings.config']='<?xml version="1.0" encoding="UTF-8"?><config>'+objectsConfig+plate+'</config>';
- if(bambuA1Mini)config['Metadata/project_settings.config']=JSON.stringify(bambuA1MiniProject(swatches));
+ if(bambuA1Mini)config['Metadata/project_settings.config']=JSON.stringify(bambuA1MiniProject(swatches,printProfile));
  return {data:pack3mf(model,config),colorCount:palette.size};
 }
 

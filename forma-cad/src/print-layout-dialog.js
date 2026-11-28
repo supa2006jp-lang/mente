@@ -1,3 +1,4 @@
+import {getPrintProfile} from './project-session.js';
 import * as THREE from 'three';
 import {rebuild} from './geometry.js';
 import {centerPrintPlacements,movePrintPlacement,planPrintLayout,planPrintPlates,printOrientations,printPlacementMatrix,prioritizePrintPlacement} from './print-layout.js';
@@ -5,19 +6,21 @@ import {comparePrintOrientations,inspectPrintLayoutPlate,printWarningSummary} fr
 import {copyCadCoordinates} from './cad-coordinates.js';
 import {draggableDialog} from './draggable-dialog.js';
 export function printLayoutDialog({scene,host,canvas,camera,meshes,kernel,getFeatures,bodyName,fitPreview,apply,exportPlates,reviewPlates,openSupport,notify}){
+ let bed=getPrintProfile().bed;
  const plate=new THREE.Group();plate.name='print-plate-180';plate.visible=false;
  const surface=new THREE.Mesh(new THREE.PlaneGeometry(180,180),new THREE.MeshBasicMaterial({color:0x64cada,transparent:true,opacity:.13,side:THREE.DoubleSide,depthWrite:false}));surface.position.z=-.04;plate.add(surface);
- const corners=m=>[[-90+m,-90+m,.025],[90-m,-90+m,.025],[90-m,90-m,.025],[-90+m,90-m,.025],[-90+m,-90+m,.025]].map(p=>new THREE.Vector3(...p));
+ const corners=m=>[[-bed[0]/2+m,-bed[1]/2+m,.025],[bed[0]/2-m,-bed[1]/2+m,.025],[bed[0]/2-m,bed[1]/2-m,.025],[-bed[0]/2+m,bed[1]/2-m,.025],[-bed[0]/2+m,-bed[1]/2+m,.025]].map(p=>new THREE.Vector3(...p));
  const border=new THREE.Line(new THREE.BufferGeometry().setFromPoints(corners(0)),new THREE.LineBasicMaterial({color:0x0084a6}));plate.add(border);
  const inset=new THREE.Line(new THREE.BufferGeometry().setFromPoints(corners(2)),new THREE.LineDashedMaterial({color:0xb47813,dashSize:2,gapSize:2}));inset.computeLineDistances();plate.add(inset);scene.add(plate);let plateMargin=2;function setMargin(value){plateMargin=value;inset.geometry.dispose();inset.geometry=new THREE.BufferGeometry().setFromPoints(corners(value));inset.computeLineDistances();inset.visible=value>0;}
  const toggle=document.createElement('button');toggle.id='print-plate-toggle';toggle.type='button';toggle.textContent='180 mmプレート';toggle.setAttribute('aria-pressed','false');document.querySelector('.navigation').append(toggle);
  const readout=document.createElement('div');readout.id='print-plate-readout';readout.hidden=true;readout.textContent='印刷プレート 180 × 180 mm ／ 原点中心・XY平面';Object.assign(readout.style,{position:'absolute',top:'10px',left:'50%',transform:'translateX(-50%)',padding:'7px 10px',border:'1px solid #69aabd',borderRadius:'5px',background:'#effaffec',color:'#17617a',fontSize:'12px',pointerEvents:'none',maxWidth:'45%'});host.append(readout);
  function showPlate(value){plate.visible=value;readout.hidden=!value;toggle.setAttribute('aria-pressed',String(value));host.dataset.printPlate=String(value);}
- toggle.onclick=()=>showPlate(!plate.visible);
+ function setBed(next){bed=[...next];surface.geometry.dispose();surface.geometry=new THREE.PlaneGeometry(bed[0],bed[1]);border.geometry.dispose();border.geometry=new THREE.BufferGeometry().setFromPoints(corners(0));setMargin(plateMargin);toggle.textContent=bed[0]+' × '+bed[1]+' mmプレート';readout.textContent='印刷プレート '+bed[0]+' × '+bed[1]+' mm ／ 高さ '+bed[2]+' mm';}
+ toggle.onclick=()=>{if(!dialog.open)setBed(getPrintProfile().bed);showPlate(!plate.visible);};window.addEventListener('forma-project-settings',()=>{if(!dialog.open)setBed(getPrintProfile().bed);});
  const dialog=document.createElement('dialog');dialog.id='print-layout-dialog';Object.assign(dialog.style,{position:'fixed',margin:'0',width:'min(390px,calc(100vw - 32px))',maxHeight:'85vh',overflow:'auto'});
  const style=document.createElement('style');style.textContent='#print-layout-dialog{z-index:110;background:#192733;color:#dce6ef;border:1px solid #63849b;border-radius:10px;padding:18px;box-shadow:0 10px 30px #0006}#print-layout-dialog h2{font-size:17px}#print-layout-dialog p{font-size:13px;line-height:1.6}#print-layout-dialog label{display:block;font-size:13px;margin:12px 0}#print-layout-dialog input[type=number]{display:block;width:100%;padding:9px;background:#243649;color:white;border:1px solid #486071;border-radius:5px;margin-top:5px}#print-layout-error{color:#ffb295}#print-layout-dialog .plate-check{display:flex;align-items:center;gap:8px}#print-layout-dialog .plate-check input{accent-color:#46cbe0}#print-layout-dialog .dialog-heading{cursor:grab;touch-action:none}#print-layout-dialog .editor-actions{display:flex;gap:10px}#print-layout-dialog .editor-actions button{flex:1}';document.head.append(style);
  style.textContent+='#print-layout-dialog .plate-check input{width:auto;flex:none;margin:0}#print-layout-orientations>div{padding-bottom:8px;border-bottom:1px solid #486071}#print-layout-orientations button{margin-top:4px}#print-layout-warning-parts{margin:0 0 8px;padding-left:1.2em;font-size:13px;max-height:96px;overflow:auto}';
- dialog.innerHTML='<form id="print-layout-form"><div class="dialog-heading"><h2>180 mmプレートに自動配置</h2><button type="button" id="print-layout-close" aria-label="閉じる">×</button></div><p>表示中のソリッドを180 × 180 mmの四角の中に並べ、各ボディの底をZ=0に合わせます。印刷用の向きと配置を保存できます。</p><label>端からの余白 (mm)<input id="print-layout-margin" type="number" value="2" min="0" max="20" step="0.5" required></label><label>部品同士の間隔 (mm)<input id="print-layout-gap" type="number" value="3" min="0" max="30" step="0.5" required></label><label class="plate-check"><input id="print-layout-rotation" type="checkbox" checked>Z軸方向に90°回転して配置してよい</label><p>表示中のソリッドを対象に、収まらないときは複数のプレートに分けます。「表示中のプレートをモデルに適用」で、そのプレートの位置と向きを実際のボディに反映します。</p><div id="print-layout-orientations" style="max-height:160px;overflow:auto"></div><label id="print-layout-plate-row">表示するプレート <select id="print-layout-plate"></select></label><button id="print-layout-export" type="button" disabled>このプレートを3MF出力</button><p id="print-layout-info"></p><p id="print-layout-error" role="status" aria-live="polite"></p><div class="editor-actions"><button type="button" id="print-layout-cancel">キャンセル</button><button type="submit" id="print-layout-apply" class="accent" disabled>印刷配置を保存</button></div><button type="button" id="print-layout-apply-model" disabled>表示中のプレートをモデルに適用</button></form>';
+ dialog.innerHTML='<form id="print-layout-form"><div class="dialog-heading"><h2>180 mmプレートに自動配置</h2><button type="button" id="print-layout-close" aria-label="閉じる">×</button></div><p>表示中のソリッドを印刷条件の造形範囲内に並べ、各ボディの底をZ=0に合わせます。印刷用の向きと配置を保存できます。</p><label>端からの余白 (mm)<input id="print-layout-margin" type="number" value="2" min="0" max="20" step="0.5" required></label><label>部品同士の間隔 (mm)<input id="print-layout-gap" type="number" value="3" min="0" max="30" step="0.5" required></label><label class="plate-check"><input id="print-layout-rotation" type="checkbox" checked>Z軸方向に90°回転して配置してよい</label><p>表示中のソリッドを対象に、収まらないときは複数のプレートに分けます。「表示中のプレートをモデルに適用」で、そのプレートの位置と向きを実際のボディに反映します。</p><div id="print-layout-orientations" style="max-height:160px;overflow:auto"></div><label id="print-layout-plate-row">表示するプレート <select id="print-layout-plate"></select></label><button id="print-layout-export" type="button" disabled>このプレートを3MF出力</button><p id="print-layout-info"></p><p id="print-layout-error" role="status" aria-live="polite"></p><div class="editor-actions"><button type="button" id="print-layout-cancel">キャンセル</button><button type="submit" id="print-layout-apply" class="accent" disabled>印刷配置を保存</button></div><button type="button" id="print-layout-apply-model" disabled>表示中のプレートをモデルに適用</button></form>';
  document.body.append(dialog);draggableDialog(dialog);const $=id=>document.getElementById('print-layout-'+id);const editsModel=()=>editing?.spec.type==='printLayout';
  const legacy=()=>editsModel()&&!editing.spec.placementOverrides;
  $('orientations').before(Object.assign(document.createElement('div'),{id:'print-layout-placement-tools',innerHTML:'<p>プレート上の部品をドラッグして移動できます。固定した部品は、自動で並べ直しても位置と向きを保ちます。</p><button type="button" id="print-layout-repack">固定を残して自動で並べ直す</button>'}));
@@ -70,7 +73,7 @@ export function printLayoutDialog({scene,host,canvas,camera,meshes,kernel,getFea
   if(runningChecks.has(checked))return runningChecks.get(checked);
   const revision=layoutRevision,features=original;
   const shouldCancel=()=>revision!==layoutRevision||!dialog.open||getFeatures()!==features;
-  const request=inspectPrintLayoutPlate(checked,geometries(),{shouldCancel,nozzle:Number($('nozzle').value)})
+  const request=inspectPrintLayoutPlate(checked,geometries(),{shouldCancel,minWall:getPrintProfile().minWall,nozzle:Number($('nozzle').value)})
    .catch(error=>shouldCancel()?null:{error:error.message})
    .then(result=>{
     if(!result||shouldCancel())return null;
@@ -107,7 +110,7 @@ export function printLayoutDialog({scene,host,canvas,camera,meshes,kernel,getFea
   const changedBody=recheckAfterOrientation;
   const focused=changedBody&&checked.placements.some(p=>p.id===changedBody);
   const current=()=>revision===inspectionRevision&&dialog.open&&getFeatures()===original;
-  const targeted=focused?inspectPrintLayoutPlate(checked,geometries(),{bodyId:changedBody,nozzle:Number($('nozzle').value),shouldCancel:()=>!current()}).then(result=>{
+  const targeted=focused?inspectPrintLayoutPlate(checked,geometries(),{bodyId:changedBody,minWall:getPrintProfile().minWall,nozzle:Number($('nozzle').value),shouldCancel:()=>!current()}).then(result=>{
    if(current()&&result){
     recheckAfterOrientation=null;
     selectWarningBody(changedBody);
@@ -130,7 +133,7 @@ export function printLayoutDialog({scene,host,canvas,camera,meshes,kernel,getFea
      warningGroup.add(object);
     };
     for(const {bodyId,bounds,message} of floating)add(bodyId,message,0xbd58fa,new THREE.Box3Helper(new THREE.Box3(new THREE.Vector3(...bounds.min),new THREE.Vector3(...bounds.max)),0xbd58fa));
-    for(const [rows,property,color,label] of [[overhang,'unsupported',0xf68a19,'45°を超える下向きの面'],[thin,'red',0xf8df58,'ノズル径未満の薄壁'],[thin,'yellow',0xd8c368,'ノズル径の2倍未満の薄壁']]){
+    for(const [rows,property,color,label] of [[overhang,'unsupported',0xf68a19,'45°を超える下向きの面'],[thin,'red',0xf8df58,'ノズル径未満の薄壁'],[thin,'yellow',0xd8c368,'設定した最小肉厚未満の薄壁']]){
      for(const row of rows)if(row[property].length){
       const geometry=new THREE.BufferGeometry().setAttribute('position',new THREE.Float32BufferAttribute(row[property],3));
       const material=new THREE.MeshBasicMaterial({color,side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-2,polygonOffsetUnits:-2});
@@ -170,7 +173,7 @@ export function printLayoutDialog({scene,host,canvas,camera,meshes,kernel,getFea
   const model=original;
   const current=()=>dialog.open&&revision===recheckRevision&&getFeatures()===model;
   const status=$('warning-result');status.textContent='この部品を再確認中…';$('warning-recheck').disabled=true;
-  try{const result=await inspectPrintLayoutPlate(plate,geometries(),{bodyId:id,nozzle:Number($('nozzle').value),shouldCancel:()=>!current()});if(current()&&result)status.textContent=printWarningSummary(result);}
+  try{const result=await inspectPrintLayoutPlate(plate,geometries(),{bodyId:id,minWall:getPrintProfile().minWall,nozzle:Number($('nozzle').value),shouldCancel:()=>!current()});if(current()&&result)status.textContent=printWarningSummary(result);}
   catch(error){if(current())status.textContent=error.message;}
   finally{if(current())$('warning-recheck').disabled=false;}
  };
@@ -178,7 +181,7 @@ export function printLayoutDialog({scene,host,canvas,camera,meshes,kernel,getFea
  function clearPreview(){if(preview){scene.remove(preview);preview.traverse(o=>{o.geometry?.dispose();o.material?.dispose();});preview=null;}for(const [m,v]of hidden)m.visible=v;hidden=[];}
  function close(){++version;++layoutRevision;if(loading||busy)kernel.reset();loading=busy=false;drag=null;comparison=null;focusNext=false;recheckAfterOrientation=null;$('orientation-review').hidden=true;clearWarnings();clearPreview();items=null;plates=[];plan=null;delete host.dataset.printLayout;if(!applied){setMargin(wasMargin);showPlate(wasVisible);}}
  dialog.addEventListener('close',close);dialog.addEventListener('cancel',e=>{e.preventDefault();dialog.close();});$('close').onclick=$('cancel').onclick=()=>dialog.close();
- function options(){return {margin:Number($('margin').value),gap:Number($('gap').value),allowRotation:$('rotation').checked};}
+ function options(){return {bed:[...bed],margin:Number($('margin').value),gap:Number($('gap').value),allowRotation:$('rotation').checked};}
  function spec(){
   const type=legacy()?'printLayout':'printLayoutPlan';
   return {type,id,targets:[...targets],...options(),
@@ -482,6 +485,7 @@ export function printLayoutDialog({scene,host,canvas,camera,meshes,kernel,getFea
   finally{if(current===version)setBusy(false);}
  }
  return {open:async(feature=null)=>{
+  setBed(feature?.spec.bed||getPrintProfile().bed);$('nozzle').value=getPrintProfile().nozzleDiameter;
   if([...document.querySelectorAll('dialog[open]')].some(d=>d!==dialog)){notify('編集中の操作を終了してから印刷配置してください');return;}if(dialog.open)dialog.close();original=getFeatures();editing=feature;history=editsModel()?original.slice(0,original.findIndex(f=>f.id===feature.id)):original;id=feature?.id||crypto.randomUUID();relocationId=crypto.randomUUID();const visible=[...meshes].filter(([,m])=>m.visible).map(([id])=>id);targets=editsModel()?[...feature.spec.targets]:feature?.spec.targets.filter(id=>meshes.has(id))||visible;const available=editsModel()?[...targets]:[...new Set([...targets,...visible])];if(!available.length){notify('表示中のソリッドがありません');return;}
   orientations={...feature?.spec.orientations};overrides=structuredClone(feature?.spec.placementOverrides??[]);const request=++version;items=null;plates=[];plan=null;$('plate').replaceChildren();$('plate').disabled=false;$('repack').disabled=false;$('orientations').replaceChildren();updateMode();$('export').disabled=true;dialog.querySelector('h2').textContent=editsModel()?'モデルの印刷配置を編集':'印刷配置';busy=false;loading=true;applied=false;fitted=false;wasVisible=plate.visible;wasMargin=plateMargin;for(const el of dialog.querySelectorAll('input'))el.disabled=false;$('margin').value=feature?.spec.margin??2;$('gap').value=feature?.spec.gap??3;$('rotation').checked=feature?.spec.allowRotation??true;$('apply').disabled=true;$('info').textContent='';$('error').textContent='ボディの正確な寸法を確認しています…';showPlate(true);dialog.show();
   try{const result=await kernel.run(history,{type:'printLayoutInfo',targets:available});if(request!==version||!dialog.open)return;if(getFeatures()!==original)throw Error('モデルが変更されました。開き直してください');items=result.items.map(b=>({...b,name:bodyName(b.id)}));if(!legacy())renderOrientations();update();}

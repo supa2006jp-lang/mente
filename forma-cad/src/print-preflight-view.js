@@ -1,3 +1,4 @@
+import {getPrintProfile} from './project-session.js';
 import * as THREE from 'three';
 import {analyzePrintPreflight} from './print-preflight.js';
 import {analyzePrintQuality} from './print-quality.js';
@@ -33,7 +34,7 @@ export function createPrintPreflightView({scene,host,meshes,getFeatures,getBodyN
     try{const native=await inspectComponents(original,targets.map(o=>o.id));if(!current())return;const checked=new Set(native.rows.map(r=>r.id));result.issues=result.issues.filter(issue=>issue.type!=='components'||!checked.has(issue.bodyId));for(const row of native.rows)if(row.count>1)result.issues.push({bodyId:row.id,type:'components',native:true,severity:'warning',message:'CAD形状内に '+row.count+' 個の離れたソリッドがあります'});}
     catch(error){if(!current())return;/* Mesh-only imports retain their existing surface checks. */}
    }
-   if(q('thin').checked){q('status').textContent='薄い壁と模様を確認しています…';const quality=await analyzePrintQuality(targets,{nozzle:Number(q('nozzle').value),shouldCancel:()=>!current()});for(const body of quality.outputs){if(body.red.length||body.yellow.length)result.issues.push({bodyId:body.id,type:'thin',severity:body.red.length?'error':'warning',message:'ノズル径未満 '+body.red.length/9+' 面 / ノズル径の2倍未満 '+body.yellow.length/9+' 面',surface:body.red.length?body.red:body.yellow});}}
+   if(q('thin').checked){q('status').textContent='薄い壁と模様を確認しています…';const quality=await analyzePrintQuality(targets,{minWall:getPrintProfile().minWall,nozzle:Number(q('nozzle').value),shouldCancel:()=>!current()});for(const body of quality.outputs){if(body.red.length||body.yellow.length)result.issues.push({bodyId:body.id,type:'thin',severity:body.red.length?'error':'warning',message:'ノズル径未満 '+body.red.length/9+' 面 / 設定した最小肉厚未満 '+body.yellow.length/9+' 面',surface:body.red.length?body.red:body.yellow});}}
    if(scope){
     const overhang=await analyzeCoilPrint(outputs,{checkThickness:false,overhangAngle:45,focusBody:scope,shouldCancel:()=>!current()});
     for(const {id,unsupported} of overhang.outputs)if(unsupported.length)result.issues.push({bodyId:id,type:'overhang',severity:'warning',message:'45°を超える下向きの面 '+unsupported.length/9+' 面',surface:unsupported});
@@ -46,7 +47,7 @@ export function createPrintPreflightView({scene,host,meshes,getFeatures,getBodyN
   }catch(error){if(current()&&error.name!=='AbortError')q('status').textContent=error.message;}
   finally{if(request===revision){busy=false;q('check').disabled=false;q('cancel').hidden=true;}}
  }
- function open({bodyId=null}={}){if(!canOpen()){notify('編集中の操作を終了してから印刷前チェックを開いてください');return;}focusBody=bodyId;onOpen?.();panel.hidden=false;button.setAttribute('aria-pressed','true');check();}
+ function open({bodyId=null}={}){if(!canOpen()){notify('編集中の操作を終了してから印刷前チェックを開いてください');return;}const profile=getPrintProfile();q('nozzle').value=profile.nozzleDiameter;['X','Y','Z'].forEach((axis,i)=>q('limit-'+axis).value=profile.bed[i]);focusBody=bodyId;onOpen?.();panel.hidden=false;button.setAttribute('aria-pressed','true');check();}
  button.onclick=()=>panel.hidden?open():close();q('check').onclick=check;q('close').onclick=close;q('cancel').onclick=()=>{stop();q('status').textContent='確認を中止しました。モデルは変更していません。';};q('dimensions').onclick=()=>{close();openDimensions();};q('thickness').onclick=()=>{close();openThin();};
  for(const input of panel.querySelectorAll('input'))input.addEventListener('input',()=>{stop();clear();q('issues').replaceChildren();q('size').textContent='';q('status').textContent='設定が変わりました。「チェックする」で再確認してください。';});
  return {open,close,sync(){if(!panel.hidden&&(original!==getFeatures()||visibility!==[...meshes].filter(([,mesh])=>mesh.visible).map(([id])=>id).join('|')||!canOpen()))close();}};

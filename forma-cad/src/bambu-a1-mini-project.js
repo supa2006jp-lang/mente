@@ -1,3 +1,5 @@
+import profiles from './bambu-project-profiles.json' with {type:'json'};
+import {readPrintProfile} from './project-session.js';
 import preset from './bambu-a1-mini-preset.json' with {type:'json'};
 
 export function bambuModelPlacement(parts,fit){
@@ -15,11 +17,13 @@ export function bambuModelPlacement(parts,fit){
 // Factory A1 mini 0.4 mm, 0.16 mm Optimal and Generic PLA, as saved by Studio
 // 02.04.00.70. Its per-filament options have one entry per logical colour;
 // machine arrays (nozzles, axes, build area) keep their original lengths.
-export function bambuA1MiniProject(swatches){
+export function bambuA1MiniProject(swatches,printProfile){
  const count=swatches.length;
  if(count>32)throw Error('Bambu Studioの面の色分けは32色までです。色数を減らすか「3MF（色付き）」で保存してください。');
- const project={...preset.project};
- for(const [key,value] of Object.entries(preset.filament))project[key]=Array(count).fill(value);
+ const profile=printProfile?readPrintProfile(printProfile):null,variant=profile?profiles.variants[profile.material+'-'+profile.nozzleDiameter]:null;
+ if(profile&&(!variant||!/^(Bambu Lab )?A1 mini$/i.test(profile.printer)||profile.bed.some(n=>n!==180)))throw Error('Bambu専用3MFはA1 mini・PLA/PETG・0.4/0.6 mmに対応します。他の条件は「3MF（色付き）」で出力してください。');
+ const project={...preset.project,...variant?.project};
+ for(const [key,value] of Object.entries({...preset.filament,...variant?.filament}))project[key]=Array(count).fill(value);
  for(const key of ['inherits_group','different_settings_to_system']){
   const [process,filament,machine]=preset.project[key];
   project[key]=[process,...Array(count).fill(filament),machine];
@@ -31,5 +35,6 @@ export function bambuA1MiniProject(swatches){
  project.flush_volumes_vector=swatches.flatMap(()=>[unload,load]);
  const purge=preset.project.flush_volumes_matrix[1];
  project.flush_volumes_matrix=swatches.flatMap((_,i)=>swatches.map((__,j)=>i===j?'0':purge));
+ if(profile){const min=Number(project.min_layer_height?.[0]||.02),max=Number(project.max_layer_height?.[0]||profile.nozzleDiameter);if(profile.layerHeight<min||profile.layerHeight>max)throw Error('このノズルの積層ピッチは '+min+'〜'+max+' mmです。印刷条件を変更してください。');project.layer_height=String(profile.layerHeight);project.wall_loops=String(Math.max(2,Math.ceil(profile.minWall/profile.nozzleDiameter)));project.print_settings_id='FORMA CAD '+profile.material+' '+profile.nozzleDiameter+' / '+profile.layerHeight;project.inherits_group=[variant.project.print_settings_id,...Array(count).fill(variant.filament.filament_settings_id),variant.project.printer_settings_id];}
  return project;
 }

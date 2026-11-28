@@ -7,7 +7,7 @@ import {printPlacementMatrix} from './print-layout.js';
 
 const pause=()=>new Promise(resolve=>setTimeout(resolve,0));
 const triangleLimit=300000;
-export async function inspectPrintLayoutPlate(plate,geometries,{shouldCancel,bodyId,nozzle=.6,full=true}={}){
+export async function inspectPrintLayoutPlate(plate,geometries,{shouldCancel,bodyId,nozzle=.6,minWall=nozzle*2,full=true}={}){
  const sources=plate.placements.map(placement=>({placement,geometry:geometries.get(placement.id)}));
  if(sources.some(({geometry})=>!geometry))throw Error('印刷チェック用の形状を取得できません');
  const triangleCount=sources.reduce((count,{geometry})=>count+(geometry.index?.count??cadPosition(geometry).count)/3,0);
@@ -25,9 +25,9 @@ export async function inspectPrintLayoutPlate(plate,geometries,{shouldCancel,bod
   outputs.push({id:placement.id,vertices,triangles});
  }
  const scope=bodyId?outputs.filter(output=>output.id===bodyId):outputs;
- const preflight=await analyzePrintPreflight(outputs,{floatingOnly:!full,focusBody:bodyId,shouldCancel});
+ const preflight=await analyzePrintPreflight(outputs,{capacity:plate.bed||[180,180,180],floatingOnly:!full,focusBody:bodyId,shouldCancel});
  const overhang=await analyzeCoilPrint(outputs,{checkThickness:false,overhangAngle:45,focusBody:bodyId,shouldCancel});
- const quality=full?await analyzePrintQuality(scope,{nozzle,shouldCancel}):null;
+ const quality=full?await analyzePrintQuality(scope,{nozzle,minWall,shouldCancel}):null;
  return {floating:preflight.issues.filter(issue=>issue.type==='floating'),
   topology:preflight.issues.filter(issue=>issue.type==='topology'),
   thin:quality?.outputs.filter(row=>row.red.length||row.yellow.length)??[],

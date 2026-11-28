@@ -50,13 +50,13 @@ export function installProjectDrafts({anchor,getSnapshot,restore,notify}){
  function flush(){
   clearTimeout(timer);timer=null;
   if(!latest)return;
-  const snapshot=latest;
+  const snapshot={...latest,document:structuredClone(latest.document)};
   latest=null;
   enqueue(async()=>{
    const {document,name,compressed,id:entryId,replaceId}=snapshot;
    const encoded=await encodeProjectDocument(document,{compress:true});
    await store.write({id:entryId,name,compressed,savedAt:snapshot.savedAt,featureCount:document.features.length,bytes:encoded.bytes},encoded.text,{replaceId});
-   if(last?.snapshot===snapshot){
+   if(last?.snapshot?.savedAt===snapshot.savedAt){
     indicator.hidden=false;
     indicator.textContent='下書き保存済み';
     indicator.title=new Date(snapshot.savedAt).toLocaleString('ja-JP');
@@ -65,7 +65,7 @@ export function installProjectDrafts({anchor,getSnapshot,restore,notify}){
    for(const row of older)await store.remove(row.id);
   }).catch(error=>{
    status.textContent='下書きを保存できません：'+error.message;
-   if(last?.snapshot===snapshot){last=null;indicator.hidden=false;indicator.textContent='下書き保存失敗';indicator.title=error.message;}
+   if(last?.snapshot?.savedAt===snapshot.savedAt){last=null;indicator.hidden=false;indicator.textContent='下書き保存失敗';indicator.title=error.message;}
   });
  }
  function observe(){
@@ -75,10 +75,10 @@ export function installProjectDrafts({anchor,getSnapshot,restore,notify}){
    indicator.hidden=true;
    return;
   }
-  const key=JSON.stringify([next.document.drawing,next.document.measurements,next.name]);
-  if(last?.id===id&&last.features===next.document.features&&last.values===next.document.namedDimensions&&last.key===key)return;
+  const key=JSON.stringify([next.document.drawing,next.document.measurements,next.document.printProfile,next.document.recoveryRevision,next.name]);
+  if(last?.id===id&&last.features===next.document.features&&last.values===next.document.namedDimensions&&last.sculpt===next.document.sculptDraft&&last.workspace===next.document.chatWorkspace&&last.key===key)return;
   latest={...next,id,replaceId,savedAt:Date.now()};
-  last={id,features:next.document.features,values:next.document.namedDimensions,key,snapshot:latest};
+  last={id,features:next.document.features,values:next.document.namedDimensions,sculpt:next.document.sculptDraft,workspace:next.document.chatWorkspace,key,snapshot:latest};
   indicator.hidden=false;
   indicator.textContent='下書き保存中…';
   indicator.removeAttribute('title');
