@@ -1,6 +1,6 @@
 import * as R from 'replicad';
 import {fuseSolids} from './solid-fuse.js';
-import {reinforcementRibSettings} from './reinforcement-rib-settings.js';
+import {reinforcementRibSettings, ribHeightWindows, latestRibHeights, ribHeightCandidates} from './reinforcement-rib-settings.js';
 
 const Z = [0,0,1], origin = [0,0,0], wall = 1.8, penetration = 0.4, freeNeck = 1.4;
 const bounds = shape => {
@@ -66,6 +66,15 @@ export function makeReinforcementRib(source, spec, bodies = new Map(), onProgres
   const [lo,hi] = bounds(source);
   const anchor = [(lo[0]+hi[0])/2,(lo[1]+hi[1])/2,lo[2]];
   const height = hi[2]-lo[2], {levels,manual,stagger} = heightPlan(p,height);
+  const windows = p.excludedRanges?.length ? ribHeightWindows(p.excludedRanges,height,p.tabHeight,stagger,p.exclusionLayerHeight) : null;
+  const latest = windows && !manual ? latestRibHeights(windows,levels.length) : null;
+  if (windows && manual) {
+    for (const z of levels) {
+      if (!windows.some(([low,high])=>low<=z && z<=high)) {
+        throw Error('底面から '+z+' mm の段は接合禁止範囲の余裕（積層1層分）または部品の端にかかります。直角の2本とも収まる高さを指定してください。');
+      }
+    }
+  }
   const owned = [], keep = shape => { owned.push(shape); return shape; };
   const local = keep(source.clone().translate(anchor.map(v => -v)).rotate(-p.direction,origin,Z));
   let joined;
@@ -77,10 +86,11 @@ export function makeReinforcementRib(source, spec, bodies = new Map(), onProgres
     for (let i = 0; i < levels.length; ++i) {
       onProgress?.({stage:'横つなぎの接合面を確認しています',current:i+1,total:levels.length});
       let found = false;
-      const shifts = manual ? [0] : [0,-1.6,1.6,-3.2,3.2];
-      for (const shift of shifts) {
-        const z = levels[i]+shift;
-        if (z <= 2 || z+stagger+p.tabHeight+0.8 >= height || (i && z-contacts.at(-1)[0]<3.5)) continue;
+      const minimum = i ? contacts.at(-1)[0]+3.5 : 2;
+      const candidates = manual ? [levels[i]] : windows ? ribHeightCandidates(windows,levels[i],minimum,latest[i]) :
+        [0,-1.6,1.6,-3.2,3.2].map(shift=>levels[i]+shift);
+      for (const z of candidates) {
+        if (z <= 2 || z+stagger+p.tabHeight+0.8 >= height || z<minimum-1e-8) continue;
         const x = findContact(local,0,inside[0],z,p);
         if (!x) continue;
         keep(x.neck); keep(x.shoulder);
@@ -123,7 +133,8 @@ export function makeReinforcementRib(source, spec, bodies = new Map(), onProgres
     if (!singleSolid(joined)) throw Error('横つなぎと部品を一体化できませんでした。段の高さを調整してください。');
     const ribPreview = spec.previewRib === true ? placed.mesh({tolerance:0.06,angularTolerance:0.2}) : undefined;
     const result={shape:joined,ribPreview,analysis:{levels:contacts.map(pair=>pair.map(z=>Number(z.toFixed(3)))),contacts:contacts.length*2,
-      tabWidth:p.tabWidth,tabHeight:p.tabHeight,gap:p.gap,direction:p.direction,disableAutoSupport:p.disableAutoSupport}};
+      tabWidth:p.tabWidth,tabHeight:p.tabHeight,gap:p.gap,direction:p.direction,disableAutoSupport:p.disableAutoSupport,
+      ...(p.excludedRanges?.length?{excludedRanges:p.excludedRanges,exclusionLayerHeight:p.exclusionLayerHeight}:{})}};
     joined=null;
     return result;
   } finally { joined?.delete(); owned.reverse().forEach(s=>s.delete()); }

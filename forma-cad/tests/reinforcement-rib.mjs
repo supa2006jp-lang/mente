@@ -25,6 +25,19 @@ assert.throws(()=>makeReinforcementRib(body,{...spec,levels:[34.6]}),/接合で�
 assert.throws(()=>makeReinforcementRib(body,{...spec,levels:[6,5]}),/低い順/);
 const rotated=makeReinforcementRib(body,{...spec,direction:180,levels:[12,27,49,61],disableAutoSupport:false},new Map([['other',blocker]]));
 assert.equal(rotated.analysis.contacts,8);assert.equal(rotated.analysis.disableAutoSupport,false);
+const excludedRanges=[[9,22],[39,48]], protectedSpec={...spec,tabHeight:.72,excludedRanges};
+const protectedAxle=makeReinforcementRib(body,protectedSpec);
+assert.equal(protectedAxle.analysis.contacts,8);
+for(const z of protectedAxle.analysis.levels.flat()) {
+  assert(excludedRanges.every(([a,b])=>z+.72<a-.24||z>b+.24));
+}
+assert(wall(protectedAxle.shape,drill)<1e-5);
+for(const [z,band] of [[12,[13.5,16]],[19.3,[20,22]],[20,[20.72,23]],[20.1,[12,20]]]) {
+  assert.throws(()=>makeReinforcementRib(body,{...protectedSpec,levels:[z],excludedRanges:[band]}),/接合禁止範囲/);
+}
+assert.throws(()=>makeReinforcementRib(body,{...protectedSpec,excludedRanges:[[0,72]]}),/必要な段数/);
+assert.throws(()=>makeReinforcementRib(body,{...protectedSpec,excludedRanges:[[40,80]]}),/部品の高さ/);
+protectedAxle.shape.delete();
 const object={kind:'cadop',id:'original',name:'Axle',outputs:[{id,brep:original,...body.mesh()}],remove:[]};
 const feature={kind:'cadop',id:'rib',name:'補強リブサポート',spec,...runOperation([object],spec)};
 assert.equal(feature.outputs.length,1);assert.equal(feature.outputs[0].id,id);
