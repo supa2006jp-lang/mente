@@ -8,17 +8,19 @@ export function currentBodyMeshRecords(features){
   const result=feature.cadResult||(feature.kind==='cadop'?feature:null),spec=feature.spec||{},target=spec.target||feature.target;
   const inherited=!!records.get(target)?.thread;
   if(result){
-   const threads=new Map((result.outputs||[]).map(o=>[o.id,records.get(o.id)?.thread]));
+   const previous=new Map((result.outputs||[]).map(o=>[o.id,records.get(o.id)]));
    const joinedThread=spec.type==='join'&&(inherited||[spec.other,...(spec.others||[])].some(id=>records.get(id)?.thread));
    for(const id of result.remove||[])records.delete(id);
    for(const output of result.outputs||[]){
     const mirrorSource=spec.type==='mirror'?result.analysis?.mirrors?.find(item=>item.outputId===output.id)?.bodyId:null;
     const copiedThread=mirrorSource?!!records.get(mirrorSource)?.thread:inherited;
-    const thread=!!output.threadSource||output.displayMesh?.purpose==='thread-display'||['thread','copiedThread'].includes(spec.type)||!!threads.get(output.id)||copies.has(spec.type)&&copiedThread||joinedThread;
-    records.set(output.id,{output,feature,index,thread:!!thread});
+    const thread=!!output.threadSource||output.displayMesh?.purpose==='thread-display'||['thread','copiedThread'].includes(spec.type)||!!previous.get(output.id)?.thread||copies.has(spec.type)&&copiedThread||joinedThread;
+    const mode=output.disableAutoSupport??(spec.type==='reinforcementRibSupport'&&output.id===target?spec.disableAutoSupport!==false:previous.get(output.id)?.disableAutoSupport);
+    records.set(output.id,{output,feature,index,thread:!!thread,...(typeof mode==='boolean'?{disableAutoSupport:mode}:{})});
    }
   }else{
-   const id=feature.operation==='new'?feature.id:feature.target;if(id)records.set(id,{output:null,feature,index,thread:feature.operation!=='new'&&!!records.get(id)?.thread});
+   const id=feature.operation==='new'?feature.id:feature.target,prior=feature.operation==='new'?null:records.get(id);
+   if(id)records.set(id,{output:null,feature,index,thread:!!prior?.thread,...(typeof prior?.disableAutoSupport==='boolean'?{disableAutoSupport:prior.disableAutoSupport}:{})});
   }
  }
  return records;

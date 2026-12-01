@@ -21,8 +21,8 @@ export function colorMeshSnapshot(mesh,name){
  return {name,vertices,triangles,color:uniform?colors[0]:base,colors:uniform?null:colors};
 }
 
-function preparedPart({id,name,color,group},mesh){
- return {id,name,color,group,...mesh};
+function preparedPart({id,name,color,group,disableAutoSupport},mesh){
+ return {id,name,color,group,...mesh,...(disableAutoSupport===true?{disableAutoSupport:true}:{})};
 }
 
 function repairColorParts(entries,selection){
@@ -77,7 +77,7 @@ export async function prepareColor3mfParts(parts,{remesh,isCurrent=()=>true}={})
   // materials meet. Prefer repairing each body on its own, including painted
   // shells. Combine touching surface-coloured bodies only if they need it.
   for(const entry of entries)if(entry.error)repairColorParts(entries,[entry]);
-  const surfaces=entries.filter(entry=>!entry.part.group);
+  const surfaces=entries.filter(entry=>!entry.part.group&&entry.part.disableAutoSupport!==true);
   if(surfaces.length>1)repairColorParts(entries,surfaces);
  }
  const prepared=[];
@@ -150,10 +150,12 @@ export function packColor3mf(parts,{assemblyName,bambuA1Mini=false,placement,pri
   }
   objects.push('<object id="'+(index+2)+'" type="model" name="'+xmlAttribute(part.name)+'" pid="1" pindex="'+defaultIndex+'"><mesh><vertices>'+vertices.join('')+'</vertices><triangles>'+triangles.join('')+'</triangles></mesh></object>');
   const entry={id:index+2,name:part.name,filament:defaultIndex+1};
-  const parent=assembly||part.group;
+  // A slicer support override belongs to a build object, not a material volume.
+  // Keep each braced body independent even in an otherwise grouped assembly.
+  const parent=part.disableAutoSupport===true?(part.group||{id:Symbol(),name:part.name}):assembly||part.group;
   if(parent){
    let group=groups.get(parent.id);
-   if(!group){group={id:parts.length+2+groups.size,name:parent.name,filament:entry.filament,parts:[]};groups.set(parent.id,group);build.push(group);}
+   if(!group){group={id:parts.length+2+groups.size,name:parent.name,filament:entry.filament,disableAutoSupport:part.disableAutoSupport===true,parts:[]};groups.set(parent.id,group);build.push(group);}
    group.parts.push(entry);
   }else build.push(entry);
  }
@@ -181,7 +183,7 @@ export function packColor3mf(parts,{assemblyName,bambuA1Mini=false,placement,pri
   '<metadata name="Application">FormaCAD</metadata>'+(groups.size?'<metadata name="BambuStudio:3mfVersion">1</metadata>':'');
  const model='<?xml version="1.0" encoding="UTF-8"?><model unit="millimeter" xml:lang="ja" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:m="http://schemas.microsoft.com/3dmanufacturing/material/2015/02" xmlns:BambuStudio="http://schemas.bambulab.com/package/2021" requiredextensions="m">'+header+'<resources><m:colorgroup id="1">'+colors+'</m:colorgroup>'+objects.join('')+'</resources><build>'+items+'</build></model>';
  const meta=(key,value)=>'<metadata key="'+key+'" value="'+xmlAttribute(String(value))+'"/>';
- const objectsConfig=build.map(item=>'<object id="'+item.id+'">'+meta('name',item.name)+meta('extruder',item.filament??1)+(item.parts||[]).map(part=>'<part id="'+part.id+'" subtype="normal_part">'+meta('name',part.name)+meta('extruder',part.filament)+meta('matrix','1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1')+'</part>').join('')+'</object>').join('');
+ const objectsConfig=build.map(item=>'<object id="'+item.id+'">'+meta('name',item.name)+meta('extruder',item.filament??1)+(item.disableAutoSupport?meta('enable_support','0')+meta('brim_type','outer_only')+meta('brim_width','2.5'):'')+(item.parts||[]).map(part=>'<part id="'+part.id+'" subtype="normal_part">'+meta('name',part.name)+meta('extruder',part.filament)+meta('matrix','1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1')+'</part>').join('')+'</object>').join('');
  const plate='<plate>'+meta('plater_id',1)+build.map((item,index)=>'<model_instance>'+meta('object_id',item.id)+meta('instance_id',0)+meta('identify_id',index+1)+'</model_instance>').join('')+'</plate>';
  const config={};if(printProfile)config['Metadata/forma_print_profile.json']=JSON.stringify(readPrintProfile(printProfile));
  if(bambuA1Mini||groups.size)config['Metadata/model_settings.config']='<?xml version="1.0" encoding="UTF-8"?><config>'+objectsConfig+plate+'</config>';

@@ -905,6 +905,16 @@ button.form-control-point.invalid { background:#bc2634; }
 #drawing-page-count{width:65px}
 
 #export-dialog{width:min(490px,calc(100vw - 32px));padding:22px}
+#reinforcement-rib-dialog{position:fixed;inset:115px 16px auto auto;margin:0;box-sizing:border-box;width:min(350px,calc(100vw - 32px));max-height:calc(100dvh - 140px);overflow:auto}
+#reinforcement-rib-dialog form{display:grid;gap:8px}
+#reinforcement-rib-dialog label:not(.rib-print-setting){display:grid;grid-template-columns:1fr 125px;align-items:center;gap:8px;font-size:13px}
+#reinforcement-rib-dialog input:not([type=checkbox]),#reinforcement-rib-dialog select{min-width:0;width:100%;box-sizing:border-box}
+#reinforcement-rib-dialog details label{margin-top:6px}
+#reinforcement-rib-dialog .rib-print-setting{display:flex;align-items:flex-start;gap:6px;font-size:13px}
+#reinforcement-rib-dialog .rib-print-setting input{width:auto;flex:none}
+#reinforcement-rib-dialog p{font-size:12px;margin:3px 0;line-height:1.5}
+#reinforcement-rib-dialog [data-error]{color:#ffb3a4}
+#reinforcement-rib-dialog [data-error]:empty,#reinforcement-rib-dialog [data-status]:empty{display:none}
 #t-slot-frame-dialog{width:min(420px,calc(100vw - 36px));box-sizing:border-box}
 #t-slot-frame-dialog p,#export-options p{line-height:1.55}
 #t-slot-lengths{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}

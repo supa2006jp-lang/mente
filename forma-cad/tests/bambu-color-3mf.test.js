@@ -7,10 +7,31 @@ import {bambuModelPlacement} from '../src/bambu-a1-mini-project.js';
 const tetra={vertices:[0,0,0,1,0,0,0,1,0,0,0,1],triangles:[0,2,1,0,1,3,0,3,2,1,2,3]};
 const color=i=>'#'+(0x112200+i).toString(16);
 const make=(n)=>Array.from({length:n},(_,i)=>({...tetra,name:'Part '+(i+1),color:color(i)}));
+test('a braced multi-material body has its own support policy inside an assembly export',()=>{
+ const parts=make(3),parent={id:'rod',name:'Ribbed rod'};
+ for(const p of parts.slice(0,2)){p.group=parent;p.disableAutoSupport=true;}
+ const files=unpack(parts,{bambuA1Mini:true,assemblyName:'Other components'}),config=files['Metadata/model_settings.config'];
+ const objects=[...config.matchAll(/<object id="\d+">([\s\S]*?)<\/object>/g)].map(match=>match[1]);
+ assert.equal(objects.length,2);assert.equal((objects[0].match(/subtype="normal_part"/g)||[]).length,2);
+ assert.match(objects[0],/key="enable_support" value="0"/);
+ assert.match(objects[0],/key="brim_width" value="2\.5"/);assert.doesNotMatch(objects[1],/enable_support|brim_width/);
+ for(const p of parts)p.disableAutoSupport=false;
+ assert.doesNotMatch(unpack(parts,{bambuA1Mini:true,assemblyName:'Combined'})['Metadata/model_settings.config'],/enable_support|brim_width/);
+});
 function unpack(parts,options){
  const files=unzipSync(packColor3mf(parts,options).data);
  return Object.fromEntries(Object.entries(files).map(([k,v])=>[k,strFromU8(v)]));
 }
+test('a PETG A1 mini export selects a plate supported by its filament preset',()=>{
+ for(const nozzleDiameter of [0.4,0.6]){
+  const printProfile={material:'PETG',nozzleDiameter,layerHeight:0.16};
+  const files=unpack(make(1),{bambuA1Mini:true,printProfile});
+  const project=JSON.parse(files['Metadata/project_settings.config']);
+  assert.equal(project.curr_bed_type,'Textured PEI Plate');
+  assert.deepEqual(project.textured_plate_temp,['65']);
+  assert.deepEqual(project.textured_plate_temp_initial_layer,['65']);
+ }
+});
 test('native assembly preserves each material and explicitly paints non-base facets above slot 16',()=>{
  const parts=make(25);
  parts[24].name='Reflector & rim';parts[24].colors=[color(24),color(1),color(17),color(23)];
