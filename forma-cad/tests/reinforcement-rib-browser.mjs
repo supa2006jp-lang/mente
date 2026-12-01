@@ -32,7 +32,9 @@ try{
     await page.locator('#file').setInputFiles({name:'upright.forma',mimeType:'application/json',buffer});
     await page.locator('#project-preview-open').click();await page.locator('#project-load-preview').waitFor({state:'hidden'});
   };
-  const fixture={format:'forma-cad',version:1,features:[
+  const fixture={format:'forma-cad',version:1,printProfile:{
+    printer:'A1 mini',material:'PETG',nozzleDiameter:0.6,layerHeight:0.24,minWall:1.2,clearance:0.3,bed:[180,180,180],
+  },features:[
     {...defaults,id:'rod',kind:'extrusion',name:'試験角柱',profile:'rect',width:6,height:6,depth:70},
     {...defaults,id:'other',kind:'extrusion',name:'比較部品',profile:'rect',width:8,height:8,depth:10,x:52},
   ]};
@@ -68,6 +70,9 @@ try{
   await page.locator('#export').click();await page.locator('#export-format').selectOption('bambu3mf');
   const download=page.waitForEvent('download');await page.locator('#export-confirm').click();
   const zip=unzipSync(await fs.readFile(await (await download).path()));
+  const project=JSON.parse(strFromU8(zip['Metadata/project_settings.config']));
+  assert.deepEqual(project.nozzle_diameter,['0.6']);
+  assert.deepEqual(project.print_compatible_printers,[project.printer_settings_id]);
   const config=strFromU8(zip['Metadata/model_settings.config']);
   assert.equal((config.match(/key="enable_support" value="0"/g)||[]).length,1);
   assert.equal((config.match(/<model_instance>/g)||[]).length,2);

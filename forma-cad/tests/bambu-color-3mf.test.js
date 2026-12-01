@@ -22,6 +22,14 @@ function unpack(parts,options){
  const files=unzipSync(packColor3mf(parts,options).data);
  return Object.fromEntries(Object.entries(files).map(([k,v])=>[k,strFromU8(v)]));
 }
+test('an A1 mini project lists its selected printer and nozzle as compatible',()=>{
+ for(const material of ['PLA','PETG'])for(const nozzleDiameter of [0.4,0.6]){
+  const printProfile={material,nozzleDiameter,layerHeight:0.24};
+  const files=unpack(make(1),{bambuA1Mini:true,printProfile});
+  const project=JSON.parse(files['Metadata/project_settings.config']);
+  assert.deepEqual(project.print_compatible_printers,['Bambu Lab A1 mini '+nozzleDiameter+' nozzle']);
+ }
+});
 test('a PETG A1 mini export selects a plate supported by its filament preset',()=>{
  for(const nozzleDiameter of [0.4,0.6]){
   const printProfile={material:'PETG',nozzleDiameter,layerHeight:0.16};

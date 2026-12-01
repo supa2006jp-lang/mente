@@ -23,6 +23,7 @@ export function bambuA1MiniProject(swatches,printProfile){
  const profile=printProfile?readPrintProfile(printProfile):null,variant=profile?profiles.variants[profile.material+'-'+profile.nozzleDiameter]:null;
  if(profile&&(!variant||!/^(Bambu Lab )?A1 mini$/i.test(profile.printer)||profile.bed.some(n=>n!==180)))throw Error('Bambu専用3MFはA1 mini・PLA/PETG・0.4/0.6 mmに対応します。他の条件は「3MF（色付き）」で出力してください。');
  const project={...preset.project,...variant?.project};
+ if(variant)project.print_compatible_printers=[variant.project.printer_settings_id];
  for(const [key,value] of Object.entries({...preset.filament,...variant?.filament}))project[key]=Array(count).fill(value);
  // Studio uses a zero bed temperature for filament/plate combinations it cannot slice.
  if(profile?.material==='PETG'&&project.curr_bed_type==='Cool Plate'&&Number(project.cool_plate_temp[0])===0){
