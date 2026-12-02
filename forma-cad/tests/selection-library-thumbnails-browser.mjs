@@ -1,8 +1,9 @@
+import {clickTopMenuCommand} from './top-menu-command.mjs';
 import fs from 'node:fs/promises';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
 const dir='outputs/selection-library-thumbnails/';await fs.mkdir(dir,{recursive:true});const source=JSON.parse(await fs.readFile('outputs/selection-library/mixed.forma-selection.json','utf8')),browser=await chromium.launch({channel:'msedge',headless:true,args:['--use-angle=swiftshader','--enable-unsafe-swiftshader']}),page=await browser.newPage({viewport:{width:1800,height:1150},acceptDownloads:true}),errors=[];page.on('pageerror',e=>errors.push(e.message));page.on('dialog',d=>d.accept(d.defaultValue()));const dialog=page.locator('#selection-library-dialog');
-async function open(kind){await page.locator('#selection-library-open').click();await dialog.waitFor();await dialog.locator('[data-kind='+kind+']').click();}
+async function open(kind){await clickTopMenuCommand(page.locator('#selection-library-open'));await dialog.waitFor();await dialog.locator('[data-kind='+kind+']').click();}
 async function image(){const img=dialog.locator('article img');await img.waitFor();return img.evaluate(async el=>{await el.decode();const c=document.createElement('canvas');c.width=el.naturalWidth;c.height=el.naturalHeight;const context=c.getContext('2d');context.drawImage(el,0,0);const pixels=context.getImageData(0,0,c.width,c.height).data;let colored=0;for(let i=0;i<pixels.length;i+=4)if(pixels[i]+pixels[i+1]+pixels[i+2]<700)colored++;return {width:c.width,height:c.height,colored,src:el.src};});}
 try{
  await page.addInitScript(()=>{window.thumbnailRequests=[];const post=Worker.prototype.postMessage;Worker.prototype.postMessage=function(message,...args){if(message.spec)window.thumbnailRequests.push(message.spec.type);return post.call(this,message,...args);};});await page.goto(process.env.FORMA_TEST_URL||'http://127.0.0.1:5188/');await page.locator('#canvas-host canvas').waitFor();

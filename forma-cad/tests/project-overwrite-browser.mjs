@@ -1,3 +1,4 @@
+import {clickTopMenuCommand} from './top-menu-command.mjs';
 import {defaults} from '../src/geometry.js';
 import {encodeProjectDocument} from '../src/project-codec.js';
 import {chromium} from 'playwright';
@@ -51,7 +52,7 @@ try{
  async function edit(depth){await page.locator('#features .row-label').first().click();await page.locator('#depth').fill(String(depth));await page.locator('#apply').click();}
  async function overwrite(){await page.locator('#save-overwrite').click();await page.waitForFunction(()=>!document.getElementById('save-overwrite').disabled);}
  async function saved(name){return page.evaluate(name=>JSON.parse(window.fileTest.files[name]),name);}
- async function gallery(count){await page.locator('#load-images').click();await page.waitForFunction(n=>document.querySelectorAll('.project-library-card').length===n,count);}
+ async function gallery(count){await clickTopMenuCommand(page.locator('#load-images'));await page.waitForFunction(n=>document.querySelectorAll('.project-library-card').length===n,count);}
  // An opened file has its disk handle only after confirmation.
  await openNative('A.forma.json');await saveStatus('loaded',true);await edit(22);await saveStatus('unsaved',true);await overwrite();await saveStatus('saved',true,true);assert.match(await page.locator('#project-save-time').textContent(),/最終保存/);assert.equal((await saved('A.forma.json')).features[0].depth,22);assert.equal(await page.evaluate(()=>window.fileTest.picks),0);assert.equal(downloads.length,0);assert.ok((await saved('A.forma.json')).preview?.dataUrl);
  await gallery(1);await page.locator('#project-library-close').click();

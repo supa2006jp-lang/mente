@@ -1,3 +1,4 @@
+import {clickTopMenuCommand} from './top-menu-command.mjs';
 import {chromium} from 'playwright';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -7,7 +8,7 @@ const dir='outputs/selection-library-consolidation/';await fs.mkdir(dir,{recursi
 const browser=await chromium.launch({channel:'msedge',headless:true,args:['--use-angle=swiftshader','--enable-unsafe-swiftshader']}),page=await browser.newPage({viewport:{width:1800,height:1100},acceptDownloads:true}),errors=[];
 page.on('pageerror',e=>errors.push(e.message));page.on('dialog',d=>d.accept(d.defaultValue()));
 const dialog=page.locator('#selection-library-dialog'),panel=page.locator('#selection-paste-panel');
-async function openFile(data){await page.locator('#selection-library-open').click();await dialog.locator('[data-file]').setInputFiles({name:'previous.forma-part.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(data))});}
+async function openFile(data){await clickTopMenuCommand(page.locator('#selection-library-open'));await dialog.locator('[data-file]').setInputFiles({name:'previous.forma-part.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(data))});}
 try{
  await page.goto(process.env.FORMA_TEST_URL||'http://127.0.0.1:5188/');await page.locator('#canvas-host canvas').waitFor();
  assert.equal(await page.locator('#solid-template-tool,#template-dialog').count(),0);

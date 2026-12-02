@@ -1,3 +1,4 @@
+import {clickTopMenuCommand} from './top-menu-command.mjs';
 import fs from 'node:fs/promises';import path from 'node:path';import http from 'node:http';import assert from 'node:assert/strict';import {chromium} from 'playwright';import {defaults} from '../src/geometry.js';
 const out='.sites-runtime/adaptive-workflow',root=path.resolve('dist');await fs.mkdir(out,{recursive:true});
 const server=http.createServer(async(req,res)=>{try{const name=new URL(req.url,'http://localhost').pathname,file=path.resolve(root,'.'+(name==='/'?'/index.html':name));if(!file.startsWith(root+path.sep))throw Error();res.setHeader('Content-Type',({'.html':'text/html','.js':'text/javascript','.css':'text/css','.wasm':'application/wasm'})[path.extname(file)]||'application/octet-stream');res.end(await fs.readFile(file));}catch{res.writeHead(404);res.end();}});await new Promise(r=>server.listen(0,'127.0.0.1',r));
@@ -39,7 +40,7 @@ try{
     tx.oncomplete=()=>{db.close();resolve();};tx.onerror=()=>{db.close();reject(tx.error);};
    };
   }),record);
-  await page.locator('#failure-recovery-open').click();
+  await clickTopMenuCommand(page.locator('#failure-recovery-open'));
   const entry=page.locator('#failure-recovery-dialog article').first();
   assert.match(await entry.textContent(),/最後の計算段階：形状・隙間検査中/);
   await page.evaluate(()=>{window.jobs=[];window.stages=[];});

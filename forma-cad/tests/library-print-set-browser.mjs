@@ -1,3 +1,4 @@
+import {clickTopMenuCommand} from './top-menu-command.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import http from 'node:http';
@@ -96,7 +97,7 @@ try{
  await $('canvas-host').locator('canvas').waitFor();
  await load(source);
  await page.locator('#bodies [data-body-id="part"] .row-label').click();
- await $('selection-library-open').click();
+ await clickTopMenuCommand($('selection-library-open'));
  await library.locator('[data-kind="solid"]').click();
  await selection('history').check();
  await selection('name').fill('履歴付きブラケット');
@@ -111,7 +112,7 @@ try{
 
  await load(host);
  const original=await save();
- await $('selection-library-open').click();
+ await clickTopMenuCommand($('selection-library-open'));
  await library.locator('[data-kind="solid"]').click();
  await library.locator('article').getByRole('button',{name:'呼び出して配置',exact:true}).click();
  await paste.waitFor();

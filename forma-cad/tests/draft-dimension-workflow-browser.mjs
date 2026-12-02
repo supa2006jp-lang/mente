@@ -1,3 +1,4 @@
+import {clickTopMenuCommand} from './top-menu-command.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import http from 'node:http';
@@ -61,7 +62,7 @@ async function restoreShell(document,thickness){
    tx.onabort=()=>{db.close();reject(tx.error);};
   };
  }),record);
- await page.locator('#failure-recovery-open').click();
+ await clickTopMenuCommand(page.locator('#failure-recovery-open'));
  await page.locator('#failure-recovery-dialog article').first().getByRole('button',{name:'モデルと入力条件を復元'}).click();
  await tools.waitFor({state:'visible'});
  assert.equal(await page.locator('#cad-thickness').inputValue(),String(thickness));

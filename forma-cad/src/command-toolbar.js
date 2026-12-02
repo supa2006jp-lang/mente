@@ -16,9 +16,10 @@ export function fitCommandToolbar(bar,{singleRowWhenFits=false}={}){
   const gap=parseFloat(getComputedStyle(rows[0]).columnGap)||0;
   const barStyle=getComputedStyle(bar),available=bar.clientWidth-(parseFloat(barStyle.paddingLeft)||0)-(parseFloat(barStyle.paddingRight)||0);
   const widths=new Map(items.map(el=>{const style=getComputedStyle(el);return [el,el.getBoundingClientRect().width+(parseFloat(style.marginLeft)||0)+(parseFloat(style.marginRight)||0)];}));
+  const rowsPreference=document.body.dataset.toolbarRows;
   function layout(){
    const visible=items.filter(el=>!el.hidden),total=visible.reduce((sum,el)=>sum+widths.get(el),0);
-   if(singleRowWhenFits&&total+gap*Math.max(0,visible.length-1)<=available)return {index:visible.length,width:total,visible};
+   if(rowsPreference==='1'||(singleRowWhenFits||rowsPreference==='2')&&total+gap*Math.max(0,visible.length-1)<=available)return {index:visible.length,width:total,visible};
    let left=0,best={index:1,width:visible.length<=1?total:Infinity};
    for(let i=1;i<visible.length;i++){
     left+=widths.get(visible[i-1]);
@@ -29,7 +30,8 @@ export function fitCommandToolbar(bar,{singleRowWhenFits=false}={}){
   }
   const optional=items.filter(el=>el.hasAttribute('data-overflow-priority')).sort((a,b)=>Number(b.dataset.overflowPriority)-Number(a.dataset.overflowPriority));
   let plan=layout();
-  for(const button of optional){
+  // With a scrollable ribbon every command remains reachable at either height.
+  if(!rowsPreference)for(const button of optional){
    if(plan.width<=available)break;
    button.hidden=true;plan=layout();
   }
@@ -49,5 +51,5 @@ export function fitCommandToolbar(bar,{singleRowWhenFits=false}={}){
  }
  function schedule(){if(!pending){pending=true;requestAnimationFrame(fit);}}
  new ResizeObserver(schedule).observe(bar);observe();
- window.addEventListener('resize',schedule);document.fonts?.ready.then(schedule);schedule();
+ window.addEventListener('resize',schedule);window.addEventListener('forma-toolbar-rows',schedule);document.fonts?.ready.then(schedule);schedule();
 }

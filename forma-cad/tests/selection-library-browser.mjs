@@ -1,3 +1,4 @@
+import {clickTopMenuCommand} from './top-menu-command.mjs';
 import fs from 'node:fs/promises';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
@@ -8,7 +9,7 @@ async function save(){const event=page.waitForEvent('download');await page.locat
 async function screen(point){const r=await canvas.boundingBox(),s=JSON.parse(await host.getAttribute('data-camera-state')),clip=JSON.parse(await host.getAttribute('data-camera-clip')),c=new THREE.OrthographicCamera(-100*r.width/r.height,100*r.width/r.height,100,-100,...clip);c.position.fromArray(s);c.quaternion.fromArray(s,3);c.zoom=s[7];c.updateProjectionMatrix();c.updateMatrixWorld(true);const q=new THREE.Vector3(...point).project(c);return [r.x+(q.x+1)*r.width/2,r.y+(1-q.y)*r.height/2];}
 async function drag(a,b){await page.mouse.move(...await screen(a));await page.mouse.down();await page.mouse.move(...await screen(b),{steps:8});await page.mouse.up();}
 async function top(){await page.locator('[data-view=top]').dispatchEvent('keydown',{key:'Enter'});await page.locator('#fit').click();await page.waitForTimeout(100);}
-async function open(kind){await page.locator('#selection-library-open').click();await dialog.waitFor();if(kind)await dialog.locator('[data-kind="'+kind+'"]').click();}
+async function open(kind){await clickTopMenuCommand(page.locator('#selection-library-open'));await dialog.waitFor();if(kind)await dialog.locator('[data-kind="'+kind+'"]').click();}
 async function exportSelected(){const event=page.waitForEvent('download');await dialog.locator('[data-export]').click();const download=await event;return {name:download.suggestedFilename(),raw:await fs.readFile(await download.path())};}
 async function filePlace(raw){await open();await dialog.locator('[data-file]').setInputFiles({name:'part.json',mimeType:'application/json',buffer:raw});await panel.waitFor();}
 try{

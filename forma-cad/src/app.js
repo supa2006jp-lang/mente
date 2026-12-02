@@ -1,5 +1,6 @@
 import {restoreProjectSession,projectSessionFields,portableProjectSessionFields,projectSessionRevision,getPrintProfile,readPrintProfile} from './project-session.js';
 import {installWorkspaceHub} from './workspace-hub.js';
+import {installTopMenuLayout,closeTopMenu} from './top-menu-layout.js';
 import {installPublicSculpt,readPublicSculptDraft,portableSculptDraft} from './sculpt-public.js';
 let publicSculpt=null;
 import {assertProjectBytes} from './project-limits.js';
@@ -1475,6 +1476,8 @@ function handleToolEscape(e){
  performToolEscape();
 }
 function performToolEscape(){
+ if(closeTopMenu())return;
+
  if($('free-screw-dialog').open){$('free-screw-dialog').close();return;}
  if(nutPocketController?.active){nutPocketController.close();return;}
  if($('machining-history-dialog').open){$('machining-history-dialog').close();return;}
@@ -6447,3 +6450,5 @@ installWorkspaceHub({anchor:document.querySelector('.command-toolbar'),source:()
  command(type){$('cad-command').value=type;$('advanced-tools').click();},modified(){modified=true;renderProjectSaveStatus();}
 });
 window.addEventListener('forma-project-settings',event=>{if(!event.detail.restoring){modified=true;renderProjectSaveStatus();}});
+
+queueMicrotask(installTopMenuLayout);
