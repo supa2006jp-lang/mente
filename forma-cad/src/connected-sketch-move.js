@@ -6,17 +6,35 @@ import {sketchEndpoints} from './sketch-endpoint.js';
 import {sketchPlaneTransform,transformSketchFeature} from './sketch-plane-transform.js';
 
 const EPS=1e-6;
-export function connectedMoveSources(features,reference){
+export function sketchMoveComponents(features,reference){
  const source=features.find(f=>f.id===reference?.featureId&&f.kind==='sketch'&&!f.groupHidden&&f.profile!=='point');
  if(!source)throw Error('移動するスケッチの線を選択してください');
  const normal=basisFor(source).n,origin=new THREE.Vector3(source.x,source.y,source.z);
  const candidates=features.filter(f=>f.kind==='sketch'&&!f.groupHidden&&f.profile!=='point'&&f.groupId===source.groupId&&Math.abs(basisFor(f).n.dot(normal))>1-1e-8&&Math.abs(new THREE.Vector3(f.x,f.y,f.z).sub(origin).dot(normal))<EPS);
  const entries=candidates.map(f=>({feature:f,points:sketchEndpoints(f)})),buckets=new Map(),cell=p=>p.toArray().map(v=>Math.floor(v/EPS));
  for(const item of entries)for(const point of item.points){const key=cell(point).join(',');if(!buckets.has(key))buckets.set(key,[]);buckets.get(key).push({item,point});}
- const ids=new Set([source.id]),pending=[entries.find(e=>e.feature.id===source.id)];
- while(pending.length){const item=pending.pop();for(const point of item.points){const [x,y,z]=cell(point);for(let i=-1;i<=1;i++)for(let j=-1;j<=1;j++)for(let k=-1;k<=1;k++)for(const neighbor of buckets.get([x+i,y+j,z+k].join(','))||[]){if(ids.has(neighbor.item.feature.id)||point.distanceToSquared(neighbor.point)>EPS*EPS)continue;ids.add(neighbor.item.feature.id);pending.push(neighbor.item);}}}
- return features.filter(f=>ids.has(f.id));
+ const seen=new Set(),components=[];
+ for(const first of entries){
+  if(seen.has(first))continue;
+  const pending=[first],members=new Set([first.feature.id]);seen.add(first);
+  while(pending.length){
+   for(const p of pending.pop().points){
+    const [x,y,z]=cell(p);
+    for(let i=-1;i<=1;i++)for(let j=-1;j<=1;j++)for(let k=-1;k<=1;k++){
+     for(const {item,point} of buckets.get([x+i,y+j,z+k].join(','))||[]){
+      if(seen.has(item)||point.distanceToSquared(p)>EPS*EPS)continue;
+      seen.add(item);members.add(item.feature.id);pending.push(item);
+     }
+    }
+   }
+  }
+  const group=candidates.filter(f=>members.has(f.id));
+  if(members.has(source.id))components.unshift(group);else components.push(group);
+ }
+ return components;
 }
+
+export function connectedMoveSources(features,reference){return sketchMoveComponents(features,reference)[0];}
 
 export function sketchMoveReferences(sources){
  const refs=[];const add=(point,name)=>{if(!refs.some(r=>r.point.distanceToSquared(point)<EPS*EPS))refs.push({point,name,key:'p'+refs.length});};
