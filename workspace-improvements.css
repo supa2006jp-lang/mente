@@ -13,6 +13,14 @@
 .workspace-content button { white-space: normal; }
 .today-workspace-filters { margin: 12px 0; }
 .today-scheduled-list { margin: 12px 0; max-height: 350px; overflow-y: auto; }
+.today-scheduled-list .today-action-item { max-width: 100%; }
+.today-scheduled-list .today-action-item span { white-space: normal; overflow-wrap: anywhere; }
+.today-scheduled-list > button { margin-top: 8px; }
+.today-scheduled-list > button[hidden], #dashboard-memo-retry[hidden] { display: none; }
+.schedule-feedback:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 12px; margin: 8px 0; background: #fffbeb; color: #78350f; border: 1px solid #fcd34d; border-radius: 8px; }
+.schedule-feedback[hidden] { display: none; }
+.dashboard-memo-save-status[data-state="pending"] { color: #2563eb; }
+.dashboard-memo-save-status[data-state="error"] { color: #b91c1c; }
 .today-scheduled-list summary, .maintenance-form-details summary, .worktime-evidence summary, .saved-search-controls summary { cursor: pointer; padding: 12px 0; font-weight: 700; }
 .maintenance-form-details, .worktime-evidence { margin: 16px 0; padding: 12px; border: 1px solid var(--border, #cbd5e1); border-radius: 10px; background: var(--background, #f8fafc); }
 .maintenance-form-details > summary { color: var(--primary, #1d4ed8); }

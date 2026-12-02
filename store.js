@@ -49,7 +49,7 @@ class MaintenanceStore {
                     partsMaster: [],
                     archivedWorkers: [],
                     archivedTasks: [],
-                    archivedParts: []
+                    archivedParts: [], deletedPartKeys: []
                 }
             },
             settings: {
@@ -67,7 +67,7 @@ class MaintenanceStore {
         if (!this.data.deptData[this.data.currentDepartmentId]) {
             this.data.deptData[this.data.currentDepartmentId] = {
                 machines: [], tasks: [], history: [], partsMaster: [], archivedWorkers: [], archivedTasks: [],
-                archivedParts: [],
+                archivedParts: [], deletedPartKeys: [],
                 machineCategories: [], archivedMachineCategories: []
             };
         }
@@ -80,11 +80,11 @@ class MaintenanceStore {
 
     getStoredDataSummary(data, source, key = this.STORAGE_KEY) {
         const fields = [
-            'machines', 'tasks', 'history', 'partsMaster', 'partStockMovements',
-            'archivedWorkers', 'archivedTasks', 'archivedParts', 'archivedMaintenanceTasks', 'archivedGuides',
+            'machines', 'tasks', 'history', 'manualGuideDrafts', 'partsMaster', 'partStockMovements',
+            'archivedWorkers', 'deletedWorkers', 'archivedTasks', 'deletedSkillKeys', 'archivedParts', 'deletedPartKeys', 'archivedMaintenanceTasks', 'archivedGuides',
             'machineCategories', 'archivedMachineCategories', 'tipsNotes',
             'localTodos', 'localTodoLogs', 'historyImportLogs', 'shiftNotebookGroupPresets',
-            'photoManagerLibrary', 'photoManagerVideos', 'photoManagerAudios'
+            'photoManagerLibrary', 'photoManagerVideos', 'photoManagerAudios', 'manualSkills'
         ];
         const departments = data?.deptData && typeof data.deptData === 'object' && !Array.isArray(data.deptData)
             ? Object.values(data.deptData)
@@ -98,7 +98,9 @@ class MaintenanceStore {
             return sum + records + outlookRecords
                 + Object.keys(outlook.draftsByWorker || {}).length
                 + Object.keys(department.shiftNotebooks || {}).length
-                + Object.keys(department.memos || {}).length;
+                + Object.keys(department.memos || {}).length
+                + Object.values(department.skillEvaluations || {}).reduce((count, ratings) => count + Object.keys(ratings || {}).length, 0)
+                + (department.worktimeMemo ? 1 : 0);
         }, 0);
         const savedAt = data?.settings?.lastSuccessfulSaveAt || null;
         return {
@@ -249,6 +251,9 @@ class MaintenanceStore {
             const finish = () => {
                 if (finished) return;
                 finished = true;
+                this.migrateLegacyRecurrenceExclusions();
+                this.initializeDepartmentSkills(this.data, this.getOptionalExportData());
+                Object.values(this.data.deptData).forEach(MaintenanceStore.restoreRenamedTaskSkills);
                 this._saveConcurrencyReady = true;
                 resolve();
             };
@@ -416,17 +421,17 @@ class MaintenanceStore {
         if (!this.isStoredRecord(value)) return ['全体がデータ形式ではありません'];
         const issues = [];
         const arrayFields = [
-            'machines', 'tasks', 'history', 'partsMaster', 'partStockMovements',
-            'archivedWorkers', 'archivedTasks', 'archivedParts', 'archivedMaintenanceTasks',
+            'machines', 'tasks', 'history', 'manualGuideDrafts', 'partsMaster', 'partStockMovements',
+            'archivedWorkers', 'deletedWorkers', 'archivedTasks', 'deletedSkillKeys', 'archivedParts', 'deletedPartKeys', 'archivedMaintenanceTasks',
             'archivedGuides', 'machineCategories', 'archivedMachineCategories', 'tipsNotes',
-            'localTodos', 'localTodoWorkers', 'localTodoLogs', 'historyImportLogs',
+            'localTodos', 'localTodoWorkers', 'localTodoPastWorkers', 'localTodoLogs', 'historyImportLogs',
             'shiftNotebookGroupPresets', 'shiftNotebookMemberOrder', 'shiftNotebookTags',
             'shiftNotebookRowGroups', 'photoManagerLibrary', 'photoManagerVideos',
-            'photoManagerAudios', 'photoManagerTrash'
+            'photoManagerAudios', 'photoManagerTrash', 'manualSkills', 'skillEvaluationHistory'
         ];
         const objectFields = [
             'memos', 'shiftNotebooks', 'shiftNotebookMemberTypes', 'archivedSuggestions',
-            'outlookAssist', 'photoManagerNames', 'photoManagerOverlays', 'photoManagerTags'
+            'outlookAssist', 'photoManagerNames', 'photoManagerOverlays', 'photoManagerTags', 'skillEvaluations'
         ];
         const checkDepartment = (department, path) => {
             if (!this.isStoredRecord(department)) {
@@ -439,16 +444,24 @@ class MaintenanceStore {
             for (const field of objectFields) {
                 if (department[field] != null && !this.isStoredRecord(department[field])) issues.push(`${path}.${field} がデータ形式ではありません`);
             }
-            for (const field of ['machines', 'tasks', 'history', 'partsMaster']) {
+            if (department.worktimeMemo != null && typeof department.worktimeMemo !== 'string') issues.push(`${path}.worktimeMemo が文字列ではありません`);
+            if (Array.isArray(department.skillEvaluationHistory) && !department.skillEvaluationHistory.every(MaintenanceStore.isSkillEvaluationChange)) {
+                issues.push(`${path}.skillEvaluationHistory の評価日・作業者・項目・評価を確認してください`);
+            }
+            if (this.isStoredRecord(department.skillEvaluations) && Object.values(department.skillEvaluations).some(ratings => !this.isStoredRecord(ratings))) {
+                issues.push(`${path}.skillEvaluations の作業者別評価がデータ形式ではありません`);
+            }
+            for (const field of ['machines', 'tasks', 'history', 'manualGuideDrafts', 'partsMaster', 'manualSkills']) {
                 if (!Array.isArray(department[field])) continue;
                 department[field].forEach((item, index) => {
                     if (!this.isStoredRecord(item)) issues.push(`${path}.${field}[${index}] がデータ形式ではありません`);
                 });
             }
-            if (Array.isArray(department.history)) {
-                department.history.forEach((item, index) => {
+            for (const field of ['history', 'manualGuideDrafts']) {
+                if (!Array.isArray(department[field])) continue;
+                department[field].forEach((item, index) => {
                     if (!this.isStoredRecord(item)) return;
-                    const historyPath = `${path}.history[${index}]`;
+                    const historyPath = `${path}.${field}[${index}]`;
                     if (item.replacedParts != null && !Array.isArray(item.replacedParts)) {
                         issues.push(`${historyPath}.replacedParts（使用部品）が配列ではありません`);
                     } else if (Array.isArray(item.replacedParts)) {
@@ -487,17 +500,17 @@ class MaintenanceStore {
         if (!this.isStoredRecord(data)) return null;
         const repaired = this.cloneStoredData(data);
         const arrays = [
-            'machines', 'tasks', 'history', 'partsMaster', 'partStockMovements',
-            'archivedWorkers', 'archivedTasks', 'archivedParts', 'archivedMaintenanceTasks',
+            'machines', 'tasks', 'history', 'manualGuideDrafts', 'partsMaster', 'partStockMovements',
+            'archivedWorkers', 'deletedWorkers', 'archivedTasks', 'deletedSkillKeys', 'archivedParts', 'deletedPartKeys', 'archivedMaintenanceTasks',
             'archivedGuides', 'machineCategories', 'archivedMachineCategories', 'tipsNotes',
-            'localTodos', 'localTodoWorkers', 'localTodoLogs', 'historyImportLogs',
+            'localTodos', 'localTodoWorkers', 'localTodoPastWorkers', 'localTodoLogs', 'historyImportLogs',
             'shiftNotebookGroupPresets', 'shiftNotebookMemberOrder', 'shiftNotebookTags',
             'shiftNotebookRowGroups', 'photoManagerLibrary', 'photoManagerVideos',
-            'photoManagerAudios', 'photoManagerTrash'
+            'photoManagerAudios', 'photoManagerTrash', 'manualSkills', 'skillEvaluationHistory'
         ];
         const objects = [
             'memos', 'shiftNotebooks', 'shiftNotebookMemberTypes', 'archivedSuggestions',
-            'outlookAssist', 'photoManagerNames', 'photoManagerOverlays', 'photoManagerTags'
+            'outlookAssist', 'photoManagerNames', 'photoManagerOverlays', 'photoManagerTags', 'skillEvaluations'
         ];
         const repairDepartment = department => {
             const working = this.isStoredRecord(department) ? department : {};
@@ -507,10 +520,15 @@ class MaintenanceStore {
             for (const field of objects) {
                 if (working[field] != null && !this.isStoredRecord(working[field])) working[field] = {};
             }
-            for (const field of ['machines', 'tasks', 'history', 'partsMaster']) {
+            if (working.worktimeMemo != null && typeof working.worktimeMemo !== 'string') delete working.worktimeMemo;
+            if (working.skillEvaluationHistory) working.skillEvaluationHistory = working.skillEvaluationHistory.filter(MaintenanceStore.isSkillEvaluationChange);
+            if (working.skillEvaluations) {
+                working.skillEvaluations = Object.fromEntries(Object.entries(working.skillEvaluations).filter(([, ratings]) => this.isStoredRecord(ratings)));
+            }
+            for (const field of ['machines', 'tasks', 'history', 'manualGuideDrafts', 'partsMaster', 'manualSkills']) {
                 if (Array.isArray(working[field])) working[field] = working[field].filter(item => this.isStoredRecord(item));
             }
-            for (const history of working.history || []) {
+            for (const history of [...(working.history || []), ...(working.manualGuideDrafts || [])]) {
                 if (history.replacedParts != null && !Array.isArray(history.replacedParts)) history.replacedParts = [];
                 if (Array.isArray(history.replacedParts)) history.replacedParts = history.replacedParts.filter(part => this.isStoredRecord(part));
                 if (history.photos != null && !Array.isArray(history.photos)) history.photos = [];
@@ -553,9 +571,12 @@ class MaintenanceStore {
                 machines: parsed.machines || [],
                 tasks: parsed.tasks || [],
                 history: parsed.history || [],
+                manualGuideDrafts: parsed.manualGuideDrafts || [],
                 partsMaster: parsed.partsMaster || [],
                 archivedWorkers: parsed.archivedWorkers || [],
-                archivedTasks: parsed.archivedTasks || []
+                deletedWorkers: parsed.deletedWorkers || [],
+                archivedTasks: parsed.archivedTasks || [],
+                deletedSkillKeys: parsed.deletedSkillKeys || []
             };
             if (parsed.settings) this.data.settings = parsed.settings;
         } else {
@@ -612,11 +633,26 @@ class MaintenanceStore {
             if (!d.machines) d.machines = [];
             if (!d.tasks) d.tasks = [];
             if (!d.history) d.history = [];
+            d.manualGuideDrafts ??= [];
+            // Earlier versions inserted a history row when the standalone guide editor was opened.
+            const unfinishedGuides = d.history.filter(h => h.isManualGuide && !h.guide);
+            if (unfinishedGuides.length) {
+                const drafts = new Set(d.manualGuideDrafts.map(h => String(h.id)));
+                for (const h of unfinishedGuides) {
+                    if (!drafts.has(String(h.id))) {
+                        d.manualGuideDrafts.push(h);
+                        drafts.add(String(h.id));
+                    }
+                }
+                d.history = d.history.filter(h => !h.isManualGuide || h.guide);
+            }
+            MaintenanceStore.repairRescheduledOneOffs(d);
             if (!d.partsMaster) d.partsMaster = [];
             if (!Array.isArray(d.partStockMovements)) d.partStockMovements = [];
             if (!d.archivedWorkers) d.archivedWorkers = [];
             if (!d.archivedTasks) d.archivedTasks = [];
             if (!d.archivedParts) d.archivedParts = [];
+            if (!Array.isArray(d.deletedPartKeys)) d.deletedPartKeys = [];
             if (!d.archivedMaintenanceTasks) d.archivedMaintenanceTasks = [];
             if (!d.archivedGuides) d.archivedGuides = [];
             if (!d.machineCategories) d.machineCategories = [];
@@ -628,6 +664,8 @@ class MaintenanceStore {
             if (!d.localTodoLogs) d.localTodoLogs = [];
             if (!d.historyImportLogs) d.historyImportLogs = [];
             if (!d.shiftNotebooks) d.shiftNotebooks = {};
+            const historyIds = new Set(d.history.map(record => String(record.id)));
+            MaintenanceStore.clearSuddenHistoryLinks(d, id => !historyIds.has(id));
             if (!d.shiftNotebookGroupPresets) d.shiftNotebookGroupPresets = [];
             if (!d.shiftNotebookMemberTypes) d.shiftNotebookMemberTypes = {};
             if (!d.shiftNotebookMemberOrder) d.shiftNotebookMemberOrder = [];
@@ -663,15 +701,168 @@ class MaintenanceStore {
             ];
         });
 
-        Object.values(this.data.deptData).forEach(department => MaintenanceStore.normalizeDepartmentUnits(department));
+        for (const department of Object.values(this.data.deptData)) {
+            MaintenanceStore.normalizeDepartmentUnits(department, MaintenanceStore.getScheduledReportRepair(department.tasks));
+        }
     }
 
-    static normalizeDepartmentUnits(department) {
+    migrateLegacyRecurrenceExclusions() {
+        if (this.data.settings?.recurrenceExclusionsMigrated) return;
+        let legacy;
+        try {
+            legacy = JSON.parse(localStorage.getItem('recurrence_group_excluded_history_ids'));
+        } catch (_) { return; }
+        if (!Array.isArray(legacy) || !legacy.length) return;
+        const ids = new Set(legacy.map(String));
+        const owners = new Map();
+        const departments = Object.values(this.data.deptData || {});
+        for (const dept of departments) {
+            for (const record of dept.history || []) {
+                const id = String(record.id);
+                if (!ids.has(id)) continue;
+                // The old list did not record which department made the exclusion.
+                if (!owners.has(id)) owners.set(id, dept);
+                else if (owners.get(id) !== dept) owners.set(id, null);
+            }
+        }
+        for (const dept of departments) {
+            if (!Array.isArray(dept.recurrenceExcludedHistoryIds)) {
+                dept.recurrenceExcludedHistoryIds = [...ids].filter(id => owners.get(id) === dept);
+            }
+        }
+        (this.data.settings ??= {}).recurrenceExclusionsMigrated = true;
+    }
+
+    static repairRescheduledOneOffs(department) {
+        const tasks = department.tasks.filter(task => Number(task.periodDays || 0) === 0
+            && Array.isArray(task.scheduleHistory) && task.scheduleHistory.length);
+        if (!tasks.length) return;
+        const byTask = new Map();
+        for (const record of department.history) {
+            if (record.isManualGuide || record.taskId == null) continue;
+            const key = String(record.taskId);
+            if (!byTask.has(key)) byTask.set(key, []);
+            byTask.get(key).push(record);
+        }
+        for (const task of tasks) {
+            const reports = (byTask.get(String(task.id)) || []).filter(record =>
+                !record.machineId || !task.machineId || String(record.machineId) === String(task.machineId));
+            const dates = new Set([task.startDate, ...task.scheduleHistory.map(segment => segment?.startDate)]);
+            // Keep ambiguous old schedules when a late report has no recorded due date.
+            if (reports.some(record => !record.scheduledDate && !dates.has(record.date))) continue;
+            const completed = new Set(reports.map(record => record.scheduledDate || record.date));
+            task.scheduleHistory = task.scheduleHistory.filter((segment, index, segments) => {
+                const next = segments[index + 1] || { periodDays: task.periodDays, fromDate: task.scheduleEffectiveDate };
+                const replaced = segment && Number(segment.periodDays || 0) === 0 && Number(next.periodDays || 0) === 0
+                    && segment.untilDate && segment.untilDate === next.fromDate;
+                return !replaced || completed.has(segment.startDate);
+            });
+        }
+    }
+
+    static getScheduledReportRepair(tasks) {
+        if (!tasks.length) return null;
+        const day = value => {
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(value || '')) return NaN;
+            const time = Date.parse(value);
+            return Number.isFinite(time) && new Date(time).toISOString().slice(0, 10) === value ? time / 86400000 : NaN;
+        };
+        const plans = new Map();
+        for (const task of tasks) {
+            const previous = Array.isArray(task.scheduleHistory) ? task.scheduleHistory : [];
+            const current = { startDate: task.startDate, fromDate: task.scheduleEffectiveDate, periodDays: task.periodDays };
+            const segments = [...previous, current].filter(Boolean).map(s => ({
+                start: day(s.startDate), from: day(s.fromDate || s.startDate), until: s.untilDate == null ? Infinity : day(s.untilDate),
+                days: Math.max(0, parseInt(s.periodDays, 10) || 0)
+            })).filter(s => Number.isFinite(s.start) && Number.isFinite(s.from) && !Number.isNaN(s.until));
+            if (segments.length) plans.set(String(task.id), { machineId: task.machineId, segments });
+        }
+        return record => {
+            if (record?.taskId == null || record.isManualGuide || record.isSudden || record.scheduledPeriodDays != null) return;
+            const plan = plans.get(String(record.taskId));
+            if (!plan || (record.machineId && String(record.machineId) !== String(plan.machineId))) return;
+            const { segments } = plan;
+            // A lone one-off can be completed late without an explicit scheduled date.
+            const lone = segments.length === 1 && segments[0].days === 0;
+            const due = !record.scheduledDate && lone ? segments[0].start : day(record.scheduledDate || record.date);
+            const match = segments.find(s => due >= s.start && due >= s.from && due < s.until
+                && (s.days === 0 ? due === s.start : (due - s.start) % s.days === 0));
+            if (!match) return;
+            record.scheduledPeriodDays = record.isSingleMaintenance || record.historyType === 'singleMaintenance' ? 0 : match.days;
+            if (record.scheduledPeriodDays === 0) {
+                record.isSingleMaintenance = true;
+                record.historyType = 'singleMaintenance';
+            }
+        };
+    }
+
+    static parseLaborRate(value) {
+        if (value == null || String(value).trim() === '') return null;
+        const rate = Number(value);
+        return Number.isFinite(rate) && rate >= 0 ? rate : null;
+    }
+
+    static notebookBucketRows(day, bucket) {
+        const value = day?.[bucket];
+        return Array.isArray(value) ? value : (Array.isArray(value?.rows) ? value.rows : []);
+    }
+
+    static clearSuddenHistoryLinks(department, matches) {
+        const links = [];
+        for (const [date, day] of Object.entries(department.shiftNotebooks || {})) {
+            for (const bucket of ['sharedRows', 'early', 'late', 'night']) {
+                for (const row of MaintenanceStore.notebookBucketRows(day, bucket)) {
+                    const id = String(row?.suddenHistoryId ?? '');
+                    if ((!row?.suddenRegistered && !id) || !matches(id)) continue;
+                    links.push({ date, bucket, rowId: row.id, row, historyId: row.suddenHistoryId, registered: row.suddenRegistered });
+                    row.suddenHistoryId = '';
+                    row.suddenRegistered = false;
+                }
+            }
+        }
+        return links;
+    }
+
+    static restoreSuddenHistoryLinks(department, links) {
+        for (const link of links) {
+            const rows = MaintenanceStore.notebookBucketRows(department.shiftNotebooks?.[link.date], link.bucket);
+            const row = rows.includes(link.row) ? link.row : rows.find(item => link.rowId != null && link.rowId !== '' && item?.id === link.rowId);
+            if (row && !row.suddenHistoryId && !row.suddenRegistered) {
+                row.suddenHistoryId = link.historyId;
+                row.suddenRegistered = link.registered;
+            }
+        }
+    }
+
+    static parsePartMasterPrice(value, unit = '個') {
+        const input = String(value ?? '').normalize('NFKC').trim();
+        if (!input) return { raw: '', price: 0 };
+        const fields = input.split('/').map(field => field.trim());
+        const number = /^(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i;
+        if (fields.length > 2 || fields.some(field => !number.test(field))) return null;
+        const [amount, weightKg] = fields.map(field => Number(field.replace(/,/g, '')));
+        if (!Number.isFinite(amount) || (fields.length === 2 && (!(weightKg > 0) || !Number.isFinite(weightKg * 1000)))) return null;
+        const gramsPerUnit = MaintenanceStore.partUnitFactor(unit, 'g');
+        const price = fields.length === 2 && gramsPerUnit !== null ? amount / (weightKg * 1000) * gramsPerUnit : amount;
+        return Number.isFinite(price) ? { raw: fields.map(field => field.replace(/,/g, '')).join('/'), price, amount, weightKg } : null;
+    }
+
+    static normalizeDepartmentUnits(department, repairReportType = null) {
         const normalize = (item, kind) => {
             if (!item || typeof item !== 'object') return;
             const unit = String(item.unit || '').normalize('NFKC').trim().toLowerCase();
+            const kilograms = ['kg', 'キログラム'].includes(unit);
+            const rawPrice = kind === 'master' && MaintenanceStore.parsePartMasterPrice(item.priceRaw, kilograms ? 'g' : item.unit);
+            if (rawPrice?.raw) {
+                const missingPrice = item.price == null || String(item.price).trim() === '';
+                const usedGramPrice = rawPrice.weightKg && Number(item.price) === rawPrice.amount / (rawPrice.weightKg * 1000);
+                if (missingPrice || usedGramPrice || (kilograms && rawPrice.weightKg) || rawPrice.raw !== String(item.priceRaw).trim()) {
+                    item.price = rawPrice.price;
+                }
+                item.priceRaw = rawPrice.raw;
+            }
             if (unit === 'pcs') item.unit = '個';
-            if (!['kg', 'キログラム'].includes(unit)) return;
+            if (!kilograms) return;
             const scale = (key, factor) => {
                 if (item[key] == null || String(item[key]).trim() === '') return;
                 const value = Number(item[key]);
@@ -680,14 +871,21 @@ class MaintenanceStore {
             if (kind === 'movement') ['quantity', 'delta', 'before', 'after'].forEach(key => scale(key, 1000));
             else {
                 (kind === 'master' ? ['stock', 'minStock'] : ['count', 'qty']).forEach(key => scale(key, 1000));
-                scale('price', 1 / 1000);
-                if (item.priceRaw != null && String(item.priceRaw).trim() !== '') {
-                    scale('priceRaw', 1 / 1000); item.priceRaw = String(item.priceRaw);
+                if (!rawPrice?.weightKg) {
+                    scale('price', 1 / 1000);
+                    if (item.priceRaw != null && String(item.priceRaw).trim() !== '') {
+                        scale('priceRaw', 1 / 1000); item.priceRaw = String(item.priceRaw);
+                    }
                 }
             }
             item.unit = 'g'; // Unit itself is the idempotence marker; new legacy imports are also converted.
         };
-        const record = item => (item?.replacedParts || []).forEach(part => normalize(part, 'part'));
+        // Apply the same history migrations to live records, import-undo copies and their reference signatures.
+        const normalizeReplacements = item => (item?.replacedParts || []).forEach(part => normalize(part, 'part'));
+        const record = item => {
+            repairReportType?.(item);
+            normalizeReplacements(item);
+        };
         (department.history || []).forEach(record);
         (department.partsMaster || []).forEach(item => normalize(item, 'master'));
         (department.partStockMovements || []).forEach(item => normalize(item, 'movement'));
@@ -702,7 +900,11 @@ class MaintenanceStore {
                         if (Array.isArray(references)) {
                             for (const [collection, item] of references) {
                                 if (collection === 'stock') normalize(item, 'movement');
-                                else { record(item); (item?.parts || []).forEach(part => normalize(part, 'part')); }
+                                else {
+                                    if (collection === 'history') repairReportType?.(item);
+                                    normalizeReplacements(item);
+                                    (item?.parts || []).forEach(part => normalize(part, 'part'));
+                                }
                             }
                             change.references = JSON.stringify(references);
                         }
@@ -1109,6 +1311,15 @@ class MaintenanceStore {
                     this.lastSuccessfulSaveAt = savedAt;
                     if (this.data === entry.dataRef) {
                         this.data.settings = { ...(this.data.settings || {}), lastSuccessfulSaveAt: savedAt };
+                        if (entry.departmentChange) {
+                            this.applyDepartmentSelection(this.data, entry.departmentChange);
+                            // Autosaves queued during the write still contain the previous department.
+                            for (const pending of this._saveQueue) {
+                                if (pending.dataRef !== entry.dataRef) continue;
+                                this.applyDepartmentSelection(pending.snapshot, entry.departmentChange);
+                                if (pending.departmentChange) pending.snapshot.currentDepartmentId = pending.departmentChange.id;
+                            }
+                        }
                     }
                     if (this._durableImageRefBySource.size) {
                         const currentSources = this.collectImageDataUrls(this.data);
@@ -1196,10 +1407,24 @@ class MaintenanceStore {
         }
     }
 
+    applyDepartmentSelection(state, { id, name }) {
+        if (name && !state.departments.some(dept => dept.id === id)) {
+            state.departments.push({ id, name });
+            state.deptData[id] = {
+                machines: [], tasks: [], history: [], partsMaster: [], archivedWorkers: [], archivedTasks: [],
+                skillEvaluations: {}, manualSkills: [], worktimeMemo: ''
+            };
+        }
+        state.currentDepartmentId = id;
+    }
+
     save(options = {}) {
         // Existing synchronous mutators may request saves during a form edit.
         // The caller of runAtomicSaveBatch observes the single final result.
-        if (this._atomicSaveBatch) return Promise.resolve();
+        if (this._atomicSaveBatch) {
+            if (options.departmentChange) return Promise.reject(new Error('保存中です。完了してから部署を切り替えてください。'));
+            return Promise.resolve();
+        }
         const backend = this.getActiveSaveBackend();
         const dataRef = this.data;
         const revision = ++this._saveRequestedRevision;
@@ -1207,6 +1432,13 @@ class MaintenanceStore {
         try {
             if (this._rejectedSaveDataRefs.has(dataRef)) throw new Error('失敗した取込データは保存できません。');
             snapshot = this.cloneSaveSnapshot();
+            if (options.departmentChange) {
+                const { id, name } = options.departmentChange;
+                const exists = snapshot.departments.some(dept => String(dept.id) === String(id));
+                if (!name && !exists) throw new Error('切替先の部署が見つかりません。');
+                if (name && exists) throw new Error('部署IDが重複しました。もう一度作成してください。');
+                this.applyDepartmentSelection(snapshot, options.departmentChange);
+            }
             const issues = this.getStoredDataShapeIssues(snapshot);
             if (issues.length) {
                 const details = issues.slice(0, 3).join('、');
@@ -1222,7 +1454,7 @@ class MaintenanceStore {
         }
         return new Promise((resolve, reject) => {
             const last = this._saveQueue[this._saveQueue.length - 1];
-            if (last && last.backend === backend && last.dataRef === dataRef) {
+            if (last && last.backend === backend && last.dataRef === dataRef && !last.departmentChange && !options.departmentChange) {
                 last.snapshot = snapshot;
                 last.revision = revision;
                 last.importTransaction ||= !!options.importTransaction;
@@ -1230,7 +1462,7 @@ class MaintenanceStore {
                 last.waiters.push({ resolve, reject });
             } else {
                 this._saveQueue.push({
-                    backend, dataRef, snapshot, revision,
+                    backend, dataRef, snapshot, revision, departmentChange: options.departmentChange,
                     importTransaction: !!options.importTransaction,
                     discardQueuedOnFailure: !!options.discardQueuedOnFailure,
                     waiters: [{ resolve, reject }]
@@ -1521,24 +1753,63 @@ class MaintenanceStore {
     }
 
     // --- Parts Master & Aliases ---
+    static normalizePartText(value) {
+        const text = String(value ?? '').replace(/　/g, ' ')
+            .replace(/[\uFF61-\uFF9F]+/g, kana => kana.normalize('NFKC'));
+        return MaintenanceStore.toHalfWidthLower(text);
+    }
+
+    static partIdentityKey(name, model) {
+        return JSON.stringify([MaintenanceStore.normalizePartText(name), MaintenanceStore.normalizePartText(model)]);
+    }
+
     getPartMaster(name, model) {
         if (!this.activeData.partsMaster) this.activeData.partsMaster = [];
-        // Canonical check: If this (name, model) is a seed of another master, redirect to that master
-        return this.activeData.partsMaster.find(m => 
-            (m.name === name && m.model === model) || 
-            (m.seeds && m.seeds.some(s => s.name === name && s.model === model))
-        );
+        const masters = this.activeData.partsMaster;
+        const exact = masters.find(m => m.name === name && (m.model || '') === (model || ''));
+        if (exact || !name) return exact;
+        const normalize = MaintenanceStore.normalizePartText;
+        const partName = normalize(name), partModel = normalize(model);
+        const matches = part => normalize(part.name) === partName && normalize(part.model) === partModel;
+        return masters.find(matches) || masters.find(m => m.seeds?.some(matches));
+    }
+
+    getPartUsageMaster(name, model) {
+        let master = this.getPartMaster(name, model);
+        const seen = new Set();
+        let lastReplacement;
+        while (master && !seen.has(master)) {
+            seen.add(master);
+            const key = MaintenanceStore.partIdentityKey(master.name, master.model);
+            const next = master.replacedBy ? this.getPartMaster(master.replacedBy.name, master.replacedBy.model)
+                : this.activeData.partsMaster.find(m => m !== master && m.seeds?.some(seed =>
+                    seed?.name && MaintenanceStore.partIdentityKey(seed.name, seed.model) === key));
+            if (!next) break;
+            if (master.replacedBy) lastReplacement = next;
+            if (seen.has(next)) return lastReplacement || master;
+            master = next;
+        }
+        return master;
     }
 
     getPartStockMovements(name, model) {
         if (!Array.isArray(this.activeData.partStockMovements)) this.activeData.partStockMovements = [];
         const master = this.getPartMaster(name, model);
-        const identities = new Set([
-            `${master?.name ?? name}___${master?.model ?? model ?? ''}`,
-            ...((master?.seeds || []).map(seed => `${seed.name || ''}___${seed.model || ''}`))
-        ]);
+        const identities = new Set([MaintenanceStore.partIdentityKey(master?.name ?? name, master?.model ?? model)]);
+        for (const seed of master?.seeds || []) {
+            if (seed?.name) identities.add(MaintenanceStore.partIdentityKey(seed.name, seed.model));
+        }
+        const matchesBySpelling = new Map();
         return this.activeData.partStockMovements
-            .filter(item => identities.has(`${item.partName || ''}___${item.partModel || ''}`))
+            .filter(item => {
+                const spelling = JSON.stringify([item.partName, item.partModel || '']);
+                if (!matchesBySpelling.has(spelling)) {
+                    const matches = identities.has(MaintenanceStore.partIdentityKey(item.partName, item.partModel))
+                        && (!master || this.getPartMaster(item.partName, item.partModel) === master);
+                    matchesBySpelling.set(spelling, matches);
+                }
+                return matchesBySpelling.get(spelling);
+            })
             .sort((left, right) => String(right.occurredAt || right.date || '').localeCompare(String(left.occurredAt || left.date || '')));
     }
 
@@ -1559,51 +1830,215 @@ class MaintenanceStore {
             unit: options.unit || master.unit || '個',
             reason: String(options.reason || (Number(delta) > 0 ? '入庫' : '出庫')).slice(0, 100),
             source: String(options.source || 'manual'),
-            sourceId: String(options.sourceId || ''),
+            sourceId: String(options.sourceId ?? ''),
             date: String(options.date || '').slice(0, 10),
             occurredAt
         };
         this.activeData.partStockMovements.push(movement);
         return movement;
     }
-    updatePartMaster(name, model, updates, isSubstitute = false) {
+
+    applyAliasStockMovement(target, alias, mode, restoring, sourceId) {
+        const quantity = Number(alias.stock || 0);
+        const now = new Date();
+        const options = { source: restoring ? 'alias-restore' : 'alias-merge', sourceId, date: MaintenanceStore.toLocalDateString(now), occurredAt: now.toISOString() };
+        const action = restoring ? '名寄せの取消' : '名寄せ';
+        const delta = restoring ? -quantity : quantity;
+        if (mode === 'sum') {
+            const before = Number(target.stock || 0);
+            target.stock = Number((before + delta).toFixed(3));
+            this.recordPartStockMovement(target, delta, before, target.stock, { ...options, reason: `${action}（${alias.name} の在庫を移動）` });
+        }
+        const reason = mode === 'sum' ? '正式カードとの在庫移動' : '二重登録分の調整';
+        this.recordPartStockMovement(alias, -delta, restoring ? 0 : quantity, restoring ? quantity : 0, { ...options, reason: `${action}（${reason}）` });
+    }
+
+    mergePartAliasCards(name, model, choices) {
+        const target = this.getPartMaster(name, model);
+        const masters = this.activeData.partsMaster;
+        const keyOf = part => MaintenanceStore.partIdentityKey(part.name, part.model);
+        const seeds = new Set((target.seeds || []).map(keyOf));
+        const sourceId = this.generateId();
+        const detail = { canonical: { name: target.name, model: target.model }, deletedParts: [], stockModes: [], inheritedAliases: [] };
+        const reconcile = part => {
+            const balance = this.getPartStockMovements(part.name, part.model).reduce((sum, move) => sum + Number(move.delta || 0), 0);
+            const stock = Number(part.stock || 0);
+            this.recordPartStockMovement(part, stock - balance, balance, stock, {
+                source: 'alias-balance', sourceId, date: MaintenanceStore.toLocalDateString(), reason: '名寄せ前の帳簿残高を登録'
+            });
+        };
+        reconcile(target);
+        for (const choice of choices) {
+            // Match the exact physical card selected, even when several older spellings coexist.
+            const alias = masters.find(part => part.name === choice.name && (part.model || '') === (choice.model || ''));
+            if (!alias || alias === target || !seeds.has(keyOf(alias)) || !['sum', 'duplicate'].includes(choice.mode)
+                || Number(alias.stock || 0) !== choice.stock || (alias.unit || '個') !== choice.unit) {
+                throw new Error('名寄せ元の在庫が変わりました。部品カードを開き直して残数を確認してください。');
+            }
+            if ((alias.unit || '個') !== (target.unit || '個')) throw new Error('名寄せするカードの管理単位をそろえてください。');
+            reconcile(alias);
+            this.applyAliasStockMovement(target, alias, choice.mode, false, sourceId);
+            if (target.replacedBy && this.getPartMaster(target.replacedBy.name, target.replacedBy.model) === alias) {
+                detail.previousReplacement ??= target.replacedBy;
+                if (alias.replacedBy) target.replacedBy = { ...alias.replacedBy };
+                else delete target.replacedBy;
+                detail.mergedReplacement = target.replacedBy || null;
+            }
+            detail.deletedParts.push(alias);
+            detail.stockModes.push(choice.mode);
+            for (const seed of alias.seeds || []) {
+                if (seeds.has(keyOf(seed)) || keyOf(seed) === keyOf(target)) continue;
+                seeds.add(keyOf(seed));
+                target.seeds.push({ ...seed });
+                detail.inheritedAliases.push({ ...seed });
+            }
+            masters.splice(masters.indexOf(alias), 1);
+        }
+        return detail;
+    }
+
+    restorePartAliasCards(detail) {
+        const masters = this.activeData.partsMaster;
+        const same = (a, b) => a.name === b.name && (a.model || '') === (b.model || '');
+        const target = masters.find(part => same(part, detail.canonical || {}));
+        const sourceId = this.generateId();
+        let restored = 0;
+        for (const [index, alias] of detail.deletedParts.entries()) {
+            const mode = detail.stockModes?.[index];
+            if (masters.some(part => same(part, alias))) {
+                if (mode) throw new Error('同じ部品カードが既に存在します。在庫を確認してください。');
+                continue;
+            }
+            if (mode) {
+                if (!target || (target.unit || '個') !== (alias.unit || '個')) throw new Error('正式カードの在庫と管理単位を確認してください。');
+                this.applyAliasStockMovement(target, alias, mode, true, sourceId);
+            }
+            masters.push(this.cloneStoredData(alias));
+            restored++;
+        }
+        if (target && detail.inheritedAliases?.length) {
+            target.seeds = (target.seeds || []).filter(seed => !detail.inheritedAliases.some(added => same(added, seed)));
+        }
+        if (target && detail.previousReplacement && ((!target.replacedBy && !detail.mergedReplacement)
+            || (target.replacedBy && detail.mergedReplacement && same(target.replacedBy, detail.mergedReplacement)))) {
+            target.replacedBy = { ...detail.previousReplacement };
+        }
+        return restored;
+    }
+
+    setPartSubstitute(name, model, updates, transferQuantity = 0) {
+        const source = this.getPartMaster(name, model) || { name, model, stock: 0, unit: '個' };
+        const newName = String(updates.name || '').trim();
+        const newModel = String(updates.model || '').trim();
+        if (!newName || !newModel) throw new Error('新しい部品名と型番を入力してください。');
+        let target = this.getPartMaster(newName, newModel);
+        if (target === source || (MaintenanceStore.toHalfWidthLower(newName) === MaintenanceStore.toHalfWidthLower(String(source.name || ''))
+            && MaintenanceStore.toHalfWidthLower(newModel) === MaintenanceStore.toHalfWidthLower(String(source.model || '')))) {
+            throw new Error('新しい型番には旧型番と異なる部品を指定してください。');
+        }
+        const seen = new Set();
+        let successor = target;
+        while (successor) {
+            if (successor === source || seen.has(successor)) throw new Error('代替品の指定が循環しています。型番を確認してください。');
+            seen.add(successor);
+            const link = successor.replacedBy;
+            successor = link && this.getPartMaster(link.name, link.model);
+        }
+        const amount = Number(transferQuantity);
+        const before = Number(source.stock ?? 0);
+        if (!Number.isFinite(amount) || amount < 0 || Number(amount.toFixed(3)) !== amount
+            || !Number.isFinite(before) || amount > Math.max(0, before)) {
+            throw new Error('移す数量は旧型番の在庫の範囲で、小数第3位までで入力してください。');
+        }
+        const unit = source.unit || '個';
+        if (amount > 0 && target && (target.unit || '個') !== unit) throw new Error('在庫を移すには、新旧の管理単位をそろえてください。');
+        const targetBefore = Number(target?.stock ?? 0);
+        if (!Number.isFinite(targetBefore)) throw new Error('新型番の在庫数を確認してください。');
+        if (updates.price != null && (!Number.isFinite(updates.price) || updates.price < 0)) throw new Error('単価は0以上の数値で入力してください。');
+
+        const masters = this.activeData.partsMaster;
+        if (!masters.includes(source)) masters.push(source);
+        if (!target) {
+            target = {
+                name: newName, model: newModel, unit, stock: 0, minStock: source.minStock ?? 0,
+                shelf: source.shelf || '', supplier: source.supplier || '', remarks: source.remarks || '',
+                price: source.price ?? null, priceRaw: source.priceRaw ?? ''
+            };
+            masters.push(target);
+            this.clearPartDeletion(target);
+        }
+        if (updates.price != null) {
+            target.price = updates.price;
+            target.priceRaw = String(updates.price);
+        }
+        const keepSourceAlert = updates.keepSourceAlert ?? source.replacedBy?.keepSourceAlert;
+        source.replacedBy = { name: target.name, model: target.model, ...(keepSourceAlert ? { keepSourceAlert: true } : {}) };
+        if (!amount) return;
+        source.stock = Number((before - amount).toFixed(3));
+        target.stock = Number((targetBefore + amount).toFixed(3));
+        const now = new Date();
+        const movement = { source: 'substitute', sourceId: this.generateId(), date: MaintenanceStore.toLocalDateString(now), occurredAt: now.toISOString() };
+        this.recordPartStockMovement(source, -amount, before, source.stock, { ...movement, reason: `型番切替（${target.name} [${target.model}] へ）` });
+        this.recordPartStockMovement(target, amount, targetBefore, target.stock, { ...movement, reason: `型番切替（${source.name} [${source.model}] から）` });
+    }
+
+    getRecordedPartUnits(name, model, master = this.getPartMaster(name, model)) {
+        const units = new Set();
+        if (!name) return units;
+        const key = MaintenanceStore.partIdentityKey(name, model);
+        const matches = (otherName, otherModel) => master ? this.getPartMaster(otherName, otherModel) === master
+            : MaintenanceStore.partIdentityKey(otherName, otherModel) === key;
+        for (const move of this.activeData.partStockMovements || []) {
+            if (matches(move.partName, move.partModel)) units.add(move.unit || '個');
+        }
+        for (const record of this.activeData.history || []) {
+            for (const part of record.replacedParts || []) {
+                if (matches(part.name, part.model)) units.add(part.unit || '個');
+            }
+        }
+        return units;
+    }
+
+    getPartMasterUnitError(name, model, unit) {
+        if (!name || !unit) return '';
+        const master = this.getPartMaster(name, model);
+        const incompatible = oldUnit => MaintenanceStore.partUnitFactor(oldUnit, unit) === null;
+        if (master && !incompatible(master.unit)) return '';
+        const units = this.getRecordedPartUnits(name, model, master);
+        const inUse = master ? !!(Number(master.stock) || units.size) : [...units].some(incompatible);
+        return inUse
+            ? `部品「${name}」には在庫または入出庫・使用履歴があります。「${unit}」には換算できないため、管理単位を変更できません。` : '';
+    }
+
+    static partMasterInGrams(master) {
+        if (!master || MaintenanceStore.partUnitFactor(master.unit, 'g') !== 1000) return master;
+        const converted = { ...master };
+        MaintenanceStore.normalizeDepartmentUnits({ partsMaster: [converted] });
+        return converted;
+    }
+
+    updatePartMaster(name, model, updates, isSubstitute = false, transferQuantity = 0) {
         if (!this.activeData.partsMaster) this.activeData.partsMaster = [];
-        const index = this.activeData.partsMaster.findIndex(m => m.name === name && m.model === model);
-        
         if (isSubstitute) {
-            // New case: Changing (name, model) to a SUBSTITUTE (newName, newModel)
-            const oldMaster = this.getPartMaster(name, model);
-            const seeds = oldMaster ? (oldMaster.seeds || []) : [];
-            if (oldMaster) {
-                // Remove old master as a separate entry
-                this.activeData.partsMaster = this.activeData.partsMaster.filter(m => m !== oldMaster);
-                // Add the old identity to seeds
-                seeds.push({ name: oldMaster.name, model: oldMaster.model });
-            } else {
-                seeds.push({ name, model });
-            }
-            
-            // Upsert into NEW identity
-            const newIndex = this.activeData.partsMaster.findIndex(m => m.name === updates.name && m.model === updates.model);
-            if (newIndex !== -1) {
-                const combinedSeeds = [...new Set([...(this.activeData.partsMaster[newIndex].seeds || []), ...seeds])];
-                this.activeData.partsMaster[newIndex] = { ...this.activeData.partsMaster[newIndex], ...updates, seeds: combinedSeeds };
-            } else {
-                this.activeData.partsMaster.push({ ...updates, seeds });
-            }
+            this.setPartSubstitute(name, model, updates, transferQuantity);
         } else {
             // Normal update (price, supplier, stock, minStock etc)
+            updates = MaintenanceStore.partMasterInGrams(updates);
+            const unitError = this.getPartMasterUnitError(name, model, updates.unit);
+            if (unitError) throw new Error(unitError);
             const target = this.getPartMaster(name, model);
             if (target) {
                 const idx = this.activeData.partsMaster.indexOf(target);
-                const beforeStock = parseFloat(this.activeData.partsMaster[idx].stock) || 0;
+                const current = updates.unit && MaintenanceStore.partUnitFactor(updates.unit, 'g') === 1
+                    ? MaintenanceStore.partMasterInGrams(target) : target;
+                const beforeStock = parseFloat(current.stock) || 0;
                 const afterStock = updates.stock !== undefined ? parseFloat(updates.stock) || 0 : beforeStock;
-                this.activeData.partsMaster[idx] = { 
-                    ...this.activeData.partsMaster[idx], 
+                this.activeData.partsMaster[idx] = {
+                    ...current,
                     ...updates,
                     stock: afterStock,
-                    minStock: updates.minStock !== undefined ? parseFloat(updates.minStock) || 0 : this.activeData.partsMaster[idx].minStock,
-                    unit: updates.unit || this.activeData.partsMaster[idx].unit || '個'
+                    minStock: updates.minStock !== undefined ? parseFloat(updates.minStock) || 0 : current.minStock,
+                    unit: updates.unit || current.unit || '個'
                 };
                 const stockDelta = Math.round((afterStock - beforeStock) * 1000) / 1000;
                 if (updates.stock !== undefined && stockDelta) {
@@ -1621,6 +2056,7 @@ class MaintenanceStore {
                     unit: updates.unit || '個'
                 };
                 this.activeData.partsMaster.push(created);
+                this.clearPartDeletion(created);
                 if (created.stock) {
                     this.recordPartStockMovement(created, created.stock, 0, created.stock, {
                         source: 'manual',
@@ -1632,17 +2068,35 @@ class MaintenanceStore {
         this.save();
     }
 
-    /**
-     * Adjusts the stock of a part by a given delta (positive for restock, negative for use)
-     */
+    static partUnitFactor(from, to) {
+        const normalize = unit => {
+            const value = String(unit || '個').normalize('NFKC').trim().toLowerCase();
+            if (['個', 'コ', 'pcs'].includes(value)) return '個';
+            if (value === 'グラム') return 'g';
+            if (value === 'キログラム') return 'kg';
+            return value;
+        };
+        const source = normalize(from), target = normalize(to);
+        if (source === target) return 1;
+        if (source === 'kg' && target === 'g') return 1000;
+        if (source === 'g' && target === 'kg') return 0.001;
+        return null;
+    }
+
+    static stockQuantity(master, quantity, unit = master.unit) {
+        const factor = MaintenanceStore.partUnitFactor(unit, master.unit);
+        if (factor === null) {
+            throw new Error(`部品「${master.name}」の在庫単位は「${master.unit || '個'}」です。「${unit || '個'}」は換算できません。使用単位を訂正してください。`);
+        }
+        return quantity * factor;
+    }
+
     adjustStock(name, model, delta, options = {}) {
         const master = this.getPartMaster(name, model);
         if (master) {
             const idx = this.activeData.partsMaster.indexOf(master);
             const currentStock = parseFloat(this.activeData.partsMaster[idx].stock) || 0;
-            const scale = unit => ['kg', 'キログラム'].includes(String(unit || '').normalize('NFKC').toLowerCase()) ? 1000 : ['g', 'グラム'].includes(String(unit || '').normalize('NFKC').toLowerCase()) ? 1 : null;
-            const from = scale(options.unit), to = scale(master.unit);
-            const safeDelta = Math.round((parseFloat(delta) || 0) * (from && to ? from / to : 1) * 1000) / 1000;
+            const safeDelta = Math.round(MaintenanceStore.stockQuantity(master, parseFloat(delta) || 0, options.unit) * 1000) / 1000;
             const newStock = currentStock + safeDelta;
             this.activeData.partsMaster[idx].stock = Math.round(newStock * 1000) / 1000;
             if (safeDelta) {
@@ -1654,14 +2108,20 @@ class MaintenanceStore {
         return false;
     }
 
+    static partReorderReplacement(part) {
+        const replacement = part?.replacedBy;
+        return replacement?.name && !replacement.keepSourceAlert ? replacement : null;
+    }
+
+    static isPartLowStock(part) {
+        const min = Number(part?.minStock) || 0;
+        return min > 0 && (Number(part.stock) || 0) <= min && !MaintenanceStore.partReorderReplacement(part);
+    }
+
     getLowStockParts() {
-        if (!this.activeData.partsMaster) return [];
-        return this.activeData.partsMaster.filter(m => {
-            if (this.isPartArchived(m.name, m.model)) return false;
-            const stock = parseFloat(m.stock) || 0;
-            const min = parseFloat(m.minStock) || 0;
-            return min > 0 && stock <= min;
-        });
+        const retired = this.getRetiredPartFilter();
+        return (this.activeData.partsMaster || []).filter(part => !retired(part.name, part.model)
+            && MaintenanceStore.isPartLowStock(part));
     }
 
 
@@ -1673,6 +2133,23 @@ class MaintenanceStore {
     // --- Machines ---
     getMachines(includeDeleted = false) {
         return includeDeleted ? this.activeData.machines : this.activeData.machines.filter(m => !m.deleted);
+    }
+
+    static machineModelKey(model) {
+        const key = MaintenanceStore.toHalfWidthLower(String(model ?? '').replace(/　/g, ' '));
+        return ['空欄', '無し', '無', 'なし', 'ナシ', '-', '?'].includes(key) ? '' : key;
+    }
+
+    getOtherSameModelMachineIds(machine, machines = this.getMachines(true)) {
+        const model = MaintenanceStore.machineModelKey(machine?.model);
+        const ids = new Set();
+        if (!model) return ids;
+        for (const other of machines) {
+            if (String(other.id) !== String(machine.id) && MaintenanceStore.machineModelKey(other.model) === model) {
+                ids.add(String(other.id));
+            }
+        }
+        return ids;
     }
 
     addMachine(name, model, remarks = '', photo = '', category = '', lineNo = '', manufacturer = '') {
@@ -1694,18 +2171,28 @@ class MaintenanceStore {
     }
 
     hardDeleteMachine(id) {
-        if (this.activeData.machines) {
-            this.activeData.machines = this.activeData.machines.filter(m => m.id !== id);
+        const dept = this.activeData;
+        const sameId = value => String(value) === String(id);
+        const machine = dept.machines.find(m => sameId(m.id));
+        if (!machine) return;
+        for (const record of [...dept.history, ...(dept.manualGuideDrafts || [])]) {
+            if (!sameId(record.machineId)) continue;
+            record.retiredMachineId = machine.id;
+            record.machineName = machine.name;
+            record.machineModel = machine.model || '';
+            record.lineNo ||= machine.lineNo || '';
+            record.machineCategory ||= machine.category || '';
         }
-        // Optionally delete associated tasks/history if desired, 
-        // but user only asked to delete it from archive.
-        // For machines, archive is just the deleted flag.
-        this.activeData.tasks = this.activeData.tasks.filter(t => t.machineId !== id);
+        for (const task of dept.tasks) {
+            if (sameId(task.machineId)) this.freezeTaskContentInHistory(task.id);
+        }
+        dept.tasks = dept.tasks.filter(t => !sameId(t.machineId));
+        dept.machines = dept.machines.filter(m => !sameId(m.id));
         this.save();
     }
 
     updateMachine(id, updates) {
-        const index = this.activeData.machines.findIndex(m => m.id === id);
+        const index = this.activeData.machines.findIndex(m => String(m.id) === String(id));
         if (index !== -1) {
             this.activeData.machines[index] = { ...this.activeData.machines[index], ...updates };
             this.save();
@@ -1713,17 +2200,11 @@ class MaintenanceStore {
     }
 
     // --- Tasks ---
-    getTasks(machineId = null) {
-        const activeMachineIds = this.activeData.machines.filter(m => !m.deleted).map(m => m.id);
-        let tasks = this.activeData.tasks.filter(t => 
-            !t.deleted && 
-            activeMachineIds.includes(t.machineId) && 
-            !this.isMaintenanceTaskArchived(t.id)
-        );
-        if (machineId) {
-            tasks = tasks.filter(t => t.machineId === machineId);
-        }
-        return tasks;
+    getTasks(machineId = null, { includeArchivedMachines = false } = {}) {
+        const machineIds = new Set(this.getMachines(includeArchivedMachines).map(machine => String(machine.id)));
+        return this.activeData.tasks.filter(task => !task.deleted && machineIds.has(String(task.machineId))
+            && (machineId == null || String(task.machineId) === String(machineId))
+            && !this.isMaintenanceTaskArchived(task.id));
     }
 
     addTask(machineId, content, periodDays, startDate) {
@@ -1732,7 +2213,7 @@ class MaintenanceStore {
             machineId,
             content,
             periodDays: parseInt(periodDays) || 0,
-            startDate: startDate || MaintenanceStore.toLocalDateString(),
+            startDate: startDate ?? MaintenanceStore.toLocalDateString(),
             deleted: false
         };
         this.activeData.tasks.push(task);
@@ -1758,12 +2239,17 @@ class MaintenanceStore {
     }
 
     getWorkers() {
-        const history = this.getHistory();
+        const history = this.activeData.history || [];
         const workerSet = new Set();
+        const deleted = new Set(this.activeData.deletedWorkers || []);
         history.forEach(h => {
-            (h.workers || []).forEach(w => {
-                if(w.trim()) workerSet.add(w.trim());
-            });
+            for (const value of Array.isArray(h.workers) ? h.workers : [h.workers]) {
+                if (typeof value !== 'string') continue;
+                for (const worker of value.split(/[,，、/／;；\r\n]+/)) {
+                    const name = worker.trim();
+                    if (name && !deleted.has(name)) workerSet.add(name);
+                }
+            }
         });
         return Array.from(workerSet).sort();
     }
@@ -1785,6 +2271,7 @@ class MaintenanceStore {
             machineId: record.machineId,
             date: record.date || MaintenanceStore.toLocalDateString(),
             scheduledDate: record.scheduledDate || '',
+            ...(Number.isInteger(record.scheduledPeriodDays) ? { scheduledPeriodDays: record.scheduledPeriodDays } : {}),
             notes: record.notes || '',
             isSudden: !!record.isSudden,
             errorNo: record.errorNo || '',
@@ -1804,6 +2291,8 @@ class MaintenanceStore {
             machineCategory: record.machineCategory || '',
             lineNo: record.lineNo || '', // New: 1-9 line selection
             isFirstTime: record.isFirstTime !== false,
+            ...(record.isFirstTime === false && record.recurrenceGroup?.groupId
+                ? { recurrenceGroup: { ...record.recurrenceGroup } } : {}),
             vendor: record.vendor || '',
             unitPrice: record.unitPrice || '',
             createdAt: new Date().toISOString()
@@ -1815,6 +2304,7 @@ class MaintenanceStore {
 
     // --- Worker Archive Management ---
     toggleWorkerArchive(name) {
+        if (this.isWorkerDeleted(name)) return;
         if (!this.activeData.archivedWorkers) this.activeData.archivedWorkers = [];
         const idx = this.activeData.archivedWorkers.indexOf(name);
         if (idx === -1) {
@@ -1826,13 +2316,19 @@ class MaintenanceStore {
     }
 
     isWorkerArchived(name) {
-        return (this.activeData.archivedWorkers || []).includes(name);
+        return (this.activeData.archivedWorkers || []).includes(name) || this.isWorkerDeleted(name);
+    }
+
+    isWorkerDeleted(name) {
+        return (this.activeData.deletedWorkers || []).includes(name);
     }
 
     hardDeleteWorker(name) {
-        if (this.activeData.archivedWorkers) {
-            this.activeData.archivedWorkers = this.activeData.archivedWorkers.filter(w => w !== name);
-        }
+        const dept = this.activeData;
+        dept.deletedWorkers = [...new Set([...(dept.deletedWorkers || []), name])];
+        dept.archivedWorkers = (dept.archivedWorkers || []).filter(w => w !== name);
+        if (dept.skillEvaluations) delete dept.skillEvaluations[name];
+        if (dept.skillEvaluationHistory) dept.skillEvaluationHistory = dept.skillEvaluationHistory.filter(change => change.worker !== name);
         this.save();
     }
 
@@ -1853,17 +2349,24 @@ class MaintenanceStore {
     }
 
     hardDeleteTask(taskKey) {
-        if (this.activeData.archivedTasks) {
-            this.activeData.archivedTasks = this.activeData.archivedTasks.filter(tk => tk !== taskKey);
-        }
+        const dept = this.activeData;
+        dept.deletedSkillKeys = [...new Set([...(dept.deletedSkillKeys || []), taskKey])];
+        dept.archivedTasks = (dept.archivedTasks || []).filter(key => key !== taskKey);
+        for (const ratings of Object.values(dept.skillEvaluations || {})) delete ratings[taskKey];
+        if (dept.skillEvaluationHistory) dept.skillEvaluationHistory = dept.skillEvaluationHistory.filter(change => change.taskKey !== taskKey);
         this.save();
     }
 
     // --- Parts Archive Management ---
+    getArchivedPartIndex(name, model) {
+        const key = MaintenanceStore.normalizePartText(`${name}::${model || ''}`);
+        return (this.activeData.archivedParts || []).findIndex(value => typeof value === 'string' && MaintenanceStore.normalizePartText(value) === key);
+    }
+
     togglePartArchive(name, model) {
         if (!this.activeData.archivedParts) this.activeData.archivedParts = [];
-        const key = `${name}::${model}`;
-        const idx = this.activeData.archivedParts.indexOf(key);
+        const key = `${name}::${model || ''}`;
+        const idx = this.getArchivedPartIndex(name, model);
         if (idx === -1) {
             this.activeData.archivedParts.push(key);
         } else {
@@ -1873,21 +2376,54 @@ class MaintenanceStore {
     }
 
     isPartArchived(name, model) {
-        const key = `${name}::${model}`;
-        return (this.activeData.archivedParts || []).includes(key);
+        return this.getArchivedPartIndex(name, model) >= 0;
+    }
+
+    getRetiredPartFilter() {
+        const data = this.activeData;
+        if (!data.archivedParts?.length && !data.deletedPartKeys?.length) return () => false;
+        const archived = new Set((data.archivedParts || []).filter(k => typeof k === 'string').map(MaintenanceStore.normalizePartText));
+        const keys = new Set((data.deletedPartKeys || []).map(MaintenanceStore.normalizePartText));
+        const retired = (name, model) => archived.has(MaintenanceStore.normalizePartText(`${name}::${model || ''}`))
+            || keys.has(MaintenanceStore.partIdentityKey(name, model));
+        // A distinct physical card takes precedence over an alias with the same name and model.
+        for (const master of data.partsMaster || []) {
+            if (!master.seeds?.length || !retired(master.name, master.model)) continue;
+            for (const alias of master.seeds) {
+                if (this.getPartMaster(alias.name, alias.model) === master) keys.add(MaintenanceStore.partIdentityKey(alias.name, alias.model));
+            }
+        }
+        return retired;
+    }
+
+    isPartRetired(name, model) {
+        return this.getRetiredPartFilter()(name, model);
+    }
+
+    clearPartDeletion(part) {
+        const data = this.activeData;
+        if (!data.deletedPartKeys?.length) return;
+        const registered = new Set([part, ...(part.seeds || [])].map(p => MaintenanceStore.partIdentityKey(p.name, p.model)));
+        data.deletedPartKeys = data.deletedPartKeys.filter(key => !registered.has(MaintenanceStore.normalizePartText(key)));
     }
 
     hardDeletePart(name, model) {
-        const key = `${name}::${model}`;
-        if (this.activeData.archivedParts) {
-            this.activeData.archivedParts = this.activeData.archivedParts.filter(k => k !== key);
+        const data = this.activeData;
+        const key = MaintenanceStore.partIdentityKey(name, model);
+        const deleted = new Set(data.deletedPartKeys || []);
+        deleted.add(key);
+        const masters = data.partsMaster || [];
+        const target = masters.find(p => p.name === name && (p.model || '') === (model || ''))
+            || masters.find(p => MaintenanceStore.partIdentityKey(p.name, p.model) === key);
+        if (target) {
+            for (const alias of target.seeds || []) {
+                if (this.getPartMaster(alias.name, alias.model) === target) deleted.add(MaintenanceStore.partIdentityKey(alias.name, alias.model));
+            }
+            data.partsMaster = masters.filter(p => p !== target);
         }
-        // Also remove from partsMaster if completely deleting?
-        // Usually, archive means it's still in master but hidden.
-        // Hard delete should probably remove it from master too if the user wants it GONE.
-        if (this.activeData.partsMaster) {
-            this.activeData.partsMaster = this.activeData.partsMaster.filter(m => m.name !== name || m.model !== model);
-        }
+        const archived = this.getArchivedPartIndex(name, model);
+        if (archived >= 0) data.archivedParts.splice(archived, 1);
+        data.deletedPartKeys = [...deleted];
         this.save();
     }
 
@@ -1895,35 +2431,95 @@ class MaintenanceStore {
     toggleMaintenanceTaskArchive(id) {
         if (!this.activeData.archivedMaintenanceTasks) this.activeData.archivedMaintenanceTasks = [];
         this.freezeTaskContentInHistory(id);
-        const idx = this.activeData.archivedMaintenanceTasks.indexOf(id);
-        if (idx === -1) {
-            this.activeData.archivedMaintenanceTasks.push(id);
-        } else {
-            this.activeData.archivedMaintenanceTasks.splice(idx, 1);
-        }
+        if (this.isMaintenanceTaskArchived(id)) {
+            this.activeData.archivedMaintenanceTasks = this.activeData.archivedMaintenanceTasks.filter(value => String(value) !== String(id));
+        } else this.activeData.archivedMaintenanceTasks.push(id);
         this.save();
     }
 
     isMaintenanceTaskArchived(id) {
-        return (this.activeData.archivedMaintenanceTasks || []).includes(id);
+        return (this.activeData.archivedMaintenanceTasks || []).some(value => String(value) === String(id));
     }
 
     freezeTaskContentInHistory(id) {
-        const task = (this.activeData.tasks || []).find(t => t.id === id);
+        const task = (this.activeData.tasks || []).find(t => String(t.id) === String(id));
         if (!task) return;
         (this.activeData.history || []).forEach(h => {
-            if (String(h.taskId) === String(id) && !h.taskContent) {
-                h.taskContent = task.content || '定期メンテナンス';
-            }
+            if (String(h.taskId) !== String(id) || (h.machineId && String(h.machineId) !== String(task.machineId))) return;
+            if (!h.taskContent) h.taskContent = task.content || '定期メンテナンス';
+            if (task.skillKey) h.skillKey = task.skillKey;
         });
+    }
+
+    static preserveTaskSkill(dept, task) {
+        if (task.skillKey) return;
+        const sameTask = record => record.taskId != null && String(record.taskId) === String(task.id)
+            && (!record.machineId || String(record.machineId) === String(task.machineId));
+        const records = (dept.history || []).filter(sameTask);
+        const keyFor = title => `${task.machineId}__${title}`;
+        const currentKey = keyFor(task.content);
+        const stableKey = `schedule:${encodeURIComponent(task.id)}`;
+        const taskIds = new Set((dept.tasks || []).map(other => String(other.id)));
+        const sharedKeys = new Set((dept.tasks || [])
+            .filter(other => other !== task && !other.skillKey && String(other.machineId) === String(task.machineId))
+            .map(other => keyFor(other.content)));
+        for (const h of dept.history || []) {
+            if (sameTask(h) || h.skillKey || taskIds.has(String(h.taskId)) || String(h.machineId) !== String(task.machineId)) continue;
+            if (h.taskContent) sharedKeys.add(keyFor(h.taskContent));
+            sharedKeys.add(keyFor(h.errorContent || h.notes));
+        }
+        const keys = new Set([currentKey]);
+        for (const h of records) {
+            if (h.taskContent && !sharedKeys.has(keyFor(h.taskContent))) keys.add(keyFor(h.taskContent));
+            h.skillKey = stableKey;
+        }
+        // A legacy name can still belong to another plan or an independent report.
+        const updatedRatings = { ...dept.skillEvaluations };
+        for (const [worker, ratings] of Object.entries(updatedRatings)) {
+            const matching = [...keys].filter(key => Object.hasOwn(ratings, key));
+            if (!matching.length) continue;
+            const next = { ...ratings, [stableKey]: ratings[stableKey] ?? ratings[matching[0]] };
+            for (const key of matching) if (!sharedKeys.has(key)) delete next[key];
+            updatedRatings[worker] = next;
+        }
+        if (dept.skillEvaluations) dept.skillEvaluations = updatedRatings;
+        if (dept.skillEvaluationHistory?.length) {
+            const history = dept.skillEvaluationHistory;
+            const retained = history.filter(entry => !keys.has(entry.taskKey) || sharedKeys.has(entry.taskKey));
+            const known = new Set(retained.filter(entry => entry.taskKey === stableKey).map(entry => JSON.stringify([entry.worker, entry.date])));
+            for (const entry of history) {
+                const day = JSON.stringify([entry.worker, entry.date]);
+                if (!keys.has(entry.taskKey) || known.has(day)) continue;
+                known.add(day);
+                retained.push({ ...entry, taskKey: stableKey });
+            }
+            dept.skillEvaluationHistory = retained;
+        }
+        for (const field of ['archivedTasks', 'deletedSkillKeys']) {
+            if (dept[field]?.some(key => keys.has(key))) {
+                dept[field] = [...new Set([...dept[field].filter(key => !keys.has(key) || sharedKeys.has(key)), stableKey])];
+            }
+        }
+        task.skillKey = stableKey;
+    }
+
+    static restoreRenamedTaskSkills(dept) {
+        const tasks = new Map((dept.tasks || []).filter(task => !task.skillKey).map(task => [String(task.id), task]));
+        for (const h of dept.history || []) {
+            const task = tasks.get(String(h.taskId));
+            if (task && h.taskContent && h.taskContent !== task.content && String(h.machineId) === String(task.machineId)) {
+                MaintenanceStore.preserveTaskSkill(dept, task);
+                tasks.delete(String(task.id));
+            }
+        }
     }
 
     softDeleteMaintenanceTask(id) {
         this.freezeTaskContentInHistory(id);
-        const task = (this.activeData.tasks || []).find(t => t.id === id);
+        const task = (this.activeData.tasks || []).find(t => String(t.id) === String(id));
         if (task) task.deleted = true;
         if (this.activeData.archivedMaintenanceTasks) {
-            this.activeData.archivedMaintenanceTasks = this.activeData.archivedMaintenanceTasks.filter(x => x !== id);
+            this.activeData.archivedMaintenanceTasks = this.activeData.archivedMaintenanceTasks.filter(x => String(x) !== String(id));
         }
         this.save();
     }
@@ -1931,14 +2527,18 @@ class MaintenanceStore {
     hardDeleteMaintenanceTask(id) {
         this.freezeTaskContentInHistory(id);
         if (this.activeData.archivedMaintenanceTasks) {
-            this.activeData.archivedMaintenanceTasks = this.activeData.archivedMaintenanceTasks.filter(x => x !== id);
+            this.activeData.archivedMaintenanceTasks = this.activeData.archivedMaintenanceTasks.filter(x => String(x) !== String(id));
         }
         if (this.activeData.tasks) {
-            const task = this.activeData.tasks.find(t => t.id === id);
-            if (task && (parseInt(task.periodDays) || 0) <= 0) {
+            const task = this.activeData.tasks.find(t => String(t.id) === String(id));
+            const referenced = record => record.taskId != null && String(record.taskId) === String(id);
+            if (task && (parseInt(task.periodDays) || 0) <= 0
+                && ((this.activeData.history || []).some(referenced) || (this.activeData.manualGuideDrafts || []).some(referenced))) {
+                // History editors still use this task to resolve legacy completion dates.
                 task.deleted = true;
+                task.scheduleCancelled = true;
             } else {
-                this.activeData.tasks = this.activeData.tasks.filter(t => t.id !== id);
+                this.activeData.tasks = this.activeData.tasks.filter(t => String(t.id) !== String(id));
             }
         }
         this.save();
@@ -1947,7 +2547,7 @@ class MaintenanceStore {
     // --- Guide (Procedure) Archive Management ---
     toggleGuideArchive(id) {
         if (!this.activeData.archivedGuides) this.activeData.archivedGuides = [];
-        const idx = this.activeData.archivedGuides.indexOf(id);
+        const idx = this.activeData.archivedGuides.findIndex(key => String(key) === String(id));
         if (idx === -1) {
             this.activeData.archivedGuides.push(id);
         } else {
@@ -1957,15 +2557,15 @@ class MaintenanceStore {
     }
 
     isGuideArchived(id) {
-        return (this.activeData.archivedGuides || []).includes(id);
+        return (this.activeData.archivedGuides || []).some(key => String(key) === String(id));
     }
 
     hardDeleteGuide(id) {
         if (this.activeData.archivedGuides) {
-            this.activeData.archivedGuides = this.activeData.archivedGuides.filter(x => x !== id);
+            this.activeData.archivedGuides = this.activeData.archivedGuides.filter(x => String(x) !== String(id));
         }
         // Guides are stored within history objects
-        const hIndex = this.activeData.history.findIndex(h => h.id === id);
+        const hIndex = this.activeData.history.findIndex(h => String(h.id) === String(id));
         if (hIndex !== -1) {
             if (this.activeData.history[hIndex].isManualGuide) {
                 this.activeData.history.splice(hIndex, 1);
@@ -2252,8 +2852,8 @@ class MaintenanceStore {
         const values = {};
         this.lastExportWarnings = [];
         for (const [key, defaultValue, isValid] of [
-            ['skillEvaluations', {}, value => value && typeof value === 'object' && !Array.isArray(value)],
-            ['manualSkills', [], value => Array.isArray(value)]
+            ['skillEvaluations', {}, value => this.isStoredRecord(value) && Object.values(value).every(ratings => this.isStoredRecord(ratings))],
+            ['manualSkills', [], value => Array.isArray(value) && value.every(item => this.isStoredRecord(item))]
         ]) {
             try {
                 const saved = localStorage.getItem(key);
@@ -2270,8 +2870,131 @@ class MaintenanceStore {
         return values;
     }
 
+    getManualSkillMatcher(departments) {
+        const machines = departments.flatMap(dept => dept.machines || []);
+        const normalize = value => MaintenanceStore.toHalfWidthLower(String(value || ''));
+        const machineNames = new Set(machines.map(m => normalize(m.name)));
+        const models = new Set(machines.map(m => normalize(m.model)));
+        const categories = new Set([...departments.flatMap(dept => dept.machineCategories || []), ...machines.map(m => m.category)].map(normalize));
+        const lines = new Set(machines.map(m => String(m.lineNo || '')));
+        return skill => {
+            const name = normalize(skill.machine), model = normalize(skill.model);
+            if (name && name !== '共通') return machineNames.has(name);
+            if (model && model !== '-') return models.has(model);
+            if (skill.machineCategory) return categories.has(normalize(skill.machineCategory));
+            return !skill.lineNo || lines.has(String(skill.lineNo));
+        };
+    }
+
+    getLegacyDepartmentSkills(dept, legacy, singleDepartment = false, matchesKnownDepartment = null) {
+        if (singleDepartment) return legacy;
+        const result = {};
+        if (legacy.manualSkills) {
+            const matches = this.getManualSkillMatcher([dept]);
+            // Old manual skills had no department ID. Retain unassignable entries as previously shared skills.
+            result.manualSkills = legacy.manualSkills.filter(skill => matches(skill) || (matchesKnownDepartment && !matchesKnownDepartment(skill)));
+        }
+        if (legacy.skillEvaluations) {
+            const machineIds = [...new Set([...(dept.machines || []).map(m => m.id), ...(dept.history || []).map(h => h.machineId),
+                ...(dept.tasks || []).map(t => t.machineId)].filter(id => id != null).map(String))];
+            const keys = new Set([...(dept.archivedTasks || []), ...(dept.manualSkills || result.manualSkills || []).map(s => s.id),
+                ...(dept.tasks || []).map(t => t.skillKey), ...(dept.history || []).map(h => h.skillKey)]);
+            const ratings = [];
+            for (const [worker, evaluations] of Object.entries(legacy.skillEvaluations)) {
+                const entries = Object.entries(evaluations || {}).filter(([key]) =>
+                    keys.has(key) || machineIds.some(id => key.startsWith(id + '__')));
+                if (entries.length) ratings.push([worker, Object.fromEntries(entries)]);
+            }
+            result.skillEvaluations = Object.fromEntries(ratings);
+        }
+        return result;
+    }
+
+    static withoutDeletedSkillRatings(evaluations, deletedKeys, deletedWorkers = new Set()) {
+        if (!deletedKeys.size && !deletedWorkers.size) return evaluations || {};
+        return Object.fromEntries(Object.entries(evaluations || {}).filter(([worker]) => !deletedWorkers.has(worker)).map(([worker, ratings]) => [
+            worker, Object.fromEntries(Object.entries(ratings).filter(([key]) => !deletedKeys.has(key)))
+        ]));
+    }
+
+    static isSkillEvaluationChange(entry) {
+        if (typeof entry?.worker !== 'string' || !entry.worker || typeof entry.taskKey !== 'string' || !entry.taskKey
+            || typeof entry.value !== 'string' || typeof entry.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(entry.date)) return false;
+        const time = Date.parse(entry.date + 'T00:00:00Z');
+        return Number.isFinite(time) && new Date(time).toISOString().slice(0, 10) === entry.date;
+    }
+
+    static recordSkillEvaluation(dept, worker, taskKey, value, date = MaintenanceStore.toLocalDateString()) {
+        const history = dept.skillEvaluationHistory ??= [];
+        const existing = history.find(entry => entry.worker === worker && entry.taskKey === taskKey && entry.date === date);
+        if (existing) existing.value = value;
+        else history.push({ worker, taskKey, date, value });
+    }
+
+    static initializeSkillEvaluationHistory(dept, snapshotTime) {
+        const known = new Set((dept.skillEvaluationHistory || []).map(entry => JSON.stringify([entry.worker, entry.taskKey])));
+        const snapshot = new Date(snapshotTime || Date.now());
+        const date = MaintenanceStore.toLocalDateString(Number.isFinite(snapshot.getTime()) && snapshot <= new Date() ? snapshot : new Date());
+        const baseline = [];
+        for (const [worker, ratings] of Object.entries(dept.skillEvaluations || {})) {
+            for (const [taskKey, value] of Object.entries(ratings)) {
+                if (worker && taskKey && typeof value === 'string' && value && !known.has(JSON.stringify([worker, taskKey]))) {
+                    baseline.push({ worker, taskKey, date, value });
+                }
+            }
+        }
+        if (baseline.length) dept.skillEvaluationHistory = [...(dept.skillEvaluationHistory || []), ...baseline];
+    }
+
+    initializeDepartmentSkills(state, legacy, previous = {}) {
+        const departments = Object.entries(state.deptData || {});
+        let matchesKnownDepartment;
+        for (const [id, dept] of departments) {
+            if (!dept.skillEvaluations || !dept.manualSkills) {
+                if (legacy.manualSkills?.length) matchesKnownDepartment ??= this.getManualSkillMatcher(Object.values(state.deptData));
+                const fields = this.getLegacyDepartmentSkills(dept, legacy, departments.length === 1, matchesKnownDepartment);
+                dept.skillEvaluations ??= fields.skillEvaluations ?? previous[id]?.skillEvaluations ?? {};
+                dept.manualSkills ??= fields.manualSkills ?? previous[id]?.manualSkills ?? [];
+            }
+            if (dept.deletedSkillKeys?.length || dept.deletedWorkers?.length) {
+                dept.skillEvaluations = MaintenanceStore.withoutDeletedSkillRatings(dept.skillEvaluations, new Set(dept.deletedSkillKeys), new Set(dept.deletedWorkers));
+                if (dept.skillEvaluationHistory) dept.skillEvaluationHistory = dept.skillEvaluationHistory.filter(change =>
+                    !dept.deletedSkillKeys?.includes(change.taskKey) && !dept.deletedWorkers?.includes(change.worker));
+            }
+            MaintenanceStore.initializeSkillEvaluationHistory(dept, state.settings?.lastSuccessfulSaveAt);
+        }
+    }
+
+    getDepartmentBackupData(id, dept) {
+        const data = { ...dept };
+        try {
+            data.worktimeMemo = localStorage.getItem(`worktime_memo_${id}`) ?? dept.worktimeMemo ?? '';
+        } catch (error) {
+            if (dept.worktimeMemo == null) (this.lastExportWarnings ??= []).push('作業時間集計のメモを読み込めませんでした');
+        }
+        return data;
+    }
+
     getExportPayload() {
-        return { mainData: this.data, ...this.getOptionalExportData() };
+        const legacy = this.getOptionalExportData();
+        const deptData = Object.fromEntries(Object.entries(this.data.deptData || {}).map(([id, dept]) =>
+            [id, this.getDepartmentBackupData(id, dept)]));
+        const mainData = { ...this.data, deptData };
+        this.initializeDepartmentSkills(mainData, legacy);
+        // Older readers use the top-level fields. The department copies retain conflicting ratings independently.
+        const manualSkills = new Map((legacy.manualSkills || []).map(skill => [skill.id, skill]));
+        const deletedKeys = new Set(Object.values(deptData).flatMap(dept => dept.deletedSkillKeys || []));
+        const deletedWorkers = new Set(Object.values(deptData).flatMap(dept => dept.deletedWorkers || []));
+        const evaluations = new Map(Object.entries(MaintenanceStore.withoutDeletedSkillRatings(legacy.skillEvaluations, deletedKeys, deletedWorkers)));
+        for (const dept of Object.values(deptData)) {
+            for (const skill of dept.manualSkills) manualSkills.set(skill.id, skill);
+            for (const [worker, values] of Object.entries(dept.skillEvaluations)) {
+                evaluations.set(worker, { ...evaluations.get(worker), ...values });
+            }
+        }
+        if (legacy.manualSkills || manualSkills.size) legacy.manualSkills = [...manualSkills.values()];
+        if (legacy.skillEvaluations || evaluations.size) legacy.skillEvaluations = Object.fromEntries(evaluations);
+        return { mainData, ...legacy };
     }
 
     exportAsJSON(options = {}) {
@@ -2289,8 +3012,8 @@ class MaintenanceStore {
     getImportedSkillUpdates(imported) {
         const updates = {};
         for (const [key, isValid] of [
-            ['skillEvaluations', value => this.isImportRecord(value)],
-            ['manualSkills', value => Array.isArray(value)]
+            ['skillEvaluations', value => this.isImportRecord(value) && Object.values(value).every(ratings => this.isImportRecord(ratings))],
+            ['manualSkills', value => Array.isArray(value) && value.every(item => this.isImportRecord(item))]
         ]) {
             if (!Object.prototype.hasOwnProperty.call(imported, key) || imported[key] == null) continue;
             if (!isValid(imported[key])) throw new Error(`${key} の形式が正しくありません。`);
@@ -2327,7 +3050,7 @@ class MaintenanceStore {
     async commitImportedState(candidate, skillUpdates = {}, options = {}) {
         // Reject malformed input before normalization can silently change or crash on it.
         this.assertImportedStateShape(candidate);
-        // Finish earlier edits before the separate skill values are replaced.
+        // Finish earlier edits before replacing the main state or browser-local fields.
         do {
             await this.waitForSaveQueueIdle();
         } while (this._saveQueueRunning || this._saveQueue.length);
@@ -2337,27 +3060,34 @@ class MaintenanceStore {
             throw new Error('バックアップ後に現在のデータが変更されました。取込をもう一度開始してください。');
         }
         const previousData = this.data;
-        const previousSkills = new Map();
-        const changedSkills = [];
+        const previousValues = new Map();
+        const writtenKeys = [];
         try {
             const normalized = this.normalizeImportedState(candidate);
             this.assertImportedStateShape(normalized);
-            for (const key of Object.keys(skillUpdates)) {
-                previousSkills.set(key, localStorage.getItem(key));
+            const legacy = Object.fromEntries(Object.entries(skillUpdates).map(([key, value]) => [key, JSON.parse(value)]));
+            this.initializeDepartmentSkills(normalized, legacy, previousData.deptData);
+            Object.values(normalized.deptData).forEach(MaintenanceStore.restoreRenamedTaskSkills);
+            const localUpdates = { ...skillUpdates };
+            for (const id of options.memoDepartmentIds || Object.keys(normalized.deptData)) {
+                const memo = normalized.deptData[id]?.worktimeMemo;
+                if (typeof memo === 'string') localUpdates[`worktime_memo_${id}`] = memo;
             }
-            // Write the smaller skill values first. If the main save then fails,
-            // its transaction has not committed and these writes can be restored.
-            for (const [key, value] of Object.entries(skillUpdates)) {
+            for (const key of Object.keys(localUpdates)) {
+                previousValues.set(key, localStorage.getItem(key));
+            }
+            // These browser-local values roll back with the main data on a failed import.
+            for (const [key, value] of Object.entries(localUpdates)) {
                 localStorage.setItem(key, value);
-                changedSkills.push(key);
+                writtenKeys.push(key);
             }
             this.data = normalized;
             await this.save({ importTransaction: true });
         } catch (error) {
             this.data = previousData;
-            for (const key of changedSkills.reverse()) {
+            for (const key of writtenKeys.reverse()) {
                 try {
-                    const oldValue = previousSkills.get(key);
+                    const oldValue = previousValues.get(key);
                     if (oldValue == null) localStorage.removeItem(key);
                     else localStorage.setItem(key, oldValue);
                 } catch (restoreError) {
@@ -2391,12 +3121,16 @@ class MaintenanceStore {
                     machines: dataToLoad.machines || [],
                     tasks: dataToLoad.tasks || [],
                     history: dataToLoad.history || [],
+                    manualGuideDrafts: dataToLoad.manualGuideDrafts || [],
                     partsMaster: dataToLoad.partsMaster || [],
                     archivedWorkers: dataToLoad.archivedWorkers || [],
-                    archivedTasks: dataToLoad.archivedTasks || []
+                    deletedWorkers: dataToLoad.deletedWorkers || [],
+                    archivedTasks: dataToLoad.archivedTasks || [],
+                    deletedSkillKeys: dataToLoad.deletedSkillKeys || []
                 };
                 if (dataToLoad.settings) candidate.settings = dataToLoad.settings;
-                await this.commitImportedState(candidate, skillUpdates, options);
+                if (typeof dataToLoad.worktimeMemo === 'string') candidate.deptData[currentId].worktimeMemo = dataToLoad.worktimeMemo;
+                await this.commitImportedState(candidate, skillUpdates, { ...options, memoDepartmentIds: [currentId] });
                 return true;
             }
             throw new Error('主データの形式が正しくありません。');
@@ -2413,13 +3147,24 @@ class MaintenanceStore {
         const deptId = this.data.currentDepartmentId;
         const deptInfo = this.data.departments.find(d => d.id === deptId);
         
+        this.lastExportWarnings = [];
+        const data = this.getDepartmentBackupData(deptId, this.activeData);
+        if (!data.skillEvaluations || !data.manualSkills) {
+            const legacy = this.getLegacyDepartmentSkills(data, this.getOptionalExportData(), this.data.departments.length === 1);
+            data.skillEvaluations ??= legacy.skillEvaluations;
+            data.manualSkills ??= legacy.manualSkills;
+        }
+        if (data.deletedWorkers?.length || data.deletedSkillKeys?.length) {
+            data.skillEvaluations = MaintenanceStore.withoutDeletedSkillRatings(data.skillEvaluations, new Set(data.deletedSkillKeys), new Set(data.deletedWorkers));
+        }
+        MaintenanceStore.initializeSkillEvaluationHistory(data, this.data.settings?.lastSuccessfulSaveAt);
         const payload = {
             type: 'single_department_backup',
             departmentName: deptInfo ? deptInfo.name : '不明な部署',
             timestamp: new Date().toISOString(),
-            data: this.activeData,
-            // Skill data is global but included for context
-            ...this.getOptionalExportData()
+            data,
+            skillEvaluations: data.skillEvaluations,
+            manualSkills: data.manualSkills
         };
         return options.optimizeImages
             ? this.createOptimizedExport(payload, options)
@@ -2437,26 +3182,21 @@ class MaintenanceStore {
             if (!this.isImportRecord(imported.data)) {
                 return { success: false, message: '部署データの形式が正しくありません。' };
             }
-            const updates = this.getImportedSkillUpdates(imported);
-            if (Object.prototype.hasOwnProperty.call(updates, 'skillEvaluations')) {
-                const current = JSON.parse(localStorage.getItem('skillEvaluations') || '{}');
-                if (!this.isImportRecord(current)) throw new Error('現在のスキル評価を読み込めません。');
-                updates.skillEvaluations = JSON.stringify({ ...current, ...imported.skillEvaluations });
-            }
-            if (Object.prototype.hasOwnProperty.call(updates, 'manualSkills')) {
-                const current = JSON.parse(localStorage.getItem('manualSkills') || '[]');
-                if (!Array.isArray(current)) throw new Error('現在の手動スキルを読み込めません。');
-                const combined = [...current, ...imported.manualSkills];
-                updates.manualSkills = JSON.stringify(combined.filter((value, index, values) =>
-                    values.findIndex(item => JSON.stringify(item) === JSON.stringify(value)) === index));
-            }
+            this.getImportedSkillUpdates(imported);
             const candidate = JSON.parse(JSON.stringify(this.data));
             const deptId = candidate.currentDepartmentId || 'dept_default';
             candidate.deptData ||= {};
-            candidate.deptData[deptId] = Object.fromEntries(
+            const incoming = Object.fromEntries(
                 Object.entries(imported.data).filter(([key]) => !['__proto__', 'prototype', 'constructor'].includes(key))
             );
-            await this.commitImportedState(candidate, updates);
+            candidate.deptData[deptId] = incoming;
+            this.assertImportedStateShape(candidate);
+            const matchesKnownDepartment = imported.manualSkills?.length ? this.getManualSkillMatcher(Object.values(candidate.deptData)) : null;
+            const legacy = this.getLegacyDepartmentSkills(incoming, imported, false, matchesKnownDepartment);
+            incoming.manualSkills ??= legacy.manualSkills ?? this.activeData.manualSkills ?? [];
+            incoming.skillEvaluations ??= legacy.skillEvaluations ?? this.activeData.skillEvaluations ?? {};
+            MaintenanceStore.initializeSkillEvaluationHistory(incoming, imported.timestamp);
+            await this.commitImportedState(candidate, {}, { memoDepartmentIds: [deptId], expectedDataRef: this.data, expectedRevision: this._saveRequestedRevision });
             return { success: true, departmentName: imported.departmentName };
         } catch (e) {
             console.error('Dept import failed', e);

@@ -7,6 +7,21 @@ const vm=require('node:vm');
 const context=vm.createContext({});
 vm.runInContext(fs.readFileSync(path.join(__dirname,'..','store.js'),'utf8').split('// Global instance')[0]+'\nglobalThis.Store=MaintenanceStore;',context);
 const Store=context.Store;
+test('package formulas repair legacy per-gram masters and preserve the price recorded on each report', () => {
+    const master = (unit, price) => ({ unit, price, priceRaw: '1000/2', stock: 10 });
+    const storedParts = [0.5, 800, 0, null].map(price => ({ name: 'グリス缶', count: 2, unit: '個', price }));
+    const department = {
+        partsMaster: [master('個', 0.5), master('個', 950), master('g', 0.5), master('pcs', null)],
+        history: [{ replacedParts: storedParts }]
+    };
+    Store.normalizeDepartmentUnits(department);
+    assert.deepEqual(department.partsMaster.map(p => [p.unit, p.price, p.stock]), [['個',1000,10], ['個',950,10], ['g',0.5,10], ['個',1000,10]]);
+    assert.deepEqual(storedParts.map(part => part.price), [0.5,800,0,null]);
+    const once = JSON.stringify(department);
+    Store.normalizeDepartmentUnits(department);
+    assert.equal(JSON.stringify(department), once);
+});
+
 
 test('legacy startup normalization preserves total costs, stock and undo reference equivalence across reloads',()=>{
     const part={name:'oil',model:'',count:2,qty:2,price:1500,unit:'kg'};
@@ -32,4 +47,22 @@ test('legacy weights preserve zero and unknown prices and do not convert unrelat
     assert.deepEqual(records.slice(0,3).map(h=>h.replacedParts[0].price),[0,null,'']);
     assert.deepEqual(records.slice(0,3).map(h=>h.replacedParts[0].count),[500,500,500]);
     assert.equal(gram.price,3);assert.equal(gram.count,5);assert.equal(department.partsMaster[0].priceRaw,'');
+});
+
+test('startup recovers grouped or full-width master prices without rewriting a recorded purchase price', () => {
+    const master = (price, priceRaw, unit) => ({price, priceRaw, unit});
+    const paid = {unit:'個', count:1, price:29};
+    const department = {
+        history:[{replacedParts:[paid]}],
+        partsMaster:[master(1,'1,200','個'), master(0,'１２００','個'), master(0,'１５，０００／２０','kg'), master(2,'2,500','kg'),
+            master(0,'','個'), master(0,'0','個'), master(30,undefined,'個'), master(75,'70','個')]
+    };
+    Store.normalizeDepartmentUnits(department);
+    assert.deepEqual(department.partsMaster.map(p => [p.price,p.priceRaw,p.unit]), [
+        [1200,'1200','個'], [1200,'1200','個'], [0.75,'15000/20','g'], [2.5,'2.5','g'], [0,'','個'], [0,'0','個'], [30,undefined,'個'], [75,'70','個']
+    ]);
+    assert.equal(paid.price, 29);
+    const once = JSON.stringify(department);
+    Store.normalizeDepartmentUnits(department);
+    assert.equal(JSON.stringify(department), once);
 });

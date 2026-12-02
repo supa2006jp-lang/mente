@@ -1,12 +1,15 @@
 (function () {
     if (typeof MaintenanceApp === 'undefined') return;
 
+    const normalizeSearchText = value => MaintenanceStore.toHalfWidthLower(String(value ?? '').normalize('NFKC'));
+
     class MaintenanceAppHistoryMethods extends MaintenanceApp {
     getHistoryTypeKey(h = {}) {
         h ||= {};
         if (h.isManualGuide) return 'guide';
+        if (h.taskId && Number.isInteger(h.scheduledPeriodDays)) return h.scheduledPeriodDays > 0 ? 'periodic' : 'singleMaintenance';
         if (h.isSingleMaintenance) return 'singleMaintenance';
-        if (h.taskId) return 'periodic';
+        if (h.taskId) return h.historyType === 'singleMaintenance' ? 'singleMaintenance' : 'periodic';
         if (h.isDokatei) return 'dokatei';
         if (h.isNonProductionStop) return 'nonProductionStop';
         if (h.historyType === 'singleMaintenance') return 'singleMaintenance';
@@ -20,6 +23,63 @@
         return ['periodic', 'singleMaintenance'].includes(this.getHistoryTypeKey(h));
     }
 
+    setHistoryTroubleType(record, type) {
+        if (this.isPlannedHistory(record)) {
+            record.taskContent ||= this.getHistoryDisplayText(record);
+            record.errorContent ||= record.taskContent;
+            delete record.taskId;
+            delete record.scheduledDate;
+            delete record.scheduledPeriodDays;
+            delete record.skillKey;
+        }
+        record.historyType = 'sudden';
+        record.isSudden = true;
+        record.isSingleMaintenance = false;
+        record.isDokatei = type === 'dokatei';
+        record.isNonProductionStop = type === 'nonProductionStop';
+    }
+
+    getStopScheduleNotice(record) {
+        if (!record.taskId) return '点検予定との結び付きはありません。';
+        const task = (store.activeData.tasks || []).find(t => String(t.id) === String(record.taskId));
+        const date = this.getHistoryScheduledDate(record, task);
+        const title = record.taskContent || task?.content || '点検';
+        const unlink = `「${title}」${date ? `（予定日 ${date}）` : ''}の完了記録からこの履歴を外します。`;
+        if (!task || !this.isCalendarTaskVisible(task) || !this.isScheduledTaskOccurrenceDate(task, date)) {
+            return unlink + '現在の予定表に対応する点検日はありません。';
+        }
+        return unlink + (this.findScheduledTaskCompletion(task, date, undefined, record.id)
+            ? 'この予定日は別の履歴で完了として集計します。' : 'この予定日は未完了になります。');
+    }
+
+    getHistoryMachine(record, registered = store.getMachines(true).find(m => String(m.id) === String(record.machineId))) {
+        if (registered) return registered;
+        if (!record.machineName && !record.machineModel) return null;
+        return { id: record.machineId, name: record.machineName || '不明', model: record.machineModel || '',
+            category: record.machineCategory || '', lineNo: record.lineNo || '', deleted: true };
+    }
+
+    isMissingHistoryMachine(record, hasRegisteredMachine) {
+        if (hasRegisteredMachine) return false;
+        if (record.machineId == null || record.machineId === '') return true;
+        if (record.retiredMachineId !== undefined) {
+            return record.retiredMachineId == null || String(record.retiredMachineId) !== String(record.machineId);
+        }
+        // Older permanent deletions saved the name and model together, including an empty model.
+        return typeof record.machineName !== 'string' || typeof record.machineModel !== 'string'
+            || !(record.machineName.trim() || record.machineModel.trim());
+    }
+
+    getHistoryFilterMachines() {
+        const machines = new Map(store.getMachines(true).map(m => [String(m.id), m]));
+        for (const h of store.activeData.history || []) {
+            if (h.isManualGuide || h.machineId == null || h.machineId === '' || machines.has(String(h.machineId))) continue;
+            const retired = this.getHistoryMachine(h, null);
+            if (retired) machines.set(String(h.machineId), retired);
+        }
+        return [...machines.values()];
+    }
+
     normalizeHistoryPartMeasurement(part) {
         if (!part) return part;
         const unit = String(part.unit || '個').normalize('NFKC').trim().toLowerCase();
@@ -30,8 +90,8 @@
     }
 
     openDayQuickMenu(dateStr) {
-        const scheduled = this.getScheduledTasksForDate(dateStr);
-        const history = this.getHistoryForDate(dateStr);
+        const scheduled = this.getScheduledTasksForDate(dateStr).filter(item => this.matchesCalendarLineFilter(item));
+        const history = this.getHistoryForDate(dateStr).filter(item => this.matchesCalendarLineFilter(item));
         const [year, month, day] = dateStr.split('-');
 
         this.openModal('day-menu', `${month}/${day} の管理メニュー`, () => {
@@ -44,10 +104,10 @@
                             ${scheduled.map(s => `
                                 <div style="display:flex; justify-content:space-between; align-items:center; padding:12px; background:var(--primary-light); border-radius:8px; border:1px solid var(--primary);">
                                     <div>
-                                        <div style="font-weight:800; color:var(--primary);">${s.content}</div>
-                                        <div style="font-size:0.75rem; color:var(--text-light);">${store.getMachines(true).find(m => m.id === s.machineId)?.name || '不明'}</div>
+                                        <div style="font-weight:800; color:var(--primary);">${this.escapeHtml(s.content)}</div>
+                                        <div style="font-size:0.75rem; color:var(--text-light);">${this.escapeHtml(this.getHistoryMachine(s)?.name || '不明')}</div>
                                     </div>
-                                    <button class="primary-btn" style="padding:4px 12px; font-size:0.75rem" onclick="app.closeModal(); app.openCompletionForm('${s.id}', '${dateStr}')">完了を記録</button>
+                                    <button class="primary-btn" style="padding:4px 12px; font-size:0.75rem" onclick="app.closeModal(); app.openCompletionForm('${this.escapeJs(s.id)}', '${dateStr}')">完了を記録</button>
                                 </div>
                             `).join('')}
                         </div>
@@ -62,7 +122,7 @@
                                 <button type="button" class="history-inline-action" style="display:flex; width:100%; justify-content:space-between; align-items:center; padding:12px; background:white; border:1px solid var(--border); border-radius:8px; text-align:left;" onclick="app.closeModal(); app.openHistoryEditForm('${this.escapeJs(h.id)}')">
                                     <span>
                                         <span style="display:block; font-weight:800;">${h.isSudden ? '<span style="color:var(--danger)">[突発]</span> ' : ''}${this.escapeHtml(this.getHistoryDisplayText(h))}</span>
-                                        <span style="display:block; font-size:0.75rem; color:var(--text-light);">${this.escapeHtml(store.getMachines(true).find(m => m.id === h.machineId)?.name || '不明')}</span>
+                                        <span style="display:block; font-size:0.75rem; color:var(--text-light);">${this.escapeHtml(this.getHistoryMachine(h)?.name || '不明')}</span>
                                     </span>
                                 </button>
                             `).join('')}
@@ -90,16 +150,31 @@
         });
     }
 
-    deleteDayMemo(date) {
-        if (!confirm('この日のメモを削除しますか？')) return;
-        this.closeCalendarMemoEditor?.();
-        if (store.activeData.memos) {
-            delete store.activeData.memos[date];
-            store.save();
+    async deleteDayMemo(date) {
+        const editor = this._calendarMemoEditor;
+        if (!confirm('この日のメモを削除しますか？')) {
+            editor?.querySelector('.calendar-memo-editor-text')?.focus();
+            return false;
+        }
+        const department = store.data.currentDepartmentId;
+        if (editor && this._calendarMemoEditorDate === date) {
+            if (editor.memoSave) await editor.memoSave;
+            if (this._calendarMemoEditor === editor) return this.saveCalendarMemoEditor(date, '');
+        }
+        try {
+            await store.runAtomicSaveBatch(() => {
+                if (department !== store.data.currentDepartmentId) throw new Error('メモを開いた部署に戻ってください。');
+                if (store.activeData.memos) delete store.activeData.memos[date];
+            });
             this.renderCalendar();
             if (typeof this.renderDashboard === 'function' && document.getElementById('dashboard-widgets')) {
                 this.renderDashboard();
             }
+            if (editor && this._calendarMemoEditor === editor) editor.querySelector('.calendar-memo-editor-text')?.focus();
+            return true;
+        } catch (error) {
+            this.showToast?.(`メモを削除できませんでした。${error.message}`, 'error');
+            return false;
         }
     }
 
@@ -122,20 +197,16 @@
     }
 
     openHistoryEditForm(historyId, focusTarget = null) {
-        const h = store.activeData.history.find(x => x.id === historyId);
+        const h = store.activeData.history.find(x => String(x.id) === String(historyId));
         if (!h) return;
 
-        const machines = store.getMachines();
+        const originalMachineId = String(h.machineId ?? '');
+        const machines = store.getMachines(true).filter(machine => !machine.deleted || String(machine.id) === originalMachineId);
+        const hasOriginalMachine = machines.some(machine => String(machine.id) === originalMachineId);
         const scheduledTask = !h.isSudden && h.taskId
             ? (store.activeData.tasks || []).find(task => String(task.id) === String(h.taskId))
             : null;
-        const scheduleSegments = scheduledTask ? this.getTaskScheduleSegments(scheduledTask) : [];
-        const legacyScheduledDate = scheduledTask && !h.scheduledDate
-            ? (this.isScheduledTaskOccurrenceDate(scheduledTask, h.date)
-                ? h.date
-                : (scheduleSegments.length === 1 && scheduleSegments[0].periodDays <= 0 ? scheduleSegments[0].startDate : ''))
-            : '';
-        const scheduledDate = h.scheduledDate || legacyScheduledDate || '';
+        const scheduledDate = this.getHistoryScheduledDate(h, scheduledTask);
         this._tempPhotos = h.photos ? [...h.photos] : [];
 
         this.openModal('edit-history', 'メンテナンス記録の編集', () => {
@@ -170,7 +241,8 @@
                             <div class="form-group" style="margin-bottom:0">
                                 <label style="font-size:0.75rem">対象機械本体 <span style="color:var(--danger)">*</span></label>
                                 <select id="e-machine-id" onchange="app.onSuddenMachineChange(this.value, true)" required style="height:44px;">
-                                    ${machines.map(m => `<option value="${m.id}" ${m.id === h.machineId ? 'selected' : ''}>${m.name} [${m.model}]</option>`).join('')}
+                                    ${hasOriginalMachine ? '' : `<option value="${this.escapeHtml(originalMachineId)}" selected>${originalMachineId ? this.escapeHtml([h.machineName || originalMachineId, h.machineModel && '[' + h.machineModel + ']'].filter(Boolean).join(' ')) + '（登録解除済み）' : '機械を選択'}</option>`}
+                                    ${machines.map(m => `<option value="${this.escapeHtml(String(m.id))}" ${String(m.id) === originalMachineId ? 'selected' : ''}>${this.escapeHtml(m.name || '')} [${this.escapeHtml(m.model || '')}]${m.deleted ? '（アーカイブ済み）' : ''}</option>`).join('')}
                                 </select>
                             </div>
                         </div>
@@ -183,23 +255,31 @@
                         </div>
                         <div class="form-group" style="display:flex; align-items:flex-end;">
                             <label style="display:flex; align-items:center; gap:8px; cursor:pointer; background:var(--background); padding:10px 16px; border-radius:var(--radius-md); border:1px solid var(--border); width:100%;">
-                                <input type="checkbox" id="e-is-dokatei" ${h.isDokatei ? 'checked' : ''} style="width: auto;" onchange="const np=document.getElementById('e-is-non-production-stop'); if(this.checked && np) np.checked=false;">
+                                <input type="checkbox" id="e-is-dokatei" ${h.isDokatei ? 'checked' : ''} style="width: auto;" onchange="if(this.checked) document.getElementById('e-is-non-production-stop').checked=false; app.updateHistoryScheduleFields()">
                                 <span style="font-weight:800; color:var(--text-main); font-size:0.85rem;">ドカ停</span>
                             </label>
                         </div>
                     </div>
 
-                    ${scheduledTask ? `
-                    <div class="form-group" style="background:#eff6ff; padding:12px; border-radius:8px; border:1px solid #bfdbfe;">
-                        <label for="e-scheduled-date" style="font-weight:800;">対象の予定日</label>
-                        <input type="date" id="e-scheduled-date" value="${this.escapeHtml(scheduledDate)}">
-                        <div style="font-size:0.75rem; color:var(--text-light); margin-top:6px;">${this.escapeHtml(scheduledTask.content || '定期メンテナンス')} の予定日です。実施日とは別に修正できます。${scheduledDate ? '' : '旧記録の予定日が不明な場合は空欄のまま保存できます。'}</div>
+                    ${this.isPlannedHistory(h) ? `
+                    <p id="e-stop-schedule-notice" class="schedule-feedback" role="status" hidden></p>
+                    <div id="e-schedule-link" class="form-group" style="background:#eff6ff; padding:12px; border-radius:8px; border:1px solid #bfdbfe;">
+                        <label for="e-task-id">完了にする点検予定</label>
+                        <select id="e-task-id" onchange="app.updateHistoryScheduleFields()" required></select>
+                        <div id="e-scheduled-date-fields">
+                            <label for="e-scheduled-date" style="font-weight:800;">対象の予定日</label>
+                            <input type="date" id="e-scheduled-date" value="${this.escapeHtml(scheduledDate)}" onchange="app.updateScheduledCompletionNotice()">
+                            <small>実施日とは別に、完了にする回の予定日を指定できます。</small>
+                        </div>
+                        <div id="scheduled-completion-notice" class="schedule-feedback" role="status" hidden>
+                            <span></span> <button type="button" class="secondary-btn">登録済みの記録を開く</button>
+                        </div>
                     </div>
                     ` : ''}
 
                     <div class="form-group">
                         <label style="display:flex; align-items:center; gap:8px; cursor:pointer; background:#fffbeb; padding:10px 16px; border-radius:var(--radius-md); border:1px solid #fde68a;">
-                            <input type="checkbox" id="e-is-non-production-stop" ${h.isNonProductionStop ? 'checked' : ''} style="width:auto;" onchange="const d=document.getElementById('e-is-dokatei'); if(this.checked && d) d.checked=false;">
+                            <input type="checkbox" id="e-is-non-production-stop" ${h.isNonProductionStop ? 'checked' : ''} style="width:auto;" onchange="if(this.checked) document.getElementById('e-is-dokatei').checked=false; app.updateHistoryScheduleFields()">
                             <span style="font-weight:800; color:#b45309; font-size:0.85rem;">非生産停止トラブル（生産は止まっていない突発メンテ）</span>
                         </label>
                     </div>
@@ -224,7 +304,7 @@
 
                     <div class="form-group">
                         <label>作業者 (カンマ・読点区切り)</label>
-                        <input type="text" id="e-workers" value="${h.workers?.join(', ') || ''}" list="list-workers">
+                        <input type="text" id="e-workers" value="${this.escapeHtml(this.splitWorkerText(h.workers).join(', '))}" list="list-workers">
                         <div style="display:flex; flex-wrap:wrap; gap:6px; margin-top:8px;">
                             ${store.getWorkers().filter(w => !(store.activeData.archivedSuggestions?.workers || []).includes(w)).map(w => `
                                 <div class="suggestion-badge" style="background:#f8fafc; color:#0369a1; border:1px solid #cbd5e1; font-weight:700; display:inline-flex; align-items:stretch; padding:0; overflow:hidden;">
@@ -280,7 +360,7 @@
 
                     <div class="form-group">
                         <label>対応種別 <span style="font-size:0.7rem; color:var(--text-light); font-weight:400;">※「初回」のみスキルマップの集計対象になります</span></label>
-                        <div style="display:flex; gap:16px; background:var(--background); padding:10px; border-radius:8px; border:1px solid var(--border);">
+                        <div onchange="app.updateHistorySmartAssist('e-', true)" style="display:flex; gap:16px; background:var(--background); padding:10px; border-radius:8px; border:1px solid var(--border);">
                             <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
                                 <input type="radio" name="e-occurrence" value="first" ${h.isFirstTime !== false ? 'checked' : ''} style="width:auto;"> <span style="font-weight:800; color:var(--primary);">初回対応 (技術習得)</span>
                             </label>
@@ -288,6 +368,7 @@
                                 <input type="radio" name="e-occurrence" value="recurrence" ${h.isFirstTime === false ? 'checked' : ''} style="width:auto;"> <span style="font-weight:800; color:var(--text-light);">再発・繰り返し</span>
                             </label>
                         </div>
+                        ${this.getRecurrencePickerHtml('e-')}
                     </div>
                     ${this.getRelatedHistoryLinksHtml(h)}
 
@@ -316,7 +397,7 @@
             // Custom footer for edit
             const footer = document.querySelector('.modal-footer');
             footer.innerHTML = `
-                <button class="danger-btn" style="margin-right:auto" onclick="app.deleteHistoryEntry('${historyId}')">この記録を削除</button>
+                <button class="danger-btn" style="margin-right:auto" data-history-id="${this.escapeHtml(h.id)}" onclick="app.deleteHistoryEntry(this.dataset.historyId)">この記録を削除</button>
                 <button type="button" class="secondary-btn" onclick="app.requestCloseModal()">キャンセル</button>
                 <button class="primary-btn" id="modal-save-btn">上書き保存</button>
             `;
@@ -348,7 +429,7 @@
             this.setupAutoResizeTextareas('#edit-history-form .sudden-detail-textarea');
 
             // Trigger initial suggestions for the selected machine
-            this.onSuddenMachineChange(h.machineId, true);
+            this.onSuddenMachineChange(h.machineId, true, true);
             if (focusTarget) {
                 setTimeout(() => this.focusHistoryEditField(focusTarget), 120);
             }
@@ -720,14 +801,14 @@
         filterSteps.push({ label: period === 'all' ? '期間: 全期間' : `期間: ${document.getElementById('hist-filter-period')?.selectedOptions?.[0]?.textContent || period}`, count: filtered.length });
 
         if (machineId) {
-            filtered = filtered.filter(h => h.machineId === machineId);
-            const machine = store.getMachines(true).find(m => String(m.id) === String(machineId));
+            filtered = filtered.filter(h => String(h.machineId) === String(machineId));
+            const machine = this.getHistoryFilterMachines().find(m => String(m.id) === String(machineId));
             filterSteps.push({ label: `機械: ${machine?.name || machineId}`, count: filtered.length });
         }
 
         if (lineVal !== 'all') {
             filtered = filtered.filter(h => {
-                const m = store.getMachines(true).find(x => x.id === h.machineId);
+                const m = this.getHistoryMachine(h);
                 const l = h.lineNo || m?.lineNo;
                 return String(l) === String(lineVal);
             });
@@ -737,7 +818,7 @@
         if (this.modelFilter) {
             const normFilter = MaintenanceApp.toHalfWidthLower(this.modelFilter);
             filtered = filtered.filter(h => {
-                const machine = store.getMachines(true).find(m => m.id === h.machineId);
+                const machine = this.getHistoryMachine(h);
                 const mModel = MaintenanceApp.toHalfWidthLower(machine?.model || '');
                 return mModel === normFilter;
             });
@@ -745,15 +826,15 @@
         }
 
         if (this.workerFilter) {
-            filtered = filtered.filter(h => h.workers && h.workers.includes(this.workerFilter));
+            filtered = filtered.filter(h => this.splitWorkerText(h.workers).includes(this.workerFilter));
             filterSteps.push({ label: `作業者: ${this.workerFilter}`, count: filtered.length });
         }
 
         if (this.machineCategoryFilter) {
             const normCategory = MaintenanceStore.toHalfWidthLower(this.machineCategoryFilter);
             filtered = filtered.filter(h => {
-                const machine = store.getMachines(true).find(m => m.id === h.machineId);
-                const cat = h.machineCategory || machine?.category || 'その他';
+                const machine = this.getHistoryMachine(h);
+                const cat = this.getRecordedMachineCategory(h, machine);
                 return MaintenanceStore.toHalfWidthLower(cat) === normCategory;
             });
             filterSteps.push({ label: `装置区分: ${this.machineCategoryFilter}`, count: filtered.length });
@@ -762,8 +843,11 @@
         if (type === 'periodic') {
             filtered = filtered.filter(h => this.getHistoryTypeKey(h) === 'periodic');
             filterSteps.push({ label: '区分: 定期のみ', count: filtered.length });
+        } else if (type === 'plannedBundle') {
+            filtered = filtered.filter(h => this.isPlannedHistory(h));
+            filterSteps.push({ label: '区分: 定期・単発メンテ', count: filtered.length });
         } else if (type === 'singleMaintenance') {
-            filtered = filtered.filter(h => !!h.isSingleMaintenance);
+            filtered = filtered.filter(h => this.getHistoryTypeKey(h) === 'singleMaintenance');
             filterSteps.push({ label: '区分: 単発メンテのみ', count: filtered.length });
         } else if (type === 'suddenBundle') {
             filtered = filtered.filter(h => this.isCalendarSuddenResponseHistory
@@ -777,7 +861,7 @@
             filtered = filtered.filter(h => this.getHistoryTypeKey(h) === 'nonProductionStop');
             filterSteps.push({ label: '区分: 非生産停止のみ', count: filtered.length });
         } else if (type === 'dokatei') {
-            filtered = filtered.filter(h => !!h.isDokatei);
+            filtered = filtered.filter(h => this.getHistoryTypeKey(h) === 'dokatei');
             filterSteps.push({ label: '区分: ドカ停のみ', count: filtered.length });
         }
 
@@ -790,7 +874,8 @@
             filterSteps.push({ label: '添付有', count: filtered.length });
         }
         if (guideOnly) {
-            filtered = filtered.filter(h => this.hasHistoryGuide(h));
+            const latest = this.getCurrentHistoryGuideIndex();
+            filtered = filtered.filter(h => this.hasHistoryGuide(h, latest));
             filterSteps.push({ label: '手順有', count: filtered.length });
         }
 
@@ -809,15 +894,13 @@
             filterSteps.push({ label: historyFilterLabel, count: filtered.length });
         }
 
-        if (query) {
-            const terms = MaintenanceStore.toHalfWidthLower(query).split(/\s+/).filter(t => t);
-            filtered = filtered.filter(h => {
-                const machine = store.getMachines(true).find(m => m.id === h.machineId);
-                const taskName = this.getHistoryDisplayText(h);
-                const searchableText = (h.date || '') + ' ' + taskName + ' ' + (h.notes || '') + ' ' + (h.cause || '') + ' ' + (machine?.name || '') + ' ' + (machine?.model || '') + ' ' + (h.machineCategory || '');
-                const normTxt = MaintenanceStore.toHalfWidthLower(searchableText);
-                return terms.every(t => normTxt.includes(t));
-            });
+        const contentTitle = this.historyReturnContext?.contentTitle;
+        if (contentTitle && query.toLowerCase() === contentTitle.toLowerCase()) {
+            filtered = filtered.filter(h => (this.getHistoryDisplayText(h) || '内容なし') === contentTitle);
+            filterSteps.push({ label: `内容: ${contentTitle}`, count: filtered.length });
+        } else if (query) {
+            const terms = this.getHistorySearchTerms(query);
+            filtered = filtered.filter(h => this.matchesHistorySearch(this.getHistorySearchFields(h, this.getHistoryMachine(h)), terms));
             filterSteps.push({ label: `検索: ${query}`, count: filtered.length });
         }
 
@@ -847,7 +930,7 @@
                 if (h.isDokatei) return 1;
                 if (this.getHistoryTypeKey(h) === 'sudden') return 2;
                 if (h.isNonProductionStop) return 3;
-                if (h.isSingleMaintenance) return 4;
+                if (this.getHistoryTypeKey(h) === 'singleMaintenance') return 4;
                 if (this.isPlannedHistory(h)) return 5;
                 return 9;
             };
@@ -861,16 +944,27 @@
         return records.flatMap(record => {
             const movements = (active.partStockMovements || []).filter(m => String(m.sourceId) === String(record.id)
                 && ['maintenance', 'maintenance-edit'].includes(m.source));
+            const reversal = m => ({ name: m.partName, model: m.partModel, delta: -Number(m.delta), unit: m.unit, sourceId: record.id });
             if (record.importBatchId || record.stockTracking === 'ledger' || movements.some(m => m.source === 'maintenance')) {
-                return movements.map(m => ({ name: m.partName, model: m.partModel, delta: -Number(m.delta), unit: m.unit, sourceId: record.id }));
+                return movements.map(reversal);
             }
-            return (record.replacedParts || []).map(p => ({ name: p.name, model: p.model, delta: p.count ?? p.qty, unit: p.unit, sourceId: record.id }));
+            const tracked = new Set(record.stockLedgerParts || []);
+            const usesLedger = (name, model) => {
+                if (!tracked.size) return false;
+                const master = store.getPartMaster(name, model);
+                return tracked.has(JSON.stringify([master?.name ?? name, master?.model ?? model ?? '']));
+            };
+            return [
+                ...(record.replacedParts || []).filter(p => !usesLedger(p.name, p.model))
+                    .map(p => ({ name: p.name, model: p.model, delta: p.count ?? p.qty, unit: p.unit || '個', sourceId: record.id })),
+                ...movements.filter(m => usesLedger(m.partName, m.partModel)).map(reversal)
+            ];
         });
     }
 
     applyHistoryDeletionStockChanges(active, parts, source, reason, changes, requireMaster = false) {
         for (const part of parts) {
-            let delta = Math.round((parseFloat(part.delta) || 0) * 1000) / 1000;
+            let delta = parseFloat(part.delta) || 0;
             if (!delta) continue;
             const master = part.master && active.partsMaster?.includes(part.master)
                 ? part.master
@@ -879,12 +973,11 @@
                 if (requireMaster) throw new Error(`部品「${part.name || ''}」の在庫を確認できません。`);
                 continue;
             }
-            const scale = unit => ['kg', 'キログラム'].includes(String(unit || '').normalize('NFKC').toLowerCase()) ? 1000 : ['g', 'グラム'].includes(String(unit || '').normalize('NFKC').toLowerCase()) ? 1 : null;
-            const from = scale(part.unit), to = scale(master.unit);
-            if (from && to) delta = Math.round(delta * from / to * 1000) / 1000;
+            delta = Math.round(MaintenanceStore.stockQuantity(master, delta, part.unit) * 1000) / 1000;
+            if (!delta) continue;
             const before = parseFloat(master.stock) || 0;
             master.stock = Math.round((before + delta) * 1000) / 1000;
-            const change = { master, name: master.name, model: master.model, delta, movement: null };
+            const change = { master, name: master.name, model: master.model, unit: master.unit || '個', delta, movement: null };
             changes.push(change);
             change.movement = store.recordPartStockMovement(master, delta, before, master.stock, {
                 source, sourceId: part.sourceId, reason
@@ -908,13 +1001,14 @@
     async deleteHistoryEntry(id) {
         if (this._historyDeleteInProgress) return;
         const active = store.activeData;
-        const index = active.history.findIndex(record => record.id === id);
+        const index = active.history.findIndex(record => String(record.id) === String(id));
         if (index < 0 || !confirm('この記録を削除しますか？削除直後は取り消せます。')) return;
         const record = active.history[index];
         const dataRef = store.data;
         const departmentId = dataRef.currentDepartmentId;
         const deleteButton = document.querySelector('.modal-footer .danger-btn');
         const stockChanges = [];
+        let notebookLinks = [];
         let removed = false;
         this._historyDeleteInProgress = true;
         if (deleteButton) deleteButton.disabled = true;
@@ -923,14 +1017,16 @@
             this.applyHistoryDeletionStockChanges(
                 active, parts, 'maintenance-delete', 'メンテナンス履歴削除（使用分を戻す）', stockChanges
             );
+            notebookLinks = MaintenanceStore.clearSuddenHistoryLinks(active, historyId => historyId === String(record.id));
             active.history.splice(index, 1);
             removed = true;
             await store.save({ discardQueuedOnFailure: true });
         } catch (error) {
-            if (removed && !active.history.some(item => item.id === record.id)) {
+            if (removed && !active.history.some(item => String(item.id) === String(record.id))) {
                 active.history.splice(Math.min(index, active.history.length), 0, record);
             }
             this.rollbackHistoryDeletionStockChanges(active, stockChanges);
+            MaintenanceStore.restoreSuddenHistoryLinks(active, notebookLinks);
             console.error('履歴を削除できませんでした。', error);
             alert(`履歴を削除できませんでした。${error?.message || '保存先を確認してください。'}`);
             return;
@@ -940,42 +1036,47 @@
         }
         try {
             this.closeModal();
+            this.refreshOpenShiftSuddenLinks?.(notebookLinks);
             this.renderCalendar();
             this.renderHistory();
+            if (this.currentView === 'machines') this.renderMachines();
         } catch (displayError) {
             console.warn('履歴削除後の画面更新に失敗しました。', displayError);
         }
         this.showHistoryDeleteUndoNotice(record, () => this.undoHistoryDeletion({
-            dataRef, departmentId, index, record, stockChanges
+            dataRef, departmentId, index, record, stockChanges, notebookLinks
         }));
     }
 
-    async undoHistoryDeletion({ dataRef, departmentId, index, record, stockChanges }) {
+    async undoHistoryDeletion({ dataRef, departmentId, index, record, stockChanges, notebookLinks = [] }) {
         if (store.data !== dataRef || store.data.currentDepartmentId !== departmentId) {
             throw new Error('作業中のデータが切り替わりました。元の部署に戻ってから操作してください。');
         }
-        if (store.activeData.history.some(item => item.id === record.id)) return;
+        if (store.activeData.history.some(item => String(item.id) === String(record.id))) return;
         const parts = stockChanges.map(change => ({
             master: change.master, name: change.name, model: change.model,
-            delta: -change.delta, sourceId: record.id
+            delta: -change.delta, unit: change.unit, sourceId: record.id
         }));
         await store.runAtomicSaveBatch(() => {
             if (store.data !== dataRef || store.data.currentDepartmentId !== departmentId) {
                 throw new Error('作業中のデータが切り替わりました。元の部署に戻ってから操作してください。');
             }
             const active = store.activeData;
-            if (active.history.some(item => item.id === record.id)) {
+            if (active.history.some(item => String(item.id) === String(record.id))) {
                 throw new Error('履歴はすでに復元されています。');
             }
             active.history.splice(Math.min(index, active.history.length), 0, record);
+            MaintenanceStore.restoreSuddenHistoryLinks(active, notebookLinks);
             this.applyHistoryDeletionStockChanges(
                 active, parts, 'maintenance-delete-undo', 'メンテナンス履歴削除を取り消す（在庫を再反映）',
                 [], true
             );
         });
         try {
+            this.refreshOpenShiftSuddenLinks?.(notebookLinks);
             this.renderCalendar();
             this.renderHistory();
+            if (this.currentView === 'machines') this.renderMachines();
         } catch (displayError) {
             console.warn('履歴復元後の画面更新に失敗しました。', displayError);
         }
@@ -1194,7 +1295,7 @@
                     </div>
                     <div class="history-bulk-preview">
                         ${selected.slice(0, 8).map(h => {
-                            const machine = store.getMachines(true).find(m => m.id === h.machineId);
+                            const machine = this.getHistoryMachine(h);
                             return `<span>${this.escapeHtml(h.date || '-')} / ${this.escapeHtml(machine?.name || '機械不明')} / ${this.escapeHtml(this.getHistoryDisplayText(h))}</span>`;
                         }).join('')}
                         ${selected.length > 8 ? `<span>ほか ${selected.length - 8}件</span>` : ''}
@@ -1244,36 +1345,24 @@
             alert('装置区分を選択してください。');
             return;
         }
-        const ok = confirm(`${selected.length}件の履歴を一括更新します。よろしいですか？`);
+        const linked = useType ? selected.filter(h => h.taskId && this.isPlannedHistory(h)).length : 0;
+        const impact = linked ? `\n${linked}件は点検予定の完了記録から外れます。ほかに完了記録がない予定は未完了になります。` : '';
+        const ok = confirm(`${selected.length}件の履歴を一括更新します。${impact}\nよろしいですか？`);
         if (!ok) return;
 
         this._historyBulkEditSaving = true;
         try {
             await store.runAtomicSaveBatch(() => selected.forEach(h => {
                 if (useLine) h.lineNo = lineNo;
-                if (useMachineCategory) {
-                    h.machineCategory = machineCategory;
-                    const machine = store.getMachines(true).find(m => m.id === h.machineId);
-                    if (machine && machine.category !== machineCategory) {
-                        store.updateMachine(h.machineId, { category: machineCategory });
-                    }
-                }
+                if (useMachineCategory) h.machineCategory = machineCategory;
                 if (useCategory) h.category = category;
-                if (useOccurrence) h.isFirstTime = occurrence === 'first';
-                if (useType) {
-                    if (this.isPlannedHistory(h)) {
-                        h.taskContent = h.taskContent || this.getHistoryDisplayText(h);
-                        h.errorContent = h.errorContent || h.taskContent || h.notes || '突発対応';
-                        delete h.taskId;
-                    }
-                    h.isSudden = true;
-                    h.historyType = 'sudden';
-                    h.isSingleMaintenance = false;
-                    h.isDokatei = type === 'dokatei';
-                    h.isNonProductionStop = type === 'nonProductionStop';
+                if (useOccurrence) {
+                    h.isFirstTime = occurrence === 'first';
+                    if (h.isFirstTime) delete h.recurrenceGroup;
                 }
+                if (useType) this.setHistoryTroubleType(h, type);
                 if (useWorkers) {
-                    const current = Array.isArray(h.workers) ? h.workers : [];
+                    const current = this.splitWorkerText(h.workers);
                     if (workersMode === 'replace') h.workers = [...workers];
                     if (workersMode === 'add') h.workers = Array.from(new Set([...current, ...workers]));
                     if (workersMode === 'remove') h.workers = current.filter(w => !workers.includes(w));
@@ -1323,12 +1412,12 @@
         ];
         const byKey = Object.fromEntries(checks.map(c => [c.key, c]));
         histories.forEach(h => {
-            const machine = machineMap.get(String(h.machineId));
+            const machine = this.getHistoryMachine(h, machineMap.get(String(h.machineId)) || null);
             const line = h.lineNo || machine?.lineNo || '';
             const category = h.machineCategory || machine?.category || '';
             const content = this.getHistoryDisplayText(h);
             const isTrouble = !this.isPlannedHistory(h);
-            const dateOk = /^\d{4}-\d{2}-\d{2}$/.test(String(h.date || '')) && !isNaN(new Date(h.date).getTime());
+            const dateOk = !!h.date && this.normalizeHistoryImportDate(h.date) === h.date;
             const item = {
                 id: h.id,
                 date: h.date || '日付なし',
@@ -1336,10 +1425,10 @@
                 title: content || '内容なし',
                 meta: `${line ? this.getLineLabel(line) : 'ライン未設定'} / ${category || '装置区分未設定'}`
             };
-            if (!machine) byKey.missingMachine.items.push(item);
+            if (this.isMissingHistoryMachine(h, machineMap.has(String(h.machineId)))) byKey.missingMachine.items.push(item);
             if (!line) byKey.missingLine.items.push(item);
             if (!category) byKey.missingMachineCategory.items.push(item);
-            if (!Array.isArray(h.workers) || h.workers.length === 0) byKey.missingWorkers.items.push(item);
+            if (!this.splitWorkerText(h.workers).length) byKey.missingWorkers.items.push(item);
             if (!content || content === '突発対応' || content === '定期メンテナンス') byKey.missingContent.items.push(item);
             if (isTrouble && !String(h.cause || '').trim()) byKey.missingCause.items.push(item);
             if (isTrouble && !String(h.notes || '').trim()) byKey.missingNotes.items.push(item);
@@ -1495,7 +1584,7 @@
     }
 
     isTroubleHistoryForDetail(h) {
-        return !this.isPlannedHistory(h);
+        return !!h && !h.isManualGuide && !this.isPlannedHistory(h);
     }
 
     setHistoryMissingDetailFilter(kind, event) {
@@ -1706,19 +1795,7 @@
             }
         }
 
-        // ラインフィルタの選択肢を動的生成 (初回のみ)
-        const lineFilterEl = document.getElementById('hist-filter-line');
-        if (lineFilterEl && lineFilterEl.options.length <= 1) {
-            const lines = new Set();
-            store.activeData.history.forEach(h => { if (!h.isManualGuide && h.lineNo) lines.add(h.lineNo); });
-            store.getMachines(true).forEach(m => { if (m.lineNo) lines.add(m.lineNo); });
-            Array.from(lines).sort((a, b) => String(a).localeCompare(String(b), undefined, { numeric: true })).forEach(l => {
-                const opt = document.createElement('option');
-                opt.value = l;
-                opt.textContent = this.getLineLabel(l);
-                lineFilterEl.appendChild(opt);
-            });
-        }
+        if (document.getElementById('hist-filter-line')) this.refreshRecordLineFilters();
         
         const { filtered, filterSteps, period, machineId, lineVal, type, query, partsOnly, photosOnly, guideOnly } = this.getFilteredHistoryContext(searchQuery);
         this._historyRenderedQuery = query;
@@ -1781,6 +1858,7 @@
             return map;
         }, {});
         const collapsedDates = this.collapsedHistoryDates || new Set();
+        const latestGuides = this.getCurrentHistoryGuideIndex();
         const seenDates = new Set();
         const displayRows = filtered.filter(item => {
             const key = item.date || '';
@@ -1791,7 +1869,7 @@
         this.visibleHistoryIds = displayRows.map(h => String(h.id));
 
         displayRows.forEach((h, index) => {
-            const machine = store.getMachines(true).find(m => m.id === h.machineId);
+            const machine = this.getHistoryMachine(h);
             const tr = document.createElement('tr');
             tr.dataset.historyId = String(h.id);
             const isSameDateAsPrevious = index > 0 && displayRows[index - 1]?.date === h.date;
@@ -1803,7 +1881,7 @@
             
             let rowBg = '#ffffff';
             const typeInfo = this.getHistoryTypeInfo(h);
-            let badgeClass = h.isSingleMaintenance ? 'badge-single-maintenance' : (this.isPlannedHistory(h) ? 'badge-periodic' : 'badge-sudden');
+            let badgeClass = typeInfo.key === 'singleMaintenance' ? 'badge-single-maintenance' : (typeInfo.key === 'periodic' ? 'badge-periodic' : 'badge-sudden');
             let badgeText = typeInfo.label;
             let titleColor = typeInfo.color;
             
@@ -1827,12 +1905,14 @@
             }
             tr.style.backgroundColor = rowBg;
 
-            let guideBtnClass = h.guide ? (h.isDokatei ? 'guide-dokatei' : (this.isPlannedHistory(h) ? 'guide-periodic' : 'guide-sudden')) : 'guide-none';
+            const guideSource = this.getHistoryGuideSource(h, latestGuides);
+            const guideBtnClass = guideSource ? (h.isDokatei ? 'guide-dokatei' : (this.isPlannedHistory(h) ? 'guide-periodic' : 'guide-sudden')) : 'guide-none';
             
             const normMName = MaintenanceApp.toFullWidthUpper(machine ? machine.name : '不明');
             const normMModel = MaintenanceApp.toHalfWidthLower(machine ? machine.model : '');
             const isBlankModel = MaintenanceApp.isModelBlank(normMModel);
             const replacedParts = h.replacedParts || [];
+            const workers = this.splitWorkerText(h.workers);
             const partsTitle = replacedParts.length
                 ? replacedParts.map(p => `${p.name || '部品名なし'}${p.model ? ` [${p.model}]` : ''} ${p.count ?? p.qty ?? 0}${this.formatHistoryPartUnit(p.unit)}`).join(' / ')
                 : '';
@@ -1902,11 +1982,11 @@
                         </div>
                         <div style="font-size:0.85rem; color:var(--text-light); font-weight:700; white-space:nowrap; display:flex; gap:4px; align-items:center; flex-shrink:0;">
                             <i class="fa-solid fa-user-gear" style="font-size:0.75rem; opacity:0.8;"></i> 
-                            ${(h.workers || []).map(w => {
+                            ${workers.map(w => {
                                 const colors = this.getWorkerColors(w);
                                 return `<button type="button" class="history-inline-action worker-badge" style="padding:2px 6px; border-radius:4px; background-color:${colors.bg}; color:${colors.text}; border:1px solid ${colors.border}; font-size:0.75rem; ${this.workerFilter === w ? 'outline:2px solid var(--primary);' : ''}" onclick="app.toggleWorkerFilter('${this.escapeJs(w)}', event)">${this.escapeHtml(w)}</button>`;
                             }).join('') || '-'}
-                            ${this.workerFilter && (h.workers || []).includes(this.workerFilter) ? ' <i class="fa-solid fa-filter" style="font-size:0.75rem; color:var(--primary)"></i>' : ''}
+                            ${this.workerFilter && workers.includes(this.workerFilter) ? ' <i class="fa-solid fa-filter" style="font-size:0.75rem; color:var(--primary)"></i>' : ''}
                         </div>
                     </div>
                     <div class="history-detail-lines">
@@ -1966,19 +2046,15 @@
                 <td style="vertical-align: top;">
                     <div style="display:flex; flex-direction:column; gap:6px; align-items:center;">
                         ${(() => {
-                            let guideInfo = h.guide;
-                            let isRef = false;
-                            if (!guideInfo) {
-                                const taskTitle = this.getHistoryDisplayText(h);
-                                const found = store.activeData.history.find(r => r.id !== h.id && r.machineId === h.machineId && this.getHistoryDisplayText(r) === taskTitle && r.guide);
-                                if (found) { guideInfo = found.guide; isRef = true; }
-                            }
-                            
-                            if (guideInfo) {
+                            const isRef = guideSource && guideSource !== h;
+                            if (guideSource) {
+                                const target = h.guide && isRef ? guideSource.id : h.id;
                                 return `
-                                <button class="secondary-btn history-guide-icon-btn ${guideBtnClass}" style="${isRef ? 'opacity:0.8; border-style:dashed;' : ''}" onclick="app.openGuideModal('${h.id}')" title="手順を開く" aria-label="手順を開く">
+                                <button class="secondary-btn history-guide-icon-btn ${guideBtnClass}" style="${isRef ? 'opacity:0.8; border-style:dashed;' : ''}" onclick="app.openGuideModal('${this.escapeHtml(this.escapeJs(target))}')" title="手順を開く" aria-label="手順を開く">
                                     <i class="fa-solid fa-file-invoice"></i>
                                 </button>`;
+                            } else if (h.guide) {
+                                return '<small>手順書はアーカイブ済み</small>';
                             } else {
                                 return `
                                 <button class="secondary-btn history-guide-icon-btn guide-none" onclick="app.openGuideModal('${h.id}')" title="手順を作成" aria-label="手順を作成">
@@ -2039,24 +2115,42 @@
         `;
     }
 
-    hasHistoryGuide(h) {
-        if (h?.guide) return true;
-        const title = this.getHistoryDisplayText(h);
-        return (store.activeData.history || []).some(r =>
-            r.id !== h.id &&
-            r.machineId === h.machineId &&
-            this.getHistoryDisplayText(r) === title &&
-            !!r.guide
-        );
+    getHistoryGuideKey(h) {
+        return JSON.stringify([String(h.machineId ?? ''), this.getHistoryDisplayText(h)]);
+    }
+
+    getCurrentHistoryGuideIndex() {
+        const latest = new Map();
+        for (const h of store.activeData.history || []) {
+            if (!h.guide || store.isGuideArchived(h.id)) continue;
+            const key = this.getHistoryGuideKey(h);
+            const updated = Date.parse(h.guide.updatedAt) || Date.parse(h.date) || 0;
+            const previous = latest.get(key);
+            const version = this.getGuideVersionNumber(h.guide);
+            if (!previous || updated > previous.updated || (updated === previous.updated && version >= previous.version)) {
+                latest.set(key, { record: h, updated, version });
+            }
+        }
+        return latest;
+    }
+
+    getHistoryGuideSource(h, latest) {
+        if (h.guide && !store.isGuideArchived(h.id)) return h;
+        return (latest || this.getCurrentHistoryGuideIndex()).get(this.getHistoryGuideKey(h))?.record || null;
+    }
+
+    hasHistoryGuide(h, latest) {
+        return !!this.getHistoryGuideSource(h, latest);
     }
 
     renderHistoryFilterSummary(filtered, filters) {
         const area = document.getElementById('hist-filter-summary');
         if (!area) return;
         const typePalette = this.getHistoryTypePalette();
-        const machine = filters.machineId ? store.getMachines(true).find(m => String(m.id) === String(filters.machineId)) : null;
+        const machine = filters.machineId ? this.getHistoryFilterMachines().find(m => String(m.id) === String(filters.machineId)) : null;
         const typeLabels = {
             periodic: '定期のみ',
+            plannedBundle: '定期・単発メンテ',
             singleMaintenance: '単発メンテのみ',
             suddenBundle: '突発+ドカ停+非生産停止',
             sudden: '突発のみ',
@@ -2082,8 +2176,14 @@
         if (filters.recurrenceFrequency?.ids?.length) chips.push(`再発グループ: ${filters.recurrenceFrequency.label || '同じグループ'}`);
         chips.push(this.getHistorySortLabel());
 
-        const totalMinutes = filtered.reduce((sum, h) => sum + (this.getRecordWorkMinutes(h)), 0);
-        const averageMinutes = filtered.length ? Math.round((totalMinutes / filtered.length) * 10) / 10 : 0;
+        let totalMinutes = 0, missingTimes = 0;
+        for (const record of filtered) {
+            const facts = this.getWorkTimeRecordFacts(record);
+            if (facts.unknownTime) missingTimes++;
+            else totalMinutes += facts.minutes;
+        }
+        const measured = filtered.length - missingTimes;
+        const average = measured ? this.formatMinutesAsHours(Math.round(totalMinutes / measured * 10) / 10) : '—';
         const troubleHistories = filtered.filter(h => this.isTroubleHistoryForDetail(h));
         const causeFilled = troubleHistories.filter(h => String(h.cause || '').trim()).length;
         const notesFilled = troubleHistories.filter(h => String(h.notes || '').trim()).length;
@@ -2118,8 +2218,9 @@
                 </div>
                 <div class="history-worktime-summary">
                     <b>${filtered.length}</b>件
-                    <b>${this.escapeHtml(this.formatMinutesAsHours(totalMinutes))}</b>合計
-                    <b>${this.escapeHtml(this.formatMinutesAsHours(averageMinutes))}</b>平均
+                    <b>${missingTimes && !measured ? '—' : this.escapeHtml(this.formatMinutesAsHours(totalMinutes))}</b>合計
+                    <b>${this.escapeHtml(average)}</b>平均
+                    ${missingTimes ? `<span>未入力 ${missingTimes}件</span>` : ''}
                 </div>
             </div>
         `;
@@ -2135,8 +2236,10 @@
             });
         });
         const fallbackGroups = new Map();
+        const excluded = this.getRecurrenceExcludedIds?.();
         (store.activeData.history || []).forEach(history => {
-            if (!history?.id || history.isManualGuide) return;
+            if (!history?.id || history.isManualGuide || excluded?.has(String(history.id))) return;
+            if (map.get(String(history.id))?.hasExplicitLinks) return;
             if (!this.getHistoryDisplayText(history) || (!this.isTroubleHistoryForDetail(history) && !history.recurrenceGroup)) return;
             const key = this.getHistoryFrequencyGroupKey(history);
             if (!fallbackGroups.has(key)) fallbackGroups.set(key, []);
@@ -2239,19 +2342,13 @@
     }
 
     getHistoryLaborRate() {
-        const historyInputRate = parseFloat(document.getElementById('history-labor-rate')?.value);
-        if (!Number.isNaN(historyInputRate) && historyInputRate > 0) return historyInputRate;
-        const inputRate = parseFloat(document.getElementById('analysis-labor-rate')?.value);
-        if (!Number.isNaN(inputRate) && inputRate > 0) return inputRate;
-        const savedRate = parseFloat(this.laborRate);
-        if (!Number.isNaN(savedRate) && savedRate > 0) return savedRate;
-        return 3500;
+        return this.laborRate ?? 3500;
     }
 
     syncLaborRateInputs(value) {
-        const rate = Math.max(0, parseFloat(value) || 0);
-        this.laborRate = rate || 3500;
-        localStorage.setItem('maintenance_labor_rate', String(this.laborRate));
+        const rate = MaintenanceStore.parseLaborRate(value) ?? this.getHistoryLaborRate();
+        if (rate !== this.laborRate) localStorage.setItem('maintenance_labor_rate', String(rate));
+        this.laborRate = rate;
         ['history-labor-rate', 'analysis-labor-rate'].forEach(id => {
             const input = document.getElementById(id);
             if (input && document.activeElement !== input) input.value = this.laborRate;
@@ -2278,20 +2375,40 @@
         if (direct !== null) return { price: direct, source: 'record' };
         const master = store.getPartMaster?.(part?.name || '', part?.model || '');
         let fallback = master?.price === 0 && master?.priceRaw === '' ? null : number(master?.price);
-        const factor = unit => ['kg', 'キログラム'].includes(String(unit || '').normalize('NFKC').toLowerCase()) ? 1000 : ['g', 'グラム'].includes(String(unit || '').normalize('NFKC').toLowerCase()) ? 1 : null;
-        const from = factor(master?.unit), to = factor(part?.unit);
-        if (fallback !== null && from && to) fallback = fallback * to / from;
+        if (fallback !== null) {
+            const factor = MaintenanceStore.partUnitFactor(part?.unit || master.unit, master.unit);
+            fallback = factor === null ? null : fallback * factor;
+        }
         return { price: fallback, source: fallback === null ? 'missing' : 'master' };
     }
 
+    getHistoryPartUsage(original) {
+        const part = this.normalizeHistoryPartMeasurement(original);
+        const count = Number(part.count ?? part.qty ?? 0);
+        return { ...part, count: Number.isFinite(count) && count >= 0 ? count : 0 };
+    }
+
+    getPartUsageIdentity(original, cache) {
+        const sourceKey = JSON.stringify([original.name || '', original.model || '']);
+        if (!cache.has(sourceKey)) {
+            const master = store.getPartUsageMaster(original.name, original.model);
+            cache.set(sourceKey, {
+                master,
+                name: master ? master.name : MaintenanceStore.toFullWidth(original.name || ''),
+                model: master ? master.model || '' : MaintenanceStore.toHalfWidthLower(original.model || '')
+            });
+        }
+        return cache.get(sourceKey);
+    }
+
+    getHistoryPartCostItem(original) {
+        const part = this.getHistoryPartUsage(original);
+        const resolved = this.getHistoryPartPrice(part);
+        return { ...part, price: resolved.price, priceSource: resolved.source, cost: part.count * (resolved.price ?? 0) };
+    }
+
     getHistoryPartCostItems(history) {
-        return (history?.replacedParts || []).map(original => {
-            const part = this.normalizeHistoryPartMeasurement(original);
-            const rawCount = Number(part.count ?? part.qty ?? 0);
-            const count = Number.isFinite(rawCount) && rawCount >= 0 ? rawCount : 0;
-            const resolved = this.getHistoryPartPrice(part);
-            return { ...part, count, price: resolved.price, priceSource: resolved.source, cost: count * (resolved.price ?? 0) };
-        });
+        return (history?.replacedParts || []).map(original => this.getHistoryPartCostItem(original));
     }
 
     calculateHistoryPartCost(history) {
@@ -2371,7 +2488,7 @@
                 </div>
                 <div class="related-history-list">
                     ${related.map(({ h, reasons }) => {
-                        const machine = store.getMachines(true).find(m => m.id === h.machineId);
+                        const machine = this.getHistoryMachine(h);
                         return `
                             <button type="button" class="related-history-card" onclick="app.openHistoryEditForm('${this.escapeJs(h.id)}')">
                                 <span class="related-history-date">${this.escapeHtml(h.date || '日付なし')}</span>
@@ -2394,7 +2511,7 @@
         const h = (store.activeData.history || []).find(x => String(x.id) === String(historyId));
         if (!h) return;
 
-        const machine = store.getMachines(true).find(m => m.id === h.machineId);
+        const machine = this.getHistoryMachine(h);
         const parts = h.replacedParts || [];
         this.openModal('history-parts-detail', '交換部品詳細', () => {
             const content = document.getElementById('modal-content');
@@ -2585,7 +2702,7 @@
         this.renderHistory();
     }
 
-    clearHistoryFilters() {
+    clearHistoryFilters(render = true) {
         const globalSearch = document.getElementById('global-search');
         const machineFilter = document.getElementById('hist-filter-machine');
         const lineFilter = document.getElementById('hist-filter-line');
@@ -2606,7 +2723,7 @@
         this.historyMissingDetailFilter = null;
         this.historyRecurrenceFrequencyFilter = null;
         this.historyReturnContext = null;
-        this.renderHistory('');
+        if (render) this.renderHistory('');
     }
 
     openHistoryStatFilter(type = 'suddenBundle') {
@@ -2646,18 +2763,23 @@
     }
 
     getHistoryNeighborNavHtml(current) {
-        const sameMachine = (store.activeData.history || [])
-            .filter(h => h.id !== current.id && !h.isManualGuide && h.machineId === current.machineId)
-            .sort((a, b) => new Date(a.date || '') - new Date(b.date || ''));
-        const currentTime = new Date(current.date || '').getTime();
-        const prev = [...sameMachine].reverse().find(h => new Date(h.date || '').getTime() <= currentTime);
-        const next = sameMachine.find(h => new Date(h.date || '').getTime() >= currentTime);
+        const machineId = String(current.machineId ?? '');
+        if (!machineId) return '';
+        const timeline = (store.activeData.history || [])
+            .filter(h => !h.isManualGuide && String(h.machineId ?? '') === machineId)
+            .map(record => ({ record, key: this.getMachineHistorySortKey(record) }))
+            .filter(entry => entry.key)
+            .sort((a, b) => a.key.localeCompare(b.key));
+        const index = timeline.findIndex(entry => String(entry.record.id) === String(current.id));
+        if (index < 0) return '';
+        const prev = timeline[index - 1]?.record;
+        const next = timeline[index + 1]?.record;
         if (!prev && !next) return '';
         const btn = (history, label, icon) => history ? `
             <button type="button" class="history-neighbor-btn" onclick="app.openHistoryEditForm('${this.escapeJs(history.id)}')">
                 <i class="fa-solid ${icon}"></i>
                 <span>${label}</span>
-                <b>${this.escapeHtml(history.date || '日付なし')}</b>
+                <b>${this.escapeHtml(this.getMachineHistoryDateTimeText(history))}</b>
                 <small>${this.escapeHtml(this.getHistoryDisplayText(history))}</small>
             </button>
         ` : '<div></div>';
@@ -2689,35 +2811,58 @@
         return palette[index];
     }
 
-    getHistoryDisplayText(h) {
+    getHistoryDisplayText(h, withPlaceholder = true) {
         if (!h) return '';
         const recordItem = String(h?.errorContent || '').trim();
         if (recordItem) return recordItem;
-        if (!h.taskId) return h.taskContent || h.notes || (this.isPlannedHistory(h) ? '定期メンテナンス' : '突発対応');
-        const task = store.activeData.tasks.find(t => String(t.id) === String(h.taskId));
-        return task ? task.content : (h.taskContent || '定期メンテナンス');
+        if (String(h.taskContent || '').trim()) return h.taskContent;
+        const task = h.taskId && store.activeData.tasks.find(t => String(t.id) === String(h.taskId) && (!h.machineId || String(t.machineId) === String(h.machineId)));
+        const content = h.taskId ? task?.content : h.notes;
+        if (content || !withPlaceholder) return content || '';
+        const type = this.getHistoryTypeKey(h);
+        if (type === 'singleMaintenance') return '単発メンテナンス';
+        return type === 'periodic' ? '定期メンテナンス' : '突発対応';
     }
 
-    getHistorySearchMatchLabels(h, machine, query) {
-        const terms = MaintenanceStore.toHalfWidthLower(query || '').split(/\s+/).filter(Boolean);
-        if (!terms.length) return [];
-        const fields = [
-            ['日付', h.date],
-            ['機械名', machine?.name],
-            ['型式', machine?.model],
-            ['区分', h.machineCategory || machine?.category],
-            ['内容', this.getHistoryDisplayText(h)],
-            ['原因', h.cause],
-            ['処置', h.notes],
-            ['作業者', (h.workers || []).join(' ')],
-            ['部品', (h.replacedParts || []).map(p => `${p.name || ''} ${p.model || ''}`).join(' ')]
-        ];
-        return fields
-            .filter(([, value]) => {
-                const text = MaintenanceStore.toHalfWidthLower(String(value || ''));
-                return text && terms.some(term => text.includes(term));
-            })
-            .map(([label]) => label);
+    getHistorySearchFields(h, machine) {
+        const parts = Array.isArray(h.replacedParts) ? h.replacedParts : [];
+        const values = (...items) => [...new Set(items.filter(Boolean))].join(' ');
+        const type = this.getHistoryTypeInfo(h);
+        const typeTerms = { periodic: '定期履歴 定期メンテナンス', singleMaintenance: '単発メンテナンス', nonProductionStop: '非生産停止', sudden: '突発対応' };
+        return {
+            '日付': h.date,
+            '種別': values(type.label, typeTerms[type.key]),
+            '機械名': values(machine?.name, h.machineName),
+            '型式': values(machine?.model, h.machineModel),
+            'ライン': values(h.lineNo, machine?.lineNo),
+            '区分': values(h.category, h.machineCategory, machine?.category),
+            '内容': values(this.getHistoryDisplayText(h), h.errorContent),
+            '原因': h.cause,
+            '処置': h.notes,
+            '作業者': this.splitWorkerText(h.workers).join(' '),
+            'エラー番号': h.errorNo,
+            '部品': parts.map(part => part?.name).filter(Boolean).join(' '),
+            '部品型番': parts.map(part => part?.model).filter(Boolean).join(' '),
+            '作業時間': values(h.workTime ? `${h.workTime}分` : '', h.startTime && h.endTime ? `${h.startTime}-${h.endTime}` : '')
+        };
+    }
+
+    getHistorySearchTerms(query) {
+        return normalizeSearchText(query).split(/\s+/).filter(Boolean);
+    }
+
+    matchesHistorySearch(fields, terms) {
+        const text = normalizeSearchText(Object.values(fields).join(' '));
+        return terms.every(term => text.includes(term));
+    }
+
+    getHistorySearchMatchLabels(h, machine, query, fields) {
+        if (!query) return [];
+        const terms = this.getHistorySearchTerms(query);
+        return Object.entries(fields || this.getHistorySearchFields(h, machine)).filter(([, value]) => {
+            const text = normalizeSearchText(value);
+            return terms.some(term => text.includes(term));
+        }).map(([label]) => label);
     }
 
     getFiscalYear(dateStr) {

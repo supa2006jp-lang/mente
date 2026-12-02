@@ -3,7 +3,7 @@
 <head>
     <meta name="referrer" content="strict-origin-when-cross-origin">
     <meta charset="UTF-8">
-    <meta name="maintenance-build" content="20261124-palette2">
+    <meta name="maintenance-build" content="20261203-maintenance35">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
     <meta http-equiv="Pragma" content="no-cache">
@@ -14,8 +14,8 @@
     <link rel="stylesheet" href="assets/vendor/fontsource/noto-sans-jp/5.2.6/index.css">
     <!-- FontAwesome -->
     <link rel="stylesheet" href="all.min.css?v=6.5.1-embedded3">
-    <link rel="stylesheet" href="style.css?v=20261123-foil1">
-    <link rel="stylesheet" href="workspace-improvements.css?v=20261124-palette2">
+    <link rel="stylesheet" href="style.css?v=20261202-maintenance32">
+    <link rel="stylesheet" href="workspace-improvements.css?v=20261129-schedule1">
     <!-- Chart.js -->
     <script src="assets/vendor/chart.js/4.6.1/chart.umd.min.js"></script>
     <script src="assets/vendor/chartjs-plugin-datalabels/2.2.0/chartjs-plugin-datalabels.min.js"></script>
@@ -389,6 +389,9 @@
                     <div style="font-size:0.75rem; color:#0369a1; background:#f0f9ff; padding:6px 16px; border-radius:18px; margin-bottom:12px; border:1px solid #bae6fd; display:inline-flex; align-items:center; gap:8px;">
                         <i class="fa-solid fa-circle-info"></i> 定期メンテはドラッグして予定をずらすことも出来ます。
                     </div>
+                    <div id="calendar-move-feedback" class="schedule-feedback" role="status" hidden>
+                        <span></span> <button type="button" class="secondary-btn">移動を再試行</button>
+                    </div>
                     <div class="calendar-grid-container">
                         <div class="calendar-weekdays">
                             <div>日</div><div>月</div><div>火</div><div>水</div><div>木</div><div>金</div><div>土</div>
@@ -520,6 +523,7 @@
                         <select id="hist-filter-type">
                             <option value="">全タイプ</option>
                             <option value="periodic">定期のみ</option>
+                            <option value="plannedBundle">定期・単発メンテ</option>
                             <option value="singleMaintenance">単発メンテのみ</option>
                             <option value="suddenBundle">突発+ドカ停+非生産停止</option>
                             <option value="sudden">突発のみ</option>
@@ -560,7 +564,7 @@
                         </select>
                         <label class="history-labor-rate-box history-collapsible-filter" title="作業時間から人件費を計算する単価です">
                             <span><i class="fa-solid fa-user-clock"></i> 人件費</span>
-                            <input type="number" id="history-labor-rate" value="3500" min="0" step="100" oninput="app.updateHistoryLaborRate(this.value)">
+                            <input type="number" id="history-labor-rate" value="3500" min="0" step="100" onblur="this.value = app.getHistoryLaborRate()" oninput="app.updateHistoryLaborRate(this.value)">
                             <em>円/h</em>
                         </label>
                         <button class="secondary-btn history-toolbar-btn" style="padding: 6px 14px; font-size: 0.75rem;" onclick="app.clearHistoryFilters()">
@@ -689,6 +693,10 @@
                         </div>
                     </div>
 
+                    <details id="manual-guide-drafts" class="card" style="padding:12px 16px; margin-bottom:16px;" hidden>
+                        <summary></summary>
+                        <div class="guide-version-list"></div>
+                    </details>
                     <div id="guides-container" style="display:grid; grid-template-columns: repeat(auto-fill, minmax(350px, 1fr)); gap:20px;">
                         <!-- Cards will be injected here -->
                     </div>
@@ -980,7 +988,7 @@
                             </div>
                             <div id="cost-labor-rate-box" style="display:none; align-items:center; gap:8px; background:white; padding:4px 12px; border-radius:99px; border:1px solid var(--border);">
                                 <label style="font-size:0.7rem; color:var(--text-light); font-weight:800; white-space:nowrap;">人件費単価:</label>
-                                <input type="number" id="analysis-labor-rate" value="3500" step="100" style="width:70px; border:none; font-weight:800; color:var(--primary); outline:none;" oninput="app.updateAnalysisLaborRate(this.value);">
+                                <input type="number" id="analysis-labor-rate" value="3500" min="0" step="100" onblur="this.value = app.getHistoryLaborRate()" style="width:70px; border:none; font-weight:800; color:var(--primary); outline:none;" oninput="app.updateAnalysisLaborRate(this.value);">
                                 <span style="font-size:0.7rem; color:var(--text-light);">円/h</span>
                             </div>
                             <!-- Cost Pattern Toggle -->
@@ -1239,42 +1247,42 @@
     <script src="assets/vendor/kuromoji/0.1.2/kuromoji.js"></script>
     <script src="assets/vendor/kuroshiro/1.2.0/kuroshiro.min.js"></script>
     <script src="assets/vendor/kuroshiro-analyzer-kuromoji/1.1.0/kuroshiro-analyzer-kuromoji.min.js"></script>
-    <script src="store.js?v=20261115-integrity6"></script>
-    <script src="app.js?v=20261115-workspace-refine6"></script>
-    <script src="app-settings.js?v=20261115-data6"></script>
-    <script src="app-todos.js?v=20261115-edit-safety1"></script>
+    <script src="store.js?v=20261202-maintenance34"></script>
+    <script src="app.js?v=20261202-maintenance31"></script>
+    <script src="app-settings.js?v=20261129-dept3"></script>
+    <script src="app-todos.js?v=20261202-maintenance27"></script>
     <script src="app-shift-notebook-settings.js"></script>
-    <script src="app-calendar.js?v=20261115-data6"></script>
-    <script src="app-calendar-details.js?v=20261115-data6"></script>
-    <script src="app-shift-notebook-editor.js?v=20260802-shift-stamp-backspace1"></script>
-    <script src="app-calendar-support.js?v=20261115-data6"></script>
-    <script src="app-departments.js?v=20261115-five1"></script>
-    <script src="app-machines.js?v=20261115-data6"></script>
-    <script src="app-maintenance-forms.js?v=20261116-image4"></script>
-    <script src="app-history.js?v=20261115-integrity6"></script>
-    <script src="app-analysis-dashboard.js?v=20261115-data6"></script>
-    <script src="app-ranking-guides.js?v=20261115-data6"></script>
+    <script src="app-calendar.js?v=20261202-maintenance34"></script>
+    <script src="app-calendar-details.js?v=20261202-maintenance33"></script>
+    <script src="app-shift-notebook-editor.js?v=20261129-ledger6"></script>
+    <script src="app-calendar-support.js?v=20261202-maintenance34"></script>
+    <script src="app-departments.js?v=20261202-maintenance26"></script>
+    <script src="app-machines.js?v=20261202-maintenance32"></script>
+    <script src="app-maintenance-forms.js?v=20261202-maintenance34"></script>
+    <script src="app-history.js?v=20261202-maintenance31"></script>
+    <script src="app-analysis-dashboard.js?v=20261202-maintenance34"></script>
+    <script src="app-ranking-guides.js?v=20261202-maintenance34"></script>
     <script src="app-tips.js?v=20261115-five1"></script>
-    <script src="app-skills.js?v=20261115-data6"></script>
+    <script src="app-skills.js?v=20261202-maintenance33"></script>
     <script src="app-outlook-assist.js?v=20261114-fix123"></script>
-    <script src="app-worktime.js?v=20261115-data6"></script>
-    <script src="app-archives.js?v=20261115-data6"></script>
-    <script src="app-hard-delete.js?v=20261115-five1"></script>
-    <script src="app-persistence.js?v=20261115-five1"></script>
-    <script src="app-csv.js?v=20261115-integrity6"></script>
-    <script src="app-import-input.js?v=20261115-integrity6"></script>
-    <script src="app-import-undo.js?v=20261115-integrity6"></script>
-    <script src="app-import-review.js?v=20261115-integrity6"></script>
-    <script src="app-misc-analysis.js?v=20261115-data6"></script>
+    <script src="app-worktime.js?v=20261201-maintenance24"></script>
+    <script src="app-archives.js?v=20261202-maintenance34"></script>
+    <script src="app-hard-delete.js?v=20261201-maintenance21"></script>
+    <script src="app-persistence.js?v=20261129-dept3"></script>
+    <script src="app-csv.js?v=20261202-maintenance34"></script>
+    <script src="app-import-input.js?v=20261202-maintenance34"></script>
+    <script src="app-import-undo.js?v=20261130-maintenance20"></script>
+    <script src="app-import-review.js?v=20261202-maintenance34"></script>
+    <script src="app-misc-analysis.js?v=20261202-maintenance33"></script>
     <script src="assets/vendor/ffmpeg/0.11.6/ffmpeg.min.js"></script>
     <script src="app-dom-actions.js"></script>
-    <script src="app-edit-safety.js?v=20261115-workspace-refine6"></script>
-    <script src="app-equipment-workspace.js?v=20261115-import6"></script>
-    <script src="app-record-assist.js?v=20261115-consistency6"></script>
-    <script src="app-worktime-evidence.js?v=20261115-workspace-refine6"></script>
+    <script src="app-edit-safety.js?v=20261201-maintenance24"></script>
+    <script src="app-equipment-workspace.js?v=20261202-maintenance34"></script>
+    <script src="app-record-assist.js?v=20261201-maintenance21"></script>
+    <script src="app-worktime-evidence.js?v=20261129-handover11"></script>
     <script src="app-search-presets.js?v=20261115-accuracy6"></script>
     <script src="app-image-edit-workspace.js?v=20261124-palette2"></script>
-    <script src="app-boot.js?v=20261124-palette2"></script>
+    <script src="app-boot.js?v=20261203-maintenance35"></script>
 </body>
 </html>
 

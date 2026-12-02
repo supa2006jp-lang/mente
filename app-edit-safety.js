@@ -27,6 +27,16 @@
         } catch (_) {}
         return result.sort((a, b) => b.at - a.at);
     }
+    function draftField(draft, id) {
+        return draft.state.fields?.find(field => field.key === 'id:' + id)?.value;
+    }
+    function draftScheduledDate(draft) {
+        return draftField(draft, 'c-scheduled-date') ?? draftField(draft, 'c-date') ?? '';
+    }
+    function sameShiftSource(a, b) {
+        if (!a || !b) return !a && !b;
+        return a.departmentId === b.departmentId && a.dateStr === b.dateStr && a.bucket === b.bucket && a.rowId === b.rowId;
+    }
     function fields(root) {
         return [...root.querySelectorAll('input,select,textarea')].filter(f => !f.closest('.edit-safety-note,.edit-save-error,.record-reuse') && !['file', 'search', 'password'].includes(f.type) && !f.closest('#s-parts-container'));
     }
@@ -34,8 +44,12 @@
     function capture(c) {
         return {
             fields: fields(c.root).map((f, i) => ({ key: fieldKey(f, i), value: ['checkbox', 'radio'].includes(f.type) ? f.checked : f.multiple ? [...f.selectedOptions].map(o => o.value) : f.value })),
-            parts: [...c.root.querySelectorAll('#s-parts-container .part-row')].map(row => Object.fromEntries(['name', 'model', 'count', 'unit', 'price'].map(key => [key, row.querySelector('.p-' + key)?.value || '']))),
+            parts: [...c.root.querySelectorAll('#s-parts-container .part-row')].map(row => ({
+                ...Object.fromEntries(['name', 'model', 'count', 'unit', 'price'].map(key => [key, row.querySelector('.p-' + key)?.value || ''])),
+                useMasterPrice: row.dataset.priceMode === 'master'
+            })),
             photos: c.type === 'todo' ? [] : clone(window.app?._tempPhotos || []),
+            ...(c.shiftSource ? { shiftSource: c.shiftSource } : {})
         };
     }
     function saveDraft(c) {
@@ -74,15 +88,30 @@
         const host = root.querySelector('.kt-todo-modal,#modal-content') || root; host.prepend(note);
         const status = el('span', '入力途中の内容をこのブラウザーに下書き保存します。', note);
         const c = { root, type, entity, department, departmentName: store.data.departments?.find(d => String(d.id) === department)?.name || department, baseSavedAt: store.lastSuccessfulSaveAt, status };
+        if (type === 'sudden' && this._pendingShiftSuddenRegistration) {
+            const { departmentId, dateStr, bucket, rowId } = this._pendingShiftSuddenRegistration;
+            c.shiftSource = { departmentId, dateStr, bucket, rowId };
+        }
         c.initial = JSON.stringify(capture(c)); controllers.set(root, c);
         c.listener = () => saveDraft(c); root.addEventListener('input', c.listener); root.addEventListener('change', c.listener);
         c.timer = setInterval(c.listener, 1000); // Also capture photo rotations and programmatic field changes.
-        const existing = this._draftToRestore || listDrafts().find(d => d.type === type && d.entity === entity && d.department === department);
+        const planned = root.querySelector('#c-scheduled-date');
+        const requested = this._draftToRestore;
+        const matches = draft => draft && draft.type === type && draft.entity === entity && draft.department === department
+            && (type !== 'sudden' || sameShiftSource(draft.state.shiftSource, c.shiftSource))
+            && (type !== 'complete' || (planned?.value && draftScheduledDate(draft) === planned.value)
+                || (draft === requested && !draftScheduledDate(draft)));
+        const existing = requested || listDrafts().find(matches);
         this._draftToRestore = null;
-        if (existing && existing.type === type && existing.entity === entity && existing.department === department) {
-            status.textContent = new Date(existing.at).toLocaleString('ja-JP') + ' の下書きがあります。';
+        if (matches(existing)) {
+            const target = type === 'complete' ? `予定日 ${draftScheduledDate(existing) || '未設定'} の下書き` : '下書き';
+            status.textContent = `${target}があります（${new Date(existing.at).toLocaleString('ja-JP')} 保存）。`;
             if (existing.baseSavedAt !== store.lastSuccessfulSaveAt) status.textContent += ' 保存済みデータも更新されています。復元後に内容を確認してください。';
             const restore = button(note, '下書きを復元', () => {
+                if (!matches(existing)) {
+                    status.textContent = `この下書きの対象は予定日 ${draftScheduledDate(existing)} です。`;
+                    return;
+                }
                 c.saving = true;
                 const parts = root.querySelector('#s-parts-container');
                 if (parts) { parts.replaceChildren(); for (const part of existing.state.parts || []) this.addPartRow(part, true); }
@@ -95,6 +124,9 @@
                     else f.value = String(value);
                     if (!pass && f.tagName === 'SELECT') f.dispatchEvent(new Event('change', { bubbles: true }));
                 });
+                if (type === 'complete' && !draftScheduledDate(existing)) planned.value = '';
+                if (type === 'complete') this.updateScheduledCompletionNotice();
+                if (type === 'edit-history') this.updateHistoryScheduleFields();
                 if (type !== 'todo') {
                     this._tempPhotos = clone(existing.state.photos || []);
                     const preview = root.querySelector('#e-photo-previews,#s-photo-previews,#c-photo-previews');
@@ -132,7 +164,17 @@
         for (const draft of listDrafts()) {
             const row = el('div', '', d); row.className = 'edit-safety-note';
             el('p', `${draft.departmentName} / ${names[draft.type]} / ${new Date(draft.at).toLocaleString('ja-JP')}`, row);
-            el('p', String(draft.state.fields?.find(f => ['id:kt-task-title','id:e-symptom','id:s-content'].includes(f.key))?.value || '').slice(0, 120), row);
+            const source = draft.type === 'sudden' ? draft.state.shiftSource : null;
+            if (source) {
+                const shift = source.bucket === 'sharedRows' ? '貫通表示' : this.getShiftNotebookLabel?.(source.bucket)?.name;
+                el('p', ['連絡帳', source.dateStr, shift].filter(Boolean).join(' / '), row);
+            }
+            if (draft.type === 'complete') {
+                const task = store.data.deptData?.[draft.department]?.tasks?.find(t => String(t.id) === draft.entity);
+                el('p', `${task?.content || '定期点検'} / 予定日 ${draftScheduledDate(draft) || '未設定'}`, row);
+            } else {
+                el('p', String(draft.state.fields?.find(f => ['id:kt-task-title','id:e-symptom','id:s-content'].includes(f.key))?.value || '').slice(0, 120), row);
+            }
             button(row, '開く', async () => {
                 if (this._safeEditBusy || this._modalSaveInProgress) return;
                 if (!document.getElementById('modal-overlay')?.classList.contains('hidden') || document.getElementById('kt-todo-modal-overlay')) {
@@ -145,11 +187,28 @@
                 }
                 await window.maintenanceLazyFeatures?.loadNotebook();
                 await window.maintenanceLazyFeatures?.loadPhotos();
+                const sourceRow = source && this.getShiftSuddenSourceRow(source, draft.department);
+                let requested = draft;
+                if (source && !sourceRow) {
+                    if (!confirm('元の連絡帳の行が見つかりません。連絡帳と関連付けずに、この下書きを開きますか？')) return;
+                    requested = { ...draft, state: { ...draft.state, shiftSource: null } };
+                }
                 store.data.currentDepartmentId = draft.department; this.updateDepartmentUI(); this.updateDataLists();
-                this._draftToRestore = draft; d.close();
+                const registered = sourceRow && this.getShiftSuddenHistory(sourceRow.suddenHistoryId);
+                d.close();
+                if (registered) {
+                    this._draftToRestore = null;
+                    this.openHistoryEditForm(registered.id);
+                    this.showToast?.('連絡帳の行に登録済みの履歴を開きました。下書きは保持されています。', 'info');
+                    return;
+                }
+                this._draftToRestore = requested;
                 if (draft.type === 'todo') this.openKanbanTodoModal('todo', draft.entity);
                 else if (draft.type === 'edit-history') this.openHistoryEditForm(draft.entity);
-                else if (draft.type === 'complete') this.openCompletionForm(draft.entity, draft.state.fields.find(f => f.key === 'id:c-date')?.value);
+                else if (draft.type === 'complete') {
+                    this.openCompletionForm(draft.entity, draftScheduledDate(draft), draftField(draft, 'c-date'));
+                }
+                else if (sourceRow) this.openSuddenRecordModal(source.dateStr, { shiftSource: source, content: sourceRow.text || this.stripShiftNoteHtml(sourceRow.html || '') });
                 else this.openSuddenRecordModal();
             });
             button(row, 'ファイルに出力', () => download(draft, 'maintenance-draft.json'));
@@ -194,6 +253,9 @@
         el('strong', '保存できませんでした。入力内容は残っています。', panel);
         el('p', error.code === 'INVALID_SAVE_SHAPE' ? 'データの形式に問題があります。問題箇所を確認・修正してから、もう一度保存してください。' : error.message, panel);
         if (error.code === 'INVALID_SAVE_SHAPE') button(panel, '問題箇所を確認・修正', () => this.openSaveStructureIssues(error));
+        if (error.code === 'SHIFT_SUDDEN_ALREADY_REGISTERED') button(panel, '登録済みの履歴を開く', () => {
+            if (this.requestCloseModal()) this.openHistoryEditForm(error.historyId);
+        });
         if (error.code === 'SAVE_CONFLICT') button(panel, '下書きを残して最新版を開く', () => {
             const results = [...controllers.values()].map(c => saveDraft(c));
             if (results.includes(false)) { alert('下書きを保存できません。先に入力内容をファイルへ出力してください。'); return; }

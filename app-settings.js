@@ -1149,25 +1149,22 @@
         return id;
     }
 
-    restoreDeletedPartMasterLog(logId) {
-        const log = (store.activeData.systemActivityLogs || []).find(item => item.id === logId);
-        const parts = log?.detail?.deletedParts || [];
-        if (!parts.length) {
-            alert('復元できる部品カードがありません。');
+    async restoreDeletedPartMasterLog(logId) {
+        const department = store.data.currentDepartmentId;
+        let restored = 0;
+        try {
+            await store.runAtomicSaveBatch(() => {
+                if (department !== store.data.currentDepartmentId) throw new Error('元の部署に戻ってください。');
+                const log = (store.activeData.systemActivityLogs || []).find(item => item.id === logId);
+                if (!log?.restoreAction || !log.detail?.deletedParts?.length) throw new Error('復元対象の部品カードがありません。');
+                restored = store.restorePartAliasCards(log.detail);
+                log.restoreAction = '';
+                log.title += `（復元済み ${restored}件）`;
+            });
+        } catch (error) {
+            this.showToast?.(`在庫を復元できませんでした。${error.message}`, 'error');
             return;
         }
-        if (!store.activeData.partsMaster) store.activeData.partsMaster = [];
-        let restored = 0;
-        parts.forEach(part => {
-            const exists = store.activeData.partsMaster.some(p => p.name === part.name && (p.model || '') === (part.model || ''));
-            if (!exists) {
-                store.activeData.partsMaster.push(part);
-                restored += 1;
-            }
-        });
-        log.restoreAction = '';
-        log.title = `${log.title || '名寄せ元カード削除'}（復元済み ${restored}件）`;
-        store.save?.();
         this.closeKanbanTodoModal?.();
         this.renderAnalysis?.();
         this.showToast?.(`${restored}件の部品カードを復元しました`, 'success');

@@ -145,6 +145,32 @@ test('failed second skill write restores the first and does not save main data',
     assert.equal(writes.includes(mainKey), false);
 });
 
+test('unfinished legacy guides remain recoverable drafts through full and department backups', async () => {
+    const { store } = createStore();
+    const payload = fullPayload();
+    const department = payload.mainData.deptData.dept_default;
+    department.history = [
+        {id:'interrupted', machineId:'m', isManualGuide:true, errorContent:'作業台清掃'},
+        {id:'registered', machineId:'m', isManualGuide:true, guide:{text:'登録済み'}},
+        {id:'repair', machineId:'m', notes:'修理済み'}
+    ];
+    department.manualGuideDrafts = [{id:'written', isManualGuide:true, guide:{text:'作成中', author:'田中'}}];
+    assert.equal(await store.importFromJSON(JSON.stringify(payload)), true);
+    const verify = current => {
+        assert.deepEqual(Array.from(current.history, h => h.id), ['registered','repair']);
+        assert.deepEqual(Array.from(current.manualGuideDrafts, h => h.id), ['written','interrupted']);
+        assert.equal(current.manualGuideDrafts[0].guide.author, '田中');
+        assert.equal(current.manualGuideDrafts[1].errorContent, '作業台清掃');
+    };
+    store.normalizeData();
+    verify(store.activeData);
+    const restored = createStore().store;
+    assert.equal(await restored.importFromJSON(store.exportAsJSON()), true);
+    verify(restored.activeData);
+    assert.equal((await restored.importToCurrentDeptFromJSON(store.exportCurrentDeptAsJSON())).success, true);
+    verify(restored.activeData);
+});
+
 test('successful full import commits main data and both skill values', async () => {
     const { store, localValues } = createStore();
 
@@ -189,13 +215,16 @@ test('asynchronous IndexedDB save rejection also restores import edits', async (
     assert.equal(localValues.get('manualSkills'), '[{"id":"original-skill"}]');
 });
 
-test('successful department import replaces only its department and merges skills', async () => {
+test('legacy department import assigns matching skills locally and preserves other departments and the shared legacy source', async () => {
     const { store, localValues } = createStore();
+    store.data.departments.push({ id: 'second', name: '別部署' });
+    store.data.deptData.second = { machines: [{ id: 'second-machine' }], history: [], tasks: [],
+        skillEvaluations: { 佐藤: { 'second-machine__点検': '△' } }, manualSkills: [] };
     const imported = {
         type: 'single_department_backup',
         departmentName: '取込元',
         data: { machines: [{ id: 'imported-machine' }], tasks: [], history: [] },
-        skillEvaluations: { imported: { level: 1 } },
+        skillEvaluations: { 佐藤: { 'imported-machine__点検': '✕', 'second-machine__点検': '○' } },
         manualSkills: [{ id: 'original-skill' }, { id: 'new-skill' }]
     };
 
@@ -203,10 +232,51 @@ test('successful department import replaces only its department and merges skill
     assert.equal(result.success, true);
     assert.equal(store.activeData.machines[0].id, 'imported-machine');
     assert.equal(JSON.parse(localValues.get(mainKey)).deptData.dept_default.machines[0].id, 'imported-machine');
-    const evaluations = JSON.parse(localValues.get('skillEvaluations'));
-    assert.equal(evaluations.original.level, 2);
-    assert.equal(evaluations.imported.level, 1);
-    assert.deepEqual(JSON.parse(localValues.get('manualSkills')).map(item => item.id), ['original-skill', 'new-skill']);
+    assert.deepEqual(JSON.parse(JSON.stringify(store.activeData.skillEvaluations)), { 佐藤: { 'imported-machine__点検': '✕' } });
+    assert.equal(store.data.deptData.second.skillEvaluations['佐藤']['second-machine__点検'], '△');
+    assert.deepEqual(Array.from(store.activeData.manualSkills, item => item.id), ['original-skill', 'new-skill']);
+    assert.deepEqual(JSON.parse(localValues.get('skillEvaluations')), { original: { level: 2 } });
+    assert.deepEqual(JSON.parse(localValues.get('manualSkills')).map(item => item.id), ['original-skill']);
+});
+
+test('department memo import rolls back on failure, preserves an omitted legacy memo and restores an explicit empty memo', async () => {
+    const { store, localValues, failures } = createStore();
+    const key = 'worktime_memo_dept_default';
+    localValues.set(key, 'この部署の現行メモ');
+    localValues.set('worktime_memo_second', '別部署のメモ');
+    const payload = { type: 'single_department_backup', data: { machines: [], tasks: [], history: [], worktimeMemo: '取込先のメモ' } };
+    failures.add(mainKey);
+    assert.equal((await store.importToCurrentDeptFromJSON(JSON.stringify(payload))).success, false);
+    assert.equal(localValues.get(key), 'この部署の現行メモ');
+    failures.clear();
+    delete payload.data.worktimeMemo;
+    assert.equal((await store.importToCurrentDeptFromJSON(JSON.stringify(payload))).success, true);
+    assert.equal(localValues.get(key), 'この部署の現行メモ');
+    payload.data.worktimeMemo = '';
+    assert.equal((await store.importToCurrentDeptFromJSON(JSON.stringify(payload))).success, true);
+    assert.equal(localValues.get(key), '');
+    assert.equal(localValues.get('worktime_memo_second'), '別部署のメモ');
+});
+
+test('legacy full backups assign ratings by machine and keep formerly shared manual skills independently editable', async () => {
+    const { store } = createStore();
+    const legacy = {
+        mainData: { currentDepartmentId:'a', departments:[{id:'a',name:'A'},{id:'b',name:'B'}], deptData:{
+            a:{machines:[{id:'line__A',name:'包装機'}],history:[],tasks:[]}, b:{machines:[{id:'B',name:'乾燥機'}],history:[],tasks:[]}
+        }},
+        manualSkills:[{id:'general',label:'共通点検',machine:'共通',model:'-'},{id:'specific',label:'乾燥機点検',machine:'乾燥機'},
+            {id:'unassigned',label:'研修',machine:'登録のない設備'}],
+        skillEvaluations:{佐藤:{'line__A__注油':'△','B__注油':'✕',general:'○',specific:'△'}}
+    };
+    assert.equal(await store.importFromJSON(JSON.stringify(legacy)),true);
+    const {a,b}=store.data.deptData;
+    assert.deepEqual(Object.keys(a.skillEvaluations['佐藤']).sort(),['general','line__A__注油']);
+    assert.deepEqual(Object.keys(b.skillEvaluations['佐藤']).sort(),['B__注油','general','specific']);
+    a.skillEvaluations['佐藤'].general='✕';
+    assert.equal(b.skillEvaluations['佐藤'].general,'○');
+    const backup=JSON.parse(store.exportCurrentDeptAsJSON());
+    assert.deepEqual(backup.manualSkills.map(s=>s.id),['general','unassigned']);
+    assert.deepEqual(backup.data.skillEvaluations,{'佐藤':{'line__A__注油':'△',general:'✕'}});
 });
 
 test('department import rejects a missing data payload before changing skills', async () => {

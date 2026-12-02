@@ -81,6 +81,8 @@
     }
 
     openShiftNotebookModal(dateStr, shift, focusRowIndex = null, focusQuery = '') {
+        this.finishShiftNotebookEditing();
+        this.reconcileStoredShiftTodoFeedback();
         this._activeShiftNoteEditor = null;
         const label = this.getShiftNotebookLabel(shift);
         if (!store.activeData.shiftNotebooks) store.activeData.shiftNotebooks = {};
@@ -251,7 +253,7 @@
                 </div>
                 <div id="shift-row-filter-banner" class="shift-row-filter-banner" hidden></div>
                 <div id="shift-previous-copy-panel" class="shift-previous-copy-panel hidden"></div>
-                <div id="shift-notebook-rows" class="shift-notebook-rows"></div>
+                <div id="shift-notebook-rows" class="shift-notebook-rows" data-date="${this.escapeHtml(dateStr)}" data-shift="${this.escapeHtml(shift)}" data-department="${this.escapeHtml(store.data.currentDepartmentId)}"></div>
             `;
 
             document.querySelector('.shift-notebook-toolbar-actions')?.insertAdjacentHTML('beforeend', this.getShiftNotebookLivePasteRulerHtml());
@@ -264,7 +266,7 @@
                 document.querySelector('#shift-notebook-rows .shift-notebook-row:last-child')?.remove();
                 const sortableRows = rows.map((row, index) => ({ ...row, _sourceIndex: index }));
                 this.sortShiftNotebookRows(sortableRows).forEach(row => {
-                    const rowEl = this.addShiftNotebookRow(rowContainerId, row.text || '', row.photos || [], row.tag || '通常', row.group || '未設定', row.html || '', !!row.hidden, true, row.id || '', row.replyTo || '', !!row.important, row.pasteFormat || null, !!row.suddenRegistered, row.suddenHistoryId || '', !!row.fiveS, row.photoCompareMarks || [], row.fiveSAssigneeId || '', !!row.mergeLineBreak, row.animationGroup || '', row.animationPage || 0);
+                    const rowEl = this.addShiftNotebookRow(rowContainerId, row.text || '', row.photos || [], row.tag || '通常', row.group || '未設定', row.html || '', !!row.hidden, true, row.id || '', row.replyTo || '', !!row.important, row.pasteFormat || null, !!row.suddenRegistered, row.suddenHistoryId || '', !!row.fiveS, row.photoCompareMarks || [], row.fiveSAssigneeId || '', !!row.mergeLineBreak, row.animationGroup || '', row.animationPage || 0, row.copiedFromRowKey);
                     if (rowEl) rowEl.dataset.shiftSourceIndex = String(row._sourceIndex);
                     if (rowEl && row.suddenRegistered) {
                         rowEl.classList.add('shift-row-sudden-registered');
@@ -393,6 +395,8 @@
     focusShiftNotebookRowByIndex(index, query = '') {
         const row = document.querySelector(`#shift-notebook-rows .shift-notebook-row[data-shift-source-index="${index}"]`);
         if (!row) return;
+        // Reveal a directly opened row without changing the user's saved filters.
+        row.classList.remove('shift-row-hidden-by-filter', 'shift-reply-collapsed');
         row.scrollIntoView({ behavior: 'smooth', block: 'center' });
         row.classList.add('shift-row-highlight');
         this.highlightShiftNotebookEditorSearchTerms(row, query);
@@ -559,6 +563,7 @@
         });
         return {
             id: row.dataset.shiftRowId || '',
+            ...(row.dataset.copiedFromRowKey ? { copiedFromRowKey: row.dataset.copiedFromRowKey } : {}),
             replyTo: row.dataset.replyTo || '',
             group: row.querySelector('.shift-row-group-select')?.value || '未設定',
             tag: row.querySelector('.shift-note-tag-select')?.value || '通常',
@@ -1162,6 +1167,7 @@
         const types = this.ensureShiftNotebookMemberTypes();
         types[memberName] = type === 'support' ? 'support' : 'core';
         this.sortShiftPresetMembersByManagedOrder();
+        this.syncKanbanTodoWorkersWithCoreMembers();
         store.save();
         this.openShiftMemberTypeManageModal();
     }
@@ -1186,7 +1192,7 @@
         const idx = order.indexOf(oldName);
         if (idx >= 0) order[idx] = newName;
         if (!order.includes(newName)) order.push(newName);
-        (store.activeData.localTodoWorkers || []).forEach(worker => {
+        [...(store.activeData.localTodoWorkers || []), ...(store.activeData.localTodoPastWorkers || [])].forEach(worker => {
             if (worker.name === oldName) worker.name = newName;
         });
         this.sortShiftPresetMembersByManagedOrder();
@@ -2444,6 +2450,9 @@
         const target = this.getPreviousFilledShiftNotebookTarget(editing.dateStr, editing.shift) || this.getPreviousShiftNotebookTarget(editing.dateStr, editing.shift);
         const dayData = target ? store.activeData.shiftNotebooks?.[target.dateStr] : null;
         const { rows } = target ? this.getShiftNotebookRowsForShift(dayData || {}, target.shift) : { rows: [] };
+        panel._previousTarget = target;
+        panel._previousSharedCount = dayData?.sharedRows?.length || 0;
+        panel._previousRows = rows;
         const hiddenCount = rows.filter(row => !!row.hidden).length;
         const label = target ? this.getShiftNotebookLabel(target.shift) : null;
         if (!target || rows.length === 0) {
@@ -2488,7 +2497,6 @@
                 }).join('')}
             </div>
         `;
-        panel._previousRows = rows;
     }
 
     setPreviousShiftCopySelection(checked) {
@@ -2515,27 +2523,31 @@
             this.setShiftNotebookStatus('コピーする行を選んでください', 'error');
             return;
         }
-        const existingKeys = new Set(Array.from(document.querySelectorAll('#shift-notebook-rows .shift-notebook-row'))
-            .map(row => this.getShiftNotebookRowDuplicateKey(this.getShiftNotebookRowDataFromElement(row))));
+        const target = panel._previousTarget;
+        const currentRows = Array.from(document.querySelectorAll('#shift-notebook-rows .shift-notebook-row'));
+        const copiedKeys = new Set(currentRows.map(row => row.dataset.copiedFromRowKey));
+        const currentIds = new Set(currentRows.map(row => row.dataset.shiftRowId));
+        const currentSourceIndexes = new Set(currentRows.map(row => row.dataset.shiftSourceIndex));
         let addedCount = 0;
         let skippedCount = 0;
         selectedIndexes.forEach(index => {
             const row = rows[index];
             if (!row) return;
-            const rowData = {
-                group: row.group || this.lastShiftNotebookRowGroup || '未設定',
-                tag: row.tag || '通常',
-                text: row.text || '',
-                html: row.html || '',
-                photos: row.photos || []
-            };
-            const key = this.getShiftNotebookRowDuplicateKey(rowData);
-            if (existingKeys.has(key)) {
+            const shared = index < panel._previousSharedCount;
+            if (shared && target.dateStr === this._editingShiftNotebook.dateStr
+                && (row.id ? currentIds.has(String(row.id)) : currentSourceIndexes.has(String(index)))) {
                 skippedCount++;
                 return;
             }
-            existingKeys.add(key);
-            this.addShiftNotebookRow('shift-notebook-rows', row.text || '', row.photos || [], row.tag || '通常', row.group || this.lastShiftNotebookRowGroup || '未設定', row.html || '', false, true, '', '', !!row.important, row.pasteFormat || null, !!row.suddenRegistered, row.suddenHistoryId || '', !!row.fiveS, row.photoCompareMarks || [], row.fiveSAssigneeId || '', !!row.mergeLineBreak, row.animationGroup || '', row.animationPage || 0);
+            // The autosave persists a legacy source row's new ID together with its copy.
+            row.id ||= this.createShiftNotebookRowId();
+            const key = JSON.stringify([target.dateStr, shared ? 'shared' : target.shift, String(row.id)]);
+            if (copiedKeys.has(key)) {
+                skippedCount++;
+                return;
+            }
+            copiedKeys.add(key);
+            this.addShiftNotebookRow('shift-notebook-rows', row.text || '', row.photos || [], row.tag || '通常', row.group || this.lastShiftNotebookRowGroup || '未設定', row.html || '', false, true, '', '', !!row.important, row.pasteFormat || null, !!row.suddenRegistered, row.suddenHistoryId || '', !!row.fiveS, row.photoCompareMarks || [], row.fiveSAssigneeId || '', !!row.mergeLineBreak, row.animationGroup || '', row.animationPage || 0, key);
             addedCount++;
         });
         panel.classList.add('hidden');
@@ -2543,16 +2555,6 @@
         this.autoSaveShiftNotebook(true);
         const message = skippedCount > 0 ? `${addedCount}行コピー、${skippedCount}行は重複のためスキップ` : `${addedCount}行コピーしました`;
         this.setShiftNotebookStatus(message, addedCount > 0 ? 'saved' : 'error');
-    }
-
-    getShiftNotebookRowDuplicateKey(row = {}) {
-        const htmlText = row.html ? this.stripShiftNoteHtml(row.html) : '';
-        const text = MaintenanceStore.toHalfWidthLower(row.text || htmlText || '').replace(/\s+/g, ' ').trim();
-        const photos = (row.photos || []).map(photo => {
-            const p = this.normalizeShiftNotebookPhoto(photo);
-            return `${p.src || ''}::${p.caption || ''}`;
-        }).sort().join('|');
-        return `${text}__${photos}`;
     }
 
     getShiftNoteEditorCaretTextOffset(editor) {
@@ -2765,17 +2767,22 @@
         this.scheduleShiftNotebookAutoSave();
     }
 
-    addShiftNotebookRow(containerId, text = '', photos = [], tag = '通常', group = '未設定', html = '', hidden = false, preserveBlank = true, savedRowId = '', replyTo = '', important = false, pasteFormat = null, suddenRegistered = false, suddenHistoryId = '', fiveS = false, photoCompareMarks = [], fiveSAssigneeId = '', mergeLineBreak = false, animationGroup = '', animationPage = 0) {
+    createShiftNotebookRowId() {
+        return `shift-row-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    }
+
+    addShiftNotebookRow(containerId, text = '', photos = [], tag = '通常', group = '未設定', html = '', hidden = false, preserveBlank = true, savedRowId = '', replyTo = '', important = false, pasteFormat = null, suddenRegistered = false, suddenHistoryId = '', fiveS = false, photoCompareMarks = [], fiveSAssigneeId = '', mergeLineBreak = false, animationGroup = '', animationPage = 0, copiedFromRowKey = '') {
         const container = document.getElementById(containerId);
         if (!container) return;
         if (group) this.lastShiftNotebookRowGroup = group;
-        const rowId = savedRowId || `shift-row-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+        const rowId = savedRowId || this.createShiftNotebookRowId();
         const row = document.createElement('div');
         row.className = 'shift-notebook-row';
         if (important) row.classList.add('shift-row-important');
         if (fiveS) row.classList.add('shift-row-5s');
         if (suddenRegistered) row.classList.add('shift-row-sudden-registered');
         row.dataset.shiftRowId = rowId;
+        if (copiedFromRowKey) row.dataset.copiedFromRowKey = copiedFromRowKey;
         row.dataset.shiftPhotoGlobalMarks = JSON.stringify(this.compactShiftPhotoCompareMarkImages(photoCompareMarks));
         row.dataset.mergeLineBreak = mergeLineBreak ? 'true' : 'false';
         row.dataset.shiftPhotoAnimationGroup = String(animationGroup || '').trim();
@@ -2921,6 +2928,7 @@
         suddenButton.textContent = '登';
         suddenButton.onclick = () => this.openSuddenRecordFromShiftRow(suddenButton);
         row.querySelector('.shift-row-important-btn')?.insertAdjacentElement('beforebegin', suddenButton);
+        if (suddenHistoryId) this.setShiftSuddenLinkOnRow(row, suddenHistoryId);
         const suddenStamp = row.querySelector('.shift-sudden-registered-stamp');
         if (suddenStamp) {
             suddenStamp.removeAttribute('aria-hidden');
@@ -3358,30 +3366,28 @@
             const deleteRows = this.getShiftNotebookRowsForCascadeDelete(row);
             const replyDeleteCount = Math.max(0, deleteRows.length - 1);
             if (replyDeleteCount > 0 && !confirm(`この行には返信${replyDeleteCount}件があります。返信も一緒に削除しますか？`)) return;
-            const rowDataList = deleteRows.map(targetRow => this.getShiftNotebookRowDataFromElement(targetRow)).filter(Boolean);
-            const rowData = rowDataList[0] || this.getShiftNotebookRowDataFromElement(row);
             const deleteSet = new Set(deleteRows);
             let nextSibling = row.nextElementSibling;
             while (nextSibling && deleteSet.has(nextSibling)) nextSibling = nextSibling.nextElementSibling;
             if (container.querySelectorAll('.shift-notebook-row').length === 1 && replyDeleteCount === 0) {
-                row.querySelector('.shift-note-text').innerHTML = '';
-                preview.innerHTML = '';
-                this.updateShiftPhotoToolState(row);
+                const group = row.querySelector('.shift-row-group-select')?.value || '未設定';
+                const blank = this.addShiftNotebookRow(containerId, '', [], '通常', group, '', false, false);
+                row.remove();
+                this.updateShiftNotebookGroupCorners();
                 this.updateUnusedBlankShiftNotebookRowCount();
                 this.autoSaveShiftNotebook(true);
                 this.showShiftNotebookUndoNotice('行を空にしました', () => {
-                    if (!rowData) return;
-                    this.addShiftNotebookRow(containerId, rowData.text, rowData.photos, rowData.tag, rowData.group, rowData.html, rowData.hidden, true, rowData.id, rowData.replyTo, !!rowData.important, rowData.pasteFormat || null, !!rowData.suddenRegistered, rowData.suddenHistoryId || '', !!rowData.fiveS, rowData.photoCompareMarks || [], rowData.fiveSAssigneeId || '', !!rowData.mergeLineBreak, rowData.animationGroup || '', rowData.animationPage || 0);
-                    const restored = container.lastElementChild;
-                    if (restored && row.parentNode) {
-                        row.replaceWith(restored);
-                    }
+                    if (!container.isConnected || blank.parentNode !== container) return;
+                    const stillBlank = this.getUnusedBlankShiftNotebookRows().includes(blank);
+                    container.insertBefore(row, blank);
+                    if (stillBlank) blank.remove();
                     this.updateShiftNotebookGroupCorners();
                     this.updateUnusedBlankShiftNotebookRowCount();
                     this.autoSaveShiftNotebook(true);
                 });
                 return;
             }
+            const rowDataList = deleteRows.map(targetRow => this.getShiftNotebookRowDataFromElement(targetRow)).filter(Boolean);
             deleteRows.forEach(targetRow => targetRow.remove());
             this.updateShiftNotebookGroupCorners();
             this.updateUnusedBlankShiftNotebookRowCount();
@@ -3723,6 +3729,9 @@
                 animationEndStretchY: Number.isFinite(Number(mark.animationEndStretchY)) ? Math.max(0.05, Math.min(1000, Number(mark.animationEndStretchY))) : '',
                 wrapWidth: Math.max(0, Number(mark.wrapWidth) || 0),
                 wrapHeight: Math.max(0, Number(mark.wrapHeight) || 0),
+                ...(Array.isArray(mark.photoFrames) && mark.photoFrames.length ? { photoFrames: mark.photoFrames } : {}),
+                ...(mark.mode === 'mosaic' && Number.isInteger(mark.mosaicPhotoIndex) && mark.mosaicPhotoIndex >= 0
+                    ? { mosaicPhotoIndex: mark.mosaicPhotoIndex } : {}),
                 imageX: mark.imageX !== null && mark.imageX !== '' && Number.isFinite(Number(mark.imageX)) ? Math.max(-20, Math.min(120, Number(mark.imageX))) : null,
                 imageY: mark.imageY !== null && mark.imageY !== '' && Number.isFinite(Number(mark.imageY)) ? Math.max(-20, Math.min(120, Number(mark.imageY))) : null,
                 imageDisplayWidth: Math.max(0, Number(mark.imageDisplayWidth) || 0),
@@ -5525,7 +5534,9 @@
         const triangleOuterWithInnerStroke = triangleStroke + (xmarkOuterUnits + xmarkInnerUnits) * 2;
         const triangleInnerStroke = triangleStroke + xmarkInnerUnits * 2;
         const outlineStyle = `--outer-outline-color:${this.escapeHtml(outerOutlineColor)}; --inner-outline-color:${this.escapeHtml(innerOutlineColor)};`;
-        const common = `data-mode="${mode}" data-size="${size}" data-angle="${angle}" data-stretch="${stretch}" data-stretch-y="${stretchY}" data-stroke="${stroke}" data-boxed-border-width="${boxedBorderWidth}" data-callout-border-width="${calloutBorderWidth}" data-outline="${outline ? '1' : '0'}" data-inner-outline="${innerOutline ? '1' : '0'}" data-outer-outline-width="${outerOutlineWidth}" data-inner-outline-width="${innerOutlineWidth}" data-outer-outline-color="${this.escapeHtml(outerOutlineColor)}" data-inner-outline-color="${this.escapeHtml(innerOutlineColor)}" data-outer-outline-blur="${outerOutlineBlur ? '1' : '0'}" data-text-effect="${this.escapeHtml(textEffect)}" data-dashed="${dashed ? '1' : '0'}" data-arrow-head-hidden="${arrowHeadHidden ? '1' : '0'}" data-polyline-start-arrow="${polylineStartArrow ? '1' : '0'}" data-polyline-end-arrow="${polylineEndArrow ? '1' : '0'}" data-polyline-arrow-points="${this.escapeHtml(JSON.stringify(polylineArrowPoints))}" data-table-rows="${tableRows}" data-table-cols="${tableCols}" data-table-rounded="${tableRounded ? '1' : '0'}" data-table-cell-width="${tableCellWidth}" data-table-cell-height="${tableCellHeight}" data-table-col-widths="${this.escapeHtml(JSON.stringify(tableColWidths))}" data-table-row-heights="${this.escapeHtml(JSON.stringify(tableRowHeights))}" data-table-border-width="${tableBorderWidth}" data-table-vertical-line-style="${tableVerticalLineStyle}" data-table-horizontal-line-style="${tableHorizontalLineStyle}" data-table-cells="${this.escapeHtml(JSON.stringify(tableCells))}" data-color="${this.escapeHtml(color)}" data-text="${this.escapeHtml(text)}" data-fill-color="${this.escapeHtml(fillColor)}" data-fill-with-border="${fillWithBorder ? '1' : '0'}" data-fill-pattern="${fillPattern}" data-fill-pattern-scale="${fillPatternScale}" data-fill-pattern-line-width="${fillPatternLineWidth}" data-fill-pattern-opacity="${fillPatternOpacity}" data-fill-pattern-background="${fillPatternBackground}" data-fill-svg-src="${this.escapeHtml(fillSvgSrc)}" data-fill-svg-original-src="${this.escapeHtml(fillSvgOriginalSrc)}" data-fill-svg-mask-mode="${fillSvgMaskMode}" data-fill-svg-fit="${fillSvgFit}" data-fill-svg-zoom="${fillSvgZoom}" data-fill-svg-offset-x="${fillSvgOffsetX}" data-fill-svg-offset-y="${fillSvgOffsetY}" data-fill-svg-rotation="${fillSvgRotation}" data-fill-svg-flip-x="${fillSvgFlipX ? '1' : '0'}" data-fill-svg-flip-y="${fillSvgFlipY ? '1' : '0'}" data-fill-svg-opacity="${fillSvgOpacity}" data-fill-svg-inverted="${fillSvgInverted ? '1' : '0'}" data-fill-svg-detail-source="${this.escapeHtml(fillSvgDetailSource)}" data-fill-svg-detail-threshold="${fillSvgDetailThreshold}" data-fill-svg-protected-areas="${this.escapeHtml(JSON.stringify(fillSvgProtectedAreas))}" data-wallpaper-src="${this.escapeHtml(wallpaperSrc)}" data-polyline-fill="${polylineFill ? '1' : '0'}" data-polyline-fill-color="${this.escapeHtml(polylineFillColor)}" data-polyline-fill-pattern="${polylineFillPattern}" data-polyline-fill-pattern-scale="${polylineFillPatternScale}" data-polyline-fill-opacity="${polylineFillOpacity}" data-polyline-region-fills="${this.escapeHtml(JSON.stringify(polylineRegionFills))}" data-region-comment="${regionComment ? '1' : '0'}" data-region-comment-width="${regionCommentWidth}" data-region-comment-height="${regionCommentHeight}" data-region-comment-link-id="${this.escapeHtml(regionCommentLinkId)}" data-region-comment-region-id="${this.escapeHtml(regionCommentRegionId)}" data-region-comment-index="${regionCommentIndex}" data-region-comment-anchor-x="${regionCommentAnchorX ?? ''}" data-region-comment-anchor-y="${regionCommentAnchorY ?? ''}" data-text-color="${this.escapeHtml(textColor)}" data-text-color-runs="${this.escapeHtml(JSON.stringify(textColorRuns))}" data-has-partial-text-color="${textColorRuns.length ? '1' : '0'}" data-text-scale="${textScale}" data-text-fit="${textFit}" data-text-padding-x="${textPaddingX}" data-text-padding-y="${textPaddingY}" data-plain-text-bg-padding-x="${plainTextBgPaddingX}" data-plain-text-bg-padding-y="${plainTextBgPaddingY}" data-tail-enabled="${tailEnabled ? '1' : '0'}" data-tail-pos="${tailPos}" data-tail-side="${tailSide}" data-image-src="${this.escapeHtml(imageSrc)}" data-original-image-src="${this.escapeHtml(originalImageSrc)}" data-image-fit="${imageFit}" data-image-shape="${imageShape}" data-image-zoom="${imageZoom}" data-image-offset-x="${imageOffsetX}" data-image-offset-y="${imageOffsetY}" data-circle-library-id="${this.escapeHtml(circleLibraryId)}" data-opacity="${opacity}" data-flip-x="${flipX}" data-flip-y="${flipY}" data-font="${font}" data-anchor="${anchor}" data-text-align="${textAlign}" data-text-vertical="${textVertical}" data-box-trim="${boxTrim}" data-pair-id="${this.escapeHtml(pairId)}" data-pair-role="${pairRole}" data-group-id="${this.escapeHtml(groupId)}" data-group-icon-hidden="${groupIconHidden ? '1' : '0'}" data-locked="${locked ? '1' : '0'}" data-animation-order="${animationOrder}" data-animation-name="${this.escapeHtml(animationName)}" data-animation-hold-ms="${Math.max(0, Math.min(10000, Math.round(Number(mark.animationHoldMs) || 0)))}" data-animation-effect="${this.escapeHtml(animationEffect)}" data-animation-round-trip-pause-ms="${Math.max(0, Math.min(3000, Math.round(Number(mark.animationRoundTripPauseMs) || 0)))}" data-animation-round-trip-count="${this.normalizeShiftPhotoCompareAnimationRoundTripCount(mark.animationRoundTripCount)}" data-animation-motion="${animationMotion ? '1' : '0'}" data-speech-enabled="${speechEnabled ? '1' : '0'}" data-animation-end-x="${animationEndX}" data-animation-end-y="${animationEndY}" data-animation-end-image-x="${animationEndImageX}" data-animation-end-image-y="${animationEndImageY}" data-animation-end-size="${animationEndSize}" data-animation-end-angle="${animationEndAngle}" data-animation-end-stretch="${animationEndStretch}" data-animation-end-stretch-y="${animationEndStretchY}" data-wrap-width="${wrapWidth}" data-wrap-height="${wrapHeight}" data-image-x="${imageX ?? ''}" data-image-y="${imageY ?? ''}" data-image-display-width="${imageDisplayWidth}" data-image-display-height="${imageDisplayHeight}" data-current-page="${currentPage}" data-pages="${this.escapeHtml(JSON.stringify(pages))}" data-points="${this.escapeHtml(JSON.stringify(points))}" data-freehand-source-points="${this.escapeHtml(JSON.stringify(freehandSourcePoints))}"`;
+        const mosaicAnchor = mode === 'mosaic' && Number.isInteger(mark.mosaicPhotoIndex) && mark.mosaicPhotoIndex >= 0
+            ? ` data-mosaic-photo-index="${mark.mosaicPhotoIndex}"` : '';
+        const common = `data-mode="${mode}"${mosaicAnchor} data-size="${size}" data-angle="${angle}" data-stretch="${stretch}" data-stretch-y="${stretchY}" data-stroke="${stroke}" data-boxed-border-width="${boxedBorderWidth}" data-callout-border-width="${calloutBorderWidth}" data-outline="${outline ? '1' : '0'}" data-inner-outline="${innerOutline ? '1' : '0'}" data-outer-outline-width="${outerOutlineWidth}" data-inner-outline-width="${innerOutlineWidth}" data-outer-outline-color="${this.escapeHtml(outerOutlineColor)}" data-inner-outline-color="${this.escapeHtml(innerOutlineColor)}" data-outer-outline-blur="${outerOutlineBlur ? '1' : '0'}" data-text-effect="${this.escapeHtml(textEffect)}" data-dashed="${dashed ? '1' : '0'}" data-arrow-head-hidden="${arrowHeadHidden ? '1' : '0'}" data-polyline-start-arrow="${polylineStartArrow ? '1' : '0'}" data-polyline-end-arrow="${polylineEndArrow ? '1' : '0'}" data-polyline-arrow-points="${this.escapeHtml(JSON.stringify(polylineArrowPoints))}" data-table-rows="${tableRows}" data-table-cols="${tableCols}" data-table-rounded="${tableRounded ? '1' : '0'}" data-table-cell-width="${tableCellWidth}" data-table-cell-height="${tableCellHeight}" data-table-col-widths="${this.escapeHtml(JSON.stringify(tableColWidths))}" data-table-row-heights="${this.escapeHtml(JSON.stringify(tableRowHeights))}" data-table-border-width="${tableBorderWidth}" data-table-vertical-line-style="${tableVerticalLineStyle}" data-table-horizontal-line-style="${tableHorizontalLineStyle}" data-table-cells="${this.escapeHtml(JSON.stringify(tableCells))}" data-color="${this.escapeHtml(color)}" data-text="${this.escapeHtml(text)}" data-fill-color="${this.escapeHtml(fillColor)}" data-fill-with-border="${fillWithBorder ? '1' : '0'}" data-fill-pattern="${fillPattern}" data-fill-pattern-scale="${fillPatternScale}" data-fill-pattern-line-width="${fillPatternLineWidth}" data-fill-pattern-opacity="${fillPatternOpacity}" data-fill-pattern-background="${fillPatternBackground}" data-fill-svg-src="${this.escapeHtml(fillSvgSrc)}" data-fill-svg-original-src="${this.escapeHtml(fillSvgOriginalSrc)}" data-fill-svg-mask-mode="${fillSvgMaskMode}" data-fill-svg-fit="${fillSvgFit}" data-fill-svg-zoom="${fillSvgZoom}" data-fill-svg-offset-x="${fillSvgOffsetX}" data-fill-svg-offset-y="${fillSvgOffsetY}" data-fill-svg-rotation="${fillSvgRotation}" data-fill-svg-flip-x="${fillSvgFlipX ? '1' : '0'}" data-fill-svg-flip-y="${fillSvgFlipY ? '1' : '0'}" data-fill-svg-opacity="${fillSvgOpacity}" data-fill-svg-inverted="${fillSvgInverted ? '1' : '0'}" data-fill-svg-detail-source="${this.escapeHtml(fillSvgDetailSource)}" data-fill-svg-detail-threshold="${fillSvgDetailThreshold}" data-fill-svg-protected-areas="${this.escapeHtml(JSON.stringify(fillSvgProtectedAreas))}" data-wallpaper-src="${this.escapeHtml(wallpaperSrc)}" data-polyline-fill="${polylineFill ? '1' : '0'}" data-polyline-fill-color="${this.escapeHtml(polylineFillColor)}" data-polyline-fill-pattern="${polylineFillPattern}" data-polyline-fill-pattern-scale="${polylineFillPatternScale}" data-polyline-fill-opacity="${polylineFillOpacity}" data-polyline-region-fills="${this.escapeHtml(JSON.stringify(polylineRegionFills))}" data-region-comment="${regionComment ? '1' : '0'}" data-region-comment-width="${regionCommentWidth}" data-region-comment-height="${regionCommentHeight}" data-region-comment-link-id="${this.escapeHtml(regionCommentLinkId)}" data-region-comment-region-id="${this.escapeHtml(regionCommentRegionId)}" data-region-comment-index="${regionCommentIndex}" data-region-comment-anchor-x="${regionCommentAnchorX ?? ''}" data-region-comment-anchor-y="${regionCommentAnchorY ?? ''}" data-text-color="${this.escapeHtml(textColor)}" data-text-color-runs="${this.escapeHtml(JSON.stringify(textColorRuns))}" data-has-partial-text-color="${textColorRuns.length ? '1' : '0'}" data-text-scale="${textScale}" data-text-fit="${textFit}" data-text-padding-x="${textPaddingX}" data-text-padding-y="${textPaddingY}" data-plain-text-bg-padding-x="${plainTextBgPaddingX}" data-plain-text-bg-padding-y="${plainTextBgPaddingY}" data-tail-enabled="${tailEnabled ? '1' : '0'}" data-tail-pos="${tailPos}" data-tail-side="${tailSide}" data-image-src="${this.escapeHtml(imageSrc)}" data-original-image-src="${this.escapeHtml(originalImageSrc)}" data-image-fit="${imageFit}" data-image-shape="${imageShape}" data-image-zoom="${imageZoom}" data-image-offset-x="${imageOffsetX}" data-image-offset-y="${imageOffsetY}" data-circle-library-id="${this.escapeHtml(circleLibraryId)}" data-opacity="${opacity}" data-flip-x="${flipX}" data-flip-y="${flipY}" data-font="${font}" data-anchor="${anchor}" data-text-align="${textAlign}" data-text-vertical="${textVertical}" data-box-trim="${boxTrim}" data-pair-id="${this.escapeHtml(pairId)}" data-pair-role="${pairRole}" data-group-id="${this.escapeHtml(groupId)}" data-group-icon-hidden="${groupIconHidden ? '1' : '0'}" data-locked="${locked ? '1' : '0'}" data-animation-order="${animationOrder}" data-animation-name="${this.escapeHtml(animationName)}" data-animation-hold-ms="${Math.max(0, Math.min(10000, Math.round(Number(mark.animationHoldMs) || 0)))}" data-animation-effect="${this.escapeHtml(animationEffect)}" data-animation-round-trip-pause-ms="${Math.max(0, Math.min(3000, Math.round(Number(mark.animationRoundTripPauseMs) || 0)))}" data-animation-round-trip-count="${this.normalizeShiftPhotoCompareAnimationRoundTripCount(mark.animationRoundTripCount)}" data-animation-motion="${animationMotion ? '1' : '0'}" data-speech-enabled="${speechEnabled ? '1' : '0'}" data-animation-end-x="${animationEndX}" data-animation-end-y="${animationEndY}" data-animation-end-image-x="${animationEndImageX}" data-animation-end-image-y="${animationEndImageY}" data-animation-end-size="${animationEndSize}" data-animation-end-angle="${animationEndAngle}" data-animation-end-stretch="${animationEndStretch}" data-animation-end-stretch-y="${animationEndStretchY}" data-wrap-width="${wrapWidth}" data-wrap-height="${wrapHeight}" data-image-x="${imageX ?? ''}" data-image-y="${imageY ?? ''}" data-image-display-width="${imageDisplayWidth}" data-image-display-height="${imageDisplayHeight}" data-current-page="${currentPage}" data-pages="${this.escapeHtml(JSON.stringify(pages))}" data-points="${this.escapeHtml(JSON.stringify(points))}" data-freehand-source-points="${this.escapeHtml(JSON.stringify(freehandSourcePoints))}"`;
         if (mode === 'freehand') {
             return `<div class="shift-photo-compare-mark ${mode}${lockedClass}" ${common} style="--mark-size:${size}px; --mark-stroke:${stroke}; --mark-color:${this.escapeHtml(color)}; --outer-outline-width:${outerOutlineWidth}px; --inner-outline-width:${innerOutlineWidth}px; ${outlineStyle}">${this.getShiftPhotoCompareFreehandSvg(pointsText)}${orderBadgeHtml}</div>`;
         }
@@ -6005,8 +6016,12 @@
             });
     }
 
+    getShiftPhotoCompareMarkLayerRect(wrap) {
+        return (wrap?.querySelector?.(':scope > .shift-photo-compare-mark-layer') || wrap)?.getBoundingClientRect?.();
+    }
+
     readShiftPhotoCompareMarksFromWrap(wrap) {
-        const wrapRect = wrap?.getBoundingClientRect?.();
+        const wrapRect = this.getShiftPhotoCompareMarkLayerRect(wrap);
         const wrapWidth = Math.max(1, Math.round(wrapRect?.width || Number(wrap?.dataset?.markWrapWidth) || 0));
         const wrapHeight = Math.max(1, Math.round(wrapRect?.height || Number(wrap?.dataset?.markWrapHeight) || 0));
         return Array.from(wrap?.querySelectorAll('.shift-photo-compare-mark') || [])
@@ -6150,6 +6165,11 @@
             animationEndAngle: this.getShiftPhotoCompareAnimationNumber(mark.dataset.animationEndAngle, ''),
             animationEndStretch: this.getShiftPhotoCompareAnimationNumber(mark.dataset.animationEndStretch, ''),
             animationEndStretchY: this.getShiftPhotoCompareAnimationNumber(mark.dataset.animationEndStretchY, ''),
+            ...(mark.dataset.mode === 'mosaic' && mark.dataset.mosaicPhotoIndex !== undefined ? {
+                mosaicPhotoIndex: Number(mark.dataset.mosaicPhotoIndex),
+                imageX: Number(mark.dataset.imageX), imageY: Number(mark.dataset.imageY),
+                imageDisplayWidth: Number(mark.dataset.imageDisplayWidth), imageDisplayHeight: Number(mark.dataset.imageDisplayHeight)
+            } : {}),
             wrapWidth,
             wrapHeight,
             pages: this.getShiftPhotoCompareMarkPagesForSave(mark),
@@ -6159,9 +6179,9 @@
         }));
     }
 
-    addShiftPhotoCompareImageCoordinates(marks = [], wrap) {
-        const wrapRect = wrap?.getBoundingClientRect?.();
-        const imageRect = this.getShiftPhotoCompareDisplayImageRect(wrap);
+    addShiftPhotoCompareImageCoordinates(marks = [], wrap, imageWrap = wrap) {
+        const wrapRect = this.getShiftPhotoCompareMarkLayerRect(wrap);
+        const imageRect = this.getShiftPhotoCompareDisplayImageRect(imageWrap);
         if (!wrapRect?.width || !wrapRect?.height || !imageRect?.width || !imageRect?.height) return marks;
         const imageLeft = imageRect.left - wrapRect.left;
         const imageTop = imageRect.top - wrapRect.top;
@@ -6183,7 +6203,7 @@
             }
             const endX = Number(mark.animationEndX);
             const endY = Number(mark.animationEndY);
-            if (Number.isFinite(endX) && Number.isFinite(endY)) {
+            if (mark.animationMotion && Number.isFinite(endX) && Number.isFinite(endY)) {
                 next.animationEndImageX = ((endX / 100 * wrapRect.width - imageLeft) / imageRect.width) * 100;
                 next.animationEndImageY = ((endY / 100 * wrapRect.height - imageTop) / imageRect.height) * 100;
             }
@@ -6207,15 +6227,15 @@
         };
     }
 
-    applyShiftPhotoCompareResponsiveImageMarks(wrap) {
-        const wrapRect = wrap?.getBoundingClientRect?.();
-        const img = wrap?.querySelector?.(':scope > img');
-        const imageRect = this.getShiftPhotoCompareDisplayImageRect(wrap);
-        if (!wrapRect?.width || !wrapRect?.height || !imageRect?.width || !imageRect?.height || !img) return;
-        const currentLeft = imageRect.left - wrapRect.left;
-        const currentTop = imageRect.top - wrapRect.top;
-        wrap.querySelectorAll('.shift-photo-compare-mark.image').forEach(mark => {
+    applyShiftPhotoCompareResponsiveImageMarks(wrap, referenceImage = wrap?.querySelector?.(':scope > img'), photos = this._shiftPhotoCompareContext?.photos) {
+        if (!referenceImage?.naturalWidth || !referenceImage.naturalHeight) return;
+        const wrapRect = this.getShiftPhotoCompareMarkLayerRect(wrap);
+        const imageRect = this.getShiftPhotoCompareDisplayImageRect(wrap, referenceImage);
+        if (!wrapRect?.width || !wrapRect?.height || !imageRect?.width || !imageRect?.height) return;
+        const apply = (mark, wrapRect) => {
             if (mark.dataset.animationGhost === '1') return;
+            const currentLeft = imageRect.left - wrapRect.left;
+            const currentTop = imageRect.top - wrapRect.top;
             const storedWrapWidth = Math.max(1, Number(mark.dataset.wrapWidth) || wrapRect.width);
             const storedWrapHeight = Math.max(1, Number(mark.dataset.wrapHeight) || wrapRect.height);
             const storedSize = Math.max(24, Number(mark.dataset.size) || 56);
@@ -6227,8 +6247,7 @@
                 const storedImageRect = this.getShiftPhotoContainedRect(
                     storedWrapWidth,
                     storedWrapHeight,
-                    img.naturalWidth || img.width || 1,
-                    img.naturalHeight || img.height || 1
+                    referenceImage.naturalWidth, referenceImage.naturalHeight
                 );
                 storedImageWidth = storedImageRect.width;
                 storedImageHeight = storedImageRect.height;
@@ -6240,7 +6259,8 @@
             const nextLeft = currentLeft + (imageX / 100) * imageRect.width;
             const nextTop = currentTop + (imageY / 100) * imageRect.height;
             const sizeRatio = storedImageWidth > 0 ? imageRect.width / storedImageWidth : 1;
-            const nextSize = Math.max(24, Math.min(this.getShiftPhotoCompareMarkSizeMax('image'), storedSize * sizeRatio));
+            const maxSize = this.getShiftPhotoCompareMarkSizeMax(mark.dataset.mode);
+            const nextSize = Math.max(24, Math.min(maxSize, storedSize * sizeRatio));
             const endX = Number(mark.dataset.animationEndX);
             const endY = Number(mark.dataset.animationEndY);
             if (mark.dataset.animationMotion === '1' && Number.isFinite(endX) && Number.isFinite(endY)) {
@@ -6250,8 +6270,7 @@
                     const storedImageRect = this.getShiftPhotoContainedRect(
                         storedWrapWidth,
                         storedWrapHeight,
-                        img.naturalWidth || img.width || 1,
-                        img.naturalHeight || img.height || 1
+                        referenceImage.naturalWidth, referenceImage.naturalHeight
                     );
                     endImageX = (((endX / 100) * storedWrapWidth - storedImageRect.left) / storedImageRect.width) * 100;
                     endImageY = (((endY / 100) * storedWrapHeight - storedImageRect.top) / storedImageRect.height) * 100;
@@ -6264,7 +6283,7 @@
                 mark.dataset.animationEndImageY = String(endImageY);
                 const storedEndSize = Number(mark.dataset.animationEndSize);
                 if (Number.isFinite(storedEndSize) && storedEndSize > 0) {
-                    mark.dataset.animationEndSize = String(Math.max(24, Math.min(this.getShiftPhotoCompareMarkSizeMax('image'), storedEndSize * sizeRatio)));
+                    mark.dataset.animationEndSize = String(Math.max(24, Math.min(maxSize, storedEndSize * sizeRatio)));
                 }
                 const ghost = this.getShiftPhotoCompareAnimationGhostFor(mark);
                 if (ghost) {
@@ -6284,7 +6303,16 @@
             mark.dataset.imageY = String(imageY);
             mark.dataset.imageDisplayWidth = String(imageRect.width);
             mark.dataset.imageDisplayHeight = String(imageRect.height);
-        });
+        };
+        wrap.querySelectorAll('.shift-photo-compare-mark.image, .shift-photo-compare-mark.mosaic').forEach(mark => apply(mark, wrapRect));
+        const globalLayer = wrap.closest('.shift-photo-compare-grid')?.querySelector('.shift-photo-compare-global-layer');
+        const photoIndex = Number(wrap.dataset.photoIndex);
+        const sourceIndex = Number(photos?.[photoIndex]?.index ?? photoIndex);
+        const globalMarks = globalLayer?.querySelectorAll(`.mosaic[data-mosaic-photo-index="${sourceIndex}"]`);
+        if (globalMarks?.length) {
+            const globalRect = globalLayer.getBoundingClientRect();
+            if (globalRect.width && globalRect.height) globalMarks.forEach(mark => apply(mark, globalRect));
+        }
     }
 
     setupShiftPhotoCompareResponsiveImageMarks(overlay) {
@@ -6317,6 +6345,12 @@
         }
     }
 
+    updateShiftPhotoCompareImageAnchor(mark, saved) {
+        for (const key of ['imageX', 'imageY', 'imageDisplayWidth', 'imageDisplayHeight', 'wrapWidth', 'wrapHeight', 'animationEndImageX', 'animationEndImageY']) {
+            mark.dataset[key] = String(saved[key] ?? '');
+        }
+    }
+
     syncShiftPhotoCompareMarks(wrap) {
         const photoIndex = Number(wrap?.dataset.photoIndex);
         const context = this._shiftPhotoCompareContext;
@@ -6329,13 +6363,8 @@
             .filter(mark => mark.dataset.animationGhost !== '1');
         domMarks.forEach((mark, index) => {
             const saved = marks[index];
-            if (mark.dataset.mode !== 'image' || !saved) return;
-            mark.dataset.imageX = String(saved.imageX ?? '');
-            mark.dataset.imageY = String(saved.imageY ?? '');
-            mark.dataset.imageDisplayWidth = String(saved.imageDisplayWidth ?? '');
-            mark.dataset.imageDisplayHeight = String(saved.imageDisplayHeight ?? '');
-            mark.dataset.wrapWidth = String(saved.wrapWidth ?? '');
-            mark.dataset.wrapHeight = String(saved.wrapHeight ?? '');
+            if (!['image', 'mosaic'].includes(mark.dataset.mode) || !saved) return;
+            this.updateShiftPhotoCompareImageAnchor(mark, saved);
         });
         if (photo) photo.marks = marks;
         const previewItem = photo?.previewItem;
@@ -6353,6 +6382,40 @@
         const context = this._shiftPhotoCompareContext;
         if (!context || !layer || context._imageComparison || context._applyingImageSnapshot) return;
         const marks = this.readShiftPhotoCompareMarksFromWrap(layer);
+        if (marks.length) {
+            const layerRect = layer.getBoundingClientRect();
+            const frames = Array.from(layer.parentElement.querySelectorAll('.shift-photo-compare-image-wrap'), wrap => {
+                const index = Number(wrap.dataset.photoIndex);
+                return { wrap, index: Number(context.photos?.[index]?.index ?? index), image: wrap.querySelector(':scope > img'),
+                    rect: this.getShiftPhotoCompareDisplayImageRect(wrap) };
+            });
+            // Retain the actual image area within the shared layer for individual photo exports.
+            const photoFrames = layerRect.width && layerRect.height && frames.length && frames.every(f => f.image?.naturalWidth && f.rect?.width && f.rect.height)
+                ? frames.map(({ index, rect }) => ({
+                    index, x: (rect.left - layerRect.left) / layerRect.width, y: (rect.top - layerRect.top) / layerRect.height,
+                    width: rect.width / layerRect.width, height: rect.height / layerRect.height
+                }))
+                : context.globalMarks?.find(mark => mark.photoFrames?.length)?.photoFrames;
+            const elements = Array.from(layer.querySelectorAll('.shift-photo-compare-mark')).filter(el => el.dataset.animationGhost !== '1');
+            marks.forEach((saved, index) => {
+                if (photoFrames) saved.photoFrames = photoFrames;
+                if (saved.mode !== 'mosaic') return;
+                const mark = elements[index];
+                const bounds = mark.getBoundingClientRect();
+                const frame = frames.find(({ image, rect }) => image?.naturalWidth && rect
+                    && bounds.left >= rect.left - 1 && bounds.top >= rect.top - 1
+                    && bounds.right <= rect.right + 1 && bounds.bottom <= rect.bottom + 1);
+                if (frame) {
+                    marks[index] = this.addShiftPhotoCompareImageCoordinates([saved], layer, frame.wrap)[0];
+                    marks[index].mosaicPhotoIndex = frame.index;
+                    mark.dataset.mosaicPhotoIndex = String(frame.index);
+                    this.updateShiftPhotoCompareImageAnchor(mark, marks[index]);
+                } else if (!frames.some(item => item.index === saved.mosaicPhotoIndex && !item.image?.naturalWidth)) {
+                    delete mark.dataset.mosaicPhotoIndex;
+                    delete saved.mosaicPhotoIndex;
+                }
+            });
+        }
         context.globalMarks = marks;
         if (context.row) {
             context.row.dataset.shiftPhotoGlobalMarks = JSON.stringify(this.compactShiftPhotoCompareMarkImages(marks));
@@ -9267,8 +9330,6 @@
         const settings = this.getShiftPhotoCompareAnimationPageSettings(activeRow);
         activePage.group = settings.group;
         activePage.page = settings.page;
-        const baseWidth = Number(activePage.grid?.dataset?.animationBaseWidth) || 1280;
-        const baseHeight = Number(activePage.grid?.dataset?.animationBaseHeight) || 720;
         const previousPages = Array.isArray(state.pages) ? state.pages : [activePage];
         const pages = this.getShiftPhotoCompareAnimationGroupedRows(activeRow, settings)
             .map(row => {
@@ -9281,7 +9342,7 @@
                     return existingPage;
                 }
                 const nextSettings = this.getShiftPhotoCompareAnimationPageSettings(row);
-                const pageGrid = this.createShiftPhotoCompareAnimationGridForRow(row, baseWidth, baseHeight);
+                const pageGrid = this.createShiftPhotoCompareAnimationGridForRow(row, state.editorGridWidth, state.editorGridHeight);
                 return this.prepareShiftPhotoCompareAnimationPlaybackPage(pageGrid, row, nextSettings);
             })
             .filter(Boolean);
@@ -9297,21 +9358,32 @@
         if (!photos.length) return null;
         const labels = this.getShiftPhotoCompareLabels(photos);
         const displayItems = this.getShiftPhotoCompareDisplayItems(photos, labels);
+        const globalMarks = this.getShiftPhotoCompareInitialGlobalMarks(row);
+        const savedGrid = globalMarks.find(mark => mark.mode === 'mosaic' && mark.wrapWidth > 0 && mark.wrapHeight > 0);
         const grid = document.createElement('div');
-        grid.className = `shift-photo-compare-grid shift-photo-compare-animation-grid ${displayItems.length === 1 ? 'single' : (displayItems.length === 2 ? 'two' : 'multi')}`;
+        grid.className = `shift-photo-compare-grid ${displayItems.length === 1 ? 'single' : (displayItems.length === 2 ? 'two' : 'multi')}`;
         grid.style.setProperty('--compare-count', String(Math.min(displayItems.length, 4)));
-        grid.style.width = `${Math.max(1, Math.round(baseWidth))}px`;
-        grid.style.height = `${Math.max(1, Math.round(baseHeight))}px`;
-        grid.style.maxWidth = 'none';
-        grid.style.maxHeight = 'none';
-        grid.dataset.animationBaseWidth = String(Math.max(1, Math.round(baseWidth)));
-        grid.dataset.animationBaseHeight = String(Math.max(1, Math.round(baseHeight)));
-        grid.innerHTML = displayItems.map((displayItem, index) => {
-            const photo = displayItem.photo;
-            return `<figure class="shift-photo-compare-item"><div class="shift-photo-compare-image-wrap" data-photo-index="${displayItem.index}" data-animation-source-photo-index="${Math.max(0, Number(photo.index) || 0)}"><img src="${this.escapeHtml(photo.src || '')}" alt="${this.escapeHtml(photo.caption || `写真${index + 1}`)}"><div class="shift-photo-compare-mark-layer">${(photo.marks || []).map(mark => this.getShiftPhotoCompareMarkHtml(mark)).join('')}</div></div></figure>`;
-        }).join('') + `<div class="shift-photo-compare-global-layer">${this.getShiftPhotoCompareInitialGlobalMarks(row).map(mark => this.getShiftPhotoCompareMarkHtml(mark)).join('')}</div>`;
-        this.assignShiftPhotoCompareAnimationSourceMarkMetadata(grid);
-        return grid;
+        grid.innerHTML = displayItems.map((item, index) => this.getShiftPhotoCompareFigureHtml(item, index)).join('')
+            + `<div class="shift-photo-compare-global-layer">${globalMarks.map(mark => this.getShiftPhotoCompareMarkHtml(mark)).join('')}</div>`;
+        // Measure this row with its own captions and memo panels before playback hides them.
+        const measure = document.createElement('div');
+        measure.inert = true;
+        Object.assign(measure.style, {
+            position: 'absolute', top: '0', left: '0', visibility: 'hidden', display: 'flex',
+            flexDirection: 'column', width: `${savedGrid?.wrapWidth || baseWidth}px`, height: `${savedGrid?.wrapHeight || baseHeight}px`
+        });
+        measure.appendChild(grid);
+        const editorGrid = document.querySelector('#shift-photo-compare-overlay .shift-photo-compare-grid');
+        (editorGrid?.parentElement || document.body).appendChild(measure);
+        try {
+            grid.querySelectorAll('.shift-photo-compare-image-wrap').forEach(wrap => {
+                const reference = photos[Number(wrap.dataset.photoIndex)]?.previewItem?.querySelector('img');
+                this.applyShiftPhotoCompareResponsiveImageMarks(wrap, reference?.naturalWidth ? reference : undefined, photos);
+            });
+            return this.createShiftPhotoCompareAnimationPreviewGrid(grid, photos);
+        } finally {
+            measure.remove();
+        }
     }
 
     assignShiftPhotoCompareAnimationSourceMarkMetadata(grid, sourcePhotos = []) {
@@ -14012,23 +14084,18 @@
             : `${countLabel}記号 ${nextInsertAfter} の後へ差し込みました。「すべて保存」で確定してください。`);
     }
 
-    playShiftPhotoCompareAnimation() {
-        const overlay = document.getElementById('shift-photo-compare-overlay');
-        const grid = overlay?.querySelector('.shift-photo-compare-grid');
-        if (!grid) return;
-        grid.querySelectorAll('.shift-photo-compare-mark').forEach(mark => {
-            this.getShiftPhotoCompareLiveText(mark);
-            if (this.supportsShiftPhotoComparePages(mark)) this.persistCurrentShiftPhotoCompareMarkPage(mark);
-        });
-        this.clearShiftPhotoCompareSnapGuides?.();
-        this.clearShiftPhotoCompareResizeWidthMatchGuide?.();
+    createShiftPhotoCompareAnimationPreviewGrid(grid, photos = []) {
         const sourceGridRect = grid.getBoundingClientRect();
         const sourceGridStyle = window.getComputedStyle(grid);
         const sourceImageWraps = Array.from(grid.querySelectorAll('.shift-photo-compare-image-wrap'));
         const singleSourceWrap = sourceImageWraps.length === 1 ? sourceImageWraps[0] : null;
-        const singleSourceWrapRect = singleSourceWrap?.getBoundingClientRect?.();
-        const singleSourceImageRect = singleSourceWrap ? this.getShiftPhotoCompareDisplayImageRect(singleSourceWrap) : null;
+        const singleSourceWrapRect = this.getShiftPhotoCompareMarkLayerRect(singleSourceWrap);
+        const baseImage = singleSourceWrap?.querySelector(':scope > img');
+        const singlePhoto = singleSourceWrap && photos[Number(singleSourceWrap.dataset.photoIndex)];
+        const referenceImage = baseImage?.naturalWidth ? baseImage : singlePhoto?.previewItem?.querySelector('img');
+        const singleSourceImageRect = singleSourceWrap ? this.getShiftPhotoCompareDisplayImageRect(singleSourceWrap, referenceImage) : null;
         const shouldCropSingleImage = !!(
+            referenceImage?.naturalWidth &&
             singleSourceWrapRect?.width &&
             singleSourceWrapRect?.height &&
             singleSourceImageRect?.width &&
@@ -14038,9 +14105,12 @@
         );
         const previewGrid = grid.cloneNode(true);
         previewGrid.classList.add('shift-photo-compare-animation-grid');
+        previewGrid.querySelectorAll('.shift-photo-compare-image-wrap, .shift-photo-compare-global-layer').forEach(layer => {
+            for (const event of ['onpointerdown', 'ondragover', 'ondrop']) layer.removeAttribute(event);
+        });
         if (sourceGridRect.width && sourceGridRect.height) {
-            const baseWidth = Math.max(1, Math.round(shouldCropSingleImage ? singleSourceImageRect.width : sourceGridRect.width));
-            const baseHeight = Math.max(1, Math.round(shouldCropSingleImage ? singleSourceImageRect.height : sourceGridRect.height));
+            const baseWidth = shouldCropSingleImage ? singleSourceImageRect.width : sourceGridRect.width;
+            const baseHeight = shouldCropSingleImage ? singleSourceImageRect.height : sourceGridRect.height;
             previewGrid.dataset.animationBaseWidth = String(baseWidth);
             previewGrid.dataset.animationBaseHeight = String(baseHeight);
             previewGrid.style.width = `${baseWidth}px`;
@@ -14066,6 +14136,7 @@
                 previewItem.style.minHeight = `${baseHeight}px`;
             }
             if (previewWrap) {
+                previewWrap.style.borderWidth = '0';
                 previewWrap.style.width = `${baseWidth}px`;
                 previewWrap.style.height = `${baseHeight}px`;
                 previewWrap.style.minWidth = `${baseWidth}px`;
@@ -14106,8 +14177,29 @@
             const globalRatioX = singleSourceImageRect.width / sourceGridRect.width;
             const globalRatioY = singleSourceImageRect.height / sourceGridRect.height;
             remapMarks(previewGlobalLayer, globalOffsetX, globalOffsetY, globalRatioX, globalRatioY);
+        } else {
+            // Keep photos and both annotation layers in the same coordinate system as the editor.
+            const previewWraps = previewGrid.querySelectorAll('.shift-photo-compare-image-wrap');
+            sourceImageWraps.forEach((wrap, index) => {
+                const style = window.getComputedStyle(wrap);
+                Object.assign(previewWraps[index].style, { flex: 'none', width: style.width, height: style.height });
+            });
         }
-        this.assignShiftPhotoCompareAnimationSourceMarkMetadata(previewGrid, this._shiftPhotoCompareContext?.photos || []);
+        this.assignShiftPhotoCompareAnimationSourceMarkMetadata(previewGrid, photos);
+        return previewGrid;
+    }
+
+    playShiftPhotoCompareAnimation() {
+        const overlay = document.getElementById('shift-photo-compare-overlay');
+        const grid = overlay?.querySelector('.shift-photo-compare-grid');
+        if (!grid) return;
+        grid.querySelectorAll('.shift-photo-compare-mark').forEach(mark => {
+            this.getShiftPhotoCompareLiveText(mark);
+            if (this.supportsShiftPhotoComparePages(mark)) this.persistCurrentShiftPhotoCompareMarkPage(mark);
+        });
+        this.clearShiftPhotoCompareSnapGuides?.();
+        this.clearShiftPhotoCompareResizeWidthMatchGuide?.();
+        const previewGrid = this.createShiftPhotoCompareAnimationPreviewGrid(grid, this._shiftPhotoCompareContext?.photos || []);
         const sourceRow = this._shiftPhotoCompareContext?.row || null;
         const currentSettings = this.getShiftPhotoCompareAnimationPageSettings(sourceRow);
         const currentPage = this.prepareShiftPhotoCompareAnimationPlaybackPage(previewGrid, sourceRow, currentSettings);
@@ -14115,13 +14207,12 @@
             this.showToast?.('アニメ再生する記号がありません。');
             return;
         }
-        const baseWidth = Number(previewGrid.dataset.animationBaseWidth) || 1280;
-        const baseHeight = Number(previewGrid.dataset.animationBaseHeight) || 720;
+        const { width: editorGridWidth, height: editorGridHeight } = grid.getBoundingClientRect();
         const pages = this.getShiftPhotoCompareAnimationGroupedRows(sourceRow, currentSettings)
             .map(row => {
                 if (row === sourceRow) return currentPage;
                 const settings = this.getShiftPhotoCompareAnimationPageSettings(row);
-                const pageGrid = this.createShiftPhotoCompareAnimationGridForRow(row, baseWidth, baseHeight);
+                const pageGrid = this.createShiftPhotoCompareAnimationGridForRow(row, editorGridWidth, editorGridHeight);
                 return this.prepareShiftPhotoCompareAnimationPlaybackPage(pageGrid, row, settings);
             })
             .filter(Boolean);
@@ -14415,6 +14506,8 @@
         this._shiftPhotoCompareAnimationState = {
             overlay: animationOverlay,
             sourceRow,
+            editorGridWidth,
+            editorGridHeight,
             pages,
             pageIndex: initialPageIndex,
             grid: currentPage.grid,
@@ -16899,8 +16992,8 @@
         const customRole = this.getShiftPhotoCaptionCustomPairRole(caption);
         if (customRole) return customRole;
         const text = MaintenanceStore.toHalfWidthLower(caption || '');
-        if (/(before|ビフォー|作業前|点検前|施工前|修理前|交換前|清掃前|改善前|使用前|前\b|^前)/i.test(text)) return 'before';
-        if (/(after|アフター|作業後|点検後|施工後|修理後|交換後|清掃後|改善後|使用後|後\b|^後)/i.test(text)) return 'after';
+        if (/(before|ビフォー|対応前|作業前|点検前|施工前|修理前|交換前|清掃前|改善前|使用前|前\b|^前)/i.test(text)) return 'before';
+        if (/(after|アフター|対応後|作業後|点検後|施工後|修理後|交換後|清掃後|改善後|使用後|後\b|^後)/i.test(text)) return 'after';
         return 'neutral';
     }
 
@@ -16914,7 +17007,7 @@
         const customPairKey = this.getShiftPhotoCaptionCustomPairSetKey(caption);
         if (customPairKey) return customPairKey;
         return MaintenanceStore.toHalfWidthLower(caption || '')
-            .replace(/before|after|ビフォー|アフター|作業前|作業後|点検前|点検後|施工前|施工後|修理前|修理後|交換前|交換後|清掃前|清掃後|改善前|改善後|使用前|使用後|前\b|^前|後\b|^後/gi, '')
+            .replace(/before|after|ビフォー|アフター|対応前|対応後|作業前|作業後|点検前|点検後|施工前|施工後|修理前|修理後|交換前|交換後|清掃前|清掃後|改善前|改善後|使用前|使用後|前\b|^前|後\b|^後/gi, '')
             .replace(/[()\[\]{}（）【】「」『』_＿\-ー―‐・:：/／\\|.,，。 ]+/g, '')
             .trim();
     }
@@ -17399,6 +17492,42 @@
         this.showShiftPhotoCompareActionMessage?.('背景色を白に戻しました。');
     }
 
+    getShiftPhotoCompareFigureHtml(displayItem, index) {
+        const photo = displayItem.photo;
+        const photoRole = photo.role || 'neutral';
+        return `
+            <figure class="shift-photo-compare-item">
+                <div class="shift-photo-compare-image-wrap" data-photo-index="${displayItem.index}" onpointerdown="app.startShiftPhotoCompareMarkDrag(event, this)" ondragover="app.handleShiftPhotoCompareRecentImageDragOver(event)" ondrop="app.dropShiftPhotoCompareRecentImageStamp(event, this)" title="丸・矢印モード中はドラッグして記号を配置">
+                    <img src="${this.escapeHtml(photo.src)}" alt="${this.escapeHtml(photo.caption || `写真${index + 1}`)}">
+                    <div class="shift-photo-compare-mark-layer">${(photo.marks || []).map(mark => this.getShiftPhotoCompareMarkHtml(mark)).join('')}</div>
+                </div>
+                <figcaption class="shift-photo-compare-role" data-photo-index="${displayItem.index}" ${displayItem.label ? '' : 'hidden'}>${this.escapeHtml(displayItem.label)}</figcaption>
+                <div class="shift-photo-compare-caption" data-photo-index="${displayItem.index}" ${photo.caption ? '' : 'hidden'}>${this.escapeHtml(photo.caption || '')}</div>
+                <div class="shift-photo-compare-meta" data-collapsed="${this.isShiftPhotoComparePhotoMetaCollapsed() ? '1' : ''}">
+                    <div class="shift-photo-compare-meta-head">
+                        <span>写真メモ</span>
+                        <button type="button" class="shift-photo-compare-meta-toggle" onclick="app.toggleShiftPhotoComparePhotoMeta()" aria-expanded="${this.isShiftPhotoComparePhotoMetaCollapsed() ? 'false' : 'true'}">${this.isShiftPhotoComparePhotoMetaCollapsed() ? 'メモを開く' : 'メモを畳む'}</button>
+                    </div>
+                    <div class="shift-photo-compare-meta-body">
+                        <label class="shift-photo-compare-caption-edit">
+                            <span>メモ入力 <em class="shift-photo-compare-save-status" data-photo-index="${displayItem.index}">保存済み</em></span>
+                            <input type="text" class="shift-photo-compare-caption-input" data-photo-index="${displayItem.index}" value="${this.escapeHtml(photo.caption || '')}" maxlength="160" oninput="app.updateShiftPhotoCompareCaption(${displayItem.index}, this.value)">
+                        </label>
+                        <div class="shift-photo-compare-preset-row" aria-label="写真メモ定型">
+                            ${['対応前', '対応後', '清掃前', '清掃後', '交換前', '交換後'].map(label => `
+                                <button type="button" onclick="app.applyShiftPhotoCompareCaptionPreset(${displayItem.index}, '${this.escapeJs(label)}')">${this.escapeHtml(label)}</button>
+                            `).join('')}
+                        </div>
+                        <div class="shift-photo-compare-role-toggle" aria-label="対応前後の切替">
+                            <button type="button" data-photo-index="${displayItem.index}" data-role="before" class="${photoRole === 'before' ? 'active' : ''}" onclick="app.setShiftPhotoCompareRole(${displayItem.index}, 'before')">対応前</button>
+                            <button type="button" data-photo-index="${displayItem.index}" data-role="after" class="${photoRole === 'after' ? 'active' : ''}" onclick="app.setShiftPhotoCompareRole(${displayItem.index}, 'after')">対応後</button>
+                            <button type="button" data-photo-index="${displayItem.index}" data-role="neutral" class="${photoRole === 'neutral' ? 'active' : ''}" onclick="app.setShiftPhotoCompareRole(${displayItem.index}, 'neutral')">通常</button>
+                        </div>
+                    </div>
+                </div>
+            </figure>`;
+    }
+
     openShiftPhotoCompareWithPhotos(photos = [], options = {}) {
         if (this._shiftPhotoCompareContext && document.getElementById('shift-photo-compare-overlay')) {
             return this.closeShiftPhotoCompare().then(closed => closed === false ? null : this.openShiftPhotoCompareWithPhotos(photos, options));
@@ -17716,42 +17845,7 @@
                 </div>
                 <div class="shift-photo-compare-mode-hint" id="shift-photo-compare-mode-hint" hidden></div>
                 <div class="shift-photo-compare-grid ${singlePhotoMode ? 'single' : (twoPhotoMode ? 'two' : 'multi')}" style="--compare-count:${Math.min(displayPhotos.length, 4)}">
-                    ${displayItems.map((displayItem, index) => {
-                        const photo = displayItem.photo;
-                        const photoRole = photo.role || 'neutral';
-                        return `
-                        <figure class="shift-photo-compare-item">
-                            <div class="shift-photo-compare-image-wrap" data-photo-index="${displayItem.index}" onpointerdown="app.startShiftPhotoCompareMarkDrag(event, this)" ondragover="app.handleShiftPhotoCompareRecentImageDragOver(event)" ondrop="app.dropShiftPhotoCompareRecentImageStamp(event, this)" title="丸・矢印モード中はドラッグして記号を配置">
-                                <img src="${photo.src}" alt="${this.escapeHtml(photo.caption || `写真${index + 1}`)}">
-                                <div class="shift-photo-compare-mark-layer">${(photo.marks || []).map(mark => this.getShiftPhotoCompareMarkHtml(mark)).join('')}</div>
-                            </div>
-                            <figcaption class="shift-photo-compare-role" data-photo-index="${displayItem.index}" ${displayLabels[index] ? '' : 'hidden'}>${this.escapeHtml(displayLabels[index])}</figcaption>
-                            <div class="shift-photo-compare-caption" data-photo-index="${displayItem.index}" ${photo.caption ? '' : 'hidden'}>${this.escapeHtml(photo.caption || '')}</div>
-                            <div class="shift-photo-compare-meta" data-collapsed="${this.isShiftPhotoComparePhotoMetaCollapsed() ? '1' : ''}">
-                                <div class="shift-photo-compare-meta-head">
-                                    <span>写真メモ</span>
-                                    <button type="button" class="shift-photo-compare-meta-toggle" onclick="app.toggleShiftPhotoComparePhotoMeta()" aria-expanded="${this.isShiftPhotoComparePhotoMetaCollapsed() ? 'false' : 'true'}">${this.isShiftPhotoComparePhotoMetaCollapsed() ? 'メモを開く' : 'メモを畳む'}</button>
-                                </div>
-                                <div class="shift-photo-compare-meta-body">
-                                    <label class="shift-photo-compare-caption-edit">
-                                        <span>メモ入力 <em class="shift-photo-compare-save-status" data-photo-index="${displayItem.index}">保存済み</em></span>
-                                        <input type="text" class="shift-photo-compare-caption-input" data-photo-index="${displayItem.index}" value="${this.escapeHtml(photo.caption || '')}" maxlength="160" oninput="app.updateShiftPhotoCompareCaption(${displayItem.index}, this.value)">
-                                    </label>
-                                    <div class="shift-photo-compare-preset-row" aria-label="写真メモ定型">
-                                        ${['対応前', '対応後', '清掃前', '清掃後', '交換前', '交換後'].map(label => `
-                                            <button type="button" onclick="app.applyShiftPhotoCompareCaptionPreset(${displayItem.index}, '${this.escapeJs(label)}')">${this.escapeHtml(label)}</button>
-                                        `).join('')}
-                                    </div>
-                                    <div class="shift-photo-compare-role-toggle" aria-label="対応前後の切替">
-                                        <button type="button" data-photo-index="${displayItem.index}" data-role="before" class="${photoRole === 'before' ? 'active' : ''}" onclick="app.setShiftPhotoCompareRole(${displayItem.index}, 'before')">対応前</button>
-                                        <button type="button" data-photo-index="${displayItem.index}" data-role="after" class="${photoRole === 'after' ? 'active' : ''}" onclick="app.setShiftPhotoCompareRole(${displayItem.index}, 'after')">対応後</button>
-                                        <button type="button" data-photo-index="${displayItem.index}" data-role="neutral" class="${photoRole === 'neutral' ? 'active' : ''}" onclick="app.setShiftPhotoCompareRole(${displayItem.index}, 'neutral')">通常</button>
-                                    </div>
-                                </div>
-                            </div>
-                        </figure>
-                    `;
-                    }).join('')}
+                    ${displayItems.map((item, index) => this.getShiftPhotoCompareFigureHtml(item, index)).join('')}
                     <div class="shift-photo-compare-global-layer" onpointerdown="app.startShiftPhotoCompareGlobalMarkDrag(event, this)" ondragover="app.handleShiftPhotoCompareRecentImageDragOver(event)" ondrop="app.dropShiftPhotoCompareRecentImageStamp(event, this)">
                         ${this.getShiftPhotoCompareInitialGlobalMarks(contextRow, options).map(mark => this.getShiftPhotoCompareMarkHtml(mark)).join('')}
                     </div>
@@ -39189,37 +39283,35 @@
     }
 
     startShiftPhotoCompareRangeMosaic(event, wrap) {
-        const start = this.getShiftPhotoCompareFreehandPoint(event, wrap);
-        if (!start || !wrap) return;
+        const layer = wrap?.classList.contains('shift-photo-compare-global-layer')
+            ? wrap : wrap?.querySelector('.shift-photo-compare-mark-layer');
+        const start = this.getShiftPhotoCompareFreehandPoint(event, layer);
+        if (!start) return;
         const box = document.createElement('div');
         box.className = 'shift-photo-compare-range-box mosaic';
         this.updateShiftPhotoCompareRangeBox(box, { left: start.x, top: start.y, right: start.x, bottom: start.y });
-        wrap.appendChild(box);
+        layer.appendChild(box);
         const startClient = { x: event.clientX, y: event.clientY };
-        let current = start;
         const move = (moveEvent) => {
             moveEvent.preventDefault();
-            const next = this.getShiftPhotoCompareFreehandPoint(moveEvent, wrap);
+            const next = this.getShiftPhotoCompareFreehandPoint(moveEvent, layer);
             if (!next) return;
-            current = next;
-            this.updateShiftPhotoCompareRangeBox(box, this.getShiftPhotoCompareRangeRect(start, current));
+            this.updateShiftPhotoCompareRangeBox(box, this.getShiftPhotoCompareRangeRect(start, next));
         };
         const stop = (stopEvent) => {
             window.removeEventListener('pointermove', move);
             window.removeEventListener('pointerup', stop);
             window.removeEventListener('pointercancel', stop);
             box.remove();
+            if (stopEvent.type === 'pointercancel') return;
             const dx = Math.abs((stopEvent?.clientX ?? startClient.x) - startClient.x);
             const dy = Math.abs((stopEvent?.clientY ?? startClient.y) - startClient.y);
             if (dx < 6 && dy < 6) return;
-            const range = this.getShiftPhotoCompareRangeRect(start, current);
-            const wrapRect = wrap.getBoundingClientRect();
-            const layer = wrap.classList.contains('shift-photo-compare-global-layer')
-                ? wrap
-                : wrap.querySelector('.shift-photo-compare-mark-layer');
-            if (!range || !wrapRect?.width || !wrapRect?.height || !layer) return;
-            const widthPx = Math.max(8, (range.right - range.left) / 100 * wrapRect.width);
-            const heightPx = Math.max(8, (range.bottom - range.top) / 100 * wrapRect.height);
+            const end = this.getShiftPhotoCompareFreehandPoint(stopEvent, layer);
+            if (!end || !layer.clientWidth || !layer.clientHeight) return;
+            const range = this.getShiftPhotoCompareRangeRect(start, end);
+            const widthPx = Math.max(8, (range.right - range.left) / 100 * layer.clientWidth);
+            const heightPx = Math.max(8, (range.bottom - range.top) / 100 * layer.clientHeight);
             const size = Math.max(24, Math.min(1200, Math.max(widthPx, heightPx)));
             this.pushShiftPhotoCompareUndo();
             const mark = document.createElement('div');
@@ -41461,11 +41553,12 @@
                 markSizeMultiplier: Math.max(0.1, Math.min(3, Math.min(gridScaleX, gridScaleY)))
             });
             if (!wrapCanvas) continue;
-            const wrapRect = wrap.getBoundingClientRect();
-            const x = ((wrapRect.left - gridRect.left) / gridScaleX) * scale;
-            const y = ((wrapRect.top - gridRect.top) / gridScaleY) * scale;
-            const w = (wrapRect.width / gridScaleX) * scale;
-            const h = (wrapRect.height / gridScaleY) * scale;
+            const imageRect = this.getShiftPhotoCompareDisplayImageRect(wrap);
+            if (!imageRect) continue;
+            const x = ((imageRect.left - gridRect.left) / gridScaleX) * scale;
+            const y = ((imageRect.top - gridRect.top) / gridScaleY) * scale;
+            const w = (imageRect.width / gridScaleX) * scale;
+            const h = (imageRect.height / gridScaleY) * scale;
             ctx.drawImage(wrapCanvas, x, y, w, h);
         }
         await this.drawShiftPhotoCompareAnimationGlobalMarksToCanvas(ctx, grid, gridRect, scale, gridScaleX, gridScaleY);
@@ -41482,14 +41575,13 @@
             width: (layerRect.width / gridScaleX) * scale,
             height: (layerRect.height / gridScaleY) * scale
         };
-        const coordinateScale = scale / Math.max(0.01, Math.min(gridScaleX, gridScaleY));
         const marks = Array.from(layer.querySelectorAll('.shift-photo-compare-mark'))
             .filter(mark => !mark.classList.contains('shift-photo-compare-animation-hidden'))
             .sort((left, right) => Number(left.dataset.mode === 'mosaic') - Number(right.dataset.mode === 'mosaic'));
         for (const mark of marks) {
             const clone = mark.cloneNode(true);
             this.setShiftPhotoCompareExportTextLines(mark, clone);
-            await this.drawShiftPhotoCompareAnimationExportMark(ctx, clone, rect, coordinateScale);
+            await this.drawShiftPhotoCompareAnimationExportMark(ctx, clone, rect, scale);
         }
     }
 
@@ -41628,12 +41720,18 @@
     }
 
     applyShiftPhotoCompareMosaicToCanvas(ctx, x, y, width, height, blockSize = 14) {
-        const left = Math.max(0, Math.round(x));
-        const top = Math.max(0, Math.round(y));
-        const w = Math.max(1, Math.round(Math.min(width, ctx.canvas.width - left)));
-        const h = Math.max(1, Math.round(Math.min(height, ctx.canvas.height - top)));
-        const block = Math.max(4, Math.round(blockSize));
-        if (!w || !h) return;
+        // getImageData reads canvas pixels, even when the current animation frame is transformed.
+        const matrix = ctx.getTransform();
+        const corners = [
+            { x, y }, { x: x + width, y }, { x, y: y + height }, { x: x + width, y: y + height }
+        ].map(point => matrix.transformPoint(point));
+        const xs = corners.map(point => point.x), ys = corners.map(point => point.y);
+        const left = Math.max(0, Math.floor(Math.min(...xs)));
+        const top = Math.max(0, Math.floor(Math.min(...ys)));
+        const w = Math.min(ctx.canvas.width, Math.ceil(Math.max(...xs))) - left;
+        const h = Math.min(ctx.canvas.height, Math.ceil(Math.max(...ys))) - top;
+        if (w <= 0 || h <= 0) return;
+        const block = Math.max(4, Math.round(blockSize * Math.min(Math.hypot(matrix.a, matrix.b), Math.hypot(matrix.c, matrix.d))));
         const image = ctx.getImageData(left, top, w, h);
         const data = image.data;
         for (let by = 0; by < h; by += block) {
@@ -41666,15 +41764,19 @@
                 }
             }
         }
-        // putImageData ignores globalAlpha and transforms used by animation export.
-        // Composite the pixelated region as an image so fade, scale, and rotation apply.
         const mosaicCanvas = document.createElement('canvas');
         mosaicCanvas.width = w;
         mosaicCanvas.height = h;
         const mosaicContext = mosaicCanvas.getContext('2d');
         if (!mosaicContext) return;
         mosaicContext.putImageData(image, 0, 0);
+        const mask = new Path2D();
+        mask.rect(x, y, width, height);
+        ctx.save();
+        ctx.clip(mask);
+        ctx.resetTransform();
         ctx.drawImage(mosaicCanvas, left, top);
+        ctx.restore();
     }
 
     getShiftPhotoCompareRenderedTextEditorLines(mark, selector = '') {
@@ -43095,12 +43197,14 @@
         if (mode === 'mosaic') {
             const width = size * Math.max(0.05, stretch);
             const height = size * Math.max(0.05, stretchY);
-            this.applyShiftPhotoCompareMosaicToCanvas(ctx, x - width / 2, y - height / 2, width, height, Math.max(8, Math.min(26, size * 0.08)));
             ctx.save();
+            ctx.translate(x, y);
+            ctx.rotate(angle);
+            this.applyShiftPhotoCompareMosaicToCanvas(ctx, -width / 2, -height / 2, width, height, Math.max(8, Math.min(26, size * 0.08)));
             ctx.strokeStyle = 'rgba(15, 23, 42, 0.55)';
             ctx.lineWidth = Math.max(1, Math.min(3, size * 0.01));
             ctx.setLineDash([8, 5]);
-            ctx.strokeRect(x - width / 2, y - height / 2, width, height);
+            ctx.strokeRect(-width / 2, -height / 2, width, height);
             ctx.restore();
             return;
         }
@@ -44213,16 +44317,16 @@
         ctx.restore();
     }
 
-    getShiftPhotoCompareDisplayImageRect(wrap) {
-        const imgEl = wrap?.querySelector?.('img');
-        const wrapRect = wrap?.getBoundingClientRect?.();
-        if (!imgEl || !wrapRect?.width || !wrapRect?.height) return null;
-        const rendered = this.getShiftPhotoCompareRenderedImageRect(imgEl, wrapRect.width, wrapRect.height);
+    getShiftPhotoCompareDisplayImageRect(wrap, referenceImage) {
+        const imgEl = wrap?.querySelector?.(':scope > img');
+        const box = imgEl?.getBoundingClientRect?.();
+        if (!box?.width || !box?.height) return null;
+        const rendered = this.getShiftPhotoCompareRenderedImageRect(referenceImage || imgEl, box.width, box.height);
         return {
-            left: wrapRect.left + rendered.x,
-            top: wrapRect.top + rendered.y,
-            right: wrapRect.left + rendered.x + rendered.width,
-            bottom: wrapRect.top + rendered.y + rendered.height,
+            left: box.left + rendered.x,
+            top: box.top + rendered.y,
+            right: box.left + rendered.x + rendered.width,
+            bottom: box.top + rendered.y + rendered.height,
             width: rendered.width,
             height: rendered.height
         };
@@ -44248,163 +44352,109 @@
         ctx.restore();
     }
 
-    async drawShiftPhotoCompareMarkFromWrap(ctx, mark, wrap, rect, markSizeMultiplier = 1, options = {}) {
-        const wrapRect = wrap?.getBoundingClientRect?.();
-        const imageRect = this.getShiftPhotoCompareDisplayImageRect(wrap);
-        if (!wrapRect?.width || !wrapRect?.height || !imageRect?.width || !imageRect?.height) {
-            await this.drawShiftPhotoCompareAnimationExportMark(ctx, mark, rect, Number(markSizeMultiplier) || 1);
-            return;
-        }
-        const markX = wrapRect.left + ((parseFloat(mark.style.left) || 0) / 100) * wrapRect.width;
-        const markY = wrapRect.top + ((parseFloat(mark.style.top) || 0) / 100) * wrapRect.height;
-        const localMark = mark.cloneNode(true);
+    getShiftPhotoCompareExportProjection(layer, image, output) {
+        const scaleX = output.width / image.width;
+        const scaleY = output.height / image.height;
+        return {
+            rect: {
+                x: output.x + (layer.left - image.left) * scaleX, y: output.y + (layer.top - image.top) * scaleY,
+                width: layer.width * scaleX, height: layer.height * scaleY
+            },
+            sizeScale: scaleX
+        };
+    }
+
+    async drawShiftPhotoCompareLayerMark(ctx, mark, projection, options = {}) {
+        const clone = mark.cloneNode(true);
         if (mark.dataset.mode === 'video' && options.videoFrameMode !== 'placeholder') {
             const video = mark.querySelector('video');
-            localMark._shiftPhotoCompareExportVideo = video;
-            localMark._shiftPhotoCompareExportVideoSourceType = mark.dataset.videoSourceType || '';
-            localMark.dataset.animationExportVideoWidth = String(mark.offsetWidth || 0);
-            localMark.dataset.animationExportVideoHeight = String(mark.offsetHeight || 0);
-            localMark.dataset.animationExportVideoScreenX = String(video?.offsetLeft || 0);
-            localMark.dataset.animationExportVideoScreenY = String(video?.offsetTop || 0);
-            localMark.dataset.animationExportVideoScreenWidth = String(video?.offsetWidth || 0);
-            localMark.dataset.animationExportVideoScreenHeight = String(video?.offsetHeight || 0);
+            clone._shiftPhotoCompareExportVideo = video;
+            clone._shiftPhotoCompareExportVideoSourceType = mark.dataset.videoSourceType || '';
+            clone.dataset.animationExportVideoWidth = String(mark.offsetWidth || 0);
+            clone.dataset.animationExportVideoHeight = String(mark.offsetHeight || 0);
+            clone.dataset.animationExportVideoScreenX = String(video?.offsetLeft || 0);
+            clone.dataset.animationExportVideoScreenY = String(video?.offsetTop || 0);
+            clone.dataset.animationExportVideoScreenWidth = String(video?.offsetWidth || 0);
+            clone.dataset.animationExportVideoScreenHeight = String(video?.offsetHeight || 0);
         }
-        this.setShiftPhotoCompareExportTextLines(mark, localMark);
-        if (this.isShiftPhotoComparePointPathMode(mark.dataset.mode)) {
-            const points = this.parseShiftPhotoCompareFreehandPoints(mark.dataset.points || '[]')
-                .map(point => {
-                    const px = wrapRect.left + point.x / 100 * wrapRect.width;
-                    const py = wrapRect.top + point.y / 100 * wrapRect.height;
-                    return {
-                        x: ((px - imageRect.left) / imageRect.width) * 100,
-                        y: ((py - imageRect.top) / imageRect.height) * 100
-                    };
-                })
-                .filter(point => point.x >= -5 && point.x <= 105 && point.y >= -5 && point.y <= 105);
-            this.updateShiftPhotoCompareFreehandMark(localMark, points);
-            await this.drawShiftPhotoCompareAnimationExportMark(ctx, localMark, rect, (rect.width / imageRect.width) * (Number(markSizeMultiplier) || 1));
-            return;
-        }
-        localMark.style.left = `${((markX - imageRect.left) / imageRect.width) * 100}%`;
-        localMark.style.top = `${((markY - imageRect.top) / imageRect.height) * 100}%`;
-        await this.drawShiftPhotoCompareAnimationExportMark(ctx, localMark, rect, (rect.width / imageRect.width) * (Number(markSizeMultiplier) || 1));
+        this.setShiftPhotoCompareExportTextLines(mark, clone);
+        await this.drawShiftPhotoCompareAnimationExportMark(ctx, clone, projection.rect, projection.sizeScale);
+    }
+
+    async drawShiftPhotoCompareMarkFromWrap(ctx, mark, wrap, rect, markSizeMultiplier = 1, options = {}) {
+        const layer = this.getShiftPhotoCompareMarkLayerRect(wrap);
+        const image = this.getShiftPhotoCompareDisplayImageRect(wrap);
+        const projection = layer?.width && layer.height && image?.width && image.height
+            ? this.getShiftPhotoCompareExportProjection(layer, image, rect) : { rect, sizeScale: 1 };
+        projection.sizeScale *= Number(markSizeMultiplier) || 1;
+        await this.drawShiftPhotoCompareLayerMark(ctx, mark, projection, options);
     }
 
     async drawShiftPhotoCompareGlobalMarksForWrap(ctx, wrap, rect, options = {}) {
-        const layer = options.globalLayer || document.querySelector('.shift-photo-compare-global-layer');
-        const layerRect = layer?.getBoundingClientRect?.();
+        const layer = options.globalLayer || wrap.closest('.shift-photo-compare-grid')?.querySelector('.shift-photo-compare-global-layer');
+        const layerRect = layer?.getBoundingClientRect();
         const imageRect = this.getShiftPhotoCompareDisplayImageRect(wrap);
-        if (!layer || !layerRect?.width || !layerRect?.height || !imageRect?.width || !imageRect?.height) return;
-        const orderedMarks = Array.from(layer.querySelectorAll('.shift-photo-compare-mark'))
-            .filter(mark => !options.visibleOnly || !mark.classList.contains('shift-photo-compare-animation-hidden'))
-            .sort((left, right) => Number(left.dataset.mode === 'mosaic') - Number(right.dataset.mode === 'mosaic'));
-        for (const mark of orderedMarks) {
-            const markX = layerRect.left + ((parseFloat(mark.style.left) || 0) / 100) * layerRect.width;
-            const markY = layerRect.top + ((parseFloat(mark.style.top) || 0) / 100) * layerRect.height;
-            const size = parseFloat(mark.dataset.size || '') || 56;
-            const stretch = parseFloat(mark.dataset.stretch || '') || 1;
-            const stretchY = parseFloat(mark.dataset.stretchY || '') || 1;
-            const radiusX = size * Math.max(stretch, 1) * 0.75;
-            const radiusY = size * Math.max(stretchY, 1) * 0.75;
-            const intersects = this.isShiftPhotoComparePointPathMode(mark.dataset.mode) || (markX + radiusX >= imageRect.left
-                && markX - radiusX <= imageRect.right
-                && markY + radiusY >= imageRect.top
-                && markY - radiusY <= imageRect.bottom);
-            if (!intersects) continue;
-            const localMark = mark.cloneNode(true);
-            if (mark.dataset.mode === 'video' && options.videoFrameMode !== 'placeholder') {
-                const video = mark.querySelector('video');
-                localMark._shiftPhotoCompareExportVideo = video;
-                localMark._shiftPhotoCompareExportVideoSourceType = mark.dataset.videoSourceType || '';
-                localMark.dataset.animationExportVideoWidth = String(mark.offsetWidth || 0);
-                localMark.dataset.animationExportVideoHeight = String(mark.offsetHeight || 0);
-                localMark.dataset.animationExportVideoScreenX = String(video?.offsetLeft || 0);
-                localMark.dataset.animationExportVideoScreenY = String(video?.offsetTop || 0);
-                localMark.dataset.animationExportVideoScreenWidth = String(video?.offsetWidth || 0);
-                localMark.dataset.animationExportVideoScreenHeight = String(video?.offsetHeight || 0);
-            }
-            this.setShiftPhotoCompareExportTextLines(mark, localMark);
-            if (this.isShiftPhotoComparePointPathMode(mark.dataset.mode)) {
-                const points = this.parseShiftPhotoCompareFreehandPoints(mark.dataset.points || '[]')
-                    .map(point => {
-                        const px = layerRect.left + point.x / 100 * layerRect.width;
-                        const py = layerRect.top + point.y / 100 * layerRect.height;
-                        return {
-                            x: ((px - imageRect.left) / imageRect.width) * 100,
-                            y: ((py - imageRect.top) / imageRect.height) * 100
-                        };
-                    })
-                    .filter(point => point.x >= -5 && point.x <= 105 && point.y >= -5 && point.y <= 105);
-                this.updateShiftPhotoCompareFreehandMark(localMark, points);
-            } else {
-                localMark.style.left = `${((markX - imageRect.left) / imageRect.width) * 100}%`;
-                localMark.style.top = `${((markY - imageRect.top) / imageRect.height) * 100}%`;
-            }
-            ctx.save();
+        if (!layerRect?.width || !layerRect.height || !imageRect?.width || !imageRect.height) return;
+        const projection = this.getShiftPhotoCompareExportProjection(layerRect, imageRect, rect);
+        projection.sizeScale *= Number(options.markSizeMultiplier) || 1;
+        const marks = Array.from(layer.querySelectorAll('.shift-photo-compare-mark'))
+            .filter(mark => mark.dataset.animationGhost !== '1' && (!options.visibleOnly || !mark.classList.contains('shift-photo-compare-animation-hidden')))
+            .sort((a, b) => Number(a.dataset.mode === 'mosaic') - Number(b.dataset.mode === 'mosaic'));
+        ctx.save();
+        try {
             ctx.beginPath();
             ctx.rect(rect.x, rect.y, rect.width, rect.height);
             ctx.clip();
-            await this.drawShiftPhotoCompareAnimationExportMark(ctx, localMark, rect, (rect.width / imageRect.width) * (Number(options.markSizeMultiplier) || 1));
-            ctx.restore();
-        }
+            for (const mark of marks) await this.drawShiftPhotoCompareLayerMark(ctx, mark, projection, options);
+        } finally { ctx.restore(); }
     }
 
     async renderShiftPhotoCompareAllVisibleImagesToCanvas(maxSide = 3200) {
-        const wraps = Array.from(document.querySelectorAll('.shift-photo-compare-image-wrap'));
+        const grid = document.querySelector('#shift-photo-compare-overlay .shift-photo-compare-grid');
+        const wraps = Array.from(grid?.querySelectorAll('.shift-photo-compare-image-wrap') || []);
         if (!wraps.length) return null;
         if (document.fonts?.ready) await document.fonts.ready;
-        wraps.forEach(wrap => this.syncShiftPhotoCompareMarks(wrap));
-        this.syncShiftPhotoCompareGlobalMarks();
-        const exportScale = 3;
-        let gap = 18 * exportScale;
-        let cellW = 720 * exportScale;
-        const exportItems = [];
+        const photos = [];
         for (const wrap of wraps) {
-            const imgEl = wrap.querySelector(':scope > img') || wrap.querySelector('img');
-            if (!imgEl?.src) continue;
-            const img = await this.loadShiftPhotoCompareImage(imgEl.src);
-            const naturalW = Math.max(1, img.naturalWidth || img.width || 1);
-            const naturalH = Math.max(1, img.naturalHeight || img.height || 1);
-            exportItems.push({
-                wrap,
-                img,
-                width: cellW,
-                height: Math.max(1, Math.round(cellW * naturalH / naturalW))
-            });
+            const img = wrap.querySelector(':scope > img');
+            if (!img?.src) continue;
+            await img.decode();
+            const image = this.getShiftPhotoCompareDisplayImageRect(wrap);
+            if (image?.width && image.height) photos.push({ wrap, img, image });
         }
-        if (!exportItems.length) return;
-        const cols = exportItems.length === 1 ? 1 : Math.min(exportItems.length, 3);
-        const rows = Math.ceil(exportItems.length / cols);
-        const rowHeights = Array.from({ length: rows }, (_, row) => {
-            const start = row * cols;
-            return Math.max(...exportItems.slice(start, start + cols).map(item => item.height), 1);
-        });
-        const rawWidth = cols * cellW + (cols - 1) * gap;
-        const rawHeight = rowHeights.reduce((sum, height) => sum + height, 0) + Math.max(0, rows - 1) * gap;
-        const fit = Math.min(1, maxSide / Math.max(rawWidth, rawHeight));
-        cellW *= fit; gap *= fit;
-        exportItems.forEach(item => { item.width *= fit; item.height *= fit; });
-        rowHeights.forEach((height, i) => rowHeights[i] = height * fit);
+        if (!photos.length) return null;
+        for (const { wrap } of photos) this.syncShiftPhotoCompareMarks(wrap);
+        const globalLayer = grid.querySelector('.shift-photo-compare-global-layer');
+        this.syncShiftPhotoCompareGlobalMarks(globalLayer);
+        const left = Math.min(...photos.map(p => p.image.left)), top = Math.min(...photos.map(p => p.image.top));
+        const width = Math.max(...photos.map(p => p.image.right)) - left;
+        const height = Math.max(...photos.map(p => p.image.bottom)) - top;
+        const scale = Math.min(maxSide / Math.max(width, height), 2160 / Math.max(...photos.map(p => p.image.width)));
         const canvas = document.createElement('canvas');
-        canvas.width = Math.max(1, Math.round(rawWidth * fit));
-        canvas.height = Math.max(1, Math.round(rawHeight * fit));
-        const ctx = canvas.getContext('2d');
-        ctx.imageSmoothingEnabled = true;
+        canvas.width = Math.max(1, Math.round(width * scale));
+        canvas.height = Math.max(1, Math.round(height * scale));
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
         ctx.imageSmoothingQuality = 'high';
-        for (let i = 0; i < exportItems.length; i += 1) {
-            const { wrap, img, width, height } = exportItems[i];
-            const col = i % cols;
-            const row = Math.floor(i / cols);
-            const x = col * (cellW + gap);
-            const y = rowHeights.slice(0, row).reduce((sum, value) => sum + value, 0) + row * gap;
-            const drawRect = { x, y, width, height };
-            ctx.drawImage(img, drawRect.x, drawRect.y, drawRect.width, drawRect.height);
-            const orderedMarks = Array.from(wrap.querySelectorAll('.shift-photo-compare-mark'))
-                .sort((left, right) => Number(left.dataset.mode === 'mosaic') - Number(right.dataset.mode === 'mosaic'));
-            for (const mark of orderedMarks) {
-                await this.drawShiftPhotoCompareMarkFromWrap(ctx, mark, wrap, drawRect);
-            }
-            await this.drawShiftPhotoCompareGlobalMarksForWrap(ctx, wrap, drawRect);
+        const bounds = { left, top, width, height };
+        const output = { x: 0, y: 0, width: canvas.width, height: canvas.height };
+        for (const { wrap, img, image } of photos) {
+            const { rect } = this.getShiftPhotoCompareExportProjection(image, bounds, output);
+            ctx.drawImage(img, rect.x, rect.y, rect.width, rect.height);
+            ctx.save();
+            try {
+                ctx.beginPath(); ctx.rect(rect.x, rect.y, rect.width, rect.height); ctx.clip();
+                const marks = Array.from(wrap.querySelectorAll('.shift-photo-compare-mark'))
+                    .filter(mark => mark.dataset.animationGhost !== '1')
+                    .sort((a, b) => Number(a.dataset.mode === 'mosaic') - Number(b.dataset.mode === 'mosaic'));
+                for (const mark of marks) await this.drawShiftPhotoCompareMarkFromWrap(ctx, mark, wrap, rect);
+            } finally { ctx.restore(); }
+        }
+        if (globalLayer) {
+            const projection = this.getShiftPhotoCompareExportProjection(globalLayer.getBoundingClientRect(), bounds, output);
+            const marks = Array.from(globalLayer.querySelectorAll('.shift-photo-compare-mark'))
+                .filter(mark => mark.dataset.animationGhost !== '1')
+                .sort((a, b) => Number(a.dataset.mode === 'mosaic') - Number(b.dataset.mode === 'mosaic'));
+            for (const mark of marks) await this.drawShiftPhotoCompareLayerMark(ctx, mark, projection);
         }
         return canvas;
     }
@@ -44919,25 +44969,32 @@
 
     openSuddenRecordFromShiftRow(button) {
         const row = button?.closest('.shift-notebook-row');
-        const editor = row?.querySelector('.shift-note-text');
+        const editing = this._editingShiftNotebook;
+        if (!row || !editing || !this.isShiftNotebookEditorOpen(editing.dateStr, editing.shift)) return;
+        const source = {
+            departmentId: String(store.data.currentDepartmentId),
+            dateStr: editing.dateStr,
+            bucket: this.isShiftNotebookThroughGroup(this.getShiftNotebookRowGroup(row)) ? 'sharedRows' : editing.shift,
+            rowId: row.dataset.shiftRowId
+        };
+        const stored = this.getShiftSuddenSourceRow(source);
+        const historyId = stored?.suddenHistoryId || row.dataset.suddenHistoryId;
+        if (historyId || row.dataset.suddenRegistered === 'true') {
+            if (historyId) this.setShiftSuddenLinkOnRow(row, historyId);
+            this.openShiftSuddenRegisteredHistory(row);
+            return;
+        }
+        const editor = row.querySelector('.shift-note-text');
         const html = this.sanitizeShiftNoteHtml(editor?.innerHTML || '');
         const content = this.stripShiftNoteHtml(html).trim();
-        if (!row || !content) {
+        if (!content) {
             this.setShiftNotebookStatus('突発登録する行の内容を入力してください', 'error');
             editor?.focus();
             return;
         }
-        const editing = this._editingShiftNotebook;
-        if (!editing?.dateStr || !editing?.shift) return;
         row.dataset.preserveBlank = 'true';
-        this.saveShiftNotebook(editing.dateStr, editing.shift, { close: false, render: false, status: false });
-        this._pendingShiftSuddenRegistration = {
-            dateStr: editing.dateStr,
-            shift: editing.shift,
-            rowId: row.dataset.shiftRowId || '',
-            content
-        };
-        this.openSuddenRecordModal(editing.dateStr, { content });
+        this.saveShiftNotebook(editing.dateStr, editing.shift, { close: false, render: false, status: true });
+        this.openSuddenRecordModal(editing.dateStr, { content, shiftSource: source });
     }
 
     positionShiftSuddenRegisteredStamp(row) {
@@ -44952,51 +45009,105 @@
         stamp.style.top = `${editorRect.top - rowRect.top - 17}px`;
     }
 
+    setShiftSuddenLinkOnRow(row, historyId) {
+        row.classList.toggle('shift-row-sudden-registered', !!historyId);
+        const button = row.querySelector('.shift-row-sudden-register');
+        if (button) button.title = historyId ? '登録済みの突発対応を開く' : 'この行を突発対応として登録';
+        if (historyId) {
+            row.dataset.suddenRegistered = 'true';
+            row.dataset.suddenHistoryId = historyId;
+            this.positionShiftSuddenRegisteredStamp(row);
+        } else {
+            delete row.dataset.suddenRegistered;
+            delete row.dataset.suddenHistoryId;
+        }
+    }
+
+    refreshOpenShiftSuddenLinks(links) {
+        const list = document.getElementById('shift-notebook-rows');
+        if (!list || list.dataset.department !== store.data.currentDepartmentId) return;
+        const { date, shift } = list.dataset;
+        const visible = links.filter(link => link.date === date && (link.bucket === 'sharedRows' || link.bucket === shift));
+        if (!visible.length) return;
+        const day = store.activeData.shiftNotebooks?.[date];
+        const affectedIds = new Set(visible.map(link => String(link.rowId)));
+        const saved = new Map(this.getShiftNotebookRowsForShift(day, shift).rows.map(row => [String(row.id), row]));
+        for (const row of list.querySelectorAll('.shift-notebook-row')) {
+            const id = row.dataset.shiftRowId;
+            if (!affectedIds.has(id)) continue;
+            const source = saved.get(id);
+            this.setShiftSuddenLinkOnRow(row, source?.suddenRegistered ? source.suddenHistoryId : '');
+        }
+    }
+
+    getShiftSuddenHistory(id) {
+        if (id == null || id === '') return null;
+        return store.activeData.history.find(item => String(item.id) === String(id)) || null;
+    }
+
     openShiftSuddenRegisteredHistory(row) {
         const historyId = row?.dataset.suddenHistoryId || '';
-        if (!historyId) {
+        const record = this.getShiftSuddenHistory(historyId);
+        if (!record) {
+            if (row) this.setShiftSuddenLinkOnRow(row, '');
+            const stale = MaintenanceStore.clearSuddenHistoryLinks(store.activeData, id => id === historyId);
+            if (stale.length) {
+                this.refreshOpenShiftSuddenLinks(stale);
+                store.save();
+            }
             this.setShiftNotebookStatus('該当する突発対応記録が見つかりません', 'error');
             return;
         }
         this.closeModal();
-        this.openHistoryEditForm(historyId);
+        this.openHistoryEditForm(record.id);
     }
 
-    markShiftNotebookRowSuddenRegistered(historyId = '') {
-        const source = this._pendingShiftSuddenRegistration;
-        this._pendingShiftSuddenRegistration = null;
-        if (!source?.dateStr || !source?.shift || !source?.rowId) return;
-        const dayData = store.activeData.shiftNotebooks?.[source.dateStr];
-        const buckets = [dayData?.[source.shift]?.rows, dayData?.sharedRows].filter(Array.isArray);
-        const row = buckets.flat().find(item => item.id === source.rowId);
-        if (!row) return;
-        row.suddenRegistered = true;
-        row.suddenHistoryId = historyId || row.suddenHistoryId || '';
-        store.save();
+    getShiftSuddenSourceRow(source, departmentId = store.data.currentDepartmentId) {
+        if (!source?.rowId || source.departmentId !== String(departmentId)) return null;
+        const day = store.data.deptData[departmentId]?.shiftNotebooks?.[source.dateStr];
+        const rows = MaintenanceStore.notebookBucketRows(day, source.bucket);
+        return rows.find(row => row?.id != null && String(row.id) === source.rowId) || null;
+    }
+
+    requireUnregisteredShiftSuddenRow(source) {
+        const row = this.getShiftSuddenSourceRow(source);
+        if (!row) throw new Error('元の連絡帳の行が見つかりません。下書き一覧から登録元を確認してください。');
+        const existing = this.getShiftSuddenHistory(row.suddenHistoryId);
+        if (existing) {
+            const error = new Error('この連絡帳の行には、すでに突発対応が登録されています。');
+            error.code = 'SHIFT_SUDDEN_ALREADY_REGISTERED';
+            error.historyId = existing.id;
+            throw error;
+        }
+        return row;
     }
 
     clearShiftNotebookRows() {
         const container = document.getElementById('shift-notebook-rows');
         if (!container) return;
-        const rows = Array.from(container.querySelectorAll('.shift-notebook-row'));
+        const rows = Array.from(container.querySelectorAll('.shift-notebook-row')).filter(row => this.isShiftNotebookRowVisible(row));
         if (rows.length === 0) {
-            this.setShiftNotebookStatus('削除する行はありません', 'moved');
+            this.setShiftNotebookStatus('表示中の行はありません', 'moved');
             return;
         }
         if (!confirm(`現在表示中の${rows.length}行を全て削除します。よろしいですか？`)) return;
-        const rowDataList = rows.map(row => this.getShiftNotebookRowDataFromElement(row)).filter(Boolean);
+        const positions = rows.map(row => ({ row, next: row.nextElementSibling }));
         rows.forEach(row => row.remove());
-        this.updateShiftNotebookGroupCorners();
+        this.updateShiftNotebookHiddenRows();
         this.autoSaveShiftNotebook(true);
-        this.setShiftNotebookStatus(`${rowDataList.length}行を一括削除しました`, 'saved');
-        this.showShiftNotebookUndoNotice(`${rowDataList.length}行を一括削除しました`, () => {
-            this.restoreShiftNotebookRowsFromData('shift-notebook-rows', rowDataList);
-            this.updateShiftNotebookGroupCorners();
+        const message = `${rows.length}行を一括削除しました`;
+        this.setShiftNotebookStatus(message, 'saved');
+        this.showShiftNotebookUndoNotice(message, () => {
+            if (!container.isConnected || !this.isShiftNotebookEditorOpen(container.dataset.date, container.dataset.shift)) return;
+            // Restore from the end so adjacent deleted rows can anchor each other.
+            for (const { row, next } of positions.reverse()) {
+                container.insertBefore(row, next?.parentNode === container ? next : null);
+            }
             this.updateShiftNotebookHiddenRows();
             this.updateShiftNotebookRowMenuVisibility();
             this.autoSaveShiftNotebook(true);
             requestAnimationFrame(() => {
-                document.querySelectorAll('#shift-notebook-rows .shift-notebook-row').forEach(row => this.positionShiftImportantStamp(row));
+                rows.forEach(row => this.positionShiftImportantStamp(row));
             });
         });
     }
@@ -45090,7 +45201,7 @@
         if (!container || !Array.isArray(rowsData)) return;
         const restoredRows = [];
         rowsData.forEach(data => {
-            const restored = this.addShiftNotebookRow(containerId, data.text, data.photos, data.tag, data.group, data.html, data.hidden, true, data.id, data.replyTo, !!data.important, data.pasteFormat || null, !!data.suddenRegistered, data.suddenHistoryId || '', !!data.fiveS, data.photoCompareMarks || [], data.fiveSAssigneeId || '', !!data.mergeLineBreak, data.animationGroup || '', data.animationPage || 0);
+            const restored = this.addShiftNotebookRow(containerId, data.text, data.photos, data.tag, data.group, data.html, data.hidden, true, data.id, data.replyTo, !!data.important, data.pasteFormat || null, !!data.suddenRegistered, data.suddenHistoryId || '', !!data.fiveS, data.photoCompareMarks || [], data.fiveSAssigneeId || '', !!data.mergeLineBreak, data.animationGroup || '', data.animationPage || 0, data.copiedFromRowKey);
             if (restored) restoredRows.push(restored);
         });
         const anchor = beforeNode && beforeNode.parentNode === container ? beforeNode : null;
@@ -45140,6 +45251,7 @@
         const byId = new Map(rows.map(row => [row.dataset.shiftRowId || '', row]));
         rows.forEach(row => {
             let replyTo = row.dataset.replyTo || '';
+            row.classList.toggle('shift-reply-row', !!replyTo && byId.has(replyTo));
             let collapsedByAncestor = false;
             while (replyTo) {
                 const parent = byId.get(replyTo);
@@ -45251,9 +45363,11 @@
         const title = existingTodo?.title || (rowText ? rowText.slice(0, 80) : `${groupName || '連絡帳'}の依頼`);
         const description = existingTodo?.description ?? rowText;
         const selectedWorkerIds = new Set(existingTodo?.assignedTo || []);
-        const workers = this.getShiftCoreWorkerOptions();
+        this.ensureKanbanTodoState();
+        const workers = this.getKanbanWorkerOptions([...selectedWorkerIds]);
+        const requesters = this.getKanbanWorkerOptions([existingTodo?.requestedBy]);
         const groups = this.getShiftCoreGroupOptions();
-        const defaultGroupIndex = Math.max(0, groups.findIndex(group => group.name === groupName));
+        const defaultGroupIndex = groupName === '未設定' ? -1 : groups.findIndex(group => group.name === groupName);
         if (workers.length === 0) {
             alert('基幹社員が登録されていません。連絡帳の人名管理で基幹社員を登録してください。');
             return;
@@ -45279,7 +45393,7 @@
                     <label class="shift-request-field">依頼者（任意）
                         <select id="shift-request-requester">
                             <option value="" ${existingTodo?.requestedBy ? '' : 'selected'}>現在のToDo作業員（${this.escapeHtml(this.getKanbanTodoWorkerName(this.kanbanTodoWorkerId))}）</option>
-                            ${workers.map(worker => `<option value="${this.escapeHtml(worker.id)}" ${existingTodo?.requestedBy === worker.id ? 'selected' : ''}>${this.escapeHtml(worker.name)}</option>`).join('')}
+                            ${requesters.map(worker => `<option value="${this.escapeHtml(worker.id)}" ${existingTodo?.requestedBy === worker.id ? 'selected' : ''}>${this.escapeHtml(worker.name)}</option>`).join('')}
                         </select>
                     </label>
                     <label class="shift-request-field">優先度（任意）
@@ -45377,6 +45491,11 @@
         const data = this.collectShiftRowTodoRequestFormData();
         if (!data) return;
         const d = this.ensureKanbanTodoState();
+        const selectable = new Set(['all', '__all__', ...d.localTodoWorkers.map(worker => worker.id)]);
+        if (data.assignedTo.some(id => !selectable.has(id)) || (data.requestedBy && !selectable.has(data.requestedBy))) {
+            alert('新しい依頼を作成するには、現在の基幹社員から依頼者と依頼先を選んでください。');
+            return;
+        }
         const now = new Date().toISOString();
         const todo = {
             id: `kt-${Date.now()}-${Math.random().toString(36).slice(2)}`,
@@ -45409,9 +45528,9 @@
         if (document.getElementById('fiveS-list')) this.renderFiveSManagement();
     }
 
-    findShiftNotebookRowByTodoSource(source = {}) {
+    findShiftNotebookRowByTodoSource(source = {}, department = store.activeData) {
         if (!source?.dateStr || !source?.rowId) return null;
-        const dayData = store.activeData.shiftNotebooks?.[source.dateStr];
+        const dayData = department.shiftNotebooks?.[source.dateStr];
         if (!dayData) return null;
         const buckets = [];
         if (Array.isArray(dayData.sharedRows)) buckets.push(dayData.sharedRows);
@@ -45448,10 +45567,10 @@
         todo.title = data.title;
         todo.description = data.description;
         todo.priority = data.priority || 'low';
-        todo.assignedTo = data.assignedTo;
+        this.setKanbanTodoAssignees(todo, data.assignedTo);
         todo.requestedBy = data.requestedBy;
         todo.isRequest = true;
-        todo.shiftRequestSource = data.source;
+        todo.shiftRequestSource ??= data.source;
         todo.updatedAt = new Date().toISOString();
         this.appendShiftTodoFeedback(todo, 'overwrite');
         this.syncFiveSAssigneeFromTodoRequest(todo);
@@ -45459,7 +45578,6 @@
         store.save();
         this.closeShiftRowTodoRequest();
         this.updateTodoRequestCountBadge();
-        this.saveShiftNotebook(data.source.dateStr, data.source.shift, { close: false, render: false, status: false });
         this.autoSaveShiftNotebook(true);
         this.setShiftNotebookStatus('ToDo依頼を上書きしました', 'saved');
         if (document.getElementById('fiveS-list')) this.renderFiveSManagement();
@@ -45485,6 +45603,11 @@
         this.switchView('todos');
         setTimeout(() => {
             const todoId = stamp?.getAttribute('data-todo-id') || '';
+            const todo = (store.activeData.localTodos || []).find(item => item.id === todoId);
+            if (todo?.archived) {
+                this.openKanbanTodoHistoryDetail(todoId);
+                return;
+            }
             const card = todoId
                 ? Array.from(document.querySelectorAll('.kt-task-card')).find(el => (el.getAttribute('onclick') || '').includes(todoId))
                 : null;
@@ -45492,7 +45615,6 @@
             card?.classList.add('kt-task-card-jump');
             setTimeout(() => card?.classList.remove('kt-task-card-jump'), 4000);
             if (todoId) {
-                const todo = (store.activeData.localTodos || []).find(item => item.id === todoId);
                 if (todo && typeof this.showKanbanTodoJumpNotice === 'function') {
                     this.showKanbanTodoJumpNotice(todo, this.getKanbanTodoWorkerName(workerId));
                 }
@@ -45508,78 +45630,151 @@
         }
     }
 
-    appendShiftTodoFeedback(todo, phase = 'start') {
-        const source = todo?.shiftRequestSource;
-        if (!source?.dateStr || !source?.shift || !source?.rowId) return;
-        const names = (todo.assignedTo || []).map(id => this.getKanbanTodoWorkerName(id)).filter(Boolean).join(', ');
-        const requesterName = todo.requestedBy ? this.getKanbanTodoWorkerName(todo.requestedBy) : '';
-        const targetWorkerId = (todo.assignedTo || [])[0] || '';
-        const now = new Date();
-        const stamp = `${now.getMonth() + 1}/${now.getDate()} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-        const todoId = this.escapeHtml(todo.id || '');
-        const workerAttr = targetWorkerId ? ` data-worker-id="${this.escapeHtml(targetWorkerId)}" onclick="app.openKanbanTodoFromShiftStamp(this)" title="対象者のToDoリストへ移動"` : '';
-        const fiveSLink = this.isKanbanTodoFiveSRequest?.(todo)
-            ? `<span class="shift-todo-five-s-link" data-todo-id="${todoId}" onclick="app.openFiveSManagementFromShiftTodoStamp(this)" title="5S管理でこの依頼を確認" contenteditable="false"><i class="fa-solid fa-broom"></i> 5S管理</span>`
-            : '';
-        const completionNote = todo.completionComment ? ` / 内容: ${todo.completionComment}` : '';
-        const text = phase === 'done'
-            ? `ToDo完了 ${stamp}${this.kanbanTodoWorkerId ? ` / 完了: ${this.getKanbanTodoWorkerName(this.kanbanTodoWorkerId)}` : ''}${completionNote}`
-            : (phase === 'progress'
-                ? `ToDo進行中 ${stamp}${this.kanbanTodoWorkerId ? ` / 担当: ${this.getKanbanTodoWorkerName(this.kanbanTodoWorkerId)}` : ''}`
-                : (phase === 'deleted'
-                    ? `○ 依頼のタスクが削除されました ${stamp}`
-                    : `ToDo依頼 ${stamp}${names ? ` / 依頼先: ${names}` : ''}${requesterName ? ` / 依頼者: ${requesterName}` : ''}`));
-        const feedbackHtml = phase === 'done'
-            ? `<span class="shift-todo-arrow" data-todo-id="${todoId}" contenteditable="false">→</span><span class="shift-todo-feedback done" data-todo-id="${todoId}" contenteditable="false">${this.escapeHtml(text)}</span>${fiveSLink}`
-            : (phase === 'progress'
-                ? `<span class="shift-todo-arrow" data-todo-id="${todoId}" contenteditable="false">→</span><span class="shift-todo-feedback progress" data-todo-id="${todoId}"${workerAttr} contenteditable="false">${this.escapeHtml(text)}</span>${fiveSLink}`
-                : (phase === 'deleted'
-                    ? `<span class="shift-todo-arrow" data-todo-id="${todoId}" contenteditable="false">→</span><span class="shift-todo-feedback deleted" data-todo-id="${todoId}" contenteditable="false">${this.escapeHtml(text)}</span>`
-                    : `<span class="shift-todo-feedback request" data-todo-id="${todoId}"${workerAttr} contenteditable="false">${this.escapeHtml(text)}</span>${fiveSLink}`));
-        const htmlLine = `<br>${feedbackHtml}`;
-
-        const appendOrCompleteInContainer = (container) => {
-            if (!container) return false;
-            const requestStamp = Array.from(container.querySelectorAll('.shift-todo-feedback.request'))
-                .find(item => item.getAttribute('data-todo-id') === (todo.id || ''));
-            const doneStamp = Array.from(container.querySelectorAll('.shift-todo-feedback.done'))
-                .find(item => item.getAttribute('data-todo-id') === (todo.id || ''));
-            const progressStamp = Array.from(container.querySelectorAll('.shift-todo-feedback.progress'))
-                .find(item => item.getAttribute('data-todo-id') === (todo.id || ''));
-            const deletedStamp = Array.from(container.querySelectorAll('.shift-todo-feedback.deleted'))
-                .find(item => item.getAttribute('data-todo-id') === (todo.id || ''));
-            if (phase === 'overwrite' && requestStamp) {
-                requestStamp.outerHTML = feedbackHtml;
-                return true;
-            }
-            if (phase === 'progress' && requestStamp) {
-                if (!progressStamp) requestStamp.insertAdjacentHTML('afterend', feedbackHtml);
-                return true;
-            }
-            if ((phase === 'done' || phase === 'deleted') && requestStamp) {
-                const exists = phase === 'done' ? doneStamp : deletedStamp;
-                if (!exists) {
-                    const tail = doneStamp || deletedStamp || progressStamp || requestStamp;
-                    tail.insertAdjacentHTML('afterend', feedbackHtml);
+    reconcileStoredShiftTodoFeedback() {
+        const department = store.activeData;
+        this._reconciledShiftTodoDepartments ??= new WeakSet();
+        if (this._reconciledShiftTodoDepartments.has(department)) return;
+        this._reconciledShiftTodoDepartments.add(department);
+        let changed = false;
+        const todos = department.localTodos || [];
+        const byId = new Map(todos.map(todo => [todo.id, todo]));
+        for (const todo of todos) {
+            const source = todo.shiftRequestSource;
+            if (!source) continue;
+            if (todo.sourceRecurringId) {
+                const parent = byId.get(todo.sourceRecurringId);
+                const original = parent?.shiftRequestSource;
+                const month = todo.recurringMonth || String(todo.createdAt || '').slice(0, 7);
+                const inherited = original && original.rowId === source.rowId && original.dateStr === source.dateStr && original.shift === source.shift;
+                const sourceMonth = String(source.dateStr || '').slice(0, 7);
+                if (inherited || (!parent && sourceMonth && month && sourceMonth < month)) {
+                    this.copyShiftTodoFeedback(todo, department, '', 'both');
+                    todo.shiftRequestSource = null;
+                    todo.shiftRequestStatusAt = todo.shiftRequestStatusBy = '';
+                    todo.shiftRequestFeedbackDone = todo.shiftRequestFeedbackProgress = false;
+                    changed = true;
+                    continue;
                 }
-                return true;
             }
-            if (phase !== 'done' || !doneStamp) {
-                container.insertAdjacentHTML('beforeend', htmlLine);
+            if (this.appendShiftTodoFeedback(todo, 'sync', department, todo.shiftRequestStatusBy || '')) changed = true;
+        }
+        if (changed) store.save();
+    }
+
+    getShiftTodoFeedbackParts(container, todoId) {
+        return [...container.querySelectorAll('span[data-todo-id]')].filter(el => el.dataset.todoId === String(todoId));
+    }
+
+    copyShiftTodoFeedback(todo, department, html, target) {
+        const row = this.findShiftNotebookRowByTodoSource(todo.shiftRequestSource, department);
+        if (!row) return;
+        const previous = document.createElement('div');
+        previous.innerHTML = this.sanitizeShiftNoteHtml(html || '');
+        const original = this.getShiftTodoFeedbackParts(previous, todo.id);
+        const update = container => {
+            const parts = this.getShiftTodoFeedbackParts(container, todo.id);
+            if (!parts.length && !original.length) return false;
+            const copies = original.map(el => el.cloneNode(true));
+            if (parts.length) {
+                if (!copies.length && parts[0].previousSibling?.nodeName === 'BR') parts[0].previousSibling.remove();
+                parts[0].before(...copies);
+                parts.forEach(el => el.remove());
+            } else {
+                container.append(document.createElement('br'), ...copies);
             }
             return true;
         };
+        this.updateShiftTodoFeedbackRow(todo.shiftRequestSource, department, row, update, target);
+    }
 
-        const modalOverlay = document.getElementById('modal-overlay');
-        const isShiftNotebookOpen = !modalOverlay?.classList.contains('hidden')
-            && document.querySelector('.modal-container.shift-notebook-modal')
-            && this._editingShiftNotebook?.dateStr === source.dateStr
-            && this._editingShiftNotebook?.shift === source.shift;
-        const openRow = (isShiftNotebookOpen || this._editingShiftNotebook?.dateStr === source.dateStr)
-            ? Array.from(document.querySelectorAll('#shift-notebook-rows .shift-notebook-row')).find(item => item.dataset.shiftRowId === source.rowId)
-            : null;
+    appendShiftTodoFeedback(todo, phase = 'start', department = store.activeData, actor = this.kanbanTodoWorkerId, targetScope = 'both') {
+        const source = todo?.shiftRequestSource;
+        if (!todo?.id || !source?.dateStr || !source.shift || !source.rowId) return;
+        const row = this.findShiftNotebookRowByTodoSource(source, department);
+        const reconcile = phase === 'sync';
+        if (reconcile) {
+            if (!row?.html?.includes('shift-todo-feedback')) return;
+            const status = todo.status || (todo.done ? 'done' : 'todo');
+            phase = status === 'todo' ? 'reopened' : status;
+        }
+        const workerName = id => this.getKanbanTodoWorkerName(id, department);
+        const names = (todo.assignedTo || []).map(workerName).filter(Boolean).join(', ');
+        const requester = todo.requestedBy ? workerName(todo.requestedBy) : '';
+        const requestId = String(todo.id);
+        const idAttr = `data-todo-id="${this.escapeHtml(requestId)}" contenteditable="false"`;
+        const target = (todo.assignedTo || [])[0];
+        const workerAttr = target ? ` data-worker-id="${this.escapeHtml(target)}" onclick="app.openKanbanTodoFromShiftStamp(this)" title="対象者のToDoリストへ移動"` : '';
+        const fiveS = row ? !!row.fiveS : String(todo.title || '').startsWith('5S対応:');
+        const link = fiveS ? `<span class="shift-todo-five-s-link" ${idAttr} onclick="app.openFiveSManagementFromShiftTodoStamp(this)" title="5S管理でこの依頼を確認">5S管理</span>` : '';
+        const timestamp = value => {
+            const date = new Date(value || '');
+            if (!Number.isFinite(date.getTime())) return '';
+            return ` ${date.getMonth() + 1}/${date.getDate()} ${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+        };
+        const requestOnly = phase === 'start' || phase === 'overwrite';
+        const eventTime = reconcile ? (phase === 'done' ? todo.completedAt : todo.shiftRequestStatusAt) || todo.updatedAt : new Date();
+        const requestText = `ToDo依頼${timestamp(requestOnly ? eventTime : todo.createdAt)}${names ? ' / 依頼先: ' + names : ''}${requester ? ' / 依頼者: ' + requester : ''}`;
+        const requestHtml = `<span class="shift-todo-feedback request" ${idAttr}${workerAttr}>${this.escapeHtml(requestText)}</span>`;
+        const labels = { progress: 'ToDo進行中', done: 'ToDo完了', reopened: 'ToDo未着手（再開）', deleted: '○ 依頼のタスクが削除されました' };
+        const by = actor && ['done', 'progress'].includes(phase) ? ` / ${phase === 'done' ? '完了' : '担当'}: ${workerName(actor)}` : '';
+        const note = phase === 'done' && todo.completionComment ? ' / 内容: ' + todo.completionComment : '';
+        const statusHtml = `<span class="shift-todo-feedback ${phase}" ${idAttr}${phase === 'progress' ? workerAttr : ''}>${this.escapeHtml((labels[phase] || '') + timestamp(eventTime) + by + note)}</span>`;
+        const update = container => {
+            if (!container) return false;
+            const parts = this.getShiftTodoFeedbackParts(container, requestId);
+            let request = parts.find(el => el.matches('.shift-todo-feedback.request'));
+            const statuses = parts.filter(el => el.matches('.shift-todo-feedback:not(.request)'));
+            let latest = statusHtml;
+            if (reconcile) {
+                if (!request && !statuses.length) return false;
+                if (phase === 'reopened' && !statuses.length && !todo.shiftRequestStatusAt) return false;
+                const match = statuses.find(el => el.classList.contains(phase) && (phase !== 'done'
+                    || el.textContent.split(' / 内容: ').slice(1).join(' / 内容: ') === (todo.completionComment || '')));
+                const linkCount = parts.filter(el => el.matches('.shift-todo-five-s-link')).length;
+                if (request && match && statuses.length === 1 && linkCount === (fiveS ? 1 : 0)) return false;
+                if (match) latest = match.outerHTML;
+            }
+            if (requestOnly && request) {
+                if (phase === 'start') return false;
+                request.outerHTML = requestHtml;
+                return true;
+            }
+            if (!request) {
+                container.insertAdjacentHTML('beforeend', '<br>' + requestHtml);
+                request = container.lastElementChild;
+            }
+            for (const el of parts) {
+                if (el.matches('.shift-todo-arrow, .shift-todo-five-s-link') || (!requestOnly && statuses.includes(el))) el.remove();
+            }
+            const arrow = `<span class="shift-todo-arrow" ${idAttr}>→</span>`;
+            request.insertAdjacentHTML('afterend', (requestOnly ? '' : arrow + latest) + link);
+            return true;
+        };
+
+        return this.updateShiftTodoFeedbackRow(source, department, row, update, targetScope);
+    }
+
+    updateShiftTodoFeedbackRow(source, department, row, update, targetScope) {
+        let storedRowChanged = false;
+        if (row && targetScope !== 'editor') {
+            const holder = document.createElement('div');
+            holder.innerHTML = this.sanitizeShiftNoteHtml(row.html || this.shiftNoteTextToHtml(row.text || ''));
+            if (update(holder)) {
+                row.html = this.sanitizeShiftNoteHtml(holder.innerHTML);
+                row.text = this.stripShiftNoteHtml(row.html).trim();
+                storedRowChanged = true;
+            }
+        }
+
+        const editing = this._editingShiftNotebook;
+        if (targetScope === 'stored' || department !== store.activeData || editing?.dateStr !== source.dateStr || !this.isShiftNotebookEditorOpen(editing.dateStr, editing.shift)) return storedRowChanged;
+        const shared = store.activeData.shiftNotebooks?.[source.dateStr]?.sharedRows?.includes(row);
+        if (editing.shift !== source.shift && !shared) return storedRowChanged;
+        const openRow = Array.from(document.querySelectorAll('#shift-notebook-rows .shift-notebook-row'))
+            .find(item => item.dataset.shiftRowId === source.rowId);
+        if (editing.shift !== source.shift && !this.isShiftNotebookThroughGroup(openRow?.querySelector('.shift-row-group-select')?.value)) return storedRowChanged;
         const openEditor = openRow?.querySelector('.shift-note-text');
-        if (appendOrCompleteInContainer(openEditor)) {
+        if (openEditor && update(openEditor)) {
             this.resizeShiftNoteEditor(openEditor);
             requestAnimationFrame(() => {
                 this.resizeShiftNoteEditor(openEditor);
@@ -45587,27 +45782,8 @@
                     this.adjustShiftNotebookRowsToFit();
                 }
             });
-            this.saveShiftNotebook(source.dateStr, source.shift, { close: false, render: false, status: false });
-            return;
         }
-
-        const dayData = store.activeData.shiftNotebooks?.[source.dateStr];
-        if (!dayData) return;
-        const buckets = [];
-        if (Array.isArray(dayData.sharedRows)) buckets.push(dayData.sharedRows);
-        const shiftRows = dayData[source.shift]?.rows;
-        if (Array.isArray(shiftRows)) buckets.push(shiftRows);
-        for (const rows of buckets) {
-            const row = rows.find(item => item.id === source.rowId);
-            if (!row) continue;
-            const holder = document.createElement('div');
-            const baseHtml = row.html || this.shiftNoteTextToHtml(row.text || '');
-            holder.innerHTML = this.sanitizeShiftNoteHtml(baseHtml);
-            appendOrCompleteInContainer(holder);
-            row.html = this.sanitizeShiftNoteHtml(holder.innerHTML);
-            row.text = this.stripShiftNoteHtml(row.html).trim();
-            return;
-        }
+        return storedRowChanged;
     }
 
     readShiftNotebookRowsFromDom() {
@@ -45656,7 +45832,8 @@
             const animationGroup = String(row.dataset.shiftPhotoAnimationGroup || '').trim();
             const animationPage = Math.max(0, Math.round(Number(row.dataset.shiftPhotoAnimationPage) || 0));
             const photoCompareMarks = this.parseShiftPhotoCompareMarks(row.dataset.shiftPhotoGlobalMarks || '[]');
-            return { id: row.dataset.shiftRowId || '', replyTo: row.dataset.replyTo || '', group, tag, text, html, photos, photoCompareMarks, animationGroup, animationPage, hidden, important, fiveS, fiveSAssigneeId, mergeLineBreak, suddenRegistered, suddenHistoryId, pasteFormat, index, element: row };
+            return { id: row.dataset.shiftRowId || '', ...(row.dataset.copiedFromRowKey ? { copiedFromRowKey: row.dataset.copiedFromRowKey } : {}),
+                replyTo: row.dataset.replyTo || '', group, tag, text, html, photos, photoCompareMarks, animationGroup, animationPage, hidden, important, fiveS, fiveSAssigneeId, mergeLineBreak, suddenRegistered, suddenHistoryId, pasteFormat, index, element: row };
         }).filter(row => row.text || row.photos.length > 0 || row.important || row.fiveS || row.suddenRegistered || row.element.dataset.preserveBlank === 'true' || row.element.querySelector('.shift-note-text') === document.activeElement);
     }
 
@@ -45894,10 +46071,14 @@
         this.updateShiftNotebookGroupCorners();
     }
 
+    isShiftNotebookRowVisible(row) {
+        return !row.matches('[hidden], .shift-row-hidden-by-filter, .shift-reply-collapsed');
+    }
+
     updateShiftNotebookGroupCorners() {
         const rows = Array.from(document.querySelectorAll('#shift-notebook-rows .shift-notebook-row'));
         this.updateShiftNotebookReplyBadges();
-        const visibleRows = rows.filter(row => !row.classList.contains('shift-row-hidden-by-filter') && !row.classList.contains('shift-reply-collapsed'));
+        const visibleRows = rows.filter(row => this.isShiftNotebookRowVisible(row));
         rows.forEach(row => {
             row.classList.remove('same-group-prev', 'same-group-next', 'shift-group-start');
             const heading = row.querySelector('.shift-row-group-heading');
@@ -45925,29 +46106,48 @@
         });
     }
 
+    isShiftNotebookEditorOpen(dateStr, shift) {
+        const owner = document.getElementById('shift-notebook-rows')?.dataset;
+        return !!owner && owner.date === dateStr && owner.shift === shift && owner.department === store.data.currentDepartmentId
+            && document.getElementById('modal-container')?.dataset.modalType === 'shift-notebook'
+            && !document.getElementById('modal-overlay')?.classList.contains('hidden');
+    }
+
+    finishShiftNotebookEditing() {
+        const editing = this._editingShiftNotebook;
+        const pending = this._shiftNotebookAutoSaveTimer;
+        clearTimeout(pending);
+        this._shiftNotebookAutoSaveTimer = null;
+        if (pending && editing && this.isShiftNotebookEditorOpen(editing.dateStr, editing.shift)) {
+            this.saveShiftNotebook(editing.dateStr, editing.shift, { close: false, render: false, status: true });
+        }
+        this._editingShiftNotebook = null;
+    }
+
     scheduleShiftNotebookAutoSave() {
-        clearTimeout(this._shiftNotebookAutoSaveTimer);
-        this.setShiftNotebookStatus('保存待ち', 'saving');
         if (document.querySelector('.modal-container.shift-notebook-modal.shift-fit-all-mode')) {
             clearTimeout(this._shiftNotebookFitTimer);
             this._shiftNotebookFitTimer = setTimeout(() => this.adjustShiftNotebookRowsToFit(), 120);
         }
-        this._shiftNotebookAutoSaveTimer = setTimeout(() => this.autoSaveShiftNotebook(false), 500);
+        return this.autoSaveShiftNotebook(false);
     }
 
     autoSaveShiftNotebook(immediate = false) {
         const editing = this._editingShiftNotebook;
-        if (!editing || !document.getElementById('shift-notebook-rows')) return Promise.resolve(false);
+        if (!editing || !this.isShiftNotebookEditorOpen(editing.dateStr, editing.shift)) return Promise.resolve(false);
         this.updateUnusedBlankShiftNotebookRowCount();
         clearTimeout(this._shiftNotebookAutoSaveTimer);
         const run = () => this.saveShiftNotebook(editing.dateStr, editing.shift, { close: false, render: true, status: true });
-        this.setShiftNotebookStatus('保存中', 'saving');
+        this.setShiftNotebookStatus(immediate ? '保存中' : '保存待ち', 'saving');
         if (immediate) return run();
         this._shiftNotebookAutoSaveTimer = setTimeout(run, 500);
         return Promise.resolve(false);
     }
 
     saveShiftNotebook(dateStr, shift, options = { close: true, render: true }) {
+        if (!this.isShiftNotebookEditorOpen(dateStr, shift)) return Promise.resolve(false);
+        clearTimeout(this._shiftNotebookAutoSaveTimer);
+        this._shiftNotebookAutoSaveTimer = null;
         if (!store.activeData.shiftNotebooks) store.activeData.shiftNotebooks = {};
         const members = this.getShiftGroupMembersFromInput();
         const absentMembers = Array.isArray(this._shiftNotebookAbsentMembers)

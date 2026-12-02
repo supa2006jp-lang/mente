@@ -1,6 +1,7 @@
 (function () {
     'use strict';
     const P = MaintenanceApp.prototype;
+    const hasMachine = record => record.machineId != null && record.machineId !== '';
     const text = value => MaintenanceStore.toHalfWidthLower(String(value ?? '')).trim();
     const node = (tag, value, parent) => { const el = document.createElement(tag); if (value != null) el.textContent = value; parent?.append(el); return el; };
 
@@ -22,12 +23,12 @@
     };
     P.setHistoryImportTarget = function (entry, id) {
         const machine = [...entry.candidates, entry.provisional].find(m => String(m.id) === String(id));
-        entry.record.machineId = machine?.id || '';
+        entry.record.machineId = machine?.id ?? '';
         entry.record.lineNo = entry.lineNo || machine?.lineNo || '';
-        entry.record.machineCategory = machine?.category || '';
+        entry.record.machineCategory = entry.recordedMachineCategory || machine?.category || '';
     };
     P.applyHistoryImportTargetToMatching = function (plan, entry) {
-        if (!entry.record.machineId) return 0;
+        if (!hasMachine(entry.record)) return 0;
         const key = e => JSON.stringify([text(e.machineName), text(e.provisional.model), String(e.lineNo || '')]);
         let count = 0;
         for (const other of plan.entries) {
@@ -40,7 +41,7 @@
         return count;
     };
     P.getHistoryImportKey = function (record) {
-        return JSON.stringify([this.normalizeHistoryImportDate(record.date) || text(record.date), String(record.machineId || ''),
+        return JSON.stringify([this.normalizeHistoryImportDate(record.date) || text(record.date), String(record.machineId ?? ''),
             text(record.taskContent || record.errorContent || record.notes), record.workTime == null || String(record.workTime).trim() === '' ? 'missing' : String(Number(record.workTime))]);
     };
     P.getHistoryImportDetails = function (record) {
@@ -48,31 +49,86 @@
         return {
             '作業内容': record.taskContent || record.errorContent || record.notes || '',
             '作業時間': record.workTime == null || String(record.workTime).trim() === '' ? '未入力' : `${record.workTime}分`,
+            '開始時刻': record.startTime || '', '終了時刻': record.endTime || '',
             '作業者': this.splitWorkerText(record.workers).sort().join('、'),
             '部品': parts.join(' / '), '原因': record.cause || '', '処置': record.notes || '', 'エラー': record.errorNo || '',
             '作業区分': record.category || '', 'ライン': String(record.lineNo || ''), '装置区分': record.machineCategory || '',
             '対応種別': this.getHistoryTypeInfo(record).label,
-            '初回・再発': record.isFirstTime === false ? '再発' : '初回', '予定': record.taskId || '',
+            '初回・再発': record.isFirstTime === false ? '再発' : '初回', '予定ID': String(record.taskId || ''), '予定日': record.scheduledDate || '',
             '写真': String((record.photos || []).length), '手順書': record.guide || ''
         };
     };
+    P.resolveHistoryImportSchedule = function (entry, tasks) {
+        const { schedule, record } = entry;
+        if (!schedule) return;
+        // Reassessing a different machine must start from the type in the file.
+        entry.sourceType ??= record.historyType || this.getHistoryTypeKey(record);
+        record.historyType = entry.sourceType;
+        record.isSingleMaintenance = entry.sourceType === 'singleMaintenance';
+        delete record.taskId;
+        delete record.scheduledDate;
+        delete record.scheduledPeriodDays;
+        entry.scheduleNotice = '';
+        if (!hasMachine(record)) return;
+        const task = tasks.get(schedule.taskId);
+        if ((schedule.department && schedule.department !== String(store.data.currentDepartmentId)) ||
+            (schedule.machineId && schedule.machineId !== String(record.machineId)) ||
+            !task || String(task.machineId) !== String(record.machineId) || !this.isPlannedHistory(record) ||
+            !this.isScheduledTaskOccurrenceDate(task, schedule.date)) {
+            entry.scheduleNotice = '部署・機械・予定ID・予定日の組み合わせが一致しないため、この行は履歴のみ取り込みます。';
+            return;
+        }
+        record.taskId = task.id;
+        record.scheduledDate = schedule.date;
+        const hasRecordedPeriod = Number.isSafeInteger(schedule.periodDays) && schedule.periodDays >= 0
+            && (schedule.periodDays === 0) === (entry.sourceType === 'singleMaintenance');
+        record.scheduledPeriodDays = hasRecordedPeriod ? schedule.periodDays : this.getScheduledTaskOccurrencePeriodDays(task, schedule.date);
+        record.isSingleMaintenance = record.scheduledPeriodDays === 0;
+        record.historyType = record.isSingleMaintenance ? 'singleMaintenance' : 'periodic';
+    };
     P.assessHistoryImportPlan = function (plan) {
         const buckets = new Map();
-        const add = (record, label) => {
+        const completions = new Map();
+        const tasks = new Map((store.activeData.tasks || []).map(task => [String(task.id), task]));
+        const occurrenceKey = record => {
+            if (!record.taskId || record.isManualGuide) return '';
+            const task = tasks.get(String(record.taskId));
+            if (!task || !this.matchesScheduledTaskMachine(task, record.machineId)) return '';
+            const date = this.getHistoryScheduledDate(record, task);
+            return date ? JSON.stringify([String(task.id), date]) : '';
+        };
+        const add = (record, label, occurrence) => {
             const key = this.getHistoryImportKey(record);
             if (!buckets.has(key)) buckets.set(key, []);
-            buckets.get(key).push({ record, label });
+            const item = { record, label, occurrence };
+            buckets.get(key).push(item);
+            if (occurrence && !completions.has(occurrence)) completions.set(occurrence, item);
         };
-        for (const record of store.activeData.history || []) add(record, '既存履歴');
+        for (const record of store.activeData.history || []) add(record, '既存履歴', occurrenceKey(record));
         for (const entry of plan.entries) {
-            entry.duplicates = entry.record.machineId ? [...(buckets.get(this.getHistoryImportKey(entry.record)) || [])] : [];
+            this.resolveHistoryImportSchedule(entry, tasks);
+            const record = entry.record;
+            const occurrence = occurrenceKey(record);
+            const similar = hasMachine(record) ? buckets.get(this.getHistoryImportKey(record)) || [] : [];
+            entry.duplicates = similar.filter(item =>
+                (!occurrence || !item.occurrence || occurrence === item.occurrence)
+                && (!record.startTime || !item.record.startTime || record.startTime === item.record.startTime)
+                && (!record.endTime || !item.record.endTime || record.endTime === item.record.endTime));
+            const completed = completions.get(occurrence);
+            if (completed) {
+                if (!entry.duplicates.includes(completed)) entry.duplicates.push(completed);
+                entry.scheduleNotice = `${record.scheduledDate} の予定は${completed.label}で完了済みです。この行を追加する場合は履歴のみ取り込みます。`;
+                delete record.taskId;
+                delete record.scheduledDate;
+                delete record.scheduledPeriodDays;
+            }
             entry.selected = entry.decision === null ? entry.duplicates.length === 0 : entry.decision;
-            if (entry.selected && entry.record.machineId) add(entry.record, `${entry.sourceRow}行目`);
+            if (entry.selected && hasMachine(record)) add(record, `${entry.sourceRow}行目`, completed ? '' : occurrence);
         }
         return plan.entries;
     };
     P.getHistoryImportSnapshot = function () {
-        return JSON.stringify([store.activeData.machines, store.activeData.history, store.activeData.partsMaster]);
+        return JSON.stringify([store.activeData.machines, store.activeData.history, store.activeData.partsMaster, store.activeData.tasks]);
     };
     P.commitHistoryImportPlan = async function (plan) {
         if (plan.saving) return false;
@@ -83,7 +139,7 @@
         }
         this.assessHistoryImportPlan(plan);
         const chosen = plan.entries.filter(e => e.selected);
-        if (!chosen.length || chosen.some(e => !e.record.machineId)) return false;
+        if (!chosen.length || chosen.some(e => !hasMachine(e.record))) return false;
         const records = chosen.map(e => e.record), ids = new Set(records.map(r => r.machineId));
         const machinesToAdd = plan.newMachines.filter(m => ids.has(m.id));
         const lineAssignments = new Map();
@@ -161,8 +217,8 @@
             for (const detail of list.querySelectorAll('details')) expanded.set(detail.closest('[data-import-row]').dataset.importRow, detail.open);
             this.assessHistoryImportPlan(plan);
             error.textContent = plan.error || ''; error.hidden = !plan.error;
-            const selected = plan.entries.filter(e => e.selected), unresolved = selected.filter(e => !e.record.machineId);
-            const visible = plan.entries.filter(e => filter.value === 'unresolved' ? !e.record.machineId : filter.value === 'duplicates' ? e.duplicates.length : filter.value === 'selected' ? e.selected : true);
+            const selected = plan.entries.filter(e => e.selected), unresolved = selected.filter(e => !hasMachine(e.record));
+            const visible = plan.entries.filter(e => filter.value === 'unresolved' ? !hasMachine(e.record) : filter.value === 'duplicates' ? e.duplicates.length : filter.value === 'selected' ? e.selected : true);
             const pages = Math.max(1, Math.ceil(visible.length / 50));
             page = Math.min(page, pages - 1);
             summary.textContent = `取込 ${selected.length} / ${plan.entries.length} 件・取り込み先未選択 ${unresolved.length} 件・表示 ${visible.length} 件（${page + 1}/${pages}ページ）`;
@@ -176,6 +232,8 @@
                 node('strong', `${entry.sourceRow}行目を取り込む：${entry.record.date} / ${entry.machineName} / ${entry.record.workTime == null ? '時間未入力' : entry.record.workTime + '分'}`, label);
                 check.onchange = () => { entry.decision = check.checked; render(); };
                 node('p', entry.record.taskContent || entry.record.errorContent || '', row);
+                if (entry.scheduleNotice) node('p', entry.scheduleNotice, row);
+                else if (entry.record.scheduledDate) node('p', `完了にする予定日　${entry.record.scheduledDate}`, row);
                 const targetLabel = node('label', '取り込み先', row); const select = node('select', null, targetLabel); select.setAttribute('aria-label', `${entry.sourceRow}行目の取り込み先`);
                 select.dataset.importControl = 'target';
                 select.add(new Option('機械を選択してください', ''));
@@ -183,7 +241,7 @@
                 select.add(new Option(`新規登録：${entry.provisional.name} [${entry.provisional.model || '型式未登録'}] / ${entry.lineNo || 'ライン未設定'}`, entry.provisional.id));
                 select.value = entry.record.machineId;
                 select.onchange = () => { this.setHistoryImportTarget(entry, select.value); render(); };
-                const bulk = node('button', '同じ機械名・型式・ラインの行にも適用', row); bulk.type = 'button'; bulk.className = 'secondary-btn history-import-bulk-target'; bulk.dataset.importControl = 'bulk'; bulk.disabled = !entry.record.machineId;
+                const bulk = node('button', '同じ機械名・型式・ラインの行にも適用', row); bulk.type = 'button'; bulk.className = 'secondary-btn history-import-bulk-target'; bulk.dataset.importControl = 'bulk'; bulk.disabled = !hasMachine(entry.record);
                 bulk.onclick = () => { const count = this.applyHistoryImportTargetToMatching(plan, entry); notice.textContent = `同じ入力の${count}行に取り込み先を適用しました。重複候補も再判定しました。`; render(); };
                 if (entry.duplicates.length) {
                     const details = node('details', null, row); details.open = expanded.get(String(entry.sourceRow)) ?? true;

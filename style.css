@@ -105,6 +105,10 @@
 }
 
 .guide-search-result {
+    display: block;
+    width: 100%;
+    text-align: left;
+    font: inherit;
     padding: 12px;
     background: white;
     border: 1px solid var(--border);
@@ -119,6 +123,40 @@
     background: var(--primary-light);
     transform: translateX(4px);
 }
+
+#sudden-guide-reference {
+    width: min(48rem, calc(100% - 2rem));
+    max-height: 88vh;
+    margin: auto;
+    padding: 0;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    color: var(--text-main);
+    background: var(--surface);
+    overflow: hidden;
+}
+
+#sudden-guide-reference[open] { display: flex; flex-direction: column; }
+#sudden-guide-reference::backdrop { background: rgb(15 23 42 / 55%); }
+#sudden-guide-reference > header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 16px;
+    border-bottom: 1px solid var(--border);
+}
+#sudden-guide-title { font-size: 1.1rem; overflow-wrap: anywhere; }
+.sudden-guide-body { padding: 16px; overflow: auto; overscroll-behavior: contain; overflow-wrap: anywhere; }
+.sudden-guide-body p { white-space: pre-line; margin-bottom: 12px; }
+.sudden-guide-meta { color: var(--text-light); font-size: .85rem; }
+.sudden-guide-body article { line-height: 1.65; }
+.sudden-guide-body img { display: block; max-width: 100%; height: auto; object-fit: contain; }
+.sudden-guide-body .guide-inline-photo { width: var(--guide-photo-size, 72%); }
+.sudden-guide-body .guide-inline-photo-row { display: flex; align-items: flex-start; gap: 8px; }
+.sudden-guide-body .guide-inline-photo-row img { min-width: 0; }
+.sudden-guide-photos { display: grid; gap: 10px; margin-top: 1rem; }
 
 /* Global Styles */
 * {
@@ -37742,6 +37780,10 @@ button.shift-photo-compare-animation-symbol-badge.dragging {
     border-bottom: none;
     background: #ffffff;
 }
+
+.image-source-choice-card:has(.quick-photo-retry) { grid-template-columns: minmax(0, 1fr); }
+.image-source-choice-foot:has(.quick-photo-retry) { flex-wrap: wrap; }
+.image-source-choice-foot [role="status"] { min-width: 0; overflow-wrap: anywhere; }
 
 .five-s-empty {
     padding: 36px;

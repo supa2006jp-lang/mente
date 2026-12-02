@@ -76,7 +76,7 @@
             }
             if (tag === 'span' && classAttr.split(/\s+/).includes('shift-todo-feedback')) {
                 const classes = classAttr.split(/\s+/);
-                const stateClass = ['request', 'progress', 'done', 'deleted'].find(key => classes.includes(key)) || 'request';
+                const stateClass = ['request', 'progress', 'done', 'reopened', 'deleted'].find(key => classes.includes(key)) || 'request';
                 const span = document.createElement('span');
                 span.className = `shift-todo-feedback ${stateClass}`;
                 const todoId = node.getAttribute('data-todo-id') || '';
@@ -89,6 +89,16 @@
                 }
                 span.setAttribute('contenteditable', 'false');
                 span.textContent = (node.textContent || '').trim();
+                return span;
+            }
+            if (tag === 'span' && node.classList.contains('shift-todo-five-s-link') && node.dataset.todoId) {
+                const span = document.createElement('span');
+                span.className = 'shift-todo-five-s-link';
+                span.dataset.todoId = node.dataset.todoId;
+                span.setAttribute('contenteditable', 'false');
+                span.setAttribute('onclick', 'app.openFiveSManagementFromShiftTodoStamp(this)');
+                span.title = '5S管理でこの依頼を確認';
+                span.textContent = '5S管理';
                 return span;
             }
             if (tag === 'span' && classAttr.split(/\s+/).includes('shift-todo-arrow')) {

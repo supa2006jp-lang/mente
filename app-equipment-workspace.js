@@ -7,54 +7,76 @@
 
     P.getEquipmentWorkspace = function (machineId) {
         const machines = store.getMachines(true);
-        const machine = machines.find(m => m.id === machineId);
+        const machine = machines.find(m => String(m.id) === String(machineId));
         if (!machine) return null;
-        const model = MaintenanceStore.toHalfWidthLower(machine.model || '').trim();
-        const relatedIds = new Set(machines.filter(m => m.id === machineId || (model && MaintenanceStore.toHalfWidthLower(m.model || '').trim() === model)).map(m => m.id));
-        const history = [], guides = [], parts = new Map();
+        const relatedIds = store.getOtherSameModelMachineIds(machine, machines);
+        relatedIds.add(String(machine.id));
+        const history = [], guides = [];
+        const byTask = new Map();
         let minutes = 0, unknownTime = 0;
         for (const record of store.activeData.history || []) {
-            if ((record.guide || record.isManualGuide) && relatedIds.has(record.machineId)) guides.push(record);
-            if (record.machineId !== machineId || record.isManualGuide) continue;
+            if (record.guide && !store.isGuideArchived(record.id) && relatedIds.has(String(record.machineId))) guides.push(record);
+            if (record.isManualGuide) continue;
+            const belongsToMachine = String(record.machineId) === String(machine.id);
+            if (!belongsToMachine && record.machineId != null && record.machineId !== '') continue;
+            // Legacy completions can identify their scheduled task without an equipment ID.
+            if (record.taskId) {
+                const id = String(record.taskId);
+                if (!byTask.has(id)) byTask.set(id, []);
+                byTask.get(id).push(record);
+            }
+            if (!belongsToMachine) continue;
             history.push(record);
             const facts = this.getWorkTimeRecordFacts(record);
             if (facts.unknownTime) unknownTime++;
             minutes += facts.minutes;
-            for (const part of record.replacedParts || []) {
-                const key = JSON.stringify([part.name || '', part.model || '', part.unit || '個']);
-                const entry = parts.get(key) || { name: part.name || '名称未設定', model: part.model || '', unit: part.unit || '個', count: 0 };
-                entry.count += Number(part.count) || 0;
-                parts.set(key, entry);
-            }
         }
         const newest = (a, b) => String(b.date || '').localeCompare(String(a.date || ''));
         history.sort(newest); guides.sort(newest);
         const today = this.getLocalDateString();
         const yesterday = new Date(this.parseTaskScheduleDate(today) - 86400000).toISOString().slice(0, 10);
-        const byTask = new Map();
-        for (const record of history) {
-            const id = String(record.taskId || '');
-            if (!byTask.has(id)) byTask.set(id, []);
-            byTask.get(id).push(record);
-        }
         const overdue = [];
-        const upcoming = store.getTasks(machineId).map(task => {
+        const upcoming = [];
+        for (const task of this.getVisibleCalendarTasks(new Map([[String(machine.id), machine]]))) {
             const taskHistory = byTask.get(String(task.id)) || [];
-            const segments = this.getTaskScheduleSegments(task);
-            const start = segments.map(s => s.fromDate > s.startDate ? s.fromDate : s.startDate).sort()[0];
-            for (const date of start ? this.getTaskScheduledDatesBetween(task, start, yesterday) : []) {
-                if (!this.isScheduledTaskOccurrenceDone(task, date, taskHistory)) overdue.push({ task, date });
-            }
+            for (const date of this.getUnfinishedTaskDatesThrough(task, yesterday, taskHistory)) overdue.push({ task, date });
             let date = this.getNextTaskScheduledDate(task, today);
             // There can be at most one completed occurrence per history entry.
             for (let n = 0; date && this.isScheduledTaskOccurrenceDone(task, date, taskHistory) && n <= taskHistory.length; n++) {
                 const nextDay = new Date(this.parseTaskScheduleDate(date) + 86400000).toISOString().slice(0, 10);
                 date = this.getNextTaskScheduledDate(task, nextDay);
             }
-            return { task, date };
-        }).filter(item => item.date).sort((a, b) => a.date.localeCompare(b.date));
+            if (date) upcoming.push({ task, date });
+        }
+        upcoming.sort((a, b) => a.date.localeCompare(b.date));
         overdue.sort((a, b) => a.date.localeCompare(b.date));
-        return { machine, history, guides, parts: [...parts.values()], minutes, unknownTime, upcoming, overdue };
+        return { machine, history, guides, parts: this.getEquipmentUsedParts(history), minutes, unknownTime, upcoming, overdue };
+    };
+
+    P.getEquipmentUsedParts = function (history) {
+        const totals = new Map();
+        const identities = new Map();
+        for (const record of history) {
+            for (const original of record.replacedParts || []) {
+                if (!original) continue;
+                const { name, model, master } = this.getPartUsageIdentity(original, identities);
+                const part = this.getHistoryPartUsage(original);
+                const sourceUnit = this.normalizeImportedPartUnit(part.unit);
+                const masterUnit = this.normalizeImportedPartUnit(master?.unit || sourceUnit);
+                const factor = MaintenanceStore.partUnitFactor(sourceUnit, masterUnit);
+                const unit = factor === null ? sourceUnit : masterUnit;
+                const count = part.count * (factor ?? 1);
+                const key = JSON.stringify([name, model, unit]);
+                if (!totals.has(key)) totals.set(key, { name: name || '名称未設定', model, unit, count: 0, sources: new Map() });
+                const total = totals.get(key);
+                total.count += count;
+                const source = { name: original.name || '名称未設定', model: original.model || '' };
+                const sourceKey = JSON.stringify([source.name, source.model]);
+                if (!total.sources.has(sourceKey)) total.sources.set(sourceKey, { ...source, count: 0 });
+                total.sources.get(sourceKey).count += count;
+            }
+        }
+        return Array.from(totals.values(), total => ({ ...total, sources: [...total.sources.values()] }));
     };
 
     P.createEquipmentSection = function (root, key, title, count, initiallyOpen = false) {
@@ -160,7 +182,18 @@
             for (const record of data.guides.slice(0, 10)) button(guides, `${record.date || ''} ${this.getHistoryDisplayText(record) || '手順書'}`, () => this.openEquipmentChild(() => this.openGuideModal(record.id)));
             if (data.guides.length > 10) button(guides, 'すべての関連手順書', () => this.openEquipmentChild(() => this.openEvidenceRecords(data.guides, '関連手順書', { guides: true })));
             const parts = this.createEquipmentSection(root, 'parts', '使用部品（種類・対応履歴の累計）', data.parts.length);
-            for (const part of data.parts) node('p', `${part.name} ${part.model}　${part.count} ${part.unit}`, parts);
+            const quantity = new Intl.NumberFormat('ja-JP', { maximumSignificantDigits: 15 });
+            for (const part of data.parts) {
+                const label = `${part.name} ${part.model}　${quantity.format(part.count)} ${part.unit}`;
+                const hasAlias = part.sources.some(source => source.name !== part.name || source.model !== part.model);
+                if (hasAlias) {
+                    const breakdown = node('details', null, parts);
+                    node('summary', label + '（登録名別の内訳）', breakdown);
+                    for (const source of part.sources) node('p', `${source.name} ${source.model}　${quantity.format(source.count)} ${part.unit}`, breakdown);
+                } else {
+                    node('p', label, parts);
+                }
+            }
             for (const section of root.querySelectorAll('[data-equipment-section]')) {
                 const restored = workspaceState?.sections?.[section.dataset.equipmentSection];
                 if (typeof restored === 'boolean' && Number(section.dataset.itemCount) > 0) section.open = restored;
@@ -221,7 +254,7 @@
             const text = node('div', null, row);
             node('b', `${record.date || '日付未設定'}　${this.getHistoryDisplayText(record) || '内容未設定'}`, text);
             const facts = this.getWorkTimeRecordFacts(record);
-            node('small', `${(record.workers || []).join('、') || '作業者未設定'} / ${facts.unknownTime ? `時間未入力・不正値（登録値：${record.workTime ?? 'なし'}）` : `${facts.minutes} 分`}${options.contribution ? ` / 集計への加算 ${options.contribution(record)} 分` : ''}`, text);
+            node('small', `${facts.workers.join('、') || '作業者未設定'} / ${facts.unknownTime ? `時間未入力・不正値（登録値：${record.workTime ?? 'なし'}）` : `${facts.minutes} 分`}${options.contribution ? ` / 集計への加算 ${options.contribution(record)} 分` : ''}`, text);
             button(row, options.guides ? '手順書' : '記録を開く', () => {
                 const action = () => options.guides ? this.openGuideModal(record.id) : this.openHistoryEditForm(record.id);
                 return options.equipment || this._equipmentReturnContext ? this.openEquipmentChild(action) : action();
@@ -269,14 +302,84 @@
     P.getTodayWorkspaceFilterHtml = function () {
         const filters = this.getTodayWorkspaceFilters();
         const lines = [...new Set((store.activeData.machines || []).map(m => String(m.lineNo || '')).filter(Boolean))].sort();
-        const workers = [...new Set([...(store.activeData.localTodoWorkers || []).map(w => w.name), ...(store.activeData.tasks || []).flatMap(task => task.workers || []), ...store.getWorkers()])].sort();
+        const workers = [...new Set([...(store.activeData.localTodoWorkers || []).map(w => w.name), ...(store.activeData.tasks || []).flatMap(task => task.workers || []), ...store.getWorkers()])].filter(name => !store.isWorkerDeleted(name)).sort();
         const select = (key, label, values) => `<label>${label}<select id="today-filter-${key}" onchange="app.setTodayWorkspaceFilter('${key}',this.value)">${[['all', 'すべて'], ['__unset__', '未設定'], ...values.map(v => [v, v])].map(([value, text]) => `<option value="${esc(value)}" ${filters[key] === value ? 'selected' : ''}>${esc(text)}</option>`).join('')}</select></label>`;
         return `<div class="workspace-toolbar today-workspace-filters">${select('line', 'ライン', lines)}${select('worker', '担当者', workers)}<small>担当・ラインがない予定や連絡は「未設定」で確認できます。</small></div>`;
     };
-    P.getTodayScheduledItemsHtml = function (summary) {
-        return `<details class="today-scheduled-list" open><summary>今日のメンテ予定 ${summary.todayTasks.length} 件</summary>${summary.todayTasks.slice(0, 50).map(task => {
-            const machine = (store.activeData.machines || []).find(m => m.id === task.machineId);
-            return `<button type="button" class="today-action-item" data-task-id="${esc(task.id)}" onclick="app.openCompletionForm(this.dataset.taskId,'${summary.todayStr}')"><b>完了を記録</b><span>${esc(machine?.name || '')} / ${esc(task.content || '')}</span></button>`;
-        }).join('') || '<p>今日の未完了メンテ予定はありません。</p>'}${summary.todayTasks.length > 50 ? '<button type="button" onclick="app.switchView(\'calendar\')">残りの予定をカレンダーで確認</button>' : ''}</details>`;
+    P.renderTodayActionLists = function (summary) {
+        for (const stat of document.querySelectorAll('.today-action-stats [data-today-requests]')) {
+            const requests = summary[stat.dataset.todayRequests];
+            stat.onclick = () => this.openPendingTodoRequestPanel(requests, stat.querySelector('span').textContent);
+        }
+        const machines = new Map(store.getMachines(true).map(machine => [machine.id, machine.name]));
+        const populate = (id, items, addRow) => {
+            const section = document.getElementById(id);
+            if (!section || !items.length) return;
+            section.addEventListener('toggle', () => this.scheduleDashboardCardRowSpans());
+            const list = node('div', null, section);
+            list.className = 'today-action-list';
+            const more = button(section, '続きを表示', () => append(true));
+            let shown = 0;
+            const append = (focusNew = false) => {
+                const batch = document.createDocumentFragment();
+                for (const item of items.slice(shown, shown + 50)) addRow(batch, item);
+                const first = batch.firstElementChild;
+                list.append(batch);
+                shown = list.childElementCount;
+                more.hidden = shown >= items.length;
+                more.textContent = `続きを表示（残り ${items.length - shown} 件）`;
+                if (focusNew) {
+                    first?.focus();
+                    this.scheduleDashboardCardRowSpans();
+                }
+            };
+            append();
+        };
+        const addTask = (list, task, date, overdue) => {
+            const row = button(list, null, () => this.openCompletionForm(task.id, date, overdue ? this.getLocalDateString() : date));
+            row.className = 'today-action-item' + (overdue ? ' danger' : '');
+            row.dataset.taskId = task.id;
+            row.dataset.scheduledDate = date;
+            if (overdue) node('small', '予定日 ' + date, row);
+            node('span', `${machines.get(task.machineId) || '機械名未設定'} / ${task.content || 'メンテナンス'}`, row);
+            node('b', '完了を記録', row);
+        };
+        populate('today-overdue-inspections', summary.overdueTasks, (list, { task, date }) => addTask(list, task, date, true));
+        populate('today-scheduled-inspections', summary.todayTasks, (list, task) => addTask(list, task, summary.todayStr, false));
+        const addRequest = (list, todo, overdue = false) => {
+            const row = button(list, null, () => this.openPendingTodoRequest(todo.id));
+            row.className = 'today-action-item' + (overdue ? ' danger' : '');
+            const { date, time } = this.getKanbanDeadline(todo);
+            if (date) node('b', [date, time].filter(Boolean).join(' '), row);
+            node('span', todo.title || '無題', row);
+        };
+        populate('today-overdue-requests', summary.overdueTodos, (list, todo) => addRequest(list, todo, true));
+        populate('today-due-requests', summary.todayTodos, addRequest);
+        populate('today-undated-requests', summary.undatedTodos, addRequest);
+        populate('today-important-notices', summary.importantRows, (list, item) => {
+            const row = button(list, null, () => {
+                const day = store.activeData.shiftNotebooks?.[item.dateStr];
+                const { rows } = this.getShiftNotebookRowsForShift(day, item.shift);
+                const index = rows[item.index] === item.row ? item.index
+                    : rows.findIndex(r => r === item.row || (r?.id && r.id === item.row.id));
+                if (!rows[index]?.important) {
+                    this.renderDashboard();
+                    this.showToast('重要連絡の一覧を更新しました。');
+                    return;
+                }
+                this.openShiftNotebookModal(item.dateStr, item.shift, index);
+            });
+            row.className = 'today-action-item important';
+            node('b', `${item.dateStr} ${item.label}`, row);
+            node('span', item.row.text || '本文なし', row);
+        });
+    };
+
+    P.openTodayActionList = function (id) {
+        const section = document.getElementById(id);
+        if (section) {
+            section.open = true;
+            section.querySelector('summary').focus();
+        }
     };
 })();

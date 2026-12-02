@@ -9,7 +9,7 @@
         `).join('');
     }
 
-    openTroubleComparisonModal() {
+    openTroubleComparisonModal(line = this.currentView === 'ranking' ? document.getElementById('ranking-filter-line')?.value || 'all' : 'all') {
         const periodOptions = [
             { id: 'last_30_days', label: '直近 30日間' },
             { id: 'prev_30_days', label: 'その前の 30日間' },
@@ -27,7 +27,8 @@
 
             content.innerHTML = `
                 <div style="padding:15px; background:var(--primary-light); border-radius:10px; border:1px solid var(--primary); margin-bottom:24px; font-size:0.8rem; line-height:1.5; color:var(--primary);">
-                    <i class="fa-solid fa-circle-info"></i> 2つの期間における<b>突発対応＋ドカ停</b>の合計時間と件数を比較します。
+                    <i class="fa-solid fa-circle-info"></i> <strong id="compare-line" data-line="${this.escapeHtml(line)}">対象ライン：${this.escapeHtml(line === 'all' ? '全ライン' : this.getLineLabel(line))}</strong><br>
+                    2つの期間のトラブル件数と合計作業時間を比較します。
                 </div>
 
                 <div style="display:grid; grid-template-columns: 1fr 1fr; gap:20px; margin-bottom: 24px;">
@@ -118,12 +119,19 @@
         for (const [side, range] of [['a', rangeA], ['b', rangeB]]) {
             document.getElementById('compare-range-' + side).textContent = `${range.start} 〜\n${range.end}（${range.days}日間）`;
         }
+        const line = document.getElementById('compare-line').dataset.line;
+        const history = this.filterWorkTimeRecordsByLine(store.activeData.history, line, store.getMachines(true))
+            .filter(h => !h.isManualGuide && !this.isPlannedHistory(h));
         const getStats = (range) => {
-            const hist = store.activeData.history.filter(h => h.date >= range.start && h.date <= range.end);
-            const troubles = hist.filter(h => !h.isManualGuide && !this.isPlannedHistory(h));
-            const time = troubles.reduce((sum, h) => sum + (this.getRecordWorkMinutes(h)), 0);
-            const count = troubles.length;
-            return { time, count };
+            const troubles = history.filter(h => h.date >= range.start && h.date <= range.end);
+            let time = 0, missingTime = 0;
+            for (const record of troubles) {
+                const facts = this.getWorkTimeRecordFacts(record);
+                if (facts.unknownTime) missingTime++;
+                else time += facts.minutes;
+            }
+            const allMissing = missingTime > 0 && missingTime === troubles.length;
+            return { time, missingTime, count: troubles.length, dailyTime: allMissing ? null : time / range.days };
         };
 
         const statsA = getStats(rangeA);
@@ -134,12 +142,12 @@
         const labelB = `${rangeB.start} 〜 ${rangeB.end}`;
 
         // Calculate Daily Averages for Fair Comparison
-        const avgTimeA = statsA.time / daysA;
-        const avgTimeB = statsB.time / daysB;
         const avgCountA = statsA.count / daysA;
         const avgCountB = statsB.count / daysB;
 
-        const diffTime = this.getTroubleComparisonChange(avgTimeA, avgTimeB, statsB.time, '分');
+        const diffTime = statsA.dailyTime === null || statsB.dailyTime === null ? null
+            : this.getTroubleComparisonChange(statsA.dailyTime, statsB.dailyTime, statsB.time, '分');
+        const partialTime = diffTime && (statsA.missingTime > 0 || statsB.missingTime > 0);
         const diffCount = this.getTroubleComparisonChange(avgCountA, avgCountB, statsB.count, '件');
 
         const formatBadge = (change) => {
@@ -151,6 +159,10 @@
             </span>`;
         };
 
+        const timeDetails = stats => `
+            <div style="font-size:1.3rem; font-weight:900;">${stats.dailyTime === null ? '未入力' : `${stats.time}<small>分</small>`}</div>
+            ${stats.dailyTime === null ? '' : `<small>(${stats.dailyTime.toFixed(1)}分/日)</small>`}
+            <div style="font-size:.75rem; color:var(--text-light);">作業時間未入力 ${stats.missingTime}件</div>`;
         resultDiv.innerHTML = `
             <div style="font-size:0.75rem; color:var(--text-light); text-align:center; margin-bottom:15px; padding:8px; background:#f8fafc; border-radius:8px; line-height:1.4;">
                 <i class="fa-solid fa-scale-balanced"></i> <b>1日の平均値（時間・回数）</b>に換算して比較しました。<br>
@@ -161,17 +173,15 @@
                 <!-- Time Row -->
                 <div style="background:#f8fafc; padding:12px; border-radius:12px; border:1px solid #e2e8f0; text-align:center; height:100%;">
                     <div style="font-size:0.65rem; color:var(--primary); font-weight:800; background:#eff6ff; padding:2px 8px; border-radius:99px; display:inline-block; margin-bottom:8px;">${labelA}</div>
-                    <div style="font-size:0.75rem; color:var(--text-light); margin-bottom:4px;">期間A 合計</div>
-                    <div style="font-size:1.3rem; font-weight:900;">${statsA.time}<span style="font-size:0.8rem;">分</span></div>
-                    <div style="font-size:0.65rem; color:var(--text-light); opacity:0.7;">(${avgTimeA.toFixed(1)}分/日)</div>
+                    <div style="font-size:0.75rem; color:var(--text-light); margin-bottom:4px;">期間A ${statsA.missingTime ? '入力済み時間の合計' : '合計'}</div>
+                    ${timeDetails(statsA)}
                 </div>
                 <div style="text-align:center; color:#cbd5e1;"><i class="fa-solid fa-arrow-right-long"></i></div>
                 <div style="background:#fff; padding:12px; border-radius:12px; border:2px solid var(--primary); text-align:center; height:100%;">
                     <div style="font-size:0.65rem; color:white; font-weight:800; background:var(--primary); padding:2px 8px; border-radius:99px; display:inline-block; margin-bottom:8px;">${labelB}</div>
-                    <div style="font-size:0.75rem; color:var(--text-light); margin-bottom:4px;">期間B 合計</div>
-                    <div style="font-size:1.3rem; font-weight:900; color:var(--primary);">${statsB.time}<span style="font-size:0.8rem;">分</span></div>
-                    <div style="font-size:0.65rem; color:var(--primary); opacity:0.8; font-weight:700;">(${avgTimeB.toFixed(1)}分/日)</div>
-                    <div style="margin-top:6px; display:flex; justify-content:center;">${formatBadge(diffTime)}</div>
+                    <div style="font-size:0.75rem; color:var(--text-light); margin-bottom:4px;">期間B ${statsB.missingTime ? '入力済み時間の合計' : '合計'}</div>
+                    ${timeDetails(statsB)}
+                    <div style="margin-top:6px;">${diffTime ? formatBadge(diffTime) : '比較不可'}${partialTime ? '<small>（入力済み分の参考値）</small>' : ''}</div>
                 </div>
 
                 <!-- Count Row -->
@@ -195,7 +205,7 @@
                 <div style="font-weight:900; margin-bottom:4px; display:flex; align-items:center; gap:6px;">
                     <i class="fa-solid fa-magnifying-glass-chart"></i> 分析結果の要約 (日平均での比較)
                 </div>
-                作業時間: <b>${diffTime.label}</b><br>
+                作業時間: <b>${diffTime ? diffTime.label : '比較不可（全件未入力の期間があります）'}</b>${partialTime ? '（入力済み分の参考値）' : ''}<br>
                 発生件数: <b>${diffCount.label}</b><br>
                 <span style="font-size:0.65rem; opacity:0.8; margin-top:4px; display:block;">変化率は日平均で比較しています。比較元が0の場合は、比較先の合計を「新規発生」と表示します。</span>
             </div>
@@ -217,25 +227,11 @@
         return html;
     }
 
-    /**
-     * 各モーダルからの装置区分入力を処理し、必要であれば新規登録を行う共通メソッド
-     * @param {string} prefix モーダルのID接頭辞 (例: 'f-', 's-', 'e-')
-     * @returns {string} 最終的なカテゴリ名
-     */
-    getCategoryFromModalInput(prefix) {
-        let category = document.getElementById(`${prefix}machine-category`)?.value || '';
-        if (category === 'ADD_NEW_CATEGORY') {
-            const newCat = MaintenanceApp.toFullWidthUpper(document.getElementById(`${prefix}new-category-input`)?.value || '');
-            if (newCat) {
-                store.addMachineCategory(newCat);
-                category = newCat;
-            } else {
-                category = 'その他';
-            }
-        } else {
-            category = MaintenanceApp.toFullWidthUpper(category);
-        }
-        return category;
+    readMachineCategoryInput(prefix) {
+        const selected = document.getElementById(`${prefix}machine-category`)?.value || '';
+        if (selected !== 'ADD_NEW_CATEGORY') return { name: MaintenanceApp.toFullWidthUpper(selected), isNew: false };
+        const name = MaintenanceApp.toFullWidthUpper(document.getElementById(`${prefix}new-category-input`)?.value || '');
+        return { name: name || 'その他', isNew: !!name };
     }
 
     toggleNewCategoryField(prefix) {
@@ -310,14 +306,14 @@
         const container = document.getElementById('analysis-container');
         if (!container) return;
 
-        const machines = store.getMachines(true);
+        const machinesById = new Map(this.getHistoryFilterMachines().map(machine => [String(machine.id), machine]));
         const laborRate = this.getHistoryLaborRate();
-        const costMap = {};
+        const costMap = Object.create(null);
 
         const isDrilledDown = !!this.costDrillDownCategory;
 
         history.forEach(h => {
-            const m = machines.find(x => x.id === h.machineId);
+            const m = machinesById.get(String(h.machineId));
             const mCat = h.machineCategory || m?.category || '未分類';
             
             // Drill-down filtering
@@ -326,10 +322,10 @@
             const key = isDrilledDown ? h.machineId : mCat;
             
             if (!costMap[key]) {
-                const subTitle = isDrilledDown ? (m ? m.model : '-') : '区分別計';
+                const subTitle = isDrilledDown ? (m?.model || '-') : '区分別計';
                 costMap[key] = {
                     id: key,
-                    name: isDrilledDown ? (m ? m.name : '削除済みの機械') : mCat,
+                    name: isDrilledDown ? (m?.name || '機械不明') : mCat,
                     model: subTitle,
                     partsCost: 0,
                     laborCost: 0,
@@ -383,7 +379,7 @@
                     <div>
                         <h3 style="font-size:1.1rem; font-weight:900; margin-bottom:4px;">
                             <i class="fa-solid fa-chart-bar" style="margin-right:8px; color:var(--primary);"></i> 
-                            ${isDrilledDown ? `${this.costDrillDownCategory} 内のコスト詳細` : '装置区分別 メンテナンスコスト順位'}
+                            ${isDrilledDown ? `${this.escapeHtml(this.costDrillDownCategory)} 内のコスト詳細` : '装置区分別 メンテナンスコスト順位'}
                         </h3>
                         <p style="font-size:0.8rem; color:var(--text-light);">
                             ${isDrilledDown ? '※棒をクリックすると区分一覧に戻ります' : '※棒をクリックすると個別の機械にドリルダウンします'} 
@@ -403,9 +399,10 @@
                         </div>
                     </div>
                 </div>
-                <div style="height: ${Math.max(350, sorted.length * 40 + 80)}px; width: 100%;">
-                    <canvas id="cost-ranking-chart"></canvas>
-                </div>
+                ${sorted.length ? `
+                    <div style="height: ${Math.max(350, sorted.length * 40 + 80)}px; width: 100%;">
+                        <canvas id="cost-ranking-chart"></canvas>
+                    </div>` : '<p class="dashboard-empty-compact" role="status">対象データなし</p>'}
             </div>
 
             <div class="card" style="grid-column: 1 / -1; padding:0; overflow-x:auto;">
@@ -435,8 +432,8 @@
                             return `
                                 <tr>
                                     <td>
-                                        <div style="font-weight:900; font-size:0.95rem;">${s.name}</div>
-                                        <div style="font-size:0.75rem; color:var(--text-light);">${s.model}</div>
+                                        <div style="font-weight:900; font-size:0.95rem;">${this.escapeHtml(s.name)}</div>
+                                        <div style="font-size:0.75rem; color:var(--text-light);">${this.escapeHtml(s.model)}</div>
                                     </td>
                                     <td style="text-align:right; font-weight:900; color:var(--primary); font-size:1.1rem; cursor:help;" title="${fullBreakdown}">¥${Math.round(total).toLocaleString()}</td>
                                     <td style="text-align:right; color:var(--text-main); cursor:help;" title="${(partsDetails || '部品交換なし').replace(/"/g, '&quot;')}">¥${Math.round(pCost).toLocaleString()}</td>
@@ -459,108 +456,103 @@
             </div>
         `;
 
-        setTimeout(() => {
-            const ctx = document.getElementById('cost-ranking-chart');
-            if (ctx && sorted.length > 0) {
-                if (typeof ChartDataLabels !== 'undefined') Chart.register(ChartDataLabels);
-                if (this._costRankingChart) this._costRankingChart.destroy();
-                const topN = sorted;
-                this._costRankingChart = new Chart(ctx, {
-                    type: 'bar',
-                    data: {
-                        labels: topN.map(x => {
-                            const nm = x.name || '不明';
-                            const md = x.model || '-';
-                            const truncatedNm = nm.length > 10 ? nm.substring(0, 10) + '...' : nm;
-                            return [truncatedNm, md];
-                        }),
-                        datasets: [
-                            {
-                                label: '部品代 (円)',
-                                data: topN.map(x => x.partsCost || 0),
-                                backgroundColor: '#1E40AF',
-                            },
-                            {
-                                label: '作業人件費 (円)',
-                                data: topN.map(x => x.laborCost || 0),
-                                backgroundColor: '#F97316',
-                            }
-                        ]
+        const ctx = container.querySelector('#cost-ranking-chart');
+        if (!ctx) return;
+        if (typeof ChartDataLabels !== 'undefined') Chart.register(ChartDataLabels);
+        new Chart(ctx, {
+            type: 'bar',
+            data: {
+                labels: sorted.map(x => {
+                    const nm = x.name || '不明';
+                    const md = x.model || '-';
+                    const truncatedNm = nm.length > 10 ? nm.substring(0, 10) + '...' : nm;
+                    return [truncatedNm, md];
+                }),
+                datasets: [
+                    {
+                        label: '部品代 (円)',
+                        data: sorted.map(x => x.partsCost || 0),
+                        backgroundColor: '#1E40AF',
                     },
-                    options: {
-                        indexAxis: 'y',
-                        responsive: true,
-                        maintainAspectRatio: false,
-                        onClick: (evt, elements) => {
-                            if (isDrilledDown) {
-                                // Detail mode -> reset to Category view
-                                this.clearCostDrilldown();
-                                return;
-                            }
-                            if (elements && elements.length > 0) {
-                                const index = elements[0].index;
-                                const originalName = topN[index].name;
-                                
-                                if (!isDrilledDown) {
-                                    // Drill down into category
-                                    this.costDrillDownCategory = originalName;
-                                    this.renderAnalysis();
-                                }
-                            }
-                        },
-                        scales: {
-                            x: { 
-                                stacked: true, 
-                                ticks: { 
-                                    callback: v => '¥' + (v >= 10000 ? (v/10000) + '万' : (v/1000) + 'k') 
-                                } 
-                            },
-                            y: { 
-                                stacked: true,
-                                ticks: { font: { size: 10 } }
-                            }
-                        },
-                        plugins: {
-                            legend: { position: 'bottom' },
-                            datalabels: {
-                                color: '#ffffff',
-                                font: { weight: 'bold', size: 14 },
-                                anchor: 'start',
-                                align: 'end',
-                                offset: 4,
-                                clip: false, // Allow overflow
-                                display: true, // Force show regardless of width
-                                formatter: (value) => value > 0 ? '¥' + Math.round(value).toLocaleString() : '',
-                                textStrokeColor: 'rgba(0,0,0,0.5)',
-                                textStrokeWidth: 1.5
-                            },
-                            tooltip: {
-                                callbacks: {
-                                    label: (ctx) => `${ctx.dataset.label}: ¥${Math.round(ctx.raw || 0).toLocaleString()}`,
-                                    afterBody: (items) => {
-                                        const index = items[0].dataIndex;
-                                        const datasetIndex = items[0].datasetIndex;
-                                        const s = topN[index];
-                                        if (!s) return '';
-                                        
-                                        if (datasetIndex === 0) {
-                                            // Parts Cost segment
-                                            const pEntries = Object.values(s.partsUsed || {});
-                                            const partsDetails = pEntries.map(p => `・${p.name} [${p.model}]: ${p.price === null ? '単価未設定' : '¥' + p.price.toLocaleString()} × ${p.count}${p.unit} = ¥${Math.round(p.cost).toLocaleString()}`).join('\n');
-                                            return `\n【内訳】\n${partsDetails || '部品交換なし'}`;
-                                        } else {
-                                            // Labor Cost segment
-                                            const laborLabel = `・作業人件費: ${(s.laborMinutes/60).toFixed(2)}人時 × ¥${laborRate.toLocaleString()} = ¥${Math.round(s.laborCost).toLocaleString()}`;
-                                            return `\n【内訳】\n${laborLabel}`;
-                                        }
-                                    }
+                    {
+                        label: '作業人件費 (円)',
+                        data: sorted.map(x => x.laborCost || 0),
+                        backgroundColor: '#F97316',
+                    }
+                ]
+            },
+            options: {
+                indexAxis: 'y',
+                responsive: true,
+                maintainAspectRatio: false,
+                onClick: (evt, elements) => {
+                    if (isDrilledDown) {
+                        // Detail mode -> reset to Category view
+                        this.clearCostDrilldown();
+                        return;
+                    }
+                    if (elements && elements.length > 0) {
+                        const index = elements[0].index;
+                        const originalName = sorted[index].name;
+
+                        if (!isDrilledDown) {
+                            // Drill down into category
+                            this.costDrillDownCategory = originalName;
+                            this.renderAnalysis();
+                        }
+                    }
+                },
+                scales: {
+                    x: {
+                        stacked: true,
+                        ticks: {
+                            callback: v => '¥' + (v >= 10000 ? (v/10000) + '万' : (v/1000) + 'k')
+                        }
+                    },
+                    y: {
+                        stacked: true,
+                        ticks: { font: { size: 10 } }
+                    }
+                },
+                plugins: {
+                    legend: { position: 'bottom' },
+                    datalabels: {
+                        color: '#ffffff',
+                        font: { weight: 'bold', size: 14 },
+                        anchor: 'start',
+                        align: 'end',
+                        offset: 4,
+                        clip: false, // Allow overflow
+                        display: true, // Force show regardless of width
+                        formatter: (value) => value > 0 ? '¥' + Math.round(value).toLocaleString() : '',
+                        textStrokeColor: 'rgba(0,0,0,0.5)',
+                        textStrokeWidth: 1.5
+                    },
+                    tooltip: {
+                        callbacks: {
+                            label: (ctx) => `${ctx.dataset.label}: ¥${Math.round(ctx.raw || 0).toLocaleString()}`,
+                            afterBody: (items) => {
+                                const index = items[0].dataIndex;
+                                const datasetIndex = items[0].datasetIndex;
+                                const s = sorted[index];
+                                if (!s) return '';
+
+                                if (datasetIndex === 0) {
+                                    // Parts Cost segment
+                                    const pEntries = Object.values(s.partsUsed || {});
+                                    const partsDetails = pEntries.map(p => `・${p.name} [${p.model}]: ${p.price === null ? '単価未設定' : '¥' + p.price.toLocaleString()} × ${p.count}${p.unit} = ¥${Math.round(p.cost).toLocaleString()}`).join('\n');
+                                    return `\n【内訳】\n${partsDetails || '部品交換なし'}`;
+                                } else {
+                                    // Labor Cost segment
+                                    const laborLabel = `・作業人件費: ${(s.laborMinutes/60).toFixed(2)}人時 × ¥${laborRate.toLocaleString()} = ¥${Math.round(s.laborCost).toLocaleString()}`;
+                                    return `\n【内訳】\n${laborLabel}`;
                                 }
                             }
                         }
                     }
-                });
+                }
             }
-        }, 50);
+        });
     }
     }
 

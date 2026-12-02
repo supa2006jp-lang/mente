@@ -4,6 +4,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const storeSource = fs.readFileSync(path.join(__dirname, '..', 'store.js'), 'utf8').split('// Global instance')[0];
+const MaintenanceStore = vm.runInNewContext(storeSource + '\nMaintenanceStore');
 
 function runtime(values = new Map()) {
     class MaintenanceApp {}
@@ -11,7 +13,7 @@ function runtime(values = new Map()) {
     const messages = [], prompts = [];
     const storage = { getItem: key => values.get(key) || null, setItem: (key, value) => values.set(key, value) };
     const document = { getElementById: id => id.startsWith('view-') ? {} : null };
-    const context = vm.createContext({ MaintenanceApp, store, document, console, Date, localStorage: storage, prompt: () => prompts.shift() });
+    const context = vm.createContext({ MaintenanceApp, MaintenanceStore, store, document, console, Date, localStorage: storage, prompt: () => prompts.shift() });
     for (const file of ['app-history.js','app-worktime.js','app-misc-analysis.js','app-search-presets.js','app-equipment-workspace.js']) {
         vm.runInContext(fs.readFileSync(path.join(__dirname, '..', file), 'utf8'), context);
     }

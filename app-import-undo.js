@@ -60,11 +60,17 @@
                     })) throw Error(`部品「${part.name}」の在庫を確認できません。`);
                 }
                 data.history = data.history.filter(record => !ids.has(record.id));
+                const removedIds = new Set([...ids].map(String));
+                MaintenanceStore.clearSuddenHistoryLinks(data, id => removedIds.has(id));
+                const replacementTargets = new Set((data.partsMaster || [])
+                    .filter(part => part.replacedBy)
+                    .map(({ replacedBy }) => store.getPartMaster(replacedBy.name, replacedBy.model)));
                 for (const kind of ['machines', 'partsMaster']) {
                     const key = kind === 'machines' ? item => item.id : partKey;
                     for (const change of plan.log.undo[kind] || []) {
                         const index = data[kind].findIndex(item => key(item) === key(change.after));
                         if (index < 0 || !same(data[kind][index], change.after)) continue;
+                        if (kind === 'partsMaster' && !change.before && replacementTargets.has(data[kind][index])) continue;
                         if (this.getImportReferenceSignature(data, kind, change.after) !== change.references) continue;
                         if (change.before) data[kind][index] = clone(change.before); else data[kind].splice(index, 1);
                         restored[kind]++;

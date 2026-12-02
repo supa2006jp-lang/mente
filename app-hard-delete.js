@@ -28,11 +28,18 @@
     }
 
     async hardDeleteWorker(name) {
-        if (this.requireDangerConfirm?.(`作業員「${name}」を完全に削除しますか？`, 'この操作は取り消せません。') ?? confirm(`作業員「${name}」を完全に削除しますか？\nこの操作は取り消せません。`)) {
-            return this.saveHardDelete(() => store.hardDeleteWorker(name), () => {
+        const departmentId = store.data.currentDepartmentId;
+        const detail = 'この部署の作業者一覧とスキル評価から削除します。過去の履歴には担当者名を残し、工数は「旧作業者合計」に含めます。この操作は取り消せません。';
+        if (this.requireDangerConfirm?.(`作業員「${name}」を完全に削除しますか？`, detail) ?? confirm(`作業員「${name}」を完全に削除しますか？\n${detail}`)) {
+            return this.saveHardDelete(() => {
+                if (departmentId !== store.data.currentDepartmentId || !store.isWorkerArchived(name)) throw new Error('対象の部署と作業者の状態を確認してください。');
+                store.hardDeleteWorker(name);
+            }, () => {
                 this.tryRecordHardDeleteLog('delete', '作業員を完全削除', name, { tab: 'archive', search: name });
+                this.updateDataLists();
                 this.renderWorkerMaintenanceModal();
                 this.renderWorkers();
+                if (this.currentView === 'worktime') this.renderWorkTime();
             });
         }
     }
@@ -50,6 +57,7 @@
     async hardDeletePart(name, model) {
         if (this.requireDangerConfirm?.(`部品「${name} [${model}]」を完全に削除しますか？`, 'マスターからも削除されます。この操作は取り消せません。') ?? confirm(`部品「${name} [${model}]」を完全に削除しますか？\nマスターからも削除されます。この操作は取り消せません。`)) {
             return this.saveHardDelete(() => store.hardDeletePart(name, model), () => {
+                this.updateDataLists();
                 this.tryRecordHardDeleteLog('delete', '部品を完全削除', `${name} [${model || '-'}]`, { tab: 'archive', search: name });
                 this.renderWorkerMaintenanceModal();
                 this.renderAnalysis();
@@ -57,13 +65,19 @@
         }
     }
 
-    async hardDeleteMaintenanceTask(id, content) {
-        if (this.requireDangerConfirm?.(`周期設定「${content}」を完全に削除しますか？`, '設定データそのものが消去されます。この操作は取り消せません。') ?? confirm(`周期設定「${content}」を完全に削除しますか？\n設定データそのものが消去されます。この操作は取り消せません。`)) {
-            return this.saveHardDelete(() => store.hardDeleteMaintenanceTask(id), () => {
+    async hardDeleteMaintenanceTask(id, content, department = store.activeData) {
+        const title = `周期設定「${content}」を完全に削除しますか？`;
+        const detail = 'この設定の未完了予定を取り消します。完了報告は履歴で確認できます。';
+        if (this.requireDangerConfirm?.(title, detail) ?? confirm(`${title}\n${detail}`)) {
+            return this.saveHardDelete(() => {
+                if (store.activeData !== department) throw new Error('元の部署で予定を開き直してください。');
+                store.hardDeleteMaintenanceTask(id);
+            }, () => {
                 this.tryRecordHardDeleteLog('delete', '周期設定を完全削除', content, { tab: 'archive', search: content });
-                this.renderWorkerMaintenanceModal();
+                if (document.getElementById('modal-container')?.dataset.modalType === 'workers-maint') this.renderWorkerMaintenanceModal();
                 this.renderMachines();
                 this.renderCalendar();
+                if (this.currentView === 'dashboard') this.renderDashboard();
             });
         }
     }
@@ -154,12 +168,14 @@
             hideFromSkillMap: hideFromSkillMap
         };
 
-        store.activeData.history.push(newHistory);
-        store.save();
-        
-        this.closeModal();
-        // 小さなディレイを置いてから手順書編集モーダルを開く
-        setTimeout(() => this.openGuideModal(newId), 150);
+        const department = store.activeData;
+        return this.commitFormEdit(document.getElementById('modal-container'), () => {
+            if (store.activeData !== department) throw new Error('元の部署で手順書を開き直してください。');
+            (department.manualGuideDrafts ??= []).push(newHistory);
+        }, () => {
+            this.renderGuides();
+            this.openGuideModal(newId);
+        });
     }
 
     async hardDeleteMachineCategory(name) {
@@ -178,6 +194,7 @@
         if (this.requireDangerConfirm?.(`装置「${name}」を完全に削除しますか？`, '装置に関連する周期設定も削除されます（履歴は残ります）。この操作は取り消せません。') ?? confirm(`装置「${name}」を完全に削除しますか？\n装置に関連する周期設定も削除されます（履歴は残ります）。\nこの操作は取り消せません。`)) {
             return this.saveHardDelete(() => store.hardDeleteMachine(id), () => {
                 this.tryRecordHardDeleteLog('delete', '装置を完全削除', name, { tab: 'archive', search: name });
+                this.updateDataLists();
                 this.renderWorkerMaintenanceModal();
                 this.renderMachines();
                 this.renderCalendar();

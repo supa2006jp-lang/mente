@@ -4,8 +4,7 @@
     class MaintenanceAppCalendarDetailMethods extends MaintenanceApp {
     matchesCalendarLineFilter(item) {
         if (!this.calLineFilter || this.calLineFilter === 'all') return true;
-        const machine = store.getMachines(true).find(m => m.id === item.machineId);
-        const lineNo = item.lineNo || machine?.lineNo;
+        const lineNo = String(item.lineNo ?? '') || this.getHistoryMachine(item)?.lineNo;
         return String(lineNo) === String(this.calLineFilter);
     }
 
@@ -76,7 +75,7 @@
             chip.innerHTML = group.type === 'memo'
                 ? `
                     <span class="compact-event-circle"><i class="fa-solid fa-note-sticky"></i></span>
-                    ${hasMemo ? `<i class="fa-solid fa-xmark calendar-day-memo-delete" title="メモを削除" onclick="event.stopPropagation(); app.closeCalendarMemoEditor?.(); app.deleteDayMemo('${dateStr}');"></i>` : ''}
+                    ${hasMemo ? `<i class="fa-solid fa-xmark calendar-day-memo-delete" title="メモを削除" onclick="event.stopPropagation(); app.deleteDayMemo('${dateStr}');"></i>` : ''}
                 `
                 : `
                     <span class="compact-event-circle">${group.label}</span>
@@ -95,7 +94,15 @@
     }
 
     openCalendarMemoEditor(dateStr, anchorEl, options = {}) {
-        this.closeCalendarMemoEditor();
+        const current = this._calendarMemoEditor;
+        if (current) {
+            if (dateStr === this._calendarMemoEditorDate && !current.memoSave) {
+                current.querySelector('.calendar-memo-editor-text').focus();
+                return;
+            }
+            current.nextMemo = { dateStr, anchorEl, options };
+            return this.saveCalendarMemoEditor(this._calendarMemoEditorDate);
+        }
 
         const memoValue = (store.activeData.memos || {})[dateStr] || '';
         const [year, month, day] = dateStr.split('-').map(Number);
@@ -110,6 +117,7 @@
         const nextInfo = this.getCalendarMemoNeighborInfo(dateStr, 1);
         const popover = document.createElement('div');
         popover.className = 'calendar-memo-editor-popover';
+        popover.dataset.departmentId = String(store.data.currentDepartmentId);
         popover.innerHTML = `
             <div class="calendar-memo-editor-head">
                 <div>
@@ -180,10 +188,7 @@
         todayBtn?.addEventListener('click', () => this.openTodayCalendarMemoEditor(dateStr));
         discardBtn?.addEventListener('click', () => this.closeCalendarMemoEditor());
         returnBtn?.addEventListener('click', () => this.saveCalendarMemoEditorAndReturnToDayMenu(dateStr));
-        deleteBtn?.addEventListener('click', () => {
-            if (!confirm('この日のメモを削除しますか？')) return;
-            this.saveCalendarMemoEditor(dateStr, '');
-        });
+        deleteBtn?.addEventListener('click', () => this.deleteDayMemo(dateStr));
         textarea?.addEventListener('input', () => {
             const hint = popover.querySelector('.calendar-memo-editor-empty-hint');
             if (hint && textarea.value.trim()) hint.classList.add('hidden');
@@ -200,14 +205,13 @@
 
         this._calendarMemoEditorOutsideHandler = (e) => {
             if (popover.contains(e.target) || anchorEl?.contains(e.target)) return;
+            // A memo icon handles its date switch or deletion after pointerup.
+            if (e.target.closest?.('.calendar-day-memo, .calendar-memo-icon-chip')) return;
             this.saveCalendarMemoEditor(dateStr);
         };
-        setTimeout(() => {
-            document.addEventListener('pointerdown', this._calendarMemoEditorOutsideHandler);
-        }, 0);
-        if (this._calendarMemoEditorMoved) {
+        document.addEventListener('pointerdown', this._calendarMemoEditorOutsideHandler);
+        if (options.moved) {
             popover.querySelector('.calendar-memo-editor-title')?.classList.add('date-changed');
-            this._calendarMemoEditorMoved = false;
         }
     }
 
@@ -223,56 +227,15 @@
         };
     }
 
-    async moveCalendarMemoEditorDate(dateStr, direction) {
-        const [year, month, day] = String(dateStr || '').split('-').map(Number);
-        if (!year || !month || !day) return;
-        const popover = this._calendarMemoEditor;
-        const textarea = popover?.querySelector('.calendar-memo-editor-text');
-        const nextValue = (textarea?.value || '').trim();
-        return this.commitFormEdit(popover, () => {
-        if (!store.activeData.memos) store.activeData.memos = {};
-        if (nextValue) {
-            store.activeData.memos[dateStr] = nextValue;
-        } else {
-            delete store.activeData.memos[dateStr];
-        }
-        }, () => {
-        const target = new Date(year, month - 1, day);
-        target.setDate(target.getDate() + direction);
-        const nextDateStr = `${target.getFullYear()}-${String(target.getMonth() + 1).padStart(2, '0')}-${String(target.getDate()).padStart(2, '0')}`;
-        this.syncCalendarMemoEditorMonth(target);
-        this._calendarMemoEditorMoved = true;
-        this.openCalendarMemoEditor(nextDateStr, null, { returnToDayMenu: this._calendarMemoEditorReturnToDayMenu });
-        });
+    moveCalendarMemoEditorDate(dateStr, direction) {
+        if (dateStr !== this._calendarMemoEditorDate) return;
+        const target = this.getCalendarMemoNeighborInfo(dateStr, direction).dateStr;
+        if (target) return this.openCalendarMemoEditor(target, null, { moved: true, returnToDayMenu: this._calendarMemoEditorReturnToDayMenu });
     }
 
-    async openTodayCalendarMemoEditor(dateStr) {
-        const popover = this._calendarMemoEditor;
-        const textarea = popover?.querySelector('.calendar-memo-editor-text');
-        const nextValue = (textarea?.value || '').trim();
-        return this.commitFormEdit(popover, () => {
-        if (!store.activeData.memos) store.activeData.memos = {};
-        if (nextValue) {
-            store.activeData.memos[dateStr] = nextValue;
-        } else {
-            delete store.activeData.memos[dateStr];
-        }
-        }, () => {
-        const today = new Date();
-        const todayStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
-        this.syncCalendarMemoEditorMonth(today);
-        this._calendarMemoEditorMoved = true;
-        this.openCalendarMemoEditor(todayStr, null, { returnToDayMenu: this._calendarMemoEditorReturnToDayMenu });
-        });
-    }
-
-    syncCalendarMemoEditorMonth(targetDate) {
-        if (!(targetDate instanceof Date) || Number.isNaN(targetDate.getTime())) return;
-        const currentYear = this.currentDate?.getFullYear?.();
-        const currentMonth = this.currentDate?.getMonth?.();
-        if (currentYear === targetDate.getFullYear() && currentMonth === targetDate.getMonth()) return;
-        this.currentDate = new Date(targetDate.getFullYear(), targetDate.getMonth(), 1);
-        this.renderCalendar();
+    openTodayCalendarMemoEditor(dateStr) {
+        if (dateStr !== this._calendarMemoEditorDate) return;
+        return this.openCalendarMemoEditor(this.getLocalDateString(), null, { moved: true, returnToDayMenu: this._calendarMemoEditorReturnToDayMenu });
     }
 
     positionCalendarMemoEditor(popover, anchorEl) {
@@ -281,67 +244,53 @@
         popover.style.transform = 'translate(-50%, -50%)';
     }
 
-    async saveCalendarMemoEditor(dateStr, forcedValue = null) {
-        const popover = this._calendarMemoEditor;
-        const textarea = popover?.querySelector('.calendar-memo-editor-text');
-        const nextValue = forcedValue === null ? (textarea?.value || '').trim() : String(forcedValue || '').trim();
-
-        return this.commitFormEdit(popover, () => {
-        if (!store.activeData.memos) store.activeData.memos = {};
-        if (nextValue) {
-            store.activeData.memos[dateStr] = nextValue;
-        } else {
-            delete store.activeData.memos[dateStr];
-        }
-        }, () => {
-        this.showCalendarMemoEditorStatus(nextValue ? '保存済み' : '未入力に戻しました');
-        this.closeCalendarMemoEditor();
-        this.renderCalendar();
-        if (typeof this.renderDashboard === 'function' && document.getElementById('dashboard-widgets')) {
-            this.renderDashboard();
-        }
-        });
+    saveCalendarMemoEditor(dateStr, forcedValue = null) {
+        return this.commitCalendarMemoEditor(dateStr, { forcedValue });
     }
 
-    async saveCalendarMemoEditorInPlace(dateStr) {
-        const popover = this._calendarMemoEditor;
-        const textarea = popover?.querySelector('.calendar-memo-editor-text');
-        const nextValue = (textarea?.value || '').trim();
-        return this.commitFormEdit(popover, () => {
-        if (!store.activeData.memos) store.activeData.memos = {};
-        if (nextValue) {
-            store.activeData.memos[dateStr] = nextValue;
-        } else {
-            delete store.activeData.memos[dateStr];
-        }
-        }, () => {
-        this.showCalendarMemoEditorStatus(nextValue ? '保存済み' : '未入力に戻しました');
-        this.renderCalendar();
-        if (typeof this.renderDashboard === 'function' && document.getElementById('dashboard-widgets')) {
-            this.renderDashboard();
-        }
-        });
+    saveCalendarMemoEditorInPlace(dateStr) {
+        return this.commitCalendarMemoEditor(dateStr, { keepOpen: true });
     }
 
-    async saveCalendarMemoEditorAndReturnToDayMenu(dateStr) {
-        const popover = this._calendarMemoEditor;
-        const textarea = popover?.querySelector('.calendar-memo-editor-text');
-        const nextValue = (textarea?.value || '').trim();
-        return this.commitFormEdit(popover, () => {
-        if (!store.activeData.memos) store.activeData.memos = {};
-        if (nextValue) {
-            store.activeData.memos[dateStr] = nextValue;
-        } else {
-            delete store.activeData.memos[dateStr];
-        }
+    saveCalendarMemoEditorAndReturnToDayMenu(dateStr) {
+        return this.commitCalendarMemoEditor(dateStr, { returnToDayMenu: true });
+    }
+
+    commitCalendarMemoEditor(dateStr, { forcedValue = null, keepOpen = false, returnToDayMenu = false }) {
+        const editor = this._calendarMemoEditor;
+        if (!editor || this._calendarMemoEditorDate !== dateStr) return false;
+        if (editor.memoSave) return editor.memoSave;
+        const value = (forcedValue === null ? editor.querySelector('.calendar-memo-editor-text').value : String(forcedValue)).trim();
+        this.showCalendarMemoEditorStatus('保存中…');
+        editor.memoSave = this.commitFormEdit(editor, () => {
+            if (String(store.data.currentDepartmentId) !== editor.dataset.departmentId) throw new Error('メモを開いた部署に戻って保存してください。');
+            store.activeData.memos ||= {};
+            if (value) store.activeData.memos[dateStr] = value;
+            else delete store.activeData.memos[dateStr];
         }, () => {
-        this.closeCalendarMemoEditor();
-        this.renderCalendar();
-        if (typeof this.renderDashboard === 'function' && document.getElementById('dashboard-widgets')) {
-            this.renderDashboard();
-        }
-        this.openDayQuickMenu(dateStr);
+            if (this._calendarMemoEditor !== editor) return;
+            const next = editor.nextMemo;
+            if (keepOpen && !next) {
+                editor.querySelector('.edit-save-error')?.remove();
+                this.showCalendarMemoEditorStatus(value ? '保存済み' : '未入力に戻しました');
+            } else {
+                this.closeCalendarMemoEditor();
+            }
+            if (next?.options.moved) {
+                const [year, month] = next.dateStr.split('-').map(Number);
+                if (this.currentDate?.getFullYear() !== year || this.currentDate.getMonth() !== month - 1) {
+                    this.currentDate = new Date(year, month - 1, 1);
+                }
+            }
+            this.renderCalendar();
+            if (typeof this.renderDashboard === 'function' && document.getElementById('dashboard-widgets')) this.renderDashboard();
+            if (next) this.openCalendarMemoEditor(next.dateStr, next.anchorEl, next.options);
+            else if (returnToDayMenu) this.openDayQuickMenu(dateStr);
+        }).finally(() => {
+            delete editor.memoSave;
+            delete editor.nextMemo;
         });
+        return editor.memoSave;
     }
 
     showCalendarMemoEditorStatus(text) {
@@ -418,7 +367,7 @@
                 `;
             } else if (type === 'planned' || type === 'oneOffPlanned') {
                 listHtml = config.items.length === 0 ? emptyHtml : config.items.map(s => {
-                    const machine = store.getMachines(true).find(m => m.id === s.machineId);
+                    const machine = this.getHistoryMachine(s);
                     const machineLabel = machine ? `${machine.name || ''}${machine.model ? ` [${machine.model}]` : ''}` : '対象機械なし';
                     const lineText = machine?.lineNo ? this.getLineLabel(machine.lineNo) : '';
                     return `
@@ -434,7 +383,7 @@
                 }).join('');
             } else {
                 listHtml = config.items.length === 0 ? emptyHtml : config.items.map(h => {
-                    const machine = store.getMachines(true).find(m => m.id === h.machineId);
+                    const machine = this.getHistoryMachine(h);
                     const machineLabel = machine ? `${machine.name || ''}${machine.model ? ` [${machine.model}]` : ''}` : '対象機械なし';
                     const workers = Array.isArray(h.workers) ? h.workers : (typeof h.workers === 'string' ? h.workers.split(',').map(s => s.trim()).filter(Boolean) : []);
                     const workerText = workers.length ? ` / ${workers.join(', ')}` : '';
@@ -467,7 +416,7 @@
         const cards = [];
 
         history.forEach(h => {
-            const machine = store.getMachines(true).find(m => m.id === h.machineId);
+            const machine = this.getHistoryMachine(h);
             const machineLabel = machine ? `${machine.name || ''}${machine.model ? ` [${machine.model}]` : ''}` : '対象機械なし';
             const workers = Array.isArray(h.workers) ? h.workers : (typeof h.workers === 'string' ? h.workers.split(',').map(s => s.trim()).filter(Boolean) : []);
             const workerText = workers.length ? ` / ${workers.join(', ')}` : '';
@@ -486,7 +435,7 @@
         });
 
         scheduled.forEach(s => {
-            const machine = store.getMachines(true).find(m => m.id === s.machineId);
+            const machine = this.getHistoryMachine(s);
             const machineLabel = machine ? `${machine.name || ''}${machine.model ? ` [${machine.model}]` : ''}` : '対象機械なし';
             const isOneOff = this.getScheduledTaskOccurrencePeriodDays(s, dateStr) <= 0;
             cards.push(`

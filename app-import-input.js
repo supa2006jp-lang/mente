@@ -9,12 +9,33 @@
         ['type', '対応種別', ['対応種別', '区分']], ['occurrence', '初回・再発', ['初回/再発', '初回・再発', '初回', '再発', '対応回数']],
         ['cause', '原因', ['原因']], ['notes', '処置', ['処置', '処置内容', '備考']], ['errorNo', 'エラー番号', ['エラー番号', 'エラー', 'エラーNo']],
         ['time', '作業時間', ['作業時間', '時間']], ['category', '作業区分', ['作業区分']], ['workers', '作業者', ['作業者', '作業員']],
+        ['machineCategory', '記録時の装置区分', ['記録時の装置区分', '装置区分']],
+        ['startTime', '開始時刻', ['開始時刻', '開始時間', '作業開始時刻']], ['endTime', '終了時刻', ['終了時刻', '終了時間', '作業終了時刻']],
         ['partsData', '交換部品（再取込用）', ['交換部品データ']],
+        ['scheduleDepartment', '予定の部署ID', ['予定の部署ID']], ['scheduleMachine', '予定の機械ID', ['予定の機械ID']],
+        ['equipmentDepartment', '設備の部署ID', ['設備の部署ID']], ['equipmentId', '設備ID', ['設備ID']],
+        ['taskId', '予定ID', ['予定ID']],
+        ['scheduledDate', '対象の予定日', ['予定日', '対象の予定日']],
+        ['scheduledPeriodDays', '予定周期(日)', ['予定周期(日)']],
         ['parts', '交換部品（一括）', ['交換部品', '部品一括', '部品テキスト', '部品']], ['partName', '部品名', ['部品名']],
         ['partCount', '部品数量', ['部品数量', '使用数量']], ['partUnit', '部品単位', ['部品単位', '単位']], ['partPrice', '部品単価', ['部品単価', '単価']]
     ];
     const normalize = value => String(value ?? '').normalize('NFKC').replace(/^\ufeff/, '').replace(/\([^)]*\)/g, '').replace(/\s+/g, '').toLowerCase();
     const node = (tag, value, parent) => { const el = document.createElement(tag); if (value != null) el.textContent = value; parent?.append(el); return el; };
+
+    const requiredFields = fields.filter(([, , , required]) => required);
+    P.readHistoryRequiredFields = function (getValue, row) {
+        const result = { issues: [] };
+        for (const [key, field] of requiredFields) {
+            const value = String(getValue(key) ?? '').trim();
+            result[key] = key === 'date' ? this.normalizeHistoryImportDate(value) : value;
+            if (!result[key]) {
+                const reason = key === 'date' && value ? '年・月・日と実在する日付を確認してください。' : `${field}を入力してください。`;
+                result.issues.push({ row, key, field, value, reason });
+            }
+        }
+        return result;
+    };
 
     P.detectHistoryImportColumns = function (rows) {
         let headerRowIndex = -1, bestScore = 1;
@@ -114,7 +135,16 @@
             select.add(new Option(required ? '列を選択してください' : '取り込まない', '-1'));
             prepared.headers.forEach((header, i) => select.add(new Option(`${i + 1}列目：${header || '見出しなし'}`, String(i))));
             select.value = String(prepared.indexMap[key]);
-            select.onchange = () => { prepared.indexMap[key] = Number(select.value); prepared.confirmed.add(key); if (key === 'date' && prepared.excel) { this.renderHistoryImportPreview(prepared); const map = target.querySelector('.history-import-column-map'); map.open = true; map.querySelector('[data-import-column=date]').focus({ preventScroll: true }); } };
+            select.onchange = () => {
+                prepared.indexMap[key] = Number(select.value);
+                prepared.confirmed.add(key);
+                if (prepared.excel && ['date', 'scheduledDate', 'startTime', 'endTime'].includes(key)) {
+                    this.renderHistoryImportPreview(prepared);
+                    const map = target.querySelector('.history-import-column-map');
+                    map.open = true;
+                    map.querySelector(`[data-import-column="${key}"]`).focus({ preventScroll: true });
+                }
+            };
         }
     };
     P.getHistoryImportColumnErrors = function (prepared) {

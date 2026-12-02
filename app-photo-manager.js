@@ -2828,7 +2828,8 @@
             try { localStorage.setItem('registeredVideoAttachmentWidth', String(next)); } catch {}
         }
 
-        async openRegisteredVideoAttachment(id = '') {
+        async openRegisteredVideoAttachment(id = '', host = document.body) {
+            if (host.isConnected === false) return;
             const video = this.getPhotoManagerVideo(id);
             if (!video) {
                 this.showToast?.('登録元の動画が見つかりません。', 'warning');
@@ -2865,7 +2866,7 @@
                 `;
             }
             const width = this.getRegisteredVideoAttachmentWidth();
-            document.body.insertAdjacentHTML('beforeend', `
+            host.insertAdjacentHTML('beforeend', `
                 <div id="registered-video-attachment-viewer" class="registered-video-viewer" onclick="if(event.target===this)app.closeRegisteredVideoAttachment()">
                     <section class="registered-video-viewer-card" style="--video-viewer-width:${width}px" role="dialog" aria-modal="true" aria-label="${this.escapeHtml(video.name || '動画')}" onclick="event.stopPropagation()">
                         <header>
@@ -3931,7 +3932,6 @@
             this.ensurePhotoManagerData();
             store.activeData.imageSourceRecentUsed = (store.activeData.imageSourceRecentUsed || []).filter(item => item?.src !== src);
             store.activeData.shiftPhotoRecentImageStamps = (store.activeData.shiftPhotoRecentImageStamps || []).filter(item => item?.src !== src);
-            if (Array.isArray(this._imageSourceRecentUsed)) this._imageSourceRecentUsed = this._imageSourceRecentUsed.filter(item => item?.src !== src);
             if (Array.isArray(this._shiftPhotoCompareRecentImageStamps)) this._shiftPhotoCompareRecentImageStamps = this._shiftPhotoCompareRecentImageStamps.filter(item => item?.src !== src);
             return true;
         }
@@ -3958,187 +3958,154 @@
         }
 
         collectPhotoManagerItems() {
+            this.ensurePhotoManagerData();
             const items = [];
             const data = store.activeData;
-            const machines = store.getMachines(true);
-            const machineMap = new Map(machines.map(m => [String(m.id), m]));
-
-            const photoLibrary = this.getPhotoManagerLibrary();
-            const libraryRefMap = new Map();
-            const librarySrcSet = new Set();
-            photoLibrary.forEach((photo, index) => {
-                if (!photo?.src) return;
-                const itemId = photo.id || this.buildPhotoManagerId(['library', index], photo.src);
-                libraryRefMap.set(String(itemId), { photo, index, itemId });
-                if (photo.id) libraryRefMap.set(String(photo.id), { photo, index, itemId });
-                librarySrcSet.add(photo.src);
-            });
-
-            photoLibrary.forEach((photo, index) => {
-                if (!photo?.src) return;
-                const itemId = photo.id || this.buildPhotoManagerId(['library', index], photo.src);
-                this.addPhotoManagerItem(items, {
-                    id: itemId,
-                    source: 'library',
-                    sourceLabel: '取込画像',
-                    title: photo.caption || photo.name || `取込画像${index + 1}`,
-                    defaultName: photo.name || photo.caption || `取込画像${index + 1}`,
-                    caption: photo.caption || '',
-                    src: photo.src,
-                    date: photo.date || '',
-                    editedAt: Number(photo.updatedAt || photo.createdAt || 0) || 0,
-                    marks: Array.isArray(photo.marks) ? photo.marks : [],
-                    sizePreset: photo.sizePreset && typeof photo.sizePreset === 'object' ? photo.sizePreset : null,
-                    imageFit: photo.imageFit === 'fill' ? 'fill' : '',
-                    circleImageEdit: photo.circleImageEdit && typeof photo.circleImageEdit === 'object' ? photo.circleImageEdit : null,
-                    photoCompareBlankEdit: photo.photoCompareBlankEdit && typeof photo.photoCompareBlankEdit === 'object' ? photo.photoCompareBlankEdit : null,
-                    deleteIndex: index,
-                    open: () => this.openPhotoManagerEditor(itemId),
-                    replacePhoto: src => { photo.src = src; photo.updatedAt = Date.now(); },
-                    deletePhoto: () => { this.getPhotoManagerLibrary().splice(index, 1); }
-                });
-            });
-
-            machines.forEach(machine => {
-                if (!machine.photo) return;
-                const createdAt = machine.createdAt ? new Date(machine.createdAt) : null;
-                this.addPhotoManagerItem(items, {
-                    id: this.buildPhotoManagerId(['machine', machine.id], machine.photo),
-                    source: 'machine',
-                    sourceLabel: '機械',
-                    title: `${machine.name || '機械'} ${machine.model ? `[${machine.model}]` : ''}`.trim(),
-                    defaultName: machine.name || '機械写真',
-                    src: machine.photo,
-                    date: createdAt && Number.isFinite(createdAt.getTime()) ? this.getLocalDateString(createdAt) : '',
-                    deleteIndex: 0,
-                    open: () => this.openMachineModal(machine.id),
-                    replacePhoto: src => { machine.photo = src; },
-                    deletePhoto: () => { machine.photo = ''; }
-                });
-            });
-
-            (data.partsMaster || []).forEach(part => {
-                if (!part.photo) return;
-                this.addPhotoManagerItem(items, {
-                    id: this.buildPhotoManagerId(['part', part.name, part.model], part.photo),
-                    source: 'part',
-                    sourceLabel: '部品',
-                    title: `${part.name || '部品'} ${part.model ? `[${part.model}]` : ''}`.trim(),
-                    defaultName: part.name || '部品写真',
-                    src: part.photo,
-                    date: '',
-                    deleteIndex: 0,
-                    open: () => this.openPartMasterModal(part.name || '', part.model || ''),
-                    replacePhoto: src => { part.photo = src; },
-                    deletePhoto: () => { part.photo = ''; }
-                });
-            });
-
-            (data.history || []).forEach(history => {
-                const machine = machineMap.get(String(history.machineId));
-                const historyTitle = this.getHistoryDisplayText ? this.getHistoryDisplayText(history) : (history.notes || history.errorContent || 'メンテ履歴');
-                (history.photos || []).forEach((rawPhoto, index) => {
-                    const isReference = rawPhoto && typeof rawPhoto === 'object';
-                    const refId = isReference ? String(rawPhoto.id || rawPhoto.photoManagerId || '') : '';
-                    const linked = refId ? libraryRefMap.get(refId) : null;
-                    const linkedPhoto = linked?.photo || null;
-                    const src = typeof rawPhoto === 'string'
-                        ? rawPhoto
-                        : (rawPhoto?.src || linkedPhoto?.src || '');
-                    if (!src) return;
-                    const libraryDuplicate = !linkedPhoto && librarySrcSet.has(src);
-                    this.addPhotoManagerItem(items, {
-                        id: this.buildPhotoManagerId(['history', history.id, index], src),
-                        source: 'history',
-                        sourceLabel: 'メンテ履歴',
-                        title: `${history.date || ''} ${machine?.name || ''} ${historyTitle || ''}`.trim(),
-                        defaultName: `履歴写真${index + 1}`,
-                        src,
-                        referenceOnly: (isReference && !!refId) || libraryDuplicate,
-                        date: history.date || '',
-                        deleteIndex: index,
-                        open: () => this.openHistoryEditForm(history.id),
-                        replacePhoto: nextSrc => {
-                            if (linkedPhoto) {
-                                linkedPhoto.src = nextSrc;
-                                linkedPhoto.updatedAt = Date.now();
-                                return;
-                            }
-                            if (isReference) rawPhoto.src = nextSrc;
-                            else history.photos[index] = nextSrc;
-                        },
-                        deletePhoto: () => { history.photos.splice(index, 1); }
-                    });
-                });
-                (history.guide?.photos || []).forEach((rawPhoto, index) => {
-                    const guidePhoto = this.normalizeGuidePhoto ? this.normalizeGuidePhoto(rawPhoto) : (typeof rawPhoto === 'string' ? { src: rawPhoto, marks: [] } : rawPhoto);
-                    const src = guidePhoto?.src || '';
-                    if (!src) return;
-                    this.addPhotoManagerItem(items, {
-                        id: this.buildPhotoManagerId(['guide', history.id, index], src),
-                        source: 'guide',
-                        sourceLabel: '手順書',
-                        title: `${history.date || ''} ${machine?.name || '手順書'} ${history.guide?.tags?.join(' ') || ''}`.trim(),
-                        defaultName: `手順書写真${index + 1}`,
-                        src,
-                        marks: Array.isArray(guidePhoto.marks) ? guidePhoto.marks : [],
-                        date: history.guide?.updatedAt || history.date || '',
-                        deleteIndex: index,
-                        open: () => this.openGuideModal(history.id),
-                        replacePhoto: nextSrc => {
-                            if (typeof rawPhoto === 'string') history.guide.photos[index] = nextSrc;
-                            else rawPhoto.src = nextSrc;
-                        },
-                        deletePhoto: () => { history.guide.photos.splice(index, 1); }
-                    });
-                });
-            });
-
-            const notebooks = data.shiftNotebooks || {};
-            Object.keys(notebooks).forEach(dateStr => {
-                const dayData = notebooks[dateStr] || {};
-                const addRows = (rows = [], shift = 'early', shared = false) => {
-                    rows.forEach((row, rowIndex) => {
-                        const globalMarks = Array.isArray(row.photoCompareMarks) ? row.photoCompareMarks : [];
-                        (row.photos || []).forEach((rawPhoto, photoIndex) => {
-                            const photo = this.normalizeShiftNotebookPhoto ? this.normalizeShiftNotebookPhoto(rawPhoto) : (typeof rawPhoto === 'string' ? { src: rawPhoto, caption: '', marks: [] } : rawPhoto);
-                            if (!photo?.src) return;
-                            const isReference = rawPhoto && typeof rawPhoto === 'object' && (rawPhoto.source === 'photoManager' || rawPhoto.photoManagerId);
-                            const libraryDuplicate = !isReference && librarySrcSet.has(photo.src);
-                            const marks = Array.isArray(photo.marks) ? photo.marks : [];
-                            this.addPhotoManagerItem(items, {
-                                id: this.buildPhotoManagerId(['shift', dateStr, shift, shared ? 'shared' : 'shift', row.id || rowIndex, photoIndex], photo.src),
-                                source: 'shift',
-                                sourceLabel: '連絡帳',
-                                title: `${dateStr} ${shared ? '共通' : this.getShiftNotebookLabel(shift).name} ${row.group || ''} ${row.text || ''}`.trim(),
-                                defaultName: photo.caption || `連絡帳写真${photoIndex + 1}`,
-                                caption: photo.caption || '',
-                                src: photo.src,
-                                referenceOnly: !!isReference || libraryDuplicate,
-                                date: dateStr,
-                                annotated: marks.length > 0 || globalMarks.length > 0,
-                                marks,
-                                globalMarks,
-                                photoIndex,
-                                photoCount: row.photos.length || 1,
-                                deleteIndex: photoIndex,
-                                open: () => this.openShiftNotebookModal(dateStr, shift, rowIndex),
-                                replacePhoto: nextSrc => {
-                                    if (typeof rawPhoto === 'string') row.photos[photoIndex] = nextSrc;
-                                    else rawPhoto.src = nextSrc;
-                                },
-                                deletePhoto: () => { row.photos.splice(photoIndex, 1); }
-                            });
+            const machineMap = new Map((data.machines || []).map(machine => [String(machine.id), machine]));
+            for (const entry of this.getDepartmentPhotoEntries(data)) {
+                switch (entry.source) {
+                    case 'library': {
+                        const { photo, index, id: itemId } = entry;
+                        this.addPhotoManagerItem(items, {
+                            id: itemId,
+                            source: 'library',
+                            sourceLabel: '取込画像',
+                            title: photo.caption || photo.name || `取込画像${index + 1}`,
+                            defaultName: photo.name || photo.caption || `取込画像${index + 1}`,
+                            caption: photo.caption || '',
+                            src: photo.src,
+                            date: photo.date || '',
+                            editedAt: Number(photo.updatedAt || photo.createdAt || 0) || 0,
+                            marks: Array.isArray(photo.marks) ? photo.marks : [],
+                            sizePreset: photo.sizePreset && typeof photo.sizePreset === 'object' ? photo.sizePreset : null,
+                            imageFit: photo.imageFit === 'fill' ? 'fill' : '',
+                            circleImageEdit: photo.circleImageEdit && typeof photo.circleImageEdit === 'object' ? photo.circleImageEdit : null,
+                            photoCompareBlankEdit: photo.photoCompareBlankEdit && typeof photo.photoCompareBlankEdit === 'object' ? photo.photoCompareBlankEdit : null,
+                            deleteIndex: index,
+                            open: () => this.openPhotoManagerEditor(itemId),
+                            replacePhoto: src => { photo.src = src; photo.updatedAt = Date.now(); },
+                            deletePhoto: () => { this.getPhotoManagerLibrary().splice(index, 1); }
                         });
-                    });
-                };
-                addRows(Array.isArray(dayData.sharedRows) ? dayData.sharedRows : [], 'early', true);
-                ['early', 'late', 'night'].forEach(shift => {
-                    const rows = this.getShiftNotebookRowsAndMembers(dayData[shift]).rows;
-                    addRows(rows, shift, false);
-                });
-            });
-
+                        break;
+                    }
+                    case 'machine': {
+                        const { machine } = entry;
+                        const createdAt = machine.createdAt ? new Date(machine.createdAt) : null;
+                        this.addPhotoManagerItem(items, {
+                            id: this.buildPhotoManagerId(['machine', machine.id], machine.photo),
+                            source: 'machine',
+                            sourceLabel: '機械',
+                            title: `${machine.name || '機械'} ${machine.model ? `[${machine.model}]` : ''}`.trim(),
+                            defaultName: machine.name || '機械写真',
+                            src: machine.photo,
+                            date: createdAt && Number.isFinite(createdAt.getTime()) ? this.getLocalDateString(createdAt) : '',
+                            deleteIndex: 0,
+                            open: () => this.openMachineModal(machine.id),
+                            replacePhoto: src => { machine.photo = src; },
+                            deletePhoto: () => { machine.photo = ''; }
+                        });
+                        break;
+                    }
+                    case 'part': {
+                        const { part } = entry;
+                        this.addPhotoManagerItem(items, {
+                            id: this.buildPhotoManagerId(['part', part.name, part.model], part.photo),
+                            source: 'part',
+                            sourceLabel: '部品',
+                            title: `${part.name || '部品'} ${part.model ? `[${part.model}]` : ''}`.trim(),
+                            defaultName: part.name || '部品写真',
+                            src: part.photo,
+                            date: '',
+                            deleteIndex: 0,
+                            open: () => this.openPartMasterModal(part.name || '', part.model || ''),
+                            replacePhoto: src => { part.photo = src; },
+                            deletePhoto: () => { part.photo = ''; }
+                        });
+                        break;
+                    }
+                    case 'history': {
+                        const { history, rawPhoto, index, src, linkedPhoto, referenceOnly } = entry;
+                        const machine = machineMap.get(String(history.machineId));
+                        const historyTitle = this.getHistoryDisplayText ? this.getHistoryDisplayText(history) : (history.notes || history.errorContent || 'メンテ履歴');
+                        this.addPhotoManagerItem(items, {
+                            id: this.buildPhotoManagerId(['history', history.id, index], src),
+                            source: 'history',
+                            sourceLabel: 'メンテ履歴',
+                            title: `${history.date || ''} ${machine?.name || ''} ${historyTitle || ''}`.trim(),
+                            defaultName: `履歴写真${index + 1}`,
+                            src,
+                            referenceOnly,
+                            date: history.date || '',
+                            deleteIndex: index,
+                            open: () => this.openHistoryEditForm(history.id),
+                            replacePhoto: nextSrc => {
+                                if (linkedPhoto) {
+                                    linkedPhoto.src = nextSrc;
+                                    linkedPhoto.updatedAt = Date.now();
+                                    return;
+                                }
+                                if (typeof rawPhoto === 'object') rawPhoto.src = nextSrc;
+                                else history.photos[index] = nextSrc;
+                            },
+                            deletePhoto: () => { history.photos.splice(index, 1); }
+                        });
+                        break;
+                    }
+                    case 'guide': {
+                        const { history, rawPhoto, index, src } = entry;
+                        const machine = machineMap.get(String(history.machineId));
+                        const guidePhoto = this.normalizeGuidePhoto ? this.normalizeGuidePhoto(rawPhoto) : rawPhoto;
+                        this.addPhotoManagerItem(items, {
+                            id: this.buildPhotoManagerId(['guide', history.id, index], src),
+                            source: 'guide',
+                            sourceLabel: '手順書',
+                            title: `${history.date || ''} ${machine?.name || '手順書'} ${this.getGuideTags(history.guide).join(' ')}`.trim(),
+                            defaultName: `手順書写真${index + 1}`,
+                            src,
+                            marks: Array.isArray(guidePhoto.marks) ? guidePhoto.marks : [],
+                            date: history.guide?.updatedAt || history.date || '',
+                            deleteIndex: index,
+                            open: () => this.openGuideModal(history.id),
+                            replacePhoto: nextSrc => {
+                                if (typeof rawPhoto === 'string') history.guide.photos[index] = nextSrc;
+                                else rawPhoto.src = nextSrc;
+                            },
+                            deletePhoto: () => { history.guide.photos.splice(index, 1); }
+                        });
+                        break;
+                    }
+                    case 'shift': {
+                        const { row, rawPhoto, photoIndex, rowIndex, dateStr, shift, shared, referenceOnly, src } = entry;
+                        const photo = this.normalizeShiftNotebookPhoto ? this.normalizeShiftNotebookPhoto(rawPhoto) : rawPhoto;
+                        const marks = Array.isArray(photo.marks) ? photo.marks : [];
+                        const globalMarks = Array.isArray(row.photoCompareMarks) ? row.photoCompareMarks : [];
+                        this.addPhotoManagerItem(items, {
+                            id: this.buildPhotoManagerId(['shift', dateStr, shift, shared ? 'shared' : 'shift', row.id || rowIndex, photoIndex], src),
+                            source: 'shift',
+                            sourceLabel: '連絡帳',
+                            title: `${dateStr} ${shared ? '共通' : this.getShiftNotebookLabel(shift).name} ${row.group || ''} ${row.text || ''}`.trim(),
+                            defaultName: photo.caption || `連絡帳写真${photoIndex + 1}`,
+                            caption: photo.caption || '',
+                            src,
+                            referenceOnly,
+                            date: dateStr,
+                            annotated: marks.length > 0 || globalMarks.length > 0,
+                            marks,
+                            globalMarks,
+                            photoIndex,
+                            photoCount: row.photos.length || 1,
+                            deleteIndex: photoIndex,
+                            open: () => this.openShiftNotebookModal(dateStr, shift, rowIndex),
+                            replacePhoto: nextSrc => {
+                                if (typeof rawPhoto === 'string') row.photos[photoIndex] = nextSrc;
+                                else rawPhoto.src = nextSrc;
+                            },
+                            deletePhoto: () => { row.photos.splice(photoIndex, 1); }
+                        });
+                        break;
+                    }
+                }
+            }
             return items;
         }
 
@@ -6629,6 +6596,11 @@
                 input._imageSourceDirectReviewOnce = false;
                 event.preventDefault();
                 event.stopImmediatePropagation();
+                if (this.isQuickPhotoSaveInput(input)) {
+                    const files = Array.from(input.files || []);
+                    if (files.length) this.saveQuickPhotoChoice(input, () => this.importImageSourceDirectFilesForReview(input, files), files[0].name);
+                    return;
+                }
                 this.importImageSourceDirectFilesForReview(input, input.files);
             };
             document.addEventListener('change', this._imageSourceChoiceChangeListener, true);
@@ -6768,7 +6740,7 @@
         }
 
         openImageSourceChoice(input) {
-            if (!input) return;
+            if (!input || (input._quickPhotoTarget && !input.isConnected)) return;
             this.ensurePhotoManagerData();
             this._imageSourceChoiceMultiple = !!input.multiple;
             const multiple = !!input.multiple;
@@ -6811,7 +6783,7 @@
                         </aside>
                     </div>
                     <div class="image-source-choice-foot">
-                        <span>${multiple ? '複数選択できます' : '1枚選択できます'}</span>
+                        <span role="status">${multiple ? '複数選択できます' : '1枚選択できます'}</span>
                         <button type="button" class="primary-btn" onclick="app.applySelectedImageSourceChoice()"><i class="fa-solid fa-check"></i> 選択を使用</button>
                     </div>
                 </div>
@@ -6837,8 +6809,8 @@
 
         chooseImageSourceDirectFile() {
             const input = this._imageSourceChoiceInput;
-            this.closeImageSourceChoice();
             if (!input) return;
+            if (!this.isQuickPhotoSaveInput(input)) this.closeImageSourceChoice();
             input._imageSourceDirectOnce = true;
             input._imageSourceDirectReviewOnce = true;
             input.click();
@@ -6846,8 +6818,11 @@
 
         async importImageSourceDirectFilesForReview(input, files) {
             const selectedFiles = Array.from(files || []).filter(file => /^image\//i.test(file.type || ''));
+            const quick = this.isQuickPhotoSaveInput(input);
+            const isCurrent = () => !quick || (this._imageSourceChoiceInput === input && input.isConnected
+                && input._quickPhotoTarget.departmentId === store.data.currentDepartmentId);
             input.value = '';
-            if (!input || !selectedFiles.length) return;
+            if (!selectedFiles.length || !isCurrent()) return false;
             try {
                 const imported = [];
                 const staged = [];
@@ -6878,14 +6853,15 @@
                         if (!existing && !isSvg) transparencyReviewItems.push(added);
                     }
                 }
-                if (!imported.length) return;
-                if (!await this.persistPhotoManagerLibraryImport(staged)) return;
+                if (!imported.length || !isCurrent()) return false;
+                if (!await this.persistPhotoManagerLibraryImport(staged) || !isCurrent()) return false;
                 this._imageSourceInitialImportIds = new Set(transparencyReviewItems.map(item => item.id));
                 const summary = this.summarizePhotoManagerNormalSaveResults(saveResults);
                 if (staged.length) this.showPhotoManagerNotice(`${staged.length}枚の画像を登録しました。${summary}`);
                 if (document.getElementById('photo-manager-list')) this.renderPhotoManager?.();
                 this.openImageSourceChoice(input);
                 requestAnimationFrame(() => {
+                    if (!isCurrent()) return;
                     imported.forEach(item => {
                         const safeId = window.CSS?.escape ? CSS.escape(item.id) : String(item.id).replace(/"/g, '\\"');
                         const choice = document.querySelector(`#image-source-choice-list .image-source-choice-item[data-image-choice-id="${safeId}"] input`);
@@ -6899,9 +6875,11 @@
                 this.showPhotoManagerNotice(alreadyRegisteredCount
                     ? `登録済みの${alreadyRegisteredCount}枚は再登録せず、選択候補に表示しました。`
                     : `${imported.length}枚を選択候補に追加しました。`);
+                return true;
             } catch (error) {
                 console.error(error);
                 this.showPhotoManagerNotice('直接ファイル画像の取り込みに失敗しました。');
+                return false;
             }
         }
 
@@ -6964,8 +6942,7 @@
             const ordered = [];
             this.ensurePhotoManagerData();
             const savedRecent = store.activeData.imageSourceRecentUsed || [];
-            const sessionRecent = Array.isArray(this._imageSourceRecentUsed) ? this._imageSourceRecentUsed : savedRecent;
-            sessionRecent.forEach(item => {
+            savedRecent.forEach(item => {
                 if (item?.src && !ordered.includes(item.src)) ordered.push(item.src);
             });
             if (typeof this.getShiftPhotoCompareRecentImageStamps === 'function') {
@@ -6979,14 +6956,13 @@
         rememberImageSourceChoiceUse(items = []) {
             this.ensurePhotoManagerData();
             const savedRecent = store.activeData.imageSourceRecentUsed || [];
-            let next = Array.isArray(this._imageSourceRecentUsed) ? [...this._imageSourceRecentUsed] : [...savedRecent];
+            let next = [...savedRecent];
             (items || []).filter(item => item?.src).forEach(item => {
                 const title = this.getPhotoManagerName(item) || item.defaultName || item.title || '画像';
                 next = next.filter(entry => entry.src !== item.src);
                 next.unshift({ src: item.src, title, usedAt: Date.now() });
             });
-            this._imageSourceRecentUsed = next.slice(0, 24);
-            store.activeData.imageSourceRecentUsed = this._imageSourceRecentUsed;
+            store.activeData.imageSourceRecentUsed = next.slice(0, 24);
             store.save?.();
         }
 
@@ -7328,15 +7304,69 @@
                     : '<i class="fa-solid fa-layer-group"></i> 透過候補';
             });
         }
+        isQuickPhotoSaveInput(input) {
+            return ['machine', 'guide'].includes(input?._quickPhotoTarget?.type);
+        }
+
+        async saveQuickPhotoChoice(input, operation, fileName = '') {
+            if (input._quickPhotoSaving || input !== this._imageSourceChoiceInput) return false;
+            const overlay = document.getElementById('image-source-choice-overlay');
+            const foot = overlay?.querySelector('.image-source-choice-foot');
+            if (!foot) return false;
+            const status = foot.querySelector('[role="status"]');
+            const submit = foot.querySelector('.primary-btn');
+            const panels = overlay.querySelectorAll('.image-source-choice-actions, .image-source-choice-main');
+            input._quickPhotoSaving = true;
+            foot.querySelector('.quick-photo-retry')?.remove();
+            panels.forEach(panel => { panel.inert = true; });
+            submit.disabled = true;
+            status.textContent = '保存中…';
+            let saved = false;
+            try {
+                saved = await operation();
+            } catch (error) {
+                this.showToast?.(`画像を保存できませんでした。${error.message}`, 'error');
+            } finally {
+                input._quickPhotoSaving = false;
+                if (overlay.isConnected) {
+                    panels.forEach(panel => { panel.inert = false; });
+                    submit.disabled = false;
+                    if (!saved && fileName) {
+                        status.textContent = `「${fileName}」を保存できませんでした。`;
+                        const retry = document.createElement('button');
+                        retry.type = 'button';
+                        retry.className = 'secondary-btn quick-photo-retry';
+                        retry.textContent = '同じファイルで再試行';
+                        retry.onclick = () => this.saveQuickPhotoChoice(input, operation, fileName);
+                        submit.before(retry);
+                        retry.focus();
+                    } else {
+                        status.textContent = saved ? '1枚選択できます' : '保存できませんでした。「選択を使用」で再試行できます。';
+                        if (!saved) submit.focus();
+                    }
+                }
+            }
+            return saved;
+        }
+
         async applySelectedImageSourceChoice() {
             const input = this._imageSourceChoiceInput;
             const ids = Array.from(document.querySelectorAll('#image-source-choice-list input:checked')).map(item => item.value);
             if (!input || !ids.length) return;
             const items = this.collectPhotoManagerItems().filter(item => ids.includes(item.id));
-            if (input.id === 'photo-manager-import-input') {
+            if (this.isQuickPhotoSaveInput(input)) {
+                return this.saveQuickPhotoChoice(input, async () => {
+                    if (!await this.applyPhotoManagerImagesToInput(input, items)) return false;
+                    if (this._imageSourceChoiceInput === input) this.closeImageSourceChoice();
+                    return true;
+                });
+            }
+            const isPartPhoto = input._quickPhotoTarget?.type === 'part' || (input.id === 'part-photo-input' && input._partPhotoTargetId);
+            if (input.id === 'photo-manager-import-input' || input.id === 'g-photos' || isPartPhoto) {
+                const target = input._quickPhotoTarget;
                 if (!await this.applyPhotoManagerImagesToInput(input, items)) return;
                 this.rememberImageSourceChoiceUse(items);
-                this.closeImageSourceChoice();
+                if (this._imageSourceChoiceInput === input && input._quickPhotoTarget === target) this.closeImageSourceChoice();
                 return;
             }
             this.rememberImageSourceChoiceUse(items);
@@ -7354,20 +7384,20 @@
             const id = input.id || '';
             if (id === 'machine-photo-quick-input' && (input._quickPhotoTarget || input._machinePhotoTargetId)) {
                 if (input._quickPhotoTarget && typeof this.applyQuickPhotoFromSource === 'function') {
-                    this.applyQuickPhotoFromSource(input._quickPhotoTarget, selected[0].src);
+                    return this.applyQuickPhotoFromSource(input._quickPhotoTarget, selected[0].src, selected[0]);
                 } else {
-                    this.applyMachinePhotoFromSource?.(input._machinePhotoTargetId, selected[0].src);
+                    return this.applyMachinePhotoFromSource?.(input._machinePhotoTargetId, selected[0].src);
                 }
-                return;
             }
             if (id === 'machine-photo-input' && input._machinePhotoTargetId) {
                 this.applyMachinePhotoFromSource?.(input._machinePhotoTargetId, selected[0].src);
                 return;
             }
             if (id === 'part-photo-input' && input._partPhotoTargetId) {
-                this.applyPartPhotoFromSource?.(input._partPhotoTargetId, selected[0].src);
-                return;
+                const target = input._partPhotoTargetId;
+                return this.applyPartPhotoFromSource?.(target.name || target, target.model || '', selected[0].src, target.unit);
             }
+            if (id === 'g-photos') return this.attachGuidePhotos(input, selected);
             if (id === 'guide-photo-input' && input._guidePhotoTargetId) {
                 selected.forEach(item => this.addGuidePhotoFromSource?.(input._guidePhotoTargetId, item.src));
                 this.autoSaveGuideDraftFromModal?.();
@@ -7542,81 +7572,42 @@
             return { wrapW, wrapH, imageRect };
         }
 
-        convertPhotoManagerLocalMark(mark = {}, img, item = {}) {
-            if (item.source === 'guide' && Number.isFinite(Number(mark.imageX)) && Number.isFinite(Number(mark.imageY))) {
-                const converted = {
-                    ...mark,
-                    x: Number(mark.imageX),
-                    y: Number(mark.imageY)
-                };
-                converted._sizeScale = (img.naturalWidth || img.width || 1) / (Number(mark.imageDisplayWidth) || img.naturalWidth || img.width || 1);
-                return converted;
-            }
-            if (item.source === 'guide' && mark.mode === 'freehand' && Array.isArray(mark.imagePoints) && mark.imagePoints.length) {
-                const converted = {
-                    ...mark,
-                    points: mark.imagePoints
-                };
-                converted._sizeScale = (img.naturalWidth || img.width || 1) / (Number(mark.imageDisplayWidth) || img.naturalWidth || img.width || 1);
-                return converted;
-            }
+        getPhotoManagerMarkProjection(mark, img, item, output, global = false) {
             const { wrapW, wrapH, imageRect } = this.getPhotoManagerVirtualWrapRect(img, mark, item);
-            const converted = { ...mark };
-            if (mark.mode === 'freehand') {
-                converted.points = this.parseShiftPhotoCompareFreehandPoints(JSON.stringify(mark.points || []))
-                    .map(point => {
-                        const px = point.x / 100 * wrapW;
-                        const py = point.y / 100 * wrapH;
-                        return {
-                            x: ((px - imageRect.x) / imageRect.width) * 100,
-                            y: ((py - imageRect.y) / imageRect.height) * 100
-                        };
-                    })
-                    .filter(point => point.x >= -5 && point.x <= 105 && point.y >= -5 && point.y <= 105);
-            } else {
-                const px = (Number(mark.x) || 0) / 100 * wrapW;
-                const py = (Number(mark.y) || 0) / 100 * wrapH;
-                converted.x = ((px - imageRect.x) / imageRect.width) * 100;
-                converted.y = ((py - imageRect.y) / imageRect.height) * 100;
+            const layer = { left: 0, top: 0, width: wrapW, height: wrapH };
+            const index = Number(item.photoIndex) || 0;
+            let image = { left: imageRect.x, top: imageRect.y, width: imageRect.width, height: imageRect.height };
+            if (global && Array.isArray(mark.photoFrames) && mark.photoFrames.length) {
+                const frame = mark.photoFrames.find(f => f?.index === index);
+                if (!frame) return null;
+                if (Number.isFinite(frame.x) && Number.isFinite(frame.y) && frame.width > 0 && frame.height > 0) {
+                    image = { left: frame.x * wrapW, top: frame.y * wrapH, width: frame.width * wrapW, height: frame.height * wrapH };
+                    return this.getShiftPhotoCompareExportProjection(layer, image, output);
+                }
             }
-            converted._sizeScale = (img.naturalWidth || img.width || 1) / imageRect.width;
-            return converted;
-        }
-
-        convertPhotoManagerGlobalMark(mark = {}, item = {}, img) {
-            const { wrapW, wrapH, imageRect } = this.getPhotoManagerVirtualWrapRect(img, mark, item);
-            const gap = 8;
-            const count = Math.max(1, Math.min(4, Number(item.photoCount) || 1));
-            const index = Math.max(0, Math.min(count - 1, Number(item.photoIndex) || 0));
-            const layerW = wrapW * count + gap * (count - 1);
-            const layerH = wrapH;
-            const wrapLeft = index * (wrapW + gap);
-            const fullImageRect = {
-                x: wrapLeft + imageRect.x,
-                y: imageRect.y,
-                width: imageRect.width,
-                height: imageRect.height
-            };
-            const converted = { ...mark };
-            if (mark.mode === 'freehand') {
-                converted.points = this.parseShiftPhotoCompareFreehandPoints(JSON.stringify(mark.points || []))
-                    .map(point => {
-                        const px = point.x / 100 * layerW;
-                        const py = point.y / 100 * layerH;
-                        return {
-                            x: ((px - fullImageRect.x) / fullImageRect.width) * 100,
-                            y: ((py - fullImageRect.y) / fullImageRect.height) * 100
-                        };
-                    })
-                    .filter(point => point.x >= -5 && point.x <= 105 && point.y >= -5 && point.y <= 105);
-            } else {
-                const px = (Number(mark.x) || 0) / 100 * layerW;
-                const py = (Number(mark.y) || 0) / 100 * layerH;
-                converted.x = ((px - fullImageRect.x) / fullImageRect.width) * 100;
-                converted.y = ((py - fullImageRect.y) / fullImageRect.height) * 100;
+            const anchoredMosaic = global && mark.mode === 'mosaic' && Number.isInteger(mark.mosaicPhotoIndex);
+            if (anchoredMosaic && mark.mosaicPhotoIndex !== index) return null;
+            const path = this.isShiftPhotoComparePointPathMode(mark.mode);
+            const point = path ? mark.points?.[0] : mark;
+            const anchor = path ? mark.imagePoints?.[0] : { x: mark.imageX, y: mark.imageY };
+            const hasCoordinate = value => value != null && value !== '' && Number.isFinite(Number(value));
+            if ((!global || anchoredMosaic) && point && hasCoordinate(anchor?.x) && hasCoordinate(anchor?.y)) {
+                const width = Number(mark.imageDisplayWidth) || image.width;
+                const height = Number(mark.imageDisplayHeight) || width * img.naturalHeight / img.naturalWidth;
+                image = {
+                    left: (Number(point.x) * wrapW - Number(anchor.x) * width) / 100,
+                    top: (Number(point.y) * wrapH - Number(anchor.y) * height) / 100, width, height
+                };
+            } else if (global) {
+                // Older shared layers kept the size of the whole grid but no per-photo rectangles.
+                const count = Math.max(1, Math.min(4, Number(item.photoCount) || 1));
+                const gap = 8;
+                if (!Number(mark.wrapWidth)) layer.width = wrapW * count + gap * (count - 1);
+                const cellWidth = Math.max(1, (layer.width - gap * (count - 1)) / count);
+                const fitted = this.getShiftPhotoCompareRenderedImageRect(img, cellWidth, wrapH);
+                image = { left: index * (cellWidth + gap) + fitted.x, top: fitted.y, width: fitted.width, height: fitted.height };
             }
-            converted._sizeScale = (img.naturalWidth || img.width || 1) / imageRect.width;
-            return converted;
+            return this.getShiftPhotoCompareExportProjection(layer, image, output);
         }
 
         async renderPhotoManagerImageWithMarks(item, maxSide = Infinity) {
@@ -7625,19 +7616,20 @@
             const scale = Math.min(1, maxSide / Math.max(img.naturalWidth || img.width, img.naturalHeight || img.height));
             canvas.width = Math.max(1, Math.round((img.naturalWidth || img.width) * scale));
             canvas.height = Math.max(1, Math.round((img.naturalHeight || img.height) * scale));
-            const ctx = canvas.getContext('2d');
+            const ctx = canvas.getContext('2d', { willReadFrequently: true });
             ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-            const rect = { x: 0, y: 0, width: canvas.width, height: canvas.height };
-            const localMarks = [...(item.marks || []), ...(item.managerMarks || [])].map(mark => this.convertPhotoManagerLocalMark(mark, img, item));
-            const globalMarks = [...(item.globalMarks || []), ...(item.managerGlobalMarks || [])].map(mark => this.convertPhotoManagerGlobalMark(mark, item, img));
-            for (const mark of [...localMarks, ...globalMarks]) {
-                ctx.save();
-                ctx.beginPath();
-                ctx.rect(0, 0, canvas.width, canvas.height);
-                ctx.clip();
-                await this.drawShiftPhotoCompareMark(ctx, this.createPhotoManagerMarkElement(mark), rect, (mark._sizeScale || 1) * scale);
-                ctx.restore();
-            }
+            const output = { x: 0, y: 0, width: canvas.width, height: canvas.height };
+            const drawLayer = async (marks, source, global) => {
+                const ordered = [...(marks || [])].sort((a, b) => Number(a.mode === 'mosaic') - Number(b.mode === 'mosaic'));
+                for (const mark of ordered) {
+                    const projected = this.getPhotoManagerMarkProjection(mark, img, source, output, global);
+                    if (projected) await this.drawShiftPhotoCompareMark(ctx, this.createPhotoManagerMarkElement(mark), projected.rect, projected.sizeScale);
+                }
+            };
+            await drawLayer([...(item.marks || []), ...(item.managerMarks || [])], item, false);
+            await drawLayer(item.globalMarks, item, true);
+            // An edit opened in the media manager always has a single photo, even when its source row has several.
+            await drawLayer(item.managerGlobalMarks, { ...item, photoIndex: 0, photoCount: 1 }, true);
             return canvas.toDataURL('image/png');
         }
 

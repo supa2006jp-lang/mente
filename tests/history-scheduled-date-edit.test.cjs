@@ -44,7 +44,7 @@ function makeApp(history, tasks = [periodic()]) {
     app.setupAutoResizeTextareas = () => {};
     app.onSuddenMachineChange = () => {};
     app.confirmPartialMaintenanceTime = () => true;
-    app.getCategoryFromModalInput = () => '装置';
+    app.readMachineCategoryInput = () => ({ name: '装置', isNew: false });
     app.getCurrentRecurrenceMeta = () => null;
     app.getHistoryPhotosForSave = () => [];
     app.updateDataLists = () => {};
@@ -77,6 +77,37 @@ test('edit form shows the planned date separately from the work date', () => {
     assert.match(html, /id="e-date" value="2026-11-10"/);
     assert.match(html, /id="e-scheduled-date" value="2026-11-08"/);
     assert.match(html, /対象の予定日/);
+});
+
+test('a completion arriving while the editor waits to save prevents reassignment and any stock movement', async () => {
+    const original = { id: 'history-1', taskId: 'task-1', date: '2026-11-10', scheduledDate: '2026-11-08' };
+    const { app, store, elements, counts } = makeApp([original]);
+    fillEditForm(elements, { scheduledDate: '2026-11-15' });
+    const other = { id: 'history-2', taskId: 'task-1', date: '2026-11-15' };
+    let notice;
+    app.renderScheduledCompletionNotice = (record, date) => { notice = [record?.id, date]; };
+    store.runAtomicSaveBatch = async mutate => {
+        store.activeData.history.push(other);
+        mutate();
+    };
+    await app.saveModalData('edit-history');
+    assert.deepEqual(notice, [other.id, '2026-11-15']);
+    assert.equal(store.activeData.history[0], original);
+    assert.equal(counts.closed, 0);
+    assert.equal(counts.stock, 0);
+});
+
+test('existing legacy duplicates can still be annotated without adding or merging records', async () => {
+    const old = { id: 'history-1', taskId: 'task-1', date: '2026-11-08' };
+    const other = { id: 'history-2', taskId: 'task-1', scheduledDate: '2026-11-08', date: '2026-11-10' };
+    const { app, store, elements, counts } = makeApp([old, other]);
+    fillEditForm(elements, { scheduledDate: '2026-11-08', date: '2026-11-08' });
+    elements.get('e-notes').value = '既存記録への追記';
+    await app.saveModalData('edit-history');
+    assert.equal(counts.saves, 1);
+    assert.equal(store.activeData.history.length, 2);
+    assert.equal(store.activeData.history[0].notes, '既存記録への追記');
+    assert.equal(store.activeData.history[1], other);
 });
 
 test('legacy periodic history only infers a planned date when the work date is on cycle', () => {

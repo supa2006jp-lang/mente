@@ -9,7 +9,7 @@
         if (![...select.options].some(o => o.value === '__candidate__')) select.add(new Option('選択した候補', '__candidate__'));
         select.value = '__candidate__';
         panel.querySelector('button').disabled = false;
-        select.selectedOptions[0].textContent = `${source.date || ''} ${source.errorContent || source.notes || '選択した候補'}`;
+        select.selectedOptions[0].textContent = `${source.date || ''} ${this.getHistoryDisplayText(source, false) || '選択した候補'}`;
         for (const field of panel.querySelectorAll('[data-reuse-field]')) field.checked = mode === 'detail'
             ? ['cause', 'notes'].includes(field.dataset.reuseField) : !['work-time', 'workers', 'parts'].includes(field.dataset.reuseField);
         panel._refreshPreview?.();
@@ -54,20 +54,23 @@
         assist.append(label, apply, choices, preview, hint, undo, feedback); form.append(assist, details);
         let lastCopy = null, applying = false;
         const labels = { content:'内容', symptom:'症状', cause:'原因', notes:'処置', category:'対応区分', 'work-time':'作業時間', workers:'作業者', parts:'使用部品' };
-        const getSource = () => select.value === '__candidate__' ? assist._candidate : (store.activeData.history || []).find(h => h.id === select.value && h.machineId === document.getElementById(prefix + 'machine-id')?.value);
+        const listedRecords = new Map();
+        const getSource = () => select.value === '__candidate__' ? assist._candidate : listedRecords.get(select.value);
         const partState = row => JSON.stringify([...row.querySelectorAll('input,select')].map(n => [n.className,n.value]));
         const getPlan = () => {
             const source = getSource(); if (!source) return [];
             const facts = this.getWorkTimeRecordFacts(source);
-            const values = { content:source.errorContent, symptom:source.errorContent, cause:source.cause, notes:source.notes, 'work-time':facts.unknownTime ? null : facts.minutes, category:source.category, workers:facts.workers.join(', ') };
+            const title = this.getHistoryDisplayText(source, false);
+            const values = { content:title, symptom:title, cause:source.cause, notes:source.notes, 'work-time':facts.unknownTime ? null : facts.minutes, category:source.category, workers:facts.workers.join(', ') };
             return [...choices.querySelectorAll('input:checked')].map(choice => {
                 const name = choice.dataset.reuseField, field = document.getElementById(prefix + name);
                 if (name === 'parts') {
                     const parts = document.getElementById('s-parts-container');
-                    const value = (source.replacedParts || []).map(p => ({ ...p }));
+                    const recorded = source.replacedParts || [];
+                    const value = recorded.filter(p => !store.isPartRetired(p.name, p.model));
                     return {name, field:parts, value, eligible:!!parts && !parts.querySelector('.part-row') && value.length > 0,
-                        display:value.map(p => `${p.name || ''} ${p.model || ''} ${p.count || 0}${p.unit || '個'}`).join('、'),
-                        reason:parts?.querySelector('.part-row') ? '入力済みの部品を保持' : '元の記録に値がありません'};
+                        display:value.map(p => `${p.name || ''} ${p.model || ''} ${p.count ?? p.qty ?? 0}${p.unit || '個'}`).join('、'),
+                        reason:parts?.querySelector('.part-row') ? '入力済みの部品を保持' : recorded.length ? '廃止済みの部品は転記対象外です' : '元の記録に値がありません'};
                 }
                 const value = values[name] == null ? '' : String(values[name]);
                 const available = value !== '' && (field?.tagName !== 'SELECT' || [...field.options].some(o => o.value === value));
@@ -95,11 +98,17 @@
         const refresh = () => {
             const machineId = document.getElementById(prefix + 'machine-id')?.value;
             const currentId = document.getElementById('e-h-id')?.value;
-            const records = (store.activeData.history || []).filter(h => h.machineId === machineId && h.id !== currentId && !h.isManualGuide)
-                .sort((a, b) => String(b.date || '').localeCompare(String(a.date || ''))).slice(0, 30);
+            const records = type === 'complete'
+                ? this.getCompletionHistory((store.activeData.tasks || []).find(task => String(task.id) === document.getElementById('c-task-id')?.value))
+                : (store.activeData.history || []).filter(h => String(h.machineId) === machineId && String(h.id) !== currentId && !h.isManualGuide)
+                    .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
             select.replaceChildren(new Option('記録を選択', ''));
             assist._candidate = null;
-            for (const record of records) select.add(new Option(`${record.date || ''} ${this.getHistoryDisplayText(record) || '内容未設定'}`, record.id));
+            listedRecords.clear();
+            for (const record of records.slice(0, 30)) {
+                listedRecords.set(String(record.id), record);
+                select.add(new Option(`${record.date || ''} ${this.getHistoryDisplayText(record, false) || '内容未設定'}`, record.id));
+            }
             lastCopy = null; undo.hidden = true; feedback.textContent = ''; renderPreview();
         };
         for (const eventName of ['input','change']) form.addEventListener(eventName, event => {

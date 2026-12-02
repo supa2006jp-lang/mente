@@ -3,13 +3,19 @@
 
     class MaintenanceAppCalendarSupportMethods extends MaintenanceApp {
     handleTaskDrop(taskId, sourceDate, targetDate) {
-        if (sourceDate === targetDate) return;
-        const task = store.activeData.tasks.find(t => t.id === taskId);
-        if (!task || !this.isTaskScheduleOccurrenceDraggable(task, sourceDate)) return;
+        if (sourceDate === targetDate || this._calendarMoveSaving) return;
+        const task = store.activeData.tasks.find(t => String(t.id) === String(taskId));
+        if (!task || !this.isCalendarTaskVisible(task) || !this.isTaskScheduleOccurrenceDraggable(task, sourceDate)
+            || this.isScheduledTaskOccurrenceDone(task, sourceDate, undefined, null)) return;
 
         const sourceTime = this.parseTaskScheduleDate(sourceDate);
         const targetTime = this.parseTaskScheduleDate(targetDate);
         if (sourceTime === null || targetTime === null) return;
+        const conflict = this.getCalendarMoveTargetConflict(task, targetDate);
+        if (conflict) {
+            this.showToast?.(conflict, 'warning');
+            return;
+        }
         const diffDays = Math.round((targetTime - sourceTime) / 86400000);
         const isOneOff = (parseInt(task.periodDays) || 0) <= 0;
         const moveText = diffDays > 0 ? `${diffDays}日後に移動` : `${Math.abs(diffDays)}日前へ移動`;
@@ -17,12 +23,42 @@
             ? `単発予定「${task.content}」の日付を ${moveText} しますか？`
             : `「${task.content}」のこの予定を ${moveText} し、以降の周期を調整しますか？`;
 
-        if (confirm(confirmText)) {
-            if (isOneOff) {
-                task.startDate = targetDate;
-            } else {
+        if (!confirm(confirmText)) return;
+        return this.saveCalendarTaskMove({
+            department: store.data.currentDepartmentId, taskId: task.id, content: task.content, sourceDate, targetDate,
+            schedule: JSON.stringify(this.getTaskScheduleSegments(task))
+        });
+    }
+
+    getCalendarMoveTargetConflict(task, targetDate) {
+        return this.findScheduledTaskCompletion(task, targetDate)
+            ? `${targetDate} には「${task.content}」の完了記録があります。別の移動先を選んでください。` : '';
+    }
+
+    async saveCalendarTaskMove(move) {
+        if (!move || this._calendarMoveSaving || move.department !== store.data.currentDepartmentId) return;
+        const { taskId, sourceDate, targetDate } = move;
+        this._calendarMoveSaving = true;
+        this.renderCalendarMoveFeedback();
+        try {
+            await store.runAtomicSaveBatch(() => {
+                const task = store.activeData.tasks.find(t => String(t.id) === String(taskId));
+                const changed = move.department !== store.data.currentDepartmentId || !task || !this.isCalendarTaskVisible(task)
+                    || JSON.stringify(this.getTaskScheduleSegments(task)) !== move.schedule
+                    || this.isScheduledTaskOccurrenceDone(task, sourceDate, undefined, null);
+                const conflict = changed ? '予定が変更されました。カレンダーで現在の予定を確認してください。'
+                    : this.getCalendarMoveTargetConflict(task, targetDate);
+                if (conflict) {
+                    const error = new Error(conflict);
+                    error.code = 'SCHEDULE_CHANGED';
+                    throw error;
+                }
                 const movedPeriod = parseInt(task.periodDays, 10) || 0;
-                const movesEarlier = targetTime < sourceTime;
+                if (movedPeriod <= 0) {
+                    this.updateTaskScheduleFromEditor(task, targetDate, 0);
+                    return;
+                }
+                const movesEarlier = targetDate < sourceDate;
                 this.replaceTaskScheduleFromDate(task, sourceDate, targetDate, movedPeriod, movesEarlier ? sourceDate : targetDate);
                 if (movesEarlier) {
                     // Keep earlier planned days. The dragged day alone is inserted
@@ -31,13 +67,31 @@
                         startDate: targetDate,
                         periodDays: movedPeriod,
                         fromDate: targetDate,
-                        untilDate: new Date(targetTime + 86400000).toISOString().slice(0, 10)
+                        untilDate: new Date(this.parseTaskScheduleDate(targetDate) + 86400000).toISOString().slice(0, 10)
                     });
                 }
-            }
-            store.save();
+            });
+            this._calendarMoveFailure = null;
+        } catch (error) {
+            this._calendarMoveFailure = error.code === 'SCHEDULE_CHANGED' ? null : move;
+            if (!this._calendarMoveFailure) this.showToast?.(error.message, 'warning');
+        } finally {
+            this._calendarMoveSaving = false;
             this.renderCalendar();
+            if (this.currentView === 'dashboard') this.renderDashboard();
         }
+    }
+
+    renderCalendarMoveFeedback() {
+        const panel = document.getElementById('calendar-move-feedback');
+        if (!panel) return;
+        const failure = this._calendarMoveFailure;
+        panel.hidden = !failure || failure.department !== store.data.currentDepartmentId;
+        if (panel.hidden) return;
+        panel.querySelector('span').textContent = `「${failure.content}」の予定を ${failure.sourceDate} から ${failure.targetDate} に移動できませんでした。元の日付に戻しました。`;
+        const retry = panel.querySelector('button');
+        retry.disabled = !!this._calendarMoveSaving;
+        retry.onclick = () => this.saveCalendarTaskMove(failure);
     }
 
     parseTaskScheduleDate(value) {
@@ -88,9 +142,9 @@
 
     getScheduledTaskOccurrencePeriodDays(task, dateStr) {
         const targetTime = this.parseTaskScheduleDate(dateStr);
-        if (targetTime === null) return parseInt(task?.periodDays, 10) || 0;
-        const segment = this.getTaskScheduleSegments(task).find(item => this.isTaskScheduleSegmentDate(item, targetTime));
-        return segment ? segment.periodDays : (parseInt(task?.periodDays, 10) || 0);
+        const segment = targetTime === null ? null
+            : this.getTaskScheduleSegments(task).find(item => this.isTaskScheduleSegmentDate(item, targetTime));
+        return Math.max(0, segment?.periodDays ?? (parseInt(task?.periodDays, 10) || 0));
     }
 
     isTaskScheduleOccurrenceDraggable(task, dateStr) {
@@ -167,29 +221,120 @@
 
     updateTaskScheduleFromEditor(task, nextStartDate, nextPeriodDays) {
         if (task.startDate === nextStartDate && (parseInt(task.periodDays, 10) || 0) === (parseInt(nextPeriodDays, 10) || 0)) return;
+        if (!task.startDate && !this.getTaskScheduleSegments(task).length) {
+            // The first dated schedule starts on the entered day, including a past date.
+            task.startDate = nextStartDate;
+            task.scheduleEffectiveDate = nextStartDate;
+            task.periodDays = parseInt(nextPeriodDays, 10) || 0;
+            return;
+        }
+        if (!Number(task.periodDays) && !Number(nextPeriodDays)) {
+            const previous = task.startDate;
+            const time = this.parseTaskScheduleDate(previous);
+            if (time !== null && this.isScheduledTaskOccurrenceDate(task, previous)) {
+                const completions = (store.activeData.history || []).filter(record =>
+                    this.findScheduledTaskCompletion(task, previous, [record]));
+                if (completions.length) {
+                    // Pin late legacy reports to the occurrence they actually completed.
+                    for (const record of completions) record.scheduledDate ||= previous;
+                    (task.scheduleHistory ??= []).push({
+                        startDate: previous, periodDays: 0, fromDate: previous,
+                        untilDate: new Date(time + 86400000).toISOString().slice(0, 10)
+                    });
+                }
+            }
+            task.startDate = nextStartDate;
+            task.scheduleEffectiveDate = nextStartDate;
+            return;
+        }
         const today = this.getLocalDateString();
         this.replaceTaskScheduleFromDate(task, today, nextStartDate, nextPeriodDays, today);
     }
 
-    isScheduledTaskOccurrenceDone(task, scheduledDate, history = store.activeData.history || []) {
-        if (!task?.id || !scheduledDate) return false;
-        const taskId = String(task.id);
+    isOneOffOccurrence(task, date) {
+        return this.isScheduledTaskOccurrenceDate(task, date) && this.getScheduledTaskOccurrencePeriodDays(task, date) === 0;
+    }
+
+    removeOneOffScheduleDate(task, date) {
+        const time = this.parseTaskScheduleDate(date);
+        const followingDay = new Date(time + 86400000).toISOString().slice(0, 10);
+        // A legacy schedule may have two overlapping segments for the same occurrence.
+        const keepOtherDates = segment => {
+            if (!this.isTaskScheduleSegmentDate(segment, time)) return [segment];
+            if (segment.periodDays <= 0) return [];
+            const remaining = [];
+            if (segment.startDate < date && segment.fromDate < date) remaining.push({ ...segment, untilDate: date });
+            if (!segment.untilDate || followingDay < segment.untilDate) remaining.push({ ...segment, fromDate: followingDay });
+            return remaining;
+        };
+        const history = this.getTaskScheduleSegments({ scheduleHistory: task.scheduleHistory }).flatMap(keepOtherDates);
+        const [current] = this.getTaskScheduleSegments({ ...task, scheduleHistory: [] });
+        if (current && this.isTaskScheduleSegmentDate(current, time)) {
+            const remaining = keepOtherDates(current);
+            const continuing = remaining.pop();
+            task.startDate = continuing?.startDate || '';
+            task.scheduleEffectiveDate = continuing?.fromDate || '';
+            history.push(...remaining);
+        }
+        task.scheduleHistory = history;
+    }
+
+    isLoneOneOffOccurrence(task, scheduledDate) {
         const targetTime = this.parseTaskScheduleDate(scheduledDate);
         const segments = this.getTaskScheduleSegments(task);
-        const matching = targetTime === null ? [] : segments.filter(segment => this.isTaskScheduleSegmentDate(segment, targetTime));
-        const oneOff = segments.length === 1 && matching.length === 1 && matching[0].periodDays <= 0;
-        const cache = history === store.activeData.history ? this._calendarRenderCache : null;
-        if (cache?.completionByTaskDate && cache?.legacyCompletionByTask) {
-            return cache.completionByTaskDate.has(JSON.stringify([taskId, String(scheduledDate)])) ||
-                (oneOff && cache.legacyCompletionByTask.has(taskId));
-        }
-        return history.some(record => {
-            if (!record?.taskId || String(record.taskId) !== taskId) return false;
+        return segments.length === 1 && segments[0].periodDays <= 0 && targetTime !== null
+            && this.isTaskScheduleSegmentDate(segments[0], targetTime);
+    }
+
+    matchesScheduledTaskMachine(task, machineId) {
+        return !machineId || !task?.machineId || String(machineId) === String(task.machineId);
+    }
+
+    getHistoryScheduledDate(record, task) {
+        if (record.scheduledDate) return record.scheduledDate;
+        if (!task) return '';
+        if (this.isScheduledTaskOccurrenceDate(task, record.date)) return record.date;
+        const segments = this.getTaskScheduleSegments(task);
+        return segments.length === 1 && segments[0].periodDays <= 0 ? segments[0].startDate : '';
+    }
+
+    findScheduledTaskCompletion(task, scheduledDate, history = store.activeData.history || [], excludeId = null) {
+        if (!task?.id || !scheduledDate) return;
+        const taskId = String(task.id);
+        let loneOneOff;
+        return history.find(record => {
+            if (!record?.taskId || record.isManualGuide || String(record.taskId) !== taskId) return false;
+            if (!this.matchesScheduledTaskMachine(task, record.machineId)) return false;
+            if (excludeId != null && String(record.id) === String(excludeId)) return false;
             if (record.scheduledDate) return record.scheduledDate === scheduledDate;
-            // Older records have only the work date. A one-off task has just one
-            // occurrence; periodic records can only be matched safely on the same day.
-            return oneOff || record.date === scheduledDate;
+            if (record.date === scheduledDate) return true;
+            loneOneOff ??= this.isLoneOneOffOccurrence(task, scheduledDate);
+            return loneOneOff;
         });
+    }
+
+    isScheduledTaskOccurrenceDone(task, scheduledDate, history = store.activeData.history || [],
+        cache = history === store.activeData.history ? this._calendarRenderCache : null) {
+        if (!task?.id || !scheduledDate) return false;
+        if (!cache?.completionByTaskDate || !cache.legacyCompletionByTask) {
+            return !!this.findScheduledTaskCompletion(task, scheduledDate, history);
+        }
+        const taskId = String(task.id);
+        const matches = (index, key) => {
+            if (!index.has(key)) return false;
+            const machines = index.get?.(key);
+            return !machines || !task.machineId || machines.has('') || machines.has(String(task.machineId));
+        };
+        return matches(cache.completionByTaskDate, JSON.stringify([taskId, String(scheduledDate)]))
+            || (matches(cache.legacyCompletionByTask, taskId) && this.isLoneOneOffOccurrence(task, scheduledDate));
+    }
+
+    getUnfinishedTaskDatesThrough(task, throughDate, history, cache) {
+        const starts = this.getTaskScheduleSegments(task).map(s => s.fromDate > s.startDate ? s.fromDate : s.startDate);
+        const first = starts.sort()[0];
+        if (!first || first > throughDate) return [];
+        return this.getTaskScheduledDatesBetween(task, first, throughDate)
+            .filter(date => !this.isScheduledTaskOccurrenceDone(task, date, history, cache));
     }
 
     updateTelop() {
@@ -201,29 +346,16 @@
         const yesterday = new Date(this.parseTaskScheduleDate(today) - 86400000).toISOString().slice(0, 10);
         
         let unfinishedCount = 0;
-        let details = [];
-        const tasks = store.getTasks();
-        
-        tasks.forEach(t => {
-            const segments = this.getTaskScheduleSegments(t);
-            if (segments.length === 0) return;
-            const earliest = segments.map(segment => segment.fromDate < segment.startDate ? segment.startDate : segment.fromDate).sort()[0];
-            if (earliest > yesterday) return;
-
-            const machine = store.getMachines(true).find(m => m.id === t.machineId);
+        const details = [];
+        const machines = new Map(store.getMachines().map(machine => [String(machine.id), machine]));
+        for (const t of this.getVisibleCalendarTasks(machines)) {
+            const machine = machines.get(String(t.machineId));
+            const missed = this.getUnfinishedTaskDatesThrough(t, yesterday);
+            if (!missed.length) continue;
             const modelLabel = MaintenanceApp.toHalfWidthLower(machine?.model || '？');
-
-            let firstMiss = true;
-            for (const dateStr of this.getTaskScheduledDatesBetween(t, earliest, yesterday)) {
-                if (!this.isScheduledTaskOccurrenceDone(t, dateStr)) {
-                    unfinishedCount++;
-                    if (firstMiss) {
-                        details.push(`${modelLabel}: ${t.content}`);
-                        firstMiss = false;
-                    }
-                }
-            }
-        });
+            unfinishedCount += missed.length;
+            details.push(this.escapeHtml(`${modelLabel}: ${t.content}`));
+        }
 
         if (unfinishedCount > 0) {
             telopContainer.classList.remove('all-clear');
@@ -241,30 +373,29 @@
         return history.filter(h => !h.isManualGuide);
     }
 
-    getScheduledTasksForDate(dateStr) {
-        const cache = this._calendarRenderCache;
-        if (cache?.scheduledByDate?.has(dateStr)) return cache.scheduledByDate.get(dateStr);
-        const activeMachineIds = new Set(store.getMachines().map(m => m.id));
-        const tasks = (store.activeData.tasks || []).filter(t => {
-            if (!activeMachineIds.has(t.machineId)) return false;
-            const periodDays = parseInt(t.periodDays) || 0;
-            if (periodDays <= 0) return true;
-            return !t.deleted && !store.isMaintenanceTaskArchived(t.id);
-        });
-        const scheduled = [];
+    isCalendarTaskVisible(task, machine = store.getMachines(true).find(m => String(m.id) === String(task.machineId))) {
+        return !!machine && !machine.deleted && !task.scheduleCancelled && !store.isMaintenanceTaskArchived(task.id)
+            && (!task.deleted || (parseInt(task.periodDays, 10) || 0) <= 0);
+    }
 
-        tasks.forEach(t => {
-            if (this.isScheduledTaskOccurrenceDate(t, dateStr) && !this.isScheduledTaskOccurrenceDone(t, dateStr)) scheduled.push(t);
-        });
+    *getVisibleCalendarTasks(machines = new Map(store.getMachines().map(m => [String(m.id), m]))) {
+        for (const task of store.activeData.tasks || []) {
+            if (this.isCalendarTaskVisible(task, machines.get(String(task.machineId)) || null)) yield task;
+        }
+    }
+
+    getScheduledTasksForDate(dateStr, cache = this._calendarRenderCache) {
+        if (cache?.scheduledByDate?.has(dateStr)) return cache.scheduledByDate.get(dateStr);
+        const scheduled = [];
+        for (const t of this.getVisibleCalendarTasks()) {
+            if (this.isScheduledTaskOccurrenceDate(t, dateStr) && !this.isScheduledTaskOccurrenceDone(t, dateStr, undefined, cache)) scheduled.push(t);
+        }
         if (cache?.scheduledByDate) cache.scheduledByDate.set(dateStr, scheduled);
         return scheduled;
     }
 
     isCalendarSuddenResponseHistory(h) {
-        if (!h || h.taskId || h.isManualGuide) return false;
-        if (h.isDokatei || h.isNonProductionStop) return true;
-        if (Object.prototype.hasOwnProperty.call(h, 'isSudden')) return h.isSudden === true;
-        return true;
+        return this.isTroubleHistoryForDetail(h);
     }
 
     updateCalendarStats() {

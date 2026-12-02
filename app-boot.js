@@ -1,10 +1,10 @@
 (function () {
     const featureSources = {
-        fiveS: 'app-five-s-management.js?v=20261116-image4',
-        search: 'app-unified-search.js?v=20261115-data6',
+        fiveS: 'app-five-s-management.js?v=20261129-handover11',
+        search: 'app-unified-search.js?v=20261202-maintenance26',
         photoExport: 'app-photo-export.js?v=20261115-workspace6',
-        notebook: 'app-shift-notebook-core.js?v=20261124-palette2',
-        photos: 'app-photo-manager.js?v=20261123-foil1',
+        notebook: 'app-shift-notebook-core.js?v=20261203-maintenance35',
+        photos: 'app-photo-manager.js?v=20261203-maintenance35',
         camera: 'app-shift-photo-camera.js?v=20260906-avatar-stage72',
         reveal: 'app-shift-photo-reveal.js?v=20260906-avatar-stage72',
         avatar: 'app-shift-avatar-conversation.js?v=20260906-avatar-stage72'
@@ -311,10 +311,11 @@
     lazyMethod('openShiftMemberTypeManageModal', loadNotebook);
     lazyMethod('openShiftRowTemplateManageModal', loadNotebook);
     lazyMethod('showUndoNotice', loadNotebook);
-    const deferredTodoFeedback = function (...args) {
+    const deferredTodoFeedback = function (todo, phase, department = store.activeData, actor = this.kanbanTodoWorkerId) {
+        if (!todo?.shiftRequestSource) return;
         return loadNotebook().then(() => {
             if (this.appendShiftTodoFeedback === deferredTodoFeedback) throw new Error('連絡帳の更新処理を読み込めませんでした');
-            this.appendShiftTodoFeedback(...args);
+            this.appendShiftTodoFeedback(todo, phase, department, actor);
             store.save();
         }).catch(error => console.error('Could not append notebook feedback:', error));
     };
@@ -333,6 +334,7 @@
     lazyExistingMethod('renderTips', loadNotebookAndPhotos, () => loaded.notebook && photoFeaturesReady, 'view-tips');
     lazyExistingMethod('openHistoryEditForm', loadNotebookAndPhotos, () => loaded.notebook && photoFeaturesReady);
     lazyExistingMethod('openGuideModal', loadNotebookAndPhotos, () => loaded.notebook && photoFeaturesReady);
+    lazyExistingMethod('openSuddenGuideReference', loadNotebookAndPhotos, () => loaded.notebook && photoFeaturesReady);
     lazyExistingMethod('openTipsAudioDatabase', loadNotebookAndPhotos, () => loaded.notebook && photoFeaturesReady);
     lazyMethod('renderPhotoManager', loadPhotos, 'view-photos');
     lazyMethod('openImageSourceChoice', loadNotebookAndPhotos);
@@ -398,6 +400,7 @@
                 if (app?._safeEditBusy || app?._modalSaveInProgress) return '保存中です。完了してから更新してください。';
                 if (document.getElementById('kt-todo-modal-overlay')) return 'ToDoの入力画面が開いています。保存または下書き保存を確認し、画面を閉じてから更新してください。';
                 if (app?._calendarMemoEditor) return '日別メモの入力画面が開いています。保存して画面を閉じてから更新してください。';
+                if (app?.hasUnsavedDashboardMemos?.()) return '未保存のダッシュボードメモがあります。メモの保存が完了してから更新してください。';
                 if (app?.hasUnsavedTipsDraft?.()) {
                     return '未保存のTIPSがあります。保存するか入力をクリアしてから更新してください。';
                 }
@@ -552,6 +555,7 @@
         }
         try {
             window.app = new MaintenanceApp();
+            window.app.resumeAdminOperationLog?.();
             if (loaded.photos) {
                 window.app.ensureImageSourceChoiceListener?.();
                 if (window.app._imageSourceChoiceListener) {

@@ -7,14 +7,13 @@ const test = require('node:test');
 const vm = require('node:vm');
 
 const source = fs.readFileSync(path.join(__dirname, '..', 'app-csv.js'), 'utf8');
+const storeSource = fs.readFileSync(path.join(__dirname, '..', 'store.js'), 'utf8').split('// Global instance')[0];
+const MaintenanceStore = vm.runInNewContext(storeSource + '\nMaintenanceStore');
 const csv = '日付,機械名,型式,区分,作業内容\n2026-11-14,ポンプ,P1,突発,漏れ';
 
 function makePage(confirmed, text = csv) {
     class MaintenanceApp {}
-    class MaintenanceStore {
-        static toHalfWidthLower(value) { return String(value).toLowerCase(); }
-        static toFullWidth(value) { return String(value); }
-    }
+
     const alerts = [];
     const confirmations = [];
     let saves = 0;
@@ -171,6 +170,17 @@ test('worker separators and repeated names normalize consistently, including CSV
     assert.equal(page.errors.length,0); assert.deepEqual(Array.from(page.activeData.history[0].workers),['田中','鈴木','佐藤']);
 });
 
+test('legacy report and builder headers preserve registered names before structured parts were introduced', async () => {
+    for (const [header, row] of [
+        ['日付,機械名,作業内容(症状),処置内容(備考),作業者,交換部品', '2026-11-14,ポンプ,点検,清掃,"鈴木, 鈴木（スズキ）",'],
+        ['日付,機械名,作業内容,作業者(カンマ区切り)', '2026-11-14,ポンプ,点検,"鈴木, 鈴木（スズキ）"']
+    ]) {
+        const page = makePage(true, header + '\n' + row);
+        await page.app.processHistoryImportCSV();
+        assert.deepEqual(Array.from(page.activeData.history[0].workers), ['鈴木', '鈴木（スズキ）']);
+    }
+});
+
 test('exact aliases keep work category independent of occurrence type in any column order', async () => {
     const page=makePage(true,'作業区分,作業内容(症状),対応種別（突発/定期）,機械名,作業日\n電気,確認,突発,ポンプ,2026-11-14');
     await page.app.processHistoryImportCSV();
@@ -232,6 +242,16 @@ test('kilograms convert quantity and per-unit price together, preserving zero an
     assert.equal(app.parseHistoryImportParts('','オイル','0.5','kg','')[0].price,null);
 });
 
+test('older builder CSV files may contain only the default unit on a row without parts', async () => {
+    const csv = '日付,機械名,作業内容,部品名,部品数量,部品単位,部品単価\n2026-11-01,ポンプ,目視点検,,,個,';
+    const page = makePage(true, csv);
+    await page.app.processHistoryImportCSV();
+    assert.equal(page.activeData.history.length, 1);
+    assert.equal(page.activeData.history[0].replacedParts.length, 0);
+    assert.equal(page.activeData.partsMaster.length, 0);
+    assert.equal(page.app.parseHistoryImportParts('', '', '2', '個', '').issues[0].field, '部品名');
+});
+
 test('a blank kilogram master receives the equivalent kilogram price from a gram import',async()=>{
     const page=makePage(true,'日付,機械名,作業内容,部品名,部品数量,部品単位,部品単価\n2026-11-01,ポンプ,交換,オイル,2,kg,1000');
     page.activeData.partsMaster.push({name:'オイル',model:'',unit:'kg',price:null,priceRaw:'',stock:5});await page.app.processHistoryImportCSV();
@@ -267,6 +287,20 @@ test('Excel aliases and chosen date columns convert from raw cells without alter
 test('Excel date systems support 1904, preserve row zero serial, and reject the fictitious leap day',()=>{
     const {app}=makePage(true);assert.equal(app.excelSerialToDate(1),'1900-01-01');assert.equal(app.excelSerialToDate(60),'60');assert.equal(app.excelSerialToDate(61),'1900-03-01');assert.equal(app.excelSerialToDate(0,true),'1904-01-01');
     const rows=[['実施日','設備名','作業内容'],['0','ポンプ','確認']];Object.defineProperty(rows,'excelDate1904',{value:true});assert.equal(app.normalizeXlsxImportRows(rows)[1][0],'1904-01-01');
+});
+
+test('clock columns accept midnight, a single endpoint and Excel clock cells, and reject invalid rows atomically', async () => {
+    const header = '日付,機械名,作業内容,開始時刻,終了時刻';
+    const page = makePage(true, header + '\n2026-11-01,ポンプ,点検,２３：５０,0:20\n2026-11-02,ポンプ,停止,0:00,');
+    await page.app.processHistoryImportCSV();
+    assert.deepEqual(Array.from(page.activeData.history, r => [r.startTime, r.endTime, r.workTime]),
+        [['23:50', '00:20', 30], ['00:00', '', null]]);
+    const rows = [['日付', '機械名', '作業内容', '開始時刻', '終了時刻'], ['44865', 'ポンプ', '調整', '0', '0.5']];
+    assert.deepEqual(Array.from(page.app.normalizeXlsxImportRows(rows)[1]).slice(3), ['00:00', '12:00']);
+    const invalid = makePage(true, header + '\n2026-11-01,ポンプ,点検,10:00,11:00\n2026-11-02,ポンプ,交換,24:20,09:65');
+    await invalid.app.processHistoryImportCSV();
+    assert.equal(invalid.saves, 0);
+    assert.deepEqual(Array.from(invalid.errors, e => [e.row, e.field]), [[3, '開始時刻'], [3, '終了時刻']]);
 });
 
 test('undo removes imported records and unused new machines and parts, and is idempotent',async()=>{

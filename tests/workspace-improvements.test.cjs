@@ -4,15 +4,17 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const storeSource = fs.readFileSync(path.join(__dirname, '..', 'store.js'), 'utf8').split('// Global instance')[0];
+const MaintenanceStore = vm.runInNewContext(storeSource + '\nMaintenanceStore');
 
 function runtime() {
     class MaintenanceApp {}
     const data = { machines: [{ id: 'm1', name: '機械A', model: 'A', category: '包装', lineNo: '1' }, { id: 'm2', name: '機械B', model: 'B', lineNo: '2' }], history: [], tasks: [], localTodos: [], shiftNotebooks: {}, localTodoWorkers: [{id:'w1',name:'田中'}] };
-    const store = { activeData: data, data: { currentDepartmentId: 'test' }, getMachines: () => data.machines,
+    const store = Object.assign(Object.create(MaintenanceStore.prototype), { data: { currentDepartmentId: 'test', deptData: { test: data } }, getMachines: () => data.machines,
         getTasks: id => data.tasks.filter(t => t.machineId === id && !t.deleted), isMaintenanceTaskArchived: () => false,
-        isTaskArchived: () => false, isWorkerArchived: name => name === '旧担当', getHistory: () => data.history };
-    const context = vm.createContext({ MaintenanceApp, MaintenanceStore: { toHalfWidthLower: value => String(value).toLowerCase() }, store, console });
-    for (const file of ['app-history.js','app-calendar-support.js','app-equipment-workspace.js','app-analysis-dashboard.js','app-worktime.js','app-worktime-evidence.js']) vm.runInContext(fs.readFileSync(path.join(__dirname,'..',file),'utf8'), context);
+        isGuideArchived: id => (data.archivedGuides || []).includes(id), isTaskArchived: () => false, isWorkerArchived: name => name === '旧担当', getHistory: () => data.history });
+    const context = vm.createContext({ MaintenanceApp, MaintenanceStore, store, console });
+    for (const file of ['app-history.js','app-csv.js','app-calendar-support.js','app-equipment-workspace.js','app-analysis-dashboard.js','app-worktime.js','app-worktime-evidence.js']) vm.runInContext(fs.readFileSync(path.join(__dirname,'..',file),'utf8'), context);
     const app = new MaintenanceApp(); app.getLocalDateString = () => '2026-11-15'; app.getKanbanTodoWorkerName = id => data.localTodoWorkers.find(w => w.id === id)?.name || '全員'; app.getShiftNotebookLabel = () => ({});
     return { app, data, store };
 }

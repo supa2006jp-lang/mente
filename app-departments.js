@@ -10,6 +10,12 @@
         if (el && current) el.textContent = current.name;
     }
 
+    async persistDepartmentSelection(id, name = '') {
+        await store.save({ departmentChange: { id, name } });
+        this.updateDepartmentUI();
+        await store.waitForSaveQueueIdle();
+    }
+
     openDepartmentModal() {
         this.openModal('dept', '部署切替・登録', () => {
             const content = document.getElementById('modal-content');
@@ -17,7 +23,7 @@
             const canDelete = departments.length > 1;
             
             content.innerHTML = `
-                <div style="padding:10px;">
+                <fieldset class="dept-management-controls" style="padding:10px; margin:0; border:0; min-width:0;">
                     <p style="font-size:0.9rem; color:var(--text-light); margin-bottom:16px;">
                         切り替えたい部署を選択してください。名前変更・削除もここで行えます。データは部署ごとに独立して管理されます。
                     </p>
@@ -63,8 +69,30 @@
                             ※部署を作成すると、その部署専用の空のデータセットが作成されます。
                         </p>
                     </div>
-                </div>
+                    <p class="dept-switch-status" role="status" hidden></p>
+                </fieldset>
             `;
+
+            const controls = content.querySelector('.dept-management-controls');
+            const status = content.querySelector('.dept-switch-status');
+            const switchDepartment = async (id, name = '') => {
+                if (this._modalSaveInProgress || this._departmentDeleteInProgress) return;
+                this._modalSaveInProgress = true;
+                controls.disabled = true;
+                status.hidden = false;
+                status.textContent = '部署の切替を保存中…';
+                try {
+                    await this.persistDepartmentSelection(id, name);
+                } catch (error) {
+                    this._modalSaveInProgress = false;
+                    controls.disabled = false;
+                    status.textContent = `部署を切り替えられませんでした。${error.message} もう一度お試しください。`;
+                    this.showToast(status.textContent, 'error');
+                    return;
+                }
+                if (name) alert(`新しく「${name}」部署を登録し、切り替えました。`);
+                location.reload();
+            };
 
             // Listeners for selection
             content.querySelectorAll('.dept-item-btn').forEach(btn => {
@@ -75,9 +103,7 @@
                         return;
                     }
                     if (confirm(`部署を「${btn.querySelector('span').textContent}」に切り替えますか？`)) {
-                        store.data.currentDepartmentId = id;
-                        await store.save();
-                        location.reload(); 
+                        await switchDepartment(id);
                     }
                 });
             });
@@ -104,19 +130,7 @@
                 const name = input.value.trim();
                 if (!name) return alert('部署名を入力してください。');
                 
-                const id = 'dept_' + Date.now();
-                if (!store.data.departments) store.data.departments = [];
-                if (!store.data.deptData) store.data.deptData = {};
-                
-                store.data.departments.push({ id, name });
-                store.data.deptData[id] = {
-                    machines: [], tasks: [], history: [], partsMaster: [], archivedWorkers: [], archivedTasks: []
-                };
-                store.data.currentDepartmentId = id;
-                await store.save();
-                
-                alert(`新しく「${name}」部署を登録し、切り替えました。`);
-                location.reload();
+                await switchDepartment('dept_' + Date.now(), name);
             };
         });
     }
@@ -143,6 +157,58 @@
         this.openDepartmentModal();
     }
 
+    *getDepartmentPhotoEntries(data) {
+        const librarySources = new Set();
+        const byId = new Map();
+        for (const [index, photo] of (data.photoManagerLibrary || []).entries()) {
+            if (!photo?.src) continue;
+            const id = photo.id || this.buildPhotoManagerId?.(['library', index], photo.src);
+            if (id) byId.set(String(id), photo);
+            librarySources.add(photo.src);
+            yield { source: 'library', photo, index, id };
+        }
+        for (const machine of data.machines || []) {
+            if (machine?.photo) yield { source: 'machine', machine };
+        }
+        for (const part of data.partsMaster || []) {
+            if (part?.photo) yield { source: 'part', part };
+        }
+        const imageSource = photo => {
+            if (typeof photo === 'string') return photo;
+            if (photo?.source === 'photoManagerVideo' || photo?.videoId) return '';
+            return photo?.src || photo?.url || photo?.data || '';
+        };
+        for (const history of data.history || []) {
+            for (const [index, rawPhoto] of (history.photos || []).entries()) {
+                const refId = rawPhoto?.id || rawPhoto?.photoManagerId;
+                const linkedPhoto = refId ? byId.get(String(refId)) : null;
+                const src = imageSource(rawPhoto) || linkedPhoto?.src;
+                if (src) yield { source: 'history', history, rawPhoto, index, src, linkedPhoto, referenceOnly: !!refId || librarySources.has(src) };
+            }
+            for (const [index, rawPhoto] of (history.guide?.photos || []).entries()) {
+                const src = imageSource(rawPhoto);
+                if (src) yield { source: 'guide', history, rawPhoto, index, src };
+            }
+        }
+        for (const [dateStr, day] of Object.entries(data.shiftNotebooks || {})) {
+            for (const key of ['sharedRows', 'early', 'late', 'night']) {
+                const section = day?.[key];
+                const rows = Array.isArray(section) ? section : Array.isArray(section?.rows) ? section.rows : [];
+                for (const [rowIndex, row] of rows.entries()) {
+                    for (const [photoIndex, rawPhoto] of (row?.photos || []).entries()) {
+                        if (rawPhoto?.source === 'photoManagerVideo' || rawPhoto?.videoId) continue;
+                        const refId = rawPhoto?.photoManagerId || (rawPhoto?.source === 'photoManager' && rawPhoto.id);
+                        const src = imageSource(rawPhoto) || (refId && byId.get(String(refId))?.src);
+                        if (!src) continue;
+                        const shared = key === 'sharedRows';
+                        yield { source: 'shift', row, rawPhoto, photoIndex, rowIndex, dateStr, shared, shift: shared ? 'early' : key,
+                            src, referenceOnly: rawPhoto?.source === 'photoManager' || !!refId || librarySources.has(src) };
+                    }
+                }
+            }
+        }
+    }
+
     async deleteDepartment(id) {
         if (this._departmentDeleteInProgress) return;
         const departments = store.data.departments || [];
@@ -152,12 +218,16 @@
 
         const dept = departments[deptIndex];
         const deptData = store.data.deptData?.[id] || {};
+        let photos = 0;
+        for (const entry of this.getDepartmentPhotoEntries(deptData)) {
+            if (!entry.referenceOnly) photos++;
+        }
         const summary = [
             `機械: ${(deptData.machines || []).length}件`,
             `メンテ履歴: ${(deptData.history || []).length}件`,
             `定期タスク: ${(deptData.tasks || []).length}件`,
             `部品: ${(deptData.partsMaster || []).length}件`,
-            `写真: ${(deptData.photoManagerItems || []).length}件`
+            `写真: ${photos}件（写真管理の表示対象）`
         ].join(' / ');
 
         const firstConfirm = confirm(`部署「${dept.name}」を削除しますか？\n\nこの部署のデータも削除されます。\n${summary}`);

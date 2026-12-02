@@ -9,11 +9,12 @@ function createApp(task, history = []) {
     const machines = [{ id: 'machine-1', model: 'A' }];
     let saves = 0;
     const store = {
+        data: { currentDepartmentId: 'main' },
         activeData: { tasks: [task], history },
         getTasks() { return this.activeData.tasks; },
         getMachines() { return machines; },
         isMaintenanceTaskArchived() { return false; },
-        save() { saves++; }
+        async runAtomicSaveBatch(mutate) { mutate(); saves++; }
     };
     class MaintenanceApp {
         static toHalfWidthLower(value) { return String(value).toLowerCase(); }
@@ -38,12 +39,41 @@ function createApp(task, history = []) {
 const recurring = () => ({ id: 'task-1', machineId: 'machine-1', content: '点検', startDate: '2026-11-01', periodDays: 7 });
 const dates = (app, task, end = '2026-12-01') => Array.from(app.getTaskScheduledDatesBetween(task, '2026-11-01', end));
 
-test('moving a recurring occurrence preserves earlier dates and linked completion', () => {
+test('legacy plan renames recover named ratings and exclusions and keep independent skills with the same name', () => {
+    const source = fs.readFileSync(path.join(__dirname, '..', 'store.js'), 'utf8').split('// Global instance')[0];
+    const Store = vm.runInNewContext(source + '\nMaintenanceStore');
+    const task = {id:'plan',machineId:'m',content:'現在名'};
+    const dept = {
+        tasks:[task], history:[{taskId:'plan',machineId:'m',taskContent:'旧名'}],
+        skillEvaluations:{'佐藤':{'m__旧名':'△'},'田中':{'m__現在名':'✕','m__旧名':'△'}}, archivedTasks:['m__旧名']
+    };
+    Store.restoreRenamedTaskSkills(dept);
+    assert.equal(dept.skillEvaluations['佐藤'][task.skillKey], '△');
+    assert.equal(dept.skillEvaluations['田中'][task.skillKey], '✕');
+    assert.equal(dept.skillEvaluations['佐藤']['m__旧名'], undefined);
+    assert.equal(dept.history[0].taskContent, '旧名');
+    assert.deepEqual([...dept.archivedTasks], [task.skillKey]);
+    const once = JSON.stringify(dept);
+    Store.restoreRenamedTaskSkills(dept);
+    assert.equal(JSON.stringify(dept), once);
+
+    const other = {id:'other',machineId:'m',content:'現在名'};
+    dept.tasks.push(other);
+    dept.history.push({machineId:'m',errorContent:'現在名',isSudden:true});
+    dept.skillEvaluations['佐藤']['m__現在名'] = '○';
+    Store.preserveTaskSkill(dept, other);
+    assert.notEqual(other.skillKey, task.skillKey);
+    assert.equal(dept.skillEvaluations['佐藤'][task.skillKey], '△');
+    assert.equal(dept.skillEvaluations['佐藤'][other.skillKey], '○');
+    assert.equal(dept.skillEvaluations['佐藤']['m__現在名'], '○');
+});
+
+test('moving a recurring occurrence preserves earlier dates and linked completion', async () => {
     const task = recurring();
     const history = [{ taskId: task.id, date: '2026-11-03', scheduledDate: '2026-11-01' }];
     const fixture = createApp(task, history);
     const { app } = fixture;
-    app.handleTaskDrop(task.id, '2026-11-08', '2026-11-10');
+    await app.handleTaskDrop(task.id, '2026-11-08', '2026-11-10');
 
     assert.deepEqual(dates(app, task, '2026-11-30'), ['2026-11-01', '2026-11-10', '2026-11-17', '2026-11-24']);
     assert.equal(app.isScheduledTaskOccurrenceDone(task, '2026-11-01'), true);
@@ -54,16 +84,16 @@ test('moving a recurring occurrence preserves earlier dates and linked completio
     assert.equal(task.scheduleHistory[0].untilDate, '2026-11-08');
 });
 
-test('a historical occurrence remains completable but cannot be dragged again', () => {
+test('a historical occurrence remains completable but cannot be dragged again', async () => {
     const task = recurring();
     const fixture = createApp(task);
     const { app } = fixture;
-    app.handleTaskDrop(task.id, '2026-11-15', '2026-11-17');
+    await app.handleTaskDrop(task.id, '2026-11-15', '2026-11-17');
     assert.equal(app.isScheduledTaskOccurrenceDate(task, '2026-11-08'), true);
     assert.equal(app.isTaskScheduleOccurrenceDraggable(task, '2026-11-08'), false);
     assert.equal(app.isTaskScheduleOccurrenceDraggable(task, '2026-11-17'), true);
     const before = JSON.stringify(task);
-    app.handleTaskDrop(task.id, '2026-11-08', '2026-11-10');
+    await app.handleTaskDrop(task.id, '2026-11-08', '2026-11-10');
     assert.equal(JSON.stringify(task), before);
     assert.equal(fixture.saves, 1);
     assert.equal(app.isScheduledTaskOccurrenceDate(task, '2026-11-17'), true);
@@ -71,10 +101,32 @@ test('a historical occurrence remains completable but cannot be dragged again', 
     assert.equal(app.isScheduledTaskOccurrenceDone(task, '2026-11-08'), true);
 });
 
-test('large move earlier keeps all prior occurrences and merges overlapping days', () => {
+test('a completion recorded after the drop check blocks the move before it changes the schedule', async () => {
+    const task = recurring();
+    const history = [{ taskId: 'different-task', date: '2026-11-15' }];
+    const fixture = createApp(task, history);
+    const { app, store } = fixture;
+    const original = JSON.stringify(task);
+    const save = store.runAtomicSaveBatch.bind(store);
+    let warning;
+    app.showToast = message => { warning = message; };
+    store.runAtomicSaveBatch = mutate => {
+        history.push({ taskId: task.id, machineId: task.machineId, date: '2026-11-16', scheduledDate: '2026-11-15' });
+        return save(mutate);
+    };
+    await app.handleTaskDrop(task.id, '2026-11-08', '2026-11-15');
+    assert.match(warning, /2026-11-15.*完了記録/);
+    assert.equal(JSON.stringify(task), original);
+    assert.equal(fixture.saves, 0);
+    assert.equal(app._calendarMoveFailure, null);
+    assert.ok(app.isScheduledTaskOccurrenceDone(task, '2026-11-15'));
+    assert.equal(app.isScheduledTaskOccurrenceDone(task, '2026-11-08'), false);
+});
+
+test('large move earlier keeps all prior occurrences and merges overlapping days', async () => {
     const task = recurring();
     const { app } = createApp(task);
-    app.handleTaskDrop(task.id, '2026-11-15', '2026-11-03');
+    await app.handleTaskDrop(task.id, '2026-11-15', '2026-11-03');
     assert.deepEqual(dates(app, task, '2026-11-24'), [
         '2026-11-01', '2026-11-03', '2026-11-08', '2026-11-17', '2026-11-24'
     ]);
@@ -83,7 +135,7 @@ test('large move earlier keeps all prior occurrences and merges overlapping days
     assert.equal(app.getScheduledTasksForDate('2026-11-03').length, 1);
     assert.equal(app.isTaskScheduleOccurrenceDraggable(task, '2026-11-03'), false);
     assert.equal(app.isTaskScheduleOccurrenceDraggable(task, '2026-11-17'), true);
-    app.handleTaskDrop(task.id, '2026-11-17', '2026-11-08');
+    await app.handleTaskDrop(task.id, '2026-11-17', '2026-11-08');
     assert.equal(dates(app, task, '2026-11-24').filter(date => date === '2026-11-08').length, 1);
     assert.equal(app.getScheduledTasksForDate('2026-11-08').length, 1);
 });
@@ -134,12 +186,33 @@ test('old occurrence type follows its own schedule segment', () => {
     assert.equal(app.getScheduledTaskOccurrencePeriodDays(task, '2026-11-20'), 0);
 });
 
-test('multiple moves survive JSON serialization and preserve the completed old cycle', () => {
+test('a failed move cannot be retried in another department or after the original occurrence changes', async () => {
+    const task = recurring();
+    const { app, store } = createApp(task);
+    const save = store.runAtomicSaveBatch;
+    store.runAtomicSaveBatch = async () => { throw new Error('write failed'); };
+    await app.handleTaskDrop(task.id, '2026-11-08', '2026-11-10');
+    const failed = app._calendarMoveFailure;
+    assert.equal(failed.targetDate, '2026-11-10');
+    store.runAtomicSaveBatch = save;
+    store.data.currentDepartmentId = 'other';
+    await app.saveCalendarTaskMove(failed);
+    assert.equal(task.startDate, '2026-11-01');
+    store.data.currentDepartmentId = 'main';
+    task.periodDays = 1;
+    await app.saveCalendarTaskMove(failed);
+    assert.equal(app._calendarMoveFailure, null);
+    assert.equal(task.startDate, '2026-11-01');
+    assert.equal(task.periodDays, 1);
+    assert.equal(task.scheduleHistory, undefined);
+});
+
+test('multiple moves survive JSON serialization and preserve the completed old cycle', async () => {
     const task = recurring();
     const history = [{ taskId: task.id, date: '2026-11-16', scheduledDate: '2026-11-15' }];
     const { app } = createApp(task, history);
-    app.handleTaskDrop(task.id, '2026-11-22', '2026-11-25');
-    app.handleTaskDrop(task.id, '2026-12-02', '2026-12-05');
+    await app.handleTaskDrop(task.id, '2026-11-22', '2026-11-25');
+    await app.handleTaskDrop(task.id, '2026-12-02', '2026-12-05');
     const restored = JSON.parse(JSON.stringify(task));
     assert.deepEqual(Array.from(app.getTaskScheduledDatesBetween(restored, '2026-11-01', '2026-12-20')), [
         '2026-11-01', '2026-11-08', '2026-11-15', '2026-11-25', '2026-12-05', '2026-12-12', '2026-12-19'
@@ -157,6 +230,14 @@ test('editing cycle length keeps prior schedule while the new cycle takes effect
     ]);
     assert.equal(task.periodDays, 10);
     assert.equal(task.scheduleEffectiveDate, '2026-11-16');
+});
+
+test('adding the first date to an undated weekly plan includes its chosen past start day', () => {
+    const task = { ...recurring(), startDate:'' };
+    const { app } = createApp(task);
+    assert.deepEqual(dates(app, task), []);
+    app.updateTaskScheduleFromEditor(task, '2026-11-08', 7);
+    assert.deepEqual(dates(app, task), ['2026-11-08','2026-11-15','2026-11-22','2026-11-29']);
 });
 
 test('clearing an edited start date retains earlier scheduled history', () => {
@@ -177,21 +258,95 @@ test('reopening an existing task does not fill its intentionally blank start dat
     };
     const store = { activeData: { history: [] } };
     const context = vm.createContext({ MaintenanceApp, document, store, Date });
-    const source = fs.readFileSync(path.join(__dirname, '..', 'app-maintenance-forms.js'), 'utf8');
-    vm.runInContext(source, context, { filename: 'app-maintenance-forms.js' });
+    for (const file of ['app-history.js', 'app-maintenance-forms.js']) {
+        vm.runInContext(fs.readFileSync(path.join(__dirname, '..', file), 'utf8'), context, { filename: file });
+    }
     const app = new MaintenanceApp();
     app.escapeHtml = value => String(value);
     app.getLocalDateString = () => '2026-11-16';
     app.updateOneOffBadge = () => {};
-    app.addTaskRow({ id: 'task-1', content: '点検', startDate: '', periodDays: 0 });
+    app.addTaskRow({ id: 'task-1', content: '点検', startDate: '', periodDays: 0, workers: '佐藤、田中' });
     assert.equal(rows.length, 1);
     assert.match(rows[0].innerHTML, /class="t-start"[^>]*value=""/);
+    assert.match(rows[0].innerHTML, /class="t-workers"[^>]*value="佐藤, 田中"/);
 });
 
-test('one-off move and legacy recurring data remain compatible', () => {
+test('legacy reports and import-undo snapshots recover their one-off type from the original occurrence', function() {
+    const source = fs.readFileSync(path.join(__dirname, '..', 'store.js'), 'utf8').split('// Global instance')[0];
+    const Store = vm.runInNewContext(source + '\nMaintenanceStore');
+    const store = new Store(), d = store.activeData;
+    const period = { startDate:'2026-11-01', fromDate:'2026-11-01', untilDate:'2026-11-18', periodDays:7 };
+    const single = { startDate:'2026-11-05', fromDate:'2026-11-01', untilDate:'2026-11-15', periodDays:0 };
+    d.tasks = [
+        {...recurring(), id:'single', periodDays:0},
+        {...recurring(), id:'changed', startDate:'2026-11-15', scheduleHistory:[single]},
+        {...recurring(), id:'overlap', periodDays:0, startDate:'2026-11-08', scheduleHistory:[period]}
+    ];
+    const report = (id, taskId, date, overrides = {}) => ({id, machineId:'machine-1', taskId, date, ...overrides});
+    d.history = [
+        report('late','single','2026-11-06'),
+        report('original','changed','2026-11-20',{scheduledDate:'2026-11-05',isSingleMaintenance:false,historyType:'periodic'}),
+        report('weekly','changed','2026-11-15'),
+        report('unknown','changed','2026-11-12'),
+        report('wrong-machine','single','2026-11-01',{machineId:'machine-2'}),
+        report('off-cycle','single','2026-11-02',{scheduledDate:'2026-11-02'}),
+        report('prior-week','overlap','2026-11-08')
+    ];
+    const before = structuredClone(d.history[1]);
+    const undo = {records:[before],machines:[{references:JSON.stringify([['history',before]])}]};
+    d.historyImportLogs = [{undo}];
+    store.normalizeData();
+    assert.deepEqual(d.history.filter(h => h.isSingleMaintenance).map(h => h.id), ['late','original']);
+    assert.equal(d.history[1].historyType,'singleMaintenance');
+    assert.deepEqual(d.history.map(h => h.scheduledPeriodDays), [0,0,7,undefined,undefined,undefined,7]);
+    assert.equal(JSON.stringify(undo.records[0]),JSON.stringify(d.history[1]));
+    assert.equal(JSON.parse(undo.machines[0].references)[0][1].historyType,'singleMaintenance');
+    const state = JSON.stringify(d);
+    store.normalizeData();
+    assert.equal(JSON.stringify(d),state);
+});
+
+test('cancelling a historical one-off removes the chosen day from overlapping weekly segments only', () => {
+    const due = '2026-11-15';
+    const single = { startDate:due, fromDate:due, untilDate:'2026-11-16', periodDays:0 };
+    const oldWeekly = { startDate:'2026-11-01', fromDate:'2026-11-01', untilDate:'2026-11-25', periodDays:7 };
+    const task = { ...recurring(), scheduleHistory:[single, oldWeekly] };
+    const { app } = createApp(task);
+    const originalDates = dates(app, task);
+    assert.equal(app.isOneOffOccurrence(task, due), true);
+    app.removeOneOffScheduleDate(task, due);
+    assert.deepEqual(dates(app, task), originalDates.filter(date => date !== due));
+    assert.equal(task.startDate, '2026-11-01');
+    assert.equal(app.getNextTaskScheduledDate(task, due), '2026-11-22');
+});
+
+test('removing a historical one-off keeps an undated replacement plan', () => {
+    const due = '2026-11-05';
+    const task = { ...recurring(), startDate:'', scheduleHistory:[{startDate:due, fromDate:due, untilDate:'2026-11-10', periodDays:0}] };
+    const { app } = createApp(task);
+    app.removeOneOffScheduleDate(task, due);
+    assert.deepEqual(dates(app,task), []);
+    assert.equal(task.startDate, '');
+    assert.equal(task.periodDays, 7);
+});
+
+test('editing a completed one-off keeps a late legacy report on its original planned date', () => {
+    const task = { id:'once', machineId:'machine-1', content:'単発点検', startDate:'2026-11-10', periodDays:0 };
+    const report = { id:'history', taskId:'once', machineId:'machine-1', date:'2026-11-12' };
+    const { app } = createApp(task, [report]);
+    app.updateTaskScheduleFromEditor(task, '2026-11-22', 0);
+    assert.equal(report.scheduledDate, '2026-11-10');
+    assert.equal(app.isScheduledTaskOccurrenceDone(task, '2026-11-10'), true);
+    assert.equal(app.isScheduledTaskOccurrenceDone(task, '2026-11-22'), false);
+    app.updateTaskScheduleFromEditor(task, '2026-11-24', 0);
+    assert.deepEqual(dates(app, task), ['2026-11-10','2026-11-24']);
+    assert.equal(app.getScheduledTasksForDate('2026-11-24').length, 1);
+});
+
+test('one-off move and legacy recurring data remain compatible', async () => {
     const oneOff = { id: 'one-off', machineId: 'machine-1', content: '単発', startDate: '2026-11-01', periodDays: 0 };
     const { app } = createApp(oneOff);
-    app.handleTaskDrop(oneOff.id, '2026-11-01', '2026-11-11');
+    await app.handleTaskDrop(oneOff.id, '2026-11-01', '2026-11-11');
     assert.equal(oneOff.startDate, '2026-11-11');
     assert.equal(oneOff.scheduleHistory, undefined);
     assert.deepEqual(Array.from(app.getTaskScheduledDatesBetween(oneOff, '2026-11-01', '2026-11-30')), ['2026-11-11']);
@@ -201,10 +356,10 @@ test('one-off move and legacy recurring data remain compatible', () => {
     ]);
 });
 
-test('telop and cached calendar access use the moved schedule', () => {
+test('telop and cached calendar access use the moved schedule', async () => {
     const task = recurring();
     const { app, store, elements } = createApp(task);
-    app.handleTaskDrop(task.id, '2026-11-15', '2026-11-17');
+    await app.handleTaskDrop(task.id, '2026-11-15', '2026-11-17');
     store.activeData.history.push(
         { taskId: task.id, date: '2026-11-01' },
         { taskId: task.id, date: '2026-11-08', scheduledDate: '2026-11-08' }

@@ -9,14 +9,14 @@
 
         if (prevBtn) {
             prevBtn.addEventListener('click', () => {
-                this.currentDate.setMonth(this.currentDate.getMonth() - 1);
+                this.currentDate.setMonth(this.currentDate.getMonth() - 1, 1);
                 this.renderCalendar();
             });
         }
 
         if (nextBtn) {
             nextBtn.addEventListener('click', () => {
-                this.currentDate.setMonth(this.currentDate.getMonth() + 1);
+                this.currentDate.setMonth(this.currentDate.getMonth() + 1, 1);
                 this.renderCalendar();
             });
         }
@@ -69,18 +69,22 @@
 
     buildCalendarRenderCache() {
         const historyByDate = new Map();
-        const completionByTaskDate = new Set();
-        const legacyCompletionByTask = new Set();
+        const completionByTaskDate = new Map();
+        const legacyCompletionByTask = new Map();
+        const addCompletion = (index, key, machineId) => {
+            if (!index.has(key)) index.set(key, new Set());
+            index.get(key).add(String(machineId ?? ''));
+        };
         for (const record of store.activeData.history || []) {
             if (record?.date) {
                 if (!historyByDate.has(record.date)) historyByDate.set(record.date, []);
                 historyByDate.get(record.date).push(record);
             }
-            if (!record?.taskId) continue;
+            if (!record?.taskId || record.isManualGuide) continue;
             const taskId = String(record.taskId);
             const completedDate = record.scheduledDate || record.date;
-            if (completedDate) completionByTaskDate.add(JSON.stringify([taskId, String(completedDate)]));
-            if (!record.scheduledDate) legacyCompletionByTask.add(taskId);
+            if (completedDate) addCompletion(completionByTaskDate, JSON.stringify([taskId, String(completedDate)]), record.machineId);
+            if (!record.scheduledDate) addCompletion(legacyCompletionByTask, taskId, record.machineId);
         }
         return {
             historyByDate,
@@ -90,24 +94,20 @@
         };
     }
 
-    indexCalendarScheduledTasks(year, month) {
-        const scheduledByDate = this._calendarRenderCache.scheduledByDate;
+    indexCalendarScheduledTasks(year, month, cache = this._calendarRenderCache) {
+        const scheduledByDate = cache.scheduledByDate;
         const lastDate = new Date(year, month + 1, 0).getDate();
         if (Number.isFinite(lastDate)) {
             const monthPrefix = `${year}-${String(month + 1).padStart(2, '0')}-`;
             for (let day = 1; day <= lastDate; day++) {
                 scheduledByDate.set(`${monthPrefix}${String(day).padStart(2, '0')}`, []);
             }
-            const activeMachineIds = new Set(store.getMachines().map(machine => machine.id));
             const firstDate = `${monthPrefix}01`;
             const finalDate = `${monthPrefix}${String(lastDate).padStart(2, '0')}`;
-            for (const task of store.activeData.tasks || []) {
-                if (!activeMachineIds.has(task.machineId)) continue;
-                const oneOff = (parseInt(task.periodDays, 10) || 0) <= 0;
-                if (!oneOff && (task.deleted || store.isMaintenanceTaskArchived(task.id))) continue;
+            for (const task of this.getVisibleCalendarTasks()) {
                 for (const dateStr of this.getTaskScheduledDatesBetween(task, firstDate, finalDate)) {
                     if (!scheduledByDate.has(dateStr)) continue;
-                    if (this.isScheduledTaskOccurrenceDone(task, dateStr)) continue;
+                    if (this.isScheduledTaskOccurrenceDone(task, dateStr, undefined, cache)) continue;
                     scheduledByDate.get(dateStr).push(task);
                 }
             }
@@ -115,6 +115,7 @@
     }
 
     renderCalendar() {
+        this.renderCalendarMoveFeedback();
         const year = this.currentDate.getFullYear();
         const month = this.currentDate.getMonth();
         
@@ -136,19 +137,7 @@
         if (!calContainer) return;
         calContainer.closest('.calendar-grid-container')?.classList.toggle('compact-calendar-grid', !!this.calendarCompactMode);
 
-        // カレンダーのラインフィルタ選択肢を動的生成 (初回のみ)
-        const calLineEl = document.getElementById('cal-filter-line');
-        if (calLineEl && calLineEl.options.length <= 1) {
-            const lineSet = new Set();
-            store.getMachines(true).forEach(m => { if (m.lineNo) lineSet.add(m.lineNo); });
-            store.activeData.history.forEach(h => { if (h.lineNo) lineSet.add(h.lineNo); });
-            Array.from(lineSet).sort((a,b) => String(a).localeCompare(String(b), undefined, {numeric:true})).forEach(l => {
-                const opt = document.createElement('option');
-                opt.value = l;
-                opt.textContent = this.getLineLabel(l);
-                calLineEl.appendChild(opt);
-            });
-        }
+        if (document.getElementById('cal-filter-line')) this.refreshRecordLineFilters();
 
         calContainer.innerHTML = '';
 
@@ -251,19 +240,12 @@
 
             // 1. History (Completed)
             dateHistory.forEach(h => {
-                // カレンダーのラインフィルタ
-                if (this.calLineFilter && this.calLineFilter !== 'all') {
-                    const mach = store.getMachines(true).find(m => m.id === h.machineId);
-                    const l = h.lineNo || mach?.lineNo;
-                    if (String(l) !== String(this.calLineFilter)) return;
-                }
-
                 const badge = document.createElement('div');
                 const isSudden = !this.isPlannedHistory(h);
                 badge.className = `event-badge ${isSudden ? 'sudden' : 'success'}`;
                 
-                const machine = store.getMachines(true).find(m => m.id === h.machineId);
-                const lineNo = h.lineNo || machine?.lineNo;
+                const machine = this.getHistoryMachine(h);
+                const lineNo = String(h.lineNo ?? '') || machine?.lineNo;
                 const machineCategory = h.machineCategory || machine?.category || '';
                 const categoryChar = machineCategory ? machineCategory.charAt(0) : '';
                 
@@ -324,8 +306,8 @@
                     badge.ondragend = () => badge.classList.remove('dragging');
                 }
 
-                const machine = store.getMachines(true).find(m => m.id === s.machineId);
-                const lineNo = machine?.lineNo;
+                const machine = this.getHistoryMachine(s);
+                const lineNo = String(s.lineNo ?? '') || machine?.lineNo;
                 const machineCategory = machine?.category || '';
                 const categoryChar = machineCategory ? machineCategory.charAt(0) : '';
 
@@ -370,7 +352,7 @@
             memoBox.title = hasMemo ? 'メモを編集' : 'メモを追加';
             memoBox.innerHTML = `
                 <i class="fa-solid fa-note-sticky"></i>
-                ${hasMemo ? `<i class="fa-solid fa-xmark calendar-day-memo-delete" title="メモを削除" onclick="event.stopPropagation(); app.closeCalendarMemoEditor?.(); app.deleteDayMemo('${dateStr}');"></i>` : ''}
+                ${hasMemo ? `<i class="fa-solid fa-xmark calendar-day-memo-delete" title="メモを削除" onclick="event.stopPropagation(); app.deleteDayMemo('${dateStr}');"></i>` : ''}
             `;
             memoBox.onclick = (e) => {
                 e.stopPropagation();

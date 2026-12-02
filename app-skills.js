@@ -3,48 +3,49 @@
 
     class MaintenanceAppSkillMethods extends MaintenanceApp {
     // --- Skill Map ---
-    renderWorkers() {
-        const container = document.getElementById('workers-container');
-        if (!container) return;
-        container.style.cssText = 'display:block; width:100%;';
-
-        const history = store.getHistory({}).filter(h => h.isFirstTime !== false && !h.hideFromSkillMap);
-        const machines = store.getMachines(true);
-
-        const workerSet = new Set();
-        history.forEach(h => {
-            const wList = Array.isArray(h.workers) ? h.workers : [];
-            wList.forEach(w => {
-                if (typeof w === 'string') workerSet.add(w.trim());
-            });
-        });
-        const workers = Array.from(workerSet).filter(Boolean).filter(w => !store.isWorkerArchived(w)).sort();
-
-        if (workers.length === 0) {
-            container.innerHTML = '<div style="padding:40px; color:var(--text-light)">作業者が記録されていません。メンテナンス記録に作業者名を入力してください。</div>';
-            return;
+    getHistorySkillItem(h, tasksById) {
+        if (h.isManualGuide) {
+            const key = h.errorContent ? `${h.machineId}__${h.errorContent}` : `guide:${h.id}`;
+            return { key, content: this.getGuideDisplayTitle(h) };
         }
+        const plan = this.isPlannedHistory(h);
+        const task = plan && h.taskId != null ? tasksById.get(String(h.taskId)) : null;
+        const matchingTask = task && (!h.machineId || String(task.machineId) === String(h.machineId)) ? task : null;
+        const content = plan ? (matchingTask?.content || h.taskContent || '定期メンテナンス') : (h.errorContent || h.notes || '突発対応');
+        const key = (plan && (matchingTask?.skillKey || h.skillKey)) || `${h.machineId}__${content}`;
+        return { key, content };
+    }
 
-        const SKILL_KEY = 'skillEvaluations';
-        let skillEvals = {};
-        try { skillEvals = JSON.parse(localStorage.getItem(SKILL_KEY) || '{}'); } catch(e) {}
+    getSkillMapData() {
+        const history = store.getHistory({}).filter(h => !h.hideFromSkillMap && (h.isManualGuide || h.isFirstTime !== false));
+        const machines = store.getMachines(true);
+        const tasksById = new Map((store.activeData.tasks || []).map(task => [String(task.id), task]));
+        const deleted = new Set(store.activeData.deletedSkillKeys || []);
 
-        const workerTasks = {};
+        const skillEvals = store.activeData.skillEvaluations || {};
+
+        const workerTasks = Object.create(null);
+        const deletedWorkers = new Set(store.activeData.deletedWorkers || []);
+        const getEffectiveVal = (worker, taskKey) => {
+            if (deletedWorkers.has(worker)) return '';
+            return skillEvals[worker]?.[taskKey] || (workerTasks[worker]?.[taskKey]?.count > 0 ? '○' : '');
+        };
+        const taskCategories = {};
         const latestNotesMap = {};
         const taskTypeMap = {}; 
         const firstRespondersMap = {};
         const taskEarliestDateMap = {};
 
         history.forEach(h => {
+            if (h.isManualGuide) return;
             const m = machines.find(x => x.id === h.machineId);
             const machineName = m ? `${m.name}` : '不明';
             const machineModel = m ? m.model : '';
-            const content = this.isPlannedHistory(h)
-                ? (store.activeData.tasks.find(t => t.id === h.taskId)?.content || h.taskContent || '定期メンテナンス')
-                : (h.errorContent || h.notes || '突発対応');
-            const taskKey = `${h.machineId}__${content}`;
-            if (!this._taskCategoryMap) this._taskCategoryMap = {};
-            if (!this._taskCategoryMap[taskKey]) this._taskCategoryMap[taskKey] = h.category || 'other';
+            const { key: taskKey, content } = this.getHistorySkillItem(h, tasksById);
+            const participants = this.splitWorkerText(h.workers);
+            for (const worker of participants) workerTasks[worker] ??= {};
+            if (deleted.has(taskKey)) return;
+            if (!taskCategories[taskKey]) taskCategories[taskKey] = h.category || 'other';
 
             let typeColor = '#16a34a';
             if (h.isDokatei) typeColor = '#dc2626';
@@ -57,18 +58,15 @@
                 latestNotesMap[taskKey] = (h.notes || '') + catText;
             }
 
-            (h.workers || []).forEach(w => {
-                const ww = w.trim();
-                if (!ww) return;
-                if (!workerTasks[ww]) workerTasks[ww] = {};
+            participants.forEach(ww => {
                 const normalizedModel = MaintenanceApp.toHalfWidthLower(machineModel);
                 if (!workerTasks[ww][taskKey]) {
                     workerTasks[ww][taskKey] = { label: content, machine: machineName, machineId: h.machineId, model: normalizedModel, count: 0, lastDate: '', lineNo: h.lineNo || m?.lineNo };
                 }
-                workerTasks[ww][taskKey].count++;
-                if (!workerTasks[ww][taskKey].lastDate || h.date > workerTasks[ww][taskKey].lastDate) {
-                    workerTasks[ww][taskKey].lastDate = h.date;
-                }
+                const experience = workerTasks[ww][taskKey];
+                experience.count++;
+                if (!experience.lastDate || h.date > experience.lastDate) experience.lastDate = h.date;
+                if (!experience.firstDate || h.date < experience.firstDate) experience.firstDate = h.date;
 
                 if (!taskEarliestDateMap[taskKey] || h.date < taskEarliestDateMap[taskKey]) {
                     taskEarliestDateMap[taskKey] = h.date;
@@ -79,8 +77,10 @@
             });
         });
 
-        const allTaskMap = {};
-        Object.entries(workerTasks).forEach(([w, tasks]) => {
+        const workers = Object.keys(workerTasks).filter(w => !store.isWorkerArchived(w)).sort();
+        const allTaskMap = Object.create(null);
+        const recordedTasks = workers.length ? Object.values(workerTasks) : [];
+        recordedTasks.forEach(tasks => {
             Object.entries(tasks).forEach(([tk, info]) => {
                 if (!allTaskMap[tk]) {
                     allTaskMap[tk] = { 
@@ -89,22 +89,39 @@
                         machineId: info.machineId,
                         model: info.model,
                         lineNo: info.lineNo,
+                        availableSince: taskEarliestDateMap[tk],
                         latestNotes: latestNotesMap[tk] || '-',
                         color: taskTypeMap[tk] || 'var(--text-main)',
-                        category: this._taskCategoryMap[tk] || 'other',
+                        category: taskCategories[tk] || 'other',
                         isManual: false
                     };
                 }
             });
         });
 
-        const manualSkills = JSON.parse(localStorage.getItem('manualSkills') || '[]');
+        for (const h of history) {
+            if (!h.isManualGuide || !h.guide || store.isGuideArchived(h.id)) continue;
+            const { key, content } = this.getHistorySkillItem(h, tasksById);
+            if (deleted.has(key) || allTaskMap[key]) continue;
+            const machine = this.getHistoryMachine(h);
+            allTaskMap[key] = {
+                label: content, guideId: h.id, machineId: h.machineId,
+                machine: h.machineId === 'COMMON' ? '全般・共通' : machine?.name || '不明',
+                model: MaintenanceApp.toHalfWidthLower(machine?.model || ''), lineNo: h.lineNo || machine?.lineNo,
+                machineCategory: h.machineCategory || machine?.category || '', availableSince: h.date || '',
+                latestNotes: h.guide.text || '-', category: h.category || 'other', color: '#7c3aed', isManual: false
+            };
+        }
+        const manualSkills = store.activeData.manualSkills || [];
         manualSkills.forEach(ms => {
             const tk = ms.id;
+            const timestamp = /^m_(\d+)$/.exec(tk);
+            const created = new Date(ms.createdAt || (timestamp ? Number(timestamp[1]) : NaN));
             const catLabels = { machine: '機械修理', electric: '電気系', adjust: '調整', parts: '部品交換', clean: '清掃・給油', other: 'その他' };
             const catText = catLabels[ms.category] ? `\n[区分: ${catLabels[ms.category]}]` : '';
                 allTaskMap[tk] = {
                     label: ms.label,
+                    availableSince: Number.isFinite(created.getTime()) ? this.getLocalDateString(created) : '',
                     machine: ms.machine,
                     model: ms.model || '-',
                     machineCategory: ms.machineCategory || '',
@@ -119,10 +136,10 @@
         let filteredTaskEntries = Object.entries(allTaskMap).filter(([tk, info]) => !store.isTaskArchived(tk));
         
         if (this.skillRiskFilter) {
-            filteredTaskEntries = filteredTaskEntries.filter(([tk]) => !workers.some(w => (skillEvals[w] || {})[tk] === '○'));
+            filteredTaskEntries = filteredTaskEntries.filter(([tk]) => !workers.some(w => getEffectiveVal(w, tk) === '○'));
         } else if (this.skillSoloFilter) {
             filteredTaskEntries = filteredTaskEntries.filter(([tk]) => {
-                const count = workers.filter(w => (skillEvals[w] || {})[tk] === '○').length;
+                const count = workers.filter(w => getEffectiveVal(w, tk) === '○').length;
                 return count === 1;
             });
         }
@@ -150,7 +167,24 @@
             }
         });
 
+        return { workers, allTaskEntries: workers.length ? allTaskEntries : allTaskEntries.filter(([, info]) => info.guideId != null),
+            skillEvals, workerTasks, firstRespondersMap, getEffectiveVal };
+    }
+
+    renderWorkers() {
+        const container = document.getElementById('workers-container');
+        if (!container) return;
+        container.style.cssText = 'display:block; width:100%;';
+        this._lastSkillData = this.getSkillMapData();
+        const { workers, allTaskEntries, firstRespondersMap, getEffectiveVal } = this._lastSkillData;
+        if (!workers.length && !allTaskEntries.length) {
+            container.innerHTML = '<div style="padding:40px; color:var(--text-light)">作業者が記録されていません。メンテナンス記録に作業者名を入力してください。</div>';
+            this.renderSkillStats();
+            return;
+        }
         const totalTasks = allTaskEntries.length;
+        const highlight = value => this.highlightText(this.escapeHtml(value), this.skillSearchQuery);
+        const actionArg = value => this.escapeHtml(this.escapeJs(value));
 
         container.innerHTML = `
             <div style="padding:12px; background:#f0f9ff; border-radius:10px; margin-bottom:16px; font-size:0.82rem; line-height:1.6; color:#0369a1; border:1px solid #bae6fd;">
@@ -171,6 +205,7 @@
                     <span style="color:#dc2626; font-weight:800; background:#fee2e2; padding:2px 10px; border-radius:99px; border:1px solid #fecaca;">✕ 未習得</span>
                 </div>
             </div>
+            ${!workers.length ? '<p>メンテナンス記録に作業者名を入力すると、作業者ごとの評価を設定できます。</p>' : ''}
             <div style="width:100%; overflow:auto; max-height:75vh; border:1px solid var(--border); border-radius:12px; background:#fff; position:relative;">
                 <table style="width:100%; border-collapse:separate; border-spacing:0; font-size:${this.skillFitAll ? '0.72rem' : '0.82rem'};">
                     <thead>
@@ -179,8 +214,7 @@
                             <th style="padding:12px 14px; text-align:left; color:#fff; font-weight:800; width:350px; min-width:350px; max-width:350px; position:sticky; left:320px; top:0; z-index:100; background:var(--primary); border-bottom:2px solid #1d4ed8; border-right:1px solid #1d4ed8;">最新の処置・対応内容</th>
                             <th style="padding:10px 4px; text-align:center; color:#fff; font-weight:800; width:45px; position:sticky; top:0; z-index:90; background:var(--primary); border-bottom:2px solid #1d4ed8; border-right:1px solid #1d4ed8;">除外</th>
                             ${workers.map(w => {
-                                const evals = skillEvals[w] || {};
-                                const circleCountForWorker = filteredTaskEntries.filter(([tk]) => (evals[tk] || (workerTasks[w]?.[tk]?.count > 0 ? '○' : '')) === '○').length;
+                                const circleCountForWorker = allTaskEntries.filter(([tk]) => getEffectiveVal(w, tk) === '○').length;
                                 const pct = totalTasks > 0 ? Math.round((circleCountForWorker / totalTasks) * 100) : 0;
                                 const pctColor = pct >= 70 ? '#4ade80' : (pct >= 30 ? '#fde047' : '#fca5a5');
                                 return `
@@ -193,10 +227,12 @@
                     </thead>
                     <tbody>
                         ${allTaskEntries.map(([taskKey, info]) => {
-                            const circleCount = workers.filter(w => ((skillEvals[w] || {})[taskKey] || (workerTasks[w]?.[taskKey]?.count > 0 ? '○' : '')) === '○').length;
+                            const circleCount = workers.filter(w => getEffectiveVal(w, taskKey) === '○').length;
                             let rowBg = '#ffffff'; 
                             let labelSuffix = '';
-                            if (circleCount === 0) {
+                            if (info.guideId != null && !workers.some(w => getEffectiveVal(w, taskKey))) {
+                                labelSuffix = '<span class="badge">未評価</span>';
+                            } else if (circleCount === 0) {
                                 rowBg = '#ffcbd1'; // Denser Rose/Red
                                 labelSuffix = ' <span style="color:#e11d48; font-size:0.6rem; border:1px solid #e11d48; padding:0 2px; border-radius:2px; font-weight:900; background:#fff; white-space:nowrap;"><i class="fa-solid fa-triangle-exclamation"></i> リスク</span>';
                             } else if (circleCount === 1) {
@@ -207,31 +243,31 @@
                             <tr style="background:${rowBg}; border-bottom:1px solid var(--border); transition: background 0.2s;">
                                 <td style="padding:8px 14px; vertical-align:middle; position:sticky; left:0; z-index:50; background:inherit; border-right:1px solid var(--border); width:320px; min-width:320px; max-width:320px;">
                                     <div style="font-weight:700; font-size:0.82rem; color:${info.color}; display:flex; flex-wrap:wrap; align-items:center; gap:4px;">
-                                        <span style="white-space:normal; line-height:1.2; cursor:pointer; text-decoration:underline;" onclick="app.switchView('history'); document.getElementById('hist-filter-machine').value='${info.machineId || ''}'; document.getElementById('global-search').value='${info.label.split('__')[0].replace(/'/g,"\\'") }'; app.renderHistory();">${this.highlightText(info.label, this.skillSearchQuery)}</span>
+                                        ${info.guideId != null ? `<button type="button" class="history-inline-action" data-guide-id="${this.escapeHtml(info.guideId)}" onclick="app.openGuideModal(this.dataset.guideId)">${highlight(info.label)}</button>` :
+                                            `<span style="white-space:normal; line-height:1.2; cursor:pointer; text-decoration:underline;" onclick="app.switchView('history'); document.getElementById('hist-filter-machine').value='${actionArg(info.machineId ?? '')}'; document.getElementById('global-search').value='${actionArg(info.label.split('__')[0])}'; app.renderHistory();">${highlight(info.label)}</span>`}
                                         ${labelSuffix}
                                     </div>
                                     <div style="font-size:0.65rem; color:var(--text-light); white-space:nowrap; margin-top:2px;">
-                                        ${this.getLineBadge(info.lineNo)}${this.highlightText(info.machine, this.skillSearchQuery)} [<span style="color:#ea580c; font-weight:700; cursor:pointer; text-decoration:underline; ${this.skillModelFilter === info.model ? 'background:#ffedd5; padding:0 4px; border-radius:4px; outline:1px solid #ea580c;' : ''}" onclick="app.toggleSkillModelFilter('${info.model || ''}')" title="型式フィルタ">${this.highlightText(info.model || '-', this.skillSearchQuery)}</span>]
+                                        ${this.getLineBadge(info.lineNo)}${highlight(info.machine)} [<span style="color:#ea580c; font-weight:700; cursor:pointer; text-decoration:underline; ${this.skillModelFilter === info.model ? 'background:#ffedd5; padding:0 4px; border-radius:4px; outline:1px solid #ea580c;' : ''}" onclick="app.toggleSkillModelFilter('${actionArg(info.model || '')}')" title="型式フィルタ">${highlight(info.model || '-')}</span>]
                                     </div>
                                 </td>
                                 <td style="padding:8px 14px; vertical-align:middle; position:sticky; left:320px; z-index:50; background:inherit; border-right:1px solid var(--border); width:350px; min-width:350px; max-width:350px;">
-                                    <div style="font-size:0.75rem; color:${info.isManual ? '#7c3aed' : 'var(--text-main)'}; font-weight:${info.isManual ? '700' : '400'}; line-height:1.3; white-space:pre-wrap; word-break:break-all;">${this.highlightText(info.latestNotes, this.skillSearchQuery)}</div>
+                                    <div style="font-size:0.75rem; color:${info.isManual ? '#7c3aed' : 'var(--text-main)'}; font-weight:${info.isManual ? '700' : '400'}; line-height:1.3; white-space:pre-wrap; word-break:break-all;">${highlight(info.latestNotes)}</div>
                                 </td>
                                 <td style="padding:8px 4px; text-align:center; vertical-align:middle; border-right:1px solid var(--border);">
-                                    <button class="secondary-btn" style="padding:2px 4px; font-size:0.6rem; color:var(--text-light); border-radius:4px;" onclick="app.archiveSkillTask('${taskKey.replace(/'/g, "\\'")}', '${info.label} [${info.machine}]', ${!!info.isManual})">
+                                    <button class="secondary-btn" style="padding:2px 4px; font-size:0.6rem; color:var(--text-light); border-radius:4px;" onclick="app.archiveSkillTask('${actionArg(taskKey)}', '${actionArg(`${info.label} [${info.machine}]`)}', ${!!info.isManual})">
                                         <i class="fa-solid fa-eye-slash"></i>
                                     </button>
                                 </td>
                                 ${workers.map(w => {
-                                    const wInfo = workerTasks[w]?.[taskKey];
-                                    const val = (skillEvals[w] || {})[taskKey] || (wInfo?.count > 0 ? '○' : '');
+                                    const val = getEffectiveVal(w, taskKey);
                                     return `
                                         <td style="padding:6px 1px; text-align:center; vertical-align:middle; transition:background.2s; border-right:1px solid #0000000a;">
                                             <div style="display:flex; flex-direction:column; align-items:center; justify-content:center; gap:2px; min-height:45px;">
 <div class="skill-toggle-group ${this.skillFitAll ? 'skill-toggle-group-fit' : ''}">
-<button type="button" class="skill-chip ${val==='○'?'active':''}" data-val="○" onclick="app.saveSkillEval('${w}', '${taskKey.replace(/'/g,"\\'")}', '○')" title="単独可能" aria-label="${w}：単独可能">○</button>
-<button type="button" class="skill-chip ${val==='△'?'active':''}" data-val="△" onclick="app.saveSkillEval('${w}', '${taskKey.replace(/'/g,"\\'")}', '△')" title="要サポート" aria-label="${w}：要サポート">△</button>
-<button type="button" class="skill-chip ${val==='✕'?'active':''}" data-val="✕" onclick="app.saveSkillEval('${w}', '${taskKey.replace(/'/g,"\\'")}', '✕')" title="未習得" aria-label="${w}：未習得">✕</button>
+<button type="button" class="skill-chip ${val==='○'?'active':''}" data-val="○" onclick="app.saveSkillEval('${actionArg(w)}', '${actionArg(taskKey)}', '○')" title="単独可能" aria-label="${this.escapeHtml(w)}：単独可能">○</button>
+<button type="button" class="skill-chip ${val==='△'?'active':''}" data-val="△" onclick="app.saveSkillEval('${actionArg(w)}', '${actionArg(taskKey)}', '△')" title="要サポート" aria-label="${this.escapeHtml(w)}：要サポート">△</button>
+<button type="button" class="skill-chip ${val==='✕'?'active':''}" data-val="✕" onclick="app.saveSkillEval('${actionArg(w)}', '${actionArg(taskKey)}', '✕')" title="未習得" aria-label="${this.escapeHtml(w)}：未習得">✕</button>
                                                 </div>
                                                 ${firstRespondersMap[taskKey]?.has(w) ? `<div style="font-size:${this.skillFitAll ? '0.45rem' : '0.55rem'}; color:#0369a1; font-weight:800; background:#e0f2fe; padding:${this.skillFitAll ? '0 1px' : '1px 4px'}; border-radius:2px; white-space:nowrap; border:1px solid #bae6fd; line-height:1; transform:${this.skillFitAll ? 'scale(0.9)' : 'none'};">初回対応者</div>` : ''}
                                             </div>
@@ -246,7 +282,6 @@
 
         container.innerHTML += `<div id="skill-stats-container" style="margin-top:40px;"></div>`;
 
-        this._lastSkillData = { workers, allTaskEntries, skillEvals, workerTasks };
         this.renderSkillStats();
     }
 
@@ -254,10 +289,8 @@
         const statsContainer = document.getElementById('skill-stats-drawer-content');
         if (!statsContainer) return;
         
-        const { workers, allTaskEntries, skillEvals, workerTasks } = this._lastSkillData || {};
+        const { workers, allTaskEntries, getEffectiveVal } = this._lastSkillData || {};
         if (!workers) return;
-
-        const getEffectiveVal = (w, tk) => (skillEvals[w] || {})[tk] || (workerTasks[w]?.[tk]?.count > 0 ? '○' : '');
 
         const totalTasks = allTaskEntries.length;
         const coveredTasks = allTaskEntries.filter(([tk]) => workers.some(w => getEffectiveVal(w, tk) === '○')).length;
@@ -293,13 +326,14 @@
         `;
     }
 
-    archiveSkillTask(taskKey, label, isManual = false) {
+    async archiveSkillTask(taskKey, label, isManual = false) {
         if (isManual) {
             if (confirm(`手動登録したスキル「${label}」を完全に削除しますか？`)) {
-                let manualSkills = JSON.parse(localStorage.getItem('manualSkills') || '[]');
-                manualSkills = manualSkills.filter(ms => ms.id !== taskKey);
-                localStorage.setItem('manualSkills', JSON.stringify(manualSkills));
-                this.renderWorkers();
+                if (await this.saveDepartmentSkillChange(dept => {
+                    dept.manualSkills = (dept.manualSkills || []).filter(ms => ms.id !== taskKey);
+                    for (const ratings of Object.values(dept.skillEvaluations || {})) delete ratings[taskKey];
+                    if (dept.skillEvaluationHistory) dept.skillEvaluationHistory = dept.skillEvaluationHistory.filter(change => change.taskKey !== taskKey);
+                })) this.renderWorkers();
             }
         } else {
             if (confirm(`「${label}」をスキルマップから除外（非表示）しますか？\n（管理画面から復元することも可能です）`)) {
@@ -368,19 +402,19 @@
         });
     }
 
-    saveManualSkill() {
+    async saveManualSkill() {
+        if (this._savingManualSkill) return;
         const label = document.getElementById('ms-label').value.trim();
         const machine = document.getElementById('ms-machine').value.trim() || '共通';
         const model = document.getElementById('ms-model').value.trim() || '-';
         const lineNo = document.getElementById('ms-line-no').value;
         const category = document.getElementById('ms-category').value;
-        const machineCategory = this.getCategoryFromModalInput('ms-');
+        const { name: machineCategory, isNew: newCategory } = this.readMachineCategoryInput('ms-');
         const notes = document.getElementById('ms-notes').value.trim();
 
         if (!label) return alert('スキル名を入力してください');
 
-        let manualSkills = JSON.parse(localStorage.getItem('manualSkills') || '[]');
-        manualSkills.push({
+        const skill = {
             id: 'm_' + Date.now(),
             label,
             machine,
@@ -390,28 +424,44 @@
             notes,
             category,
             isManual: true
-        });
-
-        localStorage.setItem('manualSkills', JSON.stringify(manualSkills));
+        };
+        this._savingManualSkill = true;
+        try {
+            if (!await this.saveDepartmentSkillChange(dept => {
+                if (newCategory) store.addMachineCategory(machineCategory);
+                (dept.manualSkills ??= []).push(skill);
+            })) return;
+        } finally { this._savingManualSkill = false; }
         this.closeModal();
         this.renderWorkers();
     }
 
-    saveSkillEval(worker, taskKey, val) {
-        const SKILL_KEY = 'skillEvaluations';
-        let evals = {};
-        try { evals = JSON.parse(localStorage.getItem(SKILL_KEY) || '{}'); } catch(e) {}
-        if (!evals[worker]) evals[worker] = {};
-        
-        // Toggle logic
-        if (evals[worker][taskKey] === val) {
-            delete evals[worker][taskKey];
-        } else {
-            evals[worker][taskKey] = val;
+    async saveDepartmentSkillChange(change) {
+        const departmentId = store.data.currentDepartmentId;
+        try {
+            await store.runAtomicSaveBatch(() => {
+                if (departmentId !== store.data.currentDepartmentId) throw new Error('部署を選び直してください。');
+                change(store.activeData);
+            });
+            return departmentId === store.data.currentDepartmentId;
+        } catch (error) {
+            this.showToast?.(`スキルを保存できませんでした。${error.message}`, 'error');
+            return false;
         }
-        
-        localStorage.setItem(SKILL_KEY, JSON.stringify(evals));
-        this.renderWorkers();
+    }
+
+    async saveSkillEval(worker, taskKey, val) {
+        if (await this.saveDepartmentSkillChange(dept => {
+            if (store.isWorkerDeleted(worker)) throw new Error('この作業者は削除されています。');
+            if (dept.deletedSkillKeys?.includes(taskKey)) throw new Error('このスキル項目は削除されています。');
+            MaintenanceStore.initializeSkillEvaluationHistory(dept, store.data.settings?.lastSuccessfulSaveAt);
+            const evaluations = dept.skillEvaluations || {};
+            const ratings = Object.hasOwn(evaluations, worker) ? { ...evaluations[worker] } : {};
+            if (ratings[taskKey] === val) delete ratings[taskKey];
+            else ratings[taskKey] = val;
+            dept.skillEvaluations = { ...evaluations, [worker]: ratings };
+            MaintenanceStore.recordSkillEvaluation(dept, worker, taskKey, Object.hasOwn(ratings, taskKey) ? ratings[taskKey] : '');
+        })) this.renderWorkers();
     }
 
     setSkillSortMode(mode) {
@@ -458,7 +508,7 @@
         const ctx = document.getElementById(canvasId);
         if (!ctx) return;
 
-        const { workers, allTaskEntries, skillEvals, workerTasks } = this._lastSkillData || {};
+        const { workers, allTaskEntries, skillEvals, workerTasks, getEffectiveVal } = this._lastSkillData || {};
         if (!allTaskEntries) return;
 
         const catLabels = { 
@@ -471,11 +521,6 @@
         };
         const categories = Object.keys(catLabels);
         
-        const getEffectiveVal = (targetWorker, taskKey) => {
-            const manual = (skillEvals[targetWorker] || {})[taskKey];
-            if (manual) return manual;
-            return workerTasks?.[targetWorker]?.[taskKey]?.count > 0 ? '○' : '';
-        };
         const getPoint = (val) => {
             if (val === '○') return 1.0;
             if (val === '△') return 0.5;
@@ -600,67 +645,54 @@
         this.renderWorkers();
     }
 
+    getSkillTrendData(selectedWorker, now = new Date()) {
+        const { workers, workerTasks, allTaskEntries, skillEvals } = this._lastSkillData;
+        const targetWorkers = selectedWorker ? [selectedWorker] : workers;
+        const ratings = new Map(targetWorkers.map(worker => [worker, new Map()]));
+        const snapshot = { skillEvaluations: skillEvals, skillEvaluationHistory: store.activeData.skillEvaluationHistory };
+        MaintenanceStore.initializeSkillEvaluationHistory(snapshot, store.data.settings?.lastSuccessfulSaveAt);
+        const changes = [...(snapshot.skillEvaluationHistory || [])].sort((a, b) => a.date.localeCompare(b.date));
+        const firstRating = new Map();
+        for (const change of changes) {
+            if (!firstRating.has(change.taskKey)) firstRating.set(change.taskKey, change.date);
+        }
+        const today = this.getLocalDateString(now);
+        const dataPoints = [];
+        let nextChange = 0;
+        for (let offset = 11; offset >= 0; offset--) {
+            const monthEnd = new Date(now.getFullYear(), now.getMonth() - offset + 1, 0);
+            const asOf = offset === 0 ? today : this.getLocalDateString(monthEnd);
+            while (nextChange < changes.length && changes[nextChange].date <= asOf) {
+                const { worker, taskKey, value } = changes[nextChange++];
+                ratings.get(worker)?.set(taskKey, value);
+            }
+            let total = 0, experienced = 0, qualified = 0;
+            for (const [key, info] of allTaskEntries) {
+                const firstEvaluation = firstRating.get(key);
+                if ((info.availableSince || today) > asOf && (!firstEvaluation || firstEvaluation > asOf)) continue;
+                total++;
+                let hasExperience = false, canWorkAlone = false;
+                for (const worker of targetWorkers) {
+                    const first = workerTasks[worker]?.[key]?.firstDate;
+                    const worked = !!first && first <= asOf;
+                    const evaluation = ratings.get(worker).get(key);
+                    hasExperience ||= worked;
+                    canWorkAlone ||= evaluation ? ['○', '◯', '〇'].includes(evaluation) : worked;
+                    if (hasExperience && canWorkAlone) break;
+                }
+                if (hasExperience) experienced++;
+                if (canWorkAlone) qualified++;
+            }
+            const rate = count => total ? Number((100 * count / total).toFixed(1)) : null;
+            dataPoints.push({ label: `${monthEnd.getMonth() + 1}月`, experience: rate(experienced), qualified: rate(qualified) });
+        }
+        return dataPoints;
+    }
+
     renderSkillTrendGraph(selectedWorker = null) {
-        const { workers, allTaskEntries, skillEvals } = this._lastSkillData || {};
-        if (!workers || !allTaskEntries || !skillEvals) return;
-
-        const history = store.getHistory();
-        
-        // Find the earliest global history date as the "start of system"
-        let globalMinDate = null;
-        if (history.length > 0) {
-            const minStr = history.reduce((min, h) => (!min || h.date < min) ? h.date : min, "");
-            globalMinDate = new Date(minStr);
-            if (isNaN(globalMinDate.getTime())) globalMinDate = null;
-        }
-
-        const months = [];
-        const now = new Date();
-        for (let i = 11; i >= 0; i--) {
-            const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-            months.push(d);
-        }
-
-        const dataPoints = months.map(monthDate => {
-            const year = monthDate.getFullYear();
-            const month = monthDate.getMonth();
-            const lastDay = new Date(year, month + 1, 0); 
-            const monthEndStr = this.getLocalDateString(lastDay);
-
-            const count = allTaskEntries.filter(([taskKey, info]) => {
-                // 1. Check history (Historical growth)
-                const hasMatchHistory = history.some(h => {
-                    const hTaskKey = `${h.machineId}__${this.isPlannedHistory(h) ? (store.activeData.tasks.find(t=>t.id===h.taskId)?.content || h.taskContent || '定期メンテナンス') : (h.errorContent || h.notes || '突発対応')}`;
-                    if (hTaskKey !== taskKey || h.date > monthEndStr) return false;
-                    if (selectedWorker) return (h.workers || []).includes(selectedWorker);
-                    return (h.workers || []).length > 0;
-                });
-                if (hasMatchHistory) return true;
-
-                // 2. Check Static Evaluation (Self-evaluations or manual skills)
-                // We should only count these IF the month is >= system start OR skill creation
-                if (globalMinDate && lastDay < globalMinDate) {
-                    return false; // Skip if before system usage started
-                }
-
-                if (info.isManual) {
-                    const timestampStr = taskKey.split('_')[1];
-                    const createdAt = timestampStr ? new Date(parseInt(timestampStr)) : null;
-                    if (!createdAt || isNaN(createdAt.getTime()) || createdAt > lastDay) {
-                        return false; 
-                    }
-                }
-
-                if (selectedWorker) {
-                    return (skillEvals[selectedWorker] || {})[taskKey] === '○';
-                } else {
-                    return workers.some(w => (skillEvals[w] || {})[taskKey] === '○');
-                }
-            }).length;
-
-            const rate = allTaskEntries.length > 0 ? (count / allTaskEntries.length * 100).toFixed(1) : 0;
-            return { label: `${month + 1}月`, value: parseFloat(rate) };
-        });
+        if (!this._lastSkillData) return;
+        const { workers } = this._lastSkillData;
+        const dataPoints = this.getSkillTrendData(selectedWorker);
 
         this.openModal('skill-trend', `スキル習得の成長推移 (${selectedWorker || 'チーム全体'})`, () => {
             const content = document.getElementById('modal-content');
@@ -681,7 +713,7 @@
                     ${workerBtns}
                 </div>
                 <div style="background:var(--primary-light); color:var(--primary); padding:10px; border-radius:8px; margin-bottom:20px; font-size:0.75rem; font-weight:700; line-height:1.4;">
-                    <i class="fa-solid fa-circle-info"></i> ${(selectedWorker ? `<b>${selectedWorker}</b> さんが` : 'チーム全体で')} 過去に実施経験のある項目の割合（経験ベースの習熟率）を表示しています。
+                    <i class="fa-solid fa-circle-info"></i> 各月末（今月は今日）の対象スキルのうち、実施経験がある割合と、単独で作業できる割合です。単独可否はその時点の評価を使い、個別評価が未設定の項目は実施経験から判定します。
                 </div>
                 <div style="height:350px; width:100%;">
                     <canvas id="skillTrendChart"></canvas>
@@ -693,28 +725,18 @@
                 type: 'line',
                 data: {
                     labels: dataPoints.map(d => d.label),
-                    datasets: [{
-                        label: '習熟率 / カバー率 (%)',
-                        data: dataPoints.map(d => d.value),
-                        borderColor: selectedWorker ? '#7c3aed' : '#2563eb',
-                        backgroundColor: selectedWorker ? 'rgba(124, 58, 237, 0.1)' : 'rgba(37, 99, 235, 0.1)',
-                        borderWidth: 3,
-                        pointRadius: 5,
-                        pointBackgroundColor: selectedWorker ? '#7c3aed' : '#2563eb',
-                        tension: 0.3,
-                        fill: true
-                    }]
+                    datasets: [
+                        { label: '実施経験率', data: dataPoints.map(d => d.experience), borderColor: '#2563eb', pointStyle: 'circle' },
+                        { label: '単独可能率', data: dataPoints.map(d => d.qualified), borderColor: '#7c3aed', borderDash: [6, 4], pointStyle: 'triangle' }
+                    ]
                 },
                 options: {
                     responsive: true,
                     maintainAspectRatio: false,
                     plugins: {
-                        legend: { display: false },
-                        datalabels: {
-                            align: 'top',
-                            formatter: (v) => v + '%',
-                            font: { weight: 'bold', size: 11 }
-                        }
+                        legend: { display: true, labels: { usePointStyle: true } },
+                        tooltip: { callbacks: { label: ctx => `${ctx.dataset.label}  ${ctx.parsed.y}%` } },
+                        datalabels: { display: false }
                     },
                     scales: {
                         y: {

@@ -227,8 +227,8 @@
             || dataToLoad
             || {};
         const currentDept = store.activeData || {};
-        const skillEvaluations = imported.skillEvaluations || {};
-        const manualSkills = imported.manualSkills || [];
+        const skillEvaluations = incomingDept.skillEvaluations || imported.skillEvaluations || {};
+        const manualSkills = incomingDept.manualSkills || imported.manualSkills || [];
         const skillEvalCount = Object.values(skillEvaluations || {}).reduce((sum, evals) => sum + Object.keys(evals || {}).length, 0);
         const countDept = (dept) => ({
             machines: (dept.machines || []).length,
@@ -247,10 +247,8 @@
             || '不明';
         const currentDeptName = store.data.departments.find(d => String(d.id) === String(currentDeptId))?.name || '現在の部署';
         const deptNameMismatch = !!(incomingDeptName && currentDeptName && incomingDeptName !== '不明' && currentDeptName !== '現在の部署' && incomingDeptName !== currentDeptName);
-        let currentSkillEvaluations = {};
-        let currentManualSkills = [];
-        try { currentSkillEvaluations = JSON.parse(localStorage.getItem('skillEvaluations') || '{}'); } catch (e) {}
-        try { currentManualSkills = JSON.parse(localStorage.getItem('manualSkills') || '[]'); } catch (e) {}
+        const currentSkillEvaluations = currentDept.skillEvaluations || {};
+        const currentManualSkills = currentDept.manualSkills || [];
         const currentSkillEvalCount = Object.values(currentSkillEvaluations || {}).reduce((sum, evals) => sum + Object.keys(evals || {}).length, 0);
         let typeLabel = mediaBackup.present ? '音声・動画を含む完全バックアップ' : '全データJSON';
         let dangerLabel = '現在の全データを置き換えます';
@@ -995,9 +993,11 @@
         if (wtMemo) {
             const deptId = store.data.currentDepartmentId || 'default';
             const memoKey = `worktime_memo_${deptId}`;
-            wtMemo.value = localStorage.getItem(memoKey) || '';
+            wtMemo.value = localStorage.getItem(memoKey) ?? store.activeData.worktimeMemo ?? '';
             wtMemo.addEventListener('input', (e) => {
+                if (store.data.currentDepartmentId !== deptId) return;
                 localStorage.setItem(memoKey, e.target.value);
+                store.activeData.worktimeMemo = e.target.value;
             });
         }
 

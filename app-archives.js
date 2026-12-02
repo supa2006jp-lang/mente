@@ -1,6 +1,13 @@
 ﻿(function () {
     if (typeof MaintenanceApp === 'undefined') return;
 
+    const pendingOperationKey = 'maintenance_pending_admin_operation';
+
+    function hasLogTarget(data, target) {
+        const records = target.view === 'machine' ? data?.machines : data?.history;
+        return records?.some(item => String(item.id) === String(target.id) && (target.view !== 'guide' || !!item.guide));
+    }
+
     class MaintenanceAppArchiveMethods extends MaintenanceApp {
     archiveWorkerFromWorktime(name) {
         if (confirm(`${name}さんをアーカイブしますか？\n（スキルマップに表示されなくなります。過去の作業実績は「旧作業者合計」に含まれます）`)) {
@@ -22,6 +29,10 @@
             archivedWorkers: [],
             archivedTasks: [],
             archivedParts: [],
+            deletedPartKeys: [],
+            skillEvaluations: {},
+            manualSkills: [],
+            worktimeMemo: '',
             archivedMaintenanceTasks: [],
             archivedGuides: [],
             machineCategories: [],
@@ -58,21 +69,14 @@
     }
 
     getCurrentWorkerNames() {
-        const workerSet = new Set();
-        (store.getHistory({}) || []).forEach(h => {
-            (Array.isArray(h.workers) ? h.workers : []).forEach(w => {
-                const name = String(w || '').trim();
-                if (name) workerSet.add(name);
-            });
-        });
-        return Array.from(workerSet).sort((a, b) => a.localeCompare(b, 'ja'));
+        return store.getWorkers().sort((a, b) => a.localeCompare(b, 'ja'));
     }
 
     createInitialDepartmentData(mode = 'empty') {
         const data = this.createEmptyDepartmentData();
         const active = store.activeData || {};
         if (mode === 'keep_current_dept') {
-            return JSON.parse(JSON.stringify(active));
+            return JSON.parse(JSON.stringify(store.getDepartmentBackupData(store.data.currentDepartmentId, active)));
         }
         if (mode === 'keep_machines') {
             data.machines = JSON.parse(JSON.stringify(active.machines || [])).map(m => ({ ...m, deleted: false }));
@@ -95,53 +99,8 @@
     }
 
     getCurrentDeptSkillExportData() {
-        const active = store.activeData || {};
-        const tasks = active.tasks || [];
-        const histories = (active.history || []).filter(h => h.isFirstTime !== false && !h.hideFromSkillMap);
-        const validKeys = new Set();
-        histories.forEach(h => {
-            const content = this.isPlannedHistory(h)
-                ? (tasks.find(t => String(t.id) === String(h.taskId))?.content || h.taskContent || '定期メンテナンス')
-                : (h.errorContent || h.notes || '突発対応');
-            validKeys.add(`${h.machineId}__${content}`);
-        });
-
-        const machines = active.machines || [];
-        const machineNames = new Set(machines.map(m => MaintenanceStore.toHalfWidthLower(m.name || '')).filter(Boolean));
-        const machineModels = new Set(machines.map(m => MaintenanceStore.toHalfWidthLower(m.model || '')).filter(Boolean));
-        const machineCategories = new Set([
-            ...(active.machineCategories || []),
-            ...machines.map(m => m.category).filter(Boolean)
-        ].map(v => MaintenanceStore.toHalfWidthLower(v)));
-        const lineNos = new Set(machines.map(m => String(m.lineNo || '')).filter(Boolean));
-
-        let manualSkills = [];
-        try { manualSkills = JSON.parse(localStorage.getItem('manualSkills') || '[]'); } catch (e) {}
-        const keptManualSkills = manualSkills.filter(ms => {
-            const machine = MaintenanceStore.toHalfWidthLower(ms.machine || '');
-            const model = MaintenanceStore.toHalfWidthLower(ms.model || '');
-            const category = MaintenanceStore.toHalfWidthLower(ms.machineCategory || '');
-            const lineNo = String(ms.lineNo || '');
-            if (machine && machineNames.has(machine)) return true;
-            if (model && machineModels.has(model)) return true;
-            if (category && machineCategories.has(category)) return true;
-            if (lineNo && lineNos.has(lineNo)) return true;
-            return !machine && !model && !category && !lineNo;
-        });
-        keptManualSkills.forEach(ms => validKeys.add(ms.id));
-
-        let skillEvaluations = {};
-        try { skillEvaluations = JSON.parse(localStorage.getItem('skillEvaluations') || '{}'); } catch (e) {}
-        const filteredEvaluations = {};
-        Object.entries(skillEvaluations || {}).forEach(([worker, evals]) => {
-            const kept = {};
-            Object.entries(evals || {}).forEach(([taskKey, value]) => {
-                if (validKeys.has(taskKey)) kept[taskKey] = value;
-            });
-            if (Object.keys(kept).length) filteredEvaluations[worker] = kept;
-        });
-
-        return { skillEvaluations: filteredEvaluations, manualSkills: keptManualSkills };
+        const { skillEvaluations = {}, manualSkills = [] } = store.activeData;
+        return { skillEvaluations, manualSkills };
     }
 
     getBrokenDataReport() {
@@ -154,21 +113,19 @@
         const machineIds = new Set(machines.map(m => String(m.id)));
 
         const skillKeys = new Set();
+        const tasksById = new Map(tasks.map(task => [String(task.id), task]));
         histories.filter(h => h.isFirstTime !== false && !h.hideFromSkillMap).forEach(h => {
-            const content = this.isPlannedHistory(h)
-                ? (tasks.find(t => String(t.id) === String(h.taskId))?.content || h.taskContent || '定期メンテナンス')
-                : (h.errorContent || h.notes || '突発対応');
-            skillKeys.add(`${h.machineId}__${content}`);
+            skillKeys.add(this.getHistorySkillItem(h, tasksById).key);
         });
-        let manualSkills = [];
-        try { manualSkills = JSON.parse(localStorage.getItem('manualSkills') || '[]'); } catch (e) {}
+        const manualSkills = active.manualSkills || [];
         manualSkills.forEach(ms => skillKeys.add(ms.id));
 
         return {
             archivedMaintenanceTasks: (active.archivedMaintenanceTasks || []).filter(id => !taskIds.has(String(id))),
             archivedGuides: (active.archivedGuides || []).filter(id => !historyIds.has(String(id))),
             archivedTasks: (active.archivedTasks || []).filter(key => !skillKeys.has(String(key))),
-            missingMachineHistories: histories.filter(h => !h.isManualGuide && h.machineId && !machineIds.has(String(h.machineId))).map(h => h.id)
+            missingMachineHistories: histories.filter(h => !h.isManualGuide && h.machineId != null && h.machineId !== ''
+                && this.isMissingHistoryMachine(h, machineIds.has(String(h.machineId)))).map(h => h.id)
         };
     }
 
@@ -373,10 +330,8 @@
     }
 
     getAdminDataCounts(data = store.activeData || {}) {
-        let skillEvaluations = {};
-        let manualSkills = [];
-        try { skillEvaluations = JSON.parse(localStorage.getItem('skillEvaluations') || '{}'); } catch (e) {}
-        try { manualSkills = JSON.parse(localStorage.getItem('manualSkills') || '[]'); } catch (e) {}
+        const skillEvaluations = data.skillEvaluations || {};
+        const manualSkills = data.manualSkills || [];
         const skillEvaluationCount = Object.values(skillEvaluations || {}).reduce((sum, evals) => sum + Object.keys(evals || {}).length, 0);
         return {
             machines: (data.machines || []).length,
@@ -399,7 +354,8 @@
 
     getAdminOperationLogs() {
         try {
-            return JSON.parse(localStorage.getItem(this.getAdminOperationLogKey()) || '[]');
+            const logs = JSON.parse(localStorage.getItem(this.getAdminOperationLogKey()) || '[]');
+            return Array.isArray(logs) ? logs.filter(log => log && typeof log === 'object') : [];
         } catch (e) {
             return [];
         }
@@ -409,17 +365,30 @@
         localStorage.setItem(this.getAdminOperationLogKey(), JSON.stringify((logs || []).slice(0, 80)));
     }
 
-    recordAdminOperationLog(type, title, detail = '', target = {}) {
+    recordAdminOperationLog(type, title, detail = '', target = {}, departmentId = store.data.currentDepartmentId) {
         const logs = this.getAdminOperationLogs();
         logs.unshift({
             id: `op_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
             at: new Date().toISOString(),
+            departmentId,
+            departmentName: store.data.departments.find(d => String(d.id) === String(departmentId))?.name || '',
             type,
             title,
             detail,
             target
         });
         this.saveAdminOperationLogs(logs);
+    }
+
+    getAdminOperationLogDepartment(log) {
+        const departments = store.data.departments;
+        if (log.departmentId != null) return departments.find(d => String(d.id) === String(log.departmentId));
+        const target = log.target || {};
+        if (target.id != null && ['guide', 'history', 'machine'].includes(target.view)) {
+            const owners = departments.filter(d => hasLogTarget(store.data.deptData[d.id], target));
+            return owners.length === 1 ? owners[0] : null;
+        }
+        return departments.length === 1 ? departments[0] : null;
     }
 
     clearAdminOperationLogs() {
@@ -510,16 +479,22 @@
                     ${logs.length ? `<button class="secondary-btn" onclick="app.clearAdminOperationLogs()">ログを消去</button>` : ''}
                 </div>
                 <div class="admin-operation-list">
-                    ${logs.length === 0 ? '<p>まだ操作ログはありません。</p>' : logs.slice(0, 10).map(log => `
-                        <button type="button" class="admin-operation-item ${this.escapeHtml(log.type || '')}" onclick="app.openAdminOperationLogTarget('${this.escapeJs(log.id)}')">
+                    ${logs.length === 0 ? '<p>まだ操作ログはありません。</p>' : logs.slice(0, 10).map(log => {
+                        const department = this.getAdminOperationLogDepartment(log);
+                        const isBackup = log.target?.tab === 'backup';
+                        const canOpen = isBackup || !!department;
+                        const label = isBackup ? '全体' : department?.name || (log.departmentId != null
+                            ? `${log.departmentName || '操作元の部署'}（削除済み）` : '操作元の部署を特定できません');
+                        return `
+                        <button type="button" class="admin-operation-item ${this.escapeHtml(log.type || '')}" data-log-id="${this.escapeHtml(log.id)}" onclick="app.openAdminOperationLogTarget(this.dataset.logId)" ${canOpen ? '' : 'disabled'}>
                             <i class="fa-solid ${log.type === 'delete' ? 'fa-trash-can' : (log.type === 'repair' ? 'fa-broom' : (log.type === 'archive' ? 'fa-box-archive' : 'fa-arrow-rotate-left'))}"></i>
                             <div>
                                 <b>${this.escapeHtml(log.title || '-')}</b>
-                                <span>${this.escapeHtml(this.formatAdminBackupTime(log.at))}${log.detail ? ` / ${this.escapeHtml(log.detail)}` : ''}</span>
+                                <span>${this.escapeHtml(label)} / ${this.escapeHtml(this.formatAdminBackupTime(log.at))}${log.detail ? ` / ${this.escapeHtml(log.detail)}` : ''}</span>
                             </div>
-                            <small><i class="fa-solid fa-arrow-up-right-from-square"></i></small>
-                        </button>
-                    `).join('')}
+                            ${canOpen ? '<small><i class="fa-solid fa-arrow-up-right-from-square"></i></small>' : ''}
+                        </button>`;
+                    }).join('')}
                 </div>
             </div>
         `;
@@ -548,26 +523,58 @@
         });
     }
 
-    openAdminOperationLogTarget(id) {
+    resumeAdminOperationLog() {
+        let pending;
+        try {
+            pending = JSON.parse(sessionStorage.getItem(pendingOperationKey) || 'null');
+            if (pending) sessionStorage.removeItem(pendingOperationKey);
+        } catch (_) { return; }
+        if (!pending || String(pending.departmentId) !== String(store.data.currentDepartmentId)) return;
+        const log = this.findAdminOperationLog(pending.id);
+        if (log && String(this.getAdminOperationLogDepartment(log)?.id) === String(pending.departmentId)) {
+            return this.openAdminOperationLogTarget(log.id);
+        }
+    }
+
+    async openAdminOperationLogTarget(id) {
+        if (this._modalSaveInProgress || this._departmentDeleteInProgress) return;
         const log = this.findAdminOperationLog(id);
         if (!log) return;
         const target = log.target || {};
-        if (target.view === 'history' && target.id) {
+        if (target.tab !== 'backup') {
+            const department = this.getAdminOperationLogDepartment(log);
+            if (!department) return this.showToast('操作元の部署を特定できません。', 'warning');
+            if (target.view && target.id != null && !hasLogTarget(store.data.deptData[department.id], target)) {
+                return this.showToast('操作元の部署に対象の記録が見つかりません。', 'warning');
+            }
+            if (String(department.id) !== String(store.data.currentDepartmentId)) {
+                this._modalSaveInProgress = true;
+                try {
+                    sessionStorage.setItem(pendingOperationKey, JSON.stringify({ id: log.id, departmentId: department.id }));
+                    await this.persistDepartmentSelection(department.id);
+                } catch (error) {
+                    try { sessionStorage.removeItem(pendingOperationKey); } catch (_) {}
+                    this._modalSaveInProgress = false;
+                    return this.showToast(`操作元の部署を開けませんでした。${error.message} もう一度お試しください。`, 'error');
+                }
+                location.reload();
+                return;
+            }
+        }
+        if (target.view === 'history' && target.id != null) {
             this.closeModal();
             this.switchView('history');
-            setTimeout(() => this.openHistoryEditForm(target.id), 80);
-            return;
+            return this.openHistoryEditForm(target.id);
         }
-        if (target.view === 'guide' && target.id) {
+        if (target.view === 'guide' && target.id != null) {
             this.closeModal();
-            setTimeout(() => this.openGuideModal(target.id), 80);
-            return;
+            return this.openGuideModal(target.id);
         }
-        if (target.view === 'machine' && target.id) {
+        if (target.view === 'machine' && target.id != null) {
             this.closeModal();
-            setTimeout(() => this.openMachineModal(target.id), 80);
-            return;
+            return this.openMachineModal(target.id);
         }
+        if (document.getElementById('modal-container')?.dataset.modalType !== 'workers-maint') this.openWorkerMaintenance();
         if (target.tab) {
             this.setAdminManagementTab(target.tab);
             const search = document.getElementById('admin-management-search');
@@ -581,14 +588,12 @@
         if (history) {
             this.closeModal();
             this.switchView('history');
-            setTimeout(() => this.openHistoryEditForm(history.id), 80);
-            return;
+            return this.openHistoryEditForm(history.id);
         }
         const machine = this.findMachineByLogDetail(log.detail);
         if (machine) {
             this.closeModal();
-            setTimeout(() => this.openMachineModal(machine.id), 80);
-            return;
+            return this.openMachineModal(machine.id);
         }
         this.setAdminManagementTab(log.title?.includes('サジェスト') ? 'suggest' : (log.title?.includes('バックアップ') ? 'backup' : 'archive'));
         const search = document.getElementById('admin-management-search');
@@ -970,16 +975,7 @@
     }
 
     renderWorkerMaintenanceModal() {
-        // Get all workers from history (including archived)
-        const history = store.getHistory({});
-        const workerSet = new Set();
-        history.forEach(h => {
-            const wList = Array.isArray(h.workers) ? h.workers : []; // Safety check
-            wList.forEach(w => {
-                if (typeof w === 'string') workerSet.add(w.trim());
-            });
-        });
-        const allWorkers = Array.from(workerSet).filter(Boolean).sort();
+        const allWorkers = store.getWorkers();
 
         this.openModal('workers-maint', '管理画面', () => {
             const body = document.getElementById('modal-content');
@@ -1052,20 +1048,21 @@
                             <tbody>
                                 ${allWorkers.map(w => {
                                     const isArchived = store.isWorkerArchived(w);
+                                    const workerArg = this.escapeHtml(this.escapeJs(w));
                                     return `
                                             <tr>
-                                                <td style="font-weight:700;">${w}</td>
+                                                <td style="font-weight:700;">${this.escapeHtml(w)}</td>
                                                 <td>
                                                     ${isArchived 
                                                         ? '<span style="color:var(--text-light); font-size:0.75rem;"><i class="fa-solid fa-box-archive"></i> アーカイブ済</span>' 
                                                         : '<span style="color:var(--success); font-size:0.75rem;"><i class="fa-solid fa-circle-check"></i> 有効</span>'}
                                                 </td>
                                                 <td style="display:flex; gap:6px;">
-                                                    <button class="${isArchived ? 'secondary-btn' : 'danger-btn'}" style="padding:4px 10px; font-size:0.75rem;" onclick="app.toggleWorkerArchive('${w}')">
+                                                    <button class="${isArchived ? 'secondary-btn' : 'danger-btn'}" style="padding:4px 10px; font-size:0.75rem;" onclick="app.toggleWorkerArchive('${workerArg}')">
                                                         ${isArchived ? '復元' : 'アーカイブ'}
                                                     </button>
                                                     ${isArchived ? `
-                                                        <button class="icon-btn" style="color:var(--danger); padding:4px;" title="完全削除" onclick="app.hardDeleteWorker('${w.replace(/'/g, "\\'")}')">
+                                                        <button class="icon-btn" style="color:var(--danger); padding:4px;" title="完全削除" onclick="app.hardDeleteWorker('${workerArg}')">
                                                             <i class="fa-solid fa-trash-can"></i>
                                                         </button>
                                                     ` : ''}
@@ -1096,7 +1093,7 @@
                                             <tr>
                                                 <td style="font-size:0.8rem; font-weight:700;">${m.name} <span style="font-weight:400; color:var(--text-light);">[${m.model || '-'}]</span></td>
                                                 <td style="display:flex; gap:6px;">
-                                                    <button class="secondary-btn" style="padding:4px 10px; font-size:0.75rem;" onclick="app.restoreMachine('${m.id}')">
+                                                    <button class="secondary-btn" style="padding:4px 10px; font-size:0.75rem;" data-restore-machine="${this.escapeHtml(m.id)}" onclick="app.restoreMachine(this.dataset.restoreMachine, this)">
                                                         復元
                                                     </button>
                                                     <button class="icon-btn" style="color:var(--danger); padding:4px;" title="完全削除" onclick="app.hardDeleteMachine('${m.id}', '${m.name.replace(/'/g, "\\'")}')">
@@ -1175,15 +1172,15 @@
                                 </thead>
                                 <tbody>
                                     ${(store.activeData.archivedTasks || []).length === 0 ? '<tr><td colspan="2" style="text-align:center; padding:20px; color:var(--text-light);">除外中の項目はありません</td></tr>' : store.activeData.archivedTasks.map(tk => {
-                                        const label = tk.split('__')[1] || '不明な作業';
+                                        const label = this.getArchivedSkillLabel(tk);
                                         return `
                                             <tr>
-                                                <td style="font-size:0.8rem; font-weight:700;">${label}</td>
+                                                <td style="font-size:0.8rem; font-weight:700;">${this.escapeHtml(label)}</td>
                                                 <td style="display:flex; gap:6px;">
-                                                    <button class="secondary-btn" style="padding:4px 10px; font-size:0.75rem;" onclick="app.toggleTaskArchive('${tk}')">
+                                                    <button class="secondary-btn" style="padding:4px 10px; font-size:0.75rem;" onclick="app.toggleTaskArchive('${this.escapeHtml(this.escapeJs(tk))}')">
                                                         復元
                                                     </button>
-                                                    <button class="icon-btn" style="color:var(--danger); padding:4px;" title="完全削除" onclick="app.hardDeleteTask('${tk}', '${label.replace(/'/g, "\\'")}')">
+                                                    <button class="icon-btn" style="color:var(--danger); padding:4px;" title="完全削除" onclick="app.hardDeleteTask('${this.escapeHtml(this.escapeJs(tk))}', '${this.escapeHtml(this.escapeJs(label))}')">
                                                         <i class="fa-solid fa-trash-can"></i>
                                                     </button>
                                                 </td>
@@ -1207,15 +1204,18 @@
                                 </thead>
                                 <tbody>
                                     ${(store.activeData.archivedParts || []).length === 0 ? '<tr><td colspan="2" style="text-align:center; padding:20px; color:var(--text-light);">アーカイブされた部品はありません</td></tr>' : store.activeData.archivedParts.map(key => {
-                                        const [name, model] = key.split('::');
+                                        const master = (store.activeData.partsMaster || []).find(p => `${p.name}::${p.model || ''}` === key);
+                                        const split = key.indexOf('::');
+                                        const name = master?.name ?? (split < 0 ? key : key.slice(0, split));
+                                        const model = master?.model ?? (split < 0 ? '' : key.slice(split + 2));
                                         return `
-                                            <tr>
-                                                <td style="font-size:0.8rem; font-weight:700;">${name} <span style="font-weight:400; color:var(--text-light);">[${model || '-'}]</span></td>
+                                            <tr data-name="${this.escapeHtml(name)}" data-model="${this.escapeHtml(model)}">
+                                                <td style="font-size:0.8rem; font-weight:700;">${this.escapeHtml(name)} <span style="font-weight:400; color:var(--text-light);">[${this.escapeHtml(model || '-')}]</span></td>
                                                 <td style="display:flex; gap:6px;">
-                                                    <button class="secondary-btn" style="padding:4px 10px; font-size:0.75rem;" onclick="app.togglePartArchive('${name.replace(/'/g, "\\'")}', '${(model || '').replace(/'/g, "\\'")}')">
+                                                    <button class="secondary-btn" style="padding:4px 10px; font-size:0.75rem;" onclick="app.togglePartArchive(this.closest('tr').dataset.name, this.closest('tr').dataset.model)">
                                                         復元
                                                     </button>
-                                                    <button class="icon-btn" style="color:var(--danger); padding:4px;" title="完全削除" onclick="app.hardDeletePart('${name.replace(/'/g, "\\'")}', '${(model || '').replace(/'/g, "\\'")}')">
+                                                    <button class="icon-btn" style="color:var(--danger); padding:4px;" title="完全削除" onclick="app.hardDeletePart(this.closest('tr').dataset.name, this.closest('tr').dataset.model)">
                                                         <i class="fa-solid fa-trash-can"></i>
                                                     </button>
                                                 </td>
@@ -1239,7 +1239,7 @@
                                 </thead>
                                 <tbody>
                                     ${(store.activeData.archivedMaintenanceTasks || []).length === 0 ? '<tr><td colspan="2" style="text-align:center; padding:20px; color:var(--text-light);">アーカイブされた周期設定はありません</td></tr>' : store.activeData.archivedMaintenanceTasks.map(id => {
-                                        const task = store.activeData.tasks.find(t => t.id === id);
+                                        const task = store.activeData.tasks.find(t => String(t.id) === String(id));
                                         const machine = task ? store.getMachines(true).find(m => m.id === task.machineId) : null;
                                         const label = task ? `${machine ? machine.name : '不明な機械'} / ${task.content}` : `データ消失 (ID: ${id})`;
                                         const safeId = this.escapeHtml(this.escapeJs(id));
@@ -1509,6 +1509,7 @@
     }
 
     toggleWorkerArchive(name) {
+        if (store.isWorkerDeleted(name)) return;
         const wasArchived = store.isWorkerArchived(name);
         store.toggleWorkerArchive(name);
         this.recordAdminOperationLog(wasArchived ? 'restore' : 'archive', wasArchived ? '作業者を復元' : '作業者をアーカイブ', name, { tab: 'archive', search: name });
@@ -1516,10 +1517,19 @@
         this.renderWorkers();
     }
 
+    getArchivedSkillLabel(key) {
+        const dept = store.activeData;
+        return (dept.tasks || []).find(task => task.skillKey === key)?.content
+            || (dept.history || []).find(h => h.skillKey === key)?.taskContent
+            || (dept.manualSkills || []).find(skill => skill.id === key)?.label
+            || key.split('__').slice(1).join('__') || key;
+    }
+
     toggleTaskArchive(tk) {
         const wasArchived = (store.activeData.archivedTasks || []).includes(tk);
         store.toggleTaskArchive(tk);
-        this.recordAdminOperationLog(wasArchived ? 'restore' : 'archive', wasArchived ? 'スキル項目を復元' : 'スキル項目をアーカイブ', tk.split('__')[1] || tk, { tab: 'archive', search: tk.split('__')[1] || tk });
+        const label = this.getArchivedSkillLabel(tk);
+        this.recordAdminOperationLog(wasArchived ? 'restore' : 'archive', wasArchived ? 'スキル項目を復元' : 'スキル項目をアーカイブ', label, { tab: 'archive', search: label });
         this.renderWorkerMaintenanceModal();
         this.renderWorkers();
     }
@@ -1531,8 +1541,9 @@
     }
 
     archivePart(name, model) {
-        if (confirm(`部品「${name} [${model}]」をアーカイブしますか？\n（分析画面の一覧から非表示になります。管理画面から復元可能です）`)) {
+        if (confirm(`部品「${name} [${model}]」をアーカイブしますか？\n新規作業の候補と部品一覧から外れます。過去の使用履歴は参照でき、管理画面から復元できます。`)) {
             store.togglePartArchive(name, model);
+            this.updateDataLists();
             this.recordAdminOperationLog('archive', '部品をアーカイブ', `${name} [${model || '-'}]`, { tab: 'archive', search: name });
             this.renderAnalysis();
         }
@@ -1553,6 +1564,7 @@
             this.closeModal(); // Close Machine Edit Modal
             this.renderMachines();
             this.renderCalendar();
+            if (this.currentView === 'dashboard') this.renderDashboard();
         }
     }
 
@@ -1570,12 +1582,13 @@
 
     toggleMaintenanceTaskArchive(id) {
         const task = store.activeData.tasks.find(t => String(t.id) === String(id));
-        const wasArchived = (store.activeData.archivedMaintenanceTasks || []).map(String).includes(String(id));
+        const wasArchived = store.isMaintenanceTaskArchived(id);
         store.toggleMaintenanceTaskArchive(id);
         this.recordAdminOperationLog(wasArchived ? 'restore' : 'archive', wasArchived ? '周期設定を復元' : '周期設定をアーカイブ', task?.content || id, { tab: 'archive', search: task?.content || id });
         this.renderWorkerMaintenanceModal();
         this.renderMachines();
         this.renderCalendar();
+        if (this.currentView === 'dashboard') this.renderDashboard();
     }
 
     toggleGuideArchive(id) {
@@ -1588,9 +1601,9 @@
     }
 
     togglePartArchive(name, model) {
-        const key = `${name}::${model || ''}`;
-        const wasArchived = (store.activeData.archivedParts || []).includes(key);
+        const wasArchived = store.isPartArchived(name, model);
         store.togglePartArchive(name, model);
+        this.updateDataLists();
         this.recordAdminOperationLog(wasArchived ? 'restore' : 'archive', wasArchived ? '部品を復元' : '部品をアーカイブ', `${name} [${model || '-'}]`, { tab: 'archive', search: name });
         this.renderWorkerMaintenanceModal();
         this.renderAnalysis();

@@ -23,6 +23,7 @@ function makeApp() {
         MaintenanceApp, store, document, confirm: () => true,
         alert: message => alerts.push(message), console: { error() {} }
     });
+    vm.runInContext(read('app-calendar-support.js'), context);
     vm.runInContext(read('app-maintenance-forms.js'), context);
     vm.runInContext(read('app-history.js'), context);
     const app = new MaintenanceApp();
@@ -63,9 +64,13 @@ test('bulk history edit closes and reports success only after its save completes
 
 test('failed single maintenance deletion keeps the form open', async () => {
     const { app, store, counts, alerts } = makeApp();
-    store.activeData.tasks = [{ id: 'task-1' }];
+    const date = '2026-12-01';
+    store.activeData.tasks = [{ id: 'task-1', machineId: 'm', content: '点検', startDate: date, periodDays: 0 }];
+    store.getMachines = () => [{ id: 'm' }];
+    store.isMaintenanceTaskArchived = () => false;
+    store.hardDeleteMaintenanceTask = id => { store.activeData.tasks = store.activeData.tasks.filter(task => task.id !== id); };
     const batch = deferredBatch(store);
-    const removal = app.deleteOneOffMaintenanceFromCompletion('task-1', '点検');
+    const removal = app.deleteOneOffMaintenanceFromCompletion('task-1', date);
     assert.equal(counts.closed, 0);
     batch.reject(new Error('quota full'));
     await removal;

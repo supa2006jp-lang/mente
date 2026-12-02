@@ -1,5 +1,50 @@
 (function () {
     if (typeof MaintenanceApp === 'undefined') return;
+    const legacyOpenedKey = 'unified_search_opened_keys';
+    const openedKeyFor = (id = store.data.currentDepartmentId) => legacyOpenedKey + ':' + id;
+
+    function migrateOpenedSearchResults() {
+        const raw = localStorage.getItem(legacyOpenedKey);
+        if (raw === null) return;
+        const saved = JSON.parse(raw);
+        if (!Array.isArray(saved)) return;
+        const keys = saved.filter(key => typeof key === 'string');
+        const departments = store.data.departments || [];
+        const byDepartment = new Map(departments.map(dept => [String(dept.id), []]));
+        const subject = key => key.startsWith('task:') ? key.replace(/:\d{4}-\d{2}-\d{2}$/, '') : key;
+        const wanted = new Set(keys.map(subject));
+        const owners = new Map();
+        const claim = (key, id) => {
+            if (wanted.has(key)) owners.set(key, owners.has(key) && owners.get(key) !== id ? null : id);
+        };
+        if (departments.length > 1) {
+            for (const id of byDepartment.keys()) {
+                const data = store.data.deptData?.[id] || {};
+                for (const date of Object.keys(data.memos || {})) claim('memo:' + date, id);
+                for (const history of data.history || []) {
+                    if (!history.isManualGuide) claim('history:' + history.id, id);
+                    if (history.guide) claim('guide:' + history.id, id);
+                }
+                for (const todo of data.localTodos || []) claim('todo:' + todo.id, id);
+                for (const task of data.tasks || []) claim('task:' + task.id, id);
+            }
+        }
+        for (const key of keys) {
+            let owner;
+            if (key.startsWith('notebook-row:') || key.startsWith('notebook-members:')) {
+                try { owner = String(JSON.parse(key.slice(key.indexOf(':') + 1))[0]); } catch (_) { continue; }
+            } else {
+                owner = departments.length === 1 ? String(departments[0].id) : owners.get(subject(key));
+            }
+            byDepartment.get(owner)?.push(key);
+        }
+        for (const [id, matches] of byDepartment) {
+            const storageKey = openedKeyFor(id);
+            if (matches.length && localStorage.getItem(storageKey) === null) localStorage.setItem(storageKey, JSON.stringify(matches));
+        }
+        localStorage.removeItem(legacyOpenedKey);
+    }
+
     class MaintenanceUnifiedSearchMethods extends MaintenanceApp {
     collectShiftNotebookSearchResults(query, period = 'all') {
         const terms = this.getSearchTerms(query);
@@ -27,6 +72,8 @@
                     const searchable = `${dateStr} ${label.name} ${label.stamp} ${members.join(' ')} ${tag} ${group} ${text} ${photoText}`;
                     if (!this.matchesSearchTerms(searchable, terms)) return;
                     results.push({
+                        row,
+                        shared: index < (dayData.sharedRows?.length || 0),
                         dateStr,
                         shift,
                         label,
@@ -74,6 +121,55 @@
         });
 
         return results.sort((a, b) => b.dateStr.localeCompare(a.dateStr) || a.shift.localeCompare(b.shift) || a.index - b.index);
+    }
+
+    getNotebookSearchResultKey(result) {
+        const { row, dateStr, shift, departmentId, shared } = result;
+        if (!row) return 'notebook-members:' + JSON.stringify([departmentId, dateStr, shift]);
+        return row.id ? 'notebook-row:' + JSON.stringify([departmentId, dateStr, shared ? 'shared' : shift, String(row.id)]) : '';
+    }
+
+    async openNotebookSearchResult(result, query, period, button) {
+        if (this._savingNotebookSearchRowId) return;
+        const { departmentId, dateStr, shift, row } = result;
+        const findIndex = () => {
+            if (departmentId !== store.data.currentDepartmentId) return -1;
+            const day = store.activeData.shiftNotebooks?.[dateStr];
+            const { rows } = this.getShiftNotebookRowsForShift(day, shift);
+            const sharedCount = day?.sharedRows?.length || 0;
+            return rows.findIndex((item, index) => (index < sharedCount) === result.shared
+                && (item === row || (row?.id && String(item?.id) === String(row.id))));
+        };
+        if (row && !row.id) {
+            this._savingNotebookSearchRowId = true;
+            button.disabled = true;
+            try {
+                await store.runAtomicSaveBatch(() => {
+                    if (findIndex() < 0) throw new Error('連絡帳の行が変更されました。もう一度検索してください。');
+                    row.id ||= this.createShiftNotebookRowId();
+                });
+            } catch (error) {
+                if (button.isConnected && departmentId === store.data.currentDepartmentId) {
+                    this.openShiftNotebookSearchResults(query, period);
+                    this.showToast(error.message || '確認済みの印を保存できませんでした。', 'error');
+                }
+                return;
+            } finally {
+                button.disabled = false;
+                this._savingNotebookSearchRowId = false;
+            }
+        }
+        if (!button.isConnected || departmentId !== store.data.currentDepartmentId) return;
+        const index = row ? findIndex() : null;
+        if (index === -1) {
+            this.openShiftNotebookSearchResults(query, period);
+            this.showToast('連絡帳の行が変更されたため、検索結果を更新しました。');
+            return;
+        }
+        this.markUnifiedSearchResultOpened(this.getNotebookSearchResultKey(result));
+        this.rememberUnifiedSearchReturn(query, period);
+        this.closeModal();
+        this.openShiftNotebookModal(dateStr, shift, index, query);
     }
 
     matchesNotebookSearchPeriod(dateStr, period = 'all') {
@@ -138,7 +234,9 @@
 
     getOpenedUnifiedSearchKeys() {
         try {
-            const saved = JSON.parse(localStorage.getItem('unified_search_opened_keys') || '[]');
+            const storageKey = openedKeyFor();
+            if (localStorage.getItem(storageKey) === null) migrateOpenedSearchResults();
+            const saved = JSON.parse(localStorage.getItem(storageKey) || '[]');
             return new Set(Array.isArray(saved) ? saved : []);
         } catch (_) {
             return new Set();
@@ -150,7 +248,7 @@
         const opened = this.getOpenedUnifiedSearchKeys();
         opened.add(String(key));
         try {
-            localStorage.setItem('unified_search_opened_keys', JSON.stringify(Array.from(opened).slice(-500)));
+            localStorage.setItem(openedKeyFor(), JSON.stringify(Array.from(opened).slice(-500)));
         } catch (_) {}
         document.querySelectorAll(`.notebook-search-result[data-result-key="${CSS.escape(String(key))}"]`).forEach(item => {
             item.classList.add('opened');
@@ -159,9 +257,9 @@
     }
 
     resetUnifiedSearchOpenedMarks() {
-        if (!confirm('検索結果の「確認済み」表示をすべてリセットしますか？')) return;
+        if (!confirm('この部署の検索結果の「確認済み」表示をリセットしますか？')) return;
         try {
-            localStorage.removeItem('unified_search_opened_keys');
+            localStorage.setItem(openedKeyFor(), '[]');
         } catch (_) {}
         document.querySelectorAll('.notebook-search-result.opened').forEach(item => item.classList.remove('opened'));
         document.querySelectorAll('.unified-search-opened-badge').forEach(badge => badge.classList.add('hidden'));
@@ -225,27 +323,38 @@
         return html.replace(/\n/g, '<br>');
     }
 
+    getUnifiedSearchTaskDates(task, range, requestedDate, today, cache) {
+        const isDone = date => this.isScheduledTaskOccurrenceDone(task, date, undefined, cache);
+        if (range.end) {
+            const start = range.start || this.getTaskScheduleSegments(task).map(segment => segment.startDate).sort()[0];
+            return this.getTaskScheduledDatesBetween(task, start, range.end).filter(date => !isDone(date));
+        }
+        if (requestedDate) {
+            return (!range.start || requestedDate >= range.start) && this.isScheduledTaskOccurrenceDate(task, requestedDate) && !isDone(requestedDate)
+                ? [requestedDate] : [];
+        }
+        let date = this.getNextTaskScheduledDate(task, range.start || today);
+        while (date && isDone(date)) {
+            const nextDay = new Date(this.parseTaskScheduleDate(date) + 86400000).toISOString().slice(0, 10);
+            date = this.getNextTaskScheduledDate(task, nextDay);
+        }
+        if (date) return [date];
+        return range.start ? [] : this.getUnfinishedTaskDatesThrough(task, today, undefined, cache).slice(-1);
+    }
+
     collectUnifiedSearchResults(query, period = 'all') {
         const terms = this.getSearchTerms(query);
+        const historyTerms = this.getHistorySearchTerms(query);
         const results = [];
         const machines = store.getMachines(true);
         const machineById = new Map(machines.map(machine => [String(machine.id), machine]));
         const tasks = store.activeData.tasks || [];
-        const taskById = new Map(tasks.map(task => [String(task.id), task]));
-        const hasRelatedGuide = (history) => {
-            if (history?.guide && !store.isGuideArchived?.(history.id)) return true;
-            const title = this.getHistoryDisplayText(history);
-            return (store.activeData.history || []).some(row =>
-                row.id !== history.id &&
-                row.guide &&
-                !store.isGuideArchived?.(row.id) &&
-                String(row.machineId) === String(history.machineId) &&
-                this.getHistoryDisplayText(row) === title
-            );
-        };
+        const latestGuides = this.getCurrentHistoryGuideIndex();
 
         this.collectShiftNotebookSearchResults(query, period).forEach(result => {
-            results.push({ ...result, type: 'notebook', resultKey: `notebook:${result.dateStr}:${result.shift}:${result.index}`, typeLabel: '連絡帳', date: result.dateStr });
+            const item = { ...result, departmentId: store.data.currentDepartmentId, type: 'notebook', typeLabel: '連絡帳', date: result.dateStr };
+            item.resultKey = this.getNotebookSearchResultKey(item);
+            results.push(item);
         });
 
         Object.entries(store.activeData.memos || {}).forEach(([dateStr, memo]) => {
@@ -271,23 +380,17 @@
 
         (store.activeData.history || []).filter(h => !h.isManualGuide).forEach(h => {
             if (!this.matchesNotebookSearchPeriod(h.date || '', period)) return;
-            const machine = machineById.get(String(h.machineId)) || null;
-            const task = h.taskId ? taskById.get(String(h.taskId)) : null;
-            const workers = Array.isArray(h.workers) ? h.workers.join(', ') : (h.workers || '');
-            const typeLabel = h.isDokatei ? 'ドカ停' : (this.isPlannedHistory(h) ? '定期履歴' : (h.isNonProductionStop ? '非生産停止' : '突発対応'));
+            const machine = this.getHistoryMachine(h, machineById.get(String(h.machineId)) || null);
+            const fields = this.getHistorySearchFields(h, machine);
+            if (!this.matchesHistorySearch(fields, historyTerms)) return;
+            const matchLabels = this.getHistorySearchMatchLabels(h, machine, query, fields);
+            const workers = fields['作業者'];
+            const typeLabel = this.getHistoryTypeInfo(h).label;
             const title = this.getHistoryDisplayText(h);
             const body = [
-                h.errorContent,
-                h.cause,
-                h.notes,
-                h.errorNo,
-                h.category,
-                h.workTime ? `${h.workTime}分` : '',
-                h.startTime && h.endTime ? `${h.startTime}-${h.endTime}` : '',
-                task?.content
+                h.errorContent, h.cause, h.notes, h.errorNo, h.category, fields['作業時間'],
+                fields['部品'], fields['部品型番']
             ].filter(Boolean).join('\n');
-            const searchable = `${h.date} ${typeLabel} ${title} ${body} ${machine?.name || ''} ${machine?.model || ''} ${machine?.lineNo || ''} ${workers}`;
-            if (!this.matchesSearchTerms(searchable, terms)) return;
             results.push({
                 type: 'history',
                 resultKey: `history:${h.id}`,
@@ -295,31 +398,21 @@
                 date: h.date || '',
                 title,
                 text: body || title,
-                snippet: this.getUnifiedSearchSnippet(`${title}\n${body}`, query),
+                snippet: this.getUnifiedSearchSnippet(matchLabels.map(label => fields[label]).join(' / ') || body || title, query),
                 sub: `${machine ? `${machine.name || ''}${machine.model ? ` [${machine.model}]` : ''}` : '対象機械なし'}${workers ? ` / ${workers}` : ''}`,
                 historyKind: h.isDokatei ? 'dokatei' : (this.isPlannedHistory(h) ? 'periodic' : (h.isNonProductionStop ? 'nonProductionStop' : 'sudden')),
-                hasGuide: hasRelatedGuide(h),
-                matchLabels: this.getUnifiedSearchMatchLabels({
-                    '日付': h.date,
-                    '区分': typeLabel,
-                    'タイトル': title,
-                    '内容': h.errorContent,
-                    '原因': h.cause,
-                    '処置': h.notes,
-                    '機械': machine?.name,
-                    '型式': machine?.model,
-                    '作業者': workers
-                }, terms),
+                hasGuide: this.hasHistoryGuide(h, latestGuides),
+                matchLabels,
                 openAction: `app.closeModal(); app.openHistoryEditForm('${this.escapeJs(h.id)}')`
             });
         });
 
         (store.activeData.history || []).filter(h => h.guide && !store.isGuideArchived?.(h.id)).forEach(h => {
             if (!this.matchesNotebookSearchPeriod(h.date || '', period)) return;
-            const machine = machineById.get(String(h.machineId)) || null;
+            const machine = this.getHistoryMachine(h, machineById.get(String(h.machineId)) || null);
             const guide = h.guide || {};
             const title = this.getGuideDisplayTitle?.(h, guide) || this.getHistoryDisplayText(h) || h.errorContent || '手順書';
-            const tagList = Array.isArray(guide.tags) ? guide.tags : [];
+            const tagList = this.getGuideTags(guide);
             const tags = tagList.join(' ');
             const text = [
                 guide.title,
@@ -358,33 +451,37 @@
             });
         });
 
-        tasks.filter(task => !task.deleted && !store.isMaintenanceTaskArchived(task.id)).forEach(task => {
-            const dateStr = task.startDate || '';
-            if (!this.matchesNotebookSearchPeriod(dateStr, period)) return;
-            const machine = machineById.get(String(task.machineId)) || null;
-            const searchable = `${dateStr} 定期メンテ 予定 ${task.content || ''} ${task.periodDays || ''} ${machine?.name || ''} ${machine?.model || ''} ${machine?.lineNo || ''}`;
-            if (!this.matchesSearchTerms(searchable, terms)) return;
-            const today = new Date();
-            const openDate = dateStr || `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
-            results.push({
-                type: 'task',
-                resultKey: `task:${task.id}`,
-                typeLabel: '定期メンテ',
-                date: dateStr,
-                title: task.content || '定期メンテ',
-                text: task.periodDays ? `${task.periodDays}日周期` : '単発予定',
-                snippet: this.getUnifiedSearchSnippet(`${task.content || ''} ${task.periodDays || ''} ${machine?.name || ''} ${machine?.model || ''}`, query),
-                sub: machine ? `${machine.name || ''}${machine.model ? ` [${machine.model}]` : ''}` : '対象機械なし',
-                matchLabels: this.getUnifiedSearchMatchLabels({
-                    '日付': dateStr,
-                    '定期メンテ': task.content,
-                    '周期': task.periodDays,
-                    '機械': machine?.name,
-                    '型式': machine?.model
-                }, terms),
-                openAction: `app.closeModal(); app.openCompletionForm('${this.escapeJs(task.id)}', '${this.escapeJs(openDate)}')`
-            });
-        });
+        const range = this.getNotebookSearchDateRange(period);
+        const today = this.getLocalDateString();
+        const requestedDate = terms.find(term => this.parseTaskScheduleDate(term) !== null);
+        const calendarCache = tasks.length ? this.buildCalendarRenderCache() : null;
+        const activeMachines = new Map(machines.filter(machine => !machine.deleted).map(machine => [machine.id, machine]));
+        for (const task of tasks) {
+            const machine = activeMachines.get(task.machineId);
+            if (!machine || !this.isCalendarTaskVisible(task)) continue;
+            for (const date of this.getUnifiedSearchTaskDates(task, range, requestedDate, today, calendarCache)) {
+                const days = this.getScheduledTaskOccurrencePeriodDays(task, date);
+                const cycle = days > 0 ? `${days}日周期` : '単発予定';
+                const details = `${task.content || ''} ${cycle} ${machine.name || ''} ${machine.model || ''} ${machine.lineNo || ''}`;
+                if (!this.matchesSearchTerms(`${date} 定期メンテ 予定 ${details}`, terms)) continue;
+                const representative = !range.start && !range.end && !requestedDate;
+                results.push({
+                    type: 'task',
+                    resultKey: `task:${task.id}:${date}`,
+                    typeLabel: '定期メンテ',
+                    date,
+                    title: task.content || '定期メンテ',
+                    text: cycle,
+                    snippet: this.getUnifiedSearchSnippet(details, query),
+                    sub: [machine.name, machine.model && `[${machine.model}]`,
+                        representative && (date < today ? '直近の未完了予定' : '次の未完了予定')].filter(Boolean).join(' '),
+                    matchLabels: this.getUnifiedSearchMatchLabels({
+                        '日付': date, '定期メンテ': task.content, '周期': cycle, '機械': machine.name, '型式': machine.model
+                    }, terms),
+                    openAction: `app.closeModal(); app.openCompletionForm('${this.escapeJs(task.id)}', '${this.escapeJs(date)}')`
+                });
+            }
+        }
 
         (store.activeData.localTodos || []).forEach(todo => {
             const date = todo.deadlineDate || todo.completedAt?.slice?.(0, 10) || todo.updatedAt?.slice?.(0, 10) || todo.createdAt?.slice?.(0, 10) || '';
@@ -421,17 +518,7 @@
     collectGuideGapResults(period = 'all') {
         const machines = store.getMachines(true);
         const machineById = new Map(machines.map(machine => [String(machine.id), machine]));
-        const hasGuideForHistory = (history) => {
-            if (history?.guide && !store.isGuideArchived?.(history.id)) return true;
-            const title = this.getHistoryDisplayText(history);
-            return (store.activeData.history || []).some(row =>
-                row.id !== history.id &&
-                row.guide &&
-                !store.isGuideArchived?.(row.id) &&
-                String(row.machineId) === String(history.machineId) &&
-                this.getHistoryDisplayText(row) === title
-            );
-        };
+        const latestGuides = this.getCurrentHistoryGuideIndex();
         const getPriority = (history) => {
             const workTime = this.getRecordWorkMinutes(history);
             let score = 0;
@@ -466,9 +553,9 @@
             .filter(h => !h.isManualGuide)
             .filter(h => this.matchesNotebookSearchPeriod(h.date || '', period))
             .filter(h => !this.isPlannedHistory(h))
-            .filter(h => !hasGuideForHistory(h))
+            .filter(h => !this.hasHistoryGuide(h, latestGuides))
             .map(h => {
-                const machine = machineById.get(String(h.machineId)) || null;
+                const machine = this.getHistoryMachine(h, machineById.get(String(h.machineId)) || null);
                 const priority = getPriority(h);
                 return {
                     id: h.id,
@@ -615,7 +702,7 @@
                     <i class="fa-solid fa-magnifying-glass"></i>
                     <div>該当する情報はありません。</div>
                 </div>
-            ` : results.map(result => {
+            ` : results.map((result, resultIndex) => {
                 if (result.type !== 'notebook') {
                     const iconMap = {
                         memo: 'fa-note-sticky',
@@ -663,7 +750,7 @@
                     </div>
                 `;
                 }).join('');
-                const resultKey = result.resultKey || `notebook:${result.dateStr}:${result.shift}:${result.index}`;
+                const resultKey = result.resultKey;
                 const isOpened = openedKeys.has(resultKey);
                 return `
                     <article class="notebook-search-result ${isOpened ? 'opened' : ''}" data-search-type="notebook" data-result-key="${this.escapeHtml(resultKey)}" data-search-date="${this.escapeHtml(result.dateStr || '')}" data-search-title="${this.escapeHtml(result.text || result.group || '')}" style="${this.getShiftNotebookRowGroupStyle(result.group)}">
@@ -675,7 +762,7 @@
                                 <div class="notebook-search-members"><i class="fa-solid fa-users"></i> ${this.escapeHtml(members)}</div>
                             </div>
                             <span class="unified-search-opened-badge ${isOpened ? '' : 'hidden'}"><i class="fa-solid fa-check"></i> 確認済み</span>
-                            <button type="button" class="secondary-btn notebook-search-open" onclick="app.markUnifiedSearchResultOpened('${this.escapeJs(resultKey)}'); app.rememberUnifiedSearchReturn('${this.escapeJs(query)}', '${this.escapeJs(period)}'); app.closeModal(); app.openShiftNotebookModal('${result.dateStr}', '${result.shift}', ${result.index}, '${query.replace(/'/g, "\\'")}')">
+                            <button type="button" class="secondary-btn notebook-search-open" data-notebook-result="${resultIndex}">
                                 <i class="fa-solid fa-pen-to-square"></i> 開く
                             </button>
                         </div>
@@ -734,6 +821,10 @@
                 </div>
                 <div class="notebook-search-results">${resultHtml}</div>
             `;
+            for (const button of content.querySelectorAll('button[data-notebook-result]')) {
+                const result = results[Number(button.dataset.notebookResult)];
+                button.onclick = () => this.openNotebookSearchResult(result, query, period, button);
+            }
             const saveBtn = document.getElementById('modal-save-btn');
             if (saveBtn) saveBtn.classList.add('hidden');
             this.applyUnifiedSearchFilters();

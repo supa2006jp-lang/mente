@@ -1,6 +1,10 @@
 (function () {
     if (typeof MaintenanceApp === 'undefined') return;
 
+    const DAY_MS = 86400000;
+    const JAPAN_OFFSET_MS = 9 * 3600000;
+    const japanDayNumber = date => Math.floor((date.getTime() + JAPAN_OFFSET_MS) / DAY_MS);
+
     class MaintenanceAppAnalysisDashboardMethods extends MaintenanceApp {
     getPartManagementCardColor() {
         const color = String(localStorage.getItem('part_management_card_color') || '#ffffff').trim().toLowerCase();
@@ -94,15 +98,88 @@
         this.applyPartManagementCardColor('#ffffff');
     }
 
+    getPartsWithUsage(history, selectedMasters = null) {
+        const groups = new Map();
+        for (const master of selectedMasters ?? store.activeData.partsMaster ?? []) {
+            const model = master.model || '';
+            groups.set(JSON.stringify([master.name, model]), { name: master.name, model, unit: master.unit || '個', master, records: [] });
+        }
+        if (selectedMasters?.length === 0) return [];
+
+        const identities = new Map();
+        for (const record of history) {
+            if (!Array.isArray(record.replacedParts)) continue;
+            let date;
+            for (const original of record.replacedParts) {
+                if (!original) continue;
+                const { name, model, master } = this.getPartUsageIdentity(original, identities);
+                const key = JSON.stringify([name, model]);
+                let group = groups.get(key);
+                if (!group && selectedMasters) continue;
+                const part = this.getHistoryPartCostItem(original);
+                if (!group) {
+                    group = { name, model, unit: part.unit || '個', master, records: [] };
+                    groups.set(key, group);
+                }
+                date ??= this.normalizeHistoryImportDate(record.date);
+                group.records.push({ date, count: part.count, price: part.price, unit: part.unit });
+            }
+        }
+        return [...groups.values()];
+    }
+
+    getPartConsumptionByUnit(part) {
+        const cardUnit = this.normalizeImportedPartUnit(part.unit);
+        const groups = new Map();
+        const groupFor = unit => {
+            if (!groups.has(unit)) groups.set(unit, { unit, totalUsed: 0, byDate: new Map(), price: null });
+            return groups.get(unit);
+        };
+        groupFor(cardUnit);
+        for (const record of part.records) {
+            const sourceUnit = this.normalizeImportedPartUnit(record.unit);
+            const factor = MaintenanceStore.partUnitFactor(sourceUnit, cardUnit);
+            const group = groupFor(factor === null ? sourceUnit : cardUnit);
+            const count = record.count * (factor ?? 1);
+            group.totalUsed += count;
+            if (group.price === null && record.price !== null) group.price = record.price / (factor ?? 1);
+            if (record.date && count > 0) group.byDate.set(record.date, (group.byDate.get(record.date) || 0) + count);
+        }
+        return [...groups.values()].map(({ unit, totalUsed, byDate, price }) => {
+            const dates = [...byDate.keys()].sort();
+            let dailyRate = null;
+            if (dates.length >= 2) {
+                const days = (Date.parse(dates[dates.length - 1]) - Date.parse(dates[0])) / 86400000;
+                dailyRate = [...byDate.values()].reduce((sum, count) => sum + count, 0) / days;
+            }
+            const standardPrice = this.getHistoryPartPrice({ name: part.name, model: part.model, unit }).price;
+            return { unit, totalUsed, dailyRate, price: standardPrice ?? price };
+        });
+    }
+
+    getPartConsumptionPaceHtml(usage) {
+        return usage.map(({ dailyRate, totalUsed, unit }) => {
+            const label = this.escapeHtml(unit);
+            if (dailyRate === null) {
+                const status = totalUsed > 0 ? '計測中' : '記録なし';
+                return usage.length > 1 ? `${label}　${status}` : status;
+            }
+            const quantity = unit === 'g' ? 1000 : 1;
+            return `約 ${(quantity / dailyRate).toFixed(1)} 日 / ${quantity}${label}`;
+        }).join('<br>');
+    }
+
     renderAnalysis(searchQuery = '') {
         const container = document.getElementById('analysis-container');
         if (!container) return;
+        const previousChart = container.querySelector('#cost-ranking-chart');
+        if (previousChart) Chart.getChart(previousChart)?.destroy();
         this.applyPartManagementCardColor();
         this.syncLaborRateInputs?.(this.laborRate);
 
         const qInput = document.getElementById('global-search');
         const query = (searchQuery || (qInput ? qInput.value : '')).toLowerCase().trim();
-        const normQuery = query ? MaintenanceStore.toHalfWidthLower(query) : null;
+        const searchTerms = MaintenanceStore.normalizePartText(query).split(/\s+/).filter(Boolean);
 
         const pFilter = document.getElementById('analysis-filter-period');
         const period = pFilter?.value || 'this_month';
@@ -127,140 +204,102 @@
         if (this.analysisMode === 'machines') {
             // Apply Periodic/Sudden filter
             if (this.costFilter === 'periodic') {
-                history = history.filter(h => !h.isSudden);
+                history = history.filter(h => this.isPlannedHistory(h));
             } else if (this.costFilter === 'sudden') {
-                history = history.filter(h => h.isSudden);
+                history = history.filter(h => !this.isPlannedHistory(h));
             }
             this.renderMachineCostAnalysis(history);
             return;
         }
 
-        const partMap = new Map();
-
-        // 0. Pre-populate from Master (so parts with no history still show up)
-        const masters = store.activeData.partsMaster || [];
-        masters.forEach(m => {
-            const key = `${m.name}::${m.model}`;
-            partMap.set(key, { name: m.name, model: m.model, unit: m.unit || '個', records: [] });
-        });
-
-        // 1. Group records by Part (Name + Model) from filtered history
-        history.forEach(h => {
-            if (!h.replacedParts) return;
-            h.replacedParts.forEach(p => {
-                const master = store.getPartMaster(p.name, p.model);
-                const canonName = master ? master.name : MaintenanceStore.toFullWidth(p.name);
-                const canonModel = master ? master.model : MaintenanceStore.toHalfWidthLower(p.model || '');
-                const key = `${canonName}::${canonModel}`;
-                
-                if (!partMap.has(key)) {
-                    partMap.set(key, { name: canonName, model: canonModel, unit: p.unit || '個', records: [] });
-                }
-                // Push record with specific price at that time (if exists) or fallback via master lookup
-                partMap.get(key).records.push({ 
-                    date: h.date, 
-                    count: parseFloat(p.count) || 0, 
-                    price: parseFloat(p.price) || 0 
-                });
-            });
-        });
-
-        const now = new Date();
-        const oneYearAgo = new Date();
-        oneYearAgo.setFullYear(now.getFullYear() - 1);
+        const numberFormat = new Intl.NumberFormat('ja-JP', { maximumSignificantDigits: 15 });
 
         container.innerHTML = '';
-        if (partMap.size === 0) {
-            container.innerHTML = '<div style="padding:40px; color:var(--text-light)">部品交換の履歴がまだありません</div>';
+        const retired = store.getRetiredPartFilter();
+        const activeParts = this.getPartsWithUsage(history).filter(part => !retired(part.name, part.model));
+        if (!activeParts.length) {
+            container.innerHTML = '<div style="padding:40px; color:var(--text-light)">表示する部品はありません</div>';
             return;
         }
 
-        Array.from(partMap.values())
-            .filter(part => !store.isPartArchived(part.name, part.model))
+        const aliasCounts = new Map();
+        if (activeParts.some(part => part.master?.seeds?.length)) {
+            for (const record of history) {
+                if (!Array.isArray(record.replacedParts)) continue;
+                const usedKeys = new Set();
+                for (const part of record.replacedParts) {
+                    if (part?.name) usedKeys.add(MaintenanceStore.partIdentityKey(part.name, part.model));
+                }
+                for (const key of usedKeys) aliasCounts.set(key, (aliasCounts.get(key) || 0) + 1);
+            }
+        }
+
+        activeParts
             .sort((a, b) => b.records.length - a.records.length)
             .forEach(part => {
-            let isMatch = false;
-            if (normQuery) {
-                const terms = normQuery.split(/[\s　]+/).filter(Boolean);
-                const searchStr = MaintenanceStore.toHalfWidthLower((part.name || '') + ' ' + (part.model || ''));
-                isMatch = terms.every(t => searchStr.includes(t));
-            }
+            const master = part.master;
+            const aliases = Array.isArray(master?.seeds) ? master.seeds.filter(seed => seed?.name) : [];
+            const isMatch = searchTerms.length > 0 && [part, ...aliases].some(identity => {
+                const text = MaintenanceStore.normalizePartText(`${identity.name} ${identity.model || ''}`);
+                return searchTerms.every(term => text.includes(term));
+            });
 
             const card = document.createElement('div');
             card.className = 'card' + (isMatch ? ' search-match' : '');
             
-            const totalUsed = part.records.reduce((sum, r) => sum + r.count, 0);
-            const firstDate = new Date(Math.min(...part.records.map(r => new Date(r.date))));
-            const lastDate = new Date(Math.max(...part.records.map(r => new Date(r.date))));
-            const daysDiff = Math.max(1, (lastDate - firstDate) / (1000 * 60 * 60 * 24));
-            
-            const latestRecord = history.flatMap(h => h.replacedParts || [])
-                                      .filter(p => MaintenanceStore.toFullWidth(p.name) === part.name && MaintenanceStore.toHalfWidthLower(p.model) === part.model)
-                                      .sort((a,b) => new Date(b.date) - new Date(a.date))[0];
-
-            const master = store.getPartMaster(part.name, part.model);
-            const price = master?.price || latestRecord?.price || 0;
+            const usage = this.getPartConsumptionByUnit(part);
+            const { price, unit: displayUnit } = usage[0];
             const supplier = master?.supplier || '-';
             const shelf = master?.shelf || '';
-            const aliasChips = this.getPartMasterAliasChipsHtml(master, history);
+            const aliasChips = this.getPartMasterAliasChipsHtml(aliases, aliasCounts);
 
             let priceDisplay = '価格未設定';
-            if (master?.priceRaw && master.priceRaw.includes('/')) {
-                const [pVal, wVal] = master.priceRaw.split('/');
-                priceDisplay = `¥${Math.round(parseFloat(pVal)).toLocaleString()} / ${wVal}kg分`;
-            } else if (price > 0) {
-                const unitLabel = (part.unit === 'pcs' || part.unit === '個' || !part.unit) ? '個' : part.unit;
-                if (unitLabel === '個') {
-                    priceDisplay = `¥${Math.round(price).toLocaleString()}`;
+            if (String(master?.priceRaw || '').includes('/') && price !== null) {
+                const [amount, weightKg] = master.priceRaw.split('/');
+                priceDisplay = `¥${numberFormat.format(price)} / ${this.escapeHtml(displayUnit)} （${this.escapeHtml(weightKg)}kg分 ¥${numberFormat.format(Number(amount))}）`;
+            } else if (price !== null) {
+                if (displayUnit === '個') {
+                    priceDisplay = `¥${numberFormat.format(price)}`;
                 } else {
-                    priceDisplay = `¥${Math.round(price).toLocaleString()} <span style="font-size:0.7rem; font-weight:400; color:var(--text-light);">(1${unitLabel}の値段)</span>`;
+                    priceDisplay = `¥${numberFormat.format(price)} <span style="font-size:0.7rem; font-weight:400; color:var(--text-light);">(1${this.escapeHtml(displayUnit)}の値段)</span>`;
                 }
             }
 
-            const displayUnit = master?.unit || ((part.unit === 'pcs' || part.unit === '個' || !part.unit) ? '個' : part.unit);
-            let yearlyEst = '計測中...';
-            let yearlyCost = 0;
-            if (part.records.length >= 2) {
-                const dailyPace = totalUsed / daysDiff;
-                const qty = dailyPace * 365;
-                yearlyEst = `${Math.round(qty)} ${displayUnit}`;
-                yearlyCost = Math.round(qty * price);
-            }
-
-            let paceDisplay = "-";
-            if (part.records.length >= 2 && totalUsed > 0) {
-                const daysPerUnit = daysDiff / totalUsed;
-                if (displayUnit === 'g' || displayUnit === 'グラム') {
-                    const daysPerKg = daysPerUnit * 1000;
-                    paceDisplay = `約 ${daysPerKg.toFixed(1)} 日 / 1000g`;
-                } else {
-                    paceDisplay = `約 ${daysPerUnit.toFixed(1)} 日 / 1${displayUnit}`;
-                }
-            }
+            const perUnit = format => usage.map(format).join('<br>');
+            const labelUnit = (unit, text) => usage.length > 1 ? `${this.escapeHtml(unit)}　${text}` : text;
+            const totalUsed = perUnit(({ totalUsed, unit }) =>
+                `${numberFormat.format(totalUsed)} <span style="font-size:0.7rem">${this.escapeHtml(unit)}</span>`);
+            const paceDisplay = this.getPartConsumptionPaceHtml(usage);
+            const yearlyEst = perUnit(({ dailyRate, unit }) => dailyRate === null ? labelUnit(unit, '計測中...')
+                : `${(dailyRate * 365).toLocaleString('ja-JP', { maximumFractionDigits: 3 })} ${this.escapeHtml(unit)}`);
+            const yearlyCost = perUnit(({ dailyRate, unit, price }) => labelUnit(unit, dailyRate === null || price === null
+                ? '-' : `¥${Math.round(dailyRate * 365 * price).toLocaleString('ja-JP')}`));
 
             const stock = master?.stock || 0;
             const minStock = master?.minStock || 0;
-            const isLowStock = minStock > 0 && stock <= minStock;
+            const isLowStock = MaintenanceStore.isPartLowStock(master);
+            const reorderReplacement = MaintenanceStore.partReorderReplacement(master);
 
             card.innerHTML = `
                 <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:12px; gap:12px;">
                     <div class="img-box" style="width:50px; height:50px; border-radius:10px; position:relative;">
-                        ${master?.photo ? `<img src="${master.photo}">` : `<button type="button" class="machine-photo-placeholder part" onclick="app.openPartPhotoChoice('${this.escapeJs(part.name)}', '${this.escapeJs(part.model)}', event)" title="画像を選択"><i class="fa-solid fa-gear"></i></button>`}
+                        ${master?.photo ? `<img src="${master.photo}">` : `<button type="button" class="machine-photo-placeholder part" data-photo-name="${this.escapeHtml(part.name)}" data-photo-model="${this.escapeHtml(part.model)}" data-photo-unit="${this.escapeHtml(displayUnit)}" onclick="app.openPartPhotoChoice(this.dataset.photoName, this.dataset.photoModel, event, this.dataset.photoUnit)" title="画像を選択"><i class="fa-solid fa-gear"></i></button>`}
                         ${isLowStock ? '<div style="position:absolute; top:-8px; right:-12px; background:var(--danger); color:white; font-size:0.6rem; padding:2px 6px; border-radius:12px; font-weight:900; box-shadow:0 2px 4px rgba(0,0,0,0.2); animation:pulse 2s infinite;">在庫少</div>' : ''}
                     </div>
                     <div style="flex:1; overflow:hidden;">
                         <h4 style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis; margin-bottom:4px;" title="${part.name}">${this.highlightText(part.name, query)}</h4>
                         <div style="font-size:0.9rem; font-weight:900; color:var(--primary);">${priceDisplay}</div>
                     </div>
-                    <button class="icon-btn" onclick="app.openPartMasterModal('${part.name.replace(/'/g, "\\'")}', '${part.model.replace(/'/g, "\\'")}')" title="マスター情報を編集" style="flex-shrink:0;">
+                    <button class="icon-btn" data-part-name="${this.escapeHtml(part.name)}" data-part-model="${this.escapeHtml(part.model)}" onclick="app.openPartMasterModal(this.dataset.partName, this.dataset.partModel)" title="マスター情報を編集" style="flex-shrink:0;">
                         <i class="fa-solid fa-pen-to-square"></i>
                     </button>
-                    <button class="icon-btn" onclick="app.archivePart('${part.name.replace(/'/g, "\\'")}', '${part.model.replace(/'/g, "\\'")}')" title="アーカイブへ送る" style="flex-shrink:0; color:var(--text-light);">
+                    <button class="icon-btn" data-part-name="${this.escapeHtml(part.name)}" data-part-model="${this.escapeHtml(part.model)}" onclick="app.archivePart(this.dataset.partName, this.dataset.partModel)" title="アーカイブへ送る" style="flex-shrink:0; color:var(--text-light);">
                         <i class="fa-solid fa-box-archive"></i>
                     </button>
                 </div>
                 <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
                     <p style="font-size:0.75rem; color:var(--text-light); font-weight:700; margin:0;">${this.highlightText(part.model, query)}</p>
+                    ${master?.replacedBy ? `<small>代替品　${this.escapeHtml(master.replacedBy.name)} [${this.escapeHtml(master.replacedBy.model)}]</small>` : ''}
                     ${shelf ? `<div style="font-size:0.65rem; background:#f1f5f9; color:#475569; padding:2px 8px; border-radius:4px; font-weight:900; border:1px solid #e2e8f0;"><i class="fa-solid fa-location-dot" style="margin-right:4px;"></i>${shelf}</div>` : ''}
                 </div>
                 ${aliasChips}
@@ -269,10 +308,10 @@
                     <div style="display:flex; justify-content:space-between; align-items:flex-end;">
                         <div style="font-size:0.65rem; color:${isLowStock ? 'var(--danger)' : '#166534'}; font-weight:800;">現在庫状況</div>
                         <div style="font-size:1.3rem; font-weight:950; color:${isLowStock ? 'var(--danger)' : '#166534'}; line-height:1;">
-                            ${Math.round(stock)} <span style="font-size:0.7rem; font-weight:700;">${displayUnit}</span>
+                            ${numberFormat.format(stock)} <span style="font-size:0.7rem; font-weight:700;">${this.escapeHtml(displayUnit)}</span>
                         </div>
                     </div>
-                    ${minStock > 0 ? `
+                    ${reorderReplacement ? '<small>発注アラートは新型番で管理</small>' : minStock > 0 ? `
                         <div style="font-size:0.65rem; color:var(--text-light); margin-top:4px; display:flex; justify-content:space-between;">
                             <span>アラート閾値: ${minStock}</span>
                             <span>${isLowStock ? '<b>⚠️ 要発注</b>' : '適正'}</span>
@@ -283,7 +322,7 @@
                 <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
                     <div>
                         <div style="font-size:0.65rem; color:var(--text-light)">合計使用数 / 消費ペース</div>
-                        <div style="font-weight:900; font-size:1.1rem">${Math.round(totalUsed)} <span style="font-size:0.7rem">${displayUnit}</span></div>
+                        <div style="font-weight:900; font-size:1.1rem">${totalUsed}</div>
                         <div style="font-size:0.7rem; color:var(--primary); font-weight:800; margin-top:2px;">( ${paceDisplay} )</div>
                     </div>
                     <div>
@@ -296,7 +335,7 @@
                     </div>
                     <div style="grid-column: span 1; border-top:1px solid var(--border); padding-top:12px;">
                         <div style="font-size:0.65rem; color:var(--text-light)">年間推定コスト</div>
-                        <div style="font-weight:900; font-size:1.1rem; color:var(--danger)">${yearlyCost > 0 ? `¥${yearlyCost.toLocaleString()}` : '-'}</div>
+                        <div style="font-weight:900; font-size:1.1rem; color:var(--danger)">${yearlyCost}</div>
                     </div>
                 </div>
                 ${master?.remarks ? `<div style="margin-top:12px; font-size:0.7rem; color:var(--text-light); background:var(--background); padding:6px; border-radius:4px;">${master.remarks}</div>` : ''}
@@ -305,8 +344,7 @@
         });
     }
 
-    getPartMasterAliasChipsHtml(master, histories = []) {
-        const seeds = Array.isArray(master?.seeds) ? master.seeds.filter(seed => seed?.name) : [];
+    getPartMasterAliasChipsHtml(seeds, counts) {
         if (!seeds.length) return '';
         const aliases = [];
         const seen = new Set();
@@ -314,16 +352,11 @@
             const name = String(seed.name || '').trim();
             const model = String(seed.model || '').trim();
             if (!name) return;
-            const key = `${name}___${model}`;
+            const key = MaintenanceStore.partIdentityKey(name, model);
             if (seen.has(key)) return;
             seen.add(key);
             const label = `${name}${model ? ` [${model}]` : ''}`.trim();
-            const count = (histories || []).filter(h =>
-                (h.replacedParts || []).some(part =>
-                    String(part.name || '') === name && String(part.model || '') === model
-                )
-            ).length;
-            aliases.push({ label, count });
+            aliases.push({ label, count: counts.get(key) || 0 });
         });
         if (!aliases.length) return '';
         const visible = aliases.slice(0, 4);
@@ -343,23 +376,59 @@
         `;
     }
 
-    getTodayActionSummary() {
-        const today = new Date();
-        const todayStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+    getTodayActionSummary(now = new Date()) {
+        const todayStr = this.getLocalDateString(now);
+        const yesterday = new Date(now);
+        yesterday.setDate(yesterday.getDate() - 1);
+        const throughDate = this.getLocalDateString(yesterday);
         const todos = store.activeData.localTodos || [];
-        const pendingRequests = todos.filter(todo => todo.isRequest && !todo.archived && (todo.status || 'todo') !== 'done' && (!this.matchesTodayWorkspaceFilter || this.matchesTodayWorkspaceFilter(todo)));
-        const overdueTodos = pendingRequests.filter(todo => todo.deadlineDate && todo.deadlineDate < todayStr);
-        const todayTodos = pendingRequests.filter(todo => !todo.deadlineDate || todo.deadlineDate <= todayStr);
-        const todayTasks = this.getScheduledTasksForDate(todayStr).filter(task => !this.matchesTodayWorkspaceFilter || this.matchesTodayWorkspaceFilter(task));
+        const matches = item => this.matchesTodayWorkspaceFilter(item);
+        const pendingRequests = todos.filter(todo => todo.isRequest && this.isPendingKanbanTodo(todo) && matches(todo));
+        const overdueTodos = [], todayTodos = [], undatedTodos = [];
+        const deadlines = pendingRequests.map(todo => ({ todo, ...this.getKanbanDeadline(todo) }));
+        deadlines.sort((a, b) => (a.date ? a.overdueAt : Infinity) - (b.date ? b.overdueAt : Infinity)
+            || this.compareKanbanTodosForBoard(a.todo, b.todo));
+        for (const { todo, date, overdueAt } of deadlines) {
+            if (!date) undatedTodos.push(todo);
+            else if (overdueAt <= now.getTime()) overdueTodos.push(todo);
+            else if (date === todayStr) todayTodos.push(todo);
+        }
+        const cache = this.buildCalendarRenderCache();
+        const todayTasks = this.getScheduledTasksForDate(todayStr, cache).filter(matches);
+        const overdueTasks = [];
+        for (const task of this.getVisibleCalendarTasks()) {
+            if (!matches(task)) continue;
+            for (const date of this.getUnfinishedTaskDatesThrough(task, throughDate, undefined, cache)) {
+                overdueTasks.push({ task, date });
+            }
+        }
+        overdueTasks.sort((a, b) => a.date.localeCompare(b.date));
+        const shiftTarget = this.getCurrentShiftNotebookTarget(now);
+        const importantRows = this.getDashboardImportantRows(todayStr, shiftTarget);
+        return { todayStr, shiftTarget, pendingRequests, overdueTodos, todayTodos, undatedTodos, todayTasks, overdueTasks, importantRows };
+    }
+
+    getDashboardImportantRows(todayStr, shiftTarget) {
         const importantRows = [];
-        Object.entries(store.activeData.shiftNotebooks?.[todayStr] || {}).forEach(([shift, shiftData]) => {
-            const label = this.getShiftNotebookLabel(shift);
-            const rows = Array.isArray(shiftData) ? shiftData : (shiftData?.rows || []);
-            rows.forEach((row, index) => {
-                if (row.important && (!this.matchesTodayWorkspaceFilter || this.matchesTodayWorkspaceFilter(row, shiftData?.members || []))) importantRows.push({ shift, label, row, index });
+        const collectDay = (dateStr, shifts, sharedShift) => {
+            const day = store.activeData.shiftNotebooks?.[dateStr];
+            if (!day) return;
+            const shared = Array.isArray(day.sharedRows) ? day.sharedRows : [];
+            const notebooks = shifts.map(shift => ({ shift, ...this.getShiftNotebookRowsAndMembers(day[shift]) }));
+            const addRows = (rows, members, shift, label, offset) => rows.forEach((row, index) => {
+                if (row?.important && this.matchesTodayWorkspaceFilter(row, members)) {
+                    importantRows.push({ dateStr, shift, label, row, index: offset + index });
+                }
             });
-        });
-        return { todayStr, pendingRequests, overdueTodos, todayTodos, todayTasks, importantRows };
+            // The editor puts shared rows first, then the rows for the selected shift.
+            addRows(shared, notebooks.flatMap(book => book.members), sharedShift, '共通', 0);
+            for (const { shift, rows, members } of notebooks) {
+                addRows(rows, members, shift, this.getShiftNotebookLabel(shift).name, shared.length);
+            }
+        };
+        if (shiftTarget.dateStr !== todayStr) collectDay(shiftTarget.dateStr, ['night'], 'night');
+        collectDay(todayStr, ['early', 'late', 'night'], shiftTarget.dateStr === todayStr ? shiftTarget.shift : 'early');
+        return importantRows;
     }
 
     getDashboardCardLabels() {
@@ -519,16 +588,16 @@
     }
 
     getDashboardMemoDates() {
-        return Object.entries(store.activeData.memos || {})
+        const saved = Object.entries(store.activeData.memos || {})
             .filter(([, memo]) => String(memo || '').trim())
-            .map(([date]) => date)
-            .sort();
+            .map(([date]) => date);
+        return [...new Set([...saved, ...this.getDashboardMemoDrafts().keys()])].sort();
     }
 
     getDashboardMemoTargetDate(todayStr) {
         const selected = this.dashboardMemoDate || todayStr;
         const memos = store.activeData.memos || {};
-        if (selected === todayStr || memos[selected]) return selected;
+        if (selected === todayStr || memos[selected] || this.getDashboardMemoDrafts().has(selected)) return selected;
         return todayStr;
     }
 
@@ -562,46 +631,85 @@
         setTimeout(() => this.openDayQuickMenu(dateStr), 0);
     }
 
-    setDashboardMemoSaveStatus(text, state = 'saved') {
+    getDashboardMemoDrafts(departmentId = store.data.currentDepartmentId) {
+        this._dashboardMemoDrafts ??= new Map();
+        const key = String(departmentId);
+        if (!this._dashboardMemoDrafts.has(key)) this._dashboardMemoDrafts.set(key, new Map());
+        return this._dashboardMemoDrafts.get(key);
+    }
+
+    hasUnsavedDashboardMemos() {
+        return [...(this._dashboardMemoDrafts?.values() || [])].some(drafts => drafts.size > 0);
+    }
+
+    updateDashboardMemoSaveStatus() {
+        const editor = document.getElementById('dashboard-memo-editor');
         const status = document.getElementById('dashboard-memo-save-status');
-        if (!status) return;
+        const retry = document.getElementById('dashboard-memo-retry');
+        if (!editor || !status || !retry) return;
+        const { date, departmentId } = editor.dataset;
+        const draft = this.getDashboardMemoDrafts(departmentId).get(date);
+        const state = draft?.state || (store.activeData.memos?.[date] ? 'saved' : 'empty');
+        const labels = { pending: '入力中…', saving: '保存中…', error: '保存に失敗しました', saved: '保存済み', empty: '未入力' };
         clearTimeout(this._dashboardMemoStatusTimer);
-        status.textContent = text;
+        status.textContent = labels[state];
+        status.title = draft?.error || '';
         status.dataset.state = state;
+        retry.hidden = state !== 'error';
         status.classList.remove('fade');
-        if (state !== 'saving') {
-            this._dashboardMemoStatusTimer = setTimeout(() => {
-                status.classList.add('fade');
-            }, 1600);
+        if (state === 'saved' || state === 'empty') {
+            this._dashboardMemoStatusTimer = setTimeout(() => status.classList.add('fade'), 1600);
         }
     }
 
-    markDashboardMemoSaving() {
-        this.setDashboardMemoSaveStatus('入力中...', 'saving');
+    scheduleDashboardMemoSave(dateStr, value, departmentId = store.data.currentDepartmentId) {
+        const drafts = this.getDashboardMemoDrafts(departmentId);
+        clearTimeout(drafts.get(dateStr)?.timer);
+        const draft = { value, state: 'pending' };
+        drafts.set(dateStr, draft);
+        draft.timer = setTimeout(() => this.saveDashboardMemo(dateStr, value, departmentId), 500);
+        this.updateDashboardMemoSaveStatus();
     }
 
-    scheduleDashboardMemoSave(dateStr, value) {
-        this.markDashboardMemoSaving();
-        clearTimeout(this._dashboardMemoSaveTimer);
-        this._dashboardMemoSaveTimer = setTimeout(() => {
-            this.saveDashboardMemo(dateStr, value);
-        }, 500);
-    }
-
-    saveDashboardMemo(dateStr, value) {
-        clearTimeout(this._dashboardMemoSaveTimer);
-        if (!store.activeData.memos) store.activeData.memos = {};
-        const memo = String(value || '').trim();
-        if (memo) {
-            store.activeData.memos[dateStr] = memo;
-        } else {
-            delete store.activeData.memos[dateStr];
+    saveDashboardMemo(dateStr, value, departmentId = store.data.currentDepartmentId) {
+        const drafts = this.getDashboardMemoDrafts(departmentId);
+        let draft = drafts.get(dateStr);
+        clearTimeout(draft?.timer);
+        const memo = value.trim();
+        if (!draft && (store.data.deptData[departmentId]?.memos?.[dateStr] || '') === memo) return Promise.resolve(true);
+        if (!draft || draft.value !== value) {
+            draft = { value };
+            drafts.set(dateStr, draft);
         }
-        store.save();
-        this.dashboardMemoDate = dateStr;
-        this.autoResizeDashboardMemo();
-        this.setDashboardMemoSaveStatus(memo ? '保存済み' : '未入力に戻しました', memo ? 'saved' : 'empty');
-        if (typeof this.renderCalendar === 'function') this.renderCalendar();
+        if (draft.promise) return draft.promise;
+        draft.state = 'saving';
+        draft.error = '';
+        this.updateDashboardMemoSaveStatus();
+        draft.promise = store.runAtomicSaveBatch(() => {
+            if (drafts.get(dateStr) !== draft) return;
+            const dept = store.data.deptData[departmentId];
+            if (!dept) throw new Error('対象の部署が見つかりません。');
+            dept.memos ??= {};
+            if (memo) dept.memos[dateStr] = memo;
+            else delete dept.memos[dateStr];
+        }).then(() => {
+            if (drafts.get(dateStr) === draft) drafts.delete(dateStr);
+            this.updateDashboardMemoSaveStatus();
+            if (String(store.data.currentDepartmentId) === String(departmentId)) this.renderCalendar();
+            return true;
+        }, error => {
+            draft.promise = null;
+            draft.state = 'error';
+            draft.error = error.message;
+            this.updateDashboardMemoSaveStatus();
+            return false;
+        });
+        return draft.promise;
+    }
+
+    retryDashboardMemo() {
+        const editor = document.getElementById('dashboard-memo-editor');
+        return this.saveDashboardMemo(editor.dataset.date, editor.value, editor.dataset.departmentId);
     }
 
     autoResizeDashboardMemo(textarea = document.getElementById('dashboard-memo-editor')) {
@@ -619,7 +727,7 @@
     getTodayMemoDashboardCardHtml(todayStr) {
         const targetDate = this.getDashboardMemoTargetDate(todayStr);
         this.dashboardMemoDate = targetDate;
-        const memo = (store.activeData.memos || {})[targetDate] || '';
+        const memo = this.getDashboardMemoDrafts().get(targetDate)?.value ?? store.activeData.memos?.[targetDate] ?? '';
         const displayDate = targetDate.replace(/^(\d{4})-(\d{2})-(\d{2})$/, (_, y, m, d) => `${Number(m)}/${Number(d)}`);
         const fullDate = targetDate.replace(/^(\d{4})-(\d{2})-(\d{2})$/, (_, y, m, d) => `${y}年 ${Number(m)}/${Number(d)}`);
         const prevDate = this.getNeighborMemoDate(targetDate, -1, todayStr);
@@ -653,14 +761,15 @@
                     <div class="dashboard-memo-date">${this.escapeHtml(fullDate)}</div>
                     <div class="dashboard-memo-count">${this.escapeHtml(memoCountLabel)}</div>
                 </div>
-                <textarea id="dashboard-memo-editor"
+                <textarea id="dashboard-memo-editor" data-date="${this.escapeHtml(targetDate)}" data-department-id="${this.escapeHtml(String(store.data.currentDepartmentId))}"
                     class="dashboard-memo-body ${memo ? '' : 'empty'}"
                     placeholder="この日のメモを入力"
-                    oninput="app.autoResizeDashboardMemo(this); app.scheduleDashboardMemoSave('${this.escapeJs(targetDate)}', this.value)"
-                    onblur="app.saveDashboardMemo('${this.escapeJs(targetDate)}', this.value)">${this.escapeHtml(memo)}</textarea>
+                    oninput="app.autoResizeDashboardMemo(this); app.scheduleDashboardMemoSave(this.dataset.date, this.value, this.dataset.departmentId)"
+                    onblur="app.saveDashboardMemo(this.dataset.date, this.value, this.dataset.departmentId)">${this.escapeHtml(memo)}</textarea>
                 <div class="dashboard-memo-foot">
                     <span>${memo ? '編集中の内容は自動保存されます' : '未入力です。ここに直接入力できます'}</span>
-                    <span id="dashboard-memo-save-status" class="dashboard-memo-save-status" data-state="saved">保存済み</span>
+                    <span id="dashboard-memo-save-status" class="dashboard-memo-save-status" role="status"></span>
+                    <button type="button" id="dashboard-memo-retry" class="secondary-btn" onclick="app.retryDashboardMemo()" hidden>再試行</button>
                 </div>
             </div>
         `;
@@ -682,10 +791,55 @@
         return { dateStr, shift, label: this.getShiftNotebookLabel(shift) };
     }
 
+    scheduleDashboardRefresh(now, pendingRequests) {
+        clearTimeout(this._dashboardShiftTimer);
+        if (this.currentView !== 'dashboard') return;
+        const next = new Date(now);
+        const hour = [5, 13, 21, 24].find(boundary => boundary > now.getHours());
+        next.setHours(hour, 0, 0, 0);
+        const nextJapanMidnight = (japanDayNumber(now) + 1) * DAY_MS - JAPAN_OFFSET_MS;
+        const refreshAt = Math.min(next.getTime(), nextJapanMidnight, this.getNextKanbanDeadlineChange(now, pendingRequests));
+        this._dashboardShiftTimer = setTimeout(() => {
+            if (this.currentView !== 'dashboard') return;
+            const editor = document.getElementById('dashboard-memo-editor');
+            const editing = editor && document.activeElement === editor;
+            this.renderDashboard();
+            const replacement = document.getElementById('dashboard-memo-editor');
+            if (editing && replacement?.dataset.date === editor.dataset.date) {
+                replacement.focus({ preventScroll: true });
+                replacement.setSelectionRange(editor.selectionStart, editor.selectionEnd);
+            }
+        }, Math.max(0, refreshAt - new Date().getTime()));
+    }
+
     openCurrentShiftNotebookFromDashboard() {
         const target = this.getCurrentShiftNotebookTarget();
         this.switchView('calendar', { force: true });
         this.openShiftNotebookModal(target.dateStr, target.shift);
+    }
+
+    openLowStockParts() {
+        const parts = store.getLowStockParts();
+        this.openModal('low-stock-parts', `在庫不足の部品（${parts.length}件）`, () => {
+            const content = document.getElementById('modal-content');
+            content.innerHTML = parts.length ? `
+                <div class="part-stock-ledger-table-wrap">
+                    <table class="data-table">
+                        <thead><tr><th scope="col">部品名・型番</th><th scope="col">現在庫</th><th scope="col">下限数</th></tr></thead>
+                        <tbody>${parts.map((part, index) => {
+                            const unit = this.escapeHtml(part.unit || '個');
+                            return `<tr><td><button type="button" class="secondary-btn" data-stock-part="${index}">${this.escapeHtml(part.name)}${part.model ? ' [' + this.escapeHtml(part.model) + ']' : ''}</button></td>
+                                <td>${this.escapeHtml(part.stock ?? 0)} ${unit}</td><td>${this.escapeHtml(part.minStock)} ${unit}</td></tr>`;
+                        }).join('')}</tbody>
+                    </table>
+                </div>` : '<p>現在、在庫不足の部品はありません。</p>';
+            for (const button of content.querySelectorAll('[data-stock-part]')) {
+                const part = parts[Number(button.dataset.stockPart)];
+                button.onclick = () => this.openPartMasterModal(part.name, part.model || '');
+            }
+            document.getElementById('modal-save-btn').remove();
+            document.querySelector('#modal-container .modal-footer .secondary-btn').textContent = '閉じる';
+        });
     }
 
     updateSidebarCurrentShiftLink() {
@@ -697,32 +851,18 @@
         badge.title = `${target.dateStr} ${target.label.name}`;
     }
 
-    getTodayActionPanelHtml() {
-        const summary = this.getTodayActionSummary();
-        const shiftTarget = this.getCurrentShiftNotebookTarget();
-        const itemHtml = [
-            ...summary.overdueTodos.slice(0, 4).map(todo => `
-                <button type="button" class="today-action-item danger" onclick="app.openPendingTodoRequest('${this.escapeJs(todo.id)}')">
-                    <b>期限切れ</b><span>${this.escapeHtml(todo.title || '無題')}</span>
-                </button>
-            `),
-            ...summary.todayTodos.filter(todo => !summary.overdueTodos.includes(todo)).slice(0, 4).map(todo => `
-                <button type="button" class="today-action-item" onclick="app.openPendingTodoRequest('${this.escapeJs(todo.id)}')">
-                    <b>依頼</b><span>${this.escapeHtml(todo.title || '無題')}</span>
-                </button>
-            `),
-            ...summary.importantRows.slice(0, 4).map(item => `
-                <button type="button" class="today-action-item important" onclick="app.openShiftNotebookModal('${summary.todayStr}', '${this.escapeJs(item.shift)}', ${item.index})">
-                    <b>重要連絡</b><span>${this.escapeHtml(item.label?.name || '')} / ${this.escapeHtml(item.row.text || '本文なし')}</span>
-                </button>
-            `)
-        ].slice(0, 10).join('');
+    getTodayActionPanelHtml(summary = this.getTodayActionSummary()) {
+        const shiftTarget = summary.shiftTarget;
+        const requestSection = (id, label, requests, open) => requests.length ? `
+            <details id="${id}" class="today-scheduled-list" ${open ? 'open' : ''}>
+                <summary>${label} ${requests.length} 件</summary>
+            </details>` : '';
         return `
             <div class="today-action-panel" data-dashboard-card="today">
                 <div class="today-action-head">
                     <div>
                         <h3><i class="fa-solid fa-sun"></i> 今日やること</h3>
-                        <p>${summary.todayStr} の未処理依頼・期限切れ・重要連絡</p>
+                        <p>${summary.todayStr}</p>
                     </div>
                     <div class="today-action-head-actions">
                         <button type="button" class="today-shift-link" onclick="app.openCurrentShiftNotebookFromDashboard()" title="現在時刻のシフト連絡帳へ">
@@ -735,17 +875,42 @@
                 </div>
                 ${this.getTodayWorkspaceFilterHtml?.() || ''}
                 <div class="today-action-stats">
-                    <button type="button" onclick="app.switchView('todos'); app.changeKanbanTodoWorker('__all__')"><span>未完了依頼</span><b>${summary.pendingRequests.length}</b></button>
-                    <button type="button" onclick="app.switchView('todos'); app.toggleKanbanOverdueOnly(true)"><span>期限切れ</span><b>${summary.overdueTodos.length}</b></button>
-                    <button type="button" onclick="app.switchView('calendar')"><span>今日のメンテ予定</span><b>${summary.todayTasks.length}</b></button>
-                    <button type="button" onclick="app.switchView('calendar')"><span>重要連絡</span><b>${summary.importantRows.length}</b></button>
+                    <button type="button" data-today-requests="pendingRequests"><span>未完了依頼</span><b>${summary.pendingRequests.length}</b></button>
+                    <button type="button" data-today-requests="overdueTodos"><span>期限切れの依頼</span><b>${summary.overdueTodos.length}</b></button>
+                    <button type="button" onclick="app.openTodayActionList('today-scheduled-inspections')"><span>今日のメンテ予定</span><b>${summary.todayTasks.length}</b></button>
+                    <button type="button" onclick="app.openTodayActionList('today-important-notices')"><span>重要連絡</span><b>${summary.importantRows.length}</b></button>
                 </div>
-                ${this.getTodayScheduledItemsHtml?.(summary) || ''}
-                <div class="today-action-list">
-                    ${itemHtml || '<div class="today-action-empty">今日の優先確認項目はありません</div>'}
-                </div>
+                <details id="today-overdue-inspections" class="today-scheduled-list" ${summary.overdueTasks.length ? 'open' : ''}>
+                    <summary>未実施の点検（期限超過） ${summary.overdueTasks.length} 件</summary>
+                </details>
+                <details id="today-scheduled-inspections" class="today-scheduled-list" open>
+                    <summary>今日のメンテ予定 ${summary.todayTasks.length} 件</summary>
+                    ${summary.todayTasks.length ? '' : '<p>今日の未完了メンテ予定はありません。</p>'}
+                </details>
+                <details id="today-important-notices" class="today-scheduled-list" ${summary.importantRows.length ? 'open' : ''}>
+                    <summary>重要連絡 ${summary.importantRows.length} 件</summary>
+                </details>
+                ${requestSection('today-due-requests', '本日締切の依頼', summary.todayTodos, true)}
+                ${requestSection('today-overdue-requests', '期限切れの依頼', summary.overdueTodos, true)}
+                ${requestSection('today-undated-requests', '期限なしの依頼', summary.undatedTodos, false)}
             </div>
         `;
+    }
+
+    openDashboardTimeHistory(type) {
+        const period = this.dashboardPeriod || 'this_month';
+        const dates = this.getPeriodDateState('dashboard');
+        this._viewSearchQueries ||= Object.create(null);
+        this._viewSearchQueries.history = '';
+        this.switchView('history');
+        this.clearHistoryFilters(false);
+        if (period === 'custom' || period === 'custom_range') {
+            this.setPeriodDateState(dates, 'history');
+            this.updateHistoryPeriodOptions();
+        }
+        document.getElementById('hist-filter-period').value = period;
+        document.getElementById('hist-filter-type').value = type;
+        this.renderHistory('');
     }
 
     renderDashboard() {
@@ -757,8 +922,8 @@
         if (!this.dashboardPeriod) this.dashboardPeriod = period;
         this.updateViewSubtitle('view-dashboard', period);
 
-        let history = (store.activeData.history || []).filter(h => !h.isManualGuide);
-        history = this.filterHistoryByPeriod(history, period, 'dashboard');
+        const allHistory = (store.activeData.history || []).filter(h => !h.isManualGuide);
+        const history = this.filterHistoryByPeriod(allHistory, period, 'dashboard');
 
         const periodicTime = history.filter(h => this.isPlannedHistory(h)).reduce((sum, h) => sum + (this.getRecordWorkMinutes(h)), 0);
         const dokateiTime = history.filter(h => this.getHistoryTypeKey(h) === 'dokatei').reduce((sum, h) => sum + (this.getRecordWorkMinutes(h)), 0);
@@ -791,12 +956,14 @@
 
         const formatLocalDate = (date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
         const todayDate = new Date();
+        const counterDay = japanDayNumber(todayDate);
+        if (this.currentView === 'dashboard') this.syncKanbanRecurringTodos(todayDate);
         const todayStr = formatLocalDate(todayDate);
         const yest = new Date(todayDate); yest.setDate(yest.getDate() - 1);
         const yestStr = formatLocalDate(yest);
         const recentHistory = store.activeData.history.filter(h => h.date === todayStr || h.date === yestStr);
         recentHistory.sort((a,b) => new Date(b.date) - new Date(a.date));
-        const actionSummary = this.getTodayActionSummary();
+        const actionSummary = this.getTodayActionSummary(todayDate);
         const todos = store.activeData.localTodos || [];
         const activeTodos = todos.filter(todo => {
             const status = todo.status || (todo.done ? 'done' : 'todo');
@@ -813,7 +980,8 @@
         });
         const lowStockParts = store.getLowStockParts();
         const alertItems = [
-            actionSummary.overdueTodos.length ? { key: 'danger', icon: 'fa-clock', label: `期限切れ ${actionSummary.overdueTodos.length}件` } : null,
+            actionSummary.overdueTodos.length ? { key: 'danger', icon: 'fa-clock', label: `期限切れの依頼 ${actionSummary.overdueTodos.length}件` } : null,
+            actionSummary.overdueTasks.length ? { key: 'danger', icon: 'fa-calendar-days', label: `未実施の点検 ${actionSummary.overdueTasks.length}件` } : null,
             lowStockParts.length ? { key: 'warn', icon: 'fa-box-open', label: `在庫不足 ${lowStockParts.length}件` } : null,
             dokateiCount ? { key: 'danger', icon: 'fa-bolt', label: `ドカ停 ${dokateiCount}件` } : null,
             actionSummary.importantRows.length ? { key: 'warn', icon: 'fa-star', label: `重要連絡 ${actionSummary.importantRows.length}件` } : null
@@ -824,9 +992,11 @@
         container.style.gridTemplateColumns = 'repeat(24, minmax(0, 1fr))';
         container.style.gap = '10px';
 
+        const previousPie = container.querySelector('#dashboard-pie-chart');
+        if (previousPie) Chart.getChart(previousPie)?.destroy();
         container.innerHTML = `
             ${this.getDashboardHiddenShelfHtml()}
-            ${this.getTodayActionPanelHtml()}
+            ${this.getTodayActionPanelHtml(actionSummary)}
             ${this.getTodayMemoDashboardCardHtml(todayStr)}
             <div class="dashboard-alert-strip" data-dashboard-card="alerts">
                 <div>
@@ -871,45 +1041,21 @@
                 </div>
                 <div class="dashboard-timeline">
                     ${recentHistory.length > 0 ? recentHistory.map(h => {
-                        const m = store.getMachines(true).find(machine => machine.id === h.machineId);
-                        const isToday = h.date === todayStr;
-                        const dateBadge = isToday 
-                            ? '<span style="background:var(--danger); color:white; padding:2px 6px; border-radius:4px; font-size:0.65rem; font-weight:900; margin-right:8px;">今日</span>'
-                            : '<span style="background:var(--secondary); color:white; padding:2px 6px; border-radius:4px; font-size:0.65rem; font-weight:900; margin-right:8px;">昨日</span>';
-                        
-                        let photoHtml = '<i class="fa-solid fa-gear" style="font-size:1rem; color:#cbd5e1;"></i>';
-                        if (m && m.photo) {
-                            photoHtml = '<img src="' + m.photo + '">';
-                        }
-                        
-                        const mName = m ? m.name : '不明';
-                        const mModel = MaintenanceApp.toHalfWidthLower(m && m.model ? m.model : '');
-                        const taskText = this.getHistoryDisplayText(h);
-                        const wTime = this.formatHistoryWorkTime(h);
-                        const workers = (h.workers || []).join(', ') || '未設定';
-                        
-                        const resolvedPhotos = this.getResolvedHistoryPhotoSources
-                            ? this.getResolvedHistoryPhotoSources(h.photos || [])
-                            : (h.photos || []).map(p => typeof p === 'string' ? p : (p?.src || '')).filter(Boolean);
-                        let rPhotosHtml = '';
-                        if (resolvedPhotos.length > 0) {
-                            rPhotosHtml = resolvedPhotos.map(src => '<div class="img-box" style="width:60px; height:60px; border-radius:6px; border:1px solid var(--border); box-shadow:0 1px 3px rgba(0,0,0,0.1); flex-shrink:0;"><img src="' + this.escapeHtml(src) + '" alt="添付画像" style="object-fit:cover; width:100%; height:100%;"></div>').join('');
-                        }
-                        
-                        const lineInfo = h.lineNo || m?.lineNo;
-                        const lineBadge = this.getLineBadge(lineInfo);
-                        
-                        const catBadge = (h.machineCategory || m?.category) ? '<span style="font-size:0.65rem; color:var(--text-light); font-weight:800; margin-left:6px;"><i class="fa-solid fa-tag"></i> ' + (h.machineCategory || m.category) + '</span>' : '';
-                        
-                        return '<div class="dashboard-timeline-item dashboard-clickable" onclick="app.switchView(\'history\'); document.getElementById(\'global-search\').value=\'' + h.date + '\'; app.renderHistory();">' +
-                                '<div class="dashboard-timeline-date">' + (isToday ? '今日' : '昨日') + '</div>' +
-                                '<div class="dashboard-timeline-main">' +
-                                    '<b>' + lineBadge + ' ' + mName + ' [' + mModel + ']</b>' +
-                                    '<span>' + taskText + '</span>' +
-                                    '<small><i class="fa-regular fa-clock"></i> ' + wTime + ' / ' + workers + '</small>' +
-                                '</div>' +
-                                '<button type="button" class="icon-btn" onclick="event.stopPropagation(); app.openHistoryEditForm(\'' + h.id + '\');" title="この記録を編集"><i class="fa-solid fa-pen-to-square"></i></button>' +
-                        '</div>';
+                        const machine = this.getHistoryMachine(h);
+                        const name = machine?.name || (h.machineId === 'COMMON' ? '全般・共通' : '不明');
+                        const model = MaintenanceApp.toHalfWidthLower(machine?.model || '');
+                        const title = h.isManualGuide ? this.getGuideDisplayTitle(h) : this.getHistoryDisplayText(h);
+                        const open = h.isManualGuide ? 'openGuideModal' : 'openMachineLastHistoryInHistoryList';
+                        const edit = h.isManualGuide ? 'openGuideModal' : 'openHistoryEditForm';
+                        return `<div class="dashboard-timeline-item dashboard-clickable" data-history-id="${this.escapeHtml(h.id)}" onclick="app.${open}(this.dataset.historyId)">
+                            <div class="dashboard-timeline-date">${h.date === todayStr ? '今日' : '昨日'}</div>
+                            <div class="dashboard-timeline-main">
+                                <b>${this.getLineBadge(h.lineNo || machine?.lineNo)} ${this.escapeHtml(name)}${model ? ` [${this.escapeHtml(model)}]` : ''}</b>
+                                <span><button type="button" class="history-inline-action">${this.escapeHtml(title)}</button></span>
+                                <small><i class="fa-regular fa-clock"></i> ${this.escapeHtml(this.formatHistoryWorkTime(h))} / ${this.escapeHtml(this.splitWorkerText(h.workers).join('、') || '未設定')}</small>
+                            </div>
+                            <button type="button" class="icon-btn" onclick="event.stopPropagation(); app.${edit}(this.parentElement.dataset.historyId)" title="この記録を編集"><i class="fa-solid fa-pen-to-square"></i></button>
+                        </div>`;
                     }).join('') : '<div class="dashboard-empty-compact">昨日から今日のメンテナンス記録はありません</div>'}
                 </div>
             </div>
@@ -926,22 +1072,22 @@
                     </div>
                 </div>
                 <div style="display:grid; grid-template-columns: 1fr 1fr; gap:10px;">
-                    <div class="card dashboard-metric-card dashboard-clickable" style="padding:10px; border-top:4px solid var(--primary); cursor:pointer;" onclick="app.setPeriodDateState(app.getPeriodDateState('dashboard'),'history'); app.switchView('history'); document.getElementById('hist-filter-period').value='${period}'; document.getElementById('hist-filter-type').value='periodic'; app.renderHistory();">
-                        <div style="font-size:0.65rem; font-weight:800; color:var(--text-light); margin-bottom:4px;">定期保全 合計</div>
+                    <div class="card dashboard-metric-card dashboard-clickable" style="padding:10px; border-top:4px solid var(--primary); cursor:pointer;" onclick="app.openDashboardTimeHistory('plannedBundle')">
+                        <div style="font-size:0.65rem; font-weight:800; color:var(--text-light); margin-bottom:4px;">定期・単発メンテ 合計</div>
                         <div style="font-size:1.6rem; font-weight:900; color:var(--primary); line-height:1.2;">${periodicTime}<span style="font-size:0.8rem">分</span></div>
                         <div style="font-size:0.65rem; margin-top:4px; opacity:0.8;">${history.filter(h=>this.isPlannedHistory(h)).length}件の実施履歴</div>
                     </div>
-                    <div class="card dashboard-metric-card dashboard-clickable" style="padding:10px; border-top:4px solid var(--success); cursor:pointer;" onclick="app.setPeriodDateState(app.getPeriodDateState('dashboard'),'history'); app.switchView('history'); document.getElementById('hist-filter-period').value='${period}'; document.getElementById('hist-filter-type').value='sudden'; app.renderHistory();">
+                    <div class="card dashboard-metric-card dashboard-clickable" style="padding:10px; border-top:4px solid var(--success); cursor:pointer;" onclick="app.openDashboardTimeHistory('sudden')">
                         <div style="font-size:0.65rem; font-weight:800; color:var(--text-light); margin-bottom:4px;">突発故障（生産停止）</div>
                         <div style="font-size:1.6rem; font-weight:900; color:var(--success); line-height:1.2;">${suddenTime}<span style="font-size:0.8rem">分</span></div>
                         <div style="font-size:0.65rem; margin-top:4px; opacity:0.8;">${suddenCount}件の停止トラブル</div>
                     </div>
-                    <div class="card dashboard-metric-card dashboard-clickable" style="padding:10px; border-top:4px solid #f59e0b; cursor:pointer;" onclick="app.setPeriodDateState(app.getPeriodDateState('dashboard'),'history'); app.switchView('history'); document.getElementById('hist-filter-period').value='${period}'; document.getElementById('hist-filter-type').value='nonProductionStop'; app.renderHistory();">
+                    <div class="card dashboard-metric-card dashboard-clickable" style="padding:10px; border-top:4px solid #f59e0b; cursor:pointer;" onclick="app.openDashboardTimeHistory('nonProductionStop')">
                         <div style="font-size:0.65rem; font-weight:800; color:var(--text-light); margin-bottom:4px;">非生産停止トラブル</div>
                         <div style="font-size:1.6rem; font-weight:900; color:#d97706; line-height:1.2;">${nonProductionStopTime}<span style="font-size:0.8rem">分</span></div>
                         <div style="font-size:0.65rem; margin-top:4px; opacity:0.8;">${nonProductionStopCount}件の非停止メンテ</div>
                     </div>
-                    <div class="card dashboard-metric-card dashboard-clickable" style="padding:10px; border-top:4px solid var(--danger); cursor:pointer;" onclick="app.setPeriodDateState(app.getPeriodDateState('dashboard'),'history'); app.switchView('history'); document.getElementById('hist-filter-period').value='${period}'; document.getElementById('hist-filter-type').value='dokatei'; app.renderHistory();">
+                    <div class="card dashboard-metric-card dashboard-clickable" style="padding:10px; border-top:4px solid var(--danger); cursor:pointer;" onclick="app.openDashboardTimeHistory('dokatei')">
                         <div style="font-size:0.65rem; font-weight:800; color:var(--text-light); margin-bottom:4px;">ドカ停（重大）</div>
                         <div style="font-size:1.6rem; font-weight:900; color:var(--danger); line-height:1.2;">${dokateiTime}<span style="font-size:0.8rem">分</span></div>
                         <div style="font-size:0.65rem; margin-top:4px; opacity:0.8;">${dokateiCount}件の生産停止</div>
@@ -958,7 +1104,7 @@
                     <canvas id="dashboard-pie-chart"></canvas>
                 </div>
                 <div style="display:flex; gap:10px; margin-top:8px; font-size:0.65rem; font-weight:800;">
-                    <span><i class="fa-solid fa-circle" style="color:#2563eb"></i> 定期</span>
+                    <span><i class="fa-solid fa-circle" style="color:#2563eb"></i> 定期・単発</span>
                     <span><i class="fa-solid fa-circle" style="color:#10b981"></i> 突発(停止)</span>
                     <span><i class="fa-solid fa-circle" style="color:#f59e0b"></i> 非停止</span>
                     <span><i class="fa-solid fa-circle" style="color:#ef4444"></i> ドカ停</span>
@@ -973,42 +1119,43 @@
                 <div style="flex:1; display:flex; flex-direction:column; gap:6px; overflow-y:auto; max-height:180px; padding-right:3px;">
                     ${(() => {
                         if (lowStockParts.length === 0) return '<div class="dashboard-empty-compact"><i class="fa-solid fa-circle-check"></i> 現在、在庫不足はありません</div>';
-                        return lowStockParts.slice(0, 3).map(p => {
-                            const stats = this.getPartUsageStats(p.name, p.model);
-                            const unit = p.unit || '個';
+                        return this.getPartsWithUsage(allHistory, lowStockParts.slice(0, 3)).map(part => {
+                            const p = part.master;
+                            const pace = this.getPartConsumptionPaceHtml(this.getPartConsumptionByUnit(part));
+                            const unit = this.escapeHtml(p.unit || '個');
                             return `
-                            <div class="hover-shadow dashboard-clickable" style="padding:12px; background:white; border-radius:12px; border:1px solid #fecaca; display:flex; gap:12px; align-items:start; cursor:pointer;" onclick="app.openPartMasterModal('${p.name.replace(/'/g, "\\'")}', '${p.model.replace(/'/g, "\\'")}')">
+                            <div class="hover-shadow dashboard-clickable" style="padding:12px; background:white; border-radius:12px; border:1px solid #fecaca; display:flex; gap:12px; align-items:start; cursor:pointer;" onclick="app.openPartMasterModal('${this.escapeHtml(this.escapeJs(p.name))}', '${this.escapeHtml(this.escapeJs(p.model || ''))}')">
                                 <div class="img-box" style="width:44px; height:44px; border-radius:8px; flex-shrink:0; background:#f8fafc;">
-                                    ${p.photo ? `<img src="${p.photo}">` : `<button type="button" class="machine-photo-placeholder part small" onclick="app.openPartPhotoChoice('${this.escapeJs(p.name)}', '${this.escapeJs(p.model || '')}', event)" title="画像を選択"><i class="fa-solid fa-box"></i></button>`}
+                                    ${p.photo ? `<img src="${this.escapeHtml(p.photo)}">` : `<button type="button" class="machine-photo-placeholder part small" onclick="app.openPartPhotoChoice('${this.escapeHtml(this.escapeJs(p.name))}', '${this.escapeHtml(this.escapeJs(p.model || ''))}', event)" title="画像を選択"><i class="fa-solid fa-box"></i></button>`}
                                 </div>
                                 <div style="min-width:0; flex:1;">
                                     <div style="display:flex; justify-content:space-between; align-items:start; margin-bottom:4px;">
                                         <div style="font-size:0.8rem; font-weight:900; line-height:1.2; flex:1; min-width:0;">
-                                            <div style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${p.name}</div>
-                                            <div style="font-size:0.65rem; color:var(--secondary); font-weight:700;">[${p.model || '-'}]</div>
+                                            <div style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${this.escapeHtml(p.name)}</div>
+                                            <div style="font-size:0.65rem; color:var(--secondary); font-weight:700;">[${this.escapeHtml(p.model || '-')}]</div>
                                         </div>
-                                        ${p.shelf ? `<span style="font-size:0.6rem; color:#475569; background:#f1f5f9; padding:2px 6px; border-radius:4px; margin-left:6px; font-weight:800; white-space:nowrap; border:1px solid #e2e8f0;">棚:${p.shelf}</span>` : ''}
+                                        ${p.shelf ? `<span style="font-size:0.6rem; color:#475569; background:#f1f5f9; padding:2px 6px; border-radius:4px; margin-left:6px; font-weight:800; white-space:nowrap; border:1px solid #e2e8f0;">棚:${this.escapeHtml(p.shelf)}</span>` : ''}
                                     </div>
                                     
                                     <div style="display:flex; justify-content:space-between; align-items:end; margin-bottom:6px; border-bottom:1px dashed #fee2e2; padding-bottom:6px;">
                                         <div style="line-height:1;">
                                             <div style="font-size:0.6rem; color:var(--text-light); margin-bottom:2px;">在庫 / 閾値</div>
-                                            <b style="color:var(--danger); font-size:1.1rem;">${p.stock}<small style="font-size:0.65rem; font-weight:800;">${unit}</small></b>
-                                            <span style="font-size:0.65rem; color:var(--text-light); font-weight:700;"> / ${p.minStock}</span>
+                                            <b style="color:var(--danger); font-size:1.1rem;">${this.escapeHtml(p.stock ?? 0)}<small style="font-size:0.65rem; font-weight:800;">${unit}</small></b>
+                                            <span style="font-size:0.65rem; color:var(--text-light); font-weight:700;"> / ${this.escapeHtml(p.minStock)}</span>
                                         </div>
                                         <div style="text-align:right;">
                                             <div style="font-size:0.6rem; color:var(--text-light); margin-bottom:2px;">消費サイクル</div>
-                                            <div style="font-size:0.75rem; font-weight:900; color:var(--text-main);">${stats.cycle} <small style="font-size:0.6rem; color:var(--text-light); font-weight:700;">/ ${unit}</small></div>
+                                            <div style="font-size:0.75rem; font-weight:900; color:var(--text-main);">${pace}</div>
                                         </div>
                                     </div>
 
                                     <div style="display:flex; gap:10px; font-size:0.65rem; color:var(--text-light); font-weight:700;">
                                         <span style="display:flex; align-items:center; gap:3px;"><i class="fa-solid fa-tag"></i> ¥${(p.price || 0).toLocaleString()}</span>
-                                        <span style="display:flex; align-items:center; gap:3px; max-width:120px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;"><i class="fa-solid fa-truck-fast"></i> ${p.supplier || '未指定'}</span>
+                                        <span style="display:flex; align-items:center; gap:3px; max-width:120px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;"><i class="fa-solid fa-truck-fast"></i> ${this.escapeHtml(p.supplier || '未指定')}</span>
                                     </div>
                                 </div>
                             </div>
-                        `;}).join('') + (lowStockParts.length > 3 ? `<button type="button" class="secondary-btn dashboard-more-btn" onclick="app.switchView('machines')">他 ${lowStockParts.length - 3}件を見る</button>` : '');
+                        `;}).join('') + (lowStockParts.length > 3 ? `<button type="button" class="secondary-btn dashboard-more-btn" onclick="app.openLowStockParts()">他 ${lowStockParts.length - 3}件を見る</button>` : '');
                     })()}
                 </div>
             </div>
@@ -1026,7 +1173,8 @@
                 </div>
                 <div style="flex:1; display:flex; flex-direction:column; gap:8px; overflow-y:auto; max-height:300px; padding-right:3px;">
                     ${(store.activeData.dokateiCounters || []).map((c, i) => {
-                        const days = c.lastDate ? Math.floor((new Date() - new Date(c.lastDate)) / (86400000)) : '-';
+                        const lastDate = this.parseTaskScheduleDate(c.lastDate);
+                        const days = lastDate === null ? '-' : counterDay - lastDate / DAY_MS;
                         const dayColor = days === '-' ? 'var(--text-light)' : (days > 180 ? 'var(--success)' : (days > 30 ? 'var(--primary)' : 'var(--danger)'));
                         return `
                         <div style="position:relative; display:flex; gap:10px; padding:12px 10px 10px 10px; background:var(--background); border-radius:12px; border:1px solid var(--border); align-items:stretch; transition:var(--transition);">
@@ -1061,96 +1209,92 @@
                         const lineInfo = h.lineNo || m?.lineNo;
                         const lineBadge = this.getLineBadge(lineInfo);
                         const catText = h.machineCategory || m?.category;
-                        const categoryBadge = catText ? `<span style="background:var(--primary-light); color:var(--primary); padding:1px 6px; border-radius:3px; font-size:0.6rem; font-weight:900; margin-right:4px;">${catText}</span>` : '';
+                        const categoryBadge = catText ? `<span style="background:var(--primary-light); color:var(--primary); padding:1px 6px; border-radius:3px; font-size:0.6rem; font-weight:900; margin-right:4px;">${this.escapeHtml(catText)}</span>` : '';
                         const resolvedPhotos = this.getResolvedHistoryPhotoSources
                             ? this.getResolvedHistoryPhotoSources(h.photos || [])
                             : (h.photos || []).map(p => typeof p === 'string' ? p : (p?.src || '')).filter(Boolean);
                         const photoIcon = resolvedPhotos.length > 0 ? '<i class="fa-solid fa-camera" style="color:var(--primary); margin-left:5px; font-size:0.7rem;"></i>' : '';
-                        const workers = (h.workers || []).join(', ') || '未設定';
+                        const workers = this.escapeHtml(this.splitWorkerText(h.workers).join('、') || '未設定');
 
-                        let recordPhotosHtml = '';
-                        if (resolvedPhotos.length > 0) {
-                            recordPhotosHtml = resolvedPhotos.map(src => `<div class="img-box" style="width:60px; height:60px; border-radius:6px; border:1px solid var(--border); box-shadow:0 1px 3px rgba(0,0,0,0.1); flex-shrink:0;"><img src="${this.escapeHtml(src)}" alt="添付画像" style="object-fit:cover; width:100%; height:100%;"></div>`).join('');
-                        }
+                        const recordPhotosHtml = resolvedPhotos.map(src => `<span class="img-box" style="width:60px; height:60px; border-radius:6px; border:1px solid var(--border); box-shadow:0 1px 3px rgba(0,0,0,0.1); flex-shrink:0;"><img src="${this.escapeHtml(src)}" alt="添付画像" style="object-fit:cover; width:100%; height:100%;"></span>`).join('');
                         
                         return `
-                        <div class="dashboard-rank-row dashboard-clickable ${index < 3 ? 'top' : ''}" onclick="app.switchView('history'); document.getElementById('global-search').value='${h.date}'; app.renderHistory();">
-                                <div class="dashboard-rank-no">${index + 1}</div>
-                                <div class="img-box" style="width:45px; height:45px; border-radius:10px; flex-shrink:0;">
-                                    ${m?.photo ? `<img src="${m.photo}">` : '<i class="fa-solid fa-industry" style="font-size:1rem; color:#cbd5e1;"></i>'}
-                                </div>
-                                <div style="min-width:0; margin-right:15px;">
-                                    <div style="font-size:0.85rem; font-weight:800; color:var(--text-main); line-height:1.3; margin-bottom:2px;">
-                                        ${lineBadge}${categoryBadge}${m?.name || '不明'} [${MaintenanceApp.toHalfWidthLower(m?.model || '')}]
-                                    </div>
-                                    <div style="font-size:0.75rem; font-weight:700; color:var(--primary); margin-bottom:4px;">${this.getHistoryDisplayText(h)}${photoIcon}</div>
-                                    <div style="font-size:0.7rem; color:var(--text-light); line-height:1.4; margin-bottom:4px; max-width:400px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
-                                        ${h.cause ? `原因: ${h.cause}` : ''} ${h.notes ? `| 処置: ${h.notes}` : ''}
-                                    </div>
-                                    <div style="font-size:0.65rem; color:var(--text-light); display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                        <button type="button" class="dashboard-rank-row dashboard-clickable ${index < 3 ? 'top' : ''}"
+                                data-history-id="${this.escapeHtml(h.id)}" onclick="app.openHistoryEditForm(this.dataset.historyId)" style="text-align:left; font:inherit;">
+                                <span class="dashboard-rank-no">${index + 1}</span>
+                                <span class="img-box" style="width:45px; height:45px; border-radius:10px; flex-shrink:0;">
+                                    ${m?.photo ? `<img src="${this.escapeHtml(m.photo)}" alt="">` : '<i class="fa-solid fa-industry" style="font-size:1rem; color:#cbd5e1;"></i>'}
+                                </span>
+                                <span style="min-width:0; margin-right:15px;">
+                                    <span style="display:block; font-size:0.85rem; font-weight:800; color:var(--text-main); line-height:1.3; margin-bottom:2px;">
+                                        ${lineBadge}${categoryBadge}${this.escapeHtml(m?.name || '不明')} [${this.escapeHtml(MaintenanceApp.toHalfWidthLower(m?.model || ''))}]
+                                    </span>
+                                    <span style="display:block; font-size:0.75rem; font-weight:700; color:var(--primary); margin-bottom:4px;">${this.escapeHtml(this.getHistoryDisplayText(h))}${photoIcon}</span>
+                                    <span style="display:block; font-size:0.7rem; color:var(--text-light); line-height:1.4; margin-bottom:4px; max-width:400px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
+                                        ${h.cause ? `原因: ${this.escapeHtml(h.cause)}` : ''} ${h.notes ? `| 処置: ${this.escapeHtml(h.notes)}` : ''}
+                                    </span>
+                                    <span style="font-size:0.65rem; color:var(--text-light); display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
                                         <span style="display:inline-block; background:var(--danger-light); color:var(--danger); padding:1px 6px; border-radius:4px; font-weight:900;">${this.escapeHtml(this.formatHistoryWorkTime(h))}</span>
-                                        <span><i class="fa-solid fa-calendar-day"></i> ${h.date}</span>
+                                        <span><i class="fa-solid fa-calendar-day"></i> ${this.escapeHtml(h.date)}</span>
                                         <span style="color:var(--primary); font-weight:700;"><i class="fa-solid fa-user-gear"></i> ${workers}</span>
-                                    </div>
-                                </div>
+                                    </span>
+                                </span>
                                 
-                                <div style="display:flex; gap:6px; overflow-x:auto; max-width:180px; flex-shrink:0;">
-                                    ${recordPhotosHtml || ''}
-                                </div>
-
-                                <div style="flex:1"></div>
+                                <span style="display:flex; gap:6px; overflow-x:auto; max-width:180px; flex-shrink:0;">
+                                    ${recordPhotosHtml}
+                                </span>
+                                <span style="flex:1"></span>
                                 
-                                <div style="font-size:1rem; color:var(--border); flex-shrink:0; display:flex; align-items:center;"><i class="fa-solid fa-chevron-right"></i></div>
-                        </div>
+                                <span style="font-size:1rem; color:var(--border); flex-shrink:0; display:flex; align-items:center;"><i class="fa-solid fa-chevron-right"></i></span>
+                        </button>
                         `;
                     }).join('') || '<div class="dashboard-empty-compact">直近3ヶ月の重大故障（ドカ停）記録はありません</div>'}
                 </div>
             </div>
         `;
         this.applyDashboardHiddenCards(container);
+        this.renderTodayActionLists(actionSummary);
         this.setupDashboardCardOrdering();
         this.autoResizeDashboardMemo();
+        this.updateDashboardMemoSaveStatus();
+        this.scheduleDashboardRefresh(todayDate, actionSummary.pendingRequests);
 
-        if (totalTime > 0) {
-            setTimeout(() => {
-                const ctx = document.getElementById('dashboard-pie-chart');
-                if (!ctx) return;
-                Chart.register(ChartDataLabels);
-                new Chart(ctx, {
-                    type: 'doughnut',
-                    data: {
-                        labels: ['定期', '突発(停止)', '非生産停止', 'ドカ停'],
-                        datasets: [{
-                            data: [periodicTime, suddenTime, nonProductionStopTime, dokateiTime],
-                            backgroundColor: ['#2563eb', '#10b981', '#f59e0b', '#ef4444'],
-                            borderWidth: 0,
-                            hoverOffset: 12
-                        }]
+        const canvas = container.querySelector('#dashboard-pie-chart');
+        if (!canvas || totalTime <= 0) return;
+        Chart.register(ChartDataLabels);
+        new Chart(canvas, {
+            type: 'doughnut',
+            data: {
+                labels: ['定期・単発', '突発(停止)', '非生産停止', 'ドカ停'],
+                datasets: [{
+                    data: [periodicTime, suddenTime, nonProductionStopTime, dokateiTime],
+                    backgroundColor: ['#2563eb', '#10b981', '#f59e0b', '#ef4444'],
+                    borderWidth: 0,
+                    hoverOffset: 12
+                }]
+            },
+            options: {
+                cutout: '70%',
+                plugins: {
+                    legend: { display: false },
+                    datalabels: {
+                        color: '#fff',
+                        font: { weight: '800', size: 10 },
+                        formatter: (val) => {
+                            const pct = val / totalTime * 100;
+                            return pct > 5 ? Math.round(pct) + '%' : '';
+                        },
+                        textStrokeColor: 'rgba(0,0,0,0.3)',
+                        textStrokeWidth: 1
                     },
-                    options: {
-                        cutout: '70%',
-                        plugins: {
-                            legend: { display: false },
-                            datalabels: {
-                                color: '#fff',
-                                font: { weight: '800', size: 10 },
-                                formatter: (val) => {
-                                    const pct = (val / totalTime * 100);
-                                    return pct > 5 ? Math.round(pct) + '%' : '';
-                                },
-                                textStrokeColor: 'rgba(0,0,0,0.3)',
-                                textStrokeWidth: 1,
-                            },
-                            tooltip: {
-                                callbacks: {
-                                    label: (item) => ` ${item.label}: ${item.raw}分 (${(item.raw/totalTime*100).toFixed(1)}%)`
-                                }
-                            }
+                    tooltip: {
+                        callbacks: {
+                            label: (item) => ` ${item.label}: ${item.raw}分 (${(item.raw/totalTime*100).toFixed(1)}%)`
                         }
                     }
-                });
-            }, 100);
-        }
+                }
+            }
+        });
     }
 
     getDashboardCardDefaultOrder() {

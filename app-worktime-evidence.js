@@ -2,7 +2,7 @@
     'use strict';
     const P = MaintenanceApp.prototype;
     P.getWorkTimeEvidence = function (history, results, groupBy, machines, filter = {}) {
-        const machineMap = new Map(machines.map(m => [m.id, m]));
+        const machineMap = new Map(machines.map(m => [String(m.id), m]));
         const displayed = new Set(results.filter(r => !r.isArchived).map(r => r.name));
         const hasArchived = results.some(r => r.isArchived);
         const rows = [], contributions = new Map(), excludedWorkers = [], unknownTimes = [], duplicateWorkers = [], guideOnly = [];
@@ -10,7 +10,7 @@
         for (const h of history) {
             const facts = this.getWorkTimeRecordFacts(h);
             if (facts.guideOnly) { guideOnly.push(h); continue; }
-            const rawKeys = groupBy === 'category' ? [machineMap.get(h.machineId)?.category || h.machineCategory || 'その他'] : facts.workers;
+            const rawKeys = groupBy === 'category' ? [this.getRecordedMachineCategory(h, machineMap.get(String(h.machineId)))] : facts.workers;
             if (!rawKeys.length) excludedWorkers.push(h);
             if (facts.unknownTime) unknownTimes.push(h);
             if (facts.duplicateWorkers) duplicateWorkers.push(h);

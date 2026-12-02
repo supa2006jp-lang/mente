@@ -2,6 +2,7 @@
     if (typeof MaintenanceApp === 'undefined') return;
     class MaintenanceFiveSMethods extends MaintenanceApp {
     collectFiveSNotebookRows(period = 'all', photosOnly = false) {
+        this.reconcileStoredShiftTodoFeedback();
         const range = this.getNotebookSearchDateRange(period);
         const notebooks = store.activeData.shiftNotebooks || {};
         const results = [];
@@ -51,8 +52,7 @@
             const source = todo.shiftRequestSource || {};
             return source.rowId === rowId
                 && source.dateStr === row.dateStr
-                && source.shift === row.shift
-                && !todo.archived;
+                && (source.shift === row.shift || row.shared);
         });
     }
 
@@ -61,10 +61,12 @@
         if (!todos.length) {
             return { key: 'none', label: '未依頼', count: 0, openCount: 0, doneCount: 0 };
         }
-        const openTodos = todos.filter(todo => (todo.status || 'todo') !== 'done');
-        const doneCount = todos.length - openTodos.length;
+        const done = todo => (todo.status || (todo.done ? 'done' : 'todo')) === 'done';
+        const openTodos = todos.filter(todo => !todo.archived && !done(todo));
+        const doneCount = todos.filter(done).length;
         if (!openTodos.length) {
-            return { key: 'done', label: '完了', count: todos.length, openCount: 0, doneCount };
+            const complete = doneCount === todos.length;
+            return { key: complete ? 'done' : 'archived', label: complete ? '完了' : '履歴へ移動', count: todos.length, openCount: 0, doneCount };
         }
         const hasProgress = openTodos.some(todo => (todo.status || 'todo') === 'progress');
         return {
@@ -263,9 +265,8 @@
         document.getElementById('shift-row-request-overlay')._groups = groups;
     }
 
-    renderFiveSStatusLabels(row = {}, relatedTodos = []) {
+    renderFiveSStatusLabels(row = {}, relatedTodos = [], pairs = this.getFiveSPhotoComparePairs(row.photos)) {
         const labels = [];
-        const pairCount = this.getFiveSPhotoComparePairs(row.photos || []).length;
         if (!row.fiveSAssigneeId) {
             labels.push({ key: 'warn', icon: 'fa-user-slash', text: '担当未設定' });
         }
@@ -276,7 +277,7 @@
         }
         if (!(row.photos || []).length) {
             labels.push({ key: 'muted', icon: 'fa-image', text: '写真なし' });
-        } else if (!pairCount) {
+        } else if (!pairs.some(pair => pair.before && pair.after)) {
             labels.push({ key: 'warn', icon: 'fa-code-compare', text: '前後ペアなし' });
         }
         if (!labels.length) return '';
@@ -412,7 +413,8 @@
         }
         const renderFiveSCard = (row, options = {}) => {
             const relatedTodos = this.getFiveSRowRelatedTodos(row);
-            const todoJumpTarget = relatedTodos.find(todo => (todo.status || 'todo') !== 'done') || relatedTodos[0] || null;
+            const todoJumpTarget = relatedTodos.find(todo => !todo.archived && todo.status !== 'done')
+                || relatedTodos.find(todo => !todo.archived) || relatedTodos[0];
             const todoAssigneeLabel = todoJumpTarget ? this.getKanbanTodoAssigneeLabel(todoJumpTarget, 3) : '';
             const todoJumpLabel = todoJumpTarget ? this.getKanbanTodoJumpLabel(todoJumpTarget, relatedTodos.length) : '';
             const relatedTodoIds = relatedTodos.map(todo => todo.id).filter(Boolean).join(' ');
@@ -426,15 +428,19 @@
                     `).join('')}
                 </div>
             ` : '';
-            const compareHtml = this.renderFiveSPhotoCompare(row);
+            const pairs = this.getFiveSPhotoComparePairs(row.photos);
+            const previewPairs = pairs.slice(0, 3);
+            const previewIndexes = new Set(previewPairs.flatMap(({ before, after }) => [before?.index, after?.index]));
+            const otherPhotos = row.photos.filter((photo, index) => !previewIndexes.has(index));
+            const compareHtml = this.renderFiveSPhotoCompare(row, previewPairs);
             const photoDataAttrs = `data-five-s-photo-date="${this.escapeHtml(row.dateStr || '')}" data-five-s-photo-shift="${this.escapeHtml(row.shift || '')}" data-five-s-photo-row-id="${this.escapeHtml(row.rowId || '')}" data-five-s-photo-source-index="${this.escapeHtml(row.sourceIndex)}" data-five-s-photo-shared="${row.shared ? 'true' : 'false'}"`;
-            const photosHtml = row.photos.length && !compareHtml ? `
+            const photosHtml = otherPhotos.length ? `
                 <div class="five-s-photos">
                     <div class="five-s-photo-section-title"><i class="fa-solid fa-images"></i> 写真編集</div>
-                    ${row.photos.map(photo => `
+                    ${otherPhotos.map(photo => `
                         <figure class="five-s-photo-open" ${photoDataAttrs} title="写真編集を開く">
                             <span class="five-s-photo-edit-badge"><i class="fa-solid fa-pen"></i> 編集</span>
-                            <img src="${photo.src}" alt="${this.escapeHtml(photo.caption || '5S写真')}">
+                            <img src="${this.escapeHtml(photo.src)}" alt="${this.escapeHtml(photo.caption || '5S写真')}">
                             ${photo.marks?.length ? `<span class="five-s-photo-mark-badge"><i class="fa-solid fa-pen"></i> 注記あり</span>` : ''}
                             ${photo.caption ? `<figcaption>${this.escapeHtml(photo.caption)}</figcaption>` : ''}
                         </figure>
@@ -444,7 +450,7 @@
             const statusTitle = row.todoStatus.count
                 ? `ToDo ${row.todoStatus.count}件 / 未完了 ${row.todoStatus.openCount}件 / 完了 ${row.todoStatus.doneCount}件`
                 : 'この5S履歴から作成したToDoはありません';
-            const statusLabelsHtml = this.renderFiveSStatusLabels(row, relatedTodos);
+            const statusLabelsHtml = this.renderFiveSStatusLabels(row, relatedTodos, pairs);
             return `
                 <article class="five-s-card ${options.pinned ? 'five-s-card-pinned' : ''} ${row.fiveSAssigneeId ? '' : 'five-s-card-assignee-unset'} ${row.todoStatus.key === 'done' ? 'five-s-card-done' : ''}" data-five-s-row-id="${this.escapeHtml(row.rowId || '')}" data-five-s-date="${this.escapeHtml(row.dateStr || '')}" data-five-s-shift="${this.escapeHtml(row.shift || '')}" data-five-s-todo-ids="${this.escapeHtml(relatedTodoIds)}">
                     ${options.pinned ? '<div class="five-s-pinned-label"><i class="fa-solid fa-thumbtack"></i> 移動先の対象</div>' : ''}
@@ -513,9 +519,7 @@
         return !!(source.dateStr && source.shift && row.dateStr === source.dateStr && row.shift === source.shift);
     }
 
-    renderFiveSPhotoCompare(row = {}) {
-        const photos = row.photos || [];
-        const pairs = this.getFiveSPhotoComparePairs(photos);
+    renderFiveSPhotoCompare(row = {}, pairs = this.getFiveSPhotoComparePairs(row.photos).slice(0, 3)) {
         if (!pairs.length) return '';
         const photoDataAttrs = `data-five-s-photo-date="${this.escapeHtml(row.dateStr || '')}" data-five-s-photo-shift="${this.escapeHtml(row.shift || '')}" data-five-s-photo-row-id="${this.escapeHtml(row.rowId || '')}" data-five-s-photo-source-index="${this.escapeHtml(row.sourceIndex)}" data-five-s-photo-shared="${row.shared ? 'true' : 'false'}"`;
         return `
@@ -611,33 +615,31 @@
     }
 
     getFiveSPhotoComparePairs(photos = []) {
-        const normalized = (photos || [])
-            .map(photo => this.normalizeShiftNotebookPhoto(photo))
-            .filter(photo => photo.src)
-            .map((photo, index) => {
-                const caption = photo.caption || '';
-                return {
-                    ...photo,
-                    index,
-                    role: this.inferShiftPhotoCompareRole(caption),
-                    setKey: this.getShiftPhotoCompareSetKey(caption) || `set-${index}`
-                };
-            });
-        const beforeItems = normalized.filter(photo => photo.role === 'before');
-        const afterItems = normalized.filter(photo => photo.role === 'after');
-        const pairs = [];
-        const usedAfter = new Set();
-        beforeItems.forEach(before => {
-            const after = afterItems.find(item => !usedAfter.has(item.index) && item.setKey === before.setKey)
-                || afterItems.find(item => !usedAfter.has(item.index));
-            if (!after) return;
-            usedAfter.add(after.index);
-            pairs.push({ before, after });
+        const groups = new Map();
+        (photos || []).forEach((raw, index) => {
+            const photo = this.normalizeShiftNotebookPhoto(raw);
+            if (!photo.src) return;
+            const caption = photo.caption || '';
+            let role = this.inferShiftPhotoCompareRole(caption);
+            let key = 'caption:' + this.getShiftPhotoCompareSetKey(caption);
+            if (role === 'neutral') {
+                // The notebook also offers 1/2 and numbered 1-1/1-2 caption pairs.
+                const preset = MaintenanceStore.toHalfWidthLower(caption).match(/^(?:(\d{1,3})-)?([12])$/);
+                if (!preset) return;
+                role = preset[2] === '1' ? 'before' : 'after';
+                key = 'number:' + (preset[1] || '');
+            }
+            if (role !== 'before' && role !== 'after') return;
+            if (!groups.has(key)) groups.set(key, { before: [], after: [] });
+            groups.get(key)[role].push({ ...photo, index });
         });
-        if (!pairs.length && normalized.length >= 2) {
-            pairs.push({ before: normalized[0], after: normalized[1] });
+        const pairs = [];
+        for (const { before, after } of groups.values()) {
+            for (let i = 0; i < Math.max(before.length, after.length); i++) {
+                pairs.push({ before: before[i] || null, after: after[i] || null });
+            }
         }
-        return pairs.slice(0, 3);
+        return pairs;
     }
 
     renderFiveSMonthlyReport() {
@@ -664,8 +666,9 @@
         const total = rows.length;
         const photoRows = rows.filter(row => row.photos.length > 0).length;
         const photoCount = rows.reduce((sum, row) => sum + row.photos.length, 0);
-        const photoPairCount = rows.reduce((sum, row) => sum + this.getFiveSPhotoComparePairs(row.photos).length, 0);
-        const photoPairRows = rows.filter(row => this.getFiveSPhotoComparePairs(row.photos).length > 0).length;
+        const pairCounts = rows.map(row => this.getFiveSPhotoComparePairs(row.photos).filter(pair => pair.before && pair.after).length);
+        const photoPairCount = pairCounts.reduce((sum, count) => sum + count, 0);
+        const photoPairRows = pairCounts.filter(count => count > 0).length;
         const doneRows = rows.filter(row => row.todoStatus.key === 'done').length;
         const pendingRows = rows.filter(row => row.todoStatus.openCount > 0).length;
         const completionRate = Math.round((doneRows / total) * 100);

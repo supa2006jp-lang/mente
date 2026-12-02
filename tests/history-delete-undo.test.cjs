@@ -7,6 +7,8 @@ const test = require('node:test');
 const vm = require('node:vm');
 
 const source = fs.readFileSync(path.join(__dirname, '..', 'app-history.js'), 'utf8');
+const storeSource = fs.readFileSync(path.join(__dirname, '..', 'store.js'), 'utf8').split('// Global instance')[0];
+const MaintenanceStore = vm.runInNewContext(storeSource + '\nMaintenanceStore');
 
 function makeHarness(save = async () => {}) {
     class MaintenanceApp {}
@@ -52,7 +54,7 @@ function makeHarness(save = async () => {}) {
         }
     };
     const context = vm.createContext({
-        MaintenanceApp, store,
+        MaintenanceApp, MaintenanceStore, store,
         document: { querySelector: () => button },
         confirm: () => true,
         alert: message => alerts.push(message),
@@ -69,6 +71,26 @@ function makeHarness(save = async () => {}) {
     };
     return { app, store, active, record, master, button, calls, alerts };
 }
+
+test('deletion and undo follow links in shared and legacy shift rows while preserving intervening edits', async () => {
+    const h = makeHarness();
+    const linked = id => ({ id, text: id, suddenRegistered: true, suddenHistoryId: h.record.id });
+    const early = linked('early'), shared = linked('shared'), later = linked('later'), night = linked('night');
+    const other = { id: 'other', suddenRegistered: true, suddenHistoryId: 'other-report' };
+    h.active.shiftNotebooks = { first: { early: [early], sharedRows: [shared, other], night: { rows: [night] } }, second: { late: { rows: [later] } } };
+    await h.app.deleteHistoryEntry(h.record.id);
+    for (const row of [early, shared, later, night]) assert.deepEqual([row.suddenHistoryId, row.suddenRegistered], ['', false]);
+    early.text = '引き継ぎを追記';
+    later.suddenHistoryId = 'replacement';
+    later.suddenRegistered = true;
+    h.active.shiftNotebooks.first.night.rows = [];
+    await h.app.undoCallback();
+    assert.equal(early.text, '引き継ぎを追記');
+    for (const row of [early, shared]) assert.deepEqual([row.suddenHistoryId, row.suddenRegistered], [h.record.id, true]);
+    assert.equal(other.suddenHistoryId, 'other-report');
+    assert.equal(later.suddenHistoryId, 'replacement');
+    assert.deepEqual(h.active.shiftNotebooks.first.night.rows, []);
+});
 
 test('history delete saves record and stock together, then undo restores both', async () => {
     const h = makeHarness();
@@ -93,7 +115,10 @@ test('history delete saves record and stock together, then undo restores both', 
 
 test('failed history deletion rolls back record, stock, and movement without closing the form', async () => {
     const h = makeHarness(async () => { throw new Error('storage failed'); });
+    const row = { id: 'r', suddenHistoryId: h.record.id, suddenRegistered: true };
+    h.active.shiftNotebooks = { day: { early: { rows: [row] } } };
     await h.app.deleteHistoryEntry(h.record.id);
+    assert.deepEqual([row.suddenHistoryId, row.suddenRegistered], [h.record.id, true]);
 
     assert.equal(h.active.history[0], h.record);
     assert.equal(h.master.stock, 5);
@@ -108,13 +133,18 @@ test('failed undo leaves the successful deletion in place for retry', async () =
     const h = makeHarness(async count => {
         if (count === 2) throw new Error('undo save failed');
     });
+    h.active.shiftNotebooks = { date: { sharedRows: [{ id: 'r', suddenRegistered: true, suddenHistoryId: h.record.id }] } };
+    const row = () => h.store.activeData.shiftNotebooks.date.sharedRows[0];
     await h.app.deleteHistoryEntry(h.record.id);
     await assert.rejects(h.app.undoCallback(), /undo save failed/);
+    assert.equal(row().suddenHistoryId, '');
 
     assert.equal(h.store.activeData.history.length, 0);
     assert.equal(h.store.activeData.partsMaster[0].stock, 7);
     assert.equal(h.store.activeData.partStockMovements.length, 1);
     assert.equal(h.calls.filter(call => call.type === 'calendar').length, 1);
+    await h.app.undoCallback();
+    assert.deepEqual([row().suddenHistoryId, row().suddenRegistered], [h.record.id, true]);
 });
 
 test('undo reverses only the deletion stock delta after another stock change', async () => {

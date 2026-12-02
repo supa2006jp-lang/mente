@@ -4,14 +4,14 @@
     class MaintenanceAppMaintenanceFormMethods extends MaintenanceApp {
     // --- Modal Logic ---
     openMachineModal(id = null) {
-        const machine = id ? store.getMachines(true).find(m => m.id === id) : null;
-        const tasks = id ? store.getTasks(id) : [];
+        const machine = id != null ? store.getMachines(true).find(m => String(m.id) === String(id)) : null;
+        const tasks = machine ? store.getTasks(machine.id, { includeArchivedMachines: true }) : [];
 
         let usedPartsHTML = '';
         let troubleStampsHTML = '';
         if (id) {
             const troubleHistory = (store.activeData.history || [])
-                .filter(h => String(h.machineId) === String(id) && !this.isPlannedHistory(h))
+                .filter(h => String(h.machineId) === String(id) && this.isTroubleHistoryForDetail(h))
                 .sort((a, b) => new Date(b.date || '') - new Date(a.date || ''));
             if (troubleHistory.length > 0) {
                 const counts = troubleHistory.reduce((acc, h) => {
@@ -50,7 +50,7 @@
                                     <span class="machine-used-part-name">${this.escapeHtml(p.name || '部品名なし')}</span>
                                     ${p.model ? `<span class="machine-used-part-model">${this.escapeHtml(p.model)}</span>` : ''}
                                     <span class="machine-used-part-meta">
-                                        累計 ${this.escapeHtml(p.count)}${this.escapeHtml(p.unit || '個')} / 最終使用 ${this.escapeHtml(p.latestDate || '-')}
+                                        累計 ${this.escapeHtml(p.quantityText)} / 最終使用 ${this.escapeHtml(p.latestDate || '-')}
                                     </span>
                                     <span class="machine-used-part-pace">${this.escapeHtml(p.paceText)}</span>
                                     ${this.getMachineUsedPartStockHtml(p)}
@@ -73,7 +73,7 @@
                                         <span class="machine-used-part-name">${this.escapeHtml(p.name || '部品名なし')}</span>
                                         ${p.model ? `<span class="machine-used-part-model">${this.escapeHtml(p.model)}</span>` : ''}
                                         <span class="machine-used-part-meta">
-                                            同型機累計 ${this.escapeHtml(p.count)}${this.escapeHtml(p.unit || '個')} / 最終使用 ${this.escapeHtml(p.latestDate || '-')}
+                                            同型機累計 ${this.escapeHtml(p.quantityText)} / 最終使用 ${this.escapeHtml(p.latestDate || '-')}
                                         </span>
                                         <span class="machine-used-part-pace">${this.escapeHtml(p.paceText)}</span>
                                         ${this.getMachineUsedPartStockHtml(p)}
@@ -165,6 +165,9 @@
                 </form>
             `;
 
+            const form = document.getElementById('machine-form');
+            form.dataset.departmentId = store.data.currentDepartmentId;
+            form.initialTaskIds = new Set(tasks.map(task => String(task.id)));
             // Add existing tasks or one empty row
             if (tasks.length > 0) {
                 tasks.forEach(t => this.addTaskRow(t));
@@ -179,7 +182,8 @@
         if (!container) return;
 
         let partsInfoHTML = '';
-        if (task && task.id) {
+        const hasTaskId = task?.id != null && task.id !== '';
+        if (hasTaskId) {
             const tHistory = store.activeData.history.filter(h => h.taskId === task.id && h.replacedParts && h.replacedParts.length > 0);
             const partMap = {};
             tHistory.forEach(h => {
@@ -216,26 +220,26 @@
 
         div.innerHTML = `
             <div style="display:flex; gap:8px; align-items:center; width:100%;">
-                <input type="hidden" class="t-id" value="${task ? task.id : ''}">
-                <input type="text" class="t-content" style="flex:2" placeholder="作業内容 (任意)" value="${task ? this.escapeHtml(task.content || '') : ''}" oninput="app.updateTaskCyclePreview(this)">
+                <input type="hidden" class="t-id" value="${this.escapeHtml(task?.id ?? '')}">
+                <input type="text" class="t-content" style="flex:2" aria-label="点検予定の作業内容" placeholder="作業内容（予定の登録時は必須）" value="${task ? this.escapeHtml(task.content || '') : ''}" oninput="app.updateTaskCyclePreview(this)">
                 <div style="flex:1; display:flex; align-items:center; gap:4px;">
                     <input type="number" class="t-period" style="width:70px" min="0" placeholder="周期" value="${task ? task.periodDays : ''}" oninput="app.updateOneOffBadge(this)">
                     <span style="font-size:0.7rem; color:var(--text-light); white-space:nowrap;">日毎</span>
                     <span class="one-off-badge ${task && (parseInt(task.periodDays) || 0) === 0 ? '' : 'hidden'}">1回きり</span>
                 </div>
-                <input type="date" class="t-start" style="flex:1" value="${task ? (task.startDate || '') : this.getLocalDateString()}" onchange="app.updateTaskCyclePreview(this)">
+                <input type="date" class="t-start" style="flex:1" value="${task?.startDate || ''}" onchange="app.updateTaskCyclePreview(this)">
                 <div style="display:flex; gap:4px;">
-                    ${task && task.id 
+                    ${hasTaskId
                         ? `
-                            <button type="button" class="secondary-btn" title="アーカイブ" style="font-size:1rem; color:var(--text-light);" onclick="app.archiveMaintenanceTask('${task.id}', '${task.content.replace(/'/g, "\\'")}')"><i class="fa-solid fa-box-archive"></i></button>
-                            <button type="button" class="secondary-btn" title="削除" style="font-size:1rem; color:var(--danger);" onclick="app.deleteMaintenanceTaskFromMachineModal('${task.id}', '${task.content.replace(/'/g, "\\'")}', this)"><i class="fa-solid fa-trash-can"></i></button>
+                            <button type="button" class="secondary-btn" title="アーカイブ" data-task-action="archive" style="font-size:1rem; color:var(--text-light);"><i class="fa-solid fa-box-archive"></i></button>
+                            <button type="button" class="secondary-btn" title="削除" data-task-action="delete" style="font-size:1rem; color:var(--danger);"><i class="fa-solid fa-trash-can"></i></button>
                         ` 
                         : `<button type="button" class="close-btn" style="font-size:1rem" onclick="this.parentElement.parentElement.parentElement.remove()"><i class="fa-solid fa-trash-can"></i></button>`}
                 </div>
             </div>
             ${partsInfoHTML}
             <label class="task-assignee-field">予定の担当者（任意・カンマ区切り）
-                <input type="text" class="t-workers" list="list-workers" value="${this.escapeHtml((task?.workers || []).join(', '))}" placeholder="例: 田中, 鈴木">
+                <input type="text" class="t-workers" list="list-workers" value="${this.escapeHtml(this.splitWorkerText(task?.workers).join(', '))}" placeholder="例: 田中, 鈴木" oninput="app.updateTaskCyclePreview(this)">
             </label>
             <div class="task-cycle-tools">
                 <span>周期候補</span>
@@ -245,10 +249,12 @@
                 開始日と周期を入れると次回予定を確認できます
             </div>
             <div class="task-cycle-warning" hidden>
-                <i class="fa-solid fa-triangle-exclamation"></i> 周期または開始日が未入力です。保存時は単発予定として扱います。
+                <i class="fa-solid fa-triangle-exclamation"></i> <span></span>
             </div>
         `;
         container.appendChild(div);
+        div.querySelector('[data-task-action="archive"]')?.addEventListener('click', () => this.archiveMaintenanceTask(task.id, task.content || ''));
+        div.querySelector('[data-task-action="delete"]')?.addEventListener('click', e => this.deleteMaintenanceTaskFromMachineModal(task.id, task.content || '', e.currentTarget));
         this.updateOneOffBadge(div.querySelector('.t-period'));
         return div;
     }
@@ -273,7 +279,7 @@
     openMachineTroubleHistoryPanel(machineId, type = 'all') {
         const machine = store.getMachines(true).find(m => String(m.id) === String(machineId));
         const histories = (store.activeData.history || [])
-            .filter(h => String(h.machineId) === String(machineId) && !this.isPlannedHistory(h))
+            .filter(h => String(h.machineId) === String(machineId) && this.isTroubleHistoryForDetail(h))
             .filter(h => type === 'all' || this.getMachineTroubleTypeInfo(h).key === type)
             .sort((a, b) => new Date(b.date || '') - new Date(a.date || ''));
         const titleMap = {
@@ -327,69 +333,52 @@
     }
 
     collectSameModelUsedParts(machineId, machine) {
-        if (!machine?.model) return [];
-        const model = MaintenanceApp.toHalfWidthLower(machine.model || '');
-        if (!model) return [];
-        const sameModelMachineIds = store.getMachines(true)
-            .filter(m => String(m.id) !== String(machineId) && MaintenanceApp.toHalfWidthLower(m.model || '') === model)
-            .map(m => String(m.id));
-        if (sameModelMachineIds.length === 0) return [];
-        const ownKeys = new Set(this.collectMachineUsedParts(machineId).map(p => `${p.name}___${p.model}`));
+        const sameModelMachineIds = store.getOtherSameModelMachineIds(machine);
+        if (!sameModelMachineIds.size) return [];
+        const ownKeys = new Set(this.collectMachineUsedParts(machineId).map(p => JSON.stringify([p.name, p.model])));
         const histories = (store.activeData.history || [])
-            .filter(h => sameModelMachineIds.includes(String(h.machineId)) && h.replacedParts && h.replacedParts.length > 0)
+            .filter(h => sameModelMachineIds.has(String(h.machineId)) && h.replacedParts && h.replacedParts.length > 0)
             .sort((a, b) => new Date(b.date || '') - new Date(a.date || ''));
         return this.collectUsedPartsFromHistories(histories, ownKeys).slice(0, 12);
     }
 
     collectUsedPartsFromHistories(histories, excludeKeys = new Set()) {
-        const partMap = {};
-        histories.forEach(h => {
-            h.replacedParts.forEach(p => {
-                const name = p.name || '';
-                const model = p.model || '';
-                const key = `${name}___${model}`;
-                if (excludeKeys.has(key)) return;
-                if (!partMap[key]) {
-                    const master = store.getPartMaster(name, model);
-                    partMap[key] = {
-                        name,
-                        model,
-                        count: 0,
-                        unit: p.unit || master?.unit || '個',
-                        latestDate: h.date,
-                        latestHistoryId: h.id,
-                        histories: [],
-                        master
-                    };
+        const partMap = new Map();
+        for (const history of histories) {
+            for (const original of history.replacedParts) {
+                const part = this.getHistoryPartUsage(original);
+                const name = part.name || '', model = part.model || '';
+                const key = JSON.stringify([name, model]);
+                if (excludeKeys.has(key)) continue;
+                if (!partMap.has(key)) partMap.set(key, {
+                    name, model, totals: new Map(), dates: [], latestDate: history.date, latestHistoryId: history.id
+                });
+                const entry = partMap.get(key);
+                const unit = this.normalizeImportedPartUnit(part.unit);
+                entry.totals.set(unit, (entry.totals.get(unit) || 0) + part.count);
+                entry.dates.push(history.date);
+                if (history.date && history.date > (entry.latestDate || '')) {
+                    entry.latestDate = history.date;
+                    entry.latestHistoryId = history.id;
                 }
-                partMap[key].count += parseFloat(p.count) || 0;
-                partMap[key].histories.push({ history: h, part: p });
-                if (new Date(h.date || '') > new Date(partMap[key].latestDate || '')) {
-                    partMap[key].latestDate = h.date;
-                    partMap[key].latestHistoryId = h.id;
-                    partMap[key].unit = p.unit || partMap[key].unit || '個';
-                }
-            });
-        });
-        return Object.values(partMap).map(part => {
-            const master = part.master || store.getPartMaster(part.name, part.model);
+            }
+        }
+        const numberFormat = new Intl.NumberFormat('ja-JP', { maximumSignificantDigits: 15 });
+        return [...partMap.values()].map(({ name, model, totals, dates, latestDate, latestHistoryId }) => {
+            const master = store.getPartMaster(name, model);
             const stock = parseFloat(master?.stock);
-            const minStock = parseFloat(master?.minStock);
-            const hasStock = !Number.isNaN(stock);
-            const lowStock = hasStock && minStock > 0 && stock <= minStock;
+            const quantities = [...totals].sort(([a], [b]) => Number(b === '個') - Number(a === '個') || a.localeCompare(b, 'ja'));
             return {
-                ...part,
-                master,
-                stock: hasStock ? stock : null,
-                minStock: Number.isNaN(minStock) ? 0 : minStock,
-                price: this.getHistoryPartPrice({ name: part.name, model: part.model }).price,
+                name, model, master, latestDate, latestHistoryId,
+                quantityText: quantities.map(([unit, count]) => `${numberFormat.format(count)}${unit}`).join('・'),
+                paceText: this.getUsedPartPaceText(dates.filter(Boolean)),
+                stock: Number.isFinite(stock) ? stock : null,
+                minStock: Number(master?.minStock) || 0,
+                price: this.getHistoryPartPrice({ name, model }).price,
                 supplier: master?.supplier || '',
-                shelf: master?.shelf || '',
-                stockStatus: lowStock ? 'low-stock' : (master ? 'has-master' : 'no-master')
+                stockStatus: MaintenanceStore.isPartLowStock(master) ? 'low-stock' : (master ? 'has-master' : 'no-master')
             };
-            enriched.paceText = this.getUsedPartPaceText(part.histories.map(entry => entry.history.date).filter(Boolean));
-            return enriched;
-        }).sort((a, b) => new Date(b.latestDate || '') - new Date(a.latestDate || ''));
+        }).sort((a, b) => String(b.latestDate || '').localeCompare(String(a.latestDate || '')));
     }
 
     getUsedPartPaceText(dateStrings = []) {
@@ -426,7 +415,8 @@
         const stockText = part.stock === null ? '未入力' : `${this.escapeHtml(part.stock)}${unit}`;
         const priceText = part.price != null ? ` / 単価 ${this.escapeHtml(part.price)}円` : ' / 単価未入力';
         const supplierText = part.supplier ? ` / ${this.escapeHtml(part.supplier)}` : '';
-        const alertText = part.minStock > 0 ? ` / 発注目安 ${this.escapeHtml(part.minStock)}${unit}` : '';
+        const alertText = MaintenanceStore.partReorderReplacement(part.master) ? ' / 発注は新型番で管理'
+            : part.minStock > 0 ? ` / 発注目安 ${this.escapeHtml(part.minStock)}${unit}` : '';
         return `
             <span class="machine-used-part-stock ${part.stockStatus}">
                 在庫 ${stockText}${priceText}${supplierText}${alertText}
@@ -435,23 +425,21 @@
     }
 
     openMachinePartHistoryPanel(machineId, partName, partModel = '') {
-        let targetMachineIds = [String(machineId)];
+        let targetMachineIds = new Set([String(machineId)]);
         let titlePrefix = '';
         if (String(machineId).startsWith('__same_model__:')) {
             const baseId = String(machineId).replace('__same_model__:', '');
-            const baseMachine = store.getMachines(true).find(m => String(m.id) === String(baseId));
-            const model = MaintenanceApp.toHalfWidthLower(baseMachine?.model || '');
-            targetMachineIds = store.getMachines(true)
-                .filter(m => String(m.id) !== String(baseId) && MaintenanceApp.toHalfWidthLower(m.model || '') === model)
-                .map(m => String(m.id));
+            const machines = store.getMachines(true);
+            const baseMachine = machines.find(m => String(m.id) === baseId);
+            targetMachineIds = store.getOtherSameModelMachineIds(baseMachine, machines);
             titlePrefix = '同型機 ';
         }
         const machineById = new Map(store.getMachines(true).map(m => [String(m.id), m]));
         const rows = [];
         (store.activeData.history || []).forEach(h => {
-            if (!targetMachineIds.includes(String(h.machineId))) return;
+            if (!targetMachineIds.has(String(h.machineId))) return;
             (h.replacedParts || []).forEach(p => {
-                if ((p.name || '') === partName && (p.model || '') === partModel) rows.push({ h, p });
+                if ((p.name || '') === partName && (p.model || '') === partModel) rows.push({ h, p: this.getHistoryPartUsage(p) });
             });
         });
         rows.sort((a, b) => new Date(b.h.date || '') - new Date(a.h.date || ''));
@@ -462,11 +450,11 @@
             const content = document.getElementById('modal-content');
             const unit = master?.unit || rows[0]?.p?.unit || '個';
             const masterHtml = master ? `
-                <div class="machine-part-master-summary ${((parseFloat(master.minStock) || 0) > 0 && (parseFloat(master.stock) || 0) <= (parseFloat(master.minStock) || 0)) ? 'low-stock' : ''}">
+                <div class="machine-part-master-summary ${MaintenanceStore.isPartLowStock(master) ? 'low-stock' : ''}">
                     <span><i class="fa-solid fa-boxes-stacked"></i> 現在庫: ${this.escapeHtml(master.stock ?? '未入力')}${this.escapeHtml(unit)}</span>
                     ${master.price ? `<span>単価: ${this.escapeHtml(master.price)}円</span>` : ''}
                     ${master.supplier ? `<span>仕入先: ${this.escapeHtml(master.supplier)}</span>` : ''}
-                    ${master.minStock ? `<span>発注目安: ${this.escapeHtml(master.minStock)}${this.escapeHtml(unit)}</span>` : ''}
+                    ${MaintenanceStore.partReorderReplacement(master) ? '<span>発注は新型番で管理</span>' : master.minStock ? `<span>発注目安: ${this.escapeHtml(master.minStock)}${this.escapeHtml(unit)}</span>` : ''}
                     ${master.shelf ? `<span>棚番: ${this.escapeHtml(master.shelf)}</span>` : ''}
                 </div>
             ` : '<div class="machine-part-master-summary no-master"><i class="fa-solid fa-circle-info"></i> 部品マスター未登録です。</div>';
@@ -487,7 +475,7 @@
                                     </div>
                                     <div class="machine-part-history-title">${this.escapeHtml(this.getHistoryDisplayText(h))}</div>
                                     <div class="machine-part-history-meta">
-                                        <span>使用数: ${this.escapeHtml(p.count || 0)}${this.escapeHtml(p.unit || unit)}</span>
+                                        <span>使用数: ${this.escapeHtml(p.count)}${this.escapeHtml(this.normalizeImportedPartUnit(p.unit))}</span>
                                         ${h.workTime ? `<span>作業時間: ${this.escapeHtml(h.workTime)}分</span>` : ''}
                                     </div>
                                     ${h.cause || h.notes ? `
@@ -535,7 +523,6 @@
             templates.push({
                 content: task.content,
                 periodDays,
-                startDate: this.getLocalDateString(),
                 label: `${task.content}（${periodDays > 0 ? `${periodDays}日周期` : '単発'}${source}）`
             });
         });
@@ -547,11 +534,7 @@
         const index = parseInt(select?.value, 10);
         const template = this._maintenanceTaskTemplates?.[index];
         if (!template) return;
-        const row = this.addTaskRow({
-            content: template.content,
-            periodDays: template.periodDays,
-            startDate: this.getLocalDateString()
-        });
+        const row = this.addTaskRow(template);
         row?.classList.add('task-row-template-added');
         setTimeout(() => row?.classList.remove('task-row-template-added'), 1600);
         select.value = '';
@@ -588,15 +571,30 @@
         if (!periodInput || !startInput || !preview) return;
 
         const hasContent = !!contentInput?.value.trim();
+        const workers = row.querySelector('.t-workers');
+        const scheduleFields = [periodInput, startInput, workers];
+        const existing = !!row.querySelector('.t-id').value;
+        const needsContent = existing
+            ? !!contentInput.defaultValue.trim() || scheduleFields.some(field => field.value !== field.defaultValue)
+            : scheduleFields.some(field => field.value.trim());
+        const missingContent = !hasContent && needsContent;
+        const contentMessage = existing ? '作業内容を入力してください。予定を削除するには「削除」を押してください。'
+            : 'この点検予定の作業内容を入力してください。';
+        contentInput.setCustomValidity(missingContent ? contentMessage : '');
         const missingCycle = hasContent && (!periodInput.value.trim() || !startInput.value);
-        row.classList.toggle('task-row-cycle-warning', missingCycle);
+        row.classList.toggle('task-row-cycle-warning', missingContent || missingCycle);
         const warning = row.querySelector('.task-cycle-warning');
-        if (warning) warning.hidden = !missingCycle;
+        if (warning) {
+            warning.hidden = !missingContent && !missingCycle;
+            if (missingContent) warning.querySelector('span').textContent = contentMessage;
+            else if (missingCycle) warning.querySelector('span').textContent = startInput.value
+                ? '周期が空欄のため、指定日に1回だけ予定します。' : '開始日を登録するとカレンダーに表示されます。';
+        }
 
         const periodDays = parseInt(periodInput.value) || 0;
         const startDate = startInput.value;
         if (!startDate) {
-            preview.textContent = '開始日を入れると予定日を確認できます';
+            preview.textContent = hasContent ? '日程未定' : '開始日を入れると予定日を確認できます';
             preview.className = 'task-cycle-preview muted';
             return;
         }
@@ -628,7 +626,7 @@
     }
 
     openSuddenRecordModal(defaultDate = null, prefill = null) {
-        if (!prefill) this._pendingShiftSuddenRegistration = null;
+        this._pendingShiftSuddenRegistration = prefill?.shiftSource ? { ...prefill.shiftSource, content: prefill.content || '' } : null;
         const machines = store.getMachines();
         const dateVal = defaultDate || this.getLocalDateString();
         const lastMachineCategory = store.getLastSuddenCategory();
@@ -753,7 +751,7 @@
 
                     <div class="form-group">
                         <div id="s-occurrence-label" class="form-group-label">対応種別 <span style="font-size:0.7rem; color:var(--text-light); font-weight:400;">※「初回」のみスキルマップの集計対象になります</span></div>
-                        <div role="group" aria-labelledby="s-occurrence-label" style="display:flex; gap:16px; background:var(--background); padding:10px; border-radius:8px; border:1px solid var(--border);">
+                        <div role="group" onchange="app.updateHistorySmartAssist('s-')" aria-labelledby="s-occurrence-label" style="display:flex; gap:16px; background:var(--background); padding:10px; border-radius:8px; border:1px solid var(--border);">
                             <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
                                 <input type="radio" name="s-occurrence" value="first" checked style="width:auto;"> <span style="font-weight:800; color:var(--primary);">初回対応 (技術習得)</span>
                             </label>
@@ -761,6 +759,7 @@
                                 <input type="radio" name="s-occurrence" value="recurrence" style="width:auto;"> <span style="font-weight:800; color:var(--text-light);">再発・繰り返し</span>
                             </label>
                         </div>
+                        ${this.getRecurrencePickerHtml('s-')}
                     </div>
 
                     <div class="form-group">
@@ -995,29 +994,47 @@
     }
 
     getRecurrenceExcludedIds() {
+        const ids = store.activeData.recurrenceExcludedHistoryIds;
+        return new Set(Array.isArray(ids) ? ids.map(String) : []);
+    }
+
+    async setRecurrenceHistoryExcluded(historyId, exclude, prefix = '') {
+        const department = store.activeData;
+        const id = String(historyId);
         try {
-            const saved = JSON.parse(localStorage.getItem('recurrence_group_excluded_history_ids') || '[]');
-            return new Set(Array.isArray(saved) ? saved.map(String) : []);
-        } catch (_) {
-            return new Set();
+            await store.runAtomicSaveBatch(() => {
+                if (store.activeData !== department || !department.history.some(h => String(h.id) === id)) {
+                    throw new Error('元の部署で対象の履歴を開き直してください。');
+                }
+                const excluded = this.getRecurrenceExcludedIds();
+                if (exclude) excluded.add(id);
+                else excluded.delete(id);
+                department.recurrenceExcludedHistoryIds = [...excluded];
+            });
+        } catch (error) {
+            this.showToast?.(`再発履歴の除外設定を保存できませんでした。${error.message}`, 'error');
+            return;
         }
+        if (store.activeData !== department) return;
+        if (this.currentView === 'history') this.renderHistory();
+        const modalType = document.getElementById('modal-container')?.dataset.modalType;
+        if (modalType === 'recurrence-groups') this.openRecurrenceGroupsModal();
+        else if (prefix && (modalType === 'sudden' || modalType === 'edit-history')) this.updateHistorySmartAssist(prefix, prefix === 'e-');
     }
 
-    saveRecurrenceExcludedIds(ids) {
-        try {
-            localStorage.setItem('recurrence_group_excluded_history_ids', JSON.stringify(Array.from(ids).map(String)));
-        } catch (_) {}
-    }
-
-    excludeHistoryFromRecurrenceGroup(historyId = '', prefix = 's-', currentId = '') {
-        if (!historyId) return;
+    getRecurrenceExclusionsHtml(prefix = '', machineId = '') {
         const excluded = this.getRecurrenceExcludedIds();
-        excluded.add(String(historyId));
-        this.saveRecurrenceExcludedIds(excluded);
-        const machineId = document.getElementById(`${prefix}machine-id`)?.value || '';
-        const symptom = (document.getElementById(`${prefix}content`) || document.getElementById(`${prefix}symptom`))?.value || '';
-        const panel = document.getElementById(`${prefix}history-assist-panel`);
-        if (panel) panel.innerHTML = this.getHistoryAssistHtml(prefix, machineId, symptom, currentId);
+        if (!excluded.size) return '';
+        const rows = store.activeData.history.filter(h => excluded.has(String(h.id)) && (!prefix || String(h.machineId) === machineId));
+        if (!rows.length) return '';
+        return `<details class="history-recurrence-details" data-recurrence-exclusions>
+            <summary>除外した履歴（${rows.length}件）</summary>
+            ${rows.map(h => `<div class="history-recurrence-evidence">
+                <span>${this.escapeHtml([h.date, this.getHistoryMachine(h)?.name, this.getHistoryDisplayText(h)].filter(Boolean).join('　'))}</span>
+                <button type="button" class="secondary-btn" data-history-id="${this.escapeHtml(h.id)}" data-prefix="${this.escapeHtml(prefix)}"
+                    onclick="app.setRecurrenceHistoryExcluded(this.dataset.historyId, false, this.dataset.prefix)">除外を取り消す</button>
+            </div>`).join('')}
+        </details>`;
     }
 
     getRecurrenceGroupId(machineId = '', title = '') {
@@ -1026,7 +1043,7 @@
     }
 
     getHistoryAssistCandidates(machineId, symptomText = '', currentId = '') {
-        if (!machineId || machineId === 'NEW_MACHINE') return { candidates: [], recurrence: null };
+        if (!machineId || machineId === 'NEW_MACHINE') return { candidates: [], recurrence: null, recurrenceGroups: [] };
         const machines = store.getMachines(true);
         const machine = machines.find(m => String(m.id) === String(machineId));
         const excludedIds = this.getRecurrenceExcludedIds();
@@ -1038,7 +1055,7 @@
             .filter(h => String(h.id) !== String(currentId))
             .filter(h => !excludedIds.has(String(h.id)))
             .filter(h => !h.isManualGuide)
-            .filter(h => !this.isPlannedHistory(h))
+            .filter(h => !this.isPlannedHistory(h) || h.recurrenceGroup?.groupId)
             .map(h => {
                 const m = machines.find(mm => String(mm.id) === String(h.machineId));
                 const text = normalize(`${this.getHistoryDisplayText(h)} ${h.errorContent || ''} ${h.cause || ''} ${h.notes || ''} ${h.errorNo || ''}`);
@@ -1060,10 +1077,7 @@
             .filter(item => item.score > 0)
             .sort((a, b) => b.score - a.score || (b.history.date || '').localeCompare(a.history.date || ''));
 
-        const recurrenceSource = (symptom
-            ? troubleHistory.filter(item => item.sameMachine && (normalize(this.getHistoryDisplayText(item.history)) === symptom || normalize(item.history.errorContent || '').includes(symptom) || item.hitCount > 0))
-            : troubleHistory.filter(item => item.sameMachine)
-        );
+
         const countByValue = (list) => list.reduce((acc, value) => {
             const key = String(value || '').trim();
             if (key) acc[key] = (acc[key] || 0) + 1;
@@ -1077,22 +1091,36 @@
         const groupKeyFor = (history) => {
             const title = normalize(this.getHistoryDisplayText(history) || history.errorContent || '');
             if (!title) return normalize(`${history.cause || ''} ${history.notes || ''}`).slice(0, 36);
-            const titleWords = title.split(/[、。・,.\s\[\]（）()]+/).filter(word => word.length >= 2);
-            if (terms.length) {
-                const hits = titleWords.filter(word => terms.some(term => word.includes(term) || term.includes(word)));
-                if (hits.length) return hits.slice(0, 4).join(' ');
-            }
             return title.replace(/[0-9０-９]+/g, '#').slice(0, 44);
         };
-        const groups = Array.from(recurrenceSource.reduce((map, item) => {
-            const key = groupKeyFor(item.history);
-            if (!key) return map;
-            if (!map.has(key)) map.set(key, []);
-            map.get(key).push(item);
-            return map;
-        }, new Map()).values())
-            .filter(group => group.length >= 2)
-            .map(group => {
+        const byTitle = new Map();
+        const groupsById = new Map();
+        const addItems = (id, title, items) => {
+            if (!groupsById.has(id)) groupsById.set(id, { id, title, items: [] });
+            const group = groupsById.get(id);
+            for (const item of items) group.items.push(item);
+        };
+        for (const item of troubleHistory) {
+            if (!item.sameMachine) continue;
+            const link = item.history.recurrenceGroup;
+            if (link?.groupId) {
+                addItems(link.groupId, link.title || this.getHistoryDisplayText(item.history), [item]);
+            } else {
+                const key = groupKeyFor(item.history);
+                if (!key) continue;
+                if (!byTitle.has(key)) byTitle.set(key, []);
+                byTitle.get(key).push(item);
+            }
+        }
+        for (const items of byTitle.values()) {
+            const titles = items.map(item => this.getHistoryDisplayText(item.history) || item.history.errorContent || '');
+            const title = mostFrequent(titles).value;
+            const id = this.getRecurrenceGroupId(machineId, title);
+            addItems(id, title, items);
+        }
+        const groups = Array.from(groupsById.values())
+            .filter(group => group.items.length >= 2 || group.items.some(item => item.history.recurrenceGroup?.groupId))
+            .map(({ id, title, items: group }) => {
                 const sorted = group.slice().sort((a, b) => (b.history.date || '').localeCompare(a.history.date || ''));
                 const titles = group.map(item => this.getHistoryDisplayText(item.history) || item.history.errorContent || '').filter(Boolean);
                 const notes = group.map(item => item.history.notes || '').filter(Boolean);
@@ -1101,7 +1129,7 @@
                 const strength = avgScore >= 90 ? 'strong' : (avgScore >= 65 ? 'medium' : 'weak');
                 const strengthLabel = strength === 'strong' ? '強一致' : (strength === 'medium' ? '中一致' : '弱一致');
                 return {
-                    id: this.getRecurrenceGroupId(machineId, mostFrequent(titles, this.getHistoryDisplayText(sorted[0]?.history) || '').value),
+                    id,
                     items: sorted,
                     count: group.length,
                     latest: sorted[0],
@@ -1110,7 +1138,7 @@
                     avgScore,
                     strength,
                     strengthLabel,
-                    title: mostFrequent(titles, this.getHistoryDisplayText(sorted[0]?.history) || '').value,
+                    title,
                     titleStat: mostFrequent(titles, this.getHistoryDisplayText(sorted[0]?.history) || ''),
                     mostTreatment: mostFrequent(notes, sorted[0]?.history?.notes || ''),
                     mostCause: mostFrequent(causes, sorted[0]?.history?.cause || ''),
@@ -1120,14 +1148,14 @@
                 };
             })
             .sort((a, b) => b.count - a.count || b.totalTime - a.totalTime || (b.latest?.history?.date || '').localeCompare(a.latest?.history?.date || ''));
-        const topGroup = groups[0];
-        const recurrence = topGroup ? { ...topGroup, groups } : null;
-
-        return { candidates: troubleHistory.slice(0, 5), recurrence };
+        const matches = groups.filter(group => !symptom || normalize(group.title).includes(symptom)
+            || terms.some(term => normalize(group.title).includes(term))
+            || group.items.some(item => item.hitCount > 0 || normalize(item.history.errorContent).includes(symptom)));
+        const recurrence = matches.length ? { ...matches[0], groups: matches } : null;
+        return { candidates: troubleHistory.slice(0, 5), recurrence, recurrenceGroups: groups };
     }
 
-    getHistoryAssistHtml(prefix, machineId, symptomText = '', currentId = '') {
-        const { candidates, recurrence } = this.getHistoryAssistCandidates(machineId, symptomText, currentId);
+    getHistoryAssistHtml(prefix, machineId, { candidates, recurrence }, currentId = '') {
         if (!machineId || machineId === 'NEW_MACHINE') return '';
         const hideRecurrence = prefix === 's-' && !!document.getElementById('s-is-single-maintenance')?.checked;
         const visibleRecurrence = hideRecurrence ? null : recurrence;
@@ -1163,8 +1191,7 @@
                                 </button>
                             </div>
                         </div>
-                        <input type="hidden" id="${this.escapeHtml(prefix)}recurrence-group-id" value="${this.escapeHtml(visibleRecurrence.id || '')}">
-                        <input type="hidden" id="${this.escapeHtml(prefix)}recurrence-group-title" value="${this.escapeHtml(visibleRecurrence.title || '')}">
+
                         <div class="history-recurrence-collapsible">
                             <div class="history-recurrence-meta">
                                 <span class="${this.escapeHtml(visibleRecurrence.strength)}">${this.escapeHtml(visibleRecurrence.strengthLabel)} / ${visibleRecurrence.avgScore}点</span>
@@ -1205,7 +1232,7 @@
                                                 <b>${this.escapeHtml(h.date || '日付なし')} ${this.escapeHtml(this.getHistoryDisplayText(h) || '内容なし')}</b>
                                                 <small>${this.getRecordWorkMinutes(h)}分 / ${item.score}点 / ${this.escapeHtml(h.notes || '処置未入力')}</small>
                                             </button>
-                                            <button type="button" class="exclude" onclick="app.excludeHistoryFromRecurrenceGroup('${this.escapeJs(h.id)}', '${this.escapeJs(prefix)}', '${this.escapeJs(currentId)}')">
+                                            <button type="button" class="exclude" data-history-id="${this.escapeHtml(h.id)}" data-prefix="${this.escapeHtml(prefix)}" onclick="app.setRecurrenceHistoryExcluded(this.dataset.historyId, true, this.dataset.prefix)">
                                                 <i class="fa-solid fa-ban"></i> これは違う
                                             </button>
                                         `;
@@ -1299,9 +1326,40 @@
     updateHistorySmartAssist(prefix = 's-', isEdit = false, currentId = '') {
         const panel = document.getElementById(`${prefix}history-assist-panel`);
         if (!panel) return;
+        if (isEdit && !currentId) currentId = document.getElementById('e-h-id')?.value || '';
         const machineId = document.getElementById(`${prefix}machine-id`)?.value || '';
         const symptom = (document.getElementById(`${prefix}content`) || document.getElementById(`${prefix}symptom`))?.value || '';
-        panel.innerHTML = this.getHistoryAssistHtml(prefix, machineId, symptom, currentId);
+        const result = this.getHistoryAssistCandidates(machineId, symptom, currentId);
+        const exclusionsOpen = panel.querySelector('[data-recurrence-exclusions]')?.open;
+        panel.innerHTML = this.getHistoryAssistHtml(prefix, machineId, result, currentId) + this.getRecurrenceExclusionsHtml(prefix, machineId);
+        const exclusions = panel.querySelector('[data-recurrence-exclusions]');
+        if (exclusions && exclusionsOpen) exclusions.open = true;
+        this.updateRecurrencePicker(prefix, machineId, currentId, result);
+    }
+
+    getRecurrencePickerHtml(prefix) {
+        return `<div hidden>
+            <label for="${prefix}recurrence-link">関連付ける再発グループ</label>
+            <select id="${prefix}recurrence-link" onchange="this.dataset.chosen = 'true'"></select>
+        </div>`;
+    }
+
+    updateRecurrencePicker(prefix, machineId, currentId, { recurrence, recurrenceGroups }) {
+        const select = document.getElementById(`${prefix}recurrence-link`);
+        if (!select) return;
+        const radio = document.querySelector(`input[name="${prefix}occurrence"][value="recurrence"]`);
+        select.parentElement.hidden = !radio?.checked || radio.disabled;
+        if (select.dataset.machineId !== machineId) delete select.dataset.chosen;
+        select.dataset.machineId = machineId;
+        if (select.parentElement.hidden) return;
+        const record = currentId && store.activeData.history.find(h => String(h.id) === String(currentId));
+        const saved = record && String(record.machineId) === machineId ? record.recurrenceGroup : null;
+        const titles = new Map(recurrenceGroups.map(group => [group.id, group.title]));
+        if (saved?.groupId) titles.set(saved.groupId, saved.title || this.getHistoryDisplayText(record));
+        const selected = select.dataset.chosen ? select.value : saved?.groupId ?? recurrence?.id ?? '';
+        select.replaceChildren(new Option('今回の症状名でまとめる', ''),
+            ...Array.from(titles, ([id, title]) => new Option(title, id)));
+        select.value = titles.has(selected) ? selected : '';
     }
 
     applyHistoryAssistCandidate(historyId = '', prefix = 's-', mode = 'detail') {
@@ -1331,32 +1389,30 @@
         this._historyAssistNoticeTimer = setTimeout(() => notice?.classList.remove('show'), 2600);
     }
 
-    getCurrentRecurrenceMeta(prefix = 's-') {
-        const isRecurrence = document.querySelector(`input[name="${prefix}occurrence"][value="recurrence"]`)?.checked;
-        if (!isRecurrence) return null;
-        const machineId = document.getElementById(`${prefix}machine-id`)?.value || '';
-        const symptom = (document.getElementById(`${prefix}content`) || document.getElementById(`${prefix}symptom`))?.value || '';
-        const groupId = document.getElementById(`${prefix}recurrence-group-id`)?.value || '';
-        const title = document.getElementById(`${prefix}recurrence-group-title`)?.value || symptom || '再発グループ';
-        return {
-            groupId: groupId || this.getRecurrenceGroupId(machineId, title),
-            title,
-            linkedAt: new Date().toISOString()
-        };
+    getCurrentRecurrenceMeta(prefix = 's-', machineId = document.getElementById(`${prefix}machine-id`)?.value || '') {
+        const radio = document.querySelector(`input[name="${prefix}occurrence"][value="recurrence"]`);
+        if (!radio?.checked) return null;
+        const select = document.getElementById(`${prefix}recurrence-link`);
+        const symptom = (document.getElementById(`${prefix}content`) || document.getElementById(`${prefix}symptom`))?.value.trim();
+        const title = (select?.value && select.selectedOptions[0]?.textContent) || symptom || '再発グループ';
+        const groupId = select?.value || this.getRecurrenceGroupId(machineId, title);
+        const editId = prefix === 'e-' && document.getElementById('e-h-id')?.value;
+        const record = editId && store.activeData.history.find(h => String(h.id) === editId);
+        if (record?.recurrenceGroup?.groupId === groupId && String(record.machineId) === String(machineId)) return record.recurrenceGroup;
+        return { groupId, title, linkedAt: new Date().toISOString() };
     }
 
     collectRecurrenceGroupSummaries() {
-        const machines = store.getMachines(true);
-        const groups = new Map();
-        const addGroup = (group, machineId = '') => {
-            if (!group?.id || !Array.isArray(group.items) || group.items.length < 1) return;
-            const key = group.id;
-            if (groups.has(key)) return;
-            const histories = group.items.map(item => item.history || item).filter(Boolean);
-            const latest = histories.slice().sort((a, b) => (b.date || '').localeCompare(a.date || ''))[0];
-            const dates = histories.map(h => h.date).filter(Boolean).sort();
-            const firstDate = dates[0] || '';
-            const latestDate = dates[dates.length - 1] || latest?.date || '';
+        const machineIds = new Set(store.getMachines(true).map(m => String(m.id)));
+        for (const record of store.activeData.history || []) {
+            if (record.recurrenceGroup?.groupId && record.machineId != null) machineIds.add(String(record.machineId));
+        }
+        const groups = Array.from(machineIds).flatMap(machineId => this.getHistoryAssistCandidates(machineId).recurrenceGroups);
+        return groups.map(group => {
+            const histories = group.items.map(item => item.history);
+            const latest = group.latest.history;
+            const firstDate = group.first.history.date || '';
+            const latestDate = latest.date || '';
             const firstMs = firstDate ? new Date(firstDate).getTime() : NaN;
             const latestMs = latestDate ? new Date(latestDate).getTime() : NaN;
             const spanDays = Number.isFinite(firstMs) && Number.isFinite(latestMs) ? Math.max(0, Math.round((latestMs - firstMs) / 86400000)) : 0;
@@ -1369,10 +1425,11 @@
             const frequencyLabel = histories.length >= 2
                 ? `約${avgIntervalDays}日に1回`
                 : '単発';
-            groups.set(key, {
-                id: key,
-                title: group.title || latest?.recurrenceGroup?.title || this.getHistoryDisplayText(latest) || '再発グループ',
-                machineId: machineId || latest?.machineId || '',
+            return {
+                id: group.id,
+                title: group.title || this.getHistoryDisplayText(latest) || '再発グループ',
+                machineId: latest.machineId,
+                hasExplicitLinks: histories.some(h => h.recurrenceGroup?.groupId),
                 count: histories.length,
                 firstDate,
                 latestDate: latestDate || '',
@@ -1383,35 +1440,11 @@
                 frequencyLabel,
                 latestId: latest?.id || '',
                 latestTreatment: latest?.notes || '',
-                totalTime: histories.reduce((sum, h) => sum + (this.getRecordWorkMinutes(h)), 0),
+                totalTime: group.totalTime,
                 hasGuide: histories.some(h => h.guide && !store.isGuideArchived?.(h.id)),
                 histories
-            });
-        };
-
-        machines.forEach(machine => {
-            const result = this.getHistoryAssistCandidates(machine.id, '');
-            (result.recurrence?.groups || []).forEach(group => addGroup(group, machine.id));
-        });
-
-        const savedGroups = (store.activeData.history || []).reduce((map, h) => {
-            if (!h.recurrenceGroup?.groupId) return map;
-            const key = h.recurrenceGroup.groupId;
-            if (!map.has(key)) map.set(key, []);
-            map.get(key).push(h);
-            return map;
-        }, new Map());
-        savedGroups.forEach((histories, key) => {
-            if (histories.length < 1 || groups.has(key)) return;
-            const latest = histories.slice().sort((a, b) => (b.date || '').localeCompare(a.date || ''))[0];
-            addGroup({
-                id: key,
-                title: latest?.recurrenceGroup?.title || this.getHistoryDisplayText(latest) || '再発グループ',
-                items: histories
-            }, latest?.machineId || '');
-        });
-
-        return Array.from(groups.values()).sort((a, b) => b.count - a.count || (b.latestDate || '').localeCompare(a.latestDate || ''));
+            };
+        }).sort((a, b) => b.count - a.count || (b.latestDate || '').localeCompare(a.latestDate || ''));
     }
 
     openRecurrenceGroupsModal() {
@@ -1462,12 +1495,14 @@
                     <div>再発グループはまだありません。</div>
                 </div>
             `;
+            content.insertAdjacentHTML('beforeend', this.getRecurrenceExclusionsHtml());
             document.getElementById('modal-save-btn')?.classList.add('hidden');
         });
     }
 
-    onSuddenMachineChange(mId, isEdit = false) {
-        if (!isEdit) this.toggleNewMachineFields(mId);
+    onSuddenMachineChange(mId, isEdit = false, keepHistoryFields = false) {
+        if (isEdit) this.updateHistoryScheduleChoices();
+        else this.toggleNewMachineFields(mId);
         this.updateRelatedGuides(mId); // Update Related Guides Qucik Access
         const prefix = isEdit ? 'e-' : 's-';
         const currentId = isEdit ? (document.getElementById('e-h-id')?.value || '') : '';
@@ -1482,7 +1517,7 @@
 
         if (!mId || mId === 'NEW_MACHINE') return;
 
-        const machine = store.getMachines(true).find(m => m.id === mId);
+        const machine = store.getMachines(true).find(m => String(m.id) === String(mId));
         if (!machine) return;
 
         // Auto-inherit machine category: Prioritize Master, then fallback to last record
@@ -1496,7 +1531,7 @@
         
         if (inheritCat) {
             const catSelect = document.getElementById(`${prefix}machine-category`);
-            if (catSelect) { 
+            if (catSelect && (!keepHistoryFields || !catSelect.value)) {
                 catSelect.value = inheritCat;
             }
         }
@@ -1504,7 +1539,7 @@
         // Auto-inherit lineNo
         if (machine.lineNo) {
             const lineSelect = document.getElementById(`${prefix}line-no`);
-            if (lineSelect) {
+            if (lineSelect && (!keepHistoryFields || !lineSelect.value)) {
                 lineSelect.value = machine.lineNo;
             }
         }
@@ -1617,26 +1652,178 @@
 
 
 
-    openCompletionForm(taskId, dateStr) {
-        const task = store.activeData.tasks.find(t => t.id === taskId);
-        if (!task) return alert('対象の予定が見つかりません。');
-        const machine = store.getMachines(true).find(m => m.id === task.machineId);
-        const plannedDate = dateStr || task.startDate || this.getLocalDateString();
-        const isOneOffTask = this.getScheduledTaskOccurrencePeriodDays(task, plannedDate) <= 0;
-
-        // Find last parts for this specific task to auto-copy
-        // First try: exact taskId match with parts
-        let lastRecord = store.activeData.history
-            .filter(h => h.taskId != null && String(h.taskId) === String(taskId) && h.replacedParts && h.replacedParts.length > 0)
-            .sort((a,b) => new Date(b.date) - new Date(a.date))[0];
-        const isDoneBefore = store.activeData.history.some(h => h.taskId != null && String(h.taskId) === String(taskId));
-        // Fallback: same machine + same task content (in case taskId differs)
-        if (!lastRecord && task) {
-            lastRecord = store.activeData.history
-                .filter(h => h.machineId === task.machineId && h.replacedParts && h.replacedParts.length > 0)
-                .sort((a,b) => new Date(b.date) - new Date(a.date))[0];
+    updateHistoryScheduleChoices() {
+        const select = document.getElementById('e-task-id');
+        if (!select) return;
+        const record = store.activeData.history.find(h => String(h.id) === document.getElementById('e-h-id').value);
+        if (!record) { select.replaceChildren(); return; }
+        const machineId = document.getElementById('e-machine-id').value;
+        const tasks = store.activeData.tasks || [];
+        const original = tasks.find(t => String(t.id) === String(record.taskId));
+        const keepOriginal = record.taskId && String(record.machineId ?? '') === machineId && this.matchesScheduledTaskMachine(original, machineId);
+        select.replaceChildren();
+        const prompt = new Option('完了にする予定を選択してください', '');
+        prompt.disabled = true;
+        select.add(prompt);
+        const separate = new Option('予定に結び付けずに記録', 'unlinked');
+        separate.dataset.unlinked = 'true';
+        select.add(separate);
+        if (keepOriginal && !original) select.add(new Option(`${record.taskContent || '元の予定'}（登録解除済み）`, record.taskId));
+        for (const task of tasks) {
+            if (!(keepOriginal && task === original) && (String(task.machineId) !== machineId
+                || !this.isCalendarTaskVisible(task) || !this.getTaskScheduleSegments(task).length)) continue;
+            const cycle = Number(task.periodDays) > 0 ? `${task.periodDays}日ごと` : '単発';
+            const option = new Option(`${task.content || '点検'}（${task.startDate || '日付未設定'}・${cycle}）`, task.id);
+            select.add(option);
+            if (keepOriginal && task === original) option.selected = true;
         }
-        const lastParts = (lastRecord && lastRecord.replacedParts) ? lastRecord.replacedParts : [];
+        if (keepOriginal && !original) select.selectedIndex = 2;
+        else if (!keepOriginal) select.selectedIndex = record.taskId ? 0 : 1;
+        const dateField = document.getElementById('e-scheduled-date');
+        dateField.value = this.getHistoryScheduledDate(record, original);
+        this.updateHistoryScheduleFields();
+    }
+
+    updateHistoryScheduleFields() {
+        const select = document.getElementById('e-task-id');
+        if (!select) return;
+        const stop = document.getElementById('e-is-dokatei').checked || document.getElementById('e-is-non-production-stop').checked;
+        const notice = document.getElementById('e-stop-schedule-notice');
+        notice.hidden = !stop;
+        document.getElementById('e-schedule-link').hidden = stop;
+        select.disabled = stop;
+        const linked = !!select.value && !select.selectedOptions[0]?.dataset.unlinked;
+        const input = document.getElementById('e-scheduled-date');
+        const original = store.activeData.history.find(h => String(h.id) === document.getElementById('e-h-id').value);
+        if (stop) {
+            notice.textContent = this.getStopScheduleNotice(original);
+            input.disabled = true;
+            return;
+        }
+        const task = (store.activeData.tasks || []).find(t => String(t.id) === select.value);
+        const sameTask = linked && String(original.taskId) === select.value && this.matchesScheduledTaskMachine(task, original.machineId);
+        document.getElementById('e-scheduled-date-fields').hidden = !linked;
+        input.disabled = !linked || !task;
+        input.required = !input.disabled && (!sameTask || !!original.scheduledDate);
+        if (linked && task && !sameTask && !this.isScheduledTaskOccurrenceDate(task, input.value)) {
+            input.value = this.getHistoryScheduledDate({ date: document.getElementById('e-date').value }, task);
+        }
+        this.updateScheduledCompletionNotice();
+    }
+
+    getEditedHistorySchedule(record, machineId, taskId, plannedDate, workDate) {
+        if (!taskId) return { taskId: undefined, scheduledDate: undefined,
+            ...(record.scheduledPeriodDays != null ? { scheduledPeriodDays: undefined } : {}), ...(record.skillKey ? { skillKey: undefined } : {}) };
+        const task = (store.activeData.tasks || []).find(t => String(t.id) === String(taskId));
+        const sameTask = String(record.taskId) === String(taskId) && this.matchesScheduledTaskMachine(task, record.machineId)
+            && this.matchesScheduledTaskMachine(task, machineId) && (!record.machineId || String(record.machineId) === machineId);
+        if (!sameTask && (!task || String(task.machineId) !== machineId || !this.isCalendarTaskVisible(task))) {
+            throw new Error('選択した機械の点検予定を選び直してください。');
+        }
+        if (!task) {
+            if (plannedDate && plannedDate !== record.scheduledDate) throw new Error('対象の予定が変更されました。予定を選び直してください。');
+            return { taskId: record.taskId, scheduledDate: record.scheduledDate };
+        }
+        if (!plannedDate && (!sameTask || record.scheduledDate)) throw new Error('対象の予定日を入力してください。');
+        if (plannedDate && (!sameTask || plannedDate !== record.scheduledDate) && !this.isScheduledTaskOccurrenceDate(task, plannedDate)) {
+            throw new Error('対象の予定日を、このメンテナンスの周期に該当する日付で指定してください。');
+        }
+        const schedule = { taskId: task.id, scheduledDate: plannedDate || undefined };
+        const due = plannedDate || workDate;
+        if (this.isScheduledTaskOccurrenceDate(task, due)) {
+            this.assertScheduledCompletionAvailable(task, due, record);
+            if (!sameTask || (plannedDate && plannedDate !== this.getHistoryScheduledDate(record, task))) {
+                schedule.scheduledPeriodDays = this.getScheduledTaskOccurrencePeriodDays(task, due);
+                schedule.isSingleMaintenance = schedule.scheduledPeriodDays === 0;
+                schedule.historyType = schedule.isSingleMaintenance ? 'singleMaintenance' : 'periodic';
+            }
+        }
+        if (!sameTask) {
+            schedule.taskContent = task.content;
+            if (task.skillKey || record.skillKey) schedule.skillKey = task.skillKey;
+        }
+        return schedule;
+    }
+
+    getConflictingScheduledCompletion(task, scheduledDate, original) {
+        if (original && this.findScheduledTaskCompletion(task, scheduledDate, [original])) return;
+        return this.findScheduledTaskCompletion(task, scheduledDate, undefined, original?.id);
+    }
+
+    assertScheduledCompletionAvailable(task, scheduledDate, original) {
+        const record = this.getConflictingScheduledCompletion(task, scheduledDate, original);
+        if (!record) return;
+        const error = new Error(`${scheduledDate} の点検は登録済みです。`);
+        error.code = 'DUPLICATE_SCHEDULED_COMPLETION';
+        error.record = record;
+        error.scheduledDate = scheduledDate;
+        throw error;
+    }
+
+    updateScheduledCompletionNotice() {
+        const editing = document.getElementById('e-h-id');
+        const original = editing && store.activeData.history.find(h => String(h.id) === editing.value);
+        const select = editing && document.getElementById('e-task-id');
+        const taskId = select ? (select.selectedOptions[0]?.dataset.unlinked ? null : select.value)
+            : editing ? original?.taskId : document.getElementById('c-task-id')?.value;
+        const task = (store.activeData.tasks || []).find(t => String(t.id) === String(taskId));
+        const date = document.getElementById(editing ? 'e-scheduled-date' : 'c-scheduled-date')?.value;
+        const record = this.getConflictingScheduledCompletion(task, date, original);
+        this.renderScheduledCompletionNotice(record, date);
+        const note = document.getElementById('c-one-off-note');
+        if (note) {
+            const single = this.isOneOffOccurrence(task, date);
+            note.classList.toggle('hidden', !single);
+            const cancel = document.getElementById('c-delete-occurrence') || document.getElementById('c-cancel-detached-task');
+            if (cancel) {
+                cancel.disabled = !single || !!record;
+                cancel.classList.toggle('hidden', cancel.disabled);
+            }
+        }
+    }
+
+    renderScheduledCompletionNotice(record, date, scroll = false) {
+        const notice = document.getElementById('scheduled-completion-notice');
+        if (!notice) return;
+        notice.hidden = !record;
+        if (notice.hidden) return;
+        const canOpenRecord = record.id != null && record.id !== '';
+        notice.querySelector('span').textContent = `${date} の点検は登録済みです。` +
+            (canOpenRecord ? '追記や修正は登録済みの記録から行えます。' : '履歴一覧で記録を確認できます。');
+        const button = notice.querySelector('button');
+        button.textContent = canOpenRecord ? '登録済みの記録を開く' : '履歴一覧を開く';
+        button.onclick = () => {
+            const equipmentContext = this._equipmentReturnContext;
+            if (!this.requestCloseModal()) return;
+            if (!canOpenRecord) return this.switchView('history');
+            this._pendingEquipmentReturn = equipmentContext;
+            this.openHistoryEditForm(record.id);
+        };
+        if (scroll) notice.scrollIntoView({ block: 'nearest' });
+    }
+
+    getCompletionHistory(task) {
+        if (!task) return [];
+        return (store.activeData.history || []).filter(record => !record.isSudden && !record.isManualGuide
+            && record.taskId != null && String(record.taskId) === String(task.id)
+            && (!record.machineId || String(record.machineId) === String(task.machineId)))
+            .sort((a, b) => String(b.date || '').localeCompare(String(a.date || ''))
+                || String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+    }
+
+    openCompletionForm(taskId, dateStr, workDate = '') {
+        const departmentId = store.data?.currentDepartmentId;
+        const task = store.activeData.tasks.find(t => String(t.id) === String(taskId));
+        const machine = task && store.getMachines(true).find(m => String(m.id) === String(task.machineId));
+        if (machine?.deleted) return alert('この装置はアーカイブ済みです。復元してから完了報告を登録してください。');
+        if (!task || !this.isCalendarTaskVisible(task, machine || null)) return alert('対象の予定が見つかりません。');
+        if (!task.startDate && !this.getTaskScheduleSegments(task).length) return alert('日程未定の点検です。機械の編集で開始日を登録してください。');
+        const plannedDate = dateStr || task.startDate || this.getLocalDateString();
+
+        const taskHistory = this.getCompletionHistory(task);
+        const isDoneBefore = taskHistory.length > 0;
+        const previous = taskHistory.find(record => record.date && record.date <= (workDate || plannedDate));
+        const lastParts = (previous?.replacedParts || []).filter(part => part?.name && !store.isPartRetired(part.name, part.model));
         
         // Find latest machine category for this machine to inherit
         const lastMachineCategoryRecord = store.activeData.history
@@ -1666,20 +1853,21 @@
                     </div>
                     <div class="form-group">
                         <label for="c-scheduled-date">対象の予定日 <span style="color:var(--danger)">*</span></label>
-                        <input type="date" id="c-scheduled-date" value="${this.escapeHtml(plannedDate)}" required>
+                        <input type="date" id="c-scheduled-date" value="${this.escapeHtml(plannedDate)}" required onchange="app.updateScheduledCompletionNotice()">
                         <small>実施日を変更しても、この予定日を完了として記録します。</small>
-                    </div>
-                    ${isOneOffTask ? `
-                        <div class="one-off-completion-note">
-                            <i class="fa-solid fa-calendar-check"></i>
-                            <span>この予定は単発です。完了後は未完了予定としてカレンダーに再表示されません。</span>
+                        <div id="scheduled-completion-notice" class="schedule-feedback" role="status" hidden>
+                            <span></span> <button type="button" class="secondary-btn">登録済みの記録を開く</button>
                         </div>
-                    ` : ''}
+                    </div>
+                    <div id="c-one-off-note" class="one-off-completion-note hidden">
+                        <i class="fa-solid fa-calendar-check"></i>
+                        <span>この予定は単発です。完了後は未完了予定としてカレンダーに再表示されません。</span>
+                    </div>
 
                     <div style="display:grid; grid-template-columns: 1fr 1fr; gap:16px;">
                         <div class="form-group">
                             <label for="c-date">実施日 <span style="color:var(--danger)">*</span></label>
-                            <input type="date" id="c-date" value="${this.escapeHtml(plannedDate)}" required>
+                            <input type="date" id="c-date" value="${this.escapeHtml(workDate || plannedDate)}" required>
                         </div>
                         <div class="form-group">
                             <label for="c-work-time">作業時間 (分) <span style="color:var(--danger)">*</span></label>
@@ -1716,7 +1904,7 @@
 
                     <div class="form-group">
                         <label for="c-workers">作業者 (カンマ・読点区切り) <span style="color:var(--danger)">*</span></label>
-                        <input type="text" id="c-workers" value="${this.escapeHtml((task.workers || []).join(', '))}" placeholder="例: 田中, 鈴木" list="list-workers" style="border:2px solid var(--primary);" required>
+                        <input type="text" id="c-workers" value="${this.escapeHtml(this.splitWorkerText(task.workers).join(', '))}" placeholder="例: 田中, 鈴木" list="list-workers" style="border:2px solid var(--primary);" required>
                     </div>
 
                     <div class="form-group">
@@ -1738,45 +1926,69 @@
                         </div>
                         <div id="s-parts-container" style="display:flex; flex-direction:column; gap:8px;"></div>
                         ${lastParts.length > 0 ? `
-                            <div style="font-size:0.65rem; color:var(--primary); margin-top:8px; font-weight:700;">
-                                <i class="fa-solid fa-circle-info"></i> 前回の使用部品を自動コピーしました
+                            <div id="c-previous-parts" class="workspace-toolbar">
+                                <span>前回（${this.escapeHtml(previous.date)}）の使用部品</span>
+                                ${lastParts.map((part, index) => `<button type="button" class="secondary-btn" data-part-index="${index}">${this.escapeHtml(part.name)}${part.model ? ' [' + this.escapeHtml(part.model) + ']' : ''} を追加</button>`).join('')}
                             </div>
                         ` : ''}
                     </div>
                 </form>
             `;
 
-            // Auto-fill last parts
-            if (lastParts.length > 0) {
-                lastParts.forEach(p => this.addPartRow(p, true));
-            }
+            document.getElementById('c-previous-parts')?.addEventListener('click', event => {
+                const choice = event.target.closest('button[data-part-index]');
+                if (!choice) return;
+                const part = lastParts[Number(choice.dataset.partIndex)];
+                const rows = document.getElementById('s-parts-container');
+                const existing = [...rows.querySelectorAll('.part-row')].find(row => row.querySelector('.p-name').value === part.name
+                    && row.querySelector('.p-model').value === (part.model || ''));
+                if (!existing) this.addPartRow(part, true);
+                (existing || rows.lastElementChild)?.querySelector('.p-count')?.focus();
+            });
 
-            if ((parseInt(task.periodDays) || 0) <= 0) {
-                const footer = document.querySelector('.modal-footer');
-                if (footer) {
-                    footer.insertAdjacentHTML('afterbegin', `
-                        <button type="button" class="danger-btn" style="margin-right:auto" onclick="app.deleteOneOffMaintenanceFromCompletion('${task.id}', '${task.content.replace(/'/g, "\\'")}')">
-                            <i class="fa-solid fa-trash-can"></i> この予定を削除
-                        </button>
-                    `);
-                }
+            const footer = document.querySelector('.modal-footer');
+            if (footer && this.getTaskScheduleSegments(task).some(segment => segment.periodDays <= 0)) {
+                const cancel = document.createElement('button');
+                cancel.type = 'button';
+                cancel.id = task.deleted ? 'c-cancel-detached-task' : 'c-delete-occurrence';
+                cancel.className = 'danger-btn hidden';
+                cancel.style.marginRight = 'auto';
+                cancel.textContent = task.deleted ? '残っている予定を取り消す' : 'この予定を削除';
+                cancel.onclick = () => this.deleteOneOffMaintenanceFromCompletion(task.id, document.getElementById('c-scheduled-date').value, departmentId);
+                footer.prepend(cancel);
             }
+            this.updateScheduledCompletionNotice();
         });
     }
 
-    async deleteOneOffMaintenanceFromCompletion(taskId, content) {
-        if (this._oneOffDeleteInProgress) return;
-        if (!confirm(`1回きりの定期メンテ「${content}」をカレンダーから削除しますか？\nこの予定は未完了のまま取り消されます。`)) return;
+    async deleteOneOffMaintenanceFromCompletion(taskId, date, departmentId = store.data?.currentDepartmentId) {
+        if (this._oneOffDeleteInProgress || departmentId !== store.data?.currentDepartmentId) return;
+        const task = store.activeData.tasks.find(item => String(item.id) === String(taskId));
+        if (!task || !this.isOneOffOccurrence(task, date)) return;
+        if (!confirm(`${date} の単発予定「${task.content}」を取り消しますか？`)) return;
 
+        const version = this._modalSnapshotVersion;
         this._oneOffDeleteInProgress = true;
         try {
             await store.runAtomicSaveBatch(() => {
-                store.freezeTaskContentInHistory(taskId);
-                store.activeData.tasks = (store.activeData.tasks || []).filter(t => String(t.id) !== String(taskId));
+                const current = store.activeData.tasks.find(item => String(item.id) === String(taskId));
+                if (departmentId !== store.data?.currentDepartmentId || this._modalSnapshotVersion !== version || !current
+                    || !this.isCalendarTaskVisible(current) || !this.isOneOffOccurrence(current, date) || this.findScheduledTaskCompletion(current, date)) {
+                    throw new Error('対象の予定が変更されたか、すでに完了しています。カレンダーで確認してください。');
+                }
+                if (current.startDate === date && Number(current.periodDays || 0) <= 0 && this.isLoneOneOffOccurrence(current, date)) {
+                    store.hardDeleteMaintenanceTask(current.id);
+                } else {
+                    this.removeOneOffScheduleDate(current, date);
+                }
             });
-            this.closeModal();
+            if (this._modalSnapshotVersion === version) {
+                this.finishEditDraft?.(document.getElementById('modal-container'));
+                this.closeModal();
+            }
             this.renderCalendar();
             this.renderMachines();
+            if (this.currentView === 'dashboard') this.renderDashboard();
         } catch (error) {
             console.error('One-off maintenance delete error:', error);
             alert('予定の削除を保存できませんでした: ' + error.message);
@@ -1786,9 +1998,11 @@
     }
 
     openModal(type, title, renderFn) {
+        document.getElementById('sudden-guide-reference')?.close();
         const overlay = document.getElementById('modal-overlay');
         const container = document.getElementById('modal-container');
         if (!overlay || !container) return;
+        if (type !== 'shift-notebook' && container.dataset.modalType === 'shift-notebook') this.finishShiftNotebookEditing();
         this.prepareEquipmentModal?.();
         this.endEditDraft?.(container, { keepSnapshot: true });
         if (overlay.classList.contains('hidden') || !this._modalReturnFocus) {
@@ -1903,41 +2117,58 @@
         }
 
         photoInput.dataset.historyPhotoReady = '1';
-        photoInput.addEventListener('change', async (e) => {
-            const files = Array.from(e.target.files || []);
-            if (files.length === 0) return;
-            if (!this._tempPhotos) this._tempPhotos = [];
-
+        photoInput.addEventListener('change', async (event) => {
+            const files = Array.from(event.target.files || []).filter(file => file.type?.startsWith('image/'));
+            if (!files.length || photoInput.pendingHistoryPhotos) return;
+            const version = this._modalSnapshotVersion;
+            const department = store.activeData;
+            const isCurrent = () => this._modalSnapshotVersion === version && store.activeData === department;
+            const saveButton = document.getElementById('modal-save-btn');
+            const saveLabel = saveButton?.textContent;
             photoInput.disabled = true;
-            const previousLabel = photoInput.dataset.loadingLabel || '';
-            photoInput.dataset.loadingLabel = '写真を読み込み中...';
+            if (saveButton) saveButton.textContent = '写真の読み込み後に保存';
 
+            const pending = this.attachHistoryPhotoFiles(files, preview, isCurrent).catch(error => {
+                console.error('History photo attach failed', error);
+                if (isCurrent()) alert('写真を添付できませんでした。入力内容を確認し、写真を選び直してください。');
+                return false;
+            });
+            photoInput.pendingHistoryPhotos = pending;
             try {
-                if (typeof this.collectPhotoManagerItems !== 'function') {
-                    await window.maintenanceLazyFeatures?.loadPhotos?.();
-                }
-                if (typeof this.collectPhotoManagerItems !== 'function'
-                    || typeof this.addPhotoManagerLibraryImage !== 'function') {
-                    throw new Error('写真管理を読み込めませんでした。');
-                }
-                for (const file of files) {
-                    if (!file.type?.startsWith('image/')) continue;
-                    const src = await MaintenanceStore.readImageAsDataUrl(file);
-                    const item = this.collectPhotoManagerItems?.().find(photo => photo?.src === src) || this.addPhotoManagerLibraryImage?.(src, file.name || '突発対応添付');
-                    const photo = item ? this.createHistoryPhotoReference(item) : src;
-                    this._tempPhotos.push(photo);
-                    this.appendHistoryPhotoPreview(preview, photo, 80);
-                }
-                store.save();
-            } catch (err) {
-                console.error('History photo attach failed', err);
-                alert('写真の添付に失敗しました。別の画像で試すか、画像を小さくしてから添付してください。');
+                await pending;
             } finally {
+                delete photoInput.pendingHistoryPhotos;
                 photoInput.disabled = false;
-                photoInput.dataset.loadingLabel = previousLabel;
-                e.target.value = '';
+                event.target.value = '';
+                if (saveButton) saveButton.textContent = saveLabel;
             }
         });
+    }
+
+    async attachHistoryPhotoFiles(files, preview, isCurrent) {
+        if (typeof this.collectPhotoManagerItems !== 'function') await window.maintenanceLazyFeatures?.loadPhotos?.();
+        if (typeof this.collectPhotoManagerItems !== 'function' || typeof this.addPhotoManagerLibraryImage !== 'function') {
+            throw new Error('写真管理を読み込めませんでした。');
+        }
+        const images = [];
+        for (const file of files) {
+            if (!isCurrent()) return false;
+            images.push({ name: file.name, src: await MaintenanceStore.readImageAsDataUrl(file) });
+        }
+        if (!isCurrent()) return false;
+        const photos = images.map(({ name, src }) => {
+            const item = this.collectPhotoManagerItems().find(photo => photo?.src === src)
+                || this.addPhotoManagerLibraryImage(src, name || '突発対応添付');
+            return item ? this.createHistoryPhotoReference(item) : src;
+        });
+        await store.save();
+        if (!isCurrent()) return false;
+        for (const photo of photos) {
+            this._tempPhotos.push(photo);
+            this.appendHistoryPhotoPreview(preview, photo, 80);
+        }
+        preview.dispatchEvent?.(new Event('input', { bubbles: true }));
+        return true;
     }
 
     createPhotoPreviewElement(base64, onRemove, onRotate, size = 80) {
@@ -2153,6 +2384,70 @@
         };
     }
 
+    async attachGuidePhotos(input, libraryItems = null) {
+        const field = input.closest('#modal-container[data-modal-type="guide"]')?.querySelector('#g-h-id');
+        const sources = libraryItems || Array.from(input.files || []);
+        if (!field || !sources.length || input.disabled) return false;
+        const departmentId = field.dataset.department;
+        if (departmentId !== String(store.data.currentDepartmentId)) return false;
+        const department = store.activeData;
+        const records = field.dataset.draft === 'true' ? department.manualGuideDrafts : department.history;
+        const record = records?.find(item => String(item.id) === field.value);
+        if (!record) return false;
+        const originalGuide = record.guide;
+        const selectedGuide = this.getGuideDraftFromModal(record, field);
+        const openField = () => {
+            const current = document.querySelector('#modal-container[data-modal-type="guide"] #g-h-id');
+            return current?.value === field.value && current.dataset.department === departmentId
+                && String(store.data.currentDepartmentId) === departmentId ? current : null;
+        };
+        input.disabled = true;
+        try {
+            const results = [];
+            for (const source of sources) {
+                if (libraryItems && !source.src.startsWith('blob:')) {
+                    results.push({ photo: this.normalizeGuidePhoto(source.src) });
+                } else {
+                    const file = libraryItems ? await (await fetch(source.src)).blob() : source;
+                    results.push(await this.prepareGuidePhotoFromFile(file));
+                }
+            }
+            await store.runAtomicSaveBatch(() => {
+                if (store.data.deptData[departmentId] !== department
+                    || (!department.history?.includes(record) && !department.manualGuideDrafts?.includes(record))
+                    || (originalGuide && !record.guide)) throw new Error('選択した手順書が変更または削除されました。');
+                const current = openField();
+                let latest = record.guide === originalGuide ? selectedGuide : record.guide;
+                if (current) latest = this.getGuideDraftFromModal(record, current);
+                record.guide = {
+                    ...latest, updatedAt: new Date().toISOString(),
+                    photos: [...(latest.photos || []), ...results.map(result => result.photo)]
+                };
+                if (current) this._tempPhotos = record.guide.photos.slice();
+            });
+            if (openField()) this.renderGuidePhotoPreviews();
+            this.showGuideImageCompressionNotice(results);
+            if (store.activeData === department) {
+                this.renderHistory?.();
+                this.renderGuides?.();
+            }
+            return true;
+        } catch (error) {
+            const current = openField();
+            if (current) {
+                const latest = (current.dataset.draft === 'true' ? store.activeData.manualGuideDrafts : store.activeData.history)
+                    ?.find(item => String(item.id) === field.value);
+                this._tempPhotos = [...(latest?.guide?.photos || selectedGuide.photos)];
+                this.renderGuidePhotoPreviews();
+            }
+            this.showToast(`手順書「${selectedGuide.title}」に写真を保存できませんでした。${error.message}`, 'error');
+            return false;
+        } finally {
+            input.value = '';
+            input.disabled = false;
+        }
+    }
+
     showGuideImageCompressionNotice(results = []) {
         const savedBytes = results.reduce((sum, result) => sum + Math.max(0, (result.beforeBytes || 0) - (result.afterBytes || 0)), 0);
         if (savedBytes > 0) {
@@ -2256,6 +2551,7 @@
                 try {
                     const rotated = await MaintenanceStore.rotateImageBase64(photo.src, 90);
                     const compressed = await this.compressGuideImageDataUrl(rotated);
+                    if (!div.closest('#modal-container[data-modal-type="guide"]') || this._tempPhotos[index]?.src !== photo.src) return;
                     this._tempPhotos[index] = { ...this.normalizeGuidePhoto(this._tempPhotos[index]), src: compressed.src };
                     this.showGuideImageCompressionNotice([compressed]);
                     this.autoSaveGuideDraftFromModal();
@@ -2337,10 +2633,13 @@
             this.renderGuidePhotoPreviews();
             return;
         }
-        const attachments = (this._tempPhotos || []).map(photo => this.normalizeGuidePhoto(photo)).filter(photo => photo.src || photo.videoId);
+        const field = document.getElementById('g-h-id');
+        const source = this._tempPhotos;
+        const attachments = (source || []).map(photo => this.normalizeGuidePhoto(photo)).filter(photo => photo.src || photo.videoId);
         const photos = attachments.filter(photo => photo.src);
         if (photos.length < 2) return;
         const sizes = await Promise.all(photos.map(photo => this.getImageNaturalSize(photo.src)));
+        if (!field?.closest('#modal-container[data-modal-type="guide"]') || source !== this._tempPhotos || !this._guidePhotoHeightsAligned) return;
         const renderedHeights = photos.map((photo, index) => {
             const size = sizes[index];
             const printSize = Math.max(20, Math.min(100, Number(photo.printSize) || 72));
@@ -2362,15 +2661,11 @@
         this.renderGuidePhotoPreviews();
     }
 
-    autoSaveGuideDraftFromModal() {
-        const hId = document.getElementById('g-h-id')?.value;
-        if (!hId) return;
-        const history = store.activeData.history || [];
-        const index = history.findIndex(item => String(item.id) === String(hId));
-        if (index === -1) return;
-        const oldGuide = history[index].guide || {};
+    getGuideDraftFromModal(record, field) {
+        const draft = field.dataset.draft === 'true';
+        const oldGuide = record.guide || {};
         const html = this.getGuideEditorHtml();
-        const text = html ? this.getGuideTextFromRichHtml(html) : (oldGuide.text ?? '');
+        const text = this.getGuideTextFromRichHtml(html);
         const titleInput = document.getElementById('g-title')?.value;
         const title = titleInput !== undefined ? titleInput.trim() : (oldGuide.title || '');
         const author = document.getElementById('g-author')?.value ?? oldGuide.author ?? '';
@@ -2379,7 +2674,7 @@
         const tags = tagsInput !== undefined
             ? tagsInput.split(/[,，、\s]+/).map(tag => tag.trim()).filter(Boolean)
             : (Array.isArray(oldGuide.tags) ? oldGuide.tags : []);
-        history[index].guide = {
+        return {
             ...oldGuide,
             title,
             text,
@@ -2389,14 +2684,27 @@
             fontSize,
             photos: (this._tempPhotos || []).map(photo => this.normalizeGuidePhoto(photo)).filter(photo => photo.src || photo.videoId),
             version: oldGuide.version || 'v1.0',
-            updatedAt: new Date().toLocaleString(),
-            changeNote: oldGuide.changeNote || '自動保存',
+            updatedAt: new Date().toISOString(),
+            changeNote: draft ? document.getElementById('g-change-note')?.value || '' : oldGuide.changeNote || '自動保存',
             revisions: []
         };
+    }
+
+    autoSaveGuideDraftFromModal() {
+        const field = document.querySelector('#modal-container[data-modal-type="guide"] #g-h-id');
+        if (!field || this._modalSaveInProgress || field.dataset.department !== String(store.data.currentDepartmentId)) return;
+        const draft = field.dataset.draft === 'true';
+        const records = draft ? store.activeData.manualGuideDrafts : store.activeData.history;
+        const record = records?.find(item => String(item.id) === field.value);
+        if (!record) return;
+        record.guide = this.getGuideDraftFromModal(record, field);
         const saved = store.save();
         saved.catch(() => {});
-        this.renderHistory?.();
-        this.renderGuides?.();
+        if (draft) this.renderManualGuideDrafts();
+        else {
+            this.renderHistory?.();
+            this.renderGuides?.();
+        }
         return saved;
     }
 
@@ -2623,30 +2931,43 @@
     }
 
     openSubstituteModal(oldName, oldModel) {
+        const source = store.getPartMaster(oldName, oldModel);
+        const e = value => this.escapeHtml(String(value ?? ''));
+        const stock = Number(source?.stock) || 0;
+        const unit = source?.unit || '個';
         this.openModal('substitute', '代替品（型番切替）の設定', () => {
             const content = document.getElementById('modal-content');
             content.innerHTML = `
                 <form id="substitute-form">
-                    <input type="hidden" id="sub-old-name" value="${oldName}">
-                    <input type="hidden" id="sub-old-model" value="${oldModel}">
+                    <input type="hidden" id="sub-old-name" value="${e(source?.name || oldName)}">
+                    <input type="hidden" id="sub-old-model" value="${e(source?.model ?? oldModel)}">
                     <div style="padding:12px; background:var(--danger-light); border-radius:8px; margin-bottom:20px;">
                         <div style="font-size:0.75rem; color:var(--danger); font-weight:800;">現在の名称・型式 (旧品扱いになります)</div>
-                        <div style="font-weight:900;">${oldName} [${oldModel}]</div>
+                        <div style="font-weight:900;">${e(oldName)} [${e(oldModel)}]　現在庫 ${e(stock)} ${e(unit)}</div>
                     </div>
                     <div class="form-group">
                         <label for="sub-new-name">新しい部品名 (最新名称) <span style="color:var(--danger)">*</span></label>
-                        <input type="text" id="sub-new-name" value="${oldName}" required>
+                        <input type="text" id="sub-new-name" value="${e(source?.replacedBy?.name || oldName)}" required>
                     </div>
                     <div class="form-group">
                         <label for="sub-new-model">新しい型式 (最新型番) <span style="color:var(--danger)">*</span></label>
-                        <input type="text" id="sub-new-model" value="" placeholder="例: NP-501-A" required>
+                        <input type="text" id="sub-new-model" value="${e(source?.replacedBy?.model)}" placeholder="例: NP-501-A" required>
                     </div>
                     <div class="form-group">
                         <label for="sub-new-price">新しい標準単価</label>
-                        <input type="number" id="sub-new-price" placeholder="価格に変更がなければ空欄">
+                        <input type="number" id="sub-new-price" min="0" step="any" placeholder="価格に変更がなければ空欄">
+                    </div>
+                    <div class="form-group">
+                        <label for="sub-transfer-quantity">新型番へ移す在庫数（${e(unit)}）</label>
+                        <input type="number" id="sub-transfer-quantity" min="0" max="${Math.max(0, stock)}" step="0.001" value="0" required>
+                        <small>残りは旧型番の在庫として保管します。</small>
+                    </div>
+                    <div class="form-group">
+                        <label><input type="checkbox" id="sub-keep-source-alert" style="width:auto;" ${source?.replacedBy?.keepSourceAlert ? 'checked' : ''}> 旧型番も発注アラートの対象にする</label>
+                        <small>新規の型番には旧型番の発注目安を引き継ぎます。登録済みの型番では、その型番の設定を使います。</small>
                     </div>
                     <p style="font-size:0.75rem; color:var(--text-light); line-height:1.4;">
-                        ※設定すると、これまでの全ての記録が「新しい型式」に紐付けられ、一つのカードとして集計されます。
+                        使用実績は新型番にまとめて集計します。入出庫履歴は型番ごとに確認できます。
                     </p>
                 </form>
             `;
@@ -2655,20 +2976,24 @@
 
     openPartMasterModal(name, model) {
         const isNew = !name;
-        const master = isNew ? null : store.getPartMaster(name, model);
+        const storedMaster = isNew ? null : store.getPartMaster(name, model);
+        const master = MaintenanceStore.partMasterInGrams(storedMaster);
+        const displayedPrice = master?.priceRaw || (master?.price === 0 && master.priceRaw === '' ? '' : master?.price ?? '');
         
         // Calculate Yearly Costs & Individual Records (only for editing)
         const canonName = isNew ? '' : (master ? master.name : name);
         const canonModel = isNew ? '' : (master ? master.model : model);
         const yearlyCosts = {};
         const usageHistory = [];
+        const quantityFormat = new Intl.NumberFormat('ja-JP', { maximumSignificantDigits: 15 });
         
         if (!isNew) {
+            const partKey = MaintenanceStore.partIdentityKey(canonName, canonModel);
+            const physicalCard = storedMaster && store.getPartUsageMaster(canonName, canonModel) !== storedMaster;
             store.activeData.history.forEach(h => {
                 (h.replacedParts || []).forEach(p => {
-                    const pMaster = store.getPartMaster(p.name, p.model);
-                    const isMatch = (pMaster && pMaster.name === canonName && pMaster.model === canonModel) || 
-                                    (!pMaster && MaintenanceStore.toFullWidth(p.name) === canonName && MaintenanceStore.toHalfWidthLower(p.model) === canonModel);
+                    const pMaster = physicalCard ? store.getPartMaster(p.name, p.model) : store.getPartUsageMaster(p.name, p.model);
+                    const isMatch = pMaster ? pMaster === storedMaster : MaintenanceStore.partIdentityKey(p.name, p.model) === partKey;
                     
                     if (isMatch) {
                         const fy = this.getFiscalYear(h.date);
@@ -2676,14 +3001,14 @@
                             const cost = this.calculateHistoryPartCost({ replacedParts: [p] });
                             yearlyCosts[fy] = (yearlyCosts[fy] || 0) + cost;
                         }
-                        const m = store.getMachines(true).find(machine => machine.id === h.machineId);
+                        const m = this.getHistoryMachine(h);
+                        const usage = this.getHistoryPartUsage(p);
                         usageHistory.push({
                             date: h.date,
                             machineName: m ? m.name : '不明',
                             machineModel: m ? m.model : '-',
-                            count: p.count,
-                            unit: p.unit,
-                            model: p.model // Show original model if it was an alias
+                            count: usage.count,
+                            unit: this.normalizeImportedPartUnit(usage.unit)
                         });
                     }
                 });
@@ -2696,40 +3021,43 @@
         this.openModal('part-master', isNew ? '新規部品の登録' : '部品マスターの編集', () => {
             const content = document.getElementById('modal-content');
             content.innerHTML = `
-                <form id="part-master-form">
+                <form id="part-master-form" data-registration="${storedMaster ? 'edit' : 'create'}" data-department-id="${this.escapeHtml(store.data.currentDepartmentId)}">
                     ${isNew ? `
                         <div style="display:grid; grid-template-columns: 1fr 1fr; gap:16px;">
                             <div class="form-group">
                                 <label for="pm-name">部品名称 <span style="color:var(--danger)">*</span></label>
-                                <input type="text" id="pm-name" placeholder="例: ベアリング" required>
+                                <input type="text" id="pm-name" placeholder="例: ベアリング" pattern=".*\\S.*" required>
                             </div>
                             <div class="form-group">
                                 <label for="pm-model">型番・スペック <span style="color:var(--danger)">*</span></label>
-                                <input type="text" id="pm-model" placeholder="例: 6204ZZ" required>
+                                <input type="text" id="pm-model" placeholder="例: 6204ZZ" pattern=".*\\S.*" required>
                             </div>
                         </div>
                     ` : `
-                        <input type="hidden" id="pm-name" value="${name}">
-                        <input type="hidden" id="pm-model" value="${model}">
+                        <input type="hidden" id="pm-name" value="${this.escapeHtml(canonName)}">
+                        <input type="hidden" id="pm-model" value="${this.escapeHtml(canonModel)}">
                         <div style="padding:12px; background:var(--primary-light); border-radius:8px; margin-bottom:12px; display:flex; justify-content:space-between; align-items:flex-start;">
                             <div>
                                 <div style="font-size:0.75rem; color:var(--primary); font-weight:800;">現在の名称</div>
-                                <div style="font-weight:900; font-size:1.1rem;">${name}</div>
-                                <div style="font-weight:700; color:var(--text-light);">${model}</div>
+                                <div style="font-weight:900; font-size:1.1rem;">${this.escapeHtml(canonName)}</div>
+                                <div style="font-weight:700; color:var(--text-light);">${this.escapeHtml(canonModel)}</div>
                             </div>
-                            <button type="button" class="secondary-btn" style="padding:4px 10px; font-size:0.7rem;" onclick="app.openSubstituteModal('${name}', '${model}')">
+                            <button type="button" class="secondary-btn" style="padding:4px 10px; font-size:0.7rem;" onclick="app.openSubstituteModal('${this.escapeHtml(this.escapeJs(name))}', '${this.escapeHtml(this.escapeJs(model))}')">
                                 <i class="fa-solid fa-shuffle"></i> 代替品設定
                             </button>
                         </div>
                     `}
 
+                    ${!storedMaster ? `<div id="pm-existing-part" hidden>
+                        <p role="status"></p><button type="button" class="secondary-btn">登録済みの部品を開く</button>
+                    </div>` : ''}
                     <div style="display:grid; grid-template-columns: 1fr 1fr; gap:16px;">
                         <div class="form-group">
                             <label style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;" for="pm-price-raw">
                                 標準単価
-                                <span style="font-size:0.65rem; color:var(--text-light); font-weight:400;">液体は 値段/重量(kg) で入力するとg単価が自動計算されます</span>
+                                <span style="font-size:0.65rem; color:var(--text-light); font-weight:400;">「金額/重量(kg)」は、g管理では1gの単価、それ以外では管理単位1つ分の金額として計算します</span>
                             </label>
-                            <input type="text" id="pm-price-raw" value="${master?.priceRaw || (master?.price ? String(master.price) : '')}" placeholder="例: 1500 または 15000/20(kg)" oninput="app.calcPartMasterPrice(this.value)" style="font-family:monospace;">
+                            <input type="text" id="pm-price-raw" value="${this.escapeHtml(String(displayedPrice))}" aria-describedby="pm-price-hint" placeholder="例: 1,500 または 15,000/20" oninput="app.calcPartMasterPrice(this.value)" style="font-family:monospace;">
                             <div id="pm-price-hint" style="font-size:0.7rem; color:var(--primary); font-weight:700; min-height:1.2em;"></div>
                             <input type="hidden" id="pm-price" value="${master?.price || ''}">
                         </div>
@@ -2769,24 +3097,29 @@
                         </div>
                         <textarea id="pm-seeds" rows="3" placeholder="この部品として扱いたい表記ゆれを入力" oninput="app.updatePartAliasPreview()">${(master?.seeds || []).map(seed => `${seed.name || ''}${seed.model ? ` [${seed.model}]` : ''}`).join('\n')}</textarea>
                         <div id="pm-alias-preview" class="part-alias-preview"></div>
+                        <div id="pm-alias-stock-options"></div>
+                        <p id="pm-alias-stock-total" aria-live="polite" hidden></p>
                     </div>
 
                     <div style="display:grid; grid-template-columns: 1fr 1fr; gap:16px; margin-top:16px; padding:15px; background:#fff7ed; border:1.5px solid #fed7aa; border-radius:12px;">
                         <div class="form-group" style="grid-column: span 2;">
                              <label for="pm-unit" style="font-weight:800; color:#c2410c;">管理単位</label>
-                             <select id="pm-unit" style="border-color:#fdba74;">
-                                 <option value="個" ${master?.unit === '個' ? 'selected' : ''}>個 (pcs)</option>
-                                 <option value="g" ${master?.unit === 'g' || master?.unit === 'kg' ? 'selected' : ''}>g (グラム)</option>
+                             <select id="pm-unit" aria-describedby="pm-unit-hint" data-original-unit="${this.escapeHtml(storedMaster ? storedMaster.unit || '個' : '')}" style="border-color:#fdba74;">
+                                 <option value="個" ${MaintenanceStore.partUnitFactor(master?.unit, '個') === 1 ? 'selected' : ''}>個 (pcs)</option>
+                                 <option value="g" ${MaintenanceStore.partUnitFactor(master?.unit, 'g') === 1 ? 'selected' : ''}>g (グラム)</option>
+                                 ${master?.unit && MaintenanceStore.partUnitFactor(master.unit, '個') === null && MaintenanceStore.partUnitFactor(master.unit, 'g') === null
+                                     ? `<option selected value="${this.escapeHtml(master.unit)}">${this.escapeHtml(master.unit)}</option>` : ''}
                              </select>
+                             <small id="pm-unit-hint" role="status" style="color:var(--danger)"></small>
                         </div>
                         <div class="form-group">
                             <label style="font-weight:800; color:#c2410c;" for="pm-stock"><i class="fa-solid fa-boxes-stacked"></i> 現在庫数</label>
-                            <input type="number" id="pm-stock" value="${master?.stock || 0}" step="0.001" style="border-color:#fdba74; font-size:1.1rem; font-weight:900;">
+                            <input type="number" id="pm-stock" value="${master?.stock || 0}" data-original-stock="${Number(master?.stock || 0)}" step="0.001" style="border-color:#fdba74; font-size:1.1rem; font-weight:900;">
                         </div>
                         <div class="form-group">
                             <label style="font-weight:800; color:#c2410c;" for="pm-min-stock"><i class="fa-solid fa-bell"></i> 発注アラート閾値</label>
                             <input type="number" id="pm-min-stock" value="${master?.minStock || 0}" step="0.1" placeholder="0以下で無効" style="border-color:#fdba74;">
-                            <p style="font-size:0.65rem; color:#9a3412; margin-top:4px;">※在庫がこの値を下回るとダッシュボード等で警告が出ます。</p>
+                            <p style="font-size:0.65rem; color:#9a3412; margin-top:4px;">${MaintenanceStore.partReorderReplacement(storedMaster) ? '発注アラートは新型番で管理しています。' : '在庫がこの値以下になると発注アラートが出ます。'}</p>
                         </div>
                     </div>
 
@@ -2846,7 +3179,7 @@
                                                         <div style="color:var(--text-main); font-weight:700;">${u.machineName}</div>
                                                         <div style="font-size:0.65rem; color:var(--text-light);">${u.machineModel}</div>
                                                     </td>
-                                                    <td style="padding:4px 0; text-align:right;">${Math.round(u.count)} <span style="font-size:0.6rem;">${(u.unit === 'pcs' || u.unit === '個' || !u.unit) ? '個' : u.unit}</span></td>
+                                                    <td style="padding:4px 0; text-align:right;">${quantityFormat.format(u.count)} <span style="font-size:0.6rem;">${this.escapeHtml(u.unit)}</span></td>
                                                 </tr>
                                             `).join('')}
                                         </tbody>
@@ -2886,8 +3219,72 @@
                     ` : ''}
                 </form>
             `;
-            setTimeout(() => this.updatePartAliasPreview(), 0);
+            document.getElementById('pm-stock').addEventListener('input', () => this.updatePartAliasStockTotal());
+            const field = document.getElementById('pm-unit');
+            const nameField = document.getElementById('pm-name');
+            const modelField = document.getElementById('pm-model');
+            let unitConflict = '';
+            const refreshUnitDetails = () => {
+                const error = unitConflict || store.getPartMasterUnitError(nameField.value, modelField.value, field.value);
+                field.setCustomValidity(error);
+                document.getElementById('pm-unit-hint').textContent = error;
+                this.calcPartMasterPrice(document.getElementById('pm-price-raw').value);
+                this.updatePartAliasPreview();
+            };
+            let lastIdentity;
+            let inferredUnit;
+            const refreshRecordedUnits = () => {
+                const key = MaintenanceStore.partIdentityKey(nameField.value, modelField.value);
+                if (storedMaster || key === lastIdentity) return;
+                lastIdentity = key;
+                const recorded = [];
+                for (const raw of store.getRecordedPartUnits(nameField.value, modelField.value)) {
+                    if (recorded.some(unit => MaintenanceStore.partUnitFactor(unit, raw) !== null)) continue;
+                    recorded.push(this.getMaintenancePartUnit(raw));
+                }
+                const fallback = field.value !== inferredUnit && field.value === 'g' ? 'g' : '個';
+                field.replaceChildren(new Option('個 (pcs)', '個'), new Option('g (グラム)', 'g'));
+                for (const unit of recorded) {
+                    if (unit !== '個' && unit !== 'g') field.add(new Option(unit, unit));
+                }
+                unitConflict = recorded.length > 1
+                    ? `履歴に換算できない単位（${recorded.join('・')}）が混在しています。登録前に入出庫・使用履歴の単位を確認してください。` : '';
+                if (unitConflict) field.prepend(new Option('履歴の単位を確認してください', ''));
+                inferredUnit = unitConflict ? '' : recorded[0];
+                field.value = inferredUnit ?? fallback;
+            };
+            const onIdentityChange = () => { refreshRecordedUnits(); refreshUnitDetails(); };
+            for (const input of [nameField, modelField]) {
+                input.addEventListener('input', onIdentityChange);
+                input.addEventListener('change', onIdentityChange);
+            }
+            field.addEventListener('change', () => {
+                inferredUnit = undefined;
+                refreshUnitDetails();
+            });
+            const notice = document.getElementById('pm-existing-part');
+            if (notice) {
+                for (const id of ['pm-name', 'pm-model']) {
+                    document.getElementById(id).addEventListener('input', () => this.checkPartRegistration());
+                }
+                notice.querySelector('button').onclick = () => {
+                    const existing = this.checkPartRegistration();
+                    if (existing) this.openPartMasterModal(existing.name, existing.model || '');
+                };
+                this.checkPartRegistration();
+            }
+            onIdentityChange();
         });
+    }
+
+    checkPartRegistration() {
+        const notice = document.getElementById('pm-existing-part');
+        if (!notice) return null;
+        const existing = store.getPartMaster(document.getElementById('pm-name').value.trim(), document.getElementById('pm-model').value.trim());
+        notice.hidden = !existing;
+        notice.querySelector('p').textContent = existing
+            ? `${existing.name}${existing.model ? ' [' + existing.model + ']' : ''} は登録済みです。` : '';
+        return existing;
     }
 
     renderPartAliasCandidates(name, model = '') {
@@ -2947,20 +3344,51 @@
                 ? lines.map(line => `<button type="button" onclick="app.removePartAliasLine('${this.escapeJs(line)}')" title="この別名を解除">${this.escapeHtml(line)} <i class="fa-solid fa-xmark"></i></button>`).join('')
                 : '<span>登録済みの別名はありません</span>';
         }
-        const aliases = lines.map(line => {
-            const bracket = line.match(/^(.*?)\s*\[(.*?)\]\s*$/);
-            if (bracket) return { name: bracket[1].trim(), model: bracket[2].trim(), label: line };
-            const parsed = this.parseHistoryPartsText?.(line)?.[0] || {};
-            return { name: parsed.name || line, model: parsed.model || '', label: line };
-        });
-        const hitIds = new Set();
-        (store.activeData.history || []).forEach(h => {
-            const hit = (h.replacedParts || []).some(part => aliases.some(alias => String(part.name || '') === alias.name && String(part.model || '') === String(alias.model || '')));
-            if (hit) hitIds.add(h.id || `${h.date}-${hitIds.size}`);
-        });
+        const aliases = lines.map(line => this.parsePartAliasLine(line)).filter(Boolean);
+        const aliasKeys = new Set(aliases.map(alias => MaintenanceStore.partIdentityKey(alias.name, alias.model)));
+        const hits = (store.activeData.history || []).filter(h => !h.isManualGuide && Array.isArray(h.replacedParts)
+            && h.replacedParts.some(part => part?.name && aliasKeys.has(MaintenanceStore.partIdentityKey(part.name, part.model)))).length;
         preview.innerHTML = aliases.length
-            ? `<i class="fa-solid fa-code-merge"></i> 保存すると ${aliases.length}件の別名を登録し、該当履歴 ${hitIds.size}件を同じ部品として集計します。`
+            ? `<i class="fa-solid fa-code-merge"></i> 保存すると ${aliases.length}件の別名を登録し、該当履歴 ${hits}件を同じ部品として集計します。`
             : '<i class="fa-solid fa-circle-info"></i> 別名を追加すると、保存前に影響件数を表示します。';
+        const group = document.getElementById('pm-alias-stock-options');
+        if (!group) return;
+        const modes = new Map([...group.querySelectorAll('select')].map(select =>
+            [JSON.stringify([select.dataset.name, select.dataset.model]), select.value]));
+        const unitField = document.getElementById('pm-unit');
+        const unit = unitField.value;
+        const candidates = this.getPartAliasMasterDeletionCandidates(aliases, document.getElementById('pm-name').value, document.getElementById('pm-model').value);
+        group.replaceChildren();
+        for (const part of candidates) {
+            const label = document.createElement('label');
+            label.textContent = `${part.name} [${part.model || ''}]　別名カードの在庫 ${part.stock || 0} ${part.unit || '個'}`;
+            const select = document.createElement('select');
+            Object.assign(select.dataset, { name: part.name, model: part.model || '', stock: String(part.stock || 0), unit: part.unit || '個' });
+            select.add(new Option('カードを分けて在庫を保管', 'keep'));
+            if (unit === select.dataset.unit && (!unitField.dataset.originalUnit || unitField.dataset.originalUnit === unit)) {
+                select.add(new Option('別々の在庫として合算し、正式カードにまとめる', 'sum'));
+                select.add(new Option('同じ在庫の二重登録として別名カードの残数を除く', 'duplicate'));
+                select.value = modes.get(JSON.stringify([part.name, part.model || ''])) || 'keep';
+            } else {
+                label.append('（統合には同じ管理単位が必要です）');
+            }
+            select.addEventListener('change', () => this.updatePartAliasStockTotal());
+            label.append(select);
+            group.append(label);
+        }
+        this.updatePartAliasStockTotal();
+    }
+
+    updatePartAliasStockTotal() {
+        const total = document.getElementById('pm-alias-stock-total');
+        const choices = document.querySelectorAll('#pm-alias-stock-options select');
+        total.hidden = !choices.length;
+        if (total.hidden) return;
+        const base = Number(document.getElementById('pm-stock').value || 0);
+        let merged = base;
+        for (const select of choices) if (select.value === 'sum') merged += Number(select.dataset.stock);
+        const unit = document.getElementById('pm-unit').value;
+        total.textContent = `正式カードの現在庫 ${base} ${unit}　保存後の在庫 ${Number(merged.toFixed(3))} ${unit}`;
     }
 
     parsePartAliasLine(line) {
@@ -2973,30 +3401,22 @@
     }
 
     getPartAliasMasterDeletionCandidates(seeds = [], canonicalName = '', canonicalModel = '') {
-        const canonicalKey = `${canonicalName}___${canonicalModel || ''}`;
-        const seedKeys = new Set((seeds || [])
-            .filter(seed => seed?.name)
-            .map(seed => `${seed.name}___${seed.model || ''}`)
-            .filter(key => key !== canonicalKey));
-        const seen = new Set();
-        return (store.activeData.partsMaster || []).filter(part => {
-            const key = `${part.name}___${part.model || ''}`;
-            if (!seedKeys.has(key) || seen.has(key)) return false;
-            seen.add(key);
-            return true;
-        });
+        const canonical = store.getPartMaster(canonicalName, canonicalModel);
+        const candidates = new Set();
+        for (const seed of seeds || []) {
+            if (!seed?.name) continue;
+            const part = store.getPartMaster(seed.name, seed.model);
+            if (part && part !== canonical && MaintenanceStore.partIdentityKey(part.name, part.model) === MaintenanceStore.partIdentityKey(seed.name, seed.model)) {
+                candidates.add(part);
+            }
+        }
+        return [...candidates];
     }
 
-    deletePartMasterCardsForAliases(parts = [], canonicalName = '', canonicalModel = '') {
-        if (!parts.length) return 0;
-        const deleteKeys = new Set(parts.map(part => `${part.name}___${part.model || ''}`));
-        const canonicalKey = `${canonicalName}___${canonicalModel || ''}`;
-        const before = (store.activeData.partsMaster || []).length;
-        store.activeData.partsMaster = (store.activeData.partsMaster || []).filter(part => {
-            const key = `${part.name}___${part.model || ''}`;
-            return key === canonicalKey || !deleteKeys.has(key);
-        });
-        return before - store.activeData.partsMaster.length;
+    getMaintenancePartUnit(unit) {
+        if (MaintenanceStore.partUnitFactor(unit, '個') === 1) return '個';
+        if (MaintenanceStore.partUnitFactor(unit, 'g') !== null) return 'g';
+        return String(unit).trim();
     }
 
     addPartRow(p = null, hidePrice = false) {
@@ -3006,7 +3426,7 @@
         
         const name = p?.name || '';
         const model = p?.model || '';
-        const count = p?.count ?? '';
+        const count = p?.count ?? p?.qty ?? '';
         const unit = p?.unit || '個';
         const price = p?.price ?? '';
         const e = (value) => this.escapeHtml(value ?? '');
@@ -3015,18 +3435,8 @@
         row.className = 'part-row';
         row.style = 'display:grid; grid-template-columns: 2fr 2fr 1fr 1.5fr ' + (hidePrice ? '' : '1fr ') + 'auto; gap:8px; margin-bottom:8px;';
         
-        // Only automatically derived prices follow name/model changes. Saved and typed prices are retained.
-        let manualPrice = price !== '';
-        let updatePriceLabel = () => {};
-        const updatePrice = (force = false) => {
-            if (manualPrice && force !== true) return;
-            const n = row.querySelector('.p-name').value;
-            const m = row.querySelector('.p-model').value;
-            const masterPrice = n ? this.getHistoryPartPrice({ name: n, model: m, unit: row.querySelector('.p-unit').value }).price : null;
-            row.querySelector('.p-price').value = masterPrice ?? '';
-            manualPrice = false;
-            updatePriceLabel();
-        };
+        // Existing records keep their saved price. A draft also remembers the user's price choice.
+        row.dataset.priceMode = (p?.useMasterPrice ?? (price === '')) ? 'master' : 'manual';
 
         row.innerHTML = `
             <div class="part-master-replace-bar">
@@ -3039,28 +3449,58 @@
                 </button>
                 <div class="part-master-replace-results"></div>
             </div>
-            <input type="text" class="p-name" placeholder="部品名" value="${e(name)}" list="list-part-names">
+            <input type="text" class="p-name" aria-label="部品名" placeholder="部品名" value="${e(name)}" list="list-part-names">
             <input type="text" class="p-model" placeholder="型番" value="${e(model)}" list="list-part-models">
-            <input type="number" class="p-count" placeholder="量" value="${e(count)}" min="0" step="any">
-            <select class="p-unit">
-                <option value="個" ${unit === 'pcs' || unit === '個' ? 'selected' : ''}>個</option>
-                <option value="g" ${unit === 'g' || unit === 'kg' ? 'selected' : ''}>g</option>
-            </select>
+            <input type="number" class="p-count" aria-label="数量" placeholder="数量" value="${e(count)}" min="0" step="any">
+            <select class="p-unit" aria-label="使用単位"></select>
             ${hidePrice 
                 ? `<input type="hidden" class="p-price" value="${e(price)}">` 
                 : `<input type="number" class="p-price" placeholder="単価（空欄は補完）" min="0" step="any" value="${e(price)}">`}
             <button type="button" class="close-btn" onclick="this.parentElement.remove()"><i class="fa-solid fa-xmark"></i></button>
+            <small class="part-row-error" role="status" style="grid-column:1 / -1; color:var(--danger);" hidden></small>
         `;
 
         const nameIn = row.querySelector('.p-name');
         const modelIn = row.querySelector('.p-model');
+        const unitIn = row.querySelector('.p-unit');
+        let matchedMaster;
+        row.setPartUnit = (value, master = store.getPartMaster(nameIn.value, modelIn.value)) => {
+            matchedMaster = master;
+            const selected = this.getMaintenancePartUnit(value);
+            const units = new Set(['個', 'g', selected, this.getMaintenancePartUnit(master?.unit ?? value)]);
+            unitIn.replaceChildren(...Array.from(units, u => new Option(u, u)));
+            unitIn.value = selected;
+        };
+        row.setPartUnit(unit);
+        row.validateStockUnit = () => {
+            const master = store.getPartMaster(nameIn.value, modelIn.value);
+            try {
+                if (master) MaintenanceStore.stockQuantity(master, 1, unitIn.value);
+                unitIn.setCustomValidity('');
+            } catch (error) {
+                unitIn.setCustomValidity(error.message);
+            }
+        };
         const priceInput = row.querySelector('.p-price');
-        priceInput.addEventListener('input', () => { manualPrice = true; updatePriceLabel(); });
-        priceInput.addEventListener('change', () => { manualPrice = true; updatePriceLabel(); });
-        row.refreshPartPrice = () => updatePrice();
+        let updatePriceLabel = () => {};
+        const updatePrice = () => {
+            if (row.dataset.priceMode !== 'master') return;
+            const masterPrice = nameIn.value
+                ? this.getHistoryPartPrice({ name: nameIn.value, model: modelIn.value, unit: unitIn.value }).price : null;
+            priceInput.value = masterPrice ?? '';
+            updatePriceLabel();
+        };
+        const onPriceEdit = () => { row.dataset.priceMode = 'manual'; updatePriceLabel(); };
+        priceInput.addEventListener('input', onPriceEdit);
+        priceInput.addEventListener('change', onPriceEdit);
+        row.refreshPartPrice = () => { row.validateStockUnit(); updatePrice(); };
         const useMaster = document.createElement('button');
         useMaster.type = 'button'; useMaster.className = 'secondary-btn part-use-master-price'; useMaster.textContent = 'マスター単価を使う';
-        useMaster.onclick = () => { updatePrice(true); priceInput.dispatchEvent(new Event('input', { bubbles: true })); };
+        useMaster.onclick = () => {
+            row.dataset.priceMode = 'master';
+            updatePrice();
+            row.dispatchEvent(new Event('input', { bubbles: true }));
+        };
         if (hidePrice) {
             const details = document.createElement('details'); details.className = 'part-price-editor';
             const summary = document.createElement('summary');
@@ -3070,17 +3510,79 @@
             const note = document.createElement('small'); note.textContent = '無償交換は0を入力。空欄だけマスター単価で補完します。';
             details.append(summary, label, useMaster, note); row.append(details);
             updatePriceLabel = () => { summary.textContent = input.value === '' ? '今回の単価：未入力（マスターで補完）' : `今回の単価：${Number(input.value).toLocaleString()}円`; };
-            input.addEventListener('input', updatePriceLabel); details.addEventListener('toggle', updatePriceLabel); updatePriceLabel();
+            details.addEventListener('toggle', updatePriceLabel); updatePriceLabel();
         } else { const actions = document.createElement('div'); actions.className = 'part-price-editor'; actions.append(useMaster); row.append(actions); }
-        nameIn.addEventListener('input', updatePrice);
-        modelIn.addEventListener('input', updatePrice);
-        row.querySelector('.p-unit').addEventListener('change', updatePrice);
+        const onPartIdentityInput = () => {
+            delete row.partCorrectionSource;
+            this.clearPendingPartMasterDeletion(row);
+            const master = store.getPartMaster(nameIn.value, modelIn.value);
+            if (master !== matchedMaster) row.setPartUnit(master?.unit || unitIn.value, master);
+            row.refreshPartPrice();
+        };
+        nameIn.addEventListener('input', onPartIdentityInput);
+        modelIn.addEventListener('input', onPartIdentityInput);
+        unitIn.addEventListener('change', row.refreshPartPrice);
+        const feedback = row.querySelector('.part-row-error');
+        const updateErrors = () => { if (!feedback.hidden) this.validateMaintenancePartRow(row); };
+        row.addEventListener('input', updateErrors);
+        row.addEventListener('change', updateErrors);
+        row.validateStockUnit();
         this.ensurePartMasterSearchDatalist();
         
         // Initial lookup if name provided
-        if (name && !price && price !== 0) updatePrice();
+        if (name) updatePrice();
 
         container.appendChild(row);
+    }
+
+    validateMaintenancePartRow(row) {
+        const name = row.querySelector('.p-name');
+        const model = row.querySelector('.p-model');
+        const count = row.querySelector('.p-count');
+        const unit = row.querySelector('.p-unit');
+        const price = row.querySelector('.p-price');
+        const started = name.value.trim() || model.value.trim() || count.value || price.value
+            || count.validity.badInput || price.validity.badInput || unit.value !== '個';
+        name.setCustomValidity(started && !name.value.trim() ? '部品名を入力してください。' : '');
+        let countError = '';
+        if (count.validity.badInput || count.validity.rangeUnderflow) countError = '数量は0以上の数値で入力してください。';
+        else if (started && count.value === '') countError = '数量を入力してください。';
+        count.setCustomValidity(countError);
+        row.validateStockUnit();
+        const invalid = [name, count, unit, price].filter(field => !field.validity.valid);
+        const feedback = row.querySelector('.part-row-error');
+        feedback.textContent = invalid.map(field => field.validationMessage).join(' ');
+        feedback.hidden = !invalid.length;
+        return invalid[0];
+    }
+
+    readMaintenanceFormParts(rows) {
+        const parts = [];
+        let firstInvalid;
+        for (const row of rows) {
+            const invalid = this.validateMaintenancePartRow(row);
+            if (invalid) {
+                firstInvalid ||= invalid;
+                continue;
+            }
+            const name = row.querySelector('.p-name').value.trim();
+            if (!name) continue;
+            const price = row.querySelector('.p-price').value;
+            parts.push({
+                name: MaintenanceStore.toFullWidth(name),
+                model: MaintenanceStore.toHalfWidthLower(row.querySelector('.p-model').value.trim()),
+                count: Number(row.querySelector('.p-count').value),
+                unit: row.querySelector('.p-unit').value,
+                price: price === '' ? null : Number(price)
+            });
+        }
+        if (firstInvalid) {
+            for (let section = firstInvalid.closest('details'); section; section = section.parentElement?.closest('details')) section.open = true;
+            firstInvalid.focus();
+            firstInvalid.reportValidity();
+            return null;
+        }
+        return parts;
     }
 
     getPartMasterSearchLabel(part) {
@@ -3098,8 +3600,9 @@
             list.id = 'list-part-master-options';
             document.body.appendChild(list);
         }
+        const retired = store.getRetiredPartFilter();
         const parts = (store.activeData.partsMaster || [])
-            .filter(part => part && part.name && !store.isPartArchived?.(part.name, part.model || ''))
+            .filter(part => part?.name && !retired(part.name, part.model))
             .sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'ja'));
         list.innerHTML = parts.map(part => `<option value="${this.escapeHtml(this.getPartMasterSearchLabel(part))}"></option>`).join('');
     }
@@ -3118,8 +3621,9 @@
 
     collectPartSearchEntries() {
         const entries = new Map();
+        const retired = store.getRetiredPartFilter();
         const put = (part, source = 'master') => {
-            if (!part?.name) return;
+            if (!part?.name || retired(part.name, part.model)) return;
             const name = source === 'history' ? MaintenanceStore.toFullWidth(part.name || '') : (part.name || '');
             const model = source === 'history' ? MaintenanceStore.toHalfWidthLower(part.model || '') : (part.model || '');
             const key = `${name}::${model}`;
@@ -3138,9 +3642,7 @@
             };
             entries.set(key, next);
         };
-        (store.activeData.partsMaster || [])
-            .filter(part => part && part.name && !store.isPartArchived?.(part.name, part.model || ''))
-            .forEach(part => put(part, 'master'));
+        (store.activeData.partsMaster || []).forEach(part => put(part, 'master'));
         (store.activeData.history || []).forEach(history => {
             (history.replacedParts || []).forEach(part => {
                 put(part, 'history');
@@ -3269,40 +3771,118 @@
     }
 
     applyPartMasterToRow(row, selected) {
+        if (store.isPartRetired(selected.name, selected.model)) {
+            this.showToast('この部品は廃止済みです。ほかの部品を選んでください。', 'warning');
+            return;
+        }
         const nameInput = row.querySelector('.p-name');
         const modelInput = row.querySelector('.p-model');
         const unitInput = row.querySelector('.p-unit');
-        const priceInput = row.querySelector('.p-price');
         const searchInput = row.querySelector('.p-master-search');
         const resultsEl = row.querySelector('.part-master-replace-results');
         const oldName = MaintenanceStore.toFullWidth(nameInput?.value || '');
         const oldModel = MaintenanceStore.toHalfWidthLower(modelInput?.value || '');
         const newName = selected.name || '';
         const newModel = selected.model || '';
-        const changed = oldName !== newName || oldModel !== newModel;
+        const changed = oldName !== MaintenanceStore.toFullWidth(newName) || oldModel !== MaintenanceStore.toHalfWidthLower(newModel);
 
         if (nameInput) nameInput.value = newName;
         if (modelInput) modelInput.value = newModel;
-        if (unitInput && selected.unit) {
-            const normalizedUnit = selected.unit === 'kg' ? 'g' : selected.unit;
-            if (Array.from(unitInput.options).some(opt => opt.value === normalizedUnit)) unitInput.value = normalizedUnit;
-        }
+        if (unitInput) row.setPartUnit(selected.unit || unitInput.value);
         row.refreshPartPrice?.();
         if (searchInput) searchInput.value = '';
         if (resultsEl) resultsEl.innerHTML = '';
+        row.dispatchEvent(new Event('input', { bubbles: true }));
 
-        const hasOldExactMaster = (store.activeData.partsMaster || []).some(part => part.name === oldName && (part.model || '') === oldModel);
-        if (changed && oldName && hasOldExactMaster) {
-            const oldLabel = `${oldName}${oldModel ? ` [${oldModel}]` : ''}`;
-            const newLabel = `${newName}${newModel ? ` [${newModel}]` : ''}`;
-            if (confirm(`正式な部品名「${newLabel}」へ上書きしました。\n\n元の部品マスター「${oldLabel}」も削除しますか？\n不正確な部品名の登録を残したくない場合はOKを押してください。`)) {
-                store.hardDeletePart(oldName, oldModel);
-                this.ensurePartMasterSearchDatalist();
-                this.updateDataLists();
-                this.showToast?.('元の部品マスターを削除しました', 'success');
+        if (!changed) return;
+        this.clearPendingPartMasterDeletion(row);
+        // Re-selecting a candidate still corrects the original entry, not the last preview.
+        const source = row.partCorrectionSource ||= { name: oldName, model: oldModel };
+        if (!source.name) return;
+        const master = store.getPartMaster(source.name, source.model);
+        if (!master || MaintenanceStore.toHalfWidthLower(master.name) !== MaintenanceStore.toHalfWidthLower(source.name)
+            || MaintenanceStore.toHalfWidthLower(master.model) !== source.model || store.getPartMaster(newName, newModel) === master) return;
+
+        const label = master.model ? `${master.name} [${master.model}]` : master.name;
+        if (!confirm(`履歴の保存時に元の部品マスター「${label}」も削除しますか？\n現在庫は ${master.stock ?? 0}${master.unit || '個'} です。キャンセルを選ぶと、この行の部品名だけを訂正します。`)) return;
+        row.pendingPartMasterDeletion = { name: master.name, model: master.model || '', snapshot: JSON.stringify(master),
+            replacementName: newName, replacementModel: newModel };
+        const note = document.createElement('div');
+        note.className = 'part-master-deletion-note';
+        note.style.gridColumn = '1 / -1';
+        note.append(`保存時に「${label}」を削除します。 `);
+        const undo = document.createElement('button');
+        undo.type = 'button';
+        undo.className = 'secondary-btn';
+        undo.textContent = '削除を取り消す';
+        undo.onclick = () => this.clearPendingPartMasterDeletion(row);
+        note.append(undo);
+        row.querySelector('.part-master-replace-bar').append(note);
+    }
+
+    clearPendingPartMasterDeletion(row) {
+        delete row.pendingPartMasterDeletion;
+        row.querySelector('.part-master-deletion-note')?.remove();
+    }
+
+    assertPartUsageAvailable(parts, originalId) {
+        if (!parts.length) return;
+        const isRetired = store.getRetiredPartFilter();
+        const retired = parts.filter(part => isRetired(part.name, part.model));
+        if (!retired.length) return;
+        const original = originalId == null ? null : store.activeData.history.find(h => String(h.id) === String(originalId));
+        const usage = part => {
+            const master = store.getPartMaster(part.name, part.model);
+            const identity = MaintenanceStore.partIdentityKey(master?.name ?? part.name, master?.model ?? part.model);
+            const measured = this.getHistoryPartUsage(part);
+            return { key: JSON.stringify([identity, this.normalizeImportedPartUnit(measured.unit)]), count: measured.count };
+        };
+        const remaining = new Map();
+        for (const part of original?.replacedParts || []) {
+            if (!isRetired(part.name, part.model)) continue;
+            const { key, count } = usage(part);
+            remaining.set(key, (remaining.get(key) || 0) + count);
+        }
+        for (const part of retired) {
+            const { key, count } = usage(part);
+            const allowed = remaining.get(key);
+            if (allowed == null || count - allowed > Number.EPSILON * Math.max(1, count, allowed) * 4) {
+                throw new Error(`廃止済みの部品「${part.name}${part.model ? ` [${part.model}]` : ''}」を新規使用・追加出庫できません。使用部品と数量を確認してください。`);
             }
-        } else {
-            this.showToast?.('部品名を正式名で上書きしました', 'success');
+            remaining.set(key, allowed - count);
+        }
+    }
+
+    async saveMaintenanceWithParts(partRows, replacedParts, saveRecord, originalId = null) {
+        const version = this._modalSnapshotVersion;
+        const department = store.activeData;
+        const pending = Array.from(partRows).map(row => {
+            const intent = row.pendingPartMasterDeletion;
+            return intent && row.querySelector('.p-name').value === intent.replacementName
+                && row.querySelector('.p-model').value === intent.replacementModel ? intent : null;
+        }).filter(Boolean);
+        const count = await store.runAtomicSaveBatch(() => {
+            if (version !== this._modalSnapshotVersion || department !== store.activeData) throw new Error('元の入力画面を開き直してください。');
+            this.assertEditDepartment?.(document.getElementById('modal-container'));
+            this.assertPartUsageAvailable(replacedParts, originalId);
+            const deletions = new Set();
+            for (const intent of pending) {
+                const master = store.getPartMaster(intent.name, intent.model);
+                if (!master) continue;
+                if (JSON.stringify(master) !== intent.snapshot || replacedParts.some(p => store.getPartMaster(p.name, p.model) === master)) {
+                    throw new Error(`元の部品「${intent.name}」の登録内容が変わったか、別の行で使用されています。「削除を取り消す」を押して内容を確認してください。`);
+                }
+                deletions.add(master);
+            }
+            saveRecord();
+            // Stock corrections must run while both master cards are still available.
+            for (const master of deletions) store.hardDeletePart(master.name, master.model || '');
+            return deletions.size;
+        });
+        if (count) {
+            this.ensurePartMasterSearchDatalist();
+            this.updateDataLists();
+            this.showToast?.(`元の部品マスターを${count}件削除しました`, 'success');
         }
     }
 
@@ -3341,6 +3921,10 @@
     hasModalUnsavedChanges() {
         const initial = this._modalInitialState;
         const container = document.getElementById('modal-container');
+        if (container?.dataset.modalType === 'history-csv-builder') {
+            const body = document.getElementById('history-csv-builder-body');
+            return !!body && this.getHistoryCsvBuilderState(body) !== body.lastExportedInput;
+        }
         if (!initial || !container || container.dataset.modalType !== initial.type) return false;
         const current = this.captureModalEditableState(initial.type, container);
         if (!current || current.fields.length !== initial.fields.length || current.photos.length !== initial.photos.length) return true;
@@ -3363,20 +3947,26 @@
             this.showToast?.('保存中です。完了までお待ちください。', 'info');
             return false;
         }
-        if (this.hasModalUnsavedChanges()
-            && !this.hasDurableEditDraft?.(document.getElementById('modal-container'))
-            && !confirm('未保存の変更があります。変更を破棄して閉じますか？')) return false;
+        const container = document.getElementById('modal-container');
+        if (this.hasModalUnsavedChanges() && !this.hasDurableEditDraft?.(container)) {
+            const message = container.dataset.modalType === 'history-csv-builder'
+                ? 'CSVに出力していない変更があります。入力を破棄して閉じますか？'
+                : '未保存の変更があります。変更を破棄して閉じますか？';
+            if (!confirm(message)) return false;
+        }
         this.closeModal();
         return true;
     }
 
     closeModal() {
+        document.getElementById('sudden-guide-reference')?.close();
         const closedType = document.getElementById('modal-container')?.dataset.modalType;
         this.endEditDraft?.(document.getElementById('modal-container'), { saved: !!this._modalSaveInProgress });
         this._modalSnapshotVersion = (this._modalSnapshotVersion || 0) + 1;
         this._modalInitialState = null;
         const container = document.getElementById('modal-container');
         if (container?.dataset.modalType === 'shift-notebook') {
+            this.finishShiftNotebookEditing();
             this._skipShiftNoteFormatCommitOnce = true;
             this._activeShiftNoteEditor = null;
         }
@@ -3397,27 +3987,72 @@
 
     // Real-time price calculator for part master (supports "price/weightKG" format)
     calcPartMasterPrice(raw) {
+        const unit = document.getElementById('pm-unit')?.value || '個';
+        const parsed = MaintenanceStore.parsePartMasterPrice(raw, unit);
+        const error = parsed ? '' : '単価は0以上の数値、または「金額/重量(kg)」で入力してください。重量は0より大きい数値を指定してください。';
+        document.getElementById('pm-price-raw')?.setCustomValidity?.(error);
         const hint = document.getElementById('pm-price-hint');
         const hiddenPrice = document.getElementById('pm-price');
-        if (!hint || !hiddenPrice) return;
-
-        const slashIdx = raw.indexOf('/');
-        if (slashIdx !== -1) {
-            const totalPrice = parseFloat(raw.substring(0, slashIdx));
-            const weightKg = parseFloat(raw.substring(slashIdx + 1));
-            if (!isNaN(totalPrice) && !isNaN(weightKg) && weightKg > 0) {
-                const perG = totalPrice / (weightKg * 1000);
-                hint.innerHTML = `<i class="fa-solid fa-calculator"></i> 1gあたり ¥${perG.toFixed(4)} （¥${totalPrice.toLocaleString()} ÷ ${weightKg}kg）`;
-                hiddenPrice.value = perG;
-            } else {
-                hint.textContent = '※ 「価格/重量KG」の形式で入力してください';
-                hiddenPrice.value = '';
-            }
-        } else {
-            const plain = parseFloat(raw);
-            hint.textContent = isNaN(plain) ? '' : `→ 1個 ¥${plain.toLocaleString()}`;
-            hiddenPrice.value = isNaN(plain) ? '' : plain;
+        if (hiddenPrice) hiddenPrice.value = parsed?.raw ? parsed.price : '';
+        if (hint) hint.textContent = error;
+        if (hint && parsed?.raw) {
+            const perGram = parsed.weightKg && MaintenanceStore.partUnitFactor(unit, 'g') === 1;
+            const format = perGram ? {minimumFractionDigits:4, maximumFractionDigits:20} : {maximumSignificantDigits:15};
+            const price = parsed.price > 0 && parsed.price < 1e-20 ? String(parsed.price) : parsed.price.toLocaleString('ja-JP', format);
+            const formula = !parsed.weightKg ? '' : perGram
+                ? ` （¥${parsed.amount.toLocaleString('ja-JP')} ÷ ${parsed.weightKg}kg）`
+                : ` （1${unit} = ${parsed.weightKg}kg）`;
+            hint.textContent = `1${unit}あたり ¥${price}${formula}`;
         }
+        return parsed;
+    }
+
+    applyEditedHistoryStock(record, parts, date) {
+        const balances = new Map();
+        const balanceFor = part => {
+            const master = store.getPartMaster(part.name, part.model);
+            if (!master) return null;
+            if (!balances.has(master)) balances.set(master, { before: 0, after: 0, oldUnitMismatch: false });
+            return { master, balance: balances.get(master) };
+        };
+        for (const part of record.replacedParts || []) {
+            const item = balanceFor(part);
+            if (!item) continue;
+            const factor = MaintenanceStore.partUnitFactor(part.unit, item.master.unit);
+            if (factor === null) item.balance.oldUnitMismatch = true;
+            else item.balance.before += (Number(part.count ?? part.qty) || 0) * factor;
+        }
+        for (const part of parts) {
+            const item = balanceFor(part);
+            if (item) item.balance.after += MaintenanceStore.stockQuantity(item.master, Number(part.count) || 0, part.unit);
+        }
+        const unverified = [];
+        for (const [master, balance] of balances) {
+            let delta = balance.before - balance.after;
+            if (balance.oldUnitMismatch || delta > 0) {
+                const moves = store.getPartStockMovements(master.name, master.model).filter(m =>
+                    String(m.sourceId) === String(record.id) && ['maintenance', 'maintenance-edit'].includes(m.source));
+                const issued = Math.max(0, moves.reduce((sum, m) =>
+                    sum - MaintenanceStore.stockQuantity(master, Number(m.delta), m.unit), 0));
+                if (balance.oldUnitMismatch) {
+                    delta = moves.length ? issued - balance.after : 0;
+                    if (!moves.length) unverified.push(master.name);
+                } else {
+                    // A report can predate the stock card or include usage imported without an issue.
+                    delta = Math.min(delta, issued);
+                }
+                if (record.stockTracking !== 'ledger' && !record.importBatchId) {
+                    const key = JSON.stringify([master.name, master.model || '']);
+                    record.stockLedgerParts = [...new Set([...(record.stockLedgerParts || []), key])];
+                }
+            }
+            delta = Math.round(delta * 1000) / 1000;
+            if (delta) store.adjustStock(master.name, master.model, delta, {
+                unit: master.unit, source: 'maintenance-edit', sourceId: record.id, date,
+                reason: delta > 0 ? '履歴編集（使用数減少による戻し）' : '履歴編集（使用数増加による出庫）'
+            });
+        }
+        return unverified;
     }
 
     async saveModalData(type) {
@@ -3425,7 +4060,27 @@
         this._modalSaveInProgress = true;
         try {
             const form = document.getElementById(`${type}-form`);
+            const pendingPhotos = form?.querySelector?.('input[data-history-photo-ready="1"]')?.pendingHistoryPhotos;
+            if (pendingPhotos) {
+                const version = this._modalSnapshotVersion;
+                const saveButton = document.getElementById('modal-save-btn');
+                if (saveButton) saveButton.textContent = '写真を待って保存中…';
+                if (!await pendingPhotos || version !== this._modalSnapshotVersion) return;
+            }
+            if (type === 'part-master' && this.checkPartRegistration()) {
+                document.querySelector('#pm-existing-part button').focus();
+                return;
+            }
+            const partPrice = type === 'part-master' ? this.calcPartMasterPrice(document.getElementById('pm-price-raw')?.value) : null;
+            if (type === 'part-master' && !partPrice) {
+                document.getElementById('pm-price-raw')?.reportValidity?.();
+                document.getElementById('pm-price-raw')?.focus?.();
+                return;
+            }
             const prefix = { sudden: 's-', complete: 'c-', 'edit-history': 'e-' }[type];
+            const partRows = prefix ? document.querySelectorAll('#s-parts-container .part-row') : [];
+            const replacedParts = this.readMaintenanceFormParts(partRows);
+            if (!replacedParts) return;
             const time = prefix && document.getElementById(prefix + 'work-time');
             if (time && !(type === 'edit-history' && time.value.trim() === '') && this.getWorkTimeRecordFacts({ workTime: time.value }).unknownTime) {
                 time.closest('details')?.setAttribute('open', '');
@@ -3433,6 +4088,7 @@
                 time.focus();
                 return;
             }
+            if (type === 'machine') form.querySelectorAll('.task-row').forEach(row => this.updateTaskCyclePreview(row));
             if (form && !form.reportValidity()) return;
             this.assertEditDepartment?.(document.getElementById('modal-container'));
             this.setEditSaving?.(document.getElementById('modal-container'), true);
@@ -3449,7 +4105,7 @@
             const photo = document.getElementById('f-machine-photo-base64').value;
             const id = document.getElementById('f-machine-id').value;
 
-            const category = this.getCategoryFromModalInput('f-');
+            const { name: category, isNew: newCategory } = this.readMachineCategoryInput('f-');
 
             if (!name || !model) {
                 alert('機械名と型式は必須です。');
@@ -3465,47 +4121,60 @@
                 return content && (!period || !start);
             });
             if (blankCycleRows.length > 0) {
-                const ok = confirm(`周期または開始日が未入力のメンテ項目が${blankCycleRows.length}件あります。\n周期が空の項目は単発予定として保存されます。このまま保存しますか？`);
+                const undated = blankCycleRows.filter(row => !row.querySelector('.t-start').value).length;
+                const single = blankCycleRows.length - undated;
+                const summary = [undated && `開始日が空欄の${undated}件は「日程未定」で保存します。`,
+                    single && `周期が空欄の${single}件は指定日に1回だけ予定します。`].filter(Boolean);
+                const ok = confirm(summary.join('\n') + '\nこの内容で保存しますか？');
                 if (!ok) return;
             }
+            const departmentId = form?.dataset?.departmentId ?? store.data?.currentDepartmentId;
             await store.runAtomicSaveBatch(() => {
+                if (departmentId !== store.data?.currentDepartmentId) throw new Error('元の部署で機械を開き直してください。');
+                if (newCategory) store.addMachineCategory(category);
                 let machineId = id;
                 if (id) {
-                    store.updateMachine(id, { name, model, manufacturer, remarks, photo, category, lineNo });
+                    const machine = store.getMachines(true).find(item => String(item.id) === id);
+                    if (!machine) throw new Error('対象の機械が見つかりません。');
+                    machineId = machine.id;
+                    store.updateMachine(machineId, { name, model, manufacturer, remarks, photo, category, lineNo });
                 } else {
                     const newM = store.addMachine(name, model, remarks, photo, category, lineNo, manufacturer);
                     machineId = newM.id;
                 }
-                const currentTaskIds = [];
+                const removedTaskIds = new Set(form?.initialTaskIds);
                 taskRows.forEach(row => {
                     const tId = row.querySelector('.t-id').value;
-                    const content = row.querySelector('.t-content').value;
-                    const period = row.querySelector('.t-period').value;
-                    const start = row.querySelector('.t-start').value;
-                    const workers = this.splitWorkerText(row.querySelector('.t-workers')?.value);
+                    const content = row.querySelector('.t-content');
+                    const period = row.querySelector('.t-period');
+                    const start = row.querySelector('.t-start');
+                    const workers = row.querySelector('.t-workers');
+                    if (tId) removedTaskIds.delete(tId);
+                    const taskContent = content.value.trim();
+                    if (!taskContent) return;
 
-                    if (content) {
-                        if (tId) {
-                            const taskToUpdate = store.activeData.tasks.find(x => x.id === tId);
-                            if (taskToUpdate) {
-                                taskToUpdate.content = content;
-                                taskToUpdate.workers = workers;
-                                this.updateTaskScheduleFromEditor(taskToUpdate, start, parseInt(period) || 0);
-                            }
-                            currentTaskIds.push(tId);
-                        } else {
-                            const newT = store.addTask(machineId, content, period, start);
-                            newT.workers = workers;
-                            currentTaskIds.push(newT.id);
-                        }
+                    if (!tId) {
+                        const task = store.addTask(machineId, taskContent, period.value, start.value);
+                        task.workers = this.splitWorkerText(workers?.value);
+                        return;
+                    }
+                    const task = store.activeData.tasks.find(item => String(item.id) === tId && String(item.machineId) === String(machineId));
+                    if (!task) return;
+                    if (content.value !== content.defaultValue && task.content !== taskContent) {
+                        store.freezeTaskContentInHistory(task.id);
+                        MaintenanceStore.preserveTaskSkill(store.activeData, task);
+                        task.content = taskContent;
+                    }
+                    if (workers && workers.value !== workers.defaultValue) task.workers = this.splitWorkerText(workers.value);
+                    if (start.value !== start.defaultValue || period.value !== period.defaultValue) {
+                        this.updateTaskScheduleFromEditor(task, start.value !== start.defaultValue ? start.value : (task.startDate || ''),
+                            period.value !== period.defaultValue ? parseInt(period.value, 10) || 0 : task.periodDays);
                     }
                 });
 
-                // Delete tasks not in current rows (but keep archived ones)
+                // Only a row originally shown in this editor can have been removed by this edit.
                 store.activeData.tasks = store.activeData.tasks.filter(t => {
-                    if (t.machineId !== machineId) return true; // Keep other machines
-                    if (currentTaskIds.includes(t.id)) return true; // Keep active rows
-                    if (store.isMaintenanceTaskArchived(t.id)) return true; // Keep archived tasks
+                    if (!removedTaskIds.has(String(t.id)) || String(t.machineId) !== String(machineId) || store.isMaintenanceTaskArchived(t.id)) return true;
                     store.freezeTaskContentInHistory(t.id);
                     if ((parseInt(t.periodDays) || 0) <= 0) {
                         t.deleted = true;
@@ -3535,7 +4204,7 @@
             const isDokatei = !isSingleMaintenance && document.getElementById('s-is-dokatei').checked;
             const isNonProductionStop = !isSingleMaintenance && !isDokatei && !!document.getElementById('s-is-non-production-stop')?.checked;
             const category = document.getElementById('s-category').value;
-            const machineCategory = this.getCategoryFromModalInput('s-');
+            const { name: machineCategory, isNew: newCategory } = this.readMachineCategoryInput('s-');
             if (!this.confirmPartialMaintenanceTime('s')) return;
             
             const createNewMachine = machineId === 'NEW_MACHINE';
@@ -3563,35 +4232,12 @@
                 return;
             }
 
-            // Capture Parts (With price)
-            const partRows = document.querySelectorAll('#s-parts-container .part-row');
-            const replacedParts = [];
-            partRows.forEach(row => {
-                const nameInput = row.querySelector('.p-name');
-                const modelInput = row.querySelector('.p-model');
-                const countInput = row.querySelector('.p-count');
-                const unitInput = row.querySelector('.p-unit');
-                const priceInput = row.querySelector('.p-price');
-
-                if (nameInput && nameInput.value) {
-                    replacedParts.push({ 
-                        name: MaintenanceStore.toFullWidth(nameInput.value),
-                        model: MaintenanceStore.toHalfWidthLower(modelInput ? modelInput.value : ''),
-                        count: parseFloat(countInput ? countInput.value : 0) || 0, 
-                        unit: unitInput ? unitInput.value : '個',
-                        price: priceInput?.value.trim() ? Number(priceInput.value) : null
-                    });
-                }
-            });
-
-            if (workers.length === 0) {
-                // already handled above
-            }
-
             let newSuddenRecord = null;
             const pendingShiftRegistration = this._pendingShiftSuddenRegistration;
             try {
-                await store.runAtomicSaveBatch(() => {
+                await this.saveMaintenanceWithParts(partRows, replacedParts, () => {
+                    const sourceRow = pendingShiftRegistration ? this.requireUnregisteredShiftSuddenRow(pendingShiftRegistration) : null;
+                    if (newCategory) store.addMachineCategory(machineCategory);
                     if (createNewMachine) {
                         const newM = store.addMachine(newName, newModel, '', '', machineCategory, lineNo);
                         machineId = newM.id;
@@ -3615,6 +4261,7 @@
                             workers,
                             replacedParts,
                             photos: this.getHistoryPhotosForSave(),
+                            scheduledPeriodDays: 0,
                             isSingleMaintenance: true,
                             isSudden: false,
                             isDokatei: false,
@@ -3645,10 +4292,14 @@
                             machineCategory,
                             lineNo,
                             isFirstTime: document.querySelector('input[name="s-occurrence"]:checked')?.value === 'first',
-                            recurrenceGroup: this.getCurrentRecurrenceMeta('s-')
+                            recurrenceGroup: this.getCurrentRecurrenceMeta('s-', machineId)
                         });
                     }
-                    this.markShiftNotebookRowSuddenRegistered(newSuddenRecord?.id || '');
+                    if (sourceRow) {
+                        sourceRow.suddenRegistered = true;
+                        sourceRow.suddenHistoryId = newSuddenRecord.id;
+                        this._pendingShiftSuddenRegistration = null;
+                    }
 
                     // Update Master Category if it's missing or different (Sync back)
                     if (machineId && machineCategory && machineId !== 'NEW_MACHINE') {
@@ -3663,6 +4314,7 @@
                         store.adjustStock(p.name, p.model, -p.count, {
                             source: 'maintenance',
                             sourceId: newSuddenRecord?.id || '',
+                            unit: p.unit,
                             date,
                             reason: 'メンテナンス使用'
                         });
@@ -3688,31 +4340,10 @@
             const date = document.getElementById('c-date').value;
             const scheduledDate = document.getElementById('c-scheduled-date')?.value || '';
             const notes = document.getElementById('c-notes').value || '定期メンテナンス完了';
-            const machineCategory = this.getCategoryFromModalInput('c-');
+            const { name: machineCategory, isNew: newCategory } = this.readMachineCategoryInput('c-');
             const workTime = document.getElementById('c-work-time').value;
             const workerText = document.getElementById('c-workers').value;
             const category = document.getElementById('c-category').value;
-
-            // Capture Parts (With price)
-            const partRows = document.querySelectorAll('#s-parts-container .part-row');
-            const replacedParts = [];
-            partRows.forEach(row => {
-                const nameInput = row.querySelector('.p-name');
-                const modelInput = row.querySelector('.p-model');
-                const countInput = row.querySelector('.p-count');
-                const unitInput = row.querySelector('.p-unit');
-                const priceInput = row.querySelector('.p-price');
-
-                if (nameInput && nameInput.value) {
-                    replacedParts.push({ 
-                        name: MaintenanceStore.toFullWidth(nameInput.value),
-                        model: MaintenanceStore.toHalfWidthLower(modelInput ? modelInput.value : ''),
-                        count: parseFloat(countInput ? countInput.value : 0) || 0, 
-                        unit: unitInput ? unitInput.value : '個',
-                        price: priceInput?.value.trim() ? Number(priceInput.value) : null
-                    });
-                }
-            });
 
             const workers = this.splitWorkerText(workerText);
             if (workers.length === 0) {
@@ -3728,17 +4359,29 @@
                 document.getElementById('c-scheduled-date')?.focus();
                 return;
             }
-            await store.runAtomicSaveBatch(() => {
+            this.assertScheduledCompletionAvailable(task, scheduledDate);
+            await this.saveMaintenanceWithParts(partRows, replacedParts, () => {
+                const currentTask = store.activeData.tasks.find(t => String(t.id) === String(taskId));
+                if (!currentTask || !this.matchesScheduledTaskMachine(currentTask, machineId) ||
+                    !this.isCalendarTaskVisible(currentTask) || !this.isScheduledTaskOccurrenceDate(currentTask, scheduledDate)) {
+                    throw new Error('対象の予定が変更されました。カレンダーで予定日を確認してください。');
+                }
+                this.assertScheduledCompletionAvailable(currentTask, scheduledDate);
+                if (newCategory) store.addMachineCategory(machineCategory);
+                const scheduledPeriodDays = this.getScheduledTaskOccurrencePeriodDays(currentTask, scheduledDate);
                 const completedRecord = store.addHistoryRecord({
                     taskId,
-                    taskContent: task ? task.content : '定期メンテナンス', // Save fixed label
+                    taskContent: currentTask.content,
+                    ...(currentTask.skillKey ? { skillKey: currentTask.skillKey } : {}),
                     machineId,
                     date,
                     scheduledDate,
+                    scheduledPeriodDays,
                     notes,
                     workTime,
                     workers,
                     replacedParts,
+                    isSingleMaintenance: scheduledPeriodDays === 0,
                     isSudden: false,
                     isDokatei: false,
                     category,
@@ -3764,6 +4407,7 @@
                     store.adjustStock(p.name, p.model, -p.count, {
                         source: 'maintenance',
                         sourceId: completedRecord?.id || '',
+                        unit: p.unit,
                         date,
                         reason: 'メンテナンス使用'
                     });
@@ -3772,10 +4416,12 @@
 
             this.closeModal();
             this.renderCalendar();
+            if (this.currentView === 'machines') this.renderMachines();
             this.renderHistory();
             this.renderDashboard();
         } else if (type === 'edit-history') {
             const hId = document.getElementById('e-h-id').value;
+            let unverifiedStock = [];
             const machineId = document.getElementById('e-machine-id').value;
             const lineNo = document.getElementById('e-line-no').value;
             const date = document.getElementById('e-date').value;
@@ -3790,95 +4436,68 @@
             const workerText = document.getElementById('e-workers').value;
             const isDokatei = document.getElementById('e-is-dokatei').checked;
             const isNonProductionStop = !isDokatei && !!document.getElementById('e-is-non-production-stop')?.checked;
-            const machineCategory = this.getCategoryFromModalInput('e-');
+            const { name: machineCategory, isNew: newCategory } = this.readMachineCategoryInput('e-');
             if (!this.confirmPartialMaintenanceTime('e')) return;
-
-            // Capture Parts (Defensive)
-            const partRows = document.querySelectorAll('#s-parts-container .part-row');
-            const replacedParts = [];
-            partRows.forEach(row => {
-                const nameInput = row.querySelector('.p-name');
-                const modelInput = row.querySelector('.p-model');
-                const countInput = row.querySelector('.p-count');
-                const unitInput = row.querySelector('.p-unit');
-                const priceInput = row.querySelector('.p-price');
-
-                if (nameInput && nameInput.value) {
-                    replacedParts.push({ 
-                        name: MaintenanceStore.toFullWidth(nameInput.value),
-                        model: MaintenanceStore.toHalfWidthLower(modelInput ? modelInput.value : ''),
-                        count: parseFloat(countInput ? countInput.value : 0) || 0, 
-                        unit: unitInput ? unitInput.value : '個',
-                        price: priceInput?.value.trim() ? Number(priceInput.value) : null
-                    });
-                }
-            });
 
             const workers = this.splitWorkerText(workerText);
             const category = document.getElementById('e-category').value;
-            const index = store.activeData.history.findIndex(x => x.id === hId);
-            if (index !== -1) {
-                const oldRecord = store.activeData.history[index];
-                const scheduledDateInput = document.getElementById('e-scheduled-date');
-                let scheduledDate = oldRecord.scheduledDate;
-                if (scheduledDateInput) {
-                    const selectedScheduledDate = String(scheduledDateInput.value || '').trim();
-                    if (!selectedScheduledDate && oldRecord.scheduledDate) {
-                        alert('対象の予定日を入力してください。');
-                        scheduledDateInput.focus();
-                        return;
-                    }
-                    if (selectedScheduledDate && selectedScheduledDate !== oldRecord.scheduledDate) {
-                        const task = (store.activeData.tasks || []).find(t => String(t.id) === String(oldRecord.taskId));
-                        if (!this.isScheduledTaskOccurrenceDate(task, selectedScheduledDate)) {
-                            alert('対象の予定日を、このメンテナンスの周期に該当する日付で指定してください。');
-                            scheduledDateInput.focus();
-                            return;
-                        }
-                    }
-                    if (selectedScheduledDate) scheduledDate = selectedScheduledDate;
+            const original = store.activeData.history.find(x => String(x.id) === hId);
+            if (original) {
+                const stopType = isDokatei ? 'dokatei' : isNonProductionStop ? 'nonProductionStop' : '';
+                const converting = !!stopType && this.isPlannedHistory(original);
+                const originalTask = original.taskId;
+                const originalDue = original.scheduledDate || original.date;
+                if (converting && original.taskId) {
+                    const label = isDokatei ? 'ドカ停' : '非生産停止';
+                    if (!confirm(`${label}の履歴として保存しますか？\n${this.getStopScheduleNotice(original)}`)) return;
                 }
+                const scheduledDateInput = document.getElementById('e-scheduled-date');
+                const select = document.getElementById('e-task-id');
+                const taskId = select ? (select.selectedOptions[0]?.dataset.unlinked ? null : select.value) : original.taskId;
+                const plannedDate = scheduledDateInput?.value ?? original.scheduledDate;
                 
-                await store.runAtomicSaveBatch(() => {
-                    // Apply only the difference so unchanged parts do not create duplicate ledger entries.
-                    const stockDifferences = new Map();
-                    const addStockDifference = (part, delta) => {
-                        const key = `${part.name || ''}___${part.model || ''}`;
-                        const current = stockDifferences.get(key) || { name: part.name || '', model: part.model || '', unit: part.unit || '個', delta: 0 };
-                        current.delta += Number(delta) || 0;
-                        stockDifferences.set(key, current);
-                    };
-                    (oldRecord.replacedParts || []).map(part => this.normalizeHistoryPartMeasurement(part)).forEach(part => addStockDifference(part, Number(part.count ?? part.qty) || 0));
-                    replacedParts.forEach(part => addStockDifference(part, -(Number(part.count ?? part.qty) || 0)));
-                    stockDifferences.forEach(change => {
-                        const delta = Math.round(change.delta * 1000) / 1000;
-                        if (!delta) return;
-                        store.adjustStock(change.name, change.model, delta, {
-                            source: 'maintenance-edit',
-                            sourceId: hId,
-                            date,
-                            unit: change.unit,
-                            reason: delta > 0 ? '履歴編集（使用数減少による戻し）' : '履歴編集（使用数増加による出庫）'
-                        });
-                    });
+                await this.saveMaintenanceWithParts(partRows, replacedParts, () => {
+                    const index = store.activeData.history.findIndex(x => String(x.id) === hId);
+                    const oldRecord = store.activeData.history[index];
+                    if (!oldRecord) throw new Error('対象の履歴が見つかりません。履歴一覧を確認してください。');
+                    const wasPlanned = this.isPlannedHistory(oldRecord);
+                    if (stopType && (wasPlanned !== converting || (wasPlanned &&
+                        (oldRecord.taskId !== originalTask || (oldRecord.scheduledDate || oldRecord.date) !== originalDue)))) {
+                        throw new Error('点検予定との結び付きが変わりました。履歴を開き直して確認してください。');
+                    }
+                    const sameMachine = String(oldRecord.machineId ?? '') === machineId;
+                    const selectedMachine = store.getMachines(true).find(machine => String(machine.id) === machineId);
+                    if (!sameMachine && (!selectedMachine || selectedMachine.deleted)) throw new Error('対象機械を選び直してください。');
+                    if (newCategory) store.addMachineCategory(machineCategory);
+                    const schedule = !converting && (select || scheduledDateInput || (!sameMachine && oldRecord.taskId))
+                        ? this.getEditedHistorySchedule(oldRecord, machineId, taskId, plannedDate, date) : {};
+                    unverifiedStock = this.applyEditedHistoryStock(oldRecord, replacedParts, date);
 
-                    store.activeData.history[index] = {
-                        ...store.activeData.history[index],
-                        machineId, date, scheduledDate, notes, cause, errorContent: symptom, errorNo, workTime: workTime === '' ? null : Number(workTime), historyType: this.getHistoryTypeKey(oldRecord), startTime, endTime, workers, replacedParts, isDokatei, isNonProductionStop, category, machineCategory, lineNo,
+                    const updated = {
+                        ...oldRecord, historyType: this.getHistoryTypeKey(oldRecord), ...schedule,
+                        ...(!sameMachine ? { machineName: selectedMachine.name, machineModel: selectedMachine.model || '', retiredMachineId: null } : {}),
+                        machineId: sameMachine ? oldRecord.machineId : selectedMachine.id, date, notes, cause, errorContent: symptom, errorNo, workTime: workTime === '' ? null : Number(workTime), startTime, endTime, workers, replacedParts, category, machineCategory, lineNo,
                         isFirstTime: document.querySelector('input[name="e-occurrence"]:checked')?.value === 'first',
                         recurrenceGroup: this.getCurrentRecurrenceMeta('e-'),
                         photos: this.getHistoryPhotosForSave()
                     };
+                    if (converting || (!oldRecord.isManualGuide && !wasPlanned)) {
+                        this.setHistoryTroubleType(updated, stopType || 'sudden');
+                    } else {
+                        updated.isDokatei = isDokatei;
+                        updated.isNonProductionStop = isNonProductionStop;
+                    }
+                    store.activeData.history[index] = updated;
 
                     // Update Master Category (Sync back)
-                    if (machineId && machineCategory) {
-                        const targetM = store.getMachines(true).find(m => m.id === machineId);
-                        if (targetM && targetM.category !== machineCategory) {
-                            store.updateMachine(machineId, { category: machineCategory });
-                        }
+                    if (selectedMachine && machineCategory && selectedMachine.category !== machineCategory
+                        && (!sameMachine || oldRecord.machineCategory !== machineCategory)) {
+                        store.updateMachine(selectedMachine.id, { category: machineCategory });
                     }
                     store.save();
-                });
+                }, hId);
+            } else {
+                throw new Error('対象の履歴が見つかりません。履歴一覧を確認してください。');
             }
 
             this.updateDataLists();
@@ -3886,9 +4505,13 @@
             this.renderCalendar();
             this.renderHistory();
             this.renderDashboard();
+            if (this.currentView === 'machines') this.renderMachines();
             this._tempPhotos = [];
+            if (unverifiedStock.length) this.showToast?.(`単位を訂正しました。「${unverifiedStock.join('、')}」には元の出庫記録がないため、現在庫を実数と照合してください。`, 'warning');
         } else if (type === 'guide') {
-            const hId = document.getElementById('g-h-id').value;
+            const field = document.getElementById('g-h-id');
+            const hId = field.value;
+            const draft = field.dataset.draft === 'true';
             const html = this.getGuideEditorHtml();
             const text = this.getGuideTextFromRichHtml(html);
             const title = document.getElementById('g-title')?.value.trim() || '';
@@ -3897,11 +4520,15 @@
             const changeNote = document.getElementById('g-change-note')?.value.trim() || '内容更新';
             const tags = document.getElementById('g-tags').value.split(/[,，、\s]+/).map(t => t.trim()).filter(Boolean);
 
-            const index = store.activeData.history.findIndex(x => x.id === hId);
-            if (index !== -1) {
-                const oldGuide = store.activeData.history[index].guide;
+            await store.runAtomicSaveBatch(() => {
+                if (field.dataset.department !== String(store.data.currentDepartmentId)) throw new Error('元の部署で手順書を開き直してください。');
+                const dept = store.activeData;
+                const records = draft ? dept.manualGuideDrafts : dept.history;
+                const record = records?.find(h => String(h.id) === hId);
+                if (!record || (draft && dept.history.some(h => String(h.id) === hId))) throw new Error('対象の手順書が変わりました。一覧を開き直してください。');
+                const oldGuide = draft ? null : record.guide;
                 const version = oldGuide ? `v${this.getNextGuideVersion(oldGuide).toFixed(1)}` : 'v1.0';
-                store.activeData.history[index].guide = {
+                record.guide = {
                     title,
                     text,
                     html,
@@ -3909,64 +4536,78 @@
                     tags,
                     fontSize,
                     version,
-                    updatedAt: new Date().toLocaleString(),
+                    updatedAt: new Date().toISOString(),
                     changeNote,
                     photos: (this._tempPhotos || []).map(photo => this.normalizeGuidePhoto(photo)).filter(photo => photo.src || photo.videoId),
                     revisions: []
                 };
-                store.save();
-            }
+                if (draft) {
+                    record.isManualGuide = true;
+                    dept.history.push(record);
+                    dept.manualGuideDrafts = records.filter(h => h !== record);
+                }
+            });
 
             this.renderHistory();
             this.renderGuides();
+            if (draft) this.openGuideModal(hId);
         } else if (type === 'part-master') {
-            const name = document.getElementById('pm-name').value;
-            const model = document.getElementById('pm-model').value;
-            const priceRaw = document.getElementById('pm-price-raw')?.value || '';
+            const registering = form?.dataset?.registration === 'create';
+            const nameInput = document.getElementById('pm-name'), modelInput = document.getElementById('pm-model');
+            const name = registering ? nameInput.value.trim() : nameInput.value;
+            const model = registering ? modelInput.value.trim() : modelInput.value;
             const supplier = document.getElementById('pm-supplier').value;
             const shelf = document.getElementById('pm-shelf')?.value || '';
             const remarks = document.getElementById('pm-remarks').value;
             const photo = document.getElementById('pm-photo-base64').value; // New
             const existingPartMaster = store.getPartMaster(name, model);
-            const previousSeedKeys = new Set((existingPartMaster?.seeds || []).map(seed => `${seed.name}___${seed.model || ''}`));
+            const previousSeedKeys = new Set((existingPartMaster?.seeds || []).map(seed => MaintenanceStore.partIdentityKey(seed.name, seed.model)));
             const seedLines = (document.getElementById('pm-seeds')?.value || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
             const seeds = seedLines
                 .map(line => this.parsePartAliasLine(line))
                 .filter(seed => seed?.name && !(seed.name === name && (seed.model || '') === (model || '')))
                 .map(seed => ({ name: seed.name, model: seed.model || '' }));
-            const addedSeeds = seeds.filter(seed => !previousSeedKeys.has(`${seed.name}___${seed.model || ''}`));
-            const aliasDeleteCandidates = this.getPartAliasMasterDeletionCandidates(seeds, name, model);
-            const shouldDeleteAliasCards = aliasDeleteCandidates.length
-                ? confirm(`名寄せした部品カードを削除しますか？\n\n${aliasDeleteCandidates.map(part => `・${part.name}${part.model ? ` [${part.model}]` : ''}`).join('\n')}\n\nOKを押すと、これらのカードは部品マスター一覧から消えます。履歴は正式名へ名寄せして集計されます。`)
-                : false;
+            const addedSeeds = seeds.filter(seed => !previousSeedKeys.has(MaintenanceStore.partIdentityKey(seed.name, seed.model)));
+            const aliasChoices = [...(document.getElementById('pm-alias-stock-options')?.querySelectorAll('select') || [])]
+                .filter(select => select.value === 'sum' || select.value === 'duplicate')
+                .map(select => ({ name: select.dataset.name, model: select.dataset.model, unit: select.dataset.unit,
+                    stock: Number(select.dataset.stock), mode: select.value }));
 
-            // Parse "price/weightKG" or plain number
-            let computedPrice = 0;
-            const slashIdx = priceRaw.indexOf('/');
-            if (slashIdx !== -1) {
-                const totalPrice = parseFloat(priceRaw.substring(0, slashIdx));
-                const weightKg = parseFloat(priceRaw.substring(slashIdx + 1));
-                if (!isNaN(totalPrice) && !isNaN(weightKg) && weightKg > 0) {
-                    computedPrice = totalPrice / (weightKg * 1000); // price per gram
-                }
-            } else {
-                computedPrice = parseFloat(priceRaw) || 0;
-            }
-
-            const stock = document.getElementById('pm-stock')?.value || 0;
+            const stockField = document.getElementById('pm-stock');
+            const stock = Number(stockField?.value || 0);
+            const originalStock = Number(stockField?.dataset?.originalStock ?? existingPartMaster?.stock ?? 0);
+            const stockEdited = stock !== originalStock;
             const minStock = document.getElementById('pm-min-stock')?.value || 0;
             const unit = document.getElementById('pm-unit')?.value || '個';
 
             let deletedAliasCount = 0;
             await store.runAtomicSaveBatch(() => {
+                this.assertEditDepartment?.(document.getElementById('modal-container'));
+                if (form?.dataset?.departmentId != null && form.dataset.departmentId !== String(store.data.currentDepartmentId)) {
+                    throw new Error('元の部署で部品カードを開き直してください。');
+                }
+                const current = MaintenanceStore.partMasterInGrams(store.getPartMaster(name, model));
+                if (registering && current) {
+                    this.checkPartRegistration();
+                    throw new Error('この部品は既に登録されています。登録済みの部品を開いてください。');
+                }
+                if (form?.dataset?.registration === 'edit' && (!current || current.name !== name || (current.model || '') !== model)) {
+                    throw new Error('対象の部品カードが変更されました。部品一覧から開き直してください。');
+                }
+                if (current && (stockEdited || aliasChoices.length) && Number(current.stock || 0) !== originalStock) {
+                    throw new Error(`編集を始めた時点の在庫は ${originalStock}、最新の在庫は ${current.stock || 0} ${current.unit || '個'} です。カードを開き直して残数を確認してください。`);
+                }
+                if (aliasChoices.length && current && (current.unit || '個') !== unit) {
+                    throw new Error('正式カードと別名カードの在庫を同じ管理単位で確認してください。');
+                }
                 store.updatePartMaster(name, model, {
-                    price: computedPrice,
-                    priceRaw: priceRaw,
+                    price: partPrice.price,
+                    priceRaw: partPrice.raw,
                     supplier,
                     shelf,
                     remarks,
                     photo,
-                    stock: parseFloat(stock),
+                    ...((registering || stockEdited) && { stock }),
                     minStock: parseFloat(minStock),
                     unit,
                     seeds
@@ -3978,27 +4619,18 @@
                         level: 'info'
                     });
                 }
-                if (shouldDeleteAliasCards) {
-                    const deletedParts = aliasDeleteCandidates.map(part => ({ ...part }));
-                    const deletedCount = this.deletePartMasterCardsForAliases(aliasDeleteCandidates, name, model);
-                    deletedAliasCount = deletedCount;
-                    if (deletedCount > 0) {
-                        const logId = this.addSystemActivityLog?.('部品カード削除', `名寄せ元カード ${deletedCount}件を削除`, {
-                            canonical: { name, model },
-                            deletedParts,
-                            level: 'warning'
-                        });
-                        const log = (store.activeData.systemActivityLogs || []).find(item => item.id === logId);
-                        if (log) {
-                            log.restoreAction = `app.restoreDeletedPartMasterLog('${this.escapeJs(logId)}')`;
-                        }
-                        store.save();
-                    }
+                if (aliasChoices.length) {
+                    const detail = store.mergePartAliasCards(name, model, aliasChoices);
+                    deletedAliasCount = detail.deletedParts.length;
+                    const logId = this.addSystemActivityLog('部品カード統合', `名寄せ元カード ${deletedAliasCount}件を統合`, detail);
+                    const log = store.activeData.systemActivityLogs.find(item => item.id === logId);
+                    log.restoreAction = `app.restoreDeletedPartMasterLog('${this.escapeJs(logId)}')`;
                 }
             });
-            if (deletedAliasCount > 0) this.showToast?.(`${deletedAliasCount}件の名寄せ元カードを削除しました`);
+            if (deletedAliasCount > 0) this.showToast?.(`${deletedAliasCount}件の部品カードを統合しました`);
             this.closeModal();
-            this.renderAnalysis();
+            if (this.currentView === 'dashboard') this.renderDashboard();
+            else this.renderAnalysis();
         } else if (type === 'substitute') {
             const oldName = document.getElementById('sub-old-name').value;
             const oldModel = document.getElementById('sub-old-model').value;
@@ -4006,22 +4638,22 @@
             const newModel = document.getElementById('sub-new-model').value;
             const newPrice = document.getElementById('sub-new-price').value;
 
-            const existingMaster = store.getPartMaster(oldName, oldModel);
-            const updates = {
-                name: newName,
-                model: newModel,
-                price: newPrice ? parseFloat(newPrice) : (existingMaster?.price || 0),
-                supplier: existingMaster?.supplier || '',
-                remarks: existingMaster?.remarks || ''
-            };
-
+            const transferQuantity = Number(document.getElementById('sub-transfer-quantity')?.value || 0);
+            const updates = { name: newName, model: newModel, price: newPrice === '' ? null : Number(newPrice),
+                keepSourceAlert: !!document.getElementById('sub-keep-source-alert')?.checked };
             await store.runAtomicSaveBatch(() => {
-                store.updatePartMaster(oldName, oldModel, updates, true); // true = isSubstitute
+                this.assertEditDepartment?.(document.getElementById('modal-container'));
+                store.updatePartMaster(oldName, oldModel, updates, true, transferQuantity);
             });
             this.closeModal();
+            this.updateDataLists();
             this.renderAnalysis();
         }
         } catch (err) {
+            if (err.code === 'DUPLICATE_SCHEDULED_COMPLETION') {
+                this.renderScheduledCompletionNotice(err.record, err.scheduledDate, true);
+                return;
+            }
             console.error('Save error:', err);
             if (this.showEditSaveError) this.showEditSaveError(err, document.getElementById('modal-container'));
             else alert('保存中にエラーが発生しました: ' + err.message);
@@ -4037,10 +4669,11 @@
         const getUnique = (list) => [...new Set(list)].filter(Boolean).sort();
 
         // 1. Populate Datalists for Suggestions
-        const allParts = history.flatMap(h => h.replacedParts || []);
+        const retired = store.getRetiredPartFilter();
+        const allParts = history.flatMap(h => h.replacedParts || []).filter(p => !retired(p.name, p.model));
         const partNames = getUnique(allParts.map(p => p.name));
         const partModels = getUnique(allParts.map(p => p.model));
-        const workers = getUnique(history.flatMap(h => h.workers || []));
+        const workers = store.getWorkers();
         const nodes = getUnique(history.map(h => h.notes));
         const causes = getUnique(history.map(h => h.cause));
         const mNames = getUnique(machines.map(m => m.name));
@@ -4064,15 +4697,16 @@
         const machineFilter = document.getElementById('hist-filter-machine');
         if (machineFilter) {
             const currentVal = machineFilter.value;
+            const historyMachines = this.getHistoryFilterMachines();
             machineFilter.innerHTML = '<option value="">全機械</option>';
-            machines.forEach(m => {
+            historyMachines.forEach(m => {
                 const opt = document.createElement('option');
                 opt.value = m.id;
                 opt.textContent = `${m.name} [${MaintenanceApp.toHalfWidthLower(m.model)}]`;
                 machineFilter.appendChild(opt);
             });
             // 以前の選択がまだ存在すれば値を保持
-            if (machines.some(m => m.id === currentVal)) {
+            if (historyMachines.some(m => String(m.id) === currentVal)) {
                 machineFilter.value = currentVal;
             }
         }
@@ -4082,6 +4716,7 @@
         machines.forEach(m => { if (m.lineNo) lineSet.add(m.lineNo); });
         history.forEach(h => { if (h.lineNo) lineSet.add(h.lineNo); });
         const sortedLines = Array.from(lineSet).sort((a, b) => a - b);
+        this.refreshRecordLineFilters(machines, history);
 
         const populateLines = (id) => {
             const el = document.getElementById(id);
@@ -4096,51 +4731,14 @@
     }
 
 
-    getPartUsageStats(name, model) {
-        const history = store.activeData.history || [];
-        const normName = MaintenanceStore.toFullWidth(name);
-        const normModel = MaintenanceStore.toHalfWidthLower(model);
-        
-        let totalCount = 0;
-        let firstDate = null;
-        
-        history.forEach(h => {
-            if (!h.date || !h.replacedParts || h.replacedParts.length === 0) return;
-            h.replacedParts.forEach(p => {
-                if (MaintenanceStore.toFullWidth(p.name) === normName && MaintenanceStore.toHalfWidthLower(p.model || '') === normModel) {
-                    totalCount += (parseFloat(p.count) || 0);
-                    const d = new Date(h.date);
-                    if (!isNaN(d.getTime())) {
-                        if (!firstDate || d < firstDate) firstDate = d;
-                    }
-                }
-            });
-        });
-        
-        if (totalCount === 0 || !firstDate) return { totalCount: 0, cycle: '記録なし' };
-        
-        const today = new Date();
-        const durationDays = Math.ceil((today - firstDate) / (1000 * 60 * 60 * 24)) || 1;
-        const cycle = (durationDays / totalCount).toFixed(1);
-        
-        return {
-            totalCount,
-            durationDays,
-            cycle: `約 ${cycle}日`
-        };
-    }
-
     openGuideModal(hId) {
-        const h = store.activeData.history.find(x => x.id === hId);
-        const machine = store.getMachines(true).find(m => m.id === h.machineId);
-        let guide = h.guide;
-        let isRef = false;
-        if (!guide) {
-            const taskTitle = this.getHistoryDisplayText(h);
-            const found = store.activeData.history.find(r => r.id !== h.id && r.machineId === h.machineId && this.getHistoryDisplayText(r) === taskTitle && r.guide);
-            if (found) { guide = { ...found.guide }; isRef = true; }
-        }
-        if (!guide) guide = { text: '', author: '', photos: [] };
+        const draft = store.activeData.manualGuideDrafts?.find(x => String(x.id) === String(hId));
+        const h = draft || store.activeData.history.find(x => String(x.id) === String(hId));
+        if (!h) return this.showToast?.('対象の手順書が見つかりません。', 'warning');
+        const machine = h.machineId === 'COMMON' ? { name:'全般・共通', model:'-' } : this.getHistoryMachine(h);
+        const source = h.guide ? h : this.getHistoryGuideSource(h);
+        const isRef = !!source && source !== h;
+        const guide = source?.guide || { text: '', author: '', photos: [] };
         const versionLabel = this.getGuideVersionLabel(guide);
         const guideTitle = this.getGuideDisplayTitle?.(h, guide) || this.getHistoryDisplayText(h);
         const guideTitleCandidates = this.getGuideTitleCandidates?.(h, machine) || [];
@@ -4149,7 +4747,8 @@
         this.openModal('guide', '作業手順書（ナレッジベース）', () => {
             const content = document.getElementById('modal-content');
             content.innerHTML = `
-                <input type="hidden" id="g-h-id" value="${hId}">
+                <input type="hidden" id="g-h-id" value="${this.escapeHtml(hId)}" data-department="${this.escapeHtml(store.data.currentDepartmentId)}" data-draft="${!!draft}">
+                ${draft ? '<p class="storage-duplicate-note">下書きは自動保存されます。「手順書を登録」で手順書一覧に追加します。</p>' : ''}
                 ${isRef ? `
                 <div style="background:var(--secondary-light); color:var(--secondary); padding:10px 16px; border-radius:8px; margin-bottom:12px; font-size:0.75rem; border:1px solid var(--secondary); font-weight:800;">
                     <i class="fa-solid fa-circle-info"></i> 過去の同一作業から手順書を自動参照しています。今回用に編集して保存できます。
@@ -4192,11 +4791,11 @@
                 <div style="display:grid; grid-template-columns:1fr 1fr; gap:16px;">
                     <div class="form-group">
                         <label for="g-author">作成者</label>
-                        <input type="text" id="g-author" placeholder="例: メンテナンス 田中" value="${this.escapeHtml(guide.author || '')}" list="list-workers">
+                        <input type="text" id="g-author" placeholder="例: メンテナンス 田中" value="${this.escapeHtml(guide.author || '')}" list="list-workers" oninput="app.autoSaveGuideDraftFromModal()">
                     </div>
                     <div class="form-group">
                         <label for="g-tags">タグ (カンマ区切り)</label>
-                        <input type="text" id="g-tags" placeholder="例: 油漏れ, センサー異常" value="${this.escapeHtml((guide.tags || []).join(', '))}">
+                        <input type="text" id="g-tags" placeholder="例: 油漏れ, センサー異常" value="${this.escapeHtml(this.getGuideTags(guide).join(', '))}" oninput="app.autoSaveGuideDraftFromModal()">
                     </div>
                 </div>
 
@@ -4239,7 +4838,7 @@
 
                         <div class="form-group">
                             <label for="g-change-note">今回の変更内容</label>
-                            <input type="text" id="g-change-note" placeholder="例: 写真を追加、注意点を追記、手順2を修正">
+                            <input type="text" id="g-change-note" value="${this.escapeHtml(draft ? (draft.guide?.changeNote || '') : '')}" placeholder="例: 写真を追加、注意点を追記、手順2を修正">
                         </div>
                     </div>
 
@@ -4262,19 +4861,12 @@
             this.renderGuidePhotoPreviews();
 
             const photoIn = document.getElementById('g-photos');
-            photoIn.onchange = async (e) => {
-                const files = Array.from(e.target.files);
-                const compressionResults = [];
-                for (const file of files) {
-                    const result = await this.prepareGuidePhotoFromFile(file);
-                    this._tempPhotos.push(result.photo);
-                    compressionResults.push(result);
-                }
-                this.showGuideImageCompressionNotice(compressionResults);
-                this.autoSaveGuideDraftFromModal();
-                this.renderGuidePhotoPreviews();
-                e.target.value = '';
-            };
+            photoIn.onchange = () => this.attachGuidePhotos(photoIn);
+
+            if (draft) {
+                document.getElementById('modal-save-btn').textContent = '手順書を登録';
+                document.getElementById('g-change-note').addEventListener('input', () => this.autoSaveGuideDraftFromModal());
+            }
 
             // Add Print button to footer
             const footer = document.querySelector('.modal-footer');
@@ -4287,7 +4879,7 @@
                 <button class="secondary-btn" style="margin-right:auto" onclick="app.printGuide('${hId}')">
                     <i class="fa-solid fa-print"></i> 印刷する
                 </button>
-                <button class="secondary-btn" onclick="app.openGuideVersionHistory('${hId}')">
+                <button class="secondary-btn" ${draft ? 'hidden' : ''} onclick="app.openGuideVersionHistory('${hId}')">
                     <i class="fa-solid fa-clock-rotate-left"></i> 変更ログ
                 </button>
                 <div class="app-save-status modal-save-status saved" title="保存状態">
@@ -4295,6 +4887,11 @@
                 </div>
             `);
         });
+    }
+
+    getGuideUpdateDateLabel(value) {
+        const date = new Date(value || '');
+        return Number.isFinite(date.getTime()) ? date.toLocaleString('ja-JP') : value || '-';
     }
 
     getGuideVersionNumber(guide) {
@@ -4606,7 +5203,7 @@
                             <article class="guide-version-card ${isCurrent ? 'current' : ''}">
                                 <div class="guide-version-card-head">
                                     <span>${this.escapeHtml(rev.version)}</span>
-                                    <b>${this.escapeHtml(rev.updatedAt || '-')}</b>
+                                    <b>${this.escapeHtml(this.getGuideUpdateDateLabel(rev.updatedAt))}</b>
                                     ${isCurrent ? '<em>現在</em>' : ''}
                                 </div>
                                 <div class="guide-version-meta">
@@ -4647,7 +5244,7 @@
             tags: Array.isArray(target.tags) ? [...target.tags] : [],
             photos: Array.isArray(target.photos) ? target.photos.map(photo => this.normalizeGuidePhoto(photo)).filter(photo => photo.src) : [],
             version: `v${nextVersion.toFixed(1)}`,
-            updatedAt: new Date().toLocaleString(),
+            updatedAt: new Date().toISOString(),
             changeNote: `${version} へロールバック`,
             revisions: []
         };
@@ -4659,9 +5256,10 @@
     }
 
     async printGuide(hId) {
-        const h = store.activeData.history.find(x => x.id === hId);
-        const machine = store.getMachines(true).find(m => m.id === h.machineId);
-        const guide = h.guide;
+        const h = store.activeData.history.find(x => String(x.id) === String(hId)) || store.activeData.manualGuideDrafts?.find(x => String(x.id) === String(hId));
+        if (!h) return;
+        const machine = h.machineId === 'COMMON' ? { name:'全般・共通', model:'-' } : this.getHistoryMachine(h);
+        const guide = h.guide || this.getHistoryGuideSource(h)?.guide;
         if (!guide) return alert('まず手順書を保存してください。');
 
         const printWindow = window.open('', '_blank');
@@ -4702,7 +5300,7 @@
                             <div><strong>機械:</strong> ${this.escapeHtml(machine?.name || '')} [${this.escapeHtml(machine?.model || '')}]</div>
                             <div><strong>作成者:</strong> ${this.escapeHtml(guide.author || '不明')}</div>
                             <div><strong>記録日:</strong> ${this.escapeHtml(h.date || '')}</div>
-                            <div><strong>手順書最終更新:</strong> ${this.escapeHtml(guide.updatedAt || '-')}</div>
+                            <div><strong>手順書最終更新:</strong> ${this.escapeHtml(this.getGuideUpdateDateLabel(guide.updatedAt))}</div>
                             <div class="meta-wide"><strong>元の履歴:</strong> ${this.escapeHtml(this.getHistoryDisplayText(h))}</div>
                             <div class="meta-wide meta-notes">
                                 <strong>【原因】:</strong> ${this.escapeHtml(h.cause || '(点検記録に未入力)')}
@@ -4747,7 +5345,7 @@
         }
     }
 
-    async renderGuideTextWithPhotoTokens(guide = {}) {
+    async renderGuideTextWithPhotoTokens(guide = {}, renderVideo = null) {
         const sourceHtml = this.sanitizeGuideRichHtml(guide.html || this.getGuideRichHtmlFromText(guide.text || ''));
         const photos = Array.isArray(guide.photos) ? guide.photos.map(photo => this.normalizeGuidePhoto(photo)) : [];
         const tokenPattern = /\[\[写真(\d+)\]\]/g;
@@ -4757,12 +5355,13 @@
         let match;
         const renderPhoto = async (photoIndex) => {
             const photo = photos[photoIndex];
+            if (photo?.videoId && renderVideo) return renderVideo(photo);
             if (!photo?.src) {
                 return `<span style="color:#b91c1c; font-weight:700;">[[写真${photoIndex + 1}]]</span>`;
             }
             const printableSrc = await this.getGuidePrintablePhotoSrc(photo);
             const printSize = Math.max(20, Math.min(100, Number(photo.printSize) || 72));
-            return `<img class="guide-inline-photo" src="${printableSrc}" alt="写真${photoIndex + 1}" style="--guide-photo-size:${printSize}%;">`;
+            return `<img class="guide-inline-photo" src="${this.escapeHtml(printableSrc)}" alt="写真${photoIndex + 1}" style="--guide-photo-size:${printSize}%;">`;
         };
         while ((match = tokenRunPattern.exec(sourceHtml)) !== null) {
             html += sourceHtml.slice(lastIndex, match.index);
@@ -4784,13 +5383,14 @@
         return html || '';
     }
 
-    async renderGuideUnreferencedPhotosHtml(guide = {}) {
-        const referenced = this.getGuideReferencedPhotoNumbers(guide.text || '');
+    async renderGuideUnreferencedPhotosHtml(guide = {}, renderVideo = null) {
+        const referenced = this.getGuideReferencedPhotoNumbers(guide.html || guide.text || '');
         const parts = [];
         for (const [index, p] of (guide.photos || []).entries()) {
             if (referenced.has(index + 1)) continue;
             const photo = this.normalizeGuidePhoto(p);
-            if (photo.src) parts.push(`<img src="${await this.getGuidePrintablePhotoSrc(photo)}" alt="写真${index + 1}" style="width:${Math.max(20, Math.min(100, Number(photo.printSize) || 72))}%;">`);
+            if (photo.videoId && renderVideo) parts.push(renderVideo(photo));
+            else if (photo.src) parts.push(`<img src="${this.escapeHtml(await this.getGuidePrintablePhotoSrc(photo))}" alt="写真${index + 1}" style="width:${Math.max(20, Math.min(100, Number(photo.printSize) || 72))}%;">`);
         }
         return parts.join('');
     }
@@ -4854,13 +5454,38 @@
         }
     }
 
-    restoreMachine(id) {
-        const machine = store.getMachines(true).find(m => String(m.id) === String(id));
-        store.updateMachine(id, { deleted: false });
-        this.recordAdminOperationLog?.('restore', '装置を復元', machine?.name || id, { view: 'machine', id });
-        this.renderWorkerMaintenanceModal(); // Refresh restoration UI
-        this.renderMachines();
-        this.renderCalendar();
+    async restoreMachine(id, button) {
+        const findMachine = () => store.activeData.machines.find(m => String(m.id) === String(id));
+        if (button?.disabled || !findMachine()?.deleted) return false;
+        const departmentId = store.data.currentDepartmentId;
+        if (button) button.disabled = true;
+        let restored;
+        try {
+            restored = await store.runAtomicSaveBatch(() => {
+                if (store.data.currentDepartmentId !== departmentId) throw new Error('元の部署で管理画面を開き直してください。');
+                const machine = findMachine();
+                if (!machine?.deleted) return null;
+                store.updateMachine(id, { deleted: false });
+                return machine;
+            });
+        } catch (error) {
+            this.showToast?.(`装置を復元できませんでした。${error.message}`, 'error');
+            return false;
+        } finally {
+            if (button) button.disabled = false;
+        }
+        if (!restored) return false;
+        try {
+            this.recordAdminOperationLog?.('restore', '装置を復元', restored.name || id, { view: 'machine', id: restored.id }, departmentId);
+        } catch (error) {
+            this.showToast?.(`装置を復元しました。操作ログの保存に失敗しました。${error.message}`, 'warning');
+        }
+        if (store.data.currentDepartmentId === departmentId) {
+            if (document.querySelector('#modal-container[data-modal-type="workers-maint"]')) this.renderWorkerMaintenanceModal();
+            this.renderMachines();
+            this.renderCalendar();
+        }
+        return true;
     }
     }
 

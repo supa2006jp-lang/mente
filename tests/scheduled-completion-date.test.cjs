@@ -41,7 +41,7 @@ function makeApp(tasks, history = []) {
     app.escapeHtml = value => String(value);
     app.generateLineOptionsHTML = () => '';
     app.getMachineCategoryOptions = () => '';
-    app.getCategoryFromModalInput = () => '装置';
+    app.readMachineCategoryInput = () => ({ name: '装置', isNew: false });
     app.openModal = (_type, _title, render) => render();
     app.closeModal = () => {};
     app.renderCalendar = () => {};

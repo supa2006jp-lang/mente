@@ -26,7 +26,7 @@ class MaintenanceApp {
         this.expandedCompactMemos = new Set();
         this.machineSort = 'rank'; // 'rank' or 'cost' or 'name' or 'newest'
         this.analysisMode = 'parts'; // 'parts' or 'machines'
-        this.laborRate = parseFloat(localStorage.getItem('maintenance_labor_rate')) || 3500; // Hourly rate for labor cost calculation
+        this.laborRate = MaintenanceStore.parseLaborRate(localStorage.getItem('maintenance_labor_rate')) ?? 3500;
         this.costFilter = 'all'; // 'all', 'periodic', 'sudden'
         this.workTimeDrillDownCategory = null; // Filter worktime by category (Drill-down)
         this.dashboardPeriod = 'yesterday_today'; // Default dashboard view range
@@ -48,8 +48,7 @@ class MaintenanceApp {
 
     // --- 共通ヘルパー: 型式が「空・無し・なし・無・空欄・-」等を判定 ---
     static isModelBlank(model) {
-        const m = (model || '').trim();
-        return !m || ['空欄', '無し', '無', 'なし', 'ナシ', '-', '？', '?'].includes(m);
+        return !MaintenanceStore.machineModelKey(model);
     }
 
     getLineColors(line) {
@@ -80,6 +79,42 @@ class MaintenanceApp {
     getLineLabel(lineNo) {
         if (!lineNo) return '';
         return String(lineNo) === 'other' ? 'その他' : `${lineNo}号ライン`;
+    }
+
+    syncLineFilterOptions(select, lines, { selected = select.value, common = false } = {}) {
+        const numbers = new Set();
+        for (const line of lines) {
+            const value = String(line ?? '').trim();
+            if (value) numbers.add(value);
+        }
+        const values = ['all', ...[...numbers].sort((a, b) => a.localeCompare(b, 'ja', { numeric: true }))];
+        if (common) values.push('COMMON_ONLY');
+        if (select.options.length !== values.length || values.some((value, index) => select.options[index].value !== value)) {
+            const options = values.map(value => {
+                if (value === 'all') return new Option('全ライン', value);
+                if (value !== 'COMMON_ONLY') return new Option(this.getLineLabel(value), value);
+                const option = new Option('★ 共通手順のみ', value);
+                option.style.fontWeight = '800';
+                option.style.color = 'var(--primary)';
+                return option;
+            });
+            select.replaceChildren(...options);
+        }
+        select.value = values.includes(String(selected)) ? String(selected) : 'all';
+        return select.value;
+    }
+
+    refreshRecordLineFilters(machines = store.getMachines(true), records = store.activeData.history || []) {
+        const historyLines = new Set(machines.map(machine => machine.lineNo));
+        const calendarLines = new Set(historyLines);
+        for (const record of records) {
+            calendarLines.add(record.lineNo);
+            if (!record.isManualGuide) historyLines.add(record.lineNo);
+        }
+        const calendar = document.getElementById('cal-filter-line');
+        if (calendar) this.calLineFilter = this.syncLineFilterOptions(calendar, calendarLines, { selected: this.calLineFilter });
+        const history = document.getElementById('hist-filter-line');
+        if (history) this.syncLineFilterOptions(history, historyLines);
     }
 
     getLineStampLabel(lineNo) {
@@ -256,6 +291,7 @@ class MaintenanceApp {
     }
 
     init() {
+        this.syncLaborRateInputs(this.laborRate);
         this.setupSaveStatusIndicator();
         this.setupNavigation();
         this.setupCalendarControls();
@@ -469,7 +505,7 @@ class MaintenanceApp {
     getSaveStatusCounts(data = store.data) {
         const fields = [
             'machines', 'tasks', 'history', 'partsMaster', 'partStockMovements',
-            'archivedWorkers', 'archivedTasks', 'archivedParts', 'archivedMaintenanceTasks', 'archivedGuides',
+            'archivedWorkers', 'deletedWorkers', 'archivedTasks', 'archivedParts', 'deletedPartKeys', 'archivedMaintenanceTasks', 'archivedGuides',
             'machineCategories', 'archivedMachineCategories', 'tipsNotes',
             'localTodos', 'localTodoLogs', 'historyImportLogs', 'shiftNotebookGroupPresets',
             'photoManagerLibrary', 'photoManagerVideos', 'photoManagerAudios'
@@ -1453,24 +1489,6 @@ class MaintenanceApp {
     clearModelFilter() {
         this.modelFilter = null;
         this.renderHistory();
-    }
-
-    jumpToHistory(machineId, keyword = '', date = '') {
-        const mFilter = document.getElementById('hist-filter-machine');
-        if (mFilter) mFilter.value = machineId;
-        
-        const tFilter = document.getElementById('hist-filter-type');
-        if (tFilter) tFilter.value = ''; // all types
-        
-        const pFilter = document.getElementById('hist-filter-period');
-        if (pFilter) pFilter.value = 'all';
-
-        const searchIn = document.getElementById('global-search');
-        const queryText = date ? `${date} ${keyword}` : keyword;
-        if (searchIn) searchIn.value = queryText;
-        
-        this.switchView('history');
-        this.renderHistory(queryText);
     }
 
     // --- Rendering ---

@@ -16,6 +16,10 @@
         return { minutes: valid ? Number(raw) : 0, unknownTime: !valid, workers, duplicateWorkers: names.length > workers.length, guideOnly: !!record.isManualGuide };
     }
 
+    getRecordedMachineCategory(record, machine) {
+        return String(record.machineCategory || '').trim() || String(machine?.category || '').trim() || 'その他';
+    }
+
     getWorkTimeContribution(record, groupBy = this.workTimeGroupBy || 'worker', query = this.workTimeSearchQuery || '') {
         const facts = this.getWorkTimeRecordFacts(record);
         if (facts.guideOnly) return 0;
@@ -219,9 +223,9 @@
 
     filterWorkTimeRecordsByLine(records, lineVal, machines) {
         if (lineVal === 'all') return records;
-        const workTimeMachinesById = new Map(machines.map(m => [m.id, m]));
+        const workTimeMachinesById = new Map(machines.map(m => [String(m.id), m]));
         return records.filter(h => {
-            const m = workTimeMachinesById.get(h.machineId);
+            const m = workTimeMachinesById.get(String(h.machineId));
             const l = h.lineNo || m?.lineNo;
             return String(l) === String(lineVal);
         });
@@ -291,13 +295,15 @@
                     const value = point.parsed?.y || 0;
                     const machineId = point.dataset.machineId || '';
                     const machineCategory = point.dataset.machineCategory || '';
+                    const month = chart.data.labels[point.dataIndex];
+                    const arg = value => this.escapeWorkTimeHtml(JSON.stringify(value));
                     const clickHandler = machineId
-                        ? `app.openWorkTimeMachineHistory('${this.escapeWorkTimeHtml(machineId)}')`
+                        ? `app.openWorkTimeMachineHistory(${arg(machineId)}, ${arg(month)})`
                         : machineCategory
-                        ? `app.openWorkTimeMachineCategoryHistory(decodeURIComponent('${encodeURIComponent(machineCategory)}'))`
+                        ? `app.openWorkTimeMachineCategoryHistory(${arg(machineCategory)}, ${arg(month)})`
                         : drilledTypeValue
-                        ? `app.openWorkTimeTroubleHistory(decodeURIComponent('${encodeURIComponent(label)}'), '${drilledTypeValue}')`
-                        : `app.openWorkTimeTypeHistory(decodeURIComponent('${encodeURIComponent(label)}'))`;
+                        ? `app.openWorkTimeTroubleHistory(${arg(label)}, ${arg(drilledTypeValue)}, ${arg(month)})`
+                        : `app.openWorkTimeTypeHistory(${arg(label)}, ${arg(month)})`;
                     return `
                         <button type="button" class="worktime-chart-tooltip-line clickable" style="color:${this.escapeWorkTimeHtml(color)}" onclick="${clickHandler}" title="この条件でメンテナンス履歴を表示">
                             <span>${this.escapeWorkTimeHtml(label)}: ${value.toLocaleString()}</span>
@@ -425,102 +431,52 @@
         }, 0);
     }
 
+    openWorkTimeHistory(label, { worker = null, category = null, machineId = '', type = '', query = '', contentTitle = '', month = '' } = {}) {
+        const context = this.buildWorkTimeReturnContext(label);
+        let period = context.period;
+        let dates = this.getPeriodDateState('worktime');
+        if (month) {
+            // The trend chart shows twelve monthly points independently of the table period.
+            const [year, number] = month.split('/').map(Number);
+            period = 'custom_range';
+            dates = {
+                start: MaintenanceStore.toLocalDateString(new Date(year, number - 1, 1)),
+                end: MaintenanceStore.toLocalDateString(new Date(year, number, 0))
+            };
+        }
+        this._viewSearchQueries.history = query;
+        if (document.getElementById('chart-total')) this.closeModal();
+        this.switchView('history');
+        this.clearHistoryFilters(false);
+        if (period === 'custom' || period === 'custom_range') {
+            this.setPeriodDateState(period === 'custom' ? { since: dates.since } : { start: dates.start, end: dates.end }, 'history');
+            this.updateHistoryPeriodOptions();
+        }
+        document.getElementById('hist-filter-period').value = period;
+        const line = document.getElementById('hist-filter-line');
+        if (![...line.options].some(o => o.value === context.line)) line.add(new Option(this.getLineLabel(context.line), context.line));
+        line.value = context.line;
+        document.getElementById('hist-filter-machine').value = machineId;
+        document.getElementById('hist-filter-type').value = type === 'periodic' ? 'plannedBundle' : type;
+        document.getElementById('global-search').value = query;
+        this.workerFilter = worker;
+        this.machineCategoryFilter = category;
+        this.historyReturnContext = { ...context, contentTitle };
+        this.renderCommonFilterBadgeSlot?.('history');
+        this.renderHistory(query.toLowerCase());
+    }
+
     openWorkTimeWorkerHistory(workerName) {
-        if (!workerName || workerName === '旧作業者合計') return;
-
-        const workPeriod = document.getElementById('worktime-filter-period')?.value || 'this_month';
-        const jumpPeriod = 'all';
-        const workLine = document.getElementById('worktime-filter-line')?.value || 'all';
-        const histPeriod = document.getElementById('hist-filter-period');
-        const histLine = document.getElementById('hist-filter-line');
-        const histMachine = document.getElementById('hist-filter-machine');
-        const histType = document.getElementById('hist-filter-type');
-        const searchIn = document.getElementById('global-search');
-
-        if (histPeriod) histPeriod.value = jumpPeriod;
-        if (histLine) histLine.value = workLine;
-        if (histMachine) histMachine.value = '';
-        if (histType) histType.value = '';
-        if (searchIn) searchIn.value = '';
-        this.modelFilter = null;
-        this.workerFilter = workerName;
-        this.machineCategoryFilter = null;
-        this.historyReturnContext = this.buildWorkTimeReturnContext(`作業者: ${workerName}`);
-
-        this.switchView('history');
-        if (histPeriod) histPeriod.value = jumpPeriod;
-        if (histLine) histLine.value = workLine;
-        this.renderCommonFilterBadgeSlot?.('history');
-        this.renderHistory('');
+        if (workerName && workerName !== '旧作業者合計') this.openWorkTimeHistory(`作業者: ${workerName}`, { worker: workerName });
     }
 
-    openWorkTimeTypeHistory(typeLabel) {
-        const typeMap = {
-            '定期メンテ': 'periodic',
-            '突発対応': 'sudden',
-            '非生産停止': 'nonProductionStop',
-            'ドカ停': 'dokatei'
-        };
-        const histTypeValue = typeMap[typeLabel];
-        if (!histTypeValue) return;
-
-        const workPeriod = document.getElementById('worktime-filter-period')?.value || 'this_month';
-        const jumpPeriod = 'all';
-        const workLine = document.getElementById('worktime-filter-line')?.value || 'all';
-        const histPeriod = document.getElementById('hist-filter-period');
-        const histLine = document.getElementById('hist-filter-line');
-        const histMachine = document.getElementById('hist-filter-machine');
-        const histType = document.getElementById('hist-filter-type');
-        const searchIn = document.getElementById('global-search');
-
-        if (histPeriod) histPeriod.value = jumpPeriod;
-        if (histLine) histLine.value = workLine;
-        if (histMachine) histMachine.value = '';
-        if (histType) histType.value = histTypeValue;
-        if (searchIn) searchIn.value = '';
-        this.modelFilter = null;
-        this.workerFilter = null;
-        this.machineCategoryFilter = null;
-        this.workTimeDrillDownCategory = null;
-        this.historyReturnContext = this.buildWorkTimeReturnContext(`種別: ${typeLabel}`);
-
-        this.switchView('history');
-        if (histPeriod) histPeriod.value = jumpPeriod;
-        if (histLine) histLine.value = workLine;
-        if (histType) histType.value = histTypeValue;
-        this.renderCommonFilterBadgeSlot?.('history');
-        this.renderHistory('');
+    openWorkTimeTypeHistory(typeLabel, month = '') {
+        const types = { '定期メンテ': 'periodic', '突発対応': 'sudden', '非生産停止': 'nonProductionStop', 'ドカ停': 'dokatei' };
+        if (types[typeLabel]) this.openWorkTimeHistory(`種別: ${typeLabel}`, { type: types[typeLabel], month });
     }
 
-    openWorkTimeTroubleHistory(troubleLabel, histTypeValue = '') {
-        if (!troubleLabel) return;
-
-        const workPeriod = document.getElementById('worktime-filter-period')?.value || 'this_month';
-        const jumpPeriod = 'all';
-        const workLine = document.getElementById('worktime-filter-line')?.value || 'all';
-        const histPeriod = document.getElementById('hist-filter-period');
-        const histLine = document.getElementById('hist-filter-line');
-        const histMachine = document.getElementById('hist-filter-machine');
-        const histType = document.getElementById('hist-filter-type');
-        const searchIn = document.getElementById('global-search');
-
-        if (histPeriod) histPeriod.value = jumpPeriod;
-        if (histLine) histLine.value = workLine;
-        if (histMachine) histMachine.value = '';
-        if (histType) histType.value = histTypeValue || '';
-        if (searchIn) searchIn.value = troubleLabel;
-        this.modelFilter = null;
-        this.workerFilter = null;
-        this.machineCategoryFilter = null;
-        this.historyReturnContext = this.buildWorkTimeReturnContext(`内容: ${troubleLabel}`);
-
-        this.switchView('history');
-        if (histPeriod) histPeriod.value = jumpPeriod;
-        if (histLine) histLine.value = workLine;
-        if (histType) histType.value = histTypeValue || '';
-        if (searchIn) searchIn.value = troubleLabel;
-        this.renderCommonFilterBadgeSlot?.('history');
-        this.renderHistory(troubleLabel.toLowerCase());
+    openWorkTimeTroubleHistory(troubleLabel, type = '', month = '') {
+        if (troubleLabel) this.openWorkTimeHistory(`内容: ${troubleLabel}`, { type, query: troubleLabel, month });
     }
 
     getWorkTimeHistoryTypeKey(history) {
@@ -603,112 +559,35 @@
         const period = document.getElementById('worktime-filter-period')?.value || 'this_month';
         const lineVal = document.getElementById('worktime-filter-line')?.value || 'all';
         const machines = store.getMachines(true);
-        const workTimeMachinesById = new Map(machines.map(m => [m.id, m]));
+        const workTimeMachinesById = new Map(machines.map(m => [String(m.id), m]));
         let records = this.filterHistoryByPeriod(store.getHistory({}).filter(h => !h.isManualGuide), period, 'worktime');
         records = this.filterWorkTimeRecordsByLine(records, lineVal, machines);
         records = records.filter(h => this.getWorkTimeHistoryTypeKey(h) === typeKey);
         return records.filter(h => {
             if (groupBy === 'category') {
-                const m = workTimeMachinesById.get(h.machineId);
-                const cat = (m && m.category) ? m.category : (h.machineCategory || 'その他');
+                const m = workTimeMachinesById.get(String(h.machineId));
+                const cat = this.getRecordedMachineCategory(h, m);
                 return cat === groupName;
             }
             return this.getWorkTimeRecordFacts(h).workers.includes(groupName);
         });
     }
 
-    openWorkTimeGroupedTroubleHistory(troubleLabel, histTypeValue, groupName, groupBy) {
+    openWorkTimeGroupedTroubleHistory(troubleLabel, type, groupName, groupBy) {
         if (!troubleLabel) return;
-
-        const workPeriod = document.getElementById('worktime-filter-period')?.value || 'this_month';
-        const jumpPeriod = 'all';
-        const workLine = document.getElementById('worktime-filter-line')?.value || 'all';
-        const histPeriod = document.getElementById('hist-filter-period');
-        const histLine = document.getElementById('hist-filter-line');
-        const histMachine = document.getElementById('hist-filter-machine');
-        const histType = document.getElementById('hist-filter-type');
-        const searchIn = document.getElementById('global-search');
-
-        if (histPeriod) histPeriod.value = jumpPeriod;
-        if (histLine) histLine.value = workLine;
-        if (histMachine) histMachine.value = '';
-        if (histType) histType.value = histTypeValue || '';
-        if (searchIn) searchIn.value = troubleLabel;
-        this.modelFilter = null;
-        this.workerFilter = groupBy === 'worker' ? groupName : null;
-        this.machineCategoryFilter = groupBy === 'category' ? groupName : null;
-        this.historyReturnContext = this.buildWorkTimeReturnContext(`${groupName}: ${troubleLabel}`);
-
-        this.switchView('history');
-        if (histPeriod) histPeriod.value = jumpPeriod;
-        if (histLine) histLine.value = workLine;
-        if (histType) histType.value = histTypeValue || '';
-        if (searchIn) searchIn.value = troubleLabel;
-        this.renderCommonFilterBadgeSlot?.('history');
-        this.renderHistory(troubleLabel.toLowerCase());
+        this.openWorkTimeHistory(`${groupName}: ${troubleLabel}`, {
+            type, query: troubleLabel, contentTitle: troubleLabel,
+            worker: groupBy === 'worker' ? groupName : null,
+            category: groupBy === 'category' ? groupName : null
+        });
     }
 
-    openWorkTimeMachineHistory(machineId) {
-        if (!machineId) return;
-
-        const workPeriod = document.getElementById('worktime-filter-period')?.value || 'this_month';
-        const jumpPeriod = 'all';
-        const workLine = document.getElementById('worktime-filter-line')?.value || 'all';
-        const histPeriod = document.getElementById('hist-filter-period');
-        const histLine = document.getElementById('hist-filter-line');
-        const histMachine = document.getElementById('hist-filter-machine');
-        const histType = document.getElementById('hist-filter-type');
-        const searchIn = document.getElementById('global-search');
-
-        if (histPeriod) histPeriod.value = jumpPeriod;
-        if (histLine) histLine.value = workLine;
-        if (histMachine) histMachine.value = machineId;
-        if (histType) histType.value = '';
-        if (searchIn) searchIn.value = '';
-        this.modelFilter = null;
-        this.workerFilter = null;
-        this.machineCategoryFilter = null;
-        this.historyReturnContext = this.buildWorkTimeReturnContext('機械別履歴');
-
-        this.switchView('history');
-        if (histPeriod) histPeriod.value = jumpPeriod;
-        if (histLine) histLine.value = workLine;
-        if (histMachine) histMachine.value = machineId;
-        if (histType) histType.value = '';
-        this.renderCommonFilterBadgeSlot?.('history');
-        this.renderHistory('');
+    openWorkTimeMachineHistory(machineId, month = '') {
+        if (machineId) this.openWorkTimeHistory('機械別履歴', { machineId, month });
     }
 
-    openWorkTimeMachineCategoryHistory(machineCategory) {
-        if (!machineCategory) return;
-
-        const workPeriod = document.getElementById('worktime-filter-period')?.value || 'this_month';
-        const jumpPeriod = 'all';
-        const workLine = document.getElementById('worktime-filter-line')?.value || 'all';
-        const histPeriod = document.getElementById('hist-filter-period');
-        const histLine = document.getElementById('hist-filter-line');
-        const histMachine = document.getElementById('hist-filter-machine');
-        const histType = document.getElementById('hist-filter-type');
-        const searchIn = document.getElementById('global-search');
-
-        if (histPeriod) histPeriod.value = jumpPeriod;
-        if (histLine) histLine.value = workLine;
-        if (histMachine) histMachine.value = '';
-        if (histType) histType.value = '';
-        if (searchIn) searchIn.value = '';
-        this.modelFilter = null;
-        this.workerFilter = null;
-        this.machineCategoryFilter = machineCategory;
-        this.historyReturnContext = this.buildWorkTimeReturnContext(`装置区分: ${machineCategory}`);
-
-        this.switchView('history');
-        if (histPeriod) histPeriod.value = jumpPeriod;
-        if (histLine) histLine.value = workLine;
-        if (histMachine) histMachine.value = '';
-        if (histType) histType.value = '';
-        if (searchIn) searchIn.value = '';
-        this.renderCommonFilterBadgeSlot?.('history');
-        this.renderHistory('');
+    openWorkTimeMachineCategoryHistory(category, month = '') {
+        if (category) this.openWorkTimeHistory(`装置区分: ${category}`, { category, month });
     }
 
     buildWorkTimeReturnContext(label) {
@@ -862,7 +741,7 @@
         let history = this.filterHistoryByPeriod(allHistory, period, 'worktime');
         const periodHistory = history.slice();
         const machines = store.getMachines(true);
-        const workTimeMachinesById = new Map(machines.map(m => [m.id, m]));
+        const workTimeMachinesById = new Map(machines.map(m => [String(m.id), m]));
 
         history = this.filterWorkTimeRecordsByLine(history, lineVal, machines);
         const lineHistory = history.slice();
@@ -880,13 +759,12 @@
         history.forEach(h => {
             const time = this.getWorkTimeRecordFacts(h).minutes;
             const isPeriodic = this.isPlannedHistory(h);
-            const m = workTimeMachinesById.get(h.machineId);
+            const m = workTimeMachinesById.get(String(h.machineId));
             
             // Get group key
             let groupKeys = [];
             if (currentGroupBy === 'category') {
-                let cat = (m && m.category) ? m.category : (h.machineCategory || 'その他');
-                groupKeys = [cat];
+                groupKeys = [this.getRecordedMachineCategory(h, m)];
             } else {
                 groupKeys = this.getWorkTimeRecordFacts(h).workers;
             }
@@ -1039,7 +917,7 @@
                             <td style="text-align:right; font-weight:800; color:var(--danger); font-size:0.85rem;">${this.getWorkTimeEvidenceButton ? this.getWorkTimeEvidenceButton(r, 'dokatei', r.avgDokatei, 'average') : r.avgDokatei}</td>
                             <td style="font-size:0.7rem; color:var(--text-light); line-height:1.4; padding:8px 4px; min-width:180px;">${currentGroupBy === 'worker' ? (r.topMachines || '-') : (r.topTroubles || '-')}</td>
                             <td style="text-align:center;">
-                                ${currentGroupBy === 'category' || isDrilledDown ? '-' : (r.isArchived ? '-' : `<button class="secondary-btn" style="padding:2px 8px; font-size:0.7rem;" onclick="app.archiveWorkerFromWorktime('${r.name}')">アーカイブ</button>`)}
+                                ${currentGroupBy === 'category' || isDrilledDown ? '-' : (r.isArchived ? '-' : `<button class="secondary-btn" style="padding:2px 8px; font-size:0.7rem;" onclick="app.archiveWorkerFromWorktime('${this.escapeHtml(this.escapeJs(r.name))}')">アーカイブ</button>`)}
                             </td>
                         </tr>
                         `;
@@ -1058,7 +936,7 @@
         card.style.display = 'block';
         const ctx = canvas.getContext('2d');
         const machines = store.getMachines(true);
-        const workTimeMachinesById = new Map(machines.map(m => [m.id, m]));
+        const workTimeMachinesById = new Map(machines.map(m => [String(m.id), m]));
 
         // Register plugin for labels (required for trend chart as well)
         if (typeof ChartDataLabels !== 'undefined') Chart.register(ChartDataLabels);
@@ -1080,7 +958,7 @@
         const lineVal = document.getElementById('worktime-filter-line')?.value || 'all';
         if (lineVal !== 'all') {
             history = history.filter(h => {
-                const m = workTimeMachinesById.get(h.machineId);
+                const m = workTimeMachinesById.get(String(h.machineId));
                 const l = h.lineNo || m?.lineNo;
                 return String(l) === String(lineVal);
             });
@@ -1089,8 +967,8 @@
             const q = MaintenanceStore.toHalfWidthLower(this.workTimeSearchQuery);
             if (this.workTimeGroupBy === 'category') {
                 history = history.filter(h => {
-                    const m = workTimeMachinesById.get(h.machineId);
-                    const cat = (m && m.category) ? m.category : (h.machineCategory || 'その他');
+                    const m = workTimeMachinesById.get(String(h.machineId));
+                    const cat = this.getRecordedMachineCategory(h, m);
                     return this.matchesWorkTimeGroupQuery(cat, q);
                 });
             } else {
@@ -1195,8 +1073,8 @@
             const labelMap = {};
             const machineIdMap = {};
             history.forEach(h => {
-                const m = workTimeMachinesById.get(h.machineId);
-                const cat = (m && m.category) ? m.category : (h.machineCategory || 'その他');
+                const m = workTimeMachinesById.get(String(h.machineId));
+                const cat = this.getRecordedMachineCategory(h, m);
                 
                 let key = '';
                 if (isDrilledDownTrend) {
@@ -1380,19 +1258,33 @@
         let history = store.getHistory({}).filter(h => !h.isManualGuide);
         history = this.filterHistoryByPeriod(history, period, 'worktime');
         
-        history = this.filterWorkTimeRecordsByLine(history, document.getElementById('worktime-filter-line')?.value || 'all', store.getMachines(true));
+        const machines = store.getMachines(true);
+        const workTimeMachinesById = new Map(machines.map(m => [String(m.id), m]));
+        history = this.filterWorkTimeRecordsByLine(history, document.getElementById('worktime-filter-line')?.value || 'all', machines);
         // 人名フィルタが行われている場合、その人を含む履歴のみに絞り込む
         if (this.workTimeSearchQuery) {
             const q = MaintenanceStore.toHalfWidthLower(this.workTimeSearchQuery);
             if (this.workTimeGroupBy === 'category') {
                 history = history.filter(h => {
-                    const m = store.getMachines(true).find(x => x.id === h.machineId);
-                    const cat = (m && m.category) ? m.category : (h.machineCategory || 'その他');
+                    const m = workTimeMachinesById.get(String(h.machineId));
+                    const cat = this.getRecordedMachineCategory(h, m);
                     return this.matchesWorkTimeGroupQuery(cat, q);
                 });
             } else {
                 history = history.filter(h => this.getWorkTimeRecordFacts(h).workers.some(w => this.matchesWorkTimeGroupQuery(store.isWorkerArchived(w) ? '旧作業者合計' : w, q)));
             }
+        }
+
+        const isCatMode = this.workTimeGroupBy === 'category';
+        const selectedGroup = this.workTimeDrillDownCategory;
+        const isDrilledDown = !!selectedGroup;
+        if (isDrilledDown) {
+            history = history.filter(h => {
+                const group = isCatMode
+                    ? this.getRecordedMachineCategory(h, workTimeMachinesById.get(String(h.machineId)))
+                    : this.getWorkTimeHistoryTypeLabel(this.getWorkTimeHistoryTypeKey(h));
+                return group === selectedGroup;
+            });
         }
 
         const ptData = history.filter(h => this.isPlannedHistory(h));
@@ -1408,19 +1300,11 @@
 
         if (total === 0) return alert('この期間のデータがありません');
 
-        const machines = store.getMachines(true);
-        const workTimeMachinesById = new Map(machines.map(m => [m.id, m]));
-        const isCatMode = this.workTimeGroupBy === 'category';
-        const isDrilledDown = !!this.workTimeDrillDownCategory;
-
         const getBreakdown = (list) => {
             const map = {};
             list.forEach(h => {
-                const m = workTimeMachinesById.get(h.machineId);
-                const mCat = h.machineCategory || m?.category || 'その他';
-                
-                // Filter if drilled down
-                if (isDrilledDown && mCat !== this.workTimeDrillDownCategory) return;
+                const m = workTimeMachinesById.get(String(h.machineId));
+                const mCat = this.getRecordedMachineCategory(h, m);
                 
                 const mName = m ? m.name : '不明';
                 
@@ -1440,7 +1324,7 @@
 
                 if (!map[label]) map[label] = { time: 0, workers: new Set(), troubles: {}, searchKey };
                 map[label].time += (this.getWorkTimeContribution(h));
-                (h.workers || []).forEach(w => map[label].workers.add(w.trim()));
+                this.splitWorkerText(h.workers).forEach(w => map[label].workers.add(w));
                 
                 // トラブル内容（作業内容）を集計
                 const taskContent = this.getHistoryDisplayText(h);
