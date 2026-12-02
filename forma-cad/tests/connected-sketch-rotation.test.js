@@ -1,16 +1,49 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {Vector3} from 'three';
+import {BoxGeometry,CylinderGeometry,LineSegments,Mesh,Vector3} from 'three';
+import {bodyEdges} from '../src/body-edges.js';
+import {solidReferencePoints} from '../src/reference-points.js';
 import {defaults,validateProject} from '../src/geometry.js';
 import {basisFor,worldPoint} from '../src/frames.js';
 import {pipeWorldPoints} from '../src/pipe-path.js';
 import {addSketchConstraint,assertSketchConstraints} from '../src/sketch-constraints.js';
 import {sketchPlaneTransform} from '../src/sketch-plane-transform.js';
 import {connectedMoveSources,sketchMoveCenter,transformConnectedSketch} from '../src/connected-sketch-move.js';
+import {alignedSketchMoveAngle,rebaseSketchMovePivot,sketchMovePickSources} from '../src/sketch-move-picking.js';
 
 const near=(a,b)=>assert.ok(a.distanceTo(b)<1e-7,JSON.stringify([a,b]));
 const zero=new Vector3();
 const custom={u:[1,0,0],v:[0,Math.SQRT1_2,Math.SQRT1_2],n:[0,-Math.SQRT1_2,Math.SQRT1_2]};
+test('changing pivot on a rotated and translated preview preserves every world point',()=>{
+  const {u,v,n}=basisFor({frame:custom}),old=sketchPlaneTransform(v.clone().multiplyScalar(8),u,n,36);
+  const chosen=u.clone().multiplyScalar(-5).addScaledVector(v,7).addScaledVector(n,3);
+  const {pivot,delta}=rebaseSketchMovePivot(old.matrix,chosen);
+  near(pivot.clone().add(delta),chosen);
+  const updated=sketchPlaneTransform(delta,pivot,n,36);
+  for(const point of [zero,u,v,chosen])near(point.clone().applyMatrix4(old.matrix),point.clone().applyMatrix4(updated.matrix));
+});
+test('edge alignment uses the sketch normal and nearest unoriented solution including across a full turn',()=>{
+  const {u,n}=basisFor({frame:custom}),target=u.clone().applyAxisAngle(n,30*Math.PI/180);
+  for(const targetSign of [1,-1]){
+    const edge=target.clone().multiplyScalar(targetSign);
+    assert(Math.abs(alignedSketchMoveAngle(u,edge,n,32,'parallel')-30)<1e-9);
+    assert(Math.abs(alignedSketchMoveAngle(u,edge,n,32,'perpendicular')-120)<1e-9);
+    assert(Math.abs(alignedSketchMoveAngle(u,edge,n,359,'parallel')-30)<1e-9);
+    assert(Math.abs(alignedSketchMoveAngle(u,edge,n.clone().negate(),-359,'parallel')+30)<1e-9);
+  }
+  assert.throws(()=>alignedSketchMoveAngle(n,u,n,0,'parallel'),/直線/);
+});
+test('pivot and edge candidates include true midpoints and centers only on the active plane',()=>{
+  const base={...defaults,kind:'sketch',plane:'XY',x:0,y:0,z:2,name:'線',profile:'line',width:10,angle:0};
+  const features=[base,{...base,name:'取付穴',profile:'circle',x:20,diameter:6},{...base,profile:'polyline',points:[[0,4],[1,5],[2,4]],arc:{endTangent:[1,0]}},{...base,name:'裏',z:3},{...base,name:'非表示',groupHidden:true}];
+  const options={features,meshes:[],basis:basisFor(base),offset:2,matrix:sketchPlaneTransform(new Vector3(3,4,0)).matrix};
+  const {points}=sketchMovePickSources({...options,pointsOnly:true});
+  assert(points.some(p=>p.name==='線の中点'&&p.point.join()=== '3,4,2'));
+  assert(points.some(p=>p.name==='取付穴の中心'&&p.point.join()=== '23,4,2'));
+  assert(!points.some(p=>/裏|非表示/.test(p.name)));
+  const {lines}=sketchMovePickSources({...options,pointsOnly:false});
+  assert.deepEqual(lines,[{a:[-2,4,2],b:[8,4,2],name:'線'}]);
+});
 for(const plane of ['XY','XZ','YZ','CUSTOM']){
   test('combined sketch move on '+plane,()=>{
     const placement={plane,...(plane==='CUSTOM'?{frame:custom}:{})};
@@ -53,6 +86,21 @@ test('a fixed pivot permits rotation while an incompatible direction constraint 
   const horizontal=addSketchConstraint([line],'horizontal',ref);
   assert.throws(()=>transformConnectedSketch(horizontal,horizontal,quarterTurn),/水平/);
   for(const invalid of [NaN,Infinity,-361,361])assert.throws(()=>sketchPlaneTransform(zero,zero,n,invalid),/角度/);
+});
+
+test('solid references give circular centers and full straight edges on the same plane',()=>{
+  function body(geometry,x){
+    const mesh=new Mesh(geometry),edges=bodyEdges(geometry);
+    mesh.add(new LineSegments(edges));mesh.userData.references=solidReferencePoints(geometry,edges);
+    mesh.position.x=x;return mesh;
+  }
+  const plate=body(new BoxGeometry(20,10,4),20),rim=body(new CylinderGeometry(4,4,4,64).rotateX(Math.PI/2),50);
+  const options={features:[],meshes:[plate,rim],basis:basisFor({plane:'XY'}),offset:2};
+  const {points}=sketchMovePickSources({...options,pointsOnly:true});
+  assert(points.some(({point})=>new Vector3(...point).distanceTo(new Vector3(50,0,2))<1e-6));
+  const {lines}=sketchMovePickSources({...options,pointsOnly:false});
+  assert.equal(lines.length,4);
+  for(const {a,b} of lines){assert.equal(a[2],2);assert.equal(b[2],2);assert([10,20].includes(new Vector3(...a).distanceTo(new Vector3(...b))));}
 });
 
 test('selection center and opposite face normals preserve the world rotation',()=>{

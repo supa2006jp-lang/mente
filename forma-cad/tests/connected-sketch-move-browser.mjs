@@ -81,6 +81,59 @@ try{
  await knob.focus();await knob.press('Enter');assert(await angle.evaluate(input=>input===document.activeElement));
  await turn(31);await p.mouse.up();assert.equal(Number(await angle.inputValue()),-30);
  await p.locator('#sketch-move-apply').click();await panel.waitFor({state:'hidden'});assertRotation(await save(),-30,backPivot,new THREE.Vector3());
+ const reference=fixture.features.find(f=>f.id==='distant');
+ const precision={...fixture,features:[...fixture.features,
+  {...reference,id:'hole-a',name:'取付穴A',profile:'circle',diameter:8,x:42,y:15},
+  {...reference,id:'hole-b',name:'取付穴B',profile:'circle',diameter:10,x:63,y:22},
+  {...reference,id:'nearby-center',name:'近接中心',profile:'circle',mode:'solid',diameter:1,wall:.15,x:63.8,y:22.2},
+  {...reference,id:'datum',name:'基準の斜辺',x:46,y:-14,width:26,angle:30}]};
+ await load(precision);await choose();await quick.click();
+ const pivotButton=p.locator('#sketch-move-pick-pivot'),edgesButton=p.locator('#sketch-move-pick-edges'),relation=p.locator('#sketch-move-alignment'),picks=p.locator('#sketch-move-picks');
+ const clickWorld=async xyz=>p.mouse.click(...await screen(xyz));
+ const closeTo=(actual,expected)=>assert(new THREE.Vector3(...actual).distanceTo(new THREE.Vector3(...expected))<1e-7,JSON.stringify({actual,expected}));
+ function previewPoint(coords,state){
+  const delta=new THREE.Vector3(...state.delta),anchor=new THREE.Vector3(...state.anchor).sub(delta);
+  return new THREE.Vector3(...coords).sub(anchor).applyAxisAngle(new THREE.Vector3(0,0,1),state.angle*Math.PI/180).add(anchor).add(delta).toArray();
+ }
+ await p.locator('#sketch-move-u').fill('5');await p.locator('#sketch-move-v').fill('-4');await angle.fill('20');
+ const initial=await moveState(),middle=previewPoint([0,10,3],initial),untouched=await save();
+ await pivotButton.click();await picks.waitFor();await clickWorld(middle);
+ assert(await picks.isHidden());closeTo((await moveState()).anchor,middle);
+ closeTo(previewPoint([15,20,3],await moveState()),previewPoint([15,20,3],initial));
+ await pivotButton.click();await clickWorld([-8,-9,3]);const freePixel=await screen((await moveState()).anchor),requestedPixel=await screen([-8,-9,3]);
+ assert(Math.hypot(freePixel[0]-requestedPixel[0],freePixel[1]-requestedPixel[1])<1);
+ await pivotButton.click();await clickWorld([63.8,22.2,3]);closeTo((await moveState()).anchor,[63.8,22.2,3]);
+ await pivotButton.click();await clickWorld([63,22,3]);const atHole=await moveState();
+ closeTo(atHole.anchor,[63,22,3]);assert.match(await anchorSelect.locator('option:checked').textContent(),/取付穴B/);
+ closeTo(previewPoint([15,20,3],atHole),previewPoint([15,20,3],initial));
+ await edgesButton.click();await clickWorld(previewPoint([0,8,3],atHole));await p.keyboard.press('Escape');
+ assert(await panel.isVisible());assert(await picks.isHidden());assert.deepEqual(await moveState(),atHole);
+ await edgesButton.click();await clickWorld(previewPoint([0,8,3],atHole));await clickWorld([46,-14,3]);
+ assert(await picks.isHidden());assert(Math.abs(Number(await angle.inputValue())+60)<1e-8);
+ await relation.selectOption('perpendicular');assert(Math.abs(Number(await angle.inputValue())-30)<1e-8);
+ await relation.selectOption('parallel');assert(Math.abs(Number(await angle.inputValue())+60)<1e-8);
+ await relation.selectOption('perpendicular');const aligned=await moveState();closeTo(aligned.anchor,atHole.anchor);closeTo(aligned.delta,atHole.delta);
+ await turn(32);assert(Math.abs((await moveState()).angle-aligned.angle)>10);
+ await p.keyboard.press('Escape');await p.mouse.up();assert(await panel.isVisible());assert.deepEqual(await moveState(),aligned);
+ const blue=await handle.boundingBox();await p.mouse.move(blue.x+blue.width/2,blue.y+blue.height/2);await p.mouse.down();
+ await p.mouse.move(...await screen([55,35,3]),{steps:6});assert.notDeepEqual((await moveState()).delta,aligned.delta);
+ await p.keyboard.press('Escape');await p.mouse.up();assert(await panel.isVisible());assert.deepEqual(await moveState(),aligned);
+ assert.deepEqual((await save()).features,untouched.features);
+ await p.locator('#sketch-move-apply').click();await panel.waitFor({state:'hidden'});
+ const positioned=await save();assert.deepEqual(positioned.features.slice(6),untouched.features.slice(6));
+ for(const [i,f] of untouched.features.slice(0,6).entries())pipeWorldPoints(f).forEach((v,j)=>closeTo(pipeWorldPoints(positioned.features[i])[j],previewPoint(v,aligned)));
+ await p.locator('#undo').click();assert.deepEqual((await save()).features,untouched.features);
+ await p.locator('#redo').click();assert.deepEqual((await save()).features,positioned.features);
+ await load(positioned);assert.deepEqual((await save()).features,positioned.features);
+ const plate={...reference,id:'bracket',name:'ブラケット',kind:'extrusion',profile:'rect',mode:'solid',x:48,y:5,z:-3,width:30,height:18,depth:6,angle:30,operation:'new',target:''};
+ const bore={...plate,id:'bore',name:'取付穴',profile:'circle',diameter:6,operation:'cut',target:'bracket',x:49,y:7};
+ await load({...fixture,features:[...fixture.features,plate,bore]});await choose();await quick.click();
+ await pivotButton.click();await clickWorld([49,7,3]);closeTo((await moveState()).anchor,[49,7,3]);
+ assert.match(await anchorSelect.locator('option:checked').textContent(),/中心/);
+ await edgesButton.click();await clickWorld([0,8,3]);assert(await picks.getByRole('button',{name:/ソリッドの直線辺/}).count()>=4);
+ await clickWorld([48-4.5,5+9*Math.cos(Math.PI/6),3]);assert(Math.abs(Number(await angle.inputValue())+60)<1e-7);
+ await relation.selectOption('perpendicular');assert(Math.abs(Number(await angle.inputValue())-30)<1e-7);
+ await p.locator('#sketch-move-cancel').click();
  const downstream=JSON.parse(await fs.readFile(dir+'downstream.forma.json','utf8'));await load(downstream);await choose([0,8,3]);await quick.click();await p.locator('#sketch-move-u').fill('10');await p.locator('#sketch-move-apply').click();await panel.waitFor({state:'hidden'});const updated=await save();assert.equal(updated.features.length,downstream.features.length);assert(Math.abs(updated.features.at(-1).region.outer[0][0]-downstream.features.at(-1).region.outer[0][0]-10)<1e-7);await p.locator('#undo').click();assert.deepEqual((await save()).features,downstream.features);
- assert.deepEqual(errors,[]);const proof={rotationKnobDrag:true,rotationBandDrag:true,translatedPivotFollows:true,angleUpdatedDuringDrag:true,angleSnapBypass:true,fineRotation:true,rotationPointerCancel:true,rotationAcross180:true,backViewDirection:true,keyboardAngleInput:true,combinedMoveAndRotation:true,rotateWithoutTranslation:true,rotationWithSnap:true,connectedChainAndCurves:true,toolbarAndQuickAction:true,zeroInitialDistance:true,gridIntersectionSnap:true,pointSnap:true,shiftDisablesSnap:true,previewImmutable:true,cancelRestores:true,dragReleaseDoesNotCommit:true,arrowConfirms:true,numericDecimals:true,dimensionExpression:true,oneUndoRedo:true,saveReload:true,curveRoot:true,canvasDrag:true,anchorSelectable:true,invalidInputRejected:true,customPlaneMove:true,downstreamReplayed:true,unrelatedUnchanged:true,cameraStable:true,errors};await fs.writeFile(dir+'browser-proof.json',JSON.stringify(proof,null,2));console.log(JSON.stringify(proof));
+ assert.deepEqual(errors,[]);const proof={clickedMidpoint:true,holeCenter:true,solidHoleAndEdge:true,pivotPreservesPose:true,parallelAndPerpendicular:true,escapeCancelsOnlyPickOrDrag:true,alignedUndoAndReload:true,rotationKnobDrag:true,rotationBandDrag:true,translatedPivotFollows:true,angleUpdatedDuringDrag:true,angleSnapBypass:true,fineRotation:true,rotationPointerCancel:true,rotationAcross180:true,backViewDirection:true,keyboardAngleInput:true,combinedMoveAndRotation:true,rotateWithoutTranslation:true,rotationWithSnap:true,connectedChainAndCurves:true,toolbarAndQuickAction:true,zeroInitialDistance:true,gridIntersectionSnap:true,pointSnap:true,shiftDisablesSnap:true,previewImmutable:true,cancelRestores:true,dragReleaseDoesNotCommit:true,arrowConfirms:true,numericDecimals:true,dimensionExpression:true,oneUndoRedo:true,saveReload:true,curveRoot:true,canvasDrag:true,anchorSelectable:true,invalidInputRejected:true,customPlaneMove:true,downstreamReplayed:true,unrelatedUnchanged:true,cameraStable:true,errors};await fs.writeFile(dir+'browser-proof.json',JSON.stringify(proof,null,2));console.log(JSON.stringify(proof));
 }catch(error){console.error(error);for(const p of browser.contexts().flatMap(c=>c.pages()).filter(p=>p.url().includes('127.0.0.1')||p.url().includes('github.io'))){await p.screenshot({path:dir+'failure.png'}).catch(()=>{});console.error(await p.locator('#sketch-move-error').textContent().catch(()=>''));console.error(await p.locator('#toast').textContent().catch(()=>''));}throw error;}finally{await browser.close();}

@@ -1496,7 +1496,7 @@ function performToolEscape(){
  if(assemblyController?.cancelDrag())return;
  if(channelResize?.cancelDrag())return;
  if(textSketchController?.active){textSketchController.close();return;}
- if(sketchMoveTool?.active){sketchMoveTool.cancel();return;}
+ if(sketchMoveTool?.active){sketchMoveTool.escape();return;}
  if(mirrorAxisDrag?.cancelInput())return;
  if(cancelExtrusionJoinConfirmation())return;
  if(moveTool?.escape())return;
@@ -4063,6 +4063,7 @@ sketchConstraintsController=createSketchConstraints({container:$('measurement'),
 }});
 const sketchMoveKernel=new KernelClient();
 sketchMoveTool=createSketchMoveTool({scene,camera,canvas:renderer.domElement,host,getFeatures:()=>features,getControls:()=>controls,getSketchObjects:()=>[...sketchGroup.children],getOverlays:()=>[regionGroup,sketchSelectionHighlight],getSnap:()=>({enabled:$('snap-enabled').checked,step:Number(host.dataset.sketchGridDisplayStep)||gridStep}),
+ getMeshes:()=>[...meshes.values()],
  getAngleSnap:()=>({enabled:$('line-angle-snap').checked,step:$('line-angle-step').value}),onCancelWork:()=>sketchMoveKernel.reset(),
  onStart:()=>{workspaceImprovements?.beforeModelChange();selectionPicker?.close();bodyDisplay?.stopExploded();closeSketchMirrorChoices();finishSketch(false);dropPreview();selected=null;stage='model';syncFields();$('measurement').hidden=true;},
  onClose:({original,sources})=>{if(features!==original)return;clearSketchSelection();for(const source of sources)selectedSketchSegments.set(source.id,new Set(sketchSegments(source).map(e=>e.index)));showSketchSelection();},

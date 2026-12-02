@@ -6,7 +6,7 @@ import {movePointGuide,drawMovePointGuide} from './move-point-guide.js';
 import {movePointKind} from './move-cursor.js';
 
 // The visible paths are also the hit targets, so highlighting and picking agree.
-export function moveAxisCandidates({meshes,occluders,lines=[],points=[],pointKinds=null,camera,width,height,pointLabel=ref=>(ref.a&&ref.b?'回転軸候補：':'回転中心候補：')+(ref.name||'点')}){
+export function moveAxisCandidates({meshes,occluders,lines=[],points=[],pointKinds=null,pointSpacing=12,camera,width,height,pointLabel=ref=>(ref.a&&ref.b?'回転軸候補：':'回転中心候補：')+(ref.name||'点'),lineLabel=(name,index)=>'回転軸候補：'+name+' '+(index+1)}){
  const ray=new THREE.Raycaster(),out=[],keys=new Set(),screenLines=new Map();ray.firstHitOnly=true;
  camera.updateMatrixWorld(true);for(const mesh of new Set([...meshes,...occluders])){mesh.updateMatrixWorld(true);accelerateMeshPicking(mesh);}
  const project=point=>{const p=point.clone().project(camera);return {x:(p.x+1)*width/2,y:(1-p.y)*height/2,z:p.z};};
@@ -24,7 +24,7 @@ export function moveAxisCandidates({meshes,occluders,lines=[],points=[],pointKin
   // At a silhouette the ray may graze a triangle. Coincident screen edges
   // still belong to the front-most axis, rather than the hidden rear edge.
   if(previous&&previous.depth<=depth)return;
-  const index=previous?.index??out.length,candidate={kind:'line',a,b,source,segments,label:'回転軸候補：'+(name||(axis?axis+'方向の辺':'斜めの辺'))+' '+(index+1)};
+  const index=previous?.index??out.length,candidate={kind:'line',a,b,source,segments,label:lineLabel(name||(axis?axis+'方向の辺':'斜めの辺'),index)};
   out[index]=candidate;screenLines.set(screenKey,{index,depth});
  }
  for(const mesh of meshes){
@@ -34,7 +34,7 @@ export function moveAxisCandidates({meshes,occluders,lines=[],points=[],pointKin
  for(const line of lines)addLine(new THREE.Vector3(...line.a),new THREE.Vector3(...line.b),'reference',line.name||'スケッチの直線');
  const placed=[];
  for(const ref of points.filter(ref=>!pointKinds||pointKinds.includes(movePointKind(ref))).sort((a,b)=>project(new THREE.Vector3(...a.point)).z-project(new THREE.Vector3(...b.point)).z)){
-  const point=new THREE.Vector3(...ref.point),screen=project(point);if(!visible(point,screen)||placed.some(p=>Math.hypot(p.x-screen.x,p.y-screen.y)<12))continue;placed.push(screen);
+  const point=new THREE.Vector3(...ref.point),screen=project(point);if(!visible(point,screen)||placed.some(p=>Math.hypot(p.x-screen.x,p.y-screen.y)<pointSpacing))continue;placed.push(screen);
   out.push({kind:'point',point,screen,ref,label:pointLabel(ref)});
  }
  return out;
@@ -55,7 +55,7 @@ export function nearestMoveAxis(candidates,x,y){
  return line;
 }
 
-export function createMoveAxisPicker({host,canvas,camera,getSources,getRevision=()=>'',onPick,onUpdate=()=>{},onHover=()=>{},getGuide=()=>null,palette=()=>({color:'#c27b00',hover:'#ff7900',fill:'#ffdb81'}),getCandidates=moveAxisCandidates,id='move-axis-candidates',dataset='moveAxis'}){
+export function createMoveAxisPicker({host,canvas,camera,getSources,getRevision=()=>'',onPick,nearestPointer=false,onUpdate=()=>{},onHover=()=>{},getGuide=()=>null,palette=()=>({color:'#c27b00',hover:'#ff7900',fill:'#ffdb81'}),getCandidates=moveAxisCandidates,id='move-axis-candidates',dataset='moveAxis'}){
  const ns='http://www.w3.org/2000/svg',layer=document.createElementNS(ns,'svg');layer.id=id;layer.style.cssText='position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:hidden;z-index:8;display:none';host.append(layer);
  let active=false,frame=null,signature='',candidates=[],hover=null,guideLayer=null,viewport=null;const visuals=new Map();
  const create=(type,attrs,parent=layer)=>{const el=document.createElementNS(ns,type);for(const [key,value]of Object.entries(attrs))el.setAttribute(key,value);parent.append(el);return el;};
@@ -63,8 +63,10 @@ export function createMoveAxisPicker({host,canvas,camera,getSources,getRevision=
  function highlight(candidate){if(hover===candidate)return;hover=candidate;const colors=palette();for(const [c,el]of visuals){el.setAttribute('stroke',c===candidate?colors.hover:colors.color);el.setAttribute('stroke-width',c===candidate?'4':'2.5');if(c.kind==='point')el.setAttribute('fill',c===candidate?colors.fill:'white');}host.dataset[dataset+'Hover']=candidate?.label||'';updateGuide();onHover(candidate);}
  function bind(el,c){el.setAttribute('role','button');el.setAttribute('tabindex','0');el.setAttribute('aria-label',c.label);el.style.pointerEvents='all';el.style.cursor='pointer';el.style.outline='none';create('title',{},el).textContent=c.label;
   if(c.kind==='point')el.dataset.point=JSON.stringify(c.point.toArray());
-  el.onpointerenter=()=>highlight(c);el.onpointerleave=()=>highlight(null);el.onfocus=()=>highlight(c);el.onblur=()=>highlight(null);
-  el.onpointerdown=e=>{e.preventDefault();e.stopPropagation();onPick(c);};el.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();onPick(c);}};
+  const underPointer=e=>{if(!nearestPointer)return c;const r=canvas.getBoundingClientRect();return nearestMoveAxis(candidates,e.clientX-r.left,e.clientY-r.top)||c;};
+  el.onpointerenter=e=>highlight(underPointer(e));if(nearestPointer)el.onpointermove=e=>highlight(underPointer(e));
+  el.onpointerleave=()=>highlight(null);el.onfocus=()=>highlight(c);el.onblur=()=>highlight(null);
+  el.onpointerdown=e=>{if(nearestPointer&&(e.button!==0||e.isPrimary===false))return;e.preventDefault();e.stopPropagation();onPick(underPointer(e));};el.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();onPick(c);}};
  }
  function render(){
   const focused=layer.contains(document.activeElement)?document.activeElement.getAttribute('data-point')||document.activeElement.getAttribute('aria-label'):null;
