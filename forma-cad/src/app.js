@@ -4066,7 +4066,7 @@ sketchMoveTool=createSketchMoveTool({scene,camera,canvas:renderer.domElement,hos
  onStart:()=>{workspaceImprovements?.beforeModelChange();selectionPicker?.close();bodyDisplay?.stopExploded();closeSketchMirrorChoices();finishSketch(false);dropPreview();selected=null;stage='model';syncFields();$('measurement').hidden=true;},
  onClose:({original,sources})=>{if(features!==original)return;clearSketchSelection();for(const source of sources)selectedSketchSegments.set(source.id,new Set(sketchSegments(source).map(e=>e.index)));showSketchSelection();},
  onApply:async(original,next,ids,isCurrent)=>{
-  const start=Math.min(...ids.map(id=>original.findIndex(f=>f.id===id)));for(const f of next.filter(f=>ids.includes(f.id)))validateFeature(f);
+  const start=next.findIndex((f,i)=>f.kind==='sketch'&&f!==original[i]);for(const f of next.filter(f=>ids.includes(f.id)))validateFeature(f);
   if(original.slice(start+1).some(f=>['cadop','extrusion'].includes(f.kind))){const result=await sketchMoveKernel.run(next,{type:'replay',before:original,start});if(!isCurrent()||features!==original)throw Error('モデルが変更されました。移動をやり直してください');next=result.features;}
   if(!isCurrent()||features!==original)throw Error('移動を中止しました');setProject(next);selected=null;stage='model';draftTouched=false;syncFields();for(const id of ids)selectedSketchSegments.set(id,new Set(sketchSegments(features.find(f=>f.id===id)).map(e=>e.index)));showSketchSelection();notify('つながる線・曲線 '+ids.length+' 要素を移動しました');
  }

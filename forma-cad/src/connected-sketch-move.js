@@ -1,8 +1,9 @@
 import * as THREE from 'three';
-import {solveSketchConstraints} from './sketch-constraints.js';
+import {constraintControlPoints,solveSketchConstraints} from './sketch-constraints.js';
 import {basisFor} from './frames.js';
 import {pipeWorldPoints} from './pipe-path.js';
 import {sketchEndpoints} from './sketch-endpoint.js';
+import {sketchPlaneTransform,transformSketchFeature} from './sketch-plane-transform.js';
 
 const EPS=1e-6;
 export function connectedMoveSources(features,reference){
@@ -24,11 +25,30 @@ export function sketchMoveReferences(sources){
  return refs;
 }
 
-// Lines/rectangles/circles store their center, whereas spline/polyline points
-// are absolute coordinates in their own plane. Translate both representations.
+export function sketchMoveCenter(sources,basis,offset){
+ const bounds=new THREE.Box2(),point=new THREE.Vector3();
+ for(const source of sources)for(const coords of pipeWorldPoints(source)){
+  point.fromArray(coords);
+  bounds.expandByPoint(new THREE.Vector2(point.dot(basis.u),point.dot(basis.v)));
+ }
+ if(bounds.isEmpty())return null;
+ const center=bounds.getCenter(new THREE.Vector2());
+ return basis.u.clone().multiplyScalar(center.x).addScaledVector(basis.v,center.y).addScaledVector(basis.n,offset);
+}
+
 export function translateConnectedSketch(features,sources,delta){
- const ids=new Set(sources.map(f=>f.id));if(!delta?.isVector3||!delta.toArray().every(Number.isFinite)||delta.length()>20000)throw Error('移動距離を確認してください');
- return solveSketchConstraints(features.map(f=>{if(!ids.has(f.id))return f;const next=structuredClone(f),b=basisFor(f);if(Math.abs(delta.dot(b.n))>EPS)throw Error('スケッチの面内で移動してください');next.x+=delta.x;next.y+=delta.y;next.z+=delta.z;if(next.points){const u=delta.dot(b.u),v=delta.dot(b.v);next.points=next.points.map(p=>[p[0]+u,p[1]+v]);}return next;}),{before:features});
+ return transformConnectedSketch(features,sources,sketchPlaneTransform(delta));
+}
+
+export function transformConnectedSketch(features,sources,transform){
+ const ids=new Set(sources.map(f=>f.id));
+ const next=features.map(f=>ids.has(f.id)?transformSketchFeature(f,transform):f);
+ // A vertex exactly on the pivot is also a driver. The solver must not move it to
+ // satisfy an incompatible horizontal/vertical constraint by bending the sketch.
+ const pins=transform.angle&&features.some(f=>f.sketchConstraints?.length)
+  ?sources.flatMap(f=>Array.from({length:constraintControlPoints(f)?.length||1},(_,index)=>({featureId:f.id,index})))
+  :[];
+ return solveSketchConstraints(next,{before:features,pins});
 }
 
 export function snapSketchMove({point,basis,offset,step,enabled,targets=[],project,tolerance=9}){

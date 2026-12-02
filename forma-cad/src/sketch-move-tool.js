@@ -1,14 +1,14 @@
 import * as THREE from 'three';
-import {constraintVertices,lockedConstraintVertices} from './sketch-constraints.js';
+import {sketchPlaneTransform} from './sketch-plane-transform.js';
 import {basisFor} from './frames.js';
 import {planeCoordinates} from './regions.js';
 import {makeSketchGeometry} from './geometry.js';
 import {sketchLine} from './sketch-line.js';
-import {connectedMoveSources,sketchMoveReferences,translateConnectedSketch,snapSketchMove} from './connected-sketch-move.js';
+import {connectedMoveSources,sketchMoveReferences,sketchMoveCenter,transformConnectedSketch,snapSketchMove} from './connected-sketch-move.js';
 import {draggablePanel} from './draggable-panel.js';
 
 export function createSketchMoveTool({scene,camera,canvas,host,getFeatures,getControls,getSketchObjects,getOverlays,getSnap,onStart,onApply,onClose,onCancelWork=()=>{}}){
- const panel=document.createElement('form');panel.id='sketch-move-panel';panel.className='workspace-panel';panel.hidden=true;panel.innerHTML='<p id="sketch-move-info"></p><label>吸着させる基準点<select id="sketch-move-anchor"></select></label><div class="workspace-actions"><label>作図面の横移動（mm）<input id="sketch-move-u" type="number" step="any" min="-10000" max="10000" value="0" required></label><label>作図面の縦移動（mm）<input id="sketch-move-v" type="number" step="any" min="-10000" max="10000" value="0" required></label></div><p class="hint">矢印か水色の線をドラッグ。基準点をグリッド交点・同じ面の端点へ吸着します。Shiftで吸着を一時解除。マウスを離しても未確定です。</p><p id="sketch-move-status" role="status"></p><p id="sketch-move-error" role="alert"></p><div class="workspace-actions"><button type="button" id="sketch-move-cancel">キャンセル</button><button type="submit" id="sketch-move-apply">確定</button></div>';
+ const panel=document.createElement('form');panel.id='sketch-move-panel';panel.className='workspace-panel';panel.hidden=true;panel.innerHTML='<p id="sketch-move-info"></p><label>基準点（移動・回転の中心）<select id="sketch-move-anchor"></select></label><div class="workspace-actions"><label>作図面の横移動（mm）<input id="sketch-move-u" type="number" step="any" min="-10000" max="10000" value="0" required></label><label>作図面の縦移動（mm）<input id="sketch-move-v" type="number" step="any" min="-10000" max="10000" value="0" required></label></div><label>回転角度（°）<input id="sketch-move-angle" type="number" step="any" min="-360" max="360" value="0" required></label><p class="hint">正の角度は作図面の表から見て反時計回りです。矢印や水色の線をドラッグすると基準点が交点・端点に吸着します。Shiftで吸着を一時解除できます。</p><p id="sketch-move-status" role="status"></p><p id="sketch-move-error" role="alert"></p><div class="workspace-actions"><button type="button" id="sketch-move-cancel">キャンセル</button><button type="submit" id="sketch-move-apply">確定</button></div>';
  host.parentElement.append(panel);draggablePanel(panel,'スケッチの移動');
  const handle=document.createElement('button');handle.id='sketch-move-handle';handle.type='button';handle.hidden=true;handle.innerHTML='↔<strong>＋決定</strong>';handle.title='ドラッグで移動・クリックで確定';host.parentElement.append(handle);
  const marker=document.createElement('div');marker.id='sketch-move-snap';marker.hidden=true;host.parentElement.append(marker);
@@ -18,34 +18,68 @@ export function createSketchMoveTool({scene,camera,canvas,host,getFeatures,getCo
  function pointAt(e){const rect=canvas.getBoundingClientRect();ray.setFromCamera(new THREE.Vector2((e.clientX-rect.left)/rect.width*2-1,1-(e.clientY-rect.top)/rect.height*2),camera);return ray.ray.intersectPlane(new THREE.Plane(session.basis.n,-session.offset),new THREE.Vector3());}
  function endDrag(){if(!drag)return;const previous=drag;drag=null;getControls().enabled=previous.controls;if(previous.owner.hasPointerCapture(previous.id))previous.owner.releasePointerCapture(previous.id);}
  function close(applied=false){if(!session)return;revision++;onCancelWork();endDrag();const s=session;session=null;busy=false;for(const [object,visible]of s.hidden)object.visible=visible;s.preview.traverse(o=>{o.geometry?.dispose();o.material?.dispose();});s.preview.removeFromParent();panel.hidden=handle.hidden=marker.hidden=true;delete host.dataset.sketchMove;delete host.dataset.sketchMoveSnap;onClose?.({applied,original:s.original,sources:s.sources});}
- function mark(delta,snap=null,writeInputs=true){
-  if(!session)return;if(session.positionLocked&&delta.length()>1e-8){if(writeInputs){q('u').value=Number(delta.dot(session.basis.u).toFixed(8));q('v').value=Number(delta.dot(session.basis.v).toFixed(8));}q('apply').disabled=true;q('error').textContent='位置固定を含むため移動できません。スケッチ拘束で位置固定を解除してください';q('status').textContent='固定した位置に保持しています';return;}q('apply').disabled=false;q('error').textContent='';session.delta.copy(delta);session.moving.position.copy(delta);session.snap=snap;
-  if(writeInputs){q('u').value=Number(delta.dot(session.basis.u).toFixed(8));q('v').value=Number(delta.dot(session.basis.v).toFixed(8));}
-  handle.dataset.snapped=String(!!snap);q('status').textContent=snap?'吸着：'+snap.name:'移動中：まだ確定していません';host.dataset.sketchMoveSnap=snap?.kind||'';
+ function mark(snap=null){
+  if(!session||busy)return;
+  const u=q('u').valueAsNumber,v=q('v').valueAsNumber,angle=q('angle').valueAsNumber;
+  const anchor=session.refs[Number(q('anchor').value)].point;
+  const delta=session.basis.u.clone().multiplyScalar(u).addScaledVector(session.basis.v,v);
+  try{
+   if(!Number.isFinite(u)||!Number.isFinite(v)||Math.abs(u)>10000||Math.abs(v)>10000)throw Error('移動量は−10000〜10000 mmで入力してください');
+   const transform=sketchPlaneTransform(delta,anchor,session.basis.n,angle);
+   const changed=!!transform.angle||delta.length()>=1e-9;
+   session.next=changed&&session.constrained?transformConnectedSketch(session.original,session.sources,transform):null;
+   session.transform=transform;
+   session.moving.matrix.copy(transform.matrix);
+   session.moving.matrixWorldNeedsUpdate=true;
+   session.anchor.copy(anchor);
+   session.delta.copy(delta);
+   session.angle=angle;
+   q('error').textContent='';
+   q('apply').disabled=false;
+  }catch(error){
+   q('error').textContent=error.message;
+   q('apply').disabled=true;
+   q('status').textContent='入力または拘束を確認してください';
+   session.snap=null;
+   handle.dataset.snapped='false';
+   host.dataset.sketchMoveSnap='';
+   update();
+   return;
+  }
+  session.snap=snap;
+  handle.dataset.snapped=String(!!snap);q('status').textContent=snap?'吸着：'+snap.name:'プレビュー中';host.dataset.sketchMoveSnap=snap?.kind||'';
   session.moving.traverse(o=>{if(o.material?.color&&o.material.color.getHex()!==0xffffff)o.material.color.setHex(snap?0x079568:0x078eac);});update();
  }
- function update(){if(!session)return;if(getFeatures()!==session.original){close();return;}const point=session.anchor.clone().add(session.delta),p=project(point);handle.hidden=p.z< -1||p.z>1;handle.style.left=Math.max(35,Math.min(host.clientWidth-35,p.x))+'px';handle.style.top=Math.max(40,Math.min(host.clientHeight-40,p.y))+'px';marker.hidden=!session.snap||handle.hidden;marker.style.left=p.x+'px';marker.style.top=p.y+'px';host.dataset.sketchMove=JSON.stringify({ids:session.sources.map(f=>f.id),anchor:point.toArray(),delta:session.delta.toArray(),snapped:session.snap?.kind||null});}
+ function update(){if(!session)return;if(getFeatures()!==session.original){close();return;}const point=session.anchor.clone().add(session.delta),p=project(point);handle.hidden=p.z< -1||p.z>1;handle.style.left=Math.max(35,Math.min(host.clientWidth-35,p.x))+'px';handle.style.top=Math.max(40,Math.min(host.clientHeight-40,p.y))+'px';marker.hidden=!session.snap||handle.hidden;marker.style.left=p.x+'px';marker.style.top=p.y+'px';host.dataset.sketchMove=JSON.stringify({ids:session.sources.map(f=>f.id),anchor:point.toArray(),delta:session.delta.toArray(),angle:session.angle,snapped:session.snap?.kind||null});}
  function start(reference){
   close();const original=getFeatures(),sources=connectedMoveSources(original,reference),refs=sketchMoveReferences(sources);if(!refs.length)throw Error('移動の基準点を取得できません');onStart?.();
   const source=sources.find(f=>f.id===reference.featureId)||sources[0],basis=basisFor(source),offset=planeCoordinates(source).offset,ids=new Set(sources.map(f=>f.id)),preview=new THREE.Group(),moving=new THREE.Group(),hidden=[];
+  moving.matrixAutoUpdate=false;
   for(const f of sources){moving.add(sketchLine(makeSketchGeometry(f),{color:0x078eac,order:10,depthTest:false}));const ghost=sketchLine(makeSketchGeometry(f),{color:0x9caeb8,order:5});ghost.traverse(o=>{if(o.material){o.material.transparent=true;o.material.opacity*=.45;}});preview.add(ghost);}preview.add(moving);scene.add(preview);
   for(const object of [...getSketchObjects().filter(o=>ids.has(o.userData.featureId)),...getOverlays().filter(Boolean)]){hidden.push([object,object.visible]);object.visible=false;}
   const targets=sketchMoveReferences(original.filter(f=>f.kind==='sketch'&&!f.groupHidden&&!ids.has(f.id)&&f.profile!=='point')).concat(original.filter(f=>f.kind==='sketch'&&!f.groupHidden&&f.profile==='point').map(f=>({point:new THREE.Vector3(f.x,f.y,f.z),name:'スケッチ点'})));
   let anchorIndex=0;if(reference.point){const hit=new THREE.Vector3(...reference.point);anchorIndex=refs.reduce((best,r,i)=>r.point.distanceToSquared(hit)<refs[best].point.distanceToSquared(hit)?i:best,0);}
-  const locked=lockedConstraintVertices(original),positionLocked=sources.some(f=>constraintVertices(f)?.some((_,index)=>locked.has(JSON.stringify([f.id,index]))));session={original,sources,basis,offset,preview,moving,hidden,refs,targets,anchor:refs[anchorIndex].point.clone(),delta:new THREE.Vector3(),snap:null,reference:{...source,offset},positionLocked};
-  q('anchor').replaceChildren(...refs.map((r,i)=>new Option(r.name,i)));q('anchor').value=anchorIndex;q('info').textContent='つながる線・曲線 '+sources.length+' 要素をまとめて移動します';q('error').textContent='';q('apply').disabled=false;for(const field of panel.querySelectorAll('input,select'))field.disabled=false;panel.hidden=false;mark(new THREE.Vector3());
+  const center=sketchMoveCenter(sources,basis,offset);
+  if(center&&!refs.some(r=>r.point.distanceToSquared(center)<1e-12))refs.push({name:'選択全体の中心',point:center});
+  const constrained=original.some(f=>f.sketchConstraints?.length||f.sketchMirrorLink?.enabled);
+  session={original,sources,basis,offset,preview,moving,hidden,refs,targets,anchor:refs[anchorIndex].point.clone(),delta:new THREE.Vector3(),angle:0,snap:null,reference:{...source,offset},constrained};
+  q('anchor').replaceChildren(...refs.map((r,i)=>new Option(r.name,i)));q('anchor').value=anchorIndex;
+  q('info').textContent='つながる線・曲線 '+sources.length+' 要素';
+  for(const field of panel.querySelectorAll('input'))field.value='0';
+  for(const field of panel.querySelectorAll('input,select'))field.disabled=false;
+  handle.disabled=false;panel.hidden=false;mark();
  }
- q('anchor').onchange=()=>{if(!session||busy)return;session.anchor.copy(session.refs[Number(q('anchor').value)].point);mark(session.delta);};
- for(const name of ['u','v'])q(name).addEventListener('input',()=>{if(!session||busy)return;const u=Number(q('u').value),v=Number(q('v').value);if(!q('u').value||!q('v').value||!Number.isFinite(u)||!Number.isFinite(v)||Math.abs(u)>10000||Math.abs(v)>10000){q('error').textContent='移動量は−10000〜10000 mmで入力してください';q('apply').disabled=true;return;}q('apply').disabled=false;q('error').textContent='';mark(session.basis.u.clone().multiplyScalar(u).addScaledVector(session.basis.v,v),null,false);});
+ q('anchor').onchange=()=>mark();
+ for(const name of ['u','v','angle'])q(name).addEventListener('input',()=>mark());
  async function apply(){
-  if(!session||busy||q('apply').disabled)return;const s=session,request=++revision;if(s.delta.length()<1e-9){close();return;}busy=true;q('apply').disabled=true;for(const field of panel.querySelectorAll('input,select'))field.disabled=true;handle.disabled=true;q('error').textContent='後続の形状を更新しています…';
-  try{const next=translateConnectedSketch(s.original,s.sources,s.delta);await onApply(s.original,next,s.sources.map(f=>f.id),()=>session===s&&request===revision);if(session===s)close(true);}
+  if(!session||busy||q('apply').disabled)return;const s=session,request=++revision;if(s.delta.length()<1e-9&&!s.transform.angle){close();return;}busy=true;q('apply').disabled=true;for(const field of panel.querySelectorAll('input,select'))field.disabled=true;handle.disabled=true;q('error').textContent='後続の形状を更新しています…';
+  try{const next=s.next||transformConnectedSketch(s.original,s.sources,s.transform);await onApply(s.original,next,s.sources.map(f=>f.id),()=>session===s&&request===revision);if(session===s)close(true);}
   catch(error){if(session===s&&request===revision)q('error').textContent=error.message;}
   finally{if(session===s){busy=false;q('apply').disabled=false;for(const field of panel.querySelectorAll('input,select'))field.disabled=false;}handle.disabled=false;}
  }
  panel.onsubmit=e=>{e.preventDefault();apply();};q('cancel').onclick=()=>close();handle.onclick=e=>{e.preventDefault();if(!suppress)apply();suppress=false;};
  function down(e,owner){if(!session||busy||e.button!==0)return;const point=pointAt(e);if(!point)return;e.preventDefault();e.stopImmediatePropagation();document.activeElement?.blur();suppress=false;drag={id:e.pointerId,owner,start:point,delta:session.delta.clone(),x:e.clientX,y:e.clientY,moved:false,controls:getControls().enabled};getControls().enabled=false;owner.setPointerCapture(e.pointerId);}
- function move(e){if(!session||!drag||e.pointerId!==drag.id)return;e.preventDefault();e.stopImmediatePropagation();if(!drag.moved&&Math.hypot(e.clientX-drag.x,e.clientY-drag.y)<4)return;const point=pointAt(e);if(!point)return;drag.moved=true;suppress=true;const delta=drag.delta.clone().add(point.sub(drag.start)),raw=session.anchor.clone().add(delta),snap=snapSketchMove({point:raw,basis:session.basis,offset:session.offset,...getSnap(),enabled:getSnap().enabled&&!e.shiftKey,targets:session.targets,project});const corrected=snap.point.sub(session.anchor);if(Math.abs(corrected.dot(session.basis.u))>10000||Math.abs(corrected.dot(session.basis.v))>10000)return;mark(corrected,snap.kind?snap:null);}
+ function move(e){if(!session||!drag||e.pointerId!==drag.id)return;e.preventDefault();e.stopImmediatePropagation();if(!drag.moved&&Math.hypot(e.clientX-drag.x,e.clientY-drag.y)<4)return;const point=pointAt(e);if(!point)return;drag.moved=true;suppress=true;const delta=drag.delta.clone().add(point.sub(drag.start)),raw=session.anchor.clone().add(delta),snap=snapSketchMove({point:raw,basis:session.basis,offset:session.offset,...getSnap(),enabled:getSnap().enabled&&!e.shiftKey,targets:session.targets,project});const corrected=snap.point.sub(session.anchor);if(Math.abs(corrected.dot(session.basis.u))>10000||Math.abs(corrected.dot(session.basis.v))>10000)return;q('u').value=Number(corrected.dot(session.basis.u).toFixed(8));q('v').value=Number(corrected.dot(session.basis.v).toFixed(8));mark(snap.kind?snap:null);}
  handle.addEventListener('pointerdown',e=>down(e,handle));handle.addEventListener('pointermove',move);for(const name of ['pointerup','pointercancel','lostpointercapture'])handle.addEventListener(name,e=>{if(drag?.id===e.pointerId){e.stopPropagation();endDrag();}});
  document.addEventListener('pointerdown',e=>{if(session&&e.target===canvas&&e.button===0)down(e,canvas);},true);
  document.addEventListener('pointermove',e=>{if(session&&e.target===canvas)move(e);},true);

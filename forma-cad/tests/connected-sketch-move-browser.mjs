@@ -25,6 +25,30 @@ try{
  await load();await choose();await quick.click();await p.locator('#sketch-move-anchor').selectOption('1');await dragTo([10,30,3]);state=JSON.parse(await host.getAttribute('data-sketch-move'));assert.deepEqual(state.delta,[10,10,0]);await p.locator('#sketch-move-cancel').click();
  await quick.click();await p.mouse.move(...await screen([0,12,3]));await p.mouse.down();await p.mouse.move(...await screen([10,22,3]),{steps:8});await p.mouse.up();state=JSON.parse(await host.getAttribute('data-sketch-move'));assert.deepEqual(state.delta,[10,10,0]);assert(await panel.isVisible());await p.locator('#sketch-move-apply').click();await panel.waitFor({state:'hidden'});movedBy(await save(),[10,10,0]);
  const custom=JSON.parse(await fs.readFile(dir+'custom.forma.json','utf8'));await load(custom);await choose([Math.SQRT1_2*3,8,Math.SQRT1_2*3]);await quick.click();await p.locator('#sketch-move-u').fill('');assert(await p.locator('#sketch-move-apply').isDisabled());await p.locator('#sketch-move-u').fill('5');await p.locator('#sketch-move-v').fill('-3');await p.locator('#sketch-move-apply').click();await panel.waitFor({state:'hidden'});const customMoved=await save();assert(Math.abs(customMoved.features[0].x-custom.features[0].x-5*Math.SQRT1_2)<1e-8);assert(Math.abs(customMoved.features[0].z-custom.features[0].z+5*Math.SQRT1_2)<1e-8);assert(Math.abs(customMoved.features[0].y-custom.features[0].y+3)<1e-8);
+ const angle=p.locator('#sketch-move-angle'),anchorSelect=p.locator('#sketch-move-anchor');
+ const moveState=async()=>JSON.parse(await host.getAttribute('data-sketch-move'));
+ await load();await choose();await quick.click();assert.equal(await angle.inputValue(),'0');
+ await angle.fill('361');assert(await p.locator('#sketch-move-apply').isDisabled());
+ await angle.fill('45');await anchorSelect.selectOption({label:'選択全体の中心'});const pivot=new THREE.Vector3(...(await moveState()).anchor);
+ assert.deepEqual((await save()).features,baseline.features);
+ await p.keyboard.press('Escape');await panel.waitFor({state:'hidden'});assert.deepEqual((await save()).features,baseline.features);
+ function assertRotation(doc,degrees,center,delta){
+  for(const [i,f] of baseline.features.slice(0,6).entries()){
+   const points=pipeWorldPoints(doc.features[i]);assert.equal(points.length,pipeWorldPoints(f).length);
+   pipeWorldPoints(f).forEach((xyz,j)=>{
+    const expected=new THREE.Vector3(...xyz).sub(center).applyAxisAngle(new THREE.Vector3(0,0,1),degrees*Math.PI/180).add(center).add(delta);
+    assert(expected.distanceTo(new THREE.Vector3(...points[j]))<1e-7,f.id);
+   });
+  }
+  assert.deepEqual(doc.features.slice(6),baseline.features.slice(6));
+ }
+ await quick.click();await anchorSelect.selectOption({label:'選択全体の中心'});await angle.fill('-32.5');
+ await p.locator('#sketch-move-u').fill('5.25');await p.locator('#sketch-move-v').fill('-2');await angle.press('Enter');await panel.waitFor({state:'hidden'});
+ const combined=await save();assertRotation(combined,-32.5,pivot,new THREE.Vector3(5.25,-2,0));
+ await p.locator('#undo').click();assert.deepEqual((await save()).features,baseline.features);await p.locator('#redo').click();assert.deepEqual((await save()).features,combined.features);
+ await load(combined);assert.deepEqual((await save()).features,combined.features);
+ await load();await choose();await p.locator('#move-tool').click();const endpoint=new THREE.Vector3(...(await moveState()).anchor);
+ await angle.fill('90');await p.locator('#sketch-move-apply').click();await panel.waitFor({state:'hidden'});assertRotation(await save(),90,endpoint,new THREE.Vector3());
  const downstream=JSON.parse(await fs.readFile(dir+'downstream.forma.json','utf8'));await load(downstream);await choose([0,8,3]);await quick.click();await p.locator('#sketch-move-u').fill('10');await p.locator('#sketch-move-apply').click();await panel.waitFor({state:'hidden'});const updated=await save();assert.equal(updated.features.length,downstream.features.length);assert(Math.abs(updated.features.at(-1).region.outer[0][0]-downstream.features.at(-1).region.outer[0][0]-10)<1e-7);await p.locator('#undo').click();assert.deepEqual((await save()).features,downstream.features);
  assert.deepEqual(errors,[]);const proof={connectedChainAndCurves:true,toolbarAndQuickAction:true,zeroInitialDistance:true,gridIntersectionSnap:true,pointSnap:true,shiftDisablesSnap:true,previewImmutable:true,cancelRestores:true,dragReleaseDoesNotCommit:true,arrowConfirms:true,numericDecimals:true,dimensionExpression:true,oneUndoRedo:true,saveReload:true,curveRoot:true,canvasDrag:true,anchorSelectable:true,invalidInputRejected:true,customPlaneMove:true,downstreamReplayed:true,unrelatedUnchanged:true,cameraStable:true,errors};await fs.writeFile(dir+'browser-proof.json',JSON.stringify(proof,null,2));console.log(JSON.stringify(proof));
 }catch(error){console.error(error);for(const p of browser.contexts().flatMap(c=>c.pages()).filter(p=>p.url().includes('127.0.0.1')||p.url().includes('github.io'))){await p.screenshot({path:dir+'failure.png'}).catch(()=>{});console.error(await p.locator('#sketch-move-error').textContent().catch(()=>''));console.error(await p.locator('#toast').textContent().catch(()=>''));}throw error;}finally{await browser.close();}
