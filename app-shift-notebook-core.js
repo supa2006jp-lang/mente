@@ -3595,8 +3595,8 @@
             const marks = this.expandShiftPhotoCompareMarkImageRefs(parsedMarks);
             return marks.map(mark => ({
                 mode: ['circle', 'triangle', 'arrow', 'dimension', 'rect', 'table', 'text', 'boxedText', 'callout', 'number', 'xmark', 'freehand', 'polyline', 'mosaic', 'image', 'video'].includes(mark.mode) ? mark.mode : 'circle',
-                x: Math.max(0, Math.min(100, Number(mark.x) || 0)),
-                y: Math.max(0, Math.min(100, Number(mark.y) || 0)),
+                x: Number.isFinite(Number(mark.x)) ? Number(mark.x) : 0,
+                y: Number.isFinite(Number(mark.y)) ? Number(mark.y) : 0,
                 size: Math.max(24, Math.min(this.getShiftPhotoCompareMarkSizeMax(mark.mode), Number(mark.size) || 56)),
                 angle: Math.max(0, Math.min(360, Number(mark.angle) || 0)),
                 stretch: Math.max(mark.mode === 'mosaic' || ['arrow', 'dimension'].includes(mark.mode) ? 0.05 : 0.5, Math.min(mark.mode === 'mosaic' ? 12 : (['arrow', 'dimension'].includes(mark.mode) ? 1000 : 5), Number(mark.stretch) || 1)),
@@ -3659,7 +3659,8 @@
                 flipY: mark.flipY === -1 || mark.flipY === '-1' ? -1 : 1,
                 font: this.getShiftPhotoCompareSafeFont(mark.font),
                 anchor: mark.anchor === 'left' ? 'left' : 'center',
-                textAlign: ['left', 'center', 'right'].includes(mark.textAlign || '') ? mark.textAlign : (['text', 'boxedText', 'callout'].includes(mark.mode) ? 'center' : 'left'),
+                textAlign: ['left', 'center', 'right'].includes(mark.textAlign || '') ? mark.textAlign
+                    : (mark.anchor !== 'left' && ['text', 'boxedText', 'callout'].includes(mark.mode) ? 'center' : 'left'),
                 textVertical: ['top', 'middle', 'bottom'].includes(mark.textVertical || '') ? mark.textVertical : 'middle',
                 fillColor: /^#[0-9a-f]{6}$/i.test(mark.fillColor || '') ? mark.fillColor : (mark.mode === 'boxedText' ? '#fff7fb' : (mark.mode === 'image' ? '#ffffff' : '#fff3a3')),
                 fillWithBorder: mark.fillWithBorder === true || mark.fillWithBorder === '1',
@@ -3721,8 +3722,10 @@
                 animationRoundTripCount: this.normalizeShiftPhotoCompareAnimationRoundTripCount(mark.animationRoundTripCount),
                 animationMotion: mark.animationMotion === true || mark.animationMotion === '1' ? '1' : '',
                 speechEnabled: mark.speechEnabled === false || mark.speechEnabled === '0' ? '0' : '1',
-                animationEndX: Number.isFinite(Number(mark.animationEndX)) ? Math.max(-50, Math.min(150, Number(mark.animationEndX))) : '',
-                animationEndY: Number.isFinite(Number(mark.animationEndY)) ? Math.max(-50, Math.min(150, Number(mark.animationEndY))) : '',
+                animationEndX: this.getShiftPhotoCompareAnimationNumber(mark.animationEndX),
+                animationEndY: this.getShiftPhotoCompareAnimationNumber(mark.animationEndY),
+                animationEndImageX: this.getShiftPhotoCompareAnimationNumber(mark.animationEndImageX),
+                animationEndImageY: this.getShiftPhotoCompareAnimationNumber(mark.animationEndImageY),
                 animationEndSize: Number.isFinite(Number(mark.animationEndSize)) ? Math.max(8, Math.min(1400, Number(mark.animationEndSize))) : '',
                 animationEndAngle: Number.isFinite(Number(mark.animationEndAngle)) ? Math.max(0, Math.min(360, Number(mark.animationEndAngle))) : '',
                 animationEndStretch: Number.isFinite(Number(mark.animationEndStretch)) ? Math.max(0.05, Math.min(1000, Number(mark.animationEndStretch))) : '',
@@ -3730,22 +3733,17 @@
                 wrapWidth: Math.max(0, Number(mark.wrapWidth) || 0),
                 wrapHeight: Math.max(0, Number(mark.wrapHeight) || 0),
                 ...(Array.isArray(mark.photoFrames) && mark.photoFrames.length ? { photoFrames: mark.photoFrames } : {}),
+                ...(Number.isInteger(mark.anchorPhotoIndex) && mark.anchorPhotoIndex >= 0 ? { anchorPhotoIndex: mark.anchorPhotoIndex } : {}),
                 ...(mark.mode === 'mosaic' && Number.isInteger(mark.mosaicPhotoIndex) && mark.mosaicPhotoIndex >= 0
                     ? { mosaicPhotoIndex: mark.mosaicPhotoIndex } : {}),
-                imageX: mark.imageX !== null && mark.imageX !== '' && Number.isFinite(Number(mark.imageX)) ? Math.max(-20, Math.min(120, Number(mark.imageX))) : null,
-                imageY: mark.imageY !== null && mark.imageY !== '' && Number.isFinite(Number(mark.imageY)) ? Math.max(-20, Math.min(120, Number(mark.imageY))) : null,
+                imageX: mark.imageX !== null && mark.imageX !== '' && Number.isFinite(Number(mark.imageX)) ? Number(mark.imageX) : null,
+                imageY: mark.imageY !== null && mark.imageY !== '' && Number.isFinite(Number(mark.imageY)) ? Number(mark.imageY) : null,
                 imageDisplayWidth: Math.max(0, Number(mark.imageDisplayWidth) || 0),
                 imageDisplayHeight: Math.max(0, Number(mark.imageDisplayHeight) || 0),
-                imagePoints: Array.isArray(mark.imagePoints) ? mark.imagePoints.map(point => ({
-                    x: Math.max(-20, Math.min(120, Number(point.x) || 0)),
-                    y: Math.max(-20, Math.min(120, Number(point.y) || 0))
-                })).slice(0, 500) : [],
+                imagePoints: this.getShiftPhotoComparePathPoints(mark.imagePoints),
                 pages: this.getShiftPhotoComparePagedMarkModes().includes(mark.mode) ? this.normalizeShiftPhotoCompareMarkPages(mark) : [],
                 currentPage: Math.max(0, Math.min(98, Math.round(Number(mark.currentPage) || 0))),
-                points: Array.isArray(mark.points) ? mark.points.map(point => ({
-                    x: Math.max(0, Math.min(100, Number(point.x) || 0)),
-                    y: Math.max(0, Math.min(100, Number(point.y) || 0))
-                })).slice(0, 500) : []
+                points: this.getShiftPhotoComparePathPoints(mark.points)
             }));
         } catch {
             return [];
@@ -4487,10 +4485,7 @@
     }
 
     getShiftPhotoComparePolylineVisiblePoints(pointsValue = [], options = {}) {
-        const points = (Array.isArray(pointsValue) ? pointsValue : []).map(point => ({
-            x: Math.max(0, Math.min(100, Number(point.x) || 0)),
-            y: Math.max(0, Math.min(100, Number(point.y) || 0))
-        }));
+        const points = this.getShiftPhotoComparePathPoints(pointsValue);
         if (points.length < 2) return points;
         const width = Math.max(1, Number(options.width) || 1);
         const height = Math.max(1, Number(options.height) || 1);
@@ -4966,10 +4961,7 @@
 
     normalizeShiftPhotoComparePolylineIntersections(points = []) {
         if (!Array.isArray(points) || points.length < 4) return Array.isArray(points) ? points.map(point => ({ ...point })) : [];
-        const safePoints = points.map(point => ({
-            x: Math.max(0, Math.min(100, Number(point?.x) || 0)),
-            y: Math.max(0, Math.min(100, Number(point?.y) || 0))
-        }));
+        const safePoints = this.getShiftPhotoComparePathPoints(points);
         const insertions = Array.from({ length: safePoints.length - 1 }, () => []);
         const epsilon = 0.0001;
         for (let leftIndex = 0; leftIndex < safePoints.length - 1; leftIndex += 1) {
@@ -5357,8 +5349,8 @@
 
     getShiftPhotoCompareMarkHtml(mark = {}) {
         const mode = ['circle', 'triangle', 'arrow', 'dimension', 'rect', 'table', 'text', 'boxedText', 'callout', 'number', 'xmark', 'freehand', 'polyline', 'mosaic', 'image', 'video'].includes(mark.mode) ? mark.mode : 'circle';
-        const x = Math.max(0, Math.min(100, Number(mark.x) || 0));
-        const y = Math.max(0, Math.min(100, Number(mark.y) || 0));
+        const x = Number.isFinite(Number(mark.x)) ? Number(mark.x) : 0;
+        const y = Number.isFinite(Number(mark.y)) ? Number(mark.y) : 0;
         const size = Math.max(24, Math.min(this.getShiftPhotoCompareMarkSizeMax(mode), Number(mark.size) || 56));
         const angle = Math.max(0, Math.min(360, Number(mark.angle) || 0));
         const stretch = Math.max(mode === 'mosaic' || ['arrow', 'dimension'].includes(mode) ? 0.05 : 0.5, Math.min(mode === 'mosaic' ? 12 : (['arrow', 'dimension'].includes(mode) ? 1000 : 5), Number(mark.stretch) || 1));
@@ -5498,14 +5490,11 @@
         const fontFamily = this.getShiftPhotoCompareFontFamily(font);
         const wrapWidth = Math.max(0, Number(mark.wrapWidth) || 0);
         const wrapHeight = Math.max(0, Number(mark.wrapHeight) || 0);
-        const imageX = mark.imageX !== null && mark.imageX !== '' && Number.isFinite(Number(mark.imageX)) ? Math.max(-20, Math.min(120, Number(mark.imageX))) : null;
-        const imageY = mark.imageY !== null && mark.imageY !== '' && Number.isFinite(Number(mark.imageY)) ? Math.max(-20, Math.min(120, Number(mark.imageY))) : null;
+        const imageX = mark.imageX !== null && mark.imageX !== '' && Number.isFinite(Number(mark.imageX)) ? Number(mark.imageX) : null;
+        const imageY = mark.imageY !== null && mark.imageY !== '' && Number.isFinite(Number(mark.imageY)) ? Number(mark.imageY) : null;
         const imageDisplayWidth = Math.max(0, Number(mark.imageDisplayWidth) || 0);
         const imageDisplayHeight = Math.max(0, Number(mark.imageDisplayHeight) || 0);
-        let points = Array.isArray(mark.points) ? mark.points.map(point => ({
-            x: Math.max(0, Math.min(100, Number(point.x) || 0)),
-            y: Math.max(0, Math.min(100, Number(point.y) || 0))
-        })).slice(0, 500) : [];
+        let points = this.getShiftPhotoComparePathPoints(mark.points);
         if (mode === 'polyline') {
             points = this.normalizeShiftPhotoComparePolylineIntersections(points);
             polylineRegionFills = this.reconcileShiftPhotoComparePolylineRegionFills(points, polylineRegionFills, {
@@ -5536,7 +5525,9 @@
         const outlineStyle = `--outer-outline-color:${this.escapeHtml(outerOutlineColor)}; --inner-outline-color:${this.escapeHtml(innerOutlineColor)};`;
         const mosaicAnchor = mode === 'mosaic' && Number.isInteger(mark.mosaicPhotoIndex) && mark.mosaicPhotoIndex >= 0
             ? ` data-mosaic-photo-index="${mark.mosaicPhotoIndex}"` : '';
-        const common = `data-mode="${mode}"${mosaicAnchor} data-size="${size}" data-angle="${angle}" data-stretch="${stretch}" data-stretch-y="${stretchY}" data-stroke="${stroke}" data-boxed-border-width="${boxedBorderWidth}" data-callout-border-width="${calloutBorderWidth}" data-outline="${outline ? '1' : '0'}" data-inner-outline="${innerOutline ? '1' : '0'}" data-outer-outline-width="${outerOutlineWidth}" data-inner-outline-width="${innerOutlineWidth}" data-outer-outline-color="${this.escapeHtml(outerOutlineColor)}" data-inner-outline-color="${this.escapeHtml(innerOutlineColor)}" data-outer-outline-blur="${outerOutlineBlur ? '1' : '0'}" data-text-effect="${this.escapeHtml(textEffect)}" data-dashed="${dashed ? '1' : '0'}" data-arrow-head-hidden="${arrowHeadHidden ? '1' : '0'}" data-polyline-start-arrow="${polylineStartArrow ? '1' : '0'}" data-polyline-end-arrow="${polylineEndArrow ? '1' : '0'}" data-polyline-arrow-points="${this.escapeHtml(JSON.stringify(polylineArrowPoints))}" data-table-rows="${tableRows}" data-table-cols="${tableCols}" data-table-rounded="${tableRounded ? '1' : '0'}" data-table-cell-width="${tableCellWidth}" data-table-cell-height="${tableCellHeight}" data-table-col-widths="${this.escapeHtml(JSON.stringify(tableColWidths))}" data-table-row-heights="${this.escapeHtml(JSON.stringify(tableRowHeights))}" data-table-border-width="${tableBorderWidth}" data-table-vertical-line-style="${tableVerticalLineStyle}" data-table-horizontal-line-style="${tableHorizontalLineStyle}" data-table-cells="${this.escapeHtml(JSON.stringify(tableCells))}" data-color="${this.escapeHtml(color)}" data-text="${this.escapeHtml(text)}" data-fill-color="${this.escapeHtml(fillColor)}" data-fill-with-border="${fillWithBorder ? '1' : '0'}" data-fill-pattern="${fillPattern}" data-fill-pattern-scale="${fillPatternScale}" data-fill-pattern-line-width="${fillPatternLineWidth}" data-fill-pattern-opacity="${fillPatternOpacity}" data-fill-pattern-background="${fillPatternBackground}" data-fill-svg-src="${this.escapeHtml(fillSvgSrc)}" data-fill-svg-original-src="${this.escapeHtml(fillSvgOriginalSrc)}" data-fill-svg-mask-mode="${fillSvgMaskMode}" data-fill-svg-fit="${fillSvgFit}" data-fill-svg-zoom="${fillSvgZoom}" data-fill-svg-offset-x="${fillSvgOffsetX}" data-fill-svg-offset-y="${fillSvgOffsetY}" data-fill-svg-rotation="${fillSvgRotation}" data-fill-svg-flip-x="${fillSvgFlipX ? '1' : '0'}" data-fill-svg-flip-y="${fillSvgFlipY ? '1' : '0'}" data-fill-svg-opacity="${fillSvgOpacity}" data-fill-svg-inverted="${fillSvgInverted ? '1' : '0'}" data-fill-svg-detail-source="${this.escapeHtml(fillSvgDetailSource)}" data-fill-svg-detail-threshold="${fillSvgDetailThreshold}" data-fill-svg-protected-areas="${this.escapeHtml(JSON.stringify(fillSvgProtectedAreas))}" data-wallpaper-src="${this.escapeHtml(wallpaperSrc)}" data-polyline-fill="${polylineFill ? '1' : '0'}" data-polyline-fill-color="${this.escapeHtml(polylineFillColor)}" data-polyline-fill-pattern="${polylineFillPattern}" data-polyline-fill-pattern-scale="${polylineFillPatternScale}" data-polyline-fill-opacity="${polylineFillOpacity}" data-polyline-region-fills="${this.escapeHtml(JSON.stringify(polylineRegionFills))}" data-region-comment="${regionComment ? '1' : '0'}" data-region-comment-width="${regionCommentWidth}" data-region-comment-height="${regionCommentHeight}" data-region-comment-link-id="${this.escapeHtml(regionCommentLinkId)}" data-region-comment-region-id="${this.escapeHtml(regionCommentRegionId)}" data-region-comment-index="${regionCommentIndex}" data-region-comment-anchor-x="${regionCommentAnchorX ?? ''}" data-region-comment-anchor-y="${regionCommentAnchorY ?? ''}" data-text-color="${this.escapeHtml(textColor)}" data-text-color-runs="${this.escapeHtml(JSON.stringify(textColorRuns))}" data-has-partial-text-color="${textColorRuns.length ? '1' : '0'}" data-text-scale="${textScale}" data-text-fit="${textFit}" data-text-padding-x="${textPaddingX}" data-text-padding-y="${textPaddingY}" data-plain-text-bg-padding-x="${plainTextBgPaddingX}" data-plain-text-bg-padding-y="${plainTextBgPaddingY}" data-tail-enabled="${tailEnabled ? '1' : '0'}" data-tail-pos="${tailPos}" data-tail-side="${tailSide}" data-image-src="${this.escapeHtml(imageSrc)}" data-original-image-src="${this.escapeHtml(originalImageSrc)}" data-image-fit="${imageFit}" data-image-shape="${imageShape}" data-image-zoom="${imageZoom}" data-image-offset-x="${imageOffsetX}" data-image-offset-y="${imageOffsetY}" data-circle-library-id="${this.escapeHtml(circleLibraryId)}" data-opacity="${opacity}" data-flip-x="${flipX}" data-flip-y="${flipY}" data-font="${font}" data-anchor="${anchor}" data-text-align="${textAlign}" data-text-vertical="${textVertical}" data-box-trim="${boxTrim}" data-pair-id="${this.escapeHtml(pairId)}" data-pair-role="${pairRole}" data-group-id="${this.escapeHtml(groupId)}" data-group-icon-hidden="${groupIconHidden ? '1' : '0'}" data-locked="${locked ? '1' : '0'}" data-animation-order="${animationOrder}" data-animation-name="${this.escapeHtml(animationName)}" data-animation-hold-ms="${Math.max(0, Math.min(10000, Math.round(Number(mark.animationHoldMs) || 0)))}" data-animation-effect="${this.escapeHtml(animationEffect)}" data-animation-round-trip-pause-ms="${Math.max(0, Math.min(3000, Math.round(Number(mark.animationRoundTripPauseMs) || 0)))}" data-animation-round-trip-count="${this.normalizeShiftPhotoCompareAnimationRoundTripCount(mark.animationRoundTripCount)}" data-animation-motion="${animationMotion ? '1' : '0'}" data-speech-enabled="${speechEnabled ? '1' : '0'}" data-animation-end-x="${animationEndX}" data-animation-end-y="${animationEndY}" data-animation-end-image-x="${animationEndImageX}" data-animation-end-image-y="${animationEndImageY}" data-animation-end-size="${animationEndSize}" data-animation-end-angle="${animationEndAngle}" data-animation-end-stretch="${animationEndStretch}" data-animation-end-stretch-y="${animationEndStretchY}" data-wrap-width="${wrapWidth}" data-wrap-height="${wrapHeight}" data-image-x="${imageX ?? ''}" data-image-y="${imageY ?? ''}" data-image-display-width="${imageDisplayWidth}" data-image-display-height="${imageDisplayHeight}" data-current-page="${currentPage}" data-pages="${this.escapeHtml(JSON.stringify(pages))}" data-points="${this.escapeHtml(JSON.stringify(points))}" data-freehand-source-points="${this.escapeHtml(JSON.stringify(freehandSourcePoints))}"`;
+        const photoAnchor = Number.isInteger(mark.anchorPhotoIndex) && mark.anchorPhotoIndex >= 0
+            ? ` data-anchor-photo-index="${mark.anchorPhotoIndex}"` : '';
+        const common = `data-mode="${mode}"${mosaicAnchor}${photoAnchor} data-size="${size}" data-angle="${angle}" data-stretch="${stretch}" data-stretch-y="${stretchY}" data-stroke="${stroke}" data-boxed-border-width="${boxedBorderWidth}" data-callout-border-width="${calloutBorderWidth}" data-outline="${outline ? '1' : '0'}" data-inner-outline="${innerOutline ? '1' : '0'}" data-outer-outline-width="${outerOutlineWidth}" data-inner-outline-width="${innerOutlineWidth}" data-outer-outline-color="${this.escapeHtml(outerOutlineColor)}" data-inner-outline-color="${this.escapeHtml(innerOutlineColor)}" data-outer-outline-blur="${outerOutlineBlur ? '1' : '0'}" data-text-effect="${this.escapeHtml(textEffect)}" data-dashed="${dashed ? '1' : '0'}" data-arrow-head-hidden="${arrowHeadHidden ? '1' : '0'}" data-polyline-start-arrow="${polylineStartArrow ? '1' : '0'}" data-polyline-end-arrow="${polylineEndArrow ? '1' : '0'}" data-polyline-arrow-points="${this.escapeHtml(JSON.stringify(polylineArrowPoints))}" data-table-rows="${tableRows}" data-table-cols="${tableCols}" data-table-rounded="${tableRounded ? '1' : '0'}" data-table-cell-width="${tableCellWidth}" data-table-cell-height="${tableCellHeight}" data-table-col-widths="${this.escapeHtml(JSON.stringify(tableColWidths))}" data-table-row-heights="${this.escapeHtml(JSON.stringify(tableRowHeights))}" data-table-border-width="${tableBorderWidth}" data-table-vertical-line-style="${tableVerticalLineStyle}" data-table-horizontal-line-style="${tableHorizontalLineStyle}" data-table-cells="${this.escapeHtml(JSON.stringify(tableCells))}" data-color="${this.escapeHtml(color)}" data-text="${this.escapeHtml(text)}" data-fill-color="${this.escapeHtml(fillColor)}" data-fill-with-border="${fillWithBorder ? '1' : '0'}" data-fill-pattern="${fillPattern}" data-fill-pattern-scale="${fillPatternScale}" data-fill-pattern-line-width="${fillPatternLineWidth}" data-fill-pattern-opacity="${fillPatternOpacity}" data-fill-pattern-background="${fillPatternBackground}" data-fill-svg-src="${this.escapeHtml(fillSvgSrc)}" data-fill-svg-original-src="${this.escapeHtml(fillSvgOriginalSrc)}" data-fill-svg-mask-mode="${fillSvgMaskMode}" data-fill-svg-fit="${fillSvgFit}" data-fill-svg-zoom="${fillSvgZoom}" data-fill-svg-offset-x="${fillSvgOffsetX}" data-fill-svg-offset-y="${fillSvgOffsetY}" data-fill-svg-rotation="${fillSvgRotation}" data-fill-svg-flip-x="${fillSvgFlipX ? '1' : '0'}" data-fill-svg-flip-y="${fillSvgFlipY ? '1' : '0'}" data-fill-svg-opacity="${fillSvgOpacity}" data-fill-svg-inverted="${fillSvgInverted ? '1' : '0'}" data-fill-svg-detail-source="${this.escapeHtml(fillSvgDetailSource)}" data-fill-svg-detail-threshold="${fillSvgDetailThreshold}" data-fill-svg-protected-areas="${this.escapeHtml(JSON.stringify(fillSvgProtectedAreas))}" data-wallpaper-src="${this.escapeHtml(wallpaperSrc)}" data-polyline-fill="${polylineFill ? '1' : '0'}" data-polyline-fill-color="${this.escapeHtml(polylineFillColor)}" data-polyline-fill-pattern="${polylineFillPattern}" data-polyline-fill-pattern-scale="${polylineFillPatternScale}" data-polyline-fill-opacity="${polylineFillOpacity}" data-polyline-region-fills="${this.escapeHtml(JSON.stringify(polylineRegionFills))}" data-region-comment="${regionComment ? '1' : '0'}" data-region-comment-width="${regionCommentWidth}" data-region-comment-height="${regionCommentHeight}" data-region-comment-link-id="${this.escapeHtml(regionCommentLinkId)}" data-region-comment-region-id="${this.escapeHtml(regionCommentRegionId)}" data-region-comment-index="${regionCommentIndex}" data-region-comment-anchor-x="${regionCommentAnchorX ?? ''}" data-region-comment-anchor-y="${regionCommentAnchorY ?? ''}" data-text-color="${this.escapeHtml(textColor)}" data-text-color-runs="${this.escapeHtml(JSON.stringify(textColorRuns))}" data-has-partial-text-color="${textColorRuns.length ? '1' : '0'}" data-text-scale="${textScale}" data-text-fit="${textFit}" data-text-padding-x="${textPaddingX}" data-text-padding-y="${textPaddingY}" data-plain-text-bg-padding-x="${plainTextBgPaddingX}" data-plain-text-bg-padding-y="${plainTextBgPaddingY}" data-tail-enabled="${tailEnabled ? '1' : '0'}" data-tail-pos="${tailPos}" data-tail-side="${tailSide}" data-image-src="${this.escapeHtml(imageSrc)}" data-original-image-src="${this.escapeHtml(originalImageSrc)}" data-image-fit="${imageFit}" data-image-shape="${imageShape}" data-image-zoom="${imageZoom}" data-image-offset-x="${imageOffsetX}" data-image-offset-y="${imageOffsetY}" data-circle-library-id="${this.escapeHtml(circleLibraryId)}" data-opacity="${opacity}" data-flip-x="${flipX}" data-flip-y="${flipY}" data-font="${font}" data-anchor="${anchor}" data-text-align="${textAlign}" data-text-vertical="${textVertical}" data-box-trim="${boxTrim}" data-pair-id="${this.escapeHtml(pairId)}" data-pair-role="${pairRole}" data-group-id="${this.escapeHtml(groupId)}" data-group-icon-hidden="${groupIconHidden ? '1' : '0'}" data-locked="${locked ? '1' : '0'}" data-animation-order="${animationOrder}" data-animation-name="${this.escapeHtml(animationName)}" data-animation-hold-ms="${Math.max(0, Math.min(10000, Math.round(Number(mark.animationHoldMs) || 0)))}" data-animation-effect="${this.escapeHtml(animationEffect)}" data-animation-round-trip-pause-ms="${Math.max(0, Math.min(3000, Math.round(Number(mark.animationRoundTripPauseMs) || 0)))}" data-animation-round-trip-count="${this.normalizeShiftPhotoCompareAnimationRoundTripCount(mark.animationRoundTripCount)}" data-animation-motion="${animationMotion ? '1' : '0'}" data-speech-enabled="${speechEnabled ? '1' : '0'}" data-animation-end-x="${animationEndX}" data-animation-end-y="${animationEndY}" data-animation-end-image-x="${animationEndImageX}" data-animation-end-image-y="${animationEndImageY}" data-animation-end-size="${animationEndSize}" data-animation-end-angle="${animationEndAngle}" data-animation-end-stretch="${animationEndStretch}" data-animation-end-stretch-y="${animationEndStretchY}" data-wrap-width="${wrapWidth}" data-wrap-height="${wrapHeight}" data-image-x="${imageX ?? ''}" data-image-y="${imageY ?? ''}" data-image-display-width="${imageDisplayWidth}" data-image-display-height="${imageDisplayHeight}" data-current-page="${currentPage}" data-pages="${this.escapeHtml(JSON.stringify(pages))}" data-points="${this.escapeHtml(JSON.stringify(points))}" data-freehand-source-points="${this.escapeHtml(JSON.stringify(freehandSourcePoints))}"`;
         if (mode === 'freehand') {
             return `<div class="shift-photo-compare-mark ${mode}${lockedClass}" ${common} style="--mark-size:${size}px; --mark-stroke:${stroke}; --mark-color:${this.escapeHtml(color)}; --outer-outline-width:${outerOutlineWidth}px; --inner-outline-width:${innerOutlineWidth}px; ${outlineStyle}">${this.getShiftPhotoCompareFreehandSvg(pointsText)}${orderBadgeHtml}</div>`;
         }
@@ -6022,8 +6013,8 @@
 
     readShiftPhotoCompareMarksFromWrap(wrap) {
         const wrapRect = this.getShiftPhotoCompareMarkLayerRect(wrap);
-        const wrapWidth = Math.max(1, Math.round(wrapRect?.width || Number(wrap?.dataset?.markWrapWidth) || 0));
-        const wrapHeight = Math.max(1, Math.round(wrapRect?.height || Number(wrap?.dataset?.markWrapHeight) || 0));
+        const wrapWidth = Math.max(1, wrapRect?.width || Number(wrap?.dataset?.markWrapWidth) || 0);
+        const wrapHeight = Math.max(1, wrapRect?.height || Number(wrap?.dataset?.markWrapHeight) || 0);
         return Array.from(wrap?.querySelectorAll('.shift-photo-compare-mark') || [])
         .filter(mark => mark.dataset.animationGhost !== '1')
         .map(mark => ({
@@ -6093,7 +6084,8 @@
             flipY: mark.dataset.flipY === '-1' ? -1 : 1,
             font: this.getShiftPhotoCompareSafeFont(mark.dataset.font || ''),
             anchor: mark.dataset.anchor === 'left' ? 'left' : 'center',
-            textAlign: ['left', 'center', 'right'].includes(mark.dataset.textAlign || '') ? mark.dataset.textAlign : (['text', 'boxedText', 'callout'].includes(mark.dataset.mode) ? 'center' : 'left'),
+            textAlign: ['left', 'center', 'right'].includes(mark.dataset.textAlign || '') ? mark.dataset.textAlign
+                : (mark.dataset.anchor !== 'left' && ['text', 'boxedText', 'callout'].includes(mark.dataset.mode) ? 'center' : 'left'),
             textVertical: ['top', 'middle', 'bottom'].includes(mark.dataset.textVertical || '') ? mark.dataset.textVertical : 'middle',
             fillColor: /^#[0-9a-f]{6}$/i.test(mark.dataset.fillColor || '') ? mark.dataset.fillColor : (mark.dataset.mode === 'boxedText' ? '#fff7fb' : (mark.dataset.mode === 'image' ? '#ffffff' : '#fff3a3')),
             fillWithBorder: mark.dataset.fillWithBorder === '1',
@@ -6165,8 +6157,9 @@
             animationEndAngle: this.getShiftPhotoCompareAnimationNumber(mark.dataset.animationEndAngle, ''),
             animationEndStretch: this.getShiftPhotoCompareAnimationNumber(mark.dataset.animationEndStretch, ''),
             animationEndStretchY: this.getShiftPhotoCompareAnimationNumber(mark.dataset.animationEndStretchY, ''),
-            ...(mark.dataset.mode === 'mosaic' && mark.dataset.mosaicPhotoIndex !== undefined ? {
-                mosaicPhotoIndex: Number(mark.dataset.mosaicPhotoIndex),
+            ...(mark.dataset.anchorPhotoIndex !== undefined ? { anchorPhotoIndex: Number(mark.dataset.anchorPhotoIndex) } : {}),
+            ...(mark.dataset.mosaicPhotoIndex !== undefined ? { mosaicPhotoIndex: Number(mark.dataset.mosaicPhotoIndex) } : {}),
+            ...(mark.dataset.anchorPhotoIndex !== undefined || mark.dataset.mosaicPhotoIndex !== undefined ? {
                 imageX: Number(mark.dataset.imageX), imageY: Number(mark.dataset.imageY),
                 imageDisplayWidth: Number(mark.dataset.imageDisplayWidth), imageDisplayHeight: Number(mark.dataset.imageDisplayHeight)
             } : {}),
@@ -6243,7 +6236,9 @@
             let storedImageHeight = Math.max(0, Number(mark.dataset.imageDisplayHeight) || 0);
             let imageX = mark.dataset.imageX !== '' ? Number(mark.dataset.imageX) : NaN;
             let imageY = mark.dataset.imageY !== '' ? Number(mark.dataset.imageY) : NaN;
-            if (!storedImageWidth || !storedImageHeight || !Number.isFinite(imageX) || !Number.isFinite(imageY)) {
+            const legacyLimit = mark.dataset.mosaicPhotoIndex === undefined && mark.dataset.anchorPhotoIndex === undefined
+                && [imageX, imageY].some(value => value === -20 || value === 120);
+            if (!storedImageWidth || !storedImageHeight || !Number.isFinite(imageX) || !Number.isFinite(imageY) || legacyLimit) {
                 const storedImageRect = this.getShiftPhotoContainedRect(
                     storedWrapWidth,
                     storedWrapHeight,
@@ -6256,9 +6251,26 @@
                 imageX = ((oldX - storedImageRect.left) / storedImageRect.width) * 100;
                 imageY = ((oldY - storedImageRect.top) / storedImageRect.height) * 100;
             }
+            if (this.isShiftPhotoComparePointPathMode(mark.dataset.mode)) {
+                const previous = this.getShiftPhotoContainedRect(storedWrapWidth, storedWrapHeight, referenceImage.naturalWidth, referenceImage.naturalHeight);
+                if (Math.abs(storedWrapWidth - wrapRect.width) > 0.01 || Math.abs(storedWrapHeight - wrapRect.height) > 0.01) {
+                    const project = point => ({
+                        x: (currentLeft + (point.x * storedWrapWidth / 100 - previous.left) * imageRect.width / previous.width) * 100 / wrapRect.width,
+                        y: (currentTop + (point.y * storedWrapHeight / 100 - previous.top) * imageRect.height / previous.height) * 100 / wrapRect.height
+                    });
+                    const points = this.parseShiftPhotoCompareFreehandPoints(mark.dataset.points).map(project);
+                    const sourcePoints = this.parseShiftPhotoCompareFreehandPoints(mark.dataset.freehandSourcePoints).map(project);
+                    this.updateShiftPhotoCompareFreehandMark(mark, points);
+                    if (sourcePoints.length) mark.dataset.freehandSourcePoints = JSON.stringify(sourcePoints);
+                }
+                mark.dataset.wrapWidth = String(wrapRect.width);
+                mark.dataset.wrapHeight = String(wrapRect.height);
+                return;
+            }
             const nextLeft = currentLeft + (imageX / 100) * imageRect.width;
             const nextTop = currentTop + (imageY / 100) * imageRect.height;
-            const sizeRatio = storedImageWidth > 0 ? imageRect.width / storedImageWidth : 1;
+            const scalesWithImage = ['image', 'mosaic'].includes(mark.dataset.mode);
+            const sizeRatio = scalesWithImage && storedImageWidth > 0 ? imageRect.width / storedImageWidth : 1;
             const maxSize = this.getShiftPhotoCompareMarkSizeMax(mark.dataset.mode);
             const nextSize = Math.max(24, Math.min(maxSize, storedSize * sizeRatio));
             const endX = Number(mark.dataset.animationEndX);
@@ -6304,11 +6316,11 @@
             mark.dataset.imageDisplayWidth = String(imageRect.width);
             mark.dataset.imageDisplayHeight = String(imageRect.height);
         };
-        wrap.querySelectorAll('.shift-photo-compare-mark.image, .shift-photo-compare-mark.mosaic').forEach(mark => apply(mark, wrapRect));
+        wrap.querySelectorAll('.shift-photo-compare-mark').forEach(mark => apply(mark, wrapRect));
         const globalLayer = wrap.closest('.shift-photo-compare-grid')?.querySelector('.shift-photo-compare-global-layer');
         const photoIndex = Number(wrap.dataset.photoIndex);
         const sourceIndex = Number(photos?.[photoIndex]?.index ?? photoIndex);
-        const globalMarks = globalLayer?.querySelectorAll(`.mosaic[data-mosaic-photo-index="${sourceIndex}"]`);
+        const globalMarks = globalLayer?.querySelectorAll(`[data-anchor-photo-index="${sourceIndex}"], .mosaic[data-mosaic-photo-index="${sourceIndex}"]`);
         if (globalMarks?.length) {
             const globalRect = globalLayer.getBoundingClientRect();
             if (globalRect.width && globalRect.height) globalMarks.forEach(mark => apply(mark, globalRect));
@@ -6332,14 +6344,17 @@
         }
     }
 
+    getShiftPhotoComparePathPoints(points) {
+        if (!Array.isArray(points)) return [];
+        return points.slice(0, 500).map(point => ({
+            x: Number.isFinite(Number(point?.x)) ? Number(point.x) : 0,
+            y: Number.isFinite(Number(point?.y)) ? Number(point.y) : 0
+        }));
+    }
+
     parseShiftPhotoCompareFreehandPoints(value = '[]') {
         try {
-            const points = JSON.parse(value || '[]');
-            if (!Array.isArray(points)) return [];
-            return points.map(point => ({
-                x: Math.max(0, Math.min(100, Number(point.x) || 0)),
-                y: Math.max(0, Math.min(100, Number(point.y) || 0))
-            })).slice(0, 500);
+            return this.getShiftPhotoComparePathPoints(JSON.parse(value || '[]'));
         } catch {
             return [];
         }
@@ -6363,7 +6378,7 @@
             .filter(mark => mark.dataset.animationGhost !== '1');
         domMarks.forEach((mark, index) => {
             const saved = marks[index];
-            if (!['image', 'mosaic'].includes(mark.dataset.mode) || !saved) return;
+            if (!saved?.imageDisplayWidth || !saved.imageDisplayHeight) return;
             this.updateShiftPhotoCompareImageAnchor(mark, saved);
         });
         if (photo) photo.marks = marks;
@@ -6399,7 +6414,8 @@
             const elements = Array.from(layer.querySelectorAll('.shift-photo-compare-mark')).filter(el => el.dataset.animationGhost !== '1');
             marks.forEach((saved, index) => {
                 if (photoFrames) saved.photoFrames = photoFrames;
-                if (saved.mode !== 'mosaic') return;
+                if (this.isShiftPhotoComparePointPathMode(saved.mode) || saved.regionComment) return;
+                const anchorKey = saved.mode === 'mosaic' ? 'mosaicPhotoIndex' : 'anchorPhotoIndex';
                 const mark = elements[index];
                 const bounds = mark.getBoundingClientRect();
                 const frame = frames.find(({ image, rect }) => image?.naturalWidth && rect
@@ -6407,12 +6423,12 @@
                     && bounds.right <= rect.right + 1 && bounds.bottom <= rect.bottom + 1);
                 if (frame) {
                     marks[index] = this.addShiftPhotoCompareImageCoordinates([saved], layer, frame.wrap)[0];
-                    marks[index].mosaicPhotoIndex = frame.index;
-                    mark.dataset.mosaicPhotoIndex = String(frame.index);
+                    marks[index][anchorKey] = frame.index;
+                    mark.dataset[anchorKey] = String(frame.index);
                     this.updateShiftPhotoCompareImageAnchor(mark, marks[index]);
-                } else if (!frames.some(item => item.index === saved.mosaicPhotoIndex && !item.image?.naturalWidth)) {
-                    delete mark.dataset.mosaicPhotoIndex;
-                    delete saved.mosaicPhotoIndex;
+                } else if (!frames.some(item => item.index === saved[anchorKey] && !item.image?.naturalWidth)) {
+                    delete mark.dataset[anchorKey];
+                    delete saved[anchorKey];
                 }
             });
         }
@@ -6431,6 +6447,7 @@
     }
 
     getShiftPhotoCompareAnimationNumber(value, fallback = '') {
+        if (value == null || value === '') return fallback;
         const numeric = Number(value);
         return Number.isFinite(numeric) ? numeric : fallback;
     }
@@ -14142,41 +14159,18 @@
                 previewWrap.style.minWidth = `${baseWidth}px`;
                 previewWrap.style.minHeight = `${baseHeight}px`;
             }
-            const offsetX = (singleSourceImageRect.left - singleSourceWrapRect.left) / singleSourceWrapRect.width;
-            const offsetY = (singleSourceImageRect.top - singleSourceWrapRect.top) / singleSourceWrapRect.height;
-            const ratioX = singleSourceImageRect.width / singleSourceWrapRect.width;
-            const ratioY = singleSourceImageRect.height / singleSourceWrapRect.height;
-            const remapPercent = (value, offset, ratio) => {
-                if (!Number.isFinite(value) || !Number.isFinite(offset) || !Number.isFinite(ratio) || ratio <= 0) return value;
-                return ((value / 100 - offset) / ratio) * 100;
-            };
-            const remapMarks = (root, rootOffsetX, rootOffsetY, rootRatioX, rootRatioY) => {
-                root?.querySelectorAll('.shift-photo-compare-mark').forEach(mark => {
-                    const derivedRegionComment = mark.dataset.mode === 'boxedText' && mark.dataset.regionComment === '1';
-                    const left = parseFloat(mark.style.left);
-                    const top = parseFloat(mark.style.top);
-                    if (!derivedRegionComment && Number.isFinite(left)) mark.style.left = `${remapPercent(left, rootOffsetX, rootRatioX)}%`;
-                    if (!derivedRegionComment && Number.isFinite(top)) mark.style.top = `${remapPercent(top, rootOffsetY, rootRatioY)}%`;
-                    if (this.isShiftPhotoComparePointPathMode(mark.dataset.mode)) {
-                        const remappedPoints = this.parseShiftPhotoCompareFreehandPoints(mark.dataset.points || '[]')
-                            .map(point => ({
-                                x: remapPercent(point.x, rootOffsetX, rootRatioX),
-                                y: remapPercent(point.y, rootOffsetY, rootRatioY)
-                            }));
-                        this.updateShiftPhotoCompareFreehandMark(mark, remappedPoints);
-                    }
-                    const endLeft = Number(mark.dataset.animationEndX);
-                    const endTop = Number(mark.dataset.animationEndY);
-                    if (!derivedRegionComment && Number.isFinite(endLeft)) mark.dataset.animationEndX = String(remapPercent(endLeft, rootOffsetX, rootRatioX));
-                    if (!derivedRegionComment && Number.isFinite(endTop)) mark.dataset.animationEndY = String(remapPercent(endTop, rootOffsetY, rootRatioY));
+            // Crop the viewport. Keep paths, motion endpoints and linked comments in their original layers.
+            const positionLayer = (layer, bounds) => {
+                if (!layer || !bounds) return;
+                Object.assign(layer.style, {
+                    left: `${bounds.left - singleSourceImageRect.left}px`,
+                    top: `${bounds.top - singleSourceImageRect.top}px`,
+                    width: `${bounds.width}px`, height: `${bounds.height}px`
                 });
             };
-            remapMarks(previewWrap, offsetX, offsetY, ratioX, ratioY);
-            const globalOffsetX = (singleSourceImageRect.left - sourceGridRect.left) / sourceGridRect.width;
-            const globalOffsetY = (singleSourceImageRect.top - sourceGridRect.top) / sourceGridRect.height;
-            const globalRatioX = singleSourceImageRect.width / sourceGridRect.width;
-            const globalRatioY = singleSourceImageRect.height / sourceGridRect.height;
-            remapMarks(previewGlobalLayer, globalOffsetX, globalOffsetY, globalRatioX, globalRatioY);
+            positionLayer(previewWrap?.querySelector('.shift-photo-compare-mark-layer'), singleSourceWrapRect);
+            positionLayer(previewGlobalLayer, grid.querySelector('.shift-photo-compare-global-layer')?.getBoundingClientRect());
+            previewGrid.style.overflow = 'hidden';
         } else {
             // Keep photos and both annotation layers in the same coordinate system as the editor.
             const previewWraps = previewGrid.querySelectorAll('.shift-photo-compare-image-wrap');
@@ -17844,13 +17838,13 @@
                     </div>
                 </div>
                 <div class="shift-photo-compare-mode-hint" id="shift-photo-compare-mode-hint" hidden></div>
-                <div class="shift-photo-compare-grid ${singlePhotoMode ? 'single' : (twoPhotoMode ? 'two' : 'multi')}" style="--compare-count:${Math.min(displayPhotos.length, 4)}">
+                <div class="shift-photo-compare-viewport"><div class="shift-photo-compare-grid ${singlePhotoMode ? 'single' : (twoPhotoMode ? 'two' : 'multi')}" style="--compare-count:${Math.min(displayPhotos.length, 4)}">
                     ${displayItems.map((item, index) => this.getShiftPhotoCompareFigureHtml(item, index)).join('')}
                     <div class="shift-photo-compare-global-layer" onpointerdown="app.startShiftPhotoCompareGlobalMarkDrag(event, this)" ondragover="app.handleShiftPhotoCompareRecentImageDragOver(event)" ondrop="app.dropShiftPhotoCompareRecentImageStamp(event, this)">
                         ${this.getShiftPhotoCompareInitialGlobalMarks(contextRow, options).map(mark => this.getShiftPhotoCompareMarkHtml(mark)).join('')}
                     </div>
                     ${this.getShiftPhotoComparePickerPaletteHtml()}
-                </div>
+                </div></div>
                 <div class="shift-photo-compare-mini-toolbar" id="shift-photo-compare-mini-toolbar" hidden onpointerdown="app.startShiftPhotoCompareMiniToolbarDrag(event, this)">
                     <button type="button" class="shift-photo-compare-animation-end-save-btn" hidden onpointerdown="event.stopPropagation()" onclick="event.stopPropagation(); app.saveSelectedShiftPhotoCompareAnimationEndpoint()" title="この位置・大きさ・角度を可変動の終点として保存"><i class="fa-solid fa-check"></i><span>終点保存</span></button>
                     <div class="shift-photo-compare-mini-copy-wrap" onpointerdown="event.stopPropagation()">
@@ -36096,6 +36090,7 @@
             blankBaseGradient: this.normalizeShiftPhotoCompareBlankGradient(photo.blankBaseGradient),
             caption: photo.caption || '白紙',
             marks: this.compactShiftPhotoCompareMarkImages(photo.marks || []),
+            globalMarks: this.compactShiftPhotoCompareMarkImages(this._shiftPhotoCompareContext?.globalMarks || []),
             updatedAt: Date.now()
         };
     }
@@ -36103,7 +36098,8 @@
     applyShiftPhotoCompareBlankEditMetadata(item, wrap) {
         const edit = this.getShiftPhotoCompareBlankEditData(wrap);
         if (!item || !edit) return false;
-        item.photoCompareBlankEdit = edit;
+        // These bytes already contain the video frame and the shared overlays.
+        item.photoCompareBlankEdit = { ...edit, thumbnailVersion: 2 };
         item.updatedAt = Date.now();
         return true;
     }
@@ -39844,6 +39840,7 @@
         mark.dataset.text = text;
         mark.dataset.font = font;
         mark.dataset.anchor = 'left';
+        mark.dataset.textAlign = 'left';
         mark.dataset.pairId = pairId;
         mark.dataset.pairRole = 'text';
         mark.dataset.outline = outline ? '1' : '0';
@@ -41467,10 +41464,7 @@
         ctx.fillRect(0, 0, canvas.width, canvas.height);
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
         const rect = { x: 0, y: 0, width: canvas.width, height: canvas.height };
-        const orderedMarks = Array.from(wrap.querySelectorAll('.shift-photo-compare-mark'))
-            .filter(mark => !options.visibleOnly || !mark.classList.contains('shift-photo-compare-animation-hidden'))
-            .sort((left, right) => Number(left.dataset.mode === 'mosaic') - Number(right.dataset.mode === 'mosaic'));
-        for (const mark of orderedMarks) {
+        for (const mark of this.getShiftPhotoCompareOutputMarks(wrap, options)) {
             await this.drawShiftPhotoCompareMarkFromWrap(ctx, mark, wrap, rect, Number(options.markSizeMultiplier) || 1, options);
         }
         if (!options.skipGlobalMarks) await this.drawShiftPhotoCompareGlobalMarksForWrap(ctx, wrap, rect, options);
@@ -41499,31 +41493,39 @@
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
         const rect = { x: 0, y: 0, width: canvas.width, height: canvas.height };
         const template = document.createElement('template');
-        const liveVideoMarks = Array.from(wrap.querySelectorAll('.shift-photo-compare-mark.video'));
-        let liveVideoIndex = 0;
+        const liveMarks = this.getShiftPhotoCompareOutputMarks(wrap, options);
         const orderedMarks = [...marks]
             .sort((left, right) => Number(left?.mode === 'mosaic') - Number(right?.mode === 'mosaic'));
         for (const markData of orderedMarks) {
             template.innerHTML = this.getShiftPhotoCompareMarkHtml(markData);
             const mark = template.content.firstElementChild;
             if (!mark) continue;
-            const liveMark = markData?.mode === 'video'
-                ? (liveVideoMarks.find(item => markData.videoId && item.dataset.videoId === markData.videoId) || liveVideoMarks[liveVideoIndex++])
-                : null;
+            const liveIndex = liveMarks.findIndex(item => item.dataset.mode === markData.mode
+                && (markData.mode === 'video'
+                    ? (!markData.videoId || item.dataset.videoId === markData.videoId)
+                    : (!options.marks && (!markData.animationId || item.dataset.animationId === markData.animationId))));
+            const liveMark = liveIndex < 0 ? null : liveMarks.splice(liveIndex, 1)[0];
             try {
                 await this.drawShiftPhotoCompareMarkFromWrap(ctx, liveMark || mark, wrap, rect, Number(options.markSizeMultiplier) || 1, {
                     ...options,
-                    videoFrameMode: liveMark ? 'live' : 'placeholder'
+                    videoFrameMode: liveMark && options.videoFrameMode !== 'placeholder' ? 'live' : 'placeholder'
                 });
             } catch (error) {
-                if (!liveMark) throw error;
+                if (!liveMark || markData.mode !== 'video') throw error;
                 await this.drawShiftPhotoCompareMarkFromWrap(ctx, mark, wrap, rect, Number(options.markSizeMultiplier) || 1, {
                     ...options,
                     videoFrameMode: 'placeholder'
                 });
             }
         }
+        if (!options.skipGlobalMarks) await this.drawShiftPhotoCompareGlobalMarksForWrap(ctx, wrap, rect, options);
         return canvas;
+    }
+
+    getShiftPhotoCompareOutputMarks(layer, { visibleOnly = false } = {}) {
+        return Array.from(layer.querySelectorAll('.shift-photo-compare-mark'))
+            .filter(mark => mark.dataset.animationGhost !== '1' && (!visibleOnly || !mark.classList.contains('shift-photo-compare-animation-hidden')))
+            .sort((a, b) => Number(a.dataset.mode === 'mosaic') - Number(b.dataset.mode === 'mosaic'));
     }
 
     async renderShiftPhotoCompareAnimationContentToCanvas(maxSide = 1920) {
@@ -41542,47 +41544,37 @@
         const ctx = canvas.getContext('2d');
         ctx.fillStyle = '#020617';
         ctx.fillRect(0, 0, canvas.width, canvas.height);
-        const gridScaleX = gridRect.width / width || 1;
-        const gridScaleY = gridRect.height / height || 1;
-        for (const wrap of wraps) {
-            const wrapCanvas = await this.renderShiftPhotoCompareWrapToCanvas(wrap, maxSide, {
-                visibleOnly: true,
-                skipSync: true,
-                globalLayer: grid.querySelector('.shift-photo-compare-global-layer'),
-                skipGlobalMarks: true,
-                markSizeMultiplier: Math.max(0.1, Math.min(3, Math.min(gridScaleX, gridScaleY)))
-            });
-            if (!wrapCanvas) continue;
-            const imageRect = this.getShiftPhotoCompareDisplayImageRect(wrap);
-            if (!imageRect) continue;
-            const x = ((imageRect.left - gridRect.left) / gridScaleX) * scale;
-            const y = ((imageRect.top - gridRect.top) / gridScaleY) * scale;
-            const w = (imageRect.width / gridScaleX) * scale;
-            const h = (imageRect.height / gridScaleY) * scale;
-            ctx.drawImage(wrapCanvas, x, y, w, h);
-        }
-        await this.drawShiftPhotoCompareAnimationGlobalMarksToCanvas(ctx, grid, gridRect, scale, gridScaleX, gridScaleY);
-        return canvas;
-    }
-
-    async drawShiftPhotoCompareAnimationGlobalMarksToCanvas(ctx, grid, gridRect, scale, gridScaleX, gridScaleY) {
-        const layer = grid?.querySelector?.('.shift-photo-compare-global-layer');
-        const layerRect = layer?.getBoundingClientRect?.();
-        if (!ctx || !layer || !layerRect?.width || !layerRect?.height) return;
-        const rect = {
-            x: ((layerRect.left - gridRect.left) / gridScaleX) * scale,
-            y: ((layerRect.top - gridRect.top) / gridScaleY) * scale,
-            width: (layerRect.width / gridScaleX) * scale,
-            height: (layerRect.height / gridScaleY) * scale
+        if (!gridRect.width || !gridRect.height) return null;
+        const output = { x: 0, y: 0, width: canvas.width, height: canvas.height };
+        const project = bounds => this.getShiftPhotoCompareExportProjection(bounds, gridRect, output).rect;
+        const drawLayer = async layer => {
+            if (!layer) return;
+            const rect = project(layer.getBoundingClientRect());
+            for (const mark of this.getShiftPhotoCompareOutputMarks(layer, { visibleOnly: true })) {
+                await this.drawShiftPhotoCompareLayerMark(ctx, mark, { rect, sizeScale: scale });
+            }
         };
-        const marks = Array.from(layer.querySelectorAll('.shift-photo-compare-mark'))
-            .filter(mark => !mark.classList.contains('shift-photo-compare-animation-hidden'))
-            .sort((left, right) => Number(left.dataset.mode === 'mosaic') - Number(right.dataset.mode === 'mosaic'));
-        for (const mark of marks) {
-            const clone = mark.cloneNode(true);
-            this.setShiftPhotoCompareExportTextLines(mark, clone);
-            await this.drawShiftPhotoCompareAnimationExportMark(ctx, clone, rect, scale);
+        for (const wrap of wraps) {
+            const element = wrap.querySelector(':scope > img');
+            if (!element?.src) continue;
+            const image = element.naturalWidth ? element : await this.loadShiftPhotoCompareImage(element.src);
+            const imageRect = this.getShiftPhotoCompareDisplayImageRect(wrap, image);
+            if (!imageRect) continue;
+            const photo = project(imageRect);
+            const frame = project(element.getBoundingClientRect());
+            ctx.save();
+            try {
+                ctx.beginPath();
+                ctx.rect(frame.x, frame.y, frame.width, frame.height);
+                ctx.clip();
+                ctx.drawImage(image, photo.x, photo.y, photo.width, photo.height);
+                await drawLayer(wrap.querySelector('.shift-photo-compare-mark-layer'));
+            } finally {
+                ctx.restore();
+            }
         }
+        await drawLayer(grid.querySelector('.shift-photo-compare-global-layer'));
+        return canvas;
     }
 
     drawShiftPhotoCompareRoundedRectPath(ctx, x, y, width, height, radius = 0) {
@@ -41799,6 +41791,10 @@
                 currentNode = walker.nextNode();
             }
             if (textNodes.length && liveMirror.getClientRects().length) {
+                const angle = (Number(mark.dataset.angle) || 0) * Math.PI / 180;
+                // Range rectangles are in screen coordinates, including the mark's rotation.
+                const linePosition = angle ? rect => (rect.top + rect.height / 2) * Math.cos(angle)
+                    - (rect.left + rect.width / 2) * Math.sin(angle) : rect => rect.top;
                 const clipElement = mark.dataset.mode === 'callout'
                     ? editor.closest('.shift-photo-callout-text-wrap')
                     : (mark.dataset.regionComment === '1' ? editor.closest('.shift-photo-boxed-text-content') : null);
@@ -41841,13 +41837,14 @@
                             offset += character.length;
                             continue;
                         }
-                        if (rect && lineTop !== null && Math.abs(rect.top - lineTop) > 0.5) {
+                        const currentLine = rect ? linePosition(rect) : null;
+                        if (currentLine !== null && lineTop !== null && Math.abs(currentLine - lineTop) > 0.5) {
                             liveLines.push(line.replace(/\s+$/u, ''));
                             line = character.replace(/^\s+/u, '');
-                            lineTop = rect.top;
+                            lineTop = currentLine;
                         } else {
                             line += character;
-                            if (rect && lineTop === null) lineTop = rect.top;
+                            if (lineTop === null) lineTop = currentLine;
                         }
                         offset += character.length;
                     }
@@ -41987,10 +41984,34 @@
     }
 
     setShiftPhotoCompareExportTextLines(mark, clone, preparedLayout = null) {
-        if (!mark || !clone || !['callout', 'boxedText'].includes(mark.dataset?.mode || '')) return;
-        const layout = preparedLayout || this.commitShiftPhotoCompareTextLayout(mark);
-        if (!layout) return;
-        return this.applyShiftPhotoCompareExportTextLayout(mark, clone, layout);
+        const mode = mark?.dataset?.mode;
+        if (!clone || !['text', 'callout', 'boxedText'].includes(mode)) return;
+        // Library exports can start from a saved mark without an open editor.
+        let host;
+        if (mark.isConnected === false) {
+            host = document.createElement('div');
+            host.inert = true;
+            Object.assign(host.style, {
+                position: 'fixed', visibility: 'hidden', pointerEvents: 'none', left: '0', top: '0',
+                width: `${Number(mark.dataset.wrapWidth) || 1000}px`,
+                height: `${Number(mark.dataset.wrapHeight) || 840}px`
+            });
+            mark = mark.cloneNode(true);
+            host.append(mark);
+            document.body.append(host);
+        }
+        try {
+            const layout = mode !== 'text' && (preparedLayout || this.commitShiftPhotoCompareTextLayout(mark));
+            if (layout) this.applyShiftPhotoCompareExportTextLayout(mark, clone, layout);
+            if (mode === 'text' || (mode === 'boxedText' && mark.dataset.regionComment !== '1')) {
+                const style = getComputedStyle(mark);
+                clone.dataset.exportBoxWidth = String(parseFloat(style.width) || mark.offsetWidth || 0);
+                clone.dataset.exportBoxHeight = String(parseFloat(style.height) || mark.offsetHeight || 0);
+            }
+            return layout;
+        } finally {
+            host?.remove();
+        }
     }
 
     wrapShiftPhotoCompareCanvasText(ctx, text = '', maxWidth = 0) {
@@ -43927,8 +43948,8 @@
             const maxLineWidth = Math.max(fontSize * 2.4, ...lines.map(line => ctx.measureText(line || ' ').width));
             const assetBoxWidth = Number(mark.dataset.assetBoxWidth || 0);
             const assetBoxHeight = Number(mark.dataset.assetBoxHeight || 0);
-            const boxWidth = assetBoxWidth > 0 ? assetBoxWidth : maxLineWidth + paddingX * 2;
-            const boxHeight = assetBoxHeight > 0 ? assetBoxHeight : lineHeight * lines.length + paddingY * 2;
+            const boxWidth = assetBoxWidth || Number(mark.dataset.exportBoxWidth) * sizeScale || maxLineWidth + paddingX * 2;
+            const boxHeight = assetBoxHeight || Number(mark.dataset.exportBoxHeight) * sizeScale || lineHeight * lines.length + paddingY * 2;
             const borderWidth = mark.dataset.boxedBorderWidth !== undefined && mark.dataset.boxedBorderWidth !== ''
                 ? Math.max(0, Math.min(80, Number(mark.dataset.boxedBorderWidth) || 0)) * (Number(sizeScale) || 1)
                 : Math.max(6, size * 0.12 * stroke);
@@ -44122,7 +44143,7 @@
             const plainTextAlign = mode === 'text' && ['left', 'center', 'right'].includes(mark.dataset.textAlign)
                 ? mark.dataset.textAlign
                 : 'center';
-            const plainTextPadding = 4;
+            const plainTextPadding = 4 * sizeScale;
             const measuredTextWidth = Math.max(...lines.map(line => ctx.measureText(line).width), 0);
             const plainTextEffect = mode === 'text' ? String(mark.dataset.textEffect || '') : '';
             const plainTextBgPaddingX = mode === 'text'
@@ -44138,18 +44159,17 @@
                     : (plainTextEffect === 'rubber' ? size * 2.6 : 0));
             const plainTextBoxWidth = plainTextBackgroundBaseWidth > 0
                 ? Math.max(size * (plainTextEffect === 'crt' ? 1.2 : 1), plainTextBackgroundBaseWidth * Math.max(0.05, stretch) + plainTextBgPaddingX * 2)
-                : Math.max(size * 2.4, measuredTextWidth + plainTextPadding * 2);
+                : (Number(mark.dataset.exportBoxWidth) * sizeScale || Math.max(size * 2.4, measuredTextWidth + plainTextPadding * 2));
             const leftAnchored = mark.dataset.anchor === 'left' && mode === 'text';
-            const plainTextX = mode !== 'text'
-                ? 0
-                : (leftAnchored
-                    ? (plainTextAlign === 'left' ? plainTextPadding : (plainTextAlign === 'center' ? plainTextBoxWidth / 2 : plainTextBoxWidth - plainTextPadding))
-                    : (plainTextAlign === 'left' ? -plainTextBoxWidth / 2 + plainTextPadding : (plainTextAlign === 'right' ? plainTextBoxWidth / 2 - plainTextPadding : 0)));
             const plainTextScaleX = mode === 'text' ? Math.max(0.05, stretch) : 1;
             const plainTextScaleY = mode === 'text' ? Math.max(0.05, stretchY) : 1;
             if (mode === 'text') ctx.scale(1 / plainTextScaleX, 1 / plainTextScaleY);
-            const drawPlainTextX = mode === 'text' ? plainTextX * plainTextScaleX : plainTextX;
-            const drawPlainTextStartY = mode === 'text' ? startY * plainTextScaleY : startY;
+            // The display cancels the parent's stretch around its own center.
+            const centerX = leftAnchored ? plainTextBoxWidth * plainTextScaleX / 2 : 0;
+            const textInset = plainTextBoxWidth / 2 - plainTextPadding;
+            const drawPlainTextX = centerX + (plainTextAlign === 'left' ? -textInset : (plainTextAlign === 'right' ? textInset : 0));
+            const halfHeight = (Number(mark.dataset.exportBoxHeight) || 0) * sizeScale * plainTextScaleY / 2;
+            const drawPlainTextStartY = startY + (mark.dataset.textVertical === 'top' ? halfHeight : (mark.dataset.textVertical === 'bottom' ? -halfHeight : 0));
             const plainTextEffectYOffset = mode === 'text' && mark.dataset.textEffect === 'crt' ? fontSize * 0.12 : 0;
             let rubberStampBounds = null;
             ctx.textAlign = mode === 'text' ? plainTextAlign : 'center';
@@ -44397,9 +44417,7 @@
         if (!layerRect?.width || !layerRect.height || !imageRect?.width || !imageRect.height) return;
         const projection = this.getShiftPhotoCompareExportProjection(layerRect, imageRect, rect);
         projection.sizeScale *= Number(options.markSizeMultiplier) || 1;
-        const marks = Array.from(layer.querySelectorAll('.shift-photo-compare-mark'))
-            .filter(mark => mark.dataset.animationGhost !== '1' && (!options.visibleOnly || !mark.classList.contains('shift-photo-compare-animation-hidden')))
-            .sort((a, b) => Number(a.dataset.mode === 'mosaic') - Number(b.dataset.mode === 'mosaic'));
+        const marks = this.getShiftPhotoCompareOutputMarks(layer, options);
         ctx.save();
         try {
             ctx.beginPath();
@@ -44443,17 +44461,13 @@
             ctx.save();
             try {
                 ctx.beginPath(); ctx.rect(rect.x, rect.y, rect.width, rect.height); ctx.clip();
-                const marks = Array.from(wrap.querySelectorAll('.shift-photo-compare-mark'))
-                    .filter(mark => mark.dataset.animationGhost !== '1')
-                    .sort((a, b) => Number(a.dataset.mode === 'mosaic') - Number(b.dataset.mode === 'mosaic'));
+                const marks = this.getShiftPhotoCompareOutputMarks(wrap);
                 for (const mark of marks) await this.drawShiftPhotoCompareMarkFromWrap(ctx, mark, wrap, rect);
             } finally { ctx.restore(); }
         }
         if (globalLayer) {
             const projection = this.getShiftPhotoCompareExportProjection(globalLayer.getBoundingClientRect(), bounds, output);
-            const marks = Array.from(globalLayer.querySelectorAll('.shift-photo-compare-mark'))
-                .filter(mark => mark.dataset.animationGhost !== '1')
-                .sort((a, b) => Number(a.dataset.mode === 'mosaic') - Number(b.dataset.mode === 'mosaic'));
+            const marks = this.getShiftPhotoCompareOutputMarks(globalLayer);
             for (const mark of marks) await this.drawShiftPhotoCompareLayerMark(ctx, mark, projection);
         }
         return canvas;
@@ -44485,9 +44499,7 @@
             ctx.imageSmoothingEnabled = true;
             ctx.imageSmoothingQuality = 'high';
             ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-            const orderedMarks = Array.from(wrap.querySelectorAll('.shift-photo-compare-mark'))
-                .sort((left, right) => Number(left.dataset.mode === 'mosaic') - Number(right.dataset.mode === 'mosaic'));
-            for (const mark of orderedMarks) {
+            for (const mark of this.getShiftPhotoCompareOutputMarks(wrap)) {
                 await this.drawShiftPhotoCompareMarkFromWrap(ctx, mark, wrap, { x: 0, y: 0, width: canvas.width, height: canvas.height });
             }
             await this.drawShiftPhotoCompareGlobalMarksForWrap(ctx, wrap, { x: 0, y: 0, width: canvas.width, height: canvas.height });
@@ -44498,11 +44510,11 @@
     async renderShiftPhotoCompareWrapWithMarks(wrap, options = {}) {
         const photo = this.getShiftPhotoComparePhotoByWrap?.(wrap);
         const hasStoredVideo = Array.isArray(photo?.marks) && photo.marks.some(mark => mark?.mode === 'video' || !!mark?.videoId);
-        if (hasStoredVideo) {
-            const storedCanvas = await this.renderShiftPhotoCompareStoredMarksToCanvas(wrap, 3200, options);
-            if (storedCanvas) return storedCanvas.toDataURL('image/jpeg', 0.92);
-        }
         try {
+            if (hasStoredVideo) {
+                const storedCanvas = await this.renderShiftPhotoCompareStoredMarksToCanvas(wrap, 3200, options);
+                if (storedCanvas) return storedCanvas.toDataURL('image/jpeg', 0.92);
+            }
             const canvas = await this.renderShiftPhotoCompareWrapToCanvas(wrap, 3200, options);
             if (!canvas) return '';
             return canvas.toDataURL('image/jpeg', 0.92);

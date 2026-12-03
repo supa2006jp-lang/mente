@@ -3950,7 +3950,7 @@
             item.managerGlobalMarks = Array.isArray(store.activeData.photoManagerEditorGlobals?.[item.id]) ? store.activeData.photoManagerEditorGlobals[item.id] : [];
             item.annotated = !!item.annotated || (Array.isArray(item.marks) && item.marks.length > 0);
             item.annotated = item.annotated || (Array.isArray(item.globalMarks) && item.globalMarks.length > 0) || item.managerMarks.length > 0 || item.managerGlobalMarks.length > 0;
-            item.annotated = item.annotated || (Array.isArray(item.photoCompareBlankEdit?.marks) && item.photoCompareBlankEdit.marks.length > 0);
+            item.annotated = item.annotated || !!(item.photoCompareBlankEdit?.marks?.length || item.photoCompareBlankEdit?.globalMarks?.length);
             item.displayName = this.getPhotoManagerName(item);
             item.tags = this.getPhotoManagerTags(item);
             item.editedAt = Number(item.editedAt || store.activeData.photoManagerEditedAt?.[item.id] || 0) || 0;
@@ -5023,7 +5023,7 @@
             this.openShiftPhotoCompareWithPhotos?.([photo], {
                 source: 'photoManagerBlankEdit',
                 title: `写真編集 ${this.getPhotoManagerName(item) || item.defaultName || "写真"}`,
-                globalMarks: [],
+                globalMarks: edit.globalMarks || [],
                 photoManagerBlankEditItemId: item.id,
                 onClose: () => {
                     if (document.getElementById('photo-manager-list')) setTimeout(() => this.renderPhotoManager(), 0);
@@ -5044,7 +5044,7 @@
         hasPhotoManagerBlankEditContent(edit = null) {
             if (!edit || edit.type !== 'blank') return false;
             const baseColor = String(edit.blankBaseColor || '#ffffff').toLowerCase();
-            const hasMarks = Array.isArray(edit.marks) && edit.marks.length > 0;
+            const hasMarks = !!(edit.marks?.length || edit.globalMarks?.length);
             return hasMarks || edit.blankBaseGradient?.enabled === true || edit.blankBaseGradient?.foil?.enabled === true || (baseColor && baseColor !== '#ffffff');
         }
 
@@ -5096,7 +5096,7 @@
                         savedItem.updatedAt = Date.now();
                     }
                     if (!savedItem) throw new Error('白紙編集の画像を作成できませんでした。');
-                    savedItem.photoCompareBlankEdit = edit;
+                    savedItem.photoCompareBlankEdit = renderedSrc ? { ...edit, thumbnailVersion: 2 } : edit;
                     savedItem.annotated = this.hasPhotoManagerBlankEditContent(edit);
                     savedItem.caption = savedItem.caption || '';
                     savedItem.name = savedItem.name || this.getPhotoManagerBlankEditName(edit);
@@ -5185,7 +5185,7 @@
             this.openShiftPhotoCompareWithPhotos?.([photo], {
                 source: 'photoManagerBlankTemplate',
                 title: `白紙テンプレート - ${template.name || '白紙'}`,
-                globalMarks: []
+                globalMarks: template.edit.globalMarks || []
             });
         }
 
@@ -7585,13 +7585,18 @@
                     return this.getShiftPhotoCompareExportProjection(layer, image, output);
                 }
             }
-            const anchoredMosaic = global && mark.mode === 'mosaic' && Number.isInteger(mark.mosaicPhotoIndex);
-            if (anchoredMosaic && mark.mosaicPhotoIndex !== index) return null;
+            const anchorIndex = mark.anchorPhotoIndex ?? mark.mosaicPhotoIndex;
+            const photoAnchored = global && Number.isInteger(anchorIndex);
+            if (photoAnchored && anchorIndex !== index) return null;
             const path = this.isShiftPhotoComparePointPathMode(mark.mode);
-            const point = path ? mark.points?.[0] : mark;
-            const anchor = path ? mark.imagePoints?.[0] : { x: mark.imageX, y: mark.imageY };
+            // Older notebooks truncated image-relative coordinates at -20 and 120.
+            // Use an intact vertex, or the fitted photo rectangle if every vertex was truncated.
+            const intact = value => Number.isFinite(value) && value !== -20 && value !== 120;
+            const vertex = path && Array.isArray(mark.imagePoints) ? mark.imagePoints.findIndex(p => intact(p?.x) && intact(p?.y)) : -1;
+            const point = path ? mark.points?.[vertex] : mark;
+            const anchor = path ? mark.imagePoints?.[vertex] : { x: mark.imageX, y: mark.imageY };
             const hasCoordinate = value => value != null && value !== '' && Number.isFinite(Number(value));
-            if ((!global || anchoredMosaic) && point && hasCoordinate(anchor?.x) && hasCoordinate(anchor?.y)) {
+            if ((!global || photoAnchored) && point && hasCoordinate(anchor?.x) && hasCoordinate(anchor?.y)) {
                 const width = Number(mark.imageDisplayWidth) || image.width;
                 const height = Number(mark.imageDisplayHeight) || width * img.naturalHeight / img.naturalWidth;
                 image = {
@@ -7623,7 +7628,7 @@
                 const ordered = [...(marks || [])].sort((a, b) => Number(a.mode === 'mosaic') - Number(b.mode === 'mosaic'));
                 for (const mark of ordered) {
                     const projected = this.getPhotoManagerMarkProjection(mark, img, source, output, global);
-                    if (projected) await this.drawShiftPhotoCompareMark(ctx, this.createPhotoManagerMarkElement(mark), projected.rect, projected.sizeScale);
+                    if (projected) await this.drawShiftPhotoCompareLayerMark(ctx, this.createPhotoManagerMarkElement(mark), projected);
                 }
             };
             await drawLayer([...(item.marks || []), ...(item.managerMarks || [])], item, false);

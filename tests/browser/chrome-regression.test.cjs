@@ -7845,6 +7845,245 @@ test('photo comparison: range mosaics cover the same image pixels in animation a
     assert.ok(result.raster.every(deviation => deviation < 42), 'Export must pixelate the stripes inside each displayed mask: ' + result.raster);
 });
 
+test('photo comparison: saved and animated annotation geometry', { timeout: 120000 }, async (t) => {
+    const harness = await launchHarness();
+    t.after(() => harness.close());
+    const { page } = harness;
+    const resize = (width, height) => page.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+    const run = fn => page.evaluate('(' + fn.toString() + ')()');
+    await resize(1440, 900);
+    await run(async () => {
+        await maintenanceLazyFeatures.loadPhotoEffects();
+        const canvas = document.createElement('canvas');
+        canvas.width = 360;
+        canvas.height = 720;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = 'white';
+        ctx.fillRect(0, 0, 360, 720);
+        ctx.fillStyle = 'black';
+        for (let x = 0; x < 360; x += 8) ctx.fillRect(x, 0, 4, 720);
+        const photo = { src: canvas.toDataURL(), caption: '縦写真' };
+        const rows = [1, 2, 3, 4].map(count => ({
+            id: `geometry-${count}`, text: `${count}枚`, photos: Array.from({ length: count }, () => ({ ...photo }))
+        }));
+        canvas.width = 960;
+        canvas.height = 480;
+        ctx.fillStyle = 'white';
+        ctx.fillRect(0, 0, 960, 480);
+        rows.push({ id: 'geometry-wide', text: '文字の幅', photos: [{ src: canvas.toDataURL() }] });
+        const date = app.getLocalDateString();
+        store.activeData.shiftNotebooks[date] = { early: { rows } };
+        await store.save();
+        await app.openShiftNotebookModal(date, 'early');
+        const settle = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+        const open = async count => {
+            if (document.getElementById('shift-photo-compare-overlay')) await app.closeShiftPhotoCompare();
+            document.querySelector(`[data-shift-row-id="geometry-${count}"] .shift-photo-compare-btn`).click();
+            const grid = document.querySelector('#shift-photo-compare-overlay .shift-photo-compare-grid');
+            await Promise.all([...grid.querySelectorAll('.shift-photo-compare-image-wrap > img')].map(img => img.decode()));
+            await settle();
+            return grid;
+        };
+        const place = (layer, mark) => {
+            layer.insertAdjacentHTML('beforeend', app.getShiftPhotoCompareMarkHtml({ size: 32, color: '#ff00aa', outline: false, ...mark }));
+            return layer.lastElementChild;
+        };
+        const inLayer = (layer, photo, x, y) => {
+            const box = layer.getBoundingClientRect();
+            return { x: (photo.left + x * photo.width - box.left) / box.width * 100, y: (photo.top + y * photo.height - box.top) / box.height * 100 };
+        };
+        const png = async url => {
+            const img = new Image();
+            img.src = url;
+            await img.decode();
+            const out = document.createElement('canvas');
+            out.width = img.naturalWidth;
+            out.height = img.naturalHeight;
+            out.getContext('2d').drawImage(img, 0, 0);
+            return out;
+        };
+        window.compareGeometry = { open, settle, place, inLayer, png };
+    });
+    await t.test('video thumbnails retain shared masks and per-photo PNGs omit endpoint guides', async () => {
+        const values = await run(async () => {
+            const { open, place, inLayer, png, settle } = window.compareGeometry;
+            const grid = await open(2);
+            const wrap = grid.querySelectorAll('.shift-photo-compare-image-wrap')[1];
+            const photo = app.getShiftPhotoCompareDisplayImageRect(wrap);
+            const local = wrap.querySelector('.shift-photo-compare-mark-layer');
+            const shared = grid.querySelector('.shift-photo-compare-global-layer');
+            place(shared, { mode: 'mosaic', ...inLayer(shared, photo, .5, .5) });
+            place(local, { mode: 'video', videoId: 'missing-local-clip', ...inLayer(local, photo, .25, .2) });
+            app.syncShiftPhotoCompareMarks(wrap);
+            app.syncShiftPhotoCompareGlobalMarks(shared);
+            await app.saveTransparentShiftPhotoCompareBaseImageToManager(wrap);
+            const thumb = await png(app.getPhotoManagerLibrary().find(item => item.name.includes('記号込み')).src);
+            const row = thumb.getContext('2d').getImageData(172, 360, 16, 1).data;
+            const brightness = [...row].filter((_, i) => i % 4 === 0);
+
+            const single = await open(1);
+            const frame = single.querySelector('.shift-photo-compare-image-wrap');
+            const layer = frame.querySelector('.shift-photo-compare-mark-layer');
+            const image = app.getShiftPhotoCompareDisplayImageRect(frame);
+            const circle = place(layer, { mode: 'circle', ...inLayer(layer, image, .5, .25) });
+            app.startShiftPhotoCompareAnimationEndpointEdit(circle);
+            const ghost = frame.querySelector('[data-animation-ghost="1"]');
+            ghost.style.top = inLayer(layer, image, .5, .75).y + '%';
+            app.saveShiftPhotoCompareAnimationEndpoint(ghost);
+            await app.exportShiftPhotoCompareEachImage();
+            const preview = document.querySelector('.image-export-preview img');
+            for (let i = 0; !preview.naturalWidth && i < 60; i++) await settle();
+            const out = await png(preview.src);
+            document.querySelector('.image-export-dialog').close();
+            const bytes = out.getContext('2d').getImageData(0, 0, out.width, out.height).data;
+            const halves = [0, 0];
+            for (let i = 0; i < bytes.length; i += 4) {
+                if (bytes[i] > 220 && bytes[i + 1] < 50 && bytes[i + 2] > 120) halves[Number(i >= bytes.length / 2)]++;
+            }
+            return { contrast: Math.max(...brightness) - Math.min(...brightness), circles: halves.map(n => n > 20) };
+        });
+        assert.ok(values.contrast < 35);
+        assert.deepEqual(values.circles, [true, false]);
+    });
+    await t.test('cropping preserves the angle of a path beginning outside a photo, including legacy exports', async () => {
+        const result = await run(async () => {
+            const { open, place, inLayer, png, settle } = window.compareGeometry;
+            const grid = await open(1);
+            const wrap = grid.querySelector('.shift-photo-compare-image-wrap');
+            const layer = wrap.querySelector('.shift-photo-compare-mark-layer');
+            layer.replaceChildren();
+            const photo = app.getShiftPhotoCompareDisplayImageRect(wrap);
+            place(layer, { mode: 'polyline', stroke: 2, points: [inLayer(layer, photo, -.55, .15), inLayer(layer, photo, .75, .80)] });
+            app.syncShiftPhotoCompareMarks(wrap);
+            const record = app._shiftPhotoCompareContext.photos[0];
+            const saved = app.parseShiftPhotoCompareMarks(JSON.stringify(record.marks));
+            const firstX = saved[0].imagePoints[0].x;
+            saved[0].imagePoints[0].x = -20;
+            const stored = await png(await app.renderPhotoManagerImageWithMarks({ src: record.src, marks: saved, source: 'shift' }));
+            const lineAt20Percent = canvas => {
+                const data = canvas.getContext('2d').getImageData(Math.round(canvas.width * .2), 0, 1, canvas.height).data;
+                const ys = [];
+                for (let i = 0; i < data.length; i += 4) if (data[i] > 190 && data[i+1] < 60 && data[i+2] > 100) ys.push(i / 4);
+                return ys.reduce((sum, y) => sum + y, 0) / ys.length / canvas.height;
+            };
+            document.querySelector('.shift-photo-compare-animation-play-btn').click();
+            await settle();
+            const video = await app.renderShiftPhotoCompareAnimationContentToCanvas(1440);
+            app.closeShiftPhotoCompareAnimation();
+            return [firstX, lineAt20Percent(stored), lineAt20Percent(video)];
+        });
+        assert.ok(Math.abs(result[0] + 55) < .01);
+        for (const y of result.slice(1)) assert.ok(Math.abs(y - .525) < .012, JSON.stringify(result));
+    });
+    await t.test('the recording frame includes photo-local marks in its letterbox', async () => {
+        const painted = await run(async () => {
+            const { open, place, inLayer, settle } = window.compareGeometry;
+            const grid = await open(2);
+            const wrap = grid.querySelector('.shift-photo-compare-image-wrap');
+            const layer = wrap.querySelector('.shift-photo-compare-mark-layer');
+            const photo = app.getShiftPhotoCompareDisplayImageRect(wrap);
+            place(layer, { mode: 'circle', color: '#00ff00', ...inLayer(layer, photo, -.28, .4) });
+            app.syncShiftPhotoCompareMarks(wrap);
+            document.querySelector('.shift-photo-compare-animation-play-btn').click();
+            await settle();
+            const frame = await app.renderShiftPhotoCompareAnimationContentToCanvas(1440);
+            const rgba = frame.getContext('2d').getImageData(0, 0, frame.width, frame.height).data;
+            let green = 0;
+            for (let i = 0; i < rgba.length; i += 4) {
+                if (rgba[i] < 60 && rgba[i + 1] > 200 && rgba[i + 2] < 60) green++;
+            }
+            app.closeShiftPhotoCompareAnimation();
+            return green;
+        });
+        assert.ok(painted > 15);
+    });
+    await t.test('short text boxes and number labels use the editor geometry in saved images', async () => {
+        const differences = await run(async () => {
+            const { open, place, inLayer, png, settle } = window.compareGeometry;
+            const grid = await open('wide');
+            const wrap = grid.querySelector('.shift-photo-compare-image-wrap');
+            const layer = wrap.querySelector('.shift-photo-compare-mark-layer');
+            const photo = app.getShiftPhotoCompareDisplayImageRect(wrap);
+            const box = place(layer, { mode: 'boxedText', text: '点検', fillColor: '#ff00aa', color: '#ff00aa',
+                size: 44, ...inLayer(layer, photo, .5, .25) });
+            const number = place(layer, { mode: 'number', text: '1', size: 44, color: '#008800', ...inLayer(layer, photo, .35, .7) });
+            app.selectShiftPhotoCompareMark(number);
+            document.getElementById('shift-photo-compare-text-input').value = '部品 AB';
+            app.addTextNextToSelectedShiftPhotoNumber();
+            app.clearShiftPhotoCompareSelection();
+            app.syncShiftPhotoCompareMarks(wrap);
+            await settle();
+            const photoRect = app.getShiftPhotoCompareDisplayImageRect(wrap);
+            const label = layer.querySelector('.shift-photo-compare-mark.text .shift-photo-plain-text-display');
+            const range = document.createRange();
+            range.selectNodeContents(label);
+            const scale = 960 / photoRect.width;
+            const expectedStart = (range.getBoundingClientRect().left - photoRect.left) * scale;
+            const expectedBoxWidth = box.getBoundingClientRect().width * scale;
+            const data = app._shiftPhotoCompareContext.photos[0];
+            const outputs = [await app.renderShiftPhotoCompareWrapToCanvas(wrap),
+                await png(await app.renderPhotoManagerImageWithMarks({ src: data.src, marks: data.marks, source: 'shift' }))];
+            return outputs.map(canvas => {
+                const bytes = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+                let left = Infinity, right = -Infinity, labelLeft = Infinity;
+                for (let i = 0; i < bytes.length; i += 4) {
+                    const x = (i / 4) % canvas.width;
+                    if (bytes[i] > 200 && bytes[i+1] < 60 && bytes[i+2] > 120) {
+                        left = Math.min(left, x);
+                        right = Math.max(right, x);
+                    }
+                    if (x >= expectedStart - 5 && bytes[i] < 65 && bytes[i+1] > 80 && bytes[i+1] < 190 && bytes[i+2] < 65) {
+                        labelLeft = Math.min(labelLeft, x);
+                    }
+                }
+                return [Math.abs(right - left - expectedBoxWidth), Math.abs(labelLeft - expectedStart)];
+            });
+        });
+        for (const [width, x] of differences) {
+            assert.ok(Number.isFinite(width) && width < 6, 'box width error ' + width);
+            assert.ok(Number.isFinite(x) && x < 5, 'number label position error ' + x);
+        }
+    });
+    await t.test('resizing and reopening preserve a photo anchor and stacked comparisons retain every photograph', async () => {
+        await run(async () => {
+            const { open, place, inLayer } = window.compareGeometry;
+            const grid = await open(1);
+            const wrap = grid.querySelector('.shift-photo-compare-image-wrap');
+            const layer = wrap.querySelector('.shift-photo-compare-mark-layer');
+            const photo = app.getShiftPhotoCompareDisplayImageRect(wrap);
+            place(layer, { mode: 'arrow', ...inLayer(layer, photo, .75, .3) });
+            app.syncShiftPhotoCompareMarks(wrap);
+        });
+        await resize(430, 850);
+        const positions = await run(async () => {
+            const { open, settle } = window.compareGeometry;
+            const position = () => {
+                const mark = document.querySelector('#shift-photo-compare-overlay .shift-photo-compare-mark.arrow');
+                const image = app.getShiftPhotoCompareDisplayImageRect(mark.closest('.shift-photo-compare-image-wrap'));
+                const b = mark.getBoundingClientRect();
+                return (b.left + b.width / 2 - image.left) / image.width;
+            };
+            await settle();
+            const first = position();
+            await open(1);
+            return [first, position()];
+        });
+        for (const x of positions) assert.ok(Math.abs(x - .75) < .003);
+        await resize(790, 900);
+        const photos = await run(async () => {
+            const results = [];
+            for (const n of [3, 4]) {
+                const grid = await window.compareGeometry.open(n);
+                const boxes = [...grid.querySelectorAll('.shift-photo-compare-image-wrap')].map(w => app.getShiftPhotoCompareDisplayImageRect(w));
+                const composite = await app.renderShiftPhotoCompareAllVisibleImagesToCanvas(1280);
+                results.push(boxes.length === n && boxes.every(b => b?.height >= 100) && composite?.height > 0);
+            }
+            return results;
+        });
+        assert.deepEqual(photos, [true, true]);
+    });
+});
+
 test('image editor: awaited saves, redo, persistent versions, comparison and export preview', {timeout:180000}, async t=>{
     const harness=await launchHarness();t.after(()=>harness.close());const {page}=harness;
     await page.evaluate(`(async()=>{

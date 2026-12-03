@@ -23462,6 +23462,10 @@ select.history-assist-copied-value {
     cursor: default;
 }
 
+.shift-photo-compare-viewport {
+    display: contents;
+}
+
 .shift-photo-compare-grid.single {
     grid-template-columns: minmax(0, 1fr);
 }
@@ -33003,10 +33007,27 @@ button.shift-photo-compare-animation-symbol-badge.dragging {
         max-width: calc(100% - 44px);
     }
 
+    .shift-photo-compare-viewport {
+        display: flex;
+        flex: 1;
+        flex-direction: column;
+        min-height: 0;
+        overflow: auto;
+    }
+
     .shift-photo-compare-grid.two,
     .shift-photo-compare-grid.multi {
         grid-template-columns: 1fr;
-        overflow-y: auto;
+    }
+
+    .shift-photo-compare-viewport > .shift-photo-compare-grid:is(.two, .multi) {
+        flex: 1 0 auto;
+        overflow: visible;
+    }
+
+    .shift-photo-compare-grid:is(.two, .multi):not(.shift-photo-compare-animation-grid) .shift-photo-compare-image-wrap {
+        flex: none;
+        height: clamp(180px, 32vh, 320px);
     }
 }
 
