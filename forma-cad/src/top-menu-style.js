@@ -63,6 +63,16 @@ body.has-top-menu > header{height:auto;min-height:48px;flex-wrap:nowrap;gap:14px
 .has-top-menu .top-menu-rail > nav.toolbar{height:38px;min-height:38px;max-height:38px;padding-inline:8px}
 .has-top-menu .top-menu-rail > nav.toolbar button{display:inline-flex;align-items:center;flex-direction:row;min-height:28px;gap:5px;padding:3px 7px;line-height:1.2}
 .has-top-menu .top-menu-rail > nav.toolbar button[hidden]{display:none!important}
+.top-menu-rail[data-rail=sketch]{display:grid;grid-template-columns:minmax(0,1fr) auto auto}
+.has-top-menu .top-menu-rail[data-rail=sketch] > nav.toolbar{display:grid;grid-template-columns:subgrid;grid-column:1/-1;grid-row:1;gap:0;padding-inline:0;overflow:hidden}
+.top-menu-sketch-scroll{display:flex;align-items:center;gap:8px;flex:1 1 0;min-width:0;padding-inline:8px;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;overscroll-behavior-x:contain}
+.top-menu-sketch-scroll::-webkit-scrollbar{display:none}
+.top-menu-sketch-scroll > *{flex:none}
+.has-top-menu .top-menu-rail #finish-sketch-tool{grid-column:3;justify-self:end;margin-inline:4px 8px;white-space:nowrap}
+.top-menu-rail[data-rail=sketch] > .top-menu-pages{grid-column:2;grid-row:1;z-index:1}
+body.forma-focus .top-menu-rail[data-rail=sketch]:has(#finish-sketch-tool:not([hidden])){display:grid;anchor-name:--forma-sketch-finish-row}
+body.forma-focus.sketch-selected #focus-workspace-exit{top:anchor(--forma-sketch-finish-row bottom,75px);margin-top:4px}
+body.forma-focus .top-menu-sketch-scroll,body.forma-focus .top-menu-rail[data-rail=sketch] .top-menu-pages{display:none}
 .top-menu-pages{display:flex;flex:none;align-items:center;gap:1px;padding:0 4px;border-left:1px solid #3c5060;background:#192a37}
 .top-menu-pages[hidden]{display:none}
 .top-menu-pages button{display:grid;place-items:center;width:27px;height:28px;padding:0;background:transparent;border-color:transparent}
@@ -91,6 +101,7 @@ body.has-top-menu > header{height:auto;min-height:48px;flex-wrap:nowrap;gap:14px
  .top-menu-layout > .top-menu-rail{grid-row:4}
 }
 @media(max-width:680px){
+ .has-top-menu .top-menu-rail[data-rail=sketch] > nav.toolbar{height:34px;min-height:34px;max-height:34px}
  body.has-top-menu > header{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 10px;padding:5px 8px;min-height:0}
  .has-top-menu > header .brand{font-size:15px;gap:4px}
  .has-top-menu > header .brandmark{width:25px;height:25px;font-size:17px}

@@ -17,8 +17,14 @@ export const validFormWall=wall=>wall&&Number.isFinite(wall.thickness)&&wall.thi
 const roundKnot=t=>Math.round(t*1024)/1024;
 const mix=(a,b,t)=>a+(b-a)*t;
 
-export function newFormProfile(){
- const rings=[[0,21,15],[12,25,17],[24,22,15],[34,15,11]];
+const starterSections={
+ rounded:[[0,21,15],[12,25,17],[24,22,15],[34,15,11]],
+ cylinder:[[0,18,18],[12,18,18],[24,18,18],[36,18,18]],
+ tapered:[[0,22,22],[12,18,18],[24,14,14],[36,10,10]]
+};
+
+export function newFormProfile(starter='rounded'){
+ const rings=starterSections[starter];
  return {version:1,symmetric:true,rings:rings.map(([z,x,y])=>({
   z,locked:false,points:Array.from({length:formPointCount},(_,i)=>{
    const angle=i*Math.PI/4;

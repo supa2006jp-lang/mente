@@ -20,6 +20,7 @@ try{
  await page.locator('#advanced-tools').click();
  await page.locator('#cad-command').selectOption({value:'form'});
  await page.locator('#form-dialog[open]').waitFor();
+ await page.locator('#form-advanced-mode').click();
  const select=(id,value)=>page.locator('#form-'+id).selectOption({value:String(value)});
  const input=id=>page.locator('#form-'+id);
  const ready=()=>page.waitForFunction(()=>!document.querySelector('#form-apply').disabled,{},{timeout:20000});
@@ -353,6 +354,7 @@ try{
  await page.waitForFunction(()=>document.querySelector('#form-wall-result').textContent.includes('内側の空間が残りません'));
  await page.waitForFunction(()=>document.querySelector('#form-wall-result').textContent.includes('橙は'));
  assert(await input('apply').isDisabled());
+ assert(await input('wall-candidates').getByRole('button',{name:'2 mm を使う',exact:true}).isVisible());
  await input('undo').click();
  await ready();
  assert.equal(await input('wall-thickness').inputValue(),'2');

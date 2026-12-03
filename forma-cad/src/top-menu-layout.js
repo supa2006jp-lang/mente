@@ -81,23 +81,34 @@ function toolRail(bar,key,name){
  rail.className='top-menu-rail';rail.dataset.rail=key;pages.className='top-menu-pages';pages.hidden=true;
  bar.before(rail);rail.append(bar,pages);
  if(!bar.id)bar.id='top-menu-'+key+'-bar';
+ let scroller=bar;
+ const finish=key==='sketch'&&bar.querySelector('#finish-sketch-tool');
+ if(finish){
+  scroller=document.createElement('div');
+  scroller.className='top-menu-sketch-scroll';
+  scroller.id='top-menu-sketch-commands';
+  scroller.append(...Array.from(bar.children).filter(child=>child!==finish));
+  bar.replaceChildren(scroller,finish);
+ }
  const arrows=[-1,1].map(sign=>{
   const b=document.createElement('button'),label=name+'を'+(sign<0?'左':'右')+'へ送る';
-  b.type='button';b.dataset.page=sign<0?'previous':'next';b.title=label;b.setAttribute('aria-label',label);b.setAttribute('aria-controls',bar.id);
-  b.onclick=()=>bar.scrollBy({left:sign*Math.max(72,bar.clientWidth-48),behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});
+  b.type='button';b.dataset.page=sign<0?'previous':'next';b.title=label;b.setAttribute('aria-label',label);b.setAttribute('aria-controls',scroller.id);
+  b.onclick=()=>scroller.scrollBy({left:sign*Math.max(72,scroller.clientWidth-48),behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});
   pages.append(b);return b;
  });
  let frame=0;
  function sync(){
   frame=0;if(!rail.clientWidth)return;
-  const overflow=bar.scrollWidth>rail.clientWidth+1;
+  // Measure the room for commands with the paging controls removed.
+  const available=finish?scroller.clientWidth+pages.offsetWidth:rail.clientWidth;
+  const overflow=scroller.scrollWidth>available+1;
   if(pages.hidden===overflow)pages.hidden=!overflow;
-  arrows[0].disabled=bar.scrollLeft<=1;arrows[1].disabled=bar.scrollLeft+bar.clientWidth>=bar.scrollWidth-1;
+  arrows[0].disabled=scroller.scrollLeft<=1;arrows[1].disabled=scroller.scrollLeft+scroller.clientWidth>=scroller.scrollWidth-1;
  }
  function schedule(){if(!frame)frame=requestAnimationFrame(sync);}
- const size=new ResizeObserver(schedule);size.observe(rail);size.observe(bar);
+ const size=new ResizeObserver(schedule);size.observe(rail);size.observe(scroller);
  new MutationObserver(schedule).observe(bar,{subtree:true,childList:true,attributes:true,attributeFilter:['hidden']});
- bar.addEventListener('scroll',schedule,{passive:true});document.fonts?.ready.then(schedule);schedule();
+ scroller.addEventListener('scroll',schedule,{passive:true});document.fonts?.ready.then(schedule);schedule();
 }
 
 // The CAD Escape handler consumes both key events, including during a live sketch.
@@ -129,7 +140,7 @@ export function installTopMenuLayout(){
   details.append(...tasks.querySelectorAll('[data-tools],[data-guide],[data-action-guide]'));tasks.append(details);
  }
  tabs.append(support,options,bar);
- bar.prepend(...[bar.querySelector('#advanced-tools'),bar.querySelector('.history-tools'),bar.querySelector('#forma-chat-toggle')].filter(Boolean));
+ bar.prepend(...[bar.querySelector('#advanced-tools'),bar.querySelector('.history-tools'),bar.querySelector('#forma-chat-toggle'),bar.querySelector('#form-tool')].filter(Boolean));
  // Selection modes already sit above the ribbon. Keep their detailed controls accessible at its far end.
  bar.append(...[bar.querySelector('.selection-mode-label'),bar.querySelector('#selection-summary')].filter(Boolean));
  toolRail(bar,'solid','立体ツール');toolRail(document.getElementById('favorite-commands'),'favorites','お気に入り');

@@ -13,6 +13,7 @@ import {formDragGeometry} from './form-drag-preview.js';
 import {formSymmetryU,symmetryFromFace,symmetryFromSketch} from './form-symmetry.js';
 import {formSectionBounds,formSectionSizeAxes,formSmoothAxes,resizeFormSection,smoothFormPoint} from './form-refinement.js';
 import {formCurvatureChanges} from './form-curvature.js';
+import {formEditorStyle} from './form-editor-style.js';
 
 const formViews={iso:'斜め',front:'正面',right:'右側面',top:'上面'};
 const defaultWall={thickness:2,opening:'start'};
@@ -52,9 +53,19 @@ export function createFormTool({host,scene,camera,meshes,screenPoint,kernel,wall
  const dialog=document.createElement('dialog');
  dialog.id='form-dialog';
  dialog.className='form-editor';
+ dialog.dataset.formMode='basic';
  dialog.setAttribute('aria-labelledby','form-title');
  dialog.innerHTML=`
   <div class="dialog-heading"><h2 id="form-title">フォーム編集</h2><button type="button" id="form-close" aria-label="閉じる">×</button></div>
+  <div class="form-mode-bar" role="group" aria-label="フォームの編集モード">
+   <button type="button" id="form-basic-mode" aria-pressed="true">基本編集</button>
+   <button type="button" id="form-advanced-mode" aria-pressed="false">詳細編集</button>
+   <button type="button" id="form-fold" aria-expanded="true" aria-controls="form-work-body">パネルをたたむ</button>
+  </div>
+  <div class="form-work-body" id="form-work-body">
+  <fieldset class="form-starters" id="form-starters" data-form-basic><legend>開始形状</legend>
+   <div><button type="button" data-form-starter="rounded">丸み形</button><button type="button" data-form-starter="cylinder">円柱形</button><button type="button" data-form-starter="tapered">先細り形</button></div>
+  </fieldset>
   <div class="form-actions form-history">
    <button type="button" id="form-undo" title="Ctrl／⌘+Z">元に戻す</button>
    <button type="button" id="form-redo" title="Ctrl+Y／⌘+Shift+Z">やり直す</button>
@@ -62,7 +73,7 @@ export function createFormTool({host,scene,camera,meshes,screenPoint,kernel,wall
   <div class="form-views" role="group" aria-label="フォームの視点">${Object.entries(formViews).map(([key,label])=>'<button type="button" data-form-view="'+key+'" aria-pressed="false">'+label+'</button>').join('')}</div>
   <label id="form-reference-field" hidden>この視点の下絵<select id="form-reference"></select></label>
   <p id="form-view-help">制御点をドラッグして、断面内の位置を調整します。</p>
-  <details id="form-orientation">
+  <details id="form-orientation" data-form-extra>
    <summary>断面の向き</summary>
    <label>断面の基準平面<select id="form-base-plane"><option>XY</option><option>XZ</option><option>YZ</option></select></label>
    <div class="form-coordinate-row">
@@ -71,7 +82,7 @@ export function createFormTool({host,scene,camera,meshes,screenPoint,kernel,wall
    </div>
    <p id="form-orientation-help">すべての断面を同じ向きに配置します。</p>
   </details>
-  <details id="form-sources">
+  <details id="form-sources" data-form-extra>
    <summary>スケッチ・ロフトから断面を取り込む</summary>
    <label>スケッチ断面（複数選択）<select id="form-sketches" multiple size="4"></select></label>
    <div class="form-actions"><button type="button" id="form-import-sketches">選んだ断面を取り込む</button></div>
@@ -81,7 +92,7 @@ export function createFormTool({host,scene,camera,meshes,screenPoint,kernel,wall
    <p id="form-source-error" class="form-invalid" role="alert"></p>
   </details>
   <label class="form-check"><input id="form-symmetric" type="checkbox"> <span id="form-symmetric-label">左右対称（X=0）</span></label>
-  <details id="form-symmetry-plane">
+  <details id="form-symmetry-plane" data-form-extra>
    <summary>左右対称の基準面</summary>
    <label><span id="form-symmetry-label">対称面の位置 X (mm)</span><input id="form-symmetry-offset" type="number" min="-10000" max="10000" step="0.1"></label>
    <div class="form-actions form-history"><button type="button" id="form-symmetry-pick">ソリッドの平面を選ぶ</button><button type="button" id="form-symmetry-reset">中央に戻す</button></div>
@@ -90,19 +101,21 @@ export function createFormTool({host,scene,camera,meshes,screenPoint,kernel,wall
    <p>フォームの左右方向に直交する平面か、下絵などに沿って描いた中心線を選べます。対称を使用中は、固定していない断面を新しい中心へ移動します。</p>
    <p id="form-symmetry-note" role="status"></p>
   </details>
-  <label>断面<select id="form-section"></select></label>
-  <label class="form-check"><input id="form-lock" type="checkbox"> この断面の輪郭と高さを固定</label>
+  <div data-form-basic><span class="form-section-heading" id="form-sections-label">編集する断面</span><div class="form-section-buttons" id="form-section-buttons" role="group" aria-labelledby="form-sections-label"></div></div>
+  <label data-form-extra>編集する断面<select id="form-section"></select></label>
+  <label class="form-check" data-form-extra><input id="form-lock" type="checkbox"> この断面の輪郭と高さを固定</label>
   <label><span id="form-z-label">断面の高さ Z (mm)</span><input id="form-z" type="number" step="0.1"></label>
   <details id="form-size">
    <summary>断面の幅・高さを調整</summary>
    <div class="form-coordinate-row">
-    <label>幅 U (mm)<input id="form-width" type="number" min="0.1" max="20000" step="any"></label>
-    <label>高さ V (mm)<input id="form-height" type="number" min="0.1" max="20000" step="any"></label>
+    <label><span id="form-width-label">幅 (mm)</span><input id="form-width" type="number" min="0.1" max="20000" step="any" required></label>
+    <label><span id="form-height-label">奥行 (mm)</span><input id="form-height" type="number" min="0.1" max="20000" step="any" required></label>
    </div>
-   <label>高さの固定位置<select id="form-size-anchor"><option value="center">中央</option><option value="bottom">下端</option><option value="top">上端</option></select></label>
+   <label data-form-extra>縦方向の固定位置<select id="form-size-anchor"><option value="center">中央</option><option value="bottom">下端</option><option value="top">上端</option></select></label>
    <p id="form-size-note" role="status"></p>
-   <div class="form-actions"><button type="button" id="form-resize">幅・高さを反映</button></div>
+   <div class="form-actions" data-form-extra><button type="button" id="form-resize">断面寸法を反映</button></div>
   </details>
+  <div data-form-extra>
   <label>制御点<select id="form-point"></select></label>
   <div class="form-coordinate-row">
    <label><span id="form-x-label">X (mm)</span><input id="form-x" type="number" step="0.1"></label>
@@ -175,8 +188,10 @@ export function createFormTool({host,scene,camera,meshes,screenPoint,kernel,wall
    <div class="form-actions"><button type="button" id="form-clearance-check">干渉・隙間を確認</button></div>
    <p id="form-clearance-note" role="status"></p>
   </details>
-  <p id="form-status" role="status"></p>
-  <div class="form-actions"><button type="button" id="form-cancel">キャンセル</button><button type="button" id="form-apply">ソリッドに変換</button></div>`;
+  </div></div>
+  <div class="form-work-footer"><p id="form-status" role="status"></p>
+  <div class="form-actions"><button type="button" id="form-cancel">キャンセル</button><button type="button" id="form-apply">立体を作成</button></div></div>`;
+ const style=document.createElement('style');style.textContent=formEditorStyle;document.head.append(style);
  document.body.append(dialog);
  draggableDialog(dialog);
  const $=id=>dialog.querySelector('#form-'+id);
@@ -188,11 +203,46 @@ export function createFormTool({host,scene,camera,meshes,screenPoint,kernel,wall
  let sources=[],lofts=[],listedRegions,guideSources=[],view='iso',displayRings=[],bindings=[],pickingSeam=false,seamRequest=0;
  let comparison,previewMesh,outlineSources=[],outlineRegions,outlineByView={},comparisonRevision=0;
  let wallOverlay,undoStack=[],redoStack=[],checkpoint,wallSearch,wallSearchTimer,wallFailure;
+ let lastGoodWall,previousThickness;
  let fastPreview,dragFrame=0,pickingSymmetry=false,symmetrySources=[];
  let sizeRing,sizePoints,heatSource,heatValues,smoothDraft,smoothOverlay,clearanceJob,clearanceOverlay;
  let revision=0,timer,working=false,busy=false,issue=null,ready=-1,fitPending=false;
+ let basicMode=true,detailSizeOpen=false,sizeError='';
+ const starterButtons=Array.from($('starters').querySelectorAll('[data-form-starter]'));
+ const starterProfiles=new Map(starterButtons.map(button=>{
+  const key=button.dataset.formStarter;
+  return [JSON.stringify(newFormProfile(key)),key];
+ }));
  const active=()=>dialog.open;
  const current=()=>active()&&getFeatures()===original;
+
+ function foldPanel(folded){
+  dialog.dataset.formFolded=String(folded);
+  $('fold').setAttribute('aria-expanded',String(!folded));
+  $('fold').textContent=folded?'パネルを開く':'パネルをたたむ';
+ }
+ $('fold').onclick=()=>foldPanel(dialog.dataset.formFolded!=='true');
+ matchMedia('(max-width:680px)').addEventListener('change',()=>foldPanel(false));
+
+ function setEditorMode(basic){
+  if(basicMode===basic||busy)return;
+  if(!basicMode)detailSizeOpen=$('size').open;
+  basicMode=basic;sizeError='';sizeRing=null;
+  dialog.dataset.formMode=basic?'basic':'advanced';
+  $('basic-mode').setAttribute('aria-pressed',String(basic));
+  $('advanced-mode').setAttribute('aria-pressed',String(!basic));
+  $('size').open=basic||detailSizeOpen;
+  foldPanel(false);stopFacePick();clearSmoothing();
+  $('work-body').scrollTop=0;syncFields();syncView();updateMarkers();
+ }
+ $('basic-mode').onclick=()=>setEditorMode(true);
+ $('advanced-mode').onclick=()=>setEditorMode(false);
+ for(const button of starterButtons)button.onclick=()=>{
+  if(!current()||busy||editing||$('starters').hidden)return;
+  const key=button.dataset.formStarter;
+  if(starterProfiles.get(checkpoint?.data)===key)return;
+  showDraft(newFormProfile(key),null,true);
+ };
 
  function dispose(object){
   if(!object)return;
@@ -203,7 +253,7 @@ export function createFormTool({host,scene,camera,meshes,screenPoint,kernel,wall
   revision++;clearTimeout(timer);busy=false;drag=null;ready=-1;issue=null;
   dispose(group);dispose(preview);group=preview=null;
   comparisonRevision++;dispose(comparison);comparison=previewMesh=null;stopFacePick();
-  clearFastPreview();clearWallSearch();
+  clearFastPreview();clearWallSearch();lastGoodWall=null;
   clearSmoothing();clearClearance();clearanceKernel.reset();
   heatSource=heatValues=sizeRing=sizePoints=null;delete host.dataset.formCurvature;
   dispose(wallOverlay);wallOverlay=null;undoStack=[];redoStack=[];checkpoint=null;
@@ -244,7 +294,7 @@ export function createFormTool({host,scene,camera,meshes,screenPoint,kernel,wall
   to.push(capture());checkpoint=prior;
   const previousOrientation=form.orientation;
   const previousSymmetry=formSymmetryU(form);
-  form=JSON.parse(prior.data);section=prior.section;point=prior.point;
+  form=JSON.parse(prior.data);section=prior.section;point=prior.point;sizeError='';
   baseline=prior.baseline;
   stopFacePick();setDraftFeature(prior.editing);
   fitPending=JSON.stringify(previousOrientation)!==JSON.stringify(form.orientation)||previousSymmetry!==formSymmetryU(form);
@@ -266,6 +316,18 @@ export function createFormTool({host,scene,camera,meshes,screenPoint,kernel,wall
   for(const key of ['base-plane','tilt-u','tilt-v'])$(key).disabled=busy||fixedOrientation;
   $('orientation-help').textContent=fixedOrientation?'取り込んだ輪郭や接続を保持している間は、断面の向きが固定されます。':'全断面と設定済みのガイドをまとめて回転します。';
   const local=orientation.plane!=='XY'||orientation.tiltU!==0||orientation.tiltV!==0;
+  $('width-label').textContent=local?'断面の横幅 U (mm)':'幅 (mm)';
+  $('height-label').textContent=local?'断面の縦幅 V (mm)':'奥行 (mm)';
+  $('starters').hidden=Boolean(editing||form.rings.some(r=>r.locked||r.reference)||seams.length||form.guides?.length);
+  const starter=starterProfiles.get(checkpoint?.data);
+  for(const button of starterButtons){
+   button.disabled=busy;button.setAttribute('aria-pressed',String(button.dataset.formStarter===starter));
+  }
+  for(const [i,button] of Array.from($('section-buttons').children).entries()){
+   const label=i===0?(local?'始端':'下端'):i===form.rings.length-1?(local?'終端':'上端'):'中段 '+i;
+   button.textContent=label;button.title=label+' ／ '+Number(form.rings[i].z.toFixed(3))+' mm'+(form.rings[i].locked?'（固定）':'');
+   button.disabled=busy;button.setAttribute('aria-pressed',String(i===section));
+  }
   $('x-label').textContent=(local?'断面内 U':'X')+' (mm)';$('y-label').textContent=(local?'断面内 V':'Y')+' (mm)';
   $('z-label').textContent=(local?'断面の位置 W':'断面の高さ Z')+' (mm)';
   const symmetryU=formSymmetryU(form),symmetryAxis=local?'U':'X';
@@ -311,13 +373,14 @@ export function createFormTool({host,scene,camera,meshes,screenPoint,kernel,wall
   $('wall-opening').value=wall.opening;$('wall-opening').disabled=busy||!form.wall;
   syncHistory();
   syncSectionSize();syncSmoothing();syncClearance();
-  $('apply').disabled=busy||Boolean(smoothDraft)||ready!==revision;
+  $('apply').disabled=busy||Boolean(smoothDraft)||Boolean(sizeError)||ready!==revision;
   $('reference').disabled=busy;
   $('import-sketches').disabled=busy||$('sketches').selectedOptions.length<2;
   $('import-loft').disabled=busy||!$('loft').value;
  }
  function select(s,p){
   stopFacePick();
+  sizeError='';sizeRing=null;
   clearSmoothing();
   const knot=formKnots(form.rings[section])[point];
   section=s;
@@ -350,7 +413,8 @@ export function createFormTool({host,scene,camera,meshes,screenPoint,kernel,wall
   for(const button of dialog.querySelectorAll('[data-form-view]'))
    button.setAttribute('aria-pressed',String(button.dataset.formView===view));
   const normal=Math.abs(camera.getWorldDirection(viewDirection).dot(axes.n));
-  $('view-help').textContent=normal>.999?'選択した断面の制御点を表示します。':
+  $('view-help').textContent=basicMode?(normal<.035?'青い点を横にドラッグすると輪郭、上下にドラッグすると断面の位置が変わります。':'断面を選んで、青い点をドラッグすると輪郭が変わります。'):
+   normal>.999?'選択した断面の制御点を表示します。':
    normal<.035?'断面を横から見る方向では、ドラッグで断面の位置も変更できます。':
    '制御点をドラッグして、断面内の位置を調整します。';
   syncReference();
@@ -617,19 +681,24 @@ export function createFormTool({host,scene,camera,meshes,screenPoint,kernel,wall
    new Option(Number.isInteger(knot)?'基準点 '+(knot+1):'追加点 '+(i+1),i)));
  }
  function syncSectionSize(){
-  if(!$('size').open||drag)return;
+  if(drag)return;
   const ring=displayRings[section],editable=formSectionSizeAxes(form,section,bindings);
   if(sizeRing!==form.rings[section]||sizePoints!==ring.points){
    sizeRing=form.rings[section];sizePoints=ring.points;
    const {size}=formSectionBounds(ring,axes);
-   ['width','height'].forEach((key,i)=>$(key).value=Number(size[i].toFixed(3)));
+   ['width','height'].forEach((key,i)=>{
+    if(basicMode)field($(key),size[i]);
+    else $(key).value=Number(size[i].toFixed(3));
+   });
   }
   $('width').disabled=busy||!editable[0];$('height').disabled=busy||!editable[1];
   $('size-anchor').disabled=$('height').disabled;
   $('resize').disabled=busy||!editable.some(Boolean);
-  $('size-note').textContent=ring.locked?'固定した断面です。':
+  $('size-note').classList.toggle('form-invalid',Boolean(sizeError));
+  for(const key of ['width','height'])$(key).setAttribute('aria-invalid',String(Boolean(sizeError)&&!$(key).validity.valid));
+  $('size-note').textContent=sizeError||(ring.locked?'固定した断面です。':
    formSeamsAt(form,section).length?'接続先の境界を固定している断面です。':
-    editable.every(Boolean)?'幅は中央から調整します。左右対称の場合は対称面を保ちます。':'ガイド線が決めている方向の寸法は固定されます。';
+    editable.every(Boolean)?(basicMode?'':'幅は中央から調整します。左右対称の場合は対称面を保ちます。'):'ガイド線が決めている方向の寸法は固定されます。');
  }
  function syncHeat(){
   if(!preview)return;
@@ -764,6 +833,10 @@ export function createFormTool({host,scene,camera,meshes,screenPoint,kernel,wall
  function structure(){
   const choices=form.rings.map((ring,i)=>new Option('断面 '+(i+1)+(ring.locked?'（固定）':''),i));
   $('section').replaceChildren(...choices);
+  $('section-buttons').replaceChildren(...form.rings.map((_,i)=>{
+   const button=document.createElement('button');button.type='button';
+   button.onclick=()=>select(i);return button;
+  }));
   overlay.replaceChildren();
   markers=form.rings.flatMap((ring,s)=>ring.points.map((_,p)=>addMarker(s,p)));
   pointChoices();
@@ -807,12 +880,13 @@ export function createFormTool({host,scene,camera,meshes,screenPoint,kernel,wall
   if(job)wallKernel.cancel(job.id);
  }
  function clearWallSearch(){
-  cancelWallSearch();wallFailure=null;
+  cancelWallSearch();wallFailure=null;previousThickness=null;
   $('wall-candidates').replaceChildren();$('wall-search-status').textContent='';
   syncWallSearch();
  }
  function renderWallCandidates(values){
-  $('wall-candidates').replaceChildren(...values.slice().sort((a,b)=>Math.abs(a-form.wall.thickness)-Math.abs(b-form.wall.thickness)).map(thickness=>{
+  const choices=Array.from(new Set(previousThickness==null?values:[previousThickness,...values]));
+  $('wall-candidates').replaceChildren(...choices.sort((a,b)=>Math.abs(a-form.wall.thickness)-Math.abs(b-form.wall.thickness)).map(thickness=>{
    const button=document.createElement('button');
    button.type='button';button.textContent=thickness+' mm を使う';
    button.onclick=()=>{form.wall={...form.wall,thickness};changed();};
@@ -824,7 +898,7 @@ export function createFormTool({host,scene,camera,meshes,screenPoint,kernel,wall
   const token=revision,job={id:null,valid:[]};
   wallSearch=job;syncWallSearch();
   $('wall-search-status').textContent='近い壁厚をCADで調べています…';
-  $('wall-candidates').replaceChildren();
+  renderWallCandidates([]);
   const stillCurrent=()=>current()&&token===revision&&wallSearch===job;
   try{
    const request=wallKernel.run([],{type:'formWallSearch',form:structuredClone(form)},{foreground:true,onProgress:progress=>{
@@ -837,10 +911,10 @@ export function createFormTool({host,scene,camera,meshes,screenPoint,kernel,wall
    const result=await request;
    if(!stillCurrent())return;
    renderWallCandidates(result.valid);
-   $('wall-search-status').textContent=result.valid.length?'CADで確認できた候補です。':
+   $('wall-search-status').textContent=result.valid.length||previousThickness!=null?'CADで確認できた候補です。':
     result.tried<result.total?'時間内に通る候補は見つかりませんでした。':'試した範囲では通る候補が見つかりませんでした。';
   }catch(error){
-   if(stillCurrent())$('wall-search-status').textContent=job.valid.length?'途中までにCADで確認できた候補です。':'候補の計算を完了できませんでした。';
+   if(stillCurrent())$('wall-search-status').textContent=job.valid.length||previousThickness!=null?'CADで確認できた候補です。':'候補の計算を完了できませんでした。';
   }finally{
    if(stillCurrent()){wallSearch=null;syncWallSearch();}
   }
@@ -888,10 +962,16 @@ export function createFormTool({host,scene,camera,meshes,screenPoint,kernel,wall
    if(fitPending){fitPending=false;geometry.computeBoundingBox();fit(geometry.boundingBox);}
    const canApply=mesh.formWall?.valid!==false;
    ready=canApply?token:-1;
-   text(canApply?'ソリッドに変換できます。固定した断面は橙色で表示します。':'薄肉化を完了できませんでした。壁厚や開口を確認してください。',!canApply);
-   if(mesh.formWall)inspectWall(mesh,input.wall,token);
+   text(canApply?(editing?'変更を適用できます。':'立体を作成できます。'):'薄肉化を完了できませんでした。壁厚や開口を確認してください。',!canApply);
+   if(mesh.formWall){
+    // A previous successful thickness is valid for the same shape and opening.
+    const shape=JSON.stringify({...input,wall:{opening:input.wall.opening}});
+    if(canApply)lastGoodWall={shape,thickness:input.wall.thickness};
+    else previousThickness=lastGoodWall?.shape===shape&&lastGoodWall.thickness!==input.wall.thickness?lastGoodWall.thickness:null;
+    inspectWall(mesh,input.wall,token);
+   }
    if(!canApply){
-    wallFailure=mesh.formWall;syncWallSearch();
+    wallFailure=mesh.formWall;syncWallSearch();renderWallCandidates([]);
     wallSearchTimer=setTimeout(()=>{if(current()&&revision===token)searchWall();},350);
    }
    previewMesh=mesh;drawComparison();
@@ -949,7 +1029,7 @@ export function createFormTool({host,scene,camera,meshes,screenPoint,kernel,wall
   const aligned=Math.abs(camera.getWorldDirection(viewDirection).dot(axes.n))>.9999;
   for(const {el,s,p} of markers){
    const ring=displayRings[s],at=screenPoint(formWorld(axes,...ring.points[p],ring.z));
-   el.hidden=aligned&&s!==section||at.z < -1||at.z > 1||at.x<0||at.y<0||at.x>host.clientWidth||at.y>host.clientHeight;
+   el.hidden=(basicMode||aligned)&&s!==section||at.z < -1||at.z > 1||at.x<0||at.y<0||at.x>host.clientWidth||at.y>host.clientHeight;
    if(!el.hidden)el.style.transform='translate('+Math.round(at.x)+'px,'+Math.round(at.y)+'px) translate(-50%,-50%)';
   }
  }
@@ -960,13 +1040,13 @@ export function createFormTool({host,scene,camera,meshes,screenPoint,kernel,wall
    const mesh=meshes.get(feature.spec.id||feature.id);
    if(mesh){hiddenMesh={mesh,visible:mesh.visible};mesh.visible=false;}
   }
-  $('apply').textContent=editing?'変更を適用':'ソリッドに変換';
+  $('apply').textContent=editing?'変更を適用':'立体を作成';
   $('sources').hidden=Boolean(editing);
   if(editing)$('sources').open=false;
   if($('clearance').open)listClearanceTargets();
  }
  function showDraft(draft,feature,fitView){
-  form=draft;axes=formBasis(form.orientation);
+  form=draft;sizeError='';sizeRing=null;axes=formBasis(form.orientation);
   baseline=form.rings.map(ring=>({points:formRingOutline(effectiveFormRing(form,ring),axes).map(([x,y])=>formWorld(axes,x,y,ring.z))}));
   const editable=form.rings.findIndex((ring,i)=>i>0&&!ring.locked);
   section=editable<0?0:editable;point=0;fitPending=fitView;
@@ -983,10 +1063,10 @@ export function createFormTool({host,scene,camera,meshes,screenPoint,kernel,wall
   $('wall').open=Boolean(feature?.spec.form?.wall);
   $('guides').open=false;$('points').open=false;$('guide-error').textContent='';
   $('zebra').checked=false;$('compare').checked=false;$('heat').checked=false;
-  $('size').open=$('curvature').open=$('clearance').open=false;
+  detailSizeOpen=false;$('size').open=basicMode;$('curvature').open=$('clearance').open=false;
   $('size-anchor').value='center';$('smooth-strength').value=30;$('smooth-value').textContent='30%';
   $('clearance-target').replaceChildren();
-  dialog.show();overlay.hidden=false;
+  foldPanel(false);dialog.show();$('work-body').scrollTop=0;overlay.hidden=false;
   showDraft(feature?structuredClone(feature.spec.form):newFormProfile(),feature,!feature);
  }
  function listSources(){
@@ -1048,6 +1128,19 @@ export function createFormTool({host,scene,camera,meshes,screenPoint,kernel,wall
    else $('size-note').textContent='幅・高さは現在の寸法と同じです。';
   }catch(error){$('size-note').textContent=error.message;}
  };
+ for(const key of ['width','height']){
+  const input=$(key);
+  input.addEventListener('input',()=>{
+   if(!basicMode||!current()||input.disabled)return;
+   try{
+    const next=resizeFormSection(form,section,[$('width').valueAsNumber,$('height').valueAsNumber],'center',axes);
+    sizeError='';
+    if(next){form=next;changed(false);}else syncFields();
+   }catch(error){sizeError=error.message;syncFields();}
+  });
+  input.addEventListener('change',()=>{if(basicMode&&current()&&!sizeError){record();syncFields();}});
+  input.addEventListener('keydown',event=>{if(basicMode&&event.key==='Enter'){event.preventDefault();input.blur();}});
+ }
  $('smooth-strength').oninput=()=>{
   $('smooth-value').textContent=$('smooth-strength').value+'%';
   if(smoothDraft)previewSmoothing();
@@ -1239,7 +1332,7 @@ export function createFormTool({host,scene,camera,meshes,screenPoint,kernel,wall
   if(!event.repeat)travelHistory(key==='y'||event.shiftKey?'redo':'undo');
  },true);
  $('apply').onclick=async()=>{
-  if(!current()||ready!==revision||busy||smoothDraft)return;
+  if(!current()||ready!==revision||busy||smoothDraft||sizeError)return;
   clearClearance();
   stopFacePick();
   busy=true;syncFields();text('ソリッドと後続工程を計算しています…');
