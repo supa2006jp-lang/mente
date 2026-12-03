@@ -1,4 +1,5 @@
 import {showSculpt} from '../chat/sculpt-editor.mjs';
+import {bindSculptCommand} from './sculpt-command.js';
 import {readSculptDraft,sculptDocumentKey} from '../chat/sculpt-draft.mjs';
 
 export function readPublicSculptDraft(document) {
@@ -21,7 +22,7 @@ async function draftStorage(key,value,write=false) {
 export function installPublicSculpt(api) {
  let draft=null,revision=0,opened=false,restored=false;
  const button=document.createElement('button');button.id='forma-sculpt-toggle';button.type='button';button.textContent='スカルプト';button.title='表面をなぞって変形・対称編集・マスク・レイヤー';button.setAttribute('aria-haspopup','dialog');api.anchor.append(button);
- button.onclick=async()=>{
+ bindSculptCommand(button,async initialTarget=>{
   if(opened)return;const snapshot=api.capture();
   if(!snapshot.ready||!snapshot.context.bodies.length){api.notify('スケッチを終了し、編集するソリッドを選んでください。');return;}
   opened=true;button.disabled=true;
@@ -29,12 +30,12 @@ export function installPublicSculpt(api) {
    const key=await sculptDocumentKey(snapshot.document);
    if(!api.isCurrent(snapshot))return;
    if(!restored){try{draft=readSculptDraft(await draftStorage(key));}catch{api.notify('ブラウザー内のスカルプト下書きを読み込めませんでした。');}restored=true;}
-   await showSculpt({snapshot,draft,run:api.run,cancel:api.cancel,isCurrent:()=>api.isCurrent(snapshot),
+   await showSculpt({snapshot,initialTarget,draft,run:api.run,cancel:api.cancel,isCurrent:()=>api.isCurrent(snapshot),
     onDraft:async value=>{if(!api.isCurrent(snapshot))return;draft=readSculptDraft(value);revision++;api.modified();await draftStorage(key,draft,true);},
     onCommit:async(next,source,isActive)=>{if(!api.isCurrent(source)||!isActive())throw Error('モデルが変更されたため確定を中止しました。');await api.commit(next,source,isActive);draft=null;revision++;try{await draftStorage(key,null,true);}catch{api.notify('確定しました。下書きの削除を保存できなかったため、モデルをファイルへ保存してください。');}}
    });
   }catch(error){api.notify(error.message);}finally{opened=false;button.disabled=false;}
- };
+ });
  return {
   restore(value){draft=readSculptDraft(value);revision++;restored=true;},
   capture(){return {draft:structuredClone(draft),revision};},

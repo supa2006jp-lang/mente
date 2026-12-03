@@ -16,11 +16,13 @@ import {installSculptProductivity,createSculptDiagnostics} from './sculpt-produc
 import {createSculptReference} from './sculpt-reference.mjs';
 import {sculptMarkup} from './sculpt-markup.mjs';
 
-export async function showSculpt({snapshot,run,cancel,isCurrent,onCommit,draft=null,onDraft=null}){
+export async function showSculpt({snapshot,initialTarget,run,cancel,isCurrent,onCommit,draft=null,onDraft=null}){
+ if(initialTarget&&!snapshot.context.bodies.some(body=>body.id===initialTarget))throw Error('フォームを確定しましたが、この部品は後続工程の結果に含まれていません。');
  const documentKey=await sculptDocumentKey(snapshot.document),savedDraft=readSculptDraft(draft);installComparisonStyle();
  const d=document.createElement('dialog');d.id='forma-sculpt';d.className='forma-chat-dialog';d.setAttribute('aria-labelledby','forma-sculpt-title');d.innerHTML=sculptMarkup;installSculptLayout(d);document.body.append(d);
  const $=q=>d.querySelector(q),field=k=>$('[data-'+k+']'),target=field('target'),detail=field('detail'),host=field('canvas'),symmetry=field('symmetry'),origin=field('symmetry-origin'),offset=field('symmetry-offset'),compute=createSculptComputeClient();
- for(const b of snapshot.context.bodies){const o=document.createElement('option');o.value=b.id;o.textContent=b.name;target.append(o);}target.value=snapshot.context.selected.length===1?snapshot.context.selected[0]:target.options[0]?.value||'';
+ for(const b of snapshot.context.bodies){const o=document.createElement('option');o.value=b.id;o.textContent=b.name;target.append(o);}
+ target.value=initialTarget??(snapshot.context.selected.length===1?snapshot.context.selected[0]:target.options[0]?.value||'');
  let nativeCanceled=false,stopped=false,pending=false,loaded=false,committing=false,serial=0,base,current,strokes=[],groups=[],redo=[],gesture=null,paint=null,repair=null,conflict=false,restored=false,suppressDraft=false,draftQueue=Promise.resolve(),draftWrites=0;
  let studio,tabs,diagnostics,referenceOverlay,pickGeometry,pickMesh,lastProbe=null,timeline=[],timelineRedo=[];
  let renderer,controls,geometry,material,mesh,cursor,mirrorCursor,plane,outline,frame,timer,baseBox,viewMode='iso',viewSpan=1,camera=new THREE.PerspectiveCamera(38,1,.01,100000);camera.up.set(0,0,1);
@@ -59,7 +61,7 @@ export async function showSculpt({snapshot,run,cancel,isCurrent,onCommit,draft=n
  function restoreSettings(s){for(const [name,value]of Object.entries(s)){const input=field(({origin:'symmetry-origin',offset:'symmetry-offset',maskTool:'mask-tool',maskFront:'mask-front',maskIterations:'mask-iterations'})[name]||name);if(input){if(input.type==='checkbox')input.checked=value;else input.value=value;}}field('strength-value').textContent=s.strength.toFixed(2);if(s.view)viewMode=s.view;if(s.panel)tabs?.select(s.panel);}
  async function load(){
   if(pending||paint)return;suppressDraft=true;loaded=false;const wants=!restored?savedDraft:null,loadSerial=serial+1;
-  if(wants&&wants.documentKey===documentKey&&Array.from(target.options).some(o=>o.value===wants.target)){target.value=wants.target;detail.value=wants.detail;}
+  if(wants&&wants.documentKey===documentKey&&(!initialTarget||wants.target===initialTarget)&&Array.from(target.options).some(o=>o.value===wants.target)){target.value=wants.target;detail.value=wants.detail;}
   const success=await task('編集用の面を準備中',async()=>{const result=await runNative(snapshot.document.features,{type:'sculptPreview',target:target.value,detail:detail.value,strokes:[]});return result.mesh;},async(prepared,isActive)=>{
    base=prepared;current=prepared;studio?.restore(wants?.studio);timeline=[];timelineRedo=[];strokes=[];groups=[];redo=[];display(true);
    if(wants){if(wants.documentKey!==documentKey||wants.target!==target.value){conflict=true;restored=true;note('元のモデルが変わっているため下書きを再開できません。「下書きを破棄」で現在の形から始められます。',true);return;}restoreSettings(wants.settings);referenceOverlay.restore(wants.reference);}else referenceOverlay.restore(null);

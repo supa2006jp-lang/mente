@@ -14,6 +14,7 @@ import {formSymmetryU,symmetryFromFace,symmetryFromSketch} from './form-symmetry
 import {formSectionBounds,formSectionSizeAxes,formSmoothAxes,resizeFormSection,smoothFormPoint} from './form-refinement.js';
 import {formCurvatureChanges} from './form-curvature.js';
 import {formEditorStyle} from './form-editor-style.js';
+import {openSculptForBody} from './sculpt-command.js';
 
 const formViews={iso:'斜め',front:'正面',right:'右側面',top:'上面'};
 const defaultWall={thickness:2,opening:'start'};
@@ -190,7 +191,7 @@ export function createFormTool({host,scene,camera,meshes,screenPoint,kernel,wall
   </details>
   </div></div>
   <div class="form-work-footer"><p id="form-status" role="status"></p>
-  <div class="form-actions"><button type="button" id="form-cancel">キャンセル</button><button type="button" id="form-apply">立体を作成</button></div></div>`;
+  <div class="form-actions"><button type="button" id="form-cancel">キャンセル</button><button type="button" id="form-apply">立体を作成</button><button type="button" id="form-sculpt" title="今の形を確定して、この部品をブラシで加工" aria-haspopup="dialog">スカルプトで仕上げる</button></div></div>`;
  const style=document.createElement('style');style.textContent=formEditorStyle;document.head.append(style);
  document.body.append(dialog);
  draggableDialog(dialog);
@@ -373,7 +374,7 @@ export function createFormTool({host,scene,camera,meshes,screenPoint,kernel,wall
   $('wall-opening').value=wall.opening;$('wall-opening').disabled=busy||!form.wall;
   syncHistory();
   syncSectionSize();syncSmoothing();syncClearance();
-  $('apply').disabled=busy||Boolean(smoothDraft)||Boolean(sizeError)||ready!==revision;
+  $('sculpt').disabled=$('apply').disabled=busy||Boolean(smoothDraft)||Boolean(sizeError)||ready!==revision;
   $('reference').disabled=busy;
   $('import-sketches').disabled=busy||$('sketches').selectedOptions.length<2;
   $('import-loft').disabled=busy||!$('loft').value;
@@ -1331,7 +1332,7 @@ export function createFormTool({host,scene,camera,meshes,screenPoint,kernel,wall
   event.preventDefault();event.stopImmediatePropagation();
   if(!event.repeat)travelHistory(key==='y'||event.shiftKey?'redo':'undo');
  },true);
- $('apply').onclick=async()=>{
+ async function finishForm(sculpt){
   if(!current()||ready!==revision||busy||smoothDraft||sizeError)return;
   clearClearance();
   stopFacePick();
@@ -1342,12 +1343,18 @@ export function createFormTool({host,scene,camera,meshes,screenPoint,kernel,wall
    const result=await kernel.run([],spec,{timeout:15000,foreground:true});
    if(!isCurrent())return;
    await apply(spec,result,feature,saved,isCurrent);
-   if(active()&&revision===token)close();
-   notify(feature?'フォームと後続工程を更新しました':'フォームをソリッドに変換しました');
+   if(!active()||revision!==token)return;
+   close();
   }catch(error){
    if(isCurrent()){issue=error.diagnostics;draw();text(error.message,true);}
+   return;
   }finally{if(isCurrent()){busy=false;syncFields();}}
- };
+  if(sculpt){
+   try{await openSculptForBody(spec.id);}catch(error){notify(error.message);}
+  }else notify(feature?'フォームと後続工程を更新しました':'フォームをソリッドに変換しました');
+ }
+ $('apply').onclick=()=>finishForm(false);
+ $('sculpt').onclick=()=>finishForm(true);
  $('close').onclick=$('cancel').onclick=close;
  dialog.addEventListener('cancel',event=>{event.preventDefault();close();});
  dialog.addEventListener('close',()=>{if(!dialog.open&&!overlay.hidden)clear();});

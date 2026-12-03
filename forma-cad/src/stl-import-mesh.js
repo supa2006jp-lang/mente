@@ -199,17 +199,32 @@ function intersection(faces, points, partBoundary = 0) {
  const geometry = new BufferGeometry();
  const coords = new Float64Array(points.length * 3);
  // The BVH stores bounds in Float32. Keep those bounds close to the origin.
- const center = new Box3().setFromPoints(points).getCenter(new Vector3()), delta = new Vector3();
+ const bounds = new Box3().setFromPoints(points), center = bounds.getCenter(new Vector3()), delta = new Vector3();
  for (const [i, point] of points.entries()) delta.subVectors(point,center).toArray(coords, i*3);
  geometry.setAttribute('position', new BufferAttribute(coords, 3));
  geometry.setIndex(faces.flat());
+ const boundsA = new Box3(), boundsB = new Box3(), outward = new Vector3();
+ const extent = bounds.getSize(new Vector3());
+ const epsilon = 64*Number.EPSILON*Math.max(1,extent.x,extent.y,extent.z);
+ // A triangle lies inside all three planes through its edges with outward
+ // normals in its own plane. A gap on any of these axes rules out contact,
+ // including nearly coplanar subdivisions of the same original CAD face.
+ function separatedAtEdge(triangle,other){
+  return triangle.points.some((start,i)=>{
+   outward.subVectors(triangle.points[(i+1)%3],start).cross(triangle.plane.normal);
+   const tolerance=epsilon*outward.length();
+   return other.points.every(point=>outward.dot(delta.subVectors(point,start))>tolerance);
+  });
+ }
  let bad;
  try {
   const bvh = new MeshBVH(geometry, {indirect:true});
   bvh.bvhcast(bvh, new Matrix4(), {intersectsTriangles(a,b,first,second) {
    const i = bvh.resolveTriangleIndex(first), j = bvh.resolveTriangleIndex(second);
    if (i >= j || (partBoundary && (i >= partBoundary || j < partBoundary)) ||
-       faces[i].some(id => faces[j].includes(id)) || !a.intersectsTriangle(b)) return false;
+       faces[i].some(id => faces[j].includes(id))) return false;
+   if (!boundsA.setFromPoints(a.points).intersectsBox(boundsB.setFromPoints(b.points)) ||
+       !a.intersectsTriangle(b) || separatedAtEdge(a,b) || separatedAtEdge(b,a)) return false;
    bad = [faces[i], faces[j]];
    return true;
   }});

@@ -7,7 +7,9 @@ dialog.form-editor[open]{display:flex;flex-direction:column;width:min(344px,calc
 .form-editor .form-work-body{overflow:auto;overscroll-behavior:contain;min-height:0;padding:8px 14px 12px}
 .form-editor .form-work-footer{flex:none;background:#eff7fa;border-top:1px solid #bbd1dc;padding:5px 14px 9px}
 .form-work-footer #form-status{margin:0 0 4px;font-size:12px}
-.form-work-footer .form-actions{margin:0}
+.form-work-footer .form-actions{margin:0;grid-template-columns:auto auto minmax(0,1fr);gap:4px}
+.form-work-footer .form-actions button{padding-inline:5px}
+.form-work-footer #form-sculpt{background:#e0f2f4;border-color:#398296;color:#124f61;font-weight:600}
 .form-editor .form-starters{border:0;margin:0 0 7px;padding:0;min-width:0}
 .form-editor .form-starters legend,.form-section-heading{font-size:13px;font-weight:600;color:#244957}
 .form-starters > div,.form-section-buttons{display:flex;gap:4px;flex-wrap:wrap}
