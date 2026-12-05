@@ -555,13 +555,17 @@
         this.syncShiftNotebookPhotoOrder(row, items);
         return items.map((item, index) => {
             const key = item.dataset.shiftPhotoKey ?? String(index);
-            if (item.dataset.shiftVideoReference) {
-                try { return this.withNotebookPhotoAttachmentKey(JSON.parse(item.dataset.shiftVideoReference), key, index); }
-                catch { return null; }
-            }
             const src = item.querySelector('img')?.src || '';
             const caption = item.querySelector('.shift-photo-caption')?.value.trim() || '';
             let marks = this.parseShiftPhotoCompareMarks(item.dataset.shiftPhotoMarks || '[]');
+            if (item.dataset.shiftVideoReference) {
+                try {
+                    const video = JSON.parse(item.dataset.shiftVideoReference);
+                    if (caption) video.caption = caption;
+                    if (marks.length) video.marks = this.compactShiftPhotoCompareMarkImages(marks);
+                    return this.withNotebookPhotoAttachmentKey(video, key, index);
+                } catch { return null; }
+            }
             let reference;
             if (inlineReferences) marks = this.compactShiftPhotoCompareMarkImages(marks);
             else if (item.dataset.shiftPhotoReference) {
@@ -1593,7 +1597,7 @@
                 videoId,
                 name: photo?.name || video?.name || video?.fileName || '動画',
                 thumbnailUrl: video?.thumbnailUrl || photo?.thumbnailUrl || '',
-                marks: []
+                marks: this.parseShiftPhotoCompareMarks(JSON.stringify(photo?.marks || []))
             };
         }
         const refId = photo?.source === 'photoManager' || photo?.photoManagerId
@@ -3218,6 +3222,12 @@
                 if (!div) return;
                 div.classList.add('shift-photo-item');
                 div.dataset.shiftPhotoKey = key;
+                div.dataset.shiftPhotoMarks = JSON.stringify(this.compactShiftPhotoCompareMarkImages(photoData.marks));
+                const caption = document.createElement('input');
+                caption.type = 'hidden';
+                caption.className = 'shift-photo-caption';
+                caption.value = photoData.caption;
+                div.appendChild(caption);
                 div.dataset.shiftVideoReference = JSON.stringify({
                     source: 'photoManagerVideo',
                     videoId: photoData.videoId,
@@ -9387,8 +9397,7 @@
     createShiftPhotoCompareAnimationGridForRow(row, baseWidth = 1280, baseHeight = 720) {
         const photos = this.getShiftPhotoCompareItems(row);
         if (!photos.length) return null;
-        const labels = this.getShiftPhotoCompareLabels(photos);
-        const displayItems = this.getShiftPhotoCompareDisplayItems(photos, labels);
+        const displayItems = this.getShiftPhotoCompareDisplayItems(photos);
         const globalMarks = this.getShiftPhotoCompareInitialGlobalMarks(row);
         const savedGrid = globalMarks.find(mark => mark.mode === 'mosaic' && mark.wrapWidth > 0 && mark.wrapHeight > 0);
         const grid = document.createElement('div');
@@ -16778,10 +16787,19 @@
             });
     }
 
-    getShiftPhotoCompareCaptionCleanBody(caption = '') {
-        return String(caption || '')
-            .replace(/^\s*(対応前|対応後|清掃前|清掃後|交換前|交換後|点検前|点検後|修理前|修理後|改善前|改善後|Before|After|ビフォー|アフター|作業前|作業後|前|後)\s*[:：\-ー]?\s*/i, '')
-            .trim();
+    getShiftPhotoCompareCaptionParts(caption = '') {
+        const text = String(caption || '').trim();
+        const custom = this.getShiftPhotoCaptionCustomPairRole(text);
+        if (custom) return { role: custom, body: '' };
+        const normalized = text.replace(/[！-～]/g, c => MaintenanceStore.toHalfWidthLower(c));
+        const marker = normalized.match(/(?:対応|作業|点検|施工|修理|交換|清掃|改善|使用)[前後]|ビフォー|アフター|(?<![a-z])(?:before|after)(?![a-z])|(?<![^\s:()【「\-])[前後](?=$|[\s\d:()】」\-])/i);
+        if (!marker) return { role: 'neutral', body: text };
+        const role = /前$|^before$|^ビフォー$/i.test(marker[0]) ? 'before' : 'after';
+        const left = text.slice(0, marker.index).trimEnd();
+        const right = text.slice(marker.index + marker[0].length).trimStart();
+        const body = left && right ? [left, right].join(' ')
+            : (left || right).replace(left ? /[\s:：\-]+$/ : /^[\s:：\-]+/, '');
+        return { role, body };
     }
 
     getShiftPhotoCompareRoleLabel(role = '') {
@@ -16822,12 +16840,10 @@
         }
     }
 
-    refreshShiftPhotoComparePhotoMeta(photoIndex) {
-        const context = this._shiftPhotoCompareContext;
+    refreshShiftPhotoComparePhotoMeta(photoIndex, photo = this._shiftPhotoCompareContext?.photos?.[photoIndex], label) {
         const index = Number(photoIndex);
-        const photo = context?.photos?.[index];
         if (!photo) return;
-        const roleLabel = this.getShiftPhotoCompareRoleLabel(photo.role);
+        const roleLabel = label ?? this.getShiftPhotoCompareRoleLabel(photo.role);
         const selector = `[data-photo-index="${CSS.escape(String(index))}"]`;
         const roleEl = document.querySelector(`.shift-photo-compare-role${selector}`);
         if (roleEl) {
@@ -16867,41 +16883,43 @@
         this.setShiftPhotoComparePhotoMetaCollapsed(!this.isShiftPhotoComparePhotoMetaCollapsed());
     }
 
-    updateShiftPhotoCompareCaption(photoIndex, value) {
+    updateShiftPhotoCompareCaption(photoIndex, value, input = null) {
+        this.setShiftPhotoCompareCaptionValue(photoIndex, String(value || '').slice(0, 160), input);
+    }
+
+    setShiftPhotoCompareCaptionValue(photoIndex, caption, input = null) {
         const context = this._shiftPhotoCompareContext;
-        const index = Number(photoIndex);
-        const photo = context?.photos?.[index];
-        if (!photo) return;
-        photo.caption = String(value || '').slice(0, 160);
-        this.syncShiftPhotoComparePhotoMeta(index);
-        this.refreshShiftPhotoComparePhotoMeta(index);
+        const photo = context?.photos?.[photoIndex];
+        if (!photo || context._imageComparison || context._saving || photo.caption === caption) return;
+        if (!input || context.captionUndoInput !== input) this.pushShiftPhotoCompareUndo();
+        context.captionUndoInput = input;
+        photo.caption = caption;
+        this.syncShiftPhotoComparePhotoMeta(photoIndex);
+        this.refreshShiftPhotoComparePhotoMeta(photoIndex);
+        if (!input) this.arrangeShiftPhotoCompareFigures(context.photos);
+    }
+
+    finishShiftPhotoCompareCaptionEdit(input) {
+        const context = this._shiftPhotoCompareContext;
+        if (!context || context.captionUndoInput !== input) return;
+        context.captionUndoInput = null;
+        this.arrangeShiftPhotoCompareFigures(context.photos);
     }
 
     setShiftPhotoCompareRole(photoIndex, role) {
-        const context = this._shiftPhotoCompareContext;
-        const index = Number(photoIndex);
-        const photo = context?.photos?.[index];
+        const photo = this._shiftPhotoCompareContext?.photos?.[photoIndex];
         if (!photo) return;
-        const nextRole = ['before', 'after', 'neutral'].includes(role) ? role : 'neutral';
-        const cleanCaption = this.getShiftPhotoCompareCaptionCleanBody(photo.caption || '');
-        if (nextRole === 'before') photo.caption = `対応前 ${cleanCaption}`.trim();
-        else if (nextRole === 'after') photo.caption = `対応後 ${cleanCaption}`.trim();
-        else photo.caption = cleanCaption;
-        this.syncShiftPhotoComparePhotoMeta(index);
-        this.refreshShiftPhotoComparePhotoMeta(index);
+        const { body } = this.getShiftPhotoCompareCaptionParts(photo.caption);
+        const prefix = role === 'before' ? '対応前' : role === 'after' ? '対応後' : '';
+        this.setShiftPhotoCompareCaptionValue(photoIndex, [prefix, body].filter(Boolean).join(' '));
     }
 
     applyShiftPhotoCompareCaptionPreset(photoIndex, preset) {
-        const context = this._shiftPhotoCompareContext;
-        const index = Number(photoIndex);
-        const photo = context?.photos?.[index];
-        if (!photo) return;
+        const photo = this._shiftPhotoCompareContext?.photos?.[photoIndex];
         const label = String(preset || '').trim().slice(0, 24);
-        if (!label) return;
-        const cleanCaption = this.getShiftPhotoCompareCaptionCleanBody(photo.caption || '');
-        photo.caption = `${label} ${cleanCaption}`.trim();
-        this.syncShiftPhotoComparePhotoMeta(index);
-        this.refreshShiftPhotoComparePhotoMeta(index);
+        if (!photo || !label) return;
+        const { body } = this.getShiftPhotoCompareCaptionParts(photo.caption);
+        this.setShiftPhotoCompareCaptionValue(photoIndex, [label, body].filter(Boolean).join(' '));
     }
 
     flashShiftPhotoCompareSaved(photoIndex) {
@@ -17000,12 +17018,7 @@
     }
 
     inferShiftPhotoCompareRole(caption = '') {
-        const customRole = this.getShiftPhotoCaptionCustomPairRole(caption);
-        if (customRole) return customRole;
-        const text = MaintenanceStore.toHalfWidthLower(caption || '');
-        if (/(before|ビフォー|対応前|作業前|点検前|施工前|修理前|交換前|清掃前|改善前|使用前|前\b|^前)/i.test(text)) return 'before';
-        if (/(after|アフター|対応後|作業後|点検後|施工後|修理後|交換後|清掃後|改善後|使用後|後\b|^後)/i.test(text)) return 'after';
-        return 'neutral';
+        return this.getShiftPhotoCompareCaptionParts(caption).role;
     }
 
     getShiftPhotoCompareNumbers(caption = '') {
@@ -17017,8 +17030,7 @@
     getShiftPhotoCompareSetKey(caption = '') {
         const customPairKey = this.getShiftPhotoCaptionCustomPairSetKey(caption);
         if (customPairKey) return customPairKey;
-        return MaintenanceStore.toHalfWidthLower(caption || '')
-            .replace(/before|after|ビフォー|アフター|対応前|対応後|作業前|作業後|点検前|点検後|施工前|施工後|修理前|修理後|交換前|交換後|清掃前|清掃後|改善前|改善後|使用前|使用後|前\b|^前|後\b|^後/gi, '')
+        return MaintenanceStore.toHalfWidthLower(this.getShiftPhotoCompareCaptionParts(caption).body)
             .replace(/[()\[\]{}（）【】「」『』_＿\-ー―‐・:：/／\\|.,，。 ]+/g, '')
             .trim();
     }
@@ -17522,7 +17534,7 @@
                     <div class="shift-photo-compare-meta-body">
                         <label class="shift-photo-compare-caption-edit">
                             <span>メモ入力 <em class="shift-photo-compare-save-status" data-photo-index="${displayItem.index}">保存済み</em></span>
-                            <input type="text" class="shift-photo-compare-caption-input" data-photo-index="${displayItem.index}" value="${this.escapeHtml(photo.caption || '')}" maxlength="160" oninput="app.updateShiftPhotoCompareCaption(${displayItem.index}, this.value)">
+                            <input type="text" class="shift-photo-compare-caption-input" data-photo-index="${displayItem.index}" value="${this.escapeHtml(photo.caption || '')}" maxlength="160" oninput="app.updateShiftPhotoCompareCaption(${displayItem.index}, this.value, this)" onblur="app.finishShiftPhotoCompareCaptionEdit(this)">
                         </label>
                         <div class="shift-photo-compare-preset-row" aria-label="写真メモ定型">
                             ${['対応前', '対応後', '清掃前', '清掃後', '交換前', '交換後'].map(label => `
@@ -17545,8 +17557,7 @@
         }
         if (!photos.length) photos = [this.createShiftPhotoCompareBlankBasePhoto()];
         document.getElementById('shift-photo-compare-overlay')?.remove();
-        const roleLabels = this.getShiftPhotoCompareLabels(photos);
-        const displayItems = this.getShiftPhotoCompareDisplayItems(photos, roleLabels);
+        const displayItems = this.getShiftPhotoCompareDisplayItems(photos);
         const displayPhotos = displayItems.map(item => item.photo);
         const displayLabels = displayItems.map(item => item.label);
         const singlePhotoMode = displayPhotos.length === 1;
@@ -21649,6 +21660,7 @@
 
     pushShiftPhotoCompareUndo() {
         if (this._shiftPhotoCompareContext?._imageComparison || this._shiftPhotoCompareContext?._saving) return;
+        this._shiftPhotoCompareContext.captionUndoInput = null;
         this._shiftPhotoCompareUndoStack ||= [];
         this._shiftPhotoCompareUndoStack.push(this.getShiftPhotoCompareSnapshot());
         if (this._shiftPhotoCompareUndoStack.length > 30) this._shiftPhotoCompareUndoStack.shift();
@@ -44527,58 +44539,66 @@
         }
     }
 
-    getShiftPhotoCompareDisplayItems(photos, labels) {
-        const items = photos.map((photo, index) => ({ photo, label: labels[index] || '', index }));
-        const beforeItems = items.filter(item => item.label === 'Before');
-        const afterItems = items.filter(item => item.label === 'After');
-        if (!beforeItems.length || !afterItems.length) return items;
-
-        const pairedIndexes = new Set();
-        const ordered = [];
-        const pairCount = Math.min(beforeItems.length, afterItems.length);
-        for (let i = 0; i < pairCount; i += 1) {
-            ordered.push(beforeItems[i], afterItems[i]);
-            pairedIndexes.add(beforeItems[i].index);
-            pairedIndexes.add(afterItems[i].index);
+    getShiftPhotoCompareDisplayItems(photos) {
+        const labels = photos.map(photo => this.getShiftPhotoCompareRoleLabel(photo.role));
+        this.applyShiftPhotoNumericCompareLabels(photos, labels);
+        const items = photos.map((photo, index) => ({ photo, index, label: labels[index] }));
+        const before = items.filter(item => item.label === 'Before');
+        const after = items.filter(item => item.label === 'After');
+        const partners = new Map();
+        const used = new Set();
+        const pair = (first, second) => {
+            partners.set(first, second);
+            used.add(first);
+            used.add(second);
+        };
+        const pairBy = getKey => {
+            const groups = new Map();
+            for (const item of after) {
+                if (used.has(item)) continue;
+                const key = getKey(item.photo);
+                if (key == null) continue;
+                if (!groups.has(key)) groups.set(key, []);
+                groups.get(key).push(item);
+            }
+            for (const item of before) {
+                if (used.has(item)) continue;
+                const group = groups.get(getKey(item.photo));
+                if (group?.length) pair(item, group.shift());
+            }
+        };
+        pairBy(photo => photo.role === 'before' || photo.role === 'after' ? photo.setKey || '' : null);
+        const numeric = photo => !['before', 'after'].includes(photo.role) || !photo.setKey || /^\d+$/.test(photo.setKey);
+        pairBy(photo => numeric(photo) ? photo.pairNumber ?? null : null);
+        pairBy(photo => numeric(photo) && photo.numbers?.length === 1 ? photo.numbers[0] : null);
+        if (!partners.size && before.length === 1 && after.length === 1
+            && (numeric(before[0].photo) && numeric(after[0].photo) || !before[0].photo.setKey || !after[0].photo.setKey)) {
+            pair(before[0], after[0]);
         }
-
-        items.forEach(item => {
-            if (!pairedIndexes.has(item.index)) ordered.push(item);
-        });
-        return ordered;
+        return [...before.filter(item => partners.has(item)).flatMap(item => [item, partners.get(item)]),
+            ...items.filter(item => !used.has(item))];
     }
 
-    getShiftPhotoCompareLabels(photos) {
-        const labels = new Array(photos.length).fill('');
-        const beforeItems = photos.map((photo, index) => ({ ...photo, compareIndex: index }))
-            .filter(photo => photo.role === 'before' && photo.caption);
-        const afterItems = photos.map((photo, index) => ({ ...photo, compareIndex: index }))
-            .filter(photo => photo.role === 'after' && photo.caption);
-        if (beforeItems.length && afterItems.length) {
-            const grouped = new Map();
-            [...beforeItems, ...afterItems].forEach(photo => {
-                if (!photo.setKey) return;
-                if (!grouped.has(photo.setKey)) grouped.set(photo.setKey, { before: [], after: [] });
-                grouped.get(photo.setKey)[photo.role].push(photo);
-            });
-
-            grouped.forEach(group => {
-                const count = Math.min(group.before.length, group.after.length);
-                for (let i = 0; i < count; i += 1) {
-                    labels[group.before[i].compareIndex] = 'Before';
-                    labels[group.after[i].compareIndex] = 'After';
-                }
-            });
-
-            if (!labels.some(Boolean) && beforeItems.length === 1 && afterItems.length === 1) {
-                labels[beforeItems[0].compareIndex] = 'Before';
-                labels[afterItems[0].compareIndex] = 'After';
+    arrangeShiftPhotoCompareFigures(photos) {
+        const grid = document.querySelector('#shift-photo-compare-overlay .shift-photo-compare-grid');
+        if (!grid) return;
+        const figures = new Map([...grid.querySelectorAll(':scope > figure')].map(figure =>
+            [Number(figure.querySelector('.shift-photo-compare-image-wrap').dataset.photoIndex), figure]));
+        let next = grid.firstElementChild;
+        let moved = false;
+        const ordered = this.getShiftPhotoCompareDisplayItems(photos);
+        for (const [position, { photo, index, label }] of ordered.entries()) {
+            const figure = figures.get(index);
+            if (!figure) continue;
+            this.refreshShiftPhotoComparePhotoMeta(index, photo, label);
+            figure.querySelector('.shift-photo-compare-image-wrap > img').alt = photo.caption || `写真${position + 1}`;
+            if (figure !== next) {
+                grid.insertBefore(figure, next);
+                moved = true;
             }
+            next = figure.nextElementSibling;
         }
-
-        this.applyShiftPhotoNumericCompareLabels(photos, labels);
-
-        return labels;
+        if (moved) figures.forEach(figure => this.applyShiftPhotoCompareResponsiveImageMarks(figure.querySelector('.shift-photo-compare-image-wrap')));
     }
 
     applyShiftPhotoNumericCompareLabels(photos, labels) {

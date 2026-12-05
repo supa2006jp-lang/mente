@@ -8979,6 +8979,237 @@ test('maintenance ledger: historical CSV categories, durable equipment restorati
     });
 });
 
+test('photo comparison: mask history, attachment versions, video posters and paired captions', { timeout: 180000 }, async t => {
+    const { page, close } = await launchHarness();
+    t.after(close);
+    const run = fn => page.evaluate('(' + fn.toString() + ')()');
+    const resize = (width, height) => page.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+    await resize(1440, 900);
+    const install = () => run(async () => {
+        await maintenanceLazyFeatures.loadPhotoEffects();
+        const day = app.getLocalDateString();
+        const row = id => document.querySelector('[data-shift-row-id="' + id + '"]');
+        const grid = () => document.querySelector('#shift-photo-compare-overlay .shift-photo-compare-grid');
+        const settle = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(r))));
+        const photo = (caption, width = 620, height = 320, color = 'white') => {
+            const c = document.createElement('canvas'); c.width = width; c.height = height;
+            const ctx = c.getContext('2d'); ctx.fillStyle = color; ctx.fillRect(0, 0, width, height);
+            ctx.fillStyle = 'black';
+            for (let x = 0; x < width; x += 10) ctx.fillRect(x, 0, 3, height);
+            return { src: c.toDataURL(), caption };
+        };
+        const open = async id => {
+            if (grid()) await app.closeShiftPhotoCompare();
+            row(id).querySelector('.shift-photo-compare-btn').click();
+            await Promise.all([...grid().querySelectorAll('.shift-photo-compare-image-wrap > img')].map(img => img.decode()));
+            await settle();
+            return grid();
+        };
+        const mask = async (index, global, bounds) => {
+            if (Boolean(app._shiftPhotoCompareGlobalTarget) !== global) document.querySelector('.shift-photo-compare-global-target').click();
+            document.querySelector('.shift-photo-compare-mosaic-range').click();
+            await settle();
+            const wrap = grid().querySelectorAll('.shift-photo-compare-image-wrap')[index];
+            const r = app.getShiftPhotoCompareDisplayImageRect(wrap);
+            const host = global ? grid().querySelector('.shift-photo-compare-global-layer') : wrap;
+            const pointer = (type, x, y) => new PointerEvent(type, { bubbles: true, button: 0, pointerId: 1,
+                clientX: r.left + x * r.width, clientY: r.top + y * r.height });
+            host.dispatchEvent(pointer('pointerdown', bounds[0], bounds[1]));
+            window.dispatchEvent(pointer('pointermove', bounds[2], bounds[3]));
+            window.dispatchEvent(pointer('pointerup', bounds[2], bounds[3]));
+            await settle();
+        };
+        const posterPixels = async () => {
+            await app.exportShiftPhotoCompareEachImage();
+            const d = document.querySelector('.image-export-dialog');
+            const select = d.querySelector('[aria-label="プレビューする画像"]'); select.value = '1';
+            select.dispatchEvent(new Event('input', { bubbles: true }));
+            const button = d.querySelector('.image-edit-dialog-actions button:last-child');
+            const end = performance.now() + 8000;
+            while (button.disabled && performance.now() < end) await settle();
+            if (button.disabled) throw Error(d.innerText);
+            const img = d.querySelector('.image-export-preview img'); await img.decode();
+            const c = document.createElement('canvas'); c.width = img.naturalWidth; c.height = img.naturalHeight;
+            const ctx = c.getContext('2d'); ctx.drawImage(img, 0, 0);
+            const sample = x => {
+                const pixels = ctx.getImageData(x, 440, 8, 20).data;
+                let gray = 0;
+                for (let i = 0; i < pixels.length; i += 4) if (pixels[i] > 8 && pixels[i] < 247) gray++;
+                return gray;
+            };
+            const result = [c.width, c.height, sample(265), sample(168)];
+            d.close(); await settle(); return result;
+        };
+        window.compareRepair = { day, row, grid, settle, photo, open, mask, posterPixels };
+    });
+    await install();
+    await run(async () => {
+        const { day, photo } = compareRepair;
+        const rows = [];
+        const add = (id, photos) => rows.push({ id, text: id, photos });
+        add('mask', [photo('横写真', 960, 420), photo('縦写真', 320, 720)]);
+        const marked = photo('旧画像', 620, 320, 'blue');
+        marked.marks = [{ mode: 'mosaic', x: 50, y: 50, size: 40 }];
+        add('version', [photo('残す写真'), marked]);
+        add('reorder', [photo('赤', 240, 200, 'red'), photo('青', 240, 200, 'blue')]);
+        const thumb = photo('表紙').src;
+        store.activeData.photoManagerVideos = [{ id: 'clip', name: '点検動画', thumbnailUrl: thumb }];
+        add('video', [photo('静止画'), { source: 'photoManagerVideo', videoId: 'clip', name: '点検動画', thumbnailUrl: thumb }]);
+        add('pairs', ['対応前 ポンプA', '対応前 ポンプB', '対応後 ポンプB', '対応後 ポンプA'].map(caption => photo(caption)));
+        add('roles', [photo('施工前 配管'), photo('前面カバー')]);
+        add('memo', [photo('点検箇所')]);
+        store.activeData.shiftNotebooks[day] = { early: { rows } };
+        await store.save();
+        await app.openShiftNotebookModal(day, 'early');
+    });
+
+    await t.test('resizing then undoing a different mask keeps the same pixels covered in the saved PNG', async () => {
+        const initial = await run(async () => {
+            const f = compareRepair; await f.open('mask');
+            await f.mask(1, false, [.61,.55,.86,.72]); await f.mask(0, true, [.20,.21,.35,.34]);
+            return f.posterPixels();
+        });
+        assert.deepEqual(initial, [320, 720, 160, 0]);
+        await resize(425, 850);
+        assert.deepEqual(await run(async () => {
+            const f = compareRepair; await f.settle();
+            document.querySelector('.shift-photo-compare-undo').click();
+            await app.closeShiftPhotoCompare(); await f.open('mask');
+            return [f.grid().querySelectorAll('.mosaic.shift-photo-compare-mark').length, await f.posterPixels()];
+        }), [1, initial]);
+        await run(() => app.closeShiftPhotoCompare());
+        await resize(1440, 900);
+        const positions = await run(async () => {
+            const f = compareRepair, g = await f.open('mask');
+            const position = () => {
+                const wrap = g.querySelectorAll('.shift-photo-compare-image-wrap')[1];
+                const image = app.getShiftPhotoCompareDisplayImageRect(wrap), mark = wrap.querySelector('.mosaic').getBoundingClientRect();
+                return (mark.left + mark.width / 2 - image.left) / image.width;
+            };
+            const current = position();
+            document.getElementById('image-edit-compare').click(); await f.settle(); const start = position();
+            document.getElementById('image-edit-compare').click(); await f.settle();
+            return [current, start, position()];
+        });
+        for (const x of positions) assert.ok(Math.abs(x - .735) < .003, 'starting mask moved to ' + x);
+    });
+
+    await t.test('restoring a saved version rejects a replaced photo and follows an attachment after reordering', async () => {
+        const result = await run(async () => {
+            const f = compareRepair; await f.open('version');
+            const legacy = app.captureImageEditSnapshot();
+            for (const saved of legacy.wraps) { delete saved.attachmentKey; delete saved.sourceIndex; }
+            app.applyImageEditSnapshot(legacy, false, true);
+            await app.closeShiftPhotoCompare();
+            const library = app.addPhotoManagerLibraryImage(f.photo('交換後', 620, 320, 'green').src, '交換後');
+            const row = f.row('version');
+            row.querySelectorAll('.shift-photo-item')[1].querySelector('.close-btn').click();
+            row.querySelector('.shift-photo-input')._shiftPhotoAddSrc({ source: 'photoManager', id: library.id, name: '交換後', caption: '交換後' });
+            await app.autoSaveShiftNotebook(true); await f.open('version');
+            document.getElementById('image-edit-versions').click();
+            const dialog = document.querySelector('.image-edit-dialog');
+            dialog.querySelector('.image-edit-version button').click();
+            const message = dialog.querySelector('[role="alert"]').textContent;
+            const rejected = dialog.open && document.querySelector('.shift-photo-compare-undo').disabled;
+            if (dialog.open) dialog.close();
+            let rejectedLegacy = false;
+            try { app.applyImageEditSnapshot(legacy, false, true); } catch { rejectedLegacy = true; }
+            await app.closeShiftPhotoCompare();
+            const saved = store.activeData.shiftNotebooks[f.day].early.rows.find(r => r.id === 'version').photos[1];
+            await f.open('reorder');
+            await f.mask(1, true, [.30,.25,.60,.65]);
+            await app.closeShiftPhotoCompare();
+            const list = f.row('reorder').querySelector('.shift-photo-previews');
+            list.prepend(list.querySelectorAll('.shift-photo-item')[1]);
+            await app.autoSaveShiftNotebook(true); await f.open('reorder');
+            const version = app.getImageEditVersions().find(v => v.snapshot.globalMarks.length);
+            const spanning = structuredClone(version.snapshot);
+            delete spanning.globalMarks[0].mosaicPhotoIndex;
+            delete spanning.globalMarks[0].anchorPhotoIndex;
+            let spanningMessage = '';
+            try { app.applyImageEditSnapshot(spanning, false, true); } catch (error) { spanningMessage = error.message; }
+            app.applyImageEditSnapshot(version.snapshot, false, true);
+            const anchor = app._shiftPhotoCompareContext.globalMarks[0].mosaicPhotoIndex;
+            await app.closeShiftPhotoCompare();
+            return { message, rejected, rejectedLegacy, spanningMessage, current: [saved.id === library.id, saved.caption, saved.marks?.length || 0], anchor };
+        });
+        assert.match(result.message, /写真.*復元できません/);
+        assert.match(result.spanningMessage, /写真をまたぐ注記/);
+        assert.equal(result.rejected, true); assert.equal(result.rejectedLegacy, true); assert.deepEqual(result.current, [true, '交換後', 0]); assert.equal(result.anchor, 0);
+    });
+
+    await t.test('video thumbnail notes survive saving and reloading with their original video reference', async () => {
+        await run(async () => {
+            const f = compareRepair; const g = await f.open('video');
+            const input = g.querySelectorAll('.shift-photo-compare-caption-input')[1];
+            input.value = '動画の点検位置'; input.dispatchEvent(new Event('input', { bubbles: true }));
+            await f.mask(1, false, [.15,.22,.50,.65]); await app.closeShiftPhotoCompare();
+            await store.waitForSaveQueueIdle();
+        });
+        await reloadApp(page, 'video poster edits saved'); await install();
+        assert.deepEqual(await run(async () => {
+            const f = compareRepair; await app.openShiftNotebookModal(f.day, 'early'); const g = await f.open('video');
+            const saved = store.activeData.shiftNotebooks[f.day].early.rows.find(r => r.id === 'video').photos[1];
+            return [saved.videoId, g.querySelectorAll('.shift-photo-compare-caption-input')[1].value,
+                g.querySelectorAll('figure')[1].querySelectorAll('.shift-photo-compare-mark.mosaic').length];
+        }), ['clip', '動画の点検位置', 1]);
+    });
+
+    await t.test('editor and animation use the same equipment keys to pair interleaved Before and After photos', async () => {
+        const result = await run(async () => {
+            const f = compareRepair, g = await f.open('pairs');
+            const labels = grid => [...grid.querySelectorAll('figure .shift-photo-compare-caption')].map(el => el.textContent);
+            const edited = labels(g);
+            document.querySelector('.shift-photo-compare-animation-play-btn').click();
+            await f.settle();
+            const state = app._shiftPhotoCompareAnimationState;
+            const played = [...state.grid.querySelectorAll('figure .shift-photo-compare-image-wrap > img')].map(img => img.alt);
+            app.closeShiftPhotoCompareAnimation();
+            return [edited, played];
+        });
+        const expected = ['対応前 ポンプA', '対応後 ポンプA', '対応前 ポンプB', '対応後 ポンプB'];
+        assert.deepEqual(result, [expected, expected]);
+    });
+
+    await t.test('neutral preserves ordinary Japanese words and replaces a previous construction role only once', async () => {
+        assert.deepEqual(await run(async () => {
+            const g = await compareRepair.open('roles'), figures = [...g.querySelectorAll('figure')];
+            const state = f => [f.querySelector('.shift-photo-compare-caption-input').value,
+                f.querySelector('.shift-photo-compare-role-toggle .active').textContent];
+            for (const f of figures) f.querySelector('[data-role="neutral"]').click();
+            const normal = figures.map(state);
+            figures[0].querySelector('[data-role="after"]').click();
+            const after = state(figures[0]);
+            const longMemo = 'あ'.repeat(159) + '端';
+            app.updateShiftPhotoCompareCaption(1, longMemo);
+            figures[1].querySelector('[data-role="before"]').click();
+            figures[1].querySelector('[data-role="neutral"]').click();
+            return [normal, after, state(figures[1])[0] === longMemo];
+        }), [[['配管', '通常'], ['前面カバー', '通常']], ['対応後 配管', '対応後'], true]);
+    });
+
+    await t.test('caption edits undo as one input and compare shows the starting caption and role without changing edits', async () => {
+        assert.deepEqual(await run(async () => {
+            const f = compareRepair, g = await f.open('memo');
+            const input = g.querySelector('.shift-photo-compare-caption-input');
+            const click = selector => document.querySelector(selector).click();
+            const state = () => [input.value, g.querySelector('.shift-photo-compare-role-toggle .active').textContent];
+            input.focus();
+            for (const value of ['点検箇所A', '点検箇所AB']) {
+                input.value = value; input.dispatchEvent(new Event('input', { bubbles: true }));
+            }
+            input.blur(); click('.shift-photo-compare-undo'); const initial = state();
+            click('.shift-photo-compare-redo'); click('.shift-photo-compare-role-toggle [data-role="after"]');
+            const edited = state(); click('#image-edit-compare'); const previous = state();
+            click('#image-edit-compare'); const returned = state();
+            click('.shift-photo-compare-undo'); const roleUndone = state();
+            click('.shift-photo-compare-redo'); await app.closeShiftPhotoCompare(); const reopened = await f.open('memo');
+            return [initial, edited, previous, returned, roleUndone, reopened.querySelector('.shift-photo-compare-caption-input').value];
+        }), [['点検箇所', '通常'], ['対応後 点検箇所AB', '対応後'], ['点検箇所', '通常'], ['対応後 点検箇所AB', '対応後'],
+            ['点検箇所AB', '通常'], '対応後 点検箇所AB']);
+    });
+});
+
 test('photo comparison: range mosaics cover the same image pixels in animation and grouped pages', { timeout: 120000 }, async t => {
     const harness = await launchHarness();
     t.after(() => harness.close());

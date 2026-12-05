@@ -106,21 +106,32 @@
         return `${context.source}:${context.animationTimelineStorageKey}`;
     };
 
-    P.captureImageEditSnapshot = function () {
+    P.captureImageEditSnapshot = function (initial = false) {
         this.clearShiftPhotoComparePalettePreview?.();
         const context = this._shiftPhotoCompareContext;
         if (!context) return null;
         if (context._imageComparison) return clone(context._imageComparison);
         const overlay = document.getElementById('shift-photo-compare-overlay');
+        // At open the images may still be decoding. Preserve the coordinate system that the saved marks used.
+        const initialMarks = (measured, stored) => measured.map((mark, i) => {
+            const saved = stored?.[i];
+            return saved?.wrapWidth > 0 && saved.wrapHeight > 0 ? { ...mark, ...saved } : mark;
+        });
         const wraps = Array.from(overlay.querySelectorAll('.shift-photo-compare-image-wrap')).map(wrap => {
             const photoIndex = Number(wrap.dataset.photoIndex), photo = context.photos[photoIndex] || {};
-            return { photoIndex, src: wrap.querySelector(':scope > img')?.src || photo.src || '', caption: photo.caption || '',
+            const attachmentKey = photo.attachmentKey ?? photo.previewItem?.dataset.shiftPhotoKey;
+            const marks = this.addShiftPhotoCompareImageCoordinates(this.readShiftPhotoCompareMarksFromWrap(wrap), wrap);
+            return { photoIndex, sourceIndex: photo.index ?? photoIndex,
+                ...(attachmentKey == null ? {} : { attachmentKey: String(attachmentKey) }),
+                src: wrap.querySelector(':scope > img')?.src || photo.src || '', caption: photo.caption || '',
                 isBlankBase: !!photo.isBlankBase, blankBaseColor: photo.blankBaseColor || '',
                 blankBaseGradient: photo.blankBaseGradient || null,
-                marks: this.addShiftPhotoCompareImageCoordinates(this.readShiftPhotoCompareMarksFromWrap(wrap), wrap) };
+                marks: initial ? initialMarks(marks, photo.marks) : marks };
         });
         const layer = overlay.querySelector('.shift-photo-compare-global-layer');
-        return clone({ version: 1, wraps, globalMarks: layer ? this.readShiftPhotoCompareMarksFromWrap(layer) : [] });
+        const globalMarks = layer ? this.readShiftPhotoCompareMarksFromWrap(layer) : [];
+        return clone({ version: 1, wraps, globalMarks: initial
+            ? initialMarks(globalMarks, this.getShiftPhotoCompareInitialGlobalMarks(context.row, context)) : globalMarks });
     };
 
     P.getImageEditVersions = function (context = this._shiftPhotoCompareContext) {
@@ -171,7 +182,7 @@
         if (!context || !overlay) return;
         context.departmentId = store.data.currentDepartmentId;
         context.imageEditKey = options.imageEditKey || (String(context.source).startsWith('photoManagerBlank') && !context.photoManagerBlankEditItemId ? `blank-session:${store.generateId()}` : '');
-        context._imageStart = this.captureImageEditSnapshot();
+        context._imageStart = this.captureImageEditSnapshot(true);
         context.imagePendingSaves ||= new Set();
         this._shiftPhotoCompareRedoStack = [];
         const originalSync = context.onSync;
@@ -194,34 +205,70 @@
         this.initializeImageEditToolbar();
     };
 
-    P.applyImageEditSnapshot = function (snapshot, preview = false) {
+    P.applyImageEditSnapshot = function (snapshot, preview = false, recordUndo = false) {
         const context = this._shiftPhotoCompareContext, overlay = document.getElementById('shift-photo-compare-overlay');
         if (!context || !overlay || snapshot?.version !== 1 || !Array.isArray(snapshot.wraps)) throw Error('復元できる編集データがありません。');
         if (context.departmentId !== store.data.currentDepartmentId) throw Error('部署が変わったため復元できません。');
-        const wraps = [...overlay.querySelectorAll('.shift-photo-compare-image-wrap')];
-        if (wraps.length !== snapshot.wraps.length || snapshot.wraps.some(p => !context.photos[p.photoIndex])) throw Error('写真の構成が変わっています。この版は復元できません。');
+        const views = [...overlay.querySelectorAll('.shift-photo-compare-image-wrap')].map(wrap => {
+            const index = Number(wrap.dataset.photoIndex), photo = context.photos[index];
+            return { wrap, index, photo, img: wrap.querySelector(':scope > img'),
+                key: photo.attachmentKey ?? photo.previewItem?.dataset.shiftPhotoKey };
+        });
+        const changed = '写真の構成が変わったか、元の写真を特定できないため、この版は復元できません。';
+        if (views.length !== snapshot.wraps.length) throw Error(changed);
+        const used = new Set();
+        const bindings = snapshot.wraps.map(saved => {
+            const matches = views.filter(v => (saved.attachmentKey == null || v.key != null && saved.attachmentKey === String(v.key))
+                && (saved.isBlankBase && v.photo.isBlankBase || saved.src === v.img.src));
+            // Old saved versions have no attachment keys. Identical sources are ambiguous across sessions.
+            const view = matches.length === 1 ? matches[0] : !recordUndo && matches.find(v => v.index === saved.photoIndex);
+            if (!view || used.has(view)) throw Error(changed);
+            used.add(view);
+            return { saved, ...view };
+        });
+        let global = this.parseShiftPhotoCompareMarks(JSON.stringify(snapshot.globalMarks || []));
+        if (global.length && bindings.some(({ saved, photo, index }) => saved.sourceIndex == null
+            ? saved.photoIndex !== index : saved.sourceIndex !== (photo.index ?? index))) {
+            if (bindings.some(({ saved }) => !Number.isInteger(saved.sourceIndex))) throw Error(changed);
+            if (global.some(mark => mark.anchorPhotoIndex == null && mark.mosaicPhotoIndex == null)) {
+                throw Error('写真の順序が変わったため、写真をまたぐ注記を元の位置に復元できません。');
+            }
+            const oldKeys = Object.fromEntries(bindings.map(({ saved }) => [saved.sourceIndex, saved.sourceIndex]));
+            const newKeys = Array.from({ length: Math.max(...bindings.map(b => b.photo.index ?? b.index)) + 1 }, () => null);
+            for (const { saved, photo, index } of bindings) newKeys[photo.index ?? index] = saved.sourceIndex;
+            global = this.remapNotebookPhotoMarks(global, oldKeys, newKeys);
+        }
+        if (recordUndo) this.pushShiftPhotoCompareUndo();
+        context.captionUndoInput = null;
         context._applyingImageSnapshot = true;
         try {
-            for (const saved of snapshot.wraps) {
-                const wrap = wraps.find(w => Number(w.dataset.photoIndex) === saved.photoIndex);
-                if (!wrap) throw Error('復元する写真が見つかりません。');
+            const display = [...context.photos];
+            for (const { saved, photo, index, wrap, img } of bindings) {
                 const marks = this.parseShiftPhotoCompareMarks(JSON.stringify(saved.marks || []));
-                const img = wrap.querySelector(':scope > img'); if (img) img.src = saved.src;
-                const layer = wrap.querySelector('.shift-photo-compare-mark-layer'); if (layer) layer.innerHTML = marks.map(mark => this.getShiftPhotoCompareMarkHtml(mark)).join('');
+                if (saved.isBlankBase && img.src !== saved.src) img.src = saved.src;
+                wrap.querySelector('.shift-photo-compare-mark-layer').innerHTML = marks.map(mark => this.getShiftPhotoCompareMarkHtml(mark)).join('');
+                const metadata = preview ? { ...photo } : photo;
+                metadata.caption = saved.caption || '';
+                this.updateShiftPhotoComparePhotoPairMeta(metadata);
+                display[index] = metadata;
                 if (!preview) {
-                    const photo = context.photos[saved.photoIndex];
-                    Object.assign(photo, { src: saved.src, caption: saved.caption || '', marks, isBlankBase: !!saved.isBlankBase, blankBaseColor: saved.blankBaseColor || '', blankBaseGradient: saved.blankBaseGradient || null });
+                    photo.marks = marks;
+                    if (saved.isBlankBase) Object.assign(photo, { src: saved.src, blankBaseColor: saved.blankBaseColor || '', blankBaseGradient: saved.blankBaseGradient || null });
                     if (photo.previewItem) {
-                        const original = photo.previewItem.querySelector('img'); if (original) original.src = saved.src;
-                        const caption = photo.previewItem.querySelector('.shift-photo-caption'); if (caption) caption.value = photo.caption;
+                        const caption = photo.previewItem.querySelector('.shift-photo-caption');
+                        if (caption) caption.value = photo.caption;
                         photo.previewItem.dataset.shiftPhotoMarks = JSON.stringify(this.compactShiftPhotoCompareMarkImages(marks));
                     }
-                    this.updateShiftPhotoComparePhotoPairMeta(photo);
-                    this.refreshShiftPhotoComparePhotoMeta(saved.photoIndex);
                 }
             }
-            const global = this.parseShiftPhotoCompareMarks(JSON.stringify(snapshot.globalMarks || []));
-            const layer = overlay.querySelector('.shift-photo-compare-global-layer'); if (layer) layer.innerHTML = global.map(mark => this.getShiftPhotoCompareMarkHtml(mark)).join('');
+            const layer = overlay.querySelector('.shift-photo-compare-global-layer');
+            if (layer) layer.innerHTML = global.map(mark => this.getShiftPhotoCompareMarkHtml(mark)).join('');
+            this.arrangeShiftPhotoCompareFigures(display);
+            for (const { wrap, img } of bindings) {
+                const project = () => this.applyShiftPhotoCompareResponsiveImageMarks(wrap);
+                if (img.complete && img.naturalWidth) project();
+                else img.addEventListener('load', project, { once: true });
+            }
             if (!preview) {
                 context.globalMarks = global;
                 const blank = snapshot.wraps.find(p => p.isBlankBase);
@@ -279,7 +326,7 @@
         const error = node('p', null, dialog); error.setAttribute('role', 'alert');
         const restore = snapshot => {
             if (this._shiftPhotoCompareContext !== context || context._saving) return;
-            try { this.pushShiftPhotoCompareUndo(); this.applyImageEditSnapshot(snapshot); dialog.close(); this.showShiftPhotoCompareActionMessage('選んだ版に復元しました。保存ボタンで保存状態を確認できます。'); }
+            try { this.applyImageEditSnapshot(snapshot, false, true); dialog.close(); this.showShiftPhotoCompareActionMessage('選んだ版に復元しました。保存ボタンで保存状態を確認できます。'); }
             catch (e) { error.textContent = e.message; }
         };
         button(list, '今回の編集開始時に戻す', () => restore(context._imageStart));
