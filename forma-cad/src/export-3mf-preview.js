@@ -27,6 +27,9 @@ function fillFaceColors(attribute,shades,palette,base,override,slots,filaments){
 export function createExport3mfPreview(viewport,onPick=()=>{},onDirectionChange){
  const scene=new THREE.Scene(),objects=new THREE.Group(),bounds=new THREE.Box3(),target=new THREE.Vector3();
  const originals=new THREE.Group();originals.visible=false;scene.add(originals);
+ const highlights=new THREE.Group(),paintMeshes=new Map();scene.add(highlights);
+ const highlightMaterial=new THREE.MeshBasicMaterial({color:0x40d9f5,transparent:true,opacity:.45,depthWrite:false,side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-2,polygonOffsetUnits:-2});
+ let regionPicker=null,selectedRegion=null,highlighted=null,hoverFrame=0;
  const accents=new THREE.Group(),accentMaterial=new THREE.MeshStandardMaterial({side:THREE.DoubleSide,roughness:.77,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1});
  const camera=new THREE.OrthographicCamera(-100,100,100,-100,.1,100000);
  camera.up.set(0,0,1);
@@ -42,6 +45,35 @@ export function createExport3mfPreview(viewport,onPick=()=>{},onDirectionChange)
  marker.visible=false;scene.add(marker);
  const ids=new Set();
  const ray=new THREE.Raycaster();
+ function highlight(region){
+  if(highlighted===region)return;
+  for(const mesh of [...highlights.children]){
+   mesh.removeFromParent();mesh.geometry.deleteAttribute('position');mesh.geometry.dispose();
+  }
+  highlighted=region;
+  const indices=new Map();
+  for(const {index,start,count} of region?.runs??[]){
+   const source=paintMeshes.get(index)?.geometry;if(!source)continue;
+   if(!indices.has(index))indices.set(index,[]);
+   const buffer=indices.get(index);
+   for(let k=start*3;k<(start+count)*3;k++)buffer.push(source.index?source.index.getX(k):k);
+  }
+  for(const [index,faces] of indices){
+   const source=paintMeshes.get(index).geometry,geometry=new THREE.BufferGeometry().setAttribute('position',source.getAttribute('position'));
+   geometry.setIndex(faces);geometry.boundingSphere=source.boundingBox.getBoundingSphere(new THREE.Sphere());
+   const mesh=new THREE.Mesh(geometry,highlightMaterial);mesh.renderOrder=4;highlights.add(mesh);
+  }
+  schedule();
+ }
+ function stopHover(){cancelAnimationFrame(hoverFrame);hoverFrame=0;highlight(split===null?selectedRegion:null);}
+ function regionPreview(picker,selected){
+  regionPicker=picker;selectedRegion=picker?selected:null;stopHover();
+ }
+ function hitsAt(x,y){
+  const rect=renderer.domElement.getBoundingClientRect();
+  ray.setFromCamera(new THREE.Vector2((x-rect.left)*2/rect.width-1,1-(y-rect.top)*2/rect.height),camera);
+  return ray.intersectObjects(objects.children.filter(({visible,userData:d})=>visible&&(pickBodies?!d.ghost&&!d.overlay&&!d.autoFace:d.autoFace)),false);
+ }
 
  function draw(){
   frame=0;
@@ -106,6 +138,7 @@ export function createExport3mfPreview(viewport,onPick=()=>{},onDirectionChange)
   controls.addEventListener('change',schedule);
   renderer.domElement.addEventListener('webglcontextrestored',schedule);
   renderer.domElement.addEventListener('pointerdown',event=>{
+   stopHover();
    // OrbitControls swaps PAN and ROTATE on Shift. Both plain and CAD Shift-left should orbit.
    if(event.button===0)controls.mouseButtons.LEFT=event.shiftKey?THREE.MOUSE.PAN:THREE.MOUSE.ROTATE;
    pointerDown=event.button===0&&event.isPrimary&&!event.shiftKey&&!event.ctrlKey&&!event.metaKey&&!event.altKey?
@@ -114,19 +147,25 @@ export function createExport3mfPreview(viewport,onPick=()=>{},onDirectionChange)
   renderer.domElement.addEventListener('pointercancel',()=>{pointerDown=null;});
   const moved=event=>Math.hypot(event.clientX-pointerDown.x,event.clientY-pointerDown.y)>(event.pointerType==='touch'?8:4);
   renderer.domElement.addEventListener('pointermove',event=>{
+   if(regionPicker&&split===null&&!event.buttons&&event.pointerType!=='touch'){
+    cancelAnimationFrame(hoverFrame);
+    hoverFrame=requestAnimationFrame(()=>{
+     hoverFrame=0;if(!regionPicker||split!==null)return;
+     const hit=hitsAt(event.clientX,event.clientY)[0],d=hit?.object.userData;
+     highlight(d?regionPicker(d.id,d.paintIndex,hit.faceIndex):selectedRegion);
+    });
+   }
    if(pointerDown?.id!==event.pointerId)return;
    if(moved(event))pointerDown=null;
    else if(pickBodies)event.stopPropagation(); // Hold the orbit still within the tap tolerance.
   });
+  renderer.domElement.addEventListener('pointerleave',stopHover);
   renderer.domElement.addEventListener('pointerup',event=>{
    if(!pointerDown||pointerDown.id!==event.pointerId)return;
    const click=event.button===0&&!moved(event);
    pointerDown=null;
    if(!click||split!==null)return;
-   const rect=renderer.domElement.getBoundingClientRect();
-   ray.setFromCamera(new THREE.Vector2((event.clientX-rect.left)*2/rect.width-1,1-(event.clientY-rect.top)*2/rect.height),camera);
-   const hits=ray.intersectObjects(objects.children.filter(({visible,userData:d})=>
-    visible&&(pickBodies?!d.ghost&&!d.overlay&&!d.autoFace:d.autoFace)),false);
+   const hits=hitsAt(event.clientX,event.clientY);
    const hit=activeInspection?hits.find(({object,faceIndex})=>{
     const {id,shades,base,paintIndex}=object.userData,value=activeInspection.faceSlots?.get(paintIndex)?.[faceIndex];
     const slot=value>=0?value:activeInspection.bodySlots.get(id)??activeInspection.sourceSlots.get((shades?.[faceIndex]??base).toLowerCase());
@@ -141,6 +180,7 @@ export function createExport3mfPreview(viewport,onPick=()=>{},onDirectionChange)
   new ResizeObserver(resize).observe(viewport);
  }
  function clear(){
+  regionPreview(null,null);paintMeshes.clear();
   cancelAnimationFrame(frame);frame=0;
   ids.clear();partBounds.clear();bounds.makeEmpty();focusId=null;framedId=null;regionBox=null;pointerDown=null;split=null;
   pickBodies=false;previousPalette=null;previousInspect=null;activeInspection=null;marker.visible=false;pendingFit=null;reportedView=undefined;
@@ -186,6 +226,7 @@ export function createExport3mfPreview(viewport,onPick=()=>{},onDirectionChange)
  function view(name='iso'){fit(directions[name===true?'top':name]??directions.iso);}
  function compare(value){
   split=typeof value==='number'?Math.max(0,Math.min(1,value)):null;
+  stopHover();
   if(split!==null&&!originals.children.length)for(const mesh of objects.children){
    const {ghost,autoFace,overlay,shades,base}=mesh.userData;if(autoFace||overlay)continue;
    const source=mesh.geometry,geometry=new THREE.BufferGeometry();
@@ -279,6 +320,7 @@ export function createExport3mfPreview(viewport,onPick=()=>{},onDirectionChange)
     const material=autoFace?new THREE.MeshBasicMaterial({color,side:THREE.DoubleSide,transparent:true,depthWrite:false,depthTest:false}):
      new THREE.MeshStandardMaterial({color:faceColors?0xffffff:colorChoiceRgb(color),vertexColors:!!faceColors,roughness:.77,side:THREE.DoubleSide});
     const mesh=new THREE.Mesh(geometry,material);mesh.userData={id,overlay,autoFace,ghost,paintIndex,base:color,shades:paint?faceColors:null};objects.add(mesh);
+    if(paint&&paintIndex!==undefined&&!ghost&&!overlay&&!autoFace)paintMeshes.set(paintIndex,mesh);
     if(autoFace)mesh.renderOrder=3;
     if(!overlay&&!autoFace)bounds.union(geometry.boundingBox);
     ids.add(id);
@@ -310,7 +352,7 @@ export function createExport3mfPreview(viewport,onPick=()=>{},onDirectionChange)
    clear();return false;
   }
  }
- return {show,clear,focus,view,cameraState,recolor,compare,has:id=>ids.has(id),get focused(){return focusId;},
+ return {show,clear,focus,view,cameraState,recolor,compare,regionPreview,has:id=>ids.has(id),get focused(){return focusId;},
   fit(){framedId=null;regionBox=null;fit();},
   fitRegion({lo,hi,direction}){
    regionBox=new THREE.Box3(new THREE.Vector3(...lo),new THREE.Vector3(...hi));framedId=focusId;marker.box.copy(regionBox);marker.visible=true;

@@ -118,7 +118,7 @@ export function color3mfPreviewParts(parts,{rawColors=false}={}){
    const mixed=paints?.some(value=>value!==paints[0]);
    const base=mixed?color:(paints?.[0]??part.color);
    return {id,vertices:part.vertices,triangles,color:rawColors?base:colorChoiceRgb(base),
-    ...(rawColors?{paintIndex:paintIndex++,sourcePart,faceStart:start}:{}),
+    ...(rawColors?{paintIndex:paintIndex++,sourcePart,faceStart:start,...(part.ribPlate?{ribPlate:part.ribPlate}:{})}:{}),
     ...(mixed?{faceColors:rawColors?paints:paints.map(colorChoiceRgb)}:{})};
   });
  });

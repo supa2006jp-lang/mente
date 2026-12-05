@@ -992,6 +992,19 @@ button.form-control-point.invalid { background:#bc2634; }
 #four-color-detail-check p{margin:.25rem 0}
 #four-color-detail-check ul{display:grid;gap:.2rem;list-style:none;padding:0;margin:.2rem 0;max-height:8rem;overflow:auto}
 #four-color-detail-check li button{display:flex;align-items:center;gap:.4rem;text-align:left}
+#export-dialog .four-color-brushes label[hidden],#export-dialog .four-color-layer-tools label[hidden]{display:none}
+#export-dialog #four-color-crease{width:auto;margin:0}
+#four-color-merge:not([hidden]),.four-color-layer-tools,#four-color-layer-inks{display:flex;align-items:center;flex-wrap:wrap;gap:.35rem .55rem}
+#four-color-merge button,#four-color-layer-inks>[data-layer-slot]{display:inline-flex;align-items:center;gap:.35rem}
+#four-color-layers{margin:.5rem 0}
+#four-color-layers summary{cursor:pointer}
+#export-dialog .four-color-layer-tools label{display:inline-flex;align-items:center;gap:.3rem;width:auto;margin:0}
+#export-dialog .four-color-layer-tools input,#export-dialog .four-color-layer-tools select{width:auto;margin:0}
+#export-dialog #four-color-layer-number{width:4.6rem}
+#export-dialog #four-color-layer-range{flex:1 1 7rem;min-width:4rem}
+#four-color-layer-height{margin:.35rem 0;font-size:.88rem}
+#four-color-layers canvas{display:block;width:100%;height:clamp(150px,24vh,275px);border:1px solid var(--border);border-radius:5px}
+#four-color-layer-inks{margin-top:.3rem;font-size:.85rem}
 #export-preview-status{margin:6px 0 0;font-size:.87rem;line-height:1.4;overflow-wrap:anywhere}
 @media(max-width:720px){
  #export-dialog.has-model-preview .export-review{grid-template-columns:1fr;gap:12px}

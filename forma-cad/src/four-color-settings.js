@@ -84,7 +84,14 @@ export function createFourColorSettings(areas){
   get limit(){return settings.limit;},get lockedSlots(){return lockedSlots;},get bodySlots(){return settings.bodies;},
   get revision(){return revision;},get canUndo(){return undo.length>0;},get canRedo(){return redo.length>0;},
   get regionSlots(){return settings.regions;},get paintRevision(){return paintRevision;},
-  paintRegion:(region,slot)=>changeSlot(settings.regions,region,slot,false),
+  paintRegion(region,slot){
+   const before=settings.regions;
+   if(!before.has(region)){changeSlot(before,region,slot,false);return;}
+   if(before.get(region)===slot&&[...before.keys()].at(-1)===region)return;
+   const after=new Map(before);
+   after.delete(region);if(slot!==undefined)after.set(region,slot);
+   edit(map=>{settings.regions=map;},before,after,false);
+  },
   paint:(id,slot)=>paintMany([id],slot),paintMany,loadFilaments,get hasSpools(){return settings.spools!==null;},
   pin,unpin:color=>changeSlot(settings.pins,color,undefined),
   setLimit(n){if(Number.isInteger(n)&&n>=Math.max(1,settings.pins.size)&&n<=4)edit(v=>{settings.limit=v;},settings.limit,n,true);},

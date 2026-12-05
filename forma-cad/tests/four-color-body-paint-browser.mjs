@@ -8,6 +8,7 @@ import {chromium} from 'playwright';
 import {decodeProjectDocument} from '../src/project-codec.js';
 import {facePaintReference} from '../src/body-face-paint.js';
 import {checkColorDetails} from './four-color-detail-scenario.mjs';
+import {checkFoldAndLayers} from './four-color-fold-scenario.mjs';
 
 const dist=path.resolve('dist'),types={'.js':'text/javascript','.json':'application/json','.html':'text/html;charset=utf-8','.css':'text/css','.wasm':'application/wasm'};
 const server=http.createServer(async(req,res)=>{
@@ -71,6 +72,7 @@ try{
   await page.mouse.move(x,y);await page.mouse.down({button});await page.mouse.move(x+65,y+36,{steps:6});await page.mouse.up({button});
   if(shift)await page.keyboard.up('Shift');
  }
+ await checkFoldAndLayers({page,data,upload,open,close,choose,swatch,confirm});assert.deepEqual(errors,[]);
  await checkColorDetails({page,data,upload,open,close,choose,swatch,confirm});assert.deepEqual(errors,[]);
  await upload();await open();assert(await confirm.isDisabled());
  assert(await fitPart.isDisabled());assert(await undoPaint.isDisabled());assert(await redoPaint.isDisabled());

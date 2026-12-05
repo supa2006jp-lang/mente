@@ -7,6 +7,12 @@ export function bambuOuterLineWidth(profile){
  return Number(variant?.project.outer_wall_line_width??preset.project.outer_wall_line_width);
 }
 
+export function bambuLayerHeights(profile){
+ const variant=profile&&profiles.variants[profile.material+'-'+profile.nozzleDiameter]?.project;
+ return {first:Number(variant?.initial_layer_print_height??preset.project.initial_layer_print_height),
+  pitch:Number(profile?.layerHeight??variant?.layer_height??preset.project.layer_height)};
+}
+
 export function bambuModelPlacement(parts,fit){
  const min=[Infinity,Infinity,Infinity],max=[-Infinity,-Infinity,-Infinity];
  for(const {vertices} of parts)for(let i=0;i<vertices.length;i+=3){

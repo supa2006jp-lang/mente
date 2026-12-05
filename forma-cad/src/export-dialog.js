@@ -3,6 +3,7 @@ import {featureEnabled} from './feature-switches.js';
 import {exportScopeReview} from './export-scope-review.js';
 import {colorChoiceRgb} from './color-choice.js';
 import {createColorDetailCheck} from './four-color-detail-check.js';
+import {createFourColorLayerView} from './four-color-layer-view.js';
 export function createExportDialog({createPreview}={}){
  const dialog=document.createElement('dialog');
  dialog.id='export-dialog';
@@ -25,7 +26,7 @@ export function createExportDialog({createPreview}={}){
   '<button type="button" id="export-color-compare" aria-pressed="false" hidden>元の色と比較</button></div>'+
   '<div id="export-viewport"><div id="export-color-wipe" hidden><span>元の色</span><span>変換後</span>'+
   '<button type="button" id="export-wipe-handle" role="slider" aria-label="元の色と変換後の境界" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50" title="左右にドラッグ"></button></div></div>'+
-  '<div id="export-print-colors"></div><label id="export-auto-faces" hidden>自動サポートに任せる面<select id="export-auto-face"></select></label>'+
+  '<div id="export-print-colors"></div><div id="export-print-layers"></div><label id="export-auto-faces" hidden>自動サポートに任せる面<select id="export-auto-face"></select></label>'+
   '<p id="export-view-help"><span class="preview-mouse-help">左ドラッグで回転（Shift併用可）・右ドラッグで移動・ホイールでズーム</span>'+
   '<span class="preview-touch-help">1本指で回転・2本指で移動とズーム</span></p>'+
   '<p id="export-preview-status" role="status"></p></section></div>'+
@@ -57,7 +58,7 @@ export function createExportDialog({createPreview}={}){
  checkVisible.onchange=()=>painter?.check(paintState.visibleIds,checkVisible.checked);
  clearChecks.onclick=()=>painter?.check([...paintState.checked],false);
  const compareColors=find('color-compare'),wipe=find('color-wipe'),handle=find('wipe-handle');
- let detailCheck=null,split=50,previousTools=null;
+ let detailCheck=null,layerView=null,split=50,previousTools=null;
  function position(value){
   split=Math.max(0,Math.min(100,Math.round(value)));wipe.style.setProperty('--split',split+'%');
   wipe.firstElementChild.hidden=split===0;wipe.children[1].hidden=split===100;
@@ -81,7 +82,8 @@ export function createExportDialog({createPreview}={}){
   if(!wipe.hidden&&paintState&&(state.sampling!==paintState.sampling||state.inspectSlot!==paintState.inspectSlot))comparison(false);
   paintState=state;
   view?.recolor(state.palette,state.bodyColors,wipe.hidden&&state.sampling,wipe.hidden&&state.inspectSlot!==null?state:null,state);
-  detailCheck?.update(state);
+  view?.regionPreview?.(state.canPreview?painter.hoverRegion:null,state.previewRegion);
+  detailCheck?.update(state);layerView?.update(state);
   if(view&&view.focused!==state.selected)view.focus(state.selected);
   fitPart.disabled=state.selected===null||!view?.has(state.selected);
   let visibleChecked=0;
@@ -132,13 +134,13 @@ export function createExportDialog({createPreview}={}){
  autoSelect.onchange=()=>selectPart(autoSelect.value===''?null:autoFaces[Number(autoSelect.value)]?.id??null);
  function clearPreview(nextEntry=null){
   if(!nextEntry||cameraEntry!==nextEntry)previousTools=null;
-  else if(detailCheck)previousTools={painter,check:detailCheck.preferences(),compare:!wipe.hidden,split};
+  else if(detailCheck)previousTools={painter,check:detailCheck.preferences(),layers:layerView?.preferences(),compare:!wipe.hidden,split};
   previousCamera=nextEntry&&cameraEntry===nextEntry?(view?.cameraState?.()??previousCamera):null;
   cameraEntry=nextEntry;
   find('alternate').hidden=true;
   loadController?.abort();loadController=null;
   payload=undefined;view?.clear();preview.hidden=true;excluded.replaceChildren();find('compare').hidden=true;
-  detailCheck?.dispose();detailCheck=null;wipe.hidden=true;compareColors.hidden=true;compareColors.setAttribute('aria-pressed','false');split=50;
+  detailCheck?.dispose();detailCheck=null;layerView?.dispose();layerView=null;wipe.hidden=true;compareColors.hidden=true;compareColors.setAttribute('aria-pressed','false');split=50;
   painter=null;paintState=null;paintDetail='';paintTools.replaceChildren();paintTools.hidden=true;paintList.hidden=true;previewStatus.hidden=false;fitPart.hidden=true;fitPart.disabled=true;
   autoFaces=[];autoSelect.replaceChildren();find('auto-faces').hidden=true;
   dialog.classList.remove('has-model-preview');
@@ -194,6 +196,7 @@ export function createExportDialog({createPreview}={}){
       detailCheck=createColorDetailCheck(find('print-colors'),painter,loaded.printCheck,(id,box)=>{
        painter.selectDetail(id);view.fitRegion(box);
       },restore?.check);
+      layerView=createFourColorLayerView(find('print-layers'),painter,loaded.printCheck,restore?.layers);
       if(restore?.compare){split=restore.split;comparison(true);}
      }
      autoFaces=faces.filter(face=>view.has(face.id));

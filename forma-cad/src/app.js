@@ -2164,7 +2164,7 @@ function colorOutputEntry(ids,label,loadParts,run,{plateSize,getPlacement,getPai
   for(const {id,color} of parts)if(!colors.has(id))colors.set(id,colorChoiceRgb(color));
   const comparisons=data.flatMap(p=>p.exportRepair?.comparisons||[]);
   return {scopePlacement:placement,rows:rows.map(row=>({...row,color:colors.get(row.id)})),parts:display,plateSize:ribPlates?undefined:plateSize,data,painter,
-   printCheck:{scale:placement?.scale??1,placement,lineWidth:bambuOuterLineWidth(getPrintProfile())},
+   printCheck:{scale:placement?.scale??1,placement,lineWidth:bambuOuterLineWidth(getPrintProfile()),printProfile:getPrintProfile()},
    ...(comparisons.length&&featureEnabled('repairReview')?{compare:()=>exportRepairUI.compare({comparisons},isCurrent)}:{}),detail:[profileLabel,color3mfRepairMessage(data)].filter(Boolean).join(' ')};
  }};
 }
@@ -2339,7 +2339,7 @@ function openDrawingPrintSet(request){
 }
 function exportBodyIds(){return featureEnabled('independentExport')?[...meshes.keys()].filter(exportIncluded):bodyDisplay.visibleIds();}
 function modelFourColorOutput(label,ids,original,valid){
- return fourColorEntry({label,lineWidth:bambuOuterLineWidth(getPrintProfile()),read:()=>modelColorSources(original,meshes,ids,bodyDisplayName),apply(bodies,{palette,bodyColors,count,partPaint,filaments}){
+ return fourColorEntry({label,lineWidth:bambuOuterLineWidth(getPrintProfile()),printProfile:getPrintProfile(),read:()=>modelColorSources(original,meshes,ids,bodyDisplayName),apply(bodies,{palette,bodyColors,count,partPaint,filaments}){
   if(!valid()||!canSwitchSketchNumber())return;
   try{
    const next=applyModelPalette(original,bodies,palette,bodyColors,partPaint,filaments);

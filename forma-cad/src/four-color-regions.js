@@ -4,7 +4,7 @@ function bodyTopology(parts){
  const offsets=new Map(),chunks=[],vertices=new Map();
  let total=0;
  for(const part of parts){offsets.set(part.paintIndex,total);chunks.push({part,start:total});total+=part.triangles.length/3;}
- const owners=new Uint32Array(total),neighbors=new Int32Array(3*total).fill(-1);
+ const owners=new Uint32Array(total),neighbors=new Int32Array(3*total).fill(-1),forward=new Uint8Array(3*total);
  const firstEdge=new Map(),stride=3*total+1;
  for(const [chunk,{part,start}] of chunks.entries()){
   const {vertices:v,triangles:t}=part,local=new Map();
@@ -20,6 +20,7 @@ function bodyTopology(parts){
    for(let edge=0;edge<3;edge++){
     const b=vertex(t[i+(edge+1)%3]),at=3*f+edge;
     if(a!==b){
+     forward[at]=a<b?1:0;
      const key=Math.min(a,b)*stride+Math.max(a,b),first=firstEdge.get(key);
      if(first===undefined)firstEdge.set(key,at);
      else{neighbors[at]=neighbors[first]===-1?first:neighbors[first];neighbors[first]=at;}
@@ -29,6 +30,20 @@ function bodyTopology(parts){
   }
  }
  const sourceRegions=Array(total);
+ let cachedAngle,foldRegions,normals;
+ function faceNormals(){
+  const result=new Float32Array(3*total);
+  for(const {part,start} of chunks){
+   const v=part.vertices,t=part.triangles;
+   for(let i=0;i<t.length;i+=3){
+    const a=3*t[i],b=3*t[i+1],c=3*t[i+2];
+    const x=v[b]-v[a],y=v[b+1]-v[a+1],z=v[b+2]-v[a+2],u=v[c]-v[a],q=v[c+1]-v[a+1],w=v[c+2]-v[a+2];
+    const nx=y*w-z*q,ny=z*u-x*w,nz=x*q-y*u,length=Math.hypot(nx,ny,nz);
+    if(length>0)result.set([nx/length,ny/length,nz/length],3*start+i);
+   }
+  }
+  return result;
+ }
  function sourceColor(f){
   const {part,start}=chunks[owners[f]];
   return (part.faceColors?.[f-start]??part.color).toLowerCase();
@@ -39,29 +54,48 @@ function bodyTopology(parts){
    const edge=faces[i]*3+e;
    for(let other=neighbors[edge];other>=0&&other!==edge;other=neighbors[other]){
     const f=Math.floor(other/3);
-    if(!seen[f]&&match(f)){seen[f]=mark;faces.push(f);}
+    if(!seen[f]&&match(f,faces[i],edge,other)){seen[f]=mark;faces.push(f);}
    }
   }
   return faces;
  }
- function regionAt(index,face){
-  const start=offsets.get(index),seed=start+face;
-  if(!Number.isInteger(face)||face<0||start===undefined||chunks[owners[seed]]?.part.paintIndex!==index)return null;
-  if(sourceRegions[seed])return sourceRegions[seed];
-  const region={id:parts[0].id,color:sourceColor(seed),runs:[]};
-  const faces=walk(seed,region,sourceRegions,f=>sourceColor(f)===region.color);
+ function faceRuns(faces){
+  const runs=[];
   faces.sort((a,b)=>a-b);
   for(const f of faces){
-   const {part,start}=chunks[owners[f]],local=f-start,prev=region.runs.at(-1);
+   const {part,start}=chunks[owners[f]],local=f-start,prev=runs.at(-1);
    if(prev?.index===part.paintIndex&&prev.start+prev.count===local)prev.count++;
-   else region.runs.push({index:part.paintIndex,start:local,count:1});
+   else runs.push({index:part.paintIndex,start:local,count:1});
   }
+  return runs;
+ }
+ function regionAt(index,face,angle){
+  const start=offsets.get(index),seed=start+face;
+  if(!Number.isInteger(face)||face<0||start===undefined||chunks[owners[seed]]?.part.paintIndex!==index)return null;
+  const limited=Number.isFinite(angle);
+  if(limited&&angle!==cachedAngle){cachedAngle=angle;foldRegions=Array(total);normals??=faceNormals();}
+  const cache=limited?foldRegions:sourceRegions;
+  if(cache[seed])return cache[seed];
+  const region={id:parts[0].id,color:sourceColor(seed),runs:[]};
+  const threshold=limited?Math.cos(angle*Math.PI/180):0;
+  const faces=walk(seed,region,cache,(f,from,e,n)=>{
+   if(sourceColor(f)!==region.color)return false;
+   if(!limited)return true;
+   const i=3*f,j=3*from,sign=forward[e]===forward[n]?-1:1;
+   const dot=sign*(normals[i]*normals[j]+normals[i+1]*normals[j+1]+normals[i+2]*normals[j+2]);
+   if(angle===0){
+    const k=3*seed;
+    return dot>=1-1e-7&&Math.abs(normals[i]*normals[k]+normals[i+1]*normals[k+1]+normals[i+2]*normals[k+2])>=1-1e-7;
+   }
+   return dot>threshold+1e-7;
+  });
+  region.runs=faceRuns(faces);
   return region;
  }
  function measure(faces,slots){
   const lo=[Infinity,Infinity,Infinity],hi=[-Infinity,-Infinity,-Infinity];
   let area=0,perimeter=0;
-  const normal=[0,0,0];
+  const normal=[0,0,0],borders=new Map();
   for(const f of faces){
    const {part,start}=chunks[owners[f]],i=(f-start)*3,t=part.triangles,v=part.vertices;
    const a=t[i]*3,b=t[i+1]*3,c=t[i+2]*3;
@@ -71,10 +105,14 @@ function bodyTopology(parts){
    for(let e=0;e<3;e++){
     const j=3*t[i+e],edge=3*f+e;
     for(let k=0;k<3;k++){lo[k]=Math.min(lo[k],v[j+k]);hi[k]=Math.max(hi[k],v[j+k]);}
-    let shared=false;
-    for(let n=neighbors[edge];n>=0&&n!==edge;n=neighbors[n])if(slots[Math.floor(n/3)]===slots[f]){shared=true;break;}
-    if(shared)continue;
-    const k=3*t[i+(e+1)%3];perimeter+=Math.hypot(v[j]-v[k],v[j+1]-v[k+1],v[j+2]-v[k+2]);
+    let shared=false,otherMask=0;
+    for(let n=neighbors[edge];n>=0&&n!==edge;n=neighbors[n]){
+     const other=slots[Math.floor(n/3)];if(other===slots[f])shared=true;else otherMask|=1<<other;
+    }
+    if(shared&&!otherMask)continue;
+    const k=3*t[i+(e+1)%3],length=Math.hypot(v[j]-v[k],v[j+1]-v[k+1],v[j+2]-v[k+2]);
+    if(!shared)perimeter+=length;
+    for(let slot=0;otherMask;slot++,otherMask>>>=1)if(otherMask&1)borders.set(slot,(borders.get(slot)??0)+length);
    }
   }
   // Equivalent rectangle's narrow dimension. The circular limit is its
@@ -82,7 +120,7 @@ function bodyTopology(parts){
   const half=perimeter/2,span=hi.map((n,i)=>n-lo[i]).sort((a,b)=>a-b);
   const width=half>0?2*area/(half+Math.sqrt(Math.max(0,half*half-4*area))):span[1];
   const length=Math.hypot(...normal);
-  return {lo,hi,width,direction:length>area*.05?normal.map(n=>n/length):null};
+  return {lo,hi,width,neighbors:[...borders.keys()].sort((a,b)=>borders.get(b)-borders.get(a)||a-b),direction:length>area*.05?normal.map(n=>n/length):null};
  }
  function details(paint){
   const slots=new Int8Array(total),seen=new Uint8Array(total),found=[];
@@ -95,7 +133,7 @@ function bodyTopology(parts){
   for(let f=0;f<total;f++)if(!seen[f]){
    const slot=slots[f],faces=walk(f,1,seen,i=>slots[i]===slot);
    const measured=measure(faces,slots);
-   if(measured.width>0)found.push({id:parts[0].id,slot,...measured});
+   if(measured.width>0)found.push({id:parts[0].id,slot,runs:faceRuns(faces),revision:paint.revision,...measured});
   }
   return found;
  }
@@ -109,7 +147,7 @@ export function createColorRegions(parts){
   groups.get(part.id).push(part);
  }
  function topology(id){if(!cache.has(id))cache.set(id,bodyTopology(groups.get(id)));return cache.get(id);}
- return {ids:groups.keys.bind(groups),regionAt:(id,index,face)=>groups.has(id)?topology(id).regionAt(index,face):null,
+ return {ids:groups.keys.bind(groups),regionAt:(id,index,face,angle)=>groups.has(id)?topology(id).regionAt(index,face,angle):null,
   details:(id,paint)=>topology(id).details(paint)};
 }
 
@@ -119,11 +157,20 @@ export function paintedRegionFaces(parts,regions,limit){
   paintedBodies.add(region.id);
   const slot=Math.min(rawSlot,limit-1);
   for(const {index,start,count} of region.runs){
-   const part=parts[index],source=part.sourcePart??index;
+   const part=parts[index];
    if(!faceSlots.has(index))faceSlots.set(index,new Int8Array(part.triangles.length/3).fill(-1));
    faceSlots.get(index).fill(slot,start,start+count);
-   if(!partPaint.has(source))partPaint.set(source,[]);
-   partPaint.get(source).push({start:(part.faceStart??0)+start,count,slot});
+  }
+ }
+ // Different crease angles and output-colour islands can overlap. Persist
+ // exactly the last stroke on each face in both the native and 3MF paths.
+ for(const [index,slots] of faceSlots){
+  const part=parts[index],source=part.sourcePart??index;
+  if(!partPaint.has(source))partPaint.set(source,[]);
+  const runs=partPaint.get(source);
+  for(let i=0;i<slots.length;){
+   const start=i,slot=slots[i++];while(i<slots.length&&slots[i]===slot)i++;
+   if(slot>=0)runs.push({start:(part.faceStart??0)+start,count:i-start,slot});
   }
  }
  return {faceSlots,partPaint,paintedBodies};

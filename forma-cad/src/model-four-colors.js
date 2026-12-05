@@ -17,9 +17,10 @@ export function modelColorSources(features,meshes,ids,bodyName){
   const name=bodyName(id),split=styles.get(id)?.color,record=records.get(id);
   const base=bodyColorHex(bodyColorValue(mesh.userData.bodyAppearance,split));
   const volumes=volumeParts(record,id),start=parts.length;
+  const plate=record?.ribPlate?{ribPlate:record.ribPlate}:{};
   if(volumes?.length){
-   for(const v of volumeSurfaceParts(mesh,volumes))parts.push({...v,id,name,group:{id,name}});
-  }else parts.push({...colorMeshSnapshot(mesh,name,split),id});
+   for(const v of volumeSurfaceParts(mesh,volumes))parts.push({...v,id,name,group:{id,name},...plate});
+  }else parts.push({...colorMeshSnapshot(mesh,name,split),id,...plate});
   bodies.push({id,base,record,volumes,start,surfaces:volumes?.length?parts.slice(start):null,geometry:mesh.geometry});
  }
  return {parts,bodies};

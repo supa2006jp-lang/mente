@@ -4,20 +4,19 @@ import {colorSurfaceAreas} from './filament-palette.js';
 import {createFourColorSettings} from './four-color-settings.js';
 import {createFilamentPresetControls} from './four-color-presets.js';
 import {createColorRegions,paintedRegionFaces} from './four-color-regions.js';
+import {createPaintSpatialIndex,printedFaceSlot} from './four-color-spatial.js';
 import {bambuModelPlacement} from './bambu-a1-mini-project.js';
 
 export function createFourColorPainter(parts,rows){
  const areas=colorSurfaceAreas(parts.map(p=>({...p,colors:p.faceColors})));
- const names=new Map(rows.map(row=>[row.id,row.label])),sourceColors=new Map(),counts=new Map();
+ const names=new Map(rows.map(row=>[row.id,row.label])),sourceColors=new Map(),byBody=new Map();
  parts=parts.map((part,i)=>part.paintIndex===i?part:{...part,paintIndex:i});
  for(const part of parts){
   if(!sourceColors.has(part.id))sourceColors.set(part.id,new Set());
-  if(!counts.has(part.id))counts.set(part.id,new Map());
-  const shades=sourceColors.get(part.id),byColor=counts.get(part.id);
-  for(const value of part.faceColors??[part.color]){
-   const color=value.toLowerCase();shades.add(color);
-   byColor.set(color,(byColor.get(color)??0)+(part.faceColors?1:part.triangles.length/3));
-  }
+  if(!byBody.has(part.id))byBody.set(part.id,[]);
+  byBody.get(part.id).push(part);
+  const shades=sourceColors.get(part.id);
+  for(const value of part.faceColors??[part.color])shades.add(value.toLowerCase());
  }
  const settings=createFourColorSettings(areas);
  const regions=createColorRegions(parts);
@@ -26,29 +25,29 @@ export function createFourColorPainter(parts,rows){
  let selected=null,brush=0,continuous=false,sampling=false,notice='';
  let query='',terms=[],inspectSlot=null,savedOrder=false,presets;
  let host,refresh,updateTools,uiRevision,partial=false,region=null,revision=-1,cached;
+ let crease=45,pickedFace=null,showPicked=false,spatial;
+ const adjacent=new WeakMap();
+ const hoverRegion=(id,index,face)=>regions.regionAt(id,index,face,crease);
+ const geometry=()=>spatial??=createPaintSpatialIndex(parts);
  function coloring(){
   if(revision===settings.paintRevision)return cached;
   const {filaments,limit,palette,assignments}=settings;
   const layers=paintedRegionFaces(parts,settings.regionSlots,limit);
   const bodyColors=new Map(),bodySlots=new Map(),rowColors=new Map(),used=new Set(),usedSlots=new Map();
-  const remaining=new Map(),extra=new Map();
-  for(const [region,s] of settings.regionSlots){
-   const {id,color}=region;
-   if(!remaining.has(id)){remaining.set(id,new Map(counts.get(id)));extra.set(id,[]);}
-   const unpainted=remaining.get(id);
-   unpainted.set(color,unpainted.get(color)-region.runs.reduce((sum,run)=>sum+run.count,0));
-   extra.get(id).push([color,Math.min(s,limit-1)]);
-  }
   let changed=false;
-  for(const [id,shades] of counts){
+  const slotMap={faceSlots:layers.faceSlots,bodySlots,sourceSlots:assignments};
+  for(const [id,shades] of sourceColors){
    const override=settings.bodySlots.has(id)?Math.min(settings.bodySlots.get(id),limit-1):undefined;
    if(override!==undefined){bodySlots.set(id,override);bodyColors.set(id,filaments[override]);}
    const colors=new Set(),slots=new Set();usedSlots.set(id,slots);
    function include(shade,slot){
     const color=filaments[slot];slots.add(slot);colors.add(color);used.add(color);if(color!==shade)changed=true;
    }
-   for(const [shade,n] of remaining.get(id)??shades)if(n>0)include(shade,override??assignments.get(shade));
-   for(const [shade,slot] of extra.get(id)??[])include(shade,slot);
+   if(!layers.paintedBodies.has(id))for(const shade of shades)include(shade,override??assignments.get(shade));
+   else for(const part of byBody.get(id)){
+    if(!part.faceColors&&!layers.faceSlots.has(part.paintIndex)){include(part.color.toLowerCase(),printedFaceSlot(part,0,slotMap));continue;}
+    for(let i=0;i<part.triangles.length/3;i++)include((part.faceColors?.[i]??part.color).toLowerCase(),printedFaceSlot(part,i,slotMap));
+   }
    if(colors.size===1)rowColors.set(id,[...colors][0]);
   }
   revision=settings.paintRevision;
@@ -59,7 +58,7 @@ export function createFourColorPainter(parts,rows){
   for(const [id,slots] of paint.usedSlots)if(inspectSlot===null||slots.has(inspectSlot)){
    matchingBodies++;if(terms.every(word=>searchNames.get(id)?.includes(word)))visibleIds.add(id);
   }
-  return {...paint,filamentOrder:settings.hasSpools||savedOrder?paint.filaments:null,
+  return {...paint,filamentOrder:settings.hasSpools||savedOrder?paint.filaments:null,canPreview:partial&&!sampling&&inspectSlot===null&&!checked.size,previewRegion:showPicked?region:null,
    inspectSlot,visibleIds,matchingBodies,query,checked,originalCount:areas.size,bodyCount:sourceColors.size,selected,changed:paint.changed,sampling};
  }
  function update(){
@@ -68,9 +67,23 @@ export function createFourColorPainter(parts,rows){
   if(host&&uiRevision!==settings.revision)controls();
   const paint=state();updateTools?.(paint);refresh?.(paint);
  }
+ function paintRegion(area,slot){
+  const {faceSlots}=coloring();
+  const alreadyExplicit=area.runs.every(({index,start,count})=>{
+   const slots=faceSlots.get(index);if(!slots)return false;
+   for(let i=start;i<start+count;i++)if(slots[i]!==slot)return false;
+   return true;
+  });
+  if(!alreadyExplicit)settings.paintRegion(area,slot);
+ }
+ function neighbors(item){
+  const paint=coloring();if(item.revision!==paint.revision)return [];
+  if(!adjacent.has(item))adjacent.set(item,geometry().contactSlots(item,paint));
+  return adjacent.get(item);
+ }
  function pick(id,sourceColor,index,face){
   selected=sourceColors.has(id)?id:null;
-  notice='';region=null;
+  notice='';region=null;pickedFace=null;showPicked=false;
   if(selected!==null&&sampling){
    const shades=sourceColors.get(selected);
    const color=sourceColor?.toLowerCase()??(shades.size===1?[...shades][0]:null);
@@ -80,13 +93,13 @@ export function createFourColorPainter(parts,rows){
    else{settings.pin(color);notice=colorChoiceLabel(color)+' を固定しました。';}
   }else if(selected!==null&&inspectSlot===null&&!checked.size){
    if(partial){
-    if(Number.isInteger(index))region=regions.regionAt(selected,index,face);
-    if(continuous&&region)settings.paintRegion(region,brush);
+    if(Number.isInteger(index)){pickedFace=[selected,index,face];region=hoverRegion(...pickedFace);}
+    if(continuous&&region)paintRegion(region,brush);else showPicked=!!region;
    }else if(continuous)settings.paint(selected,brush);
   }
   update();
  }
- function travel(forward){notice='';settings.travel(forward);update();}
+ function travel(forward){notice='';showPicked=false;settings.travel(forward);update();}
  function search(value){query=value;terms=normalize(value).trim().split(/\s+/).filter(Boolean);update();}
  function check(ids,on){for(const id of ids){if(on&&sourceColors.has(id))checked.add(id);else checked.delete(id);}if(checked.size){partial=false;region=null;}notice='';update();}
  function controls(){
@@ -107,7 +120,7 @@ export function createFourColorPainter(parts,rows){
     if(inspectSlot!==null){inspectSlot=i;update();return;}
     brush=i;
     if(checked.size){settings.paintMany(checked,i);notice=checked.size+'部品を色 '+(i+1)+' で塗りました。';}
-    else if(partial){if(region&&!continuous)settings.paintRegion(region,i);else if(!region)continuous=true;}
+    else if(partial){if(region&&!continuous){paintRegion(region,i);showPicked=false;}else if(!region)continuous=true;}
     else{if(selected===null)continuous=true;if(!continuous)settings.paint(selected,i);}
     update();
    };
@@ -118,14 +131,19 @@ export function createFourColorPainter(parts,rows){
   repeatLabel.append(repeat,' 同じ色で続けて塗る');
   const partialButton=document.createElement('button');partialButton.type='button';partialButton.id='four-color-region';partialButton.textContent='部分塗り';
   partialButton.title='クリックした面から、辺でつながった同じ元色の面を塗ります';
-  partialButton.onclick=()=>{partial=!partial;region=null;notice='';update();};
+  partialButton.onclick=()=>{partial=!partial;region=null;pickedFace=null;showPicked=false;notice='';update();};
+  const creaseLabel=document.createElement('label'),angle=document.createElement('select');angle.id='four-color-crease';
+  angle.add(new Option('平面のみ','0'));
+  for(const n of [15,30,45,60,90])angle.add(new Option(n+'°で止める',String(n)));
+  angle.add(new Option('制限なし','all'));creaseLabel.append('折れ目 ',angle);
+  angle.onchange=()=>{crease=angle.value==='all'?null:Number(angle.value);region=pickedFace?hoverRegion(...pickedFace):null;showPicked=!!region;update();};
   const resetBody=document.createElement('button');resetBody.type='button';resetBody.id='four-color-reset-body';
   resetBody.textContent='この部品を自動配色に戻す';resetBody.onclick=()=>{settings.paint(selected,undefined);update();};
   const undo=document.createElement('button'),redo=document.createElement('button');
   undo.type=redo.type='button';undo.id='four-color-undo';redo.id='four-color-redo';
   undo.textContent='取り消し';redo.textContent='やり直し';undo.title='直前の着色を取り消す（Ctrl+Z）';redo.title='着色をやり直す（Ctrl+Y）';
   undo.onclick=()=>travel(false);redo.onclick=()=>travel(true);
-  toolbar.append(partialButton,repeatLabel,resetBody,undo,redo);
+  toolbar.append(partialButton,creaseLabel,repeatLabel,resetBody,undo,redo);
   const pins=document.createElement('div');pins.className='four-color-pins';
   const locate=document.createElement('button');locate.type='button';locate.id='four-color-locate';
   locate.onclick=()=>{inspectSlot=inspectSlot===null?brush:null;sampling=false;notice='';update();};
@@ -153,6 +171,7 @@ export function createFourColorPainter(parts,rows){
    });
    repeat.checked=continuous;repeat.disabled=sampling||inspectSlot!==null||checked.size>0;
    partialButton.setAttribute('aria-pressed',String(partial));partialButton.disabled=sampling||inspectSlot!==null||checked.size>0;
+   creaseLabel.hidden=!partial;angle.value=String(crease??'all');angle.disabled=partialButton.disabled;
    resetBody.disabled=sampling||inspectSlot!==null||checked.size>0||(!settings.bodySlots.has(selected)&&!paint.paintedBodies.has(selected));
    locate.setAttribute('aria-pressed',String(inspectSlot!==null));locate.textContent=inspectSlot===null?'この色の場所':'全色に戻る';
    undo.disabled=!settings.canUndo;redo.disabled=!settings.canRedo;
@@ -163,7 +182,7 @@ export function createFourColorPainter(parts,rows){
    if(sampling)status.textContent=(notice?notice+' ':'')+'元の配色を表示中です。残したい面をクリックし、終わったら「着色に戻る」を押してください。';
    else if(inspectSlot!==null)status.textContent='色 '+(inspectSlot+1)+' を使う部品は '+paint.matchingBodies+' 件です。上の色を押すと強調する面が切り替わります。';
    else if(checked.size)status.textContent=notice||'チェックした '+checked.size+' 部品に塗る色を選んでください。';
-   else if(partial)status.textContent=continuous?'色 '+(brush+1)+' を塗る面をクリックしてください。同じ元色で辺がつながった範囲を塗ります。':region?name+'のつながった面を選択中です。塗る色を選んでください。':'塗りたい面をクリックして、色を選んでください。同じ元色で辺がつながった範囲が対象です。';
+   else if(partial)status.textContent=continuous?'光った範囲をクリックすると色 '+(brush+1)+' で塗ります。':region?name+'の選択範囲に塗る色を選んでください。':'面にポインターを合わせて範囲を確認し、クリックして色を選んでください。';
    else if(continuous)status.textContent=(painted||name)+' 色 '+(brush+1)+' を塗る部品をクリックしてください。';
    else status.textContent=painted||(name?name+'の色を選んでください。':'プレビューの部品をクリックして、塗る色を選んでください。');
   };
@@ -218,11 +237,16 @@ export function createFourColorPainter(parts,rows){
    (replacement??sample).focus({preventScroll:true});
   }
  }
- return {pick,state,travel,search,check,regions,names,selectDetail(id){selected=id;region=null;update();},
+ return {pick,state,travel,search,check,regions,names,hoverRegion,get geometry(){return geometry();},
+  neighbors,mergeDetail(item,slot){
+   if(!neighbors(item).includes(slot))return false;
+   paintRegion(item,slot);selected=item.id;region=null;pickedFace=null;showPicked=false;update();return true;
+  },
+  selectDetail(id){selected=id;region=null;pickedFace=null;showPicked=false;update();},
   mount(element,onChange){host=element;refresh=onChange;controls();updateTools(state());}};
 }
 
-export function fourColorEntry({label,read,apply,lineWidth=.42}){
+export function fourColorEntry({label,read,apply,lineWidth=.42,printProfile}){
  let source,loaded;
  return {label,rows:[],action:'モデルに適用',paintModel:true,
   async load(current){
@@ -231,7 +255,8 @@ export function fourColorEntry({label,read,apply,lineWidth=.42}){
     source=read();
     const parts=color3mfPreviewParts(source.parts,{rawColors:true}),names=new Map(source.parts.map(p=>[p.id,p.name]));
     const rows=[...names].map(([id,label])=>({id,label}));
-    loaded={parts,rows,painter:createFourColorPainter(parts,rows),printCheck:{scale:bambuModelPlacement(source.parts,true).scale,lineWidth,assumeFit:true}};
+    const plates=source.parts.some(p=>p.ribPlate),placement=bambuModelPlacement(source.parts,true);
+    loaded={parts,rows,painter:createFourColorPainter(parts,rows),printCheck:{scale:plates?1:placement.scale,lineWidth,assumeFit:!plates,layerPlacement:placement,printProfile}};
    }
    return loaded;
   },run:(_,paint)=>apply(source.bodies,paint)

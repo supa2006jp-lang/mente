@@ -10,8 +10,9 @@ export function createColorDetailCheck(host,painter,options,onFocus,previous){
  const scaleLabel=document.createElement('span');scaleLabel.textContent='A1 mini '+(assumeFit?'に収めた場合 ':'出力 ')+(scale*100).toFixed(2)+'%';
  const status=document.createElement('p');status.setAttribute('role','status');
  const list=document.createElement('ul'),more=document.createElement('button');more.type='button';more.hidden=true;
- panel.append(summary,label,scaleLabel,status,list,more);host.replaceChildren(panel);
- let paint,measured,revision=-1,generation=0,limit=30,busy=false;
+ const merge=document.createElement('div');merge.id='four-color-merge';merge.setAttribute('aria-live','polite');merge.hidden=true;
+ panel.append(summary,label,scaleLabel,status,list,more,merge);host.replaceChildren(panel);
+ let paint,measured,revision=-1,generation=0,limit=30,busy=false,choice=0;
  const groupName=item=>(painter.names.get(item.id)??item.id)+' · 色 '+(item.slot+1);
  function candidate(item,index){
   const button=document.createElement('button'),chip=document.createElement('span');
@@ -22,8 +23,27 @@ export function createColorDetailCheck(host,painter,options,onFocus,previous){
   button.onclick=()=>{
    const placed=points=>points.map((v,k)=>placement?v*placement.scale+placement.offset[k]:v);
    onFocus(item.id,{lo:placed(item.lo),hi:placed(item.hi),direction:item.direction});
+   chooseNeighbor(item);
   };
   return button;
+ }
+ function clearChoice(){choice++;merge.hidden=true;merge.replaceChildren();}
+ async function chooseNeighbor(item){
+  const token=++choice;merge.hidden=false;merge.textContent=groupName(item)+' の隣の色を確認中…';
+  await new Promise(ok=>setTimeout(ok,0));
+  if(token!==choice||!panel.open||item.revision!==revision)return;
+  const slots=painter.neighbors(item);
+  merge.textContent=groupName(item)+(slots.length?' の統合先':' に接する別の色はありません。');
+  for(const slot of slots){
+   const button=document.createElement('button'),chip=document.createElement('span');
+   button.type='button';button.dataset.mergeSlot=String(slot);chip.className='four-color-swatch';
+   chip.style.backgroundColor=colorChoiceRgb(paint.filaments[slot]);button.append(chip,'色 '+(slot+1)+' にまとめる');
+   button.onclick=()=>{
+    if(token!==choice||item.revision!==revision)return;
+    if(!painter.mergeDetail(item,slot))return;
+    merge.hidden=false;merge.textContent=groupName(item)+' の選んだ箇所を色 '+(slot+1)+' にまとめました。';
+   };merge.append(button);
+  }
  }
  function candidates(items){
   if(items.length===1)return candidate(items[0],0);
@@ -75,12 +95,12 @@ export function createColorDetailCheck(host,painter,options,onFocus,previous){
   }catch(error){if(token===generation)status.textContent='細部を確認できませんでした。'+error.message;}
   finally{if(token===generation)busy=false;}
  }
- input.oninput=()=>{limit=30;show();};more.onclick=()=>{limit+=30;show();};
- panel.ontoggle=()=>{if(panel.open)calculate();else{generation++;busy=false;}};
+ input.oninput=()=>{limit=30;clearChoice();show();};more.onclick=()=>{limit+=30;show();};
+ panel.ontoggle=()=>{if(panel.open)calculate();else{generation++;busy=false;clearChoice();}};
  panel.open=!!previous?.open;
  return {preferences:()=>({open:panel.open,lineWidth:input.value}),update(state){
   paint=state;
   if(state.revision===revision)return;
-  revision=state.revision;measured=null;generation++;busy=false;limit=30;calculate();
- },dispose(){generation++;busy=false;panel.ontoggle=null;panel.remove();}};
+  revision=state.revision;measured=null;generation++;busy=false;limit=30;clearChoice();calculate();
+ },dispose(){generation++;busy=false;clearChoice();panel.ontoggle=null;panel.remove();}};
 }
