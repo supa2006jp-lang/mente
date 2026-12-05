@@ -7,7 +7,7 @@ import {KernelClient} from './kernel-client.js';
 import {draggableDialog} from './draggable-dialog.js';
 import {floorLabelPattern} from './floor-label-pattern.js';
 import {storageTrayHistory} from './storage-tray-history.js';
-import {ratchetDimensions,ratchetNumbers,ratchetPreload} from './ratchet-settings.js';
+import {ratchetDimensions,ratchetNumbers,ratchetPreload,ratchetEndNumbers} from './ratchet-settings.js';
 
 const names={storageTray:'専用収納トレー',dovetail:'蟻継ぎ',motionSetup:'動作確認',ratchet:'ラチェット／クリック機構'};
 const field=(key,label,value,min,max,step='any')=>`<label>${label}<input data-key="${key}" type="number" value="${value}" min="${min}" max="${max}" step="${step}" required></label>`;
@@ -35,6 +35,15 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
   const inside=$('pawlSide').value==='inside',print=$('layout').value==='print';
   $('preload').disabled=!inside;
   $('preload').parentElement.hidden=!inside;
+  const cap=$('capSide').value,post=$('postSide').value,wheelSide=inside?'pawl':'teeth';
+  for(const select of [$('capSide'),$('postSide')]){
+   select.querySelector('[value=pawl]').textContent=inside?'爪側（中心ハブ・上面）':'爪側（外枠・底面）';
+   select.querySelector('[value=teeth]').textContent=inside?'歯側（内歯リング・底面）':'歯側（爪車・上面）';
+  }
+  for(const key of Object.keys(ratchetEndNumbers)){
+   const input=$(key),active=(key==='capThickness'?cap:post)!=='none';
+   input.disabled=!active;input.parentElement.hidden=!active;
+  }
   role('ratchet-diameter').textContent=inside?'外輪の外径 (mm)':ratchetNumbers.wheelDiameter.label;
   role('ratchet-thickness').textContent=inside?'中心ハブの厚み (mm)':ratchetNumbers.thickness.label;
   role('ratchet-direction').textContent=inside?'中心ハブを回せる方向（外輪を固定し、上から見て）':'回せる方向（上から見て）';
@@ -46,19 +55,26 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
   if(inside){
    role('ratchet-help').textContent=print?'ばね爪を自由な形で平らに印刷します。爪を中心側へ押しながら、ハブを外輪の支軸に差し込んでください。':'爪が内歯に当たり、押し付け量の分だけ内側にたわんだ形です。印刷には「印刷用に並べる」を選んでください。';
   }else role('ratchet-help').textContent=print?'外枠と爪車を平らに並べます。印刷後、爪車の中心穴を外枠の支軸に差し込みます。':'爪車を外枠の支軸に載せた位置で表示します。';
+  if(!print&&post===wheelSide)role('ratchet-help').textContent+=' 円柱の根元には支軸が入るすき間があります。長さは台座から先端までです。';
+  if(print&&cap===wheelSide&&post!==wheelSide)role('ratchet-help').textContent+=' 中心側の部品は蓋を下に配置します。蓋の上に浮く部分はスライサーでサポートを確認してください。';
+  if(print&&post!=='none'&&post!==wheelSide)role('ratchet-help').textContent+=' 外枠は縁を下に、円柱を上に配置します。';
+  if(print&&cap===wheelSide&&post===wheelSide)role('ratchet-help').textContent+=' 蓋と円柱は上向きです。蓋の張り出しはスライサーでサポートを確認してください。';
  }
  function ratchetFields(){
   const size=key=>{
-   const f=key==='preload'?ratchetPreload:ratchetNumbers[key];
+   const f=key==='preload'?ratchetPreload:ratchetNumbers[key]||ratchetEndNumbers[key];
    const dynamic={wheelDiameter:'ratchet-diameter',thickness:'ratchet-thickness'}[key];
    return field(key,dynamic?`<span data-role="${dynamic}">${f.label}</span>`:f.label,f.value,f.min,f.max,f.step);
   };
+  const endSide=(key,label)=>`<label>${label}<select data-key="${key}"><option value="none">なし</option><option value="pawl">爪側</option><option value="teeth">歯側</option></select></label>`;
   return `<label>ばね爪の位置<select data-key="pawlSide"><option value="inside">内側から押す（内歯リング・外周は円）</option><option value="outside">外側から押す（中央に爪車）</option></select></label>
    <label>機構<select data-key="mode"><option value="ratchet">片方向ラチェット（逆転防止）</option><option value="detent">両方向クリック（デテント）</option></select></label>
    <label><span data-role="ratchet-direction"></span><select data-key="direction"><option value="cw">時計回り</option><option value="ccw">反時計回り</option></select></label>
    <div class="workshop-fields">${['wheelDiameter','teeth','thickness','shaftDiameter'].map(size).join('')}</div><small data-role="ratchet-pitch"></small>
    ${size('preload')}
    <details><summary>歯・ばね爪・はめ合いの寸法</summary><div class="workshop-fields">${['toothDepth','springThickness','clearance'].map(size).join('')}</div></details>
+   <div class="workshop-fields">${endSide('capSide','円形の蓋')}${endSide('postSide','中心円柱')}</div>
+   <div class="workshop-fields">${['capThickness','postDiameter','postLength'].map(size).join('')}</div>
    <label>配置<select data-key="layout"><option value="assembled">組み付けた状態</option><option value="print">印刷用に並べる</option></select></label><small data-role="ratchet-help"></small>`;
  }
  function stop(){playing=false;cancelAnimationFrame(playFrame);if(action('play'))action('play').textContent='▶ 再生';}
@@ -74,7 +90,13 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
  function selected(){return [...dialog.querySelectorAll('[data-body]:checked')].map(e=>e.dataset.body);}
  function read(){
   const spec={type,id};for(const input of dialog.querySelectorAll('[data-key]')){if(['showParts','showExploded','axis','pivotX','pivotY','pivotZ','axisX','axisY','axisZ'].includes(input.dataset.key))continue;spec[input.dataset.key]=input.type==='checkbox'?input.checked:input.type==='number'||input.type==='range'?Number(input.value):input.value;}
-  if(type==='ratchet'){if(spec.mode==='detent')delete spec.direction;if(spec.pawlSide!=='inside')delete spec.preload;ratchetDimensions(spec);return spec;}
+  if(type==='ratchet'){
+   if(spec.mode==='detent')delete spec.direction;
+   if(spec.pawlSide!=='inside')delete spec.preload;
+   if(spec.capSide==='none')delete spec.capThickness;
+   if(spec.postSide==='none'){delete spec.postDiameter;delete spec.postLength;}
+   ratchetDimensions(spec);return spec;
+  }
   if(type==='dovetail'){if(face?.bodyId===spec.target){spec.faceNormal=face.normal;if(face.point)spec.facePoint=face.point;}return spec;}
   spec.targets=selected();if(!spec.targets.length)throw Error('対象ボディを選択してください');
   if(type==='storageTray'){spec.columns=Math.min(spec.columns,spec.targets.length);spec.labelTexts=spec.targets.map(id=>dialog.querySelector('[data-label-body="'+CSS.escape(id)+'"]').value.trim());spec.labelPatterns=spec.labels?spec.labelTexts.map(pattern):[];return spec;}
@@ -160,7 +182,7 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
   if(kind==='ratchet'){if(feature&&!feature.spec.pawlSide)$('pawlSide').value='outside';fitFirstRatchet=true;syncRatchet();}
   if(kind==='storageTray'&&feature?.spec.labels)feature.spec.labelTexts?.forEach((text,i)=>{const value=feature.spec.labelPatterns?.[i];if(value?.text===text)patternCache.set(text,value);});
   action('close').onclick=action('cancel').onclick=close;action('fit').onclick=()=>{if(group)fitPreview(new THREE.Box3().setFromObject(group));};if(kind!=='motionSetup')action('preview').onclick=preview;
-  dialog.querySelector('form').onsubmit=e=>{e.preventDefault();commit();};dialog.oninput=e=>{if(e.target===role('slider'))return;if((e.target===$('showParts')||e.target===$('showExploded'))&&cached){render(cached.result);return;}stop();if(kind==='motionSetup'){syncRange();pose();queueCheck();}else if(kind==='ratchet'){if(e.target===$('layout')||e.target===$('pawlSide'))fitFirstRatchet=true;syncRatchet();invalidate();action('fit').disabled=true;timer=setTimeout(preview,350);}else invalidate();};dialog.oncancel=e=>{e.preventDefault();close();};dialog.show();if(kind==='ratchet'){void preview();}else if(kind==='motionSetup'){syncRange();pose();}else role('status').textContent='寸法を確認して精密プレビューを押してください';
+  dialog.querySelector('form').onsubmit=e=>{e.preventDefault();commit();};dialog.oninput=e=>{if(e.target===role('slider'))return;if((e.target===$('showParts')||e.target===$('showExploded'))&&cached){render(cached.result);return;}stop();if(kind==='motionSetup'){syncRange();pose();queueCheck();}else if(kind==='ratchet'){if(['layout','pawlSide','capSide','postSide','postLength'].includes(e.target.dataset.key))fitFirstRatchet=true;syncRatchet();invalidate();action('fit').disabled=true;timer=setTimeout(preview,350);}else invalidate();};dialog.oncancel=e=>{e.preventDefault();close();};dialog.show();if(kind==='ratchet'){void preview();}else if(kind==='motionSetup'){syncRange();pose();}else role('status').textContent='寸法を確認して精密プレビューを押してください';
  }
  function trackHandle(){if(dialog.open&&type==='motionSetup'&&group){positionHandle(new THREE.Box3().setFromObject(group).getCenter(new THREE.Vector3()));}requestAnimationFrame(trackHandle);}requestAnimationFrame(trackHandle);
  return {open,close,get active(){return dialog.open;},get kind(){return type;}};

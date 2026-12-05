@@ -1,5 +1,6 @@
 import * as R from 'replicad';
 import {ratchetDimensions} from './ratchet-settings.js';
+import {wheelEnd,frameEnd,frameBedRim,joinRatchetEnd,endFaceOnBed} from './ratchet-ends.js';
 
 const valley=-Math.PI/2;
 const innerContact=Math.PI/3;
@@ -134,7 +135,7 @@ function frameSolid(d,hand){
   const joined=frame.fuse(foot);owned.push(joined);
   const seat=R.makeCylinder(d.bearing,d.clearance,[0,0,d.base]);owned.push(seat);
   const supported=joined.fuse(seat);owned.push(supported);
-  const pin=R.makeCylinder(d.shaft,d.thickness+.6,[0,0,d.seat]);owned.push(pin);
+  const pin=R.makeCylinder(d.shaft,d.pinTop-d.seat,[0,0,d.seat]);owned.push(pin);
   return supported.fuse(pin);
  }finally{for(const shape of owned)shape.delete();}
 }
@@ -153,7 +154,23 @@ export function makeRatchetMechanism(spec){
    wheel=section.sketchOnPlane('XY',assembled?d.seat:0).extrude(d.thickness);
   }
   frame=frameSolid(d,hand);
+  if(d.capOwner==='wheel'||d.postOwner==='wheel'){
+   const top=(assembled?d.seat:0)+d.thickness;
+   wheel=joinRatchetEnd(wheel,wheelEnd(d,assembled?0:d.printOffset,top));
+   if(!assembled&&d.capOwner==='wheel'&&d.postOwner!=='wheel'){
+    wheel=endFaceOnBed(wheel,top+d.wheelGap+d.capThickness);
+   }
+  }
+  if(d.capOwner==='frame'||d.postOwner==='frame'){
+   frame=joinRatchetEnd(frame,frameEnd(d));
+   if(d.postOwner==='frame'){
+    frame=joinRatchetEnd(frame,frameBedRim(d));
+    if(!assembled)frame=endFaceOnBed(frame,d.pinTop);
+   }else if(!assembled)frame=frame.translate([0,0,d.frameGap+d.capThickness]);
+  }
   return {wheel,frame,info:{mode:d.mode,pawlSide:d.pawlSide,...(d.pawlSide==='inside'?{preload:d.preload}:{}),direction:d.mode==='detent'?'both':d.direction,teeth:d.teeth,
-   pitchDegrees:360/d.teeth,outerDiameter:2*d.outer,layout:d.layout,clearance:d.clearance}};
+   pitchDegrees:360/d.teeth,outerDiameter:2*d.outer,layout:d.layout,clearance:d.clearance,
+   capSide:d.capSide,postSide:d.postSide,...(d.capOwner?{capThickness:d.capThickness}:{}),
+   ...(d.postOwner?{postDiameter:d.postDiameter,postLength:d.postLength}:{})}};
  }catch(error){wheel?.delete();frame?.delete();throw error;}
 }
