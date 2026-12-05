@@ -1,3 +1,5 @@
+import {refineMotion} from './motion-refinement.js';
+import {motionSamples} from './motion-sampling.js';
 import * as R from 'replicad';
 import * as THREE from 'three';
 import ClipperLib from 'clipper-lib';
@@ -46,8 +48,11 @@ function moved(shape,p,value){return p.motion==='rotate'?shape.clone().rotate(va
 export function checkMotion(bodies,input,onProgress){
  const p=motionSettings(input,bodies),stationary=new Map([...bodies].filter(([id])=>!p.targets.includes(id)));
  if(!stationary.size)throw Error('干渉を確認する固定側のボディがありません');
- const values=p.type==='motionRangeCheck'?Array.from({length:13},(_,i)=>p.min+(p.max-p.min)*i/12):[p.value],rows=[];let highlights=[];
- for(const [i,value]of values.entries()){onProgress?.({stage:'動作位置を検査しています '+(i+1)+' / '+values.length});const moving=new Map();try{for(const id of p.targets)moving.set(id,moved(bodies.get(id),p,value));const result=inspectAssemblyContact(moving,stationary,{preview:values.length===1,maxMs:4000,onProgress});rows.push({value,...result.report});if(values.length===1)highlights=result.highlights;}finally{moving.forEach(s=>s.delete());}}
+ const values=p.type==='motionRangeCheck'?motionSamples(p):[p.value],rows=[];let highlights=[];
+ let checked=0;
+ const evaluate=value=>{onProgress?.({stage:'動作位置を検査しています '+(++checked)+' ／ '+value.toFixed(3)});const moving=new Map();try{for(const id of p.targets)moving.set(id,moved(bodies.get(id),p,value));let lower=Infinity;for(const a of moving.values())for(const b of stationary.values()){const x=bounds(a),y=bounds(b);lower=Math.min(lower,Math.hypot(...[0,1,2].map(i=>Math.max(0,x[0][i]-y[1][i],y[0][i]-x[1][i]))));}const result=inspectAssemblyContact(moving,stationary,{preview:values.length===1,maxMs:4000,onProgress});if(values.length===1)highlights=result.highlights;return {value,...result.report,motionDistanceLower:lower};}finally{moving.forEach(s=>s.delete());}};
+ for(const value of values)rows.push(evaluate(value));
+ if(p.type==='motionRangeCheck'&&p.refine){let radius=0;for(const id of p.targets){const box=bounds(bodies.get(id));for(const x of [box[0][0],box[1][0]])for(const y of [box[0][1],box[1][1]])for(const z of [box[0][2],box[1][2]])radius=Math.max(radius,Math.hypot(x-p.pivot[0],y-p.pivot[1],z-p.pivot[2]));}const adaptive=refineMotion(rows,evaluate,{tolerance:p.tolerance??.25,maxChecks:p.refineBudget??60,travelBound:delta=>p.motion==='rotate'?radius*Math.abs(delta)*Math.PI/180:Math.abs(delta)});return {rows:adaptive.rows,highlights,adaptive:{...adaptive,rows:undefined}};}
  return {rows,highlights};
 }
 

@@ -1,3 +1,4 @@
+import {refreshLinkedMeshRecords} from './linked-copies.js';
 export const THREAD_DISPLAY_MESH=Object.freeze({purpose:'thread-display',version:1,tolerance:.1,angularTolerance:.35});
 export const STL_MESH=Object.freeze({tolerance:.02,angularTolerance:.12});
 const copies=new Set(['move','mirror','rectangular','circular','printLayout']);
@@ -16,14 +17,15 @@ export function currentBodyMeshRecords(features){
     const copiedThread=mirrorSource?!!records.get(mirrorSource)?.thread:inherited;
     const thread=!!output.threadSource||output.displayMesh?.purpose==='thread-display'||['thread','copiedThread'].includes(spec.type)||!!previous.get(output.id)?.thread||copies.has(spec.type)&&copiedThread||joinedThread;
     const mode=output.disableAutoSupport??(spec.type==='reinforcementRibSupport'&&output.id===target?spec.disableAutoSupport!==false:previous.get(output.id)?.disableAutoSupport);
-    records.set(output.id,{output,feature,index,thread:!!thread,...(typeof mode==='boolean'?{disableAutoSupport:mode}:{})});
+    const brimWidth=output.brimWidth??previous.get(output.id)?.brimWidth,ribPlate=output.ribPlate??previous.get(output.id)?.ribPlate;
+    records.set(output.id,{output,feature,index,...(Number.isFinite(brimWidth)?{brimWidth}:{}),...(ribPlate?{ribPlate}:{}),thread:!!thread,...(typeof mode==='boolean'?{disableAutoSupport:mode}:{})});
    }
   }else{
    const id=feature.operation==='new'?feature.id:feature.target,prior=feature.operation==='new'?null:records.get(id);
-   if(id)records.set(id,{output:null,feature,index,thread:!!prior?.thread,...(typeof prior?.disableAutoSupport==='boolean'?{disableAutoSupport:prior.disableAutoSupport}:{})});
+   if(id)records.set(id,{output:null,feature,index,...(Number.isFinite(prior?.brimWidth)?{brimWidth:prior.brimWidth}:{}),...(prior?.ribPlate?{ribPlate:prior.ribPlate}:{}),thread:!!prior?.thread,...(typeof prior?.disableAutoSupport==='boolean'?{disableAutoSupport:prior.disableAutoSupport}:{})});
   }
  }
- return records;
+ return refreshLinkedMeshRecords(features,records);
 }
 export function threadDisplayForOperation(features,spec,id,sourceId){
  const records=currentBodyMeshRecords(features),operation=spec.type==='filletRadiusSearch'?spec.operation:spec;

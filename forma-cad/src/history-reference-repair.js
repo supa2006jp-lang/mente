@@ -1,3 +1,4 @@
+import {ribReferenceSlots,setRibReference} from './reinforcement-rib-follow-references.js';
 import * as THREE from 'three';
 import {subscribeKernelActivity,KernelClient} from './kernel-client.js';
 import {rebuild} from './geometry.js';
@@ -34,7 +35,7 @@ export function installHistoryReferenceRepair({scene,host,canvas,camera,meshes,g
     const geometry=selecting?copyCadCoordinates(body.geometry,body.geometry.clone()):body.geometry.clone();
     const mesh=new THREE.Mesh(geometry,material);mesh.userData.bodyId=id;group.add(mesh);
     if(selecting&&slots.some(slot=>slot.bodyId===id)){
-     if(state.spec.type==='shell'||state.spec.face){pickables.push(mesh);}
+     if(state.spec.type==='reinforcementRibSupport'||state.spec.type==='shell'||state.spec.face){pickables.push(mesh);}
      else{
       const edges=new THREE.LineSegments(bodyEdges(mesh.geometry),new THREE.LineBasicMaterial({color:0x156da1}));
       edges.userData.bodyId=id;group.add(edges);pickables.push(edges);
@@ -169,8 +170,8 @@ export function installHistoryReferenceRepair({scene,host,canvas,camera,meshes,g
   if(!record||getFeatures()!==record.original){offer.hidden=true;return;}
   if(state)close();
   onStart();state=record;pending=null;offer.hidden=true;proposedResult=null;
-  const spec=state.spec,faceMode=spec.type==='shell'||!!spec.face;
-  const references=spec.type==='shell'?spec.faces:spec.face?[spec.face]:spec.edges?.length?spec.edges:[{bodyId:spec.target,point:spec.edgePoint}];
+  const spec=state.spec,faceMode=spec.type==='reinforcementRibSupport'||spec.type==='shell'||!!spec.face;
+  const references=spec.type==='reinforcementRibSupport'?ribReferenceSlots(spec).map(s=>s.ref):spec.type==='shell'?spec.faces:spec.face?[spec.face]:spec.edges?.length?spec.edges:[{bodyId:spec.target,point:spec.edgePoint}];
   slots=references.map((reference,i)=>({kind:faceMode?'face':'edge',bodyId:reference.bodyId||spec.target,original:reference,kept:state.retained?.[i],replacement:null}));
   active=slots.findIndex(needsSelection);q('title').textContent=(state.index+1)+'工程目 '+(state.features[state.index].name||spec.type);
   q('status').textContent='引き継ぎ '+slots.filter(slot=>slot.kept).length+' 件 ／ 選び直し '+slots.filter(needsSelection).length+' 件';
@@ -217,7 +218,8 @@ export function installHistoryReferenceRepair({scene,host,canvas,camera,meshes,g
  q('preview').onclick=async()=>{
   if(!valid()||busy||slots.some(needsSelection))return;
   const current=++version,spec=structuredClone(state.spec),selected=slots.flatMap(slot=>slot.kept||[slot.replacement]);
-  if(spec.type==='shell')spec.faces=selected;
+  if(spec.type==='reinforcementRibSupport')ribReferenceSlots(spec).forEach((slot,i)=>setRibReference(spec,slot,selected[i]));
+  else if(spec.type==='shell')spec.faces=selected;
   else if(spec.face){
    const ref=selected[0],n=new THREE.Vector3(...ref.normal).normalize();
    const u=(Math.abs(n.z)<.9?new THREE.Vector3(0,0,1):new THREE.Vector3(1,0,0)).cross(n).normalize();

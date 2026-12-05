@@ -1,0 +1,26 @@
+const transient=new Set(['id','type','gcodeReview','observations','targets','overrides','autoDirection','suggest','suggestRepairs','repairObservation','suggestHeights','previewRib','previewStumps','cacheAid','suggestReduction','removalAnimation','previewRemoval','rootMinThickness','minBedArea','stageGapLimit','validateFeedback','suggestStructures','referenceFollow','followSource']);
+function canonical(v){if(Array.isArray(v))return v.map(canonical);if(v&&typeof v==='object')return Object.fromEntries(Object.keys(v).sort().filter(k=>v[k]!==undefined).map(k=>[k,canonical(v[k])]));return v;}
+export function ribHash(text){let a=2166136261,b=0x9e3779b9;for(let i=0;i<text.length;i++){const c=text.charCodeAt(i);a=Math.imul(a^c,16777619);b=Math.imul(b^c,2246822519);}return (a>>>0).toString(16).padStart(8,'0')+(b>>>0).toString(16).padStart(8,'0')+'-'+text.length;}
+export function ribReviewKey(source,p){return ribHash(source+'\n'+JSON.stringify(canonical(Object.fromEntries(Object.entries(p).filter(([k])=>!transient.has(k))))));}
+export function ribReviewModelKey(analysis,target){const parts=analysis.parts||[{target,analysis}];return ribHash(JSON.stringify(parts.map(p=>[p.target,p.analysis.reviewKey]).sort(([a],[b])=>a.localeCompare(b))));}
+export const headDefaults={enabled:false,radius:20,clearance:10,height:40,margin:.5};
+export function headSettings(value={}){const p={...headDefaults,...value};if(typeof p.enabled!=='boolean')throw Error('ヘッド確認の設定を確認してください。');for(const [k,min,max]of [['radius',.5,150],['clearance',.1,150],['height',1,300],['margin',0,10]])if(!Number.isFinite(p[k])||p[k]<min||p[k]>max)throw Error('印刷ヘッドの寸法を確認してください：'+k);return Object.fromEntries(Object.keys(headDefaults).map(k=>[k,p[k]]));}
+export function reviewConfig(value={}){const offset=value.offset||[0,0,0];if(!Array.isArray(offset)||offset.length!==3||offset.some(n=>!Number.isFinite(n)||Math.abs(n)>100000)||!Number.isFinite(value.rotation??0))throw Error('G-codeの位置設定を確認してください。');return {offset:[...offset],rotation:value.rotation??0,confirmed:value.confirmed===true,extrusionMode:['auto','marlin','independent'].includes(value.extrusionMode)?value.extrusionMode:'auto',head:headSettings(value.head)};}
+export function reviewConfigKey(value){return ribHash(JSON.stringify(canonical(reviewConfig(value))));}
+export function makeRibReport(result,file,modelKey,config){
+ const layerLimit=Math.min(16,Math.floor(2000/Math.max(1,result.contacts.length))),contacts=result.contacts.map(c=>{const v=c.connection,connection=v?{status:v.status,reason:String(v.reason||'').slice(0,200),connectedLayers:v.connectedLayers,totalLayers:v.layers?.length||0,bounds:v.bounds,layers:(v.layers||[]).slice(0,layerLimit),layerDetailsLimited:(v.layers?.length||0)>layerLimit}:null;return {point:c.point,segments:c.segments,layers:c.layers,widths:c.widths.slice(0,8),heights:c.heights.slice(0,8),status:c.status,connection};});
+ const report={version:1,checkedAt:new Date().toISOString(),file:{name:String(file.name).slice(0,200),size:file.size,lastModified:file.lastModified},modelKey,configKey:reviewConfigKey(config),config:reviewConfig(config),result:{summary:result.summary,lines:result.lines,total:result.total,layers:result.layers,confirmed:result.confirmed,complete:result.complete,warnings:result.warnings.slice(0,50),contacts,head:result.head,bounds:result.bounds},note:'経路データとG-code本体は含みません。層別の内訳と幅の一覧は一部を省略します。再検査には同じG-codeファイルを選び直してください。'};
+ if(JSON.stringify(report).length>3800000)for(const c of contacts){c.widths=c.widths.slice(0,1);c.heights=c.heights.slice(0,1);if(c.connection){c.connection.layers=[];c.connection.layerDetailsLimited=true;}}
+ return report;
+}
+export function restoreRibReview(input){
+ if(!input||typeof input!=='object')return null;
+ try{const config=reviewConfig(input.config),report=input.report;if(!report)return {config,report:null};
+  if(report.version!==1||typeof report.modelKey!=='string'||typeof report.configKey!=='string'||!Number.isFinite(Date.parse(report.checkedAt))||!Array.isArray(report.result?.contacts)||report.result.contacts.length>5280||JSON.stringify(report).length>4*1024*1024)return {config,report:null};
+  // Only bounded JSON data enters the UI. Labels are always rendered with textContent.
+  const vector=v=>Array.isArray(v)&&v.length===3&&v.every(Number.isFinite),box=b=>Array.isArray(b)&&b.length===2&&b.every(vector),r=structuredClone(report);
+  if(typeof r.file?.name!=='string'||r.file.name.length>200||!Array.isArray(r.result.warnings)||r.result.warnings.some(s=>typeof s!=='string')||r.result.contacts.some(c=>!vector(c.point)||!Array.isArray(c.widths)||!Array.isArray(c.heights)||!c.widths.every(Number.isFinite)||!c.heights.every(Number.isFinite)||c.connection&&(!Array.isArray(c.connection.layers)||c.connection.layers.some(l=>!Number.isFinite(l.z)||l.gap&&!box(l.gap))||c.connection.bounds&&!box(c.connection.bounds)))||r.result.head&&(!Array.isArray(r.result.head.conflicts)||r.result.head.conflicts.length>100||r.result.head.conflicts.some(c=>!box(c.bounds))||!Array.isArray(r.result.head.warnings)||r.result.head.warnings.some(s=>typeof s!=='string')))return {config,report:null};
+  return {config,report:r};
+ }catch{return null;}
+}
+export function ribReportStale(report,key,config){return !report||!key||report.modelKey!==key||report.configKey!==reviewConfigKey(config);}

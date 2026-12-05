@@ -1,3 +1,4 @@
+import {LayoutCheckpoints} from './rib-layout-checkpoints.js';
 import {cadErrorAdvice} from './cad-error-advice.js';
 import {compactExtrusionRequest} from './kernel-transfer.js';
 import {createFilletInspectionGuard} from './fillet-inspection-guard.js';
@@ -52,6 +53,9 @@ export function kernelTimeout(features,spec){
  if(spec.type==='formPreview'&&spec.form?.wall)return 25000;
  if(spec.type==='formWallSearch')return 36000;
  const operation=spec.type==='preview'?spec.operation:spec;
+ if(operation?.type==='ribLayoutMinimum')return 900000;
+ if(['reinforcementRibLayoutCandidates','reinforcementRibLayoutAnimation'].includes(operation?.type))return 360000;
+ if(operation?.type==='reinforcementRibLayout'||spec.type==='replay'&&features.slice(spec.start||0).some(f=>f.spec?.type==='reinforcementRibLayout'))return 180000;
  const coil=['coilJoint','coilTestPiece'].includes(operation?.type)||spec.type==='replay'&&features.slice(spec.start||0).some(f=>f.spec?.type==='coilJoint');
  const svgWrap=operation?.type==='svgWrap'||spec.type==='replay'&&features.slice(spec.start||0).some(f=>f.spec?.type==='svgWrap');
  const join=operation?.type==='join'||spec.type==='replay'&&features.slice(spec.start||0).some(f=>f.spec?.type==='join');
@@ -62,7 +66,7 @@ export function kernelTimeout(features,spec){
  return support?180000:90000;
 }
 export class KernelClient {
- constructor(factory=()=>{const url=new URL('kernel-worker.js',import.meta.url);url.search=new URL(import.meta.url).search;return new Worker(url,{type:'module'});},{filletTrialTimeout=4000}={}){this.factory=factory;this.filletTrialTimeout=filletTrialTimeout;this.worker=null;this.pending=new Map();this.next=0;this.active=null;liveClients.add(new WeakRef(this));}
+ constructor(factory=()=>{const url=new URL('kernel-worker.js',import.meta.url);url.search=new URL(import.meta.url).search;return new Worker(url,{type:'module'});},{filletTrialTimeout=4000}={}){this.layoutCheckpoints=new LayoutCheckpoints();this.factory=factory;this.filletTrialTimeout=filletTrialTimeout;this.worker=null;this.pending=new Map();this.next=0;this.active=null;liveClients.add(new WeakRef(this));}
  reset(error=new Error('計算をキャンセルしました')){this.worker?.terminate();this.worker=null;this.active=null;for(const [id,p] of this.pending){clearTimeout(p.timer);p.filletGuard?.clear();const formatted=cadErrorAdvice(error,p.payload.spec);activity(this,id,p,formatted.code==='cancelled'?'cancelled':'error',{error:formatted});p.reject(formatted);}this.pending.clear();}
  cancel(id){const p=this.pending.get(id);if(!p)return;clearTimeout(p.timer);p.filletGuard?.clear();this.pending.delete(id);if(this.active===id){this.worker?.terminate();this.worker=null;this.active=null;}const error=cadErrorAdvice('計算をキャンセルしました',p.payload.spec);activity(this,id,p,'cancelled',{error});p.reject(error);this.dispatch();}
  finishFilletInspection(id,worker,reason='trial-time'){
@@ -85,7 +89,7 @@ export class KernelClient {
   if(!this.worker){
    let worker;
    try{worker=this.factory();}catch(e){this.reset(e);return;}
-   this.worker=worker;
+   this.worker=worker;this.layoutCacheRestored=false;
    worker.onmessage=({data})=>this.receive(worker,data);
    worker.onerror=e=>{if(this.worker!==worker)return;const p=this.pending.get(this.active);if(p?.payload.spec?.type==='filletRadiusSearch'&&p.filletGuard?.hasResult()){this.finishFilletInspection(this.active,worker,'kernel-error');return;}this.reset(Error(e.message||'CADエンジンを起動できませんでした'));};
    worker.onmessageerror=()=>{if(this.worker===worker)this.reset(Error('CADの計算結果を受信できませんでした'));};
@@ -97,12 +101,13 @@ export class KernelClient {
     if(precisionPreviewMode()==='adaptive')waitForPrecisionPreview(this,p.timeoutDocument,p.timeoutKey);
    }
    this.reset(Error('計算が長引いています。寸法や個数を小さくして再実行してください'));
-  },p.timeout);try{this.worker.postMessage({...p.payload,id});}catch(e){this.reset(e);}
+  },p.timeout);try{const restoring=!this.layoutCacheRestored&&this.layoutCheckpoints.entries.size;this.worker.postMessage({...p.payload,id,...(restoring?{layoutCache:this.layoutCheckpoints.snapshot()}:{} )});if(restoring)this.layoutCacheRestored=true;}catch(e){this.reset(e);}
  }
  receive(worker,data){
   if(this.worker!==worker)return;
   const pending=this.pending.get(data.id);
   if(!pending)return;
+  if(data.layoutCheckpoint){this.layoutCheckpoints.add(data.layoutCheckpoint);return;}
   if(data.progress){
    if(pending.supportSuperseded)return;
    const progress=pending.filletGuard.progress(data.progress);

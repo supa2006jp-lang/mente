@@ -16,7 +16,8 @@ async function readBytes(stream,maxBytes=PROJECT_MAX_BYTES){
 
 // Ordinary saves remain version-1 JSON. Lightweight saves retain the complete
 // document, including native BREP, all history and the thumbnail, losslessly.
-export async function encodeProjectDocument(document,{compress=false,maxBytes=PROJECT_MAX_BYTES}={}){
+export async function encodeProjectDocument(document,{compress=false,documentOnly=false,maxBytes=PROJECT_MAX_BYTES}={}){
+ if(documentOnly)return {document};
  const limit=projectByteLimit(maxBytes),plain=JSON.stringify(document),size=utf8ByteLength(plain,limit);
  assertProjectBytes(size,'作業データ（展開後）',limit);
  let text=plain,compressed=false;

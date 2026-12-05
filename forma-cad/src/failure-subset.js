@@ -1,0 +1,19 @@
+import {featureReads,featureWrites} from './history-impact.js';
+import {failureDocument} from './failure-recovery-store.js';
+const globalOperations=new Set(['barrierPreparedPreview','geometryGapRepair','motionRangeCheck','motionCheck','printSupport','traceGeometryHistory']);
+// Dependency closure, not geometric simplification. Unknown/global scope keeps all input.
+function subset(features,targets){
+ const known=new Set(features.flatMap(f=>[f.id,...featureWrites(f)])),byFeature=new Map(features.map((f,i)=>[f.id,i])),last=new Map(),previous=[],groups=new Map();
+ for(const [i,f]of features.entries()){previous.push(new Map(last));for(const id of featureWrites(f))if(id)last.set(id,i);if(f.groupId){const list=groups.get(f.groupId)||[];list.push(i);groups.set(f.groupId,list);}}
+ const selected=new Set(),pending=targets.flatMap(id=>[byFeature.get(id),last.get(id)]).filter(Number.isInteger),strings=(v,result)=>{if(typeof v==='string'&&known.has(v))result.add(v);else if(Array.isArray(v))v.forEach(x=>strings(x,result));else if(v&&typeof v==='object')for(const [k,x]of Object.entries(v))if(!['outputs','cadResult','brep','vertices','triangles','normals','name','threadSource'].includes(k))strings(x,result);};
+ if(!pending.length)return features;
+ while(pending.length){const i=pending.pop();if(selected.has(i))continue;selected.add(i);const f=features[i],refs=featureReads(f);strings(f,refs);for(const id of featureWrites(f))refs.add(id);for(const id of refs){const owner=previous[i].get(id)??byFeature.get(id);if(Number.isInteger(owner)&&owner!==i)pending.push(owner);}if(f.groupId)pending.push(...groups.get(f.groupId));if(f.spec&&(!['fillet','chamfer','shell','move','join','linkedCopy','assemblyMate','pull','loft','pipe','revolve','split','sphere','resize','thread'].includes(f.spec.type)||globalOperations.has(f.spec.type))||f.barrier||f.untilSolid||f.throughAll||f.overlapOnly)for(let j=0;j<i;j++)pending.push(j);}
+ return features.filter((_,i)=>selected.has(i));
+}
+export function shrinkFailureRecord(record){
+ const clean=structuredClone(record),spec=clean.request?.spec,op=spec?.type==='preview'?spec.operation:spec,all=clean.request?.features||clean.document.features;const targets=new Set([...featureReads({spec:op||{}}),...featureReads(op?.feature||{}),...(clean.error?.diagnostics?.bodyIds||[])]);if(op?.feature?.target)targets.add(op.feature.target);if(clean.error?.featureId)targets.add(clean.error.featureId);if(clean.editing?.selected)targets.add(clean.editing.selected);
+ const scoped=targets.size>0&&['fillet','chamfer','shell','move','join','linkedCopy','assemblyMate','pull','loft','pipe','revolve','split','sphere','resize','thread','extrusion','replay'].includes(op?.type)&&!globalOperations.has(op?.type)&&!(op?.feature?.barrier||op?.feature?.untilSolid||op?.feature?.throughAll);
+ const request=scoped?subset(all,[...targets]):all,original=scoped?subset(clean.document.features,[...targets]):clean.document.features;
+ if(spec?.type==='replay'){const first=all[spec.start||0]?.id,index=request.findIndex(f=>f.id===first);if(index<0){return {...failureDocument(record),diagnosticSubset:{version:1,reduced:false,reason:'再計算の開始工程を保持するため全履歴を含めました。'}};}spec.start=index;if(spec.before)spec.before=subset(spec.before,[...targets]);}
+ clean.document.features=original;clean.request.features=request;delete clean.document.drawing;delete clean.document.preview;delete clean.document.chatHistory;delete clean.document.chatWorkspace;const result=failureDocument(clean);result.diagnosticSubset={version:1,reduced:original.length<record.document.features.length||request.length<all.length,originalFeatures:record.document.features.length,includedFeatures:original.length,originalRequestFeatures:all.length,includedRequestFeatures:request.length,reason:scoped?'対象と依存する工程を保持しました。再現性は未検証です。':'対象を限定できない操作のため全履歴を保持しました。'};return result;
+}

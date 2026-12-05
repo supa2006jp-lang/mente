@@ -1,0 +1,7 @@
+export function installFocusWorkspace({anchor,notify}){
+ const style=document.createElement('style');style.textContent='body.forma-focus .tree-panel,body.forma-focus .properties,body.forma-focus .timeline,body.forma-focus .workspace-tabs,body.forma-focus .sketch-toolbar,body.forma-focus #workspace-support,body.forma-focus #task-workspaces{display:none!important}body.forma-focus main{display:grid!important;flex:1!important;grid-template-columns:minmax(0,1fr)!important}#focus-workspace-exit{position:fixed;top:75px;right:20px;z-index:1020;background:#194555;color:#fff;box-shadow:0 2px 12px #0008;padding:10px 16px}body.forma-focus #focus-workspace-exit{display:block}#focus-workspace-exit{display:none}';document.head.append(style);
+ const launch=document.createElement('button'),exit=document.createElement('button');launch.id='focus-workspace-open';launch.textContent='集中表示';exit.id='focus-workspace-exit';exit.textContent='元の画面に戻す（Alt＋F）';anchor.append(launch);document.body.append(exit);
+ function toggle(){const on=document.body.classList.toggle('forma-focus');launch.setAttribute('aria-pressed',String(on));window.dispatchEvent(new Event('resize'));notify(on?'集中表示にしました。右上のボタンで元の配置に戻ります。':'元の画面配置に戻しました。');}
+ launch.onclick=exit.onclick=toggle;window.addEventListener('keydown',e=>{if(e.altKey&&!e.ctrlKey&&!e.metaKey&&e.code==='KeyF'&&!e.repeat&&!document.querySelector('dialog[open]')&&!/INPUT|TEXTAREA|SELECT/.test(e.target.tagName)){e.preventDefault();toggle();}});
+ return {exit(){if(document.body.classList.contains('forma-focus'))toggle();}};
+}

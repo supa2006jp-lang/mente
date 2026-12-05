@@ -1,3 +1,4 @@
+import {sketchSelectionLocked} from './selection-locks.js';
 import * as THREE from 'three';
 import {reconcileSketchConstraints} from './sketch-constraints.js';
 import Clipper from 'clipper-lib';
@@ -8,7 +9,7 @@ import {offsetConnectedSketches} from './sketch-offset-closure.js';
 export function sketchSegments(f){const ps=sketchPoints(f),r={...f,offset:planeCoordinates(f).offset};return ps.slice(1).map((b,i)=>({index:i,a:worldPoint(r,ps[i]),b:worldPoint(r,b)}));}
 function segmentInRect(a,b,r){let lo=0,hi=1;for(const [p,q] of [[a.x-b.x,a.x-r.left],[b.x-a.x,r.right-a.x],[a.y-b.y,a.y-r.top],[b.y-a.y,r.bottom-a.y]]){if(Math.abs(p)<1e-12){if(q<0)return false;}else if(p<0)lo=Math.max(lo,q/p);else hi=Math.min(hi,q/p);}return lo<=hi;}
 export function rangeSketchHits(features,camera,width,height,rect){const result=new Map(),inside=p=>p.z>=-1&&p.z<=1&&p.x>=rect.left&&p.x<=rect.right&&p.y>=rect.top&&p.y<=rect.bottom,project=v=>{const p=v.clone().project(camera);return {x:(p.x+1)*width/2,y:(1-p.y)*height/2,z:p.z};};
- for(const f of features.filter(f=>f.kind==='sketch'&&!f.groupHidden)){if(f.profile==='point'){if(inside(project(new THREE.Vector3(f.x,f.y,f.z))))result.set(f.id,new Set([0]));continue;}const segments=sketchSegments(f),tests=segments.map(s=>{const a=project(s.a),b=project(s.b);return rect.crossing?a.z>=-1&&a.z<=1&&b.z>=-1&&b.z<=1&&segmentInRect(a,b,rect):inside(a)&&inside(b);});
+ for(const f of features.filter(f=>f.kind==='sketch'&&!f.groupHidden&&!sketchSelectionLocked(f))){if(f.profile==='point'){if(inside(project(new THREE.Vector3(f.x,f.y,f.z))))result.set(f.id,new Set([0]));continue;}const segments=sketchSegments(f),tests=segments.map(s=>{const a=project(s.a),b=project(s.b);return rect.crossing?a.z>=-1&&a.z<=1&&b.z>=-1&&b.z<=1&&segmentInRect(a,b,rect):inside(a)&&inside(b);});
   if(['circle','spline'].includes(f.profile)){if(rect.crossing?tests.some(Boolean):tests.every(Boolean))result.set(f.id,new Set(segments.map(s=>s.index)));}else{const ids=segments.filter((s,i)=>tests[i]).map(s=>s.index);if(ids.length)result.set(f.id,new Set(ids));}
  }return result;
 }

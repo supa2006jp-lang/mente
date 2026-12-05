@@ -1,6 +1,11 @@
 export const topMenuStyle=`
 body.has-top-menu > header{height:auto;min-height:48px;flex-wrap:nowrap;gap:14px;padding:4px 12px}
 .has-top-menu > header .brand{flex:none}
+.has-top-menu > header .history-tools.toolbar{display:flex;flex:0 0 auto;align-items:center;gap:3px;width:auto;height:34px;min-height:34px;max-height:34px;margin:0;padding:0;border:0;background:transparent;overflow:visible}
+.has-top-menu > header .history-tools button{display:grid;place-items:center;flex:none;width:34px;height:34px;min-height:34px;margin:0;padding:5px;color:#8fe9c2;background:#193a38;border:1px solid #3a7762;border-radius:5px}
+.has-top-menu > header .history-tools button svg{width:23px;height:23px}
+.has-top-menu > header .history-tools button:disabled{opacity:.55}
+.has-top-menu > header .history-tools button:hover:enabled{background:#236047;border-color:#64e8ad}
 .has-top-menu > header .project-file-info{flex:1 1 230px;min-width:0;max-width:none;gap:2px}
 .has-top-menu > header .file-actions{width:auto;flex:0 0 auto;align-items:center;gap:5px;overflow:visible}
 .has-top-menu > header .file-actions > button{min-height:30px;padding:4px 9px}
@@ -91,6 +96,11 @@ body.forma-focus .top-menu-sketch-scroll,body.forma-focus .top-menu-rail[data-ra
  .top-menu-layout #workspace-tasks [data-tabs] button{padding-inline:6px}
  body.has-top-menu > header{gap:7px 12px}
  .has-top-menu > header .brand .beta{display:none}
+ body.has-top-menu > header{display:grid;grid-template-columns:max-content max-content minmax(0,1fr)}
+ .has-top-menu > header .brand{grid-column:1;grid-row:1}
+ .has-top-menu > header .history-tools.toolbar{grid-column:2;grid-row:1}
+ .has-top-menu > header .project-file-info{grid-column:3;grid-row:1}
+ .has-top-menu > header .file-actions{grid-column:1/-1;grid-row:2;flex-wrap:wrap;margin:0}
 }
 @media(max-width:820px){
  .workspace-tabs.top-menu-layout{grid-template-columns:max-content minmax(0,1fr) max-content}
@@ -103,6 +113,9 @@ body.forma-focus .top-menu-sketch-scroll,body.forma-focus .top-menu-rail[data-ra
 @media(max-width:680px){
  .has-top-menu .top-menu-rail[data-rail=sketch] > nav.toolbar{height:34px;min-height:34px;max-height:34px}
  body.has-top-menu > header{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 10px;padding:5px 8px;min-height:0}
+ .has-top-menu > header .history-tools.toolbar{grid-column:2;grid-row:1;justify-self:end}
+ .has-top-menu > header .project-file-info{grid-column:1/-1;grid-row:2}
+ .has-top-menu > header .file-actions{grid-row:3}
  .has-top-menu > header .brand{font-size:15px;gap:4px}
  .has-top-menu > header .brandmark{width:25px;height:25px;font-size:17px}
  .has-top-menu > header .file-actions{grid-column:1/-1;flex-wrap:wrap;margin:0;gap:4px}

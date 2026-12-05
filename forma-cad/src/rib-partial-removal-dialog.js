@@ -1,0 +1,26 @@
+import * as THREE from 'three';
+import {rebuild} from './geometry.js';
+import {planRibRemoval,ribRemovalTargets} from './rib-removal.js';
+import {draggableDialog} from './draggable-dialog.js';
+export function createRibRemovalDialog({scene,meshes,kernel,getFeatures,apply,bodyName,notify,fitPreview,viewState,onStart=()=>{}}){
+ const dialog=document.createElement('dialog');dialog.id='rib-removal-dialog';dialog.style.cssText='position:fixed;left:auto;right:18px;top:90px;margin:0;width:min(390px,calc(100vw - 50px));max-height:calc(100vh - 110px);overflow:auto;z-index:1100;background:#192733;color:#e4f1f4;border:1px solid #63849b;border-radius:10px;padding:16px';dialog.setAttribute('aria-labelledby','rib-removal-title');
+ dialog.innerHTML='<div class="dialog-heading"><h2 id="rib-removal-title">補強だけ取り除く</h2><button type="button" data-close aria-label="閉じる">×</button></div><p>解除する部品を選びます。</p><button type="button" data-all>すべて選択</button><ul data-parts></ul><p data-scope></p><p data-position></p><p data-status role="status"></p><p data-error role="alert"></p><div class="editor-actions"><button type="button" data-cancel>キャンセル</button><button type="button" data-apply class="accent" disabled>補強を取り除く</button></div>';
+ document.body.append(dialog);draggableDialog(dialog);const q=s=>dialog.querySelector(s);let token=0,original=null,feature=null,next=null,group=null,hidden=[],timer,framed=false;
+ function clear(){group?.removeFromParent();group?.traverse(o=>{o.geometry?.dispose();if(Array.isArray(o.material))o.material.forEach(m=>m.dispose());else o.material?.dispose();});group=null;for(const r of hidden)if(meshes.get(r.id)===r.mesh)r.mesh.visible=r.visible;hidden=[];}
+ function invalidate(){++token;clearTimeout(timer);kernel.reset();clear();next=null;q('[data-apply]').disabled=true;}
+ function close(){invalidate();if(dialog.open)dialog.close();viewState?.cancel();}
+ q('[data-close]').onclick=q('[data-cancel]').onclick=close;dialog.addEventListener('cancel',e=>{e.preventDefault();close();});dialog.addEventListener('close',()=>{if(!dialog.open){invalidate();viewState?.cancel();}});
+ q('[data-apply]').onclick=()=>{try{if(!next||getFeatures()!==original)throw Error('モデルが変更されました。開き直してください。');const result=next;clear();apply(result,original);viewState?.commit();close();notify('選んだ部品の補強を取り除きました。「戻る」で復元できます。');}catch(e){q('[data-error]').textContent=e.message;}};
+ async function preview(){invalidate();const epoch=token;q('[data-error]').textContent='';q('[data-status]').textContent='解除後の形状と後続工程を確認しています…';
+  try{const selected=[...q('[data-parts]').querySelectorAll('input:checked')].map(c=>c.value),p=planRibRemoval(original,feature,selected);q('[data-scope]').textContent=p.targets.length+'部品を解除 ／ '+p.remaining.length+'部品の補強を保持 ／ 後続 '+p.later+'工程を保持';q('[data-position]').textContent=p.keepPlacement&&!p.remaining.length?'すべての補強を外し、部品の現在の位置・向き・プレートを保持します。':p.partial?'部品の位置を保ち、残る部品に必要な壁と接続を作り直します。':'その場で補強を外します。部品の位置は変えません。';
+   let result=p.features;
+   if(p.partial){const output=await kernel.run(original.slice(0,p.start),p.spec);if(epoch!==token||!dialog.open)return;result=result.slice();result[p.start]={...result[p.start],spec:p.spec,...output};}
+   if(p.later)result=(await kernel.run(result,{type:'replay',before:original,start:p.start+(p.partial?1:0),refreshStart:true},{onProgress:info=>{if(epoch===token)q('[data-status]').textContent=info.stage;}})).features;
+   if(epoch!==token||!dialog.open)return;if(getFeatures()!==original)throw Error('モデルが変更されました。開き直してください。');
+   const built=rebuild(result);group=new THREE.Group();for(const [id,mesh]of built){mesh.material?.dispose();mesh.material=new THREE.MeshStandardMaterial({color:p.targets.includes(id)?0x7ca8b5:0xc2ae78,roughness:.8});mesh.visible=meshes.get(id)?.visible??true;if(p.allTargets.includes(id))mesh.visible=true;group.add(mesh);}for(const [id,mesh]of meshes){hidden.push({id,mesh,visible:mesh.visible});mesh.visible=false;}scene.add(group);const box=new THREE.Box3();for(const id of p.allTargets){const mesh=built.get(id);if(mesh)box.union(new THREE.Box3().setFromObject(mesh));}if(!box.isEmpty()&&!framed){fitPreview?.(box);framed=true;}next=result;q('[data-status]').textContent='解除後のプレビューです。適用後も「戻る」で取り消せます。';q('[data-apply]').disabled=false;
+  }catch(e){if(epoch===token){clear();q('[data-status]').textContent='元のモデルを保持しています。';q('[data-error]').textContent=e.message;}}
+ }
+ function changed(){invalidate();q('[data-status]').textContent='選択した部品を確認します…';timer=setTimeout(preview,180);}
+ q('[data-all]').onclick=()=>{for(const c of q('[data-parts]').querySelectorAll('input'))c.checked=true;changed();};q('[data-parts]').addEventListener('change',changed);
+ return {close,async open(value,selected=[]){close();viewState?.begin();original=getFeatures();feature=value;framed=false;onStart();const ids=ribRemovalTargets(feature),chosen=selected.filter(id=>ids.includes(id));q('[data-parts]').replaceChildren(...ids.map(id=>{const li=document.createElement('li'),label=document.createElement('label'),c=document.createElement('input');c.type='checkbox';c.value=id;c.dataset.releaseTarget=id;c.checked=!chosen.length||chosen.includes(id);label.append(c,bodyName(id));li.append(label);return li;}));dialog.show();await preview();}};
+}

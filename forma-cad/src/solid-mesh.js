@@ -1,6 +1,7 @@
 import * as R from 'replicad';
 import {cadMesh} from './cad-mesh.js';
 import {cadSubshapes} from './cad-topology.js';
+import {straightPlanarBoundaryArea} from './straight-planar-boundary.js';
 
 // A valid BREP can still have missing or overlapping triangles after a boolean.
 // Compare against exact CAD areas and volumes using native mesh positions.
@@ -25,7 +26,16 @@ export function solidMeshComplete(shape,mesh=cadMesh(shape)){
    }
    polyhedral&&=straight;
    // Curved boundaries have an intentional chord approximation in the mesh.
-   if(straight){const expected=R.measureArea(face);if(Math.abs(area-expected)>Math.max(.001,expected*1e-5))return false;}
+   if(straight){
+    const expected=R.measureArea(face);
+    if(Math.abs(area-expected)>Math.max(.001,expected*1e-5)){
+     // CAD surface integration can use slightly different curve endpoints
+     // from the shared vertices of a chamfer. Check the actual boundary at
+     // the same strict tolerance; never accept a missing/overlapping cap.
+     const boundary=straightPlanarBoundaryArea(face);
+     if(boundary===null||Math.abs(area-boundary)>Math.max(.001,boundary*1e-5))return false;
+    }
+   }
   }
   if(polyhedral){
    // Measure relative to the mesh so large world coordinates do not dominate

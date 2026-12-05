@@ -1,0 +1,26 @@
+import {adaptiveSharedWall} from './rib-shared-wall.js';
+import * as R from 'replicad';import {makeReinforcementRib} from './reinforcement-rib.js';import {reinforcementRibSettings} from './reinforcement-rib-settings.js';import {fuseSolids} from './solid-fuse.js';import {reinforcementRibCheck} from './reinforcement-rib-check.js';import {ribBedFootprint} from './reinforcement-rib-surface-check.js';
+const bounds=s=>{const b=s.boundingBox;try{return b.bounds;}finally{b.delete();}};
+const volume=s=>Math.abs(R.measureVolume(s));
+function overlap(a,b){const s=a.intersect(b);try{return volume(s);}finally{s.delete();}}
+export function makeSharedRib(bodies,input,onProgress){
+ const ids=input.targets||[],p=reinforcementRibSettings(input);if(ids.length<2||ids.length>(input.connectedLayout?24:6)||new Set(ids).size!==ids.length||ids.some(id=>!bodies.has(id)))throw Error('共有リブは2～6部品を選択してください。');
+ if(p.wallStyle!=='solid'||p.wallMode!=='straight'||p.segmented)throw Error('共有壁は「全面の壁」「まっすぐ」「分割溝OFF」で使用してください。');
+ if(!['solid','stepped','steppedWindows'].includes(p.sharedWallStyle||'solid'))throw Error('共有壁の形を確認してください。');
+ const owned=[],keep=s=>(owned.push(s),s),parts=[],others=new Map([...bodies].filter(([id])=>!ids.includes(id)));let joined;
+ try{
+  const boxes=ids.map(id=>bounds(keep(bodies.get(id).clone().rotate(-p.direction,[0,0,0],[0,0,1]))));if(boxes.some(b=>Math.abs(b[0][2])>.01))throw Error('共有リブの部品は底面をZ=0にそろえてください。');
+  for(let i=0;i<ids.length;i++)for(let j=i+1;j<ids.length;j++)if(R.measureDistanceBetween(bodies.get(ids[i]),bodies.get(ids[j]))<.01)throw Error('共有する部品同士を離して配置してください。');
+  const inner=Math.max(...boxes.map(b=>b[1][0]))+p.gap,y0=Math.min(...boxes.map(b=>b[0][1]))-1,y1=Math.max(...boxes.map(b=>b[1][1]))+1;
+  for(const [i,target]of ids.entries()){onProgress?.({stage:'共通の壁への接続を確認しています',current:i+1,total:ids.length});const gap=inner-boxes[i][1][0],q=reinforcementRibSettings({...p,...input.overrides?.[target],target,direction:p.direction,sides:1,supportLayout:'shared',gap,wallStyle:'solid',wallMode:'straight',segmented:false,previewRib:false,cacheAid:true,targets:undefined,overrides:undefined});
+   if(['wallThickness','footThickness','footWidth','rootExtra'].some(k=>q[k]!==p[k]))throw Error('共有壁の壁・足・根元の寸法は全部品でそろえてください。');const result=makeReinforcementRib(bodies.get(target),q,others,onProgress);keep(result.shape);const aid=keep(R.deserializeShape(result.aidBrep).asShape3D());parts.push({target,analysis:result.analysis,aid});
+  }
+  const top=Math.max(...parts.map(x=>x.analysis.printStages.wallTop)),plane=keep(R.makeBox([inner,y0,0],[inner+p.wallThickness,y1,top]).rotate(p.direction,[0,0,0],[0,0,1])),foot=keep(R.makeBox([inner-Math.min(p.footWidth,p.gap-.75),y0-1.5,0],[inner+p.wallThickness+p.rootExtra+p.footWidth,y1+1.5,p.footThickness]).rotate(p.direction,[0,0,0],[0,0,1])),adaptive=adaptiveSharedWall({p,parts,boxes,inner,y0,y1,foot,plane,keep,onProgress}),aid=adaptive.aid;
+  for(const part of parts){const expected=overlap(part.aid,bodies.get(part.target)),actual=overlap(aid,bodies.get(part.target));if(Math.abs(actual-expected)>Math.max(.002,expected*.002))throw Error('別部品への横つなぎ・共通壁が本体に食い込みます。部品を横に並べるか方向を変えてください。');}
+  for(const [,body]of others)if(overlap(aid,body)>1e-6||R.measureDistanceBetween(aid,body)<.01)throw Error('共有リブが選択外の部品に接触します。');
+  joined=fuseSolids([...ids.map(id=>bodies.get(id)),aid],{onProgress});const solids=joined.solids;try{if(solids.length!==1)throw Error('共通壁と各部品を一体に接続できませんでした。');}finally{solids.forEach(s=>s.delete());}
+  const checks=reinforcementRibCheck(p,{bounds:bounds(joined),contacts:parts.flatMap(x=>x.analysis.contactRegions),overhangs:[]}),issues=[...checks.issues,...parts.flatMap(part=>part.analysis.checks.issues.map(i=>({...i,target:part.target,code:part.target+':'+i.code})))],materialVolume=volume(joined)-ids.reduce((sum,id)=>sum+volume(bodies.get(id)),0);issues.push({code:'shared-one-side',severity:'warning',message:'共通壁の1方向から支えます。各部品の接続を切って壁と反対側へ外してください。印刷中の揺れ止め性能は試験で確認してください。'});
+  const info={parts:parts.map(({target,analysis})=>({target,analysis})),levels:parts.flatMap(x=>x.analysis.levels),contacts:parts.reduce((n,x)=>n+x.analysis.contacts,0),contactDetails:parts.flatMap(x=>x.analysis.contactDetails),sourceBounds:bounds(joined),aidBounds:bounds(aid),materialVolume,solidWallVolume:materialVolume+Math.max(0,adaptive.baselineVolume-volume(aid)),savedPercent:adaptive.baselineVolume?100*(adaptive.baselineVolume-volume(aid))/adaptive.baselineVolume:0,sharedWallStyle:p.sharedWallStyle||'solid',wallSteps:adaptive.steps,savedVolume:Math.max(0,adaptive.baselineVolume-volume(aid)),wallStyle:'solid',windowCount:adaptive.windowCount,disableAutoSupport:p.disableAutoSupport,checks:{issues,errors:issues.filter(i=>i.severity==='error').length,warnings:issues.filter(i=>i.severity==='warning').length},shared:{targets:ids,direction:p.direction,oneBody:true,bed:ribBedFootprint(aid,p.minBedArea,'rib'),note:'共有壁と本体を一体の印刷用ボディにまとめます。元の部品は加工前の履歴に残り、取り消し・編集で戻せます。'}};
+  const result={...(input.cacheAid?{aidBrep:aid.serialize()}:{}),parts:[{target:ids[0],shape:joined,analysis:info,ribPreview:input.previewRib?aid.mesh({tolerance:.06,angularTolerance:.2}):undefined,stumpPreviews:[]}],analysis:info,remove:ids.slice(1)};joined=null;return result;
+ }finally{joined?.delete();owned.reverse().forEach(s=>s.delete());}
+}

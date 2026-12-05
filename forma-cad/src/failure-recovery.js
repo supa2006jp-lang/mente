@@ -1,3 +1,5 @@
+import {shrinkFailureRecord} from './failure-subset.js';
+import {encodeProjectDocument} from './project-codec.js';
 import {subscribeKernelActivity} from './kernel-client.js';
 import {createFailureRecoveryStore,failureRecord,failureDocument,recoverableMachiningSpec} from './failure-recovery-store.js';
 import {supportCalculationLabel,supportRetryLabel} from './print-support-failure.js';
@@ -24,7 +26,7 @@ export function installFailureRecovery({getFeatures,getEditing,getDrawing,getNam
     article.append(retry);
    }
    const restore=document.createElement('button');restore.type='button';restore.textContent=record.editing?.support?'モデルとサポート設定を復元':(record.editing?.feature?.kind==='extrusion'||recoverableMachiningSpec(record))?'モデルと入力条件を復元':'元モデルを復元';restore.onclick=async()=>{restore.disabled=true;try{await onRestore(structuredClone(record));dialog.close();notify('失敗直前の状態を復元しました。現在のモデルは「元に戻す」で戻せます');}catch(error){status.textContent=error.message;}finally{restore.disabled=false;}};
-   const save=document.createElement('button');save.type='button';save.textContent='モデルと条件をファイル保存';save.onclick=()=>download(record);const remove=document.createElement('button');remove.type='button';remove.textContent='削除';remove.onclick=async()=>{try{await store.remove(record.id);if(last?.id===record.id)last=null;await refresh();}catch(error){status.textContent=error.message;}};article.append(restore,save,remove);list.append(article);
+   const save=document.createElement('button');save.type='button';save.textContent='モデルと条件をファイル保存';save.onclick=()=>download(record);const remove=document.createElement('button');remove.type='button';remove.textContent='削除';remove.onclick=async()=>{try{await store.remove(record.id);if(last?.id===record.id)last=null;await refresh();}catch(error){status.textContent=error.message;}};const subset=document.createElement('button');subset.type='button';subset.textContent='調査用データを縮小保存';subset.onclick=async()=>{subset.disabled=true;try{const doc=shrinkFailureRecord(record),packed=await encodeProjectDocument(doc,{compress:true}),url=URL.createObjectURL(new Blob([packed.text],{type:'application/json'})),a=document.createElement('a');a.href=url;a.download='failure-subset-'+record.createdAt+'.forma.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);status.textContent=doc.diagnosticSubset.reason+' 保存容量 '+Math.ceil(packed.bytes/1024)+' KB';}catch(e){status.textContent=e.message;}finally{subset.disabled=false;}};article.append(restore,save,subset,remove);list.append(article);
   }
   if(!rows.length){const empty=document.createElement('p');empty.textContent='記録はまだありません。';list.append(empty);}
  }

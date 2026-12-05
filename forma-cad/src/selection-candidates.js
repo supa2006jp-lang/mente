@@ -1,4 +1,5 @@
 import {cadPosition} from './cad-coordinates.js';
+import {bodySelectionLocked} from './selection-locks.js';
 import * as THREE from 'three';
 import {basisFor,planarFace,worldPoint} from './frames.js';
 import {cadFaceGroup,cadFaceKey} from './face-selection.js';
@@ -47,6 +48,7 @@ export function edgeCandidateDetail(hit){
  return [kind,radius,'長さ '+dimension(length)+' mm'].filter(Boolean).join(' · ');
 }
 export function selectionCandidates(hits,edges,{mode='auto',name=id=>id,features=[],midpoints=[],vertices=[],pointMode=false}={}){
+ hits=hits.filter(h=>!bodySelectionLocked(h.object.userData.bodyId));edges=edges.filter(h=>!bodySelectionLocked(h.mesh.userData.bodyId));midpoints=midpoints.filter(h=>!bodySelectionLocked(h.mesh.userData.bodyId));vertices=vertices.filter(h=>!bodySelectionLocked(h.mesh.userData.bodyId));
  const out=[],seen=new Set(),counts={edge:0,midpoint:0,vertex:0},front=hits[0]?.distance??Infinity;
  const add=(kind,key,hit,bodyId,behind,direction='')=>{
   if(seen.has(key))return;seen.add(key);

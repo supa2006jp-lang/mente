@@ -1,0 +1,10 @@
+import {preparePrintMesh} from './coil-print-check.js';
+const overlaps=(a,b)=>a.min.every((v,i)=>v-.32<=b.max[i]&&a.max[i]+.32>=b.min[i]);
+export class PrintInspectionCache{
+ constructor(){this.meshes=new Map();this.reports=new Map();this.built=0;this.reused=0;}
+ async digest(o){const text=new TextEncoder().encode(JSON.stringify([o.vertices,o.triangles]));return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',text)),b=>b.toString(16).padStart(2,'0')).join('');}
+ async prepare(outputs,progress,shouldCancel){const prepared=new Map(),keys=new Map();for(const [i,o]of outputs.entries()){if(shouldCancel?.())throw new DOMException('中止しました','AbortError');const key=o.cacheKey||await this.digest(o);keys.set(o.id,key);let row=this.meshes.get(key);if(!row){const mesh=preparePrintMesh(o),box=mesh.geometry.boundingBox;row={mesh,bounds:{min:box.min.toArray(),max:box.max.toArray()},bytes:o.vertices.length*16+o.triangles.length*12+mesh.count*56};this.meshes.set(key,row);this.built++;}else{this.meshes.delete(key);this.meshes.set(key,row);this.reused++;}prepared.set(o.id,{...row.mesh,output:o});progress?.({stage:'形状を共有する準備',completed:0,total:outputs.length,prepared:i+1});await new Promise(r=>setTimeout(r,0));}return {prepared,keys};}
+ signature(id,keys,settings){const key=keys.get(id),box=this.meshes.get(key).bounds,near=[...keys].filter(([other,k])=>other===id||overlaps(box,this.meshes.get(k).bounds)).sort(([a],[b])=>a.localeCompare(b));return JSON.stringify([id,near,settings]);}
+ trim(){let bytes=[...this.meshes.values()].reduce((n,r)=>n+r.bytes,0);for(const [key,row]of this.meshes){if(bytes<=128*1024*1024)break;bytes-=row.bytes;row.mesh.geometry.dispose();this.meshes.delete(key);}let reportBytes=0;const entries=[...this.reports].reverse();for(const [key,part]of entries){reportBytes+=['thin','overhang'].reduce((sum,k)=>sum+part[k].reduce((n,r)=>n+Object.values(r).filter(Array.isArray).reduce((a,v)=>a+v.length*8,0),0),0)+key.length*2+8192;if(reportBytes>64*1024*1024||this.reports.size>150)this.reports.delete(key);}}
+ clear(){for(const row of this.meshes.values())row.mesh.geometry.dispose();this.meshes.clear();this.reports.clear();}
+}

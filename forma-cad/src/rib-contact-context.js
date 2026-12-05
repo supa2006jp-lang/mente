@@ -1,0 +1,54 @@
+import * as THREE from 'three';
+import {sameRibColumn,sameRibContact} from './rib-contact-delete.js';
+import {pickRibContact,pickRibHeightContact,visibleRibHit} from './rib-contact-picking.js';
+export {contactAtPoint} from './rib-contact-picking.js';
+let closeActive=null,escapeHeld=false;
+if(typeof window!=='undefined')for(const type of ['keydown','keyup'])window.addEventListener(type,e=>{if(!['Escape','Esc'].includes(e.key)||!closeActive&&!escapeHeld)return;e.preventDefault();e.stopImmediatePropagation();if(type==='keydown'){escapeHeld=true;closeActive?.();}else escapeHeld=false;},true);
+export function ribContactContext({scene,canvas,camera,context,notify}){
+ let menu=null,mark=null,hover=null,menuState=null,pointer=null,timer=null,view='',heightDown=null,consumeClick=false;
+ function clearMark(){mark?.removeFromParent();mark?.traverse(o=>{o.geometry?.dispose();o.material?.dispose();});mark=null;}
+ function clearHover(){hover?.removeFromParent();hover?.geometry.dispose();hover?.material.dispose();hover=null;delete canvas.dataset.ribContactHover;}
+ function close(){if(closeActive===close)closeActive=null;menu?.remove();menu=null;menuState=null;clearMark();clearHover();delete canvas.dataset.ribContactPreview;}
+ function box(c,color,offset=[0,0,0],delta=0,opacity=.45){const b=c.bridge;if(!b)return null;const start=Math.max(.05,b.start),length=b.end-start,mesh=new THREE.Mesh(new THREE.BoxGeometry(length,b.halfWidth*2,b.height),new THREE.MeshBasicMaterial({color,transparent:true,opacity,depthTest:true,depthWrite:false}));mesh.userData.ribContextMark=true;mesh.userData.ribPreviewContact=c;mesh.rotation.z=Math.atan2(b.direction[1],b.direction[0]);mesh.position.set(b.origin[0]+b.direction[0]*(start+b.end)/2+offset[0],b.origin[1]+b.direction[1]*(start+b.end)/2+offset[1],b.origin[2]+b.height/2+offset[2]+delta);mesh.renderOrder=1100;return mesh;}
+ function stateAt(x,y){const rect=canvas.getBoundingClientRect(),ray=new THREE.Raycaster();ray.setFromCamera(new THREE.Vector2((x-rect.left)/rect.width*2-1,1-(y-rect.top)/rect.height*2),camera);return {state:context(ray),rect};}
+ function locate(x,y){const {state,rect}=stateAt(x,y);if(!state||state.current&&!state.current())return {state:null,contact:null};return {state,contact:pickRibContact({contacts:state.contacts,objects:state.objects,camera,rect,x,y})};}
+ function hoverTick(){timer=null;if(menu||!pointer)return;const c=locate(pointer.x,pointer.y).contact;clearHover();view=camera.matrixWorld.elements.join(',')+':'+camera.zoom;if(c){hover=box(c,0x43e7ed,[0,0,0],0,.6);if(hover)scene.add(hover);canvas.dataset.ribContactHover=JSON.stringify([c.target,c.side,c.localHeight,c.tangent]);}}
+ const surfaceTarget=target=>target===canvas||!!target.closest?.('#center-markers,#edge-overlay,#selected-point-marker');
+ window.addEventListener('pointermove',e=>{if(!surfaceTarget(e.target)){pointer=null;clearHover();return;}pointer={x:e.clientX,y:e.clientY};if(e.buttons||menu){clearHover();return;}if(!timer)timer=setTimeout(hoverTick,90);},true);canvas.addEventListener('pointerdown',()=>clearHover());canvas.addEventListener('wheel',()=>clearHover(),{passive:true});
+ // Clear stale hints after a model, camera or dialog change, even without motion.
+ setInterval(()=>{if(menu&&menuState?.current&&!menuState.current()){close();return;}if(!hover&&!menu)return;const next=camera.matrixWorld.elements.join(',')+':'+camera.zoom;if(next!==view){view=next;clearHover();}if(hover&&pointer&&!locate(pointer.x,pointer.y).contact)clearHover();},160);
+ function open(e){
+  if(e.button!==2)return false;const {state,contact:c}=locate(e.clientX,e.clientY);if(!c)return !!state?.editing;close();document.getElementById('solid-face-menu')?.remove();menuState=state;closeActive=close;
+  menu=document.createElement('div');menu.dataset.ribContactMenu='';menu.setAttribute('role','dialog');menu.setAttribute('aria-label','横つなぎ');menu.style.cssText='position:fixed;z-index:1210;width:285px;max-width:calc(100vw - 16px);padding:10px;background:#153342;color:#edf7ff;border:1px solid #6eb6c9;border-radius:8px;display:grid;gap:8px';
+  menu.innerHTML='<button type="button" data-rib-contact-delete>削除して残りを等間隔に</button><div style="display:flex;align-items:center;gap:7px"><label style="display:flex;align-items:center;gap:6px">本数 <input data-rib-column-count type="number" min="1" max="264" step="1" style="width:65px" aria-label="この列の本数"></label><button type="button" data-rib-column-apply>本数を適用</button></div><select data-rib-column-origin aria-label="元に戻す列" hidden></select><button type="button" data-rib-column-restore>この列を元に戻す</button><output data-rib-column-summary style="font-size:12px"></output><span data-rib-column-error role="status" style="font-size:12px;color:#ffb1a9"></span>';
+  const q=s=>menu.querySelector(s),count=state.contacts.filter(r=>sameRibColumn(r,c)).length,countInput=q('[data-rib-column-count]'),summary=q('[data-rib-column-summary]'),error=q('[data-rib-column-error]'),remove=q('[data-rib-contact-delete]'),apply=q('[data-rib-column-apply]'),restore=q('[data-rib-column-restore]'),select=q('[data-rib-column-origin]'),origins=state.origins(c);countInput.value=String(count);
+  origins.forEach((o,i)=>select.add(new Option('側 '+(o.side+1)+'・列 '+(i+1)+'（'+o.contacts.length+'本）',i)));const index=origins.findIndex(o=>o.side===c.side&&Math.abs(o.tangent-c.tangent)<.025);if(index>=0)select.value=String(index);select.hidden=origins.length<2&&index>=0||!origins.length;restore.disabled=!origins.length;if(origins.length&&index<0)restore.textContent='選んだ列を元に戻す';
+  const restoreAction=()=>{const o=origins[Number(select.value)];return {type:'restore',side:o?.side,tangent:o?.tangent};};
+  function preview(action){if(!menu)return false;clearMark();error.textContent='';try{if(state.current&&!state.current())throw Error('モデルが変わりました。選び直してください。');const {plan}=state.plan(c,action),ref=plan.reference||c,offset=c.bridge.origin.map((v,i)=>v-ref.bridge.origin[i]),after=plan.after||plan.rows.filter(r=>sameRibColumn(r,c)),removed=plan.removed?[plan.removed]:plan.before.filter(r=>!after.some(a=>sameRibContact(a,r)));mark=new THREE.Group();mark.userData.ribContextMark=true;for(const row of removed){const m=box(row,0xff526f,offset,0,.75);if(m)mark.add(m);}for(const row of after){const m=box(row,0x3bbdeb,offset,row.localHeight-(row.previousHeight??row.localHeight),.5);if(m)mark.add(m);}scene.add(mark);summary.textContent=plan.column+' → '+plan.remaining+' 本'+(plan.remaining>1&&Number.isFinite(plan.spacing)?' ／ '+Number(plan.spacing.toFixed(2))+' mm':'')+'（仮表示）';canvas.dataset.ribContactPreview=JSON.stringify({type:action.type,before:plan.column,after:plan.remaining,spacing:plan.spacing,removed:removed.length});return true;}catch(e){summary.textContent='';error.textContent=e.message;delete canvas.dataset.ribContactPreview;return false;}}
+  async function commit(action){if(!preview(action))return;close();try{if(state.current&&!state.current())throw Error('モデルが変わりました。選び直してください。');canvas.dataset.ribContactUpdate='running';await state.change(c,action);canvas.dataset.ribContactUpdate='done';}catch(e){canvas.dataset.ribContactUpdate='error';notify(e.message);}}
+  const countAction=()=>({type:'count',count:countInput.valueAsNumber});remove.onclick=()=>commit({type:'delete'});apply.onclick=()=>commit(countAction());restore.onclick=()=>commit(restoreAction());
+  for(const type of ['pointerenter','focus']){remove.addEventListener(type,()=>preview({type:'delete'}));apply.addEventListener(type,()=>preview(countAction()));restore.addEventListener(type,()=>{if(!restore.disabled)preview(restoreAction());});}countInput.oninput=countInput.onfocus=()=>{apply.disabled=!preview(countAction())||countInput.valueAsNumber===count;};select.onchange=()=>preview(restoreAction());countInput.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();commit(countAction());}};
+  document.body.append(menu);remove.disabled=!preview({type:'delete'});apply.disabled=true;const size=menu.getBoundingClientRect();menu.style.left=Math.max(8,Math.min(e.clientX+20,innerWidth-size.width-8))+'px';menu.style.top=Math.max(8,Math.min(e.clientY+12,innerHeight-size.height-8))+'px';remove.focus({preventScroll:true});return true;
+ }
+ function previewContact(e){if(!mark||!menuState)return null;const rect=canvas.getBoundingClientRect(),ray=new THREE.Raycaster();ray.setFromCamera(new THREE.Vector2((e.clientX-rect.left)/rect.width*2-1,1-(e.clientY-rect.top)/rect.height*2),camera);mark.updateMatrixWorld(true);const hit=ray.intersectObject(mark,true)[0],front=ray.intersectObjects(menuState.objects,true).find(visibleRibHit);if(!hit?.object.userData.ribPreviewContact||front&&front.distance<hit.distance-.05)return null;return {contact:hit.object.userData.ribPreviewContact,state:menuState};}
+ // Right-click menus are opened by the viewport's normal pointer-up handler.
+ // The release must reach OrbitControls, otherwise its drag remains active.
+ window.addEventListener('pointerdown',e=>{
+  if(menu?.contains(e.target))return;heightDown=null;
+  if(e.button===0&&surfaceTarget(e.target)&&!e.shiftKey&&!e.ctrlKey&&!e.altKey&&!e.metaKey){
+   const proposed=previewContact(e),{state,rect}=proposed?{state:proposed.state}:stateAt(e.clientX,e.clientY);
+   if(state?.showHeights&&(!state.current||state.current())){const contact=proposed?.contact||pickRibHeightContact({contacts:state.contacts,objects:state.objects,camera,rect,x:e.clientX,y:e.clientY});if(contact){heightDown={contact,state,x:e.clientX,y:e.clientY,id:e.pointerId,view:[...camera.matrixWorld.elements,camera.zoom]};if(proposed){consumeClick=true;e.preventDefault();e.stopImmediatePropagation();return;}}}
+  }
+  if(menu)close();
+ },true);
+ window.addEventListener('pointerup',e=>{
+  const down=heightDown;heightDown=null;if(!down||e.pointerId!==down.id)return;
+  if(consumeClick){e.preventDefault();e.stopImmediatePropagation();}
+  if(e.button===0&&Math.hypot(e.clientX-down.x,e.clientY-down.y)<5&&down.view.every((v,i)=>Math.abs(v-([...camera.matrixWorld.elements,camera.zoom][i]))<1e-6)&&(!down.state.current||down.state.current())){close();down.state.showHeights(down.contact);}
+ },true);
+ window.addEventListener('pointercancel',()=>{heightDown=null;consumeClick=false;},true);
+ window.addEventListener('blur',()=>{heightDown=null;consumeClick=false;close();});
+ window.addEventListener('contextmenu',e=>{if(menu&&surfaceTarget(e.target))e.preventDefault();},true);
+ window.addEventListener('click',e=>{if(consumeClick){consumeClick=false;e.preventDefault();e.stopImmediatePropagation();}},true);
+ return {open,close};
+}

@@ -1,3 +1,13 @@
+import {ribViewState,restoreRibViewState,ribViewRevision} from './rib-view-state.js';
+import {savedProjectSearches,restoreProjectSearches,projectSearchRevision,flushProjectSearches,portableProjectSearches} from './rib-search-project.js';
+import {savedRibTrials,restoreRibTrials,ribTrialRevision} from './reinforcement-rib-trials.js';
+import {savedRibPresets,restoreRibPresets,ribPresetRevision} from './reinforcement-rib-presets.js';
+import {savedRibCalibrations,restoreRibCalibrations,ribCalibrationRevision} from './reinforcement-rib-calibration.js';
+import {engineeringState,restoreEngineeringState,engineeringRevision} from './engineering-state.js';
+import {usabilityState,restoreUsabilityState,usabilityRevision} from './usability-state.js';
+import {exportRepairHistory,restoreExportRepairHistory,repairHistoryRevision} from './export-repair-state.js';
+import {workflowState,restoreWorkflowState,workflowRevision} from './workflow-state.js';
+import {savedCalibrations,restoreCalibrations} from './fit-calibration.js';
 import {portableWorkshopCheckpoint} from '../chat/workshop-checkpoint.mjs';
 import {readSculptDraft} from '../chat/sculpt-draft.mjs';
 export const defaultPrintProfile=()=>({version:1,printer:'A1 mini',material:'PETG',nozzleDiameter:.6,layerHeight:.24,minWall:1.2,clearance:.3,bed:[180,180,180]});
@@ -11,13 +21,22 @@ let profile=defaultPrintProfile(),metadata={},revision=0,cached=null;
 const announce=(restoring=false)=>{if(typeof window!=='undefined')window.dispatchEvent(new CustomEvent('forma-project-settings',{detail:{profile:getPrintProfile(),restoring}}));};
 export const getPrintProfile=()=>structuredClone(profile);
 export function setPrintProfile(value,{silent=false}={}){profile=readPrintProfile(value);revision++;if(!silent)announce();return getPrintProfile();}
-export function restoreProjectSession(data={}){profile=readPrintProfile(data.printProfile||data.chatWorkspace?.printSettings);metadata={...(data.chatHistory?{chatHistory:structuredClone(data.chatHistory)}:{}),...(data.chatWorkspace?{chatWorkspace:structuredClone(data.chatWorkspace)}:{})};revision++;announce(true);}
+export function restoreProjectSession(data={}){restoreRibViewState(data.ribViewState);restoreProjectSearches(data.ribSearches);restoreEngineeringState(data.engineeringState);restoreUsabilityState(data.usabilityState);restoreWorkflowState(data.workflowState);restoreExportRepairHistory(data.exportRepairHistory);restoreCalibrations(data.fitCalibrations);restoreRibCalibrations(data.ribCalibrations);restoreRibPresets(data.ribPresets);restoreRibTrials(data.ribTrials);profile=readPrintProfile(data.printProfile||data.chatWorkspace?.printSettings);metadata={...(data.chatHistory?{chatHistory:structuredClone(data.chatHistory)}:{}),...(data.chatWorkspace?{chatWorkspace:structuredClone(data.chatWorkspace)}:{})};revision++;announce(true);}
 export function projectSessionFields(draft,{chat=false}={}){
- const result={printProfile:getPrintProfile()};if(chat)return result;
+ const result={ribViewState:ribViewState(),ribSearches:savedProjectSearches(),engineeringState:engineeringState(),usabilityState:usabilityState(),printProfile:getPrintProfile(),fitCalibrations:savedCalibrations(),ribCalibrations:savedRibCalibrations(),ribPresets:savedRibPresets(),ribTrials:savedRibTrials(),exportRepairHistory:exportRepairHistory(),workflowState:workflowState()};if(chat)return result;
  result.sculptDraft=draft||null;if(metadata.chatHistory)result.chatHistory=metadata.chatHistory;
  if(metadata.chatWorkspace){if(!cached||cached.revision!==revision||cached.draft!==draft)cached={revision,draft,workspace:{...metadata.chatWorkspace,sculptDraft:result.sculptDraft,printSettings:{...metadata.chatWorkspace.printSettings,...profile,notes:metadata.chatWorkspace.printSettings?.notes||''}}};result.chatWorkspace=cached.workspace;}
  return result;
 }
-export const projectSessionRevision=()=>revision;
+export const projectSessionRevision=()=>revision+ribViewRevision()+projectSearchRevision()+ribTrialRevision()+ribPresetRevision()+ribCalibrationRevision()+repairHistoryRevision()+workflowRevision()+usabilityRevision()+engineeringRevision();
 
-export async function portableProjectSessionFields(draft,before,after,options){const fields=projectSessionFields(draft,options);if(fields.chatWorkspace)fields.chatWorkspace=await portableWorkshopCheckpoint(fields.chatWorkspace,before,after);return fields;}
+export async function portableProjectSessionFields(draft,before,after,options){await flushProjectSearches();const fields=projectSessionFields(draft,options);fields.ribSearches=await portableProjectSearches(before,after);if(fields.chatWorkspace)fields.chatWorkspace=await portableWorkshopCheckpoint(fields.chatWorkspace,before,after);return fields;}
+
+globalThis.addEventListener?.("forma-rib-calibration",()=>announce(false));
+
+globalThis.addEventListener?.('forma-rib-presets',()=>announce(false));
+
+globalThis.addEventListener?.('forma-rib-trials',()=>announce(false));
+globalThis.addEventListener?.('forma-rib-search-changed',()=>announce(false));
+
+globalThis.addEventListener?.('forma-rib-view-changed',()=>announce(false));

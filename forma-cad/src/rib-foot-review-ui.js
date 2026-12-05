@@ -1,0 +1,40 @@
+import * as THREE from 'three';
+import {footLengthComparison} from './rib-foot-comparison.js';
+import {footLengthOverlay} from './rib-foot-labels.js';
+import {groupFootDirections} from './rib-foot-directions.js';
+import {footDirectionReason,footResultText} from './rib-foot-result.js';
+export function layoutFootReviewUI(dialog,{canvas,camera,controls,name=id=>id,current=()=>null,canEdit=()=>false,jump=()=>{},update}){
+ const panel=document.createElement('details');panel.dataset.footResults='';panel.hidden=true;
+ panel.innerHTML='<summary>足場の延長結果</summary><p>青色が延長部分です。先端の丸をドラッグして長さを調整できます。長さ表示をクリックすると数値入力できます。</p><label>確認する組<select data-foot-group aria-label="足場を確認する組"></select></label><p data-foot-total role="status"></p><p data-foot-stability></p><div data-foot-directions></div><div data-foot-editor hidden><strong data-foot-edit-title></strong><p data-foot-comparison></p><button type="button" data-foot-obstruction hidden>制限の場所を表示</button><label>延長の上限（mm）<input data-foot-edit-length type="number" min="0" max="30" step="any"></label><p>0は延長なし。1～30 mmで指定できます。空きや全体の最大延長に合わせて短くなる場合があります。</p><button type="button" data-foot-edit-apply>この方向を更新</button><button type="button" data-foot-edit-auto>この方向を自動に戻す</button><button type="button" data-foot-edit-close>閉じる</button></div><p data-foot-edit-status role="status"></p>';
+ dialog.querySelector('[data-status]').before(panel);
+ const q=s=>panel.querySelector(s),select=q('select'),rows=q('[data-foot-directions]'),editor=q('[data-foot-editor]'),length=q('[data-foot-edit-length]'),status=q('[data-foot-edit-status]');let data=null,input=null,preview=null,plate=null,editing=null,groupKey=null,locked=false,applying=false,highlight=null;
+ const key=g=>(g.plate||0)+':'+g.key,same=(a,b)=>JSON.stringify([...a].sort())===JSON.stringify([...b].sort());
+ const group=()=>data?.groups?.find(g=>key(g)===select.value);
+ const overlay=footLengthOverlay({dialog,canvas,camera,controls,onCount:n=>{panel.dataset.visibleFootLabels=String(n);},onEdit:r=>{const g=group();if(g)openEditor(g,r.directionIndex);},maxLength:()=>input?.footExtensionLength||30,onReject:message=>{status.textContent=message;},onMove:async(r,value)=>{const g=group();if(!g||!canEdit())return;openEditor(g,r.directionIndex,false);await apply(value);}});
+ function clearHighlight(){highlight?.removeFromParent();highlight?.geometry.dispose();highlight?.material.dispose();highlight=null;}
+ function closeEditor(){clearHighlight();editing=null;editor.hidden=true;}
+ function writeEditor(g){const direction=g.footExtension?.directions?.[editing?.index];if(!direction){closeEditor();return;}editor.hidden=false;q('[data-foot-edit-title]').textContent=direction.name+'の足場';length.value=groupFootDirections(input||current()?.input||{},g.targets)[editing.index]??Number(direction.length.toFixed(1));editor.dataset.direction=String(editing.index);q('[data-foot-comparison]').textContent=footLengthComparison(direction)+(direction.reason?' ／ '+footDirectionReason(direction):'');q('[data-foot-obstruction]').hidden=!direction.obstruction||direction.obstruction.kind!==direction.reason;}
+ function openEditor(g,index,focus=true){if(locked||applying||!canEdit()||!update)return;editing={targets:[...g.targets],index};groupKey=key(g);overlay.selected(index);clearHighlight();panel.open=true;status.textContent='';writeEditor(g);if(focus){jump();length.focus({preventScroll:true});length.select();}}
+ async function apply(value){if(locked||applying||!canEdit()||!editing)return;const target=editing;try{if(value!==null&&(!Number.isFinite(value)||value!==0&&(value<1||value>30)))throw Error('0（延長なし）、または1～30 mmを入力してください。');applying=true;sync(locked);status.textContent='足場と周囲の干渉を再確認しています…';await update(target.targets,target.index,value);status.textContent='指定した方向の足場を更新しました。';}catch(e){status.textContent=e.message;}finally{applying=false;sync(locked);}}
+ q('[data-foot-obstruction]').onclick=()=>{clearHighlight();const g=group(),r=g?.footExtension?.directions?.[editing?.index],o=r?.obstruction;if(!o?.bounds||!preview)return;const offset=data.plates[g.plate||0].offset,box=new THREE.Box3(new THREE.Vector3(...o.bounds[0]).add(new THREE.Vector3(...offset)),new THREE.Vector3(...o.bounds[1]).add(new THREE.Vector3(...offset)));highlight=new THREE.Box3Helper(box,0xff6885);highlight.material.depthTest=false;highlight.material.transparent=true;highlight.material.opacity=.9;highlight.userData.footLabels=true;highlight.renderOrder=1100;preview.add(highlight);status.textContent=footDirectionReason(r)+(o.id?'：'+name(o.id):'')+'を赤枠で表示しています。';};
+ q('[data-foot-edit-apply]').onclick=()=>apply(length.value===''?NaN:length.valueAsNumber);q('[data-foot-edit-auto]').onclick=()=>apply(null);q('[data-foot-edit-close]').onclick=closeEditor;
+ editor.addEventListener('input',e=>e.stopPropagation());editor.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();e.stopPropagation();q('[data-foot-edit-apply]').click();}else if(e.key==='Escape'){e.preventDefault();e.stopPropagation();closeEditor();}});
+ function sync(value=false){locked=value;const disabled=locked||applying||!canEdit();for(const el of panel.querySelectorAll('[data-foot-edit-index],[data-foot-edit-length],[data-foot-edit-apply],[data-foot-edit-auto],[data-foot-obstruction]'))el.disabled=disabled;overlay.setDisabled(disabled);}
+ function show(){
+  clearHighlight();overlay.clear();rows.replaceChildren();const g=group();if(!g){closeEditor();return;}groupKey=key(g);
+  const stability=g.footExtension?.supportAssessment,summary=q('[data-foot-stability]');summary.textContent=stability?.after?.known?'接地外周までの余裕 '+stability.before.margin.toFixed(1)+' → '+stability.after.margin.toFixed(1)+' mm ／ 形状上の目安 '+stability.after.desired.toFixed(1)+' mm。'+stability.after.note:stability?.after?.note||'';
+  const points=[],directions=g.footExtension?.directions||[],offset=data.plates[g.plate||0].offset;
+  q('[data-foot-total]').textContent=footResultText({directions})+' ／ 接地面積 +'+(g.footExtension.addedArea||0).toFixed(1)+' mm²';
+  for(const [index,r]of directions.entries()){
+   const line=document.createElement('p');line.dataset.footDirection='';line.dataset.status=r.status;line.style.cssText='margin:5px 0;padding:4px 0;border-bottom:1px solid #405564;font-size:12px';
+   const text=r.name+'：'+footLengthComparison(r)+(r.reason?'（'+footDirectionReason(r)+'）':'')+(r.alternative&&r.reason!=='alternative'?' ／ 代替方向':'');
+   if(update){const button=document.createElement('button');button.type='button';button.dataset.footEditIndex=String(index);button.textContent=text;button.style.cssText='font:inherit;text-align:left;width:100%';button.onclick=()=>openEditor(g,index);line.append(button);}else line.textContent=text;rows.append(line);
+   if(!preview||!r.point)continue;const end=r.end||r.point.map((v,i)=>v+r.direction[i]*r.length);points.push({...r,directionIndex:index,start:[r.point[0]+offset[0],r.point[1]+offset[1],offset[2]],point:[end[0]+offset[0],end[1]+offset[1],r.height+offset[2]]});
+  }
+  if(editing&&same(editing.targets,g.targets))writeEditor(g);else closeEditor();overlay.load(points,preview);sync(locked);
+ }
+ function populate(){const previous=select.value||groupKey;select.replaceChildren();for(const [i,g]of (data?.groups||[]).entries())if(g.footExtension&&(plate===null||(g.plate||0)===plate))select.add(new Option('プレート '+((g.plate||0)+1)+'・組 '+(i+1),key(g)));if([...select.options].some(o=>o.value===previous))select.value=previous;panel.hidden=!data?.footExtension?.enabled||!select.options.length;show();}
+ select.addEventListener('change',show);
+ function clear({reset=false}={}){clearHighlight();overlay.clear();groupKey=select.value||groupKey;data=null;input=null;preview=null;if(reset){groupKey=null;closeEditor();rows.replaceChildren();select.replaceChildren();status.textContent='';panel.hidden=true;plate=null;locked=applying=false;}}
+ return {sync,attach(root,a,spec){preview=root;data=a;input=spec;},report(a){data=a;populate();},filter(index){plate=index;populate();},suspend(){clearHighlight();overlay.clear();sync(true);},clear};
+}

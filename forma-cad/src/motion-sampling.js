@@ -1,0 +1,2 @@
+export function motionSamples(p){const count=p.samples??13;if(!Number.isInteger(count)||count<2||count>181)throw Error('検査位置数は2〜181で指定してください');return Array.from({length:count},(_,i)=>p.min+(p.max-p.min)*i/(count-1));}
+export function crossedCollision(rows,previous,next,min,max){const crossed=rows.filter(r=>r.status==='interference'||r.complete===false);if(next>=previous)return crossed.find(r=>r.value>previous+1e-8&&r.value<=next+1e-8);return crossed.find(r=>r.value>previous+1e-8&&r.value<=max)||crossed.find(r=>r.value>=min&&r.value<=next+1e-8);}

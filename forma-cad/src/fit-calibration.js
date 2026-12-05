@@ -1,0 +1,9 @@
+import {getPrintProfile,setPrintProfile} from './project-session.js';
+const storage='forma-fit-calibration-v1';
+export function calibrationKey(p,kind){return JSON.stringify([p.printer.trim(),p.material.trim(),p.nozzleDiameter,kind]);}
+export function readCalibrations(value){if(!Array.isArray(value)||value.length>100)throw Error('印刷校正の保存データが不正です');return value.map(v=>{if(!['pin','dovetail'].includes(v.kind)||typeof v.printer!=='string'||v.printer.length>80||typeof v.material!=='string'||v.material.length>40||!Number.isFinite(v.nozzleDiameter)||v.nozzleDiameter<.1||v.nozzleDiameter>3||!Number.isFinite(v.clearance)||v.clearance<0||v.clearance>2)throw Error('実測すき間の値が不正です');return {kind:v.kind,printer:v.printer,material:v.material,nozzleDiameter:v.nozzleDiameter,clearance:v.clearance};});}
+export function savedCalibrations(){try{return readCalibrations(JSON.parse(localStorage.getItem(storage)||'[]'));}catch{return [];}}
+export function recordCalibration(kind,clearance){const p=getPrintProfile(),entry=readCalibrations([{...p,kind,clearance}])[0],rows=savedCalibrations().filter(r=>calibrationKey(r,r.kind)!==calibrationKey(p,kind));rows.push(entry);localStorage.setItem(storage,JSON.stringify(rows.slice(-100)));setPrintProfile({...p,clearance});return entry;}
+export function applyCalibration(kind){const p=getPrintProfile(),row=savedCalibrations().find(r=>calibrationKey(r,r.kind)===calibrationKey(p,kind));if(!row)throw Error('この材料・ノズル・プリンターの記録はありません');setPrintProfile({...p,clearance:row.clearance});return row;}
+
+export function restoreCalibrations(value){if(value===undefined)return;const added=readCalibrations(value),rows=savedCalibrations();for(const row of added){const i=rows.findIndex(r=>calibrationKey(r,r.kind)===calibrationKey(row,row.kind));if(i>=0)rows[i]=row;else rows.push(row);}try{localStorage.setItem(storage,JSON.stringify(rows.slice(-100)));}catch{}}

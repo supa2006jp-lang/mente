@@ -1,9 +1,13 @@
+import {repairPolicy,setRepairPolicy} from './export-repair-state.js';
+import {featureEnabled} from './feature-switches.js';
+import {exportScopeReview} from './export-scope-review.js';
 export function createExportDialog({createPreview}={}){
  const dialog=document.createElement('dialog');
  dialog.id='export-dialog';
  dialog.setAttribute('aria-labelledby','export-title');
  dialog.innerHTML='<h2 id="export-title">出力</h2>'+
   '<label>形式<select id="export-format"></select></label>'+
+  '<label id="export-repair-label">修復方針<select id="export-repair-policy"><option value="preserve">形状をできるだけ維持</option><option value="print">印刷を優先（小さな平面の穴も補完）</option></select></label>'+
   '<label id="export-target-label">対象<select id="export-target"></select></label>'+
   '<div id="export-options" hidden></div>'+
   '<div class="export-review"><section><h3>ファイルに含まれる内容</h3><ul id="export-contents" aria-live="polite"></ul></section>'+
@@ -11,14 +15,15 @@ export function createExportDialog({createPreview}={}){
   '<button type="button" id="export-preview-all">全体表示</button><button type="button" id="export-preview-top">上から見る</button></div>'+
   '<div id="export-viewport"></div><label id="export-auto-faces" hidden>自動サポートに任せる面<select id="export-auto-face"></select></label>'+
   '<p id="export-preview-status" role="status"></p></section></div>'+
-  '<p id="export-detail" role="status"></p><div class="export-actions">'+
+  '<p id="export-detail" role="status"></p><button type="button" id="export-compare" hidden>修復前後を比較</button><div class="export-actions">'+
   '<button type="button" id="export-cancel">閉じる</button>'+
   '<button type="button" id="export-confirm" class="accent"></button></div>';
  document.body.append(dialog);
  const find=id=>dialog.querySelector('#export-'+id);
  const format=find('format'),target=find('target'),contents=find('contents'),detail=find('detail'),confirm=find('confirm');
  const preview=find('preview'),previewStatus=find('preview-status'),autoSelect=find('auto-face');
- let formats=[],current=()=>true,revision=0,ready=false,payload,autoFaces=[];
+ const excluded=document.createElement('div');excluded.id='export-excluded';contents.after(excluded);
+ let formats=[],current=()=>true,revision=0,ready=false,payload,autoFaces=[],scopeSource=null;
  const view=createPreview?.(find('viewport'),id=>selectPart(view.focused===id?null:id));
  const entries=()=>formats.find(item=>item.id===format.value)?.entries??[];
  const entry=()=>entries()[Number(target.value)];
@@ -35,7 +40,7 @@ export function createExportDialog({createPreview}={}){
  find('preview-top').onclick=()=>view?.view(true);
  autoSelect.onchange=()=>selectPart(autoSelect.value===''?null:autoFaces[Number(autoSelect.value)]?.id??null);
  function clearPreview(){
-  payload=undefined;view?.clear();preview.hidden=true;
+  payload=undefined;view?.clear();preview.hidden=true;excluded.replaceChildren();find('compare').hidden=true;
   autoFaces=[];autoSelect.replaceChildren();find('auto-faces').hidden=true;
   dialog.classList.remove('has-model-preview');
  }
@@ -59,14 +64,16 @@ export function createExportDialog({createPreview}={}){
   const token=++revision,item=entry();
   const currentEntry=()=>token===revision&&dialog.open&&current();
   clearPreview();
-  ready=!item?.load;
+  ready=!item?.load&&!item?.scopeIds;
   confirm.textContent=item?.action??'保存する';confirm.disabled=!item||!ready;
   drawRows(item?.rows??[]);
   detail.textContent=item?.load?'出力対象を確認しています…':item?.detail??'';
-  if(!item?.load)return;
+  if(!item?.load&&!item?.scopeIds)return;
   try{
-   const {rows,parts,plateSize,data,detail:loadedDetail,action,autoFaces:faces=[]}=await item.load(currentEntry);
+   const loaded=item.load?await item.load(currentEntry):{rows:item.rows};
+   let {rows,parts,plateSize,data,detail:loadedDetail,action,compare,autoFaces:faces=[]}=loaded;
    if(!currentEntry())return;
+   if(item.scopeIds&&scopeSource){const review=exportScopeReview(scopeSource(),item.scopeIds,parts,loaded.scopePlacement);parts=review.parts;loadedDetail=[loadedDetail,review.summary].filter(Boolean).join(' ');rows=(rows||[]).map(row=>({...row,detail:[row.detail,review.hiddenIncluded.includes(row.id)?'非表示ですが保存されます':''].filter(Boolean).join(' ／ ')}));if(review.excluded.length){const h=document.createElement('h4');h.textContent='保存しない部品';excluded.append(h);for(const row of review.excluded){const p=document.createElement('p');p.dataset.excludedBody=row.id;p.textContent=row.label+'：'+row.reason;excluded.append(p);}}}
    let warning='';
    if(view&&parts?.length){
     preview.hidden=false;dialog.classList.add('has-model-preview');
@@ -84,7 +91,8 @@ export function createExportDialog({createPreview}={}){
    }
    drawRows(rows);detail.textContent=[loadedDetail??item.detail,warning].filter(Boolean).join(' ');
    if(action)confirm.textContent=action;
-   payload=data;confirm.disabled=false;ready=true;
+   if(compare){find('compare').hidden=false;find('compare').onclick=compare;}
+   payload=data;confirm.disabled=!!item.blocked;ready=!item.blocked;
   }catch(error){if(token===revision&&dialog.open)detail.textContent=error.message;}
  }
  function selectEntry(){
@@ -93,6 +101,7 @@ export function createExportDialog({createPreview}={}){
   item?.controls?.(options,showEntry);showEntry();
  }
  function showFormat(initialTarget=0){
+  find('repair-label').hidden=!featureEnabled('repairPolicy')||!['stl','color3mf','bambu3mf'].includes(format.value);find('repair-policy').value=repairPolicy();
   const choices=entries();
   target.replaceChildren(...choices.map((item,i)=>new Option(item.label,String(i))));
   if(choices[initialTarget])target.value=String(initialTarget);
@@ -100,6 +109,7 @@ export function createExportDialog({createPreview}={}){
   selectEntry();
  }
  find('cancel').onclick=()=>dialog.close();
+ find('repair-policy').onchange=()=>{setRepairPolicy(find('repair-policy').value);showEntry();};
  format.onchange=()=>showFormat();target.onchange=selectEntry;
  confirm.onclick=()=>{
   const item=entry();
@@ -115,11 +125,11 @@ export function createExportDialog({createPreview}={}){
  return {
   get active(){return dialog.open;},
   cancel(){if(dialog.open)dialog.close();},
-  open({choices,initial,initialTarget,isCurrent=()=>true,title='出力'}){
+  open({choices,initial,initialTarget,isCurrent=()=>true,title='出力',scope=null}){
    find('title').textContent=title;
    formats=choices.filter(choice=>choice.entries.length);
    if(!formats.length)return;
-   current=isCurrent;
+   current=isCurrent;scopeSource=scope;
    format.replaceChildren(...formats.map(item=>new Option(item.label,item.id)));
    if(formats.some(item=>item.id===initial))format.value=initial;
    if(!dialog.open)dialog.showModal();

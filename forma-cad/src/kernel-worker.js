@@ -1,7 +1,9 @@
+import {restoreLayoutGroupCache} from './rib-layout-cache.js';
 import {importStepBodies} from './step-import.js';
 import {inspectStlImport,simplifyStlImport,convertStlImport} from './stl-import.js';
 import {meshExtrusionProbe} from './extrusion-mesh-probe.js';
 import {meshCombinePreview} from './combine-mesh-preview.js';
+import {autoRepairStl} from './stl-auto-repair.js';
 import init from '../node_modules/replicad-opencascadejs/dist/replicad_single.js';
 import {setOC} from 'replicad';
 import {runOperation,runOperationSteps} from './kernel.js';
@@ -34,12 +36,14 @@ self.onmessage=({data})=>{
  let timing;
  let lastStage,lastFace;
  function progress(update){
+  if(update.layoutCheckpoint){self.postMessage({id:data.id,layoutCheckpoint:update.layoutCheckpoint});return;}
   const face=update.supportFace?.number;
   if(update.stage&&update.stage===lastStage&&face===lastFace&&Object.keys(update).every(k=>k==='stage'||k==='supportFace'))return;
   if(update.stage){lastStage=update.stage;lastFace=face;}
   self.postMessage({id:data.id,progress:update});
  }
  try{
+  if(data.spec?.type==='stlAutoRepair'){self.postMessage({id:data.id,result:await autoRepairStl(data.spec.result,{onProgress:progress,policy:data.spec.policy,format:data.spec.format})});return;}
   if(data.spec?.type==='meshExtrusionProbe'){progress({stage:'ソリッドとの重なりを調べています'});self.postMessage({id:data.id,result:meshExtrusionProbe(data.spec)});return;}
   if(data.spec?.type==='meshCombinePreview'){progress({stage:'切り取り・交差の簡易形状を作成しています'});self.postMessage({id:data.id,result:meshCombinePreview(data.spec)});return;}
   if(data.spec?.type==='stlImportInspect'){
@@ -53,6 +57,7 @@ self.onmessage=({data})=>{
   }
   if(!ready)progress({stage:'CADエンジンを準備しています'});
   await initialize();
+  if(data.layoutCache)restoreLayoutGroupCache(data.layoutCache);
   if(data.spec?.type==='stlImport'){self.postMessage({id:data.id,result:convertStlImport(stlSession,data.spec,progress)});return;}
   progress({stage:'モデルの形状を準備しています'});
   const compute=()=>data.type==='warmup'?{ready:true}:data.spec?.type==='stepImport'?null:runOperation(data.features,data.spec,progress);
@@ -63,7 +68,7 @@ self.onmessage=({data})=>{
    data.spec?.type==='stepImport'?await importStepBodies(data.spec):withPhaseTimings(phases,compute);
   self.postMessage({id:data.id,result,...(timing?{timings:timing.report()}:{})});
  }catch(e){
-  const details={};for(const key of ['code','diagnostics','featureId','featureIndex','failedOperation','supportClearanceRegions','supportCoverage','supportAdjustmentHints','referenceRepair'])if(e?.[key]!==undefined)details[key]=e[key];
+  const details={};for(const key of ['code','diagnostics','featureId','featureIndex','failedOperation','supportClearanceRegions','supportCoverage','supportAdjustmentHints','referenceRepair','layoutRepair'])if(e?.[key]!==undefined)details[key]=e[key];
   self.postMessage({id:data.id,error:typeof e==='number'?'形状計算に失敗しました。寸法や選択を変更してください。':e.message||String(e),details,...(timing?{timings:timing.report()}:{})});
  }finally{activeSupport=null;}
 });};

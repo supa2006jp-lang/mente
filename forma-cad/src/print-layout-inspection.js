@@ -1,3 +1,7 @@
+import {runPrintInspection} from './print-inspection-client.js';
+const transformed=new WeakMap();
+import {featureEnabled} from './feature-switches.js';
+import {inspectPrintOutputs} from './print-inspection-core.js';
 import {Vector3} from 'three';
 import {cadPosition} from './cad-coordinates.js';
 import {analyzeCoilPrint} from './coil-print-check.js';
@@ -7,14 +11,14 @@ import {printPlacementMatrix} from './print-layout.js';
 
 const pause=()=>new Promise(resolve=>setTimeout(resolve,0));
 const triangleLimit=300000;
-export async function inspectPrintLayoutPlate(plate,geometries,{shouldCancel,bodyId,nozzle=.6,minWall=nozzle*2,full=true}={}){
+export async function inspectPrintLayoutPlate(plate,geometries,{shouldCancel,bodyId,nozzle=.6,minWall=nozzle*2,full=true,onProgress,signal}={}){
  const sources=plate.placements.map(placement=>({placement,geometry:geometries.get(placement.id)}));
  if(sources.some(({geometry})=>!geometry))throw Error('印刷チェック用の形状を取得できません');
  const triangleCount=sources.reduce((count,{geometry})=>count+(geometry.index?.count??cadPosition(geometry).count)/3,0);
- if(triangleCount>triangleLimit)return {incomplete:true};
+ if(triangleCount>triangleLimit&&!featureEnabled('highDetailPrint'))return {incomplete:true,checked:[],total:sources.length,floating:[],topology:[],thin:[],overhang:[]};
  const outputs=[],point=new Vector3();
  for(const {placement,geometry} of sources){
-  const position=cadPosition(geometry),matrix=printPlacementMatrix(placement);
+  const position=cadPosition(geometry),matrix=printPlacementMatrix(placement),cacheKey=JSON.stringify([placement.id,geometry.uuid,position.version,geometry.index?.version,matrix.elements]);const old=transformed.get(geometry);if(old?.cacheKey===cacheKey){outputs.push(old);continue;}
   const vertices=[],triangles=[],count=geometry.index?.count??position.count;
   for(let i=0;i<position.count;i++){
    if(i%20000===0){await pause();if(shouldCancel?.())return null;}
@@ -22,20 +26,15 @@ export async function inspectPrintLayoutPlate(plate,geometries,{shouldCancel,bod
    vertices.push(point.x,point.y,point.z);
   }
   for(let i=0;i<count;i++)triangles.push(geometry.index?.getX(i)??i);
-  outputs.push({id:placement.id,vertices,triangles});
+  const output={id:placement.id,vertices,triangles,cacheKey};transformed.set(geometry,output);outputs.push(output);
  }
- const scope=bodyId?outputs.filter(output=>output.id===bodyId):outputs;
- const preflight=await analyzePrintPreflight(outputs,{capacity:plate.bed||[180,180,180],floatingOnly:!full,focusBody:bodyId,shouldCancel});
- const overhang=await analyzeCoilPrint(outputs,{checkThickness:false,overhangAngle:45,focusBody:bodyId,shouldCancel});
- const quality=full?await analyzePrintQuality(scope,{nozzle,minWall,shouldCancel}):null;
- return {floating:preflight.issues.filter(issue=>issue.type==='floating'),
-  topology:preflight.issues.filter(issue=>issue.type==='topology'),
-  thin:quality?.outputs.filter(row=>row.red.length||row.yellow.length)??[],
-  overhang:overhang.outputs.filter(output=>output.unsupported.length)};
+ const options={bodyId,nozzle,minWall,full,reuse:featureEnabled('inspectionReuse'),capacity:plate.bed||[180,180,180]};
+ if(typeof Worker==='undefined')return inspectPrintOutputs(outputs,{...options,shouldCancel,onProgress});
+ return runPrintInspection(outputs,options,{shouldCancel,onProgress,signal});
 }
 
 export function printWarningSummary(report){
- if(report.incomplete)return '未実施（三角形30万枚超）';
+ if(report.incomplete)return '検査済み '+(report.checked?.length||0)+' / '+(report.total||0)+' 部品。残りは未検査です。';
  if(report.error)return '確認できませんでした';
  return '浮き '+report.floating.length+' 箇所 ／ オーバーハングの候補 '+report.overhang.length+' ボディ ／ 薄壁 '+report.thin.length+' ボディ ／ 辺の不整合 '+report.topology.length+' ボディ';
 }

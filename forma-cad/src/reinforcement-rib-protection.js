@@ -1,0 +1,9 @@
+import * as R from 'replicad';
+export function resolveRibProtectedFaces(shape,references){
+ if(!references.length)return [];const faces=shape.faces,selected=[];
+ try{for(const ref of references){const point=R.makeVertex(ref.point);try{const near=[];for(const face of faces){const distance=R.measureDistanceBetween(point,face);if(distance>.15)continue;let normal;try{normal=face.normalAt(ref.point);const n=normal.toTuple();if(n.reduce((sum,x,i)=>sum+x*ref.normal[i],0)<.8)continue;near.push({face,distance});}catch{}finally{normal?.delete();}}near.sort((a,b)=>a.distance-b.distance);if(!near.length||near[1]&&Math.abs(near[1].distance-near[0].distance)<1e-5)throw Error('接触禁止面を特定できません。面の中央付近を選び直してください。');if(!selected.some(f=>f.isSame(near[0].face)))selected.push(near[0].face.clone());}finally{point.delete();}}return selected;}catch(e){selected.forEach(f=>f.delete());throw e;}finally{faces.forEach(f=>f.delete());}
+}
+export function touchesProtected(neck,faces){return faces.some(face=>R.measureDistanceBetween(neck,face)<.02);}
+
+export function resolveRibRegions(shape,references,anchor,direction){const regions=[];try{for(const ref of references){const faces=resolveRibProtectedFaces(shape,[ref]);faces.forEach(f=>f.delete());const a=-direction*Math.PI/180,x=ref.point[0]-anchor[0],y=ref.point[1]-anchor[1],point=[x*Math.cos(a)-y*Math.sin(a),x*Math.sin(a)+y*Math.cos(a),ref.point[2]-anchor[2]],normal=[ref.normal[0]*Math.cos(a)-ref.normal[1]*Math.sin(a),ref.normal[0]*Math.sin(a)+ref.normal[1]*Math.cos(a),ref.normal[2]];regions.push({...ref,point,normal,vertex:R.makeVertex(point)});}return regions;}catch(e){regions.forEach(r=>r.vertex.delete());throw Error('部分保護の位置を確認できません。塗り直してください。');}}
+export function touchesRibRegion(neck,side,regions){const a=side*Math.PI/2;return regions.some(r=>r.normal[0]*Math.cos(a)+r.normal[1]*Math.sin(a)>.35&&R.measureDistanceBetween(neck,r.vertex)<r.radius+.02);}

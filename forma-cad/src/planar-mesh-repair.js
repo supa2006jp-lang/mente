@@ -1,30 +1,12 @@
 import * as THREE from 'three';
+import {straightPlanarRings} from './straight-planar-boundary.js';
 
 const tuple=vector=>{try{return vector.toTuple();}finally{vector.delete();}};
-function wirePoints(wire){
- const edges=wire.edges;
- try{
-  if(edges.some(edge=>edge.geomType!=='LINE'))return null;
-  const remaining=edges.map(edge=>[tuple(edge.startPoint),tuple(edge.endPoint)]),first=remaining.shift();
-  if(!first)return null;
-  const points=[first[0]],distance=(a,b)=>Math.hypot(...a.map((v,i)=>v-b[i]));let end=first[1];
-  while(remaining.length){
-   points.push(end);const index=remaining.findIndex(pair=>pair.some(p=>distance(p,end)<1e-8));
-   if(index<0)return null;
-   const pair=remaining.splice(index,1)[0];end=distance(pair[0],end)<1e-8?pair[1]:pair[0];
-  }
-  return distance(end,points[0])<1e-8?points:null;
- }finally{edges.forEach(edge=>edge.delete());}
-}
 function planarTriangles(face){
- if(face.geomType!=='PLANE')return null;
- const outer=face.clone().outerWire(),holes=face.clone().innerWires();
- try{
-  const rings=[outer,...holes].map(wirePoints);if(rings.some(r=>!r||r.length<3))return null;
+  const rings=straightPlanarRings(face);if(!rings)return null;
   const n=new THREE.Vector3(...tuple(face.normalAt())).normalize(),reference=Math.abs(n.x)<.9?new THREE.Vector3(1,0,0):new THREE.Vector3(0,1,0),u=reference.addScaledVector(n,-reference.dot(n)).normalize(),v=n.clone().cross(u),origin=new THREE.Vector3(...rings[0][0]);
   const projected=rings.map(r=>r.map(p=>{const q=new THREE.Vector3(...p).sub(origin);return new THREE.Vector2(q.dot(u),q.dot(v));})),points=rings.flat(),triangles=THREE.ShapeUtils.triangulateShape(projected[0],projected.slice(1));
   return {vertices:points.flat(),normals:points.flatMap(()=>n.toArray()),triangles:triangles.flatMap(t=>{const [a,b,c]=t.map(i=>new THREE.Vector3(...points[i]));return b.sub(a).cross(c.sub(a)).dot(n)<0?[t[0],t[2],t[1]]:t;})};
- }finally{outer.delete();holes.forEach(wire=>wire.delete());}
 }
 
 // Re-triangulate straight planar wires only after native meshing fails its

@@ -1,5 +1,4 @@
 import {readPrintProfile} from './project-session.js';
-import {reinforcementBrimWidth} from './reinforcement-rib-settings.js';
 import {bodyPaint} from './body-face-paint.js';
 import {cadPosition} from './cad-coordinates.js';
 import {bodyColorHex,bodyColorValue} from './body-appearance.js';
@@ -22,8 +21,8 @@ export function colorMeshSnapshot(mesh,name){
  return {name,vertices,triangles,color:uniform?colors[0]:base,colors:uniform?null:colors};
 }
 
-function preparedPart({id,name,color,group,disableAutoSupport},mesh){
- return {id,name,color,group,...mesh,...(disableAutoSupport===true?{disableAutoSupport:true}:{})};
+function preparedPart({id,name,color,group,disableAutoSupport,brimWidth,ribPlate},mesh){
+ return {id,name,color,group,ribPlate,...mesh,...(brimWidth!==undefined?{brimWidth}:{}),...(disableAutoSupport===true?{disableAutoSupport:true}:{})};
 }
 
 function repairColorParts(entries,selection){
@@ -60,7 +59,7 @@ function repairColorParts(entries,selection){
  }
 }
 
-export async function prepareColor3mfParts(parts,{remesh,isCurrent=()=>true}={}){
+export async function prepareColor3mfParts(parts,{remesh,repair,isCurrent=()=>true}={}){
  if(!parts.length)throw Error('表示中のソリッドがありません');
  const checkCurrent=()=>{if(!isCurrent())throw Error('モデルが変更されたため3MF出力を中止しました。');};
  const entries=[];
@@ -78,7 +77,7 @@ export async function prepareColor3mfParts(parts,{remesh,isCurrent=()=>true}={})
   // materials meet. Prefer repairing each body on its own, including painted
   // shells. Combine touching surface-coloured bodies only if they need it.
   for(const entry of entries)if(entry.error)repairColorParts(entries,[entry]);
-  const surfaces=entries.filter(entry=>!entry.part.group&&entry.part.disableAutoSupport!==true);
+  const surfaces=entries.filter(entry=>!entry.part.group&&!entry.part.ribPlate&&entry.part.brimWidth===undefined&&entry.part.disableAutoSupport!==true);
   if(surfaces.length>1)repairColorParts(entries,surfaces);
  }
  const prepared=[];
@@ -93,6 +92,7 @@ export async function prepareColor3mfParts(parts,{remesh,isCurrent=()=>true}={})
     try{mesh=indexedPrintSupportMesh(await remesh(part));error=null;}catch(failure){error=failure;}
     checkCurrent();
    }
+   if(error&&repair&&mesh){try{const repaired=await repair({...part,...mesh});mesh={...indexedPrintSupportMesh(repaired),exportRepair:repaired.exportRepair};error=null;}catch(failure){error=failure;}checkCurrent();}
    if(error)throw Error(part.name+' の3MF出力に失敗しました。'+error.message);
   }
   prepared.push(preparedPart(part,mesh));
@@ -102,7 +102,7 @@ export async function prepareColor3mfParts(parts,{remesh,isCurrent=()=>true}={})
 
 export function color3mfRepairMessage(parts){
  const count=parts.reduce((sum,part)=>sum+(part.removedFaces??0),0);
- return count?'重複面・内部面を'+count+'枚取り除き、閉じた形状であることを確認しました。':'';
+ const auto=parts.filter(p=>p.exportRepair?.inspection?.repairedBodies).length;return (count?'重複面・内部面を'+count+'枚取り除き、閉じた形状であることを確認しました。':'')+(auto?auto+' 部品を色を保って自動修復・再検査しました。元のモデルは変更していません。':'');
 }
 
 export function color3mfPreviewParts(parts){
@@ -127,7 +127,7 @@ export function bambuPaintCode(filament){
  return (extra%15).toString(16).toUpperCase()+'F'.repeat(Math.floor(extra/15))+'C';
 }
 
-export function packColor3mf(parts,{assemblyName,bambuA1Mini=false,placement,printProfile}={}){
+export function packColor3mf(parts,{assemblyName,bambuA1Mini=false,placement,printProfile,candidateMetadata}={}){
  const objects=[],palette=new Map(),build=[],groups=new Map();
  const assembly=assemblyName&&parts.length>1?{id:Symbol(),name:assemblyName}:null;
  for(const [index,part] of parts.entries()){
@@ -150,14 +150,15 @@ export function packColor3mf(parts,{assemblyName,bambuA1Mini=false,placement,pri
    triangles.push('<triangle v1="'+a+'" v2="'+b+'" v3="'+c+'" pid="1" p1="'+paint+'" p2="'+paint+'" p3="'+paint+'"'+assignment+'/>');
   }
   objects.push('<object id="'+(index+2)+'" type="model" name="'+xmlAttribute(part.name)+'" pid="1" pindex="'+defaultIndex+'"><mesh><vertices>'+vertices.join('')+'</vertices><triangles>'+triangles.join('')+'</triangles></mesh></object>');
-  const entry={id:index+2,name:part.name,filament:defaultIndex+1};
+  if(part.brimWidth!==undefined&&(!Number.isFinite(part.brimWidth)||part.brimWidth<0||part.brimWidth>20))throw Error('3MFのブリム幅を確認してください。');
+  const entry={id:index+2,name:part.name,filament:defaultIndex+1,brimWidth:part.brimWidth,disableAutoSupport:part.disableAutoSupport===true};
   // A slicer support override belongs to a build object, not a material volume.
   // Keep each braced body independent even in an otherwise grouped assembly.
-  const parent=part.disableAutoSupport===true?(part.group||{id:Symbol(),name:part.name}):assembly||part.group;
+  const parent=part.disableAutoSupport===true||part.brimWidth!==undefined?(part.group||{id:Symbol(),name:part.name}):assembly||part.group;
   if(parent){
    let group=groups.get(parent.id);
-   if(!group){group={id:parts.length+2+groups.size,name:parent.name,filament:entry.filament,disableAutoSupport:part.disableAutoSupport===true,parts:[]};groups.set(parent.id,group);build.push(group);}
-   group.parts.push(entry);
+   if(!group){group={id:parts.length+2+groups.size,name:parent.name,filament:entry.filament,disableAutoSupport:part.disableAutoSupport===true,brimWidth:part.brimWidth,parts:[]};groups.set(parent.id,group);build.push(group);}
+   if(group.brimWidth!==part.brimWidth||group.disableAutoSupport!==(part.disableAutoSupport===true))throw Error('同じ印刷ボディ内でブリム・サポート設定が異なります。');group.parts.push(entry);
   }else build.push(entry);
  }
  // Keep the chosen hue and give each filament a distinct swatch if RGB values coincide.
@@ -182,9 +183,9 @@ export function packColor3mf(parts,{assemblyName,bambuA1Mini=false,placement,pri
  // Studio opens project settings only for its native Application signature.
  const header=bambuA1Mini?'<metadata name="Application">BambuStudio-02.04.00.70</metadata><metadata name="Designer">FORMA CAD</metadata><metadata name="BambuStudio:3mfVersion">1</metadata>':
   '<metadata name="Application">FormaCAD</metadata>'+(groups.size?'<metadata name="BambuStudio:3mfVersion">1</metadata>':'');
- const model='<?xml version="1.0" encoding="UTF-8"?><model unit="millimeter" xml:lang="ja" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:m="http://schemas.microsoft.com/3dmanufacturing/material/2015/02" xmlns:BambuStudio="http://schemas.bambulab.com/package/2021" requiredextensions="m">'+header+'<resources><m:colorgroup id="1">'+colors+'</m:colorgroup>'+objects.join('')+'</resources><build>'+items+'</build></model>';
+ const model='<?xml version="1.0" encoding="UTF-8"?><model unit="millimeter" xml:lang="ja" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:m="http://schemas.microsoft.com/3dmanufacturing/material/2015/02" xmlns:BambuStudio="http://schemas.bambulab.com/package/2021" xmlns:forma="urn:forma-cad:metadata" requiredextensions="m">'+header+(candidateMetadata?'<metadata name="forma:Candidate" preserve="1">'+xmlAttribute(JSON.stringify(candidateMetadata))+'</metadata>':'')+'<resources><m:colorgroup id="1">'+colors+'</m:colorgroup>'+objects.join('')+'</resources><build>'+items+'</build></model>';
  const meta=(key,value)=>'<metadata key="'+key+'" value="'+xmlAttribute(String(value))+'"/>';
- const objectsConfig=build.map(item=>'<object id="'+item.id+'">'+meta('name',item.name)+meta('extruder',item.filament??1)+(item.disableAutoSupport?meta('enable_support','0')+meta('brim_type','outer_only')+meta('brim_width',reinforcementBrimWidth):'')+(item.parts||[]).map(part=>'<part id="'+part.id+'" subtype="normal_part">'+meta('name',part.name)+meta('extruder',part.filament)+meta('matrix','1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1')+'</part>').join('')+'</object>').join('');
+ const objectsConfig=build.map(item=>'<object id="'+item.id+'">'+meta('name',item.name)+meta('extruder',item.filament??1)+(item.disableAutoSupport?meta('enable_support','0'):'')+(item.brimWidth!==undefined||item.disableAutoSupport?meta('brim_type',(item.brimWidth??2.5)>0?'outer_only':'no_brim')+meta('brim_width',item.brimWidth??2.5):'')+(item.parts||[]).map(part=>'<part id="'+part.id+'" subtype="normal_part">'+meta('name',part.name)+meta('extruder',part.filament)+meta('matrix','1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1')+'</part>').join('')+'</object>').join('');
  const plate='<plate>'+meta('plater_id',1)+build.map((item,index)=>'<model_instance>'+meta('object_id',item.id)+meta('instance_id',0)+meta('identify_id',index+1)+'</model_instance>').join('')+'</plate>';
  const config={};if(printProfile)config['Metadata/forma_print_profile.json']=JSON.stringify(readPrintProfile(printProfile));
  if(bambuA1Mini||groups.size)config['Metadata/model_settings.config']='<?xml version="1.0" encoding="UTF-8"?><config>'+objectsConfig+plate+'</config>';

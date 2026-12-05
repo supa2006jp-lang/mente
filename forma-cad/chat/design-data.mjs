@@ -5,7 +5,8 @@ export function readReferenceImages(value=[]){
  if(!Array.isArray(value)||value.length>3)fail('参考画像は3枚までです。');
  return value.map(r=>{
   if(!r||!id(r.id)||typeof r.name!=='string'||r.name.length>120||typeof r.description!=='string'||r.description.length>500||typeof r.dataUrl!=='string'||r.dataUrl.length>2_800_000||!/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(r.dataUrl))fail('参考画像の形式が不正です（PNG・JPEG・WebP、1枚2MBまで）。');
-  return {id:r.id,name:r.name,description:r.description,dataUrl:r.dataUrl};
+  const originalDataUrl=r.originalDataUrl;if(originalDataUrl!==undefined&&(typeof originalDataUrl!=='string'||originalDataUrl.length>2_800_000||!/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(originalDataUrl)))fail('指示画像の元画像が不正です。');
+  return {id:r.id,name:r.name,description:r.description,dataUrl:r.dataUrl,...(originalDataUrl?{originalDataUrl}:{})};
  });
 }
 export function readDesign(value={}){

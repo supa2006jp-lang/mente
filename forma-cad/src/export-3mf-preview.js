@@ -35,7 +35,7 @@ export function createExport3mfPreview(viewport,onPickAutoFace=()=>{}){
   if(renderer)return;
   renderer=new THREE.WebGLRenderer({antialias:true});
   renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,2));
-  renderer.domElement.setAttribute('aria-label','3MFに含まれる形状の3Dプレビュー');
+  renderer.domElement.setAttribute('aria-label','保存する形状と除外する部品の3Dプレビュー');
   viewport.append(renderer.domElement);
   controls=new OrbitControls(camera,renderer.domElement);
   controls.enableDamping=false;controls.minZoom=.002;controls.maxZoom=10000;
@@ -70,14 +70,14 @@ export function createExport3mfPreview(viewport,onPickAutoFace=()=>{}){
  function focus(id){
   focusId=id;
   for(const mesh of objects.children){
-   const selected=mesh.userData.id===id,{overlay,autoFace}=mesh.userData;
+   const selected=mesh.userData.id===id,{overlay,autoFace,ghost}=mesh.userData;
    if(autoFace){
     mesh.visible=id===null||selected;
     mesh.material.opacity=selected ? .95 : .8;
     continue;
    }
    mesh.visible=!overlay||selected;
-   const opacity=overlay ? .27 : (id!==null&&!selected ? .2 : 1);
+   const opacity=ghost ? .16 : overlay ? .27 : (id!==null&&!selected ? .2 : 1);
    const material=mesh.material;
    const transparent=opacity<1;
    if(material.transparent!==transparent){material.transparent=transparent;material.needsUpdate=true;}
@@ -94,7 +94,7 @@ export function createExport3mfPreview(viewport,onPickAutoFace=()=>{}){
   clear();
   try{
    init();
-   for(const {id,vertices,triangles,color,faceColors,overlay=false,autoFace=false} of parts){
+   for(const {id,vertices,triangles,color,faceColors,overlay=false,autoFace=false,ghost=false} of parts){
     if(!vertices?.length||!triangles?.length)continue;
     let geometry=new THREE.BufferGeometry().setAttribute('position',new THREE.Float32BufferAttribute(vertices,3)).setIndex(triangles);
     geometry.computeVertexNormals();
@@ -112,7 +112,7 @@ export function createExport3mfPreview(viewport,onPickAutoFace=()=>{}){
     geometry.computeBoundingBox();
     const material=autoFace?new THREE.MeshBasicMaterial({color,side:THREE.DoubleSide,transparent:true,depthWrite:false,depthTest:false}):
      new THREE.MeshStandardMaterial({color:faceColors?0xffffff:color,vertexColors:!!faceColors,roughness:.77,side:THREE.DoubleSide});
-    const mesh=new THREE.Mesh(geometry,material);mesh.userData={id,overlay,autoFace};objects.add(mesh);
+    const mesh=new THREE.Mesh(geometry,material);mesh.userData={id,overlay,autoFace,ghost};objects.add(mesh);
     if(autoFace)mesh.renderOrder=3;
     if(!overlay&&!autoFace)bounds.union(geometry.boundingBox);
     ids.add(id);

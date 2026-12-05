@@ -4,11 +4,8 @@ import {rebuild} from './geometry.js';
 import {centerPrintPlacements,movePrintPlacement,planPrintLayout,planPrintPlates,printOrientations,printPlacementMatrix,prioritizePrintPlacement} from './print-layout.js';
 import {comparePrintOrientations,inspectPrintLayoutPlate,printWarningSummary} from './print-layout-inspection.js';
 import {copyCadCoordinates} from './cad-coordinates.js';
-import {currentBodyMeshRecords} from './mesh-quality.js';
-import {reinforcementBrimWidth} from './reinforcement-rib-settings.js';
-import {showReinforcementBrim} from './reinforcement-brim.js';
 import {draggableDialog} from './draggable-dialog.js';
-export function printLayoutDialog({scene,host,canvas,camera,meshes,kernel,getFeatures,bodyName,fitPreview,apply,exportPlates,reviewPlates,openSupport,notify}){
+export function printLayoutDialog({scene,host,canvas,camera,meshes,kernel,getFeatures,bodyName,fitPreview,apply,exportPlates,reviewPlates,openSupport,openRibAutoLayout,notify}){
  let bed=getPrintProfile().bed;
  const plate=new THREE.Group();plate.name='print-plate-180';plate.visible=false;
  const surface=new THREE.Mesh(new THREE.PlaneGeometry(180,180),new THREE.MeshBasicMaterial({color:0x64cada,transparent:true,opacity:.13,side:THREE.DoubleSide,depthWrite:false}));surface.position.z=-.04;plate.add(surface);
@@ -26,10 +23,7 @@ export function printLayoutDialog({scene,host,canvas,camera,meshes,kernel,getFea
  dialog.innerHTML='<form id="print-layout-form"><div class="dialog-heading"><h2>180 mmプレートに自動配置</h2><button type="button" id="print-layout-close" aria-label="閉じる">×</button></div><p>表示中のソリッドを印刷条件の造形範囲内に並べ、各ボディの底をZ=0に合わせます。印刷用の向きと配置を保存できます。</p><label>端からの余白 (mm)<input id="print-layout-margin" type="number" value="2" min="0" max="20" step="0.5" required></label><label>部品同士の間隔 (mm)<input id="print-layout-gap" type="number" value="3" min="0" max="30" step="0.5" required></label><label class="plate-check"><input id="print-layout-rotation" type="checkbox" checked>Z軸方向に90°回転して配置してよい</label><p>表示中のソリッドを対象に、収まらないときは複数のプレートに分けます。「表示中のプレートをモデルに適用」で、そのプレートの位置と向きを実際のボディに反映します。</p><div id="print-layout-orientations" style="max-height:160px;overflow:auto"></div><label id="print-layout-plate-row">表示するプレート <select id="print-layout-plate"></select></label><button id="print-layout-export" type="button" disabled>このプレートを3MF出力</button><p id="print-layout-info"></p><p id="print-layout-error" role="status" aria-live="polite"></p><div class="editor-actions"><button type="button" id="print-layout-cancel">キャンセル</button><button type="submit" id="print-layout-apply" class="accent" disabled>印刷配置を保存</button></div><button type="button" id="print-layout-apply-model" disabled>表示中のプレートをモデルに適用</button></form>';
  document.body.append(dialog);draggableDialog(dialog);const $=id=>document.getElementById('print-layout-'+id);const editsModel=()=>editing?.spec.type==='printLayout';
  const legacy=()=>editsModel()&&!editing.spec.placementOverrides;
- const brimRow=document.createElement('div');
- brimRow.hidden=true;
- brimRow.innerHTML='<label class="plate-check"><input type="checkbox" id="print-layout-brim" checked><span>外周ブリムを紫線で表示（'+reinforcementBrimWidth+' mm）</span></label><small id="print-layout-brim-status"></small>';
- $('plate-row').after(brimRow);
+ const ribLayoutButton=document.createElement('button');ribLayoutButton.type='button';ribLayoutButton.dataset.ribAutoLayout='';ribLayoutButton.textContent='細長い部品を中央へ・リブ向け自動配置';ribLayoutButton.onclick=()=>{dialog.addEventListener('close',()=>openRibAutoLayout?.(),{once:true});dialog.close();};$('orientations').before(ribLayoutButton);
  $('orientations').before(Object.assign(document.createElement('div'),{id:'print-layout-placement-tools',innerHTML:'<p>プレート上の部品をドラッグして移動できます。固定した部品は、自動で並べ直しても位置と向きを保ちます。</p><button type="button" id="print-layout-repack">固定を残して自動で並べ直す</button>'}));
  $('repack').after(Object.assign(document.createElement('button'),{type:'button',id:'print-layout-center',textContent:'このプレートの部品を中央に寄せる',disabled:true}));
  $('apply-model').after(Object.assign(document.createElement('button'),{type:'button',id:'print-layout-copy-model',textContent:'表示中のプレートを印刷用に複製',disabled:true}));
@@ -45,18 +39,11 @@ export function printLayoutDialog({scene,host,canvas,camera,meshes,kernel,getFea
  let overrides=[],inspection=null,inspectionRun=null,checking=false,warningGroup=null,drag=null;
  let layoutRevision=0,inspectionRevision=0,focusNext=false,comparison=null;
  let warningBody=null,recheckRevision=0,recheckAfterOrientation=null;
- const summaries=new WeakMap(),runningChecks=new WeakMap();
+ const summaries=new WeakMap(),runningChecks=new WeakMap();let inspectionAbort=null;
+ const cancelInspection=document.createElement('button');cancelInspection.type='button';cancelInspection.id='print-layout-stop-check';cancelInspection.textContent='検査を中止（完了分を残す）';$('warning-status').after(cancelInspection);cancelInspection.onclick=()=>inspectionAbort?.abort();
  const ray=new THREE.Raycaster(),pointer=new THREE.Vector2();
  const plateEntries=()=>plates.flatMap((plate,index)=>plate.placements.length?[{plate,index}]:[]);
  const geometries=()=>new Map(preview.children.map(mesh=>[mesh.userData.layoutId,mesh.geometry]));
- function refreshBrims(){
-  const supported=preview?.children.filter(mesh=>mesh.visible&&mesh.userData.reinforcementBrim)??[];
-  brimRow.hidden=!supported.length;
-  let contours=0;
-  for(const mesh of supported)contours+=showReinforcementBrim(mesh,$('brim').checked);
-  $('brim-status').textContent=$('brim').checked?'対象 '+supported.length+' 部品 ／ 接地面から見積もった外周 '+contours+' 本':'';
- }
- $('brim').onchange=refreshBrims;
  function syncExport(){
   const unavailable=busy||!!drag||!!comparison||!plan?.placements.length||legacy();
   $('apply-model').disabled=$('copy-model').disabled=unavailable;
@@ -88,7 +75,8 @@ export function printLayoutDialog({scene,host,canvas,camera,meshes,kernel,getFea
   if(runningChecks.has(checked))return runningChecks.get(checked);
   const revision=layoutRevision,features=original;
   const shouldCancel=()=>revision!==layoutRevision||!dialog.open||getFeatures()!==features;
-  const request=inspectPrintLayoutPlate(checked,geometries(),{shouldCancel,minWall:getPrintProfile().minWall,nozzle:Number($('nozzle').value)})
+  const abort=new AbortController();if(checked===plan)inspectionAbort=abort;
+  const request=inspectPrintLayoutPlate(checked,geometries(),{signal:abort.signal,onProgress:p=>{if(checked===plan&&!shouldCancel())$('warning-status').textContent=p.stage+'：'+p.bodyId+' ／ 検査済み '+p.completed+' / '+p.total+' 部品';},shouldCancel,minWall:getPrintProfile().minWall,nozzle:Number($('nozzle').value)})
    .catch(error=>shouldCancel()?null:{error:error.message})
    .then(result=>{
     if(!result||shouldCancel())return null;
@@ -135,10 +123,10 @@ export function printLayoutDialog({scene,host,canvas,camera,meshes,kernel,getFea
   inspectionRun=targeted.then(()=>current()?checkPlate(checked):null)
    .then(result=>{
     if(revision!==inspectionRevision||!result)return;
-    if(result.incomplete){$('warning-status').textContent='三角形が30万枚を超えるため、印刷チェックは未実施です。';return;}
+    if(result.incomplete)$('warning-status').textContent=printWarningSummary(result);
     if(result.error){$('warning-status').textContent='印刷チェックを完了できませんでした。'+result.error;return;}
     const {floating,overhang,thin,topology}=result;
-    $('warning-status').textContent=floating.length||overhang.length||thin.length||topology.length?
+    $('warning-status').textContent=result.incomplete?printWarningSummary(result):floating.length||overhang.length||thin.length||topology.length?
      printWarningSummary(result):'今回のチェック項目で問題は見つかりませんでした。';
     const names=new Map(checked.placements.map(p=>[p.id,p.name||p.id]));
     const details=[];
@@ -193,7 +181,7 @@ export function printLayoutDialog({scene,host,canvas,camera,meshes,kernel,getFea
   finally{if(current())$('warning-recheck').disabled=false;}
  };
  $('warnings').onchange=()=>{if(warningGroup)warningGroup.visible=$('warnings').checked&&!comparison?.selected;};
- function clearPreview(){if(preview){scene.remove(preview);preview.traverse(o=>{o.geometry?.dispose();o.material?.dispose();});preview=null;}brimRow.hidden=true;for(const [m,v]of hidden)m.visible=v;hidden=[];}
+ function clearPreview(){if(preview){scene.remove(preview);preview.traverse(o=>{o.geometry?.dispose();o.material?.dispose();});preview=null;}for(const [m,v]of hidden)m.visible=v;hidden=[];}
  function close(){++version;++layoutRevision;if(loading||busy)kernel.reset();loading=busy=false;drag=null;comparison=null;focusNext=false;recheckAfterOrientation=null;$('orientation-review').hidden=true;clearWarnings();clearPreview();items=null;plates=[];plan=null;delete host.dataset.printLayout;if(!applied){setMargin(wasMargin);showPlate(wasVisible);}}
  dialog.addEventListener('close',close);dialog.addEventListener('cancel',e=>{e.preventDefault();dialog.close();});$('close').onclick=$('cancel').onclick=()=>dialog.close();
  function options(){return {bed:[...bed],margin:Number($('margin').value),gap:Number($('gap').value),allowRotation:$('rotation').checked};}
@@ -211,7 +199,7 @@ export function printLayoutDialog({scene,host,canvas,camera,meshes,kernel,getFea
    plates=legacy()?[planPrintLayout(selected,options())]:planPrintPlates(selected,spec()).plates;
    $('plate').replaceChildren(...plates.flatMap((plate,i)=>plate.placements.length?[new Option((i+1)+' / '+plates.length+' 枚目（'+plate.placements.length+'部品）',String(i))]:[]));
    if(plates[previous]?.placements.length)$('plate').value=String(previous);
-   if(!preview){preview=new THREE.Group();const bodies=rebuild(history),records=currentBodyMeshRecords(history);try{for(const {id:target} of items){const source=bodies.get(target);if(!source)throw Error('配置するボディがありません');const m=new THREE.Mesh(copyCadCoordinates(source.geometry,source.geometry.clone()),new THREE.MeshStandardMaterial({color:0x68b4cf,roughness:.65}));m.userData.layoutId=target;m.userData.reinforcementBrim=records.get(target)?.disableAutoSupport===true;m.matrixAutoUpdate=false;preview.add(m);} }finally{for(const b of bodies.values())b.geometry.dispose();}
+   if(!preview){preview=new THREE.Group();const bodies=rebuild(history);try{for(const {id:target} of items){const source=bodies.get(target);if(!source)throw Error('配置するボディがありません');const m=new THREE.Mesh(copyCadCoordinates(source.geometry,source.geometry.clone()),new THREE.MeshStandardMaterial({color:0x68b4cf,roughness:.65}));m.userData.layoutId=target;m.matrixAutoUpdate=false;preview.add(m);} }finally{for(const b of bodies.values())b.geometry.dispose();}
     for(const {id:target} of items){const m=meshes.get(target);if(m){hidden.push([m,m.visible]);m.visible=false;}}scene.add(preview);
    }
    showCurrentPlate();
@@ -226,7 +214,7 @@ export function printLayoutDialog({scene,host,canvas,camera,meshes,kernel,getFea
    m.visible=!!placement;
    if(placement){m.matrix.copy(printPlacementMatrix(placement));m.matrixWorldNeedsUpdate=true;m.material.color.setHex(placement.locked?0x6786b9:0x68b4cf);}
   }
-  refreshBrims();setMargin(next.margin);showPlate(true);
+  setMargin(next.margin);showPlate(true);
   if(!fitted){
    const bounds=new THREE.Box3().setFromObject(plate);
    for(const mesh of preview.children)if(mesh.visible)bounds.union(new THREE.Box3().setFromObject(mesh));
@@ -305,7 +293,6 @@ export function printLayoutDialog({scene,host,canvas,camera,meshes,kernel,getFea
    mesh.visible=mesh.userData.layoutId===p.id;
    if(mesh.visible){mesh.matrix.copy(printPlacementMatrix({...p,translation}));mesh.matrixWorldNeedsUpdate=true;}
   }
-  refreshBrims();
   if(warningGroup)warningGroup.visible=false;
   for(const button of $('orientation-candidates').querySelectorAll('button'))
    button.setAttribute('aria-pressed',String(button.dataset.orientation===row.orientation));

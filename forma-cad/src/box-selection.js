@@ -1,3 +1,4 @@
+import {bodySelectionLocked} from './selection-locks.js';
 import * as THREE from 'three';
 import {accelerateMeshPicking} from './mesh-picking.js';
 import {cylindricalSelection} from './cylindrical-selection.js';
@@ -84,7 +85,7 @@ export function clipTriangle(points,rect){
 }
 
 export function rangeFaceHits(features,meshes,camera,width,height,rect){
- const visible=meshes.filter(m=>m.visible),hits=[],ray=new THREE.Raycaster(),project=p=>{const q=p.clone().project(camera);return {x:(q.x+1)*width/2,y:(1-q.y)*height/2,z:q.z};};
+ const visible=meshes.filter(m=>m.visible&&!bodySelectionLocked(m.userData.bodyId)),hits=[],ray=new THREE.Raycaster(),project=p=>{const q=p.clone().project(camera);return {x:(q.x+1)*width/2,y:(1-q.y)*height/2,z:q.z};};
  ray.firstHitOnly=true;for(const mesh of visible)accelerateMeshPicking(mesh);
  for(const mesh of visible){
   const positions=mesh.geometry.attributes.position;
@@ -112,7 +113,7 @@ export function rangeFaceHits(features,meshes,camera,width,height,rect){
 // Body crossing selects a visible intersection and stops immediately for that
 // body; it does not reconstruct every CAD surface as a face selection would.
 export function rangeCrossingBodyIds(meshes,camera,width,height,rect){
- const visible=meshes.filter(m=>m.visible),ray=new THREE.Raycaster(),ids=[];ray.firstHitOnly=true;visible.forEach(accelerateMeshPicking);
+ const visible=meshes.filter(m=>m.visible&&!bodySelectionLocked(m.userData.bodyId)),ray=new THREE.Raycaster(),ids=[];ray.firstHitOnly=true;visible.forEach(accelerateMeshPicking);
  for(const mesh of visible){
   mesh.updateWorldMatrix(true,false);const g=mesh.geometry,p=g.attributes.position,ix=g.index,screen=[];
   for(let i=0;i<p.count;i++){const point=new THREE.Vector3().fromBufferAttribute(p,i).applyMatrix4(mesh.matrixWorld),q=point.clone().project(camera);screen.push({x:(q.x+1)*width/2,y:(1-q.y)*height/2,z:q.z});}

@@ -1,0 +1,6 @@
+import {layoutKeepouts} from './rib-layout-keepouts.js';
+const key='forma-rib-printer-keepouts-v1';
+export const areaPrinterKey=(profile,bed)=>JSON.stringify([profile.printer||'未指定',bed.slice(0,2)]);
+export function readAreaPresets(storage=localStorage){const rows=JSON.parse(storage.getItem(key)||'[]');if(!Array.isArray(rows)||rows.length>30)throw Error('保存した禁止エリアの形式が不正です。');return rows.map(r=>{if(typeof r.id!=='string'||typeof r.name!=='string'||r.name.length>80||typeof r.printer!=='string'||!Array.isArray(r.bed)||r.bed.length!==3||r.bed.some(n=>!Number.isFinite(n)||n<20||n>2000))throw Error('禁止エリアの設定を読み込めません。');return {...r,areas:layoutKeepouts(r.areas,r.bed)};});}
+export function saveAreaPreset(name,profile,bed,areas,storage=localStorage){if(!name.trim()||name.length>80)throw Error('保存名を1～80文字で入力してください。');const printer=areaPrinterKey(profile,bed),rows=readAreaPresets(storage),old=rows.find(r=>r.printer===printer&&r.name===name),row={id:old?.id||crypto.randomUUID(),name,printer,printerName:profile.printer||'未指定',bed:[...bed],areas:layoutKeepouts(areas,bed)};const next=[...rows.filter(r=>r.id!==row.id),row];if(next.length>30)throw Error('禁止エリアの設定は30件までです。');storage.setItem(key,JSON.stringify(next));return row;}
+export function removeAreaPreset(id,storage=localStorage){storage.setItem(key,JSON.stringify(readAreaPresets(storage).filter(r=>r.id!==id)));}

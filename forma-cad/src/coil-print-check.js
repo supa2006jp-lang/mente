@@ -3,7 +3,7 @@ import {MeshBVH,CENTER} from 'three-mesh-bvh';
 const offset=.002,supportDistance=.3,minimumAreaSquared=1e-16,pause=()=>new Promise(resolve=>setTimeout(resolve,0));
 function cancelled(fn){if(fn?.()){const e=new Error('印刷チェックを中止しました');e.name='AbortError';throw e;}}
 const stats=()=>({triangles:0,degenerate:0,thinTriangles:0,unsupportedTriangles:0});
-function meshData(output){
+export function preparePrintMesh(output){
  const {vertices,triangles}=output;
  if(!vertices||!triangles||vertices.length%3||triangles.length%3||!Array.from(vertices).every(Number.isFinite)||!Array.from(triangles).every(i=>Number.isInteger(i)&&i>=0&&i<vertices.length/3))throw Error('印刷チェック用のメッシュが不正です');
  const geometry=new THREE.BufferGeometry();geometry.setAttribute('position',new THREE.Float32BufferAttribute(vertices,3));geometry.setIndex(Array.from(triangles));geometry.computeBoundingBox();
@@ -15,11 +15,11 @@ function triangleVertices(mesh,t,target){const {vertices,triangles}=mesh.output;
 // World-space mesh warnings in the supplied print orientation. Overhang angle
 // is measured from vertical; horizontal undersides are 90 degrees. This local
 // surface check is not a slicer or proof of physically disconnected components.
-export async function analyzeCoilPrint(outputs,{minThickness=.8,overhangAngle=50,checkOverhang=true,checkThickness=true,shouldCancel,focusBody}={}){
+export async function analyzeCoilPrint(outputs,{minThickness=.8,overhangAngle=50,checkOverhang=true,checkThickness=true,shouldCancel,focusBody,prepared}={}){
  if(!Array.isArray(outputs)||!Number.isFinite(minThickness)||minThickness<=offset*2||!Number.isFinite(overhangAngle)||overhangAngle<0||overhangAngle>=90)throw Error('印刷チェックの設定が不正です');
  const meshes=[],result={kind:'mesh-print-warning',outputs:[],stats:stats(),settings:{minThickness,overhangAngle,supportDistance},cancelled:false},centroid=new THREE.Vector3(),normal=new THREE.Vector3(),hitNormal=new THREE.Vector3(),ray=new THREE.Ray(),down=new THREE.Vector3(0,0,-1),bedTolerance=.03,overhangLimit=-Math.sin(overhangAngle*Math.PI/180);let lastYield=performance.now();
  try{
-  for(const output of outputs){cancelled(shouldCancel);meshes.push(meshData(output));await pause();}
+  for(const output of outputs){cancelled(shouldCancel);meshes.push(prepared?.get(output.id)||preparePrintMesh(output));await pause();}
   for(const mesh of meshes){
    if(focusBody&&mesh.output.id!==focusBody)continue;
    const entry={id:mesh.output.id,thin:[],unsupported:[],stats:{...stats(),triangles:mesh.count,degenerate:mesh.degenerate}};result.outputs.push(entry);
@@ -43,5 +43,5 @@ export async function analyzeCoilPrint(outputs,{minThickness=.8,overhangAngle=50
    for(const key of Object.keys(result.stats))result.stats[key]+=entry.stats[key];
   }
   cancelled(shouldCancel);return result;
- }finally{for(const mesh of meshes)mesh.geometry.dispose();}
+ }finally{if(!prepared)for(const mesh of meshes)mesh.geometry.dispose();}
 }

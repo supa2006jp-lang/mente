@@ -1,3 +1,6 @@
+import {catalogButtons} from './tool-catalog.js';
+import {installCommandShortcuts,normalizeShortcut} from './command-shortcuts.js';
+import {featureEnabled} from './feature-switches.js';
 import {readCommandUsage,orderFavoriteCommands,moveFavoriteCommand} from './favorite-command-order.js';
 import {fitCommandToolbar} from './command-toolbar.js';
 import {applyCommandColor} from './favorite-command-colors.js';
@@ -45,6 +48,10 @@ export function installFavoriteCommands({bar,notify=()=>{}}){
  #favorite-commands .command-row[hidden]{display:none!important}
  @media(max-width:650px){#favorite-commands-dialog .favorite-row{flex-wrap:wrap;gap:5px}#favorite-commands-dialog .favorite-name{min-width:calc(100% - 110px)}#favorite-commands-dialog [data-bulk-colors]{gap:5px}#favorite-commands-dialog form{height:calc(90dvh - 30px)}}`;
  let catalog=[],signature='',draft=null,draftUsage={};const selected=new Set(),proxies=new Map(),list=dialog.querySelector('[data-list]'),collapse=dialog.querySelector('[data-collapse]'),status=dialog.querySelector('[data-status]');
+ const search=document.createElement('input');search.type='search';search.placeholder='コマンド名・キーで検索';search.setAttribute('aria-label','コマンド検索');list.before(search);search.oninput=()=>renderRows();
+ const shortcutHelp=document.createElement('small');shortcutHelp.textContent='キー欄を選んで割り当てたいキーを押します。Deleteで解除。保存・取り消しなどのキーは保護されます。';search.after(shortcutHelp);
+ style.textContent+='#favorite-commands-dialog [data-shortcut]{width:118px;flex:none;margin:0;font-size:12px}';
+ installCommandShortcuts({getSettings:()=>settings.shortcuts,enabled:()=>featureEnabled('customShortcuts'),invoke(id){const command=catalog.find(b=>b.id===id);if(!command||command.disabled||command.getAttribute('aria-disabled')==='true')return;invokingFavorite=id;try{command.click();}finally{invokingFavorite=null;}}});
  const orderDetails=document.createElement('details');orderDetails.dataset.orderDetails='';orderDetails.innerHTML='<summary>並び順を確認</summary>';list.before(orderDetails);
  const orderPreview=document.createElement('p');orderPreview.dataset.orderPreview='';orderPreview.setAttribute('role','status');orderDetails.append(orderPreview);
  const autoLabel=document.createElement('label');autoLabel.style.margin='0';
@@ -62,7 +69,7 @@ export function installFavoriteCommands({bar,notify=()=>{}}){
  const exportButton=document.createElement('button'),importButton=document.createElement('button');exportButton.type=importButton.type='button';exportButton.textContent='設定を書き出す';importButton.textContent='設定を読み込む';
  bulk.append(exportButton,importButton,fileInput);
  exportButton.onclick=()=>{
-  const value=exportCommandSettings({...draft,favorites:registeredOrder(draft),collapsed:collapse.checked},draftUsage),url=URL.createObjectURL(new Blob([JSON.stringify(value,null,2)],{type:'application/json'})),link=document.createElement('a');
+  let value;try{value=exportCommandSettings({...draft,favorites:registeredOrder(draft),collapsed:collapse.checked},draftUsage);}catch(e){status.textContent=e.message;return;}const url=URL.createObjectURL(new Blob([JSON.stringify(value,null,2)],{type:'application/json'})),link=document.createElement('a');
   link.href=url;link.download='forma-command-settings.json';link.click();setTimeout(()=>URL.revokeObjectURL(url),1500);status.textContent='現在の設定を書き出しました。';
  };
  importButton.onclick=()=>fileInput.click();
@@ -73,7 +80,7 @@ export function installFavoriteCommands({bar,notify=()=>{}}){
    const value=importCommandSettings(await file.text());if(!dialog.open||draft!==targetDraft)return;
    const ids=new Set(catalog.map(button=>button.id)),unknown=value.settings.favorites.filter(id=>!ids.has(id));
    if(value.settings.favorites.length&&!value.settings.favorites.some(id=>ids.has(id)))throw Error('この画面で使えるコマンドが設定に含まれていません');
-   draft=readFavoriteCommands({...value.settings,favorites:value.settings.favorites.filter(id=>ids.has(id)),hidden:value.settings.hidden.filter(id=>ids.has(id)),colors:Object.fromEntries(Object.entries(value.settings.colors).filter(([id])=>ids.has(id)))});
+   draft=readFavoriteCommands({...value.settings,favorites:value.settings.favorites.filter(id=>ids.has(id)),hidden:value.settings.hidden.filter(id=>ids.has(id)),colors:Object.fromEntries(Object.entries(value.settings.colors).filter(([id])=>ids.has(id))),shortcuts:Object.fromEntries(Object.entries(value.settings.shortcuts).filter(([id])=>ids.has(id)))});
    draftUsage=readCommandUsage(value.usage);collapse.checked=draft.collapsed;selected.clear();renderRows();list.scrollTop=0;
    status.textContent='設定を読み込みました。「保存」で反映します。'+(unknown.length?' 未対応の'+unknown.length+'コマンドは除外しました。':'');
   }catch(error){if(dialog.open&&draft===targetDraft)status.textContent='読み込めませんでした：'+error.message;}
@@ -129,7 +136,7 @@ export function installFavoriteCommands({bar,notify=()=>{}}){
  list.addEventListener('dragend',clearDrag);dialog.addEventListener('close',clearDrag);
  document.addEventListener('dragover',event=>{if(drag&&!list.contains(event.target)){drag.x=event.clientX;drag.y=event.clientY;clearDrop();}});
  function sync(){
-  const available=[...bar.querySelectorAll('button[id]')],nextSignature=available.map(button=>button.id).sort().join('|');
+  const available=catalogButtons(document),nextSignature=available.map(button=>button.id).sort().join('|');
   catalog=available;
   if(nextSignature!==signature){signature=nextSignature;if(dialog.open)renderRows();}
   for(const button of catalog){const hidden=settings.hidden.includes(button.id);button.toggleAttribute('data-user-hidden',hidden);if(hidden)button.hidden=true;}
@@ -139,7 +146,7 @@ export function installFavoriteCommands({bar,notify=()=>{}}){
   for(const original of ordered){
    let proxy=proxies.get(original.id);if(!proxy){proxy=document.createElement('button');proxy.type='button';proxy.dataset.favoriteCommand=original.id;proxy.onclick=()=>{invokingFavorite=original.id;try{original.click();}finally{invokingFavorite=null;}};proxies.set(original.id,proxy);}
    if(proxy.innerHTML!==original.innerHTML){proxy.innerHTML=original.innerHTML;for(const el of proxy.querySelectorAll('[id]'))el.removeAttribute('id');}
-   proxy.title=(original.title||label(original))+'\n'+favoriteBarEditHint;proxy.disabled=original.disabled;proxy.setAttribute('aria-disabled',original.getAttribute('aria-disabled')||'false');
+   proxy.title=(original.title||label(original))+(settings.shortcuts[original.id]?' ['+settings.shortcuts[original.id]+']':'')+'\n'+favoriteBarEditHint;proxy.disabled=original.disabled;proxy.setAttribute('aria-disabled',original.getAttribute('aria-disabled')||'false');
    proxy.classList.toggle('active',original.classList.contains('active'));
    if(original.hasAttribute('aria-pressed'))proxy.setAttribute('aria-pressed',original.getAttribute('aria-pressed'));else proxy.removeAttribute('aria-pressed');
    applyCommandColor(proxy,settings.colors[original.id]);
@@ -157,7 +164,7 @@ export function installFavoriteCommands({bar,notify=()=>{}}){
   orderPreview.textContent=registered.length?'登録する順番：'+registered.map((id,index)=>(index+1)+'. '+label(catalog.find(button=>button.id===id))).join(' → '):'まだ登録されていません。使いたいコマンドの「＋ 登録」を押してください。';
   const ordered=[...registered,...catalog.map(b=>b.id).filter(id=>!draft.favorites.includes(id))];
   let previousGroup=null;
-  for(const id of ordered){const command=catalog.find(b=>b.id===id);if(!command)continue;
+  for(const id of ordered){const command=catalog.find(b=>b.id===id);if(!command||![label(command),id,draft.shortcuts[id]||''].join(' ').toLowerCase().includes(search.value.toLowerCase()))continue;
    const index=registered.indexOf(id),group=index<0?'未登録':'登録済み（ドラッグ・↑↓で並べ替え）';
    if(group!==previousGroup){const heading=document.createElement('h3');heading.textContent=group;list.append(heading);previousGroup=group;}
    const row=document.createElement('div');row.className='favorite-row';row.dataset.command=id;
@@ -174,6 +181,8 @@ export function installFavoriteCommands({bar,notify=()=>{}}){
    color.oninput=()=>{draft.colors[id]=color.value;applyCommandColor(name,color.value);resetColor.disabled=false;};
    resetColor.onclick=()=>{delete draft.colors[id];color.value='#202c3a';applyCommandColor(name,null);resetColor.disabled=true;};
    applyCommandColor(name,draft.colors[id]);colorLabel.append('色',color);row.append(colorLabel,resetColor);
+   const keyInput=document.createElement('input');keyInput.readOnly=true;keyInput.dataset.shortcut=id;keyInput.value=draft.shortcuts[id]||'';keyInput.placeholder='未設定';keyInput.setAttribute('aria-label',label(command)+'のショートカット');keyInput.title='キーを押して設定・Deleteで解除';
+   keyInput.onkeydown=e=>{if(e.key==='Tab'||e.key==='Escape')return;e.preventDefault();e.stopPropagation();if(e.isComposing||e.repeat)return;if(e.key==='Delete'||e.key==='Backspace'){delete draft.shortcuts[id];keyInput.value='';return;}if(['Control','Shift','Alt','Meta'].includes(e.key))return;try{const value=normalizeShortcut([e.ctrlKey?'Ctrl':null,e.metaKey?'Meta':null,e.altKey?'Alt':null,e.shiftKey?'Shift':null,e.key].filter(Boolean).join('+'));draft.shortcuts[id]=value;keyInput.value=value;status.textContent='「保存」でキー割り当てを反映します。';}catch(error){status.textContent=error.message;}};row.append(keyInput);
    if(index<0){
     const register=document.createElement('button');register.type='button';register.textContent='＋ 登録';register.setAttribute('aria-label',label(command)+'を登録する');register.title='登録すると↑↓で順番を変更できます';
     register.onclick=()=>{draft.favorites.push(id);renderRows(id);};row.append(register);
@@ -184,24 +193,26 @@ export function installFavoriteCommands({bar,notify=()=>{}}){
   if(movedId)list.querySelector('[data-command="'+movedId+'"]')?.scrollIntoView({block:'nearest'});
   else list.scrollTop=scrollTop;
  }
- open.onclick=()=>{barEditor?.close();sync();draft=readFavoriteCommands(settings);draftUsage={...usage};selected.clear();collapse.checked=draft.collapsed;status.textContent='';renderRows();dialog.showModal();};
+ open.onclick=()=>{barEditor?.close();sync();draft=readFavoriteCommands(settings);draftUsage={...usage};selected.clear();search.value='';collapse.checked=draft.collapsed;status.textContent='';renderRows();dialog.showModal();};
  dialog.querySelector('[data-cancel]').onclick=()=>dialog.close();
  dialog.querySelector('[data-reset]').onclick=()=>{draft=readFavoriteCommands();selected.clear();collapse.checked=false;renderRows();};
  dialog.querySelector('form').onsubmit=event=>{
   event.preventDefault();draft.collapsed=collapse.checked;draft.autoSort=autoSort.checked;draft.favorites=registeredOrder(draft);
   if(draft.collapsed&&!draft.favorites.some(id=>catalog.some(b=>b.id===id))){status.textContent='バーを畳む前にコマンドを1つ以上登録してください';return;}
+  try{draft=readFavoriteCommands(draft);}catch(error){status.textContent=error.message;return;}
   try{saveCommandSettings(localStorage,storageKey,usageKey,draft,draftUsage);}catch{status.textContent='設定を保存できませんでした。ブラウザーの保存設定を確認してください';return;}
   for(const original of catalog)if(settings.hidden.includes(original.id)&&!draft.hidden.includes(original.id))original.hidden=false;
   settings=readFavoriteCommands(draft);usage={...draftUsage};sync();window.dispatchEvent(new Event('resize'));dialog.close();notify('ツールバーの設定を保存しました');
  };
- bar.addEventListener('click',event=>{
+ document.addEventListener('click',event=>{
   const button=event.target.closest('button[id]');
-  if(!button||!bar.contains(button)||button.disabled||button.getAttribute('aria-disabled')==='true'||!event.isTrusted&&invokingFavorite!==button.id)return;
+  if(!button||!catalog.includes(button)||button.disabled||button.getAttribute('aria-disabled')==='true'||!event.isTrusted&&invokingFavorite!==button.id)return;
   usage[button.id]=Math.min(Number.MAX_SAFE_INTEGER,(usage[button.id]||0)+1);
   try{localStorage.setItem(usageKey,JSON.stringify(usage));}catch{}
   if(settings.autoSort){settings.favorites=registeredOrder(settings);try{localStorage.setItem(storageKey,JSON.stringify(settings));}catch{}sync();}
  },{capture:true});
- let pending=false;new MutationObserver(()=>{if(pending)return;pending=true;requestAnimationFrame(()=>{pending=false;sync();});}).observe(bar,{childList:true,subtree:true,attributes:true,attributeFilter:['disabled','aria-disabled','aria-pressed','title','class']});
+ let pending=false;const observer=new MutationObserver(()=>{if(pending)return;pending=true;requestAnimationFrame(()=>{pending=false;sync();});});for(const target of [bar,document.querySelector('.toolbar[aria-label="スケッチコマンド"]'),document.querySelector('.navigation'),document.querySelector('#workspace-support')].filter(Boolean))observer.observe(target,{childList:true,subtree:true,attributes:true,attributeFilter:['disabled','aria-disabled','aria-pressed','title','class']});
+ queueMicrotask(()=>{const support=document.querySelector('#workspace-support');if(support)observer.observe(support,{childList:true,subtree:true,attributes:true,attributeFilter:['disabled','aria-disabled','aria-pressed','title','class']});sync();});
  barEditor=installFavoriteBarEdit({bar:favorites,getSettings:()=>settings,getOrder:()=>registeredOrder(settings),getLabel:id=>{const command=catalog.find(button=>button.id===id);return command?label(command):id;},commit(next,message){
   const clean=readFavoriteCommands(next);try{saveCommandSettings(localStorage,storageKey,usageKey,clean,usage);}catch{notify('設定を保存できませんでした。元の設定を保っています');return false;}
   settings=clean;sync();window.dispatchEvent(new Event('resize'));notify(message);return true;

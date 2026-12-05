@@ -1,0 +1,3 @@
+import {prepareRibBatch} from './reinforcement-rib-batch.js';
+import {makeReinforcementRib} from './reinforcement-rib.js';
+export function validateRibFeedback(source,input,bodies,onProgress){if(input.supportLayout==='shared'){const batch=prepareRibBatch(bodies,{...input,previewRib:false},onProgress);try{return {checks:batch.analysis.checks,contacts:batch.analysis.contactDetails,volume:batch.analysis.materialVolume};}finally{batch.parts.forEach(p=>p.shape.delete());}}const r=makeReinforcementRib(source,{...input,previewRib:false,previewStumps:false},bodies,onProgress);try{return {checks:r.analysis.checks,contacts:r.analysis.contactDetails,volume:r.analysis.materialVolume};}finally{r.shape.delete();}}

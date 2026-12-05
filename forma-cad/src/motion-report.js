@@ -1,0 +1,2 @@
+export function motionRowColor(row){return !row?'#72a5ba':row.status==='interference'?'#eb5363':row.complete===false?'#dfb45c':row.status==='contact'?'#e8aa42':'#49b99a';}
+export function motionReportCsv(spec,rows){const cell=v=>'"'+String(v??'').replace(/"/g,'""')+'"';return '\uFEFF'+[['位置',spec.motion==='rotate'?'角度 °':'移動 mm','判定','検査完了'],...rows.map(r=>['',r.value,r.status,r.complete!==false?'はい':'いいえ']),['注記','検査位置の間は未確認です。']].map(r=>r.map(cell).join(',')).join('\r\n');}

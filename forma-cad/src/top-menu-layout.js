@@ -127,6 +127,13 @@ export function installTopMenuLayout(){
  const style=document.createElement('style');style.textContent=topMenuStyle;document.head.append(style);
  tabs.classList.add('top-menu-layout');document.body.classList.add('has-top-menu');
  arrangeFiles();arrangeSupport(support);
+ const history=bar.querySelector('.history-tools'),brand=document.querySelector('body > header .brand');
+ if(history&&brand){
+  // Keep the original history controls outside hidden/scrolled command ribbons.
+  // The toolbar class preserves existing active-tool cancellation on clicks.
+  history.classList.add('toolbar');history.setAttribute('role','toolbar');history.setAttribute('aria-label','操作の取り消し・やり直し');
+  brand.after(history);
+ }
  const mode=document.createElement('div'),options=document.createElement('div'),rows=document.createElement('select');
  mode.className='top-menu-mode';mode.append(tabs.querySelector('strong'),document.getElementById('workspace-mode'));
  options.className='top-menu-options';rows.setAttribute('aria-label','ツールバーの段数');rows.title='コマンドとお気に入りの表示段数';
@@ -140,7 +147,7 @@ export function installTopMenuLayout(){
   details.append(...tasks.querySelectorAll('[data-tools],[data-guide],[data-action-guide]'));tasks.append(details);
  }
  tabs.append(support,options,bar);
- bar.prepend(...[bar.querySelector('#advanced-tools'),bar.querySelector('.history-tools'),bar.querySelector('#forma-chat-toggle'),bar.querySelector('#form-tool')].filter(Boolean));
+ bar.prepend(...[bar.querySelector('#advanced-tools'),bar.querySelector('#forma-chat-toggle'),bar.querySelector('#form-tool')].filter(Boolean));
  // Selection modes already sit above the ribbon. Keep their detailed controls accessible at its far end.
  bar.append(...[bar.querySelector('.selection-mode-label'),bar.querySelector('#selection-summary')].filter(Boolean));
  toolRail(bar,'solid','立体ツール');toolRail(document.getElementById('favorite-commands'),'favorites','お気に入り');

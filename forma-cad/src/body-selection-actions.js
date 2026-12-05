@@ -1,4 +1,4 @@
-export function createBodySelectionActions({container,onMove,onCopy,onCut,onDimensions,onFillet,onMirror}){
+export function createBodySelectionActions({container,onMove,onCopy,onCut,onDimensions,onFillet,onMirror,onRibMinimum}){
  container.style.zIndex='2';
  const group=document.createElement('div');group.id='body-selection-actions';group.hidden=true;
  group.style.cssText='display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:7px;pointer-events:auto';
@@ -8,13 +8,14 @@ export function createBodySelectionActions({container,onMove,onCopy,onCut,onDime
   ['body-quick-cut','結合（切り取り）','選択したボディを対象に、切り取るためのボディを指定',onCut],
   ...(onMirror?[["body-quick-mirror","ミラー","選択したボディを共通の基準面でミラー",onMirror]]:[]),
   ...(onDimensions?[["body-quick-dimensions","最大寸法","選択したボディのXYZの最大寸法を確認",onDimensions]]:[]),
-  ...(onFillet?[["body-quick-fillet","フィレット編集","選択したボディのフィレット工程を一覧から編集",onFillet]]:[])
+  ...(onFillet?[["body-quick-fillet","フィレット編集","選択したボディのフィレット工程を一覧から編集",onFillet]]:[]),
+  ...(onRibMinimum?[["body-quick-rib-minimum","補強リブサポート（リブ使用量最少）","選択したソリッドを補強します。1個は単品用の壁、複数は共有壁などを比較し、材料量の少ない配置をプレビュー",onRibMinimum]]:[])
  ]){
   const button=document.createElement('button');button.id=id;button.type='button';button.textContent=text;button.title=title;
   button.style.cssText='pointer-events:auto;background:#e5f4fa;color:#17475a;border:1px solid #91b6c8;padding:7px 10px;border-radius:4px';
-  if(['body-quick-cut','body-quick-dimensions'].includes(id))button.style.gridColumn=id==='body-quick-dimensions'&&onFillet?'auto':'1 / -1';
+  if(['body-quick-cut','body-quick-dimensions','body-quick-rib-minimum'].includes(id))button.style.gridColumn=id==='body-quick-dimensions'&&onFillet?'auto':'1 / -1';
   button.onclick=action;group.append(button);
  }
  container.append(group);
- return {update(visible,{mirrorVisible=visible}={}){const shown=visible||mirrorVisible;group.hidden=!shown;group.style.display=shown?'grid':'none';for(const button of group.children){const mirror=button.id==='body-quick-mirror';button.hidden=mirror?!mirrorVisible:!visible;if(mirror)button.style.gridColumn=visible?'auto':'1 / -1';}}};
+ return {update(visible,{mirrorVisible=visible,selectedCount=0}={}){const shown=visible||mirrorVisible;group.hidden=!shown;group.style.display=shown?'grid':'none';for(const button of group.children){const mirror=button.id==='body-quick-mirror',rib=button.id==='body-quick-rib-minimum';button.hidden=mirror?!mirrorVisible:rib?(!visible||selectedCount<1):!visible;if(mirror)button.style.gridColumn=visible?'auto':'1 / -1';}}};
 }

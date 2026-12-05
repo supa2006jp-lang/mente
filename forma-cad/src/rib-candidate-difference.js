@@ -1,0 +1,7 @@
+import * as THREE from 'three';
+import {MeshBVH} from 'three-mesh-bvh';
+export function supportGeometry(rows){const positions=[],indices=[];for(const row of rows){const offset=positions.length/3;for(const v of row.vertices)positions.push(v);for(const i of row.triangles)indices.push(i+offset);}const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));g.setIndex(indices);return g;}
+export async function supportDifference(geometry,other,{tolerance=.15,color=0xff8d55,yieldTask=async()=>{},valid=()=>true}={}){
+ const g=geometry.index?geometry.toNonIndexed():geometry.clone(),p=g.getAttribute('position'),colors=new Float32Array(p.count*3),tree=other.getIndex()?.count?new MeshBVH(other,{indirect:true}):null,point=new THREE.Vector3(),center=new THREE.Vector3(),changed=new THREE.Color(color),common=new THREE.Color(0x657b8a);let different=0;
+ try{for(let i=0;i<p.count;i+=3){if(i%1536===0){await yieldTask();if(!valid())throw Error('差分表示を中止しました。');}let differs=!tree;center.set(0,0,0);for(let j=0;j<3;j++){point.fromBufferAttribute(p,i+j);center.add(point);if(tree&&!tree.closestPointToPoint(point,{},0,tolerance))differs=true;}center.multiplyScalar(1/3);if(tree&&!tree.closestPointToPoint(center,{},0,tolerance))differs=true;const c=differs?changed:common;if(differs)different++;for(let j=0;j<3;j++)c.toArray(colors,(i+j)*3);}g.setAttribute('color',new THREE.BufferAttribute(colors,3));g.computeVertexNormals();return {geometry:g,different,total:p.count/3};}catch(e){g.dispose();throw e;}
+}

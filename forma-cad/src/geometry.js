@@ -1,3 +1,4 @@
+import {liveLinkedCopies,resolveLinkedCopies,linkedCopyMatrix} from './linked-copies.js';
 import {validateCounterbore} from './counterbore.js';
 import {validateFormProfile} from './form-profile.js';
 import {validateSolidBoundaryLink,validateSolidBoundaryLinks} from './solid-boundary-link-data.js';
@@ -126,6 +127,13 @@ export function rebuild(features,{onLegacyStep}={}){
    }
   }
   for(const [id,body] of bodies)body.geometry.userData.circularWalls=features.filter(f=>!machiningSuppressed(f)&&(f.operation==='new'?f.id===id:f.target===id)).flatMap(extrusionCircularWalls);
+  resolveLinkedCopies(liveLinkedCopies(features),id=>bodies.get(id),(id,source,spec)=>{
+   const g=source.geometry.clone(),p=cadPosition(source.geometry),m=linkedCopyMatrix(spec).multiply(source.matrixWorld),point=new THREE.Vector3(),vertices=new Array(p.count*3);
+   for(let i=0;i<p.count;i++)point.fromBufferAttribute(p,i).applyMatrix4(m).toArray(vertices,i*3);
+   g.setAttribute('position',new THREE.Float32BufferAttribute(vertices,3));retainCadCoordinates(g,vertices);g.computeVertexNormals();g.boundingBox=null;g.boundingSphere=null;
+   g.userData={cadCoordinatePrecision:true,linkedSource:spec.target};
+   const copy=new Brush(g);copy.updateMatrixWorld(true);bodies.get(id)?.geometry.dispose();bodies.set(id,copy);
+  });
   return bodies;
  }catch(e){for(const b of bodies.values()) b.geometry.dispose();throw e;}
 }
@@ -140,7 +148,7 @@ export function validateProject(data){
   validateFrameBox(f.analysis?.tSlotBox,f.analysis?.tSlotSizingVersion??1,f.analysis?.tSlotMaxRailLength);
   if(f.spec.maxRailLength!==f.analysis?.tSlotMaxRailLength)throw Error('フレームの保存寸法と分割上限が一致しません。');
  }
- assertSketchConstraints(data.features);assertSketchMirrorLinks(data.features);validateSolidBoundaryLinks(data.features);return data.features;
+ liveLinkedCopies(data.features);assertSketchConstraints(data.features);assertSketchMirrorLinks(data.features);validateSolidBoundaryLinks(data.features);return data.features;
 }
 
 export function makeSketchGeometry(f){if(f.profile==='point')return new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(f.x,f.y,f.z)]);if(f.frame||f.profile==='spline'||f.profile==='polyline'){return new THREE.BufferGeometry().setFromPoints(sketchPoints(f).map(p=>worldPoint({...f,offset:planeCoordinates(f).offset},p)));}
