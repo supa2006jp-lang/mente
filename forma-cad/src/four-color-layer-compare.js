@@ -35,7 +35,10 @@ export function createLayerComparison(parent,painter,jump,changed){
  const select=box.querySelector('select'),apply=box.querySelector('button'),status=box.querySelector('p'),body=box.querySelector('tbody'),list=box.lastElementChild;
  let state,board,slot=null,id=null,trial,previous,baseMasks,sourceMasks,afterMasks,summary,visible=24;
  select.onchange=()=>{slot=select.value===''?null:Number(select.value);visible=24;changed();};
- apply.onclick=()=>{if(trial&&slot!==null){const value=slot;slot=null;select.value='';painter.applyTrial(id,value);changed();}};
+ apply.onclick=()=>{
+  const live=painter.state();if(!trial||slot===null||live.selected!==id||state.revision!==live.revision)return;
+  const value=slot;slot=null;select.value='';painter.applyTrial(id,value);changed();
+ };
  box.ontoggle=()=>{changed(box.open);};
  const colorCount=mask=>countBits[mask]+'色';
  function ranges(){
@@ -49,6 +52,12 @@ export function createLayerComparison(parent,painter,jump,changed){
   if(visible<summary.changes.length){const more=document.createElement('button');more.type='button';more.textContent='さらに表示';more.onclick=()=>{visible+=24;ranges();};list.append(more);}
  }
  return {
+  get open(){return box.open;},
+  invalidate(){
+   if(!box.open)return;
+   previous=null;trial=null;apply.disabled=select.disabled=true;
+   box.setAttribute('aria-busy','true');body.replaceChildren();list.replaceChildren();status.textContent='選択中の配色を比較しています…';
+  },
   update(current,nextBoard){
    if(!box.open){trial=null;previous=null;return current;}
    const selected=current.selected,available=nextBoard.entries.some(e=>e.part.id===selected);
@@ -72,7 +81,7 @@ export function createLayerComparison(parent,painter,jump,changed){
     const row=body.insertRow(),old=summary.countsBefore[n],next=summary.countsAfter[n],diff=next-old;
     row.dataset.layerColors=n;for(const value of [n+'色',old+'層',next+'層',(diff>0?'+':'')+diff+'層'])row.insertCell().textContent=value;
    }
-   visible=24;ranges();previous={slot};return trial??current;
+   visible=24;ranges();box.setAttribute('aria-busy','false');previous={slot};return trial??current;
   },dispose(){box.ontoggle=null;box.remove();}
  };
 }

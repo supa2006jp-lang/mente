@@ -31,6 +31,13 @@ export async function checkSurfaceBrush({page,data,upload,open,close,choose,swat
   const four=compare.locator('[data-layer-colors="4"]');await four.waitFor();
   await trial.selectOption(String(base));await page.waitForFunction(()=>document.querySelector('[data-layer-colors="4"]')?.cells[2].textContent==='0層');
   assert.equal(await four.locator('td').nth(1).innerText(),'25層');assert.equal(await row('end'),gold);
+  await page.locator('#four-color-layers > summary').click();
+  const stale=await page.evaluate(()=>{
+   document.querySelector('[data-export-part="middle"]').click();const apply=document.querySelector('#four-color-trial-apply');
+   apply.click();return [apply.disabled,document.querySelector('#four-color-layer-compare').getAttribute('aria-busy')];
+  });
+  assert.deepEqual(stale,[true,'true']);assert.equal(await row('end'),gold);
+  await choose('end');await trial.selectOption(String(base));await four.waitFor();
   await compare.locator('[data-from]').first().click();assert.equal(await page.locator('#four-color-layer-number').inputValue(),'1');
   await page.locator('#four-color-layers[aria-busy="false"] #four-color-layer-inks [data-current=true]').first().waitFor();
   assert.equal(await page.locator('#four-color-layer-inks [data-current=true]').count(),3);

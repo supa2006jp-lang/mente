@@ -43,18 +43,18 @@ export function createFourColorLayerView(host,painter,options,previous){
  let layer=previous?.layer??1,key=previous?.key;only.checked=!!previous?.only;
  let spatialSource,lastTrial;
  const comparison=createLayerComparison(host,painter,n=>{only.checked=false;panel.open=true;go(n);},open=>{if(open)panel.open=true;lastTrial=null;invalidate();});
- function schedule(){if(panel.open&&!frame&&!disposed)frame=requestAnimationFrame(render);}
+ function schedule(){if((panel.open||comparison.open)&&!frame&&!disposed)frame=requestAnimationFrame(render);}
  function invalidate(){
-  section=null;if(!panel.open||disposed)return;
+  section=null;if((!panel.open&&!comparison.open)||disposed)return;
   panel.setAttribute('aria-busy','true');inks.replaceChildren();height.textContent='断面を更新中…';schedule();
  }
  function go(n){if(!Number.isFinite(n))return;layer=Math.max(1,Math.min(board?.count??1,Math.round(n)));invalidate();}
  for(const button of steps)button.onclick=()=>go(layer+Number(button.dataset.layerStep));
  range.oninput=()=>go(range.valueAsNumber);number.onchange=()=>{go(number.valueAsNumber||layer);};
- plate.onchange=()=>{key=plate.value;layer=1;invalidate();};only.onchange=invalidate;
+ plate.onchange=()=>{key=plate.value;layer=1;comparison.invalidate();invalidate();};only.onchange=invalidate;
  const mm=n=>Number(n.toFixed(3));
  function render(){
-  frame=0;if(!panel.open||!paint||disposed)return;
+  frame=0;if((!panel.open&&!comparison.open)||!paint||disposed)return;
   const spatial=painter.geometry;
   if(!boards||spatialSource!==spatial){
    spatialSource=spatial;plate.replaceChildren();
@@ -103,7 +103,7 @@ export function createFourColorLayerView(host,painter,options,previous){
   drawSection(canvas,section,bounds,paint.filaments);panel.setAttribute('aria-busy','false');
  }
  panel.ontoggle=()=>{if(panel.open)invalidate();};const observer=new ResizeObserver(schedule);observer.observe(canvas);panel.open=!!previous?.open;
- return {update(state){const changed=!paint||state.revision!==paint.revision||state.selected!==paint.selected;paint=state;if(changed)invalidate();},
+ return {update(state){const changed=!paint||state.revision!==paint.revision||state.selected!==paint.selected;paint=state;if(changed){comparison.invalidate();invalidate();}},
   preferences:()=>({key,layer,only:only.checked,open:panel.open}),
   dispose(){disposed=true;cancelAnimationFrame(frame);observer.disconnect();panel.ontoggle=null;comparison.dispose();panel.remove();}};
 }
