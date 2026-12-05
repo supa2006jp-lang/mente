@@ -19,11 +19,11 @@ export async function checkFoldAndLayers({page,data,upload,open,close,choose,swa
  const settle=()=>page.evaluate(()=>new Promise(ok=>requestAnimationFrame(()=>requestAnimationFrame(ok))));
  async function canvasPoint(){await canvas.scrollIntoViewIfNeeded();const b=await canvas.boundingBox();return {x:b.x+b.width*.55,y:b.y+b.height*.45};}
  async function pixel(){const p=await canvasPoint();await settle();return page.screenshot({clip:{x:Math.round(p.x)-2,y:Math.round(p.y)-2,width:5,height:5}});}
- async function currentCap(slot){return layers.locator('[data-layer-slot="'+slot+'"][data-current="true"]');}
  async function verifyLayerTop(slot,expected){
+  await page.waitForFunction(()=>document.querySelector('#four-color-layers[aria-busy="false"] #four-color-layer-height')?.textContent.startsWith('Part middle'));
   const tag=layers.locator('[data-layer-slot="'+slot+'"]');await tag.waitFor();
   if(await tag.getAttribute('data-current')==='false')await tag.click();
-  await (await currentCap(slot)).waitFor();assert.equal(Number(await num.inputValue()),expected);
+  await layers.locator('[data-layer-slot="'+slot+'"][data-current="true"]').waitFor();assert.equal(Number(await num.inputValue()),expected);
   assert.match(await tag.innerText(),/（1層）/);await settle();
   const rgb=await layers.locator('canvas').evaluate(c=>[...c.getContext('2d').getImageData(Math.floor(c.width/2),Math.floor(c.height/2),1,1).data].slice(0,3));
   assert.deepEqual(rgb,[237,163,23],'the selected cap fills the XY section in its new colour');
@@ -52,7 +52,11 @@ export async function checkFoldAndLayers({page,data,upload,open,close,choose,swa
   await page.locator('#four-color-undo').click();assert.equal(await rowColor('next'),'transparent');
   await page.locator('#four-color-redo').click();assert.equal(await rowColor('next'),gray);
   await details.locator(':scope > summary').click();
-  await choose('middle');await layers.locator('summary').click();await page.locator('#four-color-layer-selection').check();
+  await choose('middle');await layers.locator('summary').click();await layers.locator('[data-layer-slot]').first().waitFor();
+  const pending=await page.locator('#four-color-layer-selection').evaluate(input=>{
+   input.click();const pane=input.closest('details');return [pane.getAttribute('aria-busy'),pane.querySelectorAll('[data-layer-slot]').length];
+  });
+  assert.deepEqual(pending,['true',0],'changing the scope immediately withdraws all previous layer targets');
   await verifyLayerTop(accent,fittedTop);
   if(bambu){
    await page.getByLabel('大きいモデルをプレートに収める').uncheck();

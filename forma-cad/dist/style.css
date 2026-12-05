@@ -1004,6 +1004,7 @@ button.form-control-point.invalid { background:#bc2634; }
 #export-dialog #four-color-layer-range{flex:1 1 7rem;min-width:4rem}
 #four-color-layer-height{margin:.35rem 0;font-size:.88rem}
 #four-color-layers canvas{display:block;width:100%;height:clamp(150px,24vh,275px);border:1px solid var(--border);border-radius:5px}
+#four-color-layers[aria-busy=true] canvas{visibility:hidden}
 #four-color-layer-inks{margin-top:.3rem;font-size:.85rem}
 #export-preview-status{margin:6px 0 0;font-size:.87rem;line-height:1.4;overflow-wrap:anywhere}
 @media(max-width:720px){

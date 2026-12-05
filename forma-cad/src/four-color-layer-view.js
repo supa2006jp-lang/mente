@@ -25,7 +25,7 @@ function drawSection(canvas,section,bounds,filaments){
 }
 
 export function createFourColorLayerView(host,painter,options,previous){
- const panel=document.createElement('details');panel.id='four-color-layers';
+ const panel=document.createElement('details');panel.id='four-color-layers';panel.setAttribute('aria-busy','false');
  panel.innerHTML='<summary>高さごとの色</summary><div class="four-color-layer-tools">'+
   '<label hidden>プレート <select id="four-color-layer-plate"></select></label>'+
   '<label><input type="checkbox" id="four-color-layer-selection"> 選択部品のみ</label>'+
@@ -41,10 +41,14 @@ export function createFourColorLayerView(host,painter,options,previous){
  let paint,boards,board,scope,entries,bounds,intervals,revision,section,shown,frame=0,disposed=false;
  let layer=previous?.layer??1,key=previous?.key;only.checked=!!previous?.only;
  function schedule(){if(panel.open&&!frame&&!disposed)frame=requestAnimationFrame(render);}
- function go(n){if(!Number.isFinite(n))return;layer=Math.max(1,Math.min(board?.count??1,Math.round(n)));schedule();}
+ function invalidate(){
+  section=null;if(!panel.open||disposed)return;
+  panel.setAttribute('aria-busy','true');inks.replaceChildren();height.textContent='断面を更新中…';schedule();
+ }
+ function go(n){if(!Number.isFinite(n))return;layer=Math.max(1,Math.min(board?.count??1,Math.round(n)));invalidate();}
  for(const button of steps)button.onclick=()=>go(layer+Number(button.dataset.layerStep));
  range.oninput=()=>go(range.valueAsNumber);number.onchange=()=>{go(number.valueAsNumber||layer);};
- plate.onchange=()=>{key=plate.value;layer=1;schedule();};only.onchange=schedule;
+ plate.onchange=()=>{key=plate.value;layer=1;invalidate();};only.onchange=invalidate;
  const mm=n=>Number(n.toFixed(3));
  function render(){
   frame=0;if(!panel.open||!paint||disposed)return;
@@ -77,7 +81,8 @@ export function createFourColorLayerView(host,painter,options,previous){
    shown=layer;section=printLayerSection(spatial,board,entries,layer,paint);
    range.max=number.max=String(board.count);range.value=number.value=String(layer);
    steps[0].disabled=layer<=1;steps[1].disabled=layer>=board.count;
-   height.textContent='第'+layer+' / '+board.count+'層　高さ '+mm(section.low)+'〜'+mm(section.high)+' mm　初層 '+mm(board.first)+' mm ／ 積層ピッチ '+mm(board.pitch)+' mm ／ 出力 '+mm(board.scale*100)+'%';
+   const name=selected===null?'':(painter.names.get(selected)??selected)+'　';
+   height.textContent=name+'第'+layer+' / '+board.count+'層　高さ '+mm(section.low)+'〜'+mm(section.high)+' mm　初層 '+mm(board.first)+' mm ／ 積層ピッチ '+mm(board.pitch)+' mm ／ 出力 '+mm(board.scale*100)+'%';
    inks.replaceChildren();let active=0;
    for(const [slot,ranges] of intervals.entries())if(ranges.length){
     const current=ranges.find(([a,b])=>a<=layer&&layer<=b),next=ranges.find(([a])=>a>layer)??ranges[0];
@@ -90,10 +95,10 @@ export function createFourColorLayerView(host,painter,options,previous){
    }
    if(!active)inks.prepend('この層にモデルの色はありません。');
   }
-  drawSection(canvas,section,bounds,paint.filaments);
+  drawSection(canvas,section,bounds,paint.filaments);panel.setAttribute('aria-busy','false');
  }
- panel.ontoggle=schedule;const observer=new ResizeObserver(schedule);observer.observe(canvas);panel.open=!!previous?.open;
- return {update(state){const changed=!paint||state.revision!==paint.revision||state.selected!==paint.selected;paint=state;if(changed)schedule();},
+ panel.ontoggle=()=>{if(panel.open)invalidate();};const observer=new ResizeObserver(schedule);observer.observe(canvas);panel.open=!!previous?.open;
+ return {update(state){const changed=!paint||state.revision!==paint.revision||state.selected!==paint.selected;paint=state;if(changed)invalidate();},
   preferences:()=>({key,layer,only:only.checked,open:panel.open}),
   dispose(){disposed=true;cancelAnimationFrame(frame);observer.disconnect();panel.ontoggle=null;panel.remove();}};
 }
