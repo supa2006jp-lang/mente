@@ -1,6 +1,8 @@
 import {ribContextSelection} from './rib-context-selection.js';
 import {ribContextExtras} from './rib-context-extras.js';
 import {ribTransferUI} from './rib-transfer-ui.js';
+import {ribColumnControls} from './rib-column-controls.js';
+import {continuedRibSelection} from './rib-context-continuity.js';
 import {ribHeightAssistanceUI} from './rib-height-assistance-ui.js';
 import {ribContactFocus} from './rib-contact-focus.js';
 import {rememberRibContextSize} from './rib-contact-preference.js';
@@ -14,10 +16,10 @@ if(typeof window!=='undefined')for(const type of ['keydown','keyup'])window.addE
 export function ribContactContext({scene,canvas,camera,context,notify}){
  const heights=ribColumnPreview({canvas,camera});
  const focus=ribContactFocus(scene,canvas);let assistance=null,focusEnabled=false,menuObserver=null;
- let menu=null,mark=null,hover=null,menuState=null,pointer=null,timer=null,view='',heightDown=null,consumeClick=false;
+ let menu=null,mark=null,hover=null,menuState=null,pointer=null,timer=null,view='',heightDown=null,consumeClick=false,continuityEpoch=0,pending=false;
  function clearMark(){delete canvas.dataset.ribRejectedContacts;heights.clear();mark?.removeFromParent();mark?.traverse(o=>{o.geometry?.dispose();o.material?.dispose();});mark=null;}
  function clearHover(){hover?.removeFromParent();hover?.geometry.dispose();hover?.material.dispose();hover=null;delete canvas.dataset.ribContactHover;}
- function close(keepSelection=false){menuObserver?.disconnect();menuObserver=null;assistance?.dispose();assistance=null;focus.clear();if(!keepSelection)selection.clear();if(closeActive===close)closeActive=null;menu?.remove();menu=null;menuState?.suspendHeights?.(false);menuState=null;clearMark();clearHover();delete canvas.dataset.ribContactPreview;}
+ function close(keepSelection=false){continuityEpoch++;pending=false;menuObserver?.disconnect();menuObserver=null;assistance?.dispose();assistance=null;focus.clear();if(!keepSelection)selection.clear();if(closeActive===close)closeActive=null;menu?.remove();menu=null;menuState?.suspendHeights?.(false);menuState=null;clearMark();clearHover();delete canvas.dataset.ribContactPreview;}
  function fitMenu(){if(!menu)return;const r=menu.getBoundingClientRect();menu.style.left=Math.max(8,Math.min(r.left,innerWidth-r.width-8))+'px';menu.style.top=Math.max(8,Math.min(r.top,innerHeight-r.height-8))+'px';}
  function watchMenu(){menu.style.boxSizing='border-box';menu.style.maxHeight='calc(100vh - 16px)';menu.style.overflow='auto';menuObserver?.disconnect();menuObserver=new ResizeObserver(fitMenu);menuObserver.observe(menu);}
  window.addEventListener('resize',fitMenu);
@@ -48,17 +50,36 @@ export function ribContactContext({scene,canvas,camera,context,notify}){
   let focusRows=selected;
   function preview(action){if(!menu)return false;clearMark();error.textContent='';try{
    if(state.current&&!state.current())throw Error('モデルが変わりました。選び直してください。');const {plan}=state.plan(c,action);paintPlan(plan);
-   summary.textContent=action.type==='editContacts'?((plan.delta>=0?'+':'')+plan.delta+' mm'+(action.resize?' ／ '+action.width+' × '+action.height+' mm':'')+'（仮表示）'):action.type==='batchMove'?(plan.delta>=0?'+':'')+plan.delta+' mm（仮表示）':action.type==='size'?action.width+' × '+action.height+' mm（仮表示）':['pin','batchPin'].includes(action.type)?(action.pinned?'高さを固定':'高さの固定を解除'):plan.column+' → '+plan.remaining+' 本'+(plan.remaining>1&&Number.isFinite(plan.spacing)?' ／ '+Number(plan.spacing.toFixed(2))+' mm':'')+'（仮表示）';
-   canvas.dataset.ribContactPreview=JSON.stringify({type:action.type,before:plan.column,after:plan.remaining,spacing:plan.spacing,delta:plan.delta,removed:plan.removedRows?.length??(plan.removed?1:0)});focusRows=proposedRibContacts(plan,c);if(focusEnabled)focus.show(state.objects,focusRows);assistance?.set(action,true);return true;
+   summary.textContent=action.type==='editContacts'?('高さ '+(plan.delta>=0?'+':'')+plan.delta+' mm'+(plan.tangentDelta?' ／ 横 '+(plan.tangentDelta>=0?'+':'')+plan.tangentDelta+' mm':'')+(action.resize?' ／ '+action.width+' × '+action.height+' mm':'')+'（仮表示）'):action.type==='batchMove'?(plan.delta>=0?'+':'')+plan.delta+' mm（仮表示）':action.type==='size'?action.width+' × '+action.height+' mm（仮表示）':['pin','batchPin'].includes(action.type)?(action.pinned?'高さを固定':'高さの固定を解除'):plan.column+' → '+plan.remaining+' 本'+(plan.remaining>1&&Number.isFinite(plan.spacing)?' ／ '+Number(plan.spacing.toFixed(2))+' mm':'')+'（仮表示）';
+   canvas.dataset.ribContactPreview=JSON.stringify({type:action.type,before:plan.column,after:plan.remaining,spacing:plan.spacing,delta:plan.delta,tangentDelta:plan.tangentDelta,columns:plan.columnCount,removed:plan.removedRows?.length??(plan.removed?1:0)});focusRows=proposedRibContacts(plan,c);if(focusEnabled)focus.show(state.objects,focusRows);assistance?.set(action,true);return true;
   }catch(e){if(e.plan)paintPlan(e.plan,true);else state.suspendHeights?.(false);summary.textContent='';error.textContent=e.message;delete canvas.dataset.ribContactPreview;assistance?.set(action,false);return false;}}
-  async function commit(action){if(!preview(action))return;const plan=state.plan(c,action).plan;close();try{if(state.current&&!state.current())throw Error('モデルが変わりました。選び直してください。');canvas.dataset.ribContactUpdate='running';await state.change(c,action);canvas.dataset.ribContactUpdate='done';if(!rememberRibContextSize(action,plan))notify('寸法は適用しました。次回用の設定を保存できませんでした。');}catch(e){canvas.dataset.ribContactUpdate='error';if(['mirror','batchMove','pasteColumn','editContacts'].includes(action.type))showCopyFailure(e,plan,c,action);notify(e.message);}}
+  async function commit(action){
+   if(!preview(action))return;const plan=state.plan(c,action).plan,rect=menu.getBoundingClientRect(),ui={columns:columnControls.snapshot(),details:['data-rib-edit-menu','data-rib-scope-menu'].filter(a=>menu.querySelector('['+a+']')?.open),scroll:menu.scrollTop,left:rect.left,top:rect.top};
+   close();const token=continuityEpoch;pending=true;closeActive=close;
+   try{
+    if(state.current&&!state.current())throw Error('モデルが変わりました。選び直してください。');canvas.dataset.ribContactUpdate='running';await state.change(c,action);
+    if(!rememberRibContextSize(action,plan))notify('寸法は適用しました。次回用の設定を保存できませんでした。');
+    if(token===continuityEpoch){
+     const next=context(),rows=continuedRibSelection({before:state,after:next,reference:c,selected,action,plan});
+     if(rows.length&&selection.replace(rows,next))open({button:2,clientX:ui.left-20,clientY:ui.top-12},{state:next,contact:rows.find(r=>sameRibContact(r,c))||rows[0]},{continued:true,ui});
+    }
+    canvas.dataset.ribContactUpdate='done';
+   }catch(e){canvas.dataset.ribContactUpdate='error';if(token===continuityEpoch&&['mirror','batchMove','pasteColumn','editContacts','spacing'].includes(action.type))showCopyFailure(e,plan,c,action);notify(e.message);}
+   finally{if(token===continuityEpoch){pending=false;if(!menu&&closeActive===close)closeActive=null;}}
+  }
   pin.onclick=()=>commit({type:'pin',pinned:!c.heightLocked});
-  const countAction=()=>({type:'count',count:countInput.valueAsNumber});remove.onclick=()=>commit(deleteAction());apply.onclick=()=>commit(countAction());restore.onclick=()=>commit(restoreAction());
-  for(const type of ['pointerenter','focus']){remove.addEventListener(type,()=>preview(deleteAction()));apply.addEventListener(type,()=>preview(countAction()));restore.addEventListener(type,()=>{if(!restore.disabled)preview(restoreAction());});}countInput.oninput=countInput.onfocus=()=>{apply.disabled=!preview(countAction())||countInput.valueAsNumber===count;};select.onchange=()=>preview(restoreAction());countInput.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();commit(countAction());}};
+  remove.onclick=()=>commit(deleteAction());restore.onclick=()=>commit(restoreAction());
+  for(const type of ['pointerenter','focus']){remove.addEventListener(type,()=>preview(deleteAction()));restore.addEventListener(type,()=>{if(!restore.disabled)preview(restoreAction());});}select.onchange=()=>preview(restoreAction());
+  const columnControls=ribColumnControls({menu,state,reference:c,preview,commit,resume:resume?.ui?.columns});
   document.body.append(menu);remove.disabled=selected.some(r=>r.heightLocked)||!preview(deleteAction());ribContextExtras({menu,contacts:selected,preview,commit});const transfer=ribTransferUI({menu,contacts:selected,reference:c,preview,commit,notify,copyColumn:()=>state.plan(c,{type:'copyColumn'}).copy,copyDone:()=>close(),selectScope:scope=>{try{selection.selectScope(c,state,scope);open(e,{state,contact:c});}catch(error){notify(error.message);}}});
   assistance=ribHeightAssistanceUI({menu,state,reference:c,choose:action=>transfer.setAction(action)});watchMenu();
   const focused=document.createElement('label');focused.style.cssText='display:flex;gap:6px;align-items:center';focused.innerHTML='<input type="checkbox" data-rib-focus style="width:auto;min-width:0;flex:none;margin:0">編集中の接続を見やすく';q('[data-rib-column-summary]').before(focused);focused.firstChild.checked=focusEnabled;focused.firstChild.onchange=()=>{focusEnabled=focused.firstChild.checked;if(focusEnabled)focus.show(state.objects,focusRows);else focus.clear();};
-  if(c.heightLocked)preview({type:'pin',pinned:true});apply.disabled=true;const size=menu.getBoundingClientRect();menu.style.left=Math.max(8,Math.min(e.clientX+20,innerWidth-size.width-8))+'px';menu.style.top=Math.max(8,Math.min(e.clientY+12,innerHeight-size.height-8))+'px';(c.heightLocked?pin:remove).focus({preventScroll:true});focusRows=selected;if(focusEnabled)focus.show(state.objects,focusRows);if(resume){transfer.setAction(resume.action);if(resume.failed)assistance.force(resume.action);}return true;
+  if(c.heightLocked)preview({type:'pin',pinned:true});apply.disabled=true;const size=menu.getBoundingClientRect();menu.style.left=Math.max(8,Math.min(e.clientX+20,innerWidth-size.width-8))+'px';menu.style.top=Math.max(8,Math.min(e.clientY+12,innerHeight-size.height-8))+'px';
+  if(resume?.continued){
+   for(const a of resume.ui.details){const d=q('['+a+']');if(d)d.open=true;}
+   clearMark();paintPlan({worldSpace:true,reference:c,before:[],after:selected,column:selected.length,remaining:selected.length});summary.textContent='';error.textContent='';delete canvas.dataset.ribContactPreview;assistance.set(null,true);menu.scrollTop=resume.ui.scroll;menu.tabIndex=-1;menu.focus({preventScroll:true});menu.dataset.ribContinued='true';
+  }else (c.heightLocked?pin:remove).focus({preventScroll:true});
+  focusRows=selected;if(focusEnabled)focus.show(state.objects,focusRows);if(resume?.action){transfer.setAction(resume.action);if(resume.failed)assistance.force(resume.action);}return true;
  }
  function showCopyFailure(error,plan,c,action){
   const current=context();if(!current)return;close();menuState=current;closeActive=close;
@@ -90,7 +111,7 @@ export function ribContactContext({scene,canvas,camera,context,notify}){
    const proposed=previewContact(e),{state,rect}=proposed?{state:proposed.state}:stateAt(e.clientX,e.clientY);
    if(state?.showHeights&&(!state.current||state.current())){const contact=proposed?.contact||pickRibHeightContact({contacts:state.contacts,objects:state.objects,camera,rect,x:e.clientX,y:e.clientY});if(contact){heightDown={contact,state,x:e.clientX,y:e.clientY,id:e.pointerId,view:[...camera.matrixWorld.elements,camera.zoom]};if(proposed){consumeClick=true;e.preventDefault();e.stopImmediatePropagation();return;}}}
   }
-  if(menu)close();
+  if(menu||pending)close();
  },true);
  window.addEventListener('pointerup',e=>{
   const down=heightDown;heightDown=null;if(!down||e.pointerId!==down.id)return;

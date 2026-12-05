@@ -45,7 +45,7 @@ export function ribContextAction({input,analysis,history,selected,action}){
  if(action.type==='copyColumn'){
   const sampler=ribSurfaceSampler(history,input);try{const bounds=sampler.bounds(selected.target),data=partData(input,analysis,selected.target);return {copy:copyRibColumn(data.rows,{...selected,ribFeatureId:undefined},bounds[1][2]-bounds[0][2])};}finally{sampler.dispose();}
  }
- if(['batchMove','pasteColumn','editContacts'].includes(action.type))return ribTransferAction({input,analysis,history,selected,action},{partData,writePart,sceneRows,remember});
+ if(['batchMove','pasteColumn','editContacts','spacing'].includes(action.type))return ribTransferAction({input,analysis,history,selected,action},{partData,writePart,sceneRows,remember});
  const layout=input.type==='reinforcementRibLayout';
  if(action.type==='add'){
   const data=partData(input,analysis,selected.target);let ref=selected.addReference;

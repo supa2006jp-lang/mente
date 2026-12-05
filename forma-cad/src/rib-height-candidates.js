@@ -8,7 +8,7 @@ export function ribHeightCandidates(args,helpers){
  if(!action||!['editContacts','batchMove','pasteColumn'].includes(action.type))throw Error('高さを変更する操作を選んでください。');
  const field=action.type==='pasteColumn'?'offset':'delta',requested=action[field]??0;
  if(!Number.isFinite(requested)||Math.abs(requested)>2000)throw Error('移動量を数値で指定してください。');
- const targets=[...new Set((action.type==='pasteColumn'?[selected]:action.contacts||[selected]).map(c=>c.target))],profiles=targets.map(id=>helpers.partData(input,analysis,id).p),step=commonRibLayerStep(profiles)||.1;
+ const targets=[...new Set((action.contacts||[selected]).map(c=>c.target))],profiles=targets.map(id=>helpers.partData(input,analysis,id).p),step=commonRibLayerStep(profiles)||.1;
  return {history,range:10,step,*candidates(){
   const sampler=ribSurfaceSampler(history,input);
   try{for(let i=1;i*step<=10+1e-6;i++)for(const direction of [1,-1]){
