@@ -15,16 +15,19 @@ function successfulStlRow(row){
  }
  return '確認済み ／ 三角形 '+row.triangles.toLocaleString()+(row.repaired?' ／ 出力メッシュを修復':'')+(row.removedDegenerate?'（面積ゼロの面 '+row.removedDegenerate+' 枚を除外）':'');
 }
-export function createStlInspectionView({scene,host,meshes,getFeatures,getBodyName,onTrace,onCompare,onAiRepair}){
+export function createStlInspectionView({scene,host,meshes,getFeatures,getBodyName,onTrace,onCompare,onAiRepair,onPrintRepair}){
  const kernel=new KernelClient(),panel=document.createElement('section');panel.id='stl-inspection-panel';panel.className='workspace-panel';panel.hidden=true;
  panel.innerHTML='<p id="stl-inspection-status" role="status" aria-live="polite"></p><div id="stl-inspection-results"></div><p class="hint">保存する精密メッシュをボディ別に検査します。赤線は問題の辺、赤枠は対象ボディです。CAD形状・寸法・履歴は変更しません。交差する面・壁厚・耐荷重を網羅する検査ではありません。</p><div class="workspace-actions"><button type="button" id="stl-inspection-clear">強調を消す</button><button type="button" id="stl-inspection-cancel">検査を中止</button><button type="button" id="stl-inspection-close">閉じる</button></div>';
  host.parentElement.append(panel);draggablePanel(panel,'STL出力の検査');const q=id=>panel.querySelector('#stl-inspection-'+id);let revision=0,original=null,visible='',busy=false,overlay=null,active=false,owner=null;
+ const repairButton=document.createElement('button');repairButton.id='stl-inspection-model-repair';repairButton.type='button';repairButton.textContent='印刷用に修復';repairButton.hidden=true;
+ q('clear').before(repairButton);repairButton.onclick=()=>{close();onPrintRepair?.();};
  const visibility=()=>JSON.stringify([...meshes].filter(([,m])=>m.visible).map(([id])=>id));
  function clear(){if(overlay){overlay.traverse(o=>{o.geometry?.dispose();o.material?.dispose();});overlay.removeFromParent();overlay=null;}delete host.dataset.stlInspectionHighlight;}
  function close(){revision++;if(busy)kernel.reset();busy=false;active=false;panel.hidden=true;clear();delete host.dataset.stlInspection;}
  function current(token){return token===revision&&original===getFeatures()&&visible===visibility()&&active&&(!owner||owner.open);}
  function show(row){clear();overlay=new THREE.Group();if(row.segments?.length){const g=new LineSegmentsGeometry();g.setPositions(row.segments);const material=new LineMaterial({color:0xe44c38,linewidth:3,depthTest:false,depthWrite:false});material.resolution.set(host.clientWidth,host.clientHeight);overlay.add(new LineSegments2(g,material));}else{const mesh=meshes.get(row.id);if(mesh){const b=new THREE.Box3().setFromObject(mesh);const helper=new THREE.Box3Helper(b,0xe44c38);helper.material.depthTest=false;overlay.add(helper);}}overlay.traverse(o=>o.renderOrder=120);scene.add(overlay);host.dataset.stlInspectionHighlight=row.id;}
  function result(token,report,prepared){if(!current(token))return;busy=false;q('cancel').hidden=true;q('results').replaceChildren();if(!report){q('status').textContent='検査結果を受信できなかったため保存していません。';return;}
+  repairButton.hidden=!!report.ok||!onPrintRepair;
   const summary={ok:report.ok,complete:report.complete,checkedBodies:report.checkedBodies,repairedBodies:report.repairedBodies,removedOverlapFaces:report.removedOverlapFaces||0,autoRepairedBodies:report.autoRepairedBodies||0,reusedBodies:report.reusedBodies||0,issues:report.rows.reduce((n,r)=>n+r.issues.length,0)};host.dataset.stlInspection=JSON.stringify(summary);
   if(!report.ok||report.autoRepairedBodies&&!owner)panel.hidden=false;
   q('status').textContent=report.ok?'検査済み：'+report.checkedBodies+' ボディ。'+(report.repairedBodies?'出力用メッシュを '+report.repairedBodies+' ボディ修復しました。':'閉じたメッシュを確認しました。'):'保存を中止しました。'+(report.complete?'未解決の問題があります。':'検査を完了できていない箇所があります。');

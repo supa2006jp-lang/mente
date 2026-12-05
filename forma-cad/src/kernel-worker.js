@@ -4,6 +4,7 @@ import {inspectStlImport,simplifyStlImport,convertStlImport} from './stl-import.
 import {meshExtrusionProbe} from './extrusion-mesh-probe.js';
 import {meshCombinePreview} from './combine-mesh-preview.js';
 import {autoRepairStl} from './stl-auto-repair.js';
+import {repairPrintModel} from './print-model-repair.js';
 import init from '../node_modules/replicad-opencascadejs/dist/replicad_single.js';
 import {setOC} from 'replicad';
 import {runOperation,runOperationSteps} from './kernel.js';
@@ -43,6 +44,7 @@ self.onmessage=({data})=>{
   self.postMessage({id:data.id,progress:update});
  }
  try{
+  if(data.spec?.type==='repairPrintModel'){self.postMessage({id:data.id,result:await repairPrintModel(data.spec.parts,{onProgress:progress})});return;}
   if(data.spec?.type==='stlAutoRepair'){self.postMessage({id:data.id,result:await autoRepairStl(data.spec.result,{onProgress:progress,policy:data.spec.policy,format:data.spec.format})});return;}
   if(data.spec?.type==='meshExtrusionProbe'){progress({stage:'ソリッドとの重なりを調べています'});self.postMessage({id:data.id,result:meshExtrusionProbe(data.spec)});return;}
   if(data.spec?.type==='meshCombinePreview'){progress({stage:'切り取り・交差の簡易形状を作成しています'});self.postMessage({id:data.id,result:meshCombinePreview(data.spec)});return;}

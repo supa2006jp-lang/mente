@@ -5,7 +5,7 @@ import {repairMeshOverlaps} from './stl-overlap-repair.js';
 import {inspectStlMesh,stlInspectionSummary,STL_INSPECTION_MAX_TRIANGLES} from './stl-mesh-health.js';
 
 let engine;
-async function repairEngine(){
+export async function repairEngine(){
  // Load the local WASM only when a boolean repair is actually needed.
  return engine||(engine=Module(typeof self==='undefined'?{}:{locateFile:()=>new URL('manifold.wasm',self.location.href).href})
   .then(wasm=>{wasm.setup();return wasm;}).catch(error=>{engine=null;throw error;}));

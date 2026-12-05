@@ -83,3 +83,12 @@ test('bed fit scales only the assembly instance and centres its original CAD coo
  assert.equal(bambuModelPlacement(parts,false).scale,1);
  assert.equal(bambuModelPlacement(make(1),true).scale,1);
 });
+
+test('the A1 mini purge tower starts inside the bed for multicolour prints',()=>{
+ for(const material of ['PLA','PETG']){
+  const files=unpack(make(4),{bambuA1Mini:true,printProfile:{material,nozzleDiameter:.6,layerHeight:.24}});
+  const project=JSON.parse(files['Metadata/project_settings.config']);
+  assert(Number(project.wipe_tower_y[0])>=5&&Number(project.wipe_tower_y[0])<90);
+  assert(Number(project.wipe_tower_x[0])+Number(project.prime_tower_width)<180);
+ }
+});

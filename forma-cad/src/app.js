@@ -19,6 +19,7 @@ import {featureEnabled} from './feature-switches.js';
 import {inspectStlMesh,stlInspectionSummary} from './stl-mesh-health.js';
 import {createExportRepairUI} from './export-repair-ui.js';
 import {prepareCheckedExport} from './export-repair-workflow.js';
+import {printRepairEntry,printRepairFeature} from './print-repair-copy.js';
 import {exportRepairCache} from './export-repair-cache.js';
 import {repairPolicy} from './export-repair-state.js';
 import {installTaskWorkspaces} from './task-workspaces.js';
@@ -914,7 +915,7 @@ function refreshDrawingCoordinates(revision){
 }
 let projectDetailRevision=0;
 function renderBodies(next,{colorFeatures=features,progressive=false}={}){clearSketchSnapChoice();extrusionBoundaryFeedback.clear();extrusionResultCache.clear();fastExtrusionPreview.clear();unextrudedPreview.clear();sectionControl?.beforeModelChange();workspaceImprovements?.beforeModelChange();selectionPicker?.close();printQuality?.invalidate();bodyDisplay?.stopExploded(true);const materialVolumes=volumeColorRecords(colorFeatures),splitStyles=sectionBodyStyles(colorFeatures),appearance=bodyAppearances(colorFeatures),faceColors=faceColorsByBody(colorFeatures),qrDisplays=qrBodyDisplays(colorFeatures);fragmentSelection=null;clearBodySelection();clearFaceSelection();
- const detailRevision=++projectDetailRevision,detailQueue=[];delete host.dataset.projectDetail;
+ const detailRevision=++projectDetailRevision,detailQueue=[],bodyRecords=currentBodyMeshRecords(colorFeatures);delete host.dataset.projectDetail;
  const oldMeshes=new Map(meshes),oldChildren=[...modelGroup.children],retained=new Set();meshes.clear();let triangles=0,reused=0,created=0;
  for(const [id,brush] of next){
   const style=appearance.get(id),splitColor=splitStyles.get(id)?.color,baseColor=bodyMaterialOptions(style,{splitColor}).color;
@@ -931,7 +932,16 @@ function renderBodies(next,{colorFeatures=features,progressive=false}={}){clearS
   if(qrGeometry!==geometry&&qrGeometry!==brush.geometry)qrGeometry.dispose();
   const mesh=new THREE.Mesh(geometry,new THREE.MeshStandardMaterial(applyBodyMeshPaint(geometry,style,splitColor)));mesh.userData.bodyAppearance=style;mesh.userData.qrColors=qrColors;mesh.userData.qrText=[...new Set((qrDisplays.get(id)||[]).map(d=>d.text))].join(' / ');mesh.userData.bodyId=id;mesh.visible=!hiddenBodies.has(id);
   mesh.userData.renderSource=renderSource;mesh.userData.renderDetailReady=false;
-  const addDetail=()=>{accelerateMeshPicking(mesh);const edges=new THREE.LineSegments(bodyEdges(mesh.geometry,28),new THREE.LineBasicMaterial({color:0x33332f,transparent:true,opacity:.85}));edges.geometry.userData.circularEdges=featureCircularEdges(features,id,edges.geometry);mesh.userData.references=solidReferencePoints(mesh.geometry,edges.geometry);edges.visible=showEdges;mesh.add(edges);setVolumeDisplay(mesh,materialVolumes.get(id));syncBodyPaintRender(mesh);mesh.userData.renderDetailReady=true;};
+  const addDetail=()=>{
+   accelerateMeshPicking(mesh);
+   // A dense print surface has no native CAD faces or construction arcs to recover.
+   const faceted=bodyRecords.get(id)?.output?.printRepairSurface===true&&(geometry.index?.count??geometry.attributes.position.count)>12000;
+   const outline=faceted?new THREE.EdgesGeometry(geometry,28):bodyEdges(geometry,28);
+   outline.userData.circularEdges=faceted?new Map():featureCircularEdges(features,id,outline);
+   mesh.userData.references=faceted?[]:solidReferencePoints(geometry,outline);
+   const edges=new THREE.LineSegments(outline,new THREE.LineBasicMaterial({color:0x33332f,transparent:true,opacity:.85}));
+   edges.visible=showEdges;mesh.add(edges);setVolumeDisplay(mesh,materialVolumes.get(id));syncBodyPaintRender(mesh);mesh.userData.renderDetailReady=true;
+  };
   if(progressive)detailQueue.push(addDetail);else addDetail();
   modelGroup.add(mesh);meshes.set(id,mesh);triangles+=(mesh.geometry.index?.count??mesh.geometry.attributes.position.count)/3;
  }
@@ -2105,7 +2115,7 @@ $('file').onchange=async()=>{legacyRebuild.cancel();const file=$('file').files[0
 const exportRepairUI=createExportRepairUI({getName:bodyDisplayName,selectBody:id=>{setSelectionMode('body');commitBodySelection(new Set([id]));},notify});
 function repairExportOptions(format='stl'){return {format,cache:featureEnabled('exportReuse')?exportRepairCache:null,reviewRepair:(result,options)=>exportRepairUI.review(result,options)};}
 function reportExportRepair(token,report,prepared,format='stl'){stlInspection.result(token,report,prepared);exportRepairUI.record(report,{format,policy:report?.policy||repairPolicy()});}
-stlInspection=createStlInspectionView({scene,host,meshes,getFeatures:()=>features,getBodyName:bodyDisplayName,onTrace:options=>workspaceImprovements?.historyTrace.open(options),onCompare:exportRepairUI.compare,onAiRepair:row=>{outputDialog.cancel();exportRepairUI.ai(row);}});
+stlInspection=createStlInspectionView({scene,host,meshes,getFeatures:()=>features,getBodyName:bodyDisplayName,onTrace:options=>workspaceImprovements?.historyTrace.open(options),onCompare:exportRepairUI.compare,onAiRepair:row=>{outputDialog.cancel();exportRepairUI.ai(row);},onPrintRepair:()=>{outputDialog.cancel();openOutput('repairModel');}});
 async function color3mfBodyParts(original,ids,isCurrent){
  const records=currentBodyMeshRecords(original),parts=[];
  const refreshed=await refreshLinkedExportBodies(original,[...ids].map(id=>({id})),kernelClient.run.bind(kernelClient));
@@ -2310,6 +2320,31 @@ function openDrawingPrintSet(request){
   choices:[{id:'printSet',label:'出力セット（PDF＋3MF）',entries}]});
 }
 function exportBodyIds(){return featureEnabled('independentExport')?[...meshes.keys()].filter(exportIncluded):bodyDisplay.visibleIds();}
+function modelRepairOutput(group,original,valid){
+ const name=(group.ids.length===1?bodyDisplayName(group.ids[0]):projectFileName.replace(/(?:\.forma)?\.json$|\.forma$/i,''))+'（印刷用）';
+ return printRepairEntry({...group,name,async calculate(ids,{signal,progress}){
+  const records=currentBodyMeshRecords(original),parts=[];
+  for(const id of ids){
+   const mesh=meshes.get(id),volumes=volumeParts(records.get(id),id),name=bodyDisplayName(id);
+   if(!mesh)throw Error('修復対象のボディが見つかりません。');
+   if(volumes?.length)for(const [i,v] of volumes.entries())parts.push({...v,id:id+'-volume-'+i,name});
+   else parts.push({...colorMeshSnapshot(mesh,name),id});
+  }
+  const worker=new KernelClient(),cancel=()=>worker.reset();
+  signal.addEventListener('abort',cancel,{once:true});
+  try{
+   if(signal.aborted||!valid())throw Error('修復対象が変わりました。');
+   return await worker.run([],{type:'repairPrintModel',parts},{onProgress:p=>progress(p.stage+(p.total?'（'+p.current+' / '+p.total+'）':''))});
+  }finally{signal.removeEventListener('abort',cancel);worker.reset();}
+ },saveBambu:part=>saveColor3mf([part],original,{bambuA1Mini:true,fit:true}),apply(result,ids,label){
+  try{
+   if(!valid())throw Error('修復対象が変わりました。');
+   const feature=printRepairFeature(result,ids,label);setProject([...original,feature],{progressive:true});
+   clearBodySelection();clearFaceSelection();selected=null;stage='model';dropPreview();syncFields();renderTree();
+   notify('印刷用のモデルを作成しました。「出力」からSTLまたは3MFで保存できます。');
+  }catch(error){notify('印刷用の修復を適用できませんでした。'+error.message);}
+ }});
+}
 function openOutput(initial){
  if(!meshes.size||outputDialog.active||stlExportBusy||color3mfBusy)return;
  partWorkshop?.close();
@@ -2345,6 +2380,7 @@ function openOutput(initial){
  const format=initial??(defaultFrame?'frame3mf':'stl');
  outputDialog.open({scope:()=>[...meshes].map(([id,b])=>{const p=cadPosition(b.geometry);return {id,label:bodyDisplayName(id),hidden:hiddenBodies.has(id),excluded:!shown.has(id),vertices:Array.from(p.array),triangles:b.geometry.index?Array.from(b.geometry.index.array):Array.from({length:p.count},(_,i)=>i)};}),initial:format,initialTarget:format==='frame3mf'&&frames.length>1&&frameIndex>=0?frameIndex+1:0,isCurrent:valid,choices:[
   {id:'frame3mf',label:'3MF（T溝フレーム・180 mmプレート）',entries:frameEntries},
+  {id:'repairModel',label:'印刷用に修復（一体化）',entries:stage==='model'?groups.filter(g=>g.ids.length).map(g=>modelRepairOutput(g,original,valid)):[]},
   {id:'stl',label:'STL（形状）',entries:bodyEntries(async ids=>{
    if(stlExportBusy)return;
    stlExportBusy=true;$('export').disabled=true;
