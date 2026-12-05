@@ -5232,6 +5232,189 @@ async function openMaintenanceLedgerFixture(t) {
     return { page, run, seed };
 }
 
+test('maintenance ledger: stock undo, equipment history, previous prices and same-day completions', { timeout: 120000 }, async t => {
+    const { page, run, seed } = await openMaintenanceLedgerFixture(t);
+    const earlier = '2026-11-29', later = '2026-12-06';
+    const task = { id: 'weekly', machineId: 'm', content: '週次点検', startDate: earlier, periodDays: 7, workers: ['佐藤'] };
+    const part = { name: '軸受', model: 'a1', unit: '個' };
+    const master = { ...part, price: 350, priceRaw: '350', stock: 10 };
+    const record = { id: 'old', machineId: 'm', taskId: task.id, taskContent: task.content, date: earlier,
+        scheduledDate: earlier, workers: ['佐藤'], workTime: 10, category: 'machine', isSudden: false };
+
+    await t.test('undo confirms the net shortage, rolls back on cancel and can retry after another issue', async () => {
+        await seed({ partsMaster: [{ ...master, stock: 0 }], history: [{ ...record, taskId: null, isSudden: true,
+            errorContent: '軸受交換', replacedParts: [{ ...part, count: 5, price: 350 }] }],
+            partStockMovements: [{ id: 'out', partName: part.name, partModel: part.model, date: earlier,
+                source: 'maintenance', sourceId: 'old', type: 'out', before: 5, after: 0, delta: -5, quantity: 5, unit: '個' }] });
+        const balances = await run(async part => {
+            window.confirm = () => true;
+            app.openHistoryEditForm('old');
+            await app.deleteHistoryEntry('old');
+            const returned = store.getPartMaster(part.name, part.model).stock;
+            app.openSuddenRecordModal();
+            const field = id => document.getElementById('s-' + id);
+            field('machine-id').value = 'm'; app.onSuddenMachineChange('m');
+            field('content').value = '別の交換'; field('workers').value = '田中';
+            field('category').value = 'machine'; field('work-time').value = '10';
+            app.addPartRow({ ...part, count: 4, price: 350 }, true);
+            await app.saveModalData('sudden');
+            window.undoWarnings = [];
+            window.confirm = message => { window.undoWarnings.push(message); return false; };
+            document.querySelector('.history-delete-undo-toast button').click();
+            return [returned, store.getPartMaster(part.name, part.model).stock];
+        }, part);
+        assert.deepEqual(balances, [5, 1]);
+        await page.waitFor("window.undoWarnings.length === 1 && !document.querySelector('.history-delete-undo-toast button')?.disabled", 'cancelled stock undo');
+        const cancelled = await run(() => [window.undoWarnings[0], store.activeData.partsMaster[0].stock,
+            store.activeData.history.some(h => h.id === 'old'), store.activeData.partStockMovements.map(m => m.source)]);
+        assert.match(cancelled[0], /軸受.*現在庫 1個、出庫 5個、不足 4個/);
+        assert.deepEqual(cancelled.slice(1), [1, false, ['maintenance', 'maintenance-delete', 'maintenance']]);
+        await run(() => {
+            window.confirm = message => { window.undoWarnings.push(message); return true; };
+            document.querySelector('.history-delete-undo-toast button').click();
+        });
+        await page.waitFor("window.undoWarnings.length === 2 && !document.querySelector('.history-delete-undo-toast')", 'confirmed stock undo');
+        await reloadApp(page, 'restored history and stock');
+        assert.deepEqual(await run(() => [store.activeData.partsMaster[0].stock, store.activeData.history.length,
+            store.activeData.partStockMovements.filter(m => m.source === 'maintenance-delete-undo').map(m => m.delta)]), [-4, 2, [-5]]);
+    });
+
+    await t.test('a backdated line and category belong to the report until the equipment update is selected', async () => {
+        await seed({ tasks: [task], machineCategories: ['搬送', '包装'] });
+        const changes = await run(async (earlier, later) => {
+            const field = id => document.getElementById('c-' + id);
+            const save = async () => {
+                field('line-no').value = '1'; field('machine-category').value = '包装';
+                field('category').value = 'machine'; field('work-time').value = '10';
+                await app.saveModalData('complete');
+            };
+            app.openCompletionForm('weekly', earlier, earlier, 'm');
+            const defaultUpdate = field('update-machine').checked;
+            await save();
+            const saved = store.activeData.history[0];
+            const card = () => [store.getMachines()[0].lineNo, store.getMachines()[0].category];
+            const first = [saved.lineNo, saved.machineCategory, ...card()];
+            app.openCompletionForm('weekly', later, later, 'm');
+            const defaults = [field('line-no').value, field('machine-category').value, field('update-machine').checked];
+            field('update-machine').checked = true;
+            await save();
+            return [defaultUpdate, first, defaults, card()];
+        }, earlier, later);
+        assert.deepEqual(changes, [false, ['1', '包装', '2', '搬送'], ['2', '搬送', false], ['1', '包装']]);
+    });
+
+    await t.test('shared task IDs isolate previous parts, occurrence type and reusable reports by equipment', async () => {
+        await seed({ machines: [{ id: 'a', name: 'プレス機', category: '搬送', lineNo: '1' }, { id: 'b', name: '搬送機', category: '搬送', lineNo: '2' }],
+            tasks: ['a', 'b'].map(machineId => ({ ...task, machineId })),
+            history: [{ ...record, id: 'ambiguous', machineId: '', machineName: 'プレス機', replacedParts: [{ name: '不明のパッド', count: 1 }] },
+                { ...record, id: 'known', machineId: 'a', replacedParts: [{ name: 'プレス専用パッド', count: 1 }] }] });
+        const observed = await run(async later => {
+            const results = [];
+            for (const machine of ['a', 'b']) {
+                app.openCompletionForm('weekly', later, later, machine);
+                await new Promise(requestAnimationFrame);
+                const reuse = document.getElementById('record-reuse-select');
+                results.push([Array.from(document.querySelectorAll('#c-previous-parts button'), b => b.textContent),
+                    document.querySelector('[name="c-occurrence"]:checked').value, [...reuse.options].map(o => o.value).filter(Boolean)]);
+                app.closeModal();
+            }
+            return results;
+        }, later);
+        assert.deepEqual(observed, [[['プレス専用パッド を追加'], 'recurrence', ['known']], [[], 'first', []]]);
+    });
+
+    await t.test('previous parts offer both the current price and the recorded zero and save the selected amount', async () => {
+        for (const [source, expected] of [['master', 350], ['previous', 0]]) {
+            await seed({ tasks: [task], partsMaster: [master], history: [{ ...record, replacedParts: [{ ...part, count: 1, price: 0 }] }] });
+            const result = await run(async (later, source) => {
+                app.openCompletionForm('weekly', later, later, 'm');
+                const buttons = document.getElementById('c-previous-parts');
+                const choose = name => buttons.querySelector('[data-price-source="' + name + '"]').click();
+                const labels = [...buttons.querySelectorAll('button')].map(b => b.textContent);
+                choose(source === 'master' ? 'previous' : 'master');
+                document.querySelector('.part-row .p-count').value = '2';
+                choose(source);
+                const rows = document.querySelectorAll('#s-parts-container .part-row').length;
+                document.getElementById('c-category').value = 'parts'; document.getElementById('c-work-time').value = '10';
+                await app.saveModalData('complete');
+                const saved = store.activeData.history.find(h => h.scheduledDate === later);
+                return [labels, rows, saved.replacedParts[0].price, saved.replacedParts[0].count, app.calculateHistoryPartCost(saved)];
+            }, later, source);
+            assert.match(result[0][0], /現在の単価 350円/);
+            assert.match(result[0][1], /前回の単価 0円/);
+            assert.deepEqual(result.slice(1), [1, expected, 2, 2 * expected]);
+        }
+    });
+
+    await t.test('bulk removal previews only newly empty records and cancellation preserves every worker', async () => {
+        await seed({ history: [{ ...record, id: 'one' }, { ...record, id: 'two', workers: ['佐藤', '田中'] }, { ...record, id: 'empty', workers: [] }] });
+        const result = await run(async () => {
+            app.switchView('history'); app.clearHistorySelection();
+            for (const id of ['one', 'two', 'empty']) app.toggleHistorySelection(id, true);
+            app.openHistoryBulkEditModal();
+            const field = id => document.getElementById('bulk-' + id);
+            field('use-workers').checked = true; field('workers-mode').value = 'remove'; field('workers').value = '佐藤';
+            field('workers').dispatchEvent(new Event('input', { bubbles: true }));
+            const preview = field('workers-impact').textContent;
+            const workers = () => store.activeData.history.map(h => h.workers);
+            const confirm = window.confirm, prompts = [];
+            try {
+                window.confirm = message => { prompts.push(message); return false; };
+                await app.applyHistoryBulkEdit();
+                const cancelled = workers();
+                window.confirm = message => { prompts.push(message); return true; };
+                await app.applyHistoryBulkEdit();
+                return [preview, prompts, cancelled, workers()];
+            } finally { window.confirm = confirm; }
+        });
+        assert.match(result[0], /作業者が0人になる履歴が1件/);
+        assert.equal(result[1].length, 2);
+        for (const message of result[1]) assert.ok(message.includes(result[0]));
+        assert.deepEqual(result.slice(2), [[['佐藤'], ['佐藤', '田中'], []], [[], ['田中'], []]]);
+    });
+
+    await t.test('two scheduled dates worked on the same day count as first and recurrence in either entry order', async () => {
+        for (const dates of [[earlier, later], [later, earlier]]) {
+            await seed({ tasks: [task] });
+            const result = await run(async (dates, workDate) => {
+                const proposed = [];
+                for (const due of dates) {
+                    app.openCompletionForm('weekly', due, workDate, 'm');
+                    const scheduled = document.getElementById('c-scheduled-date');
+                    const chooseDue = value => {
+                        scheduled.value = value; scheduled.dispatchEvent(new Event('change', { bubbles: true }));
+                        return document.querySelector('[name="c-occurrence"]:checked').value;
+                    };
+                    if (due === dates[1]) proposed.push(chooseDue(dates[0]));
+                    proposed.push(chooseDue(due));
+                    document.getElementById('c-category').value = 'machine'; document.getElementById('c-work-time').value = '10';
+                    await app.saveModalData('complete');
+                }
+                return [proposed, store.activeData.history.map(h => [h.scheduledDate, h.date, h.isFirstTime])];
+            }, dates, later);
+            assert.deepEqual(result, [['first', 'first', 'recurrence'], [[dates[0], later, true], [dates[1], later, false]]]);
+        }
+    });
+
+    await t.test('quality checks and history filters resolve unique legacy owners and retain genuine missing links', async () => {
+        await seed({ machines: [{ id: 0, name: 'プレス機', category: '搬送', lineNo: '2' }, { id: 'b', name: '別機', category: '包装', lineNo: '1' }],
+            tasks: [{ ...task, machineId: 0 }, ...[0, 'b'].map(machineId => ({ ...task, id: 'shared', machineId }))],
+            history: [{ ...record, id: 'unique', machineId: null }, { ...record, id: 'ambiguous', machineId: '', taskId: 'shared' },
+                { ...record, id: 'explicit', machineId: 0, taskId: 'shared' }, { ...record, id: 'missing', machineId: 'absent' },
+                { ...record, id: 'unassigned', machineId: null, taskId: null, isSudden: true },
+                { ...record, id: 'retired', machineId: 'old-machine', retiredMachineId: 'old-machine', machineName: '旧機', machineModel: '', lineNo: '3', machineCategory: '包装' }] });
+        const result = await run(() => {
+            const checks = app.getHistoryQualityChecks();
+            const ids = key => checks.find(check => check.key === key).items.map(h => h.id);
+            return [ids('missingMachine'), ids('missingLine'), ids('missingMachineCategory'), app.getBrokenDataReport().missingMachineHistories,
+                app.filterHistoryRecordsByLine(store.activeData.history, '2').map(h => h.id)];
+        });
+        const missing = ['ambiguous', 'missing'];
+        const unset = [...missing, 'unassigned'];
+        assert.deepEqual(result, [unset, unset, unset, missing, ['unique', 'explicit']]);
+    });
+});
+
 test('maintenance ledger: incompatible part units, historical price sources, legacy machines and schedule collisions', { timeout: 120000 }, async t => {
     const { page, run, seed } = await openMaintenanceLedgerFixture(t);
     const days = await run(() => {

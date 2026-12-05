@@ -1838,18 +1838,22 @@
     }
 
     getCompletionHistory(task) {
-        if (!task) return [];
+        if (task?.id == null || task.id === '' || task.machineId == null || task.machineId === '') return [];
+        const owners = this.getScheduledTaskOwners();
+        const machineId = String(task.machineId);
         return (store.activeData.history || []).filter(record => !record.isSudden && !record.isManualGuide
             && record.taskId != null && String(record.taskId) === String(task.id)
-            && (record.machineId == null || record.machineId === '' || String(record.machineId) === String(task.machineId)))
+            && this.getHistoryMachineId(record, owners) === machineId)
             .sort((a, b) => String(b.date || '').localeCompare(String(a.date || ''))
                 || String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
     }
 
-    bindCompletionHistoryFields(taskHistory) {
+    bindCompletionHistoryFields(task) {
+        const taskHistory = this.getCompletionHistory(task);
         const dateField = document.getElementById('c-date');
         if (!dateField) return;
         const form = dateField.form;
+        const scheduledField = form.querySelector('#c-scheduled-date');
         const occurrence = form.elements.namedItem('c-occurrence');
         const previousParts = form.querySelector('#c-previous-parts');
         let lastParts = [];
@@ -1857,15 +1861,31 @@
         const refresh = () => {
             const date = dateField.value;
             if (date && dateField.dataset.occurrenceManual !== 'true') {
-                const doneBefore = taskHistory.some(record => record.date && record.date < date);
+                const doneBefore = taskHistory.some(record => {
+                    if (record.date !== date) return record.date && record.date < date;
+                    const priorDue = this.getHistoryScheduledDate(record, task);
+                    if (!priorDue || !scheduledField.value || priorDue === scheduledField.value) return false;
+                    // Existing same-day entries precede this report. Legacy rows without an entry time use schedule order.
+                    return !!record.createdAt || priorDue < scheduledField.value;
+                });
                 occurrence.value = doneBefore ? 'recurrence' : 'first';
             }
             const previous = taskHistory.find(record => record.date && record.date <= date);
-            lastParts = (previous?.replacedParts || []).filter(part => part?.name && !store.isPartRetired(part.name, part.model));
+            lastParts = (previous?.replacedParts || []).filter(part => part?.name && !store.isPartRetired(part.name, part.model))
+                .map(part => this.normalizeHistoryPartMeasurement(part));
             previousParts.classList.toggle('hidden', !lastParts.length);
             previousParts.innerHTML = lastParts.length ? `
                 <span>前回（${this.escapeHtml(previous.date)}）の使用部品</span>
-                ${lastParts.map((part, index) => `<button type="button" class="secondary-btn" data-part-index="${index}">${this.escapeHtml(part.name)}${part.model ? ' [' + this.escapeHtml(part.model) + ']' : ''} を追加</button>`).join('')}
+                ${lastParts.map((part, index) => {
+                    const name = this.escapeHtml(part.name) + (part.model ? ' [' + this.escapeHtml(part.model) + ']' : '');
+                    const recorded = this.getHistoryPartPrice(part);
+                    const current = this.getHistoryPartPrice({ name: part.name, model: part.model, unit: part.unit }).price;
+                    const button = (source, label) => `<button type="button" class="secondary-btn" data-part-index="${index}" data-price-source="${source}">${name} ${label}</button>`;
+                    if (recorded.source === 'record' && current !== null && current !== recorded.price) {
+                        return button('master', `現在の単価 ${current}円で追加`) + button('previous', `前回の単価 ${recorded.price}円で追加`);
+                    }
+                    return button('', 'を追加');
+                }).join('')}
             ` : '';
         };
         const rememberChoice = event => {
@@ -1875,14 +1895,31 @@
         form.addEventListener('change', rememberChoice);
         dateField.addEventListener('input', refresh);
         dateField.addEventListener('change', refresh);
+        scheduledField.addEventListener('input', refresh);
+        scheduledField.addEventListener('change', refresh);
         previousParts.addEventListener('click', event => {
             const choice = event.target.closest('button[data-part-index]');
             if (!choice) return;
             const part = lastParts[Number(choice.dataset.partIndex)];
             const rows = form.querySelector('#s-parts-container');
-            const existing = [...rows.querySelectorAll('.part-row')].find(row => row.querySelector('.p-name').value === part.name
-                && row.querySelector('.p-model').value === (part.model || ''));
-            if (!existing) this.addPartRow(part, true);
+            const identity = MaintenanceStore.partIdentityKey(part.name, part.model);
+            const existing = [...rows.querySelectorAll('.part-row')].find(row =>
+                MaintenanceStore.partIdentityKey(row.querySelector('.p-name').value, row.querySelector('.p-model').value) === identity);
+            const source = choice.dataset.priceSource;
+            if (!existing) {
+                const selected = { ...part };
+                if (source === 'master') { selected.price = null; selected.priceMode = 'master'; }
+                if (source === 'previous') selected.priceMode = 'manual';
+                this.addPartRow(selected, true);
+            } else if (source === 'master') {
+                existing.querySelector('.part-use-master-price').click();
+            } else if (source === 'previous') {
+                const factor = MaintenanceStore.partUnitFactor(existing.querySelector('.p-unit').value, part.unit);
+                if (factor === null) return alert('この部品の入力単位を前回と同じ単位に戻してから、前回の単価を選んでください。');
+                const price = existing.querySelector('.p-price');
+                price.value = Number(part.price) * factor;
+                price.dispatchEvent(new Event('input', { bubbles: true }));
+            }
             (existing || rows.lastElementChild)?.querySelector('.p-count')?.focus();
         });
         refresh();
@@ -1902,7 +1939,7 @@
         if (!task.startDate && !this.getTaskScheduleSegments(task).length) return alert('日程未定の点検です。機械の編集で開始日を登録してください。');
         const plannedDate = dateStr || task.startDate || this.getLocalDateString();
 
-        // Find latest machine category for this machine to inherit
+        // Older equipment cards can get a default category from their history.
         const lastMachineCategoryRecord = store.activeData.history
             .filter(h => String(h.machineId) === String(task.machineId) && h.machineCategory)
             .sort((a,b) => new Date(b.date) - new Date(a.date))[0];
@@ -1956,9 +1993,10 @@
                         <label for="c-machine-category">装置区分 (例: 包装機, 充填機) <span style="color:var(--danger)">*</span></label>
                         <select id="c-machine-category" onchange="app.toggleNewCategoryField('c-')" required style="height:44px;">
                             <option value="">-- 選択してください --</option>
-                            ${this.getMachineCategoryOptions(lastMachineCategory || machine?.category || '')}
+                            ${this.getMachineCategoryOptions(machine?.category || lastMachineCategory || '')}
                         </select>
                         <input type="text" id="c-new-category-input" placeholder="新しい装置区分名を入力" style="display:none; margin-top:8px; border:2px solid var(--primary); padding:8px;" onblur="this.value = MaintenanceApp.toFullWidthUpper(this.value)">
+                        <label><input type="checkbox" id="c-update-machine" style="width:auto"> 実施ラインと装置区分を機械台帳にも反映する</label>
                     </div>
 
                     <div class="form-group">
@@ -2007,7 +2045,7 @@
                 </form>
             `;
 
-            this.bindCompletionHistoryFields(this.getCompletionHistory(task));
+            this.bindCompletionHistoryFields(task);
 
             const footer = document.querySelector('.modal-footer');
             if (footer && this.getTaskScheduleSegments(task).some(segment => segment.periodDays <= 0)) {
@@ -4180,27 +4218,6 @@
         }
     }
 
-    confirmMaintenanceStockIssues(movementStart) {
-        const balances = new Map();
-        for (const move of (store.activeData.partStockMovements || []).slice(movementStart)) {
-            if (move.source !== 'maintenance' && move.source !== 'maintenance-edit') continue;
-            const key = JSON.stringify([move.partName, move.partModel]);
-            const previous = balances.get(key);
-            balances.set(key, { ...move, before: previous?.before ?? move.before });
-        }
-        const shortages = [...balances.values()].filter(move => move.after < 0 && move.after < move.before);
-        if (!shortages.length) return;
-        const lines = shortages.map(({ partName, partModel, before, after, unit }) => {
-            const issued = MaintenanceStore.addStockQuantities(before, -after);
-            return `${partName}${partModel ? ` [${partModel}]` : ''}　現在庫 ${before}${unit}、出庫 ${issued}${unit}、不足 ${-after}${unit}（登録後 ${after}${unit}）`;
-        });
-        if (confirm(`部品の在庫が不足します。\n${lines.join('\n')}\n\nこの数量で記録しますか？ 数量を訂正する場合は「キャンセル」を選んでください。`)) return;
-        const error = new Error('出庫数量を確認してください。');
-        error.code = 'STOCK_ISSUE_CANCELLED';
-        error.part = shortages[0];
-        throw error;
-    }
-
     async saveMaintenanceWithParts(partRows, replacedParts, saveRecord, originalId = null) {
         const version = this._modalSnapshotVersion;
         const department = store.activeData;
@@ -4694,6 +4711,7 @@
             const taskId = document.getElementById('c-task-id').value;
             const machineId = document.getElementById('c-machine-id').value;
             const lineNo = document.getElementById('c-line-no').value;
+            const updateMachine = document.getElementById('c-update-machine')?.checked === true;
             const date = document.getElementById('c-date').value;
             const scheduledDate = document.getElementById('c-scheduled-date')?.value || '';
             const notes = document.getElementById('c-notes').value || '定期メンテナンス完了';
@@ -4747,16 +4765,12 @@
                     isFirstTime: document.querySelector('input[name="c-occurrence"]:checked')?.value === 'first'
                 });
 
-                // Update Master Machine Info (Sync back)
-                if (machineId) {
+                if (updateMachine) {
                     const targetM = store.getMachines(true).find(m => String(m.id) === machineId);
                     const updates = {};
-                    if (machineCategory && targetM?.category !== machineCategory) updates.category = machineCategory;
-                    if (lineNo && targetM?.lineNo !== lineNo) updates.lineNo = lineNo;
-                
-                    if (Object.keys(updates).length > 0) {
-                        store.updateMachine(machineId, updates);
-                    }
+                    if (machineCategory && targetM && targetM.category !== machineCategory) updates.category = machineCategory;
+                    if (lineNo && targetM && String(targetM.lineNo ?? '') !== lineNo) updates.lineNo = lineNo;
+                    if (Object.keys(updates).length) store.updateMachine(targetM.id, updates);
                 }
 
                 // Auto-deduct stock

@@ -108,7 +108,8 @@
         const machines = active.machines || [];
         const taskIds = new Set(tasks.map(t => String(t.id)));
         const historyIds = new Set(histories.map(h => String(h.id)));
-        const machineIds = new Set(machines.map(m => String(m.id)));
+        const machineIds = new Set(machines.map(m => String(m.id ?? '')).filter(Boolean));
+        const owners = this.getScheduledTaskOwners();
 
         const skillKeys = new Set();
         const findTask = MaintenanceStore.scheduledTaskLookup(tasks);
@@ -124,8 +125,8 @@
             archivedMaintenanceTasks: (active.archivedMaintenanceTasks || []).filter(id => !taskIds.has(String(id))),
             archivedGuides: (active.archivedGuides || []).filter(id => !historyIds.has(String(id))),
             archivedTasks: (active.archivedTasks || []).filter(key => !skillKeys.has(String(key))),
-            missingMachineHistories: histories.filter(h => !h.isManualGuide && h.machineId != null && h.machineId !== ''
-                && this.isMissingHistoryMachine(h, machineIds.has(String(h.machineId)))).map(h => h.id)
+            missingMachineHistories: histories.filter(h => !h.isManualGuide && (String(h.machineId ?? '') || String(h.taskId ?? ''))
+                && this.isMissingHistoryMachine(h, machineIds.has(this.getHistoryMachineId(h, owners)))).map(h => h.id)
         };
     }
 
@@ -140,7 +141,8 @@
                 let action = '';
                 if (type === 'missingMachineHistories') {
                     const h = histories.find(item => String(item.id) === String(id));
-                    const machineName = machines.find(m => String(m.id) === String(h?.machineId))?.name || `機械ID: ${h?.machineId || '-'}`;
+                    const machineId = h && this.getHistoryMachineId(h);
+                    const machineName = machines.find(m => String(m.id) === machineId)?.name || (machineId ? `機械ID: ${machineId}` : '機械不明');
                     title = h ? `${h.date || '日付なし'} / ${machineName} / ${this.getHistoryDisplayText(h) || h.errorContent || h.notes || '内容なし'}` : `履歴ID: ${id}`;
                     action = h ? `<button class="secondary-btn" onclick="app.closeModal(); app.openHistoryEditForm('${this.escapeJs(id)}')">履歴を開く</button>` : '';
                 } else {

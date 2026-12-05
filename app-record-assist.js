@@ -99,7 +99,7 @@
             const machineId = document.getElementById(prefix + 'machine-id')?.value;
             const currentId = document.getElementById('e-h-id')?.value;
             const records = type === 'complete'
-                ? this.getCompletionHistory((store.activeData.tasks || []).find(task => String(task.id) === document.getElementById('c-task-id')?.value))
+                ? this.getCompletionHistory(this.findScheduledTask(document.getElementById('c-task-id')?.value, machineId))
                 : (store.activeData.history || []).filter(h => String(h.machineId) === machineId && String(h.id) !== currentId && !h.isManualGuide)
                     .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
             select.replaceChildren(new Option('記録を選択', ''));

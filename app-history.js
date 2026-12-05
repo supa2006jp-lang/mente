@@ -1138,6 +1138,30 @@
         });
     }
 
+    confirmMaintenanceStockIssues(movementStart, { undoDeletion = false } = {}) {
+        const sources = undoDeletion ? ['maintenance-delete', 'maintenance-delete-undo'] : ['maintenance', 'maintenance-edit'];
+        const balances = new Map();
+        for (const move of (store.activeData.partStockMovements || []).slice(movementStart)) {
+            if (!sources.includes(move.source)) continue;
+            const key = JSON.stringify([move.partName, move.partModel]);
+            const previous = balances.get(key);
+            balances.set(key, { ...move, before: previous?.before ?? move.before });
+        }
+        const shortages = [...balances.values()].filter(move => move.after < 0 && move.after < move.before);
+        if (!shortages.length) return;
+        const lines = shortages.map(({ partName, partModel, before, after, unit }) => {
+            const issued = MaintenanceStore.addStockQuantities(before, -after);
+            return `${partName}${partModel ? ` [${partModel}]` : ''}　現在庫 ${before}${unit}、出庫 ${issued}${unit}、不足 ${-after}${unit}（登録後 ${after}${unit}）`;
+        });
+        const question = undoDeletion ? 'この在庫数で、削除した履歴を復元しますか？'
+            : 'この数量で記録しますか？ 数量を訂正する場合は「キャンセル」を選んでください。';
+        if (confirm(`部品の在庫が不足します。\n${lines.join('\n')}\n\n${question}`)) return;
+        const error = new Error('出庫数量を確認してください。');
+        error.code = 'STOCK_ISSUE_CANCELLED';
+        error.part = shortages[0];
+        throw error;
+    }
+
     async undoHistoryDeletion({ dataRef, departmentId, index, record, scheduledDate, scheduleMachineId, stockChanges, notebookLinks = [] }) {
         if (store.data !== dataRef || store.data.currentDepartmentId !== departmentId) {
             throw new Error('作業中のデータが切り替わりました。元の部署に戻ってから操作してください。');
@@ -1154,11 +1178,12 @@
             delta: -change.delta, unit: change.unit, sourceId: record.id
         }));
         let replacedLinks = [];
-        await store.runAtomicSaveBatch(() => {
+        const outcome = await store.runAtomicSaveBatch(() => {
             if (store.data !== dataRef || store.data.currentDepartmentId !== departmentId) {
                 throw new Error('作業中のデータが切り替わりました。元の部署に戻ってから操作してください。');
             }
             const active = store.activeData;
+            const movementStart = active.partStockMovements?.length || 0;
             if (active.history.some(item => String(item.id) === String(record.id))) {
                 throw new Error('履歴はすでに復元されています。');
             }
@@ -1186,7 +1211,12 @@
                 active, parts, 'maintenance-delete-undo', 'メンテナンス履歴削除を取り消す（在庫を再反映）',
                 [], true
             );
+            this.confirmMaintenanceStockIssues(movementStart, { undoDeletion: true });
+        }).catch(error => {
+            if (error.code === 'STOCK_ISSUE_CANCELLED') return 'cancel';
+            throw error;
         });
+        if (outcome === 'cancel') return 'cancel';
         try {
             this.refreshOpenShiftSuddenLinks?.([...notebookLinks, ...replacedLinks]);
             this.renderCalendar();
@@ -1412,6 +1442,7 @@
                                 <input type="text" id="bulk-workers" placeholder="例: 山田, 田中" list="bulk-worker-list">
                                 <datalist id="bulk-worker-list">${workers.map(w => `<option value="${this.escapeHtml(w)}"></option>`).join('')}</datalist>
                             </div>
+                            <small id="bulk-workers-impact" role="status"></small>
                         </label>
                     </div>
                     <div class="history-bulk-preview">
@@ -1429,7 +1460,23 @@
                 <button class="primary-btn" onclick="app.applyHistoryBulkEdit()"><i class="fa-solid fa-floppy-disk"></i> 一括更新</button>
             `;
             document.getElementById('modal-cancel').onclick = () => this.requestCloseModal();
+            const updateWorkerImpact = () => {
+                const removing = document.getElementById('bulk-use-workers').checked && document.getElementById('bulk-workers-mode').value === 'remove';
+                const workers = this.splitWorkerText(document.getElementById('bulk-workers').value);
+                document.getElementById('bulk-workers-impact').textContent = removing ? this.getWorkerRemovalNotice(selected, workers) : '';
+            };
+            const fields = content.querySelector('.history-bulk-edit-grid');
+            fields.addEventListener('input', updateWorkerImpact);
+            fields.addEventListener('change', updateWorkerImpact);
         });
+    }
+
+    getWorkerRemovalNotice(records, workers) {
+        const count = records.filter(record => {
+            const current = this.splitWorkerText(record.workers);
+            return current.length && current.every(worker => workers.includes(worker));
+        }).length;
+        return count ? `削除すると作業者が0人になる履歴が${count}件あります。` : '';
     }
 
     splitWorkerText(text) {
@@ -1468,27 +1515,36 @@
         }
         const linked = useType ? selected.filter(h => h.taskId != null && h.taskId !== '' && this.isPlannedHistory(h)).length : 0;
         const impact = linked ? `\n${linked}件は点検予定の完了記録から外れます。ほかに完了記録がない予定は未完了になります。` : '';
-        const ok = confirm(`${selected.length}件の履歴を一括更新します。${impact}\nよろしいですか？`);
+        const workerImpact = useWorkers && workersMode === 'remove' ? this.getWorkerRemovalNotice(selected, workers) : '';
+        const ok = confirm([`${selected.length}件の履歴を一括更新します。${impact}`, workerImpact, 'よろしいですか？'].filter(Boolean).join('\n'));
         if (!ok) return;
 
+        const department = store.activeData;
+        const reviewed = JSON.stringify(selected);
         this._historyBulkEditSaving = true;
         try {
-            await store.runAtomicSaveBatch(() => selected.forEach(h => {
-                if (useLine) h.lineNo = lineNo;
-                if (useMachineCategory) h.machineCategory = machineCategory;
-                if (useCategory) h.category = category;
-                if (useOccurrence) {
-                    h.isFirstTime = occurrence === 'first';
-                    if (h.isFirstTime) delete h.recurrenceGroup;
+            await store.runAtomicSaveBatch(() => {
+                const current = this.getSelectedHistoryRecords();
+                if (store.activeData !== department || JSON.stringify(current) !== reviewed) {
+                    throw new Error('対象の履歴が変わりました。変更内容をもう一度確認してください。');
                 }
-                if (useType) this.setHistoryTroubleType(h, type);
-                if (useWorkers) {
-                    const current = this.splitWorkerText(h.workers);
-                    if (workersMode === 'replace') h.workers = [...workers];
-                    if (workersMode === 'add') h.workers = Array.from(new Set([...current, ...workers]));
-                    if (workersMode === 'remove') h.workers = current.filter(w => !workers.includes(w));
+                for (const h of current) {
+                    if (useLine) h.lineNo = lineNo;
+                    if (useMachineCategory) h.machineCategory = machineCategory;
+                    if (useCategory) h.category = category;
+                    if (useOccurrence) {
+                        h.isFirstTime = occurrence === 'first';
+                        if (h.isFirstTime) delete h.recurrenceGroup;
+                    }
+                    if (useType) this.setHistoryTroubleType(h, type);
+                    if (useWorkers) {
+                        const previous = this.splitWorkerText(h.workers);
+                        if (workersMode === 'replace') h.workers = [...workers];
+                        if (workersMode === 'add') h.workers = Array.from(new Set([...previous, ...workers]));
+                        if (workersMode === 'remove') h.workers = previous.filter(w => !workers.includes(w));
+                    }
                 }
-            }));
+            });
             this.closeModal();
             this.clearHistorySelection();
             this.updateDataLists();
@@ -1504,10 +1560,10 @@
         }
     }
 
-    getHistoryImportLikeKey(record) {
+    getHistoryImportLikeKey(record, machineId = record.machineId) {
         return [
             record.date || '',
-            record.machineId || '',
+            machineId ?? '',
             this.getHistoryDisplayText(record) || record.errorContent || record.notes || '',
             record.workTime == null || String(record.workTime).trim() === '' ? 'missing' : String(record.workTime)
         ].map(v => MaintenanceStore.toHalfWidthLower(String(v).trim())).join('__');
@@ -1517,6 +1573,7 @@
         const histories = (store.activeData.history || []).filter(h => !h.isManualGuide);
         const machines = store.getMachines(true);
         const machineMap = new Map(machines.map(m => [String(m.id), m]));
+        const owners = this.getScheduledTaskOwners();
         const duplicateMap = new Map();
         const checks = [
             { key: 'missingMachine', label: '機械が見つからない履歴', icon: 'fa-industry', severity: 'danger', items: [] },
@@ -1533,8 +1590,10 @@
         ];
         const byKey = Object.fromEntries(checks.map(c => [c.key, c]));
         histories.forEach(h => {
-            const machine = this.getHistoryMachine(h, machineMap.get(String(h.machineId)) || null);
-            const line = h.lineNo || machine?.lineNo || '';
+            const machineId = this.getHistoryMachineId(h, owners);
+            const registered = machineId && machineMap.get(machineId);
+            const machine = this.getHistoryMachine(h, registered || null, owners);
+            const line = String(h.lineNo ?? '') || String(machine?.lineNo ?? '');
             const category = h.machineCategory || machine?.category || '';
             const content = this.getHistoryDisplayText(h);
             const isTrouble = !this.isPlannedHistory(h);
@@ -1546,7 +1605,7 @@
                 title: content || '内容なし',
                 meta: `${line ? this.getLineLabel(line) : 'ライン未設定'} / ${category || '装置区分未設定'}`
             };
-            if (this.isMissingHistoryMachine(h, machineMap.has(String(h.machineId)))) byKey.missingMachine.items.push(item);
+            if (this.isMissingHistoryMachine(h, !!registered)) byKey.missingMachine.items.push(item);
             if (!line) byKey.missingLine.items.push(item);
             if (!category) byKey.missingMachineCategory.items.push(item);
             if (!this.splitWorkerText(h.workers).length) byKey.missingWorkers.items.push(item);
@@ -1556,7 +1615,7 @@
             if (this.getWorkTimeRecordFacts(h).unknownTime) byKey.missingTime.items.push(item);
             else if (this.getRecordWorkMinutes(h) === 0) byKey.zeroTime.items.push(item);
             if (!dateOk) byKey.invalidDate.items.push(item);
-            const key = this.getHistoryImportLikeKey(h);
+            const key = this.getHistoryImportLikeKey(h, machineId);
             if (!duplicateMap.has(key)) duplicateMap.set(key, []);
             duplicateMap.get(key).push(item);
         });
