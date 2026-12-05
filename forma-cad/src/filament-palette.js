@@ -14,27 +14,31 @@ export function colorSurfaceAreas(parts){
  return areas;
 }
 
-export function filamentPalette(areas,limit=4){
+export function filamentPalette(areas,limit=4,preserved=[]){
  const options=Array.from(areas,([color,weight])=>{
   const rgb=colorChoiceRgb(color),[r,g,b]=[1,3,5].map(i=>parseInt(rgb.slice(i,i+2),16));
   return {color,weight,r,g,b,l:.21*r+.72*g+.07*b,clear:isClearColor(color)};
  }).sort((a,b)=>b.weight-a.weight||a.color.localeCompare(b.color));
  if(options.length<=limit)return new Map(options.map(p=>[p.color,p.color]));
- const selected=[options[0]];
+ const locked=new Set([...preserved].filter(color=>areas.has(color)).slice(0,limit));
+ const remaining=options.filter(p=>!locked.has(p.color));
+ const free=limit-locked.size;
+ // Reserved colours reproduce those exact surfaces. Other surfaces share the free filaments.
+ const selected=free?[remaining[0]]:options.filter(p=>locked.has(p.color));
  const distance=(a,b)=>.30*(a.r-b.r)**2+.55*(a.g-b.g)**2+.15*(a.b-b.b)**2+(a.clear===b.clear?0:16**2);
  // Keep small contrasting details, such as pupils, as well as the dominant finish.
- const byLight=options.slice().sort((a,b)=>a.l-b.l);
- for(const extreme of [byLight[0],byLight.at(-1)])if(selected.length<limit&&!selected.includes(extreme))selected.push(extreme);
- while(selected.length<limit){
+ const byLight=remaining.slice().sort((a,b)=>a.l-b.l);
+ for(const extreme of [byLight[0],byLight.at(-1)])if(selected.length<free&&!selected.includes(extreme))selected.push(extreme);
+ while(selected.length<free){
   let best,score=-1;
-  for(const p of options)if(!selected.includes(p)){
+  for(const p of remaining)if(!selected.includes(p)){
    const nearest=Math.min(...selected.map(q=>distance(p,q)));
-   const value=nearest*Math.sqrt(options[0].weight?p.weight/options[0].weight:1);
+   const value=nearest*Math.sqrt(remaining[0].weight?p.weight/remaining[0].weight:1);
    if(value>score){score=value;best=p;}
   }
   selected.push(best);
  }
- return new Map(options.map(p=>[p.color,selected.reduce((near,q)=>distance(p,q)<distance(p,near)?q:near).color]));
+ return new Map(options.map(p=>[p.color,locked.has(p.color)?p.color:selected.reduce((near,q)=>distance(p,q)<distance(p,near)?q:near).color]));
 }
 
 export const mappedColor=(color,palette)=>typeof color==='string'?(palette.get(color.toLowerCase())??color):color;

@@ -15,7 +15,7 @@ export function createExportDialog({createPreview}={}){
   '<div id="export-paint-tools" hidden></div>'+
   '<div class="export-review"><section><h3 id="export-contents-title">ファイルに含まれる内容</h3><ul id="export-contents" aria-live="polite"></ul></section>'+
   '<section id="export-preview" hidden><div class="export-preview-controls" role="group" aria-label="プレビューの視点">'+
-  '<button type="button" id="export-preview-all">全体表示</button>'+
+  '<button type="button" id="export-preview-all">全体表示</button><button type="button" id="export-preview-selected" title="選んだ部品を拡大し、回転の中心にします" hidden disabled>ここを拡大</button>'+
   [['iso','斜め'],['front','正面'],['back','背面'],['left','左側面'],['right','右側面'],['top','上から見る'],['bottom','底面']].map(([key,label])=>
    '<button type="button" id="export-preview-'+key+'" data-preview-view="'+key+'" aria-pressed="false">'+label+'</button>').join('')+'</div>'+
   '<div id="export-viewport"></div><label id="export-auto-faces" hidden>自動サポートに任せる面<select id="export-auto-face"></select></label>'+
@@ -35,20 +35,22 @@ export function createExportDialog({createPreview}={}){
  const paintTools=find('paint-tools');
  let painter=null,paintState=null,paintDetail='',cameraEntry=null,previousCamera=null;
  const directions=preview.querySelectorAll('[data-preview-view]');
- const view=createPreview?.(find('viewport'),id=>pickPart(id),name=>{
+ const fitPart=find('preview-selected');
+ const view=createPreview?.(find('viewport'),(id,sourceColor)=>pickPart(id,undefined,sourceColor),name=>{
   for(const button of directions)button.setAttribute('aria-pressed',String(name===button.dataset.previewView));
  });
  const entries=()=>formats.find(item=>item.id===format.value)?.entries??[];
  const entry=()=>entries()[Number(target.value)];
- function pickPart(id,label){
-  if(painter)painter.pick(id);
+ function pickPart(id,label,sourceColor){
+  if(painter)painter.pick(id,sourceColor);
   else selectPart(view?.focused===id?null:id,label);
  }
  function updatePaint(state){
   const selectionChanged=state.selected!==paintState?.selected;
   paintState=state;
-  view?.recolor(state.palette,state.bodyColors);
+  view?.recolor(state.palette,state.bodyColors,state.sampling);
   if(view&&view.focused!==state.selected)view.focus(state.selected);
+  fitPart.disabled=state.selected===null||!view?.has(state.selected);
   for(const button of contents.querySelectorAll('button[data-export-part]')){
    const id=button.exportPartId,color=state.rowColors.get(id);
    button.setAttribute('aria-pressed',String(id===state.selected));
@@ -75,6 +77,15 @@ export function createExportDialog({createPreview}={}){
   for(const button of contents.querySelectorAll('button'))button.setAttribute('aria-pressed',String(button.exportPartId===id));
  }
  find('preview-all').onclick=()=>{if(painter)painter.pick(null);else selectPart(null);view?.fit();};
+ fitPart.onclick=()=>view?.fitSelected();
+ window.addEventListener('keydown',event=>{
+  if(!dialog.open||!painter||(!dialog.contains(event.target)&&event.target!==document.body)||
+   event.isComposing||event.altKey||!(event.ctrlKey||event.metaKey))return;
+  const key=event.key.toLowerCase();
+  if(key!=='z'&&key!=='y')return;
+  if(event.target.closest?.('textarea,input[type=text],[contenteditable=true]'))return;
+  event.preventDefault();event.stopPropagation();painter.travel(key==='y'||event.shiftKey);
+ },{capture:true});
  for(const button of directions)button.onclick=()=>view?.view(button.dataset.previewView);
  autoSelect.onchange=()=>selectPart(autoSelect.value===''?null:autoFaces[Number(autoSelect.value)]?.id??null);
  function clearPreview(nextEntry=null){
@@ -83,7 +94,7 @@ export function createExportDialog({createPreview}={}){
   find('alternate').hidden=true;
   loadController?.abort();loadController=null;
   payload=undefined;view?.clear();preview.hidden=true;excluded.replaceChildren();find('compare').hidden=true;
-  painter=null;paintState=null;paintDetail='';paintTools.replaceChildren();paintTools.hidden=true;previewStatus.hidden=false;
+  painter=null;paintState=null;paintDetail='';paintTools.replaceChildren();paintTools.hidden=true;previewStatus.hidden=false;fitPart.hidden=true;fitPart.disabled=true;
   autoFaces=[];autoSelect.replaceChildren();find('auto-faces').hidden=true;
   dialog.classList.remove('has-model-preview');
  }
@@ -119,7 +130,7 @@ export function createExportDialog({createPreview}={}){
    if(!currentEntry())return;
    painter=loaded.painter??null;
    if(painter){
-    paintTools.hidden=false;previewStatus.hidden=true;
+    paintTools.hidden=false;previewStatus.hidden=true;fitPart.hidden=false;
     painter.mount(paintTools,state=>{if(currentEntry())updatePaint(state);});
    }
    if(item.scopeIds&&scopeSource){const review=exportScopeReview(scopeSource(),item.scopeIds,parts,loaded.scopePlacement);parts=review.parts;loadedDetail=[loadedDetail,review.summary].filter(Boolean).join(' ');rows=(rows||[]).map(row=>({...row,detail:[row.detail,review.hiddenIncluded.includes(row.id)?'非表示ですが保存されます':''].filter(Boolean).join(' ／ ')}));if(review.excluded.length){const h=document.createElement('h4');h.textContent='保存しない部品';excluded.append(h);for(const row of review.excluded){const p=document.createElement('p');p.dataset.excludedBody=row.id;p.textContent=row.label+'：'+row.reason;excluded.append(p);}}}

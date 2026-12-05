@@ -1,34 +1,21 @@
 import {color3mfPreviewParts} from './color-3mf.js';
 import {colorChoiceLabel,colorChoiceRgb} from './color-choice.js';
-import {colorSurfaceAreas,filamentPalette} from './filament-palette.js';
+import {colorSurfaceAreas} from './filament-palette.js';
+import {createFourColorSettings} from './four-color-settings.js';
 
 export function createFourColorPainter(parts,rows){
  const areas=colorSurfaceAreas(parts.map(p=>({...p,colors:p.faceColors})));
- const names=new Map(rows.map(row=>[row.id,row.label])),sourceColors=new Map(),bodySlots=new Map();
+ const names=new Map(rows.map(row=>[row.id,row.label])),sourceColors=new Map();
  for(const part of parts){
   if(!sourceColors.has(part.id))sourceColors.set(part.id,new Set());
   const shades=sourceColors.get(part.id);
   for(const color of part.faceColors??[part.color])shades.add(color.toLowerCase());
  }
- let limit=4,filaments=[],assignments,palette,selected=null,brush=0,continuous=false;
- const customFilaments=new Map(),sourceSlots=new Map();
- let host,refresh,updateTools;
- function mapSlots(){palette=new Map([...assignments].map(([c,i])=>[c,filaments[i]]));}
- function resetPalette(){
-  const automatic=filamentPalette(areas,limit);
-  filaments=[...new Set(automatic.values())];
-  // Reserve editable swatches for painting a model with fewer source colours than the limit.
-  for(const extra of ['#ffffff','#202020','#cd5146','#4279ae']){
-   if(filaments.length===limit)break;
-   if(!filaments.includes(extra))filaments.push(extra);
-  }
-  assignments=new Map([...automatic].map(([c,dest])=>[c,filaments.indexOf(dest)]));
-  for(const [slot,color] of customFilaments)if(slot<limit)filaments[slot]=color;
-  for(const [color,slot] of sourceSlots)if(slot<limit)assignments.set(color,slot);
-  mapSlots();
- }
- resetPalette();
+ const settings=createFourColorSettings(areas);
+ let selected=null,brush=0,continuous=false,sampling=false,notice='';
+ let host,refresh,updateTools,uiRevision;
  function state(){
+  const {filaments,bodySlots,limit,palette}=settings;
   const bodyColors=new Map(),rowColors=new Map(),used=new Set();
   let changed=false;
   for(const [id,shades] of sourceColors){
@@ -41,17 +28,34 @@ export function createFourColorPainter(parts,rows){
    }
    if(colors.size===1)rowColors.set(id,[...colors][0]);
   }
-  return {palette,bodyColors,rowColors,count:used.size,originalCount:areas.size,bodyCount:sourceColors.size,selected,changed};
+  return {palette,bodyColors,rowColors,count:used.size,originalCount:areas.size,bodyCount:sourceColors.size,selected,changed,sampling};
  }
  function update(){
+  brush=Math.min(brush,settings.limit-1);
+  if(host&&uiRevision!==settings.revision)controls();
   const paint=state();updateTools?.(paint);refresh?.(paint);
  }
- function pick(id){
+ function pick(id,sourceColor){
   selected=sourceColors.has(id)?id:null;
-  if(continuous&&selected!==null)bodySlots.set(selected,brush);
+  notice='';
+  if(selected!==null&&sampling){
+   const shades=sourceColors.get(selected);
+   const color=sourceColor?.toLowerCase()??(shades.size===1?[...shades][0]:null);
+   if(!shades.has(color))notice='この部品には複数の元色があります。残したい面をクリックしてください。';
+   else if(settings.lockedSlots.has(color))notice=colorChoiceLabel(color)+' は固定済みです。';
+   else if(settings.lockedSlots.size===settings.limit)notice='固定する色が上限に達しました。固定色を1つ解除すると追加できます。';
+   else{settings.pin(color);notice=colorChoiceLabel(color)+' を固定しました。';}
+  }else if(continuous&&selected!==null)settings.paint(selected,brush);
   update();
  }
+ function travel(forward){notice='';settings.travel(forward);update();}
  function controls(){
+  const {filaments,limit,assignments,lockedSlots}=settings;
+  const oldDetails=host.querySelector('details'),wasOpen=oldDetails?.open;
+  const oldGrid=host.querySelector('.four-color-assignments');
+  const oldCount=oldGrid?.querySelectorAll('select').length??0,scroll=oldGrid?.scrollTop??0;
+  const active=host.contains(document.activeElement)?document.activeElement:null;
+  uiRevision=settings.revision;
   const panel=document.createElement('div');panel.className='four-color-panel';
   const toolbar=document.createElement('div');toolbar.className='four-color-brushes';
   toolbar.setAttribute('role','group');toolbar.setAttribute('aria-label','ボディーを塗る色');
@@ -62,7 +66,7 @@ export function createFourColorPainter(parts,rows){
    button.onclick=()=>{
     brush=i;
     if(selected===null)continuous=true;
-    if(!continuous)bodySlots.set(selected,i);
+    if(!continuous)settings.paint(selected,i);
     update();
    };
    toolbar.append(button);return button;
@@ -71,63 +75,92 @@ export function createFourColorPainter(parts,rows){
   repeat.type='checkbox';repeat.id='four-color-repeat';repeat.onchange=()=>{continuous=repeat.checked;update();};
   repeatLabel.append(repeat,' 同じ色で続けて塗る');
   const resetBody=document.createElement('button');resetBody.type='button';resetBody.id='four-color-reset-body';
-  resetBody.textContent='この部品を自動配色に戻す';resetBody.onclick=()=>{bodySlots.delete(selected);update();};
-  toolbar.append(repeatLabel,resetBody);
+  resetBody.textContent='この部品を自動配色に戻す';resetBody.onclick=()=>{settings.paint(selected,undefined);update();};
+  const undo=document.createElement('button'),redo=document.createElement('button');
+  undo.type=redo.type='button';undo.id='four-color-undo';redo.id='four-color-redo';
+  undo.textContent='取り消し';redo.textContent='やり直し';undo.title='直前の着色を取り消す（Ctrl+Z）';redo.title='着色をやり直す（Ctrl+Y）';
+  undo.onclick=()=>travel(false);redo.onclick=()=>travel(true);
+  toolbar.append(repeatLabel,resetBody,undo,redo);
+  const pins=document.createElement('div');pins.className='four-color-pins';
+  const sample=document.createElement('button');sample.type='button';sample.id='four-color-sample';
+  sample.onclick=()=>{sampling=!sampling;notice='';update();};
+  const count=document.createElement('span');count.textContent='固定色 '+lockedSlots.size+' / '+limit;
+  pins.append(sample,count);
+  for(const [color,slot] of lockedSlots){
+   const remove=document.createElement('button'),chip=document.createElement('span');
+   remove.type='button';remove.dataset.releaseColor=color;remove.setAttribute('aria-label',colorChoiceLabel(color)+' の固定を解除');
+   chip.className='four-color-swatch';chip.style.backgroundColor=colorChoiceRgb(color);
+   remove.append(chip,'色 '+(slot+1)+' ×');remove.title=colorChoiceLabel(color)+' の固定を解除';
+   remove.onclick=()=>{settings.unpin(color);notice='';update();};pins.append(remove);
+  }
   const status=document.createElement('p');status.id='four-color-paint-status';status.setAttribute('role','status');
-  panel.append(toolbar,status);
+  panel.append(toolbar,pins,status);
   updateTools=paint=>{
    const active=continuous?brush:filaments.indexOf(paint.rowColors.get(selected));
    buttons.forEach((button,i)=>{
-    button.setAttribute('aria-pressed',String(i===active));
+    button.setAttribute('aria-pressed',String(!sampling&&i===active));button.disabled=sampling;
     button.firstChild.style.backgroundColor=colorChoiceRgb(filaments[i]);
     button.title='色 '+(i+1)+' · '+colorChoiceLabel(filaments[i]);
    });
-   repeat.checked=continuous;resetBody.disabled=!bodySlots.has(selected);
+   repeat.checked=continuous;repeat.disabled=sampling;resetBody.disabled=sampling||!settings.bodySlots.has(selected);
+   undo.disabled=!settings.canUndo;redo.disabled=!settings.canRedo;
+   sample.setAttribute('aria-pressed',String(sampling));sample.textContent=sampling?'着色に戻る':'元の色を拾う';
    const name=selected===null?'':'「'+names.get(selected)+'」';
-   const slot=bodySlots.has(selected)?Math.min(bodySlots.get(selected),limit-1):undefined;
+   const slot=settings.bodySlots.has(selected)?Math.min(settings.bodySlots.get(selected),limit-1):undefined;
    const painted=slot!==undefined?name+'を色 '+(slot+1)+' で着色。':'';
-   if(continuous)status.textContent=(painted||name)+' 色 '+(brush+1)+' を塗る部品をクリックしてください。';
+   if(sampling)status.textContent=(notice?notice+' ':'')+'元の配色を表示中です。残したい面をクリックし、終わったら「着色に戻る」を押してください。';
+   else if(continuous)status.textContent=(painted||name)+' 色 '+(brush+1)+' を塗る部品をクリックしてください。';
    else status.textContent=painted||(name?name+'の色を選んでください。':'プレビューの部品をクリックして、塗る色を選んでください。');
   };
   const limitLabel=document.createElement('label'),limitSelect=document.createElement('select');
   limitSelect.id='four-color-limit';
-  for(let n=1;n<=4;n++)limitSelect.add(new Option(n+'色',String(n)));
+  for(let n=1;n<=4;n++){const option=new Option(n+'色',String(n));option.disabled=n<lockedSlots.size;limitSelect.add(option);}
   limitSelect.value=String(limit);limitLabel.append('色数の上限 ',limitSelect);
-  limitSelect.onchange=()=>{
-   limit=Number(limitSelect.value);resetPalette();
-   brush=Math.min(brush,limit-1);controls();update();
-  };
+  limitSelect.onchange=()=>{settings.setLimit(Number(limitSelect.value));notice='';update();};
   const details=document.createElement('details'),summary=document.createElement('summary'),grid=document.createElement('div');
   summary.textContent='パレットの色と元の色の割り当て（'+areas.size+'色）';grid.className='four-color-assignments';
   const slots=document.createElement('div');slots.className='four-color-slots';details.append(summary,slots,grid);
-  const selects=[];
   const slotLabel=i=>(i+1)+' · '+colorChoiceLabel(filaments[i]);
   for(const [i,color] of filaments.entries()){
    const label=document.createElement('label'),input=document.createElement('input');
    input.type='color';input.value=colorChoiceRgb(color);input.setAttribute('aria-label','変換先の色 '+(i+1));
    label.append('色 '+(i+1)+' ',input);slots.append(label);
-   input.onchange=()=>{filaments[i]=input.value;customFilaments.set(i,input.value);for(const select of selects)select.options[i].textContent=slotLabel(i);mapSlots();update();};
+   input.disabled=lockedSlots.has(color)&&lockedSlots.get(color)===i;
+   input.onchange=()=>{settings.setFilament(i,input.value);update();};
   }
-  const cursor=assignments.entries(),more=document.createElement('button');more.type='button';more.hidden=true;
+  const cursor=assignments.entries(),more=document.createElement('button');more.type='button';more.hidden=true;let shown=0;
   function showMore(){
-   const list=document.createDocumentFragment(),end=Math.min(selects.length+50,assignments.size);
-   while(selects.length<end){
+   const list=document.createDocumentFragment(),end=Math.min(shown+50,assignments.size);
+   while(shown<end){
     const [color,slot]=cursor.next().value;
     const label=document.createElement('label'),swatch=document.createElement('span'),select=document.createElement('select');
     swatch.className='four-color-swatch';swatch.style.backgroundColor=colorChoiceRgb(color);
     select.setAttribute('aria-label',colorChoiceLabel(color)+' の変換先');
     filaments.forEach((_,i)=>select.add(new Option(slotLabel(i),String(i))));select.value=String(slot);
-    select.onchange=()=>{const slot=Number(select.value);assignments.set(color,slot);sourceSlots.set(color,slot);mapSlots();update();};
-    selects.push(select);label.append(swatch,colorChoiceLabel(color),' → ',select);list.append(label);
+    select.disabled=lockedSlots.has(color);
+    select.onchange=()=>{settings.assign(color,Number(select.value));update();};
+    const row=document.createElement('div'),pin=document.createElement('button');
+    pin.type='button';pin.dataset.pinColor=color;pin.textContent=select.disabled?'固定中':'固定';
+    pin.setAttribute('aria-label',colorChoiceLabel(color)+' を固定');pin.setAttribute('aria-pressed',String(select.disabled));
+    pin.disabled=!select.disabled&&lockedSlots.size===limit;
+    pin.onclick=()=>{if(lockedSlots.has(color))settings.unpin(color);else settings.pin(color);notice='';update();};
+    shown++;label.append(swatch,colorChoiceLabel(color),' → ',select);row.append(label,pin);list.append(row);
    }
-   grid.append(list);more.hidden=selects.length===assignments.size;more.textContent='次の'+Math.min(50,assignments.size-selects.length)+'色を表示';
+   grid.append(list);more.hidden=shown===assignments.size;more.textContent='次の'+Math.min(50,assignments.size-shown)+'色を表示';
   }
-  more.onclick=showMore;details.append(more);details.ontoggle=()=>{if(details.open&&!selects.length)showMore();};
+  more.onclick=showMore;details.append(more);details.ontoggle=()=>{if(details.open&&!shown)showMore();};
   const restore=document.createElement('button');restore.type='button';restore.textContent='全体を自動配色に戻す';
-  restore.onclick=()=>{customFilaments.clear();sourceSlots.clear();bodySlots.clear();resetPalette();continuous=false;controls();update();};details.append(restore);
-  panel.append(limitLabel,details);host.replaceChildren(panel);updateTools(state());
+  restore.onclick=()=>{settings.reset();continuous=false;sampling=false;notice='';update();};details.append(restore);
+  details.open=!!wasOpen;
+  if(wasOpen||oldCount)do{showMore();}while(shown<Math.min(oldCount,assignments.size));
+  panel.append(limitLabel,details);host.replaceChildren(panel);grid.scrollTop=scroll;
+  if(active){
+   const label=active.getAttribute('aria-label');
+   const replacement=active.id?document.getElementById(active.id):label?host.querySelector('[aria-label="'+CSS.escape(label)+'"]'):null;
+   (replacement??sample).focus({preventScroll:true});
+  }
  }
- return {pick,state,mount(element,onChange){host=element;refresh=onChange;controls();}};
+ return {pick,state,travel,mount(element,onChange){host=element;refresh=onChange;controls();updateTools(state());}};
 }
 
 export function fourColorEntry({label,read,apply}){

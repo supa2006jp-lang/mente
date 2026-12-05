@@ -1002,6 +1002,11 @@ button.form-control-point.invalid { background:#bc2634; }
 .four-color-brushes button[data-paint-slot]{display:inline-flex;gap:.4rem;align-items:center;padding:.4rem .65rem}
 .four-color-brushes button[data-paint-slot][aria-pressed=true]{outline:2px solid var(--accent,#32b7c9);outline-offset:1px}
 .four-color-brushes .four-color-swatch{width:1.15rem;height:1.15rem}
+.four-color-pins{grid-column:1/-1;display:flex;align-items:center;flex-wrap:wrap;gap:.4rem}
+.four-color-pins>span{font-size:.86rem}
+.four-color-pins button[data-release-color]{display:inline-flex;align-items:center;gap:.35rem}
+.four-color-pins button[aria-pressed=true],.four-color-assignments button[aria-pressed=true]{background:#14556a;border-color:#42bed0;color:#fff}
+.four-color-assignments>div{display:flex;align-items:center;flex-wrap:wrap;gap:.4rem}
 #export-dialog .four-color-brushes label,#export-dialog .four-color-panel>label{display:inline-flex;align-items:center;gap:.35rem;margin:0;width:auto;white-space:nowrap}
 #export-dialog .four-color-brushes input[type=checkbox]{flex:none;width:1rem;height:1rem;margin:0;padding:0}
 #export-dialog #four-color-limit{width:auto;margin:0}

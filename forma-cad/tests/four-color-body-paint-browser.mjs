@@ -6,6 +6,7 @@ import {BoxGeometry} from 'three';
 import {unzipSync,strFromU8} from 'three/addons/libs/fflate.module.js';
 import {chromium} from 'playwright';
 import {decodeProjectDocument} from '../src/project-codec.js';
+import {facePaintReference} from '../src/body-face-paint.js';
 
 const dist=path.resolve('dist'),types={'.js':'text/javascript','.json':'application/json','.html':'text/html;charset=utf-8','.css':'text/css','.wasm':'application/wasm'};
 const server=http.createServer(async(req,res)=>{
@@ -46,6 +47,8 @@ try{
  const rowColor=id=>page.locator('[data-export-part="'+id+'"]').evaluate(el=>el.style.getPropertyValue('--part-color'));
  const selected=()=>page.locator('#export-viewport').getAttribute('data-selected-part');
  const confirm=page.locator('#export-confirm'),repeat=page.locator('#four-color-repeat');
+ const fitPart=page.locator('#export-preview-selected'),sample=page.locator('#four-color-sample');
+ const undoPaint=page.locator('#four-color-undo'),redoPaint=page.locator('#four-color-redo');
  const selectTop=async x=>{
   const canvas=page.locator('#export-viewport canvas');await canvas.scrollIntoViewIfNeeded();
   const b=await canvas.boundingBox();await page.mouse.click(b.x+b.width*(.5+.8*x/56),b.y+b.height/2);
@@ -68,6 +71,8 @@ try{
   if(shift)await page.keyboard.up('Shift');
  }
  await upload();await open();assert(await confirm.isDisabled());
+ assert(await fitPart.isDisabled());assert(await undoPaint.isDisabled());assert(await redoPaint.isDisabled());
+ await page.keyboard.press('Control+z');assert.equal(await page.locator('#body-count').textContent(),'5');
  const slots=await page.locator('.four-color-slots input').evaluateAll(list=>list.map(x=>x.value));
  assert.equal(new Set(slots).size,4);
  // A pan also changes pixels. Verify that the camera actually leaves the named orientation during an orbit.
@@ -102,6 +107,12 @@ try{
  for(const key of ['back','left','iso','bottom'])await preset(key);
  await selectTop(-24);assert.equal(await selected(),'back','the bottom view picks the lower body');
  console.log('CAD Shift orbit, direct orbit, pan, zoom, resize and bottom-view picking passed.');
+ await preset('top');await selectTop(-24);const whole=await frame();await fitPart.click();
+ assert(!(await frame()).equals(whole),'fit selected magnifies the off-centre front part');
+ const centerClick=async()=>{await canvas.scrollIntoViewIfNeeded();const b=await canvas.boundingBox();await page.mouse.click(b.x+b.width/2,b.y+b.height/2);};
+ await drag();await choose('end');await centerClick();assert.equal(await selected(),'front','orbit keeps the selected part in the centre');
+ await preset('right');await choose('end');await centerClick();assert.equal(await selected(),'front','named views retain the part pivot');
+ await page.locator('#export-preview-all').click();assert(await fitPart.isDisabled());
  await page.locator('#export-preview-top').click();
  await selectTop(-24);assert.equal(await selected(),'front');
  const frontBefore=await sampleTop(-24),otherBefore=await sampleTop(-8);
@@ -111,6 +122,9 @@ try{
  await page.locator('#four-color-reset-body').click();assert.equal(await rowColor('middle'),base);await swatch(2).click();
  await repeat.check();await swatch(3).click();await selectTop(8);await selectTop(24);
  assert.equal(await rowColor('middle'),slots[2]);assert.equal(await rowColor('next'),slots[3]);assert.equal(await rowColor('end'),slots[3]);
+ await page.keyboard.press('Control+z');assert.equal(await rowColor('end'),base);assert.equal(await rowColor('next'),slots[3]);
+ await undoPaint.click();assert.equal(await rowColor('next'),base);
+ await page.keyboard.press('Control+y');assert.equal(await rowColor('next'),slots[3]);await redoPaint.click();assert.equal(await rowColor('end'),slots[3]);
  const b=await canvas.boundingBox(),x=b.x+b.width*(.5+.8*(-8)/56),y=b.y+b.height/2;
  await page.mouse.move(x,y);await page.mouse.down();await page.mouse.move(x+60,y+30,{steps:5});await page.mouse.move(x,y,{steps:5});await page.mouse.up();
  assert.equal(await selected(),'end');assert.equal(await rowColor('middle'),slots[2]);
@@ -144,5 +158,41 @@ try{
  assert.deepEqual(result,{'Part back':slots[1],'Part front':base,'Part middle':slots[2],'Part next':base,'Part end':slots[3]});
  await open();assert.match(await page.locator('#export-detail').innerText(),/変換前 1色/);
  await choose('middle');await swatch(3).click();await close();await open();assert.equal(await rowColor('middle'),base);
- assert.deepEqual(errors,[]);console.log('Bambu export preserved five bodies, four per-body filament assignments and the source model.');
+ console.log('Bambu export preserved five bodies, four per-body filament assignments and the source model.');
+ await close();
+ const reflectors=structuredClone(data),part=reflectors.features[0],orange='#ec6518',red='#bc250b',yellow='#e6ac21';
+ part.bodyColors={back:'#183121',front:red,middle:'#7e6644',next:'#494a46',end:yellow};
+ const g=new BoxGeometry(8,8,6);g.translate(-8,0,3);
+ part.bodyFaceColors={middle:[{...facePaintReference(g,[{start:24,count:6}]),color:orange}]};
+ await upload({name:'reflectors.forma.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(reflectors))});
+ async function reserveReflectors(bambu){
+  await open(bambu);await preset('top');await sample.click();
+  await choose('front');await choose('end');await choose('middle');
+  assert.equal(await page.locator('[data-release-color]').count(),2);
+  assert.match(await page.locator('#four-color-paint-status').textContent(),/複数の元色/);
+  if(bambu){
+   await canvas.scrollIntoViewIfNeeded();const b=await canvas.boundingBox();
+   await page.mouse.click(b.x+b.width/2-8*Math.min(b.width,b.height)/225,b.y+b.height/2);
+  }else await selectTop(-8);
+  assert.deepEqual(new Set(await page.locator('[data-release-color]').evaluateAll(bs=>bs.map(b=>b.dataset.releaseColor))),new Set([red,yellow,orange]));
+  await page.keyboard.press('Control+z');assert.equal(await page.locator('[data-release-color]').count(),2);
+  await page.keyboard.press('Control+Shift+z');assert.equal(await page.locator('[data-release-color]').count(),3);
+  assert(await page.locator('#four-color-limit option[value="2"]').evaluate(option=>option.disabled));
+  await sample.click();assert.equal(await rowColor('front'),red);assert.equal(await rowColor('end'),yellow);
+  assert.equal(await rowColor('back'),await rowColor('next'));
+ }
+ await reserveReflectors(true);const printFile=page.waitForEvent('download');await confirm.click();
+ const packed=unzipSync(await readFile(await(await printFile).path()));
+ const palette=JSON.parse(strFromU8(packed['Metadata/project_settings.config'])).filament_colour.map(c=>c.toLowerCase());
+ const xml=strFromU8(packed['3D/3dmodel.model']);
+ const meshColors=name=>{
+  const block=xml.match(new RegExp('<object\\b[^>]*name="Part '+name+'"[^>]*>([\\s\\S]*?)<\\/object>'))[1];
+  return new Set([...block.matchAll(/\bp1="(\d+)"/g)].map(m=>palette[Number(m[1])]));
+ };
+ assert.equal(palette.length,4);assert.deepEqual(meshColors('front'),new Set([red]));assert.deepEqual(meshColors('end'),new Set([yellow]));
+ const other=meshColors('back');assert.deepEqual(meshColors('next'),other);assert.equal(other.size,1);
+ assert.deepEqual(meshColors('middle'),new Set([orange,...other]));
+ await reserveReflectors(false);await confirm.click();await open();assert.match(await page.locator('#export-detail').innerText(),/変換前 4色/);
+ assert.equal(await rowColor('front'),red);assert.equal(await rowColor('end'),yellow);
+ assert.deepEqual(errors,[]);console.log('Part-centred orbit, per-stroke undo/redo, and three original reflector colours on bodies and faces passed in the model and Bambu 3MF.');
 }finally{await browser.close();server.closeAllConnections();server.close();}

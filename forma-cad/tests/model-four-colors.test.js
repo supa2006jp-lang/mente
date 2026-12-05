@@ -7,6 +7,7 @@ import {facePaintReference,prepareBodyPaint,trianglePaintColors} from '../src/bo
 import {color3mfPreviewParts,packColor3mf,prepareColor3mfParts} from '../src/color-3mf.js';
 import {colorSurfaceAreas,filamentPalette,remapPartColors} from '../src/filament-palette.js';
 import {applyModelPalette,modelColorSources} from '../src/model-four-colors.js';
+import {createFourColorSettings} from '../src/four-color-settings.js';
 import {colorQrGeometry} from '../src/qr-code-display.js';
 import {setVolumeDisplay} from '../src/volume-color-view.js';
 
@@ -16,6 +17,39 @@ function box(id,color,x){
  return {kind:'cadop',id,name:id,remove:[],outputs:[output],bodyNames:{[id]:id},bodyColors:{[id]:color}};
 }
 function geometry(o){return new BufferGeometry().setAttribute('position',new Float32BufferAttribute(o.vertices,3)).setIndex(o.triangles);}
+test('reserving three reflector colours leaves one filament for every other source, even on a painted face',()=>{
+ const inks=['#c83224','#e87726','transparent:#f2cb88'],other=['#171717','#616161','#a8a8a8'];
+ const areas=new Map([...inks,...other].map((c,i)=>[c,i<3?1:40+i]));
+ const s=createFourColorSettings(areas);
+ for(const color of inks)s.pin(color);
+ for(const color of inks)assert.equal(s.palette.get(color),color);
+ assert.equal(new Set(other.map(c=>s.palette.get(c))).size,1);
+ assert.equal(new Set(s.palette.values()).size,4);
+ const normal=s.palette.get(other[0]);assert(!inks.includes(normal));
+ s.setLimit(2);assert.equal(s.limit,4);
+ s.setLimit(3);assert.deepEqual(new Set(s.palette.values()),new Set(inks));
+ s.travel(false);assert.equal(s.palette.get(other[0]),normal);
+ s.pin(other[0]);s.pin(other[1]);assert.equal(s.lockedSlots.size,4);
+ s.setFilament(s.lockedSlots.get(inks[2]),'#000000');s.assign(inks[2],0);
+ assert.equal(s.palette.get(inks[2]),inks[2]);assert.equal(s.filaments.length,4);
+ s.travel(false);assert.equal(s.lockedSlots.size,3);
+ s.unpin(inks[1]);s.travel(false);assert.equal(s.palette.get(inks[1]),inks[1]);
+});
+test('each brush stroke has its own undo, including overrides, palette edits, reset and redo branching',()=>{
+ const s=createFourColorSettings(new Map([['#112233',8],['#aa4400',4]]));
+ const automatic=new Map(s.palette);
+ s.paint('left',1);s.paint('right',2);s.paint('right',2);s.paint('right',3);
+ s.travel(false);assert.equal(s.bodySlots.get('right'),2);
+ s.travel(false);assert.deepEqual([...s.bodySlots],[['left',1]]);
+ s.travel(true);assert.equal(s.bodySlots.get('right'),2);
+ s.paint('left',undefined);assert.equal(s.canRedo,false);s.travel(false);assert.equal(s.bodySlots.get('left'),1);
+ s.assign('#aa4400',2);s.setFilament(2,'#bb8866');assert.equal(s.palette.get('#aa4400'),'#bb8866');
+ s.pin('#aa4400');assert.equal(s.palette.get('#aa4400'),'#aa4400');
+ s.reset();assert.deepEqual(s.palette,automatic);assert.equal(s.bodySlots.size,0);
+ s.travel(false);assert.equal(s.lockedSlots.size,1);assert.equal(s.bodySlots.get('right'),2);
+ s.travel(false);assert.equal(s.palette.get('#aa4400'),'#bb8866');
+ s.travel(true);s.travel(true);assert.equal(s.canRedo,false);assert.equal(s.bodySlots.size,0);
+});
 function read(features,ids=features.map(f=>f.id)){
  const meshes=new Map(),styles=bodyAppearances(features),faces=faceColorsByBody(features);
  for(const f of features){

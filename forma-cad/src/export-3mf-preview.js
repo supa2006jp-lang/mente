@@ -3,6 +3,7 @@ import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
 import {fitSelectionBox} from './selection-view.js';
 import {colorChoiceRgb} from './color-choice.js';
 import {mappedColor} from './filament-palette.js';
+import {meshBounds} from './export-repair-comparison.js';
 
 const directions={
  iso:new THREE.Vector3(1,-1,.85).normalize(),front:new THREE.Vector3(0,-1,0),back:new THREE.Vector3(0,1,0),
@@ -31,7 +32,8 @@ export function createExport3mfPreview(viewport,onPick=()=>{},onDirectionChange)
  const light=new THREE.DirectionalLight(0xffffff,1.8);
  light.position.set(-2,-3,5);scene.add(light);
  let renderer,controls,grid,frame=0,focusId=null,pointerDown,pendingFit=null,reportedView;
- let width=0,height=0;
+ let width=0,height=0,framedId=null;
+ const partBounds=new Map(),originalColors=new Map();
  let pickBodies=false,previousPalette=null;
  const marker=new THREE.Box3Helper(new THREE.Box3(),0x06778f);
  marker.visible=false;scene.add(marker);
@@ -62,10 +64,11 @@ export function createExport3mfPreview(viewport,onPick=()=>{},onDirectionChange)
   if(!ids.size)return;
   if(!sizeCanvas()){pendingFit=direction;return;}
   pendingFit=null;
-  bounds.getCenter(target);
+  const box=partBounds.get(framedId)??bounds;
+  box.getCenter(target);
   camera.position.copy(target).add(direction);
   camera.lookAt(target);
-  controls.target.copy(fitSelectionBox(camera,bounds,width,height));
+  controls.target.copy(fitSelectionBox(camera,box,width,height,framedId===null?1:.0001));
   controls.update();schedule();
  }
  function resize(){
@@ -74,7 +77,7 @@ export function createExport3mfPreview(viewport,onPick=()=>{},onDirectionChange)
  }
  function cameraState(){
   if(!ids.size||pendingFit)return null;
-  return {bounds:bounds.clone(),position:camera.position.clone(),target:controls.target.clone(),zoom:camera.zoom};
+  return {bounds:bounds.clone(),framedId,framedBounds:partBounds.get(framedId)?.clone(),position:camera.position.clone(),target:controls.target.clone(),zoom:camera.zoom};
  }
  function init(){
   if(renderer)return;
@@ -110,14 +113,17 @@ export function createExport3mfPreview(viewport,onPick=()=>{},onDirectionChange)
    ray.setFromCamera(new THREE.Vector2((event.clientX-rect.left)*2/rect.width-1,1-(event.clientY-rect.top)*2/rect.height),camera);
    const hit=ray.intersectObjects(objects.children.filter(({visible,userData:d})=>
     visible&&(pickBodies?!d.ghost&&!d.overlay&&!d.autoFace:d.autoFace)),false)[0];
-   if(hit)onPick(hit.object.userData.id);
+   if(hit){
+    const {id,shades,base}=hit.object.userData;
+    onPick(id,shades?.[hit.faceIndex]??base);
+   }
    else if(pickBodies)onPick(null);
   });
   new ResizeObserver(resize).observe(viewport);
  }
  function clear(){
   cancelAnimationFrame(frame);frame=0;
-  ids.clear();bounds.makeEmpty();focusId=null;pointerDown=null;
+  ids.clear();partBounds.clear();bounds.makeEmpty();focusId=null;framedId=null;pointerDown=null;
   pickBodies=false;previousPalette=null;marker.visible=false;pendingFit=null;reportedView=undefined;
   delete viewport.dataset.selectedPart;
   for(const mesh of [...objects.children]){
@@ -152,7 +158,8 @@ export function createExport3mfPreview(viewport,onPick=()=>{},onDirectionChange)
   schedule();
  }
  function view(name='iso'){fit(directions[name===true?'top':name]??directions.iso);}
- function recolor(palette,bodyColors){
+ function recolor(palette,bodyColors,showOriginal=false){
+  if(showOriginal){palette=originalColors;bodyColors=originalColors;}
   for(const mesh of objects.children){
    const d=mesh.userData;
    if(d.ghost||d.overlay||d.autoFace)continue;
@@ -181,7 +188,13 @@ export function createExport3mfPreview(viewport,onPick=()=>{},onDirectionChange)
      const colors=new THREE.BufferAttribute(new Float32Array(triangles.length*3),3);
      fillFaceColors(colors,faceColors);geometry.setAttribute('color',colors);
     }
-    geometry.computeBoundingBox();
+    if(paint&&!ghost&&!overlay&&!autoFace){
+     // A repaired 3MF can give several body ranges the same vertex buffer.
+     const {lo,hi}=meshBounds({vertices,triangles});
+     geometry.boundingBox=new THREE.Box3(new THREE.Vector3(...lo),new THREE.Vector3(...hi));
+     if(!partBounds.has(id))partBounds.set(id,new THREE.Box3());
+     partBounds.get(id).union(geometry.boundingBox);
+    }else geometry.computeBoundingBox();
     const material=autoFace?new THREE.MeshBasicMaterial({color,side:THREE.DoubleSide,transparent:true,depthWrite:false,depthTest:false}):
      new THREE.MeshStandardMaterial({color:faceColors?0xffffff:colorChoiceRgb(color),vertexColors:!!faceColors,roughness:.77,side:THREE.DoubleSide});
     const mesh=new THREE.Mesh(geometry,material);mesh.userData={id,overlay,autoFace,ghost,base:color,shades:paint?faceColors:null};objects.add(mesh);
@@ -203,7 +216,9 @@ export function createExport3mfPreview(viewport,onPick=()=>{},onDirectionChange)
     bounds.expandByPoint(new THREE.Vector3(0,0,0));bounds.expandByPoint(new THREE.Vector3(plateSize,plateSize,0));
    }
    camera.far=Math.max(2000,bounds.getSize(target).length()*6);
-   if(previous&&previous.bounds.equals(bounds)){
+   if(partBounds.has(previous?.framedId))framedId=previous.framedId;
+   const sameFrame=previous?.framedId==null||(framedId!==null&&previous.framedBounds?.equals(partBounds.get(framedId)));
+   if(previous&&previous.bounds.equals(bounds)&&sameFrame){
     sizeCanvas();camera.position.copy(previous.position);controls.target.copy(previous.target);
     camera.zoom=previous.zoom;camera.updateProjectionMatrix();controls.update();
    }else if(previous)fit(previous.position.clone().sub(previous.target).normalize());
@@ -213,5 +228,8 @@ export function createExport3mfPreview(viewport,onPick=()=>{},onDirectionChange)
    clear();return false;
   }
  }
- return {show,clear,focus,fit,view,cameraState,recolor,has:id=>ids.has(id),get focused(){return focusId;}};
+ return {show,clear,focus,view,cameraState,recolor,has:id=>ids.has(id),get focused(){return focusId;},
+  fit(){framedId=null;fit();},
+  fitSelected(){if(partBounds.has(focusId)){framedId=focusId;fit();}}
+ };
 }
