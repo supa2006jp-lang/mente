@@ -1,5 +1,5 @@
 // The app shell is safe to cache. User records stay in IndexedDB/localStorage.
-const APP_BUILD = '20261205-maintenance61';
+const APP_BUILD = '20261206-maintenance62';
 const CACHE_NAME = 'maintenance-next-static-' + APP_BUILD;
 const CACHE_PREFIX = 'maintenance-next-static-';
 const SHELL_FILES = [
@@ -30,11 +30,11 @@ const SHELL_FILES = [
     './app-calendar.js?v=20261205-maintenance58',
     './app-calendar-details.js?v=20261205-maintenance58',
     './app-shift-notebook-editor.js?v=20261129-ledger6',
-    './app-calendar-support.js?v=20261205-maintenance59',
+    './app-calendar-support.js?v=20261206-maintenance62',
     './app-departments.js?v=20261205-maintenance59',
     './app-machines.js?v=20261205-maintenance59',
-    './app-maintenance-forms.js?v=20261205-maintenance60',
-    './app-history.js?v=20261205-maintenance61',
+    './app-maintenance-forms.js?v=20261206-maintenance62',
+    './app-history.js?v=20261206-maintenance62',
     './app-analysis-dashboard.js?v=20261205-maintenance55',
     './app-ranking-guides.js?v=20261205-maintenance61',
     './app-tips.js?v=20261115-five1',
@@ -52,7 +52,7 @@ const SHELL_FILES = [
     './assets/vendor/ffmpeg/0.11.6/ffmpeg.min.js',
     './assets/vendor/ffmpeg/0.11.6/046d0074eee1d99a674a.js',
     './app-dom-actions.js',
-    './app-edit-safety.js?v=20261205-maintenance58',
+    './app-edit-safety.js?v=20261206-maintenance62',
     './app-image-edit-workspace.js?v=20261124-palette2',
     './app-boot.js?v=20261205-maintenance61',
     './app-shift-notebook-core.js?v=20261205-maintenance58',

@@ -252,6 +252,7 @@
             <div class="task-cycle-preview muted">
                 開始日と周期を入れると次回予定を確認できます
             </div>
+            <small class="task-cycle-retained" role="status" hidden></small>
             <div class="task-cycle-warning" hidden>
                 <i class="fa-solid fa-triangle-exclamation"></i> <span></span>
             </div>
@@ -329,14 +330,10 @@
         });
     }
 
-    getPartHistoryMachineId(record, owners) {
-        return String(record.machineId ?? '') || owners.get(String(record.taskId ?? ''));
-    }
-
     getMachinePartHistories(machineIds, owners = this.getScheduledTaskOwners()) {
         return (store.activeData.history || [])
             .filter(h => !h.isManualGuide && h.replacedParts?.length &&
-                machineIds.has(this.getPartHistoryMachineId(h, owners)))
+                machineIds.has(this.getHistoryMachineId(h, owners)))
             .sort((a, b) => new Date(b.date || '') - new Date(a.date || ''));
     }
 
@@ -470,7 +467,7 @@
                 ${rows.length ? `
                     <div class="machine-part-history-list">
                         ${rows.map(({ h, p }) => {
-                            const machine = this.getHistoryMachine(h, machineById.get(this.getPartHistoryMachineId(h, owners)) || null);
+                            const machine = this.getHistoryMachine(h, machineById.get(this.getHistoryMachineId(h, owners)) || null);
                             return `
                                 <article class="machine-part-history-card">
                                     <div class="machine-part-history-top">
@@ -598,6 +595,14 @@
 
         const periodDays = parseInt(periodInput.value) || 0;
         const startDate = startInput.value;
+        const retained = row.querySelector('.task-cycle-retained');
+        if (retained) {
+            const changed = startDate !== startInput.defaultValue || periodInput.value !== periodInput.defaultValue;
+            const task = existing && changed && this.findScheduledTask(row.querySelector('.t-id').value, document.getElementById('f-machine-id')?.value);
+            const dates = task ? this.planTaskScheduleEdit(task, startDate, periodDays)?.dates || [] : [];
+            retained.hidden = dates.length === 0;
+            retained.textContent = dates.length ? `完了済みの予定は元の日付（${dates.join('、')}）に残します。` : '';
+        }
         if (!startDate) {
             preview.textContent = hasContent ? '日程未定' : '開始日を入れると予定日を確認できます';
             preview.className = 'task-cycle-preview muted';
@@ -3703,7 +3708,7 @@
         return String(unit).trim();
     }
 
-    addPartRow(p = null, hidePrice = false) {
+    addPartRow(p = null, hidePrice = false, { historical = false } = {}) {
         p = this.normalizeHistoryPartMeasurement(p);
         const container = document.getElementById('s-parts-container');
         if (!container) return;
@@ -3712,15 +3717,16 @@
         const model = p?.model || '';
         const count = p?.count ?? p?.qty ?? '';
         const unit = p?.unit || '個';
-        const price = p?.price ?? '';
+        const price = p?.price == null || String(p.price).trim() === '' ? '' : p.price;
         const e = (value) => this.escapeHtml(value ?? '');
 
         const row = document.createElement('div');
         row.className = 'part-row';
         row.style = 'display:grid; grid-template-columns: 2fr 2fr 1fr 1.5fr ' + (hidePrice ? '' : '1fr ') + 'auto; gap:8px; margin-bottom:8px;';
         
-        // Existing records keep their saved price. A draft also remembers the user's price choice.
-        row.dataset.priceMode = (p?.useMasterPrice ?? (price === '')) ? 'master' : 'manual';
+        // A reference shown for an unpriced history row stays a reference until the user chooses a price.
+        const defaultMode = historical && price === '' ? 'reference' : 'master';
+        row.dataset.priceMode = p?.priceMode || ((p?.useMasterPrice ?? (price === '')) ? defaultMode : 'manual');
 
         row.innerHTML = `
             <div class="part-master-replace-bar">
@@ -3741,12 +3747,38 @@
                 ? `<input type="hidden" class="p-price" value="${e(price)}">` 
                 : `<input type="number" class="p-price" placeholder="単価（空欄は補完）" min="0" step="any" value="${e(price)}">`}
             <button type="button" class="close-btn" onclick="this.parentElement.remove()"><i class="fa-solid fa-xmark"></i></button>
+            <small class="part-unit-notice" role="status" style="grid-column:1 / -1;" hidden></small>
             <small class="part-row-error" role="status" style="grid-column:1 / -1; color:var(--danger);" hidden></small>
         `;
 
         const nameIn = row.querySelector('.p-name');
         const modelIn = row.querySelector('.p-model');
         const unitIn = row.querySelector('.p-unit');
+        const countIn = row.querySelector('.p-count');
+        const priceInput = row.querySelector('.p-price');
+        const unitNotice = row.querySelector('.part-unit-notice');
+        if (row.dataset.priceMode === 'review') {
+            unitNotice.textContent = '単位変更後の数量と今回の単価を確認してください。';
+            unitNotice.hidden = false;
+        }
+        let previousUnit;
+        const checkUnitChange = () => {
+            const next = unitIn.value;
+            const master = store.getPartMaster(nameIn.value, modelIn.value);
+            // A unit the stock card rejects cannot be saved. Keep the last usable quantity while it is being corrected.
+            if (previousUnit && master && MaintenanceStore.partUnitFactor(next, master.unit) === null) return;
+            if (previousUnit && MaintenanceStore.partUnitFactor(previousUnit, next) === null
+                && (countIn.value !== '' || priceInput.value !== '' || row.dataset.priceMode === 'review')) {
+                countIn.value = '';
+                priceInput.value = '';
+                row.dataset.priceMode = 'review';
+                unitNotice.textContent = `単位が ${previousUnit} から ${next} に変わりました。数量を入力し、今回の単価を入力するか「マスター単価を使う」を選んでください。`;
+                unitNotice.hidden = false;
+                const editor = row.querySelector('details.part-price-editor');
+                if (editor) editor.open = true;
+            }
+            previousUnit = next;
+        };
         let matchedMaster;
         row.setPartUnit = (value, master = store.getPartMaster(nameIn.value, modelIn.value)) => {
             matchedMaster = master;
@@ -3754,6 +3786,7 @@
             const units = new Set(['個', 'g', selected, this.getMaintenancePartUnit(master?.unit ?? value)]);
             unitIn.replaceChildren(...Array.from(units, u => new Option(u, u)));
             unitIn.value = selected;
+            checkUnitChange();
         };
         row.setPartUnit(unit);
         row.validateStockUnit = () => {
@@ -3765,13 +3798,13 @@
                 unitIn.setCustomValidity(error.message);
             }
         };
-        const priceInput = row.querySelector('.p-price');
         let updatePriceLabel = () => {};
         const updatePrice = () => {
-            if (row.dataset.priceMode !== 'master') return;
-            const masterPrice = nameIn.value
-                ? this.getHistoryPartPrice({ name: nameIn.value, model: modelIn.value, unit: unitIn.value }).price : null;
-            priceInput.value = masterPrice ?? '';
+            if (['master', 'reference'].includes(row.dataset.priceMode)) {
+                const masterPrice = nameIn.value
+                    ? this.getHistoryPartPrice({ name: nameIn.value, model: modelIn.value, unit: unitIn.value }).price : null;
+                priceInput.value = masterPrice ?? '';
+            }
             updatePriceLabel();
         };
         const onPriceEdit = () => { row.dataset.priceMode = 'manual'; updatePriceLabel(); };
@@ -3793,8 +3826,14 @@
             label.append(input);
             const note = document.createElement('small'); note.textContent = '無償交換は0を入力。空欄だけマスター単価で補完します。';
             details.append(summary, label, useMaster, note); row.append(details);
-            updatePriceLabel = () => { summary.textContent = input.value === '' ? '今回の単価：未入力（マスターで補完）' : `今回の単価：${Number(input.value).toLocaleString()}円`; };
+            updatePriceLabel = () => {
+                if (row.dataset.priceMode === 'review') summary.textContent = '今回の単価を確認してください';
+                else if (input.value === '') summary.textContent = '今回の単価：未入力（マスターで補完）';
+                else if (row.dataset.priceMode === 'reference') summary.textContent = `参考単価：${Number(input.value).toLocaleString()}円（マスターで補完）`;
+                else summary.textContent = `今回の単価：${Number(input.value).toLocaleString()}円`;
+            };
             details.addEventListener('toggle', updatePriceLabel); updatePriceLabel();
+            if (row.dataset.priceMode === 'review') details.open = true;
         } else { const actions = document.createElement('div'); actions.className = 'part-price-editor'; actions.append(useMaster); row.append(actions); }
         const onPartIdentityInput = () => {
             delete row.partCorrectionSource;
@@ -3805,9 +3844,12 @@
         };
         nameIn.addEventListener('input', onPartIdentityInput);
         modelIn.addEventListener('input', onPartIdentityInput);
-        unitIn.addEventListener('change', row.refreshPartPrice);
+        unitIn.addEventListener('change', () => { checkUnitChange(); row.refreshPartPrice(); });
         const feedback = row.querySelector('.part-row-error');
-        const updateErrors = () => { if (!feedback.hidden) this.validateMaintenancePartRow(row); };
+        const updateErrors = () => {
+            if (countIn.value !== '' && row.dataset.priceMode !== 'review') unitNotice.hidden = true;
+            if (!feedback.hidden) this.validateMaintenancePartRow(row);
+        };
         row.addEventListener('input', updateErrors);
         row.addEventListener('change', updateErrors);
         row.validateStockUnit();
@@ -3832,6 +3874,7 @@
         if (count.validity.badInput || count.validity.rangeUnderflow) countError = '数量は0以上の数値で入力してください。';
         else if (started && count.value === '') countError = '数量を入力してください。';
         count.setCustomValidity(countError);
+        price.setCustomValidity(row.dataset.priceMode === 'review' ? '単位変更後の単価を入力するか「マスター単価を使う」を選んでください。' : '');
         row.validateStockUnit();
         const invalid = [name, count, unit, price].filter(field => !field.validity.valid);
         const feedback = row.querySelector('.part-row-error');
@@ -3857,7 +3900,7 @@
                 model: MaintenanceStore.toHalfWidthLower(row.querySelector('.p-model').value.trim()),
                 count: Number(row.querySelector('.p-count').value),
                 unit: row.querySelector('.p-unit').value,
-                price: price === '' ? null : Number(price)
+                price: price === '' || row.dataset.priceMode === 'reference' ? null : Number(price)
             });
         }
         if (firstInvalid) {
@@ -4781,7 +4824,7 @@
                         (oldRecord.taskId !== originalTask || (oldRecord.scheduledDate || oldRecord.date) !== originalDue)))) {
                         throw new Error('点検予定との結び付きが変わりました。履歴を開き直して確認してください。');
                     }
-                    const sameMachine = String(oldRecord.machineId ?? '') === machineId;
+                    const sameMachine = this.getHistoryMachineId(oldRecord) === machineId;
                     const selectedMachine = store.getMachines(true).find(machine => String(machine.id) === machineId);
                     if (!sameMachine && (!selectedMachine || selectedMachine.deleted)) throw new Error('対象機械を選び直してください。');
                     if (newCategory) store.addMachineCategory(machineCategory);

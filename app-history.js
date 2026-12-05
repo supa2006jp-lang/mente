@@ -57,10 +57,20 @@
             ? 'この予定日は別の履歴で完了として集計します。' : 'この予定日は未完了になります。');
     }
 
-    getHistoryMachine(record, registered = store.getMachines(true).find(m => String(m.id) === String(record.machineId))) {
+    getHistoryMachineId(record, owners) {
+        const id = String(record.machineId ?? '');
+        if (id || record.taskId == null || record.taskId === '') return id;
+        return String((owners ? owners.get(String(record.taskId)) : this.findScheduledTask(record.taskId)?.machineId) ?? '');
+    }
+
+    getHistoryMachine(record, registered, owners) {
+        if (registered === undefined) {
+            const id = this.getHistoryMachineId(record, owners);
+            registered = id && store.getMachines(true).find(machine => String(machine.id) === id);
+        }
         if (registered) return registered;
         if (!record.machineName && !record.machineModel) return null;
-        return { id: record.machineId, name: record.machineName || '不明', model: record.machineModel || '',
+        return { id: this.getHistoryMachineId(record, owners), name: record.machineName || '不明', model: record.machineModel || '',
             category: record.machineCategory || '', lineNo: record.lineNo || '', deleted: true };
     }
 
@@ -69,12 +79,12 @@
         return JSON.stringify(id ? [id] : [record.machineName || '', record.machineModel || '', String(record.lineNo ?? '')]);
     }
 
-    filterHistoryRecordsByLine(records, line, machines = store.getMachines(true)) {
+    filterHistoryRecordsByLine(records, line, machines = store.getMachines(true), owners = this.getScheduledTaskOwners()) {
         if (line === 'all') return records;
         const machinesById = new Map(machines.map(machine => [String(machine.id), machine]));
         return records.filter(record => {
             const recordedLine = String(record.lineNo ?? '');
-            const machineLine = machinesById.get(String(record.machineId))?.lineNo;
+            const machineLine = machinesById.get(this.getHistoryMachineId(record, owners))?.lineNo;
             return (recordedLine || String(machineLine ?? '')) === String(line);
         });
     }
@@ -92,10 +102,12 @@
 
     getHistoryFilterMachines() {
         const machines = new Map(store.getMachines(true).map(m => [String(m.id), m]));
+        const owners = this.getScheduledTaskOwners();
         for (const h of store.activeData.history || []) {
-            if (h.isManualGuide || h.machineId == null || h.machineId === '' || machines.has(String(h.machineId))) continue;
-            const retired = this.getHistoryMachine(h, null);
-            if (retired) machines.set(String(h.machineId), retired);
+            const id = this.getHistoryMachineId(h, owners);
+            if (h.isManualGuide || !id || machines.has(id)) continue;
+            const retired = this.getHistoryMachine(h, null, owners);
+            if (retired) machines.set(id, retired);
         }
         return [...machines.values()];
     }
@@ -221,11 +233,11 @@
         const h = store.activeData.history.find(x => String(x.id) === String(historyId));
         if (!h) return;
 
-        const originalMachineId = String(h.machineId ?? '');
+        const originalMachineId = this.getHistoryMachineId(h);
         const machines = store.getMachines(true).filter(machine => !machine.deleted || String(machine.id) === originalMachineId);
         const hasOriginalMachine = machines.some(machine => String(machine.id) === originalMachineId);
         const scheduledTask = !h.isSudden && h.taskId != null && h.taskId !== ''
-            ? (store.activeData.tasks || []).find(task => String(task.id) === String(h.taskId))
+            ? this.findScheduledTask(h.taskId, originalMachineId)
             : null;
         const scheduledDate = this.getHistoryScheduledDate(h, scheduledTask);
         this._tempPhotos = h.photos ? [...h.photos] : [];
@@ -396,7 +408,7 @@
 
             // Pre-fill parts (Hide price in edit form)
             if (h.replacedParts) {
-                h.replacedParts.forEach(p => this.addPartRow(p, true));
+                h.replacedParts.forEach(p => this.addPartRow(p, true, { historical: true }));
             }
             
             // Photo Handler Setup (Initial render only)
@@ -441,7 +453,7 @@
             this.setupAutoResizeTextareas('#edit-history-form .sudden-detail-textarea');
 
             // Trigger initial suggestions for the selected machine
-            this.onSuddenMachineChange(h.machineId, true, true);
+            this.onSuddenMachineChange(originalMachineId, true, true);
             if (focusTarget) {
                 setTimeout(() => this.focusHistoryEditField(focusTarget), 120);
             }
@@ -835,14 +847,15 @@
         filtered = this.filterHistoryByPeriod(filtered, period, 'history');
         filterSteps.push({ label: period === 'all' ? '期間: 全期間' : `期間: ${document.getElementById('hist-filter-period')?.selectedOptions?.[0]?.textContent || period}`, count: filtered.length });
 
+        const taskOwners = this.getScheduledTaskOwners();
         if (machineId) {
-            filtered = filtered.filter(h => String(h.machineId) === String(machineId));
+            filtered = filtered.filter(h => this.getHistoryMachineId(h, taskOwners) === String(machineId));
             const machine = this.getHistoryFilterMachines().find(m => String(m.id) === String(machineId));
             filterSteps.push({ label: `機械: ${machine?.name || machineId}`, count: filtered.length });
         }
 
         if (lineVal !== 'all') {
-            filtered = this.filterHistoryRecordsByLine(filtered, lineVal);
+            filtered = this.filterHistoryRecordsByLine(filtered, lineVal, store.getMachines(true), taskOwners);
             filterSteps.push({ label: `ライン: ${this.getLineLabel(lineVal)}`, count: filtered.length });
         }
 
@@ -905,8 +918,8 @@
             filterSteps.push({ label: '添付有', count: filtered.length });
         }
         if (guideOnly) {
-            const latest = this.getCurrentHistoryGuideIndex();
-            filtered = filtered.filter(h => this.hasHistoryGuide(h, latest));
+            const latest = this.getCurrentHistoryGuideIndex(taskOwners);
+            filtered = filtered.filter(h => this.hasHistoryGuide(h, latest, taskOwners));
             filterSteps.push({ label: '手順有', count: filtered.length });
         }
 
@@ -1971,7 +1984,8 @@
             return map;
         }, {});
         const collapsedDates = this.collapsedHistoryDates || new Set();
-        const latestGuides = this.getCurrentHistoryGuideIndex();
+        const taskOwners = this.getScheduledTaskOwners();
+        const latestGuides = this.getCurrentHistoryGuideIndex(taskOwners);
         const seenDates = new Set();
         const displayRows = filtered.filter(item => {
             const key = item.date || '';
@@ -1982,7 +1996,7 @@
         this.visibleHistoryIds = displayRows.map(h => String(h.id));
 
         displayRows.forEach((h, index) => {
-            const machine = this.getHistoryMachine(h);
+            const machine = this.getHistoryMachine(h, undefined, taskOwners);
             const tr = document.createElement('tr');
             tr.dataset.historyId = String(h.id);
             const isSameDateAsPrevious = index > 0 && displayRows[index - 1]?.date === h.date;
@@ -2018,7 +2032,7 @@
             }
             tr.style.backgroundColor = rowBg;
 
-            const guideSource = this.getHistoryGuideSource(h, latestGuides);
+            const guideSource = this.getHistoryGuideSource(h, latestGuides, taskOwners);
             const guideBtnClass = guideSource ? (h.isDokatei ? 'guide-dokatei' : (this.isPlannedHistory(h) ? 'guide-periodic' : 'guide-sudden')) : 'guide-none';
             
             const normMName = MaintenanceApp.toFullWidthUpper(machine ? machine.name : '不明');
@@ -2071,7 +2085,7 @@
                                 ${ (h.machineCategory || machine?.category) ? `<span style="font-size:0.65rem; color:var(--text-light); font-weight:800;"><i class="fa-solid fa-tag"></i> ${h.machineCategory || machine.category}</span>` : ''}
                             </div>
                             <div style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis; width:100%; font-weight:700;" title="${normMName}">
-                                <button type="button" class="history-inline-action history-machine-name-filter ${machine && document.getElementById('hist-filter-machine')?.value === String(machine.id) ? 'active' : ''}" onclick="app.toggleMachineFilter('${this.escapeJs(machine?.id || '')}', event)" title="この機械名で抽出">
+                                <button type="button" class="history-inline-action history-machine-name-filter ${machine && document.getElementById('hist-filter-machine')?.value === String(machine.id) ? 'active' : ''}" onclick="app.toggleMachineFilter('${this.escapeJs(machine?.id ?? '')}', event)" title="この機械名で抽出">
                                     ${this.highlightText(normMName, query)}
                                     ${machine && document.getElementById('hist-filter-machine')?.value === String(machine.id) ? ' <i class="fa-solid fa-filter" style="font-size:0.6rem"></i>' : ''}
                                 </button>
@@ -2231,15 +2245,17 @@
         `;
     }
 
-    getHistoryGuideKey(h) {
-        return JSON.stringify([String(h.machineId ?? ''), this.getHistoryDisplayText(h)]);
+    getHistoryGuideKey(h, owners) {
+        const id = this.getHistoryMachineId(h, owners);
+        return id ? JSON.stringify([id, this.getHistoryDisplayText(h)]) : null;
     }
 
-    getCurrentHistoryGuideIndex() {
+    getCurrentHistoryGuideIndex(owners = this.getScheduledTaskOwners()) {
         const latest = new Map();
         for (const h of store.activeData.history || []) {
             if (!h.guide || store.isGuideArchived(h.id)) continue;
-            const key = this.getHistoryGuideKey(h);
+            const key = this.getHistoryGuideKey(h, owners);
+            if (key === null) continue;
             const updated = Date.parse(h.guide.updatedAt) || Date.parse(h.date) || 0;
             const previous = latest.get(key);
             const version = this.getGuideVersionNumber(h.guide);
@@ -2250,13 +2266,14 @@
         return latest;
     }
 
-    getHistoryGuideSource(h, latest) {
+    getHistoryGuideSource(h, latest, owners) {
         if (h.guide && !store.isGuideArchived(h.id)) return h;
-        return (latest || this.getCurrentHistoryGuideIndex()).get(this.getHistoryGuideKey(h))?.record || null;
+        const key = this.getHistoryGuideKey(h, owners);
+        return key === null ? null : (latest || this.getCurrentHistoryGuideIndex(owners)).get(key)?.record || null;
     }
 
-    hasHistoryGuide(h, latest) {
-        return !!this.getHistoryGuideSource(h, latest);
+    hasHistoryGuide(h, latest, owners) {
+        return !!this.getHistoryGuideSource(h, latest, owners);
     }
 
     renderHistoryFilterSummary(filtered, filters, totals = this.getHistoryCostSummary(filtered)) {
@@ -2592,12 +2609,14 @@
     getRelatedHistoryLinksHtml(current) {
         const currentParts = new Set((current.replacedParts || []).map(p => `${p.name || ''}___${p.model || ''}`));
         const currentTitle = MaintenanceStore.toHalfWidthLower(this.getHistoryDisplayText(current));
+        const owners = this.getScheduledTaskOwners();
+        const machineId = this.getHistoryMachineId(current, owners);
         const related = (store.activeData.history || [])
             .filter(h => h.id !== current.id && !h.isManualGuide)
             .map(h => {
                 let score = 0;
                 const reasons = [];
-                if (h.machineId === current.machineId) {
+                if (machineId && this.getHistoryMachineId(h, owners) === machineId) {
                     score += 3;
                     reasons.push('同じ機械');
                 }
@@ -2900,10 +2919,11 @@
     }
 
     getHistoryNeighborNavHtml(current) {
-        const machineId = String(current.machineId ?? '');
+        const owners = this.getScheduledTaskOwners();
+        const machineId = this.getHistoryMachineId(current, owners);
         if (!machineId) return '';
         const timeline = (store.activeData.history || [])
-            .filter(h => !h.isManualGuide && String(h.machineId ?? '') === machineId)
+            .filter(h => !h.isManualGuide && this.getHistoryMachineId(h, owners) === machineId)
             .map(record => ({ record, key: this.getMachineHistorySortKey(record) }))
             .filter(entry => entry.key)
             .sort((a, b) => a.key.localeCompare(b.key));

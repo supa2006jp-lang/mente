@@ -50,7 +50,7 @@
             fields: fields(c.root).map((f, i) => ({ key: fieldKey(f, i), value: ['checkbox', 'radio'].includes(f.type) ? f.checked : f.multiple ? [...f.selectedOptions].map(o => o.value) : f.value })),
             parts: [...c.root.querySelectorAll('#s-parts-container .part-row')].map(row => ({
                 ...Object.fromEntries(['name', 'model', 'count', 'unit', 'price'].map(key => [key, row.querySelector('.p-' + key)?.value || ''])),
-                useMasterPrice: row.dataset.priceMode === 'master'
+                priceMode: row.dataset.priceMode
             })),
             photos: c.type === 'todo' ? [] : clone(window.app?._tempPhotos || []),
             ...(c.shiftSource ? { shiftSource: c.shiftSource } : {})
@@ -119,7 +119,22 @@
                 }
                 c.saving = true;
                 const parts = root.querySelector('#s-parts-container');
-                if (parts) { parts.replaceChildren(); for (const part of existing.state.parts || []) this.addPartRow(part, true); }
+                if (parts) {
+                    const original = type === 'edit-history' && store.activeData.history.find(record => String(record.id) === entity);
+                    parts.replaceChildren();
+                    for (const part of existing.state.parts || []) {
+                        let restored = part;
+                        if (!part.priceMode && part.useMasterPrice && original?.replacedParts) {
+                            // Older drafts stored the displayed reference as a number.
+                            const key = MaintenanceStore.partIdentityKey(part.name, part.model);
+                            const matches = original.replacedParts.filter(item => MaintenanceStore.partIdentityKey(item.name, item.model) === key);
+                            if (matches.length && matches.every(item => String(item.price ?? '').trim() === '')) {
+                                restored = { ...part, priceMode: 'reference' };
+                            }
+                        }
+                        this.addPartRow(restored, true);
+                    }
+                }
                 const values = new Map((existing.state.fields || []).map(f => [f.key, f.value]));
                 // Apply select-dependent fields first, then restore exact values after their handlers run.
                 for (let pass = 0; pass < 2; pass++) fields(root).forEach((f, i) => {

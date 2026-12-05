@@ -5232,6 +5232,204 @@ async function openMaintenanceLedgerFixture(t) {
     return { page, run, seed };
 }
 
+test('maintenance ledger: incompatible part units, historical price sources, legacy machines and schedule collisions', { timeout: 120000 }, async t => {
+    const { page, run, seed } = await openMaintenanceLedgerFixture(t);
+    const days = await run(() => {
+        const midnight = Date.parse(app.getLocalDateString() + 'T00:00:00Z');
+        return [0, 7, 14, 21, 28].map(n => new Date(midnight + n * 86400000).toISOString().slice(0, 10));
+    });
+    const [today, week, fortnight, threeWeeks, month] = days;
+    const history = { date: today, machineId: 'm', isSudden: true, category: 'machine', workers: ['佐藤'], workTime: 10, errorContent: '給油' };
+    const task = { id: 'weekly', machineId: 'm', content: '週次点検', startDate: today, periodDays: 7 };
+
+    await t.test('replacing grams with pieces requires a new quantity and an explicit price before stock changes', async () => {
+        const oil = { name: 'グリス', model: 'g1', unit: 'g', price: 8 };
+        const pack = { name: '給油カートリッジ', model: 'c1', unit: '個', price: 120 };
+        await seed({ partsMaster: [{ ...oil, stock: 950 }, { ...pack, stock: 1000 }],
+            history: [{ ...history, id: 'use', replacedParts: [{ ...oil, count: 50 }] }] });
+        const changed = await run(async () => {
+            app.openHistoryEditForm('use');
+            const row = document.querySelector('#s-parts-container .part-row');
+            const field = name => row.querySelector('.p-' + name);
+            const search = field('master-search');
+            search.value = '給油カートリッジ'; search.dispatchEvent(new Event('input', { bubbles: true }));
+            const confirm = window.confirm;
+            try { window.confirm = () => false; row.querySelector('.part-master-result').click(); }
+            finally { window.confirm = confirm; }
+            const reset = [field('count').value, field('unit').value, field('price').value, row.querySelector('details').open];
+            await app.saveModalData('edit-history');
+            const first = store.activeData.history[0].replacedParts[0].name;
+            field('count').value = '2'; field('count').dispatchEvent(new Event('input', { bubbles: true }));
+            await app.saveModalData('edit-history');
+            const blocked = !field('price').validity.valid && store.getPartMaster('給油カートリッジ', 'c1').stock === 1000;
+            row.querySelector('.part-use-master-price').click();
+            await app.saveModalData('edit-history');
+            const saved = store.activeData.history[0].replacedParts[0];
+            return { reset, first, blocked, saved: [saved.count, saved.unit, saved.price], stock: store.getPartMaster(saved.name, saved.model).stock };
+        });
+        assert.deepEqual(changed, { reset: ['', '個', '', true], first: 'グリス', blocked: true, saved: [2, '個', 120], stock: 998 });
+    });
+
+    await t.test('a note edit and a recovered draft preserve reference prices while a typed zero stays recorded', async () => {
+        const part = { name: '軸受', model: 'a1', unit: '個' };
+        await seed({ partsMaster: [{ ...part, stock: 15, price: 100, priceRaw: '100' }],
+            history: [{ ...history, id: 'cost', replacedParts: [{ ...part, count: 1, price: null }] }] });
+        await run(() => app.openHistoryEditForm('cost'));
+        await page.waitFor("!!document.querySelector('#edit-history-form') && !!document.querySelector('.edit-safety-note')", 'history draft controls');
+        await run(() => {
+            const notes = document.getElementById('e-notes');
+            notes.value = '備考だけ訂正'; notes.dispatchEvent(new Event('input', { bubbles: true }));
+            app.requestCloseModal();
+        });
+        await reloadApp(page, 'unpriced history draft');
+        await run(() => app.openHistoryEditForm('cost'));
+        await page.waitFor("[...document.querySelectorAll('.edit-safety-note button')].some(b => b.textContent === '下書きを復元')", 'saved history draft');
+        const result = await run(async () => {
+            [...document.querySelectorAll('.edit-safety-note button')].find(b => b.textContent === '下書きを復元').click();
+            const label = document.querySelector('.part-price-editor summary').textContent;
+            await app.saveModalData('edit-history');
+            const read = () => store.activeData.history.find(h => h.id === 'cost').replacedParts[0];
+            const saved = read().price;
+            await store.runAtomicSaveBatch(() => Object.assign(store.getPartMaster('軸受', 'a1'), { price: 150, priceRaw: '150' }));
+            const reference = app.getHistoryPartPrice(read());
+            app.openHistoryEditForm('cost');
+            const price = document.querySelector('.p-price');
+            price.value = '0'; price.dispatchEvent(new Event('input', { bubbles: true }));
+            await app.saveModalData('edit-history');
+            return { label, saved, reference, explicit: app.getHistoryPartPrice(read()), notes: store.activeData.history[0].notes };
+        });
+        assert.match(result.label, /参考単価.*100円/);
+        assert.equal(result.saved, null);
+        assert.deepEqual(result.reference, { price: 150, source: 'master' });
+        assert.deepEqual(result.explicit, { price: 0, source: 'record' });
+        assert.equal(result.notes, '備考だけ訂正');
+    });
+
+    await t.test('a draft from the previous build keeps an older unpriced row linked to its master', async () => {
+        const part = { name: '軸受', model: 'a1', unit: '個' };
+        await seed({ partsMaster: [{ ...part, stock: 10, price: 100, priceRaw: '100' }],
+            history: [{ ...history, id: 'legacy-cost', replacedParts: [{ ...part, count: 1 }] }] });
+        await run(() => app.openHistoryEditForm('legacy-cost'));
+        await page.waitFor("!!document.querySelector('.edit-safety-note')", 'history draft controls');
+        await run(() => {
+            const notes = document.getElementById('e-notes');
+            notes.value = '旧版の下書き'; notes.dispatchEvent(new Event('input', { bubbles: true })); app.requestCloseModal();
+            const key = Object.keys(localStorage).find(key => key.startsWith('maintenance-edit-draft-v1:')
+                && JSON.parse(localStorage.getItem(key)).entity === 'legacy-cost');
+            const draft = JSON.parse(localStorage.getItem(key));
+            draft.state.parts[0].useMasterPrice = true;
+            delete draft.state.parts[0].priceMode;
+            localStorage.setItem(key, JSON.stringify(draft));
+            app.openHistoryEditForm('legacy-cost');
+        });
+        await page.waitFor("[...document.querySelectorAll('.edit-safety-note button')].some(b => b.textContent === '下書きを復元')", 'previous-format draft');
+        const result = await run(async () => {
+            [...document.querySelectorAll('.edit-safety-note button')].find(b => b.textContent === '下書きを復元').click();
+            await app.saveModalData('edit-history');
+            const record = store.activeData.history[0];
+            return [record.notes, record.replacedParts[0].price, app.getHistoryPartPrice(record.replacedParts[0]).source];
+        });
+        assert.deepEqual(result, ['旧版の下書き', null, 'master']);
+    });
+
+    await t.test('guide filters and editors share only for a resolved machine and retain the original unassigned guide', async () => {
+        const legacy = { ...history, machineId: null };
+        await seed({ tasks: [task], history: [
+            { ...legacy, id: 'press', machineName: 'プレス機', machineModel: 'P1', guide: { title: 'プレス機専用', text: 'プレス機の手順' } },
+            { ...legacy, id: 'belt', machineName: '搬送機', machineModel: 'B2' },
+            { ...history, id: 'source', guide: { title: '試験機専用', text: '試験機の手順' } },
+            { ...legacy, id: 'linked', taskId: 'weekly' }
+        ] });
+        const result = await run(() => {
+            const byId = id => store.activeData.history.find(h => h.id === id);
+            app.switchView('history'); app.clearCurrentViewSearchAndFilters();
+            document.getElementById('hist-filter-period').value = 'all';
+            document.getElementById('hist-filter-guide').checked = true; app.renderHistory();
+            const ids = [...document.querySelectorAll('#view-history tr[data-history-id]')].map(row => row.dataset.historyId).sort();
+            app.openGuideModal('belt');
+            const unrelated = document.getElementById('g-title').value; app.closeModal();
+            app.openGuideModal('linked');
+            const related = document.getElementById('g-title').value; app.closeModal();
+            return { ids, unrelated, related, sameMachine: app.getRelatedHistoryLinksHtml(byId('belt')).includes('同じ機械') };
+        });
+        assert.deepEqual(result.ids, ['linked', 'press', 'source']);
+        assert.notEqual(result.unrelated, 'プレス機専用');
+        assert.equal(result.related, '試験機専用');
+        assert.equal(result.sameMachine, false);
+    });
+
+    await t.test('machine and line filters include a unique task owner and exclude shared IDs across machines', async () => {
+        const part = { name: '軸受', model: 'a1', unit: '個', count: 1 };
+        const reported = { date: today, taskContent: '点検', replacedParts: [part] };
+        await seed({ machines: [{id: 0, name: '試験機', model: 'X1', lineNo: '2'}, {id: 'b', name: '予備機', model: 'X2', lineNo: '3'}],
+            tasks: [{ ...task, id: 0, machineId: 0 }, { ...task, id: 'shared', machineId: 0 }, { ...task, id: 'shared', machineId: 'b' }],
+            history: [{ ...reported, id: 'unique', taskId: 0 }, { ...reported, id: 'ambiguous', taskId: 'shared' },
+                { ...reported, id: 'other', taskId: 0, machineId: 'b' }, { ...reported, id: 'moved', taskId: 0, lineNo: '9' }] });
+        const result = await run(() => {
+            app.switchView('history'); app.clearCurrentViewSearchAndFilters();
+            const field = name => document.getElementById('hist-filter-' + name);
+            const rows = () => { app.renderHistory(); return [...document.querySelectorAll('#view-history tr[data-history-id]')].map(r => r.dataset.historyId).sort(); };
+            field('period').value = 'all'; field('machine').value = '0'; const machine = rows();
+            field('machine').value = ''; field('line').value = '2'; const line = rows();
+            const parts = app.getMachinePartHistories(new Set(['0'])).map(h => h.id).sort();
+            return { machine, line, parts };
+        });
+        assert.deepEqual(result, { machine: ['moved', 'unique'], line: ['unique'], parts: ['moved', 'unique'] });
+    });
+
+    await t.test('editing a cycle previews and preserves an early completed occurrence across reloads and later edits', async () => {
+        await seed({ tasks: [task, { ...task, machineId: 'other' }], history: [
+            { ...history, id: 'early', isSudden: false, taskId: 'weekly', scheduledDate: week, scheduledPeriodDays: 7 },
+            { ...history, id: 'different', machineId: 'other', isSudden: false, taskId: 'weekly', scheduledDate: threeWeeks }
+        ] });
+        const preview = await run(async () => {
+            app.openMachineModal('m');
+            const row = document.querySelector('#f-tasks-container .task-row');
+            const input = row.querySelector('.t-period'); input.value = '14'; input.dispatchEvent(new Event('input', { bubbles: true }));
+            const note = row.querySelector('.task-cycle-retained');
+            const result = [!note.hidden, note.textContent];
+            await app.saveModalData('machine');
+            return result;
+        });
+        assert.equal(preview[0], true); assert.ok(preview[1].includes(week)); assert.ok(!preview[1].includes(threeWeeks));
+        await reloadApp(page, 'retained early completion');
+        const persisted = await run(async ([now, due, next, end]) => {
+            const task = () => app.findScheduledTask('weekly', 'm');
+            const dates = app.getTaskScheduledDatesBetween(task(), now, end);
+            const done = app.findScheduledTaskCompletion(task(), due)?.id;
+            const cycle = app.getScheduledTaskOccurrencePeriodDays(task(), due);
+            const nextDone = app.isScheduledTaskOccurrenceDone(task(), next);
+            app.openMachineModal('m'); const input = document.querySelector('#f-tasks-container .t-period');
+            input.value = '28'; input.dispatchEvent(new Event('input', { bubbles: true })); await app.saveModalData('machine');
+            const report = store.activeData.history.find(h => h.id === 'early');
+            return { dates, done, cycle, nextDone, kept: app.isScheduledTaskOccurrenceDate(task(), due), recorded: [report.date, report.scheduledDate] };
+        }, days);
+        assert.deepEqual(persisted, { dates: [today, week, fortnight], done: 'early', cycle: 7, nextDone: false, kept: true, recorded: [today, week] });
+    });
+
+    await t.test('dropping onto an earlier pending occurrence shows its date and leaves the cycle intact', async () => {
+        await seed({ tasks: [task] });
+        const result = await run(async ([now, target, source, later, end]) => {
+            app.switchView('calendar');
+            const current = () => app.findScheduledTask('weekly', 'm');
+            const before = JSON.stringify(current()), warnings = [], prompts = [];
+            const toast = app.showToast, confirm = window.confirm;
+            try {
+                app.showToast = message => warnings.push(message);
+                window.confirm = message => { prompts.push(message); return false; };
+                await app.handleTaskDrop('weekly', source, target, 'm');
+                const firstPrompts = prompts.length;
+                await app.handleTaskDrop('weekly', source, later, 'm');
+                return { unchanged: JSON.stringify(current()) === before, dates: app.getTaskScheduledDatesBetween(current(), now, end),
+                    firstPrompts, warning: warnings[0], forward: prompts[0] };
+            } finally { app.showToast = toast; window.confirm = confirm; }
+        }, days);
+        assert.equal(result.unchanged, true); assert.deepEqual(result.dates, [today, week, fortnight, threeWeeks, month]);
+        assert.equal(result.firstPrompts, 0); assert.ok(result.warning.includes(week) && result.warning.includes('未完了予定'));
+        assert.ok(result.forward.includes(threeWeeks) && result.forward.includes('未完了予定'));
+    });
+});
+
 test('maintenance ledger: master prices, substitute retention, fractional usage and dashboard record links', { timeout: 120000 }, async t => {
     const { page, run, seed } = await openMaintenanceLedgerFixture(t);
 
