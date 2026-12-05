@@ -7,10 +7,11 @@ export function createExportDialog({createPreview}={}){
  dialog.setAttribute('aria-labelledby','export-title');
  dialog.innerHTML='<h2 id="export-title">出力</h2>'+
   '<label>形式<select id="export-format"></select></label><button type="button" id="export-model-repair" hidden>印刷用に修復</button>'+
+  '<button type="button" id="export-four-colors" hidden>4色にまとめる</button>'+
   '<label id="export-repair-label">修復方針<select id="export-repair-policy"><option value="preserve">形状をできるだけ維持</option><option value="print">印刷を優先（小さな平面の穴も補完）</option></select></label>'+
   '<label id="export-target-label">対象<select id="export-target"></select></label>'+
   '<div id="export-options" hidden></div>'+
-  '<div class="export-review"><section><h3>ファイルに含まれる内容</h3><ul id="export-contents" aria-live="polite"></ul></section>'+
+  '<div class="export-review"><section><h3 id="export-contents-title">ファイルに含まれる内容</h3><ul id="export-contents" aria-live="polite"></ul></section>'+
   '<section id="export-preview" hidden><div class="export-preview-controls">'+
   '<button type="button" id="export-preview-all">全体表示</button><button type="button" id="export-preview-top">上から見る</button></div>'+
   '<div id="export-viewport"></div><label id="export-auto-faces" hidden>自動サポートに任せる面<select id="export-auto-face"></select></label>'+
@@ -98,7 +99,16 @@ export function createExportDialog({createPreview}={}){
    if(compare){find('compare').hidden=false;find('compare').onclick=compare;}
    payload=data;confirm.disabled=!!item.blocked;ready=!item.blocked;
    if(ready&&loaded.alternateLabel&&item.alternate){find('alternate').textContent=loaded.alternateLabel;find('alternate').hidden=false;}
-  }catch(error){if(token===revision&&dialog.open)detail.textContent=error.message;}
+  }catch(error){
+   if(token!==revision||!dialog.open)return;
+   detail.textContent=error.message;
+   const index=Number(target.value),repair=formats.find(f=>f.id==='repairModel')?.entries[index];
+   if(error.code==='color3mf-geometry'&&item.repairInFourColors?.()&&repair?.useFourColors){
+    const button=document.createElement('button');button.type='button';button.id='export-four-color-repair';button.textContent='4色で一体修復を確認';
+    button.onclick=()=>{if(currentEntry()){repair.useFourColors();format.value='repairModel';showFormat(index);}};
+    detail.append(' 印刷用に重なる部品を一体化できます。 ',button);
+   }
+  }
  }
  function selectEntry(){
   const options=find('options'),item=entry();
@@ -106,7 +116,9 @@ export function createExportDialog({createPreview}={}){
   item?.controls?.(options,showEntry);showEntry();
  }
  function showFormat(initialTarget=0){
+  find('contents-title').textContent=format.value==='fourColors'?'対象の部品':'ファイルに含まれる内容';
   find('model-repair').hidden=format.value==='repairModel'||!formats.some(c=>c.id==='repairModel');
+  find('four-colors').hidden=format.value==='fourColors'||!formats.some(c=>c.id==='fourColors');
   find('repair-label').hidden=!featureEnabled('repairPolicy')||!['stl','color3mf','bambu3mf'].includes(format.value);find('repair-policy').value=repairPolicy();
   const choices=entries();
   target.replaceChildren(...choices.map((item,i)=>new Option(item.label,String(i))));
@@ -116,6 +128,7 @@ export function createExportDialog({createPreview}={}){
  }
  find('cancel').onclick=()=>dialog.close();
  find('model-repair').onclick=()=>{const index=Number(target.value);format.value='repairModel';showFormat(index);};
+ find('four-colors').onclick=()=>{format.value='fourColors';showFormat();};
  find('repair-policy').onchange=()=>{setRepairPolicy(find('repair-policy').value);showEntry();};
  format.onchange=()=>showFormat();target.onchange=selectEntry;
  function runEntry(alternate=false){
@@ -130,7 +143,7 @@ export function createExportDialog({createPreview}={}){
  }
  confirm.onclick=()=>runEntry();
  find('alternate').onclick=()=>runEntry(true);
- dialog.addEventListener('close',()=>{if(!dialog.open){revision++;clearPreview();formats=[];contents.replaceChildren();}});
+ dialog.addEventListener('close',()=>{if(!dialog.open){revision++;clearPreview();formats=[];contents.replaceChildren();find('options').replaceChildren();scopeSource=null;current=()=>true;}});
  return {
   get active(){return dialog.open;},
   cancel(){if(dialog.open)dialog.close();},

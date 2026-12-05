@@ -1,0 +1,80 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {BoxGeometry,BufferGeometry,Float32BufferAttribute,Matrix4,Mesh,MeshStandardMaterial} from 'three';
+import {strFromU8,unzipSync} from 'three/addons/libs/fflate.module.js';
+import {bodyAppearances,faceColorsByBody} from '../src/body-appearance.js';
+import {facePaintReference,prepareBodyPaint,trianglePaintColors} from '../src/body-face-paint.js';
+import {packColor3mf,prepareColor3mfParts} from '../src/color-3mf.js';
+import {colorSurfaceAreas,filamentPalette,remapPartColors} from '../src/filament-palette.js';
+import {applyModelPalette,modelColorSources} from '../src/model-four-colors.js';
+import {colorQrGeometry} from '../src/qr-code-display.js';
+import {setVolumeDisplay} from '../src/volume-color-view.js';
+
+function box(id,color,x){
+ const g=new BoxGeometry(2,2,2);g.translate(x,0,0);
+ const output={id,vertices:Array.from(g.attributes.position.array),triangles:Array.from(g.index.array)};
+ return {kind:'cadop',id,name:id,remove:[],outputs:[output],bodyNames:{[id]:id},bodyColors:{[id]:color}};
+}
+function geometry(o){return new BufferGeometry().setAttribute('position',new Float32BufferAttribute(o.vertices,3)).setIndex(o.triangles);}
+function read(features,ids=features.map(f=>f.id)){
+ const meshes=new Map(),styles=bodyAppearances(features),faces=faceColorsByBody(features);
+ for(const f of features){
+  const o=(f.cadResult??f).outputs[0],g=geometry(o),mesh=new Mesh(prepareBodyPaint(g,faces.get(o.id)),new MeshStandardMaterial());
+  mesh.userData.bodyAppearance=styles.get(o.id);if(o.materialParts)setVolumeDisplay(mesh,o.materialParts);
+  meshes.set(o.id,mesh);
+ }
+ return modelColorSources(features,meshes,ids,id=>id);
+}
+test('one palette is shared by separate bodies and painted faces, preserving the mesh and editable face references',async()=>{
+ const colors=['#28753b','#51894e','#718960','#282121','#efedcc','#945c48'];
+ const features=colors.map((color,i)=>box('part'+i,color,i*5)),f=features[0],g=geometry(f.outputs[0]);
+ f.bodyFaceColors={[f.id]:[{...facePaintReference(g,[{start:0,count:6}]),color:'#15231a'}]};
+ const before=JSON.stringify(features),source=read(features),areas=colorSurfaceAreas(source.parts),mapping=filamentPalette(areas);
+ assert.equal(areas.size,7);assert.equal(new Set(mapping.values()).size,4);
+ const changed=applyModelPalette(features,source.bodies,mapping);assert.equal(JSON.stringify(features),before);
+ for(const [i,item] of changed.entries()){assert.strictEqual(item.outputs,features[i].outputs);assert.strictEqual(item.bodyNames,features[i].bodyNames);}
+ assert.equal(changed[0].bodyFaceColors.part0[0].fingerprint,f.bodyFaceColors.part0[0].fingerprint);
+ const parts=read(changed).parts;assert.equal(parts.length,features.length);assert.equal(colorSurfaceAreas(parts).size,4);
+ for(const [i,p] of parts.entries()){
+  const expected=remapPartColors(source.parts[i],mapping);
+  assert.deepEqual(p.colors??p.color,expected.colors??expected.color);
+ }
+ const prepared=await prepareColor3mfParts(parts),exported=packColor3mf(prepared,{bambuA1Mini:true});
+ const files=unzipSync(exported.data),xml=strFromU8(files['3D/3dmodel.model']);
+ assert.equal((xml.match(/<mesh>/g)||[]).length,features.length);
+ assert.equal(JSON.parse(strFromU8(files['Metadata/project_settings.config'])).filament_colour.length,4);
+});
+test('only selected bodies change, and existing one to four colour models keep their exact colour choices',()=>{
+ const fs=[box('a','#224433',0),box('b','#cdcdcd',6)],{bodies,parts}=read(fs,['a']);
+ assert.strictEqual(applyModelPalette(fs,bodies,filamentPalette(colorSurfaceAreas(parts))),fs);
+ const converted=applyModelPalette(fs,bodies,new Map([['#224433','#333333']]));
+ assert.strictEqual(converted[1],fs[1]);assert.equal(converted[0].bodyColors.a,'#333333');
+ const areas=colorSurfaceAreas([{...parts[0],color:'#EEEEEE'},{...parts[0],color:'#eeeeee'},{...parts[0],color:'transparent:#eeeeee'}]);
+ assert.equal(areas.size,2);assert.deepEqual([...filamentPalette(areas)].map(([a,b])=>a===b),[true,true]);
+});
+test('a material body keeps its two native volumes and the surface paint projected onto them',()=>{
+ const f=box('body','#ffffff',0),o=f.outputs[0];delete f.bodyColors;
+ const region=color=>({...o,color,brep:'native region',painted:true});
+ o.materialParts=[region('#bb6600'),region('#dd9944')];o.brep='native body';
+ f.bodyFaceColors={body:[{...facePaintReference(geometry(o),[{start:0,count:6}]),color:'#cc0033'}]};
+ const wrapper={kind:'extrusion',id:'body',cadResult:{outputs:[o],remove:[]},bodyFaceColors:f.bodyFaceColors};
+ const before=[wrapper],{bodies,parts}=read(before);assert(parts.every(p=>p.colors.includes('#cc0033')));
+ const mapping=new Map([['#bb6600','#994411'],['#dd9944','#dedeaa'],['#cc0033','#771133']]);
+ const out=applyModelPalette(before,bodies,mapping),after=out[0].cadResult.outputs[0];
+ assert.equal(out[0].bodyColors,undefined);assert.equal(after.brep,'native body');
+ assert.deepEqual(after.materialParts.map(p=>p.color),['#994411','#dedeaa']);
+ assert.strictEqual(after.materialParts[0].vertices,o.materialParts[0].vertices);
+ assert(read(out).parts.every(p=>p.colors.includes('#771133')));assert.equal(o.materialParts[0].color,'#bb6600');
+});
+test('changing generated QR colours records ordinary face paint and keeps manual face overrides',()=>{
+ const f=box('badge','#222222',0),g=geometry(f.outputs[0]);g.translate(0,0,1);
+ const displays=[{layout:{size:4,pitch:4,quiet:0,matrix:[[true]]},matrix:new Matrix4(),text:'QR'}];
+ const qr=()=>colorQrGeometry(g,displays);
+ const source=qr(),manual={...facePaintReference(source,[{start:0,count:3}]),color:'#112244'};
+ f.bodyFaceColors={badge:[manual]};const painted=prepareBodyPaint(source,[manual]);
+ const map=new Map([['#000000','#164521'],['#ffffff','#ddd188'],['#112244','#112244']]);
+ const result=applyModelPalette([f],[{id:'badge',base:'#222222',geometry:painted}],map);
+ const original=trianglePaintColors(painted,'#222222'),updated=trianglePaintColors(prepareBodyPaint(qr(),result[0].bodyFaceColors.badge),'#222222');
+ assert(original.includes('#000000')&&original.includes('#ffffff'));assert.deepEqual(updated,original.map(c=>map.get(c)??c));
+ assert.strictEqual(result[0].bodyFaceColors.badge.at(-1),manual);
+});

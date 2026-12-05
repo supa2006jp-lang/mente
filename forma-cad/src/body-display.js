@@ -12,16 +12,19 @@ export function splitDisplayOffsets(features,gap=20){
  }
  return offsets;
 }
-export function createBodyDisplay({meshes,scene,host,hiddenBodies,getFeatures,getSelected,canChange,onChange,onAutoColor,onSelectionColor}){
+export function createBodyDisplay({meshes,scene,host,hiddenBodies,getFeatures,getSelected,canChange,onChange,onAutoColor,onSelectionColor,onFourColors}){
  let exploded=false,isolation=null,gap=20,offsets=new Map(),transformed=false,lidTransparent=false;
  const tools=document.createElement('div');tools.className='body-display-tools';tools.innerHTML='<button id="transparent-slide-lids" type="button" aria-pressed="false" hidden>蓋を半透明にする</button><button id="explode-bodies" type="button" aria-pressed="false" hidden>離して表示</button><button id="isolate-selection" type="button" disabled>選択だけ表示</button><button id="body-auto-color" type="button" title="配色テーマと色数を指定し、適用前に確認します">自動彩色</button><button id="body-selection-color" type="button" disabled>選択ボディの色</button><button id="restore-isolation" type="button" hidden>単独表示を解除</button><label id="explode-gap-row" hidden>表示の間隔 <input id="explode-gap" type="number" min="1" max="200" step="1" value="20"> mm</label>';
  document.getElementById('body-count').parentElement.after(tools);
  const q=id=>tools.querySelector('#'+id),notice=document.createElement('div');notice.id='body-display-notice';notice.hidden=true;host.parentElement.append(notice);
+ const fourColors=document.createElement('button');fourColors.id='body-four-colors';fourColors.type='button';fourColors.textContent='4色にまとめる';fourColors.hidden=!onFourColors;
+ fourColors.onclick=()=>{if(canChange())onFourColors?.();};q('body-auto-color').after(fourColors);
  function available(){return [...meshes.keys()].filter(id=>offsets.has(id)).length>=2;}
  function update(){
   const lids=slideLidBodyIds(getFeatures());for(const [id,mesh]of meshes)setSlideLidTransparency(mesh,lidTransparent&&lids.has(id));q('transparent-slide-lids').hidden=![...lids].some(id=>meshes.has(id));q('transparent-slide-lids').disabled=!canChange();q('transparent-slide-lids').textContent=lidTransparent?'蓋を不透明に戻す':'蓋を半透明にする';q('transparent-slide-lids').setAttribute('aria-pressed',String(lidTransparent));host.dataset.transparentSlideLids=JSON.stringify(lidTransparent?[...lids].filter(id=>meshes.has(id)):[]);
   const allowed=canChange(),ids=getSelected().filter(id=>meshes.has(id));q('explode-bodies').hidden=!available();q('explode-bodies').disabled=!allowed;q('explode-bodies').textContent=exploded?'元の位置で表示':'離して表示';q('explode-bodies').setAttribute('aria-pressed',String(exploded));q('explode-bodies').title='表示だけを離します。保存・出力の位置は変わりません。編集開始時に通常表示へ戻ります。';
   q('isolate-selection').disabled=!allowed||!ids.length;q('body-selection-color').disabled=!allowed||!ids.length;q('body-auto-color').disabled=!allowed||!meshes.size;q('restore-isolation').hidden=!isolation;q('restore-isolation').disabled=!allowed;q('explode-gap-row').hidden=!exploded;q('explode-gap').disabled=!allowed;
+  fourColors.disabled=!allowed||!meshes.size;
   const text=[exploded?'離して表示中（表示のみ）':'',isolation?'単独表示中':''].filter(Boolean).join(' / ');notice.hidden=!text;if(notice.textContent!==text)notice.textContent=text;
   host.dataset.exploded=String(exploded);host.dataset.isolatedBodies=JSON.stringify(isolation?[...isolation]:[]);host.dataset.displayOffsets=JSON.stringify(exploded?Object.fromEntries([...offsets].filter(([id])=>meshes.has(id)).map(([id,v])=>[id,v.toArray()])):{});
  }

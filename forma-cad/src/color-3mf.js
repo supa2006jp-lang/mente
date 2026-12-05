@@ -1,5 +1,5 @@
 import {readPrintProfile} from './project-session.js';
-import {bodyPaint} from './body-face-paint.js';
+import {trianglePaintColors} from './body-face-paint.js';
 import {cadPosition} from './cad-coordinates.js';
 import {bodyColorHex,bodyColorValue} from './body-appearance.js';
 import {colorChoiceRgb,isClearColor} from './color-choice.js';
@@ -9,14 +9,13 @@ import {repairMeshOverlaps} from './stl-overlap-repair.js';
 import {pack3mf,xmlAttribute} from './pack-3mf.js';
 import {bambuA1MiniProject} from './bambu-a1-mini-project.js';
 
-export function colorMeshSnapshot(mesh,name){
+export function colorMeshSnapshot(mesh,name,splitColor){
  const geometry=mesh.geometry,position=cadPosition(geometry),index=geometry.index;
- const base=bodyColorHex(bodyColorValue(mesh.userData.bodyAppearance));
- const paint=bodyPaint(geometry);
+ const base=bodyColorHex(bodyColorValue(mesh.userData.bodyAppearance,splitColor));
  const vertices=[];
  for(let i=0;i<position.count;i++)vertices.push(position.getX(i),position.getY(i),position.getZ(i));
  const triangles=index?Array.from(index.array):Array.from({length:position.count},(_,i)=>i);
- const colors=paint?Array.from(paint.slots,slot=>slot?paint.palette[slot-1]:base):null;
+ const colors=trianglePaintColors(geometry,base);
  const uniform=colors?.every(color=>color===colors[0]);
  return {name,vertices,triangles,color:uniform?colors[0]:base,colors:uniform?null:colors};
 }
@@ -93,7 +92,10 @@ export async function prepareColor3mfParts(parts,{remesh,repair,isCurrent=()=>tr
     checkCurrent();
    }
    if(error&&repair&&mesh){try{const repaired=await repair({...part,...mesh});mesh={...indexedPrintSupportMesh(repaired),exportRepair:repaired.exportRepair};error=null;}catch(failure){error=failure;}checkCurrent();}
-   if(error)throw Error(part.name+' の3MF出力に失敗しました。'+error.message);
+   if(error){
+    if(error.code==='cancelled')throw error;
+    throw Object.assign(Error(part.name+' の3MF出力に失敗しました。'+error.message),{code:'color3mf-geometry'});
+   }
   }
   prepared.push(preparedPart(part,mesh));
  }

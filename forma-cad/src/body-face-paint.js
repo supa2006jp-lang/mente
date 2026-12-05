@@ -154,6 +154,11 @@ export function prepareBodyPaint(source,faces=[]){
 
 export function bodyPaint(geometry){return paintByGeometry.get(geometry);}
 
+export function trianglePaintColors(geometry,base){
+ const paint=bodyPaint(geometry);
+ return paint?Array.from(paint.slots,slot=>slot?paint.palette[slot-1]:base):null;
+}
+
 export function updateBodyPaint(geometry,base,baseOpacity=1){
  const paint=bodyPaint(geometry);
  if(!paint)return;

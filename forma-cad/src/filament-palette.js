@@ -1,0 +1,49 @@
+import {colorChoiceRgb,isClearColor} from './color-choice.js';
+
+// Use printable surface area so splitting a large face into more triangles does not change its weight.
+export function colorSurfaceAreas(parts){
+ const areas=new Map();
+ for(const {vertices:v,triangles:t,color,colors} of parts){
+  for(let i=0;i<t.length;i+=3){
+   const a=3*t[i],b=3*t[i+1],c=3*t[i+2];
+   const x=v[b]-v[a],y=v[b+1]-v[a+1],z=v[b+2]-v[a+2],u=v[c]-v[a],q=v[c+1]-v[a+1],w=v[c+2]-v[a+2];
+   const shade=(colors?.[i/3]??color).toLowerCase();
+   areas.set(shade,(areas.get(shade)??0)+Math.hypot(y*w-z*q,z*u-x*w,x*q-y*u));
+  }
+ }
+ return areas;
+}
+
+export function filamentPalette(areas,limit=4){
+ const options=Array.from(areas,([color,weight])=>{
+  const rgb=colorChoiceRgb(color),[r,g,b]=[1,3,5].map(i=>parseInt(rgb.slice(i,i+2),16));
+  return {color,weight,r,g,b,l:.21*r+.72*g+.07*b,clear:isClearColor(color)};
+ }).sort((a,b)=>b.weight-a.weight||a.color.localeCompare(b.color));
+ if(options.length<=limit)return new Map(options.map(p=>[p.color,p.color]));
+ const selected=[options[0]];
+ const distance=(a,b)=>.30*(a.r-b.r)**2+.55*(a.g-b.g)**2+.15*(a.b-b.b)**2+(a.clear===b.clear?0:16**2);
+ // Keep small contrasting details, such as pupils, as well as the dominant finish.
+ const byLight=options.slice().sort((a,b)=>a.l-b.l);
+ for(const extreme of [byLight[0],byLight.at(-1)])if(selected.length<limit&&!selected.includes(extreme))selected.push(extreme);
+ while(selected.length<limit){
+  let best,score=-1;
+  for(const p of options)if(!selected.includes(p)){
+   const nearest=Math.min(...selected.map(q=>distance(p,q)));
+   const value=nearest*Math.sqrt(options[0].weight?p.weight/options[0].weight:1);
+   if(value>score){score=value;best=p;}
+  }
+  selected.push(best);
+ }
+ return new Map(options.map(p=>[p.color,selected.reduce((near,q)=>distance(p,q)<distance(p,near)?q:near).color]));
+}
+
+export const mappedColor=(color,palette)=>typeof color==='string'?(palette.get(color.toLowerCase())??color):color;
+
+export function remapPartColors(part,palette){
+ const mapped=c=>mappedColor(c,palette);
+ const paints=part.colors?.map(mapped);
+ const uniform=paints?.every(color=>color===paints[0]);
+ const result={...part,color:uniform?paints[0]:mapped(part.color),colors:uniform?null:paints??null};
+ if(part.sourceRanges)result.sourceRanges=part.sourceRanges.map(range=>({...range,color:mapped(range.color)}));
+ return result;
+}

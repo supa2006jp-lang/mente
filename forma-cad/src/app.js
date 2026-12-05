@@ -20,6 +20,9 @@ import {inspectStlMesh,stlInspectionSummary} from './stl-mesh-health.js';
 import {createExportRepairUI} from './export-repair-ui.js';
 import {prepareCheckedExport} from './export-repair-workflow.js';
 import {printRepairEntry,printRepairFeature} from './print-repair-copy.js';
+import {fourColorEntry} from './four-color-entry.js';
+import {applyModelPalette,modelColorSources} from './model-four-colors.js';
+import {colorSurfaceAreas,filamentPalette,remapPartColors} from './filament-palette.js';
 import {exportRepairCache} from './export-repair-cache.js';
 import {repairPolicy} from './export-repair-state.js';
 import {installTaskWorkspaces} from './task-workspaces.js';
@@ -51,7 +54,7 @@ import {applyBodyMeshPaint,bodyAppearances,bodyColorHex,bodyColorValue,bodyMater
 import {customBodyName,inheritBodyNames,setBodyName} from './body-names.js';
 import {createBodyRenameDialog} from './body-rename-dialog.js';
 import {volumeColorRecords,volumeParts} from './volume-colors.js';
-import {setVolumeDisplay,volumeDisplayMeshes} from './volume-color-view.js';
+import {setVolumeDisplay,volumeDisplayMeshes,volumeSurfaceParts} from './volume-color-view.js';
 import {bodyPaint,facePaintReference,prepareBodyPaint,samePaintedFace} from './body-face-paint.js';
 import {syncBodyPaintRender} from './body-paint-render.js';
 import {createAutoColorDialog,createBodyColorDialog} from './body-color-dialog.js';
@@ -2117,15 +2120,15 @@ function repairExportOptions(format='stl'){return {format,cache:featureEnabled('
 function reportExportRepair(token,report,prepared,format='stl'){stlInspection.result(token,report,prepared);exportRepairUI.record(report,{format,policy:report?.policy||repairPolicy()});}
 stlInspection=createStlInspectionView({scene,host,meshes,getFeatures:()=>features,getBodyName:bodyDisplayName,onTrace:options=>workspaceImprovements?.historyTrace.open(options),onCompare:exportRepairUI.compare,onAiRepair:row=>{outputDialog.cancel();exportRepairUI.ai(row);},onPrintRepair:()=>{outputDialog.cancel();openOutput('repairModel');}});
 async function color3mfBodyParts(original,ids,isCurrent){
- const records=currentBodyMeshRecords(original),parts=[];
+ const records=currentBodyMeshRecords(original),styles=sectionBodyStyles(original),parts=[];
  const refreshed=await refreshLinkedExportBodies(original,[...ids].map(id=>({id})),kernelClient.run.bind(kernelClient));
  if(!isCurrent())throw Error('モデルが変更されたため3MF出力を中止しました。');
  for(const item of refreshed)if(item.brep&&records.has(item.id))records.get(item.id).output={...records.get(item.id).output,brep:item.brep};
  for(const id of ids){
   const mesh=meshes.get(id),record=records.get(id),volumes=volumeParts(record,id),name=bodyDisplayName(id);
   if(!mesh)throw Error('出力するボディが見つかりません。'+name);
-  if(volumes?.length)for(const [i,part] of volumes.entries())parts.push({...part,disableAutoSupport:record.disableAutoSupport,brimWidth:record.brimWidth,ribPlate:record.ribPlate,id:id+'-material-'+i,name:name+' · '+colorChoiceLabel(part.color),group:{id,name}});
-  else parts.push({...colorMeshSnapshot(mesh,name),id,disableAutoSupport:record?.disableAutoSupport,brimWidth:record?.brimWidth,ribPlate:record?.ribPlate,brep:record?.output?.brep});
+  if(volumes?.length)for(const [i,part] of volumeSurfaceParts(mesh,volumes).entries())parts.push({...part,disableAutoSupport:record.disableAutoSupport,brimWidth:record.brimWidth,ribPlate:record.ribPlate,id:id+'-material-'+i,name:name+' · '+colorChoiceLabel(part.color),group:{id,name}});
+  else parts.push({...colorMeshSnapshot(mesh,name,styles.get(id)?.color),id,disableAutoSupport:record?.disableAutoSupport,brimWidth:record?.brimWidth,ribPlate:record?.ribPlate,brep:record?.output?.brep});
  }
  return prepareColor3mfParts(parts,{isCurrent,remesh:remesh3mfPart,repair:colorRepairHandler(original,isCurrent)});
 }
@@ -2140,7 +2143,7 @@ async function remesh3mfPart(part){
  if(!result.inspection?.ok||result.outputs.length!==1)throw Error('出力用メッシュの検査に合格しませんでした。');
  return result.outputs[0];
 }
-function colorOutputEntry(ids,label,loadParts,run,{plateSize,getPlacement}={}){
+function colorOutputEntry(ids,label,loadParts,run,{plateSize,getPlacement,colorSummary}={}){
  const rows=ids.map(id=>({id,label:bodyDisplayName(id)}));
  return {label,rows,run,async load(isCurrent){
   const data=await loadParts(isCurrent),parts=color3mfPreviewParts(data),colors=new Map();
@@ -2151,18 +2154,29 @@ function colorOutputEntry(ids,label,loadParts,run,{plateSize,getPlacement}={}){
     if(!transformed.has(part.vertices))transformed.set(part.vertices,part.vertices.map((v,i)=>v*scale+offset[i%3]));
     part.vertices=transformed.get(part.vertices);
    }
-   profileLabel='A1 mini・0.4 mm・Generic PLA。印刷寸法 '+size.map(n=>n.toFixed(1)).join(' × ')+' mm（'+(scale*100).toFixed(2)+'%）。';
+   const profile=getPrintProfile();profileLabel='A1 mini・'+profile.nozzleDiameter+' mm・'+profile.material+'。印刷寸法 '+size.map(n=>n.toFixed(1)).join(' × ')+' mm（'+(scale*100).toFixed(2)+'%）。';
   }
   for(const {id,color} of parts)if(!colors.has(id))colors.set(id,color);
   const comparisons=data.flatMap(p=>p.exportRepair?.comparisons||[]);
-  return {scopePlacement:ribPlates?undefined:getPlacement?.(data),rows:rows.map(row=>({...row,color:colors.get(row.id)})),parts,plateSize:ribPlates?undefined:plateSize,data,...(comparisons.length&&featureEnabled('repairReview')?{compare:()=>exportRepairUI.compare({comparisons},isCurrent)}:{}),detail:[profileLabel,color3mfRepairMessage(data)].filter(Boolean).join(' ')};
+  return {scopePlacement:ribPlates?undefined:getPlacement?.(data),rows:rows.map(row=>({...row,color:colors.get(row.id)})),parts,plateSize:ribPlates?undefined:plateSize,data,...(comparisons.length&&featureEnabled('repairReview')?{compare:()=>exportRepairUI.compare({comparisons},isCurrent)}:{}),detail:[profileLabel,colorSummary?.(),color3mfRepairMessage(data)].filter(Boolean).join(' ')};
  }};
 }
 function bambuColorOutputEntry(ids,label,original){
- let fit=true;
- const entry=colorOutputEntry(ids,label,active=>color3mfBodyParts(original,ids,active),
-  parts=>saveColor3mf(parts,original,{bambuA1Mini:true,fit}),{plateSize:180,getPlacement:parts=>bambuModelPlacement(parts,fit)});
+ let fit=true,four=false,checked,colorSummary='';
+ const entry=colorOutputEntry(ids,label,async active=>{
+  const parts=checked??await color3mfBodyParts(original,ids,active);
+  if(!active())throw Error('出力対象が変わりました。');checked=parts;
+  if(!four){colorSummary='';return parts;}
+  const palette=filamentPalette(colorSurfaceAreas(parts));
+  colorSummary='変換前 '+palette.size+'色 → 出力 '+new Set(palette.values()).size+'色。';
+  return palette.size>4?parts.map(part=>remapPartColors(part,palette)):parts;
+ },
+  parts=>saveColor3mf(parts,original,{bambuA1Mini:true,fit}),{plateSize:180,getPlacement:parts=>bambuModelPlacement(parts,fit),colorSummary:()=>colorSummary});
+ entry.repairInFourColors=()=>four;
  entry.controls=(host,refresh)=>{
+  const colors=document.createElement('label'),limit=document.createElement('input');
+  limit.type='checkbox';limit.id='bambu-four-colors';limit.checked=four;limit.onchange=()=>{four=limit.checked;refresh();};
+  colors.append(limit,' 4色以内にまとめて出力');host.append(colors);
   const records=currentBodyMeshRecords(original);if(ids.some(id=>records.get(id)?.ribPlate))return;
   const label=document.createElement('label'),box=document.createElement('input');
   box.type='checkbox';box.checked=fit;box.onchange=()=>{fit=box.checked;refresh();};
@@ -2320,15 +2334,25 @@ function openDrawingPrintSet(request){
   choices:[{id:'printSet',label:'出力セット（PDF＋3MF）',entries}]});
 }
 function exportBodyIds(){return featureEnabled('independentExport')?[...meshes.keys()].filter(exportIncluded):bodyDisplay.visibleIds();}
+function modelFourColorOutput(label,ids,original,valid){
+ return fourColorEntry({label,read:()=>modelColorSources(original,meshes,ids,bodyDisplayName),apply(bodies,palette){
+  if(!valid()||!canSwitchSketchNumber())return;
+  try{
+   const next=applyModelPalette(original,bodies,palette);
+   if(next===original)return;
+   setProject(next,{progressive:true});notify('配色を'+new Set(palette.values()).size+'色にまとめました。');
+  }catch(error){notify('色を変更できませんでした。'+error.message);}
+ }});
+}
 function modelRepairOutput(group,original,valid){
  const name=(group.ids.length===1?bodyDisplayName(group.ids[0]):projectFileName.replace(/(?:\.forma)?\.json$|\.forma$/i,''))+'（印刷用）';
  return printRepairEntry({...group,name,async calculate(ids,{signal,progress}){
-  const records=currentBodyMeshRecords(original),parts=[];
+  const records=currentBodyMeshRecords(original),styles=sectionBodyStyles(original),parts=[];
   for(const id of ids){
    const mesh=meshes.get(id),volumes=volumeParts(records.get(id),id),name=bodyDisplayName(id);
    if(!mesh)throw Error('修復対象のボディが見つかりません。');
-   if(volumes?.length)for(const [i,v] of volumes.entries())parts.push({...v,id:id+'-volume-'+i,name});
-   else parts.push({...colorMeshSnapshot(mesh,name),id});
+   if(volumes?.length)for(const [i,v] of volumeSurfaceParts(mesh,volumes).entries())parts.push({...v,id:id+'-volume-'+i,name});
+   else parts.push({...colorMeshSnapshot(mesh,name,styles.get(id)?.color),id});
   }
   const worker=new KernelClient(),cancel=()=>worker.reset();
   signal.addEventListener('abort',cancel,{once:true});
@@ -2381,6 +2405,10 @@ function openOutput(initial){
  outputDialog.open({scope:()=>[...meshes].map(([id,b])=>{const p=cadPosition(b.geometry);return {id,label:bodyDisplayName(id),hidden:hiddenBodies.has(id),excluded:!shown.has(id),vertices:Array.from(p.array),triangles:b.geometry.index?Array.from(b.geometry.index.array):Array.from({length:p.count},(_,i)=>i)};}),initial:format,initialTarget:format==='frame3mf'&&frames.length>1&&frameIndex>=0?frameIndex+1:0,isCurrent:valid,choices:[
   {id:'frame3mf',label:'3MF（T溝フレーム・180 mmプレート）',entries:frameEntries},
   {id:'repairModel',label:'印刷用に修復（一体化）',entries:stage==='model'?groups.filter(g=>g.ids.length).map(g=>modelRepairOutput(g,original,valid)):[]},
+  {id:'fourColors',label:'4色にまとめる',entries:stage==='model'?[
+   modelFourColorOutput('モデル全体（非表示の部品を含む）',[...meshes.keys()],original,valid),
+   ...(selectedIds.length&&selectedIds.length<meshes.size?[modelFourColorOutput('選択中の部品',selectedIds,original,valid)]:[])
+  ]:[]},
   {id:'stl',label:'STL（形状）',entries:bodyEntries(async ids=>{
    if(stlExportBusy)return;
    stlExportBusy=true;$('export').disabled=true;
@@ -5644,7 +5672,7 @@ async function openSectionSplitEdit(id){
 }
 printQuality=createPrintQualityView({scene,host,meshes,canOpen:()=>stage==='model'&&!pendingExtrude&&!extrusionBusy&&!document.querySelector('dialog[open]')&&!moveTool?.active&&$('section-panel')?.hidden!==false,notify,getBodyName:bodyDisplayName});
 printDimensionsView=createPrintDimensionsView({scene,camera,host,meshes,kernel:kernelClient,getFeatures:()=>features,getSelection:selectionBodyIds,getBodyName:bodyDisplayName,canOpen:()=>stage==='model'&&!pendingExtrude&&!extrusionBusy&&!document.querySelector('dialog[open]')&&!moveTool?.active&&$('section-panel')?.hidden!==false,getExploded:()=>bodyDisplay?.exploded||false,onOpen:()=>{bodyDisplay?.stopExploded();printQuality?.close();},notify});
-bodyDisplay=createBodyDisplay({meshes,scene,host,hiddenBodies,onAutoColor:autoColorModel,onSelectionColor:()=>openBodyColors(selectionBodyIds()),getFeatures:()=>features,getSelected:()=>selectedBodies.size?[...selectedBodies]:selectedFaces.length?[...new Set(selectedFaces.map(f=>f.bodyId))]:[selectedBody||selectedSurface?.bodyId||selectedEdge?.bodyId].filter(Boolean),canChange:()=>stage==='model'&&!pendingExtrude&&!extrusionBusy&&!editingSectionSplitId&&!moveTool?.active&&$('section-panel')?.hidden!==false&&!document.querySelector('dialog[open]'),onChange:()=>{sectionControl?.refresh();renderTree();}});
+bodyDisplay=createBodyDisplay({meshes,scene,host,hiddenBodies,onFourColors:()=>openOutput('fourColors'),onAutoColor:autoColorModel,onSelectionColor:()=>openBodyColors(selectionBodyIds()),getFeatures:()=>features,getSelected:()=>selectedBodies.size?[...selectedBodies]:selectedFaces.length?[...new Set(selectedFaces.map(f=>f.bodyId))]:[selectedBody||selectedSurface?.bodyId||selectedEdge?.bodyId].filter(Boolean),canChange:()=>stage==='model'&&!pendingExtrude&&!extrusionBusy&&!editingSectionSplitId&&!moveTool?.active&&$('section-panel')?.hidden!==false&&!document.querySelector('dialog[open]'),onChange:()=>{sectionControl?.refresh();renderTree();}});
 for(const type of ['pointerdown','wheel','keydown'])host.parentElement.addEventListener(type,cancelSketchEditView,{capture:true});
 sketchSectionSwitch=createSketchSectionSwitch({anchor:$('editor-title'),onChange:enabled=>setSketchSectionPreference(enabled)});
 sketchSectionSwitch.sync({visible:stage==='sketch',enabled:sketchSectionSetting===true});

@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import {MeshBVH} from 'three-mesh-bvh';
 import {retainCadCoordinates} from './cad-coordinates.js';
 import {applyBodyMeshPaint} from './body-appearance.js';
-import {bodyPaint,facePaintReference,prepareBodyPaint} from './body-face-paint.js';
+import {bodyPaint,facePaintReference,prepareBodyPaint,trianglePaintColors} from './body-face-paint.js';
 import {syncBodyPaintRender} from './body-paint-render.js';
 
 export function volumeDisplayMeshes(mesh){return mesh.children.filter(child=>child.userData.volumeColor);}
@@ -43,20 +43,38 @@ function surfacePaint(source){
  };
 }
 
-export function setVolumeDisplay(mesh,parts){
- for(const child of volumeDisplayMeshes(mesh)){child.removeFromParent();child.geometry.dispose();child.traverse(object=>object.material?.dispose());}
- mesh.material.visible=!parts?.length;
- if(!parts?.length)return;
- const paint=surfacePaint(mesh.geometry);
- try{for(const part of parts){
+function paintedVolumeGeometry(part,paint){
   const geometry=new THREE.BufferGeometry();
   geometry.setAttribute('position',new THREE.Float32BufferAttribute(part.vertices,3));
   retainCadCoordinates(geometry,part.vertices);
   geometry.setIndex(part.triangles);
   if(part.normals?.length===part.vertices.length)geometry.setAttribute('normal',new THREE.Float32BufferAttribute(part.normals,3));
   else geometry.computeVertexNormals();
-  const display=paint.project(geometry),style={color:part.color,opacity:part.opacity,customColor:true};
+  const display=paint.project(geometry);
   if(display!==geometry)geometry.dispose();
+  return display;
+}
+
+// A painted face on a fused body belongs to the corresponding region in the printed 3MF.
+export function volumeSurfaceParts(mesh,parts){
+ if(!bodyPaint(mesh.geometry)?.layers.length)return parts;
+ const children=volumeDisplayMeshes(mesh);
+ let projection;
+ try{return parts.map((part,i)=>{
+  const existing=children[i]?.geometry;
+  const g=existing??paintedVolumeGeometry(part,projection??=surfacePaint(mesh.geometry));
+  try{const colors=trianglePaintColors(g,part.color);return colors?{...part,colors}:part;}
+  finally{if(!existing)g.dispose();}
+ });}finally{projection?.dispose();}
+}
+
+export function setVolumeDisplay(mesh,parts){
+ for(const child of volumeDisplayMeshes(mesh)){child.removeFromParent();child.geometry.dispose();child.traverse(object=>object.material?.dispose());}
+ mesh.material.visible=!parts?.length;
+ if(!parts?.length)return;
+ const paint=surfacePaint(mesh.geometry);
+ try{for(const part of parts){
+  const display=paintedVolumeGeometry(part,paint),style={color:part.color,opacity:part.opacity,customColor:true};
   const child=new THREE.Mesh(display,new THREE.MeshStandardMaterial(applyBodyMeshPaint(display,style)));
   child.userData.volumeColor=part.color;
   child.userData.bodyAppearance=style;
