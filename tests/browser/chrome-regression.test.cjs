@@ -1158,11 +1158,21 @@ test('maintenance report corrections, CSV links, part cards and skill ratings', 
             const skipped = !include.checked && review.textContent.includes('完了済み');
             include.click();
             await review.querySelector('#history-import-review-save').onclick();
-            return {restored, skipped, linkedCount:store.activeData.history.filter(h => h.taskId).length,
+            const corrected = store.activeData.history.find(h => String(h.id) === first[rows[0].indexOf('履歴ID')]);
+            const correctedState = [store.activeData.history.length, corrected.date, corrected.workTime, corrected.scheduledDate];
+            first[rows[0].indexOf('履歴ID')] = '';
+            first[rows[0].indexOf('履歴の部署ID')] = '';
+            const independent = [rows[0], first].map(row => row.map(v => app.csvEscape(v)).join(',')).join('\n');
+            await importReports(independent);
+            const independentReview = document.querySelector('.history-import-review[open]');
+            independentReview.querySelector('input[type=checkbox]').click();
+            await independentReview.querySelector('#history-import-review-save').onclick();
+            return {restored, skipped, correctedState, expectedDate: first[rows[0].indexOf('予定日')], linkedCount:store.activeData.history.filter(h => h.taskId).length,
                 total:store.activeData.history.length, firstWeek: pending('2026-11-01'), secondWeek: pending('2026-11-08')};
         });
         assert.deepEqual(result.restored, [['A','weekly-A','2026-11-01','2026-11-10'],['A','weekly-A','2026-11-08','2026-11-10']]);
         assert.equal(result.skipped, true);
+        assert.deepEqual(result.correctedState, [2, '2026-11-12', 50, result.expectedDate]);
         assert.equal(result.linkedCount, 2);
         assert.equal(result.total, 3);
         assert.deepEqual(result.firstWeek, ['B']);
@@ -1311,7 +1321,7 @@ test('handover notebook, historical plan names, standard prices and existing ToD
             document.querySelector('[data-shift-row-id="shared"] .shift-todo-feedback.request').click();
             await app.renderKanbanLocalTodos();
             window.prompt = () => '異常なし';
-            app.moveKanbanTodo('job', 'done');
+            await app.moveKanbanTodo('job', 'done');
             await store.save();
         });
         await reloadApp(page, 'notebook handover reload');
@@ -1884,26 +1894,76 @@ test('part master units, maintenance CSV round trips, low stock and ToDo archive
         const result = await evaluate(async () => {
             await store.runAtomicSaveBatch(() => {
                 store.activeData.partsMaster = [
-                    { name: '軸受', stock: 2 }, { name: 'ナット', stock: 0 }, { name: 'ばね', stock: 1 },
-                    { name: '油', stock: 1, unit: 'g' }, { name: '予備', stock: 3 }, { name: '廃番', stock: 0 }
+                    { name: '軸受', stock: 2 }, { name: 'ばね', stock: 1 }, { name: '油', stock: 2, minStock: 20, unit: 'g' },
+                    { name: 'ナット', stock: 0 }, { name: '予備', stock: 3 }, { name: '廃番', stock: 0 }
                 ].map(part => ({ model: '', unit: '個', minStock: 2, ...part }));
                 store.activeData.archivedParts = ['廃番::'];
             });
             app.switchView('dashboard');
             await app.renderDashboard();
             const stockCard = () => document.querySelector('[data-dashboard-card="stock"]');
+            const preview = [...stockCard().querySelectorAll('.hover-shadow.dashboard-clickable')].map(card =>
+                store.activeData.partsMaster.find(part => card.innerText.includes(part.name)).name);
+            const masterOrder = store.activeData.partsMaster.map(part => part.name);
             stockCard().querySelector('.dashboard-more-btn').click();
             const rows = [...document.querySelectorAll('#modal-content tbody tr')].map(row => [...row.cells].map(cell => cell.innerText));
             document.querySelector('#modal-content [data-stock-part="3"]').click();
             const name = document.getElementById('pm-name').value;
             document.getElementById('pm-stock').value = '5';
             await app.saveModalData('part-master');
-            return { name, rows, count: stockCard().querySelector('.badge').innerText, more: !!stockCard().querySelector('.dashboard-more-btn') };
+            return { name, rows, preview, masterOrder, count: stockCard().querySelector('.badge').innerText, more: !!stockCard().querySelector('.dashboard-more-btn') };
         });
-        assert.deepEqual(result.rows, [['軸受', '2 個', '2 個'], ['ナット', '0 個', '2 個'], ['ばね', '1 個', '2 個'], ['油', '1 g', '2 g']]);
-        assert.equal(result.name, '油');
+        assert.deepEqual(result.preview, ['ナット', '油', 'ばね']);
+        assert.deepEqual(result.masterOrder, ['軸受', 'ばね', '油', 'ナット', '予備', '廃番']);
+        assert.deepEqual(result.rows, [['ナット', '0 個', '2 個'], ['油', '2 g', '20 g'], ['ばね', '1 個', '2 個'], ['軸受', '2 個', '2 個']]);
+        assert.equal(result.name, '軸受');
         assert.equal(result.count, '3件');
         assert.equal(result.more, false);
+    });
+
+    await t.test('night-shift ToDos use the Japanese day for dates and relative search periods', async () => {
+        await page.send('Emulation.setTimezoneOverride', { timezoneId: 'America/Los_Angeles' });
+        try {
+            const result = await evaluate(async () => {
+                const before = '2026-12-31T14:59:59Z', after = '2026-12-31T15:30:00Z';
+                const todos = [
+                    { id: 'created', createdAt: after },
+                    { id: 'updated', createdAt: before, updatedAt: after },
+                    { id: 'completed', updatedAt: before, completedAt: '2026-12-31T16:30:00+01:00' },
+                    { id: 'wall-clock', createdAt: '2027-01-01T00:30:00' },
+                    { id: 'date-only', createdAt: '2027-01-01' },
+                    { id: 'fallback', completedAt: 'invalid', updatedAt: after },
+                    { id: 'before', createdAt: before },
+                    { id: 'deadline', deadlineDate: '2026-12-31', completedAt: after },
+                    { id: 'legacy-deadline', dueDate: '2026-12-31', createdAt: after },
+                    { id: 'undated' }
+                ];
+                await store.runAtomicSaveBatch(() => {
+                    store.activeData.localTodos = todos.map(todo => ({ ...todo, status: 'todo', title: '夜勤 ' + todo.id }));
+                });
+                const now = Date.now;
+                try {
+                    Date.now = () => Date.parse(after);
+                    const matches = period => app.collectUnifiedSearchResults('夜勤', period)
+                        .filter(row => row.type === 'todo').map(row => row.resultKey.slice(5)).sort();
+                    app.openShiftNotebookSearchResults('夜勤', 'today');
+                    const dates = [...document.querySelectorAll('#modal-content article[data-search-type="todo"]')].map(row => row.dataset.searchDate);
+                    app.closeModal();
+                    return { today: matches('today'), yesterday: matches('yesterday'), month: matches('this_month'),
+                        lastYear: matches('last_year'), all: matches('all'), dates };
+                } finally { Date.now = now; }
+            });
+            const today = ['completed','created','date-only','fallback','updated','wall-clock'];
+            const yesterday = ['before','deadline','legacy-deadline'];
+            assert.deepEqual(result.today, today);
+            assert.deepEqual(result.month, today);
+            assert.deepEqual(result.yesterday, yesterday);
+            assert.deepEqual(result.lastYear, yesterday);
+            assert.deepEqual(result.dates, today.map(() => '2027-01-01'));
+            assert.deepEqual(result.all, [...today, ...yesterday, 'undated'].sort());
+        } finally {
+            await page.send('Emulation.setTimezoneOverride', { timezoneId: 'Asia/Tokyo' });
+        }
     });
 
     await t.test('manual moves persist, and old hand-archived work appears on the local calendar day', async () => {
@@ -2227,7 +2287,7 @@ test('stock units, linked request status, permanent skill deletion and missing d
             d.history[0].workTime = 60; d.history[1].workTime = null;
             return {mixed, zero, empty};
         });
-        assert.deepEqual(result.mixed, {values:['2','1時間','1時間'],missing:'未入力 1件'});
+        assert.deepEqual(result.mixed, {values:['2','判明分 1時間','1時間'],missing:'未入力 1件'});
         assert.deepEqual(result.zero, {values:['2','1時間','30分'],missing:''});
         assert.deepEqual(result.empty, {values:['2','—','—'],missing:'未入力 2件'});
     });
@@ -2289,8 +2349,8 @@ test('stock units, linked request status, permanent skill deletion and missing d
             app.switchView('todos');
             await app.renderKanbanLocalTodos();
             window.prompt = () => '仮調整';
-            app.moveKanbanTodo('clean','done');
-            app.moveKanbanTodo('clean','todo');
+            await app.moveKanbanTodo('clean','done');
+            await app.moveKanbanTodo('clean','todo');
             const reopened = status();
             app.openKanbanTodoModal('todo','clean');
             document.getElementById('kt-task-status').value = 'progress';
@@ -2325,7 +2385,7 @@ test('stock units, linked request status, permanent skill deletion and missing d
             card.querySelector('button[onclick*="openKanbanTodoFromSearch"]').click();
             await new Promise(resolve => setTimeout(resolve, 150));
             const detail = document.querySelector('.kt-history-detail-title')?.textContent;
-            app.restoreKanbanTodo('clean','todo');
+            await app.restoreKanbanTodo('clean','todo');
             await store.waitForSaveQueueIdle();
             const row = Object.values(store.activeData.shiftNotebooks)[0].sharedRows[0];
             return {label, noTodo:cards.includes('ToDo未作成'),detail,reopened:row.text};
@@ -2648,7 +2708,7 @@ test('stock transfers, explicit completion parts, monthly ToDos and department p
                 app.closeKanbanTodoModal();
                 now = new ActualDate(2027,1,28,14).getTime();
                 const due = app.getKanbanDeadlineStatus(feb);
-                app.moveKanbanTodo(feb.id,'done');
+                await app.moveKanbanTodo(feb.id,'done');
                 await store.waitForSaveQueueIdle();
                 now = new ActualDate(2027,2,1,12).getTime();
                 app.renderKanbanLocalTodos(); app.renderKanbanLocalTodos();
@@ -3424,7 +3484,7 @@ test('packaged part costs, history search, monthly 5S and notebook registration'
             document.getElementById('kt-task-recurring').checked = true;
             document.getElementById('kt-task-deadline-date').value = day;
             await app.saveKanbanTodoFromModal();
-            app.moveKanbanTodo(original.id,'done');
+            await app.moveKanbanTodo(original.id,'done');
             await store.waitForSaveQueueIdle();
             const row = d.shiftNotebooks[day].early.rows[0];
             const before = row.html;
@@ -3435,7 +3495,7 @@ test('packaged part costs, history search, monthly 5S and notebook registration'
             const status = app.getFiveSRowTodoStatus(app.collectFiveSNotebookRows()[0]);
             const current = [child.deadlineDate, child.status, child.title === original.title, child.assignedTo, child.isRecurring,
                 !!child.shiftRequestSource, status.key, status.count, d.localTodos.length];
-            app.moveKanbanTodo(child.id,'progress');
+            await app.moveKanbanTodo(child.id,'progress');
             const preserved = row.html === before;
             // Recreate the source pointer and feedback actually written by older builds.
             child.shiftRequestSource = {...original.shiftRequestSource};
@@ -4164,8 +4224,9 @@ test('maintenance ledger row links, recurring search, ToDo undo and legacy quant
         const dateAfter = (date, days) => new Date(Date.parse(date + 'T00:00Z') + days * 86400000).toISOString().slice(0, 10);
         const start = dateAfter(first, -7);
         const moved = dateAfter(first, 7);
-        const weekly = { id: 'weekly', machineId: 'm', content: '搬送ローラー給油', startDate: start, periodDays: 7 };
+        const weekly = { id: 'weekly', machineId: '17', content: '搬送ローラー給油', startDate: start, periodDays: 7 };
         await seed({
+            machines: [{ id: 17, name: '搬送機' }, { id: 'm', name: '検査機' }, { id: 'retired', name: '旧搬送機', deleted: true }],
             tasks: [weekly, { ...weekly, id: 'archived' }, { ...weekly, id: 'retired', machineId: 'retired' },
                 { id: 'single', machineId: 'm', content: '単発確認', startDate: start, periodDays: 0 },
                 { id: 'change', machineId: 'm', content: '周期変更点検', startDate: dateAfter(first, 14), periodDays: 7,
@@ -4173,7 +4234,7 @@ test('maintenance ledger row links, recurring search, ToDo undo and legacy quant
                         { startDate: first, fromDate: first, untilDate: dateAfter(first, 10), periodDays: 3 }
                     ] }],
             archivedMaintenanceTasks: ['archived'],
-            history: [{ id: 'finished', machineId: 'm', taskId: weekly.id, date: dateAfter(moved, 1), scheduledDate: moved }]
+            history: [{ id: 'finished', machineId: 17, taskId: weekly.id, date: dateAfter(moved, 1), scheduledDate: moved }]
         });
         const dates = [];
         for (let d = first; d.slice(0, 7) === first.slice(0, 7); d = dateAfter(d, 7)) if (d !== moved) dates.push(d);
@@ -6802,14 +6863,15 @@ test('maintenance ledger: incomplete plans, memo date switches, recorded units a
                 retained.push(row.isConnected);
                 window.confirm = () => true;
                 row.querySelector('[title="削除"]').click();
-                await store.waitForSaveQueueIdle();
+                while (app._safeEditBusy) await new Promise(requestAnimationFrame);
+                retained.push(!row.isConnected);
             } finally { window.confirm = original; }
             app.addTaskRow();
             document.getElementById('f-machine-remarks').value = '点検予定なし';
             await app.saveModalData('machine');
             return [retained, store.getTasks('m').length, store.getMachines()[0].remarks];
         });
-        assert.deepEqual(result, [[true, '給油点検', true], 0, '点検予定なし']);
+        assert.deepEqual(result, [[true, '給油点検', true, true], 0, '点検予定なし']);
     });
 
     await t.test('rapid clicks on memo icons, delayed writes and a failed date switch retain both days', async () => {
@@ -7210,6 +7272,63 @@ test('maintenance ledger: CSV validation, retained inspections, durable photos a
         assert.match(result.after, /未完了の定期メンテナンスはありません/);
     });
 
+    await t.test('duplicate photo cleanup preserves the review and selection on failure and commits once on retry', async () => {
+        const src = await run(() => document.createElement('canvas').toDataURL());
+        await seed({
+            photoManagerLibrary: [{ id:'keep', name:'残す写真', src }, { id:'copy', name:'整理する写真', src }],
+            photoManagerTrash: [], photoManagerNames: { copy:'点検箇所' },
+            photoManagerOverlays: { copy:[{ mode:'mosaic', x:20, y:50 }] }, photoManagerSvgPreviewColors: { copy:'#ffffff' }
+        });
+        const result = await run(async () => {
+            app.switchView('photos');
+            const selection = app.ensurePhotoManagerSelectionStore();
+            selection.add('keep'); selection.add('copy');
+            app.openPhotoManagerDuplicateReview();
+            const review = document.getElementById('photo-manager-review-overlay');
+            const button = review.querySelector('button[onclick*="executePhotoManagerDuplicateCleanup"]');
+            const status = review.querySelector('[data-duplicate-status]');
+            const write = store.writeSaveSnapshot, execute = app.executePhotoManagerDuplicateCleanup;
+            const confirm = window.confirm, notice = app.showPhotoManagerNotice, notices = [];
+            let confirmations = 0, writes = 0, pending, started, release;
+            const ready = new Promise(resolve => { started = resolve; });
+            const gate = new Promise(resolve => { release = resolve; });
+            try {
+                window.confirm = () => { confirmations++; return true; };
+                app.showPhotoManagerNotice = text => notices.push(text);
+                app.executePhotoManagerDuplicateCleanup = function (control) { return pending = execute.call(this, control); };
+                store.writeSaveSnapshot = async () => { writes++; started(); await gate; throw Error('保存容量のテスト'); };
+                button.click();
+                await ready;
+                const repeated = await execute.call(app, button);
+                const waiting = { visible:review.isConnected, disabled:button.disabled, text:status.textContent, notices:[...notices] };
+                app.renderPhotoManager();
+                release();
+                await pending;
+                const afterFailure = { ids:store.activeData.photoManagerLibrary.map(item => item.id),
+                    trash:store.activeData.photoManagerTrash.length, name:store.activeData.photoManagerNames.copy,
+                    mark:store.activeData.photoManagerOverlays.copy[0].mode, color:store.activeData.photoManagerSvgPreviewColors.copy,
+                    selected:[...selection].sort(), visible:review.isConnected, disabled:button.disabled, text:status.textContent, notices:[...notices] };
+                store.writeSaveSnapshot = function (...args) { writes++; return write.apply(this, args); };
+                button.click();
+                await pending;
+                return { waiting, repeated, afterFailure, confirmations, writes, notices, closed:!review.isConnected, selected:[...selection] };
+            } finally {
+                release(); window.confirm = confirm; app.showPhotoManagerNotice = notice;
+                store.writeSaveSnapshot = write; app.executePhotoManagerDuplicateCleanup = execute;
+            }
+        });
+        assert.equal(result.repeated, false);
+        assert.deepEqual(result.waiting, { visible:true, disabled:true, text:'重複画像の整理を保存しています…', notices:[] });
+        assert.deepEqual(result.afterFailure, { ids:['keep','copy'], trash:0, name:'点検箇所', mark:'mosaic', color:'#ffffff',
+            selected:['copy','keep'], visible:true, disabled:false, text:'重複画像を整理できませんでした。保存容量のテスト', notices:[] });
+        assert.deepEqual([result.confirmations, result.writes, result.closed, result.selected, result.notices],
+            [2, 2, true, ['keep'], ['1件の重複画像を削除しました。']]);
+        await reloadApp(page, 'duplicate photo cleanup and trash persisted');
+        const saved = await run(() => [store.activeData.photoManagerLibrary.map(item => item.id),
+            store.activeData.photoManagerTrash.map(item => item.id), store.activeData.photoManagerNames.copy ?? null]);
+        assert.deepEqual(saved, [['keep'], ['copy'], null]);
+    });
+
     await t.test('machine and guide photos acknowledge durable saves and retry library and direct file choices', async () => {
         const png = await run(() => document.createElement('canvas').toDataURL());
         const old = [{ source:'photoManagerVideo', videoId:'prior-video' }, { src:png, marks:[{type:'rect',x:0.2}], printSize:45 }];
@@ -7247,8 +7366,14 @@ test('maintenance ledger: CSV validation, retained inspections, durable photos a
             assert.deepEqual(result, {pending:true, rollback:true, selection:true, writes:1, retry:true, closed:true});
         }
         await reloadApp(page, 'committed representative photos');
-        assert.deepEqual(await run(() => [store.getMachines().find(m => m.id === 'm').photo, store.activeData.history[0].guide.photos, store.activeData.history[0].guide.text]),
-            [png, [{src:png, marks:[], printSize:72}, ...old], '[[写真3]]を確認']);
+        const [machinePhoto, attachments, body, firstKey] = await run(() => {
+            const guide = store.activeData.history[0].guide;
+            return [store.getMachines().find(m => m.id === 'm').photo, guide.photos, guide.text, '1|' + app.hashPhotoManagerSrc(guide.photos[2].src)];
+        });
+        const { attachmentKey, ...cover } = attachments[0];
+        assert.ok(typeof attachmentKey === 'string' && attachmentKey.length > 0 && attachmentKey !== firstKey);
+        assert.deepEqual([machinePhoto, [cover, ...attachments.slice(1)], body],
+            [png, [{src:png, marks:[], printSize:72}, old[0], {...old[1], attachmentKey:firstKey}], '[[写真3]]を確認']);
 
         await run(async () => {
             await Promise.all([maintenanceLazyFeatures.loadNotebook(), maintenanceLazyFeatures.loadPhotos()]);
@@ -7527,6 +7652,12 @@ test('maintenance ledger: historical CSV categories, durable equipment restorati
                 const transfer = new DataTransfer();
                 transfer.items.add(new File([text], '履歴.csv', { type: 'text/csv' }));
                 document.getElementById('hist-csv-upload').files = transfer.files;
+                if (target) {
+                    await app.prepareHistoryImportFile();
+                    const equipmentColumn = document.querySelector('[data-import-column="equipmentId"]');
+                    equipmentColumn.value = '-1';
+                    equipmentColumn.dispatchEvent(new Event('change'));
+                }
                 await app.processHistoryImportCSV();
                 if (target) {
                     const review = document.querySelector('.history-import-review[open]');
@@ -8082,6 +8213,4931 @@ test('photo comparison: saved and animated annotation geometry', { timeout: 1200
         });
         assert.deepEqual(photos, [true, true]);
     });
+});
+
+test('maintenance ledger: early completions, equipment-scoped suggestions, retired equipment skills and printed guide videos', { timeout: 120000 }, async t => {
+    const { page, run, seed } = await openMaintenanceLedgerFixture(t);
+
+    await t.test('the normal list opens the first outstanding occurrence after consecutive early reports', async () => {
+        const [today, first, second, third, past] = await run(() => [0, 1, 8, 15, -2].map(days => {
+            const date = new Date();
+            date.setDate(date.getDate() + days);
+            return app.getLocalDateString(date);
+        }));
+        await seed({ tasks: [
+            { id: 0, machineId: 'm', content: '週次点検', startDate: first, periodDays: 7 },
+            { id: 'one', machineId: 'm', content: '単発点検', startDate: first, periodDays: 0 },
+            { id: 'late', machineId: 'm', content: '期限超過', startDate: past, periodDays: 7 }
+        ], history: [{ id: 'other', machineId: 'other', taskId: 0, date: today, scheduledDate: third }] });
+        const result = await run(async (today, first, second, third) => {
+            const field = id => document.getElementById(id);
+            for (const [id, due] of [[0, first], [0, second], ['one', first]]) {
+                app.openCompletionForm(id, due);
+                field('c-date').value = today;
+                field('c-workers').value = '佐藤';
+                field('c-category').value = 'machine';
+                field('c-work-time').value = '10';
+                await app.saveModalData('complete');
+            }
+            app.switchView('machines');
+            app.machineMaintenanceListMode = true;
+            app.machineMaintenanceListFilters = { status: 'all', kind: 'all', line: 'all' };
+            app.renderMachines();
+            const rows = () => [...document.querySelectorAll('.maintenance-list-task')];
+            const cells = Object.fromEntries(rows().map(label => {
+                const row = label.closest('tr');
+                return [label.textContent.trim(), [row.querySelector('.maintenance-next-due').textContent.trim(), row.querySelector('.primary-btn').disabled]];
+            }));
+            rows().find(el => el.textContent.trim() === '週次点検').closest('tr').querySelector('.primary-btn').click();
+            const opens = [field('c-scheduled-date').value, field('scheduled-completion-notice').hidden];
+            app.closeModal();
+            app.setMachineMaintenanceListFilter('status', 'active');
+            const active = rows().map(el => el.textContent.trim()).sort();
+            const calendar = [first, second, third].map(date => app.getScheduledTasksForDate(date).map(task => task.id));
+            const workspace = app.getEquipmentWorkspace('m').upcoming.find(item => item.task.id === 0)?.date;
+            return { cells, opens, active, calendar, workspace };
+        }, today, first, second, third);
+        assert.deepEqual(result, { cells: { '週次点検': [third, false], '単発点検': ['完了済み', true], '期限超過': [past, false] },
+            opens: [third, true], active: ['期限超過', '週次点検'], calendar: [[], [], [0]], workspace: third });
+    });
+
+    await t.test('new and edit report suggestions follow the selected equipment when the model is unknown', async () => {
+        const machines = [{ id: 0, model: '' }, { id: 'b', model: '空欄' }, { id: 'c', model: 'Ｘ－１' }, { id: 'd', model: 'x-1' }];
+        const cause = '軸受 "A&B"';
+        await seed({ machines: machines.map(m => ({ ...m, name: `設備${m.id}`, lineNo: '2' })),
+            history: machines.map(({ id }) => ({ id: `h${id}`, machineId: String(id), date: '2026-11-20', isSudden: true, isFirstTime: true,
+                errorContent: `異音${id}`, errorNo: `E${id}`, cause: id === 0 ? cause : `原因${id}`, notes: `処置${id}` })) });
+        const result = await run(() => {
+            const field = id => document.getElementById(id);
+            const select = (prefix, id) => {
+                const machine = field(prefix + 'machine-id');
+                machine.value = id;
+                machine.dispatchEvent(new Event('change', { bubbles: true }));
+            };
+            const options = (prefix, type) => [...field(prefix + 'list-model-' + type).options].map(o => o.value).sort();
+            app.openSuddenRecordModal();
+            select('s-', '0');
+            const own = ['error-nos', 'contents', 'causes', 'treatments'].map(type => options('s-', type));
+            field('s-cause-suggestions').querySelector('button').click();
+            const picked = field('s-cause').value;
+            const smart = app.getHistoryAssistCandidates(0, '異音').candidates.map(item => item.history.machineId);
+            field('s-cause').value = '';
+            select('s-', 'b');
+            const placeholder = options('s-', 'causes');
+            select('s-', 'c');
+            const shared = options('s-', 'causes');
+            select('s-', 'NEW_MACHINE');
+            field('s-content').dispatchEvent(new Event('input', { bubbles: true }));
+            const cleared = [field('s-content-suggestions').childElementCount, options('s-', 'causes').length, options('s-', 'error-nos').length];
+            app.closeModal();
+            app.openHistoryEditForm('hb');
+            select('e-', '0');
+            field('e-symptom').value = '異音0';
+            field('e-symptom').dispatchEvent(new Event('input', { bubbles: true }));
+            const edit = [options('e-', 'causes'), options('e-', 'error-nos')];
+            app.closeModal();
+            return { own, picked, smart, placeholder, shared, cleared, edit };
+        });
+        assert.deepEqual(result, { own: [['E0'], ['異音0'], [cause], ['処置0']], picked: cause, smart: ['0'],
+            placeholder: ['原因b'], shared: ['原因c', '原因d'], cleared: [0, 0, 0], edit: [[cause], ['E0']] });
+    });
+
+    await t.test('skills retain recorded equipment names, model spelling and ratings after permanent retirement', async () => {
+        await seed({ machines: [{ id: 'oven', name: '三号乾燥炉', model: 'D-21' }, { id: 7, name: '四号乾燥炉', model: 'Ｄ－２１' }],
+            history: [['oven', '温度点検'], ['7', '扉点検']].map(([machineId, label]) => ({
+                id: `r${machineId}`, machineId, date: '2026-11-20', errorContent: label, isSudden: true, isFirstTime: true, workers: ['佐藤']
+            })), skillEvaluations: { '佐藤': { 'oven__温度点検': '△' } } });
+        await run(async () => {
+            const confirm = window.confirm, prompt = window.prompt;
+            try {
+                window.confirm = () => true;
+                window.prompt = () => '実行';
+                app.deleteMachine('oven');
+                await store.waitForSaveQueueIdle();
+                await app.hardDeleteMachine('oven', '三号乾燥炉');
+                await store.waitForSaveQueueIdle();
+            } finally { window.confirm = confirm; window.prompt = prompt; }
+        });
+        await reloadApp(page, 'retired equipment skills');
+        const result = await run(async () => {
+            app.switchView('workers');
+            app.skillModelFilter = 'd-21';
+            await app.renderWorkers();
+            const cells = () => [...document.querySelectorAll('#workers-container tbody tr')].map(row => row.cells[0].textContent.replace(/\s+/g, ' ').trim());
+            const filtered = cells();
+            document.querySelector('#workers-container [title="型式フィルタ"]').click();
+            const toggledOff = !app.skillModelFilter;
+            app.skillSearchQuery = 'ｄ－２１ 三号';
+            app.renderWorkers();
+            const found = cells();
+            const download = app.downloadCSV;
+            let csv;
+            try { app.downloadCSV = (_, value) => { csv = value; }; app.exportSkillMapAsCSV(); }
+            finally { app.downloadCSV = download; }
+            return { filtered, toggledOff, found, row: app.parseCSV(csv).find(row => row[0] === '温度点検'),
+                retired: !store.getMachines(true).some(m => m.id === 'oven') };
+        });
+        assert.equal(result.retired && result.toggledOff, true);
+        assert.equal(result.filtered.length, 2);
+        assert.ok(result.filtered.some(label => label.includes('四号乾燥炉 [Ｄ－２１]')));
+        assert.equal(result.found.length, 1);
+        assert.match(result.found[0], /三号乾燥炉 \[D-21\]/);
+        assert.deepEqual(result.row, ['温度点検', '三号乾燥炉', 'D-21', '△']);
+    });
+
+    await t.test('paper guides name inline and trailing videos alongside photos in attachment order', async () => {
+        const image = await run(() => document.createElement('canvas').toDataURL());
+        await seed({ photoManagerVideos: [{ id: 'v1', name: '弁 <右> & 確認' }, { id: 'v4', fileName: 'clip4.webm' }],
+            history: [{ id: 'guide', machineId: 'COMMON', isManualGuide: true, date: '2026-11-20', guide: {
+                title: '点検', text: '[[写真2]][[写真1]] を見て再度 [[写真1]]', photos: [
+                    { source: 'photoManagerVideo', id: 'v1', videoId: '' }, { src: image, printSize: 40 },
+                    { videoId: 'retired', name: '引継 <動画>' }, { videoId: 'v4' }, { src: image, printSize: 25 }
+                ]
+            } }] });
+        await reloadApp(page, 'print guide before opening the photo manager');
+        const result = await run(async () => {
+            const open = window.open;
+            let html = '';
+            try {
+                window.open = () => ({ document: { write: value => { html += value; }, close() {} }, close() {} });
+                await app.printGuide('guide');
+            } finally { window.open = open; }
+            const doc = new DOMParser().parseFromString(html, 'text/html');
+            const items = selector => [...doc.querySelector(selector).querySelectorAll('img,.guide-video-reference')].map(el =>
+                el.tagName === 'IMG' ? [el.alt, el.style.getPropertyValue('--guide-photo-size') || el.style.width] : el.textContent);
+            return { inline: items('.content'), footer: items('.guide-photo-rest'), tokens: doc.body.textContent.includes('[[写真') };
+        });
+        assert.deepEqual(result, { inline: [['写真2', '40%'], '参考動画「弁 <右> & 確認」', '参考動画「弁 <右> & 確認」'],
+            footer: ['参考動画「引継 <動画>」', '参考動画「clip4.webm」', ['写真5', '25%']], tokens: false });
+    });
+});
+
+test('maintenance ledger: actual work minutes, overdue report dates, distinct equipment charts and unrated manual skills', { timeout: 120000 }, async t => {
+    const { page, run, seed } = await openMaintenanceLedgerFixture(t);
+    const day = await run(() => app.getLocalDateString());
+    const record = (id, machineId, workTime, extra = {}) => ({ id, machineId, date: day, workTime, workers: ['佐藤'],
+        isSudden: true, isFirstTime: true, category: 'machine', errorContent: '軸受点検', ...extra });
+
+    await t.test('editing unrelated notes preserves actual work, including old records, until the user requests clock-based minutes', async () => {
+        await seed({ history: [record('old', 'm', 0, { startTime: '23:30', endTime: '00:30', lineNo: '2' })] });
+        const id = await run(async () => {
+            app.openSuddenRecordModal();
+            await new Promise(requestAnimationFrame);
+            const set = (id, value, event = 'input') => {
+                const el = document.getElementById('s-' + id); el.value = value; el.dispatchEvent(new Event(event, { bubbles: true }));
+            };
+            set('machine-id', 'm', 'change'); set('content', '実働を記録'); set('workers', '佐藤'); set('category', 'machine', 'change');
+            set('start-time', '09:00'); set('end-time', '10:00'); set('work-time', '40');
+            app.requestCloseModal(); app.openSuddenRecordModal(); await new Promise(requestAnimationFrame);
+            [...document.querySelectorAll('.edit-safety-note button')].find(b => b.textContent === '下書きを復元').click();
+            set('end-time', '10:10'); set('end-time', '10:00');
+            await app.saveModalData('sudden');
+            return store.activeData.history.find(h => h.errorContent === '実働を記録').id;
+        });
+        await reloadApp(page, 'persisted manual minutes');
+        const result = await run(async id => {
+            const field = suffix => document.getElementById('e-' + suffix);
+            const set = (suffix, value) => { const el = field(suffix); el.value = value; el.dispatchEvent(new Event('input', { bubbles: true })); };
+            await app.openHistoryEditForm(id);
+            const opened = field('work-time').value;
+            set('notes', '確認済み'); await app.saveModalData('edit-history');
+            const saved = store.activeData.history.find(h => h.id === id).workTime;
+            app.switchView('worktime'); app.setWorkTimeGroup('worker'); await app.renderWorkTime();
+            const total = app._workTimeEvidenceContext.results.find(row => row.name === '佐藤').totalTime;
+            app.openHistoryEditForm(id);
+            field('time-status').querySelector('button').click(); set('end-time', '10:15');
+            const recalculated = field('work-time').value;
+            await app.saveModalData('edit-history');
+            app.openHistoryEditForm(id); set('end-time', '10:20');
+            const automatic = field('work-time').value;
+            set('work-time', automatic); await app.saveModalData('edit-history');
+            app.openHistoryEditForm(id); set('end-time', '10:30');
+            const explicit = field('work-time').value;
+            app.closeModal(); app.openHistoryEditForm('old');
+            const old = [field('work-time').value, field('time-status').textContent.includes('日またぎ')];
+            app.closeModal();
+            return { opened, saved, total, recalculated, automatic, explicit, old };
+        }, id);
+        assert.deepEqual(result, { opened: '40', saved: 40, total: 40, recalculated: '75', automatic: '80', explicit: '80', old: ['0', true] });
+    });
+
+    await t.test('all outstanding-work lists use today for overdue work and preserve the exact scheduled occurrence', async () => {
+        const [past, future] = await run(() => [-1, 2].map(delta => {
+            const date = new Date(); date.setDate(date.getDate() + delta); return app.getLocalDateString(date);
+        }));
+        await seed({ tasks: [{ id: 'late', machineId: 'm', content: '遅れ点検', startDate: past, periodDays: 0 },
+            { id: 'next', machineId: 'm', content: '先の点検', startDate: future, periodDays: 0 }] });
+        const result = await run(async (past, future) => {
+            const field = id => document.getElementById(id);
+            const dates = () => [field('c-scheduled-date').value, field('c-date').value];
+            app.switchView('dashboard'); await app.renderDashboard();
+            document.querySelector('#today-overdue-inspections [data-task-id="late"]').click();
+            const dashboard = dates(); app.closeModal();
+            app.switchView('machines'); app.machineMaintenanceListMode = true;
+            app.machineMaintenanceListFilters = { kind: 'all', status: 'all', line: 'all' }; await app.renderMachines();
+            app.openEquipmentWorkspace('m');
+            [...document.querySelectorAll('.equipment-overdue-rows button')].find(b => b.textContent === '完了を記録').click();
+            const equipment = dates(); app.closeModal();
+            const openRow = title => [...document.querySelectorAll('.maintenance-list-task')].find(el => el.textContent === title).closest('tr').querySelector('button.primary-btn').click();
+            openRow('先の点検'); const upcoming = dates(); app.closeModal();
+            openRow('遅れ点検'); const list = dates();
+            field('c-category').value = 'machine'; field('c-workers').value = '佐藤'; field('c-work-time').value = '12';
+            await app.saveModalData('complete');
+            const done = store.activeData.history.find(h => h.taskId === 'late');
+            return { dashboard, equipment, list, upcoming, saved: [done.scheduledDate, done.date],
+                remaining: app.getScheduledTasksForDate(past).map(t => t.id) };
+        }, past, future);
+        assert.deepEqual(result, { dashboard: [past, day], equipment: [past, day], list: [past, day],
+            upcoming: [future, future], saved: [past, day], remaining: [] });
+    });
+
+    await t.test('monthly points and pie slices keep identically named machines on different lines linked to their own history', async () => {
+        await seed({ machines: [{ id: 0, lineNo: '1' }, { id: 'b', lineNo: '2' }].map(m => ({ ...m, name: '循環ポンプ', model: 'P-1', category: '送液' })),
+            history: [record('one', '0', 20, { machineCategory: '送液', lineNo: '1' }), record('two', 'b', 50, { machineCategory: '送液', lineNo: '2' }),
+                record('other', 'b', 7, { machineCategory: '冷却', lineNo: '2' })] });
+        const result = await run(async () => {
+            const detail = async () => {
+                app.switchView('worktime'); app.setWorkTimeGroup('category'); await app.renderWorkTime();
+                app._trendChart.options.plugins.legend.onClick(null, { text: '送液' });
+                return app._trendChart;
+            };
+            const follow = (chart, datasetIndex, index) => {
+                const point = chart.getDatasetMeta(datasetIndex).data[index];
+                chart.tooltip.setActiveElements([{ datasetIndex, index }], point.getCenterPoint()); chart.update('none');
+                chart.canvas.parentElement.querySelector('.worktime-chart-tooltip-line').click();
+                return [document.getElementById('hist-filter-machine').value,
+                    [...document.querySelectorAll('#history-list-body tr[data-history-id]')].map(row => row.dataset.historyId)];
+            };
+            const chart = await detail();
+            const series = chart.data.datasets.map(s => [s.label, s.machineId, s.data.at(-1)]);
+            const first = follow(chart, series.findIndex(([, id]) => id === '0'), chart.data.labels.length - 1);
+            await detail();
+            document.querySelector('button[onclick="app.openWorkTimeGraph()"]').click();
+            const pie = Chart.getChart('chart-st');
+            const slices = pie.data.labels.map((label, index) => [label, pie.data.datasets[0].machineIds[index], pie.data.datasets[0].data[index]]);
+            const printed = app._currentGraphData.st.map(s => [s.label, s.time]);
+            const second = follow(pie, 0, slices.findIndex(([, id]) => id === 'b'));
+            await store.runAtomicSaveBatch(() => store.activeData.history.push({
+                id: 'inspection', machineId: '0', machineCategory: '送液', lineNo: '1', date: app.getLocalDateString(),
+                taskId: 'weekly', isSudden: false, workTime: 12, workers: ['佐藤'], taskContent: '周期点検'
+            }));
+            await detail(); document.getElementById('trend-exclude-periodic').click();
+            const excludedChart = app._trendChart;
+            const excluded = follow(excludedChart, excludedChart.data.datasets.findIndex(s => s.machineId === '0'), excludedChart.data.labels.length - 1);
+            return { series, slices, printed, first, second, excluded };
+        });
+        const groups = [['循環ポンプ [P-1]（2号ライン）', 'b', 50], ['循環ポンプ [P-1]（1号ライン）', '0', 20]];
+        assert.deepEqual(result, { series: groups, slices: groups, printed: groups.map(([label,, minutes]) => [label, minutes]),
+            first: ['0', ['one']], second: ['b', ['two']], excluded: ['0', ['one']] });
+    });
+
+    await t.test('manual skills are visible and exportable before the first worker, and keep their ratings once workers are added', async () => {
+        await seed({ manualSkills: [], skillEvaluations: {} });
+        await run(async () => {
+            app.switchView('workers'); await app.renderWorkers();
+            document.querySelector('#view-workers [onclick*="openAddManualSkillModal"]').click();
+            document.getElementById('ms-label').value = '軸芯調整';
+            document.getElementById('ms-machine').value = 'ポンプ';
+            document.getElementById('ms-model').value = 'P-1';
+            await app.saveManualSkill();
+        });
+        await reloadApp(page, 'saved unrated manual skill');
+        const result = await run(async first => {
+            app.switchView('workers'); await app.renderWorkers();
+            const row = () => [...document.querySelectorAll('#workers-container tbody tr')].find(tr => tr.cells[0].textContent.includes('軸芯調整'));
+            const csv = () => {
+                const old = app.downloadCSV; let content;
+                try { app.downloadCSV = (_, data) => { content = data; }; app.exportSkillMapAsCSV(); } finally { app.downloadCSV = old; }
+                return app.parseCSV(content);
+            };
+            const empty = [row().textContent.includes('未評価'), csv()];
+            await store.runAtomicSaveBatch(() => store.activeData.history.push(first));
+            await app.renderWorkers();
+            row().querySelector('[data-val="△"]').click(); await store.waitForSaveQueueIdle();
+            const rated = csv().find(cells => cells[0] === '軸芯調整');
+            return { empty, rated };
+        }, record('first', 'm', 10));
+        assert.deepEqual(result, { empty: [true, [['作業内容', '機械名', '型式', '評価状況'], ['軸芯調整', 'ポンプ', 'P-1', '未評価']]],
+            rated: ['軸芯調整', 'ポンプ', 'P-1', '△'] });
+    });
+});
+
+test('maintenance ledger: scoped worktime rows, skill evidence, related guides and deadline order', { timeout: 120000 }, async function (t) {
+    const { run, seed } = await openMaintenanceLedgerFixture(t);
+    const day = await run(() => app.getLocalDateString());
+    const machine = (id, name, model = 'B-1', lineNo = '1') => ({ id, name, model, lineNo, category: '搬送' });
+    const record = (id, machineId, label, workTime, extras = {}) => ({
+        id, machineId, date: day, workers: ['佐藤'], workTime, errorContent: label, isSudden: true,
+        isFirstTime: true, machineCategory: '搬送', category: 'machine', lineNo: '1', ...extras
+    });
+
+    await t.test('a selected category uses the same equipment and records for table, evidence, count details and CSV', async () => {
+        await seed({
+            machines: [machine(0, 'ベルト機'), machine("m'2", 'ベルト機'), machine('unused', '旧ライン機', 'C', '2')],
+            history: [
+                record('one', '0', 'ベルト点検', 12, { workers: ['佐藤', '鈴木'] }),
+                record('two', "m'2", 'ベルト点検', 8),
+                record('other-category', '0', 'ベルト点検', 90, { machineCategory: '包装' }),
+                record('other-line', 'unused', '別ライン点検', 40, { lineNo: '2' }),
+                record('old', '0', '古い点検', 75, { date: '2000-01-01' })
+            ]
+        });
+        const result = await run(async () => {
+            app.switchView('worktime');
+            const el = id => document.getElementById(id);
+            el('worktime-filter-period').value = 'this_month';
+            app.saveWorkTimePeriodSelection();
+            el('btn-worktime-category').click();
+            el('worktime-filter-line').value = '1';
+            el('worktime-search').value = '搬';
+            app.renderWorkTime();
+            const chart = app._trendChart;
+            chart.options.plugins.legend.onClick(null, chart.legend.legendItems.find(item => item.text === '搬送'));
+            const table = () => el('worktime-container').querySelector('table');
+            const rows = () => [...table().tBodies[0].rows].map(row => [
+                row.cells[0].textContent.trim(), row.cells[1].querySelector('button').textContent, row.cells[1].querySelector('span').textContent.trim()
+            ]);
+            const heading = table().tHead.rows[0].cells[0].textContent;
+            const displayed = rows();
+            const trend = app._trendChart.data.datasets.map(series => [series.machineId, series.data.at(-1)]);
+            let csv;
+            const download = app.downloadCSV;
+            try {
+                app.downloadCSV = (_, content) => { csv = app.parseCSV(content); };
+                app.exportWorkTimeAsCSV();
+            } finally { app.downloadCSV = download; }
+            const button = () => [...table().querySelectorAll('.worktime-evidence-number')].find(b => b.dataset.name === "id:m'2" && !b.dataset.kind);
+            button().click();
+            const source = [...el('modal-content').querySelectorAll('.workspace-row small')].map(row => row.textContent);
+            app.closeModal();
+            button().closest('tr').querySelector('.worktime-count-badge.clickable').click();
+            const detailName = el('modal-title').textContent;
+            el('modal-content').querySelector('.worktime-count-detail-item').click();
+            const history = app.getFilteredHistoryContext().filtered.map(h => h.id);
+            app.returnToWorkTimeFromHistory();
+            el('worktime-search').value = '包装';
+            app.renderWorkTime();
+            const empty = [app._workTimeEvidenceContext.results.length, ...[...table().querySelectorAll('.worktime-empty-stat em')].map(e => e.textContent)];
+            el('worktime-search').value = '';
+            app.renderWorkTime('');
+            app.openWorkTimeGraph();
+            const pieTotal = app._currentGraphData.total.stTime;
+            [...document.querySelectorAll('.modal-footer button')].find(b => b.textContent.includes('全体に戻る')).click();
+            app.closeModal();
+            const overview = rows();
+            return { heading, displayed, trend, csv: csv.map(row => row.slice(0, 3)), source, detailName, history, empty, pieTotal, overview };
+        });
+        const label = 'ベルト機 [B-1]（1号ライン）';
+        assert.equal(result.heading, '機械名');
+        assert.deepEqual(result.displayed, [[label, '12', '(60.0%)'], [label, '8', '(40.0%)']]);
+        assert.deepEqual(result.csv, [['機械名', '合計時間(分)', '区分内割合(%)'], [label, '12', '60.0'], [label, '8', '40.0']]);
+        assert.deepEqual(result.trend, [['0', 12], ["m'2", 8]]);
+        assert.equal(result.source.length, 1);
+        assert.match(result.source[0], /集計への加算 8 分/);
+        assert.ok(result.detailName.includes(label));
+        assert.deepEqual(result.history, ['two']);
+        assert.equal(result.empty[0], 0);
+        assert.ok(result.empty.length > 1 && result.empty.slice(1).every(value => value === '0分'));
+        assert.equal(result.pieTotal, 20);
+        assert.deepEqual(result.overview.map(row => row.slice(0, 2)), [['包装', '90'], ['搬送', '20']]);
+    });
+
+    await t.test('skill evidence uses contributing records across periods without matching notes or unrelated work', async () => {
+        const label = 'ベルト__張力点検';
+        const old = '2000-08-01';
+        await seed({
+            machines: [machine(0, 'ベルト機'), machine('other', '別の設備')],
+            tasks: [{ id: 'plan-a', machineId: '0', content: '張力測定', skillKey: 'shared-plan' },
+                { id: 'plan-b', machineId: 'other', content: '巡回時の張力測定', skillKey: 'shared-plan' }],
+            history: [
+                record(17, '0', label, 20, { date: old, workers: ['佐藤', '鈴木'] }),
+                record('notes', '0', 'センサー交換', 5, { notes: label }),
+                record('recurrence', '0', label, 8, { isFirstTime: false }),
+                record('hidden', '0', label, 9, { hideFromSkillMap: true }),
+                record('other', 'other', label, 7),
+                record('first-plan', '0', '', 10, { isSudden: false, taskId: 'plan-a', taskContent: '張力測定', date: '2001-02-01' }),
+                record('second-plan', 'other', '', 10, { isSudden: false, taskId: 'plan-b', taskContent: '巡回時の張力測定', date: '2001-03-01' }),
+                record('guide', '0', '手順書のみ', 0, { isManualGuide: true, guide: { title: '単独の手順書', text: '手順', photos: [] } })
+            ],
+            manualSkills: [{ id: 'manual-only', label: '手入力スキル', machine: 'ベルト機' }], skillEvaluations: {}
+        });
+        const result = await run(async (label) => {
+            app.switchView('history');
+            document.getElementById('hist-filter-period').value = 'last_this_month';
+            document.getElementById('hist-filter-photos').checked = true;
+            app.switchView('workers');
+            const grid = document.getElementById('workers-container');
+            const manual = [...grid.querySelectorAll('tbody tr')].find(row => row.cells[0].textContent.includes('手入力スキル'));
+            const manualLink = !!manual.cells[0].querySelector('[data-skill-key]');
+            const guide = grid.querySelector('[data-guide-id="guide"]').textContent;
+            grid.querySelector('[data-skill-key="shared-plan"]').click();
+            const shared = [...document.querySelectorAll('#modal-content .workspace-row b')].map(row => row.textContent.slice(0, 10));
+            app.closeModal();
+            [...grid.querySelectorAll('[data-skill-key]')].find(b => b.dataset.skillKey === '0__' + label).click();
+            const title = document.getElementById('modal-title').textContent;
+            const rows = [...document.querySelectorAll('#modal-content .workspace-row')];
+            const shown = rows.map(row => row.querySelector('b').textContent);
+            rows[0].querySelector('button').click();
+            await new Promise(requestAnimationFrame);
+            const recordId = document.getElementById('e-h-id').value;
+            return { manualLink, guide, shared, title, shown, recordId, view: app.currentView,
+                period: document.getElementById('hist-filter-period').value, photos: document.getElementById('hist-filter-photos').checked };
+        }, label);
+        assert.deepEqual(result, { manualLink: false, guide: '単独の手順書', shared: ['2001-03-01', '2001-02-01'], title: label + ' の根拠となる履歴',
+            shown: [old + '　' + label], recordId: '17', view: 'workers', period: 'last_this_month', photos: true });
+    });
+
+    await t.test('the sudden form and equipment workspace agree on own, same-model, blank and archived guides', async () => {
+        const guide = (id, machineId) => record(id, machineId, '登録手順 ' + id, 10, { guide: { title: '登録手順 ' + id, text: '点検', photos: [] } });
+        await seed({
+            machines: [machine(0, '第一設備', 'Ｘ－１'), machine('other', '第二設備', 'x-1', '2'),
+                machine('blank', '型式未登録', '－'), machine('blank2', '型式なし', 'なし')],
+            history: [guide(1, '0'), guide(2, 'other'), guide(3, 'blank'), guide(4, 'blank2'), guide(5, 0)],
+            archivedGuides: ['5']
+        });
+        const results = await run(async () => {
+            await app.openSuddenRecordModal();
+            const select = document.getElementById('s-machine-id');
+            const section = document.getElementById('s-related-guides-section');
+            const cases = [];
+            for (const id of ['0', 'other', 'blank', 'blank2', 'NEW_MACHINE']) {
+                select.value = id;
+                select.dispatchEvent(new Event('change', { bubbles: true }));
+                const candidates = [...section.querySelectorAll('[data-guide-id]')].map(b => b.dataset.guideId).sort();
+                const equipment = (app.getEquipmentWorkspace(id)?.guides || []).map(h => String(h.id)).sort();
+                cases.push([id, candidates, equipment, getComputedStyle(section).display !== 'none']);
+            }
+            return cases;
+        });
+        assert.deepEqual(results, [['0', ['1', '2'], ['1', '2'], true], ['other', ['1', '2'], ['1', '2'], true],
+            ['blank', ['3'], ['3'], true], ['blank2', ['4'], ['4'], true], ['NEW_MACHINE', [], [], false]]);
+    });
+
+    await t.test('board and pending requests share deadline boundaries, legacy times and tie breakers', async () => {
+        const base = { status: 'todo', priority: 'medium', isRequest: true, assignedTo: ['all'], createdAt: day + 'T07:00:00' };
+        const todos = [
+            { id: 'anytime', deadlineDate: day, deadlineTime: '', priority: 'high' },
+            { id: 'late', deadlineDate: day, deadlineTime: '23:59' },
+            { id: 'morning', deadline: day + 'T08:30' },
+            { id: 'urgent', deadlineDate: day, deadlineTime: '08:30', priority: 'high' },
+            { id: 'undated', priority: 'high' },
+            { id: 'future', deadlineDate: '2099-01-01', deadlineTime: '00:00' }
+        ].map(todo => ({ ...base, ...todo, title: todo.id }));
+        await seed({ localTodos: todos, localTodoLogs: [] });
+        const result = await run(day => {
+            const requests = app.getPendingTodoRequests().map(todo => todo.id);
+            app.switchView('todos');
+            app.kanbanTodoWorkerId = '__all__';
+            app.renderKanbanLocalTodos();
+            const cards = [...document.querySelectorAll('#kt-list-todo .kt-card-title')].map(el => el.textContent);
+            const noon = new Date(day + 'T12:00:00');
+            const statuses = store.activeData.localTodos.map(todo => [todo.id, app.getKanbanDeadlineStatus(todo, noon)]);
+            return { cards, requests, statuses: Object.fromEntries(statuses) };
+        }, day);
+        const ordered = ['urgent', 'morning', 'late', 'anytime', 'future', 'undated'];
+        assert.deepEqual(result.requests, ordered);
+        assert.deepEqual(result.cards, ordered);
+        assert.equal(result.statuses.morning, 'overdue');
+        assert.equal(result.statuses.anytime, 'today');
+    });
+});
+
+test('maintenance ledger: equipment identity, guide rollback, registered lines, import classifications and incomplete costs', { timeout: 120000 }, async t => {
+    const { page, run, seed } = await openMaintenanceLedgerFixture(t);
+    const day = await run(() => app.getLocalDateString());
+    const machine = (id, lineNo = '1', category = '送液') => ({ id, lineNo, category, name: '循環ポンプ', model: 'P-1' });
+    const record = (id, machineId, extras = {}) => ({
+        id, machineId, date: day, lineNo: '1', category: 'machine', isSudden: true, isFirstTime: true,
+        errorContent: 'シール交換', workTime: 0, workers: ['佐藤'], replacedParts: [], ...extras
+    });
+    const upload = (contents, name = '履歴.csv') => run(async (contents, name) => {
+        app.openHistoryImportModal();
+        const data = name.endsWith('.xlsx') ? Uint8Array.from(atob(contents), char => char.charCodeAt(0)) : contents;
+        const transfer = new DataTransfer();
+        transfer.items.add(new File([data], name));
+        document.getElementById('hist-csv-upload').files = transfer.files;
+        const previous = window.confirm;
+        try { window.confirm = () => true; await app.processHistoryImportCSV(); }
+        finally { window.confirm = previous; }
+    }, contents, name);
+
+    await t.test('a moved machine reimports on its recorded line and detects the original duplicate', async () => {
+        const a = machine('A'), b = machine('B');
+        await seed({ machines: [a], history: [record('original', 'A')] });
+        const report = await run(async b => {
+            app.openMachineModal('A');
+            document.getElementById('f-machine-line-no').value = '2';
+            await app.saveModalData('machine');
+            await store.runAtomicSaveBatch(() => store.activeData.machines.push(b));
+            app.updateDataLists();
+            app.switchView('history'); app.clearHistoryFilters(false); app.renderHistory('');
+            const download = app.downloadCSV;
+            let csv;
+            try { app.downloadCSV = (_, text) => { csv = text; }; app.exportHistoryAsCSV(); }
+            finally { app.downloadCSV = download; }
+            const [headers, row] = app.parseCSV(csv);
+            return { csv, origin: ['設備の部署ID', '設備ID', 'ライン', '記録時のライン'].map(key => row[headers.indexOf(key)]), department: String(store.data.currentDepartmentId) };
+        }, b);
+        assert.deepEqual(report.origin, [report.department, 'A', '1号ライン', '1']);
+        await upload(report.csv);
+        assert.deepEqual(await run(() => {
+            const review = document.querySelector('.history-import-review[open]');
+            const target = review.querySelector('[data-import-control="target"]').value;
+            const selected = review.querySelector('[data-import-control="include"]').checked;
+            review.close();
+            return [target, selected, store.activeData.history.length];
+        }), ['A', false, 1]);
+        await seed({ machines: [machine('A', '2'), b] });
+        await upload(report.csv);
+        assert.deepEqual(await run(() => store.activeData.history.map(h => [h.machineId, h.lineNo])), [['A', '1']]);
+    });
+
+    await t.test('restoring an old guide keeps the numbered video, following image and print font after reload', async () => {
+        const image = await run(() => document.createElement('canvas').toDataURL());
+        const revision = { version: 'v1.0', title: 'ポンプ交換', fontSize: 20, text: '工具の使い方 [[写真1]]',
+            html: '<p><strong>工具の使い方</strong> [[写真1]]</p>', tags: ['ポンプ'],
+            photos: [{ source: 'photoManagerVideo', videoId: 'movie', name: '工具の動画' }, { src: image, printSize: 35, attachmentKey: 'part-photo' }] };
+        await seed({ machines: [machine('g')], photoManagerVideos: [{ id: 'movie', name: '工具の動画' }],
+            history: [record('guide', 'g', { guide: { title: '最新版', version: 'v2.0', text: '改訂済', photos: [], revisions: [revision] } })] });
+        await run(async () => {
+            await app.openGuideModal('guide');
+            document.querySelector('.modal-footer [onclick*="openGuideVersionHistory"]').click();
+            const previous = window.confirm;
+            try { window.confirm = () => true; document.querySelector('#modal-content [onclick*="rollbackGuideVersion"]').click(); }
+            finally { window.confirm = previous; }
+        });
+        await page.waitFor("document.getElementById('g-font-size')?.value === '20'", 'restored guide editor');
+        await reloadApp(page, 'restored guide is durable');
+        const result = await run(async () => {
+            const guide = store.activeData.history.find(h => h.id === 'guide').guide;
+            let html = '';
+            const open = window.open;
+            try {
+                window.open = () => ({ document: { write: text => { html += text; }, close() {} }, close() {} });
+                await app.printGuide('guide');
+            } finally { window.open = open; }
+            const doc = new DOMParser().parseFromString(html, 'text/html');
+            return { order: guide.photos.map(p => p.videoId || p.attachmentKey), width: guide.photos[1].printSize,
+                font: guide.fontSize, printedFont: html.includes('20pt'), version: guide.version,
+                tag: guide.tags[0], bold: doc.querySelector('.content strong')?.textContent,
+                video: doc.querySelector('.content .guide-video-reference')?.textContent, inlineImages: doc.querySelectorAll('.content img').length };
+        });
+        assert.deepEqual(result, { order: ['movie', 'part-photo'], width: 35, font: 20, printedFont: true, version: 'v2.1',
+            tag: 'ポンプ', bold: '工具の使い方', video: '参考動画「工具の動画」', inlineImages: 0 });
+    });
+
+    await t.test('line ten survives builder export, import, note-only edits and equipment selection', async () => {
+        await seed({ machines: [{ ...machine('retired', 13), deleted: true }], history: [record('older', 'retired', { lineNo: 12 })] });
+        const csv = await run(day => {
+            app.openHistoryCsvBuilder();
+            const row = document.querySelector('#history-csv-builder-body tr');
+            const field = key => row.querySelector('[data-field="' + key + '"]');
+            for (const [key, value] of Object.entries({ date: day, line: '10', machine: '計量機', model: 'W-10', content: '計量皿を交換', workers: '佐藤', time: '20' })) field(key).value = value;
+            const download = app.downloadCSV;
+            let text;
+            try { app.downloadCSV = (_, csv) => { text = csv; }; app.downloadHistoryCsvBuilder(); }
+            finally { app.downloadCSV = download; }
+            return { text, lines: [...field('line').options].map(o => o.value) };
+        }, day);
+        assert.deepEqual(csv.lines, ['', ...Array.from({ length: 10 }, (_, i) => String(i + 1)), '12', '13', 'other']);
+        await upload(csv.text);
+        const result = await run(async () => {
+            const el = id => document.getElementById(id);
+            const h = store.activeData.history.find(h => h.errorContent === '計量皿を交換');
+            await app.openHistoryEditForm(h.id);
+            const initial = el('e-line-no').value;
+            el('e-notes').value = '確認済み';
+            const invalidFields = [...el('edit-history-form').querySelectorAll(':invalid')].map(field => field.id);
+            await app.saveModalData('edit-history');
+            const saved = store.activeData.history.find(item => item.id === h.id);
+            app.openMachineModal(h.machineId);
+            const master = el('f-machine-line-no').value;
+            app.closeModal(); await app.openSuddenRecordModal();
+            el('s-machine-id').value = h.machineId; el('s-machine-id').dispatchEvent(new Event('change', { bubbles: true }));
+            const sudden = el('s-line-no').value;
+            app.closeModal(); await app.openHistoryEditForm('older');
+            return [invalidFields, initial, saved.lineNo, saved.notes, master, sudden, el('e-line-no').value];
+        });
+        assert.deepEqual(result, [[], '10', '10', '確認済み', '10', '10', '12']);
+    });
+
+    await t.test('CSV and Excel show the source row and keep valid rows pending until all classifications are corrected', async () => {
+        const headers = ['日付', '機械名', '作業内容', '対応種別', '初回/再発', '作業区分'];
+        const valid = [day, '循環ポンプ', '手順\n確認', '定期メンテナンス', '初回', '機械修理'];
+        const invalid = [day, '循環ポンプ', '軸の点検', '要確認', '未判定', '確認中'];
+        const csv = [headers, valid, invalid].map(row => row.map(value => `"${value}"`).join(',')).join('\r\n');
+        const sheetRow = (n, row) => `<row r="${n}">${row.map((value, i) => `<c r="${String.fromCharCode(65+i)}${n}" t="inlineStr"><is><t>${value}</t></is></c>`).join('')}</row>`;
+        const sheet = `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${sheetRow(3, headers)}${sheetRow(7, valid)}${sheetRow(12, invalid)}</sheetData></worksheet>`;
+        const excel = makeWorkbookFixture({ 'xl/workbook.xml': '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>', 'xl/worksheets/sheet1.xml': sheet });
+        for (const [name, contents, sourceRow] of [['履歴.csv', csv, 4], ['履歴.xlsx', excel, 12]]) {
+            await seed({ machines: [machine('m')] });
+            await upload(contents, name);
+            const result = await run(async () => {
+                const errors = document.querySelector('.history-import-errors[open]');
+                const rows = [...errors.querySelectorAll('section')].map(section => [section.querySelector('strong').textContent, section.querySelector('p').textContent]);
+                const selects = [...errors.querySelectorAll('select')];
+                const recheck = [...errors.querySelectorAll('button')].find(button => button.textContent === '分類を修正して再確認');
+                const disabled = [];
+                selects.forEach((select, index) => {
+                    disabled.push(recheck.disabled);
+                    select.value = ['ドカ停', '再発', '電気'][index];
+                    select.dispatchEvent(new Event('change'));
+                });
+                disabled.push(recheck.disabled);
+                const before = store.activeData.history.length;
+                const previous = window.confirm;
+                try { window.confirm = () => true; await recheck.onclick(); }
+                finally { window.confirm = previous; }
+                return { rows, disabled, before,
+                    after: store.activeData.history.map(h => [app.getHistoryTypeKey(h), h.isFirstTime, h.category]) };
+            });
+            assert.deepEqual(result.rows, ['対応種別', '初回・再発', '作業区分'].map((field, i) => [`${sourceRow}行目・${field}`, `入力値：${invalid[i + 3]}`]));
+            assert.deepEqual(result.disabled, [true, true, true, false]);
+            assert.equal(result.before, 0);
+            assert.deepEqual(result.after, [['periodic', true, 'machine'], ['dokatei', false, 'electric']]);
+        }
+    });
+
+    await t.test('unknown, free and master-priced parts stay distinct in totals, charts and machine drilldown', async () => {
+        const part = (name, price, count = 1) => ({ name, model: '', count, unit: '個', price });
+        await seed({ machines: [machine('u','1','未設定のみ'), machine('f','2','無償'), machine('p','3','一部判明'), machine('k','4','確定')],
+            partsMaster: [{ name: '既知の部品', model: '', price: 50, unit: '個' }],
+            history: [
+                record('unknown','u',{ replacedParts: [part('リレー',null,2)] }),
+                record('zero','f',{ replacedParts: [part('支給品',0),part('未使用',null,0)] }),
+                record('partial','p',{ workTime: 60, replacedParts: [part('リレー',null),part('既知の部品',null,2)] }),
+                record('known','k',{ replacedParts: [part('既知の部品',null,2)] })
+            ] });
+        const result = await run(() => {
+            app.syncLaborRateInputs(1200); app.switchView('analysis'); app.setAnalysisMode('machines');
+            const container = document.getElementById('analysis-container');
+            const rows = () => Object.fromEntries([...container.querySelectorAll('tbody tr')].map(row => [
+                row.cells[0].firstElementChild.textContent, { total: row.cells[1].textContent.trim(), parts: row.cells[2].textContent.trim(), tip: row.cells[2].title, share: row.cells[5].textContent.trim() }
+            ]));
+            const overall = rows(), summary = container.querySelector('.card').textContent;
+            const chart = Chart.getChart(document.getElementById('cost-ranking-chart'));
+            const dataIndex = chart.data.labels.findIndex(label => label[0] === '一部判明');
+            const point = { dataIndex, datasetIndex: 0, raw: chart.data.datasets[0].data[dataIndex], dataset: chart.data.datasets[0] };
+            const tooltip = chart.options.plugins.tooltip.callbacks;
+            const chartText = [tooltip.label(point), tooltip.afterBody([point])];
+            chart.options.onClick({}, [{ index: dataIndex }]);
+            return { overall, summary, chartText, drill: rows()['循環ポンプ'] };
+        });
+        assert.match(result.summary, /判明分 ¥1,400/);
+        assert.match(result.summary, /単価未設定 2件/);
+        assert.equal(result.overall['未設定のみ'].total, '判明分 ¥0');
+        assert.match(result.overall['未設定のみ'].parts, /単価未設定 1件/);
+        assert.doesNotMatch(result.overall['未設定のみ'].tip, /¥0/);
+        assert.equal(result.overall['無償'].parts, '¥0');
+        assert.match(result.overall['無償'].tip, /¥0 × 1個 = ¥0/);
+        for (const category of ['無償', '未設定のみ', '一部判明']) assert.equal(result.overall[category].share, '―');
+        assert.equal(result.overall['確定'].parts, '¥100');
+        assert.match(result.overall['確定'].share, /部品 100.0%/);
+        assert.match(result.chartText[0], /判明分 ¥100/);
+        assert.match(result.chartText[1], /単価未設定 1件/);
+        assert.deepEqual(result.drill, result.overall['一部判明']);
+    });
+});
+
+test('maintenance ledger: portable department media, machine card IDs, complete pie totals and positive part usage', { timeout: 120000 }, async t => {
+    const { page, run, seed } = await openMaintenanceLedgerFixture(t);
+    const day = await run(() => app.getLocalDateString());
+    const machine = (id, name = '循環ポンプ') => ({ id, name, model: 'P-1', category: '送液', lineNo: '1' });
+    const record = (id, machineId, extra = {}) => ({ id, machineId, date: day, lineNo: '1', workers: ['田中'],
+        isSudden: true, isFirstTime: true, errorContent: '点検 ' + id, workTime: 10, category: 'machine', machineCategory: '送液', replacedParts: [], ...extra });
+
+    await t.test('moving the current department to a fresh browser restores playable media and supports another complete backup', async subtest => {
+        await seed({});
+        const exported = await run(async () => {
+            const dept = store.data.currentDepartmentId;
+            const videoKey = app.getPhotoManagerVideoMediaKey('belt');
+            const audioKey = 'photo-manager-audio:' + dept + ':sound';
+            const canvas = document.createElement('canvas'); canvas.width = canvas.height = 64;
+            const ctx = canvas.getContext('2d'), stream = canvas.captureStream(10);
+            const recorder = new MediaRecorder(stream, { mimeType: 'video/webm;codecs=vp8' });
+            const chunks = [];
+            recorder.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
+            const video = new Promise(resolve => { recorder.onstop = () => resolve(new Blob(chunks, { type: 'video/webm' })); });
+            recorder.start();
+            for (const color of ['blue', 'orange', 'white']) {
+                ctx.fillStyle = color; ctx.fillRect(0, 0, 64, 64);
+                await new Promise(resolve => setTimeout(resolve, 110));
+            }
+            recorder.stop(); await store.saveMediaBlob(videoKey, await video);
+            stream.getTracks().forEach(track => track.stop());
+            const pcm = new ArrayBuffer(44 + 1600), view = new DataView(pcm);
+            for (const [offset, tag] of [[0,'RIFF'], [8,'WAVE'], [12,'fmt '], [36,'data']]) {
+                [...tag].forEach((char, n) => view.setUint8(offset+n, char.charCodeAt(0)));
+            }
+            for (const [offset, value] of [[4,1636], [16,16], [24,8000], [28,16000], [40,1600]]) view.setUint32(offset,value,true);
+            for (const [offset, value] of [[20,1], [22,1], [32,2], [34,16]]) view.setUint16(offset,value,true);
+            await store.saveMediaBlob(audioKey, new Blob([pcm], { type: 'audio/wav' }));
+            await store.saveMediaBlob('video:other-dept:belt', new Blob(['別部署の動画'], { type: 'video/webm' }));
+            await store.saveMediaBlob('unused-audio', new Blob(['未使用の音声'], { type: 'audio/wav' }));
+            await store.runAtomicSaveBatch(() => {
+                store.activeData.photoManagerVideos = [{ id: 'belt', name: 'ベルトの張り方', fileName: 'belt.webm' }];
+                store.activeData.photoManagerAudios = [{ id: 'sound', name: '運転音', mediaKey: audioKey }];
+            });
+            app.openWorkerMaintenance();
+            document.getElementById('initial-json-mode').value = 'keep_current_dept';
+            app.openInitialDataExportPreview();
+            const previous = app.downloadJsonText, alert = window.alert;
+            try {
+                const captured = await new Promise((resolve, reject) => {
+                    app.downloadJsonText = (name, json) => resolve({ name, json });
+                    window.alert = message => reject(Error(message));
+                    document.getElementById('initial-data-export-confirm').click();
+                });
+                return { ...captured, keys: [videoKey,audioKey] };
+            } finally { app.downloadJsonText = previous; window.alert = alert; }
+        });
+        const manifest = JSON.parse(exported.json).embeddedMedia;
+        assert.deepEqual(manifest.entries.map(e => e.key).sort(), [...exported.keys].sort());
+        const target = await openMaintenanceLedgerFixture(subtest);
+        const oldOrigin = await target.run((name, json) => {
+            window.confirm = () => true; window.prompt = () => '実行';
+            window.showSaveFilePicker = async ({ suggestedName }) => (await navigator.storage.getDirectory()).getFileHandle(suggestedName, { create: true });
+            const files = new DataTransfer(); files.items.add(new File([json], name, { type: 'application/json' }));
+            const input = document.getElementById('btn-import'); input.files = files.files; input.dispatchEvent(new Event('change'));
+            return performance.timeOrigin;
+        }, exported.name, exported.json);
+        await target.page.waitFor("document.querySelector('#modal-container[data-modal-type=\"full-import-preview\"]')", 'department restore preview');
+        assert.equal(await target.run(() => app.pendingFullImportPreview.mediaBackup.count), 2);
+        await target.run(() => { document.querySelector('.modal-footer .danger-btn').click(); });
+        await target.page.waitFor(`performance.timeOrigin !== ${oldOrigin} && window.store?.activeData?.photoManagerVideos?.some(v => v.id === 'belt')`, 'restored department after reload');
+        const restored = await target.run(async keys => {
+            const media = [];
+            for (const key of keys) {
+                const blob = await store.loadMediaBlob(key);
+                const player = document.createElement(blob.type.startsWith('video') ? 'video' : 'audio');
+                const url = URL.createObjectURL(blob);
+                try {
+                    await new Promise((resolve, reject) => {
+                        player.onloadeddata = resolve; player.onerror = () => reject(Error('Restored media did not decode'));
+                        player.preload = 'auto'; player.src = url;
+                    });
+                    media.push([blob.size, player.videoWidth || 0]);
+                } finally { player.removeAttribute('src'); player.load(); URL.revokeObjectURL(url); }
+            }
+            const backup = JSON.parse(await app.buildCompleteBackupJson(store.exportAsJSON({ mode: 'complete', optimizeImages: true })));
+            return { names: [store.activeData.photoManagerVideos[0].name, store.activeData.photoManagerAudios[0].name], media, entries: backup.embeddedMedia.entries };
+        }, exported.keys);
+        assert.deepEqual(restored.names, ['ベルトの張り方','運転音']);
+        assert.deepEqual(restored.media, exported.keys.map((key, i) => [manifest.entries.find(e => e.key === key).size, i === 0 ? 64 : 0]));
+        assert.deepEqual(restored.entries.sort((a,b) => a.key.localeCompare(b.key)), manifest.entries.sort((a,b) => a.key.localeCompare(b.key)));
+    });
+
+    await t.test('legacy string references and new reports for numeric equipment agree on cards, ranking and equipment history', async () => {
+        const plannedReport = { isSudden: false, historyType: 'periodic', taskId: 'lubrication', taskContent: '給油' };
+        await seed({ machines: [machine(7), machine(0, '予備ポンプ')], machineCategories: ['送液'], history: [
+            record('older', '7'), record('zero', 0), record('schedule', '7', plannedReport), record('standby-service', 0, plannedReport)
+        ] });
+        const observed = await run(async () => {
+            const el = id => document.getElementById(id);
+            app.switchView('machines'); await app.openSuddenRecordModal();
+            el('s-machine-id').value = '7'; el('s-machine-id').dispatchEvent(new Event('change', { bubbles: true }));
+            el('s-content').value = '軸の点検'; el('s-work-time').value = '12'; el('s-category').value = 'machine'; el('s-workers').value = '田中';
+            await app.saveModalData('sudden'); await store.waitForSaveQueueIdle(); app.switchView('machines'); app.renderMachines('');
+            const card = id => document.querySelector(`.machine-card-chart-link[data-machine-id="${id}"]`).closest('.machine-card');
+            const rank = id => [...card(id).querySelectorAll('.trouble-stat-row')].find(row => row.textContent.includes('不具合頻度順位')).querySelector('.value').textContent;
+            const original = card(7), recent = original.querySelector('.card-recent-troubles').textContent;
+            const ranks = [rank(7), rank(0)], planned = !!original.querySelector('.machine-last-history-row.maintenance button');
+            original.querySelector('.machine-card-chart-link').click();
+            const count = document.querySelector('[data-equipment-section="history"]').dataset.itemCount;
+            app.closeModal(); app.openMachineModal(0);
+            const completions = [7, '0'].map(machineId => app.getCompletionHistory({ id: 'lubrication', machineId }).map(record => record.id));
+            return { ranks, recent, planned, count, completions, savedId: store.activeData.history.find(h => h.errorContent === '軸の点検').machineId,
+                queried: [store.getHistory({ machineId: '7' }).length, store.getHistory({ machineId: 0 }).length], formId: el('f-machine-id').value };
+        });
+        assert.deepEqual(observed.ranks, ['第 1 位 (2回)','第 2 位 (1回)']);
+        assert.match(observed.recent,/軸の点検/); assert.match(observed.recent,/点検 older/);
+        assert.equal(observed.planned,true); assert.equal(observed.count,'3'); assert.equal(observed.savedId,7);
+        assert.deepEqual(observed.queried, [3, 2]); assert.equal(observed.formId, '0');
+        assert.deepEqual(observed.completions, [['schedule'], ['standby-service']]);
+    });
+
+    await t.test('all four pies and printed percentages use the whole total and the remainder opens its exact records', async () => {
+        const types = { pt: { isSudden: false, historyType: 'periodic', taskContent: '定期点検' }, st: {}, np: { isNonProductionStop: true }, dt: { isDokatei: true } };
+        const categories = Array.from({ length: 16 }, (_, i) => i ? '区分' + i : 'その他');
+        const history = Object.entries(types).flatMap(([key, flags]) => categories.map((name, i) =>
+            record(key + i, 'm', { machineCategory: name, ...flags })));
+        history.push(record('np-extra','m',{ machineCategory: '追加区分', isNonProductionStop: true, workTime: 5 }));
+        await seed({ machines: [machine('m')], machineCategories: categories, history });
+        const result = await run(() => {
+            app.switchView('worktime'); app.resetWorkTimeFilters();
+            document.getElementById('worktime-filter-period').value = 'all'; app.setWorkTimeGroup('category'); app.renderWorkTime('');
+            app.openWorkTimeGraph();
+            const charts = {};
+            for (const key of ['pt','st','np','dt']) {
+                const chart = app._charts[key]; chart.update('none');
+                const series = chart.data.datasets[0];
+                charts[key] = { sum: series.data.reduce((sum,v) => sum+v,0), last: series.data.at(-1), label: chart.data.labels.at(-1),
+                    count: series.data.length, first: chart.getDatasetMeta(0).data[0].$datalabels[0]._model.lines.join(' ') };
+            }
+            let html = ''; const open = window.open;
+            try {
+                window.open = () => ({ document: { write: value => { html += value; }, close() {} } });
+                app.printWorkTimeGraph();
+            } finally { window.open = open; }
+            const doc = new DOMParser().parseFromString(html,'text/html');
+            const tables = [...doc.querySelectorAll('table')].map(table => {
+                const rows = [...table.tBodies[0].rows];
+                return { sum: rows.reduce((sum,row) => sum+parseFloat(row.cells[1].textContent),0),
+                    first: rows[0].cells[2].textContent, last: rows.at(-1).cells[0].textContent };
+            });
+            const chart = app._charts.np, index = chart.data.labels.length-1;
+            chart.tooltip.setActiveElements([{ datasetIndex: 0, index }], chart.getDatasetMeta(0).data[index].getCenterPoint());
+            chart.update('none'); chart.canvas.parentElement.querySelector('.worktime-chart-tooltip-line').click();
+            const linked = app.getFilteredHistoryContext().filtered.map(h => h.id).sort();
+            return { charts, tables, linked };
+        });
+        for (const [i,key] of ['pt','st','np','dt'].entries()) {
+            const hasExtra = key === 'np', total = hasExtra ? 165 : 160;
+            const label = `その他（残り${hasExtra ? 2 : 1}項目）`, percent = hasExtra ? '6.1%' : '6.3%';
+            assert.deepEqual(result.charts[key], { sum: total, last: hasExtra ? 15 : 10, label, count: 16, first: 'その他 ' + percent });
+            assert.deepEqual(result.tables[i], { sum: total, first: percent, last: label });
+        }
+        assert.deepEqual(result.linked, ['np-extra','np15']);
+    });
+
+    await t.test('zero-quantity CSV rows remain visible without changing actual use dates, frequency or equipment parts', async () => {
+        const before = await run(() => { const date = new Date(); date.setDate(date.getDate()-7); return app.getLocalDateString(date); });
+        const part = count => ({ name: 'シール', model: '', unit: '個', count, price: 40 });
+        await seed({ machines: [machine('m')], history: [record('used','m',{
+            date: before, errorContent: '実際の交換', replacedParts: [part(1),part(1)]
+        })] });
+        const result = await run(async day => {
+            const csv = '日付,機械名,型式,作業内容,部品名,部品数量,部品単位\n' + day + ',循環ポンプ,P-1,在庫確認,シール,0,個\n' + day + ',循環ポンプ,P-1,予備品確認,予備品,0,個';
+            app.openHistoryImportModal();
+            const transfer = new DataTransfer(); transfer.items.add(new File([csv],'確認.csv'));
+            document.getElementById('hist-csv-upload').files = transfer.files;
+            const confirm = window.confirm;
+            try { window.confirm = () => true; await app.processHistoryImportCSV(); } finally { window.confirm = confirm; }
+            app.openMachineModal('m');
+            const cards = [...document.querySelectorAll('.machine-used-part-card')].map(card => card.textContent.trim());
+            document.querySelector('.machine-used-part-card').click();
+            const title = document.getElementById('modal-title').textContent;
+            const details = document.querySelector('.machine-part-history-list').textContent;
+            const pace = document.querySelector('.machine-part-pace-summary').textContent.trim();
+            app.closeModal(); app.openEquipmentWorkspace('m');
+            const equipment = document.querySelector('[data-equipment-section="parts"]');
+            const raw = store.activeData.history.filter(h => h.errorContent.includes('確認')).map(h => h.replacedParts[0].count);
+            return { cards, title, details, pace, raw, equipment: [equipment.dataset.itemCount,equipment.textContent] };
+        }, day);
+        assert.equal(result.cards.length,1); assert.ok(result.cards[0].includes('最終使用 ' + before));
+        assert.match(result.cards[0],/累計 2個/); assert.match(result.title,/使用履歴 1件/);
+        assert.match(result.details,/在庫確認/); assert.match(result.details,/使用数: 0個（使用実績の集計対象外）/);
+        assert.match(result.pace,/過去6か月 1回.*最終から7日/);
+        assert.deepEqual(result.raw,[0,0]); assert.equal(result.equipment[0],'1'); assert.doesNotMatch(result.equipment[1],/予備品/);
+        assert.match(await run(() => {
+            const data = store.activeData.history;
+            return app.collectUsedPartsFromHistories([data[0], { ...data[0], id: 'another' }])[0].paceText;
+        }), /過去6か月 2回.*平均1日未満/);
+    });
+});
+
+test('maintenance ledger: empty history selection, Excel phonetics, incomplete labor costs and ToDo comment search', { timeout: 120000 }, async t => {
+    const { page, run, seed } = await openMaintenanceLedgerFixture(t);
+    const today = await run(() => app.getLocalDateString());
+    const record = (id, title, extra = {}) => ({
+        id, date: today, machineId: 'm', isSudden: true, isFirstTime: true,
+        errorContent: title, workers: ['山田'], workTime: 10, replacedParts: [], ...extra
+    });
+
+    await t.test('select-all has no target on empty results and recovers with exactly the visible rows', async () => {
+        await seed({ history: [record('pump', 'ポンプ確認'), record('belt', 'ベルト確認')] });
+        const result = await run(() => {
+            app.switchView('history'); app.clearHistoryFilters(false);
+            document.getElementById('hist-filter-period').value = 'all';
+            const bar = document.getElementById('hist-bulk-bar');
+            const header = document.getElementById('history-select-all');
+            const button = () => [...bar.querySelectorAll('button')].find(b => b.textContent.includes('表示中を全選択'));
+            const search = text => {
+                const field = document.getElementById('global-search');
+                field.value = text; field.dispatchEvent(new Event('input', { bubbles: true }));
+            };
+            const state = () => ({
+                rows: document.querySelectorAll('.history-row-select').length,
+                disabled: [header.disabled, button().disabled], checked: header.checked,
+                selected: app.getSelectedHistoryRecords().map(h => h.id).sort()
+            });
+            search('');
+            const start = state();
+            search('該当なし'); button().click(); header.click(); app.toggleVisibleHistorySelection(true);
+            const empty = state();
+            search('ポンプ'); header.click();
+            const one = state();
+            search('該当なし'); button().click();
+            const retained = state(), notice = bar.querySelector('b').textContent;
+            search('ベルト'); button().click(); const combined = state();
+            header.click(); const deselected = state();
+            app.clearHistorySelection(); search('');
+            return { start, empty, one, retained, notice, combined, deselected };
+        });
+        assert.deepEqual(result.start, { rows: 2, disabled: [false, false], checked: false, selected: [] });
+        assert.deepEqual(result.empty, { rows: 0, disabled: [true, true], checked: false, selected: [] });
+        assert.deepEqual(result.one, { rows: 1, disabled: [false, false], checked: true, selected: ['pump'] });
+        assert.deepEqual(result.retained, { ...result.empty, selected: ['pump'] });
+        assert.match(result.notice, /表示外 1件/);
+        assert.deepEqual(result.combined.selected, ['belt', 'pump']);
+        assert.deepEqual(result.deselected.selected, ['pump']);
+    });
+
+    await t.test('Excel imports displayed plain and rich text from shared and inline cells into the existing machine', async () => {
+        await seed({ machines: [{ id: 'conveyor', name: '搬送機', model: '', lineNo: '1' }] });
+        const ns = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+        const reading = (text, length) => `<rPh sb="0" eb="${length}"><t>${text}</t></rPh>`;
+        const inline = (cell, xml) => `<c r="${cell}" t="inlineStr"><is>${xml}</is></c>`;
+        const shared = (cell, index) => `<c r="${cell}" t="s"><v>${index}</v></c>`;
+        const rich = text => `<r><t xml:space="preserve">${text}</t></r>`;
+        const book = makeWorkbookFixture({
+            'xl/workbook.xml': `<workbook xmlns="${ns}"/>`,
+            'xl/sharedStrings.xml': `<sst xmlns="${ns}"><si><t>機械名</t>${reading('キカイメイ', 3)}</si><si>${rich('搬送')}${rich('機')}${reading('ハンソウキ', 3)}</si></sst>`,
+            'xl/worksheets/sheet1.xml': `<worksheet xmlns="${ns}"><sheetData>
+                <row r="1">${inline('A1', '<t>日付</t>')}${shared('B1', 0)}${inline('C1', '<t>作業内容</t>')}${inline('D1', '<t>作業者</t>')}</row>
+                <row r="2">${inline('A2', `<t>${today}</t>`)}${shared('B2', 1)}${inline('C2', rich('給油 ') + rich('OK') + reading('キュウユ', 2))}${inline('D2', '<t>山田</t>' + reading('ヤマダ', 2))}</row>
+            </sheetData></worksheet>`
+        });
+        const result = await run(async base64 => {
+            app.switchView('history'); app.openHistoryImportModal();
+            const file = new File([Uint8Array.from(atob(base64), c => c.charCodeAt(0))], 'ふりがな.xlsx');
+            const transfer = new DataTransfer(); transfer.items.add(file);
+            document.getElementById('hist-csv-upload').files = transfer.files;
+            const prepared = await app.prepareHistoryImportFile();
+            const previousConfirm = window.confirm;
+            let confirmation = '';
+            try {
+                window.confirm = message => { confirmation = message; return true; };
+                await app.processHistoryImportCSV();
+            } finally { window.confirm = previousConfirm; }
+            const added = store.activeData.history[0];
+            return { headings: prepared.headers, row: prepared.rows[1], confirmation,
+                machines: store.activeData.machines.map(m => m.id), saved: [added.machineId, added.errorContent, added.workers] };
+        }, book);
+        assert.deepEqual(result.headings, ['日付', '機械名', '作業内容', '作業者']);
+        assert.deepEqual(result.row, [today, '搬送機', '給油 OK', '山田']);
+        assert.match(result.confirmation, /新規機械登録: 0件/);
+        assert.deepEqual(result.machines, ['conveyor']);
+        assert.deepEqual(result.saved, ['conveyor', '給油 OK', ['山田']]);
+    });
+
+    await t.test('cost summary, category and equipment rows and chart distinguish missing, zero and partly known labor', async () => {
+        const seal = [{ name: 'シール', count: 1, price: 500, unit: '個' }];
+        const machines = ['未入力', 'ゼロ', '混在'].map(category => ({ id: category, name: category + '機', category }));
+        await seed({ machines, history: [
+            record('blank', '点検', { machineId: '未入力', workTime: null, replacedParts: seal }),
+            record('zero', '点検', { machineId: 'ゼロ', workTime: 0, replacedParts: seal }),
+            record('known', '点検', { machineId: '混在', workTime: '30', workers: ['山田', '田中'] }),
+            record('unknown', '部品交換', { machineId: '混在', workTime: '', replacedParts: [{ name: 'リレー', count: 1, price: null }] })
+        ] });
+        const result = await run(() => {
+            app.syncLaborRateInputs(1200); app.switchView('analysis'); app.setAnalysisMode('machines');
+            const container = document.getElementById('analysis-container');
+            const rows = () => Object.fromEntries([...container.querySelectorAll('tbody tr')].map(row => [
+                row.cells[0].firstElementChild.textContent, [...row.cells].slice(1).map(cell => cell.textContent.trim())
+            ]));
+            const overall = rows(), summary = container.querySelector('.card').textContent;
+            const chart = Chart.getChart(container.querySelector('canvas'));
+            chart.update('none');
+            const group = chart.data.labels.findIndex(label => label[0] === '混在');
+            const point = datasetIndex => ({ dataIndex: group, datasetIndex, dataset: chart.data.datasets[datasetIndex], raw: chart.data.datasets[datasetIndex].data[group] });
+            const tooltip = chart.options.plugins.tooltip.callbacks;
+            const laborTip = tooltip.label(point(1)), partsDetails = tooltip.afterBody([point(0)]);
+            const laborLabel = chart.getDatasetMeta(1).data[group].$datalabels[0]._model.lines.join(' ');
+            chart.options.onClick({}, [{ index: group }]);
+            const detail = rows()['混在機'];
+            app.clearCostDrilldown();
+            return { overall, summary, laborTip, partsDetails, laborLabel, detail };
+        });
+        assert.match(result.summary, /判明分 ¥2,200/);
+        assert.match(result.summary, /作業時間未入力 2件/);
+        assert.match(result.summary, /部品単価未設定 1件/);
+        assert.deepEqual(result.overall['未入力'], ['判明分 ¥500', '¥500', '未確定', '作業時間未入力 1件', '―']);
+        assert.deepEqual(result.overall['ゼロ'].slice(0, 4), ['¥500', '¥500', '¥0', '0 分']);
+        assert.match(result.overall['ゼロ'][4], /部品 100.0%/);
+        assert.deepEqual(result.overall['混在'], ['判明分 ¥1,200', '判明分 ¥0単価未設定 1件', '判明分 ¥1,200', '30 分作業時間未入力 1件', '―']);
+        assert.deepEqual(result.detail, result.overall['混在']);
+        assert.match(result.laborTip, /判明分 ¥1,200/);
+        assert.equal(result.laborLabel, '判明分 ¥1,200');
+        assert.match(result.partsDetails, /作業時間未入力 1件/);
+    });
+
+    await t.test('a ToDo completion comment matches across fields, shows its matching sentence and opens the archived detail', async () => {
+        const comment = '初回点検を実施。逆止弁を交換済み。翌朝に再確認。';
+        const done = { status: 'done', done: true, createdAt: today + 'T00:00:00Z', completedAt: today + 'T01:00:00Z', assignedTo: [] };
+        await seed({ localTodos: [
+            { ...done, id: 'archived', title: '定期確認', description: '主機の確認', archived: true, archivedAt: today + 'T02:00:00Z', completionComment: comment },
+            { ...done, id: 'recent', title: '予備機', completionComment: '逆止弁を清掃。' },
+            { ...done, id: 'old', title: '旧記録', description: '以前の作業', completedAt: '2020-01-01T01:00:00Z' }
+        ] });
+        const result = await run(async () => {
+            await app.openShiftNotebookSearchResults('逆止弁', 'all');
+            const cards = () => [...document.querySelectorAll('article[data-search-type="todo"]')];
+            const ids = cards().map(card => card.dataset.resultKey).sort();
+            const item = cards().find(card => card.dataset.resultKey === 'todo:archived');
+            const sentence = item.querySelector('.notebook-search-text').textContent.trim();
+            const highlight = item.querySelector('mark').textContent;
+            app.closeModal(); await app.openShiftNotebookSearchResults('定期確認 逆止弁', 'all');
+            const mixed = cards().map(card => card.dataset.resultKey);
+            const badge = cards()[0].querySelector('.unified-search-match-labels').textContent;
+            const archiveSearch = app.getFilteredKanbanTodoHistory({ query: '逆止弁' }).map(todo => todo.id);
+            const titleOnly = app.collectUnifiedSearchResults('旧記録', 'all').filter(row => row.type === 'todo').map(row => row.title);
+            cards()[0].querySelector('.notebook-search-open').click();
+            return { ids, sentence, highlight, mixed, badge, archiveSearch, titleOnly };
+        });
+        assert.deepEqual(result.ids, ['todo:archived', 'todo:recent']);
+        assert.deepEqual(result.mixed, ['todo:archived']);
+        assert.equal(result.sentence, '逆止弁を交換済み。');
+        assert.equal(result.highlight, '逆止弁');
+        assert.match(result.badge, /完了コメントに一致/);
+        assert.deepEqual(result.archiveSearch, ['archived']);
+        assert.deepEqual(result.titleOnly, ['旧記録']);
+        await page.waitFor("!!document.querySelector('.kt-history-detail-grid')", 'archived ToDo opens from its matching comment');
+        assert.ok(await run(expected => document.querySelector('.kt-history-detail-grid').textContent.includes(expected), comment));
+    });
+});
+
+test('maintenance ledger: edited CSV titles, durable 5S assignments, restored worker candidates and trouble recurrence', { timeout: 120000 }, async t => {
+    const { page, run, seed } = await openMaintenanceLedgerFixture(t);
+    const day = await run(() => app.getLocalDateString());
+    const machine = { id: 'm', name: '搬送機', model: '', lineNo: '1', category: '搬送' };
+
+    await t.test('reimporting an edited standalone task leaves one 20-minute record', async () => {
+        await seed({ machines: [machine] });
+        const result = await run(async day => {
+            const upload = async csv => {
+                app.openHistoryImportModal();
+                const files = new DataTransfer();
+                files.items.add(new File([csv], '履歴.csv'));
+                document.getElementById('hist-csv-upload').files = files.files;
+                await app.processHistoryImportCSV();
+                await new Promise(resolve => requestAnimationFrame(resolve));
+            };
+            const confirm = window.confirm, download = app.downloadCSV;
+            try {
+                window.confirm = () => true;
+                await upload(`日付,機械名,作業内容,対応種別,作業時間,作業者\n${day},搬送機,ベルト点検,単発メンテ,20,山田`);
+                await app.openHistoryEditForm(store.activeData.history[0].id);
+                document.getElementById('e-symptom').value = 'ベルト張り再調整';
+                await app.saveModalData('edit-history');
+                app.switchView('history'); app.clearHistoryFilters(false); app.renderHistory('');
+                let csv;
+                app.downloadCSV = (_, text) => { csv = text; };
+                app.exportHistoryAsCSV();
+                const [headers, row] = app.parseCSV(csv);
+                await upload(csv);
+                const review = document.querySelector('.history-import-review[open]');
+                const result = {
+                    title: row[headers.indexOf('作業内容(症状)')],
+                    selected: review?.querySelector('[data-import-control="include"]').checked,
+                    differences: review?.querySelector('details')?.textContent,
+                    minutes: store.activeData.history.map(h => h.workTime)
+                };
+                review?.close();
+                return result;
+            } finally { app.downloadCSV = download; window.confirm = confirm; }
+        }, day);
+        assert.equal(result.title, 'ベルト張り再調整');
+        assert.equal(result.selected, false);
+        assert.match(result.differences, /重複候補 1 件/);
+        assert.doesNotMatch(result.differences, /作業内容：/);
+        assert.deepEqual(result.minutes, [20]);
+    });
+
+    await t.test('a failed 5S assignment rolls back all visible rows and keeps the bulk choice for retry', async () => {
+        await seed({
+            shiftNotebookGroupPresets: [{ name: '保全', members: ['山田'] }],
+            shiftNotebookMemberTypes: { 山田: 'core' }, localTodoWorkers: [{ id: 'y', name: '山田' }],
+            shiftNotebooks: { [day]: {
+                early: [{ id: 14, fiveS: true, group: '保全', text: '床' }, { id: 'b', fiveS: true, group: '別班', text: '棚' }],
+                sharedRows: [{ fiveS: true, group: '保全', text: '通路' }]
+            } }
+        });
+        const failed = await run(async day => {
+            app.switchView('fiveS');
+            document.getElementById('fiveS-filter-group').value = '保全';
+            app.renderFiveSManagement(); await store.waitForSaveQueueIdle();
+            const select = () => document.getElementById('fiveS-bulk-assignee-select');
+            select().value = 'y';
+            const button = select().parentElement.querySelector('button');
+            const original = store.writeSaveSnapshot, originalAlert = window.alert;
+            let start, release, report, writes = 0;
+            const started = new Promise(resolve => { start = resolve; });
+            const gate = new Promise(resolve => { release = resolve; });
+            const failed = new Promise(resolve => { report = resolve; });
+            try {
+                window.alert = report;
+                store.writeSaveSnapshot = async () => { writes++; start(); await gate; throw new DOMException('容量不足', 'QuotaExceededError'); };
+                button.click(); await started;
+                const pending = [button.disabled, select().disabled, !!document.querySelector('.five-s-photo-save-toast')];
+                button.click(); release();
+                const message = await failed;
+                const rows = store.activeData.shiftNotebooks[day];
+                return { pending, message, writes, retry: select().value, disabled: select().disabled,
+                    assignments: [...rows.early, ...rows.sharedRows].map(row => row.fiveSAssigneeId || ''),
+                    legacyId: rows.sharedRows[0].id || '', successToast: !!document.querySelector('.five-s-photo-save-toast') };
+            } finally { release(); store.writeSaveSnapshot = original; window.alert = originalAlert; }
+        }, day);
+        assert.deepEqual(failed.pending, [true, true, false]);
+        assert.equal(failed.writes, 1); assert.match(failed.message, /保存できませんでした/);
+        assert.equal(failed.retry, 'y'); assert.equal(failed.disabled || failed.successToast, false);
+        assert.deepEqual(failed.assignments, ['', '', '']); assert.equal(failed.legacyId, '');
+        await run(() => document.getElementById('fiveS-bulk-assignee-select').parentElement.querySelector('button').click());
+        await page.waitFor("document.querySelector('.five-s-photo-save-toast')?.textContent.includes('2件の5S担当を変更しました')", '5S saved notice after retry');
+        const single = await run(async () => {
+            const write = store.writeSaveSnapshot, alert = window.alert;
+            const control = () => document.querySelector('[data-five-s-row-id="14"] .five-s-assignee-select select');
+            try {
+                store.writeSaveSnapshot = async () => { throw Error('個別変更の容量不足'); };
+                const error = new Promise(resolve => { window.alert = resolve; });
+                control().value = ''; control().dispatchEvent(new Event('change'));
+                return [await error, control().value, !!document.querySelector('.five-s-photo-save-toast')];
+            } finally { store.writeSaveSnapshot = write; window.alert = alert; }
+        });
+        assert.match(single[0], /個別変更の容量不足/);
+        assert.deepEqual(single.slice(1), ['y', false]);
+        await reloadApp(page, '5S retry persisted');
+        const saved = await run(day => {
+            const rows = store.activeData.shiftNotebooks[day];
+            return [...rows.early, ...rows.sharedRows].map(row => [!!row.id, row.fiveSAssigneeId || '']);
+        }, day);
+        assert.deepEqual(saved, [[true, 'y'], [true, ''], [true, 'y']]);
+    });
+
+    await t.test('worker-only initialization survives file import, empty history and older initialization files', async () => {
+        const names = ["O'Neil", '山田'];
+        await seed({ machines: [machine], history: [{ id: 'people', machineId: 'm', date: day, workers: names, isSudden: true }] });
+        const exported = await run(async () => {
+            app.openWorkerMaintenance(); document.getElementById('initial-json-mode').value = 'keep_workers';
+            app.openInitialDataExportPreview();
+            const count = app.pendingInitialDataPreview.counts.workers;
+            const previous = app.downloadJsonText;
+            try {
+                let file;
+                app.downloadJsonText = (name, json) => { file = { name, json }; };
+                await app.confirmInitialDataExport();
+                return { ...file, count };
+            } finally { app.downloadJsonText = previous; }
+        });
+        assert.equal(exported.count, 2);
+        const origin = await run(({ name, json }) => {
+            window.confirm = () => true; window.prompt = () => '実行';
+            window.showSaveFilePicker = async ({ suggestedName }) => (await navigator.storage.getDirectory()).getFileHandle(suggestedName, { create: true });
+            const files = new DataTransfer(); files.items.add(new File([json], name, { type: 'application/json' }));
+            const input = document.getElementById('btn-import'); input.files = files.files; input.dispatchEvent(new Event('change'));
+            return performance.timeOrigin;
+        }, exported);
+        await page.waitFor("document.querySelector('#modal-container[data-modal-type=\"full-import-preview\"]')", 'worker initialization preview');
+        assert.equal(await run(() => app.pendingFullImportPreview.incomingCounts.workers), 2);
+        await run(() => document.querySelector('.modal-footer .danger-btn').click());
+        await page.waitFor(`performance.timeOrigin !== ${origin} && window.app && window.store?.activeData`, 'worker initialization applied');
+        const restored = await run(async (machine, day, oldJson) => {
+            const options = id => Array.from(document.getElementById(id).list.options, option => option.value).sort();
+            await store.runAtomicSaveBatch(() => {
+                store.activeData.machines = [machine];
+                store.activeData.tasks = [{ id: 'weekly', machineId: machine.id, content: '週次点検', startDate: day, periodDays: 7 }];
+            });
+            app.updateDataLists(); await app.openSuddenRecordModal();
+            const sudden = options('s-workers');
+            document.querySelector('.suggestion-badge[data-worker="O\'Neil"] button').click();
+            const chosen = document.getElementById('s-workers').value;
+            app.closeModal(); app.openCompletionForm('weekly', day);
+            const completion = options('c-workers'); app.closeModal();
+            const count = app.getInitialDataPreview('keep_workers').counts.workers;
+            const history = store.activeData.history.length;
+            const old = JSON.parse(oldJson), dept = old.mainData.deptData.dept_default;
+            delete dept.workerCandidates;
+            dept.localTodoWorkers.push({ id: 'default', name: '共通・未設定' }, { id: 'shift-core-K', name: 'ToDo専用' });
+            const imported = await store.importFromJSON(JSON.stringify(old));
+            return { sudden, chosen, completion, count, history, imported, legacy: store.getWorkers(),
+                empty: app.getInitialDataPreview('empty').counts.workers };
+        }, machine, day, exported.json);
+        assert.deepEqual(restored, { sudden: names, chosen: names[0], completion: names, count: 2, history: 0,
+            imported: true, legacy: names, empty: 0 });
+    });
+
+    await t.test('repeated planned completions never rank as trouble and genuine recurrences retain their rank', async () => {
+        const [first, second] = await run(() => [14, 7].map(days => { const date = new Date(); date.setDate(date.getDate() - days); return app.getLocalDateString(date); }));
+        const lastYear = `${Number(day.slice(0, 4)) - 1}-12-01`;
+        const recurring = (id, machineId, date) => ({ id, machineId, date, isSudden: true, isFirstTime: false, errorContent: '圧力低下' });
+        await seed({
+            machines: [machine, { ...machine, id: 'p', name: 'ポンプ' }, { ...machine, id: 'v', name: '弁' }],
+            tasks: [{ id: 'weekly', machineId: 'm', content: '定期給油', startDate: first, periodDays: 7 }],
+            history: [recurring('old', 'p', lastYear), recurring('new', 'p', day), recurring('valve', 'v', day)]
+        });
+        const cards = await run(async (first, second) => {
+            const flags = [];
+            for (const due of [first, second]) {
+                app.openCompletionForm('weekly', due);
+                document.getElementById('c-date').value = due; document.getElementById('c-workers').value = '山田';
+                document.getElementById('c-category').value = 'clean'; document.getElementById('c-work-time').value = '10';
+                flags.push(document.querySelector('[name="c-occurrence"]:checked').value);
+                await app.saveModalData('complete');
+            }
+            await store.runAtomicSaveBatch(() => store.activeData.history.push(
+                { id: 'once', machineId: 'm', historyType: 'singleMaintenance', isFirstTime: false, date: first },
+                { id: 'legacy', machineId: 'm', taskId: 0, scheduledPeriodDays: 7, isFirstTime: false, date: first }));
+            app.switchView('machines'); app.machineMaintenanceListMode = false; app.renderMachines('');
+            const cards = Array.from(document.querySelectorAll('.machine-card'));
+            const card = id => cards.find(el => el.querySelector('.machine-card-chart-link').dataset.machineId === id);
+            const badge = id => card(id).querySelector('.machine-recurrence-badge')?.textContent ?? '';
+            return { flags, planned: badge('m'), noTrouble: card('m').textContent.includes('トラブル履歴なし'), pump: badge('p'), valve: badge('v') };
+        }, first, second);
+        assert.deepEqual(cards.flags, ['first', 'recurrence']);
+        assert.equal(cards.planned, ''); assert.equal(cards.noTrouble, true);
+        assert.match(cards.pump, /累計2回\/今年1回\(第1位\)/);
+        assert.match(cards.valve, /累計1回\/今年1回\(第2位\)/);
+    });
+});
+
+test('maintenance ledger: archived machine initialization, zero schedule IDs, annual part costs and downtime date bounds', { timeout: 120000 }, async t => {
+    const { page, run, seed } = await openMaintenanceLedgerFixture(t);
+    const machine = { id: 'm', name: '搬送機', model: 'C1', lineNo: '1', category: '搬送' };
+
+    await t.test('machine-only initialization keeps archived equipment out of report choices after restore', async () => {
+        const retired = { ...machine, id: 'retired', name: '旧プレス', model: 'P1' };
+        await seed({ machines: [machine, retired] });
+        const file = await run(async () => {
+            const confirm = window.confirm, download = app.downloadJsonText;
+            try {
+                window.confirm = () => true;
+                app.deleteMachine('retired'); await store.waitForSaveQueueIdle();
+                app.openWorkerMaintenance(); document.getElementById('initial-json-mode').value = 'keep_machines';
+                app.openInitialDataExportPreview();
+                let file;
+                app.downloadJsonText = (name, json) => { file = { name, json }; };
+                await app.confirmInitialDataExport();
+                return file;
+            } finally { window.confirm = confirm; app.downloadJsonText = download; }
+        });
+        const saved = JSON.parse(file.json).mainData.deptData.dept_default.machines;
+        assert.deepEqual(saved.map(m => [m.id, m.model, !!m.deleted]), [['m', 'C1', false], ['retired', 'P1', true]]);
+        const origin = await run(({ name, json }) => {
+            window.confirm = () => true; window.prompt = () => '実行';
+            window.showSaveFilePicker = async ({ suggestedName }) => (await navigator.storage.getDirectory()).getFileHandle(suggestedName, { create: true });
+            const files = new DataTransfer(); files.items.add(new File([json], name, { type: 'application/json' }));
+            const input = document.getElementById('btn-import'); input.files = files.files; input.dispatchEvent(new Event('change'));
+            return performance.timeOrigin;
+        }, file);
+        await page.waitFor("document.querySelector('#modal-container[data-modal-type=\"full-import-preview\"]')", 'machine initialization preview');
+        await run(() => document.querySelector('.modal-footer .danger-btn').click());
+        await page.waitFor(`performance.timeOrigin !== ${origin} && window.app && window.store?.activeData?.machines?.length === 2`, 'restored equipment');
+        const result = await run(async () => {
+            await app.openSuddenRecordModal();
+            const choices = Array.from(document.getElementById('s-machine-id').options, option => option.value);
+            return [store.getMachines().map(m => m.id), store.getMachines(true).filter(m => m.deleted).map(m => m.id), choices.includes('m'), choices.includes('retired')];
+        });
+        assert.deepEqual(result, [['m'], ['retired'], true, false]);
+    });
+
+    await t.test('CSV round trip preserves schedule zero and detects conflicting completions for the same day', async () => {
+        const first = '2026-04-01', next = '2026-04-08';
+        const task = { id: 0, machineId: 'm', content: '週次給油', startDate: first, periodDays: 7 };
+        const weekly = { machineId: 'm', isSudden: false, workTime: 20, workers: ['山田'], category: 'clean', replacedParts: [] };
+        await seed({ machines: [machine], tasks: [task], history: [
+            { ...weekly, id: 'first', taskId: 0, scheduledDate: first, date: '2026-04-02', scheduledPeriodDays: 7, taskContent: '初回給油' },
+            { ...weekly, id: 'next', taskId: '0', date: next, taskContent: '次回給油' },
+            { ...weekly, id: 'free', date: first, isSudden: true, errorContent: '臨時対応' }
+        ] });
+        const exported = await run(() => {
+            app.switchView('history'); app.clearHistoryFilters(false); document.getElementById('hist-filter-period').value = 'all'; app.renderHistory('');
+            let csv;
+            const download = app.downloadCSV;
+            try { app.downloadCSV = (_, text) => { csv = text; }; app.exportHistoryAsCSV(); } finally { app.downloadCSV = download; }
+            const [headers, ...rows] = app.parseCSV(csv);
+            const title = headers.indexOf('作業内容(症状)');
+            const fields = ['予定ID', '予定日', '予定周期(日)', '予定の部署ID', '予定の機械ID'];
+            const schedules = Object.fromEntries(rows.map(row => [row[title], fields.map(key => row[headers.indexOf(key)])]));
+            const changed = [...rows.find(row => row[title] === '初回給油')]; changed[title] = '同じ予定の別報告';
+            const conflict = [headers, changed].map(row => row.map(cell => app.csvEscape(cell)).join(',')).join('\n');
+            return { csv, conflict, schedules, department: store.data.currentDepartmentId };
+        });
+        assert.deepEqual(exported.schedules, {
+            初回給油: ['0', first, '7', exported.department, 'm'], 次回給油: ['0', next, '', exported.department, 'm'],
+            臨時対応: ['', '', '', '', '']
+        });
+        await seed({ machines: [machine], tasks: [task] });
+        const upload = csv => run(async text => {
+            app.openHistoryImportModal();
+            const files = new DataTransfer(); files.items.add(new File([text], '履歴.csv'));
+            document.getElementById('hist-csv-upload').files = files.files;
+            const confirm = window.confirm;
+            try { window.confirm = () => true; await app.processHistoryImportCSV(); } finally { window.confirm = confirm; }
+        }, csv);
+        await upload(exported.csv); await reloadApp(page, 'CSV completions persisted');
+        const restored = await run((first, next) => ({
+            links: store.activeData.history.filter(h => h.taskId != null).map(h => [h.scheduledDate, h.taskId, h.scheduledPeriodDays]).sort(),
+            pending: [first, next].map(day => app.getScheduledTasksForDate(day, null).length)
+        }), first, next);
+        assert.deepEqual(restored, { links: [[first, 0, 7], [next, 0, 7]], pending: [0, 0] });
+        await upload(exported.conflict);
+        const duplicate = await run(() => {
+            const dialog = document.querySelector('.history-import-review[open]');
+            const result = [dialog?.querySelector('[data-import-control="include"]').checked, dialog?.textContent];
+            dialog?.close(); return result;
+        });
+        assert.equal(duplicate[0], false); assert.match(duplicate[1], /2026-04-01 の予定は既存履歴で完了済み/);
+    });
+
+    await t.test('annual part costs distinguish unpriced usage, partial totals, free parts and master prices', async () => {
+        const relay = { name: 'リレー', model: 'R1', unit: '個' };
+        const fuse = { name: 'ヒューズ', model: 'F1', unit: '個' };
+        const usage = (date, parts) => ({ id: date, date, machineId: 'm', isSudden: true, replacedParts: parts });
+        await seed({ machines: [machine], partsMaster: [{ ...relay, price: 0, priceRaw: '' }, { ...fuse, price: 150 }],
+            history: [
+                usage('2026-04-01', [{ ...relay, count: 2, price: null }, { ...relay, count: 1, price: 300 }, { ...fuse, count: 2 }]),
+                usage('2026-03-31', [{ ...relay, count: 2 }]),
+                usage('2025-03-31', [{ ...relay, count: 1, price: 0 }, { ...relay, count: 0 }]),
+                usage('2024-03-31', [{ ...relay, count: 1, price: 0 }, { ...relay, count: 1, price: '' }])
+            ] });
+        const read = (name, model) => run((name, model) => {
+            app.openPartMasterModal(name, model);
+            const table = [...document.querySelectorAll('#part-master-form table')].find(t => t.rows[0]?.cells[0].textContent.endsWith('年度'));
+            const years = [...table.rows].map(row => [row.cells[0].textContent, row.cells[1].firstChild.textContent.trim(), row.cells[1].querySelector('small')?.textContent ?? '']);
+            app.closeModal(); return years;
+        }, name, model);
+        assert.deepEqual(await read(relay.name, relay.model), [
+            ['2026年度', '判明分 ¥300', '単価未設定 1件'], ['2025年度', '未確定', '単価未設定 1件'],
+            ['2024年度', '¥0', ''], ['2023年度', '判明分 ¥0', '単価未設定 1件']
+        ]);
+        assert.deepEqual(await read(fuse.name, fuse.model), [['2026年度', '¥300', '']]);
+    });
+
+    await t.test('the three-month downtime ranking includes both boundaries, clamps month ends and excludes future reports', async () => {
+        const failure = (id, date, workTime) => ({ id, date, workTime, machineId: 'm', isDokatei: true, isSudden: true, errorContent: id });
+        await seed({ machines: [machine], history: [
+            failure('before', '2028-02-28', 200), failure('first', '2028-02-29', 30),
+            failure('today', '2028-05-31', 20), failure('tomorrow', '2028-06-01', 120)
+        ] });
+        const result = await run(() => {
+            const RealDate = window.Date;
+            const ranking = (month, day) => {
+                const timestamp = new RealDate(2028, month - 1, day, 12).getTime();
+                window.Date = class extends RealDate {
+                    constructor(...args) { super(...(args.length ? args : [timestamp])); }
+                    static now() { return timestamp; }
+                };
+                app.renderDashboard();
+                const card = document.querySelector('[data-dashboard-card="worst"]');
+                return [card.querySelector('.badge-dokatei').textContent, [...card.querySelectorAll('.dashboard-rank-row')].map(row => row.dataset.historyId)];
+            };
+            try { app.switchView('dashboard'); return [ranking(5, 31), ranking(6, 1)]; }
+            finally { window.Date = RealDate; app.switchView('calendar'); }
+        });
+        assert.deepEqual(result, [['2件', ['first', 'today']], ['2件', ['tomorrow', 'today']]]);
+    });
+});
+
+test('maintenance ledger: dashboard assignees, line usage, ToDo restoration, backdated completions and reorder precision', { timeout: 120000 }, async t => {
+    const { page, run, seed } = await openMaintenanceLedgerFixture(t);
+
+    await t.test('today and overdue lists match each individual in legacy worker fields', async () => {
+        const [today, yesterday] = await run(() => [0, 1].map(days => {
+            const date = new Date();
+            date.setDate(date.getDate() - days);
+            return app.getLocalDateString(date);
+        }));
+        const task = (id, startDate, workers) => ({ id, machineId: 'm', content: id, startDate, periodDays: 0, workers });
+        await seed({ localTodos: [], workerCandidates: [], tasks: [
+            task('today', today, '山田、佐藤'), task('late', yesterday, ['佐藤／山田', '田中']),
+            task('other', today, ['中村']), task('unassigned', today, [])
+        ] });
+        const result = await run(() => {
+            app.switchView('dashboard');
+            const filter = () => document.getElementById('today-filter-worker');
+            const ids = id => Array.from(document.querySelectorAll('#' + id + ' [data-task-id]'), el => el.dataset.taskId).sort();
+            const select = value => {
+                filter().value = value;
+                filter().dispatchEvent(new Event('change', { bubbles: true }));
+                return [ids('today-scheduled-inspections'), ids('today-overdue-inspections')];
+            };
+            return { options: Array.from(filter().options, o => o.value), yamada: select('山田'), sato: select('佐藤'),
+                tanaka: select('田中'), unset: select('__unset__'), all: select('all') };
+        });
+        assert.equal(result.options.filter(name => name === '山田').length, 1);
+        assert.ok(!result.options.includes('山田、佐藤') && !result.options.includes('佐藤／山田'));
+        assert.deepEqual(result.yamada, [['today'], ['late']]);
+        assert.deepEqual(result.sato, result.yamada);
+        assert.deepEqual(result.tanaka, [[], ['late']]);
+        assert.deepEqual(result.unset, [['unassigned'], []]);
+        assert.deepEqual(result.all, [['other', 'today', 'unassigned'], ['late']]);
+    });
+
+    await t.test('history and part usage agree on legacy IDs and on the line recorded at the time', async () => {
+        const date = await run(() => app.getLocalDateString());
+        const record = (id, count, extra = {}) => ({ id, date, machineId: '7', isSudden: true, errorContent: id,
+            replacedParts: [{ name: 'ベルト', model: 'B', unit: '個', count, price: 100 }], ...extra });
+        await seed({ machines: [{ id: 7, name: '循環ポンプ', model: 'P', lineNo: '2' }],
+            partsMaster: [{ name: 'ベルト', model: 'B', unit: '個', price: 100 }],
+            history: [record('通常の交換', 2), record('別ラインの交換', 3, { lineNo: 3 })] });
+        const result = await run(() => {
+            const field = id => document.getElementById(id);
+            app.switchView('history'); app.clearHistoryFilters(false);
+            field('hist-filter-period').value = 'all'; field('hist-filter-line').value = '2'; app.renderHistory('');
+            const historyText = field('view-history').innerText;
+            app.switchView('analysis'); app.setAnalysisMode('parts');
+            field('analysis-filter-period').value = 'all';
+            const amounts = ['all', '2', '3'].map(line => {
+                field('analysis-filter-line').value = line;
+                field('analysis-filter-line').dispatchEvent(new Event('change', { bubbles: true }));
+                const label = [...field('analysis-container').querySelectorAll('div')].find(el => el.textContent === '合計使用数 / 消費ペース');
+                return label.nextElementSibling.textContent.trim();
+            });
+            return [historyText.includes('通常の交換'), historyText.includes('別ラインの交換'), amounts];
+        });
+        assert.deepEqual(result, [true, false, ['5 個', '2 個', '3 個']]);
+    });
+
+    await t.test('a restored completed ToDo keeps its completion date and receives a fresh archive countdown', async () => {
+        const ago = days => new Date(Date.now() - days * 86400000).toISOString();
+        const completedAt = ago(16);
+        const done = (id, at) => ({ id, title: id, status: 'done', done: true, completedAt: at, updatedAt: at });
+        const older = Array.from({ length: 5 }, (_, i) => done('最近' + (i + 1), ago(i + 1)));
+        await seed({ localTodoLogs: [], localTodos: [
+            { ...done('排水口点検', completedAt), archived: true, archivedAt: ago(8), completionComment: '確認済み' }, ...older
+        ] });
+        const restore = await run(async () => {
+            app.switchView('todos'); app.toggleKanbanTodoHistory(true);
+            document.querySelector('.kt-history-restore-btn').click();
+            while (app._safeEditBusy) await new Promise(requestAnimationFrame);
+            await store.waitForSaveQueueIdle();
+            const task = store.activeData.localTodos.find(todo => todo.id === '排水口点検');
+            const card = [...document.querySelectorAll('#kt-list-done .kt-task-card')].find(el => el.textContent.includes(task.title));
+            return [task.archived, task.completedAt, task.completionComment, Boolean(Date.parse(task.restoredAt)),
+                card?.querySelector('.kt-archive-countdown')?.textContent.trim(),
+                store.activeData.localTodoLogs.some(log => log.text.includes('履歴から復元（処理済）') && log.text.includes(task.title)),
+                store.activeData.localTodos.find(todo => todo.id === '最近5').archived];
+        });
+        assert.deepEqual(restore, [false, completedAt, '確認済み', true, '履歴化まであと7日', true, true]);
+        await reloadApp(page, 'restored completed ToDo persists');
+        const reopened = await run(async () => {
+            app.switchView('todos');
+            const task = store.activeData.localTodos.find(todo => todo.id === '排水口点検');
+            const saved = [task.completedAt, task.archived];
+            await app.archiveKanbanTodo(task.id); await app.restoreKanbanTodo(task.id, 'progress');
+            await store.waitForSaveQueueIdle();
+            return [...saved, task.status, task.completedAt];
+        });
+        assert.deepEqual(reopened, [completedAt, false, 'progress', '']);
+    });
+
+    await t.test('backdated reports follow the actual work date and retain an explicit choice across a draft', async () => {
+        await seed({ tasks: [{ id: 'weekly', machineId: 'm', content: '週次給油', startDate: '2026-11-13', periodDays: 7 }],
+            history: [{ id: 'later', machineId: 'm', taskId: 'weekly', date: '2026-11-27', scheduledDate: '2026-11-27',
+                isSudden: false, isFirstTime: true, replacedParts: [{ name: 'グリス', count: 1 }] }] });
+        const result = await run(async () => {
+            const field = id => document.getElementById(id);
+            const chooseDate = date => {
+                field('c-date').value = date;
+                field('c-date').dispatchEvent(new Event('change', { bubbles: true }));
+                return document.querySelector('[name="c-occurrence"]:checked').value;
+            };
+            app.openCompletionForm('weekly', '2026-11-20', '2026-11-28');
+            const later = chooseDate('2026-11-28'), withParts = !!document.querySelector('#c-previous-parts button');
+            const sameDay = chooseDate('2026-11-27'), early = chooseDate('2026-11-20');
+            const withoutParts = !document.querySelector('#c-previous-parts button');
+            field('c-category').value = 'clean'; field('c-work-time').value = '10'; field('c-workers').value = '佐藤';
+            await app.saveModalData('complete');
+            const saved = store.activeData.history.find(record => record.scheduledDate === '2026-11-20');
+            app.openCompletionForm('weekly', '2026-11-13');
+            await new Promise(requestAnimationFrame);
+            document.querySelector('[name="c-occurrence"][value="recurrence"]').click();
+            const manual = chooseDate('2026-11-14');
+            app.requestCloseModal(); app.openCompletionForm('weekly', '2026-11-13');
+            await new Promise(requestAnimationFrame);
+            [...document.querySelectorAll('.edit-safety-note button')].find(b => b.textContent === '下書きを復元').click();
+            const draft = chooseDate('2026-11-13');
+            return { later, withParts, sameDay, early, withoutParts, saved: saved?.isFirstTime, manual, draft };
+        });
+        assert.deepEqual(result, { later: 'recurrence', withParts: true, sameDay: 'first', early: 'first',
+            withoutParts: true, saved: true, manual: 'recurrence', draft: 'recurrence' });
+    });
+
+    await t.test('fractional reorder thresholds persist and alert at the exact boundary', async () => {
+        await seed({ partsMaster: [{ name: 'グリス', model: 'G', unit: 'g', stock: 1, minStock: 0, price: 50 }] });
+        const save = (stock, threshold) => run(async (stock, threshold) => {
+            app.openPartMasterModal('グリス', 'G');
+            document.getElementById('pm-stock').value = stock;
+            const min = document.getElementById('pm-min-stock');
+            min.value = threshold;
+            const valid = min.validity.valid;
+            await app.saveModalData('part-master');
+            const part = store.getPartMaster('グリス', 'G');
+            return [valid, part.stock, part.minStock, store.getLowStockParts().some(p => p.name === part.name)];
+        }, stock, threshold);
+        assert.deepEqual(await save('0.245', '0.25'), [true, 0.245, 0.25, true]);
+        await reloadApp(page, 'fractional reorder threshold persists');
+        assert.equal(await run(() => store.getPartMaster('グリス', 'G').minStock), 0.25);
+        assert.deepEqual(await save('0.026', '0.025'), [true, 0.026, 0.025, false]);
+        assert.deepEqual(await save('0.025', '0.025'), [true, 0.025, 0.025, true]);
+        assert.deepEqual(await save('0', '0'), [true, 0, 0, false]);
+    });
+});
+
+test('maintenance ledger: chart record links, usage prices, partial history costs, saved modes, worker suggestions and fractional totals', { timeout: 120000 }, async t => {
+    const { page, run, seed } = await openMaintenanceLedgerFixture(t);
+    const [today, lastWeek, twoWeeksAgo, threeWeeksAgo, lastMonth] = await run(() => {
+        const dates = [0, 7, 14, 21].map(days => {
+            const date = new Date();
+            date.setDate(date.getDate() - days);
+            return app.getLocalDateString(date);
+        });
+        const previous = new Date();
+        previous.setDate(1);
+        previous.setMonth(previous.getMonth() - 1);
+        return [...dates, app.getLocalDateString(previous)];
+    });
+    const record = (id, date, title, minutes, extra = {}) => ({
+        id, date, machineId: 'm', machineCategory: '搬送', lineNo: '2', isSudden: true, isFirstTime: true,
+        category: 'parts', errorContent: title, workTime: minutes, workers: ['佐藤'], replacedParts: [], ...extra
+    });
+    const part = (count, price) => ({ name: '軸受', model: 'b1', unit: '個', count, price });
+
+    await t.test('pie and monthly points open only contributing records across dates, workers and matching notes', async () => {
+        await seed({ history: [
+            record(0, today, 'ベルト交換', 10), record('previous', lastMonth, 'ベルト交換', 25),
+            record('memo', today, 'ローラー調整', 5, { notes: '前回のベルト交換跡を確認' }),
+            record('other-worker', today, 'ベルト交換', 90, { workers: ['山田'] }), record('zero', today, 'ベルト交換', 0)
+        ] });
+        const openPoint = mode => run(async mode => {
+            const ids = () => app.getFilteredHistoryContext().filtered.map(h => String(h.id)).sort();
+            app.switchView('worktime');
+            app.setWorkTimeGroup('worker');
+            document.getElementById('worktime-filter-period').value = 'all';
+            document.getElementById('worktime-search').value = '佐藤';
+            app.workTimeDrillDownCategory = mode === 'month' ? app.getWorkTimeHistoryTypeLabel('sudden') : null;
+            app.renderWorkTime('佐藤');
+            if (mode !== 'month') app.openWorkTimeGraph();
+            await new Promise(requestAnimationFrame);
+            const chart = mode === 'month' ? app._trendChart : mode === 'total' ? app._charts.total : app._charts.st;
+            const series = mode === 'month' ? chart.data.datasets.findIndex(set => set.label === 'ベルト交換') : 0;
+            const amount = mode === 'total' ? 40 : 10;
+            const index = chart.data.datasets[series].data.findIndex(value => value === amount);
+            if (index < 0) throw new Error(`Chart amount ${amount} missing from ${mode}`);
+            if (mode === 'total') {
+                chart.options.onClick({}, [{ datasetIndex: series, index }], chart);
+            } else {
+                chart.tooltip.setActiveElements([{ datasetIndex: series, index }], chart.getDatasetMeta(series).data[index].getCenterPoint());
+                chart.update('none');
+                chart.canvas.parentElement.querySelector('.worktime-chart-tooltip-line').click();
+            }
+            await new Promise(requestAnimationFrame);
+            return { ids: ids(), totals: [...document.querySelectorAll('.history-worktime-summary b')].map(el => el.textContent) };
+        }, mode);
+        for (const mode of ['slice', 'month']) {
+            const result = await openPoint(mode);
+            assert.deepEqual(result.ids, ['0'], mode);
+            assert.deepEqual(result.totals.slice(0, 2), ['1', '10分'], mode);
+        }
+        const total = await openPoint('total');
+        assert.deepEqual(total.ids, ['0', 'memo', 'previous']);
+        assert.deepEqual(total.totals.slice(0, 2), ['3', '40分']);
+    });
+
+    await t.test('editing a zero-quantity inventory check leaves the usage-based annual price intact', async () => {
+        await seed({ partsMaster: [{ name: '軸受', model: 'b1', unit: '個', price: 0, priceRaw: '', stock: 20 }], history: [
+            record('点検A', lastWeek, '点検A', 10, { replacedParts: [part(1, 100)] }),
+            record('点検B', twoWeeksAgo, '点検B', 10, { replacedParts: [part(1, 100)] }),
+            record('在庫確認', threeWeeksAgo, '在庫確認', 10, { replacedParts: [part(0, 10000)] })
+        ] });
+        const result = await run(async today => {
+            const field = id => document.getElementById(id);
+            const read = () => {
+                app.switchView('analysis');
+                field('btn-analysis-parts').click();
+                field('analysis-filter-period').value = 'all';
+                app.renderAnalysis();
+                const labels = [...field('analysis-container').querySelectorAll('div')].filter(el => !el.childElementCount);
+                const value = text => labels.find(el => el.textContent === text)?.nextElementSibling?.textContent.trim();
+                return [value('合計使用数 / 消費ペース'), value('年間推定コスト')];
+            };
+            const before = read();
+            app.openHistoryEditForm('在庫確認');
+            field('e-date').value = today;
+            field('e-date').dispatchEvent(new Event('change', { bubbles: true }));
+            await app.saveModalData('edit-history');
+            const saved = store.activeData.history.find(h => h.id === '在庫確認');
+            const master = store.getPartMaster('軸受', 'b1');
+            const after = read();
+            const usedPart = store.activeData.history.find(h => h.id === '点検A').replacedParts[0];
+            await store.runAtomicSaveBatch(() => { usedPart.price = 0; });
+            return { before, after, free: read(), saved: [saved.date, saved.replacedParts[0].count, saved.replacedParts[0].price], stock: master.stock };
+        }, today);
+        assert.deepEqual(result.before, ['2 個', '¥10,429']);
+        assert.deepEqual(result.after, result.before);
+        assert.deepEqual(result.free, ['2 個', '¥0']);
+        assert.deepEqual(result.saved, [today, 0, 10000]);
+        assert.equal(result.stock, 20);
+    });
+
+    await t.test('recent history, table headings and individual rows distinguish unknown, partial and free work', async () => {
+        await seed({ history: [
+            record('unknown', today, '軸受確認', '', { replacedParts: [part(1, '')] }),
+            record('priced', lastWeek, '交換', 10, { replacedParts: [part(1, 100)] }),
+            record('zero', twoWeeksAgo, '確認', 0, { replacedParts: [part(1, 0), part(0, '')] })
+        ] });
+        const result = await run(async () => {
+            app.updateHistoryLaborRate('3600');
+            app.switchView('dashboard');
+            app.renderDashboard();
+            document.querySelector('.dashboard-timeline-item[data-history-id="unknown"] .history-inline-action').click();
+            await new Promise(requestAnimationFrame);
+            const cost = () => document.getElementById('history-visible-cost-total');
+            const cell = (id, kind) => document.querySelector(`tr[data-history-id="${id}"] .history-metric-cell.${kind}`);
+            const single = { banner: document.querySelector('.history-recurrence-filter-stats').innerText,
+                time: cell('unknown', 'time').innerText, row: cell('unknown', 'cost').innerText, header: cost().innerText };
+            app.clearHistoryFilters(false);
+            document.getElementById('hist-filter-period').value = 'all';
+            app.renderHistory('');
+            return { single, total: cost().innerText, details: cost().title, time: document.querySelector('.history-worktime-summary').innerText,
+                zero: [cell('zero', 'time').querySelector('b').innerText, cell('zero', 'cost').querySelector('b').innerText] };
+        });
+        assert.match(result.single.banner, /作業時間未入力 1件/);
+        assert.match(result.single.banner, /部品単価未設定 1件/);
+        assert.doesNotMatch(result.single.banner, /0分/);
+        assert.match(result.single.time, /未入力/);
+        assert.match(result.single.row, /人 未確定/);
+        assert.match(result.single.row, /部 判明分 ¥0/);
+        assert.equal(result.single.header, '判明分 ¥0');
+        assert.equal(result.total, '判明分 ¥700');
+        assert.match(result.details, /作業時間未入力 1件.*部品単価未設定 1件/);
+        assert.match(result.time, /判明分 10分/);
+        assert.deepEqual(result.zero, ['0分', '¥0']);
+    });
+
+    await t.test('saved part and machine conditions restore their modes, controls and drill-down after reload', async () => {
+        await seed({ history: [record('cost', today, '部品交換', 10, { replacedParts: [part(1, 100)] })] });
+        const saved = await run(() => {
+            app.switchView('analysis');
+            const field = id => document.getElementById(id);
+            field('search-scope').value = 'view';
+            field('search-scope').dispatchEvent(new Event('change', { bubbles: true }));
+            field('btn-analysis-machines').click();
+            field('btn-cost-sudden').click();
+            field('analysis-filter-period').value = 'all';
+            field('analysis-filter-line').value = '2';
+            app.costDrillDownCategory = '搬送';
+            app.renderAnalysis();
+            const machines = app.saveNamedSearch('装置別点検');
+            field('btn-analysis-parts').click();
+            field('analysis-filter-line').value = 'all';
+            return [machines, app.saveNamedSearch('部品点検')];
+        });
+        assert.deepEqual(saved, [true, true]);
+        await reloadApp(page, 'saved analysis modes available');
+        const read = name => run(async name => {
+            await app.applyNamedSearch(name);
+            const field = id => document.getElementById(id);
+            return { mode: app.analysisMode, line: field('analysis-filter-line').value, category: app.costDrillDownCategory,
+                buttons: ['btn-analysis-machines', 'btn-analysis-parts'].map(id => field(id).classList.contains('active')),
+                costFilter: field('btn-cost-sudden').classList.contains('active'), rateVisible: !!field('cost-labor-rate-box').getClientRects().length,
+                chart: !!field('cost-ranking-chart'), parts: field('analysis-container').innerText.includes('合計使用数') };
+        }, name);
+        assert.deepEqual(await read('装置別点検'), { mode: 'machines', line: '2', category: '搬送', buttons: [true, false],
+            costFilter: true, rateVisible: true, chart: true, parts: false });
+        assert.deepEqual(await read('部品点検'), { mode: 'parts', line: 'all', category: null, buttons: [false, true],
+            costFilter: true, rateVisible: false, chart: false, parts: true });
+        await run(() => {
+            const presets = app.getNamedSearches().map(preset => { delete preset.props.analysisMode; return preset; });
+            app.writeNamedSearches(presets);
+        });
+        assert.equal((await read('装置別点検')).mode, 'machines');
+        assert.equal((await read('部品点検')).mode, 'machines');
+    });
+
+    await t.test('hiding and restoring a worker updates all input choices and keeps past assignments', async () => {
+        await seed({ archivedSuggestions: { workers: [] }, tasks: [{ id: 'task', machineId: 'm', content: '点検', startDate: today, periodDays: 7 }],
+            history: [record('people', today, '点検', 20, { workers: ['山田', '佐藤'] })] });
+        const choices = (input, badges = false) => run((id, badges) => {
+            const values = Array.from(document.getElementById(id).list.options, option => option.value).sort();
+            if (!badges) return values;
+            return [values, Array.from(document.querySelectorAll(`[data-worker-input="${id}"] [data-worker]`), el => el.dataset.worker).sort()];
+        }, input, badges);
+        await run(async () => { await app.openSuddenRecordModal(); });
+        assert.deepEqual(await choices('s-workers', true), [['佐藤', '山田'], ['佐藤', '山田']]);
+        await run(() => { document.querySelector('[data-worker="山田"] button[title="今後サジェストしない"]').click(); });
+        await page.waitFor("store.activeData.archivedSuggestions.workers.includes('山田')", 'hidden worker stored');
+        assert.deepEqual(await choices('s-workers', true), [['佐藤'], ['佐藤']]);
+        await run(() => store.waitForSaveQueueIdle());
+        await reloadApp(page, 'hidden worker persisted');
+        await run(() => app.openHistoryEditForm('people'));
+        assert.deepEqual(await choices('e-workers', true), [['佐藤'], ['佐藤']]);
+        assert.match(await run(() => document.getElementById('e-workers').value), /山田/);
+        await run(day => { app.closeModal(); app.openCompletionForm('task', day); }, today);
+        assert.deepEqual(await choices('c-workers'), ['佐藤']);
+        await run(async () => { app.closeModal(); await app.toggleArchivedSuggestion('workers', '山田'); await app.openSuddenRecordModal(); });
+        assert.deepEqual(await choices('s-workers', true), [['佐藤', '山田'], ['佐藤', '山田']]);
+    });
+
+    await t.test('fractional work totals carry hours without rounding the remaining minutes to sixty', async () => {
+        await seed({ history: [record('one-hour', today, '交換', 60), record('fraction', lastWeek, '清掃', 59.5)] });
+        const result = await run(() => {
+            app.switchView('history');
+            app.clearHistoryFilters(false);
+            document.getElementById('hist-filter-period').value = 'all';
+            app.renderHistory('');
+            return { totals: [...document.querySelectorAll('.history-worktime-summary b')].map(el => el.textContent),
+                boundaries: [0, 59.99, 60, 60.01, 119.99, 120, 0.1 + 0.2].map(value => app.formatMinutesAsHours(value)) };
+        });
+        assert.deepEqual(result.totals, ['2', '1時間59.5分', '59.8分']);
+        assert.deepEqual(result.boundaries, ['0分', '59.99分', '1時間', '1時間0.01分', '1時間59.99分', '2時間', '0.3分']);
+    });
+});
+
+test('maintenance ledger: substitute targets, CSV line identity and record corrections, confirmed calendar moves and zero task IDs', { timeout: 120000 }, async t => {
+    const { page, run, seed } = await openMaintenanceLedgerFixture(t);
+    const day = await run(() => app.getLocalDateString());
+    const machine = (id, lineNo) => ({ id, lineNo, name: '搬送機', model: 'R1', category: '搬送' });
+    const part = (model, stock) => ({ name: '軸受', model, stock, minStock: 5, unit: '個', price: 100 });
+    const upload = csv => run(async csv => {
+        app.openHistoryImportModal();
+        const files = new DataTransfer();
+        files.items.add(new File([csv], 'メンテ履歴.csv'));
+        document.getElementById('hist-csv-upload').files = files.files;
+        const confirm = window.confirm;
+        try { window.confirm = () => true; await app.processHistoryImportCSV(); }
+        finally { window.confirm = confirm; }
+        await new Promise(requestAnimationFrame);
+    }, csv);
+    const exportRows = () => run(() => {
+        app.switchView('history'); app.clearHistoryFilters(false);
+        document.getElementById('hist-filter-period').value = 'all'; app.renderHistory('');
+        const download = app.downloadCSV;
+        try {
+            let csv;
+            app.downloadCSV = (_, value) => { csv = value; };
+            app.exportHistoryAsCSV();
+            return app.parseCSV(csv);
+        } finally { app.downloadCSV = download; }
+    });
+    const csvText = rows => rows.map(row => row.map(cell => '"' + String(cell ?? '').replaceAll('"', '""') + '"').join(',')).join('\n');
+    const acceptCorrection = () => run(async () => {
+        const dialog = document.querySelector('.history-import-review[open]');
+        const include = dialog.querySelector('[data-import-control="include"]');
+        const info = [include.checked, dialog.querySelector('details').textContent];
+        include.click();
+        await document.getElementById('history-import-review-save').onclick();
+        await new Promise(requestAnimationFrame);
+        return info;
+    });
+    const undo = () => run(async () => {
+        app.openHistoryImportUndo(store.activeData.historyImportLogs[0].id);
+        await document.getElementById('history-import-undo-save').onclick();
+        app.closeModal();
+    });
+
+    await t.test('retired replacement parts keep their source stock and alert until the destination is restored', async () => {
+        await seed({ partsMaster: [part('a', 4), part('b', 0)], archivedParts: ['軸受::b'] });
+        const result = await run(async () => {
+            app.openSubstituteModal('軸受', 'a');
+            const model = document.getElementById('sub-new-model');
+            model.value = 'b'; model.dispatchEvent(new Event('input', { bubbles: true }));
+            document.getElementById('sub-transfer-quantity').value = '4';
+            const message = document.getElementById('sub-target-status').textContent;
+            await app.saveModalData('substitute');
+            const state = () => ({ balances: store.activeData.partsMaster.map(p => p.stock), alerts: store.getLowStockParts().map(p => p.model),
+                deltas: store.activeData.partStockMovements.map(m => m.delta), replacement: store.getPartMaster('軸受', 'a').replacedBy?.model || '' });
+            const blocked = state();
+            app.closeModal();
+            await store.runAtomicSaveBatch(() => store.togglePartArchive('軸受', 'b'));
+            app.openSubstituteModal('軸受', 'a');
+            document.getElementById('sub-new-model').value = 'b';
+            document.getElementById('sub-transfer-quantity').value = '4';
+            await app.saveModalData('substitute');
+            return { message, blocked, restored: state() };
+        });
+        assert.match(result.message, /アーカイブ済み.*復元/);
+        assert.deepEqual(result.blocked, { balances: [4, 0], alerts: ['a'], deltas: [], replacement: '' });
+        assert.deepEqual(result.restored, { balances: [0, 4], alerts: ['b'], deltas: [-4, 4], replacement: 'b' });
+    });
+
+    await t.test('registered alphanumeric lines stay distinct from numeric lines and unmatched labels require a selection', async () => {
+        await seed({ machines: [machine('east', 'A-2'), machine('base', '2')] });
+        const rows = [['日付', '機械名', '型式', 'ライン', '作業内容']];
+        await upload(csvText([...rows, [day, '搬送機', 'R1', 'A-2', '軸受点検'], [day, '搬送機', 'R1', 'Ａ－２号ライン', '異音確認'], [day, '搬送機', 'R1', '２号ライン', '給油']]));
+        assert.deepEqual(await run(() => store.activeData.history.map(h => [h.machineId, h.lineNo])), [['east', 'A-2'], ['east', 'A-2'], ['base', '2']]);
+        await upload(csvText([...rows, [day, '搬送機', 'R1', 'B-2', '設備移設前の点検']]));
+        const result = await run(async () => {
+            const select = document.querySelector('.history-import-review[open] [data-import-control="target"]');
+            const before = [select.value, select.options.length, store.activeData.history.length];
+            select.value = 'east'; select.dispatchEvent(new Event('change'));
+            await document.getElementById('history-import-review-save').onclick();
+            const record = store.activeData.history.at(-1);
+            return [before, record.machineId, record.lineNo, store.activeData.machines.length];
+        });
+        assert.deepEqual(result, [['', 4, 3], 'east', 'B-2', 2]);
+        await seed({ machines: [machine('east', 'A-2'), machine('wide', 'Ａ－２')] });
+        await upload(csvText([...rows, [day, '搬送機', 'R1', 'Ａ-２号ライン', '給油']]));
+        const ambiguous = await run(async () => {
+            const dialog = document.querySelector('.history-import-review[open]');
+            const select = dialog.querySelector('[data-import-control="target"]');
+            const before = [select.value, dialog.textContent.includes('該当するラインが複数')];
+            select.value = 'wide'; select.dispatchEvent(new Event('change'));
+            await dialog.querySelector('#history-import-review-save').onclick();
+            return [...before, store.activeData.history[0].machineId, store.activeData.history[0].lineNo];
+        });
+        assert.deepEqual(ambiguous, ['', true, 'wide', 'Ａ－２']);
+        await upload(csvText([...rows, [day, '新設の機械', 'R1', '北工区2', '点検']]));
+        const newLine = await run(async () => {
+            const dialog = document.querySelector('.history-import-review[open]');
+            const select = dialog.querySelector('[data-import-control="target"]');
+            const before = [select.value, dialog.querySelector('#history-import-review-save').disabled];
+            select.selectedIndex = select.options.length - 1; select.dispatchEvent(new Event('change'));
+            await dialog.querySelector('#history-import-review-save').onclick();
+            return [...before, store.activeData.history.at(-1).lineNo, store.activeData.machines.at(-1).lineNo];
+        });
+        assert.deepEqual(newLine, ['', true, '北工区2', '北工区2']);
+    });
+
+    await t.test('corrected export updates the original ID and can be undone without removing its attachments or issuing stock twice', async () => {
+        const photo = await run(() => document.createElement('canvas').toDataURL());
+        await seed({ machines: [machine('m', '2')], partsMaster: [part('a', 8)],
+            history: [{ id: 0, machineId: 'm', lineNo: '2', machineCategory: '搬送', date: day, errorContent: '軸受交換', notes: '交換済み',
+                isSudden: true, isFirstTime: true, category: 'parts', workers: ['佐藤'], workTime: 20, startTime: '09:00', endTime: '09:20',
+                stockTracking: 'ledger', replacedParts: [{ name: '軸受', model: 'a', count: 2, unit: '個', price: 100 }],
+                photos: [{ src: photo, name: '交換後' }], guide: { title: '交換手順', text: '給油' }, createdAt: '2026-01-01' }],
+            partStockMovements: [{ partName: '軸受', partModel: 'a', unit: '個', delta: -2, source: 'maintenance', sourceId: '0' }]
+        });
+        const [headers, row] = await exportRows();
+        assert.equal(row[headers.indexOf('履歴ID')], '0');
+        assert.equal(row[headers.indexOf('履歴の部署ID')], await run(() => String(store.data.currentDepartmentId)));
+        const read = () => run(() => {
+            const h = store.activeData.history[0];
+            return { ids: store.activeData.history.map(r => r.id), minutes: h.workTime, count: h.replacedParts[0].count, stock: store.getPartMaster('軸受', 'a').stock,
+                photos: h.photos.map(p => p.name), guide: h.guide.title, created: h.createdAt, deltas: store.activeData.partStockMovements.map(m => m.delta) };
+        });
+        const original = await read();
+        row[headers.indexOf('作業時間(分)')] = '25';
+        await upload(csvText([headers, row]));
+        const [selected, diff] = await acceptCorrection();
+        assert.equal(selected, false); assert.match(diff, /作業時間：20分 → 25分/); assert.doesNotMatch(diff, /写真：/);
+        await reloadApp(page, 'CSV duration correction persisted');
+        assert.deepEqual(await read(), { ...original, minutes: 25 });
+        const totals = await run(async () => {
+            app.switchView('history'); app.clearHistoryFilters(false);
+            document.getElementById('hist-filter-period').value = 'all'; await app.renderHistory('');
+            return [...document.querySelectorAll('#hist-filter-summary .history-worktime-summary b')].map(el => el.textContent);
+        });
+        assert.deepEqual(totals, ['1', '25分', '25分']);
+        const summary = await run(() => [store.activeData.historyImportLogs[0].added, store.activeData.historyImportLogs[0].updated, store.activeData.history[0].workTimeManualOverride]);
+        assert.deepEqual(summary, [0, 1, true]);
+        await undo();
+        assert.deepEqual(await read(), original);
+        assert.equal(await run(() => app.createHistoryImportUndoPlan(store.activeData.historyImportLogs[0].id).entries.length), 0);
+        const column = headers.indexOf('交換部品データ');
+        const data = JSON.parse(row[column]); data.parts[0].count = 3; row[column] = JSON.stringify(data);
+        await upload(csvText([headers, row, row]));
+        const failed = await run(async () => {
+            const review = document.querySelector('.history-import-review[open]');
+            const source = review.querySelector('[data-import-control="parts-source"]');
+            source.value = 'structured'; source.dispatchEvent(new Event('change'));
+            review.querySelector('[data-import-control="include"]').click();
+            const included = () => [...review.querySelectorAll('[data-import-control="include"]')].map(c => [c.checked, c.disabled]);
+            await store.waitForSaveQueueIdle();
+            const persist = store.writeSaveSnapshot, alert = window.alert;
+            try {
+                store.writeSaveSnapshot = async () => { throw Error('test save failure'); };
+                window.alert = () => {};
+                await review.querySelector('#history-import-review-save').onclick();
+                return { selected: included(), message: review.querySelector('[role="alert"]').textContent,
+                    logs: store.activeData.historyImportLogs.length };
+            } finally { store.writeSaveSnapshot = persist; window.alert = alert; }
+        });
+        assert.deepEqual(failed.selected, [[true, false], [false, true]]);
+        assert.match(failed.message, /保存できません/);
+        assert.equal(failed.logs, 1);
+        assert.deepEqual(await read(), original);
+        await run(async () => {
+            await document.querySelector('.history-import-review[open] #history-import-review-save').onclick();
+            await new Promise(requestAnimationFrame);
+        });
+        assert.deepEqual(await read(), { ...original, minutes: 25, count: 3, stock: 7, deltas: [-2, -1] });
+        await upload(csvText([headers, row]));
+        assert.equal(await run(() => {
+            const review = document.querySelector('.history-import-review[open]');
+            const chosen = review.querySelector('[data-import-control="include"]').checked; review.close(); app.closeModal(); return chosen;
+        }), false);
+        await undo();
+        assert.deepEqual(await read(), { ...original, deltas: [-2, -1, 1] });
+        const legacy = await exportRows();
+        legacy[1][legacy[0].indexOf('作業時間(分)')] = '30';
+        const keep = legacy[0].map(name => !['履歴の部署ID', '履歴ID'].includes(name));
+        await upload(csvText(legacy.map(cells => cells.filter((_, index) => keep[index]))));
+        const legacyPreview = await run(async () => {
+            const dialog = document.querySelector('.history-import-review[open]');
+            const selected = () => dialog.querySelector('[data-import-control="include"]').checked;
+            const initially = selected();
+            const choice = dialog.querySelector('[data-import-control="legacy-update"]');
+            choice.value = '0'; choice.dispatchEvent(new Event('change'));
+            const preview = [initially, selected(), dialog.querySelector('details').textContent];
+            await dialog.querySelector('#history-import-review-save').onclick();
+            await new Promise(requestAnimationFrame);
+            return preview;
+        });
+        assert.deepEqual(legacyPreview.slice(0, 2), [false, true]);
+        assert.match(legacyPreview[2], /作業時間：20分 → 30分/);
+        assert.deepEqual(await read(), { ...original, minutes: 30, deltas: [-2, -1, 1] });
+        await undo();
+        assert.deepEqual(await read(), { ...original, deltas: [-2, -1, 1] });
+        row[headers.indexOf('履歴の部署ID')] = '別部署';
+        await upload(csvText([headers, row]));
+        await run(async () => {
+            const review = document.querySelector('.history-import-review[open]');
+            const source = review.querySelector('[data-import-control="parts-source"]');
+            source.value = 'structured'; source.dispatchEvent(new Event('change'));
+            await review.querySelector('#history-import-review-save').onclick();
+        });
+        assert.deepEqual(await run(() => store.activeData.history.map(h => h.workTime)), [20, 25]);
+    });
+
+    await t.test('CSV corrections retain inferred completion dates and undo cannot duplicate a newly completed occurrence', async () => {
+        await seed({ machines: [machine('m', '2')], tasks: [{ id: 'weekly', machineId: 'm', content: '週次点検', startDate: '2026-12-01', periodDays: 7 }],
+            history: [{ id: 'done', machineId: 'm', taskId: 'weekly', date: '2026-12-15', taskContent: '週次点検', workTime: 10 }] });
+        const [headers, row] = await exportRows();
+        assert.equal(row[headers.indexOf('予定日')], '2026-12-15');
+        row[headers.indexOf('日付')] = '2026-12-14';
+        await upload(csvText([headers, row]));
+        await acceptCorrection();
+        const report = () => run(() => store.activeData.history.map(h => [h.id, h.date, h.scheduledDate ?? null]));
+        assert.deepEqual(await report(), [['done', '2026-12-14', '2026-12-15']]);
+        await undo();
+        assert.deepEqual(await report(), [['done', '2026-12-15', null]]);
+        row[headers.indexOf('予定日')] = '2026-12-22';
+        await upload(csvText([headers, row]));
+        await acceptCorrection();
+        const error = await run(async () => {
+            await store.runAtomicSaveBatch(() => store.activeData.history.push({ id: 'other', taskId: 'weekly', machineId: 'm',
+                date: '2026-12-10', scheduledDate: '2026-12-15', taskContent: '週次点検' }));
+            app.openHistoryImportUndo(store.activeData.historyImportLogs[0].id);
+            const dialog = document.querySelector('.history-import-undo[open]');
+            await dialog.querySelector('#history-import-undo-save').onclick();
+            const message = dialog.querySelector('[role="alert"]').textContent;
+            dialog.close();
+            return message;
+        });
+        assert.match(error, /2026-12-15.*別の完了記録/);
+        assert.deepEqual(await report(), [['done', '2026-12-14', '2026-12-22'], ['other', '2026-12-10', '2026-12-15']]);
+    });
+
+    const drag = (from, to, accept, title) => run(async (from, to, accept, title) => {
+        app.switchView('calendar'); app.currentDate = new Date(2026, 11, 1); app.calendarCompactMode = false; app.renderCalendar();
+        const cell = day => document.querySelectorAll('#calendar-days .day-cell:not(.empty)')[day - 1];
+        const badge = [...cell(from).querySelectorAll('[draggable="true"]')].find(el => el.textContent.includes(title));
+        const transfer = new DataTransfer(), prompts = [], confirm = window.confirm;
+        try {
+            window.confirm = message => { prompts.push(message); return accept; };
+            badge.dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer: transfer }));
+            cell(to).dispatchEvent(new DragEvent('drop', { bubbles: true, dataTransfer: transfer }));
+            while (app._calendarMoveSaving) await new Promise(resolve => setTimeout(resolve, 10));
+            return prompts;
+        } finally { window.confirm = confirm; }
+    }, from, to, accept, title);
+
+    await t.test('moving a weekly cycle previews completed dates and carries early reports through cancellation, save and restart', async () => {
+        await seed({ tasks: [{ id: 'week', machineId: 'm', content: '週次給油', startDate: '2026-12-01', periodDays: 7 }] });
+        await run(async () => {
+            for (const due of ['2026-12-15', '2026-12-22']) {
+                app.openCompletionForm('week', due);
+                document.getElementById('c-date').value = '2026-12-04'; document.getElementById('c-workers').value = '佐藤';
+                document.getElementById('c-category').value = 'clean'; document.getElementById('c-work-time').value = '10';
+                await app.saveModalData('complete');
+            }
+        });
+        const schedule = () => run(() => ({ start: store.activeData.tasks[0].startDate, reports: store.activeData.history.map(h => [h.date, h.scheduledDate]),
+            open: ['08','09','15','16','22','23','30'].filter(day => app.getScheduledTasksForDate('2026-12-' + day, null).length) }));
+        const before = await schedule();
+        const prompt = await drag(8, 9, false, '週次給油');
+        assert.match(prompt[0], /2026-12-15 → 2026-12-16/); assert.match(prompt[0], /2026-12-22 → 2026-12-23/);
+        assert.deepEqual(await schedule(), before);
+        await drag(8, 9, true, '週次給油');
+        await reloadApp(page, 'rescheduled completions persisted');
+        assert.deepEqual(await schedule(), { start: '2026-12-09', reports: [['2026-12-04','2026-12-16'], ['2026-12-04','2026-12-23']], open: ['09','30'] });
+    });
+
+    await t.test('numeric schedule zero supports dragging, note edits, cancellation and confirmed unlinking', async () => {
+        await seed({ tasks: [{ id: 0, machineId: 'm', content: '単発給油', startDate: '2026-12-08', periodDays: 0 }] });
+        assert.equal((await drag(8, 9, true, '単発給油')).length, 1);
+        assert.equal(await run(() => store.activeData.tasks[0].startDate), '2026-12-09');
+        await seed({ tasks: [{ id: 0, machineId: 'm', content: '週次点検', startDate: day, periodDays: 7 }] });
+        const result = await run(async day => {
+            app.openCompletionForm(0, day);
+            document.getElementById('c-workers').value = '佐藤';
+            document.getElementById('c-category').value = 'machine';
+            document.getElementById('c-work-time').value = '10';
+            await app.saveModalData('complete');
+            const report = store.activeData.history[0], initialId = report.taskId;
+            app.openHistoryEditForm(report.id);
+            const link = document.getElementById('e-task-id').value;
+            document.getElementById('e-notes').value = '点検済み';
+            await app.saveModalData('edit-history'); const id = store.activeData.history[0].taskId;
+            app.openHistoryEditForm(report.id); document.getElementById('e-is-dokatei').click();
+            const notice = document.getElementById('e-stop-schedule-notice').textContent;
+            const done = () => app.isScheduledTaskOccurrenceDone(store.activeData.tasks[0], day, undefined, null);
+            const confirm = window.confirm, prompts = [];
+            try {
+                window.confirm = message => { prompts.push(message); return false; };
+                await app.saveModalData('edit-history'); const cancelled = done();
+                window.confirm = message => { prompts.push(message); return true; };
+                await app.saveModalData('edit-history');
+                return { initialId, link, id, notice, prompts, cancelled, after: done(), type: app.getHistoryTypeKey(store.activeData.history[0]) };
+            } finally { window.confirm = confirm; }
+        }, day);
+        assert.equal(result.initialId, 0); assert.equal(result.link, '0'); assert.equal(result.id, 0); assert.match(result.notice, /週次点検.*未完了/);
+        assert.equal(result.prompts.length, 2); assert.equal(result.cancelled, true); assert.equal(result.after, false); assert.equal(result.type, 'dokatei');
+    });
+});
+
+test('maintenance ledger: printed part corrections, duplicate completion undo, ToDo cancellation and 5S counts and navigation', { timeout: 120000 }, async t => {
+    const { page, run, seed } = await openMaintenanceLedgerFixture(t);
+    const day = await run(() => app.getLocalDateString());
+    const part = { name: '軸受', model: 'b1', unit: '個', price: 100 };
+    const initialStock = { partsMaster: [{ ...part, stock: 8 }], partStockMovements: [
+        { source: 'maintenance', sourceId: 'first', partName: part.name, partModel: part.model, delta: -2, unit: part.unit }
+    ] };
+    const record = { id: 'first', machineId: 'm', date: day, workTime: 20, workers: ['佐藤'], category: 'parts',
+        stockTracking: 'ledger', replacedParts: [{ ...part, count: 2 }] };
+
+    await t.test('both CSV parts columns are shown and the chosen quantity changes the original report and stock exactly once', async () => {
+        await seed({ ...initialStock, history: [{ ...record, isSudden: true, errorContent: '軸受交換' }] });
+        const result = await run(async () => {
+            app.switchView('history'); app.clearHistoryFilters(false);
+            document.getElementById('hist-filter-period').value = 'all'; await app.renderHistory();
+            const download = app.downloadCSV; let exported;
+            try { app.downloadCSV = (_, data) => { exported = data; }; app.exportHistoryAsCSV(); }
+            finally { app.downloadCSV = download; }
+            const [headers, original] = app.parseCSV(exported);
+            const choose = async (text, value, legacy = false) => {
+                const row = [...original]; row[headers.indexOf('交換部品')] = text;
+                const keep = (_, i) => !legacy || !['履歴ID', '履歴の部署ID'].includes(headers[i]);
+                const csv = [headers.filter(keep), row.filter(keep)].map(r => r.map(v => app.csvEscape(v)).join(',')).join('\n');
+                app.openHistoryImportModal();
+                const files = new DataTransfer(); files.items.add(new File([csv], '軸受訂正.csv'));
+                document.getElementById('hist-csv-upload').files = files.files;
+                await app.processHistoryImportCSV();
+                const dialog = document.querySelector('.history-import-review[open]');
+                if (legacy) {
+                    const target = dialog.querySelector('[data-import-control="legacy-update"]');
+                    target.value = 'first'; target.dispatchEvent(new Event('change'));
+                }
+                const include = dialog.querySelector('[data-import-control="include"]');
+                if (!include.checked) include.click();
+                const save = dialog.querySelector('#history-import-review-save');
+                const source = dialog.querySelector('[data-import-control="parts-source"]');
+                const before = [source.value, save.disabled, source.options[1].disabled, dialog.querySelector('details').textContent];
+                source.value = value; source.dispatchEvent(new Event('change'));
+                const diff = dialog.querySelector('details').textContent;
+                await save.onclick(); await new Promise(requestAnimationFrame);
+                return { before, diff, stock: store.getPartMaster('軸受', 'b1').stock, count: store.activeData.history[0].replacedParts.length,
+                    qty: store.activeData.history[0].replacedParts[0]?.count, ids: store.activeData.history.map(h => h.id),
+                    logs: store.activeData.historyImportLogs.length, deltas: store.activeData.partStockMovements.map(m => m.delta) };
+            };
+            const printed = original[headers.indexOf('交換部品')].replace('x2 ', 'x3 ');
+            const invalid = await choose('軸受 [b1] x3 個 @誤記', 'structured');
+            const unchanged = await choose(printed, 'structured');
+            const changed = await choose(printed, 'display', true);
+            const repeated = await choose(printed, 'display');
+            const cleared = await choose('', 'display');
+            return { invalid, unchanged, changed, repeated, cleared };
+        });
+        assert.equal(result.invalid.before[2], true);
+        assert.deepEqual(result.unchanged.before.slice(0, 3), ['', true, false]);
+        assert.doesNotMatch(result.unchanged.before[3], /項目は一致/);
+        assert.deepEqual([result.unchanged.qty, result.unchanged.stock, result.unchanged.logs], [2, 8, 0]);
+        assert.match(result.changed.diff, /2個.*→.*3個/);
+        assert.deepEqual([result.changed.ids, result.changed.qty, result.changed.stock, result.changed.deltas], [['first'], 3, 7, [-2, -1]]);
+        assert.deepEqual([result.repeated.logs, result.repeated.deltas], [1, [-2, -1]]);
+        assert.deepEqual([result.cleared.count, result.cleared.stock, result.cleared.ids], [0, 10, ['first']]);
+    });
+
+    await t.test('undo offers either completion, rechecks later edits and saves the selected record with its stock movements', async () => {
+        const makeConflict = async () => {
+            await seed({ ...initialStock, tasks: [{ id: 0, machineId: 'm', startDate: day, periodDays: 7, content: '給油点検' }],
+                history: [{ ...record, taskId: 0, taskContent: '給油点検', scheduledPeriodDays: 7 }] });
+            await run(async day => {
+                app.switchView('history'); await app.renderHistory(); app.openHistoryEditForm('first');
+                const confirm = window.confirm;
+                try { window.confirm = () => true; await app.deleteHistoryEntry('first'); } finally { window.confirm = confirm; }
+                app.openCompletionForm(0, day);
+                document.getElementById('c-workers').value = '佐藤'; document.getElementById('c-category').value = 'parts';
+                document.getElementById('c-work-time').value = '25';
+                app.addPartRow({ name: '軸受', model: 'b1', count: 3, unit: '個' }, true);
+                await app.saveModalData('complete');
+            }, day);
+        };
+        const open = () => run(() => {
+            document.querySelector('.history-delete-undo-toast button').click();
+            return document.querySelector('.history-undo-conflict[open]').textContent;
+        });
+        const choose = value => run(value => document.querySelector('[data-undo-choice="' + value + '"]').click(), value);
+        const read = () => run(() => [store.activeData.history.map(h => h.workTime), store.getPartMaster('軸受', 'b1').stock,
+            store.activeData.partStockMovements.map(m => m.delta)]);
+        await makeConflict(); const prompt = await open();
+        assert.match(prompt, /20分/); assert.match(prompt, /25分/);
+        await choose('current');
+        await page.waitFor("!document.querySelector('.history-delete-undo-toast')", 'choice of the replacement is closed');
+        assert.deepEqual(await read(), [[25], 7, [-2, 2, -3]]);
+        await makeConflict(); await open(); await choose('cancel');
+        await page.waitFor("!document.querySelector('.history-delete-undo-toast button').disabled", 'cancel leaves undo available');
+        await open();
+        await run(() => store.runAtomicSaveBatch(() => { store.activeData.history[0].workTime = 26; }));
+        await choose('restore');
+        await page.waitFor("document.querySelector('.history-delete-undo-toast').textContent.includes('完了履歴が変わりました')", 'stale completion cannot be replaced');
+        assert.deepEqual(await read(), [[26], 7, [-2, 2, -3]]);
+        await open();
+        await run(async () => {
+            const persist = store.writeSaveSnapshot;
+            try {
+                store.writeSaveSnapshot = async () => { throw Error('test write failure'); };
+                document.querySelector('[data-undo-choice="restore"]').click();
+                const until = Date.now() + 3000;
+                while (!document.querySelector('.history-delete-undo-toast')?.textContent.includes('test write failure') && Date.now() < until) {
+                    await new Promise(r => setTimeout(r, 10));
+                }
+            } finally { store.writeSaveSnapshot = persist; }
+        });
+        assert.deepEqual(await read(), [[26], 7, [-2, 2, -3]]);
+        await open(); await choose('restore');
+        await page.waitFor("!document.querySelector('.history-delete-undo-toast')", 'restoration completed');
+        await reloadApp(page, 'one durable completion after undo');
+        assert.deepEqual(await read(), [[20], 8, [-2, 2, -3, 3, -2]]);
+    });
+
+    const setupRequests = async (rowId = 'floor') => {
+        const source = { rowId, dateStr: day, shift: 'early' };
+        const tasks = [['job-extra', '床の塗装'], ['job', '通路の清掃']].map(([id, title]) => ({
+            id, title, priority: 'low', status: 'todo', deadlineDate: '2099-01-01', assignedTo: ['all'],
+            isRequest: true, requestedBy: 'source', shiftRequestSource: source
+        }));
+        await seed({ localTodos: tasks, localTodoLogs: [], shiftNotebooks: { [day]: { early: { rows: [
+            { id: rowId, fiveS: true, text: '通路と床の整備', html: '通路と床の整備' }
+        ] } } } });
+        await run(async () => { app.switchView('fiveS'); document.getElementById('fiveS-filter-period').value = 'all'; await app.renderFiveSManagement(); });
+    };
+
+    await t.test('cancelling the completion prompt in drag and edit flows leaves both the request and its 5S source open', async () => {
+        await setupRequests();
+        const result = await run(async () => {
+            app.switchView('todos'); await app.renderKanbanLocalTodos();
+            const read = () => {
+                const h = store.activeData.localTodos.find(t => t.id === 'job');
+                return [h.status, !!h.completedAt, h.completionComment || '', store.activeData.localTodoLogs.length];
+            };
+            const before = read(), prompt = window.prompt;
+            try {
+                window.prompt = () => null;
+                const transfer = new DataTransfer(); transfer.setData('text/plain', 'job');
+                app.dropKanbanTodo(new DragEvent('drop', { dataTransfer: transfer }), 'done');
+                const drag = read();
+                app.openKanbanTodoModal('todo', 'job');
+                document.getElementById('kt-task-desc').value = '確認中の下書き';
+                document.getElementById('kt-task-status').value = 'done'; await app.saveKanbanTodoFromModal();
+                const cancel = [read(), document.getElementById('kt-task-status').value, document.getElementById('kt-task-desc').value];
+                await app.renderFiveSManagement();
+                const open = document.querySelector('#fiveS-list .five-s-todo-status').title;
+                window.prompt = () => '';
+                document.getElementById('kt-task-status').value = 'done'; await app.saveKanbanTodoFromModal();
+                await app.renderFiveSManagement();
+                return { before, drag, cancel, open, done: read(), final: document.querySelector('#fiveS-list .five-s-todo-status').title };
+            } finally { window.prompt = prompt; }
+        });
+        assert.deepEqual(result.drag, result.before);
+        assert.deepEqual(result.cancel, [result.before, 'todo', '確認中の下書き']);
+        assert.match(result.open, /未完了 2件.*完了 0件/); assert.match(result.final, /未完了 1件.*完了 1件/);
+        assert.deepEqual(result.done.slice(0, 3), ['done', true, '']);
+    });
+
+    await t.test('5S totals count open tasks per visible record and agree with the individual cards', async () => {
+        await setupRequests();
+        const result = await run(async () => {
+            const get = () => [document.getElementById('fiveS-summary').textContent, document.querySelector('#fiveS-list .five-s-todo-status')?.title || ''];
+            const initial = get();
+            const query = document.getElementById('fiveS-filter-query');
+            query.value = '該当なし'; await app.renderFiveSManagement(); const none = get();
+            query.value = ''; await app.renderFiveSManagement();
+            return { initial, none, monthly: document.getElementById('fiveS-monthly-report').textContent };
+        });
+        assert.match(result.initial[0], /未完了ToDo 2件（5S記録1件）/); assert.match(result.initial[1], /未完了 2件/);
+        assert.match(result.none[0], /未完了ToDo 0件（5S記録0件）/); assert.equal(result.none[1], '');
+        assert.match(result.monthly, /未完了ToDo 2件（5S記録1件）/);
+    });
+
+    await t.test('a 5S link temporarily reveals only its exact card and preserves both views’ filter settings', async () => {
+        await setupRequests(0);
+        const result = await run(async () => {
+            app.switchView('todos'); app.toggleKanbanOverdueOnly(true); app.changeKanbanTodoPriorityFilter('high');
+            const cards = () => [...document.querySelectorAll('.kt-task-card')].map(c => c.dataset.todoId);
+            const worker = app.kanbanTodoWorkerId;
+            app.switchView('fiveS'); const query = document.getElementById('fiveS-filter-query');
+            query.value = '通路'; await app.renderFiveSManagement();
+            const link = () => [...document.querySelectorAll('#fiveS-list .five-s-todo-options button')].find(button => button.getAttribute('onclick').includes("'job'"));
+            link().click(); await new Promise(r => setTimeout(r, 150));
+            const jump = [cards(), document.querySelector('.kt-task-card-jump')?.dataset.todoId, app.kanbanOverdueOnly, app.kanbanTodoPriorityFilter, app.kanbanTodoWorkerId === worker];
+            document.querySelector('#kt-five-s-return-notice button[onclick*="openFiveS"]').click();
+            const back = [app.currentView, query.value];
+            app.switchView('todos'); await app.renderKanbanLocalTodos();
+            const ordinary = [cards(), app.kanbanOverdueOnly, app.kanbanTodoPriorityFilter];
+            app.switchView('fiveS'); await app.renderFiveSManagement(); link().click(); await new Promise(requestAnimationFrame);
+            document.querySelector('.kt-five-s-return-close').click();
+            return { jump, back, ordinary, dismissed: cards() };
+        });
+        assert.deepEqual(result.jump, [['job'], 'job', true, 'high', true]);
+        assert.deepEqual(result.back, ['fiveS', '通路']); assert.deepEqual(result.ordinary, [[], true, 'high']);
+        assert.deepEqual(result.dismissed, []);
+    });
+});
+
+test('maintenance ledger: masked 5S output, scoped stock returns, notebook links, retained skills, historical lines and archive counts', { timeout: 120000 }, async function (t) {
+    const { run, seed } = await openMaintenanceLedgerFixture(t);
+    const day = await run(() => app.getLocalDateString());
+    await t.test('5S thumbnails and embedded Excel images include local, shared and media-manager masks', async () => {
+        await seed({ shiftNotebooks: {}, localTodos: [], photoManagerOverlays: {}, photoManagerEditorGlobals: {} });
+        const result = await run(async day => {
+            await maintenanceLazyFeatures.loadPhotoEffects();
+            const canvas = document.createElement('canvas');
+            canvas.width = 320;
+            canvas.height = 160;
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = 'white';
+            ctx.fillRect(0, 0, 320, 160);
+            ctx.fillStyle = 'black';
+            for (let x = 0; x < 320; x += 8) ctx.fillRect(x, 0, 4, 160);
+            const src = canvas.toDataURL();
+            const mask = { mode: 'mosaic', x: 50, y: 50, size: 70, wrapWidth: 320, wrapHeight: 160 };
+            const captions = ['対応前', '対応後', '棚', '原状'];
+            const row = {
+                id: 'photos', text: '棚の整理', fiveS: true,
+                photos: [{ source: 'photoManagerVideo', videoId: 'video' }, ...captions.map(caption => ({ src, caption }))],
+                photoCompareMarks: [{ ...mask, photoFrames: [{ index: 2, x: 0, y: 0, width: 1, height: 1 }] }]
+            };
+            row.photos[1].marks = [mask];
+            const vector = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="32" height="16"><rect width="32" height="16" fill="red"/></svg>');
+            const diagramRow = { id: 'diagram', text: '配置図', fiveS: true, photos: [{ src: vector, caption: '配置図' }] };
+            await store.runAtomicSaveBatch(() => { store.activeData.shiftNotebooks[day] = { early: { rows: [row, diagramRow] } }; });
+            const items = () => app.collectPhotoManagerItems().filter(item => item.source === 'shift' && captions.includes(item.caption))
+                .sort((a, b) => a.photoIndex - b.photoIndex);
+            const managed = items().find(item => item.caption === '棚');
+            await store.runAtomicSaveBatch(() => { store.activeData.photoManagerOverlays[managed.id] = [mask]; });
+            const expected = await Promise.all(items().map(item => app.renderPhotoManagerImageWithMarks(item)));
+            app.switchView('fiveS');
+            app.renderFiveSManagement();
+            const previews = [];
+            for (const caption of captions) {
+                const img = document.querySelector(`#fiveS-list img[alt="${caption}"]`);
+                img.scrollIntoView({ block: 'center' });
+                for (let i = 0; i < 100 && !img.getAttribute('src'); i++) await new Promise(resolve => setTimeout(resolve, 20));
+                previews.push(img.getAttribute('src'));
+            }
+            const createUrl = URL.createObjectURL, click = HTMLAnchorElement.prototype.click;
+            const originalRender = app.renderPhotoManagerImageWithMarks;
+            const downloads = [];
+            try {
+                URL.createObjectURL = blob => { downloads.push(blob); return createUrl.call(URL, blob); };
+                HTMLAnchorElement.prototype.click = () => {};
+                document.getElementById('photo-manager-export-mode').value = 'original';
+                await app.exportFiveSManagementExcel();
+                const file = await downloads[0].text();
+                const embedded = Array.from(file.matchAll(/Content-Location: 5s_photo_1_\d+\.[^\r\n]+[\r\n]+([\s\S]*?)(?=\r?\n--)/gi), m => m[1].replace(/\s/g, ''));
+                app.renderPhotoManagerImageWithMarks = async () => { throw Error('描画失敗'); };
+                await app.exportFiveSManagementExcel();
+                return {
+                    masks: expected.map(image => image !== src),
+                    previews: previews.map((image, index) => image === expected[index]),
+                    embedded: embedded.map((bytes, index) => bytes === expected[index].split(',')[1]),
+                    embeddedDiagram: /Content-Location: 5s_photo_2_1\.png[\r\n]+iVBOR/.test(file),
+                    downloads: downloads.length
+                };
+            } finally {
+                URL.createObjectURL = createUrl;
+                HTMLAnchorElement.prototype.click = click;
+                app.renderPhotoManagerImageWithMarks = originalRender;
+            }
+        }, day);
+        assert.deepEqual(result.masks, [true, true, true, false]);
+        assert.deepEqual(result.previews, [true, true, true, true]);
+        assert.deepEqual(result.embedded, [true, true, true, true]);
+        assert.equal(result.embeddedDiagram, true);
+        assert.equal(result.downloads, 1);
+    });
+
+    await t.test('CSV reimports with the same record ID only return stock issued by their own edits', async () => {
+        const part = { name: '軸受', model: 'B1', unit: '個', price: 100 };
+        await seed({
+            partsMaster: [{ ...part, stock: 8 }],
+            history: [{ id: 'use', machineId: 'm', date: day, isSudden: true, errorContent: '軸受を交換', workers: ['佐藤'],
+                category: 'parts', workTime: 15, replacedParts: [{ ...part, count: 2 }], stockTracking: 'ledger' }],
+            partStockMovements: [{ id: 'issue', source: 'maintenance', sourceId: 'use', partName: part.name, partModel: part.model,
+                delta: -2, before: 10, after: 8, quantity: 2, unit: '個', date: day }]
+        });
+        const result = await run(async () => {
+            const download = app.downloadCSV, confirm = window.confirm;
+            let csv;
+            const stock = () => store.getPartMaster('軸受', 'B1').stock;
+            const importFile = async () => {
+                app.openHistoryImportModal();
+                const transfer = new DataTransfer();
+                transfer.items.add(new File([csv], '保全履歴.csv'));
+                document.getElementById('hist-csv-upload').files = transfer.files;
+                await app.processHistoryImportCSV();
+                await store.waitForSaveQueueIdle();
+            };
+            const quantity = async count => {
+                await app.openHistoryEditForm('use');
+                document.querySelector('#s-parts-container .p-count').value = String(count);
+                await app.saveModalData('edit-history');
+            };
+            try {
+                window.confirm = () => true;
+                app.downloadCSV = (_, value) => { csv = value; };
+                app.switchView('history');
+                app.clearHistoryFilters(false);
+                document.getElementById('hist-filter-period').value = 'all';
+                await app.renderHistory();
+                app.exportHistoryAsCSV();
+                const balances = [stock()];
+                await app.deleteHistoryEntry('use');
+                balances.push(stock());
+                await importFile();
+                const first = app.getHistoryImportLogs()[0];
+                balances.push(stock());
+                await app.deleteHistoryEntry('use');
+                balances.push(stock());
+                await importFile();
+                const record = store.activeData.history[0];
+                const staleUndo = app.getHistoryImportUndoEntries(first).length;
+                await quantity(1);
+                balances.push(stock());
+                await quantity(3);
+                balances.push(stock());
+                const tagged = store.activeData.partStockMovements.find(move => move.source === 'maintenance-edit')?.importBatchId;
+                await app.deleteHistoryEntry('use');
+                balances.push(stock());
+                return { balances, staleUndo, importId: record.id, tagged: !!tagged && tagged === record.importBatchId };
+            } finally { app.downloadCSV = download; window.confirm = confirm; }
+        });
+        assert.deepEqual(result.balances, [8, 10, 10, 10, 10, 8, 10]);
+        assert.equal(result.importId, 'use');
+        assert.equal(result.staleUndo, 0);
+        assert.equal(result.tagged, true);
+    });
+
+    await t.test('notebook links resolve the selected row after shared rows and reordered legacy rows', async () => {
+        await seed({ localTodos: [], shiftNotebooks: { [day]: {
+            sharedRows: [{ id: 'shared', text: '全員への周知', group: '貫通表示', fiveS: true }],
+            early: { rows: [{ id: 'target', text: '点検棚の整理', fiveS: true }, { text: '旧形式の行', fiveS: true }] }
+        } } });
+        const focused = await run(async day => {
+            const open = async (id, reorder) => {
+                app.switchView('fiveS');
+                app.renderFiveSManagement();
+                const button = document.querySelector(`.five-s-card[data-five-s-row-id="${id}"] [title="連絡帳へ"]`);
+                if (reorder) store.activeData.shiftNotebooks[day].early.rows.unshift({ text: '臨時作業', fiveS: true });
+                button.click();
+                for (let i = 0; i < 50 && !document.activeElement.closest('.shift-notebook-row'); i++) await new Promise(resolve => setTimeout(resolve, 20));
+                const row = document.activeElement.closest('.shift-notebook-row');
+                const text = row?.querySelector('.shift-note-text')?.textContent;
+                app.closeModal();
+                return text;
+            };
+            return [await open('target'), await open('shared'), await open('', true)];
+        }, day);
+        assert.deepEqual(focused, ['点検棚の整理', '全員への周知', '旧形式の行']);
+    });
+
+    await t.test('an archived sole worker leaves a risk in both the skill map and CSV', async () => {
+        await seed({ archivedWorkers: [], deletedWorkers: [], manualSkills: [], archivedTasks: [], deletedSkillKeys: [], skillEvaluations: {},
+            history: [{ id: 'belt', machineId: 'm', date: day, isSudden: true, workers: ['佐藤'], isFirstTime: true,
+                errorContent: '搬送ベルトの張力調整', workTime: 15, category: 'adjust' }] });
+        const result = await run(async day => {
+            app.switchView('workers');
+            app.openWorkerMaintenance();
+            app.toggleWorkerArchive('佐藤');
+            app.closeModal();
+            const snapshot = () => {
+                app.renderWorkers();
+                return {
+                    tasks: app._lastSkillData.allTaskEntries.map(([, task]) => task.label),
+                    workers: app._lastSkillData.workers,
+                    risk: Number(document.getElementById('skill-stats-drawer-content').textContent.match(/リスクスキル\s*(\d+)/)?.[1])
+                };
+            };
+            const before = snapshot();
+            const previous = app.downloadCSV;
+            let csv;
+            try { app.downloadCSV = (_, content) => { csv = content; }; app.exportSkillMapAsCSV(); }
+            finally { app.downloadCSV = previous; }
+            await store.runAtomicSaveBatch(() => { store.activeData.history.push({ id: 'filter', machineId: 'm', date: day,
+                isSudden: true, isFirstTime: true, workers: ['田中'], errorContent: 'フィルター交換', workTime: 10 }); });
+            return { before, after: snapshot(), csv };
+        }, day);
+        assert.deepEqual(result.before.workers, []);
+        assert.ok(result.before.tasks.includes('搬送ベルトの張力調整'));
+        assert.ok(result.after.tasks.includes('搬送ベルトの張力調整'));
+        assert.deepEqual([result.before.risk, result.after.risk], [1, 1]);
+        assert.match(result.csv, /搬送ベルトの張力調整[^\n]*リスク（現役の担当者なし）/);
+    });
+
+    await t.test('line badges and ranking drill-down use the lines of records in the selection', async () => {
+        const fault = { date: day, machineId: 'm', isSudden: true, errorContent: 'ベルトずれ', category: 'adjust', workTime: 8, workers: ['佐藤'] };
+        await seed({ machines: [{ id: 'm', name: '搬送機', lineNo: '1' }], history: [{ ...fault, id: 'old', lineNo: '1' }, { ...fault, id: 'legacy' }] });
+        const result = await run(async () => {
+            await store.runAtomicSaveBatch(() => store.updateMachine('m', { lineNo: '2' }));
+            app.updateDataLists();
+            app.switchView('ranking');
+            const lines = value => {
+                document.getElementById('ranking-filter-line').value = value;
+                app.renderRanking();
+                return [...document.querySelectorAll('[data-ranking-machine="m"] .line-filter-badge')].map(el => el.textContent);
+            };
+            const all = lines('all'), second = lines('2'), first = lines('1');
+            document.querySelector('[data-ranking-machine="m"]').click();
+            return { all, second, first, detail: app.getFilteredHistoryContext('').filtered.map(record => record.id) };
+        });
+        assert.deepEqual(result.all, [...result.first, ...result.second]);
+        assert.deepEqual(result.first, ['1号ライン']);
+        assert.deepEqual(result.second, ['2号ライン']);
+        assert.deepEqual(result.detail, ['old']);
+    });
+
+    await t.test('the archive badge counts each restorable person once, including a person without history', async () => {
+        await seed({ archivedWorkers: ['佐藤', '鈴木', '削除済'], deletedWorkers: ['削除済'], archivedMachineCategories: [],
+            archivedTasks: [], archivedMaintenanceTasks: [], archivedGuides: [],
+            history: [1, 2, 3].map(i => ({ id: 'log-' + i, machineId: 'm', date: day, workers: ['佐藤'], errorContent: '日常点検', workTime: 5 })) });
+        const result = await run(async () => {
+            app.openWorkerMaintenance();
+            app.setAdminManagementTab('archive');
+            const count = () => Number(document.querySelector('[data-admin-tab-btn="archive"] em').textContent);
+            const workerRow = name => [...document.querySelectorAll('#modal-content tr')].find(row => row.cells[0]?.textContent.trim() === name);
+            const before = count(), hidden = !workerRow('削除済');
+            workerRow('鈴木').querySelector('button').click();
+            const once = count();
+            workerRow('佐藤').querySelector('button').click();
+            await store.waitForSaveQueueIdle();
+            return { counts: [before, once, count()], hidden };
+        });
+        assert.deepEqual(result.counts, [2, 1, 0]);
+        assert.equal(result.hidden, true);
+    });
+});
+
+test('maintenance ledger: remaining alias stock, late monthly ToDos, complete 5S photo sheets, exact jumps, numeric archives and missing minutes', { timeout: 120000 }, async function (t) {
+    const { seed, run, page } = await openMaintenanceLedgerFixture(t);
+    const day = await run(() => app.getLocalDateString());
+
+    await t.test('restoring combined part cards allocates available stock and rechecks a changed balance', async () => {
+        const cards = [['ベルト', 2], ['替ベルト', 5], ['予備ベルト', 3]];
+        await seed({ partsMaster: cards.map(([name, stock]) => ({ name, model: 'B-1', stock, unit: '個' })), systemActivityLogs: [] });
+        const result = await run(async () => {
+            const balance = () => Object.fromEntries(store.activeData.partsMaster.map(p => [p.name, p.stock]));
+            await app.openPartMasterModal('ベルト', 'B-1');
+            app.setPartAliasLines(['替ベルト [B-1]', '予備ベルト [B-1]']);
+            for (const select of document.querySelectorAll('#pm-alias-stock-options select')) {
+                select.value = 'sum';
+                select.dispatchEvent(new Event('change'));
+            }
+            await app.saveModalData('part-master');
+            const merged = balance();
+            await app.openSuddenRecordModal();
+            document.getElementById('s-machine-id').value = 'm';
+            app.onSuddenMachineChange('m');
+            for (const [name, value] of Object.entries({ content: 'ベルト7個を交換', date: app.getLocalDateString(), workers: '佐藤', 'work-time': '25', category: 'machine' })) {
+                document.getElementById('s-' + name).value = value;
+            }
+            document.getElementById('s-content').dispatchEvent(new Event('input', { bubbles: true }));
+            app.addPartRow({ name: 'ベルト', model: 'B-1', count: 7, unit: '個', price: 100 });
+            await app.saveModalData('sudden');
+            const logId = store.activeData.systemActivityLogs.find(log => log.detail?.stockModes).id;
+            const readForm = () => document.getElementById('part-alias-restore-form');
+            const set = (form, amounts) => {
+                [...form.elements.quantity].forEach((field, i) => { field.value = String(amounts[i]); });
+                form.dispatchEvent(new Event('input'));
+            };
+            await app.restoreDeletedPartMasterLog(logId);
+            const before = balance();
+            let form = readForm();
+            set(form, [2, 2]);
+            const over = form.querySelector('[type="submit"]').disabled;
+            form.querySelector('[type="button"]').click();
+            const cancelled = balance();
+            await app.restoreDeletedPartMasterLog(logId);
+            form = readForm();
+            set(form, [1, 1]);
+            await store.runAtomicSaveBatch(() => store.adjustStock('ベルト', 'B-1', -0.5));
+            form.querySelector('[type="submit"]').click();
+            const refreshed = readForm();
+            const changed = refreshed !== form && refreshed.textContent.includes('在庫が変わりました');
+            set(refreshed, [0.75, 1.25]);
+            const remaining = refreshed.querySelector('[role="status"]').textContent;
+            refreshed.querySelector('[type="submit"]').click();
+            await store.waitForSaveQueueIdle();
+            const ledger = Object.fromEntries(store.activeData.partsMaster.map(p =>
+                [p.name, store.getPartStockMovements(p.name, p.model).reduce((sum, m) => sum + m.delta, 0)]));
+            const log = store.activeData.systemActivityLogs.find(item => item.id === logId);
+            return { merged, before, cancelled, over, changed, remaining, final: balance(), ledger, restorable: !!log.restoreAction };
+        });
+        assert.deepEqual(result.merged, { ベルト: 10 });
+        assert.deepEqual(result.before, { ベルト: 3 });
+        assert.deepEqual(result.cancelled, result.before);
+        assert.equal(result.over, true);
+        assert.equal(result.changed, true);
+        assert.match(result.remaining, /0\.5 個/);
+        assert.deepEqual(result.final, { ベルト: 0.5, 替ベルト: 0.75, 予備ベルト: 1.25 });
+        assert.deepEqual(result.ledger, result.final);
+        assert.equal(result.restorable, false);
+        await reloadApp(page, 'restored alias stock persists');
+        assert.deepEqual(await run(() => Object.fromEntries(store.activeData.partsMaster.map(p => [p.name, p.stock]))), result.final);
+    });
+
+    await t.test('a month-end ToDo finished the following month generates exactly one occurrence for that month', async () => {
+        const base = { isRecurring: true, title: '棚卸し', assignedTo: [], deadlineDate: '2026-11-30', deadlineTime: '17:00',
+            status: 'done', done: true, completedAt: '2026-12-01T03:00:00Z', createdAt: '2026-11-10T03:00:00Z' };
+        await seed({ localTodos: [ { ...base, id: 'late' }, { ...base, id: 'pending', status: 'progress', done: false, completedAt: '' },
+            { ...base, id: 'future', deadlineDate: '2026-12-31' } ] });
+        const result = await run(async () => {
+            app.switchView('history');
+            const december = new Date('2026-12-05T03:00:00Z');
+            await Promise.all([app.syncKanbanRecurringTodos(december), app.syncKanbanRecurringTodos(december)]);
+            await app.syncKanbanRecurringTodos(december);
+            const generated = () => store.activeData.localTodos.filter(todo => todo.sourceRecurringId === 'late');
+            const dec = generated().map(todo => [todo.deadlineDate, todo.deadlineTime, todo.status]);
+            await store.runAtomicSaveBatch(() => Object.assign(generated()[0], { done: true, status: 'done', completedAt: '2027-01-01T02:00:00Z' }));
+            await app.syncKanbanRecurringTodos(new Date('2027-01-02T03:00:00Z'));
+            return { dec, dates: generated().map(todo => todo.deadlineDate).sort(),
+                pendingCopies: store.activeData.localTodos.filter(todo => todo.sourceRecurringId === 'pending').length };
+        });
+        assert.deepEqual(result.dec, [['2026-12-31', '17:00', 'todo']]);
+        assert.deepEqual(result.dates, ['2026-12-31', '2027-01-31']);
+        assert.equal(result.pendingCopies, 0);
+    });
+
+    await t.test('a filtered 5S workbook preserves image order and markings across three rows', async () => {
+        await seed({ shiftNotebooks: {}, photoManagerOverlays: {}, photoManagerEditorGlobals: {}, localTodos: [] });
+        const result = await run(async day => {
+            await maintenanceLazyFeatures.loadPhotoEffects();
+            const canvas = document.createElement('canvas');
+            canvas.width = 120;
+            canvas.height = 60;
+            const ctx = canvas.getContext('2d');
+            const photos = Array.from({ length: 17 }, (_, i) => {
+                ctx.fillStyle = 'white';
+                ctx.fillRect(0, 0, 120, 60);
+                ctx.fillStyle = `rgb(${i * 10}, 5, 0)`;
+                for (let x = 0; x < 120; x += 4) ctx.fillRect(x, 0, 2, 60);
+                return { src: canvas.toDataURL(), caption: `棚${i + 1}` };
+            });
+            photos[16].marks = [{ mode: 'mosaic', size: 45, x: 50, y: 50, wrapWidth: 120, wrapHeight: 60 }];
+            await store.runAtomicSaveBatch(() => {
+                store.activeData.shiftNotebooks[day] = { early: { rows: [
+                    { id: 'photos', fiveS: true, text: '棚の整理', group: '作業', photos },
+                    { id: 'empty', fiveS: true, text: '棚の最終確認', group: '作業', photos: [] },
+                    { id: 'hidden', fiveS: true, text: '清掃', group: '作業', photos: [{ src: photos[0].src, caption: '通路' }] }
+                ] } };
+            });
+            app.switchView('fiveS');
+            document.getElementById('fiveS-filter-query').value = '棚';
+            app.renderFiveSManagement();
+            const expected = await app.renderPhotoManagerImageWithMarks(app.collectPhotoManagerItems().find(i => i.source === 'shift' && i.caption === '棚17'));
+            const create = URL.createObjectURL, click = HTMLAnchorElement.prototype.click;
+            let blob;
+            try {
+                URL.createObjectURL = b => { blob = b; return create.call(URL, b); };
+                HTMLAnchorElement.prototype.click = () => {};
+                await app.exportFiveSManagementExcel();
+            } finally { URL.createObjectURL = create; HTMLAnchorElement.prototype.click = click; }
+            const text = await blob.text();
+            const xls = new DOMParser().parseFromString(text.match(/<html>[\s\S]*?<\/html>/)[0], 'text/html');
+            const rows = [...xls.querySelectorAll('tbody tr')];
+            const embedded = Array.from(text.matchAll(/Content-Location: (5s_photo_[^\r\n]+)[\r\n]+([\s\S]*?)(?=\r?\n--)/g),
+                m => [m[1], m[2].replace(/\s/g, '')]);
+            return { sizes: rows.map(row => row.querySelectorAll('img').length), span: rows[0].cells[0].rowSpan,
+                references: rows.flatMap(row => [...row.querySelectorAll('img')].map(img => img.getAttribute('src'))),
+                files: embedded.map(([name]) => name), order: embedded.slice(0, 16).every(([, data], i) => data === photos[i].src.split(',')[1]),
+                masked: expected !== photos[16].src && embedded[16]?.[1] === expected.split(',')[1],
+                lastLabel: rows[2].textContent.trim(), lastRow: rows[3].textContent.includes('棚の最終確認') };
+        }, day);
+        assert.deepEqual(result.sizes, [8, 8, 1, 0]);
+        assert.equal(result.span, 3);
+        assert.deepEqual(result.references, Array.from({ length: 17 }, (_, i) => `5s_photo_1_${i + 1}.png`));
+        assert.deepEqual(result.files, result.references);
+        assert.equal(result.order, true);
+        assert.equal(result.masked, true);
+        assert.equal(result.lastLabel, '写真17');
+        assert.equal(result.lastRow, true);
+    });
+
+    await t.test('the 5S card pinned from a ToDo is also the highlighted source record', async () => {
+        await seed({ localTodos: [
+            { id: 17, title: '5S対応: 工具の点検', status: 'todo', isRequest: true, assignedTo: ['all'], shiftRequestSource: { dateStr: day, shift: 'early', rowId: 'second' } },
+            { id: 'custom', title: '工具庫を確認', status: 'todo', isRequest: true, assignedTo: ['all'], shiftRequestSource: { dateStr: day, shift: 'early', rowId: '0' } },
+            { id: 'missing', title: '5S対応: 移動済み', status: 'todo', isRequest: true, assignedTo: ['all'], shiftRequestSource: { dateStr: day, shift: 'early', rowId: 'removed' } }
+        ], shiftNotebooks: { [day]: { early: { rows: [
+            { id: 'first', fiveS: true, text: '通路の清掃' }, { id: 'second', fiveS: true, text: '工具の点検' },
+            { id: 0, fiveS: true, text: '工具庫の確認' }
+        ] } } } });
+        const result = await run(() => {
+            const open = id => {
+                app.switchView('todos');
+                app.changeKanbanTodoWorker('__all__');
+                document.querySelector(`.kt-task-card[data-todo-id="${id}"] .kt-mini-badge.five-s`).click();
+                const pinned = document.querySelector('#fiveS-list .five-s-card-pinned');
+                const highlighted = document.querySelector('#fiveS-list .five-s-card-highlight');
+                return { pinned: pinned?.dataset.fiveSRowId ?? null, highlighted: highlighted?.dataset.fiveSRowId ?? null };
+            };
+            const selected = open('17');
+            return { selected, numeric: open('custom'), stale: open('missing') };
+        });
+        assert.deepEqual(result.selected, { pinned: 'second', highlighted: 'second' });
+        assert.deepEqual(result.numeric, { pinned: '0', highlighted: '0' });
+        assert.deepEqual(result.stale, { pinned: null, highlighted: null });
+    });
+
+    await t.test('numeric archive IDs including zero work for paging, editing and restoring', async () => {
+        await seed({ localTodos: [27, 0, '28'].map((id, i) => ({ id, title: '点検' + id, done: true, status: 'done', archived: true,
+            assignedTo: [], archivedAt: `2026-12-0${3 - i}T00:00:00Z`, completedAt: '2026-12-01T00:00:00Z' })) });
+        const result = await run(async () => {
+            app.switchView('todos');
+            app.toggleKanbanTodoHistory(true);
+            const entry = id => [...document.querySelectorAll('.kt-history-card')].find(el => el.querySelector('b')?.textContent.endsWith('点検' + id));
+            entry(27).click();
+            const heading = () => document.querySelector('.kt-history-detail-title').textContent;
+            const first = heading();
+            [...document.querySelectorAll('#kt-panel-overlay button')].find(b => b.textContent.trim() === '次へ').click();
+            const second = heading();
+            document.getElementById('kt-history-detail-desc-input').value = '今週再確認';
+            await app.saveKanbanTodoHistoryDescription('0');
+            document.getElementById('kt-history-restore-status').value = 'progress';
+            document.querySelector('#kt-panel-overlay button[onclick*="app.restoreKanbanTodo"]').click();
+            while (app._safeEditBusy) await new Promise(requestAnimationFrame);
+            app.toggleKanbanTodoHistory(true);
+            entry(27).querySelector('.kt-history-restore-btn').click();
+            while (app._safeEditBusy) await new Promise(requestAnimationFrame);
+            return { first, second, records: store.activeData.localTodos.map(todo => [todo.id, todo.archived, todo.status, todo.description]) };
+        });
+        assert.ok(result.first.includes('点検27'));
+        assert.ok(result.second.includes('点検0'));
+        assert.deepEqual(result.records, [[27, false, 'done', ''], [0, false, 'progress', '今週再確認'], ['28', true, 'done', '']]);
+    });
+
+    await t.test('dashboard time distinguishes missing, known zero, partial and empty periods', async () => {
+        const record = { machineId: 'm', isSudden: true, date: day };
+        await seed({ history: [{ ...record, id: 'a', workTime: '' }, { ...record, id: 'b', workTime: null },
+            { ...record, id: 'guide', isManualGuide: true }, { ...record, id: 'old', date: '2000-01-01' }] });
+        const result = await run(async () => {
+            app.switchView('dashboard');
+            app.dashboardPeriod = 'today';
+            const snapshot = () => {
+                app.renderDashboard();
+                return { chart: document.querySelector('[data-dashboard-card="chart"]').textContent.replace(/\s+/g, ' '),
+                    metric: [...document.querySelectorAll('.dashboard-metric-card')].find(el => el.getAttribute('onclick')?.includes("'sudden'"))?.textContent,
+                    pie: Chart.getChart(document.getElementById('dashboard-pie-chart'))?.data.datasets[0].data };
+            };
+            const allMissing = snapshot();
+            await store.runAtomicSaveBatch(() => { store.activeData.history[0].workTime = 20; });
+            const partial = snapshot();
+            await store.runAtomicSaveBatch(() => { store.activeData.history[0].workTime = 0; });
+            const partialZero = snapshot();
+            await store.runAtomicSaveBatch(() => { store.activeData.history[1].workTime = '0'; });
+            const zero = snapshot();
+            app.dashboardPeriod = 'yesterday';
+            return { allMissing, partial, partialZero, zero, empty: snapshot() };
+        });
+        assert.match(result.allMissing.chart, /作業時間未入力2件/);
+        assert.doesNotMatch(result.allMissing.chart, /合計:\s*0分/);
+        assert.match(result.partial.chart, /入力済みの合計:\s*20分・未入力1件/);
+        assert.match(result.partial.metric, /時間未入力1件/);
+        assert.deepEqual(result.partial.pie, [0, 20, 0, 0]);
+        assert.match(result.partialZero.chart, /入力済みの合計:\s*0分・未入力1件/);
+        assert.match(result.zero.chart, /合計:\s*0分/);
+        assert.doesNotMatch(result.zero.chart, /未入力/);
+        assert.match(result.empty.chart, /記録なし/);
+    });
+});
+
+test('maintenance ledger: fractional stock, legacy equipment reports, recurrence dates, printed periods and stock ledger pages', { timeout: 120000 }, async t => {
+    const { page, run, seed } = await openMaintenanceLedgerFixture(t);
+
+    await t.test('two sub-gram issues, report editing, deletion and undo retain their balances across reload', async () => {
+        await seed({ partsMaster: [{ name: '精密グリス', model: 'G', unit: 'kg', stock: 1, price: 1000 }] });
+        const issued = await run(async () => {
+            for (const content of ['左軸に給油', '右軸に給油']) {
+                await app.openSuddenRecordModal();
+                document.getElementById('s-machine-id').value = 'm';
+                app.onSuddenMachineChange('m');
+                for (const [field, value] of Object.entries({ content, date: app.getLocalDateString(), workers: '佐藤', 'work-time': '3', category: 'clean' })) {
+                    document.getElementById('s-' + field).value = value;
+                }
+                document.getElementById('s-content').dispatchEvent(new Event('input', { bubbles: true }));
+                app.addPartRow({ name: '精密グリス', model: 'G', count: 0.4, unit: 'g', price: 1 });
+                await app.saveModalData('sudden');
+            }
+            return {
+                stock: store.getPartMaster('精密グリス', 'G').stock,
+                moves: store.activeData.partStockMovements.map(m => [m.delta, m.before, m.after]),
+                quantities: store.activeData.history.map(h => h.replacedParts[0].count)
+            };
+        });
+        assert.deepEqual(issued, { stock: 0.9992, moves: [[-0.0004, 1, 0.9996], [-0.0004, 0.9996, 0.9992]], quantities: [0.4, 0.4] });
+        const balances = await run(async () => {
+            const stock = () => store.getPartMaster('精密グリス', 'G').stock;
+            const id = store.activeData.history[0].id;
+            await app.openHistoryEditForm(id);
+            document.querySelector('#s-parts-container .p-count').value = '0.8';
+            await app.saveModalData('edit-history');
+            const edited = stock();
+            const confirm = window.confirm;
+            try { window.confirm = () => true; await app.deleteHistoryEntry(id); }
+            finally { window.confirm = confirm; }
+            const deleted = stock();
+            document.querySelector('.history-delete-undo-toast button').click();
+            return [edited, deleted];
+        });
+        assert.deepEqual(balances, [0.9988, 0.9996]);
+        await until(() => run(() => store.activeData.history.length === 2 && !document.querySelector('.history-delete-undo-toast')), 'fractional issue restored');
+        await reloadApp(page, 'fractional stock in grams');
+        assert.deepEqual(await run(() => {
+            const part = store.getPartMaster('精密グリス', 'G');
+            return [part.stock, part.unit, store.activeData.partStockMovements.map(m => m.delta)];
+        }), [998.8, 'g', [-0.4, -0.4, -0.4, 0.4, 0.4, -0.4, -0.4]]);
+    });
+
+    await t.test('the equipment chart includes a uniquely owned completion and leaves ambiguous tasks out', async () => {
+        const day = await run(() => app.getLocalDateString());
+        const task = { id: 0, machineId: 'm', content: '給油点検', startDate: day, periodDays: 0 };
+        const history = { id: 'old', taskId: '0', machineId: '', taskContent: '給油点検', date: day, scheduledDate: day,
+            workers: ['佐藤'], workTime: 20, replacedParts: [{ name: 'パッキン', count: 1, unit: '個' }] };
+        await seed({
+            machines: [{ id: 'm', name: '一号機' }, { id: 'other', name: '二号機' }],
+            tasks: [task, { ...task, id: 'shared' }, { ...task, id: 'shared', machineId: 'other' }],
+            history: [history, { ...history, id: 'assigned', machineId: 'other' },
+                { ...history, id: 'ambiguous', taskId: 'shared' }, { ...history, id: 'orphan', taskId: 'missing' }]
+        });
+        const result = await run(day => {
+            app.openEquipmentWorkspace('m');
+            const data = app.getEquipmentWorkspace('m');
+            const text = sel => document.querySelector(sel).textContent;
+            const stats = text('.workspace-stats');
+            const parts = text('[data-equipment-section="parts"]');
+            document.querySelector('.workspace-stats button').click();
+            return { done: app.findScheduledTaskCompletion(store.activeData.tasks[0], day)?.id,
+                records: data.history.map(h => h.id), others: app.getEquipmentWorkspace('other').history.map(h => h.id),
+                stats, parts, evidence: text('#modal-content .workspace-row'), storedOwner: store.activeData.history[0].machineId };
+        }, day);
+        assert.deepEqual([result.done, result.records, result.others, result.storedOwner], ['old', ['old'], ['assigned'], '']);
+        assert.match(result.stats, /対応履歴 1 件.*作業時間 20 分/);
+        assert.match(result.parts, /パッキン\s+1 個/);
+        assert.match(result.evidence, /給油点検.*20 分/);
+    });
+
+    await t.test('linked recurrence groups and history chips count exactly 90 local calendar days through today', async () => {
+        const dates = await run(() => [-90, -89, -2, 0, 1].map(offset => {
+            const date = new Date(); date.setDate(date.getDate() + offset);
+            return app.getLocalDateString(date);
+        }));
+        await seed({ history: dates.map((date, i) => ({ id: 'fault-' + i, date, machineId: 'm', isSudden: true,
+            isFirstTime: i === 0, category: 'machine', taskContent: '供給ベルト破損', workers: ['佐藤'], workTime: 5,
+            recurrenceGroup: { groupId: 'belt', title: '供給ベルト破損' } })) });
+        const result = await run(() => {
+            const groups = app.collectRecurrenceGroupSummaries;
+            const linked = app.collectRecurrenceGroupSummaries()[0];
+            try {
+                app.collectRecurrenceGroupSummaries = () => [];
+                const fallback = app.getHistoryRecurrenceFrequencyMap().get('fault-0');
+                const root = document.createElement('div');
+                root.innerHTML = app.renderHistoryRecurrenceFrequencyChip(fallback);
+                return [linked.count, linked.recent90Count, fallback.count, fallback.recent90Count, root.querySelector('button').title];
+            } finally { app.collectRecurrenceGroupSummaries = groups; }
+        });
+        assert.deepEqual(result.slice(0, 4), [5, 3, 5, 3]);
+        assert.match(result[4], /直近90日 3件/);
+    });
+
+    await t.test('the list, chart and printable sheet share the selected range and exclude other dates', async () => {
+        await seed({ history: ['2026-12-03', '2026-11-27'].map((date, i) => ({ id: 'work-' + i, date, machineId: 'm',
+            taskContent: '軸受給油', isSudden: true, category: 'clean', workers: ['佐藤'], workTime: i ? 100 : 15 })) });
+        const result = await run(() => {
+            app.switchView('worktime'); app.resetWorkTimeFilters();
+            const period = document.getElementById('worktime-filter-period');
+            const prompt = window.prompt, open = window.open;
+            try {
+                const dates = ['2026-12-01', '2026-12-05'];
+                window.prompt = () => dates.shift();
+                period.value = 'custom_range';
+                period.dispatchEvent(new Event('change', { bubbles: true }));
+                const label = app.getWorkTimePeriodBadgeLabel(period.value);
+                const visible = document.getElementById('worktime-container').textContent.includes(label);
+                document.querySelector('button[onclick="app.openWorkTimeGraph()"]').click();
+                let html = '';
+                window.open = () => ({ document: { write: text => { html += text; }, close() {} } });
+                app.printWorkTimeGraph();
+                const doc = new DOMParser().parseFromString(html, 'text/html');
+                return { label, visible, modal: document.getElementById('modal-title').textContent, printed: doc.querySelector('.period-badge').textContent,
+                    total: doc.querySelector('.overall-total').textContent };
+            } finally { window.prompt = prompt; window.open = open; }
+        });
+        assert.match(result.label, /2026-12-01.*2026-12-05/);
+        assert.ok(result.visible && result.modal.includes(result.label) && result.printed.includes(result.label));
+        assert.match(result.total, /15 分/);
+    });
+
+    await t.test('older stock pages append in order, preserve unsaved card edits and stop at the oldest movement', async () => {
+        const name = '交換パッキン';
+        const moves = Array.from({ length: 106 }, (_, i) => ({ id: 'move-' + i, partName: name, partModel: 'P', type: 'in',
+            before: i, after: i + 1, quantity: 1, delta: 1, unit: '個', reason: '補充' + (i + 1),
+            occurredAt: new Date(Date.UTC(2026, 5, i + 1)).toISOString() }));
+        await seed({ partsMaster: [{ name, model: 'P', unit: '個', stock: 106 }], partStockMovements: moves });
+        const result = await run(name => {
+            app.openPartMasterModal(name, 'P');
+            const ledger = document.querySelector('.part-stock-ledger'), more = ledger.querySelector('button');
+            const viewport = ledger.querySelector('[role="region"]');
+            const reasons = () => Array.from(ledger.querySelector('tbody').rows, row => row.cells[4].textContent);
+            const draft = document.getElementById('pm-supplier');
+            draft.value = '編集中';
+            const counts = [reasons().length];
+            more.click(); counts.push(reasons().length);
+            const olderRowsVisible = viewport.scrollTop > 0;
+            more.click(); counts.push(reasons().length);
+            return { counts, reasons: reasons(), draft: draft.value, finished: !more.isConnected || more.getClientRects().length === 0,
+                olderRowsVisible, status: ledger.querySelector('[role="status"]').textContent };
+        }, name);
+        assert.deepEqual(result.counts, [50, 100, 106]);
+        assert.deepEqual(result.reasons, moves.map(m => m.reason).reverse());
+        assert.deepEqual([result.draft, result.finished, result.olderRowsVisible], ['編集中', true, true]);
+        assert.match(result.status, /106件中 106件/);
+    });
+});
+
+test('maintenance ledger: saved drill-downs, insufficient stock, duration searches, restored cards and numeric skills', { timeout: 120000 }, async t => {
+    const { page, run, seed } = await openMaintenanceLedgerFixture(t);
+    const day = await run(() => app.getLocalDateString());
+    const report = { machineId: 'm', date: day, workers: ['佐藤'], isSudden: true, workTime: 10, category: 'parts' };
+
+    await t.test('a saved worktime breakdown restores its exact CSV and ordinary presets still use partial matches', async () => {
+        await seed({ history: ['ベルト交換', 'ベルト交換後の異音調整'].map((title, i) => ({
+            ...report, id: i, errorContent: title, taskContent: title
+        })) });
+        assert.deepEqual(await run(() => {
+            app.switchView('worktime'); app.resetWorkTimeFilters();
+            document.getElementById('search-scope').value = 'view'; app.updateSearchScope();
+            [...document.querySelectorAll('.worktime-count-badge.clickable')].find(b => b.dataset.groupKey === '佐藤' && b.title.includes('突発')).click();
+            document.querySelector('button[data-label="ベルト交換"]').click();
+            app.saveNamedSearch('交換のみ');
+            return app.getFilteredHistoryContext().filtered.map(h => h.id);
+        }), [0]);
+        await reloadApp(page, 'saved exact history search');
+        const result = await run(async () => {
+            const ids = () => app.getFilteredHistoryContext().filtered.map(h => h.id).sort();
+            await app.applyNamedSearch('交換のみ');
+            const exact = ids(), back = !!document.querySelector('.history-return-banner button');
+            let rows;
+            const download = app.downloadCSV;
+            try { app.downloadCSV = (_, csv) => { rows = app.parseCSV(csv); }; app.exportHistoryAsCSV(); }
+            finally { app.downloadCSV = download; }
+            app.historyReturnContext = null;
+            app.saveNamedSearch('通常検索');
+            const saved = app.getNamedSearches();
+            delete saved.find(preset => preset.name === '通常検索').historyMatch;
+            localStorage.setItem('maintenance-search-presets-v1:' + store.data.currentDepartmentId, JSON.stringify(saved));
+            app.openWorkTimeHistory('機械の該当記録', { equipmentRecordIds: [1] });
+            app.saveNamedSearch('機械の記録');
+            app.openWorkTimeHistory('機械の該当記録', { equipmentRecordIds: [] });
+            app.saveNamedSearch('該当なし');
+            await app.applyNamedSearch('通常検索'); const partial = ids();
+            await app.applyNamedSearch('機械の記録'); const equipment = ids();
+            await app.applyNamedSearch('該当なし');
+            return { exact, back, exported: rows.slice(1).map(row => row[rows[0].indexOf('履歴ID')]), partial, equipment, empty: ids() };
+        });
+        assert.deepEqual(result, { exact: [0], back: false, exported: ['0'], partial: [0, 1], equipment: [1], empty: [] });
+    });
+
+    await t.test('cancel preserves the report form and stock, correction and confirmed extra issues survive reload', async () => {
+        const part = { name: '交換ベルト', model: 'B', unit: '個', price: 100 };
+        await seed({ partsMaster: [{ ...part, stock: 2 }] });
+        const result = await run(async part => {
+            const reports = () => store.activeData.history.length;
+            const deltas = () => store.activeData.partStockMovements.map(m => m.delta);
+            const stock = () => store.getPartMaster(part.name, part.model).stock;
+            const count = () => document.querySelector('#s-parts-container .p-count');
+            const alerts = [], dialog = window.confirm;
+            let accept = false;
+            try {
+                window.confirm = message => { alerts.push(message); return accept; };
+                await app.openSuddenRecordModal();
+                document.getElementById('s-machine-id').value = 'm'; app.onSuddenMachineChange('m');
+                for (const [key, value] of Object.entries({ content: 'ベルト交換', date: app.getLocalDateString(), workers: '佐藤', 'work-time': '10', category: 'parts' })) {
+                    document.getElementById('s-' + key).value = value;
+                }
+                document.getElementById('s-content').dispatchEvent(new Event('input', { bubbles: true }));
+                app.addPartRow({ ...part, count: 5 });
+                await app.saveModalData('sudden');
+                const cancelled = [stock(), reports(), deltas(), count()?.value, document.activeElement === count()];
+                count().value = '2'; await app.saveModalData('sudden');
+                const corrected = [stock(), reports(), deltas(), alerts.length];
+                const id = store.activeData.history[0].id;
+                await app.openHistoryEditForm(id);
+                count().value = '5'; await app.saveModalData('edit-history');
+                const cancelledEdit = [stock(), store.activeData.history[0].replacedParts[0].count, deltas()];
+                accept = true; await app.saveModalData('edit-history');
+                await app.openHistoryEditForm(id);
+                document.getElementById('e-notes').value = '追記'; await app.saveModalData('edit-history');
+                return { cancelled, corrected, cancelledEdit, alerts, stock: stock(), reports: reports(), deltas: deltas() };
+            } finally { window.confirm = dialog; }
+        }, part);
+        assert.deepEqual(result.cancelled, [2, 0, [], '5', true]);
+        assert.deepEqual(result.corrected, [0, 1, [-2], 1]);
+        assert.deepEqual(result.cancelledEdit, [0, 2, [-2]]);
+        assert.equal(result.alerts.length, 3);
+        assert.match(result.alerts[0], /交換ベルト.*現在庫 2個.*出庫 5個.*不足 3個.*登録後 -3個/);
+        assert.match(result.alerts[1], /出庫 3個.*不足 3個/);
+        assert.deepEqual([result.stock, result.reports, result.deltas], [-3, 1, [-2, -3]]);
+        await reloadApp(page, 'confirmed negative stock');
+        assert.deepEqual(await run(() => [store.activeData.partsMaster[0].stock, store.activeData.history[0].notes, store.activeData.partStockMovements.length]), [-3, '追記', 2]);
+    });
+
+    await t.test('scheduled completion totals equivalent parts in the stock unit and only advances once', async () => {
+        await seed({ partsMaster: [{ name: '給油材', model: 'G', unit: 'kg', stock: 1, price: 50, seeds: [{ name: '旧給油材', model: 'G' }] }],
+            tasks: [{ id: 'oil', content: '軸点検', machineId: 'm', periodDays: 7, startDate: day, nextDueDate: day }] });
+        const result = await run(async day => {
+            app.openCompletionForm('oil', day);
+            document.getElementById('c-workers').value = '佐藤'; document.getElementById('c-work-time').value = '10';
+            document.getElementById('c-category').value = 'parts';
+            app.addPartRow({ name: '給油材', model: 'G', unit: 'kg', count: 0.7 }, true);
+            app.addPartRow({ name: '旧給油材', model: 'G', unit: 'g', count: 600 }, true);
+            const messages = [], dialog = window.confirm;
+            let accept = false;
+            try {
+                window.confirm = message => { messages.push(message); return accept; };
+                const task = () => JSON.stringify(store.activeData.tasks[0]);
+                const before = task(); await app.saveModalData('complete');
+                const cancelled = [store.activeData.history.length, store.activeData.partsMaster[0].stock, task() === before];
+                accept = true; await app.saveModalData('complete');
+                return { messages, cancelled, stock: store.activeData.partsMaster[0].stock, history: store.activeData.history.map(h => h.taskId) };
+            } finally { window.confirm = dialog; }
+        }, day);
+        assert.deepEqual(result.cancelled, [0, 1, true]);
+        assert.equal(result.messages.length, 2);
+        assert.match(result.messages[0], /給油材.*現在庫 1kg.*出庫 1\.3kg.*不足 0\.3kg.*登録後 -0\.3kg/);
+        assert.deepEqual([result.stock, result.history], [-0.3, ['oil']]);
+    });
+
+    await t.test('a CSV correction that exceeds stock can be cancelled and retried from the same review', async () => {
+        const part = { name: '軸受', model: 'B', unit: '個', price: 100 };
+        await seed({ partsMaster: [{ ...part, stock: 2 }], history: [{ ...report, id: 'existing', errorContent: '軸受交換',
+            replacedParts: [{ ...part, count: 1 }], stockTracking: 'ledger' }],
+            partStockMovements: [{ partName: '軸受', partModel: 'B', source: 'maintenance', sourceId: 'existing', unit: '個', delta: -1 }] });
+        const result = await run(async () => {
+            app.switchView('history'); app.clearHistoryFilters(false);
+            document.getElementById('hist-filter-period').value = 'all'; await app.renderHistory();
+            let rows;
+            const download = app.downloadCSV;
+            try { app.downloadCSV = (_, csv) => { rows = app.parseCSV(csv); }; app.exportHistoryAsCSV(); }
+            finally { app.downloadCSV = download; }
+            const column = rows[0].indexOf('交換部品');
+            rows[1][column] = rows[1][column].replace('x1 ', 'x6 ');
+            const csv = rows.map(row => row.map(v => app.csvEscape(v)).join(',')).join('\n');
+            app.openHistoryImportModal();
+            const files = new DataTransfer(); files.items.add(new File([csv], '数量訂正.csv'));
+            document.getElementById('hist-csv-upload').files = files.files;
+            await app.processHistoryImportCSV();
+            const dialog = document.querySelector('.history-import-review[open]');
+            const include = dialog.querySelector('[data-import-control="include"]');
+            if (!include.checked) include.click();
+            const source = dialog.querySelector('[data-import-control="parts-source"]');
+            source.value = 'display'; source.dispatchEvent(new Event('change'));
+            const save = dialog.querySelector('#history-import-review-save');
+            const snapshot = () => [store.activeData.partsMaster[0].stock, store.activeData.history[0].replacedParts[0].count,
+                store.activeData.historyImportLogs.length, store.activeData.partStockMovements.length];
+            const before = window.confirm, messages = [];
+            let accept = false;
+            try {
+                window.confirm = message => { messages.push(message); return accept; };
+                await save.onclick();
+                const cancelled = snapshot(), reviewKept = dialog.open && !save.disabled && dialog.querySelector('[data-import-control="include"]').checked;
+                accept = true; await save.onclick(); await new Promise(requestAnimationFrame);
+                return { cancelled, reviewKept, final: snapshot(), messages };
+            } finally { window.confirm = before; }
+        });
+        assert.deepEqual(result.cancelled, [2, 1, 0, 1]);
+        assert.equal(result.reviewKept, true);
+        assert.deepEqual(result.final, [-3, 6, 1, 2]);
+        assert.equal(result.messages.length, 2);
+        assert.match(result.messages[0], /出庫 5個.*不足 3個/);
+    });
+
+    await t.test('history and unified search distinguish zero, decimals and missing duration', async () => {
+        await seed({ history: [0, '10', null, '1.50', '0.0'].map((workTime, i) => ({
+            ...report, id: 'r' + i, workTime, errorContent: i === 2 ? '10分後再確認' : '搬送点検', workers: [i === 4 ? '山本' : '佐藤']
+        })) });
+        const rows = await run(() => {
+            app.switchView('history'); app.clearHistoryFilters(false);
+            document.getElementById('hist-filter-period').value = 'all';
+            return ['0分', '１０分', '１．５分', '佐藤 ０ 分', '．５ 分', '送点'].map(query => {
+                document.getElementById('global-search').value = query; app.renderHistory(query);
+                const history = app.getFilteredHistoryContext().filtered.map(h => h.id).sort();
+                const matches = app.collectUnifiedSearchResults(query, 'all').filter(hit => hit.type === 'history');
+                return [history, matches.map(hit => hit.resultKey.slice(8)).sort(), [...new Set(matches.flatMap(hit => hit.matchLabels))].sort()];
+            });
+        });
+        const ids = [['r0', 'r4'], ['r1'], ['r3'], ['r0'], [], ['r0', 'r1', 'r3', 'r4']];
+        rows.forEach(([history, unified, labels], i) => {
+            assert.deepEqual(history, ids[i]); assert.deepEqual(unified, ids[i]);
+            if (i < 3) assert.deepEqual(labels, ['作業時間']);
+            if (i === 3) assert.deepEqual(labels, ['作業時間', '作業者']);
+        });
+    });
+
+    await t.test('both archive restore buttons reveal their card and preserve the board filters after reload', async () => {
+        await seed({ localTodoWorkers: [{ id: 'w', name: '佐藤' }], localTodos: [0, 7, 9].map(id => ({
+            id, title: '復元点検' + id, status: id === 9 ? 'todo' : 'done', done: id !== 9, archived: id !== 9,
+            assignedTo: [], archivedAt: day, completedAt: id === 9 ? '' : day
+        })) });
+        const result = await run(async () => {
+            app.switchView('todos'); app.changeKanbanTodoWorker('w'); app.toggleKanbanRequesterOnly(true);
+            app.changeKanbanTodoPriorityFilter('high');
+            const visible = () => [...document.querySelectorAll('.kt-task-card')].map(card => card.dataset.todoId);
+            const highlighted = () => document.querySelector('.kt-task-card-jump')?.dataset.todoId;
+            const notice = () => document.getElementById('kt-five-s-return-notice');
+            app.toggleKanbanTodoHistory(true); app.openKanbanTodoHistoryDetail('0');
+            document.getElementById('kt-history-restore-status').value = 'todo';
+            document.querySelector('#kt-panel-overlay button[onclick*="app.restoreKanbanTodo"]').click();
+            while (app._safeEditBusy) await new Promise(requestAnimationFrame);
+            const first = [visible(), highlighted(), notice().textContent.includes('過去履歴から戻した'), !!document.querySelector('#kt-list-todo [data-todo-id="0"]')];
+            notice().querySelector('.kt-five-s-return-close').click();
+            const closed = visible();
+            app.toggleKanbanTodoHistory(true); document.querySelector('.kt-history-card .kt-history-restore-btn').click();
+            while (app._safeEditBusy) await new Promise(requestAnimationFrame);
+            const quick = [visible(), highlighted(), !!document.querySelector('#kt-list-done [data-todo-id="7"]')];
+            await store.waitForSaveQueueIdle();
+            return { first, closed, quick };
+        });
+        assert.deepEqual(result, { first: [['0'], '0', true, true], closed: [], quick: [['7'], '7', true] });
+        await reloadApp(page, 'archive restore and filters');
+        assert.deepEqual(await run(async () => {
+            await Promise.all([maintenanceLazyFeatures.loadNotebook(), maintenanceLazyFeatures.loadPhotos()]);
+            app.switchView('todos');
+            return [app.kanbanRequesterOnly, app.kanbanTodoWorkerId, app.kanbanTodoPriorityFilter, document.querySelectorAll('.kt-task-card').length,
+                store.activeData.localTodos.slice(0, 2).map(todo => [todo.archived, todo.status])];
+        }), [true, 'w', 'high', 0, [[false, 'todo'], [false, 'done']]]);
+    });
+
+    await t.test('manual skill deletion via the map removes numeric keys and preserves a distinct padded key', async () => {
+        await seed({ manualSkills: [7, 0, '07'].map(id => ({ id, label: '手動' + id, machine: '試験機' })),
+            skillEvaluations: { '佐藤': { 7: '○', 0: '△', '07': '✕' }, '山本': { 7: '△', '07': '○' } },
+            skillEvaluationHistory: ['7', '0', '07'].map(taskKey => ({ worker: '佐藤', taskKey, date: day, value: '△' })) });
+        await run(async () => {
+            app.switchView('workers'); app.renderWorkers();
+            const dialog = window.confirm;
+            try {
+                window.confirm = () => true;
+                for (const id of ['7', '0']) {
+                    [...document.querySelectorAll('button[onclick*="app.archiveSkillTask"]')].find(b => b.getAttribute('onclick').includes("('" + id + "',")).click();
+                    await store.waitForSaveQueueIdle();
+                    await new Promise(requestAnimationFrame);
+                }
+            } finally { window.confirm = dialog; }
+        });
+        await reloadApp(page, 'numeric manual skill removal');
+        const result = await run(() => [store.activeData.manualSkills.map(skill => skill.id), store.activeData.skillEvaluations,
+            [...new Set(store.activeData.skillEvaluationHistory.map(change => change.taskKey))]]);
+        assert.deepEqual(result, [['07'], { '佐藤': { '07': '✕' }, '山本': { '07': '○' } }, ['07']]);
+    });
+});
+
+test('maintenance ledger: ambiguous schedules, durable ToDo restores, manual ratings, part aliases, legacy ranking and department names', { timeout: 150000 }, async t => {
+    const { page, run, seed } = await openMaintenanceLedgerFixture(t);
+    const day = await run(() => app.getLocalDateString());
+    const machines = ['one', 'two'].map((id, index) => ({
+        id, name: ['一号機', '二号機'][index], model: 'X', category: '搬送', lineNo: String(index + 1)
+    }));
+
+    await t.test('a shared task ID only completes the machine selected on the calendar', async () => {
+        const tasks = machines.map(machine => ({ id: 'shared', machineId: machine.id, content: machine.name + '給油', startDate: day, periodDays: 7 }));
+        tasks.push({ ...tasks[0], id: 'unique', content: '単独の点検' });
+        const legacy = { machineId: '', date: day, scheduledDate: day, workers: ['佐藤'], workTime: 10 };
+        await seed({ machines, tasks, history: [{ ...legacy, id: 'old', taskId: 'shared', taskContent: '旧給油' },
+            { ...legacy, id: 'attributable', taskId: 'unique', taskContent: '単独の点検' }] });
+        const states = () => run(day => {
+            const tasks = store.activeData.tasks, cache = app.buildCalendarRenderCache();
+            return [null, cache].map(index => tasks.map(task => app.isScheduledTaskOccurrenceDone(task, day, undefined, index)));
+        }, day);
+        assert.deepEqual(await states(), [[false, false, true], [false, false, true]]);
+        const selected = await run(async day => {
+            app.switchView('calendar'); app.openDayQuickMenu(day);
+            const buttons = [...document.querySelectorAll('#modal-content button')].filter(b => b.textContent.trim() === '完了を記録');
+            const button = buttons.find(b => b.parentElement.textContent.includes('二号機給油'));
+            button.click();
+            const id = document.getElementById('c-machine-id').value;
+            document.getElementById('c-workers').value = '佐藤';
+            document.getElementById('c-work-time').value = '15';
+            document.getElementById('c-category').value = 'clean';
+            await app.saveModalData('complete');
+            return [buttons.length, id];
+        }, day);
+        assert.deepEqual(selected, [2, 'two']);
+        await reloadApp(page, 'shared task completion persisted');
+        assert.deepEqual(await states(), [[false, true, true], [false, true, true]]);
+        assert.deepEqual(await run(day => {
+            app.openDayQuickMenu(day);
+            const [year, month] = day.split('-').map(Number);
+            const machines = new Map(store.getMachines().map(machine => [String(machine.id), machine]));
+            const rows = document.createElement('tbody');
+            rows.innerHTML = app.getMachineMaintenancePlanRows('', { status: 'calendarRemaining', kind: 'all', line: 'all' }, machines, year, month - 1).join('');
+            const remaining = [...rows.querySelectorAll('tr')].filter(row => row.querySelector('.maintenance-next-due').textContent === day);
+            return [store.activeData.history.find(h => h.id === 'old').machineId,
+                store.activeData.history.find(h => h.machineId === 'two')?.taskContent,
+                remaining.map(row => row.querySelector('.maintenance-list-task').textContent),
+                [...document.querySelectorAll('#modal-content button')].filter(b => b.textContent.trim() === '完了を記録').map(b => b.parentElement.textContent.includes('一号機給油'))];
+        }, day), ['', '二号機給油', ['一号機給油'], [true]]);
+    });
+
+    await t.test('a failed archived ToDo restore keeps the status, log and retry controls', async () => {
+        const source = { dateStr: day, shift: 'early', rowId: 0 };
+        await seed({ localTodos: [{ id: 0, title: '復元点検', status: 'done', done: true, archived: true, archivedAt: day, completedAt: day,
+            assignedTo: ['default'], isRequest: true, requestedBy: 'default', shiftRequestSource: source }], localTodoLogs: [],
+            shiftNotebooks: { [day]: { early: { rows: [{ id: 0, text: '点検依頼', html: '点検依頼' }] } } } });
+        const failed = await run(async () => {
+            await store.runAtomicSaveBatch(() => app.appendShiftTodoFeedback(store.activeData.localTodos[0], 'done'));
+            app.switchView('todos'); app.toggleKanbanRequesterOnly(true); app.toggleKanbanTodoHistory(true); app.openKanbanTodoHistoryDetail('0');
+            const status = document.getElementById('kt-history-restore-status');
+            const retry = document.querySelector('#kt-panel-overlay button[onclick*="app.restoreKanbanTodo"]');
+            status.value = 'todo';
+            const write = store.writeSaveSnapshot;
+            try {
+                store.writeSaveSnapshot = async () => { throw new Error('試験用の容量不足'); };
+                retry.click();
+                while (app._safeEditBusy) await new Promise(requestAnimationFrame);
+                const todo = store.activeData.localTodos[0];
+                const row = app.findShiftNotebookRowByTodoSource(todo.shiftRequestSource);
+                return [todo.archived, todo.status, row.html.includes('ToDo完了') && !row.html.includes('ToDo未着手'), store.activeData.localTodoLogs.length, retry.isConnected && !retry.disabled,
+                    status.value, !!document.querySelector('#kt-panel-overlay [role=alert]'), !!document.querySelector('.kt-task-card[data-todo-id="0"]')];
+            } finally { store.writeSaveSnapshot = write; }
+        });
+        assert.deepEqual(failed, [true, 'done', true, 0, true, 'todo', true, false]);
+        const retry = await run(async () => {
+            const button = document.querySelector('#kt-panel-overlay button[onclick*="app.restoreKanbanTodo"]');
+            const write = store.writeSaveSnapshot;
+            let release, begin;
+            const waiting = new Promise(resolve => { begin = resolve; });
+            const gate = new Promise(resolve => { release = resolve; });
+            try {
+                store.writeSaveSnapshot = async (...args) => { begin(); await gate; return write.apply(store, args); };
+                button.click(); button.click(); await waiting;
+                const during = [button.isConnected, button.disabled, !!document.querySelector('.kt-task-card[data-todo-id="0"]')];
+                release();
+                while (app._safeEditBusy) await new Promise(requestAnimationFrame);
+                return [during, !!document.querySelector('#kt-list-todo .kt-task-card[data-todo-id="0"]')];
+            } finally { release(); store.writeSaveSnapshot = write; }
+        });
+        assert.deepEqual(retry, [[true, true, false], true]);
+        await reloadApp(page, 'restored ToDo and single audit entry');
+        assert.deepEqual(await run(day => [store.activeData.localTodos[0].archived, store.activeData.localTodos[0].status,
+            store.activeData.localTodoLogs.filter(log => log.text.includes('履歴から復元')).length,
+            store.activeData.shiftNotebooks[day].early.rows[0].html.includes('ToDo未着手（再開）')], day), [false, 'todo', 1, true]);
+    });
+
+    await t.test('correcting the only first occurrence retains the independent manual rating on the map and in CSV', async () => {
+        await seed({ history: [{ id: 'origin', machineId: 'm', date: day, isSudden: true, isFirstTime: true,
+            errorContent: '搬送点検', workers: ['山本'], workTime: 15, category: 'adjust' }],
+            manualSkills: [{ id: 'training', label: '資格区分A', machine: '試験機', category: 'machine', createdAt: day }],
+            skillEvaluations: { 山本: { training: '○' }, 退職: { training: '○' }, 削除済: { training: '△' } },
+            archivedWorkers: ['退職'], deletedWorkers: ['削除済'] });
+        await run(async () => {
+            await app.openHistoryEditForm('origin');
+            document.querySelector('input[name="e-occurrence"][value="recurrence"]').click();
+            await app.saveModalData('edit-history');
+        });
+        await reloadApp(page, 'persisted independent skill evaluation');
+        const result = await run(async () => {
+            await Promise.all([maintenanceLazyFeatures.loadPhotos(), maintenanceLazyFeatures.loadNotebook()]);
+            app.switchView('workers'); await app.renderWorkers();
+            const original = app.downloadCSV;
+            let csv;
+            try { app.downloadCSV = (_, contents) => { csv = contents; }; app.exportSkillMapAsCSV(); }
+            finally { app.downloadCSV = original; }
+            const data = app._lastSkillData;
+            const chip = document.querySelector('.skill-chip.active[data-val="○"]');
+            return { first: store.activeData.history[0].isFirstTime, workers: data.workers,
+                tasks: data.allTaskEntries.map(([, info]) => info.label), experienced: Object.keys(data.workerTasks['山本'] || {}),
+                value: chip?.textContent.trim(), csv };
+        });
+        assert.deepEqual([result.first, result.workers, result.tasks, result.experienced], [false, ['山本'], ['資格区分A'], []]);
+        assert.ok(result.value?.includes('○')); assert.match(result.csv, /山本/); assert.match(result.csv, /資格区分A[^\r\n]*○/);
+        assert.doesNotMatch(result.csv, /退職|削除済/);
+    });
+
+    await t.test('canonical part totals, source breakdown and positive records agree on both machines', async () => {
+        const old = { name: '旧軸受', model: 'A', unit: '個' }, official = { name: '正規軸受', model: 'A', unit: '個' };
+        const uses = [[old, 1, '旧名で交換'], [official, 2, '現行名で交換'], [old, 0, '使用なし']];
+        await seed({ machines, partsMaster: [{ ...official, stock: 8, seeds: [old] }], history: uses.map(([part, count, title], index) => ({
+            id: String(index), date: day, machineId: 'one', isSudden: true, errorContent: title, workTime: 10,
+            replacedParts: [{ ...part, count }]
+        })) });
+        for (const [id, selector] of [['one', '.machine-used-part-card:not(.reference)'], ['two', '.machine-used-part-card.reference']]) {
+            const view = await run((id, selector) => {
+                app.openMachineModal(id);
+                const cards = [...document.querySelectorAll(selector)], text = cards[0]?.textContent;
+                cards[0]?.click();
+                return [cards.length, text, document.getElementById('modal-title').textContent,
+                    [...document.querySelectorAll('.machine-part-history-card')].map(row => row.textContent)];
+            }, id, selector);
+            assert.equal(view[0], 1); assert.match(view[1], /累計 3個/);
+            assert.match(view[1], /旧軸受 \[A\] 1個/); assert.match(view[1], /正規軸受 \[A\] 2個/);
+            assert.match(view[2], /正規軸受 使用履歴 2件/); assert.equal(view[3].length, 3);
+            assert.ok(view[3].some(row => row.includes('旧名で交換') && row.includes('登録名: 旧軸受')));
+            assert.ok(view[3].some(row => row.includes('使用なし') && row.includes('集計対象外')));
+        }
+        assert.deepEqual(await run(() => {
+            app.openEquipmentWorkspace('one');
+            const section = document.querySelector('[data-equipment-section="parts"]');
+            return [section.dataset.itemCount, ...[...section.querySelector('details').querySelectorAll('summary, p')].map(el => el.textContent.replace(/\s+/g, ' ').trim()).sort()];
+        }), ['1', '旧軸受 A 1 個', '正規軸受 A 2 個', '正規軸受 A 3 個（登録名別の内訳）']);
+    });
+
+    await t.test('ranking cards and chart select the correct machine, model and recorded line for records without IDs', async () => {
+        const sources = [['A搬送機', 'X', '1', '一番線交換'], ['A搬送機', 'X', '2', '二番線交換'],
+            ['A搬送機', 'P', '1', '別型式調整'], ['B包装機', 'X', '1', '包装機点検']];
+        const fault = { machineId: '', date: day, isSudden: true, isFirstTime: true, workTime: 10, workers: ['山本'], category: 'machine' };
+        await seed({ history: [...sources.map(([machineName, machineModel, lineNo, errorContent], i) =>
+            ({ ...fault, id: 'h' + i, machineName, machineModel, lineNo, errorContent })),
+            ...['1', '2'].map(lineNo => ({ ...fault, id: 'known' + lineNo, machineId: 'm', lineNo, errorContent: '登録機の故障' }))] });
+        await run(() => { app.switchView('ranking'); app.renderRanking(); });
+        await page.waitFor('Boolean(Chart.getChart(document.querySelector("#ranking-freq-chart")))', 'failure ranking chart');
+        const groups = await run(() => {
+            const chart = Chart.getChart(document.getElementById('ranking-freq-chart'));
+            const cards = [...document.querySelectorAll('[data-ranking-machine]')];
+            const detail = () => [...document.querySelectorAll('#modal-content .workspace-row b')].map(el => el.textContent);
+            return cards.map((card, index) => {
+                if (card.dataset.rankingMachine) return [card.dataset.rankingMachine, chart.data.datasets[0].data[index]];
+                card.click(); const rows = detail(); app.closeModal();
+                chart.options.onClick(null, [{ index }]); const chartRows = detail(); app.closeModal();
+                return [JSON.parse(card.dataset.rankingGroup), chart.data.datasets[0].data[index], rows, chartRows, chart.data.labels[index]];
+            });
+        });
+        assert.deepEqual(groups[0], ['m', 2]);
+        for (const [machineName, model, line, title] of sources) {
+            const group = groups.find(([key]) => Array.isArray(key) && key.join('|') === [machineName, model, line].join('|'));
+            assert.deepEqual(group?.slice(0, 4), [[machineName, model, line], 1, [day + '　' + title], [day + '　' + title]]);
+        }
+        assert.equal(new Set(groups.slice(1).map(group => group[4])).size, sources.length);
+    });
+
+    await t.test('duplicate department names leave the active records intact and only one concurrent creation succeeds', async () => {
+        await seed({ history: [{ id: 'original', machineId: 'm', date: day, errorContent: '元の部署の記録' }] });
+        const current = await run(async () => {
+            const current = store.data.currentDepartmentId;
+            await store.runAtomicSaveBatch(() => { store.data.departments.find(d => d.id === current).name = '設備保全'; });
+            app.openDepartmentModal();
+            const field = document.getElementById('new-dept-name');
+            field.value = '　設備保全 '; document.getElementById('btn-create-dept').click();
+            return [current, store.data.currentDepartmentId, store.data.departments.length, store.activeData.history[0].id,
+                field.value, document.querySelector('.dept-switch-status').textContent];
+        });
+        assert.deepEqual(current, [current[0], current[0], 1, 'original', '　設備保全 ', '同じ名前の部署が既にあります。']);
+        const origin = await run(() => {
+            window.alert = () => {};
+            document.getElementById('new-dept-name').value = ' 設備保全二課 ';
+            document.getElementById('btn-create-dept').click();
+            return performance.timeOrigin;
+        });
+        await page.waitFor('performance.timeOrigin !== ' + origin + ' && Boolean(window.app && window.store?.data)', 'created different department');
+        assert.deepEqual(await run(id => [store.data.departments.find(d => d.id === store.data.currentDepartmentId).name,
+            store.activeData.history.length, store.data.deptData[id].history[0].id], current[0]), ['設備保全二課', 0, 'original']);
+        const saved = await run(async () => {
+            const trySave = id => store.save({ departmentChange: { id, name: '同時作成' } });
+            const results = await Promise.allSettled([trySave('parallel-a'), trySave('parallel-b')]);
+            return results.map(r => r.status === 'fulfilled' ? '成功' : r.reason.message);
+        });
+        assert.deepEqual(saved, ['成功', '同じ名前の部署が既にあります。']);
+        await reloadApp(page, 'only one of two concurrent departments persisted');
+        assert.deepEqual(await run(id => [store.data.departments.map(d => d.name).sort(), store.data.currentDepartmentId, store.data.deptData[id].history[0].id], current[0]),
+            [['設備保全', '設備保全二課', '同時作成'].sort(), 'parallel-a', 'original']);
+    });
+});
+
+test('maintenance ledger: equipment-specific deletion, dashboard lines, skill repair, cost groups, renames and revision cleanup', { timeout: 150000 }, async t => {
+    const { page, run, seed } = await openMaintenanceLedgerFixture(t);
+    const day = await run(() => app.getLocalDateString());
+    const machines = [{ id: 0, name: '一号機', model: 'A', lineNo: '1' }, { id: 27, name: '二号機', model: 'B', lineNo: '2' }];
+    const tasks = machines.map(machine => ({ id: 'shared', machineId: String(machine.id), content: machine.name + '給油', startDate: day, periodDays: 7 }));
+
+    await t.test('deleting the second setting preserves the first and freezes only the second machine’s reports', async () => {
+        const history = ['', 0, '27'].map((machineId, index) => ({ id: 'record' + index, machineId, date: day, taskId: 'shared' }));
+        await seed({ machines, tasks, history, archivedMaintenanceTasks: [] });
+        await run(async () => {
+            app.openMachineModal('27');
+            const confirm = window.confirm;
+            try {
+                window.confirm = () => true;
+                document.querySelector('#f-tasks-container [data-task-action="delete"]').click();
+                while (app._safeEditBusy) await new Promise(requestAnimationFrame);
+                await app.saveModalData('machine');
+            } finally { window.confirm = confirm; }
+        });
+        await reloadApp(page, 'scoped deletion and machine editor saved');
+        assert.deepEqual(await run(day => [
+            store.getTasks().map(t => t.content), store.activeData.tasks.map(t => [t.content, !!t.deleted]),
+            store.activeData.history.map(h => h.taskContent || ''),
+            app.isScheduledTaskOccurrenceDone(store.getTasks()[0], day, [store.activeData.history[0]], null)
+        ], day), [['一号機給油'], [['一号機給油', false], ['二号機給油', true]], ['', '', '二号機給油'], false]);
+
+        await seed({ machines, tasks, history: [], archivedMaintenanceTasks: ['shared'] });
+        const archive = await run(async () => {
+            app.openWorkerMaintenance(); app.setAdminManagementTab('archive');
+            const rows = [...document.querySelectorAll('button[onclick*="app.hardDeleteMaintenanceTask"]')];
+            const labels = rows.map(button => button.closest('tr').cells[0].textContent.trim());
+            const confirm = app.requireDangerConfirm;
+            try {
+                app.requireDangerConfirm = () => true;
+                rows.find(button => button.closest('tr').textContent.includes('二号機給油')).click();
+                while (app._hardDeleteInProgress) await new Promise(requestAnimationFrame);
+            } finally { app.requireDangerConfirm = confirm; }
+            return labels;
+        });
+        assert.deepEqual(archive, ['一号機 / 一号機給油', '二号機 / 二号機給油']);
+        await reloadApp(page, 'scoped permanent deletion preserves sibling archive');
+        assert.deepEqual(await run(() => [store.getArchivedMaintenanceTaskEntries().map(e => e.task.content),
+            store.activeData.tasks.map(t => !!t.scheduleCancelled)]), [['一号機給油'], [false, true]]);
+    });
+
+    await t.test('today’s line selector treats numeric and string machine IDs equally, including zero', async () => {
+        await seed({ machines, tasks });
+        const lines = await run(() => {
+            app.switchView('dashboard');
+            const select = value => {
+                const filter = document.getElementById('today-filter-line');
+                filter.value = value; filter.dispatchEvent(new Event('change', { bubbles: true }));
+                return [...document.querySelectorAll('#today-scheduled-inspections .today-action-list button')].map(b => b.textContent);
+            };
+            return ['all', '2', '1', '__unset__'].map(select);
+        });
+        assert.equal(lines[0].length, 2); assert.equal(lines[1].length, 1); assert.ok(lines[1][0].includes('二号機 / 二号機給油'));
+        assert.equal(lines[2].length, 1); assert.ok(lines[2][0].includes('一号機 / 一号機給油')); assert.deepEqual(lines[3], []);
+    });
+
+    await t.test('verified auto repair removes only orphan skill exclusions and keeps a numeric manual skill hidden', async () => {
+        await seed({ manualSkills: [{ id: 7, label: '既存資格', machine: '試験機' }, { id: '07', label: '別資格', machine: '試験機' }],
+            archivedTasks: ['7', '消失'], archivedMaintenanceTasks: [], archivedGuides: [] });
+        const before = await run(async () => {
+            const report = app.getBrokenDataReport();
+            const dir = await navigator.storage.getDirectory();
+            const file = await dir.getFileHandle('skill-repair-test.json', { create: true });
+            const picker = window.showSaveFilePicker, confirm = app.requireDangerConfirm;
+            try {
+                window.showSaveFilePicker = async () => file; app.requireDangerConfirm = () => true;
+                await app.cleanupBrokenDataReferences(); await store.waitForSaveQueueIdle();
+            } finally { window.showSaveFilePicker = picker; app.requireDangerConfirm = confirm; }
+            return [report.archivedTasks, (await file.getFile()).size > 0];
+        });
+        assert.deepEqual(before, [['消失'], true]);
+        await reloadApp(page, 'skill exclusions after repair');
+        assert.deepEqual(await run(async () => {
+            const labels = () => app.getSkillMapData().allTaskEntries.map(([, item]) => item.label).sort();
+            const before = [store.activeData.archivedTasks.slice(), app.getArchivedSkillLabel('7'), labels()];
+            await store.runAtomicSaveBatch(() => store.toggleTaskArchive(7));
+            return [before, labels()];
+        }), [[['7'], '既存資格', ['別資格']], ['別資格', '既存資格'].sort()]);
+    });
+
+    await t.test('the cost table and bars separate recorded equipment, model and line, while registered IDs stay grouped', async () => {
+        const source = [
+            ['', '包装A', 'MA', '1', 150], ['', '包装A', 'MA', '1', 50], ['', '包装B', 'MB', '2', 500],
+            ['', '包装A', 'MA', '2', 100], ['', '包装A', 'MB', '1', 70], ['m', '旧名称', 'X', '1', 10], ['m', '新名称', 'X', '2', 20]
+        ];
+        await seed({ history: source.map(([machineId, machineName, machineModel, lineNo, price], index) => ({
+            id: 'cost' + index, machineId, machineName, machineModel, lineNo, machineCategory: '設備', date: day,
+            isSudden: true, workTime: 0, replacedParts: [{ name: '交換材', count: 1, unit: '個', price }]
+        })) });
+        await run(() => { app.switchView('analysis'); app.setAnalysisMode('machines'); });
+        await page.waitFor('Boolean(Chart.getChart("cost-ranking-chart"))', 'equipment cost chart');
+        const totals = await run(() => {
+            const chart = () => Chart.getChart('cost-ranking-chart');
+            const all = chart().data.datasets[0].data.slice();
+            chart().options.onClick(null, [{ index: 0 }]);
+            const rows = [...document.querySelectorAll('#analysis-container tbody tr')].map(row => [
+                row.cells[0].children[0].textContent, row.cells[0].children[1].textContent, Number(row.cells[2].textContent.replace(/[^\d]/g, ''))
+            ]);
+            return [all, rows, chart().data.labels, chart().data.datasets[0].data];
+        });
+        const rows = [['包装B', 'MB / 2号ライン', 500], ['包装A', 'MA / 1号ライン', 200], ['包装A', 'MA / 2号ライン', 100],
+            ['包装A', 'MB / 1号ライン', 70], ['試験機', 'X1', 30]];
+        assert.deepEqual(totals, [[900], rows, rows.map(r => r.slice(0, 2)), rows.map(r => r[2])]);
+    });
+
+    await t.test('a rejected department rename cannot leak into a queued memo save and the same button retries the typed name', async () => {
+        await seed({});
+        const result = await run(async () => {
+            const id = store.data.currentDepartmentId;
+            await store.runAtomicSaveBatch(() => { store.data.departments.find(d => d.id === id).name = '元部署'; });
+            app.updateDepartmentUI(); app.openDepartmentModal();
+            const button = document.querySelector('.dept-rename-btn'), status = document.querySelector('.dept-switch-status');
+            const write = store.writeSaveSnapshot, prompt = window.prompt;
+            let entered, release;
+            const writing = new Promise(resolve => { entered = resolve; }), gate = new Promise(resolve => { release = resolve; });
+            const defaults = [], stored = [];
+            const nameOf = data => data.departments.find(d => d.id === id).name;
+            try {
+                window.prompt = (_, name) => { defaults.push(name); return '新部署'; };
+                store.writeSaveSnapshot = async (snapshot, backend) => {
+                    if (nameOf(snapshot) === '新部署') { entered(); await gate; throw new Error('試験用の保存失敗'); }
+                    await write.call(store, snapshot, backend); stored.push(nameOf(snapshot));
+                };
+                button.click(); await writing;
+                const pending = [nameOf(store.data), button.closest('fieldset').disabled];
+                (store.activeData.memos ||= {})[app.getLocalDateString()] = '独立したメモ';
+                const memoSaved = store.save();
+                release(); await memoSaved;
+                while (app._modalSaveInProgress) await new Promise(requestAnimationFrame);
+                const failed = [nameOf(store.data), document.getElementById('current-dept-display').textContent, status.textContent.includes('再試行'), button.closest('fieldset').disabled];
+                store.writeSaveSnapshot = write;
+                button.click();
+                while (app._modalSaveInProgress) await new Promise(requestAnimationFrame);
+                return [pending, failed, stored, defaults, nameOf(store.data)];
+            } finally { release(); window.prompt = prompt; store.writeSaveSnapshot = write; }
+        });
+        assert.deepEqual(result, [['元部署', true], ['元部署', '元部署', true, false], ['元部署'], ['元部署', '新部署'], '新部署']);
+        await reloadApp(page, 'retried department rename and queued memo');
+        assert.deepEqual(await run(day => [document.getElementById('current-dept-display').textContent, store.activeData.memos[day]], day), ['新部署', '独立したメモ']);
+    });
+
+    await t.test('guide revision cleanup and its log roll back together, then retry once from the open review', async () => {
+        const versions = ['v1.0', 'v2.0'].map(version => ({ version, text: version }));
+        await seed({ history: [{ id: 'guide', machineId: 'm', date: day, isManualGuide: true,
+            guide: { title: '始業手順', version: 'v3.0', text: '現行', revisions: versions } }], systemActivityLogs: [] });
+        const result = await run(async () => {
+            app.openStorageGuideRevisionCleanupReview(1);
+            const button = document.querySelector('button[onclick*="applyStorageGuideRevisionCleanup"]');
+            const confirm = window.confirm, write = store.writeSaveSnapshot, toast = app.showToast;
+            const notices = [];
+            const versions = () => store.activeData.history[0].guide.revisions.map(r => r.version);
+            const logs = () => store.activeData.systemActivityLogs.filter(l => l.title === '手順書の版履歴を整理');
+            let release, entered;
+            const writing = new Promise(resolve => { entered = resolve; }), gate = new Promise(resolve => { release = resolve; });
+            try {
+                window.confirm = () => true;
+                app.showToast = (msg, type) => { if (type === 'success' && msg.includes('整理しました')) notices.push(msg); };
+                store.writeSaveSnapshot = async () => { throw new Error('試験用の保存失敗'); };
+                button.click(); while (app._safeEditBusy) await new Promise(requestAnimationFrame);
+                const failed = [versions(), logs().length, notices.length, button.isConnected && !button.disabled, !!document.querySelector('#modal-content [role=alert]')];
+                store.writeSaveSnapshot = async (...args) => { entered(); await gate; return write.apply(store, args); };
+                button.click(); button.click(); await writing;
+                const pending = [button.isConnected && button.disabled, notices.length];
+                release(); while (app._safeEditBusy) await new Promise(requestAnimationFrame);
+                return [failed, pending, versions(), logs().map(l => l.detail), notices];
+            } finally { release(); window.confirm = confirm; store.writeSaveSnapshot = write; app.showToast = toast; }
+        });
+        assert.deepEqual(result, [[['v1.0', 'v2.0'], 0, 0, true, true], [true, 0], ['v2.0'],
+            ['現在の手順書と直近1版を残し、古い版履歴1版・画像0件を整理しました。'], ['古い版履歴1版を整理しました']]);
+        await reloadApp(page, 'revision cleanup and log persisted together');
+        assert.deepEqual(await run(() => [store.activeData.history[0].guide.revisions.map(r => r.version),
+            store.activeData.systemActivityLogs.filter(log => log.title === '手順書の版履歴を整理').length]), [['v2.0'], 1]);
+    });
+});
+
+test('maintenance ledger: scoped history undo, CSV time and type, durable archiving, task marks and guide authors', { timeout: 120000 }, async t => {
+    const { page, run, seed } = await openMaintenanceLedgerFixture(t);
+    const day = await run(() => app.getLocalDateString());
+    const machines = ['a', 'b'].map((id, i) => ({ id, name: ['甲機', '乙機'][i], model: 'R', lineNo: String(i + 1) }));
+    const upload = csv => run(async csv => {
+        app.openHistoryImportModal();
+        const files = new DataTransfer();
+        files.items.add(new File([csv], '履歴.csv', { type: 'text/csv' }));
+        document.getElementById('hist-csv-upload').files = files.files;
+        const confirm = window.confirm;
+        try { window.confirm = () => true; await app.processHistoryImportCSV(); }
+        finally { window.confirm = confirm; }
+        await new Promise(requestAnimationFrame);
+    }, csv);
+
+    await t.test('undo of a legacy completion preserves the other week of the same equipment', async () => {
+        await seed({ machines, tasks: [
+            { id: 'same', machineId: 'a', content: '甲の単発', startDate: '2026-12-01', periodDays: 0 },
+            { id: 'same', machineId: 'b', content: '乙の週次', startDate: '2026-12-01', periodDays: 7 }
+        ], history: [
+            { id: 'w1', machineId: 'b', taskId: 'same', date: '2026-12-01', scheduledDate: '2026-12-01', taskContent: '第1週点検' },
+            { id: 'w2', machineId: 'b', taskId: 'same', date: '2026-12-08', taskContent: '第2週点検' }
+        ] });
+        await run(async () => {
+            const confirm = window.confirm;
+            try { window.confirm = () => true; await app.deleteHistoryEntry('w2'); }
+            finally { window.confirm = confirm; }
+            document.querySelector('.history-delete-undo-toast button').click();
+        });
+        await page.waitFor("store.activeData.history.some(h => h.id === 'w2')", 'second week restored');
+        const rows = await run(async () => {
+            await store.waitForSaveQueueIdle();
+            const saved = (await store.readIndexedDbCandidate()).data.deptData[store.data.currentDepartmentId];
+            return saved.history.map(h => [h.id, app.getHistoryScheduledDate(h, app.findScheduledTask(h.taskId, h.machineId))]);
+        });
+        assert.deepEqual(rows, [['w1', '2026-12-01'], ['w2', '2026-12-08']]);
+
+        await seed({ machines, tasks: [{ id: 'once', machineId: 'b', content: '給油', startDate: day, periodDays: 0 }],
+            history: [{ id: 'old', taskId: 'once', taskContent: '乙機での給油', date: day }] });
+        await run(async day => {
+            const confirm = window.confirm;
+            try { window.confirm = () => true; await app.deleteHistoryEntry('old'); }
+            finally { window.confirm = confirm; }
+            await store.runAtomicSaveBatch(() => {
+                store.activeData.tasks[0].machineId = 'a';
+                store.activeData.history.push({ id: 'other', machineId: 'a', taskId: 'once', taskContent: '甲機での給油', date: day, scheduledDate: day });
+            });
+            document.querySelector('.history-delete-undo-toast button').click();
+        }, day);
+        await page.waitFor("store.activeData.history.some(h => h.id === 'old')", 'original owner restored');
+        assert.deepEqual(await run(() => store.activeData.history.map(h => [h.id, h.machineId])), [['old','b'], ['other','a']]);
+    });
+
+    await t.test('clock-only CSV corrections keep manual minutes and recompute automatic minutes', async () => {
+        await seed({});
+        await upload('日付,機械名,型式,作業内容,作業時間,開始時刻,終了時刻\n' +
+            [15, 0, 60].map(n => `2026-12-05,試験機,X1,記録${n},${n},09:00,10:00`).join('\n'));
+        const csv = await run(() => '日付,機械名,型式,作業内容,履歴の部署ID,履歴ID,終了時刻\n' +
+            store.activeData.history.map(h => [h.date,'試験機','X1',h.errorContent,store.data.currentDepartmentId,h.id,'10:10'].join(',')).join('\n'));
+        await upload(csv);
+        const after = await run(async () => {
+            const dialog = document.querySelector('.history-import-review[open]');
+            const count = dialog.querySelectorAll('[data-import-control="include"]').length;
+            for (let i = 0; i < count; i++) {
+                const include = dialog.querySelectorAll('[data-import-control="include"]')[i];
+                if (!include.checked) include.click();
+            }
+            await dialog.querySelector('#history-import-review-save').onclick();
+            const saved = (await store.readIndexedDbCandidate()).data.deptData[store.data.currentDepartmentId];
+            return saved.history.map(h => [h.errorContent, h.workTime, h.workTimeManualOverride, h.endTime]).sort();
+        });
+        assert.deepEqual(after, [['記録0',0,true,'10:10'], ['記録15',15,true,'10:10'], ['記録60',70,false,'10:10']]);
+    });
+
+    await t.test('manual and automatic archiving preserve the board and log during failed saves and can retry', async () => {
+        for (const automatic of [false, true]) {
+            await run(() => app.switchView('history'));
+            const completedAt = new Date(Date.now() - (automatic ? 8 : 0) * 86400000).toISOString();
+            const ids = automatic ? [0, 2] : [0];
+            await seed({ localTodoLogs: [], memos: {}, localTodos: ids.map(id => ({
+                id, title: '確認' + id, status: 'done', done: true, archived: false, createdAt: completedAt, completedAt
+            })) });
+            const state = await run(async automatic => {
+                await store.waitForSaveQueueIdle();
+                const department = store.data.currentDepartmentId, write = store.writeSaveSnapshot;
+                const board = () => [...document.querySelectorAll('#kt-list-done .kt-task-card')];
+                const summary = d => [d.localTodos.filter(t => t.archived).length, d.localTodoLogs.length];
+                const saved = async () => (await store.readIndexedDbCandidate()).data.deptData[department];
+                let writing, release, attempts = 0;
+                const started = new Promise(resolve => writing = resolve);
+                const gate = new Promise(resolve => release = resolve);
+                try {
+                    store.writeSaveSnapshot = async function(snapshot, backend) {
+                        if (snapshot.deptData[department].localTodos.some(t => t.archived)) {
+                            attempts++; writing(); await gate; throw Error('試験用の保存失敗');
+                        }
+                        return write.call(store, snapshot, backend);
+                    };
+                    app.switchView('todos');
+                    app.changeKanbanTodoWorker('__all__');
+                    if (!automatic) board()[0].querySelector('.kt-card-archive').click();
+                    await started;
+                    app.renderKanbanLocalTodos();
+                    const pending = [board().length, ...summary(store.activeData)];
+                    store.activeData.memos['2026-12-05'] = '別件のメモ';
+                    const memo = store.save();
+                    release(); await memo;
+                    const db = await saved();
+                    const failed = [attempts, board().length, ...summary(db), db.memos['2026-12-05'], !!document.querySelector('.kt-archive-retry')];
+                    store.writeSaveSnapshot = write;
+                    document.querySelector('.kt-archive-retry').click();
+                    await store.waitForSaveQueueIdle();
+                    return { pending, failed, retried: [board().length, ...summary(await saved())] };
+                } finally { release(); store.writeSaveSnapshot = write; }
+            }, automatic);
+            assert.deepEqual(state, { pending: [ids.length,0,0], failed: [1,ids.length,0,0,'別件のメモ',true], retried: [0,ids.length,1] });
+        }
+    });
+
+    await t.test('task read marks follow the machine and migrate only legacy marks with one owner', async () => {
+        const tasks = [['a','shared:1','甲'],['b','shared:1','乙'],['a',0,'丙']].map(([machineId, id, suffix]) =>
+            ({ id, machineId, content: '始業点検' + suffix, startDate: day, periodDays: 0 }));
+        await seed({ machines, tasks });
+        const read = () => run(async () => {
+            await Promise.all([maintenanceLazyFeatures.loadNotebook(), maintenanceLazyFeatures.loadPhotos()]);
+            await app.openShiftNotebookSearchResults('始業点検');
+            return Object.fromEntries([...document.querySelectorAll('[data-search-type=task]')].map(el =>
+                [el.dataset.searchTitle, !el.querySelector('.unified-search-opened-badge').classList.contains('hidden')]));
+        });
+        await run(day => localStorage.setItem('unified_search_opened_keys:' + store.data.currentDepartmentId,
+            JSON.stringify(['task:0:' + day, 'task:shared:1:' + day])), day);
+        assert.deepEqual(await read(), { '始業点検甲':false, '始業点検乙':false, '始業点検丙':true });
+        const form = await run(() => {
+            document.querySelector('[data-search-title="始業点検乙"] .notebook-search-open').click();
+            return document.getElementById('modal-title').textContent;
+        });
+        assert.equal(form, 'メンテナンス完了報告');
+        await reloadApp(page, 'scoped read mark');
+        await page.waitFor("store.activeData.tasks.some(t => t.id === 'shared:1')", 'equipment restored after reload');
+        assert.deepEqual(await read(), { '始業点検甲':false, '始業点検乙':true, '始業点検丙':true });
+    });
+
+    await t.test('CSV accepts full-width integer and decimal durations while retaining original invalid input', async () => {
+        await seed({});
+        const header = '日付,機械名,型式,作業内容,作業時間\n';
+        await upload(header + ['３０','０．５','0',''].map((n,i) => `2026-12-05,試験機,X1,確認${i},${n}`).join('\n'));
+        assert.deepEqual(await run(() => store.activeData.history.map(h => [h.errorContent,h.workTime]).sort()),
+            [['確認0',30],['確認1',0.5],['確認2',0],['確認3',null]]);
+        await upload(header + '2026-12-05,試験機,X1,無効,３０分');
+        assert.match(await run(() => document.querySelector('.history-import-review[open]').textContent), /３０分/);
+        await run(() => document.querySelector('.history-import-review[open]').close());
+    });
+
+    await t.test('single maintenance from the CSV builder imports with the same classification as the templates', async () => {
+        await seed({});
+        const output = await run(() => {
+            app.openHistoryCsvBuilder();
+            const field = key => document.querySelector('#history-csv-builder-body [data-field="' + key + '"]');
+            for (const [k,v] of Object.entries({ date: '2026-12-05', machine:'試験機', model:'X1', type:'単発', content:'臨時の注油' })) field(k).value = v;
+            const download = app.downloadCSV;
+            let csv;
+            try { app.downloadCSV = (_, text) => csv = text; app.downloadHistoryCsvBuilder(); } finally { app.downloadCSV = download; }
+            return [csv, field('type').value, app.getHistoryImportCsvHeaders()[4]];
+        });
+        assert.equal(output[1], '単発');
+        assert.match(output[2], /定期\/単発\/ドカ停/);
+        const excel = await run(async () => {
+            app.openHistoryImportModal();
+            const link = document.querySelector('.history-import-template-actions a[download]');
+            const bytes = await (await fetch(link.href)).arrayBuffer();
+            const files = new DataTransfer();
+            files.items.add(new File([bytes], '履歴テンプレート.xlsx'));
+            document.getElementById('hist-csv-upload').files = files.files;
+            const { indexMap } = await app.prepareHistoryImportFile();
+            const zip = await app.readXlsxZipEntries(bytes);
+            const xml = name => new DOMParser().parseFromString(new TextDecoder().decode(zip[name]), 'application/xml');
+            const sheet = xml('xl/worksheets/sheet1.xml'), strings = xml('xl/sharedStrings.xml').getElementsByTagName('si');
+            const headerIndex = sheet.querySelector('c[r="E27"] v').textContent;
+            const rule = sheet.querySelector('dataValidation[sqref="E28:E500"] formula1').textContent;
+            return [strings[Number(headerIndex)].textContent, rule, [indexMap.date, indexMap.machine, indexMap.content, indexMap.type]];
+        });
+        assert.deepEqual(excel, [output[2], '"突発,非生産停止,定期,単発,ドカ停"', [0, 2, 6, 4]]);
+        await upload(output[0]);
+        assert.deepEqual(await run(() => store.activeData.history.map(h => [app.getHistoryDisplayText(h),app.getHistoryTypeInfo(h).label])), [['臨時の注油','単発']]);
+    });
+
+    await t.test('author-only and combined guide searches work in the guide list and unified search', async () => {
+        await seed({ history: ['小野寺','佐藤'].map((author,i) => ({
+            id:'guide' + i, machineId:'m', date:day, isManualGuide:true, errorContent:'保全手順' + i,
+            guide:{ title:'注油手順' + i, text:'グリスを補給', author, tags:[] }
+        })) });
+        const result = await run(() => {
+            app.switchView('guides');
+            const input = document.getElementById('global-search');
+            const search = term => {
+                input.value = term; app.renderGuides();
+                const cards = [...document.querySelectorAll('#guides-container h4')].map(h => h.textContent);
+                const guides = app.collectUnifiedSearchResults(term, 'all').filter(r => r.type === 'guide');
+                return [cards, guides.map(r => r.title), guides[0].matchLabels.includes('作成者')];
+            };
+            return [search('小野寺'),search('小野寺 注油')];
+        });
+        assert.deepEqual(result[0], [['注油手順0'],['注油手順0'],true]);
+        assert.deepEqual(result[1].slice(0, 2), [['注油手順0'],['注油手順0']]);
+    });
+});
+
+test('maintenance ledger: equipment skill ratings, durable board moves, filtered minutes, linked CSV dates, sample costs and part history owners', { timeout: 150000 }, async t => {
+    const { page, run, seed } = await openMaintenanceLedgerFixture(t);
+    const day = await run(() => app.getLocalDateString());
+    const machines = [{ id: 'a', name: '包装機A', model: 'MX', category: '搬送', lineNo: '1' },
+        { id: 'b', name: '包装機B', model: 'MX', category: '搬送', lineNo: '2' }];
+    const tasks = machines.map((m, i) => ({ id: 'shared', machineId: m.id, content: i ? 'シール確認' : 'ベルト確認',
+        startDate: i ? '2026-12-07' : '2026-12-01', periodDays: 0 }));
+    const planned = tasks.map((task, i) => ({ id: 'r' + i, machineId: task.machineId, taskId: task.id,
+        taskContent: task.content, date: i ? '2026-12-08' : '2026-12-02', isSingleMaintenance: true,
+        isFirstTime: true, isSudden: false, workers: ['佐藤'], replacedParts: [] }));
+
+    await t.test('renaming two machines’ plans retains their distinct ratings and supporting records after reload', async () => {
+        await seed({ machines, tasks, history: planned, skillEvaluations: { '佐藤': { 'a__ベルト確認': '○', 'b__シール確認': '△' } } });
+        await run(async () => {
+            for (const [id, name] of [['a', 'ベルト点検'], ['b', 'シール点検']]) {
+                await app.openMachineModal(id);
+                document.querySelector('#f-tasks-container .t-content').value = name;
+                await app.saveModalData('machine');
+            }
+        });
+        await reloadApp(page, 'equipment-specific skill ratings');
+        const entries = await run(() => {
+            const skills = app.getSkillMapData();
+            return skills.allTaskEntries.map(([key, info]) => [
+                info.machine, info.label, skills.getEffectiveVal('佐藤', key), skills.recordsBySkill.get(key).map(h => h.id)
+            ]).sort((a, b) => a[0].localeCompare(b[0]));
+        });
+        assert.deepEqual(entries, [['包装機A', 'ベルト点検', '○', ['r0']], ['包装機B', 'シール点検', '△', ['r1']]]);
+    });
+
+    await t.test('a failed board move stays pending on the board and notebook, and retries with the original comment', async () => {
+        await seed({ localTodoWorkers: [{ id: 'sato', name: '佐藤' }], localTodoLogs: [], memos: {},
+            localTodos: [{ id: 'job', title: 'ベルトの増締め', status: 'todo', isRequest: true, assignedTo: ['sato'],
+                requestedBy: 'tanaka', shiftRequestSource: { dateStr: day, shift: 'early', rowId: 'row' } }],
+            shiftNotebooks: { [day]: { early: { members: ['佐藤'], rows: [{ id: 'row', group: '未設定', text: '引き継ぎ', html: '引き継ぎ' }] }, sharedRows: [] } } });
+        const result = await run(async day => {
+            app.switchView('todos');
+            app.changeKanbanTodoWorker('sato');
+            await app.openShiftNotebookModal(day, 'early');
+            await store.waitForSaveQueueIdle();
+            const write = store.writeSaveSnapshot, prompt = window.prompt;
+            const department = store.data.currentDepartmentId;
+            const boardState = () => [store.activeData.localTodos[0].status, !!document.querySelector('#kt-list-done [data-todo-id="job"]'),
+                !!document.querySelector('[data-shift-row-id="row"] .shift-note-text .shift-todo-feedback.done')];
+            let entered, release, prompts = 0;
+            const writing = new Promise(resolve => { entered = resolve; }), gate = new Promise(resolve => { release = resolve; });
+            try {
+                window.prompt = () => { prompts++; return '増締め完了'; };
+                store.writeSaveSnapshot = async (snapshot, backend) => {
+                    if (snapshot.deptData[department].localTodos[0].status === 'done') {
+                        entered(); await gate; throw new Error('容量不足のテスト');
+                    }
+                    return write.call(store, snapshot, backend);
+                };
+                const move = app.dropKanbanTodo({ preventDefault() {}, dataTransfer: { getData: () => 'job' } }, 'done');
+                await writing;
+                await app.renderKanbanLocalTodos();
+                const pending = boardState();
+                store.activeData.memos[day] = '別件のメモ';
+                const memoSaved = store.save();
+                release(); await memoSaved; const first = await move;
+                const saved = (await store.readIndexedDbCandidate()).data.deptData[department];
+                const afterFailure = [first, ...boardState(), saved.localTodos[0].status, saved.localTodoLogs.length,
+                    saved.shiftNotebooks[day].early.rows[0].html.includes('増締め完了'), saved.memos[day]];
+                return [pending, afterFailure, !!document.querySelector('#kt-list-todo .kt-move-retry'), prompts];
+            } finally { release(); store.writeSaveSnapshot = write; window.prompt = prompt; }
+        }, day);
+        assert.deepEqual(result, [['todo', false, false], [false, 'todo', false, false, 'todo', 0, false, '別件のメモ'], true, 1]);
+        await reloadApp(page, 'uncommitted move and retry comment');
+        const retry = await run(async day => {
+            await Promise.all([maintenanceLazyFeatures.loadNotebook(), maintenanceLazyFeatures.loadPhotos()]);
+            app.switchView('todos'); app.changeKanbanTodoWorker('sato');
+            await app.openShiftNotebookModal(day, 'early');
+            const prompt = window.prompt; let prompts = 0;
+            try {
+                window.prompt = () => { prompts++; return null; };
+                document.querySelector('#kt-list-todo .kt-move-retry').click();
+                while (!document.querySelector('#kt-list-done [data-todo-id="job"]')) await new Promise(requestAnimationFrame);
+                return [store.activeData.localTodos[0].status, !!document.querySelector('[data-shift-row-id="row"] .shift-note-text .shift-todo-feedback.done'), prompts];
+            } finally { window.prompt = prompt; }
+        }, day);
+        assert.deepEqual(retry, ['done', true, 0]);
+        await reloadApp(page, 'retried board move and notebook');
+        const saved = await run(day => {
+            const d = store.activeData, row = document.createElement('div');
+            row.innerHTML = d.shiftNotebooks[day].early.rows[0].html;
+            return [d.localTodos[0].completionComment, row.querySelectorAll('.shift-todo-feedback.done').length,
+                row.textContent.includes('増締め完了'), d.localTodoLogs.filter(log => log.text.includes('処理済へ移動')).length];
+        }, day);
+        assert.deepEqual(saved, ['増締め完了', 1, true, 1]);
+    });
+
+    await t.test('the worker graph, table, evidence and CSV agree on the selected response type', async () => {
+        await seed({ history: [{ id: 'p', machineId: 'm', date: day, taskContent: '定期点検', isSudden: false, workTime: 40, workers: ['佐藤'] },
+            { id: 's', machineId: 'm', date: day, errorContent: '詰まり解消', isSudden: true, workTime: 10, workers: ['佐藤'] }] });
+        const result = await run(() => {
+            app.switchView('worktime');
+            document.getElementById('worktime-filter-period').value = 'this_month';
+            app.saveWorkTimePeriodSelection(); app.setWorkTimeGroup('worker'); app.renderWorkTime();
+            const chart = app._trendChart;
+            chart.options.plugins.legend.onClick(null, chart.legend.legendItems.find(item => item.text === '突発対応'));
+            const trend = app._trendChart.data.datasets.map(item => item.data.reduce((sum, minutes) => sum + minutes, 0));
+            const total = () => document.querySelector('#worktime-container tbody tr td:nth-child(2) button');
+            const download = app.downloadCSV; let csv;
+            try { app.downloadCSV = (_, text) => { csv = app.parseCSV(text)[1][1]; }; app.exportWorkTimeAsCSV(); }
+            finally { app.downloadCSV = download; }
+            const table = total().textContent;
+            total().click();
+            const evidence = [...document.querySelectorAll('#modal-content .workspace-row b')].map(n => n.textContent);
+            app.closeModal(); app.workTimeDrillDownCategory = null; app.renderWorkTime();
+            return [trend, table, csv, evidence, total().textContent];
+        });
+        assert.deepEqual(result, [[10], '10', '10', [day + '　詰まり解消'], '50']);
+    });
+
+    await t.test('CSV uses the matching machine for legacy planned dates and keeps an ambiguous date blank', async () => {
+        await seed({ machines, tasks, history: [...planned, { ...planned[0], id: 'ambiguous', machineId: '' },
+            { ...planned[0], id: 'explicit', scheduledDate: '2026-11-30' }] });
+        const dates = await run(() => {
+            app.switchView('history');
+            document.getElementById('hist-filter-period').value = 'all';
+            app.renderHistory('');
+            const download = app.downloadCSV; let rows;
+            try { app.downloadCSV = (_, text) => { rows = app.parseCSV(text).slice(1); }; app.exportHistoryAsCSV(); }
+            finally { app.downloadCSV = download; }
+            return Object.fromEntries(rows.map(r => [r.at(-1), r[16]]));
+        });
+        assert.deepEqual(dates, { r0: '2026-12-01', r1: '2026-12-07', ambiguous: '', explicit: '2026-11-30' });
+    });
+
+    await t.test('the unchanged downloadable sample imports oil as 50 grams costing 400 yen', async () => {
+        await seed({});
+        const entries = await run(async () => {
+            const download = app.downloadCSV, confirm = window.confirm; let csv;
+            try {
+                app.downloadCSV = (_, text) => { csv = text; };
+                app.downloadHistoryImportTemplate(); app.openHistoryImportModal();
+                const transfer = new DataTransfer(); transfer.items.add(new File([csv], '見本.csv', { type: 'text/csv' }));
+                document.getElementById('hist-csv-upload').files = transfer.files;
+                window.confirm = () => true; await app.processHistoryImportCSV();
+                return store.activeData.history.map(h => {
+                    const p = h.replacedParts[0];
+                    return [p.name, p.count, p.unit, p.price, app.calculateHistoryPartCost(h)];
+                });
+            } finally { app.downloadCSV = download; window.confirm = confirm; }
+        });
+        assert.deepEqual(entries, [['ベルト', 1, '個', 1200, 1200], ['オイル', 50, 'g', 8, 400]]);
+    });
+
+    await t.test('same-model part details name each inferred owner and exclude ambiguous reports', async () => {
+        const allMachines = [...machines, { ...machines[1], id: 0, name: '包装機C' }];
+        const allTasks = [...tasks, { ...tasks[1], id: 'only-b' }, { ...tasks[0], id: 0, machineId: '0' }];
+        const history = ['only-b', 'shared', 0].map((taskId, i) => ({ id: 'h' + i, taskId, date: day,
+            taskContent: 'フィルター交換', replacedParts: [{ name: 'フィルター', count: 1, unit: '個' }] }));
+        await seed({ machines: allMachines, tasks: allTasks, history });
+        const names = await run(() => {
+            app.openMachineModal('a');
+            document.querySelector('.machine-used-part-card.reference').click();
+            return [...document.querySelectorAll('.machine-part-history-top span:nth-child(2)')].map(n => n.textContent).sort();
+        });
+        assert.deepEqual(names, ['包装機B [MX]', '包装機C [MX]']);
+    });
+});
+
+test('guide photos: print masks, rotation, stable references and filtered selection', { timeout: 120000 }, async t => {
+    const { page, run, seed } = await openMaintenanceLedgerFixture(t);
+    await page.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+    const install = () => run(async () => {
+        await maintenanceLazyFeatures.loadPhotoEffects();
+        const fixture = window.guideCheck = {};
+        fixture.wait = async check => {
+            for (let i = 0; i < 200; i++) {
+                if (check()) return;
+                await new Promise(resolve => setTimeout(resolve, 20));
+            }
+            throw new Error('Guide photo operation did not finish');
+        };
+        fixture.image = (color = 'white', stripes = false) => {
+            const canvas = document.createElement('canvas');
+            canvas.width = 320; canvas.height = 160;
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = color; ctx.fillRect(0, 0, 320, 160);
+            if (stripes) {
+                ctx.fillStyle = '#181818';
+                for (let x = 0; x < 320; x += 8) ctx.fillRect(x, 0, 4, 160);
+            }
+            return canvas.toDataURL();
+        };
+        fixture.print = async id => {
+            const previous = window.open;
+            let html = '';
+            try {
+                window.open = () => ({ document: { write: value => { html += value; }, close() {} }, close() {} });
+                await app.printGuide(id);
+            } finally { window.open = previous; }
+            return new DOMParser().parseFromString(html, 'text/html');
+        };
+        fixture.changeCount = async (src, marked, x, y, width = 9, height = 9) => {
+            const images = await Promise.all([src, marked].map(value => app.loadPhotoManagerImage(value)));
+            const canvas = document.createElement('canvas');
+            canvas.width = images[0].naturalWidth; canvas.height = images[0].naturalHeight;
+            const ctx = canvas.getContext('2d', { willReadFrequently: true });
+            const sample = images.map(img => {
+                ctx.drawImage(img, 0, 0);
+                return ctx.getImageData(Math.round(canvas.width * x / 100) - width, Math.round(canvas.height * y / 100) - height, width * 2, height * 2).data;
+            });
+            let changed = 0;
+            for (let i = 0; i < sample[0].length; i += 4) if (Math.abs(sample[0][i] - sample[1][i]) > 16) changed++;
+            return changed;
+        };
+        fixture.record = (id, guide) => ({ id, isManualGuide: true, machineId: 'COMMON', date: app.getLocalDateString(), guide });
+    });
+    await seed({ photoManagerLibrary: [], photoManagerTrash: [], photoManagerOverlays: {}, photoManagerEditorGlobals: {}, shiftNotebooks: {} });
+    await install();
+
+    await t.test('a mosaic saved through the photo manager reaches inline and trailing print images only for its own attachment', async () => {
+        await run(async () => {
+            const f = guideCheck, src = f.image('white', true);
+            await store.runAtomicSaveBatch(() => {
+                store.activeData.history = ['masked', 'other'].map(id => f.record(id, { title: id, text: '手順 [[写真1]]', photos: [src, src] }));
+            });
+            app.switchView('photos'); app.renderPhotoManager();
+            const id = app.buildPhotoManagerId(['guide', 'masked', 0], src);
+            document.querySelector(`.photo-manager-card[data-photo-id="${id}"] button[aria-label="編集"]`).click();
+            await f.wait(() => document.querySelector('#shift-photo-compare-overlay .shift-photo-compare-image-wrap'));
+            const wrap = document.querySelector('#shift-photo-compare-overlay .shift-photo-compare-image-wrap');
+            await wrap.querySelector('img').decode();
+            const frame = app.getShiftPhotoCompareDisplayImageRect(wrap);
+            const layer = document.querySelector('#shift-photo-compare-overlay .shift-photo-compare-global-layer');
+            const bounds = layer.getBoundingClientRect();
+            layer.insertAdjacentHTML('beforeend', app.getShiftPhotoCompareMarkHtml({ mode: 'mosaic', size: 43,
+                x: 100 * (frame.left + frame.width / 2 - bounds.left) / bounds.width,
+                y: 100 * (frame.top + frame.height / 2 - bounds.top) / bounds.height }));
+            app.syncShiftPhotoCompareGlobalMarks(layer);
+            await app.saveShiftPhotoCompare(); await app.closeShiftPhotoCompare(); await store.waitForSaveQueueIdle();
+        });
+        await reloadApp(page, 'saved guide mask');
+        await install();
+        const result = await run(async () => {
+            const f = guideCheck, guide = store.activeData.history[0].guide, src = guide.photos[0];
+            document.getElementById('photo-manager-export-mode').value = 'withMarks';
+            const item = app.collectPhotoManagerItems().find(item => item.id === app.buildPhotoManagerId(['guide', 'masked', 0], src));
+            const marked = await app.getPhotoManagerDownloadSrc(item);
+            const first = await f.print('masked'), other = await f.print('other');
+            const inline = first.querySelector('.content img').getAttribute('src');
+            await store.runAtomicSaveBatch(() => { guide.text = '添付参照'; });
+            const rest = [...(await f.print('masked')).querySelectorAll('.guide-photo-rest img')].map(img => img.getAttribute('src'));
+            app.switchView('guides'); app.renderGuides();
+            const cover = document.querySelector('[data-guide-marked-cover]');
+            cover.scrollIntoView();
+            await f.wait(() => cover.getAttribute('src'));
+            const renderer = app.renderPhotoManagerImageWithMarks;
+            let failed;
+            try {
+                app.renderPhotoManagerImageWithMarks = async () => { throw new Error('canvas unavailable'); };
+                failed = !(await f.print('masked')).body.querySelector('img');
+            } finally { app.renderPhotoManagerImageWithMarks = renderer; }
+            const coverMatches = cover.src === marked;
+            await app.openGuideModal('masked');
+            await f.wait(() => document.querySelector('#g-photo-previews .rotate-btn'));
+            document.querySelector('#g-photo-previews .rotate-btn').click();
+            await f.wait(() => app.findPhotoManagerItem(item.id).src !== src);
+            await store.waitForSaveQueueIdle(); app.closeModal();
+            const footprint = async () => {
+                const current = app.findPhotoManagerItem(item.id);
+                return f.changeCount(current.src, await app.getPhotoManagerDownloadSrc(current), 50, 50, 25, 25);
+            };
+            const rotatedMask = await footprint();
+            await app.openPhotoManagerEditor(item.id);
+            const image = document.querySelector('#shift-photo-compare-overlay .shift-photo-compare-image-wrap > img');
+            await image.decode();
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            await app.closeShiftPhotoCompare(); await store.waitForSaveQueueIdle();
+            const reopenedMask = await footprint();
+            return [await f.changeCount(src, marked, 50, 50), inline === marked, first.querySelector('.guide-photo-rest img').getAttribute('src') === src,
+                [...other.images].every(img => img.getAttribute('src') === src), rest[0] === marked && rest[1] === src, coverMatches, failed,
+                rotatedMask > 100 && Math.abs(rotatedMask - reopenedMask) < 15];
+        });
+        assert.ok(result[0] > 80);
+        assert.deepEqual(result.slice(1), [true, true, true, true, true, true, true]);
+    });
+
+    await t.test('clockwise rotation keeps native and photo-manager annotations aligned on a rectangular image through four turns and a failed save', async () => {
+        const result = await run(async () => {
+            const f = guideCheck, src = f.image('white', true);
+            const mark = { mode: 'mosaic', size: 32, x: 25, y: 25, imageX: 25, imageY: 25, imageDisplayWidth: 320, stretch: 1.3,
+                animationEndX: 40, animationEndY: 30, animationEndImageX: 40, animationEndImageY: 30, animationEndAngle: 45 };
+            const path = { mode: 'freehand', size: 25, points: [{ x: 5, y: 88 }, { x: 17, y: 92 }], color: '#e5263c' };
+            const id = app.buildPhotoManagerId(['guide', 'rotation', 0], src);
+            await store.runAtomicSaveBatch(() => {
+                store.activeData.history = [f.record('rotation', { title: '回転', text: '[[写真1]]', photos: [{ src, marks: [mark, path], printSize: 64 }] })];
+                store.activeData.photoManagerEditorGlobals[id] = [{ mode: 'mosaic', x: 65, y: 65, size: 32, wrapWidth: 400, wrapHeight: 200,
+                    photoFrames: [{ index: 0, x: 0.1, y: 0.1, width: 0.8, height: 0.8 }] }];
+            });
+            await app.openGuideModal('rotation');
+            const live = () => store.activeData.history[0].guide.photos[0];
+            const click = () => document.querySelector('#g-photo-previews .rotate-btn').click();
+            await f.wait(() => document.querySelector('#g-photo-previews .rotate-btn'));
+            const write = store.writeSaveSnapshot;
+            try {
+                store.writeSaveSnapshot = async () => { throw new DOMException('full', 'QuotaExceededError'); };
+                click();
+                await f.wait(() => document.querySelector('#g-photo-previews .rotate-btn')?.disabled === false && !store._saveQueueRunning && app._tempPhotos[0].src === src);
+            } finally { store.writeSaveSnapshot = write; }
+            const afterFailure = live().src === src && live().marks[0].angle == null && store.activeData.photoManagerEditorGlobals[id][0].x === 65;
+            const turns = [];
+            for (const [x, y, gx, gy] of [[75,25,31.25,68.75], [75,75,31.25,31.25], [25,75,68.75,31.25], [25,25,68.75,68.75]]) {
+                const before = live().src;
+                click();
+                await f.wait(() => live().src !== before);
+                await store.waitForSaveQueueIdle();
+                const photo = live(), item = app.findPhotoManagerItem(id);
+                const output = (await f.print('rotation')).querySelector('.content img').getAttribute('src');
+                turns.push({ pixels: await f.changeCount(photo.src, output, x, y), globalPixels: await f.changeCount(photo.src, output, gx, gy),
+                    x: photo.marks[0].imageX, y: photo.marks[0].imageY, angle: photo.marks[0].angle, size: photo.printSize,
+                    path: photo.marks[1].points[0], end: [photo.marks[0].animationEndX, photo.marks[0].animationEndY, photo.marks[0].animationEndAngle],
+                    frames: item.managerGlobalMarks[0].photoFrames.length });
+            }
+            return { afterFailure, turns };
+        });
+        assert.equal(result.afterFailure, true);
+        for (const turn of result.turns) {
+            assert.ok(turn.pixels > 80 && turn.globalPixels > 70, JSON.stringify(turn));
+            assert.deepEqual([turn.size, turn.frames], [64, 1]);
+        }
+        assert.deepEqual(result.turns.map(t => [t.x, t.y, t.angle]), [[75,25,90], [75,75,180], [25,75,270], [25,25,0]]);
+        assert.deepEqual(result.turns[0].path, { x: 12, y: 5 });
+        assert.deepEqual(result.turns[0].end, [70,40,135]);
+        assert.deepEqual(result.turns[3].path, { x: 5, y: 88 });
+    });
+
+    await t.test('deletions in the guide and the photo manager keep rich text and repeated photos bound to the same slots', async () => {
+        const result = await run(async () => {
+            const f = guideCheck, a = f.image('red'), b = f.image('white', true), c = f.image('blue');
+            const html = '<p><b>保持 [[写</b><span>真3]]</span> ／ 削除 [[写真1]] ／ 複製 [[写真4]] ／ 最後 [[写真5]]</p>';
+            const key = app.buildPhotoManagerId(['guide', 'numbers', 2], b);
+            await store.runAtomicSaveBatch(() => {
+                store.activeData.history = [f.record('numbers', { title: '参照', html, text: '保持 [[写真3]] ／ 削除 [[写真1]] ／ 複製 [[写真4]] ／ 最後 [[写真5]]',
+                    photos: [a, { source: 'photoManagerVideo', videoId: 'video', name: '動画' }, b, b, c] })];
+                store.activeData.photoManagerOverlays[key] = [{ mode: 'mosaic', x: 50, y: 50, size: 50, wrapWidth: 320, wrapHeight: 160 }];
+            });
+            await app.openGuideModal('numbers');
+            const removeFirst = () => document.querySelector('#g-photo-previews [data-guide-photo-index="0"] .close-btn').click();
+            await f.wait(() => document.querySelector('#g-photo-previews .close-btn'));
+            const guide = () => store.activeData.history[0].guide;
+            removeFirst(); await f.wait(() => guide().photos.length === 4);
+            await store.waitForSaveQueueIdle();
+            const text = guide().text, preservedBold = guide().html.includes('<b>保持');
+            const video = document.querySelector('#g-photo-previews .guide-video-item button.close-btn');
+            video.click(); await f.wait(() => guide().photos.length === 3);
+            await store.waitForSaveQueueIdle(); app.closeModal();
+            const marked = idx => app.getGuidePrintablePhotoSrc(app.getGuidePhotoRenderItem(guide().photos[idx], 'numbers', idx));
+            const expected = await marked(0);
+            const prints = async () => [...(await f.print('numbers')).querySelectorAll('.content img')].map(img => img.getAttribute('src'));
+            const both = await prints();
+            app.switchView('photos'); app.renderPhotoManager();
+            const target = app.collectPhotoManagerItems().find(item => item.source === 'guide' && item.deleteIndex === 1);
+            const oldConfirm = window.confirm;
+            try {
+                window.confirm = () => true;
+                await app.deletePhotoManagerItem(target.id);
+            } finally { window.confirm = oldConfirm; }
+            const afterDelete = await prints();
+            await app.applyGuidePhotoFromSource('numbers', a);
+            const afterCover = await prints();
+            return { text, preservedBold, masked: expected !== b, both: both[0] === expected && both[1] === b && both[2] === c,
+                afterDelete: afterDelete.length === 2 && afterDelete[0] === expected && afterDelete[1] === c,
+                afterCover: afterCover.length === 2 && afterCover[0] === expected && afterCover[1] === c,
+                final: guide().text, sameId: app.findPhotoManagerItem(key)?.deleteIndex === 1 };
+        });
+        assert.match(result.text, /保持 \[\[写真2\]\] ／ 削除 （写真削除済み） ／ 複製 \[\[写真3\]\] ／ 最後 \[\[写真4\]\]/);
+        assert.match(result.final, /保持 \[\[写真2\]\] ／ 削除 （写真削除済み） ／ 複製 （写真削除済み） ／ 最後 \[\[写真3\]\]/);
+        assert.deepEqual([result.preservedBold, result.masked, result.both, result.afterDelete, result.afterCover, result.sameId], Array(6).fill(true));
+    });
+
+    await t.test('the toolbar, ZIP contents and delete confirmation use the complete selection across filters and pages', async () => {
+        const result = await run(async () => {
+            const f = guideCheck;
+            const src = f.image('red');
+            await store.runAtomicSaveBatch(() => {
+                store.activeData.history = [];
+                store.activeData.photoManagerLibrary = Array.from({ length: 50 }, (_, i) => ({ id: 'p' + i, src,
+                    name: String(i).padStart(2, '0') + (i ? '-ベルト' : '-軸受') }));
+            });
+            app.switchView('photos'); app.ensurePhotoManagerSelectionStore().clear();
+            document.getElementById('photo-manager-sort').value = 'name';
+            const query = document.getElementById('photo-manager-query');
+            const filter = value => { query.value = value; app.renderPhotoManager(); };
+            const select = id => document.querySelector(`[data-photo-id="${id}"] .photo-manager-select`).click();
+            filter(''); select('p0'); document.querySelector('#photo-manager-pagination button:last-child').click(); select('p49');
+            filter('軸受');
+            const exportButton = document.getElementById('photo-manager-export-count').parentElement;
+            const deleteButton = document.getElementById('photo-manager-delete-count').parentElement;
+            const summary = document.getElementById('photo-manager-selection-count').textContent;
+            let prompt, blob;
+            const confirm = window.confirm, download = app.downloadPhotoManagerBlob;
+            try {
+                window.confirm = value => { prompt = value; return false; };
+                deleteButton.click(); exportButton.click();
+                await f.wait(() => document.querySelector('.image-export-dialog[open]'));
+                const dialog = document.querySelector('.image-export-dialog');
+                const caption = dialog.querySelector('p').textContent;
+                const save = [...dialog.querySelectorAll('button')].at(-1);
+                await f.wait(() => !save.disabled);
+                app.downloadPhotoManagerBlob = value => { blob = value; };
+                save.click(); await f.wait(() => blob);
+                const bytes = new Uint8Array(await blob.arrayBuffer()), view = new DataView(bytes.buffer);
+                const names = [];
+                for (let i = 0; i + 46 <= bytes.length; i++) {
+                    if (view.getUint32(i, true) !== 0x02014b50) continue;
+                    names.push(new TextDecoder().decode(bytes.subarray(i + 46, i + 46 + view.getUint16(i + 28, true))));
+                }
+                const two = [exportButton.textContent.trim(), deleteButton.textContent.trim()];
+                filter('一致しない検索語');
+                const empty = !document.querySelector('.photo-manager-card') && !exportButton.disabled;
+                window.confirm = () => true; await app.deleteSelectedPhotoManagerItems();
+                const remaining = app.getPhotoManagerLibrary();
+                filter('01-');
+                const fallback = app.getPhotoManagerActionItems(true).map(item => item.id);
+                return { summary, prompt, caption, two, names, empty, removed: remaining.length === 48 && remaining.every(p => !['p0','p49'].includes(p.id)),
+                    fallback, disabled: deleteButton.disabled, exportCount: exportButton.textContent.trim() };
+            } finally { window.confirm = confirm; app.downloadPhotoManagerBlob = download; }
+        });
+        assert.match(result.summary, /選択 2枚（絞り込み外 1枚）/);
+        assert.match(result.prompt, /^2枚/);
+        assert.match(result.caption, /2枚/);
+        assert.deepEqual(result.two, ['出力（2枚）', '選択削除（2枚）']);
+        assert.deepEqual(result.names, ['00-軸受.png', '49-ベルト.png']);
+        assert.deepEqual([result.empty, result.removed, result.disabled, result.fallback, result.exportCount], [true, true, true, ['p1'], '出力（1枚）']);
+    });
+
+    await seed({ photoManagerLibrary: [], photoManagerTrash: [], photoManagerOverlays: {}, photoManagerEditorGlobals: {}, photoManagerTags: {}, shiftNotebooks: {} });
+    await run(() => {
+        app.ensurePhotoManagerSelectionStore().clear();
+        document.getElementById('photo-manager-query').value = '';
+        document.getElementById('photo-manager-source').value = 'all';
+    });
+
+    await t.test('the guide picker and cover copy the selected masks independently of an identical unmarked image', async () => {
+        const copied = await run(async () => {
+            const f = guideCheck, src = f.image('white', true), d = store.activeData;
+            await store.runAtomicSaveBatch(() => {
+                d.photoManagerLibrary = [{ id: 'masked', name: '加工原本', src }, { id: 'plain', name: '同じ原画像', src }];
+                d.history = [f.record('import', { title: '添付先', text: '[[写真1]]', photos: [] }),
+                    f.record('cover', { title: '代表写真', text: '[[写真1]]', photos: [src] })];
+            });
+            app.switchView('photos'); app.renderPhotoManager();
+            document.querySelector('[data-photo-id="masked"] button[aria-label="編集"]').click();
+            await f.wait(() => document.querySelector('#shift-photo-compare-overlay .shift-photo-compare-image-wrap'));
+            const wrap = document.querySelector('#shift-photo-compare-overlay .shift-photo-compare-image-wrap');
+            await wrap.querySelector('img').decode();
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            const image = app.getShiftPhotoCompareDisplayImageRect(wrap);
+            const layer = document.querySelector('#shift-photo-compare-overlay .shift-photo-compare-global-layer');
+            const rect = layer.getBoundingClientRect();
+            layer.insertAdjacentHTML('beforeend', app.getShiftPhotoCompareMarkHtml({ mode: 'mosaic', size: 68,
+                x: 100 * (image.left + image.width / 2 - rect.left) / rect.width,
+                y: 100 * (image.top + image.height / 2 - rect.top) / rect.height }));
+            app.syncShiftPhotoCompareGlobalMarks(layer);
+            await app.saveShiftPhotoCompare(); await app.closeShiftPhotoCompare(); await store.waitForSaveQueueIdle();
+            await store.runAtomicSaveBatch(() => {
+                const stamp = f.image('#235acf');
+                d.photoManagerLibrary[0].marks = app.compactShiftPhotoCompareMarkImages([
+                    { mode: 'boxedText', text: '点検', x: 10, y: 30, size: 24, wallpaperSrc: stamp },
+                    { mode: 'image', x: 70, y: 50, size: 85, imageSrc: stamp },
+                    { mode: 'mosaic', x: 25, y: 50, size: 54 }
+                ]);
+            });
+            const mode = document.getElementById('photo-manager-export-mode');
+            mode.value = 'withMarks';
+            const item = app.findPhotoManagerItem('masked'), expected = await app.getPhotoManagerDownloadSrc(item);
+            const expanded = await app.renderPhotoManagerImageWithMarks({ ...item, marks: app.expandShiftPhotoCompareMarkImageRefs(item.marks) });
+            mode.value = 'original';
+            const choose = async (...ids) => {
+                await f.wait(() => document.getElementById('image-source-choice-list'));
+                for (const id of ids) document.querySelector(`#image-source-choice-list input[value="${id}"]`).click();
+                await app.applySelectedImageSourceChoice();
+                await f.wait(() => !document.getElementById('image-source-choice-overlay'));
+            };
+            app.switchView('guides'); await app.openGuideModal('import');
+            await f.wait(() => document.getElementById('g-photos'));
+            document.getElementById('g-photos').click(); await choose('masked', 'plain');
+            document.getElementById('g-photos').click(); await choose('masked');
+            await f.wait(() => document.querySelector('#g-photo-previews [data-guide-photo-index="2"] img')?.getAttribute('src'));
+            const previews = [...document.querySelectorAll('#g-photo-previews .img-box img')].map(img => img.src);
+            app.closeModal();
+            app.openGuidePhotoChoice('cover'); await choose('masked');
+            app.openGuidePhotoChoice('cover'); await choose('masked');
+            const printed = await f.print('import'), cover = d.history[1].guide;
+            const trailing = [...printed.querySelectorAll('.guide-photo-rest img')].map(img => img.getAttribute('src'));
+            const entries = d.history[0].guide.photos.map((p, i) => app.getGuidePhotoRenderItem(p, 'import', i));
+            return {
+                changed: await f.changeCount(src, expected, 50, 50), stamp: !!item.marks[1].imageSrcRef && expected === expanded,
+                preview: previews.join() === [expected, src, expected].join(),
+                inline: printed.querySelector('.content img').getAttribute('src') === expected,
+                trailing: trailing.length === 2 && trailing[0] === src && trailing[1] === expected,
+                independent: entries[0].attachmentKey !== entries[2].attachmentKey && entries[0].managerGlobalMarks !== entries[2].managerGlobalMarks,
+                cover: cover.photos.length === 2 && cover.text === '[[写真2]]' &&
+                    (await f.print('cover')).querySelector('.guide-photo-rest img').getAttribute('src') === expected
+            };
+        });
+        assert.ok(copied.changed > 80);
+        assert.deepEqual([copied.stamp, copied.preview, copied.inline, copied.trailing, copied.independent, copied.cover], Array(6).fill(true));
+        await reloadApp(page, 'independent copies of library annotations');
+        await install();
+        const retained = await run(async () => {
+            const f = guideCheck, d = store.activeData;
+            document.getElementById('photo-manager-export-mode').value = 'withMarks';
+            const expected = await app.getPhotoManagerDownloadSrc(app.findPhotoManagerItem('masked'));
+            await store.runAtomicSaveBatch(() => {
+                d.photoManagerLibrary[0].marks = [];
+                delete d.photoManagerEditorGlobals.masked;
+                const first = app.getGuidePhotoManagerId('import', d.history[0].guide.photos[0], 0);
+                delete d.photoManagerEditorGlobals[first];
+                delete d.photoManagerOverlays[first];
+            });
+            const printed = await f.print('import');
+            const images = [...printed.querySelectorAll('img')].map(img => img.getAttribute('src'));
+            return images.length === 3 && images[0] === d.photoManagerLibrary[0].src && images[1] === images[0] && images[2] === expected;
+        });
+        assert.equal(retained, true);
+    });
+
+    await t.test('shared notebook masks use the selected photo frame when copied to a guide', async () => {
+        const result = await run(async () => {
+            const f = guideCheck, d = store.activeData, src = f.image('white', true);
+            await store.runAtomicSaveBatch(() => {
+                d.history = [f.record('grid', { title: '比較写真', text: '[[写真1]]', photos: [] })];
+                d.shiftNotebooks = { [app.getLocalDateString()]: { early: { rows: [{
+                    id: 'r', text: '選択位置', photos: [{ src: f.image('orange') }, { src }],
+                    photoCompareMarks: [{ mode: 'mosaic', x: 75, y: 50, size: 65, wrapWidth: 800, wrapHeight: 300,
+                        photoFrames: [{ index: 0, x: 0, y: .2, width: .49, height: .6 }, { index: 1, x: .51, y: .2, width: .49, height: .6 }] },
+                        { mode: 'mosaic', x: 25, y: 50, size: 50, anchorPhotoIndex: 0 }]
+                }] } } };
+            });
+            const item = app.collectPhotoManagerItems().find(p => p.source === 'shift' && p.photoIndex === 1);
+            document.getElementById('photo-manager-export-mode').value = 'withMarks';
+            const expected = await app.getPhotoManagerDownloadSrc(item);
+            const saved = await app.applyGuidePhotoFromSource('grid', src, store.data.currentDepartmentId, item);
+            const printed = (await f.print('grid')).querySelector('.content img').getAttribute('src');
+            return { saved, changed: await f.changeCount(src, expected, 50, 50), same: expected === printed,
+                frames: d.history[0].guide.photos[0].globalMarks.map(mark => mark.photoFrames.map(f => f.index)) };
+        });
+        assert.equal(result.saved, true);
+        assert.ok(result.changed > 40);
+        assert.equal(result.same, true);
+        assert.deepEqual(result.frames, [[0]]);
+    });
+
+    await t.test('blank-composition stamp originals, compact page references and manager overlays survive unused cleanup', async () => {
+        await run(async () => {
+            const f = guideCheck, d = store.activeData;
+            await store.runAtomicSaveBatch(() => {
+                d.history = []; d.shiftNotebooks = {};
+                d.photoManagerLibrary = ['stamp', 'page', 'overlay', 'spare'].map((id, i) => ({ id, name: id, src: f.image(['red', 'blue', 'green', 'gray'][i]) }));
+                d.photoManagerEditorGlobals = {}; d.photoManagerOverlays = {};
+            });
+            app.switchView('photos'); app.renderPhotoManager();
+            document.querySelector('#view-photos .photo-manager-blank-compare-btn').click();
+            await f.wait(() => document.querySelector('#shift-photo-compare-overlay .shift-photo-compare-image-wrap'));
+            const wrap = document.querySelector('#shift-photo-compare-overlay .shift-photo-compare-image-wrap');
+            await wrap.querySelector('img').decode();
+            const src = d.photoManagerLibrary[0].src, layer = wrap.querySelector('.shift-photo-compare-mark-layer');
+            layer.insertAdjacentHTML('beforeend', app.getShiftPhotoCompareMarkHtml({ mode: 'image', imageSrc: src, originalImageSrc: src, x: 50, y: 50, size: 80 }));
+            await layer.querySelector('.shift-photo-compare-mark.image img').decode(); app.syncShiftPhotoCompareMarks(wrap);
+            await app.saveShiftPhotoCompare(); await app.closeShiftPhotoCompare(); await store.waitForSaveQueueIdle();
+            const composition = d.photoManagerLibrary.find(p => p.photoCompareBlankEdit);
+            await store.runAtomicSaveBatch(() => {
+                const page = app.findPhotoManagerItem('page').src, overlay = app.findPhotoManagerItem('overlay').src;
+                composition.photoCompareBlankEdit.globalMarks = app.compactShiftPhotoCompareMarkImages([
+                    { mode: 'boxedText', text: '点検', wallpaperSrc: page },
+                    { mode: 'image', imageSrc: src, originalImageSrc: src, pages: [{ imageSrc: src, originalImageSrc: page }] }
+                ]);
+                app.replacePhotoManagerSourceReferences(page, f.image('navy'));
+                d.photoManagerEditorGlobals[composition.id] = [{ mode: 'image', imageSrc: overlay, originalImageSrc: overlay }];
+                d.history = [f.record('used', { title: '白紙編集の使用先', text: '', photos: [composition.src] })];
+            });
+        });
+        await reloadApp(page, 'stored editable blank composition');
+        await install();
+        const result = await run(async () => {
+            const d = store.activeData, f = guideCheck;
+            app.switchView('photos'); app.renderPhotoManager();
+            const card = id => document.querySelector(`[data-photo-id="${id}"]`);
+            const badges = ['stamp', 'page', 'overlay'].map(id => card(id).querySelector('.photo-manager-usage-badge').textContent.trim());
+            app.openPhotoManagerUsageList('stamp');
+            const relations = document.querySelectorAll('.photo-manager-relation-item');
+            const count = relations.length;
+            relations[0].querySelector('button').click();
+            await f.wait(() => document.querySelector('#shift-photo-compare-overlay .shift-photo-compare-mark.image img'));
+            await app.closeShiftPhotoCompare(); await store.waitForSaveQueueIdle(); app.closePhotoManagerReviewDialog();
+            app.openGuidePhotoChoice('used');
+            const popular = document.querySelector('[data-image-choice-id="page"] em.popular')?.textContent.trim();
+            app.closeImageSourceChoice();
+            document.querySelector('#view-photos button[onclick*="deleteUnusedPhotoManagerLibraryItems"]').click();
+            const targets = [...document.querySelectorAll('.photo-manager-delete-review-card b')].map(el => el.textContent);
+            await store.runAtomicSaveBatch(() => d.photoManagerLibrary.push({ id: 'later', name: '後から追加', src: f.image('purple') }));
+            document.querySelector('[data-delete-reviewed-unused]').click();
+            await f.wait(() => !document.getElementById('photo-manager-review-overlay')); await store.waitForSaveQueueIdle();
+            const remaining = d.photoManagerLibrary.map(p => p.id);
+            return { badges, count, popular, targets, kept: ['stamp', 'page', 'overlay', 'later'].every(id => remaining.includes(id)),
+                deleted: !remaining.includes('spare') && d.photoManagerTrash.some(entry => entry.id === 'spare') };
+        });
+        assert.deepEqual(result.badges, Array(3).fill('スタンプで使用中'));
+        assert.equal(result.count, 1);
+        assert.match(result.popular, /1回使用/);
+        assert.deepEqual(result.targets, ['spare']);
+        assert.deepEqual([result.kept, result.deleted], [true, true]);
+    });
+
+    await t.test('single and bulk OCR append recognized tags, preserve manual tags and count only additions', async () => {
+        const result = await run(async () => {
+            const d = store.activeData;
+            const labelImage = text => {
+                const canvas = document.createElement('canvas');
+                canvas.width = 640; canvas.height = 320;
+                const ctx = canvas.getContext('2d');
+                ctx.fillStyle = 'white'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+                ctx.fillStyle = '#161616'; ctx.font = 'bold 70px sans-serif'; ctx.fillText(text, 26, 178);
+                return canvas.toDataURL();
+            };
+            await store.runAtomicSaveBatch(() => {
+                d.history = [];
+                d.photoManagerLibrary = [{ id: 'pump', name: '軸受', src: labelImage('PUMP FILTER') },
+                    { id: 'belt', name: 'ベルト', src: labelImage('BELT COVER') }];
+                d.photoManagerTags = { pump: ['優先点検', 'ＰＵＭＰ'], belt: ['第二工場', 'cover'] };
+            });
+            app.switchView('photos'); app.renderPhotoManager();
+            const notice = () => document.querySelector('.five-s-photo-save-toast').textContent.trim();
+            await app.autoTagPhotoManagerItem('pump');
+            const single = notice();
+            for (const id of ['pump', 'belt']) document.querySelector(`[data-photo-id="${id}"] .photo-manager-select`).click();
+            await app.autoTagSelectedPhotoManagerItems(); const bulk = notice();
+            await app.autoTagSelectedPhotoManagerItems();
+            return { single, bulk, rerun: notice(), tags: d.photoManagerTags };
+        });
+        assert.match(result.single, /2件のタグを追加.*PUMP FILTER/);
+        assert.match(result.bulk, /2件のタグを追加.*2\/2/);
+        assert.match(result.rerun, /追加できる新しいタグはありません/);
+        const expected = { pump: ['優先点検', 'ＰＵＭＰ', 'PUMP FILTER', 'FILTER'], belt: ['第二工場', 'cover', 'BELT COVER', 'BELT'] };
+        assert.deepEqual(result.tags, expected);
+        await reloadApp(page, 'OCR tags and manual tags persisted');
+        await install();
+        assert.deepEqual(await run(() => store.activeData.photoManagerTags), expected);
+        const race = await run(async () => {
+            const read = app.getPhotoManagerImageText, write = store.writeSaveSnapshot;
+            try {
+                let finish;
+                app.getPhotoManagerImageText = () => new Promise(resolve => { finish = resolve; });
+                const pending = app.autoTagPhotoManagerItem('pump');
+                const manual = Array.from({ length: 11 }, (_, i) => '手入力' + i);
+                app.setPhotoManagerTags('pump', manual.join(','));
+                await store.waitForSaveQueueIdle(); finish('EXTRA LABEL'); await pending;
+                const tags = store.activeData.photoManagerTags.pump;
+                const full = tags.length === 12 && manual.every((tag, i) => tags[i] === tag) && tags[11] === 'EXTRA LABEL';
+                const before = store.activeData.photoManagerTags.belt.slice();
+                app.getPhotoManagerImageText = async () => 'OIL';
+                store.writeSaveSnapshot = async () => { throw new DOMException('full', 'QuotaExceededError'); };
+                const failed = await app.autoTagPhotoManagerItem('belt');
+                const restored = JSON.stringify(store.activeData.photoManagerTags.belt) === JSON.stringify(before);
+                store.writeSaveSnapshot = write;
+                const retried = await app.autoTagPhotoManagerItem('belt');
+                return { full, failed, restored, retried, last: store.activeData.photoManagerTags.belt.at(-1) };
+            } finally { app.getPhotoManagerImageText = read; store.writeSaveSnapshot = write; }
+        });
+        assert.deepEqual(race, { full: true, failed: false, restored: true, retried: true, last: 'OIL' });
+    });
+
+    await t.test('trailing print photos retain their saved border-box widths, aspect ratios and page margins', async () => {
+        await run(async () => {
+            const f = guideCheck, src = f.image('#438cab');
+            await store.runAtomicSaveBatch(() => {
+                store.activeData.history = [
+                    f.record('sizes', { title: '末尾の写真', text: '点検', photos: [src, src, src, src] }),
+                    f.record('single', { title: '単独の写真', text: '', photos: [{ src, printSize: 100 }] })
+                ];
+            });
+            app.switchView('guides'); await app.openGuideModal('sizes');
+            await f.wait(() => document.querySelector('#g-photo-previews .guide-photo-size-control input'));
+            for (const [i, value] of [20, 30, 60, 100].entries()) {
+                const input = document.querySelectorAll('#g-photo-previews .guide-photo-size-control input')[i];
+                input.value = value; input.dispatchEvent(new Event('input', { bubbles: true })); await store.waitForSaveQueueIdle();
+            }
+            app.closeModal();
+        });
+        await page.send('Emulation.setEmulatedMedia', { media: 'print' });
+        try {
+            const result = await run(async () => {
+                const measure = async id => {
+                    const doc = await guideCheck.print(id), frame = document.createElement('iframe');
+                    frame.style.cssText = 'position:fixed;left:-2500px;top:0;width:960px;height:1100px';
+                    frame.sandbox = 'allow-same-origin';
+                    frame.srcdoc = '<!doctype html>' + doc.documentElement.outerHTML;
+                    const ready = new Promise(resolve => { frame.onload = resolve; });
+                    document.body.appendChild(frame);
+                    try {
+                        await ready;
+                        const container = frame.contentDocument.querySelector('.guide-photo-rest');
+                        const bounds = container.getBoundingClientRect(), images = [...container.querySelectorAll('img')];
+                        await Promise.all(images.map(img => img.decode()));
+                        return images.map(img => {
+                            const r = img.getBoundingClientRect(), style = frame.contentWindow.getComputedStyle(img);
+                            const contentW = r.width - parseFloat(style.borderLeftWidth) - parseFloat(style.borderRightWidth);
+                            const contentH = r.height - parseFloat(style.borderTopWidth) - parseFloat(style.borderBottomWidth);
+                            return { percent: Math.round(100 * r.width / bounds.width), fits: r.left >= bounds.left - .1 && r.right <= bounds.right + .1,
+                                aspect: Math.abs(contentH - contentW * img.naturalHeight / img.naturalWidth) < 1 };
+                        });
+                    } finally { frame.remove(); }
+                };
+                return { saved: store.activeData.history[0].guide.photos.map(p => p.printSize),
+                    sizes: await measure('sizes'), single: await measure('single') };
+            });
+            assert.deepEqual(result.saved, [20, 30, 60, 100]);
+            assert.deepEqual(result.sizes.map(p => p.percent), result.saved);
+            assert.deepEqual(result.single.map(p => p.percent), [100]);
+            assert.ok([...result.sizes, ...result.single].every(p => p.fits && p.aspect));
+        } finally { await page.send('Emulation.setEmulatedMedia', { media: 'screen' }); }
+    });
+});
+
+test('photo library: referenced originals, compressed annotations, notebook videos and editable trash', { timeout: 120000 }, async t => {
+    const { page, run, seed } = await openMaintenanceLedgerFixture(t);
+    await page.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+    await seed({ photoManagerLibrary: [], photoManagerTrash: [], shiftNotebooks: {} });
+    const openPhotos = () => run(async () => {
+        await maintenanceLazyFeatures.loadPhotoEffects();
+        app.switchView('photos');
+        window.confirm = () => true;
+    });
+    await openPhotos();
+
+    await t.test('keeping a notebook attachment protects its original and removes an independent duplicate', async () => {
+        const result = await run(async () => {
+            const src = document.createElement('canvas').toDataURL();
+            const d = store.activeData, day = app.getPhotoManagerToday();
+            const id = app.buildPhotoManagerId(['library', 1], src);
+            await store.runAtomicSaveBatch(() => {
+                d.photoManagerLibrary = [{ id: 'spare', name: '余分なコピー', src }, { name: '参照される原本', src }];
+                d.history = [{ id: 'inspection', date: day, photos: [{ photoManagerId: id }] }];
+                d.shiftNotebooks[day] = { early: { rows: [{ id: 'memo', photos: [{ source: 'photoManager', id }] }] } };
+            });
+            const row = app.collectPhotoManagerItems().find(item => item.source === 'shift');
+            app.setPhotoManagerDuplicateKeep(src, row.id);
+            const targets = app.getPhotoManagerDuplicateDeleteTargets().map(item => item.id);
+            const button = document.querySelector('#photo-manager-review-overlay button[onclick*="executePhotoManagerDuplicateCleanup"]');
+            await app.executePhotoManagerDuplicateCleanup(button);
+            app.openPhotoManagerDuplicateReview();
+            return { id, targets, remaining: d.photoManagerLibrary.map(photo => photo.id), trash: d.photoManagerTrash.map(photo => photo.id),
+                disabled: document.querySelector('#photo-manager-review-overlay button[onclick*="executePhotoManagerDuplicateCleanup"]').disabled };
+        });
+        assert.deepEqual(result.targets, ['spare']);
+        assert.deepEqual(result.remaining, [result.id]);
+        assert.deepEqual(result.trash, ['spare']);
+        assert.equal(result.disabled, true);
+        await reloadApp(page, 'retained photo and its references persisted');
+        await openPhotos();
+        assert.deepEqual(await run(() => {
+            const d = store.activeData, day = app.getPhotoManagerToday(), src = d.photoManagerLibrary[0].src;
+            return [app.getHistoryPhotoSrc(d.history[0].photos[0]) === src,
+                app.normalizeShiftNotebookPhoto(d.shiftNotebooks[day].early.rows[0].photos[0]).src === src];
+        }), [true, true]);
+    });
+
+    await t.test('single and bulk compression retain each attachment’s own tags, editor layers and linked originals', async () => {
+        const result = await run(async () => {
+            const d = store.activeData, day = app.getPhotoManagerToday();
+            const canvas = document.createElement('canvas');
+            canvas.width = 320; canvas.height = 240;
+            const ctx = canvas.getContext('2d'), pixels = ctx.createImageData(canvas.width, canvas.height);
+            let noise = 617;
+            for (let i = 0; i < pixels.data.length; i += 4) {
+                const pixel = i / 4, x = pixel % canvas.width, y = Math.floor(pixel / canvas.width);
+                noise = (Math.imul(noise, 1664525) + 1013904223) >>> 0;
+                const stripe = (x >> 2) % 2 ? 255 : 0;
+                const center = x > 80 && x < 240 && y > 60 && y < 180;
+                pixels.data.set(center ? [stripe, stripe, stripe, 255] : [noise >>> 24, (noise >>> 16) & 255, (noise >>> 8) & 255, 255], i);
+            }
+            ctx.putImageData(pixels, 0, 0);
+            const src = canvas.toDataURL();
+            const machineKey = app.buildPhotoManagerId(['machine', 'press'], src);
+            await store.runAtomicSaveBatch(() => {
+                d.photoManagerLibrary = [{ id: 'master', name: '同じ写真', src }];
+                d.machines = [{ id: 'press', name: 'プレス機', photo: src }];
+                d.partsMaster = [{ name: '軸', model: 'A', photo: src }];
+                d.history = [{ id: 'inspection', date: day, photos: [{ source: 'photoManager', id: machineKey }],
+                    guide: { title: '手順', photos: [{ url: src }] } }];
+                d.shiftNotebooks[day] = { early: { rows: [{ id: 'memo', photos: [{ source: 'photoManager', id: 'master' }] }] } };
+                for (const item of app.collectPhotoManagerItems()) d.photoManagerTags[item.id] = [item.source];
+            });
+            await app.openPhotoManagerEditor(machineKey);
+            const wrap = document.querySelector('#shift-photo-compare-overlay .shift-photo-compare-image-wrap');
+            await wrap.querySelector(':scope > img').decode();
+            const photo = app.getShiftPhotoCompareDisplayImageRect(wrap);
+            const layer = document.querySelector('#shift-photo-compare-overlay .shift-photo-compare-global-layer'), bounds = layer.getBoundingClientRect();
+            layer.insertAdjacentHTML('beforeend', app.getShiftPhotoCompareMarkHtml({ mode: 'mosaic', size: 42,
+                x: (photo.left + photo.width / 2 - bounds.left) * 100 / bounds.width,
+                y: (photo.top + photo.height / 2 - bounds.top) * 100 / bounds.height }));
+            app.syncShiftPhotoCompareGlobalMarks(layer);
+            await app.closeShiftPhotoCompare();
+            await store.waitForSaveQueueIdle();
+            const machine = () => app.collectPhotoManagerItems().find(item => item.source === 'machine');
+            const countMasked = async item => {
+                const load = source => app.loadPhotoManagerImage(source);
+                const [base, output] = await Promise.all([load(item.src), load(await app.getPhotoManagerDownloadSrc(item))]);
+                const counter = document.createElement('canvas');
+                counter.width = base.naturalWidth; counter.height = base.naturalHeight;
+                const c = counter.getContext('2d', { willReadFrequently: true });
+                c.drawImage(base, 0, 0);
+                const raw = c.getImageData(0, 0, counter.width, counter.height).data;
+                c.drawImage(output, 0, 0);
+                const marked = c.getImageData(0, 0, counter.width, counter.height).data;
+                let different = 0;
+                for (let i = 0; i < raw.length; i += 4) if (Math.abs(raw[i] - marked[i]) > 12) different++;
+                return different;
+            };
+            document.getElementById('photo-manager-export-mode').value = 'withMarks';
+            const before = await countMasked(machine());
+            await app.compressPhotoManagerImage('master');
+            const write = store.writeSaveSnapshot;
+            let failed;
+            try {
+                store.writeSaveSnapshot = async () => { throw new DOMException('full', 'QuotaExceededError'); };
+                failed = await app.applyPhotoManagerCompressionPreview();
+            } finally { store.writeSaveSnapshot = write; }
+            const rolledBack = machine().src === src && machine().managerGlobalMarks.length === 1 && !!app._photoManagerCompressionPreview;
+            const saved = await app.applyPhotoManagerCompressionPreview();
+            const live = store.activeData, compressed = machine().src;
+            const tags = app.collectPhotoManagerItems().every(item => item.tags.includes(item.source));
+            const row = live.shiftNotebooks[day].early.rows[0], guide = live.history[0].guide.photos[0];
+            const firstResult = { before, after: await countMasked(machine()), rolledBack, failed, saved, tags,
+                compressed: compressed !== src, legacyLink: app.getHistoryPhotoSrc(live.history[0].photos[0]) === compressed,
+                inlineGuide: guide.url === compressed, compact: !row.photos[0].src && app.normalizeShiftNotebookPhoto(row.photos[0]).src === compressed };
+
+            await store.runAtomicSaveBatch(() => {
+                live.partsMaster = [{ name: '予備', model: 'B', photo: src }];
+                live.photoManagerLibrary.push({ id: 'second', src, name: '一括用' });
+                const part = app.collectPhotoManagerItems().find(item => item.source === 'part');
+                live.photoManagerTags[part.id] = ['一括'];
+                app.ensurePhotoManagerSelectionStore().add(part.id);
+                app.ensurePhotoManagerSelectionStore().add('second');
+            });
+            await app.compressSelectedPhotoManagerImages();
+            const part = app.collectPhotoManagerItems().find(item => item.source === 'part');
+            return { ...firstResult, bulk: part.src !== src && part.tags.includes('一括') };
+        });
+        assert.ok(result.before > 50);
+        assert.equal(result.after, result.before);
+        assert.deepEqual([result.failed, result.rolledBack, result.saved, result.tags, result.compressed, result.legacyLink,
+            result.inlineGuide, result.compact, result.bulk], [false, true, true, true, true, true, true, true, true]);
+        await reloadApp(page, 'compressed annotation persisted');
+        await openPhotos();
+        assert.deepEqual(await run(() => {
+            const machine = app.collectPhotoManagerItems().find(item => item.source === 'machine');
+            return [machine.managerGlobalMarks[0].mode, machine.tags];
+        }), ['mosaic', ['machine']]);
+    });
+
+    await t.test('daily image expiry preserves old notebook video playback while expiring an ordinary image', async () => {
+        const day = await run(async () => {
+            const d = store.activeData, old = new Date();
+            old.setDate(old.getDate() - 50);
+            const day = app.getLocalDateString(old);
+            const canvas = document.createElement('canvas');
+            canvas.width = 32; canvas.height = 24;
+            const ctx = canvas.getContext('2d'), stream = canvas.captureStream(20);
+            const recorder = new MediaRecorder(stream, { mimeType: 'video/webm;codecs=vp8' }), chunks = [];
+            recorder.ondataavailable = e => chunks.push(e.data);
+            const recorded = new Promise(resolve => { recorder.onstop = () => resolve(new Blob(chunks, { type: 'video/webm' })); });
+            recorder.start();
+            for (const color of ['red', 'blue', 'green', 'red']) {
+                ctx.fillStyle = color; ctx.fillRect(0, 0, 32, 24);
+                await new Promise(r => setTimeout(r, 75));
+            }
+            recorder.stop();
+            const video = { id: 'video-test', name: '調整手順', mimeType: 'video/webm' };
+            await store.saveMediaBlob(app.getPhotoManagerVideoMediaKey(video.id), await recorded);
+            stream.getTracks().forEach(track => track.stop());
+            await store.runAtomicSaveBatch(() => {
+                d.photoManagerVideos = [video];
+                d.shiftNotebooks = { [day]: { early: { rows: [{ id: 'video-row', photos: [
+                    canvas.toDataURL(), app.createPhotoManagerVideoAttachmentReference(video)
+                ] }] } } };
+                delete d.photoManagerLastAutoCleanup;
+            });
+            await app.cleanupExpiredShiftNotebookPhotos();
+            await store.waitForSaveQueueIdle();
+            return day;
+        });
+        await reloadApp(page, 'video attachment survived cleanup');
+        await openPhotos();
+        const kept = await run(async day => {
+            const d = store.activeData;
+            await app.openShiftNotebookModal(day, 'early');
+            document.querySelector('#shift-notebook-rows .registered-video-attachment-open').click();
+            return [d.shiftNotebooks[day].early.rows[0].photos.map(photo => photo.videoId), d.photoManagerLastAutoCleanupCount];
+        }, day);
+        assert.deepEqual(kept, [['video-test'], 1]);
+        await page.waitFor('document.querySelector("#registered-video-attachment-viewer video")?.videoWidth === 32', 'old notebook video decoded');
+        await run(async () => {
+            const video = document.querySelector('#registered-video-attachment-viewer video');
+            video.muted = true;
+            await video.play();
+        });
+        await page.waitFor('document.querySelector("#registered-video-attachment-viewer video")?.currentTime > 0', 'old notebook video played');
+        await run(() => { app.closeRegisteredVideoAttachment(); app.closeModal(); });
+    });
+
+    await t.test('trash restores editable blank objects, retained older versions and legacy flat images', async () => {
+        const removal = await run(async () => {
+            await app.openPhotoManagerBlankShiftPhotoCompare();
+            const wrap = document.querySelector('#shift-photo-compare-overlay .shift-photo-compare-image-wrap');
+            await wrap.querySelector(':scope > img').decode();
+            wrap.querySelector('.shift-photo-compare-mark-layer').insertAdjacentHTML('beforeend',
+                app.getShiftPhotoCompareMarkHtml({ mode: 'circle', x: 50, y: 50, size: 24 }));
+            app.syncShiftPhotoCompareMarks(wrap);
+            await app.saveShiftPhotoCompare();
+            const id = app._shiftPhotoCompareContext.photoManagerBlankEditItemId;
+            await app.closeShiftPhotoCompare();
+            const write = store.writeSaveSnapshot;
+            let failed;
+            try {
+                store.writeSaveSnapshot = async () => { throw Error('full'); };
+                failed = await app.deletePhotoManagerItem(id);
+            } finally { store.writeSaveSnapshot = write; }
+            const retained = !!app.findPhotoManagerItem(id)?.photoCompareBlankEdit && !store.activeData.photoManagerTrash.some(entry => entry.id === id);
+            const deleted = await app.deletePhotoManagerItem(id);
+            return { id, failed, retained, deleted };
+        });
+        assert.deepEqual([removal.failed, removal.retained, removal.deleted], [false, true, true]);
+        await reloadApp(page, 'editable drawing persisted in trash');
+        await openPhotos();
+        const restored = await run(async id => {
+            const trashId = store.activeData.photoManagerTrash.find(entry => entry.id === id).trashId;
+            const write = store.writeSaveSnapshot;
+            try {
+                store.writeSaveSnapshot = async () => { throw Error('full'); };
+                await app.restorePhotoManagerTrashItem(trashId);
+            } finally { store.writeSaveSnapshot = write; }
+            const retained = store.activeData.photoManagerTrash.some(entry => entry.trashId === trashId) && !app.findPhotoManagerItem(id);
+            await app.restorePhotoManagerTrashItem(trashId);
+            const card = [...document.querySelectorAll('.photo-manager-card')].find(card => card.dataset.photoId === id);
+            card.querySelector('.photo-manager-blank-edit-btn').click();
+            const wrap = document.querySelector('#shift-photo-compare-overlay .shift-photo-compare-image-wrap');
+            const mark = wrap.querySelector('.shift-photo-compare-mark.circle');
+            mark.style.left = '57%';
+            app.syncShiftPhotoCompareMarks(wrap);
+            await app.saveShiftPhotoCompare();
+            await app.closeShiftPhotoCompare();
+            const position = app.findPhotoManagerItem(id).photoCompareBlankEdit.marks[0].x;
+            await app.deletePhotoManagerItem(id);
+            const older = store.activeData.photoManagerTrash.find(entry => entry.id === id);
+            delete older.photoCompareBlankEdit;
+            delete older.metadata;
+            await app.restorePhotoManagerTrashItem(older.trashId);
+            const recovered = app.findPhotoManagerItem(id).photoCompareBlankEdit.marks[0];
+            store.activeData.photoManagerTrash.unshift({ trashId: 'old-flat', id, src: older.src, name: '旧画像', tags: ['旧データ'] });
+            await app.restorePhotoManagerTrashItem('old-flat');
+            const flat = app.collectPhotoManagerItems().find(item => item.displayName === '旧画像');
+            return [retained, position, recovered.mode, recovered.x, flat.id !== id, flat.tags, !!flat.photoCompareBlankEdit];
+        }, removal.id);
+        assert.deepEqual(restored, [true, 57, 'circle', 57, true, ['旧データ'], false]);
+    });
+});
+
+test('photo comparison: attachment identity, durable library saves and PNG fidelity', { timeout: 120000 }, async t => {
+    const harness = await launchHarness();
+    const { page } = harness;
+    t.after(() => harness.close());
+    const run = fn => page.evaluate('(' + fn.toString() + ')()');
+    await page.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+    await run(async () => {
+        await maintenanceLazyFeatures.loadPhotoEffects();
+        const stripe = document.createElement('canvas');
+        stripe.width = 320; stripe.height = 480;
+        const ctx = stripe.getContext('2d');
+        ctx.fillStyle = 'white'; ctx.fillRect(0, 0, 320, 480);
+        ctx.fillStyle = 'black';
+        for (let x = 0; x < 320; x += 8) ctx.fillRect(x, 0, 4, 480);
+        const src = stripe.toDataURL();
+        const day = app.getLocalDateString();
+        store.activeData.shiftNotebooks[day] = { early: { rows: ['manager', 'notebook'].map(id => ({
+            id, text: id, photos: ['A', 'B', 'C'].map(caption => ({ src, caption }))
+        })) } };
+        await store.save();
+        const settle = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const rowElement = id => document.querySelector('#shift-notebook-rows [data-shift-row-id="' + id + '"]');
+        const open = async id => {
+            await app.openShiftNotebookModal(day, 'early');
+            rowElement(id).querySelector('.shift-photo-compare-btn').click();
+            const grid = document.querySelector('#shift-photo-compare-overlay .shift-photo-compare-grid');
+            await Promise.all([...grid.querySelectorAll('.shift-photo-compare-image-wrap > img')].map(img => img.decode()));
+            await settle();
+            return grid;
+        };
+        const maskSecond = async id => {
+            const grid = await open(id);
+            const wrap = grid.querySelectorAll('.shift-photo-compare-image-wrap')[1];
+            const photo = app.getShiftPhotoCompareDisplayImageRect(wrap);
+            const layer = grid.querySelector('.shift-photo-compare-global-layer'), bounds = layer.getBoundingClientRect();
+            layer.insertAdjacentHTML('beforeend', app.getShiftPhotoCompareMarkHtml({ mode: 'mosaic', size: 42,
+                x: (photo.left + photo.width / 2 - bounds.left) / bounds.width * 100,
+                y: (photo.top + photo.height / 2 - bounds.top) / bounds.height * 100 }));
+            app.syncShiftPhotoCompareGlobalMarks(layer);
+            await app.closeShiftPhotoCompare();
+            await app.autoSaveShiftNotebook(true);
+            await store.waitForSaveQueueIdle();
+        };
+        const items = id => app.collectPhotoManagerItems().filter(i => i.source === 'shift' && i.title.endsWith(' ' + id))
+            .sort((a, b) => a.photoIndex - b.photoIndex);
+        const maskPixels = async item => {
+            const img = new Image();
+            img.src = await app.renderPhotoManagerImageWithMarks(item);
+            await img.decode();
+            const c = document.createElement('canvas');
+            c.width = img.naturalWidth; c.height = img.naturalHeight;
+            const k = c.getContext('2d');
+            k.drawImage(img, 0, 0);
+            const bytes = k.getImageData(0, 0, c.width, c.height).data;
+            let count = 0;
+            for (let i = 0; i < bytes.length; i += 4) if (bytes[i] > 40 && bytes[i] < 220) count++;
+            return count;
+        };
+        window.photoOutputTest = { day, src, settle, rowElement, open, maskSecond, items, maskPixels };
+    });
+
+    await t.test('deleting an earlier identical attachment keeps the mask and tags on the same photograph', async () => {
+        const result = await run(async () => {
+            const f = window.photoOutputTest;
+            await f.maskSecond('manager');
+            // Legacy compacted marks can store a surviving stamp's bytes on the removed mark.
+            const stamp = app.remapNotebookPhotoMarks([
+                { anchorPhotoIndex: 0, pages: [{ imageSrcAssetId: 'img1', imageSrc: f.src }] },
+                { anchorPhotoIndex: 1, imageSrcRef: 'img1' }
+            ], ['0', '1'], ['1'])[0];
+            if (stamp.imageSrc !== f.src || stamp.anchorPhotoIndex !== 0) throw Error('lost shared stamp');
+            app.closeModal();
+            const [a, b, c] = f.items('manager');
+            app.setPhotoManagerTags(b.id, 'inspect');
+            const before = await Promise.all([a, b, c].map(f.maskPixels));
+            const confirm = window.confirm;
+            window.confirm = () => true;
+            try {
+                await app.deletePhotoManagerItem(a.id);
+                const survivors = f.items('manager');
+                const after = await Promise.all(survivors.map(f.maskPixels));
+                const tags = survivors.map(x => app.getPhotoManagerTags(x));
+                const idsKept = survivors[0].id === b.id && survivors[1].id === c.id;
+                const grid = await f.open('manager');
+                await f.settle();
+                const mark = grid.querySelector('.shift-photo-compare-global-layer .mosaic');
+                const rect = mark.getBoundingClientRect();
+                const photo = app.getShiftPhotoCompareDisplayImageRect(grid.querySelector('.shift-photo-compare-image-wrap'));
+                const center = (rect.left + rect.width / 2 - photo.left) / photo.width;
+                await app.closeShiftPhotoCompare(); app.closeModal();
+                await app.deletePhotoManagerItem(b.id);
+                const [last] = f.items('manager');
+                return { before, after, tags, idsKept, center, lastMasks: last.globalMarks.length, lastPixels: await f.maskPixels(last) };
+            } finally { window.confirm = confirm; }
+        });
+        assert.equal(result.before[0], 0); assert.ok(result.before[1] > 100); assert.equal(result.before[2], 0);
+        assert.deepEqual(result.after, result.before.slice(1));
+        assert.deepEqual(result.tags, [['inspect'], []]);
+        assert.equal(result.idsKept, true);
+        assert.ok(Math.abs(result.center - .5) < .01, 'reopened mosaic moved: ' + result.center);
+        assert.deepEqual([result.lastMasks, result.lastPixels], [0, 0]);
+    });
+
+    await t.test('notebook reordering, removal and a new copy preserve legacy attachment identities', async () => {
+        const result = await run(async () => {
+            const f = window.photoOutputTest;
+            await f.maskSecond('notebook');
+            const [a, b, c] = f.items('notebook');
+            app.setPhotoManagerTags(b.id, 'inspect');
+            const row = f.rowElement('notebook'), list = row.querySelector('.shift-photo-previews');
+            list.prepend(list.querySelectorAll('.shift-photo-item')[2]);
+            await app.autoSaveShiftNotebook(true);
+            const swapped = f.items('notebook');
+            const afterReorder = await Promise.all(swapped.map(f.maskPixels));
+            list.querySelectorAll('.shift-photo-item')[1].querySelector('.close-btn').click();
+            await app.autoSaveShiftNotebook(true);
+            row.querySelector('.shift-photo-input')._shiftPhotoAddSrc({ src: f.src, caption: 'D' });
+            await app.autoSaveShiftNotebook(true);
+            const remaining = f.items('notebook');
+            const coordinates = await Promise.all(remaining.map(f.maskPixels));
+            return { swapped: swapped.map(x => x.id), expected: [c.id, a.id, b.id], afterReorder,
+                captions: remaining.map(x => x.caption), same: remaining[1].id === b.id, distinct: new Set(remaining.map(x => x.id)).size,
+                tags: remaining.map(x => app.getPhotoManagerTags(x)), coordinates };
+        });
+        assert.deepEqual(result.swapped, result.expected);
+        assert.deepEqual(result.afterReorder.map(Boolean), [false, false, true]);
+        assert.deepEqual(result.captions, ['C', 'B', 'D']);
+        assert.equal(result.same, true); assert.equal(result.distinct, 3);
+        assert.deepEqual(result.tags, [[], ['inspect'], []]);
+        assert.deepEqual(result.coordinates, [0, result.afterReorder[2], 0]);
+    });
+
+    await t.test('a failed annotated library save leaves the editor intact and retry writes one copy', async () => {
+        const result = await run(async () => {
+            const f = window.photoOutputTest; app.closeModal();
+            const original = app.addPhotoManagerLibraryImage(f.src, 'original-proof');
+            original.caption = 'save-proof';
+            await store.save();
+            app.openPhotoManagerEditor(original.id);
+            const wrap = document.querySelector('#shift-photo-compare-overlay .shift-photo-compare-image-wrap');
+            await wrap.querySelector(':scope > img').decode(); await f.settle();
+            wrap.querySelector('.shift-photo-compare-mark-layer').insertAdjacentHTML('beforeend',
+                app.getShiftPhotoCompareMarkHtml({ mode: 'circle', x: 50, y: 50, size: 24 }));
+            app.syncShiftPhotoCompareMarks(wrap);
+            await app.saveShiftPhotoCompare();
+            await store.waitForSaveQueueIdle();
+            const libraryCount = () => app.getPhotoManagerLibrary().filter(p => p.name.includes('save-proof')).length;
+            const write = store.writeSaveSnapshot;
+            let start, release, writes = 0;
+            const started = new Promise(r => { start = r; }), gate = new Promise(r => { release = r; });
+            let before, after;
+            try {
+                store.writeSaveSnapshot = async () => { writes++; start(); await gate; throw new DOMException('full', 'QuotaExceededError'); };
+                const first = app.saveTransparentShiftPhotoCompareBaseImageToManager(wrap);
+                const repeated = app.saveTransparentShiftPhotoCompareBaseImageToManager(wrap);
+                await started;
+                before = document.getElementById('shift-photo-compare-mode-hint').textContent;
+                if (await app.closeShiftPhotoCompare()) throw Error('closed during a pending library write');
+                release(); await Promise.all([first, repeated]); await store.waitForSaveQueueIdle();
+                after = { count: libraryCount(), message: document.getElementById('shift-photo-compare-mode-hint').textContent,
+                    mark: !!wrap.querySelector('.shift-photo-compare-mark.circle') };
+            } finally { release(); store.writeSaveSnapshot = write; }
+            wrap.querySelector('.shift-photo-compare-mark-layer').insertAdjacentHTML('beforeend',
+                app.getShiftPhotoCompareMarkHtml({ mode: 'rect', x: 60, y: 60, size: 24 }));
+            app.syncShiftPhotoCompareMarks(wrap);
+            await app.saveShiftPhotoCompare();
+            const originalMarks = app.getPhotoManagerLibrary().find(p => p.id === original.id).marks.map(m => m.mode);
+            await Promise.all([app.saveTransparentShiftPhotoCompareBaseImageToManager(wrap), app.saveTransparentShiftPhotoCompareBaseImageToManager(wrap)]);
+            const count = libraryCount();
+            await app.closeShiftPhotoCompare();
+            return { before, after, count, writes, originalMarks };
+        });
+        assert.deepEqual(result.originalMarks, ['circle', 'rect']);
+        assert.doesNotMatch(result.before, /保存しました/);
+        assert.match(result.after.message, /保存できません/);
+        assert.deepEqual([result.after.count, result.after.mark, result.count, result.writes], [0, true, 1, 1]);
+
+        const blank = await run(async () => {
+            const size = app.getPhotoManagerLibrary().length;
+            app.openPhotoManagerBlankShiftPhotoCompare();
+            const wrap = document.querySelector('#shift-photo-compare-overlay .shift-photo-compare-image-wrap');
+            await wrap.querySelector(':scope > img').decode();
+            const layer = wrap.querySelector('.shift-photo-compare-mark-layer');
+            layer.insertAdjacentHTML('beforeend', app.getShiftPhotoCompareMarkHtml({ mode: 'circle', x: 50, y: 50, size: 24 }));
+            app.syncShiftPhotoCompareMarks(wrap);
+            await app.saveTransparentShiftPhotoCompareBaseImageToManager(wrap);
+            const id = app._shiftPhotoCompareContext.photoManagerBlankEditItemId;
+            const original = app.getPhotoManagerLibrary().find(p => p.id === id).src;
+            const photo = app.getShiftPhotoCompareDisplayImageRect(wrap), bounds = layer.getBoundingClientRect();
+            layer.insertAdjacentHTML('beforeend', app.getShiftPhotoCompareMarkHtml({ mode: 'rect', size: 24,
+                x: (photo.left + photo.width * .75 - bounds.left) * 100 / bounds.width,
+                y: (photo.top + photo.height * .5 - bounds.top) * 100 / bounds.height }));
+            app.syncShiftPhotoCompareMarks(wrap);
+            app.openShiftPhotoCompareBaseImageTransparencyPreview(original, original, { sourceWrap: wrap, name: 'overwrite-proof' });
+            const write = store.writeSaveSnapshot;
+            let retained;
+            try {
+                store.writeSaveSnapshot = async () => { throw new DOMException('full', 'QuotaExceededError'); };
+                await app.saveShiftPhotoCompareAlphaPreviewToManager();
+                retained = !!document.getElementById('shift-photo-compare-alpha-preview')
+                    && app.getPhotoManagerLibrary().find(p => p.id === id).src === original;
+            } finally { store.writeSaveSnapshot = write; }
+            await app.saveShiftPhotoCompareAlphaPreviewToManager();
+            const dismissed = !document.getElementById('shift-photo-compare-alpha-preview');
+            await app.closeShiftPhotoCompare();
+            const saved = app.getPhotoManagerLibrary().find(p => p.id === id);
+            return [retained, dismissed, app.getPhotoManagerLibrary().length - size, saved.src !== original, saved.photoCompareBlankEdit.marks.length];
+        });
+        assert.deepEqual(blank, [true, true, 1, true, 2]);
+    });
+
+    await t.test('the copied PNG retains alpha and composite export respects each source resolution', async () => {
+        const output = await run(async () => {
+            const { settle } = window.photoOutputTest;
+            const source = document.createElement('canvas'); source.width = 160; source.height = 90;
+            const paint = source.getContext('2d');
+            paint.fillStyle = 'rgba(255,0,0,.5)'; paint.fillRect(20, 10, 20, 20);
+            paint.fillStyle = 'red'; paint.fillRect(0, 40, 160, 10);
+            const small = source.toDataURL();
+            const open = async photos => {
+                app.openShiftPhotoCompareWithPhotos(photos.map(src => ({ src })), {});
+                const wraps = [...document.querySelectorAll('#shift-photo-compare-overlay .shift-photo-compare-image-wrap')];
+                await Promise.all(wraps.map(w => w.querySelector(':scope > img').decode())); await settle();
+                return wraps[0];
+            };
+            const info = async blob => {
+                const bitmap = await createImageBitmap(blob);
+                const c = document.createElement('canvas'); c.width = bitmap.width; c.height = bitmap.height;
+                const k = c.getContext('2d'); k.drawImage(bitmap, 0, 0); bitmap.close();
+                return [c.width, c.height, k.getImageData(0, 0, 1, 1).data[3], k.getImageData(25, 15, 1, 1).data[3]];
+            };
+            const wrap = await open([small]);
+            let copied, downloaded;
+            const descriptor = Object.getOwnPropertyDescriptor(navigator, 'clipboard'), download = app.downloadPhotoManagerBlob;
+            try {
+                Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+                    write: async items => { copied = await info(await items[0].getType('image/png')); }
+                } });
+                await app.copyShiftPhotoCompareVisibleImageToClipboard(wrap);
+                const dialog = await app.exportShiftPhotoCompareImage();
+                const button = [...dialog.querySelectorAll('button')].find(b => b.textContent === '画像を保存');
+                while (button.disabled) await settle();
+                app.downloadPhotoManagerBlob = blob => { downloaded = info(blob); };
+                button.click();
+                downloaded = await downloaded;
+                dialog.close();
+            } finally {
+                if (descriptor) Object.defineProperty(navigator, 'clipboard', descriptor); else delete navigator.clipboard;
+                app.downloadPhotoManagerBlob = download;
+            }
+            await app.closeShiftPhotoCompare();
+            source.width = 640; source.height = 360;
+            paint.fillStyle = 'green'; paint.fillRect(0, 0, 640, 360);
+            await open([small, source.toDataURL()]);
+            const composite = await app.renderShiftPhotoCompareAllVisibleImagesToCanvas(3200);
+            const bytes = composite.getContext('2d').getImageData(0, 0, composite.width, composite.height).data;
+            let min = Infinity, max = -1;
+            for (let i = 0; i < bytes.length; i += 4) {
+                if (bytes[i] > 220 && bytes[i + 1] < 30 && bytes[i + 3] > 250) {
+                    const x = i / 4 % composite.width; min = Math.min(min, x); max = Math.max(max, x);
+                }
+            }
+            return { copied, downloaded, redWidth: max - min + 1 };
+        });
+        assert.deepEqual(output.copied, [160, 90, 0, 128]); assert.deepEqual(output.downloaded, output.copied);
+        assert.ok(output.redWidth >= 158 && output.redWidth <= 160, 'small image width in composite: ' + output.redWidth);
+    });
+
+    await reloadApp(page, 'reopen the saved attachment changes');
+    await page.evaluate('maintenanceLazyFeatures.loadPhotoEffects().then(()=>true)');
+    const persisted = await run(() => {
+        const items = app.collectPhotoManagerItems().filter(i => i.source === 'shift' && i.title.endsWith(' notebook'));
+        return [app.getPhotoManagerLibrary().filter(p => p.name.includes('save-proof')).length,
+            items.filter(i => app.getPhotoManagerTags(i).includes('inspect')).map(i => i.caption)];
+    });
+    assert.deepEqual(persisted, [1, ['B']]);
 });
 
 test('image editor: awaited saves, redo, persistent versions, comparison and export preview', {timeout:180000}, async t=>{

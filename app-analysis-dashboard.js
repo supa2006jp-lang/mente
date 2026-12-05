@@ -142,7 +142,7 @@
             const group = groupFor(factor === null ? sourceUnit : cardUnit);
             const count = record.count * (factor ?? 1);
             group.totalUsed += count;
-            if (group.price === null && record.price !== null) group.price = record.price / (factor ?? 1);
+            if (count > 0 && group.price === null && record.price !== null) group.price = record.price / (factor ?? 1);
             if (record.date && count > 0) group.byDate.set(record.date, (group.byDate.get(record.date) || 0) + count);
         }
         return [...groups.values()].map(({ unit, totalUsed, byDate, price }) => {
@@ -172,6 +172,7 @@
     renderAnalysis(searchQuery = '') {
         const container = document.getElementById('analysis-container');
         if (!container) return;
+        this.updateAnalysisControls();
         const previousChart = container.querySelector('#cost-ranking-chart');
         if (previousChart) Chart.getChart(previousChart)?.destroy();
         this.applyPartManagementCardColor();
@@ -189,17 +190,7 @@
 
         let history = store.getHistory({}).filter(h => !h.isManualGuide);
         history = this.filterHistoryByPeriod(history, period, 'analysis');
-        const machines = store.getMachines(true);
-
-        // ラインフィルタの適用
-        if (lineFilter !== 'all') {
-            history = history.filter(h => {
-                const m = machines.find(x => x.id === h.machineId);
-                const l = h.lineNo || m?.lineNo;
-                return String(l) === String(lineFilter);
-            });
-        }
-
+        history = this.filterHistoryRecordsByLine(history, lineFilter);
 
         if (this.analysisMode === 'machines') {
             // Apply Periodic/Sudden filter
@@ -925,42 +916,48 @@
         const allHistory = (store.activeData.history || []).filter(h => !h.isManualGuide);
         const history = this.filterHistoryByPeriod(allHistory, period, 'dashboard');
 
-        const periodicTime = history.filter(h => this.isPlannedHistory(h)).reduce((sum, h) => sum + (this.getRecordWorkMinutes(h)), 0);
-        const dokateiTime = history.filter(h => this.getHistoryTypeKey(h) === 'dokatei').reduce((sum, h) => sum + (this.getRecordWorkMinutes(h)), 0);
-        const suddenTime = history.filter(h => this.getHistoryTypeKey(h) === 'sudden').reduce((sum, h) => sum + (this.getRecordWorkMinutes(h)), 0);
-        const nonProductionStopTime = history.filter(h => this.getHistoryTypeKey(h) === 'nonProductionStop').reduce((sum, h) => sum + (this.getRecordWorkMinutes(h)), 0);
+        const timeTypes = ['planned', 'sudden', 'nonProductionStop', 'dokatei'];
+        const times = Object.fromEntries(timeTypes.map(type => [type, { minutes: 0, count: 0, missing: 0 }]));
+        let totalTime = 0, missingTimes = 0;
+        for (const record of history) {
+            const type = this.getHistoryTypeKey(record);
+            const group = times[type === 'periodic' || type === 'singleMaintenance' ? 'planned' : type];
+            const facts = this.getWorkTimeRecordFacts(record);
+            group.count++;
+            if (facts.unknownTime) {
+                group.missing++;
+                missingTimes++;
+            } else {
+                group.minutes += facts.minutes;
+                totalTime += facts.minutes;
+            }
+        }
+        const metricTime = group => {
+            if (!group.count) return '記録なし';
+            if (group.count === group.missing) return '未入力';
+            return `${group.minutes}<span style="font-size:0.8rem">分</span>`;
+        };
+        const metricCount = (group, label) => `${group.count}件の${label}${group.missing ? `・時間未入力${group.missing}件` : ''}`;
+        let timeSummary = `合計: ${totalTime}分`;
+        if (!history.length) timeSummary = '記録なし';
+        else if (missingTimes === history.length) timeSummary = `作業時間未入力${missingTimes}件`;
+        else if (missingTimes) timeSummary = `入力済みの合計: ${totalTime}分・未入力${missingTimes}件`;
         
-        const totalTime = periodicTime + suddenTime + nonProductionStopTime + dokateiTime;
-        const suddenCount = history.filter(h => this.getHistoryTypeKey(h) === 'sudden').length;
-        const nonProductionStopCount = history.filter(h => this.getHistoryTypeKey(h) === 'nonProductionStop').length;
-        const dokateiCount = history.filter(h => this.getHistoryTypeKey(h) === 'dokatei').length;
-        const suddens = history.filter(h => ['sudden', 'dokatei'].includes(this.getHistoryTypeKey(h)) && h.date);
-        const dokateis = history.filter(h => this.getHistoryTypeKey(h) === 'dokatei').sort((a, b) => (this.getRecordWorkMinutes(b)) - (this.getRecordWorkMinutes(a)));
-        
-        // Past 3 months fixed filter for Worst History
-        const date3M = new Date(); date3M.setMonth(date3M.getMonth() - 3);
-        const date3MStr = this.getLocalDateString(date3M);
-        const dokateis3M = (store.activeData.history || []).filter(h => !h.isManualGuide && this.getHistoryTypeKey(h) === 'dokatei' && h.date >= date3MStr).sort((a, b) => (this.getRecordWorkMinutes(b)) - (this.getRecordWorkMinutes(a)));
+        const todayDate = new Date();
+        const todayStr = this.getLocalDateString(todayDate);
+        const startMonth = todayDate.getMonth() - 3;
+        const lastDayOfStartMonth = new Date(todayDate.getFullYear(), startMonth + 1, 0).getDate();
+        const startDate = new Date(todayDate.getFullYear(), startMonth, Math.min(todayDate.getDate(), lastDayOfStartMonth));
+        const startStr = this.getLocalDateString(startDate);
+        const dokateis3M = allHistory.filter(h => h.date >= startStr && h.date <= todayStr && this.getHistoryTypeKey(h) === 'dokatei')
+            .sort((a, b) => this.getRecordWorkMinutes(b) - this.getRecordWorkMinutes(a));
 
-        const totalTroubleTime = suddenTime + nonProductionStopTime + dokateiTime;
-        const totalTroubleCount = suddenCount + nonProductionStopCount + dokateiCount;
-        const avgMttr = totalTroubleCount > 0 ? (totalTroubleTime / totalTroubleCount).toFixed(1) : 0;
         const periodLabel = this.getPeriodLabel(period, 'dashboard');
 
-        let mtbf = '-';
-        if (suddens.length >= 2) {
-            const dates = suddens.map(h => new Date(h.date).getTime()).sort((a,b) => a - b);
-            const totalRangeDays = (dates[dates.length-1] - dates[0]) / (24 * 60 * 60 * 1000);
-            mtbf = (totalRangeDays / (suddens.length - 1)).toFixed(1);
-        }
-
-        const formatLocalDate = (date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
-        const todayDate = new Date();
         const counterDay = japanDayNumber(todayDate);
         if (this.currentView === 'dashboard') this.syncKanbanRecurringTodos(todayDate);
-        const todayStr = formatLocalDate(todayDate);
         const yest = new Date(todayDate); yest.setDate(yest.getDate() - 1);
-        const yestStr = formatLocalDate(yest);
+        const yestStr = this.getLocalDateString(yest);
         const recentHistory = store.activeData.history.filter(h => h.date === todayStr || h.date === yestStr);
         recentHistory.sort((a,b) => new Date(b.date) - new Date(a.date));
         const actionSummary = this.getTodayActionSummary(todayDate);
@@ -983,7 +980,7 @@
             actionSummary.overdueTodos.length ? { key: 'danger', icon: 'fa-clock', label: `期限切れの依頼 ${actionSummary.overdueTodos.length}件` } : null,
             actionSummary.overdueTasks.length ? { key: 'danger', icon: 'fa-calendar-days', label: `未実施の点検 ${actionSummary.overdueTasks.length}件` } : null,
             lowStockParts.length ? { key: 'warn', icon: 'fa-box-open', label: `在庫不足 ${lowStockParts.length}件` } : null,
-            dokateiCount ? { key: 'danger', icon: 'fa-bolt', label: `ドカ停 ${dokateiCount}件` } : null,
+            times.dokatei.count ? { key: 'danger', icon: 'fa-bolt', label: `ドカ停 ${times.dokatei.count}件` } : null,
             actionSummary.importantRows.length ? { key: 'warn', icon: 'fa-star', label: `重要連絡 ${actionSummary.importantRows.length}件` } : null
         ].filter(Boolean);
 
@@ -1074,23 +1071,23 @@
                 <div style="display:grid; grid-template-columns: 1fr 1fr; gap:10px;">
                     <div class="card dashboard-metric-card dashboard-clickable" style="padding:10px; border-top:4px solid var(--primary); cursor:pointer;" onclick="app.openDashboardTimeHistory('plannedBundle')">
                         <div style="font-size:0.65rem; font-weight:800; color:var(--text-light); margin-bottom:4px;">定期・単発メンテ 合計</div>
-                        <div style="font-size:1.6rem; font-weight:900; color:var(--primary); line-height:1.2;">${periodicTime}<span style="font-size:0.8rem">分</span></div>
-                        <div style="font-size:0.65rem; margin-top:4px; opacity:0.8;">${history.filter(h=>this.isPlannedHistory(h)).length}件の実施履歴</div>
+                        <div style="font-size:1.6rem; font-weight:900; color:var(--primary); line-height:1.2;">${metricTime(times.planned)}</div>
+                        <div style="font-size:0.65rem; margin-top:4px; opacity:0.8;">${metricCount(times.planned, '実施履歴')}</div>
                     </div>
                     <div class="card dashboard-metric-card dashboard-clickable" style="padding:10px; border-top:4px solid var(--success); cursor:pointer;" onclick="app.openDashboardTimeHistory('sudden')">
                         <div style="font-size:0.65rem; font-weight:800; color:var(--text-light); margin-bottom:4px;">突発故障（生産停止）</div>
-                        <div style="font-size:1.6rem; font-weight:900; color:var(--success); line-height:1.2;">${suddenTime}<span style="font-size:0.8rem">分</span></div>
-                        <div style="font-size:0.65rem; margin-top:4px; opacity:0.8;">${suddenCount}件の停止トラブル</div>
+                        <div style="font-size:1.6rem; font-weight:900; color:var(--success); line-height:1.2;">${metricTime(times.sudden)}</div>
+                        <div style="font-size:0.65rem; margin-top:4px; opacity:0.8;">${metricCount(times.sudden, '停止トラブル')}</div>
                     </div>
                     <div class="card dashboard-metric-card dashboard-clickable" style="padding:10px; border-top:4px solid #f59e0b; cursor:pointer;" onclick="app.openDashboardTimeHistory('nonProductionStop')">
                         <div style="font-size:0.65rem; font-weight:800; color:var(--text-light); margin-bottom:4px;">非生産停止トラブル</div>
-                        <div style="font-size:1.6rem; font-weight:900; color:#d97706; line-height:1.2;">${nonProductionStopTime}<span style="font-size:0.8rem">分</span></div>
-                        <div style="font-size:0.65rem; margin-top:4px; opacity:0.8;">${nonProductionStopCount}件の非停止メンテ</div>
+                        <div style="font-size:1.6rem; font-weight:900; color:#d97706; line-height:1.2;">${metricTime(times.nonProductionStop)}</div>
+                        <div style="font-size:0.65rem; margin-top:4px; opacity:0.8;">${metricCount(times.nonProductionStop, '非停止メンテ')}</div>
                     </div>
                     <div class="card dashboard-metric-card dashboard-clickable" style="padding:10px; border-top:4px solid var(--danger); cursor:pointer;" onclick="app.openDashboardTimeHistory('dokatei')">
                         <div style="font-size:0.65rem; font-weight:800; color:var(--text-light); margin-bottom:4px;">ドカ停（重大）</div>
-                        <div style="font-size:1.6rem; font-weight:900; color:var(--danger); line-height:1.2;">${dokateiTime}<span style="font-size:0.8rem">分</span></div>
-                        <div style="font-size:0.65rem; margin-top:4px; opacity:0.8;">${dokateiCount}件の生産停止</div>
+                        <div style="font-size:1.6rem; font-weight:900; color:var(--danger); line-height:1.2;">${metricTime(times.dokatei)}</div>
+                        <div style="font-size:0.65rem; margin-top:4px; opacity:0.8;">${metricCount(times.dokatei, '生産停止')}</div>
                     </div>
                 </div>
             </div>
@@ -1098,7 +1095,7 @@
             <div class="card dashboard-card dashboard-chart-card" data-dashboard-card="chart" style="display:flex; flex-direction:column; align-items:center; justify-content:center; min-height: 220px; padding-top: 12px;">
                 <div style="width:100%; display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
                     <h4 style="margin:0;">時間・内容内訳 (%)</h4>
-                    <div style="display:flex; align-items:center; gap:8px;"><span class="dashboard-period-chip">${this.escapeHtml(periodLabel)}</span><div style="font-size:0.75rem; font-weight:800; color:var(--text-light)">合計: ${totalTime}分</div></div>
+                    <div style="display:flex; align-items:center; gap:8px;"><span class="dashboard-period-chip">${this.escapeHtml(periodLabel)}</span><div style="font-size:0.75rem; font-weight:800; color:var(--text-light)">${timeSummary}</div></div>
                 </div>
                 <div style="width:150px; height:150px; position:relative;">
                     <canvas id="dashboard-pie-chart"></canvas>
@@ -1267,7 +1264,7 @@
             data: {
                 labels: ['定期・単発', '突発(停止)', '非生産停止', 'ドカ停'],
                 datasets: [{
-                    data: [periodicTime, suddenTime, nonProductionStopTime, dokateiTime],
+                    data: timeTypes.map(type => times[type].minutes),
                     backgroundColor: ['#2563eb', '#10b981', '#f59e0b', '#ef4444'],
                     borderWidth: 0,
                     hoverOffset: 12

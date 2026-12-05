@@ -3,7 +3,7 @@
 <head>
     <meta name="referrer" content="strict-origin-when-cross-origin">
     <meta charset="UTF-8">
-    <meta name="maintenance-build" content="20261203-maintenance37">
+    <meta name="maintenance-build" content="20261205-maintenance61">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
     <meta http-equiv="Pragma" content="no-cache">
@@ -965,10 +965,10 @@
                         <button type="button" class="secondary-btn" onclick="app.clearVisiblePhotoManagerSelection()"><i class="fa-regular fa-square"></i> 絞り込み結果を解除</button>
                         <button type="button" class="secondary-btn" onclick="app.compressSelectedPhotoManagerImages()"><i class="fa-solid fa-compress"></i> 画像圧縮</button>
                         <button type="button" class="secondary-btn" onclick="app.autoTagSelectedPhotoManagerItems()" title="画像内の文字を読める場合はタグ化し、読めない場合はタイトル・写真名・メモからタグを作成"><i class="fa-solid fa-tags"></i> タグ自動作成</button>
-                        <button type="button" class="secondary-btn" onclick="app.exportPhotoManagerItems()" title="表示中または選択中の画像を出力します。5枚以上は1つのZIPファイルにまとめて出力します。"><i class="fa-solid fa-file-export"></i> &#20986;&#21147;</button>
+                        <button type="button" class="secondary-btn" onclick="app.exportPhotoManagerItems()" title="選択中の写真をすべて出力します。未選択の場合は絞り込み結果を出力します。複数枚はZIPにまとめます。"><i class="fa-solid fa-file-export"></i> 出力<span id="photo-manager-export-count"></span></button>
                         <button type="button" class="secondary-btn" onclick="app.openPhotoManagerTrashDialog()" title="削除した写真を一時保管したゴミ箱を開きます"><i class="fa-solid fa-trash-restore"></i> ゴミ箱</button>
                         <button type="button" class="danger-btn photo-manager-unused-delete-btn" onclick="app.deleteUnusedPhotoManagerLibraryItems()" title="どこからも使われていない取込画像を確認して削除します"><i class="fa-solid fa-broom"></i> 未使用削除</button>
-                        <button type="button" class="danger-btn" onclick="app.deleteSelectedPhotoManagerItems()" title="選択中の写真を削除します"><i class="fa-solid fa-trash-can"></i> 選択削除</button>
+                        <button type="button" class="danger-btn" onclick="app.deleteSelectedPhotoManagerItems()" title="絞り込み外も含め、選択中の写真を削除します"><i class="fa-solid fa-trash-can"></i> 選択削除<span id="photo-manager-delete-count"></span></button>
                     </div>
                     <div id="photo-manager-summary" class="photo-manager-summary"></div>
                     <div id="photo-manager-list" class="photo-manager-list"></div>
@@ -1247,42 +1247,42 @@
     <script src="assets/vendor/kuromoji/0.1.2/kuromoji.js"></script>
     <script src="assets/vendor/kuroshiro/1.2.0/kuroshiro.min.js"></script>
     <script src="assets/vendor/kuroshiro-analyzer-kuromoji/1.1.0/kuroshiro-analyzer-kuromoji.min.js"></script>
-    <script src="store.js?v=20261202-maintenance34"></script>
-    <script src="app.js?v=20261202-maintenance31"></script>
-    <script src="app-settings.js?v=20261129-dept3"></script>
-    <script src="app-todos.js?v=20261202-maintenance27"></script>
+    <script src="store.js?v=20261205-maintenance60"></script>
+    <script src="app.js?v=20261205-maintenance57"></script>
+    <script src="app-settings.js?v=20261205-maintenance59"></script>
+    <script src="app-todos.js?v=20261205-maintenance61"></script>
     <script src="app-shift-notebook-settings.js"></script>
-    <script src="app-calendar.js?v=20261202-maintenance34"></script>
-    <script src="app-calendar-details.js?v=20261202-maintenance33"></script>
+    <script src="app-calendar.js?v=20261205-maintenance58"></script>
+    <script src="app-calendar-details.js?v=20261205-maintenance58"></script>
     <script src="app-shift-notebook-editor.js?v=20261129-ledger6"></script>
-    <script src="app-calendar-support.js?v=20261202-maintenance34"></script>
-    <script src="app-departments.js?v=20261202-maintenance26"></script>
-    <script src="app-machines.js?v=20261202-maintenance32"></script>
-    <script src="app-maintenance-forms.js?v=20261202-maintenance34"></script>
-    <script src="app-history.js?v=20261202-maintenance31"></script>
-    <script src="app-analysis-dashboard.js?v=20261202-maintenance34"></script>
-    <script src="app-ranking-guides.js?v=20261202-maintenance34"></script>
+    <script src="app-calendar-support.js?v=20261205-maintenance59"></script>
+    <script src="app-departments.js?v=20261205-maintenance59"></script>
+    <script src="app-machines.js?v=20261205-maintenance59"></script>
+    <script src="app-maintenance-forms.js?v=20261205-maintenance60"></script>
+    <script src="app-history.js?v=20261205-maintenance61"></script>
+    <script src="app-analysis-dashboard.js?v=20261205-maintenance55"></script>
+    <script src="app-ranking-guides.js?v=20261205-maintenance61"></script>
     <script src="app-tips.js?v=20261115-five1"></script>
-    <script src="app-skills.js?v=20261202-maintenance33"></script>
+    <script src="app-skills.js?v=20261205-maintenance60"></script>
     <script src="app-outlook-assist.js?v=20261114-fix123"></script>
-    <script src="app-worktime.js?v=20261201-maintenance24"></script>
-    <script src="app-archives.js?v=20261202-maintenance34"></script>
-    <script src="app-hard-delete.js?v=20261201-maintenance21"></script>
-    <script src="app-persistence.js?v=20261129-dept3"></script>
-    <script src="app-csv.js?v=20261202-maintenance34"></script>
-    <script src="app-import-input.js?v=20261202-maintenance34"></script>
-    <script src="app-import-undo.js?v=20261130-maintenance20"></script>
-    <script src="app-import-review.js?v=20261202-maintenance34"></script>
-    <script src="app-misc-analysis.js?v=20261202-maintenance33"></script>
+    <script src="app-worktime.js?v=20261205-maintenance60"></script>
+    <script src="app-archives.js?v=20261205-maintenance60"></script>
+    <script src="app-hard-delete.js?v=20261205-maintenance59"></script>
+    <script src="app-persistence.js?v=20261204-maintenance48"></script>
+    <script src="app-csv.js?v=20261205-maintenance61"></script>
+    <script src="app-import-input.js?v=20261205-maintenance61"></script>
+    <script src="app-import-undo.js?v=20261205-maintenance58"></script>
+    <script src="app-import-review.js?v=20261205-maintenance61"></script>
+    <script src="app-misc-analysis.js?v=20261205-maintenance59"></script>
     <script src="assets/vendor/ffmpeg/0.11.6/ffmpeg.min.js"></script>
     <script src="app-dom-actions.js"></script>
-    <script src="app-edit-safety.js?v=20261201-maintenance24"></script>
-    <script src="app-equipment-workspace.js?v=20261202-maintenance34"></script>
-    <script src="app-record-assist.js?v=20261201-maintenance21"></script>
-    <script src="app-worktime-evidence.js?v=20261129-handover11"></script>
-    <script src="app-search-presets.js?v=20261115-accuracy6"></script>
+    <script src="app-edit-safety.js?v=20261205-maintenance58"></script>
+    <script src="app-equipment-workspace.js?v=20261205-maintenance59"></script>
+    <script src="app-record-assist.js?v=20261204-maintenance43"></script>
+    <script src="app-worktime-evidence.js?v=20261204-maintenance44"></script>
+    <script src="app-search-presets.js?v=20261205-maintenance57"></script>
     <script src="app-image-edit-workspace.js?v=20261124-palette2"></script>
-    <script src="app-boot.js?v=20261203-maintenance37"></script>
+    <script src="app-boot.js?v=20261205-maintenance61"></script>
 </body>
 </html>
 

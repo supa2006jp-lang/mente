@@ -26,6 +26,7 @@
             tasks: [],
             history: [],
             partsMaster: [],
+            workerCandidates: [],
             archivedWorkers: [],
             archivedTasks: [],
             archivedParts: [],
@@ -79,7 +80,7 @@
             return JSON.parse(JSON.stringify(store.getDepartmentBackupData(store.data.currentDepartmentId, active)));
         }
         if (mode === 'keep_machines') {
-            data.machines = JSON.parse(JSON.stringify(active.machines || [])).map(m => ({ ...m, deleted: false }));
+            data.machines = JSON.parse(JSON.stringify(active.machines || []));
             data.machineCategories = [...new Set([
                 ...(active.machineCategories || []),
                 ...(data.machines || []).map(m => m.category).filter(Boolean)
@@ -87,12 +88,9 @@
         } else if (mode === 'keep_categories') {
             data.machineCategories = [...(active.machineCategories || [])];
         } else if (mode === 'keep_workers') {
-            data.localTodoWorkers = this.getCurrentWorkerNames().map((name, index) => ({
-                id: `worker_${index + 1}`,
-                name
-            }));
-            if (data.localTodoWorkers.length === 0) {
-                data.localTodoWorkers = [{ id: 'default', name: '共通・未設定' }];
+            data.workerCandidates = this.getCurrentWorkerNames();
+            if (data.workerCandidates.length) {
+                data.localTodoWorkers = data.workerCandidates.map((name, index) => ({ id: `worker_${index + 1}`, name }));
             }
         }
         return data;
@@ -113,12 +111,14 @@
         const machineIds = new Set(machines.map(m => String(m.id)));
 
         const skillKeys = new Set();
-        const tasksById = new Map(tasks.map(task => [String(task.id), task]));
-        histories.filter(h => h.isFirstTime !== false && !h.hideFromSkillMap).forEach(h => {
-            skillKeys.add(this.getHistorySkillItem(h, tasksById).key);
+        const findTask = MaintenanceStore.scheduledTaskLookup(tasks);
+        histories.filter(h => (h.isManualGuide || h.isFirstTime !== false) && !h.hideFromSkillMap).forEach(h => {
+            skillKeys.add(String(this.getHistorySkillItem(h, findTask).key));
         });
         const manualSkills = active.manualSkills || [];
-        manualSkills.forEach(ms => skillKeys.add(ms.id));
+        for (const skill of manualSkills) {
+            if (skill?.id != null && skill.id !== '') skillKeys.add(String(skill.id));
+        }
 
         return {
             archivedMaintenanceTasks: (active.archivedMaintenanceTasks || []).filter(id => !taskIds.has(String(id))),
@@ -691,15 +691,19 @@
     getAdminManagementTabCounts(brokenReport = this.getBrokenDataReport()) {
         const active = store.activeData || {};
         const archivedSuggestionCount = Object.values(active.archivedSuggestions || {}).reduce((sum, list) => sum + (Array.isArray(list) ? list.length : 0), 0);
+        const restorable = (items, missing) => {
+            const ids = new Set((items || []).map(String));
+            for (const id of missing || []) ids.delete(String(id));
+            return ids.size;
+        };
         const archiveCount =
-            (store.getHistory({}) || []).map(h => (Array.isArray(h.workers) ? h.workers : [])).flat().filter(w => store.isWorkerArchived?.(w)).length
+            restorable(active.archivedWorkers, active.deletedWorkers)
             + (active.machines || []).filter(m => m.deleted).length
-            + (active.archivedMachineCategories || []).length
-            + (active.archivedTasks || []).length
-            + (active.archivedParts || []).length
-            + (active.archivedMaintenanceTasks || []).length
-            + (active.history || []).filter(h => h.isManualGuide).length
-            + (active.archivedGuides || []).length;
+            + restorable(active.archivedMachineCategories)
+            + restorable(active.archivedTasks, brokenReport.archivedTasks)
+            + restorable(active.archivedParts)
+            + store.getArchivedMaintenanceTaskEntries().filter(entry => entry.task).length
+            + restorable(active.archivedGuides, brokenReport.archivedGuides);
         const qualityChecks = typeof this.getHistoryQualityChecks === 'function' ? this.getHistoryQualityChecks() : [];
         const qualityCount = qualityChecks.reduce((sum, check) => sum + (check.groups ? check.groups.length : check.items.length), 0);
         return {
@@ -735,7 +739,7 @@
                 history: (initialDeptData.history || []).length,
                 parts: (initialDeptData.partsMaster || []).length,
                 categories: (initialDeptData.machineCategories || []).length,
-                workers: (initialDeptData.localTodoWorkers || []).length,
+                workers: store.getWorkers(initialDeptData).length,
                 memos: Object.keys(initialDeptData.memos || {}).length,
                 todos: (initialDeptData.localTodos || []).length,
                 skillEvaluations: skillEvalCount,
@@ -802,7 +806,7 @@
                     <div class="admin-preview-note">
                         <b>出力される内容</b>
                         <p>${preview.mode === 'keep_current_dept'
-                            ? '現在の部署に関係するデータとスキル評価だけを残します。別部署に紐づくスキル評価は含めません。'
+                            ? '現在の部署のデータとスキル評価、部署で使用しているブラウザー保存の動画・音声を含みます。'
                             : '選択した初期状態だけを含むJSONを作ります。スキル評価と手動スキルは空になります。'}</p>
                     </div>
                 </div>
@@ -811,26 +815,37 @@
             if (footer) {
                 footer.innerHTML = `
                     <button class="secondary-btn" onclick="app.closeModal()">キャンセル</button>
-                    <button class="primary-btn" onclick="app.confirmInitialDataExport()"><i class="fa-solid fa-download"></i> この内容で出力</button>
+                    <button id="initial-data-export-confirm" class="primary-btn" onclick="app.confirmInitialDataExport()"><i class="fa-solid fa-download"></i> この内容で出力</button>
                 `;
             }
         });
     }
 
-    confirmInitialDataExport() {
+    async confirmInitialDataExport() {
+        if (this._initialDataExportInProgress) return;
         const preview = this.pendingInitialDataPreview || this.getInitialDataPreview(document.getElementById('initial-json-mode')?.value || 'empty');
+        const button = document.getElementById('initial-data-export-confirm');
+        this._initialDataExportInProgress = true;
+        if (button) button.disabled = true;
         try {
             const payload = this.buildInitialDataPayload(preview);
             store.assertNoUnresolvedDurableImages?.(payload);
+            const json = preview.mode === 'keep_current_dept'
+                ? await this.buildCompleteBackupJson(payload, { referencedOnly: true })
+                : JSON.stringify(payload, null, 2);
+            if (button && !button.isConnected) return;
             this.downloadJsonText(
                 `maintenance_initial_${preview.modeInfo.key}_${this.getLocalDateString()}.json`,
-                JSON.stringify(payload, null, 2),
+                json,
                 '初期化用JSONを出力しました'
             );
             this.pendingInitialDataPreview = null;
             this.closeModal();
         } catch (error) {
-            alert(`初期化用JSONを出力できませんでした。${error?.message || '画像の保存状態を確認してください。'}`);
+            alert(`初期化用JSONを出力できませんでした。${error?.message || 'メディアの保存状態を確認してください。'}`);
+        } finally {
+            if (button) button.disabled = false;
+            this._initialDataExportInProgress = false;
         }
     }
 
@@ -975,12 +990,14 @@
     }
 
     renderWorkerMaintenanceModal() {
-        const allWorkers = store.getWorkers();
+        const allWorkers = [...new Set([...store.getWorkers(), ...(store.activeData.archivedWorkers || [])])]
+            .filter(name => !store.isWorkerDeleted(name)).sort((a, b) => a.localeCompare(b, 'ja'));
 
         this.openModal('workers-maint', '管理画面', () => {
             const body = document.getElementById('modal-content');
             if (!body) return;
             const brokenReport = this.getBrokenDataReport();
+            const archivedMaintenance = store.getArchivedMaintenanceTaskEntries();
             const autoFixCount = brokenReport.archivedMaintenanceTasks.length + brokenReport.archivedGuides.length + brokenReport.archivedTasks.length;
             const brokenTotal = this.getBrokenDataCount(brokenReport);
             const safetySummary = this.getAdminSafetySummary(brokenReport);
@@ -1238,22 +1255,22 @@
                                     </tr>
                                 </thead>
                                 <tbody>
-                                    ${(store.activeData.archivedMaintenanceTasks || []).length === 0 ? '<tr><td colspan="2" style="text-align:center; padding:20px; color:var(--text-light);">アーカイブされた周期設定はありません</td></tr>' : store.activeData.archivedMaintenanceTasks.map(id => {
-                                        const task = store.activeData.tasks.find(t => String(t.id) === String(id));
-                                        const machine = task ? store.getMachines(true).find(m => m.id === task.machineId) : null;
+                                    ${archivedMaintenance.length === 0 ? '<tr><td colspan="2" style="text-align:center; padding:20px; color:var(--text-light);">アーカイブされた周期設定はありません</td></tr>' : archivedMaintenance.map(({ id, task }) => {
+                                        const machine = task ? store.getMachines(true).find(m => String(m.id) === String(task.machineId)) : null;
                                         const label = task ? `${machine ? machine.name : '不明な機械'} / ${task.content}` : `データ消失 (ID: ${id})`;
                                         const safeId = this.escapeHtml(this.escapeJs(id));
+                                        const owner = this.escapeHtml(this.escapeJs(task?.machineId ?? ''));
                                         const safeLabel = this.escapeHtml(this.escapeJs(label));
                                         return `
                                             <tr>
                                                 <td style="font-size:0.8rem; font-weight:700; ${task ? '' : 'color:var(--danger);'}">${this.escapeHtml(label)}</td>
                                                 <td style="display:flex; gap:6px;">
                                                     ${task ? `
-                                                        <button class="secondary-btn" style="padding:4px 10px; font-size:0.75rem;" onclick="app.toggleMaintenanceTaskArchive('${safeId}')">
+                                                        <button class="secondary-btn" style="padding:4px 10px; font-size:0.75rem;" onclick="app.toggleMaintenanceTaskArchive('${safeId}', '${owner}')">
                                                             復元
                                                         </button>
                                                     ` : ''}
-                                                    <button class="${task ? 'icon-btn' : 'danger-btn'}" style="color:var(--danger); ${task ? 'padding:4px;' : 'padding:4px 10px;'} font-size:0.75rem;" title="${task ? '完全削除' : '壊れた参照を削除'}" onclick="app.hardDeleteMaintenanceTask('${safeId}', '${safeLabel}')">
+                                                    <button class="${task ? 'icon-btn' : 'danger-btn'}" style="color:var(--danger); ${task ? 'padding:4px;' : 'padding:4px 10px;'} font-size:0.75rem;" title="${task ? '完全削除' : '壊れた参照を削除'}" onclick="app.hardDeleteMaintenanceTask('${safeId}', '${safeLabel}', undefined, '${owner}')">
                                                         ${task ? '' : '参照削除 '}
                                                         <i class="fa-solid fa-trash-can"></i>
                                                     </button>
@@ -1519,14 +1536,15 @@
 
     getArchivedSkillLabel(key) {
         const dept = store.activeData;
-        return (dept.tasks || []).find(task => task.skillKey === key)?.content
-            || (dept.history || []).find(h => h.skillKey === key)?.taskContent
-            || (dept.manualSkills || []).find(skill => skill.id === key)?.label
-            || key.split('__').slice(1).join('__') || key;
+        const id = String(key);
+        return (dept.tasks || []).find(task => task.skillKey != null && String(task.skillKey) === id)?.content
+            || (dept.history || []).find(h => h.skillKey != null && String(h.skillKey) === id)?.taskContent
+            || (dept.manualSkills || []).find(skill => String(skill.id) === id)?.label
+            || id.split('__').slice(1).join('__') || id;
     }
 
     toggleTaskArchive(tk) {
-        const wasArchived = (store.activeData.archivedTasks || []).includes(tk);
+        const wasArchived = store.isTaskArchived(tk);
         store.toggleTaskArchive(tk);
         const label = this.getArchivedSkillLabel(tk);
         this.recordAdminOperationLog(wasArchived ? 'restore' : 'archive', wasArchived ? 'スキル項目を復元' : 'スキル項目をアーカイブ', label, { tab: 'archive', search: label });
@@ -1534,8 +1552,8 @@
         this.renderWorkers();
     }
 
-    toggleArchivedSuggestion(kind, value) {
-        store.toggleArchivedSuggestion(kind, value);
+    async toggleArchivedSuggestion(kind, value) {
+        if (!await this.setSuggestionHidden(kind, value, false)) return;
         this.recordAdminOperationLog('restore', 'サジェストを表示に戻す', value, { tab: 'suggest', search: value });
         this.renderWorkerMaintenanceModal();
     }
@@ -1557,9 +1575,9 @@
         }
     }
 
-    archiveMaintenanceTask(id, content) {
+    archiveMaintenanceTask(id, content, machineId) {
         if (confirm(`周期設定「${content}」をアーカイブしますか？\n（メイン画面やカレンダーから非表示になります。管理画面から復元可能です）`)) {
-            store.toggleMaintenanceTaskArchive(id);
+            store.toggleMaintenanceTaskArchive(id, machineId);
             this.recordAdminOperationLog('archive', '周期設定をアーカイブ', content, { tab: 'archive', search: content });
             this.closeModal(); // Close Machine Edit Modal
             this.renderMachines();
@@ -1568,22 +1586,28 @@
         }
     }
 
-    deleteMaintenanceTaskFromMachineModal(id, content, btn) {
+    deleteMaintenanceTaskFromMachineModal(id, content, btn, machineId) {
         if (!confirm(`周期設定「${content}」を削除しますか？\nアーカイブには送らず、メンテ設定画面から削除します。\n完了済みのカレンダー履歴は残ります。周期0日の未完了予定はカレンダーに残ります。`)) return;
 
-        store.softDeleteMaintenanceTask(id);
-        this.recordAdminOperationLog('delete', '周期設定を削除', content, { tab: 'archive', search: content });
-        const row = btn?.closest('.task-row');
-        if (row) row.remove();
-        this.updateDataLists();
-        this.renderMachines();
-        this.renderCalendar();
+        const form = btn?.closest('#machine-form');
+        const departmentId = String(form?.dataset.departmentId ?? store.data.currentDepartmentId);
+        const owner = machineId ?? form?.querySelector('#f-machine-id')?.value;
+        return this.commitFormEdit(document.getElementById('modal-container'), () => {
+            if (departmentId !== String(store.data.currentDepartmentId)) throw new Error('元の部署で機械を開き直してください。');
+            store.softDeleteMaintenanceTask(id, owner);
+        }, () => {
+            btn?.closest('.task-row')?.remove();
+            this.recordAdminOperationLog('delete', '周期設定を削除', content, { tab: 'archive', search: content });
+            this.updateDataLists();
+            this.renderMachines();
+            this.renderCalendar();
+        });
     }
 
-    toggleMaintenanceTaskArchive(id) {
-        const task = store.activeData.tasks.find(t => String(t.id) === String(id));
-        const wasArchived = store.isMaintenanceTaskArchived(id);
-        store.toggleMaintenanceTaskArchive(id);
+    toggleMaintenanceTaskArchive(id, machineId) {
+        const { task } = store.getMaintenanceTaskSelection(id, machineId);
+        const wasArchived = store.isMaintenanceTaskArchived(id, task);
+        store.toggleMaintenanceTaskArchive(id, machineId);
         this.recordAdminOperationLog(wasArchived ? 'restore' : 'archive', wasArchived ? '周期設定を復元' : '周期設定をアーカイブ', task?.content || id, { tab: 'archive', search: task?.content || id });
         this.renderWorkerMaintenanceModal();
         this.renderMachines();

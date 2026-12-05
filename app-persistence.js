@@ -15,7 +15,7 @@
         };
         for (const [deptId, dept] of Object.entries(data?.deptData || {})) {
             for (const video of dept?.photoManagerVideos || []) {
-                if (video?.id && !video.sourceType) keys.add(`video:${deptId}:${String(video.id)}`);
+                if (video?.id != null && video.id !== '' && !video.sourceType) keys.add(`video:${deptId}:${String(video.id)}`);
             }
             visit(dept);
         }
@@ -56,15 +56,17 @@
         return chunks.join('');
     }
 
-    async collectCompleteBackupMediaEntries(dataSnapshot = store.data) {
-        if (typeof store.listMediaEntries !== 'function' || typeof store.loadMediaBlob !== 'function') {
-            if (this.hasSeparateMediaReferences(dataSnapshot)) throw new Error('音声・動画の保存領域を確認できません。');
+    async collectCompleteBackupMediaEntries(dataSnapshot = store.data, { referencedOnly = false } = {}) {
+        const referenceKeys = this.getSeparateMediaReferenceKeys(dataSnapshot);
+        if (referencedOnly && !referenceKeys.size) return [];
+        if (typeof store.loadMediaBlob !== 'function' || (!referencedOnly && typeof store.listMediaEntries !== 'function')) {
+            if (referenceKeys.size) throw new Error('音声・動画の保存領域を確認できません。');
             return [];
         }
-        if (!store.db && this.hasSeparateMediaReferences(dataSnapshot)) {
+        if (!store.db && referenceKeys.size) {
             throw new Error('別保存の音声・動画領域を開けないため、完全バックアップを作成できません。保存状態を確認してください。');
         }
-        const descriptors = await store.listMediaEntries();
+        const descriptors = referencedOnly ? Array.from(referenceKeys, key => ({ key })) : await store.listMediaEntries();
         const entries = [];
         for (const item of descriptors || []) {
             const key = String(item?.key || '');
@@ -80,18 +82,17 @@
             });
         }
         const present = new Set(entries.map(entry => entry.key));
-        const missing = [...this.getSeparateMediaReferenceKeys(dataSnapshot)].filter(key => !present.has(key));
+        const missing = [...referenceKeys].filter(key => !present.has(key));
         if (missing.length) {
             throw new Error(`参照中の音声・動画 ${missing.length}件が保存領域に見つかりません。完全バックアップを作成できません。`);
         }
         return entries;
     }
 
-    async buildCompleteBackupJson(jsonText) {
-        const payload = JSON.parse(jsonText);
-        const entries = await this.collectCompleteBackupMediaEntries(payload.mainData || payload);
-        payload.embeddedMedia = { version: 1, entries };
-        return JSON.stringify(payload);
+    async buildCompleteBackupJson(data, options) {
+        const payload = typeof data === 'string' ? JSON.parse(data) : data;
+        const entries = await this.collectCompleteBackupMediaEntries(payload.mainData || payload, options);
+        return JSON.stringify({ ...payload, embeddedMedia: { version: 1, entries } });
     }
 
     inspectEmbeddedMedia(manifest) {
@@ -236,7 +237,7 @@
             history: (dept.history || []).length,
             parts: (dept.partsMaster || []).length,
             categories: (dept.machineCategories || []).length,
-            workers: (dept.localTodoWorkers || []).length,
+            workers: store.getWorkers(dept).length,
             memos: Object.keys(dept.memos || {}).length,
             todos: (dept.localTodos || []).length,
             skillEvaluations: skillEvalCount,

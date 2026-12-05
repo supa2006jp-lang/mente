@@ -81,7 +81,7 @@ class MaintenanceStore {
     getStoredDataSummary(data, source, key = this.STORAGE_KEY) {
         const fields = [
             'machines', 'tasks', 'history', 'manualGuideDrafts', 'partsMaster', 'partStockMovements',
-            'archivedWorkers', 'deletedWorkers', 'archivedTasks', 'deletedSkillKeys', 'archivedParts', 'deletedPartKeys', 'archivedMaintenanceTasks', 'archivedGuides',
+            'workerCandidates', 'archivedWorkers', 'deletedWorkers', 'archivedTasks', 'deletedSkillKeys', 'archivedParts', 'deletedPartKeys', 'archivedMaintenanceTasks', 'archivedGuides',
             'machineCategories', 'archivedMachineCategories', 'tipsNotes',
             'localTodos', 'localTodoLogs', 'historyImportLogs', 'shiftNotebookGroupPresets',
             'photoManagerLibrary', 'photoManagerVideos', 'photoManagerAudios', 'manualSkills'
@@ -422,7 +422,7 @@ class MaintenanceStore {
         const issues = [];
         const arrayFields = [
             'machines', 'tasks', 'history', 'manualGuideDrafts', 'partsMaster', 'partStockMovements',
-            'archivedWorkers', 'deletedWorkers', 'archivedTasks', 'deletedSkillKeys', 'archivedParts', 'deletedPartKeys', 'archivedMaintenanceTasks',
+            'workerCandidates', 'archivedWorkers', 'deletedWorkers', 'archivedTasks', 'deletedSkillKeys', 'archivedParts', 'deletedPartKeys', 'archivedMaintenanceTasks',
             'archivedGuides', 'machineCategories', 'archivedMachineCategories', 'tipsNotes',
             'localTodos', 'localTodoWorkers', 'localTodoPastWorkers', 'localTodoLogs', 'historyImportLogs',
             'shiftNotebookGroupPresets', 'shiftNotebookMemberOrder', 'shiftNotebookTags',
@@ -501,7 +501,7 @@ class MaintenanceStore {
         const repaired = this.cloneStoredData(data);
         const arrays = [
             'machines', 'tasks', 'history', 'manualGuideDrafts', 'partsMaster', 'partStockMovements',
-            'archivedWorkers', 'deletedWorkers', 'archivedTasks', 'deletedSkillKeys', 'archivedParts', 'deletedPartKeys', 'archivedMaintenanceTasks',
+            'workerCandidates', 'archivedWorkers', 'deletedWorkers', 'archivedTasks', 'deletedSkillKeys', 'archivedParts', 'deletedPartKeys', 'archivedMaintenanceTasks',
             'archivedGuides', 'machineCategories', 'archivedMachineCategories', 'tipsNotes',
             'localTodos', 'localTodoWorkers', 'localTodoPastWorkers', 'localTodoLogs', 'historyImportLogs',
             'shiftNotebookGroupPresets', 'shiftNotebookMemberOrder', 'shiftNotebookTags',
@@ -573,6 +573,7 @@ class MaintenanceStore {
                 history: parsed.history || [],
                 manualGuideDrafts: parsed.manualGuideDrafts || [],
                 partsMaster: parsed.partsMaster || [],
+                workerCandidates: parsed.workerCandidates || [],
                 archivedWorkers: parsed.archivedWorkers || [],
                 deletedWorkers: parsed.deletedWorkers || [],
                 archivedTasks: parsed.archivedTasks || [],
@@ -649,6 +650,7 @@ class MaintenanceStore {
             MaintenanceStore.repairRescheduledOneOffs(d);
             if (!d.partsMaster) d.partsMaster = [];
             if (!Array.isArray(d.partStockMovements)) d.partStockMovements = [];
+            d.workerCandidates ??= MaintenanceStore.getRetainedWorkerCandidates(d);
             if (!d.archivedWorkers) d.archivedWorkers = [];
             if (!d.archivedTasks) d.archivedTasks = [];
             if (!d.archivedParts) d.archivedParts = [];
@@ -866,7 +868,9 @@ class MaintenanceStore {
             const scale = (key, factor) => {
                 if (item[key] == null || String(item[key]).trim() === '') return;
                 const value = Number(item[key]);
-                if (Number.isFinite(value) && Number.isFinite(value * factor)) item[key] = value * factor;
+                if (Number.isFinite(value) && Number.isFinite(value * factor)) {
+                    item[key] = factor === 1000 ? MaintenanceStore.scalePartMeasurement(value, factor) : value * factor;
+                }
             };
             if (kind === 'movement') ['quantity', 'delta', 'before', 'after'].forEach(key => scale(key, 1000));
             else {
@@ -1307,17 +1311,21 @@ class MaintenanceStore {
                 entry.snapshot.settings = { ...(entry.snapshot.settings || {}), lastSuccessfulSaveAt: savedAt };
                 this.notifySaveStatus('saving', entry.backend, { revision: entry.revision });
                 try {
+                    if (entry.stagedChange) {
+                        entry.stagedChange.validate(entry.dataRef);
+                        entry.stagedChange.apply(entry.snapshot);
+                        this.assertValidSaveSnapshot(entry.snapshot);
+                    }
                     await this.writeSaveSnapshot(entry.snapshot, entry.backend);
                     this.lastSuccessfulSaveAt = savedAt;
                     if (this.data === entry.dataRef) {
                         this.data.settings = { ...(this.data.settings || {}), lastSuccessfulSaveAt: savedAt };
-                        if (entry.departmentChange) {
-                            this.applyDepartmentSelection(this.data, entry.departmentChange);
-                            // Autosaves queued during the write still contain the previous department.
+                        if (entry.stagedChange) {
+                            entry.stagedChange.apply(this.data);
+                            // Queued snapshots were taken before this change became durable.
                             for (const pending of this._saveQueue) {
                                 if (pending.dataRef !== entry.dataRef) continue;
-                                this.applyDepartmentSelection(pending.snapshot, entry.departmentChange);
-                                if (pending.departmentChange) pending.snapshot.currentDepartmentId = pending.departmentChange.id;
+                                entry.stagedChange.apply(pending.snapshot);
                             }
                         }
                     }
@@ -1407,7 +1415,29 @@ class MaintenanceStore {
         }
     }
 
-    applyDepartmentSelection(state, { id, name }) {
+    hasDepartmentName(name, exceptId = null, departments = this.data.departments) {
+        return departments.some(dept => (exceptId == null || String(dept.id) !== String(exceptId)) && String(dept.name ?? '').trim() === name.trim());
+    }
+
+    validateDepartmentChange(state, { id, name, type, previousName }) {
+        const exists = state.departments.find(dept => String(dept.id) === String(id));
+        if (type === 'rename') {
+            if (!exists || exists.name !== previousName) throw new Error('部署名が変更されたか、部署が削除されました。一覧を開き直してください。');
+            if (!name?.trim()) throw new Error('部署名を入力してください。');
+            if (this.hasDepartmentName(name, id, state.departments)) throw new Error('同じ名前の部署が既にあります。');
+            return;
+        }
+        if (!name && !exists) throw new Error('切替先の部署が見つかりません。');
+        if (name && exists) throw new Error('部署IDが重複しました。もう一度作成してください。');
+        if (name && this.hasDepartmentName(name, null, state.departments)) throw new Error('同じ名前の部署が既にあります。');
+    }
+
+    applyDepartmentChange(state, { id, name, type }) {
+        if (type === 'rename') {
+            const department = state.departments.find(dept => String(dept.id) === String(id));
+            if (department) department.name = name;
+            return;
+        }
         if (name && !state.departments.some(dept => dept.id === id)) {
             state.departments.push({ id, name });
             state.deptData[id] = {
@@ -1418,11 +1448,27 @@ class MaintenanceStore {
         state.currentDepartmentId = id;
     }
 
+    assertValidSaveSnapshot(snapshot) {
+        const issues = this.getStoredDataShapeIssues(snapshot);
+        if (!issues.length) return;
+        const details = issues.slice(0, 3).join('、');
+        const remaining = issues.length > 3 ? `（ほか${issues.length - 3}件）` : '';
+        const error = new Error(`保存データの形式に問題があります: ${details}${remaining}。保存を中止しました。`);
+        error.code = 'INVALID_SAVE_SHAPE';
+        error.issues = issues;
+        throw error;
+    }
+
     save(options = {}) {
+        const department = options.departmentChange;
+        const stagedChange = department ? {
+            validate: state => this.validateDepartmentChange(state, department),
+            apply: state => this.applyDepartmentChange(state, department)
+        } : options.stagedChange;
         // Existing synchronous mutators may request saves during a form edit.
         // The caller of runAtomicSaveBatch observes the single final result.
         if (this._atomicSaveBatch) {
-            if (options.departmentChange) return Promise.reject(new Error('保存中です。完了してから部署を切り替えてください。'));
+            if (stagedChange) return Promise.reject(new Error('保存中です。完了してからもう一度お試しください。'));
             return Promise.resolve();
         }
         const backend = this.getActiveSaveBackend();
@@ -1432,29 +1478,16 @@ class MaintenanceStore {
         try {
             if (this._rejectedSaveDataRefs.has(dataRef)) throw new Error('失敗した取込データは保存できません。');
             snapshot = this.cloneSaveSnapshot();
-            if (options.departmentChange) {
-                const { id, name } = options.departmentChange;
-                const exists = snapshot.departments.some(dept => String(dept.id) === String(id));
-                if (!name && !exists) throw new Error('切替先の部署が見つかりません。');
-                if (name && exists) throw new Error('部署IDが重複しました。もう一度作成してください。');
-                this.applyDepartmentSelection(snapshot, options.departmentChange);
-            }
-            const issues = this.getStoredDataShapeIssues(snapshot);
-            if (issues.length) {
-                const details = issues.slice(0, 3).join('、');
-                const remaining = issues.length > 3 ? `（ほか${issues.length - 3}件）` : '';
-                const error = new Error(`保存データの形式に問題があります: ${details}${remaining}。保存を中止しました。`);
-                error.code = 'INVALID_SAVE_SHAPE';
-                error.issues = issues;
-                throw error;
-            }
+            // Apply staged edits in queue order, so later snapshots include earlier committed edits first.
+            if (stagedChange) stagedChange.validate(snapshot);
+            else this.assertValidSaveSnapshot(snapshot);
         } catch (error) {
             this.notifySaveStatus('error', backend, { error, revision });
             return Promise.reject(error);
         }
         return new Promise((resolve, reject) => {
             const last = this._saveQueue[this._saveQueue.length - 1];
-            if (last && last.backend === backend && last.dataRef === dataRef && !last.departmentChange && !options.departmentChange) {
+            if (last && last.backend === backend && last.dataRef === dataRef && !last.stagedChange && !stagedChange) {
                 last.snapshot = snapshot;
                 last.revision = revision;
                 last.importTransaction ||= !!options.importTransaction;
@@ -1462,7 +1495,7 @@ class MaintenanceStore {
                 last.waiters.push({ resolve, reject });
             } else {
                 this._saveQueue.push({
-                    backend, dataRef, snapshot, revision, departmentChange: options.departmentChange,
+                    backend, dataRef, snapshot, revision, stagedChange,
                     importTransaction: !!options.importTransaction,
                     discardQueuedOnFailure: !!options.discardQueuedOnFailure,
                     waiters: [{ resolve, reject }]
@@ -1813,8 +1846,20 @@ class MaintenanceStore {
             .sort((left, right) => String(right.occurredAt || right.date || '').localeCompare(String(left.occurredAt || left.date || '')));
     }
 
+    static isHistoryUsageMovement(record, move) {
+        if (String(move.sourceId) !== String(record.id)) return false;
+        if (move.source !== 'maintenance' && move.source !== 'maintenance-edit') return false;
+        if (!record.importBatchId) return !move.importBatchId;
+        // A CSV addition records historical use without issuing stock. Only later edits can change its balance.
+        if (move.source !== 'maintenance-edit') return false;
+        if (move.importBatchId) return move.importBatchId === record.importBatchId;
+        if (record.stockTracking === 'import-batch') return false;
+        // Earlier imports and their untagged edits used the same history ID across reimports.
+        return !(record.createdAt && move.occurredAt && new Date(move.occurredAt) < new Date(record.createdAt));
+    }
+
     recordPartStockMovement(master, delta, before, after, options = {}) {
-        const amount = Math.round(Math.abs(Number(delta) || 0) * 1000) / 1000;
+        const amount = Math.abs(Number(delta) || 0);
         if (!master || amount <= 0) return null;
         if (!Array.isArray(this.activeData.partStockMovements)) this.activeData.partStockMovements = [];
         const occurredAt = options.occurredAt || new Date().toISOString();
@@ -1824,9 +1869,9 @@ class MaintenanceStore {
             partModel: master.model || '',
             type: Number(delta) > 0 ? 'in' : 'out',
             quantity: amount,
-            delta: Math.round((Number(delta) || 0) * 1000) / 1000,
-            before: Math.round((Number(before) || 0) * 1000) / 1000,
-            after: Math.round((Number(after) || 0) * 1000) / 1000,
+            delta: Number(delta),
+            before: Number(before) || 0,
+            after: Number(after) || 0,
             unit: options.unit || master.unit || '個',
             reason: String(options.reason || (Number(delta) > 0 ? '入庫' : '出庫')).slice(0, 100),
             source: String(options.source || 'manual'),
@@ -1834,6 +1879,10 @@ class MaintenanceStore {
             date: String(options.date || '').slice(0, 10),
             occurredAt
         };
+        if (movement.source === 'maintenance-edit') {
+            const owner = this.activeData.history?.find(record => String(record.id) === movement.sourceId);
+            if (owner?.importBatchId) movement.importBatchId = owner.importBatchId;
+        }
         this.activeData.partStockMovements.push(movement);
         return movement;
     }
@@ -1846,7 +1895,7 @@ class MaintenanceStore {
         const delta = restoring ? -quantity : quantity;
         if (mode === 'sum') {
             const before = Number(target.stock || 0);
-            target.stock = Number((before + delta).toFixed(3));
+            target.stock = MaintenanceStore.addStockQuantities(before, delta);
             this.recordPartStockMovement(target, delta, before, target.stock, { ...options, reason: `${action}（${alias.name} の在庫を移動）` });
         }
         const reason = mode === 'sum' ? '正式カードとの在庫移動' : '二重登録分の調整';
@@ -1861,9 +1910,10 @@ class MaintenanceStore {
         const sourceId = this.generateId();
         const detail = { canonical: { name: target.name, model: target.model }, deletedParts: [], stockModes: [], inheritedAliases: [] };
         const reconcile = part => {
-            const balance = this.getPartStockMovements(part.name, part.model).reduce((sum, move) => sum + Number(move.delta || 0), 0);
+            const balance = this.getPartStockMovements(part.name, part.model).reduce((sum, move) =>
+                MaintenanceStore.addStockQuantities(sum, MaintenanceStore.stockQuantity(part, Number(move.delta) || 0, move.unit)), 0);
             const stock = Number(part.stock || 0);
-            this.recordPartStockMovement(part, stock - balance, balance, stock, {
+            this.recordPartStockMovement(part, MaintenanceStore.addStockQuantities(stock, -balance), balance, stock, {
                 source: 'alias-balance', sourceId, date: MaintenanceStore.toLocalDateString(), reason: '名寄せ前の帳簿残高を登録'
             });
         };
@@ -1897,10 +1947,49 @@ class MaintenanceStore {
         return detail;
     }
 
-    restorePartAliasCards(detail) {
+    getPartAliasRestorePlan(detail) {
+        const canonical = detail.canonical;
+        const target = this.activeData.partsMaster.find(part => part.name === canonical?.name && (part.model || '') === (canonical?.model || ''));
+        const stock = Number(target?.stock ?? 0);
+        const parts = [];
+        let remaining = stock;
+        for (const [index, part] of detail.deletedParts.entries()) {
+            if (detail.stockModes?.[index] !== 'sum') continue;
+            if (!target || (target.unit || '個') !== (part.unit || '個') || !Number.isFinite(stock) || stock < 0) {
+                throw new Error('正式カードの現在庫と管理単位を確認してください。');
+            }
+            const original = Number(part.stock ?? 0);
+            if (!Number.isFinite(original)) throw new Error('統合時の在庫数を確認してください。');
+            const maximum = Math.max(0, original);
+            const quantity = Math.min(maximum, remaining);
+            parts.push({ index, part, original, maximum, quantity });
+            remaining = MaintenanceStore.addStockQuantities(remaining, -quantity);
+        }
+        return { target, stock, parts, needsAllocation: parts.some(item => item.quantity !== item.original) };
+    }
+
+    restorePartAliasCards(detail, allocation = null) {
+        const { target, stock, parts, needsAllocation } = this.getPartAliasRestorePlan(detail);
+        if (needsAllocation && !allocation) throw new Error('現在庫の範囲で復元する数量を指定してください。');
+        if (allocation && (allocation.stock !== stock || !Array.isArray(allocation.quantities) || allocation.quantities.length !== parts.length)) {
+            throw new Error('復元対象または現在庫が変わりました。振り分けを確認してください。');
+        }
+        const quantities = new Map();
+        let total = 0;
+        for (const [position, item] of parts.entries()) {
+            const qty = allocation ? allocation.quantities[position] : item.quantity;
+            if (!Number.isFinite(qty) || qty < 0 || qty > item.maximum) {
+                throw new Error('復元数量は統合時の数量の範囲で指定してください。');
+            }
+            if (MaintenanceStore.stockInputStep(item.part.unit) !== 'any' && Number(qty.toFixed(3)) !== qty) {
+                throw new Error('復元数量は小数第3位までで指定してください。');
+            }
+            quantities.set(item.index, qty);
+            total = MaintenanceStore.addStockQuantities(total, qty);
+        }
+        if (parts.length && total > stock) throw new Error('復元数量の合計が現在庫を超えています。');
         const masters = this.activeData.partsMaster;
         const same = (a, b) => a.name === b.name && (a.model || '') === (b.model || '');
-        const target = masters.find(part => same(part, detail.canonical || {}));
         const sourceId = this.generateId();
         let restored = 0;
         for (const [index, alias] of detail.deletedParts.entries()) {
@@ -1909,11 +1998,13 @@ class MaintenanceStore {
                 if (mode) throw new Error('同じ部品カードが既に存在します。在庫を確認してください。');
                 continue;
             }
+            const restoredPart = this.cloneStoredData(alias);
+            if (quantities.has(index)) restoredPart.stock = quantities.get(index);
             if (mode) {
                 if (!target || (target.unit || '個') !== (alias.unit || '個')) throw new Error('正式カードの在庫と管理単位を確認してください。');
-                this.applyAliasStockMovement(target, alias, mode, true, sourceId);
+                this.applyAliasStockMovement(target, restoredPart, mode, true, sourceId);
             }
-            masters.push(this.cloneStoredData(alias));
+            masters.push(restoredPart);
             restored++;
         }
         if (target && detail.inheritedAliases?.length) {
@@ -1926,11 +2017,20 @@ class MaintenanceStore {
         return restored;
     }
 
+    getPartSubstituteTargetError(name, model) {
+        if (!name || !model || !this.isPartRetired(name, model)) return '';
+        const target = this.getPartMaster(name, model);
+        if (target) return `「${target.name} [${target.model}]」はアーカイブ済みです。管理画面で部品を復元してから型番を切り替えてください。`;
+        return `「${name} [${model}]」は削除済みです。使用する部品カードを登録してから型番を切り替えてください。`;
+    }
+
     setPartSubstitute(name, model, updates, transferQuantity = 0) {
         const source = this.getPartMaster(name, model) || { name, model, stock: 0, unit: '個' };
         const newName = String(updates.name || '').trim();
         const newModel = String(updates.model || '').trim();
         if (!newName || !newModel) throw new Error('新しい部品名と型番を入力してください。');
+        const targetError = this.getPartSubstituteTargetError(newName, newModel);
+        if (targetError) throw new Error(targetError);
         let target = this.getPartMaster(newName, newModel);
         if (target === source || (MaintenanceStore.toHalfWidthLower(newName) === MaintenanceStore.toHalfWidthLower(String(source.name || ''))
             && MaintenanceStore.toHalfWidthLower(newModel) === MaintenanceStore.toHalfWidthLower(String(source.model || '')))) {
@@ -1946,11 +2046,13 @@ class MaintenanceStore {
         }
         const amount = Number(transferQuantity);
         const before = Number(source.stock ?? 0);
-        if (!Number.isFinite(amount) || amount < 0 || Number(amount.toFixed(3)) !== amount
-            || !Number.isFinite(before) || amount > Math.max(0, before)) {
-            throw new Error('移す数量は旧型番の在庫の範囲で、小数第3位までで入力してください。');
-        }
         const unit = source.unit || '個';
+        if (!Number.isFinite(amount) || amount < 0 || !Number.isFinite(before) || amount > Math.max(0, before)) {
+            throw new Error('移す数量は旧型番の在庫の範囲で入力してください。');
+        }
+        if (MaintenanceStore.stockInputStep(unit) !== 'any' && Number(amount.toFixed(3)) !== amount) {
+            throw new Error('移す数量は小数第3位までで入力してください。');
+        }
         if (amount > 0 && target && (target.unit || '個') !== unit) throw new Error('在庫を移すには、新旧の管理単位をそろえてください。');
         const targetBefore = Number(target?.stock ?? 0);
         if (!Number.isFinite(targetBefore)) throw new Error('新型番の在庫数を確認してください。');
@@ -1974,8 +2076,8 @@ class MaintenanceStore {
         const keepSourceAlert = updates.keepSourceAlert ?? source.replacedBy?.keepSourceAlert;
         source.replacedBy = { name: target.name, model: target.model, ...(keepSourceAlert ? { keepSourceAlert: true } : {}) };
         if (!amount) return;
-        source.stock = Number((before - amount).toFixed(3));
-        target.stock = Number((targetBefore + amount).toFixed(3));
+        source.stock = MaintenanceStore.addStockQuantities(before, -amount);
+        target.stock = MaintenanceStore.addStockQuantities(targetBefore, amount);
         const now = new Date();
         const movement = { source: 'substitute', sourceId: this.generateId(), date: MaintenanceStore.toLocalDateString(now), occurredAt: now.toISOString() };
         this.recordPartStockMovement(source, -amount, before, source.stock, { ...movement, reason: `型番切替（${target.name} [${target.model}] へ）` });
@@ -2040,7 +2142,7 @@ class MaintenanceStore {
                     minStock: updates.minStock !== undefined ? parseFloat(updates.minStock) || 0 : current.minStock,
                     unit: updates.unit || current.unit || '個'
                 };
-                const stockDelta = Math.round((afterStock - beforeStock) * 1000) / 1000;
+                const stockDelta = MaintenanceStore.addStockQuantities(afterStock, -beforeStock);
                 if (updates.stock !== undefined && stockDelta) {
                     this.recordPartStockMovement(this.activeData.partsMaster[idx], stockDelta, beforeStock, afterStock, {
                         source: 'manual',
@@ -2083,12 +2185,35 @@ class MaintenanceStore {
         return null;
     }
 
+    static stockInputStep(unit) {
+        return MaintenanceStore.partUnitFactor(unit, 'g') === null ? '0.001' : 'any';
+    }
+
+    static scalePartMeasurement(value, factor) {
+        if (factor === 1) return value;
+        // The only unit conversions are between g and kg. Shift the decimal point before converting to a Number.
+        const [digits, exponent = 0] = String(value).split('e');
+        return Number(`${digits}e${Number(exponent) + (factor === 1000 ? 3 : -3)}`);
+    }
+
+    static addStockQuantities(left, right) {
+        const sum = left + right;
+        if (!left || !right || !Number.isFinite(sum) || (Number.isInteger(left) && Number.isInteger(right))) return sum;
+        // Round only binary addition noise, at the finest decimal place supplied by either operand.
+        const decimalPlaces = value => {
+            const [digits, exponent = 0] = String(value).split('e');
+            return (digits.split('.')[1]?.length || 0) - Number(exponent);
+        };
+        const places = Math.max(0, decimalPlaces(left), decimalPlaces(right));
+        return places <= 100 ? Number(sum.toFixed(places)) : sum;
+    }
+
     static stockQuantity(master, quantity, unit = master.unit) {
         const factor = MaintenanceStore.partUnitFactor(unit, master.unit);
         if (factor === null) {
             throw new Error(`部品「${master.name}」の在庫単位は「${master.unit || '個'}」です。「${unit || '個'}」は換算できません。使用単位を訂正してください。`);
         }
-        return quantity * factor;
+        return MaintenanceStore.scalePartMeasurement(quantity, factor);
     }
 
     adjustStock(name, model, delta, options = {}) {
@@ -2096,9 +2221,8 @@ class MaintenanceStore {
         if (master) {
             const idx = this.activeData.partsMaster.indexOf(master);
             const currentStock = parseFloat(this.activeData.partsMaster[idx].stock) || 0;
-            const safeDelta = Math.round(MaintenanceStore.stockQuantity(master, parseFloat(delta) || 0, options.unit) * 1000) / 1000;
-            const newStock = currentStock + safeDelta;
-            this.activeData.partsMaster[idx].stock = Math.round(newStock * 1000) / 1000;
+            const safeDelta = MaintenanceStore.stockQuantity(master, parseFloat(delta) || 0, options.unit);
+            this.activeData.partsMaster[idx].stock = MaintenanceStore.addStockQuantities(currentStock, safeDelta);
             if (safeDelta) {
                 this.recordPartStockMovement(this.activeData.partsMaster[idx], safeDelta, currentStock, this.activeData.partsMaster[idx].stock, { ...options, unit: master.unit || options.unit });
             }
@@ -2120,8 +2244,10 @@ class MaintenanceStore {
 
     getLowStockParts() {
         const retired = this.getRetiredPartFilter();
-        return (this.activeData.partsMaster || []).filter(part => !retired(part.name, part.model)
-            && MaintenanceStore.isPartLowStock(part));
+        const remainingRatio = part => Math.max(0, Number(part.stock) || 0) / Number(part.minStock);
+        return (this.activeData.partsMaster || [])
+            .filter(part => !retired(part.name, part.model) && MaintenanceStore.isPartLowStock(part))
+            .sort((a, b) => remainingRatio(a) - remainingRatio(b));
     }
 
 
@@ -2184,7 +2310,7 @@ class MaintenanceStore {
             record.machineCategory ||= machine.category || '';
         }
         for (const task of dept.tasks) {
-            if (sameId(task.machineId)) this.freezeTaskContentInHistory(task.id);
+            if (sameId(task.machineId)) this.freezeTaskContentInHistory(task.id, task.machineId);
         }
         dept.tasks = dept.tasks.filter(t => !sameId(t.machineId));
         dept.machines = dept.machines.filter(m => !sameId(m.id));
@@ -2204,7 +2330,7 @@ class MaintenanceStore {
         const machineIds = new Set(this.getMachines(includeArchivedMachines).map(machine => String(machine.id)));
         return this.activeData.tasks.filter(task => !task.deleted && machineIds.has(String(task.machineId))
             && (machineId == null || String(task.machineId) === String(machineId))
-            && !this.isMaintenanceTaskArchived(task.id));
+            && !this.isMaintenanceTaskArchived(task.id, task));
     }
 
     addTask(machineId, content, periodDays, startDate) {
@@ -2225,8 +2351,8 @@ class MaintenanceStore {
     getHistory(filters = {}) {
         let history = [...this.activeData.history].sort((a, b) => new Date(b.date) - new Date(a.date));
         
-        if (filters.machineId) {
-            history = history.filter(h => h.machineId === filters.machineId);
+        if (filters.machineId != null && filters.machineId !== '') {
+            history = history.filter(h => String(h.machineId ?? '') === String(filters.machineId));
         }
         if (filters.search) {
             const query = filters.search.toLowerCase();
@@ -2238,19 +2364,29 @@ class MaintenanceStore {
         return history;
     }
 
-    getWorkers() {
-        const history = this.activeData.history || [];
+    static getRetainedWorkerCandidates(department) {
+        if (Array.isArray(department.workerCandidates)) return department.workerCandidates;
+        // Older worker-only initialization files assigned worker_1, worker_2, ... in the ToDo roster.
+        return [department.localTodoWorkers, department.localTodoPastWorkers]
+            .filter(Array.isArray).flat()
+            .filter(worker => /^worker_[1-9]\d*$/.test(worker?.id) && typeof worker.name === 'string')
+            .map(worker => worker.name);
+    }
+
+    getWorkers(department = this.activeData) {
         const workerSet = new Set();
-        const deleted = new Set(this.activeData.deletedWorkers || []);
-        history.forEach(h => {
-            for (const value of Array.isArray(h.workers) ? h.workers : [h.workers]) {
+        const deleted = new Set(Array.isArray(department.deletedWorkers) ? department.deletedWorkers : []);
+        const addNames = values => {
+            for (const value of Array.isArray(values) ? values : [values]) {
                 if (typeof value !== 'string') continue;
                 for (const worker of value.split(/[,，、/／;；\r\n]+/)) {
                     const name = worker.trim();
                     if (name && !deleted.has(name)) workerSet.add(name);
                 }
             }
-        });
+        };
+        addNames(MaintenanceStore.getRetainedWorkerCandidates(department));
+        if (Array.isArray(department.history)) department.history.forEach(h => addNames(h?.workers));
         return Array.from(workerSet).sort();
     }
 
@@ -2266,9 +2402,9 @@ class MaintenanceStore {
         }
         const newRecord = {
             id: this.generateId(),
-            taskId: record.taskId || null,
+            taskId: record.taskId === '' ? null : record.taskId ?? null,
             taskContent: record.taskContent || '', // Fallback for deleted tasks
-            machineId: record.machineId,
+            machineId: this.activeData.machines?.find(machine => String(machine.id) === String(record.machineId))?.id ?? record.machineId,
             date: record.date || MaintenanceStore.toLocalDateString(),
             scheduledDate: record.scheduledDate || '',
             ...(Number.isInteger(record.scheduledPeriodDays) ? { scheduledPeriodDays: record.scheduledPeriodDays } : {}),
@@ -2282,6 +2418,7 @@ class MaintenanceStore {
             stockTracking: 'ledger',
             photos: record.photos || [],
             workTime: rawTime ? Number(rawTime) : 0,
+            ...(typeof record.workTimeManualOverride === 'boolean' ? { workTimeManualOverride: record.workTimeManualOverride } : {}),
             startTime: record.startTime || '',
             endTime: record.endTime || '',
             isSingleMaintenance: !!record.isSingleMaintenance,
@@ -2326,6 +2463,7 @@ class MaintenanceStore {
     hardDeleteWorker(name) {
         const dept = this.activeData;
         dept.deletedWorkers = [...new Set([...(dept.deletedWorkers || []), name])];
+        if (dept.workerCandidates) dept.workerCandidates = dept.workerCandidates.filter(worker => worker !== name);
         dept.archivedWorkers = (dept.archivedWorkers || []).filter(w => w !== name);
         if (dept.skillEvaluations) delete dept.skillEvaluations[name];
         if (dept.skillEvaluationHistory) dept.skillEvaluationHistory = dept.skillEvaluationHistory.filter(change => change.worker !== name);
@@ -2334,26 +2472,22 @@ class MaintenanceStore {
 
     // --- Task Archive Management (Skill Map) ---
     toggleTaskArchive(taskKey) {
-        if (!this.activeData.archivedTasks) this.activeData.archivedTasks = [];
-        const idx = this.activeData.archivedTasks.indexOf(taskKey);
-        if (idx === -1) {
-            this.activeData.archivedTasks.push(taskKey);
-        } else {
-            this.activeData.archivedTasks.splice(idx, 1);
-        }
+        const archived = this.activeData.archivedTasks ||= [];
+        if (this.isTaskArchived(taskKey)) this.activeData.archivedTasks = archived.filter(key => String(key) !== String(taskKey));
+        else archived.push(taskKey);
         this.save();
     }
 
     isTaskArchived(taskKey) {
-        return (this.activeData.archivedTasks || []).includes(taskKey);
+        return (this.activeData.archivedTasks || []).some(key => String(key) === String(taskKey));
     }
 
     hardDeleteTask(taskKey) {
         const dept = this.activeData;
         dept.deletedSkillKeys = [...new Set([...(dept.deletedSkillKeys || []), taskKey])];
-        dept.archivedTasks = (dept.archivedTasks || []).filter(key => key !== taskKey);
+        dept.archivedTasks = (dept.archivedTasks || []).filter(key => String(key) !== String(taskKey));
         for (const ratings of Object.values(dept.skillEvaluations || {})) delete ratings[taskKey];
-        if (dept.skillEvaluationHistory) dept.skillEvaluationHistory = dept.skillEvaluationHistory.filter(change => change.taskKey !== taskKey);
+        if (dept.skillEvaluationHistory) dept.skillEvaluationHistory = dept.skillEvaluationHistory.filter(change => String(change.taskKey) !== String(taskKey));
         this.save();
     }
 
@@ -2428,43 +2562,94 @@ class MaintenanceStore {
     }
 
     // --- Maintenance Task (Cycle Setting) Archive Management ---
-    toggleMaintenanceTaskArchive(id) {
-        if (!this.activeData.archivedMaintenanceTasks) this.activeData.archivedMaintenanceTasks = [];
-        this.freezeTaskContentInHistory(id);
-        if (this.isMaintenanceTaskArchived(id)) {
-            this.activeData.archivedMaintenanceTasks = this.activeData.archivedMaintenanceTasks.filter(value => String(value) !== String(id));
-        } else this.activeData.archivedMaintenanceTasks.push(id);
+    getMaintenanceTaskSelection(id, machineId) {
+        const matches = (this.activeData.tasks || []).filter(t => String(t.id) === String(id));
+        const scoped = machineId != null && machineId !== '';
+        const targets = scoped ? matches.filter(t => String(t.machineId) === String(machineId)) : matches;
+        if (targets.length > 1) throw new Error('対象の周期設定を特定できません。機械と予定を選び直してください。');
+        if (scoped && !targets.length) throw new Error('選択した機械の周期設定が見つかりません。');
+        return { task: targets[0], matches };
+    }
+
+    setMaintenanceTaskArchived(id, { task, matches }, archived) {
+        const dept = this.activeData;
+        const legacy = dept.archivedMaintenanceTasks || [];
+        if (legacy.some(key => String(key) === String(id))) {
+            dept.archivedMaintenanceTasks = legacy.filter(key => String(key) !== String(id));
+            // A legacy ID-only entry covered every owner. Preserve the other owners.
+            for (const other of matches) if (other !== task) other.scheduleArchived = true;
+        }
+        if (!task) return;
+        if (archived && matches.length > 1) task.scheduleArchived = true;
+        else {
+            delete task.scheduleArchived;
+            if (archived) (dept.archivedMaintenanceTasks ||= []).push(task.id);
+        }
+    }
+
+    toggleMaintenanceTaskArchive(id, machineId) {
+        const selection = this.getMaintenanceTaskSelection(id, machineId);
+        if (!selection.task) throw new Error('対象の周期設定が見つかりません。');
+        this.freezeTaskContentInHistory(id, machineId, selection);
+        this.setMaintenanceTaskArchived(id, selection, !this.isMaintenanceTaskArchived(id, selection.task));
         this.save();
     }
 
-    isMaintenanceTaskArchived(id) {
-        return (this.activeData.archivedMaintenanceTasks || []).some(value => String(value) === String(id));
+    isMaintenanceTaskArchived(id, task) {
+        if ((this.activeData.archivedMaintenanceTasks || []).some(value => String(value) === String(id))) return true;
+        if (task) return !!task.scheduleArchived;
+        return (this.activeData.tasks || []).some(t => t.scheduleArchived && String(t.id) === String(id));
     }
 
-    freezeTaskContentInHistory(id) {
-        const task = (this.activeData.tasks || []).find(t => String(t.id) === String(id));
+    getArchivedMaintenanceTaskEntries() {
+        const legacy = new Map((this.activeData.archivedMaintenanceTasks || []).map(id => [String(id), id]));
+        const tasks = this.activeData.tasks || [];
+        const entries = tasks.filter(task => task.scheduleArchived || legacy.has(String(task.id))).map(task => ({ id: task.id, task }));
+        for (const { id } of entries) legacy.delete(String(id));
+        for (const id of legacy.values()) entries.push({ id });
+        return entries;
+    }
+
+    freezeTaskContentInHistory(id, machineId, { task, matches } = this.getMaintenanceTaskSelection(id, machineId)) {
         if (!task) return;
         (this.activeData.history || []).forEach(h => {
-            if (String(h.taskId) !== String(id) || (h.machineId && String(h.machineId) !== String(task.machineId))) return;
+            if (h.taskId == null || String(h.taskId) !== String(id)) return;
+            const owner = String(h.machineId ?? '');
+            if (owner ? owner !== String(task.machineId) : matches.length !== 1) return;
             if (!h.taskContent) h.taskContent = task.content || '定期メンテナンス';
             if (task.skillKey) h.skillKey = task.skillKey;
         });
     }
 
-    static preserveTaskSkill(dept, task) {
-        if (task.skillKey) return;
-        const sameTask = record => record.taskId != null && String(record.taskId) === String(task.id)
-            && (!record.machineId || String(record.machineId) === String(task.machineId));
+    static scheduledTaskLookup(tasks = []) {
+        const byId = new Map();
+        for (const task of tasks) {
+            if (task.id == null || task.id === '') continue;
+            const id = String(task.id), owner = String(task.machineId ?? '');
+            if (!byId.has(id)) byId.set(id, new Map());
+            const owners = byId.get(id);
+            if (!owners.has(owner)) owners.set(owner, task);
+        }
+        return (id, machineId) => {
+            const owners = byId.get(String(id ?? ''));
+            if (machineId != null && machineId !== '') return owners?.get(String(machineId));
+            return owners?.size === 1 ? owners.values().next().value : undefined;
+        };
+    }
+
+    static preserveTaskSkill(dept, task, findTask = MaintenanceStore.scheduledTaskLookup(dept.tasks)) {
+        const legacyKey = `schedule:${encodeURIComponent(task.id)}`;
+        if (task.skillKey && task.skillKey !== legacyKey) return;
+        const stableKey = `${legacyKey}:${encodeURIComponent(task.machineId ?? '')}`;
+        const sameTask = record => findTask(record.taskId, record.machineId) === task;
         const records = (dept.history || []).filter(sameTask);
         const keyFor = title => `${task.machineId}__${title}`;
         const currentKey = keyFor(task.content);
-        const stableKey = `schedule:${encodeURIComponent(task.id)}`;
-        const taskIds = new Set((dept.tasks || []).map(other => String(other.id)));
         const sharedKeys = new Set((dept.tasks || [])
             .filter(other => other !== task && !other.skillKey && String(other.machineId) === String(task.machineId))
             .map(other => keyFor(other.content)));
         for (const h of dept.history || []) {
-            if (sameTask(h) || h.skillKey || taskIds.has(String(h.taskId)) || String(h.machineId) !== String(task.machineId)) continue;
+            if (h.skillKey || findTask(h.taskId, h.machineId) || String(h.machineId) !== String(task.machineId)) continue;
             if (h.taskContent) sharedKeys.add(keyFor(h.taskContent));
             sharedKeys.add(keyFor(h.errorContent || h.notes));
         }
@@ -2472,6 +2657,12 @@ class MaintenanceStore {
         for (const h of records) {
             if (h.taskContent && !sharedKeys.has(keyFor(h.taskContent))) keys.add(keyFor(h.taskContent));
             h.skillKey = stableKey;
+        }
+        if (task.skillKey === legacyKey) {
+            // Prefer surviving equipment-specific ratings. Keep the old shared data until its last reference migrates.
+            keys.add(legacyKey);
+            if ((dept.tasks || []).some(other => other !== task && other.skillKey === legacyKey)
+                || (dept.history || []).some(h => h.skillKey === legacyKey)) sharedKeys.add(legacyKey);
         }
         // A legacy name can still belong to another plan or an independent report.
         const updatedRatings = { ...dept.skillEvaluations };
@@ -2487,7 +2678,8 @@ class MaintenanceStore {
             const history = dept.skillEvaluationHistory;
             const retained = history.filter(entry => !keys.has(entry.taskKey) || sharedKeys.has(entry.taskKey));
             const known = new Set(retained.filter(entry => entry.taskKey === stableKey).map(entry => JSON.stringify([entry.worker, entry.date])));
-            for (const entry of history) {
+            const changes = task.skillKey === legacyKey ? [...history].sort((a, b) => Number(a.taskKey === legacyKey) - Number(b.taskKey === legacyKey)) : history;
+            for (const entry of changes) {
                 const day = JSON.stringify([entry.worker, entry.date]);
                 if (!keys.has(entry.taskKey) || known.has(day)) continue;
                 known.add(day);
@@ -2504,41 +2696,40 @@ class MaintenanceStore {
     }
 
     static restoreRenamedTaskSkills(dept) {
-        const tasks = new Map((dept.tasks || []).filter(task => !task.skillKey).map(task => [String(task.id), task]));
+        const tasks = dept.tasks || [];
+        const findTask = MaintenanceStore.scheduledTaskLookup(tasks);
+        const renamed = new Set(tasks.filter(task => task.skillKey === `schedule:${encodeURIComponent(task.id)}`));
         for (const h of dept.history || []) {
-            const task = tasks.get(String(h.taskId));
-            if (task && h.taskContent && h.taskContent !== task.content && String(h.machineId) === String(task.machineId)) {
-                MaintenanceStore.preserveTaskSkill(dept, task);
-                tasks.delete(String(task.id));
-            }
+            const task = findTask(h.taskId, h.machineId);
+            if (task && !task.skillKey && h.taskContent && h.taskContent !== task.content) renamed.add(task);
         }
+        for (const task of renamed) MaintenanceStore.preserveTaskSkill(dept, task, findTask);
     }
 
-    softDeleteMaintenanceTask(id) {
-        this.freezeTaskContentInHistory(id);
-        const task = (this.activeData.tasks || []).find(t => String(t.id) === String(id));
-        if (task) task.deleted = true;
-        if (this.activeData.archivedMaintenanceTasks) {
-            this.activeData.archivedMaintenanceTasks = this.activeData.archivedMaintenanceTasks.filter(x => String(x) !== String(id));
-        }
+    softDeleteMaintenanceTask(id, machineId) {
+        const selection = this.getMaintenanceTaskSelection(id, machineId);
+        if (!selection.task) throw new Error('対象の周期設定が見つかりません。');
+        this.freezeTaskContentInHistory(id, machineId, selection);
+        selection.task.deleted = true;
+        this.setMaintenanceTaskArchived(id, selection, false);
         this.save();
     }
 
-    hardDeleteMaintenanceTask(id) {
-        this.freezeTaskContentInHistory(id);
-        if (this.activeData.archivedMaintenanceTasks) {
-            this.activeData.archivedMaintenanceTasks = this.activeData.archivedMaintenanceTasks.filter(x => String(x) !== String(id));
-        }
-        if (this.activeData.tasks) {
-            const task = this.activeData.tasks.find(t => String(t.id) === String(id));
+    hardDeleteMaintenanceTask(id, machineId) {
+        const selection = this.getMaintenanceTaskSelection(id, machineId);
+        const { task, matches } = selection;
+        this.freezeTaskContentInHistory(id, machineId, selection);
+        this.setMaintenanceTaskArchived(id, selection, false);
+        if (task) {
             const referenced = record => record.taskId != null && String(record.taskId) === String(id);
-            if (task && (parseInt(task.periodDays) || 0) <= 0
-                && ((this.activeData.history || []).some(referenced) || (this.activeData.manualGuideDrafts || []).some(referenced))) {
-                // History editors still use this task to resolve legacy completion dates.
+            const retainOneOff = (parseInt(task.periodDays) || 0) <= 0 &&
+                ((this.activeData.history || []).some(referenced) || (this.activeData.manualGuideDrafts || []).some(referenced));
+            if (matches.length > 1 || retainOneOff) {
+                // Keep ownership and historical one-off dates available to completion lookups.
                 task.deleted = true;
                 task.scheduleCancelled = true;
             } else {
-                this.activeData.tasks = this.activeData.tasks.filter(t => String(t.id) !== String(id));
+                this.activeData.tasks = this.activeData.tasks.filter(t => t !== task);
             }
         }
         this.save();
@@ -3123,6 +3314,7 @@ class MaintenanceStore {
                     history: dataToLoad.history || [],
                     manualGuideDrafts: dataToLoad.manualGuideDrafts || [],
                     partsMaster: dataToLoad.partsMaster || [],
+                    workerCandidates: dataToLoad.workerCandidates || [],
                     archivedWorkers: dataToLoad.archivedWorkers || [],
                     deletedWorkers: dataToLoad.deletedWorkers || [],
                     archivedTasks: dataToLoad.archivedTasks || [],

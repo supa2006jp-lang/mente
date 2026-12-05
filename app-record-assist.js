@@ -164,6 +164,7 @@
                     if (item.edited || partState(item.row)!==item.state) { retained++; continue; }
                     item.row.remove(); restored++;
                 }
+                if (lastCopy.fields.some(item => item.name === 'work-time') && prefix !== 'c-') this.updateMaintenanceTimeFields(prefix.slice(0, -1));
                 form.dispatchEvent(new Event('input',{bubbles:true}));
             } finally { applying=false; }
             lastCopy=null;undo.hidden=true;renderPreview();

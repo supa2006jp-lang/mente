@@ -371,7 +371,7 @@
                     const machineLabel = machine ? `${machine.name || ''}${machine.model ? ` [${machine.model}]` : ''}` : '対象機械なし';
                     const lineText = machine?.lineNo ? this.getLineLabel(machine.lineNo) : '';
                     return `
-                        <button type="button" class="compact-detail-card ${type === 'oneOffPlanned' ? 'one-off-planned' : 'planned'}" onclick="app.closeModal(); app.openCompletionForm('${this.escapeHtml(this.escapeJs(s.id))}', '${this.escapeHtml(this.escapeJs(dateStr))}')">
+                        <button type="button" class="compact-detail-card ${type === 'oneOffPlanned' ? 'one-off-planned' : 'planned'}" onclick="app.closeModal(); app.openCompletionForm('${this.escapeHtml(this.escapeJs(s.id))}', '${this.escapeHtml(this.escapeJs(dateStr))}', '', '${this.escapeHtml(this.escapeJs(s.machineId))}')">
                             <span class="compact-detail-icon" aria-hidden="true"><i class="fa-solid ${config.icon}"></i></span>
                             <span class="compact-detail-main">
                                 <span class="compact-detail-title">${this.escapeHtml(s.content || '予定')}</span>
@@ -439,7 +439,7 @@
             const machineLabel = machine ? `${machine.name || ''}${machine.model ? ` [${machine.model}]` : ''}` : '対象機械なし';
             const isOneOff = this.getScheduledTaskOccurrencePeriodDays(s, dateStr) <= 0;
             cards.push(`
-                <button type="button" class="compact-detail-card ${isOneOff ? 'one-off-planned' : 'planned'}" onclick="app.closeModal(); app.openCompletionForm('${this.escapeHtml(this.escapeJs(s.id))}', '${this.escapeHtml(this.escapeJs(dateStr))}')">
+                <button type="button" class="compact-detail-card ${isOneOff ? 'one-off-planned' : 'planned'}" onclick="app.closeModal(); app.openCompletionForm('${this.escapeHtml(this.escapeJs(s.id))}', '${this.escapeHtml(this.escapeJs(dateStr))}', '', '${this.escapeHtml(this.escapeJs(s.machineId))}')">
                     <span class="compact-detail-icon" aria-hidden="true"><i class="fa-solid ${isOneOff ? 'fa-calendar-day' : 'fa-wrench'}"></i></span>
                     <span class="compact-detail-main">
                         <span class="compact-detail-title">${this.escapeHtml(s.content || '予定')}</span>

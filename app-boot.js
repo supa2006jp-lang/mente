@@ -1,10 +1,10 @@
 (function () {
     const featureSources = {
-        fiveS: 'app-five-s-management.js?v=20261129-handover11',
-        search: 'app-unified-search.js?v=20261202-maintenance26',
+        fiveS: 'app-five-s-management.js?v=20261205-maintenance55',
+        search: 'app-unified-search.js?v=20261205-maintenance61',
         photoExport: 'app-photo-export.js?v=20261115-workspace6',
-        notebook: 'app-shift-notebook-core.js?v=20261203-maintenance37',
-        photos: 'app-photo-manager.js?v=20261203-maintenance37',
+        notebook: 'app-shift-notebook-core.js?v=20261205-maintenance58',
+        photos: 'app-photo-manager.js?v=20261205-maintenance54',
         camera: 'app-shift-photo-camera.js?v=20260906-avatar-stage72',
         reveal: 'app-shift-photo-reveal.js?v=20260906-avatar-stage72',
         avatar: 'app-shift-avatar-conversation.js?v=20260906-avatar-stage72'

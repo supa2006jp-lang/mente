@@ -43,10 +43,9 @@
         };
     }
 
-    getNotebookSearchDateRange(period) {
+    getNotebookSearchDateRange(period, today = new Date()) {
         const format = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-        const today = new Date();
-        const yesterday = new Date();
+        const yesterday = new Date(today);
         yesterday.setDate(yesterday.getDate() - 1);
         if (period === 'today') return { start: format(today), end: format(today), label: '今日' };
         if (period === 'yesterday') return { start: format(yesterday), end: format(yesterday), label: '昨日' };
@@ -539,28 +538,54 @@
         this.showUndoNotice(message, undoCallback, null, document.getElementById('modal-container') || document.body);
     }
 
+    syncShiftNotebookPhotoOrder(row, items) {
+        const previous = row?._shiftPhotoAttachmentOrder;
+        if (!previous) return;
+        const current = Array.from(items || row.querySelectorAll('.shift-photo-previews .shift-photo-item'),
+            (item, index) => item.dataset.shiftPhotoKey ?? String(index));
+        row._shiftPhotoAttachmentOrder = current;
+        if (previous.length <= current.length && previous.every((key, i) => key === current[i])) return;
+        const marks = this.parseShiftPhotoCompareMarks(row.dataset.shiftPhotoGlobalMarks || '[]');
+        const remapped = this.remapNotebookPhotoMarks(marks, previous, current);
+        row.dataset.shiftPhotoGlobalMarks = JSON.stringify(this.compactShiftPhotoCompareMarkImages(remapped));
+    }
+
+    getShiftNotebookRowPhotos(row, inlineReferences = false) {
+        const items = Array.from(row.querySelectorAll('.shift-photo-previews .shift-photo-item'));
+        this.syncShiftNotebookPhotoOrder(row, items);
+        return items.map((item, index) => {
+            const key = item.dataset.shiftPhotoKey ?? String(index);
+            if (item.dataset.shiftVideoReference) {
+                try { return this.withNotebookPhotoAttachmentKey(JSON.parse(item.dataset.shiftVideoReference), key, index); }
+                catch { return null; }
+            }
+            const src = item.querySelector('img')?.src || '';
+            const caption = item.querySelector('.shift-photo-caption')?.value.trim() || '';
+            let marks = this.parseShiftPhotoCompareMarks(item.dataset.shiftPhotoMarks || '[]');
+            let reference;
+            if (inlineReferences) marks = this.compactShiftPhotoCompareMarkImages(marks);
+            else if (item.dataset.shiftPhotoReference) {
+                try { reference = JSON.parse(item.dataset.shiftPhotoReference); } catch {}
+            }
+            let photo;
+            if (reference?.source === 'photoManager' && reference.id) {
+                photo = { source: 'photoManager', id: reference.id, name: reference.name || '' };
+                if (caption) photo.caption = caption;
+                if (marks.length) photo.marks = marks;
+            } else if (src) {
+                photo = caption || marks.length ? { src, caption, marks } : src;
+            }
+            return this.withNotebookPhotoAttachmentKey(photo, key, index);
+        }).filter(Boolean);
+    }
+
     getShiftNotebookRowDataFromElement(row) {
         if (!row) return null;
         const editor = row.querySelector('.shift-note-text');
         const html = this.sanitizeShiftNoteHtml(editor?.innerHTML || '');
         const text = this.stripShiftNoteHtml(html).trim();
         const pasteFormat = this.getShiftNoteRowPasteFormatSettings(row);
-        const photos = Array.from(row.querySelectorAll('.shift-photo-previews .shift-photo-item')).map(item => {
-            if (item.dataset.shiftVideoReference) {
-                try { return JSON.parse(item.dataset.shiftVideoReference); } catch { return null; }
-            }
-            const src = item.querySelector('img')?.src || '';
-            const caption = item.querySelector('.shift-photo-caption')?.value.trim() || '';
-            const marks = this.compactShiftPhotoCompareMarkImages(this.parseShiftPhotoCompareMarks(item.dataset.shiftPhotoMarks || '[]'));
-            return (caption || marks.length) ? { src, caption, marks } : src;
-        }).filter(photo => {
-            if (typeof photo === 'string') return !!photo;
-            if (!photo || typeof photo !== 'object') return false;
-            if (photo.source === 'photoManagerVideo' && photo.videoId) return true;
-            if (photo.source === 'photoManager' && photo.id) return true;
-            if (photo.photoManagerId) return true;
-            return !!photo.src;
-        });
+        const photos = this.getShiftNotebookRowPhotos(row, true);
         return {
             id: row.dataset.shiftRowId || '',
             ...(row.dataset.copiedFromRowKey ? { copiedFromRowKey: row.dataset.copiedFromRowKey } : {}),
@@ -3181,15 +3206,18 @@
         this._updateShiftNoteFormatIndicator(row);
         requestAnimationFrame(resizeEditor);
 
-        const appendPreview = (photo) => {
+        const appendPreview = (photo, originalIndex) => {
+            const key = originalIndex === undefined ? String(store.generateId()) : this.getNotebookPhotoAttachmentKey(photo, originalIndex);
             const photoData = this.normalizeShiftNotebookPhoto(photo);
             if (photoData.source === 'photoManagerVideo' && photoData.videoId) {
                 const div = this.createRegisteredVideoAttachmentPreview?.(photoData, () => {
+                    this.syncShiftNotebookPhotoOrder(row);
                     requestAnimationFrame(() => this.updateShiftPhotoToolState(row));
                     this.autoSaveShiftNotebook(true);
                 }, 74);
                 if (!div) return;
                 div.classList.add('shift-photo-item');
+                div.dataset.shiftPhotoKey = key;
                 div.dataset.shiftVideoReference = JSON.stringify({
                     source: 'photoManagerVideo',
                     videoId: photoData.videoId,
@@ -3203,6 +3231,7 @@
             if (!photoData.src) return;
             const div = this.createPhotoPreviewElement(photoData.src, null, null, 74);
             div.classList.add('shift-photo-item');
+            div.dataset.shiftPhotoKey = key;
             div.dataset.shiftPhotoMarks = JSON.stringify(this.compactShiftPhotoCompareMarkImages(photoData.marks));
             if (photoData.source === 'photoManager' && photoData.id) {
                 div.dataset.shiftPhotoReference = JSON.stringify({
@@ -3345,12 +3374,16 @@
                 document.addEventListener('click', this._shiftPhotoCaptionPresetCloseBound);
             }
             div.querySelector('.close-btn')?.addEventListener('click', () => {
+                this.syncShiftNotebookPhotoOrder(row);
+                this.autoSaveShiftNotebook(true);
                 requestAnimationFrame(() => this.updateShiftPhotoToolState(row));
             });
             preview.appendChild(div);
             this.updateShiftPhotoToolState(row);
         };
         (photos || []).forEach(appendPreview);
+        row._shiftPhotoAttachmentOrder = (photos || []).map((photo, i) => this.getNotebookPhotoAttachmentKey(photo, i));
+        this.syncShiftNotebookPhotoOrder(row);
         this.updateShiftPhotoToolState(row);
         const shiftPhotoInput = row.querySelector('.shift-photo-input');
         if (shiftPhotoInput) {
@@ -3465,42 +3498,6 @@
                 compactField(mark, field);
                 if (Array.isArray(mark?.pages)) mark.pages.forEach(page => compactField(page, field));
             });
-        });
-        return list;
-    }
-
-    expandShiftPhotoCompareMarkImageRefs(marks = []) {
-        const list = Array.isArray(marks) ? marks.map(mark => ({ ...mark })) : [];
-        const fields = ['imageSrc', 'originalImageSrc', 'wallpaperSrc', 'fillSvgSrc'];
-        const assets = new Map();
-        list.forEach(mark => {
-            fields.forEach(field => {
-                const assetId = String(mark?.[`${field}AssetId`] || '');
-                const src = /^data:image\//i.test(mark?.[field] || '') ? mark[field] : '';
-                if (assetId && src) assets.set(assetId, src);
-            });
-        });
-        list.forEach(mark => {
-            fields.forEach(field => {
-                const ref = String(mark?.[`${field}Ref`] || '');
-                if (ref && !/^data:image\//i.test(mark?.[field] || '') && assets.has(ref)) {
-                    mark[field] = assets.get(ref);
-                }
-                delete mark[`${field}AssetId`];
-                delete mark[`${field}Ref`];
-            });
-            if (Array.isArray(mark.pages)) {
-                mark.pages.forEach(page => {
-                    fields.forEach(field => {
-                        const ref = String(page?.[`${field}Ref`] || '');
-                        if (ref && !/^data:image\//i.test(page?.[field] || '') && assets.has(ref)) {
-                            page[field] = assets.get(ref);
-                        }
-                        delete page[`${field}AssetId`];
-                        delete page[`${field}Ref`];
-                    });
-                });
-            }
         });
         return list;
     }
@@ -6272,7 +6269,18 @@
             const scalesWithImage = ['image', 'mosaic'].includes(mark.dataset.mode);
             const sizeRatio = scalesWithImage && storedImageWidth > 0 ? imageRect.width / storedImageWidth : 1;
             const maxSize = this.getShiftPhotoCompareMarkSizeMax(mark.dataset.mode);
-            const nextSize = Math.max(24, Math.min(maxSize, storedSize * sizeRatio));
+            const scaledSize = storedSize * sizeRatio;
+            const nextSize = Math.max(24, Math.min(maxSize, scaledSize));
+            // The size control has limits, but the mask must still cover the same image rectangle.
+            const fitMosaicStretch = (requested, fitted, end = false) => {
+                for (const [axis, endAxis, style] of [['stretch', 'animationEndStretch', '--mark-scale-x'], ['stretchY', 'animationEndStretchY', '--mark-scale-y']]) {
+                    const key = end ? endAxis : axis;
+                    const stretch = Number(mark.dataset[key]) || Number(mark.dataset[axis]) || 1;
+                    const adjusted = Math.max(0.05, Math.min(12, stretch * requested / fitted));
+                    mark.dataset[key] = String(adjusted);
+                    if (!end) mark.style.setProperty(style, String(adjusted));
+                }
+            };
             const endX = Number(mark.dataset.animationEndX);
             const endY = Number(mark.dataset.animationEndY);
             if (mark.dataset.animationMotion === '1' && Number.isFinite(endX) && Number.isFinite(endY)) {
@@ -6295,7 +6303,12 @@
                 mark.dataset.animationEndImageY = String(endImageY);
                 const storedEndSize = Number(mark.dataset.animationEndSize);
                 if (Number.isFinite(storedEndSize) && storedEndSize > 0) {
-                    mark.dataset.animationEndSize = String(Math.max(24, Math.min(maxSize, storedEndSize * sizeRatio)));
+                    const scaledEndSize = storedEndSize * sizeRatio;
+                    const endSize = Math.max(24, Math.min(maxSize, scaledEndSize));
+                    if (mark.dataset.mode === 'mosaic' && (scaledEndSize !== endSize || scaledSize !== nextSize)) {
+                        fitMosaicStretch(scaledEndSize, endSize, true);
+                    }
+                    mark.dataset.animationEndSize = String(endSize);
                 }
                 const ghost = this.getShiftPhotoCompareAnimationGhostFor(mark);
                 if (ghost) {
@@ -6307,6 +6320,7 @@
             }
             mark.style.left = `${(nextLeft / wrapRect.width) * 100}%`;
             mark.style.top = `${(nextTop / wrapRect.height) * 100}%`;
+            if (mark.dataset.mode === 'mosaic' && scaledSize !== nextSize) fitMosaicStretch(scaledSize, nextSize);
             mark.style.setProperty('--mark-size', `${nextSize}px`);
             mark.dataset.size = String(nextSize);
             mark.dataset.wrapWidth = String(wrapRect.width);
@@ -16903,7 +16917,10 @@
     }
 
     getShiftPhotoCompareInitialGlobalMarks(row = null, options = {}) {
-        if (row) return this.parseShiftPhotoCompareMarks(row.dataset.shiftPhotoGlobalMarks || '[]');
+        if (row) {
+            this.syncShiftNotebookPhotoOrder(row);
+            return this.parseShiftPhotoCompareMarks(row.dataset.shiftPhotoGlobalMarks || '[]');
+        }
         return this.parseShiftPhotoCompareMarks(JSON.stringify(options.globalMarks || []));
     }
 
@@ -36095,8 +36112,7 @@
         };
     }
 
-    applyShiftPhotoCompareBlankEditMetadata(item, wrap) {
-        const edit = this.getShiftPhotoCompareBlankEditData(wrap);
+    applyShiftPhotoCompareBlankEditMetadata(item, wrap, edit = this.getShiftPhotoCompareBlankEditData(wrap)) {
         if (!item || !edit) return false;
         // These bytes already contain the video frame and the shared overlays.
         item.photoCompareBlankEdit = { ...edit, thumbnailVersion: 2 };
@@ -37419,98 +37435,76 @@
             : '再透過画像を上書き保存しました。');
     }
 
-    async saveShiftPhotoCompareAlphaPreviewToManager() {
+    saveShiftPhotoCompareAlphaPreviewToManager() {
         const preview = this._shiftPhotoCompareAlphaPreview;
-        const sourceWrap = preview?.sourceWrap?.isConnected ? preview.sourceWrap : null;
-        if (!sourceWrap) return this.showShiftPhotoCompareActionMessage('保存する写真比較枠が見つかりません。');
-        const renderedSrc = sourceWrap ? await this.renderShiftPhotoCompareWrapWithMarks(sourceWrap) : '';
-        const saveSrc = renderedSrc || '';
-        if (!saveSrc) return this.showShiftPhotoCompareActionMessage('保存する画像がありません。');
-        if (typeof this.addPhotoManagerLibraryImage !== 'function') {
-            return this.showShiftPhotoCompareActionMessage('写真管理が利用できません。');
-        }
-        const alreadyRegistered = typeof this.collectPhotoManagerItems === 'function'
-            ? this.collectPhotoManagerItems().find(item => item.source === 'library' && item.src === saveSrc)
-            : null;
-        if (alreadyRegistered) {
-            const registeredLibraryItem = alreadyRegistered.source === 'library'
-                ? this.getPhotoManagerLibrary?.().find(photo => photo.id === alreadyRegistered.id)
-                : null;
-            if (registeredLibraryItem && sourceWrap) this.applyShiftPhotoCompareBlankEditMetadata(registeredLibraryItem, sourceWrap);
-            if (preview.initialImportItemId) this._imageSourceInitialImportIds?.delete(preview.initialImportItemId);
-            store.save();
-            if (document.getElementById('photo-manager-list')) this.renderPhotoManager?.();
-            this.refreshImageSourceChoiceAfterLibraryChange?.(alreadyRegistered);
-            this.closeShiftPhotoCompareBaseImageTransparencyPreview();
-            return this.showShiftPhotoCompareActionMessage('同じ記号込み画像はすでに写真管理へ登録済みのため、重複登録しませんでした。');
-        }
-        const overwriteId = this._shiftPhotoCompareContext?.photoManagerBlankEditItemId || '';
-        const overwriteItem = overwriteId && typeof this.findPhotoManagerItem === 'function'
-            ? this.findPhotoManagerItem(overwriteId)
-            : null;
-        let added = null;
-        let overwritten = false;
-        if (overwriteItem?.source === 'library' && typeof overwriteItem.replacePhoto === 'function') {
-            if (typeof this.migratePhotoManagerItemMetadataAfterSourceChange === 'function') {
-                this.migratePhotoManagerItemMetadataAfterSourceChange(overwriteItem, saveSrc);
-            } else {
-                overwriteItem.replacePhoto(saveSrc);
-            }
-            added = this.getPhotoManagerLibrary?.().find(photo => photo.id === overwriteId) || overwriteItem;
-            overwritten = true;
-        } else {
-            added = this.addPhotoManagerLibraryImage(saveSrc, this.getShiftPhotoCompareBlankEditAutoName(sourceWrap) || `${preview.baseName || preview.name || 'ベース画像'} 記号込み`);
-        }
-        if (!added) return;
-        if (sourceWrap) this.applyShiftPhotoCompareBlankEditMetadata(added, sourceWrap);
-        if (preview.sizePreset) added.sizePreset = preview.sizePreset;
-        if (preview.imageFit === 'fill') added.imageFit = 'fill';
-        if (preview.initialImportItemId) this._imageSourceInitialImportIds?.delete(preview.initialImportItemId);
-        store.save();
-        if (document.getElementById('photo-manager-list')) this.renderPhotoManager?.();
-        this.refreshImageSourceChoiceAfterLibraryChange?.(added);
-        this.closeShiftPhotoCompareBaseImageTransparencyPreview();
-        this.showShiftPhotoCompareActionMessage(overwritten
-            ? '白紙編集を写真管理へ上書き保存しました。'
-            : '現在の記号込み画像を透過せず写真管理へ保存しました。');
+        return this.saveTransparentShiftPhotoCompareBaseImageToManager(preview?.sourceWrap?.isConnected ? preview.sourceWrap : null, preview);
     }
 
-    async saveTransparentShiftPhotoCompareBaseImageToManager(wrap) {
+    async saveTransparentShiftPhotoCompareBaseImageToManager(wrap, preview = null) {
         if (!wrap) return this.showShiftPhotoCompareActionMessage('保存する写真比較枠が見つかりません。');
-        if (typeof this.addPhotoManagerLibraryImage !== 'function') {
-            return this.showShiftPhotoCompareActionMessage('写真管理が利用できません。');
-        }
+        if (typeof this.addPhotoManagerLibraryImage !== 'function') return this.showShiftPhotoCompareActionMessage('写真管理が利用できません。');
+        const editor = this._shiftPhotoCompareContext;
+        if (!editor || editor._saving) return false;
+        const pending = editor.annotatedPhotoSaves ||= new Set();
+        if (pending.has(wrap)) return false;
+        pending.add(wrap);
+        const active = store.activeData;
+        const overwriteId = editor.photoManagerBlankEditItemId || '';
+        const blankSessionKey = !overwriteId && String(editor.source).startsWith('photoManagerBlank')
+            ? this.getImageEditDocumentKey(editor) : '';
+        this.showShiftPhotoCompareActionMessage('記号込み画像を写真管理へ保存しています…');
+        let result;
         try {
-            const renderedSrc = await this.renderShiftPhotoCompareWrapWithMarks(wrap);
-            if (!renderedSrc) return this.showShiftPhotoCompareActionMessage('記号込み画像を作成できませんでした。');
-            const overwriteId = this._shiftPhotoCompareContext?.photoManagerBlankEditItemId || '';
-            const overwriteItem = overwriteId && typeof this.findPhotoManagerItem === 'function'
-                ? this.findPhotoManagerItem(overwriteId)
-                : null;
-            let item = null;
-            let overwritten = false;
-            if (overwriteItem?.source === 'library' && typeof overwriteItem.replacePhoto === 'function') {
-                if (typeof this.migratePhotoManagerItemMetadataAfterSourceChange === 'function') {
-                    this.migratePhotoManagerItemMetadataAfterSourceChange(overwriteItem, renderedSrc);
-                } else {
-                    overwriteItem.replacePhoto(renderedSrc);
+            const src = await this.renderShiftPhotoCompareWrapWithMarks(wrap);
+            if (!src) throw new Error('記号込み画像を作成できませんでした。');
+            if (this._shiftPhotoCompareContext !== editor) throw new Error('編集中の写真が切り替わりました。');
+            const edit = this.getShiftPhotoCompareBlankEditData(wrap);
+            const name = this.getShiftPhotoCompareBlankEditAutoName(wrap)
+                || `${preview?.baseName || preview?.name || this.getShiftPhotoCompareBaseImageName(wrap)} 記号込み`;
+            result = await store.runAtomicSaveBatch(() => {
+                if (store.activeData !== active || this._shiftPhotoCompareContext !== editor) throw new Error('保存先が切り替わりました。');
+                const library = this.getPhotoManagerLibrary();
+                const duplicate = preview && library.find(photo => photo.src === src);
+                let item = duplicate;
+                let message = '同じ記号込み画像はすでに写真管理へ登録済みのため、重複登録しませんでした。';
+                if (!duplicate && overwriteId) {
+                    const target = this.findPhotoManagerItem(overwriteId);
+                    if (target?.source !== 'library') throw new Error('上書きする写真が見つかりません。');
+                    this.migratePhotoManagerItemMetadataAfterSourceChange(target, src);
+                    item = library.find(photo => photo.id === overwriteId);
+                    message = '白紙編集を写真管理へ上書き保存しました。';
+                } else if (!duplicate) {
+                    item = this.addPhotoManagerLibraryImage(src, name);
+                    message = '現在の記号込み画像を透過せず写真管理へ保存しました。';
                 }
-                item = this.getPhotoManagerLibrary?.().find(photo => photo.id === overwriteId) || overwriteItem;
-                overwritten = true;
-            } else {
-                item = this.addPhotoManagerLibraryImage(renderedSrc, this.getShiftPhotoCompareBlankEditAutoName(wrap) || `${this.getShiftPhotoCompareBaseImageName(wrap)} 記号込み`);
-            }
-            if (!item) return;
-            this.applyShiftPhotoCompareBlankEditMetadata(item, wrap);
-            store.save();
-            if (document.getElementById('photo-manager-list')) this.renderPhotoManager?.();
-            this.showShiftPhotoCompareActionMessage(overwritten
-                ? '白紙編集を写真管理へ上書き保存しました。'
-                : '現在の記号込み画像を透過せず写真管理へ保存しました。');
+                if (!item) throw new Error('保存する画像を作成できませんでした。');
+                this.applyShiftPhotoCompareBlankEditMetadata(item, wrap, edit);
+                if (!duplicate && preview?.sizePreset) item.sizePreset = preview.sizePreset;
+                if (!duplicate && preview?.imageFit === 'fill') item.imageFit = 'fill';
+                if (blankSessionKey && item.id) {
+                    const savedKey = this.getImageEditDocumentKey({ ...editor, photoManagerBlankEditItemId: item.id });
+                    for (const version of active.imageEditVersions || []) {
+                        if (version.documentKey === blankSessionKey) version.documentKey = savedKey;
+                    }
+                }
+                return { item, message };
+            });
         } catch (error) {
-            console.error(error);
-            this.showShiftPhotoCompareActionMessage('記号込み画像の保存に失敗しました。');
+            console.error('記号込み画像の保存に失敗しました。', error);
+            this.showShiftPhotoCompareActionMessage('記号込み画像を保存できませんでした。もう一度保存してください。');
+            return false;
+        } finally {
+            pending.delete(wrap);
         }
+        if (blankSessionKey && result.item.id) editor.photoManagerBlankEditItemId = result.item.id;
+        if (preview?.initialImportItemId) this._imageSourceInitialImportIds?.delete(preview.initialImportItemId);
+        if (document.getElementById('photo-manager-list')) this.renderPhotoManager?.();
+        if (preview && this._shiftPhotoCompareAlphaPreview === preview) {
+            this.refreshImageSourceChoiceAfterLibraryChange?.(result.item);
+            this.closeShiftPhotoCompareBaseImageTransparencyPreview();
+        }
+        this.showShiftPhotoCompareActionMessage(result.message);
+        return true;
     }
 
     openShiftPhotoCompareBaseImageContextMenu(event, wrap) {
@@ -40729,7 +40723,7 @@
         }
         try {
             this.showShiftPhotoCompareActionMessage('表示画像をコピーしています...');
-            const canvas = await this.renderShiftPhotoCompareWrapToCanvas(targetWrap);
+            const canvas = await this.renderShiftPhotoCompareWrapToCanvas(targetWrap, 3200, { preserveTransparency: true });
             if (!canvas) throw new Error('表示画像を作成できませんでした。');
             const blob = await new Promise((resolve, reject) => {
                 canvas.toBlob(result => result ? resolve(result) : reject(new Error('PNGを作成できませんでした。')), 'image/png');
@@ -41460,8 +41454,10 @@
         const ctx = canvas.getContext('2d', { willReadFrequently: true });
         ctx.imageSmoothingEnabled = true;
         ctx.imageSmoothingQuality = 'high';
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        if (!options.preserveTransparency) {
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+        }
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
         const rect = { x: 0, y: 0, width: canvas.width, height: canvas.height };
         for (const mark of this.getShiftPhotoCompareOutputMarks(wrap, options)) {
@@ -44447,7 +44443,9 @@
         const left = Math.min(...photos.map(p => p.image.left)), top = Math.min(...photos.map(p => p.image.top));
         const width = Math.max(...photos.map(p => p.image.right)) - left;
         const height = Math.max(...photos.map(p => p.image.bottom)) - top;
-        const scale = Math.min(maxSide / Math.max(width, height), 2160 / Math.max(...photos.map(p => p.image.width)));
+        const sourceScale = Math.min(...photos.map(({ img, image }) =>
+            Math.min(img.naturalWidth / image.width, img.naturalHeight / image.height)));
+        const scale = Math.min(sourceScale, maxSide / Math.max(width, height), 2160 / Math.max(...photos.map(p => p.image.width)));
         const canvas = document.createElement('canvas');
         canvas.width = Math.max(1, Math.round(width * scale));
         canvas.height = Math.max(1, Math.round(height * scale));
@@ -44640,7 +44638,7 @@
         const overlay = document.getElementById('shift-photo-compare-overlay');
         const context = this._shiftPhotoCompareContext;
         const button = overlay?.querySelector('.shift-photo-compare-save');
-        if (!overlay || !context || context._saving) return false;
+        if (!overlay || !context || context._saving || context.annotatedPhotoSaves?.size) return false;
         if (context._imageComparison) this.toggleImageEditComparison();
         context._saving = true;
         this.setImageEditReadOnly(true);
@@ -44691,7 +44689,7 @@
 
     async closeShiftPhotoCompare() {
         const context = this._shiftPhotoCompareContext;
-        if (context?._saving) return false;
+        if (context?._saving || context?.annotatedPhotoSaves?.size) return false;
         if (context && !await this.saveShiftPhotoCompare()) return false;
         this._shiftPhotoCompareBlankBgListeners?.abort();
         this._shiftPhotoCompareBlankBgListeners = null;
@@ -45541,15 +45539,15 @@
     }
 
     findShiftNotebookRowByTodoSource(source = {}, department = store.activeData) {
-        if (!source?.dateStr || !source?.rowId) return null;
+        if (!source?.dateStr || source.rowId == null || source.rowId === '') return null;
         const dayData = department.shiftNotebooks?.[source.dateStr];
         if (!dayData) return null;
         const buckets = [];
-        if (Array.isArray(dayData.sharedRows)) buckets.push(dayData.sharedRows);
+        if (source.shared !== false && Array.isArray(dayData.sharedRows)) buckets.push(dayData.sharedRows);
         const shiftRows = this.getShiftNotebookRowsAndMembers(dayData[source.shift]).rows;
-        if (Array.isArray(shiftRows)) buckets.push(shiftRows);
+        if (source.shared !== true && Array.isArray(shiftRows)) buckets.push(shiftRows);
         for (const rows of buckets) {
-            const row = rows.find(item => item?.id === source.rowId);
+            const row = rows.find(item => item?.id != null && String(item.id) === String(source.rowId));
             if (row) return row;
         }
         return null;
@@ -45599,7 +45597,7 @@
         const source = todo?.shiftRequestSource;
         if (!source?.rowId) return;
         const workerId = (todo.assignedTo || [])[0] || '';
-        const row = Array.from(document.querySelectorAll('#shift-notebook-rows .shift-notebook-row')).find(item => item.dataset.shiftRowId === source.rowId);
+        const row = Array.from(document.querySelectorAll('#shift-notebook-rows .shift-notebook-row')).find(item => item.dataset.shiftRowId === String(source.rowId));
         row?.querySelectorAll(`.shift-todo-feedback.request[data-todo-id="${CSS.escape(todo.id)}"]`).forEach(stamp => {
             if (workerId) stamp.setAttribute('data-worker-id', workerId);
             else stamp.removeAttribute('data-worker-id');
@@ -45701,7 +45699,7 @@
 
     appendShiftTodoFeedback(todo, phase = 'start', department = store.activeData, actor = this.kanbanTodoWorkerId, targetScope = 'both') {
         const source = todo?.shiftRequestSource;
-        if (!todo?.id || !source?.dateStr || !source.shift || !source.rowId) return;
+        if (todo?.id == null || todo.id === '' || !source?.dateStr || !source.shift || source.rowId == null || source.rowId === '') return;
         const row = this.findShiftNotebookRowByTodoSource(source, department);
         const reconcile = phase === 'sync';
         if (reconcile) {
@@ -45783,7 +45781,7 @@
         const shared = store.activeData.shiftNotebooks?.[source.dateStr]?.sharedRows?.includes(row);
         if (editing.shift !== source.shift && !shared) return storedRowChanged;
         const openRow = Array.from(document.querySelectorAll('#shift-notebook-rows .shift-notebook-row'))
-            .find(item => item.dataset.shiftRowId === source.rowId);
+            .find(item => item.dataset.shiftRowId === String(source.rowId));
         if (editing.shift !== source.shift && !this.isShiftNotebookThroughGroup(openRow?.querySelector('.shift-row-group-select')?.value)) return storedRowChanged;
         const openEditor = openRow?.querySelector('.shift-note-text');
         if (openEditor && update(openEditor)) {
@@ -45809,34 +45807,7 @@
             const important = row.classList.contains('shift-row-important');
             const fiveS = row.classList.contains('shift-row-5s');
             const pasteFormat = this.getShiftNoteRowPasteFormatSettings(row);
-        const photos = Array.from(row.querySelectorAll('.shift-photo-previews .shift-photo-item')).map(item => {
-            if (item.dataset.shiftVideoReference) {
-                try { return JSON.parse(item.dataset.shiftVideoReference); } catch { return null; }
-            }
-            const src = item.querySelector('img')?.src || '';
-            const caption = item.querySelector('.shift-photo-caption')?.value.trim() || '';
-            const marks = this.parseShiftPhotoCompareMarks(item.dataset.shiftPhotoMarks || '[]');
-            let reference = null;
-            try {
-                reference = item.dataset.shiftPhotoReference ? JSON.parse(item.dataset.shiftPhotoReference) : null;
-            } catch (error) {
-                reference = null;
-            }
-            if (reference?.source === 'photoManager' && reference.id) {
-                const photo = { source: 'photoManager', id: reference.id, name: reference.name || '' };
-                if (caption) photo.caption = caption;
-                if (marks.length) photo.marks = marks;
-                return photo;
-            }
-            return (caption || marks.length) ? { src, caption, marks } : src;
-        }).filter(photo => {
-            if (typeof photo === 'string') return !!photo;
-            if (!photo || typeof photo !== 'object') return false;
-            if (photo.source === 'photoManagerVideo' && photo.videoId) return true;
-            if (photo.source === 'photoManager' && photo.id) return true;
-            if (photo.photoManagerId) return true;
-            return !!photo.src;
-        });
+            const photos = this.getShiftNotebookRowPhotos(row);
             const suddenRegistered = row.dataset.suddenRegistered === 'true';
             const suddenHistoryId = row.dataset.suddenHistoryId || '';
             const fiveSAssigneeId = row.dataset.fiveSAssigneeId || '';
@@ -46021,6 +45992,8 @@
     openFiveSManagementFromShiftNotebook(row = null) {
         if (row) {
             this._fiveSHighlightRowId = row.dataset.shiftRowId || '';
+            this._fiveSHighlightSource = this._editingShiftNotebook ? { ...this._editingShiftNotebook } : null;
+            this._fiveSHighlightTodoId = '';
             this.autoSaveShiftNotebook(true);
         }
         const resetValue = (id, value) => {

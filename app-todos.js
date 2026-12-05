@@ -8,6 +8,12 @@
         return Number.isFinite(date.getTime()) ? `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}` : '';
     }
 
+    function doneBoardEntryTime(todo) {
+        const completed = new Date(todo.completedAt || todo.updatedAt || todo.createdAt || 0).getTime() || 0;
+        const restored = new Date(todo.restoredAt || 0).getTime() || 0;
+        return Math.max(completed, restored);
+    }
+
     function kanbanDeadlineFields(todo) {
         const legacy = String(todo.deadline || todo.dueDate || '');
         const date = String(todo.deadlineDate || todo.dueDate || legacy).slice(0, 10);
@@ -39,9 +45,19 @@
         return `${month}-${String(day === 'last' ? last : Math.min(day, last)).padStart(2, '0')}`;
     }
 
+    function hasTodoId(id) {
+        return id != null && id !== '';
+    }
+
+    function sameTodoId(a, b) {
+        return hasTodoId(a) && hasTodoId(b) && String(a) === String(b);
+    }
+
+    const moveRetriesKey = 'maintenance-kanban-move-retries-v1';
+
     function occurrenceMonth(todo) {
         const { date } = kanbanDeadlineFields(todo);
-        return todo.recurringMonth || (todo.sourceRecurringId && monthOfTimestamp(todo.createdAt))
+        return todo.recurringMonth || (hasTodoId(todo.sourceRecurringId) && monthOfTimestamp(todo.createdAt))
             || (recurringDay(date) ? date.slice(0, 7) : '')
             || monthOfTimestamp(todo.createdAt || todo.completedAt || todo.updatedAt);
     }
@@ -58,16 +74,11 @@
 
     compareKanbanTodosForBoard(a, b) {
         const priorityRank = { high: 3, medium: 2, normal: 2, low: 1 };
-        const aHasDeadline = !!a.deadlineDate;
-        const bHasDeadline = !!b.deadlineDate;
-        if (aHasDeadline !== bHasDeadline) return aHasDeadline ? -1 : 1;
-
-        if (aHasDeadline && bHasDeadline) {
-            const aDeadline = `${a.deadlineDate || ''}T${a.deadlineTime || '00:00'}`;
-            const bDeadline = `${b.deadlineDate || ''}T${b.deadlineTime || '00:00'}`;
-            const deadlineOrder = aDeadline.localeCompare(bDeadline);
-            if (deadlineOrder) return deadlineOrder;
-        }
+        const aDeadline = this.getKanbanDeadline(a);
+        const bDeadline = this.getKanbanDeadline(b);
+        const aTime = aDeadline.date ? aDeadline.overdueAt : Infinity;
+        const bTime = bDeadline.date ? bDeadline.overdueAt : Infinity;
+        if (aTime !== bTime) return aTime - bTime;
 
         const priorityOrder = (priorityRank[b.priority] || 2) - (priorityRank[a.priority] || 2);
         if (priorityOrder) return priorityOrder;
@@ -199,7 +210,7 @@
             if (!todo.status) todo.status = todo.done ? 'done' : 'todo';
             if (!todo.priority || todo.priority === 'normal') todo.priority = 'medium';
             if ((!todo.deadlineDate || todo.deadlineTime == null) && (todo.deadline || todo.dueDate)) {
-                const deadline = todo.sourceRecurringId ? kanbanDeadlineFields(todo) : this.getKanbanDeadline(todo);
+                const deadline = hasTodoId(todo.sourceRecurringId) ? kanbanDeadlineFields(todo) : this.getKanbanDeadline(todo);
                 todo.deadlineDate = deadline.date;
                 todo.deadlineTime = deadline.time;
             }
@@ -302,7 +313,7 @@
         }
         this.renderKanbanWorkloadSummary(d, now);
         this.renderKanbanOverduePin(d, now);
-        this.renderTodoFiveSReturnNotice();
+        this.renderKanbanRevealNotice();
 
         const logList = document.getElementById('kt-log-list');
         if (logList) {
@@ -312,15 +323,16 @@
         }
 
         const statusLabels = { todo: 'TO DO', progress: '処理中', done: '処理済' };
+        const origin = this._todoBoardOrigin;
+        const revealId = origin?.department === store.data.currentDepartmentId ? String(origin.todoId) : null;
         ['todo', 'progress', 'done'].forEach(status => {
             const list = document.getElementById(`kt-list-${status}`);
             if (!list) return;
             const items = d.localTodos
                 .filter(todo => (todo.status || 'todo') === status)
-                .filter(todo => this.isKanbanTodoVisible(todo))
-                .filter(todo => this.isKanbanRequesterOnlyVisible(todo))
-                .filter(todo => this.isKanbanTodoPriorityVisible(todo))
-                .filter(todo => !this.kanbanOverdueOnly || this.getKanbanDeadlineStatus(todo, now) === 'overdue')
+                .filter(todo => (!todo.archived && String(todo.id) === revealId) ||
+                    (this.isKanbanTodoVisible(todo) && this.isKanbanRequesterOnlyVisible(todo) &&
+                    this.isKanbanTodoPriorityVisible(todo) && (!this.kanbanOverdueOnly || this.getKanbanDeadlineStatus(todo, now) === 'overdue')))
                 .sort((a, b) => this.compareKanbanTodosForBoard(a, b));
             document.getElementById(`kt-count-${status}`)?.replaceChildren(document.createTextNode(String(items.length)));
             const emptyText = this.kanbanOverdueOnly ? '期限切れタスクはありません' : `${statusLabels[status]} は空です`;
@@ -460,8 +472,9 @@
     getKanbanRecurringPlan(todos, month) {
         const series = new Map(), repairs = [], additions = [];
         for (const todo of todos) {
-            if (!todo.isRecurring && !todo.sourceRecurringId) continue;
-            const id = todo.sourceRecurringId || todo.id;
+            const hasSource = hasTodoId(todo.sourceRecurringId);
+            if (!hasSource && (!todo.isRecurring || !hasTodoId(todo.id))) continue;
+            const id = String(hasSource ? todo.sourceRecurringId : todo.id);
             if (!series.has(id)) series.set(id, []);
             series.get(id).push(todo);
         }
@@ -469,11 +482,11 @@
             members.sort((a, b) => occurrenceMonth(b).localeCompare(occurrenceMonth(a))
                 || String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
             const latest = members[0];
-            const root = members.find(todo => todo.id === id) || members[members.length - 1];
+            const root = members.find(todo => sameTodoId(todo.id, id)) || members[members.length - 1];
             const originalDay = root.recurringDay || recurringDay(kanbanDeadlineFields(root).date);
             for (const todo of members) {
                 const { date, time } = kanbanDeadlineFields(todo);
-                if (!todo.sourceRecurringId || !recurringDay(date)) continue;
+                if (!hasTodoId(todo.sourceRecurringId) || !recurringDay(date)) continue;
                 const dueMonth = date.slice(0, 7);
                 if (Number(date.slice(-2)) > daysInMonth(dueMonth)) {
                     repairs.push({ todo, before: date, date: recurringDate(dueMonth, 'last'), time });
@@ -484,7 +497,8 @@
             if (!latest.isRecurring || !finished || !lastMonth || lastMonth >= month
                 || members.some(todo => todo.lastRecurringMonth === month)) continue;
             const completedMonth = monthOfTimestamp(latest.completedAt || latest.updatedAt || latest.createdAt);
-            if (completedMonth >= month) continue;
+            // Closing last month's task this month still leaves this month's occurrence due.
+            if (completedMonth > month) continue;
             const { date, time } = kanbanDeadlineFields(latest);
             const dueMonth = date.slice(0, 7);
             let day = recurringDay(date);
@@ -517,7 +531,7 @@
             for (const { source, id, day, date, time } of additions) {
                 todos.unshift({
                     ...source, id: `kt-${store.generateId()}`, sourceRecurringId: id, recurringMonth: month, recurringDay: day,
-                    status: 'todo', done: false, archived: false, completedAt: '', archivedAt: '', completionComment: '',
+                    status: 'todo', done: false, archived: false, completedAt: '', archivedAt: '', restoredAt: '', completionComment: '',
                     rejectedBy: [], changeLog: [], shiftRequestFeedbackProgress: false, shiftRequestFeedbackDone: false,
                     shiftRequestSource: null, shiftRequestStatusAt: '', shiftRequestStatusBy: '',
                     assignedTo: [...(source.assignedTo || [])], createdAt: timestamp, updatedAt: timestamp, lastRecurringMonth: '',
@@ -541,36 +555,72 @@
         return save;
     }
 
-    autoArchiveCompletedKanbanTodos() {
-        const d = this.ensureKanbanTodoState();
-        const now = Date.now();
-        const weekMs = 7 * 24 * 60 * 60 * 1000;
-        const doneItems = d.localTodos
-            .filter(todo => !todo.archived && (todo.status || '') === 'done')
-            .sort((a, b) => String(a.completedAt || a.updatedAt || a.createdAt || '').localeCompare(String(b.completedAt || b.updatedAt || b.createdAt || '')));
-        if (doneItems.length === 0) return;
-
-        const archiveSet = new Set();
-        doneItems.forEach(todo => {
-            const completedTime = new Date(todo.completedAt || todo.updatedAt || todo.createdAt || 0).getTime();
-            if (completedTime && now - completedTime >= weekMs) archiveSet.add(todo.id);
+    getKanbanAutoArchiveCandidates(todos, now) {
+        const week = 7 * 24 * 60 * 60 * 1000;
+        const done = todos.filter(todo => !todo.archived && todo.status === 'done')
+            .sort((a, b) => doneBoardEntryTime(a) - doneBoardEntryTime(b));
+        return done.filter((todo, index) => {
+            const entered = doneBoardEntryTime(todo);
+            return index < done.length - 5 || (entered > 0 && now - entered >= week);
         });
+    }
 
-        if (doneItems.length > 5) {
-            doneItems.slice(0, doneItems.length - 5).forEach(todo => archiveSet.add(todo.id));
+    autoArchiveCompletedKanbanTodos(retry = false) {
+        const todos = this.getKanbanAutoArchiveCandidates(this.ensureKanbanTodoState().localTodos, Date.now());
+        const candidates = todos.filter(todo => {
+            const state = this._kanbanArchiveStates?.get(todo);
+            return !state || (retry && !state.pending);
+        });
+        if (!candidates.length) return;
+        const save = this.saveKanbanTodoArchive(candidates, true);
+        if (retry && this.currentView === 'todos') this.renderKanbanLocalTodos();
+        return save;
+    }
+
+    async saveKanbanTodoArchive(todos, automatic) {
+        const data = store.data, departmentId = data.currentDepartmentId;
+        const time = new Date(), at = time.toISOString(), logId = `kt-log-${store.generateId()}`;
+        const selected = new Map(todos.map(todo => [String(todo.id), doneBoardEntryTime(todo)]));
+        const matches = todo => todo.status === 'done' && !todo.archived && selected.get(String(todo.id)) === doneBoardEntryTime(todo);
+        const states = this._kanbanArchiveStates ??= new WeakMap();
+        const state = { pending: true, automatic };
+        for (const todo of todos) states.set(todo, state);
+        const onBoard = () => store.data === data && data.currentDepartmentId === departmentId && this.currentView === 'todos';
+        if (!automatic && onBoard()) this.renderKanbanLocalTodos();
+        try {
+            await store.save({ stagedChange: {
+                validate: snapshot => {
+                    if (data !== store.data || snapshot.currentDepartmentId !== departmentId) throw new Error('作業中の部署が変わりました。');
+                    const items = snapshot.deptData[departmentId].localTodos;
+                    const eligible = automatic ? this.getKanbanAutoArchiveCandidates(items, time.getTime()) : items;
+                    if (eligible.filter(matches).length !== selected.size) throw new Error('処理済みのカードが変更されました。');
+                },
+                apply: snapshot => {
+                    const department = snapshot.deptData[departmentId];
+                    const items = department?.localTodos?.filter(matches) || [];
+                    if (!items.length) return;
+                    for (const todo of items) {
+                        todo.archived = true;
+                        todo.archivedAt = at;
+                        if (!automatic) todo.updatedAt = at;
+                    }
+                    const titles = items.map(todo => todo.title || '無題');
+                    const message = automatic ? `完了タスクを自動で履歴へ移動: ${titles.join('、')}` : `履歴へ移動: 「${titles[0]}」`;
+                    this.addKanbanTodoLog(message, department, at, logId);
+                }
+            } });
+        } catch (error) {
+            state.pending = false;
+            state.error = error.message;
+            if (onBoard()) this.renderKanbanLocalTodos();
+            return false;
         }
-
-        if (archiveSet.size === 0) return;
-        const archivedTitles = [];
-        d.localTodos.forEach(todo => {
-            if (!archiveSet.has(todo.id)) return;
-            todo.archived = true;
-            todo.archivedAt = new Date().toISOString();
-            archivedTitles.push(todo.title || '無題');
-        });
-        this.addKanbanTodoLog(`完了タスクを自動で履歴へ移動: ${archivedTitles.join('、')}`);
-        store.save();
-        this.showKanbanAutoArchiveNotice(archivedTitles.length);
+        for (const todo of todos) states.delete(todo);
+        if (onBoard()) {
+            this.renderKanbanLocalTodos();
+            if (automatic) this.showKanbanAutoArchiveNotice(todos.length);
+        }
+        return true;
     }
 
     renderKanbanTodoCard(todo, now = new Date()) {
@@ -586,17 +636,20 @@
         const hasFiveSSource = hasShiftSource && this.isKanbanTodoFiveSRequest(todo);
         const cardDescription = String(todo.description || '').split(/\r?\n/)[0];
         const archiveNotice = this.getKanbanDoneArchiveNotice(todo);
+        const archive = todo.status === 'done' && this._kanbanArchiveStates?.get(todo);
         const sourceClass = hasFiveSSource ? 'source-five-s' : (hasShiftSource ? 'source-shift' : 'source-normal');
         const completionCommentHtml = todo.status === 'done' && todo.completionComment
             ? `<div class="kt-completion-comment"><i class="fa-solid fa-check"></i> ${this.escapeHtml(todo.completionComment)}</div>`
             : '';
+        const move = this.getKanbanMove(todo);
+        const showMove = move && move.actor === this.kanbanTodoWorkerId;
         const navigationStamps = [
             hasShiftSource ? `<button type="button" class="kt-mini-badge notebook" onclick="event.stopPropagation(); app.openShiftNotebookFromTodoCard('${this.escapeJs(todo.id)}')" title="該当の連絡帳へ移動"><i class="fa-solid fa-book-open"></i> 連絡帳</button>` : '',
             hasFiveSSource ? `<button type="button" class="kt-mini-badge five-s" onclick="event.stopPropagation(); app.openFiveSManagementFromTodoCard('${this.escapeJs(todo.id)}')" title="該当の5S管理へ移動"><i class="fa-solid fa-broom"></i> 5S管理</button>` : ''
         ].join('');
         return `
             <article class="kt-task-card priority-${this.escapeHtml(todo.priority || 'medium')} ${sourceClass} ${todo.isRecurring ? 'type-recurring' : ''} ${todo.isRequest ? 'type-request' : ''} ${isRequesterSide ? 'requester-side' : ''} deadline-${deadlineStatus}"
-                draggable="${isRequesterSide ? 'false' : 'true'}"
+                data-todo-id="${this.escapeHtml(todo.id)}" draggable="${isRequesterSide ? 'false' : 'true'}"
                 ${isRequesterSide ? '' : `ondragstart="app.dragKanbanTodo(event, '${this.escapeJs(todo.id)}')"`}
                 onclick="app.openKanbanTodoModal('${this.escapeJs(todo.status || 'todo')}', '${this.escapeJs(todo.id)}')">
                 <div class="kt-card-top">
@@ -612,12 +665,18 @@
                 <div class="kt-card-title">${this.escapeHtml(todo.title || '無題のタスク')}</div>
                 ${cardDescription ? `<div class="kt-card-desc">${this.escapeHtml(cardDescription).slice(0, 80)}</div>` : ''}
                 ${completionCommentHtml}
+                ${showMove && move.pending ? '<span role="status">移動を保存中…</span>' : ''}
+                ${showMove && !move.pending && !isRequesterSide ? `<div role="alert">移動を保存できませんでした。${this.escapeHtml(move.error)}
+                    <button type="button" class="secondary-btn kt-move-retry" data-status="${this.escapeHtml(move.status)}" onclick="event.stopPropagation(); app.moveKanbanTodo(this.closest('article').dataset.todoId, this.dataset.status, true)">移動を再試行</button></div>` : ''}
+                ${archive?.pending ? '<span role="status">履歴への移動を保存中…</span>' : ''}
+                ${archive?.error ? `<div role="alert">履歴へ移動できませんでした。${this.escapeHtml(archive.error)}
+                    <button type="button" class="secondary-btn kt-archive-retry" onclick="event.stopPropagation(); ${archive.automatic ? 'app.autoArchiveCompletedKanbanTodos(true)' : 'app.archiveKanbanTodo(this.closest(\'article\').dataset.todoId)'}">履歴への移動を再試行</button></div>` : ''}
                 <div class="kt-card-meta">
                     ${deadlineLabel ? `<span><i class="fa-solid fa-clock"></i> ${this.escapeHtml(deadlineLabel)}</span>` : '<span class="kt-muted">期限なし</span>'}
                     ${archiveNotice}
                     <span class="kt-card-actions">
                         ${hasShiftSource ? `<button type="button" class="kt-card-calendar" onclick="event.stopPropagation(); app.openShiftNotebookFromTodoCard('${this.escapeJs(todo.id)}')" title="依頼元の連絡帳へ戻る"><i class="fa-solid fa-calendar-days"></i></button>` : ''}
-                        ${!isRequesterSide && todo.status === 'done' ? `<button type="button" class="kt-card-archive" onclick="event.stopPropagation(); app.archiveKanbanTodo('${this.escapeJs(todo.id)}')" title="履歴へ移動"><i class="fa-solid fa-box-archive"></i></button>` : ''}
+                        ${!isRequesterSide && todo.status === 'done' ? `<button type="button" class="kt-card-archive" ${archive?.pending ? 'disabled' : ''} onclick="event.stopPropagation(); app.archiveKanbanTodo('${this.escapeJs(todo.id)}')" title="履歴へ移動"><i class="fa-solid fa-box-archive"></i></button>` : ''}
                         ${!isRequesterSide ? `<button type="button" class="kt-card-delete" onclick="event.stopPropagation(); app.deleteKanbanTodo('${this.escapeJs(todo.id)}')" title="削除"><i class="fa-solid fa-trash-can"></i></button>` : ''}
                     </span>
                 </div>
@@ -676,22 +735,22 @@
         if ((todo.status || '') !== 'done') return '';
         const dayMs = 24 * 60 * 60 * 1000;
         const weekMs = 7 * dayMs;
-        const completedTime = new Date(todo.completedAt || todo.updatedAt || todo.createdAt || 0).getTime();
-        if (!completedTime) return '<span class="kt-archive-countdown" title="処理済は基本7日後に過去履歴へ移動します"><i class="fa-solid fa-box-archive"></i> 履歴化まであと7日</span>';
-        const remainingMs = weekMs - (Date.now() - completedTime);
+        const entryTime = doneBoardEntryTime(todo);
+        if (!entryTime) return '<span class="kt-archive-countdown" title="処理済は基本7日後に過去履歴へ移動します"><i class="fa-solid fa-box-archive"></i> 履歴化まであと7日</span>';
+        const remainingMs = weekMs - (Date.now() - entryTime);
         const daysLeft = Math.max(0, Math.ceil(remainingMs / dayMs));
         const label = daysLeft <= 0 ? '次回履歴へ移動' : `履歴化まであと${daysLeft}日`;
         return `<span class="kt-archive-countdown" title="処理済は基本7日後に過去履歴へ移動します。処理済が6件以上ある場合は古いものから先に移動します。"><i class="fa-solid fa-box-archive"></i> ${this.escapeHtml(label)}</span>`;
     }
 
     isKanbanTodoFiveSRequest(todo) {
-        if (!todo?.shiftRequestSource?.rowId) return false;
+        if (todo?.shiftRequestSource?.rowId == null || todo.shiftRequestSource.rowId === '') return false;
         const row = this.findShiftNotebookRowByTodoSource?.(todo.shiftRequestSource);
         return row ? !!row.fiveS : String(todo.title || '').startsWith('5S対応:');
     }
 
     openShiftNotebookFromTodoCard(todoId) {
-        const todo = (store.activeData.localTodos || []).find(item => item.id === todoId);
+        const todo = (store.activeData.localTodos || []).find(item => sameTodoId(item.id, todoId));
         const source = todo?.shiftRequestSource;
         if (!source?.dateStr || !source?.shift) {
             alert('依頼元の連絡帳が見つかりません。');
@@ -702,7 +761,7 @@
         this.openShiftNotebookModal(source.dateStr, source.shift);
         setTimeout(() => {
             const row = Array.from(document.querySelectorAll('#shift-notebook-rows .shift-notebook-row'))
-                .find(item => item.dataset.shiftRowId === source.rowId);
+                .find(item => sameTodoId(item.dataset.shiftRowId, source.rowId));
             row?.scrollIntoView({ behavior: 'smooth', block: 'center' });
             row?.classList.add('shift-row-source-highlight');
             setTimeout(() => row?.classList.remove('shift-row-source-highlight'), 10000);
@@ -710,15 +769,15 @@
     }
 
     openFiveSManagementFromTodoCard(todoId) {
-        const todo = (store.activeData.localTodos || []).find(item => item.id === todoId);
+        const todo = (store.activeData.localTodos || []).find(item => String(item.id) === String(todoId));
         const source = todo?.shiftRequestSource;
-        if (!source?.rowId) {
+        if (source?.rowId == null || source.rowId === '') {
             alert('該当の5S管理が見つかりません。');
             return;
         }
-        this._fiveSHighlightRowId = source.rowId;
+        this._fiveSHighlightRowId = String(source.rowId);
         this._fiveSHighlightSource = { ...source };
-        this._fiveSHighlightTodoId = todo.id;
+        this._fiveSHighlightTodoId = String(todo.id);
         this._fiveSJumpOrigin = {
             todoId: todo.id,
             title: todo.title || '無題のToDo',
@@ -732,7 +791,12 @@
             to: '5S管理',
             label: todo.title || '無題のToDo'
         });
-        this._fiveSHighlightRetryCount = 0;
+        const origin = this._todoBoardOrigin;
+        if (origin?.source === 'fiveS' && origin.department === store.data.currentDepartmentId && String(origin.todoId) === String(todo.id)) {
+            this.closeKanbanTodoModal();
+            this.switchView('fiveS');
+            return;
+        }
         if (typeof this.openFiveSManagementFromShiftNotebook === 'function') {
             this.openFiveSManagementFromShiftNotebook(null);
             return;
@@ -764,7 +828,7 @@
     }
 
     addJumpHistory(entry = {}) {
-        if (!entry.todoId || !entry.to) return;
+        if (!hasTodoId(entry.todoId) || !entry.to) return;
         const history = this.getJumpHistory();
         const item = {
             ...entry,
@@ -772,7 +836,7 @@
         };
         this._jumpHistory = [
             item,
-            ...history.filter(old => !(old.todoId === item.todoId && old.to === item.to))
+            ...history.filter(old => !(sameTodoId(old.todoId, item.todoId) && old.to === item.to))
         ].slice(0, 5);
     }
 
@@ -797,7 +861,7 @@
 
     openJumpHistoryEntry(index) {
         const entry = this.getJumpHistory()[Number(index)];
-        if (!entry?.todoId) return;
+        if (!hasTodoId(entry?.todoId)) return;
         if (entry.to === '5S管理') {
             this.openFiveSManagementFromTodoCard(entry.todoId);
             return;
@@ -834,16 +898,20 @@
     }
 
     openKanbanTodoFromSearch(todoId, openDetail = true, options = {}) {
-        const todo = (store.activeData.localTodos || []).find(item => item.id === todoId);
+        const todo = (store.activeData.localTodos || []).find(item => String(item.id) === String(todoId));
         if (!todo) return;
         const fromView = this.currentView;
-        const recipients = this.getKanbanRequestRecipients(todo);
-        const workerId = (recipients.rejected.length ? recipients.active[0] : (todo.assignedTo || [])[0])
-            || todo.requestedBy || this.kanbanTodoWorkerId || '__all__';
-        this.changeKanbanTodoWorker(workerId === 'all' ? '__all__' : workerId);
-        this.switchView('todos');
-        const workerLabel = this.getKanbanTodoWorkerName(workerId === 'all' ? '__all__' : workerId);
-        if (options.notice !== false) this.showKanbanTodoJumpNotice(todo, workerLabel);
+        const department = store.data.currentDepartmentId;
+        if (fromView === 'fiveS') {
+            this._todoBoardOrigin = { source: 'fiveS', department, todoId: todo.id };
+        } else {
+            this._todoBoardOrigin = null;
+            const recipients = this.getKanbanRequestRecipients(todo);
+            const workerId = (recipients.rejected.length ? recipients.active[0] : (todo.assignedTo || [])[0])
+                || todo.requestedBy || this.kanbanTodoWorkerId || '__all__';
+            this.changeKanbanTodoWorker(workerId === 'all' ? '__all__' : workerId);
+            if (options.notice !== false) this.showKanbanTodoJumpNotice(todo, this.getKanbanTodoWorkerName(workerId));
+        }
         if (options.recordJump !== false && fromView && fromView !== 'todos') {
             this.addJumpHistory({
                 kind: 'todo',
@@ -853,29 +921,20 @@
                 label: todo.title || '無題のToDo'
             });
         }
-        if (fromView === 'fiveS') {
-            this._todoFiveSReturnOrigin = {
-                todoId: todo.id,
-                title: todo.title || '無題のToDo',
-                status: this.getKanbanTodoStatusLabel(todo),
-                assignees: this.getKanbanTodoAssigneeLabel(todo, 3)
-            };
-        }
+        this.switchView('todos');
         setTimeout(() => {
+            if (this.currentView !== 'todos' || store.data.currentDepartmentId !== department ||
+                (fromView === 'fiveS' && (this._todoBoardOrigin?.source !== 'fiveS' || this._todoBoardOrigin.todoId !== todo.id))) return;
             if (todo.archived) {
                 this.openKanbanTodoHistoryDetail(todo.id);
                 return;
             }
-            const card = Array.from(document.querySelectorAll('.kt-task-card'))
-                .find(el => (el.getAttribute('onclick') || '').includes(todo.id));
-            card?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-            card?.classList.add('kt-task-card-jump');
-            setTimeout(() => card?.classList.remove('kt-task-card-jump'), 4000);
+            this.highlightKanbanTodoCard(todo.id);
             if (openDetail) this.openKanbanTodoModal(todo.status || 'todo', todo.id);
         }, 80);
     }
 
-    renderTodoFiveSReturnNotice() {
+    renderKanbanRevealNotice() {
         const shell = document.querySelector('.kt-board-shell');
         if (!shell) return;
         let notice = document.getElementById('kt-five-s-return-notice');
@@ -887,13 +946,17 @@
             if (board) board.before(notice);
             else shell.appendChild(notice);
         }
-        const origin = this._todoFiveSReturnOrigin;
-        if (!origin) {
+        const origin = this._todoBoardOrigin;
+        const todo = origin?.department === store.data.currentDepartmentId &&
+            store.activeData.localTodos.find(item => sameTodoId(item.id, origin.todoId));
+        if (!todo || (origin.source === 'history' && todo.archived)) {
+            this._todoBoardOrigin = null;
             notice.hidden = true;
             notice.innerHTML = '';
             return;
         }
-        const history = this.getJumpHistory().slice(0, 4);
+        const fromFiveS = origin.source === 'fiveS';
+        const history = fromFiveS ? this.getJumpHistory().slice(0, 4) : [];
         const historyHtml = history.length ? `
             <div class="kt-jump-history">
                 <span>移動履歴</span>
@@ -909,16 +972,16 @@
             <div class="kt-five-s-return-main">
                 <div>
                     <i class="fa-solid fa-arrow-right-to-bracket"></i>
-                    <b>5S管理から移動</b>
-                    <span>${this.escapeHtml(origin.title || '無題のToDo')}</span>
-                    <small>${this.escapeHtml(origin.status || '未完了')} / ${this.escapeHtml(origin.assignees || '未設定')}</small>
+                    <b>${fromFiveS ? '5S管理から移動・対象のToDoを一時表示' : '過去履歴から戻したToDoを一時表示'}</b>
+                    <span>${this.escapeHtml(todo.title || '無題のToDo')}</span>
+                    <small>${this.escapeHtml(this.getKanbanTodoStatusLabel(todo))} / ${this.escapeHtml(this.getKanbanTodoAssigneeLabel(todo, 3))}</small>
                 </div>
-                <button type="button" onclick="app.openFiveSManagementFromTodoCard('${this.escapeJs(origin.todoId)}')">
+                ${fromFiveS ? `<button type="button" onclick="app.openFiveSManagementFromTodoCard('${this.escapeJs(origin.todoId)}')">
                     <i class="fa-solid fa-broom"></i> 5S管理へ戻る
-                </button>
+                </button>` : ''}
             </div>
             ${historyHtml}
-            <button type="button" class="kt-five-s-return-close" onclick="app._todoFiveSReturnOrigin = null; app.renderTodoFiveSReturnNotice()" title="案内を閉じる">
+            <button type="button" class="kt-five-s-return-close" onclick="app._todoBoardOrigin = null; app.renderKanbanLocalTodos()" title="一時表示を終了">
                 <i class="fa-solid fa-xmark"></i>
             </button>
         `;
@@ -1038,13 +1101,8 @@
         return priority === filter;
     }
 
-    addKanbanTodoLog(text, department = this.ensureKanbanTodoState()) {
-        department.localTodoLogs.unshift({
-            id: `kt-log-${Date.now()}-${Math.random().toString(36).slice(2)}`,
-            time: new Date().toISOString(),
-            text
-        });
-        department.localTodoLogs = department.localTodoLogs.slice(0, 200);
+    addKanbanTodoLog(text, department = this.ensureKanbanTodoState(), time = new Date().toISOString(), id = `kt-log-${store.generateId()}`) {
+        department.localTodoLogs = [{ id, time, text }, ...(department.localTodoLogs || [])].slice(0, 200);
     }
 
     changeKanbanTodoWorker(workerId) {
@@ -1062,48 +1120,119 @@
     dropKanbanTodo(event, status) {
         event.preventDefault();
         const id = event.dataTransfer.getData('text/plain');
-        if (id) this.moveKanbanTodo(id, status);
+        if (id) return this.moveKanbanTodo(id, status);
     }
 
-    syncKanbanTodoStatusToNotebook(todo, previousStatus) {
+    syncKanbanTodoStatusToNotebook(todo, previousStatus, targetScope = 'both', department = store.activeData, actor = this.kanbanTodoWorkerId) {
         if (!todo.shiftRequestSource || previousStatus === todo.status) return;
-        todo.shiftRequestStatusBy = this.kanbanTodoWorkerId || '';
+        todo.shiftRequestStatusBy = actor || '';
         todo.shiftRequestStatusAt = todo.updatedAt;
         todo.shiftRequestFeedbackDone = todo.status === 'done';
         todo.shiftRequestFeedbackProgress = todo.status === 'progress';
-        this.appendShiftTodoFeedback(todo, todo.status === 'todo' ? 'reopened' : todo.status);
+        this.appendShiftTodoFeedback(todo, todo.status === 'todo' ? 'reopened' : todo.status, department, actor, targetScope);
     }
 
-    moveKanbanTodo(id, status) {
-        const d = this.ensureKanbanTodoState();
-        const todo = d.localTodos.find(item => item.id === id);
-        if (!todo || todo.status === status) return;
-        const previousStatus = todo.status || 'todo';
-        todo.status = status;
-        todo.done = status === 'done';
-        if (status === 'done' && previousStatus !== 'done') {
-            todo.completedAt = new Date().toISOString();
-            todo.completionComment = this.askKanbanCompletionComment(todo);
+    copySavedKanbanFeedbackToEditor(todo) {
+        if (!todo?.shiftRequestSource) return;
+        const row = this.findShiftNotebookRowByTodoSource(todo.shiftRequestSource, store.activeData);
+        if (row) this.copyShiftTodoFeedback(todo, store.activeData, row.html, 'editor');
+    }
+
+    kanbanMoveKey(id) {
+        return JSON.stringify([store.data.currentDepartmentId, String(id)]);
+    }
+
+    getKanbanMove(todo) {
+        if (this._kanbanMoveData !== store.data) {
+            this._kanbanMoveData = store.data;
+            try { this._kanbanMoves = new Map(JSON.parse(sessionStorage.getItem(moveRetriesKey) || '[]')); }
+            catch { this._kanbanMoves = new Map(); }
         }
-        if (status !== 'done') todo.completedAt = '';
-        todo.updatedAt = new Date().toISOString();
-        this.addKanbanTodoLog(`「${todo.title || '無題'}」を${{ todo: 'TO DO', progress: '処理中', done: '処理済' }[status]}へ移動`);
-        this.syncKanbanTodoStatusToNotebook(todo, previousStatus);
-        store.save();
-        this.updateTodoRequestCountBadge();
-        this.renderKanbanLocalTodos();
-        if (document.getElementById('fiveS-list')) this.renderFiveSManagement();
+        const move = this._kanbanMoves.get(this.kanbanMoveKey(todo.id));
+        return move && move.from === todo.status && move.title === todo.title && move.updatedAt === (todo.updatedAt || '') ? move : null;
     }
 
-    askKanbanCompletionComment(todo) {
-        const existing = todo?.completionComment || '';
-        const value = prompt('完了コメント（任意）\n依頼元の連絡帳や5S履歴にも残せます。', existing);
-        return value === null ? existing : String(value || '').trim();
+    saveKanbanMoveRetries() {
+        try {
+            const entries = Array.from(this._kanbanMoves, ([key, { pending, ...retry }]) => [key, retry]);
+            if (entries.length) sessionStorage.setItem(moveRetriesKey, JSON.stringify(entries));
+            else sessionStorage.removeItem(moveRetriesKey);
+        } catch { /* The in-memory retry remains available if session storage is full. */ }
+    }
+
+    async moveKanbanTodo(id, status, retry = false) {
+        if (!['todo', 'progress', 'done'].includes(status)) return false;
+        const data = store.data, departmentId = data.currentDepartmentId;
+        const find = department => department?.localTodos?.find(item => sameTodoId(item.id, id));
+        const original = find(this.ensureKanbanTodoState());
+        if (!original || original.archived || original.status === status) return false;
+        const from = original.status, actor = this.kanbanTodoWorkerId;
+        const key = this.kanbanMoveKey(id);
+        const last = this.getKanbanMove(original);
+        if (this._kanbanMoves.get(key)?.pending) return false;
+        const matches = last?.status === status && last.actor === actor;
+        if (retry && !matches) return false;
+        let comment;
+        if (status === 'done') {
+            comment = retry ? last.comment : this.askKanbanCompletionComment(original, matches ? last.comment : original.completionComment);
+            if (comment === null) return false;
+        }
+        const move = { from, status, actor, comment, title: original.title, updatedAt: original.updatedAt || '', pending: true };
+        this._kanbanMoves.set(key, move);
+        if (this.currentView === 'todos') this.renderKanbanLocalTodos();
+        const time = new Date().toISOString(), logId = `kt-log-${store.generateId()}`;
+        const label = { todo: 'TO DO', progress: '処理中', done: '処理済' }[status];
+        const log = `「${original.title || '無題'}」を${label}へ移動`;
+        try {
+            if (original.shiftRequestSource) await window.maintenanceLazyFeatures?.loadNotebook();
+            await store.save({ stagedChange: {
+                validate: state => {
+                    const todo = find(state.deptData[departmentId]);
+                    if (data !== store.data || state.currentDepartmentId !== departmentId || !todo || todo.archived || todo.status !== from) {
+                        throw new Error('部署またはToDoの状態が変わりました。現在のカードを確認してください。');
+                    }
+                },
+                apply: state => {
+                    const department = state.deptData[departmentId];
+                    const todo = find(department);
+                    if (!todo || todo.archived || todo.status !== from) return;
+                    todo.status = status;
+                    todo.done = status === 'done';
+                    todo.completedAt = todo.done ? time : '';
+                    todo.updatedAt = time;
+                    if (todo.done) todo.completionComment = comment;
+                    this.syncKanbanTodoStatusToNotebook(todo, from, 'stored', department, actor);
+                    this.addKanbanTodoLog(log, department, time, logId);
+                }
+            } });
+        } catch (error) {
+            move.pending = false;
+            move.error = error.message;
+            if (data === store.data) this.saveKanbanMoveRetries();
+            if (data === store.data && departmentId === data.currentDepartmentId) this.renderKanbanLocalTodos();
+            return false;
+        }
+        if (data === store.data) {
+            this._kanbanMoves.delete(key);
+            this.saveKanbanMoveRetries();
+        }
+        if (data === store.data && departmentId === data.currentDepartmentId) {
+            this.copySavedKanbanFeedbackToEditor(find(store.activeData));
+            this.updateTodoRequestCountBadge();
+            this.renderKanbanLocalTodos();
+            if (document.getElementById('fiveS-list')) this.renderFiveSManagement();
+        }
+        return true;
+    }
+
+    askKanbanCompletionComment(todo, existing = todo?.completionComment) {
+        const value = prompt('完了コメント（任意）\nOKで完了します。キャンセルで元の状態に戻ります。', existing || '');
+        return value === null ? null : String(value).trim();
     }
 
     openKanbanTodoModal(status = 'todo', id = '', isRecurring = false, isRequest = false) {
         const d = this.ensureKanbanTodoState();
-        const todo = id ? d.localTodos.find(item => item.id === id) : null;
+        const todo = id != null && id !== '' ? d.localTodos.find(item => String(item.id) === String(id)) : null;
         const defaultAssignedTo = this.kanbanTodoWorkerId && this.kanbanTodoWorkerId !== '__all__'
             ? [this.kanbanTodoWorkerId]
             : [];
@@ -1238,12 +1367,29 @@
             document.getElementById('kt-task-title')?.focus();
             return;
         }
-        return this.commitFormEdit(document.getElementById('kt-todo-modal-overlay'), () => {
+        const statusField = document.getElementById('kt-task-status');
+        const nextStatus = statusField?.value || 'todo';
+        const original = id ? store.activeData.localTodos.find(item => String(item.id) === id) : null;
+        const initialStatus = original?.status || (original?.done ? 'done' : 'todo');
+        const modal = document.getElementById('kt-todo-modal-overlay');
+        let completionComment;
+        if (nextStatus === 'done' && initialStatus !== 'done') {
+            completionComment = this.askKanbanCompletionComment(original, modal.dataset.completionComment ?? original?.completionComment);
+            if (completionComment === null) {
+                statusField.value = initialStatus;
+                statusField.dispatchEvent(new Event('change', { bubbles: true }));
+                return false;
+            }
+            modal.dataset.completionComment = completionComment;
+        }
+        let feedbackTodo;
+        return this.commitFormEdit(modal, () => {
         const d = this.ensureKanbanTodoState();
         const overlay = document.getElementById('kt-todo-modal-overlay');
         const checked = Array.from(overlay.querySelectorAll('.kt-worker-check input:checked'), el => el.value);
         const now = new Date().toISOString();
-        let todo = id ? d.localTodos.find(item => item.id === id) : null;
+        let todo = id ? d.localTodos.find(item => String(item.id) === id) : null;
+        if (id && (!todo || (todo.status || 'todo') !== initialStatus)) throw new Error('ToDoの状態が変わりました。現在の内容を確認してください。');
         const existing = todo?.assignedTo || [];
         const assignable = new Set(['all', ...existing, ...d.localTodoWorkers.map(worker => worker.id)]);
         if (checked.some(id => !assignable.has(id))) throw new Error('担当区分が更新されました。現在の基幹社員から担当者を選び直してください。');
@@ -1267,11 +1413,11 @@
         todo.title = title;
         todo.description = document.getElementById('kt-task-desc')?.value || '';
         todo.priority = document.getElementById('kt-task-priority')?.value || 'medium';
-        todo.status = document.getElementById('kt-task-status')?.value || 'todo';
+        todo.status = nextStatus;
         todo.done = todo.status === 'done';
         if (todo.status === 'done' && previousStatus !== 'done') {
             todo.completedAt = now;
-            todo.completionComment = this.askKanbanCompletionComment(todo);
+            todo.completionComment = completionComment;
         }
         if (todo.status !== 'done') todo.completedAt = '';
         setKanbanDeadline(todo, document.getElementById('kt-task-deadline-date')?.value || '',
@@ -1305,8 +1451,10 @@
         });
         todo.changeLog = todo.changeLog.slice(0, 50);
         this.addKanbanTodoLog(`${wasNew ? '作成' : '更新'}: 「${todo.title}」`);
-        this.syncKanbanTodoStatusToNotebook(todo, previousStatus);
+        this.syncKanbanTodoStatusToNotebook(todo, previousStatus, 'stored');
+        if (todo.shiftRequestSource && todo.status !== previousStatus) feedbackTodo = todo;
         }, () => {
+        this.copySavedKanbanFeedbackToEditor(feedbackTodo);
         this.finishEditDraft?.(document.getElementById('kt-todo-modal-overlay'));
         this.closeKanbanTodoModal();
         this.renderKanbanLocalTodos();
@@ -1328,7 +1476,7 @@
     }
 
     deleteKanbanTodo(id, options = {}) {
-        if (!id) return;
+        if (!hasTodoId(id)) return;
         const data = store.data;
         const departmentId = data.currentDepartmentId;
         const getDepartment = () => store.data === data && data.deptData[departmentId];
@@ -1348,7 +1496,7 @@
             const saved = await this.commitFormEdit(null, () => {
                 const department = getDepartment();
                 if (!department) throw new Error('元の部署を開いてください。');
-                if (department.localTodos.some(item => item.id === id)) return;
+                if (department.localTodos.some(item => sameTodoId(item.id, id))) return;
                 department.localTodos.splice(Math.min(index, department.localTodos.length), 0, todo);
                 if (previousHtml !== undefined) this.copyShiftTodoFeedback(todo, department, previousHtml, 'stored');
                 this.addKanbanTodoLog(`削除を取り消し: 「${todo.title || '無題'}」`, department);
@@ -1363,7 +1511,7 @@
             const department = getDepartment();
             if (!department || department !== store.activeData) throw new Error('削除するToDoの部署を開いてください。');
             this.ensureKanbanTodoState();
-            index = department.localTodos.findIndex(item => item.id === id);
+            index = department.localTodos.findIndex(item => sameTodoId(item.id, id));
             if (index < 0) throw new Error('削除するToDoが見つかりません。');
             [todo] = department.localTodos.splice(index, 1);
             if (todo.shiftRequestSource) {
@@ -1386,23 +1534,16 @@
 
     highlightKanbanTodoCard(todoId) {
         const card = Array.from(document.querySelectorAll('.kt-task-card'))
-            .find(el => (el.getAttribute('onclick') || '').includes(todoId));
+            .find(el => el.dataset.todoId === String(todoId));
         card?.scrollIntoView({ behavior: 'smooth', block: 'center' });
         card?.classList.add('kt-task-card-jump');
         setTimeout(() => card?.classList.remove('kt-task-card-jump'), 4000);
     }
 
     archiveKanbanTodo(id) {
-        const d = this.ensureKanbanTodoState();
-        const todo = d.localTodos.find(item => item.id === id);
-        if (!todo || todo.archived) return;
-        todo.archived = true;
-        todo.archivedAt = new Date().toISOString();
-        todo.updatedAt = todo.archivedAt;
-        this.addKanbanTodoLog(`履歴へ移動: 「${todo.title || '無題'}」`);
-        store.save();
-        this.updateTodoRequestCountBadge();
-        this.renderKanbanLocalTodos();
+        const todo = this.ensureKanbanTodoState().localTodos.find(item => sameTodoId(item.id, id));
+        if (!todo || todo.archived || todo.status !== 'done' || this._kanbanArchiveStates?.get(todo)?.pending) return;
+        return this.saveKanbanTodoArchive([todo], false);
     }
 
     rejectKanbanTodo(id) {
@@ -1410,7 +1551,7 @@
         const worker = this.kanbanTodoWorkerId;
         const department = store.data.currentDepartmentId;
         return this.commitFormEdit(modal, () => {
-            const todo = this.ensureKanbanTodoState().localTodos.find(item => item.id === id);
+            const todo = this.ensureKanbanTodoState().localTodos.find(item => sameTodoId(item.id, id));
             if (department !== store.data.currentDepartmentId || !todo?.isRequest || !this.isPendingKanbanTodo(todo)
                 || todo.requestedBy === worker || !this.getKanbanRequestRecipients(todo).active.includes(worker)) {
                 throw new Error('依頼先または進捗が変わりました。依頼内容を確認してください。');
@@ -1585,7 +1726,7 @@
         this._kanbanHistoryFilters = this.getKanbanTodoHistoryFiltersFromDom();
         const total = this.ensureKanbanTodoState().localTodos.filter(todo => todo.archived).length;
         const archived = this.getFilteredKanbanTodoHistory(this._kanbanHistoryFilters);
-        this._kanbanHistoryResultIds = archived.map(todo => todo.id);
+        this._kanbanHistoryResultIds = archived.map(todo => String(todo.id));
         const countEl = document.getElementById('kt-history-count');
         if (countEl) countEl.textContent = `${total}件中 ${archived.length}件表示`;
         target.innerHTML = archived.map(todo => {
@@ -1611,14 +1752,14 @@
 
     openKanbanTodoHistoryDetail(id) {
         const d = this.ensureKanbanTodoState();
-        const todo = d.localTodos.find(item => item.id === id);
+        const todo = d.localTodos.find(item => sameTodoId(item.id, id));
         if (!todo) return;
         const priorityLabels = { low: '低', medium: '中', high: '高' };
         const statusLabels = { todo: '未着手', progress: '処理中', done: '完了' };
         const historyIds = Array.isArray(this._kanbanHistoryResultIds) && this._kanbanHistoryResultIds.length
             ? this._kanbanHistoryResultIds
-            : this.getFilteredKanbanTodoHistory(this._kanbanHistoryFilters || {}).map(item => item.id);
-        const historyIndex = historyIds.indexOf(id);
+            : this.getFilteredKanbanTodoHistory(this._kanbanHistoryFilters || {}).map(item => String(item.id));
+        const historyIndex = historyIds.indexOf(String(id));
         const prevHistoryId = historyIndex > 0 ? historyIds[historyIndex - 1] : '';
         const nextHistoryId = historyIndex >= 0 && historyIndex < historyIds.length - 1 ? historyIds[historyIndex + 1] : '';
         const historyPosition = historyIndex >= 0 ? `${historyIndex + 1} / ${historyIds.length}` : '';
@@ -1672,8 +1813,8 @@
     async saveKanbanTodoHistoryDescription(id) {
         return this.commitFormEdit(document.getElementById('kt-history-detail-desc-input')?.parentElement, () => {
         const d = this.ensureKanbanTodoState();
-        const todo = d.localTodos.find(item => item.id === id);
-        if (!todo) return;
+        const todo = d.localTodos.find(item => sameTodoId(item.id, id));
+        if (!todo?.archived) throw new Error('更新するToDo履歴が見つかりません。');
         todo.description = document.getElementById('kt-history-detail-desc-input')?.value || '';
         todo.updatedAt = new Date().toISOString();
         if (!Array.isArray(todo.changeLog)) todo.changeLog = [];
@@ -1689,32 +1830,41 @@
     }
 
     restoreKanbanTodo(id, status = 'done') {
-        const d = this.ensureKanbanTodoState();
-        const todo = d.localTodos.find(item => item.id === id);
-        if (!todo) return;
+        const departmentId = store.data.currentDepartmentId;
+        const panel = document.querySelector('#kt-panel-overlay .kt-panel');
+        const view = this.currentView;
         const nextStatus = ['todo', 'progress', 'done'].includes(status) ? status : 'done';
         const statusLabels = { todo: '未着手', progress: '処理中', done: '処理済' };
-        const previousStatus = todo.status || (todo.done ? 'done' : 'todo');
-        todo.archived = false;
-        todo.archivedAt = '';
-        todo.status = nextStatus;
-        todo.done = nextStatus === 'done';
-        todo.completedAt = nextStatus === 'done' ? new Date().toISOString() : '';
-        todo.updatedAt = new Date().toISOString();
-        this.syncKanbanTodoStatusToNotebook(todo, previousStatus);
-        this.addKanbanTodoLog(`履歴から復元（${statusLabels[nextStatus]}）: 「${todo.title || '無題'}」`);
-        store.save();
-        this.updateTodoRequestCountBadge();
-        this.closeKanbanTodoModal();
-        this.switchView('todos');
-        this.kanbanTodoWorkerId = '__all__';
-        this.kanbanTodoPriorityFilter = 'all';
-        this.kanbanOverdueOnly = false;
-        localStorage.setItem('kanbanTodoWorkerId', this.kanbanTodoWorkerId);
-        localStorage.setItem('kanban_todo_priority_filter', this.kanbanTodoPriorityFilter);
-        localStorage.setItem('kanban_overdue_only', 'false');
-        this.renderKanbanLocalTodos();
-        setTimeout(() => this.highlightKanbanTodoCard(id), 120);
+        let todo, syncFeedback;
+        return this.commitFormEdit(panel, () => {
+            if (departmentId !== store.data.currentDepartmentId) throw new Error('復元するToDoの部署を開いてください。');
+            const department = this.ensureKanbanTodoState();
+            todo = department.localTodos.find(item => sameTodoId(item.id, id));
+            if (!todo?.archived) throw new Error('復元するToDoが過去履歴に見つかりません。');
+            const previousStatus = todo.status || (todo.done ? 'done' : 'todo');
+            const now = new Date().toISOString();
+            todo.archived = false;
+            todo.archivedAt = '';
+            todo.restoredAt = now;
+            todo.status = nextStatus;
+            todo.done = nextStatus === 'done';
+            if (!todo.done) todo.completedAt = '';
+            else if (previousStatus !== 'done' || !todo.completedAt) todo.completedAt = now;
+            todo.updatedAt = now;
+            syncFeedback = todo.shiftRequestSource && previousStatus !== nextStatus;
+            this.syncKanbanTodoStatusToNotebook(todo, previousStatus, 'stored');
+            this.addKanbanTodoLog(`履歴から復元（${statusLabels[nextStatus]}）: 「${todo.title || '無題'}」`, department);
+        }, () => {
+            if (departmentId !== store.data.currentDepartmentId) return;
+            if (syncFeedback) this.copySavedKanbanFeedbackToEditor(todo);
+            this.updateTodoRequestCountBadge();
+            if (view !== this.currentView || (panel && !panel.isConnected)) return;
+            this.closeKanbanTodoModal();
+            this._todoBoardOrigin = { source: 'history', department: departmentId, todoId: todo.id };
+            this.switchView('todos');
+            this.renderKanbanLocalTodos();
+            this.highlightKanbanTodoCard(todo.id);
+        });
     }
 
     openKanbanPanel(title, bodyHtml, panelClass = '') {
@@ -1768,7 +1918,7 @@
     }
 
     toggleLocalTodo(id) {
-        const todo = this.ensureLocalTodos().find(item => item.id === id);
+        const todo = this.ensureLocalTodos().find(item => sameTodoId(item.id, id));
         if (!todo) return;
         todo.done = !todo.done;
         todo.updatedAt = new Date().toISOString();
@@ -1777,7 +1927,7 @@
     }
 
     editLocalTodo(id) {
-        const todo = this.ensureLocalTodos().find(item => item.id === id);
+        const todo = this.ensureLocalTodos().find(item => sameTodoId(item.id, id));
         if (!todo) return;
         const title = prompt('ToDoの内容を変更', todo.title || '');
         if (title === null) return;
@@ -1791,9 +1941,9 @@
 
     deleteLocalTodo(id) {
         const todos = this.ensureLocalTodos();
-        const todo = todos.find(item => item.id === id);
+        const todo = todos.find(item => sameTodoId(item.id, id));
         if (!todo) return;
-        store.activeData.localTodos = todos.filter(item => item.id !== id);
+        store.activeData.localTodos = todos.filter(item => !sameTodoId(item.id, id));
         store.save();
         this.renderLocalTodos();
         this.showUndoNotice(`ToDo「${todo.title || '無題'}」を削除しました`, () => {
@@ -1804,7 +1954,7 @@
     }
 
     updateLocalTodoField(id, field, value) {
-        const todo = this.ensureLocalTodos().find(item => item.id === id);
+        const todo = this.ensureLocalTodos().find(item => sameTodoId(item.id, id));
         if (!todo || !['dueDate', 'priority'].includes(field)) return;
         if (field === 'dueDate') {
             const { time } = kanbanDeadlineFields(todo);

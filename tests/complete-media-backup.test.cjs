@@ -65,6 +65,7 @@ function harness({ initial = [], importSucceeds = true, data = null, capacity = 
     const store = {
         db: media.db,
         MEDIA_STORE_NAME: 'media',
+        getWorkers() { return []; },
         data: data || { currentDepartmentId: 'dept_default', departments: [{ id: 'dept_default', name: '初期部署' }], deptData: { dept_default: {} } },
         async listMediaEntries() {
             return [...media.records].map(([key, value]) => ({
@@ -155,6 +156,49 @@ test('complete JSON marks an empty media store explicitly', async () => {
     const backup = JSON.parse(await h.app.buildCompleteBackupJson(h.store.exportAsJSON()));
     assert.equal(backup.embeddedMedia.version, 1);
     assert.deepEqual(Array.from(backup.embeddedMedia.entries), []);
+});
+
+test('current-department initialization keeps the preview on missing media and retries only referenced files', async () => {
+    const audioKey = 'photo-manager-audio:dept_default:speech';
+    const videoKey = 'video:dept_default:0';
+    const h = harness({ initial: [
+        [audioKey, { blob: new Blob(['speech'], { type: 'audio/wav' }) }],
+        ['video:other:private', { blob: new Blob(['other department']) }],
+        ['video:dept_default:unused', { blob: new Blob(['unreferenced']) }]
+    ] });
+    const preview = {
+        mode: 'keep_current_dept', modeInfo: { key: 'keep_current_dept', label: '現在の部署だけ残す' },
+        exportDeptId: 'dept_default', deptName: '組立', skillExport: { skillEvaluations: {}, manualSkills: [] },
+        initialDeptData: {
+            photoManagerVideos: [{ id: 0 }, { id: 'remote', sourceType: 'url', mediaKey: 'external' }],
+            photoManagerAudios: [{ mediaKey: audioKey }], history: [{ recordedAudioKey: audioKey }]
+        }
+    };
+    h.app.pendingInitialDataPreview = preview;
+    h.button.isConnected = true;
+    h.context.document.getElementById = () => h.button;
+    const reads = [];
+    const loadBlob = h.store.loadMediaBlob.bind(h.store);
+    h.store.loadMediaBlob = key => { reads.push(key); return loadBlob(key); };
+    h.store.listMediaEntries = () => assert.fail('A department export must only read referenced files');
+
+    await h.app.confirmInitialDataExport();
+    assert.equal(h.files.length, 0);
+    assert.match(h.alerts[0], /音声・動画 1件/);
+    assert.equal(h.app.pendingInitialDataPreview, preview);
+    assert.equal(h.button.disabled, false);
+    assert.deepEqual(reads.sort(), [audioKey, videoKey]);
+
+    reads.length = 0;
+    h.media.records.set(videoKey, { blob: new Blob(['video'], { type: 'video/webm' }) });
+    const retry = h.app.confirmInitialDataExport();
+    assert.equal(h.button.disabled, true);
+    await Promise.all([retry, h.app.confirmInitialDataExport()]);
+    assert.deepEqual(reads.sort(), [audioKey, videoKey]);
+    assert.equal(h.files.length, 1);
+    assert.equal(h.app.pendingInitialDataPreview, null);
+    const entries = JSON.parse(h.files[0].text).embeddedMedia.entries;
+    assert.deepEqual(entries.map(entry => entry.key).sort(), [audioKey, videoKey]);
 });
 
 test('complete backup keeps inline images once and omits their IndexedDB copies', async () => {

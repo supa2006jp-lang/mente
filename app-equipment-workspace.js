@@ -11,21 +11,20 @@
         if (!machine) return null;
         const relatedIds = store.getOtherSameModelMachineIds(machine, machines);
         relatedIds.add(String(machine.id));
+        const machineByTask = this.getScheduledTaskOwners();
         const history = [], guides = [];
         const byTask = new Map();
         let minutes = 0, unknownTime = 0;
         for (const record of store.activeData.history || []) {
-            if (record.guide && !store.isGuideArchived(record.id) && relatedIds.has(String(record.machineId))) guides.push(record);
-            if (record.isManualGuide) continue;
-            const belongsToMachine = String(record.machineId) === String(machine.id);
-            if (!belongsToMachine && record.machineId != null && record.machineId !== '') continue;
-            // Legacy completions can identify their scheduled task without an equipment ID.
-            if (record.taskId) {
+            const owner = record.machineId == null || record.machineId === ''
+                ? machineByTask.get(String(record.taskId ?? '')) : String(record.machineId);
+            if (record.guide && !store.isGuideArchived(record.id) && relatedIds.has(owner)) guides.push(record);
+            if (record.isManualGuide || owner !== String(machine.id)) continue;
+            if (record.taskId != null && record.taskId !== '') {
                 const id = String(record.taskId);
                 if (!byTask.has(id)) byTask.set(id, []);
                 byTask.get(id).push(record);
             }
-            if (!belongsToMachine) continue;
             history.push(record);
             const facts = this.getWorkTimeRecordFacts(record);
             if (facts.unknownTime) unknownTime++;
@@ -40,12 +39,7 @@
         for (const task of this.getVisibleCalendarTasks(new Map([[String(machine.id), machine]]))) {
             const taskHistory = byTask.get(String(task.id)) || [];
             for (const date of this.getUnfinishedTaskDatesThrough(task, yesterday, taskHistory)) overdue.push({ task, date });
-            let date = this.getNextTaskScheduledDate(task, today);
-            // There can be at most one completed occurrence per history entry.
-            for (let n = 0; date && this.isScheduledTaskOccurrenceDone(task, date, taskHistory) && n <= taskHistory.length; n++) {
-                const nextDay = new Date(this.parseTaskScheduleDate(date) + 86400000).toISOString().slice(0, 10);
-                date = this.getNextTaskScheduledDate(task, nextDay);
-            }
+            const date = this.getNextUnfinishedTaskDate(task, today, taskHistory);
             if (date) upcoming.push({ task, date });
         }
         upcoming.sort((a, b) => a.date.localeCompare(b.date));
@@ -59,21 +53,24 @@
         for (const record of history) {
             for (const original of record.replacedParts || []) {
                 if (!original) continue;
-                const { name, model, master } = this.getPartUsageIdentity(original, identities);
                 const part = this.getHistoryPartUsage(original);
+                if (part.count <= 0) continue;
+                const { name, model, master } = this.getPartUsageIdentity(original, identities);
                 const sourceUnit = this.normalizeImportedPartUnit(part.unit);
                 const masterUnit = this.normalizeImportedPartUnit(master?.unit || sourceUnit);
                 const factor = MaintenanceStore.partUnitFactor(sourceUnit, masterUnit);
                 const unit = factor === null ? sourceUnit : masterUnit;
-                const count = part.count * (factor ?? 1);
+                const count = MaintenanceStore.scalePartMeasurement(part.count, factor ?? 1);
                 const key = JSON.stringify([name, model, unit]);
-                if (!totals.has(key)) totals.set(key, { name: name || '名称未設定', model, unit, count: 0, sources: new Map() });
+                if (!totals.has(key)) totals.set(key, { name: name || '名称未設定', model, unit, count: 0, sources: new Map(), records: new Set() });
                 const total = totals.get(key);
-                total.count += count;
+                total.count = MaintenanceStore.addStockQuantities(total.count, count);
+                total.records.add(record);
                 const source = { name: original.name || '名称未設定', model: original.model || '' };
                 const sourceKey = JSON.stringify([source.name, source.model]);
                 if (!total.sources.has(sourceKey)) total.sources.set(sourceKey, { ...source, count: 0 });
-                total.sources.get(sourceKey).count += count;
+                const sourceTotal = total.sources.get(sourceKey);
+                sourceTotal.count = MaintenanceStore.addStockQuantities(sourceTotal.count, count);
             }
         }
         return Array.from(totals.values(), total => ({ ...total, sources: [...total.sources.values()] }));
@@ -154,7 +151,7 @@
                             const row = node('div', null, rows); row.className = 'workspace-row';
                             const days = Math.round((this.parseTaskScheduleDate(todayForDisplay) - this.parseTaskScheduleDate(date)) / 86400000);
                             node('span', `${date}（${days}日超過）`, row);
-                            button(row, '完了を記録', () => this.openEquipmentChild(() => this.openCompletionForm(task.id, date)));
+                            button(row, '完了を記録', () => this.openEquipmentChild(() => this.openCompletionFormFromList(task.id, date, task.machineId)));
                         }
                         dateCount = Math.min(dateCount + 50, dates.length);
                         group.dataset.shown = String(dateCount);
@@ -174,7 +171,7 @@
             for (const { task, date } of data.upcoming) {
                 const row = node('div', null, next); row.className = 'workspace-row';
                 node('span', `${date}　${task.content || 'メンテナンス'}`, row);
-                button(row, '完了を記録', () => this.openEquipmentChild(() => this.openCompletionForm(task.id, date)));
+                button(row, '完了を記録', () => this.openEquipmentChild(() => this.openCompletionFormFromList(task.id, date, task.machineId)));
             }
             const history = this.createEquipmentSection(root, 'history', '最近の対応', data.history.length);
             if (data.history.length) this.appendEvidenceRows(history, data.history.slice(0, 10), { equipment: true });
@@ -287,10 +284,11 @@
     };
     P.matchesTodayWorkspaceFilter = function (item, members = []) {
         const filters = this.getTodayWorkspaceFilters();
-        const machine = (store.activeData.machines || []).find(m => m.id === item.machineId);
-        const line = String(item.lineNo || machine?.lineNo || item.source?.lineNo || '');
+        const machineId = String(item.machineId ?? '');
+        const machine = machineId ? (store.activeData.machines || []).find(m => String(m.id) === machineId) : null;
+        const line = String(item.lineNo ?? '') || String(machine?.lineNo ?? '') || String(item.source?.lineNo ?? '');
         const assigned = Array.isArray(item.assignedTo) ? item.assignedTo : [];
-        const workers = [...(item.workers || []), ...members, ...assigned.map(id => this.getKanbanTodoWorkerName(id))].filter(Boolean);
+        const workers = [...this.splitWorkerText(item.workers), ...members, ...assigned.map(id => this.getKanbanTodoWorkerName(id))].filter(Boolean);
         return (filters.line === 'all' || (filters.line === '__unset__' ? !line : line === filters.line))
             && (filters.worker === 'all' || (filters.worker === '__unset__' ? !workers.length : assigned.includes('all') || workers.includes(filters.worker)));
     };
@@ -301,8 +299,9 @@
     };
     P.getTodayWorkspaceFilterHtml = function () {
         const filters = this.getTodayWorkspaceFilters();
-        const lines = [...new Set((store.activeData.machines || []).map(m => String(m.lineNo || '')).filter(Boolean))].sort();
-        const workers = [...new Set([...(store.activeData.localTodoWorkers || []).map(w => w.name), ...(store.activeData.tasks || []).flatMap(task => task.workers || []), ...store.getWorkers()])].filter(name => !store.isWorkerDeleted(name)).sort();
+        const lines = [...new Set((store.activeData.machines || []).map(m => String(m.lineNo ?? '')).filter(Boolean))].sort();
+        const taskWorkers = (store.activeData.tasks || []).flatMap(task => this.splitWorkerText(task.workers));
+        const workers = [...new Set([...(store.activeData.localTodoWorkers || []).map(w => w.name), ...taskWorkers, ...store.getWorkers()])].filter(name => !store.isWorkerDeleted(name)).sort();
         const select = (key, label, values) => `<label>${label}<select id="today-filter-${key}" onchange="app.setTodayWorkspaceFilter('${key}',this.value)">${[['all', 'すべて'], ['__unset__', '未設定'], ...values.map(v => [v, v])].map(([value, text]) => `<option value="${esc(value)}" ${filters[key] === value ? 'selected' : ''}>${esc(text)}</option>`).join('')}</select></label>`;
         return `<div class="workspace-toolbar today-workspace-filters">${select('line', 'ライン', lines)}${select('worker', '担当者', workers)}<small>担当・ラインがない予定や連絡は「未設定」で確認できます。</small></div>`;
     };
@@ -311,7 +310,7 @@
             const requests = summary[stat.dataset.todayRequests];
             stat.onclick = () => this.openPendingTodoRequestPanel(requests, stat.querySelector('span').textContent);
         }
-        const machines = new Map(store.getMachines(true).map(machine => [machine.id, machine.name]));
+        const machines = new Map(store.getMachines(true).map(machine => [String(machine.id), machine.name]));
         const populate = (id, items, addRow) => {
             const section = document.getElementById(id);
             if (!section || !items.length) return;
@@ -336,12 +335,12 @@
             append();
         };
         const addTask = (list, task, date, overdue) => {
-            const row = button(list, null, () => this.openCompletionForm(task.id, date, overdue ? this.getLocalDateString() : date));
+            const row = button(list, null, () => this.openCompletionFormFromList(task.id, date, task.machineId));
             row.className = 'today-action-item' + (overdue ? ' danger' : '');
             row.dataset.taskId = task.id;
             row.dataset.scheduledDate = date;
             if (overdue) node('small', '予定日 ' + date, row);
-            node('span', `${machines.get(task.machineId) || '機械名未設定'} / ${task.content || 'メンテナンス'}`, row);
+            node('span', `${machines.get(String(task.machineId)) || '機械名未設定'} / ${task.content || 'メンテナンス'}`, row);
             node('b', '完了を記録', row);
         };
         populate('today-overdue-inspections', summary.overdueTasks, (list, { task, date }) => addTask(list, task, date, true));

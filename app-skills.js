@@ -1,16 +1,17 @@
 (function () {
     if (typeof MaintenanceApp === 'undefined') return;
 
+    const modelKey = value => MaintenanceStore.toHalfWidthLower(String(value ?? ''));
+
     class MaintenanceAppSkillMethods extends MaintenanceApp {
     // --- Skill Map ---
-    getHistorySkillItem(h, tasksById) {
+    getHistorySkillItem(h, findTask) {
         if (h.isManualGuide) {
             const key = h.errorContent ? `${h.machineId}__${h.errorContent}` : `guide:${h.id}`;
             return { key, content: this.getGuideDisplayTitle(h) };
         }
         const plan = this.isPlannedHistory(h);
-        const task = plan && h.taskId != null ? tasksById.get(String(h.taskId)) : null;
-        const matchingTask = task && (!h.machineId || String(task.machineId) === String(h.machineId)) ? task : null;
+        const matchingTask = plan ? findTask(h.taskId, h.machineId) : null;
         const content = plan ? (matchingTask?.content || h.taskContent || '定期メンテナンス') : (h.errorContent || h.notes || '突発対応');
         const key = (plan && (matchingTask?.skillKey || h.skillKey)) || `${h.machineId}__${content}`;
         return { key, content };
@@ -18,13 +19,14 @@
 
     getSkillMapData() {
         const history = store.getHistory({}).filter(h => !h.hideFromSkillMap && (h.isManualGuide || h.isFirstTime !== false));
-        const machines = store.getMachines(true);
-        const tasksById = new Map((store.activeData.tasks || []).map(task => [String(task.id), task]));
+        const machinesById = new Map(store.getMachines(true).map(machine => [String(machine.id), machine]));
+        const findTask = MaintenanceStore.scheduledTaskLookup(store.activeData.tasks);
         const deleted = new Set(store.activeData.deletedSkillKeys || []);
 
         const skillEvals = store.activeData.skillEvaluations || {};
 
         const workerTasks = Object.create(null);
+        const recordsBySkill = new Map();
         const deletedWorkers = new Set(store.activeData.deletedWorkers || []);
         const getEffectiveVal = (worker, taskKey) => {
             if (deletedWorkers.has(worker)) return '';
@@ -38,13 +40,15 @@
 
         history.forEach(h => {
             if (h.isManualGuide) return;
-            const m = machines.find(x => x.id === h.machineId);
-            const machineName = m ? `${m.name}` : '不明';
-            const machineModel = m ? m.model : '';
-            const { key: taskKey, content } = this.getHistorySkillItem(h, tasksById);
+            const machine = this.getHistoryMachine(h, machinesById.get(String(h.machineId)) || null);
+            const { key: taskKey, content } = this.getHistorySkillItem(h, findTask);
             const participants = this.splitWorkerText(h.workers);
             for (const worker of participants) workerTasks[worker] ??= {};
             if (deleted.has(taskKey)) return;
+            if (participants.length) {
+                if (!recordsBySkill.has(taskKey)) recordsBySkill.set(taskKey, []);
+                recordsBySkill.get(taskKey).push(h);
+            }
             if (!taskCategories[taskKey]) taskCategories[taskKey] = h.category || 'other';
 
             let typeColor = '#16a34a';
@@ -59,9 +63,9 @@
             }
 
             participants.forEach(ww => {
-                const normalizedModel = MaintenanceApp.toHalfWidthLower(machineModel);
                 if (!workerTasks[ww][taskKey]) {
-                    workerTasks[ww][taskKey] = { label: content, machine: machineName, machineId: h.machineId, model: normalizedModel, count: 0, lastDate: '', lineNo: h.lineNo || m?.lineNo };
+                    workerTasks[ww][taskKey] = { label: content, machine: machine?.name || '不明', machineId: h.machineId,
+                        model: machine?.model || '', count: 0, lastDate: '', lineNo: h.lineNo || machine?.lineNo };
                 }
                 const experience = workerTasks[ww][taskKey];
                 experience.count++;
@@ -77,10 +81,10 @@
             });
         });
 
-        const workers = Object.keys(workerTasks).filter(w => !store.isWorkerArchived(w)).sort();
+        const ratedWorkers = Object.keys(skillEvals).filter(worker => Object.values(skillEvals[worker] || {}).some(Boolean));
+        const workers = [...new Set([...Object.keys(workerTasks), ...ratedWorkers])].filter(w => !store.isWorkerArchived(w)).sort();
         const allTaskMap = Object.create(null);
-        const recordedTasks = workers.length ? Object.values(workerTasks) : [];
-        recordedTasks.forEach(tasks => {
+        Object.values(workerTasks).forEach(tasks => {
             Object.entries(tasks).forEach(([tk, info]) => {
                 if (!allTaskMap[tk]) {
                     allTaskMap[tk] = { 
@@ -101,13 +105,13 @@
 
         for (const h of history) {
             if (!h.isManualGuide || !h.guide || store.isGuideArchived(h.id)) continue;
-            const { key, content } = this.getHistorySkillItem(h, tasksById);
+            const { key, content } = this.getHistorySkillItem(h, findTask);
             if (deleted.has(key) || allTaskMap[key]) continue;
-            const machine = this.getHistoryMachine(h);
+            const machine = this.getHistoryMachine(h, machinesById.get(String(h.machineId)) || null);
             allTaskMap[key] = {
                 label: content, guideId: h.id, machineId: h.machineId,
                 machine: h.machineId === 'COMMON' ? '全般・共通' : machine?.name || '不明',
-                model: MaintenanceApp.toHalfWidthLower(machine?.model || ''), lineNo: h.lineNo || machine?.lineNo,
+                model: machine?.model || '', lineNo: h.lineNo || machine?.lineNo,
                 machineCategory: h.machineCategory || machine?.category || '', availableSince: h.date || '',
                 latestNotes: h.guide.text || '-', category: h.category || 'other', color: '#7c3aed', isManual: false
             };
@@ -145,7 +149,8 @@
         }
 
         if (this.skillModelFilter) {
-            filteredTaskEntries = filteredTaskEntries.filter(([, info]) => info.model === this.skillModelFilter);
+            const selectedModel = modelKey(this.skillModelFilter);
+            filteredTaskEntries = filteredTaskEntries.filter(([, info]) => modelKey(info.model) === selectedModel);
         }
 
         if (this.skillSearchQuery) {
@@ -159,7 +164,7 @@
 
         const allTaskEntries = filteredTaskEntries.sort((a, b) => {
             if (this.skillSortMode === 'model') {
-                return (a[1].model || '').localeCompare(b[1].model || '');
+                return modelKey(a[1].model).localeCompare(modelKey(b[1].model));
             } else {
                 const totalA = workers.reduce((s, w) => s + (workerTasks[w]?.[a[0]]?.count || 0), 0);
                 const totalB = workers.reduce((s, w) => s + (workerTasks[w]?.[b[0]]?.count || 0), 0);
@@ -167,8 +172,12 @@
             }
         });
 
-        return { workers, allTaskEntries: workers.length ? allTaskEntries : allTaskEntries.filter(([, info]) => info.guideId != null),
-            skillEvals, workerTasks, firstRespondersMap, getEffectiveVal };
+        return { workers, allTaskEntries, skillEvals, workerTasks, recordsBySkill, firstRespondersMap, getEffectiveVal };
+    }
+
+    openSkillHistory(taskKey, label) {
+        const records = this._lastSkillData?.recordsBySkill.get(taskKey) || [];
+        this.openEvidenceRecords(records, `${label} の根拠となる履歴`);
     }
 
     renderWorkers() {
@@ -176,7 +185,7 @@
         if (!container) return;
         container.style.cssText = 'display:block; width:100%;';
         this._lastSkillData = this.getSkillMapData();
-        const { workers, allTaskEntries, firstRespondersMap, getEffectiveVal } = this._lastSkillData;
+        const { workers, allTaskEntries, recordsBySkill, firstRespondersMap, getEffectiveVal } = this._lastSkillData;
         if (!workers.length && !allTaskEntries.length) {
             container.innerHTML = '<div style="padding:40px; color:var(--text-light)">作業者が記録されていません。メンテナンス記録に作業者名を入力してください。</div>';
             this.renderSkillStats();
@@ -185,6 +194,7 @@
         const totalTasks = allTaskEntries.length;
         const highlight = value => this.highlightText(this.escapeHtml(value), this.skillSearchQuery);
         const actionArg = value => this.escapeHtml(this.escapeJs(value));
+        const selectedModel = modelKey(this.skillModelFilter);
 
         container.innerHTML = `
             <div style="padding:12px; background:#f0f9ff; border-radius:10px; margin-bottom:16px; font-size:0.82rem; line-height:1.6; color:#0369a1; border:1px solid #bae6fd;">
@@ -230,7 +240,7 @@
                             const circleCount = workers.filter(w => getEffectiveVal(w, taskKey) === '○').length;
                             let rowBg = '#ffffff'; 
                             let labelSuffix = '';
-                            if (info.guideId != null && !workers.some(w => getEffectiveVal(w, taskKey))) {
+                            if ((info.isManual || info.guideId != null) && !workers.some(w => getEffectiveVal(w, taskKey))) {
                                 labelSuffix = '<span class="badge">未評価</span>';
                             } else if (circleCount === 0) {
                                 rowBg = '#ffcbd1'; // Denser Rose/Red
@@ -244,11 +254,12 @@
                                 <td style="padding:8px 14px; vertical-align:middle; position:sticky; left:0; z-index:50; background:inherit; border-right:1px solid var(--border); width:320px; min-width:320px; max-width:320px;">
                                     <div style="font-weight:700; font-size:0.82rem; color:${info.color}; display:flex; flex-wrap:wrap; align-items:center; gap:4px;">
                                         ${info.guideId != null ? `<button type="button" class="history-inline-action" data-guide-id="${this.escapeHtml(info.guideId)}" onclick="app.openGuideModal(this.dataset.guideId)">${highlight(info.label)}</button>` :
-                                            `<span style="white-space:normal; line-height:1.2; cursor:pointer; text-decoration:underline;" onclick="app.switchView('history'); document.getElementById('hist-filter-machine').value='${actionArg(info.machineId ?? '')}'; document.getElementById('global-search').value='${actionArg(info.label.split('__')[0])}'; app.renderHistory();">${highlight(info.label)}</span>`}
+                                            recordsBySkill.has(taskKey) ? `<button type="button" class="history-inline-action" data-skill-key="${this.escapeHtml(taskKey)}" onclick="app.openSkillHistory(this.dataset.skillKey, this.textContent)">${highlight(info.label)}</button>` :
+                                            `<span>${highlight(info.label)}</span>`}
                                         ${labelSuffix}
                                     </div>
                                     <div style="font-size:0.65rem; color:var(--text-light); white-space:nowrap; margin-top:2px;">
-                                        ${this.getLineBadge(info.lineNo)}${highlight(info.machine)} [<span style="color:#ea580c; font-weight:700; cursor:pointer; text-decoration:underline; ${this.skillModelFilter === info.model ? 'background:#ffedd5; padding:0 4px; border-radius:4px; outline:1px solid #ea580c;' : ''}" onclick="app.toggleSkillModelFilter('${actionArg(info.model || '')}')" title="型式フィルタ">${highlight(info.model || '-')}</span>]
+                                        ${this.getLineBadge(info.lineNo)}${highlight(info.machine)} [<span style="color:#ea580c; font-weight:700; cursor:pointer; text-decoration:underline; ${selectedModel && selectedModel === modelKey(info.model) ? 'background:#ffedd5; padding:0 4px; border-radius:4px; outline:1px solid #ea580c;' : ''}" onclick="app.toggleSkillModelFilter('${actionArg(info.model || '')}')" title="型式フィルタ">${highlight(info.model || '-')}</span>]
                                     </div>
                                 </td>
                                 <td style="padding:8px 14px; vertical-align:middle; position:sticky; left:320px; z-index:50; background:inherit; border-right:1px solid var(--border); width:350px; min-width:350px; max-width:350px;">
@@ -329,10 +340,11 @@
     async archiveSkillTask(taskKey, label, isManual = false) {
         if (isManual) {
             if (confirm(`手動登録したスキル「${label}」を完全に削除しますか？`)) {
+                const key = String(taskKey);
                 if (await this.saveDepartmentSkillChange(dept => {
-                    dept.manualSkills = (dept.manualSkills || []).filter(ms => ms.id !== taskKey);
-                    for (const ratings of Object.values(dept.skillEvaluations || {})) delete ratings[taskKey];
-                    if (dept.skillEvaluationHistory) dept.skillEvaluationHistory = dept.skillEvaluationHistory.filter(change => change.taskKey !== taskKey);
+                    dept.manualSkills = (dept.manualSkills || []).filter(ms => String(ms.id) !== key);
+                    for (const ratings of Object.values(dept.skillEvaluations || {})) delete ratings[key];
+                    if (dept.skillEvaluationHistory) dept.skillEvaluationHistory = dept.skillEvaluationHistory.filter(change => String(change.taskKey) !== key);
                 })) this.renderWorkers();
             }
         } else {
@@ -471,7 +483,7 @@
 
     toggleSkillModelFilter(model) {
         if (!model) return;
-        if (this.skillModelFilter === model) {
+        if (modelKey(this.skillModelFilter) === modelKey(model)) {
             this.skillModelFilter = null;
         } else {
             this.skillModelFilter = model;

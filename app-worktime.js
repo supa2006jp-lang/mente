@@ -20,6 +20,24 @@
         return String(record.machineCategory || '').trim() || String(machine?.category || '').trim() || 'その他';
     }
 
+    getWorkTimeGroupLabel(groupBy) {
+        return { category: '装置区分', equipment: '機械名', worker: '作業者' }[groupBy];
+    }
+
+    getWorkTimeRowLabel(key) {
+        return this._workTimeEvidenceContext?.results.find(row => row.key === key)?.name ?? key;
+    }
+
+    filterWorkTimeDrillDown(records, machinesById) {
+        const selected = this.workTimeDrillDownCategory;
+        if (!selected) return records;
+        if (this.workTimeGroupBy === 'category') {
+            if (!this.matchesWorkTimeGroupQuery(selected, this.workTimeSearchQuery)) return [];
+            return records.filter(h => this.getRecordedMachineCategory(h, machinesById.get(String(h.machineId))) === selected);
+        }
+        return records.filter(h => this.getWorkTimeHistoryTypeLabel(this.getWorkTimeHistoryTypeKey(h)) === selected);
+    }
+
     getWorkTimeContribution(record, groupBy = this.workTimeGroupBy || 'worker', query = this.workTimeSearchQuery || '') {
         const facts = this.getWorkTimeRecordFacts(record);
         if (facts.guideOnly) return 0;
@@ -221,14 +239,21 @@
         return bar;
     }
 
+    getWorkTimeEquipment(record, machinesById, lineFilter) {
+        const id = String(record.machineId ?? '');
+        const machine = this.getHistoryMachine(record, machinesById.get(id) || null);
+        const line = String(lineFilter && lineFilter !== 'all' ? lineFilter : (machine?.lineNo || record.lineNo || ''));
+        const name = machine?.name || '不明';
+        const model = machine?.model || '';
+        return {
+            id,
+            key: id ? 'id:' + id : JSON.stringify([name, model, line]),
+            label: `${name}${model ? ` [${model}]` : ''}（${this.getLineLabel(line) || 'ライン未設定'}）`
+        };
+    }
+
     filterWorkTimeRecordsByLine(records, lineVal, machines) {
-        if (lineVal === 'all') return records;
-        const workTimeMachinesById = new Map(machines.map(m => [String(m.id), m]));
-        return records.filter(h => {
-            const m = workTimeMachinesById.get(String(h.machineId));
-            const l = h.lineNo || m?.lineNo;
-            return String(l) === String(lineVal);
-        });
+        return this.filterHistoryRecordsByLine(records, lineVal, machines);
     }
 
     getWorkTimeMinutes(records) {
@@ -284,54 +309,21 @@
         this.hideWorkTimeTrendChoiceMenu();
 
         const labelColors = tooltip.labelColors || [];
-        const trendTypeMap = { '定期メンテ': 'periodic', '突発対応': 'sudden', '非生産停止': 'nonProductionStop', 'ドカ停': 'dokatei' };
-        const drilledTypeValue = trendTypeMap[this.workTimeDrillDownCategory] || '';
-        const body = isTrendChart && tooltip.dataPoints?.length
-            ? tooltip.dataPoints
-                .filter(point => (point.parsed?.y || 0) > 0)
-                .map((point, itemIndex) => {
-                    const color = labelColors[itemIndex]?.borderColor || point.dataset.borderColor || point.dataset.backgroundColor || '#475569';
-                    const label = point.dataset.label || '';
-                    const value = point.parsed?.y || 0;
-                    const machineId = point.dataset.machineId || '';
-                    const machineCategory = point.dataset.machineCategory || '';
-                    const month = chart.data.labels[point.dataIndex];
-                    const arg = value => this.escapeWorkTimeHtml(JSON.stringify(value));
-                    const clickHandler = machineId
-                        ? `app.openWorkTimeMachineHistory(${arg(machineId)}, ${arg(month)})`
-                        : machineCategory
-                        ? `app.openWorkTimeMachineCategoryHistory(${arg(machineCategory)}, ${arg(month)})`
-                        : drilledTypeValue
-                        ? `app.openWorkTimeTroubleHistory(${arg(label)}, ${arg(drilledTypeValue)}, ${arg(month)})`
-                        : `app.openWorkTimeTypeHistory(${arg(label)}, ${arg(month)})`;
-                    return `
-                        <button type="button" class="worktime-chart-tooltip-line clickable" style="color:${this.escapeWorkTimeHtml(color)}" onclick="${clickHandler}" title="この条件でメンテナンス履歴を表示">
-                            <span>${this.escapeWorkTimeHtml(label)}: ${value.toLocaleString()}</span>
-                            <i class="fa-solid fa-book-open worktime-link-icon" aria-hidden="true"></i>
-                        </button>
-                    `;
-                })
-                .join('')
-            : isWorkTimeModalChart && tooltip.dataPoints?.length
-                ? tooltip.dataPoints
-                    .filter(point => (point.parsed || 0) > 0)
-                    .map((point, itemIndex) => {
-                        const color = labelColors[itemIndex]?.backgroundColor || point.dataset.backgroundColor?.[point.dataIndex] || point.dataset.backgroundColor || '#475569';
-                        const label = point.label || chart.data.labels?.[point.dataIndex] || '';
-                        const searchKey = point.dataset.searchKeys?.[point.dataIndex] || label;
-                        const value = point.parsed || 0;
-                        const typeMap = { 'chart-total': '', 'chart-pt': 'periodic', 'chart-st': 'sudden', 'chart-np': 'nonProductionStop', 'chart-dt': 'dokatei' };
-                        const clickHandler = chart.canvas.id === 'chart-total'
-                            ? `app.openWorkTimeTypeHistory(decodeURIComponent('${encodeURIComponent(label)}'))`
-                            : `app.openWorkTimeTroubleHistory(decodeURIComponent('${encodeURIComponent(searchKey)}'), '${typeMap[chart.canvas.id] || ''}')`;
-                        return `
-                            <button type="button" class="worktime-chart-tooltip-line clickable" style="color:${this.escapeWorkTimeHtml(color)}" onclick="${clickHandler}" title="この条件でメンテナンス履歴を表示">
-                                <span>${this.escapeWorkTimeHtml(label)}: ${value.toLocaleString()}分</span>
-                                <i class="fa-solid fa-book-open worktime-link-icon" aria-hidden="true"></i>
-                            </button>
-                        `;
-                    })
-                    .join('')
+        const body = (isTrendChart || isWorkTimeModalChart) && tooltip.dataPoints?.length
+            ? tooltip.dataPoints.map((point, itemIndex) => {
+                const value = isTrendChart ? point.parsed?.y : point.parsed;
+                if (!(value > 0)) return '';
+                const color = isTrendChart ? labelColors[itemIndex]?.borderColor || point.dataset.borderColor
+                    : labelColors[itemIndex]?.backgroundColor || point.dataset.backgroundColor?.[point.dataIndex];
+                const label = isTrendChart ? point.dataset.label : point.label || chart.data.labels[point.dataIndex];
+                return `
+                    <button type="button" class="worktime-chart-tooltip-line clickable" style="color:${this.escapeWorkTimeHtml(color || '#475569')}"
+                        onclick="app.openWorkTimeChartPoint('${chart.canvas.id}', ${point.datasetIndex ?? 0}, ${point.dataIndex})" title="この条件でメンテナンス履歴を表示">
+                        <span>${this.escapeWorkTimeHtml(label)}: ${value.toLocaleString()}${isTrendChart ? '' : '分'}</span>
+                        <i class="fa-solid fa-book-open worktime-link-icon" aria-hidden="true"></i>
+                    </button>
+                `;
+            }).join('')
             : (tooltip.body || [])
                 .map((item, itemIndex) => {
                     const color = labelColors[itemIndex]?.borderColor || labelColors[itemIndex]?.backgroundColor || '#475569';
@@ -431,7 +423,7 @@
         }, 0);
     }
 
-    openWorkTimeHistory(label, { worker = null, category = null, machineId = '', type = '', query = '', contentTitle = '', month = '' } = {}) {
+    openWorkTimeHistory(label, { worker = null, category = null, machineId = '', type = '', query = '', contentTitle = '', month = '', equipmentRecordIds = null } = {}) {
         const context = this.buildWorkTimeReturnContext(label);
         let period = context.period;
         let dates = this.getPeriodDateState('worktime');
@@ -461,7 +453,7 @@
         document.getElementById('global-search').value = query;
         this.workerFilter = worker;
         this.machineCategoryFilter = category;
-        this.historyReturnContext = { ...context, contentTitle };
+        this.historyReturnContext = { ...context, contentTitle, equipmentRecordIds };
         this.renderCommonFilterBadgeSlot?.('history');
         this.renderHistory(query.toLowerCase());
     }
@@ -476,7 +468,7 @@
     }
 
     openWorkTimeTroubleHistory(troubleLabel, type = '', month = '') {
-        if (troubleLabel) this.openWorkTimeHistory(`内容: ${troubleLabel}`, { type, query: troubleLabel, month });
+        if (troubleLabel) this.openWorkTimeHistory(`内容: ${troubleLabel}`, { type, query: troubleLabel, contentTitle: troubleLabel, month });
     }
 
     getWorkTimeHistoryTypeKey(history) {
@@ -494,14 +486,14 @@
         return labels[typeKey] || '内容';
     }
 
-    getWorkTimeCountBadgeHtml(rowName, groupBy, typeKey, count, color, borderColor, disabled = false) {
+    getWorkTimeCountBadgeHtml(groupKey, groupBy, typeKey, count, color, borderColor, disabled = false) {
         const value = Number(count || 0);
         if (value <= 0 || disabled) {
             return `<span class="worktime-count-badge disabled" style="color:${color}; border-color:${borderColor};">${value}</span>`;
         }
         return `
             <button type="button" class="worktime-count-badge clickable" style="color:${color}; border-color:${borderColor};"
-                onclick="app.openWorkTimeCountDetails(decodeURIComponent('${encodeURIComponent(rowName)}'), '${groupBy}', '${typeKey}')"
+                data-group-key="${this.escapeWorkTimeHtml(groupKey)}" onclick="app.openWorkTimeCountDetails(this.dataset.groupKey, '${groupBy}', '${typeKey}')"
                 title="${this.escapeWorkTimeHtml(this.getWorkTimeHistoryTypeLabel(typeKey))}の内容を表示">
                 ${value}
             </button>
@@ -518,8 +510,8 @@
         stats.contentTypeMap[typeKey][key] = item;
     }
 
-    openWorkTimeCountDetails(groupName, groupBy, typeKey) {
-        const records = this.getWorkTimeGroupedRecords(groupName, groupBy, typeKey);
+    openWorkTimeCountDetails(groupKey, groupBy, typeKey) {
+        const records = this.getWorkTimeGroupedRecords(groupKey, groupBy, typeKey);
         const contentMap = {};
         records.forEach(h => {
             const content = this.getHistoryDisplayText(h) || '内容なし';
@@ -529,15 +521,16 @@
         });
         const items = Object.entries(contentMap).sort((a, b) => b[1].count - a[1].count || b[1].minutes - a[1].minutes);
         const typeLabel = this.getWorkTimeHistoryTypeLabel(typeKey);
-        const groupLabel = groupBy === 'category' ? '装置区分' : '担当者';
+        const groupLabel = this.getWorkTimeGroupLabel(groupBy);
 
-        this.openModal('worktime-count-details', `${groupLabel}: ${groupName} / ${typeLabel}`, () => {
+        this.openModal('worktime-count-details', `${groupLabel}: ${this.getWorkTimeRowLabel(groupKey)} / ${typeLabel}`, () => {
             const content = document.getElementById('modal-content');
             content.innerHTML = items.length ? `
                 <div class="worktime-count-detail-list">
                     ${items.map(([label, stat]) => `
                         <button type="button" class="worktime-count-detail-item"
-                            onclick="app.closeModal(); app.openWorkTimeGroupedTroubleHistory(decodeURIComponent('${encodeURIComponent(label)}'), '${typeKey}', decodeURIComponent('${encodeURIComponent(groupName)}'), '${groupBy}')">
+                            data-label="${this.escapeWorkTimeHtml(label)}" data-group-key="${this.escapeWorkTimeHtml(groupKey)}"
+                            onclick="app.closeModal(); app.openWorkTimeGroupedTroubleHistory(this.dataset.label, '${typeKey}', this.dataset.groupKey, '${groupBy}')">
                             <span>${this.escapeWorkTimeHtml(label)}</span>
                             <b>${Number(stat.count || 0).toLocaleString()}件</b>
                             <em>${Number(stat.minutes || 0).toLocaleString()}分</em>
@@ -555,7 +548,12 @@
         });
     }
 
-    getWorkTimeGroupedRecords(groupName, groupBy, typeKey) {
+    getWorkTimeGroupedRecords(groupKey, groupBy, typeKey) {
+        if (groupBy === 'equipment') {
+            const c = this._workTimeEvidenceContext;
+            if (c?.groupBy !== groupBy) return [];
+            return this.getWorkTimeEvidence(c.history, c.results, groupBy, c.machines, { name: groupKey, type: typeKey }).rows;
+        }
         const period = document.getElementById('worktime-filter-period')?.value || 'this_month';
         const lineVal = document.getElementById('worktime-filter-line')?.value || 'all';
         const machines = store.getMachines(true);
@@ -567,23 +565,42 @@
             if (groupBy === 'category') {
                 const m = workTimeMachinesById.get(String(h.machineId));
                 const cat = this.getRecordedMachineCategory(h, m);
-                return cat === groupName;
+                return cat === groupKey;
             }
-            return this.getWorkTimeRecordFacts(h).workers.includes(groupName);
+            return this.getWorkTimeRecordFacts(h).workers.includes(groupKey);
         });
     }
 
-    openWorkTimeGroupedTroubleHistory(troubleLabel, type, groupName, groupBy) {
+    openWorkTimeGroupedTroubleHistory(troubleLabel, type, groupKey, groupBy) {
         if (!troubleLabel) return;
-        this.openWorkTimeHistory(`${groupName}: ${troubleLabel}`, {
+        const equipmentRecordIds = groupBy === 'equipment'
+            ? this.getWorkTimeGroupedRecords(groupKey, groupBy, type).map(h => String(h.id)) : null;
+        this.openWorkTimeHistory(`${this.getWorkTimeRowLabel(groupKey)}: ${troubleLabel}`, {
             type, query: troubleLabel, contentTitle: troubleLabel,
-            worker: groupBy === 'worker' ? groupName : null,
-            category: groupBy === 'category' ? groupName : null
+            worker: groupBy === 'worker' ? groupKey : null,
+            category: groupBy === 'category' ? groupKey : null, equipmentRecordIds
         });
     }
 
     openWorkTimeMachineHistory(machineId, month = '') {
-        if (machineId) this.openWorkTimeHistory('機械別履歴', { machineId, month });
+        if (machineId != null && machineId !== '') this.openWorkTimeHistory('機械別履歴', { machineId, month });
+    }
+
+    openWorkTimeChartPoint(chartId, datasetIndex, index) {
+        const chart = Chart.getChart(chartId);
+        const series = chart?.data.datasets[datasetIndex];
+        const ids = series?.recordIdsByPoint?.[index];
+        if (!ids?.length) return;
+        const isTrend = chartId === 'worktime-trend-chart';
+        const machineId = isTrend ? series.machineId : series.machineIds?.[index];
+        const category = series.machineCategory || (this.workTimeGroupBy === 'category' ? this.workTimeDrillDownCategory : null);
+        const filter = document.getElementById('hist-filter-machine');
+        const canFilterMachine = machineId != null && [...filter.options].some(option => option.value === String(machineId));
+        const label = isTrend ? series.label : chart.data.labels[index];
+        this.openWorkTimeHistory(canFilterMachine ? '機械別履歴 ' + label : label, {
+            machineId: canFilterMachine ? String(machineId) : '', month: isTrend ? chart.data.labels[index] : '',
+            type: series.historyType || series.historyTypes?.[index] || '', category, equipmentRecordIds: ids
+        });
     }
 
     openWorkTimeMachineCategoryHistory(category, month = '') {
@@ -625,12 +642,16 @@
         const e = (value) => this.escapeWorkTimeHtml(value);
         const lineText = lineVal === 'all' ? '全ライン' : this.getLineLabel(lineVal);
         const groupText = groupBy === 'category' ? '装置区分別' : '作業者別';
-        const conditionText = `${this.getWorkTimePeriodBadgeLabel(period)} / ${lineText} / ${groupText} / ${query ? `検索: ${query}` : '検索なし'}`;
-        const missingWorkerCount = lineHistory.filter(h => !(h.workers || []).some(w => String(w || '').trim())).length;
+        const selectedCategory = groupBy === 'category' && this.workTimeDrillDownCategory;
+        const conditionText = `${this.getWorkTimePeriodBadgeLabel(period)} / ${lineText} / ${selectedCategory || groupText} / ${query ? `検索: ${query}` : '検索なし'}`;
+        const missingWorkerCount = lineHistory.filter(h => !this.getWorkTimeRecordFacts(h).workers.length).length;
         let reasonTitle = '現在の条件に一致する集計結果がありません';
         let reasonDetail = '期間・ライン・検索条件のどれかで対象が0件になっています。';
 
-        if (allHistory.length === 0) {
+        if (selectedCategory && !allHistory.length) {
+            reasonTitle = '選択した装置区分に一致する作業記録がありません';
+            reasonDetail = `「${selectedCategory}」の表示条件を確認してください。`;
+        } else if (allHistory.length === 0) {
             reasonTitle = 'メンテナンス履歴がまだ登録されていません';
             reasonDetail = '履歴が登録されると、作業時間を自動で集計します。';
         } else if (periodHistory.length === 0) {
@@ -733,47 +754,49 @@
 
         const isDrilledDown = !!this.workTimeDrillDownCategory;
         const currentGroupBy = this.workTimeGroupBy || 'worker';
+        const equipmentDetail = isDrilledDown && currentGroupBy === 'category';
+        const tableGroupBy = equipmentDetail ? 'equipment' : currentGroupBy;
 
         // トレンドグラフの描画
         this.renderWorkTimeTrend();
 
-        const allHistory = store.getHistory({}).filter(h => !h.isManualGuide);
-        let history = this.filterHistoryByPeriod(allHistory, period, 'worktime');
-        const periodHistory = history.slice();
         const machines = store.getMachines(true);
         const workTimeMachinesById = new Map(machines.map(m => [String(m.id), m]));
+        const allRecords = store.getHistory({});
+        const scopedRecords = this.filterWorkTimeDrillDown(allRecords, workTimeMachinesById);
+        const periodRecords = this.filterHistoryByPeriod(scopedRecords, period, 'worktime');
+        const evidenceHistory = this.filterWorkTimeRecordsByLine(periodRecords, lineVal, machines);
 
-        history = this.filterWorkTimeRecordsByLine(history, lineVal, machines);
-        const lineHistory = history.slice();
-
-        const createWorkTimeStats = () => ({
+        const createWorkTimeStats = name => ({
+            name,
             totalTime: 0, pt: 0, st: 0, np: 0, dt: 0, pc: 0, sc: 0, npc: 0, dc: 0,
-            machineTimeMap: {},
+            machineTimeMap: new Map(),
             troubleCountMap: {},
             contentTypeMap: { periodic: {}, sudden: {}, nonProductionStop: {}, dokatei: {} }
         });
-        const statsMap = {}; 
+        const statsMap = Object.create(null);
         const archivedStats = createWorkTimeStats();
+        const topMachineList = totals => [...totals.values()].sort((a, b) => b.minutes - a.minutes).slice(0, 3)
+            .map(item => `・${this.escapeWorkTimeHtml(item.label)} (${item.minutes}分)`).join('<br>');
         let totalTimeSum = 0;
 
-        history.forEach(h => {
-            const time = this.getWorkTimeRecordFacts(h).minutes;
+        evidenceHistory.forEach(h => {
+            if (h.isManualGuide) return;
+            const facts = this.getWorkTimeRecordFacts(h);
+            const time = facts.minutes;
             const isPeriodic = this.isPlannedHistory(h);
             const m = workTimeMachinesById.get(String(h.machineId));
             
-            // Get group key
-            let groupKeys = [];
-            if (currentGroupBy === 'category') {
-                groupKeys = [this.getRecordedMachineCategory(h, m)];
-            } else {
-                groupKeys = this.getWorkTimeRecordFacts(h).workers;
-            }
+            const equipment = this.getWorkTimeEquipment(h, workTimeMachinesById, lineVal);
+
+            const groupKeys = currentGroupBy === 'worker' ? facts.workers
+                : [equipmentDetail ? equipment.key : this.getRecordedMachineCategory(h, m)];
 
             groupKeys.forEach(k => {
                 totalTimeSum += time;
                 const isArchived = (currentGroupBy === 'worker' && store.isWorkerArchived(k));
                 
-                const s = isArchived ? archivedStats : (statsMap[k] || (statsMap[k] = createWorkTimeStats()));
+                const s = isArchived ? archivedStats : (statsMap[k] ??= createWorkTimeStats(equipmentDetail ? equipment.label : k));
                 
                 s.totalTime += time;
                 const typeKey = this.getWorkTimeHistoryTypeKey(h);
@@ -790,43 +813,34 @@
                     s.st += time;
                     s.sc++;
                 }
-                if (m) {
-                    const normModel = MaintenanceApp.toHalfWidthLower(m.model);
-                    const mKey = `${m.name} [${normModel}]`;
-                    s.machineTimeMap[mKey] = (s.machineTimeMap[mKey] || 0) + time;
-                }
+                if (!s.machineTimeMap.has(equipment.key)) s.machineTimeMap.set(equipment.key, { label: equipment.label, minutes: 0 });
+                s.machineTimeMap.get(equipment.key).minutes += time;
                 const content = this.getHistoryDisplayText(h);
                 s.troubleCountMap[content] = (s.troubleCountMap[content] || 0) + 1;
                 this.addWorkTimeContentStat(s, typeKey, content, time);
             });
         });
 
-        let results = Object.entries(statsMap).map(([name, s]) => {
+        let results = Object.entries(statsMap).map(([key, s]) => {
             const avgSudden = s.sc > 0 ? (s.st / s.sc).toFixed(1) : 0;
             const avgDokatei = s.dc > 0 ? (s.dt / s.dc).toFixed(1) : 0;
             const pct = totalTimeSum > 0 ? ((s.totalTime / totalTimeSum) * 100).toFixed(1) : 0;
             
-            const topMachines = Object.entries(s.machineTimeMap).sort((a,b)=>b[1]-a[1]).slice(0,3).map(x=>`・${x[0]} (${x[1]}分)`).join('<br>');
-            const topTroubles = Object.entries(s.troubleCountMap).sort((a,b)=>b[1]-a[1]).slice(0,3).map(x=>`・${x[0]} (${x[1]}件)`).join('<br>');
+            const topMachines = topMachineList(s.machineTimeMap);
+            const topTroubles = Object.entries(s.troubleCountMap).sort((a,b)=>b[1]-a[1]).slice(0,3).map(x=>`・${this.escapeWorkTimeHtml(x[0])} (${x[1]}件)`).join('<br>');
 
-            return { name, totalTime: s.totalTime, pct, pt: s.pt, st: s.st, np: s.np, dt: s.dt, pc: s.pc, sc: s.sc, npc: s.npc, dc: s.dc, avgSudden, avgDokatei, topMachines, topTroubles, contentTypeMap: s.contentTypeMap, isArchived: false };
+            return { key, name: s.name, totalTime: s.totalTime, pct, pt: s.pt, st: s.st, np: s.np, dt: s.dt, pc: s.pc, sc: s.sc, npc: s.npc, dc: s.dc, avgSudden, avgDokatei, topMachines, topTroubles, contentTypeMap: s.contentTypeMap, isArchived: false };
         });
 
         if (currentGroupBy === 'worker' && (archivedStats.pc + archivedStats.sc + archivedStats.npc + archivedStats.dc) > 0) {
             const s = archivedStats;
             const pct = totalTimeSum > 0 ? ((s.totalTime / totalTimeSum) * 100).toFixed(1) : 0;
-            const topMachines = Object.entries(s.machineTimeMap).sort((a,b)=>b[1]-a[1]).slice(0,3).map(x=>`・${x[0]} (${x[1]}分)`).join('<br>');
+            const topMachines = topMachineList(s.machineTimeMap);
             const topTroubles = Object.entries(s.troubleCountMap).sort((a,b)=>b[1]-a[1]).slice(0,3).map(x=>`・${x[0]} (${x[1]}件)`).join('<br>');
             results.push({ name: '旧作業者合計', totalTime: s.totalTime, pct, pt: s.pt, st: s.st, np: s.np, dt: s.dt, pc: s.pc, sc: s.sc, npc: s.npc, dc: s.dc, avgSudden: (s.sc > 0 ? (s.st / s.sc).toFixed(1) : 0), avgDokatei: (s.dc > 0 ? (s.dt / s.dc).toFixed(1) : 0), topMachines, topTroubles, contentTypeMap: s.contentTypeMap, isArchived: true });
         }
 
-        if (q) {
-            const terms = q.split(/[\s　]+/).filter(Boolean);
-            results = results.filter(r => {
-                const nr = MaintenanceStore.toHalfWidthLower(r.name);
-                return terms.every(t => nr.includes(t));
-            });
-        }
+        if (q && !equipmentDetail) results = results.filter(r => this.matchesWorkTimeGroupQuery(r.name, q));
         results.sort((a, b) => b.totalTime - a.totalTime);
         const displayedTotalTime = results.reduce((sum, r) => sum + r.totalTime, 0);
 
@@ -846,7 +860,7 @@
             backLink.style.cssText = 'margin-bottom: 15px; font-size: 0.85rem;';
             backLink.innerHTML = `
                 <span style="color:var(--text-light); font-weight:700;">表示中: </span>
-                <span style="color:var(--primary); font-weight:900; background:var(--primary-light); padding:2px 8px; border-radius:4px;">${this.workTimeDrillDownCategory}</span>
+                <span style="color:var(--primary); font-weight:900; background:var(--primary-light); padding:2px 8px; border-radius:4px;">${this.escapeWorkTimeHtml(this.workTimeDrillDownCategory)}</span>
                 <a href="#" onclick="app.workTimeDrillDownCategory=null; app.renderWorkTime(); return false;" style="margin-left:12px; color:var(--text-light); text-decoration:underline;">全体に戻る</a>
             `;
             container.appendChild(backLink);
@@ -858,7 +872,7 @@
         table.innerHTML = `
                 <thead>
                     <tr>
-                        <th style="background:#f8fafc; color:var(--text-light); font-weight:700;">${isDrilledDown ? '機械名' : (currentGroupBy === 'worker' ? '作業者' : '装置区分')}</th>
+                        <th style="background:#f8fafc; color:var(--text-light); font-weight:700;">${this.getWorkTimeGroupLabel(tableGroupBy)}</th>
                         <th style="background:#f8fafc; color:var(--text-light); font-weight:700; text-align:right;">合計時間 <span style="font-size:0.6rem">(分) / 割合</span></th>
                         <th style="background:#f0f9ff; color:#1e40af; font-weight:700; text-align:right;">定期メンテ <span style="font-size:0.6rem">(分)</span></th>
                         <th style="background:#f0f9ff; color:#1e40af; font-weight:700; text-align:center;">件数</th>
@@ -876,20 +890,13 @@
                 </thead>
                 <tbody>
                     ${results.map(r => {
-                        let displayName = this.highlightText(r.name, q);
-                        if (isDrilledDown) {
-                            const mach = machines.find(m => `${m.name} [${MaintenanceApp.toHalfWidthLower(m.model)}]` === r.name);
-                            if (mach && mach.lineNo) {
-                                displayName = this.getLineBadge(mach.lineNo) + displayName;
-                            }
-                        }
-                        const safeNameArg = String(r.name).replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+                        const displayName = this.highlightText(this.escapeWorkTimeHtml(r.name), equipmentDetail ? '' : q);
                         const linkIcon = '<i class="fa-solid fa-book-open worktime-link-icon" aria-hidden="true"></i>';
-                        const countGroupBy = currentGroupBy === 'category' ? 'category' : 'worker';
+                        const rowKey = r.key ?? r.name;
                         const nameCellHtml = (currentGroupBy === 'worker' && !isDrilledDown && !r.isArchived)
-                            ? `<button type="button" class="worktime-worker-link" onclick="app.openWorkTimeWorkerHistory('${safeNameArg}')" title="${this.escapeWorkTimeHtml(r.name)} さんのメンテナンス履歴をこの期間で表示"><span>${displayName}</span>${linkIcon}</button>`
+                            ? `<button type="button" class="worktime-worker-link" data-name="${this.escapeWorkTimeHtml(r.name)}" onclick="app.openWorkTimeWorkerHistory(this.dataset.name)" title="${this.escapeWorkTimeHtml(r.name)} さんのメンテナンス履歴をこの期間で表示"><span>${displayName}</span>${linkIcon}</button>`
                             : (currentGroupBy === 'category' && !isDrilledDown)
-                                ? `<button type="button" class="worktime-worker-link" onclick="app.openWorkTimeMachineCategoryHistory('${safeNameArg}')" title="${this.escapeWorkTimeHtml(r.name)} のメンテナンス履歴をこの期間で表示"><span>${displayName}</span>${linkIcon}</button>`
+                                ? `<button type="button" class="worktime-worker-link" data-name="${this.escapeWorkTimeHtml(r.name)}" onclick="app.openWorkTimeMachineCategoryHistory(this.dataset.name)" title="${this.escapeWorkTimeHtml(r.name)} のメンテナンス履歴をこの期間で表示"><span>${displayName}</span>${linkIcon}</button>`
                                 : displayName;
                         return `
                         <tr style="${r.isArchived ? 'background: #f8fafc; font-style: italic; opacity: 0.8;' : ''}">
@@ -899,19 +906,19 @@
                             </td>
                             <td style="text-align:right; font-weight:800; color:#1e40af; background:#f0f9ff; font-size:1rem;">${this.getWorkTimeEvidenceButton ? this.getWorkTimeEvidenceButton(r, 'periodic', r.pt.toLocaleString()) : r.pt.toLocaleString()}</td>
                             <td style="text-align:center; background:#f0f9ff;">
-                                ${this.getWorkTimeCountBadgeHtml(r.name, countGroupBy, 'periodic', r.pc, '#1e40af', '#dbeafe', r.isArchived)}
+                                ${this.getWorkTimeCountBadgeHtml(rowKey, tableGroupBy, 'periodic', r.pc, '#1e40af', '#dbeafe', r.isArchived)}
                             </td>
                             <td style="text-align:right; font-weight:800; color:#166534; background:#f0fdf4; font-size:1rem;">${this.getWorkTimeEvidenceButton ? this.getWorkTimeEvidenceButton(r, 'sudden', r.st.toLocaleString()) : r.st.toLocaleString()}</td>
                             <td style="text-align:center; background:#f0fdf4;">
-                                ${this.getWorkTimeCountBadgeHtml(r.name, countGroupBy, 'sudden', r.sc, '#166534', '#dcfce7', r.isArchived)}
+                                ${this.getWorkTimeCountBadgeHtml(rowKey, tableGroupBy, 'sudden', r.sc, '#166534', '#dcfce7', r.isArchived)}
                             </td>
                             <td style="text-align:right; font-weight:800; color:#92400e; background:#fffbeb; font-size:1rem;">${this.getWorkTimeEvidenceButton ? this.getWorkTimeEvidenceButton(r, 'nonProductionStop', (r.np || 0).toLocaleString()) : (r.np || 0).toLocaleString()}</td>
                             <td style="text-align:center; background:#fffbeb;">
-                                ${this.getWorkTimeCountBadgeHtml(r.name, countGroupBy, 'nonProductionStop', r.npc || 0, '#92400e', '#fde68a', r.isArchived)}
+                                ${this.getWorkTimeCountBadgeHtml(rowKey, tableGroupBy, 'nonProductionStop', r.npc || 0, '#92400e', '#fde68a', r.isArchived)}
                             </td>
                             <td style="text-align:right; font-weight:800; color:#b91c1c; background:#fef2f2; font-size:1rem;">${this.getWorkTimeEvidenceButton ? this.getWorkTimeEvidenceButton(r, 'dokatei', r.dt.toLocaleString()) : r.dt.toLocaleString()}</td>
                             <td style="text-align:center; background:#fef2f2;">
-                                ${this.getWorkTimeCountBadgeHtml(r.name, countGroupBy, 'dokatei', r.dc, '#b91c1c', '#fecaca', r.isArchived)}
+                                ${this.getWorkTimeCountBadgeHtml(rowKey, tableGroupBy, 'dokatei', r.dc, '#b91c1c', '#fecaca', r.isArchived)}
                             </td>
                             <td style="text-align:right; font-weight:800; color:var(--text-main); font-size:0.85rem;">${this.getWorkTimeEvidenceButton ? this.getWorkTimeEvidenceButton(r, 'sudden', r.avgSudden, 'average') : r.avgSudden}</td>
                             <td style="text-align:right; font-weight:800; color:var(--danger); font-size:0.85rem;">${this.getWorkTimeEvidenceButton ? this.getWorkTimeEvidenceButton(r, 'dokatei', r.avgDokatei, 'average') : r.avgDokatei}</td>
@@ -921,11 +928,16 @@
                             </td>
                         </tr>
                         `;
-                    }).join('') || this.renderWorkTimeEmptyState({ period, lineVal, query: q, groupBy: currentGroupBy, allHistory, periodHistory, lineHistory, resultCount: results.length, machines })}
+                    }).join('') || this.renderWorkTimeEmptyState({
+                        period, lineVal, query: q, groupBy: currentGroupBy, resultCount: 0, machines,
+                        allHistory: scopedRecords.filter(h => !h.isManualGuide),
+                        periodHistory: periodRecords.filter(h => !h.isManualGuide),
+                        lineHistory: evidenceHistory.filter(h => !h.isManualGuide)
+                    })}
                 </tbody>
         `;
         container.appendChild(table);
-        this.renderWorkTimeEvidence?.(container, this.filterWorkTimeRecordsByLine(this.filterHistoryByPeriod(store.getHistory({}), period, 'worktime'), lineVal, machines), results, currentGroupBy, machines);
+        this.renderWorkTimeEvidence?.(container, evidenceHistory, results, tableGroupBy, machines);
     }
 
     renderWorkTimeTrend() {
@@ -946,23 +958,12 @@
         const now = new Date();
         for (let i = 11; i >= 0; i--) {
             const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-            months.push({
-                label: `${d.getFullYear()}/${d.getMonth() + 1}`,
-                year: d.getFullYear(),
-                month: d.getMonth(),
-                pt: 0, st: 0, np: 0, dt: 0
-            });
+            months.push({ label: `${d.getFullYear()}/${d.getMonth() + 1}`, year: d.getFullYear(), month: d.getMonth() });
         }
         
         let history = store.getHistory({}).filter(h => !h.isManualGuide);
         const lineVal = document.getElementById('worktime-filter-line')?.value || 'all';
-        if (lineVal !== 'all') {
-            history = history.filter(h => {
-                const m = workTimeMachinesById.get(String(h.machineId));
-                const l = h.lineNo || m?.lineNo;
-                return String(l) === String(lineVal);
-            });
-        }
+        history = this.filterWorkTimeRecordsByLine(history, lineVal, machines);
         if (this.workTimeSearchQuery) {
             const q = MaintenanceStore.toHalfWidthLower(this.workTimeSearchQuery);
             if (this.workTimeGroupBy === 'category') {
@@ -991,7 +992,7 @@
             trendTitle.style.alignItems = 'center';
             trendTitle.innerHTML = `
                 <div style="display:flex; align-items:center; gap:20px;">
-                    <div><i class="fa-solid fa-chart-line"></i> ${isDrilledDownTrend ? `<span style="color:var(--primary)">${this.workTimeDrillDownCategory} 内の</span>機械別 作業時間推移` : '月別作業時間の推移 (過去12ヶ月)'}</div>
+                    <div><i class="fa-solid fa-chart-line"></i> ${isDrilledDownTrend ? `<span style="color:var(--primary)">${this.escapeWorkTimeHtml(this.workTimeDrillDownCategory)} 内の</span>機械別 作業時間推移` : '月別作業時間の推移 (過去12ヶ月)'}</div>
                     <label style="display:inline-flex; align-items:center; gap:6px; font-size:0.75rem; color:var(--text-light); font-weight:700; cursor:pointer; background:var(--background); padding:4px 10px; border-radius:12px; border:1px solid var(--border);">
                         <input type="checkbox" id="trend-exclude-periodic" ${this.excludePeriodicInTrend ? 'checked' : ''} onchange="app.excludePeriodicInTrend=this.checked; app.renderWorkTimeTrend()">
                         定期メンテを除外
@@ -1001,115 +1002,63 @@
             `;
         }
 
-        if (currentGroupBy === 'worker') {
-            if (isDrilledDownTrend) {
-                // ドリルダウン中 (詳細な内容別)
-                const detailMap = {};
-                const sel = (this.workTimeDrillDownCategory || '').trim();
-                
-                history.forEach(h => {
-                    const isPt = this.isPlannedHistory(h);
-                    const isDt = !!h.isDokatei;
-                    const isNp = !isPt && !isDt && !!h.isNonProductionStop;
-                    const isSt = !isPt && !isDt && !isNp;
-                    
-                    // フィルタリング (クリックされた種別に絞る)
-                    if (sel === '定期メンテ' && !isPt) return;
-                    if (sel === '突発対応' && !isSt) return;
-                    if (sel === '非生産停止' && !isNp) return;
-                    if (sel === 'ドカ停' && !isDt) return;
-                    
-                    // それ以外の名前（詳細な作業名など）がセットされている場合
-                    // または想定外の名前の場合は、その種別のデータがないためフィルタで落とされる
-                    if (sel !== '定期メンテ' && sel !== '突発対応' && sel !== '非生産停止' && sel !== 'ドカ停') {
-                        // 種別名以外でドリルダウンされている場合は解除
-                        return;
-                    }
+        const groups = new Map();
+        const seriesFor = (key, label, attributes) => {
+            if (!groups.has(key)) groups.set(key, {
+                label, data: months.map(() => 0), recordIdsByPoint: months.map(() => []), total: 0, ...attributes
+            });
+            return groups.get(key);
+        };
+        const typeOverview = currentGroupBy === 'worker' && !isDrilledDownTrend;
+        if (typeOverview) {
+            for (const [type, borderColor, backgroundColor] of [
+                ['periodic', '#3b82f6', 'rgba(59,130,246,0.1)'], ['sudden', '#10b981', 'rgba(16,185,129,0.1)'],
+                ['nonProductionStop', '#f59e0b', 'rgba(245,158,11,0.1)'], ['dokatei', '#ef4444', 'rgba(239,68,68,0.1)']
+            ]) {
+                if (type === 'periodic' && this.excludePeriodicInTrend) continue;
+                seriesFor(type, this.getWorkTimeHistoryTypeLabel(type), { historyType: type, borderColor, backgroundColor, fill: true, tension: 0.3 });
+            }
+        }
+        const monthIndices = new Map(months.map((month, index) => [month.year * 12 + month.month, index]));
+        for (const record of history) {
+            const date = new Date(record.date);
+            const index = monthIndices.get(date.getFullYear() * 12 + date.getMonth());
+            if (index === undefined) continue;
 
-                    const title = this.getHistoryDisplayText(h);
-                    if (!detailMap[title]) detailMap[title] = months.map(() => 0);
-                    
-                    const d = new Date(h.date);
-                    const time = this.getWorkTimeContribution(h);
-                    const mIdx = months.findIndex(m => m.year === d.getFullYear() && m.month === d.getMonth());
-                    if (mIdx !== -1) detailMap[title][mIdx] += time;
-                });
-
-                const sortedDetails = Object.entries(detailMap).sort((a,b) => b[1].reduce((s,v)=>s+v,0) - a[1].reduce((s,v)=>s+v,0));
-                const topDetails = sortedDetails.slice(0, 5);
-                const colors = ['#3b82f6', '#10b981', '#ef4444', '#f59e0b', '#8b5cf6', '#6366f1'];
-                topDetails.forEach(([label, data], i) => {
-                    datasets.push({ label, data, borderColor: colors[i % colors.length], backgroundColor: 'transparent', borderWidth: 2, tension: 0.3 });
-                });
-
-                // もしデータが一件もない（変なラベルでドリルダウンされた）場合は強制リセット
-                if (datasets.length === 0) {
-                    setTimeout(() => { this.workTimeDrillDownCategory = null; this.renderWorkTime(); }, 0);
+            let series;
+            if (currentGroupBy === 'worker') {
+                const type = this.getWorkTimeHistoryTypeKey(record);
+                if (typeOverview) {
+                    series = groups.get(type);
+                } else {
+                    if (this.getWorkTimeHistoryTypeLabel(type) !== this.workTimeDrillDownCategory) continue;
+                    const title = this.getHistoryDisplayText(record);
+                    series = seriesFor(title, title, { historyType: type });
                 }
             } else {
-                // 通常時 (タイプ別)
-                history.forEach(h => {
-                    const d = new Date(h.date);
-                    const time = this.getWorkTimeContribution(h);
-                    const target = months.find(m => m.year === d.getFullYear() && m.month === d.getMonth());
-                    if (target) {
-                        if (this.isPlannedHistory(h)) target.pt += time;
-                        else if (h.isDokatei) target.dt += time;
-                        else if (h.isNonProductionStop) target.np += time;
-                        else target.st += time;
-                    }
-                });
-                if (!this.excludePeriodicInTrend) {
-                    datasets.push({ label: '定期メンテ', data: months.map(m => m.pt), borderColor: '#3b82f6', backgroundColor: 'rgba(59,130,246,0.1)', fill: true, tension: 0.3 });
-                }
-                datasets.push(
-                    { label: '突発対応', data: months.map(m => m.st), borderColor: '#10b981', backgroundColor: 'rgba(16,185,129,0.1)', fill: true, tension: 0.3 },
-                    { label: '非生産停止', data: months.map(m => m.np), borderColor: '#f59e0b', backgroundColor: 'rgba(245,158,11,0.1)', fill: true, tension: 0.3 },
-                    { label: 'ドカ停', data: months.map(m => m.dt), borderColor: '#ef4444', backgroundColor: 'rgba(239,68,68,0.1)', fill: true, tension: 0.3 }
-                );
+                const machine = workTimeMachinesById.get(String(record.machineId));
+                const category = this.getRecordedMachineCategory(record, machine);
+                if (isDrilledDownTrend && category !== this.workTimeDrillDownCategory) continue;
+                const equipment = isDrilledDownTrend ? this.getWorkTimeEquipment(record, workTimeMachinesById, lineVal) : null;
+                series = seriesFor(equipment?.key ?? category, equipment?.label ?? category, { machineId: equipment?.id, machineCategory: category });
             }
+            if (!series) continue;
+            const minutes = this.getWorkTimeContribution(record);
+            series.data[index] += minutes;
+            series.total += minutes;
+            if (minutes > 0) series.recordIdsByPoint[index].push(String(record.id));
+        }
+        if (typeOverview) {
+            datasets.push(...groups.values());
         } else {
-            // 装置区分別 または ドリルダウン(機器別)
-            const labelMap = {};
-            const machineIdMap = {};
-            history.forEach(h => {
-                const m = workTimeMachinesById.get(String(h.machineId));
-                const cat = this.getRecordedMachineCategory(h, m);
-                
-                let key = '';
-                if (isDrilledDownTrend) {
-                    if (cat !== this.workTimeDrillDownCategory) return;
-                    key = m ? `${m.name} [${m.model}]` : '不明';
-                } else {
-                    key = cat;
-                }
-
-                if (!labelMap[key]) labelMap[key] = months.map(() => 0);
-                if (isDrilledDownTrend && m?.id && !machineIdMap[key]) machineIdMap[key] = m.id;
-                
-                const d = new Date(h.date);
-                const time = this.getWorkTimeContribution(h);
-                const mIdx = months.findIndex(m => m.year === d.getFullYear() && m.month === d.getMonth());
-                if (mIdx !== -1) labelMap[key][mIdx] += time;
+            const colors = currentGroupBy === 'worker' ? ['#3b82f6', '#ef4444', '#10b981', '#f59e0b', '#8b5cf6']
+                : ['#3b82f6', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6'];
+            [...groups.values()].sort((a, b) => b.total - a.total).slice(0, 5).forEach((group, i) => {
+                datasets.push({ ...group, borderColor: colors[i], backgroundColor: 'transparent', borderWidth: 2, tension: 0.3 });
             });
-
-            // 上位 5 つの項目 + その他 に絞る
-            const sortedLabels = Object.entries(labelMap).sort((a,b) => b[1].reduce((s,v)=>s+v,0) - a[1].reduce((s,v)=>s+v,0));
-            const topLabels = sortedLabels.slice(0, 5);
-            
-            const colors = ['#3b82f6', '#10b981', '#ef4444', '#f59e0b', '#8b5cf6', '#6366f1'];
-            topLabels.forEach(([label, data], i) => {
-                datasets.push({
-                    label: label,
-                    data: data,
-                    machineId: machineIdMap[label] || '',
-                    machineCategory: isDrilledDownTrend ? '' : label,
-                    borderColor: colors[i % colors.length],
-                    backgroundColor: 'transparent',
-                    borderWidth: 2,
-                    tension: 0.3
-                });
-            });
+            if (currentGroupBy === 'worker' && !datasets.length) {
+                setTimeout(() => { this.workTimeDrillDownCategory = null; this.renderWorkTime(); }, 0);
+            }
         }
         
         if (this._trendChart) this._trendChart.destroy();
@@ -1260,7 +1209,8 @@
         
         const machines = store.getMachines(true);
         const workTimeMachinesById = new Map(machines.map(m => [String(m.id), m]));
-        history = this.filterWorkTimeRecordsByLine(history, document.getElementById('worktime-filter-line')?.value || 'all', machines);
+        const lineVal = document.getElementById('worktime-filter-line')?.value || 'all';
+        history = this.filterWorkTimeRecordsByLine(history, lineVal, machines);
         // 人名フィルタが行われている場合、その人を含む履歴のみに絞り込む
         if (this.workTimeSearchQuery) {
             const q = MaintenanceStore.toHalfWidthLower(this.workTimeSearchQuery);
@@ -1278,14 +1228,7 @@
         const isCatMode = this.workTimeGroupBy === 'category';
         const selectedGroup = this.workTimeDrillDownCategory;
         const isDrilledDown = !!selectedGroup;
-        if (isDrilledDown) {
-            history = history.filter(h => {
-                const group = isCatMode
-                    ? this.getRecordedMachineCategory(h, workTimeMachinesById.get(String(h.machineId)))
-                    : this.getWorkTimeHistoryTypeLabel(this.getWorkTimeHistoryTypeKey(h));
-                return group === selectedGroup;
-            });
-        }
+        history = this.filterWorkTimeDrillDown(history, workTimeMachinesById);
 
         const ptData = history.filter(h => this.isPlannedHistory(h));
         const stData = history.filter(h => this.getHistoryTypeKey(h) === 'sudden');
@@ -1300,50 +1243,46 @@
 
         if (total === 0) return alert('この期間のデータがありません');
 
-        const getBreakdown = (list) => {
-            const map = {};
-            list.forEach(h => {
-                const m = workTimeMachinesById.get(String(h.machineId));
-                const mCat = this.getRecordedMachineCategory(h, m);
-                
-                const mName = m ? m.name : '不明';
-                
-                let label = '';
-                let searchKey = '';
-                if (isDrilledDown) {
-                    label = mName;
-                    searchKey = mName;
-                } else if (isCatMode) {
-                    label = mCat;
-                    searchKey = mCat;
-                } else {
-                    const task = this.getHistoryDisplayText(h);
-                    label = `${h.date} [${mName}] ${task.length > 20 ? task.substring(0,20)+'...' : task}`;
-                    searchKey = task;
+        const getBreakdown = list => {
+            const groups = new Map();
+            for (const h of list) {
+                const minutes = this.getWorkTimeContribution(h);
+                if (!(minutes > 0)) continue;
+                const machine = this.getHistoryMachine(h, workTimeMachinesById.get(String(h.machineId)) || null);
+                const content = this.getHistoryDisplayText(h);
+                const equipment = isDrilledDown ? this.getWorkTimeEquipment(h, workTimeMachinesById, lineVal) : null;
+                const category = this.getRecordedMachineCategory(h, machine);
+                const label = equipment?.label ?? (isCatMode ? category
+                    : `${h.date} [${machine?.name || '不明'}] ${content.length > 20 ? content.substring(0, 20) + '...' : content}`);
+                const key = equipment?.key ?? (isCatMode ? category : JSON.stringify([h.date, String(h.machineId ?? ''), machine?.name, content]));
+                if (!groups.has(key)) groups.set(key, {
+                    label, machineId: equipment?.id, recordIds: [],
+                    time: 0, workers: new Set(), troubles: new Map()
+                });
+                const group = groups.get(key);
+                group.time += minutes;
+                group.recordIds.push(String(h.id));
+                this.splitWorkerText(h.workers).forEach(worker => group.workers.add(worker));
+                group.troubles.set(content, (group.troubles.get(content) || 0) + minutes);
+            }
+            const ranked = [...groups.values()].sort((a, b) => b.time - a.time);
+            const remaining = ranked.splice(15);
+            if (remaining.length) {
+                const troubles = new Map();
+                for (const group of remaining) {
+                    for (const [content, minutes] of group.troubles) troubles.set(content, (troubles.get(content) || 0) + minutes);
                 }
-
-                if (!map[label]) map[label] = { time: 0, workers: new Set(), troubles: {}, searchKey };
-                map[label].time += (this.getWorkTimeContribution(h));
-                this.splitWorkerText(h.workers).forEach(w => map[label].workers.add(w));
-                
-                // トラブル内容（作業内容）を集計
-                const taskContent = this.getHistoryDisplayText(h);
-                map[label].troubles[taskContent] = (map[label].troubles[taskContent] || 0) + (this.getWorkTimeContribution(h));
-            });
-            return Object.entries(map).map(([label, info]) => {
-                const topTroubles = Object.entries(info.troubles)
-                    .sort((a,b) => b[1] - a[1])
-                    .slice(0, 3)
-                    .map(x => x[0]);
-
-                return {
-                    label,
-                    searchKey: info.searchKey || label,
-                    time: info.time,
-                    workers: Array.from(info.workers).filter(Boolean).sort().join('、'),
-                    topTroubles: topTroubles.join(' / ')
-                };
-            }).filter(x => x.time > 0).sort((a,b) => b.time - a.time).slice(0, 15);
+                ranked.push({
+                    label: `その他（残り${remaining.length}項目）`, isRemainder: true,
+                    time: remaining.reduce((sum, group) => sum + group.time, 0),
+                    recordIds: remaining.flatMap(group => group.recordIds),
+                    workers: new Set(remaining.flatMap(group => [...group.workers])), troubles
+                });
+            }
+            return ranked.map(({ workers, troubles, ...group }) => ({
+                ...group, workers: [...workers].filter(Boolean).sort().join('、'),
+                topTroubles: [...troubles].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([name]) => name).join(' / ')
+            }));
         };
 
         const ptBreakdown = getBreakdown(ptData);
@@ -1351,15 +1290,11 @@
         const npBreakdown = getBreakdown(npData);
         const dtBreakdown = getBreakdown(dtData);
 
-        const periodMap = { 'this_month': '今月', 'fiscal_year': '今年度', 'all': '累計', 'custom': '指定日以降' };
-        let periodDisplay = periodMap[period] || period;
-        if (period === 'custom') {
-            const customDate = this.getPeriodDateState('worktime').since;
-            if (customDate) periodDisplay = `${customDate}以降`;
-        }
+        const periodDisplay = this.getWorkTimePeriodBadgeLabel(period);
 
         this._currentGraphData = {
             total: { ptTime, stTime, npTime, dtTime },
+            equipmentBreakdown: isDrilledDown,
             pt: ptBreakdown,
             st: stBreakdown,
             np: npBreakdown,
@@ -1426,14 +1361,9 @@
                     mode: 'nearest',
                     intersect: true
                 },
-                onClick: (evt, elements) => {
-                    if (isCatMode && !isDrilledDown && elements && elements.length > 0) {
-                        const index = elements[0].index;
-                        // ctx inside onClick is various things... use instance
-                        // This might be tricky if not careful.
-                        // Let's use the labels from the specific chart context if available, 
-                        // or just rely on items being available in the sub-chart creation.
-                    }
+                onClick: (_event, elements, chart) => {
+                    const point = elements[0];
+                    if (point) this.openWorkTimeChartPoint(chart.canvas.id, point.datasetIndex, point.index);
                 },
                 plugins: {
                     legend: { display: false },
@@ -1441,7 +1371,7 @@
                         color: '#fff',
                         font: { weight: '800', size: 11 },
                         formatter: (val, ctx) => {
-                            const totalTime = ctx.dataset.data.reduce((a,b)=>a+b,0);
+                            const totalTime = ctx.dataset.totalMinutes ?? ctx.dataset.data.reduce((a,b)=>a+b,0);
                             const pct = ((val / totalTime) * 100).toFixed(1);
                             if (pct < 4) return ''; // 面積が小さい場合は非表示
 
@@ -1449,7 +1379,7 @@
                             if (ctx.chart.canvas.id === 'chart-total') return `${pct}%`;
                             
                             const label = ctx.chart.data.labels[ctx.dataIndex];
-                            if (isCatMode) {
+                            if (isCatMode || isDrilledDown || ctx.dataIndex === ctx.dataset.remainderIndex) {
                                 // 装置区分別：区分名 ＋ ％
                                 const shortLabel = label.length > 8 ? label.substring(0, 8) + '..' : label;
                                 return `${shortLabel}\n${pct}%`;
@@ -1492,6 +1422,8 @@
                     labels: ['定期メンテ', '突発対応', '非生産停止', 'ドカ停'],
                     datasets: [{
                         data: [ptTime, stTime, npTime, dtTime],
+                        historyTypes: ['periodic', 'sudden', 'nonProductionStop', 'dokatei'],
+                        recordIdsByPoint: [ptBreakdown, stBreakdown, npBreakdown, dtBreakdown].map(items => items.flatMap(item => item.recordIds)),
                         backgroundColor: ['#3b82f6', '#10b981', '#f59e0b', '#ef4444'],
                         borderWidth: 1
                     }]
@@ -1509,7 +1441,7 @@
             const createBreakdownTooltip = (breakdownArray) => ({
                 ...commonOptions.plugins.tooltip,
                 callbacks: {
-                    label: (ctx) => `時間: ${ctx.parsed} 分 (${((ctx.parsed / ctx.dataset.data.reduce((a, b) => a + b, 0)) * 100).toFixed(1)}%)`,
+                    label: (ctx) => `時間: ${ctx.parsed} 分 (${((ctx.parsed / ctx.dataset.totalMinutes) * 100).toFixed(1)}%)`,
                     afterBody: (ctx) => {
                         const item = breakdownArray[ctx[0].dataIndex];
                         if (isCatMode) {
@@ -1521,65 +1453,28 @@
                 }
             });
 
-            // 2. Periodic Chart
-            this._charts.pt = new Chart(document.getElementById('chart-pt'), {
-                type: 'pie',
-                data: {
-                    labels: ptBreakdown.map(x => x.label),
-                    datasets: [{
-                        data: ptBreakdown.map(x => x.time),
-                        searchKeys: ptBreakdown.map(x => x.searchKey),
-                        backgroundColor: ptBreakdown.map((_, i) => `hsl(217, 80%, ${45 + i*5}%)`),
-                        borderWidth: 1
-                    }]
-                },
-                options: { ...commonOptions, plugins: { ...commonOptions.plugins, tooltip: createBreakdownTooltip(ptBreakdown) } }
-            });
-
-            // 3. Sudden Chart
-            this._charts.st = new Chart(document.getElementById('chart-st'), {
-                type: 'pie',
-                data: {
-                    labels: stBreakdown.map(x => x.label),
-                    datasets: [{
-                        data: stBreakdown.map(x => x.time),
-                        searchKeys: stBreakdown.map(x => x.searchKey),
-                        backgroundColor: stBreakdown.map((_, i) => `hsl(142, 70%, ${35 + i*5}%)`),
-                        borderWidth: 1
-                    }]
-                },
-                options: { ...commonOptions, plugins: { ...commonOptions.plugins, tooltip: createBreakdownTooltip(stBreakdown) } }
-            });
-
-            // 4. Non-production-stop Chart
-            this._charts.np = new Chart(document.getElementById('chart-np'), {
-                type: 'pie',
-                data: {
-                    labels: npBreakdown.map(x => x.label),
-                    datasets: [{
-                        data: npBreakdown.map(x => x.time),
-                        searchKeys: npBreakdown.map(x => x.searchKey),
-                        backgroundColor: npBreakdown.map((_, i) => `hsl(38, 85%, ${45 + i*5}%)`),
-                        borderWidth: 1
-                    }]
-                },
-                options: { ...commonOptions, plugins: { ...commonOptions.plugins, tooltip: createBreakdownTooltip(npBreakdown) } }
-            });
-
-            // 4. Dokatei Chart
-            this._charts.dt = new Chart(document.getElementById('chart-dt'), {
-                type: 'pie',
-                data: {
-                    labels: dtBreakdown.map(x => x.label),
-                    datasets: [{
-                        data: dtBreakdown.map(x => x.time),
-                        searchKeys: dtBreakdown.map(x => x.searchKey),
-                        backgroundColor: dtBreakdown.map((_, i) => `hsl(0, 80%, ${45 + i*5}%)`),
-                        borderWidth: 1
-                    }]
-                },
-                options: { ...commonOptions, plugins: { ...commonOptions.plugins, tooltip: createBreakdownTooltip(dtBreakdown) } }
-            });
+            for (const [key, items, historyType, totalMinutes, hue, lightness] of [
+                ['pt', ptBreakdown, 'periodic', ptTime, 217, 45],
+                ['st', stBreakdown, 'sudden', stTime, 142, 35],
+                ['np', npBreakdown, 'nonProductionStop', npTime, 38, 45],
+                ['dt', dtBreakdown, 'dokatei', dtTime, 0, 45]
+            ]) {
+                this._charts[key] = new Chart(document.getElementById(`chart-${key}`), {
+                    type: 'pie',
+                    data: {
+                        labels: items.map(item => item.label),
+                        datasets: [{
+                            data: items.map(item => item.time), totalMinutes, historyType,
+                            machineIds: isDrilledDown ? items.map(item => item.machineId) : [],
+                            recordIdsByPoint: items.map(item => item.recordIds),
+                            remainderIndex: items.findIndex(item => item.isRemainder),
+                            backgroundColor: items.map((item, i) => item.isRemainder ? '#64748b' : `hsl(${hue}, 80%, ${Math.min(75, lightness + i * 3)}%)`),
+                            borderWidth: 1
+                        }]
+                    },
+                    options: { ...commonOptions, plugins: { ...commonOptions.plugins, tooltip: createBreakdownTooltip(items) } }
+                });
+            }
 
             // Override footer to add PRINT button
             const footer = document.querySelector('.modal-footer');
@@ -1589,7 +1484,7 @@
                         <i class="fa-solid fa-print"></i> 印刷する
                     </button>
                     ${isDrilledDown ? `
-                        <button class="secondary-btn" style="margin-right:12px;" onclick="app.workTimeDrillDownCategory=null; app.openWorkTimeGraph();">
+                        <button class="secondary-btn" style="margin-right:12px;" onclick="app.workTimeDrillDownCategory=null; app.renderWorkTime(); app.openWorkTimeGraph();">
                             <i class="fa-solid fa-arrow-left"></i> 全体に戻る
                         </button>
                     ` : ''}
@@ -1621,7 +1516,7 @@
                     <table style="width:100%; border-collapse:collapse; font-size:0.8rem;">
                         <thead>
                             <tr style="background:#f8fafc; text-align:left;">
-                                <th style="border:1px solid #e2e8f0; padding:8px;">${isCatMode ? '装置区分名' : '項目 (対象機械 / 内容)'}</th>
+                                <th style="border:1px solid #e2e8f0; padding:8px;">${d.equipmentBreakdown ? '機械名・ライン' : (isCatMode ? '装置区分名' : '項目 (対象機械 / 内容)')}</th>
                                 <th style="border:1px solid #e2e8f0; padding:8px; text-align:right;">時間</th>
                                 <th style="border:1px solid #e2e8f0; padding:8px; text-align:right;">％</th>
                                 <th style="border:1px solid #e2e8f0; padding:8px;">${isCatMode ? 'トラブル内容 (上位3件)' : '担当者'}</th>
@@ -1630,7 +1525,7 @@
                         <tbody>
                             ${list.map(x => `
                                 <tr>
-                                    <td style="border:1px solid #e2e8f0; padding:8px;">${x.label}</td>
+                                    <td style="border:1px solid #e2e8f0; padding:8px;">${this.escapeWorkTimeHtml(x.label)}</td>
                                     <td style="border:1px solid #e2e8f0; padding:8px; text-align:right; font-weight:700;">${x.time}分</td>
                                     <td style="border:1px solid #e2e8f0; padding:8px; text-align:right;">${((x.time/totalCategoryTime)*100).toFixed(1)}%</td>
                                     <td style="border:1px solid #e2e8f0; padding:8px;">${isCatMode ? (x.topTroubles || '-') : (x.workers || '-')}</td>
@@ -1648,7 +1543,7 @@
         printWin.document.write(`
             <html>
                 <head>
-                    <title>作業時間分析レポート - ${d.period}</title>
+                    <title>作業時間分析レポート - ${this.escapeWorkTimeHtml(d.period)}</title>
                     <style>
                         body { font-family: "Noto Sans JP", sans-serif; padding: 40px; color: #1e293b; line-height: 1.5; }
                         h1 { font-size: 1.6rem; border-bottom: 3px solid #1e293b; padding-bottom: 10px; margin-bottom: 15px; }
@@ -1667,7 +1562,7 @@
                     </div>
                     <div class="overall-total">総作業時間: ${overallTotal} 分</div>
                     <h1>作業時間・内容の内訳レポート</h1>
-                    <div class="period-badge">集計期間: ${d.period}</div>
+                    <div class="period-badge">集計期間: ${this.escapeWorkTimeHtml(d.period)}</div>
 
                     <div class="chart-grid">
                         <div class="chart-item">

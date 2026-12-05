@@ -517,7 +517,7 @@
             if (!Array.isArray(photos)) return;
             const current = this.normalizeGuidePhoto?.(photos[item.photoIndex]) || photos[item.photoIndex];
             if (!current?.src || current.src !== item.src) return;
-            photos[item.photoIndex] = { ...current, src: item.nextSrc };
+            photos[item.photoIndex] = { ...current, attachmentKey: this.getGuidePhotoAttachmentKey(current, item.photoIndex), src: item.nextSrc };
             changed += 1;
             savedBytes += item.savedBytes;
         });
@@ -613,6 +613,7 @@
     }
 
     applyStorageGuideRevisionCleanup(keepCount = 0) {
+        if (this._safeEditBusy) return;
         const summary = this.getStorageGuideRevisionCleanupSummary(keepCount);
         if (!summary.targets.length) {
             this.openStorageGuideRevisionCleanupReview(keepCount);
@@ -621,32 +622,32 @@
         const keepLabel = summary.keepCount === 0 ? '現在の手順書だけ' : `現在の手順書と直近${summary.keepCount}版`;
         const ok = window.confirm(`手順書${summary.histories}件の古い版履歴${summary.revisions}版を整理します。${keepLabel}は残ります。実行しますか？`);
         if (!ok) return;
-        let removedRevisions = 0;
-        let removedImages = 0;
-        summary.targets.forEach(target => {
-            const history = store.data.deptData?.[target.deptId]?.history?.[target.historyIndex];
-            const revisions = history?.guide?.revisions;
-            if (!Array.isArray(revisions) || revisions.length <= summary.keepCount) return;
-            const removeCount = revisions.length - summary.keepCount;
-            const removed = revisions.splice(0, removeCount);
-            const stats = this.getStorageImageStats(removed);
-            removedRevisions += removed.length;
-            removedImages += stats.count;
-        });
-        store.save?.();
-        this.showToast?.(`古い版履歴${removedRevisions}版を整理しました`, 'success');
-        this.openStorageManagementCenter();
-        if (store.activeData) {
-            store.activeData.systemActivityLogs = store.activeData.systemActivityLogs || [];
-            store.activeData.systemActivityLogs.unshift({
+        const departmentId = store.data.currentDepartmentId;
+        const targets = summary.targets.map(target => ({ ...target, revisions: target.history.guide.revisions.slice() }));
+        const root = document.getElementById('modal-container');
+        return this.commitFormEdit(root, () => {
+            if (store.data.currentDepartmentId !== departmentId) throw new Error('元の部署で容量管理を開き直してください。');
+            for (const target of targets) {
+                const history = store.data.deptData?.[target.deptId]?.history?.[target.historyIndex];
+                const revisions = history?.guide?.revisions;
+                if (history !== target.history || revisions?.length !== target.revisions.length ||
+                    !target.revisions.every((revision, i) => revision === revisions[i])) {
+                    throw new Error('対象の手順書が変更されました。整理する版を確認し直してください。');
+                }
+                revisions.splice(0, target.removeCount);
+            }
+            const logs = store.activeData.systemActivityLogs ||= [];
+            logs.unshift({
                 id: `storage_revision_cleanup_${Date.now()}`,
                 at: new Date().toISOString(),
                 level: 'info',
                 title: '手順書の版履歴を整理',
-                detail: `${summary.keepCount === 0 ? '最新版のみを残し' : `直近${summary.keepCount}版を残し`}、古い版履歴${removedRevisions}版・画像${removedImages}件を整理しました。`
+                detail: `${keepLabel}を残し、古い版履歴${summary.revisions}版・画像${summary.images}件を整理しました。`
             });
-            store.save?.();
-        }
+        }, () => {
+            this.showToast?.(`古い版履歴${summary.revisions}版を整理しました`, 'success');
+            this.openStorageManagementCenter();
+        });
     }
 
     openStorageEmbeddedDuplicateReview(report = this.getStorageManagementReport(), reason = '') {
@@ -1149,15 +1150,68 @@
         return id;
     }
 
-    async restoreDeletedPartMasterLog(logId) {
+    openPartAliasRestoreAllocation(logId, plan, stockChanged = false) {
         const department = store.data.currentDepartmentId;
+        const label = part => this.escapeHtml(`${part.name}${part.model ? ` [${part.model}]` : ''}`);
+        const unit = this.escapeHtml(plan.target.unit || '個');
+        this.openKanbanPanel('部品カードの在庫を振り分けて復元', `
+            <form id="part-alias-restore-form" class="kt-modal-body">
+                <p>${stockChanged ? '確認中に在庫が変わりました。' : ''}正式カード「${label(plan.target)}」の現在庫は <b>${plan.stock} ${unit}</b> です。各カードに戻す数量を入力してください。</p>
+                ${plan.parts.map(({ part, original, maximum, quantity }) => `
+                    <label class="form-group">${label(part)}（統合時 ${original} ${unit}）
+                        <input type="number" name="quantity" required min="0" max="${maximum}" step="${MaintenanceStore.stockInputStep(part.unit)}" value="${quantity}">
+                    </label>`).join('')}
+                <p role="status" aria-live="polite"></p>
+                <div class="kt-modal-actions">
+                    <button type="button" class="secondary-btn">操作ログに戻る</button>
+                    <button type="submit" class="primary-btn">この数量で復元</button>
+                </div>
+            </form>`);
+        const form = document.getElementById('part-alias-restore-form');
+        const inputs = [...form.querySelectorAll('[name="quantity"]')];
+        const submit = form.querySelector('[type="submit"]');
+        const status = form.querySelector('[role="status"]');
+        const update = () => {
+            const total = inputs.reduce((sum, input) => MaintenanceStore.addStockQuantities(sum, input.valueAsNumber), 0);
+            const remaining = MaintenanceStore.addStockQuantities(plan.stock, -total);
+            const valid = inputs.every(input => input.validity.valid);
+            submit.disabled = !valid || remaining < 0;
+            if (!valid) status.textContent = '各カードの復元数量を入力してください。';
+            else if (remaining < 0) status.textContent = '復元数量の合計が現在庫を超えています。';
+            else status.textContent = `正式カードに残る在庫 ${remaining} ${plan.target.unit || '個'}`;
+        };
+        form.oninput = update;
+        form.querySelector('[type="button"]').onclick = () => this.openSystemActivityLogPanel();
+        form.onsubmit = async event => {
+            event.preventDefault();
+            if (submit.disabled) return;
+            submit.disabled = true;
+            await this.restoreDeletedPartMasterLog(logId, { department, stock: plan.stock, quantities: inputs.map(input => input.valueAsNumber) });
+            if (form.isConnected) update();
+        };
+        update();
+        inputs[0]?.focus();
+    }
+
+    async restoreDeletedPartMasterLog(logId, allocation = null) {
+        const department = allocation?.department ?? store.data.currentDepartmentId;
+        const getLog = () => {
+            if (department !== store.data.currentDepartmentId) throw new Error('元の部署に戻ってください。');
+            const log = (store.activeData.systemActivityLogs || []).find(item => item.id === logId);
+            if (!log?.restoreAction || !log.detail?.deletedParts?.length) throw new Error('復元対象の部品カードがありません。');
+            return log;
+        };
         let restored = 0;
         try {
+            const plan = store.getPartAliasRestorePlan(getLog().detail);
+            const stockChanged = !!allocation && plan.stock !== allocation.stock;
+            if ((!allocation && plan.needsAllocation) || stockChanged) {
+                this.openPartAliasRestoreAllocation(logId, plan, stockChanged);
+                return;
+            }
             await store.runAtomicSaveBatch(() => {
-                if (department !== store.data.currentDepartmentId) throw new Error('元の部署に戻ってください。');
-                const log = (store.activeData.systemActivityLogs || []).find(item => item.id === logId);
-                if (!log?.restoreAction || !log.detail?.deletedParts?.length) throw new Error('復元対象の部品カードがありません。');
-                restored = store.restorePartAliasCards(log.detail);
+                const log = getLog();
+                restored = store.restorePartAliasCards(log.detail, allocation);
                 log.restoreAction = '';
                 log.title += `（復元済み ${restored}件）`;
             });

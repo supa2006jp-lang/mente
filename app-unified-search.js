@@ -3,6 +3,22 @@
     const legacyOpenedKey = 'unified_search_opened_keys';
     const openedKeyFor = (id = store.data.currentDepartmentId) => legacyOpenedKey + ':' + id;
 
+    const taskResultKey = (machineId, taskId, date) => 'task:' + JSON.stringify([String(machineId ?? ''), String(taskId), date]);
+
+    const japanDateFormat = new Intl.DateTimeFormat('sv-SE', {
+        timeZone: 'Asia/Tokyo', year: 'numeric', month: '2-digit', day: '2-digit'
+    });
+
+    function japanSearchDate(value) {
+        if (value == null || value === '') return '';
+        // Older date-only and unzoned ISO values already describe Japanese wall time.
+        if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}(?:T[\d:.]+)?$/.test(value)) {
+            value += value.length === 10 ? 'T00:00:00+09:00' : '+09:00';
+        }
+        const date = new Date(value);
+        return Number.isFinite(date.getTime()) ? japanDateFormat.format(date) : '';
+    }
+
     function migrateOpenedSearchResults() {
         const raw = localStorage.getItem(legacyOpenedKey);
         if (raw === null) return;
@@ -172,8 +188,7 @@
         this.openShiftNotebookModal(dateStr, shift, index, query);
     }
 
-    matchesNotebookSearchPeriod(dateStr, period = 'all') {
-        const range = this.getNotebookSearchDateRange(period);
+    matchesNotebookSearchPeriod(dateStr, period = 'all', range = this.getNotebookSearchDateRange(period)) {
         if (!dateStr) return !range.start;
         return (!range.start || dateStr >= range.start) && (!range.end || dateStr <= range.end);
     }
@@ -237,7 +252,19 @@
             const storageKey = openedKeyFor();
             if (localStorage.getItem(storageKey) === null) migrateOpenedSearchResults();
             const saved = JSON.parse(localStorage.getItem(storageKey) || '[]');
-            return new Set(Array.isArray(saved) ? saved : []);
+            const keys = new Set();
+            let owners;
+            for (const key of Array.isArray(saved) ? saved : []) {
+                const legacy = typeof key === 'string' && /^task:([\s\S]+):(\d{4}-\d{2}-\d{2})$/.exec(key);
+                if (!legacy) { keys.add(key); continue; }
+                owners ??= this.getScheduledTaskOwners();
+                const owner = owners.get(legacy[1]);
+                if (owner != null) keys.add(taskResultKey(owner, legacy[1], legacy[2]));
+            }
+            if (owners) {
+                try { localStorage.setItem(storageKey, JSON.stringify([...keys])); } catch (_) {}
+            }
+            return keys;
         } catch (_) {
             return new Set();
         }
@@ -333,11 +360,7 @@
             return (!range.start || requestedDate >= range.start) && this.isScheduledTaskOccurrenceDate(task, requestedDate) && !isDone(requestedDate)
                 ? [requestedDate] : [];
         }
-        let date = this.getNextTaskScheduledDate(task, range.start || today);
-        while (date && isDone(date)) {
-            const nextDay = new Date(this.parseTaskScheduleDate(date) + 86400000).toISOString().slice(0, 10);
-            date = this.getNextTaskScheduledDate(task, nextDay);
-        }
+        const date = this.getNextUnfinishedTaskDate(task, range.start || today, undefined, cache);
         if (date) return [date];
         return range.start ? [] : this.getUnfinishedTaskDatesThrough(task, today, undefined, cache).slice(-1);
     }
@@ -417,6 +440,7 @@
             const text = [
                 guide.title,
                 guide.text,
+                guide.author,
                 tags,
                 h.errorContent,
                 h.cause,
@@ -431,13 +455,14 @@
                 date: h.date || '',
                 title,
                 text: guide.text || text || title,
-                snippet: this.getUnifiedSearchSnippet(`${guide.title || title}\n${guide.text || ''}\n${h.cause || ''}\n${h.notes || ''}`, query),
+                snippet: this.getUnifiedSearchSnippet(`${guide.title || title}\n${guide.text || ''}\n${guide.author || ''}\n${h.cause || ''}\n${h.notes || ''}`, query),
                 sub: `${machine ? `${machine.name || ''}${machine.model ? ` [${machine.model}]` : ''}` : '対象機械なし'}${tags ? ` / ${tags}` : ''}`,
                 tags: tagList,
                 matchLabels: this.getUnifiedSearchMatchLabels({
                     '日付': h.date,
                     '手順書タイトル': guide.title || title,
                     '手順書本文': guide.text,
+                    '作成者': guide.author,
                     'タグ': tags,
                     '元履歴': title,
                     '原因': h.cause,
@@ -455,10 +480,9 @@
         const today = this.getLocalDateString();
         const requestedDate = terms.find(term => this.parseTaskScheduleDate(term) !== null);
         const calendarCache = tasks.length ? this.buildCalendarRenderCache() : null;
-        const activeMachines = new Map(machines.filter(machine => !machine.deleted).map(machine => [machine.id, machine]));
-        for (const task of tasks) {
-            const machine = activeMachines.get(task.machineId);
-            if (!machine || !this.isCalendarTaskVisible(task)) continue;
+        const activeMachines = new Map(store.getMachines().map(machine => [String(machine.id), machine]));
+        for (const task of this.getVisibleCalendarTasks(activeMachines)) {
+            const machine = activeMachines.get(String(task.machineId));
             for (const date of this.getUnifiedSearchTaskDates(task, range, requestedDate, today, calendarCache)) {
                 const days = this.getScheduledTaskOccurrencePeriodDays(task, date);
                 const cycle = days > 0 ? `${days}日周期` : '単発予定';
@@ -467,7 +491,7 @@
                 const representative = !range.start && !range.end && !requestedDate;
                 results.push({
                     type: 'task',
-                    resultKey: `task:${task.id}:${date}`,
+                    resultKey: taskResultKey(task.machineId, task.id, date),
                     typeLabel: '定期メンテ',
                     date,
                     title: task.content || '定期メンテ',
@@ -478,19 +502,40 @@
                     matchLabels: this.getUnifiedSearchMatchLabels({
                         '日付': date, '定期メンテ': task.content, '周期': cycle, '機械': machine.name, '型式': machine.model
                     }, terms),
-                    openAction: `app.closeModal(); app.openCompletionForm('${this.escapeJs(task.id)}', '${this.escapeJs(date)}')`
+                    openAction: `app.closeModal(); app.openCompletionFormFromList('${this.escapeJs(task.id)}', '${this.escapeJs(date)}', '${this.escapeJs(task.machineId)}')`
                 });
             }
         }
 
+        const japanToday = japanSearchDate(Date.now());
+        const todoRange = this.getNotebookSearchDateRange(period, new Date(japanToday + 'T12:00:00'));
         (store.activeData.localTodos || []).forEach(todo => {
-            const date = todo.deadlineDate || todo.completedAt?.slice?.(0, 10) || todo.updatedAt?.slice?.(0, 10) || todo.createdAt?.slice?.(0, 10) || '';
-            if (!this.matchesNotebookSearchPeriod(date, period)) return;
+            const deadline = this.getKanbanDeadline(todo);
+            const date = deadline.date || japanSearchDate(todo.completedAt) || japanSearchDate(todo.updatedAt) || japanSearchDate(todo.createdAt);
+            if (!this.matchesNotebookSearchPeriod(date, period, todoRange)) return;
             const assigned = (todo.assignedTo || []).map(id => this.getKanbanTodoWorkerName(id)).join(' ');
             const requester = todo.requestedBy ? this.getKanbanTodoWorkerName(todo.requestedBy) : '';
             const statusLabel = { todo: '未処理', progress: '処理中', done: '完了' }[todo.status || 'todo'] || '';
-            const searchable = `${date} ToDo タスク 依頼 ${statusLabel} ${todo.title || ''} ${todo.description || ''} ${assigned} ${requester} ${todo.deadlineDate || ''} ${todo.deadlineTime || ''}`;
+            const comment = String(todo.completionComment || '').trim();
+            const searchable = `${date} ToDo タスク 依頼 ${statusLabel} ${todo.title || ''} ${todo.description || ''} ${assigned} ${requester} ${deadline.date} ${deadline.time} ${comment}`;
             if (!this.matchesSearchTerms(searchable, terms)) return;
+            const hasCommentHit = value => {
+                const normalized = MaintenanceStore.toHalfWidthLower(value);
+                return terms.some(term => normalized.includes(term));
+            };
+            const commentMatches = comment && hasCommentHit(comment);
+            const excerpt = commentMatches
+                ? comment.split(/(?<=[。！？!?])|[\r\n]+/u).find(hasCommentHit) || comment
+                : `${todo.title || ''}\n${todo.description || ''}\n${statusLabel}\n${assigned}\n${requester}`;
+            const matchLabels = this.getUnifiedSearchMatchLabels({
+                '日付': date,
+                'タイトル': todo.title,
+                '内容': todo.description,
+                '担当': assigned,
+                '依頼者': requester,
+                '状態': statusLabel
+            }, terms);
+            if (commentMatches) matchLabels.unshift('完了コメント');
             results.push({
                 type: 'todo',
                 resultKey: `todo:${todo.id}`,
@@ -498,16 +543,9 @@
                 date,
                 title: todo.title || '無題のToDo',
                 text: todo.description || statusLabel || '詳細なし',
-                snippet: this.getUnifiedSearchSnippet(`${todo.title || ''}\n${todo.description || ''}\n${statusLabel}\n${assigned}\n${requester}`, query),
+                snippet: this.getUnifiedSearchSnippet(excerpt, query),
                 sub: `${statusLabel}${assigned ? ` / 依頼先: ${assigned}` : ''}${requester ? ` / 依頼者: ${requester}` : ''}`,
-                matchLabels: this.getUnifiedSearchMatchLabels({
-                    '日付': date,
-                    'タイトル': todo.title,
-                    '内容': todo.description,
-                    '担当': assigned,
-                    '依頼者': requester,
-                    '状態': statusLabel
-                }, terms),
+                matchLabels,
                 openAction: `app.closeModal(); app.openKanbanTodoFromSearch('${this.escapeJs(todo.id)}')`
             });
         });
@@ -725,8 +763,8 @@
                                 <span class="unified-search-opened-badge ${isOpened ? '' : 'hidden'}"><i class="fa-solid fa-check"></i> 確認済み</span>
                                 ${result.hasGuide ? `<span class="unified-search-guide-badge"><i class="fa-solid fa-file-invoice"></i> 手順書あり</span>` : ''}
                                 <div class="notebook-search-actions">
-                                    ${result.secondaryAction ? `<button type="button" class="secondary-btn notebook-search-open" onclick="app.rememberAndOpenUnifiedSearchResult('${this.escapeJs(resultKey)}', '${this.escapeJs(query)}', '${this.escapeJs(period)}', '${this.escapeJs(result.secondaryAction)}')"><i class="fa-solid fa-clock-rotate-left"></i> ${this.escapeHtml(result.secondaryLabel || '関連')}</button>` : ''}
-                                    ${result.openAction ? `<button type="button" class="secondary-btn notebook-search-open" onclick="app.rememberAndOpenUnifiedSearchResult('${this.escapeJs(resultKey)}', '${this.escapeJs(query)}', '${this.escapeJs(period)}', '${this.escapeJs(result.openAction)}')"><i class="fa-solid fa-arrow-up-right-from-square"></i> 開く</button>` : ''}
+                                    ${result.secondaryAction ? `<button type="button" class="secondary-btn notebook-search-open" onclick="app.rememberAndOpenUnifiedSearchResult(this.closest('article').dataset.resultKey, '${this.escapeJs(query)}', '${this.escapeJs(period)}', '${this.escapeJs(result.secondaryAction)}')"><i class="fa-solid fa-clock-rotate-left"></i> ${this.escapeHtml(result.secondaryLabel || '関連')}</button>` : ''}
+                                    ${result.openAction ? `<button type="button" class="secondary-btn notebook-search-open" onclick="app.rememberAndOpenUnifiedSearchResult(this.closest('article').dataset.resultKey, '${this.escapeJs(query)}', '${this.escapeJs(period)}', '${this.escapeJs(result.openAction)}')"><i class="fa-solid fa-arrow-up-right-from-square"></i> 開く</button>` : ''}
                                 </div>
                             </div>
                             ${Array.isArray(result.matchLabels) && result.matchLabels.length ? `<div class="unified-search-match-labels">${result.matchLabels.map(label => `<span>${this.escapeHtml(label)}に一致</span>`).join('')}</div>` : ''}

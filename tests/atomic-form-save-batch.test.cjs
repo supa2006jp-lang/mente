@@ -95,6 +95,27 @@ test('stock transfers reject invalid quantities, mixed units and circular substi
     assert.equal(page.writes, 1);
 });
 
+test('fractional gram balances survive transfers, alias merging and a partial restoration', async () => {
+    const { store } = makeStore();
+    const name = 'グリス';
+    store.activeData.partsMaster = [
+        { name, model: 'A', unit: 'g', stock: 0.0012, seeds: [{ name, model: 'B' }] },
+        { name, model: 'B', unit: 'g', stock: 0.0007 }
+    ];
+    const detail = await store.runAtomicSaveBatch(() => {
+        store.updatePartMaster(name, 'A', { name, model: 'C' }, true, 0.0004);
+        return store.mergePartAliasCards(name, 'A', [{ name, model: 'B', stock: 0.0007, unit: 'g', mode: 'sum' }]);
+    });
+    assert.equal(store.getPartMaster(name, 'A').stock, 0.0015);
+    await store.runAtomicSaveBatch(() => store.adjustStock(name, 'A', -0.001));
+    const plan = store.getPartAliasRestorePlan(detail);
+    assert.equal(plan.parts[0].quantity, 0.0005);
+    await assert.rejects(store.runAtomicSaveBatch(() =>
+        store.restorePartAliasCards(detail, { stock: plan.stock, quantities: [0.0006] })), /合計が現在庫を超え/);
+    await store.runAtomicSaveBatch(() => store.restorePartAliasCards(detail, { stock: plan.stock, quantities: [0.0003] }));
+    assert.deepEqual(['A', 'B', 'C'].map(model => store.getPartMaster(name, model).stock), [0.0002, 0.0003, 0.0004]);
+});
+
 test('a legacy alias keeps its physical stock and usage history follows successive replacement models', async () => {
     const { store } = makeStore();
     store.activeData.partsMaster[0].seeds = [{ name: 'Old', model: 'LEGACY' }];

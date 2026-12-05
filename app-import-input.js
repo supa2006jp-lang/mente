@@ -14,16 +14,55 @@
         ['partsData', '交換部品（再取込用）', ['交換部品データ']],
         ['scheduleDepartment', '予定の部署ID', ['予定の部署ID']], ['scheduleMachine', '予定の機械ID', ['予定の機械ID']],
         ['equipmentDepartment', '設備の部署ID', ['設備の部署ID']], ['equipmentId', '設備ID', ['設備ID']],
+        ['historyDepartment', '履歴の部署ID', ['履歴の部署ID']], ['historyId', '履歴ID', ['履歴ID']],
+        ['recordedLine', '記録時のライン', ['記録時のライン']],
         ['taskId', '予定ID', ['予定ID']],
         ['scheduledDate', '対象の予定日', ['予定日', '対象の予定日']],
         ['scheduledPeriodDays', '予定周期(日)', ['予定周期(日)']],
         ['parts', '交換部品（一括）', ['交換部品', '部品一括', '部品テキスト', '部品']], ['partName', '部品名', ['部品名']],
         ['partCount', '部品数量', ['部品数量', '使用数量']], ['partUnit', '部品単位', ['部品単位', '単位']], ['partPrice', '部品単価', ['部品単価', '単価']]
     ];
-    const normalize = value => String(value ?? '').normalize('NFKC').replace(/^\ufeff/, '').replace(/\([^)]*\)/g, '').replace(/\s+/g, '').toLowerCase();
+    const normalize = value => String(value ?? '').normalize('NFKC').replace(/^\ufeff/, '').replace(/\([^)]*\)/g, '').replace(/★\s*必須\s*$/, '').replace(/\s+/g, '').toLowerCase();
     const node = (tag, value, parent) => { const el = document.createElement(tag); if (value != null) el.textContent = value; parent?.append(el); return el; };
 
     const requiredFields = fields.filter(([, , , required]) => required);
+    const normalizeChoice = value => String(value ?? '').normalize('NFKC').replace(/\s+/g, '').toLowerCase();
+    const classifications = [
+        ['type', '対応種別', 'sudden', {
+            sudden: ['突発', '突発対応', '突発メンテ', '突発メンテナンス'],
+            nonProductionStop: ['非生産停止', '非停止', '非生産停止対応', '非停止対応', '非生産停止トラブル'],
+            periodic: ['定期', '定期メンテ', '定期メンテナンス', '定期点検'],
+            singleMaintenance: ['単発', '単発メンテ', '単発メンテナンス', '単発点検'],
+            dokatei: ['ドカ停', 'ドカ停対応', 'ドカ停トラブル']
+        }],
+        ['occurrence', '初回・再発', 'first', { first: ['初回', '初回対応', '初回対応 (技術習得)'], repeat: ['再発', '再発対応', '再発・繰り返し'] }],
+        ['category', '作業区分', 'other', {
+            machine: ['機械', '機械修理'], electric: ['電気', '電気系修理', '電気修理'],
+            adjust: ['調整', '調整・設定', '調整・設定変更'], parts: ['部品', '部品交換'],
+            clean: ['清掃', '清掃・給油'], other: ['その他']
+        }]
+    ].map(([key, field, fallback, options]) => {
+        const lookup = new Map(), choices = [];
+        for (const [code, labels] of Object.entries(options)) {
+            choices.push(labels[0]);
+            for (const label of [code, ...labels]) lookup.set(normalizeChoice(label), code);
+        }
+        return { key, field, fallback, lookup, choices };
+    });
+    P.getHistoryImportTypeChoices = () => classifications.find(field => field.key === 'type').choices;
+
+    P.readHistoryImportClassifications = function (getValue, row, rowIndex, errors) {
+        const result = {};
+        for (const { key, field, fallback, lookup, choices } of classifications) {
+            const value = getValue(key), normalized = normalizeChoice(value);
+            const code = lookup.get(normalized);
+            if (normalized && !code) {
+                errors.push({ row, rowIndex, key, field, value, choices, reason: `分類を選んでください（${choices.join('・')}）。` });
+            }
+            result[key] = code ?? fallback;
+        }
+        return result;
+    };
     P.readHistoryRequiredFields = function (getValue, row) {
         const result = { issues: [] };
         for (const [key, field] of requiredFields) {
@@ -174,7 +213,7 @@
         const cell = value => this.csvEscape(/^[=+\-@\t\r]/.test(String(value)) ? "'" + value : value);
         this.downloadCSV('history_import_errors.csv', rows.map(row => row.map(cell).join(',')).join('\r\n'));
     };
-    P.openHistoryImportErrors = function (errors) {
+    P.openHistoryImportErrors = function (errors, prepared) {
         const dialog = node('dialog', null, document.body); dialog.className = 'history-import-review history-import-errors';
         node('h3', '取り込み前に修正が必要です', dialog);
         node('p', `${new Set(errors.map(e => e.row)).size}行・${errors.length}件の問題があります。データはまだ取り込んでいません。`, dialog);
@@ -183,6 +222,19 @@
         const actions = node('div', null, dialog); actions.className = 'history-import-review-actions'; let page = 0;
         const button = (title, action) => { const el = node('button', title, actions); el.type = 'button'; el.className = 'secondary-btn'; el.onclick = action; return el; };
         const previous = button('前へ', () => { page--; render(); }), next = button('次へ', () => { page++; render(); });
+        const corrections = new Map();
+        const editable = errors.filter(error => error.choices && prepared);
+        let recheck;
+        if (editable.length) {
+            recheck = button('分類を修正して再確認', () => {
+                if (this._historyImportPrepared !== prepared) { dialog.close(); return; }
+                for (const [error, value] of corrections) prepared.rows[error.rowIndex][prepared.indexMap[error.key]] = value;
+                dialog.close();
+                this.renderHistoryImportPreview(prepared);
+                return this.processHistoryImportCSV();
+            });
+            recheck.disabled = true;
+        }
         button('エラー一覧をCSV保存', () => this.exportHistoryImportErrors(errors)); button('閉じて修正する', () => dialog.close());
         const render = () => {
             const pages = Math.max(1, Math.ceil(errors.length / 50)); status.textContent = `${page + 1}/${pages}ページ（全${errors.length}件）`;
@@ -190,6 +242,18 @@
             for (const e of errors.slice(page * 50, page * 50 + 50)) {
                 const section = node('section', null, list); node('strong', `${e.row}行目・${e.field}`, section);
                 node('p', `入力値：${String(e.value || '未入力').slice(0, 200)}`, section); node('p', e.reason, section);
+                if (e.choices && recheck) {
+                    const label = node('label', '修正後の分類 ', section);
+                    const select = node('select', null, label); select.setAttribute('aria-label', `${e.row}行目の${e.field}`);
+                    select.add(new Option('選択してください', ''));
+                    e.choices.forEach(value => select.add(new Option(value, value)));
+                    select.value = corrections.get(e) || '';
+                    select.onchange = () => {
+                        if (select.value) corrections.set(e, select.value);
+                        else corrections.delete(e);
+                        recheck.disabled = corrections.size !== editable.length;
+                    };
+                }
             }
         };
         dialog.addEventListener('close', () => dialog.remove(), { once: true }); render(); dialog.showModal();

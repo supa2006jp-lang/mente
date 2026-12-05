@@ -65,13 +65,13 @@
         }
     }
 
-    async hardDeleteMaintenanceTask(id, content, department = store.activeData) {
+    async hardDeleteMaintenanceTask(id, content, department = store.activeData, machineId) {
         const title = `周期設定「${content}」を完全に削除しますか？`;
         const detail = 'この設定の未完了予定を取り消します。完了報告は履歴で確認できます。';
         if (this.requireDangerConfirm?.(title, detail) ?? confirm(`${title}\n${detail}`)) {
             return this.saveHardDelete(() => {
                 if (store.activeData !== department) throw new Error('元の部署で予定を開き直してください。');
-                store.hardDeleteMaintenanceTask(id);
+                store.hardDeleteMaintenanceTask(id, machineId);
             }, () => {
                 this.tryRecordHardDeleteLog('delete', '周期設定を完全削除', content, { tab: 'archive', search: content });
                 if (document.getElementById('modal-container')?.dataset.modalType === 'workers-maint') this.renderWorkerMaintenanceModal();
@@ -204,7 +204,10 @@
 
     async hardDeleteSuggestion(kind, value) {
         if (this.requireDangerConfirm?.(`サジェスト項目「${value}」をリストから完全に消去しますか？`, '今後再びサジェストの候補に現れるようになります。') ?? confirm(`サジェスト項目「${value}」をリストから完全に消去しますか？\n今後再びサジェストの候補に現れるようになります。`)) {
-            return this.saveHardDelete(() => store.toggleArchivedSuggestion(kind, value), () => {
+            return this.saveHardDelete(() => {
+                if (store.activeData.archivedSuggestions?.[kind]?.includes(value)) store.toggleArchivedSuggestion(kind, value);
+            }, () => {
+                if (kind === 'workers') this.updateWorkerSuggestionList();
                 this.tryRecordHardDeleteLog('delete', 'サジェストを完全削除', value, { tab: 'suggest', search: value });
                 this.renderWorkerMaintenanceModal();
             });

@@ -3,6 +3,13 @@
     const P = MaintenanceApp.prototype;
     const clone = value => JSON.parse(JSON.stringify(value));
     const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    const applyFields = (target, fields, values) => {
+        for (const key of fields) {
+            if (Object.prototype.hasOwnProperty.call(values, key)) target[key] = clone(values[key]);
+            else delete target[key];
+        }
+        return target;
+    };
     const partKey = part => JSON.stringify([part.name || '', part.model || '']);
     const node = (tag, value, parent) => { const el = document.createElement(tag); if (value != null) el.textContent = value; parent?.append(el); return el; };
 
@@ -14,7 +21,7 @@
         if (kind === 'partsMaster') refs.push(...(data.partStockMovements || []).filter(m => partKey({ name: m.partName, model: m.partModel }) === partKey(item)).map(m => ['stock', m]));
         return JSON.stringify(refs.sort((a, b) => String(a[1].id).localeCompare(String(b[1].id))));
     };
-    P.captureHistoryImportUndo = function (before, records) {
+    P.captureHistoryImportUndo = function (before, records, updated = []) {
         const changes = {};
         for (const kind of ['machines', 'partsMaster']) {
             const key = kind === 'machines' ? item => item.id : partKey;
@@ -24,14 +31,42 @@
                 return same(prior, after) ? [] : [{ before: prior, after, references: this.getImportReferenceSignature(before, kind, after) }];
             });
         }
-        return clone({ version: 1, records, ...changes });
+        const originals = new Map((before.history || []).map(record => [record.id, record]));
+        const corrections = updated.map(record => {
+            const original = originals.get(record.id);
+            const fields = [...new Set([...Object.keys(original), ...Object.keys(record)])].filter(key => !same(original[key], record[key]));
+            const pick = item => Object.fromEntries(fields.filter(key => item[key] !== undefined).map(key => [key, item[key]]));
+            return { id: record.id, recordImportBatchId: record.importBatchId ?? null, fields, before: pick(original), after: pick(record), movements: [] };
+        });
+        const byId = new Map(corrections.map(item => [String(item.id), item]));
+        for (const move of (store.activeData.partStockMovements || []).slice((before.partStockMovements || []).length)) {
+            if (move.source === 'maintenance-edit') byId.get(String(move.sourceId))?.movements.push({
+                name: move.partName, model: move.partModel, delta: move.delta, unit: move.unit
+            });
+        }
+        return clone({ version: 1, records, corrections, ...changes });
     };
     P.getHistoryImportUndoEntries = function (log) {
         const current = new Map((store.activeData.history || []).map(record => [record.id, record]));
-        return (log?.undo?.records || []).flatMap(before => {
+        const cancelled = new Set(log?.cancelledRecordIds || []);
+        const additions = (log?.undo?.records || []).flatMap(before => {
             const record = current.get(before.id);
-            return record ? [{ before, record, changed: !same(before, record) }] : [];
+            return record && record.importBatchId === before.importBatchId && !cancelled.has(record.id)
+                ? [{ before, record, changed: !same(before, record) }] : [];
         });
+        for (const correction of log?.undo?.corrections || []) {
+            const record = current.get(correction.id);
+            if (!record || cancelled.has(record.id)) continue;
+            if (Object.hasOwn(correction, 'recordImportBatchId')) {
+                if ((record.importBatchId ?? null) !== correction.recordImportBatchId) continue;
+            } else if (record.importBatchId && record.createdAt && log.at && new Date(record.createdAt) > new Date(log.at)) {
+                continue;
+            }
+            const changed = correction.fields.some(key => !same(correction.after[key], record[key]));
+            const before = applyFields({ ...record }, correction.fields, correction.after);
+            additions.push({ before, record, changed, correction });
+        }
+        return additions;
     };
     P.createHistoryImportUndoPlan = function (id) {
         const log = this.getHistoryImportLogs().find(item => item.id === id);
@@ -47,8 +82,9 @@
         plan.saving = true; plan.error = '';
         try {
             validate();
-            const ids = new Set(plan.entries.filter(e => plan.selected.has(e.record.id)).map(e => e.record.id));
-            if (!ids.size) return false;
+            const selected = plan.entries.filter(e => plan.selected.has(e.record.id) && !(e.correction && e.changed));
+            if (!selected.length) return false;
+            const ids = new Set(selected.filter(e => !e.correction).map(e => e.record.id));
             const restored = { machines: 0, partsMaster: 0 };
             await store.runAtomicSaveBatch(() => {
                 validate(); // Recheck after any earlier queued save has finished.
@@ -62,6 +98,30 @@
                 data.history = data.history.filter(record => !ids.has(record.id));
                 const removedIds = new Set([...ids].map(String));
                 MaintenanceStore.clearSuddenHistoryLinks(data, id => removedIds.has(id));
+                const current = new Map(data.history.map(record => [record.id, record]));
+                const restoredLinks = [];
+                for (const { correction } of selected) {
+                    if (!correction) continue;
+                    for (const move of correction.movements) {
+                        if (!store.adjustStock(move.name, move.model, -move.delta, { unit: move.unit, source: 'maintenance-edit',
+                            sourceId: correction.id, reason: 'CSV訂正の取消（使用数を戻す）' })) throw Error(`部品「${move.name}」の在庫を確認できません。`);
+                    }
+                    const record = current.get(correction.id);
+                    const previous = { ...record };
+                    applyFields(record, correction.fields, correction.before);
+                    if (record.taskId == null || record.taskId === '' || !correction.fields.some(key => ['taskId', 'machineId', 'date', 'scheduledDate'].includes(key))) continue;
+                    const task = this.findScheduledTask(record.taskId, record.machineId);
+                    const due = this.getHistoryScheduledDate(record, task);
+                    if (String(previous.taskId ?? '') !== String(record.taskId) || String(previous.machineId ?? '') !== String(record.machineId ?? '') || this.getHistoryScheduledDate(previous, task) !== due) {
+                        restoredLinks.push({ record, task, due });
+                    }
+                }
+                for (const { record, task, due } of restoredLinks) {
+                    if (!task || !this.matchesScheduledTaskMachine(task, record.machineId) || !due || !this.isScheduledTaskOccurrenceDate(task, due)) {
+                        throw Error('取込前の予定が変更されているため、元の完了記録を復元できません。');
+                    }
+                    if (this.findScheduledTaskCompletion(task, due, data.history, record.id)) throw Error(`${due} の予定には別の完了記録があるため、この訂正を取り消せません。`);
+                }
                 const replacementTargets = new Set((data.partsMaster || [])
                     .filter(part => part.replacedBy)
                     .map(({ replacedBy }) => store.getPartMaster(replacedBy.name, replacedBy.model)));
@@ -77,11 +137,11 @@
                     }
                 }
                 const log = data.historyImportLogs.find(item => item.id === plan.id);
-                log.cancelledRecordIds = [...new Set([...(log.cancelledRecordIds || []), ...ids])];
+                log.cancelledRecordIds = [...new Set([...(log.cancelledRecordIds || []), ...selected.map(e => e.record.id)])];
                 log.lastCancelledAt = new Date().toISOString();
             });
             plan.result = { removed: ids.size, ...restored }; plan.dialog?.close();
-            this.showToast?.(`${ids.size}件の取り込みを取り消しました。`, 'success');
+            this.showToast?.(`${selected.length}件の取り込みを取り消しました。`, 'success');
             this.updateDataLists(); this.updateHistoryPeriodOptions(); this.renderHistory(); this.renderCalendar();
             this.openHistoryImportModal?.(); return true;
         } catch (error) { plan.error = error.message || String(error); return false; }
@@ -113,7 +173,9 @@
             for (const e of plan.entries.slice(page * 50, page * 50 + 50)) {
                 const section = node('section', null, list), label = node('label', null, section), check = node('input', null, label);
                 check.type = 'checkbox'; check.checked = plan.selected.has(e.record.id); check.dataset.undoRecord = e.record.id;
+                check.disabled = !!(e.correction && e.changed);
                 node('strong', `${e.record.date} / ${this.getHistoryDisplayText(e.record)}${e.changed ? '（編集済み）' : ''}`, label);
+                if (e.correction) node('p', e.changed ? '訂正した項目が再編集されています。現在の履歴で内容を確認してください。' : 'CSVで訂正した項目を取込前の値に戻します。', section);
                 check.onchange = () => { if (check.checked) plan.selected.add(e.record.id); else plan.selected.delete(e.record.id); summary(); };
                 if (e.changed) {
                     const details = node('details', null, section); details.open = true; node('summary', '取込時からの変更', details);

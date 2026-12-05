@@ -71,6 +71,7 @@
         const historyByDate = new Map();
         const completionByTaskDate = new Map();
         const legacyCompletionByTask = new Map();
+        let owners;
         const addCompletion = (index, key, machineId) => {
             if (!index.has(key)) index.set(key, new Set());
             index.get(key).add(String(machineId ?? ''));
@@ -80,11 +81,17 @@
                 if (!historyByDate.has(record.date)) historyByDate.set(record.date, []);
                 historyByDate.get(record.date).push(record);
             }
-            if (!record?.taskId || record.isManualGuide) continue;
+            if (record?.taskId == null || record.taskId === '' || record.isManualGuide) continue;
             const taskId = String(record.taskId);
+            let owner = String(record.machineId ?? '');
+            if (!owner) {
+                owners ??= this.getScheduledTaskOwners();
+                if (owners.get(taskId) === null) continue;
+                owner = owners.get(taskId) || '';
+            }
             const completedDate = record.scheduledDate || record.date;
-            if (completedDate) addCompletion(completionByTaskDate, JSON.stringify([taskId, String(completedDate)]), record.machineId);
-            if (!record.scheduledDate) addCompletion(legacyCompletionByTask, taskId, record.machineId);
+            if (completedDate) addCompletion(completionByTaskDate, JSON.stringify([taskId, String(completedDate)]), owner);
+            if (!record.scheduledDate) addCompletion(legacyCompletionByTask, taskId, owner);
         }
         return {
             historyByDate,
@@ -221,7 +228,7 @@
                 cell.classList.remove('drag-over');
                 try {
                     const data = JSON.parse(e.dataTransfer.getData('h-task') || '{}');
-                    if (data.taskId) this.handleTaskDrop(data.taskId, data.sourceDate, dateStr);
+                    if (data.taskId != null && data.taskId !== '') this.handleTaskDrop(data.taskId, data.sourceDate, dateStr, data.machineId);
                 } catch(err) { console.error('Drop error', err); }
             };
 
@@ -300,7 +307,7 @@
                 badge.draggable = canMove;
                 if (canMove) {
                     badge.ondragstart = (e) => {
-                        e.dataTransfer.setData('h-task', JSON.stringify({ taskId: s.id, sourceDate: dateStr }));
+                        e.dataTransfer.setData('h-task', JSON.stringify({ taskId: s.id, machineId: s.machineId, sourceDate: dateStr }));
                         badge.classList.add('dragging');
                     };
                     badge.ondragend = () => badge.classList.remove('dragging');
@@ -340,7 +347,7 @@
                 badge.title = canMove ? 'クリックして完了報告' : '過去の周期の予定は移動できません。クリックして完了報告';
                 badge.onclick = (e) => {
                     e.stopPropagation();
-                    this.openCompletionForm(s.id, dateStr);
+                    this.openCompletionForm(s.id, dateStr, '', s.machineId);
                 };
                 eventsContainer.appendChild(badge);
             });

@@ -8,7 +8,7 @@
         calendar: ['calLineFilter'],
         history: ['customStartDate', 'customEndDate', 'modelFilter', 'workerFilter', 'machineCategoryFilter', 'historyMissingDetailFilter', 'historyRecurrenceFrequencyFilter'],
         worktime: ['customStartDate', 'customEndDate', 'workTimeGroupBy', 'workTimeDrillDownCategory', 'workTimeSearchQuery', 'excludePeriodicInTrend'],
-        analysis: ['customStartDate', 'customEndDate', 'costDrillDownCategory', 'costFilter'],
+        analysis: ['customStartDate', 'customEndDate', 'analysisMode', 'costDrillDownCategory', 'costFilter'],
         ranking: ['customStartDate', 'customEndDate', 'rankingPeriod'],
         dashboard: ['customStartDate', 'customEndDate', 'dashboardPeriod', 'todayWorkspaceFilters'],
         fiveS: ['customStartDate', 'customEndDate'],
@@ -18,6 +18,11 @@
         todos: ['kanbanTodoWorkerId', 'kanbanOverdueOnly', 'kanbanRequesterOnly', 'kanbanTodoPriorityFilter']
     };
     const clone = value => value == null ? null : JSON.parse(JSON.stringify(value));
+    const historyMatch = context => {
+        const contentTitle = typeof context?.contentTitle === 'string' ? context.contentTitle : '';
+        const equipmentRecordIds = Array.isArray(context?.equipmentRecordIds) ? context.equipmentRecordIds.map(String) : null;
+        return contentTitle || equipmentRecordIds ? { contentTitle, equipmentRecordIds } : null;
+    };
     P.switchSearchDateContext = function (view) {
         if (view === this.currentView) return;
         this._viewSearchDates ||= Object.create(null);
@@ -33,6 +38,7 @@
         const fields = {};
         if (scope === 'view') for (const field of filterControls(this.currentView)) fields[field.id] = field.type === 'checkbox' ? field.checked : field.value;
         return { name: String(name || '').trim().slice(0, 80), view: this.currentView, scope, fields,
+            ...(scope === 'view' && this.currentView === 'history' ? { historyMatch: historyMatch(this.historyReturnContext) } : {}),
             query: document.getElementById(scope === 'all' ? 'notebook-search' : 'global-search')?.value || '',
             period: document.getElementById('notebook-search-period')?.value || 'all',
             targets: this.getSavedUnifiedSearchTargetTypes?.() || [],
@@ -59,6 +65,10 @@
             const scope = preset.scope === 'all' ? 'all' : 'view';
             if (scope === 'view') {
                 this.switchView(preset.view);
+                if (preset.view === 'history') this.historyReturnContext = historyMatch(preset.historyMatch);
+                if (preset.view === 'analysis' && !preset.props?.analysisMode && preset.props?.costDrillDownCategory) {
+                    this.analysisMode = 'machines';
+                }
                 // Apply the same whitelist to older presets, which stored every view's state.
                 for (const p of viewProps[preset.view] || []) if (Object.prototype.hasOwnProperty.call(preset.props || {}, p)) this[p] = clone(preset.props[p]);
                 if (preset.view === 'dashboard') this._todayWorkspaceDepartment = department;

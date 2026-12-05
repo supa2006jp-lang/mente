@@ -84,6 +84,33 @@ test('moving a recurring occurrence preserves earlier dates and linked completio
     assert.equal(task.scheduleHistory[0].untilDate, '2026-11-08');
 });
 
+test('existing ID-only skill keys migrate by machine, including zero, without consuming ambiguous reports', () => {
+    const source = fs.readFileSync(path.join(__dirname, '..', 'store.js'), 'utf8').split('// Global instance')[0];
+    const Store = vm.runInNewContext(source + '\nMaintenanceStore');
+    const shared = 'schedule:7';
+    const dept = {
+        tasks: [{ id: 7, machineId: 0, content: '搬送点検', skillKey: shared },
+            { id: '7', machineId: 'B', content: '包装点検', skillKey: shared }],
+        history: [{ taskId: '7', machineId: '0', taskContent: '搬送旧名', skillKey: shared },
+            { taskId: 7, machineId: 'B', taskContent: '包装旧名', skillKey: shared },
+            { taskId: 7, taskContent: '設備未特定', skillKey: shared }],
+        skillEvaluations: { '佐藤': { [shared]: '○', 'B__包装旧名': '△' } },
+        skillEvaluationHistory: [ { worker: '佐藤', date: '2026-12-01', taskKey: shared, value: '○' },
+            { worker: '佐藤', date: '2026-12-01', taskKey: 'B__包装旧名', value: '△' } ],
+        archivedTasks: [shared], deletedSkillKeys: []
+    };
+    Store.restoreRenamedTaskSkills(dept);
+    const [a, b] = dept.tasks.map(t => t.skillKey);
+    assert.notEqual(a, b);
+    assert.deepEqual(dept.history.map(h => h.skillKey), [a, b, shared]);
+    assert.deepEqual([a, b, shared].map(key => dept.skillEvaluations['佐藤'][key]), ['○', '△', '○']);
+    assert.deepEqual([a, b, shared].map(key => dept.skillEvaluationHistory.find(e => e.taskKey === key).value), ['○', '△', '○']);
+    assert.deepEqual([...dept.archivedTasks].sort(), [a, b, shared].sort());
+    const once = JSON.stringify(dept);
+    Store.restoreRenamedTaskSkills(dept);
+    assert.equal(JSON.stringify(dept), once);
+});
+
 test('a historical occurrence remains completable but cannot be dragged again', async () => {
     const task = recurring();
     const fixture = createApp(task);

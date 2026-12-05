@@ -42,6 +42,7 @@ function makePage(confirmed, text = csv) {
     for (const name of ['app-history.js', 'app-import-input.js', 'app-import-undo.js']) vm.runInContext(fs.readFileSync(path.join(__dirname, '..', name), 'utf8'), context);
     vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'app-import-review.js'), 'utf8'), context);
     const app = new MaintenanceApp();
+    app.getLineLabel = line => line === 'other' ? 'その他' : line ? line + '号ライン' : '';
     app.closeModal = () => { closed++; };
     app.showToast = () => {};
     app.updateDataLists = () => {};
@@ -371,7 +372,9 @@ test('history CSV round trip preserves separators, quotes, newlines, tiny prices
     page.app.getFilteredHistoryContext=()=>({filtered:page.activeData.history});
     page.app.getLineLabel=()=>'';page.app.getLocalDateString=()=> '2026-11-15';let csv;
     page.app.downloadCSV=(name,text)=>csv=text;page.app.exportHistoryAsCSV();
-    const restored=makePage(true,csv);await restored.app.processHistoryImportCSV();
+    const restored=makePage(true,csv);
+    restored.activeData.machines.push(...page.activeData.machines);
+    await restored.app.processHistoryImportCSV();
     assert.deepEqual(restored.errors,[]);assert.equal(restored.saves,1);
     assert.deepEqual(JSON.parse(JSON.stringify(restored.activeData.history[0].replacedParts)),parts);
     assert.deepEqual(Array.from(restored.activeData.history[0].workers),['田中','鈴木']);
@@ -383,4 +386,72 @@ test('invalid structured parts fail visibly without falling back to ambiguous re
         const result=app.parseHistoryImportParts('シール x1 個 @10','','','','',raw);
         assert.equal(result.length,0);assert.match(result.issues[0].reason,/壊れて/);
     }
+});
+
+test('printed quantity corrections preserve literal identities, unit conversions and tiny prices in both choices', () => {
+    const { app } = makePage(true);
+    const parts = [{ name: 'Oil/Seal; "A"\nB', model: 'A/B;[C],"D"', count: 0.25, unit: 'kg', price: 1e-7 },
+        { name: '無償', model: '', count: 1, unit: '個', price: 0 }];
+    const structured = JSON.stringify({ version: 1, parts });
+    const parse = text => app.parseHistoryImportParts(text, '', '', '', '', structured, { compareDisplay: true });
+    const printed = app.formatHistoryCsvParts(parts);
+    assert.equal(parse(printed).displayConflict, undefined);
+    const conflict = parse(printed.replace('x0.25 ', 'x0.5 ')).displayConflict;
+    assert.equal(conflict.error, '');
+    assert.equal(conflict.structured[0].count, 250);
+    assert.deepEqual([conflict.display[0].name, conflict.display[0].model, conflict.display[0].count, conflict.display[0].unit],
+        [parts[0].name, parts[0].model, 500, 'g']);
+    assert.equal(conflict.display[0].price, 1e-7 / 1000);
+    assert.equal(conflict.display[1].price, 0);
+    assert.equal(parse(printed.replace('x0.25 kg @1e-7', 'x250 g @' + (1e-7 / 1000))).displayConflict, undefined);
+});
+
+test('equipment references respect the department, original line, edited labels and numeric ID zero', async () => {
+    const headers = '日付,機械名,型式,ライン,作業内容,設備の部署ID,設備ID,記録時のライン';
+    const machine = { id: 0, name: 'ポンプ', model: 'P1', lineNo: '3' };
+    for (const [name, model, line, department, id, recorded, automatic] of [
+        ['ポンプ','P1','1','a','0','1',true],
+        ['ポンプ','P1','','a','0','',true],
+        ['ポンプ','P1','1','b','0','1',false],
+        ['ポンプ','P1','1','a','missing','1',false],
+        ['別名','P1','1','a','0','1',false],
+        ['ポンプ','P2','1','a','0','1',false],
+        ['ポンプ','P1','3','a','0','1',false]
+    ]) {
+        const row = ['2026-11-01',name,model,line,'確認',department,id,recorded];
+        const page = makePage(true, [headers,row.join(',')].join('\n'));
+        page.activeData.machines.push(machine, { ...machine, id: 'twin', lineNo: '1' });
+        await page.app.processHistoryImportCSV();
+        assert.equal(page.saves, Number(automatic), row.join(','));
+        if (automatic) {
+            const [history] = page.activeData.history;
+            assert.deepEqual([history.machineId, history.lineNo], [0, line]);
+        } else {
+            assert.equal(page.review.entries[0].record.machineId, '');
+        }
+    }
+    const snapshots = makePage(true, [headers,
+        '2026-11-01,ポンプ,P1,1号ライン,確認1,a,0,1',
+        '2026-11-02,ポンプ,P1,8号ライン,確認2,a,0,8'
+    ].join('\n'));
+    snapshots.activeData.machines.push({ ...machine, lineNo: '' });
+    await snapshots.app.processHistoryImportCSV();
+    assert.deepEqual(snapshots.activeData.history.map(h => h.lineNo), ['1', '8']);
+    assert.equal(snapshots.activeData.machines[0].lineNo, '');
+});
+
+test('classification errors use exact values and coexist with other validation, while optional blank values retain their defaults', async () => {
+    const headers = '日付,機械名,作業内容,対応種別,初回/再発,作業区分,作業時間';
+    const rows = ['2026-11-15,ポンプ,点検,,,,0', '2026-02-30,ポンプ,不良,非定期,初回か再発,電気・部品,不明'];
+    const page = makePage(true, [headers, ...rows].join('\n'));
+    await page.app.processHistoryImportCSV();
+    assert.equal(page.saves, 0);
+    assert.deepEqual(Array.from(page.errors, error => [error.row, error.value]), [
+        [3,'2026-02-30'], [3,'非定期'], [3,'初回か再発'], [3,'電気・部品'], [3,'不明']
+    ]);
+    const valid = makePage(true, [headers, rows[0], '2026-11-16,別機械,確認,ﾄﾞｶ停,再発・繰り返し,調整・設定変更,5'].join('\n'));
+    await valid.app.processHistoryImportCSV();
+    assert.deepEqual(valid.activeData.history.map(h => [h.historyType, h.isDokatei, h.isFirstTime, h.category]), [
+        ['sudden',false,true,'other'], ['sudden',true,false,'adjust']
+    ]);
 });

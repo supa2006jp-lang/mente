@@ -217,9 +217,10 @@
     }
 
     getMachineCategoryOptions(currentValue = '', showAddNew = true) {
-        const categories = store.getMachineCategories();
-        let html = categories.map(c => `
-            <option value="${c}" ${c === currentValue ? 'selected' : ''}>${c}</option>
+        const categories = new Set(store.getMachineCategories());
+        if (currentValue) categories.add(currentValue);
+        let html = [...categories].map(c => `
+            <option value="${this.escapeHtml(c)}" ${c === currentValue ? 'selected' : ''}>${this.escapeHtml(c)}</option>
         `).join('');
         if (showAddNew) {
             html += `<option value="ADD_NEW_CATEGORY">+ 新しい区分を追加</option>`;
@@ -246,6 +247,11 @@
     setAnalysisMode(mode) {
         this.analysisMode = mode;
         this.costDrillDownCategory = null;
+        this.renderAnalysis();
+    }
+
+    updateAnalysisControls() {
+        const mode = this.analysisMode;
         const btnParts = document.getElementById('btn-analysis-parts');
         const btnMachines = document.getElementById('btn-analysis-machines');
         if (btnParts) btnParts.classList.toggle('active', mode === 'parts');
@@ -263,16 +269,14 @@
                 ? '交換部品の消費ペースと年間コスト予測' 
                 : '装置ごとの年間メンテナンスコスト（部品代＋作業人件費）算出';
         }
-        
-        this.renderAnalysis();
+        ['all', 'periodic', 'sudden'].forEach(f => {
+            const btn = document.getElementById(`btn-cost-${f}`);
+            if (btn) btn.classList.toggle('active', f === this.costFilter);
+        });
     }
 
     setCostFilter(filter) {
         this.costFilter = filter;
-        ['all', 'periodic', 'sudden'].forEach(f => {
-            const btn = document.getElementById(`btn-cost-${f}`);
-            if (btn) btn.classList.toggle('active', f === filter);
-        });
         this.renderAnalysis();
     }
 
@@ -313,21 +317,26 @@
         const isDrilledDown = !!this.costDrillDownCategory;
 
         history.forEach(h => {
-            const m = machinesById.get(String(h.machineId));
+            const m = this.getHistoryMachine(h, machinesById.get(String(h.machineId)) || null);
             const mCat = h.machineCategory || m?.category || '未分類';
             
             // Drill-down filtering
             if (isDrilledDown && mCat !== this.costDrillDownCategory) return;
             
-            const key = isDrilledDown ? h.machineId : mCat;
+            const key = isDrilledDown ? this.getHistoryEquipmentGroupKey(h) : mCat;
             
             if (!costMap[key]) {
-                const subTitle = isDrilledDown ? (m?.model || '-') : '区分別計';
+                const recordedLine = String(h.machineId ?? '') === '' ? String(h.lineNo ?? '') : '';
+                const equipmentDetail = [m?.model || '-', recordedLine && this.getLineLabel(recordedLine)].filter(Boolean).join(' / ');
+                const subTitle = isDrilledDown ? equipmentDetail : '区分別計';
                 costMap[key] = {
                     id: key,
                     name: isDrilledDown ? (m?.name || '機械不明') : mCat,
                     model: subTitle,
                     partsCost: 0,
+                    missingPriceCount: 0,
+                    knownTimeCount: 0,
+                    missingTimeCount: 0,
                     laborCost: 0,
                     totalCost: 0,
                     time: 0,
@@ -339,8 +348,9 @@
             const stats = costMap[key];
             
             // Parts Cost
-            if (h.replacedParts) {
-                this.getHistoryPartCostItems(h).forEach(p => {
+            const pricedParts = this.getHistoryPartCostItems(h);
+            if (pricedParts.length) {
+                pricedParts.forEach(p => {
                     const price = p.price;
                     const count = p.count;
 
@@ -359,10 +369,12 @@
             }
 
             // Use the same per-record cost definition as the history list.
-            const recordCost = this.calculateHistoryCost(h);
+            const recordCost = this.calculateHistoryCost(h, pricedParts);
+            stats.missingPriceCount += recordCost.missingPriceCount;
             stats.partsCost += recordCost.parts;
-            const time = this.getRecordWorkMinutes(h);
-            stats.time += time;
+            if (recordCost.unknownTime) stats.missingTimeCount++;
+            else stats.knownTimeCount++;
+            stats.time += recordCost.workMinutes;
             stats.laborMinutes += recordCost.laborMinutes;
             stats.laborCost += recordCost.labor;
         });
@@ -372,6 +384,23 @@
         });
 
         const sorted = Object.values(costMap).sort((a, b) => b.totalCost - a.totalCost);
+        const missingPriceCount = sorted.reduce((sum, item) => sum + item.missingPriceCount, 0);
+        const missingTimeCount = sorted.reduce((sum, item) => sum + item.missingTimeCount, 0);
+        const totalCost = sorted.reduce((sum, item) => sum + item.totalCost, 0);
+        const amount = (value, incomplete) => this.formatKnownCost(value, incomplete);
+        const timeNotice = count => count ? `作業時間未入力 ${count}件` : '';
+        const laborAmount = s => s.knownTimeCount ? amount(s.laborCost, s.missingTimeCount) : '未確定';
+        const laborBreakdown = s => {
+            const notice = timeNotice(s.missingTimeCount);
+            if (!s.knownTimeCount) return `作業人件費 未確定（${notice}）`;
+            const calculation = `${(s.laborMinutes / 60).toFixed(2)}人時 × ¥${laborRate.toLocaleString()} = ${amount(s.laborCost)}`;
+            return notice ? `入力済み ${calculation}（${notice}）` : calculation;
+        };
+        const partsBreakdown = stats => Object.values(stats.partsUsed).map(p => {
+            const quantity = `${p.count}${p.unit}`;
+            const cost = p.price === null ? `${quantity}（単価未設定）` : `¥${p.price.toLocaleString()} × ${quantity} = ${amount(p.cost)}`;
+            return `・${p.name} [${p.model}]: ${cost}`;
+        }).join('\n');
 
         container.innerHTML = `
             <div class="card" style="grid-column: 1 / -1; padding: 24px; margin-bottom: 24px;">
@@ -385,6 +414,7 @@
                             ${isDrilledDown ? '※棒をクリックすると区分一覧に戻ります' : '※棒をクリックすると個別の機械にドリルダウンします'} 
                             / 人件費単価: ${laborRate.toLocaleString()}円/人時<br>
                             人件費＝作業時間（時間換算）×作業人数（重複除外）×単価。作業者未入力は1人として算出。
+                            ${missingPriceCount || missingTimeCount ? '<br>順位とグラフは、入力済みの作業時間と判明した部品代で集計しています。' : ''}
                         </p>
                     </div>
                     <div style="display:flex; gap:8px; align-items:center;">
@@ -395,7 +425,9 @@
                         ` : ''}
                         <div style="background:#f1f5f9; padding:8px 16px; border-radius:8px; text-align:right;">
                             <div style="font-size:0.65rem; color:var(--text-light); font-weight:800;">集計期間内 総コスト</div>
-                            <div style="font-size:1.2rem; font-weight:900; color:var(--primary);">¥${Math.round(sorted.reduce((sum, x) => sum + (x.totalCost || 0), 0)).toLocaleString()}</div>
+                            <div style="font-size:1.2rem; font-weight:900; color:var(--primary);">${amount(totalCost, missingPriceCount || missingTimeCount)}</div>
+                            ${missingPriceCount ? `<div>部品単価未設定 ${missingPriceCount}件</div>` : ''}
+                            ${missingTimeCount ? `<div>${timeNotice(missingTimeCount)}</div>` : ''}
                         </div>
                     </div>
                 </div>
@@ -421,13 +453,17 @@
                         ${sorted.map(s => {
                             const total = s.totalCost || 0;
                             const pCost = s.partsCost || 0;
-                            const partPct = total > 0 ? (pCost / total * 100).toFixed(1) : 0;
+                            const incomplete = s.missingPriceCount || s.missingTimeCount;
+                            const hasRatio = total > 0 && !incomplete;
+                            const partPct = hasRatio ? pCost / total * 100 : 0;
                             
                             // Tooltip Breakdown Text
-                            const laborLabel = `【作業費】 ${(s.laborMinutes/60).toFixed(2)}人時 × ¥${laborRate.toLocaleString()} = ¥${Math.round(s.laborCost).toLocaleString()}`;
-                            const pEntries = Object.values(s.partsUsed || {});
-                            const partsDetails = pEntries.map(p => `・${p.name} [${p.model}]: ${p.price === null ? '単価未設定' : '¥' + p.price.toLocaleString()} × ${p.count}${p.unit} = ¥${Math.round(p.cost).toLocaleString()}`).join('\n');
-                            const fullBreakdown = `【内訳】\n${partsDetails ? partsDetails + '\n' : ''}${laborLabel}`.replace(/"/g, '&quot;');
+                            const laborLabel = `【作業費】 ${laborBreakdown(s)}`;
+                            const partsDetails = partsBreakdown(s);
+                            const fullBreakdown = `【内訳】\n${partsDetails ? partsDetails + '\n' : ''}${laborLabel}`;
+                            const timeLines = [];
+                            if (s.knownTimeCount) timeLines.push(`${s.time} 分`);
+                            if (s.missingTimeCount) timeLines.push(`<small>${timeNotice(s.missingTimeCount)}</small>`);
 
                             return `
                                 <tr>
@@ -435,18 +471,19 @@
                                         <div style="font-weight:900; font-size:0.95rem;">${this.escapeHtml(s.name)}</div>
                                         <div style="font-size:0.75rem; color:var(--text-light);">${this.escapeHtml(s.model)}</div>
                                     </td>
-                                    <td style="text-align:right; font-weight:900; color:var(--primary); font-size:1.1rem; cursor:help;" title="${fullBreakdown}">¥${Math.round(total).toLocaleString()}</td>
-                                    <td style="text-align:right; color:var(--text-main); cursor:help;" title="${(partsDetails || '部品交換なし').replace(/"/g, '&quot;')}">¥${Math.round(pCost).toLocaleString()}</td>
-                                    <td style="text-align:right; color:var(--text-main); cursor:help;" title="${laborLabel.replace(/"/g, '&quot;')}">¥${Math.round(s.laborCost || 0).toLocaleString()}</td>
-                                    <td style="text-align:right; color:var(--text-light);">${s.time || 0} 分</td>
+                                    <td style="text-align:right; font-weight:900; color:var(--primary); font-size:1.1rem; cursor:help;" title="${this.escapeHtml(fullBreakdown)}">${amount(total, incomplete)}</td>
+                                    <td style="text-align:right; color:var(--text-main); cursor:help;" title="${this.escapeHtml(partsDetails || '部品交換なし')}">${amount(pCost, s.missingPriceCount)}${s.missingPriceCount ? `<br><small>単価未設定 ${s.missingPriceCount}件</small>` : ''}</td>
+                                    <td style="text-align:right; color:var(--text-main); cursor:help;" title="${this.escapeHtml(laborLabel)}">${laborAmount(s)}</td>
+                                    <td style="text-align:right; color:var(--text-light);">${timeLines.join('<br>')}</td>
                                     <td style="text-align:right; width:150px;">
+                                        ${hasRatio ? `
                                         <div style="display:flex; height:10px; border-radius:5px; overflow:hidden; background:#e2e8f0;">
-                                            <div style="width:${partPct}%; background:var(--primary);" title="部品代: ${partPct}%"></div>
-                                            <div style="width:${100-partPct}%; background:#94a3b8;" title="人件費: ${100-partPct}%"></div>
+                                            <div style="width:${partPct}%; background:var(--primary);" title="部品代: ${partPct.toFixed(1)}%"></div>
+                                            <div style="width:${100-partPct}%; background:#94a3b8;" title="人件費: ${(100-partPct).toFixed(1)}%"></div>
                                         </div>
                                         <div style="font-size:0.6rem; color:var(--text-light); margin-top:4px;">
-                                            部品 ${partPct}% / 人件費 ${(100-partPct).toFixed(1)}%
-                                        </div>
+                                            部品 ${partPct.toFixed(1)}% / 人件費 ${(100-partPct).toFixed(1)}%
+                                        </div>` : `<span title="${incomplete ? '未確定の金額があるため算出できません' : '合計が0円のため算出できません'}">―</span>`}
                                     </td>
                                 </tr>
                             `;
@@ -524,13 +561,21 @@
                         offset: 4,
                         clip: false, // Allow overflow
                         display: true, // Force show regardless of width
-                        formatter: (value) => value > 0 ? '¥' + Math.round(value).toLocaleString() : '',
+                        formatter: (value, context) => {
+                            if (value <= 0) return '';
+                            const group = sorted[context.dataIndex];
+                            return context.datasetIndex === 0 ? amount(value, group.missingPriceCount) : laborAmount(group);
+                        },
                         textStrokeColor: 'rgba(0,0,0,0.5)',
                         textStrokeWidth: 1.5
                     },
                     tooltip: {
                         callbacks: {
-                            label: (ctx) => `${ctx.dataset.label}: ¥${Math.round(ctx.raw || 0).toLocaleString()}`,
+                            label: ctx => {
+                                const group = sorted[ctx.dataIndex];
+                                const value = ctx.datasetIndex === 0 ? amount(ctx.raw, group.missingPriceCount) : laborAmount(group);
+                                return `${ctx.dataset.label}: ${value}`;
+                            },
                             afterBody: (items) => {
                                 const index = items[0].dataIndex;
                                 const datasetIndex = items[0].datasetIndex;
@@ -539,13 +584,11 @@
 
                                 if (datasetIndex === 0) {
                                     // Parts Cost segment
-                                    const pEntries = Object.values(s.partsUsed || {});
-                                    const partsDetails = pEntries.map(p => `・${p.name} [${p.model}]: ${p.price === null ? '単価未設定' : '¥' + p.price.toLocaleString()} × ${p.count}${p.unit} = ¥${Math.round(p.cost).toLocaleString()}`).join('\n');
-                                    return `\n【内訳】\n${partsDetails || '部品交換なし'}`;
+                                    const missing = s.missingPriceCount ? `（単価未設定 ${s.missingPriceCount}件）` : '';
+                                    return [`\n【内訳】${missing}`, partsBreakdown(s) || '部品交換なし', timeNotice(s.missingTimeCount)].filter(Boolean).join('\n');
                                 } else {
                                     // Labor Cost segment
-                                    const laborLabel = `・作業人件費: ${(s.laborMinutes/60).toFixed(2)}人時 × ¥${laborRate.toLocaleString()} = ¥${Math.round(s.laborCost).toLocaleString()}`;
-                                    return `\n【内訳】\n${laborLabel}`;
+                                    return `\n【内訳】\n${laborBreakdown(s)}`;
                                 }
                             }
                         }

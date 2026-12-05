@@ -12,7 +12,11 @@
             const addRows = (rows = [], shift, shiftLabel, members = [], shared = false) => {
                 rows.forEach((row, index) => {
                     if (!row?.fiveS) return;
-                    const photos = Array.isArray(row.photos) ? row.photos.map(photo => this.normalizeShiftNotebookPhoto(photo)).filter(photo => photo.src) : [];
+                    const attachments = Array.isArray(row.photos) ? row.photos : [];
+                    const photos = attachments.flatMap((raw, photoIndex) => {
+                        const photo = this.normalizeShiftNotebookPhoto(raw);
+                        return photo.src ? [{ ...photo, photoIndex, attachmentKey: this.getNotebookPhotoAttachmentKey(raw, photoIndex) }] : [];
+                    });
                     if (photosOnly && photos.length === 0) return;
                     const html = row.html || this.shiftNoteTextToHtml(row.text || '');
                     const text = row.text || this.stripShiftNoteHtml(html).trim();
@@ -26,10 +30,13 @@
                         text,
                         html,
                         photos,
+                        photoCount: attachments.length,
+                        photoCompareMarks: row.photoCompareMarks || [],
                         fiveSAssigneeId: row.fiveSAssigneeId || '',
                         index,
                         sourceIndex: index,
-                        rowId: row.id || '',
+                        sourceRow: row,
+                        rowId: row.id ?? '',
                         shared
                     });
                 });
@@ -46,12 +53,13 @@
     }
 
     getFiveSRowRelatedTodos(row = {}) {
-        const rowId = row.rowId || '';
+        const rowId = String(row.rowId ?? '');
         if (!rowId) return [];
         return (store.activeData.localTodos || []).filter(todo => {
             const source = todo.shiftRequestSource || {};
-            return source.rowId === rowId
+            return String(source.rowId ?? '') === rowId
                 && source.dateStr === row.dateStr
+                && (typeof source.shared !== 'boolean' || row.shared === source.shared)
                 && (source.shift === row.shift || row.shared);
         });
     }
@@ -89,7 +97,7 @@
             <label class="five-s-assignee-select ${selected ? 'compact' : ''}" title="${selected ? `5S担当: ${this.escapeHtml(selectedName)}` : '5S担当を選択'}">
                 <i class="fa-solid fa-user-check"></i>
                 ${selected ? '' : '<span>担当</span>'}
-                <select onchange="app.updateFiveSRowAssignee('${this.escapeJs(row.dateStr || '')}', '${this.escapeJs(row.shift || '')}', '${this.escapeJs(row.rowId || '')}', ${row.sourceIndex}, ${row.shared}, this.value)">
+                <select ${this._fiveSAssigneeSaving ? 'disabled' : ''} onchange="app.updateFiveSRowAssignee('${this.escapeJs(row.dateStr || '')}', '${this.escapeJs(row.shift || '')}', '${this.escapeJs(row.rowId ?? '')}', ${row.sourceIndex}, ${row.shared}, this.value)">
                     <option value="" ${selected ? '' : 'selected'}>未設定</option>
                     ${workers.map(worker => `<option value="${this.escapeHtml(worker.id)}" ${selected === worker.id ? 'selected' : ''}>${this.escapeHtml(worker.name)}</option>`).join('')}
                 </select>
@@ -98,15 +106,7 @@
     }
 
     updateFiveSRowAssignee(dateStr, shift, rowId = '', sourceIndex = -1, shared = false, workerId = '') {
-        const source = this.resolveFiveSNotebookRowSource(dateStr, shift, rowId, sourceIndex, shared);
-        if (!source) {
-            alert('5S履歴の元行が見つかりませんでした。');
-            return;
-        }
-        const validIds = new Set(this.getShiftCoreWorkerOptions().map(worker => worker.id));
-        source.row.fiveSAssigneeId = validIds.has(workerId) ? workerId : '';
-        store.save();
-        if (document.getElementById('fiveS-list')) this.renderFiveSManagement();
+        return this.saveFiveSAssignees([{ dateStr, shift, rowId, sourceIndex, shared }], workerId, false);
     }
 
     getCurrentFiveSManagementRows() {
@@ -123,7 +123,7 @@
     renderFiveSBulkAssigneeControl(rows = []) {
         const workers = this.getShiftCoreWorkerOptions();
         const unsetCount = rows.filter(row => !row.fiveSAssigneeId).length;
-        const disabled = !workers.length || !rows.length;
+        const disabled = this._fiveSAssigneeSaving || !workers.length || !rows.length;
         return `
             <div class="five-s-bulk-assignee">
                 <b><span>${unsetCount}</span>件の担当未設定</b>
@@ -139,27 +139,55 @@
     }
 
     bulkUpdateVisibleFiveSAssignee() {
+        if (this._fiveSAssigneeSaving) return;
         const workerId = document.getElementById('fiveS-bulk-assignee-select')?.value || '';
-        const validIds = new Set(this.getShiftCoreWorkerOptions().map(worker => worker.id));
-        if (!validIds.has(workerId)) {
+        if (!workerId) {
             alert('担当者を選んでください。');
             return;
         }
         const rows = this.getCurrentFiveSManagementRows();
-        let count = 0;
-        rows.forEach(row => {
-            const source = this.resolveFiveSNotebookRowSource(row.dateStr, row.shift, row.rowId, row.sourceIndex, row.shared);
-            if (!source) return;
-            source.row.fiveSAssigneeId = workerId;
-            count += 1;
-        });
-        if (!count) {
+        if (!rows.length) {
             alert('変更できる5S履歴がありません。');
             return;
         }
-        store.save();
-        this.renderFiveSManagement();
-        this.showFiveSAssigneeSavedNotice(`${count}件の5S担当を変更しました`);
+        return this.saveFiveSAssignees(rows, workerId, true);
+    }
+
+    async saveFiveSAssignees(rows, workerId, bulk) {
+        if (this._fiveSAssigneeSaving) return false;
+        const department = store.activeData;
+        const departmentId = store.data.currentDepartmentId;
+        this._fiveSAssigneeSaving = true;
+        document.querySelectorAll('.five-s-photo-save-toast').forEach(notice => notice.remove());
+        document.querySelectorAll('.five-s-assignee-select select, .five-s-bulk-assignee select, .five-s-bulk-assignee button')
+            .forEach(control => { control.disabled = true; });
+        let failure;
+        try {
+            await store.runAtomicSaveBatch(() => {
+                if (store.activeData !== department) throw new Error('対象の部署を開き直してください。');
+                const worker = workerId && this.getShiftCoreWorkerOptions().find(w => String(w.id) === String(workerId));
+                if (workerId && !worker) throw new Error('選択した担当者が見つかりません。');
+                for (const row of rows) {
+                    const source = this.resolveFiveSNotebookRowSource(row.dateStr, row.shift, row.rowId, row.sourceIndex, row.shared);
+                    if (!source?.row.fiveS) throw new Error('対象の5S履歴が見つかりません。');
+                    source.row.fiveSAssigneeId = worker ? worker.id : '';
+                }
+            });
+        } catch (error) {
+            failure = error;
+        } finally {
+            this._fiveSAssigneeSaving = false;
+            if (this.currentView === 'fiveS') this.renderFiveSManagement();
+        }
+        const sameView = this.currentView === 'fiveS' && store.data.currentDepartmentId === departmentId;
+        if (failure) {
+            const select = sameView && bulk && document.getElementById('fiveS-bulk-assignee-select');
+            if (select) select.value = workerId;
+            alert(`5S担当を保存できませんでした。\n${failure.message}\n${bulk ? '表示中の履歴を確認して、もう一度「一括変更」を押してください。' : 'もう一度担当者を選択してください。'}`);
+            return false;
+        }
+        if (sameView) this.showFiveSAssigneeSavedNotice(bulk ? `${rows.length}件の5S担当を変更しました` : '5S担当を保存しました');
+        return true;
     }
 
     resolveFiveSNotebookRowSource(dateStr, shift, rowId = '', sourceIndex = -1, shared = false) {
@@ -169,11 +197,11 @@
             ? (Array.isArray(dayData.sharedRows) ? dayData.sharedRows : [])
             : this.getShiftNotebookRowsAndMembers(dayData[shift]).rows;
         const indexNumber = Number(sourceIndex);
-        const row = rowId
-            ? rows.find(item => item?.id === rowId)
+        const row = rowId != null && rowId !== ''
+            ? rows.find(item => item?.id != null && String(item.id) === String(rowId))
             : (Number.isFinite(indexNumber) ? rows[indexNumber] : null);
         if (!row) return null;
-        if (!row.id) {
+        if (row.id == null || row.id === '') {
             row.id = `sr-${Date.now()}-${Math.random().toString(36).slice(2)}`;
             store.save();
         }
@@ -314,7 +342,12 @@
         return `${this.escapeHtml(text)}${todoHtml}`;
     }
 
-    renderFiveSConditionBar({ range, filters, photosOnly, pendingOnly, rows, allRows }) {
+    getFiveSPendingCounts(rows) {
+        const pendingRows = rows.filter(row => row.todoStatus.openCount > 0);
+        return { records: pendingRows.length, todos: pendingRows.reduce((count, row) => count + row.todoStatus.openCount, 0) };
+    }
+
+    renderFiveSConditionBar({ range, filters, photosOnly, pendingOnly, rows, pending }) {
         const shiftLabels = {
             all: '全シフト',
             shared: '共通',
@@ -333,7 +366,6 @@
         if (photosOnly) chips.push('写真あり');
         if (pendingOnly) chips.push('未完了ToDoのみ');
         const photoCount = rows.reduce((sum, row) => sum + row.photos.length, 0);
-        const pendingCount = allRows.filter(row => row.todoStatus.openCount > 0).length;
         return `
             <div class="five-s-condition-bar">
                 <div class="five-s-condition-main">
@@ -349,7 +381,7 @@
                 <div class="five-s-condition-summary">
                     <b>${rows.length.toLocaleString()}</b><span>件</span>
                     <b>${photoCount.toLocaleString()}</b><span>枚</span>
-                    <b>${pendingCount.toLocaleString()}</b><span>未完了</span>
+                    <b>${pending.todos.toLocaleString()}</b><span>件の未完了ToDo</span>
                     <button type="button" class="secondary-btn" onclick="app.clearFiveSManagementFilters()">
                         <i class="fa-solid fa-filter-circle-xmark"></i> 条件リセット
                     </button>
@@ -377,6 +409,7 @@
     }
 
     renderFiveSManagement() {
+        this._fiveSPhotoObserver?.disconnect();
         const period = document.getElementById('fiveS-filter-period')?.value || 'all';
         const photosOnly = !!document.getElementById('fiveS-filter-photos')?.checked;
         const pendingOnly = !!document.getElementById('fiveS-filter-pending')?.checked;
@@ -393,15 +426,15 @@
         this.renderFiveSJumpOriginNotice();
         if (summary) {
             const photoCount = rows.reduce((sum, row) => sum + row.photos.length, 0);
-            const pendingCount = allRows.filter(row => row.todoStatus.openCount > 0).length;
+            const pending = this.getFiveSPendingCounts(allRows);
             const doneCount = allRows.filter(row => row.todoStatus.key === 'done').length;
             summary.innerHTML = `
-                ${this.renderFiveSConditionBar({ range, filters, photosOnly, pendingOnly, rows, allRows })}
+                ${this.renderFiveSConditionBar({ range, filters, photosOnly, pendingOnly, rows, pending })}
                 <div><b>${this.escapeHtml(range.label)}</b></div>
                 <div><span>${rows.length}</span>件の5S履歴</div>
                 <div><span>${photoCount}</span>枚の写真</div>
-                <div><span>${pendingCount}</span>件の未完了ToDo</div>
-                <div><span>${doneCount}</span>件の完了</div>
+                <div>未完了ToDo <span>${pending.todos}</span>件（5S記録${pending.records}件）</div>
+                <div>完了した5S記録 <span>${doneCount}</span>件</div>
                 ${this.renderFiveSBulkAssigneeControl(rows)}
             `;
         }
@@ -409,15 +442,22 @@
         if (!list) return;
         if (!rows.length) {
             list.innerHTML = '<div class="five-s-empty">該当する5S履歴はありません。</div>';
+            this.highlightFiveSManagementRow(list);
             return;
         }
+        const previews = [];
+        const notebookTargets = [];
         const renderFiveSCard = (row, options = {}) => {
+            const renderImage = (photo, label) => {
+                const index = previews.push({ row, photo }) - 1;
+                return `<img data-five-s-preview="${index}" alt="${this.escapeHtml(photo.caption || label)}">`;
+            };
             const relatedTodos = this.getFiveSRowRelatedTodos(row);
             const todoJumpTarget = relatedTodos.find(todo => !todo.archived && todo.status !== 'done')
                 || relatedTodos.find(todo => !todo.archived) || relatedTodos[0];
             const todoAssigneeLabel = todoJumpTarget ? this.getKanbanTodoAssigneeLabel(todoJumpTarget, 3) : '';
             const todoJumpLabel = todoJumpTarget ? this.getKanbanTodoJumpLabel(todoJumpTarget, relatedTodos.length) : '';
-            const relatedTodoIds = relatedTodos.map(todo => todo.id).filter(Boolean).join(' ');
+            const relatedTodoIds = relatedTodos.map(todo => todo.id).filter(id => id != null && id !== '').join(' ');
             const todoOptionsHtml = relatedTodos.length > 1 ? `
                 <div class="five-s-todo-options">
                     ${relatedTodos.map(todo => `
@@ -432,15 +472,15 @@
             const previewPairs = pairs.slice(0, 3);
             const previewIndexes = new Set(previewPairs.flatMap(({ before, after }) => [before?.index, after?.index]));
             const otherPhotos = row.photos.filter((photo, index) => !previewIndexes.has(index));
-            const compareHtml = this.renderFiveSPhotoCompare(row, previewPairs);
-            const photoDataAttrs = `data-five-s-photo-date="${this.escapeHtml(row.dateStr || '')}" data-five-s-photo-shift="${this.escapeHtml(row.shift || '')}" data-five-s-photo-row-id="${this.escapeHtml(row.rowId || '')}" data-five-s-photo-source-index="${this.escapeHtml(row.sourceIndex)}" data-five-s-photo-shared="${row.shared ? 'true' : 'false'}"`;
+            const compareHtml = this.renderFiveSPhotoCompare(row, previewPairs, renderImage);
+            const photoDataAttrs = `data-five-s-photo-date="${this.escapeHtml(row.dateStr || '')}" data-five-s-photo-shift="${this.escapeHtml(row.shift || '')}" data-five-s-photo-row-id="${this.escapeHtml(row.rowId ?? '')}" data-five-s-photo-source-index="${this.escapeHtml(row.sourceIndex)}" data-five-s-photo-shared="${row.shared ? 'true' : 'false'}"`;
             const photosHtml = otherPhotos.length ? `
                 <div class="five-s-photos">
                     <div class="five-s-photo-section-title"><i class="fa-solid fa-images"></i> 写真編集</div>
                     ${otherPhotos.map(photo => `
                         <figure class="five-s-photo-open" ${photoDataAttrs} title="写真編集を開く">
                             <span class="five-s-photo-edit-badge"><i class="fa-solid fa-pen"></i> 編集</span>
-                            <img src="${this.escapeHtml(photo.src)}" alt="${this.escapeHtml(photo.caption || '5S写真')}">
+                            ${renderImage(photo, '5S写真')}
                             ${photo.marks?.length ? `<span class="five-s-photo-mark-badge"><i class="fa-solid fa-pen"></i> 注記あり</span>` : ''}
                             ${photo.caption ? `<figcaption>${this.escapeHtml(photo.caption)}</figcaption>` : ''}
                         </figure>
@@ -452,7 +492,7 @@
                 : 'この5S履歴から作成したToDoはありません';
             const statusLabelsHtml = this.renderFiveSStatusLabels(row, relatedTodos, pairs);
             return `
-                <article class="five-s-card ${options.pinned ? 'five-s-card-pinned' : ''} ${row.fiveSAssigneeId ? '' : 'five-s-card-assignee-unset'} ${row.todoStatus.key === 'done' ? 'five-s-card-done' : ''}" data-five-s-row-id="${this.escapeHtml(row.rowId || '')}" data-five-s-date="${this.escapeHtml(row.dateStr || '')}" data-five-s-shift="${this.escapeHtml(row.shift || '')}" data-five-s-todo-ids="${this.escapeHtml(relatedTodoIds)}">
+                <article class="five-s-card ${options.pinned ? 'five-s-card-pinned' : ''} ${row.fiveSAssigneeId ? '' : 'five-s-card-assignee-unset'} ${row.todoStatus.key === 'done' ? 'five-s-card-done' : ''}" data-five-s-row-id="${this.escapeHtml(String(row.rowId ?? ''))}" data-five-s-date="${this.escapeHtml(row.dateStr || '')}" data-five-s-shift="${this.escapeHtml(row.shift || '')}" data-five-s-todo-ids="${this.escapeHtml(relatedTodoIds)}">
                     ${options.pinned ? '<div class="five-s-pinned-label"><i class="fa-solid fa-thumbtack"></i> 移動先の対象</div>' : ''}
                     <div class="five-s-card-main">
                         <div class="five-s-meta">
@@ -478,18 +518,68 @@
                             <i class="fa-solid fa-arrow-up-right-from-square"></i> ${this.escapeHtml(todoJumpLabel)}
                         </button>` : ''}
                         ${todoOptionsHtml}
-                        <button type="button" class="secondary-btn compact-icon-btn" title="連絡帳へ" onclick="app.openShiftNotebookModal('${this.escapeJs(row.dateStr)}', '${this.escapeJs(row.shift)}', ${row.index})">
+                        <button type="button" class="secondary-btn compact-icon-btn" title="連絡帳へ" data-five-s-notebook="${notebookTargets.push(row) - 1}">
                             <i class="fa-solid fa-book-open"></i><span>連絡帳</span>
                         </button>
                     </div>
                 </article>
             `;
         };
-        const targetRow = rows.find(row => this.isFiveSManagementHighlightTarget(row));
+        const targetRow = this.getFiveSManagementHighlightRow(rows);
         const pinnedHtml = targetRow ? `<div class="five-s-pinned-wrap">${renderFiveSCard(targetRow, { pinned: true })}</div>` : '';
         list.innerHTML = `${pinnedHtml}${rows.map(row => renderFiveSCard(row)).join('')}`;
+        for (const button of list.querySelectorAll('[data-five-s-notebook]')) {
+            const target = notebookTargets[Number(button.dataset.fiveSNotebook)];
+            button.onclick = () => this.openFiveSNotebookRow(target);
+        }
+        this.loadFiveSPhotoPreviews(list, previews);
         this.bindFiveSPhotoOpeners();
-        this.highlightFiveSManagementRow();
+        this.highlightFiveSManagementRow(list);
+    }
+
+    openFiveSNotebookRow({ dateStr, shift, shared, rowId, sourceRow }) {
+        const day = store.activeData.shiftNotebooks?.[dateStr];
+        const rows = shared ? day?.sharedRows || [] : this.getShiftNotebookRowsAndMembers(day?.[shift]).rows;
+        const row = rowId === '' ? rows.find(item => item === sourceRow) : rows.find(item => String(item?.id) === String(rowId));
+        if (!row?.fiveS) {
+            this.showToast('この5S記録は移動または削除されました。', 'warning');
+            return this.renderFiveSManagement();
+        }
+        const index = this.getShiftNotebookRowsForShift(day, shift).rows.indexOf(row);
+        return this.openShiftNotebookModal(dateStr, shift, index);
+    }
+
+    async getFiveSPhotoSrc(row, photo, department, { embed = false } = {}) {
+        const id = this.getNotebookPhotoManagerId(row.dateStr, row.shift, row.shared, row.rowId || row.sourceIndex, photo.attachmentKey, photo.src);
+        const item = this.applyPhotoManagerAnnotations({ id, source: 'shift', src: photo.src, marks: photo.marks,
+            globalMarks: row.photoCompareMarks, photoIndex: photo.photoIndex, photoCount: row.photoCount }, department);
+        if (!item.annotated && (!embed || /^data:image\/(?:jpe?g|png|gif|webp);base64,/i.test(item.src))) return item.src;
+        await window.maintenanceLazyFeatures.loadPhotoEffects();
+        return this.renderPhotoManagerImageWithMarks(item);
+    }
+
+    loadFiveSPhotoPreviews(list, previews) {
+        if (!previews.length) return;
+        const department = store.activeData;
+        const load = async img => {
+            const { row, photo } = previews[Number(img.dataset.fiveSPreview)];
+            try {
+                const src = await this.getFiveSPhotoSrc(row, photo, department);
+                if (img.isConnected && store.activeData === department) img.src = src;
+            } catch {
+                img.alt = '注記付き写真を表示できませんでした';
+            }
+        };
+        const images = list.querySelectorAll('img[data-five-s-preview]');
+        if (typeof IntersectionObserver !== 'function') return images.forEach(load);
+        this._fiveSPhotoObserver = new IntersectionObserver((entries, observer) => {
+            for (const { target, isIntersecting } of entries) {
+                if (!isIntersecting) continue;
+                observer.unobserve(target);
+                if (target.isConnected) load(target);
+            }
+        });
+        images.forEach(img => this._fiveSPhotoObserver.observe(img));
     }
 
     bindFiveSPhotoOpeners() {
@@ -510,23 +600,29 @@
         });
     }
 
-    isFiveSManagementHighlightTarget(row = {}) {
-        const rowId = this._fiveSHighlightRowId || '';
+    getFiveSManagementHighlightRow(rows) {
+        const rowId = String(this._fiveSHighlightRowId ?? '');
         const source = this._fiveSHighlightSource || {};
-        const todoId = this._fiveSHighlightTodoId || '';
-        if (rowId && row.rowId === rowId) return true;
-        if (todoId && this.getFiveSRowRelatedTodos(row).some(todo => todo.id === todoId)) return true;
-        return !!(source.dateStr && source.shift && row.dateStr === source.dateStr && row.shift === source.shift);
+        const todoId = String(this._fiveSHighlightTodoId ?? '');
+        const matchesSource = row => (!source.dateStr || row.dateStr === source.dateStr)
+            && (!source.shift || row.shift === source.shift || row.shared)
+            && (typeof source.shared !== 'boolean' || row.shared === source.shared);
+        if (rowId) {
+            const exact = rows.find(row => String(row.rowId) === rowId && matchesSource(row));
+            if (exact) return exact;
+        }
+        if (todoId) return rows.find(row => this.getFiveSRowRelatedTodos(row).some(todo => String(todo.id) === todoId));
+        if (!rowId && source.dateStr && source.shift) return rows.find(matchesSource);
     }
 
-    renderFiveSPhotoCompare(row = {}, pairs = this.getFiveSPhotoComparePairs(row.photos).slice(0, 3)) {
+    renderFiveSPhotoCompare(row, pairs, renderImage) {
         if (!pairs.length) return '';
-        const photoDataAttrs = `data-five-s-photo-date="${this.escapeHtml(row.dateStr || '')}" data-five-s-photo-shift="${this.escapeHtml(row.shift || '')}" data-five-s-photo-row-id="${this.escapeHtml(row.rowId || '')}" data-five-s-photo-source-index="${this.escapeHtml(row.sourceIndex)}" data-five-s-photo-shared="${row.shared ? 'true' : 'false'}"`;
+        const photoDataAttrs = `data-five-s-photo-date="${this.escapeHtml(row.dateStr || '')}" data-five-s-photo-shift="${this.escapeHtml(row.shift || '')}" data-five-s-photo-row-id="${this.escapeHtml(row.rowId ?? '')}" data-five-s-photo-source-index="${this.escapeHtml(row.sourceIndex)}" data-five-s-photo-shared="${row.shared ? 'true' : 'false'}"`;
         return `
             <div class="five-s-photo-compare five-s-photo-open" ${photoDataAttrs} title="写真編集を開く">
                 <div class="five-s-photo-compare-grid">
                     ${pairs.map(pair => `
-                        ${this.renderFiveSPhotoCompareTile(pair)}
+                        ${this.renderFiveSPhotoCompareTile(pair, (photo, label) => renderImage(row.photos[photo.index], label))}
                     `).join('')}
                 </div>
             </div>
@@ -546,6 +642,7 @@
                 return {
                     ...photo,
                     index,
+                    attachmentKey: this.getNotebookPhotoAttachmentKey(rawPhoto, index),
                     role: this.inferShiftPhotoCompareRole(photo.caption || ''),
                     setKey: this.getShiftPhotoCompareSetKey(photo.caption || ''),
                     numbers: this.getShiftPhotoCompareNumbers(photo.caption || ''),
@@ -560,20 +657,26 @@
             return;
         }
         const shiftLabel = shared ? { name: '共通' } : this.getShiftNotebookLabel(shift);
+        const departmentId = store.data.currentDepartmentId;
         const groupName = source.row.group || '未設定';
         this.openShiftPhotoCompareWithPhotos(photos, {
             source: 'fiveS',
-            imageEditKey: `fiveS:${dateStr}:${shift}:${rowId || sourceIndex}:${shared}`,
+            imageEditKey: `fiveS:${dateStr}:${shift}:${source.rowId}:${shared}`,
             title: `5S写真編集: ${dateStr} / ${shiftLabel.name} / ${groupName}`,
             row: null,
             globalMarks: source.row.photoCompareMarks || [],
             onSync: (context) => {
-                source.row.photos = context.photos.map(photo => ({
-                    src: photo.src,
-                    caption: photo.caption || '',
-                    marks: this.compactShiftPhotoCompareMarkImages(photo.marks)
-                }));
-                source.row.photoCompareMarks = this.compactShiftPhotoCompareMarkImages(context.globalMarks);
+                if (store.data.currentDepartmentId !== departmentId) throw new Error('編集中の部署が切り替わりました。');
+                const current = this.resolveFiveSNotebookRowSource(dateStr, shift, source.rowId, sourceIndex, shared);
+                if (!current) throw new Error('編集中の連絡帳の行が見つかりません。');
+                const edited = new Map(context.photos.map(photo => [photo.attachmentKey, photo]));
+                current.row.photos = current.row.photos.map((original, index) => {
+                    const photo = edited.get(this.getNotebookPhotoAttachmentKey(original, index));
+                    if (!photo) return original;
+                    return { ...(typeof original === 'string' ? {} : original), src: photo.src,
+                        caption: photo.caption || '', marks: this.compactShiftPhotoCompareMarkImages(photo.marks) };
+                });
+                current.row.photoCompareMarks = this.compactShiftPhotoCompareMarkImages(context.globalMarks);
                 const saved = store.save();
                 if (document.getElementById('fiveS-list')) this.renderFiveSManagement();
                 return saved;
@@ -582,19 +685,7 @@
         });
     }
 
-    renderFiveSPhotoCompareFigure(photo, label) {
-        if (!photo?.src) {
-            return `<figure class="missing"><div>${this.escapeHtml(label)}なし</div></figure>`;
-        }
-        return `
-            <figure>
-                <span>${this.escapeHtml(label)}</span>
-                <img src="${this.escapeHtml(photo.src)}" alt="${this.escapeHtml(photo.caption || label)}">
-            </figure>
-        `;
-    }
-
-    renderFiveSPhotoCompareTile(pair) {
+    renderFiveSPhotoCompareTile(pair, renderImage) {
         const renderSide = (photo, label) => {
             if (!photo?.src) {
                 return `<div class="five-s-photo-compare-side missing"><span>${this.escapeHtml(label)}</span><div>${this.escapeHtml(label)}なし</div></div>`;
@@ -602,7 +693,7 @@
             return `
                 <div class="five-s-photo-compare-side">
                     <span>${this.escapeHtml(label)}</span>
-                    <img src="${this.escapeHtml(photo.src)}" alt="${this.escapeHtml(photo.caption || label)}">
+                    ${renderImage(photo, label)}
                 </div>
             `;
         };
@@ -670,7 +761,7 @@
         const photoPairCount = pairCounts.reduce((sum, count) => sum + count, 0);
         const photoPairRows = pairCounts.filter(count => count > 0).length;
         const doneRows = rows.filter(row => row.todoStatus.key === 'done').length;
-        const pendingRows = rows.filter(row => row.todoStatus.openCount > 0).length;
+        const pending = this.getFiveSPendingCounts(rows);
         const completionRate = Math.round((doneRows / total) * 100);
         const groupCounts = new Map();
         const assigneeCounts = new Map();
@@ -692,7 +783,7 @@
         report.innerHTML = `
             <div class="five-s-monthly-head">
                 <b><i class="fa-solid fa-chart-line"></i> 今月の5Sレポート</b>
-                <span>完了率 ${completionRate}% / 未完了 ${pendingRows}件</span>
+                <span>完了率 ${completionRate}% / 未完了ToDo ${pending.todos}件（5S記録${pending.records}件）</span>
             </div>
             <div class="five-s-monthly-grid">
                 <div><span>5S履歴</span><b>${total}</b></div>
@@ -761,34 +852,16 @@
         return `5S: ${groupName} ${main}${photoLabel}`.slice(0, 80);
     }
 
-    highlightFiveSManagementRow() {
-        const rowId = this._fiveSHighlightRowId || '';
-        const source = this._fiveSHighlightSource || {};
-        const todoId = this._fiveSHighlightTodoId || '';
-        if (!rowId && !source.dateStr && !todoId) return;
-        let card = rowId ? document.querySelector(`.five-s-card[data-five-s-row-id="${CSS.escape(rowId)}"]`) : null;
-        if (!card && todoId) {
-            card = Array.from(document.querySelectorAll('.five-s-card[data-five-s-todo-ids]'))
-                .find(item => (item.dataset.fiveSTodoIds || '').split(/\s+/).includes(todoId));
-        }
-        if (!card && source.dateStr && source.shift) {
-            card = document.querySelector(`.five-s-card[data-five-s-date="${CSS.escape(source.dateStr)}"][data-five-s-shift="${CSS.escape(source.shift)}"]`);
-        }
-        if (!card) {
-            this._fiveSHighlightRetryCount = (this._fiveSHighlightRetryCount || 0) + 1;
-            if (this._fiveSHighlightRetryCount <= 6) {
-                setTimeout(() => this.highlightFiveSManagementRow(), 120);
-            } else {
-                this._fiveSHighlightRowId = '';
-                this._fiveSHighlightSource = null;
-                this._fiveSHighlightTodoId = '';
-            }
-            return;
-        }
+    highlightFiveSManagementRow(list) {
+        if (!String(this._fiveSHighlightRowId ?? '') && !this._fiveSHighlightSource?.dateStr && !String(this._fiveSHighlightTodoId ?? '')) return;
+        const card = list.querySelector('.five-s-card-pinned');
         this._fiveSHighlightRowId = '';
         this._fiveSHighlightSource = null;
         this._fiveSHighlightTodoId = '';
-        this._fiveSHighlightRetryCount = 0;
+        if (!card) {
+            this.showToast('移動先の5S記録は一覧に見つかりませんでした。', 'warning');
+            return;
+        }
         card.classList.add('five-s-card-highlight');
         card.scrollIntoView({ behavior: 'smooth', block: 'center' });
         setTimeout(() => card.classList.remove('five-s-card-highlight'), 6000);
@@ -841,15 +914,9 @@
         return true;
     }
 
-    exportFiveSManagementExcel() {
-        const period = document.getElementById('fiveS-filter-period')?.value || 'all';
-        const photosOnly = !!document.getElementById('fiveS-filter-photos')?.checked;
-        const pendingOnly = !!document.getElementById('fiveS-filter-pending')?.checked;
-        const filters = this.getFiveSManagementFilters();
-        const rows = this.collectFiveSNotebookRows(period, photosOnly)
-            .map(row => ({ ...row, todoStatus: this.getFiveSRowTodoStatus(row) }))
-            .filter(row => this.matchesFiveSManagementFilters(row, filters))
-            .filter(row => !pendingOnly || row.todoStatus.openCount > 0);
+    async exportFiveSManagementExcel() {
+        const department = store.activeData;
+        const rows = this.getCurrentFiveSManagementRows();
         if (!rows.length) {
             alert('出力する5S履歴がありません。');
             return;
@@ -857,26 +924,57 @@
         const esc = value => this.escapeHtml(value ?? '');
         const boundary = `----=_NextPart_5S_${Date.now()}`;
         const imageParts = [];
-        const maxPhotoColumns = Math.max(1, Math.min(8, rows.reduce((max, row) => Math.max(max, row.photos.length), 0)));
-        const getPhotoLocation = (photo, rowIndex, photoIndex) => {
-            const match = String(photo.src || '').match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
-            if (!match) return '';
-            const mime = match[1];
-            const extMap = { 'image/jpeg': 'jpg', 'image/jpg': 'jpg', 'image/png': 'png', 'image/gif': 'gif', 'image/webp': 'webp' };
-            const location = `5s_photo_${rowIndex + 1}_${photoIndex + 1}.${extMap[mime] || 'jpg'}`;
-            imageParts.push({ location, mime, data: match[2] });
-            return location;
-        };
-        const photoCell = (row, rowIndex, photoIndex) => {
-            const photo = row.photos[photoIndex];
-            if (!photo) return '<td class="photo-col"></td>';
-            const location = getPhotoLocation(photo, rowIndex, photoIndex);
+        const maxPhotos = rows.reduce((max, row) => Math.max(max, row.photos.length), 0);
+        const maxPhotoColumns = Math.max(1, Math.min(8, maxPhotos));
+        const hasContinuation = maxPhotos > maxPhotoColumns;
+        const locations = new Map();
+        const extMap = { 'image/jpeg': 'jpg', 'image/jpg': 'jpg', 'image/png': 'png', 'image/gif': 'gif', 'image/webp': 'webp' };
+        try {
+            for (const [rowIndex, row] of rows.entries()) {
+                for (const [index, photo] of row.photos.entries()) {
+                    const src = await this.getFiveSPhotoSrc(row, photo, department, { embed: true });
+                    if (store.activeData !== department) throw new Error('部署が切り替わりました。');
+                    const match = String(src || '').match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/i);
+                    if (!match) throw new Error(`${row.dateStr}の写真${index + 1}を読み込めませんでした。`);
+                    const mime = match[1].toLowerCase();
+                    const location = `5s_photo_${rowIndex + 1}_${index + 1}.${extMap[mime] || 'jpg'}`;
+                    locations.set(photo, location);
+                    imageParts.push({ location, mime, data: match[2] });
+                }
+            }
+        } catch (error) {
+            this.showToast(`写真付きExcelを出力できませんでした。${error.message || ''}`, 'error');
+            return;
+        }
+        const photoCell = (photo, index) => {
+            const location = locations.get(photo);
+            if (!location) return '<td class="photo-col"></td>';
             return `
                 <td class="photo-col" align="center" valign="middle">
-                    ${location ? `<p class="photo-box" align="center"><img src="${location}" width="34" style="width:34px;"></p>` : ''}
+                    ${hasContinuation ? `<small>写真${index + 1}</small>` : ''}
+                    <p class="photo-box" align="center"><img src="${location}" width="34" style="width:34px;"></p>
                 </td>
             `;
         };
+        const recordRows = rows.map(row => {
+            const lineCount = Math.max(1, Math.ceil(row.photos.length / maxPhotoColumns));
+            const span = lineCount > 1 ? ` rowspan="${lineCount}"` : '';
+            const metadata = `
+                <td class="date-col"${span}>${esc(row.dateStr)}</td>
+                <td class="shift-col"${span}>${esc(row.shiftLabel.name)}</td>
+                <td class="group-col"${span}>${esc(row.group)}</td>
+                <td class="type-col"${span}>${esc(row.fiveSAssigneeId ? this.getKanbanTodoWorkerName(row.fiveSAssigneeId) : '未設定')}</td>
+                <td class="type-col"${span}>${esc(row.tag)}</td>
+                <td class="type-col"${span}>${esc(row.todoStatus.label)}</td>
+                <td class="text-col"${span}>${esc(row.text).replace(/\n/g, '<br>')}</td>`;
+            return Array.from({ length: lineCount }, (_, line) => {
+                const cells = Array.from({ length: maxPhotoColumns }, (_, column) => {
+                    const index = line * maxPhotoColumns + column;
+                    return photoCell(row.photos[index], index);
+                });
+                return `<tr class="record-row">${line === 0 ? metadata : ''}${cells.join('')}</tr>`;
+            }).join('');
+        }).join('');
         const html = `
             <html>
             <head>
@@ -951,29 +1049,17 @@
                         <col class="group-col">
                         <col class="type-col">
                         <col class="type-col">
+                        <col class="type-col">
                         <col class="text-col">
                         ${Array.from({ length: maxPhotoColumns }, () => '<col class="photo-col">').join('')}
                     </colgroup>
                     <thead>
                         <tr>
                             <th>日付</th><th>シフト</th><th>グループ</th><th>5S担当</th><th>区分</th><th>対応状況</th><th>内容</th>
-                            ${Array.from({ length: maxPhotoColumns }, (_, i) => `<th>写真${i + 1}</th>`).join('')}
+                            ${hasContinuation ? `<th colspan="${maxPhotoColumns}">写真</th>` : Array.from({ length: maxPhotoColumns }, (_, i) => `<th>写真${i + 1}</th>`).join('')}
                         </tr>
                     </thead>
-                    <tbody>
-                        ${rows.map((row, rowIndex) => `
-                            <tr class="record-row">
-                                <td class="date-col">${esc(row.dateStr)}</td>
-                                <td class="shift-col">${esc(row.shiftLabel.name)}</td>
-                                <td class="group-col">${esc(row.group)}</td>
-                                <td class="type-col">${esc(row.fiveSAssigneeId ? this.getKanbanTodoWorkerName(row.fiveSAssigneeId) : '未設定')}</td>
-                                <td class="type-col">${esc(row.tag)}</td>
-                                <td class="type-col">${esc(row.todoStatus.label)}</td>
-                                <td class="text-col">${esc(row.text).replace(/\n/g, '<br>')}</td>
-                                ${Array.from({ length: maxPhotoColumns }, (_, photoIndex) => photoCell(row, rowIndex, photoIndex)).join('')}
-                            </tr>
-                        `).join('')}
-                    </tbody>
+                    <tbody>${recordRows}</tbody>
                 </table>
             </body>
             </html>

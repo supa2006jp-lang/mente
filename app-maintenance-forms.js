@@ -9,7 +9,7 @@
 
         let usedPartsHTML = '';
         let troubleStampsHTML = '';
-        if (id) {
+        if (machine) {
             const troubleHistory = (store.activeData.history || [])
                 .filter(h => String(h.machineId) === String(id) && this.isTroubleHistoryForDetail(h))
                 .sort((a, b) => new Date(b.date || '') - new Date(a.date || ''));
@@ -36,7 +36,7 @@
                 `;
             }
             const pArray = this.collectMachineUsedParts(id);
-            const referenceParts = this.collectSameModelUsedParts(id, machine);
+            const referenceParts = this.collectSameModelUsedParts(id, machine, pArray);
             usedPartsHTML = `
                 <div class="machine-used-parts-panel">
                     <div class="machine-used-parts-head">
@@ -52,6 +52,7 @@
                                     <span class="machine-used-part-meta">
                                         累計 ${this.escapeHtml(p.quantityText)} / 最終使用 ${this.escapeHtml(p.latestDate || '-')}
                                     </span>
+                                    ${p.breakdown ? `<span class="machine-used-part-meta">登録名別: ${this.escapeHtml(p.breakdown)}</span>` : ''}
                                     <span class="machine-used-part-pace">${this.escapeHtml(p.paceText)}</span>
                                     ${this.getMachineUsedPartStockHtml(p)}
                                 </button>
@@ -75,6 +76,7 @@
                                         <span class="machine-used-part-meta">
                                             同型機累計 ${this.escapeHtml(p.quantityText)} / 最終使用 ${this.escapeHtml(p.latestDate || '-')}
                                         </span>
+                                        ${p.breakdown ? `<span class="machine-used-part-meta">登録名別: ${this.escapeHtml(p.breakdown)}</span>` : ''}
                                         <span class="machine-used-part-pace">${this.escapeHtml(p.paceText)}</span>
                                         ${this.getMachineUsedPartStockHtml(p)}
                                     </button>
@@ -91,7 +93,7 @@
             const content = document.getElementById('modal-content');
             content.innerHTML = `
                 <form id="machine-form">
-                    <input type="hidden" id="f-machine-id" value="${id || ''}">
+                    <input type="hidden" id="f-machine-id" value="${this.escapeHtml(id ?? '')}">
                     <div class="form-group">
                         <label for="f-machine-name">機械名・部品名 <span style="color:var(--danger)">*</span></label>
                         <input type="text" id="f-machine-name" placeholder="例: メインコンベア" value="${machine ? machine.name : ''}" list="list-m-names" required>
@@ -184,15 +186,17 @@
         let partsInfoHTML = '';
         const hasTaskId = task?.id != null && task.id !== '';
         if (hasTaskId) {
-            const tHistory = store.activeData.history.filter(h => h.taskId === task.id && h.replacedParts && h.replacedParts.length > 0);
+            const tHistory = this.getCompletionHistory(task).filter(h => h.replacedParts?.length);
             const partMap = {};
             tHistory.forEach(h => {
-                h.replacedParts.forEach(p => {
+                h.replacedParts.forEach(original => {
+                    const p = this.getHistoryPartUsage(original);
+                    if (p.count <= 0) return;
                     const key = `${p.name}___${p.model}`;
                     if (!partMap[key]) {
                         partMap[key] = { name: p.name, model: p.model, count: 0, latestDate: h.date };
                     }
-                    partMap[key].count += (p.count || 0);
+                    partMap[key].count += p.count;
                     if (new Date(h.date) > new Date(partMap[key].latestDate)) {
                         partMap[key].latestDate = h.date;
                     }
@@ -253,8 +257,8 @@
             </div>
         `;
         container.appendChild(div);
-        div.querySelector('[data-task-action="archive"]')?.addEventListener('click', () => this.archiveMaintenanceTask(task.id, task.content || ''));
-        div.querySelector('[data-task-action="delete"]')?.addEventListener('click', e => this.deleteMaintenanceTaskFromMachineModal(task.id, task.content || '', e.currentTarget));
+        div.querySelector('[data-task-action="archive"]')?.addEventListener('click', () => this.archiveMaintenanceTask(task.id, task.content || '', task.machineId));
+        div.querySelector('[data-task-action="delete"]')?.addEventListener('click', e => this.deleteMaintenanceTaskFromMachineModal(task.id, task.content || '', e.currentTarget, task.machineId));
         this.updateOneOffBadge(div.querySelector('.t-period'));
         return div;
     }
@@ -325,53 +329,54 @@
         });
     }
 
-    collectMachineUsedParts(machineId, options = {}) {
-        const histories = (store.activeData.history || [])
-            .filter(h => String(h.machineId) === String(machineId) && h.replacedParts && h.replacedParts.length > 0)
+    getPartHistoryMachineId(record, owners) {
+        return String(record.machineId ?? '') || owners.get(String(record.taskId ?? ''));
+    }
+
+    getMachinePartHistories(machineIds, owners = this.getScheduledTaskOwners()) {
+        return (store.activeData.history || [])
+            .filter(h => !h.isManualGuide && h.replacedParts?.length &&
+                machineIds.has(this.getPartHistoryMachineId(h, owners)))
             .sort((a, b) => new Date(b.date || '') - new Date(a.date || ''));
+    }
+
+    collectMachineUsedParts(machineId, options = {}) {
+        const histories = this.getMachinePartHistories(new Set([String(machineId)]));
         return this.collectUsedPartsFromHistories(histories, options.excludeKeys || new Set());
     }
 
-    collectSameModelUsedParts(machineId, machine) {
+    collectSameModelUsedParts(machineId, machine, ownParts) {
         const sameModelMachineIds = store.getOtherSameModelMachineIds(machine);
         if (!sameModelMachineIds.size) return [];
-        const ownKeys = new Set(this.collectMachineUsedParts(machineId).map(p => JSON.stringify([p.name, p.model])));
-        const histories = (store.activeData.history || [])
-            .filter(h => sameModelMachineIds.has(String(h.machineId)) && h.replacedParts && h.replacedParts.length > 0)
-            .sort((a, b) => new Date(b.date || '') - new Date(a.date || ''));
+        const ownKeys = new Set((ownParts || this.collectMachineUsedParts(machineId)).map(p => JSON.stringify([p.name, p.model])));
+        const histories = this.getMachinePartHistories(sameModelMachineIds);
         return this.collectUsedPartsFromHistories(histories, ownKeys).slice(0, 12);
     }
 
     collectUsedPartsFromHistories(histories, excludeKeys = new Set()) {
         const partMap = new Map();
-        for (const history of histories) {
-            for (const original of history.replacedParts) {
-                const part = this.getHistoryPartUsage(original);
-                const name = part.name || '', model = part.model || '';
-                const key = JSON.stringify([name, model]);
-                if (excludeKeys.has(key)) continue;
-                if (!partMap.has(key)) partMap.set(key, {
-                    name, model, totals: new Map(), dates: [], latestDate: history.date, latestHistoryId: history.id
-                });
-                const entry = partMap.get(key);
-                const unit = this.normalizeImportedPartUnit(part.unit);
-                entry.totals.set(unit, (entry.totals.get(unit) || 0) + part.count);
-                entry.dates.push(history.date);
-                if (history.date && history.date > (entry.latestDate || '')) {
-                    entry.latestDate = history.date;
-                    entry.latestHistoryId = history.id;
-                }
-            }
-        }
         const numberFormat = new Intl.NumberFormat('ja-JP', { maximumSignificantDigits: 15 });
-        return [...partMap.values()].map(({ name, model, totals, dates, latestDate, latestHistoryId }) => {
+        for (const group of this.getEquipmentUsedParts(histories)) {
+            const key = JSON.stringify([group.name, group.model]);
+            if (excludeKeys.has(key)) continue;
+            if (!partMap.has(key)) partMap.set(key, []);
+            partMap.get(key).push(group);
+        }
+        return [...partMap.values()].map(groups => {
+            const { name, model } = groups[0];
             const master = store.getPartMaster(name, model);
             const stock = parseFloat(master?.stock);
-            const quantities = [...totals].sort(([a], [b]) => Number(b === '個') - Number(a === '個') || a.localeCompare(b, 'ja'));
+            groups.sort((a, b) => Number(b.unit === '個') - Number(a.unit === '個') || a.unit.localeCompare(b.unit, 'ja'));
+            const records = new Set(groups.flatMap(group => [...group.records]));
+            let latest;
+            for (const record of records) if (!latest || (record.date || '') > (latest.date || '')) latest = record;
+            const hasAliases = groups.some(group => group.sources.some(source => source.name !== name || source.model !== model));
+            const breakdown = hasAliases ? groups.flatMap(({ sources, unit }) => sources.map(source =>
+                `${source.name}${source.model ? ` [${source.model}]` : ''} ${numberFormat.format(source.count)}${unit}`)).join('、') : '';
             return {
-                name, model, master, latestDate, latestHistoryId,
-                quantityText: quantities.map(([unit, count]) => `${numberFormat.format(count)}${unit}`).join('・'),
-                paceText: this.getUsedPartPaceText(dates.filter(Boolean)),
+                name, model, master, latestDate: latest?.date, latestHistoryId: latest?.id, breakdown,
+                quantityText: groups.map(({ unit, count }) => `${numberFormat.format(count)}${unit}`).join('・'),
+                paceText: this.getUsedPartPaceText([...records].map(record => record.date)),
                 stock: Number.isFinite(stock) ? stock : null,
                 minStock: Number(master?.minStock) || 0,
                 price: this.getHistoryPartPrice({ name, model }).price,
@@ -382,7 +387,7 @@
     }
 
     getUsedPartPaceText(dateStrings = []) {
-        const dates = [...new Set(dateStrings)]
+        const dates = dateStrings
             .map(dateStr => new Date(`${dateStr}T00:00:00`))
             .filter(date => !Number.isNaN(date.getTime()))
             .sort((a, b) => a - b);
@@ -394,17 +399,14 @@
         sixMonthsAgo.setHours(0, 0, 0, 0);
         const recentCount = dates.filter(date => date >= sixMonthsAgo).length;
 
-        if (dates.length < 2) {
-            return `過去6か月 ${recentCount}回 / 平均: 計算不可`;
-        }
-
-        let totalDays = 0;
-        for (let i = 1; i < dates.length; i++) {
-            totalDays += Math.max(0, Math.round((dates[i] - dates[i - 1]) / (1000 * 60 * 60 * 24)));
-        }
-        const averageDays = Math.max(1, Math.round(totalDays / (dates.length - 1)));
         const daysSinceLatest = Math.max(0, Math.round((new Date().setHours(0, 0, 0, 0) - latest.getTime()) / (1000 * 60 * 60 * 24)));
-        return `過去6か月 ${recentCount}回 / 平均${averageDays}日ごと / 最終から${daysSinceLatest}日`;
+        let pace = '平均: 計算不可';
+        if (dates.length >= 2) {
+            const days = Math.round((latest - dates[0]) / 86400000);
+            const average = days / (dates.length - 1);
+            pace = average < 1 ? '平均1日未満' : `平均${Math.round(average)}日ごと`;
+        }
+        return `過去6か月 ${recentCount}回 / ${pace} / 最終から${daysSinceLatest}日`;
     }
 
     getMachineUsedPartStockHtml(part) {
@@ -435,18 +437,20 @@
             titlePrefix = '同型機 ';
         }
         const machineById = new Map(store.getMachines(true).map(m => [String(m.id), m]));
-        const rows = [];
-        (store.activeData.history || []).forEach(h => {
-            if (!targetMachineIds.has(String(h.machineId))) return;
-            (h.replacedParts || []).forEach(p => {
-                if ((p.name || '') === partName && (p.model || '') === partModel) rows.push({ h, p: this.getHistoryPartUsage(p) });
-            });
-        });
-        rows.sort((a, b) => new Date(b.h.date || '') - new Date(a.h.date || ''));
-        const master = store.getPartMaster(partName, partModel);
-        const paceText = this.getUsedPartPaceText(rows.map(row => row.h.date).filter(Boolean));
+        const owners = this.getScheduledTaskOwners();
+        const rows = [], identities = new Map();
+        const { name, model, master } = this.getPartUsageIdentity({ name: partName, model: partModel }, identities);
+        for (const h of this.getMachinePartHistories(targetMachineIds, owners)) {
+            for (const original of h.replacedParts) {
+                if (!original) continue;
+                const identity = this.getPartUsageIdentity(original, identities);
+                if (identity.name === name && identity.model === model) rows.push({ h, p: this.getHistoryPartUsage(original) });
+            }
+        }
+        const usedRecords = new Set(rows.filter(row => row.p.count > 0).map(row => row.h));
+        const paceText = this.getUsedPartPaceText([...usedRecords].map(record => record.date));
 
-        this.openModal('machine-part-history', `${titlePrefix}${partName || '部品'} 使用履歴 ${rows.length}件`, () => {
+        this.openModal('machine-part-history', `${titlePrefix}${partName || '部品'} 使用履歴 ${usedRecords.size}件`, () => {
             const content = document.getElementById('modal-content');
             const unit = master?.unit || rows[0]?.p?.unit || '個';
             const masterHtml = master ? `
@@ -466,7 +470,7 @@
                 ${rows.length ? `
                     <div class="machine-part-history-list">
                         ${rows.map(({ h, p }) => {
-                            const machine = machineById.get(String(h.machineId));
+                            const machine = this.getHistoryMachine(h, machineById.get(this.getPartHistoryMachineId(h, owners)) || null);
                             return `
                                 <article class="machine-part-history-card">
                                     <div class="machine-part-history-top">
@@ -475,7 +479,8 @@
                                     </div>
                                     <div class="machine-part-history-title">${this.escapeHtml(this.getHistoryDisplayText(h))}</div>
                                     <div class="machine-part-history-meta">
-                                        <span>使用数: ${this.escapeHtml(p.count)}${this.escapeHtml(this.normalizeImportedPartUnit(p.unit))}</span>
+                                        <span>使用数: ${this.escapeHtml(p.count)}${this.escapeHtml(this.normalizeImportedPartUnit(p.unit))}${p.count === 0 ? '（使用実績の集計対象外）' : ''}</span>
+                                        ${p.name !== name || (p.model || '') !== model ? `<span>登録名: ${this.escapeHtml(p.name)} ${this.escapeHtml(p.model || '')}</span>` : ''}
                                         ${h.workTime ? `<span>作業時間: ${this.escapeHtml(h.workTime)}分</span>` : ''}
                                     </div>
                                     ${h.cause || h.notes ? `
@@ -512,7 +517,7 @@
         const templates = [];
         (store.activeData.tasks || []).forEach(task => {
             if (!task || task.deleted || !task.content) return;
-            if (store.isMaintenanceTaskArchived(task.id)) return;
+            if (store.isMaintenanceTaskArchived(task.id, task)) return;
             const sourceMachine = machineById.get(String(task.machineId));
             if (machine?.category && sourceMachine?.category && sourceMachine.category !== machine.category) return;
             const periodDays = parseInt(task.periodDays) || 0;
@@ -788,17 +793,8 @@
                     <div class="form-group">
                         <label for="s-workers">作業者 (カンマ・読点で複数登録) <span style="color:var(--danger)">*</span></label>
                         <input type="text" id="s-workers" placeholder="例: 田中, 鈴木" list="list-workers" style="border:2px solid var(--primary);" required>
-                        <div style="display:flex; flex-wrap:wrap; gap:6px; margin-top:8px;">
-                            ${store.getWorkers().filter(w => !(store.activeData.archivedSuggestions?.workers || []).includes(w)).map(w => `
-                                <div class="suggestion-badge" style="background:#f8fafc; color:#0369a1; border:1px solid #cbd5e1; font-weight:700; display:inline-flex; align-items:stretch; padding:0; overflow:hidden;">
-                                    <button type="button" style="background:none; border:none; padding:4px 8px; font-size:inherit; color:inherit; cursor:pointer; font-weight:inherit;" onclick="app.addWorkerToInput('${w}', 's-workers')">
-                                        <i class="fa-solid fa-user-plus" style="margin-right:2px; font-size:0.65rem;"></i> ${String(w).replace(/</g, "&lt;")}
-                                    </button>
-                                    <button type="button" style="background:none; border:none; border-left:1px solid #cbd5e1; padding:0 6px; color:#94a3b8; cursor:pointer;" onclick="app.removeSuggestion('workers', '${w.replace(/'/g, "\\'")}', this.parentElement)" title="今後サジェストしない">
-                                        <i class="fa-solid fa-xmark"></i>
-                                    </button>
-                                </div>
-                            `).join('')}
+                        <div data-worker-input="s-workers" style="display:flex; flex-wrap:wrap; gap:6px; margin-top:8px;">
+                            ${this.getWorkerSuggestionButtonsHtml()}
                         </div>
                     </div>
 
@@ -950,20 +946,52 @@
         }
     }
 
+    getWorkerInputSuggestions() {
+        const hidden = new Set(store.activeData.archivedSuggestions?.workers || []);
+        return store.getWorkers().filter(name => !hidden.has(name));
+    }
+
+    getWorkerSuggestionButtonsHtml(names = this.getWorkerInputSuggestions()) {
+        return names.map(w => `
+            <div class="suggestion-badge" data-worker="${this.escapeHtml(w)}" style="background:#f8fafc; color:#0369a1; border:1px solid #cbd5e1; font-weight:700; display:inline-flex; align-items:stretch; padding:0; overflow:hidden;">
+                <button type="button" style="background:none; border:none; padding:4px 8px; font-size:inherit; color:inherit; cursor:pointer; font-weight:inherit;" onclick="app.addWorkerToInput(this.parentElement.dataset.worker, this.closest('[data-worker-input]').dataset.workerInput)">
+                    <i class="fa-solid fa-user-plus" style="margin-right:2px; font-size:0.65rem;"></i> ${this.escapeHtml(w)}
+                </button>
+                <button type="button" style="background:none; border:none; border-left:1px solid #cbd5e1; padding:0 6px; color:#94a3b8; cursor:pointer;" onclick="app.removeSuggestion('workers', this.parentElement.dataset.worker, this.parentElement)" title="今後サジェストしない">
+                    <i class="fa-solid fa-xmark"></i>
+                </button>
+            </div>
+        `).join('');
+    }
+
+    updateWorkerSuggestionList() {
+        const names = this.getWorkerInputSuggestions();
+        const list = document.getElementById('list-workers');
+        if (list) list.innerHTML = names.map(name => `<option value="${this.escapeHtml(name)}">`).join('');
+        for (const group of document.querySelectorAll('[data-worker-input]')) group.innerHTML = this.getWorkerSuggestionButtonsHtml(names);
+    }
+
+    async setSuggestionHidden(kind, value, hidden) {
+        const department = store.data.currentDepartmentId;
+        try {
+            await store.runAtomicSaveBatch(() => {
+                if (store.data.currentDepartmentId !== department) throw new Error('操作した部署を開き直してください。');
+                if ((store.activeData.archivedSuggestions?.[kind] || []).includes(value) !== hidden) {
+                    store.toggleArchivedSuggestion(kind, value);
+                }
+                if (kind === 'workers') this.updateWorkerSuggestionList();
+            });
+        } catch (error) {
+            if (kind === 'workers' && store.data.currentDepartmentId === department) this.updateWorkerSuggestionList();
+            this.showToast(`候補の表示設定を保存できませんでした。${error.message}`, 'error');
+            return false;
+        }
+        if (store.data.currentDepartmentId !== department) return false;
+        return true;
+    }
+
     async removeSuggestion(kind, value, btnElement) {
-        if (!store.activeData.archivedSuggestions) {
-            store.activeData.archivedSuggestions = { errorNo: [], content: [], cause: [], notes: [], workers: [], partName: [], partModel: [] };
-        }
-        if (!store.activeData.archivedSuggestions[kind]) {
-            store.activeData.archivedSuggestions[kind] = [];
-        }
-        if (!store.activeData.archivedSuggestions[kind].includes(value)) {
-            store.activeData.archivedSuggestions[kind].push(value);
-            await store.save(); // Store to IDB
-        }
-        if (btnElement) {
-            btnElement.remove(); // Remove badge from display immediately
-        }
+        if (await this.setSuggestionHidden(kind, value, true)) btnElement?.remove();
     }
 
     addWorkerToInput(workerName, inputId) {
@@ -980,9 +1008,9 @@
     copyLastSuddenRecord(isEdit = false) {
         const prefix = isEdit ? 'e-' : 's-';
         const machineId = document.getElementById(`${prefix}machine-id`)?.value;
-        const currentId = document.getElementById('e-h-id')?.value;
+        const currentId = isEdit ? document.getElementById('e-h-id')?.value : '';
         if (!machineId || machineId === 'NEW_MACHINE') return;
-        const history = (store.activeData.history || []).filter(h => h.machineId === machineId && h.id !== currentId && !h.isManualGuide)
+        const history = (store.activeData.history || []).filter(h => String(h.machineId) === machineId && String(h.id) !== currentId && !h.isManualGuide)
             .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
         this.showRecordReuseChoice(history.find(h => h.isSudden) || history[0], prefix);
     }
@@ -1043,24 +1071,26 @@
     }
 
     getHistoryAssistCandidates(machineId, symptomText = '', currentId = '') {
+        machineId = String(machineId ?? '');
         if (!machineId || machineId === 'NEW_MACHINE') return { candidates: [], recurrence: null, recurrenceGroups: [] };
         const machines = store.getMachines(true);
         const machine = machines.find(m => String(m.id) === String(machineId));
         const excludedIds = this.getRecurrenceExcludedIds();
-        const model = MaintenanceApp.toHalfWidthLower(machine?.model || '');
+        const model = MaintenanceStore.machineModelKey(machine?.model);
         const normalize = (value = '') => MaintenanceApp.toHalfWidthLower(String(value || '')).replace(/\s+/g, ' ').trim();
         const symptom = normalize(symptomText);
         const terms = symptom.split(/[、。・,.\s\[\]（）()]+/).filter(word => word.length >= 2);
         const troubleHistory = (store.activeData.history || [])
             .filter(h => String(h.id) !== String(currentId))
             .filter(h => !excludedIds.has(String(h.id)))
+            .filter(h => model || String(h.machineId) === machineId)
             .filter(h => !h.isManualGuide)
             .filter(h => !this.isPlannedHistory(h) || h.recurrenceGroup?.groupId)
             .map(h => {
                 const m = machines.find(mm => String(mm.id) === String(h.machineId));
                 const text = normalize(`${this.getHistoryDisplayText(h)} ${h.errorContent || ''} ${h.cause || ''} ${h.notes || ''} ${h.errorNo || ''}`);
                 const sameMachine = String(h.machineId) === String(machineId);
-                const sameModel = model && MaintenanceApp.toHalfWidthLower(m?.model || '') === model;
+                const sameModel = model && MaintenanceStore.machineModelKey(m?.model) === model;
                 let score = sameMachine ? 45 : (sameModel ? 24 : 0);
                 if (symptom && normalize(this.getHistoryDisplayText(h)) === symptom) score += 50;
                 if (symptom && text.includes(symptom)) score += 28;
@@ -1417,10 +1447,6 @@
             const latestMs = latestDate ? new Date(latestDate).getTime() : NaN;
             const spanDays = Number.isFinite(firstMs) && Number.isFinite(latestMs) ? Math.max(0, Math.round((latestMs - firstMs) / 86400000)) : 0;
             const avgIntervalDays = histories.length >= 2 ? Math.max(1, Math.round(spanDays / (histories.length - 1))) : null;
-            const recent90Count = histories.filter(h => {
-                const ms = h.date ? new Date(h.date).getTime() : NaN;
-                return Number.isFinite(ms) && (Date.now() - ms) <= 90 * 86400000;
-            }).length;
             const monthlyRate = spanDays > 0 ? (histories.length / Math.max(1, spanDays / 30)) : histories.length;
             const frequencyLabel = histories.length >= 2
                 ? `約${avgIntervalDays}日に1回`
@@ -1435,7 +1461,7 @@
                 latestDate: latestDate || '',
                 spanDays,
                 avgIntervalDays,
-                recent90Count,
+                recent90Count: this.countRecentRecurrences(histories),
                 monthlyRate,
                 frequencyLabel,
                 latestId: latest?.id || '',
@@ -1501,57 +1527,59 @@
     }
 
     onSuddenMachineChange(mId, isEdit = false, keepHistoryFields = false) {
+        mId = String(mId ?? '');
         if (isEdit) this.updateHistoryScheduleChoices();
         else this.toggleNewMachineFields(mId);
         this.updateRelatedGuides(mId); // Update Related Guides Qucik Access
         const prefix = isEdit ? 'e-' : 's-';
         const currentId = isEdit ? (document.getElementById('e-h-id')?.value || '') : '';
-        this.updateHistorySmartAssist(prefix, isEdit, currentId);
-        
+        const history = store.activeData.history || [];
+        const machines = store.getMachines(true);
+        const hasSelection = mId !== '' && mId !== 'NEW_MACHINE';
+        const machine = hasSelection ? machines.find(m => String(m.id) === mId) : null;
+
         // Show/Hide "Copy Last Record" button
         const copySection = document.getElementById(`${prefix}copy-last-section`);
         if (copySection) {
-            const hasHistory = store.activeData.history.some(h => h.machineId === mId);
-            copySection.style.display = (mId && mId !== 'NEW_MACHINE' && hasHistory) ? 'block' : 'none';
+            const hasHistory = hasSelection && history.some(h => String(h.machineId) === mId && String(h.id) !== currentId && !h.isManualGuide);
+            copySection.style.display = hasHistory ? 'block' : 'none';
         }
 
-        if (!mId || mId === 'NEW_MACHINE') return;
-
-        const machine = store.getMachines(true).find(m => String(m.id) === String(mId));
-        if (!machine) return;
-
         // Auto-inherit machine category: Prioritize Master, then fallback to last record
-        let inheritCat = machine.category;
-        if (!inheritCat) {
-            const lastRec = (store.activeData.history || [])
-                .filter(h => h.machineId === mId && h.machineCategory)
+        let inheritCat = machine?.category;
+        if (machine && !inheritCat) {
+            const lastRec = history
+                .filter(h => String(h.machineId) === mId && h.machineCategory)
                 .sort((a,b) => new Date(b.date) - new Date(a.date))[0];
             if (lastRec) inheritCat = lastRec.machineCategory;
         }
         
-        if (inheritCat) {
-            const catSelect = document.getElementById(`${prefix}machine-category`);
-            if (catSelect && (!keepHistoryFields || !catSelect.value)) {
-                catSelect.value = inheritCat;
-            }
+        const catSelect = document.getElementById(`${prefix}machine-category`);
+        if (isEdit && catSelect) {
+            const original = history.find(record => String(record.id) === currentId);
+            const keepUnclassified = !!original && String(original.machineId ?? '') === mId && !original.machineCategory && !inheritCat;
+            catSelect.required = !keepUnclassified;
+            catSelect.options[0].textContent = keepUnclassified ? '未分類（記録時のまま）' : '-- 選択してください --';
+            const marker = document.getElementById('e-machine-category-required');
+            if (marker) marker.hidden = keepUnclassified;
+        }
+        if (inheritCat && catSelect && (!keepHistoryFields || !catSelect.value)) {
+            if (![...catSelect.options].some(option => option.value === inheritCat)) catSelect.add(new Option(inheritCat, inheritCat));
+            catSelect.value = inheritCat;
         }
 
         // Auto-inherit lineNo
-        if (machine.lineNo) {
+        if (machine?.lineNo) {
             const lineSelect = document.getElementById(`${prefix}line-no`);
             if (lineSelect && (!keepHistoryFields || !lineSelect.value)) {
                 lineSelect.value = machine.lineNo;
             }
         }
 
-        const model = MaintenanceApp.toHalfWidthLower(machine.model || '');
-        const history = store.activeData.history || [];
-
-        // Filter history for SAME model
-        const modelHistory = history.filter(h => {
-            const m = store.getMachines(true).find(mm => mm.id === h.machineId);
-            return m && MaintenanceApp.toHalfWidthLower(m.model || '') === model;
-        });
+        const relatedIds = store.getOtherSameModelMachineIds(machine, machines);
+        if (hasSelection) relatedIds.add(mId);
+        const modelHistory = history.filter(h => relatedIds.has(String(h.machineId)));
+        const scopeLabel = MaintenanceStore.machineModelKey(machine?.model) ? '同一型式' : 'この設備';
 
         const getUnique = (list, kind) => {
             const archived = (store.activeData.archivedSuggestions && store.activeData.archivedSuggestions[kind]) || [];
@@ -1580,16 +1608,16 @@
                 const kind = targetId.replace(/^[se]-/, '').replace(/-([a-z])/g, g => g[1].toUpperCase()); // e.g. "error-no" -> "errorNo"
                 el.innerHTML = `
                     <div style="font-size:0.65rem; color:var(--text-light); margin:6px 0 4px 0; font-weight:700;">
-                        <i class="fa-solid fa-clock-rotate-left"></i> 過去の記録 (同一型式):
+                        <i class="fa-solid fa-clock-rotate-left"></i> 過去の記録（${scopeLabel}）
                     </div>
                     <div style="display:flex; flex-wrap:wrap; gap:4px;">
                         ${rankedVals.slice(0, 10).map(v => `
-                            <div class="suggestion-badge" style="display:inline-flex; align-items:stretch; padding:0; overflow:hidden;">
-                                <button type="button" style="background:none; border:none; padding:4px 8px; font-size:inherit; color:inherit; cursor:pointer;" onclick="const t=document.getElementById('${targetId}'); t.value='${v.replace(/'/g, "\\'")}'; app.markHistoryAssistCopiedField(t); app.autoResizeTextarea(t); t.dispatchEvent(new Event('input', { bubbles: true })); t.focus();">
-                                    ${String(v).replace(/</g, "&lt;")}
+                            <div class="suggestion-badge" data-value="${this.escapeHtml(v)}" style="display:inline-flex; align-items:stretch; padding:0; overflow:hidden;">
+                                <button type="button" style="background:none; border:none; padding:4px 8px; font-size:inherit; color:inherit; cursor:pointer;" onclick="const t=document.getElementById('${targetId}'); t.value=this.parentElement.dataset.value; app.markHistoryAssistCopiedField(t); app.autoResizeTextarea(t); t.dispatchEvent(new Event('input', { bubbles: true })); t.focus();">
+                                    ${this.escapeHtml(v)}
                                     ${counts[v] ? `<span class="suggestion-count">過去${counts[v]}件</span>` : ''}
                                 </button>
-                                <button type="button" style="background:none; border:none; border-left:1px solid rgba(0,0,0,0.1); padding:0 6px; color:#94a3b8; cursor:pointer;" onclick="app.removeSuggestion('${kind}', '${v.replace(/'/g, "\\'")}', this.parentElement)" title="今後サジェストしない">
+                                <button type="button" style="background:none; border:none; border-left:1px solid rgba(0,0,0,0.1); padding:0 6px; color:#94a3b8; cursor:pointer;" onclick="app.removeSuggestion('${kind}', this.parentElement.dataset.value, this.parentElement)" title="今後サジェストしない">
                                     <i class="fa-solid fa-xmark"></i>
                                 </button>
                             </div>
@@ -1598,7 +1626,7 @@
                 `;
             } else {
                 // Datalist style
-                el.innerHTML = rankedVals.map(v => `<option value="${v}">`).join('');
+                el.innerHTML = rankedVals.map(v => `<option value="${this.escapeHtml(v)}"></option>`).join('');
             }
         };
 
@@ -1659,8 +1687,9 @@
         if (!record) { select.replaceChildren(); return; }
         const machineId = document.getElementById('e-machine-id').value;
         const tasks = store.activeData.tasks || [];
-        const original = tasks.find(t => String(t.id) === String(record.taskId));
-        const keepOriginal = record.taskId && String(record.machineId ?? '') === machineId && this.matchesScheduledTaskMachine(original, machineId);
+        const original = this.findScheduledTask(record.taskId, record.machineId);
+        const hasTask = record.taskId != null && record.taskId !== '';
+        const keepOriginal = hasTask && String(record.machineId ?? '') === machineId && this.matchesScheduledTaskMachine(original, machineId);
         select.replaceChildren();
         const prompt = new Option('完了にする予定を選択してください', '');
         prompt.disabled = true;
@@ -1678,7 +1707,7 @@
             if (keepOriginal && task === original) option.selected = true;
         }
         if (keepOriginal && !original) select.selectedIndex = 2;
-        else if (!keepOriginal) select.selectedIndex = record.taskId ? 0 : 1;
+        else if (!keepOriginal) select.selectedIndex = hasTask ? 0 : 1;
         const dateField = document.getElementById('e-scheduled-date');
         dateField.value = this.getHistoryScheduledDate(record, original);
         this.updateHistoryScheduleFields();
@@ -1700,7 +1729,7 @@
             input.disabled = true;
             return;
         }
-        const task = (store.activeData.tasks || []).find(t => String(t.id) === select.value);
+        const task = this.findScheduledTask(select.value, document.getElementById('e-machine-id').value);
         const sameTask = linked && String(original.taskId) === select.value && this.matchesScheduledTaskMachine(task, original.machineId);
         document.getElementById('e-scheduled-date-fields').hidden = !linked;
         input.disabled = !linked || !task;
@@ -1712,11 +1741,12 @@
     }
 
     getEditedHistorySchedule(record, machineId, taskId, plannedDate, workDate) {
-        if (!taskId) return { taskId: undefined, scheduledDate: undefined,
+        if (taskId == null || taskId === '') return { taskId: undefined, scheduledDate: undefined,
             ...(record.scheduledPeriodDays != null ? { scheduledPeriodDays: undefined } : {}), ...(record.skillKey ? { skillKey: undefined } : {}) };
-        const task = (store.activeData.tasks || []).find(t => String(t.id) === String(taskId));
+        const task = this.findScheduledTask(taskId, machineId);
+        const previousMachine = String(record.machineId ?? '');
         const sameTask = String(record.taskId) === String(taskId) && this.matchesScheduledTaskMachine(task, record.machineId)
-            && this.matchesScheduledTaskMachine(task, machineId) && (!record.machineId || String(record.machineId) === machineId);
+            && this.matchesScheduledTaskMachine(task, machineId) && (!previousMachine || !String(machineId ?? '') || previousMachine === String(machineId));
         if (!sameTask && (!task || String(task.machineId) !== machineId || !this.isCalendarTaskVisible(task))) {
             throw new Error('選択した機械の点検予定を選び直してください。');
         }
@@ -1766,7 +1796,7 @@
         const select = editing && document.getElementById('e-task-id');
         const taskId = select ? (select.selectedOptions[0]?.dataset.unlinked ? null : select.value)
             : editing ? original?.taskId : document.getElementById('c-task-id')?.value;
-        const task = (store.activeData.tasks || []).find(t => String(t.id) === String(taskId));
+        const task = this.findScheduledTask(taskId, document.getElementById(editing ? 'e-machine-id' : 'c-machine-id')?.value);
         const date = document.getElementById(editing ? 'e-scheduled-date' : 'c-scheduled-date')?.value;
         const record = this.getConflictingScheduledCompletion(task, date, original);
         this.renderScheduledCompletionNotice(record, date);
@@ -1806,28 +1836,70 @@
         if (!task) return [];
         return (store.activeData.history || []).filter(record => !record.isSudden && !record.isManualGuide
             && record.taskId != null && String(record.taskId) === String(task.id)
-            && (!record.machineId || String(record.machineId) === String(task.machineId)))
+            && (record.machineId == null || record.machineId === '' || String(record.machineId) === String(task.machineId)))
             .sort((a, b) => String(b.date || '').localeCompare(String(a.date || ''))
                 || String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
     }
 
-    openCompletionForm(taskId, dateStr, workDate = '') {
+    bindCompletionHistoryFields(taskHistory) {
+        const dateField = document.getElementById('c-date');
+        if (!dateField) return;
+        const form = dateField.form;
+        const occurrence = form.elements.namedItem('c-occurrence');
+        const previousParts = form.querySelector('#c-previous-parts');
+        let lastParts = [];
+
+        const refresh = () => {
+            const date = dateField.value;
+            if (date && dateField.dataset.occurrenceManual !== 'true') {
+                const doneBefore = taskHistory.some(record => record.date && record.date < date);
+                occurrence.value = doneBefore ? 'recurrence' : 'first';
+            }
+            const previous = taskHistory.find(record => record.date && record.date <= date);
+            lastParts = (previous?.replacedParts || []).filter(part => part?.name && !store.isPartRetired(part.name, part.model));
+            previousParts.classList.toggle('hidden', !lastParts.length);
+            previousParts.innerHTML = lastParts.length ? `
+                <span>前回（${this.escapeHtml(previous.date)}）の使用部品</span>
+                ${lastParts.map((part, index) => `<button type="button" class="secondary-btn" data-part-index="${index}">${this.escapeHtml(part.name)}${part.model ? ' [' + this.escapeHtml(part.model) + ']' : ''} を追加</button>`).join('')}
+            ` : '';
+        };
+        const rememberChoice = event => {
+            if (event.target.name === 'c-occurrence') dateField.dataset.occurrenceManual = 'true';
+        };
+        form.addEventListener('click', rememberChoice);
+        form.addEventListener('change', rememberChoice);
+        dateField.addEventListener('input', refresh);
+        dateField.addEventListener('change', refresh);
+        previousParts.addEventListener('click', event => {
+            const choice = event.target.closest('button[data-part-index]');
+            if (!choice) return;
+            const part = lastParts[Number(choice.dataset.partIndex)];
+            const rows = form.querySelector('#s-parts-container');
+            const existing = [...rows.querySelectorAll('.part-row')].find(row => row.querySelector('.p-name').value === part.name
+                && row.querySelector('.p-model').value === (part.model || ''));
+            if (!existing) this.addPartRow(part, true);
+            (existing || rows.lastElementChild)?.querySelector('.p-count')?.focus();
+        });
+        refresh();
+    }
+
+    openCompletionFormFromList(taskId, scheduledDate, machineId) {
+        const today = this.getLocalDateString();
+        return this.openCompletionForm(taskId, scheduledDate, scheduledDate < today ? today : scheduledDate, machineId);
+    }
+
+    openCompletionForm(taskId, dateStr, workDate = '', machineId) {
         const departmentId = store.data?.currentDepartmentId;
-        const task = store.activeData.tasks.find(t => String(t.id) === String(taskId));
+        const task = this.findScheduledTask(taskId, machineId);
         const machine = task && store.getMachines(true).find(m => String(m.id) === String(task.machineId));
         if (machine?.deleted) return alert('この装置はアーカイブ済みです。復元してから完了報告を登録してください。');
         if (!task || !this.isCalendarTaskVisible(task, machine || null)) return alert('対象の予定が見つかりません。');
         if (!task.startDate && !this.getTaskScheduleSegments(task).length) return alert('日程未定の点検です。機械の編集で開始日を登録してください。');
         const plannedDate = dateStr || task.startDate || this.getLocalDateString();
 
-        const taskHistory = this.getCompletionHistory(task);
-        const isDoneBefore = taskHistory.length > 0;
-        const previous = taskHistory.find(record => record.date && record.date <= (workDate || plannedDate));
-        const lastParts = (previous?.replacedParts || []).filter(part => part?.name && !store.isPartRetired(part.name, part.model));
-        
         // Find latest machine category for this machine to inherit
         const lastMachineCategoryRecord = store.activeData.history
-            .filter(h => h.machineId === task.machineId && h.machineCategory)
+            .filter(h => String(h.machineId) === String(task.machineId) && h.machineCategory)
             .sort((a,b) => new Date(b.date) - new Date(a.date))[0];
         const lastMachineCategory = lastMachineCategoryRecord ? lastMachineCategoryRecord.machineCategory : '';
 
@@ -1911,10 +1983,10 @@
                         <div id="c-occurrence-label" class="form-group-label">対応種別 <span style="font-size:0.7rem; color:var(--text-light); font-weight:400;">※「初回」のみスキルマップの集計対象になります</span></div>
                         <div role="group" aria-labelledby="c-occurrence-label" style="display:flex; gap:16px; background:var(--background); padding:10px; border-radius:8px; border:1px solid var(--border);">
                             <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
-                                <input type="radio" name="c-occurrence" value="first" ${!isDoneBefore ? 'checked' : ''} style="width:auto;"> <span style="font-weight:800; color:var(--primary);">初回対応 (技術習得)</span>
+                                <input type="radio" name="c-occurrence" value="first" checked style="width:auto;"> <span style="font-weight:800; color:var(--primary);">初回対応 (技術習得)</span>
                             </label>
                             <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
-                                <input type="radio" name="c-occurrence" value="recurrence" ${isDoneBefore ? 'checked' : ''} style="width:auto;"> <span style="font-weight:800; color:var(--text-light);">再発・繰り返し</span>
+                                <input type="radio" name="c-occurrence" value="recurrence" style="width:auto;"> <span style="font-weight:800; color:var(--text-light);">再発・繰り返し</span>
                             </label>
                         </div>
                     </div>
@@ -1925,26 +1997,12 @@
                             <button type="button" class="secondary-btn" style="padding:4px 10px; font-size:0.75rem;" onclick="app.addPartRow(null, true)"><i class="fa-solid fa-plus"></i> 追加</button>
                         </div>
                         <div id="s-parts-container" style="display:flex; flex-direction:column; gap:8px;"></div>
-                        ${lastParts.length > 0 ? `
-                            <div id="c-previous-parts" class="workspace-toolbar">
-                                <span>前回（${this.escapeHtml(previous.date)}）の使用部品</span>
-                                ${lastParts.map((part, index) => `<button type="button" class="secondary-btn" data-part-index="${index}">${this.escapeHtml(part.name)}${part.model ? ' [' + this.escapeHtml(part.model) + ']' : ''} を追加</button>`).join('')}
-                            </div>
-                        ` : ''}
+                        <div id="c-previous-parts" class="workspace-toolbar hidden"></div>
                     </div>
                 </form>
             `;
 
-            document.getElementById('c-previous-parts')?.addEventListener('click', event => {
-                const choice = event.target.closest('button[data-part-index]');
-                if (!choice) return;
-                const part = lastParts[Number(choice.dataset.partIndex)];
-                const rows = document.getElementById('s-parts-container');
-                const existing = [...rows.querySelectorAll('.part-row')].find(row => row.querySelector('.p-name').value === part.name
-                    && row.querySelector('.p-model').value === (part.model || ''));
-                if (!existing) this.addPartRow(part, true);
-                (existing || rows.lastElementChild)?.querySelector('.p-count')?.focus();
-            });
+            this.bindCompletionHistoryFields(this.getCompletionHistory(task));
 
             const footer = document.querySelector('.modal-footer');
             if (footer && this.getTaskScheduleSegments(task).some(segment => segment.periodDays <= 0)) {
@@ -1954,16 +2012,16 @@
                 cancel.className = 'danger-btn hidden';
                 cancel.style.marginRight = 'auto';
                 cancel.textContent = task.deleted ? '残っている予定を取り消す' : 'この予定を削除';
-                cancel.onclick = () => this.deleteOneOffMaintenanceFromCompletion(task.id, document.getElementById('c-scheduled-date').value, departmentId);
+                cancel.onclick = () => this.deleteOneOffMaintenanceFromCompletion(task.id, document.getElementById('c-scheduled-date').value, departmentId, task.machineId);
                 footer.prepend(cancel);
             }
             this.updateScheduledCompletionNotice();
         });
     }
 
-    async deleteOneOffMaintenanceFromCompletion(taskId, date, departmentId = store.data?.currentDepartmentId) {
+    async deleteOneOffMaintenanceFromCompletion(taskId, date, departmentId = store.data?.currentDepartmentId, machineId) {
         if (this._oneOffDeleteInProgress || departmentId !== store.data?.currentDepartmentId) return;
-        const task = store.activeData.tasks.find(item => String(item.id) === String(taskId));
+        const task = this.findScheduledTask(taskId, machineId);
         if (!task || !this.isOneOffOccurrence(task, date)) return;
         if (!confirm(`${date} の単発予定「${task.content}」を取り消しますか？`)) return;
 
@@ -1971,13 +2029,13 @@
         this._oneOffDeleteInProgress = true;
         try {
             await store.runAtomicSaveBatch(() => {
-                const current = store.activeData.tasks.find(item => String(item.id) === String(taskId));
+                const current = this.findScheduledTask(taskId, task.machineId);
                 if (departmentId !== store.data?.currentDepartmentId || this._modalSnapshotVersion !== version || !current
                     || !this.isCalendarTaskVisible(current) || !this.isOneOffOccurrence(current, date) || this.findScheduledTaskCompletion(current, date)) {
                     throw new Error('対象の予定が変更されたか、すでに完了しています。カレンダーで確認してください。');
                 }
                 if (current.startDate === date && Number(current.periodDays || 0) <= 0 && this.isLoneOneOffOccurrence(current, date)) {
-                    store.hardDeleteMaintenanceTask(current.id);
+                    store.hardDeleteMaintenanceTask(current.id, current.machineId);
                 } else {
                     this.removeOneOffScheduleDate(current, date);
                 }
@@ -2288,10 +2346,11 @@
     }
 
     normalizeGuidePhoto(photo) {
-        if (typeof photo === 'string') return { src: photo, marks: [] };
-        if (photo?.source === 'photoManagerVideo' || photo?.videoId) {
-            const videoId = String(photo.videoId || photo.id || '');
-            const video = this.getPhotoManagerVideo?.(videoId);
+        if (typeof photo === 'string') return { src: photo, marks: [], printSize: 72 };
+        if (photo?.source === 'photoManagerVideo' || String(photo?.videoId ?? '')) {
+            const videoId = String(photo.videoId ?? '') || String(photo.id ?? '');
+            const video = this.getPhotoManagerVideo ? this.getPhotoManagerVideo(videoId)
+                : store.activeData.photoManagerVideos?.find(item => String(item.id) === videoId);
             return {
                 src: '',
                 source: 'photoManagerVideo',
@@ -2305,12 +2364,58 @@
         return {
             src: photo?.src || photo?.url || photo?.data || '',
             marks: Array.isArray(photo?.marks) ? photo.marks : [],
+            ...(photo?.attachmentKey ? { attachmentKey: photo.attachmentKey } : {}),
+            ...(photo?.globalMarks?.length ? { globalMarks: photo.globalMarks } : {}),
             printSize: Math.max(20, Math.min(100, Number(photo?.printSize) || 72))
         };
     }
 
     getGuidePhotoSrc(photo) {
         return this.normalizeGuidePhoto(photo).src;
+    }
+
+    getGuidePhotoAttachmentKey(photo, index) {
+        // Existing photo-manager annotations use the original slot and source hash.
+        return photo?.attachmentKey || `${index}|${this.hashPhotoManagerSrc(this.getGuidePhotoSrc(photo))}`;
+    }
+
+    getGuidePhotoManagerId(recordId, photo, index) {
+        return `guide|${String(recordId).replaceAll('|', '_')}|${this.getGuidePhotoAttachmentKey(photo, index)}`;
+    }
+
+    getGuidePhotoRenderItem(photo, recordId, index, department = store.activeData) {
+        const normalized = this.normalizeGuidePhoto(photo);
+        const id = recordId != null && normalized.src ? this.getGuidePhotoManagerId(recordId, normalized, index) : '';
+        return {
+            ...normalized, source: 'guide',
+            managerMarks: department.photoManagerOverlays?.[id] || [],
+            managerGlobalMarks: department.photoManagerEditorGlobals?.[id] || []
+        };
+    }
+
+    guidePhotoHasAnnotations(item) {
+        return !!(item.marks?.length || item.globalMarks?.length || item.managerMarks?.length || item.managerGlobalMarks?.length);
+    }
+
+    spliceGuidePhotos(guide, index, deleteCount, ...added) {
+        const photos = guide.photos || [];
+        const previousCount = photos.length;
+        // Pin legacy identities before their slots move, including duplicate images.
+        const next = photos.map((photo, i) => {
+            if (i < index || photo?.attachmentKey || !this.getGuidePhotoSrc(photo)) return photo;
+            return { ...(typeof photo === 'string' ? { src: photo } : photo), attachmentKey: this.getGuidePhotoAttachmentKey(photo, i) };
+        });
+        next.splice(index, deleteCount, ...added);
+        guide.photos = next;
+        const renumber = (token, digits) => {
+            const number = Number(digits);
+            if (number <= index || number > previousCount) return token;
+            if (number <= index + deleteCount) return '（写真削除済み）';
+            return `[[写真${number - deleteCount + added.length}]]`;
+        };
+        const tokens = /\[\[写真(\d+)\]\]/g;
+        if (typeof guide.text === 'string') guide.text = guide.text.replace(tokens, renumber);
+        if (typeof guide.html === 'string') guide.html = this.joinGuidePhotoTokenMarkup(guide.html).replace(tokens, renumber);
     }
 
     getGuideImageCompressionPreset() {
@@ -2384,6 +2489,61 @@
         };
     }
 
+    async prepareGuidePhotoFromManagerItem(item) {
+        const result = item.src.startsWith('blob:')
+            ? await this.prepareGuidePhotoFromFile(await (await fetch(item.src)).blob())
+            : { photo: this.normalizeGuidePhoto(item.src) };
+        if (!this.guidePhotoHasAnnotations(item)) return result;
+
+        // Blank compositions already have their own drawing in the saved image.
+        // Copy only the separate annotation layers that the photo manager would render.
+        const copyLayer = marks => {
+            if (!marks?.length) return [];
+            const copied = store.cloneStoredData(this.expandShiftPhotoCompareMarkImageRefs(marks));
+            if (item.source !== 'guide') {
+                for (const mark of copied) {
+                    if (!(Number(mark.wrapWidth) > 0)) mark.wrapWidth = 1000;
+                    if (!(Number(mark.wrapHeight) > 0)) mark.wrapHeight = 840;
+                }
+            }
+            return copied;
+        };
+        const nativeMarks = copyLayer(item.marks);
+        result.managerMarks = copyLayer(item.managerMarks);
+        if (item.source === 'library') result.managerMarks = nativeMarks.concat(result.managerMarks);
+        else result.photo.marks = nativeMarks;
+        result.managerGlobalMarks = copyLayer(item.managerGlobalMarks);
+        if (item.globalMarks?.length) {
+            if (item.source === 'shift') {
+                await window.maintenanceLazyFeatures?.loadNotebook?.();
+                const img = await this.loadPhotoManagerImage(item.src);
+                const marks = store.cloneStoredData(this.expandShiftPhotoCompareMarkImageRefs(item.globalMarks));
+                result.photo.globalMarks = marks.flatMap(mark => {
+                    const geometry = this.getPhotoManagerMarkGeometry(mark, img, item, true);
+                    if (!geometry) return [];
+                    const { layer, image } = geometry;
+                    // Preserve the selected photo's rectangle within its original notebook grid.
+                    mark.wrapWidth = layer.width;
+                    mark.wrapHeight = layer.height;
+                    mark.photoFrames = [{ index: 0, x: (image.left - layer.left) / layer.width, y: (image.top - layer.top) / layer.height,
+                        width: image.width / layer.width, height: image.height / layer.height }];
+                    for (const key of ['anchorPhotoIndex', 'mosaicPhotoIndex']) if (Number.isInteger(mark[key])) mark[key] = 0;
+                    return [mark];
+                });
+            } else result.photo.globalMarks = copyLayer(item.globalMarks);
+        }
+        return result;
+    }
+
+    createGuidePhotoAttachment(prepared, department, recordId) {
+        const photo = { ...prepared.photo, attachmentKey: store.generateId() };
+        const id = this.getGuidePhotoManagerId(recordId, photo);
+        // Keep photo-manager edits editable on this guide, independently of the source.
+        if (prepared.managerMarks?.length) (department.photoManagerOverlays ||= {})[id] = prepared.managerMarks;
+        if (prepared.managerGlobalMarks?.length) (department.photoManagerEditorGlobals ||= {})[id] = prepared.managerGlobalMarks;
+        return photo;
+    }
+
     async attachGuidePhotos(input, libraryItems = null) {
         const field = input.closest('#modal-container[data-modal-type="guide"]')?.querySelector('#g-h-id');
         const sources = libraryItems || Array.from(input.files || []);
@@ -2405,12 +2565,7 @@
         try {
             const results = [];
             for (const source of sources) {
-                if (libraryItems && !source.src.startsWith('blob:')) {
-                    results.push({ photo: this.normalizeGuidePhoto(source.src) });
-                } else {
-                    const file = libraryItems ? await (await fetch(source.src)).blob() : source;
-                    results.push(await this.prepareGuidePhotoFromFile(file));
-                }
+                results.push(libraryItems ? await this.prepareGuidePhotoFromManagerItem(source) : await this.prepareGuidePhotoFromFile(source));
             }
             await store.runAtomicSaveBatch(() => {
                 if (store.data.deptData[departmentId] !== department
@@ -2421,7 +2576,7 @@
                 if (current) latest = this.getGuideDraftFromModal(record, current);
                 record.guide = {
                     ...latest, updatedAt: new Date().toISOString(),
-                    photos: [...(latest.photos || []), ...results.map(result => result.photo)]
+                    photos: [...(latest.photos || []), ...results.map(result => this.createGuidePhotoAttachment(result, department, record.id))]
                 };
                 if (current) this._tempPhotos = record.guide.photos.slice();
             });
@@ -2477,6 +2632,101 @@
         });
     }
 
+    rotateGuidePhotoMarks(marks, size) {
+        const present = value => value != null && value !== '' && Number.isFinite(Number(value));
+        const turnAngle = angle => ((Number(angle) || 0) + 90) % 360;
+        const turnPoint = point => ({ ...point, x: 100 - Number(point.y), y: Number(point.x) });
+        return marks.map(mark => {
+            const next = {
+                ...mark, wrapWidth: Number(mark.wrapHeight) || size.height, wrapHeight: Number(mark.wrapWidth) || size.width,
+                x: 100 - (Number(mark.y) || 0), y: Number(mark.x) || 0
+            };
+            // Paths store their orientation in their vertices. Other marks rotate around their anchor.
+            if (!this.isShiftPhotoComparePointPathMode(mark.mode)) next.angle = turnAngle(mark.angle);
+            for (const [x, y] of [['imageX', 'imageY'], ['animationEndX', 'animationEndY'],
+                ['animationEndImageX', 'animationEndImageY'], ['regionCommentAnchorX', 'regionCommentAnchorY']]) {
+                if (present(mark[x]) && present(mark[y])) {
+                    next[x] = 100 - Number(mark[y]);
+                    next[y] = Number(mark[x]);
+                }
+            }
+            if (present(mark.animationEndAngle)) next.animationEndAngle = turnAngle(mark.animationEndAngle);
+            if (Number(mark.imageDisplayWidth) > 0) {
+                next.imageDisplayWidth = Number(mark.imageDisplayHeight) || mark.imageDisplayWidth * size.height / size.width;
+                next.imageDisplayHeight = Number(mark.imageDisplayWidth);
+            }
+            for (const field of ['points', 'freehandSourcePoints', 'imagePoints']) {
+                if (Array.isArray(mark[field])) next[field] = mark[field].map(turnPoint);
+            }
+            if (Array.isArray(mark.polylineRegionFills)) next.polylineRegionFills = mark.polylineRegionFills.map(fill =>
+                present(fill.centerX) && present(fill.centerY) ? { ...fill, centerX: 100 - fill.centerY, centerY: fill.centerX } : fill);
+            if (Array.isArray(mark.photoFrames)) next.photoFrames = mark.photoFrames.map(frame => ({
+                ...frame, x: 1 - frame.y - frame.height, y: frame.x, width: frame.height, height: frame.width
+            }));
+            return next;
+        });
+    }
+
+    async editGuidePhotoAttachment(field, index, photo, rotate = false) {
+        if (!field) return false;
+        const key = this.getGuidePhotoAttachmentKey(photo, index);
+        let previous, editor;
+        const isCurrent = () => field.isConnected && field.dataset.department === String(store.data.currentDepartmentId)
+            && field === document.querySelector('#modal-container[data-modal-type="guide"] #g-h-id');
+        try {
+            let compressed, size;
+            if (rotate) {
+                const [rotated, originalSize] = await Promise.all([
+                    MaintenanceStore.rotateImageBase64(photo.src, 90), this.getImageNaturalSize(photo.src)
+                ]);
+                compressed = await this.compressGuideImageDataUrl(rotated);
+                size = originalSize;
+            }
+            await store.runAtomicSaveBatch(() => {
+                const records = field.dataset.draft === 'true' ? store.activeData.manualGuideDrafts : store.activeData.history;
+                const record = records?.find(row => String(row.id) === field.value);
+                const current = this._tempPhotos?.[index];
+                if (!isCurrent() || !record || !current || current.src !== photo.src || current.videoId !== photo.videoId
+                    || this.getGuidePhotoAttachmentKey(current, index) !== key) throw new Error('選択した写真が変わりました。');
+                const guide = this.getGuideDraftFromModal(record, field);
+                editor = document.getElementById('g-text');
+                previous = { photos: this._tempPhotos, html: editor.innerHTML };
+                if (rotate) {
+                    const id = this.getGuidePhotoManagerId(record.id, current, index);
+                    const rotatedPhoto = { ...current, src: compressed.src, attachmentKey: key, marks: this.rotateGuidePhotoMarks(current.marks, size) };
+                    if (current.globalMarks?.length) rotatedPhoto.globalMarks = this.rotateGuidePhotoMarks(current.globalMarks, size);
+                    for (const layers of [store.activeData.photoManagerOverlays, store.activeData.photoManagerEditorGlobals]) {
+                        if (layers?.[id]?.length) layers[id] = this.rotateGuidePhotoMarks(layers[id], size);
+                    }
+                    guide.photos[index] = rotatedPhoto;
+                } else {
+                    this.spliceGuidePhotos(guide, index, 1);
+                    editor.innerHTML = guide.html;
+                    this._guideEditorRange = null;
+                }
+                record.guide = guide;
+                this._tempPhotos = guide.photos.slice();
+                this.renderGuidePhotoPreviews();
+            });
+            if (compressed) this.showGuideImageCompressionNotice([compressed]);
+            if (isCurrent()) {
+                if (field.dataset.draft === 'true') this.renderManualGuideDrafts();
+                else { this.renderHistory?.(); this.renderGuides?.(); }
+            }
+            return true;
+        } catch (error) {
+            if (isCurrent()) {
+                if (previous) {
+                    this._tempPhotos = previous.photos;
+                    editor.innerHTML = previous.html;
+                    this.renderGuidePhotoPreviews();
+                }
+                this.showToast?.(`写真の${rotate ? '回転' : '削除'}を保存できませんでした。${error.message}`, 'error');
+            }
+            return false;
+        }
+    }
+
     async renderGuidePhotoPreviews() {
         const previewContainer = document.getElementById('g-photo-previews');
         if (!previewContainer) return;
@@ -2491,13 +2741,10 @@
             `;
             previewContainer.appendChild(alignPanel);
         }
+        const field = document.getElementById('g-h-id');
         this._tempPhotos.forEach((photo, index) => {
             if (photo.source === 'photoManagerVideo' && photo.videoId) {
-                const videoDiv = this.createRegisteredVideoAttachmentPreview?.(photo, () => {
-                    this._tempPhotos.splice(index, 1);
-                    this.autoSaveGuideDraftFromModal();
-                    this.renderGuidePhotoPreviews();
-                }, 100);
+                const videoDiv = this.createRegisteredVideoAttachmentPreview?.(photo, () => this.editGuidePhotoAttachment(field, index, photo), 100);
                 if (videoDiv) {
                     videoDiv.classList.add('guide-photo-item', 'guide-video-item');
                     videoDiv.dataset.guidePhotoIndex = String(index);
@@ -2506,14 +2753,16 @@
                 return;
             }
             const div = document.createElement('div');
-            div.className = `guide-photo-item${photo.marks?.length ? ' has-photo-marks' : ''}`;
+            const renderItem = this.getGuidePhotoRenderItem(photo, field?.value, index);
+            const annotated = this.guidePhotoHasAnnotations(renderItem);
+            div.className = `guide-photo-item${annotated ? ' has-photo-marks' : ''}`;
             div.dataset.guidePhotoIndex = String(index);
             div.dataset.shiftPhotoMarks = JSON.stringify(photo.marks || []);
             div.style.position = 'relative';
             div.style.display = 'inline-block';
             div.innerHTML = `
                 <div class="img-box" style="width:100px; height:100px; border-radius:4px; overflow:hidden;" title="クリックして記号編集">
-                    <img src="${photo.src}" style="width:100%; height:100%; object-fit:contain; background:#f8fafc;">
+                    <img ${annotated ? '' : `src="${this.escapeHtml(photo.src)}"`} alt="写真${index + 1}" style="width:100%; height:100%; object-fit:contain; background:#f8fafc;">
                     <span class="shift-photo-mark-badge"><i class="fa-solid fa-pen"></i></span>
                 </div>
                 <label class="guide-photo-size-control">
@@ -2527,10 +2776,9 @@
                 <button type="button" class="close-btn" style="position:absolute; top:-5px; right:-5px; background:white; padding:2px; font-size:12px; z-index:1000; cursor:pointer;" title="削除">×</button>
             `;
             const previewImg = div.querySelector('.img-box img');
-            if (photo.marks?.length && typeof this.getGuidePrintablePhotoSrc === 'function') {
-                this.getGuidePrintablePhotoSrc(photo).then(src => {
-                    if (src && previewImg) previewImg.src = src;
-                });
+            if (annotated) {
+                this.getGuidePrintablePhotoSrc(renderItem).then(src => { previewImg.src = src; })
+                    .catch(() => { previewImg.alt = '注記付き写真を表示できませんでした'; });
             }
             div.querySelector('.guide-photo-size-control input').oninput = (e) => {
                 this._guidePhotoHeightsAligned = false;
@@ -2546,25 +2794,14 @@
                 e.stopPropagation();
                 this.insertGuidePhotoToken(index + 1);
             };
-            div.querySelector('.rotate-btn').onclick = async (e) => {
+            div.querySelector('.rotate-btn').onclick = e => {
                 e.stopPropagation();
-                try {
-                    const rotated = await MaintenanceStore.rotateImageBase64(photo.src, 90);
-                    const compressed = await this.compressGuideImageDataUrl(rotated);
-                    if (!div.closest('#modal-container[data-modal-type="guide"]') || this._tempPhotos[index]?.src !== photo.src) return;
-                    this._tempPhotos[index] = { ...this.normalizeGuidePhoto(this._tempPhotos[index]), src: compressed.src };
-                    this.showGuideImageCompressionNotice([compressed]);
-                    this.autoSaveGuideDraftFromModal();
-                    this.renderGuidePhotoPreviews();
-                } catch (err) {
-                    console.error('Rotate failed', err);
-                }
+                e.currentTarget.disabled = true;
+                this.editGuidePhotoAttachment(field, index, photo, true).finally(() => { div.querySelector('.rotate-btn').disabled = false; });
             };
-            div.querySelector('.close-btn').onclick = (e) => {
+            div.querySelector('.close-btn').onclick = e => {
                 e.stopPropagation();
-                this._tempPhotos.splice(index, 1);
-                this.autoSaveGuideDraftFromModal();
-                this.renderGuidePhotoPreviews();
+                this.editGuidePhotoAttachment(field, index, photo);
             };
             previewContainer.appendChild(div);
         });
@@ -2951,7 +3188,8 @@
                     </div>
                     <div class="form-group">
                         <label for="sub-new-model">新しい型式 (最新型番) <span style="color:var(--danger)">*</span></label>
-                        <input type="text" id="sub-new-model" value="${e(source?.replacedBy?.model)}" placeholder="例: NP-501-A" required>
+                        <input type="text" id="sub-new-model" value="${e(source?.replacedBy?.model)}" placeholder="例: NP-501-A" aria-describedby="sub-target-status" required>
+                        <small id="sub-target-status" role="status" style="color:var(--danger)"></small>
                     </div>
                     <div class="form-group">
                         <label for="sub-new-price">新しい標準単価</label>
@@ -2959,7 +3197,7 @@
                     </div>
                     <div class="form-group">
                         <label for="sub-transfer-quantity">新型番へ移す在庫数（${e(unit)}）</label>
-                        <input type="number" id="sub-transfer-quantity" min="0" max="${Math.max(0, stock)}" step="0.001" value="0" required>
+                        <input type="number" id="sub-transfer-quantity" min="0" max="${Math.max(0, stock)}" step="${MaintenanceStore.stockInputStep(unit)}" value="0" required>
                         <small>残りは旧型番の在庫として保管します。</small>
                     </div>
                     <div class="form-group">
@@ -2971,6 +3209,16 @@
                     </p>
                 </form>
             `;
+            const nameField = document.getElementById('sub-new-name');
+            const modelField = document.getElementById('sub-new-model');
+            const validateTarget = () => {
+                const message = store.getPartSubstituteTargetError(nameField.value.trim(), modelField.value.trim());
+                modelField.setCustomValidity(message);
+                document.getElementById('sub-target-status').textContent = message;
+            };
+            nameField.addEventListener('input', validateTarget);
+            modelField.addEventListener('input', validateTarget);
+            validateTarget();
         });
     }
 
@@ -2996,13 +3244,17 @@
                     const isMatch = pMaster ? pMaster === storedMaster : MaintenanceStore.partIdentityKey(p.name, p.model) === partKey;
                     
                     if (isMatch) {
+                        const usage = this.getHistoryPartCostItem(p);
                         const fy = this.getFiscalYear(h.date);
                         if (fy) {
-                            const cost = this.calculateHistoryPartCost({ replacedParts: [p] });
-                            yearlyCosts[fy] = (yearlyCosts[fy] || 0) + cost;
+                            const year = yearlyCosts[fy] ??= { total: 0, hasPricedUsage: false, missingPrices: 0 };
+                            year.total += usage.cost;
+                            if (usage.count > 0) {
+                                if (usage.price === null) year.missingPrices++;
+                                else year.hasPricedUsage = true;
+                            }
                         }
                         const m = this.getHistoryMachine(h);
-                        const usage = this.getHistoryPartUsage(p);
                         usageHistory.push({
                             date: h.date,
                             machineName: m ? m.name : '不明',
@@ -3118,7 +3370,7 @@
                         </div>
                         <div class="form-group">
                             <label style="font-weight:800; color:#c2410c;" for="pm-min-stock"><i class="fa-solid fa-bell"></i> 発注アラート閾値</label>
-                            <input type="number" id="pm-min-stock" value="${master?.minStock || 0}" step="0.1" placeholder="0以下で無効" style="border-color:#fdba74;">
+                            <input type="number" id="pm-min-stock" value="${master?.minStock || 0}" step="0.001" placeholder="0以下で無効" style="border-color:#fdba74;">
                             <p style="font-size:0.65rem; color:#9a3412; margin-top:4px;">${MaintenanceStore.partReorderReplacement(storedMaster) ? '発注アラートは新型番で管理しています。' : '在庫がこの値以下になると発注アラートが出ます。'}</p>
                         </div>
                     </div>
@@ -3149,12 +3401,15 @@
                             <div style="background:var(--background); border-radius:8px; padding:12px; max-height:220px; overflow-y:auto;">
                                 ${Object.keys(yearlyCosts).length === 0 ? '<div style="font-size:0.75rem; color:var(--text-light)">実績なし</div>' : `
                                     <table style="width:100%; font-size:0.75rem; border-collapse:collapse;">
-                                        ${Object.keys(yearlyCosts).sort().reverse().map(fy => `
-                                            <tr style="border-bottom:1px solid #e2e8f0;">
-                                                <td style="padding:4px 0; color:var(--text-light);">${fy}年度</td>
-                                                <td style="padding:4px 0; text-align:right; font-weight:800;">¥${Math.round(yearlyCosts[fy]).toLocaleString()}</td>
-                                            </tr>
-                                        `).join('')}
+                                        ${Object.entries(yearlyCosts).sort(([a], [b]) => b - a).map(([fy, year]) => {
+                                            let amount = this.formatCurrency(year.total);
+                                            if (year.missingPrices) amount = year.hasPricedUsage ? `判明分 ${amount}` : '未確定';
+                                            return `
+                                                <tr style="border-bottom:1px solid #e2e8f0;">
+                                                    <td style="padding:4px 0; color:var(--text-light);">${fy}年度</td>
+                                                    <td style="padding:4px 0; text-align:right; font-weight:800;">${amount}${year.missingPrices ? `<br><small>単価未設定 ${year.missingPrices}件</small>` : ''}</td>
+                                                </tr>`;
+                                        }).join('')}
                                     </table>
                                 `}
                             </div>
@@ -3195,36 +3450,65 @@
                                 <small>この機能の追加後に発生した在庫変更を記録します</small>
                             </header>
                             ${stockMovements.length ? `
-                                <div class="part-stock-ledger-table-wrap">
+                                <div class="part-stock-ledger-table-wrap" tabindex="0" role="region" aria-label="入出庫履歴の明細">
                                     <table>
                                         <thead><tr><th>日時</th><th>区分</th><th>数量</th><th>在庫</th><th>理由</th></tr></thead>
-                                        <tbody>
-                                            ${stockMovements.slice(0, 50).map(movement => {
-                                                const dateLabel = movement.date || (movement.occurredAt ? new Date(movement.occurredAt).toLocaleString('ja-JP') : '-');
-                                                const inbound = movement.type === 'in' || Number(movement.delta) > 0;
-                                                return `<tr>
-                                                    <td>${this.escapeHtml(dateLabel)}</td>
-                                                    <td><span class="part-stock-movement-type ${inbound ? 'in' : 'out'}"><i class="fa-solid ${inbound ? 'fa-arrow-down' : 'fa-arrow-up'}"></i>${inbound ? '入庫' : '出庫'}</span></td>
-                                                    <td class="part-stock-movement-quantity ${inbound ? 'in' : 'out'}">${inbound ? '+' : '-'}${this.escapeHtml(String(movement.quantity))}${this.escapeHtml(movement.unit || master?.unit || '個')}</td>
-                                                    <td>${this.escapeHtml(String(movement.before))} → <b>${this.escapeHtml(String(movement.after))}</b></td>
-                                                    <td>${this.escapeHtml(movement.reason || (inbound ? '入庫' : '出庫'))}</td>
-                                                </tr>`;
-                                            }).join('')}
-                                        </tbody>
+                                        <tbody id="pm-stock-movements"></tbody>
                                     </table>
                                 </div>
-                                ${stockMovements.length > 50 ? `<p>最新50件を表示しています（全${stockMovements.length}件）</p>` : ''}
+                                ${stockMovements.length > 50 ? `
+                                    <p role="status" aria-live="polite" class="part-stock-ledger-count"></p>
+                                    <button type="button" class="secondary-btn" aria-controls="pm-stock-movements">さらに表示</button>` : ''}
                             ` : '<div class="part-stock-ledger-empty"><i class="fa-solid fa-box-open"></i>入出庫履歴はまだありません</div>'}
                         </section>
                     ` : ''}
                 </form>
             `;
+            if (stockMovements.length) {
+                const ledger = content.querySelector('.part-stock-ledger');
+                const viewport = ledger.querySelector('.part-stock-ledger-table-wrap');
+                const rows = ledger.querySelector('tbody');
+                const more = ledger.querySelector('button');
+                const count = ledger.querySelector('[role="status"]');
+                let shown = 0;
+                const appendMovements = () => {
+                    const page = stockMovements.slice(shown, shown + 50);
+                    rows.insertAdjacentHTML('beforeend', page.map(movement => {
+                        const date = movement.date || (movement.occurredAt ? new Date(movement.occurredAt).toLocaleString('ja-JP') : '-');
+                        const inbound = movement.type === 'in' || Number(movement.delta) > 0;
+                        const type = inbound ? 'in' : 'out';
+                        const label = inbound ? '入庫' : '出庫';
+                        return `<tr>
+                            <td>${this.escapeHtml(date)}</td>
+                            <td><span class="part-stock-movement-type ${type}"><i class="fa-solid ${inbound ? 'fa-arrow-down' : 'fa-arrow-up'}"></i>${label}</span></td>
+                            <td class="part-stock-movement-quantity ${type}">${inbound ? '+' : '-'}${this.escapeHtml(String(movement.quantity))}${this.escapeHtml(movement.unit || master?.unit || '個')}</td>
+                            <td>${this.escapeHtml(String(movement.before))} → <b>${this.escapeHtml(String(movement.after))}</b></td>
+                            <td>${this.escapeHtml(movement.reason || label)}</td>
+                        </tr>`;
+                    }).join(''));
+                    if (shown && page.length) {
+                        const headerBottom = ledger.querySelector('th').getBoundingClientRect().bottom;
+                        viewport.scrollTop += rows.rows[shown].getBoundingClientRect().top - headerBottom;
+                    }
+                    shown += page.length;
+                    if (more) {
+                        if (shown === stockMovements.length && document.activeElement === more) viewport.focus({ preventScroll: true });
+                        more.hidden = shown === stockMovements.length;
+                        count.textContent = `全${stockMovements.length}件中 ${shown}件を表示`;
+                    }
+                };
+                more?.addEventListener('click', appendMovements);
+                appendMovements();
+            }
             document.getElementById('pm-stock').addEventListener('input', () => this.updatePartAliasStockTotal());
             const field = document.getElementById('pm-unit');
             const nameField = document.getElementById('pm-name');
             const modelField = document.getElementById('pm-model');
             let unitConflict = '';
             const refreshUnitDetails = () => {
+                const step = MaintenanceStore.stockInputStep(field.value);
+                document.getElementById('pm-stock').step = step;
+                document.getElementById('pm-min-stock').step = step;
                 const error = unitConflict || store.getPartMasterUnitError(nameField.value, modelField.value, field.value);
                 field.setCustomValidity(error);
                 document.getElementById('pm-unit-hint').textContent = error;
@@ -3386,9 +3670,9 @@
         if (total.hidden) return;
         const base = Number(document.getElementById('pm-stock').value || 0);
         let merged = base;
-        for (const select of choices) if (select.value === 'sum') merged += Number(select.dataset.stock);
+        for (const select of choices) if (select.value === 'sum') merged = MaintenanceStore.addStockQuantities(merged, Number(select.dataset.stock));
         const unit = document.getElementById('pm-unit').value;
-        total.textContent = `正式カードの現在庫 ${base} ${unit}　保存後の在庫 ${Number(merged.toFixed(3))} ${unit}`;
+        total.textContent = `正式カードの現在庫 ${base} ${unit}　保存後の在庫 ${merged} ${unit}`;
     }
 
     parsePartAliasLine(line) {
@@ -3853,6 +4137,27 @@
         }
     }
 
+    confirmMaintenanceStockIssues(movementStart) {
+        const balances = new Map();
+        for (const move of (store.activeData.partStockMovements || []).slice(movementStart)) {
+            if (move.source !== 'maintenance' && move.source !== 'maintenance-edit') continue;
+            const key = JSON.stringify([move.partName, move.partModel]);
+            const previous = balances.get(key);
+            balances.set(key, { ...move, before: previous?.before ?? move.before });
+        }
+        const shortages = [...balances.values()].filter(move => move.after < 0 && move.after < move.before);
+        if (!shortages.length) return;
+        const lines = shortages.map(({ partName, partModel, before, after, unit }) => {
+            const issued = MaintenanceStore.addStockQuantities(before, -after);
+            return `${partName}${partModel ? ` [${partModel}]` : ''}　現在庫 ${before}${unit}、出庫 ${issued}${unit}、不足 ${-after}${unit}（登録後 ${after}${unit}）`;
+        });
+        if (confirm(`部品の在庫が不足します。\n${lines.join('\n')}\n\nこの数量で記録しますか？ 数量を訂正する場合は「キャンセル」を選んでください。`)) return;
+        const error = new Error('出庫数量を確認してください。');
+        error.code = 'STOCK_ISSUE_CANCELLED';
+        error.part = shortages[0];
+        throw error;
+    }
+
     async saveMaintenanceWithParts(partRows, replacedParts, saveRecord, originalId = null) {
         const version = this._modalSnapshotVersion;
         const department = store.activeData;
@@ -3874,7 +4179,9 @@
                 }
                 deletions.add(master);
             }
+            const movementStart = department.partStockMovements?.length || 0;
             saveRecord();
+            this.confirmMaintenanceStockIssues(movementStart);
             // Stock corrections must run while both master cards are still available.
             for (const master of deletions) store.hardDeletePart(master.name, master.model || '');
             return deletions.size;
@@ -4020,22 +4327,24 @@
             if (!item) continue;
             const factor = MaintenanceStore.partUnitFactor(part.unit, item.master.unit);
             if (factor === null) item.balance.oldUnitMismatch = true;
-            else item.balance.before += (Number(part.count ?? part.qty) || 0) * factor;
+            else item.balance.before = MaintenanceStore.addStockQuantities(item.balance.before,
+                MaintenanceStore.scalePartMeasurement(Number(part.count ?? part.qty) || 0, factor));
         }
         for (const part of parts) {
             const item = balanceFor(part);
-            if (item) item.balance.after += MaintenanceStore.stockQuantity(item.master, Number(part.count) || 0, part.unit);
+            if (item) item.balance.after = MaintenanceStore.addStockQuantities(item.balance.after,
+                MaintenanceStore.stockQuantity(item.master, Number(part.count) || 0, part.unit));
         }
         const unverified = [];
         for (const [master, balance] of balances) {
-            let delta = balance.before - balance.after;
+            let delta = MaintenanceStore.addStockQuantities(balance.before, -balance.after);
             if (balance.oldUnitMismatch || delta > 0) {
-                const moves = store.getPartStockMovements(master.name, master.model).filter(m =>
-                    String(m.sourceId) === String(record.id) && ['maintenance', 'maintenance-edit'].includes(m.source));
+                const moves = store.getPartStockMovements(master.name, master.model)
+                    .filter(move => MaintenanceStore.isHistoryUsageMovement(record, move));
                 const issued = Math.max(0, moves.reduce((sum, m) =>
-                    sum - MaintenanceStore.stockQuantity(master, Number(m.delta), m.unit), 0));
+                    MaintenanceStore.addStockQuantities(sum, -MaintenanceStore.stockQuantity(master, Number(m.delta), m.unit)), 0));
                 if (balance.oldUnitMismatch) {
-                    delta = moves.length ? issued - balance.after : 0;
+                    delta = moves.length ? MaintenanceStore.addStockQuantities(issued, -balance.after) : 0;
                     if (!moves.length) unverified.push(master.name);
                 } else {
                     // A report can predate the stock card or include usage imported without an issue.
@@ -4046,7 +4355,6 @@
                     record.stockLedgerParts = [...new Set([...(record.stockLedgerParts || []), key])];
                 }
             }
-            delta = Math.round(delta * 1000) / 1000;
             if (delta) store.adjustStock(master.name, master.model, delta, {
                 unit: master.unit, source: 'maintenance-edit', sourceId: record.id, date,
                 reason: delta > 0 ? '履歴編集（使用数減少による戻し）' : '履歴編集（使用数増加による出庫）'
@@ -4058,6 +4366,7 @@
     async saveModalData(type) {
         if (this._modalSaveInProgress) return;
         this._modalSaveInProgress = true;
+        let stockCorrectionField;
         try {
             const form = document.getElementById(`${type}-form`);
             const pendingPhotos = form?.querySelector?.('input[data-history-photo-ready="1"]')?.pendingHistoryPhotos;
@@ -4161,7 +4470,7 @@
                     const task = store.activeData.tasks.find(item => String(item.id) === tId && String(item.machineId) === String(machineId));
                     if (!task) return;
                     if (content.value !== content.defaultValue && task.content !== taskContent) {
-                        store.freezeTaskContentInHistory(task.id);
+                        store.freezeTaskContentInHistory(task.id, machineId);
                         MaintenanceStore.preserveTaskSkill(store.activeData, task);
                         task.content = taskContent;
                     }
@@ -4174,9 +4483,10 @@
 
                 // Only a row originally shown in this editor can have been removed by this edit.
                 store.activeData.tasks = store.activeData.tasks.filter(t => {
-                    if (!removedTaskIds.has(String(t.id)) || String(t.machineId) !== String(machineId) || store.isMaintenanceTaskArchived(t.id)) return true;
-                    store.freezeTaskContentInHistory(t.id);
-                    if ((parseInt(t.periodDays) || 0) <= 0) {
+                    if (!removedTaskIds.has(String(t.id)) || String(t.machineId) !== String(machineId) || store.isMaintenanceTaskArchived(t.id, t)) return true;
+                    const selection = store.getMaintenanceTaskSelection(t.id, machineId);
+                    store.freezeTaskContentInHistory(t.id, machineId, selection);
+                    if (selection.matches.length > 1 || (parseInt(t.periodDays) || 0) <= 0) {
                         t.deleted = true;
                         return true;
                     }
@@ -4196,7 +4506,9 @@
             const cause = document.getElementById('s-cause').value;
             const treatment = document.getElementById('s-notes').value;
             const errorNo = document.getElementById('s-error-no').value;
-            const workTime = document.getElementById('s-work-time').value;
+            const durationField = document.getElementById('s-work-time');
+            const workTime = durationField.value;
+            const workTimeManualOverride = durationField.dataset?.manualOverride === 'true';
             const startTime = document.getElementById('s-start-time')?.value || '';
             const endTime = document.getElementById('s-end-time')?.value || '';
             const workerText = document.getElementById('s-workers').value;
@@ -4256,6 +4568,7 @@
                             errorContent: '',
                             errorNo: '',
                             workTime,
+                            workTimeManualOverride,
                             startTime,
                             endTime,
                             workers,
@@ -4280,6 +4593,7 @@
                             errorContent: symptom,
                             errorNo,
                             workTime,
+                            workTimeManualOverride,
                             startTime,
                             endTime,
                             workers,
@@ -4303,7 +4617,7 @@
 
                     // Update Master Category if it's missing or different (Sync back)
                     if (machineId && machineCategory && machineId !== 'NEW_MACHINE') {
-                        const targetM = store.getMachines(true).find(m => m.id === machineId);
+                        const targetM = store.getMachines(true).find(m => String(m.id) === machineId);
                         if (targetM && targetM.category !== machineCategory) {
                             store.updateMachine(machineId, { category: machineCategory });
                         }
@@ -4353,7 +4667,7 @@
                 return;
             }
 
-            const task = store.activeData.tasks.find(t => String(t.id) === String(taskId));
+            const task = this.findScheduledTask(taskId, machineId);
             if (!this.isScheduledTaskOccurrenceDate(task, scheduledDate)) {
                 alert('対象の予定日を、このメンテナンスの周期に該当する日付で指定してください。');
                 document.getElementById('c-scheduled-date')?.focus();
@@ -4361,7 +4675,7 @@
             }
             this.assertScheduledCompletionAvailable(task, scheduledDate);
             await this.saveMaintenanceWithParts(partRows, replacedParts, () => {
-                const currentTask = store.activeData.tasks.find(t => String(t.id) === String(taskId));
+                const currentTask = this.findScheduledTask(taskId, machineId);
                 if (!currentTask || !this.matchesScheduledTaskMachine(currentTask, machineId) ||
                     !this.isCalendarTaskVisible(currentTask) || !this.isScheduledTaskOccurrenceDate(currentTask, scheduledDate)) {
                     throw new Error('対象の予定が変更されました。カレンダーで予定日を確認してください。');
@@ -4370,7 +4684,7 @@
                 if (newCategory) store.addMachineCategory(machineCategory);
                 const scheduledPeriodDays = this.getScheduledTaskOccurrencePeriodDays(currentTask, scheduledDate);
                 const completedRecord = store.addHistoryRecord({
-                    taskId,
+                    taskId: currentTask.id,
                     taskContent: currentTask.content,
                     ...(currentTask.skillKey ? { skillKey: currentTask.skillKey } : {}),
                     machineId,
@@ -4392,7 +4706,7 @@
 
                 // Update Master Machine Info (Sync back)
                 if (machineId) {
-                    const targetM = store.getMachines(true).find(m => m.id === machineId);
+                    const targetM = store.getMachines(true).find(m => String(m.id) === machineId);
                     const updates = {};
                     if (machineCategory && targetM?.category !== machineCategory) updates.category = machineCategory;
                     if (lineNo && targetM?.lineNo !== lineNo) updates.lineNo = lineNo;
@@ -4430,7 +4744,9 @@
             const notes = document.getElementById('e-notes').value;
             const cause = document.getElementById('e-cause').value;
             const errorNo = document.getElementById('e-error-no').value;
-            const workTime = document.getElementById('e-work-time').value;
+            const durationField = document.getElementById('e-work-time');
+            const workTime = durationField.value;
+            const workTimeManualOverride = durationField.dataset?.manualOverride === 'true';
             const startTime = document.getElementById('e-start-time')?.value || '';
             const endTime = document.getElementById('e-end-time')?.value || '';
             const workerText = document.getElementById('e-workers').value;
@@ -4447,7 +4763,7 @@
                 const converting = !!stopType && this.isPlannedHistory(original);
                 const originalTask = original.taskId;
                 const originalDue = original.scheduledDate || original.date;
-                if (converting && original.taskId) {
+                if (converting && original.taskId != null && original.taskId !== '') {
                     const label = isDokatei ? 'ドカ停' : '非生産停止';
                     if (!confirm(`${label}の履歴として保存しますか？\n${this.getStopScheduleNotice(original)}`)) return;
                 }
@@ -4469,14 +4785,14 @@
                     const selectedMachine = store.getMachines(true).find(machine => String(machine.id) === machineId);
                     if (!sameMachine && (!selectedMachine || selectedMachine.deleted)) throw new Error('対象機械を選び直してください。');
                     if (newCategory) store.addMachineCategory(machineCategory);
-                    const schedule = !converting && (select || scheduledDateInput || (!sameMachine && oldRecord.taskId))
+                    const schedule = !converting && (select || scheduledDateInput || (!sameMachine && oldRecord.taskId != null && oldRecord.taskId !== ''))
                         ? this.getEditedHistorySchedule(oldRecord, machineId, taskId, plannedDate, date) : {};
                     unverifiedStock = this.applyEditedHistoryStock(oldRecord, replacedParts, date);
 
                     const updated = {
                         ...oldRecord, historyType: this.getHistoryTypeKey(oldRecord), ...schedule,
                         ...(!sameMachine ? { machineName: selectedMachine.name, machineModel: selectedMachine.model || '', retiredMachineId: null } : {}),
-                        machineId: sameMachine ? oldRecord.machineId : selectedMachine.id, date, notes, cause, errorContent: symptom, errorNo, workTime: workTime === '' ? null : Number(workTime), startTime, endTime, workers, replacedParts, category, machineCategory, lineNo,
+                        machineId: sameMachine ? oldRecord.machineId : selectedMachine.id, date, notes, cause, errorContent: symptom, errorNo, workTime: workTime === '' ? null : Number(workTime), workTimeManualOverride, startTime, endTime, workers, replacedParts, category, machineCategory, lineNo,
                         isFirstTime: document.querySelector('input[name="e-occurrence"]:checked')?.value === 'first',
                         recurrenceGroup: this.getCurrentRecurrenceMeta('e-'),
                         photos: this.getHistoryPhotosForSave()
@@ -4650,6 +4966,20 @@
             this.renderAnalysis();
         }
         } catch (err) {
+            if (err.code === 'STOCK_ISSUE_CANCELLED') {
+                const master = store.getPartMaster(err.part.partName, err.part.partModel);
+                const row = [...document.querySelectorAll('#s-parts-container .part-row')].find(item => {
+                    const name = MaintenanceStore.toFullWidth(item.querySelector('.p-name').value.trim());
+                    const model = MaintenanceStore.toHalfWidthLower(item.querySelector('.p-model').value.trim());
+                    return master ? store.getPartMaster(name, model) === master : name === err.part.partName && model === err.part.partModel;
+                });
+                if (row) {
+                    const section = row.closest('details');
+                    if (section) section.open = true;
+                    stockCorrectionField = row.querySelector('.p-count');
+                }
+                return;
+            }
             if (err.code === 'DUPLICATE_SCHEDULED_COMPLETION') {
                 this.renderScheduledCompletionNotice(err.record, err.scheduledDate, true);
                 return;
@@ -4660,6 +4990,7 @@
         } finally {
             this.setEditSaving?.(document.getElementById('modal-container'), false);
             this._modalSaveInProgress = false;
+            stockCorrectionField?.focus();
         }
     }
 
@@ -4673,7 +5004,6 @@
         const allParts = history.flatMap(h => h.replacedParts || []).filter(p => !retired(p.name, p.model));
         const partNames = getUnique(allParts.map(p => p.name));
         const partModels = getUnique(allParts.map(p => p.model));
-        const workers = store.getWorkers();
         const nodes = getUnique(history.map(h => h.notes));
         const causes = getUnique(history.map(h => h.cause));
         const mNames = getUnique(machines.map(m => m.name));
@@ -4682,11 +5012,11 @@
 
         const inject = (id, vals) => {
             const el = document.getElementById(id);
-            if (el) el.innerHTML = vals.map(v => `<option value="${v}">`).join('');
+            if (el) el.innerHTML = vals.map(v => `<option value="${this.escapeHtml(v)}">`).join('');
         };
         inject('list-part-names', partNames);
         inject('list-part-models', partModels);
-        inject('list-workers', workers);
+        this.updateWorkerSuggestionList();
         inject('list-contents', nodes);
         inject('list-causes', causes);
         inject('list-m-names', mNames);
@@ -4742,7 +5072,16 @@
         const versionLabel = this.getGuideVersionLabel(guide);
         const guideTitle = this.getGuideDisplayTitle?.(h, guide) || this.getHistoryDisplayText(h);
         const guideTitleCandidates = this.getGuideTitleCandidates?.(h, machine) || [];
-        this._tempPhotos = (guide.photos || []).map(photo => this.normalizeGuidePhoto(photo)).filter(photo => photo.src || photo.videoId);
+        this._tempPhotos = (guide.photos || []).map((photo, index) => {
+            const normalized = this.normalizeGuidePhoto(photo);
+            if (!isRef || !normalized.src) return normalized;
+            const item = this.getGuidePhotoRenderItem(normalized, source.id, index);
+            return {
+                ...normalized, attachmentKey: store.generateId(),
+                marks: [...item.marks, ...item.managerMarks],
+                globalMarks: [...(item.globalMarks || []), ...item.managerGlobalMarks]
+            };
+        }).filter(photo => photo.src || photo.videoId);
 
         this.openModal('guide', '作業手順書（ナレッジベース）', () => {
             const content = document.getElementById('modal-content');
@@ -4932,6 +5271,44 @@
         return /^#[0-9a-f]{6}$/i.test(guide.fontColor || '') ? guide.fontColor : '#111827';
     }
 
+    joinGuidePhotoTokenMarkup(html) {
+        if (!html.includes('[') || !html.includes('<')) return html;
+        const template = document.createElement('template');
+        template.innerHTML = html;
+        let nodes = [], line = '', changed = false;
+        const flush = () => {
+            for (const match of Array.from(line.matchAll(/\[\[写真\d+\]\]/g)).reverse()) {
+                const start = match.index, end = start + match[0].length;
+                const first = nodes.findIndex(entry => entry.end > start);
+                const last = nodes.findIndex(entry => entry.end >= end);
+                if (first === last) continue;
+                // Keep formatting outside the token and keep its digits in one text node.
+                const head = nodes[first], tail = nodes[last];
+                head.node.replaceData(start - head.start, head.end - start, match[0]);
+                for (let i = first + 1; i < last; i++) nodes[i].node.data = '';
+                tail.node.deleteData(0, end - tail.start);
+                changed = true;
+            }
+            nodes = [];
+            line = '';
+        };
+        const visit = node => {
+            if (node.nodeType === Node.TEXT_NODE) {
+                const start = line.length;
+                line += node.data;
+                nodes.push({ node, start, end: line.length });
+                return;
+            }
+            const block = ['BR', 'DIV', 'P'].includes(node.nodeName);
+            if (block) flush();
+            node.childNodes.forEach(visit);
+            if (block) flush();
+        };
+        visit(template.content);
+        flush();
+        return changed ? template.innerHTML : html;
+    }
+
     sanitizeGuideRichHtml(html = '') {
         const template = document.createElement('template');
         template.innerHTML = String(html || '');
@@ -4991,7 +5368,7 @@
             });
         };
         cleanNode(template.content);
-        return template.innerHTML;
+        return this.joinGuidePhotoTokenMarkup(template.innerHTML);
     }
 
     getGuideRichHtmlFromText(text = '') {
@@ -5171,7 +5548,7 @@
             text: revision?.text || '',
             html: this.sanitizeGuideRichHtml(revision?.html || this.getGuideRichHtmlFromText(revision?.text || '')),
             tags: Array.isArray(revision?.tags) ? revision.tags : [],
-            photos: Array.isArray(revision?.photos) ? revision.photos.map(photo => this.normalizeGuidePhoto(photo)).filter(photo => photo.src) : [],
+            photos: Array.isArray(revision?.photos) ? revision.photos.map(photo => this.normalizeGuidePhoto(photo)) : [],
             fontSize: this.getGuideFontSize(revision)
         };
     }
@@ -5226,29 +5603,37 @@
         });
     }
 
-    rollbackGuideVersion(hId, version) {
+    async rollbackGuideVersion(hId, version) {
         const h = store.activeData.history.find(x => String(x.id) === String(hId));
         if (!h?.guide) return;
         const target = (h.guide.revisions || []).find(r => String(r.version) === String(version));
         if (!target) return alert('指定した版が見つかりません。');
         if (!confirm(`${version} の内容へ戻しますか？\n容量を抑えるため、現在の内容は古い版として保存しません。`)) return;
 
-        const currentGuide = h.guide;
-        const nextVersion = this.getNextGuideVersion(currentGuide);
-
-        h.guide = {
-            title: target.title || currentGuide.title || '',
-            text: target.text || '',
-            html: this.sanitizeGuideRichHtml(target.html || this.getGuideRichHtmlFromText(target.text || '')),
-            author: target.author || currentGuide.author || '',
-            tags: Array.isArray(target.tags) ? [...target.tags] : [],
-            photos: Array.isArray(target.photos) ? target.photos.map(photo => this.normalizeGuidePhoto(photo)).filter(photo => photo.src) : [],
-            version: `v${nextVersion.toFixed(1)}`,
-            updatedAt: new Date().toISOString(),
-            changeNote: `${version} へロールバック`,
-            revisions: []
-        };
-        store.save();
+        const department = store.data.currentDepartmentId;
+        try {
+            await store.runAtomicSaveBatch(() => {
+                const record = store.activeData.history.find(item => String(item.id) === String(hId));
+                const current = record?.guide;
+                if (store.data.currentDepartmentId !== department || !current?.revisions?.includes(target)) {
+                    throw new Error('手順書が更新されました。変更ログを開き直してください。');
+                }
+                const restored = this.normalizeGuideRevision(target);
+                record.guide = {
+                    ...restored,
+                    title: restored.title || current.title || '',
+                    author: restored.author || current.author || '',
+                    version: `v${this.getNextGuideVersion(current).toFixed(1)}`,
+                    updatedAt: new Date().toISOString(),
+                    changeNote: `${version} へロールバック`,
+                    revisions: []
+                };
+            });
+        } catch (error) {
+            this.showToast(`手順書を復元できませんでした。${error.message}`, 'error');
+            return;
+        }
+        if (store.data.currentDepartmentId !== department) return;
         this.closeModal();
         this.openGuideModal(hId);
         this.renderGuides();
@@ -5259,16 +5644,28 @@
         const h = store.activeData.history.find(x => String(x.id) === String(hId)) || store.activeData.manualGuideDrafts?.find(x => String(x.id) === String(hId));
         if (!h) return;
         const machine = h.machineId === 'COMMON' ? { name:'全般・共通', model:'-' } : this.getHistoryMachine(h);
-        const guide = h.guide || this.getHistoryGuideSource(h)?.guide;
+        const source = h.guide ? h : this.getHistoryGuideSource(h);
+        const guide = source?.guide;
         if (!guide) return alert('まず手順書を保存してください。');
 
         const printWindow = window.open('', '_blank');
+        if (!printWindow) return this.showToast?.('手順書の印刷画面を開けませんでした。ポップアップの設定を確認してください。', 'error');
         const fontSize = this.getGuideFontSize(guide);
         const lineChars = this.getGuideLineChars(fontSize);
         const printLineChars = Math.max(22, lineChars - 4);
         const guideTitle = this.getGuideDisplayTitle?.(h, guide) || this.getHistoryDisplayText(h);
-        const guideContentHTML = await this.renderGuideTextWithPhotoTokens(guide);
-        const photosHTML = await this.renderGuideUnreferencedPhotosHtml(guide);
+        const videoReference = photo => `<span class="guide-video-reference">参考動画「${this.escapeHtml(photo.name)}」</span>`;
+        let guideContentHTML, photosHTML;
+        try {
+            [guideContentHTML, photosHTML] = await Promise.all([
+                this.renderGuideTextWithPhotoTokens(guide, videoReference, source.id),
+                this.renderGuideUnreferencedPhotosHtml(guide, videoReference, source.id)
+            ]);
+        } catch (error) {
+            printWindow.close?.();
+            this.showToast?.('注記付き写真を作成できなかったため、印刷を中止しました。', 'error');
+            return;
+        }
 
         printWindow.document.write(`
             <html>
@@ -5285,8 +5682,9 @@
                         .guide-inline-photo { display: block; width: var(--guide-photo-size, 72%); max-width: 100%; max-height: 420px; margin: 14px 0 20px; border: 1px solid #ccc; object-fit: contain; }
                         .guide-inline-photo-row { display: flex; gap: 10px; align-items: flex-start; margin: 14px 0 20px; max-width: 100%; }
                         .guide-inline-photo-row .guide-inline-photo { flex: 0 1 var(--guide-photo-size, 72%); min-width: 0; max-width: var(--guide-photo-size, 72%); width: var(--guide-photo-size, 72%); max-height: 360px; margin: 0; }
-                        .guide-photo-rest { margin-top: 40px; }
-                        .guide-photo-rest img { max-width: 45%; margin: 10px; border: 1px solid #ccc; }
+                        .guide-video-reference { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+                        .guide-photo-rest { margin-top: 40px; display: flex; flex-wrap: wrap; align-items: flex-start; gap: 20px; }
+                        .guide-photo-rest img { flex: none; max-width: 100%; height: auto; box-sizing: border-box; border: 1px solid #ccc; }
                         @media print { .no-print { display:none; } }
                     </style>
                 </head>
@@ -5328,24 +5726,15 @@
         return numbers;
     }
 
-    async getGuidePrintablePhotoSrc(photo = {}) {
-        const normalized = this.normalizeGuidePhoto(photo);
-        if (!normalized.src) return '';
-        if (!normalized.marks?.length || typeof this.renderPhotoManagerImageWithMarks !== 'function') return normalized.src;
-        try {
-            return await this.renderPhotoManagerImageWithMarks({
-                source: 'guide',
-                src: normalized.src,
-                marks: normalized.marks,
-                annotated: true
-            });
-        } catch (error) {
-            console.error('Guide photo mark render failed', error);
-            return normalized.src;
-        }
+    async getGuidePrintablePhotoSrc(item = {}) {
+        const src = this.getGuidePhotoSrc(item);
+        if (!src || !this.guidePhotoHasAnnotations(item)) return src;
+        await window.maintenanceLazyFeatures?.loadPhotoEffects?.();
+        return this.renderPhotoManagerImageWithMarks({ ...item, source: 'guide', src });
     }
 
-    async renderGuideTextWithPhotoTokens(guide = {}, renderVideo = null) {
+    async renderGuideTextWithPhotoTokens(guide = {}, renderVideo = null, recordId = null) {
+        const department = store.activeData;
         const sourceHtml = this.sanitizeGuideRichHtml(guide.html || this.getGuideRichHtmlFromText(guide.text || ''));
         const photos = Array.isArray(guide.photos) ? guide.photos.map(photo => this.normalizeGuidePhoto(photo)) : [];
         const tokenPattern = /\[\[写真(\d+)\]\]/g;
@@ -5359,7 +5748,7 @@
             if (!photo?.src) {
                 return `<span style="color:#b91c1c; font-weight:700;">[[写真${photoIndex + 1}]]</span>`;
             }
-            const printableSrc = await this.getGuidePrintablePhotoSrc(photo);
+            const printableSrc = await this.getGuidePrintablePhotoSrc(this.getGuidePhotoRenderItem(photo, recordId, photoIndex, department));
             const printSize = Math.max(20, Math.min(100, Number(photo.printSize) || 72));
             return `<img class="guide-inline-photo" src="${this.escapeHtml(printableSrc)}" alt="写真${photoIndex + 1}" style="--guide-photo-size:${printSize}%;">`;
         };
@@ -5383,14 +5772,15 @@
         return html || '';
     }
 
-    async renderGuideUnreferencedPhotosHtml(guide = {}, renderVideo = null) {
-        const referenced = this.getGuideReferencedPhotoNumbers(guide.html || guide.text || '');
+    async renderGuideUnreferencedPhotosHtml(guide = {}, renderVideo = null, recordId = null) {
+        const department = store.activeData;
+        const referenced = this.getGuideReferencedPhotoNumbers(guide.html ? this.joinGuidePhotoTokenMarkup(guide.html) : guide.text || '');
         const parts = [];
         for (const [index, p] of (guide.photos || []).entries()) {
             if (referenced.has(index + 1)) continue;
             const photo = this.normalizeGuidePhoto(p);
             if (photo.videoId && renderVideo) parts.push(renderVideo(photo));
-            else if (photo.src) parts.push(`<img src="${this.escapeHtml(await this.getGuidePrintablePhotoSrc(photo))}" alt="写真${index + 1}" style="width:${Math.max(20, Math.min(100, Number(photo.printSize) || 72))}%;">`);
+            else if (photo.src) parts.push(`<img src="${this.escapeHtml(await this.getGuidePrintablePhotoSrc(this.getGuidePhotoRenderItem(photo, recordId, index, department)))}" alt="写真${index + 1}" style="width:${Math.max(20, Math.min(100, Number(photo.printSize) || 72))}%;">`);
         }
         return parts.join('');
     }

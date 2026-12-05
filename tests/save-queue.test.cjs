@@ -179,6 +179,31 @@ test('a request error keeps later writes queued until the transaction aborts', a
     await second;
 });
 
+test('queued creation, rename of an inactive department and a later switch preserve each committed change', async () => {
+    const page = makeStore();
+    const { store } = page;
+    const initial = store.data.currentDepartmentId;
+    store.data.departments.push({ id: 'other', name: '二課' });
+    store.data.deptData.other = { machines: [], tasks: [], history: [], partsMaster: [] };
+    const name = state => state.departments.find(dept => dept.id === 'other').name;
+    const create = store.save({ departmentChange: { id: 'new', name: '新課' } });
+    const rename = store.save({ departmentChange: { type: 'rename', id: 'other', previousName: '二課', name: '整備課' } });
+    const select = store.save({ departmentChange: { id: initial } });
+    const autosave = store.save();
+
+    assert.deepEqual([store.data.currentDepartmentId, name(store.data)], [initial, '二課']);
+    for (const [index, id, expectedName] of [[0, 'new', '二課'], [1, 'new', '整備課'], [2, initial, '整備課'], [3, initial, '整備課']]) {
+        const snapshot = page.started[index].snapshot;
+        assert.equal(snapshot.currentDepartmentId, id);
+        assert.equal(name(snapshot), expectedName);
+        assert.equal(snapshot.departments.filter(dept => dept.id === 'new').length, 1);
+        page.complete(index);
+        await page.tick();
+    }
+    await Promise.all([create, rename, select, autosave]);
+    assert.deepEqual([store.data.currentDepartmentId, name(store.data)], [initial, '整備課']);
+});
+
 test('repair failure discards queued snapshots of the rolled-back object but allows future saves', async () => {
     const page = makeStore();
     const { store } = page;

@@ -123,9 +123,17 @@ class MaintenanceApp {
     }
 
     generateLineOptionsHTML(selected = '') {
-        const options = [1,2,3,4,5,6,7,8,9].map(n => ({ value: String(n), label: `${n}号ライン` }));
-        options.push({ value: 'other', label: 'その他' });
-        return options.map(opt => `<option value="${opt.value}" ${String(selected) === opt.value ? 'selected' : ''}>${opt.label}</option>`).join('');
+        const lines = new Set(Array.from({ length: 10 }, (_, i) => String(i + 1)));
+        const add = line => {
+            const value = String(line ?? '').trim();
+            if (value && value !== 'other') lines.add(value);
+        };
+        for (const machine of store.getMachines(true)) add(machine.lineNo);
+        for (const record of store.activeData.history || []) add(record.lineNo);
+        add(selected);
+        const values = [...lines].sort((a, b) => a.localeCompare(b, 'ja', { numeric: true }));
+        values.push('other');
+        return values.map(value => `<option value="${this.escapeHtml(value)}"${String(selected).trim() === value ? ' selected' : ''}>${this.escapeHtml(this.getLineLabel(value))}</option>`).join('');
     }
 
     normalizePeriodDateInput(input) {
@@ -1131,6 +1139,7 @@ class MaintenanceApp {
     switchView(viewName, options = {}) {
         if (!viewName) return;
         if (this.currentView === viewName && !options.force) return;
+        if (this.currentView === 'todos' && viewName !== 'todos') this._todoBoardOrigin = null;
         const currentSearch = document.getElementById('global-search');
         if (currentSearch && this.currentView && !currentSearch.disabled) {
             this._viewSearchQueries ||= Object.create(null);
@@ -1513,6 +1522,16 @@ class MaintenanceApp {
         }
         this.refreshSearchConditionSummary?.();
         this.updateContextualHelp(viewName);
+    }
+
+    hashPhotoManagerSrc(src = '') {
+        let hash = 0;
+        const text = String(src || '');
+        for (let i = 0; i < text.length; i++) {
+            hash = ((hash << 5) - hash) + text.charCodeAt(i);
+            hash |= 0;
+        }
+        return Math.abs(hash).toString(36);
     }
 
     escapeHtml(value) {

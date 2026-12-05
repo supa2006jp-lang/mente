@@ -195,6 +195,22 @@ test('import delete reverses only actual edits, including different parts and un
     }
 });
 
+test('an older CSV import returns only its own edits even when the history ID was reused', async () => {
+    const h = makeHarness();
+    Object.assign(h.record, { importBatchId: 'second', stockTracking: 'ledger', createdAt: '2026-10-10T09:00:00Z' });
+    const move = { source: 'maintenance-edit', sourceId: h.record.id, partName: 'bolt', partModel: 'M3', unit: '個' };
+    h.active.partStockMovements.push(
+        { ...move, source: 'maintenance', delta: -8, occurredAt: '2026-10-01T10:00:00Z' },
+        { ...move, delta: -4, occurredAt: '2026-10-09T08:00:00Z' },
+        { ...move, importBatchId: 'first', delta: -2, occurredAt: '2026-10-10T09:00:00Z' },
+        { ...move, delta: -1, occurredAt: '2026-10-10T09:01:00Z' }
+    );
+    await h.app.deleteHistoryEntry(h.record.id);
+    assert.equal(h.master.stock, 6);
+    await h.app.undoCallback();
+    assert.equal(h.master.stock, 5);
+});
+
 test('failed imported-history deletion restores stock and only removes its new ledger movements', async () => {
     const h = makeHarness(async () => {throw Error('write failed');}); h.record.importBatchId='batch';
     h.active.partStockMovements.push({source:'maintenance-edit',sourceId:h.record.id,partName:'bolt',partModel:'M3',delta:1,unit:'個'});

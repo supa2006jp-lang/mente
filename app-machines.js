@@ -132,32 +132,31 @@
 
         // --- Ranking calculation ---
         const allHistory = store.getHistory({}).filter(h => !h.isManualGuide);
-        const troubleCountMap = {};
-        const recurrenceCountMap = {};
-        const recurrenceCountThisYearMap = {};
-        const recurrenceHistoryMap = {};
-        const machineCostMap = {};
+        const historyByMachine = new Map();
+        const machinesById = new Map(store.getMachines(true).map(machine => [String(machine.id), machine]));
+        const troubleCountMap = Object.create(null);
+        const recurrenceCountMap = Object.create(null);
+        const recurrenceCountThisYearMap = Object.create(null);
+        const machineCostMap = Object.create(null);
         const currentYearStr = new Date().getFullYear().toString();
         
         allHistory.forEach(h => {
-             if (h.machineId) {
+             if (h.machineId != null && h.machineId !== '') {
+                 const key = String(h.machineId);
+                 if (!historyByMachine.has(key)) historyByMachine.set(key, []);
+                 historyByMachine.get(key).push(h);
                  const cost = this.calculateHistoryCost(h);
                  if (!machineCostMap[h.machineId]) machineCostMap[h.machineId] = { total: 0, labor: 0, parts: 0 };
                  machineCostMap[h.machineId].total += cost.total || 0;
                  machineCostMap[h.machineId].labor += cost.labor || 0;
                  machineCostMap[h.machineId].parts += cost.parts || 0;
-                 // Total trouble rank (Sudden + Dokatei)
-                 if (!this.isPlannedHistory(h)) {
-                     troubleCountMap[h.machineId] = (troubleCountMap[h.machineId] || 0) + 1;
-                 }
-                 // Recurrence rank (isFirstTime === false)
+                 if (this.isPlannedHistory(h)) return;
+                 troubleCountMap[key] = (troubleCountMap[key] || 0) + 1;
                  if (h.isFirstTime === false) {
-                     recurrenceCountMap[h.machineId] = (recurrenceCountMap[h.machineId] || 0) + 1;
+                     recurrenceCountMap[key] = (recurrenceCountMap[key] || 0) + 1;
                      if (h.date && h.date.startsWith(currentYearStr)) {
-                         recurrenceCountThisYearMap[h.machineId] = (recurrenceCountThisYearMap[h.machineId] || 0) + 1;
+                         recurrenceCountThisYearMap[key] = (recurrenceCountThisYearMap[key] || 0) + 1;
                      }
-                     if (!recurrenceHistoryMap[h.machineId]) recurrenceHistoryMap[h.machineId] = [];
-                     recurrenceHistoryMap[h.machineId].push(h);
                  }
              }
         });
@@ -193,11 +192,12 @@
         machines.forEach(m => {
             const mId = m.id;
             const mTasks = store.getTasks(mId) || [];
-            const mHistory = allHistory
-                .filter(h => h.machineId === mId && (!this.isPlannedHistory(h)))
+            const machineHistory = historyByMachine.get(String(mId)) || [];
+            const mHistory = machineHistory
+                .filter(h => !this.isPlannedHistory(h))
                 .sort((a, b) => this.compareMachineHistoryDateDesc(a, b));
-            const maintenanceHistory = allHistory
-                .filter(h => h.machineId === mId && this.isPlannedHistory(h))
+            const maintenanceHistory = machineHistory
+                .filter(h => this.isPlannedHistory(h))
                 .sort((a, b) => this.compareMachineHistoryDateDesc(a, b));
             const troubleCount = mHistory.length;
             const rank = rankBasis.findIndex(x => x.id === mId) + 1;
@@ -215,8 +215,6 @@
             const recurrenceCount = recurrenceCountMap[mId] || 0;
             const recurrenceCountThisYear = recurrenceCountThisYearMap[mId] || 0;
             const recurrenceRank = recurrenceRankBasis.findIndex(x => x.id === mId) + 1;
-            const recurrenceHistory = recurrenceHistoryMap[mId] || [];
-            recurrenceHistory.sort((a,b) => new Date(b.date) - new Date(a.date));
 
             // Search Match Logic
             let isMatch = true;
@@ -275,8 +273,8 @@
             const normModel = MaintenanceApp.toHalfWidthLower(m.model || '');
             const modelGuides = store.activeData.history.filter(h => {
                 if (!h.guide || store.isGuideArchived(h.id)) return false;
-                if (h.machineId === mId) return true;
-                const mach = store.getMachines(true).find(mm => mm.id === h.machineId);
+                if (String(h.machineId ?? '') === String(mId)) return true;
+                const mach = machinesById.get(String(h.machineId));
                 return !MaintenanceApp.isModelBlank(normModel) && mach && MaintenanceApp.toHalfWidthLower(mach.model || '') === normModel;
             }).sort((a,b) => new Date(b.date) - new Date(a.date));
 
@@ -297,7 +295,7 @@
                                 [${this.highlightText(MaintenanceApp.isModelBlank(m.model) ? '型式未登録' : normModel, query)}]
                             </span>
                             ${m.manufacturer ? `<span style="font-size:0.7rem; color:var(--text-light); margin-left:8px;"><i class="fa-solid fa-industry" style="font-size:0.6rem; margin-right:2px;"></i> ${m.manufacturer}</span>` : ''}
-                            ${recurrenceCount > 0 ? `<span class="machine-recurrence-badge"><i class="fa-solid fa-redo"></i>再発:累計${recurrenceCount}回/今年${recurrenceCountThisYear}回(第${recurrenceRank}位)</span>` : ''}
+                            ${recurrenceCount > 0 ? `<span class="machine-recurrence-badge"><i class="fa-solid fa-redo"></i>トラブル再発:累計${recurrenceCount}回/今年${recurrenceCountThisYear}回(第${recurrenceRank}位)</span>` : ''}
                             ${modelGuides.length > 0 ? `
                                 <div class="card-inline-guides" style="display:inline-flex; gap:4px; margin-left:4px;">
                                     ${modelGuides.slice(0, 5).map(g => `
@@ -354,7 +352,7 @@
                     </div>
 
                     <div class="task-summary">
-                        ${mTasks.filter(t => !store.isMaintenanceTaskArchived(t.id)).map(t => `<span class="task-pill"><i class="fa-solid fa-screwdriver-wrench"></i> ${t.content}</span>`).join('')}
+                        ${mTasks.filter(t => !store.isMaintenanceTaskArchived(t.id, t)).map(t => `<span class="task-pill"><i class="fa-solid fa-screwdriver-wrench"></i> ${t.content}</span>`).join('')}
                     </div>
                 </div>
             `;
@@ -430,9 +428,10 @@
     }
 
     getMachineLastHistoryValueHtml(history = null, text = '', linkTitle = 'この履歴を表示', emptyTitle = '記録がありません') {
-        const displayText = history?.id ? (text || this.getMachineHistoryShortDateText(history)) : (text || '無');
+        const hasHistory = history?.id != null && history.id !== '';
+        const displayText = text || (hasHistory ? this.getMachineHistoryShortDateText(history) : '無');
         const safeText = this.escapeHtml(displayText);
-        if (!history?.id) return `<span class="value muted" title="${this.escapeHtml(emptyTitle)}">${safeText}</span>`;
+        if (!hasHistory) return `<span class="value muted" title="${this.escapeHtml(emptyTitle)}">${safeText}</span>`;
         return `<button type="button" class="value machine-last-history-link" onclick="event.stopPropagation(); app.openMachineLastHistoryInHistoryList('${this.escapeJs(history.id)}')" title="${this.escapeHtml(linkTitle)}">${safeText}</button>`;
     }
 
@@ -501,15 +500,12 @@
         btn.title = listMode ? '装置の看板表示へ戻す' : '定期メンテ項目を一覧で表示';
     }
 
-    getMachineMaintenanceNextDue(task, todayStr = this.getLocalDateString()) {
+    getMachineMaintenanceNextDue(task, todayStr = this.getLocalDateString(), cache) {
         const segments = this.getTaskScheduleSegments(task);
-        if (segments.length === 0 || this.parseTaskScheduleDate(todayStr) === null) return '';
-        const earliest = segments.map(segment => segment.fromDate < segment.startDate ? segment.startDate : segment.fromDate).sort()[0];
-        for (const due of this.getTaskScheduledDatesBetween(task, earliest, todayStr)) {
-            if (!this.isScheduledTaskOccurrenceDone(task, due)) return due;
-        }
-        const nextDay = new Date(this.parseTaskScheduleDate(todayStr) + 86400000).toISOString().slice(0, 10);
-        const next = this.getNextTaskScheduledDate(task, nextDay);
+        if (!segments.length || this.parseTaskScheduleDate(todayStr) === null) return '';
+        // Start with the oldest segment so outstanding past work still comes first.
+        const earliest = segments.map(segment => segment.startDate).sort()[0];
+        const next = this.getNextUnfinishedTaskDate(task, earliest, undefined, cache);
         return next || (task.startDate ? '完了済み' : '');
     }
 
@@ -559,8 +555,10 @@
                 const machine = this.getHistoryMachine(record, machineMap.get(String(record.machineId)) || null);
                 const line = record.lineNo || machine?.lineNo || '';
                 if (filters.line !== 'all' && String(line) !== String(filters.line)) return [];
-                const plan = tasks.get(String(record.taskId));
-                const task = plan && this.matchesScheduledTaskMachine(plan, record.machineId) ? plan : null;
+                let task = tasks.get(String(record.taskId));
+                if (task && !this.matchesScheduledTaskMachine(task, record.machineId)) {
+                    task = this.findScheduledTask(record.taskId, record.machineId);
+                }
                 const scheduled = this.getHistoryScheduledDate(record, task);
                 const oneOff = this.getHistoryTypeKey(record) === 'singleMaintenance';
                 if (filters.kind === 'periodic' && oneOff || filters.kind === 'oneOff' && !oneOff) return [];
@@ -588,13 +586,13 @@
         const todayStr = this.getLocalDateString();
         const showOccurrences = listFilters.status === 'calendarRemaining';
         const datesByTask = new Map();
+        const cache = this.buildCalendarRenderCache();
         if (showOccurrences) {
-            const cache = this.buildCalendarRenderCache();
             this.indexCalendarScheduledTasks(viewYear, viewMonth, cache);
             for (const [date, tasks] of cache.scheduledByDate) {
                 for (const task of tasks) {
-                    if (!datesByTask.has(task.id)) datesByTask.set(task.id, []);
-                    datesByTask.get(task.id).push(date);
+                    if (!datesByTask.has(task)) datesByTask.set(task, []);
+                    datesByTask.get(task).push(date);
                 }
             }
         }
@@ -602,11 +600,11 @@
         let rows = (store.activeData.tasks || [])
             .filter(t => this.isCalendarTaskVisible(t, machineMap.get(String(t.machineId)) || null))
             .flatMap(task => {
-                const dates = showOccurrences ? datesByTask.get(task.id) : [this.getMachineMaintenanceNextDue(task, todayStr)];
+                const dates = showOccurrences ? datesByTask.get(task) : [this.getMachineMaintenanceNextDue(task, todayStr, cache)];
                 if (!dates?.length) return [];
                 const machine = machineMap.get(String(task.machineId));
                 const taskHistory = histories
-                    .filter(h => h.taskId && String(h.taskId) === String(task.id) && this.matchesScheduledTaskMachine(task, h.machineId))
+                    .filter(h => h.taskId != null && h.taskId !== '' && String(h.taskId) === String(task.id) && this.matchesScheduledTaskMachine(task, h.machineId))
                     .sort((a, b) => new Date(b.date || '') - new Date(a.date || ''));
                 const latest = taskHistory[0];
                 return dates.map(nextDue => ({
@@ -687,7 +685,7 @@
                     <td style="text-align:center;">${row.doneCount}</td>
                     <td class="maintenance-list-actions">
                         <button type="button" class="secondary-btn" data-machine-id="${this.escapeHtml(task.machineId)}" onclick="app.openEquipmentWorkspace(this.dataset.machineId)">機械カルテ</button>
-                        <button type="button" class="primary-btn" ${completionDisabled ? 'disabled' : ''} onclick="app.openCompletionForm('${this.escapeJs(task.id)}', '${this.escapeJs(completionDate)}')">
+                        <button type="button" class="primary-btn" ${completionDisabled ? 'disabled' : ''} onclick="app.openCompletionFormFromList('${this.escapeJs(task.id)}', '${this.escapeJs(completionDate)}', '${this.escapeHtml(this.escapeJs(task.machineId))}')">
                             <i class="fa-solid fa-circle-check"></i> 完了
                         </button>
                         <button type="button" class="secondary-btn" onclick="app.editMachine('${this.escapeJs(task.machineId)}')">
@@ -873,8 +871,10 @@
     }
 
     async applyGuidePhotoFromSource(historyId, src, departmentId = store.data.currentDepartmentId, recentItem = null) {
-        if (!/^data:image\//i.test(src || '')) return false;
+        if (!/^data:image\//i.test(src || '') && !(recentItem?.src === src && src?.startsWith('blob:'))) return false;
         try {
+            const source = recentItem?.src === src ? recentItem : { src };
+            const prepared = await this.prepareGuidePhotoFromManagerItem(source);
             await store.runAtomicSaveBatch(() => {
                 if (departmentId !== store.data.currentDepartmentId) throw new Error('手順書を選んだ部署を開き直してください。');
                 const history = (store.activeData.history || []).find(item => String(item.id) === String(historyId));
@@ -883,12 +883,14 @@
                 const guide = history.guide;
                 const current = Array.isArray(guide.photos) ? guide.photos : [];
                 if (recentItem) this.rememberImageSourceChoiceUse([recentItem]);
-                if (this.getGuidePhotoSrc(current[0]) === src) return;
-                guide.photos = [{ src, marks: [], printSize: 72 }, ...current];
-                for (const field of ['text', 'html']) {
-                    if (typeof guide[field] === 'string') guide[field] = guide[field].replace(/\[\[写真(\d+)\]\]/g, (token, n) =>
-                        Number(n) >= 1 && Number(n) <= current.length ? `[[写真${Number(n) + 1}]]` : token);
+                if (this.getGuidePhotoSrc(current[0]) === prepared.photo.src) {
+                    if (!recentItem && !this.guidePhotoHasAnnotations(source)) return;
+                    const cover = this.getGuidePhotoRenderItem(current[0], historyId, 0);
+                    const candidate = { ...prepared.photo, managerMarks: prepared.managerMarks, managerGlobalMarks: prepared.managerGlobalMarks };
+                    if (['marks', 'globalMarks', 'managerMarks', 'managerGlobalMarks'].every(key =>
+                        JSON.stringify(cover[key] || []) === JSON.stringify(candidate[key] || []))) return;
                 }
+                this.spliceGuidePhotos(guide, 0, 0, this.createGuidePhotoAttachment(prepared, store.activeData, historyId));
             });
         } catch (error) {
             this.showToast?.(`手順書の代表画像を保存できませんでした。${error.message}`, 'error');

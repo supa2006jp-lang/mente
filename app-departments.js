@@ -111,7 +111,7 @@
             content.querySelectorAll('.dept-rename-btn').forEach(btn => {
                 btn.addEventListener('click', async (event) => {
                     event.stopPropagation();
-                    await this.renameDepartment(btn.dataset.id);
+                    await this.renameDepartment(btn.dataset.id, btn);
                 });
             });
 
@@ -129,32 +129,111 @@
             createBtn.onclick = async () => {
                 const name = input.value.trim();
                 if (!name) return alert('部署名を入力してください。');
+                if (store.hasDepartmentName(name)) {
+                    status.hidden = false;
+                    status.textContent = '同じ名前の部署が既にあります。';
+                    input.focus();
+                    return;
+                }
                 
                 await switchDepartment('dept_' + Date.now(), name);
             };
         });
     }
 
-    async renameDepartment(id) {
+    async renameDepartment(id, button) {
+        if (this._modalSaveInProgress || this._departmentDeleteInProgress) return;
         const departments = store.data.departments || [];
         const dept = departments.find(d => String(d.id) === String(id));
         if (!dept) return alert('部署が見つかりません。');
 
         const currentName = dept.name || '';
-        const nextName = prompt('新しい部署名を入力してください。', currentName);
+        const nextName = prompt('新しい部署名を入力してください。', button?.dataset.retryName || currentName);
         if (nextName === null) return;
 
         const name = nextName.trim();
         if (!name) return alert('部署名を入力してください。');
         if (name === currentName) return;
-        if (departments.some(d => String(d.id) !== String(id) && (d.name || '').trim() === name)) {
+        if (store.hasDepartmentName(name, id)) {
             return alert('同じ名前の部署が既にあります。');
         }
 
-        dept.name = name;
-        await store.save();
+        const controls = document.querySelector('.dept-management-controls');
+        const status = controls?.querySelector('.dept-switch-status');
+        this._modalSaveInProgress = true;
+        if (controls) controls.disabled = true;
+        if (status) { status.hidden = false; status.textContent = '部署名を保存中…'; }
+        try {
+            await store.save({ departmentChange: { type: 'rename', id, name, previousName: dept.name } });
+        } catch (error) {
+            if (button) button.dataset.retryName = name;
+            const message = `部署名を保存できませんでした。${error.message}「名前」から再試行できます。`;
+            if (status) status.textContent = message;
+            this.showToast(message, 'error');
+            return;
+        } finally {
+            this._modalSaveInProgress = false;
+            if (controls) controls.disabled = false;
+        }
         this.updateDepartmentUI();
         this.openDepartmentModal();
+    }
+
+    getNotebookPhotoAttachmentKey(photo, index) {
+        return String(photo?.attachmentKey ?? index);
+    }
+
+    withNotebookPhotoAttachmentKey(photo, key, index) {
+        if (!photo || key === String(index) || photo.attachmentKey === key) return photo;
+        return typeof photo === 'string' ? { src: photo, attachmentKey: key } : { ...photo, attachmentKey: key };
+    }
+
+    expandShiftPhotoCompareMarkImageRefs(marks = []) {
+        const list = (Array.isArray(marks) ? marks : []).filter(mark => mark && typeof mark === 'object').map(mark => {
+            const copy = { ...mark };
+            if (Array.isArray(copy.pages)) copy.pages = copy.pages.map(page => ({ ...page }));
+            return copy;
+        });
+        const records = list.flatMap(mark => [mark, ...(Array.isArray(mark.pages) ? mark.pages : [])]);
+        const fields = ['imageSrc', 'originalImageSrc', 'wallpaperSrc', 'fillSvgSrc'];
+        const assets = new Map();
+        for (const record of records) {
+            for (const field of fields) {
+                const id = record[`${field}AssetId`];
+                if (id && /^data:image\//i.test(record[field] || '')) assets.set(String(id), record[field]);
+            }
+        }
+        for (const record of records) {
+            for (const field of fields) {
+                const src = assets.get(String(record[`${field}Ref`] || ''));
+                if (src && !/^data:image\//i.test(record[field] || '')) record[field] = src;
+                delete record[`${field}AssetId`];
+                delete record[`${field}Ref`];
+            }
+        }
+        return list;
+    }
+
+    remapNotebookPhotoMarks(marks, oldKeys, newKeys) {
+        if (!Array.isArray(marks) || !marks.length) return [];
+        const indices = new Map(newKeys.map((key, index) => [key, index]));
+        const nextIndex = index => indices.get(oldKeys[index]);
+        // A deleted mark can hold the image bytes referenced by another photo's stamp.
+        return this.expandShiftPhotoCompareMarkImageRefs(marks).flatMap(next => {
+            for (const field of ['mosaicPhotoIndex', 'anchorPhotoIndex']) {
+                if (!Number.isInteger(next[field]) || next[field] < 0) continue;
+                const index = nextIndex(next[field]);
+                if (index === undefined) return [];
+                next[field] = index;
+            }
+            if (Array.isArray(next.photoFrames)) {
+                next.photoFrames = next.photoFrames.flatMap(frame => {
+                    const index = nextIndex(frame?.index);
+                    return index === undefined ? [] : [{ ...frame, index }];
+                });
+            }
+            return [next];
+        });
     }
 
     *getDepartmentPhotoEntries(data) {
@@ -198,11 +277,12 @@
                     for (const [photoIndex, rawPhoto] of (row?.photos || []).entries()) {
                         if (rawPhoto?.source === 'photoManagerVideo' || rawPhoto?.videoId) continue;
                         const refId = rawPhoto?.photoManagerId || (rawPhoto?.source === 'photoManager' && rawPhoto.id);
-                        const src = imageSource(rawPhoto) || (refId && byId.get(String(refId))?.src);
+                        const linkedPhoto = refId ? byId.get(String(refId)) : null;
+                        const src = imageSource(rawPhoto) || linkedPhoto?.src;
                         if (!src) continue;
                         const shared = key === 'sharedRows';
                         yield { source: 'shift', row, rawPhoto, photoIndex, rowIndex, dateStr, shared, shift: shared ? 'early' : key,
-                            src, referenceOnly: rawPhoto?.source === 'photoManager' || !!refId || librarySources.has(src) };
+                            src, linkedPhoto, referenceOnly: rawPhoto?.source === 'photoManager' || !!refId || librarySources.has(src) };
                     }
                 }
             }

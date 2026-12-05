@@ -65,9 +65,21 @@
         const [label, color, chartColor] = types[key]; return { key, label, color, chartColor };
     }
 
-    parseHistoryPartsText(partsText) {
+    getHistoryCsvPartLabel(part) {
+        return (part.name || '') + (part.model ? ` [${part.model}]` : '');
+    }
+
+    formatHistoryCsvParts(parts) {
+        return parts.map(part => {
+            const price = parseFloat(part.price);
+            const amount = Number.isFinite(price) && price >= 0 ? ` @${price}` : '';
+            return `${this.getHistoryCsvPartLabel(part)} x${part.count ?? part.qty ?? 0} ${part.unit || '個'}${amount}`;
+        }).join(' / ');
+    }
+
+    parseHistoryPartsText(partsText, referenceParts = null) {
         if (!partsText) return [];
-        return String(partsText).split(/\s*(?:\/|／|;|；|\r?\n)\s*/).map(item => {
+        const parseItem = item => {
             const text = item.trim();
             if (!text) return null;
             const normalized = text.normalize('NFKC')
@@ -78,7 +90,7 @@
                 .replace(/[）]/g, ')')
                 .replace(/\s+/g, ' ')
                 .trim();
-            const pricedMatch = normalized.match(/^(.*?)(?:\s+\[(.*?)\])?\s*x\s*([-+]?\d*\.?\d+)\s*([^\s@()]+)?\s*@\s*([-+]?\d*\.?\d+)$/i);
+            const pricedMatch = normalized.match(/^(.*?)(?:\s+\[(.*?)\])?\s*x\s*([-+]?\d*\.?\d+(?:e[+-]?\d+)?)\s*([^\s@()]+)?\s*@\s*([-+]?\d*\.?\d+(?:e[+-]?\d+)?)$/i);
             if (pricedMatch) {
                 return {
                     name: MaintenanceStore.toFullWidth(pricedMatch[1].trim()),
@@ -88,7 +100,7 @@
                     price: parseFloat(pricedMatch[5]) || 0
                 };
             }
-            const xMatch = normalized.match(/^(.*?)(?:\s+\[(.*?)\])?\s*x\s*([-+]?\d*\.?\d+)\s*([^\s@()]+)?$/i);
+            const xMatch = normalized.match(/^(.*?)(?:\s+\[(.*?)\])?\s*x\s*([-+]?\d*\.?\d+(?:e[+-]?\d+)?)\s*([^\s@()]+)?$/i);
             if (xMatch) {
                 return {
                     name: MaintenanceStore.toFullWidth(xMatch[1].trim()),
@@ -98,7 +110,7 @@
                     price: null
                 };
             }
-            const match = normalized.match(/^(.*?)(?:\s+\[(.*?)\])?\s*\(([-+]?\d*\.?\d+)\s*([^)]*)\)(?:\s*@\s*([-+]?\d*\.?\d+))?$/);
+            const match = normalized.match(/^(.*?)(?:\s+\[(.*?)\])?\s*\(([-+]?\d*\.?\d+(?:e[+-]?\d+)?)\s*([^)]*)\)(?:\s*@\s*([-+]?\d*\.?\d+(?:e[+-]?\d+)?))?$/i);
             if (!match) return { name: MaintenanceStore.toFullWidth(text), model: '', count: 0, unit: '個', price: null, ...(/\s[x×]\s*|@|\(\s*[-+0-9]/i.test(normalized) ? { _invalidFormat: text } : {}) };
             return {
                 name: MaintenanceStore.toFullWidth(match[1].trim()),
@@ -107,7 +119,29 @@
                 unit: (match[4] || '個').trim() || '個',
                 price: match[5] == null ? null : Number(match[5])
             };
-        }).filter(Boolean);
+        };
+        if (!referenceParts) return String(partsText).split(/[/／;；\r\n]/).map(parseItem).filter(Boolean);
+
+        // A printed part name or model can itself contain a separator. Match the complete exported label first.
+        const labels = referenceParts.map(part => ({ part, label: this.getHistoryCsvPartLabel(part) }))
+            .sort((a, b) => b.label.length - a.label.length);
+        const parts = [];
+        let remaining = String(partsText).trim();
+        while (remaining) {
+            const known = labels.find(({ label }) => remaining.startsWith(label) && /^\s*(?:[xXｘＸ×]|[(（])\s*[-+\d０-９.]/.test(remaining.slice(label.length)));
+            const offset = known?.label.length || 0;
+            const separator = remaining.slice(offset).search(/[/／;；\r\n]/);
+            const end = separator < 0 ? remaining.length : offset + separator;
+            const item = remaining.slice(0, end).trim();
+            const part = parseItem(known ? '部品' + remaining.slice(offset, end) : item);
+            if (part) {
+                if (known) { part.name = known.part.name; part.model = known.part.model; }
+                else if (!/[x×(]\s*[-+.\d]/i.test(item.normalize('NFKC'))) part._invalidFormat = item;
+                parts.push(part);
+            }
+            remaining = remaining.slice(end + 1).trimStart();
+        }
+        return parts;
     }
 
     parseImportedPartNumber(value, currency = false) {
@@ -126,7 +160,7 @@
         return raw;
     }
 
-    parseHistoryImportParts(partsText, partName, partCount, partUnit, partPrice, partsData = '') {
+    parseHistoryImportParts(partsText, partName, partCount, partUnit, partPrice, partsData = '', { compareDisplay = false, referenceParts = null } = {}) {
         const issues = [];
         const issue = (field, value, reason) => issues.push({ field, value, reason });
         // Older builder files also supplied the default unit on rows with no replacement part.
@@ -156,13 +190,14 @@
                 parts = [{ name, model: '', count, price, unit: this.normalizeImportedPartUnit(partUnit) }];
             }
         } else {
-            parts = this.parseHistoryPartsText(partsText);
+            parts = this.parseHistoryPartsText(partsText, referenceParts);
             parts.forEach((part, i) => {
                 if (part._invalidFormat) issue(`部品${i + 1}の書式`, part._invalidFormat, '「部品名 x数量 単位 @単価」の形式を確認してください。');
                 if (!Number.isFinite(part.count) || part.count < 0) issue(`部品${i + 1}の数量`, part.count, '0以上の数値を入力してください。');
                 if (part.price != null && (!Number.isFinite(part.price) || part.price < 0)) issue(`部品${i + 1}の単価`, part.price, '0以上の数値を入力してください。');
             });
         }
+        const exported = String(partsData).trim() && !issues.length ? parts : null;
         parts = parts.map(part => {
             const unit = this.normalizeImportedPartUnit(part.unit);
             if (!['個', 'g', 'kg'].includes(unit)) issue('部品単位', unit, '個・g・kgのいずれかを指定してください。');
@@ -172,6 +207,14 @@
             return normalized;
         });
         Object.defineProperty(parts, 'issues', { value: issues });
+        if (compareDisplay && exported && !issues.length && partsText.trim() !== this.formatHistoryCsvParts(exported)) {
+            const display = this.parseHistoryImportParts(partsText, '', '', '', '', '', { referenceParts: exported });
+            if (display.issues.length || this.getHistoryImportPartSignature(display) !== this.getHistoryImportPartSignature(parts)) {
+                Object.defineProperty(parts, 'displayConflict', { value: {
+                    raw: partsText, display, structured: parts.slice(), error: display.issues.map(issue => issue.reason).join(' ')
+                } });
+            }
+        }
         return parts;
     }
 
@@ -256,6 +299,7 @@
                             </div>
                             <div class="history-import-log-stats">
                                 <em class="added">追加 ${Number(log.added || 0).toLocaleString()}件</em>
+                                ${log.updated ? `<em>履歴更新 ${Number(log.updated).toLocaleString()}件</em>` : ''}
                                 <em>重複 ${Number(log.duplicates || 0).toLocaleString()}件</em>
                                 <em>新規機械 ${Number(log.addedMachines || 0).toLocaleString()}件</em>
                                 ${Number(log.addedPartMasters || 0) > 0 ? `<em>部品マスター追加 ${Number(log.addedPartMasters || 0).toLocaleString()}件</em>` : ''}
@@ -345,14 +389,14 @@
         const headers = this.getHistoryImportCsvHeaders();
         const sampleRows = [
             ["2024-03-01", "5号ライン", "メインコンベア", "MC-100", "突発", "初回", "ベルトの異音", "経年劣化", "ベルトを調整", "E-01", "30", "機械", "山田, 鈴木", "ベルト", "1", "個", "1200", "23:50", "00:20"],
-            ["2024-03-05", "その他", "サブコンベア", "SC-50", "非生産停止", "再発", "センサー警告", "汚れ", "清掃・動作確認", "", "15", "清掃", "田中", "オイル x50 g @8", "", "", "", "", ""]
+            ["2024-03-05", "その他", "サブコンベア", "SC-50", "非生産停止", "再発", "センサー警告", "汚れ", "清掃・動作確認", "", "15", "清掃", "田中", "オイル", "50", "g", "8", "", ""]
         ];
         const csvContent = [headers.join(','), ...sampleRows.map(row => row.map(v => `"${String(v).replace(/"/g, '""')}"`).join(','))].join('\n');
         this.downloadCSV(`template_history_import.csv`, csvContent);
     }
 
     getHistoryImportCsvHeaders() {
-        return ["日付(YYYY-MM-DD)", "ライン", "機械名", "型式", "対応種別(突発/非生産停止/定期/ドカ停)", "初回/再発", "作業内容(症状)", "原因", "処置内容(備考)", "エラー番号", "作業時間(分)", "作業区分(機械/電気/調整/部品/清掃/その他)", "作業者(カンマ区切り)", "部品名", "部品数量", "部品単位(個/g)", "部品単価", "開始時刻", "終了時刻"];
+        return ["日付(YYYY-MM-DD)", "ライン", "機械名", "型式", `対応種別(${this.getHistoryImportTypeChoices().join('/')})`, "初回/再発", "作業内容(症状)", "原因", "処置内容(備考)", "エラー番号", "作業時間(分)", "作業区分(機械/電気/調整/部品/清掃/その他)", "作業者(カンマ区切り)", "部品名", "部品数量", "部品単位(個/g)", "部品単価", "開始時刻", "終了時刻"];
     }
 
     openHistoryCsvBuilder() {
@@ -450,18 +494,14 @@
             <td>
                 <select data-field="line">
                     <option value="" ${!values.line ? 'selected' : ''}>未指定</option>
-                    ${Array.from({ length: 10 }, (_, i) => {
-                        const n = String(i + 1);
-                        return `<option value="${n}" ${String(values.line || '') === n ? 'selected' : ''}>${n}号ライン</option>`;
-                    }).join('')}
-                    <option value="other" ${values.line === 'other' ? 'selected' : ''}>その他</option>
+                    ${this.generateLineOptionsHTML(values.line)}
                 </select>
             </td>
             <td><input type="text" data-field="machine" list="history-csv-machine-options" value="${e(values.machine)}" placeholder="機械名" onchange="app.applyHistoryCsvMachineSuggestion(this)" required></td>
             <td><input type="text" data-field="model" value="${e(values.model)}" placeholder="型式"></td>
             <td>
                 <select data-field="type">
-                    ${['突発', '非生産停止', '定期', 'ドカ停'].map(type => `<option value="${type}" ${values.type === type ? 'selected' : ''}>${type}</option>`).join('')}
+                    ${this.getHistoryImportTypeChoices().map(type => `<option value="${type}" ${values.type === type ? 'selected' : ''}>${type}</option>`).join('')}
                 </select>
             </td>
             <td>
@@ -702,8 +742,10 @@
         return new TextDecoder('utf-8').decode(entry);
     }
 
-    xmlTextContent(node) {
-        return Array.from(node.getElementsByTagName('t')).map(t => t.textContent || '').join('');
+    xmlTextContent(stringNode) {
+        // Excel displays plain text and rich-text runs. Phonetic runs (rPh) are separate annotations.
+        const visibleText = stringNode?.querySelectorAll(':scope > t, :scope > r > t') || [];
+        return Array.from(visibleText, text => text.textContent).join('');
     }
 
     parseXlsxCellRef(ref) {
@@ -787,7 +829,7 @@
                     const type = cell.getAttribute('t');
                     let value = cell.getElementsByTagName('v')[0]?.textContent || '';
                     if (type === 's') value = sharedStrings[parseInt(value, 10)] || '';
-                    else if (type === 'inlineStr') value = this.xmlTextContent(cell);
+                    else if (type === 'inlineStr') value = this.xmlTextContent(cell.getElementsByTagNameNS('*', 'is')[0]);
                     else if (type === 'b') value = value === '1' ? 'TRUE' : 'FALSE';
                     row[col] = value;
                 });
@@ -826,13 +868,6 @@
                 const value = String(cols[indexMap[key]] ?? '');
                 return trim ? value.trim() : value;
             };
-            const normalizeLineNo = (value) => {
-                const raw = String(value || '').normalize('NFKC').trim();
-                if (!raw) return '';
-                if (raw === 'その他' || raw === '他' || raw.toLowerCase() === 'other') return 'other';
-                const match = raw.match(/\d+/);
-                return match ? match[0] : '';
-            };
             // Reports and builder files already contain the registered names, including any parenthesized suffix.
             const headers = prepared.headers.map(header => header.normalize('NFKC'));
             const registeredWorkerNames = headers.includes('交換部品データ') || headers[indexMap.workers] === '作業者(カンマ区切り)'
@@ -847,6 +882,29 @@
             const entries = [];
             const machines = store.getMachines(true).map(machine => ({ ...machine }));
             const machinesById = new Map(machines.map(machine => [String(machine.id), machine]));
+            const historyIds = new Set((store.activeData.history || []).map(record => String(record.id)));
+            const registeredLines = new Set();
+            const lineAliases = new Map();
+            for (const item of [...machines, ...(store.activeData.history || [])]) {
+                const line = String(item.lineNo ?? '').trim();
+                if (line) registeredLines.add(line);
+            }
+            for (const line of registeredLines) {
+                for (const label of [line.normalize('NFKC'), this.getLineLabel(line).normalize('NFKC')]) {
+                    if (!lineAliases.has(label)) lineAliases.set(label, new Set());
+                    lineAliases.get(label).add(line);
+                }
+            }
+            const resolveLine = value => {
+                const raw = value.trim(), normalized = raw.normalize('NFKC');
+                if (registeredLines.has(raw)) return { lineNo: raw };
+                const aliases = lineAliases.get(normalized);
+                if (aliases?.size === 1) return { lineNo: [...aliases][0] };
+                if (aliases?.size > 1) return { lineNo: normalized.replace(/号ライン$/, ''), ambiguousLines: aliases };
+                if (/^(?:その他|他|other)$/i.test(normalized)) return { lineNo: 'other' };
+                const numeric = /^(?:第\s*)?(\d+)\s*(?:号(?:\s*ライン)?|ライン)?$/.exec(normalized) || /^ライン\s*(\d+)$/.exec(normalized);
+                return { lineNo: numeric ? numeric[1] : normalized.replace(/号ライン$/, '') };
+            };
             const newMachines = [];
             let candidateRowCount = 0;
             let skippedInvalidRows = 0;
@@ -869,14 +927,19 @@
                     ? { taskId, date: plannedDate, department, machineId: scheduleMachine, periodDays } : null;
                 if (plannedDateText && !plannedDate) errors.push({ row: sourceRow, field: '予定日', value: plannedDateText, reason: '実在する予定日を入力してください。' });
                 if (!date) errors.push(issues.find(issue => issue.key === 'date'));
-                const lineNo = normalizeLineNo(getCol(cols, 'line'));
+                const hasRecordedLine = indexMap.recordedLine >= 0;
+                const recordedLine = getCol(cols, 'recordedLine');
+                const lineText = indexMap.line >= 0 ? getCol(cols, 'line') : recordedLine;
+                const matchesRecordedLine = hasRecordedLine && (lineText === recordedLine ||
+                    lineText.normalize('NFKC') === this.getLineLabel(recordedLine).normalize('NFKC'));
+                const { lineNo, ambiguousLines } = matchesRecordedLine ? { lineNo: recordedLine } : resolveLine(lineText);
                 const mModel = getCol(cols, 'model');
-                const occType = getCol(cols, 'type');
-                const occurrenceText = getCol(cols, 'occurrence');
+                const classification = this.readHistoryImportClassifications(key => getCol(cols, key), sourceRow, i, errors);
                 const cause = getCol(cols, 'cause');
                 const notes = getCol(cols, 'notes', false);
                 const errorNo = getCol(cols, 'errorNo');
-                const time = getCol(cols, 'time');
+                const rawTime = getCol(cols, 'time');
+                const time = rawTime.replace(/[０-９．]/g, char => char.normalize('NFKC'));
                 const readClock = (key, field) => {
                     const value = getCol(cols, key);
                     if (!value) return '';
@@ -888,9 +951,8 @@
                 const startTime = readClock('startTime', '開始時刻');
                 const endTime = readClock('endTime', '終了時刻');
                 if (time && (!/^\d+(?:\.\d+)?$/.test(time) || !Number.isFinite(Number(time)))) {
-                    errors.push({ row: sourceRow, field: '作業時間', value: time, reason: '0以上の数値（小数可）を入力してください。' });
+                    errors.push({ row: sourceRow, field: '作業時間', value: rawTime, reason: '0以上の数値（小数可）を入力してください。' });
                 }
-                const categoryName = getCol(cols, 'category');
                 const recordedMachineCategory = getCol(cols, 'machineCategory');
                 const workersStr = getCol(cols, 'workers');
                 const partsStr = getCol(cols, 'parts');
@@ -899,15 +961,15 @@
                 const partUnitStr = getCol(cols, 'partUnit');
                 const partPriceStr = getCol(cols, 'partPrice');
                 errors.push(...issues.filter(issue => issue.key !== 'date'));
-                const replacedParts = this.parseHistoryImportParts(partsStr, partNameStr, partCountStr, partUnitStr, partPriceStr, getCol(cols, 'partsData'));
+                const replacedParts = this.parseHistoryImportParts(partsStr, partNameStr, partCountStr, partUnitStr, partPriceStr, getCol(cols, 'partsData'), { compareDisplay: indexMap.parts >= 0 });
                 for (const issue of replacedParts.issues || []) errors.push({ row: sourceRow, ...issue });
                 if (errors.length > errorCount) continue;
 
-                const candidates = this.getHistoryImportMachineCandidates(mName, mModel, lineNo, machines);
-                const equipmentId = getCol(cols, 'equipmentId');
-                const hasEquipmentRef = equipmentId && getCol(cols, 'equipmentDepartment') === String(store.data.currentDepartmentId);
+                const candidates = this.getHistoryImportMachineCandidates(mName, mModel, lineNo, machines, ambiguousLines);
+                const equipmentId = getCol(cols, 'equipmentId'), equipmentDepartment = getCol(cols, 'equipmentDepartment');
+                const hasEquipmentRef = equipmentId && equipmentDepartment === String(store.data.currentDepartmentId);
                 const sourceMachine = hasEquipmentRef ? machinesById.get(equipmentId)
-                    : department && department === String(store.data.currentDepartmentId) && machinesById.get(scheduleMachine);
+                    : !equipmentId && department && department === String(store.data.currentDepartmentId) && machinesById.get(scheduleMachine);
                 if (sourceMachine && !candidates.includes(sourceMachine)) candidates.push(sourceMachine);
                 let provisional = newMachines.find(m => MaintenanceStore.toHalfWidthLower(m.name).trim() === MaintenanceStore.toHalfWidthLower(mName).trim() && MaintenanceStore.toHalfWidthLower(m.model).trim() === MaintenanceStore.toHalfWidthLower(mModel).trim() && m.lineNo === lineNo);
                 if (!provisional) {
@@ -915,32 +977,30 @@
                         remarks: 'CSV取込で自動登録', photo: '', category: '', manufacturer: '', deleted: false, createdAt: Date.now() };
                     newMachines.push(provisional);
                 }
-                let targetMachine = candidates.length === 1 && (!lineNo || candidates[0].lineNo) ? candidates[0] : candidates.length === 0 ? provisional : null;
+                const unregisteredLine = lineNo && !registeredLines.has(lineNo) && !/^(?:\d+|other)$/.test(lineNo);
+                let targetMachine = null;
+                if (!ambiguousLines && candidates.length === 1 && (!lineNo || String(candidates[0].lineNo ?? '') === lineNo)) targetMachine = candidates[0];
+                else if (!ambiguousLines && !candidates.length && !unregisteredLine) targetMachine = provisional;
                 if (sourceMachine) {
                     // A changed machine label or line can also be an intentional edit to the CSV.
                     const same = (a, b) => MaintenanceStore.toHalfWidthLower(a || '').trim() === MaintenanceStore.toHalfWidthLower(b || '').trim();
-                    const sameLine = hasEquipmentRef ? String(sourceMachine.lineNo ?? '') === lineNo : !lineNo || String(sourceMachine.lineNo) === lineNo;
+                    const sameLine = hasEquipmentRef && hasRecordedLine
+                        ? matchesRecordedLine
+                        : String(sourceMachine.lineNo ?? '') === lineNo || (!hasEquipmentRef && !lineNo);
                     targetMachine = same(mName, sourceMachine.name) && same(mModel, sourceMachine.model) && sameLine ? sourceMachine : null;
-                } else if (hasEquipmentRef) targetMachine = null;
+                } else if (equipmentId) targetMachine = null;
 
-                const isPeriodic = occType.includes('定期');
-                const isSingleMaintenance = occType.includes('単発');
-                let isSudden = !isPeriodic && !isSingleMaintenance;
-                let isDokatei = false;
-                const isNonProductionStop = occType.includes("非生産停止") || occType.includes("非停止");
-                if (occType.includes("突発") || isNonProductionStop) isSudden = true;
-                if (occType.includes("ドカ停")) { isSudden = true; isDokatei = true; }
-                const isFirstTime = !String(occurrenceText || '').includes('再発');
-
-                const catMap = { '機械': 'machine', '電気': 'electric', '調整': 'adjust', '部品': 'parts', '清掃': 'clean', 'その他': 'other' };
-                let category = 'other';
-                for (const [k, v] of Object.entries(catMap)) {
-                    if (categoryName.includes(k)) { category = v; break; }
-                }
+                const isPeriodic = classification.type === 'periodic';
+                const isSingleMaintenance = classification.type === 'singleMaintenance';
+                const isSudden = !isPeriodic && !isSingleMaintenance;
+                const isDokatei = classification.type === 'dokatei';
+                const isNonProductionStop = classification.type === 'nonProductionStop';
+                const isFirstTime = classification.occurrence === 'first';
 
                 const workers = readWorkers(workersStr);
+                const sourceId = getCol(cols, 'historyDepartment') === String(store.data.currentDepartmentId) ? getCol(cols, 'historyId') : '';
                 const record = {
-                    id: store.generateId(),
+                    id: sourceId && !historyIds.has(sourceId) ? sourceId : store.generateId(),
                     machineId: targetMachine?.id ?? '',
                     date,
                     startTime,
@@ -955,9 +1015,9 @@
                     errorContent: content || '',
                     cause: cause || '',
                     notes: notes || '',
-                    category,
+                    category: classification.category,
                     machineCategory: recordedMachineCategory || targetMachine?.category || '',
-                    lineNo: lineNo || targetMachine?.lineNo || '',
+                    lineNo: hasRecordedLine ? lineNo : lineNo || targetMachine?.lineNo || '',
                     isFirstTime,
                     workers,
                     replacedParts,
@@ -970,15 +1030,18 @@
                     delete record.errorContent;
                 }
 
-                entries.push({ record, schedule, candidates, provisional, lineNo, recordedMachineCategory, machineName: mName, sourceRow, decision: null });
+                entries.push({ record, partsConflict: replacedParts.displayConflict, sourceId, schedule, candidates, provisional, lineNo, ambiguousLines, hasRecordedLine, recordedMachineCategory, equipmentDepartment, equipmentId, machineName: mName, sourceRow, decision: null });
             }
 
-            if (errors.length) { this.openHistoryImportErrors(errors); return; }
+            if (errors.length) { this.openHistoryImportErrors(errors, prepared); return; }
             if (!entries.length) return alert('取り込めるデータがありませんでした。');
-            const plan = { entries, newMachines, fileName: file.name || 'CSV取り込み', totalRows: candidateRowCount,
+            const columns = new Set(Object.keys(indexMap).filter(key => indexMap[key] >= 0));
+            const legacyReport = !columns.has('historyId') && (columns.has('partsData') ||
+                ['作業内容(症状)', '処置内容(備考)', '交換部品'].every(header => headers.includes(header)));
+            const plan = { entries, newMachines, columns, legacyReport, fileName: file.name || 'CSV取り込み', totalRows: candidateRowCount,
                 skipped: skippedInvalidRows, department: store.data?.currentDepartmentId, snapshot: this.getHistoryImportSnapshot() };
             this.assessHistoryImportPlan(plan);
-            if (entries.some(entry => entry.record.machineId === '' || entry.duplicates.length || entry.scheduleNotice)) {
+            if (entries.some(entry => entry.record.machineId === '' || entry.duplicates.length || entry.scheduleNotice || entry.updateError || entry.partsConflict)) {
                 this.openHistoryImportReview(plan);
                 return;
             }
@@ -998,25 +1061,20 @@
 
     exportHistoryAsCSV() {
         const { filtered: history } = this.getFilteredHistoryContext(this._historyRenderedQuery);
-        const headers = ["日付", "ライン", "機械名", "型式", "対応種別", "初回/再発", "作業内容(症状)", "原因", "処置内容(備考)", "エラー番号", "作業時間(分)", "作業区分", "作業者", "交換部品", "交換部品データ", "予定ID", "予定日", "予定の部署ID", "予定の機械ID", "開始時刻", "終了時刻", "予定周期(日)", "記録時の装置区分"];
-        const tasks = new Map((store.activeData.tasks || []).map(task => [String(task.id), task]));
+        const headers = ["日付", "ライン", "機械名", "型式", "対応種別", "初回/再発", "作業内容(症状)", "原因", "処置内容(備考)", "エラー番号", "作業時間(分)", "作業区分", "作業者", "交換部品", "交換部品データ", "予定ID", "予定日", "予定の部署ID", "予定の機械ID", "開始時刻", "終了時刻", "予定周期(日)", "記録時の装置区分", "設備の部署ID", "設備ID", "記録時のライン", "履歴の部署ID", "履歴ID"];
+        const findTask = MaintenanceStore.scheduledTaskLookup(store.activeData.tasks);
         const rows = history.map(h => {
             const m = this.getHistoryMachine(h);
             const mName = m ? m.name : '不明';
             const mModel = m ? m.model : '';
-            const lineLabel = this.getLineLabel(h.lineNo || m?.lineNo || '');
+            const recordedLine = h.lineNo ?? m?.lineNo ?? '';
+            const lineLabel = this.getLineLabel(recordedLine);
             const typeInfo = this.getHistoryTypeInfo(h);
             const typeLabel = typeInfo.key === 'nonProductionStop' ? '非生産停止' : typeInfo.label;
             const displayText = this.getHistoryDisplayText(h);
-            const taskId = !h.isManualGuide && h.taskId ? h.taskId : '';
+            const taskId = h.isManualGuide ? '' : String(h.taskId ?? '');
             const workers = this.splitWorkerText(h.workers).join(', ');
-            const parts = (h.replacedParts || []).map(p => {
-                const count = p.count ?? p.qty ?? 0;
-                const unit = p.unit || '個';
-                const model = p.model ? ` [${p.model}]` : '';
-                const price = parseFloat(p.price);
-                return `${p.name || ''}${model} x${count} ${unit}${Number.isFinite(price) && price >= 0 ? ` @${price}` : ''}`;
-            }).join(' / ');
+            const parts = this.formatHistoryCsvParts(h.replacedParts || []);
 
             return [
                 h.date,
@@ -1038,13 +1096,17 @@
                     price: p.price == null || String(p.price).trim() === '' ? null : Number(p.price)
                 })) }),
                 taskId,
-                taskId ? this.getHistoryScheduledDate(h, tasks.get(String(taskId))) : '',
+                taskId ? this.getHistoryScheduledDate(h, findTask(taskId, h.machineId)) : '',
                 taskId ? store.data.currentDepartmentId : '',
                 taskId ? h.machineId : '',
                 h.startTime || '',
                 h.endTime || '',
                 taskId ? h.scheduledPeriodDays ?? '' : '',
-                String(h.machineCategory || '').trim() || m?.category || ''
+                String(h.machineCategory || '').trim() || m?.category || '',
+                String(h.machineId ?? '') !== '' ? store.data.currentDepartmentId : '',
+                h.machineId ?? '',
+                recordedLine,
+                store.data.currentDepartmentId, h.id ?? ''
             ].map(v => this.csvEscape(v)).join(',');
         });
 
@@ -1058,7 +1120,8 @@
         const period = document.getElementById('worktime-filter-period')?.value || 'this_month';
         const context = this._workTimeEvidenceContext;
         if (!context) return;
-        const headers = [context.groupBy === 'category' ? '装置区分' : '作業者', '合計時間(分)', '全体割合(%)', '定期メンテ時間', '定期件数', '突発対応時間', '突発件数', '非生産停止時間', '非生産停止件数', 'ドカ停時間', 'ドカ停件数'];
+        const shareLabel = context.groupBy === 'equipment' ? '区分内割合(%)' : '全体割合(%)';
+        const headers = [this.getWorkTimeGroupLabel(context.groupBy), '合計時間(分)', shareLabel, '定期メンテ時間', '定期件数', '突発対応時間', '突発件数', '非生産停止時間', '非生産停止件数', 'ドカ停時間', 'ドカ停件数'];
         const rows = context.results.map(s => [s.name, s.totalTime, s.pct, s.pt, s.pc, s.st, s.sc, s.np, s.npc, s.dt, s.dc].map(v => this.csvEscape(v)).join(','));
         const csvContent = [headers.map(v => this.csvEscape(v)).join(','), ...rows].join('\n');
         this.downloadCSV(`worktime_analysis_${period}_${this.getLocalDateString()}.csv`, csvContent);
@@ -1067,8 +1130,11 @@
     exportSkillMapAsCSV() {
         const { workers, allTaskEntries, getEffectiveVal } = this.getSkillMapData();
         const rows = [["作業内容", "機械名", "型式", ...workers]];
+        if (!workers.length && allTaskEntries.length) rows[0].push('評価状況');
         for (const [taskKey, info] of allTaskEntries) {
-            rows.push([info.label, info.machine, info.model, ...workers.map(worker => getEffectiveVal(worker, taskKey) || '-')]);
+            const ratings = workers.length ? workers.map(worker => getEffectiveVal(worker, taskKey) || '-')
+                : [info.isManual || info.guideId != null ? '未評価' : 'リスク（現役の担当者なし）'];
+            rows.push([info.label, info.machine, info.model, ...ratings]);
         }
         const csvContent = rows.map(row => row.map(value => this.csvEscape(value)).join(',')).join('\n');
         this.downloadCSV(`skill_map_${this.getLocalDateString()}.csv`, csvContent);

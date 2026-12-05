@@ -136,12 +136,15 @@
 
         for (const h of history) {
             const id = String(h.machineId ?? '');
-            if (!machineGroups.has(id)) {
+            const line = String(h.lineNo ?? '') || String(machinesById.get(id)?.lineNo ?? '');
+            const key = this.getHistoryEquipmentGroupKey(h);
+            if (!machineGroups.has(key)) {
                 const machine = this.getHistoryMachine(h, machinesById.get(id) || null);
-                machineGroups.set(id, { id, name: machine?.name || '機械不明', model: machine?.model || '',
-                    lineNo: machine?.lineNo || h.lineNo || '', records: [] });
+                machineGroups.set(key, { key, id, name: machine?.name || '機械不明', model: machine?.model || '', lines: new Set(), records: [] });
             }
-            machineGroups.get(id).records.push(h);
+            const group = machineGroups.get(key);
+            if (line) group.lines.add(line);
+            group.records.push(h);
             const cat = h.category || 'other';
             catMap[cat] = (catMap[cat] || 0) + 1;
             if (h.cause) {
@@ -201,10 +204,10 @@
                         <i class="fa-solid fa-fire-flame-curved" style="color:var(--danger);"></i> 故障回数ワースト
                     </div>
                     ${listByCount.length === 0 ? '<div style="color:var(--text-light); text-align:center; padding:40px;">データなし</div>' : listByCount.slice(0, 5).map((m, i) => `
-                        <button type="button" class="hover-shadow" data-ranking-machine="${this.escapeHtml(m.id)}" style="display:flex; width:100%; text-align:left; align-items:center; gap:12px; padding:12px; background:${i===0?'#fff1f2':'var(--background)'}; border-radius:16px; margin-bottom:10px; border:${i===0?'2px solid #fecaca':'1px solid var(--border)'};">
+                        <button type="button" class="hover-shadow" data-ranking-machine="${this.escapeHtml(m.id)}" data-ranking-group="${this.escapeHtml(m.key)}" style="display:flex; width:100%; text-align:left; align-items:center; gap:12px; padding:12px; background:${i===0?'#fff1f2':'var(--background)'}; border-radius:16px; margin-bottom:10px; border:${i===0?'2px solid #fecaca':'1px solid var(--border)'};">
                             <div style="font-size:1.8rem; width:40px; text-align:center;">${i===0?'🥇':i===1?'🥈':i===2?'🥉':i+1}</div>
                             <div style="flex:1;">
-                                <div style="font-weight:900;">${m.lineNo ? `<small class="line-filter-badge">${this.escapeHtml(this.getLineLabel(m.lineNo))}</small> ` : ''}${this.escapeHtml(m.name)}</div>
+                                <div style="font-weight:900;">${[...m.lines].sort((a, b) => a.localeCompare(b, 'ja', { numeric: true })).map(line => `<small class="line-filter-badge">${this.escapeHtml(this.getLineLabel(line))}</small> `).join('')}${this.escapeHtml(m.name)}</div>
                                 <div style="font-size:0.75rem; color:var(--text-light);">${this.escapeHtml(MaintenanceApp.toHalfWidthLower(m.model))}</div>
                             </div>
                             <div style="text-align:right;">
@@ -239,7 +242,7 @@
         const dates = this.getPeriodDateState('ranking');
         const openMachine = group => this.openRankingMachineHistory(group, period, lineFilter, dates);
         for (const button of container.querySelectorAll('[data-ranking-machine]')) {
-            button.onclick = () => openMachine(machineGroups.get(button.dataset.rankingMachine));
+            button.onclick = () => openMachine(machineGroups.get(button.dataset.rankingGroup));
         }
         const freqCtx = container.querySelector('#ranking-freq-chart');
         const catCtx = container.querySelector('#ranking-cat-pie');
@@ -249,7 +252,11 @@
                 new Chart(freqCtx, {
                     type: 'bar',
                     data: {
-                        labels: listByCount.slice(0, 10).map(m => `${m.name} [${MaintenanceApp.toHalfWidthLower(m.model || '')}]`),
+                        labels: listByCount.slice(0, 10).map(m => {
+                            const label = `${m.name} [${MaintenanceApp.toHalfWidthLower(m.model || '')}]`;
+                            const [line] = m.lines;
+                            return !m.id && line ? `${label}（${this.getLineLabel(line)}）` : label;
+                        }),
                         datasets: [{
                             label: '故障回数',
                             data: listByCount.slice(0, 10).map(m => m.records.length),
@@ -282,21 +289,19 @@
         const section = document.getElementById('s-related-guides-section');
         if (!list || !section) return;
 
-        if (!machineId || machineId === 'NEW_MACHINE') {
+        const id = String(machineId ?? '');
+        list.replaceChildren();
+        if (!id || id === 'NEW_MACHINE') {
             section.style.display = 'none';
             return;
         }
 
-        const machine = store.getMachines(true).find(m => m.id === machineId);
-        const normModel = MaintenanceApp.toHalfWidthLower(machine?.model || '');
-
-        // Search for relevant guides (Same machine or same model or same keywords)
-        const relevantHistory = store.activeData.history.filter(h => {
-            if (!h.guide || store.isGuideArchived(h.id)) return false;
-            if (h.machineId === machineId) return true;
-            const m = store.getMachines(true).find(mm => mm.id === h.machineId);
-            return !MaintenanceApp.isModelBlank(normModel) && MaintenanceApp.toHalfWidthLower(m?.model || '') === normModel;
-        });
+        const machines = store.getMachines(true);
+        const machinesById = new Map(machines.map(machine => [String(machine.id), machine]));
+        const relatedIds = store.getOtherSameModelMachineIds(machinesById.get(id), machines);
+        relatedIds.add(id);
+        const relevantHistory = store.activeData.history.filter(h =>
+            h.guide && !store.isGuideArchived(h.id) && relatedIds.has(String(h.machineId)));
 
         if (relevantHistory.length === 0) {
             section.style.display = 'none';
@@ -308,7 +313,7 @@
             <button type="button" class="guide-search-result" data-guide-id="${this.escapeHtml(h.id)}" onclick="app.openSuddenGuideReference(this)">
                 <span style="font-size:0.8rem; font-weight:800; color:var(--primary); margin-bottom:4px; display:flex; justify-content:space-between; align-items:center;">
                     <span style="display:flex; align-items:center; gap:4px;">
-                        ${this.getLineBadge(h.lineNo || machine?.lineNo)}
+                        ${this.getLineBadge(h.lineNo || machinesById.get(String(h.machineId))?.lineNo)}
                         <span>${this.escapeHtml(this.getGuideDisplayTitle(h))}</span>
                     </span>
                     <span style="font-size:0.65rem; color:var(--text-light); font-weight:400;"><i class="fa-solid fa-clock-rotate-left"></i> ${this.escapeHtml(h.date)}</span>
@@ -369,8 +374,8 @@
         const videoButton = photo => `<button type="button" class="secondary-btn" data-guide-video="${e(photo.videoId)}"><i class="fa-solid fa-play"></i> ${e(photo.name || '動画')}</button>`;
         try {
             const [body, photos] = await Promise.all([
-                this.renderGuideTextWithPhotoTokens(guide, videoButton),
-                this.renderGuideUnreferencedPhotosHtml(guide, videoButton)
+                this.renderGuideTextWithPhotoTokens(guide, videoButton, record.id),
+                this.renderGuideUnreferencedPhotosHtml(guide, videoButton, record.id)
             ]);
             article.innerHTML = body + (photos ? `<div class="sudden-guide-photos">${photos}</div>` : '');
             if (!article.hasChildNodes()) article.textContent = '手順の本文は未入力です。';
@@ -649,7 +654,7 @@
                 const terms = normQuery.split(/[\s　]+/).filter(Boolean);
                 const machine = this.getHistoryMachine(h);
                 const title = this.getGuideDisplayTitle(h);
-                const searchStr = `${title} ${h.guide.text || ''} ${tags.join(' ')} ${machine?.name || ''} ${machine?.model || ''} ${h.cause || ''} ${h.notes || ''}`.toLowerCase();
+                const searchStr = `${title} ${h.guide.text || ''} ${h.guide.author || ''} ${tags.join(' ')} ${machine?.name || ''} ${machine?.model || ''} ${h.cause || ''} ${h.notes || ''}`.toLowerCase();
                 const normSearch = MaintenanceStore.toHalfWidthLower(searchStr);
                 return terms.every(t => normSearch.includes(t));
             }
@@ -657,6 +662,8 @@
         });
 
         // 3. Render
+        this._guideCoverObserver?.disconnect();
+        this._guideCoverObserver = null;
         if (filteredResult.length === 0) {
             container.innerHTML = `
                 <div style="grid-column:1/-1; text-align:center; padding:80px 20px; color:var(--text-light); background:rgba(0,0,0,0.02); border-radius:12px; border:2px dashed var(--border); margin:20px 0;">
@@ -669,13 +676,17 @@
             return;
         }
 
+        const markedCovers = [];
         container.innerHTML = filteredResult.map(h => {
             const isCommon = h.machineId === 'COMMON';
             const machine = isCommon ? { name: '全般・共通', model: '-', category: h.guideCategory || '共通知識' } : this.getHistoryMachine(h);
             const title = this.getGuideDisplayTitle(h);
             const machinePhoto = machine?.photo;
-            const guidePhoto = Array.isArray(h.guide?.photos) ? this.normalizeGuidePhoto?.(h.guide.photos[0])?.src : '';
-            const representativePhoto = guidePhoto || machinePhoto;
+            const firstPhoto = h.guide?.photos?.[0];
+            const cover = firstPhoto && this.getGuidePhotoRenderItem(firstPhoto, h.id, 0);
+            const representativePhoto = cover?.src || machinePhoto;
+            const coverAttributes = cover?.src && this.guidePhotoHasAnnotations(cover)
+                ? `data-guide-marked-cover="${markedCovers.push(cover) - 1}"` : `src="${this.escapeHtml(representativePhoto || '')}"`;
             const manualGuideBadge = h.isManualGuide ? '<span style="background:#ecfdf5; color:#047857; border:1px solid #a7f3d0; padding:1px 6px; border-radius:3px; font-weight:900; font-size:0.65rem;"><i class="fa-solid fa-file-circle-plus"></i> 単独登録</span>' : '';
             const titleCandidates = this.getGuideTitleCandidates(h, machine);
             
@@ -688,12 +699,12 @@
                 <div class="card guide-management-card" style="${cardStyle}">
                     <div style="padding:0px;">
                         <div style="display:flex; gap:12px; margin-bottom:12px; align-items:flex-start;">
-                            ${representativePhoto ? `<div class="img-box" style="width:70px; height:70px; border-radius:8px; flex-shrink:0;"><img src="${representativePhoto}"></div>` : 
+                            ${representativePhoto ? `<div class="img-box" style="width:70px; height:70px; border-radius:8px; flex-shrink:0;"><img ${coverAttributes} alt="代表写真"></div>` : 
                              `<div class="img-box" style="width:70px; height:70px; border-radius:8px; flex-shrink:0;"><button type="button" class="machine-photo-placeholder guide" onclick="app.openGuidePhotoChoice('${this.escapeJs(h.id)}', event)" title="画像を選択"><i class="fa-solid ${isCommon ? 'fa-lightbulb' : 'fa-industry'}"></i></button></div>`}
                             <div style="flex:1; min-width:0;">
                                 <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
                                     <span style="font-size:0.65rem; color:var(--text-light); border:1px solid #cbd5e1; padding:2px 6px; border-radius:4px; font-weight:700; background:white;">${h.date}</span>
-                                    <span style="font-size:0.65rem; color:var(--primary); font-weight:900;">by ${h.guide.author || '不明'}</span>
+                                    <span style="font-size:0.65rem; color:var(--primary); font-weight:900;">by ${this.escapeHtml(h.guide.author || '不明')}</span>
                                 </div>
                                 <div style="display:flex; align-items:flex-start; gap:6px; margin-bottom:2px;">
                                     <h4 style="border:none; padding:0; margin:0; font-size:1rem; cursor:pointer; line-height:1.3; flex:1; min-width:0;" onclick="app.openGuideModal('${this.escapeJs(h.id)}')" title="${this.escapeHtml(title)}">${this.highlightText(title, query)}</h4>
@@ -736,6 +747,22 @@
                 </div>
             `;
         }).join('');
+        if (markedCovers.length) {
+            const loadCover = img => this.getGuidePrintablePhotoSrc(markedCovers[Number(img.dataset.guideMarkedCover)])
+                .then(src => { if (img.isConnected) img.src = src; })
+                .catch(() => { img.alt = '注記付き写真を表示できませんでした'; });
+            const images = container.querySelectorAll('img[data-guide-marked-cover]');
+            if (typeof IntersectionObserver === 'function') {
+                this._guideCoverObserver = new IntersectionObserver((entries, observer) => {
+                    for (const { target, isIntersecting } of entries) {
+                        if (!isIntersecting) continue;
+                        observer.unobserve(target);
+                        loadCover(target);
+                    }
+                });
+                images.forEach(img => this._guideCoverObserver.observe(img));
+            } else images.forEach(loadCover);
+        }
         this.updateContextualHelp?.('guides');
     }
     }

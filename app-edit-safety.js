@@ -42,7 +42,11 @@
     }
     function fieldKey(f, i) { return f.id ? 'id:' + f.id : [f.tagName, f.type, f.name, f.value && ['radio', 'checkbox'].includes(f.type) ? f.value : '', i].join(':'); }
     function capture(c) {
+        const duration = c.root.querySelector('#s-work-time,#e-work-time');
+        const completionDate = c.type === 'complete' && c.root.querySelector('#c-date');
         return {
+            ...(duration ? { workTimeManualOverride: duration.dataset.manualOverride === 'true' } : {}),
+            ...(completionDate ? { occurrenceManual: completionDate.dataset.occurrenceManual === 'true' } : {}),
             fields: fields(c.root).map((f, i) => ({ key: fieldKey(f, i), value: ['checkbox', 'radio'].includes(f.type) ? f.checked : f.multiple ? [...f.selectedOptions].map(o => o.value) : f.value })),
             parts: [...c.root.querySelectorAll('#s-parts-container .part-row')].map(row => ({
                 ...Object.fromEntries(['name', 'model', 'count', 'unit', 'price'].map(key => [key, row.querySelector('.p-' + key)?.value || ''])),
@@ -99,6 +103,7 @@
         const requested = this._draftToRestore;
         const matches = draft => draft && draft.type === type && draft.entity === entity && draft.department === department
             && (type !== 'sudden' || sameShiftSource(draft.state.shiftSource, c.shiftSource))
+            && (type !== 'complete' || String(this.findScheduledTask(entity, draftField(draft, 'c-machine-id'))?.machineId ?? '') === root.querySelector('#c-machine-id')?.value)
             && (type !== 'complete' || (planned?.value && draftScheduledDate(draft) === planned.value)
                 || (draft === requested && !draftScheduledDate(draft)));
         const existing = requested || listDrafts().find(matches);
@@ -124,9 +129,25 @@
                     else f.value = String(value);
                     if (!pass && f.tagName === 'SELECT') f.dispatchEvent(new Event('change', { bubbles: true }));
                 });
-                if (type === 'complete' && !draftScheduledDate(existing)) planned.value = '';
-                if (type === 'complete') this.updateScheduledCompletionNotice();
+                if (type === 'complete') {
+                    if (!draftScheduledDate(existing)) planned.value = '';
+                    const date = root.querySelector('#c-date');
+                    // Earlier drafts stored the selected answer without its origin. Keep that choice.
+                    date.dataset.occurrenceManual = String(existing.state.occurrenceManual ?? true);
+                    date.dispatchEvent(new Event('change'));
+                    this.updateScheduledCompletionNotice();
+                }
                 if (type === 'edit-history') this.updateHistoryScheduleFields();
+                if (type === 'sudden' || type === 'edit-history') {
+                    const prefix = type === 'sudden' ? 's' : 'e';
+                    const duration = root.querySelector('#' + prefix + '-work-time');
+                    if (duration) {
+                        const manual = existing.state.workTimeManualOverride;
+                        if (typeof manual === 'boolean') duration.dataset.manualOverride = String(manual);
+                        else delete duration.dataset.manualOverride;
+                        this.updateMaintenanceTimeFields(prefix);
+                    }
+                }
                 if (type !== 'todo') {
                     this._tempPhotos = clone(existing.state.photos || []);
                     const preview = root.querySelector('#e-photo-previews,#s-photo-previews,#c-photo-previews');
@@ -170,7 +191,7 @@
                 el('p', ['連絡帳', source.dateStr, shift].filter(Boolean).join(' / '), row);
             }
             if (draft.type === 'complete') {
-                const task = store.data.deptData?.[draft.department]?.tasks?.find(t => String(t.id) === draft.entity);
+                const task = this.findScheduledTask(draft.entity, draftField(draft, 'c-machine-id'), store.data.deptData?.[draft.department]?.tasks || []);
                 el('p', `${task?.content || '定期点検'} / 予定日 ${draftScheduledDate(draft) || '未設定'}`, row);
             } else {
                 el('p', String(draft.state.fields?.find(f => ['id:kt-task-title','id:e-symptom','id:s-content'].includes(f.key))?.value || '').slice(0, 120), row);
@@ -182,7 +203,10 @@
                 }
                 if (!store.data.deptData?.[draft.department]) { alert('元の部署がありません。下書きをファイルへ出力して確認してください。'); return; }
                 const dept = store.data.deptData[draft.department];
-                if (draft.entity && !((draft.type === 'todo' ? dept.localTodos : draft.type === 'edit-history' ? dept.history : dept.tasks) || []).some(r => String(r.id) === draft.entity)) {
+                if (draft.type === 'complete' && !this.findScheduledTask(draft.entity, draftField(draft, 'c-machine-id'), dept.tasks || [])) {
+                    alert('元の機械と予定を特定できません。下書きをファイルへ出力して確認してください。'); return;
+                }
+                if (draft.entity && draft.type !== 'complete' && !((draft.type === 'todo' ? dept.localTodos : dept.history) || []).some(r => String(r.id) === draft.entity)) {
                     alert('元の記録が削除されています。下書きをファイルへ出力して確認してください。'); return;
                 }
                 await window.maintenanceLazyFeatures?.loadNotebook();
@@ -206,7 +230,7 @@
                 if (draft.type === 'todo') this.openKanbanTodoModal('todo', draft.entity);
                 else if (draft.type === 'edit-history') this.openHistoryEditForm(draft.entity);
                 else if (draft.type === 'complete') {
-                    this.openCompletionForm(draft.entity, draftScheduledDate(draft), draftField(draft, 'c-date'));
+                    this.openCompletionForm(draft.entity, draftScheduledDate(draft), draftField(draft, 'c-date'), draftField(draft, 'c-machine-id'));
                 }
                 else if (sourceRow) this.openSuddenRecordModal(source.dateStr, { shiftSource: source, content: sourceRow.text || this.stripShiftNoteHtml(sourceRow.html || '') });
                 else this.openSuddenRecordModal();
