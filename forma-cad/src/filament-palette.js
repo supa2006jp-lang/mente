@@ -81,6 +81,12 @@ function applyRegionRuns(part,runs,value){
 }
 
 export function fourColorPrintPart(part,paint,index){
+ const refined=paint.refinedSources?.get(index);
+ if(refined){
+  const {normals,...old}=part;
+  part={...old,vertices:refined.vertices,triangles:refined.triangles,colors:refined.colors,
+   ...(part.sourceRanges?{sourceRanges:refined.ranges}:{})};
+ }
  const runs=paint.partPaint?.get(index);
  const result=applyRegionRuns(remapPartColors(part,paint.palette,paint.bodyColors),runs,slot=>paint.filaments[slot]);
  if(!paint.filamentOrder)return result;

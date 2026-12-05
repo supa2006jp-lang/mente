@@ -17,7 +17,8 @@ export function colorMeshSnapshot(mesh,name,splitColor){
  const triangles=index?Array.from(index.array):Array.from({length:position.count},(_,i)=>i);
  const colors=trianglePaintColors(geometry,base);
  const uniform=colors?.every(color=>color===colors[0]);
- return {name,vertices,triangles,color:uniform?colors[0]:base,colors:uniform?null:colors};
+ return {name,vertices,triangles,color:uniform?colors[0]:base,colors:uniform?null:colors,
+  ...(geometry.userData.brushBaseColors?.length?{brushBaseColors:geometry.userData.brushBaseColors}:{})};
 }
 
 function preparedPart({id,name,color,group,disableAutoSupport,brimWidth,ribPlate},mesh){
@@ -97,7 +98,7 @@ export async function prepareColor3mfParts(parts,{remesh,repair,isCurrent=()=>tr
     throw Object.assign(Error(part.name+' の3MF出力に失敗しました。'+error.message),{code:'color3mf-geometry'});
    }
   }
-  prepared.push(preparedPart(part,mesh));
+  prepared.push({...preparedPart(part,mesh),...(part.brushBaseColors?.length&&mesh.triangles.length===part.triangles.length&&!mesh.exportRepair?{brushBaseColors:part.brushBaseColors}:{})});
  }
  return prepared;
 }
@@ -117,7 +118,12 @@ export function color3mfPreviewParts(parts,{rawColors=false}={}){
    const paints=whole?part.colors:part.colors?.slice(start,start+count);
    const mixed=paints?.some(value=>value!==paints[0]);
    const base=mixed?color:(paints?.[0]??part.color);
+   let brushUnderlay;
+   if(rawColors&&part.brushBaseColors?.length){
+    brushUnderlay=Array(count);for(const r of part.brushBaseColors){const a=Math.max(0,r.start-start),b=Math.min(count,r.start+r.count-start);if(b>a)brushUnderlay.fill(r.color,a,b);}
+   }
    return {id,vertices:part.vertices,triangles,color:rawColors?base:colorChoiceRgb(base),
+    ...(brushUnderlay?{brushUnderlay}:{}),
     ...(rawColors?{paintIndex:paintIndex++,sourcePart,faceStart:start,...(part.ribPlate?{ribPlate:part.ribPlate}:{})}:{}),
     ...(mixed?{faceColors:rawColors?paints:paints.map(colorChoiceRgb)}:{})};
   });

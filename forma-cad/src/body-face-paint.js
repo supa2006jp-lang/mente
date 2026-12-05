@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import {copyCadCoordinates} from './cad-coordinates.js';
-import {qrTriangleColors} from './qr-code-display.js';
+import {qrTriangleColors,setQrTriangleColors} from './qr-code-display.js';
+import {replayBrushSurface} from './brush-native-surface.js';
 import {planarFace} from './frames.js';
 import {CLEAR_OPACITY,colorChoiceRgb,isClearColor,isColorChoice} from './color-choice.js';
 
@@ -126,12 +127,17 @@ export function samePaintedFace(a,b){
 // The ranges refer to the original triangle order. Check the vertices before
 // using them so a CAD operation cannot silently paint an unrelated face.
 export function prepareBodyPaint(source,faces=[]){
+ const base=source;source=replayBrushSurface(base,faces[0]?.brushSubdivision);
  const layers=faces.filter(face=>!face?.unresolved&&Array.isArray(face?.ranges)&&face.ranges.length&&
   isColorChoice(face.color)&&signature(source,face.ranges)===face.fingerprint);
  const qr=qrTriangleColors(source);
- if(!layers.length&&!qr)return source;
+ const brushBaseColors=faces[0]?.brushSubdivision?.length&&source===base?null:faces[0]?.brushBaseColors;
+ if(!layers.length&&!qr){if(brushBaseColors?.length)source.userData.brushBaseColors=brushBaseColors;return source;}
  const geometry=source.index?source.toNonIndexed():source;
  if(geometry!==source){geometry.userData={...source.userData};copyCadCoordinates(source,geometry);}
+ if(qr&&geometry!==source)setQrTriangleColors(geometry,qr);
+ if(brushBaseColors?.length)geometry.userData.brushBaseColors=brushBaseColors;
+ if(source!==base&&geometry!==source)source.dispose();
  const palette=[],slots=new Uint16Array(geometry.attributes.position.count/3);
  function slot(color){
   color=color.toLowerCase();

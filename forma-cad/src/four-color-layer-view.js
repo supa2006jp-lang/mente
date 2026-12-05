@@ -1,4 +1,5 @@
 import {colorChoiceRgb} from './color-choice.js';
+import {createLayerComparison} from './four-color-layer-compare.js';
 import {printLayerBoards,layerColorRanges,printLayerSection} from './four-color-layers.js';
 
 function drawSection(canvas,section,bounds,filaments){
@@ -40,6 +41,8 @@ export function createFourColorLayerView(host,painter,options,previous){
  const height=panel.querySelector('p'),canvas=panel.querySelector('canvas'),inks=panel.querySelector('#four-color-layer-inks'),steps=panel.querySelectorAll('[data-layer-step]');
  let paint,boards,board,scope,entries,bounds,intervals,revision,section,shown,frame=0,disposed=false;
  let layer=previous?.layer??1,key=previous?.key;only.checked=!!previous?.only;
+ let spatialSource,lastTrial;
+ const comparison=createLayerComparison(host,painter,n=>{only.checked=false;panel.open=true;go(n);},open=>{if(open)panel.open=true;lastTrial=null;invalidate();});
  function schedule(){if(panel.open&&!frame&&!disposed)frame=requestAnimationFrame(render);}
  function invalidate(){
   section=null;if(!panel.open||disposed)return;
@@ -53,12 +56,14 @@ export function createFourColorLayerView(host,painter,options,previous){
  function render(){
   frame=0;if(!panel.open||!paint||disposed)return;
   const spatial=painter.geometry;
-  if(!boards){
+  if(!boards||spatialSource!==spatial){
+   spatialSource=spatial;plate.replaceChildren();
    boards=printLayerBoards(spatial,options);
    for(const b of boards)plate.add(new Option(b.label,b.key));
    plate.parentElement.hidden=boards.length<2;
   }
   const current=boards.find(b=>b.key===key)??boards[0];if(!current)return;
+  const display=comparison.update(paint,current),trialChanged=display!==lastTrial;lastTrial=display;
   const available=current.entries.some(e=>e.part.id===paint.selected);
   only.disabled=!available;if(!available)only.checked=false;
   const selected=only.checked&&available?paint.selected:null,scopeChanged=current!==board||scope!==selected;
@@ -71,14 +76,14 @@ export function createFourColorLayerView(host,painter,options,previous){
    }
    layer=Math.min(layer,board.count);
   }
-  if(scopeChanged||revision!==paint.revision){
-   intervals=layerColorRanges(board,entries,paint);revision=paint.revision;section=null;
+  if(scopeChanged||revision!==paint.revision||trialChanged){
+   intervals=layerColorRanges(board,entries,display);revision=paint.revision;section=null;
    if(scopeChanged&&selected!==null&&!intervals.some(rs=>rs.some(([a,b])=>a<=layer&&layer<=b))){
     const first=Math.min(...intervals.filter(rs=>rs.length).map(rs=>rs[0][0]));if(Number.isFinite(first))layer=first;
    }
   }
   if(shown!==layer||!section){
-   shown=layer;section=printLayerSection(spatial,board,entries,layer,paint);
+   shown=layer;section=printLayerSection(spatial,board,entries,layer,display);
    range.max=number.max=String(board.count);range.value=number.value=String(layer);
    steps[0].disabled=layer<=1;steps[1].disabled=layer>=board.count;
    const name=selected===null?'':(painter.names.get(selected)??selected)+'　';
@@ -100,5 +105,5 @@ export function createFourColorLayerView(host,painter,options,previous){
  panel.ontoggle=()=>{if(panel.open)invalidate();};const observer=new ResizeObserver(schedule);observer.observe(canvas);panel.open=!!previous?.open;
  return {update(state){const changed=!paint||state.revision!==paint.revision||state.selected!==paint.selected;paint=state;if(changed)invalidate();},
   preferences:()=>({key,layer,only:only.checked,open:panel.open}),
-  dispose(){disposed=true;cancelAnimationFrame(frame);observer.disconnect();panel.ontoggle=null;panel.remove();}};
+  dispose(){disposed=true;cancelAnimationFrame(frame);observer.disconnect();panel.ontoggle=null;comparison.dispose();panel.remove();}};
 }

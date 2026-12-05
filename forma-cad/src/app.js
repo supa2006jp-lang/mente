@@ -2339,10 +2339,10 @@ function openDrawingPrintSet(request){
 }
 function exportBodyIds(){return featureEnabled('independentExport')?[...meshes.keys()].filter(exportIncluded):bodyDisplay.visibleIds();}
 function modelFourColorOutput(label,ids,original,valid){
- return fourColorEntry({label,lineWidth:bambuOuterLineWidth(getPrintProfile()),printProfile:getPrintProfile(),read:()=>modelColorSources(original,meshes,ids,bodyDisplayName),apply(bodies,{palette,bodyColors,count,partPaint,filaments}){
+ return fourColorEntry({label,lineWidth:bambuOuterLineWidth(getPrintProfile()),printProfile:getPrintProfile(),read:()=>modelColorSources(original,meshes,ids,bodyDisplayName),apply(bodies,{palette,bodyColors,count,partPaint,filaments,refinedSources,brushBases}){
   if(!valid()||!canSwitchSketchNumber())return;
   try{
-   const next=applyModelPalette(original,bodies,palette,bodyColors,partPaint,filaments);
+   const next=applyModelPalette(original,bodies,palette,bodyColors,partPaint,filaments,refinedSources,brushBases);
    if(next===original)return;
    setProject(next,{progressive:true});notify(count+'色の配色をモデルに適用しました。');
   }catch(error){notify('色を変更できませんでした。'+error.message);}

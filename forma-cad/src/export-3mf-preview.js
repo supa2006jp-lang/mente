@@ -30,6 +30,25 @@ export function createExport3mfPreview(viewport,onPick=()=>{},onDirectionChange)
  const highlights=new THREE.Group(),paintMeshes=new Map();scene.add(highlights);
  const highlightMaterial=new THREE.MeshBasicMaterial({color:0x40d9f5,transparent:true,opacity:.45,depthWrite:false,side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-2,polygonOffsetUnits:-2});
  let regionPicker=null,selectedRegion=null,highlighted=null,hoverFrame=0;
+ let surfaceInput=null,stroke=null;
+ const cursors=new THREE.Group(),trail=new THREE.Group();scene.add(cursors,trail);
+ const circle=Array.from({length:64},(_,i)=>new THREE.Vector3(Math.cos(i*Math.PI/32),Math.sin(i*Math.PI/32),0));
+ const ringGeometry=new THREE.BufferGeometry().setFromPoints(circle),dotGeometry=new THREE.CircleGeometry(1,28),up=new THREE.Vector3(0,0,1);
+ const inkMaterial=new THREE.MeshBasicMaterial({side:THREE.DoubleSide,transparent:true,opacity:.48,depthWrite:false,polygonOffset:true,polygonOffsetFactor:-3,polygonOffsetUnits:-3});
+ const rimMaterial=new THREE.LineBasicMaterial({color:0x12c9f0,depthTest:false});
+ function drawDabs(info,track=false){
+  cursors.clear();
+  if(info?.rings){
+   inkMaterial.color.set(info.erase?'#f4d599':info.color);
+   for(const {point,normal,radius} of info.rings){
+    const ring=new THREE.LineLoop(ringGeometry,rimMaterial);
+    ring.position.copy(point);ring.quaternion.setFromUnitVectors(up,normal);ring.scale.setScalar(radius);ring.renderOrder=7;cursors.add(ring);
+    const dot=new THREE.Mesh(dotGeometry,inkMaterial);dot.position.copy(point);dot.quaternion.copy(ring.quaternion);dot.scale.copy(ring.scale);dot.renderOrder=6;(track?trail:cursors).add(dot);
+   }
+  }
+  if(info?.runs)highlight(info);
+  schedule();
+ }
  const accents=new THREE.Group(),accentMaterial=new THREE.MeshStandardMaterial({side:THREE.DoubleSide,roughness:.77,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1});
  const camera=new THREE.OrthographicCamera(-100,100,100,-100,.1,100000);
  camera.up.set(0,0,1);
@@ -65,7 +84,7 @@ export function createExport3mfPreview(viewport,onPick=()=>{},onDirectionChange)
   }
   schedule();
  }
- function stopHover(){cancelAnimationFrame(hoverFrame);hoverFrame=0;highlight(split===null?selectedRegion:null);}
+ function stopHover(){cancelAnimationFrame(hoverFrame);hoverFrame=0;cursors.clear();highlight(split===null?selectedRegion:null);schedule();}
  function regionPreview(picker,selected){
   regionPicker=picker;selectedRegion=picker?selected:null;stopHover();
  }
@@ -73,6 +92,31 @@ export function createExport3mfPreview(viewport,onPick=()=>{},onDirectionChange)
   const rect=renderer.domElement.getBoundingClientRect();
   ray.setFromCamera(new THREE.Vector2((x-rect.left)*2/rect.width-1,1-(y-rect.top)*2/rect.height),camera);
   return ray.intersectObjects(objects.children.filter(({visible,userData:d})=>visible&&(pickBodies?!d.ghost&&!d.overlay&&!d.autoFace:d.autoFace)),false);
+ }
+ function surfaceHit(hit){
+  if(!hit)return null;const d=hit.object.userData;
+  return {id:d.id,index:d.paintIndex,face:hit.faceIndex,point:hit.point.clone(),normal:hit.face.normal.clone()};
+ }
+ function strokeSample(x,y){
+  const hit=surfaceHit(hitsAt(x,y)[0]);
+  if(!hit){stroke.last=null;return;}
+  const info=surfaceInput.hover(hit),radius=info?.rings?.[0]?.radius;
+  if(!radius)return;
+  const last=stroke.last;
+  if(last&&last.id===hit.id&&last.point.distanceToSquared(hit.point)<(radius*.2)**2)return;
+  stroke.hits.push(hit);stroke.last=hit;
+  stroke.spacing=Math.max(.5,Math.min(8,radius*height*camera.zoom/200*.42));drawDabs(info,true);
+ }
+ function advanceStroke(e){
+  const start=stroke.screen,dx=e.clientX-start.x,dy=e.clientY-start.y;
+  const steps=Math.max(1,Math.ceil(Math.hypot(dx,dy)/(stroke.spacing||3)));
+  for(let i=1;i<=steps;i++)strokeSample(start.x+dx*i/steps,start.y+dy*i/steps);
+  stroke.screen={x:e.clientX,y:e.clientY};
+ }
+ function finishStroke(commit){
+  if(!stroke)return;const active=stroke;stroke=null;trail.clear();stopHover();
+  if(renderer.domElement.hasPointerCapture(active.id))renderer.domElement.releasePointerCapture(active.id);
+  if(commit)surfaceInput?.stroke(active.hits);
  }
 
  function draw(){
@@ -143,16 +187,26 @@ export function createExport3mfPreview(viewport,onPick=()=>{},onDirectionChange)
    if(event.button===0)controls.mouseButtons.LEFT=event.shiftKey?THREE.MOUSE.PAN:THREE.MOUSE.ROTATE;
    pointerDown=event.button===0&&event.isPrimary&&!event.shiftKey&&!event.ctrlKey&&!event.metaKey&&!event.altKey?
     {id:event.pointerId,x:event.clientX,y:event.clientY}:null;
+   if(stroke&&event.pointerId!==stroke.id){finishStroke(false);pointerDown=null;}
+   if(pointerDown&&split===null&&surfaceInput?.draw){
+    stroke={id:event.pointerId,hits:[],screen:{x:event.clientX,y:event.clientY}};pointerDown=null;
+    renderer.domElement.setPointerCapture(event.pointerId);strokeSample(event.clientX,event.clientY);
+    event.preventDefault();event.stopImmediatePropagation();
+   }
   },{capture:true});
-  renderer.domElement.addEventListener('pointercancel',()=>{pointerDown=null;});
+  renderer.domElement.addEventListener('pointercancel',()=>{finishStroke(false);pointerDown=null;});
+  renderer.domElement.addEventListener('lostpointercapture',e=>{if(stroke?.id===e.pointerId)finishStroke(false);});
+  renderer.domElement.addEventListener('pointermove',e=>{if(stroke?.id===e.pointerId){advanceStroke(e);e.stopImmediatePropagation();}},{capture:true});
+  renderer.domElement.addEventListener('pointerup',e=>{if(stroke?.id===e.pointerId){advanceStroke(e);finishStroke(true);e.stopImmediatePropagation();}},{capture:true});
   const moved=event=>Math.hypot(event.clientX-pointerDown.x,event.clientY-pointerDown.y)>(event.pointerType==='touch'?8:4);
   renderer.domElement.addEventListener('pointermove',event=>{
-   if(regionPicker&&split===null&&!event.buttons&&event.pointerType!=='touch'){
+   if((regionPicker||surfaceInput)&&split===null&&!event.buttons&&event.pointerType!=='touch'){
     cancelAnimationFrame(hoverFrame);
     hoverFrame=requestAnimationFrame(()=>{
-     hoverFrame=0;if(!regionPicker||split!==null)return;
+     hoverFrame=0;if(split!==null)return;
      const hit=hitsAt(event.clientX,event.clientY)[0],d=hit?.object.userData;
-     highlight(d?regionPicker(d.id,d.paintIndex,hit.faceIndex):selectedRegion);
+     if(surfaceInput&&hit)drawDabs(surfaceInput.hover(surfaceHit(hit)));
+     else{cursors.clear();highlight(d?regionPicker?.(d.id,d.paintIndex,hit.faceIndex):selectedRegion);schedule();}
     });
    }
    if(pointerDown?.id!==event.pointerId)return;
@@ -173,13 +227,14 @@ export function createExport3mfPreview(viewport,onPick=()=>{},onDirectionChange)
    }):hits[0];
    if(hit){
     const {id,shades,base,paintIndex}=hit.object.userData;
-    onPick(id,shades?.[hit.faceIndex]??base,paintIndex,hit.faceIndex);
+    onPick(id,shades?.[hit.faceIndex]??base,paintIndex,hit.faceIndex,surfaceHit(hit));
    }
    else if(pickBodies)onPick(null);
   });
   new ResizeObserver(resize).observe(viewport);
  }
  function clear(){
+  finishStroke(false);surfaceInput=null;trail.clear();cursors.clear();
   regionPreview(null,null);paintMeshes.clear();
   cancelAnimationFrame(frame);frame=0;
   ids.clear();partBounds.clear();bounds.makeEmpty();focusId=null;framedId=null;regionBox=null;pointerDown=null;split=null;
@@ -352,7 +407,18 @@ export function createExport3mfPreview(viewport,onPick=()=>{},onDirectionChange)
    clear();return false;
   }
  }
- return {show,clear,focus,view,cameraState,recolor,compare,regionPreview,has:id=>ids.has(id),get focused(){return focusId;},
+ function refine(parts,placement){
+  for(const p of parts??[]){
+   const mesh=paintMeshes.get(p.paintIndex);if(!mesh||!p.brushSteps?.length||mesh.userData.surface===p)continue;
+   const d=mesh.userData;stopHover();removeAccent(mesh);
+   const coords=placement?p.vertices.map((v,i)=>v*placement.scale+placement.offset[i%3]):p.vertices;
+   const indexed=new THREE.BufferGeometry().setAttribute('position',new THREE.Float32BufferAttribute(coords,3)).setIndex(p.triangles);
+   indexed.computeVertexNormals();const g=indexed.toNonIndexed();indexed.dispose();
+   g.boundingBox=mesh.geometry.boundingBox;g.setAttribute('color',new THREE.BufferAttribute(new Float32Array(p.triangles.length*3),3));
+   mesh.geometry.dispose();mesh.geometry=g;d.surface=p;d.shades=p.faceColors;d.faceSlots=null;previousPalette=null;
+  }
+ }
+ return {show,clear,focus,view,cameraState,recolor,compare,regionPreview,refine,surfaceInput(input){if(surfaceInput!==input){finishStroke(false);surfaceInput=input;stopHover();}viewport.dataset.paintMode=input?.draw?'brush':'select';},has:id=>ids.has(id),get focused(){return focusId;},
   fit(){framedId=null;regionBox=null;fit();},
   fitRegion({lo,hi,direction}){
    regionBox=new THREE.Box3(new THREE.Vector3(...lo),new THREE.Vector3(...hi));framedId=focusId;marker.box.copy(regionBox);marker.visible=true;

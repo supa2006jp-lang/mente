@@ -1030,6 +1030,15 @@ button.form-control-point.invalid { background:#bc2634; }
 .four-color-brushes button[data-paint-slot]{display:inline-flex;gap:.4rem;align-items:center;padding:.4rem .65rem}
 .four-color-brushes button[data-paint-slot][aria-pressed=true]{outline:2px solid var(--accent,#32b7c9);outline-offset:1px}
 .four-color-brushes .four-color-swatch{width:1.15rem;height:1.15rem}
+.four-color-surface-tools,.four-color-changed-layers{display:flex;flex-wrap:wrap;align-items:center;gap:.35rem .5rem}
+.four-color-surface-tools button[aria-pressed=true]{outline:2px solid var(--accent,#32b7c9)}
+#export-dialog .four-color-surface-tools input[type=number]{width:5.3rem;margin:0}
+#export-dialog .four-color-surface-tools select,#export-dialog #four-color-trial-slot{width:auto;max-width:100%;margin:0}
+#four-color-layer-compare{margin:.6rem 0 .2rem}
+#four-color-layer-compare table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
+#four-color-layer-compare td,#four-color-layer-compare th{text-align:right;border-bottom:1px solid var(--border);padding:.25rem}
+#four-color-layer-compare td:first-child,#four-color-layer-compare th:first-child{text-align:left}
+.four-color-changed-layers{margin-top:.4rem}
 .four-color-pins{grid-column:1/-1;display:flex;align-items:center;flex-wrap:wrap;gap:.4rem}
 .four-color-pins>span{font-size:.86rem}
 .four-color-pins button[data-release-color]{display:inline-flex;align-items:center;gap:.35rem}

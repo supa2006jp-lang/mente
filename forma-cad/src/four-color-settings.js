@@ -73,10 +73,12 @@ export function createFourColorSettings(areas){
   const map=settings.bodies,regions=settings.regions,targets=new Set(ids);
   const changed=[...targets].filter(id=>map.get(id)!==slot).map(id=>[id,map.get(id)]);
   const removed=[...regions].filter(([region])=>targets.has(region.id));
+  const ordered=removed.length?[...regions]:[];
   if(!changed.length&&!removed.length)return;
   edit(forward=>{
    for(const [id,before] of changed){const value=forward?slot:before;if(value===undefined)map.delete(id);else map.set(id,value);}
-   for(const [region,value] of removed){if(forward)regions.delete(region);else regions.set(region,value);}
+   if(forward){for(const [region] of removed)regions.delete(region);}
+   else if(removed.length){regions.clear();for(const [region,value] of ordered)regions.set(region,value);}
   },false,true,false);
  }
  return {
@@ -84,6 +86,11 @@ export function createFourColorSettings(areas){
   get limit(){return settings.limit;},get lockedSlots(){return lockedSlots;},get bodySlots(){return settings.bodies;},
   get revision(){return revision;},get canUndo(){return undo.length>0;},get canRedo(){return redo.length>0;},
   get regionSlots(){return settings.regions;},get paintRevision(){return paintRevision;},
+  paintAreas(areas,slot){
+   if(!areas.length)return;
+   const map=settings.regions;
+   edit(on=>{for(const area of areas){if(on)map.set(area,slot);else map.delete(area);}},false,true,false);
+  },
   paintRegion(region,slot){
    const before=settings.regions;
    if(!before.has(region)){changeSlot(before,region,slot,false);return;}

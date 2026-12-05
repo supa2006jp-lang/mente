@@ -45,6 +45,7 @@ export function qrBodyDisplays(features){
 
 const qrColorMasks=new WeakMap();
 export const qrTriangleColors=geometry=>qrColorMasks.get(geometry);
+export const setQrTriangleColors=(geometry,mask)=>qrColorMasks.set(geometry,mask);
 
 export function colorQrGeometry(source,displays,defaultColor=0xa3a197){
  if(!displays?.length)return source;

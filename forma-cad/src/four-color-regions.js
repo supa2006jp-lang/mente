@@ -151,27 +151,47 @@ export function createColorRegions(parts){
   details:(id,paint)=>topology(id).details(paint)};
 }
 
-export function paintedRegionFaces(parts,regions,limit){
- const faceSlots=new Map(),partPaint=new Map(),paintedBodies=new Set();
+export function paintedRegionFaces(parts,regions,limit,lowerSlot=()=>-1){
+ const faceSlots=new Map(),partPaint=new Map(),paintedBodies=new Set(),under=new Map(),brushMasks=new Map();
  for(const [region,rawSlot] of regions){
   paintedBodies.add(region.id);
   const slot=Math.min(rawSlot,limit-1);
-  for(const {index,start,count} of region.runs){
+  const targets=new Map();
+  for(const run of region.runs){if(!targets.has(run.index))targets.set(run.index,[]);targets.get(run.index).push(run);}
+  for(const [index,runs] of targets){
    const part=parts[index];
    if(!faceSlots.has(index))faceSlots.set(index,new Int8Array(part.triangles.length/3).fill(-1));
-   faceSlots.get(index).fill(slot,start,start+count);
+   const values=faceSlots.get(index);
+   if(!under.has(index)){
+    const lower=new Int8Array(values.length).fill(-1),mask=new Uint8Array(values.length);
+    part.brushUnderlay?.forEach((color,i)=>{if(color){const value=lowerSlot(part,color);if(value>=0){mask[i]=1;lower[i]=value;}}});
+    under.set(index,lower);brushMasks.set(index,mask);
+   }
+   const lower=under.get(index),mask=brushMasks.get(index),limit=runs[0].limit??part.brushBaseCount??values.length;
+   function fill(start,end){
+    if(region.tool==='erase'){values.set(lower.subarray(start,end),start);mask.fill(0,start,end);}
+    else{values.fill(slot,start,end);mask.fill(region.tool==='brush'?1:0,start,end);if(region.tool!=='brush')lower.fill(slot,start,end);}
+   }
+   for(const {start,count} of runs)fill(start,start+count);
+   if(limit<values.length&&part.brushParents){
+    const marked=new Uint8Array(values.length);
+    for(const {start,count} of runs)marked.fill(1,start,start+count);
+    for(let i=limit;i<values.length;i++)if(marked[part.brushParents[i-part.brushBaseCount]]){marked[i]=1;fill(i,i+1);}
+   }
   }
  }
  // Different crease angles and output-colour islands can overlap. Persist
  // exactly the last stroke on each face in both the native and 3MF paths.
+ const offsets=new Map(),totals=new Map(),refined=new Set(parts.filter(p=>p.brushSteps?.length).map(p=>p.sourcePart??p.paintIndex));
+ for(const [i,p] of parts.entries()){const src=p.sourcePart??i;if(!refined.has(src))continue;const start=totals.get(src)??0;offsets.set(i,start);totals.set(src,start+p.triangles.length/3);}
  for(const [index,slots] of faceSlots){
   const part=parts[index],source=part.sourcePart??index;
   if(!partPaint.has(source))partPaint.set(source,[]);
   const runs=partPaint.get(source);
   for(let i=0;i<slots.length;){
    const start=i,slot=slots[i++];while(i<slots.length&&slots[i]===slot)i++;
-   if(slot>=0)runs.push({start:(part.faceStart??0)+start,count:i-start,slot});
+   if(slot>=0)runs.push({start:(offsets.get(index)??part.faceStart??0)+start,count:i-start,slot});
   }
  }
- return {faceSlots,partPaint,paintedBodies};
+ return {faceSlots,partPaint,paintedBodies,brushMasks,under};
 }

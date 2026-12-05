@@ -1,4 +1,5 @@
 import {currentBodyMeshRecords} from './mesh-quality.js';
+import {replayBrushSurface} from './brush-native-surface.js';
 import {CLEAR_OPACITY,colorChoiceRgb,isClearColor,isColorChoice} from './color-choice.js';
 import {bodyPaint,remapFacePaint,samePaintedFace,updateBodyPaint} from './body-face-paint.js';
 import {bodyOutputIds as bodyOutputs} from './project-display-data.js';
@@ -98,7 +99,9 @@ export function remapBodyFaceColors(features,bodies,previousMeshes){
    const geometry=bodies.get(id)?.geometry;
    if(!geometry||!Array.isArray(faces))continue;
    const previous=previousMeshes?.get(id)?.geometry;
-   const mapped=faces.map(face=>remapFacePaint(geometry,face,previous));
+   const surface=replayBrushSurface(geometry,faces[0]?.brushSubdivision);
+   const mapped=faces.map(face=>face?.brushSubdivision?face:faces[0]?.brushSubdivision?.length&&surface===geometry?{...face,unresolved:true}:remapFacePaint(surface,face,previous));
+   if(surface!==geometry)surface.dispose();
    entries[id]=mapped.map((face,index)=>{
     if(!face||face.unresolved||face===faces[index])return face;
     const conflict=mapped.some((other,i)=>i!==index&&other&&!other.unresolved&&samePaintedFace(other,face));

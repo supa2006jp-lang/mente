@@ -81,5 +81,26 @@ export function createPaintSpatialIndex(parts){
   }
   return [...found];
  }
- return {entries,slab,contactSlots};
+ function ball(seed,point,radius,visit){
+  for(const {part,lo,hi} of entries){
+   if(part.id!==seed.id||part.ribPlate?.layoutId!==seed.ribPlate?.layoutId||part.ribPlate?.index!==seed.ribPlate?.index)continue;
+   if(lo.some((n,k)=>point.getComponent(k)+radius<n||point.getComponent(k)-radius>hi[k]))continue;
+   tree(part).shapecast({intersectsBounds:b=>b.distanceToPoint(point)<=radius,intersectsTriangle:(tri,f)=>{visit(part,tri,f);return false;}});
+  }
+ }
+ function nearestSurface(point,normal,index,tolerance,targetId){
+  const seed=parts[index],closest=new Vector3(),n=new Vector3();let found,best=tolerance*tolerance;
+  for(const {part,lo,hi} of entries){
+   if((targetId!==undefined&&part.id!==targetId)||part.ribPlate?.index!==seed.ribPlate?.index||part.ribPlate?.layoutId!==seed.ribPlate?.layoutId||
+    lo.some((v,k)=>point.getComponent(k)<v-tolerance||point.getComponent(k)>hi[k]+tolerance))continue;
+   tree(part).shapecast({intersectsBounds:b=>b.distanceToPoint(point)<=tolerance,intersectsTriangle:(tri,face)=>{
+    tri.getNormal(n);if(n.dot(normal)<.75)return false;
+    tri.closestPointToPoint(point,closest);const d=closest.distanceToSquared(point);
+    if(d<best){best=d;found={id:part.id,index:part.paintIndex,face,point:closest.clone(),normal:n.clone()};}
+    return false;
+   }});
+  }
+  return found;
+ }
+ return {entries,slab,ball,nearestSurface,contactSlots};
 }
