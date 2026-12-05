@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import {sameRibContact} from './rib-contact-delete.js';
+import {sameRibContact,sameRibColumn} from './rib-contact-delete.js';
 
 export function ribContextSelection({scene,canvas,locate,context,box,notify,onSelect}){
  let selected=[],state=null,marks=null,held=null,consume=false;
@@ -18,5 +18,10 @@ export function ribContextSelection({scene,canvas,locate,context,box,notify,onSe
  window.addEventListener('pointerup',e=>{if(!held||e.pointerId!==held.id)return;const old=held;held=null;e.preventDefault();e.stopImmediatePropagation();if(Math.hypot(old.x-e.clientX,old.y-e.clientY)<5&&old.state.current())toggle(old.contact,old.state);},true);
  window.addEventListener('click',e=>{if(consume){consume=false;e.preventDefault();e.stopImmediatePropagation();}},true);
  window.addEventListener('pointercancel',()=>{held=null;consume=false;});window.addEventListener('blur',()=>{held=null;consume=false;clear();});
- return {clear,check(){if(state&&!state.current())clear();},forContact(c,next){if(state&&(!state.current()||state.dialogId!==next.dialogId))clear();if(!selected.some(r=>sameRibContact(r,c)&&r.ribFeatureId===c.ribFeatureId)){clear();return [c];}return [...selected];}};
+ return {clear,selectScope(c,next,scope){
+  if(!['column','part'].includes(scope)||next.current&&!next.current())throw Error('モデルが変わりました。選び直してください。');
+  const rows=next.contacts.filter(r=>r.target===c.target&&r.ribFeatureId===c.ribFeatureId&&(scope==='part'||sameRibColumn(r,c)));
+  if(!rows.length||rows.length>264)throw Error('一度に選べる横つなぎは1～264本です。');
+  clear();state=next;selected=rows;paint();onSelect();
+ },check(){if(state&&!state.current())clear();},forContact(c,next){if(state&&(!state.current()||state.dialogId!==next.dialogId))clear();if(!selected.some(r=>sameRibContact(r,c)&&r.ribFeatureId===c.ribFeatureId)){clear();return [c];}return [...selected];}};
 }

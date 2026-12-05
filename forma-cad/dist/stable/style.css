@@ -1002,12 +1002,29 @@ button.form-control-point.invalid { background:#bc2634; }
 .four-color-brushes button[data-paint-slot]{display:inline-flex;gap:.4rem;align-items:center;padding:.4rem .65rem}
 .four-color-brushes button[data-paint-slot][aria-pressed=true]{outline:2px solid var(--accent,#32b7c9);outline-offset:1px}
 .four-color-brushes .four-color-swatch{width:1.15rem;height:1.15rem}
+.four-color-pins{grid-column:1/-1;display:flex;align-items:center;flex-wrap:wrap;gap:.4rem}
+.four-color-pins>span{font-size:.86rem}
+.four-color-pins button[data-release-color]{display:inline-flex;align-items:center;gap:.35rem}
+.four-color-pins button[aria-pressed=true],.four-color-assignments button[aria-pressed=true]{background:#14556a;border-color:#42bed0;color:#fff}
+.four-color-assignments>div{display:flex;align-items:center;flex-wrap:wrap;gap:.4rem}
 #export-dialog .four-color-brushes label,#export-dialog .four-color-panel>label{display:inline-flex;align-items:center;gap:.35rem;margin:0;width:auto;white-space:nowrap}
 #export-dialog .four-color-brushes input[type=checkbox]{flex:none;width:1rem;height:1rem;margin:0;padding:0}
 #export-dialog #four-color-limit{width:auto;margin:0}
 #four-color-paint-status{grid-column:1/-1;margin:0;min-height:1.4em;overflow-wrap:anywhere}
 #export-dialog:has(#export-paint-tools:not([hidden])) #export-viewport canvas{cursor:crosshair}
 .four-color-slots{display:flex;flex-wrap:wrap;gap:.5rem}
+.four-color-presets{display:flex;flex-wrap:wrap;align-items:center;gap:.35rem .55rem;margin:.5rem 0}
+#export-dialog .four-color-presets label{display:inline-flex;align-items:center;gap:.35rem;margin:0;min-width:0}
+#export-dialog .four-color-presets input,#export-dialog .four-color-presets select{width:min(10rem,42vw);margin:0}
+.four-color-presets small{flex-basis:100%;overflow-wrap:anywhere}
+.four-color-presets small:empty{display:none}
+#export-paint-list{margin:0 0 .4rem}
+#export-paint-list input[type=search]{box-sizing:border-box;width:100%;margin:0 0 .35rem}
+#export-paint-list>div{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:.3rem}
+#export-dialog #export-paint-list label{display:inline-flex;align-items:center;gap:.35rem;margin:0;width:auto}
+#export-dialog #export-paint-list input[type=checkbox],#export-dialog #export-contents input[type=checkbox]{width:1rem;height:1rem;margin:0}
+#export-contents li.four-color-part-row:not([hidden]){display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:.4rem;padding-inline-start:.45rem}
+#export-contents li[hidden]{display:none}
 #export-paint-tools .four-color-slots label{display:inline-flex;align-items:center;gap:.3rem;margin:0}
 .four-color-slots input[type=color]{width:2.1rem;height:1.7rem;padding:1px;cursor:pointer}
 .four-color-panel summary{cursor:pointer}

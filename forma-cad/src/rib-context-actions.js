@@ -8,6 +8,7 @@ import {preserveIndividualRibParts} from './rib-individual-settings.js';
 import {addRibAtReference} from './rib-direct-add.js';
 import {ribSurfaceSampler} from './rib-context-geometry.js';
 import {ribRotate} from './rib-layout-controls.js';
+import {ribTransferAction} from './rib-transfer-actions.js';
 const near=(a,b)=>Math.abs(a-b)<.025;
 const round=n=>Number(n.toFixed(6));
 
@@ -19,7 +20,7 @@ function partData(input,analysis,target){
 }
 function writePart(next,input,analysis,target,data,rows,p,origins){
  if(!rows.length)throw Error('最後の横つなぎは削除できません。補強全体を外す場合は「補強だけ取り除く」を使ってください。');
- const patch={direction:p.direction,sides:p.sides,supportMode:'independent',sideLevels:{},manualContacts:rows.map(c=>({side:c.side,height:c.localHeight,tangent:c.tangent})),contactOverrides:rows.map(c=>contactPatch({...c,sourceDirection:p.direction},{contactHeight:c.dimensions.height,layers:Math.max(1,Math.min(12,Math.round(c.dimensions.layers)))})),heightLocks:p.heightLocks,columnOrigins:origins};
+ const patch={direction:p.direction,sides:p.sides,supportMode:'independent',sideLevels:{},manualContacts:rows.map(c=>({side:c.side,height:c.localHeight,tangent:c.tangent,...c.exactSurface?{surface:c.surface}:{}})),contactOverrides:rows.map(c=>contactPatch({...c,sourceDirection:p.direction},{contactHeight:c.dimensions.height,layers:Math.max(1,Math.min(12,Math.round(c.dimensions.layers)))})),heightLocks:p.heightLocks,columnOrigins:origins};
  reinforcementRibSettings({...p,...patch});
  if(data.layout){next.partSettings??={};next.partSettings[target]={...data.old,...patch,sourceDirection:p.direction};next.locks=analysis.reserved.map(g=>({targets:g.targets,center:g.center,rotation:g.rotation,facing:g.facing,spacing:g.spacing,plate:g.plate||0}));delete next.layoutReviews;}
  else{next.autoDirection=false;if(next.targets?.length){next.overrides??={};next.overrides[target]={...next.overrides[target],...patch};}if(next.target===target||!next.targets)Object.assign(next,patch);delete next.gcodeReview;}
@@ -39,6 +40,7 @@ function mirroredGhost(c,p,data){
 }
 
 export function ribContextAction({input,analysis,history,selected,action}){
+ if(['batchMove','pasteColumn'].includes(action.type))return ribTransferAction({input,analysis,history,selected,action},{partData,writePart,sceneRows,remember});
  const layout=input.type==='reinforcementRibLayout';
  if(action.type==='add'){
   const data=partData(input,analysis,selected.target);let ref=selected.addReference;
@@ -47,7 +49,7 @@ export function ribContextAction({input,analysis,history,selected,action}){
  }
  if(!['batchDelete','batchPin','size','mirror'].includes(action.type))return (layout?changeLayoutRibColumn:changeIndividualRibColumn)(input,analysis,selected,action);
  const chosen=action.contacts||[selected];if(!chosen.length||chosen.length>264)throw Error('変更する横つなぎを選んでください。');
- const next=structuredClone(input),before=[],after=[],removed=[],rejected=[];if(!layout)preserveIndividualRibParts(next,input,analysis);
+ const next=structuredClone(input),before=[],after=[],removed=[],rejected=[],profiles=[];if(!layout)preserveIndividualRibParts(next,input,analysis);
  const sampler=action.type==='mirror'?ribSurfaceSampler(history,input):null;
  try{for(const target of new Set(chosen.map(c=>c.target))){
   const data=partData(input,analysis,target),{p}=data,original=data.rows,selection=chosen.filter(c=>c.target===target).map(c=>original.find(r=>sameRibContact(r,c)));
@@ -62,6 +64,7 @@ export function ribContextAction({input,analysis,history,selected,action}){
    const columns=[];for(const c of selection)if(!columns.some(col=>sameRibColumn(col[0],c)))columns.push(original.filter(r=>sameRibColumn(r,c)));
    for(const column of columns){const survivors=column.filter(c=>!selection.includes(c)),updated=equalSurvivors(survivors,p);remember(origins,column,p);rows=[...rows.filter(c=>!column.includes(c)),...updated];before.push(...column);after.push(...updated);removed.push(...column.filter(c=>selection.includes(c)));}
   }else if(action.type==='size'){
+   profiles.push({material:p.material,nozzleDiameter:p.nozzleDiameter,layerHeight:p.layerHeight});
    const {width,height}=action;if(!Number.isFinite(width)||width<.3||width>3||!Number.isFinite(height)||height<.1||height>3)throw Error('接触幅は0.3～3 mm、厚さは0.1～3 mmで指定してください。');
    for(const c of selection){const patch=contactPatch({...c,sourceDirection:p.direction},{contactWidth:width,contactHeight:height}),q=contactParameters(p,patch),dimensions={...c.dimensions,width:q.tabWidth,contactWidth:q.neckWidth,neckWidth:q.neckWidth,height:q.tabHeight,layers:q.tabHeight/p.layerHeight},updated={...c,dimensions,bridge:{...c.bridge,height:q.tabHeight,halfWidth:Math.max(1.54,q.tabWidth+.45)/2}};rows=rows.map(r=>r===c?updated:r);before.push(c);after.push(updated);}
   }else if(action.type==='mirror'){
@@ -80,7 +83,7 @@ export function ribContextAction({input,analysis,history,selected,action}){
   writePart(next,input,analysis,target,data,rows,p,origins);
  }
  }finally{sampler?.dispose();}
- const plan={type:action.type,worldSpace:true,reference:selected,before:sceneRows(before,analysis,layout),after:sceneRows(after,analysis,layout),removedRows:sceneRows(removed,analysis,layout),rejected:sceneRows(rejected,analysis,layout),column:before.length,remaining:after.length,rows:after};
+ const plan={type:action.type,worldSpace:true,reference:selected,before:sceneRows(before,analysis,layout),after:sceneRows(after,analysis,layout),removedRows:sceneRows(removed,analysis,layout),rejected:sceneRows(rejected,analysis,layout),column:before.length,remaining:after.length,rows:after,profiles};
  if(rejected.length){const error=new Error(rejected.length+'か所に接続できません：'+rejected[0].reason);error.plan=plan;throw error;}
  return {input:layout?ribLayoutSettings(next):next,plan};
 }
