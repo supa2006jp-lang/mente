@@ -27,14 +27,14 @@ export function modelColorSources(features,meshes,ids,bodyName){
 
 // QR black and white are generated at display time. Store overrides on the actual triangles
 // so reopening a document or editing a face afterwards uses normal FORMA face paint.
-function qrPaintOverrides(geometry,palette){
+function qrPaintOverrides(geometry,recolor){
  const qr=qrTriangleColors(geometry);
- if(!qr||!['#000000','#ffffff'].some(c=>mappedColor(c,palette)!==c))return [];
+ if(!qr||!['#000000','#ffffff'].some(c=>recolor(c)!==c))return [];
  const covered=new Uint8Array(qr.length);
  for(const layer of bodyPaint(geometry)?.layers??[])for(const {start,count} of layer.ranges)covered.fill(1,start/3,(start+count)/3);
  const result=[];
  for(const [slot,color] of [[1,'#000000'],[2,'#ffffff']]){
-  const target=mappedColor(color,palette);if(target===color)continue;
+  const target=recolor(color);if(target===color)continue;
   const ranges=[];
   for(let i=0;i<qr.length;i++){
    if(qr[i]!==slot||covered[i])continue;
@@ -45,17 +45,18 @@ function qrPaintOverrides(geometry,palette){
  return result;
 }
 
-export function applyModelPalette(features,bodies,palette){
- if(![...palette].some(([a,b])=>a!==b))return features;
+export function applyModelPalette(features,bodies,palette,bodyColors=new Map()){
+ if(!bodyColors.size&&![...palette].some(([a,b])=>a!==b))return features;
  const next=features.slice(),latest=new Map(),faceColors=faceColorsByBody(features);
  features.forEach((f,i)=>{for(const id of bodyOutputIds(f))latest.set(id,i);});
  let changed=false;
  for(const {id,base,record,volumes,geometry} of bodies){
+  const override=bodyColors.get(id),recolor=color=>override??mappedColor(color,palette);
   const i=latest.get(id);
   if(i===undefined)throw Error('部品の色を保存する工程が見つかりません。');
   let feature=next[i];
   if(volumes?.length){
-   const parts=volumes.map(p=>{const color=mappedColor(p.color,palette);return color===p.color?p:{...p,color};});
+   const parts=volumes.map(p=>{const color=recolor(p.color);return color===p.color?p:{...p,color};});
    if(parts.some((p,j)=>p!==volumes[j])){
     const index=record.index,owner=next[index],result=owner.cadResult??owner;
     const outputs=result.outputs.map(o=>o.id===id?{...o,materialParts:parts}:o);
@@ -63,14 +64,14 @@ export function applyModelPalette(features,bodies,palette){
     feature=next[i];
    }
   }else{
-   const color=mappedColor(base,palette);
+   const color=recolor(base);
    if(color!==base)feature={...feature,bodyColors:{...feature.bodyColors,[id]:color}};
   }
   const old=faceColors.get(id)??[];
   const faces=old.map(face=>{
-   const color=mappedColor(face.color,palette);return color===face.color?face:{...face,color};
+   const color=recolor(face.color);return color===face.color?face:{...face,color};
   });
-  const qr=qrPaintOverrides(geometry,palette);
+  const qr=qrPaintOverrides(geometry,recolor);
   if(qr.length||faces.some((face,j)=>face!==old[j]))feature={...feature,bodyFaceColors:{...feature.bodyFaceColors,[id]:[...qr,...faces]}};
   if(next[i]!==feature){next[i]=feature;changed=true;}
  }

@@ -107,7 +107,7 @@ export function color3mfRepairMessage(parts){
  const auto=parts.filter(p=>p.exportRepair?.inspection?.repairedBodies).length;return (count?'重複面・内部面を'+count+'枚取り除き、閉じた形状であることを確認しました。':'')+(auto?auto+' 部品を色を保って自動修復・再検査しました。元のモデルは変更していません。':'');
 }
 
-export function color3mfPreviewParts(parts){
+export function color3mfPreviewParts(parts,{rawColors=false}={}){
  return parts.flatMap(part=>{
   const ranges=part.sourceRanges??[{id:part.group?.id??part.id,color:part.color,start:0,count:part.triangles.length/3}];
   return ranges.filter(range=>range.count>0).map(({id,color,start,count})=>{
@@ -115,8 +115,9 @@ export function color3mfPreviewParts(parts){
    const triangles=whole?part.triangles:part.triangles.slice(start*3,(start+count)*3);
    const paints=whole?part.colors:part.colors?.slice(start,start+count);
    const mixed=paints?.some(value=>value!==paints[0]);
-   return {id,vertices:part.vertices,triangles,color:colorChoiceRgb(mixed?color:(paints?.[0]??color)),
-    ...(mixed?{faceColors:paints.map(colorChoiceRgb)}:{})};
+   const base=mixed?color:(paints?.[0]??part.color);
+   return {id,vertices:part.vertices,triangles,color:rawColors?base:colorChoiceRgb(base),
+    ...(mixed?{faceColors:rawColors?paints:paints.map(colorChoiceRgb)}:{})};
   });
  });
 }

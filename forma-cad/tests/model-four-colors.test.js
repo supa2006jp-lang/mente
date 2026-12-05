@@ -4,7 +4,7 @@ import {BoxGeometry,BufferGeometry,Float32BufferAttribute,Matrix4,Mesh,MeshStand
 import {strFromU8,unzipSync} from 'three/addons/libs/fflate.module.js';
 import {bodyAppearances,faceColorsByBody} from '../src/body-appearance.js';
 import {facePaintReference,prepareBodyPaint,trianglePaintColors} from '../src/body-face-paint.js';
-import {packColor3mf,prepareColor3mfParts} from '../src/color-3mf.js';
+import {color3mfPreviewParts,packColor3mf,prepareColor3mfParts} from '../src/color-3mf.js';
 import {colorSurfaceAreas,filamentPalette,remapPartColors} from '../src/filament-palette.js';
 import {applyModelPalette,modelColorSources} from '../src/model-four-colors.js';
 import {colorQrGeometry} from '../src/qr-code-display.js';
@@ -52,6 +52,30 @@ test('only selected bodies change, and existing one to four colour models keep t
  const areas=colorSurfaceAreas([{...parts[0],color:'#EEEEEE'},{...parts[0],color:'#eeeeee'},{...parts[0],color:'transparent:#eeeeee'}]);
  assert.equal(areas.size,2);assert.deepEqual([...filamentPalette(areas)].map(([a,b])=>a===b),[true,true]);
 });
+test('painting one of two same-coloured bodies overrides its faces and retains both meshes',()=>{
+ const body=box('body','#224433',0),other=box('other','#224433',8);
+ body.bodyFaceColors={body:[{...facePaintReference(geometry(body.outputs[0]),[{start:0,count:6}]),color:'#ff5533'}]};
+ const original=[body,other],source=read(original),palette=filamentPalette(colorSurfaceAreas(source.parts));
+ const edits=new Map([['body','#4466ee']]);
+ const next=applyModelPalette(original,source.bodies,palette,edits);
+ assert.strictEqual(next[1],other);assert.strictEqual(next[0].outputs,body.outputs);
+ assert.equal(next[0].bodyFaceColors.body[0].color,'#4466ee');
+ assert.deepEqual(read(next).parts.map(p=>[p.color,p.colors]),[['#4466ee',null],['#224433',null]]);
+ assert.equal(body.bodyFaceColors.body[0].color,'#ff5533');
+});
+test('a painted original body keeps its own colour after print repair joins two source ranges',()=>{
+ const original=box('joined','#334433',0).outputs[0];
+ const color='#334433',ranges=[{id:'a',start:0,count:6,color},{id:'b',start:6,count:6,color}];
+ for(const colors of [null,Array(12).fill(color).map((c,i)=>i===7?'#aabb00':c)]){
+  const part={...original,color,sourceRanges:ranges,colors},palette=new Map([[color,'#445544'],['#aabb00','#ffee00']]);
+  const painted=remapPartColors(part,palette,new Map([['a','#cc3322']]));
+  assert.strictEqual(painted.triangles,part.triangles);
+  assert.deepEqual(painted.colors,Array.from({length:12},(_,i)=>i<6?'#cc3322':colors&&i===7?'#ffee00':'#445544'));
+  const preview=color3mfPreviewParts([painted]);assert.deepEqual(preview.map(p=>p.id),['a','b']);assert.equal(preview[0].color,'#cc3322');
+  const exported=unzipSync(packColor3mf([painted],{bambuA1Mini:true}).data);
+  assert.equal(JSON.parse(strFromU8(exported['Metadata/project_settings.config'])).filament_colour.length,colors?3:2);
+ }
+});
 test('a material body keeps its two native volumes and the surface paint projected onto them',()=>{
  const f=box('body','#ffffff',0),o=f.outputs[0];delete f.bodyColors;
  const region=color=>({...o,color,brep:'native region',painted:true});
@@ -65,6 +89,9 @@ test('a material body keeps its two native volumes and the surface paint project
  assert.deepEqual(after.materialParts.map(p=>p.color),['#994411','#dedeaa']);
  assert.strictEqual(after.materialParts[0].vertices,o.materialParts[0].vertices);
  assert(read(out).parts.every(p=>p.colors.includes('#771133')));assert.equal(o.materialParts[0].color,'#bb6600');
+ const byBody=applyModelPalette(before,bodies,new Map(),new Map([['body','#2468ac']]));
+ assert.equal(byBody[0].cadResult.outputs[0].materialParts.length,2);
+ assert(read(byBody).parts.every(p=>p.color==='#2468ac'&&(!p.colors||p.colors.every(c=>c==='#2468ac'))));
 });
 test('changing generated QR colours records ordinary face paint and keeps manual face overrides',()=>{
  const f=box('badge','#222222',0),g=geometry(f.outputs[0]);g.translate(0,0,1);
@@ -77,4 +104,6 @@ test('changing generated QR colours records ordinary face paint and keeps manual
  const original=trianglePaintColors(painted,'#222222'),updated=trianglePaintColors(prepareBodyPaint(qr(),result[0].bodyFaceColors.badge),'#222222');
  assert(original.includes('#000000')&&original.includes('#ffffff'));assert.deepEqual(updated,original.map(c=>map.get(c)??c));
  assert.strictEqual(result[0].bodyFaceColors.badge.at(-1),manual);
+ const uniform=applyModelPalette([f],[{id:'badge',base:'#222222',geometry:painted}],new Map(),new Map([['badge','#bc1234']]))[0];
+ assert(trianglePaintColors(prepareBodyPaint(qr(),uniform.bodyFaceColors.badge),uniform.bodyColors.badge).every(c=>c==='#bc1234'));
 });

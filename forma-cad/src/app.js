@@ -22,9 +22,9 @@ import {inspectStlMesh,stlInspectionSummary} from './stl-mesh-health.js';
 import {createExportRepairUI} from './export-repair-ui.js';
 import {prepareCheckedExport} from './export-repair-workflow.js';
 import {printRepairEntry,printRepairFeature} from './print-repair-copy.js';
-import {fourColorEntry} from './four-color-entry.js';
+import {createFourColorPainter,fourColorEntry} from './four-color-entry.js';
 import {applyModelPalette,modelColorSources} from './model-four-colors.js';
-import {colorSurfaceAreas,filamentPalette,remapPartColors} from './filament-palette.js';
+import {remapPartColors} from './filament-palette.js';
 import {exportRepairCache} from './export-repair-cache.js';
 import {repairPolicy} from './export-repair-state.js';
 import {installTaskWorkspaces} from './task-workspaces.js';
@@ -2145,10 +2145,10 @@ async function remesh3mfPart(part){
  if(!result.inspection?.ok||result.outputs.length!==1)throw Error('出力用メッシュの検査に合格しませんでした。');
  return result.outputs[0];
 }
-function colorOutputEntry(ids,label,loadParts,run,{plateSize,getPlacement,colorSummary}={}){
+function colorOutputEntry(ids,label,loadParts,run,{plateSize,getPlacement,getPainter}={}){
  const rows=ids.map(id=>({id,label:bodyDisplayName(id)}));
  return {label,rows,run,async load(isCurrent){
-  const data=await loadParts(isCurrent),parts=color3mfPreviewParts(data),colors=new Map();
+  const data=await loadParts(isCurrent),parts=color3mfPreviewParts(data,{rawColors:!!getPainter}),colors=new Map();
   const ribPlates=data.some(p=>p.ribPlate);let profileLabel=ribPlates?'補強リブの配置どおり、拡大縮小せずプレートごとの3MFに保存します。ブリム幅と自動サポート設定を引き継ぎます。':'';
   if(getPlacement&&!ribPlates){
    const {scale,offset,size}=getPlacement(data),transformed=new Map();
@@ -2158,22 +2158,19 @@ function colorOutputEntry(ids,label,loadParts,run,{plateSize,getPlacement,colorS
    }
    const profile=getPrintProfile();profileLabel='A1 mini・'+profile.nozzleDiameter+' mm・'+profile.material+'。印刷寸法 '+size.map(n=>n.toFixed(1)).join(' × ')+' mm（'+(scale*100).toFixed(2)+'%）。';
   }
-  for(const {id,color} of parts)if(!colors.has(id))colors.set(id,color);
+  for(const {id,color} of parts)if(!colors.has(id))colors.set(id,colorChoiceRgb(color));
   const comparisons=data.flatMap(p=>p.exportRepair?.comparisons||[]);
-  return {scopePlacement:ribPlates?undefined:getPlacement?.(data),rows:rows.map(row=>({...row,color:colors.get(row.id)})),parts,plateSize:ribPlates?undefined:plateSize,data,...(comparisons.length&&featureEnabled('repairReview')?{compare:()=>exportRepairUI.compare({comparisons},isCurrent)}:{}),detail:[profileLabel,colorSummary?.(),color3mfRepairMessage(data)].filter(Boolean).join(' ')};
+  return {scopePlacement:ribPlates?undefined:getPlacement?.(data),rows:rows.map(row=>({...row,color:colors.get(row.id)})),parts,plateSize:ribPlates?undefined:plateSize,data,painter:getPainter?.(parts,rows),...(comparisons.length&&featureEnabled('repairReview')?{compare:()=>exportRepairUI.compare({comparisons},isCurrent)}:{}),detail:[profileLabel,color3mfRepairMessage(data)].filter(Boolean).join(' ')};
  }};
 }
 function bambuColorOutputEntry(ids,label,original){
- let fit=true,four=false,checked,colorSummary='';
+ let fit=true,four=false,checked,painter;
  const entry=colorOutputEntry(ids,label,async active=>{
   const parts=checked??await color3mfBodyParts(original,ids,active);
-  if(!active())throw Error('出力対象が変わりました。');checked=parts;
-  if(!four){colorSummary='';return parts;}
-  const palette=filamentPalette(colorSurfaceAreas(parts));
-  colorSummary='変換前 '+palette.size+'色 → 出力 '+new Set(palette.values()).size+'色。';
-  return palette.size>4?parts.map(part=>remapPartColors(part,palette)):parts;
+  if(!active())throw Error('出力対象が変わりました。');checked=parts;return parts;
  },
-  parts=>saveColor3mf(parts,original,{bambuA1Mini:true,fit}),{plateSize:180,getPlacement:parts=>bambuModelPlacement(parts,fit),colorSummary:()=>colorSummary});
+  (parts,paint)=>saveColor3mf(paint?.changed?parts.map(part=>remapPartColors(part,paint.palette,paint.bodyColors)):parts,original,{bambuA1Mini:true,fit}),
+  {plateSize:180,getPlacement:parts=>bambuModelPlacement(parts,fit),getPainter:(parts,rows)=>four?(painter??=createFourColorPainter(parts,rows)):null});
  entry.repairInFourColors=()=>four;
  entry.controls=(host,refresh)=>{
   const colors=document.createElement('label'),limit=document.createElement('input');
@@ -2337,12 +2334,12 @@ function openDrawingPrintSet(request){
 }
 function exportBodyIds(){return featureEnabled('independentExport')?[...meshes.keys()].filter(exportIncluded):bodyDisplay.visibleIds();}
 function modelFourColorOutput(label,ids,original,valid){
- return fourColorEntry({label,read:()=>modelColorSources(original,meshes,ids,bodyDisplayName),apply(bodies,palette){
+ return fourColorEntry({label,read:()=>modelColorSources(original,meshes,ids,bodyDisplayName),apply(bodies,{palette,bodyColors,count}){
   if(!valid()||!canSwitchSketchNumber())return;
   try{
-   const next=applyModelPalette(original,bodies,palette);
+   const next=applyModelPalette(original,bodies,palette,bodyColors);
    if(next===original)return;
-   setProject(next,{progressive:true});notify('配色を'+new Set(palette.values()).size+'色にまとめました。');
+   setProject(next,{progressive:true});notify(count+'色の配色をモデルに適用しました。');
   }catch(error){notify('色を変更できませんでした。'+error.message);}
  }});
 }

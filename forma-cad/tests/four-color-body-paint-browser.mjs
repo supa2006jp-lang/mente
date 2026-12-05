@@ -1,0 +1,100 @@
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+import http from 'node:http';
+import path from 'node:path';
+import {BoxGeometry} from 'three';
+import {unzipSync,strFromU8} from 'three/addons/libs/fflate.module.js';
+import {chromium} from 'playwright';
+import {decodeProjectDocument} from '../src/project-codec.js';
+
+const dist=path.resolve('dist'),types={'.js':'text/javascript','.json':'application/json','.html':'text/html;charset=utf-8','.css':'text/css','.wasm':'application/wasm'};
+const server=http.createServer(async(req,res)=>{
+ try{
+  const pathname=decodeURIComponent(new URL(req.url,'http://localhost').pathname);
+  const file=path.resolve(dist,'.'+(pathname==='/'?'/index.html':pathname));
+  if(!file.startsWith(dist+path.sep))throw Error();
+  const content=await readFile(file);res.writeHead(200,{'content-type':types[path.extname(file)]||'application/octet-stream'});res.end(content);
+ }catch{res.writeHead(404);res.end();}
+});
+await new Promise(ok=>server.listen(0,'127.0.0.1',ok));
+const url=process.argv[2]||'http://127.0.0.1:'+server.address().port+'/';
+const browser=await chromium.launch({channel:'msedge',headless:true,args:['--use-angle=swiftshader','--enable-unsafe-swiftshader']});
+try{
+ const page=await browser.newPage({acceptDownloads:true,viewport:{width:1440,height:960}}),errors=[];
+ page.on('pageerror',e=>errors.push(e.message));page.on('dialog',d=>d.accept());page.setDefaultTimeout(45000);
+ await page.addInitScript(()=>{delete window.showSaveFilePicker;delete window.prompt;});
+ if(process.argv[2])await page.route('https://**',route=>['GET','HEAD'].includes(route.request().method())&&new URL(route.request().url()).origin===new URL(url).origin?route.continue():route.abort());
+ await page.goto(url);
+ const base='#777777',layout=[['back',-24,3],['front',-24,12],['middle',-8,3],['next',8,3],['end',24,3]];
+ const outputs=layout.map(([id,x,z])=>{const g=new BoxGeometry(8,8,6);g.translate(x,0,z);return {id,vertices:[...g.attributes.position.array],triangles:[...g.index.array]};});
+ const feature={id:'row',kind:'cadop',name:'Parts',outputs,remove:[],bodyColors:Object.fromEntries(outputs.map(o=>[o.id,base]))};
+ feature.bodyNames=Object.fromEntries(layout.map(([id])=>[id,'Part '+id]));
+ const data={format:'forma-cad',version:1,units:'mm',features:[feature]};
+ const upload=async(file={name:'brush.forma.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(data))})=>{
+  await page.locator('#file').setInputFiles(file);await page.locator('#project-preview-open').click();
+  await page.waitForFunction(()=>document.querySelector('#body-count')?.textContent==='5'&&document.querySelector('#kernel-activity-panel')?.hidden);
+ };
+ const open=async(bambu=false)=>{
+  await page.locator('#export').click();
+  if(bambu){await page.locator('#export-format').selectOption('bambu3mf');await page.locator('#bambu-four-colors').check();}
+  else await page.locator('#export-four-colors').click();
+  await page.locator('[data-paint-slot="3"]').waitFor();
+ };
+ const close=()=>page.locator('#export-cancel').click();
+ const swatch=i=>page.locator('[data-paint-slot="'+i+'"]');
+ const choose=id=>page.locator('[data-export-part="'+id+'"]').click();
+ const rowColor=id=>page.locator('[data-export-part="'+id+'"]').evaluate(el=>el.style.getPropertyValue('--part-color'));
+ const selected=()=>page.locator('#export-viewport').getAttribute('data-selected-part');
+ const confirm=page.locator('#export-confirm'),repeat=page.locator('#four-color-repeat');
+ const selectTop=async x=>{
+  const canvas=page.locator('#export-viewport canvas');await canvas.scrollIntoViewIfNeeded();
+  const b=await canvas.boundingBox();await page.mouse.click(b.x+b.width*(.5+.8*x/56),b.y+b.height/2);
+ };
+ const sampleTop=async x=>{
+  await page.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+  const b=await page.locator('#export-viewport canvas').boundingBox();
+  return page.screenshot({clip:{x:Math.floor(b.x+b.width*(.5+.8*x/56))-2,y:Math.floor(b.y+b.height/2)-2,width:5,height:5}});
+ };
+ await upload();await open();assert(await confirm.isDisabled());
+ const slots=await page.locator('.four-color-slots input').evaluateAll(list=>list.map(x=>x.value));
+ assert.equal(new Set(slots).size,4);
+ await page.locator('#export-preview-top').click();
+ await selectTop(-24);assert.equal(await selected(),'front');
+ const frontBefore=await sampleTop(-24),otherBefore=await sampleTop(-8);
+ await swatch(1).click();assert.equal(await rowColor('front'),slots[1]);assert.equal(await rowColor('back'),base);
+ assert(!(await sampleTop(-24)).equals(frontBefore));assert((await sampleTop(-8)).equals(otherBefore));
+ await selectTop(-8);await swatch(2).click();assert.equal(await rowColor('front'),slots[1]);assert.equal(await rowColor('middle'),slots[2]);
+ await page.locator('#four-color-reset-body').click();assert.equal(await rowColor('middle'),base);await swatch(2).click();
+ await repeat.check();await swatch(3).click();await selectTop(8);await selectTop(24);
+ assert.equal(await rowColor('middle'),slots[2]);assert.equal(await rowColor('next'),slots[3]);assert.equal(await rowColor('end'),slots[3]);
+ const canvas=page.locator('#export-viewport canvas'),b=await canvas.boundingBox(),x=b.x+b.width*(.5+.8*(-8)/56),y=b.y+b.height/2;
+ await page.mouse.move(x,y);await page.mouse.down();await page.mouse.move(x+60,y+30,{steps:5});await page.mouse.move(x,y,{steps:5});await page.mouse.up();
+ assert.equal(await selected(),'end');assert.equal(await rowColor('middle'),slots[2]);
+ await confirm.click();await open();assert.match(await page.locator('#export-detail').innerText(),/変換前 4色/);await close();
+ const save=page.locator('#save-compressed');if(!(await save.isVisible()))await page.getByRole('button',{name:'ファイル操作',exact:false}).click();
+ const file=page.waitForEvent('download');await save.click();await page.locator('#project-save-name').fill('Painted');await page.locator('#project-save-dialog button[value=save]').click();
+ const bytes=await readFile(await(await file).path()),native=(await decodeProjectDocument(bytes.toString('utf8'))).document.features[0];
+ assert.deepEqual(native.bodyColors,{back:base,front:slots[1],middle:slots[2],next:slots[3],end:slots[3]});
+ for(const [i,p] of native.outputs.entries()){assert.deepEqual(p.triangles,outputs[i].triangles);assert.deepEqual(p.vertices,outputs[i].vertices);}
+ await page.locator('#undo').click();await open();assert.match(await page.locator('#export-detail').innerText(),/変換前 1色/);await close();
+ await page.locator('#redo').click();await upload({name:'Painted.forma.json',mimeType:'application/json',buffer:bytes});await open();
+ assert.equal(await rowColor('next'),slots[3]);await close();console.log('Native canvas selection, orbit, continuous painting, save, reopen and undo passed.');
+ await upload();await open(true);
+ // Palette first arms the brush. The list also reaches bodies hidden behind other parts.
+ await swatch(1).click();assert(await repeat.isChecked());await choose('back');await swatch(2).click();
+ await page.locator('#export-preview-top').click();const plate=await canvas.boundingBox();
+ await page.mouse.click(plate.x+plate.width/2-8*Math.min(plate.width,plate.height)/225,plate.y+plate.height/2);
+ assert.equal(await selected(),'middle');
+ await swatch(3).click();await choose('end');assert.equal(await rowColor('back'),slots[1]);assert.equal(await rowColor('front'),base);
+ const download=page.waitForEvent('download');await confirm.click();
+ const files=unzipSync(await readFile(await(await download).path())),model=strFromU8(files['3D/3dmodel.model']);
+ const cfg=JSON.parse(strFromU8(files['Metadata/project_settings.config'])),inks=cfg.filament_colour.map(c=>c.toLowerCase());
+ assert.equal(inks.length,4);
+ const groups=[...model.matchAll(/<object\b[^>]*\bname="([^"]*)"[^>]*>([\s\S]*?)<\/object>/g)].filter(m=>m[2].includes('<mesh>'));
+ assert.equal(groups.length,5);
+ const result=Object.fromEntries(groups.map(m=>[m[1],inks[Number(m[2].match(/\bp1="(\d+)"/)[1])]]));
+ assert.deepEqual(result,{'Part back':slots[1],'Part front':base,'Part middle':slots[2],'Part next':base,'Part end':slots[3]});
+ await open();assert.match(await page.locator('#export-detail').innerText(),/変換前 1色/);
+ await choose('middle');await swatch(3).click();await close();await open();assert.equal(await rowColor('middle'),base);
+ assert.deepEqual(errors,[]);console.log('Bambu export preserved five bodies, four per-body filament assignments and the source model.');
+}finally{await browser.close();server.closeAllConnections();server.close();}

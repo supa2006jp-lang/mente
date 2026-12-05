@@ -1,6 +1,7 @@
 import {repairPolicy,setRepairPolicy} from './export-repair-state.js';
 import {featureEnabled} from './feature-switches.js';
 import {exportScopeReview} from './export-scope-review.js';
+import {colorChoiceRgb} from './color-choice.js';
 export function createExportDialog({createPreview}={}){
  const dialog=document.createElement('dialog');
  dialog.id='export-dialog';
@@ -11,6 +12,7 @@ export function createExportDialog({createPreview}={}){
   '<label id="export-repair-label">修復方針<select id="export-repair-policy"><option value="preserve">形状をできるだけ維持</option><option value="print">印刷を優先（小さな平面の穴も補完）</option></select></label>'+
   '<label id="export-target-label">対象<select id="export-target"></select></label>'+
   '<div id="export-options" hidden></div>'+
+  '<div id="export-paint-tools" hidden></div>'+
   '<div class="export-review"><section><h3 id="export-contents-title">ファイルに含まれる内容</h3><ul id="export-contents" aria-live="polite"></ul></section>'+
   '<section id="export-preview" hidden><div class="export-preview-controls">'+
   '<button type="button" id="export-preview-all">全体表示</button><button type="button" id="export-preview-top">上から見る</button></div>'+
@@ -26,9 +28,36 @@ export function createExportDialog({createPreview}={}){
  const preview=find('preview'),previewStatus=find('preview-status'),autoSelect=find('auto-face');
  const excluded=document.createElement('div');excluded.id='export-excluded';contents.after(excluded);
  let formats=[],current=()=>true,revision=0,ready=false,payload,autoFaces=[],scopeSource=null,loadController=null;
- const view=createPreview?.(find('viewport'),id=>selectPart(view.focused===id?null:id));
+ const paintTools=find('paint-tools');
+ let painter=null,paintState=null,paintDetail='';
+ const view=createPreview?.(find('viewport'),id=>pickPart(id));
  const entries=()=>formats.find(item=>item.id===format.value)?.entries??[];
  const entry=()=>entries()[Number(target.value)];
+ function pickPart(id,label){
+  if(painter)painter.pick(id);
+  else selectPart(view?.focused===id?null:id,label);
+ }
+ function updatePaint(state){
+  const selectionChanged=state.selected!==paintState?.selected;
+  paintState=state;
+  view?.recolor(state.palette,state.bodyColors);
+  if(view&&view.focused!==state.selected)view.focus(state.selected);
+  for(const button of contents.querySelectorAll('button[data-export-part]')){
+   const id=button.exportPartId,color=state.rowColors.get(id);
+   button.setAttribute('aria-pressed',String(id===state.selected));
+   button.style.setProperty('--part-color',color?colorChoiceRgb(color):'transparent');
+   if(selectionChanged&&id===state.selected){
+    const row=button.getBoundingClientRect(),list=contents.getBoundingClientRect();
+    if(row.top<list.top)contents.scrollTop+=row.top-list.top;
+    else if(row.bottom>list.bottom)contents.scrollTop+=row.bottom-list.bottom;
+   }
+  }
+  const native=entry().paintModel;
+  const summary='変換前 '+state.originalCount+'色 → '+(native?'変換後 ':'出力 ')+state.count+'色 ／ '+state.bodyCount+' 部品。';
+  const action=native?(state.changed?'適用すると部品と面の色を変更します。「元に戻す」で元の配色に戻せます。':'現在の色と同じです。'):'この配色で3MFを保存します。';
+  detail.textContent=[summary,action,paintDetail].filter(Boolean).join(' ');
+  ready=!native||state.changed;confirm.disabled=!ready;
+ }
  function selectPart(id,label){
   view?.focus(id);
   const autoIndex=autoFaces.findIndex(face=>face.id===id),autoFace=autoFaces[autoIndex];
@@ -38,19 +67,20 @@ export function createExportDialog({createPreview}={}){
    label+'を強調しています。';
   for(const button of contents.querySelectorAll('button'))button.setAttribute('aria-pressed',String(button.exportPartId===id));
  }
- find('preview-all').onclick=()=>{selectPart(null);view?.view();};
+ find('preview-all').onclick=()=>{if(painter)painter.pick(null);else selectPart(null);view?.view();};
  find('preview-top').onclick=()=>view?.view(true);
  autoSelect.onchange=()=>selectPart(autoSelect.value===''?null:autoFaces[Number(autoSelect.value)]?.id??null);
  function clearPreview(){
   find('alternate').hidden=true;
   loadController?.abort();loadController=null;
   payload=undefined;view?.clear();preview.hidden=true;excluded.replaceChildren();find('compare').hidden=true;
+  painter=null;paintState=null;paintDetail='';paintTools.replaceChildren();paintTools.hidden=true;previewStatus.hidden=false;
   autoFaces=[];autoSelect.replaceChildren();find('auto-faces').hidden=true;
   dialog.classList.remove('has-model-preview');
  }
  function drawRows(rows){
   contents.replaceChildren(...rows.map(row=>{
-   const item=document.createElement('li'),interactive=view?.has(row.id);
+   const item=document.createElement('li'),interactive=!!painter||view?.has(row.id);
    const text=interactive?document.createElement('button'):item;
    text.textContent=row.label;
    if(row.detail){const small=document.createElement('small');small.textContent=row.detail;text.append(small);}
@@ -58,7 +88,7 @@ export function createExportDialog({createPreview}={}){
     text.type='button';text.exportPartId=row.id;text.dataset.exportPart=String(row.id);
     if(row.color)text.style.setProperty('--part-color',row.color);
     text.setAttribute('aria-pressed','false');
-    text.onclick=()=>selectPart(view.focused===row.id?null:row.id,row.label);
+    text.onclick=()=>pickPart(row.id,row.label);
     item.append(text);
    }
    return item;
@@ -78,16 +108,21 @@ export function createExportDialog({createPreview}={}){
    const loaded=item.load?await item.load(currentEntry,{signal:loadController.signal,progress:message=>{if(currentEntry())detail.textContent=message;}}):{rows:item.rows};
    let {rows,parts,plateSize,data,detail:loadedDetail,action,compare,autoFaces:faces=[]}=loaded;
    if(!currentEntry())return;
+   painter=loaded.painter??null;
+   if(painter){
+    paintTools.hidden=false;previewStatus.hidden=true;
+    painter.mount(paintTools,state=>{if(currentEntry())updatePaint(state);});
+   }
    if(item.scopeIds&&scopeSource){const review=exportScopeReview(scopeSource(),item.scopeIds,parts,loaded.scopePlacement);parts=review.parts;loadedDetail=[loadedDetail,review.summary].filter(Boolean).join(' ');rows=(rows||[]).map(row=>({...row,detail:[row.detail,review.hiddenIncluded.includes(row.id)?'非表示ですが保存されます':''].filter(Boolean).join(' ／ ')}));if(review.excluded.length){const h=document.createElement('h4');h.textContent='保存しない部品';excluded.append(h);for(const row of review.excluded){const p=document.createElement('p');p.dataset.excludedBody=row.id;p.textContent=row.label+'：'+row.reason;excluded.append(p);}}}
    let warning='';
    if(view&&parts?.length){
     preview.hidden=false;dialog.classList.add('has-model-preview');
-    if(view.show(parts,plateSize)){
+    if(view.show(parts,plateSize,{paint:!!painter})){
      autoFaces=faces.filter(face=>view.has(face.id));
      find('auto-faces').hidden=!autoFaces.length;
      if(autoFaces.length)autoSelect.replaceChildren(new Option('すべての面（'+autoFaces.length+'面）',''),
       ...autoFaces.map((face,i)=>new Option(face.label,String(i))));
-     selectPart(null);
+     if(!painter)selectPart(null);
     }
     else{
      preview.hidden=true;dialog.classList.remove('has-model-preview');
@@ -98,6 +133,7 @@ export function createExportDialog({createPreview}={}){
    if(action)confirm.textContent=action;
    if(compare){find('compare').hidden=false;find('compare').onclick=compare;}
    payload=data;confirm.disabled=!!item.blocked;ready=!item.blocked;
+   if(painter){paintDetail=detail.textContent;updatePaint(painter.state());}
    if(ready&&loaded.alternateLabel&&item.alternate){find('alternate').textContent=loaded.alternateLabel;find('alternate').hidden=false;}
   }catch(error){
    if(token!==revision||!dialog.open)return;
@@ -138,8 +174,8 @@ export function createExportDialog({createPreview}={}){
    detail.textContent='出力対象が変わりました。閉じて出力を開き直してください。';
    confirm.disabled=true;return;
   }
-  const data=payload;dialog.close();
-  if(alternate)item.alternate(data);else item.run(data);
+  const data=payload,paint=paintState;dialog.close();
+  if(alternate)item.alternate(data);else if(paint)item.run(data,paint);else item.run(data);
  }
  confirm.onclick=()=>runEntry();
  find('alternate').onclick=()=>runEntry(true);

@@ -39,11 +39,21 @@ export function filamentPalette(areas,limit=4){
 
 export const mappedColor=(color,palette)=>typeof color==='string'?(palette.get(color.toLowerCase())??color):color;
 
-export function remapPartColors(part,palette){
+export function remapPartColors(part,palette,bodyColors){
  const mapped=c=>mappedColor(c,palette);
- const paints=part.colors?.map(mapped);
+ const override=bodyColors?.get(part.group?.id??part.id);
+ if(!part.sourceRanges&&override)return {...part,color:override,colors:null};
+ let paints=part.colors?.map(mapped);
+ const ranges=part.sourceRanges?.map(range=>{
+  const color=bodyColors?.get(range.id);
+  if(color){
+   paints??=Array(part.triangles.length/3).fill(mapped(part.color));
+   paints.fill(color,range.start,range.start+range.count);
+  }
+  return {...range,color:color??mapped(range.color)};
+ });
  const uniform=paints?.every(color=>color===paints[0]);
  const result={...part,color:uniform?paints[0]:mapped(part.color),colors:uniform?null:paints??null};
- if(part.sourceRanges)result.sourceRanges=part.sourceRanges.map(range=>({...range,color:mapped(range.color)}));
+ if(ranges)result.sourceRanges=ranges;
  return result;
 }

@@ -1,8 +1,21 @@
 import * as THREE from 'three';
 import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
 import {fitSelectionBox} from './selection-view.js';
+import {colorChoiceRgb} from './color-choice.js';
+import {mappedColor} from './filament-palette.js';
 
-export function createExport3mfPreview(viewport,onPickAutoFace=()=>{}){
+function fillFaceColors(attribute,shades,palette){
+ const values=new Map();
+ for(let i=0;i<shades.length;i++){
+  const shade=palette?mappedColor(shades[i],palette):shades[i];
+  let paint=values.get(shade);
+  if(!paint){paint=new THREE.Color(colorChoiceRgb(shade));values.set(shade,paint);}
+  for(let j=0;j<3;j++)paint.toArray(attribute.array,i*9+j*3);
+ }
+ attribute.needsUpdate=true;
+}
+
+export function createExport3mfPreview(viewport,onPick=()=>{}){
  const scene=new THREE.Scene(),objects=new THREE.Group(),bounds=new THREE.Box3(),target=new THREE.Vector3();
  const camera=new THREE.OrthographicCamera(-100,100,100,-100,.1,100000);
  camera.up.set(0,0,1);
@@ -11,6 +24,9 @@ export function createExport3mfPreview(viewport,onPickAutoFace=()=>{}){
  const light=new THREE.DirectionalLight(0xffffff,1.8);
  light.position.set(-2,-3,5);scene.add(light);
  let renderer,controls,grid,frame=0,focusId=null,pointerDown,viewDirection=new THREE.Vector3(1,-1,.85);
+ let pickBodies=false,previousPalette=null;
+ const marker=new THREE.Box3Helper(new THREE.Box3(),0x06778f);
+ marker.visible=false;scene.add(marker);
  const ids=new Set();
  const ray=new THREE.Raycaster();
 
@@ -43,23 +59,30 @@ export function createExport3mfPreview(viewport,onPickAutoFace=()=>{}){
   controls.addEventListener('change',schedule);
   renderer.domElement.addEventListener('webglcontextrestored',schedule);
   renderer.domElement.addEventListener('pointerdown',event=>{
-   pointerDown=event.button===0&&event.isPrimary?[event.clientX,event.clientY]:null;
+   pointerDown=event.button===0&&event.isPrimary&&!event.shiftKey&&!event.ctrlKey&&!event.metaKey?
+    {id:event.pointerId,x:event.clientX,y:event.clientY}:null;
   });
   renderer.domElement.addEventListener('pointercancel',()=>{pointerDown=null;});
+  const moved=event=>Math.hypot(event.clientX-pointerDown.x,event.clientY-pointerDown.y)>(event.pointerType==='touch'?8:4);
+  renderer.domElement.addEventListener('pointermove',event=>{if(pointerDown&&moved(event))pointerDown=null;});
   renderer.domElement.addEventListener('pointerup',event=>{
-   const start=pointerDown;
+   if(!pointerDown||pointerDown.id!==event.pointerId)return;
+   const click=event.button===0&&!moved(event);
    pointerDown=null;
-   if(!start||event.button!==0||Math.hypot(event.clientX-start[0],event.clientY-start[1])>4)return;
+   if(!click)return;
    const rect=renderer.domElement.getBoundingClientRect();
    ray.setFromCamera(new THREE.Vector2((event.clientX-rect.left)*2/rect.width-1,1-(event.clientY-rect.top)*2/rect.height),camera);
-   const hit=ray.intersectObjects(objects.children.filter(mesh=>mesh.visible&&mesh.userData.autoFace),false)[0];
-   if(hit)onPickAutoFace(hit.object.userData.id);
+   const hit=ray.intersectObjects(objects.children.filter(({visible,userData:d})=>
+    visible&&(pickBodies?!d.ghost&&!d.overlay&&!d.autoFace:d.autoFace)),false)[0];
+   if(hit)onPick(hit.object.userData.id);
+   else if(pickBodies)onPick(null);
   });
   new ResizeObserver(fit).observe(viewport);
  }
  function clear(){
   cancelAnimationFrame(frame);frame=0;
   ids.clear();bounds.makeEmpty();focusId=null;pointerDown=null;
+  pickBodies=false;previousPalette=null;marker.visible=false;
   delete viewport.dataset.selectedPart;
   for(const mesh of [...objects.children]){
    mesh.removeFromParent();mesh.geometry.dispose();mesh.material.dispose();
@@ -69,6 +92,7 @@ export function createExport3mfPreview(viewport,onPickAutoFace=()=>{}){
  }
  function focus(id){
   focusId=id;
+  marker.box.makeEmpty();
   for(const mesh of objects.children){
    const selected=mesh.userData.id===id,{overlay,autoFace,ghost}=mesh.userData;
    if(autoFace){
@@ -77,42 +101,54 @@ export function createExport3mfPreview(viewport,onPickAutoFace=()=>{}){
     continue;
    }
    mesh.visible=!overlay||selected;
-   const opacity=ghost ? .16 : overlay ? .27 : (id!==null&&!selected ? .2 : 1);
+   const opacity=ghost ? .16 : overlay ? .27 : (!pickBodies&&id!==null&&!selected ? .2 : 1);
    const material=mesh.material;
    const transparent=opacity<1;
    if(material.transparent!==transparent){material.transparent=transparent;material.needsUpdate=true;}
    material.opacity=opacity;material.depthWrite=!transparent;
-   material.emissive.setHex(selected&&!overlay?0x24415a:0x000000);
+   material.emissive.setHex(!pickBodies&&selected&&!overlay?0x24415a:0x000000);
+   if(pickBodies&&selected&&!ghost)marker.box.union(mesh.geometry.boundingBox);
    mesh.renderOrder=overlay?2:0;
   }
+  marker.visible=!marker.box.isEmpty();
   if(id===null)delete viewport.dataset.selectedPart;
   else viewport.dataset.selectedPart=String(id);
   schedule();
  }
  function view(top=false){viewDirection.set(top?0:1,top?-.0001:-1,top?1:.85);fit();}
- function show(parts,plateSize){
+ function recolor(palette,bodyColors){
+  for(const mesh of objects.children){
+   const d=mesh.userData;
+   if(d.ghost||d.overlay||d.autoFace)continue;
+   const override=bodyColors.get(d.id);
+   if(previousPalette===palette&&d.override===override)continue;
+   const material=mesh.material,vertexColors=!override&&!!d.shades;
+   if(vertexColors)fillFaceColors(mesh.geometry.getAttribute('color'),d.shades,palette);
+   if(material.vertexColors!==vertexColors){material.vertexColors=vertexColors;material.needsUpdate=true;}
+   material.color.set(vertexColors?0xffffff:colorChoiceRgb(override??mappedColor(d.base,palette)));
+   d.override=override;
+  }
+  previousPalette=palette;schedule();
+ }
+ function show(parts,plateSize,{paint=false}={}){
   clear();
   try{
    init();
+   pickBodies=paint;
+   renderer.domElement.setAttribute('aria-label',paint?'部品をクリックして着色する3Dプレビュー':'保存する形状と除外する部品の3Dプレビュー');
    for(const {id,vertices,triangles,color,faceColors,overlay=false,autoFace=false,ghost=false} of parts){
     if(!vertices?.length||!triangles?.length)continue;
     let geometry=new THREE.BufferGeometry().setAttribute('position',new THREE.Float32BufferAttribute(vertices,3)).setIndex(triangles);
     geometry.computeVertexNormals();
     if(faceColors){
      const indexed=geometry;geometry=indexed.toNonIndexed();indexed.dispose();
-     const colors=new Float32Array(triangles.length*3),palette=new Map();
-     for(let i=0;i<faceColors.length;i++){
-      const value=faceColors[i];
-      if(!palette.has(value))palette.set(value,new THREE.Color(value));
-      const paint=palette.get(value);
-      for(let j=0;j<3;j++)paint.toArray(colors,i*9+j*3);
-     }
-     geometry.setAttribute('color',new THREE.BufferAttribute(colors,3));
+     const colors=new THREE.BufferAttribute(new Float32Array(triangles.length*3),3);
+     fillFaceColors(colors,faceColors);geometry.setAttribute('color',colors);
     }
     geometry.computeBoundingBox();
     const material=autoFace?new THREE.MeshBasicMaterial({color,side:THREE.DoubleSide,transparent:true,depthWrite:false,depthTest:false}):
-     new THREE.MeshStandardMaterial({color:faceColors?0xffffff:color,vertexColors:!!faceColors,roughness:.77,side:THREE.DoubleSide});
-    const mesh=new THREE.Mesh(geometry,material);mesh.userData={id,overlay,autoFace,ghost};objects.add(mesh);
+     new THREE.MeshStandardMaterial({color:faceColors?0xffffff:colorChoiceRgb(color),vertexColors:!!faceColors,roughness:.77,side:THREE.DoubleSide});
+    const mesh=new THREE.Mesh(geometry,material);mesh.userData={id,overlay,autoFace,ghost,base:color,shades:paint?faceColors:null};objects.add(mesh);
     if(autoFace)mesh.renderOrder=3;
     if(!overlay&&!autoFace)bounds.union(geometry.boundingBox);
     ids.add(id);
@@ -135,5 +171,5 @@ export function createExport3mfPreview(viewport,onPickAutoFace=()=>{}){
    clear();return false;
   }
  }
- return {show,clear,focus,view,has:id=>ids.has(id),get focused(){return focusId;}};
+ return {show,clear,focus,view,recolor,has:id=>ids.has(id),get focused(){return focusId;}};
 }
