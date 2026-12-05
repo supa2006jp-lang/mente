@@ -8,7 +8,8 @@ import {preserveIndividualRibParts} from './rib-individual-settings.js';
 import {addRibAtReference} from './rib-direct-add.js';
 import {ribSurfaceSampler} from './rib-context-geometry.js';
 import {ribRotate} from './rib-layout-controls.js';
-import {ribTransferAction} from './rib-transfer-actions.js';
+import {ribTransferAction,copyRibColumn} from './rib-transfer-actions.js';
+import {ribHeightCandidates} from './rib-height-candidates.js';
 const near=(a,b)=>Math.abs(a-b)<.025;
 const round=n=>Number(n.toFixed(6));
 
@@ -40,7 +41,11 @@ function mirroredGhost(c,p,data){
 }
 
 export function ribContextAction({input,analysis,history,selected,action}){
- if(['batchMove','pasteColumn'].includes(action.type))return ribTransferAction({input,analysis,history,selected,action},{partData,writePart,sceneRows,remember});
+ if(action.type==='heightSearch')return ribHeightCandidates({input,analysis,history,selected,action},{partData,writePart,sceneRows,remember});
+ if(action.type==='copyColumn'){
+  const sampler=ribSurfaceSampler(history,input);try{const bounds=sampler.bounds(selected.target),data=partData(input,analysis,selected.target);return {copy:copyRibColumn(data.rows,{...selected,ribFeatureId:undefined},bounds[1][2]-bounds[0][2])};}finally{sampler.dispose();}
+ }
+ if(['batchMove','pasteColumn','editContacts'].includes(action.type))return ribTransferAction({input,analysis,history,selected,action},{partData,writePart,sceneRows,remember});
  const layout=input.type==='reinforcementRibLayout';
  if(action.type==='add'){
   const data=partData(input,analysis,selected.target);let ref=selected.addReference;

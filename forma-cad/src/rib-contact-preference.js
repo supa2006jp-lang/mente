@@ -9,7 +9,7 @@ export function rememberedContactSize(profile,storage=globalThis.localStorage){c
 export function rememberContactSize(profile,value,storage=globalThis.localStorage){const key=contactProfileKey(profile);if(!key||!valid(value))return false;try{let rows;try{rows=records(storage);}catch{rows=[];}storage?.setItem(KEY,JSON.stringify([...rows.filter(r=>r.key!==key),{key,value:{contactWidth:value.contactWidth,contactHeight:value.contactHeight}}].slice(-64)));return !!storage;}catch{return false;}}
 // Called only after the native model change has succeeded.
 export function rememberRibContextSize(action,plan,storage){
- if(action.type!=='size'||action.rememberSize!==true)return true;
+ if(!['size','editContacts'].includes(action.type)||action.type==='editContacts'&&!action.resize||action.rememberSize!==true)return true;
  try{storage??=globalThis.localStorage;const profiles=[...new Map((plan.profiles||[]).map(p=>[contactProfileKey(p),p])).values()];
  return profiles.length>0&&profiles.map(p=>rememberContactSize(p,{contactWidth:action.width,contactHeight:action.height},storage)).every(Boolean);}catch{return false;}
 }
