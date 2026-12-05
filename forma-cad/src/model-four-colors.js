@@ -16,11 +16,11 @@ export function modelColorSources(features,meshes,ids,bodyName){
   if(!mesh)throw Error('変換する部品が見つかりません。');
   const name=bodyName(id),split=styles.get(id)?.color,record=records.get(id);
   const base=bodyColorHex(bodyColorValue(mesh.userData.bodyAppearance,split));
-  const volumes=volumeParts(record,id);
+  const volumes=volumeParts(record,id),start=parts.length;
   if(volumes?.length){
    for(const v of volumeSurfaceParts(mesh,volumes))parts.push({...v,id,name,group:{id,name}});
   }else parts.push({...colorMeshSnapshot(mesh,name,split),id});
-  bodies.push({id,base,record,volumes,geometry:mesh.geometry});
+  bodies.push({id,base,record,volumes,start,surfaces:volumes?.length?parts.slice(start):null,geometry:mesh.geometry});
  }
  return {parts,bodies};
 }
@@ -45,18 +45,36 @@ function qrPaintOverrides(geometry,recolor){
  return result;
 }
 
-export function applyModelPalette(features,bodies,palette,bodyColors=new Map()){
- if(!bodyColors.size&&![...palette].some(([a,b])=>a!==b))return features;
+function regionReferences(geometry,runs,filaments){
+ const groups=new Map();
+ for(const {start,count,slot} of runs){
+  const color=filaments[slot];if(!groups.has(color))groups.set(color,[]);
+  groups.get(color).push({start:3*start,count:3*count});
+ }
+ return Array.from(groups,([color,ranges])=>({...facePaintReference(geometry,ranges.sort((a,b)=>a.start-b.start)),color}));
+}
+
+export function applyModelPalette(features,bodies,palette,bodyColors=new Map(),partPaint=new Map(),filaments=[]){
+ if(!partPaint.size&&!bodyColors.size&&![...palette].some(([a,b])=>a!==b))return features;
  const next=features.slice(),latest=new Map(),faceColors=faceColorsByBody(features);
  features.forEach((f,i)=>{for(const id of bodyOutputIds(f))latest.set(id,i);});
  let changed=false;
- for(const {id,base,record,volumes,geometry} of bodies){
+ for(const {id,base,record,volumes,surfaces,start,geometry} of bodies){
   const override=bodyColors.get(id),recolor=color=>override??mappedColor(color,palette);
   const i=latest.get(id);
   if(i===undefined)throw Error('部品の色を保存する工程が見つかりません。');
   let feature=next[i];
+  const bakeSurfaces=volumes?.some((_,j)=>partPaint.has(start+j));
   if(volumes?.length){
-   const parts=volumes.map(p=>{const color=recolor(p.color);return color===p.color?p:{...p,color};});
+   const parts=volumes.map((p,j)=>{
+    const color=recolor(p.color),source=bakeSurfaces?surfaces[j]:p,runs=partPaint.get(start+j);
+    if(!source.colors&&!runs)return color===p.color?p:{...p,color};
+    const colors=source.colors?.map(recolor)??Array(p.triangles.length/3).fill(color);
+    for(const {start,count,slot} of runs??[])colors.fill(filaments[slot],start,start+count);
+    if(color===p.color&&p.colors&&colors.every((c,i)=>c===p.colors[i]))return p;
+    if(colors.every(c=>c===colors[0])){const {colors:old,...rest}=p;return {...rest,color:colors[0]};}
+    return {...p,color,colors};
+   });
    if(parts.some((p,j)=>p!==volumes[j])){
     const index=record.index,owner=next[index],result=owner.cadResult??owner;
     const outputs=result.outputs.map(o=>o.id===id?{...o,materialParts:parts}:o);
@@ -68,11 +86,12 @@ export function applyModelPalette(features,bodies,palette,bodyColors=new Map()){
    if(color!==base)feature={...feature,bodyColors:{...feature.bodyColors,[id]:color}};
   }
   const old=faceColors.get(id)??[];
-  const faces=old.map(face=>{
+  const faces=bakeSurfaces?[]:old.map(face=>{
    const color=recolor(face.color);return color===face.color?face:{...face,color};
   });
-  const qr=qrPaintOverrides(geometry,recolor);
-  if(qr.length||faces.some((face,j)=>face!==old[j]))feature={...feature,bodyFaceColors:{...feature.bodyFaceColors,[id]:[...qr,...faces]}};
+  const qr=volumes?.length?[]:qrPaintOverrides(geometry,recolor);
+  const regions=!volumes?.length&&partPaint.has(start)?regionReferences(geometry,partPaint.get(start),filaments):[];
+  if(qr.length||regions.length||old.length!==faces.length||faces.some((face,j)=>face!==old[j]))feature={...feature,bodyFaceColors:{...feature.bodyFaceColors,[id]:[...qr,...faces,...regions]}};
   if(next[i]!==feature){next[i]=feature;changed=true;}
  }
  return changed?next:features;

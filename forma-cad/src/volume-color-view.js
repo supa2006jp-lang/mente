@@ -20,15 +20,15 @@ function surfacePaint(source){
  });
  const point=new THREE.Vector3(),n=new THREE.Vector3(),m=new THREE.Vector3(),hit={};
  return {
-  project(geometry){
-   if(!layers.length)return geometry;
+  project(geometry,baseFaces){
+   if(!layers.length)return prepareBodyPaint(geometry,baseFaces);
    for(const layer of layers)layer.ranges=[];
    for(let i=0;i<geometry.index.count;i+=3){
     read(geometry,i,a);read(geometry,i+1,b);read(geometry,i+2,c);
     point.copy(a).add(b).add(c).multiplyScalar(1/3);n.subVectors(b,a).cross(c.sub(a)).normalize();
     for(let j=layers.length-1;j>=0;j--){
-     const layer=layers[j],found=layer.bvh.closestPointToPoint(point,hit,0,.09);
-     if(!found)continue;
+     const layer=layers[j],tolerance=.09,found=layer.bvh.closestPointToPoint(point,hit,0,tolerance);
+     if(!found||found.distance>tolerance)continue;
      const s=found.faceIndex*3;
      read(layer.geometry,s,a);read(layer.geometry,s+1,b);read(layer.geometry,s+2,c);
      if(m.subVectors(b,a).cross(c.sub(a)).normalize().dot(n)<.96)continue;
@@ -37,7 +37,7 @@ function surfacePaint(source){
      break;
     }
    }
-   return prepareBodyPaint(geometry,layers.flatMap(({ranges,color})=>ranges.length?[{...facePaintReference(geometry,ranges),color}]:[]));
+   return prepareBodyPaint(geometry,[...baseFaces,...layers.flatMap(({ranges,color})=>ranges.length?[{...facePaintReference(geometry,ranges),color}]:[])]);
   },
   dispose(){for(const layer of layers)layer.geometry.dispose();}
  };
@@ -50,7 +50,15 @@ function paintedVolumeGeometry(part,paint){
   geometry.setIndex(part.triangles);
   if(part.normals?.length===part.vertices.length)geometry.setAttribute('normal',new THREE.Float32BufferAttribute(part.normals,3));
   else geometry.computeVertexNormals();
-  const display=paint.project(geometry);
+  const rangesByColor=new Map();
+  if(part.colors)for(let i=0;i<part.colors.length;){
+   const start=i,color=part.colors[i++];while(i<part.colors.length&&part.colors[i]===color)i++;
+   if(color===part.color)continue;
+   if(!rangesByColor.has(color))rangesByColor.set(color,[]);
+   rangesByColor.get(color).push({start:start*3,count:(i-start)*3});
+  }
+  const baseFaces=Array.from(rangesByColor,([color,ranges])=>({...facePaintReference(geometry,ranges),color}));
+  const display=paint.project(geometry,baseFaces);
   if(display!==geometry)geometry.dispose();
   return display;
 }

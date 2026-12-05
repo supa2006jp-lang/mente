@@ -11,6 +11,7 @@ import {createFourColorSettings} from '../src/four-color-settings.js';
 import {packRibPlateFiles} from '../src/rib-layout-export.js';
 import {colorQrGeometry} from '../src/qr-code-display.js';
 import {setVolumeDisplay} from '../src/volume-color-view.js';
+import {encodeProjectDocument,decodeProjectDocument} from '../src/project-codec.js';
 
 function box(id,color,x){
  const g=new BoxGeometry(2,2,2);g.translate(x,0,0);
@@ -184,4 +185,27 @@ test('changing generated QR colours records ordinary face paint and keeps manual
  assert.strictEqual(result[0].bodyFaceColors.badge.at(-1),manual);
  const uniform=applyModelPalette([f],[{id:'badge',base:'#222222',geometry:painted}],new Map(),new Map([['badge','#bc1234']]))[0];
  assert(trianglePaintColors(prepareBodyPaint(qr(),uniform.bodyFaceColors.badge),uniform.bodyColors.badge).every(c=>c==='#bc1234'));
+});
+
+test('partial paint survives reopening normal and native material bodies including later face edits',async()=>{
+ const gray='#787878',red='#cc1100',blue='#0055cc',green='#00aa55';
+ const ordinary=box('reflector',gray,0),g=geometry(ordinary.outputs[0]);
+ ordinary.bodyFaceColors={reflector:[{...facePaintReference(g,[{start:24,count:12}]),color:red}]};
+ const edits=new Map([[0,[{start:8,count:2,slot:1}]]]),source=read([ordinary]);
+ const changed=applyModelPalette([ordinary],source.bodies,new Map(),new Map(),edits,[gray,blue]);
+ async function reopen(features){
+  const saved=await encodeProjectDocument({format:'forma-cad',version:1,units:'mm',features},{compress:true});
+  return read((await decodeProjectDocument(saved.text)).document.features).parts;
+ }
+ const faces=(await reopen(changed))[0].colors;
+ assert.deepEqual(faces.slice(8),[blue,blue,red,red]);assert(faces.slice(0,8).every(c=>c===gray));
+ const parent=box('reflector',gray,0),o=parent.outputs[0];delete parent.bodyColors;
+ o.materialParts=[{...o,brep:'left',color:gray},{...o,brep:'right',color:green}];
+ parent.bodyFaceColors=ordinary.bodyFaceColors;
+ const parts=read([parent]),result=applyModelPalette([parent],parts.bodies,new Map(),new Map(),edits,[gray,blue]);
+ const again=await reopen(result);
+ assert.deepEqual(again[0].colors.slice(8),[blue,blue,red,red]);assert.deepEqual(again[1].colors.slice(8),[red,red,red,red]);
+ assert.equal(result[0].outputs[0].materialParts[0].brep,'left');
+ result[0].bodyFaceColors.reflector=[{...facePaintReference(g,[{start:24,count:3}]),color:green}];
+ assert.deepEqual(read(result).parts[0].colors.slice(8),[green,blue,red,red]);
 });

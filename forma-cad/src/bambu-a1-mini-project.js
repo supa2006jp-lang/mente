@@ -2,6 +2,11 @@ import profiles from './bambu-project-profiles.json' with {type:'json'};
 import {readPrintProfile} from './project-session.js';
 import preset from './bambu-a1-mini-preset.json' with {type:'json'};
 
+export function bambuOuterLineWidth(profile){
+ const variant=profile&&profiles.variants[profile.material+'-'+profile.nozzleDiameter];
+ return Number(variant?.project.outer_wall_line_width??preset.project.outer_wall_line_width);
+}
+
 export function bambuModelPlacement(parts,fit){
  const min=[Infinity,Infinity,Infinity],max=[-Infinity,-Infinity,-Infinity];
  for(const {vertices} of parts)for(let i=0;i<vertices.length;i+=3){

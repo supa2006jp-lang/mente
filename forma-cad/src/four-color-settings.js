@@ -2,10 +2,10 @@ import {filamentPalette,matchFilamentSlots} from './filament-palette.js';
 import {isColorChoice,colorChoiceLabel} from './color-choice.js';
 
 const spareColors=['#ffffff','#202020','#cd5146','#4279ae'];
-const defaults=limit=>({limit,spools:null,pins:new Map(),custom:new Map(),sources:new Map(),bodies:new Map()});
+const defaults=limit=>({limit,spools:null,pins:new Map(),custom:new Map(),sources:new Map(),bodies:new Map(),regions:new Map()});
 
 export function createFourColorSettings(areas){
- let settings=defaults(4),filaments,assignments,palette,lockedSlots,revision=0;
+ let settings=defaults(4),filaments,assignments,palette,lockedSlots,revision=0,paintRevision=0;
  const undo=[],redo=[];
 
  function rebuild(){
@@ -34,10 +34,9 @@ export function createFourColorSettings(areas){
  }
  rebuild();
 
- // Brush strokes store one body and two slot numbers, regardless of the size of the mesh.
  function edit(write,before,after,changesPalette){
   if(before===after)return;
-  write(after);
+  write(after);paintRevision++;
   if(changesPalette)rebuild();
   undo.push({write,before,after,changesPalette});redo.length=0;
  }
@@ -47,7 +46,7 @@ export function createFourColorSettings(areas){
  function travel(forward){
   const from=forward?redo:undo,to=forward?undo:redo,step=from.pop();
   if(!step)return;
-  step.write(forward?step.after:step.before);
+  step.write(forward?step.after:step.before);paintRevision++;
   if(step.changesPalette)rebuild();
   to.push(step);
  }
@@ -55,7 +54,7 @@ export function createFourColorSettings(areas){
   if(!areas.has(color)||settings.pins.has(color)||settings.pins.size>=settings.limit)return;
   const open=filaments.map((_,i)=>i).filter(i=>![...lockedSlots.values()].includes(i));
   const exact=open.find(i=>filaments[i]===color);
-  const used=new Set([...settings.bodies.values(),...settings.sources.values(),...settings.custom.keys()]);
+  const used=new Set([...settings.bodies.values(),...settings.regions.values(),...settings.sources.values(),...settings.custom.keys()]);
   const slot=exact??open.findLast(i=>!used.has(i))??open.at(-1);
   changeSlot(settings.pins,color,slot);
  }
@@ -71,24 +70,29 @@ export function createFourColorSettings(areas){
   edit(v=>{settings=v;},settings,{...settings,limit:spools.length,spools,pins,custom:new Map()},true);
  }
  function paintMany(ids,slot){
-  const map=settings.bodies,changed=[...new Set(ids)].filter(id=>map.get(id)!==slot).map(id=>[id,map.get(id)]);
-  if(!changed.length)return;
+  const map=settings.bodies,regions=settings.regions,targets=new Set(ids);
+  const changed=[...targets].filter(id=>map.get(id)!==slot).map(id=>[id,map.get(id)]);
+  const removed=[...regions].filter(([region])=>targets.has(region.id));
+  if(!changed.length&&!removed.length)return;
   edit(forward=>{
-   for(const [id,before] of changed){if(forward)map.set(id,slot);else if(before===undefined)map.delete(id);else map.set(id,before);}
+   for(const [id,before] of changed){const value=forward?slot:before;if(value===undefined)map.delete(id);else map.set(id,value);}
+   for(const [region,value] of removed){if(forward)regions.delete(region);else regions.set(region,value);}
   },false,true,false);
  }
  return {
   get filaments(){return filaments;},get palette(){return palette;},get assignments(){return assignments;},
   get limit(){return settings.limit;},get lockedSlots(){return lockedSlots;},get bodySlots(){return settings.bodies;},
   get revision(){return revision;},get canUndo(){return undo.length>0;},get canRedo(){return redo.length>0;},
-  paint:(id,slot)=>changeSlot(settings.bodies,id,slot,false),paintMany,loadFilaments,get hasSpools(){return settings.spools!==null;},
+  get regionSlots(){return settings.regions;},get paintRevision(){return paintRevision;},
+  paintRegion:(region,slot)=>changeSlot(settings.regions,region,slot,false),
+  paint:(id,slot)=>paintMany([id],slot),paintMany,loadFilaments,get hasSpools(){return settings.spools!==null;},
   pin,unpin:color=>changeSlot(settings.pins,color,undefined),
   setLimit(n){if(Number.isInteger(n)&&n>=Math.max(1,settings.pins.size)&&n<=4)edit(v=>{settings.limit=v;},settings.limit,n,true);},
   setFilament(slot,color){if(![...lockedSlots.values()].includes(slot)&&color!==filaments[slot])changeSlot(settings.custom,slot,color);},
   assign(color,slot){if(!settings.pins.has(color)&&slot!==assignments.get(color))changeSlot(settings.sources,color,slot);},
   reset(){
    const {limit,pins,custom,sources,bodies}=settings;
-   if(settings.spools||pins.size||custom.size||sources.size||bodies.size)edit(v=>{settings=v;},settings,defaults(limit),true);
+   if(settings.spools||pins.size||custom.size||sources.size||bodies.size||settings.regions.size)edit(v=>{settings=v;},settings,defaults(limit),true);
   },
   travel
  };

@@ -12,10 +12,11 @@ const directions={
  top:new THREE.Vector3(0,-.0001,1).normalize(),bottom:new THREE.Vector3(0,-.0001,-1).normalize()
 };
 
-function fillFaceColors(attribute,shades,palette){
+function fillFaceColors(attribute,shades,palette,base,override,slots,filaments){
  const values=new Map();
- for(let i=0;i<shades.length;i++){
-  const shade=palette?mappedColor(shades[i],palette):shades[i];
+ for(let i=0;i<attribute.count/3;i++){
+  const source=shades?.[i]??base,slot=slots?.[i];
+  const shade=slot>=0?filaments[slot]:override??(palette?mappedColor(source,palette):source);
   let paint=values.get(shade);
   if(!paint){paint=new THREE.Color(colorChoiceRgb(shade));values.set(shade,paint);}
   for(let j=0;j<3;j++)paint.toArray(attribute.array,i*9+j*3);
@@ -25,6 +26,7 @@ function fillFaceColors(attribute,shades,palette){
 
 export function createExport3mfPreview(viewport,onPick=()=>{},onDirectionChange){
  const scene=new THREE.Scene(),objects=new THREE.Group(),bounds=new THREE.Box3(),target=new THREE.Vector3();
+ const originals=new THREE.Group();originals.visible=false;scene.add(originals);
  const accents=new THREE.Group(),accentMaterial=new THREE.MeshStandardMaterial({side:THREE.DoubleSide,roughness:.77,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1});
  const camera=new THREE.OrthographicCamera(-100,100,100,-100,.1,100000);
  camera.up.set(0,0,1);
@@ -33,7 +35,7 @@ export function createExport3mfPreview(viewport,onPick=()=>{},onDirectionChange)
  const light=new THREE.DirectionalLight(0xffffff,1.8);
  light.position.set(-2,-3,5);scene.add(light);
  let renderer,controls,grid,frame=0,focusId=null,pointerDown,pendingFit=null,reportedView;
- let width=0,height=0,framedId=null;
+ let width=0,height=0,framedId=null,regionBox=null,split=null;
  const partBounds=new Map(),originalColors=new Map();
  let pickBodies=false,previousPalette=null,previousInspect=null,activeInspection=null;
  const marker=new THREE.Box3Helper(new THREE.Box3(),0x06778f);
@@ -44,7 +46,18 @@ export function createExport3mfPreview(viewport,onPick=()=>{},onDirectionChange)
  function draw(){
   frame=0;
   if(!ids.size||!viewport.clientWidth||!viewport.clientHeight)return;
-  renderer.render(scene,camera);
+  if(split===null)renderer.render(scene,camera);
+  else{
+   const x=Math.round(width*split),showMarker=marker.visible;
+   renderer.setScissorTest(true);
+   if(x>0){
+    objects.visible=false;accents.visible=false;originals.visible=true;marker.visible=false;
+    renderer.setScissor(0,0,x,height);renderer.render(scene,camera);
+   }
+   originals.visible=false;objects.visible=true;accents.visible=true;marker.visible=showMarker;
+   if(x<width){renderer.setScissor(x,0,width-x,height);renderer.render(scene,camera);}
+   renderer.setScissorTest(false);
+  }
   if(onDirectionChange){
    const direction=camera.getWorldDirection(target).negate();
    const name=Object.keys(directions).find(key=>direction.dot(directions[key])>1-1e-8)??'';
@@ -65,11 +78,11 @@ export function createExport3mfPreview(viewport,onPick=()=>{},onDirectionChange)
   if(!ids.size)return;
   if(!sizeCanvas()){pendingFit=direction;return;}
   pendingFit=null;
-  const box=partBounds.get(framedId)??bounds;
+  const box=regionBox??partBounds.get(framedId)??bounds;
   box.getCenter(target);
   camera.position.copy(target).add(direction);
   camera.lookAt(target);
-  controls.target.copy(fitSelectionBox(camera,box,width,height,framedId===null?1:.0001));
+  controls.target.copy(fitSelectionBox(camera,box,width,height,framedId===null&&!regionBox?1:.0001));
   controls.update();schedule();
  }
  function resize(){
@@ -78,7 +91,7 @@ export function createExport3mfPreview(viewport,onPick=()=>{},onDirectionChange)
  }
  function cameraState(){
   if(!ids.size||pendingFit)return null;
-  return {bounds:bounds.clone(),framedId,framedBounds:partBounds.get(framedId)?.clone(),position:camera.position.clone(),target:controls.target.clone(),zoom:camera.zoom};
+  return {bounds:bounds.clone(),framedId,regionBox:regionBox?.clone(),framedBounds:partBounds.get(framedId)?.clone(),position:camera.position.clone(),target:controls.target.clone(),zoom:camera.zoom};
  }
  function init(){
   if(renderer)return;
@@ -109,19 +122,19 @@ export function createExport3mfPreview(viewport,onPick=()=>{},onDirectionChange)
    if(!pointerDown||pointerDown.id!==event.pointerId)return;
    const click=event.button===0&&!moved(event);
    pointerDown=null;
-   if(!click)return;
+   if(!click||split!==null)return;
    const rect=renderer.domElement.getBoundingClientRect();
    ray.setFromCamera(new THREE.Vector2((event.clientX-rect.left)*2/rect.width-1,1-(event.clientY-rect.top)*2/rect.height),camera);
    const hits=ray.intersectObjects(objects.children.filter(({visible,userData:d})=>
     visible&&(pickBodies?!d.ghost&&!d.overlay&&!d.autoFace:d.autoFace)),false);
    const hit=activeInspection?hits.find(({object,faceIndex})=>{
-    const {id,shades,base}=object.userData;
-    const slot=activeInspection.bodySlots.get(id)??activeInspection.sourceSlots.get((shades?.[faceIndex]??base).toLowerCase());
+    const {id,shades,base,paintIndex}=object.userData,value=activeInspection.faceSlots?.get(paintIndex)?.[faceIndex];
+    const slot=value>=0?value:activeInspection.bodySlots.get(id)??activeInspection.sourceSlots.get((shades?.[faceIndex]??base).toLowerCase());
     return slot===activeInspection.inspectSlot;
    }):hits[0];
    if(hit){
-    const {id,shades,base}=hit.object.userData;
-    onPick(id,shades?.[hit.faceIndex]??base);
+    const {id,shades,base,paintIndex}=hit.object.userData;
+    onPick(id,shades?.[hit.faceIndex]??base,paintIndex,hit.faceIndex);
    }
    else if(pickBodies)onPick(null);
   });
@@ -129,9 +142,13 @@ export function createExport3mfPreview(viewport,onPick=()=>{},onDirectionChange)
  }
  function clear(){
   cancelAnimationFrame(frame);frame=0;
-  ids.clear();partBounds.clear();bounds.makeEmpty();focusId=null;framedId=null;pointerDown=null;
+  ids.clear();partBounds.clear();bounds.makeEmpty();focusId=null;framedId=null;regionBox=null;pointerDown=null;split=null;
   pickBodies=false;previousPalette=null;previousInspect=null;activeInspection=null;marker.visible=false;pendingFit=null;reportedView=undefined;
   delete viewport.dataset.selectedPart;
+  for(const mesh of [...originals.children]){
+   mesh.removeFromParent();mesh.geometry.deleteAttribute('position');mesh.geometry.deleteAttribute('normal');
+   mesh.geometry.setIndex(null);mesh.geometry.dispose();mesh.material.dispose();
+  }
   for(const mesh of [...objects.children]){
    removeAccent(mesh);mesh.removeFromParent();mesh.geometry.dispose();mesh.material.dispose();
   }
@@ -167,26 +184,48 @@ export function createExport3mfPreview(viewport,onPick=()=>{},onDirectionChange)
   schedule();
  }
  function view(name='iso'){fit(directions[name===true?'top':name]??directions.iso);}
+ function compare(value){
+  split=typeof value==='number'?Math.max(0,Math.min(1,value)):null;
+  if(split!==null&&!originals.children.length)for(const mesh of objects.children){
+   const {ghost,autoFace,overlay,shades,base}=mesh.userData;if(autoFace||overlay)continue;
+   const source=mesh.geometry,geometry=new THREE.BufferGeometry();
+   for(const key of ['position','normal'])geometry.setAttribute(key,source.getAttribute(key));
+   geometry.setIndex(source.index);geometry.boundingBox=source.boundingBox;
+   if(shades){
+    const buffer=new THREE.BufferAttribute(new Float32Array(shades.length*9),3);
+    fillFaceColors(buffer,shades);geometry.setAttribute('color',buffer);
+   }
+   const material=mesh.material.clone();
+   material.vertexColors=!!shades;material.color.set(shades?0xffffff:colorChoiceRgb(base));
+   material.opacity=ghost ? .16 : 1;material.transparent=!!ghost;material.depthWrite=!ghost;
+   originals.add(new THREE.Mesh(geometry,material));
+  }
+  schedule();
+ }
  function removeAccent(mesh){
   const accent=mesh.userData.accent;if(!accent)return;
   // The opaque overlay owns its index. Its position and normal buffers belong to the original mesh.
   accent.removeFromParent();accent.geometry.deleteAttribute('position');accent.geometry.deleteAttribute('normal');accent.geometry.dispose();
   mesh.userData.accent=null;
  }
- function markFaces(mesh,inspection,override){
+ function markFaces(mesh,inspection,override,faceSlots){
   const {shades,base}=mesh.userData,{sourceSlots,inspectSlot}=inspection;
-  if(override!==undefined||!shades)return (override??sourceSlots.get(base.toLowerCase()))===inspectSlot;
+  if(!faceSlots&&(override!==undefined||!shades))return (override??sourceSlots.get(base.toLowerCase()))===inspectSlot;
   const indices=[];
-  for(let i=0;i<shades.length;i++)if(sourceSlots.get(shades[i].toLowerCase())===inspectSlot)indices.push(3*i,3*i+1,3*i+2);
+  const count=faceSlots?.length??shades.length;
+  for(let i=0;i<count;i++){
+   const value=faceSlots?.[i],slot=value>=0?value:override??sourceSlots.get((shades?.[i]??base).toLowerCase());
+   if(slot===inspectSlot)indices.push(3*i,3*i+1,3*i+2);
+  }
   if(!indices.length)return false;
-  if(indices.length===shades.length*3)return true;
+  if(indices.length===count*3)return true;
   const geometry=new THREE.BufferGeometry();
   for(const key of ['position','normal'])geometry.setAttribute(key,mesh.geometry.getAttribute(key));
   geometry.setIndex(indices);geometry.boundingSphere=mesh.geometry.boundingBox.getBoundingSphere(new THREE.Sphere());
   const accent=new THREE.Mesh(geometry,accentMaterial);mesh.userData.accent=accent;accents.add(accent);
   return false;
  }
- function recolor(palette,bodyColors,showOriginal=false,inspection=null){
+ function recolor(palette,bodyColors,showOriginal=false,inspection=null,paint=null){
   activeInspection=inspection;
   if(showOriginal){palette=originalColors;bodyColors=originalColors;}
   const slot=inspection?.inspectSlot??null;
@@ -196,16 +235,22 @@ export function createExport3mfPreview(viewport,onPick=()=>{},onDirectionChange)
    const d=mesh.userData;
    if(d.ghost||d.overlay||d.autoFace)continue;
    const override=bodyColors.get(d.id),bodySlot=inspection?.bodySlots.get(d.id);
-   if(previousPalette===palette&&previousInspect===slot&&d.override===override&&d.inspectedOverride===bodySlot)continue;
+   const faceSlots=showOriginal?undefined:paint?.faceSlots.get(d.paintIndex);
+   if(previousPalette===palette&&previousInspect===slot&&d.override===override&&d.inspectedOverride===bodySlot&&d.faceSlots===faceSlots)continue;
    removeAccent(mesh);
-   const material=mesh.material,vertexColors=!inspection&&!override&&!!d.shades;
-   if(vertexColors)fillFaceColors(mesh.geometry.getAttribute('color'),d.shades,palette);
+   if(faceSlots&&!mesh.geometry.getAttribute('color')){
+    const indexed=mesh.geometry;
+    if(indexed.index){mesh.geometry=indexed.toNonIndexed();mesh.geometry.boundingBox=indexed.boundingBox;indexed.dispose();}
+    mesh.geometry.setAttribute('color',new THREE.BufferAttribute(new Float32Array(faceSlots.length*9),3));
+   }
+   const material=mesh.material,vertexColors=!inspection&&(!!faceSlots||(!override&&!!d.shades));
+   if(vertexColors)fillFaceColors(mesh.geometry.getAttribute('color'),d.shades,palette,d.base,override,faceSlots,paint?.filaments);
    if(material.vertexColors!==vertexColors){material.vertexColors=vertexColors;material.needsUpdate=true;}
-   const faded=!!inspection&&!markFaces(mesh,inspection,bodySlot);
+   const faded=!!inspection&&!markFaces(mesh,inspection,bodySlot,faceSlots);
    if(material.transparent!==faded){material.transparent=faded;material.needsUpdate=true;}
    material.opacity=faded ? .17 : 1;material.depthWrite=!faded;
    material.color.set(faded?0x8996a3:inspection?ink:vertexColors?0xffffff:colorChoiceRgb(override??mappedColor(d.base,palette)));
-   d.override=override;d.inspectedOverride=bodySlot;
+   d.override=override;d.inspectedOverride=bodySlot;d.faceSlots=faceSlots;
   }
   previousPalette=palette;previousInspect=slot;schedule();
  }
@@ -215,7 +260,7 @@ export function createExport3mfPreview(viewport,onPick=()=>{},onDirectionChange)
    init();
    pickBodies=paint;
    renderer.domElement.setAttribute('aria-label',paint?'部品をクリックして着色する3Dプレビュー':'保存する形状と除外する部品の3Dプレビュー');
-   for(const {id,vertices,triangles,color,faceColors,overlay=false,autoFace=false,ghost=false} of parts){
+   for(const {id,vertices,triangles,color,faceColors,paintIndex,overlay=false,autoFace=false,ghost=false} of parts){
     if(!vertices?.length||!triangles?.length)continue;
     let geometry=new THREE.BufferGeometry().setAttribute('position',new THREE.Float32BufferAttribute(vertices,3)).setIndex(triangles);
     geometry.computeVertexNormals();
@@ -233,7 +278,7 @@ export function createExport3mfPreview(viewport,onPick=()=>{},onDirectionChange)
     }else geometry.computeBoundingBox();
     const material=autoFace?new THREE.MeshBasicMaterial({color,side:THREE.DoubleSide,transparent:true,depthWrite:false,depthTest:false}):
      new THREE.MeshStandardMaterial({color:faceColors?0xffffff:colorChoiceRgb(color),vertexColors:!!faceColors,roughness:.77,side:THREE.DoubleSide});
-    const mesh=new THREE.Mesh(geometry,material);mesh.userData={id,overlay,autoFace,ghost,base:color,shades:paint?faceColors:null};objects.add(mesh);
+    const mesh=new THREE.Mesh(geometry,material);mesh.userData={id,overlay,autoFace,ghost,paintIndex,base:color,shades:paint?faceColors:null};objects.add(mesh);
     if(autoFace)mesh.renderOrder=3;
     if(!overlay&&!autoFace)bounds.union(geometry.boundingBox);
     ids.add(id);
@@ -255,6 +300,7 @@ export function createExport3mfPreview(viewport,onPick=()=>{},onDirectionChange)
    if(partBounds.has(previous?.framedId))framedId=previous.framedId;
    const sameFrame=previous?.framedId==null||(framedId!==null&&previous.framedBounds?.equals(partBounds.get(framedId)));
    if(previous&&previous.bounds.equals(bounds)&&sameFrame){
+    regionBox=previous.regionBox?.clone()??null;
     sizeCanvas();camera.position.copy(previous.position);controls.target.copy(previous.target);
     camera.zoom=previous.zoom;camera.updateProjectionMatrix();controls.update();
    }else if(previous)fit(previous.position.clone().sub(previous.target).normalize());
@@ -264,8 +310,14 @@ export function createExport3mfPreview(viewport,onPick=()=>{},onDirectionChange)
    clear();return false;
   }
  }
- return {show,clear,focus,view,cameraState,recolor,has:id=>ids.has(id),get focused(){return focusId;},
-  fit(){framedId=null;fit();},
-  fitSelected(){if(partBounds.has(focusId)){framedId=focusId;fit();}}
+ return {show,clear,focus,view,cameraState,recolor,compare,has:id=>ids.has(id),get focused(){return focusId;},
+  fit(){framedId=null;regionBox=null;fit();},
+  fitRegion({lo,hi,direction}){
+   regionBox=new THREE.Box3(new THREE.Vector3(...lo),new THREE.Vector3(...hi));framedId=focusId;marker.box.copy(regionBox);marker.visible=true;
+   const normal=direction&&new THREE.Vector3(...direction);
+   if(normal&&Math.abs(normal.z)>.999999)normal.copy(normal.z>0?directions.top:directions.bottom);
+   fit(normal??undefined);
+  },
+  fitSelected(){if(partBounds.has(focusId)){regionBox=null;framedId=focusId;focus(focusId);fit();}}
  };
 }

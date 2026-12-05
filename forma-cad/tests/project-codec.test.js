@@ -48,7 +48,8 @@ test('unknown or damaged lightweight files fail explicitly',async()=>{
  finally{globalThis.DecompressionStream=original;}
 });
 test('overwrite writes the completed compressed snapshot and serialization failure preserves the file',async()=>{
- let saved='original',opens=0;const handle={name:'model.forma.json',async createWritable(){opens++;let pending;return {async write(text){pending=text;},async close(){saved=pending;},async abort(){}};}};
+ let saved='original',opens=0;const handle={name:'model.forma.json',async getFile(){return new File([saved],this.name);},
+  async createWritable(){opens++;let pending;return {async write(text){pending=text;},async close(){saved=pending;},async abort(){}};}};
  const target=createProjectFileTarget({host:{}});target.attach(handle);
  await target.save(()=>encodeProjectDocument(document,{compress:true}));assert.deepEqual((await decodeProjectDocument(saved)).document,expected);assert.equal(opens,1);
  const before=saved,bad={...document};bad.cycle=bad;

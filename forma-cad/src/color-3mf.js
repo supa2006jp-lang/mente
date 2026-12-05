@@ -108,7 +108,8 @@ export function color3mfRepairMessage(parts){
 }
 
 export function color3mfPreviewParts(parts,{rawColors=false}={}){
- return parts.flatMap(part=>{
+ let paintIndex=0;
+ return parts.flatMap((part,sourcePart)=>{
   const ranges=part.sourceRanges??[{id:part.group?.id??part.id,color:part.color,start:0,count:part.triangles.length/3}];
   return ranges.filter(range=>range.count>0).map(({id,color,start,count})=>{
    const whole=count===part.triangles.length/3;
@@ -117,6 +118,7 @@ export function color3mfPreviewParts(parts,{rawColors=false}={}){
    const mixed=paints?.some(value=>value!==paints[0]);
    const base=mixed?color:(paints?.[0]??part.color);
    return {id,vertices:part.vertices,triangles,color:rawColors?base:colorChoiceRgb(base),
+    ...(rawColors?{paintIndex:paintIndex++,sourcePart,faceStart:start}:{}),
     ...(mixed?{faceColors:rawColors?paints:paints.map(colorChoiceRgb)}:{})};
   });
  });

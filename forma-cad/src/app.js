@@ -65,7 +65,7 @@ import {automaticColorPlan} from './automatic-body-colors.js';
 import {colorChoiceLabel,colorChoiceRgb,isClearColor} from './color-choice.js';
 import {setSlideLidTransparency} from './slide-lid-transparency.js';
 import {colorMeshSnapshot,color3mfPreviewParts,color3mfRepairMessage,packColor3mf,prepareColor3mfParts} from './color-3mf.js';
-import {bambuModelPlacement} from './bambu-a1-mini-project.js';
+import {bambuModelPlacement,bambuOuterLineWidth} from './bambu-a1-mini-project.js';
 import {installProjectDrafts} from './project-drafts.js';
 import {readNamedDimensions,namedDimensionBinding,linkedDimensionFields,planNamedDimensionChange} from './named-dimensions.js';
 import {installFavoriteCommands} from './favorite-commands.js';
@@ -2150,18 +2150,22 @@ function colorOutputEntry(ids,label,loadParts,run,{plateSize,getPlacement,getPai
  const rows=ids.map(id=>({id,label:bodyDisplayName(id)}));
  return {label,rows,run,async load(isCurrent){
   const data=await loadParts(isCurrent),parts=color3mfPreviewParts(data,{rawColors:!!getPainter}),colors=new Map();
-  const ribPlates=data.some(p=>p.ribPlate);let profileLabel=ribPlates?'補強リブの配置どおり、拡大縮小せずプレートごとの3MFに保存します。ブリム幅と自動サポート設定を引き継ぎます。':'';
-  if(getPlacement&&!ribPlates){
-   const {scale,offset,size}=getPlacement(data),transformed=new Map();
-   for(const part of parts){
+  const ribPlates=data.some(p=>p.ribPlate),placement=ribPlates?undefined:getPlacement?.(data);
+  const painter=getPainter?.(parts,rows);
+  let display=parts,profileLabel=ribPlates?'補強リブの配置どおり、拡大縮小せずプレートごとの3MFに保存します。ブリム幅と自動サポート設定を引き継ぎます。':'';
+  if(placement){
+   const {scale,offset,size}=placement,transformed=new Map();
+   display=parts.map(part=>{
     if(!transformed.has(part.vertices))transformed.set(part.vertices,part.vertices.map((v,i)=>v*scale+offset[i%3]));
-    part.vertices=transformed.get(part.vertices);
-   }
+    return {...part,vertices:transformed.get(part.vertices)};
+   });
    const profile=getPrintProfile();profileLabel='A1 mini・'+profile.nozzleDiameter+' mm・'+profile.material+'。印刷寸法 '+size.map(n=>n.toFixed(1)).join(' × ')+' mm（'+(scale*100).toFixed(2)+'%）。';
   }
   for(const {id,color} of parts)if(!colors.has(id))colors.set(id,colorChoiceRgb(color));
   const comparisons=data.flatMap(p=>p.exportRepair?.comparisons||[]);
-  return {scopePlacement:ribPlates?undefined:getPlacement?.(data),rows:rows.map(row=>({...row,color:colors.get(row.id)})),parts,plateSize:ribPlates?undefined:plateSize,data,painter:getPainter?.(parts,rows),...(comparisons.length&&featureEnabled('repairReview')?{compare:()=>exportRepairUI.compare({comparisons},isCurrent)}:{}),detail:[profileLabel,color3mfRepairMessage(data)].filter(Boolean).join(' ')};
+  return {scopePlacement:placement,rows:rows.map(row=>({...row,color:colors.get(row.id)})),parts:display,plateSize:ribPlates?undefined:plateSize,data,painter,
+   printCheck:{scale:placement?.scale??1,placement,lineWidth:bambuOuterLineWidth(getPrintProfile())},
+   ...(comparisons.length&&featureEnabled('repairReview')?{compare:()=>exportRepairUI.compare({comparisons},isCurrent)}:{}),detail:[profileLabel,color3mfRepairMessage(data)].filter(Boolean).join(' ')};
  }};
 }
 function bambuColorOutputEntry(ids,label,original){
@@ -2170,7 +2174,7 @@ function bambuColorOutputEntry(ids,label,original){
   const parts=checked??await color3mfBodyParts(original,ids,active);
   if(!active())throw Error('出力対象が変わりました。');checked=parts;return parts;
  },
-  (parts,paint)=>saveColor3mf(paint?.changed||paint?.filamentOrder?parts.map(part=>fourColorPrintPart(part,paint)):parts,original,{bambuA1Mini:true,fit,filamentOrder:paint?.filamentOrder}),
+  (parts,paint)=>saveColor3mf(paint?.changed||paint?.filamentOrder?parts.map((part,i)=>fourColorPrintPart(part,paint,i)):parts,original,{bambuA1Mini:true,fit,filamentOrder:paint?.filamentOrder}),
   {plateSize:180,getPlacement:parts=>bambuModelPlacement(parts,fit),getPainter:(parts,rows)=>four?(painter??=createFourColorPainter(parts,rows)):null});
  entry.repairInFourColors=()=>four;
  entry.controls=(host,refresh)=>{
@@ -2335,10 +2339,10 @@ function openDrawingPrintSet(request){
 }
 function exportBodyIds(){return featureEnabled('independentExport')?[...meshes.keys()].filter(exportIncluded):bodyDisplay.visibleIds();}
 function modelFourColorOutput(label,ids,original,valid){
- return fourColorEntry({label,read:()=>modelColorSources(original,meshes,ids,bodyDisplayName),apply(bodies,{palette,bodyColors,count}){
+ return fourColorEntry({label,lineWidth:bambuOuterLineWidth(getPrintProfile()),read:()=>modelColorSources(original,meshes,ids,bodyDisplayName),apply(bodies,{palette,bodyColors,count,partPaint,filaments}){
   if(!valid()||!canSwitchSketchNumber())return;
   try{
-   const next=applyModelPalette(original,bodies,palette,bodyColors);
+   const next=applyModelPalette(original,bodies,palette,bodyColors,partPaint,filaments);
    if(next===original)return;
    setProject(next,{progressive:true});notify(count+'色の配色をモデルに適用しました。');
   }catch(error){notify('色を変更できませんでした。'+error.message);}

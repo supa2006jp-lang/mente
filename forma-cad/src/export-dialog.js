@@ -2,6 +2,7 @@ import {repairPolicy,setRepairPolicy} from './export-repair-state.js';
 import {featureEnabled} from './feature-switches.js';
 import {exportScopeReview} from './export-scope-review.js';
 import {colorChoiceRgb} from './color-choice.js';
+import {createColorDetailCheck} from './four-color-detail-check.js';
 export function createExportDialog({createPreview}={}){
  const dialog=document.createElement('dialog');
  dialog.id='export-dialog';
@@ -20,8 +21,11 @@ export function createExportDialog({createPreview}={}){
   '<section id="export-preview" hidden><div class="export-preview-controls" role="group" aria-label="プレビューの視点">'+
   '<button type="button" id="export-preview-all">全体表示</button><button type="button" id="export-preview-selected" title="選んだ部品を拡大し、回転の中心にします" hidden disabled>ここを拡大</button>'+
   [['iso','斜め'],['front','正面'],['back','背面'],['left','左側面'],['right','右側面'],['top','上から見る'],['bottom','底面']].map(([key,label])=>
-   '<button type="button" id="export-preview-'+key+'" data-preview-view="'+key+'" aria-pressed="false">'+label+'</button>').join('')+'</div>'+
-  '<div id="export-viewport"></div><label id="export-auto-faces" hidden>自動サポートに任せる面<select id="export-auto-face"></select></label>'+
+   '<button type="button" id="export-preview-'+key+'" data-preview-view="'+key+'" aria-pressed="false">'+label+'</button>').join('')+
+  '<button type="button" id="export-color-compare" aria-pressed="false" hidden>元の色と比較</button></div>'+
+  '<div id="export-viewport"><div id="export-color-wipe" hidden><span>元の色</span><span>変換後</span>'+
+  '<button type="button" id="export-wipe-handle" role="slider" aria-label="元の色と変換後の境界" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50" title="左右にドラッグ"></button></div></div>'+
+  '<div id="export-print-colors"></div><label id="export-auto-faces" hidden>自動サポートに任せる面<select id="export-auto-face"></select></label>'+
   '<p id="export-view-help"><span class="preview-mouse-help">左ドラッグで回転（Shift併用可）・右ドラッグで移動・ホイールでズーム</span>'+
   '<span class="preview-touch-help">1本指で回転・2本指で移動とズーム</span></p>'+
   '<p id="export-preview-status" role="status"></p></section></div>'+
@@ -40,22 +44,44 @@ export function createExportDialog({createPreview}={}){
  let painter=null,paintState=null,paintDetail='',cameraEntry=null,previousCamera=null;
  const directions=preview.querySelectorAll('[data-preview-view]');
  const fitPart=find('preview-selected');
- const view=createPreview?.(find('viewport'),(id,sourceColor)=>pickPart(id,undefined,sourceColor),name=>{
+ const view=createPreview?.(find('viewport'),(id,sourceColor,index,face)=>pickPart(id,undefined,sourceColor,index,face),name=>{
   for(const button of directions)button.setAttribute('aria-pressed',String(name===button.dataset.previewView));
  });
  const entries=()=>formats.find(item=>item.id===format.value)?.entries??[];
  const entry=()=>entries()[Number(target.value)];
- function pickPart(id,label,sourceColor){
-  if(painter)painter.pick(id,sourceColor);
+ function pickPart(id,label,sourceColor,index,face){
+  if(painter)painter.pick(id,sourceColor,index,face);
   else selectPart(view?.focused===id?null:id,label);
  }
  search.oninput=()=>painter?.search(search.value);
  checkVisible.onchange=()=>painter?.check(paintState.visibleIds,checkVisible.checked);
  clearChecks.onclick=()=>painter?.check([...paintState.checked],false);
+ const compareColors=find('color-compare'),wipe=find('color-wipe'),handle=find('wipe-handle');
+ let detailCheck=null,split=50,previousTools=null;
+ function position(value){
+  split=Math.max(0,Math.min(100,Math.round(value)));wipe.style.setProperty('--split',split+'%');
+  wipe.firstElementChild.hidden=split===0;wipe.children[1].hidden=split===100;
+  handle.setAttribute('aria-valuenow',String(split));handle.setAttribute('aria-valuetext','元の色 '+split+'%');
+  view?.compare?.(wipe.hidden?null:split/100);
+ }
+ function comparison(on){
+  wipe.hidden=!on;compareColors.setAttribute('aria-pressed',String(on));position(split);
+  if(paintState)view?.recolor(paintState.palette,paintState.bodyColors,!on&&paintState.sampling,!on&&paintState.inspectSlot!==null?paintState:null,paintState);
+ }
+ compareColors.onclick=()=>comparison(wipe.hidden);
+ function moveHandle(e){const box=wipe.getBoundingClientRect();if(box.width)position((e.clientX-box.left)*100/box.width);}
+ handle.onpointerdown=e=>{if(e.button!==0)return;handle.setPointerCapture(e.pointerId);moveHandle(e);};
+ handle.onpointermove=e=>{if(handle.hasPointerCapture(e.pointerId))moveHandle(e);};
+ handle.onkeydown=e=>{
+  const n=e.shiftKey?10:1,values={ArrowLeft:split-n,ArrowRight:split+n,Home:0,End:100,PageDown:split-10,PageUp:split+10};
+  if(Object.hasOwn(values,e.key)){e.preventDefault();position(values[e.key]);}
+ };
  function updatePaint(state){
   const selectionChanged=state.selected!==paintState?.selected;
+  if(!wipe.hidden&&paintState&&(state.sampling!==paintState.sampling||state.inspectSlot!==paintState.inspectSlot))comparison(false);
   paintState=state;
-  view?.recolor(state.palette,state.bodyColors,state.sampling,state.inspectSlot===null?null:state);
+  view?.recolor(state.palette,state.bodyColors,wipe.hidden&&state.sampling,wipe.hidden&&state.inspectSlot!==null?state:null,state);
+  detailCheck?.update(state);
   if(view&&view.focused!==state.selected)view.focus(state.selected);
   fitPart.disabled=state.selected===null||!view?.has(state.selected);
   let visibleChecked=0;
@@ -105,11 +131,14 @@ export function createExportDialog({createPreview}={}){
  for(const button of directions)button.onclick=()=>view?.view(button.dataset.previewView);
  autoSelect.onchange=()=>selectPart(autoSelect.value===''?null:autoFaces[Number(autoSelect.value)]?.id??null);
  function clearPreview(nextEntry=null){
+  if(!nextEntry||cameraEntry!==nextEntry)previousTools=null;
+  else if(detailCheck)previousTools={painter,check:detailCheck.preferences(),compare:!wipe.hidden,split};
   previousCamera=nextEntry&&cameraEntry===nextEntry?(view?.cameraState?.()??previousCamera):null;
   cameraEntry=nextEntry;
   find('alternate').hidden=true;
   loadController?.abort();loadController=null;
   payload=undefined;view?.clear();preview.hidden=true;excluded.replaceChildren();find('compare').hidden=true;
+  detailCheck?.dispose();detailCheck=null;wipe.hidden=true;compareColors.hidden=true;compareColors.setAttribute('aria-pressed','false');split=50;
   painter=null;paintState=null;paintDetail='';paintTools.replaceChildren();paintTools.hidden=true;paintList.hidden=true;previewStatus.hidden=false;fitPart.hidden=true;fitPart.disabled=true;
   autoFaces=[];autoSelect.replaceChildren();find('auto-faces').hidden=true;
   dialog.classList.remove('has-model-preview');
@@ -159,6 +188,14 @@ export function createExportDialog({createPreview}={}){
    if(view&&parts?.length){
     preview.hidden=false;dialog.classList.add('has-model-preview');
     if(view.show(parts,plateSize,{paint:!!painter,cameraState:previousCamera})){
+     if(painter){
+      compareColors.hidden=false;
+      const restore=previousTools?.painter===painter?previousTools:null;
+      detailCheck=createColorDetailCheck(find('print-colors'),painter,loaded.printCheck,(id,box)=>{
+       painter.selectDetail(id);view.fitRegion(box);
+      },restore?.check);
+      if(restore?.compare){split=restore.split;comparison(true);}
+     }
      autoFaces=faces.filter(face=>view.has(face.id));
      find('auto-faces').hidden=!autoFaces.length;
      if(autoFaces.length)autoSelect.replaceChildren(new Option('すべての面（'+autoFaces.length+'面）',''),

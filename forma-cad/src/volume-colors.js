@@ -21,6 +21,7 @@ export function validateVolumeParts(parts){
   const {color,opacity,vertices,triangles,normals,brep,painted}=part;
   if(!isColorChoice(color)||opacity!==undefined&&(!Number.isFinite(opacity)||opacity<.1||opacity>=1)||painted!==undefined&&typeof painted!=='boolean'||typeof brep!=='string'||!brep.length||!Array.isArray(vertices)||!vertices.length||vertices.length%3||vertices.some(n=>!Number.isFinite(n)||Math.abs(n)>100000)||!Array.isArray(triangles)||!triangles.length||triangles.length%3||triangles.some(i=>!Number.isInteger(i)||i<0||i>=vertices.length/3)||normals!==undefined&&(!Array.isArray(normals)||normals.length!==vertices.length||normals.some(n=>!Number.isFinite(n))))throw Error('色別の立体データが不正です');
   size+=vertices.length+triangles.length;
+  if(part.colors!=null&&(!Array.isArray(part.colors)||part.colors.length!==triangles.length/3||!part.colors.every(isColorChoice)))throw Error('色別の立体の面色が不正です');
  }
  if(size>12000000)throw Error('色別の立体データが大きすぎます');
 }

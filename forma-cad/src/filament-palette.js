@@ -73,10 +73,18 @@ export function remapPartColors(part,palette,bodyColors){
  return result;
 }
 
-export function fourColorPrintPart(part,paint){
- const result=remapPartColors(part,paint.palette,paint.bodyColors);
+function applyRegionRuns(part,runs,value){
+ if(!runs?.length)return part;
+ const colors=part.colors?.slice()??Array(part.triangles.length/3).fill(part.color);
+ for(const {start,count,slot} of runs)colors.fill(value(slot),start,start+count);
+ return colors.every(c=>c===colors[0])?{...part,color:colors[0],colors:null}:{...part,colors};
+}
+
+export function fourColorPrintPart(part,paint,index){
+ const runs=paint.partPaint?.get(index);
+ const result=applyRegionRuns(remapPartColors(part,paint.palette,paint.bodyColors),runs,slot=>paint.filaments[slot]);
  if(!paint.filamentOrder)return result;
  // Distinct spools can have identical RGB. Keep the physical slot on repaired ranges and painted triangles.
- const slots=remapPartColors(part,paint.sourceSlots,paint.bodySlots);
+ const slots=applyRegionRuns(remapPartColors(part,paint.sourceSlots,paint.bodySlots),runs,slot=>slot);
  return {...result,filamentSlot:slots.colors?.[0]??slots.color,faceFilamentSlots:slots.colors};
 }
