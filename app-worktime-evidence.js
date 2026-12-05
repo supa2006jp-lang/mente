@@ -3,6 +3,7 @@
     const P = MaintenanceApp.prototype;
     P.getWorkTimeEvidence = function (history, results, groupBy, machines, filter = {}) {
         const machineMap = new Map(machines.map(m => [String(m.id), m]));
+        const owners = this.getScheduledTaskOwners();
         const displayed = new Set(results.filter(r => !r.isArchived).map(r => r.key ?? r.name));
         const hasArchived = results.some(r => r.isArchived);
         const rows = [], contributions = new Map(), excludedWorkers = [], unknownTimes = [], duplicateWorkers = [], guideOnly = [];
@@ -11,7 +12,7 @@
             const facts = this.getWorkTimeRecordFacts(h);
             if (facts.guideOnly) { guideOnly.push(h); continue; }
             const rawKeys = groupBy === 'worker' ? facts.workers : [groupBy === 'equipment'
-                ? this.getWorkTimeEquipment(h, machineMap).key : this.getRecordedMachineCategory(h, machineMap.get(String(h.machineId)))];
+                ? this.getWorkTimeEquipment(h, machineMap, null, owners).key : this.getRecordedMachineCategory(h, this.getHistoryMachineFromMap(h, machineMap, owners))];
             if (!rawKeys.length) excludedWorkers.push(h);
             if (facts.unknownTime) unknownTimes.push(h);
             if (facts.duplicateWorkers) duplicateWorkers.push(h);

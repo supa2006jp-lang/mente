@@ -1003,13 +1003,20 @@
         inp.focus();
     }
 
+    getPastMachineRecords(machineId, date, currentId = '') {
+        const id = String(machineId ?? '');
+        if (!id || id === 'NEW_MACHINE' || !date) return [];
+        const owners = this.getScheduledTaskOwners();
+        return (store.activeData.history || []).filter(h => !h.isManualGuide && h.date && h.date <= date
+            && String(h.id) !== String(currentId) && this.getHistoryMachineId(h, owners) === id)
+            .sort((a, b) => this.compareMachineHistoryDateDesc(a, b) || String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+    }
+
     copyLastSuddenRecord(isEdit = false) {
         const prefix = isEdit ? 'e-' : 's-';
         const machineId = document.getElementById(`${prefix}machine-id`)?.value;
         const currentId = isEdit ? document.getElementById('e-h-id')?.value : '';
-        if (!machineId || machineId === 'NEW_MACHINE') return;
-        const history = (store.activeData.history || []).filter(h => String(h.machineId) === machineId && String(h.id) !== currentId && !h.isManualGuide)
-            .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+        const history = this.getPastMachineRecords(machineId, document.getElementById(prefix + 'date')?.value, currentId);
         this.showRecordReuseChoice(history.find(h => h.isSudden) || history[0], prefix);
     }
 
@@ -1068,7 +1075,7 @@
         return `rec:${machineId || 'unknown'}:${normalizedTitle || 'untitled'}`;
     }
 
-    getHistoryAssistCandidates(machineId, symptomText = '', currentId = '') {
+    getHistoryAssistCandidates(machineId, symptomText = '', currentId = '', asOf = null) {
         machineId = String(machineId ?? '');
         if (!machineId || machineId === 'NEW_MACHINE') return { candidates: [], recurrence: null, recurrenceGroups: [] };
         const machines = store.getMachines(true);
@@ -1080,6 +1087,7 @@
         const terms = symptom.split(/[、。・,.\s\[\]（）()]+/).filter(word => word.length >= 2);
         const troubleHistory = (store.activeData.history || [])
             .filter(h => String(h.id) !== String(currentId))
+            .filter(h => asOf === null || (h.date && h.date <= asOf))
             .filter(h => !excludedIds.has(String(h.id)))
             .filter(h => model || String(h.machineId) === machineId)
             .filter(h => !h.isManualGuide)
@@ -1357,7 +1365,7 @@
         if (isEdit && !currentId) currentId = document.getElementById('e-h-id')?.value || '';
         const machineId = document.getElementById(`${prefix}machine-id`)?.value || '';
         const symptom = (document.getElementById(`${prefix}content`) || document.getElementById(`${prefix}symptom`))?.value || '';
-        const result = this.getHistoryAssistCandidates(machineId, symptom, currentId);
+        const result = this.getHistoryAssistCandidates(machineId, symptom, currentId, document.getElementById(prefix + 'date')?.value ?? null);
         const exclusionsOpen = panel.querySelector('[data-recurrence-exclusions]')?.open;
         panel.innerHTML = this.getHistoryAssistHtml(prefix, machineId, result, currentId) + this.getRecurrenceExclusionsHtml(prefix, machineId);
         const exclusions = panel.querySelector('[data-recurrence-exclusions]');
@@ -1539,7 +1547,7 @@
         // Show/Hide "Copy Last Record" button
         const copySection = document.getElementById(`${prefix}copy-last-section`);
         if (copySection) {
-            const hasHistory = hasSelection && history.some(h => String(h.machineId) === mId && String(h.id) !== currentId && !h.isManualGuide);
+            const hasHistory = this.getPastMachineRecords(mId, document.getElementById(prefix + 'date')?.value, currentId).length > 0;
             copySection.style.display = hasHistory ? 'block' : 'none';
         }
 
@@ -2329,18 +2337,29 @@
             <button type="button" class="close-btn" style="position:absolute; top:-5px; right:-5px; background:white; padding:2px; font-size:12px; z-index:1000; cursor:pointer;" title="削除">×</button>
         `;
         
-        let currentBase64 = base64; // Keep internal reference for exact string matching
-
-        div.querySelector('.rotate-btn').onclick = async (e) => {
+        let currentBase64 = base64;
+        div.querySelector('.rotate-btn').onclick = (e) => {
             e.stopPropagation();
-            try {
+            const rotate = async () => {
+                if (!div.isConnected) return true;
                 const img = div.querySelector('img');
                 const rotated = await MaintenanceStore.rotateImageBase64(currentBase64, 90);
+                if (!div.isConnected) return true;
                 const oldSrc = currentBase64;
                 currentBase64 = rotated;
                 img.src = rotated;
                 if (onRotate) onRotate(oldSrc, rotated);
-            } catch(err) { console.error('Rotate failed', err); }
+                return true;
+            };
+            const pending = (div.pendingPhotoRotation || Promise.resolve(true)).then(ok => ok && rotate()).catch(error => {
+                console.error('Rotate failed', error);
+                if (div.isConnected) this.showToast?.('写真を回転できませんでした。もう一度お試しください。', 'error');
+                return false;
+            });
+            div.pendingPhotoRotation = pending;
+            return pending.finally(() => {
+                if (div.pendingPhotoRotation === pending) delete div.pendingPhotoRotation;
+            });
         };
 
         div.querySelector('.close-btn').onclick = (e) => {
@@ -2399,38 +2418,48 @@
         });
     }
 
-    appendHistoryPhotoPreview(preview, photo, size = 80) {
+    appendHistoryPhotoPreview(preview, photo, size = 80, index = this._tempPhotos.length - 1) {
         if (!preview) return;
+        const photos = this._tempPhotos;
+        let div;
+        const notify = () => preview.dispatchEvent(new Event('input', { bubbles: true }));
+        const remove = () => {
+            if (photos !== this._tempPhotos) return;
+            const at = Number(div.dataset.historyPhotoIndex);
+            photos.splice(at, 1);
+            for (const other of preview.querySelectorAll('[data-history-photo-index]')) {
+                const position = Number(other.dataset.historyPhotoIndex);
+                if (position > at) other.dataset.historyPhotoIndex = String(position - 1);
+            }
+            notify();
+        };
         if (photo?.source === 'photoManagerVideo' && photo?.videoId) {
-            const entry = photo;
-            const div = this.createRegisteredVideoAttachmentPreview?.(photo, () => {
-                this._tempPhotos = (this._tempPhotos || []).filter(p => p !== entry);
-                this.updateSaveStatus?.('dirty');
-            }, size);
-            if (div) preview.appendChild(div);
-            return;
-        }
-        const src = this.getHistoryPhotoSrc(photo);
-        if (!src) return;
-        const entry = photo;
-        const div = this.createPhotoPreviewElement(
-            src,
-            () => { this._tempPhotos = (this._tempPhotos || []).filter(p => p !== entry); },
-            (_oldSrc, newSrc) => {
-                if (entry && typeof entry === 'object' && (entry.source === 'photoManager' || entry.photoManagerId)) {
-                    const item = this.getPhotoManagerItemById(entry.id || entry.photoManagerId);
-                    if (item?.replacePhoto) {
-                        item.replacePhoto(newSrc);
-                        store.save();
-                        return;
+            div = this.createRegisteredVideoAttachmentPreview?.(photo, remove, size);
+        } else {
+            const src = this.getHistoryPhotoSrc(photo);
+            if (!src) return;
+            div = this.createPhotoPreviewElement(src, remove, (_oldSrc, newSrc) => {
+                if (photos !== this._tempPhotos) return;
+                const at = Number(div.dataset.historyPhotoIndex);
+                const current = photos[at];
+                if (typeof current === 'string') {
+                    photos[at] = newSrc;
+                } else {
+                    const local = { ...current, src: newSrc };
+                    if (current.source === 'photoManager' || current.photoManagerId) {
+                        delete local.source;
+                        delete local.id;
+                        delete local.photoManagerId;
                     }
+                    photos[at] = local;
                 }
-                const index = (this._tempPhotos || []).indexOf(entry);
-                if (index >= 0) this._tempPhotos[index] = newSrc;
-            },
-            size
-        );
-        preview.appendChild(div);
+                notify();
+            }, size);
+        }
+        if (div) {
+            div.dataset.historyPhotoIndex = String(index);
+            preview.appendChild(div);
+        }
     }
 
     normalizeGuidePhoto(photo) {
@@ -4481,12 +4510,12 @@
                 await form.pendingProfilePhoto;
                 if (photoVersion !== this._modalSnapshotVersion) return;
             }
-            const pendingPhotos = form?.querySelector?.('input[data-history-photo-ready="1"]')?.pendingHistoryPhotos;
-            if (pendingPhotos) {
-                const version = this._modalSnapshotVersion;
-                const saveButton = document.getElementById('modal-save-btn');
-                if (saveButton) saveButton.textContent = '写真を待って保存中…';
-                if (!await pendingPhotos || version !== this._modalSnapshotVersion) return;
+            const historyPhotoInput = form?.querySelector?.('input[data-history-photo-ready="1"]');
+            while (historyPhotoInput) {
+                const pending = [historyPhotoInput.pendingHistoryPhotos, ...Array.from(form.querySelectorAll('[data-history-photo-index]'), el => el.pendingPhotoRotation)].filter(Boolean);
+                if (!pending.length) break;
+                const results = await Promise.all(pending);
+                if (results.includes(false) || photoVersion !== this._modalSnapshotVersion) return;
             }
             if (type === 'part-master' && this.checkPartRegistration()) {
                 document.querySelector('#pm-existing-part button').focus();

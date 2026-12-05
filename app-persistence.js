@@ -220,17 +220,19 @@
             this.assertEmbeddedMediaReferences(incomingMediaReferenceKeys, mediaBackup.entries.map(entry => entry.key));
         }
         const fullDepartmentBackup = imported.type !== 'single_department_backup' && !!(dataToLoad.deptData || dataToLoad.departments);
-        if (fullDepartmentBackup) {
-            // Project the same migrations that run when this JSON is committed. dataToLoad belongs to the parsed preview.
-            store.normalizeImportedState?.(dataToLoad);
-            store.initializeDepartmentSkills?.(dataToLoad, imported.mainData ? imported : {}, store.data.deptData);
+        const legacyState = !fullDepartmentBackup && imported.type !== 'single_department_backup'
+            ? store.buildLegacyDepartmentImport(dataToLoad) : null;
+        const projected = legacyState || dataToLoad;
+        if (fullDepartmentBackup || legacyState) {
+            store.normalizeImportedState?.(projected);
+            store.initializeDepartmentSkills?.(projected, imported.mainData ? imported : {}, store.data.deptData);
         }
         const currentDeptId = store.data.currentDepartmentId || 'dept_default';
-        const incomingDeptId = dataToLoad.currentDepartmentId
-            || Object.keys(dataToLoad.deptData || {})[0]
+        const incomingDeptId = projected.currentDepartmentId
+            || Object.keys(projected.deptData || {})[0]
             || 'dept_default';
-        const incomingDept = (imported.type === 'single_department_backup' && imported.data) || (dataToLoad.deptData || {})[incomingDeptId]
-            || dataToLoad.deptData?.dept_default
+        const incomingDept = (imported.type === 'single_department_backup' && imported.data) || projected.deptData?.[incomingDeptId]
+            || projected.deptData?.dept_default
             || dataToLoad
             || {};
         const currentDept = store.activeData || {};
@@ -246,7 +248,7 @@
             skillEvaluations: Object.values(dept.skillEvaluations ?? fallback.skillEvaluations ?? {}).reduce((sum, ratings) => sum + Object.keys(ratings || {}).length, 0),
             manualSkills: (dept.manualSkills ?? fallback.manualSkills ?? []).length
         });
-        const incomingDeptName = (dataToLoad.departments || []).find(d => String(d.id) === String(incomingDeptId))?.name
+        const incomingDeptName = (projected.departments || []).find(d => String(d.id) === String(incomingDeptId))?.name
             || imported.departmentName
             || '不明';
         const currentDeptName = store.data.departments.find(d => String(d.id) === String(currentDeptId))?.name || '現在の部署';
@@ -276,6 +278,10 @@
         if (imported?.type === 'maintenance_initialization_json') {
             typeLabel = imported.initializationModeLabel || '初期化用JSON';
             dangerLabel = `初期化用JSON: ${typeLabel}`;
+        } else if (legacyState) {
+            typeLabel = '旧形式の部署データ';
+            dangerLabel = `「${currentDeptName}」の設備・点検予定・履歴などを置き換えます。`
+                + (dataToLoad.settings ? 'ファイル内の共通設定も適用します。' : '');
         } else if (imported?.type === 'single_department_backup') {
             typeLabel = '部署単体バックアップ';
             dangerLabel = '全データ取込ではなく「部署取込」向けのファイルです';
@@ -292,6 +298,7 @@
             dangerLabel,
             isInitialJson: imported?.type === 'maintenance_initialization_json',
             isSingleDept: imported?.type === 'single_department_backup',
+            isLegacyDepartment: !!legacyState,
             mediaBackup: { present: mediaBackup.present, count: mediaBackup.count, bytes: mediaBackup.bytes },
             incomingMediaReferenceKeys,
             backupSavedAt: dataToLoad.settings?.lastSuccessfulSaveAt || null,
@@ -365,7 +372,7 @@
                             : 'このJSONには音声・動画の本体が含まれていません。旧形式の取込は続行できます。'}</p>
                     </div>
                     <div class="admin-import-diff">
-                        ${departments.length ? '<b>全部署の合計</b>' : ''}
+                        ${departments.length ? '<b>全部署の合計</b>' : preview.isLegacyDepartment ? '<b>対象部署の件数</b>' : ''}
                         <div class="admin-import-diff-head">
                             <span>項目</span><b>現在</b><i></i><strong>取込後</strong><em>差分</em>
                         </div>
@@ -396,9 +403,10 @@
     async confirmFullImportFromPreview() {
         const preview = this.pendingFullImportPreview;
         if (!preview) return;
-        if (preview.sourceRevision !== undefined && preview.sourceRevision !== store._saveRequestedRevision) {
+        if ((preview.sourceRevision !== undefined && preview.sourceRevision !== store._saveRequestedRevision)
+            || (preview.isLegacyDepartment && preview.incomingDeptId !== store.data.currentDepartmentId)) {
             const latest = this.getImportPreviewInfo(preview.jsonText, preview.fileName);
-            const comparison = item => JSON.stringify([item.currentDeptName, item.currentCounts, item.departmentDiff]);
+            const comparison = item => JSON.stringify([item.incomingDeptId, item.currentDeptName, item.currentCounts, item.departmentDiff]);
             if (comparison(latest) !== comparison(preview)) {
                 this.openImportPreviewModal(latest);
                 this.showToast?.('現在のデータが変わりました。更新された件数と部署を確認してください。', 'warning');
@@ -412,10 +420,11 @@
         }
         const removedNames = (preview.departmentDiff || []).filter(dept => dept.afterName === null).map(dept => dept.beforeName);
         const removedWarning = removedNames.length ? '取込で消える部署：' + removedNames.join('、') + '。' : '';
+        const operation = preview.isLegacyDepartment ? preview.dangerLabel : '全データを取込ファイルで置き換えます。';
         const ok = this.requireDangerConfirm?.(
-            '全データを取込ファイルで置き換えます。',
+            operation,
             removedWarning + '現在データは取込前バックアップを出力してから置き換えます。続行すると画面を再読み込みします。'
-        ) ?? confirm(removedWarning + '現在データをバックアップしてから、選択したJSONで全データを置き換えます。続行しますか？');
+        ) ?? confirm(operation + '\n' + removedWarning + '現在データをバックアップしてから続行しますか？');
         if (!ok) return;
         if (importBtn) {
             importBtn.disabled = true;
@@ -472,7 +481,7 @@
             }
             imported = true;
             try {
-                this.recordAdminOperationLog?.('import', '全データ取込を実行', preview.fileName || preview.typeLabel || 'JSON', { tab: 'backup' });
+                this.recordAdminOperationLog?.('import', preview.isLegacyDepartment ? '旧形式の部署データを取込' : '全データ取込を実行', preview.fileName || preview.typeLabel || 'JSON', { tab: 'backup' });
             } catch (error) {
                 console.warn('取込操作ログを保存できませんでした。', error);
             }

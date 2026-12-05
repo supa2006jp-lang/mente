@@ -547,18 +547,16 @@
     getCompletedMaintenanceReportRows(query, filters, machineMap, year, month) {
         const start = this.getLocalDateString(new Date(year, month, 1));
         const end = this.getLocalDateString(new Date(year, month + 1, 0));
-        const tasks = new Map((store.activeData.tasks || []).map(task => [String(task.id), task]));
+        const owners = this.getScheduledTaskOwners();
+        const findTask = MaintenanceStore.scheduledTaskLookup(store.activeData.tasks || []);
         return (store.activeData.history || [])
             .filter(h => h.date >= start && h.date <= end && this.isPlannedHistory(h))
             .sort((a, b) => b.date.localeCompare(a.date) || String(b.scheduledDate || '').localeCompare(String(a.scheduledDate || '')))
             .flatMap(record => {
-                const machine = this.getHistoryMachine(record, machineMap.get(String(record.machineId)) || null);
-                const line = record.lineNo || machine?.lineNo || '';
+                const machine = this.getHistoryMachineFromMap(record, machineMap, owners);
+                const line = String(record.lineNo ?? '') || String(machine?.lineNo ?? '');
                 if (filters.line !== 'all' && String(line) !== String(filters.line)) return [];
-                let task = tasks.get(String(record.taskId));
-                if (task && !this.matchesScheduledTaskMachine(task, record.machineId)) {
-                    task = this.findScheduledTask(record.taskId, record.machineId);
-                }
+                const task = findTask(record.taskId, record.machineId);
                 const scheduled = this.getHistoryScheduledDate(record, task);
                 const oneOff = this.getHistoryTypeKey(record) === 'singleMaintenance';
                 if (filters.kind === 'periodic' && oneOff || filters.kind === 'oneOff' && !oneOff) return [];

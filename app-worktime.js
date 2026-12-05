@@ -28,12 +28,12 @@
         return this._workTimeEvidenceContext?.results.find(row => row.key === key)?.name ?? key;
     }
 
-    filterWorkTimeDrillDown(records, machinesById) {
+    filterWorkTimeDrillDown(records, machinesById, owners) {
         const selected = this.workTimeDrillDownCategory;
         if (!selected) return records;
         if (this.workTimeGroupBy === 'category') {
             if (!this.matchesWorkTimeGroupQuery(selected, this.workTimeSearchQuery)) return [];
-            return records.filter(h => this.getRecordedMachineCategory(h, machinesById.get(String(h.machineId))) === selected);
+            return records.filter(h => this.getRecordedMachineCategory(h, this.getHistoryMachineFromMap(h, machinesById, owners)) === selected);
         }
         return records.filter(h => this.getWorkTimeHistoryTypeLabel(this.getWorkTimeHistoryTypeKey(h)) === selected);
     }
@@ -239,10 +239,10 @@
         return bar;
     }
 
-    getWorkTimeEquipment(record, machinesById, lineFilter) {
-        const id = String(record.machineId ?? '');
-        const machine = this.getHistoryMachine(record, machinesById.get(id) || null);
-        const line = String(lineFilter && lineFilter !== 'all' ? lineFilter : (machine?.lineNo || record.lineNo || ''));
+    getWorkTimeEquipment(record, machinesById, lineFilter, owners) {
+        const machine = this.getHistoryMachineFromMap(record, machinesById, owners);
+        const id = String(machine?.id ?? record.machineId ?? '');
+        const line = lineFilter && lineFilter !== 'all' ? String(lineFilter) : String(machine?.lineNo ?? '') || String(record.lineNo ?? '');
         const name = machine?.name || '不明';
         const model = machine?.model || '';
         return {
@@ -558,12 +558,13 @@
         const lineVal = document.getElementById('worktime-filter-line')?.value || 'all';
         const machines = store.getMachines(true);
         const workTimeMachinesById = new Map(machines.map(m => [String(m.id), m]));
+        const owners = this.getScheduledTaskOwners();
         let records = this.filterHistoryByPeriod(store.getHistory({}).filter(h => !h.isManualGuide), period, 'worktime');
         records = this.filterWorkTimeRecordsByLine(records, lineVal, machines);
         records = records.filter(h => this.getWorkTimeHistoryTypeKey(h) === typeKey);
         return records.filter(h => {
             if (groupBy === 'category') {
-                const m = workTimeMachinesById.get(String(h.machineId));
+                const m = this.getHistoryMachineFromMap(h, workTimeMachinesById, owners);
                 const cat = this.getRecordedMachineCategory(h, m);
                 return cat === groupKey;
             }
@@ -762,8 +763,9 @@
 
         const machines = store.getMachines(true);
         const workTimeMachinesById = new Map(machines.map(m => [String(m.id), m]));
+        const owners = this.getScheduledTaskOwners();
         const allRecords = store.getHistory({});
-        const scopedRecords = this.filterWorkTimeDrillDown(allRecords, workTimeMachinesById);
+        const scopedRecords = this.filterWorkTimeDrillDown(allRecords, workTimeMachinesById, owners);
         const periodRecords = this.filterHistoryByPeriod(scopedRecords, period, 'worktime');
         const evidenceHistory = this.filterWorkTimeRecordsByLine(periodRecords, lineVal, machines);
 
@@ -785,9 +787,9 @@
             const facts = this.getWorkTimeRecordFacts(h);
             const time = facts.minutes;
             const isPeriodic = this.isPlannedHistory(h);
-            const m = workTimeMachinesById.get(String(h.machineId));
+            const m = this.getHistoryMachineFromMap(h, workTimeMachinesById, owners);
             
-            const equipment = this.getWorkTimeEquipment(h, workTimeMachinesById, lineVal);
+            const equipment = this.getWorkTimeEquipment(h, workTimeMachinesById, lineVal, owners);
 
             const groupKeys = currentGroupBy === 'worker' ? facts.workers
                 : [equipmentDetail ? equipment.key : this.getRecordedMachineCategory(h, m)];
@@ -949,6 +951,7 @@
         const ctx = canvas.getContext('2d');
         const machines = store.getMachines(true);
         const workTimeMachinesById = new Map(machines.map(m => [String(m.id), m]));
+        const owners = this.getScheduledTaskOwners();
 
         // Register plugin for labels (required for trend chart as well)
         if (typeof ChartDataLabels !== 'undefined') Chart.register(ChartDataLabels);
@@ -968,7 +971,7 @@
             const q = MaintenanceStore.toHalfWidthLower(this.workTimeSearchQuery);
             if (this.workTimeGroupBy === 'category') {
                 history = history.filter(h => {
-                    const m = workTimeMachinesById.get(String(h.machineId));
+                    const m = this.getHistoryMachineFromMap(h, workTimeMachinesById, owners);
                     const cat = this.getRecordedMachineCategory(h, m);
                     return this.matchesWorkTimeGroupQuery(cat, q);
                 });
@@ -1036,10 +1039,10 @@
                     series = seriesFor(title, title, { historyType: type });
                 }
             } else {
-                const machine = workTimeMachinesById.get(String(record.machineId));
+                const machine = this.getHistoryMachineFromMap(record, workTimeMachinesById, owners);
                 const category = this.getRecordedMachineCategory(record, machine);
                 if (isDrilledDownTrend && category !== this.workTimeDrillDownCategory) continue;
-                const equipment = isDrilledDownTrend ? this.getWorkTimeEquipment(record, workTimeMachinesById, lineVal) : null;
+                const equipment = isDrilledDownTrend ? this.getWorkTimeEquipment(record, workTimeMachinesById, lineVal, owners) : null;
                 series = seriesFor(equipment?.key ?? category, equipment?.label ?? category, { machineId: equipment?.id, machineCategory: category });
             }
             if (!series) continue;
@@ -1209,6 +1212,7 @@
         
         const machines = store.getMachines(true);
         const workTimeMachinesById = new Map(machines.map(m => [String(m.id), m]));
+        const owners = this.getScheduledTaskOwners();
         const lineVal = document.getElementById('worktime-filter-line')?.value || 'all';
         history = this.filterWorkTimeRecordsByLine(history, lineVal, machines);
         // 人名フィルタが行われている場合、その人を含む履歴のみに絞り込む
@@ -1216,7 +1220,7 @@
             const q = MaintenanceStore.toHalfWidthLower(this.workTimeSearchQuery);
             if (this.workTimeGroupBy === 'category') {
                 history = history.filter(h => {
-                    const m = workTimeMachinesById.get(String(h.machineId));
+                    const m = this.getHistoryMachineFromMap(h, workTimeMachinesById, owners);
                     const cat = this.getRecordedMachineCategory(h, m);
                     return this.matchesWorkTimeGroupQuery(cat, q);
                 });
@@ -1228,7 +1232,7 @@
         const isCatMode = this.workTimeGroupBy === 'category';
         const selectedGroup = this.workTimeDrillDownCategory;
         const isDrilledDown = !!selectedGroup;
-        history = this.filterWorkTimeDrillDown(history, workTimeMachinesById);
+        history = this.filterWorkTimeDrillDown(history, workTimeMachinesById, owners);
 
         const ptData = history.filter(h => this.isPlannedHistory(h));
         const stData = history.filter(h => this.getHistoryTypeKey(h) === 'sudden');
@@ -1248,13 +1252,13 @@
             for (const h of list) {
                 const minutes = this.getWorkTimeContribution(h);
                 if (!(minutes > 0)) continue;
-                const machine = this.getHistoryMachine(h, workTimeMachinesById.get(String(h.machineId)) || null);
+                const machine = this.getHistoryMachineFromMap(h, workTimeMachinesById, owners);
                 const content = this.getHistoryDisplayText(h);
-                const equipment = isDrilledDown ? this.getWorkTimeEquipment(h, workTimeMachinesById, lineVal) : null;
+                const equipment = isDrilledDown ? this.getWorkTimeEquipment(h, workTimeMachinesById, lineVal, owners) : null;
                 const category = this.getRecordedMachineCategory(h, machine);
                 const label = equipment?.label ?? (isCatMode ? category
                     : `${h.date} [${machine?.name || '不明'}] ${content.length > 20 ? content.substring(0, 20) + '...' : content}`);
-                const key = equipment?.key ?? (isCatMode ? category : JSON.stringify([h.date, String(h.machineId ?? ''), machine?.name, content]));
+                const key = equipment?.key ?? (isCatMode ? category : JSON.stringify([h.date, String(machine?.id ?? h.machineId ?? ''), machine?.name, content]));
                 if (!groups.has(key)) groups.set(key, {
                     label, machineId: equipment?.id, recordIds: [],
                     time: 0, workers: new Set(), troubles: new Map()

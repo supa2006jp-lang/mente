@@ -95,13 +95,15 @@
             apply.disabled=!plan.some(item=>item.eligible);
         };
         assist._refreshPreview = renderPreview;
-        const refresh = () => {
+        const refresh = (dateChanged = false) => {
             const machineId = document.getElementById(prefix + 'machine-id')?.value;
             const currentId = document.getElementById('e-h-id')?.value;
+            const date = document.getElementById(prefix + 'date')?.value || '';
+            const previous = select.value;
             const records = type === 'complete'
                 ? this.getCompletionHistory(this.findScheduledTask(document.getElementById('c-task-id')?.value, machineId))
-                : (store.activeData.history || []).filter(h => String(h.machineId) === machineId && String(h.id) !== currentId && !h.isManualGuide)
-                    .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+                    .filter(record => record.date && record.date <= date)
+                : this.getPastMachineRecords(machineId, date, currentId);
             select.replaceChildren(new Option('記録を選択', ''));
             assist._candidate = null;
             listedRecords.clear();
@@ -109,7 +111,15 @@
                 listedRecords.set(String(record.id), record);
                 select.add(new Option(`${record.date || ''} ${this.getHistoryDisplayText(record, false) || '内容未設定'}`, record.id));
             }
-            lastCopy = null; undo.hidden = true; feedback.textContent = ''; renderPreview();
+            const copySection = document.getElementById(prefix + 'copy-last-section');
+            if (copySection) copySection.style.display = records.length ? 'block' : 'none';
+            if (dateChanged) {
+                if (listedRecords.has(previous)) select.value = previous;
+                if (type !== 'complete') this.updateHistorySmartAssist(prefix, type === 'edit-history', currentId);
+            } else {
+                lastCopy = null; undo.hidden = true; feedback.textContent = '';
+            }
+            renderPreview();
         };
         for (const eventName of ['input','change']) form.addEventListener(eventName, event => {
             if (applying) return;
@@ -118,6 +128,7 @@
                 for (const item of lastCopy.parts) if (item.row.contains(event.target)) item.edited = true;
             }
             if (eventName === 'change' && event.target.id === prefix + 'machine-id') refresh();
+            else if (eventName === 'change' && event.target.id === prefix + 'date') refresh(true);
             else renderPreview();
         });
         apply.onclick = () => {

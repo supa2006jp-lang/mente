@@ -166,7 +166,10 @@
                 if (type !== 'todo') {
                     this._tempPhotos = clone(existing.state.photos || []);
                     const preview = root.querySelector('#e-photo-previews,#s-photo-previews,#c-photo-previews');
-                    if (preview) { preview.replaceChildren(); this._tempPhotos.forEach(p => this.appendHistoryPhotoPreview(preview, p, 80)); }
+                    if (preview) {
+                        preview.replaceChildren();
+                        this._tempPhotos.forEach((photo, index) => this.appendHistoryPhotoPreview(preview, photo, 80, index));
+                    }
                 }
                 c.originDraft = { key: existing.key, raw: localStorage.getItem(existing.key) };
                 c.last = ''; c.finished = false; c.saving = false; restore.remove(); discard.remove(); saveDraft(c);

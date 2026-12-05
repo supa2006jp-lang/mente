@@ -769,6 +769,7 @@ class MaintenanceStore {
             const time = Date.parse(value);
             return Number.isFinite(time) && new Date(time).toISOString().slice(0, 10) === value ? time / 86400000 : NaN;
         };
+        const findTask = MaintenanceStore.scheduledTaskLookup(tasks);
         const plans = new Map();
         for (const task of tasks) {
             const previous = Array.isArray(task.scheduleHistory) ? task.scheduleHistory : [];
@@ -777,13 +778,12 @@ class MaintenanceStore {
                 start: day(s.startDate), from: day(s.fromDate || s.startDate), until: s.untilDate == null ? Infinity : day(s.untilDate),
                 days: Math.max(0, parseInt(s.periodDays, 10) || 0)
             })).filter(s => Number.isFinite(s.start) && Number.isFinite(s.from) && !Number.isNaN(s.until));
-            if (segments.length) plans.set(String(task.id), { machineId: task.machineId, segments });
+            if (segments.length) plans.set(task, segments);
         }
         return record => {
             if (record?.taskId == null || record.isManualGuide || record.isSudden || record.scheduledPeriodDays != null) return;
-            const plan = plans.get(String(record.taskId));
-            if (!plan || (record.machineId && String(record.machineId) !== String(plan.machineId))) return;
-            const { segments } = plan;
+            const segments = plans.get(findTask(record.taskId, record.machineId));
+            if (!segments) return;
             // A lone one-off can be completed late without an explicit scheduled date.
             const lone = segments.length === 1 && segments[0].days === 0;
             const due = !record.scheduledDate && lone ? segments[0].start : day(record.scheduledDate || record.date);
@@ -3353,6 +3353,21 @@ class MaintenanceStore {
         }
     }
 
+    buildLegacyDepartmentImport(incoming) {
+        if (!['machines', 'history', 'tasks'].some(key => Array.isArray(incoming[key]))) return null;
+        const candidate = JSON.parse(JSON.stringify(this.data));
+        const currentId = candidate.currentDepartmentId || 'dept_default';
+        candidate.deptData ||= {};
+        const department = candidate.deptData[currentId] ||= {};
+        for (const key of ['machines', 'tasks', 'history', 'manualGuideDrafts', 'partsMaster',
+            'workerCandidates', 'archivedWorkers', 'deletedWorkers', 'archivedTasks', 'deletedSkillKeys']) {
+            department[key] = incoming[key] || [];
+        }
+        if (incoming.settings) candidate.settings = incoming.settings;
+        if (typeof incoming.worktimeMemo === 'string') department.worktimeMemo = incoming.worktimeMemo;
+        return candidate;
+    }
+
     async importFromJSON(jsonString, options = {}) {
         try {
             const imported = this.hydratePackedImageData(JSON.parse(jsonString));
@@ -3367,25 +3382,9 @@ class MaintenanceStore {
                 await this.commitImportedState(dataToLoad, skillUpdates, options);
                 return true;
             }
-            if (['machines', 'history', 'tasks'].some(key => Array.isArray(dataToLoad[key]))) {
-                const candidate = JSON.parse(JSON.stringify(this.data));
+            const candidate = this.buildLegacyDepartmentImport(dataToLoad);
+            if (candidate) {
                 const currentId = candidate.currentDepartmentId || 'dept_default';
-                candidate.deptData ||= {};
-                candidate.deptData[currentId] = {
-                    ...(candidate.deptData[currentId] || {}),
-                    machines: dataToLoad.machines || [],
-                    tasks: dataToLoad.tasks || [],
-                    history: dataToLoad.history || [],
-                    manualGuideDrafts: dataToLoad.manualGuideDrafts || [],
-                    partsMaster: dataToLoad.partsMaster || [],
-                    workerCandidates: dataToLoad.workerCandidates || [],
-                    archivedWorkers: dataToLoad.archivedWorkers || [],
-                    deletedWorkers: dataToLoad.deletedWorkers || [],
-                    archivedTasks: dataToLoad.archivedTasks || [],
-                    deletedSkillKeys: dataToLoad.deletedSkillKeys || []
-                };
-                if (dataToLoad.settings) candidate.settings = dataToLoad.settings;
-                if (typeof dataToLoad.worktimeMemo === 'string') candidate.deptData[currentId].worktimeMemo = dataToLoad.worktimeMemo;
                 await this.commitImportedState(candidate, skillUpdates, { ...options, memoDepartmentIds: [currentId] });
                 return true;
             }

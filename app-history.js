@@ -71,12 +71,17 @@
         if (registered) return registered;
         if (!record.machineName && !record.machineModel) return null;
         return { id: this.getHistoryMachineId(record, owners), name: record.machineName || '不明', model: record.machineModel || '',
-            category: record.machineCategory || '', lineNo: record.lineNo || '', deleted: true };
+            category: record.machineCategory || '', lineNo: record.lineNo ?? '', deleted: true };
     }
 
     getHistoryEquipmentGroupKey(record) {
         const id = String(record.machineId ?? '');
         return JSON.stringify(id ? [id] : [record.machineName || '', record.machineModel || '', String(record.lineNo ?? '')]);
+    }
+
+    getHistoryMachineFromMap(record, machinesById, owners) {
+        const id = this.getHistoryMachineId(record, owners);
+        return this.getHistoryMachine(record, machinesById.get(id) || null, owners);
     }
 
     filterHistoryRecordsByLine(records, line, machines = store.getMachines(true), owners = this.getScheduledTaskOwners()) {
@@ -320,7 +325,7 @@
                     <div style="display:grid; grid-template-columns: 1fr 1fr; gap:16px;">
                         <div class="form-group">
                             <label>エラー番号</label>
-                            <input type="text" id="e-error-no" value="${h.errorNo || ''}" placeholder="例: E-01" list="e-list-model-error-nos">
+                            <input type="text" id="e-error-no" value="${this.escapeHtml(h.errorNo ?? '')}" placeholder="例: E-01" list="e-list-model-error-nos">
                             <div id="e-error-no-suggestions" class="suggestion-area"></div>
                         </div>
                         <div class="form-group">
@@ -407,8 +412,8 @@
             // Photo Handler Setup (Initial render only)
             const previewContainer = document.getElementById('e-photo-previews');
             previewContainer.innerHTML = '';
-            this._tempPhotos.forEach(p => {
-                this.appendHistoryPhotoPreview(previewContainer, p, 80);
+            this._tempPhotos.forEach((photo, index) => {
+                this.appendHistoryPhotoPreview(previewContainer, photo, 80, index);
             });
 
             // Custom footer for edit
