@@ -8,7 +8,14 @@ export function createExportRepairUI({getName=id=>id,selectBody,notify}){
  const dialog=document.createElement('dialog');dialog.id='export-repair-review';dialog.innerHTML='<h2>修復前後の比較</h2><p data-summary></p><label>部品<select data-body></select></label><div><button data-view="overlay">変更した面を重ねる</button><button data-view="before">修復前</button><button data-view="after">修復後</button></div><p>橙：除去・変更前の面 ／ 青：追加・変更後の面</p><div data-viewport style="height:360px"></div><p data-metrics></p><p>修復前の体積は、重なりや面の向きに問題がある場合の参考値です。元のモデルは変更しません。</p><div><button data-cancel>取り消す</button><button data-accept class="accent">この修復結果を使う</button></div>';
  dialog.style.cssText='width:min(850px,92vw);max-height:92vh;overflow:auto;background:#14222f;color:#e4f1f4;border:1px solid #426176;border-radius:12px;padding:20px';document.body.append(dialog);
  const q=s=>dialog.querySelector(s),preview=createExport3mfPreview(q('[data-viewport]'));let active=null,timer;
- function draw(){const c=active?.result.comparisons[Number(q('[data-body]').value)];if(!c)return;const box=meshBounds(c.after),shift=[(box.lo[0]+box.hi[0])/2,(box.lo[1]+box.hi[1])/2,box.lo[2]];preview.show(comparisonParts(c,active.mode).map(p=>({...p,vertices:p.vertices.map((v,i)=>v-shift[i%3])})));const m=c.metrics;q('[data-metrics]').textContent='寸法：'+dimensions(m.beforeSize)+' → '+dimensions(m.afterSize)+' mm ／ 体積：'+m.beforeVolume.toFixed(2)+' → '+m.afterVolume.toFixed(2)+' mm³（'+m.volumePercent.toFixed(2)+'%） ／ 変更前 '+m.removedFaces+' 面・変更後 '+m.addedFaces+' 面';}
+ function draw(){
+  const c=active?.result.comparisons[Number(q('[data-body]').value)];if(!c)return;
+  const cameraState=active.comparison===c?preview.cameraState():null;active.comparison=c;
+  const box=meshBounds(c.after),shift=[(box.lo[0]+box.hi[0])/2,(box.lo[1]+box.hi[1])/2,box.lo[2]];
+  const parts=comparisonParts(c,active.mode).map(p=>({...p,vertices:p.vertices.map((v,i)=>v-shift[i%3])}));
+  preview.show(parts,undefined,{cameraState});
+  const m=c.metrics;q('[data-metrics]').textContent='寸法：'+dimensions(m.beforeSize)+' → '+dimensions(m.afterSize)+' mm ／ 体積：'+m.beforeVolume.toFixed(2)+' → '+m.afterVolume.toFixed(2)+' mm³（'+m.volumePercent.toFixed(2)+'%） ／ 変更前 '+m.removedFaces+' 面・変更後 '+m.addedFaces+' 面';
+ }
  function finish(accepted){if(!active)return;const a=active;active=null;clearInterval(timer);dialog.close();preview.clear();a.resolve(accepted&&a.isCurrent());}
  q('[data-body]').onchange=draw;for(const button of dialog.querySelectorAll('[data-view]'))button.onclick=()=>{if(active){active.mode=button.dataset.view;draw();}};
  q('[data-cancel]').onclick=()=>finish(false);q('[data-accept]').onclick=()=>finish(true);dialog.addEventListener('cancel',e=>{e.preventDefault();finish(false);});dialog.addEventListener('close',()=>finish(false));

@@ -972,6 +972,10 @@ button.form-control-point.invalid { background:#bc2634; }
 #export-contents button:hover,#export-contents button[aria-pressed="true"]{background:#14556a;color:#fff}
 #export-contents button:focus-visible{outline-offset:-3px}
 .export-preview-controls{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px}
+.export-preview-controls button[aria-pressed=true]{background:#14556a;border-color:#42bed0;color:#fff}
+#export-view-help{margin:5px 0 0;font-size:.8rem;line-height:1.4}
+#export-view-help .preview-touch-help{display:none}
+@media(pointer:coarse){#export-view-help .preview-mouse-help{display:none}#export-view-help .preview-touch-help{display:inline}}
 #export-viewport{height:clamp(240px,46vh,410px);min-width:0;overflow:hidden;border:1px solid var(--border);border-radius:6px;background:#eef4f8}
 #export-viewport canvas{display:block;width:100%;height:100%;touch-action:none}
 #export-preview-status{margin:6px 0 0;font-size:.87rem;line-height:1.4;overflow-wrap:anywhere}

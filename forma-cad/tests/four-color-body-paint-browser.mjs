@@ -55,9 +55,53 @@ try{
   const b=await page.locator('#export-viewport canvas').boundingBox();
   return page.screenshot({clip:{x:Math.floor(b.x+b.width*(.5+.8*x/56))-2,y:Math.floor(b.y+b.height/2)-2,width:5,height:5}});
  };
+ const canvas=page.locator('#export-viewport canvas');
+ const frame=async()=>{await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));return canvas.screenshot();};
+ const preset=async key=>{
+  const button=page.locator('#export-preview-'+key);await button.click();
+  await page.locator('#export-preview-'+key+'[aria-pressed="true"]').waitFor();
+ };
+ async function drag(button='left',shift=false){
+  await canvas.scrollIntoViewIfNeeded();const b=await canvas.boundingBox(),x=b.x+b.width*.51,y=b.y+b.height*.5;
+  if(shift)await page.keyboard.down('Shift');
+  await page.mouse.move(x,y);await page.mouse.down({button});await page.mouse.move(x+65,y+36,{steps:6});await page.mouse.up({button});
+  if(shift)await page.keyboard.up('Shift');
+ }
  await upload();await open();assert(await confirm.isDisabled());
  const slots=await page.locator('.four-color-slots input').evaluateAll(list=>list.map(x=>x.value));
  assert.equal(new Set(slots).size,4);
+ // A pan also changes pixels. Verify that the camera actually leaves the named orientation during an orbit.
+ await swatch(1).click();
+ for(const [button,shift] of [['left',false],['left',true],['middle',true]]){
+  await preset('front');const initial=await frame();await drag(button,shift);
+  assert(!(await frame()).equals(initial));assert.equal(await page.locator('[data-preview-view][aria-pressed="true"]').count(),0);
+  assert.equal(await selected(),null);assert(await confirm.isDisabled());
+ }
+ for(const button of ['middle','right']){
+  await preset('right');const initial=await frame();await drag(button);
+  assert(!(await frame()).equals(initial));assert.equal(await page.locator('#export-preview-right').getAttribute('aria-pressed'),'true');
+ }
+ await drag('left',true);const angled=await frame();await page.mouse.wheel(0,-300);
+ await page.waitForTimeout(120);const zoomed=await frame();assert(!zoomed.equals(angled));
+ await page.setViewportSize({width:1040,height:720});await frame();
+ await page.setViewportSize({width:1440,height:960});assert((await frame()).equals(zoomed),'resizing preserves orbit, pan and zoom');
+ await page.locator('#export-preview-all').click();assert.equal(await page.locator('[data-preview-view][aria-pressed="true"]').count(),0);
+ const touch=await page.context().newCDPSession(page);
+ try{
+  await touch.send('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:2});
+  await preset('front');await canvas.scrollIntoViewIfNeeded();
+  const area=await canvas.boundingBox(),x=area.x+area.width/2,y=area.y+area.height/2;
+  const send=(type,points=[])=>touch.send('Input.dispatchTouchEvent',{type,touchPoints:points.map(([id,dx,dy])=>({id,x:x+dx,y:y+dy}))});
+  await send('touchStart',[[1,0,0]]);await send('touchMove',[[1,50,30]]);await send('touchEnd');
+  await frame();assert.equal(await page.locator('[data-preview-view][aria-pressed="true"]').count(),0);assert.equal(await selected(),null);
+  await preset('front');const initial=await frame();await send('touchStart',[[1,-18,0],[2,18,0]]);
+  await send('touchMove',[[1,-55,0],[2,55,0]]);await send('touchEnd');
+  assert(!(await frame()).equals(initial));assert.equal(await page.locator('#export-preview-front').getAttribute('aria-pressed'),'true');assert(await confirm.isDisabled());
+ }finally{await touch.send('Emulation.setTouchEmulationEnabled',{enabled:false});await touch.detach();}
+ await repeat.uncheck();
+ for(const key of ['back','left','iso','bottom'])await preset(key);
+ await selectTop(-24);assert.equal(await selected(),'back','the bottom view picks the lower body');
+ console.log('CAD Shift orbit, direct orbit, pan, zoom, resize and bottom-view picking passed.');
  await page.locator('#export-preview-top').click();
  await selectTop(-24);assert.equal(await selected(),'front');
  const frontBefore=await sampleTop(-24),otherBefore=await sampleTop(-8);
@@ -67,7 +111,7 @@ try{
  await page.locator('#four-color-reset-body').click();assert.equal(await rowColor('middle'),base);await swatch(2).click();
  await repeat.check();await swatch(3).click();await selectTop(8);await selectTop(24);
  assert.equal(await rowColor('middle'),slots[2]);assert.equal(await rowColor('next'),slots[3]);assert.equal(await rowColor('end'),slots[3]);
- const canvas=page.locator('#export-viewport canvas'),b=await canvas.boundingBox(),x=b.x+b.width*(.5+.8*(-8)/56),y=b.y+b.height/2;
+ const b=await canvas.boundingBox(),x=b.x+b.width*(.5+.8*(-8)/56),y=b.y+b.height/2;
  await page.mouse.move(x,y);await page.mouse.down();await page.mouse.move(x+60,y+30,{steps:5});await page.mouse.move(x,y,{steps:5});await page.mouse.up();
  assert.equal(await selected(),'end');assert.equal(await rowColor('middle'),slots[2]);
  await confirm.click();await open();assert.match(await page.locator('#export-detail').innerText(),/変換前 4色/);await close();
@@ -80,6 +124,10 @@ try{
  await page.locator('#redo').click();await upload({name:'Painted.forma.json',mimeType:'application/json',buffer:bytes});await open();
  assert.equal(await rowColor('next'),slots[3]);await close();console.log('Native canvas selection, orbit, continuous painting, save, reopen and undo passed.');
  await upload();await open(true);
+ await preset('back');await drag('left',true);await page.mouse.wheel(0,-250);await page.waitForTimeout(120);
+ const bambuCamera=await frame();
+ await page.getByLabel('大きいモデルをプレートに収める').uncheck();
+ await page.locator('[data-paint-slot="3"]').waitFor();assert((await frame()).equals(bambuCamera),'Bambu export options retain the current view');
  // Palette first arms the brush. The list also reaches bodies hidden behind other parts.
  await swatch(1).click();assert(await repeat.isChecked());await choose('back');await swatch(2).click();
  await page.locator('#export-preview-top').click();const plate=await canvas.boundingBox();

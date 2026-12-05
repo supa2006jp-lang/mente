@@ -87,7 +87,7 @@ export function createFourColorPainter(parts,rows){
    const slot=bodySlots.has(selected)?Math.min(bodySlots.get(selected),limit-1):undefined;
    const painted=slot!==undefined?name+'を色 '+(slot+1)+' で着色。':'';
    if(continuous)status.textContent=(painted||name)+' 色 '+(brush+1)+' を塗る部品をクリックしてください。';
-   else status.textContent=painted||(name?name+'の色を選んでください。':'プレビューの部品をクリックして、塗る色を選んでください。ドラッグで回転できます。');
+   else status.textContent=painted||(name?name+'の色を選んでください。':'プレビューの部品をクリックして、塗る色を選んでください。');
   };
   const limitLabel=document.createElement('label'),limitSelect=document.createElement('select');
   limitSelect.id='four-color-limit';

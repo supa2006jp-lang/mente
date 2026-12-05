@@ -4,6 +4,13 @@ import {fitSelectionBox} from './selection-view.js';
 import {colorChoiceRgb} from './color-choice.js';
 import {mappedColor} from './filament-palette.js';
 
+const directions={
+ iso:new THREE.Vector3(1,-1,.85).normalize(),front:new THREE.Vector3(0,-1,0),back:new THREE.Vector3(0,1,0),
+ left:new THREE.Vector3(-1,0,0),right:new THREE.Vector3(1,0,0),
+ // The slight tilt keeps the X axis pointing right at both poles of the Z-up orbit.
+ top:new THREE.Vector3(0,-.0001,1).normalize(),bottom:new THREE.Vector3(0,-.0001,-1).normalize()
+};
+
 function fillFaceColors(attribute,shades,palette){
  const values=new Map();
  for(let i=0;i<shades.length;i++){
@@ -15,7 +22,7 @@ function fillFaceColors(attribute,shades,palette){
  attribute.needsUpdate=true;
 }
 
-export function createExport3mfPreview(viewport,onPick=()=>{}){
+export function createExport3mfPreview(viewport,onPick=()=>{},onDirectionChange){
  const scene=new THREE.Scene(),objects=new THREE.Group(),bounds=new THREE.Box3(),target=new THREE.Vector3();
  const camera=new THREE.OrthographicCamera(-100,100,100,-100,.1,100000);
  camera.up.set(0,0,1);
@@ -23,7 +30,8 @@ export function createExport3mfPreview(viewport,onPick=()=>{}){
  scene.add(objects,new THREE.HemisphereLight(0xffffff,0x718ba1,2.3));
  const light=new THREE.DirectionalLight(0xffffff,1.8);
  light.position.set(-2,-3,5);scene.add(light);
- let renderer,controls,grid,frame=0,focusId=null,pointerDown,viewDirection=new THREE.Vector3(1,-1,.85);
+ let renderer,controls,grid,frame=0,focusId=null,pointerDown,pendingFit=null,reportedView;
+ let width=0,height=0;
  let pickBodies=false,previousPalette=null;
  const marker=new THREE.Box3Helper(new THREE.Box3(),0x06778f);
  marker.visible=false;scene.add(marker);
@@ -32,20 +40,41 @@ export function createExport3mfPreview(viewport,onPick=()=>{}){
 
  function draw(){
   frame=0;
-  if(ids.size&&viewport.clientWidth&&viewport.clientHeight)renderer.render(scene,camera);
+  if(!ids.size||!viewport.clientWidth||!viewport.clientHeight)return;
+  renderer.render(scene,camera);
+  if(onDirectionChange){
+   const direction=camera.getWorldDirection(target).negate();
+   const name=Object.keys(directions).find(key=>direction.dot(directions[key])>1-1e-8)??'';
+   if(name!==reportedView){reportedView=name;onDirectionChange(name);}
+  }
  }
  function schedule(){if(!frame&&ids.size)frame=requestAnimationFrame(draw);}
- function fit(){
-  const width=viewport.clientWidth,height=viewport.clientHeight;
-  if(!ids.size||!width||!height)return;
-  renderer.setSize(width,height,false);
-  camera.left=-100*width/height;camera.right=-camera.left;
-  camera.far=Math.max(2000,bounds.getSize(target).length()*6);
+ function sizeCanvas(){
+  const w=viewport.clientWidth,h=viewport.clientHeight;
+  if(!ids.size||!w||!h)return false;
+  if(w!==width||h!==height){
+   width=w;height=h;renderer.setSize(w,h,false);
+   camera.left=-100*w/h;camera.right=-camera.left;camera.updateProjectionMatrix();
+  }
+  return true;
+ }
+ function fit(direction=camera.getWorldDirection(new THREE.Vector3()).negate()){
+  if(!ids.size)return;
+  if(!sizeCanvas()){pendingFit=direction;return;}
+  pendingFit=null;
   bounds.getCenter(target);
-  camera.position.copy(target).add(viewDirection);
+  camera.position.copy(target).add(direction);
   camera.lookAt(target);
   controls.target.copy(fitSelectionBox(camera,bounds,width,height));
   controls.update();schedule();
+ }
+ function resize(){
+  if(!sizeCanvas())return;
+  if(pendingFit)fit(pendingFit);else schedule();
+ }
+ function cameraState(){
+  if(!ids.size||pendingFit)return null;
+  return {bounds:bounds.clone(),position:camera.position.clone(),target:controls.target.clone(),zoom:camera.zoom};
  }
  function init(){
   if(renderer)return;
@@ -55,16 +84,23 @@ export function createExport3mfPreview(viewport,onPick=()=>{}){
   viewport.append(renderer.domElement);
   controls=new OrbitControls(camera,renderer.domElement);
   controls.enableDamping=false;controls.minZoom=.002;controls.maxZoom=10000;
+  controls.mouseButtons.MIDDLE=THREE.MOUSE.PAN;
   controls.zoomToCursor=true;
   controls.addEventListener('change',schedule);
   renderer.domElement.addEventListener('webglcontextrestored',schedule);
   renderer.domElement.addEventListener('pointerdown',event=>{
-   pointerDown=event.button===0&&event.isPrimary&&!event.shiftKey&&!event.ctrlKey&&!event.metaKey?
+   // OrbitControls swaps PAN and ROTATE on Shift. Both plain and CAD Shift-left should orbit.
+   if(event.button===0)controls.mouseButtons.LEFT=event.shiftKey?THREE.MOUSE.PAN:THREE.MOUSE.ROTATE;
+   pointerDown=event.button===0&&event.isPrimary&&!event.shiftKey&&!event.ctrlKey&&!event.metaKey&&!event.altKey?
     {id:event.pointerId,x:event.clientX,y:event.clientY}:null;
-  });
+  },{capture:true});
   renderer.domElement.addEventListener('pointercancel',()=>{pointerDown=null;});
   const moved=event=>Math.hypot(event.clientX-pointerDown.x,event.clientY-pointerDown.y)>(event.pointerType==='touch'?8:4);
-  renderer.domElement.addEventListener('pointermove',event=>{if(pointerDown&&moved(event))pointerDown=null;});
+  renderer.domElement.addEventListener('pointermove',event=>{
+   if(pointerDown?.id!==event.pointerId)return;
+   if(moved(event))pointerDown=null;
+   else if(pickBodies)event.stopPropagation(); // Hold the orbit still within the tap tolerance.
+  });
   renderer.domElement.addEventListener('pointerup',event=>{
    if(!pointerDown||pointerDown.id!==event.pointerId)return;
    const click=event.button===0&&!moved(event);
@@ -77,12 +113,12 @@ export function createExport3mfPreview(viewport,onPick=()=>{}){
    if(hit)onPick(hit.object.userData.id);
    else if(pickBodies)onPick(null);
   });
-  new ResizeObserver(fit).observe(viewport);
+  new ResizeObserver(resize).observe(viewport);
  }
  function clear(){
   cancelAnimationFrame(frame);frame=0;
   ids.clear();bounds.makeEmpty();focusId=null;pointerDown=null;
-  pickBodies=false;previousPalette=null;marker.visible=false;
+  pickBodies=false;previousPalette=null;marker.visible=false;pendingFit=null;reportedView=undefined;
   delete viewport.dataset.selectedPart;
   for(const mesh of [...objects.children]){
    mesh.removeFromParent();mesh.geometry.dispose();mesh.material.dispose();
@@ -115,7 +151,7 @@ export function createExport3mfPreview(viewport,onPick=()=>{}){
   else viewport.dataset.selectedPart=String(id);
   schedule();
  }
- function view(top=false){viewDirection.set(top?0:1,top?-.0001:-1,top?1:.85);fit();}
+ function view(name='iso'){fit(directions[name===true?'top':name]??directions.iso);}
  function recolor(palette,bodyColors){
   for(const mesh of objects.children){
    const d=mesh.userData;
@@ -130,7 +166,7 @@ export function createExport3mfPreview(viewport,onPick=()=>{}){
   }
   previousPalette=palette;schedule();
  }
- function show(parts,plateSize,{paint=false}={}){
+ function show(parts,plateSize,{paint=false,cameraState:previous}={}){
   clear();
   try{
    init();
@@ -166,10 +202,16 @@ export function createExport3mfPreview(viewport,onPick=()=>{}){
    if(plateSize){
     bounds.expandByPoint(new THREE.Vector3(0,0,0));bounds.expandByPoint(new THREE.Vector3(plateSize,plateSize,0));
    }
-   focus(null);view();return true;
+   camera.far=Math.max(2000,bounds.getSize(target).length()*6);
+   if(previous&&previous.bounds.equals(bounds)){
+    sizeCanvas();camera.position.copy(previous.position);controls.target.copy(previous.target);
+    camera.zoom=previous.zoom;camera.updateProjectionMatrix();controls.update();
+   }else if(previous)fit(previous.position.clone().sub(previous.target).normalize());
+   else view();
+   focus(null);return true;
   }catch{
    clear();return false;
   }
  }
- return {show,clear,focus,view,recolor,has:id=>ids.has(id),get focused(){return focusId;}};
+ return {show,clear,focus,fit,view,cameraState,recolor,has:id=>ids.has(id),get focused(){return focusId;}};
 }

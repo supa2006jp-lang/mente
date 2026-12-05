@@ -14,9 +14,13 @@ export function createExportDialog({createPreview}={}){
   '<div id="export-options" hidden></div>'+
   '<div id="export-paint-tools" hidden></div>'+
   '<div class="export-review"><section><h3 id="export-contents-title">ファイルに含まれる内容</h3><ul id="export-contents" aria-live="polite"></ul></section>'+
-  '<section id="export-preview" hidden><div class="export-preview-controls">'+
-  '<button type="button" id="export-preview-all">全体表示</button><button type="button" id="export-preview-top">上から見る</button></div>'+
+  '<section id="export-preview" hidden><div class="export-preview-controls" role="group" aria-label="プレビューの視点">'+
+  '<button type="button" id="export-preview-all">全体表示</button>'+
+  [['iso','斜め'],['front','正面'],['back','背面'],['left','左側面'],['right','右側面'],['top','上から見る'],['bottom','底面']].map(([key,label])=>
+   '<button type="button" id="export-preview-'+key+'" data-preview-view="'+key+'" aria-pressed="false">'+label+'</button>').join('')+'</div>'+
   '<div id="export-viewport"></div><label id="export-auto-faces" hidden>自動サポートに任せる面<select id="export-auto-face"></select></label>'+
+  '<p id="export-view-help"><span class="preview-mouse-help">左ドラッグで回転（Shift併用可）・右ドラッグで移動・ホイールでズーム</span>'+
+  '<span class="preview-touch-help">1本指で回転・2本指で移動とズーム</span></p>'+
   '<p id="export-preview-status" role="status"></p></section></div>'+
   '<p id="export-detail" role="status"></p><button type="button" id="export-compare" hidden>修復前後を比較</button><div class="export-actions">'+
   '<button type="button" id="export-cancel">閉じる</button>'+
@@ -29,8 +33,11 @@ export function createExportDialog({createPreview}={}){
  const excluded=document.createElement('div');excluded.id='export-excluded';contents.after(excluded);
  let formats=[],current=()=>true,revision=0,ready=false,payload,autoFaces=[],scopeSource=null,loadController=null;
  const paintTools=find('paint-tools');
- let painter=null,paintState=null,paintDetail='';
- const view=createPreview?.(find('viewport'),id=>pickPart(id));
+ let painter=null,paintState=null,paintDetail='',cameraEntry=null,previousCamera=null;
+ const directions=preview.querySelectorAll('[data-preview-view]');
+ const view=createPreview?.(find('viewport'),id=>pickPart(id),name=>{
+  for(const button of directions)button.setAttribute('aria-pressed',String(name===button.dataset.previewView));
+ });
  const entries=()=>formats.find(item=>item.id===format.value)?.entries??[];
  const entry=()=>entries()[Number(target.value)];
  function pickPart(id,label){
@@ -67,10 +74,12 @@ export function createExportDialog({createPreview}={}){
    label+'を強調しています。';
   for(const button of contents.querySelectorAll('button'))button.setAttribute('aria-pressed',String(button.exportPartId===id));
  }
- find('preview-all').onclick=()=>{if(painter)painter.pick(null);else selectPart(null);view?.view();};
- find('preview-top').onclick=()=>view?.view(true);
+ find('preview-all').onclick=()=>{if(painter)painter.pick(null);else selectPart(null);view?.fit();};
+ for(const button of directions)button.onclick=()=>view?.view(button.dataset.previewView);
  autoSelect.onchange=()=>selectPart(autoSelect.value===''?null:autoFaces[Number(autoSelect.value)]?.id??null);
- function clearPreview(){
+ function clearPreview(nextEntry=null){
+  previousCamera=nextEntry&&cameraEntry===nextEntry?(view?.cameraState?.()??previousCamera):null;
+  cameraEntry=nextEntry;
   find('alternate').hidden=true;
   loadController?.abort();loadController=null;
   payload=undefined;view?.clear();preview.hidden=true;excluded.replaceChildren();find('compare').hidden=true;
@@ -97,7 +106,7 @@ export function createExportDialog({createPreview}={}){
  async function showEntry(){
   const token=++revision,item=entry();
   const currentEntry=()=>token===revision&&dialog.open&&current();
-  clearPreview();
+  clearPreview(item);
   ready=!item?.load&&!item?.scopeIds;
   confirm.textContent=item?.action??'保存する';confirm.disabled=!item||!ready;
   drawRows(item?.rows??[]);
@@ -117,7 +126,7 @@ export function createExportDialog({createPreview}={}){
    let warning='';
    if(view&&parts?.length){
     preview.hidden=false;dialog.classList.add('has-model-preview');
-    if(view.show(parts,plateSize,{paint:!!painter})){
+    if(view.show(parts,plateSize,{paint:!!painter,cameraState:previousCamera})){
      autoFaces=faces.filter(face=>view.has(face.id));
      find('auto-faces').hidden=!autoFaces.length;
      if(autoFaces.length)autoSelect.replaceChildren(new Option('すべての面（'+autoFaces.length+'面）',''),
