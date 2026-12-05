@@ -13,7 +13,8 @@ export function followRibReferences(oldBodies,newBodies,input){
     candidates.sort((a,b)=>a.distance-b.distance);if(!candidates.length||candidates[1]&&candidates[1].distance-candidates[0].distance<.05){setRibReference(spec,slot,{point:predicted,normal:n});failures.push({...slot,point:predicted});}else{setRibReference(spec,slot,candidates[0]);count++;}
    }}finally{faces.forEach(f=>f.delete());}
   if(p.levels?.length)p.levels=p.levels.map(z=>z*scale[2]);if(p.sideLevels)p.sideLevels=Object.fromEntries(Object.entries(p.sideLevels).map(([k,v])=>[k,v.map(z=>z*scale[2])]));
-  if(p.manualContacts)p.manualContacts=p.manualContacts.map(c=>({...c,height:c.height*scale[2],tangent:c.tangent*scale[(((p.direction||0)/90+c.side)%2)===0?1:0]}));
+  if(p.manualContacts)p.manualContacts=p.manualContacts.map(c=>({...c,height:c.height*scale[2],...(c.surface!==undefined?{surface:c.surface*scale[(((p.direction||0)/90+c.side)%2)===0?0:1]}:{}),tangent:c.tangent*scale[(((p.direction||0)/90+c.side)%2)===0?1:0]}));
+  if(p.heightLocks)p.heightLocks=p.heightLocks.map(c=>({...c,height:c.height*scale[2],tangent:c.tangent*scale[((c.direction/90+c.side)%2)===0?1:0]}));
   if(p.columnOrigins)p.columnOrigins=p.columnOrigins.map(o=>{const tangentScale=scale[((o.direction/90+o.side)%2)===0?1:0],radialScale=scale[((o.direction/90+o.side)%2)===0?0:1];return {...o,tangent:o.tangent*tangentScale,contacts:o.contacts.map(c=>({...c,height:c.height*scale[2],tangent:c.tangent*tangentScale,...(Number.isFinite(c.surface)?{surface:c.surface*radialScale}:{})}))};});
   const direction=p.direction||0;p.contactOverrides=(p.contactOverrides||[]).map(c=>({...c,height:c.height*scale[2],tangent:c.tangent*scale[((direction/90+c.side)%2)===0?1:0]}));
   p.referenceFollow={moved:count,from:a,to:b,note:'寸法範囲に合わせた位置候補を、変更後の面と法線で確認しました。'};if(spec.overrides?.[target]&&target===spec.target)Object.assign(spec,structuredClone(p));

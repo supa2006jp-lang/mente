@@ -1,3 +1,4 @@
+import {requireMovableRibHeight} from './rib-height-locks.js';
 import {manualContactAt} from './rib-manual-contact.js';
 import {layoutContactEligibility} from './rib-contact-candidates.js';
 import {ribLayoutSettings} from './rib-auto-layout.js';
@@ -11,6 +12,7 @@ export function layoutContactRows(analysis){
 export function contactPatch(c,values){return {contactWidth:values.width===undefined?(c.dimensions.contactWidth??c.dimensions.neckWidth):null,contactHeight:values.layers===undefined?c.dimensions.height:null,width:c.dimensions.width,layers:Math.round(c.dimensions.layers),removal:c.dimensions.removal,cutOffset:c.dimensions.cutOffset,...values,direction:c.sourceDirection,side:c.side,height:c.localHeight,tangent:c.tangent};}
 export function moveLayoutContact(input,analysis,contactId,height){
  const rows=layoutContactRows(analysis),c=rows.find(c=>c.contactId===contactId);if(!c||!Number.isFinite(height))throw Error('移動する接続と高さを確認してください。');
+ requireMovableRibHeight({...input.rib,...input.partSettings?.[c.target],direction:c.sourceDirection},rows.filter(r=>r.target===c.target),c);
  const layer=input.rib.layerHeight,z=Number((Math.round(height/layer)*layer).toFixed(6));
  if(z<=2||rows.some(r=>r.target===c.target&&r.side===c.side&&Math.abs(r.localHeight-c.localHeight)>.025&&Math.abs(r.localHeight-z)<3.5))throw Error('底面から2 mmより上、他の接続から3.5 mm以上離してください。');
  const next=editLayoutContacts(input,analysis,rows.filter(r=>r.target===c.target).map(r=>({contactId:r.contactId,values:{}}))),p=next.partSettings[c.target];

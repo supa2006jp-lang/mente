@@ -1,3 +1,4 @@
+import {requireMovableRibHeight,individualHeightLocks} from './rib-height-locks.js';
 // Screen-space placement and edits are kept independent of the rendering loop.
 export function ribFreeRect(canvas,panel){
  const r={left:canvas.left+12,top:canvas.top+12,right:canvas.right-12,bottom:canvas.bottom-12};
@@ -35,8 +36,9 @@ export function ribRepairSpecs(input,issue,{layout=false}={}){
  return rows;
 }
 export function moveIndividualRibContact(spec,analysis,contact,height){
- const next=structuredClone(spec),part=analysis.parts?.find(p=>p.target===contact.target)?.analysis||analysis,p={...next,...next.overrides?.[contact.target]},rows=part.contactDetails||[],c=rows.find(r=>r.side===contact.side&&Math.abs(r.localHeight-contact.localHeight)<.025&&Math.abs(r.tangent-contact.tangent)<.025);
+ const next=structuredClone(spec),part=analysis.parts?.find(p=>p.target===contact.target)?.analysis||analysis,p={...next,...next.overrides?.[contact.target],heightLocks:individualHeightLocks(next,contact.target)},rows=part.contactDetails||[],c=rows.find(r=>r.side===contact.side&&Math.abs(r.localHeight-contact.localHeight)<.025&&Math.abs(r.tangent-contact.tangent)<.025);
  if(!c||!Number.isFinite(height))throw Error('接続が変わっています。計算後に選び直してください。');
+ requireMovableRibHeight({...p,direction:part.direction??p.direction},rows,c);
  const z=Number((Math.round(height/p.layerHeight)*p.layerHeight).toFixed(6)),max=part.sourceBounds[1][2]-part.sourceBounds[0][2]-2;
  if(z<=2||z>=max||rows.some(r=>r.side===c.side&&Math.abs(r.localHeight-c.localHeight)>.025&&Math.abs(r.localHeight-z)<3.5))throw Error('底面・上端から2 mm以上、他の段から3.5 mm以上離してください。');
  const sideLevels={};for(const r of rows){const list=sideLevels[r.side]??=[];const v=r.side===c.side&&Math.abs(r.localHeight-c.localHeight)<.025?z:r.localHeight;if(!list.some(n=>Math.abs(n-v)<.025))list.push(v);}Object.values(sideLevels).forEach(a=>a.sort((a,b)=>a-b));

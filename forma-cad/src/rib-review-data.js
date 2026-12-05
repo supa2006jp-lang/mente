@@ -1,3 +1,4 @@
+import {ribHeightLocked,individualHeightLocks} from './rib-height-locks.js';
 import {layoutContactRows} from './rib-layout-contact-edits.js';
 const shiftBox=(box,offset)=>box?.map(p=>p.map((v,i)=>v+offset[i]));
 export function ribReviewIssues(analysis,{layout=false}={}){
@@ -28,7 +29,7 @@ export function ribHeightRows(analysis,spec,{layout=false}={}){
  const groups=new Map();for(const c of contacts){if(!c.point?.every(Number.isFinite)||!Number.isFinite(c.localHeight))continue;const key=(c.plate||0)+':'+c.target,offset=layout?(analysis.plates.find(p=>p.index===(c.plate||0))?.offset||[0,0,0]):[0,0,0];
   if(!groups.has(key))groups.set(key,{key,target:c.target,plate:c.plate||0,pitch:layout?(spec.partSettings?.[c.target]?.pitch??spec.rib.pitch):(spec.overrides?.[c.target]?.pitch??spec.pitch),contacts:[]});
   const placement=analysis.placements?.find(p=>p.id===c.target),part=analysis.parts?.find(p=>p.target===c.target)?.analysis||analysis,sourceHeight=layout?2*(placement?.platePosition||placement?.position||[])[2]:part.sourceBounds?.[1][2]-part.sourceBounds?.[0][2];
-  groups.get(key).contacts.push({...c,maxHeight:Number.isFinite(sourceHeight)?sourceHeight-2:undefined,bridge:c.bridge?{...c.bridge,origin:c.bridge.origin.map((v,i)=>v+offset[i])}:undefined,layerHeight:layout?spec.rib.layerHeight:(spec.overrides?.[c.target]?.layerHeight??spec.layerHeight),point:c.point.map((v,i)=>v+offset[i])});
+  groups.get(key).contacts.push({...c,heightLocked:ribHeightLocked(layout?{...spec.rib,...spec.partSettings?.[c.target],direction:placement?.sourceDirection}:{...spec,...spec.overrides?.[c.target],heightLocks:individualHeightLocks(spec,c.target),direction:part.direction??spec.direction},c),maxHeight:Number.isFinite(sourceHeight)?sourceHeight-2:undefined,bridge:c.bridge?{...c.bridge,origin:c.bridge.origin.map((v,i)=>v+offset[i])}:undefined,layerHeight:layout?spec.rib.layerHeight:(spec.overrides?.[c.target]?.layerHeight??spec.layerHeight),point:c.point.map((v,i)=>v+offset[i])});
  }
  return [...groups.values()].map(row=>({...row,sides:[...new Set(row.contacts.map(c=>c.side))].sort((a,b)=>a-b).map(side=>{const levels=[...new Set(row.contacts.filter(c=>c.side===side).map(c=>Number(c.localHeight.toFixed(4))))].sort((a,b)=>a-b);return {side,levels,gaps:levels.slice(1).map((v,i)=>v-levels[i])};})}));
 }

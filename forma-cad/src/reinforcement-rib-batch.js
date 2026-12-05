@@ -1,3 +1,4 @@
+import {individualHeightLocks} from './rib-height-locks.js';
 import {makeSharedRib} from './reinforcement-rib-shared.js';
 import {cachedRib} from './reinforcement-rib-cache.js';
 import {makeReinforcementRib} from './reinforcement-rib.js';
@@ -9,7 +10,7 @@ export function prepareRibBatch(bodies,spec,onProgress){
  const started=performance.now(),parts=[],live=new Map(bodies);
  try{for(const [i,target]of ids.entries()){
   onProgress?.({stage:'補強リブを一括作成しています',current:i+1,total:ids.length});
-  const input={...spec,...spec.overrides?.[target],target,targets:undefined,overrides:undefined,gcodeReview:undefined};let result,last;
+  const input={...spec,...spec.overrides?.[target],target,heightLocks:individualHeightLocks(spec,target),targets:undefined,overrides:undefined,gcodeReview:undefined};let result,last;
   for(const direction of [...new Set([input.direction??0,...(spec.autoDirection?[0,90,180,270]:[])])]){try{result=cachedRib(bodies.get(target),{...input,direction},live,p=>makeReinforcementRib(bodies.get(target),p,live,onProgress));break;}catch(e){if(e instanceof WebAssembly.RuntimeError)throw e;last=e;}}
   if(!result)throw Error(target+'：'+last.message);parts.push({target,...result});live.set(target,result.shape);
  }
