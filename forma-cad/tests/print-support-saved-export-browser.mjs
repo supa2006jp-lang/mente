@@ -115,9 +115,11 @@ try{
 
  await page.locator('#export-color-3mf').click();
  await selectPart('body-b');
+ await page.locator('#export-preview-top').click();
  await format.selectOption('stl');
- assert.ok(await page.locator('#export-preview').isHidden());
- assert.equal(await page.locator('#export-contents button').count(),0);
+ await page.locator('#export-preview-iso[aria-pressed="true"]').waitFor();
+ assert.equal(await viewport.getAttribute('data-selected-part'),null,'a new output scope starts with its own view');
+ assert.equal(await part('body-b').getAttribute('aria-pressed'),'false','the STL scope includes the part without the earlier highlight');
  await page.locator('#export-cancel').click();
 
  await page.evaluate(()=>window.showSaveFilePicker=undefined);
@@ -155,7 +157,10 @@ try{
  await choose.click();
  await picker.waitFor();
  await format.selectOption('stl');
- assert.equal((await page.locator('#export-contents li').allTextContents()).length,3,'closing the preview does not show a hidden mesh again');
+ assert.equal(await previewedRibVisibility.getAttribute('aria-pressed'),'false','closing the preview preserves the hidden body in the editor');
+ await part('ribs-a').waitFor();
+ assert.equal(await page.locator('#export-contents li').count(),4);
+ assert.match(await part('ribs-a').textContent(),/非表示ですが保存されます/,'the STL scope still includes the hidden body');
  await picker.getByRole('button',{name:'閉じる'}).click();
  await page.locator('#print-support-tool').click();
  await direct.waitFor();
