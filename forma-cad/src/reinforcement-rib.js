@@ -140,6 +140,7 @@ export function makeReinforcementRib(source, spec, bodies = new Map(), onProgres
     const branchInfo=[];
     const top = Math.max(...builtContacts.map(c=>c.z+c.settings.tabHeight))+.8;
     for (let axis=0;axis<p.sides;axis++) {
+      if(p.manualContacts&&!builtContacts.some(c=>c.side===axis))continue;
       const pieceStart=pieces.length;
       if(profiles){const across=(axis%2===0?upper[1]-lower[1]:upper[0]-lower[0])/2+1,part=contourPanel(profiles[axis],axis,across,top,p,builtContacts.filter(c=>c.side===axis&&(c.preferred||c.fixed)));for(const shape of part.parts)keep(shape);keep(part.fullPanel);if(p.segmented){const split=segmentRibPanel(part.panel,{p,side:axis,top,across,profile:profiles[axis],contacts:builtContacts.filter(c=>c.side===axis),anchor});keep(split.panel);part.panel=split.panel;part.parts[0]=split.panel;sections.push(...split.sections);sectionCuts.push(...split.cuts.map(c=>({...c,side:axis})));}for(const s of part.parts)pieces.push(s);for(const contact of builtContacts.filter(c=>c.side===axis))if(overlapVolume(contact.shoulder,part.panel)<1e-5)throw Error('輪郭に沿う壁まで横つなぎが届きません。窓をオフにするか輪郭の高さ間隔を小さくしてください。');fullPanels.set(part.panel,part.fullPanel);windowCount+=part.windowCount;
        if(p.toolCheck||spec.previewRemoval){const leg=keep(fuseSolids([...part.parts,...legContacts[axis]],{onProgress}));removalGroups.push({shape:keep(leg.clone().rotate(p.direction,origin,Z).translate(anchor)),side:axis,direction:[Math.cos((p.direction+90*axis)*Math.PI/180),Math.sin((p.direction+90*axis)*Math.PI/180),0]});}continue;}

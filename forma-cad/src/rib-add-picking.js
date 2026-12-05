@@ -4,8 +4,15 @@ import {layoutSourceFeatures} from './rib-layout-inheritance.js';
 import {originalLayoutReference} from './rib-layout-body-overlay.js';
 import {visibleRibHit} from './rib-contact-picking.js';
 import {addRibAtReference} from './rib-direct-add.js';
+import {reinforcementRibSettings} from './reinforcement-rib-settings.js';
+import {manualContactAt} from './rib-manual-contact.js';
+import {ribHeightRows} from './rib-review-data.js';
 
-export function ribAddCandidate(args){const hit=pickRibAdd(args);if(!hit)return null;try{const {contact}=addRibAtReference(args.input,args.analysis,hit.target,hit.ref);return {contact:{...contact,addReference:hit.ref,point:contact.point.map((v,i)=>v+hit.offset[i]),bridge:{...contact.bridge,origin:contact.bridge.origin.map((v,i)=>v+hit.offset[i])}}};}catch(e){return {error:e.message};}}
+export function ribAddCandidate(args){const hit=pickRibAdd(args);if(!hit)return null;try{const {contact}=addRibAtReference(args.input,args.analysis,hit.target,hit.ref);return {contact:{...contact,addReference:hit.ref,point:contact.point.map((v,i)=>v+hit.offset[i]),bridge:{...contact.bridge,origin:contact.bridge.origin.map((v,i)=>v+hit.offset[i])}}};}catch(e){
+ // A nearby existing connection may block the picked height. Keep the picked
+ // column available so the user can enter a different height in the same menu.
+ try{const {input,analysis}=args,layout=input.type==='reinforcementRibLayout',placement=analysis.placements?.find(p=>p.id===hit.target),part=analysis.parts?.find(p=>p.target===hit.target)?.analysis||analysis,p=reinforcementRibSettings({...layout?input.rib:input,...layout?input.partSettings?.[hit.target]:input.overrides?.[hit.target],target:hit.target,direction:layout?placement.sourceDirection:part.direction??input.direction});if(layout)p.sides=analysis.reserved.find(g=>g.targets.includes(hit.target)).targets.length>1?1:2;const template=ribHeightRows(analysis,input,{layout}).flatMap(r=>r.contacts).find(c=>c.target===hit.target),anchor=layout?[placement.pivot[0],placement.pivot[1],placement.pivot[2]-placement.position[2]]:template.anchor,manual=manualContactAt(p,hit.ref,anchor);return {error:e.message,contact:{...template,side:manual.side,tangent:manual.tangent,localHeight:manual.height,addReference:hit.ref}};}catch{return {error:e.message};}
+}}
 
 // Hit the original part, but require that its surface is also the first visible
 // surface in the viewport. A wall, bridge or nearer part must not be bypassed.
