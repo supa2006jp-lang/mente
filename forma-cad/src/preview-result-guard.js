@@ -1,7 +1,7 @@
 // Keep only small measurements, never another copy of a BREP or display mesh.
 // A preview belongs to an immutable document and to all of its input settings.
 const canonical=value=>Array.isArray(value)?value.map(canonical):value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().filter(k=>value[k]!==undefined).map(k=>[k,canonical(value[k])])):value;
-const verifiable=new Set(['extrusion','extrusionBatch','fillet','chamfer','shell','join','split','trimSurface','trimInterior','pull','move','mirror','revolve','pipe','loft','sphere','circular','rectangular','honeycomb','storageTray','dovetail','bossJoint','simpleBoss','ballJoint','snapLid','slideLid','cylinderHinge','printSupport','printLayout','assemblyMate','thread','copiedThread','coil','svgWrap','imageRelief','surfacePattern','qrCode','resize']);
+const verifiable=new Set(['extrusion','extrusionBatch','fillet','chamfer','shell','join','split','trimSurface','trimInterior','pull','move','mirror','revolve','pipe','loft','sphere','circular','rectangular','honeycomb','storageTray','ratchet','dovetail','bossJoint','simpleBoss','ballJoint','snapLid','slideLid','cylinderHinge','printSupport','printLayout','assemblyMate','thread','copiedThread','coil','svgWrap','imageRelief','surfacePattern','qrCode','resize']);
 function scope(spec){
  const preview=spec?.type==='preview'||spec?.type==='exactExtrusionPreview'||spec?.preview===true;
  let operation=spec?.type==='preview'?spec.operation:spec;

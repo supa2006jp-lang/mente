@@ -29,6 +29,7 @@ import {requireMaterialRemoval} from './cut-result.js';
 import {withFailureDiagnostics,invalidResultError} from './cad-failure-diagnostics.js';
 import {inspectInteriorEdges} from './interior-edge-selection.js';
 import {makeStorageTray,makeDovetail,checkMotion,motionSettings} from './part-workshop.js';
+import {makeRatchetMechanism} from './ratchet-mechanism.js';
 import {makeHoneycomb,honeycombBodyInfo} from './honeycomb-solid.js';
 import {makeSupportContactTrials} from './print-support-contact-trials.js';
 import {enclosureHistoryBody} from './enclosure-history-body.js';
@@ -917,6 +918,13 @@ if(spec.type==='compactProject'){const records=[],cache=new Map(),entries=featur
   const result=prepareRibBatch(bodies,p,onProgress);try{remove.push(...(result.remove||[]));for(const part of result.parts){emit(part.target,part.shape);outputs.at(-1).disableAutoSupport=part.analysis.disableAutoSupport;}analysis=result.analysis;
    if(p.previewRib)return {outputs,remove,analysis,ribPreview:result.parts.length===1?result.parts[0].ribPreview:undefined,ribPreviews:result.parts.map(part=>({id:part.target,...part.ribPreview})),stumpPreviews:result.parts.flatMap(part=>(part.stumpPreviews||[]).map(mesh=>({id:part.target,...mesh})))};
   }finally{result.parts.forEach(part=>part.shape.delete());}
+ }
+ else if(p.type==='ratchet'){
+  if(typeof p.id!=='string'||!p.id||bodies.has(p.id)||bodies.has(p.id+'-frame'))throw Error('ラチェットの作成先が不正です');
+  onProgress?.({stage:'爪車とばね爪付きの外枠を作成しています'});
+  const made=makeRatchetMechanism(p);
+  try{emit(p.id,made.wheel);emit(p.id+'-frame',made.frame);analysis={...analysis,ratchet:made.info};}
+  finally{made.wheel.delete();made.frame.delete();}
  }
  else if(p.type==='simpleBoss'){const result=makeSimpleBoss(base,p);try{emit(p.target,result.shape);analysis=result.analysis;}finally{result.shape.delete();}}
  else if(p.type==='nutPocket'||p.type==='nutPocketPreview'){

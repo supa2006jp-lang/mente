@@ -7,14 +7,15 @@ import {KernelClient} from './kernel-client.js';
 import {draggableDialog} from './draggable-dialog.js';
 import {floorLabelPattern} from './floor-label-pattern.js';
 import {storageTrayHistory} from './storage-tray-history.js';
+import {ratchetDimensions,ratchetNumbers} from './ratchet-settings.js';
 
-const names={storageTray:'専用収納トレー',dovetail:'蟻継ぎ',motionSetup:'動作確認'};
+const names={storageTray:'専用収納トレー',dovetail:'蟻継ぎ',motionSetup:'動作確認',ratchet:'ラチェット／クリック機構'};
 const field=(key,label,value,min,max,step='any')=>`<label>${label}<input data-key="${key}" type="number" value="${value}" min="${min}" max="${max}" step="${step}" required></label>`;
 const check=(key,label,checked=true)=>`<label class="workshop-check"><input data-key="${key}" type="checkbox" ${checked?'checked':''}>${label}</label>`;
 function geometry(output){const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(output.vertices,3));g.setIndex(output.triangles);g.computeVertexNormals();return g;}
 export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeatures,apply,notify,fitPreview}){
  const worker=new KernelClient(),dialog=document.createElement('dialog');dialog.id='part-workshop-dialog';dialog.setAttribute('aria-label','部品作成・動作確認');document.body.append(dialog);
- const style=document.createElement('style');style.textContent=`#part-workshop-dialog label{color:#20485b}#part-workshop-dialog input:not([type=checkbox]),#part-workshop-dialog select{background:white;color:#20485b;border:1px solid #87acc3;border-radius:5px}#part-workshop-dialog button{background:#e4f3fa;color:#20485b;border:1px solid #87acc3;border-radius:6px}#part-workshop-dialog button:disabled{opacity:.5}#part-workshop-dialog label.workshop-check,#part-workshop-dialog .workshop-bodies label{display:flex;align-items:center;gap:5px}#part-workshop-dialog{position:fixed;inset:auto;box-sizing:border-box;width:390px;max-width:calc(100vw - 24px);max-height:calc(100vh - 24px);margin:0;padding:18px;overflow:auto;z-index:130;background:#f5fbff;color:#20485b;border:1px solid #86afc6;border-radius:12px;box-shadow:0 6px 30px #1234}#part-workshop-dialog .dialog-heading{display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #b8cfda;margin-bottom:10px}#part-workshop-dialog h2{font-size:19px;margin:0 0 12px}#part-workshop-dialog label{display:block;margin:8px 0}#part-workshop-dialog input:not([type=checkbox]),#part-workshop-dialog select{box-sizing:border-box;width:100%;padding:7px}#part-workshop-dialog .workshop-fields{display:grid;grid-template-columns:1fr 1fr;gap:0 10px}#part-workshop-dialog input[type=checkbox]{width:auto;margin-right:8px}#part-workshop-dialog .workshop-bodies{max-height:160px;overflow:auto;border:1px solid #c1d6e1;padding:6px}#part-workshop-dialog button{padding:8px;margin:4px 3px 4px 0}#part-workshop-dialog [data-action=apply]{background:#0784a7;color:white}#part-workshop-dialog [data-role=error]{color:#b24324;white-space:pre-wrap}#part-workshop-dialog [data-role=status]{white-space:pre-wrap;font-size:13px}#part-workshop-dialog small{display:block;margin:8px 0}#part-workshop-handle{position:absolute;z-index:91;border:2px solid white;border-radius:10px;background:#087fa1;color:white;padding:8px;cursor:grab;touch-action:none;box-shadow:0 2px 9px #3457}#part-workshop-handle[hidden]{display:none}`;document.head.append(style);
+ const style=document.createElement('style');style.textContent=`#part-workshop-dialog label{color:#20485b}#part-workshop-dialog input:not([type=checkbox]),#part-workshop-dialog select{background:white;color:#20485b;border:1px solid #87acc3;border-radius:5px}#part-workshop-dialog button{background:#e4f3fa;color:#20485b;border:1px solid #87acc3;border-radius:6px}#part-workshop-dialog button:disabled{opacity:.5}#part-workshop-dialog label.workshop-check,#part-workshop-dialog .workshop-bodies label{display:flex;align-items:center;gap:5px}#part-workshop-dialog{position:fixed;inset:auto;box-sizing:border-box;width:390px;max-width:calc(100vw - 24px);max-height:calc(100vh - 24px);margin:0;padding:18px;overflow:auto;z-index:130;background:#f5fbff;color:#20485b;border:1px solid #86afc6;border-radius:12px;box-shadow:0 6px 30px #1234}#part-workshop-dialog .dialog-heading{display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #b8cfda;margin-bottom:10px}#part-workshop-dialog h2{font-size:19px;margin:0 0 12px}#part-workshop-dialog label{display:block;margin:8px 0}#part-workshop-dialog input:not([type=checkbox]),#part-workshop-dialog select{box-sizing:border-box;width:100%;padding:7px}#part-workshop-dialog .workshop-fields{display:grid;grid-template-columns:1fr 1fr;gap:0 10px}#part-workshop-dialog label[hidden]{display:none}#part-workshop-dialog input[type=checkbox]{width:auto;margin-right:8px}#part-workshop-dialog .workshop-bodies{max-height:160px;overflow:auto;border:1px solid #c1d6e1;padding:6px}#part-workshop-dialog button{padding:8px;margin:4px 3px 4px 0}#part-workshop-dialog [data-action=apply]{background:#0784a7;color:white}#part-workshop-dialog [data-role=error]{color:#b24324;white-space:pre-wrap}#part-workshop-dialog [data-role=status]{white-space:pre-wrap;font-size:13px}#part-workshop-dialog small{display:block;margin:8px 0}#part-workshop-handle{position:absolute;z-index:91;border:2px solid white;border-radius:10px;background:#087fa1;color:white;padding:8px;cursor:grab;touch-action:none;box-shadow:0 2px 9px #3457}#part-workshop-handle[hidden]{display:none}`;document.head.append(style);
  const handle=document.createElement('button');handle.id='part-workshop-handle';handle.type='button';handle.hidden=true;handle.title='ドラッグして動かす';host.append(handle);
  dialog.innerHTML=`<form><div class="dialog-heading"><h2 data-role="title">部品作成・動作確認</h2><button type="button" data-action="close" aria-label="閉じる">×</button></div><div data-role="fields"></div><p data-role="status" role="status"></p><p data-role="error" role="alert"></p><div data-role="range"></div><div><button type="button" data-action="preview">精密プレビュー</button><button type="button" data-action="fit" disabled>プレビューを全体表示</button></div><div><button type="button" data-action="cancel">キャンセル</button><button type="submit" data-action="apply" disabled>作成</button></div></form>`;
  draggableDialog(dialog);
@@ -28,19 +29,38 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
   while(resultCache.size>3||cacheBytes>24*1024*1024){const [key,value]=resultCache.entries().next().value;resultCache.delete(key);cacheBytes-=value.bytes;}
  }
  const $=key=>dialog.querySelector(`[data-key="${key}"]`),action=key=>dialog.querySelector(`[data-action="${key}"]`),role=key=>dialog.querySelector(`[data-role="${key}"]`);
+ let fitFirstRatchet=false;
+ function syncRatchet(){
+  const oneWay=$('mode').value==='ratchet';
+  $('direction').disabled=!oneWay;
+  $('direction').parentElement.hidden=!oneWay;
+
+  const count=$('teeth').valueAsNumber;
+  role('ratchet-pitch').textContent=Number.isInteger(count)&&count>=ratchetNumbers.teeth.min&&count<=ratchetNumbers.teeth.max?'1クリック '+Number((360/count).toFixed(2))+'°':'';
+  role('ratchet-help').textContent=$('layout').value==='print'?'外枠と爪車を平らに並べます。印刷後、爪車の中心穴を外枠の支軸に差し込みます。':'爪車を外枠の支軸に載せた位置で表示します。';
+ }
+ function ratchetFields(){
+  const size=key=>{const f=ratchetNumbers[key];return field(key,f.label,f.value,f.min,f.max,f.step);};
+  return `<label>機構<select data-key="mode"><option value="ratchet">片方向ラチェット（逆転防止）</option><option value="detent">両方向クリック（デテント）</option></select></label>
+   <label>回せる方向（上から見て）<select data-key="direction"><option value="cw">時計回り</option><option value="ccw">反時計回り</option></select></label>
+   <div class="workshop-fields">${['wheelDiameter','teeth','thickness','shaftDiameter'].map(size).join('')}</div><small data-role="ratchet-pitch"></small>
+   <details><summary>歯・ばね爪・はめ合いの寸法</summary><div class="workshop-fields">${['toothDepth','springThickness','clearance'].map(size).join('')}</div></details>
+   <label>配置<select data-key="layout"><option value="assembled">組み付けた状態</option><option value="print">印刷用に並べる</option></select></label><small data-role="ratchet-help"></small>`;
+ }
  function stop(){playing=false;cancelAnimationFrame(playFrame);if(action('play'))action('play').textContent='▶ 再生';}
  function clear(){if(group){group.traverse(o=>{o.geometry?.dispose();if(Array.isArray(o.material))o.material.forEach(m=>m.dispose());else o.material?.dispose();});scene.remove(group);group=null;}for(const [mesh,visible]of hidden)mesh.visible=visible;hidden=[];delete host.dataset.workshopPreview;}
  function close(){version++;clearTimeout(timer);stop();worker.reset();clear();handle.hidden=true;drag=null;cached=null;busy=false;resultCache.clear();patternCache.clear();cacheBytes=0;requestHistory=history=original=null;dialog.close();delete host.dataset.motionPose;}
  function invalidate(){version++;clearTimeout(timer);if(busy)worker.reset();busy=false;cached=null;action('preview').disabled=false;rangeRows=[];role('range').replaceChildren();clear();role('error').textContent='';action('apply').disabled=type!=='motionSetup';role('status').textContent='設定を変更しました。プレビューで形状を確認してください';stats();}
  function addMesh(output,color,opacity=1){const mesh=new THREE.Mesh(geometry(output),new THREE.MeshStandardMaterial({color,transparent:opacity<1,opacity,roughness:.65,side:THREE.DoubleSide,depthWrite:opacity===1}));group.add(mesh);return mesh;}
  function render(result){clear();group=new THREE.Group();scene.add(group);
-  for(const [i,o]of result.outputs.entries()){const shown=addMesh(o,type==='dovetail'?(i?0x4599c6:0xe6ad45):0xe0b96c);if(type==='dovetail'&&$('showExploded').checked&&i===0)shown.position.fromArray(result.analysis.dovetail.insertionAxis).multiplyScalar(result.analysis.dovetail.length+10);const mesh=meshes.get(o.id);if(mesh){hidden.push([mesh,mesh.visible]);mesh.visible=false;}}
+  for(const [i,o]of result.outputs.entries()){const shown=addMesh(o,(type==='dovetail'||type==='ratchet')?(i?0x4599c6:0xe6ad45):0xe0b96c);if(type==='dovetail'&&$('showExploded').checked&&i===0)shown.position.fromArray(result.analysis.dovetail.insertionAxis).multiplyScalar(result.analysis.dovetail.length+10);const mesh=meshes.get(o.id);if(mesh){hidden.push([mesh,mesh.visible]);mesh.visible=false;}}
   if(type==='storageTray'&&$('showParts').checked){for(const pocket of result.analysis.storageTray.pockets){const source=meshes.get(pocket.id);if(!source)continue;const ghost=new THREE.Mesh(source.geometry.clone(),new THREE.MeshStandardMaterial({color:0x37a5bd,transparent:true,opacity:.3,depthWrite:false}));ghost.position.fromArray(pocket.translation);group.add(ghost);}}
   host.dataset.workshopPreview=JSON.stringify({type,...(result.analysis[type]||{})});action('fit').disabled=false;
  }
  function selected(){return [...dialog.querySelectorAll('[data-body]:checked')].map(e=>e.dataset.body);}
  function read(){
   const spec={type,id};for(const input of dialog.querySelectorAll('[data-key]')){if(['showParts','showExploded','axis','pivotX','pivotY','pivotZ','axisX','axisY','axisZ'].includes(input.dataset.key))continue;spec[input.dataset.key]=input.type==='checkbox'?input.checked:input.type==='number'||input.type==='range'?Number(input.value):input.value;}
+  if(type==='ratchet'){if(spec.mode==='detent')delete spec.direction;ratchetDimensions(spec);return spec;}
   if(type==='dovetail'){if(face?.bodyId===spec.target){spec.faceNormal=face.normal;if(face.point)spec.facePoint=face.point;}return spec;}
   spec.targets=selected();if(!spec.targets.length)throw Error('対象ボディを選択してください');
   if(type==='storageTray'){spec.columns=Math.min(spec.columns,spec.targets.length);spec.labelTexts=spec.targets.map(id=>dialog.querySelector('[data-label-body="'+CSS.escape(id)+'"]').value.trim());spec.labelPatterns=spec.labels?spec.labelTexts.map(pattern):[];return spec;}
@@ -48,13 +68,22 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
   if(!spec.axisVector||!spec.axisVector.every(Number.isFinite)||Math.hypot(...spec.axisVector)<1e-8)throw Error('移動軸を指定してください');if(spec.motion==='rotate'&&(spec.min < -360||spec.max > 360))throw Error('回転範囲は−360〜360°です');const len=Math.hypot(...spec.axisVector);spec.axisVector=spec.axisVector.map(a=>a/len);if(!spec.pivot.every(Number.isFinite)||!Number.isFinite(spec.value)||!Number.isFinite(spec.min)||!Number.isFinite(spec.max)||spec.min>=spec.max||spec.value<spec.min||spec.value>spec.max)throw Error('開始値・終了値・現在位置を確認してください');if(!featureEnabled('adaptiveMotion'))spec.refine=false;if(!featureEnabled('motionReview')){spec.samples=13;spec.stopCollision=false;}return spec;
  }
  dialog.addEventListener('forma-preview-retry',()=>preview());
+ function previewStatus(result,previous){
+  if(type==='ratchet'){
+   if(fitFirstRatchet){fitPreview(new THREE.Box3().setFromObject(group));fitFirstRatchet=false;}
+   return '金色の爪車と青い外枠の2部品。外枠の直径 '+Number(result.analysis.ratchet.outerDiameter.toFixed(2))+' mm。';
+  }
+  if(type==='dovetail')return '金色：凸側 ／ 青：凹側。差し込み方向の両端に溝を開きます。';
+  const tray=result.analysis.storageTray;
+  return `外形 ${tray.width.toFixed(1)} × ${tray.height.toFixed(1)} mm。元の部品と離して配置します。`+(previous?' 計算済みの形状を再利用しました。':'');
+ }
  async function preview(){
   stop();invalidate();const token=version,started=performance.now();let spec;
   try{
    if(getFeatures()!==original)throw Error('モデルが変更されました。開き直してください');spec=read();const signature=JSON.stringify(spec),previous=type==='storageTray'?resultCache.get(signature):null;let result;
    if(previous){cacheHits++;resultCache.delete(signature);resultCache.set(signature,previous);result=previous.result;}
    else{role('status').textContent='精密な形状を計算しています…';busy=true;computations++;stats();action('preview').disabled=true;result=await worker.run(requestHistory,spec,{automaticPreview:true,document:original,onProgress:p=>{if(version===token)role('status').textContent=p.stage;}});}
-   if(version!==token||!dialog.open)return;if(getFeatures()!==original)throw Error('モデルが変更されました。開き直してください');if(type==='storageTray'&&!previous)remember(signature,spec,result);render(result);cached={spec,result};lastMs=performance.now()-started;role('status').textContent=type==='dovetail'?'金色：凸側 ／ 青：凹側。差し込み方向の両端に溝を開きます。':`外形 ${result.analysis.storageTray.width.toFixed(1)} × ${result.analysis.storageTray.height.toFixed(1)} mm。元の部品と離して配置します。`+(previous?' 計算済みの形状を再利用しました。':'');action('apply').disabled=false;
+   if(version!==token||!dialog.open)return;if(getFeatures()!==original)throw Error('モデルが変更されました。開き直してください');if(type==='storageTray'&&!previous)remember(signature,spec,result);render(result);cached={spec,result};lastMs=performance.now()-started;role('status').textContent=previewStatus(result,previous);action('apply').disabled=false;
   }
   catch(error){if(token===version&&dialog.open)role('error').textContent=error.message;}
   finally{if(token===version){busy=false;action('preview').disabled=false;stats();}}
@@ -90,12 +119,13 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
  }
  function open(kind,selection=[],feature=null,picked={}){
   close();type=kind;original=getFeatures();editing=feature;history=feature?original.slice(0,original.findIndex(f=>f.id===feature.id)):original;requestHistory=kind==='storageTray'?storageTrayHistory(history):history;computations=cacheHits=lastMs=0;stats();id=feature?.spec.id||feature?.id||crypto.randomUUID();face=picked.face||(feature?.spec.faceNormal?{bodyId:feature.spec.target,normal:feature.spec.faceNormal,point:feature.spec.facePoint}:null);pickedAxis=picked.edge?.direction||null;
-  const ids=feature?[...new Set([...feature.spec.targets||[],feature.spec.target,feature.spec.other].filter(Boolean))]:[...meshes.keys()];if(!ids.length){notify('先にソリッドを作成してください');return;}if(kind==='dovetail'&&ids.length<2){notify('蟻継ぎには別々のソリッドが2個必要です');return;}
+  const ids=feature?[...new Set([...feature.spec.targets||[],feature.spec.target,feature.spec.other].filter(Boolean))]:[...meshes.keys()];if(!ids.length&&kind!=='ratchet'){notify('先にソリッドを作成してください');return;}if(kind==='dovetail'&&ids.length<2){notify('蟻継ぎには別々のソリッドが2個必要です');return;}
   const initial=feature?.spec.targets||selection,defaultTargets=initial.length?initial:kind==='motionSetup'?[ids[0]]:ids;
   const options=()=>ids.map(id=>{const o=document.createElement('option');o.value=id;o.textContent=bodyName(id);return o;});
   role('title').textContent=names[kind];role('fields').replaceChildren();role('range').replaceChildren();role('error').textContent='';role('status').textContent='';action('apply').textContent=feature?'変更を適用':'作成';action('apply').disabled=true;action('preview').disabled=false;action('preview').textContent='精密プレビュー';action('fit').disabled=true;
   const container=role('fields');
-  if(kind==='dovetail'){
+  if(kind==='ratchet'){container.innerHTML=ratchetFields();}
+  else if(kind==='dovetail'){
    container.innerHTML=`<p>接している平面の境界に、凸部と差し込み溝を作ります。青と金の2ボディは別々に残します。</p><label>凸側<select data-key="target"></select></label><label>凹側<select data-key="other"></select></label><button type="button" data-action="swap">凸・凹を入れ替える</button><div class="workshop-fields">${field('width','根元の幅 (mm)',10,1,500)}${field('depth','蟻の深さ (mm)',4,.5,100)}${field('angle','開き角度 (°)',12,5,45)}${field('clearance','片側のすき間 (mm)',getPrintProfile().clearance,.02,2)}${field('twist','差し込み方向 (°)',0,-180,180)}${field('offset','横位置 (mm)',0,-1000,1000)}</div>${check('showExploded','分解して形状を確認する（表示のみ）',false)}<small>最大の接合面を自動で使います。面を選択してから開くと、その向きの境界を優先します。差し込み方向に引き抜いて組み立てます。</small>`;
    $('target').replaceChildren(...options());$('other').replaceChildren(...options());$('target').value=selection[0]||ids[0];$('other').value=selection.find(id=>id!==$('target').value)||ids.find(id=>id!==$('target').value);action('swap').onclick=()=>{const a=$('target').value;$('target').value=$('other').value;$('other').value=a;face=null;invalidate();};
   }else{
@@ -111,9 +141,10 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
    }
   }
   if(feature){for(const [key,value]of Object.entries(feature.spec)){const input=$(key);if(!input)continue;if(input.type==='checkbox')input.checked=value;else input.value=value;}if(kind==='storageTray')feature.spec.targets.forEach((id,i)=>{const input=dialog.querySelector('[data-label-body="'+CSS.escape(id)+'"]');if(input)input.value=feature.spec.labelTexts?.[i]||'';});if(kind==='motionSetup'){pickedAxis=feature.spec.axisVector;$('axis').add(new Option('保存した軸','picked'));$('axis').value='picked';['X','Y','Z'].forEach((a,i)=>$('pivot'+a).value=feature.spec.pivot[i]);}}
+  if(kind==='ratchet'){fitFirstRatchet=true;syncRatchet();}
   if(kind==='storageTray'&&feature?.spec.labels)feature.spec.labelTexts?.forEach((text,i)=>{const value=feature.spec.labelPatterns?.[i];if(value?.text===text)patternCache.set(text,value);});
   action('close').onclick=action('cancel').onclick=close;action('fit').onclick=()=>{if(group)fitPreview(new THREE.Box3().setFromObject(group));};if(kind!=='motionSetup')action('preview').onclick=preview;
-  dialog.querySelector('form').onsubmit=e=>{e.preventDefault();commit();};dialog.oninput=e=>{if(e.target===role('slider'))return;if((e.target===$('showParts')||e.target===$('showExploded'))&&cached){render(cached.result);return;}stop();if(kind==='motionSetup'){syncRange();pose();queueCheck();}else invalidate();};dialog.oncancel=e=>{e.preventDefault();close();};dialog.show();if(kind==='motionSetup'){syncRange();pose();}else role('status').textContent='寸法を確認して精密プレビューを押してください';
+  dialog.querySelector('form').onsubmit=e=>{e.preventDefault();commit();};dialog.oninput=e=>{if(e.target===role('slider'))return;if((e.target===$('showParts')||e.target===$('showExploded'))&&cached){render(cached.result);return;}stop();if(kind==='motionSetup'){syncRange();pose();queueCheck();}else if(kind==='ratchet'){if(e.target===$('layout'))fitFirstRatchet=true;syncRatchet();invalidate();action('fit').disabled=true;timer=setTimeout(preview,350);}else invalidate();};dialog.oncancel=e=>{e.preventDefault();close();};dialog.show();if(kind==='ratchet'){void preview();}else if(kind==='motionSetup'){syncRange();pose();}else role('status').textContent='寸法を確認して精密プレビューを押してください';
  }
  function trackHandle(){if(dialog.open&&type==='motionSetup'&&group){positionHandle(new THREE.Box3().setFromObject(group).getCenter(new THREE.Vector3()));}requestAnimationFrame(trackHandle);}requestAnimationFrame(trackHandle);
  return {open,close,get active(){return dialog.open;},get kind(){return type;}};
