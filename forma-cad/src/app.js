@@ -25,7 +25,7 @@ import {prepareCheckedExport} from './export-repair-workflow.js';
 import {printRepairEntry,printRepairFeature} from './print-repair-copy.js';
 import {createFourColorPainter,fourColorEntry} from './four-color-entry.js';
 import {applyModelPalette,modelColorSources} from './model-four-colors.js';
-import {remapPartColors} from './filament-palette.js';
+import {fourColorPrintPart} from './filament-palette.js';
 import {exportRepairCache} from './export-repair-cache.js';
 import {repairPolicy} from './export-repair-state.js';
 import {installTaskWorkspaces} from './task-workspaces.js';
@@ -2170,7 +2170,7 @@ function bambuColorOutputEntry(ids,label,original){
   const parts=checked??await color3mfBodyParts(original,ids,active);
   if(!active())throw Error('出力対象が変わりました。');checked=parts;return parts;
  },
-  (parts,paint)=>saveColor3mf(paint?.changed?parts.map(part=>remapPartColors(part,paint.palette,paint.bodyColors)):parts,original,{bambuA1Mini:true,fit}),
+  (parts,paint)=>saveColor3mf(paint?.changed||paint?.filamentOrder?parts.map(part=>fourColorPrintPart(part,paint)):parts,original,{bambuA1Mini:true,fit,filamentOrder:paint?.filamentOrder}),
   {plateSize:180,getPlacement:parts=>bambuModelPlacement(parts,fit),getPainter:(parts,rows)=>four?(painter??=createFourColorPainter(parts,rows)):null});
  entry.repairInFourColors=()=>four;
  entry.controls=(host,refresh)=>{
@@ -2184,14 +2184,14 @@ function bambuColorOutputEntry(ids,label,original){
  };
  return entry;
 }
-async function saveColor3mf(parts,original,{copies=false,bambuA1Mini=false,fit=false}={}){
+async function saveColor3mf(parts,original,{copies=false,bambuA1Mini=false,fit=false,filamentOrder}={}){
  if(color3mfBusy||features!==original||!canSwitchSketchNumber()||stage!=='model')return;
  const button=$('export-color-3mf');
  const fileName=projectFileName.replace(/(?:\.forma)?\.json$|\.forma$/i,'');
  color3mfBusy=true;button.disabled=true;
  try{
-  if(parts.some(p=>p.ribPlate)){const file=await packRibPlateFiles(parts,{name:fileName,printProfile:getPrintProfile(),isCurrent:()=>features===original,bambuA1Mini});download(file.data,file.name,file.type);notify('プレートごとの3MFとブリム・サポート設定を保存しました。');return;}
-  const {data,colorCount}=packColor3mf(parts,{printProfile:getPrintProfile(),bambuA1Mini,assemblyName:bambuA1Mini&&!copies?fileName:undefined,
+  if(parts.some(p=>p.ribPlate)){const file=await packRibPlateFiles(parts,{name:fileName,printProfile:getPrintProfile(),isCurrent:()=>features===original,bambuA1Mini,filamentOrder});download(file.data,file.name,file.type);notify('プレートごとの3MFとブリム・サポート設定を保存しました。');return;}
+  const {data,colorCount}=packColor3mf(parts,{printProfile:getPrintProfile(),bambuA1Mini,filamentOrder,assemblyName:bambuA1Mini&&!copies?fileName:undefined,
    placement:bambuA1Mini?bambuModelPlacement(parts,fit):undefined});
   download(data,fileName+(copies?'-print-copies':'')+(bambuA1Mini?'-A1-mini':'')+'.3mf','model/3mf');
   notify('色付き3MFを出力しました。'+colorCount+'色を含みます。'+color3mfRepairMessage(parts)+(parts.some(part=>part.group)?' 色ごとの立体は別パーツです。':''));

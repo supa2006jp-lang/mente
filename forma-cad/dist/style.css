@@ -1013,6 +1013,18 @@ button.form-control-point.invalid { background:#bc2634; }
 #four-color-paint-status{grid-column:1/-1;margin:0;min-height:1.4em;overflow-wrap:anywhere}
 #export-dialog:has(#export-paint-tools:not([hidden])) #export-viewport canvas{cursor:crosshair}
 .four-color-slots{display:flex;flex-wrap:wrap;gap:.5rem}
+.four-color-presets{display:flex;flex-wrap:wrap;align-items:center;gap:.35rem .55rem;margin:.5rem 0}
+#export-dialog .four-color-presets label{display:inline-flex;align-items:center;gap:.35rem;margin:0;min-width:0}
+#export-dialog .four-color-presets input,#export-dialog .four-color-presets select{width:min(10rem,42vw);margin:0}
+.four-color-presets small{flex-basis:100%;overflow-wrap:anywhere}
+.four-color-presets small:empty{display:none}
+#export-paint-list{margin:0 0 .4rem}
+#export-paint-list input[type=search]{box-sizing:border-box;width:100%;margin:0 0 .35rem}
+#export-paint-list>div{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:.3rem}
+#export-dialog #export-paint-list label{display:inline-flex;align-items:center;gap:.35rem;margin:0;width:auto}
+#export-dialog #export-paint-list input[type=checkbox],#export-dialog #export-contents input[type=checkbox]{width:1rem;height:1rem;margin:0}
+#export-contents li.four-color-part-row:not([hidden]){display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:.4rem;padding-inline-start:.45rem}
+#export-contents li[hidden]{display:none}
 #export-paint-tools .four-color-slots label{display:inline-flex;align-items:center;gap:.3rem;margin:0}
 .four-color-slots input[type=color]{width:2.1rem;height:1.7rem;padding:1px;cursor:pointer}
 .four-color-panel summary{cursor:pointer}

@@ -130,26 +130,35 @@ export function bambuPaintCode(filament){
  return (extra%15).toString(16).toUpperCase()+'F'.repeat(Math.floor(extra/15))+'C';
 }
 
-export function packColor3mf(parts,{assemblyName,bambuA1Mini=false,placement,printProfile,candidateMetadata}={}){
- const objects=[],palette=new Map(),build=[],groups=new Map();
+export function packColor3mf(parts,{assemblyName,bambuA1Mini=false,placement,printProfile,candidateMetadata,filamentOrder}={}){
+ const objects=[],palette=new Map(),build=[],groups=new Map(),usedColors=new Set();
+ const ordered=bambuA1Mini&&filamentOrder?.length>0,paletteColors=ordered?filamentOrder.map(c=>c.toLowerCase()):[];
+ paletteColors.forEach((c,i)=>{if(!palette.has(c))palette.set(c,i);});
+ function colorIndex(color,slot){
+  const key=ordered?color.toLowerCase():color;
+  if(ordered){
+   usedColors.add(key);
+   if(Number.isInteger(slot)&&paletteColors[slot]===key)return slot;
+   if(!palette.has(key))throw Error('出力する面の色がフィラメントの並びに見つかりません。');
+  }
+  if(!palette.has(key)){
+   if(bambuA1Mini&&paletteColors.length===32)throw Error('Bambu Studioの面の色分けは32色までです。色数を減らすか「3MF（色付き）」で保存してください。');
+   palette.set(key,paletteColors.length);paletteColors.push(key);
+  }
+  return palette.get(key);
+ }
  const assembly=assemblyName&&parts.length>1?{id:Symbol(),name:assemblyName}:null;
  for(const [index,part] of parts.entries()){
-  function colorIndex(color){
-   if(!palette.has(color)){
-    if(bambuA1Mini&&palette.size===32)throw Error('Bambu Studioの面の色分けは32色までです。色数を減らすか「3MF（色付き）」で保存してください。');
-    palette.set(color,palette.size);
-   }
-   return palette.get(color);
-  }
-  const defaultIndex=colorIndex(part.colors?.[0]??part.color),vertices=[],triangles=[];
+  const defaultIndex=colorIndex(part.colors?.[0]??part.color,part.filamentSlot),vertices=[],triangles=[];
   for(let i=0;i<part.vertices.length;i+=3){
    const [x,y,z]=part.vertices.slice(i,i+3);
    vertices.push('<vertex x="'+x+'" y="'+y+'" z="'+z+'"/>');
   }
+  const painted=!!part.colors||(ordered&&!!part.faceFilamentSlots);
   for(let i=0;i<part.triangles.length;i+=3){
    const [a,b,c]=part.triangles.slice(i,i+3);
-   const paint=part.colors?colorIndex(part.colors[i/3]):defaultIndex;
-   const assignment=bambuA1Mini&&part.colors?' paint_color="'+bambuPaintCode(paint+1)+'"':'';
+   const paint=painted?colorIndex(part.colors?.[i/3]??part.color,part.faceFilamentSlots?.[i/3]??part.filamentSlot):defaultIndex;
+   const assignment=bambuA1Mini&&painted?' paint_color="'+bambuPaintCode(paint+1)+'"':'';
    triangles.push('<triangle v1="'+a+'" v2="'+b+'" v3="'+c+'" pid="1" p1="'+paint+'" p2="'+paint+'" p3="'+paint+'"'+assignment+'/>');
   }
   objects.push('<object id="'+(index+2)+'" type="model" name="'+xmlAttribute(part.name)+'" pid="1" pindex="'+defaultIndex+'"><mesh><vertices>'+vertices.join('')+'</vertices><triangles>'+triangles.join('')+'</triangles></mesh></object>');
@@ -165,12 +174,11 @@ export function packColor3mf(parts,{assemblyName,bambuA1Mini=false,placement,pri
   }else build.push(entry);
  }
  // Keep the chosen hue and give each filament a distinct swatch if RGB values coincide.
- const paletteColors=[...palette.keys()];
  const reserved=new Set(paletteColors.map(colorChoiceRgb));
  const used=new Set(paletteColors.filter(color=>!isClearColor(color)));
  const swatches=paletteColors.map(color=>{
   let rgb=colorChoiceRgb(color);
-  if(isClearColor(color)&&used.has(rgb)){
+  if(!ordered&&isClearColor(color)&&used.has(rgb)){
    let marker=parseInt(rgb.slice(1),16);
    do{marker=(marker-1+0x1000000)%0x1000000;rgb='#'+marker.toString(16).padStart(6,'0');}
    while(reserved.has(rgb));
@@ -193,7 +201,7 @@ export function packColor3mf(parts,{assemblyName,bambuA1Mini=false,placement,pri
  const config={};if(printProfile)config['Metadata/forma_print_profile.json']=JSON.stringify(readPrintProfile(printProfile));
  if(bambuA1Mini||groups.size)config['Metadata/model_settings.config']='<?xml version="1.0" encoding="UTF-8"?><config>'+objectsConfig+plate+'</config>';
  if(bambuA1Mini)config['Metadata/project_settings.config']=JSON.stringify(bambuA1MiniProject(swatches,printProfile));
- return {data:pack3mf(model,config),colorCount:palette.size};
+ return {data:pack3mf(model,config),colorCount:ordered?usedColors.size:palette.size};
 }
 
 export async function createColor3mf(parts,options){

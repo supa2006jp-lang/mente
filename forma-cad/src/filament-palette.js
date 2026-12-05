@@ -14,18 +14,29 @@ export function colorSurfaceAreas(parts){
  return areas;
 }
 
+function sample(color){
+ const rgb=colorChoiceRgb(color),[r,g,b]=[1,3,5].map(i=>parseInt(rgb.slice(i,i+2),16));
+ return {color,r,g,b,l:.21*r+.72*g+.07*b,clear:isClearColor(color)};
+}
+const distance=(a,b)=>.30*(a.r-b.r)**2+.55*(a.g-b.g)**2+.15*(a.b-b.b)**2+(a.clear===b.clear?0:16**2);
+export function matchFilamentSlots(colors,filaments,locked){
+ const options=filaments.map((color,slot)=>({...sample(color),slot}));
+ const reserved=new Set(locked.values()),free=options.filter(p=>!reserved.has(p.slot));
+ const candidates=free.length?free:options,assignments=new Map();
+ for(const color of colors){
+  const p=sample(color);
+  assignments.set(color,locked.get(color)??candidates.reduce((a,b)=>distance(p,b)<distance(p,a)?b:a).slot);
+ }
+ return assignments;
+}
 export function filamentPalette(areas,limit=4,preserved=[]){
- const options=Array.from(areas,([color,weight])=>{
-  const rgb=colorChoiceRgb(color),[r,g,b]=[1,3,5].map(i=>parseInt(rgb.slice(i,i+2),16));
-  return {color,weight,r,g,b,l:.21*r+.72*g+.07*b,clear:isClearColor(color)};
- }).sort((a,b)=>b.weight-a.weight||a.color.localeCompare(b.color));
+ const options=Array.from(areas,([color,weight])=>({...sample(color),weight})).sort((a,b)=>b.weight-a.weight||a.color.localeCompare(b.color));
  if(options.length<=limit)return new Map(options.map(p=>[p.color,p.color]));
  const locked=new Set([...preserved].filter(color=>areas.has(color)).slice(0,limit));
  const remaining=options.filter(p=>!locked.has(p.color));
  const free=limit-locked.size;
  // Reserved colours reproduce those exact surfaces. Other surfaces share the free filaments.
  const selected=free?[remaining[0]]:options.filter(p=>locked.has(p.color));
- const distance=(a,b)=>.30*(a.r-b.r)**2+.55*(a.g-b.g)**2+.15*(a.b-b.b)**2+(a.clear===b.clear?0:16**2);
  // Keep small contrasting details, such as pupils, as well as the dominant finish.
  const byLight=remaining.slice().sort((a,b)=>a.l-b.l);
  for(const extreme of [byLight[0],byLight.at(-1)])if(selected.length<free&&!selected.includes(extreme))selected.push(extreme);
@@ -46,11 +57,11 @@ export const mappedColor=(color,palette)=>typeof color==='string'?(palette.get(c
 export function remapPartColors(part,palette,bodyColors){
  const mapped=c=>mappedColor(c,palette);
  const override=bodyColors?.get(part.group?.id??part.id);
- if(!part.sourceRanges&&override)return {...part,color:override,colors:null};
+ if(!part.sourceRanges&&override!==undefined)return {...part,color:override,colors:null};
  let paints=part.colors?.map(mapped);
  const ranges=part.sourceRanges?.map(range=>{
   const color=bodyColors?.get(range.id);
-  if(color){
+  if(color!==undefined){
    paints??=Array(part.triangles.length/3).fill(mapped(part.color));
    paints.fill(color,range.start,range.start+range.count);
   }
@@ -60,4 +71,12 @@ export function remapPartColors(part,palette,bodyColors){
  const result={...part,color:uniform?paints[0]:mapped(part.color),colors:uniform?null:paints??null};
  if(ranges)result.sourceRanges=ranges;
  return result;
+}
+
+export function fourColorPrintPart(part,paint){
+ const result=remapPartColors(part,paint.palette,paint.bodyColors);
+ if(!paint.filamentOrder)return result;
+ // Distinct spools can have identical RGB. Keep the physical slot on repaired ranges and painted triangles.
+ const slots=remapPartColors(part,paint.sourceSlots,paint.bodySlots);
+ return {...result,filamentSlot:slots.colors?.[0]??slots.color,faceFilamentSlots:slots.colors};
 }

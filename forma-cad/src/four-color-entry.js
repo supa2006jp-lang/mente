@@ -2,6 +2,7 @@ import {color3mfPreviewParts} from './color-3mf.js';
 import {colorChoiceLabel,colorChoiceRgb} from './color-choice.js';
 import {colorSurfaceAreas} from './filament-palette.js';
 import {createFourColorSettings} from './four-color-settings.js';
+import {createFilamentPresetControls} from './four-color-presets.js';
 
 export function createFourColorPainter(parts,rows){
  const areas=colorSurfaceAreas(parts.map(p=>({...p,colors:p.faceColors})));
@@ -12,26 +13,37 @@ export function createFourColorPainter(parts,rows){
   for(const color of part.faceColors??[part.color])shades.add(color.toLowerCase());
  }
  const settings=createFourColorSettings(areas);
+ const checked=new Set(),normalize=value=>value.normalize('NFKC').toLowerCase();
+ const searchNames=new Map([...names].map(([id,label])=>[id,normalize(label)]));
  let selected=null,brush=0,continuous=false,sampling=false,notice='';
+ let query='',terms=[],inspectSlot=null,savedOrder=false,presets;
  let host,refresh,updateTools,uiRevision;
  function state(){
-  const {filaments,bodySlots,limit,palette}=settings;
-  const bodyColors=new Map(),rowColors=new Map(),used=new Set();
-  let changed=false;
+  const {filaments,limit,palette,assignments}=settings;
+  const bodyColors=new Map(),bodySlots=new Map(),rowColors=new Map(),used=new Set(),visibleIds=new Set();
+  let changed=false,matchingBodies=0;
   for(const [id,shades] of sourceColors){
-   const override=bodySlots.has(id)?filaments[Math.min(bodySlots.get(id),limit-1)]:undefined;
-   if(override)bodyColors.set(id,override);
+   const override=settings.bodySlots.has(id)?Math.min(settings.bodySlots.get(id),limit-1):undefined;
+   if(override!==undefined){bodySlots.set(id,override);bodyColors.set(id,filaments[override]);}
    const colors=new Set();
+   let matches=inspectSlot===null;
    for(const shade of shades){
-    const color=override??palette.get(shade);
+    const slot=override??assignments.get(shade),color=filaments[slot];
+    if(slot===inspectSlot)matches=true;
     colors.add(color);used.add(color);if(color!==shade)changed=true;
+   }
+   if(matches){
+    matchingBodies++;
+    if(terms.every(word=>searchNames.get(id)?.includes(word)))visibleIds.add(id);
    }
    if(colors.size===1)rowColors.set(id,[...colors][0]);
   }
-  return {palette,bodyColors,rowColors,count:used.size,originalCount:areas.size,bodyCount:sourceColors.size,selected,changed,sampling};
+  return {palette,bodyColors,rowColors,bodySlots,sourceSlots:assignments,filaments,filamentOrder:settings.hasSpools||savedOrder?filaments:null,
+   inspectSlot,visibleIds,matchingBodies,query,checked,count:used.size,originalCount:areas.size,bodyCount:sourceColors.size,selected,changed,sampling};
  }
  function update(){
   brush=Math.min(brush,settings.limit-1);
+  if(inspectSlot!==null)inspectSlot=Math.min(inspectSlot,settings.limit-1);
   if(host&&uiRevision!==settings.revision)controls();
   const paint=state();updateTools?.(paint);refresh?.(paint);
  }
@@ -45,10 +57,12 @@ export function createFourColorPainter(parts,rows){
    else if(settings.lockedSlots.has(color))notice=colorChoiceLabel(color)+' は固定済みです。';
    else if(settings.lockedSlots.size===settings.limit)notice='固定する色が上限に達しました。固定色を1つ解除すると追加できます。';
    else{settings.pin(color);notice=colorChoiceLabel(color)+' を固定しました。';}
-  }else if(continuous&&selected!==null)settings.paint(selected,brush);
+  }else if(continuous&&selected!==null&&inspectSlot===null&&!checked.size)settings.paint(selected,brush);
   update();
  }
  function travel(forward){notice='';settings.travel(forward);update();}
+ function search(value){query=value;terms=normalize(value).trim().split(/\s+/).filter(Boolean);update();}
+ function check(ids,on){for(const id of ids){if(on&&sourceColors.has(id))checked.add(id);else checked.delete(id);}notice='';update();}
  function controls(){
   const {filaments,limit,assignments,lockedSlots}=settings;
   const oldDetails=host.querySelector('details'),wasOpen=oldDetails?.open;
@@ -64,9 +78,10 @@ export function createFourColorPainter(parts,rows){
    button.type='button';button.dataset.paintSlot=String(i);button.setAttribute('aria-label','色 '+(i+1)+' で塗る');
    chip.className='four-color-swatch';button.append(chip,'色 '+(i+1));
    button.onclick=()=>{
+    if(inspectSlot!==null){inspectSlot=i;update();return;}
     brush=i;
-    if(selected===null)continuous=true;
-    if(!continuous)settings.paint(selected,i);
+    if(checked.size){settings.paintMany(checked,i);notice=checked.size+'部品を色 '+(i+1)+' で塗りました。';}
+    else{if(selected===null)continuous=true;if(!continuous)settings.paint(selected,i);}
     update();
    };
    toolbar.append(button);return button;
@@ -82,10 +97,12 @@ export function createFourColorPainter(parts,rows){
   undo.onclick=()=>travel(false);redo.onclick=()=>travel(true);
   toolbar.append(repeatLabel,resetBody,undo,redo);
   const pins=document.createElement('div');pins.className='four-color-pins';
+  const locate=document.createElement('button');locate.type='button';locate.id='four-color-locate';
+  locate.onclick=()=>{inspectSlot=inspectSlot===null?brush:null;sampling=false;notice='';update();};
   const sample=document.createElement('button');sample.type='button';sample.id='four-color-sample';
-  sample.onclick=()=>{sampling=!sampling;notice='';update();};
+  sample.onclick=()=>{sampling=!sampling;inspectSlot=null;notice='';update();};
   const count=document.createElement('span');count.textContent='固定色 '+lockedSlots.size+' / '+limit;
-  pins.append(sample,count);
+  pins.append(locate,sample,count);
   for(const [color,slot] of lockedSlots){
    const remove=document.createElement('button'),chip=document.createElement('span');
    remove.type='button';remove.dataset.releaseColor=color;remove.setAttribute('aria-label',colorChoiceLabel(color)+' の固定を解除');
@@ -96,19 +113,25 @@ export function createFourColorPainter(parts,rows){
   const status=document.createElement('p');status.id='four-color-paint-status';status.setAttribute('role','status');
   panel.append(toolbar,pins,status);
   updateTools=paint=>{
-   const active=continuous?brush:filaments.indexOf(paint.rowColors.get(selected));
+   const active=inspectSlot??(continuous||checked.size?brush:filaments.indexOf(paint.rowColors.get(selected)));
    buttons.forEach((button,i)=>{
     button.setAttribute('aria-pressed',String(!sampling&&i===active));button.disabled=sampling;
     button.firstChild.style.backgroundColor=colorChoiceRgb(filaments[i]);
-    button.title='色 '+(i+1)+' · '+colorChoiceLabel(filaments[i]);
+    const action=inspectSlot!==null?' の場所を表示':checked.size?' でチェックした部品を塗る':' で塗る';
+    button.setAttribute('aria-label','色 '+(i+1)+action);
+    button.title='色 '+(i+1)+' · '+colorChoiceLabel(filaments[i])+action;
    });
-   repeat.checked=continuous;repeat.disabled=sampling;resetBody.disabled=sampling||!settings.bodySlots.has(selected);
+   repeat.checked=continuous;repeat.disabled=sampling||inspectSlot!==null||checked.size>0;
+   resetBody.disabled=sampling||inspectSlot!==null||checked.size>0||!settings.bodySlots.has(selected);
+   locate.setAttribute('aria-pressed',String(inspectSlot!==null));locate.textContent=inspectSlot===null?'この色の場所':'全色に戻る';
    undo.disabled=!settings.canUndo;redo.disabled=!settings.canRedo;
    sample.setAttribute('aria-pressed',String(sampling));sample.textContent=sampling?'着色に戻る':'元の色を拾う';
    const name=selected===null?'':'「'+names.get(selected)+'」';
    const slot=settings.bodySlots.has(selected)?Math.min(settings.bodySlots.get(selected),limit-1):undefined;
    const painted=slot!==undefined?name+'を色 '+(slot+1)+' で着色。':'';
    if(sampling)status.textContent=(notice?notice+' ':'')+'元の配色を表示中です。残したい面をクリックし、終わったら「着色に戻る」を押してください。';
+   else if(inspectSlot!==null)status.textContent='色 '+(inspectSlot+1)+' を使う部品は '+paint.matchingBodies+' 件です。上の色を押すと強調する面が切り替わります。';
+   else if(checked.size)status.textContent=notice||'チェックした '+checked.size+' 部品に塗る色を選んでください。';
    else if(continuous)status.textContent=(painted||name)+' 色 '+(brush+1)+' を塗る部品をクリックしてください。';
    else status.textContent=painted||(name?name+'の色を選んでください。':'プレビューの部品をクリックして、塗る色を選んでください。');
   };
@@ -118,8 +141,11 @@ export function createFourColorPainter(parts,rows){
   limitSelect.value=String(limit);limitLabel.append('色数の上限 ',limitSelect);
   limitSelect.onchange=()=>{settings.setLimit(Number(limitSelect.value));notice='';update();};
   const details=document.createElement('details'),summary=document.createElement('summary'),grid=document.createElement('div');
-  summary.textContent='パレットの色と元の色の割り当て（'+areas.size+'色）';grid.className='four-color-assignments';
-  const slots=document.createElement('div');slots.className='four-color-slots';details.append(summary,slots,grid);
+  summary.textContent='A1 miniのパレットと元の色の割り当て（'+areas.size+'色）';grid.className='four-color-assignments';
+  const slots=document.createElement('div');slots.className='four-color-slots';
+  presets??=createFilamentPresetControls({read:()=>settings.filaments,onSave:()=>{savedOrder=true;update();},
+   apply:colors=>{settings.loadFilaments(colors);notice='';update();}});
+  details.append(summary,slots,presets.element,grid);
   const slotLabel=i=>(i+1)+' · '+colorChoiceLabel(filaments[i]);
   for(const [i,color] of filaments.entries()){
    const label=document.createElement('label'),input=document.createElement('input');
@@ -148,9 +174,9 @@ export function createFourColorPainter(parts,rows){
    }
    grid.append(list);more.hidden=shown===assignments.size;more.textContent='次の'+Math.min(50,assignments.size-shown)+'色を表示';
   }
-  more.onclick=showMore;details.append(more);details.ontoggle=()=>{if(details.open&&!shown)showMore();};
+  more.onclick=showMore;details.append(more);details.ontoggle=()=>{if(details.open){presets.refresh();if(!shown)showMore();}};
   const restore=document.createElement('button');restore.type='button';restore.textContent='全体を自動配色に戻す';
-  restore.onclick=()=>{settings.reset();continuous=false;sampling=false;notice='';update();};details.append(restore);
+  restore.onclick=()=>{settings.reset();continuous=false;sampling=false;inspectSlot=null;notice='';update();};details.append(restore);
   details.open=!!wasOpen;
   if(wasOpen||oldCount)do{showMore();}while(shown<Math.min(oldCount,assignments.size));
   panel.append(limitLabel,details);host.replaceChildren(panel);grid.scrollTop=scroll;
@@ -160,7 +186,7 @@ export function createFourColorPainter(parts,rows){
    (replacement??sample).focus({preventScroll:true});
   }
  }
- return {pick,state,travel,mount(element,onChange){host=element;refresh=onChange;controls();updateTools(state());}};
+ return {pick,state,travel,search,check,mount(element,onChange){host=element;refresh=onChange;controls();updateTools(state());}};
 }
 
 export function fourColorEntry({label,read,apply}){

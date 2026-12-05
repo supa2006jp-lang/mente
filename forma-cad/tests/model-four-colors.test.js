@@ -5,9 +5,10 @@ import {strFromU8,unzipSync} from 'three/addons/libs/fflate.module.js';
 import {bodyAppearances,faceColorsByBody} from '../src/body-appearance.js';
 import {facePaintReference,prepareBodyPaint,trianglePaintColors} from '../src/body-face-paint.js';
 import {color3mfPreviewParts,packColor3mf,prepareColor3mfParts} from '../src/color-3mf.js';
-import {colorSurfaceAreas,filamentPalette,remapPartColors} from '../src/filament-palette.js';
+import {colorSurfaceAreas,filamentPalette,fourColorPrintPart,remapPartColors} from '../src/filament-palette.js';
 import {applyModelPalette,modelColorSources} from '../src/model-four-colors.js';
 import {createFourColorSettings} from '../src/four-color-settings.js';
+import {packRibPlateFiles} from '../src/rib-layout-export.js';
 import {colorQrGeometry} from '../src/qr-code-display.js';
 import {setVolumeDisplay} from '../src/volume-color-view.js';
 
@@ -17,6 +18,49 @@ function box(id,color,x){
  return {kind:'cadop',id,name:id,remove:[],outputs:[output],bodyNames:{[id]:id},bodyColors:{[id]:color}};
 }
 function geometry(o){return new BufferGeometry().setAttribute('position',new Float32BufferAttribute(o.vertices,3)).setIndex(o.triangles);}
+test('each saved A1 mini plate carries the same physical spool order',async()=>{
+ const order=['#101010','#aabbee','#557733','#ddeeaa'];
+ const parts=[1,3].map((slot,index)=>{
+  const mesh=box('p'+index,order[slot],0).outputs[0];
+  return {...mesh,vertices:mesh.vertices.map((v,i)=>i%3===2?v+1:v),name:mesh.id,color:order[slot],filamentSlot:slot,
+   ribPlate:{layoutId:'pair',index,bed:[180,180,180],offset:[0,0,0]}};
+ });
+ const result=await packRibPlateFiles(parts,{name:'Pair',bambuA1Mini:true,filamentOrder:order});
+ const plates=unzipSync(result.data);
+ for(const [i,part] of parts.entries()){
+  const files=unzipSync(plates['Pair-plate-'+(i+1)+'.3mf']);
+  assert.deepEqual(JSON.parse(strFromU8(files['Metadata/project_settings.config'])).filament_colour.map(c=>c.toLowerCase()),order);
+  assert(strFromU8(files['3D/3dmodel.model']).includes('pindex="'+part.filamentSlot+'"'));
+ }
+});
+test('batch paint restores each earlier assignment in one undo and branches the redo history',()=>{
+ const s=createFourColorSettings(new Map([['#344455',5]]));
+ s.paint('right',1);s.paint('other',3);s.paintMany(['right','left','right'],2);s.paintMany(['left','right'],2);
+ s.travel(false);assert.deepEqual([...s.bodySlots],[['right',1],['other',3]]);
+ s.travel(true);assert.equal(s.bodySlots.get('left'),2);assert.equal(s.bodySlots.get('right'),2);
+ s.travel(false);s.paintMany(['left'],0);assert.equal(s.canRedo,false);
+});
+test('recalled filaments map new source colours to the closest spool, retaining pins and their physical order',()=>{
+ const s=createFourColorSettings(new Map([['#e80a02',2],['#010103',10],['#ebebed',8],['#11cc15',2]]));
+ const order=['#11cc15','#ffffff','#e80000','#000000'];
+ s.pin(order[0]);const before=new Map(s.palette);s.loadFilaments(order);
+ assert.deepEqual(s.filaments,order);assert.equal(s.lockedSlots.get(order[0]),0);
+ assert.deepEqual([...s.assignments.values()],[2,3,1,0]);
+ assert.throws(()=>s.loadFilaments(['#ffffff']),/固定色/);assert.deepEqual(s.filaments,order);
+ s.travel(false);assert.deepEqual(s.palette,before);assert.equal(s.hasSpools,false);s.travel(true);assert.deepEqual(s.filaments,order);
+});
+test('ordered A1 mini filaments keep unused and duplicate slots, even across repaired ranges on the same RGB surface',()=>{
+ const part=box('one','#aa2200',0).outputs[0],rgb='#cc4422',order=['#008844',rgb,rgb,'#eeeeee'];
+ const original={...part,name:'Joined',color:'#aa2200',sourceRanges:[{id:'left',start:0,count:6,color:'#aa2200'},{id:'right',start:6,count:6,color:'#aa2200'}]};
+ const paint={filamentOrder:order,palette:new Map([['#aa2200',rgb]]),sourceSlots:new Map([['#aa2200',1]]),bodyColors:new Map([['right',rgb]]),bodySlots:new Map([['right',2]])};
+ const converted=fourColorPrintPart(original,paint);assert.equal(converted.colors,null);assert.deepEqual(converted.faceFilamentSlots,[1,1,1,1,1,1,2,2,2,2,2,2]);
+ const output=packColor3mf([converted],{bambuA1Mini:true,filamentOrder:order});assert.equal(output.colorCount,1);
+ const files=unzipSync(output.data),xml=strFromU8(files['3D/3dmodel.model']);
+ assert.deepEqual(JSON.parse(strFromU8(files['Metadata/project_settings.config'])).filament_colour.map(c=>c.toLowerCase()),order);
+ assert.equal((xml.match(/p1="1" p2="1" p3="1" paint_color="8"/g)||[]).length,6);
+ assert.equal((xml.match(/p1="2" p2="2" p3="2" paint_color="0C"/g)||[]).length,6);
+ assert.match(strFromU8(files['Metadata/model_settings.config']),/key="extruder" value="2"/);
+});
 test('reserving three reflector colours leaves one filament for every other source, even on a painted face',()=>{
  const inks=['#c83224','#e87726','transparent:#f2cb88'],other=['#171717','#616161','#a8a8a8'];
  const areas=new Map([...inks,...other].map((c,i)=>[c,i<3?1:40+i]));

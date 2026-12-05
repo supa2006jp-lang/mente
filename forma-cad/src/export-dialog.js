@@ -13,7 +13,10 @@ export function createExportDialog({createPreview}={}){
   '<label id="export-target-label">対象<select id="export-target"></select></label>'+
   '<div id="export-options" hidden></div>'+
   '<div id="export-paint-tools" hidden></div>'+
-  '<div class="export-review"><section><h3 id="export-contents-title">ファイルに含まれる内容</h3><ul id="export-contents" aria-live="polite"></ul></section>'+
+  '<div class="export-review"><section><h3 id="export-contents-title">ファイルに含まれる内容</h3>'+
+  '<div id="export-paint-list" hidden><input type="search" id="export-part-search" aria-label="部品名で検索" placeholder="部品名で検索">'+
+  '<div><label><input type="checkbox" id="export-check-visible">表示中を選択</label><button type="button" id="export-clear-checks">チェック解除</button></div>'+
+  '<small id="export-part-count" role="status"></small></div><ul id="export-contents" aria-live="polite"></ul></section>'+
   '<section id="export-preview" hidden><div class="export-preview-controls" role="group" aria-label="プレビューの視点">'+
   '<button type="button" id="export-preview-all">全体表示</button><button type="button" id="export-preview-selected" title="選んだ部品を拡大し、回転の中心にします" hidden disabled>ここを拡大</button>'+
   [['iso','斜め'],['front','正面'],['back','背面'],['left','左側面'],['right','右側面'],['top','上から見る'],['bottom','底面']].map(([key,label])=>
@@ -33,6 +36,7 @@ export function createExportDialog({createPreview}={}){
  const excluded=document.createElement('div');excluded.id='export-excluded';contents.after(excluded);
  let formats=[],current=()=>true,revision=0,ready=false,payload,autoFaces=[],scopeSource=null,loadController=null;
  const paintTools=find('paint-tools');
+ const paintList=find('paint-list'),search=find('part-search'),checkVisible=find('check-visible'),clearChecks=find('clear-checks');
  let painter=null,paintState=null,paintDetail='',cameraEntry=null,previousCamera=null;
  const directions=preview.querySelectorAll('[data-preview-view]');
  const fitPart=find('preview-selected');
@@ -45,22 +49,34 @@ export function createExportDialog({createPreview}={}){
   if(painter)painter.pick(id,sourceColor);
   else selectPart(view?.focused===id?null:id,label);
  }
+ search.oninput=()=>painter?.search(search.value);
+ checkVisible.onchange=()=>painter?.check(paintState.visibleIds,checkVisible.checked);
+ clearChecks.onclick=()=>painter?.check([...paintState.checked],false);
  function updatePaint(state){
   const selectionChanged=state.selected!==paintState?.selected;
   paintState=state;
-  view?.recolor(state.palette,state.bodyColors,state.sampling);
+  view?.recolor(state.palette,state.bodyColors,state.sampling,state.inspectSlot===null?null:state);
   if(view&&view.focused!==state.selected)view.focus(state.selected);
   fitPart.disabled=state.selected===null||!view?.has(state.selected);
+  let visibleChecked=0;
   for(const button of contents.querySelectorAll('button[data-export-part]')){
    const id=button.exportPartId,color=state.rowColors.get(id);
+   const item=button.parentElement,visible=state.visibleIds.has(id),checked=state.checked.has(id);
+   item.hidden=!visible;
+   if(item.paintCheck)item.paintCheck.checked=checked;
+   if(visible&&checked)visibleChecked++;
    button.setAttribute('aria-pressed',String(id===state.selected));
    button.style.setProperty('--part-color',color?colorChoiceRgb(color):'transparent');
-   if(selectionChanged&&id===state.selected){
+   if(selectionChanged&&visible&&id===state.selected){
     const row=button.getBoundingClientRect(),list=contents.getBoundingClientRect();
     if(row.top<list.top)contents.scrollTop+=row.top-list.top;
     else if(row.bottom>list.bottom)contents.scrollTop+=row.bottom-list.bottom;
    }
   }
+  if(search.value!==state.query)search.value=state.query;
+  checkVisible.disabled=state.visibleIds.size===0;checkVisible.checked=visibleChecked>0&&visibleChecked===state.visibleIds.size;
+  checkVisible.indeterminate=visibleChecked>0&&!checkVisible.checked;clearChecks.disabled=!state.checked.size;
+  find('part-count').textContent=state.visibleIds.size+' / '+state.bodyCount+' 部品　チェック '+state.checked.size+' 件';
   const native=entry().paintModel;
   const summary='変換前 '+state.originalCount+'色 → '+(native?'変換後 ':'出力 ')+state.count+'色 ／ '+state.bodyCount+' 部品。';
   const action=native?(state.changed?'適用すると部品と面の色を変更します。「元に戻す」で元の配色に戻せます。':'現在の色と同じです。'):'この配色で3MFを保存します。';
@@ -83,7 +99,7 @@ export function createExportDialog({createPreview}={}){
    event.isComposing||event.altKey||!(event.ctrlKey||event.metaKey))return;
   const key=event.key.toLowerCase();
   if(key!=='z'&&key!=='y')return;
-  if(event.target.closest?.('textarea,input[type=text],[contenteditable=true]'))return;
+  if(event.target.closest?.('textarea,input[type=text],input[type=search],[contenteditable=true]'))return;
   event.preventDefault();event.stopPropagation();painter.travel(key==='y'||event.shiftKey);
  },{capture:true});
  for(const button of directions)button.onclick=()=>view?.view(button.dataset.previewView);
@@ -94,7 +110,7 @@ export function createExportDialog({createPreview}={}){
   find('alternate').hidden=true;
   loadController?.abort();loadController=null;
   payload=undefined;view?.clear();preview.hidden=true;excluded.replaceChildren();find('compare').hidden=true;
-  painter=null;paintState=null;paintDetail='';paintTools.replaceChildren();paintTools.hidden=true;previewStatus.hidden=false;fitPart.hidden=true;fitPart.disabled=true;
+  painter=null;paintState=null;paintDetail='';paintTools.replaceChildren();paintTools.hidden=true;paintList.hidden=true;previewStatus.hidden=false;fitPart.hidden=true;fitPart.disabled=true;
   autoFaces=[];autoSelect.replaceChildren();find('auto-faces').hidden=true;
   dialog.classList.remove('has-model-preview');
  }
@@ -109,6 +125,11 @@ export function createExportDialog({createPreview}={}){
     if(row.color)text.style.setProperty('--part-color',row.color);
     text.setAttribute('aria-pressed','false');
     text.onclick=()=>pickPart(row.id,row.label);
+    if(painter){
+     const check=document.createElement('input');check.type='checkbox';check.dataset.checkPart=String(row.id);
+     check.setAttribute('aria-label',row.label+' をまとめ塗りに選択');check.onchange=()=>painter.check([row.id],check.checked);
+     item.className='four-color-part-row';item.paintCheck=check;item.append(check);
+    }
     item.append(text);
    }
    return item;
@@ -130,7 +151,7 @@ export function createExportDialog({createPreview}={}){
    if(!currentEntry())return;
    painter=loaded.painter??null;
    if(painter){
-    paintTools.hidden=false;previewStatus.hidden=true;fitPart.hidden=false;
+    paintTools.hidden=false;paintList.hidden=false;previewStatus.hidden=true;fitPart.hidden=false;
     painter.mount(paintTools,state=>{if(currentEntry())updatePaint(state);});
    }
    if(item.scopeIds&&scopeSource){const review=exportScopeReview(scopeSource(),item.scopeIds,parts,loaded.scopePlacement);parts=review.parts;loadedDetail=[loadedDetail,review.summary].filter(Boolean).join(' ');rows=(rows||[]).map(row=>({...row,detail:[row.detail,review.hiddenIncluded.includes(row.id)?'非表示ですが保存されます':''].filter(Boolean).join(' ／ ')}));if(review.excluded.length){const h=document.createElement('h4');h.textContent='保存しない部品';excluded.append(h);for(const row of review.excluded){const p=document.createElement('p');p.dataset.excludedBody=row.id;p.textContent=row.label+'：'+row.reason;excluded.append(p);}}}

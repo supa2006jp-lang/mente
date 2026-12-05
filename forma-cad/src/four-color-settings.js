@@ -1,14 +1,15 @@
-import {filamentPalette} from './filament-palette.js';
+import {filamentPalette,matchFilamentSlots} from './filament-palette.js';
+import {isColorChoice,colorChoiceLabel} from './color-choice.js';
 
 const spareColors=['#ffffff','#202020','#cd5146','#4279ae'];
-const defaults=limit=>({limit,pins:new Map(),custom:new Map(),sources:new Map(),bodies:new Map()});
+const defaults=limit=>({limit,spools:null,pins:new Map(),custom:new Map(),sources:new Map(),bodies:new Map()});
 
 export function createFourColorSettings(areas){
  let settings=defaults(4),filaments,assignments,palette,lockedSlots,revision=0;
  const undo=[],redo=[];
 
  function rebuild(){
-  const {limit,pins,custom,sources}=settings;
+  const {limit,spools,pins,custom,sources}=settings;
   const automatic=filamentPalette(areas,limit,pins.keys());
   filaments=Array(limit).fill(null);
   lockedSlots=new Map();
@@ -17,13 +18,16 @@ export function createFourColorSettings(areas){
    const slot=preferred<limit&&filaments[preferred]===null?preferred:filaments.indexOf(null);
    filaments[slot]=color;lockedSlots.set(color,slot);
   }
+  if(spools)for(let i=0;i<limit;i++)filaments[i]??=spools[i]??null;
   for(const color of new Set([...automatic.values(),...spareColors])){
    const slot=filaments.indexOf(null);
    if(slot<0)break;
    if(!filaments.includes(color))filaments[slot]=color;
   }
   assignments=new Map([...automatic].map(([c,to])=>[c,filaments.indexOf(to)]));
-  for(const [slot,color] of custom)if(slot<limit&&!pins.has(filaments[slot]))filaments[slot]=color;
+  const reservedSlots=new Set(lockedSlots.values());
+  for(const [slot,color] of custom)if(slot<limit&&!reservedSlots.has(slot))filaments[slot]=color;
+  if(spools)assignments=matchFilamentSlots(areas.keys(),filaments,lockedSlots);
   for(const [color,slot] of sources)if(slot<limit&&!pins.has(color))assignments.set(color,slot);
   palette=new Map([...assignments].map(([color,slot])=>[color,filaments[slot]]));
   revision++;
@@ -55,17 +59,36 @@ export function createFourColorSettings(areas){
   const slot=exact??open.findLast(i=>!used.has(i))??open.at(-1);
   changeSlot(settings.pins,color,slot);
  }
+ function loadFilaments(colors){
+  if(!Array.isArray(colors)||!colors.length||colors.length>4||!colors.every(isColorChoice))throw Error('パレットの色を読み込めませんでした。');
+  const spools=colors.map(c=>c.toLowerCase()),pins=new Map();
+  for(const color of settings.pins.keys()){
+   const slot=spools.indexOf(color);
+   if(slot<0)throw Error('固定色 '+colorChoiceLabel(color)+' が含まれていません。この色の固定を解除すると呼び出せます。');
+   pins.set(color,slot);
+  }
+  if(settings.spools&&settings.limit===spools.length&&settings.custom.size===0&&spools.every((c,i)=>c===settings.spools[i]))return;
+  edit(v=>{settings=v;},settings,{...settings,limit:spools.length,spools,pins,custom:new Map()},true);
+ }
+ function paintMany(ids,slot){
+  const map=settings.bodies,changed=[...new Set(ids)].filter(id=>map.get(id)!==slot).map(id=>[id,map.get(id)]);
+  if(!changed.length)return;
+  edit(forward=>{
+   for(const [id,before] of changed){if(forward)map.set(id,slot);else if(before===undefined)map.delete(id);else map.set(id,before);}
+  },false,true,false);
+ }
  return {
   get filaments(){return filaments;},get palette(){return palette;},get assignments(){return assignments;},
   get limit(){return settings.limit;},get lockedSlots(){return lockedSlots;},get bodySlots(){return settings.bodies;},
   get revision(){return revision;},get canUndo(){return undo.length>0;},get canRedo(){return redo.length>0;},
-  paint:(id,slot)=>changeSlot(settings.bodies,id,slot,false),pin,unpin:color=>changeSlot(settings.pins,color,undefined),
+  paint:(id,slot)=>changeSlot(settings.bodies,id,slot,false),paintMany,loadFilaments,get hasSpools(){return settings.spools!==null;},
+  pin,unpin:color=>changeSlot(settings.pins,color,undefined),
   setLimit(n){if(Number.isInteger(n)&&n>=Math.max(1,settings.pins.size)&&n<=4)edit(v=>{settings.limit=v;},settings.limit,n,true);},
   setFilament(slot,color){if(![...lockedSlots.values()].includes(slot)&&color!==filaments[slot])changeSlot(settings.custom,slot,color);},
   assign(color,slot){if(!settings.pins.has(color)&&slot!==assignments.get(color))changeSlot(settings.sources,color,slot);},
   reset(){
    const {limit,pins,custom,sources,bodies}=settings;
-   if(pins.size||custom.size||sources.size||bodies.size)edit(v=>{settings=v;},settings,defaults(limit),true);
+   if(settings.spools||pins.size||custom.size||sources.size||bodies.size)edit(v=>{settings=v;},settings,defaults(limit),true);
   },
   travel
  };
