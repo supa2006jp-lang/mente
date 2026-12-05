@@ -86,6 +86,7 @@ import {createExtrusionProfileLoadView} from './extrusion-profile-load-view.js';
 import {createInteriorEdgeTool,matchesInteriorEdge,pickedInteriorEdge} from './interior-edge-tool.js';
 let interiorEdgeTool=null;
 import {createPartWorkshop} from './part-workshop-dialog.js';
+import {ratchetBodyNames} from './ratchet-settings.js';
 import {createFormTool} from './form-tool.js';
 let formTool=null;
 let partWorkshop=null;
@@ -5876,8 +5877,9 @@ document.addEventListener('click',event=>{
 partWorkshop=createPartWorkshop({scene,meshes,host,camera,getFeatures:()=>features,bodyName:bodyDisplayName,notify,fitPreview:box=>{const center=fitSelectionBox(camera,box,host.clientWidth,host.clientHeight);if(center)controls.target.copy(center);controls.update();},apply:async(spec,result,editing,original,isCurrent)=>{
  if(features!==original||!isCurrent())throw Error('モデルが変更されました');
  const names={storageTray:'専用収納トレー',dovetail:'蟻継ぎ',motionSetup:'動作確認の設定',ratchet:'ラチェット／クリック機構'};
+ if(spec.type==='ratchet')result={...result,bodyNames:ratchetBodyNames(spec,editing)};
  if(editing){const index=features.findIndex(f=>f.id===editing.id);if(index<0)throw Error('工程が見つかりません');const next=clone(features);next[index]={...next[index],spec,...result};const updated=index+1<next.length?await kernelClient.run(next,{type:'replay',before:original,start:index+1}):{features:next};if(features!==original||!isCurrent())throw Error('計算をキャンセルしました');setProject(updated.features);}
- else{if(features.length>=150)throw Error('工程数は150までです');setProject([...features,{kind:'cadop',id:spec.id,name:names[spec.type],spec,...result,...(spec.type==='ratchet'?{bodyNames:{[spec.id]:'爪車',[spec.id+'-frame']:'外枠（ばね爪・支軸）'}}:{})}]);}
+ else{if(features.length>=150)throw Error('工程数は150までです');setProject([...features,{kind:'cadop',id:spec.id,name:names[spec.type],spec,...result}]);}
  selected=null;stage='model';dropPreview();clearEdgeSelection();clearFaceSelection();syncFields();renderTree();
 }});
 function openPartWorkshop(type){

@@ -921,7 +921,7 @@ if(spec.type==='compactProject'){const records=[],cache=new Map(),entries=featur
  }
  else if(p.type==='ratchet'){
   if(typeof p.id!=='string'||!p.id||bodies.has(p.id)||bodies.has(p.id+'-frame'))throw Error('ラチェットの作成先が不正です');
-  onProgress?.({stage:'爪車とばね爪付きの外枠を作成しています'});
+  onProgress?.({stage:p.pawlSide==='inside'?'中心のばね爪と内歯リングを作成しています':'爪車とばね爪付きの外枠を作成しています'});
   const made=makeRatchetMechanism(p);
   try{emit(p.id,made.wheel);emit(p.id+'-frame',made.frame);analysis={...analysis,ratchet:made.info};}
   finally{made.wheel.delete();made.frame.delete();}
