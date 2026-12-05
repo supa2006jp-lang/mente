@@ -5232,6 +5232,192 @@ async function openMaintenanceLedgerFixture(t) {
     return { page, run, seed };
 }
 
+test('maintenance ledger: retired equipment, department import, photo attachments, request recipients, search and skill ratings', { timeout: 120000 }, async t => {
+    const { page, run, seed } = await openMaintenanceLedgerFixture(t);
+    const day = await run(() => app.getLocalDateString());
+
+    await t.test('equipment deletion preserves unique legacy history and guide owners without transferring ambiguous completions', async () => {
+        const oldMachine = { id: 0, name: '乾燥炉', model: 'A1', lineNo: '2', category: '加熱', deleted: true };
+        const other = { id: 'b', name: '包装機', model: 'B1', lineNo: '7', category: '包装' };
+        const oldTask = { id: 'weekly', machineId: 0, content: '温度点検', periodDays: 7, startDate: day };
+        const report = { id: 'unique', date: day, taskId: 'weekly', isSudden: false };
+        await seed({ machines: [oldMachine, other], tasks: [oldTask, { ...oldTask, id: 'shared' },
+            { ...oldTask, id: 'shared', machineId: 'b', content: '包装点検' }, { ...oldTask, id: 'archived' },
+            { ...oldTask, id: 'archived', machineId: 'b', content: '旧周期' }], archivedMaintenanceTasks: ['archived'],
+            history: [report, { ...report, id: 'ambiguous', taskId: 'shared' }],
+            manualGuideDrafts: [{ ...report, id: 'draft', guide: { title: '旧設備手順' } }] });
+        await run(async () => {
+            const confirmDelete = app.requireDangerConfirm;
+            try { app.requireDangerConfirm = () => true; await app.hardDeleteMachine(0, '乾燥炉'); }
+            finally { app.requireDangerConfirm = confirmDelete; }
+        });
+        await reloadApp(page, 'deleted equipment history');
+        const result = await run(day => {
+            const [unique, ambiguous] = store.activeData.history;
+            const draft = store.activeData.manualGuideDrafts[0];
+            const remainingTask = app.findScheduledTask('shared', 'b');
+            return {
+                remaining: store.getMachines(true).map(m => m.id),
+                unique: [app.getHistoryMachineId(unique), app.getHistoryMachine(unique)?.name, unique.machineModel, unique.lineNo, unique.taskContent],
+                draft: [draft.retiredMachineId, draft.machineName, draft.taskContent],
+                ambiguous: [app.getHistoryMachineId(ambiguous), app.getHistoryDisplayText(ambiguous, false)],
+                completed: [!!app.findScheduledTaskCompletion(remainingTask, day), app.isScheduledTaskOccurrenceDone(remainingTask, day, store.activeData.history, app.buildCalendarRenderCache())],
+                otherArchive: store.isMaintenanceTaskArchived('archived', app.findScheduledTask('archived', 'b')),
+                visibleTasks: store.getTasks().map(task => task.content)
+            };
+        }, day);
+        assert.deepEqual(result, { remaining: ['b'], unique: ['0', '乾燥炉', 'A1', '2', '温度点検'], draft: [0, '乾燥炉', '温度点検'],
+            ambiguous: ['', ''], completed: [false, false], otherArchive: true, visibleTasks: ['包装点検'] });
+    });
+
+    await t.test('a full import previews every department and names the removed department in the final confirmation', async () => {
+        await seed({ history: [{ id: 'first', date: day, machineId: 'm', isSudden: true, errorContent: '一課記録' }], manualGuideDrafts: [] });
+        const result = await run(async () => {
+            const id = store.data.currentDepartmentId;
+            await store.runAtomicSaveBatch(() => {
+                store.data.departments.find(dept => dept.id === id).name = '設備一課';
+                store.data.departments.push({ id: 'second', name: '設備二課' });
+                const second = structuredClone(store.activeData);
+                second.history = Array.from({ length: 12 }, (_, i) => ({ ...second.history[0], id: 'second-' + i }));
+                store.data.deptData.second = second;
+            });
+            const backup = JSON.parse(store.exportAsJSON());
+            backup.mainData.departments = backup.mainData.departments.filter(dept => dept.id !== 'second');
+            delete backup.mainData.deptData.second;
+            const raw = JSON.stringify(backup);
+            const preview = app.getImportPreviewInfo(raw, '一課だけ.json');
+            app.openImportPreviewModal(preview);
+            const body = document.querySelector('.admin-import-preview');
+            const historyRow = [...body.querySelectorAll('.admin-import-diff-row')].find(row => row.querySelector('span').textContent.startsWith('履歴'));
+            const counts = ['b', 'strong', 'em'].map(selector => Number(historyRow.querySelector(selector).textContent));
+            const departments = [...body.querySelectorAll('details summary')].map(el => el.textContent);
+            await store.runAtomicSaveBatch(() => {
+                const history = store.data.deptData.second.history;
+                history.push({ ...history[0], id: 'second-late' });
+            });
+            const confirmations = [];
+            let refreshed;
+            const danger = app.requireDangerConfirm;
+            try {
+                app.requireDangerConfirm = (_, text) => { confirmations.push(text); return false; };
+                await app.confirmFullImportFromPreview();
+                refreshed = app.pendingFullImportPreview.currentCounts.history;
+                await app.confirmFullImportFromPreview();
+            } finally { app.requireDangerConfirm = danger; }
+            app.closeModal();
+            const imported = await store.importFromJSON(raw);
+            return { counts, departments, refreshed, confirmations, imported, after: store.data.departments.map(dept => [dept.name, store.data.deptData[dept.id].history.length]) };
+        });
+        assert.deepEqual(result.counts, [13, 1, -12]);
+        assert.match(result.departments.join('\n'), /設備一課.*1件 → 1件/);
+        assert.match(result.departments.join('\n'), /設備二課（削除）.*12件 → 0件/);
+        assert.equal(result.refreshed, 14);
+        assert.equal(result.confirmations.length, 1);
+        assert.match(result.confirmations[0], /取込で消える部署：設備二課/);
+        assert.equal(result.imported, true);
+        assert.deepEqual(result.after, [['設備一課', 1]]);
+    });
+
+    await t.test('a real JPEG selected through direct file persists when history is saved immediately', async () => {
+        await seed({ history: [{ id: 'edit', date: day, machineId: 'm', lineNo: '2', machineCategory: '搬送', category: 'machine',
+            isSudden: true, errorContent: '試運転', notes: '確認済み', workers: ['佐藤'], workTime: 10, photos: [] }] });
+        const result = await run(async () => {
+            await app.openHistoryEditForm('edit');
+            await Promise.resolve();
+            const input = document.getElementById('e-photos');
+            const canvas = document.createElement('canvas');
+            canvas.width = 1200; canvas.height = 800;
+            const jpeg = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg'));
+            input.click();
+            document.querySelector('#image-source-choice-overlay button[onclick*="chooseImageSourceDirectFile"]').click();
+            const transfer = new DataTransfer();
+            transfer.items.add(new File([jpeg], '点検済み.jpg', { type: 'image/jpeg' }));
+            input.files = transfer.files;
+            input.dispatchEvent(new Event('change', { bubbles: true }));
+            const pending = !!input.pendingHistoryPhotos;
+            await app.saveModalData('edit-history');
+            return [pending, document.getElementById('modal-overlay').classList.contains('hidden')];
+        });
+        assert.deepEqual(result, [true, true]);
+        await reloadApp(page, 'saved direct history photo');
+        assert.deepEqual(await run(() => [store.activeData.history[0].photos.length, store.activeData.photoManagerLibrary.length]), [1, 1]);
+    });
+
+    await t.test('dashboard worker counts follow current request recipients, including all-worker assignments', async () => {
+        const workers = [{ id: 'sender', name: '田中' }, { id: 'a', name: '佐藤' }, { id: 'b', name: '鈴木' }];
+        const request = { id: 'request', title: '潤滑油手配', assignedTo: ['a', 'b'], isRequest: true, requestedBy: 'sender',
+            status: 'todo', deadlineDate: '2000-01-01', createdAt: '2000-01-01T00:00:00Z' };
+        await seed({ localTodoWorkers: workers, localTodoPastWorkers: [], localTodos: [request] });
+        const result = await run(async () => {
+            app.switchView('todos'); await app.renderKanbanLocalTodos();
+            app.changeKanbanTodoWorker('a'); app.openKanbanTodoModal('todo', 'request');
+            const saved = await app.rejectKanbanTodo('request');
+            app.switchView('dashboard'); await app.renderDashboard();
+            const counts = [];
+            for (const worker of ['佐藤', '鈴木']) {
+                const filter = document.getElementById('today-filter-worker');
+                filter.value = worker; filter.dispatchEvent(new Event('change', { bubbles: true }));
+                await app.renderDashboard();
+                counts.push(['pendingRequests', 'overdueTodos'].map(key => Number(document.querySelector('[data-today-requests="' + key + '"] b').textContent)));
+            }
+            const todo = store.activeData.localTodos[0];
+            const all = { ...todo, assignedTo: ['all'], workers: ['佐藤'] };
+            const filters = app.getTodayWorkspaceFilters();
+            const matches = ['佐藤', '鈴木', '__unset__'].map(name => { filters.worker = name; return app.matchesTodayWorkspaceFilter(all); });
+            const unassigned = app.matchesTodayWorkspaceFilter({ ...todo, rejectedBy: ['a', 'b'] });
+            filters.worker = 'all';
+            return { saved, counts, matches, unassigned, reissue: app.matchesTodayWorkspaceFilter({ ...todo, rejectedBy: ['a', 'b'] }) };
+        });
+        assert.deepEqual(result, { saved: true, counts: [[0, 0], [1, 1]], matches: [false, true, false], unassigned: true, reissue: true });
+    });
+
+    await t.test('equipment name and model searches include uniquely owned legacy histories and their guides', async () => {
+        const task = { id: 'weekly', machineId: 'm', content: 'ベルト調整', periodDays: 7, startDate: day };
+        const old = { id: 'old', taskId: 'weekly', date: day, workers: ['佐藤'], isSudden: false, guide: { title: '調整手順', text: '締付を確認' } };
+        await seed({ machines: [{ id: 'm', name: '試験機', model: 'X1' }, { id: 'other', name: '別機', model: 'Z2' }],
+            tasks: [task, { ...task, id: 'shared' }, { ...task, id: 'shared', machineId: 'other' }],
+            history: [old, { ...old, id: 'new', machineId: 'm', guide: null }, { ...old, id: 'unknown', taskId: 'shared' }] });
+        const result = await run(() => ['試験機', 'X1'].map(query => app.collectUnifiedSearchResults(query, 'all')
+            .filter(hit => hit.type === 'history' || hit.type === 'guide').map(hit => [hit.resultKey, hit.sub]).sort()));
+        for (const hits of result) {
+            assert.deepEqual(hits.map(hit => hit[0]), ['guide:old', 'history:new', 'history:old']);
+            for (const [, subtitle] of hits) assert.match(subtitle, /試験機 \[X1\]/);
+        }
+    });
+
+    await t.test('backup circle variants agree across the skill matrix, risk, radar and trend and retain historical grades when toggled', async () => {
+        await seed({ manualSkills: [], skillEvaluations: {}, skillEvaluationHistory: [] });
+        const imported = await run(async () => {
+            const backup = JSON.parse(store.exportCurrentDeptAsJSON());
+            const past = '2020-01-01';
+            backup.data.manualSkills = backup.manualSkills = ['a', 'b', 'c'].map(id => ({ id, label: '点検' + id, category: 'machine', createdAt: past }));
+            backup.data.skillEvaluations = backup.skillEvaluations = { '佐藤': { a: '〇', b: '◯', c: '○' } };
+            backup.data.skillEvaluationHistory = Object.entries(backup.skillEvaluations['佐藤']).map(([taskKey, value]) => ({ taskKey, value, worker: '佐藤', date: past }));
+            return (await store.importToCurrentDeptFromJSON(JSON.stringify(backup))).success;
+        });
+        assert.equal(imported, true);
+        await reloadApp(page, 'imported skill marks');
+        const result = await run(async () => {
+            app.switchView('workers'); await app.renderWorkers();
+            const chips = [...document.querySelectorAll('#workers-container .skill-chip.active')].map(btn => btn.dataset.val);
+            const trend = app.getSkillTrendData('佐藤').at(-1).qualified;
+            app.openWorkerRadarModal('佐藤'); app.renderWorkerRadarChart('worker-radar-chart', '佐藤');
+            const radar = document.querySelectorAll('#worker-radar-breakdown li.ok').length;
+            app.closeModal();
+            app.skillRiskFilter = true; await app.renderWorkers();
+            const risk = app._lastSkillData.allTaskEntries.length;
+            app.skillRiskFilter = false; app.skillSoloFilter = true; await app.renderWorkers();
+            const solo = app._lastSkillData.allTaskEntries.length;
+            await app.saveSkillEval('佐藤', 'a', '○');
+            const cleared = !Object.hasOwn(store.activeData.skillEvaluations['佐藤'], 'a');
+            await app.saveSkillEval('佐藤', 'a', '◯');
+            return { chips, trend, radar, risk, solo, cleared, restored: store.activeData.skillEvaluations['佐藤'].a,
+                oldMarks: store.activeData.skillEvaluationHistory.filter(entry => entry.date === '2020-01-01').map(entry => entry.value) };
+        });
+        assert.deepEqual(result, { chips: ['○', '○', '○'], trend: 100, radar: 3, risk: 0, solo: 3, cleared: true, restored: '○', oldMarks: ['〇', '◯', '○'] });
+    });
+});
+
 test('maintenance ledger: legacy stock, report attachments and linked records', { timeout: 120000 }, async t => {
     const { run, seed, page } = await openMaintenanceLedgerFixture(t);
     const workers = [{ id: 'sender', name: '田中' }, { id: 'a', name: '佐藤' }, { id: 'b', name: '鈴木' }];
@@ -10733,6 +10919,64 @@ test('maintenance ledger: substitute targets, CSV line identity and record corre
             await review.querySelector('#history-import-review-save').onclick();
         });
         assert.deepEqual(await run(() => store.activeData.history.map(h => h.workTime)), [20, 25]);
+    });
+
+    await t.test('CSV correction undo previews a stock shortage and cancellation preserves the ledger for a confirmed retry', async () => {
+        const bearing = part('a', 0);
+        await seed({ machines: [machine('m', '2')], partsMaster: [bearing],
+            history: [{ id: 'original', date: day, machineId: 'm', lineNo: '2', machineCategory: '搬送', isSudden: true,
+                errorContent: '軸受交換', notes: '交換完了', category: 'parts', workers: ['佐藤'], workTime: 20, stockTracking: 'ledger',
+                replacedParts: [{ name: bearing.name, model: bearing.model, unit: bearing.unit, price: bearing.price, count: 5 }] }],
+            partStockMovements: [{ id: 'out', partName: bearing.name, partModel: 'a', unit: '個', delta: -5,
+                before: 5, after: 0, source: 'maintenance', sourceId: 'original' }] });
+        const rows = await exportRows();
+        const column = rows[0].indexOf('交換部品データ');
+        const description = JSON.parse(rows[1][column]);
+        description.parts[0].count = 1;
+        rows[1][column] = JSON.stringify(description);
+        await upload(csvText(rows));
+        await run(() => {
+            const select = document.querySelector('.history-import-review [data-import-control="parts-source"]');
+            if (select) { select.value = 'structured'; select.dispatchEvent(new Event('change')); }
+        });
+        await acceptCorrection();
+        const balance = () => run(() => [store.activeData.history[0].replacedParts[0].count, store.getPartMaster('軸受', 'a').stock]);
+        assert.deepEqual(await balance(), [1, 4]);
+        const result = await run(async () => {
+            app.closeModal(); app.openPartMasterModal('軸受', 'a');
+            const stock = document.getElementById('pm-stock');
+            stock.value = '0'; stock.dispatchEvent(new Event('input', { bubbles: true }));
+            await app.saveModalData('part-master');
+            app.openHistoryImportUndo(store.activeData.historyImportLogs[0].id);
+            const dialog = document.querySelector('.history-import-undo[open]');
+            const preview = dialog.querySelector('[aria-live="polite"]');
+            const selected = preview.textContent;
+            dialog.querySelector('input').click();
+            const deselected = preview.textContent;
+            dialog.querySelector('input').click();
+            const snapshot = () => JSON.stringify([store.activeData.history, store.activeData.partsMaster,
+                store.activeData.partStockMovements, store.activeData.historyImportLogs]);
+            const before = snapshot(), prompts = [], previousConfirm = window.confirm;
+            let unchanged;
+            try {
+                window.confirm = message => { prompts.push(message); return false; };
+                await dialog.querySelector('#history-import-undo-save').onclick();
+                unchanged = before === snapshot() && dialog.open;
+                window.confirm = message => { prompts.push(message); return true; };
+                await dialog.querySelector('#history-import-undo-save').onclick();
+            } finally { window.confirm = previousConfirm; }
+            return { selected, deselected, unchanged, prompts, applied: store.activeData.historyImportLogs[0].cancelledRecordIds,
+                deltas: store.activeData.partStockMovements.map(move => move.delta) };
+        });
+        assert.match(result.selected, /現在庫 0個.*取消後 -4個（不足 4個）/);
+        assert.equal(result.deselected, '');
+        assert.equal(result.unchanged, true);
+        assert.equal(result.prompts.length, 2);
+        assert.match(result.prompts[0], /現在庫 0個.*不足 4個/);
+        assert.deepEqual(result.applied, ['original']);
+        assert.deepEqual(result.deltas, [-5, 4, -4, -4]);
+        await reloadApp(page, 'confirmed CSV shortage');
+        assert.deepEqual(await balance(), [5, -4]);
     });
 
     await t.test('CSV corrections retain inferred completion dates and undo cannot duplicate a newly completed occurrence', async () => {

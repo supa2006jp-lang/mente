@@ -1188,14 +1188,18 @@
             const previous = balances.get(key);
             balances.set(key, { ...move, before: previous?.before ?? move.before });
         }
-        const shortages = [...balances.values()].filter(move => move.after < 0 && move.after < move.before);
+        const question = undoDeletion ? 'この在庫数で、削除した履歴を復元しますか？'
+            : 'この数量で記録しますか？ 数量を訂正する場合は「キャンセル」を選んでください。';
+        this.confirmMaintenanceStockBalances([...balances.values()], question);
+    }
+
+    confirmMaintenanceStockBalances(balances, question) {
+        const shortages = balances.filter(move => move.after < 0 && move.after < move.before);
         if (!shortages.length) return;
         const lines = shortages.map(({ partName, partModel, before, after, unit }) => {
             const issued = MaintenanceStore.addStockQuantities(before, -after);
             return `${partName}${partModel ? ` [${partModel}]` : ''}　現在庫 ${before}${unit}、出庫 ${issued}${unit}、不足 ${-after}${unit}（登録後 ${after}${unit}）`;
         });
-        const question = undoDeletion ? 'この在庫数で、削除した履歴を復元しますか？'
-            : 'この数量で記録しますか？ 数量を訂正する場合は「キャンセル」を選んでください。';
         if (confirm(`部品の在庫が不足します。\n${lines.join('\n')}\n\n${question}`)) return;
         const error = new Error('出庫数量を確認してください。');
         error.code = 'STOCK_ISSUE_CANCELLED';
@@ -3081,8 +3085,7 @@
         if (recordItem) return recordItem;
         if (String(h.taskContent || '').trim()) return h.taskContent;
         const hasTask = h.taskId != null && h.taskId !== '';
-        const content = hasTask ? store.activeData.tasks?.find(t => String(t.id) === String(h.taskId)
-            && (h.machineId == null || h.machineId === '' || String(t.machineId) === String(h.machineId)))?.content : h.notes;
+        const content = hasTask ? this.findScheduledTask(h.taskId, h.machineId)?.content : h.notes;
         if (content || !withPlaceholder) return content || '';
         const type = this.getHistoryTypeKey(h);
         if (type === 'singleMaintenance') return '単発メンテナンス';

@@ -287,8 +287,9 @@
         const machineId = String(item.machineId ?? '');
         const machine = machineId ? (store.activeData.machines || []).find(m => String(m.id) === machineId) : null;
         const line = String(item.lineNo ?? '') || String(machine?.lineNo ?? '') || String(item.source?.lineNo ?? '');
-        const assigned = Array.isArray(item.assignedTo) ? item.assignedTo : [];
-        const workers = [...this.splitWorkerText(item.workers), ...members, ...assigned.map(id => this.getKanbanTodoWorkerName(id))].filter(Boolean);
+        const assigned = item.isRequest ? this.getKanbanRequestRecipients(item).active : (Array.isArray(item.assignedTo) ? item.assignedTo : []);
+        const workers = assigned.map(id => this.getKanbanTodoWorkerName(id)).filter(Boolean);
+        if (!item.isRequest) workers.push(...this.splitWorkerText(item.workers), ...members.filter(Boolean));
         return (filters.line === 'all' || (filters.line === '__unset__' ? !line : line === filters.line))
             && (filters.worker === 'all' || (filters.worker === '__unset__' ? !workers.length : assigned.includes('all') || workers.includes(filters.worker)));
     };

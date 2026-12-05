@@ -372,7 +372,9 @@
         const machines = store.getMachines(true);
         const machineById = new Map(machines.map(machine => [String(machine.id), machine]));
         const tasks = store.activeData.tasks || [];
-        const latestGuides = this.getCurrentHistoryGuideIndex();
+        const owners = this.getScheduledTaskOwners();
+        const historyMachine = h => this.getHistoryMachine(h, machineById.get(this.getHistoryMachineId(h, owners)) || null, owners);
+        const latestGuides = this.getCurrentHistoryGuideIndex(owners);
 
         this.collectShiftNotebookSearchResults(query, period).forEach(result => {
             const item = { ...result, departmentId: store.data.currentDepartmentId, type: 'notebook', typeLabel: '連絡帳', date: result.dateStr };
@@ -403,7 +405,7 @@
 
         (store.activeData.history || []).filter(h => !h.isManualGuide).forEach(h => {
             if (!this.matchesNotebookSearchPeriod(h.date || '', period)) return;
-            const machine = this.getHistoryMachine(h, machineById.get(String(h.machineId)) || null);
+            const machine = historyMachine(h);
             const fields = this.getHistorySearchFields(h, machine);
             if (!this.matchesHistorySearch(fields, historyTerms)) return;
             const matchLabels = this.getHistorySearchMatchLabels(h, machine, query, fields);
@@ -432,7 +434,7 @@
 
         (store.activeData.history || []).filter(h => h.guide && !store.isGuideArchived?.(h.id)).forEach(h => {
             if (!this.matchesNotebookSearchPeriod(h.date || '', period)) return;
-            const machine = this.getHistoryMachine(h, machineById.get(String(h.machineId)) || null);
+            const machine = historyMachine(h);
             const guide = h.guide || {};
             const title = this.getGuideDisplayTitle?.(h, guide) || this.getHistoryDisplayText(h) || h.errorContent || '手順書';
             const tagList = this.getGuideTags(guide);

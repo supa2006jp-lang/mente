@@ -74,6 +74,29 @@
         return { id, log: clone(log), entries: clone(this.getHistoryImportUndoEntries(log)), department: store.data.currentDepartmentId,
             snapshot: JSON.stringify(store.activeData), selected: new Set(this.getHistoryImportUndoEntries(log).filter(e => !e.changed).map(e => e.record.id)) };
     };
+    P.getHistoryImportUndoStock = function (selected, batchId) {
+        const additions = selected.filter(entry => !entry.correction).map(entry => entry.record);
+        const changes = this.getHistoryStockReversalParts(additions, store.activeData).map(part => ({
+            ...part, source: 'import-undo', sourceId: batchId, reason: '取込取消（履歴に伴う在庫変更を戻す）'
+        }));
+        for (const { correction } of selected) {
+            for (const move of correction?.movements || []) {
+                changes.push({ ...move, delta: -move.delta, source: 'maintenance-edit', sourceId: correction.id, reason: 'CSV訂正の取消（使用数を戻す）' });
+            }
+        }
+        const balances = new Map();
+        for (const { name, model, delta, unit } of changes) {
+            const master = store.getPartMaster(name, model);
+            if (!master) throw Error(`部品「${name}」の在庫を確認できません。`);
+            if (!balances.has(master)) {
+                const before = parseFloat(master.stock) || 0;
+                balances.set(master, { partName: master.name, partModel: master.model || '', unit: master.unit || '個', before, after: before });
+            }
+            const balance = balances.get(master);
+            balance.after = MaintenanceStore.addStockQuantities(balance.after, MaintenanceStore.stockQuantity(master, delta, unit));
+        }
+        return { changes, balances: [...balances.values()].filter(move => move.before !== move.after) };
+    };
     P.commitHistoryImportUndo = async function (plan) {
         if (plan.saving || !plan.selected.size) return false;
         const validate = () => {
@@ -89,11 +112,10 @@
             await store.runAtomicSaveBatch(() => {
                 validate(); // Recheck after any earlier queued save has finished.
                 const data = store.activeData;
-                const parts = this.getHistoryStockReversalParts(data.history.filter(record => ids.has(record.id)), data);
-                for (const part of parts) {
-                    if (!store.adjustStock(part.name, part.model, part.delta, {
-                        unit: part.unit, source: 'import-undo', sourceId: plan.id, reason: '取込取消（履歴に伴う在庫変更を戻す）'
-                    })) throw Error(`部品「${part.name}」の在庫を確認できません。`);
+                const { changes, balances } = this.getHistoryImportUndoStock(selected, plan.id);
+                this.confirmMaintenanceStockBalances(balances, 'この在庫数でCSVの取り込みを取り消しますか？');
+                for (const { name, model, delta, ...options } of changes) {
+                    if (!store.adjustStock(name, model, delta, options)) throw Error(`部品「${name}」の在庫を確認できません。`);
                 }
                 data.history = data.history.filter(record => !ids.has(record.id));
                 const removedIds = new Set([...ids].map(String));
@@ -102,10 +124,6 @@
                 const restoredLinks = [];
                 for (const { correction } of selected) {
                     if (!correction) continue;
-                    for (const move of correction.movements) {
-                        if (!store.adjustStock(move.name, move.model, -move.delta, { unit: move.unit, source: 'maintenance-edit',
-                            sourceId: correction.id, reason: 'CSV訂正の取消（使用数を戻す）' })) throw Error(`部品「${move.name}」の在庫を確認できません。`);
-                    }
                     const record = current.get(correction.id);
                     const previous = { ...record };
                     applyFields(record, correction.fields, correction.before);
@@ -153,6 +171,7 @@
         node('h3', '取り込みを取り消す', dialog); node('p', plan.log.fileName, dialog);
         node('p', '編集済みの記録は最初は選択していません。差分を確認して選んでください。関連マスターは、変更や追加の利用がなければ取込前に戻します。在庫は取込後の編集による増減だけ戻します。', dialog);
         const status = node('p', null, dialog); status.setAttribute('role', 'status');
+        const stockPreview = node('div', null, dialog); stockPreview.setAttribute('aria-live', 'polite');
         const error = node('p', null, dialog); error.className = 'history-import-review-error'; error.setAttribute('role', 'alert');
         const list = node('div', null, dialog); list.className = 'history-import-review-list';
         const footer = node('div', null, dialog); footer.className = 'history-import-review-actions'; let page = 0;
@@ -167,6 +186,16 @@
         const summary = () => {
             status.textContent = `対象 ${plan.entries.length}件・編集済み ${plan.entries.filter(e => e.changed).length}件・選択 ${plan.selected.size}件（${page + 1}/${Math.max(1, Math.ceil(plan.entries.length / 50))}ページ）`;
             save.disabled = !plan.selected.size; error.textContent = plan.error || ''; error.hidden = !plan.error;
+            stockPreview.replaceChildren();
+            try {
+                const { balances } = this.getHistoryImportUndoStock(plan.entries.filter(e => plan.selected.has(e.record.id) && !(e.correction && e.changed)), plan.id);
+                for (const { partName, partModel, before, after, unit } of balances) {
+                    const shortage = after < 0 && after < before ? `（不足 ${-after}${unit}）` : '';
+                    node('p', `${partName}${partModel ? ' [' + partModel + ']' : ''}　現在庫 ${before}${unit} → 取消後 ${after}${unit}${shortage}`, stockPreview);
+                }
+            } catch (stockError) {
+                error.textContent = stockError.message; error.hidden = false; save.disabled = true;
+            }
         };
         const render = () => {
             list.replaceChildren(); previous.disabled = page === 0; next.disabled = (page + 1) * 50 >= plan.entries.length;

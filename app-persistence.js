@@ -219,19 +219,22 @@
         if (mediaBackup.present) {
             this.assertEmbeddedMediaReferences(incomingMediaReferenceKeys, mediaBackup.entries.map(entry => entry.key));
         }
+        const fullDepartmentBackup = imported.type !== 'single_department_backup' && !!(dataToLoad.deptData || dataToLoad.departments);
+        if (fullDepartmentBackup) {
+            // Project the same migrations that run when this JSON is committed. dataToLoad belongs to the parsed preview.
+            store.normalizeImportedState?.(dataToLoad);
+            store.initializeDepartmentSkills?.(dataToLoad, imported.mainData ? imported : {}, store.data.deptData);
+        }
         const currentDeptId = store.data.currentDepartmentId || 'dept_default';
         const incomingDeptId = dataToLoad.currentDepartmentId
             || Object.keys(dataToLoad.deptData || {})[0]
             || 'dept_default';
-        const incomingDept = (dataToLoad.deptData || {})[incomingDeptId]
+        const incomingDept = (imported.type === 'single_department_backup' && imported.data) || (dataToLoad.deptData || {})[incomingDeptId]
             || dataToLoad.deptData?.dept_default
             || dataToLoad
             || {};
         const currentDept = store.activeData || {};
-        const skillEvaluations = incomingDept.skillEvaluations || imported.skillEvaluations || {};
-        const manualSkills = incomingDept.manualSkills || imported.manualSkills || [];
-        const skillEvalCount = Object.values(skillEvaluations || {}).reduce((sum, evals) => sum + Object.keys(evals || {}).length, 0);
-        const countDept = (dept) => ({
+        const countDept = (dept = {}, fallback = {}) => ({
             machines: (dept.machines || []).length,
             tasks: (dept.tasks || []).length,
             history: (dept.history || []).length,
@@ -240,17 +243,34 @@
             workers: store.getWorkers(dept).length,
             memos: Object.keys(dept.memos || {}).length,
             todos: (dept.localTodos || []).length,
-            skillEvaluations: skillEvalCount,
-            manualSkills: (manualSkills || []).length
+            skillEvaluations: Object.values(dept.skillEvaluations ?? fallback.skillEvaluations ?? {}).reduce((sum, ratings) => sum + Object.keys(ratings || {}).length, 0),
+            manualSkills: (dept.manualSkills ?? fallback.manualSkills ?? []).length
         });
         const incomingDeptName = (dataToLoad.departments || []).find(d => String(d.id) === String(incomingDeptId))?.name
             || imported.departmentName
             || '不明';
         const currentDeptName = store.data.departments.find(d => String(d.id) === String(currentDeptId))?.name || '現在の部署';
         const deptNameMismatch = !!(incomingDeptName && currentDeptName && incomingDeptName !== '不明' && currentDeptName !== '現在の部署' && incomingDeptName !== currentDeptName);
-        const currentSkillEvaluations = currentDept.skillEvaluations || {};
-        const currentManualSkills = currentDept.manualSkills || [];
-        const currentSkillEvalCount = Object.values(currentSkillEvaluations || {}).reduce((sum, evals) => sum + Object.keys(evals || {}).length, 0);
+        let currentCounts = countDept(currentDept), incomingCounts = countDept(incomingDept, imported);
+        const departmentDiff = [];
+        if (fullDepartmentBackup) {
+            const names = state => {
+                const map = new Map((state.departments || []).map(dept => [String(dept.id), dept.name || String(dept.id)]));
+                for (const id of Object.keys(state.deptData || {})) if (!map.has(id)) map.set(id, id);
+                return map;
+            };
+            const before = names(store.data), after = names(dataToLoad);
+            for (const id of new Set([...before.keys(), ...after.keys()])) {
+                const dept = dataToLoad.deptData[id] || {};
+                const previous = store.data.deptData?.[id] || {};
+                departmentDiff.push({ id, beforeName: before.get(id) ?? null, afterName: after.get(id) ?? null,
+                    currentCounts: countDept(previous), incomingCounts: countDept(dept) });
+            }
+            const total = side => Object.fromEntries(Object.keys(currentCounts).map(key => [key,
+                departmentDiff.reduce((sum, dept) => sum + dept[side][key], 0)]));
+            currentCounts = total('currentCounts');
+            incomingCounts = total('incomingCounts');
+        }
         let typeLabel = mediaBackup.present ? '音声・動画を含む完全バックアップ' : '全データJSON';
         let dangerLabel = '現在の全データを置き換えます';
         if (imported?.type === 'maintenance_initialization_json') {
@@ -263,6 +283,7 @@
         return {
             jsonText,
             fileName,
+            sourceRevision: store._saveRequestedRevision,
             incomingDeptId,
             incomingDeptName,
             currentDeptName,
@@ -275,12 +296,7 @@
             incomingMediaReferenceKeys,
             backupSavedAt: dataToLoad.settings?.lastSuccessfulSaveAt || null,
             backupMode: imported.imageExportMeta?.mode || 'legacy',
-            incomingCounts: countDept(incomingDept),
-            currentCounts: {
-                ...countDept(currentDept),
-                skillEvaluations: currentSkillEvalCount,
-                manualSkills: currentManualSkills.length
-            }
+            departmentDiff, currentCounts, incomingCounts
         };
     }
 
@@ -314,6 +330,8 @@
         this.pendingFullImportPreview = preview;
         this.openModal('full-import-preview', '取込前の確認', () => {
             const content = document.getElementById('modal-content');
+            const departments = preview.departmentDiff || [];
+            const removedNames = departments.filter(dept => dept.afterName === null).map(dept => dept.beforeName);
             content.innerHTML = `
                 <div class="admin-import-preview">
                     <div class="admin-preview-alert danger">
@@ -347,11 +365,21 @@
                             : 'このJSONには音声・動画の本体が含まれていません。旧形式の取込は続行できます。'}</p>
                     </div>
                     <div class="admin-import-diff">
+                        ${departments.length ? '<b>全部署の合計</b>' : ''}
                         <div class="admin-import-diff-head">
                             <span>項目</span><b>現在</b><i></i><strong>取込後</strong><em>差分</em>
                         </div>
                         ${this.renderImportDiffRows(preview)}
                     </div>
+                    ${removedNames.length ? `<p class="admin-preview-note danger"><b>取込で消える部署</b>　${this.escapeHtml(removedNames.join('、'))}</p>` : ''}
+                    ${departments.map(dept => {
+                        const name = dept.afterName ?? dept.beforeName;
+                        const status = dept.afterName === null ? '削除' : dept.beforeName === null ? '追加'
+                            : dept.beforeName !== dept.afterName ? '旧名称：' + dept.beforeName : '';
+                        return `<details class="admin-import-diff"${dept.afterName === null ? ' open' : ''}>
+                            <summary>${this.escapeHtml(name)}${status ? '（' + this.escapeHtml(status) + '）' : ''}　履歴 ${dept.currentCounts.history}件 → ${dept.incomingCounts.history}件</summary>
+                            ${this.renderImportDiffRows(dept)}</details>`;
+                    }).join('')}
                 </div>
             `;
             const footer = document.querySelector('.modal-footer');
@@ -368,15 +396,26 @@
     async confirmFullImportFromPreview() {
         const preview = this.pendingFullImportPreview;
         if (!preview) return;
+        if (preview.sourceRevision !== undefined && preview.sourceRevision !== store._saveRequestedRevision) {
+            const latest = this.getImportPreviewInfo(preview.jsonText, preview.fileName);
+            const comparison = item => JSON.stringify([item.currentDeptName, item.currentCounts, item.departmentDiff]);
+            if (comparison(latest) !== comparison(preview)) {
+                this.openImportPreviewModal(latest);
+                this.showToast?.('現在のデータが変わりました。更新された件数と部署を確認してください。', 'warning');
+                return;
+            }
+        }
         const importBtn = document.querySelector('.modal-footer .danger-btn');
         if (preview.deptNameMismatch) {
             const mismatchOk = confirm(`部署名が違います。\n\n現在: ${preview.currentDeptName}\n取込ファイル: ${preview.incomingDeptName}\n\nこのまま全データ取込を続行しますか？`);
             if (!mismatchOk) return;
         }
+        const removedNames = (preview.departmentDiff || []).filter(dept => dept.afterName === null).map(dept => dept.beforeName);
+        const removedWarning = removedNames.length ? '取込で消える部署：' + removedNames.join('、') + '。' : '';
         const ok = this.requireDangerConfirm?.(
             '全データを取込ファイルで置き換えます。',
-            '現在データは取込前バックアップを出力してから置き換えます。続行すると画面を再読み込みします。'
-        ) ?? confirm('現在データをバックアップしてから、選択したJSONで全データを置き換えます。続行しますか？');
+            removedWarning + '現在データは取込前バックアップを出力してから置き換えます。続行すると画面を再読み込みします。'
+        ) ?? confirm(removedWarning + '現在データをバックアップしてから、選択したJSONで全データを置き換えます。続行しますか？');
         if (!ok) return;
         if (importBtn) {
             importBtn.disabled = true;

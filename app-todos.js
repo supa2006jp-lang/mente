@@ -107,7 +107,8 @@
         this.openKanbanPanel(title, `
             <div class="kt-request-panel-list">
                 ${requests.map(todo => {
-                    const assignees = (todo.assignedTo || []).map(id => this.getKanbanTodoWorkerName(id)).filter(Boolean).join(', ') || '未設定';
+                    const recipients = this.getKanbanRequestRecipients(todo);
+                    const assignees = this.getKanbanTodoAssigneeLabel(recipients.rejected.length ? { assignedTo: recipients.active } : todo, Infinity);
                     const requester = todo.requestedBy ? this.getKanbanTodoWorkerName(todo.requestedBy) : '未設定';
                     const statusLabel = this.getKanbanTodoRequestProgress(todo).label;
                     const deadline = todo.deadlineDate ? `${todo.deadlineDate}${todo.deadlineTime ? ` ${todo.deadlineTime}` : ''}` : '期限なし';

@@ -6994,7 +6994,7 @@
             if (!this.isQuickPhotoSaveInput(input)) this.closeImageSourceChoice();
             input._imageSourceDirectOnce = true;
             // These forms already process the selected file and wait for it during save.
-            input._imageSourceDirectReviewOnce = !(input.applyProfilePhoto || input.id === 'c-photos');
+            input._imageSourceDirectReviewOnce = !(input.applyProfilePhoto || input.dataset.historyPhotoReady === '1');
             input.click();
         }
 

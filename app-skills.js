@@ -2,6 +2,7 @@
     if (typeof MaintenanceApp === 'undefined') return;
 
     const modelKey = value => MaintenanceStore.toHalfWidthLower(String(value ?? ''));
+    const normalizeRating = value => value === '◯' || value === '〇' ? '○' : value;
 
     class MaintenanceAppSkillMethods extends MaintenanceApp {
     // --- Skill Map ---
@@ -31,7 +32,7 @@
         const deletedWorkers = new Set(store.activeData.deletedWorkers || []);
         const getEffectiveVal = (worker, taskKey) => {
             if (deletedWorkers.has(worker)) return '';
-            return skillEvals[worker]?.[taskKey] || (workerTasks[worker]?.[taskKey]?.count > 0 ? '○' : '');
+            return normalizeRating(skillEvals[worker]?.[taskKey]) || (workerTasks[worker]?.[taskKey]?.count > 0 ? '○' : '');
         };
         const taskCategories = {};
         const latestNotesMap = {};
@@ -470,8 +471,8 @@
             MaintenanceStore.initializeSkillEvaluationHistory(dept, store.data.settings?.lastSuccessfulSaveAt);
             const evaluations = dept.skillEvaluations || {};
             const ratings = Object.hasOwn(evaluations, worker) ? { ...evaluations[worker] } : {};
-            if (ratings[taskKey] === val) delete ratings[taskKey];
-            else ratings[taskKey] = val;
+            if (normalizeRating(ratings[taskKey]) === normalizeRating(val)) delete ratings[taskKey];
+            else ratings[taskKey] = normalizeRating(val);
             dept.skillEvaluations = { ...evaluations, [worker]: ratings };
             MaintenanceStore.recordSkillEvaluation(dept, worker, taskKey, Object.hasOwn(ratings, taskKey) ? ratings[taskKey] : '');
         })) this.renderWorkers();
@@ -677,7 +678,7 @@
             const asOf = offset === 0 ? today : this.getLocalDateString(monthEnd);
             while (nextChange < changes.length && changes[nextChange].date <= asOf) {
                 const { worker, taskKey, value } = changes[nextChange++];
-                ratings.get(worker)?.set(taskKey, value);
+                ratings.get(worker)?.set(taskKey, normalizeRating(value));
             }
             let total = 0, experienced = 0, qualified = 0;
             for (const [key, info] of allTaskEntries) {
@@ -690,7 +691,7 @@
                     const worked = !!first && first <= asOf;
                     const evaluation = ratings.get(worker).get(key);
                     hasExperience ||= worked;
-                    canWorkAlone ||= evaluation ? ['○', '◯', '〇'].includes(evaluation) : worked;
+                    canWorkAlone ||= evaluation ? evaluation === '○' : worked;
                     if (hasExperience && canWorkAlone) break;
                 }
                 if (hasExperience) experienced++;

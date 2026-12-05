@@ -2301,18 +2301,42 @@ class MaintenanceStore {
         const sameId = value => String(value) === String(id);
         const machine = dept.machines.find(m => sameId(m.id));
         if (!machine) return;
+        const retiredTasks = (dept.tasks || []).filter(task => sameId(task.machineId));
+        const retiredIds = new Set(retiredTasks.map(task => String(task.id)));
+        const findTask = MaintenanceStore.scheduledTaskLookup(dept.tasks);
+        const ambiguousIds = new Set();
         for (const record of [...dept.history, ...(dept.manualGuideDrafts || [])]) {
+            const taskId = String(record.taskId ?? '');
+            const task = taskId && retiredIds.has(taskId) ? findTask(record.taskId, record.machineId) : null;
+            if (record.machineId == null || record.machineId === '') {
+                if (!task) {
+                    if (retiredIds.has(taskId)) ambiguousIds.add(taskId);
+                    continue;
+                }
+                record.machineId = machine.id;
+            }
             if (!sameId(record.machineId)) continue;
+            if (task) {
+                record.taskContent ||= task.content || '定期メンテナンス';
+                if (task.skillKey) record.skillKey = task.skillKey;
+            }
             record.retiredMachineId = machine.id;
             record.machineName = machine.name;
             record.machineModel = machine.model || '';
             record.lineNo ||= machine.lineNo || '';
             record.machineCategory ||= machine.category || '';
         }
-        for (const task of dept.tasks) {
-            if (sameId(task.machineId)) this.freezeTaskContentInHistory(task.id, task.machineId);
+        for (const task of retiredTasks) {
+            if (this.isMaintenanceTaskArchived(task.id, task)) {
+                this.setMaintenanceTaskArchived(task.id, this.getMaintenanceTaskSelection(task.id, machine.id), false);
+            }
+            if (ambiguousIds.has(String(task.id))) {
+                // Keep the former owner in lookups so an unassigned report cannot become another machine's completion.
+                task.deleted = true;
+                task.scheduleCancelled = true;
+            }
         }
-        dept.tasks = dept.tasks.filter(t => !sameId(t.machineId));
+        dept.tasks = dept.tasks.filter(task => !sameId(task.machineId) || ambiguousIds.has(String(task.id)));
         dept.machines = dept.machines.filter(m => !sameId(m.id));
         this.save();
     }
