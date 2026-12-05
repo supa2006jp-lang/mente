@@ -9132,71 +9132,80 @@
         };
     }
 
-    saveShiftPhotoCompareAnimationPageSettings(options = {}) {
+    readShiftPhotoCompareAnimationPageDraft() {
         const state = this._shiftPhotoCompareAnimationState;
-        const row = state?.pages?.[state.pageIndex]?.row || state?.sourceRow || this._shiftPhotoCompareContext?.row;
-        if (!state || !row) {
-            this.showToast?.('このページではグループ設定を保存できません。');
-            return false;
-        }
-        if (state.videoRecording) {
-            this.showToast?.('録画を停止してからグループ・ページ設定を変更してください。');
-            return false;
-        }
-        const groupInput = state.overlay?.querySelector?.('.shift-photo-compare-animation-group-input');
-        const pageInput = state.overlay?.querySelector?.('.shift-photo-compare-animation-page-input');
-        const group = String(groupInput?.value || '').trim();
-        const page = Math.max(1, Math.min(999, Math.round(Number(pageInput?.value) || 1)));
-        if (!group) {
-            groupInput?.focus?.();
-            this.showToast?.('グループ名を入力してください。');
-            return false;
-        }
-        const configuredRows = Array.from(document.querySelectorAll('#shift-notebook-rows .shift-notebook-row'))
-            .filter(candidate => candidate !== row)
-            .map(candidate => this.getShiftPhotoCompareAnimationPageSettings(candidate))
-            .filter(settings => settings.group === group && settings.page > 0);
-        if (configuredRows.some(settings => settings.page === page)) {
-            const usedPages = new Set(configuredRows.map(settings => settings.page));
-            let suggestedPage = 1;
-            while (usedPages.has(suggestedPage) && suggestedPage <= 999) suggestedPage += 1;
-            if (suggestedPage > 999) {
-                this.showToast?.(`${group} には空いているページ番号がありません。`);
-                return false;
-            }
-            if (pageInput) {
-                pageInput.value = String(suggestedPage);
-                pageInput.focus?.();
-                pageInput.select?.();
-            }
-            this.showToast?.(`${group} の ${page}P は登録済みです。空いている ${suggestedPage}P を入力しました。`);
-            this.updateShiftPhotoCompareAnimationSaveState();
-            return false;
-        }
-        row.dataset.shiftPhotoAnimationGroup = group;
-        row.dataset.shiftPhotoAnimationPage = String(page);
-        if (groupInput) groupInput.value = group;
-        if (pageInput) pageInput.value = String(page);
-        const activePage = state.pages?.[state.pageIndex];
-        if (activePage?.row === row) {
-            activePage.group = group;
-            activePage.page = page;
-        }
-        const pageCount = this.rebuildShiftPhotoCompareAnimationPages();
-        this.updateShiftPhotoCompareAnimationCounter();
-        this.autoSaveShiftNotebook?.(true);
-        this.updateShiftPhotoCompareAnimationSaveState();
-        if (!options.silent) this.showToast?.(`${group} / ${page}P を保存しました。${pageCount}ページを再生対象にしました。`);
-        return true;
+        const activePage = state?.pages?.[state.pageIndex];
+        if (!activePage) return null;
+        const group = state.overlay.querySelector('.shift-photo-compare-animation-group-input')?.value ?? '';
+        const page = state.overlay.querySelector('.shift-photo-compare-animation-page-input')?.value ?? '1';
+        return group === (activePage.group || '') && page === String(activePage.page || 1) ? null : { group, page };
     }
 
     hasShiftPhotoCompareAnimationPageSettingChanges() {
         const state = this._shiftPhotoCompareAnimationState;
-        const page = state?.pages?.[state.pageIndex];
-        if (!state || !page) return false;
-        const group = String(state.overlay?.querySelector?.('.shift-photo-compare-animation-group-input')?.value || '').trim();
-        const pageNumber = Math.max(1, Math.min(999, Math.round(Number(state.overlay?.querySelector?.('.shift-photo-compare-animation-page-input')?.value) || 1)));
-        return group !== String(page.group || '').trim() || pageNumber !== Math.max(1, Number(page.page) || 1);
+        return !!this.readShiftPhotoCompareAnimationPageDraft()
+            || !!state?.pages?.some((page, index) => index !== state.pageIndex && page.settingsDraft);
+    }
+
+    validateShiftPhotoCompareAnimationPageSettings() {
+        const state = this._shiftPhotoCompareAnimationState;
+        const activePage = state.pages[state.pageIndex];
+        activePage.settingsDraft = this.readShiftPhotoCompareAnimationPageDraft();
+        const changes = state.pages.filter(item => item.settingsDraft).map(item => ({
+            item, group: item.settingsDraft.group.trim(),
+            page: Math.max(1, Math.min(999, Math.round(Number(item.settingsDraft.page) || 1)))
+        }));
+        const proposed = new Map(changes.map(change => [change.item.row, change]));
+        const rows = Array.from(document.querySelectorAll('#shift-notebook-rows .shift-notebook-row'));
+        for (const { item, group, page } of changes) {
+            const used = new Set(rows.filter(row => row !== item.row)
+                .map(row => proposed.get(row) || this.getShiftPhotoCompareAnimationPageSettings(row))
+                .filter(settings => settings.group === group && settings.page > 0).map(settings => settings.page));
+            if (item.row && group && !used.has(page)) continue;
+            if (item !== activePage) this.activateShiftPhotoCompareAnimationPage(state.pages.indexOf(item));
+            if (!item.row || !group) {
+                state.overlay.querySelector('.shift-photo-compare-animation-group-input')?.focus();
+                this.showToast?.(item.row ? 'グループ名を入力してください。' : 'このページではグループ設定を保存できません。');
+                return null;
+            }
+            let suggested = 1;
+            while (suggested <= 999 && used.has(suggested)) suggested++;
+            if (suggested > 999) {
+                this.showToast?.(`${group} には空いているページ番号がありません。`);
+            } else {
+                const input = state.overlay.querySelector('.shift-photo-compare-animation-page-input');
+                input.value = String(suggested);
+                input.focus();
+                input.select();
+                this.showToast?.(`${group} の ${page}P は登録済みです。空いている ${suggested}P を入力しました。`);
+                this.updateShiftPhotoCompareAnimationSaveState();
+            }
+            return null;
+        }
+        return changes;
+    }
+
+    saveShiftPhotoCompareAnimationPageSettings(options = {}) {
+        const state = this._shiftPhotoCompareAnimationState;
+        if (!state || state.videoRecording) return false;
+        const changes = options.changes || this.validateShiftPhotoCompareAnimationPageSettings();
+        if (!changes) return false;
+        const activePage = state.pages[state.pageIndex];
+        for (const { item, group, page } of changes) {
+            item.row.dataset.shiftPhotoAnimationGroup = group;
+            item.row.dataset.shiftPhotoAnimationPage = String(page);
+            item.group = group;
+            item.page = page;
+            delete item.settingsDraft;
+        }
+        state.overlay.querySelector('.shift-photo-compare-animation-group-input').value = activePage.group || '';
+        state.overlay.querySelector('.shift-photo-compare-animation-page-input').value = String(activePage.page || 1);
+        const pageCount = this.rebuildShiftPhotoCompareAnimationPages();
+        this.updateShiftPhotoCompareAnimationCounter();
+        this.autoSaveShiftNotebook?.(true);
+        this.updateShiftPhotoCompareAnimationSaveState();
+        if (!options.silent) this.showToast?.(`グループ・ページ設定を保存しました。${pageCount}ページを再生対象にしました。`);
+        return true;
     }
 
     hasShiftPhotoCompareAnimationUnsavedChanges() {
@@ -9301,8 +9310,10 @@
             button.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i><span>保存中</span>';
         }
         try {
-            if (pageChanged && !this.saveShiftPhotoCompareAnimationPageSettings({ silent: true })) return false;
+            const pageChanges = pageChanged ? this.validateShiftPhotoCompareAnimationPageSettings() : [];
+            if (!pageChanges) return false;
             if (timelineChanged && !this.saveShiftPhotoCompareAnimationTimelineChanges({ silent: true })) return false;
+            if (pageChanges.length) this.saveShiftPhotoCompareAnimationPageSettings({ silent: true, changes: pageChanges });
             const editor = document.getElementById('shift-photo-compare-overlay');
             if (editor && this._shiftPhotoCompareContext) {
                 const saved = await this.saveShiftPhotoCompare();
@@ -9343,6 +9354,7 @@
         if (activePage) {
             activePage.group = '';
             activePage.page = 0;
+            delete activePage.settingsDraft;
         }
         const groupInput = state.overlay?.querySelector?.('.shift-photo-compare-animation-group-input');
         const pageInput = state.overlay?.querySelector?.('.shift-photo-compare-animation-page-input');
@@ -9388,6 +9400,7 @@
             })
             .filter(Boolean);
         if (!pages.includes(activePage)) pages.push(activePage);
+        previousPages.filter(page => page.settingsDraft && !pages.includes(page)).forEach(page => pages.push(page));
         pages.sort((left, right) => (left.page || 9999) - (right.page || 9999));
         state.pages = pages;
         state.pageIndex = Math.max(0, pages.indexOf(activePage));
@@ -14543,6 +14556,17 @@
             roundTripReleased: '',
             keyHandler
         };
+        const state = this._shiftPhotoCompareAnimationState;
+        const fitStage = () => {
+            if (this._shiftPhotoCompareAnimationState === state) this.fitShiftPhotoCompareAnimationGrid(animationOverlay);
+        };
+        if (typeof ResizeObserver === 'function') {
+            state.stageResizeObserver = new ResizeObserver(fitStage);
+            state.stageResizeObserver.observe(animationOverlay.querySelector('.shift-photo-compare-animation-stage'));
+        } else {
+            state.stageResizeHandler = fitStage;
+            window.addEventListener('resize', fitStage);
+        }
         this.setShiftPhotoCompareAnimationTimelineZoom(localStorage.getItem('shiftPhotoCompareAnimationTimelineZoom') || 'normal');
         this.saveShiftPhotoCompareAnimationTimelineBackup(pages);
         Promise.resolve(store.save()).catch(() => {});
@@ -14826,6 +14850,8 @@
         const page = state?.pages?.[pageIndex];
         const stage = state?.overlay?.querySelector?.('.shift-photo-compare-animation-stage');
         if (!state || !page || !stage) return false;
+        const previousPage = state.pages[state.pageIndex];
+        if (previousPage) previousPage.settingsDraft = this.readShiftPhotoCompareAnimationPageDraft();
         this.cancelShiftPhotoCompareAnimationOcrRegionSelection();
         if (state.pageIndex !== pageIndex) this.closeShiftPhotoCompareImageOcrSpeechDialog?.();
         (state.marks || []).forEach(item => this.cancelShiftPhotoCompareAnimationRoundTripAnimation(item.mark));
@@ -14839,20 +14865,17 @@
         state.steps = page.steps;
         state.index = -1;
         state.roundTripReleased = '';
-        const savedScale = Number(page.grid.dataset.animationScale);
-        const hasSavedScale = Number.isFinite(savedScale) && savedScale > 0;
         const avatars = Array.from(stage.children).filter(child => child.classList.contains('shift-photo-compare-speech-avatar'));
         state.fullscreenOcrRegionSelection?.reset?.();
         stage.replaceChildren(page.grid, ...avatars);
         if (state.fullscreenOcrRegionSelection) stage.appendChild(state.fullscreenOcrRegionSelection.box);
         this.hydrateShiftPhotoCompareVideoMarks(page.grid);
         this.refreshShiftPhotoCompareAnimationPolylineArrows(page.grid);
-        page.grid.style.transform = hasSavedScale ? `scale(${savedScale})` : '';
-        page.grid.style.transformOrigin = hasSavedScale ? 'center center' : '';
+        this.fitShiftPhotoCompareAnimationGrid(state.overlay);
         const groupInput = state.overlay.querySelector('.shift-photo-compare-animation-group-input');
         const pageInput = state.overlay.querySelector('.shift-photo-compare-animation-page-input');
-        if (groupInput) groupInput.value = page.group || '';
-        if (pageInput) pageInput.value = String(page.page || pageIndex + 1);
+        if (groupInput) groupInput.value = page.settingsDraft?.group ?? (page.group || '');
+        if (pageInput) pageInput.value = page.settingsDraft?.page ?? String(page.page || 1);
         this.updateShiftPhotoCompareAnimationSaveState();
         this.cleanShiftPhotoCompareAnimationPlaybackChrome(page.grid);
         page.grid.querySelectorAll('.shift-photo-compare-mark').forEach(mark => {
@@ -14874,16 +14897,12 @@
         this.renderShiftPhotoCompareAnimationTimeline();
         this.updateShiftPhotoCompareAnimationAudioStorageSummary();
         requestAnimationFrame(() => {
+            if (this._shiftPhotoCompareAnimationState !== state || state.grid !== page.grid) return;
             this.refreshShiftPhotoCompareAnimationPolylineArrows(page.grid);
             this.refreshShiftPhotoCompareTextLayout(page.grid);
             this.syncShiftPhotoCompareAnimationLinkedEndpointLayouts(page);
             this.pinShiftPhotoCompareAnimationRegionLayouts(page.grid);
-            if (hasSavedScale) {
-                page.grid.style.transform = `scale(${savedScale})`;
-                page.grid.style.transformOrigin = 'center center';
-            } else {
-                this.fitShiftPhotoCompareAnimationGrid(state.overlay);
-            }
+            this.fitShiftPhotoCompareAnimationGrid(state.overlay);
         });
         return true;
     }
@@ -15451,6 +15470,8 @@
         state.marks?.forEach(item => this.cancelShiftPhotoCompareAnimationRoundTripAnimation(item?.mark));
         clearTimeout(state.presentationExitTimer);
         if (state.keyHandler) document.removeEventListener('keydown', state.keyHandler);
+        state.stageResizeObserver?.disconnect();
+        if (state.stageResizeHandler) window.removeEventListener('resize', state.stageResizeHandler);
         if (state.presentationFullscreenHandler) document.removeEventListener('fullscreenchange', state.presentationFullscreenHandler);
         const fullscreenExit = document.fullscreenElement === state.overlay && document.exitFullscreen
             ? document.exitFullscreen().catch(() => {})
@@ -40193,7 +40214,6 @@
             .forEach(mark => this.fitShiftPhotoCompareRegionComment(mark));
         created.filter(mark => mark.dataset.mode === 'polyline')
             .forEach(mark => this.syncShiftPhotoCompareRegionCommentsForPolyline(mark));
-        this.setupShiftPhotoCompareResponsiveImageMarks(layer);
         if (wrap.classList.contains('shift-photo-compare-global-layer')) this.syncShiftPhotoCompareGlobalMarks(wrap);
         else this.syncShiftPhotoCompareMarks(wrap);
         this.setShiftPhotoCompareMarkModeDirect('move');
@@ -40432,23 +40452,28 @@
     }
 
     copySelectedShiftPhotoCompareMark() {
-        const selected = this.getShiftPhotoCompareSelectedMarks().filter(mark => document.contains(mark));
+        const selected = this.getShiftPhotoCompareSelectedMarks()
+            .map(mark => mark.dataset.animationGhost === '1' ? this.getShiftPhotoCompareAnimationSourceForGhost(mark) : mark)
+            .filter(mark => mark && document.contains(mark));
         const sourceSet = new Set(selected);
         selected.forEach(mark => {
             if (mark.dataset.mode !== 'polyline') return;
-            const linkId = mark.dataset.regionCommentLinkId || '';
-            const wrap = mark.closest('.shift-photo-compare-image-wrap, .shift-photo-compare-global-layer');
-            if (!linkId || !wrap) return;
-            wrap.querySelectorAll('.shift-photo-compare-mark.boxedText[data-region-comment="1"]')
-                .forEach(comment => {
-                    if (comment.dataset.regionCommentLinkId === linkId && document.contains(comment)) {
-                        sourceSet.add(comment);
-                    }
-                });
+            this.getShiftPhotoCompareLinkedRegionComments(mark).forEach(comment => sourceSet.add(comment));
         });
         const sources = Array.from(sourceSet);
-        const source = sources[0];
-        if (!source) return;
+        if (!sources.length) return;
+        const positions = sources.map(mark => ({
+            mode: mark.dataset.mode, x: parseFloat(mark.style.left), y: parseFloat(mark.style.top),
+            points: this.parseShiftPhotoCompareFreehandPoints(mark.dataset.points)
+        }));
+        const bounds = this.getShiftPhotoCompareTemplateBounds(positions);
+        const step = positions.every(mark => this.isShiftPhotoComparePointPathMode(mark.mode)) ? 2 : 4;
+        const offset = (min, max) => {
+            const remaining = 100 - max;
+            return remaining >= step || remaining >= min ? Math.min(step, remaining) : -Math.min(step, min);
+        };
+        const dx = offset(bounds.minX, bounds.maxX);
+        const dy = offset(bounds.minY, bounds.maxY);
         this.pushShiftPhotoCompareUndo();
         const copies = [];
         const copyPairIds = new Map();
@@ -40462,7 +40487,9 @@
             const layer = item.closest('.shift-photo-compare-mark-layer, .shift-photo-compare-global-layer');
             const wrap = item.closest('.shift-photo-compare-image-wrap') || item.closest('.shift-photo-compare-global-layer');
             if (!layer || !wrap) return;
-            const copy = item.cloneNode(true);
+            const copy = this.copyShiftPhotoCompareFormStateToClone(item, item.cloneNode(true));
+            delete copy.dataset.animationId;
+            copy.querySelectorAll('.shift-photo-compare-animation-end-order-badge').forEach(badge => badge.remove());
             copy.classList.remove('selected');
             copy.classList.remove('locked');
             copy.dataset.locked = '0';
@@ -40486,13 +40513,12 @@
                 copy.dataset.regionCommentLinkId = copiedRegionCommentLinkIds.get(regionCommentLinkId);
             }
             if (!this.isShiftPhotoComparePointPathMode(copy.dataset.mode)) {
-                const left = Math.max(0, Math.min(100, (parseFloat(copy.style.left) || 0) + 4));
-                const top = Math.max(0, Math.min(100, (parseFloat(copy.style.top) || 0) + 4));
-                copy.style.left = `${left}%`;
-                copy.style.top = `${top}%`;
+                copy.style.left = `${(parseFloat(copy.style.left) || 0) + dx}%`;
+                copy.style.top = `${(parseFloat(copy.style.top) || 0) + dy}%`;
+                this.translateShiftPhotoCompareRegionCommentAnchor(copy, dx, dy);
             } else {
                 const points = this.parseShiftPhotoCompareFreehandPoints(copy.dataset.points || '[]')
-                    .map(point => ({ x: Math.max(0, Math.min(100, point.x + 2)), y: Math.max(0, Math.min(100, point.y + 2)) }));
+                    .map(point => ({ x: point.x + dx, y: point.y + dy }));
                 this.updateShiftPhotoCompareFreehandMark(copy, points);
             }
             layer.appendChild(copy);
@@ -40709,18 +40735,32 @@
             this.copyShiftPhotoCompareAllVisibleImagesToClipboard();
             return;
         }
-        const selectedWrap = this._shiftPhotoCompareSelectedMark?.closest?.('.shift-photo-compare-image-wrap');
-        const firstWrap = document.querySelector('.shift-photo-compare-image-wrap');
-        this.copyShiftPhotoCompareVisibleImageToClipboard(selectedWrap || firstWrap);
+        return this.copyCurrentShiftPhotoCompareVisibleImageFromMini();
     }
 
     copyCurrentShiftPhotoCompareVisibleImageFromMini() {
-        const selectedWrap = this._shiftPhotoCompareSelectedMark?.closest?.('.shift-photo-compare-image-wrap');
-        const firstSelectedWrap = this.getShiftPhotoCompareSelectedMarks()
-            .map(mark => mark.closest?.('.shift-photo-compare-image-wrap'))
-            .find(wrap => wrap && document.contains(wrap));
-        const firstWrap = document.querySelector('.shift-photo-compare-image-wrap');
-        this.copyShiftPhotoCompareVisibleImageToClipboard(selectedWrap || firstSelectedWrap || firstWrap);
+        const grid = document.querySelector('#shift-photo-compare-overlay .shift-photo-compare-grid');
+        const wraps = Array.from(grid?.querySelectorAll('.shift-photo-compare-image-wrap') || []);
+        const photos = this._shiftPhotoCompareContext?.photos;
+        const selected = new Set([this._shiftPhotoCompareSelectedMark, ...this.getShiftPhotoCompareSelectedMarks()]
+            .filter(mark => mark && grid?.contains(mark)));
+        for (const mark of selected) {
+            const local = mark.closest('.shift-photo-compare-image-wrap');
+            if (local) return this.copyShiftPhotoCompareVisibleImageToClipboard(local);
+            const anchor = mark.dataset.mosaicPhotoIndex ?? mark.dataset.anchorPhotoIndex;
+            const anchored = wraps.find(wrap => String(photos?.[wrap.dataset.photoIndex]?.index ?? wrap.dataset.photoIndex) === anchor);
+            if (anchored) return this.copyShiftPhotoCompareVisibleImageToClipboard(anchored);
+            const bounds = this.getShiftPhotoCompareClipboardMarkBounds(mark);
+            if (!bounds) continue;
+            const x = (bounds.left + bounds.right) / 2;
+            const y = (bounds.top + bounds.bottom) / 2;
+            const target = wraps.find(wrap => {
+                const rect = this.getShiftPhotoCompareDisplayImageRect(wrap);
+                return rect && x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
+            });
+            if (target) return this.copyShiftPhotoCompareVisibleImageToClipboard(target);
+        }
+        return this.copyShiftPhotoCompareVisibleImageToClipboard(selected.size && wraps.length > 1 ? null : wraps[0]);
     }
 
     async copyShiftPhotoCompareVisibleImageToClipboard(wrap = null) {

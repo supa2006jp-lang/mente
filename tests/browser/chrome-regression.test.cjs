@@ -9058,6 +9058,22 @@ test('photo comparison: mask history, attachment versions, video posters and pai
         add('pairs', ['対応前 ポンプA', '対応前 ポンプB', '対応後 ポンプB', '対応後 ポンプA'].map(caption => photo(caption)));
         add('roles', [photo('施工前 配管'), photo('前面カバー')]);
         add('memo', [photo('点検箇所')]);
+        const circle = { mode: 'circle', x: 35, y: 42, size: 50, color: '#ec0067' };
+        const wide = () => ({ ...photo('横写真', 960, 420), marks: [circle] });
+        add('template-mask', [wide(), photo('縦写真', 320, 720)]);
+        add('copy-photo', [wide(), photo('縦写真', 320, 720)]);
+        add('motion-copy', [{ ...photo('終点'), marks: [circle] }]);
+        for (const end of [55, 100]) {
+            const groupId = 'grp-' + end;
+            add('line-' + end, [{ ...photo('折れ線と丸'), marks: [
+                { mode: 'polyline', points: [{ x: end - 25, y: 40 }, { x: end, y: 40 }], size: 36, groupId },
+                { ...circle, x: end, y: 40, groupId }
+            ] }]);
+        }
+        for (const number of [1, 2]) {
+            rows.push({ id: 'scene-' + number, text: '手順' + number, photos: [photo('手順' + number)],
+                animationGroup: '点検手順', animationPage: number });
+        }
         store.activeData.shiftNotebooks[day] = { early: { rows } };
         await store.save();
         await app.openShiftNotebookModal(day, 'early');
@@ -9207,6 +9223,158 @@ test('photo comparison: mask history, attachment versions, video posters and pai
             return [initial, edited, previous, returned, roleUndone, reopened.querySelector('.shift-photo-compare-caption-input').value];
         }), [['点検箇所', '通常'], ['対応後 点検箇所AB', '対応後'], ['点検箇所', '通常'], ['対応後 点検箇所AB', '対応後'],
             ['点検箇所AB', '通常'], '対応後 点検箇所AB']);
+    });
+
+    await t.test('placing a template on one photo preserves the mask pixels on its neighbor through resize and reopen', async () => {
+        await resize(1440, 900);
+        assert.deepEqual(await run(async () => {
+            const f = compareRepair, g = await f.open('template-mask');
+            await f.mask(1, false, [.61, .55, .86, .72]);
+            const wrap = g.querySelector('.shift-photo-compare-image-wrap');
+            app.selectShiftPhotoCompareMark(wrap.querySelector('.circle'));
+            const prompt = window.prompt;
+            try { window.prompt = () => '丸印'; app.saveSelectedShiftPhotoCompareMarkTemplate(); }
+            finally { window.prompt = prompt; }
+            const r = wrap.getBoundingClientRect(), point = { clientX: r.x + r.width * .56, clientY: r.y + r.height * .6 };
+            app.openShiftPhotoCompareMarkTemplateMenu(new MouseEvent('contextmenu', point), wrap, point);
+            document.querySelector('.mark-template-menu [data-action="place-template"]').click();
+            await f.settle();
+            return [wrap.querySelectorAll('.shift-photo-compare-mark.circle').length, await f.posterPixels()];
+        }), [2, [320, 720, 160, 0]]);
+        await resize(425, 850);
+        assert.deepEqual(await run(async () => {
+            const f = compareRepair; await f.settle();
+            const before = await f.posterPixels(); await f.open('template-mask');
+            return [before, await f.posterPixels()];
+        }), [[320, 720, 160, 0], [320, 720, 160, 0]]);
+        await resize(1440, 900);
+    });
+
+    await t.test('copying a global mark’s photo and repeating the copy both emit the selected portrait PNG', async () => {
+        assert.deepEqual(await run(async () => {
+            const f = compareRepair, g = await f.open('copy-photo');
+            await f.mask(1, true, [.61, .55, .86, .72]);
+            const mark = g.querySelector('.shift-photo-compare-global-layer .mosaic');
+            app.selectShiftPhotoCompareMark(mark);
+            const descriptor = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+            const sizes = [];
+            Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { write: async items => {
+                const bitmap = await createImageBitmap(await items[0].getType('image/png'));
+                sizes.push([bitmap.width, bitmap.height]); bitmap.close();
+            } } });
+            try {
+                document.querySelector('button[onclick*="copyCurrentShiftPhotoCompareVisibleImageFromMini"]').click();
+                const deadline = performance.now() + 6000;
+                while (!sizes.length && performance.now() < deadline) await f.settle();
+                await app.repeatShiftPhotoCompareLastCopy();
+                return [mark.dataset.mosaicPhotoIndex, sizes];
+            } finally {
+                if (descriptor) Object.defineProperty(navigator, 'clipboard', descriptor);
+                else delete navigator.clipboard;
+            }
+        }), ['1', [[320, 720], [320, 720]]]);
+    });
+
+    await t.test('editing a duplicated motion endpoint only updates the duplicate after reopening', async () => {
+        assert.deepEqual(await run(async () => {
+            const f = compareRepair, g = await f.open('motion-copy');
+            const sources = root => [...root.querySelectorAll('.shift-photo-compare-mark.circle:not([data-animation-ghost="1"])')];
+            const setEnd = (mark, x) => {
+                app.selectShiftPhotoCompareMark(mark);
+                app.startShiftPhotoCompareAnimationEndpointEdit(mark);
+                const ghost = app.getShiftPhotoCompareAnimationGhostFor(mark);
+                ghost.style.left = x + '%'; ghost.style.top = '60%';
+                app.selectShiftPhotoCompareMark(ghost);
+                document.querySelector('.shift-photo-compare-animation-end-save-btn').click();
+            };
+            const original = sources(g)[0]; setEnd(original, 62);
+            app.selectShiftPhotoCompareMark(original);
+            document.querySelector('button[onclick*="copySelectedShiftPhotoCompareMark();"]').click();
+            const copy = sources(g)[1]; setEnd(copy, 82);
+            const unique = original.dataset.animationId !== copy.dataset.animationId;
+            const reopened = await f.open('motion-copy');
+            return [unique, sources(reopened).map(mark => Number(mark.dataset.animationEndX))];
+        }), [true, [62, 82]]);
+    });
+
+    await t.test('a duplicated group preserves contact points and line length, including at the photo edge', async () => {
+        const groups = await run(async () => {
+            const f = compareRepair, result = [];
+            for (const end of [55, 100]) {
+                const g = await f.open('line-' + end);
+                app.selectShiftPhotoCompareMark(g.querySelector('.circle'));
+                document.querySelector('button[onclick*="copySelectedShiftPhotoCompareMark();"]').click();
+                const reopened = await f.open('line-' + end);
+                const circles = [...reopened.querySelectorAll('.shift-photo-compare-mark.circle')];
+                const lines = [...reopened.querySelectorAll('.shift-photo-compare-mark.polyline')];
+                result.push(circles.map((mark, i) => {
+                    const [a, b] = JSON.parse(lines[i].dataset.points);
+                    return { x: parseFloat(mark.style.left), y: parseFloat(mark.style.top),
+                        end: [b.x, b.y], length: b.x - a.x, group: mark.dataset.groupId === lines[i].dataset.groupId };
+                }));
+            }
+            return result;
+        });
+        for (const [original, copy] of groups) {
+            assert.deepEqual(copy.end, [copy.x, copy.y]);
+            assert.notEqual(copy.x, original.x);
+            assert.equal(copy.length, original.length);
+            assert.ok(copy.group && copy.x <= 100 && copy.x >= 0);
+        }
+    });
+
+    await t.test('animation fits the active and revisited pages after shrinking and enlarging the viewport', async () => {
+        await run(async () => {
+            const f = compareRepair; await f.open('scene-1');
+            document.querySelector('.shift-photo-compare-animation-play-btn').click();
+            await f.settle(); app.activateShiftPhotoCompareAnimationPage(1); await f.settle();
+        });
+        const fits = () => run(async () => {
+            await compareRepair.settle();
+            const s = app._shiftPhotoCompareAnimationState;
+            const stage = s.overlay.querySelector('.shift-photo-compare-animation-stage').getBoundingClientRect();
+            const g = s.grid.getBoundingClientRect();
+            return g.width > 0 && g.left >= stage.left - 1 && g.right <= stage.right + 1
+                && g.top >= stage.top - 1 && g.bottom <= stage.bottom + 1 && g.width >= stage.width * .9;
+        });
+        await resize(425, 850); assert.ok(await fits());
+        await run(() => app.activateShiftPhotoCompareAnimationPage(0)); assert.ok(await fits());
+        await resize(1440, 900); assert.ok(await fits());
+        await run(() => app.closeShiftPhotoCompareAnimation());
+    });
+
+    await t.test('page drafts survive navigation and a single Save All persists both edited pages', async () => {
+        const changes = await run(async () => {
+            const f = compareRepair; await f.open('scene-1');
+            document.querySelector('.shift-photo-compare-animation-play-btn').click(); await f.settle();
+            const state = app._shiftPhotoCompareAnimationState, overlay = state.overlay;
+            const group = overlay.querySelector('.shift-photo-compare-animation-group-input');
+            const page = overlay.querySelector('.shift-photo-compare-animation-page-input');
+            const edit = (field, value) => {
+                field.value = value; field.dispatchEvent(new Event('input', { bubbles: true }));
+            };
+            const navigate = async (title, to) => {
+                for (let i = 0; i < 5 && state.pageIndex !== to; i++) {
+                    overlay.querySelector('button[title="' + title + '"]').click(); await f.settle();
+                }
+                if (state.pageIndex !== to) throw Error('Page navigation failed');
+            };
+            edit(group, '再点検'); edit(page, '2');
+            await navigate('次へ', 1);
+            const pendingOnOtherPage = app.hasShiftPhotoCompareAnimationPageSettingChanges();
+            edit(group, '再点検'); edit(page, '1');
+            await navigate('前へ', 0);
+            const restored = [group.value, page.value];
+            const saved = await app.saveAllShiftPhotoCompareAnimationChanges();
+            const clean = !app.hasShiftPhotoCompareAnimationUnsavedChanges();
+            app.closeShiftPhotoCompareAnimation(); await app.closeShiftPhotoCompare();
+            return [pendingOnOtherPage, restored, saved, clean];
+        });
+        assert.deepEqual(changes, [true, ['再点検', '2'], true, true]);
+        await reloadApp(page, 'saved group settings from both pages');
+        assert.deepEqual(await run(() => store.activeData.shiftNotebooks[app.getLocalDateString()].early.rows
+            .filter(row => row.id.startsWith('scene-')).map(row => [row.animationGroup, row.animationPage])),
+        [['再点検', 2], ['再点検', 1]]);
     });
 });
 
