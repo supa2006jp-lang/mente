@@ -816,14 +816,7 @@
                         </select>
                     </div>
 
-                    <div class="form-group">
-                        <label for="s-photos">添付資料 (写真・登録動画)</label>
-                        <div class="attachment-input-actions">
-                            <input type="file" id="s-photos" accept="image/*" multiple>
-                            <button type="button" class="secondary-btn registered-video-attach-btn" onclick="app.openRegisteredVideoAttachmentPicker('history', 's-photo-previews')"><i class="fa-solid fa-video"></i> 登録動画</button>
-                        </div>
-                        <div id="s-photo-previews" style="display:flex; flex-wrap:wrap; gap:8px;"></div>
-                    </div>
+                    ${this.getHistoryAttachmentFields('s')}
 
                     <div style="margin-top: 24px; border-top: 2px solid #94a3b8; padding-top: 16px;">
                         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
@@ -2042,6 +2035,7 @@
                         <div id="s-parts-container" style="display:flex; flex-direction:column; gap:8px;"></div>
                         <div id="c-previous-parts" class="workspace-toolbar hidden"></div>
                     </div>
+                    ${this.getHistoryAttachmentFields('c')}
                 </form>
             `;
 
@@ -2138,7 +2132,7 @@
         if (saveBtn) saveBtn.onclick = () => this.saveModalData(type);
         
         // Photo listener for modals
-        if (type === 'sudden' || type === 'edit-history') {
+        if (['sudden', 'edit-history', 'complete'].includes(type)) {
             this.setupHistoryPhotoInput(type);
         } else if (type === 'machine' || type === 'part-master') {
             const isPart = (type === 'part-master');
@@ -2146,18 +2140,7 @@
             const photoHidden = document.getElementById(isPart ? 'pm-photo-base64' : 'f-machine-photo-base64');
             const preview = document.getElementById(isPart ? 'pm-photo-preview' : 'f-machine-photo-preview');
             if (photoInput && photoHidden && preview) {
-                photoInput.addEventListener('change', async (e) => {
-                    const file = e.target.files[0];
-                    if (file) {
-                        const base64 = await MaintenanceStore.resizeImage(file, 400); // Small square profile
-                        photoHidden.value = base64;
-                        preview.innerHTML = `<img src="${base64}" style="width:100%; height:100%; object-fit:cover;">`;
-                        const rotateBtn = photoInput.parentElement.querySelector('.f-rotate-btn');
-                        if (rotateBtn) rotateBtn.style.display = 'inline-block';
-                        const deleteBtn = photoInput.parentElement.querySelector('.f-delete-photo-btn');
-                        if (deleteBtn) deleteBtn.style.display = 'inline-block';
-                    }
-                });
+                this.bindProfilePhotoField(photoInput, photoHidden, preview);
             }
         }
 
@@ -2206,13 +2189,75 @@
         });
     }
 
+    bindProfilePhotoField(input, hidden, preview) {
+        const form = input.form;
+        const status = document.createElement('small');
+        status.setAttribute('role', 'status');
+        const discard = document.createElement('button');
+        discard.type = 'button'; discard.className = 'secondary-btn'; discard.textContent = '写真の選択を取り消す';
+        discard.hidden = true;
+        input.after(status, discard);
+        const rotate = input.parentElement.querySelector('.f-rotate-btn');
+        const remove = input.parentElement.querySelector('.f-delete-photo-btn');
+        input.cancelPhotoRead = () => {
+            delete form.pendingProfilePhoto;
+            input.setCustomValidity('');
+            input.value = '';
+            status.textContent = '';
+            discard.hidden = true;
+            rotate.disabled = false;
+        };
+        discard.onclick = input.cancelPhotoRead;
+        hidden.readPhoto = read => {
+            const version = this._modalSnapshotVersion;
+            const current = () => form.pendingProfilePhoto === pending && this._modalSnapshotVersion === version;
+            input.setCustomValidity('');
+            status.textContent = '写真を読み込んでいます…'; discard.hidden = true; rotate.disabled = true;
+            const pending = Promise.resolve().then(read).then(src => {
+                if (!current()) return;
+                hidden.value = src;
+                preview.innerHTML = `<img src="${this.escapeHtml(src)}" style="width:100%; height:100%; object-fit:cover;">`;
+                rotate.style.display = remove.style.display = 'inline-block';
+                status.textContent = '';
+                hidden.dispatchEvent(new Event('input', { bubbles: true }));
+            }).catch(() => {
+                if (!current()) return;
+                status.textContent = '写真を読み込めませんでした。選び直すか、写真の選択を取り消してください。';
+                input.setCustomValidity(status.textContent);
+                discard.hidden = false;
+            }).finally(() => {
+                if (form.pendingProfilePhoto !== pending) return;
+                delete form.pendingProfilePhoto;
+                rotate.disabled = false;
+            });
+            form.pendingProfilePhoto = pending;
+            return pending;
+        };
+        input.applyProfilePhoto = src => hidden.readPhoto(() => src);
+        input.addEventListener('change', () => {
+            const file = input.files[0];
+            if (file) hidden.readPhoto(() => MaintenanceStore.resizeImage(file, 400));
+        });
+    }
+
+    getHistoryAttachmentFields(prefix) {
+        return `<div class="form-group">
+            <label for="${prefix}-photos">添付資料 (写真・登録動画)</label>
+            <div class="attachment-input-actions">
+                <input type="file" id="${prefix}-photos" accept="image/*" multiple>
+                <button type="button" class="secondary-btn registered-video-attach-btn" onclick="app.openRegisteredVideoAttachmentPicker('history', '${prefix}-photo-previews')"><i class="fa-solid fa-video"></i> 登録動画</button>
+            </div>
+            <div id="${prefix}-photo-previews" style="display:flex; flex-wrap:wrap; gap:8px;"></div>
+        </div>`;
+    }
+
     setupHistoryPhotoInput(type) {
-        const isSudden = type === 'sudden';
-        const photoInput = document.getElementById(isSudden ? 's-photos' : 'e-photos');
-        const preview = document.getElementById(isSudden ? 's-photo-previews' : 'e-photo-previews');
+        const prefix = { sudden: 's', 'edit-history': 'e', complete: 'c' }[type];
+        const photoInput = document.getElementById(prefix + '-photos');
+        const preview = document.getElementById(prefix + '-photo-previews');
         if (!photoInput || !preview || photoInput.dataset.historyPhotoReady === '1') return;
 
-        if (isSudden) {
+        if (type !== 'edit-history') {
             this._tempPhotos = [];
             preview.innerHTML = '';
         }
@@ -3023,6 +3068,7 @@
         const hiddenInput = document.getElementById(hiddenInputId);
         const preview = document.getElementById(previewContainerId);
         if (!hiddenInput || !hiddenInput.value) return;
+        if (hiddenInput.readPhoto) return hiddenInput.readPhoto(() => MaintenanceStore.rotateImageBase64(hiddenInput.value, 90));
         
         try {
             const rotated = await MaintenanceStore.rotateImageBase64(hiddenInput.value, 90);
@@ -3040,6 +3086,7 @@
         if (!hiddenInput || !preview) return;
         if (hiddenInput.value && !confirm('登録画像を削除しますか？\n保存するまでは確定されません。')) return;
 
+        fileInput?.cancelPhotoRead?.();
         hiddenInput.value = '';
         if (fileInput) fileInput.value = '';
         preview.innerHTML = '<i class="fa-solid fa-camera" style="font-size:1.5rem; color:#cbd5e1;"></i>';
@@ -4429,6 +4476,11 @@
         let stockCorrectionField;
         try {
             const form = document.getElementById(`${type}-form`);
+            const photoVersion = this._modalSnapshotVersion;
+            while (form?.pendingProfilePhoto) {
+                await form.pendingProfilePhoto;
+                if (photoVersion !== this._modalSnapshotVersion) return;
+            }
             const pendingPhotos = form?.querySelector?.('input[data-history-photo-ready="1"]')?.pendingHistoryPhotos;
             if (pendingPhotos) {
                 const version = this._modalSnapshotVersion;
@@ -4756,6 +4808,7 @@
                     workTime,
                     workers,
                     replacedParts,
+                    photos: this.getHistoryPhotosForSave(),
                     isSingleMaintenance: scheduledPeriodDays === 0,
                     isSudden: false,
                     isDokatei: false,

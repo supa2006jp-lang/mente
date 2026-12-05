@@ -2690,7 +2690,7 @@
         }
         openRegisteredVideoAttachmentPicker(kind = '', target = null) {
             document.getElementById('registered-video-attachment-picker')?.remove();
-            this._registeredVideoAttachmentTarget = { kind, target };
+            this._registeredVideoAttachmentTarget = { kind, target, preview: kind === 'history' ? document.getElementById(target) : null };
             const videos = this.getPhotoManagerVideos();
             document.body.insertAdjacentHTML('beforeend', `
                 <div id="registered-video-attachment-picker" class="registered-video-picker" onclick="if(event.target===this)app.closeRegisteredVideoAttachmentPicker()">
@@ -2818,10 +2818,12 @@
                 const input = destination.target?.querySelector?.('.shift-photo-input');
                 input?._shiftPhotoAddSrc?.(reference);
             } else if (destination.kind === 'history') {
-                const preview = document.getElementById(String(destination.target || ''));
+                const preview = destination.preview;
+                if (!preview?.isConnected) return this.closeRegisteredVideoAttachmentPicker();
                 if (!Array.isArray(this._tempPhotos)) this._tempPhotos = [];
                 this._tempPhotos.push(reference);
                 this.appendHistoryPhotoPreview?.(preview, reference, 80);
+                preview.dispatchEvent(new Event('input', { bubbles: true }));
                 this.updateSaveStatus?.('dirty');
             } else if (destination.kind === 'guide') {
                 if (!Array.isArray(this._tempPhotos)) this._tempPhotos = [];
@@ -6991,7 +6993,8 @@
             if (!input) return;
             if (!this.isQuickPhotoSaveInput(input)) this.closeImageSourceChoice();
             input._imageSourceDirectOnce = true;
-            input._imageSourceDirectReviewOnce = true;
+            // These forms already process the selected file and wait for it during save.
+            input._imageSourceDirectReviewOnce = !(input.applyProfilePhoto || input.id === 'c-photos');
             input.click();
         }
 
@@ -7562,6 +7565,10 @@
                 return;
             }
             const id = input.id || '';
+            if (input.applyProfilePhoto) {
+                if (input.isConnected) return input.applyProfilePhoto(selected[0].src);
+                return;
+            }
             if (id === 'machine-photo-quick-input' && (input._quickPhotoTarget || input._machinePhotoTargetId)) {
                 if (input._quickPhotoTarget && typeof this.applyQuickPhotoFromSource === 'function') {
                     return this.applyQuickPhotoFromSource(input._quickPhotoTarget, selected[0].src, selected[0]);
@@ -7584,8 +7591,9 @@
                 this.renderGuidePhotoPreviews?.();
                 return;
             }
-            if (id === 's-photos' || id === 'e-photos') {
-                const preview = document.getElementById(id === 's-photos' ? 's-photo-previews' : 'e-photo-previews');
+            if (['s-photos', 'e-photos', 'c-photos'].includes(id)) {
+                const preview = document.getElementById(id.replace('-photos', '-photo-previews'));
+                if (!preview || document.getElementById(id) !== input) return;
                 if (!Array.isArray(this._tempPhotos)) this._tempPhotos = [];
                 selected.forEach(item => {
                     const photo = this.createHistoryPhotoReference?.(item) || item.src;
@@ -7598,6 +7606,7 @@
                         }, null, 80));
                     }
                 });
+                preview.dispatchEvent(new Event('input', { bubbles: true }));
                 this.updateSaveStatus?.('dirty');
                 return;
             }

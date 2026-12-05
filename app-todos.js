@@ -900,7 +900,7 @@
     openKanbanTodoFromSearch(todoId, openDetail = true, options = {}) {
         const todo = (store.activeData.localTodos || []).find(item => String(item.id) === String(todoId));
         if (!todo) return;
-        const fromView = this.currentView;
+        const fromView = options.fromView || this.currentView;
         const department = store.data.currentDepartmentId;
         if (fromView === 'fiveS') {
             this._todoBoardOrigin = { source: 'fiveS', department, todoId: todo.id };
@@ -916,7 +916,7 @@
             this.addJumpHistory({
                 kind: 'todo',
                 todoId: todo.id,
-                from: fromView === 'fiveS' ? '5S管理' : '画面',
+                from: fromView === 'fiveS' ? '5S管理' : fromView === 'shift-notebook' ? '連絡帳' : '画面',
                 to: 'ToDo',
                 label: todo.title || '無題のToDo'
             });
@@ -1452,7 +1452,10 @@
         todo.changeLog = todo.changeLog.slice(0, 50);
         this.addKanbanTodoLog(`${wasNew ? '作成' : '更新'}: 「${todo.title}」`);
         this.syncKanbanTodoStatusToNotebook(todo, previousStatus, 'stored');
-        if (todo.shiftRequestSource && todo.status !== previousStatus) feedbackTodo = todo;
+        if (todo.shiftRequestSource && (todo.status !== previousStatus || changedFields.includes('担当者'))) {
+            if (todo.status === previousStatus) this.appendShiftTodoFeedback(todo, 'sync', d, this.kanbanTodoWorkerId, 'stored');
+            feedbackTodo = todo;
+        }
         }, () => {
         this.copySavedKanbanFeedbackToEditor(feedbackTodo);
         this.finishEditDraft?.(document.getElementById('kt-todo-modal-overlay'));

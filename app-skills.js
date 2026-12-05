@@ -8,13 +8,14 @@
     getHistorySkillItem(h, findTask) {
         if (h.isManualGuide) {
             const key = h.errorContent ? `${h.machineId}__${h.errorContent}` : `guide:${h.id}`;
-            return { key, content: this.getGuideDisplayTitle(h) };
+            return { key, content: this.getGuideDisplayTitle(h), machineId: h.machineId };
         }
         const plan = this.isPlannedHistory(h);
         const matchingTask = plan ? findTask(h.taskId, h.machineId) : null;
         const content = plan ? (matchingTask?.content || h.taskContent || '定期メンテナンス') : (h.errorContent || h.notes || '突発対応');
-        const key = (plan && (matchingTask?.skillKey || h.skillKey)) || `${h.machineId}__${content}`;
-        return { key, content };
+        const machineId = h.machineId == null || h.machineId === '' ? matchingTask?.machineId ?? h.machineId : h.machineId;
+        const key = (plan && (matchingTask?.skillKey || h.skillKey)) || `${machineId}__${content}`;
+        return { key, content, machineId };
     }
 
     getSkillMapData() {
@@ -40,8 +41,8 @@
 
         history.forEach(h => {
             if (h.isManualGuide) return;
-            const machine = this.getHistoryMachine(h, machinesById.get(String(h.machineId)) || null);
-            const { key: taskKey, content } = this.getHistorySkillItem(h, findTask);
+            const { key: taskKey, content, machineId } = this.getHistorySkillItem(h, findTask);
+            const machine = this.getHistoryMachine(h, machinesById.get(String(machineId)) || null);
             const participants = this.splitWorkerText(h.workers);
             for (const worker of participants) workerTasks[worker] ??= {};
             if (deleted.has(taskKey)) return;
@@ -64,7 +65,7 @@
 
             participants.forEach(ww => {
                 if (!workerTasks[ww][taskKey]) {
-                    workerTasks[ww][taskKey] = { label: content, machine: machine?.name || '不明', machineId: h.machineId,
+                    workerTasks[ww][taskKey] = { label: content, machine: machine?.name || '不明', machineId,
                         model: machine?.model || '', count: 0, lastDate: '', lineNo: h.lineNo || machine?.lineNo };
                 }
                 const experience = workerTasks[ww][taskKey];

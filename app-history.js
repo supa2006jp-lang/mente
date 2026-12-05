@@ -373,14 +373,7 @@
                     <datalist id="e-list-model-causes"></datalist>
                     <datalist id="e-list-model-treatments"></datalist>
 
-                    <div class="form-group">
-                        <label>添付資料 (写真・登録動画)</label>
-                        <div class="attachment-input-actions">
-                            <input type="file" id="e-photos" accept="image/*" multiple>
-                            <button type="button" class="secondary-btn registered-video-attach-btn" onclick="app.openRegisteredVideoAttachmentPicker('history', 'e-photo-previews')"><i class="fa-solid fa-video"></i> 登録動画</button>
-                        </div>
-                        <div id="e-photo-previews" style="display:flex; flex-wrap:wrap; gap:8px;"></div>
-                    </div>
+                    ${this.getHistoryAttachmentFields('e')}
 
                     <div class="form-group">
                         <label>対応種別 <span style="font-size:0.7rem; color:var(--text-light); font-weight:400;">※「初回」のみスキルマップの集計対象になります</span></label>
@@ -984,24 +977,63 @@
         sortByDate();
     }
 
-    getHistoryStockReversalParts(records, active = store.activeData) {
+    getHistoryStockReversalParts(records, active = store.activeData, reviewLegacy = false) {
         return records.flatMap(record => {
             const movements = (active.partStockMovements || []).filter(move => MaintenanceStore.isHistoryUsageMovement(record, move));
-            const reversal = m => ({ name: m.partName, model: m.partModel, delta: -Number(m.delta), unit: m.unit, sourceId: record.id });
-            if (record.importBatchId || record.stockTracking === 'ledger' || movements.some(m => m.source === 'maintenance')) {
-                return movements.map(reversal);
+            const verified = movements.map(m => ({ name: m.partName, model: m.partModel, delta: -Number(m.delta), unit: m.unit, sourceId: record.id }));
+            if (!reviewLegacy || record.importBatchId || record.stockTracking === 'ledger' || movements.some(m => m.source === 'maintenance')) {
+                return verified;
             }
             const tracked = new Set(record.stockLedgerParts || []);
-            const usesLedger = (name, model) => {
-                if (!tracked.size) return false;
+            const quantities = new Map();
+            const add = (name, model, count, unit, listedOnly = false) => {
                 const master = store.getPartMaster(name, model);
-                return tracked.has(JSON.stringify([master?.name ?? name, master?.model ?? model ?? '']));
+                if (!master || (listedOnly && !quantities.has(master)) || tracked.has(JSON.stringify([master.name, master.model || '']))) return;
+                const factor = MaintenanceStore.partUnitFactor(unit || '個', master.unit || '個');
+                if (factor === null || !Number.isFinite(count)) return;
+                quantities.set(master, MaintenanceStore.addStockQuantities(quantities.get(master) || 0, MaintenanceStore.scalePartMeasurement(count, factor)));
             };
-            return [
-                ...(record.replacedParts || []).filter(p => !usesLedger(p.name, p.model))
-                    .map(p => ({ name: p.name, model: p.model, delta: p.count ?? p.qty, unit: p.unit || '個', sourceId: record.id })),
-                ...movements.filter(m => usesLedger(m.partName, m.partModel)).map(reversal)
-            ];
+            for (const p of record.replacedParts || []) add(p.name, p.model, Number(p.count ?? p.qty), p.unit);
+            for (const p of verified) add(p.name, p.model, -p.delta, p.unit, true);
+            const parts = [...verified];
+            for (const [master, delta] of quantities) {
+                if (delta > 0) parts.push({ name: master.name, model: master.model || '', unit: master.unit || '個', delta, sourceId: record.id, unverified: true });
+            }
+            return parts;
+        });
+    }
+
+    chooseHistoryStockReturn(parts, action) {
+        const dialog = document.createElement('dialog');
+        dialog.className = 'history-import-review history-stock-return';
+        dialog.setAttribute('aria-label', '出庫記録のない部品の確認');
+        const heading = document.createElement('h3');
+        heading.textContent = '出庫記録のない部品の確認';
+        const note = document.createElement('p');
+        note.textContent = '実際に在庫から出庫した部品だけにチェックしてください。未選択の数量は在庫に戻しません。出庫記録がある分は自動で戻します。';
+        dialog.append(heading, note);
+        const checks = new Map();
+        for (const part of parts.filter(p => p.unverified)) {
+            const label = document.createElement('label'), check = document.createElement('input');
+            check.type = 'checkbox';
+            label.style.display = 'block';
+            label.append(check, ` ${part.name}${part.model ? ` [${part.model}]` : ''}　${part.delta}${part.unit}を在庫に戻す`);
+            dialog.append(label);
+            checks.set(part, check);
+        }
+        const footer = document.createElement('div'); footer.className = 'history-import-review-actions';
+        const cancel = document.createElement('button'), submit = document.createElement('button');
+        cancel.type = submit.type = 'button';
+        cancel.className = 'secondary-btn'; submit.className = 'danger-btn';
+        cancel.textContent = 'キャンセル'; submit.textContent = action;
+        cancel.onclick = () => dialog.close(); submit.onclick = () => dialog.close('apply');
+        footer.append(cancel, submit); dialog.append(footer); document.body.append(dialog);
+        return new Promise(resolve => {
+            dialog.addEventListener('close', () => {
+                dialog.remove();
+                resolve(dialog.returnValue === 'apply' ? parts.filter(p => !p.unverified || checks.get(p).checked) : null);
+            }, { once: true });
+            dialog.showModal();
         });
     }
 
@@ -1044,8 +1076,8 @@
     async deleteHistoryEntry(id) {
         if (this._historyDeleteInProgress) return;
         const active = store.activeData;
-        const index = active.history.findIndex(record => String(record.id) === String(id));
-        if (index < 0 || !confirm('この記録を削除しますか？削除直後は取り消せます。')) return;
+        let index = active.history.findIndex(record => String(record.id) === String(id));
+        if (index < 0) return;
         const record = active.history[index];
         const dataRef = store.data;
         const departmentId = dataRef.currentDepartmentId;
@@ -1060,7 +1092,16 @@
         this._historyDeleteInProgress = true;
         if (deleteButton) deleteButton.disabled = true;
         try {
-            const parts = this.getHistoryStockReversalParts([record], active);
+            let parts = this.getHistoryStockReversalParts([record], active, true);
+            if (parts.some(p => p.unverified)) {
+                const reviewed = JSON.stringify([record, parts]);
+                parts = await this.chooseHistoryStockReturn(parts, '選択した内容で履歴を削除');
+                if (!parts) return;
+                index = active.history.indexOf(record);
+                if (store.activeData !== active || index < 0 || JSON.stringify([record, this.getHistoryStockReversalParts([record], active, true)]) !== reviewed) {
+                    throw new Error('対象の履歴または出庫記録が変わりました。開き直して確認してください。');
+                }
+            } else if (!confirm('この記録を削除しますか？削除直後は取り消せます。')) return;
             this.applyHistoryDeletionStockChanges(
                 active, parts, 'maintenance-delete', 'メンテナンス履歴削除（使用分を戻す）', stockChanges
             );
@@ -1169,9 +1210,15 @@
         if (store.activeData.history.some(item => String(item.id) === String(record.id))) return;
         const conflicts = this.getHistoryUndoCompletions(record, scheduledDate, scheduleMachineId);
         const reviewed = JSON.stringify(conflicts);
+        const conflictStock = this.getHistoryStockReversalParts(conflicts, store.activeData, true);
+        let returned = conflictStock;
         if (conflicts.length) {
             const choice = await this.chooseHistoryUndoCompletion(record, scheduledDate, conflicts);
             if (choice !== 'restore') return choice;
+            if (conflictStock.some(p => p.unverified)) {
+                returned = await this.chooseHistoryStockReturn(conflictStock, '選択した内容で履歴を入れ替える');
+                if (!returned) return 'cancel';
+            }
         }
         const parts = stockChanges.map(change => ({
             master: change.master, name: change.name, model: change.model,
@@ -1191,7 +1238,8 @@
             if (JSON.stringify(current) !== reviewed) throw new Error('完了履歴が変わりました。もう一度、残す履歴を確認してください。');
             if (current.length) {
                 const ids = new Set(current.map(item => String(item.id)));
-                this.applyHistoryDeletionStockChanges(active, this.getHistoryStockReversalParts(current, active),
+                if (JSON.stringify(this.getHistoryStockReversalParts(current, active, true)) !== JSON.stringify(conflictStock)) throw new Error('対象の出庫記録が変わりました。もう一度確認してください。');
+                this.applyHistoryDeletionStockChanges(active, returned,
                     'maintenance-delete', '同じ予定の完了履歴を入替（使用分を戻す）', []);
                 replacedLinks = MaintenanceStore.clearSuddenHistoryLinks(active, id => ids.has(id));
                 active.history = active.history.filter(item => !ids.has(String(item.id)));

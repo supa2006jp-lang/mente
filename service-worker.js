@@ -1,5 +1,5 @@
 // The app shell is safe to cache. User records stay in IndexedDB/localStorage.
-const APP_BUILD = '20261206-maintenance63';
+const APP_BUILD = '20261206-maintenance64';
 const CACHE_NAME = 'maintenance-next-static-' + APP_BUILD;
 const CACHE_PREFIX = 'maintenance-next-static-';
 const SHELL_FILES = [
@@ -7,7 +7,7 @@ const SHELL_FILES = [
     './app-record-assist.js?v=20261206-maintenance63',
     './app-worktime-evidence.js?v=20261204-maintenance44',
     './app-search-presets.js?v=20261205-maintenance57',
-    './app-five-s-management.js?v=20261205-maintenance55',
+    './app-five-s-management.js?v=20261206-maintenance64',
     './app-unified-search.js?v=20261205-maintenance61',
     './app-photo-export.js?v=20261115-workspace6',
     './workspace-improvements.css?v=20261129-schedule1',
@@ -22,10 +22,10 @@ const SHELL_FILES = [
     './assets/vendor/kuromoji/0.1.2/kuromoji.js',
     './assets/vendor/kuroshiro/1.2.0/kuroshiro.min.js',
     './assets/vendor/kuroshiro-analyzer-kuromoji/1.1.0/kuroshiro-analyzer-kuromoji.min.js',
-    './store.js?v=20261205-maintenance60',
+    './store.js?v=20261206-maintenance64',
     './app.js?v=20261205-maintenance57',
-    './app-settings.js?v=20261205-maintenance59',
-    './app-todos.js?v=20261205-maintenance61',
+    './app-settings.js?v=20261206-maintenance64',
+    './app-todos.js?v=20261206-maintenance64',
     './app-shift-notebook-settings.js',
     './app-calendar.js?v=20261205-maintenance58',
     './app-calendar-details.js?v=20261205-maintenance58',
@@ -33,12 +33,12 @@ const SHELL_FILES = [
     './app-calendar-support.js?v=20261206-maintenance62',
     './app-departments.js?v=20261205-maintenance59',
     './app-machines.js?v=20261205-maintenance59',
-    './app-maintenance-forms.js?v=20261206-maintenance63',
-    './app-history.js?v=20261206-maintenance63',
+    './app-maintenance-forms.js?v=20261206-maintenance64',
+    './app-history.js?v=20261206-maintenance64',
     './app-analysis-dashboard.js?v=20261205-maintenance55',
     './app-ranking-guides.js?v=20261205-maintenance61',
     './app-tips.js?v=20261115-five1',
-    './app-skills.js?v=20261205-maintenance60',
+    './app-skills.js?v=20261206-maintenance64',
     './app-outlook-assist.js?v=20261114-fix123',
     './app-worktime.js?v=20261205-maintenance60',
     './app-archives.js?v=20261206-maintenance63',
@@ -54,9 +54,9 @@ const SHELL_FILES = [
     './app-dom-actions.js',
     './app-edit-safety.js?v=20261206-maintenance62',
     './app-image-edit-workspace.js?v=20261124-palette2',
-    './app-boot.js?v=20261205-maintenance61',
-    './app-shift-notebook-core.js?v=20261205-maintenance58',
-    './app-photo-manager.js?v=20261205-maintenance54',
+    './app-boot.js?v=20261206-maintenance64',
+    './app-shift-notebook-core.js?v=20261206-maintenance64',
+    './app-photo-manager.js?v=20261206-maintenance64',
     './app-shift-photo-camera.js?v=20260906-avatar-stage72',
     './app-shift-photo-reveal.js?v=20260906-avatar-stage72',
     './app-shift-avatar-conversation.js?v=20260906-avatar-stage72'

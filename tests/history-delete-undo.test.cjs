@@ -62,6 +62,7 @@ function makeHarness(save = async () => {}) {
     });
     vm.runInContext(source, context, { filename: 'app-history.js' });
     const app = new MaintenanceApp();
+    app.chooseHistoryStockReturn = async parts => parts; // The operator confirms all unverified returns in this fixture.
     app.closeModal = () => calls.push({ type: 'close' });
     app.renderCalendar = () => calls.push({ type: 'calendar' });
     app.renderHistory = () => calls.push({ type: 'history' });

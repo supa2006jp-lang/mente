@@ -5232,6 +5232,210 @@ async function openMaintenanceLedgerFixture(t) {
     return { page, run, seed };
 }
 
+test('maintenance ledger: legacy stock, report attachments and linked records', { timeout: 120000 }, async t => {
+    const { run, seed, page } = await openMaintenanceLedgerFixture(t);
+    const workers = [{ id: 'sender', name: '田中' }, { id: 'a', name: '佐藤' }, { id: 'b', name: '鈴木' }];
+    const part = { name: 'シール', model: 'S1', unit: '個', stock: 10, price: 100, priceRaw: '100' };
+    const task = { id: 'weekly', machineId: 'm', content: 'ベルト点検', startDate: '2026-11-16', periodDays: 7, workers: ['佐藤'] };
+    const day = await run(() => app.getLocalDateString());
+    const source = { dateStr: day, shift: 'early', rowId: 'row', shared: false };
+    const request = { id: 'req', title: '通路整理', isRequest: true, requestedBy: 'sender', assignedTo: ['a'],
+        status: 'todo', createdAt: new Date().toISOString(), shiftRequestSource: source };
+    const notebook = { localTodoWorkers: workers, localTodoPastWorkers: [], localTodos: [request],
+        shiftNotebookGroupPresets: [{ name: '日勤', members: workers.map(w => w.name) }],
+        shiftNotebooks: { [day]: { early: { rows: [{ id: 'row', group: '清掃', fiveS: true, text: '通路整理', html: '通路整理' }] } } } };
+
+    await t.test('legacy stock returns only proven and individually selected quantities; undo restores the actual balance', async () => {
+        const history = [{ id: 'legacy', machineId: 'm', date: day, isSudden: true, errorContent: '旧台帳', replacedParts: [{ ...part, count: 5 }] }];
+        for (const proven of [0, 2]) {
+            await seed({ partsMaster: [part], history, partStockMovements: proven ? [{ id: 'issued', sourceId: 'legacy',
+                source: 'maintenance-edit', partName: part.name, partModel: part.model, unit: '個', delta: -proven, date: day }] : [] });
+            for (const action of ['cancel', 'default', 'select']) {
+                const result = await run(async action => {
+                    window.confirm = () => true;
+                    app.openHistoryEditForm('legacy');
+                    const deleting = app.deleteHistoryEntry('legacy');
+                    const dialog = document.querySelector('dialog.history-stock-return');
+                    const check = dialog.querySelector('input');
+                    const initial = check.checked, label = check.closest('label').textContent;
+                    if (action === 'select') check.click();
+                    dialog.querySelector(action === 'cancel' ? '.secondary-btn' : '.danger-btn').click();
+                    await deleting;
+                    return { initial, label, stock: store.getPartMaster('シール', 'S1').stock, records: store.activeData.history.length };
+                }, action);
+                assert.equal(result.initial, false);
+                assert.ok(result.label.includes((5 - proven) + '個'));
+                assert.equal(result.stock, 10 + (action === 'cancel' ? 0 : action === 'select' ? 5 : proven));
+                assert.equal(result.records, action === 'cancel' ? 1 : 0);
+                if (action === 'cancel') continue;
+                await run(() => document.querySelector('.history-delete-undo-toast button').click());
+                await page.waitFor("store.activeData.history.length === 1 && !document.querySelector('.history-delete-undo-toast')", 'undo restored legacy record');
+                assert.equal(await run(() => store.getPartMaster('シール', 'S1').stock), 10);
+            }
+        }
+    });
+
+    await t.test('machine and part photos survive immediate saves, decode failure and retry', async () => {
+        await seed({ partsMaster: [part] });
+        for (const type of ['machine', 'part-master']) {
+            const result = await run(async type => {
+                const isPart = type === 'part-master';
+                if (isPart) app.openPartMasterModal('シール', 'S1'); else app.openMachineModal('m');
+                const input = document.getElementById(isPart ? 'pm-photo' : 'f-machine-photo');
+                const select = blob => {
+                    input.click();
+                    document.querySelector('#image-source-choice-overlay button[onclick*="chooseImageSourceDirectFile"]').click();
+                    const data = new DataTransfer();
+                    data.items.add(new File([blob], '点検.jpg', { type: 'image/jpeg' }));
+                    input.files = data.files;
+                    input.dispatchEvent(new Event('change', { bubbles: true }));
+                };
+                select(new Blob(['unreadable']));
+                await app.saveModalData(type);
+                const failed = input.isConnected && !input.validity.valid;
+                const canvas = document.createElement('canvas');
+                canvas.width = 1000; canvas.height = 750;
+                canvas.getContext('2d').fillRect(0, 0, 1000, 750);
+                select(await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg')));
+                const pending = !!input.form.pendingProfilePhoto;
+                await app.saveModalData(type);
+                const saved = isPart ? store.getPartMaster('シール', 'S1') : store.getMachines()[0];
+                return [failed, pending, saved.photo?.startsWith('data:image/jpeg')];
+            }, type);
+            assert.deepEqual(result, [true, true, true]);
+        }
+        await reloadApp(page, 'profiles with photos');
+        assert.deepEqual(await run(() => [!!store.getMachines()[0].photo, !!store.getPartMaster('シール', 'S1').photo]), [true, true]);
+    });
+
+    await t.test('a reassigned request keeps its notebook stamp and jump on the current assignee', async () => {
+        await seed(notebook);
+        await run(async () => {
+            await store.runAtomicSaveBatch(() => app.appendShiftTodoFeedback(store.activeData.localTodos[0], 'start'));
+            app.switchView('todos'); await app.renderKanbanLocalTodos(); app.changeKanbanTodoWorker('sender');
+            app.openKanbanTodoModal('todo', 'req');
+            const overlay = document.getElementById('kt-todo-modal-overlay');
+            overlay.querySelector('.kt-worker-check [value=a]').click();
+            overlay.querySelector('.kt-worker-check [value=b]').click();
+            await app.saveKanbanTodoFromModal();
+        });
+        await reloadApp(page, 'reassigned request');
+        const result = await run(async day => {
+            app.switchView('fiveS');
+            await app.openShiftNotebookModal(day, 'early');
+            const stamp = document.querySelector('[data-shift-row-id="row"] .shift-todo-feedback.request');
+            const label = stamp.textContent, worker = stamp.dataset.workerId;
+            stamp.click(); await app.renderKanbanLocalTodos();
+            return [label, worker, app.kanbanTodoWorkerId, store.activeData.localTodos[0].assignedTo];
+        }, day);
+        assert.match(result[0], /依頼先: 鈴木/);
+        assert.deepEqual(result.slice(1), ['b', 'b', ['b']]);
+    });
+
+    await t.test('5S prioritizes a declined request and follows the correct card among multiple requests', async () => {
+        await seed({ ...notebook, localTodos: [{ ...request, id: 'partial', assignedTo: ['a', 'b'], rejectedBy: ['a'] }, request] });
+        const result = await run(async () => {
+            app.switchView('todos'); await app.renderKanbanLocalTodos(); app.changeKanbanTodoWorker('a');
+            app.openKanbanTodoModal('todo', 'req'); await app.rejectKanbanTodo('req');
+            app.switchView('fiveS'); document.getElementById('fiveS-filter-period').value = 'all'; app.renderFiveSManagement();
+            const card = document.querySelector('#fiveS-list .five-s-todo-status').closest('article, .five-s-card');
+            const status = card.querySelector('.five-s-todo-status').textContent;
+            const jump = card.querySelector('.five-s-todo-jump-btn');
+            const target = jump.getAttribute('onclick');
+            jump.click(); await app.renderKanbanLocalTodos();
+            return [status, target, app._todoBoardOrigin?.todoId, !!document.querySelector('.kt-task-card[data-todo-id="req"]'),
+                app.getKanbanRequestRecipients(store.activeData.localTodos[0]).needsReissue];
+        });
+        assert.equal(result[0], '再依頼待ち');
+        assert.match(result[1], /'req'/);
+        assert.deepEqual(result.slice(2), ['req', true, false]);
+    });
+
+    await t.test('legacy skill evidence and evaluations resolve to one owner including numeric zero; ambiguous IDs stay separate', async () => {
+        const oldKey = 'undefined__ベルト点検', key = '0__ベルト点検';
+        const record = { taskId: task.id, taskContent: task.content, date: day, isFirstTime: true, workers: ['佐藤'] };
+        await seed({ machines: [{ id: 0, name: '試験機', model: 'X1', lineNo: '2' }], tasks: [{ ...task, machineId: 0 },
+            { ...task, id: 'shared', content: '共通点検', machineId: 'x' }, { ...task, id: 'shared', content: '共通点検', machineId: 'y' }],
+            history: [{ ...record, id: 'old' }, { ...record, id: 'new', machineId: 0 }, { ...record, id: 'ambiguous', taskId: 'shared', taskContent: '共通点検' }],
+            skillEvaluations: { '佐藤': { [oldKey]: '△' } }, skillEvaluationHistory: [{ worker: '佐藤', taskKey: oldKey, date: day, value: '△' }],
+            archivedTasks: [oldKey], deletedSkillKeys: [] });
+        await reloadApp(page, 'legacy skill ownership');
+        const state = await run((key, oldKey) => {
+            const data = app.getSkillMapData(), dept = store.activeData, info = data.workerTasks['佐藤'][key];
+            return { count: info.count, machine: info.machine, model: info.model, evidence: data.recordsBySkill.get(key).map(h => h.id).sort(),
+                old: !!data.workerTasks['佐藤'][oldKey], unknown: data.workerTasks['佐藤']['undefined__共通点検'].machine,
+                evaluation: dept.skillEvaluations['佐藤'], historical: dept.skillEvaluationHistory.map(e => e.taskKey), archived: dept.archivedTasks };
+        }, key, oldKey);
+        assert.deepEqual(state, { count: 2, machine: '試験機', model: 'X1', evidence: ['new', 'old'], old: false, unknown: '不明',
+            evaluation: { [key]: '△' }, historical: [key], archived: [key] });
+    });
+
+    await t.test('fix center counts the full backlog, pages each category and opens the selected field', async () => {
+        await seed({ history: Array.from({ length: 24 }, (_, i) => ({ id: 'missing' + i, machineId: 'm', date: day,
+            isSudden: true, errorContent: 'センサー' + i, category: 'machine', cause: '', notes: '', workers: ['田中'] })) });
+        const state = await run(() => {
+            app.openDataFixCenterPanel();
+            const [causes, notes] = document.querySelectorAll('.fix-center-card');
+            const size = el => el.querySelectorAll('.fix-center-item').length;
+            const more = causes.querySelector('.fix-center-more');
+            const before = [app.getDataFixCenterSummary().total, document.querySelector('.fix-center-head strong').textContent,
+                causes.querySelector('em').textContent, size(causes), size(notes), more.textContent];
+            more.click();
+            const after = [more.hidden, size(causes), size(notes)];
+            const item = causes.querySelectorAll('.fix-center-item')[23], title = item.querySelector('b').textContent;
+            item.click();
+            return { before, after, title, opened: document.getElementById('e-symptom').value };
+        });
+        assert.deepEqual(state.before, [48, '48件', '24', 20, 20, '続きを表示（残り4件）']);
+        assert.deepEqual(state.after, [true, 24, 20]);
+        assert.ok(state.title.endsWith(state.opened));
+        await page.waitFor("document.activeElement.id === 'e-cause'", 'cause field focused');
+    });
+
+    await t.test('scheduled completion saves library, video and pending local attachments and clears the next report', async () => {
+        await seed({ tasks: [task], photoManagerVideos: [{ id: 'video', name: '手順動画', sourceType: 'url', url: 'https://example.invalid/test.mp4' }] });
+        const id = await run(async () => {
+            app.openCompletionForm('weekly', '2026-11-16', '2026-11-16', 'm');
+            await Promise.resolve();
+            const canvas = document.createElement('canvas');
+            canvas.width = canvas.height = 12;
+            const photo = app.addPhotoManagerLibraryImage(canvas.toDataURL(), '見本');
+            document.getElementById('c-photos').click();
+            document.querySelector('#image-source-choice-list input[value="' + CSS.escape(photo.id) + '"]').checked = true;
+            document.querySelector('.image-source-choice-foot button').click();
+            document.querySelector('#modal-content .registered-video-attach-btn').click();
+            document.querySelector('.registered-video-picker-item').click();
+            app.requestCloseModal();
+            app.openCompletionForm('weekly', '2026-11-16', '2026-11-16', 'm');
+            await Promise.resolve();
+            const restore = [...document.querySelectorAll('#modal-container button')].find(button => button.textContent === '下書きを復元');
+            restore.click();
+            const input = document.getElementById('c-photos');
+            canvas.getContext('2d').fillRect(0, 0, 12, 12);
+            const blob = await new Promise(resolve => canvas.toBlob(resolve));
+            const data = new DataTransfer();
+            data.items.add(new File([blob], '完了.png', { type: 'image/png' }));
+            input.click();
+            document.querySelector('#image-source-choice-overlay button[onclick*="chooseImageSourceDirectFile"]').click();
+            input.files = data.files; input.dispatchEvent(new Event('change', { bubbles: true }));
+            document.getElementById('c-category').value = 'machine'; document.getElementById('c-work-time').value = '10';
+            await app.saveModalData('complete');
+            return store.activeData.history[0].id;
+        });
+        await reloadApp(page, 'completion attachments');
+        const result = await run(async id => {
+            await maintenanceLazyFeatures.loadPhotos();
+            const photos = store.activeData.history.find(h => h.id === id).photos;
+            await app.openHistoryEditForm(id);
+            const reopened = document.getElementById('e-photo-previews').children.length;
+            app.closeModal(); app.openCompletionForm('weekly', '2026-11-23', '2026-11-23', 'm');
+            return [photos.length, photos.filter(p => p.videoId === 'video').length, reopened,
+                document.getElementById('c-photo-previews').children.length, app._tempPhotos.length];
+        }, id);
+        assert.deepEqual(result, [3, 1, 3, 0, 0]);
+    });
+});
+
 test('maintenance ledger: stock undo, equipment history, previous prices and same-day completions', { timeout: 120000 }, async t => {
     const { page, run, seed } = await openMaintenanceLedgerFixture(t);
     const earlier = '2026-11-29', later = '2026-12-06';

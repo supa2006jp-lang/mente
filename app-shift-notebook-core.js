@@ -45605,31 +45605,19 @@
     }
 
     openKanbanTodoFromShiftStamp(stamp) {
+        const todoId = stamp?.getAttribute('data-todo-id');
+        const todo = (store.activeData.localTodos || []).find(item => String(item.id) === todoId);
+        if (todo) {
+            this.closeModal();
+            this.closeShiftRowTodoRequest();
+            return this.openKanbanTodoFromSearch(todo.id, false, { fromView: 'shift-notebook' });
+        }
         const workerId = stamp?.getAttribute('data-worker-id') || '';
         if (!workerId) return;
         this.closeModal();
         this.closeShiftRowTodoRequest();
         this.changeKanbanTodoWorker(workerId);
         this.switchView('todos');
-        setTimeout(() => {
-            const todoId = stamp?.getAttribute('data-todo-id') || '';
-            const todo = (store.activeData.localTodos || []).find(item => item.id === todoId);
-            if (todo?.archived) {
-                this.openKanbanTodoHistoryDetail(todoId);
-                return;
-            }
-            const card = todoId
-                ? Array.from(document.querySelectorAll('.kt-task-card')).find(el => (el.getAttribute('onclick') || '').includes(todoId))
-                : null;
-            card?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-            card?.classList.add('kt-task-card-jump');
-            setTimeout(() => card?.classList.remove('kt-task-card-jump'), 4000);
-            if (todoId) {
-                if (todo && typeof this.showKanbanTodoJumpNotice === 'function') {
-                    this.showKanbanTodoJumpNotice(todo, this.getKanbanTodoWorkerName(workerId));
-                }
-            }
-        }, 80);
     }
 
     openFiveSManagementFromShiftTodoStamp(stamp) {
@@ -45723,7 +45711,8 @@
         };
         const requestOnly = phase === 'start' || phase === 'overwrite';
         const eventTime = reconcile ? (phase === 'done' ? todo.completedAt : todo.shiftRequestStatusAt) || todo.updatedAt : new Date();
-        const requestText = `ToDo依頼${timestamp(requestOnly ? eventTime : todo.createdAt)}${names ? ' / 依頼先: ' + names : ''}${requester ? ' / 依頼者: ' + requester : ''}`;
+        const recipientsText = (names ? ' / 依頼先: ' + names : '') + (requester ? ' / 依頼者: ' + requester : '');
+        const requestText = `ToDo依頼${timestamp(requestOnly ? eventTime : todo.createdAt)}${recipientsText}`;
         const requestHtml = `<span class="shift-todo-feedback request" ${idAttr}${workerAttr}>${this.escapeHtml(requestText)}</span>`;
         const labels = { progress: 'ToDo進行中', done: 'ToDo完了', reopened: 'ToDo未着手（再開）', deleted: '○ 依頼のタスクが削除されました' };
         const by = actor && ['done', 'progress'].includes(phase) ? ` / ${phase === 'done' ? '完了' : '担当'}: ${workerName(actor)}` : '';
@@ -45735,13 +45724,30 @@
             let request = parts.find(el => el.matches('.shift-todo-feedback.request'));
             const statuses = parts.filter(el => el.matches('.shift-todo-feedback:not(.request)'));
             let latest = statusHtml;
+            let recipientsChanged = false;
+            if (request && !requestOnly && phase !== 'deleted') {
+                const text = request.textContent.split(' / ')[0] + recipientsText;
+                if (request.textContent !== text) { request.textContent = text; recipientsChanged = true; }
+                for (const stamp of [request, ...statuses.filter(el => el.classList.contains('progress'))]) {
+                    if ((stamp.dataset.workerId || '') === String(target ?? '')) continue;
+                    recipientsChanged = true;
+                    if (target != null && target !== '') {
+                        stamp.dataset.workerId = target;
+                        stamp.setAttribute('onclick', 'app.openKanbanTodoFromShiftStamp(this)');
+                        stamp.title = '対象者のToDoリストへ移動';
+                    } else {
+                        delete stamp.dataset.workerId;
+                        stamp.removeAttribute('onclick'); stamp.removeAttribute('title');
+                    }
+                }
+            }
             if (reconcile) {
                 if (!request && !statuses.length) return false;
-                if (phase === 'reopened' && !statuses.length && !todo.shiftRequestStatusAt) return false;
+                if (phase === 'reopened' && !statuses.length && !todo.shiftRequestStatusAt) return recipientsChanged;
                 const match = statuses.find(el => el.classList.contains(phase) && (phase !== 'done'
                     || el.textContent.split(' / 内容: ').slice(1).join(' / 内容: ') === (todo.completionComment || '')));
                 const linkCount = parts.filter(el => el.matches('.shift-todo-five-s-link')).length;
-                if (request && match && statuses.length === 1 && linkCount === (fiveS ? 1 : 0)) return false;
+                if (request && match && statuses.length === 1 && linkCount === (fiveS ? 1 : 0)) return recipientsChanged;
                 if (match) latest = match.outerHTML;
             }
             if (requestOnly && request) {

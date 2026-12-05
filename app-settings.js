@@ -1243,14 +1243,13 @@
     openDataFixCenterPanel() {
         const histories = (store.activeData.history || []).filter(h => !h.isManualGuide);
         const trouble = histories.filter(h => !this.isPlannedHistory(h));
-        const causeItems = trouble.filter(h => !String(h.cause || '').trim()).sort((a, b) => this.compareFixCenterHistoryPriority(a, b)).slice(0, 20);
-        const notesItems = trouble.filter(h => !String(h.notes || '').trim()).sort((a, b) => this.compareFixCenterHistoryPriority(a, b)).slice(0, 20);
+        const causeItems = trouble.filter(h => !String(h.cause || '').trim()).sort((a, b) => this.compareFixCenterHistoryPriority(a, b));
+        const notesItems = trouble.filter(h => !String(h.notes || '').trim()).sort((a, b) => this.compareFixCenterHistoryPriority(a, b));
         const partUseCount = this.getFixCenterPartUseCountMap(histories);
         const priceItems = histories
             .flatMap(h => (this.getHistoryMissingPartPrices?.(h) || []).map(part => ({ h, part })))
-            .sort((a, b) => (partUseCount.get(`${b.part.name}___${b.part.model || ''}`) || 0) - (partUseCount.get(`${a.part.name}___${a.part.model || ''}`) || 0) || this.compareFixCenterHistoryPriority(a.h, b.h))
-            .slice(0, 20);
-        const aliasGroups = this.findPartAliasCandidates().sort((a, b) => (b.count || 0) - (a.count || 0)).slice(0, 20);
+            .sort((a, b) => (partUseCount.get(`${b.part.name}___${b.part.model || ''}`) || 0) - (partUseCount.get(`${a.part.name}___${a.part.model || ''}`) || 0) || this.compareFixCenterHistoryPriority(a.h, b.h));
+        const aliasGroups = this.findPartAliasCandidates().sort((a, b) => (b.count || 0) - (a.count || 0));
         const makeHistoryItem = (h, focus) => `
             <button type="button" class="fix-center-item" onclick="app.closeModal(); app.openHistoryEditForm('${this.escapeJs(h.id)}', '${this.escapeJs(focus)}')">
                 ${this.getFixCenterPriorityBadgeHtml(h)}
@@ -1258,7 +1257,23 @@
                 <small>${this.escapeHtml(focus === 'cause' ? '原因を入力' : '処置を入力')} / ${this.escapeHtml(this.getFixCenterPriorityReason(h))}</small>
             </button>
         `;
-        const total = causeItems.length + notesItems.length + priceItems.length + aliasGroups.length;
+        const sections = [
+            { label: '原因未入力', icon: 'fa-magnifying-glass-chart', items: causeItems, render: h => makeHistoryItem(h, 'cause') },
+            { label: '処置未入力', icon: 'fa-screwdriver-wrench', items: notesItems, render: h => makeHistoryItem(h, 'notes') },
+            { label: '単価未設定', icon: 'fa-yen-sign', items: priceItems, render: ({ h, part }) => `
+                <button type="button" class="fix-center-item" onclick="app.closeModal(); app.openMissingPartPriceMaster('${this.escapeJs(part.name)}', '${this.escapeJs(part.model)}')">
+                    <span class="fix-center-priority medium"><i class="fa-solid fa-chart-column"></i> 使用${partUseCount.get(`${part.name}___${part.model || ''}`) || 0}件</span>
+                    <b>${this.escapeHtml(part.label)}</b>
+                    <small>${this.escapeHtml(h.date || '-')} / ${this.escapeHtml(this.getHistoryDisplayText?.(h) || '')}</small>
+                </button>` },
+            { label: '名寄せ候補', icon: 'fa-code-merge', items: aliasGroups, render: group => `
+                <button type="button" class="fix-center-item" onclick="app.closeModal(); app.openPartMasterModal('${this.escapeJs(group.name)}', '${this.escapeJs(group.model)}')">
+                    <span class="fix-center-priority info"><i class="fa-solid fa-code-merge"></i> 候補${group.count}件</span>
+                    <b>${this.escapeHtml(group.label)}</b>
+                    <small>${group.count}件の表記ゆれ候補</small>
+                </button>` }
+        ];
+        const total = sections.reduce((sum, section) => sum + section.items.length, 0);
         this.openModal('data-fix-center', `未入力・未設定の集中修正 (${total}件)`, () => {
             const content = document.getElementById('modal-content');
             content.innerHTML = `
@@ -1268,37 +1283,30 @@
                         <strong>${total}件</strong>
                     </div>
                     <div class="fix-center-grid">
-                        <section class="fix-center-card">
-                            <header><i class="fa-solid fa-magnifying-glass-chart"></i><b>原因未入力</b><em>${causeItems.length}</em></header>
-                            <div>${causeItems.map(h => makeHistoryItem(h, 'cause')).join('') || '<p>該当なし</p>'}</div>
-                        </section>
-                        <section class="fix-center-card">
-                            <header><i class="fa-solid fa-screwdriver-wrench"></i><b>処置未入力</b><em>${notesItems.length}</em></header>
-                            <div>${notesItems.map(h => makeHistoryItem(h, 'notes')).join('') || '<p>該当なし</p>'}</div>
-                        </section>
-                        <section class="fix-center-card">
-                            <header><i class="fa-solid fa-yen-sign"></i><b>単価未設定</b><em>${priceItems.length}</em></header>
-                            <div>${priceItems.map(({ h, part }) => `
-                                <button type="button" class="fix-center-item" onclick="app.closeModal(); app.openMissingPartPriceMaster('${this.escapeJs(part.name)}', '${this.escapeJs(part.model)}')">
-                                    <span class="fix-center-priority medium"><i class="fa-solid fa-chart-column"></i> 使用${partUseCount.get(`${part.name}___${part.model || ''}`) || 0}件</span>
-                                    <b>${this.escapeHtml(part.label)}</b>
-                                    <small>${this.escapeHtml(h.date || '-')} / ${this.escapeHtml(this.getHistoryDisplayText?.(h) || '')}</small>
-                                </button>
-                            `).join('') || '<p>該当なし</p>'}</div>
-                        </section>
-                        <section class="fix-center-card">
-                            <header><i class="fa-solid fa-code-merge"></i><b>名寄せ候補</b><em>${aliasGroups.length}</em></header>
-                            <div>${aliasGroups.map(group => `
-                                <button type="button" class="fix-center-item" onclick="app.closeModal(); app.openPartMasterModal('${this.escapeJs(group.name)}', '${this.escapeJs(group.model)}')">
-                                    <span class="fix-center-priority info"><i class="fa-solid fa-code-merge"></i> 候補${group.count}件</span>
-                                    <b>${this.escapeHtml(group.label)}</b>
-                                    <small>${group.count}件の表記ゆれ候補</small>
-                                </button>
-                            `).join('') || '<p>該当なし</p>'}</div>
-                        </section>
+                        ${sections.map(section => `<section class="fix-center-card">
+                            <header><i class="fa-solid ${section.icon}"></i><b>${section.label}</b><em>${section.items.length}</em></header>
+                            <div>${section.items.length ? '' : '<p>該当なし</p>'}</div>
+                            <button type="button" class="secondary-btn fix-center-more" hidden></button>
+                        </section>`).join('')}
                     </div>
                 </div>
             `;
+            content.querySelectorAll('.fix-center-card').forEach((card, index) => {
+                const section = sections[index];
+                const list = card.querySelector('div');
+                const more = card.querySelector('.fix-center-more');
+                let shown = 0;
+                const showNext = (focusNew = false) => {
+                    const batch = section.items.slice(shown, shown + 20);
+                    list.insertAdjacentHTML('beforeend', batch.map(section.render).join(''));
+                    if (focusNew) list.children[shown]?.focus();
+                    shown += batch.length;
+                    more.hidden = shown >= section.items.length;
+                    if (!more.hidden) more.textContent = `続きを表示（残り${section.items.length - shown}件）`;
+                };
+                more.onclick = () => showNext(true);
+                showNext();
+            });
         });
     }
 

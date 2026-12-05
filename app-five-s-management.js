@@ -77,6 +77,10 @@
             return { key: complete ? 'done' : 'archived', label: complete ? '完了' : '履歴へ移動', count: todos.length, openCount: 0, doneCount };
         }
         const hasProgress = openTodos.some(todo => (todo.status || 'todo') === 'progress');
+        const reissueCount = openTodos.filter(todo => todo.isRequest && this.getKanbanRequestRecipients(todo).needsReissue).length;
+        if (reissueCount) {
+            return { key: 'rejected', label: '再依頼待ち', count: todos.length, openCount: openTodos.length, doneCount, reissueCount };
+        }
         return {
             key: hasProgress ? 'progress' : 'requested',
             label: hasProgress ? '対応中' : '依頼中',
@@ -453,7 +457,8 @@
                 return `<img data-five-s-preview="${index}" alt="${this.escapeHtml(photo.caption || label)}">`;
             };
             const relatedTodos = this.getFiveSRowRelatedTodos(row);
-            const todoJumpTarget = relatedTodos.find(todo => !todo.archived && todo.status !== 'done')
+            const todoJumpTarget = relatedTodos.find(todo => todo.isRequest && this.getKanbanRequestRecipients(todo).needsReissue)
+                || relatedTodos.find(todo => !todo.archived && todo.status !== 'done')
                 || relatedTodos.find(todo => !todo.archived) || relatedTodos[0];
             const todoAssigneeLabel = todoJumpTarget ? this.getKanbanTodoAssigneeLabel(todoJumpTarget, 3) : '';
             const todoJumpLabel = todoJumpTarget ? this.getKanbanTodoJumpLabel(todoJumpTarget, relatedTodos.length) : '';

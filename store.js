@@ -2664,7 +2664,11 @@ class MaintenanceStore {
             if ((dept.tasks || []).some(other => other !== task && other.skillKey === legacyKey)
                 || (dept.history || []).some(h => h.skillKey === legacyKey)) sharedKeys.add(legacyKey);
         }
-        // A legacy name can still belong to another plan or an independent report.
+        MaintenanceStore.moveSkillKeys(dept, keys, stableKey, sharedKeys, task.skillKey === legacyKey ? legacyKey : '');
+        task.skillKey = stableKey;
+    }
+
+    static moveSkillKeys(dept, keys, stableKey, sharedKeys = new Set(), lastPriorityKey = '') {
         const updatedRatings = { ...dept.skillEvaluations };
         for (const [worker, ratings] of Object.entries(updatedRatings)) {
             const matching = [...keys].filter(key => Object.hasOwn(ratings, key));
@@ -2678,7 +2682,7 @@ class MaintenanceStore {
             const history = dept.skillEvaluationHistory;
             const retained = history.filter(entry => !keys.has(entry.taskKey) || sharedKeys.has(entry.taskKey));
             const known = new Set(retained.filter(entry => entry.taskKey === stableKey).map(entry => JSON.stringify([entry.worker, entry.date])));
-            const changes = task.skillKey === legacyKey ? [...history].sort((a, b) => Number(a.taskKey === legacyKey) - Number(b.taskKey === legacyKey)) : history;
+            const changes = lastPriorityKey ? [...history].sort((a, b) => Number(a.taskKey === lastPriorityKey) - Number(b.taskKey === lastPriorityKey)) : history;
             for (const entry of changes) {
                 const day = JSON.stringify([entry.worker, entry.date]);
                 if (!keys.has(entry.taskKey) || known.has(day)) continue;
@@ -2692,12 +2696,48 @@ class MaintenanceStore {
                 dept[field] = [...new Set([...dept[field].filter(key => !keys.has(key) || sharedKeys.has(key)), stableKey])];
             }
         }
-        task.skillKey = stableKey;
+    }
+
+    static reconcileLegacySkillOwners(dept, findTask) {
+        const savedKeys = new Set([
+            ...Object.values(dept.skillEvaluations || {}).flatMap(ratings => Object.keys(ratings || {})),
+            ...(dept.skillEvaluationHistory || []).map(entry => entry.taskKey),
+            ...(dept.archivedTasks || []), ...(dept.deletedSkillKeys || [])
+        ]);
+        if (!savedKeys.size) return;
+        const targets = new Map();
+        const reserved = new Set((dept.manualSkills || []).map(skill => skill.id));
+        for (const h of dept.history || []) {
+            const task = h.isManualGuide ? null : findTask(h.taskId, h.machineId);
+            const explicitKey = task?.skillKey || h.skillKey;
+            if (explicitKey) reserved.add(explicitKey);
+            const title = task?.content || h.taskContent || (h.taskId != null && h.taskId !== '' ? '定期メンテナンス' : '');
+            if (task && task.machineId != null && task.machineId !== '' && (h.machineId == null || h.machineId === '')) {
+                const oldKey = `${h.machineId}__${title}`;
+                if (!savedKeys.has(oldKey)) continue;
+                const newKey = explicitKey || `${task.machineId}__${title}`;
+                if (!targets.has(oldKey)) targets.set(oldKey, new Set());
+                targets.get(oldKey).add(newKey);
+            } else {
+                // An independent record can still use the same spelling.
+                for (const label of [title, h.errorContent || h.notes || '突発対応']) reserved.add(`${h.machineId}__${label}`);
+            }
+        }
+        const groups = new Map();
+        for (const [oldKey, candidates] of targets) {
+            if (candidates.size !== 1 || reserved.has(oldKey)) continue;
+            const [newKey] = candidates;
+            if (newKey === oldKey) continue;
+            if (!groups.has(newKey)) groups.set(newKey, new Set());
+            groups.get(newKey).add(oldKey);
+        }
+        for (const [newKey, oldKeys] of groups) MaintenanceStore.moveSkillKeys(dept, oldKeys, newKey);
     }
 
     static restoreRenamedTaskSkills(dept) {
         const tasks = dept.tasks || [];
         const findTask = MaintenanceStore.scheduledTaskLookup(tasks);
+        MaintenanceStore.reconcileLegacySkillOwners(dept, findTask);
         const renamed = new Set(tasks.filter(task => task.skillKey === `schedule:${encodeURIComponent(task.id)}`));
         for (const h of dept.history || []) {
             const task = findTask(h.taskId, h.machineId);
@@ -3388,6 +3428,7 @@ class MaintenanceStore {
             incoming.manualSkills ??= legacy.manualSkills ?? this.activeData.manualSkills ?? [];
             incoming.skillEvaluations ??= legacy.skillEvaluations ?? this.activeData.skillEvaluations ?? {};
             MaintenanceStore.initializeSkillEvaluationHistory(incoming, imported.timestamp);
+            MaintenanceStore.restoreRenamedTaskSkills(incoming);
             await this.commitImportedState(candidate, {}, { memoDepartmentIds: [deptId], expectedDataRef: this.data, expectedRevision: this._saveRequestedRevision });
             return { success: true, departmentName: imported.departmentName };
         } catch (e) {

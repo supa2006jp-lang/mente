@@ -1,10 +1,10 @@
 (function () {
     const featureSources = {
-        fiveS: 'app-five-s-management.js?v=20261205-maintenance55',
+        fiveS: 'app-five-s-management.js?v=20261206-maintenance64',
         search: 'app-unified-search.js?v=20261205-maintenance61',
         photoExport: 'app-photo-export.js?v=20261115-workspace6',
-        notebook: 'app-shift-notebook-core.js?v=20261205-maintenance58',
-        photos: 'app-photo-manager.js?v=20261205-maintenance54',
+        notebook: 'app-shift-notebook-core.js?v=20261206-maintenance64',
+        photos: 'app-photo-manager.js?v=20261206-maintenance64',
         camera: 'app-shift-photo-camera.js?v=20260906-avatar-stage72',
         reveal: 'app-shift-photo-reveal.js?v=20260906-avatar-stage72',
         avatar: 'app-shift-avatar-conversation.js?v=20260906-avatar-stage72'
@@ -311,11 +311,11 @@
     lazyMethod('openShiftMemberTypeManageModal', loadNotebook);
     lazyMethod('openShiftRowTemplateManageModal', loadNotebook);
     lazyMethod('showUndoNotice', loadNotebook);
-    const deferredTodoFeedback = function (todo, phase, department = store.activeData, actor = this.kanbanTodoWorkerId) {
+    const deferredTodoFeedback = function (todo, phase, department = store.activeData, actor = this.kanbanTodoWorkerId, targetScope) {
         if (!todo?.shiftRequestSource) return;
         return loadNotebook().then(() => {
             if (this.appendShiftTodoFeedback === deferredTodoFeedback) throw new Error('連絡帳の更新処理を読み込めませんでした');
-            this.appendShiftTodoFeedback(todo, phase, department, actor);
+            this.appendShiftTodoFeedback(todo, phase, department, actor, targetScope);
             store.save();
         }).catch(error => console.error('Could not append notebook feedback:', error));
     };
