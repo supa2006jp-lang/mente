@@ -520,7 +520,7 @@
         // Older records and drafts only stored the duration and the two clock times.
         field.dataset.manualOverride ??= String(this.isManualWorkTime(field.value, minutes));
         const manual = field.dataset.manualOverride === 'true';
-        if (recalculate && !manual && minutes !== null) field.value = String(minutes);
+        if (recalculate && !manual) field.value = minutes === null ? '' : String(minutes);
 
         const status = document.getElementById(`${prefix}-time-status`);
         if (!status) return;

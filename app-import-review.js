@@ -71,10 +71,11 @@
             '写真': String((record.photos || []).length), '手順書': record.guide || ''
         };
     };
-    P.getHistoryImportUpdate = function (entry, columns) {
+    P.getHistoryImportUpdate = function (entry, columns, findTask = MaintenanceStore.scheduledTaskLookup(store.activeData.tasks)) {
         const { record, original } = entry;
         const updated = { ...original, date: record.date };
-        const sameMachine = String(original.machineId ?? '') === String(record.machineId);
+        const originalMachineId = String(original.machineId ?? '') || String(findTask(original.taskId)?.machineId ?? '');
+        const sameMachine = originalMachineId === String(record.machineId ?? '');
         if (!sameMachine) {
             updated.machineId = record.machineId;
             updated.machineName = entry.machineName;
@@ -89,7 +90,7 @@
         if (columns.has('workers') && JSON.stringify(this.splitWorkerText(original.workers)) !== JSON.stringify(record.workers)) updated.workers = record.workers;
         if (columns.has('category') && this.getCategoryLabel(original.category) !== this.getCategoryLabel(record.category)) updated.category = record.category;
         if (columns.has('occurrence') && (original.isFirstTime === false) !== (record.isFirstTime === false)) updated.isFirstTime = record.isFirstTime;
-        const machine = sameMachine ? entry.candidates.find(m => String(m.id) === String(original.machineId)) : null;
+        const machine = sameMachine ? entry.candidates.find(m => String(m.id) === originalMachineId) : null;
         const oldCategory = String(original.machineCategory || '').trim() || machine?.category || '';
         if (columns.has('machineCategory') && (!sameMachine || oldCategory !== record.machineCategory)) updated.machineCategory = record.machineCategory;
         const oldLine = String(original.lineNo ?? machine?.lineNo ?? '');
@@ -119,6 +120,10 @@
                 }
             } else if (entry.schedule.periodDays != null && record.scheduledPeriodDays != null) updated.scheduledPeriodDays = record.scheduledPeriodDays;
         }
+        // Removing the only link to the equipment must preserve the selected owner.
+        if (sameMachine && !hasMachine(original) && originalMachineId && String(updated.taskId ?? '') !== originalTaskId) {
+            updated.machineId = record.machineId;
+        }
         // Older reports inferred the scheduled date from the work date. Keep that occurrence when correcting the work date.
         if (!updated.scheduledDate && entry.originalDue && updated.date !== original.date && String(updated.taskId ?? '') === originalTaskId) {
             updated.scheduledDate = entry.originalDue;
@@ -134,7 +139,7 @@
             } else {
                 const previousMinutes = this.calculateMinutesBetweenTimes(original.startTime, original.endTime);
                 updated.workTimeManualOverride = this.isManualWorkTime(original.workTime, previousMinutes, original.workTimeManualOverride);
-                if (!updated.workTimeManualOverride && calculated !== null) updated.workTime = calculated;
+                if (!updated.workTimeManualOverride) updated.workTime = calculated;
             }
         }
         return updated;
@@ -173,15 +178,7 @@
         const originals = new Map();
         const chosenSources = new Map();
         const legacyCandidates = new Map();
-        const tasks = new Map();
-        for (const task of store.activeData.tasks || []) {
-            const id = String(task.id);
-            tasks.set(id, tasks.has(id) ? null : task);
-        }
-        const findTask = (id, machineId) => {
-            const task = tasks.get(String(id));
-            return task === null ? this.findScheduledTask(id, machineId) : task;
-        };
+        const findTask = MaintenanceStore.scheduledTaskLookup(store.activeData.tasks);
         const occurrenceKey = record => {
             if (record.taskId == null || record.taskId === '' || record.isManualGuide) return '';
             const task = findTask(record.taskId, record.machineId);
@@ -224,7 +221,7 @@
             entry.updateError = source?.isManualGuide ? 'この履歴IDは手順書で使われています。元の履歴を確認してください。' : '';
             if (sourceKey && chosenSources.has(sourceKey)) entry.updateError = `同じ履歴IDは${chosenSources.get(sourceKey)}行目で選択済みです。更新する行を1件選んでください。`;
             this.resolveHistoryImportSchedule(entry, findTask);
-            entry.updatedRecord = entry.original ? this.getHistoryImportUpdate(entry, plan.columns) : null;
+            entry.updatedRecord = entry.original ? this.getHistoryImportUpdate(entry, plan.columns, findTask) : null;
             const occurrence = occurrenceKey(entry.updatedRecord || record);
             const similar = hasMachine(record) ? buckets.get(this.getHistoryImportKey(record)) || [] : [];
             entry.duplicates = similar.filter(item => (!occurrence || !item.occurrence || occurrence === item.occurrence) && compatibleClocks(item.record));

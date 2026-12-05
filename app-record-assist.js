@@ -75,8 +75,8 @@
                 const value = values[name] == null ? '' : String(values[name]);
                 const available = value !== '' && (field?.tagName !== 'SELECT' || [...field.options].some(o => o.value === value));
                 return {name,field,value,display:field?.tagName === 'SELECT' ? [...field.options].find(o=>o.value===value)?.textContent || value : value,
-                    before:field?.value || '', eligible:!!field && !field.value.trim() && available,
-                    reason:field?.value.trim() ? '入力済みの値を保持' : name==='work-time' && facts.unknownTime ? '元の作業時間が未入力・不正です' : '取り込める値がありません'};
+                    before:field?.value || '', eligible:!!field && !field.disabled && !field.value.trim() && available,
+                    reason:field?.disabled ? '現在の登録モードでは使用しません' : field?.value.trim() ? '入力済みの値を保持' : name==='work-time' && facts.unknownTime ? '元の作業時間が未入力・不正です' : '取り込める値がありません'};
             });
         };
         const renderPreview = () => {
@@ -115,13 +115,14 @@
             if (copySection) copySection.style.display = records.length ? 'block' : 'none';
             if (dateChanged) {
                 if (listedRecords.has(previous)) select.value = previous;
-                if (type !== 'complete') this.updateHistorySmartAssist(prefix, type === 'edit-history', currentId);
+                if (type !== 'complete') this.updateMachineHistorySuggestions(machineId, type === 'edit-history');
             } else {
                 lastCopy = null; undo.hidden = true; feedback.textContent = '';
             }
             renderPreview();
         };
         for (const eventName of ['input','change']) form.addEventListener(eventName, event => {
+            if (event.target.dataset?.machineDefault !== undefined) delete event.target.dataset.machineDefault;
             if (applying) return;
             if (lastCopy) {
                 for (const item of lastCopy.fields) if (item.field === event.target) item.edited = true;

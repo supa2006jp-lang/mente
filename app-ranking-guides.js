@@ -300,8 +300,9 @@
         const machinesById = new Map(machines.map(machine => [String(machine.id), machine]));
         const relatedIds = store.getOtherSameModelMachineIds(machinesById.get(id), machines);
         relatedIds.add(id);
+        const owners = this.getScheduledTaskOwners();
         const relevantHistory = store.activeData.history.filter(h =>
-            h.guide && !store.isGuideArchived(h.id) && relatedIds.has(String(h.machineId)));
+            h.guide && !store.isGuideArchived(h.id) && relatedIds.has(this.getHistoryMachineId(h, owners)));
 
         if (relevantHistory.length === 0) {
             section.style.display = 'none';
@@ -313,7 +314,7 @@
             <button type="button" class="guide-search-result" data-guide-id="${this.escapeHtml(h.id)}" onclick="app.openSuddenGuideReference(this)">
                 <span style="font-size:0.8rem; font-weight:800; color:var(--primary); margin-bottom:4px; display:flex; justify-content:space-between; align-items:center;">
                     <span style="display:flex; align-items:center; gap:4px;">
-                        ${this.getLineBadge(h.lineNo || machinesById.get(String(h.machineId))?.lineNo)}
+                        ${this.getLineBadge(String(h.lineNo ?? '') || String(machinesById.get(this.getHistoryMachineId(h, owners))?.lineNo ?? ''))}
                         <span>${this.escapeHtml(this.getGuideDisplayTitle(h))}</span>
                     </span>
                     <span style="font-size:0.65rem; color:var(--text-light); font-weight:400;"><i class="fa-solid fa-clock-rotate-left"></i> ${this.escapeHtml(h.date)}</span>
@@ -564,8 +565,9 @@
 
         // --- ラインフィルタ選択肢の動的生成 ---
         const guideLineEl = document.getElementById('guides-filter-line');
-        const machineLines = new Map(machines.map(machine => [String(machine.id), machine.lineNo]));
-        const guideLine = guide => String(guide.lineNo ?? '') || String(machineLines.get(String(guide.machineId)) ?? '');
+        const machinesById = new Map(machines.map(machine => [String(machine.id), machine]));
+        const owners = this.getScheduledTaskOwners();
+        const guideLine = guide => String(guide.lineNo ?? '') || String(machinesById.get(this.getHistoryMachineId(guide, owners))?.lineNo ?? '');
         if (guideLineEl) this.syncLineFilterOptions(guideLineEl, historyWithGuide.map(guideLine), { common: true });
         
         // --- Forced Registration Button ---
@@ -652,7 +654,7 @@
             // Search Filter
             if (normQuery) {
                 const terms = normQuery.split(/[\s　]+/).filter(Boolean);
-                const machine = this.getHistoryMachine(h);
+                const machine = this.getHistoryMachineFromMap(h, machinesById, owners);
                 const title = this.getGuideDisplayTitle(h);
                 const searchStr = `${title} ${h.guide.text || ''} ${h.guide.author || ''} ${tags.join(' ')} ${machine?.name || ''} ${machine?.model || ''} ${h.cause || ''} ${h.notes || ''}`.toLowerCase();
                 const normSearch = MaintenanceStore.toHalfWidthLower(searchStr);
@@ -679,7 +681,7 @@
         const markedCovers = [];
         container.innerHTML = filteredResult.map(h => {
             const isCommon = h.machineId === 'COMMON';
-            const machine = isCommon ? { name: '全般・共通', model: '-', category: h.guideCategory || '共通知識' } : this.getHistoryMachine(h);
+            const machine = isCommon ? { name: '全般・共通', model: '-', category: h.guideCategory || '共通知識' } : this.getHistoryMachineFromMap(h, machinesById, owners);
             const title = this.getGuideDisplayTitle(h);
             const machinePhoto = machine?.photo;
             const firstPhoto = h.guide?.photos?.[0];
@@ -711,7 +713,7 @@
                                     <button type="button" class="secondary-btn" style="padding:3px 6px; font-size:0.7rem; flex-shrink:0;" onclick="app.editGuideTitleFromCard('${this.escapeJs(h.id)}', event)" title="タイトルを編集"><i class="fa-solid fa-pen"></i></button>
                                     ${titleCandidates.length ? `<button type="button" class="secondary-btn" style="padding:3px 6px; font-size:0.7rem; flex-shrink:0;" data-guide-title-picker="${this.escapeHtml(h.id)}" aria-haspopup="dialog" onclick="app.chooseGuideTitleCandidate(this.dataset.guideTitlePicker, event)" title="タイトル候補から選ぶ"><i class="fa-solid fa-wand-magic-sparkles"></i></button>` : ''}
                                 </div>
-                                    ${this.getLineBadge(h.lineNo || machine?.lineNo)}
+                                    ${this.getLineBadge(guideLine(h))}
                                     ${manualGuideBadge}
                                     ${machine?.category ? `<span style="background:${isCommon ? 'var(--primary)' : '#eff6ff'}; color:${isCommon ? 'white' : '#1e40af'}; border:1px solid #bae6fd; padding:1px 6px; border-radius:3px; font-weight:800; font-size:0.65rem;">${machine.category}</span>` : ''}
                                     ${isCommon ? '<span style="font-size:0.75rem; color:var(--primary); font-weight:800;">[共通ルール]</span>' : (machine?.name || '')} ${!isCommon && machine?.model ? `[${machine.model}]` : ''}

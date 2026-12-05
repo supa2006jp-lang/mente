@@ -882,6 +882,7 @@
             const entries = [];
             const machines = store.getMachines(true).map(machine => ({ ...machine }));
             const machinesById = new Map(machines.map(machine => [String(machine.id), machine]));
+            const findTask = MaintenanceStore.scheduledTaskLookup(store.activeData.tasks);
             const historyIds = new Set((store.activeData.history || []).map(record => String(record.id)));
             const registeredLines = new Set();
             const lineAliases = new Map();
@@ -968,8 +969,9 @@
                 const candidates = this.getHistoryImportMachineCandidates(mName, mModel, lineNo, machines, ambiguousLines);
                 const equipmentId = getCol(cols, 'equipmentId'), equipmentDepartment = getCol(cols, 'equipmentDepartment');
                 const hasEquipmentRef = equipmentId && equipmentDepartment === String(store.data.currentDepartmentId);
+                const scheduleOwner = scheduleMachine || String(findTask(taskId)?.machineId ?? '');
                 const sourceMachine = hasEquipmentRef ? machinesById.get(equipmentId)
-                    : !equipmentId && department && department === String(store.data.currentDepartmentId) && machinesById.get(scheduleMachine);
+                    : !equipmentId && department === String(store.data.currentDepartmentId) && machinesById.get(scheduleOwner);
                 if (sourceMachine && !candidates.includes(sourceMachine)) candidates.push(sourceMachine);
                 let provisional = newMachines.find(m => MaintenanceStore.toHalfWidthLower(m.name).trim() === MaintenanceStore.toHalfWidthLower(mName).trim() && MaintenanceStore.toHalfWidthLower(m.model).trim() === MaintenanceStore.toHalfWidthLower(mModel).trim() && m.lineNo === lineNo);
                 if (!provisional) {
@@ -1063,8 +1065,12 @@
         const { filtered: history } = this.getFilteredHistoryContext(this._historyRenderedQuery);
         const headers = ["日付", "ライン", "機械名", "型式", "対応種別", "初回/再発", "作業内容(症状)", "原因", "処置内容(備考)", "エラー番号", "作業時間(分)", "作業区分", "作業者", "交換部品", "交換部品データ", "予定ID", "予定日", "予定の部署ID", "予定の機械ID", "開始時刻", "終了時刻", "予定周期(日)", "記録時の装置区分", "設備の部署ID", "設備ID", "記録時のライン", "履歴の部署ID", "履歴ID"];
         const findTask = MaintenanceStore.scheduledTaskLookup(store.activeData.tasks);
+        const machinesById = new Map(store.getMachines(true).map(machine => [String(machine.id), machine]));
         const rows = history.map(h => {
-            const m = this.getHistoryMachine(h);
+            const taskId = h.isManualGuide ? '' : String(h.taskId ?? '');
+            const task = findTask(taskId, h.machineId);
+            const machineId = String(h.machineId ?? '') || String(task?.machineId ?? '');
+            const m = this.getHistoryMachine(h, machinesById.get(machineId) || null);
             const mName = m ? m.name : '不明';
             const mModel = m ? m.model : '';
             const recordedLine = h.lineNo ?? m?.lineNo ?? '';
@@ -1072,7 +1078,6 @@
             const typeInfo = this.getHistoryTypeInfo(h);
             const typeLabel = typeInfo.key === 'nonProductionStop' ? '非生産停止' : typeInfo.label;
             const displayText = this.getHistoryDisplayText(h);
-            const taskId = h.isManualGuide ? '' : String(h.taskId ?? '');
             const workers = this.splitWorkerText(h.workers).join(', ');
             const parts = this.formatHistoryCsvParts(h.replacedParts || []);
 
@@ -1096,15 +1101,15 @@
                     price: p.price == null || String(p.price).trim() === '' ? null : Number(p.price)
                 })) }),
                 taskId,
-                taskId ? this.getHistoryScheduledDate(h, findTask(taskId, h.machineId)) : '',
+                taskId ? this.getHistoryScheduledDate(h, task) : '',
                 taskId ? store.data.currentDepartmentId : '',
-                taskId ? h.machineId : '',
+                taskId ? machineId : '',
                 h.startTime || '',
                 h.endTime || '',
                 taskId ? h.scheduledPeriodDays ?? '' : '',
                 String(h.machineCategory || '').trim() || m?.category || '',
-                String(h.machineId ?? '') !== '' ? store.data.currentDepartmentId : '',
-                h.machineId ?? '',
+                machineId ? store.data.currentDepartmentId : '',
+                machineId,
                 recordedLine,
                 store.data.currentDepartmentId, h.id ?? ''
             ].map(v => this.csvEscape(v)).join(',');

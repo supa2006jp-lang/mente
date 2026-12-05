@@ -1202,8 +1202,8 @@
                 </div>
                 <div style="flex:1; display:flex; flex-direction:column; gap:7px; overflow-y:auto; max-height:300px; padding-right:3px;">
                     ${dokateis3M.slice(0, 10).map((h, index) => {
-                        const m = store.getMachines(true).find(machine => machine.id === h.machineId);
-                        const lineInfo = h.lineNo || m?.lineNo;
+                        const m = this.getHistoryMachine(h);
+                        const lineInfo = String(h.lineNo ?? '') || String(m?.lineNo ?? '');
                         const lineBadge = this.getLineBadge(lineInfo);
                         const catText = h.machineCategory || m?.category;
                         const categoryBadge = catText ? `<span style="background:var(--primary-light); color:var(--primary); padding:1px 6px; border-radius:3px; font-size:0.6rem; font-weight:900; margin-right:4px;">${this.escapeHtml(catText)}</span>` : '';

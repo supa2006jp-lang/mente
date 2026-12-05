@@ -562,6 +562,9 @@ class MaintenanceApp {
         if (Date.now() - verifiedAt >= 7 * 24 * 60 * 60 * 1000) {
             return { needsAction: true, text: 'バックアップ検証から7日以上経過' };
         }
+        if (this._lastLatestJsonVerified.scope !== 'all-departments') {
+            return { needsAction: true, text: '部署の復元範囲を確認するため、latest.json を再検証してください' };
+        }
         return { needsAction: false, text: `${this.formatSaveStatusTime(verifiedAt)}に実ファイルを検証済み` };
     }
 

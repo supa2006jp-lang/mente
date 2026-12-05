@@ -45,7 +45,10 @@
         const duration = c.root.querySelector('#s-work-time,#e-work-time');
         const completionDate = c.type === 'complete' && c.root.querySelector('#c-date');
         return {
-            ...(duration ? { workTimeManualOverride: duration.dataset.manualOverride === 'true' } : {}),
+            ...(duration ? {
+                workTimeManualOverride: duration.dataset.manualOverride === 'true',
+                machineDefaults: [...c.root.querySelectorAll('[data-machine-default]')].filter(f => f.dataset.machineDefault === f.value).map(f => f.id)
+            } : {}),
             ...(completionDate ? { occurrenceManual: completionDate.dataset.occurrenceManual === 'true' } : {}),
             fields: fields(c.root).map((f, i) => ({ key: fieldKey(f, i), value: ['checkbox', 'radio'].includes(f.type) ? f.checked : f.multiple ? [...f.selectedOptions].map(o => o.value) : f.value })),
             parts: [...c.root.querySelectorAll('#s-parts-container .part-row')].map(row => ({
@@ -155,6 +158,15 @@
                 if (type === 'edit-history') this.updateHistoryScheduleFields();
                 if (type === 'sudden' || type === 'edit-history') {
                     const prefix = type === 'sudden' ? 's' : 'e';
+                    if (Array.isArray(existing.state.machineDefaults)) {
+                        for (const suffix of ['line-no', 'machine-category']) {
+                            const field = root.querySelector('#' + prefix + '-' + suffix);
+                            if (existing.state.machineDefaults.includes(field.id)) field.dataset.machineDefault = field.value;
+                            else delete field.dataset.machineDefault;
+                        }
+                    }
+                    if (type === 'sudden') this.toggleSuddenSingleMaintenanceMode();
+                    root.querySelector('#' + prefix + '-date')?.dispatchEvent(new Event('change', { bubbles: true }));
                     const duration = root.querySelector('#' + prefix + '-work-time');
                     if (duration) {
                         const manual = existing.state.workTimeManualOverride;

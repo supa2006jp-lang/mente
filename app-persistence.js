@@ -197,7 +197,7 @@
         });
     }
 
-    getImportPreviewInfo(jsonText, fileName = '') {
+    getImportPreviewInfo(jsonText, fileName = '', { verifyFullBackup = false } = {}) {
         const imported = JSON.parse(jsonText);
         if (!imported || typeof imported !== 'object' || Array.isArray(imported)) {
             throw new Error('JSONの全体がデータ形式ではありません。');
@@ -220,12 +220,21 @@
             this.assertEmbeddedMediaReferences(incomingMediaReferenceKeys, mediaBackup.entries.map(entry => entry.key));
         }
         const fullDepartmentBackup = imported.type !== 'single_department_backup' && !!(dataToLoad.deptData || dataToLoad.departments);
+        if (verifyFullBackup) {
+            if (!fullDepartmentBackup || imported.type === 'maintenance_initialization_json'
+                || !store.isStoredRecord(dataToLoad.deptData) || !Object.keys(dataToLoad.deptData).length) {
+                throw new Error('全部署のデータを含む復元用バックアップJSONを選択してください。');
+            }
+            const missing = (dataToLoad.departments || []).find(dept => !Object.hasOwn(dataToLoad.deptData, dept.id));
+            if (missing) throw new Error(`部署「${missing.name || missing.id}」の復元用データがありません。`);
+            store.assertImportedStateShape(dataToLoad);
+        }
         const legacyState = !fullDepartmentBackup && imported.type !== 'single_department_backup'
             ? store.buildLegacyDepartmentImport(dataToLoad) : null;
         const projected = legacyState || dataToLoad;
         if (fullDepartmentBackup || legacyState) {
-            store.normalizeImportedState?.(projected);
-            store.initializeDepartmentSkills?.(projected, imported.mainData ? imported : {}, store.data.deptData);
+            if (!verifyFullBackup) store.normalizeImportedState?.(projected);
+            store.initializeDepartmentSkills?.(projected, imported.mainData ? imported : {}, verifyFullBackup ? {} : store.data.deptData);
         }
         const currentDeptId = store.data.currentDepartmentId || 'dept_default';
         const incomingDeptId = projected.currentDepartmentId
@@ -770,10 +779,7 @@
         this._latestJsonVerifyInProgress = true;
         try {
             const text = await file.text();
-            const preview = this.getImportPreviewInfo(text, file.name || 'latest.json');
-            if (preview.isSingleDept || preview.isInitialJson) {
-                throw new Error('全データのバックアップJSONを選択してください。');
-            }
+            const preview = this.getImportPreviewInfo(text, file.name || 'latest.json', { verifyFullBackup: true });
             if (preview.backupMode === 'light') {
                 throw new Error('軽量バックアップは一部の画像を省略しています。完全バックアップの latest.json を選択してください。');
             }
@@ -787,6 +793,7 @@
                 savedAt: preview.backupSavedAt || null,
                 total: Object.values(preview.incomingCounts || {}).reduce((sum, count) => sum + (Number(count) || 0), 0),
                 mediaCount: preview.mediaBackup.count,
+                scope: 'all-departments',
                 kind: preview.mediaBackup.present ? 'complete' : 'legacy'
             };
             this._lastLatestJsonVerified = verified;

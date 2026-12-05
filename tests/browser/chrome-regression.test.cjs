@@ -5232,6 +5232,249 @@ async function openMaintenanceLedgerFixture(t) {
     return { page, run, seed };
 }
 
+test('maintenance ledger: equipment defaults, backup scope, report inputs and effective schedules', { timeout: 120000 }, async t => {
+    const { page, run, seed } = await openMaintenanceLedgerFixture(t);
+    const report = { machineId: 'm', lineNo: '2', machineCategory: '搬送', category: 'machine',
+        date: '2026-11-30', isSudden: true, errorContent: '給油点検', workers: ['佐藤'] };
+
+    await t.test('equipment changes clear inherited fields and retain explicit input for an unclassified machine', async () => {
+        await seed({ machines: [
+            { id: 'a', name: '設備A', model: 'A1', lineNo: '2', category: '搬送' },
+            { id: 'b', name: '設備B', model: 'B1', lineNo: '', category: '' }
+        ], machineCategories: ['搬送', '包装'] });
+        const result = await run(async () => {
+            app.openSuddenRecordModal('2026-12-01');
+            await Promise.resolve();
+            const field = id => document.getElementById('s-' + id);
+            const set = (id, value) => {
+                field(id).value = value;
+                field(id).dispatchEvent(new Event('change', { bubbles: true }));
+            };
+            const classification = () => [field('line-no').value, field('machine-category').value];
+            set('machine-id', 'a');
+            const first = classification();
+            set('machine-id', 'b');
+            const second = classification();
+            set('content', '分解点検'); set('work-time', '5'); set('workers', '佐藤'); set('category', 'machine');
+            await app.saveModalData('sudden');
+            const blocked = [store.activeData.history.length, store.getMachines(true)[1].category];
+            set('machine-id', 'a');
+            set('line-no', '3'); set('machine-category', '包装');
+            set('machine-id', 'b');
+            const chosen = classification();
+            await app.saveModalData('sudden');
+            return { first, second, blocked, chosen };
+        });
+        assert.deepEqual(result, { first: ['2','搬送'], second: ['',''], blocked: [0,''], chosen: ['3','包装'] });
+        await reloadApp(page, 'equipment classification saved');
+        assert.deepEqual(await run(() => {
+            const h = store.activeData.history[0];
+            return [h.machineId, h.lineNo, h.machineCategory, store.getMachines(true)[1].category];
+        }), ['b', '3', '包装', '包装']);
+    });
+
+    await t.test('a full-backup verification counts only file data and rejects flat department files', async () => {
+        await seed({ memos: { '2026-11-30': '端末のメモ' }, localTodos: [{ id:'t', title:'端末の依頼' }],
+            manualSkills: [{ id: 'local', name: '端末のスキル' }] });
+        const result = await run(async () => {
+            const date = new Date().toISOString(), settings = { lastSuccessfulSaveAt: date };
+            const id = store.data.currentDepartmentId;
+            const department = { machines: [], tasks: [], history: [{ id:'h', date:'2026-11-30' }] };
+            const full = { departments: [{ id, name:'設備一課' }], deptData: { [id]:department }, currentDepartmentId:id, settings };
+            const file = data => new File([JSON.stringify(data)], 'latest.json', { type:'application/json' });
+            const previous = { at:date, savedAt:date, kind:'legacy' };
+            app._lastLatestJsonVerified = previous;
+            const needsRecheck = app.getLatestJsonVerificationState().needsAction;
+            const verified = await app.verifyLatestJsonBackupFile(file(full));
+            const unrecognized = [];
+            for (const value of [{ ...department, settings }, { ...full, departments:[...full.departments, { id:'other', name:'設備二課' }] }]) {
+                try { await app.verifyLatestJsonBackupFile(file(value)); }
+                catch (error) { unrecognized.push(error.message); }
+            }
+            const retained = JSON.parse(localStorage.getItem('maintenance_latest_json_verified_v1'));
+            return { needsRecheck, count:verified.total, scope:verified.scope, unrecognized, retained:retained.at === verified.at && retained.total === verified.total,
+                ordinaryImport:app.getImportPreviewInfo(JSON.stringify(department)).isLegacyDepartment };
+        });
+        assert.equal(result.needsRecheck, true);
+        assert.equal(result.count, 1); assert.equal(result.scope, 'all-departments');
+        assert.match(result.unrecognized[0], /全部署/); assert.match(result.unrecognized[1], /設備二課/);
+        assert.equal(result.retained, true); assert.equal(result.ordinaryImport, true);
+    });
+
+    await t.test('one-off mode preserves incident input on return and saves only one-off fields', async () => {
+        await seed({});
+        const result = await run(async () => {
+            app.openSuddenRecordModal('2026-12-01');
+            await Promise.resolve();
+            const field = id => document.getElementById('s-' + id);
+            field('machine-id').value = 'm'; field('machine-id').dispatchEvent(new Event('change', { bubbles:true }));
+            field('content').value = '温度確認'; field('work-time').value = '5';
+            field('category').value = 'machine'; field('workers').value = '佐藤';
+            field('error-no').value = 'E-08'; field('cause').value = 'センサー断線'; field('is-dokatei').click();
+            const toggle = field('is-single-maintenance');
+            toggle.click(); const muted = field('cause').disabled; toggle.click();
+            const restored = [field('error-no').value, field('cause').value, field('is-dokatei').checked];
+            field('is-non-production-stop').click();
+            toggle.click(); toggle.click();
+            const flags = [field('is-dokatei').checked, field('is-non-production-stop').checked];
+            toggle.click(); await app.saveModalData('sudden');
+            return [muted, restored, flags];
+        });
+        assert.deepEqual(result, [true, ['E-08','センサー断線',true], [false,true]]);
+        await reloadApp(page, 'one-off report saved');
+        assert.deepEqual(await run(() => {
+            const h = store.activeData.history[0];
+            return [app.getHistoryTypeKey(h), h.errorNo, h.cause, h.isDokatei, h.isNonProductionStop];
+        }), ['singleMaintenance','','',false,false]);
+    });
+
+    await t.test('editing an existing cycle previews its future calendar dates and leaves past dates intact', async () => {
+        const days = await run(() => {
+            const offset = delta => app.addDaysForMaintenancePreview(app.getLocalDateString(), delta);
+            return { start:offset(-35), oldDue:offset(-28), phantom:offset(-25), first:offset(5), second:offset(15) };
+        });
+        await seed({ tasks: [{ id:'cycle', machineId:'m', content:'定期給油', periodDays:7, startDate:days.start }] });
+        const preview = await run(async () => {
+            app.openMachineModal('m');
+            const row = document.querySelector('#f-tasks-container .task-row');
+            const period = row.querySelector('.t-period'); period.value = '10';
+            period.dispatchEvent(new Event('input', { bubbles:true }));
+            const text = row.querySelector('.task-cycle-preview').textContent;
+            await app.saveModalData('machine');
+            return text;
+        });
+        assert.ok(preview.includes(days.first.replaceAll('-', '/')));
+        assert.ok(preview.includes(days.second.replaceAll('-', '/')));
+        assert.ok(!preview.includes(days.phantom.replaceAll('-', '/')));
+        await reloadApp(page, 'changed schedule saved');
+        assert.deepEqual(await run(days => [days.oldDue, days.phantom, days.first, days.second].map(date =>
+            app.getScheduledTasksForDate(date, null).some(task => task.id === 'cycle')), days), [true,false,true,true]);
+    });
+
+    await t.test('CSV restores the unique schedule owner, including zero, and leaves colliding owners unselected', async () => {
+        const machine = { name:'乾燥機', model:'X', lineNo:'2', category:'搬送' };
+        const task = { id:'only', machineId:0, content:'注油', periodDays:7, startDate:'2026-11-30' };
+        await seed({ machines:[{ ...machine, id:0 }, { ...machine, id:'b' }], tasks:[task],
+            history:[{ id:'old', date:'2026-11-30', taskId:'only', taskContent:'注油', workTime:30, workers:['佐藤'], category:'machine' }] });
+        const result = await run(async () => {
+            app.switchView('history'); document.getElementById('hist-filter-period').value = 'all'; app.renderHistory('');
+            const download = app.downloadCSV, originalConfirm = window.confirm;
+            let csv;
+            try {
+                app.downloadCSV = (_, text) => { csv = text; }; app.exportHistoryAsCSV();
+                const [headers, row] = app.parseCSV(csv);
+                const ids = ['設備ID','予定の機械ID'].map(name => row[headers.indexOf(name)]);
+                const openReview = async () => {
+                    const transfer = new DataTransfer();
+                    const contents = [headers,row].map(cols => cols.map(v => app.csvEscape(v)).join(',')).join('\n');
+                    transfer.items.add(new File([contents], '取込.csv', { type:'text/csv' }));
+                    app.openHistoryImportModal(); document.getElementById('hist-csv-upload').files = transfer.files;
+                    await app.processHistoryImportCSV();
+                    return document.querySelector('.history-import-review[open]');
+                };
+                const chosen = dialog => dialog.querySelector('[data-import-control="target"]').value;
+                row[headers.indexOf('処置内容(備考)')] = '再確認済み';
+                let dialog = await openReview();
+                const current = chosen(dialog);
+                dialog.querySelector('[data-import-control="include"]').click();
+                window.confirm = () => true;
+                await dialog.querySelector('.history-import-review-actions .primary-btn').onclick();
+                const record = store.activeData.history.find(item => item.id === 'old');
+                const saved = [store.activeData.history.length, app.getHistoryMachineId(record), record.taskId, record.notes];
+                for (const name of ['設備の部署ID','設備ID','予定の機械ID']) row[headers.indexOf(name)] = '';
+                dialog = await openReview(); const older = chosen(dialog); dialog.close(); app.closeModal();
+                await store.runAtomicSaveBatch(() => store.activeData.tasks.push({ ...store.activeData.tasks[0], machineId:'b' }));
+                dialog = await openReview(); const ambiguous = chosen(dialog); dialog.close(); app.closeModal();
+                return { ids, current, saved, older, ambiguous };
+            } finally { app.downloadCSV = download; window.confirm = originalConfirm; }
+        });
+        assert.deepEqual(result, { ids:['0','0'], current:'0', saved:[1,'0','only','再確認済み'], older:'0', ambiguous:'' });
+    });
+
+    await t.test('clearing clock times drops the calculated minutes and keeps an explicit manual duration', async () => {
+        const clock = { ...report, startTime:'09:00', endTime:'10:00', workTime:60 };
+        await seed({ history:[{ ...clock, id:'auto' }, { ...clock, id:'manual', workTime:35, workTimeManualOverride:true }] });
+        const shown = await run(async () => {
+            const values = [];
+            for (const id of ['auto','manual']) {
+                await app.openHistoryEditForm(id);
+                for (const key of ['e-start-time','e-end-time']) {
+                    const field = document.getElementById(key); field.value = '';
+                    field.dispatchEvent(new Event('input', { bubbles:true }));
+                }
+                values.push(document.getElementById('e-work-time').value);
+                await app.saveModalData('edit-history');
+            }
+            return values;
+        });
+        assert.deepEqual(shown, ['', '35']);
+        await reloadApp(page, 'cleared clock times saved');
+        assert.deepEqual(await run(() => store.activeData.history.map(h =>
+            [h.startTime,h.endTime,h.workTime,h.workTimeManualOverride])), [['','',null,false],['','',35,true]]);
+    });
+
+    await t.test('past-value badges and datalists track the report date, same model and current record', async () => {
+        const twin = { id:'twin', name:'同型設備', model:'X1', category:'搬送', lineNo:'2' };
+        await seed({ machines:[{ ...twin, id:'m', name:'試験機' }, twin], history:[
+            { ...report, id:'past', errorNo:'E-11', cause:'11月の摩耗' },
+            { ...report, id:'future', machineId:'twin', date:'2026-12-05', errorNo:'E-12', cause:'12月の断線' }
+        ] });
+        const values = await run(async () => {
+            app.openSuddenRecordModal('2026-12-06'); await Promise.resolve();
+            const machine = document.getElementById('s-machine-id'); machine.value = 'm';
+            machine.dispatchEvent(new Event('change', { bubbles:true }));
+            const list = id => [...document.getElementById(id).options].map(o => o.value);
+            const at = date => {
+                const field = document.getElementById('s-date'); field.value = date;
+                field.dispatchEvent(new Event('change', { bubbles:true }));
+                return [list('s-list-model-error-nos'), list('s-list-model-causes'), document.getElementById('s-error-no-suggestions').textContent.includes('E-12')];
+            };
+            const before = at('2026-12-01'), later = at('2026-12-06'), blank = at('');
+            app.closeModal(); await app.openHistoryEditForm('future');
+            const edit = list('e-list-model-error-nos');
+            return [before, later, blank, edit];
+        });
+        assert.deepEqual(values[0], [['E-11'], ['11月の摩耗'], false]);
+        assert.deepEqual(values[1], [['E-11','E-12'], ['11月の摩耗','12月の断線'], true]);
+        assert.deepEqual(values[2], [[],[],false]); assert.deepEqual(values[3], ['E-11']);
+    });
+
+    await t.test('old guides use the schedule owner in line filters and equipment references', async () => {
+        const task = { id:'unique', machineId:'m', content:'給油', periodDays:7, startDate:report.date };
+        const history = { date:report.date, taskId:'unique', taskContent:'給油', isSudden:false };
+        await seed({ tasks:[task], history:[
+            { ...history, id:'old', guide:{ title:'旧版手順', text:'軸に注油' } },
+            { ...history, id:'modern', machineId:'m', guide:{ title:'新版手順', text:'軸に注油' } }
+        ] });
+        const groups = await run(async () => {
+            app.switchView('guides');
+            const line = document.getElementById('guides-filter-line'); line.value = '2'; app.renderGuides();
+            const titles = [...document.querySelectorAll('#guides-container h4')].map(h => h.textContent.trim()).sort();
+            app.openSuddenRecordModal('2026-12-01'); await Promise.resolve();
+            const machine = document.getElementById('s-machine-id'); machine.value = 'm';
+            machine.dispatchEvent(new Event('change', { bubbles:true }));
+            const related = [...document.querySelectorAll('#s-related-guides-list [data-guide-id]')].map(b => b.dataset.guideId).sort();
+            return [titles, related];
+        });
+        assert.deepEqual(groups, [['旧版手順','新版手順'].sort(), ['modern','old']]);
+    });
+
+    await t.test('the downtime ranking shows the saved equipment after permanent removal', async () => {
+        const date = await run(() => app.getLocalDateString());
+        await seed({ machines:[{ id:'m', name:'圧入機A', model:'XP-4', lineNo:'2', category:'プレス' }],
+            history:[{ ...report, id:'down', date, machineCategory:'プレス', isDokatei:true, workTime:45 }] });
+        await run(() => store.runAtomicSaveBatch(() => store.hardDeleteMachine('m')));
+        await reloadApp(page, 'historical downtime equipment');
+        const name = await run(async () => {
+            app.switchView('dashboard'); await app.renderDashboard();
+            const row = document.querySelector('.dashboard-rank-row[data-history-id="down"]');
+            return row.textContent.replace(/\s+/g, ' ');
+        });
+        assert.match(name, /2号ライン.*圧入機A.*XP-4/i);
+        assert.match(name, /45分/);
+    });
+});
+
 test('maintenance ledger: local photo edits, original error numbers, schedule owners, past reports and legacy imports', { timeout: 120000 }, async t => {
     const { page, run, seed } = await openMaintenanceLedgerFixture(t);
     const report = { machineId: 'm', lineNo: '2', machineCategory: '搬送', category: 'machine', date: '2026-11-10',

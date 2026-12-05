@@ -595,17 +595,32 @@
 
         const periodDays = parseInt(periodInput.value) || 0;
         const startDate = startInput.value;
+        const task = existing && this.findScheduledTask(row.querySelector('.t-id').value, document.getElementById('f-machine-id')?.value);
+        const changed = startDate !== startInput.defaultValue || periodInput.value !== periodInput.defaultValue;
+        const change = task && changed ? this.planTaskScheduleEdit(task, startDate, periodDays) : null;
         const retained = row.querySelector('.task-cycle-retained');
         if (retained) {
-            const changed = startDate !== startInput.defaultValue || periodInput.value !== periodInput.defaultValue;
-            const task = existing && changed && this.findScheduledTask(row.querySelector('.t-id').value, document.getElementById('f-machine-id')?.value);
-            const dates = task ? this.planTaskScheduleEdit(task, startDate, periodDays)?.dates || [] : [];
+            const dates = change?.dates || [];
             retained.hidden = dates.length === 0;
             retained.textContent = dates.length ? `完了済みの予定は元の日付（${dates.join('、')}）に残します。` : '';
         }
         if (!startDate) {
             preview.textContent = hasContent ? '日程未定' : '開始日を入れると予定日を確認できます';
             preview.className = 'task-cycle-preview muted';
+            return;
+        }
+        if (task) {
+            const projected = change ? { ...task, ...change.schedule } : task;
+            let history = store.activeData.history || [];
+            if (change?.legacyLinks.length) {
+                const links = new Map(change.legacyLinks.map(({ record, date }) => [record, date]));
+                history = history.map(record => links.has(record) ? { ...record, scheduledDate: links.get(record) } : record);
+            }
+            const next = this.getNextUnfinishedTaskDate(projected, this.getLocalDateString(), history, null);
+            const following = next && this.getNextUnfinishedTaskDate(projected, this.addDaysForMaintenancePreview(next, 1), history, null);
+            preview.textContent = next ? `次回予定: ${this.formatMaintenancePreviewDate(next)}`
+                + (following ? ` / その次: ${this.formatMaintenancePreviewDate(following)}` : '') : '本日以降の未完了予定はありません';
+            preview.className = 'task-cycle-preview ' + (periodDays > 0 ? 'periodic' : 'one-off');
             return;
         }
         if (periodDays <= 0) {
@@ -668,7 +683,7 @@
                         <div style="display:grid; grid-template-columns: 1fr 1fr; gap:12px; margin-bottom:10px;">
                             <div class="form-group" style="margin-bottom:0">
                                 <label for="s-machine-category">装置区分 (例: 包装機, 充填機) <span style="color:var(--danger)">*</span></label>
-                                <select id="s-machine-category" onchange="app.toggleNewCategoryField('s-')" required style="height:44px;">
+                                <select id="s-machine-category" data-machine-default="${this.escapeHtml(lastMachineCategory || '')}" onchange="app.toggleNewCategoryField('s-')" required style="height:44px;">
                                     <option value="">-- 選択してください --</option>
                                     ${this.getMachineCategoryOptions(lastMachineCategory || '')}
                                 </select>
@@ -858,17 +873,6 @@
                 control.disabled = enabled;
             });
         });
-
-        if (enabled) {
-            const dokatei = document.getElementById('s-is-dokatei');
-            const nonProduction = document.getElementById('s-is-non-production-stop');
-            const errorNo = document.getElementById('s-error-no');
-            const cause = document.getElementById('s-cause');
-            if (dokatei) dokatei.checked = false;
-            if (nonProduction) nonProduction.checked = false;
-            if (errorNo) errorNo.value = '';
-            if (cause) cause.value = '';
-        }
 
         const contentLabel = document.getElementById('s-content-label');
         const content = document.getElementById('s-content');
@@ -1543,48 +1547,56 @@
         const machines = store.getMachines(true);
         const hasSelection = mId !== '' && mId !== 'NEW_MACHINE';
         const machine = hasSelection ? machines.find(m => String(m.id) === mId) : null;
+        const past = this.getPastMachineRecords(mId, document.getElementById(prefix + 'date')?.value, currentId);
 
         // Show/Hide "Copy Last Record" button
         const copySection = document.getElementById(`${prefix}copy-last-section`);
         if (copySection) {
-            const hasHistory = this.getPastMachineRecords(mId, document.getElementById(prefix + 'date')?.value, currentId).length > 0;
-            copySection.style.display = hasHistory ? 'block' : 'none';
+            copySection.style.display = past.length ? 'block' : 'none';
         }
 
         // Auto-inherit machine category: Prioritize Master, then fallback to last record
-        let inheritCat = machine?.category;
-        if (machine && !inheritCat) {
-            const lastRec = history
-                .filter(h => String(h.machineId) === mId && h.machineCategory)
-                .sort((a,b) => new Date(b.date) - new Date(a.date))[0];
-            if (lastRec) inheritCat = lastRec.machineCategory;
-        }
+        const inheritCat = machine?.category || (machine && past.find(h => h.machineCategory)?.machineCategory);
         
         const catSelect = document.getElementById(`${prefix}machine-category`);
         if (isEdit && catSelect) {
             const original = history.find(record => String(record.id) === currentId);
-            const keepUnclassified = !!original && String(original.machineId ?? '') === mId && !original.machineCategory && !inheritCat;
+            const keepUnclassified = !!original && this.getHistoryMachineId(original) === mId && !original.machineCategory && !inheritCat;
             catSelect.required = !keepUnclassified;
             catSelect.options[0].textContent = keepUnclassified ? '未分類（記録時のまま）' : '-- 選択してください --';
             const marker = document.getElementById('e-machine-category-required');
             if (marker) marker.hidden = keepUnclassified;
         }
-        if (inheritCat && catSelect && (!keepHistoryFields || !catSelect.value)) {
-            if (![...catSelect.options].some(option => option.value === inheritCat)) catSelect.add(new Option(inheritCat, inheritCat));
-            catSelect.value = inheritCat;
-        }
-
-        // Auto-inherit lineNo
-        if (machine?.lineNo) {
-            const lineSelect = document.getElementById(`${prefix}line-no`);
-            if (lineSelect && (!keepHistoryFields || !lineSelect.value)) {
-                lineSelect.value = machine.lineNo;
+        const setDefault = (field, value) => {
+            if (!field) return;
+            const next = String(value ?? '');
+            if (keepHistoryFields && field.value) {
+                field.dataset.machineDefault = field.value;
+            } else if (next || field.dataset.machineDefault === field.value) {
+                field.value = next;
+                field.dataset.machineDefault = field.value;
             }
+        };
+        if (inheritCat && catSelect && ![...catSelect.options].some(option => option.value === inheritCat)) {
+            catSelect.add(new Option(inheritCat, inheritCat));
         }
+        setDefault(catSelect, inheritCat);
+        setDefault(document.getElementById(prefix + 'line-no'), machine?.lineNo);
+        this.toggleNewCategoryField(prefix);
+        this.updateMachineHistorySuggestions(mId, isEdit);
+    }
 
+    updateMachineHistorySuggestions(mId, isEdit = false) {
+        const prefix = isEdit ? 'e-' : 's-';
+        const currentId = isEdit ? document.getElementById('e-h-id')?.value : null;
+        const date = document.getElementById(prefix + 'date')?.value;
+        const machines = store.getMachines(true);
+        const machine = machines.find(m => String(m.id) === mId);
         const relatedIds = store.getOtherSameModelMachineIds(machine, machines);
-        if (hasSelection) relatedIds.add(mId);
-        const modelHistory = history.filter(h => relatedIds.has(String(h.machineId)));
+        if (mId && mId !== 'NEW_MACHINE') relatedIds.add(mId);
+        const owners = this.getScheduledTaskOwners();
+        const modelHistory = (store.activeData.history || []).filter(h => !h.isManualGuide && h.date && h.date <= date
+            && String(h.id) !== currentId && relatedIds.has(this.getHistoryMachineId(h, owners)));
         const scopeLabel = MaintenanceStore.machineModelKey(machine?.model) ? '同一型式' : 'この設備';
 
         const getUnique = (list, kind) => {
