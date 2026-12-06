@@ -9040,7 +9040,30 @@ test('photo comparison: mask history, attachment versions, video posters and pai
             const result = [c.width, c.height, sample(265), sample(168)];
             d.close(); await settle(); return result;
         };
-        window.compareRepair = { day, row, grid, settle, photo, open, mask, posterPixels };
+        const placeTemplate = async (mark, wrap, x, y) => {
+            app.selectShiftPhotoCompareMark(mark);
+            const prompt = window.prompt;
+            try {
+                window.prompt = () => '配置の検証';
+                if (!await app.saveSelectedShiftPhotoCompareMarkTemplate()) throw Error('Template save failed');
+            } finally { window.prompt = prompt; }
+            const template = app.getShiftPhotoCompareMarkTemplates().at(-1);
+            const rect = wrap.getBoundingClientRect();
+            const point = { clientX: rect.left + x * rect.width, clientY: rect.top + y * rect.height };
+            app.openShiftPhotoCompareMarkTemplateMenu(new MouseEvent('contextmenu', point), wrap, point);
+            document.querySelector(`.mark-template-menu [data-action="place-template"][data-template-id="${template.id}"]`).click();
+            await settle();
+        };
+        const preview = async dialog => {
+            const save = dialog.querySelector('.image-edit-dialog-actions button:last-child');
+            const end = performance.now() + 10000;
+            while (save.disabled && performance.now() < end) await settle();
+            if (save.disabled) throw Error(dialog.innerText);
+            const image = dialog.querySelector('.image-export-preview img');
+            await image.decode();
+            return image;
+        };
+        window.compareRepair = { day, row, grid, settle, photo, open, mask, posterPixels, placeTemplate, preview };
     });
     await install();
     await run(async () => {
@@ -9063,6 +9086,13 @@ test('photo comparison: mask history, attachment versions, video posters and pai
         add('template-mask', [wide(), photo('縦写真', 320, 720)]);
         add('copy-photo', [wide(), photo('縦写真', 320, 720)]);
         add('motion-copy', [{ ...photo('終点'), marks: [circle] }]);
+        add('player-mask', [photo('横写真', 960, 420), photo('縦写真', 320, 720)]);
+        add('template-motion', [{ ...photo('移動'), marks: [circle] }]);
+        add('freehand-history', [photo('原稿')]);
+        add('source-points', [{ ...photo('線'), marks: [{ mode: 'freehand', size: 48,
+            points: [{ x: 16, y: 28 }, { x: 22, y: 30 }, { x: 29, y: 32 }, { x: 37, y: 30 }] }] }]);
+        add('large-output', [photo('原寸', 4000, 3000)]);
+        add('caption-output', [photo('対応前 ポンプ'), photo('対応後 ポンプ')]);
         for (const end of [55, 100]) {
             const groupId = 'grp-' + end;
             add('line-' + end, [{ ...photo('折れ線と丸'), marks: [
@@ -9233,7 +9263,7 @@ test('photo comparison: mask history, attachment versions, video posters and pai
             const wrap = g.querySelector('.shift-photo-compare-image-wrap');
             app.selectShiftPhotoCompareMark(wrap.querySelector('.circle'));
             const prompt = window.prompt;
-            try { window.prompt = () => '丸印'; app.saveSelectedShiftPhotoCompareMarkTemplate(); }
+            try { window.prompt = () => '丸印'; await app.saveSelectedShiftPhotoCompareMarkTemplate(); }
             finally { window.prompt = prompt; }
             const r = wrap.getBoundingClientRect(), point = { clientX: r.x + r.width * .56, clientY: r.y + r.height * .6 };
             app.openShiftPhotoCompareMarkTemplateMenu(new MouseEvent('contextmenu', point), wrap, point);
@@ -9341,6 +9371,255 @@ test('photo comparison: mask history, attachment versions, video posters and pai
         await run(() => app.activateShiftPhotoCompareAnimationPage(0)); assert.ok(await fits());
         await resize(1440, 900); assert.ok(await fits());
         await run(() => app.closeShiftPhotoCompareAnimation());
+    });
+
+    await t.test('undo in the animation player preserves the editor mosaic and exported PNG pixels', async () => {
+        const original = await run(async () => {
+            const f = compareRepair; await f.open('player-mask');
+            await f.mask(1, false, [.61, .55, .86, .72]);
+            const png = await f.posterPixels();
+            document.querySelector('.shift-photo-compare-animation-play-btn').click(); await f.settle();
+            app._shiftPhotoCompareAnimationState.overlay.querySelector('button[title="次へ"]').focus();
+            return png;
+        });
+        assert.deepEqual(original, [320, 720, 160, 0]);
+        for (const type of ['rawKeyDown', 'keyUp']) await page.send('Input.dispatchKeyEvent',
+            { type, modifiers: 2, key: 'z', code: 'KeyZ', windowsVirtualKeyCode: 90 });
+        assert.deepEqual(await run(async () => {
+            const f = compareRepair, state = app._shiftPhotoCompareAnimationState;
+            const counts = [state.grid, f.grid()].map(g => g.querySelectorAll('.shift-photo-compare-mark.mosaic').length);
+            app.closeShiftPhotoCompareAnimation();
+            const immediate = await f.posterPixels(); await f.open('player-mask');
+            return [counts, immediate, await f.posterPixels()];
+        }), [[1, 1], original, original]);
+    });
+
+    await t.test('template writes report disk errors for create, overwrite, rename and delete', async () => {
+        const result = await run(async () => {
+            const f = compareRepair, grid = await f.open('template-motion');
+            app.selectShiftPhotoCompareMark(grid.querySelector('.circle'));
+            await store.save();
+            const list = () => JSON.stringify(app.getShiftPhotoCompareMarkTemplates());
+            const id = app.getShiftPhotoCompareMarkTemplates()[0].id, original = list();
+            const write = store.writeSaveSnapshot, prompt = window.prompt, confirm = window.confirm;
+            try {
+                let release, entered;
+                const gate = new Promise(r => { release = r; }), writing = new Promise(r => { entered = r; });
+                store.writeSaveSnapshot = async () => { entered(); await gate; throw Error('容量不足のテスト'); };
+                window.prompt = () => '保存失敗の確認'; window.confirm = () => true;
+                const pending = app.saveSelectedShiftPhotoCompareMarkTemplate();
+                await writing;
+                const unchangedDuringWrite = list() === original;
+                const pendingMessage = document.querySelector('#shift-photo-compare-mode-hint').textContent;
+                release();
+                const results = [await pending, await app.overwriteShiftPhotoCompareMarkTemplate(id),
+                    await app.renameShiftPhotoCompareMarkTemplate(id), await app.deleteShiftPhotoCompareMarkTemplate(id)];
+                const message = document.querySelector('#shift-photo-compare-mode-hint').textContent;
+                return { unchangedDuringWrite, pendingMessage, unchangedAfterFailure: list() === original, message, results };
+            } finally { store.writeSaveSnapshot = write; window.prompt = prompt; window.confirm = confirm; }
+        });
+        assert.ok(result.unchangedDuringWrite && result.unchangedAfterFailure);
+        assert.doesNotMatch(result.pendingMessage, /保存失敗の確認.*保存しました/);
+        assert.match(result.message, /保存できませんでした.*容量不足/);
+        assert.deepEqual(result.results, [false, false, false, false]);
+    });
+
+    await t.test('at 60 templates cancel and failed writes keep all entries, and only the chosen replacement persists', async () => {
+        const result = await run(async () => {
+            const f = compareRepair, grid = await f.open('template-motion');
+            app.selectShiftPhotoCompareMark(grid.querySelector('.circle'));
+            store.activeData.shiftPhotoCompareMarkTemplates = Array.from({ length: 60 }, (_, i) => ({
+                id: 'old-' + i, name: '記号' + i, marks: []
+            }));
+            await store.save();
+            const prompt = window.prompt, write = store.writeSaveSnapshot;
+            window.prompt = () => '新しい記号';
+            const choose = async (id, fail = false) => {
+                const pending = app.saveSelectedShiftPhotoCompareMarkTemplate();
+                const dialog = document.querySelector('.shift-photo-template-replacement[open]');
+                const [cancel, replace] = dialog.querySelectorAll('button');
+                if (!replace.disabled || dialog.querySelectorAll('option').length !== 61) throw Error('Missing choice');
+                if (id) {
+                    const select = dialog.querySelector('select'); select.value = id; select.dispatchEvent(new Event('change'));
+                    if (fail) store.writeSaveSnapshot = async () => { throw Error('容量不足'); };
+                    replace.click();
+                } else cancel.click();
+                try { return await pending; } finally { store.writeSaveSnapshot = write; }
+            };
+            try {
+                const ids = () => app.getShiftPhotoCompareMarkTemplates().map(t => t.id).join();
+                const before = ids(), cancelled = await choose(''), afterCancel = ids();
+                const failed = await choose('old-17', true), afterError = ids();
+                const replaced = await choose('old-17');
+                return [cancelled, before === afterCancel, failed, before === afterError, replaced];
+            } finally { window.prompt = prompt; }
+        });
+        assert.deepEqual(result, [false, true, false, true, true]);
+        await reloadApp(page, 'durable selected template replacement');
+        const list = await run(() => store.activeData.shiftPhotoCompareMarkTemplates.map(t => [t.id, t.name]));
+        assert.deepEqual(list.filter(([id]) => id.startsWith('old-')).map(([id]) => id),
+            Array.from({ length: 60 }, (_, i) => 'old-' + i).filter(id => id !== 'old-17'));
+        assert.equal(list.length, 60); assert.equal(list[17][1], '新しい記号');
+        await install();
+        await run(async () => {
+            // Leave room for the placement cases after the capacity boundary has been verified.
+            await app.deleteShiftPhotoCompareMarkTemplate('old-58'); await app.deleteShiftPhotoCompareMarkTemplate('old-59');
+            await app.openShiftNotebookModal(compareRepair.day, 'early');
+        });
+    });
+
+    await t.test('placing an animated template translates both ends and plays the original displacement', async () => {
+        const delta = await run(async () => {
+            const f = compareRepair, grid = await f.open('template-motion'), wrap = grid.querySelector('.shift-photo-compare-image-wrap');
+            const mark = wrap.querySelector('.circle'); app.selectShiftPhotoCompareMark(mark);
+            app.setShiftPhotoCompareAnimationOrder(mark, 1); app.startShiftPhotoCompareAnimationEndpointEdit(mark);
+            const ghost = app.getShiftPhotoCompareAnimationGhostFor(mark);
+            ghost.style.left = '50%'; ghost.style.top = '42%'; app.selectShiftPhotoCompareMark(ghost);
+            document.querySelector('.shift-photo-compare-animation-end-save-btn').click();
+            await f.placeTemplate(mark, wrap, .75, .42);
+            await f.open('template-motion');
+            document.querySelector('.shift-photo-compare-animation-play-btn').click(); await f.settle();
+            const state = app._shiftPhotoCompareAnimationState, next = state.overlay.querySelector('button[title="次へ"]');
+            const positions = () => state.marks.filter(item => item.mark.dataset.mode === 'circle').map(item => {
+                const r = item.mark.getBoundingClientRect(); return r.x + r.width / 2;
+            });
+            next.click(); await new Promise(r => setTimeout(r, 1200));
+            const start = positions(); for (const step of state.steps) next.click();
+            await new Promise(r => setTimeout(r, 2200));
+            const end = positions(); app.closeShiftPhotoCompareAnimation();
+            return end.map((x, i) => x - start[i]);
+        });
+        assert.equal(delta.length, 2); assert.ok(delta[0] > 10 && Math.abs(delta[0] - delta[1]) < 2, JSON.stringify(delta));
+    });
+
+    await t.test('converted freehand lines retain their original points for later editing and template placement', async () => {
+        const result = await run(async () => {
+            const f = compareRepair, grid = await f.open('source-points');
+            const menu = mark => {
+                app.selectShiftPhotoCompareMark(mark);
+                const r = mark.closest('.shift-photo-compare-image-wrap').getBoundingClientRect();
+                app.openShiftPhotoCompareImageContextMenu(new MouseEvent('contextmenu', { clientX: r.x + 40, clientY: r.y + 40 }), mark);
+                return document.querySelector('.shift-photo-compare-image-context-menu [data-action="freehand-to-polyline"]');
+            };
+            const freehand = grid.querySelector('.freehand'), original = JSON.parse(freehand.dataset.points);
+            menu(freehand).click(); await f.settle();
+            const reopened = await f.open('source-points'), line = reopened.querySelector('.polyline');
+            const points = JSON.parse(line.dataset.freehandSourcePoints), control = menu(line), title = control.textContent;
+            control.click(); await f.settle();
+            const wrap = reopened.querySelector('.shift-photo-compare-image-wrap');
+            await f.placeTemplate(wrap.querySelector('.polyline'), wrap, .65, .6);
+            const copy = [...wrap.querySelectorAll('.shift-photo-compare-mark.polyline')].at(-1);
+            const moved = JSON.parse(copy.dataset.freehandSourcePoints);
+            return { original, points, title, moved };
+        });
+        assert.equal(result.original.length, 4); assert.deepEqual(result.points, result.original);
+        assert.match(result.title, /再変換/);
+        const dx = result.moved[0].x - result.original[0].x, dy = result.moved[0].y - result.original[0].y;
+        assert.ok(dx > 20 && dy > 20);
+        result.moved.forEach((p, i) => {
+            assert.ok(Math.abs(p.x - result.original[i].x - dx) < .02 && Math.abs(p.y - result.original[i].y - dy) < .02);
+        });
+    });
+
+    await t.test('a freehand tap preserves redo and a real stroke creates one undoable line', async () => {
+        const point = await run(async () => {
+            const f = compareRepair, grid = await f.open('freehand-history');
+            const input = grid.querySelector('.shift-photo-compare-caption-input');
+            input.focus(); input.value = '点検済み'; input.dispatchEvent(new Event('input', { bubbles: true })); input.blur();
+            document.querySelector('.shift-photo-compare-undo').click();
+            document.querySelector(`button[onclick*="setShiftPhotoCompareMarkMode('freehand')"]`).click();
+            const wrap = grid.querySelector('.shift-photo-compare-image-wrap');
+            const r = app.getShiftPhotoCompareDisplayImageRect(wrap);
+            return { x: r.left + r.width * .55, y: r.top + r.height * .55 };
+        });
+        const mouse = (type, offset = 0) => page.send('Input.dispatchMouseEvent',
+            { type, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, x: point.x + offset, y: point.y, clickCount: 1 });
+        await mouse('mousePressed'); await mouse('mouseReleased');
+        assert.deepEqual(await run(() => {
+            const grid = compareRepair.grid(), redo = document.querySelector('.shift-photo-compare-redo');
+            const available = !redo.disabled, lines = grid.querySelectorAll('.shift-photo-compare-mark.freehand').length;
+            redo.click();
+            return [available, lines, grid.querySelector('.shift-photo-compare-caption-input').value];
+        }), [true, 0, '点検済み']);
+        await mouse('mousePressed'); await mouse('mouseMoved', 35); await mouse('mouseReleased', 35);
+        assert.deepEqual(await run(() => {
+            const lines = () => compareRepair.grid().querySelectorAll('.shift-photo-compare-mark.freehand').length;
+            const drawn = lines(); document.querySelector('.shift-photo-compare-undo').click();
+            const undone = lines(); document.querySelector('.shift-photo-compare-redo').click();
+            return [drawn, undone, lines()];
+        }), [1, 0, 1]);
+    });
+
+    await t.test('combined and individual downloads use the chosen limit on a 4000-pixel photo', async () => {
+        const sizes = await run(async () => {
+            const f = compareRepair; await f.open('large-output');
+            const result = [];
+            for (const open of [() => app.exportShiftPhotoCompareImage(), () => app.exportShiftPhotoCompareEachImage()]) {
+                const dialog = await open(), size = dialog.querySelector('[aria-label="長辺の上限"]');
+                for (const limit of [3200, 1280]) {
+                    size.value = String(limit); size.dispatchEvent(new Event('input'));
+                    const image = await f.preview(dialog); result.push([image.naturalWidth, image.naturalHeight]);
+                }
+                dialog.close(); await f.settle();
+            }
+            return result;
+        });
+        assert.deepEqual(sizes, [[3200, 2400], [1280, 960], [3200, 2400], [1280, 960]]);
+    });
+
+    await t.test('optional roles and notes appear below the images in the actual PNG and individual JPEG ZIP', async () => {
+        const result = await run(async () => {
+            const f = compareRepair; await f.open('caption-output');
+            await f.mask(0, false, [.2, .25, .55, .65]);
+            const proto = CanvasRenderingContext2D.prototype, fill = proto.fillText, download = app.downloadPhotoManagerBlob;
+            const text = [], files = [];
+            proto.fillText = function (line, ...args) { text.push(String(line)); return fill.call(this, line, ...args); };
+            app.downloadPhotoManagerBlob = (blob, name) => files.push({ blob, name });
+            const bytes = async blob => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', await blob.arrayBuffer()))).join();
+            const save = async dialog => {
+                const count = files.length, button = dialog.querySelector('.image-edit-dialog-actions button:last-child');
+                button.click(); const end = performance.now() + 10000;
+                while ((count === files.length || button.disabled) && performance.now() < end) await f.settle();
+                if (count === files.length) throw Error(dialog.innerText);
+                return files.at(-1);
+            };
+            const crop = (image, height) => {
+                const c = document.createElement('canvas'); c.width = image.naturalWidth; c.height = height;
+                c.getContext('2d').drawImage(image, 0, 0); return c.toDataURL();
+            };
+            try {
+                const dialog = await app.exportShiftPhotoCompareImage(), box = dialog.querySelector('input[type="checkbox"]');
+                const first = await f.preview(dialog), h = first.naturalHeight, initial = crop(first, h);
+                const defaultOff = !box.checked; box.click(); box.click(); box.click();
+                const withLabels = await f.preview(dialog), samePixels = crop(withLabels, h) === initial;
+                const extra = withLabels.naturalHeight - h, merged = text.slice();
+                const png = await (await fetch(withLabels.src)).blob(), downloaded = await save(dialog);
+                const samePng = await bytes(png) === await bytes(downloaded.blob);
+                dialog.close(); await f.settle();
+                const individual = await app.exportShiftPhotoCompareEachImage();
+                const remembered = individual.querySelector('input[type="checkbox"]').checked;
+                const format = individual.querySelector('[aria-label="形式"]'); format.value = 'jpeg'; format.dispatchEvent(new Event('input'));
+                await f.preview(individual);
+                const select = individual.querySelector('[aria-label="プレビューする画像"]');
+                const previews = [], perPhoto = [];
+                for (const page of [1, 0]) {
+                    text.length = 0; select.value = String(page); select.dispatchEvent(new Event('input'));
+                    const img = await f.preview(individual);
+                    perPhoto[page] = text.join(''); previews[page] = await bytes(await (await fetch(img.src)).blob());
+                }
+                const zip = await save(individual), entries = await app.readXlsxZipEntries(await zip.blob.arrayBuffer());
+                const matches = await Promise.all(Object.entries(entries).map(async ([name, data], i) =>
+                    name.endsWith('.jpg') && await bytes(new Blob([data])) === previews[i]));
+                individual.close(); await f.settle();
+                return { defaultOff, samePixels, extra, merged, samePng, remembered, perPhoto, matches, zip: zip.name };
+            } finally { proto.fillText = fill; app.downloadPhotoManagerBlob = download; }
+        });
+        assert.ok(result.defaultOff && result.samePixels && result.samePng && result.remembered);
+        assert.ok(result.extra > 20);
+        assert.match(result.merged.join(''), /写真1.*Before.*対応前 ポンプ.*写真2.*After.*対応後 ポンプ/);
+        assert.match(result.perPhoto[0], /Before.*対応前 ポンプ/); assert.doesNotMatch(result.perPhoto[0], /After/);
+        assert.match(result.perPhoto[1], /After.*対応後 ポンプ/); assert.doesNotMatch(result.perPhoto[1], /Before/);
+        assert.match(result.zip, /\.zip$/); assert.deepEqual(result.matches, [true, true]);
     });
 
     await t.test('page drafts survive navigation and a single Save All persists both edited pages', async () => {

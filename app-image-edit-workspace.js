@@ -376,7 +376,7 @@
         return { blob, width: canvas.width, height: canvas.height, extension: jpeg ? 'jpg' : 'png' };
     };
 
-    P.openImageExportDialog = function (sources, title = '画像') {
+    P.openImageExportDialog = function (sources, title = '画像', { compareCaptions = false } = {}) {
         if (!sources.length) return;
         const dialog = node('dialog', null, document.body); dialog.className = 'image-edit-dialog image-export-dialog';
         node('h3', '画像を書き出す', dialog); node('p', `${title} · ${sources.length}枚${sources.length > 1 ? '（ZIPでまとめて保存）' : ''}`, dialog);
@@ -388,17 +388,33 @@
         const qualityLabel = node('label', 'JPEG画質 ', fields), quality = node('input', null, qualityLabel); quality.type = 'range'; quality.min = '40'; quality.max = '100'; quality.step = '5'; quality.value = String(Math.max(40, Math.min(100, Number(saved.quality) * 100 || 90))); quality.setAttribute('aria-label', 'JPEG画質');
         const qualityValue = node('output', null, qualityLabel);
         const page = select('プレビューする画像', sources.map((s, i) => [String(i),s.name || `画像${i + 1}`])); page.parentElement.hidden = sources.length < 2;
+        let captions;
+        if (compareCaptions) {
+            const label = node('label', null, fields);
+            captions = node('input', null, label);
+            captions.type = 'checkbox'; captions.checked = saved.includeCompareCaptions === true;
+            label.append('Before／After・写真メモを含める');
+        }
         node('p', '元画像より拡大しません。PNGは透過を保持し、JPEGは透明部分を白くします。', dialog);
         const preview = node('div', null, dialog); preview.className = 'image-export-preview'; const image = node('img', null, preview); image.alt = '書き出す画像のプレビュー';
         const status = node('p', 'プレビューを準備しています…', dialog); status.setAttribute('role', 'status');
         const error = node('p', null, dialog); error.setAttribute('role', 'alert');
         const footer = node('div', null, dialog); footer.className = 'image-edit-dialog-actions';
-        let generation = 0, url = '', rendered = null, busy = false, closed = false, cachedIndex = -1, cachedCanvas = null;
-        const settings = () => ({ format: format.value, maxSide: Number(size.value), quality: Number(quality.value) / 100 });
-        const getCanvas = async index => {
-            if (cachedIndex === index && cachedCanvas) return cachedCanvas;
-            const canvas = await sources[index].render(); if (!canvas) throw Error('画像を読み込めませんでした。');
-            cachedCanvas = canvas; cachedIndex = index; return canvas;
+        let generation = 0, url = '', rendered = null, busy = false, closed = false, cached = null;
+        const settings = () => ({
+            format: format.value, maxSide: Number(size.value), quality: Number(quality.value) / 100,
+            ...(captions && { includeCompareCaptions: captions.checked })
+        });
+        const getCanvas = async (index, chosen) => {
+            if (cached?.index === index && cached.captions === chosen.includeCompareCaptions) return cached.promise;
+            const entry = { index, captions: chosen.includeCompareCaptions };
+            cached = entry;
+            entry.promise = Promise.resolve().then(() => sources[index].render(chosen)).then(canvas => {
+                if (!canvas) throw Error('画像を読み込めませんでした。');
+                return canvas;
+            });
+            try { return await entry.promise; }
+            catch (error) { if (cached === entry) cached = null; throw error; }
         };
         const close = button(footer, '閉じる', () => { if (!busy) dialog.close(); });
         const download = button(footer, sources.length > 1 ? `${sources.length}枚をZIP保存` : '画像を保存', async () => {
@@ -408,14 +424,14 @@
                 const files = [], used = new Set(), chosen = settings();
                 for (let i = 0; i < sources.length; i++) {
                     status.textContent = `${i + 1}/${sources.length}枚を準備しています…`;
-                    const output = i === Number(page.value) ? rendered : await this.createImageExportBlob(await getCanvas(i), chosen);
+                    const output = i === Number(page.value) ? rendered : await this.createImageExportBlob(await getCanvas(i, chosen), chosen);
                     const base = String(sources[i].name || `画像${i + 1}`).replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[\\/:*?"<>|]/g, '_');
                     const name = this.getPhotoManagerUniqueExportFileName(`${base}.${output.extension}`, used);
                     if (sources.length === 1) this.downloadPhotoManagerBlob(output.blob, name);
                     else files.push({ name, bytes: new Uint8Array(await output.blob.arrayBuffer()) });
                 }
                 if (files.length) this.downloadPhotoManagerBlob(this.createPhotoManagerZipBlob(files), `画像_${this.getLocalDateString()}.zip`);
-                try { localStorage.setItem('maintenance-image-export-settings', JSON.stringify(chosen)); } catch {}
+                try { localStorage.setItem('maintenance-image-export-settings', JSON.stringify({ ...saved, ...chosen })); } catch {}
                 status.textContent = 'ダウンロードを開始しました。';
             } catch (e) { error.textContent = e.message || String(e); }
             finally { busy = false; controls.forEach(c => c.disabled = false); quality.disabled = format.value !== 'jpeg'; }
@@ -424,15 +440,15 @@
             const ticket = ++generation; rendered = null; download.disabled = true; error.textContent = ''; status.textContent = 'プレビューを更新しています…';
             quality.disabled = format.value !== 'jpeg'; qualityValue.textContent = `${quality.value}%`; const chosen = settings(), index = Number(page.value);
             try {
-                const output = await this.createImageExportBlob(await getCanvas(index), chosen);
+                const output = await this.createImageExportBlob(await getCanvas(index, chosen), chosen);
                 if (closed || ticket !== generation) return;
                 if (url) URL.revokeObjectURL(url); url = URL.createObjectURL(output.blob); image.src = url; rendered = output;
                 status.textContent = `${output.width} × ${output.height} px · ${this.formatPhotoManagerBytes(output.blob.size)}${sources.length > 1 ? '（選択中の1枚）' : ''}`; download.disabled = false;
             } catch (e) { if (!closed && ticket === generation) { status.textContent = ''; error.textContent = e.message || String(e); } }
         };
-        for (const input of [format,size,quality,page]) input.oninput = update;
+        for (const input of [format,size,quality,page,captions].filter(Boolean)) input.oninput = update;
         dialog.addEventListener('cancel', e => { if (busy) e.preventDefault(); });
-        dialog.addEventListener('close', () => { closed = true; generation++; if (url) URL.revokeObjectURL(url); cachedCanvas = null; dialog.remove(); }, { once: true });
+        dialog.addEventListener('close', () => { closed = true; generation++; if (url) URL.revokeObjectURL(url); cached = null; dialog.remove(); }, { once: true });
         dialog.showModal(); update(); return dialog;
     };
 

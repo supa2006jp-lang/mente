@@ -3750,7 +3750,8 @@
                 imagePoints: this.getShiftPhotoComparePathPoints(mark.imagePoints),
                 pages: this.getShiftPhotoComparePagedMarkModes().includes(mark.mode) ? this.normalizeShiftPhotoCompareMarkPages(mark) : [],
                 currentPage: Math.max(0, Math.min(98, Math.round(Number(mark.currentPage) || 0))),
-                points: this.getShiftPhotoComparePathPoints(mark.points)
+                points: this.getShiftPhotoComparePathPoints(mark.points),
+                freehandSourcePoints: this.getShiftPhotoComparePathPoints(mark.freehandSourcePoints)
             }));
         } catch {
             return [];
@@ -14512,7 +14513,9 @@
             this.stepShiftPhotoCompareAnimation(1);
         });
         const keyHandler = event => {
-            const presentationMode = this._shiftPhotoCompareAnimationState?.presentationMode;
+            const state = this._shiftPhotoCompareAnimationState;
+            if (state?.overlay !== animationOverlay || event.isComposing || event.defaultPrevented || document.querySelector('.image-edit-dialog[open]')) return;
+            const presentationMode = state.presentationMode;
             if (event.key === 'Escape') {
                 event.preventDefault();
                 if (this._shiftPhotoCompareAnimationState?.ocrRegionSelection) {
@@ -14521,6 +14524,14 @@
                 }
                 if (presentationMode) this.exitShiftPhotoCompareAnimationFullscreenMode();
                 else this.closeShiftPhotoCompareAnimation();
+                return;
+            }
+            const key = event.key.toLowerCase();
+            if (!presentationMode && !state.videoRecording && (event.ctrlKey || event.metaKey)
+                && ['z', 'y'].includes(key) && !event.target?.closest?.('input, textarea, select, [contenteditable="true"]')) {
+                event.preventDefault();
+                if (key === 'y' || event.shiftKey) this.redoShiftPhotoCompareAnimationTimeline();
+                else this.undoShiftPhotoCompareAnimationTimeline();
                 return;
             }
             if (!presentationMode && event.target?.closest?.('input, textarea, select, button')) return;
@@ -18219,7 +18230,7 @@
         this.renderShiftPhotoCompareRecentImageStamps();
         this.initializeImageEditWorkspace(options);
         const onKeydown = (e) => {
-            if (e.isComposing || document.querySelector('.image-edit-dialog[open]')) return;
+            if (this._shiftPhotoCompareAnimationState || e.isComposing || document.querySelector('.image-edit-dialog[open]')) return;
             if (this._shiftPhotoCompareContext?._imageComparison) { if (e.key === 'Escape') { e.preventDefault(); this.toggleImageEditComparison(); } return; }
             if (this._shiftPhotoCompareContext?._saving) return;
             if (this.isShiftPhotoCompareEscapeEvent(e)) {
@@ -18277,7 +18288,7 @@
     }
 
     handleShiftPhotoCompareEscape(event = null) {
-        if (document.querySelector('.image-edit-dialog[open]')) return;
+        if (this._shiftPhotoCompareAnimationState || document.querySelector('.image-edit-dialog[open]')) return;
         if (document.getElementById('shift-photo-compare-blank-bg-panel')?.matches(':popover-open')) {
             event?.preventDefault?.();
             event?.stopImmediatePropagation?.();
@@ -21365,7 +21376,8 @@
     }
 
     handleShiftPhotoComparePasteEvent(event) {
-        if (!document.getElementById('shift-photo-compare-overlay')) return;
+        if (!document.getElementById('shift-photo-compare-overlay') || this._shiftPhotoCompareAnimationState
+            || this._shiftPhotoCompareContext?._imageComparison || document.querySelector('.image-edit-dialog[open]')) return;
         // Native text paste does not pass through the mark-placement cleanup path.
         // Clear any guide left by the pointer/context-menu operation before pasting.
         this.clearShiftPhotoCompareSnapGuides();
@@ -35819,7 +35831,11 @@
                 await this.copyShiftPhotoCompareVisibleImageToClipboard(imageWrap);
             }
             if (action === 'copy-all-visible-images') await this.copyShiftPhotoCompareAllVisibleImagesToClipboard();
-            if (action === 'save-mark-template') this.saveSelectedShiftPhotoCompareMarkTemplate();
+            if (action === 'save-mark-template') {
+                this.closeShiftPhotoCompareImageContextMenu();
+                await this.saveSelectedShiftPhotoCompareMarkTemplate();
+                return;
+            }
             if (action === 'overwrite-mark-template') {
                 this.openShiftPhotoCompareMarkTemplateMenu(event, pasteTarget, pastePoint, { mode: 'overwrite' });
                 return;
@@ -38370,7 +38386,6 @@
             ? wrap
             : wrap?.querySelector?.('.shift-photo-compare-mark-layer');
         if (!layer) return;
-        this.pushShiftPhotoCompareUndo();
         const size = this._shiftPhotoCompareMarkSize || 56;
         const color = this._shiftPhotoCompareMarkColor || '#dc2626';
         const stroke = (this._shiftPhotoCompareMarkStroke || 100) / 100;
@@ -38394,15 +38409,18 @@
         mark.style.setProperty('--mark-stroke', String(stroke));
         mark.style.setProperty('--mark-color', color);
         mark.innerHTML = this.getShiftPhotoCompareFreehandSvg('');
-        layer.appendChild(mark);
         const points = [];
         const addPoint = (pointEvent) => {
             const point = this.getShiftPhotoCompareFreehandPoint(pointEvent, wrap);
             if (!point) return;
             const last = points[points.length - 1];
             if (!last || Math.hypot(point.x - last.x, point.y - last.y) > 0.45) {
+                if (points.length === 1) {
+                    this.pushShiftPhotoCompareUndo();
+                    layer.appendChild(mark);
+                }
                 points.push(point);
-                this.updateShiftPhotoCompareFreehandMark(mark, points);
+                if (points.length >= 2) this.updateShiftPhotoCompareFreehandMark(mark, points);
             }
         };
         addPoint(event);
@@ -38414,15 +38432,12 @@
             window.removeEventListener('pointermove', move);
             window.removeEventListener('pointerup', stop);
             window.removeEventListener('pointercancel', stop);
-            if (points.length < 2) {
-                mark.remove();
+            if (points.length < 2) return;
+            this._shiftPhotoCompareLastPlacementToolKey = this.getShiftPhotoComparePlacementToolKey('freehand');
+            if (wrap.classList.contains('shift-photo-compare-global-layer')) {
+                this.syncShiftPhotoCompareGlobalMarks(wrap);
             } else {
-                this._shiftPhotoCompareLastPlacementToolKey = this.getShiftPhotoComparePlacementToolKey('freehand');
-                if (wrap.classList.contains('shift-photo-compare-global-layer')) {
-                    this.syncShiftPhotoCompareGlobalMarks(wrap);
-                } else {
-                    this.syncShiftPhotoCompareMarks(wrap);
-                }
+                this.syncShiftPhotoCompareMarks(wrap);
             }
             this.refreshShiftPhotoCompareMarkList();
             this.autoSaveShiftNotebook(true);
@@ -39999,7 +40014,7 @@
                 });
             });
         });
-        if (migrated) store.save();
+        if (migrated) store.save().catch(() => this.showShiftPhotoCompareActionMessage('テンプレートの形式更新を保存できませんでした。'));
         return store.activeData.shiftPhotoCompareMarkTemplates;
     }
 
@@ -40106,15 +40121,78 @@
         return marks;
     }
 
-    saveSelectedShiftPhotoCompareMarkTemplate() {
+    chooseShiftPhotoCompareTemplateReplacement(templates, name) {
+        const dialog = document.createElement('dialog');
+        dialog.className = 'image-edit-dialog shift-photo-template-replacement';
+        dialog.setAttribute('aria-labelledby', 'shift-photo-replacement-heading');
+        dialog.innerHTML = `
+            <h3 id="shift-photo-replacement-heading">置き換えるテンプレートを選択</h3>
+            <p></p><div class="image-export-fields"><label>既存のテンプレート<select required><option value="">選択してください</option></select></label></div>
+            <div class="image-edit-dialog-actions"><button type="button">キャンセル</button><button type="button" disabled>置き換えて保存</button></div>`;
+        dialog.querySelector('p').textContent = `保存上限の60件に達しました。「${name}」と置き換えるテンプレートを選んでください。`;
+        const select = dialog.querySelector('select');
+        for (const template of templates) select.add(new Option(template.name || '名称未設定', template.id));
+        const [cancel, replace] = dialog.querySelectorAll('button');
+        select.onchange = () => { replace.disabled = !select.value; };
+        cancel.onclick = () => dialog.close();
+        replace.onclick = () => dialog.close(select.value);
+        document.body.appendChild(dialog);
+        return new Promise(resolve => {
+            dialog.addEventListener('close', () => {
+                const selected = templates.find(template => template.id === dialog.returnValue);
+                dialog.remove();
+                resolve(selected || null);
+            }, { once: true });
+            dialog.showModal();
+        });
+    }
+
+    async persistShiftPhotoCompareMarkTemplate(previous, next, message, departmentId = store.data.currentDepartmentId) {
+        const context = this._shiftPhotoCompareContext;
+        const expected = JSON.stringify(previous);
+        const stagedChange = {
+            validate(state) {
+                const dept = state.deptData?.[departmentId];
+                if (!dept || state.currentDepartmentId !== departmentId) throw Error('部署が変更されました。');
+                const list = dept.shiftPhotoCompareMarkTemplates || [];
+                if (previous && JSON.stringify(list.find(item => item.id === previous.id)) !== expected) {
+                    throw Error('対象のテンプレートが変更されました。一覧を開き直してください。');
+                }
+                if (!previous && list.length >= 60) throw Error('保存上限の60件に達しました。置き換えるテンプレートを選び直してください。');
+            },
+            apply(state) {
+                const dept = state.deptData?.[departmentId];
+                if (!dept) return;
+                const list = dept.shiftPhotoCompareMarkTemplates || [];
+                if (!previous) dept.shiftPhotoCompareMarkTemplates = [...list, next];
+                else if (next) dept.shiftPhotoCompareMarkTemplates = list.map(item => item.id === previous.id ? next : item);
+                else dept.shiftPhotoCompareMarkTemplates = list.filter(item => item.id !== previous.id);
+            }
+        };
+        try {
+            await store.save({ stagedChange });
+            if (context === this._shiftPhotoCompareContext && departmentId === store.data.currentDepartmentId) {
+                this.showShiftPhotoCompareActionMessage(message);
+            }
+            return true;
+        } catch (error) {
+            if (context === this._shiftPhotoCompareContext) {
+                this.showShiftPhotoCompareActionMessage(`テンプレートの変更を保存できませんでした。${error.message || '空き容量を確認して再試行してください。'}`);
+            }
+            return false;
+        }
+    }
+
+    async saveSelectedShiftPhotoCompareMarkTemplate() {
         const marks = this.collectSelectedShiftPhotoCompareMarkTemplateMarks();
-        if (!marks) return;
+        if (!marks) return false;
         const templates = this.getShiftPhotoCompareMarkTemplates();
+        const departmentId = store.data.currentDepartmentId;
         const defaultName = `記号テンプレート ${templates.length + 1}`;
         const enteredName = window.prompt('テンプレート名を入力してください', defaultName);
-        if (enteredName === null) return;
+        if (enteredName === null) return false;
         const name = String(enteredName || '').trim().slice(0, 40) || defaultName;
-        templates.push({
+        const next = {
             id: `marktpl-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
             name,
             createdAt: new Date().toISOString(),
@@ -40122,13 +40200,16 @@
             summary: this.getShiftPhotoCompareTemplateModeSummary(marks),
             bounds: this.getShiftPhotoCompareTemplateBounds(marks),
             marks: this.compactShiftPhotoCompareMarkImages(marks)
-        });
-        if (templates.length > 60) templates.splice(0, templates.length - 60);
-        store.save();
-        this.showShiftPhotoCompareActionMessage(`「${name}」を記号テンプレートに保存しました（${marks.length}件）。`);
+        };
+        let previous = null;
+        if (templates.length >= 60) {
+            previous = await this.chooseShiftPhotoCompareTemplateReplacement(templates, name);
+            if (!previous) return false;
+        }
+        return this.persistShiftPhotoCompareMarkTemplate(previous, next, `「${name}」を記号テンプレートに保存しました（${marks.length}件）。`, departmentId);
     }
 
-    overwriteShiftPhotoCompareMarkTemplate(templateId = '') {
+    async overwriteShiftPhotoCompareMarkTemplate(templateId = '') {
         const template = this.getShiftPhotoCompareMarkTemplates().find(item => item?.id === templateId);
         if (!template) {
             this.showShiftPhotoCompareActionMessage('上書きするテンプレートが見つかりません。');
@@ -40137,18 +40218,16 @@
         const marks = this.collectSelectedShiftPhotoCompareMarkTemplateMarks();
         if (!marks) return false;
         const name = template.name || '記号テンプレート';
-        if (typeof window.confirm === 'function'
-            && !window.confirm(`「${name}」を選択中の${marks.length}件で上書きしますか？`)) {
-            return false;
-        }
-        template.count = marks.length;
-        template.summary = this.getShiftPhotoCompareTemplateModeSummary(marks);
-        template.bounds = this.getShiftPhotoCompareTemplateBounds(marks);
-        template.marks = this.compactShiftPhotoCompareMarkImages(marks);
-        template.updatedAt = new Date().toISOString();
-        store.save();
-        this.showShiftPhotoCompareActionMessage(`「${name}」を上書きしました（${marks.length}件）。`);
-        return true;
+        if (!window.confirm(`「${name}」を選択中の${marks.length}件で上書きしますか？`)) return false;
+        const next = {
+            ...template,
+            count: marks.length,
+            summary: this.getShiftPhotoCompareTemplateModeSummary(marks),
+            bounds: this.getShiftPhotoCompareTemplateBounds(marks),
+            marks: this.compactShiftPhotoCompareMarkImages(marks),
+            updatedAt: new Date().toISOString()
+        };
+        return this.persistShiftPhotoCompareMarkTemplate(template, next, `「${name}」を上書きしました（${marks.length}件）。`);
     }
 
     placeShiftPhotoCompareMarkTemplate(templateId = '', point = {}, wrap = null) {
@@ -40173,13 +40252,21 @@
         const regionCommentLinkIds = new Map();
         marks.forEach(mark => {
             if (this.isShiftPhotoComparePointPathMode(mark.mode)) {
-                mark.points = (Array.isArray(mark.points) ? mark.points : []).map(pathPoint => ({
+                const translatePoint = pathPoint => ({
                     x: Math.max(0, Math.min(100, Number(pathPoint.x) + deltaX)),
                     y: Math.max(0, Math.min(100, Number(pathPoint.y) + deltaY))
-                }));
+                });
+                mark.points = mark.points.map(translatePoint);
+                mark.freehandSourcePoints = mark.freehandSourcePoints.map(translatePoint);
             } else {
                 mark.x = Math.max(0, Math.min(100, Number(mark.x) + deltaX));
                 mark.y = Math.max(0, Math.min(100, Number(mark.y) + deltaY));
+            }
+            if (mark.animationMotion && Number.isFinite(mark.animationEndX) && Number.isFinite(mark.animationEndY)) {
+                mark.animationEndX += deltaX;
+                mark.animationEndY += deltaY;
+                mark.animationEndImageX = '';
+                mark.animationEndImageY = '';
             }
             this.translateShiftPhotoCompareRegionCommentAnchor(mark, deltaX, deltaY);
             if (mark.pairId) {
@@ -40225,17 +40312,13 @@
         this.showShiftPhotoCompareActionMessage(`「${template.name || '記号テンプレート'}」を配置しました（${created.length}件）。`);
     }
 
-    deleteShiftPhotoCompareMarkTemplate(templateId = '') {
-        const templates = this.getShiftPhotoCompareMarkTemplates();
-        const index = templates.findIndex(item => item?.id === templateId);
-        if (index < 0) return false;
-        const [removed] = templates.splice(index, 1);
-        store.save();
-        this.showShiftPhotoCompareActionMessage(`「${removed.name || '記号テンプレート'}」を削除しました。`);
-        return true;
+    async deleteShiftPhotoCompareMarkTemplate(templateId = '') {
+        const template = this.getShiftPhotoCompareMarkTemplates().find(item => item?.id === templateId);
+        if (!template) return false;
+        return this.persistShiftPhotoCompareMarkTemplate(template, null, `「${template.name || '記号テンプレート'}」を削除しました。`);
     }
 
-    renameShiftPhotoCompareMarkTemplate(templateId = '') {
+    async renameShiftPhotoCompareMarkTemplate(templateId = '') {
         const template = this.getShiftPhotoCompareMarkTemplates().find(item => item?.id === templateId);
         if (!template) return false;
         const currentName = String(template.name || '名称未設定').trim().slice(0, 40) || '名称未設定';
@@ -40246,11 +40329,8 @@
             this.showShiftPhotoCompareActionMessage('テンプレート名を入力してください。');
             return false;
         }
-        template.name = nextName;
-        template.updatedAt = new Date().toISOString();
-        store.save();
-        this.showShiftPhotoCompareActionMessage(`テンプレート名を「${nextName}」に変更しました。`);
-        return true;
+        const next = { ...template, name: nextName, updatedAt: new Date().toISOString() };
+        return this.persistShiftPhotoCompareMarkTemplate(template, next, `テンプレート名を「${nextName}」に変更しました。`);
     }
 
     renderShiftPhotoCompareMarkTemplatePreview(templateId = '', container = null) {
@@ -40393,7 +40473,7 @@
         menu.querySelector('.shift-photo-context-menu-grip')?.addEventListener('pointerdown', gripEvent => {
             this.startShiftPhotoCompareContextMenuDrag(gripEvent, menu);
         });
-        menu.addEventListener('click', menuEvent => {
+        menu.addEventListener('click', async menuEvent => {
             const button = menuEvent.target.closest('button');
             const action = button?.dataset?.action || '';
             if (!action || action === 'drag-menu') return;
@@ -40421,13 +40501,13 @@
                 return;
             }
             if (action === 'rename-template') {
-                if (this.renameShiftPhotoCompareMarkTemplate(templateId)) {
+                if (await this.renameShiftPhotoCompareMarkTemplate(templateId) && menu.isConnected) {
                     this.openShiftPhotoCompareMarkTemplateMenu(event, wrap, pastePoint, options);
                 }
                 return;
             }
             if (action === 'overwrite-template') {
-                if (this.overwriteShiftPhotoCompareMarkTemplate(templateId)) {
+                if (await this.overwriteShiftPhotoCompareMarkTemplate(templateId) && menu.isConnected) {
                     this.closeShiftPhotoCompareImageContextMenu();
                 }
                 return;
@@ -40437,7 +40517,7 @@
                 this.closeShiftPhotoCompareImageContextMenu();
                 return;
             }
-            if (action === 'delete-template' && this.deleteShiftPhotoCompareMarkTemplate(templateId)) {
+            if (action === 'delete-template' && await this.deleteShiftPhotoCompareMarkTemplate(templateId) && menu.isConnected) {
                 this.openShiftPhotoCompareMarkTemplateMenu(event, wrap, pastePoint, options);
             }
         });
@@ -44475,7 +44555,40 @@
         } finally { ctx.restore(); }
     }
 
-    async renderShiftPhotoCompareAllVisibleImagesToCanvas(maxSide = 3200) {
+    addShiftPhotoCompareExportCaptions(canvas, wraps, maxSide) {
+        const captions = [];
+        wraps.forEach((wrap, index) => {
+            const figure = wrap.closest('.shift-photo-compare-item');
+            const role = figure?.querySelector('.shift-photo-compare-role:not([hidden])')?.textContent.trim();
+            const memo = figure?.querySelector('.shift-photo-compare-caption:not([hidden])')?.textContent.trim();
+            if (role || memo) captions.push([wraps.length > 1 && `写真${index + 1}`, role, memo].filter(Boolean).join('　'));
+        });
+        if (!captions.length) return canvas;
+        const output = document.createElement('canvas');
+        const ctx = output.getContext('2d');
+        const width = Math.max(240, canvas.width);
+        const fontSize = Math.max(14, Math.min(42, Math.round(width / 42)));
+        const font = `${fontSize}px "Noto Sans JP", sans-serif`;
+        const padding = fontSize, lineHeight = Math.ceil(fontSize * 1.5);
+        ctx.font = font;
+        const lines = captions.flatMap(caption => this.wrapShiftPhotoCompareCanvasText(ctx, caption, width - 2 * padding));
+        const height = canvas.height + 2 * padding + lines.length * lineHeight;
+        const scale = Math.min(1, maxSide / Math.max(width, height));
+        output.width = Math.max(1, Math.round(width * scale));
+        output.height = Math.max(1, Math.round(height * scale));
+        ctx.scale(output.width / width, output.height / height);
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(canvas, (width - canvas.width) / 2, 0);
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, canvas.height, width, height - canvas.height);
+        ctx.font = font;
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = '#17212b';
+        lines.forEach((line, index) => ctx.fillText(line, padding, canvas.height + padding + (index + 0.5) * lineHeight));
+        return output;
+    }
+
+    async renderShiftPhotoCompareAllVisibleImagesToCanvas(maxSide = 3200, { includeCompareCaptions = false } = {}) {
         const grid = document.querySelector('#shift-photo-compare-overlay .shift-photo-compare-grid');
         const wraps = Array.from(grid?.querySelectorAll('.shift-photo-compare-image-wrap') || []);
         if (!wraps.length) return null;
@@ -44497,7 +44610,7 @@
         const height = Math.max(...photos.map(p => p.image.bottom)) - top;
         const sourceScale = Math.min(...photos.map(({ img, image }) =>
             Math.min(img.naturalWidth / image.width, img.naturalHeight / image.height)));
-        const scale = Math.min(sourceScale, maxSide / Math.max(width, height), 2160 / Math.max(...photos.map(p => p.image.width)));
+        const scale = Math.min(sourceScale, maxSide / Math.max(width, height));
         const canvas = document.createElement('canvas');
         canvas.width = Math.max(1, Math.round(width * scale));
         canvas.height = Math.max(1, Math.round(height * scale));
@@ -44520,20 +44633,24 @@
             const marks = this.getShiftPhotoCompareOutputMarks(globalLayer);
             for (const mark of marks) await this.drawShiftPhotoCompareLayerMark(ctx, mark, projection);
         }
-        return canvas;
+        return includeCompareCaptions ? this.addShiftPhotoCompareExportCaptions(canvas, photos.map(p => p.wrap), maxSide) : canvas;
     }
 
     async exportShiftPhotoCompareImage() {
         if (this._shiftPhotoCompareContext?._imageComparison) this.toggleImageEditComparison();
-        return this.openImageExportDialog([{ name: `写真編集_${this.getLocalDateString()}`, render: () => this.renderShiftPhotoCompareAllVisibleImagesToCanvas(3200) }], '編集画像');
+        return this.openImageExportDialog([{
+            name: `写真編集_${this.getLocalDateString()}`,
+            render: settings => this.renderShiftPhotoCompareAllVisibleImagesToCanvas(3200, settings)
+        }], '編集画像', { compareCaptions: true });
     }
 
     async exportShiftPhotoCompareEachImage() {
-        const wraps = Array.from(document.querySelectorAll('.shift-photo-compare-image-wrap'));
+        if (this._shiftPhotoCompareContext?._imageComparison) this.toggleImageEditComparison();
+        const wraps = Array.from(document.querySelectorAll('#shift-photo-compare-overlay .shift-photo-compare-grid .shift-photo-compare-image-wrap'));
         if (!wraps.length) return;
         if (document.fonts?.ready) await document.fonts.ready;
         this.syncShiftPhotoCompareGlobalMarks();
-        return this.openImageExportDialog(wraps.map((wrap, i) => ({ name: `写真_${i + 1}_記号込み`, render: async () => {
+        return this.openImageExportDialog(wraps.map((wrap, i) => ({ name: `写真_${i + 1}_記号込み`, render: async ({ includeCompareCaptions = false } = {}) => {
             this.syncShiftPhotoCompareMarks(wrap);
             const imgEl = wrap.querySelector(':scope > img') || wrap.querySelector('img');
             if (!imgEl?.src) throw Error('画像が見つかりません。');
@@ -44553,8 +44670,8 @@
                 await this.drawShiftPhotoCompareMarkFromWrap(ctx, mark, wrap, { x: 0, y: 0, width: canvas.width, height: canvas.height });
             }
             await this.drawShiftPhotoCompareGlobalMarksForWrap(ctx, wrap, { x: 0, y: 0, width: canvas.width, height: canvas.height });
-            return canvas;
-        }})), '写真ごとの書き出し');
+            return includeCompareCaptions ? this.addShiftPhotoCompareExportCaptions(canvas, [wrap], maxSide) : canvas;
+        }})), '写真ごとの書き出し', { compareCaptions: true });
     }
 
     async renderShiftPhotoCompareWrapWithMarks(wrap, options = {}) {

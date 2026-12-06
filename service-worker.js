@@ -1,5 +1,5 @@
 // The app shell is safe to cache. User records stay in IndexedDB/localStorage.
-const APP_BUILD = '20261206-maintenance69';
+const APP_BUILD = '20261206-maintenance70';
 const CACHE_NAME = 'maintenance-next-static-' + APP_BUILD;
 const CACHE_PREFIX = 'maintenance-next-static-';
 const SHELL_FILES = [
@@ -53,9 +53,9 @@ const SHELL_FILES = [
     './assets/vendor/ffmpeg/0.11.6/046d0074eee1d99a674a.js',
     './app-dom-actions.js',
     './app-edit-safety.js?v=20261206-maintenance67',
-    './app-image-edit-workspace.js?v=20261206-maintenance68',
-    './app-boot.js?v=20261206-maintenance69',
-    './app-shift-notebook-core.js?v=20261206-maintenance69',
+    './app-image-edit-workspace.js?v=20261206-maintenance70',
+    './app-boot.js?v=20261206-maintenance70',
+    './app-shift-notebook-core.js?v=20261206-maintenance70',
     './app-photo-manager.js?v=20261206-maintenance65',
     './app-shift-photo-camera.js?v=20260906-avatar-stage72',
     './app-shift-photo-reveal.js?v=20260906-avatar-stage72',
