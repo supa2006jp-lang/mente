@@ -1,5 +1,5 @@
 import {build} from 'esbuild';
-await build({entryPoints:['src/rib-candidate-pack-worker.js'],bundle:true,format:'esm',minify:true,outdir:'dist',external:['node:module']});
+await build({entryPoints:['src/rib-candidate-pack-worker.js','src/coil-motion-worker.js'],bundle:true,format:'esm',minify:true,outdir:'dist',external:['node:module']});
 import fs from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {TEXT_FONT_ASSETS} from '../src/text-fonts.js';
@@ -10,7 +10,7 @@ await fs.copyFile('assets/t-slot-m8.dat','dist/t-slot-m8.dat');
 await fs.mkdir('dist/fonts',{recursive:true});
 for(const file of TEXT_FONT_ASSETS)await fs.copyFile('assets/fonts/'+file,'dist/fonts/'+file);
 // Version the UI, styling and worker together so cached releases cannot mix.
-const bytes=await Promise.all(['dist/app.js','dist/kernel-worker.js','dist/sketch-analysis-worker.js','dist/model-rebuild-worker.js','dist/style.css','dist/sculpt-worker.js','dist/print-inspection-worker.js','dist/rib-gcode-worker.js','dist/rib-candidate-pack-worker.js'].map(p=>fs.readFile(p)));
+const bytes=await Promise.all(['dist/app.js','dist/kernel-worker.js','dist/sketch-analysis-worker.js','dist/model-rebuild-worker.js','dist/style.css','dist/sculpt-worker.js','dist/print-inspection-worker.js','dist/rib-gcode-worker.js','dist/rib-candidate-pack-worker.js','dist/coil-motion-worker.js'].map(p=>fs.readFile(p)));
 const version=createHash('sha256').update(Buffer.concat(bytes)).digest('hex').slice(0,12);
 const html=await fs.readFile('dist/index.html','utf8');
 const updated=html.replace(/href="style\.css(?:\?[^\"]*)?"/,'href="style.css?v='+version+'"').replace(/src="app\.js(?:\?[^\"]*)?"/,'src="app.js?v='+version+'"');

@@ -3,14 +3,17 @@ import * as R from 'replicad';
 import * as THREE from 'three';
 import {fuseThread} from './thread-fuse.js';
 import {fuseSolid} from './solid-fuse.js';
-import {coilOverlapVolume,coilMotionContact} from './coil-collision.js';
+import {coilOverlapVolume} from './coil-collision.js';
+import {finishCadSteps} from './cad-steps.js';
+import {screwLidPose,runCoilMotionSamples,validateCoilMotionCheck} from './coil-motion.js';
+export {screwLidPose} from './coil-motion.js';
 import {filletCoilExteriors} from './coil-fillet.js';
 import {coilOpening,coilOpeningLimit} from './coil-opening.js';
 import {coilMouthRunout,cutCoilMouthRunout} from './coil-runout.js';
 import {prismJointInfo,polygonCylinder} from './coil-prism.js';
 import {attachCoilStop,cutCoilStopPocket,checkCoilStop} from './coil-stop.js';
-import {attachLatch,checkLatch,latchReleaseMotion,latchDimensions,checkLatchStopReceiver} from './coil-latch.js';
-import {attachDetent,checkDetent,detentReleaseMotion,detentDimensions,checkDetentReceiver} from './coil-detent.js';
+import {attachLatch,checkLatch,latchDimensions,checkLatchStopReceiver} from './coil-latch.js';
+import {attachDetent,checkDetent,detentDimensions,checkDetentReceiver} from './coil-detent.js';
 
 const positive=(value,name,min=.01)=>{if(!Number.isFinite(value)||value<min)throw Error(name+'は '+min+' mm以上で指定してください');return value;};
 const valid=shape=>{const check=new (R.getOC().BRepCheck_Analyzer)(shape.wrapped,true,false),solids=shape.solids;try{return check.IsValid()&&solids.length===1&&R.measureVolume(shape)>1e-7;}finally{check.delete();solids.forEach(s=>s.delete());}};
@@ -138,8 +141,7 @@ function localParts(q,onProgress){
   return [body,lid];
  }catch(e){body?.delete();lid?.delete();throw e;}finally{neck?.delete();tool?.delete();}
 }
-export function screwLidPose(lid,q,turns){return lid.clone().rotate((q.leftHand?-1:1)*turns*360,[0,0,0],[0,0,1]).translate([0,0,turns*q.pitch]);}
-function checkMotion(body,lid,q,onProgress){
+function* checkMotionSteps(body,lid,q,onProgress){
  const stop=q.stop?checkCoilStop(q):null;let seating;
  if(q.rimSeat){
   const distance=R.measureDistanceBetween(body,lid);
@@ -152,29 +154,19 @@ function checkMotion(body,lid,q,onProgress){
   }finally{moved.delete();}
  }
  const latch=q.jointLatch?(q.latchStyle==='ridge'?checkDetent(q,onProgress):checkLatch(q,onProgress)):null;if(latch){onProgress?.({stage:'固定用の受けを確認しています'});latch.actualReceiver=q.latchStyle==='ridge'?checkDetentReceiver(lid,q,latch):checkLatchStopReceiver(lid,q,latch);}
- let releaseMotion;
- try{
-  if(q.jointLatch)releaseMotion=q.latchStyle==='ridge'?detentReleaseMotion(body,q):latchReleaseMotion(body,q);
- const tipCrossing=(q.lead+q.wire/2+q.threadLength-q.seam)/q.pitch;const samples=[0,...(q.rimSeat?[.001,.01]:[]),.125,.5,1,Math.max(0,tipCrossing-q.gap/q.pitch),tipCrossing+q.gap/q.pitch,q.neckLength/q.pitch+1],checks=[];
- const poses=[...new Set([...samples,...(latch?.checks.map(c=>c.turns)||[])])].sort((a,b)=>a-b);
- for(const [index,turns] of poses.entries()){
-  onProgress?.({stage:'開閉の干渉を確認しています',current:index+1,total:poses.length});
-  const moved=screwLidPose(lid,q,turns),deflection=latch?.checks.find(c=>c.turns===turns)?.deflection??0,openingBody=deflection>0?releaseMotion.at(deflection):null;
-  try{
-   // The closed seating distance was already measured on this exact pair.
-   const contact=turns===0&&seating&&!openingBody?{overlap:coilOverlapVolume(body,moved),distance:seating.contactDistance}:coilMotionContact(openingBody||body,moved);
-   const volume=contact.overlap;
-   if(!Number.isFinite(volume))throw Error('開閉の干渉量を測定できませんでした');
-   if(volume>.001)throw Error('開閉時の干渉を検出しました。かみ合わせのすき間を増やしてください');
-   const distance=(turns===0&&!q.stop)||turns===.125||q.rimSeat&&(turns===.001||turns===.01)?contact.distance:null;
-   if(distance!=null&&!Number.isFinite(distance))throw Error('開閉のすき間を測定できませんでした');
-   if(distance!=null&&!(q.jointLatch&&deflection>0)&&distance<(q.rimSeat?Math.min(q.gap,turns*q.pitch):Math.min(q.gap,q.seam))-.02)throw Error('開閉時のすき間が不足しています。すき間の設定を増やしてください');
-   checks.push({turns,overlap:volume,...(q.jointLatch?{deflection}:{}),...(distance!=null?{distance}:{})});
-  }finally{openingBody?.delete();moved.delete();}
- }
+ const tipCrossing=(q.lead+q.wire/2+q.threadLength-q.seam)/q.pitch;
+ const positions=[0,...(q.rimSeat?[.001,.01]:[]),.125,.5,1,Math.max(0,tipCrossing-q.gap/q.pitch),tipCrossing+q.gap/q.pitch,q.neckLength/q.pitch+1];
+ const poses=[...new Set([...positions,...(latch?.checks.map(c=>c.turns)||[])])].sort((a,b)=>a-b);
+ const samples=poses.map(turns=>({turns,deflection:latch?.checks.find(c=>c.turns===turns)?.deflection??0}));
+ // Only the trusted step runner can supply checks. Persisted preview flags
+ // never enter this channel, and incomplete/invalid results cannot be cached.
+ let checks=yield {type:'coilMotion',body,lid,q,seating,samples};
+ if(checks===undefined)checks=runCoilMotionSamples(body,lid,q,seating,samples,onProgress);
+ if(!Array.isArray(checks)||checks.length!==samples.length)throw Error('開閉の検査結果が不足しています');
+ checks.forEach((check,i)=>validateCoilMotionCheck(check,samples[i],q));
  return {checks,checkedTurns:Math.max(...poses),status:'clear',sampled:true,...(stop?{stop}:{}),...(seating?{seating}:{}),...(latch?{latch}:{})};
- }finally{releaseMotion?.delete();}
 }
+
 function besideBody(body,lid){
  const flipped=lid.clone().rotate(180,[0,0,0],[1,0,0]),bodyBox=body.boundingBox,lidBox=flipped.boundingBox;
  try{const [bodyLo,bodyHi]=bodyBox.bounds,[lidLo,lidHi]=lidBox.bounds;return flipped.translate([bodyHi[0]+5-lidLo[0],(bodyLo[1]+bodyHi[1]-lidLo[1]-lidHi[1])/2,-lidLo[2]]);}finally{flipped.delete();bodyBox.delete();lidBox.delete();}
@@ -186,7 +178,7 @@ const coreJointCache=new Map(),jointCache=new Map();
 function cacheJoint(cache,key,value,limit){cache.set(key,value);if(cache.size>limit){const first=cache.keys().next().value;cache.get(first).parts.forEach(shape=>shape.delete());cache.delete(first);}}
 function coilCoreKey(q){const {autoFillet,filletBodyBottom,filletLidTop,filletVertical,requestedFilletRadius,requestedVerticalFilletRadius,requestedCapFilletRadius,filletRadius,capFilletReason,fillet,notes,...geometry}=q;return JSON.stringify(geometry);}
 
-function closedCoilJoint(q,onProgress,preview){
+function* closedCoilJointSteps(q,onProgress,preview){
  const key=JSON.stringify(q);let cached=jointCache.get(key);
  if(!cached){
   const coreKey=coilCoreKey(q);let core=coreJointCache.get(coreKey);
@@ -196,11 +188,13 @@ function closedCoilJoint(q,onProgress,preview){
   else parts=core.parts.map(shape=>shape.clone());
   cached={parts,analysis:{...q,motion:{status:'pending',checks:[],checkedTurns:coilOpeningLimit(q)}}};cacheJoint(jointCache,key,cached,4);
  }
- if(!preview&&cached.analysis.motion.status!=='clear')cached.analysis.motion=checkMotion(cached.parts[0],cached.parts[1],q,onProgress);
+ if(!preview&&cached.analysis.motion.status!=='clear')cached.analysis.motion=yield* checkMotionSteps(cached.parts[0],cached.parts[1],q,onProgress);
  return cached;
 }
-export function makeCoilJoint(base,p,onProgress,{preview=false,preferredAxis}={}){
- const q=resolveCoilJoint(coilJointInfo(base,p,preferredAxis),p),opening=p.jointPose==='開閉スライダー'?coilOpening(q,preview?0:p.jointOpenTurns??0):null;if(opening&&p.flipLidToGrid)throw Error('開閉スライダーでは蓋を逆さに置けません。表示姿勢を変更してください');const cached=closedCoilJoint(q,onProgress,preview);
+function closedCoilJoint(q,onProgress,preview){return finishCadSteps(closedCoilJointSteps(q,onProgress,preview));}
+export function makeCoilJoint(base,p,onProgress,options={}){return finishCadSteps(makeCoilJointSteps(base,p,onProgress,options));}
+export function* makeCoilJointSteps(base,p,onProgress,{preview=false,preferredAxis}={}){
+ const q=resolveCoilJoint(coilJointInfo(base,p,preferredAxis),p),opening=p.jointPose==='開閉スライダー'?coilOpening(q,preview?0:p.jointOpenTurns??0):null;if(opening&&p.flipLidToGrid)throw Error('開閉スライダーでは蓋を逆さに置けません。表示姿勢を変更してください');const cached=yield* closedCoilJointSteps(q,onProgress,preview);
  onProgress?.({stage:'本体と蓋を配置しています'});let local=cached.parts.map(shape=>shape.clone());
  try{
   if(opening){if(!preview){const opened=screwLidPose(local[1],q,opening.turns);local[1].delete();local[1]=opened;}}

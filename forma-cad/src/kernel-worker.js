@@ -10,8 +10,12 @@ import {setOC} from 'replicad';
 import {runOperation,runOperationSteps} from './kernel.js';
 import {PhaseTimings,withPhaseTimings,barrierTimingRequest} from './phase-timings.js';
 import {cancelledCadJob} from './cad-steps.js';
+import {finishCoilSteps} from './coil-motion-pool.js';
 let ready=null,queue=Promise.resolve(),stlSession=null,activeSupport=null;
 function initialize(){return ready||(ready=fetch(new URL('replicad_single.wasm',self.location.href)).then(response=>{if(!response.ok)throw Error('CADエンジンを取得できませんでした');return response.arrayBuffer();}).then(wasmBinary=>init({wasmBinary})).then(setOC).catch(e=>{ready=null;throw e;}));}
+async function coilOperation(steps,phases,progress){
+ return finishCoilSteps(steps,progress,{advance:(method,value)=>withPhaseTimings(phases,()=>steps[method](value))});
+}
 async function supportPreview(steps,job,phases){
  let lastTurn=performance.now();
  try{
@@ -67,6 +71,7 @@ self.onmessage=({data})=>{
   const phases=new PhaseTimings(undefined,stage=>progress({stage:stage+'中…'}));
   if(reportTimings)timing=phases;
   const result=job?await supportPreview(runOperationSteps(data.features,data.spec,progress),job,phases):
+   (data.spec?.type==='coilJoint'||data.spec?.type==='replay'&&data.features.slice(data.spec.start||0).some(f=>f.spec?.type==='coilJoint'))?await coilOperation(runOperationSteps(data.features,data.spec,progress),phases,progress):
    data.spec?.type==='stepImport'?await importStepBodies(data.spec):withPhaseTimings(phases,compute);
   self.postMessage({id:data.id,result,...(timing?{timings:timing.report()}:{})});
  }catch(e){

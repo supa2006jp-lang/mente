@@ -1,3 +1,4 @@
+import {finishCadSteps} from './cad-steps.js';
 import {resolveSketchMirrorLinks} from './sketch-mirror-links.js';
 import {validateSolidBoundaryLinks,guardSolidBoundaryEdits} from './solid-boundary-link-data.js';
 import {refreshPipePath} from './pipe-path.js';
@@ -60,7 +61,11 @@ export function refreshRegion(region,before,after){
  const match=matches[0];
  return copy(basisFor(region).n.dot(basisFor(old).n)<0?reverseRegionNormal(match):match);
 }
-export function replayHistory(before,proposed,start,run,remap,resolvePartition,onStep,refreshStart=false,forceFull=false,repairs=[]){
+export function replayHistory(...args){
+ const run=args[3];args[3]=run?function*(...input){return run(...input);}:undefined;
+ return finishCadSteps(replayHistorySteps(...args));
+}
+export function* replayHistorySteps(before,proposed,start,run,remap,resolvePartition,onStep,refreshStart=false,forceFull=false,repairs=[]){
  if(!Array.isArray(repairs)||repairs.length>32||repairs.some(entry=>!entry||!entry.spec))throw Error('選び直す参照の工程が不正です');
  const replacements=new Map(repairs.map(entry=>[entry.id,entry.spec]));
  if(replacements.size!==repairs.length||
@@ -78,7 +83,7 @@ export function replayHistory(before,proposed,start,run,remap,resolvePartition,o
    if(replacement){f={...f,spec:copy(replacement)};next[i]=f;}
    if(i>=start&&f.solidBoundaryLink?.enabled&&!refreshedBoundaries.has(f.solidBoundaryLink.bundleId)){
     const previous=before.find(p=>p.id===f.id),needed=forceFull||JSON.stringify(previous?.solidBoundaryLink)!==JSON.stringify(f.solidBoundaryLink)||[...featureReads(f)].some(id=>changed.has(id));
-    if(needed){if(!run)throw Error('ソリッド境界の追従更新にはCADエンジンが必要です');const result=run(prefix,{type:'refreshBoundaryLinks',features:[...prefix,...next.slice(i)],bundleId:f.solidBoundaryLink.bundleId});
+    if(needed){if(!run)throw Error('ソリッド境界の追従更新にはCADエンジンが必要です');const result=yield* run(prefix,{type:'refreshBoundaryLinks',features:[...prefix,...next.slice(i)],bundleId:f.solidBoundaryLink.bundleId});
      for(let j=0;j<result.features.length;j++)if(JSON.stringify(result.features[j])!==JSON.stringify(next[j])){next[j]=result.features[j];changed.add(next[j].id);if(j<i)prefix[j]=next[j];}}
     refreshedBoundaries.add(f.solidBoundaryLink.bundleId);f=next[i];
    }
@@ -100,14 +105,14 @@ export function replayHistory(before,proposed,start,run,remap,resolvePartition,o
     if(f.offsetLink)f=refreshLinkedOffset(f,refresh(f.offsetLink.region));
     if(f.sketchMirrorLink?.enabled)f=resolveSketchMirrorLinks([...prefix,f,...next.slice(i+1)])[i];
     if(f.region){const region=refresh(f.region);if(region!==f.region){const n=basisFor(region).n;f={...f,region,plane:region.plane,frame:region.frame,x:n.x*region.offset,y:n.y*region.offset,z:n.z*region.offset};}}
-    if(f.kind==='cadop'&&f.spec){let spec=copy(f.spec);if(spec.type==='pipe'){const path=refreshPipePath(prefix,spec);if(path)spec.pathFeature=path;}if(spec.region)spec.region=refresh(spec.region);if(spec.sections)spec.sections=spec.sections.map(refresh);if(remap&&!replacement&&!(spec.type==='fillet'&&filletSuppressionState(spec)==='suppressed')){try{spec=spec.type==='fillet'?remapFillet(referencePrefix,prefix,spec,before.find(old=>old.id===f.id)?.spec,remap):remap(referencePrefix,prefix,spec,verifySuppressionReferences);}catch(error){referenceFailed=true;throw error;}}const result=run(prefix,{...spec,id:spec.id||f.id});f={...f,spec,...result};}
+    if(f.kind==='cadop'&&f.spec){let spec=copy(f.spec);if(spec.type==='pipe'){const path=refreshPipePath(prefix,spec);if(path)spec.pathFeature=path;}if(spec.region)spec.region=refresh(spec.region);if(spec.sections)spec.sections=spec.sections.map(refresh);if(remap&&!replacement&&!(spec.type==='fillet'&&filletSuppressionState(spec)==='suppressed')){try{spec=spec.type==='fillet'?remapFillet(referencePrefix,prefix,spec,before.find(old=>old.id===f.id)?.spec,remap):remap(referencePrefix,prefix,spec,verifySuppressionReferences);}catch(error){referenceFailed=true;throw error;}}const result=yield* run(prefix,{...spec,id:spec.id||f.id});f={...f,spec,...result};}
    }
    if(i>start&&verifySuppressionReferences&&f.kind==='extrusion'&&remap&&[...featureReads(f)].some(id=>changed.has(id))){
     remap(referencePrefix,prefix,{type:'extrusionReferences',feature:f});
    }
    if(i>=start&&f.kind==='extrusion'&&f.gridExtentPlane)f={...f,depth:depthToGridPlane(f,f.gridExtentPlane)};
    if(i>=start&&f.kind==='extrusion'&&f.endPlane)f={...f,depth:depthToFacePlane(f,f.endPlane)};
-   if(i>=start&&f.kind==='extrusion'&&(f.operation!=='new'||f.capHoles||f.holesOnly||f.barrier||f.untilSolid||f.overlapOnly||f.profileOffset||f.region?.overlapSource||f.taperAngle||f.cadResult)&&run){const {cadResult,...input}=f;f={...input,cadResult:run(prefix,{type:'extrusion',target:f.target,feature:input})};}
+   if(i>=start&&f.kind==='extrusion'&&(f.operation!=='new'||f.capHoles||f.holesOnly||f.barrier||f.untilSolid||f.overlapOnly||f.profileOffset||f.region?.overlapSource||f.taperAngle||f.cadResult)&&run){const {cadResult,...input}=f;f={...input,cadResult:yield* run(prefix,{type:'extrusion',target:f.target,feature:input})};}
    prefix.push(f);
    if(!same||i>=start){changed.add(f.id);for(const id of featureWrites(f))changed.add(id);if(old)for(const id of featureWrites(old))changed.add(id);}
   }catch(e){throw Object.assign(Error((i+1)+'工程目「'+(f.name||f.spec?.type||'形状')+'」: '+(e.message||'形状を再計算できません。寸法を小さくしてください')+'。変更前の形状を保持しています'),{code:e.code,layoutRepair:e.layoutRepair?{...e.layoutRepair,prefix:copy(prefix)}:undefined,diagnostics:e.diagnostics,featureId:f.id,featureIndex:i,failedOperation:f.spec?.type||f.kind,...(referenceFailed&&['fillet','chamfer','shell','reinforcementRibSupport'].includes(f.spec?.type)?{referenceRepair:{prefix:copy(prefix),spec:copy(e.referenceSpec||f.spec),retained:e.retainedReferences}}:{})});}
