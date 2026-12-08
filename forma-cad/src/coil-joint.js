@@ -3,7 +3,7 @@ import * as R from 'replicad';
 import * as THREE from 'three';
 import {fuseThread} from './thread-fuse.js';
 import {fuseSolid} from './solid-fuse.js';
-import {coilOverlapVolume} from './coil-collision.js';
+import {coilOverlapVolume,coilMotionContact} from './coil-collision.js';
 import {filletCoilExteriors} from './coil-fillet.js';
 import {coilOpening,coilOpeningLimit} from './coil-opening.js';
 import {coilMouthRunout,cutCoilMouthRunout} from './coil-runout.js';
@@ -156,7 +156,22 @@ function checkMotion(body,lid,q,onProgress){
  try{
   if(q.jointLatch)releaseMotion=q.latchStyle==='ridge'?detentReleaseMotion(body,q):latchReleaseMotion(body,q);
  const tipCrossing=(q.lead+q.wire/2+q.threadLength-q.seam)/q.pitch;const samples=[0,...(q.rimSeat?[.001,.01]:[]),.125,.5,1,Math.max(0,tipCrossing-q.gap/q.pitch),tipCrossing+q.gap/q.pitch,q.neckLength/q.pitch+1],checks=[];
- const poses=[...new Set([...samples,...(latch?.checks.map(c=>c.turns)||[])])].sort((a,b)=>a-b);for(const [index,turns] of poses.entries()){onProgress?.({stage:'開閉の干渉を確認しています',current:index+1,total:poses.length});const moved=screwLidPose(lid,q,turns),deflection=latch?.checks.find(c=>c.turns===turns)?.deflection??0,openingBody=deflection>0?releaseMotion.at(deflection):null;try{const volume=coilOverlapVolume(openingBody||body,moved);if(!Number.isFinite(volume))throw Error('開閉の干渉量を測定できませんでした');if(volume>.001)throw Error('開閉時の干渉を検出しました。かみ合わせのすき間を増やしてください');const distance=(turns===0&&!q.stop)||turns===.125||q.rimSeat&&(turns===.001||turns===.01)?R.measureDistanceBetween(openingBody||body,moved):null;if(distance!=null&&!Number.isFinite(distance))throw Error('開閉のすき間を測定できませんでした');if(distance!=null&&!(q.jointLatch&&deflection>0)&&distance<(q.rimSeat?Math.min(q.gap,turns*q.pitch):Math.min(q.gap,q.seam))-.02)throw Error('開閉時のすき間が不足しています。すき間の設定を増やしてください');checks.push({turns,overlap:volume,...(q.jointLatch?{deflection}:{}),...(distance!=null?{distance}:{})});}finally{openingBody?.delete();moved.delete();}}
+ const poses=[...new Set([...samples,...(latch?.checks.map(c=>c.turns)||[])])].sort((a,b)=>a-b);
+ for(const [index,turns] of poses.entries()){
+  onProgress?.({stage:'開閉の干渉を確認しています',current:index+1,total:poses.length});
+  const moved=screwLidPose(lid,q,turns),deflection=latch?.checks.find(c=>c.turns===turns)?.deflection??0,openingBody=deflection>0?releaseMotion.at(deflection):null;
+  try{
+   // The closed seating distance was already measured on this exact pair.
+   const contact=turns===0&&seating&&!openingBody?{overlap:coilOverlapVolume(body,moved),distance:seating.contactDistance}:coilMotionContact(openingBody||body,moved);
+   const volume=contact.overlap;
+   if(!Number.isFinite(volume))throw Error('開閉の干渉量を測定できませんでした');
+   if(volume>.001)throw Error('開閉時の干渉を検出しました。かみ合わせのすき間を増やしてください');
+   const distance=(turns===0&&!q.stop)||turns===.125||q.rimSeat&&(turns===.001||turns===.01)?contact.distance:null;
+   if(distance!=null&&!Number.isFinite(distance))throw Error('開閉のすき間を測定できませんでした');
+   if(distance!=null&&!(q.jointLatch&&deflection>0)&&distance<(q.rimSeat?Math.min(q.gap,turns*q.pitch):Math.min(q.gap,q.seam))-.02)throw Error('開閉時のすき間が不足しています。すき間の設定を増やしてください');
+   checks.push({turns,overlap:volume,...(q.jointLatch?{deflection}:{}),...(distance!=null?{distance}:{})});
+  }finally{openingBody?.delete();moved.delete();}
+ }
  return {checks,checkedTurns:Math.max(...poses),status:'clear',sampled:true,...(stop?{stop}:{}),...(seating?{seating}:{}),...(latch?{latch}:{})};
  }finally{releaseMotion?.delete();}
 }

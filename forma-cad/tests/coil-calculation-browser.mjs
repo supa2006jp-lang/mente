@@ -1,0 +1,83 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import http from 'node:http';
+import assert from 'node:assert/strict';
+import {chromium} from 'playwright';
+import {defaults,validateProject} from '../src/geometry.js';
+import {decodeProjectDocument} from '../src/project-codec.js';
+
+const root=path.resolve(process.argv[2]||'dist'),label=process.argv[3]||'normal';
+const out='outputs/coil-performance-20261208';await fs.mkdir(out,{recursive:true});
+const mime={'.html':'text/html','.js':'application/javascript','.css':'text/css','.wasm':'application/wasm','.json':'application/json'};
+const server=http.createServer(async(req,res)=>{
+ try{
+  const pathname=decodeURIComponent(new URL(req.url,'http://localhost').pathname),file=path.resolve(root,'.'+(pathname==='/'?'/index.html':pathname));
+  if(!file.startsWith(root+path.sep)){res.writeHead(403);return res.end();}
+  const content=await fs.readFile(file);res.writeHead(200,{'Content-Type':mime[path.extname(file)]||'application/octet-stream','Cache-Control':'no-store'});res.end(content);
+ }catch{res.writeHead(404);res.end();}
+});
+await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+let browser,monitor,phase='load',lastState='';
+try{
+ browser=await chromium.launch({channel:'msedge',headless:true});
+ const page=await browser.newPage({viewport:{width:1700,height:1150},acceptDownloads:true}),errors=[];
+ page.setDefaultTimeout(180000);page.on('pageerror',e=>errors.push(e.message));page.on('dialog',d=>d.accept(d.defaultValue()));
+ page.on('console',m=>{if(m.type()==='error')console.log(label+': browser '+m.text());});
+ monitor=setInterval(async()=>{try{const state=JSON.stringify({phase,...await page.evaluate(()=>({error:document.getElementById('cad-error')?.textContent,preview:document.getElementById('canvas-host')?.dataset.machiningPreview,count:document.getElementById('body-count')?.textContent,disabled:document.getElementById('cad-apply')?.disabled}))});if(state!==lastState){lastState=state;console.log(label+': '+state);}}catch{}},5000);monitor.unref();
+ await page.addInitScript(()=>{
+  Object.defineProperty(window,'showSaveFilePicker',{value:undefined,configurable:true});window.coilJobs=[];
+  const send=Worker.prototype.postMessage;Worker.prototype.postMessage=function(message,...args){window.coilJobs.push(message.spec?.type);if(!this.coilMonitor){this.coilMonitor=true;this.addEventListener('message',event=>{if(event.data?.error)console.error('CAD worker error',JSON.stringify(event.data));});}return send.call(this,message,...args);};
+ });
+ await page.goto(process.env.FORMA_COIL_TEST_URL||'http://127.0.0.1:'+server.address().port);
+ if(label.startsWith('public-'))assert.equal(await page.locator('#forma-chat-toggle').count(),0);
+ const source={format:'forma-cad',version:1,features:[{...defaults,id:'source',kind:'extrusion',name:'試験用円柱',profile:'circle',diameter:10,depth:7}]};
+ const load=async document=>{
+  await page.locator('#file').setInputFiles({name:'coil.forma.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(document))});
+  await page.locator('#project-preview-open').click();
+  await page.waitForFunction(()=>!document.getElementById('project-load-preview').open&&Number(document.getElementById('body-count').textContent)>0);
+ };
+ const save=async()=>{const event=page.waitForEvent('download');await page.locator('#save').click();const {document}=await decodeProjectDocument(await fs.readFile(await(await event).path(),'utf8'));validateProject(document);return document;};
+ phase='load source';await load(source);phase='configure';await page.locator('#direct-coil-joint').evaluate(e=>e.click());
+ await page.evaluate(()=>{
+  const values={jointLatch:false,rimSeat:false,alignStop:false,autoFillet:false,wire:.4,pitch:1,turns:1,wall:.6,bodyBoreWall:0,jointGap:.05,jointSeam:.1,jointSplit:2,latchFirm:false,latchExtraFirm:false};
+  for(const [name,value] of Object.entries(values)){const e=document.getElementById('cad-'+name);if(typeof value==='boolean')e.checked=value;else e.value=value;}
+  document.getElementById('cad-wire').dispatchEvent(new Event('input',{bubbles:true}));
+ });
+ phase='preview';await page.waitForFunction(()=>document.getElementById('canvas-host').dataset.machiningPreview==='coilJoint'&&document.getElementById('cad-error').textContent.includes('半透明'));
+ phase='apply';
+ await page.locator('#cad-apply').click();await page.waitForFunction(()=>!document.getElementById('tools-dialog').open);
+ phase='save';const created=await save();assert.equal(created.features.at(-1).analysis.motion.status,'clear');
+ await fs.writeFile('outputs/coil-performance-20261208/'+label+'-created.forma.json',JSON.stringify(created));
+ assert.equal(created.features.at(-1).spec.jointPose,'分けて並べる');
+ console.log(label+': verified creation and save');
+ phase='opening edit';await page.locator('#features .tree-row').last().locator('button.row-label').click();
+ await page.waitForFunction(()=>document.getElementById('tools-dialog').open&&document.getElementById('cad-error').textContent.includes('半透明'));
+ await page.locator('#cad-jointPose').selectOption('開閉スライダー');
+ await page.waitForFunction(()=>!!document.getElementById('canvas-host').dataset.coilOpening);
+ const jobs=await page.evaluate(()=>window.coilJobs.length);
+ await page.locator('#cad-jointOpenTurns').fill('.375');
+ await page.waitForFunction(()=>JSON.parse(document.getElementById('canvas-host').dataset.coilOpening).turns===.375);
+ assert.equal(await page.evaluate(()=>window.coilJobs.length),jobs,'opening slider reuses geometry');
+ await page.locator('#cad-apply').click();await page.waitForFunction(()=>!document.getElementById('tools-dialog').open);
+ assert.equal(await page.locator('#body-count').textContent(),'2');
+ const saved=await save(),joint=saved.features.at(-1);
+ assert.equal(joint.analysis.motion.status,'clear');assert.ok(joint.analysis.motion.checks.length>=7);
+ assert.equal(joint.spec.jointOpenTurns,.375);assert.equal(joint.outputs.length,2);
+ assert.ok(joint.analysis.geometryHealth.rows.every(row=>row.valid));
+ console.log(label+': verified opening edit and save');
+ await page.locator('#features .tree-row').last().locator('button.row-label').click();
+ await page.waitForFunction(()=>!!document.getElementById('canvas-host').dataset.coilOpening);
+ await page.locator('#cad-jointOpenTurns').fill('1');await page.locator('#cad-apply').click();
+ await page.waitForFunction(()=>!document.getElementById('tools-dialog').open);
+ const edited=await save();assert.equal(edited.features.at(-1).spec.jointOpenTurns,1);
+ assert.deepEqual(edited.features.at(-1).outputs.map(o=>o.id),joint.outputs.map(o=>o.id));
+ await page.locator('#undo').click();assert.equal((await save()).features.at(-1).spec.jointOpenTurns,.375);
+ await load(saved);await page.locator('#features .tree-row').last().locator('button.row-label').click();
+ await page.waitForFunction(()=>!!document.getElementById('canvas-host').dataset.coilOpening);
+ assert.equal(await page.locator('#cad-jointOpenTurns').inputValue(),'0.375');
+ await page.locator('#cad-cancel').click();assert.deepEqual(errors,[]);
+ const release=await page.evaluate(async()=>{const url=new URL('release.json',location.href);url.search='check='+Date.now();return(await fetch(url)).json();});
+ assert.equal(release.version,JSON.parse(await fs.readFile(path.join(root,'release.json'),'utf8')).version);
+ await fs.writeFile(out+'/'+label+'-browser.json',JSON.stringify({passed:true,release,checks:joint.analysis.motion.checks.length,previewApplySaveEditUndoReload:true,errors},null,2));
+ console.log('PASS '+label+' preview, slider without worker jobs, verified apply, save, edit, undo and reload.');
+}finally{clearInterval(monitor);await browser?.close();await new Promise(resolve=>server.close(resolve));}

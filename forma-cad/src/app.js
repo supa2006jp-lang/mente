@@ -5313,7 +5313,7 @@ function displayMachiningPreview(result,spec,original,editingId=null){
   for(const group of [spec.type==='enclose'?null:regionGroup,sketchGroup,bodySelectionHighlight].filter(Boolean)){machiningSaved.push([group,group.visible]);group.visible=false;}
   scene.add(machiningPreview);host.dataset.machiningPreviewPhase='precise';machiningPhase.textContent='精密プレビュー';host.dataset.machiningPreview=spec.type;joinPreviewView?.show(result,spec);
   if(result.analysis?.patternHybrid){const info=result.analysis.patternHybrid;host.dataset.patternHybridPreview=JSON.stringify(info);if($('pattern-preview-status'))$('pattern-preview-status').textContent=info.cutOnly?'赤：切り取り ／ 通常色：既存 '+info.cutBodies.length+' ボディ。新規ボディは作りません。':'水色：新規 '+info.newBodies.length+' ボディ ／ 赤：切り取り ／ 通常色：既存ボディ '+info.cutBodies.length+' 個。';}
-  if(spec.type==='coilJoint'){coilSectionSource={result,spec,input};coilJointStatus(result.analysis);setCoilFilletAnchor();setCoilSplitPreview(result.analysis);setCoilStopFacePreview(result.analysis);if(coilSection.active)updateCoilSection();coilPrintTools?.setSource(coilSectionSource);}
+  if(spec.type==='coilJoint'){const input=editingId?original.slice(0,original.findIndex(f=>f.id===editingId)):original;coilSectionSource={result,spec,input};coilJointStatus(result.analysis);setCoilFilletAnchor();setCoilSplitPreview(result.analysis);setCoilStopFacePreview(result.analysis);if(coilSection.active)updateCoilSection();coilPrintTools?.setSource(coilSectionSource);}
   if(spec.type==='enclose'){enclosureAnglePreview?.setSource(machiningPreview,result.analysis?.hingeFrame,spec.hingeAngle??0);}
   if(spec.type==='enclose'&&$('enclose-motion-result')){
    const notes=[],analysis=result.analysis||{},latch=analysis.latchMotion;
