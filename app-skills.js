@@ -242,10 +242,12 @@
                     </thead>
                     <tbody>
                         ${allTaskEntries.map(([taskKey, info]) => {
+                            const isGuide = info.guideId != null;
+                            const notes = isGuide ? this.getUnifiedSearchSnippet(info.latestNotes, this.skillSearchQuery, 100) : info.latestNotes;
                             const circleCount = workers.filter(w => getEffectiveVal(w, taskKey) === '○').length;
                             let rowBg = '#ffffff'; 
                             let labelSuffix = '';
-                            if ((info.isManual || info.guideId != null) && !workers.some(w => getEffectiveVal(w, taskKey))) {
+                            if ((info.isManual || isGuide) && !workers.some(w => getEffectiveVal(w, taskKey))) {
                                 labelSuffix = '<span class="badge">未評価</span>';
                             } else if (circleCount === 0) {
                                 rowBg = '#ffcbd1'; // Denser Rose/Red
@@ -258,7 +260,7 @@
                             <tr style="background:${rowBg}; border-bottom:1px solid var(--border); transition: background 0.2s;">
                                 <td style="padding:8px 14px; vertical-align:middle; position:sticky; left:0; z-index:50; background:inherit; border-right:1px solid var(--border); width:320px; min-width:320px; max-width:320px;">
                                     <div style="font-weight:700; font-size:0.82rem; color:${info.color}; display:flex; flex-wrap:wrap; align-items:center; gap:4px;">
-                                        ${info.guideId != null ? `<button type="button" class="history-inline-action" data-guide-id="${this.escapeHtml(info.guideId)}" onclick="app.openGuideModal(this.dataset.guideId)">${highlight(info.label)}</button>` :
+                                        ${isGuide ? `<button type="button" class="history-inline-action" data-guide-id="${this.escapeHtml(info.guideId)}" onclick="app.openGuideModal(this.dataset.guideId)" title="手順書の全文を開く">${highlight(info.label)}</button>` :
                                             recordsBySkill.has(taskKey) ? `<button type="button" class="history-inline-action" data-skill-key="${this.escapeHtml(taskKey)}" onclick="app.openSkillHistory(this.dataset.skillKey, this.textContent)">${highlight(info.label)}</button>` :
                                             `<span>${highlight(info.label)}</span>`}
                                         ${labelSuffix}
@@ -268,7 +270,7 @@
                                     </div>
                                 </td>
                                 <td style="padding:8px 14px; vertical-align:middle; position:sticky; left:320px; z-index:50; background:inherit; border-right:1px solid var(--border); width:350px; min-width:350px; max-width:350px;">
-                                    <div style="font-size:0.75rem; color:${info.isManual ? '#7c3aed' : 'var(--text-main)'}; font-weight:${info.isManual ? '700' : '400'}; line-height:1.3; white-space:pre-wrap; word-break:break-all;">${highlight(info.latestNotes)}</div>
+                                    <div ${isGuide ? 'class="skill-guide-preview"' : ''} style="font-size:0.75rem; color:${info.isManual ? '#7c3aed' : 'var(--text-main)'}; font-weight:${info.isManual ? '700' : '400'}; line-height:1.3; white-space:pre-wrap; word-break:break-all;">${highlight(notes)}</div>
                                 </td>
                                 <td style="padding:8px 4px; text-align:center; vertical-align:middle; border-right:1px solid var(--border);">
                                     <button class="secondary-btn" style="padding:2px 4px; font-size:0.6rem; color:var(--text-light); border-radius:4px;" onclick="app.archiveSkillTask('${actionArg(taskKey)}', '${actionArg(`${info.label} [${info.machine}]`)}', ${!!info.isManual})">

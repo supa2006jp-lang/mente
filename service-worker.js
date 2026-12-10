@@ -1,5 +1,5 @@
 // The app shell is safe to cache. User records stay in IndexedDB/localStorage.
-const APP_BUILD = '20261211-maintenance71';
+const APP_BUILD = '20261211-maintenance72';
 const CACHE_NAME = 'maintenance-next-static-' + APP_BUILD;
 const CACHE_PREFIX = 'maintenance-next-static-';
 const SHELL_FILES = [
@@ -16,7 +16,7 @@ const SHELL_FILES = [
     './assets/vendor/fontsource/inter/5.2.6/index.css',
     './assets/vendor/fontsource/noto-sans-jp/5.2.6/index.css',
     './all.min.css?v=6.5.1-embedded3',
-    './style.css?v=20261203-maintenance37',
+    './style.css?v=20261211-maintenance72',
     './assets/vendor/chart.js/4.6.1/chart.umd.min.js',
     './assets/vendor/chartjs-plugin-datalabels/2.2.0/chartjs-plugin-datalabels.min.js',
     './assets/vendor/kuromoji/0.1.2/kuromoji.js',
@@ -38,7 +38,7 @@ const SHELL_FILES = [
     './app-analysis-dashboard.js?v=20261206-maintenance67',
     './app-ranking-guides.js?v=20261206-maintenance67',
     './app-tips.js?v=20261115-five1',
-    './app-skills.js?v=20261211-maintenance71',
+    './app-skills.js?v=20261211-maintenance72',
     './app-outlook-assist.js?v=20261114-fix123',
     './app-worktime.js?v=20261206-maintenance66',
     './app-archives.js?v=20261211-maintenance71',

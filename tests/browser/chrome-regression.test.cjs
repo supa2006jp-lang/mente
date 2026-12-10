@@ -10420,6 +10420,46 @@ test('maintenance ledger: actual work minutes, overdue report dates, distinct eq
     });
 });
 
+test('skill map: long guide text has a two-line preview and the full procedure remains searchable and readable', async t => {
+    const { page, run, seed } = await openMaintenanceLedgerFixture(t);
+    const tail = '最後に測定値を記録する';
+    const body = '測定器を準備する。\n\n' + '温度と粘度を確認する。'.repeat(90) + '\n' + tail;
+    const shortBody = '電源を確認する。';
+    const guide = (id, title, text) => ({ id, isManualGuide: true, machineId: 'COMMON', date: '2026-12-01',
+        errorContent: title, guide: { title, text } });
+    await seed({ history: [guide('long', '粘度測定', body), guide('short', '電源点検', shortBody),
+        { id: 'repair', machineId: 'm', isSudden: true, isFirstTime: true, date: '2026-12-01',
+            workers: ['担当者'], errorContent: '修理記録', notes: body }],
+        manualSkills: [], skillEvaluations: {} });
+    await run(async () => { app.switchView('workers'); await app.renderWorkers(); });
+    for (const width of [1280, 390]) {
+        await page.send('Emulation.setDeviceMetricsOverride', { width, height: 840, deviceScaleFactor: 1, mobile: false });
+        const result = await run(() => {
+            const notes = id => document.querySelector('#workers-container [data-guide-id="' + id + '"]').closest('tr').cells[1].firstElementChild;
+            const long = notes('long'), short = notes('short');
+            const repair = document.querySelector('#workers-container [data-skill-key]').closest('tr').cells[1];
+            return { height: long.getBoundingClientRect().height, lineHeight: parseFloat(getComputedStyle(long).lineHeight),
+                long: long.textContent, short: short.textContent, repair: repair.textContent };
+        });
+        assert.ok(result.height > 0 && result.height <= 2 * result.lineHeight + 1, 'guide preview exceeded two lines at width ' + width);
+        assert.ok(result.long.startsWith('測定器を準備する。') && !result.long.includes(tail));
+        assert.equal(result.short, shortBody);
+        assert.ok(result.repair.includes(tail));
+    }
+    const found = await run(term => {
+        const search = document.getElementById('skill-search');
+        search.value = term; search.dispatchEvent(new Event('input', { bubbles: true }));
+        const link = document.querySelector('#workers-container [data-guide-id="long"]');
+        const preview = link.closest('tr').cells[1].textContent;
+        const count = document.querySelectorAll('#workers-container [data-guide-id]').length;
+        link.click();
+        return { count, preview, fullText: document.getElementById('g-text').innerText };
+    }, tail);
+    assert.equal(found.count, 1);
+    assert.ok(found.preview.includes(tail));
+    assert.equal(found.fullText, body);
+});
+
 test('skill map: notebook core employees appear before their first report', { timeout: 60000 }, async t => {
     const { page, run, seed } = await openMaintenanceLedgerFixture(t);
     const roster = {

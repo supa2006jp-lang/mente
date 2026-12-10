@@ -37957,6 +37957,14 @@ button.shift-photo-compare-animation-symbol-badge.dragging {
     border-radius: 0 !important;
 }
 
+.skill-guide-preview {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow: hidden;
+}
+
 .skill-toggle-group {
     display: inline-flex;
     gap: 4px;
