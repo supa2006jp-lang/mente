@@ -4640,6 +4640,7 @@ test('maintenance occurrence integrity and timed ToDo deadlines', { timeout: 120
         window.fixtureNow = new RealDate(2026, 10, 29, 12).getTime();
         window.Date = class extends RealDate {
             constructor(...args) { super(...(args.length ? args : [fixtureNow])); }
+            static now() { return fixtureNow; }
         };
         window.confirm = () => true;
         await store.runAtomicSaveBatch(() => {
