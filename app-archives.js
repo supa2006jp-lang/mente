@@ -992,7 +992,8 @@
     }
 
     renderWorkerMaintenanceModal() {
-        const allWorkers = [...new Set([...store.getWorkers(), ...(store.activeData.archivedWorkers || [])])]
+        const coreMembers = store.getShiftNotebookPresetMemberNames({ coreOnly: true });
+        const allWorkers = [...new Set([...store.getWorkers(), ...coreMembers, ...(store.activeData.archivedWorkers || [])])]
             .filter(name => !store.isWorkerDeleted(name)).sort((a, b) => a.localeCompare(b, 'ja'));
 
         this.openModal('workers-maint', '管理画面', () => {

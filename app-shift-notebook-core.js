@@ -1001,6 +1001,7 @@
             ${(store.activeData.shiftNotebookGroupPresets || []).map((p, idx) => `<option value="${idx}">${this.escapeHtml(p.name)}</option>`).join('')}
         `;
         select.value = selectedValue;
+        if (this.currentView === 'workers') this.renderWorkers();
     }
 
     saveShiftGroupPreset() {
@@ -1098,26 +1099,7 @@
     }
 
     getShiftNotebookPresetMemberNames(options = {}) {
-        const names = new Set();
-        (store.activeData.shiftNotebookGroupPresets || []).forEach(preset => {
-            (preset.members || []).forEach(member => {
-                const name = String(member || '').trim();
-                if (name) names.add(name);
-            });
-        });
-        const list = Array.from(names);
-        if (options.raw) return list.sort((a, b) => a.localeCompare(b, 'ja'));
-        const types = store.activeData.shiftNotebookMemberTypes || {};
-        const order = Array.isArray(store.activeData.shiftNotebookMemberOrder) ? store.activeData.shiftNotebookMemberOrder : [];
-        const getOrder = (name) => {
-            const idx = order.indexOf(name);
-            return idx >= 0 ? idx : 9999;
-        };
-        return list.sort((a, b) => {
-            const typeA = types[a] === 'support' ? 1 : 0;
-            const typeB = types[b] === 'support' ? 1 : 0;
-            return typeA - typeB || getOrder(a) - getOrder(b) || a.localeCompare(b, 'ja');
-        });
+        return store.getShiftNotebookPresetMemberNames(options);
     }
 
     getShiftMemberType(name) {
@@ -1188,6 +1170,7 @@
             const saveBtn = document.getElementById('modal-save-btn');
             if (saveBtn) saveBtn.classList.add('hidden');
         });
+        if (this.currentView === 'workers') this.renderWorkers();
     }
 
     updateShiftMemberType(name, type) {

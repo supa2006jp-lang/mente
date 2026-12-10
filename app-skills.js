@@ -84,7 +84,9 @@
         });
 
         const ratedWorkers = Object.keys(skillEvals).filter(worker => Object.values(skillEvals[worker] || {}).some(Boolean));
-        const workers = [...new Set([...Object.keys(workerTasks), ...ratedWorkers])].filter(w => !store.isWorkerArchived(w)).sort();
+        const coreMembers = store.getShiftNotebookPresetMemberNames({ coreOnly: true });
+        const recordedWorkers = [...Object.keys(workerTasks), ...ratedWorkers].sort();
+        const workers = [...new Set([...coreMembers, ...recordedWorkers])].filter(name => !store.isWorkerArchived(name));
         const allTaskMap = Object.create(null);
         Object.values(workerTasks).forEach(tasks => {
             Object.entries(tasks).forEach(([tk, info]) => {
@@ -189,7 +191,7 @@
         this._lastSkillData = this.getSkillMapData();
         const { workers, allTaskEntries, recordsBySkill, firstRespondersMap, getEffectiveVal } = this._lastSkillData;
         if (!workers.length && !allTaskEntries.length) {
-            container.innerHTML = '<div style="padding:40px; color:var(--text-light)">作業者が記録されていません。メンテナンス記録に作業者名を入力してください。</div>';
+            container.innerHTML = '<div style="padding:40px; color:var(--text-light)">作業者がいません。「連絡帳 人名管理」で基幹社員に設定するか、メンテナンス記録に作業者名を入力してください。</div>';
             this.renderSkillStats();
             return;
         }
@@ -204,6 +206,7 @@
                     <i class="fa-solid fa-circle-info"></i> スキルマップの使い方
                 </div>
                 <div style="margin-bottom:8px;">
+                    ・「連絡帳 人名管理」の基幹社員は、作業実績がなくても設定した順番で表示されます。<br>
                     ・メンテで入力した作業者は自動で〇が付きますが、出来ない場合は直接△か✕に変更して下さい。
                     ・カレンダーに初回で登録した物が自動でスキルとして追加されます。
                     ・「全員表示」ボタンで、スクロールせずに全員を1画面で確認できます。
@@ -217,7 +220,7 @@
                     <span style="color:#dc2626; font-weight:800; background:#fee2e2; padding:2px 10px; border-radius:99px; border:1px solid #fecaca;">✕ 未習得</span>
                 </div>
             </div>
-            ${!workers.length ? '<p>メンテナンス記録に作業者名を入力すると、作業者ごとの評価を設定できます。</p>' : ''}
+            ${!workers.length ? '<p>基幹社員を登録するか、メンテナンス記録に作業者名を入力すると、評価を設定できます。</p>' : ''}
             <div style="width:100%; overflow:auto; max-height:75vh; border:1px solid var(--border); border-radius:12px; background:#fff; position:relative;">
                 <table style="width:100%; border-collapse:separate; border-spacing:0; font-size:${this.skillFitAll ? '0.72rem' : '0.82rem'};">
                     <thead>
@@ -230,8 +233,8 @@
                                 const pct = totalTasks > 0 ? Math.round((circleCountForWorker / totalTasks) * 100) : 0;
                                 const pctColor = pct >= 70 ? '#4ade80' : (pct >= 30 ? '#fde047' : '#fca5a5');
                                 return `
-                                <th style="padding:10px 4px; text-align:center; color:#fff; font-weight:800; position:sticky; top:0; z-index:80; background:var(--primary); border-bottom:2px solid #1d4ed8; border-right:1px solid #60a5fa33; cursor:pointer;" onclick="app.openWorkerRadarModal('${w.replace(/'/g, "\\'")}')" title="${w} さんのスキル特性分析を開く">
-                                    <div style="font-size:0.85rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; text-decoration:underline; text-underline-offset:3px;" title="${w}"><i class="fa-solid fa-chart-pie" style="font-size:0.7rem; opacity:0.8; margin-right:2px;"></i> ${w}</div>
+                                <th style="padding:10px 4px; text-align:center; color:#fff; font-weight:800; position:sticky; top:0; z-index:80; background:var(--primary); border-bottom:2px solid #1d4ed8; border-right:1px solid #60a5fa33; cursor:pointer;" data-worker="${this.escapeHtml(w)}" onclick="app.openWorkerRadarModal(this.dataset.worker)" title="${this.escapeHtml(w)} さんのスキル特性分析を開く">
+                                    <div style="font-size:0.85rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; text-decoration:underline; text-underline-offset:3px;" title="${this.escapeHtml(w)}"><i class="fa-solid fa-chart-pie" style="font-size:0.7rem; opacity:0.8; margin-right:2px;"></i> ${this.escapeHtml(w)}</div>
                                     <div style="font-size:0.75rem; background:rgba(0,0,0,0.1); border-radius:4px; padding:2px 4px; margin-top:4px; font-weight:900; color:${pctColor};">習熟率: ${pct}%</div>
                                 </th>`;
                             }).join('')}
@@ -718,7 +721,7 @@
                     ? 'background:var(--primary); color:white; border-color:var(--primary);' 
                     : 'background:white; color:var(--text-main); border-color:var(--border);';
                 return `<button class="secondary-btn" style="padding:4px 12px; font-size:0.75rem; border-radius:99px; ${style}" 
-                        onclick="app.renderSkillTrendGraph(${w ? `'${w.replace(/'/g,"\\'")}'` : 'null'})">${label}</button>`;
+                        data-worker="${this.escapeHtml(w || '')}" onclick="app.renderSkillTrendGraph(this.dataset.worker || null)">${this.escapeHtml(label)}</button>`;
             }).join('');
 
             content.innerHTML = `

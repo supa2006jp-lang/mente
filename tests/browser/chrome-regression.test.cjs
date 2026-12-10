@@ -10419,6 +10419,99 @@ test('maintenance ledger: actual work minutes, overdue report dates, distinct eq
     });
 });
 
+test('skill map: notebook core employees appear before their first report', { timeout: 60000 }, async t => {
+    const { page, run, seed } = await openMaintenanceLedgerFixture(t);
+    const roster = {
+        shiftNotebookGroupPresets: [
+            { name: '早番', members: ['新人', '応援', '旧形式', '非表示', '削除済'] },
+            { name: '遅番', members: [' 新人 ', '応援'] }
+        ],
+        shiftNotebookMemberOrder: ['新人', '旧形式', '応援'],
+        shiftNotebookMemberTypes: { '新人': 'core', '応援': 'support', '名簿から削除済': 'core' },
+        archivedWorkers: ['非表示'], deletedWorkers: ['削除済'], skillEvaluations: {}, manualSkills: []
+    };
+    const headers = () => run(() => [...document.querySelectorAll('#workers-container thead th div[title]')].map(el => el.title));
+    const open = () => run(async () => { app.switchView('workers'); await app.renderWorkers(); });
+
+    await t.test('the active department roster supplies ordered, unique columns even with no skills or reports', async () => {
+        await seed(roster);
+        await open();
+        assert.deepEqual(await headers(), ['新人', '旧形式']);
+        const other = await run(async () => {
+            await store.runAtomicSaveBatch(() => {
+                store.data.departments.push({ id: 'other-skill-team', name: '別部署' });
+                store.data.deptData['other-skill-team'] = { ...app.createEmptyDepartmentData(),
+                    shiftNotebookGroupPresets: [{ name: '別班', members: ['別部署の基幹'] }] };
+            });
+            app.openDepartmentModal();
+            window.confirm = () => true;
+            const before = performance.timeOrigin;
+            document.querySelector('.dept-item-btn[data-id="other-skill-team"]').click();
+            return before;
+        });
+        await page.waitFor('performance.timeOrigin !== ' + other + ' && window.app && window.store?.data.currentDepartmentId === "other-skill-team"', 'other department skill map');
+        await open();
+        assert.deepEqual(await headers(), ['別部署の基幹']);
+    });
+
+    await t.test('role changes update the open grid and CSV, and manual and historical ratings survive a reload', async () => {
+        await seed({ ...roster, manualSkills: [{ id: 'manual', label: '手順確認', machine: '試験機' }],
+            skillEvaluations: { '評価のみ': { manual: '△' } },
+            history: [{ id: 'checked', machineId: 'm', date: '2026-12-01', errorContent: '定期外の点検',
+                isSudden: true, isFirstTime: true, workers: ['記録のみ', '新人'] }] });
+        await open();
+        assert.deepEqual(await headers(), ['新人', '旧形式', '記録のみ', '評価のみ']);
+        const roles = await run(async () => {
+            app.openShiftMemberTypeManageModal();
+            const setType = (name, type) => {
+                const row = [...document.querySelectorAll('.shift-member-type-row')].find(el => el.querySelector('input').value === name);
+                const select = row.querySelector('select'); select.value = type;
+                select.dispatchEvent(new Event('change', { bubbles: true }));
+            };
+            setType('旧形式', 'support');
+            setType('応援', 'core');
+            app.closeModal();
+            const labels = [...document.querySelectorAll('#workers-container thead th div[title]')].map(el => el.title);
+            const row = [...document.querySelectorAll('#workers-container tbody tr')].find(el => el.textContent.includes('手順確認'));
+            const cell = row.querySelector('[aria-label="応援：要サポート"]')?.closest('td');
+            const initiallyBlank = !!cell && !cell.querySelector('.skill-chip.active');
+            cell?.querySelector('[data-val="△"]').click();
+            await store.waitForSaveQueueIdle();
+            return { labels, initiallyBlank };
+        });
+        assert.deepEqual(roles, { labels: ['新人', '応援', '記録のみ', '評価のみ'], initiallyBlank: true });
+        await reloadApp(page, 'core employee rating');
+        await open();
+        const rows = await run(() => {
+            const download = app.downloadCSV;
+            let csv;
+            try { app.downloadCSV = (_, value) => { csv = value; }; app.exportSkillMapAsCSV(); }
+            finally { app.downloadCSV = download; }
+            return app.parseCSV(csv);
+        });
+        assert.deepEqual(rows[0].slice(3), ['新人', '応援', '記録のみ', '評価のみ']);
+        assert.deepEqual(rows.find(row => row[0] === '手順確認').slice(3), ['-', '△', '-', '△']);
+        assert.deepEqual(rows.find(row => row[0] === '定期外の点検').slice(3), ['○', '-', '○', '-']);
+    });
+
+    await t.test('management can archive and restore a core employee who has no maintenance records', async () => {
+        await seed(roster);
+        await open();
+        const result = await run(() => {
+            app.openWorkerMaintenance();
+            const toggle = () => {
+                const row = [...document.querySelectorAll('#modal-content tr')].find(tr => tr.cells[0]?.textContent.trim() === '新人');
+                row.querySelector('button[onclick*="toggleWorkerArchive"]').click();
+                return app.getSkillMapData().workers;
+            };
+            const archived = toggle(), restored = toggle();
+            app.closeModal();
+            return [archived, restored];
+        });
+        assert.deepEqual(result, [['旧形式'], ['新人', '旧形式']]);
+    });
+});
+
 test('maintenance ledger: scoped worktime rows, skill evidence, related guides and deadline order', { timeout: 120000 }, async function (t) {
     const { run, seed } = await openMaintenanceLedgerFixture(t);
     const day = await run(() => app.getLocalDateString());

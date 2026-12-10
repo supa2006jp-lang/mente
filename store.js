@@ -2397,6 +2397,28 @@ class MaintenanceStore {
             .map(worker => worker.name);
     }
 
+    getShiftNotebookPresetMemberNames({ raw = false, coreOnly = false } = {}) {
+        const department = this.activeData;
+        const types = department.shiftNotebookMemberTypes || {};
+        const names = new Set();
+        for (const preset of department.shiftNotebookGroupPresets || []) {
+            if (!Array.isArray(preset?.members)) continue;
+            for (const member of preset.members) {
+                const name = String(member || '').trim();
+                if (name && (!coreOnly || types[name] !== 'support')) names.add(name);
+            }
+        }
+        const list = [...names];
+        if (raw) return list.sort((a, b) => a.localeCompare(b, 'ja'));
+        const order = Array.isArray(department.shiftNotebookMemberOrder) ? department.shiftNotebookMemberOrder : [];
+        const position = name => {
+            const index = order.indexOf(name);
+            return index < 0 ? order.length : index;
+        };
+        return list.sort((a, b) => Number(types[a] === 'support') - Number(types[b] === 'support')
+            || position(a) - position(b) || a.localeCompare(b, 'ja'));
+    }
+
     getWorkers(department = this.activeData) {
         const workerSet = new Set();
         const deleted = new Set(Array.isArray(department.deletedWorkers) ? department.deletedWorkers : []);
