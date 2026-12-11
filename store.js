@@ -46,7 +46,7 @@ class MaintenanceStore {
                     machines: [],
                     tasks: [],
                     history: [],
-                    partsMaster: [],
+                    partsMaster: [], partSuppliers: [],
                     archivedWorkers: [],
                     archivedTasks: [],
                     archivedParts: [], deletedPartKeys: []
@@ -66,7 +66,7 @@ class MaintenanceStore {
         if (!this.data.deptData) this.data.deptData = {};
         if (!this.data.deptData[this.data.currentDepartmentId]) {
             this.data.deptData[this.data.currentDepartmentId] = {
-                machines: [], tasks: [], history: [], partsMaster: [], archivedWorkers: [], archivedTasks: [],
+                machines: [], tasks: [], history: [], partsMaster: [], partSuppliers: [], archivedWorkers: [], archivedTasks: [],
                 archivedParts: [], deletedPartKeys: [],
                 machineCategories: [], archivedMachineCategories: []
             };
@@ -80,7 +80,7 @@ class MaintenanceStore {
 
     getStoredDataSummary(data, source, key = this.STORAGE_KEY) {
         const fields = [
-            'machines', 'tasks', 'history', 'manualGuideDrafts', 'partsMaster', 'partStockMovements',
+            'machines', 'tasks', 'history', 'manualGuideDrafts', 'partsMaster', 'partSuppliers', 'partStockMovements',
             'workerCandidates', 'archivedWorkers', 'deletedWorkers', 'archivedTasks', 'deletedSkillKeys', 'archivedParts', 'deletedPartKeys', 'archivedMaintenanceTasks', 'archivedGuides',
             'machineCategories', 'archivedMachineCategories', 'tipsNotes',
             'localTodos', 'localTodoLogs', 'historyImportLogs', 'shiftNotebookGroupPresets',
@@ -421,7 +421,7 @@ class MaintenanceStore {
         if (!this.isStoredRecord(value)) return ['全体がデータ形式ではありません'];
         const issues = [];
         const arrayFields = [
-            'machines', 'tasks', 'history', 'manualGuideDrafts', 'partsMaster', 'partStockMovements',
+            'machines', 'tasks', 'history', 'manualGuideDrafts', 'partsMaster', 'partSuppliers', 'partStockMovements',
             'workerCandidates', 'archivedWorkers', 'deletedWorkers', 'archivedTasks', 'deletedSkillKeys', 'archivedParts', 'deletedPartKeys', 'archivedMaintenanceTasks',
             'archivedGuides', 'machineCategories', 'archivedMachineCategories', 'tipsNotes',
             'localTodos', 'localTodoWorkers', 'localTodoPastWorkers', 'localTodoLogs', 'historyImportLogs',
@@ -451,7 +451,7 @@ class MaintenanceStore {
             if (this.isStoredRecord(department.skillEvaluations) && Object.values(department.skillEvaluations).some(ratings => !this.isStoredRecord(ratings))) {
                 issues.push(`${path}.skillEvaluations の作業者別評価がデータ形式ではありません`);
             }
-            for (const field of ['machines', 'tasks', 'history', 'manualGuideDrafts', 'partsMaster', 'manualSkills']) {
+            for (const field of ['machines', 'tasks', 'history', 'manualGuideDrafts', 'partsMaster', 'partSuppliers', 'manualSkills']) {
                 if (!Array.isArray(department[field])) continue;
                 department[field].forEach((item, index) => {
                     if (!this.isStoredRecord(item)) issues.push(`${path}.${field}[${index}] がデータ形式ではありません`);
@@ -500,7 +500,7 @@ class MaintenanceStore {
         if (!this.isStoredRecord(data)) return null;
         const repaired = this.cloneStoredData(data);
         const arrays = [
-            'machines', 'tasks', 'history', 'manualGuideDrafts', 'partsMaster', 'partStockMovements',
+            'machines', 'tasks', 'history', 'manualGuideDrafts', 'partsMaster', 'partSuppliers', 'partStockMovements',
             'workerCandidates', 'archivedWorkers', 'deletedWorkers', 'archivedTasks', 'deletedSkillKeys', 'archivedParts', 'deletedPartKeys', 'archivedMaintenanceTasks',
             'archivedGuides', 'machineCategories', 'archivedMachineCategories', 'tipsNotes',
             'localTodos', 'localTodoWorkers', 'localTodoPastWorkers', 'localTodoLogs', 'historyImportLogs',
@@ -525,7 +525,7 @@ class MaintenanceStore {
             if (working.skillEvaluations) {
                 working.skillEvaluations = Object.fromEntries(Object.entries(working.skillEvaluations).filter(([, ratings]) => this.isStoredRecord(ratings)));
             }
-            for (const field of ['machines', 'tasks', 'history', 'manualGuideDrafts', 'partsMaster', 'manualSkills']) {
+            for (const field of ['machines', 'tasks', 'history', 'manualGuideDrafts', 'partsMaster', 'partSuppliers', 'manualSkills']) {
                 if (Array.isArray(working[field])) working[field] = working[field].filter(item => this.isStoredRecord(item));
             }
             for (const history of [...(working.history || []), ...(working.manualGuideDrafts || [])]) {
@@ -573,6 +573,7 @@ class MaintenanceStore {
                 history: parsed.history || [],
                 manualGuideDrafts: parsed.manualGuideDrafts || [],
                 partsMaster: parsed.partsMaster || [],
+                partSuppliers: parsed.partSuppliers || [],
                 workerCandidates: parsed.workerCandidates || [],
                 archivedWorkers: parsed.archivedWorkers || [],
                 deletedWorkers: parsed.deletedWorkers || [],
@@ -649,6 +650,7 @@ class MaintenanceStore {
             }
             MaintenanceStore.repairRescheduledOneOffs(d);
             if (!d.partsMaster) d.partsMaster = [];
+            if (!d.partSuppliers) d.partSuppliers = [];
             if (!Array.isArray(d.partStockMovements)) d.partStockMovements = [];
             d.workerCandidates ??= MaintenanceStore.getRetainedWorkerCandidates(d);
             if (!d.archivedWorkers) d.archivedWorkers = [];
@@ -1441,7 +1443,7 @@ class MaintenanceStore {
         if (name && !state.departments.some(dept => dept.id === id)) {
             state.departments.push({ id, name });
             state.deptData[id] = {
-                machines: [], tasks: [], history: [], partsMaster: [], archivedWorkers: [], archivedTasks: [],
+                machines: [], tasks: [], history: [], partsMaster: [], partSuppliers: [], archivedWorkers: [], archivedTasks: [],
                 skillEvaluations: {}, manualSkills: [], worktimeMemo: ''
             };
         }
@@ -2064,6 +2066,9 @@ class MaintenanceStore {
             target = {
                 name: newName, model: newModel, unit, stock: 0, minStock: source.minStock ?? 0,
                 shelf: source.shelf || '', supplier: source.supplier || '', remarks: source.remarks || '',
+                ...(source.supplierContactId && { supplierContactId: source.supplierContactId }),
+                ...(source.manufacturer && { manufacturer: source.manufacturer }),
+                ...(source.useLocation && { useLocation: source.useLocation }),
                 price: source.price ?? null, priceRaw: source.priceRaw ?? ''
             };
             masters.push(target);
@@ -3385,6 +3390,7 @@ class MaintenanceStore {
             'workerCandidates', 'archivedWorkers', 'deletedWorkers', 'archivedTasks', 'deletedSkillKeys']) {
             department[key] = incoming[key] || [];
         }
+        if (Array.isArray(incoming.partSuppliers)) department.partSuppliers = incoming.partSuppliers;
         if (incoming.settings) candidate.settings = incoming.settings;
         if (typeof incoming.worktimeMemo === 'string') department.worktimeMemo = incoming.worktimeMemo;
         return candidate;

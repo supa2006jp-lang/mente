@@ -10420,6 +10420,85 @@ test('maintenance ledger: actual work minutes, overdue report dates, distinct eq
     });
 });
 
+test('parts catalog: Excel imports department parts and separate contacts, and the chosen supplier survives reloading', async t => {
+    const { page, run, seed } = await openMaintenanceLedgerFixture(t);
+    await seed({ partsMaster: [{ name: 'パッキン', model: 'A', stock: 7, minStock: 2, price: 150, unit: '個', remarks: '以前のメモ' }] });
+    const worksheet = rows => '<worksheet><sheetData>' + rows.map(([n, values]) =>
+        '<row r="' + n + '">' + values.map((value, i) => '<c r="' + String.fromCharCode(65+i) + n + '" t="inlineStr"><is><t>'
+            + String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;') + '</t></is></c>').join('') + '</row>').join('') + '</sheetData></worksheet>';
+    const bytes = makeWorkbookFixture({
+        'xl/worksheets/sheet1.xml': worksheet([[2, ['', '商社', '品名', 'メーカー', '型番', '使用箇所', '備考']],
+            [3, ['', '例示商事', 'パッキン', '製造A', 'Ａ', '混合槽', '']],
+            [4, ['', '例示商事', '試験用リング', '製造B', '', '出口', '<確認>']]]),
+        'xl/worksheets/sheet2.xml': worksheet([[5, ['', '業者名', '現担当', '担当', 'アドレス', '携帯', '電話', '要件', '', 'ＦＡＸ']],
+            [6, ['', '株式会社例示商事', '〇', '担当甲', 'a@example.invalid', '', '03-0000-0000', '発注', '営業', '000-0000']],
+            [7, ['', '', '', '担当乙', 'b@example.invalid']],
+            [9, ['', '他社', '', '', '', '', '0123-00000']],
+            [10, ['', '他社', '', '', '', '', '0123-00000', '', '窓口メモ']],
+            [30, ['', '', '〇']]])
+    });
+    const preview = await run(async bytes => {
+        app.switchView('analysis');
+        document.querySelector('[onclick="app.openPartsCatalogImport()"]').click();
+        const input = document.getElementById('part-catalog-file');
+        const dt = new DataTransfer();
+        dt.items.add(new File([Uint8Array.from(atob(bytes), c => c.charCodeAt(0))], '部品.xlsx'));
+        input.files = dt.files;
+        await input.onchange();
+        const dialog = input.closest('dialog'), status = dialog.querySelector('[role=status]');
+        const ready = status.textContent;
+        await dialog.querySelector('.primary-btn').onclick();
+        const saved = status.textContent;
+        dialog.close();
+        return [ready, saved];
+    }, bytes);
+    assert.match(preview[0], /部品 2件、業者連絡先 3件/);
+    assert.match(preview[1], /新規 1件、更新 1件/);
+    const result = await run(async () => {
+        const part = store.getPartMaster('パッキン', 'A');
+        const imported = store.getPartMaster('試験用リング', '');
+        const lookup = id => store.activeData.partSuppliers.find(c => c.id === id);
+        const auto = lookup(part.supplierContactId);
+        const other = store.activeData.partSuppliers.find(c => c.name === '他社');
+        app.openPartMasterModal(imported.name, imported.model);
+        const picker = document.getElementById('pm-supplier-contact');
+        picker.value = store.activeData.partSuppliers.find(c => c.contact === '担当乙').id;
+        picker.dispatchEvent(new Event('change'));
+        const formDetails = document.getElementById('pm-contact-details').textContent;
+        const inserted = document.getElementById('pm-supplier').value;
+        await app.saveModalData('part-master');
+        return { stock: part.stock, price: part.price, oldNotes: part.remarks, manufacturer: part.manufacturer, location: part.useLocation,
+            selected: auto.contact, fax: auto.fax, extra: other.extra, inserted, formDetails, movementCount: store.activeData.partStockMovements.length };
+    });
+    assert.deepEqual(result, { stock: 7, price: 150, oldNotes: '以前のメモ', manufacturer: '製造A', location: '混合槽',
+        selected: '担当甲', fax: '000-0000', extra: '窓口メモ', inserted: '株式会社例示商事', formDetails: '担当者担当乙メールb@example.invalid', movementCount: 0 });
+    await reloadApp(page, 'parts catalog saved');
+    const verified = await run(async bytes => {
+        const file = new File([Uint8Array.from(atob(bytes), c => c.charCodeAt(0))], 'list.xlsx');
+        const catalog = await app.readPartsCatalog(file);
+        const id = store.data.currentDepartmentId;
+        const retry = await app.importPartsCatalog(catalog, id);
+        let wrongDepartment = false;
+        try { await app.importPartsCatalog(catalog, id + '-other'); } catch { wrongDepartment = true; }
+        const saved = store.getPartMaster('試験用リング', '');
+        app.switchView('analysis');
+        await app.renderAnalysis();
+        const card = Array.from(document.querySelectorAll('#analysis-container .card')).find(el => el.querySelector('h4')?.textContent === saved.name);
+        const cardContact = card.querySelector('.part-supplier-disclosure').textContent;
+        app.openPartMasterModal(saved.name, '');
+        const contact = document.getElementById('pm-contact-details').textContent;
+        app.closeModal();
+        app.openPartSupplierDirectory();
+        const directory = document.querySelector('#part-supplier-directory');
+        return { count: store.activeData.partsMaster.length, contacts: directory.querySelectorAll('option').length,
+            extra: saved.remarks, contact, cardContact, retry, wrongDepartment };
+    }, bytes);
+    assert.equal(verified.count, 2); assert.equal(verified.contacts, 3);
+    assert.equal(verified.extra, '<確認>'); assert.match(verified.contact, /b@example.invalid/);
+    assert.match(verified.cardContact, /b@example.invalid/);
+    assert.deepEqual(verified.retry, { added: 0, updated: 0, unchanged: 2, skipped: 0 }); assert.equal(verified.wrongDepartment, true);
+});
+
 test('skill map: long guide text has a two-line preview and the full procedure remains searchable and readable', async t => {
     const { page, run, seed } = await openMaintenanceLedgerFixture(t);
     const tail = '最後に測定値を記録する';

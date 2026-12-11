@@ -213,6 +213,7 @@
             return;
         }
 
+        const contactsById = new Map((store.activeData.partSuppliers || []).map(contact => [contact.id, contact]));
         const aliasCounts = new Map();
         if (activeParts.some(part => part.master?.seeds?.length)) {
             for (const record of history) {
@@ -278,7 +279,7 @@
                         ${isLowStock ? '<div style="position:absolute; top:-8px; right:-12px; background:var(--danger); color:white; font-size:0.6rem; padding:2px 6px; border-radius:12px; font-weight:900; box-shadow:0 2px 4px rgba(0,0,0,0.2); animation:pulse 2s infinite;">在庫少</div>' : ''}
                     </div>
                     <div style="flex:1; overflow:hidden;">
-                        <h4 style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis; margin-bottom:4px;" title="${part.name}">${this.highlightText(part.name, query)}</h4>
+                        <h4 style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis; margin-bottom:4px;" title="${this.escapeHtml(part.name)}">${this.highlightText(this.escapeHtml(part.name), query)}</h4>
                         <div style="font-size:0.9rem; font-weight:900; color:var(--primary);">${priceDisplay}</div>
                     </div>
                     <button class="icon-btn" data-part-name="${this.escapeHtml(part.name)}" data-part-model="${this.escapeHtml(part.model)}" onclick="app.openPartMasterModal(this.dataset.partName, this.dataset.partModel)" title="マスター情報を編集" style="flex-shrink:0;">
@@ -289,10 +290,14 @@
                     </button>
                 </div>
                 <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
-                    <p style="font-size:0.75rem; color:var(--text-light); font-weight:700; margin:0;">${this.highlightText(part.model, query)}</p>
+                    <p style="font-size:0.75rem; color:var(--text-light); font-weight:700; margin:0;">${this.highlightText(this.escapeHtml(part.model), query)}</p>
                     ${master?.replacedBy ? `<small>代替品　${this.escapeHtml(master.replacedBy.name)} [${this.escapeHtml(master.replacedBy.model)}]</small>` : ''}
-                    ${shelf ? `<div style="font-size:0.65rem; background:#f1f5f9; color:#475569; padding:2px 8px; border-radius:4px; font-weight:900; border:1px solid #e2e8f0;"><i class="fa-solid fa-location-dot" style="margin-right:4px;"></i>${shelf}</div>` : ''}
+                    ${shelf ? `<div style="font-size:0.65rem; background:#f1f5f9; color:#475569; padding:2px 8px; border-radius:4px; font-weight:900; border:1px solid #e2e8f0;"><i class="fa-solid fa-location-dot" style="margin-right:4px;"></i>${this.escapeHtml(shelf)}</div>` : ''}
                 </div>
+                ${master?.manufacturer || master?.useLocation ? `<dl class="part-contact-details part-catalog-card">
+                    ${master.manufacturer ? `<dt>メーカー</dt><dd>${this.escapeHtml(master.manufacturer)}</dd>` : ''}
+                    ${master.useLocation ? `<dt>使用箇所</dt><dd>${this.escapeHtml(master.useLocation)}</dd>` : ''}
+                </dl>` : ''}
                 ${aliasChips}
                 
                 <div style="margin-bottom:12px; padding:10px; background:${isLowStock ? '#fee2e2' : '#f0fdf4'}; border-radius:8px; border:1px solid ${isLowStock ? '#fecaca' : '#dcfce7'};">
@@ -318,7 +323,7 @@
                     </div>
                     <div>
                         <div style="font-size:0.65rem; color:var(--text-light)">仕入先</div>
-                        <div style="font-weight:700; font-size:0.85rem; color:var(--text-main); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${supplier}</div>
+                        <div style="font-weight:700; font-size:0.85rem; color:var(--text-main); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${this.escapeHtml(supplier)}</div>
                     </div>
                     <div style="grid-column: span 1; border-top:1px solid var(--border); padding-top:12px;">
                         <div style="font-size:0.65rem; color:var(--text-light)">年間推定消費量</div>
@@ -329,8 +334,10 @@
                         <div style="font-weight:900; font-size:1.1rem; color:var(--danger)">${yearlyCost}</div>
                     </div>
                 </div>
-                ${master?.remarks ? `<div style="margin-top:12px; font-size:0.7rem; color:var(--text-light); background:var(--background); padding:6px; border-radius:4px;">${master.remarks}</div>` : ''}
+                ${master?.remarks ? `<div style="margin-top:12px; font-size:0.7rem; color:var(--text-light); background:var(--background); padding:6px; border-radius:4px;">${this.escapeHtml(master.remarks)}</div>` : ''}
             `;
+            const contact = contactsById.get(master?.supplierContactId);
+            if (contact) this.appendPartSupplierDetails(card, contact);
             container.appendChild(card);
         });
     }

@@ -250,6 +250,7 @@
             tasks: (dept.tasks || []).length,
             history: (dept.history || []).length,
             parts: (dept.partsMaster || []).length,
+            partSuppliers: (dept.partSuppliers || []).length,
             categories: (dept.machineCategories || []).length,
             workers: store.getWorkers(dept).length,
             memos: Object.keys(dept.memos || {}).length,
@@ -318,7 +319,7 @@
 
     renderImportDiffRows(preview) {
         const labels = [
-            ['machines', '機械'], ['tasks', '周期設定'], ['history', '履歴'], ['parts', '部品'],
+            ['machines', '機械'], ['tasks', '周期設定'], ['history', '履歴'], ['parts', '部品'], ['partSuppliers', '業者連絡先'],
             ['categories', '装置区分'], ['workers', '作業者候補'], ['memos', 'メモ'], ['todos', 'ToDo'],
             ['skillEvaluations', 'スキル評価'], ['manualSkills', '手動スキル']
         ];

@@ -37957,6 +37957,35 @@ button.shift-photo-compare-animation-symbol-badge.dragging {
     border-radius: 0 !important;
 }
 
+.part-catalog-dialog {
+    width: min(32rem, calc(100% - 2rem));
+    max-height: 85vh;
+    margin: auto;
+    padding: 1.25rem;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    color: var(--text-main);
+    background: white;
+}
+.part-catalog-dialog::backdrop { background: rgb(15 23 42 / 40%); }
+.part-catalog-dialog header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+.part-catalog-dialog h2 { font-size: 1.1rem; }
+.part-catalog-dialog p, .part-catalog-dialog label { display: block; margin: .9rem 0; }
+.part-catalog-dialog input, .part-catalog-dialog select { display: block; margin-top: .4rem; max-width: 100%; }
+.part-catalog-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: .75rem; }
+.part-contact-details {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    gap: .3rem .75rem;
+    margin: .6rem 0;
+    font-size: .85rem;
+}
+.part-contact-details dt { color: var(--text-light); }
+.part-contact-details dd { margin: 0; white-space: pre-line; overflow-wrap: anywhere; }
+.part-catalog-card { font-size: .75rem; }
+.part-supplier-disclosure { margin-top: .75rem; font-size: .8rem; }
+.part-supplier-disclosure summary { cursor: pointer; color: var(--primary); }
+
 .skill-guide-preview {
     display: -webkit-box;
     -webkit-box-orient: vertical;

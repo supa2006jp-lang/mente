@@ -3447,18 +3447,33 @@
                         <div style="display:grid; grid-template-columns: 1fr 1fr; gap:12px;">
                             <div class="form-group">
                                 <label for="pm-supplier">主要仕入先</label>
-                                <input type="text" id="pm-supplier" value="${master?.supplier || ''}" placeholder="例: 〇〇商事">
+                                <input type="text" id="pm-supplier" value="${this.escapeHtml(master?.supplier || '')}" placeholder="例: 〇〇商事">
                             </div>
                             <div class="form-group">
                                 <label for="pm-shelf">棚番 (任意)</label>
-                                <input type="text" id="pm-shelf" value="${master?.shelf || ''}" placeholder="例: A-1-2">
+                                <input type="text" id="pm-shelf" value="${this.escapeHtml(master?.shelf || '')}" placeholder="例: A-1-2">
                             </div>
                         </div>
                     </div>
 
+                    <div class="part-catalog-fields">
+                        <div class="form-group">
+                            <label for="pm-manufacturer">メーカー</label>
+                            <input type="text" id="pm-manufacturer" value="${this.escapeHtml(master?.manufacturer || '')}">
+                        </div>
+                        <div class="form-group">
+                            <label for="pm-use-location">使用箇所</label>
+                            <input type="text" id="pm-use-location" value="${this.escapeHtml(master?.useLocation || '')}">
+                        </div>
+                    </div>
+                    <div class="form-group">
+                        <label for="pm-supplier-contact">業者一覧から連絡先を挿入</label>
+                        <select id="pm-supplier-contact"><option value="">選択なし（仕入先名を直接入力）</option></select>
+                        <div id="pm-contact-details"></div>
+                    </div>
                     <div class="form-group">
                         <label for="pm-remarks">備考・管理メモ</label>
-                        <textarea id="pm-remarks" rows="2" placeholder="図面番号や保管場所など">${master?.remarks || ''}</textarea>
+                        <textarea id="pm-remarks" rows="2" placeholder="図面番号や保管場所など">${this.escapeHtml(master?.remarks || '')}</textarea>
                     </div>
 
                     <div class="form-group">
@@ -3631,6 +3646,7 @@
                 more?.addEventListener('click', appendMovements);
                 appendMovements();
             }
+            this.setupPartSupplierSelect(master);
             document.getElementById('pm-stock').addEventListener('input', () => this.updatePartAliasStockTotal());
             const field = document.getElementById('pm-unit');
             const nameField = document.getElementById('pm-name');
@@ -5070,6 +5086,9 @@
                 store.updatePartMaster(name, model, {
                     price: partPrice.price,
                     priceRaw: partPrice.raw,
+                    manufacturer: document.getElementById('pm-manufacturer')?.value.trim() || '',
+                    useLocation: document.getElementById('pm-use-location')?.value.trim() || '',
+                    supplierContactId: document.getElementById('pm-supplier-contact')?.value || '',
                     supplier,
                     shelf,
                     remarks,
