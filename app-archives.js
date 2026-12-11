@@ -298,11 +298,16 @@
     }
 
     async saveVerifiedSafetyBackup(filename, jsonText, request, toastMessage = '') {
+        store.assertStorageWritable?.();
         if (!request) throw new Error('バックアップの保存先を確認できません。');
         if (request.kind === 'file') {
             const { handle, error } = await request.outcome;
             if (error?.name === 'AbortError') return null;
             if (handle) {
+                if (/^latest(?: \(\d+\))?\.json$/i.test(handle.name)) {
+                    throw new Error('latest.json は上書きできません。退避用に別のファイル名を選択してください。');
+                }
+                store.assertStorageWritable?.();
                 let writable;
                 try {
                     writable = await handle.createWritable();

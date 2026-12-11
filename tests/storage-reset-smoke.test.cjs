@@ -51,6 +51,7 @@ function startApp({ savedRecord = null, legacyRecord = null, legacyRecordV1 = nu
                                 }
                                 request.result = savedRecord;
                                 request.onsuccess();
+                                if (mode === 'readonly') tx.oncomplete?.();
                             });
                             return request;
                         },
@@ -64,6 +65,7 @@ function startApp({ savedRecord = null, legacyRecord = null, legacyRecordV1 = nu
                                     tx.onabort();
                                 } else {
                                     committed.push({ key, value });
+                                    savedRecord = value;
                                     tx.oncomplete();
                                 }
                             });
@@ -113,6 +115,11 @@ function startApp({ savedRecord = null, legacyRecord = null, legacyRecordV1 = nu
         console: { error() {}, warn() {}, log() {} }
     });
     vm.runInContext(readAppFile('store.js'), context, { filename: 'store.js' });
+    window.maintenanceRecovery = {
+        connect(start) { this.start = start; },
+        ready() { if (!window.store.storageLock) this.start(); },
+        started() {}
+    };
     vm.runInContext(readAppFile('app-boot.js'), context, { filename: 'app-boot.js' });
     return {
         ready: () => listeners.get('DOMContentLoaded')(),
@@ -146,30 +153,28 @@ test('existing IndexedDB v3 state loads and the app starts without a gate', asyn
     assert.equal(page.alerts, 0);
 });
 
-test('IndexedDB open failure loads legacy localStorage and still starts the app', async () => {
+test('open failure retries three times and keeps legacy data as a recovery candidate', async () => {
     const page = startApp({ legacyRecord: savedData(), failOpen: true });
     await page.ready();
 
-    assert.deepEqual(page.opened, [{ name: 'FactoryMaintenanceDB', version: 3 }]);
-    assert.equal(page.window.store.data.deptData.dept_default.machines[0].id, 'saved-machine');
-    assert.equal(page.window.store.startupStateSource, 'localStorage');
+    assert.equal(page.opened.length, 4);
+    assert.equal(page.window.store.storageLock, 'unavailable');
+    assert.equal(page.window.store.storageCandidates.localStorage.total, 1);
     assert.equal(page.window.store.startupSaveSafe, false);
     assert.equal(page.committed.length, 0);
-    assert.equal(page.appStarts, 1);
+    assert.equal(page.appStarts, 0);
     assert.equal(page.alerts, 0);
 });
 
-test('IndexedDB fallback accepts edits and saves them in localStorage', async () => {
+test('a disconnected database cannot create a fallback record on edit', async () => {
     const page = startApp({ failOpen: true });
     await page.ready();
     assert.equal(page.window.store.startupSaveSafe, false);
     page.window.store.activeData.machines.push({ id: 'new-machine' });
-    await page.window.store.save();
-
-    const saved = JSON.parse(page.localValues.get('factory_maintenance_next_data_v2'));
-    assert.equal(saved.deptData.dept_default.machines[0].id, 'new-machine');
-    assert.equal(page.saveStatuses.at(-1), 'saved');
-    assert.equal(page.window.store.startupSaveSafe, true);
+    await assert.rejects(page.window.store.save(), {code:'STORAGE_PROTECTED'});
+    assert.equal(page.localValues.has('factory_maintenance_next_data_v2'), false);
+    assert.equal(page.saveStatuses.length, 0);
+    assert.equal(page.window.store.startupSaveSafe, false);
 });
 
 test('invalid empty localStorage candidate never enables a startup save', async () => {
@@ -193,8 +198,8 @@ test('invalid IndexedDB state leaves startup read-only and uses a valid local ca
 test('corrupt current local candidate does not hide an older valid candidate', async () => {
     const page = startApp({ failOpen: true, legacyRawV2: '{bad', legacyRecordV1: savedData() });
     await page.ready();
-    assert.equal(page.window.store.data.deptData.dept_default.machines[0].id, 'saved-machine');
-    assert.equal(page.window.store.startupStateSource, 'localStorage');
+    assert.equal(page.window.store.storageCandidates.localStorage.key, 'factory_maintenance_next_data');
+    assert.equal(page.window.store.storageLock, 'unavailable');
     assert.equal(page.window.store.startupSaveSafe, false);
 });
 
@@ -232,20 +237,22 @@ test('missing IndexedDB state starts without writing an empty initial state', as
     await page.ready();
     await page.flush();
 
-    assert.equal(page.appStarts, 1);
+    assert.equal(page.appStarts, 0);
     assert.equal(page.alerts, 0);
     assert.equal(page.committed.length, 0);
     assert.deepEqual(page.saveStatuses, []);
     assert.equal(page.window.store.startupStateSource, 'default');
     assert.equal(page.window.store.startupSaveSafe, false);
 
+    await assert.rejects(page.window.store.save(), {code:'STORAGE_PROTECTED'});
+    await page.window.store.startEmptyLedger();
     page.window.store.activeData.machines.push({ id: 'first-edit' });
     await page.window.store.save();
-    assert.equal(page.committed.length, 1);
-    assert.equal(page.committed[0].key, 'factory_maintenance_next_data_v2');
-    assert.equal(page.committed[0].value.deptData.dept_default.machines[0].id, 'first-edit');
-    assert.ok(Date.parse(page.committed[0].value.settings.lastSuccessfulSaveAt));
-    assert.deepEqual(page.saveStatuses, ['saving', 'saved']);
+    assert.equal(page.committed.length, 2);
+    assert.equal(page.committed[1].key, 'factory_maintenance_next_data_v2');
+    assert.equal(page.committed[1].value.deptData.dept_default.machines[0].id, 'first-edit');
+    assert.ok(Date.parse(page.committed[1].value.settings.lastSuccessfulSaveAt));
+    assert.deepEqual(page.saveStatuses, ['saving', 'saved','saving','saved']);
     assert.equal(page.window.store.startupSaveSafe, true);
 });
 
@@ -259,21 +266,21 @@ test('missing IndexedDB state can show legacy data without overwriting it on sta
     assert.equal(page.window.store.startupSaveSafe, false);
 });
 
-test('blocked IndexedDB upgrade falls back to localStorage and starts the app', async () => {
+test('blocked IndexedDB upgrade protects the ledger and shows the alternate count', async () => {
     const page = startApp({ legacyRecord: savedData(), blockOpen: true });
     await page.ready();
 
-    assert.equal(page.window.store.data.deptData.dept_default.machines[0].id, 'saved-machine');
-    assert.equal(page.appStarts, 1);
+    assert.equal(page.window.store.storageCandidates.localStorage.total, 1);
+    assert.equal(page.appStarts, 0);
     assert.equal(page.alerts, 0);
     assert.ok(page.window.store.storageWarning);
 });
 
-test('aborted IndexedDB read falls back and does not leave startup pending', async () => {
+test('aborted IndexedDB read enters recovery and does not leave startup pending', async () => {
     const page = startApp({ legacyRecord: savedData(), abortRead: true });
     await page.ready();
-    assert.equal(page.appStarts, 1);
-    assert.equal(page.window.store.data.deptData.dept_default.machines[0].id, 'saved-machine');
+    assert.equal(page.appStarts, 0);
+    assert.equal(page.window.store.storageCandidates.localStorage.total, 1);
     assert.ok(page.window.store.storageWarning);
 });
 

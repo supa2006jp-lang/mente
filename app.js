@@ -332,7 +332,7 @@ class MaintenanceApp {
         }
         this._saveFailureHistory = this.loadSaveFailureHistory();
         this._persistentStorageState = 'checking';
-        this._saveStatusState = store.startupSaveSafe === false ? 'unverified' : 'saved';
+        this._saveStatusState = store.startupSaveSafe === false && !store.recoveryFile ? 'unverified' : 'saved';
         this.updateSaveStatus(this._saveStatusState);
         window.addEventListener('maintenance-save-status', (event) => {
             const detail = event.detail || {};
@@ -372,7 +372,7 @@ class MaintenanceApp {
                 .slice(0, 8)
                 .map(entry => ({
                     at: String(entry.at || ''),
-                    backend: entry.backend === 'localStorage' ? 'localStorage' : 'indexeddb',
+                    backend: ['localStorage', 'file'].includes(entry.backend) ? entry.backend : 'indexeddb',
                     revision: Number.isSafeInteger(entry.revision) ? entry.revision : null,
                     reason: String(entry.reason || '').slice(0, 240)
                 }));
@@ -387,7 +387,7 @@ class MaintenanceApp {
             .replace(/[\r\n\t]+/g, ' ').slice(0, 240);
         const record = {
             at: new Date().toISOString(),
-            backend: detail.backend === 'localStorage' ? 'localStorage' : 'indexeddb',
+            backend: ['localStorage', 'file'].includes(detail.backend) ? detail.backend : 'indexeddb',
             revision: Number.isSafeInteger(detail.revision) ? detail.revision : null,
             reason
         };
@@ -403,7 +403,7 @@ class MaintenanceApp {
         return (this._saveFailureHistory || []).map(entry => {
             const time = new Date(entry.at);
             const at = Number.isFinite(time.getTime()) ? time.toLocaleString('ja-JP') : entry.at;
-            const backend = entry.backend === 'localStorage' ? 'localStorage' : 'IndexedDB';
+            const backend = entry.backend === 'file' ? '復旧用ファイル' : entry.backend === 'localStorage' ? 'localStorage' : 'IndexedDB';
             return `${at} / ${backend} / revision ${entry.revision ?? '-'} / ${entry.reason}`;
         }).join('\n');
     }
@@ -532,6 +532,7 @@ class MaintenanceApp {
                 .reduce((sum, key) => sum + (Array.isArray(outlook[key]) ? outlook[key].length : 0), 0);
             counts.outlookDrafts = Object.keys(outlook.draftsByWorker || {}).length;
             counts.total = Object.values(counts).reduce((sum, value) => sum + value, 0);
+            if (typeof store.getStoredDataSummary === 'function') counts.total = store.getStoredDataSummary(entry).total;
             return counts;
         };
         const entries = Object.entries(byDepartment).map(([id, value]) => ({ id, ...countDepartment(value) }));
@@ -570,6 +571,7 @@ class MaintenanceApp {
 
     refreshSaveStatusAlternateCandidate() {
         this._saveStatusAlternateCandidate = null;
+        if (store.recoveryFile || (store.primaryDatabase && store.DB_NAME !== store.primaryDatabase)) return;
         const activeBackend = store.getActiveSaveBackend?.() || (store.db ? 'indexeddb' : 'localStorage');
         const alternateBackend = activeBackend === 'indexeddb' ? 'localStorage' : 'indexeddb';
         const known = store.storageCandidates?.[alternateBackend];
@@ -655,13 +657,17 @@ class MaintenanceApp {
         panel.appendChild(title);
         const current = this.getSaveStatusCounts(store.data);
         const fallback = (store.getActiveSaveBackend?.() || (store.db ? 'indexeddb' : 'localStorage')) === 'localStorage';
-        add('現在の保存先', fallback ? '代替保存（localStorage）' : 'IndexedDB');
+        add('現在の保存先', store.recoveryFile ? '復旧用ファイル' : fallback ? '代替保存（localStorage）'
+            : store.DB_NAME !== store.primaryDatabase ? 'IndexedDB（復元用の別領域）' : 'IndexedDB');
         add('起動時の読み込み元', {
             indexeddb: 'IndexedDB',
+            new: '新規開始（確認済み）',
+            file: '復旧用の別フォルダー',
             localStorage: 'localStorage の候補',
             default: '保存済みデータを確認できず初期状態'
         }[store.startupStateSource] || '不明');
         add('最終成功保存', this.formatSaveStatusTime(store.lastSuccessfulSaveAt || store.data?.settings?.lastSuccessfulSaveAt));
+        if (store.data?.settings?.restoredFromAt) add('復元元の保存日時', this.formatSaveStatusTime(store.data.settings.restoredFromAt));
         add('保存領域の永続化', {
             checking: '確認中',
             requesting: '許可を確認中',
@@ -681,7 +687,8 @@ class MaintenanceApp {
         }
         add('全体の主要データ', `${current.total}件 / ${current.departments}部署`);
         add('表示中の部署', `${current.departmentName} (${current.currentId}) / ${current.current}件`);
-        if (store.startupSaveSafe === false) add('起動時の確認', '保存済みデータを確認できませんでした。入力は続けられます。');
+        if (store.startupSaveSafe === false && !store.recoveryFile) add('起動時の確認', '自動整理を停止しています。保存先をご確認ください。');
+        globalThis.window?.maintenanceRecovery?.setupPanel(this, panel);
         if (store.unresolvedDurableImageReferences?.length) {
             add('復元できない画像', `${store.unresolvedDurableImageReferences.length}件。画像本体の保存領域を確認してください。`);
         }
@@ -749,12 +756,13 @@ class MaintenanceApp {
             copyButton.addEventListener('click', () => this.copySaveFailureHistory());
             panel.appendChild(copyButton);
         }
+        if (store.recoveryFile || (store.primaryDatabase && store.DB_NAME !== store.primaryDatabase)) return;
         const alternate = this._saveStatusAlternateCandidate;
         const alternateLabel = alternate?.source === 'indexeddb' ? 'IndexedDB' : 'localStorage';
         if (alternate?.error) add(`${alternateLabel} 側`, `確認できません: ${alternate.error}`);
         else if (alternate) {
             add(`${alternateLabel} 側の候補`, `${alternate.total}件 / ${alternate.departments}部署・最終保存 ${this.formatSaveStatusTime(alternate.savedAt)}`);
-            if (typeof store.selectStorageCandidate === 'function') {
+            if (alternate.total && typeof store.selectStorageCandidate === 'function') {
                 const button = document.createElement('button');
                 button.type = 'button';
                 button.className = 'secondary-btn';
@@ -825,14 +833,15 @@ class MaintenanceApp {
         const state = states[status] || states.saved;
         const counts = this.getSaveStatusCounts(store.data);
         const fallback = (store.getActiveSaveBackend?.() || (store.db ? 'indexeddb' : 'localStorage')) === 'localStorage';
-        const backend = fallback ? '代替保存 localStorage' : 'IndexedDB';
+        const backend = store.recoveryFile ? '復旧用ファイル' : fallback ? '代替保存 localStorage'
+            : store.DB_NAME !== store.primaryDatabase ? 'IndexedDB 復元先' : 'IndexedDB';
         const savedAt = this.formatSaveStatusTime(store.lastSuccessfulSaveAt || store.data?.settings?.lastSuccessfulSaveAt);
         const latestAt = this.formatSaveStatusTime(this._lastLatestJsonExport?.at);
         const backupVerification = this.getLatestJsonVerificationState();
-        const backupWarning = counts.total > 0 && backupVerification.needsAction;
+        const backupWarning = !!this._generationWarning || (counts.total > 0 && backupVerification.needsAction);
         const errorText = this._saveStatusError?.message || (store.storageWarning?.message || '');
         const candidate = !!this._saveStatusAlternateCandidate?.source;
-        const unverified = store.startupSaveSafe === false;
+        const unverified = store.startupSaveSafe === false && !store.recoveryFile;
         const title = `${state.text} / ${backend} / 全体 ${counts.total}件 / ${counts.departmentName} ${counts.current}件\n最終保存 ${savedAt} / latest ${latestAt}\n${backupVerification.text}${errorText ? `\n${errorText}` : ''}${unverified ? '\n起動時に保存済みデータを確認できませんでした。入力は続けられます。' : ''}${candidate ? '\n別保存候補あり（クリックで詳細）' : ''}`;
         elements.forEach(el => {
             el.className = `app-save-status ${status}${fallback ? ' local-fallback' : ''}${candidate ? ' alternate-candidate' : ''}${unverified ? ' startup-unverified' : ''}${backupWarning ? ' backup-warning' : ''}${el.classList.contains('modal-save-status') ? ' modal-save-status' : ''}`;

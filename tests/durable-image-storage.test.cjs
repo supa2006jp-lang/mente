@@ -12,6 +12,9 @@ const key = 'factory_maintenance_next_data_v2';
 const image = 'data:image/png;base64,AQID';
 
 function makePage({ state = null, local = null } = {}) {
+    // Existing ledger, explicitly initialized by the user.
+    state ??= {departments:[{id:'dept_default',name:'test'}],currentDepartmentId:'dept_default',
+        deptData:{dept_default:{machines:[],history:[],tasks:[]}},settings:{initializedByUser:true}};
     const stateEntries = new Map(state ? [[key, state]] : []);
     const mediaEntries = new Map();
     const localEntries = new Map(local ? [[key, JSON.stringify(local)]] : []);
@@ -358,9 +361,9 @@ test('missing image Blob without an alternate keeps records and reports the erro
     assert.match(reopened.storageWarning.message, /画像本体/);
     assert.equal(reopened.startupSaveSafe, false);
     assert.equal(reopened.unresolvedDurableImageReferences.length, 1);
-    assert.throws(() => reopened.exportAsJSON(), /未復元/);
-    assert.throws(() => reopened.exportCurrentDeptAsJSON(), /未復元/);
-    await reopened.save();
+    assert.throws(() => reopened.exportAsJSON(), {code:'STORAGE_PROTECTED'});
+    assert.throws(() => reopened.exportCurrentDeptAsJSON(), {code:'STORAGE_PROTECTED'});
+    await assert.rejects(reopened.save(), {code:'STORAGE_PROTECTED'});
     assert.equal(reopened.startupSaveSafe, false);
     assert.match(reopened.storageWarning.message, /画像本体/);
     assert.equal(page.stateEntries.get(key).deptData.dept_default.photoManagerLibrary[0].id, 'kept');
@@ -399,5 +402,6 @@ test('external JSON with internal image references is rejected before replacing 
     ];
     await assert.rejects(store.commitImportedState(candidate), /画像の内部参照/);
     assert.equal(store.data, before);
-    assert.equal(page.stateEntries.has(key), false);
+    assert.equal(page.stateWrites.length, 0);
+    assert.equal(page.stateEntries.get(key).deptData.dept_default.photoManagerLibrary, undefined);
 });

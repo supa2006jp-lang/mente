@@ -4,6 +4,15 @@
 class MaintenanceStore {
     constructor() {
         this.DB_NAME = 'FactoryMaintenanceDB';
+        this.primaryDatabase = this.DB_NAME;
+        this.databaseChoiceKey = 'maintenance_recovery_databases_v1';
+        this.retryDelays = [1000, 3000, 5000];
+        this.storageLock = '';
+        this.storageEvents = [];
+        this.storageAttempts = 0;
+        this.storageBaseline = null;
+        this.lastKnownGood = null;
+        this.lastStorageError = null;
         // Keep the existing database version so browsers that already opened v3 can still load it.
         this.DB_VERSION = 3;
         this.STORE_NAME = 'state';
@@ -75,6 +84,7 @@ class MaintenanceStore {
     }
 
     getActiveSaveBackend() {
+        if (this.recoveryFile) return 'file';
         return this.db && this.saveTarget !== 'localStorage' ? 'indexeddb' : 'localStorage';
     }
 
@@ -84,18 +94,30 @@ class MaintenanceStore {
             'workerCandidates', 'archivedWorkers', 'deletedWorkers', 'archivedTasks', 'deletedSkillKeys', 'archivedParts', 'deletedPartKeys', 'archivedMaintenanceTasks', 'archivedGuides',
             'machineCategories', 'archivedMachineCategories', 'tipsNotes',
             'localTodos', 'localTodoLogs', 'historyImportLogs', 'shiftNotebookGroupPresets',
-            'photoManagerLibrary', 'photoManagerVideos', 'photoManagerAudios', 'manualSkills'
+            'photoManagerLibrary', 'photoManagerVideos', 'photoManagerAudios', 'manualSkills', 'tips',
+            'photoManagerTrash'
         ];
         const departments = data?.deptData && typeof data.deptData === 'object' && !Array.isArray(data.deptData)
             ? Object.values(data.deptData)
             : [data];
+        const counts = { machines: 0, tasks: 0, history: 0, parts: 0, photos: 0, notebook: 0 };
         const total = departments.reduce((sum, department) => {
             if (!department || typeof department !== 'object') return sum;
+            for (const [field, name] of [['machines','machines'], ['tasks','tasks'], ['history','history'],
+                ['partsMaster','parts'], ['photoManagerLibrary','photos']]) {
+                if (Array.isArray(department[field])) counts[name] += department[field].length;
+            }
+            counts.notebook += Object.keys(department.shiftNotebooks || {}).length;
             const records = fields.reduce((count, field) => count + (Array.isArray(department[field]) ? department[field].length : 0), 0);
             const outlook = department.outlookAssist || {};
             const outlookRecords = ['templates', 'recipientSets', 'recipientContacts', 'insertHistory']
                 .reduce((count, field) => count + (Array.isArray(outlook[field]) ? outlook[field].length : 0), 0);
-            return sum + records + outlookRecords
+            // The ToDo view inserts one synthetic "共通・未設定" row on every
+            // fresh ledger. It must not make a blank snapshot exportable.
+            const actualWorkers = Array.isArray(department.localTodoWorkers)
+                ? department.localTodoWorkers.filter(worker => worker && (worker.id !== 'default'
+                    || (worker.name && worker.name !== '共通・未設定'))).length : 0;
+            return sum + records + outlookRecords + actualWorkers
                 + Object.keys(outlook.draftsByWorker || {}).length
                 + Object.keys(department.shiftNotebooks || {}).length
                 + Object.keys(department.memos || {}).length
@@ -107,6 +129,7 @@ class MaintenanceStore {
             source,
             key,
             total,
+            counts,
             departments: Array.isArray(data?.departments) ? data.departments.length : departments.length,
             savedAt,
             savedAtMs: Date.parse(savedAt || '') || 0
@@ -114,6 +137,8 @@ class MaintenanceStore {
     }
 
     readLocalStorageCandidate() {
+        if (this.DB_NAME !== this.primaryDatabase) return null;
+        let emptyCandidate = null;
         for (const key of [this.STORAGE_KEY, 'factory_maintenance_next_data']) {
             let raw;
             try {
@@ -126,19 +151,22 @@ class MaintenanceStore {
                     this.rememberMalformedStoredData('localStorage', key, data, raw, issues);
                     continue;
                 }
-                return { data, summary: this.getStoredDataSummary(data, 'localStorage', key) };
+                const candidate = { data, summary: this.getStoredDataSummary(data, 'localStorage', key) };
+                if (candidate.summary.total) return candidate;
+                emptyCandidate ||= candidate;
             } catch (error) {
+                if (raw === undefined) this._localReadError = error;
                 if (raw) this.rememberMalformedStoredData('localStorage', key, null, raw, ['JSONを解析できません']);
                 console.error(`Failed to load storage data (${key})`, error);
             }
         }
-        return null;
+        return emptyCandidate;
     }
 
     getStorageSourcePreference() {
         const locations = [];
-        if (typeof sessionStorage !== 'undefined') locations.push(sessionStorage);
-        locations.push(localStorage);
+        try { if (typeof sessionStorage !== 'undefined') locations.push(sessionStorage); } catch (_) {}
+        try { locations.push(localStorage); } catch (_) {}
         for (const storage of locations) {
             try {
                 const value = JSON.parse(storage.getItem(this.STORAGE_SELECTION_KEY) || 'null');
@@ -157,6 +185,9 @@ class MaintenanceStore {
     chooseStartupCandidate(indexedCandidate, localCandidate) {
         if (!indexedCandidate) return localCandidate;
         if (!localCandidate) return indexedCandidate;
+        // A timestamp or an old choice cannot turn a blank fallback into the master.
+        if (!indexedCandidate.summary.total && localCandidate.summary.total) return localCandidate;
+        if (!localCandidate.summary.total && indexedCandidate.summary.total) return indexedCandidate;
         const preference = this.getStorageSourcePreference();
         if (preference?.source) {
             const selected = preference.source === 'indexeddb' ? indexedCandidate : localCandidate;
@@ -221,6 +252,7 @@ class MaintenanceStore {
         if (source !== 'indexeddb' && source !== 'localStorage') throw new Error('保存先を選択できません。');
         const candidate = source === 'indexeddb' ? await this.readIndexedDbCandidate() : this.readLocalStorageCandidate();
         if (!candidate) throw new Error('選択した保存候補を読み込めませんでした。');
+        if (!candidate.summary.total) throw new Error('0件の候補には切り替えられません。');
         const alternate = source === 'indexeddb' ? this.readLocalStorageCandidate() : await this.readIndexedDbCandidate().catch(() => null);
         const summary = alternate?.summary;
         const value = JSON.stringify({
@@ -245,162 +277,318 @@ class MaintenanceStore {
         return candidate.summary;
     }
 
-    async init() {
-        return new Promise((resolve) => {
-            let finished = false;
-            const finish = () => {
-                if (finished) return;
-                finished = true;
-                this.migrateLegacyRecurrenceExclusions();
-                this.initializeDepartmentSkills(this.data, this.getOptionalExportData());
-                Object.values(this.data.deptData).forEach(MaintenanceStore.restoreRenamedTaskSkills);
-                this._saveConcurrencyReady = true;
-                resolve();
-            };
-            const useLocalStorage = error => {
-                if (finished) return;
-                this.storageWarning = error || new Error('IndexedDBを開けませんでした。');
-                console.error('IndexedDB unavailable; using localStorage', this.storageWarning);
-                try {
-                    this.loadLegacy();
-                    // The fallback may be older than IndexedDB. Leave startup maintenance
-                    // read-only until an explicit edit establishes the active save target.
-                    this.startupSaveSafe = false;
-                } catch (localError) {
-                    this.storageWarning = localError;
-                    console.error('localStorage unavailable', localError);
-                }
-                finish();
-            };
-            let request;
-            try {
-                request = indexedDB.open(this.DB_NAME, this.DB_VERSION);
-            } catch (error) {
-                useLocalStorage(error);
-                return;
+    readSafetySetting(key, fallback = null) {
+        try { return JSON.parse(localStorage.getItem(key) || 'null') ?? fallback; }
+        catch (_) { return fallback; }
+    }
+
+    getDatabaseChoice() {
+        const choice = this.readSafetySetting(this.databaseChoiceKey, {});
+        const valid = name => name === this.primaryDatabase || /^FactoryMaintenanceDB_recovery_[a-zA-Z0-9_-]+$/.test(name);
+        const active = valid(choice.active) ? choice.active : this.primaryDatabase;
+        const entries = Array.isArray(choice.entries) ? choice.entries.filter(row => row && valid(row.name)) : [];
+        return { active, entries };
+    }
+
+    get checkpointKey() { return 'maintenance_last_good_v1:' + this.DB_NAME; }
+
+    recordStorageEvent(phase, error = null, extra = {}) {
+        const entry = {
+            at: new Date().toISOString(), phase, attempt: this.storageAttempts,
+            source: this.startupStateSource, database: this.DB_NAME,
+            reason: error ? [error.name, error.message || String(error)].filter(Boolean).join(' / ').slice(0, 600) : '',
+            previous: this.lastKnownGood?.total ?? null, current: this.storageBaseline?.total ?? null,
+            ...extra
+        };
+        const key = 'maintenance_storage_events_v1';
+        const save = () => {
+            try { localStorage.setItem(key, JSON.stringify(this.storageEvents)); } catch (_) {}
+        };
+        this.storageEvents = [entry, ...this.storageEvents].slice(0, 30);
+        save();
+        try {
+            if (typeof navigator !== 'undefined' && navigator.storage?.estimate) {
+                navigator.storage.estimate().then(value => {
+                    entry.usage = value.usage;
+                    entry.quota = value.quota;
+                    if (this.storageEvents.includes(entry)) save();
+                }).catch(() => {});
             }
-            request.onupgradeneeded = (e) => {
-                const db = e.target.result;
-                if (!db.objectStoreNames.contains(this.STORE_NAME)) {
-                    db.createObjectStore(this.STORE_NAME);
-                }
-                if (!db.objectStoreNames.contains(this.MEDIA_STORE_NAME)) {
-                    db.createObjectStore(this.MEDIA_STORE_NAME);
-                }
-            };
-            request.onsuccess = async (e) => {
-                if (finished) {
-                    e.target.result.close();
-                    return;
-                }
-                this.db = e.target.result;
-                try {
-                    const result = await this.loadFromIDB();
-                    if (result === 'local') {
-                        this.db.close();
-                        this.db = null;
-                    }
-                    finish();
-                } catch (error) {
-                    this.db?.close();
-                    this.db = null;
-                    useLocalStorage(error);
-                }
-            };
-            request.onerror = () => useLocalStorage(request.error);
-            request.onblocked = () => useLocalStorage(new Error('IndexedDBが他のタブにより使用中です。'));
+        } catch (_) {}
+    }
+
+    rememberGoodState(summary) {
+        this.storageBaseline = summary;
+        if (!summary.total || this.recoveryFile) return;
+        this.lastKnownGood = summary;
+        try { localStorage.setItem(this.checkpointKey, JSON.stringify(summary)); } catch (_) {}
+    }
+
+    getStorageDrop(previous, current) {
+        if (!previous?.total) return '';
+        if (!current.total) return '全部署のデータが0件になっています。';
+        const changes = [];
+        const check = (label, before, after, min) => {
+            if (before >= min && after <= before / 2) changes.push(`${label} ${before} → ${after}${label === '部署' ? '部署' : '件'}`);
+        };
+        check('全体', previous.total, current.total, 6);
+        check('部署', previous.departments, current.departments, 2);
+        for (const [key, label] of Object.entries({ machines: '機械', tasks: '周期設定', history: '履歴',
+            parts: '部品', photos: '写真', notebook: '連絡ノート' })) {
+            check(label, previous.counts?.[key], current.counts?.[key], 5);
+        }
+        return changes.join('、');
+    }
+
+    storageError(text) {
+        const error = new Error(text);
+        error.code = 'STORAGE_PROTECTED';
+        return error;
+    }
+
+    assertStorageWritable() {
+        if (this.storageLock) throw this.storageError('保存先の確認が終わるまで、編集・保存・上書きを停止しています。');
+        if (this._saveConcurrencyReady && !this.recoveryFile && this.getDatabaseChoice().active !== this.DB_NAME) {
+            throw this.storageError('別のタブで保存先が変わりました。入力を控えてから開き直してください。');
+        }
+        if (this._saveConcurrencyReady && !this.recoveryFile && !this.db) {
+            throw this.storageError('保存先への接続がありません。代替保存は行いません。');
+        }
+    }
+
+    assertSafeChange(snapshot) {
+        this.assertStorageWritable();
+        const next = this.getStoredDataSummary(snapshot, this.getActiveSaveBackend());
+        const warning = this.getStorageDrop(this.storageBaseline, next);
+        if (!warning) return;
+        if (!next.total) {
+            this.recordStorageEvent('全件消失を検知・保存を停止', null, { current: 0 });
+            throw this.storageError('全件が0件になるため保存を止めました。意図的な初期化は保存状態の詳細から「新しい管理帳を作成」を使ってください。');
+        }
+        if (typeof confirm !== 'function' || !confirm(`記録が大幅に減っています。\n${warning}\n\n意図した変更ですか？ キャンセルすると保存しません。`)) {
+            throw this.storageError('件数が大幅に減ったため保存を止めました。保存済みの内容は維持しています。');
+        }
+    }
+
+    readPrimary(db) {
+        return new Promise((resolve, reject) => {
+            const tx = db.transaction(this.STORE_NAME, 'readonly');
+            const req = tx.objectStore(this.STORE_NAME).get(this.STORAGE_KEY);
+            // Success of a request alone does not mean the transaction committed.
+            tx.oncomplete = () => resolve(req.result);
+            req.onsuccess = () => {};
+            req.onerror = () => reject(req.error || new Error('IndexedDBの読み込みに失敗しました。'));
+            tx.onerror = tx.onabort = () => reject(tx.error || new Error('IndexedDBの読み込みが中断されました。'));
         });
     }
 
-    async loadFromIDB() {
-        return new Promise((resolve) => {
-            let finished = false;
-            const finish = source => {
+    openAndReadDatabase(name = this.DB_NAME, createOnly = false) {
+        return new Promise((resolve, reject) => {
+            let finished = false, db, timer;
+            const stopTimer = () => { if (timer != null) clearTimeout(timer); };
+            const fail = error => {
                 if (finished) return;
                 finished = true;
-                resolve(source);
+                stopTimer();
+                db?.close();
+                reject(error || new Error('IndexedDBの接続に失敗しました。'));
             };
-            const useLocalStorage = error => {
-                if (finished) return;
-                this.storageWarning = error || new Error('IndexedDBのデータを読み込めませんでした。');
-                console.error('IndexedDB read failed; using localStorage', this.storageWarning);
-                try {
-                    this.loadLegacy();
-                    this.startupSaveSafe = false;
-                } catch (localError) {
-                    this.storageWarning = localError;
-                    console.error('localStorage unavailable', localError);
+            const request = indexedDB.open(name, this.DB_VERSION);
+            if (typeof setTimeout === 'function') timer = setTimeout(() => fail(new Error('IndexedDBの応答がありません。')), 15000);
+            request.onupgradeneeded = e => {
+                if (finished || (createOnly && e.oldVersion !== 0)) { request.transaction.abort(); return; }
+                const database = e.target.result;
+                for (const key of [this.STORE_NAME, this.MEDIA_STORE_NAME]) {
+                    if (!database.objectStoreNames.contains(key)) database.createObjectStore(key);
                 }
-                this.normalizeData();
-                finish('local');
             };
-            try {
-                const tx = this.db.transaction(this.STORE_NAME, 'readonly');
-                const os = tx.objectStore(this.STORE_NAME);
-                const request = os.get(this.STORAGE_KEY);
-                request.onsuccess = async () => {
+            request.onerror = () => fail(request.error);
+            request.onblocked = () => fail(new Error('別のタブが接続を使用しています。他のメンテ管理帳を閉じてください。'));
+            request.onsuccess = async e => {
+                db = e.target.result;
+                if (finished) { db.close(); return; }
+                db.onclose = () => fail(new Error('IndexedDBが読み込み中に切断されました。'));
+                db.onversionchange = () => fail(new Error('別のタブが保存領域を更新しています。'));
+                try {
+                    const raw = await this.readPrimary(db);
                     if (finished) return;
-                    try {
-                        this._saveBases.indexeddb = JSON.stringify(request.result ?? null);
-                        const indexedIssues = request.result == null ? [] : this.getStoredDataShapeIssues(request.result);
-                        const indexedCandidate = request.result != null && !indexedIssues.length
-                            ? { data: request.result, summary: this.getStoredDataSummary(request.result, 'indexeddb') }
-                            : null;
-                        if (indexedIssues.length) this.rememberMalformedStoredData(
-                            'indexeddb', this.STORAGE_KEY, request.result, null, indexedIssues
-                        );
-                        const localCandidate = this.readLocalStorageCandidate();
-                        this.storageCandidates = {
-                            ...(indexedCandidate ? { indexeddb: indexedCandidate.summary } : {}),
-                            ...(localCandidate ? { localStorage: localCandidate.summary } : {})
-                        };
-                        const chosen = this.chooseStartupCandidate(indexedCandidate, localCandidate)
-                            || this.chooseStartupCandidate(this._repairCandidates.indexeddb, this._repairCandidates.localStorage);
-                        if (chosen) {
-                            const prepare = async candidate => this.collectDurableImageReferences(candidate.data).size
-                                ? { ...candidate, data: await this.hydrateDurableImageReferences(candidate.data) }
-                                : candidate;
-                            let activeCandidate = chosen;
-                            let imageError = null;
-                            try {
-                                activeCandidate = await prepare(chosen);
-                            } catch (error) {
-                                imageError = error;
-                                const alternatives = [indexedCandidate, localCandidate,
-                                    this._repairCandidates.indexeddb, this._repairCandidates.localStorage]
-                                    .filter(candidate => candidate && candidate !== chosen);
-                                for (const alternate of alternatives) {
-                                    try {
-                                        activeCandidate = await prepare(alternate);
-                                        break;
-                                    } catch (_) {}
-                                }
-                                this.storageWarning = new Error(`画像本体を復元できませんでした（${error.message}）。${activeCandidate === chosen
-                                    ? '元データを保持して開きます。' : '別の保存候補を開きます。'}`);
-                            }
-                            if (finished) return;
-                            this.applyLoadedCandidate(activeCandidate);
-                            if (!activeCandidate.repaired && activeCandidate.summary.source === 'localStorage'
-                                && indexedCandidate && !imageError) this.startupSaveSafe = true;
-                            if (activeCandidate.repaired) this.storageCandidates[activeCandidate.summary.source] = activeCandidate.summary;
-                            if (imageError) this.startupSaveSafe = false;
-                        }
-                        // A missing record may be temporary. Do not write the default
-                        // state at startup; a later user edit still saves normally.
-                        this.normalizeData();
-                        this.lastSuccessfulSaveAt = this.data.settings?.lastSuccessfulSaveAt || null;
-                        finish('idb');
-                    } catch (error) {
-                        useLocalStorage(error);
-                    }
-                };
-                request.onerror = () => useLocalStorage(request.error);
-                tx.onerror = () => useLocalStorage(tx.error);
-                tx.onabort = () => useLocalStorage(tx.error);
-            } catch (error) {
-                useLocalStorage(error);
-            }
+                    if (createOnly && raw != null) throw new Error('復元先に既存のデータがあります。');
+                    finished = true;
+                    stopTimer();
+                    resolve({ db, raw });
+                } catch (error) { fail(error); }
+            };
         });
+    }
+
+    async connectWithRetry(reconnecting = false) {
+        let error;
+        for (let i = 0; i <= this.retryDelays.length; i++) {
+            if (i && typeof setTimeout === 'function') await new Promise(resolve => setTimeout(resolve, this.retryDelays[i - 1]));
+            this.storageAttempts = i + 1;
+            this.onStorageProgress?.(this);
+            try {
+                const result = await this.openAndReadDatabase();
+                if (i || reconnecting) this.recordStorageEvent('IndexedDBに再接続');
+                return result;
+            } catch (cause) {
+                error = this.lastStorageError = cause;
+                this.recordStorageEvent(reconnecting ? '再接続失敗' : '起動時の接続失敗', cause);
+                if (['SecurityError', 'VersionError', 'NotAllowedError'].includes(cause.name)) break;
+            }
+        }
+        throw error;
+    }
+
+    watchDatabase(db) {
+        this.db = db;
+        const lost = reason => {
+            if (this.db !== db) return;
+            db.close();
+            if (this.storageLock === 'connecting') this._lostDuringLoad = new Error(reason);
+            this.connectionLost(new Error(reason));
+        };
+        db.onclose = () => lost('IndexedDBとの接続が予期せず切れました。');
+        db.onversionchange = () => lost('他のタブから保存領域の変更が要求されました。');
+    }
+
+    connectionLost(error) {
+        if (this.storageLock || this.recoveryFile) return;
+        this.lastStorageError = this.storageWarning = error;
+        this.storageLock = 'disconnected';
+        this.startupSaveSafe = false;
+        this.recordStorageEvent('使用中の接続切断', error);
+        this.onStorageProtection?.(this);
+    }
+
+    async reconnectDatabase() {
+        if (this.reconnecting) return this.reconnecting;
+        this.reconnecting = this.resumeAfterDisconnect();
+        try { return await this.reconnecting; }
+        finally { this.reconnecting = null; }
+    }
+
+    async resumeAfterDisconnect() {
+        await this.waitForSaveQueueIdle();
+        this.db?.close();
+        const { db, raw } = await this.connectWithRetry(true);
+        try {
+            if (JSON.stringify(raw ?? null) !== this._saveBases.indexeddb ||
+                (this.DB_NAME === this.primaryDatabase && localStorage.getItem(this.STORAGE_KEY) !== this._saveBases.localStorage)
+                || this.getDatabaseChoice().active !== this.DB_NAME) {
+                throw new Error('切断中に保存内容が変わりました。入力中の内容は残しています。再読み込み前に控えてください。');
+            }
+            this.watchDatabase(db);
+            this.storageLock = '';
+            this.storageWarning = null;
+            this.startupSaveSafe = true;
+            this.recordStorageEvent('再照合完了・編集再開');
+        } catch (error) {
+            db.close();
+            this.lastStorageError = error;
+            this.recordStorageEvent('再照合失敗', error);
+            throw error;
+        }
+    }
+
+    async init() {
+        this.storageLock = 'connecting';
+        this.DB_NAME = this.getDatabaseChoice().active;
+        this.lastKnownGood = this.readSafetySetting(this.checkpointKey);
+        const events = this.readSafetySetting('maintenance_storage_events_v1');
+        if (Array.isArray(events)) this.storageEvents = events;
+        try {
+            const { db, raw } = await this.connectWithRetry();
+            this.watchDatabase(db);
+            await this.loadFromIDB(raw);
+            if (this._lostDuringLoad) throw this._lostDuringLoad;
+            this.migrateLegacyRecurrenceExclusions();
+            this.initializeDepartmentSkills(this.data, this.getOptionalExportData());
+            Object.values(this.data.deptData).forEach(MaintenanceStore.restoreRenamedTaskSkills);
+            this._saveConcurrencyReady = true;
+            this.storageBaseline = this.getStoredDataSummary(this.data, this.getActiveSaveBackend());
+            const other = this.storageCandidates[this.startupStateSource === 'localStorage' ? 'indexeddb' : 'localStorage'];
+            const drop = this.getStorageDrop(this.lastKnownGood || other, this.storageBaseline);
+            if (this.startupStateSource === 'default') {
+                const previousBackup = this.readSafetySetting('maintenance_latest_json_verified_v1');
+                this.storageLock = !this.lastKnownGood?.total && !previousBackup?.total && !this.malformedStorageReports.length
+                    && !this._localReadError && this.DB_NAME === this.primaryDatabase ? 'initial' : 'missing';
+            } else if (this.unresolvedDurableImageReferences.length || this.startupRepairSource || this._startupImageError) {
+                this.storageLock = 'damaged';
+            } else if (!this.storageBaseline.total && (!this.data.settings?.initializedByUser || drop)) {
+                this.storageLock = 'missing';
+            } else if (drop) {
+                this.storageLock = 'drop';
+                this.storageWarning = new Error(drop);
+            } else {
+                this.storageLock = '';
+            }
+        } catch (error) {
+            this.db?.close();
+            this.db = null;
+            this.storageLock = 'unavailable';
+            this.storageWarning = this.lastStorageError = error;
+            // A local copy is a recovery candidate only. Never turn an open error
+            // into an editable new ledger, even when localStorage looks valid.
+            const local = this.readLocalStorageCandidate();
+            if (local) this.storageCandidates.localStorage = local.summary;
+        }
+        if (this.storageLock) {
+            this.startupSaveSafe = false;
+            if (this.storageLock !== 'initial') this.recordStorageEvent('起動保護', this.storageWarning);
+        } else {
+            this.rememberGoodState(this.storageBaseline);
+            if (this.storageAttempts > 1) this.recordStorageEvent('起動時の再読込完了');
+        }
+    }
+
+    async startEmptyLedger() {
+        if (this.storageLock !== 'initial' || !this.db || this.lastKnownGood?.total) throw this.storageError('新規開始できません。');
+        if (await this.readPrimary(this.db) != null || this.readLocalStorageCandidate()) throw this.createSaveConflictError();
+        this.storageLock = '';
+        this.data.settings.initializedByUser = true;
+        try {
+            await this.save();
+            this.startupStateSource = 'new';
+        }
+        catch (error) {
+            this.storageLock = 'initial';
+            throw error;
+        }
+    }
+
+    async loadFromIDB(raw) {
+        this._saveBases.indexeddb = JSON.stringify(raw ?? null);
+        const issues = raw == null ? [] : this.getStoredDataShapeIssues(raw);
+        const indexed = raw != null && !issues.length
+            ? { data: raw, summary: this.getStoredDataSummary(raw, 'indexeddb') } : null;
+        if (issues.length) this.rememberMalformedStoredData('indexeddb', this.STORAGE_KEY, raw, null, issues);
+        const local = this.readLocalStorageCandidate();
+        this.storageCandidates = {
+            ...(indexed ? { indexeddb: indexed.summary } : {}),
+            ...(local ? { localStorage: local.summary } : {})
+        };
+        const chosen = this.chooseStartupCandidate(indexed, local)
+            || this.chooseStartupCandidate(this._repairCandidates.indexeddb, this._repairCandidates.localStorage);
+        if (chosen) {
+            let active = chosen;
+            if (this.collectDurableImageReferences(chosen.data).size) {
+                try { active = { ...chosen, data: await this.hydrateDurableImageReferences(chosen.data) }; }
+                catch (error) {
+                    this._startupImageError = error;
+                    this.storageWarning = new Error(`画像本体を復元できませんでした（${error.message}）。元の保存データを保持しています。`);
+                    const alternate = chosen === indexed ? local : indexed;
+                    if (alternate?.summary.total && !this.collectDurableImageReferences(alternate.data).size) {
+                        active = alternate;
+                    }
+                }
+            }
+            this.applyLoadedCandidate(active);
+            if (chosen.repaired) this.storageCandidates[chosen.summary.source] = chosen.summary;
+            if (chosen === local && indexed && !this._startupImageError) this.startupSaveSafe = true;
+        }
+        this.normalizeData();
+        this.lastSuccessfulSaveAt = this.data.settings?.lastSuccessfulSaveAt || null;
     }
 
     isValidStoredData(value) {
@@ -1155,8 +1343,11 @@ class MaintenanceStore {
     }
 
     writeSaveSnapshot(snapshot, backend) {
+        this.assertSafeChange(snapshot);
+        if (backend === 'file') return this.recoveryFile.save(snapshot);
         if (backend === 'localStorage') {
             const write = () => {
+            this.assertStorageWritable();
             if (this._saveConcurrencyReady && localStorage.getItem(this.STORAGE_KEY) !== this._saveBases.localStorage) {
                 throw this.createSaveConflictError();
             }
@@ -1170,7 +1361,7 @@ class MaintenanceStore {
                 } catch (error) {
                     this._malformedBackupWarning = true;
                     this.storageWarning = new Error('異常な元データを退避できませんでした。保存領域の空き容量を確認してください。');
-                    console.warn('Could not preserve malformed localStorage data', error);
+                    throw this.storageWarning;
                 }
             }
             const serialized = JSON.stringify(snapshot);
@@ -1210,7 +1401,7 @@ class MaintenanceStore {
                 }
             } catch (error) {
                 if (!prepared.newMedia.size) throw error;
-                if (error.code === 'SAVE_CONFLICT') throw error;
+                if (error.code === 'SAVE_CONFLICT' || this.storageLock || error.name === 'InvalidStateError') throw error;
                 // A Blob quota failure must not turn an otherwise writable form
                 // into a failed edit. Keep previously committed references,
                 // while leaving only new images inline in the retry snapshot.
@@ -1224,6 +1415,7 @@ class MaintenanceStore {
     }
 
     writeIndexedDbSnapshot(snapshot, newMedia = new Map()) {
+        this.assertStorageWritable();
         const original = this._malformedPrimary.indexeddb;
         const backupKey = this.getMalformedBackupKey('indexeddb');
         const write = includeBackup => new Promise((resolve, reject) => {
@@ -1286,14 +1478,11 @@ class MaintenanceStore {
             }
         });
         if (!backupKey) return write(false);
-        return write(true).catch(async error => {
+        return write(true).catch(error => {
             if (error.code === 'SAVE_CONFLICT') throw error;
-            // A full storage quota can reject the extra backup copy. Keep the
-            // app writable while surfacing that the original is not protected.
             this._malformedBackupWarning = true;
-            this.storageWarning = new Error('異常な元データを退避できませんでした。保存領域の空き容量を確認してください。');
-            console.warn('Could not preserve malformed IndexedDB data', error);
-            await write(false);
+            this.storageWarning = this.storageError('元データを退避できないため保存を止めました。空き容量を確認してください。');
+            throw this.storageWarning;
         });
     }
 
@@ -1338,8 +1527,9 @@ class MaintenanceStore {
                         }
                     }
                     this.storageCandidates[entry.backend] = this.getStoredDataSummary(entry.snapshot, entry.backend);
+                    this.rememberGoodState(this.storageCandidates[entry.backend]);
                     this.unresolvedDurableImageReferences = [...this.collectDurableImageReferences(this.data)];
-                    this.startupSaveSafe = this.unresolvedDurableImageReferences.length === 0;
+                    this.startupSaveSafe = !this.storageLock && this.unresolvedDurableImageReferences.length === 0;
                     if (entry.backend === 'indexeddb' && !this._malformedBackupWarning
                         && !this.unresolvedDurableImageReferences.length
                         && !this._durableImageInlineFallback) this.storageWarning = null;
@@ -1350,6 +1540,11 @@ class MaintenanceStore {
                     }
                 } catch (error) {
                     console.error('Save failed', error);
+                    if (this._saveConcurrencyReady && error.code !== 'STORAGE_PROTECTED') {
+                        this.recordStorageEvent('保存失敗', error, { source: entry.backend });
+                    }
+                    if (entry.backend === 'indexeddb' && (error.name === 'InvalidStateError'
+                        || /connection.*(clos|lost|disconnect)|database.*closed|接続.*切/i.test(error.message))) this.connectionLost(error);
                     if (entry.importTransaction) this._rejectedSaveDataRefs.add(entry.dataRef);
                     if (entry.discardQueuedOnFailure) {
                         const remaining = [];
@@ -1387,6 +1582,7 @@ class MaintenanceStore {
     }
 
     async runAtomicSaveBatch(mutate) {
+        this.assertStorageWritable();
         if (typeof mutate !== 'function') throw new TypeError('保存する変更処理がありません。');
         if (this._atomicSaveBatch) throw new Error('別の保存処理が進行中です。');
         // An earlier save must not write an older snapshot after this batch.
@@ -1462,6 +1658,7 @@ class MaintenanceStore {
     }
 
     save(options = {}) {
+        try { this.assertStorageWritable(); } catch (error) { return Promise.reject(error); }
         const department = options.departmentChange;
         const stagedChange = department ? {
             validate: state => this.validateDepartmentChange(state, department),
@@ -1509,6 +1706,7 @@ class MaintenanceStore {
 
     runMediaWriteTransaction(action, failureMessage) {
         return new Promise((resolve, reject) => {
+            this.assertStorageWritable();
             let tx;
             let request;
             try {
@@ -1525,6 +1723,7 @@ class MaintenanceStore {
     }
 
     saveMediaBlob(id, blob) {
+        if (this.recoveryFile) return Promise.reject(new Error('ファイル復旧中は新しい音声・動画を追加できません。'));
         if (!this.db || !id || !(blob instanceof Blob)) return Promise.reject(new Error('動画保存領域を利用できません。'));
         if (blob.size > 100 * 1024 * 1024) return Promise.reject(new Error('動画は100MBまで保存できます。'));
         return this.runMediaWriteTransaction(mediaStore => mediaStore.put({
@@ -1536,6 +1735,7 @@ class MaintenanceStore {
     }
 
     loadMediaBlob(id) {
+        if (this.recoveryFile) return Promise.resolve(this.recoveryFile.media.get(String(id)) || null);
         if (!this.db || !id) return Promise.resolve(null);
         return new Promise((resolve, reject) => {
             const tx = this.db.transaction(this.MEDIA_STORE_NAME, 'readonly');
@@ -1546,6 +1746,8 @@ class MaintenanceStore {
     }
 
     listMediaEntries(prefix = '') {
+        if (this.recoveryFile) return Promise.resolve([...this.recoveryFile.media].filter(([key]) => key.startsWith(prefix))
+            .map(([key, blob]) => ({ key, size: blob.size, type: blob.type })));
         if (!this.db) return Promise.resolve([]);
         return new Promise((resolve, reject) => {
             const tx = this.db.transaction(this.MEDIA_STORE_NAME, 'readonly');
@@ -1660,6 +1862,7 @@ class MaintenanceStore {
     }
 
     async cleanupUnusedImageBlobs({ dryRun = true } = {}) {
+        this.assertStorageWritable();
         if (!this.db || !this.db.objectStoreNames?.contains?.(this.MEDIA_STORE_NAME)) {
             throw new Error('画像の別保存領域を開けませんでした。');
         }
@@ -1783,6 +1986,7 @@ class MaintenanceStore {
     }
 
     deleteMediaBlob(id) {
+        if (this.recoveryFile) return Promise.reject(new Error('ファイル復旧中は音声・動画を削除できません。'));
         if (!this.db || !id) return Promise.resolve(false);
         return this.runMediaWriteTransaction(mediaStore => mediaStore.delete(String(id)), '動画を削除できませんでした。');
     }
@@ -3185,6 +3389,7 @@ class MaintenanceStore {
     getOptionalExportData() {
         const values = {};
         this.lastExportWarnings = [];
+        if (this.DB_NAME !== this.primaryDatabase || this.recoveryFile) return values;
         for (const [key, defaultValue, isValid] of [
             ['skillEvaluations', {}, value => this.isStoredRecord(value) && Object.values(value).every(ratings => this.isStoredRecord(ratings))],
             ['manualSkills', [], value => Array.isArray(value) && value.every(item => this.isStoredRecord(item))]
@@ -3301,6 +3506,7 @@ class MaintenanceStore {
 
     getDepartmentBackupData(id, dept) {
         const data = { ...dept };
+        if (this.DB_NAME !== this.primaryDatabase || this.recoveryFile) return data;
         try {
             data.worktimeMemo = localStorage.getItem(`worktime_memo_${id}`) ?? dept.worktimeMemo ?? '';
         } catch (error) {
@@ -3332,6 +3538,7 @@ class MaintenanceStore {
     }
 
     exportAsJSON(options = {}) {
+        this.assertStorageWritable();
         this.assertNoUnresolvedDurableImages();
         const payload = this.getExportPayload();
         return options.optimizeImages
@@ -3382,6 +3589,7 @@ class MaintenanceStore {
     }
 
     async commitImportedState(candidate, skillUpdates = {}, options = {}) {
+        this.assertStorageWritable();
         // Reject malformed input before normalization can silently change or crash on it.
         this.assertImportedStateShape(candidate);
         // Finish earlier edits before replacing the main state or browser-local fields.
@@ -3402,10 +3610,10 @@ class MaintenanceStore {
             const legacy = Object.fromEntries(Object.entries(skillUpdates).map(([key, value]) => [key, JSON.parse(value)]));
             this.initializeDepartmentSkills(normalized, legacy, previousData.deptData);
             Object.values(normalized.deptData).forEach(MaintenanceStore.restoreRenamedTaskSkills);
-            const localUpdates = { ...skillUpdates };
+            const localUpdates = this.DB_NAME === this.primaryDatabase ? { ...skillUpdates } : {};
             for (const id of options.memoDepartmentIds || Object.keys(normalized.deptData)) {
                 const memo = normalized.deptData[id]?.worktimeMemo;
-                if (typeof memo === 'string') localUpdates[`worktime_memo_${id}`] = memo;
+                if (typeof memo === 'string' && this.DB_NAME === this.primaryDatabase) localUpdates[`worktime_memo_${id}`] = memo;
             }
             for (const key of Object.keys(localUpdates)) {
                 previousValues.set(key, localStorage.getItem(key));
@@ -3478,6 +3686,7 @@ class MaintenanceStore {
 
     // --- Single Department Support ---
     exportCurrentDeptAsJSON(options = {}) {
+        this.assertStorageWritable();
         this.assertNoUnresolvedDurableImages(this.activeData);
         const deptId = this.data.currentDepartmentId;
         const deptInfo = this.data.departments.find(d => d.id === deptId);

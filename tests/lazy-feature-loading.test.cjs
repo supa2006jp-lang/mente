@@ -89,6 +89,7 @@ function createRuntime() {
     };
     const store = { async init() {} };
     const context = vm.createContext({ MaintenanceApp, document, window, store, localStorage: { getItem() { return null; } }, URL, console: { error() {}, warn() {} }, alert() {} });
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'app-recovery.js'), 'utf8'), context, {filename: 'app-recovery.js'});
     vm.runInContext(boot, context, { filename: 'app-boot.js' });
     return { window, injected, children, invoked, delayed, documentListeners, onReady: () => onReady(),
         failOnce() { failNotebook = true; }, failRevealOnce() { failReveal = true; }, failChildOnce() { failChild = true; } };

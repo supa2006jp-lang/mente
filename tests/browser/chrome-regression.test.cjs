@@ -81,6 +81,13 @@ class DevToolsPage {
         this.nextId = 1;
         socket.addEventListener('message', event => {
             const message = JSON.parse(String(event.data));
+            // Fixture transitions can replace most of the previous scenario's
+            // ledger. Acknowledge only this explicit decrease prompt. Tests
+            // covering cancellation supply their own confirm handler.
+            if (message.method === 'Page.javascriptDialogOpening'
+                && message.params.type === 'confirm' && message.params.message.startsWith('記録が大幅に減っています。')) {
+                this.send('Page.handleJavaScriptDialog', {accept:true});
+            }
             if (!message.id) return;
             const waiter = this.pending.get(message.id);
             if (!waiter) return;
@@ -158,7 +165,11 @@ async function launchHarness(options = {}) {
         fs.mkdirSync(downloadDir, { recursive: true });
         await page.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: downloadDir });
         phase = 'app startup';
-        await page.waitFor("Boolean(window.app && window.store?.data && document.getElementById('search-scope'))", 'app startup');
+        await page.waitFor("Boolean(window.app || document.getElementById('recovery-start-new'))", 'app startup');
+        if (!options.showFirstRun) {
+            await page.evaluate("document.getElementById('recovery-start-new')?.click()");
+            await page.waitFor("Boolean(window.app && window.store?.data && document.getElementById('search-scope'))", 'confirmed startup');
+        }
         return {
             page, origin, downloadDir,
             deployBuild(build) { server.fixtureBuild = build; },
@@ -197,6 +208,142 @@ async function launchHarness(options = {}) {
 }
 
 function makeWorkbookFixture(files){let offset=0;const local=[],central=[];for(const [name,text] of Object.entries(files)){const n=Buffer.from(name),data=Buffer.from(text);let crc=0xffffffff;for(const byte of data){crc^=byte;for(let i=0;i<8;i++)crc=(crc>>>1)^((crc&1)?0xedb88320:0);}crc=(crc^0xffffffff)>>>0;const a=Buffer.alloc(30);a.writeUInt32LE(0x04034b50);a.writeUInt16LE(20,4);a.writeUInt32LE(crc,14);a.writeUInt32LE(data.length,18);a.writeUInt32LE(data.length,22);a.writeUInt16LE(n.length,26);local.push(a,n,data);const c=Buffer.alloc(46);c.writeUInt32LE(0x02014b50);c.writeUInt16LE(20,4);c.writeUInt16LE(20,6);c.writeUInt32LE(crc,16);c.writeUInt32LE(data.length,20);c.writeUInt32LE(data.length,24);c.writeUInt16LE(n.length,28);c.writeUInt32LE(offset,42);central.push(c,n);offset+=a.length+n.length+data.length;}const end=Buffer.alloc(22),directory=Buffer.concat(central);end.writeUInt32LE(0x06054b50);end.writeUInt16LE(central.length/2,8);end.writeUInt16LE(central.length/2,10);end.writeUInt32LE(directory.length,12);end.writeUInt32LE(offset,16);return Buffer.concat([...local,directory,end]).toString('base64');}
+
+test('recovery protection: connection error, isolated latest restore, media, reconnection and original ledger', {timeout:120000}, async t => {
+    const h = await launchHarness({showFirstRun:true});
+    t.after(() => h.close());
+    const {page} = h;
+    assert.equal(await page.evaluate('store.storageLock'), 'initial');
+    await page.evaluate("document.getElementById('recovery-start-new').click()");
+    await page.waitFor('!!window.app', 'fresh ledger');
+    const reachable=await page.evaluate(`(()=>{
+        const open=document.getElementById('app-save-status');open.click();
+        const button=document.querySelector('.recovery-settings .primary-btn');
+        button.scrollIntoView({block:'nearest'});
+        const r=button.getBoundingClientRect();
+        const ok=button.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
+        open.click();return ok;
+    })()`);
+    assert.equal(reachable,true,'manual restore is reachable below the header');
+    await page.evaluate(`(async()=>{
+        store.activeData.machines.push({id:'origin',name:'元の設備'});
+        await store.save(); await store.waitForSaveQueueIdle();
+        const data=structuredClone(store.data);
+        data.deptData.dept_default.machines=[{id:'recovered',name:'復元した設備'}];
+        data.deptData.dept_default.photoManagerAudios=[{id:'a',mediaKey:'audio:demo'}];
+        data.deptData.dept_default.photoManagerLibrary=[{id:'p',src:'data:image/png;base64,AQID'}];
+        const packed=JSON.parse(store.createOptimizedExport({mainData:data},{mode:'complete'}));
+        packed.embeddedMedia={version:1,entries:[{key:'audio:demo',type:'audio/wav',size:3,base64:'AQID'}]};
+        sessionStorage.setItem('test-json', JSON.stringify(packed));
+    })()`);
+    const {identifier} = await page.send('Page.addScriptToEvaluateOnNewDocument',{source:`
+        const open=IDBFactory.prototype.open;window.times=0;
+        IDBFactory.prototype.open=function(name,...args){
+            if(name==='FactoryMaintenanceDB'){window.times++;throw new DOMException('Connection disconnected','InvalidStateError');}
+            return open.call(this,name,...args);
+        };window.confirm=()=>true;`});
+    await page.send('Page.reload');
+    await page.waitFor("document.getElementById('recovery-json-input') && store.storageLock==='unavailable'", 'protect after 3 retries', 35000);
+    assert.deepEqual(await page.evaluate(`(async()=>{
+        const blocked=await store.save().then(()=>false,()=>true);
+        return [window.times,!!window.app,blocked,localStorage.getItem(store.STORAGE_KEY)];
+    })()`),[4,false,true,null]);
+    const choose = body => page.evaluate(`(()=>{
+        const transfer=new DataTransfer();transfer.items.add(new File([${body}],'latest.json'));
+        const input=document.getElementById('recovery-json-input');input.files=transfer.files;
+        input.dispatchEvent(new Event('change'));
+    })()`);
+    await choose("'{}'");
+    assert.equal(await page.evaluate("!!document.getElementById('recovery-confirm')"),false);
+    await choose("sessionStorage.getItem('test-json')");
+    await page.waitFor("!!document.getElementById('recovery-confirm')",'preview');
+    await page.evaluate("document.getElementById('recovery-confirm').click()");
+    await page.waitFor("!!window.app || document.querySelector('#storage-recovery .recovery-error[role=alert]')?.textContent.includes('元のファイル')",'restored');
+    assert.equal(await page.evaluate("window.app?'ok':document.querySelector('#storage-recovery').innerText"),'ok');
+    await page.send('Page.removeScriptToEvaluateOnNewDocument',{identifier});
+    await reloadApp(page, 'stop simulating a disconnected database');
+    assert.deepEqual(await page.evaluate(`(async()=>{
+        const original=await store.openAndReadDatabase('FactoryMaintenanceDB'); original.db.close();
+        const media=await store.loadMediaBlob('audio:demo');
+        return [store.activeData.machines[0].id,store.activeData.photoManagerLibrary[0].src,
+            Array.from(new Uint8Array(await media.arrayBuffer())),original.raw.deptData.dept_default.machines[0].id];
+    })()`),['recovered','data:image/png;base64,AQID',[1,2,3],'origin']);
+    await page.evaluate(`(async()=>{
+        await store.waitForSaveQueueIdle();
+        window.oldDb=store.db; app.openCalendarMemoEditor('2026-11-15');
+        document.querySelector('.calendar-memo-editor-text').value='keep this';
+        store.db.close();store.db.dispatchEvent(new Event('close'));
+    })()`);
+    await page.waitFor("store.db!==window.oldDb && !store.storageLock && !document.getElementById('storage-recovery')",'reconnected');
+    assert.equal(await page.evaluate("document.querySelector('.calendar-memo-editor-text').value"),'keep this');
+    await reloadApp(page,'recovered ledger reopens');
+    assert.equal(await page.evaluate('store.activeData.machines[0].id'),'recovered');
+});
+
+test('recovery generations: rotate verified files, protect latest, edit a separate file without IndexedDB', {timeout:90000}, async t=>{
+    const h=await launchHarness(); t.after(()=>h.close());
+    const {page}=h;
+    const result=await page.evaluate(`(async()=>{
+        window.alert=msg=>window.lastAlert=msg;
+        window.confirm=()=>true;
+        const parent=await navigator.storage.getDirectory();
+        window.showDirectoryPicker=async()=>parent;
+        store.activeData.machines.push({id:'before',name:'保存機械'});
+        await store.save();await store.waitForSaveQueueIdle();
+        const dir=await parent.getDirectoryHandle('versions',{create:true});
+        const setting={dir,keep:7,entries:[],parent:'test'};
+        for(let i=0;i<8;i++){
+            store.activeData.machines[0].name='保存機械'+i;await store.save();await store.waitForSaveQueueIdle();
+            await maintenanceRecovery.createGeneration(app,true,setting);
+            if(window.lastAlert) throw Error(window.lastAlert);
+        }
+        const versions=[];for await(const key of dir.keys()) versions.push(key);
+        const first=await dir.getDirectoryHandle(setting.entries[0].folder);
+        const handle=await first.getFileHandle('latest.json');
+        const latest=await (await handle.getFile()).text();sessionStorage.setItem('file-json',latest);
+        app._latestJsonFileHandle=await parent.getFileHandle('latest.json',{create:true});
+        await app.exportOptimizedBackup('complete','all');
+        const source=await (await app._latestJsonFileHandle.getFile()).text();
+        if(!source)throw Error(window.lastAlert||'empty export');
+        store.activeData.machines=[];
+        const rejected=await store.save().then(()=>false,()=>true);
+        await app.exportOptimizedBackup('complete','all');
+        const untouched=(await (await app._latestJsonFileHandle.getFile()).text())===source;
+        return {versions:versions.length,kept:setting.entries.length,rejected,untouched,name:JSON.parse(latest).mainData.deptData.dept_default.machines[0].name};
+    })()`);
+    assert.deepEqual(result,{versions:7,kept:7,rejected:true,untouched:true,name:'保存機械7'});
+    await page.send('Page.addScriptToEvaluateOnNewDocument',{source:`
+        IDBFactory.prototype.open=function(){throw new DOMException('simulated denied','SecurityError')};
+        window.confirm=()=>true;window.showDirectoryPicker=()=>navigator.storage.getDirectory();
+    `});
+    await page.send('Page.reload');
+    await page.waitFor("store.storageLock==='unavailable' && document.getElementById('recovery-json-input')!==null",'recovery with no IDB');
+    await page.evaluate(`(()=>{
+        const transfer=new DataTransfer();
+        transfer.items.add(new File([sessionStorage.getItem('file-json')],'latest.json'));
+        const target=document.getElementById('recovery-json-input');target.files=transfer.files;target.dispatchEvent(new Event('change'));
+    })()`);
+    await page.waitFor("!!document.getElementById('recovery-folder')",'folder selection');
+    await page.evaluate("document.getElementById('recovery-folder').click()");
+    await page.waitFor("!!window.app || !!document.querySelector('#recovery-folder:enabled')",'folder loaded',12000);
+    assert.equal(await page.evaluate("window.app?'ok':document.getElementById('storage-recovery')?.innerText"),'ok');
+    const fileState=await page.evaluate(`(async()=>{
+        const parent=await navigator.storage.getDirectory();
+        store.activeData.machines[0].name='復旧後に編集'; await store.save();
+        const dir=await parent.getDirectoryHandle(store.recoveryFile.folder);
+        const file=await dir.getFileHandle('latest.json');
+        const read=async h=>JSON.parse(await(await h.getFile()).text()).mainData.deptData.dept_default.machines[0].name;
+        const updated=await read(file);
+        const original=await read(await parent.getFileHandle('latest.json'));
+        const writer=await file.createWritable();await writer.write('external');await writer.close();
+        const blocked=await store.save().then(()=>false,()=>true);
+        return {backend:store.getActiveSaveBackend(),updated,original,blocked};
+    })()`);
+    assert.deepEqual(fileState,{backend:'file',updated:'復旧後に編集',original:'保存機械7',blocked:true});
+    await page.send('Page.reload');
+    await page.waitFor("!!document.querySelector('#storage-recovery .recovery-note')",'working file reminder');
+    assert.equal(await page.evaluate("document.getElementById('storage-recovery').innerText.includes(localStorage.getItem('maintenance_recovery_working_folder_v1'))"),true);
+});
 
 test('real Chrome regression: persistence, restore, offline photos, and save failure', { timeout: 180000 }, async t => {
     const harness = await launchHarness();

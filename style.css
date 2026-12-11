@@ -7686,6 +7686,13 @@ button.history-inline-action:focus-visible {
     z-index: 1;
 }
 
+/* Keep the status menu clickable below the sticky header. */
+.top-header:has(.app-save-diagnostics:not([hidden])) {
+    overflow: visible;
+    transition: none;
+    z-index: 900;
+}
+
 .top-header[data-view-bg="calendar"] { background-image: url('assets/view-header-calendar.png'); }
 .top-header[data-view-bg="todos"] { background-image: url('assets/view-header-todos.png'); }
 .top-header[data-view-bg="machines"] { background-image: url('assets/view-header-machines.png'); }
@@ -7723,6 +7730,42 @@ button.history-inline-action:focus-visible {
     position: relative;
 }
 
+.storage-recovery {
+    width: min(590px, calc(100vw - 28px));
+    box-sizing: border-box;
+    max-height: 90dvh;
+    margin: auto;
+    padding: clamp(18px, 4vw, 32px);
+    color: #193049;
+    background: #fff;
+    border: 1px solid #dce5ef;
+    border-radius: 18px;
+    box-shadow: 0 22px 80px #142c4938;
+    overflow: auto;
+    overflow-wrap: anywhere;
+    line-height: 1.65;
+    font-size: 14px;
+    text-align: left;
+}
+.storage-recovery::backdrop { background: #10243bb5; backdrop-filter: blur(4px); }
+.storage-recovery h2 { font-size: clamp(19px, 4vw, 23px); margin: 4px 0 12px; line-height: 1.4; }
+.storage-recovery h3 { font-size: 16px; margin: 0; }
+.storage-recovery small { font-size: 12px; font-weight: 750; color: #225d94; }
+.storage-recovery p, .storage-recovery pre, .recovery-diagnostics pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 8px 0; }
+.storage-recovery progress { width: 100%; accent-color: #216baf; }
+.storage-recovery .recovery-note, .recovery-preview:not(:empty) { background: #eff6ff; border-radius: 10px; padding: 14px; margin: 12px 0; }
+.storage-recovery .recovery-error:not(:empty), .recovery-settings .recovery-error { color: #9d291a; background: #fff1e9; padding: 10px; border-radius: 8px; }
+.recovery-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
+.storage-recovery button, .recovery-settings button { font-size: 13px; line-height: 1.4; white-space: normal; padding: 10px 14px; min-height: 40px; cursor: pointer; width: auto; }
+.storage-recovery button:disabled { opacity: .55; cursor: progress; }
+.storage-recovery button:focus-visible, .recovery-settings button:focus-visible { outline: 3px solid #e2a82f; outline-offset: 2px; }
+.recovery-settings, .recovery-diagnostics { margin: 12px 0 0; border-top: 1px solid #dae5f0; padding: 12px 0 0; }
+.recovery-settings { display: flex; gap: 6px; flex-flow: row wrap; text-align: left; font-size: 12px; }
+.recovery-settings strong, .recovery-settings p, .recovery-settings details { width: 100%; margin: 4px 0; overflow-wrap: anywhere; }
+.recovery-diagnostics summary { color: #225d94; font-size: 13px; font-weight: 700; cursor: pointer; }
+.recovery-diagnostics pre { max-height: 185px; overflow: auto; font-size: 12px; line-height: 1.7; background: #f5f8fc; padding: 9px; }
+.recovery-settings select { width: auto; border: 1px solid #94a3b8; background: #fff; border-radius: 7px; padding: 4px 9px; }
+.recovery-file-banner { position: fixed; bottom: 0; left: 0; width: 100%; z-index: 900; background: #7d3604; color: white; font-size: 12px; padding: 6px 10px; text-align: center; overflow-wrap: anywhere; pointer-events: none; }
 .app-save-status {
     display: inline-flex;
     align-items: center;
@@ -7829,12 +7872,12 @@ button.history-inline-action:focus-visible {
 .app-save-status.error > .app-save-error-reason { font-weight: 900; }
 
 .app-save-diagnostics {
-    position: absolute;
-    top: calc(100% + 8px);
-    right: 0;
+    position: fixed;
+    top: calc(var(--header-height) + 5px);
+    right: clamp(12px, 2vw, 24px);
     z-index: 20000;
     width: min(440px, calc(100vw - 24px));
-    max-height: min(70vh, 540px);
+    max-height: min(76dvh, 650px, calc(100dvh - var(--header-height) - 24px));
     overflow: auto;
     padding: 12px;
     border: 1px solid #94a3b8;

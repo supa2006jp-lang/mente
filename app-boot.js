@@ -547,13 +547,7 @@
         } catch (error) {
             console.warn('Could not update the retired workspace URL:', error);
         }
-        try {
-            await store.init();
-        } catch (error) {
-            store.storageWarning = error;
-            console.error('Failed to initialize app state:', error);
-        }
-        try {
+        const startApp = () => {
             window.app = new MaintenanceApp();
             window.app.resumeAdminOperationLog?.();
             if (loaded.photos) {
@@ -562,9 +556,19 @@
                     document.removeEventListener('click', loadImageChoiceOnFirstClick, true);
                 }
             }
+            window.maintenanceRecovery?.started(window.app);
+        };
+        try {
+            if (!window.maintenanceRecovery) throw new Error('保護機能を読み込めませんでした。');
+            window.maintenanceRecovery.connect(startApp);
+            await store.init();
+            window.maintenanceRecovery.ready();
         } catch (error) {
             console.error('Failed to start app:', error);
-            alert('アプリの起動に失敗しました。ページを再読み込みしてください。');
+            store.storageLock = 'unavailable';
+            store.storageWarning = error;
+            if (window.maintenanceRecovery) window.maintenanceRecovery.ready();
+            else alert('管理帳の保護画面を読み込めませんでした。ページを再読み込みしてください。');
         }
         if (typeof navigator !== 'undefined' && navigator.serviceWorker
             && (window.location?.protocol === 'https:' || ['localhost', '127.0.0.1'].includes(window.location?.hostname))) {

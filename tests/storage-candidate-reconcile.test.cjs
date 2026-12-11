@@ -44,6 +44,7 @@ function makeEnvironment(idbData, localData, options = {}) {
                             queueMicrotask(() => {
                                 request.result = idbState.value;
                                 request.onsuccess();
+                                if (mode === 'readonly') transaction.oncomplete?.();
                             });
                             return request;
                         },
@@ -91,7 +92,7 @@ function makeEnvironment(idbData, localData, options = {}) {
                 if (options.failPreferenceWrite && key === preferenceKey) throw new Error('quota');
                 if (options.failMalformedBackupWrite && key.startsWith(`${stateKey}_invalid_original_`)) throw new Error('backup quota');
                 localValues.set(key, String(value));
-                savedBackends.push('localStorage');
+                if (key === stateKey) savedBackends.push('localStorage');
             }
         },
         sessionStorage: {
@@ -233,7 +234,8 @@ test('archived records and notebook content count as stored data', async () => {
     const app = Object.create(page.context.TestApp.prototype);
     app.updateSaveStatus = () => {};
     app.refreshSaveStatusAlternateCandidate();
-    assert.equal(app._saveStatusAlternateCandidate.total, 3);
+    assert.equal(app._saveStatusAlternateCandidate.total, 0);
+    assert.equal(page.store.startupStateSource, 'indexeddb');
     assert.equal(app.getSaveStatusCounts(archived).total, 3);
 });
 
@@ -243,10 +245,84 @@ test('a newer nearly empty local candidate does not erase a richer IndexedDB can
     const page = makeEnvironment(idb, local);
     await page.store.init();
 
-    assert.equal(page.store.startupStateSource, 'localStorage');
+    assert.equal(page.store.startupStateSource, 'indexeddb');
     assert.equal(page.store.storageCandidates.indexeddb.total, 5);
+    await assert.rejects(page.store.selectStorageCandidate('localStorage'), /0件/);
     assert.equal(page.idbState.value.deptData.dept_default.machines.length, 5);
     assert.equal(page.savedBackends.length, 0);
+});
+
+test('a newer empty IndexedDB cannot hide a nonempty local backup, even with an old preference', async () => {
+    const old = makeData(['keep'], '2025-01-01T00:00:00Z');
+    const fresh = makeData([], '2026-01-01T00:00:00Z');
+    fresh.deptData.dept_default.localTodoWorkers = [{ id:'default',name:'共通・未設定' }];
+    const page = makeEnvironment(fresh,old);
+    page.localValues.set(preferenceKey, JSON.stringify({source:'indexeddb',selectedAt:'2099-01-01T00:00:00Z'}));
+    await page.store.init();
+    assert.equal(page.store.activeData.machines[0].id,'keep');
+    assert.equal(page.store.startupStateSource,'localStorage');
+    assert.equal(page.savedBackends.length,0);
+});
+
+test('the last good count survives a missing primary and prevents accidental initialization', async () => {
+    const first=makeEnvironment(makeData(['original'],'2025-01-01T00:00:00Z'));
+    await first.store.init();
+    const second=makeEnvironment(null,undefined,{localValues:first.localValues});
+    await second.store.init();
+    assert.equal(second.store.storageLock,'missing');
+    await assert.rejects(second.store.startEmptyLedger(),{code:'STORAGE_PROTECTED'});
+    assert.equal(second.store.lastKnownGood.total,1);
+    assert.equal(second.savedBackends.length,0);
+});
+
+test('zero records are never written, and a large drop requires affirmative confirmation', async () => {
+    const page=makeEnvironment(makeData(Array.from({length:10},(_,i)=>String(i)),'2025-01-01T00:00:00Z'));
+    await page.store.init();
+    const before=page.store.activeData.machines;
+    let calls=0;
+    page.context.confirm=()=>{calls++;return false;};
+    page.store.activeData.machines=[];
+    await assert.rejects(page.store.save(),{code:'STORAGE_PROTECTED'});
+    assert.equal(calls,0);
+    page.store.activeData.machines=before.slice(0,4);
+    await assert.rejects(page.store.save(),{code:'STORAGE_PROTECTED'});
+    assert.equal(calls,1);
+    assert.equal(page.idbState.value.deptData.dept_default.machines.length,10);
+    assert.equal(page.store.lastKnownGood.total,10);
+    page.context.confirm=()=>true;
+    await page.store.save();
+    assert.equal(page.idbState.value.deptData.dept_default.machines.length,4);
+    assert.equal(page.store.lastKnownGood.total,4);
+});
+
+test('a failed reconnect comparison keeps the live draft and blocks every state change', async () => {
+    const page=makeEnvironment(makeData(['original'],'2025-01-01T00:00:00Z'));
+    await page.store.init();
+    const current=page.store;
+    current.activeData.machines.push({id:'draft'});
+    current.db.onclose();
+    page.idbState.value=makeData(['another-tab'],'2026-01-01T00:00:00Z');
+    await assert.rejects(current.reconnectDatabase(),/保存内容が変わりました/);
+    await assert.rejects(current.save(),{code:'STORAGE_PROTECTED'});
+    await assert.rejects(current.cleanupUnusedImageBlobs({dryRun:false}),{code:'STORAGE_PROTECTED'});
+    await assert.rejects(current.runMediaWriteTransaction(()=>{}),{code:'STORAGE_PROTECTED'});
+    assert.throws(()=>current.exportAsJSON(),{code:'STORAGE_PROTECTED'});
+    assert.equal(current.activeData.machines[1].id,'draft');
+    assert.equal(page.idbState.value.deptData.dept_default.machines[0].id,'another-tab');
+    assert.ok(current.storageEvents.some(item=>/再照合失敗/.test(item.phase)));
+});
+
+test('an intermittent open error retries without a single fallback write or lost record', async () => {
+    const page=makeEnvironment(makeData(['intact'],'2025-01-01T00:00:00Z'));
+    const original=page.context.indexedDB.open;
+    let attempts=0;
+    page.context.indexedDB.open=()=>{ if (++attempts<3) throw new Error('connection lost');return original(); };
+    await page.store.init();
+    assert.equal(attempts,3);
+    assert.equal(page.store.storageLock,'');
+    assert.equal(page.store.activeData.machines[0].id,'intact');
+    assert.equal(page.savedBackends.length,0);
+    assert.ok(page.store.storageEvents.some(event=>event.reason.includes('connection lost')));
 });
 
 test('corrupt local candidate is skipped and a valid legacy key remains recoverable', async () => {
@@ -298,7 +374,7 @@ test('legacy fallback preserves a malformed current local record before the firs
     assert.equal(JSON.parse(localValues.get(stateKey)).deptData.dept_default.machines.length, 2);
 });
 
-test('a full backup area warns but does not prevent an edit from saving', async () => {
+test('a full backup area prevents overwriting the only malformed original', async () => {
     const broken = makeData(['bad'], '2026-11-14T10:00:00.000Z');
     broken.deptData.dept_default.machines = { id: 'not-an-array' };
     const localValues = new Map([
@@ -308,13 +384,12 @@ test('a full backup area warns but does not prevent an edit from saving', async 
     const page = makeEnvironment(undefined, undefined, { localValues, failMalformedBackupWrite: true });
     await page.store.init();
     page.store.activeData.machines.push({ id: 'new' });
-    await page.store.save();
-
-    assert.equal(JSON.parse(localValues.get(stateKey)).deptData.dept_default.machines.length, 2);
+    await assert.rejects(page.store.save(), /退避できませんでした/);
+    assert.deepEqual(JSON.parse(localValues.get(stateKey)), broken);
     assert.match(page.store.storageWarning.message, /退避できませんでした/);
 });
 
-test('repairable IndexedDB data opens without a gate and is backed up on the first edit', async () => {
+test('repairable IndexedDB data stays locked until manual recovery', async () => {
     const broken = makeData(['bad'], '2026-11-14T10:00:00.000Z');
     broken.deptData.dept_default.machines = { id: 'not-an-array' };
     broken.deptData.dept_default.history = [{ id: 'kept', replacedParts: { invalid: true }, photos: { invalid: true } }];
@@ -332,10 +407,9 @@ test('repairable IndexedDB data opens without a gate and is backed up on the fir
     assert.equal(page.savedBackends.length, 0);
 
     page.store.activeData.machines.push({ id: 'new' });
-    await page.store.save();
-    assert.equal(page.idbBackups.size, 1);
-    assert.deepEqual([...page.idbBackups.values()][0], broken);
-    assert.equal(page.idbState.value.deptData.dept_default.machines[0].id, 'new');
+    await assert.rejects(page.store.save(), {code: 'STORAGE_PROTECTED'});
+    assert.equal(page.idbBackups.size, 0);
+    assert.deepEqual(page.idbState.value, broken);
 });
 
 test('invalid department-list entries are repaired in a copy and retain department records', async () => {
@@ -352,17 +426,15 @@ test('invalid department-list entries are repaired in a copy and retain departme
     assert.equal(page.savedBackends.length, 0);
 });
 
-test('a failed IndexedDB backup copy retries the user save and reports the limitation', async () => {
+test('a failed IndexedDB backup copy never retries without protection', async () => {
     const broken = makeData(['bad'], '2026-11-14T10:00:00.000Z');
     broken.deptData.dept_default.machines = { id: 'not-an-array' };
     const page = makeEnvironment(broken, undefined, { failIdbBackupWrite: true });
     await page.store.init();
     page.store.activeData.machines.push({ id: 'new' });
-    await page.store.save();
-
+    await assert.rejects(page.store.save(), {code:'STORAGE_PROTECTED'});
     assert.equal(page.idbBackups.size, 0);
-    assert.equal(page.idbState.value.deptData.dept_default.machines[0].id, 'new');
-    assert.match(page.store.storageWarning.message, /退避できませんでした/);
+    assert.deepEqual(page.idbState.value, broken);
 });
 
 test('save diagnostics expose the inactive candidate and the switch reloads the app', async () => {

@@ -1,0 +1,651 @@
+// Recovery runs before the main UI is constructed. It never opens the selected
+// backup for writing or clears an existing database.
+(() => {
+    'use strict';
+    const DIRECTORY_KEY = 'maintenance_generation_directory_v1';
+    const WORKING_FOLDER = 'maintenance_recovery_working_folder_v1';
+    function rememberWorkingFolder(folder) {
+        try {
+            if (folder) localStorage.setItem(WORKING_FOLDER, folder);
+            else localStorage.removeItem(WORKING_FOLDER);
+        } catch (_) { /* the visible file-mode banner also gives the restart instructions */ }
+    }
+    const formatTime = value => value && Number.isFinite(Date.parse(value))
+        ? new Date(value).toLocaleString('ja-JP') : '記録なし';
+    const token = () => (crypto.randomUUID?.() || [...crypto.getRandomValues(new Uint32Array(4))].join('-'));
+    const formatCounts = value => value
+        ? `${value.departments}部署・全体 ${value.total.toLocaleString()}件　機械 ${value.counts?.machines ?? '–'} / 履歴 ${value.counts?.history ?? '–'} / 写真 ${value.counts?.photos ?? '–'}`
+        : '記録なし';
+    const errorText = error => error?.message || String(error);
+    const ensure = (ok, message) => { if (!ok) throw new Error(message); };
+    const stamp = () => {
+        const d = new Date();
+        return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 19).replace('T', '_').replaceAll(':', '');
+    };
+    async function digest(blob) {
+        const hash = await crypto.subtle.digest('SHA-256', await blob.arrayBuffer());
+        return [...new Uint8Array(hash)].map(n => n.toString(16).padStart(2, '0')).join('');
+    }
+    async function writeChecked(handle, blob, beforeCommit = () => {}) {
+        const expected = await digest(blob);
+        beforeCommit();
+        const writer = await handle.createWritable();
+        try {
+            await writer.write(blob);
+            beforeCommit();
+            await writer.close();
+        } catch (error) {
+            try { await writer.abort(); } catch (_) {}
+            throw error;
+        }
+        ensure(await digest(await handle.getFile()) === expected, '保存したファイルの再照合に失敗しました。元のバックアップを残してください。');
+        return expected;
+    }
+    async function newFolderFile(parent, folder) {
+        // Never overwrite an existing file, even if someone reuses the parent folder.
+        const dir = await parent.getDirectoryHandle(folder, { create: true });
+        const handle = await dir.getFileHandle('latest.json', { create: true });
+        ensure(!(await handle.getFile()).size, '同じ保存先に既存のファイルがあります。');
+        return handle;
+    }
+    function checkMediaKeys(entries) {
+        for (const item of entries) {
+            ensure(!item.key.startsWith('maintenance_') && !item.key.startsWith('image:'),
+                'バックアップに予約済みのメディア名があります。');
+        }
+    }
+
+    function parseBackup(app, text, name = 'latest.json') {
+        const preview = app.getImportPreviewInfo(text, name, { verifyFullBackup: true });
+        const parsed = store.hydratePackedImageData(JSON.parse(text));
+        const data = parsed.mainData || parsed;
+        store.assertImportedStateShape(data);
+        const legacy = parsed.mainData ? parsed : {};
+        store.initializeDepartmentSkills(data, legacy);
+        const summary = store.getStoredDataSummary(data, 'backup');
+        ensure(summary.total > 0, '全部署の記録が0件です。このファイルでは復元・上書きできません。別の日のバックアップを選んでください。');
+        const media = app.inspectEmbeddedMedia(parsed.embeddedMedia);
+        checkMediaKeys(media.entries);
+        const partial = preview.backupMode === 'light' || (!media.present && preview.incomingMediaReferenceKeys.length);
+        return { name, data, summary, partial: !!partial, manifest: parsed.embeddedMedia, mediaCount: media.count };
+    }
+
+    function prepareCopy(backup) {
+        const next = new MaintenanceStore();
+        next.DB_NAME = next.primaryDatabase + '_recovery_' + token();
+        next.data = next.cloneStoredData(backup.data);
+        next.normalizeData();
+        next.initializeDepartmentSkills(next.data, {});
+        next.assertImportedStateShape(next.data);
+        next.data.settings = { ...next.data.settings, restoredFromAt: backup.summary.savedAt,
+            restoredAt: new Date().toISOString(), initializedByUser: true };
+        return next;
+    }
+
+    function changeDatabase(name, entry = null) {
+        const selection = store.getDatabaseChoice();
+        const rows = selection.entries.filter(row => !entry || row.name !== entry.name);
+        if (entry) rows.unshift(entry);
+        localStorage.setItem(store.databaseChoiceKey, JSON.stringify({ active: name, entries: rows }));
+        ensure(store.getDatabaseChoice().active === name, '復元先を記録できませんでした。');
+        rememberWorkingFolder(null);
+    }
+
+    async function restoreSeparateDatabase(app, backup, empty = false) {
+        const next = prepareCopy(backup);
+        const media = app.decodeEmbeddedMedia(backup.manifest);
+        await app.ensureMediaRestoreCapacity(media, []);
+        const { db } = await next.openAndReadDatabase(next.DB_NAME, true);
+        try {
+            // State, inline images, and media commit together. No changes to the
+            // previous database or the selected JSON are needed for rollback.
+            await new Promise((resolve, reject) => {
+                const tx = db.transaction([next.STORE_NAME, next.MEDIA_STORE_NAME], 'readwrite');
+                tx.oncomplete = resolve;
+                tx.onabort = () => reject(tx.error || new Error('復元の書き込みが中断されました。'));
+                try {
+                    tx.objectStore(next.STORE_NAME).add(next.data, next.STORAGE_KEY);
+                    for (const { key, value } of media) tx.objectStore(next.MEDIA_STORE_NAME).add(value, key);
+                } catch (error) { tx.abort(); reject(error); }
+            });
+            const read = await next.readPrimary(db);
+            ensure(JSON.stringify(read) === JSON.stringify(next.data), '復元した主データを照合できませんでした。');
+            next.db = db;
+            for (const { key, value } of media) {
+                const saved = await next.loadMediaBlob(key);
+                ensure(saved && saved.size === value.blob.size && await digest(saved) === await digest(value.blob),
+                    '復元した音声・動画を照合できませんでした。');
+            }
+            const summary = next.getStoredDataSummary(read, 'indexeddb');
+            ensure(empty || summary.total > 0, '復元後のデータが0件です。');
+            const entry = { name: next.DB_NAME, time: new Date().toISOString(), summary, empty };
+            changeDatabase(next.DB_NAME, entry);
+            next.rememberGoodState(summary);
+            store.recordStorageEvent(empty ? '別の管理帳を新規作成' : '別の保存領域に復元・再照合済み', null, { current: summary.total });
+            return entry;
+        } finally { db.close(); }
+    }
+
+    async function restoreWorkingFile(app, backup, parent) {
+        const next = prepareCopy(backup);
+        const records = app.decodeEmbeddedMedia(backup.manifest);
+        const folder = '管理帳_復旧_' + stamp() + '_' + token().slice(0, 8);
+        const handle = await newFolderFile(parent, folder);
+        const media = new Map(records.map(row => [row.key, row.value.blob]));
+        let fingerprint;
+        const file = {
+            folder, media,
+            async save(snapshot) {
+                const payload = next.createOptimizedExport({ mainData: snapshot }, { mode: 'complete' });
+                const packed = JSON.parse(payload);
+                if (backup.manifest) packed.embeddedMedia = backup.manifest;
+                const text = JSON.stringify(packed);
+                parseBackup(app, text);
+                ensure(!fingerprint || await digest(await handle.getFile()) === fingerprint,
+                    '復旧ファイルが外部で変更されました。上書きはしていません。');
+                fingerprint = await writeChecked(handle, new Blob([text], { type: 'application/json' }));
+            }
+        };
+        await file.save(next.data);
+        return { next, file };
+    }
+
+    function activateWorkingFile(result) {
+        const { next, file } = result;
+        store.db?.close();
+        Object.assign(store, next);
+        store.db = null;
+        store.recoveryFile = file;
+        rememberWorkingFolder(file.folder);
+        store.startupStateSource = 'file';
+        store.storageBaseline = store.getStoredDataSummary(store.data, 'file');
+        store.lastSuccessfulSaveAt = store.data.settings.lastSuccessfulSaveAt;
+        store._saveConcurrencyReady = true;
+        store.startupSaveSafe = false;
+        store.recordStorageEvent('復旧用の別ファイルで作業開始');
+    }
+
+    function assertExportable() {
+        store.assertStorageWritable();
+        ensure(!store.recoveryFile, '復旧用フォルダーの latest.json に保存されます。元のファイルには出力できません。');
+        ensure(store._saveRequestedRevision === store._savePersistedRevision && !store._saveQueueRunning,
+            '保存中または保存に失敗した変更があります。保存状態を確認してください。');
+        const summary = store.getStoredDataSummary(store.data, store.getActiveSaveBackend());
+        ensure(summary.total, '全部署の記録が0件です。バックアップを保護するため出力を止めました。');
+        const drop = store.getStorageDrop(store.storageBaseline, summary);
+        ensure(!drop, '前回保存から大きく減ったため出力を停止しました。' + drop);
+        return store._saveRequestedRevision;
+    }
+    function checkRevision(revision) {
+        ensure(assertExportable() === revision, '出力中にデータが変わりました。もう一度出力してください。');
+    }
+
+    async function verifyCurrentSource(revision) {
+        checkRevision(revision);
+        if (store.getActiveSaveBackend() === 'localStorage') {
+            ensure(localStorage.getItem(store.STORAGE_KEY) === store._saveBases.localStorage, '別のタブで記録が更新されました。出力を停止しました。');
+        } else {
+            const saved = await store.readPrimary(store.db);
+            ensure(JSON.stringify(saved ?? null) === store._saveBases.indexeddb, '保存先の内容が変わりました。出力を停止しました。');
+        }
+        checkRevision(revision);
+    }
+    async function protectExisting(app, handle, next, revision, mode) {
+        checkRevision(revision);
+        const current = await handle.getFile();
+        if (current.size) {
+            let previous;
+            try { previous = parseBackup(app, await current.text()); }
+            catch (_) { throw new Error('既存の latest.json を確認できませんでした。元のファイルを残し、「保存先を変更」で別のフォルダーを選んでください。'); }
+            const drop = store.getStorageDrop(previous.summary, next.summary);
+            const older = previous.summary.savedAtMs > next.summary.savedAtMs;
+            ensure(!(previous.manifest && !previous.partial && (mode === 'light' || next.partial)),
+                '完全バックアップを軽量版で置き換えられません。');
+            if (older || drop) {
+                ensure(confirm(`保存先の内容を確認してください。\n保存済み　${formatCounts(previous.summary)}　${formatTime(previous.summary.savedAt)}\n新しい出力　${formatCounts(next.summary)}　${formatTime(next.summary.savedAt)}\n${drop || '保存先のほうが新しい記録です。'}\n別に控えを残したうえで上書きしますか？`), '元ファイルを保持しました。');
+            }
+        }
+        checkRevision(revision);
+    }
+
+    // The index of folders owned by this installation is kept with the directory
+    // handle. No directory scan or recursive removal is used for rotation.
+    function readSchedule() {
+        if (!store.db || store.storageLock) return Promise.resolve(null);
+        return new Promise((resolve, reject) => {
+            const tx = store.db.transaction(store.MEDIA_STORE_NAME, 'readonly');
+            const req = tx.objectStore(store.MEDIA_STORE_NAME).get(DIRECTORY_KEY);
+            tx.oncomplete = () => resolve(req.result || null);
+            tx.onabort = () => reject(tx.error || new Error('世代保存の設定を開けませんでした。'));
+        });
+    }
+    function saveSchedule(schedule) {
+        return store.runMediaWriteTransaction(os => os.put(schedule, DIRECTORY_KEY), '世代保存の設定を保存できませんでした。');
+    }
+    async function trimSchedule(schedule) {
+        let kept = 0;
+        for (const row of schedule.entries.slice(schedule.keep)) {
+            if (!/^20\d\d-\d\d-\d\d_\d{6}_[a-f0-9]{8}$/.test(row.folder)) { kept++; continue; }
+            try {
+                const dir = await schedule.dir.getDirectoryHandle(row.folder);
+                const handle = await dir.getFileHandle('latest.json');
+                if (await digest(await handle.getFile()) !== row.hash) { kept++; continue; }
+                store.assertStorageWritable();
+                await dir.removeEntry('latest.json');
+                try { await schedule.dir.removeEntry(row.folder); } catch (_) { /* retain any other files */ }
+            } catch (error) {
+                if (error.name !== 'NotFoundError') { kept++; continue; }
+            }
+            schedule.entries = schedule.entries.filter(record => record.folder !== row.folder);
+        }
+        return kept;
+    }
+    async function createGeneration(app, manual = false, configured = null) {
+        if (!store.db || store.storageLock || store.recoveryFile) return;
+        const perform = async () => {
+            const schedule = configured || await readSchedule();
+            if (!schedule) return;
+            app._generationSchedule = schedule;
+            if (!manual && schedule.entries[0]?.folder.startsWith(stamp().slice(0, 10))) return;
+            if (!manual && !store.getStoredDataSummary(store.data).total) return;
+            const permission = { mode: 'readwrite' };
+            if (await schedule.dir.queryPermission(permission) !== 'granted') {
+                ensure(manual && await schedule.dir.requestPermission(permission) === 'granted',
+                    '世代保存先の許可が必要です。「今すぐ世代保存」で再許可してください。');
+            }
+            const revision = assertExportable();
+            const text = await app.buildCompleteBackupJson(store.exportAsJSON({ optimizeImages: true, mode: 'complete' }));
+            ensure(!store.lastExportWarnings?.length, '読み取れない項目があるため世代保存を中止しました。');
+            const copy = parseBackup(app, text);
+            ensure(!copy.partial, '音声・動画の本体を含む完全バックアップが必要です。');
+            await verifyCurrentSource(revision);
+            const folder = stamp() + '_' + token().slice(0, 8);
+            const handle = await newFolderFile(schedule.dir, folder);
+            const hash = await writeChecked(handle, new Blob([text], { type: 'application/json' }), () => checkRevision(revision));
+            schedule.entries.unshift({ folder, hash, at: new Date().toISOString(), total: copy.summary.total });
+            await saveSchedule(schedule);
+            const kept = await trimSchedule(schedule);
+            await saveSchedule(schedule);
+            app._generationWarning = kept ? '他で変更されたか削除できない古いファイルは残しています。' : '';
+            store.recordStorageEvent('世代保存・照合完了');
+            if (manual) app.showToast?.(`${folder} に完全バックアップを保存しました`, 'success');
+        };
+        if (app._makingGeneration) return app._makingGeneration;
+        app._makingGeneration = (async () => {
+            try {
+                if (navigator.locks?.request) await navigator.locks.request('maintenance-versions-' + store.DB_NAME, perform);
+                else await perform();
+            } catch (error) {
+                app._generationWarning = errorText(error);
+                store.recordStorageEvent('世代保存失敗', error);
+                if (manual) alert('世代保存を完了できませんでした。\n' + errorText(error));
+                else app.showToast?.('世代保存を確認してください。' + errorText(error), 'warning');
+            } finally {
+                app._makingGeneration = null;
+                app.updateSaveStatus?.(app._saveStatusState);
+            }
+        })();
+        return app._makingGeneration;
+    }
+
+    async function configureGenerations(app, keep) {
+        try {
+            store.assertStorageWritable();
+            ensure(window.showDirectoryPicker, 'フォルダー保存に対応したEdgeまたはChromeで開いてください。');
+            ensure(!app._makingGeneration, '世代保存の完了をお待ちください。');
+            const parent = await window.showDirectoryPicker({ mode: 'readwrite', id: 'maintenance-backups' });
+            const dir = await parent.getDirectoryHandle('メンテ管理帳_世代保存', { create: true });
+            const old = await readSchedule();
+            const entries = old && await old.dir.isSameEntry(dir) ? old.entries : [];
+            const setting = { dir, keep, entries, parent: parent.name };
+            await saveSchedule(setting);
+            app._generationSchedule = setting;
+            if (store.getStoredDataSummary(store.data).total) await createGeneration(app, true, setting);
+            else app.updateSaveStatus?.(app._saveStatusState);
+        } catch (error) {
+            if (error.name !== 'AbortError') alert(errorText(error));
+        }
+    }
+
+    function scheduleGeneration(app) {
+        if (!store.db || store.recoveryFile || store.storageLock) return;
+        clearTimeout(app._generationTimer);
+        app._generationTimer = setTimeout(() => createGeneration(app), 2500);
+    }
+
+    // Build with textContent so filenames, department names and error text
+    // from a local JSON file never become executable markup.
+    function node(parent, tag, text, className) {
+        const el = document.createElement(tag);
+        if (text != null) el.textContent = text;
+        if (className) el.className = className;
+        parent.appendChild(el);
+        return el;
+    }
+    function button(parent, label, action, primary = false) {
+        const btn = node(parent, 'button', label, primary ? 'primary-btn' : 'secondary-btn');
+        btn.type = 'button';
+        btn.addEventListener('click', action);
+        return btn;
+    }
+    function diagnostics(panel, app) {
+        const details = node(panel, 'details', null, 'recovery-diagnostics');
+        node(details, 'summary', '接続・障害履歴と保存容量');
+        const usage = node(details, 'p', 'ブラウザーの使用量を確認中…');
+        const events = store.storageEvents || [];
+        const render = () => events.map(item => [
+            formatTime(item.at), item.phase, `接続 ${item.attempt}回目 / ${item.source}`,
+            `前回 ${item.previous ?? '不明'}件 → 今回 ${item.current ?? '未確認'}件`,
+            item.quota ? `使用 ${app.formatExportBytes(item.usage)} / 上限 ${app.formatExportBytes(item.quota)}` : '',
+            item.reason
+        ].filter(Boolean).join('　')).join('\n');
+        (async () => {
+            try {
+                const value = await navigator.storage.estimate();
+                usage.textContent = `ブラウザー使用量 約${app.formatExportBytes(value.usage)} / 上限 約${app.formatExportBytes(value.quota)}（Cドライブの空き容量とは異なります）`;
+            } catch (_) { usage.textContent = 'ブラウザー保存容量を取得できません。'; }
+        })();
+        node(details, 'pre', render() || '障害の記録なし');
+        if (events.length) button(details, '履歴をコピー', async () => {
+            try { await navigator.clipboard.writeText(render()); app.showToast?.('履歴をコピーしました', 'success'); }
+            catch (_) { alert('履歴の文字を選択してコピーしてください。'); }
+        });
+    }
+
+    function setupPanel(app, panel) {
+        const group = node(panel, 'section', null, 'recovery-settings');
+        const schedule = app._generationSchedule;
+        if (store.recoveryFile) {
+            node(group, 'strong', `復旧ファイル　${store.recoveryFile.folder}/latest.json`);
+        } else {
+            node(group, 'strong', '完全バックアップの世代保存');
+            node(group, 'p', schedule
+                ? `${schedule.parent}/${schedule.dir.name}　直近${schedule.keep}世代・前回 ${formatTime(schedule.entries[0]?.at)}`
+                : '未設定。保存先を選ぶと、起動・保存後に1日1回、完全版を日付別に保存します。');
+            if (app._generationWarning) node(group, 'p', app._generationWarning, 'recovery-error');
+            const retention = node(group, 'select');
+            retention.setAttribute('aria-label', '保存世代数');
+            for (const n of [7, 14]) node(retention, 'option', n + '世代').value = n;
+            retention.value = schedule?.keep || 7;
+            button(group, schedule ? '保存先・世代数を変更' : '世代保存先を設定', () => configureGenerations(app, Number(retention.value)));
+            if (schedule) {
+                button(group, '今すぐ世代保存', () => createGeneration(app, true));
+                button(group, '自動保存を解除', async () => {
+                    if (!confirm('世代保存を解除しますか？ 保存済みのファイルは残ります。')) return;
+                    try {
+                        ensure(!app._makingGeneration, '世代保存の完了をお待ちください。');
+                        await store.deleteMediaBlob(DIRECTORY_KEY);
+                        app._generationSchedule = null;
+                        app._generationWarning = '';
+                        app.updateSaveStatus(app._saveStatusState);
+                    } catch (error) { alert(errorText(error)); }
+                });
+            }
+        }
+        node(group, 'strong', '復元と保存先の切り替え');
+        button(group, 'latest.json から復元', () => showProtection(app, 'manual'), true);
+        button(group, '保存先を選ぶ・新しい管理帳を作成', () => showProtection(app, 'manual'));
+        diagnostics(group, app);
+    }
+
+    let startApp;
+    function dialogShell() {
+        const old = document.getElementById('storage-recovery');
+        if (old) { old.replaceChildren(); return old; }
+        const dialog = node(document.body, 'dialog', null, 'storage-recovery');
+        dialog.id = 'storage-recovery';
+        dialog.setAttribute('aria-labelledby', 'recovery-title');
+        dialog.addEventListener('cancel', ev => ev.preventDefault());
+        dialog.showModal();
+        return dialog;
+    }
+    function dismiss(dialog) {
+        dialog?.close();
+        dialog?.remove();
+    }
+    function renderConnecting() {
+        if (store.storageLock === 'connecting' && store.storageAttempts === 1) return;
+        const dlg = dialogShell();
+        node(dlg, 'small', 'メンテ管理帳　/　保存先の確認');
+        node(dlg, 'h2', store.storageLock === 'disconnected' ? '接続が切れました' : '保存先に再接続しています').id = 'recovery-title';
+        node(dlg, 'p', `接続 ${store.storageAttempts} 回目　データ確認が終わるまで書き込みを止めています。`);
+        node(dlg, 'progress').removeAttribute('value');
+    }
+
+    function showProtection(app, reason, failure = null) {
+        const dlg = dialogShell();
+        const manual = reason === 'manual';
+        const initial = reason === 'initial';
+        const title = {
+            initial: '管理帳を開始する', missing: '前回のデータを確認できません',
+            working: '別フォルダーでの作業を再開',
+            manual: 'バックアップから復元', unavailable: '保存先に接続できません',
+            damaged: 'データの一部を読み取れません', drop: '記録の件数が大幅に減っています',
+            disconnected: '保存先との接続が切れました'
+        }[reason] || '保存データを確認してください';
+        node(dlg, 'small', initial || manual ? 'メンテ管理帳　/　保存データ' : 'データ保護中　/　書き込み停止');
+        node(dlg, 'h2', title).id = 'recovery-title';
+        let folder;
+        try { folder = localStorage.getItem(WORKING_FOLDER); } catch (_) {}
+        if (folder && !manual) node(dlg, 'p', `前回は別フォルダーで復旧しました。最新の編集を引き継ぐには「${folder}」内の latest.json を選択してください。`, 'recovery-note');
+        node(dlg, 'p', initial ? 'このブラウザーには管理帳が見つかりません。以前に使用していた場合は、開いたアドレスとブラウザーのプロファイルを確認するか、保存済みのJSONを選んでください。'
+            : reason === 'working' ? 'ブラウザーの保存先に復元するか、別フォルダーで作業を続けられます。'
+            : manual ? '元の管理帳と選んだファイルを残し、別の保存領域に復元します。復元に成功すると画面を再読み込みします。'
+            : '元のデータが残っている可能性があります。自動保存・編集・上書き・画像の整理を停止しました。');
+        if (!initial && !manual && reason !== 'working') {
+            node(dlg, 'p', `接続 ${store.storageAttempts}回　前回の正常保存 ${formatTime(store.lastKnownGood?.savedAt)}\n${formatCounts(store.lastKnownGood)}`, 'recovery-note');
+            if (failure || store.storageWarning) node(dlg, 'p', errorText(failure || store.storageWarning), 'recovery-error');
+        }
+        const buttons = node(dlg, 'div', null, 'recovery-actions');
+        const preview = node(dlg, 'section', null, 'recovery-preview');
+        const message = node(dlg, 'p', '', 'recovery-error');
+        message.setAttribute('role', 'alert');
+        let busy = false;
+        const run = async fn => {
+            if (busy) return;
+            busy = true;
+            message.textContent = '';
+            dlg.querySelectorAll('button,input').forEach(el => el.disabled = true);
+            try { await fn(); }
+            catch (error) {
+                if (error.name !== 'AbortError' || !errorText(error).toLowerCase().includes('user')) {
+                    message.textContent = errorText(error);
+                    store.recordStorageEvent('復元・切替を中止', error);
+                } else message.textContent = '';
+            } finally {
+                busy = false;
+                dlg.querySelectorAll('button,input').forEach(el => el.disabled = false);
+            }
+        };
+        const reload = () => {
+            if (window.app && !confirm('画面を再読み込みすると未保存の入力は失われます。入力を控えましたか？')) return;
+            location.reload();
+        };
+        if (!manual && reason !== 'working') button(buttons, '再接続', reason === 'disconnected' ? reconnect : reload, !initial);
+        const input = node(buttons, 'input');
+        input.type = 'file';
+        input.hidden = true;
+        input.accept = '.json,application/json';
+        input.id = 'recovery-json-input';
+        button(buttons, 'latest.json を選んで復元', () => input.click(), true).id = 'recovery-choose';
+        if (initial) {
+            button(buttons, '新規に開始', () => run(async () => {
+                await store.startEmptyLedger();
+                dismiss(dlg);
+                startApp();
+            })).id = 'recovery-start-new';
+        }
+        if (manual) button(buttons, '閉じる', () => dismiss(dlg));
+        if (reason === 'working') button(buttons, '元の管理帳に戻る', () => {
+            if (!confirm('別フォルダーでの変更は元の管理帳には反映されません。復旧ファイルを残して元の管理帳を開きますか？')) return;
+            rememberWorkingFolder(null);
+            location.reload();
+        });
+        input.onchange = () => run(async () => {
+            const file = input.files[0];
+            input.value = '';
+            if (!file) return;
+            preview.replaceChildren();
+            message.textContent = 'ファイルを確認しています…';
+            const backup = parseBackup(app, await file.text(), file.name);
+            message.textContent = '';
+            node(preview, 'h3', '復元する内容の確認');
+            node(preview, 'p', `${file.name}　保存日時 ${formatTime(backup.summary.savedAt)}\n${formatCounts(backup.summary)}\n音声・動画本体 ${backup.mediaCount}件`);
+            for (const [key, dept] of Object.entries(backup.data.deptData)) {
+                const name = backup.data.departments?.find(row => String(row.id) === key)?.name || key;
+                node(preview, 'div', `${name}　機械 ${dept.machines?.length || 0}件　履歴 ${dept.history?.length || 0}件`);
+            }
+            if (backup.partial) node(preview, 'p', '軽量版または旧形式です。省略された画像・音声・動画は復元できません。', 'recovery-error');
+            node(preview, 'p', 'ファイルにある時点まで戻します。それ以降の入力や、外部リンク先の動画本体は含まれません。');
+            const actions = node(preview, 'div', null, 'recovery-actions');
+            button(actions, 'この内容で復元', () => run(async () => {
+                if (!confirm(`${backup.name} を別の保存領域に復元します。切り替えると未保存の入力は失われます。続けますか？`)) return;
+                message.textContent = '復元中です。確認が終わるまで画面を閉じないでください。';
+                try { await restoreSeparateDatabase(app, backup); }
+                catch (error) {
+                    throw new Error(`${errorText(error)}\n元のファイルを残しています。接続できない場合は「別フォルダーで復旧」を使えます。`);
+                }
+                message.textContent = '照合が完了しました。管理帳を開きます。';
+                location.reload();
+            }), true).id = 'recovery-confirm';
+            if (window.showDirectoryPicker) {
+                button(actions, '別フォルダーで復旧', () => run(async () => {
+                    if (!confirm('選んだフォルダーの下に新しい作業用ファイルを作ります。以降の編集はそこに保存します。再起動時は作業用の latest.json を選び直してください。未保存の入力は失われます。')) return;
+                    const parent = await window.showDirectoryPicker({ mode: 'readwrite', id: 'maintenance-recovery' });
+                    message.textContent = '作業用のファイルを保存・照合しています…';
+                    const result = await restoreWorkingFile(app, backup, parent);
+                    await store.waitForSaveQueueIdle();
+                    activateWorkingFile(result);
+                    dismiss(dlg);
+                    if (!window.app) startApp();
+                    else {
+                        app._latestJsonFileHandle = null;
+                        app._generationSchedule = null;
+                        app._generationWarning = '';
+                        app._saveStatusAlternateCandidate = null;
+                        app._latestJsonForcePicker = true;
+                        app.closeModal?.();
+                        app.currentDate = new Date();
+                        app.updateDepartmentUI();
+                        app.switchView('calendar');
+                        app.updateSaveStatus('saved');
+                        showFileBanner();
+                    }
+                })).id = 'recovery-folder';
+                node(preview, 'p', 'IndexedDBが使えない場合は別フォルダーで作業できます。次回はその中の latest.json を選び直します。新しい音声・動画の追加・削除はできません。');
+            } else {
+                node(preview, 'p', '別フォルダーでの復旧にはフォルダー選択に対応したEdgeまたはChromeが必要です。');
+            }
+        });
+        if (reason === 'drop' && store.storageBaseline?.total) {
+            node(dlg, 'p', '現在の読み込み結果　' + formatCounts(store.storageBaseline));
+            button(dlg, '減少を確認して開く', () => {
+                if (!confirm('この減少は意図したものですか？ この件数を以後の基準にします。')) return;
+                store.rememberGoodState(store.storageBaseline);
+                store.storageLock = '';
+                store.storageWarning = null;
+                store.startupSaveSafe = true;
+                dismiss(dlg);
+                startApp();
+            });
+        }
+        const choice = store.getDatabaseChoice();
+        const candidates = node(dlg, 'details', null, 'recovery-diagnostics');
+        node(candidates, 'summary', '保存済みの候補を確認');
+        for (const [source, row] of Object.entries(store.storageCandidates)) {
+            node(candidates, 'p', `${source}　${formatTime(row.savedAt)}\n${formatCounts(row)}`);
+            if (row.total && store.db && (store.startupStateSource !== source || reason === 'damaged')) {
+                button(candidates, `${source} に切り替え`, () => run(async () => {
+                    if (!confirm('保存内容は両方残ります。未保存の入力を破棄して開き直しますか？')) return;
+                    await store.selectStorageCandidate(source);
+                    location.reload();
+                }));
+            }
+        }
+        if (!store.db) node(candidates, 'p', '現在のIndexedDBは開けないため比較できません。');
+        const others = [{ name: store.primaryDatabase }, ...choice.entries];
+        for (const row of others) {
+            if (row.name === choice.active) continue;
+            const label = row.name === store.primaryDatabase ? '元の管理帳' : `${row.empty ? '新規作成' : '復元'} ${formatTime(row.time)}`;
+            node(candidates, 'p', label + '\n' + formatCounts(store.readSafetySetting('maintenance_last_good_v1:' + row.name, row.summary)));
+            button(candidates, 'この管理帳に切り替える', () => run(async () => {
+                if (!confirm('未保存の入力は破棄されます。今の保存済みデータを残して切り替えますか？')) return;
+                changeDatabase(row.name);
+                location.reload();
+            }));
+        }
+        if ((manual || reason === 'missing') && !store.recoveryFile && store.db) {
+            button(candidates, '新しい管理帳を作成', () => run(async () => {
+                if (prompt('今の管理帳は残ります。新しい空の管理帳を作る場合は「新規」と入力してください。') !== '新規') return;
+                await restoreSeparateDatabase(app, { data: new MaintenanceStore().data, summary: {} }, true);
+                location.reload();
+            }));
+        }
+        if (reason === 'disconnected') {
+            node(dlg, 'p', '入力中の内容はこの画面の後ろに残っています。接続先の内容が変わったときは、再読み込み前に控えてください。');
+            button(dlg, '入力中の文字を確認', () => {
+                const values = [...document.querySelectorAll('input:not([type]),input[type=text],textarea,[contenteditable=true]')]
+                    .filter(el => !dlg.contains(el) && el.getClientRects().length)
+                    .map(el => el.value || el.innerText).filter(Boolean);
+                node(dlg, 'pre', values.join('\n') || '表示中の入力はありません。', 'recovery-note');
+            });
+            button(dlg, '再読み込み', reload);
+        }
+        diagnostics(dlg, app);
+    }
+
+    async function reconnect() {
+        renderConnecting();
+        try {
+            await store.reconnectDatabase();
+            dismiss(document.getElementById('storage-recovery'));
+            if (window.app) {
+                const dirty = store._saveRequestedRevision !== store._savePersistedRevision;
+                window.app.updateSaveStatus(dirty ? 'dirty' : window.app._saveStatusState || 'saved');
+                window.app.showToast?.('接続とデータの一致を確認しました。未保存の入力はもう一度保存してください。', 'success');
+            }
+        } catch (error) {
+            showProtection(window.app || Object.create(MaintenanceApp.prototype), 'disconnected', error);
+        }
+    }
+    function showFileBanner() {
+        if (!store.recoveryFile) return;
+        const msg = document.getElementById('recovery-working-file') || node(document.body, 'div', '', 'recovery-file-banner');
+        msg.id = 'recovery-working-file';
+        msg.textContent = `別フォルダーで復旧中　次回も ${store.recoveryFile.folder}/latest.json を選択してください。音声・動画の追加・削除不可`;
+    }
+    window.maintenanceRecovery = {
+        connect(start) {
+            startApp = start;
+            store.onStorageProgress = renderConnecting;
+            store.onStorageProtection = reconnect;
+        },
+        ready() {
+            try {
+                if (localStorage.getItem(WORKING_FOLDER) && (!store.storageLock || store.storageLock === 'initial')) {
+                    store.storageLock = 'working';
+                    store.startupSaveSafe = false;
+                }
+            } catch (_) {}
+            if (store.storageLock) showProtection(Object.create(MaintenanceApp.prototype), store.storageLock);
+            else {
+                dismiss(document.getElementById('storage-recovery'));
+                startApp();
+            }
+        },
+        started(app) {
+            showFileBanner();
+            scheduleGeneration(app);
+            document.addEventListener('visibilitychange', () => {
+                if (document.visibilityState === 'visible' && !app._generationSchedule?.entries?.[0]?.folder.startsWith(stamp().slice(0, 10))) {
+                    scheduleGeneration(app);
+                }
+            });
+            window.addEventListener('maintenance-save-status', event => {
+                if (event.detail?.status === 'saved') scheduleGeneration(app);
+            });
+        },
+        setupPanel, parseBackup, assertExportable, checkRevision, verifyCurrentSource, protectExisting, writeChecked,
+        createGeneration, restoreSeparateDatabase, restoreWorkingFile
+    };
+})();

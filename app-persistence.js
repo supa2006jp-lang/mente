@@ -63,7 +63,7 @@
             if (referenceKeys.size) throw new Error('音声・動画の保存領域を確認できません。');
             return [];
         }
-        if (!store.db && referenceKeys.size) {
+        if (!store.db && !store.recoveryFile && referenceKeys.size) {
             throw new Error('別保存の音声・動画領域を開けないため、完全バックアップを作成できません。保存状態を確認してください。');
         }
         const descriptors = referencedOnly ? Array.from(referenceKeys, key => ({ key })) : await store.listMediaEntries();
@@ -104,7 +104,7 @@
         let bytes = 0;
         for (const entry of manifest.entries) {
             if (!entry || typeof entry !== 'object' || typeof entry.key !== 'string'
-                || !entry.key || entry.key === 'maintenance_latest_json_file'
+                || !entry.key || entry.key.startsWith('maintenance_')
                 || entry.key.startsWith(store.DURABLE_IMAGE_MEDIA_PREFIX || 'image:')
                 || entry.key.length > 250 || seen.has(entry.key)
                 || typeof entry.base64 !== 'string' || typeof entry.type !== 'string'
@@ -180,6 +180,7 @@
     }
 
     writeMediaRecords(records) {
+        store.assertStorageWritable?.();
         if (!records.length) return Promise.resolve();
         if (!store.db) return Promise.reject(new Error('音声・動画の保存先を開けません。'));
         return new Promise((resolve, reject) => {
@@ -411,6 +412,7 @@
     }
 
     async confirmFullImportFromPreview() {
+        if (store.storageLock || store.recoveryFile) return alert('保護中または別フォルダーでの復旧中は、保存状態から復元を選んでください。');
         const preview = this.pendingFullImportPreview;
         if (!preview || this._fullImportInProgress) return;
         if ((preview.sourceRevision !== undefined && preview.sourceRevision !== store._saveRequestedRevision)
@@ -640,7 +642,7 @@
                     ${scope === 'all' ? `
                         <div class="backup-cleanup-panel">
                             <b>latest.json の保存先</b>
-                            <p>初回に latest.json の保存先を選ぶと、次回から同じファイルを上書きします。出力ファイルは latest.json の1件だけです。</p>
+                            <p>次回から同じファイルを更新します。日付別の完全バックアップは右上の保存状態から「世代保存先を設定」を選んでください。</p>
                             <p>PCリンク動画と外部URL動画は参照先のファイル・URLが別途必要です。</p>
                             <button type="button" class="secondary-btn" onclick="app.changeLatestJsonSaveTarget()">保存先を変更</button>
                             <button type="button" class="secondary-btn" onclick="app.chooseLatestJsonBackupForVerification()">保存済み latest.json を検証</button>
@@ -774,6 +776,9 @@
         try {
             const text = await file.text();
             const preview = this.getImportPreviewInfo(text, file.name || 'latest.json', { verifyFullBackup: true });
+            const raw = JSON.parse(text);
+            const summary = store.getStoredDataSummary(raw.mainData || raw, 'backup');
+            if (!summary.total) throw new Error('記録が0件のため復元用バックアップとして使えません。');
             if (preview.backupMode === 'light') {
                 throw new Error('軽量バックアップは一部の画像を省略しています。完全バックアップの latest.json を選択してください。');
             }
@@ -785,7 +790,7 @@
                 fileName: String(file.name || 'latest.json'),
                 size: Number(file.size) || new Blob([text]).size,
                 savedAt: preview.backupSavedAt || null,
-                total: Object.values(preview.incomingCounts || {}).reduce((sum, count) => sum + (Number(count) || 0), 0),
+                total: summary.total,
                 mediaCount: preview.mediaBackup.count,
                 scope: 'all-departments',
                 kind: preview.mediaBackup.present ? 'complete' : 'legacy'
@@ -830,7 +835,10 @@
         this._backupExportInProgress = true;
         const choiceButtons = Array.from(document.querySelectorAll('.backup-export-choice'));
         choiceButtons.forEach(button => { button.disabled = true; });
+        const protection = window.maintenanceRecovery;
         try {
+            store.assertStorageWritable?.();
+            const revision = scope === 'all' ? protection?.assertExportable() : null;
             let latestHandle = null;
             let latestError = null;
             if (scope === 'all') {
@@ -861,13 +869,22 @@
                 ? `maintenance_${deptName}_${modeLabel}_${date}.json`
                 : 'latest.json';
             const blob = new Blob([data], { type: 'application/json' });
+            if (scope === 'all' && protection) {
+                const backup = protection.parseBackup(this, data);
+                if (latestHandle) await protection.protectExisting(this, latestHandle, backup, revision, modeLabel);
+                await protection.verifyCurrentSource(revision);
+            }
             let latestSaved = false;
             if (scope === 'all' && latestHandle) {
                 let writable;
                 try {
-                    writable = await latestHandle.createWritable();
-                    await writable.write(blob);
-                    await writable.close();
+                    if (protection) {
+                        await protection.writeChecked(latestHandle, blob, () => protection.checkRevision(revision));
+                    } else {
+                        writable = await latestHandle.createWritable();
+                        await writable.write(blob);
+                        await writable.close();
+                    }
                     latestSaved = true;
                     this.recordLatestJsonExport('file');
                     this._latestJsonFileHandle = latestHandle;
@@ -893,6 +910,7 @@
             }
             let downloadStarted = false;
             if (!latestSaved) {
+                if (scope === 'all') protection?.checkRevision(revision);
                 try {
                     const url = URL.createObjectURL(blob);
                     const a = document.createElement('a');
@@ -920,7 +938,7 @@
             if (latestSaved || downloadStarted) this.closeModal();
         } catch (error) {
             console.error('バックアップの出力に失敗しました。', error);
-            alert('バックアップを出力できませんでした。データを確認して再試行してください。');
+            alert(`バックアップを出力できませんでした。\n${error?.message || 'データを確認して再試行してください。'}`);
         } finally {
             choiceButtons.forEach(button => { button.disabled = false; });
             this._backupExportInProgress = false;
@@ -1043,11 +1061,13 @@
         if (wtMemo) {
             const deptId = store.data.currentDepartmentId || 'default';
             const memoKey = `worktime_memo_${deptId}`;
-            wtMemo.value = localStorage.getItem(memoKey) ?? store.activeData.worktimeMemo ?? '';
+            const isolated = store.recoveryFile || store.DB_NAME !== store.primaryDatabase;
+            wtMemo.value = (!isolated ? localStorage.getItem(memoKey) : null) ?? store.activeData.worktimeMemo ?? '';
             wtMemo.addEventListener('input', (e) => {
-                if (store.data.currentDepartmentId !== deptId) return;
-                localStorage.setItem(memoKey, e.target.value);
+                if (store.storageLock || store.data.currentDepartmentId !== deptId) return;
+                if (!store.recoveryFile && store.DB_NAME === store.primaryDatabase) localStorage.setItem(memoKey, e.target.value);
                 store.activeData.worktimeMemo = e.target.value;
+                if (store.recoveryFile || store.DB_NAME !== store.primaryDatabase) store.save().catch(() => {});
             });
         }
 

@@ -63,6 +63,25 @@ test('malformed backup does not become verified', async () => {
     assert.equal(page.values.has('maintenance_latest_json_verified_v1'), false);
 });
 
+test('empty ledgers including the built-in ToDo row cannot replace a verified backup', async () => {
+    const {app, values} = makePage();
+    const original = await app.verifyLatestJsonBackupFile(fileOf(backup([{id:'h1'}])));
+    const empty = backup();
+    empty.mainData.deptData.dept_default.localTodoWorkers = [{id:'default',name:'共通・未設定'}];
+    await assert.rejects(app.verifyLatestJsonBackupFile(fileOf(empty)), /0件/);
+    assert.equal(values.get('maintenance_latest_json_verified_v1'), JSON.stringify(original));
+});
+
+test('only photos or only shift notes are non-empty recovery data', async () => {
+    for (const fields of [{photoManagerLibrary:[{id:'one'}]}, {shiftNotebooks:{'2026-11-01':{rows:[]}}}]) {
+        const {app}=makePage();
+        const data=backup();
+        Object.assign(data.mainData.deptData.dept_default,fields);
+        const verified=await app.verifyLatestJsonBackupFile(fileOf(data));
+        assert.equal(verified.total,1);
+    }
+});
+
 test('backup missing a referenced audio body is rejected', async () => {
     const page = makePage();
     const value = backup([]);
