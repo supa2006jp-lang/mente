@@ -37980,6 +37980,14 @@ button.shift-photo-compare-animation-symbol-badge.dragging {
 .part-catalog-dialog p, .part-catalog-dialog label { display: block; margin: .9rem 0; }
 .part-catalog-dialog input, .part-catalog-dialog select { display: block; margin-top: .4rem; max-width: 100%; }
 .part-catalog-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: .75rem; }
+.part-supplier-editor { min-width: 0; margin: .8rem 0 0; padding: 0; border: 0; }
+.part-supplier-editor legend { margin-bottom: .75rem; font-weight: 700; }
+.part-supplier-editor label { margin: 0; }
+.part-supplier-editor :is(input, select, textarea) { width: 100%; min-width: 0; margin-top: .25rem; }
+.part-supplier-editor textarea { display: block; resize: vertical; }
+.part-supplier-wide { grid-column: 1 / -1; }
+.part-supplier-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .5rem; margin-top: 1rem; }
+#part-supplier-directory [role="status"]:empty { display: none; }
 .part-contact-details {
     display: grid;
     grid-template-columns: max-content minmax(0, 1fr);

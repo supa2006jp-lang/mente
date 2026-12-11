@@ -5380,6 +5380,115 @@ test('part stock arrows move by one piece or gram and saved deltas count on the 
     assert.deepEqual(boundary, [{ unit: 'g', in: 2, out: 1 }, { unit: '個', in: 1, out: 0 }]);
 });
 
+test('supplier directory edits, adds and clears contact details and keeps linked parts in their department', async t => {
+    const { page, run, seed } = await openMaintenanceLedgerFixture(t);
+    await seed({
+        partSuppliers: [{ id: 'first', name: '試験商事', contact: '担当甲', current: '〇', phone: '0120-0000',
+            email: 'old@example.invalid', extra: '補足', legacyField: '保管値' },
+            { id: 'second', name: '試験商事', contact: '担当乙' }],
+        partsMaster: [
+            { name: '試験リング', model: 'A', supplier: '試験商事', supplierContactId: 'first', stock: 7 },
+            { name: '試験リング', model: 'B', supplier: '試験商事', supplierContactId: 'second' },
+            { name: '試験弁', model: 'C', supplier: '試験商事' }
+        ]
+    });
+    await run(async () => {
+        await store.runAtomicSaveBatch(() => {
+            store.data.departments.push({ id: 'vendor-other', name: '別部署' });
+            store.data.deptData['vendor-other'] = structuredClone(store.activeData);
+        });
+    });
+    const open = () => run(() => {
+        app.switchView('analysis');
+        document.querySelector('[onclick="app.openPartSupplierDirectory()"]').click();
+    });
+    const press = (label, values = {}) => run((label, values) => {
+        const directory = document.getElementById('part-supplier-directory');
+        for (const [key, value] of Object.entries(values)) directory.querySelector('form').elements.namedItem(key).value = value;
+        [...directory.querySelectorAll('button')].find(button => button.textContent === label).click();
+    }, label, values);
+    const waitMessage = message => page.waitFor("document.querySelector('#part-supplier-directory [role=status]')?.textContent.includes(" + JSON.stringify(message) + ')', message);
+    await open();
+    await run(() => {
+        const select = document.querySelector('#part-supplier-directory select');
+        select.value = 'first'; select.dispatchEvent(new Event('change'));
+    });
+    await press('連絡先を編集');
+    await page.send('Emulation.setDeviceMetricsOverride', { width: 375, height: 800, deviceScaleFactor: 1, mobile: true });
+    assert.equal(await run(() => {
+        const dialog = document.getElementById('part-supplier-directory');
+        return dialog.scrollWidth <= dialog.clientWidth + 1 && dialog.getBoundingClientRect().right <= innerWidth + 1;
+    }), true);
+    await press('保存', { name: '新試験商事', contact: '担当丙', phone: '', mobile: '000-1234', email: 'new@example.invalid',
+        fax: '000-5678', purpose: '部品発注', extra: '午前中\n受付' });
+    await waitMessage('保存しました');
+    assert.deepEqual(await run(() => {
+        const contact = store.activeData.partSuppliers.find(c => c.id === 'first');
+        const other = store.data.deptData['vendor-other'];
+        return [contact.current, contact.phone, contact.legacyField, contact.extra, store.activeData.partsMaster.map(p => p.supplier),
+            other.partSuppliers[0].contact, other.partsMaster[0].supplier, document.querySelector('#part-supplier-directory select').value];
+    }), ['〇', '', '保管値', '午前中\n受付', ['新試験商事', '試験商事', '試験商事'], '担当甲', '試験商事', 'first']);
+    await press('新規登録');
+    await press('保存', { name: '新試験商事', contact: '担当丙' });
+    await waitMessage('既に登録');
+    await press('保存', { contact: '担当丁' });
+    await waitMessage('保存しました');
+    const created = await run(() => document.querySelector('#part-supplier-directory select').value);
+    assert.ok(created && !['first', 'second'].includes(created));
+    await press('連絡先を編集');
+    await press('キャンセル', { name: '取り消す社名' });
+    assert.equal(await run(id => store.activeData.partSuppliers.find(c => c.id === id).name, created), '新試験商事');
+    await reloadApp(page, 'edited supplier and linked part persist');
+    const result = await run(async () => {
+        app.switchView('analysis'); await app.renderAnalysis();
+        const savedPart = store.getPartMaster('試験リング', 'A');
+        const editButton = [...document.querySelectorAll('#analysis-container button[title="マスター情報を編集"]')].find(button =>
+            button.dataset.partName === savedPart.name && button.dataset.partModel === savedPart.model);
+        const card = editButton.closest('.card');
+        const details = card.querySelector('.part-supplier-disclosure').textContent;
+        editButton.click();
+        return [details, document.getElementById('pm-supplier-contact').value, document.getElementById('pm-supplier').value,
+            document.getElementById('pm-contact-details').textContent, store.activeData.partSuppliers.length, store.activeData.partStockMovements.length];
+    });
+    assert.match(result[0], /new@example\.invalid/);
+    assert.equal(result[1], 'first'); assert.equal(result[2], '新試験商事');
+    assert.match(result[3], /000-1234/); assert.match(result[3], /部品発注/);
+    assert.deepEqual(result.slice(4), [3, 0]);
+    await run(() => app.closeModal());
+    await open();
+    await run(() => {
+        const select = document.querySelector('#part-supplier-directory select');
+        select.value = 'first'; select.dispatchEvent(new Event('change'));
+    });
+    await press('連絡先を編集');
+    await run(async () => { await store.runAtomicSaveBatch(() => { store.activeData.partSuppliers.find(c => c.id === 'first').phone = '更新された電話'; }); });
+    await press('保存', { name: '古い編集' });
+    await waitMessage('最新の内容');
+    assert.deepEqual(await run(() => [store.activeData.partSuppliers.find(c => c.id === 'first').phone, store.activeData.partsMaster[0].supplier]),
+        ['更新された電話', '新試験商事']);
+    await press('キャンセル');
+    await press('連絡先を編集');
+    await run(() => {
+        window.originalSupplierWrite = store.writeSaveSnapshot;
+        store.writeSaveSnapshot = async () => { throw Error('テスト保存失敗'); };
+    });
+    await press('保存', { name: '再試行商事' });
+    await waitMessage('テスト保存失敗');
+    assert.deepEqual(await run(() => {
+        store.writeSaveSnapshot = window.originalSupplierWrite;
+        return [store.activeData.partSuppliers.find(c => c.id === 'first').name, store.activeData.partsMaster[0].supplier,
+            document.querySelector('#part-supplier-directory input[name=name]').value];
+    }), ['新試験商事', '新試験商事', '再試行商事']);
+    await press('保存');
+    await waitMessage('保存しました');
+    assert.equal(await run(() => store.activeData.partsMaster[0].supplier), '再試行商事');
+    await press('連絡先を編集');
+    await run(async () => { await store.runAtomicSaveBatch(() => { store.data.currentDepartmentId = 'vendor-other'; }); });
+    await press('保存', { name: '部署違い' });
+    await waitMessage('部署が変わりました');
+    assert.equal(await run(() => store.activeData.partSuppliers[0].name), '試験商事');
+});
+
 test('maintenance ledger: equipment defaults, backup scope, report inputs and effective schedules', { timeout: 120000 }, async t => {
     const { page, run, seed } = await openMaintenanceLedgerFixture(t);
     const report = { machineId: 'm', lineNo: '2', machineCategory: '搬送', category: 'machine',

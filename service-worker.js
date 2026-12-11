@@ -1,5 +1,5 @@
 // The app shell is safe to cache. User records stay in IndexedDB/localStorage.
-const APP_BUILD = '20261212-maintenance74';
+const APP_BUILD = '20261212-maintenance75';
 const CACHE_NAME = 'maintenance-next-static-' + APP_BUILD;
 const CACHE_PREFIX = 'maintenance-next-static-';
 const SHELL_FILES = [
@@ -16,7 +16,7 @@ const SHELL_FILES = [
     './assets/vendor/fontsource/inter/5.2.6/index.css',
     './assets/vendor/fontsource/noto-sans-jp/5.2.6/index.css',
     './all.min.css?v=6.5.1-embedded3',
-    './style.css?v=20261212-maintenance74',
+    './style.css?v=20261212-maintenance75',
     './assets/vendor/chart.js/4.6.1/chart.umd.min.js',
     './assets/vendor/chartjs-plugin-datalabels/2.2.0/chartjs-plugin-datalabels.min.js',
     './assets/vendor/kuromoji/0.1.2/kuromoji.js',
@@ -45,7 +45,7 @@ const SHELL_FILES = [
     './app-hard-delete.js?v=20261205-maintenance59',
     './app-persistence.js?v=20261212-maintenance74',
     './app-csv.js?v=20261206-maintenance67',
-    './app-parts-catalog.js?v=20261211-maintenance73',
+    './app-parts-catalog.js?v=20261212-maintenance75',
     './app-import-input.js?v=20261205-maintenance61',
     './app-import-undo.js?v=20261206-maintenance65',
     './app-import-review.js?v=20261206-maintenance67',

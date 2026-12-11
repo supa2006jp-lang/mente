@@ -6,7 +6,10 @@
     const supplierColumns = { name: ['業者名', '会社名'], current: ['現担当'], contact: ['担当', '担当者'], email: ['アドレス', 'メールアドレス'],
         mobile: ['携帯', '携帯電話'], phone: ['電話', '電話番号'], purpose: ['要件'], fax: ['FAX'], extra: ['補足'] };
     const contactLabels = { contact: '担当者', current: '現担当', email: 'メール', mobile: '携帯', phone: '電話', fax: 'FAX', purpose: '要件', extra: '補足' };
+    const directoryLabels = { name: '業者名', ...contactLabels };
     const clean = value => String(value ?? '').trim();
+    const isCurrent = value => /^[○〇◯✓✔]$/u.test(clean(value));
+    const newContactId = () => globalThis.crypto?.randomUUID?.() || 'supplier-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
     const normalized = value => clean(value).normalize('NFKC').toLowerCase().replace(/\s+/g, '');
     const companyKey = value => normalized(value).replace(/^(?:株式会社|有限会社|\(株\)|\(有\))|(?:株式会社|有限会社|\(株\)|\(有\))$/gu, '');
     const contactKey = row => JSON.stringify([normalized(row.name), row.contact ? ['担当', normalized(row.contact)]
@@ -80,7 +83,7 @@
     function matchContact(contacts, supplier) {
         const same = contacts.filter(row => companyKey(row.name) === companyKey(supplier));
         if (same.length === 1) return same[0];
-        const current = same.filter(row => /^[○〇◯✓✔]$/u.test(clean(row.current)));
+        const current = same.filter(row => isCurrent(row.current));
         return current.length === 1 ? current[0] : null;
     }
 
@@ -93,7 +96,7 @@
                 const key = contactKey(source), saved = byKey.get(key);
                 if (saved) Object.assign(saved, source);
                 else {
-                    const contact = { ...source, id: crypto.randomUUID() };
+                    const contact = { ...source, id: newContactId() };
                     contacts.push(contact);
                     byKey.set(key, contact);
                 }
@@ -141,7 +144,7 @@
     }
 
     function contactLabel(contact) {
-        return [contact.name, contact.contact || contact.phone || contact.email, contact.current && '現担当'].filter(Boolean).join('　');
+        return [contact.name, contact.contact || contact.phone || contact.email, isCurrent(contact.current) ? '現担当' : contact.current].filter(Boolean).join('　');
     }
 
     P.appendPartSupplierDetails = function (card, contact) {
@@ -152,9 +155,10 @@
     };
 
     function fillSupplierSelect(select, contacts) {
-        const sorted = [...contacts].sort((a, b) => a.name.localeCompare(b.name, 'ja') || Number(!!b.current) - Number(!!a.current)
+        const sorted = [...contacts].sort((a, b) => clean(a.name).localeCompare(clean(b.name), 'ja') || Number(isCurrent(b.current)) - Number(isCurrent(a.current))
             || clean(a.contact).localeCompare(clean(b.contact), 'ja'));
-        for (const contact of sorted) select.add(new Option(contactLabel(contact), contact.id));
+        for (const contact of sorted) select.add(new Option(contactLabel(contact), contact.id ?? ''));
+        return sorted;
     }
 
     P.setupPartSupplierSelect = function (master) {
@@ -163,8 +167,8 @@
         const details = document.getElementById('pm-contact-details');
         const contacts = store.activeData.partSuppliers || [];
         fillSupplierSelect(select, contacts);
-        select.value = master?.supplierContactId || '';
-        const selected = () => contacts.find(contact => contact.id === select.value);
+        select.value = master?.supplierContactId ?? '';
+        const selected = () => select.value && contacts.find(contact => String(contact.id) === select.value);
         showContact(details, selected());
         select.addEventListener('change', () => {
             const contact = selected();
@@ -196,20 +200,131 @@
         return { dialog, close };
     }
 
+    function saveDirectoryContact(departmentId, original, values) {
+        if (!values.name) throw Error('業者名を入力してください。');
+        return store.runAtomicSaveBatch(() => {
+            if (store.data.currentDepartmentId !== departmentId) throw Error('部署が変わりました。元の部署で業者一覧を開き直してください。');
+            const contacts = store.activeData.partSuppliers ||= [];
+            let saved;
+            if (original) {
+                const matches = contacts.filter(row => original.id == null || original.id === ''
+                    ? contactKey(row) === contactKey(original) : String(row.id) === String(original.id));
+                saved = matches[0];
+                if (matches.length !== 1 || Object.keys(directoryLabels).some(key => clean(saved[key]) !== clean(original[key]))) {
+                    throw Error('連絡先が変更されています。一覧に戻り、最新の内容から編集してください。');
+                }
+            }
+            const key = contactKey(values);
+            if ((!saved || key !== contactKey(saved)) && contacts.some(row => row !== saved && contactKey(row) === key)) {
+                throw Error('同じ業者・担当者または窓口の連絡先が既に登録されています。');
+            }
+            if (!saved) {
+                saved = { id: newContactId() };
+                contacts.push(saved);
+            } else if (saved.id == null || saved.id === '') {
+                saved.id = newContactId();
+            } else if (saved.name !== values.name) {
+                for (const part of store.activeData.partsMaster || []) {
+                    if (part.supplierContactId != null && String(part.supplierContactId) === String(saved.id)) part.supplier = values.name;
+                }
+            }
+            Object.assign(saved, values);
+            return saved.id;
+        });
+    }
+
     P.openPartSupplierDirectory = function () {
         const view = openDialog('part-supplier-directory', '業者一覧');
         if (!view) return;
-        const { dialog } = view, contacts = store.activeData.partSuppliers || [];
-        if (contacts.length) {
-            node('p', dialog, `登録済みの連絡先　${contacts.length}件`);
-            const select = node('select', dialog);
-            select.setAttribute('aria-label', '業者・担当者');
-            fillSupplierSelect(select, contacts);
-            const details = node('div', dialog);
-            const render = () => showContact(details, contacts.find(row => row.id === select.value));
-            select.onchange = render;
-            render();
-        } else node('p', dialog, '「Excel取込」から業者一覧を取り込んでください。');
+        const { dialog, close } = view, departmentId = store.data.currentDepartmentId;
+        const content = node('div', dialog);
+        const status = node('p', dialog);
+        status.setAttribute('role', 'status');
+        let saving = false;
+        dialog.oncancel = event => { if (saving) event.preventDefault(); };
+        const action = (parent, label, handler) => {
+            const button = node('button', parent, label);
+            button.type = 'button';
+            button.className = 'secondary-btn';
+            button.onclick = handler;
+            return button;
+        };
+        const showList = (selectedId, message = '') => {
+            content.replaceChildren();
+            status.textContent = message;
+            if (store.data.currentDepartmentId !== departmentId) {
+                status.textContent = '部署が変わりました。業者一覧を開き直してください。';
+                return;
+            }
+            const contacts = store.activeData.partSuppliers || [];
+            let selected;
+            node('p', content, contacts.length ? `登録済みの連絡先　${contacts.length}件` : '登録された連絡先はありません。');
+            if (contacts.length) {
+                const select = node('select', node('label', content, '業者・担当者'));
+                const sorted = fillSupplierSelect(select, contacts);
+                if (selectedId != null && sorted.some(row => String(row.id) === String(selectedId))) select.value = String(selectedId);
+                const details = node('div', content);
+                select.onchange = () => {
+                    selected = sorted[select.selectedIndex];
+                    showContact(details, selected);
+                };
+                select.onchange();
+            }
+            const actions = node('div', content);
+            actions.className = 'part-supplier-actions';
+            if (selected) action(actions, '連絡先を編集', () => showEditor(selected)).className = 'primary-btn';
+            action(actions, '新規登録', () => showEditor(null));
+        };
+        const showEditor = contact => {
+            const original = contact && { ...contact };
+            content.replaceChildren();
+            status.textContent = '';
+            const form = node('form', content);
+            const fields = node('fieldset', form);
+            fields.className = 'part-supplier-editor';
+            node('legend', fields, contact ? '連絡先を編集' : '連絡先を新規登録');
+            const grid = node('div', fields);
+            grid.className = 'part-catalog-fields';
+            for (const [key, label] of Object.entries(directoryLabels)) {
+                const wrap = node('label', grid, key === 'name' ? label + '（必須）' : label);
+                const value = clean(contact?.[key]);
+                const multiline = key === 'purpose' || key === 'extra';
+                const input = node(key === 'current' ? 'select' : multiline ? 'textarea' : 'input', wrap);
+                input.name = key;
+                if (key === 'current') {
+                    input.add(new Option('指定なし', ''));
+                    input.add(new Option('現担当', isCurrent(value) ? value : '○'));
+                    if (value && !isCurrent(value)) input.add(new Option(value, value));
+                }
+                if (multiline) { input.rows = 2; wrap.className = 'part-supplier-wide'; }
+                if (key === 'email') input.inputMode = 'email';
+                if (['phone', 'fax', 'mobile'].includes(key)) input.inputMode = 'tel';
+                input.required = key === 'name';
+                input.value = value;
+            }
+            const actions = node('div', fields);
+            actions.className = 'part-supplier-actions';
+            action(actions, 'キャンセル', () => showList(original?.id));
+            const save = node('button', actions, '保存');
+            save.type = 'submit';
+            save.className = 'primary-btn';
+            form.onsubmit = async event => {
+                event.preventDefault();
+                if (saving) return;
+                const values = Object.fromEntries([...new FormData(form)].map(([key, value]) => [key, clean(value)]));
+                saving = fields.disabled = close.disabled = true;
+                status.textContent = '保存中…';
+                try {
+                    const id = await saveDirectoryContact(departmentId, original, values);
+                    showList(id, '連絡先を保存しました。');
+                    if (this.currentView === 'analysis') this.renderAnalysis();
+                    content.querySelector('select')?.focus();
+                } catch (error) { status.textContent = error.message || '連絡先を保存できませんでした。'; }
+                finally { saving = fields.disabled = close.disabled = false; }
+            };
+            form.elements.namedItem('name').focus();
+        };
+        showList();
         dialog.showModal();
     };
 
