@@ -83,7 +83,7 @@
     loadPhotos.ready = () => photoFeaturesReady;
     loadNotebookAndPhotos.ready = () => loaded.notebook && photoFeaturesReady;
     loadPhotoEffects.ready = () => loaded.notebook && photoFeaturesReady && loaded.camera && loaded.reveal && loaded.avatar;
-    window.maintenanceLazyFeatures = { loadNotebook, loadPhotos, loadPhotoEffects };
+    window.maintenanceLazyFeatures = { loadNotebook, loadPhotos, loadPhotoEffects, loadZip: () => loadScript('photoExport') };
 
     let photoManagerNotebookEntrypointsWrapped = false;
     function wrapPhotoManagerNotebookEntrypoints() {

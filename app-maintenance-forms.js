@@ -3298,7 +3298,42 @@
         return half.toLowerCase().trim();
     }
 
+    confirmPartEditorExit(proceed, allowSave = true) {
+        if (this._modalSaveInProgress || document.getElementById('part-leave-confirm')) return true;
+        const form = document.querySelector('#modal-container[data-modal-type="part-master"] #part-master-form');
+        if (!form || (!this.hasModalUnsavedChanges({ ignorePartIdentity: !allowSave }) && !form.pendingProfilePhoto)) return false;
+        const prompt = document.createElement('dialog');
+        prompt.className = 'part-catalog-dialog';
+        prompt.id = 'part-leave-confirm';
+        prompt.setAttribute('aria-labelledby', 'part-leave-title');
+        prompt.innerHTML = `
+            <h2 id="part-leave-title">未保存の部品情報があります</h2>
+            <p>${allowSave ? '変更を保存してから代替品を設定しますか？' : '入力内容を破棄して登録済みの部品を開きますか？'}</p>
+            <div class="part-supplier-actions">
+                <button type="button" class="secondary-btn" data-back>編集に戻る</button>
+                <button type="button" class="secondary-btn" data-discard>変更を破棄して進む</button>
+                ${allowSave ? '<button type="button" class="primary-btn" data-save>保存して進む</button>' : ''}
+            </div>`;
+        const version = this._modalSnapshotVersion;
+        prompt.onclose = async () => {
+            prompt.remove();
+            if (version !== this._modalSnapshotVersion || !form.isConnected) return;
+            if (prompt.returnValue === 'save') {
+                if (!await this.saveModalData('part-master')) return;
+            } else if (prompt.returnValue === 'discard') this.closeModal();
+            else return;
+            proceed();
+        };
+        prompt.querySelector('[data-back]').onclick = () => prompt.close();
+        prompt.querySelector('[data-discard]').onclick = () => prompt.close('discard');
+        if (allowSave) prompt.querySelector('[data-save]').onclick = () => prompt.close('save');
+        document.body.append(prompt);
+        prompt.showModal();
+        return true;
+    }
+
     openSubstituteModal(oldName, oldModel) {
+        if (this.confirmPartEditorExit(() => this.openSubstituteModal(oldName, oldModel))) return;
         const source = store.getPartMaster(oldName, oldModel);
         const e = value => this.escapeHtml(String(value ?? ''));
         const stock = Number(source?.stock) || 0;
@@ -3514,11 +3549,11 @@
                         </div>
                         <div class="form-group">
                             <label style="font-weight:800; color:#c2410c;" for="pm-stock"><i class="fa-solid fa-boxes-stacked"></i> 現在庫数</label>
-                            <input type="number" id="pm-stock" value="${master?.stock || 0}" data-original-stock="${Number(master?.stock || 0)}" step="1" style="border-color:#fdba74; font-size:1.1rem; font-weight:900;">
+                            <input type="number" id="pm-stock" value="${master?.stock || 0}" data-original-stock="${Number(master?.stock || 0)}" step="1" required placeholder="在庫なしは0" style="border-color:#fdba74; font-size:1.1rem; font-weight:900;">
                         </div>
                         <div class="form-group">
                             <label style="font-weight:800; color:#c2410c;" for="pm-min-stock"><i class="fa-solid fa-bell"></i> 発注アラート閾値</label>
-                            <input type="number" id="pm-min-stock" value="${master?.minStock || 0}" step="0.001" placeholder="0以下で無効" style="border-color:#fdba74;">
+                            <input type="number" id="pm-min-stock" value="${master?.minStock || 0}" step="0.001" required placeholder="0以下で無効" style="border-color:#fdba74;">
                             <p style="font-size:0.65rem; color:#9a3412; margin-top:4px;">${MaintenanceStore.partReorderReplacement(storedMaster) ? '発注アラートは新型番で管理しています。' : '在庫がこの値以下になると発注アラートが出ます。'}</p>
                         </div>
                     </div>
@@ -3716,7 +3751,9 @@
                 }
                 notice.querySelector('button').onclick = () => {
                     const existing = this.checkPartRegistration();
-                    if (existing) this.openPartMasterModal(existing.name, existing.model || '');
+                    if (!existing) return;
+                    const openExisting = () => this.openPartMasterModal(existing.name, existing.model || '');
+                    if (!this.confirmPartEditorExit(openExisting, false)) openExisting();
                 };
                 this.checkPartRegistration();
             }
@@ -4391,6 +4428,7 @@
                     .map(option => option.value).join('\u001f');
                 else value = field.value;
                 return {
+                    id: field.id,
                     key: `${field.tagName || ''}|${inputType}|${field.id || ''}|${field.name || ''}`,
                     value
                 };
@@ -4405,7 +4443,7 @@
         return { type, fields, photos };
     }
 
-    hasModalUnsavedChanges() {
+    hasModalUnsavedChanges({ ignorePartIdentity = false } = {}) {
         const initial = this._modalInitialState;
         const container = document.getElementById('modal-container');
         if (container?.dataset.modalType === 'history-csv-builder') {
@@ -4416,6 +4454,7 @@
         const current = this.captureModalEditableState(initial.type, container);
         if (!current || current.fields.length !== initial.fields.length || current.photos.length !== initial.photos.length) return true;
         for (let i = 0; i < current.fields.length; i++) {
+            if (ignorePartIdentity && ['pm-name', 'pm-model'].includes(current.fields[i].id)) continue;
             if (current.fields[i].key !== initial.fields[i].key || current.fields[i].value !== initial.fields[i].value) return true;
         }
         for (let i = 0; i < current.photos.length; i++) {
@@ -5078,10 +5117,10 @@
                     stock: Number(select.dataset.stock), mode: select.value }));
 
             const stockField = document.getElementById('pm-stock');
-            const stock = Number(stockField?.value || 0);
+            const stock = Number(stockField.value);
             const originalStock = Number(stockField?.dataset?.originalStock ?? existingPartMaster?.stock ?? 0);
             const stockEdited = stock !== originalStock;
-            const minStock = document.getElementById('pm-min-stock')?.value || 0;
+            const minStock = document.getElementById('pm-min-stock').value;
             const unit = document.getElementById('pm-unit')?.value || '個';
 
             let deletedAliasCount = 0;
@@ -5138,6 +5177,7 @@
             this.closeModal();
             if (this.currentView === 'dashboard') this.renderDashboard();
             else this.renderAnalysis();
+            return true;
         } else if (type === 'substitute') {
             const oldName = document.getElementById('sub-old-name').value;
             const oldModel = document.getElementById('sub-old-model').value;

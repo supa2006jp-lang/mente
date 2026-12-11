@@ -1,5 +1,5 @@
 // The app shell is safe to cache. User records stay in IndexedDB/localStorage.
-const APP_BUILD = '20261212-maintenance76';
+const APP_BUILD = '20261212-maintenance77';
 const CACHE_NAME = 'maintenance-next-static-' + APP_BUILD;
 const CACHE_PREFIX = 'maintenance-next-static-';
 const SHELL_FILES = [
@@ -16,7 +16,7 @@ const SHELL_FILES = [
     './assets/vendor/fontsource/inter/5.2.6/index.css',
     './assets/vendor/fontsource/noto-sans-jp/5.2.6/index.css',
     './all.min.css?v=6.5.1-embedded3',
-    './style.css?v=20261212-maintenance76',
+    './style.css?v=20261212-maintenance77',
     './assets/vendor/chart.js/4.6.1/chart.umd.min.js',
     './assets/vendor/chartjs-plugin-datalabels/2.2.0/chartjs-plugin-datalabels.min.js',
     './assets/vendor/kuromoji/0.1.2/kuromoji.js',
@@ -33,9 +33,9 @@ const SHELL_FILES = [
     './app-calendar-support.js?v=20261206-maintenance62',
     './app-departments.js?v=20261205-maintenance59',
     './app-machines.js?v=20261206-maintenance66',
-    './app-maintenance-forms.js?v=20261212-maintenance76',
+    './app-maintenance-forms.js?v=20261212-maintenance77',
     './app-history.js?v=20261206-maintenance67',
-    './app-analysis-dashboard.js?v=20261212-maintenance76',
+    './app-analysis-dashboard.js?v=20261212-maintenance77',
     './app-ranking-guides.js?v=20261206-maintenance67',
     './app-tips.js?v=20261115-five1',
     './app-skills.js?v=20261211-maintenance72',
@@ -45,7 +45,7 @@ const SHELL_FILES = [
     './app-hard-delete.js?v=20261205-maintenance59',
     './app-persistence.js?v=20261212-maintenance74',
     './app-csv.js?v=20261206-maintenance67',
-    './app-parts-catalog.js?v=20261212-maintenance76',
+    './app-parts-catalog.js?v=20261212-maintenance77',
     './app-import-input.js?v=20261205-maintenance61',
     './app-import-undo.js?v=20261206-maintenance65',
     './app-import-review.js?v=20261206-maintenance67',
@@ -55,7 +55,7 @@ const SHELL_FILES = [
     './app-dom-actions.js',
     './app-edit-safety.js?v=20261206-maintenance67',
     './app-image-edit-workspace.js?v=20261206-maintenance70',
-    './app-boot.js?v=20261212-maintenance76',
+    './app-boot.js?v=20261212-maintenance77',
     './app-shift-notebook-core.js?v=20261212-maintenance74',
     './app-photo-manager.js?v=20261206-maintenance65',
     './app-shift-photo-camera.js?v=20260906-avatar-stage72',

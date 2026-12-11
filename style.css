@@ -37981,10 +37981,21 @@ button.shift-photo-compare-animation-symbol-badge.dragging {
 .part-catalog-dialog input, .part-catalog-dialog select { display: block; margin-top: .4rem; max-width: 100%; }
 .part-catalog-dialog :is(h3, summary) { font-size: 1rem; }
 .part-catalog-dialog summary { cursor: pointer; overflow-wrap: anywhere; }
-.part-contact-review { border-top: 1px solid var(--border); padding: .65rem 0; }
-.part-contact-review label:has(input[type="checkbox"]) { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: .5rem; }
-.part-contact-review input[type="checkbox"] { align-self: center; margin: 0; }
-.part-contact-review label span { grid-column: 2; overflow-wrap: anywhere; white-space: pre-wrap; }
+#part-catalog-import { width: min(42rem, calc(100% - 2rem)); }
+#part-catalog-import h3 { margin: 1.2rem 0 .6rem; }
+#part-catalog-import details { border-top: 1px solid var(--border); padding: .65rem 0; }
+#part-catalog-import label:has(input[type="checkbox"]) { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: .5rem; }
+#part-catalog-import input[type="checkbox"] { align-self: center; margin: 0; width: 1.1rem; height: 1.1rem; }
+#part-catalog-import label span { grid-column: 2; overflow-wrap: anywhere; white-space: pre-wrap; }
+.part-review-notice { padding: .85rem; margin: .75rem 0; background: #fffbeb; border: 1px solid #fcd58a; border-radius: .6rem; color: #713f12; overflow-wrap: anywhere; }
+.part-review-notice button { display: block; max-width: 100%; margin-top: .4rem; white-space: normal; overflow-wrap: anywhere; text-align: left; }
+.part-review-notice select { width: 100%; min-width: 0; }
+#modal-container[data-modal-type="low-stock-parts"] { width: min(62rem, 96vw); max-width: 96vw; }
+.part-order-group + .part-order-group { margin-top: 1.4rem; }
+.part-order-group h4 { margin-bottom: .5rem; overflow-wrap: anywhere; }
+.part-order-table { overflow-x: auto; }
+.part-order-table :is(th, td) { white-space: nowrap; }
+.part-order-table button { white-space: normal; overflow-wrap: anywhere; max-width: 19rem; min-width: 8rem; text-align: left; }
 #part-supplier-directory section ul { display: grid; gap: .4rem; padding: 0; list-style: none; }
 #part-supplier-directory section button { max-width: 100%; text-align: start; overflow-wrap: anywhere; white-space: normal; }
 .part-catalog-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: .75rem; }

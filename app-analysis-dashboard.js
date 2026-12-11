@@ -820,26 +820,41 @@
 
     openLowStockParts() {
         const parts = store.getLowStockParts();
-        this.openModal('low-stock-parts', `在庫不足の部品（${parts.length}件）`, () => {
+        const groups = this.getPartOrderGroups(parts);
+        this.openModal('low-stock-parts', `発注リスト（在庫不足 ${parts.length}件）`, () => {
             const content = document.getElementById('modal-content');
-            content.innerHTML = parts.length ? `
-                <div class="part-stock-ledger-table-wrap">
-                    <table class="data-table">
-                        <thead><tr><th scope="col">部品名・型番</th><th scope="col">現在庫</th><th scope="col">下限数</th></tr></thead>
-                        <tbody>${parts.map((part, index) => {
-                            const unit = this.escapeHtml(part.unit || '個');
-                            return `<tr><td><button type="button" class="secondary-btn" data-stock-part="${index}">${this.escapeHtml(part.name)}${part.model ? ' [' + this.escapeHtml(part.model) + ']' : ''}</button></td>
-                                <td>${this.escapeHtml(part.stock ?? 0)} ${unit}</td><td>${this.escapeHtml(part.minStock)} ${unit}</td></tr>`;
-                        }).join('')}</tbody>
-                    </table>
-                </div>` : '<p>現在、在庫不足の部品はありません。</p>';
+            const esc = value => this.escapeHtml(String(value));
+            content.innerHTML = groups.length ? groups.map(group => `
+                <section class="part-order-group">
+                    <h4>${esc(group.supplier)}（${group.rows.length}件）</h4>
+                    <div class="part-order-table" tabindex="0" role="region" aria-label="${esc(group.supplier)}の発注リスト">
+                        <table class="data-table">
+                            <thead><tr><th scope="col">部品名・型番</th><th scope="col">現在庫</th><th scope="col">下限数</th>
+                                <th scope="col">棚番</th><th scope="col">担当者</th><th scope="col">電話番号</th></tr></thead>
+                            <tbody>${group.rows.map(row => `<tr>
+                                <td><button type="button" class="secondary-btn" data-stock-part="${row.index}">${esc(row.name)}${row.model ? ' [' + esc(row.model) + ']' : ''}</button></td>
+                                <td>${esc(row.stock)} ${esc(row.unit)}</td><td>${esc(row.minStock)} ${esc(row.unit)}</td>
+                                <td>${esc(row.shelf || '—')}</td><td>${esc(row.contact || '—')}</td><td>${esc(row.phone || '—')}</td>
+                            </tr>`).join('')}</tbody>
+                        </table>
+                    </div>
+                </section>`).join('') : '<p>現在、在庫不足の部品はありません。</p>';
             for (const button of content.querySelectorAll('[data-stock-part]')) {
                 const part = parts[Number(button.dataset.stockPart)];
                 button.onclick = () => this.openPartMasterModal(part.name, part.model || '');
             }
-            document.getElementById('modal-save-btn').remove();
             document.querySelector('#modal-container .modal-footer .secondary-btn').textContent = '閉じる';
         });
+        const download = document.getElementById('modal-save-btn');
+        if (!parts.length) { download.remove(); return; }
+        download.textContent = 'Excel出力';
+        download.onclick = async () => {
+            if (download.disabled) return;
+            download.disabled = true;
+            try { await this.exportPartOrderWorkbook(groups); }
+            catch (error) { this.showToast('発注リストの出力に失敗しました。' + error.message, 'error'); }
+            finally { download.disabled = false; }
+        };
     }
 
     updateSidebarCurrentShiftLink() {
