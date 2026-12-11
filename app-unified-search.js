@@ -368,26 +368,20 @@
             }
         }
         const retired = store.getRetiredPartFilter();
-        const suppliers = new Map((data.partSuppliers || []).map(contact => [contact.id, contact.name]));
+        const suppliers = new Map((data.partSuppliers || []).filter(contact => contact.id != null && contact.id !== '').map(contact => [String(contact.id), contact.name]));
         const results = [];
         for (const [key, { name, model, master }] of parts) {
             if (retired(name, model)) continue;
-            const supplier = [...new Set([master?.supplier, suppliers.get(master?.supplierContactId)].filter(Boolean))].join(' / ');
-            const aliases = Array.isArray(master?.seeds) ? master.seeds : [];
-            const fields = Object.entries({
-                部品名: name, 型番: model, メーカー: master?.manufacturer, 使用箇所: master?.useLocation,
-                仕入先: supplier, 棚番: master?.shelf, 備考: master?.remarks,
-                別名: aliases.map(seed => [seed?.name, seed?.model].filter(Boolean).join(' ')).join(' / ')
-            }).filter(([, value]) => value).map(([label, value]) => ({ label, value, text: MaintenanceStore.normalizePartText(value) }));
-            if (!terms.every(term => fields.some(field => field.text.includes(term)))) continue;
-            const hits = fields.filter(field => terms.some(term => field.text.includes(term)));
+            const supplier = suppliers.get(String(master?.supplierContactId ?? ''));
+            const hits = MaintenanceStore.matchPartSearchFields({ name, model, master }, terms, supplier);
+            if (!hits) continue;
             const details = hits.filter(field => field.label !== '部品名' && field.label !== '型番');
             results.push({
                 type: 'part', typeLabel: '部品', resultKey: 'part:' + key, name, model,
                 departmentId: store.data.currentDepartmentId,
                 title: model ? `${name} ［${model}］` : name,
                 snippet: this.getUnifiedSearchSnippet(details.map(field => field.label + '：' + field.value).join(' / ')
-                    || [master?.manufacturer, master?.useLocation, supplier].filter(Boolean).join(' / '), query),
+                    || [master?.manufacturer, master?.useLocation, master?.supplier || supplier].filter(Boolean).join(' / '), query),
                 matchLabels: hits.map(field => field.label)
             });
         }

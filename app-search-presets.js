@@ -187,6 +187,7 @@
         const view = document.querySelector('.search-bar'), all = document.querySelector('.notebook-search-bar');
         if (view) view.hidden = scope === 'all';
         if (all) all.hidden = scope !== 'all';
+        if (this.currentView === 'analysis') this.renderAnalysis();
         this.refreshNamedSearchOptions();
         this.refreshSearchConditionSummary();
     };

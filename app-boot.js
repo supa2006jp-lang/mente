@@ -1,7 +1,7 @@
 (function () {
     const featureSources = {
         fiveS: 'app-five-s-management.js?v=20261206-maintenance64',
-        search: 'app-unified-search.js?v=20261212-maintenance74',
+        search: 'app-unified-search.js?v=20261212-maintenance76',
         photoExport: 'app-photo-export.js?v=20261115-workspace6',
         notebook: 'app-shift-notebook-core.js?v=20261212-maintenance74',
         photos: 'app-photo-manager.js?v=20261206-maintenance65',

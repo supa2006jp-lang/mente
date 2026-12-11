@@ -82,36 +82,113 @@
 
     function matchContact(contacts, supplier) {
         const same = contacts.filter(row => companyKey(row.name) === companyKey(supplier));
+        return preferredContact(same);
+    }
+
+    function preferredContact(same) {
         if (same.length === 1) return same[0];
         const current = same.filter(row => isCurrent(row.current));
         return current.length === 1 ? current[0] : null;
     }
 
-    P.importPartsCatalog = function (catalog, departmentId) {
+    const phoneDigits = value => normalized(value).replace(/[^0-9]/g, '');
+    const directoryFields = Object.keys(directoryLabels);
+    function contactSnapshot(contact) {
+        return JSON.stringify([contact.id ?? '', ...directoryFields.map(key => clean(contact[key])), contact.catalogContactKeys || []]);
+    }
+
+    function prepareContactReview(sources, contacts) {
+        const originals = contacts.map(row => ({ ...row, catalogContactKeys: [...(row.catalogContactKeys || [])] }));
+        const rows = sources.map(source => {
+            const key = contactKey(source);
+            const exact = [], related = [];
+            originals.forEach((row, i) => {
+                if (contactKey(row) === key || row.catalogContactKeys.includes(key)) exact.push(i);
+                else if (companyKey(source.name) === companyKey(row.name)
+                    || ['email', 'contact'].some(k => source[k] && normalized(source[k]) === normalized(row[k]))
+                    || ['phone', 'mobile', 'fax'].some(k => phoneDigits(source[k]) && phoneDigits(source[k]) === phoneDigits(row[k]))) related.push(i);
+            });
+            const target = exact.length === 1 ? String(exact[0]) : originals.length ? 'skip' : 'new';
+            return { source, target, candidates: [...exact, ...related], fields: new Set() };
+        });
+        return { originals, rows };
+    }
+
+    function updateContactValues(saved, values) {
+        const previousKey = saved.name && contactKey(saved);
+        if (saved.id == null || saved.id === '') saved.id = newContactId();
+        else if (values.name && values.name !== saved.name) {
+            for (const part of store.activeData.partsMaster || []) {
+                if (part.supplierContactId != null && String(part.supplierContactId) === String(saved.id)) part.supplier = values.name;
+            }
+        }
+        Object.assign(saved, values);
+        if (previousKey && previousKey !== contactKey(saved)) saved.catalogContactKeys = [...new Set([...(saved.catalogContactKeys || []), previousKey])];
+    }
+
+    function applyContactReview(contacts, review) {
+        const summary = { added: 0, updated: 0, unchanged: 0, skipped: 0 };
+        const byCompany = new Map(), used = new Set();
+        if (review.rows.length && (contacts.length !== review.originals.length
+            || contacts.some((row, i) => contactSnapshot(row) !== contactSnapshot(review.originals[i])))) {
+            const error = Error('確認中に業者一覧が変更されました。最新の内容と比較してください。');
+            error.code = 'CONTACT_REVIEW_STALE';
+            throw error;
+        }
+        for (const { source, target, fields } of review.rows) {
+            const company = companyKey(source.name);
+            if (!byCompany.has(company)) byCompany.set(company, []);
+            if (target === 'skip') { summary.skipped++; continue; }
+            let saved;
+            if (target === 'new') {
+                if (contacts.some(row => contactKey(row) === contactKey(source))) {
+                    throw Error(`「${contactLabel(source)}」は登録済みです。既存の連絡先を選んでください。`);
+                }
+                saved = { ...source, id: newContactId() };
+                contacts.push(saved);
+                summary.added++;
+            } else {
+                saved = contacts[Number(target)];
+                if (!saved || used.has(saved)) throw Error('同じ連絡先が複数の行で選ばれています。取り込み先を確認してください。');
+                const values = Object.fromEntries([...fields].filter(key => directoryFields.includes(key) && Object.hasOwn(source, key))
+                    .map(key => [key, source[key]]));
+                const nextKey = contactKey({ ...saved, ...values });
+                if (nextKey !== contactKey(saved) && contacts.some(row => row !== saved && contactKey(row) === nextKey)) {
+                    throw Error(`「${contactLabel(source)}」と同じ連絡先が既にあります。更新する項目を確認してください。`);
+                }
+                const changed = Object.keys(values).some(key => clean(saved[key]) !== clean(values[key]));
+                updateContactValues(saved, values);
+                if (contactKey(source) !== contactKey(saved) && !(saved.catalogContactKeys || []).includes(contactKey(source))) {
+                    saved.catalogContactKeys = [...(saved.catalogContactKeys || []), contactKey(source)];
+                }
+                used.add(saved);
+                summary[changed ? 'updated' : 'unchanged']++;
+            }
+            byCompany.get(company).push(saved);
+        }
+        return { byCompany, summary };
+    }
+
+    P.importPartsCatalog = function (catalog, departmentId, review) {
         return store.runAtomicSaveBatch(() => {
             if (String(store.data.currentDepartmentId) !== String(departmentId)) throw Error('部署が変わりました。取り込み先の部署でExcelを選び直してください。');
             const contacts = store.activeData.partSuppliers ||= [];
-            const byKey = new Map(contacts.map(contact => [contactKey(contact), contact]));
-            for (const source of catalog.suppliers) {
-                const key = contactKey(source), saved = byKey.get(key);
-                if (saved) Object.assign(saved, source);
-                else {
-                    const contact = { ...source, id: newContactId() };
-                    contacts.push(contact);
-                    byKey.set(key, contact);
-                }
-            }
+            const { byCompany, summary } = applyContactReview(contacts, review || prepareContactReview(catalog.suppliers, contacts));
             const result = { added: 0, updated: 0, unchanged: 0, skipped: 0 };
             const retired = store.getRetiredPartFilter();
             for (const { name, model = '', ...fields } of catalog.parts) {
                 if (retired(name, model)) { result.skipped++; continue; }
                 const existing = store.getPartMaster(name, model);
                 if (fields.supplier) {
-                    const selected = existing?.supplierContactId && contacts.find(row => row.id === existing.supplierContactId);
-                    const keep = selected && companyKey(selected.name) === companyKey(fields.supplier);
-                    const contact = keep ? selected : matchContact(contacts, fields.supplier);
-                    if (keep && companyKey(existing.supplier) === companyKey(fields.supplier)) fields.supplier = existing.supplier;
-                    if (contact || existing?.supplierContactId) fields.supplierContactId = contact?.id || '';
+                    const selectedId = existing?.supplierContactId;
+                    const selected = selectedId != null && selectedId !== '' && contacts.find(row => String(row.id) === String(selectedId));
+                    const company = companyKey(fields.supplier);
+                    const reviewed = byCompany.get(company);
+                    const useDirectory = !reviewed || (reviewed.length && reviewed.every(row => companyKey(row.name) === company));
+                    const contact = selected || (useDirectory ? matchContact(contacts, fields.supplier) : preferredContact(reviewed));
+                    if (selected) fields.supplier = companyKey(existing.supplier) === companyKey(selected.name) ? existing.supplier : selected.name;
+                    else if (contact && companyKey(fields.supplier) !== companyKey(contact.name)) fields.supplier = contact.name;
+                    if (contact || selectedId != null && selectedId !== '') fields.supplierContactId = contact?.id ?? '';
                 }
                 if (existing && Object.entries(fields).every(([key, value]) => existing[key] === value)) { result.unchanged++; continue; }
                 if (!existing) {
@@ -127,7 +204,7 @@
                 store.updatePartMaster(existing?.name ?? name, existing?.model ?? model, fields);
                 result[existing ? 'updated' : 'added']++;
             }
-            return result;
+            return review ? { ...result, contacts: summary } : result;
         });
     };
 
@@ -221,27 +298,28 @@
             if (!saved) {
                 saved = { id: newContactId() };
                 contacts.push(saved);
-            } else if (saved.id == null || saved.id === '') {
-                saved.id = newContactId();
-            } else if (saved.name !== values.name) {
-                for (const part of store.activeData.partsMaster || []) {
-                    if (part.supplierContactId != null && String(part.supplierContactId) === String(saved.id)) part.supplier = values.name;
-                }
             }
-            Object.assign(saved, values);
+            updateContactValues(saved, values);
             return saved.id;
         });
     }
 
-    P.openPartSupplierDirectory = function () {
+    function contactMatches(contact, query) {
+        const terms = clean(query).normalize('NFKC').toLowerCase().split(/\s+/).filter(Boolean);
+        const fields = directoryFields.map(key => normalized(contact[key]));
+        const phones = [contact.phone, contact.mobile, contact.fax].map(phoneDigits);
+        return terms.every(term => fields.some(value => value.includes(term))
+            || (/^[+\d().‐‑‒–—―ー-]+$/u.test(term) && phoneDigits(term) && phones.some(number => number.includes(phoneDigits(term)))));
+    }
+
+    P.openPartSupplierDirectory = function ({ selectedId, query = '' } = {}) {
         const view = openDialog('part-supplier-directory', '業者一覧');
         if (!view) return;
         const { dialog, close } = view, departmentId = store.data.currentDepartmentId;
         const content = node('div', dialog);
         const status = node('p', dialog);
         status.setAttribute('role', 'status');
-        let saving = false;
-        dialog.oncancel = event => { if (saving) event.preventDefault(); };
+        let saving = false, isDirty = () => false, confirmation;
         const action = (parent, label, handler) => {
             const button = node('button', parent, label);
             button.type = 'button';
@@ -249,7 +327,41 @@
             button.onclick = handler;
             return button;
         };
-        const showList = (selectedId, message = '') => {
+        const requestLeave = proceed => {
+            if (saving || confirmation) return;
+            if (!isDirty()) { proceed(); return; }
+            const focus = document.activeElement;
+            const prompt = node('section', dialog);
+            prompt.setAttribute('role', 'alertdialog');
+            prompt.setAttribute('aria-labelledby', 'supplier-discard-title');
+            node('h2', prompt, '未保存の変更があります').id = 'supplier-discard-title';
+            node('p', prompt, '入力した変更を破棄しますか？');
+            const buttons = node('div', prompt);
+            buttons.className = 'part-supplier-actions';
+            const finish = discard => {
+                prompt.remove(); confirmation = null;
+                content.hidden = close.disabled = false;
+                if (discard) proceed();
+                else focus?.focus();
+            };
+            const keep = action(buttons, '編集に戻る', () => finish(false));
+            action(buttons, '変更を破棄する', () => finish(true));
+            confirmation = () => finish(false);
+            content.hidden = close.disabled = true;
+            keep.focus();
+        };
+        close.onclick = () => requestLeave(() => dialog.close());
+        const escape = event => {
+            event.preventDefault();
+            event.stopPropagation();
+            if (event.repeat) return;
+            if (confirmation) confirmation();
+            else requestLeave(() => dialog.close());
+        };
+        dialog.oncancel = escape;
+        dialog.onkeydown = event => { if (event.key === 'Escape') escape(event); };
+        const showList = (preferredId, message = '') => {
+            isDirty = () => false;
             content.replaceChildren();
             status.textContent = message;
             if (store.data.currentDepartmentId !== departmentId) {
@@ -258,21 +370,59 @@
             }
             const contacts = store.activeData.partSuppliers || [];
             let selected;
-            node('p', content, contacts.length ? `登録済みの連絡先　${contacts.length}件` : '登録された連絡先はありません。');
+            const actions = node('div');
+            actions.className = 'part-supplier-actions';
             if (contacts.length) {
+                const search = node('input', node('label', content, '業者を検索'));
+                search.type = 'search'; search.placeholder = '業者名・担当者・電話番号など';
+                if (message && preferredId != null && !contacts.some(row => String(row.id) === String(preferredId) && contactMatches(row, query))) query = '';
+                search.value = query;
+                const count = node('p', content);
+                count.setAttribute('aria-live', 'polite');
                 const select = node('select', node('label', content, '業者・担当者'));
-                const sorted = fillSupplierSelect(select, contacts);
-                if (selectedId != null && sorted.some(row => String(row.id) === String(selectedId))) select.value = String(selectedId);
                 const details = node('div', content);
+                const linked = node('section', content);
+                const edit = action(actions, '連絡先を編集', () => showEditor(selected));
+                edit.className = 'primary-btn';
+                let sorted = [];
                 select.onchange = () => {
                     selected = sorted[select.selectedIndex];
+                    edit.disabled = !selected;
                     showContact(details, selected);
+                    linked.replaceChildren();
+                    if (!selected) return;
+                    const retired = store.getRetiredPartFilter();
+                    const parts = (store.activeData.partsMaster || []).filter(part => selected.id != null && selected.id !== ''
+                        && part.supplierContactId != null && String(part.supplierContactId) === String(selected.id) && !retired(part.name, part.model))
+                        .sort((a, b) => clean(a.name).localeCompare(clean(b.name), 'ja') || clean(a.model).localeCompare(clean(b.model), 'ja'));
+                    node('h3', linked, `この連絡先を指定した部品（${parts.length}件）`);
+                    if (!parts.length) return;
+                    const list = node('ul', linked);
+                    for (const part of parts) action(node('li', list), [part.name, part.model].filter(Boolean).join('　'), () => {
+                        if (store.data.currentDepartmentId !== departmentId) { showList(); return; }
+                        const id = selected.id;
+                        dialog.close(); dialog.remove();
+                        this.openPartMasterModal(part.name, part.model || '');
+                        const panel = document.getElementById('modal-content');
+                        const back = action(panel, '業者一覧に戻る', () => {
+                            if (this.requestCloseModal() && store.data.currentDepartmentId === departmentId) this.openPartSupplierDirectory({ selectedId: id, query });
+                        });
+                        panel.prepend(back);
+                    });
                 };
-                select.onchange();
-            }
-            const actions = node('div', content);
-            actions.className = 'part-supplier-actions';
-            if (selected) action(actions, '連絡先を編集', () => showEditor(selected)).className = 'primary-btn';
+                const filter = id => {
+                    query = search.value;
+                    select.replaceChildren();
+                    sorted = fillSupplierSelect(select, contacts.filter(row => contactMatches(row, query)));
+                    if (id != null && sorted.some(row => String(row.id) === String(id))) select.value = String(id);
+                    select.disabled = !sorted.length;
+                    count.textContent = query.trim() ? `検索結果 ${sorted.length}件 / 全${contacts.length}件` : `登録済みの連絡先　${contacts.length}件`;
+                    select.onchange();
+                };
+                search.oninput = () => filter(selected?.id);
+                filter(preferredId);
+            } else node('p', content, '登録された連絡先はありません。');
+            content.append(actions);
             action(actions, '新規登録', () => showEditor(null));
         };
         const showEditor = contact => {
@@ -304,7 +454,9 @@
             }
             const actions = node('div', fields);
             actions.className = 'part-supplier-actions';
-            action(actions, 'キャンセル', () => showList(original?.id));
+            const initial = Object.fromEntries(new FormData(form));
+            isDirty = () => directoryFields.some(key => form.elements.namedItem(key).value !== initial[key]);
+            action(actions, 'キャンセル', () => requestLeave(() => showList(original?.id)));
             const save = node('button', actions, '保存');
             save.type = 'submit';
             save.className = 'primary-btn';
@@ -324,9 +476,61 @@
             };
             form.elements.namedItem('name').focus();
         };
-        showList();
+        showList(selectedId);
         dialog.showModal();
     };
+
+    function showContactReview(parent, review) {
+        parent.replaceChildren();
+        if (!review.rows.length) return;
+        node('h3', parent, '業者連絡先の取り込み確認');
+        node('p', parent, '行を開いて取り込み先を選びます。登録済みの値は、チェックした項目だけExcelの値に更新します。');
+        if (review.rows.some(row => row.target === 'skip')) node('p', parent, '「取り込まない」の行を追加するには「新規登録」、登録済みの担当者に結び付けるにはその連絡先を選んでください。');
+        for (const row of review.rows) {
+            const details = node('details', parent);
+            details.className = 'part-contact-review';
+            const summary = node('summary', details);
+            const refreshTitle = () => {
+                const label = row.target === 'new' ? '新規登録' : row.target === 'skip' ? (row.candidates.length ? '取り込まない・候補あり' : '取り込まない')
+                    : row.fields.size ? `${row.fields.size}項目を更新` : '登録内容を保持';
+                summary.textContent = `${contactLabel(row.source)}　（${label}）`;
+            };
+            refreshTitle();
+            details.ontoggle = () => {
+                if (!details.open || details.querySelector('select')) return;
+                const select = node('select', node('label', details, 'この行の取り込み先'));
+                select.add(new Option('取り込まない', 'skip'));
+                select.add(new Option('新規登録', 'new'));
+                const order = new Set([...row.candidates, ...review.originals.keys()]);
+                for (const i of order) select.add(new Option((row.candidates.includes(i) ? '候補　' : '') + contactLabel(review.originals[i]), String(i)));
+                select.value = row.target;
+                const diff = node('div', details);
+                const renderDiff = () => {
+                    diff.replaceChildren();
+                    const current = review.originals[Number(row.target)];
+                    if (!current) { showContact(diff, row.source); return; }
+                    for (const key of directoryFields) {
+                        if (!Object.hasOwn(row.source, key) || clean(current[key]) === clean(row.source[key])) continue;
+                        const label = node('label', diff);
+                        const checkbox = node('input', label);
+                        checkbox.type = 'checkbox'; checkbox.name = key;
+                        checkbox.checked = row.fields.has(key);
+                        checkbox.onchange = () => {
+                            if (checkbox.checked) row.fields.add(key);
+                            else row.fields.delete(key);
+                            refreshTitle();
+                        };
+                        node('strong', label, directoryLabels[key]);
+                        node('span', label, `現在　${clean(current[key]) || '（空欄）'}`);
+                        node('span', label, `Excel　${clean(row.source[key]) || '（空欄）'}`);
+                    }
+                    if (!diff.childElementCount) node('p', diff, 'Excelと登録内容は一致しています。');
+                };
+                select.onchange = () => { row.target = select.value; row.fields.clear(); refreshTitle(); renderDiff(); };
+                renderDiff();
+            };
+        }
+    }
 
     P.openPartsCatalogImport = function () {
         const view = openDialog('part-catalog-import', '部品・業者のExcel取込');
@@ -334,36 +538,49 @@
         const { dialog, close } = view, departmentId = store.data.currentDepartmentId;
         const department = store.data.departments.find(d => String(d.id) === String(departmentId));
         node('p', dialog, `取り込み先　${department?.name || departmentId}`);
-        node('p', dialog, '同じ品名・型番の部品は、Excelで入力されている項目を更新します。在庫数と単価は引き継ぎます。業者の連絡先は担当者別に登録します。');
+        node('p', dialog, '同じ品名・型番の部品は、Excelで入力されている項目を更新します。在庫数・単価と、部品で選択済みの業者連絡先は引き継ぎます。');
         const label = node('label', dialog, '部品表・業者一覧（.xlsx）');
         const input = node('input', label);
         input.type = 'file'; input.accept = '.xlsx'; input.id = 'part-catalog-file';
         const status = node('p', dialog); status.setAttribute('role', 'status');
+        const reviewBox = node('section', dialog);
         const apply = node('button', dialog, '取り込む'); apply.className = 'primary-btn'; apply.disabled = true;
-        let prepared, saving = false;
+        let prepared, review, saving = false;
         dialog.oncancel = event => { if (saving) event.preventDefault(); };
         input.onchange = async () => {
             const file = input.files[0];
             apply.disabled = true; prepared = null; status.textContent = file ? '読み込み中…' : '';
+            reviewBox.replaceChildren();
             if (!file) return;
             try {
                 const data = await this.readPartsCatalog(file);
                 if (input.files[0] !== file || !dialog.open) return;
+                review = prepareContactReview(data.suppliers, store.activeData.partSuppliers || []);
+                showContactReview(reviewBox, review);
                 prepared = data; apply.disabled = false;
-                status.textContent = `部品 ${data.parts.length}件、業者連絡先 ${data.suppliers.length}件を取り込みます。`;
+                status.textContent = `部品 ${data.parts.length}件、業者連絡先 ${data.suppliers.length}件を読み込みました。`;
             } catch (error) { if (input.files[0] === file) status.textContent = error.message; }
         };
         apply.onclick = async () => {
             if (!prepared || saving) return;
-            saving = true; apply.disabled = input.disabled = close.disabled = true;
+            saving = true; apply.disabled = input.disabled = close.disabled = reviewBox.inert = true;
             try {
-                const result = await this.importPartsCatalog(prepared, departmentId);
-                status.textContent = `保存しました。部品は新規 ${result.added}件、更新 ${result.updated}件、変更なし ${result.unchanged}件。業者連絡先 ${prepared.suppliers.length}件。`
+                const result = await this.importPartsCatalog(prepared, departmentId, review);
+                const contacts = result.contacts;
+                status.textContent = `保存しました。部品は新規 ${result.added}件、更新 ${result.updated}件、変更なし ${result.unchanged}件。業者連絡先は新規 ${contacts.added}件、更新 ${contacts.updated}件、変更なし ${contacts.unchanged}件、取り込まない ${contacts.skipped}件。`
                     + (result.skipped ? ` アーカイブ・削除済みの部品 ${result.skipped}件は対象外です。` : '');
                 prepared = null;
+                reviewBox.replaceChildren();
                 this.updateDataLists(); this.renderAnalysis();
-            } catch (error) { status.textContent = error.message; }
-            finally { saving = false; close.disabled = input.disabled = false; apply.disabled = !prepared; }
+            } catch (error) {
+                status.textContent = error.message;
+                if (String(store.data.currentDepartmentId) === String(departmentId) && error.code === 'CONTACT_REVIEW_STALE') {
+                    review = prepareContactReview(prepared.suppliers, store.activeData.partSuppliers || []);
+                    showContactReview(reviewBox, review);
+                    status.textContent = '確認中に業者一覧が変更されました。最新の内容を表示しました。取り込み先と項目を再度確認してください。';
+                }
+            }
+            finally { saving = false; close.disabled = input.disabled = reviewBox.inert = false; apply.disabled = !prepared; }
         };
         dialog.showModal();
     };

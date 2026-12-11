@@ -1798,6 +1798,18 @@ class MaintenanceStore {
         return JSON.stringify([MaintenanceStore.normalizePartText(name), MaintenanceStore.normalizePartText(model)]);
     }
 
+    static matchPartSearchFields({ name, model, master }, terms, supplier) {
+        const aliases = Array.isArray(master?.seeds) ? master.seeds : [];
+        const fields = Object.entries({
+            部品名: name, 型番: model, メーカー: master?.manufacturer, 使用箇所: master?.useLocation,
+            仕入先: [...new Set([master?.supplier, supplier].filter(Boolean))].join(' / '),
+            棚番: master?.shelf, 備考: master?.remarks,
+            別名: aliases.map(seed => [seed?.name, seed?.model].filter(Boolean).join(' ')).join(' / ')
+        }).filter(([, value]) => value).map(([label, value]) => ({ label, value, text: MaintenanceStore.normalizePartText(value) }));
+        if (!terms.every(term => fields.some(field => field.text.includes(term)))) return null;
+        return fields.filter(field => terms.some(term => field.text.includes(term)));
+    }
+
     getPartMaster(name, model) {
         if (!this.activeData.partsMaster) this.activeData.partsMaster = [];
         const masters = this.activeData.partsMaster;
@@ -1868,10 +1880,22 @@ class MaintenanceStore {
         return Number.isFinite(at.getTime()) ? MaintenanceStore.toLocalDateString(at) : '';
     }
 
+    static partStockMovementKind(move) {
+        if (move.kind === 'transfer' || move.kind === 'adjustment') return move.kind;
+        if (move.source === 'alias-balance') return 'adjustment';
+        if (move.source === 'substitute') return 'transfer';
+        if (move.source === 'alias-merge' || move.source === 'alias-restore') {
+            return String(move.reason).includes('（二重登録分の調整）') ? 'adjustment' : 'transfer';
+        }
+        return 'physical';
+    }
+
     static partStockTotalsForDay(movements, day, cardUnit) {
         const totals = new Map([[cardUnit, { unit: cardUnit, in: 0, out: 0 }]]);
         for (const move of movements) {
             if (MaintenanceStore.partStockMovementDay(move) !== day) continue;
+            const kind = MaintenanceStore.partStockMovementKind(move);
+            if (kind === 'adjustment') continue;
             const amount = Math.abs(Number(move.quantity ?? move.delta));
             if (!Number.isFinite(amount) || !amount) continue;
             const sourceUnit = move.unit || cardUnit;
@@ -1879,8 +1903,9 @@ class MaintenanceStore {
             const unit = factor === null ? sourceUnit : cardUnit;
             if (!totals.has(unit)) totals.set(unit, { unit, in: 0, out: 0 });
             const total = totals.get(unit);
-            const type = move.type === 'in' || Number(move.delta) > 0 ? 'in' : 'out';
-            total[type] = MaintenanceStore.addStockQuantities(total[type], MaintenanceStore.scalePartMeasurement(amount, factor ?? 1));
+            const inbound = move.type === 'in' || Number(move.delta) > 0;
+            const type = kind === 'transfer' ? (inbound ? 'transferIn' : 'transferOut') : (inbound ? 'in' : 'out');
+            total[type] = MaintenanceStore.addStockQuantities(total[type] || 0, MaintenanceStore.scalePartMeasurement(amount, factor ?? 1));
         }
         return [...totals.values()];
     }
@@ -1902,6 +1927,7 @@ class MaintenanceStore {
             unit: options.unit || master.unit || '個',
             reason: String(options.reason || (Number(delta) > 0 ? '入庫' : '出庫')).slice(0, 100),
             source: String(options.source || 'manual'),
+            ...(options.kind ? { kind: options.kind } : {}),
             sourceId: String(options.sourceId ?? ''),
             date: MaintenanceStore.partStockMovementDay({ date: options.date, occurredAt }),
             occurredAt
@@ -1917,7 +1943,8 @@ class MaintenanceStore {
     applyAliasStockMovement(target, alias, mode, restoring, sourceId) {
         const quantity = Number(alias.stock || 0);
         const now = new Date();
-        const options = { source: restoring ? 'alias-restore' : 'alias-merge', sourceId, date: MaintenanceStore.toLocalDateString(now), occurredAt: now.toISOString() };
+        const options = { source: restoring ? 'alias-restore' : 'alias-merge', kind: mode === 'sum' ? 'transfer' : 'adjustment',
+            sourceId, date: MaintenanceStore.toLocalDateString(now), occurredAt: now.toISOString() };
         const action = restoring ? '名寄せの取消' : '名寄せ';
         const delta = restoring ? -quantity : quantity;
         if (mode === 'sum') {
@@ -1941,7 +1968,7 @@ class MaintenanceStore {
                 MaintenanceStore.addStockQuantities(sum, MaintenanceStore.stockQuantity(part, Number(move.delta) || 0, move.unit)), 0);
             const stock = Number(part.stock || 0);
             this.recordPartStockMovement(part, MaintenanceStore.addStockQuantities(stock, -balance), balance, stock, {
-                source: 'alias-balance', sourceId, date: MaintenanceStore.toLocalDateString(), reason: '名寄せ前の帳簿残高を登録'
+                source: 'alias-balance', kind: 'adjustment', sourceId, date: MaintenanceStore.toLocalDateString(), reason: '名寄せ前の帳簿残高を登録'
             });
         };
         reconcile(target);
@@ -2109,7 +2136,7 @@ class MaintenanceStore {
         source.stock = MaintenanceStore.addStockQuantities(before, -amount);
         target.stock = MaintenanceStore.addStockQuantities(targetBefore, amount);
         const now = new Date();
-        const movement = { source: 'substitute', sourceId: this.generateId(), date: MaintenanceStore.toLocalDateString(now), occurredAt: now.toISOString() };
+        const movement = { source: 'substitute', kind: 'transfer', sourceId: this.generateId(), date: MaintenanceStore.toLocalDateString(now), occurredAt: now.toISOString() };
         this.recordPartStockMovement(source, -amount, before, source.stock, { ...movement, reason: `型番切替（${target.name} [${target.model}] へ）` });
         this.recordPartStockMovement(target, amount, targetBefore, target.stock, { ...movement, reason: `型番切替（${source.name} [${source.model}] から）` });
     }

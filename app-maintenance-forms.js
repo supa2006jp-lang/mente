@@ -3595,7 +3595,12 @@
                         <section class="part-stock-ledger">
                             <header>
                                 <div><i class="fa-solid fa-arrow-right-arrow-left"></i><span>入出庫履歴</span><b>${stockMovements.length}件</b></div>
-                                <small class="part-stock-day-totals">本日（${this.escapeHtml(stockDay)}）　${dailyStock.map(total => `入庫 ${total.in} ${this.escapeHtml(total.unit)} ／ 出庫 ${total.out} ${this.escapeHtml(total.unit)}`).join('　')}</small>
+                                <small class="part-stock-day-totals">本日（${this.escapeHtml(stockDay)}）　${dailyStock.map(total => {
+                                    const unit = this.escapeHtml(total.unit);
+                                    const physical = `入庫 ${total.in} ${unit} ／ 出庫 ${total.out} ${unit}`;
+                                    const transfers = [total.transferIn && `移入 ${total.transferIn} ${unit}`, total.transferOut && `移出 ${total.transferOut} ${unit}`].filter(Boolean);
+                                    return physical + (transfers.length ? `　カード間移動（${transfers.join(' ／ ')}）` : '');
+                                }).join('　')}</small>
                             </header>
                             ${stockMovements.length ? `
                                 <div class="part-stock-ledger-table-wrap" tabindex="0" role="region" aria-label="入出庫履歴の明細">
@@ -3626,11 +3631,13 @@
                         const date = timestamp && (!movement.date || (movement.source === 'manual' && movement.date === this.getLocalDateString(timestamp)))
                             ? timestamp.toLocaleString('ja-JP') : movement.date || '-';
                         const inbound = movement.type === 'in' || Number(movement.delta) > 0;
-                        const type = inbound ? 'in' : 'out';
-                        const label = inbound ? '入庫' : '出庫';
+                        const kind = MaintenanceStore.partStockMovementKind(movement);
+                        const type = kind === 'physical' ? (inbound ? 'in' : 'out') : kind;
+                        const label = kind === 'transfer' ? 'カード間移動' : kind === 'adjustment' ? '帳簿調整' : inbound ? '入庫' : '出庫';
+                        const icon = kind === 'transfer' ? 'fa-arrow-right-arrow-left' : kind === 'adjustment' ? 'fa-equals' : inbound ? 'fa-arrow-down' : 'fa-arrow-up';
                         return `<tr>
                             <td>${this.escapeHtml(date)}</td>
-                            <td><span class="part-stock-movement-type ${type}"><i class="fa-solid ${inbound ? 'fa-arrow-down' : 'fa-arrow-up'}"></i>${label}</span></td>
+                            <td><span class="part-stock-movement-type ${type}"><i class="fa-solid ${icon}"></i>${label}</span></td>
                             <td class="part-stock-movement-quantity ${type}">${inbound ? '+' : '-'}${this.escapeHtml(String(movement.quantity))}${this.escapeHtml(movement.unit || master?.unit || '個')}</td>
                             <td>${this.escapeHtml(String(movement.before))} → <b>${this.escapeHtml(String(movement.after))}</b></td>
                             <td>${this.escapeHtml(movement.reason || label)}</td>

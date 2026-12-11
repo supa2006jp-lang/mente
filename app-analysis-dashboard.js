@@ -169,7 +169,7 @@
         }).join('<br>');
     }
 
-    renderAnalysis(searchQuery = '') {
+    renderAnalysis(searchQuery) {
         const container = document.getElementById('analysis-container');
         if (!container) return;
         this.updateAnalysisControls();
@@ -179,8 +179,10 @@
         this.syncLaborRateInputs?.(this.laborRate);
 
         const qInput = document.getElementById('global-search');
-        const query = (searchQuery || (qInput ? qInput.value : '')).toLowerCase().trim();
+        const query = searchQuery ?? (document.getElementById('search-scope')?.value === 'view' ? qInput?.value : '') ?? '';
         const searchTerms = MaintenanceStore.normalizePartText(query).split(/\s+/).filter(Boolean);
+        const count = document.getElementById('analysis-part-search-count');
+        count.hidden = !searchTerms.length || this.analysisMode === 'machines';
 
         const pFilter = document.getElementById('analysis-filter-period');
         const period = pFilter?.value || 'this_month';
@@ -208,14 +210,19 @@
         container.innerHTML = '';
         const retired = store.getRetiredPartFilter();
         const activeParts = this.getPartsWithUsage(history).filter(part => !retired(part.name, part.model));
-        if (!activeParts.length) {
-            container.innerHTML = '<div style="padding:40px; color:var(--text-light)">表示する部品はありません</div>';
+        const contactsById = new Map((store.activeData.partSuppliers || []).filter(contact => contact.id != null && contact.id !== '')
+            .map(contact => [String(contact.id), contact]));
+        const parts = searchTerms.length ? activeParts.filter(part => MaintenanceStore.matchPartSearchFields(
+            part, searchTerms, contactsById.get(String(part.master?.supplierContactId ?? ''))?.name)) : activeParts;
+        count.textContent = searchTerms.length ? `検索結果 ${parts.length}件 / 全${activeParts.length}件` : '';
+        if (!parts.length) {
+            container.innerHTML = searchTerms.length ? '<p>条件に一致する部品はありません。</p>'
+                : '<div style="padding:40px; color:var(--text-light)">表示する部品はありません</div>';
             return;
         }
 
-        const contactsById = new Map((store.activeData.partSuppliers || []).map(contact => [contact.id, contact]));
         const aliasCounts = new Map();
-        if (activeParts.some(part => part.master?.seeds?.length)) {
+        if (parts.some(part => part.master?.seeds?.length)) {
             for (const record of history) {
                 if (!Array.isArray(record.replacedParts)) continue;
                 const usedKeys = new Set();
@@ -226,18 +233,13 @@
             }
         }
 
-        activeParts
+        parts
             .sort((a, b) => b.records.length - a.records.length)
             .forEach(part => {
             const master = part.master;
             const aliases = Array.isArray(master?.seeds) ? master.seeds.filter(seed => seed?.name) : [];
-            const isMatch = searchTerms.length > 0 && [part, ...aliases].some(identity => {
-                const text = MaintenanceStore.normalizePartText(`${identity.name} ${identity.model || ''}`);
-                return searchTerms.every(term => text.includes(term));
-            });
-
             const card = document.createElement('div');
-            card.className = 'card' + (isMatch ? ' search-match' : '');
+            card.className = 'card' + (searchTerms.length ? ' search-match' : '');
             
             const usage = this.getPartConsumptionByUnit(part);
             const { price, unit: displayUnit } = usage[0];
@@ -336,7 +338,7 @@
                 </div>
                 ${master?.remarks ? `<div style="margin-top:12px; font-size:0.7rem; color:var(--text-light); background:var(--background); padding:6px; border-radius:4px;">${this.escapeHtml(master.remarks)}</div>` : ''}
             `;
-            const contact = contactsById.get(master?.supplierContactId);
+            const contact = contactsById.get(String(master?.supplierContactId ?? ''));
             if (contact) this.appendPartSupplierDetails(card, contact);
             container.appendChild(card);
         });
