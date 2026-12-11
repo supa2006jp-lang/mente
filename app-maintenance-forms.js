@@ -3400,6 +3400,8 @@
             usageHistory.sort((a,b) => new Date(b.date) - new Date(a.date));
         }
         const stockMovements = isNew ? [] : store.getPartStockMovements(canonName, canonModel);
+        const stockDay = this.getLocalDateString();
+        const dailyStock = MaintenanceStore.partStockTotalsForDay(stockMovements, stockDay, master?.unit || '個');
 
         this.openModal('part-master', isNew ? '新規部品の登録' : '部品マスターの編集', () => {
             const content = document.getElementById('modal-content');
@@ -3512,7 +3514,7 @@
                         </div>
                         <div class="form-group">
                             <label style="font-weight:800; color:#c2410c;" for="pm-stock"><i class="fa-solid fa-boxes-stacked"></i> 現在庫数</label>
-                            <input type="number" id="pm-stock" value="${master?.stock || 0}" data-original-stock="${Number(master?.stock || 0)}" step="0.001" style="border-color:#fdba74; font-size:1.1rem; font-weight:900;">
+                            <input type="number" id="pm-stock" value="${master?.stock || 0}" data-original-stock="${Number(master?.stock || 0)}" step="1" style="border-color:#fdba74; font-size:1.1rem; font-weight:900;">
                         </div>
                         <div class="form-group">
                             <label style="font-weight:800; color:#c2410c;" for="pm-min-stock"><i class="fa-solid fa-bell"></i> 発注アラート閾値</label>
@@ -3593,7 +3595,7 @@
                         <section class="part-stock-ledger">
                             <header>
                                 <div><i class="fa-solid fa-arrow-right-arrow-left"></i><span>入出庫履歴</span><b>${stockMovements.length}件</b></div>
-                                <small>この機能の追加後に発生した在庫変更を記録します</small>
+                                <small class="part-stock-day-totals">本日（${this.escapeHtml(stockDay)}）　${dailyStock.map(total => `入庫 ${total.in} ${this.escapeHtml(total.unit)} ／ 出庫 ${total.out} ${this.escapeHtml(total.unit)}`).join('　')}</small>
                             </header>
                             ${stockMovements.length ? `
                                 <div class="part-stock-ledger-table-wrap" tabindex="0" role="region" aria-label="入出庫履歴の明細">
@@ -3620,7 +3622,9 @@
                 const appendMovements = () => {
                     const page = stockMovements.slice(shown, shown + 50);
                     rows.insertAdjacentHTML('beforeend', page.map(movement => {
-                        const date = movement.date || (movement.occurredAt ? new Date(movement.occurredAt).toLocaleString('ja-JP') : '-');
+                        const timestamp = movement.occurredAt && new Date(movement.occurredAt);
+                        const date = timestamp && (!movement.date || (movement.source === 'manual' && movement.date === this.getLocalDateString(timestamp)))
+                            ? timestamp.toLocaleString('ja-JP') : movement.date || '-';
                         const inbound = movement.type === 'in' || Number(movement.delta) > 0;
                         const type = inbound ? 'in' : 'out';
                         const label = inbound ? '入庫' : '出庫';
@@ -3647,14 +3651,19 @@
                 appendMovements();
             }
             this.setupPartSupplierSelect(master);
-            document.getElementById('pm-stock').addEventListener('input', () => this.updatePartAliasStockTotal());
+            const stockInput = document.getElementById('pm-stock');
+            stockInput.addEventListener('input', () => {
+                if (stockInput.step === '1') stockInput.defaultValue = stockInput.value;
+                this.updatePartAliasStockTotal();
+            });
             const field = document.getElementById('pm-unit');
             const nameField = document.getElementById('pm-name');
             const modelField = document.getElementById('pm-model');
             let unitConflict = '';
             const refreshUnitDetails = () => {
                 const step = MaintenanceStore.stockInputStep(field.value);
-                document.getElementById('pm-stock').step = step;
+                const wholeStep = ['個', 'g'].some(unit => MaintenanceStore.partUnitFactor(field.value, unit) === 1);
+                stockInput.step = wholeStep ? '1' : step;
                 document.getElementById('pm-min-stock').step = step;
                 const error = unitConflict || store.getPartMasterUnitError(nameField.value, modelField.value, field.value);
                 field.setCustomValidity(error);
@@ -4567,6 +4576,11 @@
                 return;
             }
             if (type === 'machine') form.querySelectorAll('.task-row').forEach(row => this.updateTaskCyclePreview(row));
+            if (type === 'part-master') {
+                // Fractional balances can be entered directly. Anchor the unit step at the entered balance.
+                const stockInput = document.getElementById('pm-stock');
+                if (stockInput.step === '1') stockInput.defaultValue = stockInput.value;
+            }
             if (form && !form.reportValidity()) return;
             this.assertEditDepartment?.(document.getElementById('modal-container'));
             this.setEditSaving?.(document.getElementById('modal-container'), true);

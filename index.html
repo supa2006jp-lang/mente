@@ -3,7 +3,7 @@
 <head>
     <meta name="referrer" content="strict-origin-when-cross-origin">
     <meta charset="UTF-8">
-    <meta name="maintenance-build" content="20261211-maintenance73">
+    <meta name="maintenance-build" content="20261212-maintenance74">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
     <meta http-equiv="Pragma" content="no-cache">
@@ -14,14 +14,11 @@
     <link rel="stylesheet" href="assets/vendor/fontsource/noto-sans-jp/5.2.6/index.css">
     <!-- FontAwesome -->
     <link rel="stylesheet" href="all.min.css?v=6.5.1-embedded3">
-    <link rel="stylesheet" href="style.css?v=20261211-maintenance73">
+    <link rel="stylesheet" href="style.css?v=20261212-maintenance74">
     <link rel="stylesheet" href="workspace-improvements.css?v=20261129-schedule1">
     <!-- Chart.js -->
     <script src="assets/vendor/chart.js/4.6.1/chart.umd.min.js"></script>
     <script src="assets/vendor/chartjs-plugin-datalabels/2.2.0/chartjs-plugin-datalabels.min.js"></script>
-    <style id="auth-guard">
-        #app-container { visibility: hidden !important; }
-    </style>
     <style>
         .calendar-day-memo:not(.calendar-memo-icon-wrap) {
             position: relative;
@@ -71,116 +68,6 @@
             </feComponentTransfer>
         </filter>
     </svg>
-    <!-- Login Overlay -->
-    <div class="login-overlay" id="login-overlay">
-        <div class="login-card-container">
-            <div class="login-card">
-                <div class="login-decoration"></div>
-                <div class="logo-box-large">
-                    <i class="fa-solid fa-industry"></i>
-                </div>
-                <h2 class="login-title">メンテ管理帳 Next</h2>
-                <div class="login-subtitle">
-                    <p>MAINTENANCE MANAGEMENT SYSTEM</p>
-                    <span>アクセスパスを入力してください</span>
-                </div>
-                <div class="login-field-group">
-                    <i class="fa-solid fa-lock field-icon"></i>
-                    <input type="password" id="login-pass" class="login-input" placeholder="Password PIN">
-                </div>
-                <button id="btn-login" class="login-btn-premium">
-                    <span>ログイン</span>
-                    <i class="fa-solid fa-arrow-right-to-bracket"></i>
-                </button>
-                <div id="login-error" class="login-error"></div>
-                <div class="login-footer">
-                    Copyright &copy; 2026 Maintainance Next Pro.
-                </div>
-            </div>
-        </div>
-    </div>
-
-    <!-- Auth Protection Script -->
-    <script>
-        (function() {
-            // "kita2030" の SHA-256 ハッシュ値 (ブラウザが対応している環境用)
-            const TARGET_HASH = "94c3de4864e2e28318e8c894bd8a658510f229411603565eb604b78680d287a1";
-
-            const sha256 = async (message) => {
-                try {
-                    const msgBuffer = new TextEncoder().encode(message);
-                    const hashBuffer = await crypto.subtle.digest('SHA-256', msgBuffer);
-                    return Array.from(new Uint8Array(hashBuffer)).map(b => b.toString(16).padStart(2, '0')).join('');
-                } catch(e) { return null; }
-            };
-            
-            const initAuth = () => {
-                const overlay = document.getElementById('login-overlay');
-                const passInput = document.getElementById('login-pass');
-                const loginBtn = document.getElementById('btn-login');
-                const errorMsg = document.getElementById('login-error');
-                const guard = document.getElementById('auth-guard');
-
-                const attemptLogin = async () => {
-                    let val = passInput.value.trim();
-                    if (!val) return;
-                    
-                    // 全角を半角に変換（入力ミスの防止）
-                    val = val.replace(/[！-～]/g, (s) => String.fromCharCode(s.charCodeAt(0) - 0xFEE0));
-
-                    let success = false;
-                    try {
-                        // Chromeのローカル実行(file://)等の非セキュア環境ではCryptoAPIが制限されるため、環境に応じてフォールバック
-                        if (window.crypto && crypto.subtle && (window.isSecureContext || location.protocol === 'file:')) {
-                            const hashedInput = await sha256(val);
-                            if (hashedInput === TARGET_HASH) success = true;
-                        }
-                    } catch (e) {}
-
-                    // CryptoAPIが失敗した、または非セキュア環境の場合のフォールバック (単なるkita2030比較を避けて隠蔽)
-                    if (!success) {
-                        // "kita2030" を逆順にしてBase64化したものと照合
-                        if (btoa(val.split('').reverse().join('')) === "MDMwMmF0aWs=") success = true;
-                    }
-
-                    if (success) {
-                        overlay.style.opacity = '0';
-                        setTimeout(() => {
-                            overlay.style.display = 'none';
-                            if (guard) guard.remove();
-                        }, 300);
-                        sessionStorage.setItem('is_authorized', 'true');
-                    } else {
-                        errorMsg.textContent = 'パスワードが正しくありません';
-                        passInput.value = '';
-                        passInput.focus();
-                        passInput.classList.add('shake');
-                        setTimeout(() => passInput.classList.remove('shake'), 400);
-                    }
-                };
-
-                if (sessionStorage.getItem('is_authorized') === 'true') {
-                    overlay.style.display = 'none';
-                    if (guard) guard.remove();
-                    return;
-                }
-
-                loginBtn.addEventListener('click', attemptLogin);
-                passInput.addEventListener('keydown', (e) => {
-                    if (e.key === 'Enter') attemptLogin();
-                });
-                
-                passInput.focus();
-            };
-
-            if (document.readyState === 'loading') {
-                document.addEventListener('DOMContentLoaded', initAuth);
-            } else {
-                initAuth();
-            }
-        })();
-    </script>
-
     <div id="app-container">
         <!-- Sidebar Navigation -->
         <aside class="sidebar" id="sidebar">
@@ -332,7 +219,7 @@
                     <button type="button" id="app-settings-btn" class="header-settings-btn" onclick="app.openAppSettingsPanel()" title="設定">
                         <i class="fa-solid fa-gear"></i>
                     </button>
-                    <div class="search-bar">
+                    <div class="search-bar" hidden>
                         <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
                         <input type="search" id="global-search" placeholder="履歴を検索..." aria-label="この画面を検索">
                         <button type="button" id="search-clear" class="header-search-clear" title="検索文字をクリア" aria-label="検索文字をクリア"><i class="fa-solid fa-circle-xmark" aria-hidden="true"></i></button>
@@ -340,7 +227,7 @@
                     <button type="button" id="view-filter-clear" class="header-filter-clear" title="この画面の検索・絞り込み条件をクリア" aria-label="この画面の検索・絞り込み条件をクリア"><i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i><span>条件クリア</span></button>
                     <div class="notebook-search-bar">
                         <i class="fa-solid fa-book-open"></i>
-                        <input type="text" id="notebook-search" placeholder="履歴・手順書・連絡帳・ToDoを検索...">
+                        <input type="text" id="notebook-search" placeholder="履歴・手順書・部品などを検索...">
                         <select id="notebook-search-period" title="検索期間">
                             <option value="all">全期間</option>
                             <option value="today">今日</option>
@@ -351,7 +238,7 @@
                             <option value="this_year">今年</option>
                             <option value="last_year">昨年</option>
                         </select>
-                        <button type="button" id="notebook-search-btn" title="履歴・手順書・連絡帳・ToDo・メモを検索"><i class="fa-solid fa-magnifying-glass"></i></button>
+                        <button type="button" id="notebook-search-btn" title="履歴・手順書・連絡帳・ToDo・メモ・定期メンテ・部品を検索"><i class="fa-solid fa-magnifying-glass"></i></button>
                     </div>
                     <button id="calendar-compact-toggle" class="compact-mode-btn" title="カレンダーのセル表示をコンパクトに切り替え">
                         <i class="fa-solid fa-table-cells-large"></i>
@@ -1250,7 +1137,7 @@
     <script src="assets/vendor/kuromoji/0.1.2/kuromoji.js"></script>
     <script src="assets/vendor/kuroshiro/1.2.0/kuroshiro.min.js"></script>
     <script src="assets/vendor/kuroshiro-analyzer-kuromoji/1.1.0/kuroshiro-analyzer-kuromoji.min.js"></script>
-    <script src="store.js?v=20261211-maintenance73"></script>
+    <script src="store.js?v=20261212-maintenance74"></script>
     <script src="app.js?v=20261206-maintenance67"></script>
     <script src="app-settings.js?v=20261206-maintenance64"></script>
     <script src="app-todos.js?v=20261206-maintenance65"></script>
@@ -1261,7 +1148,7 @@
     <script src="app-calendar-support.js?v=20261206-maintenance62"></script>
     <script src="app-departments.js?v=20261205-maintenance59"></script>
     <script src="app-machines.js?v=20261206-maintenance66"></script>
-    <script src="app-maintenance-forms.js?v=20261211-maintenance73"></script>
+    <script src="app-maintenance-forms.js?v=20261212-maintenance74"></script>
     <script src="app-history.js?v=20261206-maintenance67"></script>
     <script src="app-analysis-dashboard.js?v=20261211-maintenance73"></script>
     <script src="app-ranking-guides.js?v=20261206-maintenance67"></script>
@@ -1271,7 +1158,7 @@
     <script src="app-worktime.js?v=20261206-maintenance66"></script>
     <script src="app-archives.js?v=20261211-maintenance71"></script>
     <script src="app-hard-delete.js?v=20261205-maintenance59"></script>
-    <script src="app-persistence.js?v=20261211-maintenance73"></script>
+    <script src="app-persistence.js?v=20261212-maintenance74"></script>
     <script src="app-csv.js?v=20261206-maintenance67"></script>
     <script src="app-parts-catalog.js?v=20261211-maintenance73"></script>
     <script src="app-import-input.js?v=20261205-maintenance61"></script>
@@ -1284,9 +1171,9 @@
     <script src="app-equipment-workspace.js?v=20261206-maintenance65"></script>
     <script src="app-record-assist.js?v=20261206-maintenance67"></script>
     <script src="app-worktime-evidence.js?v=20261206-maintenance66"></script>
-    <script src="app-search-presets.js?v=20261205-maintenance57"></script>
+    <script src="app-search-presets.js?v=20261212-maintenance74"></script>
     <script src="app-image-edit-workspace.js?v=20261206-maintenance70"></script>
-    <script src="app-boot.js?v=20261211-maintenance71"></script>
+    <script src="app-boot.js?v=20261212-maintenance74"></script>
 </body>
 </html>
 

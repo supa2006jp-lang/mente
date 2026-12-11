@@ -1,6 +1,27 @@
 (function () {
     'use strict';
     const P = MaintenanceApp.prototype;
+    const targetKey = 'unified_search_target_types_v2';
+    P.unifiedSearchTargets = Object.freeze({
+        history: '履歴', guide: '手順書', notebook: '連絡帳', todo: 'ToDo', memo: 'メモ', task: '定期メンテ', part: '部品'
+    });
+    const allTargets = Object.keys(P.unifiedSearchTargets);
+    function readTargets(saved, legacy) {
+        if (!Array.isArray(saved)) return allTargets.slice();
+        const types = allTargets.filter(type => saved.includes(type));
+        if (legacy && (!types.length || allTargets.every(type => type === 'part' || types.includes(type)))) return allTargets.slice();
+        return types;
+    }
+    P.getSavedUnifiedSearchTargetTypes = function () {
+        try {
+            const current = localStorage.getItem(targetKey);
+            const raw = current ?? localStorage.getItem('unified_search_target_types');
+            return readTargets(JSON.parse(raw), current === null);
+        } catch (_) { return allTargets.slice(); }
+    };
+    P.saveUnifiedSearchTargetTypes = function (types = this.getUnifiedSearchTargetTypes()) {
+        try { localStorage.setItem(targetKey, JSON.stringify(types)); } catch (_) {}
+    };
     const key = () => 'maintenance-search-presets-v1:' + store.data.currentDepartmentId;
     const validView = name => !!document.getElementById('view-' + name);
     const filterControls = view => [...(document.getElementById('view-' + view)?.querySelectorAll('select[id*="filter"], input[id*="filter"], input[id$="-search"], select[id*="group-by"]') || [])];
@@ -34,14 +55,14 @@
         catch (_) { return []; }
     };
     P.captureNamedSearch = function (name) {
-        const scope = document.getElementById('search-scope')?.value || 'view';
+        const scope = document.getElementById('search-scope')?.value || 'all';
         const fields = {};
         if (scope === 'view') for (const field of filterControls(this.currentView)) fields[field.id] = field.type === 'checkbox' ? field.checked : field.value;
         return { name: String(name || '').trim().slice(0, 80), view: this.currentView, scope, fields,
             ...(scope === 'view' && this.currentView === 'history' ? { historyMatch: historyMatch(this.historyReturnContext) } : {}),
             query: document.getElementById(scope === 'all' ? 'notebook-search' : 'global-search')?.value || '',
             period: document.getElementById('notebook-search-period')?.value || 'all',
-            targets: this.getSavedUnifiedSearchTargetTypes?.() || [],
+            targetVersion: 2, targets: this.getSavedUnifiedSearchTargetTypes(),
             dates: this.getPeriodDateState(scope === 'all' ? 'all' : this.currentView),
             props: Object.fromEntries((scope === 'view' ? viewProps[this.currentView] || [] : []).map(p => [p, clone(this[p])])) };
     };
@@ -90,7 +111,9 @@
             const period = document.getElementById('notebook-search-period');
             if (preset.scope === 'all') {
                 period.value = preset.period || 'all';
-                if (Array.isArray(preset.targets) && preset.targets.length) localStorage.setItem('unified_search_target_types', JSON.stringify(preset.targets));
+                if (Array.isArray(preset.targets) && (preset.targets.length || preset.targetVersion === 2)) {
+                    this.saveUnifiedSearchTargetTypes(readTargets(preset.targets, preset.targetVersion !== 2));
+                }
                 await this.openShiftNotebookSearchResults(input.value, period.value);
             } else {
                 this._viewSearchQueries ||= Object.create(null); this._viewSearchQueries[preset.view] = input.value;
@@ -160,7 +183,7 @@
         this.refreshNamedSearchActions();
     };
     P.updateSearchScope = function () {
-        const scope = document.getElementById('search-scope')?.value || 'view';
+        const scope = document.getElementById('search-scope')?.value || 'all';
         const view = document.querySelector('.search-bar'), all = document.querySelector('.notebook-search-bar');
         if (view) view.hidden = scope === 'all';
         if (all) all.hidden = scope !== 'all';
@@ -182,7 +205,7 @@
         }
         if (all) {
             const targets = this.getSavedUnifiedSearchTargetTypes?.();
-            if (targets && targets.length < 6) conditions.push('検索対象の種類を限定');
+            if (targets && targets.length < allTargets.length) conditions.push('検索対象の種類を限定');
         }
         if (!all) {
             const extras = {
@@ -232,7 +255,12 @@
         const search = document.querySelector('.search-bar'); if (!search || document.getElementById('search-scope')) return;
         const group = document.createElement('div'); group.className = 'search-scope-controls workspace-toolbar';
         const label = document.createElement('label'); label.textContent = '検索対象';
-        const scope = document.createElement('select'); scope.id = 'search-scope'; scope.add(new Option('この画面', 'view')); scope.add(new Option('全体', 'all')); scope.onchange = () => this.updateSearchScope(); label.append(scope);
+        const scope = document.createElement('select');
+        scope.id = 'search-scope';
+        scope.add(new Option('この画面', 'view'));
+        scope.add(new Option('全体', 'all', true, true));
+        scope.onchange = () => this.updateSearchScope();
+        label.append(scope);
         const details = document.createElement('details'); details.className = 'saved-search-controls';
         const summary = document.createElement('summary'); summary.textContent = '保存条件'; summary.title = '検索条件を保存・呼び出す'; details.append(summary);
         const panel = document.createElement('div'); panel.className = 'workspace-toolbar saved-search-panel';

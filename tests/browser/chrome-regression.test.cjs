@@ -154,13 +154,13 @@ async function launchHarness(options = {}) {
         phase = 'page initialization';
         await page.send('Page.enable');
         await page.send('Runtime.enable');
+        const downloadDir = path.join(profile, 'downloads');
+        fs.mkdirSync(downloadDir, { recursive: true });
+        await page.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: downloadDir });
         phase = 'app startup';
-        await page.waitFor('Boolean(window.app && window.store?.data)', 'app startup');
-        phase = 'authorized reload';
-        await page.evaluate("sessionStorage.setItem('is_authorized', 'true')");
-        await reloadApp(page, 'authorized app startup');
+        await page.waitFor("Boolean(window.app && window.store?.data && document.getElementById('search-scope'))", 'app startup');
         return {
-            page, origin,
+            page, origin, downloadDir,
             deployBuild(build) { server.fixtureBuild = build; },
             async newPage() {
                 const response = await fetch(`http://127.0.0.1:${port}/json/new?${encodeURIComponent(origin)}`, { method: 'PUT' });
@@ -4993,6 +4993,7 @@ test('workspace improvements: equipment, today actions, saved searches, forms, e
     await t.test('named searches restore query, line, period and scope after reload', async () => {
         await page.evaluate(`(() => {
             app.switchView('history');
+            document.getElementById('search-scope').value='view'; app.updateSearchScope();
             document.getElementById('global-search').value='ベルト'; document.getElementById('global-search').dispatchEvent(new Event('input',{bubbles:true}));
             document.getElementById('hist-filter-period').value='all'; document.getElementById('hist-filter-line').value='1';
             app.saveNamedSearch('包装機のベルト');
@@ -5230,8 +5231,154 @@ async function openMaintenanceLedgerFixture(t) {
         }, data));
         app.updateDataLists();
     }, data);
-    return { page, run, seed };
+    return { page, run, seed, downloadDir: harness.downloadDir };
 }
+
+test('password-free startup defaults to global parts search and opens the matching card', async t => {
+    const { page, run, seed } = await openMaintenanceLedgerFixture(t);
+    const scopeState = () => ({
+        scope: document.getElementById('search-scope').value,
+        globalVisible: !document.querySelector('.notebook-search-bar').hidden,
+        viewVisible: !document.querySelector('.search-bar').hidden,
+        visible: getComputedStyle(document.getElementById('app-container')).visibility,
+        password: !!document.querySelector('#login-overlay, #auth-guard, input[type=password]')
+    });
+    const defaults = { scope: 'all', globalVisible: true, viewVisible: false, visible: 'visible', password: false };
+    assert.deepEqual(await run(scopeState), defaults);
+    await run(() => {
+        const select = document.getElementById('search-scope');
+        select.value = 'view';
+        select.dispatchEvent(new Event('change'));
+        app.switchView('analysis');
+    });
+    assert.deepEqual(await run(scopeState), { ...defaults, scope: 'view', globalVisible: false, viewVisible: true });
+    await reloadApp(page, 'global scope on a fresh load');
+    assert.deepEqual(await run(scopeState), defaults);
+
+    const name = '試験用ポンプ "予備"';
+    await seed({
+        partsMaster: [
+            { name, model: 'Ａ－１', manufacturer: '星工業', useLocation: '混合槽', supplier: '旧商社', supplierContactId: 'vendor',
+                shelf: '棚X', remarks: '特注品', seeds: [{ name: '旧ポンプ', model: 'QZ' }] },
+            { name, model: 'B' }, { name: '廃止ポンプ', model: 'R' }, { name: '削除ポンプ', model: 'D' }
+        ],
+        archivedParts: ['廃止ポンプ::R'], deletedPartKeys: ['["削除ポンプ","d"]'],
+        partSuppliers: [{ id: 'vendor', name: '山商事' }],
+        history: [{ id: 'old', machineId: 'm', date: '2001-01-01', replacedParts: [
+            { name: '旧ポンプ', model: 'QZ', count: 1 }, { name: '履歴ポンプ', model: 'H', count: 2 }
+        ] }]
+    });
+    await run(() => {
+        store.data.deptData.other = { partsMaster: [{ name: '別部署ポンプ', model: 'Z' }] };
+        localStorage.setItem('unified_search_target_types', JSON.stringify(['history', 'guide', 'notebook', 'todo', 'memo', 'task']));
+        document.getElementById('notebook-search').value = '"予備" 星工業 a-1 山商事';
+        document.getElementById('notebook-search-btn').click();
+    });
+    await page.waitFor("document.querySelector('button[data-part-result]')", 'global part result');
+    const rows = await run(() => {
+        document.querySelector('[data-search-tab="part"]').click();
+        const row = document.querySelector('.notebook-search-result[data-search-type="part"]');
+        const tab = document.querySelector('[data-search-tab="part"]');
+        return [!row.hidden, row.dataset.searchTitle, row.querySelector('.unified-search-match-labels').textContent,
+            tab.querySelector('b').textContent, document.querySelector('.unified-search-target-check[value=part]').checked];
+    });
+    assert.deepEqual(rows, [true, name + ' ［Ａ－１］', '部品名に一致型番に一致メーカーに一致仕入先に一致', '1', true]);
+    await run(() => document.querySelector('[data-part-result]').click());
+    assert.deepEqual(await run(() => [document.getElementById('pm-name').value, document.getElementById('pm-model').value]), [name, 'Ａ－１']);
+    await run(() => document.querySelector('.unified-search-return-btn').click());
+    await page.waitFor("document.querySelector('[data-search-tab=part].active')", 'return to the part search tab');
+    const found = await run(() => {
+        const parts = (q, period = 'all') => app.collectUnifiedSearchResults(q, period).filter(r => r.type === 'part');
+        const check = document.querySelector('.unified-search-target-check[value=part]');
+        check.click();
+        const saved = app.getSavedUnifiedSearchTargetTypes();
+        return [parts('ﾎﾟﾝﾌﾟ').map(p => p.name).sort(), ['旧ポンプ', '旧商社', '混合槽', '棚X', '特注品'].map(q => parts(q)[0]?.model),
+            parts('履歴ポンプ', 'this_month').length, parts('混合槽', 'this_month').length, saved.includes('part')];
+    });
+    assert.deepEqual(found, [[name, name, '履歴ポンプ'].sort(), Array(5).fill('Ａ－１'), 0, 1, false]);
+    await reloadApp(page, 'saved search types');
+    assert.equal(await run(() => app.getSavedUnifiedSearchTargetTypes().includes('part')), false);
+    assert.deepEqual(await run(() => {
+        localStorage.removeItem('unified_search_target_types_v2');
+        localStorage.setItem('unified_search_target_types', JSON.stringify(['guide', 'task']));
+        return app.getSavedUnifiedSearchTargetTypes();
+    }), ['guide', 'task']);
+});
+
+test('import downloads the previous JSON automatically before restoring and reloading', async t => {
+    const { page, run, seed, downloadDir } = await openMaintenanceLedgerFixture(t);
+    await seed({ memos: { '2026-12-01': '取込前のメモ' } });
+    const previousOrigin = await run(() => {
+        window.confirm = () => true;
+        window.prompt = () => '実行';
+        window.showSaveFilePicker = () => { throw Error('unexpected backup picker'); };
+        app.confirmDownloadedSafetyBackup = () => { throw Error('unexpected backup verification'); };
+        const incoming = JSON.parse(store.exportAsJSON({ mode: 'complete' }));
+        incoming.mainData.deptData[store.data.currentDepartmentId].memos = { '2026-12-01': '取込後のメモ' };
+        const input = document.getElementById('btn-import');
+        const dt = new DataTransfer();
+        dt.items.add(new File([JSON.stringify(incoming)], 'import.json', { type: 'application/json' }));
+        input.files = dt.files;
+        input.dispatchEvent(new Event('change'));
+        return performance.timeOrigin;
+    });
+    await page.waitFor("document.querySelector('#modal-container[data-modal-type=full-import-preview]')", 'full import preview');
+    await run(() => document.querySelector('.modal-footer .danger-btn').click());
+    await page.waitFor(`performance.timeOrigin !== ${previousOrigin} && window.store?.activeData?.memos?.['2026-12-01'] === '取込後のメモ'`, 'incoming memo after reload');
+    const file = await until(() => fs.readdirSync(downloadDir).find(f => /^maintenance_before_import_.*\.json$/.test(f)), 'completed backup file');
+    const backup = JSON.parse(fs.readFileSync(path.join(downloadDir, file), 'utf8'));
+    assert.equal(backup.mainData.deptData[backup.mainData.currentDepartmentId].memos['2026-12-01'], '取込前のメモ');
+    assert.equal(backup.embeddedMedia.version, 1);
+    assert.deepEqual(fs.readdirSync(downloadDir), [file]);
+});
+
+test('part stock arrows move by one piece or gram and saved deltas count on the local day', async t => {
+    const { page, run, seed } = await openMaintenanceLedgerFixture(t);
+    await seed({ partsMaster: [
+        { name: '試験歯車', model: 'P', unit: '個', stock: 5.001 },
+        { name: '試験グリス', model: 'G', unit: 'g', stock: 0.125 }
+    ] });
+    const adjust = (name, model, count) => run(async (name, model, count) => {
+        app.openPartMasterModal(name, model);
+        const input = document.getElementById('pm-stock');
+        if (count > 0) input.stepUp(count);
+        else if (count < 0) input.stepDown(-count);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        const result = [input.step, input.valueAsNumber];
+        await app.saveModalData('part-master');
+        return result;
+    }, name, model, count);
+    assert.deepEqual(await adjust('試験歯車', 'P', 1), ['1', 6.001]);
+    assert.deepEqual(await adjust('試験歯車', 'P', -2), ['1', 4.001]);
+    assert.deepEqual(await adjust('試験歯車', 'P', 0), ['1', 4.001]);
+    assert.deepEqual(await adjust('試験グリス', 'G', 1), ['1', 1.125]);
+    assert.deepEqual(await adjust('試験グリス', 'G', -1), ['1', 0.125]);
+    await reloadApp(page, 'saved daily stock movements');
+    const result = await run(() => {
+        app.openPartMasterModal('試験歯車', 'P');
+        const today = app.getLocalDateString();
+        const moves = store.activeData.partStockMovements.map(m => [m.type, m.quantity, m.unit, m.date === today]);
+        const pieces = document.querySelector('.part-stock-day-totals').textContent;
+        app.closeModal();
+        app.openPartMasterModal('試験グリス', 'G');
+        return [moves, pieces, document.querySelector('.part-stock-day-totals').textContent];
+    });
+    assert.deepEqual(result[0], [['in', 1, '個', true], ['out', 2, '個', true], ['in', 1, 'g', true], ['out', 1, 'g', true]]);
+    assert.match(result[1], /入庫 1 個 ／ 出庫 2 個/);
+    assert.match(result[2], /入庫 1 g ／ 出庫 1 g/);
+    const boundary = await run(() => {
+        const day = '2026-12-02';
+        const before = new Date(2026, 11, 1, 23, 59).toISOString();
+        const after = new Date(2026, 11, 2, 0, 1).toISOString();
+        return MaintenanceStore.partStockTotalsForDay([
+            { occurredAt: before, delta: 9, unit: 'g' },
+            { occurredAt: after, delta: -0.001, unit: 'kg' },
+            { date: day, occurredAt: before, quantity: 2, type: 'in', unit: 'g' },
+            { date: day, delta: 1, unit: '個' }
+        ], day, 'g');
+    });
+    assert.deepEqual(boundary, [{ unit: 'g', in: 2, out: 1 }, { unit: '個', in: 1, out: 0 }]);
+});
 
 test('maintenance ledger: equipment defaults, backup scope, report inputs and effective schedules', { timeout: 120000 }, async t => {
     const { page, run, seed } = await openMaintenanceLedgerFixture(t);
@@ -11066,7 +11213,7 @@ test('maintenance ledger: portable department media, machine card IDs, complete 
         const target = await openMaintenanceLedgerFixture(subtest);
         const oldOrigin = await target.run((name, json) => {
             window.confirm = () => true; window.prompt = () => '実行';
-            window.showSaveFilePicker = async ({ suggestedName }) => (await navigator.storage.getDirectory()).getFileHandle(suggestedName, { create: true });
+            window.showSaveFilePicker = () => { throw Error('unexpected import backup picker'); };
             const files = new DataTransfer(); files.items.add(new File([json], name, { type: 'application/json' }));
             const input = document.getElementById('btn-import'); input.files = files.files; input.dispatchEvent(new Event('change'));
             return performance.timeOrigin;
@@ -11492,7 +11639,7 @@ test('maintenance ledger: edited CSV titles, durable 5S assignments, restored wo
         assert.equal(exported.count, 2);
         const origin = await run(({ name, json }) => {
             window.confirm = () => true; window.prompt = () => '実行';
-            window.showSaveFilePicker = async ({ suggestedName }) => (await navigator.storage.getDirectory()).getFileHandle(suggestedName, { create: true });
+            window.showSaveFilePicker = undefined;
             const files = new DataTransfer(); files.items.add(new File([json], name, { type: 'application/json' }));
             const input = document.getElementById('btn-import'); input.files = files.files; input.dispatchEvent(new Event('change'));
             return performance.timeOrigin;
@@ -11584,7 +11731,7 @@ test('maintenance ledger: archived machine initialization, zero schedule IDs, an
         assert.deepEqual(saved.map(m => [m.id, m.model, !!m.deleted]), [['m', 'C1', false], ['retired', 'P1', true]]);
         const origin = await run(({ name, json }) => {
             window.confirm = () => true; window.prompt = () => '実行';
-            window.showSaveFilePicker = async ({ suggestedName }) => (await navigator.storage.getDirectory()).getFileHandle(suggestedName, { create: true });
+            window.showSaveFilePicker = () => { throw Error('unexpected import backup picker'); };
             const files = new DataTransfer(); files.items.add(new File([json], name, { type: 'application/json' }));
             const input = document.getElementById('btn-import'); input.files = files.files; input.dispatchEvent(new Event('change'));
             return performance.timeOrigin;

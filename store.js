@@ -1860,6 +1860,31 @@ class MaintenanceStore {
         return !(record.createdAt && move.occurredAt && new Date(move.occurredAt) < new Date(record.createdAt));
     }
 
+    static partStockMovementDay(movement) {
+        if (movement.date) return String(movement.date).slice(0, 10);
+        if (!movement.occurredAt) return '';
+        if (/^\d{4}-\d{2}-\d{2}$/.test(movement.occurredAt)) return movement.occurredAt;
+        const at = new Date(movement.occurredAt);
+        return Number.isFinite(at.getTime()) ? MaintenanceStore.toLocalDateString(at) : '';
+    }
+
+    static partStockTotalsForDay(movements, day, cardUnit) {
+        const totals = new Map([[cardUnit, { unit: cardUnit, in: 0, out: 0 }]]);
+        for (const move of movements) {
+            if (MaintenanceStore.partStockMovementDay(move) !== day) continue;
+            const amount = Math.abs(Number(move.quantity ?? move.delta));
+            if (!Number.isFinite(amount) || !amount) continue;
+            const sourceUnit = move.unit || cardUnit;
+            const factor = MaintenanceStore.partUnitFactor(sourceUnit, cardUnit);
+            const unit = factor === null ? sourceUnit : cardUnit;
+            if (!totals.has(unit)) totals.set(unit, { unit, in: 0, out: 0 });
+            const total = totals.get(unit);
+            const type = move.type === 'in' || Number(move.delta) > 0 ? 'in' : 'out';
+            total[type] = MaintenanceStore.addStockQuantities(total[type], MaintenanceStore.scalePartMeasurement(amount, factor ?? 1));
+        }
+        return [...totals.values()];
+    }
+
     recordPartStockMovement(master, delta, before, after, options = {}) {
         const amount = Math.abs(Number(delta) || 0);
         if (!master || amount <= 0) return null;
@@ -1878,7 +1903,7 @@ class MaintenanceStore {
             reason: String(options.reason || (Number(delta) > 0 ? '入庫' : '出庫')).slice(0, 100),
             source: String(options.source || 'manual'),
             sourceId: String(options.sourceId ?? ''),
-            date: String(options.date || '').slice(0, 10),
+            date: MaintenanceStore.partStockMovementDay({ date: options.date, occurredAt }),
             occurredAt
         };
         if (movement.source === 'maintenance-edit') {

@@ -409,7 +409,6 @@ test('administration download retains Blob URL until after click and propagates 
 test('pre-import backup click failure stops before replacing media or main data', async () => {
     const h = harness();
     h.app.downloadJsonText = Object.getPrototypeOf(h.app).downloadJsonText;
-    h.app.confirmDownloadedSafetyBackup = Object.getPrototypeOf(h.app).confirmDownloadedSafetyBackup;
     h.context.URL = {
         createObjectURL() { return 'blob:test'; },
         revokeObjectURL() {}
@@ -419,7 +418,11 @@ test('pre-import backup click failure stops before replacing media or main data'
     await h.app.confirmFullImportFromPreview();
     assert.equal(h.imports, 0);
     assert.equal(h.media.records.size, 0);
-    assert.match(h.alerts[0], /バックアップJSONを照合する画面を開けません/);
+    assert.match(h.alerts[0], /取込前バックアップのダウンロードを開始できません.*download blocked/);
+    assert.equal(h.button.disabled, false);
+    h.app.downloadJsonText = (name, text) => h.files.push({ name, text });
+    await h.app.confirmFullImportFromPreview();
+    assert.equal(h.imports, 1);
 });
 
 test('manual administration backup also includes separate media', async () => {
@@ -447,45 +450,38 @@ test('repair does not modify references when complete pre-repair backup fails', 
     assert.match(h.alerts[0], /バックアップ/);
 });
 
-test('file picker starts before asynchronous backup work and import waits for close', async () => {
-    const h = harness();
-    const events = [];
-    h.context.window.showSaveFilePicker = () => {
-        events.push('picker');
-        return Promise.resolve({
-            name: 'safety.json',
-            async createWritable() {
-                events.push('createWritable');
-                return {
-                    async write(blob) {
-                        assert.equal(JSON.parse(await blob.text()).embeddedMedia.version, 1);
-                        events.push('write');
-                    },
-                    async close() { events.push('close'); }
-                };
-            }
-        });
-    };
-    const originalBuild = h.app.buildCompleteBackupJson;
-    h.app.buildCompleteBackupJson = async function (...args) {
-        events.push('build');
-        return originalBuild.apply(this, args);
-    };
-    const originalImport = h.store.importFromJSON;
-    h.store.importFromJSON = async function (...args) {
-        events.push('import');
-        return originalImport.apply(this, args);
-    };
-    setPreview(h.app, { mainData: { currentDepartmentId: 'dept_default', deptData: { dept_default: {} } } });
-    await h.app.confirmFullImportFromPreview();
-    assert.deepEqual(events, ['picker', 'build', 'createWritable', 'write', 'close', 'import']);
-    assert.equal(h.files.length, 0);
-    assert.equal(h.imports, 1);
-});
+for (const hasPicker of [true, false]) {
+    test('pre-import backup downloads without a file selection, native picker ' + (hasPicker ? 'available' : 'unavailable'), async () => {
+        const h = harness();
+        const events = [];
+        if (hasPicker) h.context.window.showSaveFilePicker = () => { throw Error('unexpected save picker'); };
+        h.app.confirmDownloadedSafetyBackup = () => { throw Error('unexpected file verification'); };
+        const build = h.app.buildCompleteBackupJson.bind(h.app);
+        h.app.buildCompleteBackupJson = async (...args) => {
+            events.push('build');
+            return build(...args);
+        };
+        h.app.downloadJsonText = (name, text) => {
+            assert.match(name, /^maintenance_before_import_.*\.json$/);
+            assert.equal(JSON.parse(text).embeddedMedia.version, 1);
+            events.push('download');
+        };
+        const importJson = h.store.importFromJSON.bind(h.store);
+        h.store.importFromJSON = async (...args) => {
+            events.push('import');
+            return importJson(...args);
+        };
+        setPreview(h.app, incomingWithMedia('photo-manager-audio:dept_default:new', 'new'));
+        await Promise.all([h.app.confirmFullImportFromPreview(), h.app.confirmFullImportFromPreview()]);
+        assert.deepEqual(events, ['build', 'download', 'import']);
+        assert.equal(h.imports, 1);
+        assert.equal(h.reloads, 1);
+    });
+}
 
-test('canceled file picker leaves import preview and saved data intact', async () => {
+test('canceling the import confirmation leaves the preview and current data intact', async () => {
     const h = harness();
-    h.context.window.showSaveFilePicker = () => Promise.reject(Object.assign(new Error('canceled'), { name: 'AbortError' }));
+    h.app.requireDangerConfirm = () => false;
     setPreview(h.app, incomingWithMedia('photo-manager-audio:dept_default:new', 'new'));
     await h.app.confirmFullImportFromPreview();
     assert.equal(h.imports, 0);
@@ -494,24 +490,6 @@ test('canceled file picker leaves import preview and saved data intact', async (
     assert.equal(h.files.length, 0);
     assert.ok(h.app.pendingFullImportPreview);
     assert.equal(h.button.disabled, false);
-});
-
-test('failed file close stops import before changing media or main data', async () => {
-    const h = harness();
-    h.context.window.showSaveFilePicker = () => Promise.resolve({
-        async createWritable() { return {
-            async write() {},
-            async close() { throw new Error('disk full'); },
-            async abort() {}
-        }; }
-    });
-    setPreview(h.app, incomingWithMedia('photo-manager-audio:dept_default:new', 'new'));
-    await h.app.confirmFullImportFromPreview();
-    assert.equal(h.imports, 0);
-    assert.equal(h.reloads, 0);
-    assert.equal(h.media.records.size, 0);
-    assert.equal(h.files.length, 0);
-    assert.match(h.alerts[0], /disk full/);
 });
 
 function installSafetyBackupDialogDocument(h, nativeDialog = true) {
@@ -597,9 +575,9 @@ test('download blocked after async backup can be retried by a user click', async
 test('a new save request during backup stops import before changing data', async () => {
     const h = harness();
     h.store._saveRequestedRevision = 4;
-    h.app.confirmDownloadedSafetyBackup = async filename => {
+    h.app.downloadJsonText = (name, text) => {
+        h.files.push({ name, text });
         h.store._saveRequestedRevision++;
-        return { filename, method: 'verified-download' };
     };
     setPreview(h.app, incomingWithMedia('photo-manager-audio:dept_default:new', 'new'));
     await h.app.confirmFullImportFromPreview();

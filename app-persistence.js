@@ -355,7 +355,7 @@
                         <i class="fa-solid fa-triangle-exclamation"></i>
                         <div>
                             <b>${this.escapeHtml(preview.dangerLabel)}</b>
-                            <span>${this.escapeHtml(preview.fileName || '選択ファイル')} / 取込前に現在データのバックアップを自動で出力します。</span>
+                            <span>${this.escapeHtml(preview.fileName || '選択ファイル')} / 取込前に現在のデータのバックアップを自動でダウンロードします。</span>
                         </div>
                     </div>
                     ${preview.isSingleDept ? `
@@ -412,7 +412,7 @@
 
     async confirmFullImportFromPreview() {
         const preview = this.pendingFullImportPreview;
-        if (!preview) return;
+        if (!preview || this._fullImportInProgress) return;
         if ((preview.sourceRevision !== undefined && preview.sourceRevision !== store._saveRequestedRevision)
             || (preview.isLegacyDepartment && preview.incomingDeptId !== store.data.currentDepartmentId)) {
             const latest = this.getImportPreviewInfo(preview.jsonText, preview.fileName);
@@ -433,9 +433,10 @@
         const operation = preview.isLegacyDepartment ? preview.dangerLabel : '全データを取込ファイルで置き換えます。';
         const ok = this.requireDangerConfirm?.(
             operation,
-            removedWarning + '現在データは取込前バックアップを出力してから置き換えます。続行すると画面を再読み込みします。'
+            removedWarning + '現在のデータのバックアップを自動でダウンロードし、取込後に画面を再読み込みします。'
         ) ?? confirm(operation + '\n' + removedWarning + '現在データをバックアップしてから続行しますか？');
         if (!ok) return;
+        this._fullImportInProgress = true;
         if (importBtn) {
             importBtn.disabled = true;
             importBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> 保存中...';
@@ -447,7 +448,6 @@
         let mediaWritten = false;
         let imported = false;
         try {
-            const saveRequest = this.beginVerifiedSafetyBackup(backupFilename);
             const incoming = preview.raw || JSON.parse(preview.jsonText);
             const manifest = incoming?.embeddedMedia;
             const mediaRecords = this.decodeEmbeddedMedia(manifest);
@@ -459,20 +459,10 @@
             const backupJson = await this.buildCompleteBackupJson(
                 store.exportAsJSON({ optimizeImages: true, mode: 'complete' })
             );
-            if (typeof this.saveVerifiedSafetyBackup !== 'function') {
-                throw new Error('取込前バックアップの出力機能を読み込めませんでした。');
-            }
-            const saved = await this.saveVerifiedSafetyBackup(
-                backupFilename, backupJson, saveRequest, '取込前バックアップを保存しました'
-            );
-            if (!saved) {
-                if (importBtn) {
-                    importBtn.disabled = false;
-                    importBtn.innerHTML = '<i class="fa-solid fa-upload"></i> バックアップして取込';
-                }
-                return;
-            }
-            this.recordAdminBackupLog?.('import', saved.filename);
+            this.assertSafetyBackupSourceUnchanged(backupDataRef, backupSaveRevision);
+            try { this.downloadJsonText(backupFilename, backupJson); }
+            catch (error) { throw new Error('取込前バックアップのダウンロードを開始できませんでした。' + (error?.message || '')); }
+            this.recordAdminBackupLog?.('import', backupFilename);
             this.assertSafetyBackupSourceUnchanged(backupDataRef, backupSaveRevision);
             if (mediaRecords.length) {
                 previousMedia = await this.readMediaRecords(mediaRecords.map(record => record.key));
@@ -499,6 +489,7 @@
                 localStorage.setItem('maintenance_pending_import_result', JSON.stringify({
                     at: new Date().toISOString(),
                     fileName: preview.fileName,
+                    backupFilename,
                     typeLabel: preview.typeLabel,
                     incomingDeptName: preview.incomingDeptName,
                     incomingCounts: preview.incomingCounts,
@@ -527,6 +518,8 @@
             }
             console.error('全データの取込に失敗しました。', error);
             alert(`インポートに失敗しました。${error?.message || 'ファイル形式と保存先を確認してください。'}${rollbackError ? '\n元の音声・動画を戻せませんでした。取込前バックアップを保管してください。' : ''}`);
+        } finally {
+            this._fullImportInProgress = false;
         }
     }
 
@@ -553,7 +546,7 @@
                     <div class="admin-import-summary">
                         <div><span>取込先</span><b>${this.escapeHtml(result.incomingDeptName || '不明')}</b></div>
                         <div><span>実行日時</span><b>${this.escapeHtml(this.formatAdminBackupTime?.(result.at) || result.at || '-')}</b></div>
-                        <div><span>バックアップ</span><b>取込前に自動出力済み</b></div>
+                        <div><span>取込前バックアップ</span><b>${this.escapeHtml(result.backupFilename || '自動出力済み')}</b></div>
                     </div>
                     <div class="admin-preview-stats">
                         ${this.renderAdminPreviewStats?.(result.incomingCounts || {}) || ''}

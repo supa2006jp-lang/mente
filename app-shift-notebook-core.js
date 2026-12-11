@@ -109,7 +109,7 @@
                 modalTitle.insertAdjacentHTML('afterend', `
                     <div class="notebook-search-bar shift-modal-search-bar">
                         <i class="fa-solid fa-magnifying-glass"></i>
-                        <input type="text" id="shift-modal-unified-search" placeholder="履歴・手順書・連絡帳・ToDoを検索...">
+                        <input type="text" id="shift-modal-unified-search" placeholder="履歴・手順書・部品などを検索...">
                         <select id="shift-modal-unified-search-period" title="検索期間">
                             <option value="all">全期間</option>
                             <option value="today">今日</option>
@@ -120,7 +120,7 @@
                             <option value="this_year">今年</option>
                             <option value="last_year">去年</option>
                         </select>
-                        <button type="button" title="連絡帳・メモ・履歴・定期メンテを検索" onclick="app.openShiftModalUnifiedSearch()"><i class="fa-solid fa-magnifying-glass"></i></button>
+                        <button type="button" title="履歴・手順書・連絡帳・ToDo・メモ・定期メンテ・部品を検索" onclick="app.openShiftModalUnifiedSearch()"><i class="fa-solid fa-magnifying-glass"></i></button>
                     </div>
                 `);
             }
