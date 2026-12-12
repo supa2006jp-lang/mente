@@ -252,6 +252,7 @@
             history: (dept.history || []).length,
             parts: (dept.partsMaster || []).length,
             partSuppliers: (dept.partSuppliers || []).length,
+            partOrders: (dept.partOrders || []).length,
             categories: (dept.machineCategories || []).length,
             workers: store.getWorkers(dept).length,
             memos: Object.keys(dept.memos || {}).length,
@@ -320,7 +321,7 @@
 
     renderImportDiffRows(preview) {
         const labels = [
-            ['machines', '機械'], ['tasks', '周期設定'], ['history', '履歴'], ['parts', '部品'], ['partSuppliers', '業者連絡先'],
+            ['machines', '機械'], ['tasks', '周期設定'], ['history', '履歴'], ['parts', '部品'], ['partSuppliers', '業者連絡先'], ['partOrders', '部品発注'],
             ['categories', '装置区分'], ['workers', '作業者候補'], ['memos', 'メモ'], ['todos', 'ToDo'],
             ['skillEvaluations', 'スキル評価'], ['manualSkills', '手動スキル']
         ];
@@ -329,7 +330,7 @@
             const incoming = preview.incomingCounts[key] || 0;
             const diff = incoming - current;
             const diffClass = diff > 0 ? 'plus' : (diff < 0 ? 'minus' : '');
-            const isCriticalKey = ['machines', 'tasks', 'history', 'skillEvaluations', 'manualSkills'].includes(key);
+            const isCriticalKey = ['machines', 'tasks', 'history', 'partOrders', 'skillEvaluations', 'manualSkills'].includes(key);
             const isDangerDrop = isCriticalKey && current > 0 && (incoming === 0 || incoming <= Math.floor(current * 0.5));
             const sign = diff > 0 ? '+' : '';
             return `

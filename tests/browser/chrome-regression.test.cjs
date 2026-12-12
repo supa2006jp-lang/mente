@@ -2253,7 +2253,8 @@ test('part master units, maintenance CSV round trips, low stock and ToDo archive
         });
         assert.deepEqual(result.preview, ['ナット', '油', 'ばね']);
         assert.deepEqual(result.masterOrder, ['軸受', 'ばね', '油', 'ナット', '予備', '廃番']);
-        assert.deepEqual(result.rows, [['ナット', '0 個', '2 個'], ['油', '2 g', '20 g'], ['ばね', '1 個', '2 個'], ['軸受', '2 個', '2 個']]
+        assert.ok(result.rows.every(row => row.length === 7 && /未発注.*発注を記録/s.test(row[6])));
+        assert.deepEqual(result.rows.map(row => row.slice(0, 6)), [['ナット', '0 個', '2 個'], ['油', '2 g', '20 g'], ['ばね', '1 個', '2 個'], ['軸受', '2 個', '2 個']]
             .map(row => [...row, '—', '—', '—']));
         assert.equal(result.name, '軸受');
         assert.equal(result.count, '3件');
@@ -16925,4 +16926,239 @@ test('photo background eyedropper: independent endpoints, image and palette pick
         if(process.env.PHOTO_GRADIENT_SCREENSHOTS){const capture=await page.send('Page.captureScreenshot',{format:'png'});fs.writeFileSync(path.join(os.tmpdir(),'photo-eyedropper-'+name+'.png'),Buffer.from(capture.data,'base64'));}
     }
     await page.evaluate('app.closeShiftPhotoCompare()');
+});
+
+test('purchase tracking: legal forms, ambiguous abbreviations, manual unlink and default contact', async t => {
+    const { run, seed, page } = await openMaintenanceLedgerFixture(t);
+    await seed({ partsMaster: [{ name: 'パッキン', model: 'X', supplier: '株式会社試験産業', supplierContactId: 'kk' }],
+        partSuppliers: [{ name: '株式会社試験産業', contact: '甲', id: 'kk' },
+            { name: '有限会社試験産業', contact: '乙', current: '○', id: 'yk' }] });
+    const result = await run(async () => {
+        app.openPartMasterModal('パッキン', 'X');
+        const picker = document.getElementById('pm-supplier-contact');
+        picker.value = ''; picker.dispatchEvent(new Event('change'));
+        await app.saveModalData('part-master');
+        const parts = [{ name: 'パッキン', model: 'X', supplier: '㈱試験産業' }, { name: 'ボルト', supplier: '（株）試験産業' },
+            { name: '軸', supplier: '有限会社試験産業' }, { name: 'ベルト', supplier: '試験産業' }];
+        app.readPartsCatalog = async () => ({ parts, suppliers: [] });
+        const open = async () => {
+            app.openPartsCatalogImport();
+            const input = document.getElementById('part-catalog-file'), dt = new DataTransfer();
+            dt.items.add(new File([''], 'sample.xlsx')); input.files = dt.files; await input.onchange();
+            return input.closest('dialog');
+        };
+        const d = await open();
+        const defaults = [...d.querySelectorAll('.part-link-choice')].map(s => s.value);
+        await d.querySelector('.primary-btn').onclick();
+        const saved = store.activeData.partsMaster.map(p => p.supplierContactId ?? null);
+        const groups = app.getPartOrderGroups(store.activeData.partsMaster);
+        const warning = groups.find(g => g.supplier === '試験産業').rows[0].warning;
+        d.close(); d.remove();
+        const next = await open();
+        const select = [...next.querySelectorAll('.part-link-choice')].find(c => c.parentElement.textContent.includes('ベルト'));
+        select.value = 'yk'; select.onchange();
+        await next.querySelector('.primary-btn').onclick();
+        return [defaults, saved, groups.map(g => g.rows.length).sort(), warning];
+    });
+    assert.deepEqual(result, [['', ''], ['', 'kk', 'yk', null], [1, 1, 2], '同名業者あり・要確認']);
+    await reloadApp(page, 'manual supplier decisions persist');
+    assert.deepEqual(await run(() => store.activeData.partsMaster.map(p => p.supplierContactId)), ['', 'kk', 'yk', 'yk']);
+});
+
+test('purchase tracking: switch selected parts only and flag former contacts', async t => {
+    const { run, seed, page } = await openMaintenanceLedgerFixture(t);
+    await seed({ partsMaster: ['A','B','C'].map(model => ({ name: 'ベルト', model, supplier: '株式会社試験産業', supplierContactId: 'first', stock: 0, minStock: 1 })),
+        archivedParts: ['ベルト::C'], partSuppliers: [{ id: 'first', name: '㈱試験産業', contact: '先任', current: '○', phone: '000-1111' },
+            { id: 'new', name: '株式会社試験産業', contact: '後任', phone: '000-2222' }] });
+    const result = await run(async () => {
+        app.openPartSupplierDirectory({ selectedId: 'new' });
+        const d = document.getElementById('part-supplier-directory');
+        [...d.querySelectorAll('button')].find(b => b.textContent === '連絡先を編集').click();
+        const form = d.querySelector('form'), current = form.elements.current;
+        current.value = '○'; current.dispatchEvent(new Event('change', { bubbles: true }));
+        const choice = form.querySelector('.part-review-notice select');
+        choice.value = [...choice.options].find(o => o.text.includes('後任')).value; choice.onchange();
+        const checks = form.querySelectorAll('.part-transfers div input');
+        checks[0].click();
+        await form.onsubmit(new Event('submit', { cancelable: true }));
+        d.close(); app.openLowStockParts();
+        return [checks.length, document.getElementById('modal-content').innerText];
+    });
+    assert.equal(result[0], 2); assert.match(result[1], /担当者要確認/); assert.match(result[1], /000-2222/);
+    await reloadApp(page, 'selected vendor changes');
+    assert.deepEqual(await run(() => store.activeData.partsMaster.map(p => p.supplierContactId)), ['new','first','first']);
+});
+
+test('purchase tracking: combine selected named worksheets, compare duplicates, accept company phone and email without a person', async t => {
+    const { run, seed } = await openMaintenanceLedgerFixture(t);
+    await seed({ partSuppliers: [] });
+    const sheets = {
+        '4号ライン': [['部品名','型番','棚番','商社'], ['ポンプ','A1','東','窓口商事']],
+        '5号ライン': [['品名','型番','棚番'], ['ポンプ','A1','西'], ['ベルト','B2','中央']],
+        '業者一覧': [['会社名','電話番号'], ['窓口商事','000-9999']],
+        '業者2': [['業者名','メール'], ['窓口二社','mail@example.invalid']],
+        '対象外': [['メモ'],['備考のみ']],
+        '過年度': [['部品名','型番'],['古い部品','X']]
+    };
+    const names = Object.keys(sheets);
+    const wb = { 'xl/workbook.xml': '<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>'
+        + names.map((n,i) => '<sheet name="' + n + '" sheetId="' + (i+1) + '" r:id="rId' + (i+1) + '"/>').join('') + '</sheets></workbook>',
+        'xl/_rels/workbook.xml.rels': '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        + names.map((_,i) => '<Relationship Id="rId' + (i+1) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet' + (i+1) + '.xml"/>').join('') + '</Relationships>' };
+    names.forEach((name,i) => {
+        wb['xl/worksheets/sheet' + (i+1) + '.xml'] = '<worksheet><sheetData>' + sheets[name].map((row,n) =>
+            '<row r="' + (n+1) + '">' + row.map((v,j) => '<c r="' + String.fromCharCode(65+j) + (n+1) + '" t="inlineStr"><is><t>' + v + '</t></is></c>').join('') + '</row>').join('') + '</sheetData></worksheet>';
+    });
+    const result = await run(async bytes => {
+        app.openPartsCatalogImport();
+        const input = document.getElementById('part-catalog-file'), dt = new DataTransfer();
+        dt.items.add(new File([Uint8Array.from(atob(bytes), c => c.charCodeAt(0))], 'book.xlsx'));
+        input.files = dt.files; await input.onchange();
+        const d = input.closest('dialog'), checks = [...d.querySelectorAll('[name=catalog-sheet]')];
+        checks.find(c => c.parentElement.textContent.includes('過年度')).click();
+        const select = d.querySelector('.part-review-notice select');
+        const state = [checks.length, d.querySelector('.primary-btn').disabled, select.textContent, d.textContent.includes('対象外')];
+        select.value = '1'; select.onchange(); await d.querySelector('.primary-btn').onclick();
+        const [first, second] = store.activeData.partSuppliers;
+        return [...state, store.activeData.partsMaster.map(p => [p.name, p.shelf]), first.phone, second.email, store.activeData.partsMaster[0].supplierContactId === first.id];
+    }, makeWorkbookFixture(wb));
+    assert.deepEqual(result.slice(0,2), [5, true]);
+    assert.match(result[2], /4号ライン.*東.*5号ライン.*西/);
+    assert.deepEqual(result.slice(3), [true, [['ポンプ','西'],['ベルト','中央']], '000-9999','mail@example.invalid',true]);
+});
+
+test('purchase tracking: archiving, restoring and deleting the replacement routes low-stock alerts', async t => {
+    const { run, seed } = await openMaintenanceLedgerFixture(t);
+    await seed({ partsMaster: [{ name: '軸受', model: 'A', minStock: 2, stock: 0 }] });
+    assert.deepEqual(await run(async () => {
+        const models = () => store.getLowStockParts().map(p => p.model);
+        store.setPartSubstitute('軸受', 'A', { name: '軸受', model: 'B' });
+        const before = models();
+        const confirm = window.confirm; let prompt;
+        try { window.confirm = msg => { prompt = msg; return true; }; app.archivePart('軸受', 'B'); }
+        finally { window.confirm = confirm; }
+        const after = models();
+        app.openPartMasterModal('軸受', 'A');
+        const message = document.getElementById('modal-content').textContent.includes('発注アラートは新型番');
+        app.closeModal();
+        store.togglePartArchive('軸受','B');
+        const restored = models();
+        store.hardDeletePart('軸受','B');
+        await store.waitForSaveQueueIdle();
+        return [before, prompt.includes('発注アラートを再開'), after, message, restored, models()];
+    }), [['B'], true, ['A'], false, ['B'], ['A']]);
+});
+
+test('purchase tracking: partial receipts, overdue, duplicate guard, failed write and final receipt on mobile', async t => {
+    const { run, page, seed, downloadDir } = await openMaintenanceLedgerFixture(t);
+    await seed({ partOrders: [], partsMaster: [{ name: 'グリス', model: 'G1', stock: 0, minStock: 2, unit: 'g' }] });
+    await page.send('Emulation.setDeviceMetricsOverride', { width: 375, height: 800, deviceScaleFactor: 1, mobile: true });
+    const result = await run(async () => {
+        app.switchView('analysis'); await app.renderAnalysis(); app.openLowStockParts();
+        const click = label => [...document.querySelectorAll('#modal-content button')].find(b => b.textContent === label).click();
+        const submit = () => document.querySelector('#part-order-dialog form').onsubmit(new Event('submit', { cancelable: true }));
+        click('発注を記録');
+        const fields = document.querySelector('#part-order-dialog form').elements;
+        fields.quantity.value = '10'; fields.date.value = '2020-01-01'; fields.date.oninput(); fields.dueDate.value = '2020-01-02';
+        await submit();
+        const content = document.getElementById('modal-content');
+        const before = [store.activeData.partsMaster[0].stock, store.activeData.partStockMovements.length, content.innerText,
+            content.scrollWidth <= content.clientWidth + 1];
+        click('追加発注');
+        const form = document.querySelector('#part-order-dialog form');
+        form.elements.quantity.value = '2'; await submit();
+        const blocked = [store.activeData.partOrders.length, form.innerText.includes('重複発注')];
+        const close = form.closest('dialog'); close.close(); close.remove();
+        click('入荷処理');
+        const receipt = document.querySelector('#part-order-dialog form');
+        receipt.elements.quantity.value = '11'; await submit();
+        const over = store.activeData.partStockMovements.length;
+        receipt.elements.quantity.value = '4';
+        const writer = store.writeSaveSnapshot;
+        store.writeSaveSnapshot = async () => { throw Error('テスト保存失敗'); };
+        try { await submit(); } finally { store.writeSaveSnapshot = writer; }
+        const rollback = [store.activeData.partsMaster[0].stock, store.activeData.partOrders[0].received, store.activeData.partStockMovements.length];
+        await Promise.all([submit(), submit()]);
+        document.getElementById('modal-save-btn').click();
+        return [before, blocked, over, rollback, store.activeData.partsMaster[0].stock, store.activeData.partOrders[0].received];
+    });
+    assert.deepEqual(result[0].slice(0, 2), [0, 0]); assert.match(result[0][2], /納期超過/); assert.equal(result[0][3], true);
+    assert.deepEqual(result.slice(1), [[1, true], 0, [0, 0, 0], 4, 4]);
+    const file = await until(() => fs.readdirSync(downloadDir).find(f => /^発注リスト_.*\.xlsx$/.test(f)), 'pending order workbook');
+    const row = await run(async bytes => {
+        const parsed = await app.parseHistoryImportWorkbook(Uint8Array.from(atob(bytes), c => c.charCodeAt(0)).buffer);
+        return parsed.workbookSheets[0].rows[1];
+    }, fs.readFileSync(path.join(downloadDir, file)).toString('base64'));
+    assert.deepEqual(row.slice(9,15), ['一部入荷・納期超過', '2020-01-01', '10', '4', '6', '2020-01-02']);
+    await reloadApp(page, 'arrival saved after receiving part of an order');
+    const received = await run(async () => {
+        app.openLowStockParts();
+        const content = document.getElementById('modal-content');
+        const before = content.innerText;
+        [...content.querySelectorAll('button')].find(b => b.textContent === '入荷処理').click();
+        const form = document.querySelector('#part-order-dialog form');
+        [...form.querySelectorAll('button')].find(b => b.textContent.includes('残りすべて')).click();
+        await form.onsubmit(new Event('submit', { cancelable: true }));
+        const history = document.querySelector('.po-history'); history.open = true; history.ontoggle();
+        const movements = store.getPartStockMovements('グリス', 'G1');
+        return [before, history.innerText, store.getOpenPartOrders().length, store.activeData.partsMaster[0].stock,
+            MaintenanceStore.partStockTotalsForDay(movements, MaintenanceStore.toLocalDateString(), 'g'),
+            movements.map(m => [m.source, m.sourceId === store.activeData.partOrders[0].id])];
+    });
+    assert.match(received[0], /在庫不足 0件/); assert.match(received[0], /一部入荷/); assert.match(received[0], /未入荷 6 g/);
+    assert.match(received[1], /入荷済み/);
+    assert.deepEqual(received.slice(2), [0, 10, [{ unit: 'g', in: 10, out: 0 }], [['part-order', true], ['part-order', true]]]);
+});
+
+test('purchase tracking: open orders protect the part, stale receipts, department switches and cancellation', async t => {
+    const { seed, run } = await openMaintenanceLedgerFixture(t);
+    await seed({ partsMaster: [{ name: 'ねじ', model: 'N', unit: '個', stock: 9 }], partOrders: [] });
+    const result = await run(async () => {
+        const req = { departmentId: store.data.currentDepartmentId, name: 'ねじ', model: 'N', unit: '個', action: 'place',
+            quantity: 4, date: '2020-02-10', supplier: '', contactId: '' };
+        const orderId = await store.savePartOrder(req);
+        const refused = async fn => { try { await fn(); return false; } catch { return true; } };
+        const receive = { ...req, action: 'receive', orderId, quantity: 1, expectedReceived: 0, expectedQuantity: 4 };
+        const checks = [await refused(() => store.savePartOrder(req)), await refused(() => store.togglePartArchive(req.name, req.model)),
+            await refused(() => store.savePartOrder({ ...receive, date: '2020-02-09' })),
+            await refused(() => store.savePartOrder({ ...receive, departmentId: 'other' })),
+            await refused(() => store.savePartOrder({ ...receive, quantity: 5 }))];
+        await store.savePartOrder(receive);
+        checks.push(await refused(() => store.savePartOrder(receive)));
+        await store.savePartOrder({ ...receive, expectedReceived: 1, action: 'cancel' });
+        return [checks, store.getOpenPartOrders().length, store.activeData.partsMaster[0].stock,
+            store.activeData.partStockMovements.length, MaintenanceStore.partOrderStatus(store.activeData.partOrders[0]).label];
+    });
+    assert.deepEqual(result, [Array(6).fill(true), 0, 10, 1, '残数取消']);
+});
+
+test('purchase tracking: contact reassignment in Excel and a partial receipt survive department export and import', async t => {
+    const { run, seed } = await openMaintenanceLedgerFixture(t);
+    await seed({ partsMaster: [{name:'平ベルト', model:'H', supplier:'株式会社発注先', supplierContactId:'old', stock:3}],
+        partOrders: [], partSuppliers: [{name:'株式会社発注先', id:'old', contact:'甲', current:'○'}, {name:'㈱発注先', id:'next', contact:'乙'}] });
+    assert.deepEqual(await run(async () => {
+        app.readPartsCatalog = async () => ({ parts: [], suppliers: [{name:'株式会社発注先', contact:'乙', current:'○'}] });
+        app.openPartsCatalogImport();
+        const input = document.getElementById('part-catalog-file'), dt = new DataTransfer();
+        dt.items.add(new File([''], 'vendor.xlsx')); input.files = dt.files; await input.onchange();
+        const d = input.closest('dialog'), review = d.querySelector('.part-contact-review');
+        review.open = true; review.ontoggle(); review.querySelector('[name=current]').click();
+        const choice = d.querySelector('.part-review-notice select');
+        choice.value = [...choice.options].find(o => o.text.includes('乙')).value; choice.onchange();
+        d.querySelector('.part-transfers input').click();
+        await d.querySelector('.primary-btn').onclick(); d.close();
+        const request = { departmentId: store.data.currentDepartmentId, name: '平ベルト', model: 'H', unit: '個', action: 'place',
+            quantity: 4, date: '2020-02-10', supplier: '㈱発注先', contactId: 'next' };
+        const orderId = await store.savePartOrder(request);
+        await store.savePartOrder({ ...request, action:'receive', orderId, quantity:1, expectedReceived:0, expectedQuantity:4 });
+        const json = store.exportCurrentDeptAsJSON();
+        const fullBackup = JSON.parse(store.exportAsJSON()).mainData.deptData[request.departmentId];
+        await store.runAtomicSaveBatch(() => {
+            store.activeData.partOrders = []; store.activeData.partsMaster = []; store.activeData.partStockMovements = [];
+        });
+        const restored = await store.importToCurrentDeptFromJSON(json);
+        const master = store.getPartMaster('平ベルト','H'), pending = store.getOpenPartOrders()[0];
+        return [restored.success, fullBackup.partOrders[0].received, master.supplierContactId, master.stock, pending.contact,
+            MaintenanceStore.partOrderStatus(pending).remaining, store.getPartStockMovements(master.name, master.model)[0].sourceId === pending.id];
+    }), [true, 1, 'next', 4, '乙', 3, true]);
 });

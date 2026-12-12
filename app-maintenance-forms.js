@@ -378,7 +378,7 @@
                 minStock: Number(master?.minStock) || 0,
                 price: this.getHistoryPartPrice({ name, model }).price,
                 supplier: master?.supplier || '',
-                stockStatus: MaintenanceStore.isPartLowStock(master) ? 'low-stock' : (master ? 'has-master' : 'no-master')
+                stockStatus: store.isPartLowStock(master) ? 'low-stock' : (master ? 'has-master' : 'no-master')
             };
         }).sort((a, b) => String(b.latestDate || '').localeCompare(String(a.latestDate || '')));
     }
@@ -414,7 +414,7 @@
         const stockText = part.stock === null ? '未入力' : `${this.escapeHtml(part.stock)}${unit}`;
         const priceText = part.price != null ? ` / 単価 ${this.escapeHtml(part.price)}円` : ' / 単価未入力';
         const supplierText = part.supplier ? ` / ${this.escapeHtml(part.supplier)}` : '';
-        const alertText = MaintenanceStore.partReorderReplacement(part.master) ? ' / 発注は新型番で管理'
+        const alertText = store.partReorderReplacement(part.master) ? ' / 発注は新型番で管理'
             : part.minStock > 0 ? ` / 発注目安 ${this.escapeHtml(part.minStock)}${unit}` : '';
         return `
             <span class="machine-used-part-stock ${part.stockStatus}">
@@ -451,11 +451,11 @@
             const content = document.getElementById('modal-content');
             const unit = master?.unit || rows[0]?.p?.unit || '個';
             const masterHtml = master ? `
-                <div class="machine-part-master-summary ${MaintenanceStore.isPartLowStock(master) ? 'low-stock' : ''}">
+                <div class="machine-part-master-summary ${store.isPartLowStock(master) ? 'low-stock' : ''}">
                     <span><i class="fa-solid fa-boxes-stacked"></i> 現在庫: ${this.escapeHtml(master.stock ?? '未入力')}${this.escapeHtml(unit)}</span>
                     ${master.price ? `<span>単価: ${this.escapeHtml(master.price)}円</span>` : ''}
                     ${master.supplier ? `<span>仕入先: ${this.escapeHtml(master.supplier)}</span>` : ''}
-                    ${MaintenanceStore.partReorderReplacement(master) ? '<span>発注は新型番で管理</span>' : master.minStock ? `<span>発注目安: ${this.escapeHtml(master.minStock)}${this.escapeHtml(unit)}</span>` : ''}
+                    ${store.partReorderReplacement(master) ? '<span>発注は新型番で管理</span>' : master.minStock ? `<span>発注目安: ${this.escapeHtml(master.minStock)}${this.escapeHtml(unit)}</span>` : ''}
                     ${master.shelf ? `<span>棚番: ${this.escapeHtml(master.shelf)}</span>` : ''}
                 </div>
             ` : '<div class="machine-part-master-summary no-master"><i class="fa-solid fa-circle-info"></i> 部品マスター未登録です。</div>';
@@ -3554,7 +3554,7 @@
                         <div class="form-group">
                             <label style="font-weight:800; color:#c2410c;" for="pm-min-stock"><i class="fa-solid fa-bell"></i> 発注アラート閾値</label>
                             <input type="number" id="pm-min-stock" value="${master?.minStock || 0}" step="0.001" required placeholder="0以下で無効" style="border-color:#fdba74;">
-                            <p style="font-size:0.65rem; color:#9a3412; margin-top:4px;">${MaintenanceStore.partReorderReplacement(storedMaster) ? '発注アラートは新型番で管理しています。' : '在庫がこの値以下になると発注アラートが出ます。'}</p>
+                            <p style="font-size:0.65rem; color:#9a3412; margin-top:4px;">${store.partReorderReplacement(storedMaster) ? '発注アラートは新型番で管理しています。' : '在庫がこの値以下になると発注アラートが出ます。'}</p>
                         </div>
                     </div>
 

@@ -1,0 +1,92 @@
+.part-transfers {
+    border: 1px solid #a5d6ce;
+    background: #f2fbf9;
+    color: #134e4a;
+    padding: .9rem;
+    border-radius: .75rem;
+    margin: 1rem 0;
+    overflow-wrap: anywhere;
+}
+.part-transfers > div { max-height: 13rem; overflow-y: auto; }
+.part-catalog-dialog .part-transfers label,
+#part-order-dialog label:has(input[type="checkbox"]) {
+    display: flex;
+    align-items: center;
+    gap: .6rem;
+    margin: .5rem 0;
+    cursor: pointer;
+}
+.part-catalog-dialog .part-transfers input[type="checkbox"],
+#part-order-dialog input[type="checkbox"] { order: -1; width: 1.15rem; height: 1.15rem; flex: none; margin: 0; }
+#part-catalog-import .part-transfers > label { display: flex; }
+#part-order-dialog, .po-history { overflow-wrap: anywhere; }
+#part-order-dialog h3 { margin: .4rem 0; }
+#part-order-dialog input:not([type="checkbox"]), .part-link-choice { min-width: 0; width: 100%; }
+#part-order-dialog input:not([type="checkbox"]) {
+    min-height: 2.75rem;
+    border: 1px solid var(--border);
+    border-radius: .6rem;
+    padding: .5rem .7rem;
+    color: var(--text-main);
+    background: #fff;
+    font: inherit;
+    box-sizing: border-box;
+}
+#part-order-dialog input:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+#part-order-dialog [role="alert"]:empty { display: none; }
+#part-order-dialog .part-supplier-actions button { min-height: 2.75rem; }
+#part-order-dialog input[type="checkbox"] { accent-color: var(--primary); }
+.po-card-actions, .po-totals, .po-row-actions {
+    display: flex;
+    align-items: center;
+    gap: .5rem;
+    flex-wrap: wrap;
+}
+.po-card-actions { justify-content: space-between; font-size: .8rem; margin-top: .8rem; }
+.po-card-actions button { margin-inline-start: auto; }
+.po-card-actions button, .part-order-table .po-table button, #part-order-dialog form > button {
+    min-width: 0;
+    font-size: .82rem;
+    padding: .45rem .7rem;
+}
+.po-totals { gap: 1.1rem; margin-bottom: 1rem; }
+.po-totals strong { font-size: .9rem; }
+.po-state { color: #11655e; }
+.po-danger { color: #b42318; font-weight: 750; }
+.po-summary { display: grid; gap: .2rem; padding-block: .5rem; font-size: .84rem; }
+.po-summary + .po-summary { border-top: 1px dashed var(--border); }
+.po-row-actions { margin-block: .35rem; }
+.part-order-table .po-table { width: 100%; min-width: 0; table-layout: fixed; }
+.part-order-table .po-table :is(th, td) {
+    text-align: left;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    font-size: .84rem;
+    padding: .65rem;
+}
+.part-order-table .po-table :is(th, td):first-child { width: 17%; }
+.part-order-table .po-table :is(th, td):nth-child(6) { width: 15%; }
+.part-order-table .po-table :is(th, td):last-child { width: 28%; }
+.po-table td .po-danger { display: block; font-size: .74rem; text-wrap: balance; }
+.part-order-table .po-table :is(th, td):nth-child(5) { width: 12%; }
+.po-summary small { margin-top: .2rem; color: var(--text-light); font-size: .78rem; }
+.po-table td:last-child > strong { display: block; margin-bottom: .45rem; }
+.po-history { margin-top: 1.25rem; }
+.po-history summary { cursor: pointer; font-weight: 700; }
+.po-history h4 { margin-top: .75rem; border-top: 1px solid var(--border); padding-top: .75rem; }
+@media (max-width: 860px) {
+    .part-order-table .po-table, .po-table tbody { display: block; }
+    .po-table thead { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
+    .po-table tr { display: grid; grid-template-columns: 1fr 1fr; padding: .5rem; border: 1px solid var(--border); border-radius: .7rem; margin-bottom: .7rem; }
+    .part-order-table .po-table td:nth-child(n) { width: 100%; padding: .4rem; min-width: 0; border: 0; }
+    .part-order-table .po-table td:is(:first-child, :last-child) { grid-column: 1 / -1; width: 100%; }
+    .po-table td:nth-child(4) { grid-column: 1 / -1; }
+    .po-table td::before { display: block; font-size: .72rem; font-weight: 600; color: var(--text-light); }
+    .po-table td:nth-child(2)::before { content: "現在庫"; }
+    .po-table td:nth-child(3)::before { content: "下限数"; }
+    .po-table td:nth-child(4)::before { content: "棚番"; }
+    .po-table td:nth-child(5)::before { content: "担当者"; }
+    .po-table td:nth-child(6)::before { content: "電話番号"; }
+    .po-table td:last-child { background: #f1f7f7; border-radius: .5rem; }
+    .po-card-actions button, .part-order-table .po-table button { min-height: 40px; max-width: 100%; }
+}

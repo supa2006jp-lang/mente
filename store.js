@@ -55,7 +55,7 @@ class MaintenanceStore {
                     machines: [],
                     tasks: [],
                     history: [],
-                    partsMaster: [], partSuppliers: [],
+                    partsMaster: [], partSuppliers: [], partOrders: [],
                     archivedWorkers: [],
                     archivedTasks: [],
                     archivedParts: [], deletedPartKeys: []
@@ -75,7 +75,7 @@ class MaintenanceStore {
         if (!this.data.deptData) this.data.deptData = {};
         if (!this.data.deptData[this.data.currentDepartmentId]) {
             this.data.deptData[this.data.currentDepartmentId] = {
-                machines: [], tasks: [], history: [], partsMaster: [], partSuppliers: [], archivedWorkers: [], archivedTasks: [],
+                machines: [], tasks: [], history: [], partsMaster: [], partSuppliers: [], partOrders: [], archivedWorkers: [], archivedTasks: [],
                 archivedParts: [], deletedPartKeys: [],
                 machineCategories: [], archivedMachineCategories: []
             };
@@ -90,7 +90,7 @@ class MaintenanceStore {
 
     getStoredDataSummary(data, source, key = this.STORAGE_KEY) {
         const fields = [
-            'machines', 'tasks', 'history', 'manualGuideDrafts', 'partsMaster', 'partSuppliers', 'partStockMovements',
+            'machines', 'tasks', 'history', 'manualGuideDrafts', 'partsMaster', 'partSuppliers', 'partOrders', 'partStockMovements',
             'workerCandidates', 'archivedWorkers', 'deletedWorkers', 'archivedTasks', 'deletedSkillKeys', 'archivedParts', 'deletedPartKeys', 'archivedMaintenanceTasks', 'archivedGuides',
             'machineCategories', 'archivedMachineCategories', 'tipsNotes',
             'localTodos', 'localTodoLogs', 'historyImportLogs', 'shiftNotebookGroupPresets',
@@ -716,7 +716,7 @@ class MaintenanceStore {
         if (!this.isStoredRecord(value)) return ['全体がデータ形式ではありません'];
         const issues = [];
         const arrayFields = [
-            'machines', 'tasks', 'history', 'manualGuideDrafts', 'partsMaster', 'partSuppliers', 'partStockMovements',
+            'machines', 'tasks', 'history', 'manualGuideDrafts', 'partsMaster', 'partSuppliers', 'partOrders', 'partStockMovements',
             'workerCandidates', 'archivedWorkers', 'deletedWorkers', 'archivedTasks', 'deletedSkillKeys', 'archivedParts', 'deletedPartKeys', 'archivedMaintenanceTasks',
             'archivedGuides', 'machineCategories', 'archivedMachineCategories', 'tipsNotes',
             'localTodos', 'localTodoWorkers', 'localTodoPastWorkers', 'localTodoLogs', 'historyImportLogs',
@@ -746,7 +746,7 @@ class MaintenanceStore {
             if (this.isStoredRecord(department.skillEvaluations) && Object.values(department.skillEvaluations).some(ratings => !this.isStoredRecord(ratings))) {
                 issues.push(`${path}.skillEvaluations の作業者別評価がデータ形式ではありません`);
             }
-            for (const field of ['machines', 'tasks', 'history', 'manualGuideDrafts', 'partsMaster', 'partSuppliers', 'manualSkills']) {
+            for (const field of ['machines', 'tasks', 'history', 'manualGuideDrafts', 'partsMaster', 'partSuppliers', 'partOrders', 'manualSkills']) {
                 if (!Array.isArray(department[field])) continue;
                 department[field].forEach((item, index) => {
                     if (!this.isStoredRecord(item)) issues.push(`${path}.${field}[${index}] がデータ形式ではありません`);
@@ -795,7 +795,7 @@ class MaintenanceStore {
         if (!this.isStoredRecord(data)) return null;
         const repaired = this.cloneStoredData(data);
         const arrays = [
-            'machines', 'tasks', 'history', 'manualGuideDrafts', 'partsMaster', 'partSuppliers', 'partStockMovements',
+            'machines', 'tasks', 'history', 'manualGuideDrafts', 'partsMaster', 'partSuppliers', 'partOrders', 'partStockMovements',
             'workerCandidates', 'archivedWorkers', 'deletedWorkers', 'archivedTasks', 'deletedSkillKeys', 'archivedParts', 'deletedPartKeys', 'archivedMaintenanceTasks',
             'archivedGuides', 'machineCategories', 'archivedMachineCategories', 'tipsNotes',
             'localTodos', 'localTodoWorkers', 'localTodoPastWorkers', 'localTodoLogs', 'historyImportLogs',
@@ -820,7 +820,7 @@ class MaintenanceStore {
             if (working.skillEvaluations) {
                 working.skillEvaluations = Object.fromEntries(Object.entries(working.skillEvaluations).filter(([, ratings]) => this.isStoredRecord(ratings)));
             }
-            for (const field of ['machines', 'tasks', 'history', 'manualGuideDrafts', 'partsMaster', 'partSuppliers', 'manualSkills']) {
+            for (const field of ['machines', 'tasks', 'history', 'manualGuideDrafts', 'partsMaster', 'partSuppliers', 'partOrders', 'manualSkills']) {
                 if (Array.isArray(working[field])) working[field] = working[field].filter(item => this.isStoredRecord(item));
             }
             for (const history of [...(working.history || []), ...(working.manualGuideDrafts || [])]) {
@@ -869,6 +869,8 @@ class MaintenanceStore {
                 manualGuideDrafts: parsed.manualGuideDrafts || [],
                 partsMaster: parsed.partsMaster || [],
                 partSuppliers: parsed.partSuppliers || [],
+                partOrders: parsed.partOrders || [],
+                partStockMovements: parsed.partStockMovements || [],
                 workerCandidates: parsed.workerCandidates || [],
                 archivedWorkers: parsed.archivedWorkers || [],
                 deletedWorkers: parsed.deletedWorkers || [],
@@ -946,6 +948,7 @@ class MaintenanceStore {
             MaintenanceStore.repairRescheduledOneOffs(d);
             if (!d.partsMaster) d.partsMaster = [];
             if (!d.partSuppliers) d.partSuppliers = [];
+            if (!Array.isArray(d.partOrders)) d.partOrders = [];
             if (!Array.isArray(d.partStockMovements)) d.partStockMovements = [];
             d.workerCandidates ??= MaintenanceStore.getRetainedWorkerCandidates(d);
             if (!d.archivedWorkers) d.archivedWorkers = [];
@@ -1750,7 +1753,7 @@ class MaintenanceStore {
         if (name && !state.departments.some(dept => dept.id === id)) {
             state.departments.push({ id, name });
             state.deptData[id] = {
-                machines: [], tasks: [], history: [], partsMaster: [], partSuppliers: [], archivedWorkers: [], archivedTasks: [],
+                machines: [], tasks: [], history: [], partsMaster: [], partSuppliers: [], partOrders: [], archivedWorkers: [], archivedTasks: [],
                 skillEvaluations: {}, manualSkills: [], worktimeMemo: ''
             };
         }
@@ -2295,6 +2298,7 @@ class MaintenanceStore {
                 throw new Error('名寄せ元の在庫が変わりました。部品カードを開き直して残数を確認してください。');
             }
             if ((alias.unit || '個') !== (target.unit || '個')) throw new Error('名寄せするカードの管理単位をそろえてください。');
+            this.assertNoPendingPartOrders(alias.name, alias.model);
             reconcile(alias);
             this.applyAliasStockMovement(target, alias, choice.mode, false, sourceId);
             if (target.replacedBy && this.getPartMaster(target.replacedBy.name, target.replacedBy.model) === alias) {
@@ -2433,7 +2437,7 @@ class MaintenanceStore {
             target = {
                 name: newName, model: newModel, unit, stock: 0, minStock: source.minStock ?? 0,
                 shelf: source.shelf || '', supplier: source.supplier || '', remarks: source.remarks || '',
-                ...(source.supplierContactId && { supplierContactId: source.supplierContactId }),
+                ...(source.supplierContactId != null && { supplierContactId: source.supplierContactId }),
                 ...(source.manufacturer && { manufacturer: source.manufacturer }),
                 ...(source.useLocation && { useLocation: source.useLocation }),
                 price: source.price ?? null, priceRaw: source.priceRaw ?? ''
@@ -2478,6 +2482,7 @@ class MaintenanceStore {
         const master = this.getPartMaster(name, model);
         const incompatible = oldUnit => MaintenanceStore.partUnitFactor(oldUnit, unit) === null;
         if (master && !incompatible(master.unit)) return '';
+        if (master && this.getOpenPartOrders(master.name, master.model).length) return '未入荷の発注があるため、管理単位を変更できません。';
         const units = this.getRecordedPartUnits(name, model, master);
         const inUse = master ? !!(Number(master.stock) || units.size) : [...units].some(incompatible);
         return inUse
@@ -2604,24 +2609,114 @@ class MaintenanceStore {
         return false;
     }
 
-    static partReorderReplacement(part) {
-        const replacement = part?.replacedBy;
-        return replacement?.name && !replacement.keepSourceAlert ? replacement : null;
+    partReorderReplacement(part, retired) {
+        const link = part?.replacedBy;
+        if (!link?.name || link.keepSourceAlert) return null;
+        const target = this.getPartMaster(link.name, link.model);
+        if (!target || target === part || (retired || this.getRetiredPartFilter())(target.name, target.model)) return null;
+        return link;
     }
 
-    static isPartLowStock(part) {
+    isPartLowStock(part, retired) {
         const min = Number(part?.minStock) || 0;
-        return min > 0 && (Number(part.stock) || 0) <= min && !MaintenanceStore.partReorderReplacement(part);
+        return min > 0 && (Number(part.stock) || 0) <= min && !this.partReorderReplacement(part, retired);
     }
 
     getLowStockParts() {
         const retired = this.getRetiredPartFilter();
         const remainingRatio = part => Math.max(0, Number(part.stock) || 0) / Number(part.minStock);
         return (this.activeData.partsMaster || [])
-            .filter(part => !retired(part.name, part.model) && MaintenanceStore.isPartLowStock(part))
+            .filter(part => !retired(part.name, part.model) && this.isPartLowStock(part, retired))
             .sort((a, b) => remainingRatio(a) - remainingRatio(b));
     }
 
+
+    static partOrderStatus(order, today = MaintenanceStore.toLocalDateString()) {
+        const outstanding = MaintenanceStore.addStockQuantities(order.quantity, -order.received);
+        const remaining = order.cancelledOn ? 0 : outstanding;
+        const label = order.cancelledOn ? (order.received ? '残数取消' : '取消済み')
+            : !remaining ? '入荷済み' : order.received ? '一部入荷' : '発注済み';
+        return { remaining, label, overdue: remaining > 0 && !!order.dueDate && order.dueDate < today };
+    }
+
+    getOpenPartOrders(name, model) {
+        return (this.activeData.partOrders || []).filter(order =>
+            (name == null || (name === order.name && (model || '') === order.model))
+            && MaintenanceStore.partOrderStatus(order).remaining > 0);
+    }
+
+    getOpenPartOrderIndex() {
+        const key = part => JSON.stringify([part.name, part.model || '']);
+        const byPart = new Map();
+        for (const order of this.getOpenPartOrders()) {
+            const id = key(order);
+            if (!byPart.has(id)) byPart.set(id, []);
+            byPart.get(id).push(order);
+        }
+        return part => byPart.get(key(part)) || [];
+    }
+
+    assertNoPendingPartOrders(name, model) {
+        if (this.getOpenPartOrders(name, model).length) {
+            throw Error('この部品は入荷待ちです。先に発注リストで入荷または残数の取消を記録してください。');
+        }
+    }
+
+    savePartOrder(request) {
+        return this.runAtomicSaveBatch(() => {
+            const { departmentId, name, model = '', unit, action, quantity, date, dueDate = '' } = request;
+            if (departmentId !== this.data.currentDepartmentId) throw Error('部署が変わりました。元の部署で発注リストを開き直してください。');
+            const master = this.getPartMaster(name, model);
+            if (!master || master.name !== name || (master.model || '') !== model || (master.unit || '個') !== unit
+                || this.isPartRetired(name, model)) throw Error('部品または単位が変更されています。部品一覧を確認してください。');
+            const today = MaintenanceStore.toLocalDateString();
+            const validDay = value => /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(Date.parse(value))
+                && new Date(value).toISOString().slice(0, 10) === value;
+            if (!validDay(date) || date > today) throw Error('日付は本日以前の有効な日付を指定してください。');
+            if (action !== 'cancel' && (!Number.isSafeInteger(quantity) || quantity <= 0)) throw Error('数量は1以上の整数で入力してください。');
+            const orders = this.activeData.partOrders ||= [];
+            if (action === 'place') {
+                if (dueDate && (!validDay(dueDate) || dueDate < date)) throw Error('入荷予定日は発注日以降にしてください。');
+                const pending = this.getOpenPartOrders(name, model);
+                if (pending.length && (!request.confirmDuplicate || pending.some(o => !request.knownOrders?.includes(o.id)))) {
+                    throw Error('未入荷の発注があります。発注リストで重複を確認してください。');
+                }
+                const vendor = (this.activeData.partSuppliers || []).find(row => row.id != null && row.id !== ''
+                    && String(row.id) === String(master.supplierContactId));
+                const supplier = vendor?.name || master.supplier || '';
+                if (supplier !== request.supplier || String(master.supplierContactId ?? '') !== request.contactId) {
+                    throw Error('仕入先が変更されています。発注先を確認してください。');
+                }
+                const order = { id: 'po-' + this.generateId(), name, model, unit, quantity, received: 0, date, dueDate,
+                    supplier, contact: vendor?.contact || '', phone: vendor?.phone || vendor?.mobile || '' };
+                orders.push(order);
+                return order.id;
+            }
+
+            const matches = orders.filter(o => o.id === request.orderId);
+            const order = matches[0];
+            if (matches.length !== 1 || order.name !== name || order.model !== model || order.unit !== unit
+                || order.cancelledOn || order.received !== request.expectedReceived || order.quantity !== request.expectedQuantity
+                || order.received >= order.quantity) throw Error('発注の内容が変わりました。発注リストを開き直してください。');
+            if (date < order.date) throw Error('入荷日は発注日以降にしてください。');
+            if (action === 'cancel') {
+                order.cancelledOn = date;
+                return order.id;
+            }
+            if (action !== 'receive' || quantity > MaintenanceStore.partOrderStatus(order).remaining) {
+                throw Error('入荷数は未入荷数の範囲で入力してください。');
+            }
+            const stock = Number(master.stock ?? 0);
+            const after = MaintenanceStore.addStockQuantities(stock, quantity);
+            if (!Number.isFinite(stock) || Math.abs(after) > Number.MAX_SAFE_INTEGER || after <= stock) throw Error('現在庫と入荷数を確認してください。');
+            order.received += quantity;
+            this.adjustStock(name, model, quantity, {
+                source: 'part-order', sourceId: order.id, date, unit,
+                reason: '発注分の入庫（' + order.date + ' 発注・' + MaintenanceStore.partOrderStatus(order).label + '）'
+            });
+            return order.id;
+        });
+    }
 
     // --- ID Generation ---
     generateId() {
@@ -2920,6 +3015,7 @@ class MaintenanceStore {
         const key = `${name}::${model || ''}`;
         const idx = this.getArchivedPartIndex(name, model);
         if (idx === -1) {
+            this.assertNoPendingPartOrders(name, model);
             this.activeData.archivedParts.push(key);
         } else {
             this.activeData.archivedParts.splice(idx, 1);
@@ -2960,6 +3056,7 @@ class MaintenanceStore {
     }
 
     hardDeletePart(name, model) {
+        this.assertNoPendingPartOrders(name, model);
         const data = this.activeData;
         const key = MaintenanceStore.partIdentityKey(name, model);
         const deleted = new Set(data.deletedPartKeys || []);
@@ -3762,6 +3859,8 @@ class MaintenanceStore {
             department[key] = incoming[key] || [];
         }
         if (Array.isArray(incoming.partSuppliers)) department.partSuppliers = incoming.partSuppliers;
+        if (Array.isArray(incoming.partOrders)) department.partOrders = incoming.partOrders;
+        if (Array.isArray(incoming.partStockMovements)) department.partStockMovements = incoming.partStockMovements;
         if (incoming.settings) candidate.settings = incoming.settings;
         if (typeof incoming.worktimeMemo === 'string') department.worktimeMemo = incoming.worktimeMemo;
         return candidate;

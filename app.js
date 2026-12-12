@@ -522,7 +522,7 @@ class MaintenanceApp {
 
     getSaveStatusCounts(data = store.data) {
         const fields = [
-            'machines', 'tasks', 'history', 'partsMaster', 'partStockMovements',
+            'machines', 'tasks', 'history', 'partsMaster', 'partSuppliers', 'partOrders', 'partStockMovements',
             'archivedWorkers', 'deletedWorkers', 'archivedTasks', 'archivedParts', 'deletedPartKeys', 'archivedMaintenanceTasks', 'archivedGuides',
             'machineCategories', 'archivedMachineCategories', 'tipsNotes',
             'localTodos', 'localTodoLogs', 'historyImportLogs', 'shiftNotebookGroupPresets',

@@ -1567,7 +1567,18 @@
     }
 
     archivePart(name, model) {
-        if (confirm(`部品「${name} [${model}]」をアーカイブしますか？\n新規作業の候補と部品一覧から外れます。過去の使用履歴は参照でき、管理画面から復元できます。`)) {
+        try { store.assertNoPendingPartOrders(name, model); }
+        catch (error) { this.showToast(error.message, 'error'); return; }
+        const target = store.getPartMaster(name, model);
+        const retired = store.getRetiredPartFilter();
+        const previous = (store.activeData.partsMaster || []).filter(part => {
+            if (retired(part.name, part.model)) return false;
+            const link = store.partReorderReplacement(part, retired);
+            return link && store.getPartMaster(link.name, link.model) === target;
+        });
+        const notice = previous.length ? '\n旧型番 ' + previous.map(p => p.name + ' [' + (p.model || '—') + ']').join('、')
+            + ' の発注アラートを再開します。復元すると再び新型番で管理します。' : '';
+        if (confirm(`部品「${name} [${model}]」をアーカイブしますか？\n新規作業の候補と部品一覧から外れます。過去の使用履歴は参照でき、管理画面から復元できます。${notice}`)) {
             store.togglePartArchive(name, model);
             this.updateDataLists();
             this.recordAdminOperationLog('archive', '部品をアーカイブ', `${name} [${model || '-'}]`, { tab: 'archive', search: name });
