@@ -9,7 +9,7 @@ import {binaryStlReport} from './stl-topology.mjs';
 import {decodeProjectDocument} from '../src/project-codec.js';
 import {defaults} from '../src/geometry.js';
 
-const root=path.resolve('dist'),remote=process.argv[2],out='.sites-runtime/outline-hinge'+(remote?'-pages':'');
+const root=path.resolve('dist'),remote=process.argv[2],out='.sites-runtime/side-hinge'+(remote?'-pages':'');
 await mkdir(out,{recursive:true});
 const types={'.html':'text/html;charset=utf-8','.js':'text/javascript','.css':'text/css','.json':'application/json','.wasm':'application/wasm'};
 const server=http.createServer(async(req,res)=>{
@@ -54,7 +54,11 @@ async function exportPair(name,feature){
  const bytes=await download(()=>page.locator('#export-confirm').click()),stl=binaryStlReport(bytes);
  for(const key of ['boundary','nonmanifold','orientation','degenerate'])assert.equal(stl[key],0,key);
  const expected=feature.outputs.reduce((total,o)=>total+o.shapeMetrics.volume,0);
- assert.ok(Math.abs(stl.volume-expected)<2,'void retained in STL');
+ // The two large cylindrical faces are tessellated on STL export.
+ // Bound their chord error separately from the analytic B-rep volume.
+ const error=Math.abs(stl.volume-expected);
+ const tolerance=name==='cylinder-case'?expected*.001:2;
+ assert.ok(error<tolerance,'STL volume drift '+error+' mm³ out of '+expected);
  assert.ok(feature.analysis.offsetHinge.capacity>5000,'empty interior retained in STL');
  const mesh=new STLLoader().parse(bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength));
  try{
@@ -73,16 +77,22 @@ try{
  await load({format:'forma-cad',version:1,features:[a,b]});
  await page.locator('[data-task-mode=assembly]').click();
  await page.locator('[data-task-command=offsetHinge-tool]').click();
- const first=await ready();assert.equal(first.type,'offsetHinge');assert.ok(first.thickness<5.4&&first.projection<5.7);
+ const first=await ready();assert.equal(first.type,'offsetHinge');assert.ok(first.thickness<6.5&&first.projection<7);
  assert.equal(first.bodyMode,'container');assert.equal(first.bodyWall,2);
  assert.ok(Math.abs(first.capacity-7488)<.01);
  assert.ok(await key('printPose').isChecked());
- assert.equal(first.foundation,'outline');assert.equal(first.printAngle,180);
+ assert.equal(first.foundation,'side');assert.equal(first.printAngle,0);
+ assert.equal(await key('mount').inputValue(),'side');assert.ok(Math.abs(first.axis[2])>.999);
+ await key('bedEnd').selectOption('positive');assert.equal((await ready()).bedEnd,'positive');
+ await key('bedEnd').selectOption('nearest');await ready();
  assert.equal(first.rampAngle,45);assert.ok(first.footWidth>1);
  const angle=dialog.locator('[data-role=hinge-angle]');
- assert.equal(await angle.textContent(),'180°');
+ assert.equal(await angle.textContent(),'0°');
+ await action('hinge-flat').click();assert.equal(await angle.textContent(),'180°');
  await action('hinge-closed').click();assert.equal(await angle.textContent(),'0°');
- await action('hinge-result').click();assert.equal(await angle.textContent(),'180°');
+ await action('hinge-result').click();assert.equal(await angle.textContent(),'0°');
+ await key('mount').selectOption('flat');assert.equal((await ready()).printAngle,180);assert.ok(await key('bedEnd').isHidden());
+ await key('mount').selectOption('side');assert.equal((await ready()).printAngle,0);
  await key('bodyWall').fill('6');await dialog.locator('[data-role=error]').getByText(/開口が残りません/).waitFor();
  assert.ok(await action('apply').isDisabled());
  await key('bodyWall').fill('2.5');const thick=await ready();
@@ -143,7 +153,7 @@ try{
  await page.locator('[data-task-mode=assembly]').click();
  await page.locator('[data-task-command=offsetHinge-tool]').click();
  const stacked=await ready();assert.ok(Math.abs(stacked.capacity-13376)<.01);
- assert.equal(stacked.printAngle,180);assert.ok(Math.abs(stacked.axisShift+4.5)<.001);
+ assert.equal(stacked.printAngle,0);assert.equal(stacked.axisShift,0);assert.ok(Math.abs(stacked.extension-9)<.001);
  await action('fit').click();await page.waitForTimeout(300);await page.screenshot({path:out+'/print.png'});
  await key('printPose').uncheck();assert.equal((await ready()).printAngle,0);
  assert.equal(await angle.textContent(),'0°');
@@ -154,22 +164,22 @@ try{
  const hingeId=assembled.features.at(-1).id;
  await page.locator('[data-history-feature="'+hingeId+'"] .row-label').click();await ready();
  await key('printPose').check();assert.ok((await ready()).aligned);
- assert.equal(await angle.textContent(),'180°');
+ assert.equal(await angle.textContent(),'0°');
  await closeBy('apply');
  const printed=await save();await writeFile(out+'/box-print.forma.json',JSON.stringify(printed));
  await exportPair('box-print',printed.features.at(-1));
  await load(printed);
  await page.locator('[data-history-feature="'+hingeId+'"] .row-label').click();
- assert.equal((await ready()).printAngle,180);
+ assert.equal((await ready()).printAngle,0);
  await key('offset').fill('1.5');
  const moved=await ready();assert.ok(Math.abs(moved.footWidth-stacked.footWidth-1.5)<.001);
  await action('hinge-closed').click();await action('hinge-flat').click();
  assert.equal(await angle.textContent(),'180°');
  await closeBy('cancel');
- // The reference profile turns around the two sloping edges of a hexagon.
+ // A deep polygonal case and shallow lid must keep the pivot on the split.
  const outer=[[-16,-10],[0,-20],[16,-10],[16,10],[0,20],[-16,10]];
  for(const [name,features] of [
-  ['hex-case',[box,lid].map(f=>({...f,profile:'region',region:{plane:'XY',offset:f.z,outer,holes:[]}}))],
+  ['hex-case',[box,lid].map((f,i)=>({...f,z:i?70:0,depth:i?13:70,profile:'region',region:{plane:'XY',offset:i?70:0,outer:outer.map(p=>p.map(v=>2*v)),holes:[]}}))],
   ['cylinder-case',[box,lid].map(f=>({...f,profile:'circle',diameter:36}))]
  ]){
   await load({format:'forma-cad',version:1,features});
@@ -177,14 +187,15 @@ try{
   await page.locator('[data-task-command=offsetHinge-tool]').click();
   await ready();
   if(name==='hex-case'){
-   await dialog.locator('summary').filter({hasText:'取付位置'}).click();
-   await key('azimuth').fill('90');await ready();
-   await dialog.locator('summary').filter({hasText:'取付位置'}).click();
-   await key('offset').fill('1.5');
+   await key('printPose').uncheck();
+   const closed=await ready();assert.ok(Math.abs(closed.pivot[2]-70.175)<.001);
+   await action('fit').click();await page.waitForTimeout(250);await page.screenshot({path:out+'/tall-closed.png'});
+   await action('hinge-flat').click();await page.waitForTimeout(250);await page.screenshot({path:out+'/tall-open.png'});
+   await key('printPose').check();
   }
   const shown=await ready();
-  if(name==='hex-case')assert.deepEqual(shown.sideReturns,[true,true]);
-  assert.equal(shown.printAngle,180);assert.ok(shown.aligned);
+  if(name==='hex-case')assert.ok(Math.abs(shown.totalLength-41)<.001);
+  assert.equal(shown.printAngle,0);assert.ok(shown.aligned);assert.ok(Math.abs(shown.axis[2])>.9999);
   await action('fit').click();await page.waitForTimeout(300);await page.screenshot({path:out+'/'+name+'.png'});
   await closeBy('apply');
   const sample=await save();await writeFile(out+'/'+name+'.forma.json',JSON.stringify(sample));

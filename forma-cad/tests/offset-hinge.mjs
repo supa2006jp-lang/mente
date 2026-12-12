@@ -31,6 +31,19 @@ function testPair(name,pair,settings={},step=45){
    const boxes=items.map(o=>o.shape.boundingBox);
    assert.ok(boxes.every(box=>Math.abs(box.bounds[0][2])<.005),'both parts touch print bed');
    boxes.forEach(box=>box.delete());
+   if(info.foundation==='side'){
+    assert.ok(Math.abs(info.axis[2])>.99999);assert.equal(info.printAngle,0);
+    assert.equal(info.axisShift,0);
+    assert.ok(Math.abs(info.pivot[2]-info.totalLength/2)<1e-5);
+    const [x,y]=info.pivot;
+    const pin=R.makeCylinder(.55,.15,[x,y,0]);
+    const socket=R.makeCylinder(3.1,.15,[x,y,0]);
+    const pinLayer=a.intersect(pin),socketLayer=b.intersect(socket);
+    try{
+     assert.ok(R.measureVolume(pinLayer)>.12,'pin reaches the bed');
+     assert.ok(R.measureVolume(socketLayer)>.4,'sleeve reaches the bed');
+    }finally{[pin,socket,pinLayer,socketLayer].forEach(o=>o.delete());}
+   }
   }
   for(let angle=0;angle<=180;angle+=step){
    const turn=angle-info.printAngle;
@@ -51,8 +64,9 @@ function rejectPair(pair,settings,reason){
  finally{pair.forEach(shape=>shape.delete());}
 }
 const basic=testPair('round',boxPair(),{},10);
-assert.ok(basic.aligned&&basic.thickness<5.4&&basic.projection<5.7&&basic.recess===0);
-assert.equal(basic.foundation,'outline');assert.equal(basic.printAngle,180);
+assert.ok(basic.aligned&&basic.thickness<6.5&&basic.projection<7&&basic.recess===0);
+assert.equal(basic.foundation,'side');assert.equal(basic.printAngle,0);
+assert.ok(Math.abs(basic.extension-7)<.001);
 const uncut=testPair('no cuts',boxPair(),{recess:false},15);
 assert.ok(uncut.recess===0&&uncut.projection-basic.projection>=1);
 assert.equal(testPair('thin stock',boxPair().map(b=>b.scale(.3,[0,0,0])),{length:9.1}).recess,0);
@@ -85,14 +99,14 @@ const hex=testPair('shared storage under polygon hinge',thick(),{profile:'polygo
 assert.ok(hex.capacity>hollow.capacity);
 const disksOpen=testPair('cylindrical container',disks(),{bodyMode:'container',bodyWall:1.7,azimuth:45,printPose:true});
 assert.ok(Math.abs(disksOpen.capacity-Math.PI*18.3**2*5.6)<1e-4);
-assert.equal(disksOpen.printAngle,180);
+assert.equal(disksOpen.printAngle,0);
 const tube=z=>{const stock=R.makeCylinder(20,9,[0,0,z]),bore=R.makeCylinder(19,11,[0,0,z-1]);
  try{return stock.cut(bore);}finally{stock.delete();bore.delete();}};
 const tubes=[tube(0),tube(9)];
 const onTubes=makeOffsetHinge(new Map([['a',tubes[0]],['b',tubes[1]]]),{target:'a',other:'b',bodyMode:'keep',length:22,printPose:false});
 const lumen=R.makeCylinder(18.999,22,[0,0,-1]);
 try{
- assert.equal(onTubes.info.foundation,'outline');
+ assert.equal(onTubes.info.foundation,'side');
  for(const item of onTubes.items){
   const intrudes=item.shape.intersect(lumen);
   try{assert.ok(Math.abs(R.measureVolume(intrudes))<1e-5,'preserve existing tube interior');}
@@ -103,17 +117,36 @@ try{
 // exterior band turns along the two inclined faces up to their end points.
 const hexCase=(z,h)=>R.draw([-16,-10]).lineTo([0,-20]).lineTo([16,-10])
  .lineTo([16,10]).lineTo([0,20]).lineTo([-16,10]).close().sketchOnPlane('XY',z).extrude(h);
-const band=testPair('hex case with side returns',[hexCase(0,16),hexCase(16,7)],{bodyMode:'container',azimuth:90},10);
-const automatic=testPair('hex automatic flat',[hexCase(0,16),hexCase(16,7)],{bodyMode:'container'});
+const tall=()=>[hexCase(0,70),hexCase(70,13)];
+const onEdge=testPair('sideways tall box',tall(),{bodyMode:'container'},10);
+assert.equal(onEdge.foundation,'side');assert.ok(Math.abs(onEdge.totalLength-25)<1e-5);
+const flipped=testPair('sideways at other end',tall(),{bodyMode:'container',bedEnd:'positive',position:-2});
+assert.equal(flipped.bedEnd,'positive');assert.ok(Math.abs(flipped.totalLength-27)<1e-5);
+assert.equal(testPair('near end',tall(),{bodyMode:'container',position:2}).bedEnd,'positive');
+{
+ const [a,b]=tall();
+ const {items,info}=makeOffsetHinge(new Map([['a',a],['b',b]]),{target:'a',other:'b',printPose:false});
+ const lower=R.makeBox([-18,20.1,0],[18,27,60]);
+ const strip=R.makeBox([15.6,20.01,65],[15.9,27,75]);
+ const oldColumn=items[0].shape.intersect(lower),end=items[0].shape.intersect(strip);
+ try{
+  assert.ok(Math.abs(info.pivot[2]-70.175)<.001,'axis at the split');
+  assert.ok(Math.abs(R.measureVolume(oldColumn))<1e-6,'no leg down the tall wall');
+  assert.ok(R.measureVolume(end)>1,'extension follows the hinge axis');
+ }finally{[a,b,lower,strip,oldColumn,end,...items.map(i=>i.shape)].forEach(o=>o.delete());}
+}
+// Explicit flat layout and old features still use the previous reference.
+const band=testPair('hex case with side returns',[hexCase(0,16),hexCase(16,7)],{bodyMode:'container',azimuth:90,mount:'flat'},10);
+const automatic=testPair('hex automatic flat',[hexCase(0,16),hexCase(16,7)],{bodyMode:'container',mount:'flat'});
 assert.deepEqual(automatic.sideReturns,[true,true]);
 assert.equal(band.printAngle,180);assert.equal(band.length,18);
 assert.deepEqual(band.sideReturns,[true,true]);assert.equal(band.axisShift,-4.5);
 assert.ok(band.footHeights.every(h=>h>6));
-const swapped=testPair('reversed unequal lid',[hexCase(16,7),hexCase(0,16)],{bodyMode:'container',azimuth:-90,offset:1.5,printPose:false},15);
+const swapped=testPair('reversed unequal lid',[hexCase(16,7),hexCase(0,16)],{bodyMode:'container',azimuth:-90,offset:1.5,printPose:false,mount:'flat'},15);
 assert.equal(swapped.axisShift,4.5);assert.ok(Math.abs(swapped.capacity-band.capacity)<.001);
 assert.ok(Math.abs(swapped.footWidth-band.footWidth-1.5)<1e-6);
 const sample=()=>[R.makeBox([-18,-13,0],[18,13,16]),R.makeBox([-18,-13,16],[18,13,23])];
-const arranged=testPair('unequal box at Z=0',sample(),{bodyMode:'container',length:18},10);
+const arranged=testPair('unequal box at Z=0',sample(),{bodyMode:'container',length:18,mount:'flat'},10);
 assert.equal(arranged.printAngle,180);
 assert.ok(Math.abs(arranged.capacity-32*22*19)<1e-5);
 assert.ok(Math.abs(arranged.pivot[2]-11.675)<.001);
@@ -121,7 +154,7 @@ assert.ok(Math.abs(arranged.pivot[2]-11.675)<.001);
 // returns. The arms must reach the bed and the cavity must remain empty.
 {
  const pair=[hexCase(0,16),hexCase(16,7)];
- const {items}=makeOffsetHinge(new Map([['a',pair[0]],['b',pair[1]]]),{target:'a',other:'b',azimuth:90,printPose:false});
+ const {items}=makeOffsetHinge(new Map([['a',pair[0]],['b',pair[1]]]),{target:'a',other:'b',azimuth:90,printPose:false,mount:'flat'});
  try{
   for(const [i,item] of items.entries()){
    const solid=item.shape,at=i?23.35-.2:0;

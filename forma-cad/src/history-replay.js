@@ -108,6 +108,8 @@ export function* replayHistorySteps(before,proposed,start,run,remap,resolveParti
     if(f.kind==='cadop'&&f.spec){let spec=copy(f.spec);
      // Older hinges only added material. Never hollow their input bodies on replay.
      if(spec.type==='offsetHinge'&&spec.bodyMode===undefined&&spec.bodyWall===undefined)spec.bodyMode='keep';
+     // Older print layouts use the two backs as their common datum.
+     if(spec.type==='offsetHinge'&&f.analysis?.offsetHinge&&spec.mount===undefined&&f.analysis.offsetHinge.foundation!=='side')spec.mount='flat';
      // Preserve the old hinge axis and downstream face references on rebuild.
      // Explicitly editing the hinge from the workshop upgrades the geometry.
      if(spec.type==='offsetHinge'&&f.analysis?.offsetHinge&&!f.analysis.offsetHinge.foundation){

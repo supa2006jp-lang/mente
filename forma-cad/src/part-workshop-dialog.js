@@ -115,14 +115,25 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
     ${field('clearance','すき間 (mm)',s.clearance,.2,.65)}
    </div>
    ${check('recess','薄型にする（軸を外壁に近づける）',s.recess)}
-   <small>追加オフセット 0 で最も薄くなります。外周に沿った帯を基準面まで延ばし、軸の下を45°で支えます。</small>
+   <div class="workshop-fields">
+    <label>ヒンジの延長<select data-key="mount">
+     <option value="side">横へ延長・横倒し</option>
+     <option value="flat">底へ延長・平置き（従来）</option>
+    </select></label>
+    <label>接地する端<select data-key="bedEnd">
+     <option value="nearest">自動（近い端）</option>
+     <option value="negative">軸の − 側</option>
+     <option value="positive">軸の ＋ 側</option>
+    </select></label>
+   </div>
+   <small data-role="hinge-mount-help"></small>
    <details><summary>軸径・肉厚・取付位置</summary><div class="workshop-fields">
     ${field('pinDiameter','軸の根元径 (mm)',s.pinDiameter,2.2,12)}
     ${field('wall','軸受けの肉厚 (mm)',s.wall,.9,6)}
     ${field('azimuth','取付方向 (°)',s.azimuth,-360,360)}
     ${field('position','軸方向の移動 (mm)',s.position,-10000,10000)}
-   </div><small>多角形で 0° が頂点に当たるときは隣の辺に合わせます。角度を指定すると接触面に沿って回転します。</small></details>
-   ${check('printPose','印刷用に自動配置（基準面 Z＝0）',s.printPose)}
+   </div><small>取付方向は接触面に沿って回転します。反対側に付けるには 180° にします。</small></details>
+   ${check('printPose','印刷用に自動配置（オフで元の向き）',s.printPose)}
    <label>開閉の確認　<output data-role="hinge-angle">0°</output>（表示のみ）<input data-role="hinge-open" type="range" min="0" max="180" step="1" value="0" disabled></label>
    <button type="button" data-action="hinge-closed">閉じる 0°</button>
    <button type="button" data-action="hinge-flat">開く 180°</button>
@@ -158,6 +169,9 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
  }
  function syncHingeFields(){
   $('sides').parentElement.hidden=$('profile').value!=='polygon';
+  const side=$('mount').value==='side';
+  $('bedEnd').parentElement.hidden=!side;
+  role('hinge-mount-help').textContent=side?'合わせ目に沿って軸と軸受けを片側へ延ばします。横倒しにすると、選んだ端が印刷面に接します。':'本体とふたの底まで補強を延ばします。深さが違うと軸の位置が上下に移動します。';
   const mode=$('bodyMode').value;
   $('bodyWall').disabled=mode==='keep';
   $('bodyWall').parentElement.hidden=mode==='keep';
@@ -191,7 +205,7 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
   for(const [i,o]of result.outputs.entries()){const shown=addMesh(o,(type==='dovetail'||type==='ratchet'||type==='offsetHinge')?(i?0x4599c6:0xe6ad45):0xe0b96c);if(type==='dovetail'&&$('showExploded').checked&&i===0)shown.position.fromArray(result.analysis.dovetail.insertionAxis).multiplyScalar(result.analysis.dovetail.length+10);const mesh=meshes.get(o.id);if(mesh){hidden.push([mesh,mesh.visible]);mesh.visible=false;}}
   if(type==='storageTray'&&$('showParts').checked){for(const pocket of result.analysis.storageTray.pockets){const source=meshes.get(pocket.id);if(!source)continue;const ghost=new THREE.Mesh(source.geometry.clone(),new THREE.MeshStandardMaterial({color:0x37a5bd,transparent:true,opacity:.3,depthWrite:false}));ghost.position.fromArray(pocket.translation);group.add(ghost);}}
   if(type==='offsetHinge'){
-   const info=result.analysis.offsetHinge,key=[info.foundation,info.printAngle,$('printPose').checked,$('target').value,$('other').value].join(':');
+   const info=result.analysis.offsetHinge,key=[info.foundation,info.printAngle,info.bedEnd,$('printPose').checked,$('target').value,$('other').value].join(':');
    const changed=key!==hingePoseKey;
    if(changed){hingePoseKey=key;role('hinge-open').value=info.printAngle;}
    if(role('hinge-section').checked)showHingeSection(info);
@@ -235,6 +249,12 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
    const h=result.analysis.offsetHinge,mm=n=>Number(n.toFixed(2))+' mm';
    const text='軸受け厚 '+mm(h.thickness)+'　長さ '+mm(h.length)+'\n本体からの出幅 '+mm(h.projection)+'　すき間 '+mm(h.clearance);
    const hollow=h.bodyMode==='keep'?'':'本体の壁厚 '+mm(h.bodyWall)+'　収納容積 約 '+Number((h.capacity/1000).toFixed(2))+' cm³\n';
+   if(h.foundation==='side'){
+    const end=h.bedEnd==='positive'?'＋':'−';
+    const span='軸の '+end+' 側に '+mm(h.extension)+' 延長　全長 '+mm(h.totalLength);
+    const pose=$('printPose').checked?'閉じて横倒しにし、軸と軸受けの端を接地します。':'作成時は閉じた状態で元の向きを保ちます。';
+    return hollow+text+'\n'+span+'\n'+pose+(h.bodyMode==='container'&&$('printPose').checked?' 収納部の天井はブリッジを確認してください。':'');
+   }
    const outline=h.foundation==='outline';
    const foot=outline?(h.sideReturns.every(Boolean)?'3辺に沿う帯 ':'外周の帯の出幅 ')+mm(h.footWidth)+'　根元の傾斜 45°':'この形状では根元を本体の取付面から支えます。';
    const pose=!$('printPose').checked?'作成時は閉じた状態（0°）で元の向きを保ちます。':

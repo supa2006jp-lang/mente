@@ -3,11 +3,12 @@
 export const hingeDefaults={
  profile:'round',sides:6,pinDiameter:2.6,wall:1.2,clearance:.35,
  length:0,offset:0,position:0,azimuth:0,printPose:true,recess:true,
- bodyMode:'container',bodyWall:2
+ bodyMode:'container',bodyWall:2,mount:'side',bedEnd:'nearest'
 };
 
 export function hingeDimensions(input){
  const s={...hingeDefaults,...input};
+ if(!['side','flat'].includes(s.mount)||!['nearest','negative','positive'].includes(s.bedEnd))throw Error('ヒンジの延長方向と接地する端を選び直してください');
  if(!['container','keep'].includes(s.bodyMode))throw Error('本体の加工を選び直してください');
  if(s.bodyMode!=='keep'&&(!Number.isFinite(s.bodyWall)||s.bodyWall<.1||s.bodyWall>1000))throw Error('本体の壁厚は 0.1〜1000 mm で指定してください');
  for(const [key,label,min,max] of [
