@@ -1,5 +1,5 @@
 // The app shell is safe to cache. User records stay in IndexedDB/localStorage.
-const APP_BUILD = '20261213-maintenance86';
+const APP_BUILD = '20261213-maintenance87';
 const CACHE_NAME = 'maintenance-next-static-' + APP_BUILD;
 const CACHE_PREFIX = 'maintenance-next-static-';
 const SHELL_FILES = [
@@ -18,7 +18,8 @@ const SHELL_FILES = [
     './all.min.css?v=6.5.1-embedded3',
     './style.css?v=20261213-maintenance82',
     './part-orders.css?v=20261213-maintenance85',
-    './part-inventory.css?v=20261213-maintenance86',
+    './part-inventory.css?v=20261213-maintenance87',
+    './docs/parts-inventory.html',
     './assets/vendor/chart.js/4.6.1/chart.umd.min.js',
     './assets/vendor/chartjs-plugin-datalabels/2.2.0/chartjs-plugin-datalabels.min.js',
     './assets/vendor/kuromoji/0.1.2/kuromoji.js',
@@ -138,7 +139,7 @@ self.addEventListener('fetch', event => {
     const isAppPage = relativePath === '' || relativePath === 'index.html';
     const isStatic = (!relativePath.includes('/') || relativePath.startsWith('assets/'))
         && /\.(?:js|mjs|css|png|jpe?g|svg|webp|woff2?|ttf|otf|wasm|gz|html)$/i.test(relativePath);
-    if (!isAppPage && !isStatic) return;
+    if (!isAppPage && !isStatic && relativePath !== 'docs/parts-inventory.html') return;
     const versionedCode = /\.(?:js|mjs|css)$/i.test(relativePath) && url.searchParams.has('v');
 
     event.respondWith((async () => {

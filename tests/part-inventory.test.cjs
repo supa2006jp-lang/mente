@@ -269,3 +269,43 @@ test('inventory: old unsigned quantities and signed movements give the same dail
     ], today, 'g');
     assert.deepEqual([totals[0].in, totals[0].out, totals[0].unit], [1200, 3.1, 'g']);
 });
+
+test('inventory: the parts page opens its illustrated guide separately, including offline under a subpath', async () => {
+    const read = file => fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
+    const menu = read('index.html').match(/<div class="pi-menu"[^>]*>([\s\S]*?)<\/div>/)[1];
+    const link = menu.match(/<a\b[^>]*href="([^"]+)"[^>]*>[\s\S]*?操作ガイド<\/a>/);
+    assert.ok(link);
+    assert.match(link[0], /target="_blank"/);
+    assert.match(link[0], /rel="[^"]*\bnoopener\b/);
+    const scope = 'https://example.test/mente/';
+    const guide = new URL(link[1], scope + 'index.html');
+    assert.equal(guide.href, scope + 'docs/parts-inventory.html');
+    const html = read(guide.href.slice(scope.length));
+    assert.match(html, /<title>部品管理の使い方/);
+    assert.ok(html.includes('<img '));
+    assert.doesNotMatch(html, /<img\b[^>]*src="(?!data:image\/)/);
+
+    const handlers = {};
+    const cached = new Set();
+    const cache = {
+        addAll: async requests => requests.forEach(req => cached.add(req.url)),
+        match: async req => cached.has(req.url) ? new Response(html) : undefined
+    };
+    vm.runInNewContext(read('service-worker.js'), {
+        self: { registration: { scope }, addEventListener: (name, cb) => { handlers[name] = cb; } },
+        caches: { open: async () => cache },
+        fetch: async () => { throw Error('offline'); },
+        Request, Response, URL
+    });
+    let pending;
+    handlers.install({ waitUntil(task) { pending = task; } });
+    await pending;
+    assert.ok(cached.has(guide.href));
+    const offline = url => {
+        let response;
+        handlers.fetch({ request: new Request(url), respondWith(task) { response = task; } });
+        return response;
+    };
+    assert.equal(await (await offline(guide)).text(), html);
+    assert.equal(offline(scope + 'docs/other.html'), undefined);
+});

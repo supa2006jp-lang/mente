@@ -3,7 +3,7 @@
 <head>
     <meta name="referrer" content="strict-origin-when-cross-origin">
     <meta charset="UTF-8">
-    <meta name="maintenance-build" content="20261213-maintenance86">
+    <meta name="maintenance-build" content="20261213-maintenance87">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
     <meta http-equiv="Pragma" content="no-cache">
@@ -17,7 +17,7 @@
     <link rel="stylesheet" href="style.css?v=20261213-maintenance82">
     <link rel="stylesheet" href="workspace-improvements.css?v=20261129-schedule1">
     <link rel="stylesheet" href="part-orders.css?v=20261213-maintenance85">
-    <link rel="stylesheet" href="part-inventory.css?v=20261213-maintenance86">
+    <link rel="stylesheet" href="part-inventory.css?v=20261213-maintenance87">
     <!-- Chart.js -->
     <script src="assets/vendor/chart.js/4.6.1/chart.umd.min.js"></script>
     <script src="assets/vendor/chartjs-plugin-datalabels/2.2.0/chartjs-plugin-datalabels.min.js"></script>
@@ -872,6 +872,7 @@
                         </div>
                         <div class="pi-menu" role="group" aria-label="部品管理の操作">
                             <button type="button" id="btn-part-inventory" class="pi-button pi-quiet" onclick="app.openPartInventory()"><i class="fa-solid fa-boxes-stacked"></i> 在庫一覧・棚卸</button>
+                            <a class="pi-button pi-guide-link" href="docs/parts-inventory.html" target="_blank" rel="noopener noreferrer" aria-label="部品管理の操作ガイド（新しいタブで開く）" title="部品管理の操作ガイドを新しいタブで開く"><i class="fa-solid fa-book-open" aria-hidden="true"></i> 操作ガイド</a>
                             <button type="button" class="secondary-btn" onclick="app.openLowStockParts()"><i class="fa-solid fa-clipboard-list"></i> 発注リスト</button>
                             <button type="button" class="secondary-btn" onclick="app.openPartSupplierDirectory()" title="業者連絡先の確認・編集・新規登録">業者一覧</button>
                             <button type="button" class="secondary-btn" onclick="app.openPartsCatalogImport()">Excel取込</button>

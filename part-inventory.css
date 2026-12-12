@@ -17,10 +17,12 @@
 #part-workspace-header .filter-bar, #part-workspace-header .pi-menu {
     display: flex; align-items: center; flex-wrap: wrap; min-width: 0; max-width: 100%; gap: .45rem;
 }
-#part-workspace-header .pi-menu > button {
+#part-workspace-header .pi-menu > :is(button, a) {
     display: inline-flex; align-items: center; justify-content: center; gap: .38rem; padding: .55rem .8rem;
     white-space: nowrap; font-size: .83rem; margin: 0; min-height: 2.55rem; border-radius: .75rem;
 }
+#part-workspace-header .pi-guide-link { color: #1c53ae; border-color: #b7cff5; }
+#part-workspace-header .pi-guide-link:hover { background: #eaf2ff; border-color: #7da8ed; }
 #part-workspace-header .filter-bar { width: 100%; gap: .5rem; }
 #part-workspace-header .btn-group { flex: none; display: inline-flex; width: auto; min-width: 0; max-width: 100%; }
 #part-workspace-header .btn-group button { width: auto; min-width: 0; white-space: nowrap; min-height: 2.15rem; }
@@ -49,14 +51,16 @@
 @container (max-width: 880px) {
     #part-workspace-header .title-group { flex: 1 0 100%; }
     #part-workspace-header .pi-menu { width: 100%; }
-    #part-workspace-header .pi-menu button { flex: 1 1 auto; }
+    #part-workspace-header .pi-menu > :is(button, a) { flex: 1 1 auto; }
+}
+@container (max-width: 695px) {
+    #part-workspace-header .pi-menu { display: grid; grid-template-columns: 1.12fr 1fr 1fr; gap: .4rem; }
+    #part-workspace-header .pi-menu > :is(button, a) { min-width: 0; font-size: .76rem; min-height: 2.55rem; padding-inline: .2rem; }
+    #part-workspace-header .pi-menu > :is(:nth-child(-n+2), :last-child) { order: -1; }
 }
 @container (max-width: 640px) {
     #part-workspace-header { gap: .5rem; }
     #part-workspace-header .title-group { display: none; }
-    #part-workspace-header .pi-menu { display: grid; grid-template-columns: repeat(6,minmax(0,1fr)); gap: .4rem; }
-    #part-workspace-header .pi-menu > button { grid-column: span 2; min-width: 0; font-size: .76rem; min-height: 2.55rem; padding-inline: .2rem; }
-    #part-workspace-header .pi-menu :is(:first-child, :last-child):is(button) { grid-column: span 3; order: -1; }
     #part-workspace-header .filter-bar { gap: .4rem; }
     #part-workspace-header .filter-bar > select { order: 3; flex: 1 1 calc(50% - .25rem); width: calc(50% - .25rem); max-width: 100%; }
     #part-workspace-header .btn-group button { font-size: .73rem !important; padding: .4rem .7rem !important; }
@@ -64,9 +68,12 @@
     #view-analysis #analysis-container .po-card-actions { gap: .35rem; }
 }
 @container (max-width: 340px) {
-    #part-workspace-header .pi-menu button > i { display: none; }
+    #part-workspace-header .pi-menu > :is(button, a) > i { display: none; }
     #part-workspace-header .filter-bar > select { padding-inline: .45rem !important; font-size: .75rem !important; }
-    #part-workspace-header .pi-menu > button { font-size: .7rem; }
+    #part-workspace-header .pi-menu > :is(button, a) { font-size: .7rem; }
+}
+@container (max-width: 268px) {
+    #part-workspace-header .pi-menu { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 .pi-dialog {
