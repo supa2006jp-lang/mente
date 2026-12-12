@@ -641,11 +641,13 @@
                     </div>
                     ${scope === 'all' ? `
                         <div class="backup-cleanup-panel">
-                            <b>latest.json の保存先</b>
-                            <p>次回から同じファイルを更新します。日付別の完全バックアップは右上の保存状態から「世代保存先を設定」を選んでください。</p>
+                            <b>完全バックアップの二重保存</b>
+                            <p>最初にフォルダーを選びます。次に内容が変わったときは、前回分を previous.json に退避して照合し、最新分を latest.json に保存します。軽量版は別名でダウンロードします。</p>
+                            <p>保存中は一時退避のための空き容量も必要です。日付別の完全バックアップは右上の保存状態から設定できます。</p>
                             <p>PCリンク動画と外部URL動画は参照先のファイル・URLが別途必要です。</p>
                             <button type="button" class="secondary-btn" onclick="app.changeLatestJsonSaveTarget()">保存先を変更</button>
-                            <button type="button" class="secondary-btn" onclick="app.chooseLatestJsonBackupForVerification()">保存済み latest.json を検証</button>
+                            <button type="button" class="secondary-btn" onclick="app.chooseLatestJsonBackupForVerification()">latest.json / previous.json を検証</button>
+                            <button type="button" class="secondary-btn" onclick="app.exportOptimizedBackup('complete', 'all', {downloadOnly:true})">完全版を別名でダウンロード</button>
                         </div>
                     ` : ''}
                     <div class="backup-cleanup-panel">
@@ -704,72 +706,54 @@
     }
 
     changeLatestJsonSaveTarget() {
-        this._latestJsonFileHandle = null;
         this._latestJsonForcePicker = true;
-        this.showToast?.('次の全データ出力で latest.json の保存先を選択できます', 'info');
+        this.showToast?.('次の完全バックアップで保存先フォルダーを選び直せます', 'info');
     }
 
-    async getLatestJsonFileHandle() {
-        const handle = this._latestJsonForcePicker ? null : this._latestJsonFileHandle;
-        if (handle) {
-            if (String(handle.name).toLowerCase() !== 'latest.json') {
-                throw new Error('保存先が latest.json ではありません。「保存先を変更」から選び直してください。');
-            }
-            const permission = { mode: 'readwrite' };
-            if (typeof handle.queryPermission === 'function'
-                && await handle.queryPermission(permission) !== 'granted') {
-                if (typeof handle.requestPermission !== 'function'
-                    || await handle.requestPermission(permission) !== 'granted') {
-                    throw new Error('前回の latest.json への書き込み許可がありません。保存先を変更してください。');
-                }
-            }
-            return handle;
-        }
-        const types = [{ description: 'JSON ファイル', accept: { 'application/json': ['.json'] } }];
-        let selected = null;
-        if (typeof window.showSaveFilePicker === 'function') {
-            selected = await window.showSaveFilePicker({
-                id: 'maintenance-latest-json',
-                suggestedName: 'latest.json',
-                types
-            });
-        } else if (typeof window.showOpenFilePicker === 'function') {
-            [selected] = await window.showOpenFilePicker({
-                id: 'maintenance-latest-json',
-                multiple: false,
-                startIn: 'downloads',
-                types
-            });
-        } else {
-            return null;
-        }
-        if (!selected || String(selected.name).toLowerCase() !== 'latest.json') {
-            throw new Error('保存先には latest.json を選択してください。');
-        }
+    async getLatestJsonTarget() {
+        const target = this._latestJsonForcePicker ? null : this._latestJsonTarget;
         const permission = { mode: 'readwrite' };
-        if (typeof selected.queryPermission === 'function'
-            && await selected.queryPermission(permission) !== 'granted') {
-            if (typeof selected.requestPermission !== 'function'
-                || await selected.requestPermission(permission) !== 'granted') {
-                throw new Error('latest.json への書き込みが許可されませんでした。');
+        if (target?.dir) {
+            const dir = target.dir;
+            if (dir.queryPermission && await dir.queryPermission(permission) !== 'granted'
+                && await dir.requestPermission?.(permission) !== 'granted') {
+                throw new Error('保存先フォルダーへの書き込み許可がありません。「保存先を変更」で選び直してください。');
             }
+            return target;
         }
-        return selected;
+        if (typeof window.showDirectoryPicker !== 'function') return null;
+        // A v78 file handle is only a starting location. It cannot authorize a sibling.
+        const startIn = this._latestJsonTarget?.dir || this._latestJsonStartIn;
+        const dir = await window.showDirectoryPicker({
+            id: 'maintenance-latest-json', mode: 'readwrite', ...(startIn ? { startIn } : {})
+        });
+        if (!dir?.getFileHandle) throw new Error('保存先フォルダーを確認できません。');
+        return { dir };
     }
 
-    recordLatestJsonExport(kind = 'file') {
-        const value = { at: new Date().toISOString(), kind };
+    recordLatestJsonExport(kind, details = {}) {
+        const value = { at: new Date().toISOString(), kind, ...details };
         this._lastLatestJsonExport = value;
         try {
             localStorage.setItem('maintenance_latest_json_export_v1', JSON.stringify(value));
-        } catch (_) {}
+        } catch (_) { /* the export itself has already finished */ }
+        this.updateSaveStatus?.(this._saveStatusState || 'saved');
+    }
+
+    recordLatestVerification(verified) {
+        this._lastLatestJsonVerified = verified;
+        try {
+            localStorage.setItem('maintenance_latest_json_verified_v1', JSON.stringify(verified));
+        } catch (error) {
+            console.warn('バックアップ検証日時を保存できませんでした。', error);
+        }
         this.updateSaveStatus?.(this._saveStatusState || 'saved');
     }
 
     async verifyLatestJsonBackupFile(file) {
         if (!file || typeof file.text !== 'function') throw new Error('検証するJSONファイルを選択してください。');
-        if (!/^latest(?: \(\d+\))?\.json$/i.test(String(file.name || ''))) {
-            throw new Error('latest.json を選択してください。');
+        if (!/^(?:latest(?:-\d+)?|previous(?:-\d{4}-\d{2}-\d{2}_\d{6}_[a-f\d]{8})?)(?: \(\d+\))?\.json$/i.test(String(file.name || ''))) {
+            throw new Error('latest.json または previous.json を選択してください。');
         }
         if (this._latestJsonVerifyInProgress) throw new Error('別のバックアップを検証中です。');
         this._latestJsonVerifyInProgress = true;
@@ -795,13 +779,8 @@
                 scope: 'all-departments',
                 kind: preview.mediaBackup.present ? 'complete' : 'legacy'
             };
-            this._lastLatestJsonVerified = verified;
-            try {
-                localStorage.setItem('maintenance_latest_json_verified_v1', JSON.stringify(verified));
-            } catch (error) {
-                console.warn('バックアップ検証日時を保存できませんでした。', error);
-            }
-            this.updateSaveStatus?.(this._saveStatusState || 'saved');
+            // Checking an older file does not verify the current latest.json.
+            if (!/^previous/i.test(verified.fileName)) this.recordLatestVerification(verified);
             return verified;
         } finally {
             this._latestJsonVerifyInProgress = false;
@@ -830,113 +809,77 @@
         input.click();
     }
 
-    async exportOptimizedBackup(mode = 'complete', scope = 'all') {
+    async exportOptimizedBackup(mode = 'complete', scope = 'all', { downloadOnly = false } = {}) {
         if (this._backupExportInProgress) return;
         this._backupExportInProgress = true;
         const choiceButtons = Array.from(document.querySelectorAll('.backup-export-choice'));
         choiceButtons.forEach(button => { button.disabled = true; });
         const protection = window.maintenanceRecovery;
+        const full = scope === 'all' && mode === 'complete';
         try {
-            store.assertStorageWritable?.();
-            const revision = scope === 'all' ? protection?.assertExportable() : null;
-            let latestHandle = null;
-            let latestError = null;
-            if (scope === 'all') {
-                try {
-                    // Ask for a file in the button's user gesture before processing a large export.
-                    latestHandle = await this.getLatestJsonFileHandle();
-                } catch (error) {
-                    if (error?.name === 'AbortError') return;
-                    latestError = error;
-                    this._latestJsonFileHandle = null;
-                    this._latestJsonForcePicker = true;
-                    store.deleteMediaBlob?.('maintenance_latest_json_file')
-                        ?.catch(error => console.warn('以前の保存先を解除できませんでした。', error));
+            store.assertStorageWritable();
+            const revision = scope === 'all' ? protection.assertExportable() : null;
+            // Request permission in the click handler, before assembling a large backup.
+            let target;
+            if (full && !downloadOnly) {
+                try { target = await this.getLatestJsonTarget(); }
+                catch (error) {
+                    if (error.name === 'AbortError') return;
+                    throw error;
                 }
             }
             const options = { optimizeImages: true, mode: mode === 'complete' ? 'complete' : 'light' };
-            const baseData = scope === 'dept' ? store.exportCurrentDeptAsJSON(options) : store.exportAsJSON(options);
-            const data = scope === 'all' && options.mode === 'complete'
-                ? await this.buildCompleteBackupJson(baseData)
-                : baseData;
-            const omittedDataWarning = store.lastExportWarnings?.length
-                ? `\n注意: ${store.lastExportWarnings.join('、')}。このJSONには一部のスキル情報が含まれません。`
-                : '';
-            const date = this.getLocalDateString();
-            const modeLabel = options.mode === 'light' ? 'light' : 'complete';
-            const deptName = store.data.departments.find(d => d.id === store.data.currentDepartmentId)?.name || 'dept';
-            const filename = scope === 'dept'
-                ? `maintenance_${deptName}_${modeLabel}_${date}.json`
-                : 'latest.json';
-            const blob = new Blob([data], { type: 'application/json' });
-            if (scope === 'all' && protection) {
-                const backup = protection.parseBackup(this, data);
-                if (latestHandle) await protection.protectExisting(this, latestHandle, backup, revision, modeLabel);
-                await protection.verifyCurrentSource(revision);
-            }
-            let latestSaved = false;
-            if (scope === 'all' && latestHandle) {
-                let writable;
-                try {
-                    if (protection) {
-                        await protection.writeChecked(latestHandle, blob, () => protection.checkRevision(revision));
-                    } else {
-                        writable = await latestHandle.createWritable();
-                        await writable.write(blob);
-                        await writable.close();
-                    }
-                    latestSaved = true;
-                    this.recordLatestJsonExport('file');
-                    this._latestJsonFileHandle = latestHandle;
-                    this._latestJsonForcePicker = false;
-                    try {
-                        store.saveMediaFileHandle('maintenance_latest_json_file', latestHandle)
-                            .catch(error => console.warn('latest.json の保存先を次回用に記録できませんでした。', error));
-                    } catch (error) {
-                        console.warn('latest.json の保存先を次回用に記録できませんでした。', error);
-                    }
-                } catch (error) {
-                    latestError = error;
-                    try { Promise.resolve(writable?.abort?.()).catch(() => {}); } catch (_) {}
-                    this._latestJsonFileHandle = null;
-                    this._latestJsonForcePicker = true;
-                    try {
-                        store.deleteMediaBlob('maintenance_latest_json_file')
-                            .catch(error => console.warn('以前の保存先を解除できませんでした。', error));
-                    } catch (error) {
-                        console.warn('以前の保存先を解除できませんでした。', error);
-                    }
+            const base = scope === 'dept' ? store.exportCurrentDeptAsJSON(options) : store.exportAsJSON(options);
+            const omissions = store.lastExportWarnings?.join('、');
+            if (full && omissions) throw new Error('一部の項目を読み取れないため完全バックアップを中止しました。' + omissions);
+            const data = full ? await this.buildCompleteBackupJson(base) : base;
+            if (target) {
+                const result = await protection.saveBackupPair(this, target, data, { revision });
+                this._latestJsonTarget = result.target;
+                this._latestJsonStartIn = null;
+                this._latestJsonForcePicker = false;
+                const paired = !!result.target.previousHash;
+                this.recordLatestJsonExport('file', { paired, previousAt: result.target.previousAt });
+                this.recordLatestVerification({
+                    at: new Date().toISOString(), fileName: 'latest.json', size: result.size,
+                    savedAt: result.summary.savedAt, total: result.summary.total, mediaCount: result.mediaCount,
+                    scope: 'all-departments', kind: 'complete'
+                });
+                const message = result.unchanged ? '内容は前回と同じです。ファイルを照合し、前回分を維持しました。'
+                    : paired ? 'latest.json を保存し、前回分を previous.json に残しました。'
+                    : 'latest.json を保存しました。次の更新時に previous.json も作成します。';
+                this.showToast?.(message, 'success');
+                if (result.warning) alert(result.warning);
+            } else {
+                if (scope === 'all') {
+                    protection.parseBackup(this, data);
+                    await protection.verifyCurrentSource(revision);
                 }
-            }
-            let downloadStarted = false;
-            if (!latestSaved) {
-                if (scope === 'all') protection?.checkRevision(revision);
+                const deptName = store.data.departments.find(d => d.id === store.data.currentDepartmentId)?.name || 'dept';
+                const stamp = new Date().toISOString().replace(/\D/g, '');
+                const filename = scope === 'dept'
+                    ? `maintenance_${deptName}_${options.mode}_${this.getLocalDateString()}.json`
+                    : full ? `latest-${stamp}.json` : `maintenance_light_${stamp}.json`;
+                const blob = new Blob([data], { type: 'application/json' });
+                const url = URL.createObjectURL(blob);
                 try {
-                    const url = URL.createObjectURL(blob);
                     const a = document.createElement('a');
                     a.href = url;
                     a.download = filename;
                     a.click();
-                    setTimeout(() => URL.revokeObjectURL(url), 1000);
-                    downloadStarted = true;
-                    if (scope === 'all') this.recordLatestJsonExport('download');
-                } catch (error) {
-                    latestError = error;
-                    console.error('JSONをダウンロードできませんでした。', error);
+                } finally { setTimeout(() => URL.revokeObjectURL(url), 1000); }
+                if (full) {
+                    this.recordLatestJsonExport('download', { filename });
+                    const message = downloadOnly ? '別名保存を選択しました。' : 'フォルダーへの二重保存はこの環境では利用できません。';
+                    alert(`${message}\n${filename} のダウンロードを開始しました。保存先を確認してください。latest.json と previous.json は更新していません。`);
+                } else {
+                    this.showToast?.(`${scope === 'dept' ? '部署データ' : '軽量版'}を出力しました（${this.formatExportBytes(blob.size)}）`, 'success');
                 }
+                if (omissions) alert('一部の項目を読み取れませんでした。' + omissions);
             }
-            if (!latestSaved && !downloadStarted) {
-                alert(`JSONを出力できませんでした。\n${latestError?.message || '保存先とブラウザー設定を確認してください。'}`);
-            } else if (scope === 'all' && !latestSaved) {
-                const reason = latestError?.message || 'このブラウザーではファイルの直接上書きを利用できません。';
-                this.showToast?.('latest.json を1件ダウンロードしました', 'success');
-                alert(`latest.json のダウンロードを開始しました。\n${reason}\n既存の同名ファイルを自動上書きできない場合、ブラウザーが名前に (1) を付けることがあります。${omittedDataWarning}`);
-            } else {
-                this.showToast?.(`${options.mode === 'light' ? '軽量' : '完全'}${scope === 'all' ? ' latest.json を保存' : '部署データを出力'}しました（${this.formatExportBytes(blob.size)}）`, 'success');
-                if (omittedDataWarning) alert(`JSONを出力しました。${omittedDataWarning}`);
-            }
-            if (latestSaved || downloadStarted) this.closeModal();
+            this.closeModal();
         } catch (error) {
+            if (full) store.recordStorageEvent?.('完全バックアップ出力中止', error);
             console.error('バックアップの出力に失敗しました。', error);
             alert(`バックアップを出力できませんでした。\n${error?.message || 'データを確認して再試行してください。'}`);
         } finally {
@@ -972,15 +915,18 @@
 
     // --- Persistence Effects ---
     setupSideEffects() {
-        this._latestJsonFileHandle = null;
+        this._latestJsonTarget = null;
         this._latestJsonForcePicker = false;
-        store.loadMediaFileHandle('maintenance_latest_json_file')
-            .then(handle => {
-                if (!this._latestJsonFileHandle && !this._latestJsonForcePicker) {
-                    this._latestJsonFileHandle = handle;
-                }
-            })
-            .catch(error => console.warn('latest.json の保存先を読み込めませんでした。', error));
+        this._latestJsonStartIn = null;
+        window.maintenanceRecovery?.readLatestTarget().then(async target => {
+            if (!target?.dir) {
+                const legacy = await store.loadMediaFileHandle('maintenance_latest_json_file');
+                if (legacy?.kind === 'file' && /^latest\.json$/i.test(legacy.name)) this._latestJsonStartIn = legacy;
+            } else if (!this._latestJsonTarget && !this._latestJsonForcePicker) {
+                this._latestJsonTarget = target;
+            }
+        }).catch(error => console.warn('二重保存のフォルダーを読み込めませんでした。', error));
+
         const importBtn = document.getElementById('btn-import-trigger');
         const fileInput = document.getElementById('btn-import');
         

@@ -215,18 +215,27 @@ test('complete backup keeps inline images once and omits their IndexedDB copies'
     }] }), /不正な項目/);
 });
 
-test('complete export still writes one latest.json containing the media payload', async () => {
+test('complete export passes the media payload to the verified pair writer exactly once', async () => {
     const h = harness({ initial: [['photo-manager-audio:dept_default:a', {
         blob: new Blob(['audio'], { type: 'audio/wav' })
     }]] });
-    let savedText = '';
-    h.app._latestJsonFileHandle = {
-        kind: 'file', name: 'latest.json',
-        async queryPermission() { return 'granted'; },
-        async createWritable() { return { async write(blob) { savedText = await blob.text(); }, async close() {} }; }
+    const writes = [];
+    h.app._latestJsonTarget = {dir:{kind:'directory'}};
+    h.store.assertStorageWritable = () => {};
+    h.context.window.maintenanceRecovery = {
+        assertExportable() { return 4; },
+        async saveBackupPair(app, target, text, options) {
+            assert.equal(options.revision, 4);
+            assert.equal(target, h.app._latestJsonTarget);
+            writes.push(JSON.parse(text));
+            return {target, summary:{total:1}, mediaCount:1};
+        }
     };
     await h.app.exportOptimizedBackup();
-    assert.equal(JSON.parse(savedText).embeddedMedia.entries.length, 1);
+    assert.deepEqual(h.alerts, []);
+    assert.equal(writes.length, 1);
+    assert.equal(writes[0].embeddedMedia.entries.length, 1);
+    assert.equal(atob(writes[0].embeddedMedia.entries[0].base64), 'audio');
     assert.equal(h.files.length, 0);
     assert.equal(h.app._lastLatestJsonExport.kind, 'file');
 });

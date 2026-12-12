@@ -5,253 +5,336 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { webcrypto } = require('node:crypto');
 
-const source = fs.readFileSync(path.join(__dirname, '..', 'app-persistence.js'), 'utf8');
+const latest = 'latest.json', previous = 'previous.json';
+const sources = ['store.js', 'app.js', 'app-persistence.js', 'app-recovery.js', 'app-archives.js']
+    .map(name => new vm.Script(fs.readFileSync(path.join(__dirname, '..', name), 'utf8'), { filename: name }));
 
-function exportHarness({ pickerSupported = true, savePickerSupported = true, pickerName = 'latest.json', persistedHandle = false,
-    permissionState = 'granted', permissionAfterRequest = 'granted', writeError = null,
-    backupClickError = null, pickerError = null } = {}) {
-    const downloads = [];
-    const writes = [];
-    const alerts = [];
-    const toasts = [];
-    const savedHandles = [];
-    const deletedHandles = [];
-    const buttons = [{ disabled: false }, { disabled: false }];
-    let pickerCalls = 0;
-    let closes = 0;
-    let aborts = 0;
-    let queryCalls = 0;
-    let permissionRequests = 0;
-    const handle = {
-        kind: 'file',
-        name: pickerName,
-        async queryPermission() { queryCalls += 1; return permissionState; },
-        async requestPermission() { permissionRequests += 1; return permissionAfterRequest; },
-        async createWritable() {
+// Model separate writable streams: writes only become visible at close().
+function folder() {
+    const files = new Map(), writes = [], hooks = {};
+    const dir = {
+        name: '管理帳', kind: 'directory', files, writes, hooks, requests: 0, aborts: 0,
+        queryPermission: async () => hooks.permission || 'granted',
+        async requestPermission() { dir.requests++; return hooks.request || 'granted'; },
+        async getFileHandle(name, options = {}) {
+            if (!files.has(name)) {
+                if (!options.create) throw Object.assign(new Error('missing'), { name: 'NotFoundError' });
+                files.set(name, '');
+            }
             return {
-                async write(blob) {
-                    if (writeError) throw writeError;
-                    writes.push(await blob.text());
-                },
-                async close() { closes += 1; },
-                async abort() { aborts += 1; }
-            };
-        }
-    };
-    class MaintenanceApp {}
-    const window = {};
-    if (pickerSupported) {
-        if (savePickerSupported) {
-            window.showSaveFilePicker = async options => {
-                pickerCalls += 1;
-                assert.equal(options.suggestedName, 'latest.json');
-                if (pickerError) throw pickerError;
-                return handle;
-            };
-        }
-        window.showOpenFilePicker = async options => {
-            pickerCalls += 1;
-            assert.ok(Array.isArray(options.types));
-            if (pickerError) throw pickerError;
-            return [handle];
-        };
-    }
-    const store = {
-        data: {
-            currentDepartmentId: 'dept_default',
-            departments: [{ id: 'dept_default', name: '工程' }]
-        },
-        exportAsJSON() { return '{"scope":"all"}'; },
-        exportCurrentDeptAsJSON() { return '{"scope":"dept"}'; },
-        async saveMediaFileHandle(id, savedHandle) { savedHandles.push({ id, handle: savedHandle }); },
-        async loadMediaFileHandle(id) {
-            assert.equal(id, 'maintenance_latest_json_file');
-            return persistedHandle ? handle : null;
-        },
-        async deleteMediaBlob(id) { deletedHandles.push(id); }
-    };
-    const document = {
-        querySelectorAll(selector) {
-            assert.equal(selector, '.backup-export-choice');
-            return buttons;
-        },
-        getElementById() { return null; },
-        createElement(tag) {
-            assert.equal(tag, 'a');
-            return {
-                download: '',
-                click() {
-                    if (backupClickError) throw backupClickError;
-                    downloads.push(this.download);
+                name, kind: 'file',
+                async isSameEntry(other) { return name === other.name; },
+                async getFile() { return new File([files.get(name)], name); },
+                async createWritable() {
+                    let staged;
+                    return {
+                        async write(blob) {
+                            staged = await blob.text();
+                            await hooks.onwrite?.(name, staged);
+                        },
+                        async close() {
+                            await hooks.beforeClose?.(name);
+                            files.set(name, staged);
+                            writes.push(name);
+                            await hooks.onclose?.(name);
+                        },
+                        async abort() { dir.aborts++; }
+                    };
                 }
             };
-        }
+        },
+        async removeEntry(name) { await hooks.onremove?.(name); files.delete(name); }
     };
-    const context = vm.createContext({
-        MaintenanceApp, store, document, window, Blob,
-        URL: { createObjectURL() { return 'blob:test'; }, revokeObjectURL() {} },
-        setTimeout(callback) { callback(); },
-        alert(message) { alerts.push(message); },
-        console: { warn() {}, error() {} }
-    });
-    vm.runInContext(source, context, { filename: 'app-persistence.js' });
-    const app = Object.create(MaintenanceApp.prototype);
-    app.getLocalDateString = () => '2026-11-14';
-    app.closeModal = () => {};
-    app.showToast = (...values) => { toasts.push(values); };
-    app.openPendingImportResultIfAny = () => {};
-    return {
-        app, downloads, writes, alerts, toasts, savedHandles, deletedHandles, buttons,
-        get pickerCalls() { return pickerCalls; },
-        get closes() { return closes; },
-        get aborts() { return aborts; },
-        get queryCalls() { return queryCalls; },
-        get permissionRequests() { return permissionRequests; }
-    };
+    return dir;
 }
 
-test('first full export writes only latest.json through the save picker', async () => {
-    const h = exportHarness();
-    await h.app.exportOptimizedBackup('light', 'all');
+function harness({ dir = folder(), supported = true, persisted, legacy } = {}) {
+    const alerts = [], downloads = [], pickers = [], prompts = [], values = new Map();
+    const buttons = [{}, {}];
+    const window = { showSaveFilePicker() { throw Error('Unexpected single-file writer'); } };
+    const h = { dir, alerts, downloads, pickers, prompts, values, buttons, persisted, accept: true, window };
+    if (supported) window.showDirectoryPicker = async opts => {
+        pickers.push(opts);
+        if (h.pickerError) throw h.pickerError;
+        return h.dir;
+    };
+    const ctx = vm.createContext({
+        window, document: {
+            querySelectorAll() { return buttons; }, getElementById() { return null; },
+            createElement(tag) { assert.equal(tag, 'a'); return {click() { downloads.push(this.download); }}; }
+        },
+        crypto: webcrypto, Blob, Date, navigator: {},
+        localStorage: {getItem: key=>values.get(key) ?? null, setItem: (k,v)=>values.set(k,v)},
+        URL: {createObjectURL() {return 'blob:test';}, revokeObjectURL() {}},
+        setTimeout(callback) { callback(); }, confirm(msg) { prompts.push(msg);return h.accept; },
+        alert(msg) { alerts.push(msg); }, console: { warn() {}, error() {} }
+    });
+    for (const script of sources) script.runInContext(ctx);
+    const store = h.store = window.store;
+    store.loadMediaFileHandle = async key => {
+        assert.equal(key, 'maintenance_latest_json_file');
+        return legacy;
+    };
+    store.runMediaWriteTransaction = async action => action({ put(value, key) {
+        assert.equal(key, 'maintenance_latest_directory_v1'); h.persisted = value;
+    } });
+    window.maintenanceRecovery.readLatestTarget = async () => h.persisted;
+    const app = h.app = vm.runInContext('Object.create(MaintenanceApp.prototype)',ctx);
+    app.showToast = text => {h.message = text;};
+    app.updateSaveStatus = app.closeModal = app.openPendingImportResultIfAny = () => {};
+    app.getLocalDateString = () => '2026-12-12';
+    h.change = (id, day) => {
+        store.activeData.machines = [{id,name:'機械'+id}];
+        store.data.settings.lastSuccessfulSaveAt = '2026-12-'+String(day).padStart(2,'0')+'T10:00:00.000Z';
+    };
+    h.change('one',1);
+    h.export = () => app.exportOptimizedBackup('complete','all');
+    return h;
+}
 
-    assert.equal(h.pickerCalls, 1);
-    assert.deepEqual(h.writes, ['{"scope":"all"}']);
-    assert.equal(h.closes, 1);
-    assert.equal(h.savedHandles[0].id, 'maintenance_latest_json_file');
-    assert.equal(h.downloads.length, 0);
-    assert.equal(h.app._lastLatestJsonExport.kind, 'file');
-    assert.equal(h.alerts.length, 0);
-    assert.ok(h.buttons.every(button => button.disabled === false));
+function machine(text) { return JSON.parse(text).mainData.deptData.dept_default.machines[0].id; }
+
+async function two() {
+    const h=harness();
+    await h.export();h.change('two',2);await h.export();
+    assert.deepEqual(h.alerts,[]);
+    return h;
+}
+
+test('first complete export selects a folder and verifies latest without inventing an older copy', async () => {
+    const h=harness();await h.export();
+    assert.deepEqual(h.alerts,[]);
+    assert.equal(h.pickers[0].mode,'readwrite');
+    assert.deepEqual(h.dir.writes,[latest]);
+    assert.equal(machine(h.dir.files.get(latest)),'one');
+    assert.equal(h.persisted.dir,h.dir);
+    assert.equal(h.app._lastLatestJsonExport.paired,false);
+    assert.equal(h.app._lastLatestJsonVerified.total,1);
+    assert.ok(h.buttons.every(btn=>!btn.disabled));
+    assert.equal(h.downloads.length,0);
 });
 
-test('later full export reuses the same file handle without another picker or latest.json download', async () => {
-    const h = exportHarness();
-    await h.app.exportOptimizedBackup('light', 'all');
-    await h.app.exportOptimizedBackup('complete', 'all');
-
-    assert.equal(h.pickerCalls, 1);
-    assert.deepEqual(h.writes, [
-        '{"scope":"all"}',
-        '{"scope":"all","embeddedMedia":{"version":1,"entries":[]}}'
-    ]);
-    assert.equal(h.closes, 2);
-    assert.equal(h.downloads.length, 0);
+test('every update leaves the exact previous bytes, then removes only the verified scratch copy',async()=>{
+    const h=await two(),files=h.dir.files,second=files.get(latest),first=files.get(previous);
+    assert.equal(machine(first),'one');
+    assert.deepEqual(h.dir.writes,[latest,previous,latest]);
+    let checked=false;
+    h.dir.hooks.onremove=name=>{
+        assert.equal(files.get(name),first);
+        assert.equal(files.get(previous),second);
+        assert.equal(machine(files.get(latest)),'three');
+        checked=true;
+    };
+    h.change('three',3);await h.export();
+    assert.deepEqual(h.alerts,[]);
+    assert.ok(checked);
+    assert.equal(h.pickers.length,1);
+    assert.equal(files.size,2);
+    assert.equal(h.app._lastLatestJsonExport.paired,true);
+    assert.equal(h.app._lastLatestJsonExport.previousAt,'2026-12-02T10:00:00.000Z');
+    assert.equal(h.downloads.length,0);
 });
 
-test('a previously saved handle is loaded on startup and reused without opening a picker', async () => {
-    const h = exportHarness({ persistedHandle: true });
-    h.app.setupSideEffects();
-    await Promise.resolve();
-    await h.app.exportOptimizedBackup('light', 'all');
-
-    assert.equal(h.pickerCalls, 0);
-    assert.deepEqual(h.writes, ['{"scope":"all"}']);
-    assert.equal(h.queryCalls, 1);
-    assert.equal(h.alerts.length, 0);
+test('unchanged export, even with a new packaging time, keeps the last distinct generation',async()=>{
+    const h=await two(),before=[...h.dir.files],count=h.dir.writes.length;
+    await new Promise(resolve=>setTimeout(resolve,10)); await h.export();
+    assert.deepEqual(h.alerts,[]);
+    assert.equal(h.dir.writes.length,count);
+    assert.deepEqual([...h.dir.files],before);
+    assert.match(h.message,/同じ/);
 });
 
-test('a saved handle requests write permission again before reuse', async () => {
-    const h = exportHarness({ persistedHandle: true, permissionState: 'prompt' });
-    h.app.setupSideEffects();
-    await Promise.resolve();
-    await h.app.exportOptimizedBackup('light', 'all');
-
-    assert.equal(h.pickerCalls, 0);
-    assert.equal(h.queryCalls, 1);
-    assert.equal(h.permissionRequests, 1);
-    assert.deepEqual(h.writes, ['{"scope":"all"}']);
+test('v78 file handle is only a start location, folder permission is obtained before rotation',async()=>{
+    const old=harness();await old.export();
+    const file=await old.dir.getFileHandle(latest);
+    const h=harness({dir:old.dir,legacy:file});
+    h.app.setupSideEffects();await new Promise(setImmediate);
+    h.change('two',2);await h.export();
+    assert.deepEqual(h.alerts,[]);
+    assert.equal(h.pickers[0].startIn,file);
+    assert.equal(machine(h.dir.files.get(previous)),'one');
 });
 
-test('without a file picker, one latest.json download is started', async () => {
-    const h = exportHarness({ pickerSupported: false });
-    await h.app.exportOptimizedBackup('light', 'all');
-
-    assert.equal(h.downloads.length, 1);
-    assert.equal(h.downloads[0], 'latest.json');
-    assert.equal(h.writes.length, 0);
-    assert.equal(h.alerts.length, 1);
-    assert.match(h.alerts[0], /直接上書きを利用できません/);
-    assert.equal(h.app._lastLatestJsonExport.kind, 'download');
+test('persisted folder survives restart, requests permission on demand and can be switched',async()=>{
+    const old=await two(),dir=old.dir,original=dir.files.get(latest);
+    const h=harness({dir,persisted:old.persisted});
+    h.app.setupSideEffects();await new Promise(setImmediate);
+    dir.hooks.permission='prompt';h.change('three',3);await h.export();
+    assert.equal(h.pickers.length,0);assert.equal(dir.requests,1);
+    assert.equal(dir.files.get(previous),original);
+    const before=[...dir.files];
+    h.dir=folder();h.app.changeLatestJsonSaveTarget();h.change('four',4);await h.export();
+    assert.equal(h.pickers.length,1);
+    assert.deepEqual(h.dir.writes,[latest]);
+    assert.deepEqual([...dir.files],before);
+    assert.deepEqual(h.alerts,[]);
 });
 
-test('when only the open picker exists, it still overwrites selected latest.json', async () => {
-    const h = exportHarness({ savePickerSupported: false });
-    await h.app.exportOptimizedBackup('light', 'all');
-    assert.equal(h.pickerCalls, 1);
-    assert.equal(h.writes.length, 1);
-    assert.equal(h.downloads.length, 0);
+test('canceled picker and denied permissions never trigger an alternate download or a partial update', async()=>{
+    const h=harness();h.pickerError=Object.assign(Error('Canceled'),{name:'AbortError'});
+    await h.export();assert.deepEqual(h.alerts,[]);assert.equal(h.dir.files.size,0);
+    h.pickerError=null;await h.export();
+    h.dir.hooks.permission='prompt';h.dir.hooks.request='denied';
+    h.change('two',2);await h.export();
+    assert.match(h.alerts[0],/許可/);assert.equal(h.downloads.length,0);
+    assert.deepEqual(h.dir.writes,[latest]);
+    assert.ok(h.buttons.every(btn=>!btn.disabled));
 });
 
-test('canceling the picker produces no file', async () => {
-    const h = exportHarness({ pickerError: Object.assign(new Error('Canceled'), { name: 'AbortError' }) });
-    await h.app.exportOptimizedBackup('light', 'all');
-    assert.equal(h.writes.length, 0);
-    assert.equal(h.downloads.length, 0);
-    assert.equal(h.alerts.length, 0);
-    assert.ok(h.buttons.every(button => button.disabled === false));
+test('no directory support gives a separate timestamped download and explicitly reports no rotation',async()=>{
+    const h=harness({supported:false});await h.export();
+    assert.match(h.downloads[0],/^latest-\d+\.json$/);
+    assert.equal(h.downloads.length,1);assert.equal(h.dir.writes.length,0);
+    assert.match(h.alerts[0],/二重保存/);assert.match(h.alerts[0],/更新していません/);
+    assert.equal(h.app._lastLatestJsonExport.kind,'download');
+    assert.equal(h.app._lastLatestJsonVerified,undefined);
 });
 
-test('choosing a differently named file never writes to it', async () => {
-    const h = exportHarness({ pickerName: 'other.json' });
-    await h.app.exportOptimizedBackup('light', 'all');
-
-    assert.equal(h.pickerCalls, 1);
-    assert.equal(h.writes.length, 0);
-    assert.equal(h.savedHandles.length, 0);
-    assert.equal(h.downloads.length, 1);
-    assert.equal(h.downloads[0], 'latest.json');
-    assert.equal(h.alerts.length, 1);
-    assert.match(h.alerts[0], /保存先には latest\.json/);
+test('explicit separate download leaves the pair untouched even with a saved directory', async()=>{
+    const h=await two(), before=[...h.dir.files], verified=h.app._lastLatestJsonVerified;
+    h.change('three',3);
+    await h.app.exportOptimizedBackup('complete','all',{downloadOnly:true});
+    assert.deepEqual([...h.dir.files],before);
+    assert.equal(h.app._lastLatestJsonVerified,verified);
+    assert.match(h.downloads[0],/^latest-\d+\.json$/);
+    assert.equal(h.pickers.length,1);
+    assert.match(h.alerts[0],/別名保存/);
 });
 
-test('failed latest.json write starts only one latest.json download and removes the unusable handle', async () => {
-    const h = exportHarness({ writeError: new Error('Disk full') });
-    await h.app.exportOptimizedBackup('light', 'all');
-
-    assert.equal(h.downloads.length, 1);
-    assert.equal(h.downloads[0], 'latest.json');
-    assert.equal(h.writes.length, 0);
-    assert.equal(h.closes, 0);
-    assert.equal(h.aborts, 1);
-    assert.deepEqual(h.deletedHandles, ['maintenance_latest_json_file']);
-    assert.equal(h.app._latestJsonFileHandle, null);
-    assert.equal(h.app._latestJsonForcePicker, true);
-    assert.equal(h.alerts.length, 1);
-    assert.match(h.alerts[0], /Disk full/);
+test('light and single department exports never touch the pair or mark it verified',async()=>{
+    const h=harness();
+    await h.app.exportOptimizedBackup('light','all');
+    await h.app.exportOptimizedBackup('complete','dept');
+    assert.equal(h.pickers.length,0);
+    assert.match(h.downloads[0],/^maintenance_light_\d+\.json$/);
+    assert.match(h.downloads[1],/^maintenance_初期部署_complete_2026-12-12\.json$/);
+    assert.equal(h.app._lastLatestJsonExport,undefined);
+    assert.equal(h.dir.writes.length,0);
 });
 
-test('a stale persisted handle with the wrong filename is removed without writing', async () => {
-    const h = exportHarness({ persistedHandle: true, pickerName: 'other.json' });
-    h.app.setupSideEffects();
-    await Promise.resolve();
-    await h.app.exportOptimizedBackup('light', 'all');
-
-    assert.equal(h.pickerCalls, 0);
-    assert.equal(h.writes.length, 0);
-    assert.deepEqual(h.deletedHandles, ['maintenance_latest_json_file']);
-    assert.equal(h.downloads.length, 1);
-    assert.equal(h.downloads[0], 'latest.json');
-    assert.match(h.alerts[0], /保存先が latest\.json ではありません/);
+test('malformed, empty and incomplete data never displace a valid backup',async()=>{
+    const h=await two(),before=[...h.dir.files];
+    h.store.activeData.machines=[];await h.export();
+    assert.match(h.alerts.at(-1),/0件/);
+    h.change('three',3);h.store.exportAsJSON=()=>'{';await h.export();
+    h.store.exportAsJSON=()=>{h.store.lastExportWarnings=['読込失敗'];return '{}';};await h.export();
+    assert.match(h.alerts.at(-1),/中止/);
+    assert.deepEqual([...h.dir.files],before);
+    assert.equal(h.downloads.length,0);
 });
 
-test('successful direct latest.json write never triggers a second download', async () => {
-    const h = exportHarness({ backupClickError: new Error('Download blocked') });
-    await h.app.exportOptimizedBackup('light', 'all');
-
-    assert.deepEqual(h.writes, ['{"scope":"all"}']);
-    assert.equal(h.closes, 1);
-    assert.equal(h.downloads.length, 0);
-    assert.equal(h.alerts.length, 0);
+test('corrupt files and unrecognized previous.json never get silently replaced',async()=>{
+    for(const bad of [latest,previous]){
+        const h=await two();h.dir.files.set(bad,'not JSON');
+        const before=[...h.dir.files];const fresh=harness({dir:h.dir});await fresh.export();
+        assert.match(fresh.alerts[0],/確認できません/);
+        assert.deepEqual([...h.dir.files],before);
+    }
+    const h=await two(),before=[...h.dir.files];const fresh=harness({dir:h.dir});
+    fresh.accept=false;await fresh.export();
+    assert.match(fresh.prompts[0],/previous.json/);
+    assert.deepEqual([...h.dir.files],before);
 });
 
-test('department export remains a single dated download and never requests latest.json', async () => {
-    const h = exportHarness();
-    await h.app.exportOptimizedBackup('complete', 'dept');
+test('an older export rejected by the user leaves both verified backups intact',async()=>{
+    const h=await two(),before=[...h.dir.files];
+    h.accept=false;h.change('old',1);await h.export();
+    assert.match(h.prompts[0],/新しい記録/);
+    assert.deepEqual([...h.dir.files],before);
+});
 
-    assert.equal(h.pickerCalls, 0);
-    assert.equal(h.downloads.length, 1);
-    assert.match(h.downloads[0], /^maintenance_工程_complete_\d{4}-\d{2}-\d{2}\.json$/);
-    assert.equal(h.writes.length, 0);
-    assert.equal(h.savedHandles.length, 0);
+test('insufficient space writing previous keeps the current latest and records no new success',async()=>{
+    const h=harness();await h.export();
+    const current=h.dir.files.get(latest),verified=h.app._lastLatestJsonVerified;
+    h.dir.hooks.onwrite=name=>{if(name===previous)throw Error('Disk full');};
+    h.change('two',2);await h.export();
+    assert.match(h.alerts[0],/Disk full/);
+    assert.equal(h.dir.aborts,1);assert.equal(h.downloads.length,0);
+    assert.equal(h.dir.files.get(latest),current);
+    assert.equal(h.app._lastLatestJsonVerified,verified);
+    delete h.dir.hooks.onwrite;
+    await h.export();
+    assert.equal(h.dir.files.get(previous),current);
+});
+
+test('a failed or corrupted write at any rotation step preserves both original versions',async()=>{
+    for(const bad of ['scratch', previous,latest]){
+        for(const mode of ['beforeClose','onclose']){
+            const h=await two(),files=h.dir.files,one=files.get(previous),twoText=files.get(latest);
+            const verified=h.app._lastLatestJsonVerified;
+            h.dir.hooks[mode]=name=>{
+                if((name.startsWith('previous-')?'scratch':name)!==bad)return;
+                if(mode==='beforeClose')throw Error('full');
+                files.set(name,'damaged');
+            };
+            h.change('three',3);await h.export();
+            assert.ok(h.alerts.length,bad+mode);
+            assert.ok([...files.values()].includes(one),bad+mode);
+            assert.ok([...files.values()].includes(twoText),bad+mode);
+            if(bad!==latest)assert.equal(files.get(latest),twoText);
+            assert.equal(h.app._lastLatestJsonVerified,verified);
+            assert.equal(h.downloads.length,0);
+        }
+    }
+});
+
+test('repeated disk-full errors leave no duplicate reserves if previous is still intact',async()=>{
+    const h=await two(),original=[...h.dir.files];
+    h.dir.hooks.beforeClose=name=>{if(name===previous)throw Error('disk full');};
+    h.change('three',3);await h.export();await h.export();
+    assert.deepEqual([...h.dir.files],original);
+    assert.equal(h.alerts.length,2);
+});
+
+test('never remove a reserve changed externally even after verified rotation',async()=>{
+    const h=await two(),files=h.dir.files;
+    let scratch;
+    h.dir.hooks.onclose=name=>{
+        if(name.startsWith('previous-'))scratch=name;
+        if(name===latest)files.set(scratch,'external');
+    };
+    h.change('three',3);await h.export();
+    assert.equal(files.get(scratch),'external');
+    assert.equal(machine(files.get(previous)),'two');
+    assert.equal(machine(files.get(latest)),'three');
+    assert.match(h.alerts[0],/残しています/);
+});
+
+test('a change to previous during latest commit is detected before pruning older data',async()=>{
+    const h=await two(),files=h.dir.files,old=files.get(previous),verified=h.app._lastLatestJsonVerified;
+    h.dir.hooks.onclose=name=>{if(name===latest)files.set(previous,'external');};
+    h.change('three',3);await h.export();
+    assert.match(h.alerts[0],/previous.json が保存中に変更/);
+    assert.ok([...files.values()].includes(old));
+    assert.equal(h.app._lastLatestJsonVerified,verified);
+});
+
+test('external file changes during write and another attempt stop rotation',async()=>{
+    const h=await two(),current=h.dir.files.get(latest);
+    h.dir.hooks.onwrite=name=>{if(name===latest)h.dir.files.set(latest,'third party');};
+    h.change('three',3);await h.export();
+    assert.equal(h.dir.files.get(latest),'third party');
+    assert.equal(h.dir.files.get(previous),current);assert.match(h.alerts.at(-1),/変更/);
+    delete h.dir.hooks.onwrite;
+    const before=[...h.dir.files];await h.export();
+    assert.deepEqual([...h.dir.files],before);
+    assert.match(h.alerts.at(-1),/外部/);
+});
+
+test('changed save revision during the copy aborts before committing latest',async()=>{
+    const h=harness();await h.export();const old=h.dir.files.get(latest);
+    h.change('two',2);h.dir.hooks.onwrite=name=>{if(name===previous)h.store._saveRequestedRevision++;};
+    await h.export();assert.equal(h.dir.files.get(latest),old);assert.equal(h.downloads.length,0);
+    assert.match(h.alerts.at(-1),/保存中|出力中/);
+});
+
+test('safety exports cannot overwrite previous.json or latest.json',async()=>{
+    const h=await two(),before=[...h.dir.files];
+    for(const name of [latest,previous]){
+        const handle=await h.dir.getFileHandle(name);
+        await assert.rejects(h.app.saveVerifiedSafetyBackup('x.json','{}',{kind:'file',outcome:Promise.resolve({handle})}),/上書きできません/);
+    }
+    assert.deepEqual([...h.dir.files],before);
 });

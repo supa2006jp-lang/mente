@@ -55,6 +55,18 @@ test('saved latest.json is read and validated before recording a verified time',
     assert.equal(page.app.getLatestJsonVerificationState().needsAction, false);
 });
 
+test('previous.json can be checked independently without changing latest verification', async () => {
+    const h = makePage();
+    const current = await h.app.verifyLatestJsonBackupFile(fileOf(backup([{id:'a'},{id:'b'}])));
+    for (const name of ['previous.json', 'previous-2026-12-12_123000_83bc57fe.json']) {
+        const older = await h.app.verifyLatestJsonBackupFile({ ...fileOf(backup([{id:'a'}])), name });
+        assert.equal(older.total, 1);
+        assert.equal(older.fileName, name);
+        assert.equal(h.values.get('maintenance_latest_json_verified_v1'), JSON.stringify(current));
+    }
+    await assert.rejects(h.app.verifyLatestJsonBackupFile({ ...fileOf(backup()), name:'previous.json' }), /0件/);
+});
+
 test('malformed backup does not become verified', async () => {
     const page = makePage();
     await assert.rejects(page.app.verifyLatestJsonBackupFile(fileOf(backup([

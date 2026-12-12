@@ -555,7 +555,8 @@ class MaintenanceApp {
         const verifiedAt = Date.parse(this._lastLatestJsonVerified?.at || '');
         if (!verifiedAt) return { needsAction: true, text: 'バックアップ実ファイルは未検証' };
         const exportAt = Date.parse(this._lastLatestJsonExport?.at || '');
-        if (exportAt > verifiedAt) return { needsAction: true, text: '新しい latest.json は未検証' };
+        if (exportAt > verifiedAt) return { needsAction: true, text: this._lastLatestJsonExport?.filename
+            ? '別名でダウンロードした完全版は未検証' : '新しい latest.json は未検証' };
         const backupSavedAt = Date.parse(this._lastLatestJsonVerified?.savedAt || '');
         if (!backupSavedAt || Date.now() - backupSavedAt >= 7 * 24 * 60 * 60 * 1000) {
             return { needsAction: true, text: '検証したバックアップの内容が7日以上前' };
@@ -692,9 +693,15 @@ class MaintenanceApp {
         if (store.unresolvedDurableImageReferences?.length) {
             add('復元できない画像', `${store.unresolvedDurableImageReferences.length}件。画像本体の保存領域を確認してください。`);
         }
-        add('latest.json', this._lastLatestJsonExport?.at
+        add(this._lastLatestJsonExport?.filename || 'latest.json', this._lastLatestJsonExport?.at
             ? `${this.formatSaveStatusTime(this._lastLatestJsonExport.at)}（${this._lastLatestJsonExport.kind === 'file' ? '直接保存' : 'ダウンロード開始'}）`
             : '出力記録なし');
+        if (this._lastLatestJsonExport?.kind === 'file' && this._lastLatestJsonExport.paired !== undefined) {
+            const backup = this._lastLatestJsonExport;
+            add('previous.json', backup.paired
+                ? '前回分を照合済み' + (backup.previousAt ? ' ・ ' + this.formatSaveStatusTime(backup.previousAt) : '')
+                : '次回の内容更新時に作成');
+        }
         const backupVerification = this.getLatestJsonVerificationState();
         add('復元用バックアップの確認', backupVerification.text);
         if (this._lastLatestJsonVerified?.at) {
@@ -703,7 +710,7 @@ class MaintenanceApp {
         const verifyBackupButton = document.createElement('button');
         verifyBackupButton.type = 'button';
         verifyBackupButton.className = 'secondary-btn app-save-backup-verify';
-        verifyBackupButton.textContent = '保存済み latest.json を検証';
+        verifyBackupButton.textContent = 'latest.json / previous.json を検証';
         verifyBackupButton.addEventListener('click', () => this.chooseLatestJsonBackupForVerification());
         panel.appendChild(verifyBackupButton);
         if (store.db && typeof store.cleanupUnusedImageBlobs === 'function') {
@@ -836,7 +843,7 @@ class MaintenanceApp {
         const backend = store.recoveryFile ? '復旧用ファイル' : fallback ? '代替保存 localStorage'
             : store.DB_NAME !== store.primaryDatabase ? 'IndexedDB 復元先' : 'IndexedDB';
         const savedAt = this.formatSaveStatusTime(store.lastSuccessfulSaveAt || store.data?.settings?.lastSuccessfulSaveAt);
-        const latestAt = this.formatSaveStatusTime(this._lastLatestJsonExport?.at);
+        const latestAt = this._lastLatestJsonExport?.filename ? '別名で出力' : this.formatSaveStatusTime(this._lastLatestJsonExport?.at);
         const backupVerification = this.getLatestJsonVerificationState();
         const backupWarning = !!this._generationWarning || (counts.total > 0 && backupVerification.needsAction);
         const errorText = this._saveStatusError?.message || (store.storageWarning?.message || '');

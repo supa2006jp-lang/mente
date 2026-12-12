@@ -304,8 +304,8 @@
             const { handle, error } = await request.outcome;
             if (error?.name === 'AbortError') return null;
             if (handle) {
-                if (/^latest(?: \(\d+\))?\.json$/i.test(handle.name)) {
-                    throw new Error('latest.json は上書きできません。退避用に別のファイル名を選択してください。');
+                if (/^(?:latest|previous)(?:-[\d_-]+[a-f\d]*)?(?: \(\d+\))?\.json$/i.test(handle.name)) {
+                    throw new Error('latest.json と previous.json は上書きできません。退避用に別のファイル名を選択してください。');
                 }
                 store.assertStorageWritable?.();
                 let writable;

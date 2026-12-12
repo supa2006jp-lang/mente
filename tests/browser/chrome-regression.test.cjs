@@ -280,6 +280,77 @@ test('recovery protection: connection error, isolated latest restore, media, rec
     assert.equal(await page.evaluate('store.activeData.machines[0].id'),'recovered');
 });
 
+test('latest pair: folder reuse, previous.json restore and protection of both files', {timeout:90000}, async t=>{
+    const h=await launchHarness(); t.after(()=>h.close());
+    const {page}=h;
+    const first=await page.evaluate(`(async()=>{
+        window.alert=msg=>window.issue=msg;
+        const dir=await (await navigator.storage.getDirectory()).getDirectoryHandle('two-copies',{create:true});
+        window.showDirectoryPicker=async()=>dir;
+        store.activeData.machines.push({id:'one',name:'最初の設備'});
+        store.activeData.photoManagerAudios=[{id:'sample',mediaKey:'audio:one'}];
+        await store.saveMediaBlob('audio:one',new Blob(['original audio'],{type:'audio/wav'}));
+        await store.save(); await store.waitForSaveQueueIdle();
+        await app.exportOptimizedBackup('complete','all');
+        if(window.issue)throw Error(window.issue);
+        const names=[];for await(const key of dir.keys())names.push(key);
+        return names;
+    })()`);
+    assert.deepEqual(first,['latest.json']);
+    await reloadApp(page,'restart with remembered backup folder');
+    await page.waitFor('!!app._latestJsonTarget?.dir','load persisted directory');
+    const updates=await page.evaluate(`(async()=>{
+        window.alert=msg=>window.issue=msg; window.confirm=()=>true;
+        window.showDirectoryPicker=async()=>{throw Error('unexpected picker');};
+        const dir=await (await navigator.storage.getDirectory()).getDirectoryHandle('two-copies');
+        const file=async name=>(await dir.getFileHandle(name)).getFile();
+        const read=async name=>(await file(name)).text();
+        const update=async id=>{
+            store.activeData.machines[0].name=id;
+            await store.save(); await store.waitForSaveQueueIdle();
+            await app.exportOptimizedBackup('complete','all');
+            if(window.issue)throw Error(window.issue);
+        };
+        await update('前回の設備');
+        const second=await read('latest.json');
+        await store.saveMediaBlob('audio:one',new Blob(['next audio'],{type:'audio/wav'}));
+        await update('最新の設備');
+        const third=await read('latest.json');
+        await app.exportOptimizedBackup('complete','all');
+        if(window.issue)throw Error(window.issue);
+        const names=[];for await(const key of dir.keys())names.push(key);
+        const previous=await file('previous.json');
+        const checked=await app.verifyLatestJsonBackupFile(previous);
+        const result={names:names.sort(),unchanged:third===await read('latest.json'),
+            byteMatch:second===await previous.text(),verified:checked.fileName,
+            latestStillVerified:app._lastLatestJsonVerified.fileName};
+        document.getElementById('app-save-status').click();
+        const panel=document.getElementById('app-save-diagnostics');
+        result.status=panel.innerText.includes('前回分を照合済み');
+        panel.querySelector('.recovery-settings .primary-btn').click();
+        const transfer=new DataTransfer(); transfer.items.add(previous);
+        const input=document.getElementById('recovery-json-input'); input.files=transfer.files;
+        input.dispatchEvent(new Event('change'));
+        return result;
+    })()`);
+    assert.deepEqual(updates,{names:['latest.json','previous.json'],unchanged:true,byteMatch:true,
+        verified:'previous.json',latestStillVerified:'latest.json',status:true});
+    await page.waitFor("!!document.getElementById('recovery-confirm')",'preview previous.json');
+    assert.equal(await page.evaluate("document.querySelector('.recovery-preview').innerText.includes('previous.json')"),true);
+    const before=await page.evaluate('performance.timeOrigin');
+    await page.evaluate("document.getElementById('recovery-confirm').click()");
+    await page.waitFor(`performance.timeOrigin!==${before} && !!window.app`,'restored earlier copy');
+    const state=await page.evaluate(`(async()=>{
+        const dir=await (await navigator.storage.getDirectory()).getDirectoryHandle('two-copies');
+        const machine=data=>data.deptData.dept_default.machines[0].name;
+        const read=async name=>machine(JSON.parse(await(await(await dir.getFileHandle(name)).getFile()).text()).mainData);
+        const original=await store.openAndReadDatabase(store.primaryDatabase);original.db.close();
+        return [machine(store.data),machine(original.raw),await read('latest.json'),await read('previous.json'),
+            await (await store.loadMediaBlob('audio:one')).text()];
+    })()`);
+    assert.deepEqual(state,['前回の設備','最新の設備','最新の設備','前回の設備','original audio']);
+});
+
 test('recovery generations: rotate verified files, protect latest, edit a separate file without IndexedDB', {timeout:90000}, async t=>{
     const h=await launchHarness(); t.after(()=>h.close());
     const {page}=h;
@@ -301,14 +372,14 @@ test('recovery generations: rotate verified files, protect latest, edit a separa
         const first=await dir.getDirectoryHandle(setting.entries[0].folder);
         const handle=await first.getFileHandle('latest.json');
         const latest=await (await handle.getFile()).text();sessionStorage.setItem('file-json',latest);
-        app._latestJsonFileHandle=await parent.getFileHandle('latest.json',{create:true});
         await app.exportOptimizedBackup('complete','all');
-        const source=await (await app._latestJsonFileHandle.getFile()).text();
+        const main=await parent.getFileHandle('latest.json');
+        const source=await (await main.getFile()).text();
         if(!source)throw Error(window.lastAlert||'empty export');
         store.activeData.machines=[];
         const rejected=await store.save().then(()=>false,()=>true);
         await app.exportOptimizedBackup('complete','all');
-        const untouched=(await (await app._latestJsonFileHandle.getFile()).text())===source;
+        const untouched=(await (await main.getFile()).text())===source;
         return {versions:versions.length,kept:setting.entries.length,rejected,untouched,name:JSON.parse(latest).mainData.deptData.dept_default.machines[0].name};
     })()`);
     assert.deepEqual(result,{versions:7,kept:7,rejected:true,untouched:true,name:'保存機械7'});
@@ -334,12 +405,13 @@ test('recovery generations: rotate verified files, protect latest, edit a separa
         const file=await dir.getFileHandle('latest.json');
         const read=async h=>JSON.parse(await(await h.getFile()).text()).mainData.deptData.dept_default.machines[0].name;
         const updated=await read(file);
+        const previous=await read(await dir.getFileHandle('previous.json'));
         const original=await read(await parent.getFileHandle('latest.json'));
         const writer=await file.createWritable();await writer.write('external');await writer.close();
         const blocked=await store.save().then(()=>false,()=>true);
-        return {backend:store.getActiveSaveBackend(),updated,original,blocked};
+        return {backend:store.getActiveSaveBackend(),updated,previous,original,blocked};
     })()`);
-    assert.deepEqual(fileState,{backend:'file',updated:'復旧後に編集',original:'保存機械7',blocked:true});
+    assert.deepEqual(fileState,{backend:'file',updated:'復旧後に編集',previous:'保存機械7',original:'保存機械7',blocked:true});
     await page.send('Page.reload');
     await page.waitFor("!!document.querySelector('#storage-recovery .recovery-note')",'working file reminder');
     assert.equal(await page.evaluate("document.getElementById('storage-recovery').innerText.includes(localStorage.getItem('maintenance_recovery_working_folder_v1'))"),true);

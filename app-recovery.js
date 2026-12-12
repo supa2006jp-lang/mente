@@ -3,6 +3,7 @@
 (() => {
     'use strict';
     const DIRECTORY_KEY = 'maintenance_generation_directory_v1';
+    const LATEST_DIRECTORY_KEY = 'maintenance_latest_directory_v1';
     const WORKING_FOLDER = 'maintenance_recovery_working_folder_v1';
     function rememberWorkingFolder(folder) {
         try {
@@ -26,13 +27,13 @@
         const hash = await crypto.subtle.digest('SHA-256', await blob.arrayBuffer());
         return [...new Uint8Array(hash)].map(n => n.toString(16).padStart(2, '0')).join('');
     }
-    async function writeChecked(handle, blob, beforeCommit = () => {}) {
-        const expected = await digest(blob);
-        beforeCommit();
-        const writer = await handle.createWritable();
+    async function writeChecked(handle, blob, beforeCommit = () => {}, sourceHash = null) {
+        const expected = sourceHash || await digest(blob);
+        await beforeCommit();
+        const writer = await handle.createWritable({ mode: 'exclusive' });
         try {
             await writer.write(blob);
-            beforeCommit();
+            await beforeCommit();
             await writer.close();
         } catch (error) {
             try { await writer.abort(); } catch (_) {}
@@ -130,9 +131,9 @@
         const next = prepareCopy(backup);
         const records = app.decodeEmbeddedMedia(backup.manifest);
         const folder = '管理帳_復旧_' + stamp() + '_' + token().slice(0, 8);
-        const handle = await newFolderFile(parent, folder);
+        const dir = await parent.getDirectoryHandle(folder, { create: true });
         const media = new Map(records.map(row => [row.key, row.value.blob]));
-        let fingerprint;
+        let target = { dir, hash: null, previousHash: null };
         const file = {
             folder, media,
             async save(snapshot) {
@@ -140,10 +141,9 @@
                 const packed = JSON.parse(payload);
                 if (backup.manifest) packed.embeddedMedia = backup.manifest;
                 const text = JSON.stringify(packed);
-                parseBackup(app, text);
-                ensure(!fingerprint || await digest(await handle.getFile()) === fingerprint,
-                    '復旧ファイルが外部で変更されました。上書きはしていません。');
-                fingerprint = await writeChecked(handle, new Blob([text], { type: 'application/json' }));
+                const result = await saveBackupPair(app, target, text, { working: true });
+                target = result.target;
+                if (result.warning) app.showToast?.(result.warning, 'warning');
             }
         };
         await file.save(next.data);
@@ -190,35 +190,176 @@
         }
         checkRevision(revision);
     }
-    async function protectExisting(app, handle, next, revision, mode) {
-        checkRevision(revision);
-        const current = await handle.getFile();
-        if (current.size) {
-            let previous;
-            try { previous = parseBackup(app, await current.text()); }
-            catch (_) { throw new Error('既存の latest.json を確認できませんでした。元のファイルを残し、「保存先を変更」で別のフォルダーを選んでください。'); }
-            const drop = store.getStorageDrop(previous.summary, next.summary);
-            const older = previous.summary.savedAtMs > next.summary.savedAtMs;
-            ensure(!(previous.manifest && !previous.partial && (mode === 'light' || next.partial)),
-                '完全バックアップを軽量版で置き換えられません。');
-            if (older || drop) {
-                ensure(confirm(`保存先の内容を確認してください。\n保存済み　${formatCounts(previous.summary)}　${formatTime(previous.summary.savedAt)}\n新しい出力　${formatCounts(next.summary)}　${formatTime(next.summary.savedAt)}\n${drop || '保存先のほうが新しい記録です。'}\n別に控えを残したうえで上書きしますか？`), '元ファイルを保持しました。');
-            }
+    async function readSlot(dir, name) {
+        let handle;
+        try { handle = await dir.getFileHandle(name); }
+        catch (error) {
+            if (error.name === 'NotFoundError') return { name, hash: null };
+            throw error;
         }
-        checkRevision(revision);
+        const file = await handle.getFile();
+        return { name, handle, file, hash: file.size ? await digest(file) : null };
+    }
+
+    async function checkSlot(slot) {
+        const file = await slot.handle.getFile();
+        const current = file.size ? await digest(file) : null;
+        ensure(current === slot.hash, `${slot.name} が保存中に変更されました。上書きを停止しました。`);
+    }
+
+    async function replaceSlot(dir, slot, blob, beforeClose, sourceHash = null) {
+        // The picker grants access to the folder, not ownership of every file in it.
+        const handle = slot.handle || await dir.getFileHandle(slot.name, { create: true });
+        const hash = await writeChecked(handle, blob, async () => {
+            await checkSlot({ ...slot, handle });
+            await beforeClose();
+        }, sourceHash);
+        return { name: slot.name, handle, hash };
+    }
+
+    async function removeReserve(dir, reserve) {
+        const file = await readSlot(dir, reserve.name);
+        ensure(file.hash === reserve.hash && (!file.handle.isSameEntry || await file.handle.isSameEntry(reserve.handle)),
+            '一時退避先が変わりました。');
+        await dir.removeEntry(reserve.name);
+    }
+
+    function sameBackup(a, b) {
+        if (a === b) return true;
+        // An export timestamp alone must not evict a distinct recovery point.
+        const content = text => {
+            const parsed = JSON.parse(text);
+            if (parsed.imageExportMeta?.format === 'maintenance-image-assets-v1') delete parsed.imageExportMeta.createdAt;
+            return JSON.stringify(parsed);
+        };
+        return content(a) === content(b);
+    }
+
+    function checkExistingBackup(app, text, name, working) {
+        try {
+            const backup = parseBackup(app, text, name);
+            ensure(working || !backup.partial, '完全版ではありません。');
+            return backup.summary;
+        } catch (error) {
+            throw new Error(`${name} を復元用に確認できません。元のファイルを残し、別の保存先を選んでください。\n${errorText(error)}`);
+        }
+    }
+
+    async function saveBackupPair(app, target, text, { working = false, revision } = {}) {
+        const { dir } = target;
+        const check = () => {
+            if (!working) checkRevision(revision);
+            else if (target.hash) store.assertStorageWritable();
+        };
+        const guard = async () => {
+            check();
+            if (!working) await verifyCurrentSource(revision);
+        };
+        const perform = async () => {
+            check();
+            const { summary, mediaCount, partial } = parseBackup(app, text);
+            ensure(working || !partial, '二重保存には完全バックアップが必要です。');
+            const latest = await readSlot(dir, 'latest.json');
+            let previous = await readSlot(dir, 'previous.json');
+            const conflict = ' が外部で変更されました。上書きせず、保存先と内容を確認してください。';
+            ensure(target.hash === undefined || latest.hash === target.hash, 'latest.json' + conflict);
+            // After a failed final write, previous may already contain the verified latest.
+            ensure(target.previousHash === undefined || previous.hash === target.previousHash
+                || (latest.hash && previous.hash === latest.hash), 'previous.json' + conflict);
+            if (latest.handle && previous.handle) {
+                ensure(!await latest.handle.isSameEntry?.(previous.handle), '2つの保存先が同じです。別フォルダーを選んでください。');
+            }
+            let previousAt = target.previousAt || null;
+            if (previous.hash && target.previousHash === undefined) {
+                const old = checkExistingBackup(app, await previous.file.text(), previous.name, working);
+                previousAt = old.savedAt;
+                ensure(confirm(`このフォルダーには previous.json があります。\n${formatCounts(old)}　${formatTime(old.savedAt)}\n前回分の保存先として使用しますか？ 更新時にこのファイルも置き換わります。`),
+                    'ファイルを変更せずに中止しました。');
+            }
+
+            let current, unchanged = false;
+            if (latest.hash) {
+                const original = await latest.file.text();
+                current = checkExistingBackup(app, original, latest.name, working);
+                unchanged = current.savedAt === summary.savedAt && sameBackup(original, text);
+                if (previous.hash === latest.hash) previousAt = current.savedAt;
+                const drop = store.getStorageDrop(current, summary);
+                if (!working && !unchanged && (drop || current.savedAtMs > summary.savedAtMs)) {
+                    ensure(confirm(`保存済み　${formatCounts(current)}　${formatTime(current.savedAt)}\n今回　${formatCounts(summary)}　${formatTime(summary.savedAt)}\n${drop || '保存先のほうが新しい記録です。'}\n現在の latest.json を previous.json に退避して更新しますか？`),
+                        '元ファイルを保持しました。');
+                }
+            }
+            await guard();
+            let reserve, warning = '', hash = latest.hash, size = latest.file?.size;
+            try {
+                if (!unchanged && latest.hash && latest.hash !== previous.hash) {
+                    // Keep the older generation until BOTH new files have passed readback.
+                    if (previous.hash) {
+                        const name = 'previous-' + stamp() + '_' + token().slice(0, 8) + '.json';
+                        const spare = await readSlot(dir, name);
+                        ensure(!spare.handle, '一時退避先が使用中です。もう一度出力してください。');
+                        reserve = await replaceSlot(dir, spare, previous.file, check, previous.hash);
+                    }
+                    previous = await replaceSlot(dir, previous, latest.file, async () => {
+                        await checkSlot(latest);
+                        check();
+                    }, latest.hash);
+                }
+                if (!unchanged) {
+                    if (latest.hash) previousAt = current.savedAt;
+                    const blob = new Blob([text], { type: 'application/json' });
+                    size = blob.size;
+                    const saved = await replaceSlot(dir, latest, blob, async () => {
+                        if (previous.hash) await checkSlot(previous);
+                        await guard();
+                    });
+                    hash = saved.hash;
+                } else await checkSlot(latest);
+                if (previous.hash) await checkSlot(previous);
+            } catch (error) {
+                // Repeated disk-full failures must not accumulate redundant large files.
+                if (reserve) {
+                    try {
+                        const retained = await readSlot(dir, 'previous.json');
+                        if (retained.hash === reserve.hash) {
+                            await removeReserve(dir, reserve);
+                            reserve = null;
+                        }
+                    } catch (_) { /* Without proof that both copies match, retain the rescue file. */ }
+                }
+                const note = reserve ? `\n旧 previous.json は ${reserve.name} に残しています。` : '';
+                throw new Error(`二重保存を完了できませんでした。${errorText(error)}${note}`);
+            }
+            if (reserve) {
+                try {
+                    await removeReserve(dir, reserve);
+                } catch (_) { warning = `一時退避した ${reserve.name} は残しています。`; }
+            }
+            const savedTarget = { dir, hash, previousHash: previous.hash, previousAt };
+            if (!working) {
+                try {
+                    await store.runMediaWriteTransaction(os => os.put(savedTarget, LATEST_DIRECTORY_KEY),
+                        '保存先を次回用に記録できませんでした。');
+                } catch (_) { warning += '次回は保存先フォルダーを選び直してください。'; }
+            }
+            return { target: savedTarget, unchanged, size, summary, mediaCount, warning };
+        };
+        return navigator.locks?.request ? navigator.locks.request('maintenance-latest-json-pair', perform) : perform();
     }
 
     // The index of folders owned by this installation is kept with the directory
     // handle. No directory scan or recursive removal is used for rotation.
-    function readSchedule() {
+    function readSetting(key) {
         if (!store.db || store.storageLock) return Promise.resolve(null);
         return new Promise((resolve, reject) => {
             const tx = store.db.transaction(store.MEDIA_STORE_NAME, 'readonly');
-            const req = tx.objectStore(store.MEDIA_STORE_NAME).get(DIRECTORY_KEY);
+            const req = tx.objectStore(store.MEDIA_STORE_NAME).get(key);
             tx.oncomplete = () => resolve(req.result || null);
-            tx.onabort = () => reject(tx.error || new Error('世代保存の設定を開けませんでした。'));
+            tx.onabort = () => reject(tx.error || new Error('保存先の設定を開けませんでした。'));
         });
     }
+    const readSchedule = () => readSetting(DIRECTORY_KEY);
+    const readLatestTarget = () => readSetting(LATEST_DIRECTORY_KEY);
     function saveSchedule(schedule) {
         return store.runMediaWriteTransaction(os => os.put(schedule, DIRECTORY_KEY), '世代保存の設定を保存できませんでした。');
     }
@@ -383,7 +524,7 @@
             }
         }
         node(group, 'strong', '復元と保存先の切り替え');
-        button(group, 'latest.json から復元', () => showProtection(app, 'manual'), true);
+        button(group, 'latest.json または previous.json から復元', () => showProtection(app, 'manual'), true);
         button(group, '保存先を選ぶ・新しい管理帳を作成', () => showProtection(app, 'manual'));
         diagnostics(group, app);
     }
@@ -467,7 +608,8 @@
         input.hidden = true;
         input.accept = '.json,application/json';
         input.id = 'recovery-json-input';
-        button(buttons, 'latest.json を選んで復元', () => input.click(), true).id = 'recovery-choose';
+        button(buttons, 'latest.json または previous.json を選んで復元', () => input.click(), true).id = 'recovery-choose';
+        node(dlg, 'p', '最新の記録は latest.json、ひとつ前の記録は previous.json です。選んだファイルの日時と件数を確認してから復元できます。', 'recovery-note');
         if (initial) {
             button(buttons, '新規に開始', () => run(async () => {
                 await store.startEmptyLedger();
@@ -519,7 +661,8 @@
                     dismiss(dlg);
                     if (!window.app) startApp();
                     else {
-                        app._latestJsonFileHandle = null;
+                        app._latestJsonTarget = null;
+                        app._latestJsonStartIn = null;
                         app._generationSchedule = null;
                         app._generationWarning = '';
                         app._saveStatusAlternateCandidate = null;
@@ -645,7 +788,7 @@
                 if (event.detail?.status === 'saved') scheduleGeneration(app);
             });
         },
-        setupPanel, parseBackup, assertExportable, checkRevision, verifyCurrentSource, protectExisting, writeChecked,
+        setupPanel, parseBackup, assertExportable, checkRevision, verifyCurrentSource, saveBackupPair, readLatestTarget,
         createGeneration, restoreSeparateDatabase, restoreWorkingFile
     };
 })();
