@@ -67,8 +67,14 @@ function endLink(s,f,hold){
  const bridge=hold(shoulder(R.draw([-rail-.2,neck-blend*.5]),-rail,neck,blend)
   .lineTo([-r*.65,neck+rail-r*.65]).lineTo([-r*.65,end])
   .lineTo([-rail-.2,end]).close().sketchOnPlane(bridgePlane).extrude(Math.min(footWidth,land+.45)));
+ // Seat the upper head against its own 45° chamfer. The height of
+ // the bridge fillet no longer adds free travel to a one-sided pin.
+ const g=s.gap,bevel=Math.min(f.catchWidth,.4*s.wall);
+ const top=s.legacyHingeFit?neck:stop-bevel+s.axial-g;
+ const mouth=s.legacyHingeFit?[[r+g,stop+.5],[0,stop+.5]]:
+  [[r+g,stop-bevel],[r+g+bevel,stop],[r+g+bevel,stop+.5],[0,stop+.5]];
  return {bridge,bearing:hold(sleeve(s,f)),aTop:footWidth,bTop:footWidth,stop,
-  head:[[r,neck],[flat,neck+flat-r],[flat,end],[0,end]],mouth:[[r+s.gap,stop+.5],[0,stop+.5]]};
+  head:[[r,top],[flat,top+flat-r],[flat,end],[0,end]],mouth};
 }
 
 // In the symmetric version the pin is supported at the centre. The two
@@ -113,8 +119,9 @@ export function sidePair(local,s,f,hold,cylinder){
  const mirror=points=>points.slice().reverse().map(([x,z])=>[x,-z]);
  const foot=[[0,start],[flare-.15,start],[flare,start+.15],[flare,bottom],[r,bottom+catchWidth]];
  const pin=hold(turned([...foot,...(link.head??mirror(foot))],height));
- // Offset the sloping surface in its normal direction as well as radially.
- const seatEnd=bottom+(Math.SQRT2-1)*g;
+ // On a 45° seat, axial travel equals radial clearance plus the
+ // difference between the two shoulder heights. Keep the journal unchanged.
+ const seatEnd=bottom+(s.legacyHingeFit?(Math.SQRT2-1)*g:s.axial-g);
  const socket=[[0,start-.5],[flare+g,start-.5],[flare+g,seatEnd],[r+g,seatEnd+catchWidth]];
  const bore=hold(turned([...socket,...(link.mouth??mirror(socket))],height));
  const far=rail+land;

@@ -110,10 +110,13 @@ export function* replayHistorySteps(before,proposed,start,run,remap,resolveParti
      if(spec.type==='offsetHinge'&&spec.bodyMode===undefined&&spec.bodyWall===undefined)spec.bodyMode='keep';
      // Older print layouts use the two backs as their common datum.
      if(spec.type==='offsetHinge'&&f.analysis?.offsetHinge&&spec.mount===undefined&&f.analysis.offsetHinge.foundation!=='side')spec.mount='flat';
-     // Preserve both earlier latch profiles on automatic rebuilds.
-     // Reapplying the hinge in the workshop opts in to the deeper tooth.
+     if(spec.type==='offsetHinge'&&f.analysis?.offsetHinge&&spec.axialClearance===undefined&&f.analysis.offsetHinge.axialClearance==null)
+      spec.legacyHingeFit=true;
+     // Keep old profiles on automatic rebuilds. A workshop edit writes
+     // latchWidth explicitly, opting into the continuous centred tooth.
      if(spec.type==='offsetHinge'&&spec.latch){
       const latch=f.analysis?.offsetHinge?.latch;
+      if(spec.latchMode==='symmetric'&&spec.latchWidth===undefined&&latch?.count===2)spec.legacyTwinLatch=true;
       if(latch&&latch.toothDepth==null){
        if(latch.tipLength===4.05)spec.legacyLongTab=true;
        else spec.legacyLatch=true;

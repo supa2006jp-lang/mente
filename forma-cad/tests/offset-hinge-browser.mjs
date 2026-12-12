@@ -219,19 +219,24 @@ try{
   assert.ok(await key('latchMode').isHidden());
   await key('latch').check();
   assert.equal((await ready()).latch.count,1);
-  assert.ok(await key('latchSpacing').isHidden());
+  assert.ok(await key('latchWidth').isHidden());
+  assert.equal(await key('latchArmThickness').inputValue(),'1.8');
+  assert.equal(await key('axialClearance').inputValue(),'0.3');
   if(name==='hex-case'){
    await key('latchMode').selectOption('symmetric');
-   assert.equal((await ready()).latch.spacing,24);
-   assert.match(await dialog.locator('[data-role=latch-size]').textContent(),/中心間隔 24 mm/);
-   await key('latchSpacing').fill('20');
+   assert.equal((await ready()).latch.width,27);
+   assert.match(await dialog.locator('[data-role=latch-size]').textContent(),/上端幅 27 mm/);
+   await key('latchWidth').fill('20');
+   await key('latchArmThickness').fill('1.9');
+   await key('axialClearance').fill('0.32');
   }
   const locked=await ready();assert.ok(locked.latch.release>locked.latch.overlap);
   assert.equal(locked.extensionMode,'single');
-  assert.equal(locked.latch.count,name==='hex-case'?2:1);
-  assert.equal(locked.latch.tipLength,2.05);assert.equal(locked.latch.armThickness,2.85);
+  assert.equal(locked.latch.count,1);
+  assert.equal(locked.latch.tipLength,2.05);assert.equal(locked.latch.armThickness,name==='hex-case'?3.4:3.3);
+  assert.equal(locked.axialClearance,name==='hex-case' ? .32 : .30);
   assert.ok(Math.abs(locked.latch.toothDepth-1.41)<1e-6);
-  assert.match(await dialog.locator('[data-role=latch-size]').textContent(),/ふた側への突き出し 1\.41 mm・背板厚 2\.85 mm/);
+  assert.match(await dialog.locator('[data-role=latch-size]').textContent(),/ふた側への突き出し 1\.41 mm・背板厚 3\.[34] mm/);
   assert.ok(locked.reinforced);
   if(name==='hex-case'){
    assert.ok(locked.printCheck.rows[0].bridge>35);
@@ -279,17 +284,20 @@ try{
   await action('fit').click();await page.waitForTimeout(300);await page.screenshot({path:out+'/'+name+'-symmetric.png'});
   await closeBy('apply');
   const updated=await save();assert.equal(updated.features.at(-1).spec.extensionMode,'symmetric');
-  assert.equal(updated.features.at(-1).spec.latchSpacing,name==='hex-case'?20:undefined);
+  assert.equal(updated.features.at(-1).spec.latchWidth,name==='hex-case'?20:undefined);
+  assert.equal(updated.features.at(-1).spec.latchSpacing,undefined);
   await writeFile(out+'/'+name+'-symmetric.forma.json',JSON.stringify(updated));
   await exportPair(name+'-symmetric',updated.features.at(-1));
   await load(updated);await page.locator('[data-history-feature="'+last.id+'"] .row-label').click();
   const restored=await ready();
   assert.equal(restored.extensionMode,'symmetric');assert.equal(await key('retention').inputValue(),'strong');
-  assert.equal(restored.latch.spacing,name==='hex-case'?20:0);
+  assert.equal(restored.latch.width,name==='hex-case'?20:3);
+  assert.equal(restored.latch.flexThickness,name==='hex-case'?1.9:1.8);
+  assert.equal(restored.axialClearance,locked.axialClearance);
   assert.equal(await key('latchMode').inputValue(),name==='hex-case'?'symmetric':'single');
   if(name==='hex-case'){
    await key('latchMode').selectOption('single');
-   assert.equal((await ready()).latch.count,1);assert.ok(await key('latchSpacing').isHidden());
+   assert.equal((await ready()).latch.count,1);assert.ok(await key('latchWidth').isHidden());
    assert.equal(await key('extensionMode').inputValue(),'symmetric');
   }
   await key('retention').selectOption('firm');await ready();

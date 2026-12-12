@@ -1,10 +1,10 @@
 // Local X is normal to the contact plane, Y points out of the side wall
 // and Z runs along the hinge. Dimensions in mm include the surface gap.
 export const hingeDefaults={
- profile:'round',sides:6,pinDiameter:2.6,wall:1.2,clearance:.35,
+ profile:'round',sides:6,pinDiameter:2.6,wall:1.2,clearance:.35,axialClearance:.30,
  length:0,offset:0,position:0,azimuth:0,printPose:true,recess:true,
  bodyMode:'container',bodyWall:2,mount:'side',bedEnd:'nearest',extensionMode:'single',
- retention:'standard',reinforce:false,latch:false,latchMode:'single',latchSpacing:0
+ retention:'standard',reinforce:false,latch:false,latchMode:'single',latchWidth:0,latchArmThickness:1.8
 };
 export const retentionSteps={standard:.32,firm:.48,strong:.64};
 // Implicit dimensions stay unchanged for old projects. The workshop
@@ -22,25 +22,30 @@ export function hingeDimensions(input){
  if(typeof s.reinforce!=='boolean'||typeof s.latch!=='boolean')throw Error('根元補強とふたのロックを確認してください');
  if(s.latch&&s.bodyMode!=='container')throw Error('ふたのロックを付けるには「入れ物」を選んでください');
  if(s.latch&&!['single','symmetric'].includes(s.latchMode))throw Error('ロックの配置を選び直してください');
- if(s.latch&&s.latchMode==='symmetric'&&(!Number.isFinite(s.latchSpacing)||s.latchSpacing!==0&&s.latchSpacing<10))
-  throw Error('爪の中心間隔は 0（自動）または 10 mm 以上で指定してください');
+ if(s.latch&&s.latchMode==='symmetric'&&(!Number.isFinite(s.latchWidth)||s.latchWidth!==0&&s.latchWidth<6))
+  throw Error('爪の幅は 0（自動）または 6 mm 以上で指定してください');
+ if(s.latch&&(!Number.isFinite(s.latchArmThickness)||s.latchArmThickness<1.2||s.latchArmThickness>2.4))
+  throw Error('ロックの腕厚は 1.2～2.4 mm で指定してください');
  if(!['side','flat'].includes(s.mount)||!['nearest','negative','positive'].includes(s.bedEnd))throw Error('ヒンジの延長方向と接地する端を選び直してください');
  if(!['single','symmetric'].includes(s.extensionMode))throw Error('ヒンジの延ばし方を選び直してください');
  if(!['container','keep'].includes(s.bodyMode))throw Error('本体の加工を選び直してください');
  if(s.bodyMode!=='keep'&&(!Number.isFinite(s.bodyWall)||s.bodyWall<.1||s.bodyWall>1000))throw Error('本体の壁厚は 0.1〜1000 mm で指定してください');
  for(const [key,label,min,max] of [
   ['pinDiameter','軸の根元径',2.2,12],['wall','肉厚',.9,6],['clearance','すき間',.2,.65],
+  ['axialClearance','軸方向の片側すき間',.2,.65],
   ['length','ヒンジの長さ',0,250],['offset','追加オフセット',0,15],
   ['position','軸方向の移動',-10000,10000],['azimuth','取付方向',-360,360]
  ])if(!Number.isFinite(s[key])||s[key]<min||s[key]>max)throw Error(label+'は '+min+'〜'+max+' の範囲で指定してください');
  if(!['round','polygon'].includes(s.profile)||![4,6,8,10,12].includes(s.sides)||typeof s.printPose!=='boolean'||typeof s.recess!=='boolean')throw Error('断面・辺数と印刷向きを確認してください');
  const gap=s.clearance,pin=s.pinDiameter/2,tip=.08;
+ const axial=s.legacyHingeFit?gap:s.axialClearance;
+ const endGap=s.mount==='flat'?Math.max(gap,axial):gap;
  if(pin-tip-2*gap<.2)throw Error('軸が抜けやすい寸法です。軸の根元径を大きくするか、すき間を小さくしてください');
  // Two opposing 45° stub axles leave no unsupported bridge across the
  // knuckles. Offset the *normal* of the conical bearing by the requested gap.
  const mouth=pin+(Math.SQRT2-1)*gap,flat=mouth+s.wall;
  const endMin=Math.max(1.8,s.wall*1.5),middleMin=2*mouth+s.wall;
- const minLength=Math.ceil((endMin*2+2*gap+middleMin)*10)/10;
+ const minLength=Math.ceil((endMin*2+2*endGap+middleMin)*10)/10;
  let arc=true,points=[[flat/Math.SQRT2,-flat/Math.SQRT2],[-flat,0]];
  let radius=flat,halfWidth=flat,halfHeight=flat;
  if(s.profile==='polygon'){
@@ -64,5 +69,5 @@ export function hingeDimensions(input){
  // For a left-hand knuckle x-y is maximised where the ramp meets the
  // outside profile. This is the lowest possible axis with a 1:1 ramp.
  const ramp=points[0][0]-points[0][1];
- return {...s,overlap:retentionSteps[s.retention],gap,pin,tip,mouth,flat,radius,arc,points,halfHeight,halfWidth,ramp,minLength,middleMin,endMin};
+ return {...s,overlap:retentionSteps[s.retention],gap,axial,endGap,pin,tip,mouth,flat,radius,arc,points,halfHeight,halfWidth,ramp,minLength,middleMin,endMin};
 }

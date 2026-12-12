@@ -127,7 +127,8 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
     <label hidden>辺数<select data-key="sides">${[4,6,8,10,12].map(n=>'<option value="'+n+'" '+(n===s.sides?'selected':'')+'>'+n+'角形</option>').join('')}</select></label>
     ${field('length','長さ (mm)　0＝自動',s.length,0,250)}
     ${field('offset','追加オフセット (mm)',s.offset,0,15)}
-    ${field('clearance','すき間 (mm)',s.clearance,.2,.65)}
+    ${field('clearance','回転すき間 (mm)',s.clearance,.2,.65)}
+    ${field('axialClearance','軸の遊び・片側 (mm)',s.axialClearance,.2,.65)}
    </div>
    <div class="hinge-pair">${check('recess','薄型にする',s.recess)}${check('reinforce','根元補強（丸みと傾斜）')}</div>
    <div class="workshop-fields">
@@ -156,9 +157,10 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
    <div data-role="latch-options" class="workshop-fields" hidden>
     <label>ロックの配置<select data-key="latchMode">
      <option value="single">片側（1か所）</option>
-     <option value="symmetric">左右対称（2か所）</option>
+     <option value="symmetric">左右対称（一体爪）</option>
     </select></label>
-    ${field('latchSpacing','爪の間隔 (mm)　0＝自動',s.latchSpacing,0,20000)}
+    ${field('latchWidth','爪の幅 (mm)　0＝自動',s.latchWidth,0,20000)}
+    ${field('latchArmThickness','腕の厚み (mm)',s.latchArmThickness,1.2,2.4)}
    </div>
    <small data-role="latch-help" hidden><span data-role="latch-size"></span><span data-role="latch-release"></span>開閉表示は爪のたわみを含みません。</small>
    <details><summary>軸径・肉厚・取付位置</summary><div class="workshop-fields">
@@ -251,11 +253,14 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
    '合わせ目に沿って軸と軸受けを片側へ延ばします。横倒しにすると、選んだ端が印刷面に接します。';
   const mode=$('bodyMode').value;
   role('latch-row').hidden=mode==='keep';
-  const lock=mode!=='keep'&&$('latch').checked,twin=lock&&$('latchMode').value==='symmetric';
+  const lock=mode!=='keep'&&$('latch').checked,centred=lock&&$('latchMode').value==='symmetric';
   role('latch-options').hidden=role('latch-help').hidden=$('latchMode').disabled=!lock;
-  $('latchSpacing').parentElement.hidden=$('latchSpacing').disabled=!twin;
+  $('latchWidth').parentElement.hidden=$('latchWidth').disabled=!centred;
+  $('latchArmThickness').disabled=!lock;
   role('latch-size').textContent='';
-  role('latch-release').textContent=twin?'中央の板を外に引いて左右の爪を一緒に外します。':'爪を外に引いてふたを開けます。';
+  const upgrade=centred&&editing?.analysis?.offsetHinge?.latch?.count===2;
+  role('latch-release').textContent=(upgrade?'「変更を適用」で2つの爪を1つにまとめます。':'')+
+   (centred?'幅広の爪の中央を外に引いてふたを開けます。':'爪を外に引いてふたを開けます。');
   $('bodyWall').disabled=mode==='keep';
   $('bodyWall').parentElement.hidden=mode==='keep';
   role('wall-help').textContent=mode==='keep'?'本体の中空加工を省きます。':'接触面を開け、閉じたときに1つの収納空間になるように外周に壁を残します。';
@@ -263,8 +268,8 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
  function showPrintCheck(info){
   const report=info.printCheck,panel=role('print-check');
   action('latch-view').hidden=!info.latch;
-  const spacing=info.latch?.count===2?`爪の中心間隔 ${+info.latch.spacing.toFixed(2)} mm。`:'';
-  role('latch-size').textContent=info.latch?spacing+`ふた側への突き出し ${info.latch.toothDepth.toFixed(2)} mm・背板厚 ${info.latch.armThickness} mm。`:'';
+  const width=info.latch?.mode==='symmetric'?`爪の上端幅 ${+info.latch.width.toFixed(2)} mm。`:'';
+  role('latch-size').textContent=info.latch?width+`ふた側への突き出し ${info.latch.toothDepth.toFixed(2)} mm・背板厚 ${+info.latch.armThickness.toFixed(2)} mm。`:'';
   panel.hidden=!report;
   if(!report)return;
   const names={negative:'横倒し −',positive:'横倒し ＋',flat:'平置き'};
@@ -352,8 +357,8 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
    if(spec.mount!=='side'){delete spec.extensionMode;delete spec.retention;}
    if(spec.bodyMode==='keep'){delete spec.bodyWall;delete spec.latch;}
    else if(!$('bodyWall').validity.valid)throw Error('本体の壁厚は 0.1〜1000 mm で指定してください');
-   if(!spec.latch)delete spec.latchMode;
-   if(spec.latchMode!=='symmetric')delete spec.latchSpacing;
+   if(!spec.latch){delete spec.latchMode;delete spec.latchArmThickness;}
+   if(spec.latchMode!=='symmetric')delete spec.latchWidth;
    if(!dialog.querySelector('form').checkValidity())throw Error('寸法欄に範囲内の数値を入力してください');
    spec.sides=Number(spec.sides);
    hingeDimensions(spec);return spec;
@@ -376,8 +381,9 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
    const h=result.analysis.offsetHinge,mm=n=>Number(n.toFixed(2))+' mm';
    const row=h.printCheck?.rows.find(r=>r.key===h.printCheck.current);
    const diagnostic=row&&!row.error?'\n接地 '+Number(row.bed.toFixed(1))+' mm²　浮き '+row.floating+'　ブリッジ '+mm(row.bridge):'';
-   const warning=h.poseGap<h.clearance-.002?'\nこの角度では最小すき間が '+mm(h.poseGap)+' になります。':'';
-   const text='軸径 '+mm(h.pinDiameter)+'　軸受け外径 '+mm(h.outerDiameter)+'　長さ '+mm(h.length)+'\n本体からの出幅 '+mm(h.projection)+'　すき間 '+mm(h.clearance)+diagnostic+warning;
+   const warning=h.poseGap<h.minGap-.002?'\nこの角度では最小すき間が '+mm(h.poseGap)+' になります。':'';
+   const play=h.axialClearance==null?'':'\n軸方向の遊び　片側 '+mm(h.axialClearance)+'　左右合計 '+mm(2*h.axialClearance);
+   const text='軸径 '+mm(h.pinDiameter)+'　軸受け外径 '+mm(h.outerDiameter)+'　長さ '+mm(h.length)+'\n本体からの出幅 '+mm(h.projection)+'　回転すき間 '+mm(h.clearance)+play+diagnostic+warning;
    const pose='ふたを '+h.printAngle+'° で作成します。'+(!$('printPose').checked?'本体の向きは元のままです。':h.onBed?'両部品が印刷面に接します。':'印刷面に接しない部品があります。印刷時は角度を自動に戻してください。');
    const hollow=h.bodyMode==='keep'?'':'本体の壁厚 '+mm(h.bodyWall)+'　収納容積 約 '+Number((h.capacity/1000).toFixed(2))+' cm³\n';
    if(h.foundation==='side'){
@@ -485,10 +491,10 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
      point.applyQuaternion(lid.quaternion).add(lid.position);
      out.applyQuaternion(lid.quaternion);
     }
-    const twin=h.latch.count===2;
-    const dir=out.clone().addScaledVector(axis,(twin ? .32 : 1.25)*(h.bedEnd==='positive'?-1:1)).addScaledVector(out.clone().cross(axis),-.45).normalize();
+    const centred=h.latch.mode==='symmetric';
+    const dir=out.clone().addScaledVector(axis,(centred ? .32 : 1.25)*(h.bedEnd==='positive'?-1:1)).addScaledVector(out.clone().cross(axis),-.45).normalize();
     camera.position.copy(point).addScaledVector(dir,Math.max(100,camera.position.length()));camera.lookAt(point);
-    const fit=twin?new THREE.Box3().setFromPoints([point.clone().addScaledVector(axis,-h.latch.spacing/2),point.clone().addScaledVector(axis,h.latch.spacing/2)]).expandByScalar(9):
+    const fit=centred?new THREE.Box3().setFromPoints([point.clone().addScaledVector(axis,-h.latch.width/2),point.clone().addScaledVector(axis,h.latch.width/2)]).expandByScalar(10):
      new THREE.Box3().setFromCenterAndSize(point,new THREE.Vector3(24,24,24));
     fitWorkshop(fit);
    };

@@ -126,7 +126,7 @@ function placement(frame,boxes,s){
   inset=Math.max(inset,r-Math.sqrt(r*r-last*last)+.1);
  }
  const front=inset+s.gap/2,height=s.ramp+front+s.offset;
- const middle=Math.max(s.middleMin,Math.min(length-2*(s.endMin+s.gap),length*.48));
+ const middle=Math.max(s.middleMin,Math.min(length-2*(s.endMin+s.endGap),length*.48));
  return {top,length,middle,front,height,recess:0};
 }
 
@@ -204,7 +204,7 @@ function buildPair(a,b,s,pos,hold,flat){
  const leaf=(i,from,to)=>hold(flat?flatKnuckle(s,flat,i,from,to):knuckle(i?b:a,boxes[i],i?1:-1,from,to,s,pos));
  let middlePart=leaf(1,-middle/2,middle/2);
  for(const sign of [-1,1]){
-  const at=sign*(middle/2+s.gap),end=sign*length/2;
+  const at=sign*(middle/2+s.axial),end=sign*length/2;
   outer.push(leaf(0,Math.min(at,end),Math.max(at,end)));
   // Start inside each parent to avoid coincident circular cap faces.
   outer.push(hold(cone(at+sign*.1,-sign,s.pin+.1,s.tip,height,axisX)));
@@ -213,7 +213,7 @@ function buildPair(a,b,s,pos,hold,flat){
  }
  const pair=[hold(fuseSolids(outer)),hold(fuseSolids([...inner,middlePart]))];
  pair.forEach(checkSolid);
- if(R.measureDistanceBetween(...pair)<s.gap-.002||volumeInside(...pair)>1e-6)throw Error('ヒンジと本体のすき間を確保できません。位置を変更してください');
+ if(R.measureDistanceBetween(...pair)<Math.min(s.gap,s.axial)-.002||volumeInside(...pair)>1e-6)throw Error('ヒンジと本体のすき間を確保できません。位置を変更してください');
  return pair;
 }
 
@@ -236,6 +236,9 @@ export function makeOffsetHinge(bodies,p,onProgress){
   onProgress?.({stage:'ヒンジ軸に沿って外周と接地する端を調べています'});
   const legacy=p.legacyHinge===true,localBoxes=local.map(bounds);
   const side=!legacy&&s.mount==='side'?sideFoundation(frame,localBoxes,pos,s):null;
+  // The shortest distance across a 45° retaining seat is measured
+  // normal to the cone, not along the shaft or across the journal.
+  const minGap=s.legacyHingeFit?s.gap:Math.min(s.gap,side?s.axial/Math.SQRT2:s.axial);
   const flat=!legacy&&!side&&!frame.radii?flatFoundation(local,localBoxes,s,pos,cylinder,
    (i,x1,x2,z1,z2)=>landing(local[i],x1,x2,z1,z2,localBoxes[i],0)):null;
   if(flat)pos.height=flat.height;
@@ -254,7 +257,7 @@ export function makeOffsetHinge(bodies,p,onProgress){
   }
   if(side||latch){
    pair.forEach(checkSolid);
-   if(R.measureDistanceBetween(...pair)<s.gap-.002||volumeInside(...pair)>1e-6)throw Error(latch?'ロックのすき間を確保できません。取付方向を変更してください。':'横に延ばした取付部のすき間が不足しています。取付方向を変更してください。');
+   if(R.measureDistanceBetween(...pair)<minGap-.002||volumeInside(...pair)>1e-6)throw Error(latch?'ロックのすき間を確保できません。取付方向を変更してください。':'横に延ばした取付部のすき間が不足しています。取付方向を変更してください。');
   }
   if(s.bodyMode!=='keep')onProgress?.({stage:'2部品を合わせた外形から、壁厚 '+s.bodyWall+' mm の収納部を作っています'});
   const {shapes,capacity}=hollowHingeBodies(local,pair,s,pos,hold,checkSolid);
@@ -293,15 +296,15 @@ export function makeOffsetHinge(bodies,p,onProgress){
   }
   const parts=items.map(item=>item.shape);
   const onBed=s.printPose&&parts.every(shape=>Math.abs(bounds(shape)[0][2])<=eps);
-  const poseGap=printAngle>0&&printAngle<180?R.measureDistanceBetween(...parts):s.gap;
+  const poseGap=printAngle>0&&printAngle<180?R.measureDistanceBetween(...parts):minGap;
   if(poseGap<eps)throw Error(latch?'この角度ではロック爪とふたが干渉します。0°に戻すか、もう少し開いてください。':'この角度では部品が接触します。ふたの角度を変更してください。');
   if(flat||side){
    if(s.printPose&&!onBed&&printAngle===autoAngle)throw Error('印刷面に接していない部品があります。取付位置を変更してください。');
    const opened=printAngle===180?parts[1]:hold(parts[1].clone().rotate(180-printAngle,pivot.toArray(),axis.toArray()));
-   if(R.measureDistanceBetween(parts[0],opened)<s.gap-.002)throw Error('開いたときの根元のすき間が不足します。ヒンジの肉厚を調整してください。');
+   if(R.measureDistanceBetween(parts[0],opened)<minGap-.002)throw Error('開いたときの根元のすき間が不足します。ヒンジの肉厚を調整してください。');
   }
   const info={axis:axis.toArray(),pivot:pivot.toArray(),buildDirection:lift.toArray(),aligned:lift.z>.99999&&(!s.printPose||onBed),
-   autoAngle,onBed,poseGap,
+   autoAngle,onBed,poseGap,minGap,axialClearance:s.legacyHingeFit?null:s.axial,
    foundation:side?'side':flat?'outline':legacy?'legacy':'upright',printAngle,axisShift:axisX,
    footWidth:side?.footWidth??flat?.width??0,footHeights:flat?.feet.map(f=>f.top)??[],rampAngle:45,
    extension:side?.extension??0,extensionMode:side?s.extensionMode:null,bedEnd:side?(side.reverse?'positive':'negative'):null,
