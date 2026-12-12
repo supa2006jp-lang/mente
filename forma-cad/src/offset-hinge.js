@@ -260,7 +260,7 @@ export function makeOffsetHinge(bodies,p,onProgress){
    if(R.measureDistanceBetween(...pair)<minGap-.002||volumeInside(...pair)>1e-6)throw Error(latch?'ロックのすき間を確保できません。取付方向を変更してください。':'横に延ばした取付部のすき間が不足しています。取付方向を変更してください。');
   }
   if(s.bodyMode!=='keep')onProgress?.({stage:'2部品を合わせた外形から、壁厚 '+s.bodyWall+' mm の収納部を作っています'});
-  const {shapes,capacity}=hollowHingeBodies(local,pair,s,pos,hold,checkSolid);
+  const {shapes,capacity,cover}=hollowHingeBodies(local,pair,s,pos,hold,checkSolid,side,flat?.axisX);
   const base=n.clone().multiplyScalar(offset+s.gap/2).addScaledVector(d,pos.top).addScaledVector(k,center);
   const pose=q.clone(),sense=side?.reverse?-1:1,build=side?k.clone().multiplyScalar(sense):flat?n:d,axisX=flat?.axisX??0;
   // An explicit opening belongs to the solids and survives replay.
@@ -295,8 +295,10 @@ export function makeOffsetHinge(bodies,p,onProgress){
    latch.outward=vec([0,-1,0]).applyQuaternion(turn).applyQuaternion(pose).toArray();
   }
   const parts=items.map(item=>item.shape);
+  if(cover)cover.point=vec(cover.point).applyQuaternion(pose).add(base).toArray();
   const onBed=s.printPose&&parts.every(shape=>Math.abs(bounds(shape)[0][2])<=eps);
-  const poseGap=printAngle>0&&printAngle<180?R.measureDistanceBetween(...parts):minGap;
+  const poseGap=printAngle>0&&printAngle<180?R.measureDistanceBetween(...parts):printAngle===0&&cover?cover.separation:minGap;
+  if(cover&&poseGap<eps)throw Error('この角度では被せ蓋の山と縁が干渉します。0°に戻すか、もう少し開いてください。');
   if(poseGap<eps)throw Error(latch?'この角度ではロック爪とふたが干渉します。0°に戻すか、もう少し開いてください。':'この角度では部品が接触します。ふたの角度を変更してください。');
   if(flat||side){
    if(s.printPose&&!onBed&&printAngle===autoAngle)throw Error('印刷面に接していない部品があります。取付位置を変更してください。');
@@ -311,7 +313,7 @@ export function makeOffsetHinge(bodies,p,onProgress){
    retention:side?s.retention:null,overlap:side?s.overlap:null,reinforced:!!(s.reinforce&&(side||flat)),latch,
    totalLength:side?.length??pos.length,
    sideReturns:flat?.feet.map(f=>!!f.footprint)??[],
-   bodyMode:s.bodyMode,bodyWall:s.bodyMode==='keep'?null:s.bodyWall,capacity,
+   bodyMode:s.bodyMode,bodyWall:s.bodyMode==='keep'?null:s.bodyWall,capacity,...(cover?{cover}:{}),
    length:pos.length,pinDiameter:s.pinDiameter,outerDiameter:2*(side?.radius??s.halfWidth),thickness:2*(side?.flat??s.halfHeight),clearance:s.gap,
    projection:pos.height+(side?.flat??(flat?s.halfWidth:s.halfHeight)),axisOffset:pos.height,recess:pos.recess,contact:frame.radii?'tangent':'plane'};
   return {items,info};

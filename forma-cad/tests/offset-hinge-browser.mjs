@@ -216,6 +216,22 @@ try{
   await page.locator('[data-task-command=offsetHinge-tool]').click();
   await ready();
   await key('retention').selectOption('firm');assert.equal((await ready()).overlap,.48);
+  assert.equal(await key('cover').isChecked(),false);
+  assert.ok(await key('coverRidge').isHidden());
+  if(name==='hex-case'){
+   await key('cover').check();
+   const covered=await ready();
+   assert.equal(covered.cover.insertion,4);assert.equal(covered.bodyWall,4.2);
+   assert.equal(covered.latch,null);assert.ok(await key('bodyWall').isHidden());
+   assert.match(await dialog.locator('[data-role=cover-size]').textContent(),/1.55 mm/);
+   await action('cover-view').click();
+   assert.ok(await dialog.locator('[data-role=hinge-section]').isChecked());
+   await action('cover-view').click();
+   assert.equal(await dialog.locator('[data-role=hinge-section]').isChecked(),false);
+   await key('cover').uncheck();
+   assert.equal((await ready()).cover,undefined);
+   assert.equal(await key('bodyWall').inputValue(),'2');
+  }
   assert.ok(await key('latchMode').isHidden());
   await key('latch').check();
   assert.equal((await ready()).latch.count,1);

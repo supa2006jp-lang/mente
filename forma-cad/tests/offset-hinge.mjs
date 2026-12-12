@@ -39,7 +39,7 @@ function testPair(name,pair,settings={},step=45){
     assert.ok(Math.abs(info.pivot[2]-info.totalLength/2)<1e-5);
     const [x,y]=info.pivot;
     const pin=R.makeCylinder(.55,.15,[x,y,0]);
-    const socket=R.makeCylinder(3.1,.15,[x,y,0]);
+    const socket=R.makeCylinder(info.pinDiameter/2+1.8,.15,[x,y,0]);
     const pinLayer=a.intersect(pin),socketLayer=b.intersect(socket);
     try{
      assert.ok(R.measureVolume(pinLayer)>.12,'pin reaches the bed');
@@ -204,6 +204,53 @@ const swapped=testPair('reversed unequal lid',[hexCase(16,7),hexCase(0,16)],{bod
 assert.equal(swapped.axisShift,4.5);assert.ok(Math.abs(swapped.capacity-band.capacity)<.001);
 assert.ok(Math.abs(swapped.footWidth-band.footWidth-1.5)<1e-6);
 const sample=()=>[R.makeBox([-18,-13,0],[18,13,16]),R.makeBox([-18,-13,16],[18,13,23])];
+const covered={...hingeSizes.large,bodyMode:'container',cover:true};
+assert.equal(basic.cover,undefined);
+assert.throws(()=>hingeDimensions({cover:true,bodyMode:'keep'}),/入れ物/);
+rejectPair(sample(),{...covered,coverClearance:.4},/山の高さ/);
+rejectPair(sample(),{...covered,coverBodyWall:3},/肉厚/);
+rejectPair(sample(),{...covered,coverInsertion:6},/高さ/);
+rejectPair(sample(),{...covered,openAngle:3},/被せ蓋.*干渉/);
+rejectPair(tall(),{...covered,mount:'flat'},/横倒し/);
+rejectPair([R.makeBox([-18,-13,0],[18,13,16]),R.makeBox([-17,-13,16],[17,13,23])],covered,/輪郭/);
+{
+ const [a,b]=sample();
+ const {items,info}=makeOffsetHinge(new Map([['a',a],['b',b]]),{target:'a',other:'b',...covered,printPose:false});
+ const [body,lid]=items.map(item=>item.shape);
+ const at=(shape,y,z)=>{
+  const box=R.makeBox([-.1,y-.01,z-.01],[.1,y+.01,z+.01]),hit=shape.intersect(box);
+  try{return R.measureVolume(hit)>1e-5;}finally{box.delete();hit.delete();}
+ };
+ try{
+  assert.equal(info.latch,null);assert.equal(info.bodyWall,4.2);
+  assert.ok(Math.abs(info.cover.neckWall-1.55)<1e-6&&Math.abs(info.cover.retention-.15)<1e-6);
+  assert.ok(info.poseGap>.2);
+  // Like the regular snap-on lid, the bead and recess are halfway into
+  // the lid. The hinge gap must not eat into the requested insertion.
+  const y=-13+2.32,z=16+.35+2;
+  assert.ok(at(body,y,z)&&!at(lid,y,z));
+  assert.ok(!at(body,y,z+1)&&at(lid,y,z+1));
+  assert.ok(at(body,-10,z+1.95)&&!at(body,-10,z+2.05));
+  assert.ok(!at(body,0,16)&&!at(lid,0,16.35));
+  assert.ok(at(body,0,2.35)&&!at(body,0,2.45));
+  assert.ok(at(lid,0,21)&&!at(lid,0,20.9));
+ }finally{[a,b,body,lid].forEach(o=>o.delete());}
+}
+for(const bedEnd of ['positive','negative']){
+ const pair=tall().map(body=>body.scale(2,[0,0,0]));
+ const {items,info}=makeOffsetHinge(new Map([['a',pair[0]],['b',pair[1]]]),{target:'a',other:'b',...covered,
+  extensionMode:'symmetric',bedEnd,reinforce:true,latch:bedEnd==='positive',latchMode:'symmetric',openAngle:bedEnd==='positive'?90:0});
+ try{
+  assert.ok(info.onBed&&info.cover&&info.poseGap>.2);
+  assert.equal(!!info.latch,bedEnd==='positive');
+  const meshes=items.map(i=>i.shape.mesh({tolerance:.04,angularTolerance:.15}));
+  assert.equal(measureHingePrint(meshes).floating,0,'no isolated first bead layer at '+bedEnd);
+ }finally{items.forEach(i=>i.shape.delete());pair.forEach(o=>o.delete());}
+}
+testPair('circular snap-on lid',[R.makeCylinder(18,16),R.makeCylinder(18,7,[0,0,16])],{...covered,azimuth:35});
+const flatCover=testPair('flat snap-on lid',[R.makeBox([-18,-13,0],[18,13,9]),R.makeBox([-18,-13,9],[18,13,18])],
+ {...covered,mount:'flat',coverRidge:.45,coverClearance:.35});
+assert.ok(Math.abs(flatCover.cover.retention-.1)<1e-6);
 for(const angle of [-1,181,NaN,Infinity,'45'])assert.throws(()=>hingeDimensions({openAngle:angle}),/ふたの角度/);
 rejectPair(sample(),{...hingeSizes.large,bodyMode:'container',latch:true,openAngle:3},/干渉/);
 // A saved opening must rotate the B-rep itself. Compare against an

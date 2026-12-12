@@ -9,10 +9,17 @@ function cap(shape,z){const faces=shape.faces;try{const found=faces.filter(f=>f.
 function extrude(face,height){const v=new R.Vector([0,0,height]);try{return R.basicFaceExtrusion(face,v);}finally{v.delete();}}
 function valid(shape,label){const check=new (R.getOC().BRepCheck_Analyzer)(shape.wrapped,true,false),solids=shape.solids;try{if(!check.IsValid()||solids.length!==1||!(R.measureVolume(shape)>1e-7))throw Error(label+'を有効なソリッドにできません。壁厚や差し込み寸法を変更してください');}finally{check.delete();solids.forEach(s=>s.delete());}}
 export function snapLidInfo(lower,upper){if(!lower||!upper||lower===upper)throw Error(fail);const a=bounds(lower),b=bounds(upper),seam=a[1][2];if(Math.abs(seam-b[0][2])>1e-5||a[1][2]<=a[0][2]||b[1][2]<=b[0][2])throw Error(fail);let bottom,top,tool,other,common;try{bottom=cap(lower,seam);top=cap(upper,seam);tool=extrude(bottom,.1);other=extrude(top,.1);common=tool.intersect(other);const volume=R.measureVolume(common);if(Math.abs(volume-R.measureVolume(tool))>1e-5||Math.abs(volume-R.measureVolume(other))>1e-5)throw Error(fail);return {seam,lowerMin:a[0][2],upperMax:b[1][2],bodyHeight:seam-a[0][2],lidHeight:b[1][2]-seam,bounds:a};}finally{bottom?.delete();top?.delete();tool?.delete();other?.delete();common?.delete();}}
-export function makeSnapLid(lower,upper,p){
- if(!['print','assembled'].includes(p.pose))throw Error('配置を選択してください');
- const info=snapLidInfo(lower,upper),{seam,bodyHeight,lidHeight}=info,objects=[],hold=o=>(objects.push(o),o);
- try{
+
+// Both lid commands use the same shoulder, neck, retaining bead and groove.
+// In the hinge frame the mating faces have already been separated. Bridge
+// that gap with the neck and measure insertion from the actual lid mouth.
+export function snapLidTools(lower,upper,p,hold,gap=0){
+  let info;
+  try{info=snapLidInfo(lower,upper);}catch(error){
+   if(gap&&error.message===fail)throw Error('被せ蓋には、平らな接触面の輪郭が一致する本体とふたを選んでください。');
+   throw error;
+  }
+  const {seam,bodyHeight,lidHeight}=info;
   for(const key of ['bodyWall','lidWall','floor','insertion','clearance','ridge'])if(!Number.isFinite(p[key])||p[key]<=0)throw Error('壁厚・差し込み・すき間・山高さは0より大きい数値で指定してください');
   if(p.bodyWall<1.2||p.lidWall<1.2||p.floor<1.2||p.insertion<2||p.clearance>1||p.ridge>1)throw Error('0.6 mmノズル用に壁厚と底厚は1.2 mm以上、差し込みは2 mm以上、すき間と山高さは1 mm以下にしてください');
   if(p.ridge<=p.clearance)throw Error('固定する山の高さはすき間より大きくしてください');
@@ -26,7 +33,6 @@ export function makeSnapLid(lower,upper,p){
   if(divider&&fillet.innerRadius){fillet.innerRadius=Math.min(fillet.innerRadius,divider.compartmentWidth/4,divider.span/4);fillet.innerEndRadius=Math.min(fillet.innerEndRadius,fillet.innerRadius);}
   if(divider){divider.filletRadius=fillet.innerRadius;divider.bottomFilletRadius=fillet.innerEndRadius;}
   const dividerTool=divider?hold(makeSnapLidDivider(divider)):null;
-  const roundedLower=filletSnapOutside(lower,info.lowerMin,fillet.outerRadius),roundedUpper=filletSnapOutside(upper,info.upperMax,fillet.outerRadius);hold(roundedLower.shape);hold(roundedUpper.shape);fillet.outerEdges=roundedLower.edges+roundedUpper.edges;
   function sharpInset(distance){if(Math.abs(distance)<1e-9)return face.clone();for(const sign of [-1,1]){let w,f;try{w=face.clone().outerWire().offset2D(sign*distance,'intersection');f=R.makeFace(w);const a=R.measureArea(f);if(a>1e-6&&a<area){w.delete();return f;}}catch{}w?.delete();f?.delete();}throw Error('この輪郭では内側の空間を作れません。壁厚を小さくしてください');}
   const inset=sharpInset;
   function prism(offset,z,height,endZ=null,bodyInner=false,partition=false){
@@ -42,12 +48,25 @@ export function makeSnapLid(lower,upper,p){
   }
   function taper(sections){const wires=sections.map(([z,offset])=>hold(hold(hold(inset(offset)).translate([0,0,z-seam])).outerWire()));return hold(R.loft(wires,{ruled:true}));}
   const cavity=prism(p.bodyWall,info.lowerMin+p.floor,bodyHeight-p.floor+p.insertion+1,info.lowerMin+p.floor,true,true);
-  const hollowTool=dividerTool?hold(cavity.cut(dividerTool)):cavity,bodyHollow=hold(roundedLower.shape.cut(hollowTool));
-  const neckOuter=prism(neckOffset,seam-.02,p.insertion+.02),neckInner=prism(p.bodyWall,seam-.1,p.insertion+.2,null,true,true),neckHollowTool=dividerTool?hold(neckInner.cut(dividerTool)):neckInner,neck=hold(neckOuter.cut(neckHollowTool));
-  const peak=seam+p.insertion*.5,half=p.ridge+.15,ridgeOuter=taper([[peak-half,neckOffset],[peak,neckOffset-p.ridge],[peak+half,neckOffset]]),ridgeInner=prism(p.bodyWall,peak-half-.1,half*2+.2,null,true,true),ridge=hold(ridgeOuter.cut(ridgeInner));
-  const neckRidge=hold(neck.fuse(ridge)),body=hold(bodyHollow.fuse(neckRidge));
-  const lidCavity=prism(p.lidWall,seam-.1,lidHeight-p.floor+.1),lidHollow=hold(roundedUpper.shape.cut(lidCavity));
-  const grooveOuter=taper([[peak-half-p.clearance,p.lidWall],[peak,p.lidWall-p.ridge],[peak+half+p.clearance,p.lidWall]]),lidRetained=hold(lidHollow.cut(grooveOuter)),lid=hold(cutSnapLidOpenings(lidRetained,seam,opening));
+  const hollowTool=dividerTool?hold(cavity.cut(dividerTool)):cavity;
+  const mouth=seam+gap;
+  const neckOuter=prism(neckOffset,seam-.02,p.insertion+gap+.02),neckInner=prism(p.bodyWall,seam-.1,p.insertion+gap+.2,null,true,true),neckHollowTool=dividerTool?hold(neckInner.cut(dividerTool)):neckInner,neck=hold(neckOuter.cut(neckHollowTool));
+  const peak=mouth+p.insertion*.5,half=p.ridge+.15,ridgeOuter=taper([[peak-half,neckOffset],[peak,neckOffset-p.ridge],[peak+half,neckOffset]]),ridgeInner=prism(p.bodyWall,peak-half-.1,half*2+.2,null,true,true),ridge=hold(ridgeOuter.cut(ridgeInner));
+  const neckRidge=hold(neck.fuse(ridge));
+  const lidCavity=prism(p.lidWall,mouth-.1,lidHeight-p.floor+.1);
+  const grooveOuter=taper([[peak-half-p.clearance,p.lidWall],[peak,p.lidWall-p.ridge],[peak+half+p.clearance,p.lidWall]]);
+  return {info,face,fillet,opening,divider,neckWall,hollowTool,neckRidge,lidCavity,grooveOuter};
+}
+
+export function makeSnapLid(lower,upper,p){
+ if(!['print','assembled'].includes(p.pose))throw Error('配置を選択してください');
+ const objects=[],hold=o=>(objects.push(o),o);
+ try{
+  const {info,face,fillet,opening,divider,neckWall,hollowTool,neckRidge,lidCavity,grooveOuter}=snapLidTools(lower,upper,p,hold);
+  const {seam}=info;
+  const roundedLower=filletSnapOutside(lower,info.lowerMin,fillet.outerRadius),roundedUpper=filletSnapOutside(upper,info.upperMax,fillet.outerRadius);hold(roundedLower.shape);hold(roundedUpper.shape);fillet.outerEdges=roundedLower.edges+roundedUpper.edges;
+  const bodyHollow=hold(roundedLower.shape.cut(hollowTool)),body=hold(bodyHollow.fuse(neckRidge));
+  const lidHollow=hold(roundedUpper.shape.cut(lidCavity)),lidRetained=hold(lidHollow.cut(grooveOuter)),lid=hold(cutSnapLidOpenings(lidRetained,seam,opening));
   valid(body,'本体');valid(lid,'蓋');const common=hold(body.intersect(lid)),overlap=R.measureVolume(common);if(overlap>1e-5)throw Error('本体と蓋が干渉します。すき間を増やしてください');
   let bodyOut=body.clone(),lidOut=lid.clone(),lidPose=null;
   let sectionSides;try{sectionSides=snapLidSides(face).map(({center,normal,length})=>({center,normal,length}));}catch{sectionSides=[{center:[info.bounds[1][0],(info.bounds[0][1]+info.bounds[1][1])/2],normal:[1,0,0]}];}

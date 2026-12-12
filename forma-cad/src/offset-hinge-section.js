@@ -1,9 +1,12 @@
+import {coverDefaults} from './snap-lid-fields.js';
+
 // Local X is normal to the contact plane, Y points out of the side wall
 // and Z runs along the hinge. Dimensions in mm include the surface gap.
 export const hingeDefaults={
  profile:'round',sides:6,pinDiameter:2.6,wall:1.2,clearance:.35,axialClearance:.30,
  length:0,offset:0,position:0,azimuth:0,printPose:true,recess:true,
  bodyMode:'container',bodyWall:2,mount:'side',bedEnd:'nearest',extensionMode:'single',
+ cover:false,...coverDefaults,
  retention:'standard',reinforce:false,latch:false,latchMode:'single',latchWidth:0,latchArmThickness:1.8
 };
 export const retentionSteps={standard:.32,firm:.48,strong:.64};
@@ -16,6 +19,8 @@ export const hingeSizes={
 
 export function hingeDimensions(input){
  const s={...hingeDefaults,...input};
+ if(typeof s.cover!=='boolean'||s.cover&&s.bodyMode!=='container')throw Error('被せ蓋を作るには「入れ物」を選んでください');
+ if(s.cover)s.bodyWall=s.coverBodyWall;
  if(s.openAngle!==undefined&&(!Number.isFinite(s.openAngle)||s.openAngle<0||s.openAngle>180))
   throw Error('ふたの角度は 0～180° で指定してください');
  if(!Object.hasOwn(retentionSteps,s.retention))throw Error('抜け止めの強さを選び直してください');
