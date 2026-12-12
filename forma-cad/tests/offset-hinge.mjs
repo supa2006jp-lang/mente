@@ -12,7 +12,8 @@ const boxPair=()=>[R.makeBox([-22,-16,0],[0,16,4]),R.makeBox([0,-16,0],[22,16,4]
 function testPair(name,pair,settings={},step=45){
  const bodies=new Map([['left',pair[0]],['right',pair[1]]]);
  const before=pair.map(x=>R.measureVolume(x));
- const {items,info}=makeOffsetHinge(bodies,{target:'left',other:'right',bodyMode:'keep',...settings});
+ const {testRetention,...options}=settings;
+ const {items,info}=makeOffsetHinge(bodies,{target:'left',other:'right',bodyMode:'keep',...options});
  try{
   assert.deepEqual(items.map(x=>x.id),['left','right']);
   const [a,b]=items.map(x=>x.shape);
@@ -43,6 +44,17 @@ function testPair(name,pair,settings={},step=45){
      assert.ok(R.measureVolume(pinLayer)>.12,'pin reaches the bed');
      assert.ok(R.measureVolume(socketLayer)>.4,'sleeve reaches the bed');
     }finally{[pin,socket,pinLayer,socketLayer].forEach(o=>o.delete());}
+    if(settings.extensionMode==='symmetric'){
+     assert.equal(info.extensionMode,'symmetric');
+     assert.ok(Math.abs(info.totalLength-info.length-2*info.extension)<1e-5);
+     const probe=R.makeCylinder(info.thickness/2,.15,[x,y,info.totalLength-.15]);
+     for(const shape of [a,b]){
+      const tip=shape.intersect(probe);
+      assert.ok(R.measureVolume(tip)>.4,'opposite end of both pin and sleeve');
+      tip.delete();
+     }
+     probe.delete();
+    }
    }
   }
   for(let angle=0;angle<=180;angle+=step){
@@ -53,6 +65,15 @@ function testPair(name,pair,settings={},step=45){
     assert.ok(Math.abs(R.measureVolume(contact))<1e-6,name+' collision '+angle);
     const gap=R.measureDistanceBetween(a,rotated);
     assert.ok(gap>=info.clearance-.002,name+' gap '+angle+'° '+gap);
+    if(testRetention&&angle%90===0){
+     // Moving the lid axially must hit a stop in either direction.
+     for(const sign of [-1,1]){
+      const shift=info.axis.map(x=>x*sign*1.5);
+      const moved=rotated.clone().translate(shift),blocked=a.intersect(moved);
+      try{assert.ok(R.measureVolume(blocked)>.01,name+' axial retention '+sign+' at '+angle+'°');}
+      finally{moved.delete();blocked.delete();}
+     }
+    }
    }finally{rotated.delete();contact.delete();}
   }
   console.log(name,info.contact,info.thickness.toFixed(2),info.projection.toFixed(2));
@@ -64,6 +85,12 @@ function rejectPair(pair,settings,reason){
  finally{pair.forEach(shape=>shape.delete());}
 }
 const basic=testPair('round',boxPair(),{},10);
+assert.equal(basic.extensionMode,'single');
+const both=testPair('symmetric circular',boxPair(),{extensionMode:'symmetric'},10);
+assert.equal(both.totalLength,32);assert.equal(both.extension,basic.extension);
+rejectPair(boxPair(),{extensionMode:'bad'},/延ばし方/);
+testPair('symmetric polygon',boxPair(),{extensionMode:'symmetric',profile:'polygon',sides:6,bedEnd:'positive'},15);
+rejectPair(boxPair().map(b=>b.scale(.3,[0,0,0])),{extensionMode:'symmetric',length:9.1},/対称/);
 assert.ok(basic.aligned&&basic.thickness<6.5&&basic.projection<7&&basic.recess===0);
 assert.equal(basic.foundation,'side');assert.equal(basic.printAngle,0);
 assert.ok(Math.abs(basic.extension-7)<.001);
@@ -98,6 +125,8 @@ assert.ok(Math.abs(flat.capacity-35*25*7)<1e-5);
 const hex=testPair('shared storage under polygon hinge',thick(),{profile:'polygon',sides:6,bodyMode:'container',bodyWall:1.8},10);
 assert.ok(hex.capacity>hollow.capacity);
 const disksOpen=testPair('cylindrical container',disks(),{bodyMode:'container',bodyWall:1.7,azimuth:45,printPose:true});
+const twinDisks=testPair('symmetric circular container',disks(),{bodyMode:'container',bodyWall:1.7,azimuth:45,printPose:true,extensionMode:'symmetric'});
+assert.ok(Math.abs(twinDisks.capacity-disksOpen.capacity)<1e-5);
 assert.ok(Math.abs(disksOpen.capacity-Math.PI*18.3**2*5.6)<1e-4);
 assert.equal(disksOpen.printAngle,0);
 const tube=z=>{const stock=R.makeCylinder(20,9,[0,0,z]),bore=R.makeCylinder(19,11,[0,0,z-1]);
@@ -118,11 +147,28 @@ try{
 const hexCase=(z,h)=>R.draw([-16,-10]).lineTo([0,-20]).lineTo([16,-10])
  .lineTo([16,10]).lineTo([0,20]).lineTo([-16,10]).close().sketchOnPlane('XY',z).extrude(h);
 const tall=()=>[hexCase(0,70),hexCase(70,13)];
-const onEdge=testPair('sideways tall box',tall(),{bodyMode:'container'},10);
+const onEdge=testPair('sideways tall box',tall(),{bodyMode:'container',testRetention:true},10);
 assert.equal(onEdge.foundation,'side');assert.ok(Math.abs(onEdge.totalLength-25)<1e-5);
 const flipped=testPair('sideways at other end',tall(),{bodyMode:'container',bedEnd:'positive',position:-2});
 assert.equal(flipped.bedEnd,'positive');assert.ok(Math.abs(flipped.totalLength-27)<1e-5);
 assert.equal(testPair('near end',tall(),{bodyMode:'container',position:2}).bedEnd,'positive');
+const mirrored=testPair('symmetric tall hex',tall(),{bodyMode:'container',extensionMode:'symmetric',testRetention:true},10);
+assert.ok(Math.abs(mirrored.totalLength-32)<1e-5);
+assert.ok(Math.abs(mirrored.capacity-onEdge.capacity)<1e-5);
+const offCenter=testPair('symmetric at shifted position',tall(),{bodyMode:'container',extensionMode:'symmetric',position:-2});
+assert.ok(Math.abs(offCenter.totalLength-28)<1e-5);
+{
+ const [a,b]=tall();
+ const {items,info}=makeOffsetHinge(new Map([['a',a],['b',b]]),{target:'a',other:'b',extensionMode:'symmetric',printPose:false});
+ try{
+  assert.ok(Math.abs(info.pivot[2]-70.175)<.001&&Math.abs(info.pivot[0])<1e-5);
+  for(const {shape} of items){
+   const mirror=shape.clone().mirror('YZ'),extra=shape.cut(mirror);
+   try{assert.ok(Math.abs(R.measureVolume(extra))<1e-5,'both hinge halves mirror exactly');}
+   finally{mirror.delete();extra.delete();}
+  }
+ }finally{[a,b,...items.map(i=>i.shape)].forEach(o=>o.delete());}
+}
 {
  const [a,b]=tall();
  const {items,info}=makeOffsetHinge(new Map([['a',a],['b',b]]),{target:'a',other:'b',printPose:false});
@@ -208,14 +254,17 @@ for(const w of [1.2,2,2.5]){
 }
 const ca={...defaults,id:'a',kind:'extrusion',name:'left',depth:12,width:20,height:30,x:-10},cb={...ca,id:'b',name:'right',x:10};
 const baseSpec={type:'offsetHinge',id:'hinge',target:'a',other:'b'};
-for(const mode of ['keep','container']){
+for(const [mode,extension] of [['keep'],['container'],['container','symmetric']]){
  const spec={...baseSpec,bodyMode:mode,bodyWall:2};
+ if(extension)spec.extensionMode=extension;
  const initial=runOperation([ca,cb],spec);
  if(mode==='keep'){delete spec.bodyMode;delete spec.bodyWall;}
  const history=[ca,cb,{kind:'cadop',id:spec.id,name:'hinge',spec,...initial}];
  const replay=runOperation(history,{type:'replay',before:history,start:2,forceFull:true});
  const saved=replay.features.at(-1);
  assert.equal(saved.analysis.offsetHinge.bodyMode,mode);
+ assert.equal(saved.analysis.offsetHinge.extensionMode,extension??'single');
+ assert.equal(saved.analysis.offsetHinge.totalLength,initial.analysis.offsetHinge.totalLength);
  assert.deepEqual(saved.analysis.offsetHinge.capacity,initial.analysis.offsetHinge.capacity);
 }
 // A forced rebuild of an old, closed design must not silently move the

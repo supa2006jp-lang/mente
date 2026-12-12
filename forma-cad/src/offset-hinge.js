@@ -283,7 +283,7 @@ export function makeOffsetHinge(bodies,p,onProgress){
   const info={axis:axis.toArray(),pivot:pivot.toArray(),buildDirection:lift.toArray(),aligned:lift.z>.99999,
    foundation:side?'side':flat?'outline':legacy?'legacy':'upright',printAngle,axisShift:axisX,
    footWidth:side?.footWidth??flat?.width??0,footHeights:flat?.feet.map(f=>f.top)??[],rampAngle:45,
-   extension:side?.extension??0,bedEnd:side?(side.reverse?'positive':'negative'):null,
+   extension:side?.extension??0,extensionMode:side?s.extensionMode:null,bedEnd:side?(side.reverse?'positive':'negative'):null,
    totalLength:side?.length??pos.length,
    sideReturns:flat?.feet.map(f=>!!f.footprint)??[],
    bodyMode:s.bodyMode,bodyWall:s.bodyMode==='keep'?null:s.bodyWall,capacity,

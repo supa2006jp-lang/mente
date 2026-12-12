@@ -57,7 +57,7 @@ async function exportPair(name,feature){
  // The two large cylindrical faces are tessellated on STL export.
  // Bound their chord error separately from the analytic B-rep volume.
  const error=Math.abs(stl.volume-expected);
- const tolerance=name==='cylinder-case'?expected*.001:2;
+ const tolerance=name.startsWith('cylinder-case')?expected*.001:2;
  assert.ok(error<tolerance,'STL volume drift '+error+' mm³ out of '+expected);
  assert.ok(feature.analysis.offsetHinge.capacity>5000,'empty interior retained in STL');
  const mesh=new STLLoader().parse(bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength));
@@ -82,6 +82,7 @@ try{
  assert.ok(Math.abs(first.capacity-7488)<.01);
  assert.ok(await key('printPose').isChecked());
  assert.equal(first.foundation,'side');assert.equal(first.printAngle,0);
+ assert.equal(first.extensionMode,'single');assert.equal(await key('extensionMode').inputValue(),'single');
  assert.equal(await key('mount').inputValue(),'side');assert.ok(Math.abs(first.axis[2])>.999);
  await key('bedEnd').selectOption('positive');assert.equal((await ready()).bedEnd,'positive');
  await key('bedEnd').selectOption('nearest');await ready();
@@ -91,7 +92,7 @@ try{
  await action('hinge-flat').click();assert.equal(await angle.textContent(),'180°');
  await action('hinge-closed').click();assert.equal(await angle.textContent(),'0°');
  await action('hinge-result').click();assert.equal(await angle.textContent(),'0°');
- await key('mount').selectOption('flat');assert.equal((await ready()).printAngle,180);assert.ok(await key('bedEnd').isHidden());
+ await key('mount').selectOption('flat');assert.equal((await ready()).printAngle,180);assert.ok(await key('bedEnd').isHidden());assert.ok(await key('extensionMode').isHidden());
  await key('mount').selectOption('side');assert.equal((await ready()).printAngle,0);
  await key('bodyWall').fill('6');await dialog.locator('[data-role=error]').getByText(/開口が残りません/).waitFor();
  assert.ok(await action('apply').isDisabled());
@@ -142,9 +143,10 @@ try{
  await writeFile(out+'/hex.forma.json',JSON.stringify(edited));
  await exportPair('hex',edited.features.at(-1));
  const old=structuredClone(doc);
- delete old.features.at(-1).spec.bodyMode;delete old.features.at(-1).spec.bodyWall;
+ delete old.features.at(-1).spec.bodyMode;delete old.features.at(-1).spec.bodyWall;delete old.features.at(-1).spec.extensionMode;
  await load(old);await page.locator('[data-history-feature="'+f.id+'"] .row-label').click();
  assert.equal((await ready()).bodyMode,'keep');assert.ok(await key('bodyWall').isHidden());
+ assert.equal(await key('extensionMode').inputValue(),'single');
  await closeBy('cancel');
  // A box with a shallow lid. The single cavity crosses the horizontal seam.
  const box={...a,id:'base',name:'本体',width:36,height:26,depth:16,x:0,z:0};
@@ -200,6 +202,30 @@ try{
   await closeBy('apply');
   const sample=await save();await writeFile(out+'/'+name+'.forma.json',JSON.stringify(sample));
   await exportPair(name,sample.features.at(-1));
+  const last=sample.features.at(-1);
+  await page.locator('[data-history-feature="'+last.id+'"] .row-label').click();await ready();
+  await key('extensionMode').selectOption('symmetric');
+  const twin=await ready();
+  assert.equal(twin.extensionMode,'symmetric');
+  assert.ok(Math.abs(twin.totalLength-shown.length-2*shown.extension)<.001);
+  assert.ok(Math.abs(twin.capacity-shown.capacity)<.001);
+  assert.ok((await dialog.locator('[data-role=status]').textContent()).includes('両側に各'));
+  if(name==='hex-case'){
+   assert.ok(Math.abs(twin.totalLength-64)<.001);
+   await key('printPose').uncheck();await ready();
+   await action('hinge-flat').click();await page.waitForTimeout(300);
+   await page.screenshot({path:out+'/tall-open-symmetric.png'});
+   await key('printPose').check();await ready();
+  }
+  await action('fit').click();await page.waitForTimeout(300);await page.screenshot({path:out+'/'+name+'-symmetric.png'});
+  await closeBy('apply');
+  const updated=await save();assert.equal(updated.features.at(-1).spec.extensionMode,'symmetric');
+  await writeFile(out+'/'+name+'-symmetric.forma.json',JSON.stringify(updated));
+  await exportPair(name+'-symmetric',updated.features.at(-1));
+  await load(updated);await page.locator('[data-history-feature="'+last.id+'"] .row-label').click();
+  assert.equal((await ready()).extensionMode,'symmetric');
+  await key('extensionMode').selectOption('single');assert.equal((await ready()).totalLength,shown.totalLength);
+  await closeBy('cancel');
  }
  assert.deepEqual(errors,[]);console.log('offset hinge browser OK',url);
 }catch(error){

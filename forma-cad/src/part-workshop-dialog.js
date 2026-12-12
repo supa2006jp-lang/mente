@@ -115,10 +115,14 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
     ${field('clearance','すき間 (mm)',s.clearance,.2,.65)}
    </div>
    ${check('recess','薄型にする（軸を外壁に近づける）',s.recess)}
-   <div class="workshop-fields">
-    <label>ヒンジの延長<select data-key="mount">
+   <label>ヒンジの延長<select data-key="mount">
      <option value="side">横へ延長・横倒し</option>
      <option value="flat">底へ延長・平置き（従来）</option>
+   </select></label>
+   <div class="workshop-fields">
+    <label>延ばし方<select data-key="extensionMode">
+     <option value="single">片側のみ（非対称）</option>
+     <option value="symmetric">両側（左右対称）</option>
     </select></label>
     <label>接地する端<select data-key="bedEnd">
      <option value="nearest">自動（近い端）</option>
@@ -170,8 +174,11 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
  function syncHingeFields(){
   $('sides').parentElement.hidden=$('profile').value!=='polygon';
   const side=$('mount').value==='side';
-  $('bedEnd').parentElement.hidden=!side;
-  role('hinge-mount-help').textContent=side?'合わせ目に沿って軸と軸受けを片側へ延ばします。横倒しにすると、選んだ端が印刷面に接します。':'本体とふたの底まで補強を延ばします。深さが違うと軸の位置が上下に移動します。';
+  for(const key of ['extensionMode','bedEnd'])$(key).parentElement.hidden=!side;
+  const symmetric=$('extensionMode').value==='symmetric';
+  role('hinge-mount-help').textContent=!side?'本体とふたの底まで補強を延ばします。深さが違うと軸の位置が上下に移動します。':
+   symmetric?'接地する端までの長さに合わせ、ヒンジの中心から反対側にも同じ長さを延ばします。':
+   '合わせ目に沿って軸と軸受けを片側へ延ばします。横倒しにすると、選んだ端が印刷面に接します。';
   const mode=$('bodyMode').value;
   $('bodyWall').disabled=mode==='keep';
   $('bodyWall').parentElement.hidden=mode==='keep';
@@ -205,7 +212,7 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
   for(const [i,o]of result.outputs.entries()){const shown=addMesh(o,(type==='dovetail'||type==='ratchet'||type==='offsetHinge')?(i?0x4599c6:0xe6ad45):0xe0b96c);if(type==='dovetail'&&$('showExploded').checked&&i===0)shown.position.fromArray(result.analysis.dovetail.insertionAxis).multiplyScalar(result.analysis.dovetail.length+10);const mesh=meshes.get(o.id);if(mesh){hidden.push([mesh,mesh.visible]);mesh.visible=false;}}
   if(type==='storageTray'&&$('showParts').checked){for(const pocket of result.analysis.storageTray.pockets){const source=meshes.get(pocket.id);if(!source)continue;const ghost=new THREE.Mesh(source.geometry.clone(),new THREE.MeshStandardMaterial({color:0x37a5bd,transparent:true,opacity:.3,depthWrite:false}));ghost.position.fromArray(pocket.translation);group.add(ghost);}}
   if(type==='offsetHinge'){
-   const info=result.analysis.offsetHinge,key=[info.foundation,info.printAngle,info.bedEnd,$('printPose').checked,$('target').value,$('other').value].join(':');
+   const info=result.analysis.offsetHinge,key=[info.foundation,info.printAngle,info.bedEnd,info.extensionMode,$('printPose').checked,$('target').value,$('other').value].join(':');
    const changed=key!==hingePoseKey;
    if(changed){hingePoseKey=key;role('hinge-open').value=info.printAngle;}
    if(role('hinge-section').checked)showHingeSection(info);
@@ -225,6 +232,7 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
    ratchetDimensions(spec);return spec;
   }
   if(type==='offsetHinge'){
+   if(spec.mount!=='side')delete spec.extensionMode;
    if(spec.bodyMode==='keep')delete spec.bodyWall;
    else if(!$('bodyWall').validity.valid)throw Error('本体の壁厚は 0.1〜1000 mm で指定してください');
    if(!dialog.querySelector('form').checkValidity())throw Error('寸法欄に範囲内の数値を入力してください');
@@ -251,7 +259,7 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
    const hollow=h.bodyMode==='keep'?'':'本体の壁厚 '+mm(h.bodyWall)+'　収納容積 約 '+Number((h.capacity/1000).toFixed(2))+' cm³\n';
    if(h.foundation==='side'){
     const end=h.bedEnd==='positive'?'＋':'−';
-    const span='軸の '+end+' 側に '+mm(h.extension)+' 延長　全長 '+mm(h.totalLength);
+    const span=(h.extensionMode==='symmetric'?'両側に各 '+mm(h.extension):'軸の '+end+' 側に '+mm(h.extension))+' 延長　全長 '+mm(h.totalLength);
     const pose=$('printPose').checked?'閉じて横倒しにし、軸と軸受けの端を接地します。':'作成時は閉じた状態で元の向きを保ちます。';
     return hollow+text+'\n'+span+'\n'+pose+(h.bodyMode==='container'&&$('printPose').checked?' 収納部の天井はブリッジを確認してください。':'');
    }
