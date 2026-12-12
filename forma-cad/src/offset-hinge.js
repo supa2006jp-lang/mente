@@ -260,7 +260,9 @@ export function makeOffsetHinge(bodies,p,onProgress){
   const {shapes,capacity}=hollowHingeBodies(local,pair,s,pos,hold,checkSolid);
   const base=n.clone().multiplyScalar(offset+s.gap/2).addScaledVector(d,pos.top).addScaledVector(k,center);
   const pose=q.clone(),sense=side?.reverse?-1:1,build=side?k.clone().multiplyScalar(sense):flat?n:d,axisX=flat?.axisX??0;
-  const printAngle=flat&&s.printPose?180:0;
+  // An explicit opening belongs to the solids and survives replay.
+  // An omitted angle follows the selected print orientation as before.
+  const autoAngle=flat&&s.printPose?180:0,printAngle=s.openAngle??autoAngle;
   if(s.printPose){
    if(side){
     // Put the joint on the near side in the default view. Rotate the
@@ -282,16 +284,26 @@ export function makeOffsetHinge(bodies,p,onProgress){
   const pivot=vec([axisX,pos.height,0]).applyQuaternion(pose).add(base);
   if(side)pivot.addScaledVector(axis,sense*(side.start+side.end)/2);
   if(latch){
+   if(latch.hookIndex===1&&printAngle){
+    const q=new THREE.Quaternion().setFromAxisAngle(up,printAngle*Math.PI/180);
+    const c=vec([axisX,pos.height,0]);
+    latch.point=vec(latch.point).sub(c).applyQuaternion(q).add(c).toArray();
+    latch.outward=vec([0,-1,0]).applyQuaternion(q).toArray();
+   }
    latch.point=vec(latch.point).applyQuaternion(pose).add(base).toArray();
-   latch.outward=vec([0,-1,0]).applyQuaternion(pose).toArray();
+   latch.outward=vec(latch.outward??[0,-1,0]).applyQuaternion(pose).toArray();
   }
+  const parts=items.map(item=>item.shape);
+  const onBed=s.printPose&&parts.every(shape=>Math.abs(bounds(shape)[0][2])<=eps);
+  const poseGap=printAngle>0&&printAngle<180?R.measureDistanceBetween(...parts):s.gap;
+  if(poseGap<eps)throw Error(latch?'この角度ではロック爪とふたが干渉します。0°に戻すか、もう少し開いてください。':'この角度では部品が接触します。ふたの角度を変更してください。');
   if(flat||side){
-   const parts=items.map(item=>item.shape);
-   if(s.printPose&&parts.some(shape=>Math.abs(bounds(shape)[0][2])>eps))throw Error('印刷面に接していない部品があります。取付位置を変更してください。');
-   const opened=printAngle?parts[1]:hold(parts[1].clone().rotate(180,pivot.toArray(),axis.toArray()));
+   if(s.printPose&&!onBed&&printAngle===autoAngle)throw Error('印刷面に接していない部品があります。取付位置を変更してください。');
+   const opened=printAngle===180?parts[1]:hold(parts[1].clone().rotate(180-printAngle,pivot.toArray(),axis.toArray()));
    if(R.measureDistanceBetween(parts[0],opened)<s.gap-.002)throw Error('開いたときの根元のすき間が不足します。ヒンジの肉厚を調整してください。');
   }
-  const info={axis:axis.toArray(),pivot:pivot.toArray(),buildDirection:lift.toArray(),aligned:lift.z>.99999,
+  const info={axis:axis.toArray(),pivot:pivot.toArray(),buildDirection:lift.toArray(),aligned:lift.z>.99999&&(!s.printPose||onBed),
+   autoAngle,onBed,poseGap,
    foundation:side?'side':flat?'outline':legacy?'legacy':'upright',printAngle,axisShift:axisX,
    footWidth:side?.footWidth??flat?.width??0,footHeights:flat?.feet.map(f=>f.top)??[],rampAngle:45,
    extension:side?.extension??0,extensionMode:side?s.extensionMode:null,bedEnd:side?(side.reverse?'positive':'negative'):null,
@@ -299,7 +311,7 @@ export function makeOffsetHinge(bodies,p,onProgress){
    totalLength:side?.length??pos.length,
    sideReturns:flat?.feet.map(f=>!!f.footprint)??[],
    bodyMode:s.bodyMode,bodyWall:s.bodyMode==='keep'?null:s.bodyWall,capacity,
-   length:pos.length,outerDiameter:2*(side?.radius??s.halfWidth),thickness:2*(side?.flat??s.halfHeight),clearance:s.gap,
+   length:pos.length,pinDiameter:s.pinDiameter,outerDiameter:2*(side?.radius??s.halfWidth),thickness:2*(side?.flat??s.halfHeight),clearance:s.gap,
    projection:pos.height+(side?.flat??(flat?s.halfWidth:s.halfHeight)),axisOffset:pos.height,recess:pos.recess,contact:frame.radii?'tangent':'plane'};
   return {items,info};
  }catch(error){items.forEach(item=>item.shape.delete());throw error;}

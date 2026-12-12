@@ -57,7 +57,11 @@ async function exportPair(name,feature){
  // The two large cylindrical faces are tessellated on STL export.
  // Bound their chord error separately from the analytic B-rep volume.
  const error=Math.abs(stl.volume-expected);
- const tolerance=name.startsWith('cylinder-case')?expected*.001:2;
+ const h=feature.analysis.offsetHinge;
+ // A larger barrel has more curved surface. Bound chord loss to 0.1%
+ // of its cylindrical envelope, with the old floor for smaller hinges.
+ const envelope=Math.PI*(h.outerDiameter/2)**2*h.totalLength;
+ const tolerance=name.startsWith('cylinder-case')?expected*.001:Math.max(2,envelope*.001);
  assert.ok(error<tolerance,'STL volume drift '+error+' mm³ out of '+expected);
  assert.ok(feature.analysis.offsetHinge.capacity>5000,'empty interior retained in STL');
  const mesh=new STLLoader().parse(bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength));
@@ -77,7 +81,13 @@ try{
  await load({format:'forma-cad',version:1,features:[a,b]});
  await page.locator('[data-task-mode=assembly]').click();
  await page.locator('[data-task-command=offsetHinge-tool]').click();
+ const size=dialog.locator('[data-role=hinge-size]');
+ const large=await ready();assert.equal(large.pinDiameter,5.2);assert.equal(await size.inputValue(),'large');
+ assert.ok(large.outerDiameter>12.8&&large.outerDiameter<13);
+ assert.equal(large.clearance,.35);assert.equal(large.bodyWall,2);assert.ok(large.reinforced);
+ await size.selectOption('compact');
  const first=await ready();assert.equal(first.type,'offsetHinge');assert.ok(first.thickness<6.5&&first.projection<7);
+ assert.equal(first.pinDiameter,2.6);assert.ok(Math.abs(first.capacity-large.capacity)<.001);
  assert.equal(first.bodyMode,'container');assert.equal(first.bodyWall,2);
  assert.ok(Math.abs(first.capacity-7488)<.01);
  assert.ok(await key('printPose').isChecked());
@@ -115,6 +125,7 @@ try{
  await closeBy('cancel');assert.equal((await save()).features.length,2);
  await page.locator('[data-task-mode=all]').click();await page.locator('#advanced-tools').click();
  await page.locator('#cad-command').selectOption('offsetHinge');await ready();
+ await size.selectOption('compact');await ready();
  await key('length').fill('2');
  await dialog.locator('[data-role=error]').getByText(/長さ/).waitFor();
  assert.ok(await action('apply').isDisabled());
@@ -162,7 +173,8 @@ try{
  await page.locator('[data-task-mode=assembly]').click();
  await page.locator('[data-task-command=offsetHinge-tool]').click();
  const stacked=await ready();assert.ok(Math.abs(stacked.capacity-13376)<.01);
- assert.equal(stacked.printAngle,0);assert.equal(stacked.axisShift,0);assert.ok(Math.abs(stacked.extension-9)<.001);
+ assert.equal(stacked.printAngle,0);assert.equal(stacked.axisShift,0);assert.ok(Math.abs(stacked.extension-7.9)<.001);
+ assert.equal(stacked.pinDiameter,5.2);
  await action('fit').click();await page.waitForTimeout(300);await page.screenshot({path:out+'/print.png'});
  await key('printPose').uncheck();assert.equal((await ready()).printAngle,0);
  assert.equal(await angle.textContent(),'0°');
@@ -170,8 +182,16 @@ try{
  await page.screenshot({path:out+'/opened.png'});
  await closeBy('apply');
  const assembled=await save();await writeFile(out+'/box.forma.json',JSON.stringify(assembled));
+ assert.equal(assembled.features.at(-1).spec.openAngle,105);
+ assert.equal(assembled.features.at(-1).analysis.offsetHinge.printAngle,105);
  const hingeId=assembled.features.at(-1).id;
  await page.locator('[data-history-feature="'+hingeId+'"] .row-label').click();await ready();
+ const degrees=dialog.locator('[data-role=hinge-degrees]');
+ assert.equal(await degrees.inputValue(),'105');
+ await degrees.fill('181');assert.ok(await action('apply').isDisabled());
+ await degrees.fill('72.5');assert.equal(await slider.inputValue(),'72.5');
+ await action('hinge-half').click();assert.equal(await degrees.inputValue(),'90');
+ await action('hinge-result').click();
  await key('printPose').check();assert.ok((await ready()).aligned);
  assert.equal(await angle.textContent(),'0°');
  await closeBy('apply');
@@ -214,10 +234,12 @@ try{
    const closed=await ready();assert.ok(Math.abs(closed.pivot[2]-70.175)<.001);
    await action('fit').click();await page.waitForTimeout(250);await page.screenshot({path:out+'/tall-closed.png'});
    await action('hinge-flat').click();await page.waitForTimeout(250);await page.screenshot({path:out+'/tall-open.png'});
+   await action('hinge-result').click();
    await key('printPose').check();
   }
   const shown=await ready();
-  if(name==='hex-case')assert.ok(Math.abs(shown.totalLength-41)<.001);
+  if(name==='hex-case')assert.ok(Math.abs(shown.totalLength-42.1)<.001);
+  assert.equal(shown.pinDiameter,5.2);assert.ok(Math.abs(shown.outerDiameter-12.9)<.001);
   assert.equal(shown.printAngle,0);assert.ok(shown.aligned);assert.ok(Math.abs(shown.axis[2])>.9999);
   await action('fit').click();await page.waitForTimeout(300);await page.screenshot({path:out+'/'+name+'.png'});
   await closeBy('apply');
@@ -229,6 +251,8 @@ try{
   await key('retention').selectOption('strong');assert.equal((await ready()).overlap,.64);
   await key('extensionMode').selectOption('symmetric');
   const twin=await ready();
+  assert.equal(twin.pinDiameter,5.2);assert.ok(Math.abs(twin.outerDiameter-12.92)<.001);
+  assert.equal(await size.inputValue(),'large');
   assert.equal(twin.extensionMode,'symmetric');
   assert.ok(Math.abs(twin.totalLength-shown.length-2*shown.extension)<.001);
   assert.ok(Math.abs(twin.capacity-shown.capacity)<.001);
@@ -238,6 +262,7 @@ try{
    await key('printPose').uncheck();await ready();
    await action('hinge-flat').click();await page.waitForTimeout(300);
    await page.screenshot({path:out+'/tall-open-symmetric.png'});
+   await action('hinge-result').click();
    await key('printPose').check();await ready();
   }
   await action('fit').click();await page.waitForTimeout(300);await page.screenshot({path:out+'/'+name+'-symmetric.png'});

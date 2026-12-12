@@ -3,7 +3,7 @@ import {readFile} from 'node:fs/promises';
 import * as R from 'replicad';
 import init from '../node_modules/replicad-opencascadejs/dist/replicad_single.js';
 import {makeOffsetHinge} from '../src/offset-hinge.js';
-import {hingeDimensions} from '../src/offset-hinge-section.js';
+import {hingeDimensions,hingeSizes} from '../src/offset-hinge-section.js';
 import {measureHingePrint,rankHingePrint} from '../src/offset-hinge-print.js';
 import {defaults} from '../src/geometry.js';
 import {runOperation} from '../src/kernel.js';
@@ -199,6 +199,29 @@ const swapped=testPair('reversed unequal lid',[hexCase(16,7),hexCase(0,16)],{bod
 assert.equal(swapped.axisShift,4.5);assert.ok(Math.abs(swapped.capacity-band.capacity)<.001);
 assert.ok(Math.abs(swapped.footWidth-band.footWidth-1.5)<1e-6);
 const sample=()=>[R.makeBox([-18,-13,0],[18,13,16]),R.makeBox([-18,-13,16],[18,13,23])];
+for(const angle of [-1,181,NaN,Infinity,'45'])assert.throws(()=>hingeDimensions({openAngle:angle}),/ふたの角度/);
+rejectPair(sample(),{...hingeSizes.large,bodyMode:'container',latch:true,openAngle:3},/干渉/);
+// A saved opening must rotate the B-rep itself. Compare against an
+// independent rotation of the auto pose, including the flat 180° pose.
+for(const [mount,printPose,bedEnd,openAngle] of [
+ ['side',true,'positive',72.5],['side',true,'negative',180],['side',false,'negative',90],
+ ['flat',true,'nearest',65],['flat',true,'nearest',0],['flat',false,'nearest',120]
+]){
+ const [a,b]=sample(),inputs=new Map([['a',a],['b',b]]);
+ const p={target:'a',other:'b',...hingeSizes.large,mount,printPose,bedEnd,bodyMode:'container',latch:true,reinforce:true};
+ const original=makeOffsetHinge(inputs,p),made=makeOffsetHinge(inputs,{...p,openAngle});
+ const {info,items}=made;
+ const expected=original.items[1].shape.clone().rotate(openAngle-original.info.printAngle,info.pivot,info.axis);
+ try{
+  assert.equal(info.printAngle,openAngle);assert.equal(info.autoAngle,original.info.printAngle);
+  assert.equal(info.onBed,printPose&&mount==='side');
+  for(const [i,correct] of [original.items[0].shape,expected].entries()){
+   const cut=correct.intersect(items[i].shape);
+   try{assert.ok(Math.abs(R.measureVolume(cut)-R.measureVolume(correct))<1e-4,mount+' lid pose '+openAngle);}
+   finally{cut.delete();}
+  }
+ }finally{[a,b,expected,...items.map(o=>o.shape),...original.items.map(o=>o.shape)].forEach(o=>o.delete());}
+}
 for(const [retention,overlap,extensionMode] of [['standard',.32,'single'],['firm',.48,'single'],['strong',.64,'symmetric']]){
  const spec={retention,extensionMode,reinforce:true,bodyMode:'container'};
  const info=testPair(retention+' reinforced',sample(),{...spec,testRetention:true},15);
@@ -215,6 +238,33 @@ for(const [retention,overlap,extensionMode] of [['standard',.32,'single'],['firm
   finally{probe.delete();cut.delete();}
  }
  [a,b,...items.map(o=>o.shape)].forEach(shape=>shape.delete());
+}
+// Check the journal, retaining foot and sleeve in actual cross sections.
+// A larger shaft should not consume the print gap or the shared cavity.
+for(const [extensionMode,retention,extra,diameter] of [['single','firm',.48,12.90],['symmetric','strong',.64,12.92]]){
+ const [a,b]=sample(),inputs=new Map([['a',a],['b',b]]);
+ const spec={target:'a',other:'b',extensionMode,retention,bodyMode:'container',reinforce:true,latch:true};
+ const old=makeOffsetHinge(inputs,{...spec,...hingeSizes.compact});
+ const {items,info}=makeOffsetHinge(inputs,{...spec,...hingeSizes.large});
+ const [x,y]=info.pivot;
+ try{
+  assert.equal(info.pinDiameter,5.2);assert.equal(old.info.pinDiameter,2.6);
+  assert.ok(Math.abs(info.outerDiameter-diameter)<1e-5);
+  assert.ok(Math.abs(info.capacity-old.info.capacity)<1e-4);
+  assert.equal(info.clearance,.35);assert.equal(info.overlap,extra);
+  assert.ok(Math.abs(info.latch.toothDepth-1.41)<1e-6);
+  for(const [i,z,r,inside] of [[0,.26,2.95+extra,true],[0,4.2,2.6,true],[1,4.2,2.95,false]]){
+   const probe=R.makeCylinder(4.5,.2,[x,y,z]),cut=items[i].shape.intersect(probe);
+   const expected=Math.PI*.2*(inside?r*r:4.5**2-r*r);
+   try{assert.ok(Math.abs(R.measureVolume(cut)-expected)<1e-4,'large hinge section at '+z);}
+   finally{probe.delete();cut.delete();}
+  }
+  for(const angle of [0,10,45,90,135,180]){
+   const turn=items[1].shape.clone().rotate(angle,info.pivot,info.axis);
+   try{assert.ok(R.measureDistanceBetween(items[0].shape,turn)>.348,'large hinge at '+angle);}
+   finally{turn.delete();}
+  }
+ }finally{[a,b,...items.map(o=>o.shape),...old.items.map(o=>o.shape)].forEach(shape=>shape.delete());}
 }
 testPair('reinforced flat foot',sample(),{bodyMode:'container',mount:'flat',reinforce:true});
 rejectPair([R.makeBox([-8,-7,0],[0,7,12]),R.makeBox([0,-7,0],[8,7,12])],{bodyMode:'container',latch:true},/ロック/);
@@ -350,6 +400,14 @@ for(const w of [1.2,2,2.5]){
 }
 const ca={...defaults,id:'a',kind:'extrusion',name:'left',depth:12,width:20,height:30,x:-10},cb={...ca,id:'b',name:'right',x:10};
 const baseSpec={type:'offsetHinge',id:'hinge',target:'a',other:'b'};
+{
+ const spec={...baseSpec,...hingeSizes.large,bodyMode:'container',bodyWall:2,openAngle:67.5,reinforce:true};
+ const initial=runOperation([ca,cb],spec);
+ const history=[ca,cb,{kind:'cadop',id:spec.id,name:'opened hinge',spec,...initial}];
+ const saved=runOperation(history,{type:'replay',before:history,start:2,forceFull:true}).features.at(-1);
+ assert.equal(saved.spec.openAngle,67.5);assert.equal(saved.analysis.offsetHinge.printAngle,67.5);
+ assert.deepEqual(saved.outputs[1].vertices,initial.outputs[1].vertices);
+}
 for(const [mode,extension] of [['keep'],['container'],['container','symmetric']]){
  const spec={...baseSpec,bodyMode:mode,bodyWall:2};
  if(extension)Object.assign(spec,{extensionMode:extension,retention:'strong',reinforce:true,latch:true});

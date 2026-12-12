@@ -7,9 +7,17 @@ export const hingeDefaults={
  retention:'standard',reinforce:false,latch:false
 };
 export const retentionSteps={standard:.32,firm:.48,strong:.64};
+// Implicit dimensions stay unchanged for old projects. The workshop
+// writes explicit sizes without scaling the fit or container walls.
+export const hingeSizes={
+ large:{pinDiameter:5.2,wall:3.5},
+ compact:{pinDiameter:hingeDefaults.pinDiameter,wall:hingeDefaults.wall}
+};
 
 export function hingeDimensions(input){
  const s={...hingeDefaults,...input};
+ if(s.openAngle!==undefined&&(!Number.isFinite(s.openAngle)||s.openAngle<0||s.openAngle>180))
+  throw Error('ふたの角度は 0～180° で指定してください');
  if(!Object.hasOwn(retentionSteps,s.retention))throw Error('抜け止めの強さを選び直してください');
  if(typeof s.reinforce!=='boolean'||typeof s.latch!=='boolean')throw Error('根元補強とふたのロックを確認してください');
  if(s.latch&&s.bodyMode!=='container')throw Error('ふたのロックを付けるには「入れ物」を選んでください');
