@@ -1,8 +1,8 @@
-import {catalogButtons} from './tool-catalog.js';
+import {catalogButtons,hingeCommandName,legacyHingeName} from './tool-catalog.js';
 import {getPrintProfile,setPrintProfile,defaultPrintProfile} from './project-session.js';
 import {measureProjectSize} from './project-size.js';
 export const commandCategory=name=>/スカルプト|ブラシ/.test(name)?'スカルプト':/印刷|出力|STL|STEP|3MF|プレート|サポート/.test(name)?'印刷':/組立|接合|固定|ヒンジ|位置合わせ/.test(name)?'組立':/スケッチ|作図|線分|長方形|円|寸法|文字/.test(name)&&!/円柱|円形状/.test(name)?'作図':'立体編集';
-const synonyms=[['穴','穴開け','切り取り','カット','押し出し'],['丸め','丸める','フィレット','面取り'],['くり抜','くり抜く','シェル','切り取り'],['移動','動かす','位置','回転'],['スカルプト','膨らませる','彫る','なぞる'],['保存','ファイル','バックアップ'],['印刷','3Dプリント','ノズル','STL','3MF']];
+const synonyms=[[hingeCommandName,legacyHingeName],['穴','穴開け','切り取り','カット','押し出し'],['丸め','丸める','フィレット','面取り'],['くり抜','くり抜く','シェル','切り取り'],['移動','動かす','位置','回転'],['スカルプト','膨らませる','彫る','なぞる'],['保存','ファイル','バックアップ'],['印刷','3Dプリント','ノズル','STL','3MF']];
 export function commandSearchText(name){return name+' '+synonyms.filter(group=>group.some(word=>name.toLowerCase().includes(word.toLowerCase()))).flat().join(' ');}
 export function searchCommands(rows,query,category='すべて'){const words=query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);return rows.filter(r=>(category==='すべて'||r.category===category)&&words.every(w=>commandSearchText(r.name).toLocaleLowerCase().includes(w)));}
 export function installWorkspaceHub(api){
@@ -11,7 +11,15 @@ export function installWorkspaceHub(api){
  const dialogs=[];function dialog(title,html){const d=document.createElement('dialog');d.className='workspace-hub';d.innerHTML='<header><strong>'+title+'</strong><button data-close aria-label="閉じる">×</button></header>'+html;document.body.append(d);d.addEventListener('keydown',e=>{e.stopPropagation();if(e.key==='Escape'){e.preventDefault();d.close();}});d.addEventListener('keyup',e=>e.stopPropagation());d.querySelector('[data-close]').onclick=()=>d.close();dialogs.push(d);return d;}
  const commands=dialog('コマンド検索','<div class="hub-row"><input data-query type="search" aria-label="目的やコマンド名" placeholder="例：穴、丸める、スカルプト"><select data-category aria-label="作業の種類"></select></div><p class="hub-note">目的やコマンド名で検索できます。選択中の部品を引き継ぎます。</p><div class="hub-results" data-results></div>');commands.id='workspace-commands';
  const cat=commands.querySelector('[data-category]');for(const text of ['すべて','作図','立体編集','スカルプト','組立','印刷'])cat.add(new Option(text,text));
- function rows(){const buttons=catalogButtons(document);const result=buttons.map(b=>({key:b.id,name:b.textContent.trim(),category:commandCategory(b.textContent),enabled:!b.disabled&&b.getAttribute('aria-disabled')!=='true',reason:b.title,invoke:()=>b.click()}));for(const o of document.querySelectorAll('#cad-command option'))result.push({key:'native-'+o.value,name:o.textContent,category:commandCategory(o.textContent),enabled:true,invoke:()=>api.command(o.value)});return result;}
+ function rows(){
+  const buttons=catalogButtons(document);const result=buttons.map(b=>({key:b.id,name:b.textContent.trim(),category:commandCategory(b.textContent),enabled:!b.disabled&&b.getAttribute('aria-disabled')!=='true',reason:b.title,invoke:()=>b.click()}));
+  for(const o of document.querySelectorAll('#cad-command option')){
+   // The toolbar entry also carries the selection requirements.
+   if(o.value==='offsetHinge'&&buttons.some(b=>b.id==='offsetHinge-tool'))continue;
+   result.push({key:'native-'+o.value,name:o.textContent,category:commandCategory(o.textContent),enabled:true,invoke:()=>api.command(o.value)});
+  }
+  return result;
+ }
  function search(){const host=commands.querySelector('[data-results]');host.replaceChildren();const matches=searchCommands(rows(),commands.querySelector('[data-query]').value,cat.value);for(const row of matches){const b=document.createElement('button');b.dataset.command=row.key;b.textContent=row.name+(row.enabled?'':' — '+(row.reason||'現在は使えません'));b.disabled=!row.enabled;b.onclick=()=>{commands.close();row.invoke();};host.append(b);}if(!matches.length)host.textContent='該当するコマンドがありません。別の言葉で検索してください。';}
  commands.querySelector('[data-query]').addEventListener('input',search);cat.addEventListener('change',search);
  function openSearch(){if(document.querySelector('dialog[open]'))return;search();commands.showModal();commands.querySelector('[data-query]').focus();}

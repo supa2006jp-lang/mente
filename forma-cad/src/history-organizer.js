@@ -1,6 +1,7 @@
+import {hingeCommandName,legacyHingeName} from './tool-catalog.js';
 import {featureReads,featureWrites} from './history-impact.js';
 
-const names={printSupport:'連結リブサポート',assemblyMate:'位置合わせ・固定',assemblyRelease:'固定を解除',sketch:'スケッチ',extrusion:'押し出し',plane:'構築平面',referenceImage:'下絵',cadop:'その他のCAD操作',fillet:'フィレット',chamfer:'面取り',shell:'シェル',pipe:'パイプ',enclose:'囲み形成',circular:'円形状パターン',rectangular:'矩形状パターン',move:'移動／回転',join:'結合・切り取り',split:'分離',mirror:'ミラー',thread:'ねじ',threadMate:'相手ねじ',bossJoint:'ボス接合',simpleBoss:'簡易ボス',ballJoint:'ボール接合',coilJoint:'コイル接合',coil:'コイル',qrCode:'QRコード',offset:'オフセット平面',revolve:'回転',loft:'ロフト',svgWrap:'SVG巻き付け',slideLid:'スライド蓋',snapLid:'被せ蓋',cylinderHinge:'円柱ヒンジ蓋',printLayout:'印刷配置'};
+const names={offsetHinge:hingeCommandName,printSupport:'連結リブサポート',assemblyMate:'位置合わせ・固定',assemblyRelease:'固定を解除',sketch:'スケッチ',extrusion:'押し出し',plane:'構築平面',referenceImage:'下絵',cadop:'その他のCAD操作',fillet:'フィレット',chamfer:'面取り',shell:'シェル',pipe:'パイプ',enclose:'囲み形成',circular:'円形状パターン',rectangular:'矩形状パターン',move:'移動／回転',join:'結合・切り取り',split:'分離',mirror:'ミラー',thread:'ねじ',threadMate:'相手ねじ',bossJoint:'ボス接合',simpleBoss:'簡易ボス',ballJoint:'ボール接合',coilJoint:'コイル接合',coil:'コイル',qrCode:'QRコード',offset:'オフセット平面',revolve:'回転',loft:'ロフト',svgWrap:'SVG巻き付け',slideLid:'スライド蓋',snapLid:'被せ蓋',cylinderHinge:'円柱ヒンジ蓋',printLayout:'印刷配置'};
 const normalize=value=>String(value||'').normalize('NFKC').toLocaleLowerCase('ja').trim();
 export function historyGroupName(value){
  if(typeof value!=='string'||value.trim().length>60)throw Error('グループ名は60文字以内にしてください');
@@ -20,6 +21,10 @@ export function inheritSketchHistoryGroups(features){
  const groups=new Map();for(const f of features)if(f.kind==='sketch'&&f.groupId&&f.historyGroup&&!groups.has(f.groupId))groups.set(f.groupId,f.historyGroup);
  return features.map(f=>f.kind==='sketch'&&f.groupId&&!f.historyGroup&&groups.has(f.groupId)?{...f,historyGroup:groups.get(f.groupId)}:f);
 }
+// Older files store the previous default name. Keep custom titles and the saved model intact.
+export function historyFeatureName(feature){
+ return feature.kind==='cadop'&&feature.spec?.type==='offsetHinge'&&feature.name===legacyHingeName?hingeCommandName:feature.name;
+}
 export function historyCatalog(features,currentBodies=[]){
  const producers=new Map(),bodyNames=new Map(),records=[],groupedSketches=new Map();
  features.forEach((feature,index)=>{
@@ -28,9 +33,11 @@ export function historyCatalog(features,currentBodies=[]){
   for(const id of writes)producers.set(id,new Set(lineage));
   const outputs=feature.cadResult?.outputs||(feature.kind==='cadop'?feature.outputs:[])||[];
   const born=(!feature.kind||feature.kind==='extrusion')&&feature.operation==='new'?[feature.id]:outputs.map(o=>o.id);
-  born.forEach((id,i)=>{if(!bodyNames.has(id))bodyNames.set(id,(feature.name||'ボディ')+(born.length>1?' / '+(i+1):'')+'［工程'+(index+1)+'］');});
+  const displayName=historyFeatureName(feature);
+  born.forEach((id,i)=>{if(!bodyNames.has(id))bodyNames.set(id,(displayName||'ボディ')+(born.length>1?' / '+(i+1):'')+'［工程'+(index+1)+'］');});
   const type=feature.kind==='cadop'?(feature.spec?.type||'cadop'):feature.kind||'extrusion',typeLabel=Object.hasOwn(names,type)?names[type]:type;
-  const item={id:feature.id,ids:[feature.id],index,number:index+1,name:feature.kind==='sketch'?'スケッチ'+(feature.groupNumber||''):feature.name||typeLabel,type,typeLabel,group:historyGroupName(feature.historyGroup||''),bodyIds:new Set(),terms:[feature.name,typeLabel,type,feature.historyGroup,index+1]};
+  const item={id:feature.id,ids:[feature.id],index,number:index+1,name:feature.kind==='sketch'?'スケッチ'+(feature.groupNumber||''):displayName||typeLabel,type,typeLabel,group:historyGroupName(feature.historyGroup||''),bodyIds:new Set(),terms:[displayName,typeLabel,type,feature.historyGroup,index+1]};
+  if(type==='offsetHinge')item.terms.push(legacyHingeName);
   const key=feature.kind==='sketch'?(feature.groupId||feature.id):null;
   if(key&&groupedSketches.has(key)){const first=groupedSketches.get(key);first.ids.push(feature.id);first.terms.push(...item.terms);}
   else{records.push(item);if(key)groupedSketches.set(key,item);}

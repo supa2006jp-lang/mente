@@ -17,6 +17,9 @@ test('public save retains chat workspace and project profile; command aliases fi
  assert.throws(()=>readPrintProfile({nozzleDiameter:NaN}));
  assert.equal(searchCommands([{name:'フィレット',category:'立体編集'}],'丸める').length,1);
  assert.equal(searchCommands([{name:'押し出し',category:'立体編集'}],'穴開け').length,1);
+ const hinge={name:'ヒンジ接合',category:'組立'};
+ for(const query of ['ヒンジ接合','オフセットヒンジ'])
+  assert.deepEqual(searchCommands([hinge,{name:'円柱ヒンジ蓋',category:'組立'}],query,'組立'),[hinge]);
 });
 test('rectangular build volume handles rotated parts, saved positions and export coordinates',()=>{
  const items=[{id:'wide',min:[0,0,0],max:[190,240,20]}],bed=[250,200,300];

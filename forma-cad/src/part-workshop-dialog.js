@@ -1,3 +1,4 @@
+import {hingeCommandName} from './tool-catalog.js';
 import {motionRowColor,motionReportCsv} from './motion-report.js';
 import {crossedCollision} from './motion-sampling.js';
 import {featureEnabled} from './feature-switches.js';
@@ -12,7 +13,7 @@ import {floorLabelPattern} from './floor-label-pattern.js';
 import {storageTrayHistory} from './storage-tray-history.js';
 import {ratchetDimensions,ratchetNumbers,ratchetPreload,ratchetEndNumbers} from './ratchet-settings.js';
 
-const names={storageTray:'専用収納トレー',dovetail:'蟻継ぎ',offsetHinge:'オフセットヒンジ',motionSetup:'動作確認',ratchet:'ラチェット／クリック機構'};
+const names={storageTray:'専用収納トレー',dovetail:'蟻継ぎ',offsetHinge:hingeCommandName,motionSetup:'動作確認',ratchet:'ラチェット／クリック機構'};
 const field=(key,label,value,min,max,step='any')=>`<label>${label}<input data-key="${key}" type="number" value="${value}" min="${min}" max="${max}" step="${step}" required></label>`;
 const check=(key,label,checked=true)=>`<label class="workshop-check"><input data-key="${key}" type="checkbox" ${checked?'checked':''}>${label}</label>`;
 function geometry(output){const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(output.vertices,3));g.setIndex(output.triangles);g.computeVertexNormals();return g;}

@@ -4,6 +4,16 @@ import {assignHistoryGroup,inheritSketchHistoryGroups,historyCatalog,filterHisto
 import {defaults,rebuild,volume,validateProject} from '../src/geometry.js';
 import {encodeProjectDocument,decodeProjectDocument} from '../src/project-codec.js';
 
+test('hinge history shows the new default while preserving custom titles and source data',()=>{
+ const old={id:'old',kind:'cadop',spec:{type:'offsetHinge'},name:'オフセットヒンジ',outputs:[],remove:[]};
+ const custom={...old,id:'custom',name:'ケース左のヒンジ'};
+ const {entries,types}=historyCatalog([old,custom]);
+ assert.deepEqual(types,[{id:'offsetHinge',name:'ヒンジ接合'}]);
+ assert.deepEqual(entries.map(e=>e.name),['ヒンジ接合','ケース左のヒンジ']);
+ for(const query of ['オフセットヒンジ','ヒンジ接合'])assert.equal(filterHistory(entries,{query}).length,2);
+ assert.equal(old.name,'オフセットヒンジ');
+});
+
 const history=()=>[
  {id:'s1',name:'蓋の線1',kind:'sketch',groupId:'sketch-a',groupNumber:1},
  {id:'s2',name:'蓋の線2',kind:'sketch',groupId:'sketch-a',groupNumber:1},

@@ -1,4 +1,4 @@
-import {catalogButtons} from './tool-catalog.js';
+import {catalogButtons,legacyHingeName} from './tool-catalog.js';
 import {installCommandShortcuts,normalizeShortcut} from './command-shortcuts.js';
 import {featureEnabled} from './feature-switches.js';
 import {readCommandUsage,orderFavoriteCommands,moveFavoriteCommand} from './favorite-command-order.js';
@@ -164,7 +164,7 @@ export function installFavoriteCommands({bar,notify=()=>{}}){
   orderPreview.textContent=registered.length?'登録する順番：'+registered.map((id,index)=>(index+1)+'. '+label(catalog.find(button=>button.id===id))).join(' → '):'まだ登録されていません。使いたいコマンドの「＋ 登録」を押してください。';
   const ordered=[...registered,...catalog.map(b=>b.id).filter(id=>!draft.favorites.includes(id))];
   let previousGroup=null;
-  for(const id of ordered){const command=catalog.find(b=>b.id===id);if(!command||![label(command),id,draft.shortcuts[id]||''].join(' ').toLowerCase().includes(search.value.toLowerCase()))continue;
+  for(const id of ordered){const command=catalog.find(b=>b.id===id);if(!command||![label(command),id,id==='offsetHinge-tool'?legacyHingeName:'',draft.shortcuts[id]||''].join(' ').toLowerCase().includes(search.value.toLowerCase()))continue;
    const index=registered.indexOf(id),group=index<0?'未登録':'登録済み（ドラッグ・↑↓で並べ替え）';
    if(group!==previousGroup){const heading=document.createElement('h3');heading.textContent=group;list.append(heading);previousGroup=group;}
    const row=document.createElement('div');row.className='favorite-row';row.dataset.command=id;

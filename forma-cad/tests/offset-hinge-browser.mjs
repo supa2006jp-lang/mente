@@ -77,10 +77,23 @@ try{
  await page.addInitScript(()=>{delete window.showSaveFilePicker;});
  if(remote)await page.route('https://**',route=>['GET','HEAD'].includes(route.request().method())&&new URL(route.request().url()).origin===new URL(url).origin?route.continue():route.abort());
  await page.goto(url);await page.locator('#canvas-host canvas').waitFor();
+ assert.equal(await page.locator('#offsetHinge-tool').textContent(),'ヒンジ接合');
+ assert.equal(await page.locator('#cad-command option[value=offsetHinge]').textContent(),'ヒンジ接合');
+ await page.keyboard.press('Control+k');
+ const picker=page.locator('#workspace-commands');
+ for(const term of ['オフセットヒンジ','ヒンジ接合']){
+  await picker.locator('[data-query]').fill(term);
+  assert.equal(await picker.locator('[data-results] button').count(),1);
+  assert.match(await picker.locator('[data-command=offsetHinge-tool]').textContent(),/^ヒンジ接合/);
+ }
+ await page.keyboard.press('Escape');
+ await picker.waitFor({state:'hidden'});
  const a={...defaults,id:'a',name:'左ボディ',kind:'extrusion',width:20,height:30,depth:12,x:-10},b={...a,id:'b',name:'右ボディ',x:10};
  await load({format:'forma-cad',version:1,features:[a,b]});
  await page.locator('[data-task-mode=assembly]').click();
  await page.locator('[data-task-command=offsetHinge-tool]').click();
+ assert.equal(await page.locator('[data-task-command=offsetHinge-tool]').textContent(),'ヒンジ接合');
+ assert.equal(await dialog.locator('[data-role=title]').textContent(),'ヒンジ接合');
  const size=dialog.locator('[data-role=hinge-size]');
  const large=await ready();assert.equal(large.pinDiameter,5.2);assert.equal(await size.inputValue(),'large');
  assert.ok(large.outerDiameter>12.8&&large.outerDiameter<13);
@@ -132,12 +145,15 @@ try{
  await key('length').fill('18');await ready();
  await closeBy('apply');
  const doc=await save(),f=doc.features.at(-1);
+ assert.equal(f.name,'ヒンジ接合');
  assert.equal(f.spec.type,'offsetHinge');assert.equal(f.outputs.length,2);
  assert.equal(f.spec.bodyWall,2);assert.equal(f.spec.wall,1.2);assert.equal(f.spec.bodyMode,'container');
  assert.deepEqual(f.outputs.map(o=>o.id),['a','b']);
  await writeFile(out+'/round.forma.json',JSON.stringify(doc));
  await exportPair('round',f);
+ f.name='オフセットヒンジ'; // Previously saved default label
  await load(doc);
+ assert.match(await page.locator('[data-history-feature="'+f.id+'"] .row-label').textContent(),/ヒンジ接合/);
  await page.locator('[data-history-feature="'+f.id+'"] .row-label').click();
  await ready();assert.equal(await key('bodyWall').inputValue(),'2');
  await key('bodyWall').fill('1.8');

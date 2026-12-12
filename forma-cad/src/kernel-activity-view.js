@@ -1,6 +1,7 @@
+import {hingeCommandName} from './tool-catalog.js';
 import {subscribeKernelActivity} from './kernel-client.js';
 const names={sculpt:'スカルプトの確定',sculptPreview:'スカルプトのプレビュー',printSupport:'連結リブサポートの作成',assemblyMate:'部品の位置合わせ・固定',assemblyInfo:'位置合わせの基準面',assemblyRelease:'固定の解除',join:'結合・切り取り',fillet:'フィレット',chamfer:'面取り',replay:'履歴の再計算',compactProject:'保存データの整理',extrusionBatch:'押し出し',barrierPreparedPreview:'バリア押し出しのプレビュー・確定準備',extrusion:'押し出し',move:'移動／回転',shell:'シェル',enclose:'囲み形成',coilJoint:'コイル接合',stepImport:'STEP読込',coil:'コイル',revolve:'回転体',pipe:'パイプ',loft:'ロフト',thread:'ねじ',offset:'オフセット平面',circular:'円形状パターン',rectangular:'矩形状パターン',printLayout:'印刷配置',qrCode:'QRコード'};
-Object.assign(names,{stlMeshes:'STL出力',threadDisplayMeshes:'ねじの軽量表示'});
+Object.assign(names,{offsetHinge:hingeCommandName,stlMeshes:'STL出力',threadDisplayMeshes:'ねじの軽量表示'});
 Object.assign(names,{legacyDisplayRebuild:'保存モデルの形状を再構築',repairProjectDisplay:'保存モデルの表示を確認'});
 Object.assign(names,{machiningValueTrial:'加工できる寸法を検査',exactExtrusionPreview:'加工後のCADプレビュー'});
 Object.assign(names,{interiorEdges:'内側の辺の選択'});
