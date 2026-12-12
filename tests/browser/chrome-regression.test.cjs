@@ -9093,10 +9093,17 @@ test('maintenance ledger: incomplete plans, memo date switches, recorded units a
     await t.test('rapid clicks on memo icons, delayed writes and a failed date switch retain both days', async () => {
         await seed({ memos: {} });
         await page.send('Emulation.setDeviceMetricsOverride', { width: 1920, height: 1080, deviceScaleFactor: 1, mobile: false });
-        await run(() => {
+        await run(async () => {
             app.calendarCompactMode = false;
             app.switchView('calendar', { force: true });
             app.renderCalendar();
+            // Resizing from the narrow layout moves the entire calendar while the header shrinks.
+            // Settle the initial layout before measuring, keeping the rapid clicks below uninterrupted.
+            await document.fonts.ready;
+            const animations = ['.top-header', '#view-calendar'].flatMap(selector =>
+                document.querySelector(selector).getAnimations());
+            await Promise.allSettled(animations.filter(a => Number.isFinite(a.effect.getComputedTiming().endTime))
+                .map(a => a.finished));
         });
         const clickDay = async (...skip) => {
             const point = await run(skip => {
@@ -9114,6 +9121,7 @@ test('maintenance ledger: incomplete plans, memo date switches, recorded units a
             return point.date;
         };
         const first = await clickDay();
+        assert.equal(await run(() => app._calendarMemoEditorDate), first);
         await page.send('Input.insertText', { text: '一日目の給油依頼' });
         await run(() => {
             const write = store.writeSaveSnapshot;
