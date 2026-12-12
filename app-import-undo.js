@@ -81,6 +81,7 @@
         }));
         for (const { correction } of selected) {
             for (const move of correction?.movements || []) {
+                if (move.detachedPart) continue;
                 changes.push({ ...move, delta: -move.delta, source: 'maintenance-edit', sourceId: correction.id, reason: 'CSV訂正の取消（使用数を戻す）' });
             }
         }
@@ -89,7 +90,8 @@
             const master = store.getPartMaster(name, model);
             if (!master) throw Error(`部品「${name}」の在庫を確認できません。`);
             if (!balances.has(master)) {
-                const before = parseFloat(master.stock) || 0;
+                const before = MaintenanceStore.inventoryNumber(master.stock ?? 0, true);
+                if (before == null) throw Error('「' + master.name + '」の現在庫を部品カードで確認してください。');
                 balances.set(master, { partName: master.name, partModel: master.model || '', unit: master.unit || '個', before, after: before });
             }
             const balance = balances.get(master);
@@ -147,6 +149,7 @@
                 for (const kind of ['machines', 'partsMaster']) {
                     const key = kind === 'machines' ? item => item.id : partKey;
                     for (const change of plan.log.undo[kind] || []) {
+                        if (change.detachedPart) continue;
                         const index = data[kind].findIndex(item => key(item) === key(change.after));
                         if (index < 0 || !same(data[kind][index], change.after)) continue;
                         if (kind === 'partsMaster') {

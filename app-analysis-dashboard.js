@@ -98,13 +98,14 @@
         this.applyPartManagementCardColor('#ffffff');
     }
 
-    getPartsWithUsage(history, selectedMasters = null) {
+    getPartsWithUsage(history, selectedMasters = null, partIndex = null) {
         const groups = new Map();
         for (const master of selectedMasters ?? store.activeData.partsMaster ?? []) {
             const model = master.model || '';
             groups.set(JSON.stringify([master.name, model]), { name: master.name, model, unit: master.unit || '個', master, records: [] });
         }
         if (selectedMasters?.length === 0) return [];
+        partIndex ??= MaintenanceStore.indexPartCards(store.activeData.partsMaster || []);
 
         const identities = new Map();
         for (const record of history) {
@@ -112,11 +113,11 @@
             let date;
             for (const original of record.replacedParts) {
                 if (!original) continue;
-                const { name, model, master } = this.getPartUsageIdentity(original, identities);
+                const { name, model, master } = this.getPartUsageIdentity(original, identities, partIndex);
                 const key = JSON.stringify([name, model]);
                 let group = groups.get(key);
                 if (!group && selectedMasters) continue;
-                const part = this.getHistoryPartCostItem(original);
+                const part = this.getHistoryPartCostItem(original, partIndex);
                 if (!group) {
                     group = { name, model, unit: part.unit || '個', master, records: [] };
                     groups.set(key, group);
@@ -128,7 +129,7 @@
         return [...groups.values()];
     }
 
-    getPartConsumptionByUnit(part) {
+    getPartConsumptionByUnit(part, partIndex) {
         const cardUnit = this.normalizeImportedPartUnit(part.unit);
         const groups = new Map();
         const groupFor = unit => {
@@ -152,7 +153,7 @@
                 const days = (Date.parse(dates[dates.length - 1]) - Date.parse(dates[0])) / 86400000;
                 dailyRate = [...byDate.values()].reduce((sum, count) => sum + count, 0) / days;
             }
-            const standardPrice = this.getHistoryPartPrice({ name: part.name, model: part.model, unit }).price;
+            const standardPrice = this.getHistoryPartPrice({ name: part.name, model: part.model, unit }, partIndex).price;
             return { unit, totalUsed, dailyRate, price: standardPrice ?? price };
         });
     }
@@ -209,7 +210,8 @@
 
         container.innerHTML = '';
         const retired = store.getRetiredPartFilter();
-        const activeParts = this.getPartsWithUsage(history).filter(part => !retired(part.name, part.model));
+        const partIndex = MaintenanceStore.indexPartCards(store.activeData.partsMaster || []);
+        const activeParts = this.getPartsWithUsage(history, null, partIndex).filter(part => !retired(part.name, part.model));
         const openOrders = store.getOpenPartOrderIndex();
         const contactsById = new Map((store.activeData.partSuppliers || []).filter(contact => contact.id != null && contact.id !== '')
             .map(contact => [String(contact.id), contact]));
@@ -240,9 +242,9 @@
             const master = part.master;
             const aliases = Array.isArray(master?.seeds) ? master.seeds.filter(seed => seed?.name) : [];
             const card = document.createElement('div');
-            card.className = 'card' + (searchTerms.length ? ' search-match' : '');
+            card.className = 'card pi-part-card' + (searchTerms.length ? ' search-match' : '');
             
-            const usage = this.getPartConsumptionByUnit(part);
+            const usage = this.getPartConsumptionByUnit(part, partIndex);
             const { price, unit: displayUnit } = usage[0];
             const supplier = master?.supplier || '-';
             const shelf = master?.shelf || '';
@@ -270,18 +272,19 @@
             const yearlyCost = perUnit(({ dailyRate, unit, price }) => labelUnit(unit, dailyRate === null || price === null
                 ? '-' : `¥${Math.round(dailyRate * 365 * price).toLocaleString('ja-JP')}`));
 
-            const stock = master?.stock || 0;
-            const minStock = master?.minStock || 0;
+            const stock = MaintenanceStore.inventoryNumber(master?.stock ?? 0, true);
+            const minStock = MaintenanceStore.inventoryNumber(master?.minStock ?? 0, true);
             const isLowStock = store.isPartLowStock(master, retired);
+            const stockWarning = isLowStock || stock == null || stock < 0;
             const reorderReplacement = store.partReorderReplacement(master, retired);
             const incoming = master ? openOrders(master) : [];
-            const needsMore = isLowStock && incoming.length && MaintenanceStore.partReorderGap(master, incoming).required;
+            const needsMore = incoming.length && store.partOrderForecast(master, incoming, retired)?.required;
 
             card.innerHTML = `
                 <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:12px; gap:12px;">
                     <div class="img-box" style="width:50px; height:50px; border-radius:10px; position:relative;">
-                        ${master?.photo ? `<img src="${master.photo}">` : `<button type="button" class="machine-photo-placeholder part" data-photo-name="${this.escapeHtml(part.name)}" data-photo-model="${this.escapeHtml(part.model)}" data-photo-unit="${this.escapeHtml(displayUnit)}" onclick="app.openPartPhotoChoice(this.dataset.photoName, this.dataset.photoModel, event, this.dataset.photoUnit)" title="画像を選択"><i class="fa-solid fa-gear"></i></button>`}
-                        ${isLowStock ? '<div style="position:absolute; top:-8px; right:-12px; background:var(--danger); color:white; font-size:0.6rem; padding:2px 6px; border-radius:12px; font-weight:900; box-shadow:0 2px 4px rgba(0,0,0,0.2); animation:pulse 2s infinite;">在庫少</div>' : ''}
+                        ${master?.photo ? `<img loading="lazy" decoding="async" src="${this.escapeHtml(master.photo)}" alt="">` : `<button type="button" class="machine-photo-placeholder part" data-photo-name="${this.escapeHtml(part.name)}" data-photo-model="${this.escapeHtml(part.model)}" data-photo-unit="${this.escapeHtml(displayUnit)}" onclick="app.openPartPhotoChoice(this.dataset.photoName, this.dataset.photoModel, event, this.dataset.photoUnit)" title="画像を選択"><i class="fa-solid fa-gear"></i></button>`}
+                        ${stockWarning ? '<span class="pi-stock-flag">' + (stock == null || stock < 0 ? '要確認' : '在庫少') + '</span>' : ''}
                     </div>
                     <div style="flex:1; overflow:hidden;">
                         <h4 style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis; margin-bottom:4px;" title="${this.escapeHtml(part.name)}">${this.highlightText(this.escapeHtml(part.name), query)}</h4>
@@ -305,17 +308,17 @@
                 </dl>` : ''}
                 ${aliasChips}
                 
-                <div style="margin-bottom:12px; padding:10px; background:${isLowStock ? '#fee2e2' : '#f0fdf4'}; border-radius:8px; border:1px solid ${isLowStock ? '#fecaca' : '#dcfce7'};">
+                <div style="margin-bottom:12px; padding:10px; background:${stockWarning ? '#fee2e2' : '#f0fdf4'}; border-radius:8px; border:1px solid ${stockWarning ? '#fecaca' : '#dcfce7'};">
                     <div style="display:flex; justify-content:space-between; align-items:flex-end;">
-                        <div style="font-size:0.65rem; color:${isLowStock ? 'var(--danger)' : '#166534'}; font-weight:800;">現在庫状況</div>
-                        <div style="font-size:1.3rem; font-weight:950; color:${isLowStock ? 'var(--danger)' : '#166534'}; line-height:1;">
-                            ${numberFormat.format(stock)} <span style="font-size:0.7rem; font-weight:700;">${this.escapeHtml(displayUnit)}</span>
+                        <div style="font-size:0.65rem; color:${stockWarning ? 'var(--danger)' : '#166534'}; font-weight:800;">${stock === null ? '在庫数を確認' : stock < 0 ? 'マイナス在庫' : '現在庫状況'}</div>
+                        <div style="font-size:1.3rem; font-weight:950; color:${stockWarning ? 'var(--danger)' : '#166534'}; line-height:1;">
+                            ${stock == null ? '—' : numberFormat.format(stock)} <span style="font-size:0.7rem; font-weight:700;">${this.escapeHtml(displayUnit)}</span>
                         </div>
                     </div>
                     ${reorderReplacement ? '<small>発注アラートは新型番で管理</small>' : minStock > 0 ? `
                         <div style="font-size:0.65rem; color:var(--text-light); margin-top:4px; display:flex; justify-content:space-between;">
-                            <span>アラート閾値: ${minStock} ／ 補充目標 ${MaintenanceStore.partReorderTarget(master)}</span>
-                            <span>${isLowStock ? (needsMore ? '<b>追加発注が必要</b>' : incoming.length ? '<b>入荷待ち</b>' : '<b>⚠️ 要発注</b>') : '適正'}</span>
+                            <span>アラート閾値: ${this.escapeHtml(String(minStock))} ／ 補充目標 ${MaintenanceStore.partReorderTarget(master)}</span>
+                            <span>${stock == null ? '<b>在庫要確認</b>' : needsMore ? '<b>追加発注が必要</b>' : incoming.length ? '<b>入荷待ち</b>' : isLowStock ? '<b>⚠️ 要発注</b>' : '適正'}</span>
                         </div>
                     ` : ''}
                 </div>

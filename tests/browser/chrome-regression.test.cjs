@@ -18014,3 +18014,593 @@ test('inventory revisions: malformed Excel values can be excluded and concurrent
     });
     assert.deepEqual(result, [[true, true, false, true, false], 8, 1, 20, 1]);
 });
+
+async function openPartsInventoryFixture(t) {
+    const fixture = await openMaintenanceLedgerFixture(t);
+    const p = { name: '主軸ベアリング', model: 'B-6307', stock: 10, minStock: 8, unit: '個', shelf: 'A-1',
+        supplier: '試験商会', manufacturer: 'AB工業', useLocation: '４号機', price: 1100, priceRaw: '1100' };
+    const h = { id: 'hx', machineId: 'm', date: '2020-01-01', taskId: null, workTime: 15, isSudden: true,
+        stockTracking: 'ledger', workers: ['担当'], replacedParts: [{ name: p.name, model: p.model, unit: p.unit, price: 1100, count: 4 }] };
+    const move = { id: 'mx', partName: p.name, partModel: p.model, unit: p.unit, date: h.date,
+        type: 'out', quantity: 4, delta: -4, before: 14, after: 10, source: 'maintenance', sourceId: h.id };
+    const o = { id: 'po-0001', name: p.name, model: p.model, unit: p.unit, date: '2020-01-01',
+        dueDate: '2020-01-20', received: 0, quantity: 4, supplier: p.supplier };
+    const data = {
+        partsMaster: [p,
+            { ...p, name: 'カップリング', model: 'AC-307', stock: 1, minStock: 5, shelf: 'B-2', targetStock: 15,
+                supplier: '北風部品工業株式会社', supplierContactId: 'a' },
+            { ...p, name: '潤滑オイル', model: 'H-902', unit: 'g', stock: 560, minStock: 900, shelf: 'A-10', price: 3.5, priceRaw: '3.5' },
+            { ...p, name: 'パッキン', model: 'EL-119', stock: 6, minStock: 0, shelf: 'A-2', price: null, priceRaw: '' },
+            { ...p, name: 'ガイドローラー', model: 'GR-640', stock: 0, minStock: 2, shelf: '' },
+            { ...p, name: '六角ナット', model: 'M6', stock: 96, minStock: 20, price: 3, priceRaw: '3', shelf: 'C-5' },
+            { ...p, name: 'Oリング', model: 'P30', stock: -2, minStock: 0, shelf: 'C-9', price: 35, priceRaw: '35' }],
+        partSuppliers: [{ id: 'a', name: '北風部品工業株式会社', contact: '試験 太郎', phone: '03-0000-1234' }],
+        partOrders: [{ ...o, id: 'po-t1', name: 'カップリング', model: 'AC-307', quantity: 6, received: 1,
+            supplier: '北風部品工業株式会社', phone: '03-0000-1234' }, { ...o, dueDate: '' }],
+        history: [h], partStockMovements: [move]
+    };
+    await fixture.seed(data);
+    return { ...fixture, data, p, h, move, o };
+}
+
+function inventoryExcelFixture(rows) {
+    const text = value => String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+    const xml = rows.map((row, i) => '<row r="' + (i + 1) + '">' + row.map((value, j) =>
+        '<c r="' + String.fromCharCode(65 + j) + (i + 1) + '" t="inlineStr"><is><t>' + text(value) +
+        '</t></is></c>').join('') + '</row>').join('');
+    return makeWorkbookFixture({
+        'xl/workbook.xml': '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>',
+        'xl/worksheets/sheet1.xml': '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>' + xml + '</sheetData></worksheet>'
+    });
+}
+
+async function readInventoryExport(run, downloadDir, prefix) {
+    const filename = await until(() => fs.readdirSync(downloadDir).find(name => name.startsWith(prefix + '_') && name.endsWith('.xlsx')),
+        'download ' + prefix, 8000);
+    const bytes = fs.readFileSync(path.join(downloadDir, filename)).toString('base64');
+    const rows = await run(async encoded => {
+        const bytes = Uint8Array.from(atob(encoded), c => c.charCodeAt(0));
+        return (await app.parseHistoryImportWorkbook(bytes.buffer)).workbookSheets[0].rows;
+    }, bytes);
+    return { rows, bytes };
+}
+
+test('inventory workbench: a deleted card cannot lend stock to an old report, even after undo and re-entry', async t => {
+    const { run, seed, p, h, move } = await openPartsInventoryFixture(t);
+    const setup = { partsMaster: [p], partOrders: [], partSuppliers: [], history: [h], partStockMovements: [move] };
+    for (const undoFirst of [false, true]) {
+        await seed(setup);
+        const result = await run(async undoFirst => {
+            const d = store.activeData, p = d.partsMaster[0];
+            window.confirm = () => true;
+            let undo;
+            app.showHistoryDeleteUndoNotice = (_, action) => { undo = action; };
+            if (undoFirst) await app.deleteHistoryEntry('hx');
+            await store.runAtomicSaveBatch(() => store.hardDeletePart(p.name, p.model));
+            await store.runAtomicSaveBatch(() => store.updatePartMaster(p.name, p.model, { unit: '個', stock: 12 }));
+            if (undoFirst) await undo();
+            const copy = d.history[0];
+            const reversible = app.getHistoryStockReversalParts([copy], d, true);
+            await app.deleteHistoryEntry('hx');
+            return [reversible.length, d.partsMaster[0].stock, store.getPartStockMovements(p.name, p.model).map(m => m.delta),
+                d.history.length, d.partStockMovements[0].detachedPart, !!d.partsMaster[0].stockCardId];
+        }, undoFirst);
+        assert.deepEqual(result, [0, 12, [12], 0, true, true]);
+    }
+});
+
+test('inventory workbench: part edits preserve other changes, reject collisions and explicitly repair unreadable stock', async t => {
+    const { run, seed, p } = await openPartsInventoryFixture(t);
+    const setup = { partsMaster: [p], partOrders: [], partSuppliers: [] };
+    await seed(setup);
+    const edits = await run(async () => {
+        const first = () => store.activeData.partsMaster[0];
+        const p = first();
+        const alerts = [];
+        app.showEditSaveError = error => alerts.push(error.message);
+        app.openPartMasterModal(p.name, p.model);
+        await store.runAtomicSaveBatch(() => store.updatePartMaster(p.name, p.model, {
+            price: 2500, priceRaw: '2500', supplier: '新商会', shelf: 'A-5'
+        }));
+        document.getElementById('pm-stock').value = 8;
+        await app.saveModalData('part-master');
+        const saved = [first().stock, first().supplier, first().shelf, first().price];
+        app.openPartMasterModal(p.name, p.model);
+        document.getElementById('pm-shelf').value = 'D-4';
+        await store.runAtomicSaveBatch(() => store.updatePartMaster(p.name, p.model, { shelf: 'A-9' }));
+        await app.saveModalData('part-master');
+        return [saved, first().shelf, alerts.some(message => message.includes('棚番')), store.activeData.partStockMovements.length];
+    });
+    assert.deepEqual(edits, [[8, '新商会', 'A-5', 2500], 'A-9', true, 1]);
+    await seed({ ...setup, partsMaster: [{ ...p, stock: '不明', minStock: '２，０００' }] });
+    const fixed = await run(async () => {
+        const d = store.activeData, p = d.partsMaster[0];
+        const count = store.getLowStockParts().length;
+        app.openPartMasterModal(p.name, p.model);
+        const field = document.getElementById('pm-stock'), form = document.getElementById('part-master-form');
+        const original = field.value;
+        field.value = '13';
+        field.dispatchEvent(new Event('input'));
+        const beforeCheck = form.checkValidity();
+        document.getElementById('pm-stock-repair').checked = true;
+        await app.saveModalData('part-master');
+        const move = store.activeData.partStockMovements[0];
+        return [count, original, beforeCheck, d.partsMaster[0].stock, d.partsMaster[0].minStock, move.source,
+            move.before, move.after, MaintenanceStore.partStockTotalsForDay([move], move.date, '個')[0].in];
+    });
+    assert.deepEqual(fixed, [0, '', false, 13, 2000, 'stock-repair', null, 13, 0]);
+});
+
+test('inventory workbench: replenishment after a partial receipt, stale proposals, quick receipts, search and reversal', async t => {
+    const { run, seed, p, o } = await openPartsInventoryFixture(t);
+    const results = await run(async () => {
+        app.switchView('analysis');
+        await app.renderAnalysis();
+        document.getElementById('btn-part-inventory').click();
+        const d = document.getElementById('part-inventory'), $ = selector => d.querySelector(selector);
+        const q = $('[name=query]');
+        const search = s => { q.value = s; q.oninput(); };
+        const summary = $('.pi-summary').textContent;
+        const shelves = [...d.querySelectorAll('.pi-shelf')].map(c => c.textContent);
+        search('北風 0300001234');
+        const visible = d.querySelectorAll('tbody tr').length;
+        $('.pi-action button').click();
+        const form = document.getElementById('part-stock-entry-form'), input = form.elements;
+        const pick = input.namedItem('order'), qty = input.namedItem('quantity');
+        const validWithoutOrder = form.checkValidity();
+        pick.value = '0';
+        pick.onchange();
+        form.querySelector('.pi-note button').click();
+        const rest = qty.value;
+        qty.value = '2';
+        qty.oninput();
+        const preview = form.querySelector('.pi-balance').textContent;
+        input.namedItem('worker').value = '棚担当';
+        await form.onsubmit(new Event('submit', { cancelable: true }));
+        const dept = store.activeData;
+        const log = dept.partStockMovements.at(-1);
+        await new Promise(resolve => setTimeout(resolve, 50));
+        search('Ｈ－９０２');
+        $('.pi-action button').click();
+        const out = document.getElementById('part-stock-entry-form');
+        const grams = out.elements.namedItem('quantity');
+        out.querySelector('.pi-stepper button:last-child').click();
+        const step = grams.value;
+        grams.value = '561';
+        grams.oninput();
+        const over = out.checkValidity();
+        grams.value = '１．５';
+        grams.oninput();
+        out.elements.namedItem('memo').value = '補充用';
+        await out.onsubmit(new Event('submit', { cancelable: true }));
+        const after = dept.partsMaster[2].stock;
+        $('.pi-action button:last-child').click();
+        const total = $('.pi-summary').textContent;
+        $('.pi-action button').click();
+        await document.querySelector('#part-inventory-review .pi-danger-btn').onclick();
+        const reversed = $('.pi-summary').textContent;
+        $('[data-inventory-view="list"]').click();
+        return [summary, shelves, visible, validWithoutOrder, rest, preview, dept.partsMaster[1].stock,
+            dept.partOrders[0].received, log.worker, log.source, log.sourceId, step, over, after, total,
+            dept.partsMaster[2].stock, reversed.includes('出庫 1.5'), q.value];
+    });
+    assert.match(results[0], /在庫金額 ¥14,348/);
+    assert.deepEqual(results.slice(1, 5), [['A-1', 'A-2', 'A-10', 'B-2', 'C-5', 'C-9', '未設定'], 1, false, '5']);
+    assert.match(results[5], /1 個 → 3 個.*発注残 3 個/);
+    assert.deepEqual(results.slice(6, 14), [3, 3, '棚担当', 'part-order', 'po-t1', '2', false, 558.5]);
+    assert.match(results[14], /出庫 1.5 g/);
+    assert.deepEqual(results.slice(15), [560, false, 'Ｈ－９０２']);
+    await run(() => document.getElementById('part-inventory').close());
+    await seed({ partsMaster: [{ ...p, targetStock: 30 }], partOrders: [{ ...o, received: 9, quantity: 10 }] });
+    const placement = await run(async () => {
+        const summary = app.getPartOrderSummary(store.getLowStockParts(), app.getLocalDateString());
+        app.openPartInventory();
+        const d = document.getElementById('part-inventory');
+        d.querySelector('.pi-order').click();
+        const form = document.querySelector('#part-order-dialog form');
+        const amount = form.querySelector('[name=quantity]').value;
+        form.querySelector('[type=checkbox]').checked = true;
+        await store.runAtomicSaveBatch(() => store.adjustStock('主軸ベアリング', 'B-6307', 1));
+        await form.onsubmit(new Event('submit', { cancelable: true }));
+        const stale = form.closest('dialog').open;
+        return [summary.short.length, amount, stale, store.activeData.partOrders.length, store.activeData.partsMaster[0].stock];
+    });
+    assert.deepEqual(placement, [1, '19', true, 1, 11]);
+});
+
+test('inventory workbench: stocktake Excel round trip, reordered rows, blank, zero, draft conflicts and batch cancellation', async t => {
+    const { run, downloadDir } = await openPartsInventoryFixture(t);
+    await run(async () => {
+        app.openPartInventory('count');
+        const d = document.getElementById('part-inventory');
+        const actual = d.querySelectorAll('[name=actual]');
+        actual[0].value = '0'; actual[0].oninput();
+        actual[2].value = '５６０．２５'; actual[2].oninput();
+        await d.querySelector('.pi-excel .pi-button').onclick();
+        window.confirm = () => true;
+        d.querySelector('.pi-count-tools button:not(.pi-quiet)').click();
+    });
+    const { rows, bytes } = await readInventoryExport(run, downloadDir, '棚卸表');
+    const [header, bearing, gasket, oil] = rows;
+    assert.equal(rows.length, 8);
+    assert.equal(header[5], '実棚数');
+    assert.equal(header.at(-1), '棚卸照合');
+    assert.deepEqual([bearing[5], gasket[5] ?? '', oil[5]], ['0', '', '560.25']);
+    const modified = (row, i, value) => row.map((cell, index) => index === i ? value : cell);
+    const table = (...data) => inventoryExcelFixture([header, ...data]);
+    const checks = await run(async files => {
+        const d = document.getElementById('part-inventory');
+        const file = b => new File([Uint8Array.from(atob(b), c => c.charCodeAt(0))], '棚卸表.xlsx');
+        const read = async b => {
+            const input = document.getElementById('pi-stocktake-file'), dt = new DataTransfer();
+            dt.items.add(file(b)); input.files = dt.files;
+            await input.onchange();
+            return [d.querySelector('.pi-info').textContent, [...d.querySelectorAll('[name=actual]')].filter(v => v.value).length];
+        };
+        const catalog = await app.readPartsCatalog(file(files[0]), { previewSheets: true });
+        const status = [!!catalog.sheets[0].skipped];
+        for (const b of files) status.push(await read(b));
+        return status;
+    }, [bytes, table(bearing, bearing), table(modified(oil, 5, '0.4')), table(modified(gasket, 5, '15'), modified(bearing, 0, '別の棚')),
+        table(modified(gasket, 5, '1,2')), table(gasket), table(oil, gasket, bearing)]);
+    assert.equal(checks[0], true);
+    for (const [i, s] of ['2件を読み込', '重複', '入力中', '一致しません', '0以上', '入力がありません', '2件を読み込'].entries()) {
+        assert.ok(checks[i + 1][0].includes(s), JSON.stringify(checks));
+        assert.equal(checks[i + 1][1], 2);
+    }
+    const outcome = await run(async () => {
+        const d = document.getElementById('part-inventory'), $ = sel => d.querySelector(sel);
+        const q = $('[name=query]');
+        q.value = 'Ｈ－９０２'; q.oninput();
+        const selected = $('.pi-count-tools span').textContent;
+        $('.pi-count-tools .pi-primary').click();
+        const r = document.getElementById('part-inventory-review');
+        const changes = r.querySelectorAll('.pi-review-lines > div').length;
+        r.querySelector('[name=worker]').value = '棚担当';
+        r.querySelector('[name=memo]').value = '月末棚卸';
+        await r.querySelector('.pi-primary').onclick();
+        const stock = () => store.activeData.partsMaster.slice(0, 4).map(p => p.stock);
+        const after = stock();
+        const order = store.activeData.partOrders[1].received;
+        $('[data-inventory-view=log]').click();
+        const entries = [...d.querySelectorAll('tbody tr')].filter(row => row.textContent.includes('月末棚卸')).length;
+        await $('.pi-excel .pi-button').onclick();
+        await new Promise(resolve => setTimeout(resolve, 40));
+        $('.pi-action button').click();
+        await document.querySelector('#part-inventory-review .pi-danger-btn').onclick();
+        return [selected, changes, after, order, entries, stock(), store.activeData.partStockMovements.filter(m => m.voidedBy).length];
+    });
+    assert.match(outcome[0], /対象外に入力 1件/);
+    assert.deepEqual(outcome.slice(1), [2, [0, 1, 560.25, 6], 0, 2, [10, 1, 560, 6], 2]);
+    const log = await readInventoryExport(run, downloadDir, '入出庫履歴');
+    assert.equal(log.rows.length, 4);
+    assert.equal(log.rows.filter(r => r[1] === '棚卸' && !r[5] && !r[6] && r[10] === '棚担当').length, 2);
+    const result = await run(async bytes => {
+        const input = document.getElementById('pi-stocktake-file'), dt = new DataTransfer();
+        dt.items.add(new File([Uint8Array.from(atob(bytes), c => c.charCodeAt(0))], '古い棚卸表.xlsx'));
+        document.querySelector('[data-inventory-view=count]').click();
+        input.files = dt.files;
+        await input.onchange();
+        return document.querySelector('#part-inventory .pi-info').textContent;
+    }, bytes);
+    assert.match(result, /一致しません/);
+});
+
+test('inventory workbench: mobile layout, cross-page Enter key, hidden drafts and an intervening delivery', async t => {
+    const { page, run, seed, p, o } = await openPartsInventoryFixture(t);
+    await seed({ partOrders: [o], partsMaster: [p, ...Array.from({ length: 102 }, (_, i) =>
+        ({ ...p, name: '端子', model: String(i + 1), shelf: 'A-' + (i + 2) }))] });
+    await page.send('Emulation.setDeviceMetricsOverride', { width: 360, height: 720, deviceScaleFactor: 1, mobile: true });
+    const checks = await run(async () => {
+        app.switchView('analysis');
+        await app.renderAnalysis();
+        const menu = document.querySelector('#part-workspace-header .pi-menu');
+        const fits = () => menu.scrollWidth <= menu.clientWidth + 1 && document.getElementById('analysis-filter-line').offsetWidth > 110;
+        app.openPartInventory('count');
+        const d = document.getElementById('part-inventory'), $ = sel => d.querySelector(sel);
+        const input = pos => d.querySelectorAll('[name=actual]')[pos];
+        const type = (pos, value) => { const field = input(pos); field.value = value; field.oninput(); };
+        type(0, '11');
+        type(49, '9');
+        input(49).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+        const moved = [$('.pi-pages span').textContent, document.activeElement.getAttribute('aria-label')];
+        const fit = [fits(), $('.pi-body').scrollWidth <= $('.pi-body').clientWidth + 1,
+            $('.pi-foot').scrollWidth <= $('.pi-foot').clientWidth + 1];
+        type(0, '8');
+        $('.pi-count-tools .pi-primary').click();
+        const r = document.getElementById('part-inventory-review');
+        const submit = r.querySelector('.pi-primary');
+        const guard = submit.disabled;
+        r.querySelector('[name=confirmPending]').click();
+        await store.runAtomicSaveBatch(() => store.adjustStock('主軸ベアリング', 'B-6307', 2));
+        await submit.onclick();
+        const stale = [r.open, r.querySelector('.pi-info').textContent.includes('変わりました'), store.activeData.partStockMovements.length];
+        r.querySelector('.pi-head button').click();
+        await new Promise(resolve => setTimeout(resolve, 80));
+        $('.pi-count-tools .pi-quiet').click();
+        const preserved = [input(0).value, input(49).value, input(0).getAttribute('aria-invalid'), $('.pi-count-tools .pi-primary').disabled];
+        type(0, '12');
+        $('.pi-count-tools .pi-primary').click();
+        await document.querySelector('#part-inventory-review .pi-primary').onclick();
+        const data = store.activeData;
+        return [moved, fit, guard, stale, preserved, data.partsMaster.slice(49, 51).map(p => p.stock),
+            data.partsMaster[0].stock, data.partStockMovements.filter(m => m.source === 'stocktake').length];
+    });
+    assert.deepEqual(checks, [['2 / 3', '端子 [50]の実棚数（個）'], [true, true, true], true, [true, true, 1],
+        ['11', '9', 'true', true], [9, 8], 12, 3]);
+});
+
+test('inventory workbench: workbook units follow the card labels and cannot mix per-piece and gram prices', async t => {
+    const { run } = await openPartsInventoryFixture(t);
+    const book = rows => inventoryExcelFixture([['部品名','型番','単位','現在庫','単価','移動区分'], ...rows]);
+    const response = await run(async (file1, file2) => {
+        const read = b => app.readPartsCatalog(new File([Uint8Array.from(atob(b), c => c.charCodeAt(0))], '部品.xlsx'));
+        const a = await read(file1);
+        let error = '';
+        try { await read(file2); } catch (e) { error = e.message; }
+        return [a.parts.map(r => [r.name, r.unit, r.stock, r.price]), error];
+    }, book([['端子','AA','個 (pcs)','１０','20'],['油','BB','g (グラム)','100','1.2'],['油','BB','kg','0.1','1200']]),
+    book([['部品','AA','個','10',''],['部品','AA','g','','3']]));
+    assert.deepEqual(response[0], [['端子','個',10,20], ['油','g',100,1.2]]);
+    assert.match(response[1], /管理単位が一致しません/);
+});
+
+test('inventory workbench: place from a shortage and correct exactly the selected delivery without changing the second receipt', async t => {
+    const { run, seed, p, downloadDir } = await openPartsInventoryFixture(t);
+    await seed({ partsMaster: [{ ...p, stock: 1, targetStock: 9 }], partOrders: [] });
+    const state = await run(async () => {
+        app.openPartInventory();
+        const d = document.getElementById('part-inventory');
+        const submit = form => form.onsubmit(new Event('submit', { cancelable: true }));
+        const closed = dialog => dialog.open && new Promise(resolve => dialog.addEventListener('close', () => resolve(), { once: true }));
+        d.querySelector('.pi-order').click();
+        const place = document.querySelector('#part-order-dialog form');
+        const qty = place.querySelector('[name=quantity]').value;
+        await submit(place);
+        const data = store.activeData;
+        const placed = [qty, data.partOrders[0].quantity, data.partsMaster[0].stock, d.querySelector('.pi-pill').textContent];
+        for (const n of [2, 4]) {
+            d.querySelector('.pi-action button').click();
+            const form = document.getElementById('part-stock-entry-form');
+            const destination = form.elements.namedItem('order');
+            destination.value = '0'; destination.onchange();
+            form.elements.namedItem('quantity').value = String(n);
+            const done = closed(form.closest('dialog'));
+            await submit(form);
+            if (form.closest('dialog')?.open) throw Error(form.closest('dialog').innerText);
+            await done;
+        }
+        d.querySelector('[data-inventory-view="log"]').click();
+        const actions = d.querySelectorAll('.pi-action button');
+        actions[1].click();
+        const correct = document.querySelector('#part-order-dialog form');
+        const receiptId = correct.querySelector('[name=receiptId]').value;
+        const change = correct.querySelector('[name=quantity]');
+        const original = change.value;
+        change.value = '1';
+        change.oninput();
+        await submit(correct);
+        const summary = d.querySelector('.pi-summary').textContent;
+        const [first, second, correction] = data.partStockMovements;
+        await d.querySelector('.pi-excel .pi-button').onclick();
+        d.querySelector('[data-inventory-view=list]').click();
+        await d.querySelector('.pi-excel .pi-button').onclick();
+        return [placed, actions.length, receiptId === first.id, original, first.correctedQuantity, second.quantity,
+            second.correctedQuantity ?? null, correction.receiptId === first.id, data.partOrders[0].received, data.partsMaster[0].stock, summary];
+    });
+    assert.deepEqual(state.slice(0, 10), [['8', 8, 1, '入荷待ち'], 2, true, '2', 1, 4, null, true, 5, 6]);
+    assert.match(state[10], /入庫 5 個/);
+    const log = await readInventoryExport(run, downloadDir, '入出庫履歴');
+    assert.deepEqual(log.rows.filter(r => r[1] === '入庫').map(r => r[5]), ['4', '1']);
+    assert.equal(log.rows[1][1], '帳簿調整');
+    const list = await readInventoryExport(run, downloadDir, '在庫一覧');
+    assert.deepEqual(list.rows[1].slice(4, 10), ['6', '8', '9', '3', '9', '0']);
+});
+
+test('inventory workbench: full JSON and browser reload preserve counts, linked orders, memo and safe undo', async t => {
+    const { run, page } = await openPartsInventoryFixture(t);
+    const before = await run(async () => {
+        const departmentId = store.data.currentDepartmentId;
+        const ref = i => {
+            const { key, revision } = store.getPartInventory().rows[i];
+            return { key, revision };
+        };
+        const day = MaintenanceStore.toLocalDateString();
+        const change = (i, direction, quantity, orderId) => store.savePartStockEntry({
+            ...ref(i), departmentId, date: day, direction, quantity, orderId, worker: '棚担当', memo: '動作確認'
+        });
+        await change(0, 'in', 2, 'po-0001');
+        const id = await change(2, 'out', 0.75);
+        await store.reversePartInventory({ id, departmentId, revision: store.getInventoryReversal(id).revision });
+        await store.savePartStocktake({ departmentId, entries: [{ ...ref(2), actual: 0 }, { ...ref(3), actual: 6 }], memo: '棚卸確認' });
+        const last = store.activeData.partStockMovements.at(-1);
+        const backup = store.exportAsJSON({ optimizeImages: true, mode: 'complete' });
+        await change(3, 'in', 2);
+        app.getImportPreviewInfo(backup, 'latest.json');
+        const ok = await store.importFromJSON(backup, { throwOnError: true });
+        return [ok, store.activeData.partsMaster[3].stock, last.id, day];
+    });
+    assert.deepEqual(before.slice(0, 2), [true, 6]);
+    await reloadApp(page, 'saved stocktake reload');
+    const restored = await run(async (id, day) => {
+        const dept = store.activeData, d = store.data.currentDepartmentId;
+        const read = () => store.getPartInventory().rows.map(r => r.stock).slice(0, 4);
+        const recorded = read();
+        const inventory = store.getPartInventory();
+        const actual = dept.partStockMovements.find(m => m.source === 'part-order');
+        const totals = MaintenanceStore.partStockTotalsForDay(dept.partStockMovements, day, '個');
+        const reversal = store.getInventoryReversal(id);
+        await store.reversePartInventory({ id, departmentId: d, revision: reversal.revision });
+        return [recorded, inventory.rows[2].countedOn === day, actual.worker, actual.memo,
+            inventory.rows[0].incoming, totals[0].in, totals[0].out, read(), reversal.lines.length];
+    }, before[2], before[3]);
+    assert.deepEqual(restored, [[12, 1, 0, 6], true, '棚担当', '動作確認', 2, 2, 0, [12, 1, 560, 6], 2]);
+    await reloadApp(page, 'reversed stocktake reload');
+    assert.deepEqual(await run(() => [store.activeData.partsMaster[2].stock,
+        store.activeData.partStockMovements.filter(m => m.voidedBy).length]), [560, 3]);
+});
+
+test('inventory workbench: the offline shell can receive, count, export and read its own shelf workbook', async t => {
+    const { page, run, downloadDir } = await openPartsInventoryFixture(t);
+    await page.waitFor('Boolean(navigator.serviceWorker?.controller)', 'offline inventory service worker control');
+    await page.evaluate('navigator.serviceWorker.ready.then(() => true)');
+    await page.send('Network.enable');
+    await page.send('Network.emulateNetworkConditions', { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 });
+    try {
+        await reloadApp(page, 'offline inventory reload');
+        const result = await run(async () => {
+            app.switchView('analysis');
+            await app.renderAnalysis();
+            const style = [...document.styleSheets].find(s => s.href?.includes('part-inventory.css'));
+            document.querySelector('[data-stock-action=manual]').click();
+            const f = document.getElementById('part-stock-entry-form');
+            f.elements.namedItem('order').value = '0';
+            await f.onsubmit(new Event('submit', { cancelable: true }));
+            app.openPartInventory('count');
+            const d = document.getElementById('part-inventory');
+            const field = d.querySelectorAll('[name=actual]')[1];
+            field.value = '3';
+            field.oninput();
+            await d.querySelector('.pi-excel .pi-button').onclick();
+            return [navigator.onLine, !!style?.cssRules.length, store.activeData.partsMaster[0].stock, store.activeData.partOrders[1].received];
+        });
+        assert.deepEqual(result, [false, true, 11, 1]);
+        const { bytes, rows } = await readInventoryExport(run, downloadDir, '棚卸表');
+        assert.equal(rows[1][4], '11');
+        assert.equal(rows[2][5], '3');
+        const imported = await run(async b => {
+            const file = new File([Uint8Array.from(atob(b), c => c.charCodeAt(0))], '棚卸表.xlsx');
+            const imported = await app.readPartStocktake(file, store.data.currentDepartmentId, new Map());
+            const [entry] = imported.values();
+            return [imported.size, entry.name, entry.actual];
+        }, bytes);
+        assert.deepEqual(imported, [1, 'パッキン', 3]);
+    } finally {
+        await page.send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+    }
+});
+
+test('inventory workbench: a stale tab can resume a paused stocktake after refresh without overwriting another delivery', async t => {
+    const harness = await launchHarness();
+    t.after(() => harness.close());
+    const { page } = harness;
+    await page.evaluate(`store.runAtomicSaveBatch(() => {
+        store.updatePartMaster('軸受', '１', { shelf: 'A-1', stock: 10, unit: '個' });
+        store.updatePartMaster('オイル', '２', { shelf: 'A-2', stock: 550, unit: 'g' });
+    })`);
+    const other = await harness.newPage();
+    const run = (fn, ...args) => other.evaluate('(' + fn.toString() + ')(...' + JSON.stringify(args) + ')');
+    try {
+        await run(() => {
+            app.openPartInventory('count');
+            const fields = document.querySelectorAll('#part-inventory [name=actual]');
+            fields[0].value = '3'; fields[0].oninput();
+            fields[1].value = '０'; fields[1].oninput();
+            document.querySelector('.pi-count-tools .pi-primary').click();
+        });
+        await page.evaluate(`(async () => {
+            const row = store.getPartInventory().rows[0];
+            await store.savePartStockEntry({ departmentId: store.data.currentDepartmentId, key: row.key,
+                revision: row.revision, quantity: 2, direction: 'in', date: app.getLocalDateString() });
+        })()`);
+        const blocked = await run(async () => {
+            const review = document.getElementById('part-inventory-review');
+            await review.querySelector('.pi-primary').onclick();
+            const message = review.querySelector('.pi-info').textContent;
+            const closing = new Promise(resolve => review.addEventListener('close', () => resolve(), { once: true }));
+            review.querySelector('.pi-head button').click();
+            await closing;
+            const inventory = document.getElementById('part-inventory');
+            inventory.querySelector('.pi-excel .pi-quiet').click();
+            return [message.includes('別のタブ'), inventory.open, store.activeData.partsMaster[0].stock];
+        });
+        assert.deepEqual(blocked, [true, false, 10]);
+        await reloadApp(other, 'inventory conflict reload');
+        const resumed = await run(async () => {
+            app.openPartInventory();
+            const d = document.getElementById('part-inventory');
+            const fields = d.querySelectorAll('[name=actual]');
+            const state = [fields[0].value, fields[0].getAttribute('aria-invalid'), fields[1].value,
+                fields[1].getAttribute('aria-invalid'), d.querySelector('.pi-count-tools .pi-primary').disabled,
+                d.querySelector('.pi-info').textContent.includes('復元')];
+            d.querySelector('.pi-count-tools .pi-quiet').click();
+            fields[0].value = '12'; fields[0].oninput();
+            d.querySelector('.pi-count-tools .pi-primary').click();
+            await document.querySelector('#part-inventory-review .pi-primary').onclick();
+            return [state, store.activeData.partsMaster.map(p => p.stock), store.activeData.partStockMovements.map(m => m.source)];
+        });
+        assert.deepEqual(resumed, [['3', 'true', '０', 'false', true, true], [12, 0], ['manual', 'manual', 'quick-stock', 'stocktake', 'stocktake']]);
+        await reloadApp(other, 'completed draft gone');
+        assert.deepEqual(await run(() => {
+            app.openPartInventory('count');
+            return [...document.querySelectorAll('#part-inventory [name=actual]')].map(v => v.value);
+        }), ['', '']);
+    } finally { await other.close(); }
+});
+
+test('inventory workbench: old quantity-only movements keep the unit and worker when viewed, exported and returned', async t => {
+    const { run, seed, p, h, move, downloadDir } = await openPartsInventoryFixture(t);
+    const legacy = { ...move, quantity: 4.5, before: 14.5 };
+    delete legacy.delta;
+    delete legacy.unit;
+    await seed({ partsMaster: [{ ...p, unit: 'g' }], partOrders: [], partStockMovements: [legacy],
+        history: [{ ...h, workers: ['担当甲', '担当乙'], replacedParts: [{ ...h.replacedParts[0], unit: 'g', count: 4.5 }] }] });
+    const result = await run(async () => {
+        app.openPartInventory('log');
+        const d = document.querySelector('#part-inventory');
+        const q = d.querySelector('[name=query]');
+        q.value = '担当乙'; q.oninput();
+        const summary = d.querySelector('.pi-summary').textContent;
+        await d.querySelector('.pi-excel .pi-button').onclick();
+        d.close();
+        window.confirm = () => true;
+        await app.deleteHistoryEntry('hx');
+        return [summary, store.activeData.partsMaster[0].stock, store.activeData.partStockMovements.at(-1).delta];
+    });
+    assert.match(result[0], /出庫 4.5 g/);
+    assert.deepEqual(result.slice(1), [14.5, 4.5]);
+    const { rows } = await readInventoryExport(run, downloadDir, '入出庫履歴');
+    assert.equal(rows.length, 2);
+    assert.deepEqual(rows[1].slice(4, 11), ['g', '', '4.5', '-4.5', '14.5', '10', '担当甲、担当乙']);
+});
+
+test('inventory workbench: paused counts stay in their own department and a failed temporary write keeps the inputs visible', async t => {
+    const { run } = await openPartsInventoryFixture(t);
+    const result = await run(async () => {
+        const home = store.data.currentDepartmentId;
+        const other = 'inventory_other';
+        store.data.departments.push({ id: other, name: '別部署' });
+        store.data.deptData[other] = structuredClone(store.activeData);
+        const open = () => { app.openPartInventory('count'); return document.getElementById('part-inventory'); };
+        const close = async (d, selector) => {
+            const done = new Promise(resolve => d.addEventListener('close', () => resolve(), { once: true }));
+            d.querySelector(selector).click();
+            if (d.open) throw Error(d.querySelector('.pi-info').textContent || '未保存');
+            await done;
+        };
+        const d = open();
+        const field = d.querySelector('[name=actual]');
+        field.value = '11'; field.oninput();
+        const set = Storage.prototype.setItem;
+        Storage.prototype.setItem = function (key, value) {
+            if (this === sessionStorage) throw new DOMException('No room', 'QuotaExceededError');
+            return set.call(this, key, value);
+        };
+        d.querySelector('.pi-excel .pi-quiet').click();
+        const failed = [d.open, field.value, d.querySelector('.pi-info').textContent.includes('一時保存できません')];
+        Storage.prototype.setItem = set;
+        await close(d, '.pi-excel .pi-quiet');
+        store.data.currentDepartmentId = other;
+        const separate = open();
+        const foreign = separate.querySelector('[name=actual]').value;
+        await close(separate, '.pi-head button');
+        store.data.currentDepartmentId = home;
+        const own = open();
+        const ownValue = own.querySelector('[name=actual]').value;
+        window.confirm = () => true;
+        await close(own, '.pi-head button');
+        const cleared = open().querySelector('[name=actual]').value;
+        return [failed, foreign, ownValue, cleared, store.activeData.partsMaster[0].stock, store.activeData.partStockMovements.length];
+    });
+    assert.deepEqual(result, [[true, '11', true], '', '11', '', 10, 1]);
+});

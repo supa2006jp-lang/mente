@@ -1,0 +1,271 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const path = require('node:path');
+const source = fs.readFileSync(path.join(__dirname, '..', 'store.js'), 'utf8').split('// Global instance')[0];
+const Store = vm.runInNewContext(source + '\nMaintenanceStore', { structuredClone, console });
+const today = Store.toLocalDateString();
+const base = { name: '軸受', model: 'T-1', unit: '個', stock: 10, minStock: 5, shelf: 'B-1' };
+const oil = { name: '潤滑油', model: 'G', unit: 'g', stock: 1.25, shelf: 'A-10' };
+const order = { name: base.name, model: base.model, unit: base.unit, id: 'po-1', quantity: 5, received: 1, date: '2020-01-01' };
+
+function ledger(data = {}) {
+    const store = Object.create(Store.prototype);
+    const dept = { partsMaster: [base, oil], partStockMovements: [], partOrders: [], history: [], ...data };
+    store.data = { currentDepartmentId: 'a', deptData: { a: structuredClone(dept) } };
+    store._saveQueue = [];
+    store.save = async () => {};
+    store.snapshot = () => JSON.stringify(store.activeData);
+    store.row = (i = 0) => store.getPartInventory().rows[i];
+    store.entry = (i, actual) => {
+        const { name, key, revision } = store.row(i);
+        return { name, key, revision, actual };
+    };
+    store.adjust = (params, index = 0) => store.savePartStockEntry({ departmentId: 'a', direction: 'in', date: today,
+        ...store.entry(index), ...params });
+    store.check = (entries, extra = {}) => store.savePartStocktake({ departmentId: 'a', entries, ...extra });
+    store.reverse = id => store.reversePartInventory({ departmentId: 'a', id, revision: store.getInventoryReversal(id).revision });
+    return store;
+}
+
+test('inventory: blanks are not zero, malformed quantities are rejected, Japanese entry and exact decimal arithmetic work', async () => {
+    const s = ledger(), before = s.snapshot();
+    for (const value of ['', ' ', null, -1, '1,0', '3個', true, 'Infinity', '1e999', '9999999999999999', NaN]) {
+        assert.equal(Store.inventoryNumber(value), null);
+        await assert.rejects(s.check([s.entry(0, value)]));
+        await assert.rejects(s.adjust({ quantity: value }));
+    }
+    assert.equal(before, s.snapshot());
+    await s.adjust({ quantity: '１，２５０．４', memo: ' 給油所 ', worker: ' 乙 ' }, 1);
+    assert.equal(s.row(1).stock, 1251.65);
+    await s.adjust({ direction: 'out', quantity: '0.65' }, 1);
+    assert.equal(s.row(1).stock, 1251);
+    const [m] = s.activeData.partStockMovements;
+    assert.equal(m.worker, '乙');
+    assert.equal(m.memo, '給油所');
+    assert.equal(m.unit, 'g');
+    await assert.rejects(s.adjust({ quantity: 11, direction: 'out' }), /現在庫/);
+    await assert.rejects(s.adjust({ quantity: 1, date: '2023-02-29' }), /日/);
+    await assert.rejects(s.adjust({ quantity: 1, date: '2999-01-01' }), /日/);
+    await assert.rejects(s.adjust({ quantity: 1, departmentId: 'b' }), /部署/);
+    assert.equal(s.activeData.partStockMovements.length, 2);
+});
+
+test('inventory: stocktake includes zero and unchanged items, records audit separately and reverts the entire batch', async () => {
+    const s = ledger();
+    const entries = [s.entry(0, '０'), s.entry(1, '1.25')];
+    const receipt = await s.check(entries, { worker: 'テスト', memo: '定期棚卸' });
+    assert.equal(receipt.checked, 2);
+    assert.equal(receipt.changed, 1);
+    assert.equal(s.row().countedOn, today);
+    assert.equal(s.row().stock, 0);
+    assert.equal(s.row(1).stock, 1.25);
+    assert.equal(s.row(1).lastMove.delta, 0);
+    assert.equal(s.row(1).lastMove.reason, '棚卸確認（差異なし）');
+    const totals = () => Store.partStockTotalsForDay(s.activeData.partStockMovements, today, '個')[0];
+    assert.equal(totals().out, 0);
+    const id = s.row(1).lastMove.id;
+    assert.equal(await s.reverse(id), 2);
+    assert.equal(s.row().stock, 10);
+    assert.equal(s.row().countedOn, undefined);
+    assert.equal(totals().in, 0);
+    assert.equal(s.activeData.partStockMovements.length, 4);
+    assert.throws(() => s.getInventoryReversal(id), /取り消せません/);
+    await assert.rejects(s.check(entries), /変わりました/);
+});
+
+test('inventory: stocktake never consumes pending orders, a selected receipt advances one order exactly once', async () => {
+    const s = ledger({ partOrders: [order, { ...order, id: 'po-2' }] });
+    const entries = [s.entry(0, 12)];
+    await assert.rejects(s.check(entries), /入荷待ち/);
+    await s.check(entries, { confirmPending: true });
+    assert.equal(s.row().incoming, 8);
+    await assert.rejects(s.adjust({ quantity: 2 }), /選んで/);
+    await assert.rejects(s.adjust({ quantity: 5, orderId: order.id }), /範囲/);
+    await assert.rejects(s.adjust({ quantity: 1.1, orderId: order.id }), /整数/);
+    await assert.rejects(s.adjust({ quantity: 2, orderId: order.id, date: '2019-01-01' }), /発注日/);
+    const moveId = await s.adjust({ quantity: 2, orderId: 'po-2' });
+    assert.deepEqual(Array.from(s.activeData.partOrders, o => o.received), [1, 3]);
+    assert.equal(s.row().stock, 14);
+    assert.equal(s.row().lastMove.source, 'part-order');
+    assert.throws(() => s.getInventoryReversal(moveId), /見つかりません/);
+    const independent = await s.adjust({ quantity: 3, independent: true });
+    assert.equal(s.row().stock, 17);
+    assert.equal(s.row().incoming, 6);
+    assert.equal(await s.reverse(independent), 1);
+    assert.equal(s.row().stock, 14);
+    assert.equal(Store.partStockTotalsForDay(s.activeData.partStockMovements, today, '個')[0].in, 2);
+    Store.normalizePartOrders(s.activeData, true);
+});
+
+test('inventory: invalid or stale members and failed writes never leave partial stocktake or undo effects', async () => {
+    const s = ledger(), before = s.snapshot();
+    const entries = [s.entry(0, 14), s.entry(1, 200)];
+    await assert.rejects(s.check([entries[0], entries[0]]), /複数回/);
+    await assert.rejects(s.check(entries, { departmentId: 'b' }), /部署/);
+    await assert.rejects(s.check([entries[0], s.entry(1, -2)]), /実棚数/);
+    assert.equal(s.snapshot(), before);
+    const ok = s.save;
+    s.save = async () => { throw Error('write failed'); };
+    await assert.rejects(s.check(entries), /write failed/);
+    assert.equal(s.snapshot(), before);
+    s.save = ok;
+    await s.check(entries);
+    const id = s.row().lastMove.id, done = s.snapshot(), revision = s.getInventoryReversal(id).revision;
+    s.save = async () => { throw Error('write failed'); };
+    await assert.rejects(s.reverse(id), /write failed/);
+    assert.equal(s.snapshot(), done);
+    s.save = ok;
+    await s.adjust({ quantity: 3 }, 1);
+    const current = s.snapshot();
+    await assert.rejects(s.reversePartInventory({ departmentId: 'a', id, revision }), /取り消せません/);
+    await assert.rejects(s.check([s.entry(0, 40), entries[1]]), /変わりました/);
+    assert.equal(s.snapshot(), current);
+});
+
+test('inventory: Japanese unit labels and grouped balances normalize once, including kg, and invalid data never becomes zero', async () => {
+    const s = ledger({ partsMaster: [
+        { ...base, unit: '個 (pcs)', stock: '１，２５０', minStock: '１，３００', targetStock: '２，０００' },
+        { ...oil, unit: 'kg（キログラム）', stock: '２．５', minStock: '１．２', price: 1200 },
+        { name: '不明', model: '', unit: '個', stock: '12個', minStock: 20 }
+    ] });
+    Store.normalizeDepartmentUnits(s.activeData);
+    const once = s.snapshot();
+    Store.normalizeDepartmentUnits(s.activeData);
+    assert.equal(s.snapshot(), once);
+    assert.deepEqual(Array.from(s.getPartInventory().rows, r => [r.unit, r.stock, r.low, r.required]),
+        [['個', 1250, true, 750], ['g', 2500, false, 0], ['個', null, false, 0]]);
+    assert.equal(s.row(1).price, 1.2);
+    for (const value of ['1e-999', '1,20', false, [1], '120個']) {
+        assert.throws(() => s.adjustStock(base.name, base.model, value), /確認/);
+        assert.throws(() => s.updatePartMaster(base.name, base.model, { stock: value }), /確認/);
+    }
+    assert.throws(() => s.adjustStock('不明', '', 5), /確認/);
+    assert.equal(s.snapshot(), once);
+    await s.runAtomicSaveBatch(() => s.adjustStock(base.name, base.model, '－０．７５'));
+    assert.equal(s.row().stock, 1249.25);
+    await s.runAtomicSaveBatch(() => s.updatePartMaster(base.name, base.model, { stock: '１，２５１' }));
+    assert.equal(s.row().lastMove.delta, 1.75);
+    const keys = s.activeData.partStockMovements;
+    assert.deepEqual(Array.from(keys, m => [m.before, m.after]), [[1250, 1249.25], [1249.25, 1251]]);
+});
+
+test('inventory: a stocktake cannot cross a shelf or unit change, a new order, an archive or a duplicate card', async () => {
+    for (const edit of [
+        d => { d.partsMaster[0].shelf = 'D-1'; },
+        d => { d.partsMaster[0].unit = 'g'; },
+        d => { d.partOrders.push({ ...order }); },
+        d => { d.archivedParts = [base.name + '::' + base.model]; },
+        d => { d.partsMaster.push({ ...base }); },
+        d => { d.partsMaster[0].stockCardId = 'replaced'; }
+    ]) {
+        const s = ledger(), original = s.entry(0, 3), unchanged = s.entry(1, 0);
+        edit(s.activeData);
+        const before = s.snapshot();
+        await assert.rejects(s.check([unchanged, original]), /変わりました/);
+        assert.equal(s.snapshot(), before);
+    }
+});
+
+test('inventory: renamed aliases resolve to the right physical card and their old movements stay detached after deletion', async () => {
+    const b = { ...base, seeds: [{ name: '旧名', model: 'B' }, { name: oil.name, model: oil.model }] };
+    const previous = { id: 'early', date: '2020-04-01', partName: '旧名', partModel: 'B', delta: -1, unit: '個' };
+    const other = { id: 'separate', date: today, partName: oil.name, partModel: oil.model, delta: -5, unit: 'g' };
+    const s = ledger({ partsMaster: [b, oil], partStockMovements: [previous, other], history: [{ id: 'legacy',
+        replacedParts: [{ name: '旧名', model: 'B', count: 1, unit: '個' }, { name: oil.name, model: oil.model, count: 5, unit: 'g' }] }] });
+    assert.equal(s.row().lastMove.id, previous.id);
+    assert.equal(s.row(1).lastMove.id, other.id);
+    const input = s.entry(0, 1);
+    await s.runAtomicSaveBatch(() => s.hardDeletePart(base.name, base.model));
+    await s.runAtomicSaveBatch(() => s.updatePartMaster(base.name, base.model, { stock: base.stock, unit: 'g', shelf: base.shelf }));
+    await assert.rejects(s.check([input]), /変わりました/);
+    const d = s.activeData;
+    assert.equal(d.partStockMovements[0].detachedPart, true);
+    assert.equal(d.partStockMovements[1].detachedPart, undefined);
+    assert.deepEqual(Array.from(d.history[0].detachedStockParts), [Store.partIdentityKey('旧名', 'B')]);
+    assert.equal(s.getPartStockMovements(oil.name, oil.model).length, 1);
+});
+
+test('inventory: one action can only be saved once and its reversal must match the last inspected state', async () => {
+    const s = ledger(), input = { ...s.entry(0), direction: 'out', quantity: 3, date: today, departmentId: 'a' };
+    const attempts = await Promise.allSettled([s.savePartStockEntry(input), s.savePartStockEntry(input)]);
+    assert.equal(attempts.filter(r => r.status === 'fulfilled').length, 1);
+    assert.equal(s.row().stock, 7);
+    const id = s.row().lastMove.id;
+    const { revision } = s.getInventoryReversal(id);
+    s.activeData.partsMaster[0].shelf = 'A-2';
+    await assert.rejects(s.reversePartInventory({ departmentId: 'a', id, revision }), /変わりました/);
+    assert.equal(s.row().stock, 7);
+    assert.equal(s.activeData.partStockMovements.length, 1);
+});
+
+test('inventory: render index honors exact physical cards, normalized aliases and substitute chains without reusing stale matches', () => {
+    const s = ledger({ partsMaster: [
+        { ...base, name: 'ナット', model: 'Ｍ６', seeds: [{ name: '旧ナット', model: 'A' }] },
+        { ...base, name: 'ナット', model: 'M6', replacedBy: { name: '新型', model: '1' } },
+        { ...base, name: '新型', model: '1', seeds: [{ name: 'ナット', model: 'M6' }] },
+        { ...base, name: '別名先', model: 'A', seeds: [{ name: '旧ナット', model: 'A' }] }
+    ] });
+    const index = Store.indexPartCards(s.activeData.partsMaster);
+    for (const [name, model] of [['ナット', 'Ｍ６'], ['ナット', 'M6'], ['ナット', 'm6'], ['新型', '１'],
+        ['旧ナット', 'Ａ'], ['別名先', 'A'], ['削除済み', 'B']]) {
+        assert.equal(s.getPartMaster(name, model, index), s.getPartMaster(name, model));
+        assert.equal(s.getPartUsageMaster(name, model, index), s.getPartUsageMaster(name, model));
+    }
+    const first = index.lookup('ナット', 'M6');
+    s.activeData.partsMaster.splice(1, 1);
+    assert.notEqual(Store.indexPartCards(s.activeData.partsMaster).lookup('ナット', 'M6'), first);
+});
+
+test('inventory: a legacy order, receipt and balance convert to the same unit and remain valid after another load', () => {
+    for (const [unit, expected, factor] of [['kg', 'g', 1000], ['pcs', '個', 1], ['個 (pcs)', '個', 1]]) {
+        const data = {
+            partsMaster: [{ ...base, unit }], partOrders: [{ ...order, unit, receiptOpening: 0 }],
+            partStockMovements: [{ unit, partName: base.name, partModel: base.model, source: 'part-order',
+                id: 'r', sourceId: order.id, quantity: 1, delta: 1, type: 'in', before: 9, after: 10, date: today }]
+        };
+        Store.normalizePartOrders(data, true);
+        Store.normalizeDepartmentUnits(data);
+        const snapshot = JSON.stringify(data);
+        Store.normalizePartOrders(data, true);
+        Store.normalizeDepartmentUnits(data);
+        assert.equal(JSON.stringify(data), snapshot);
+        assert.deepEqual([data.partOrders[0].unit, data.partStockMovements[0].unit, data.partsMaster[0].unit], [expected, expected, expected]);
+        const stock = ledger(data).row();
+        assert.deepEqual([stock.stock, stock.incoming, stock.lastMove.quantity], [10 * factor, 4 * factor, factor]);
+    }
+});
+
+test('inventory: archiving and deleting one spelling leave a second physical card and its pending receipts usable', async () => {
+    const a = { ...base, model: 'M6' }, b = { ...base, model: 'Ｍ６', stock: 6 };
+    const purchase = { ...order, model: b.model, received: 0 };
+    const s = ledger({ partsMaster: [a, b], partOrders: [purchase] });
+    await s.runAtomicSaveBatch(() => s.togglePartArchive(a.name, a.model));
+    assert.equal(s.isPartArchived(a.name, a.model), true);
+    assert.equal(s.isPartArchived(b.name, b.model), false);
+    assert.deepEqual(Array.from(s.getPartInventory().rows, r => r.model), [b.model]);
+    await s.runAtomicSaveBatch(() => s.hardDeletePart(a.name, a.model));
+    assert.equal(s.isPartRetired(b.name, b.model), false);
+    assert.deepEqual(Array.from(s.activeData.archivedParts), []);
+    await s.adjust({ orderId: order.id, quantity: 2 });
+    assert.equal(s.row().stock, 8);
+    assert.equal(s.row().incoming, 3);
+    const old = ledger({ partsMaster: [b], archivedParts: ['軸受::m6'] });
+    assert.equal(old.isPartRetired(b.name, b.model), true);
+    await old.runAtomicSaveBatch(() => old.togglePartArchive(b.name, b.model));
+    assert.equal(old.isPartRetired(b.name, b.model), false);
+});
+
+test('inventory: old unsigned quantities and signed movements give the same daily totals as their cards', () => {
+    const totals = Store.partStockTotalsForDay([
+        { date: today, type: 'out', quantity: '２．５' },
+        { date: today, type: 'in', quantity: '１，２００' },
+        { date: today, delta: -0.6 },
+        { date: today, quantity: '不明', type: 'in' },
+        { date: today, quantity: 20, type: 'out', kind: 'adjustment' }
+    ], today, 'g');
+    assert.deepEqual([totals[0].in, totals[0].out, totals[0].unit], [1200, 3.1, 'g']);
+});

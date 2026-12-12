@@ -1153,8 +1153,16 @@ class MaintenanceStore {
     static normalizeDepartmentUnits(department, repairReportType = null) {
         const normalize = (item, kind) => {
             if (!item || typeof item !== 'object') return;
-            const unit = String(item.unit || '').normalize('NFKC').trim().toLowerCase();
-            const kilograms = ['kg', 'キログラム'].includes(unit);
+            const unit = MaintenanceStore.normalizedPartUnit(item.unit);
+            if (item.unit && ['個', 'kg', 'g'].includes(unit)) item.unit = unit;
+            if (kind === 'master') {
+                for (const field of ['stock', 'minStock', 'targetStock', 'price']) {
+                    if (typeof item[field] !== 'string') continue;
+                    const value = MaintenanceStore.inventoryNumber(item[field], field === 'stock' || field === 'minStock');
+                    if (value != null) item[field] = value;
+                }
+            }
+            const kilograms = unit === 'kg';
             const rawPrice = kind === 'master' && MaintenanceStore.parsePartMasterPrice(item.priceRaw, kilograms ? 'g' : item.unit);
             if (rawPrice?.raw) {
                 const missingPrice = item.price == null || String(item.price).trim() === '';
@@ -1164,16 +1172,16 @@ class MaintenanceStore {
                 }
                 item.priceRaw = rawPrice.raw;
             }
-            if (unit === 'pcs') item.unit = '個';
             if (!kilograms) return;
             const scale = (key, factor) => {
                 if (item[key] == null || String(item[key]).trim() === '') return;
-                const value = Number(item[key]);
+                const value = MaintenanceStore.inventoryNumber(item[key], true);
                 if (Number.isFinite(value) && Number.isFinite(value * factor)) {
                     item[key] = factor === 1000 ? MaintenanceStore.scalePartMeasurement(value, factor) : value * factor;
                 }
             };
             if (kind === 'movement') ['quantity', 'delta', 'before', 'after', 'correctedQuantity'].forEach(key => scale(key, 1000));
+            else if (kind === 'order') ['quantity', 'received', 'receiptOpening'].forEach(key => scale(key, 1000));
             else {
                 (kind === 'master' ? ['stock', 'minStock', 'targetStock'] : ['count', 'qty']).forEach(key => scale(key, 1000));
                 if (!rawPrice?.weightKg) {
@@ -1193,6 +1201,7 @@ class MaintenanceStore {
         };
         (department.history || []).forEach(record);
         (department.partsMaster || []).forEach(item => normalize(item, 'master'));
+        (department.partOrders || []).forEach(item => normalize(item, 'order'));
         (department.partStockMovements || []).forEach(item => normalize(item, 'movement'));
         for (const log of department.historyImportLogs || []) {
             const undo = log.undo; if (!undo) continue;
@@ -2181,7 +2190,38 @@ class MaintenanceStore {
         return fields.filter(field => terms.some(term => matches(field, term)));
     }
 
-    getPartMaster(name, model) {
+    // This index lives for one render or calculation only. Exact physical cards take
+    // precedence over normalized spellings and aliases, as in getPartMaster.
+    static indexPartCards(items, masterOf = item => item) {
+        const exact = new Map(), normalized = new Map(), aliases = new Map(), duplicates = new Set();
+        const key = (name, model) => JSON.stringify([name, model || '']);
+        const identity = MaintenanceStore.partIdentityKey;
+        for (const item of items) {
+            const master = masterOf(item);
+            const id = key(master.name, master.model);
+            if (exact.has(id)) duplicates.add(id);
+            else exact.set(id, item);
+            const spelling = identity(master.name, master.model);
+            if (!normalized.has(spelling)) normalized.set(spelling, item);
+            for (const seed of master.seeds || []) {
+                if (!seed?.name) continue;
+                const alias = identity(seed.name, seed.model);
+                if (!aliases.has(alias)) aliases.set(alias, []);
+                aliases.get(alias).push(item);
+            }
+        }
+        const lookup = (name, model) => {
+            const match = exact.get(key(name, model));
+            if (match || !name) return match;
+            const id = identity(name, model);
+            return normalized.get(id) || aliases.get(id)?.[0];
+        };
+        const aliasOwner = (id, except) => aliases.get(id)?.find(item => item !== except);
+        return { exact, lookup, aliasOwner, duplicates, key };
+    }
+
+    getPartMaster(name, model, index) {
+        if (index?.lookup) return index.lookup(name, model);
         if (!this.activeData.partsMaster) this.activeData.partsMaster = [];
         const masters = this.activeData.partsMaster;
         const exact = masters.find(m => m.name === name && (m.model || '') === (model || ''));
@@ -2192,15 +2232,15 @@ class MaintenanceStore {
         return masters.find(matches) || masters.find(m => m.seeds?.some(matches));
     }
 
-    getPartUsageMaster(name, model) {
-        let master = this.getPartMaster(name, model);
+    getPartUsageMaster(name, model, index) {
+        let master = this.getPartMaster(name, model, index);
         const seen = new Set();
         let lastReplacement;
         while (master && !seen.has(master)) {
             seen.add(master);
             const key = MaintenanceStore.partIdentityKey(master.name, master.model);
-            const next = master.replacedBy ? this.getPartMaster(master.replacedBy.name, master.replacedBy.model)
-                : this.activeData.partsMaster.find(m => m !== master && m.seeds?.some(seed =>
+            const next = master.replacedBy ? this.getPartMaster(master.replacedBy.name, master.replacedBy.model, index)
+                : index ? index.aliasOwner(key, master) : this.activeData.partsMaster.find(m => m !== master && m.seeds?.some(seed =>
                     seed?.name && MaintenanceStore.partIdentityKey(seed.name, seed.model) === key));
             if (!next) break;
             if (master.replacedBy) lastReplacement = next;
@@ -2232,8 +2272,8 @@ class MaintenanceStore {
             .sort((left, right) => String(right.occurredAt || right.date || '').localeCompare(String(left.occurredAt || left.date || '')));
     }
 
-    static isHistoryUsageMovement(record, move) {
-        if (String(move.sourceId) !== String(record.id)) return false;
+    static isHistoryUsageMovement(record, move, includeDetached = false) {
+        if ((!includeDetached && move.detachedPart) || String(move.sourceId) !== String(record.id)) return false;
         if (move.source !== 'maintenance' && move.source !== 'maintenance-edit') return false;
         if (!record.importBatchId) return !move.importBatchId;
         // A CSV addition records historical use without issuing stock. Only later edits can change its balance.
@@ -2242,6 +2282,18 @@ class MaintenanceStore {
         if (record.stockTracking === 'import-batch') return false;
         // Earlier imports and their untagged edits used the same history ID across reimports.
         return !(record.createdAt && move.occurredAt && new Date(move.occurredAt) < new Date(record.createdAt));
+    }
+
+    // An old maintenance report can remain on file after its physical stock card has been deleted.
+    // A later report edit, CSV undo or deletion must not transfer stock to a namesake.
+    static detachedStockKeys(record, department) {
+        const keys = new Set(record.detachedStockParts || []);
+        for (const move of department.partStockMovements || []) {
+            if (move.detachedPart && MaintenanceStore.isHistoryUsageMovement(record, move, true)) {
+                keys.add(MaintenanceStore.partIdentityKey(move.partName, move.partModel));
+            }
+        }
+        return keys;
     }
 
     static partStockMovementDay(movement) {
@@ -2253,6 +2305,7 @@ class MaintenanceStore {
     }
 
     static partStockMovementKind(move) {
+        if (move.source === 'quick-stock' && move.voidedBy) return 'adjustment';
         if (move.kind === 'transfer' || move.kind === 'adjustment') return move.kind;
         if (move.source === 'alias-balance') return 'adjustment';
         if (move.source === 'substitute') return 'transfer';
@@ -2262,21 +2315,30 @@ class MaintenanceStore {
         return 'physical';
     }
 
+    static partStockMovementDelta(move) {
+        // Older entries may store the direction and the unsigned quantity alone.
+        if (move.delta != null) return MaintenanceStore.inventoryNumber(move.delta, true);
+        if (move.type !== 'in' && move.type !== 'out') return null;
+        const quantity = MaintenanceStore.inventoryNumber(move.quantity);
+        return quantity == null ? null : (move.type === 'out' ? -quantity : quantity);
+    }
+
     static partStockTotalsForDay(movements, day, cardUnit) {
         const totals = new Map([[cardUnit, { unit: cardUnit, in: 0, out: 0 }]]);
         for (const move of movements) {
             if (MaintenanceStore.partStockMovementDay(move) !== day) continue;
             const kind = MaintenanceStore.partStockMovementKind(move);
             if (kind === 'adjustment') continue;
-            const amount = move.source === 'part-order' ? MaintenanceStore.receiptQuantity(move)
-                : Math.abs(Number(move.quantity ?? move.delta));
-            if (!Number.isFinite(amount) || !amount) continue;
+            const delta = move.source === 'part-order' ? MaintenanceStore.receiptQuantity(move)
+                : MaintenanceStore.partStockMovementDelta(move);
+            if (!Number.isFinite(delta) || !delta) continue;
+            const amount = Math.abs(delta);
             const sourceUnit = move.unit || cardUnit;
             const factor = MaintenanceStore.partUnitFactor(sourceUnit, cardUnit);
             const unit = factor === null ? sourceUnit : cardUnit;
             if (!totals.has(unit)) totals.set(unit, { unit, in: 0, out: 0 });
             const total = totals.get(unit);
-            const inbound = move.type === 'in' || Number(move.delta) > 0;
+            const inbound = delta > 0;
             const type = kind === 'transfer' ? (inbound ? 'transferIn' : 'transferOut') : (inbound ? 'in' : 'out');
             total[type] = MaintenanceStore.addStockQuantities(total[type] || 0, MaintenanceStore.scalePartMeasurement(amount, factor ?? 1));
         }
@@ -2285,17 +2347,20 @@ class MaintenanceStore {
 
     recordPartStockMovement(master, delta, before, after, options = {}) {
         const amount = Math.abs(Number(delta) || 0);
-        if (!master || amount <= 0) return null;
+        const repair = options.kind === 'adjustment' && options.source === 'stock-repair' && delta == null;
+        const countOnly = repair || (!amount && options.kind === 'adjustment'
+            && ['stocktake', 'inventory-reversal'].includes(options.source) && delta === 0);
+        if (!master || !Number.isFinite(amount) || (!amount && !countOnly)) return null;
         if (!Array.isArray(this.activeData.partStockMovements)) this.activeData.partStockMovements = [];
         const occurredAt = options.occurredAt || new Date().toISOString();
         const movement = {
             id: `stock-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
             partName: master.name || '',
             partModel: master.model || '',
-            type: Number(delta) > 0 ? 'in' : 'out',
-            quantity: amount,
-            delta: Number(delta),
-            before: Number(before) || 0,
+            type: countOnly ? 'count' : Number(delta) > 0 ? 'in' : 'out',
+            quantity: repair ? null : amount,
+            delta: repair ? null : Number(delta),
+            before: repair ? null : Number(before) || 0,
             after: Number(after) || 0,
             unit: options.unit || master.unit || '個',
             reason: String(options.reason || (Number(delta) > 0 ? '入庫' : '出庫')).slice(0, 100),
@@ -2338,7 +2403,7 @@ class MaintenanceStore {
         const detail = { canonical: { name: target.name, model: target.model }, deletedParts: [], stockModes: [], inheritedAliases: [] };
         const reconcile = part => {
             const balance = this.getPartStockMovements(part.name, part.model).reduce((sum, move) =>
-                MaintenanceStore.addStockQuantities(sum, MaintenanceStore.stockQuantity(part, Number(move.delta) || 0, move.unit)), 0);
+                MaintenanceStore.addStockQuantities(sum, MaintenanceStore.stockQuantity(part, MaintenanceStore.partStockMovementDelta(move) ?? 0, move.unit)), 0);
             const stock = Number(part.stock || 0);
             this.recordPartStockMovement(part, MaintenanceStore.addStockQuantities(stock, -balance), balance, stock, {
                 source: 'alias-balance', kind: 'adjustment', sourceId, date: MaintenanceStore.toLocalDateString(), reason: '名寄せ前の帳簿残高を登録'
@@ -2527,6 +2592,7 @@ class MaintenanceStore {
         }
         for (const record of this.activeData.history || []) {
             for (const part of record.replacedParts || []) {
+                if (record.detachedStockParts?.includes(MaintenanceStore.partIdentityKey(part.name, part.model))) continue;
                 if (matches(part.name, part.model)) units.add(part.unit || '個');
             }
         }
@@ -2558,7 +2624,12 @@ class MaintenanceStore {
             this.setPartSubstitute(name, model, updates, transferQuantity);
         } else {
             // Normal update (price, supplier, stock, minStock etc)
-            updates = MaintenanceStore.partMasterInGrams(updates);
+            updates = { ...MaintenanceStore.partMasterInGrams(updates) };
+            for (const field of ['stock', 'minStock']) {
+                if (updates[field] === undefined) continue;
+                updates[field] = MaintenanceStore.inventoryNumber(updates[field], true);
+                if (updates[field] == null) throw Error('「' + name + '」の現在庫・下限数を確認してください。');
+            }
             const unitError = this.getPartMasterUnitError(name, model, updates.unit);
             if (unitError) throw new Error(unitError);
             const target = this.getPartMaster(name, model);
@@ -2570,13 +2641,14 @@ class MaintenanceStore {
                 const idx = this.activeData.partsMaster.indexOf(target);
                 const current = updates.unit && MaintenanceStore.partUnitFactor(updates.unit, 'g') === 1
                     ? MaintenanceStore.partMasterInGrams(target) : target;
-                const beforeStock = parseFloat(current.stock) || 0;
-                const afterStock = updates.stock !== undefined ? parseFloat(updates.stock) || 0 : beforeStock;
+                const beforeStock = MaintenanceStore.inventoryNumber(current.stock ?? 0, true);
+                if (beforeStock == null && updates.stock !== undefined) throw Error('「' + name + '」の現在庫が数値ではありません。元の登録内容を確認してください。');
+                const afterStock = updates.stock ?? beforeStock ?? current.stock;
                 this.activeData.partsMaster[idx] = {
                     ...current,
                     ...updates,
                     stock: afterStock,
-                    minStock: updates.minStock !== undefined ? parseFloat(updates.minStock) || 0 : current.minStock,
+                    minStock: updates.minStock ?? current.minStock,
                     unit: updates.unit || current.unit || '個'
                 };
                 const stockDelta = MaintenanceStore.addStockQuantities(afterStock, -beforeStock);
@@ -2590,8 +2662,8 @@ class MaintenanceStore {
                 const created = { 
                     name, model, 
                     ...updates,
-                    stock: parseFloat(updates.stock) || 0,
-                    minStock: parseFloat(updates.minStock) || 0,
+                    stock: updates.stock ?? 0,
+                    minStock: updates.minStock ?? 0,
                     unit: updates.unit || '個'
                 };
                 this.activeData.partsMaster.push(created);
@@ -2607,15 +2679,30 @@ class MaintenanceStore {
         this.save();
     }
 
+    repairPartBalance(name, model, original, actual) {
+        const master = this.getPartMaster(name, model);
+        if (!master || master.stock !== original || MaintenanceStore.inventoryNumber(original, true) != null
+            || MaintenanceStore.inventoryNumber(actual) == null) {
+            throw Error('「' + name + '」の在庫が変わったか、現在庫が不正です。最新の在庫を確認してください。');
+        }
+        const corrected = MaintenanceStore.inventoryNumber(actual);
+        this.recordPartStockMovement(master, null, null, corrected, {
+            source: 'stock-repair', kind: 'adjustment',
+            reason: '在庫数の修正（変更前 ' + (String(original).trim() || '空欄') + '）'
+        });
+        master.stock = corrected;
+    }
+
+    static normalizedPartUnit(unit) {
+        const value = String(unit || '個').normalize('NFKC').trim().toLowerCase();
+        if (['個', 'コ', 'pcs'].includes(value) || /^個\s*\(pcs\)$/.test(value)) return '個';
+        if (value === 'グラム' || /^g\s*\(グラム\)$/.test(value)) return 'g';
+        if (value === 'キログラム' || /^kg\s*\(キログラム\)$/.test(value)) return 'kg';
+        return value;
+    }
+
     static partUnitFactor(from, to) {
-        const normalize = unit => {
-            const value = String(unit || '個').normalize('NFKC').trim().toLowerCase();
-            if (['個', 'コ', 'pcs'].includes(value)) return '個';
-            if (value === 'グラム') return 'g';
-            if (value === 'キログラム') return 'kg';
-            return value;
-        };
-        const source = normalize(from), target = normalize(to);
+        const source = MaintenanceStore.normalizedPartUnit(from), target = MaintenanceStore.normalizedPartUnit(to);
         if (source === target) return 1;
         if (source === 'kg' && target === 'g') return 1000;
         if (source === 'g' && target === 'kg') return 0.001;
@@ -2657,9 +2744,15 @@ class MaintenanceStore {
         const master = this.getPartMaster(name, model);
         if (master) {
             const idx = this.activeData.partsMaster.indexOf(master);
-            const currentStock = parseFloat(this.activeData.partsMaster[idx].stock) || 0;
-            const safeDelta = MaintenanceStore.stockQuantity(master, parseFloat(delta) || 0, options.unit);
-            this.activeData.partsMaster[idx].stock = MaintenanceStore.addStockQuantities(currentStock, safeDelta);
+            const currentStock = MaintenanceStore.inventoryNumber(master.stock ?? 0, true);
+            const quantity = MaintenanceStore.inventoryNumber(delta, true);
+            if (currentStock == null || quantity == null) throw Error('「' + name + '」の現在庫と増減数を確認してください。');
+            const safeDelta = MaintenanceStore.stockQuantity(master, quantity, options.unit);
+            const result = MaintenanceStore.addStockQuantities(currentStock, safeDelta);
+            if (MaintenanceStore.inventoryNumber(result, true) == null || (quantity && result === currentStock)) {
+                throw Error('「' + name + '」の在庫数を正確に記録できません。数量を確認してください。');
+            }
+            this.activeData.partsMaster[idx].stock = result;
             if (safeDelta) {
                 this.recordPartStockMovement(this.activeData.partsMaster[idx], safeDelta, currentStock, this.activeData.partsMaster[idx].stock, { ...options, unit: master.unit || options.unit });
             }
@@ -2691,8 +2784,9 @@ class MaintenanceStore {
     }
 
     isPartLowStock(part, retired) {
-        const min = Number(part?.minStock) || 0;
-        return min > 0 && (Number(part.stock) || 0) <= min && !this.partReorderReplacement(part, retired);
+        const min = MaintenanceStore.inventoryNumber(part?.minStock);
+        const stock = MaintenanceStore.inventoryNumber(part?.stock ?? 0, true);
+        return min > 0 && stock != null && stock <= min && !this.partReorderReplacement(part, retired);
     }
 
     getLowStockParts() {
@@ -2707,8 +2801,8 @@ class MaintenanceStore {
     static orderCount(value) {
         if (typeof value === 'string') {
             const text = value.normalize('NFKC').trim();
-            if (!/^\d+(?:\.0+)?$/.test(text)) return NaN;
-            value = Number(text);
+            if (!/^(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.0+)?$/.test(text)) return NaN;
+            value = Number(text.replace(/,/g, ''));
         }
         return Number.isSafeInteger(value) && value >= 0 ? value : NaN;
     }
@@ -2751,7 +2845,8 @@ class MaintenanceStore {
             const key = String(move.sourceId ?? '').trim(), order = byId.get(key);
             const id = String(move.id ?? '').trim(), day = MaintenanceStore.partStockMovementDay(move);
             if (!order || !id || ids.has(id) || order.name !== move.partName || order.model !== (move.partModel || '')
-                || order.unit !== move.unit || !!move.detachedPart !== !!order.detachedPart) {
+                || (order.unit !== move.unit && (!order.unit || !move.unit || MaintenanceStore.partUnitFactor(order.unit, move.unit) !== 1))
+                || !!move.detachedPart !== !!order.detachedPart) {
                 fail(order || { id: key, name: move.partName }, '注文番号・入荷番号・部品・単位を確認してください。');
             }
             ids.add(id);
@@ -2806,19 +2901,198 @@ class MaintenanceStore {
     }
 
     static partReorderTarget(part) {
-        const threshold = Math.max(0, Number(part?.minStock) || 0);
-        const target = Number(part?.targetStock);
+        const threshold = MaintenanceStore.inventoryNumber(part?.minStock) || 0;
+        const target = MaintenanceStore.inventoryNumber(part?.targetStock);
         if (Number.isSafeInteger(target) && target > threshold) return target;
         // The alert includes the threshold itself, so replenish above it.
         return threshold ? Math.floor(threshold) + 1 : 0;
     }
 
     static partReorderGap(part, pending) {
-        const stock = Number(part.stock) || 0, target = MaintenanceStore.partReorderTarget(part);
+        const stock = MaintenanceStore.inventoryNumber(part.stock ?? 0, true);
+        const target = MaintenanceStore.partReorderTarget(part);
         const incoming = pending.reduce((sum, o) => sum + MaintenanceStore.partOrderStatus(o).remaining, 0);
-        const projected = MaintenanceStore.addStockQuantities(stock, incoming);
-        const gap = target > 0 ? Math.max(0, MaintenanceStore.addStockQuantities(target, -projected)) : 0;
+        const projected = stock == null ? null : MaintenanceStore.addStockQuantities(stock, incoming);
+        const gap = target > 0 && projected != null ? Math.max(0, MaintenanceStore.addStockQuantities(target, -projected)) : 0;
         return { incoming, projected, target, required: Math.ceil(gap) };
+    }
+
+    partOrderForecast(part, pending, retired = this.getRetiredPartFilter()) {
+        if (!part || retired(part.name, part.model) || this.partReorderReplacement(part, retired)) return null;
+        // Part deliveries can lift stock above the alert level before an explicit target is reached.
+        if (!this.isPartLowStock(part, retired) && !(pending.length && MaintenanceStore.inventoryNumber(part.targetStock) > 0)) return null;
+        return MaintenanceStore.partReorderGap(part, pending);
+    }
+
+    static partOrderBasis(part, pending) {
+        return JSON.stringify([part.stockCardId, MaintenanceStore.inventoryNumber(part.stock ?? 0, true),
+            MaintenanceStore.inventoryNumber(part.minStock ?? 0, true), part.targetStock,
+            pending.map(o => [o.id, o.received, o.quantity, o.date, o.dueDate, o.unit])]);
+    }
+
+    static inventoryNumber(value, signed = false) {
+        if (typeof value === 'number') {
+            return Number.isFinite(value) && (signed || value >= 0) && Math.abs(value) <= Number.MAX_SAFE_INTEGER ? value : null;
+        }
+        if (typeof value !== 'string') return null;
+        const text = value.normalize('NFKC').trim();
+        if (!/^-?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(text)) return null;
+        const result = Number(text.replace(/,/g, ''));
+        if (!Number.isFinite(result) || Math.abs(result) > Number.MAX_SAFE_INTEGER || (!signed && result < 0)
+            || (!result && /[1-9]/.test(text.split(/e/i)[0]))) return null;
+        return result;
+    }
+
+    // Keep physical cards distinct from aliases. Index all movements once, even on large shelves.
+    getPartInventory() {
+        const dept = this.activeData, retired = this.getRetiredPartFilter();
+        const byPart = this.getOpenPartOrderIndex();
+        const cards = (dept.partsMaster || []).map(master => ({
+            master, name: master.name, model: master.model || '', shelf: String(master.shelf ?? '').trim(),
+            stock: MaintenanceStore.inventoryNumber(master.stock ?? 0, true), unit: master.unit || '個',
+            price: master.priceRaw === '' && master.price === 0 ? null : MaintenanceStore.inventoryNumber(master.price),
+            pending: byPart(master), retired: retired(master.name, master.model), movementCount: 0
+        }));
+        const { exact, lookup, duplicates, key } = MaintenanceStore.indexPartCards(cards, row => row.master);
+        const rows = cards.filter(row => !row.retired);
+        const find = move => move.detachedPart ? null : lookup(move.partName, move.partModel);
+        for (const move of dept.partStockMovements || []) {
+            const row = find(move);
+            if (!row) continue;
+            row.movementCount++;
+            row.lastMove = move;
+            if (move.source === 'stocktake' && !move.voidedBy) row.countedOn = move.date;
+        }
+        const today = MaintenanceStore.toLocalDateString();
+        for (const row of rows) {
+            const { master, pending, lastMove } = row;
+            row.key = key(row.name, row.model);
+            row.duplicate = duplicates.has(row.key);
+            row.low = !row.duplicate && this.isPartLowStock(master, retired);
+            row.overdue = pending.some(order => MaintenanceStore.partOrderStatus(order, today).overdue);
+            row.incoming = pending.reduce((n, o) => n + MaintenanceStore.partOrderStatus(o).remaining, 0);
+            row.forecast = row.duplicate ? null : this.partOrderForecast(master, pending, retired);
+            row.required = row.forecast?.required || 0;
+            row.revision = JSON.stringify([this.data.currentDepartmentId, row.key, row.unit, row.shelf, row.movementCount,
+                lastMove?.id, master.replacedBy, MaintenanceStore.partOrderBasis(master, pending)]);
+        }
+        return { rows, find, exact };
+    }
+
+    checkedInventoryRow(index, input) {
+        const row = index.exact.get(input.key);
+        if (!row || row.retired || row.duplicate || row.stock == null || row.revision !== input.revision) {
+            throw Error('「' + (row?.name || input.name || '部品') + '」の在庫・棚番・発注状況または登録内容が変わりました。最新の一覧から確認し直してください。');
+        }
+        return row;
+    }
+
+    savePartStockEntry(input) {
+        return this.runAtomicSaveBatch(() => {
+            if (input.departmentId !== this.data.currentDepartmentId) throw Error('部署が変わりました。元の部署を開いてください。');
+            const row = this.checkedInventoryRow(this.getPartInventory(), input);
+            const { master, name, model, unit, stock, pending } = row;
+            const { direction, date, orderId } = input;
+            const quantity = MaintenanceStore.inventoryNumber(input.quantity);
+            if (!['in', 'out'].includes(direction) || !(quantity > 0)) throw Error('数量は0より大きい数値で入力してください。');
+            if (!MaintenanceStore.validOrderDay(date) || date > MaintenanceStore.toLocalDateString()) {
+                throw Error('入出庫日は本日以前の有効な日付にしてください。');
+            }
+            const delta = direction === 'in' ? quantity : -quantity;
+            const after = MaintenanceStore.addStockQuantities(stock, delta);
+            if (direction === 'out' && after < 0) throw Error('現在庫を超える出庫はできません。');
+            if (after === stock || Math.abs(after) > Number.MAX_SAFE_INTEGER) throw Error('現在庫と数量を確認してください。');
+            let move;
+            if (orderId) {
+                const order = pending.find(o => o.id === orderId);
+                if (!order || direction !== 'in') throw Error('該当する入荷待ちの注文がありません。');
+                this.applyPartOrder({ departmentId: input.departmentId, name, model, unit, date, quantity,
+                    action: 'receive', orderId, expectedQuantity: order.quantity, expectedReceived: order.received });
+                move = this.activeData.partStockMovements.at(-1);
+            } else {
+                if (direction === 'in' && pending.length && !input.independent) throw Error('入荷する注文または発注とは別の入庫を選んでください。');
+                master.stock = after;
+                move = this.recordPartStockMovement(master, delta, stock, after, {
+                    source: 'quick-stock', date, reason: direction === 'out' ? '手動出庫' : '手動入庫'
+                });
+            }
+            if (input.worker?.trim()) move.worker = input.worker.trim().slice(0, 60);
+            if (input.memo?.trim()) move.memo = input.memo.trim().slice(0, 200);
+            return move.id;
+        });
+    }
+
+    savePartStocktake(input) {
+        return this.runAtomicSaveBatch(() => {
+            if (input.departmentId !== this.data.currentDepartmentId) throw Error('部署が変わりました。元の部署を開いてください。');
+            const index = this.getPartInventory(), seen = new Set();
+            if (!input.entries?.length) throw Error('実棚数を入力してください。');
+            const checked = input.entries.map(entry => {
+                const row = this.checkedInventoryRow(index, entry);
+                if (seen.has(row.key)) throw Error('同じ部品を複数回数えることはできません。');
+                seen.add(row.key);
+                const actual = MaintenanceStore.inventoryNumber(entry.actual);
+                if (actual == null) throw Error('「' + row.name + '」の実棚数を確認してください。');
+                if (actual > row.stock && row.pending.length && !input.confirmPending) {
+                    throw Error('入荷待ちの部品があります。発注分の入荷を含んでいないか確認してください。');
+                }
+                return { row, actual, delta: MaintenanceStore.addStockQuantities(actual, -row.stock) };
+            });
+            const sourceId = 'count-' + this.generateId(), date = MaintenanceStore.toLocalDateString();
+            const occurredAt = new Date().toISOString();
+            let changed = 0;
+            for (const { row, actual, delta } of checked) {
+                if (delta) changed++;
+                row.master.stock = actual;
+                const move = this.recordPartStockMovement(row.master, delta, row.stock, actual, {
+                    source: 'stocktake', kind: 'adjustment', sourceId, date, occurredAt, reason: delta ? '棚卸差異' : '棚卸確認（差異なし）'
+                });
+                if (input.worker?.trim()) move.worker = input.worker.trim().slice(0, 60);
+                if (input.memo?.trim()) move.memo = input.memo.trim().slice(0, 200);
+            }
+            return { sourceId, checked: checked.length, changed };
+        });
+    }
+
+    // Only the most recent independent entry can be reversed. A count is reversed as one complete batch.
+    getInventoryReversal(id) {
+        const movements = this.activeData.partStockMovements || [];
+        const match = movements.filter(m => m.id === id);
+        const first = match[0];
+        if (!id || match.length !== 1 || !['stocktake', 'quick-stock'].includes(first.source)) throw Error('取消対象の入出庫が見つかりません。');
+        const counting = first.source === 'stocktake';
+        if (counting && !first.sourceId) throw Error('棚卸の識別情報がありません。');
+        const group = counting ? movements.filter(m => m.source === first.source && m.sourceId === first.sourceId) : [first];
+        const index = this.getPartInventory();
+        const lines = group.map(move => {
+            const row = index.find(move);
+            if (move.voidedBy || !row || row.retired || row.duplicate || row.lastMove !== move || row.stock !== move.after
+                || row.unit !== move.unit || row.name !== move.partName || row.model !== (move.partModel || '')
+                || !Number.isFinite(move.before) || MaintenanceStore.addStockQuantities(move.after, -move.before) !== move.delta) {
+                throw Error('その後の入出庫・棚卸や登録変更があるため取り消せません。最新の在庫を確認してください。');
+            }
+            return { move, row };
+        });
+        return { counting, lines, revision: JSON.stringify(lines.map(({ move, row }) => [move.id, row.revision, move.before, move.after])) };
+    }
+
+    reversePartInventory(input) {
+        return this.runAtomicSaveBatch(() => {
+            if (input.departmentId !== this.data.currentDepartmentId) throw Error('部署が変わりました。');
+            const { counting, lines, revision } = this.getInventoryReversal(input.id);
+            if (input.revision !== revision) throw Error('取消対象が変わりました。履歴を開き直してください。');
+            const sourceId = 'reversal-' + this.generateId(), occurredAt = new Date().toISOString();
+            for (const { move, row } of lines) {
+                const reversal = this.recordPartStockMovement(row.master, -move.delta, row.stock, move.before, {
+                    source: 'inventory-reversal', sourceId, occurredAt, kind: 'adjustment',
+                    reason: (counting ? '棚卸' : move.reason) + 'の取消（' + move.date + '分）'
+                });
+                row.master.stock = move.before;
+                move.voidedBy = reversal.id;
+                reversal.reversesId = move.id;
+            }
+            return lines.length;
+        });
     }
 
     static partOrderStatus(order, today = MaintenanceStore.toLocalDateString()) {
@@ -2876,7 +3150,8 @@ class MaintenanceStore {
         const receipts = this.getPartReceiptIndex()(order);
         const matches = receipts.filter(move => move.id === receiptId);
         const move = matches[0];
-        const before = Number(master.stock ?? 0);
+        const before = MaintenanceStore.inventoryNumber(master.stock ?? 0, true);
+        if (before == null) throw Error('部品カードで現在庫を確認してください。');
         const day = move && MaintenanceStore.partStockMovementDay(move);
         if (order.detachedPart || move?.detachedPart || (request.expectedReceiptDay !== undefined && day !== request.expectedReceiptDay)
             || !receiptId || matches.length !== 1 || MaintenanceStore.receiptQuantity(move) !== expectedReceipt
@@ -2945,6 +3220,9 @@ class MaintenanceStore {
             if (pending.length && (!request.confirmDuplicate || pending.some(o => !request.knownOrders?.includes(o.id)))) {
                 throw Error('未入荷の発注があります。発注リストで重複を確認してください。');
             }
+            if (request.expectedBasis && request.expectedBasis !== MaintenanceStore.partOrderBasis(master, pending)) {
+                throw Error('在庫・補充目標または入荷待ちが変わりました。発注リストを開き直して数量を確認してください。');
+            }
             const directory = this.activeData.partSuppliers || [];
             const links = directory.filter(row => row.id != null && row.id !== ''
                 && String(row.id) === String(master.supplierContactId));
@@ -2993,7 +3271,7 @@ class MaintenanceStore {
         if (action !== 'receive' || quantity > MaintenanceStore.partOrderStatus(order).remaining) {
             throw Error('入荷数は未入荷数の範囲で入力してください。');
         }
-        const stock = Number(master.stock ?? 0);
+        const stock = MaintenanceStore.inventoryNumber(master.stock ?? 0, true);
         const after = MaintenanceStore.addStockQuantities(stock, quantity);
         if (!Number.isFinite(stock) || Math.abs(after) > Number.MAX_SAFE_INTEGER || after <= stock) throw Error('現在庫と入荷数を確認してください。');
         if (order.receiptOpening === undefined) {
@@ -3294,9 +3572,28 @@ class MaintenanceStore {
     }
 
     // --- Parts Archive Management ---
+    getPartArchiveLookup() {
+        const entries = this.activeData.archivedParts || [];
+        if (!entries.length) return () => -1;
+        const physical = new Set(), spellings = new Map(), archived = new Map();
+        const normalize = MaintenanceStore.normalizePartText;
+        const key = (name, model) => name + '::' + (model || '');
+        for (const part of this.activeData.partsMaster || []) {
+            const card = key(part.name, part.model);
+            physical.add(card);
+            const normalized = normalize(card);
+            if (!spellings.has(normalized)) spellings.set(normalized, card);
+        }
+        // Resolve old spellings only if no exact physical card owns that spelling.
+        const owner = card => physical.has(card) ? card : spellings.get(normalize(card)) ?? normalize(card);
+        entries.forEach((card, i) => {
+            if (typeof card === 'string' && !archived.has(owner(card))) archived.set(owner(card), i);
+        });
+        return (name, model) => archived.get(owner(key(name, model))) ?? -1;
+    }
+
     getArchivedPartIndex(name, model) {
-        const key = MaintenanceStore.normalizePartText(`${name}::${model || ''}`);
-        return (this.activeData.archivedParts || []).findIndex(value => typeof value === 'string' && MaintenanceStore.normalizePartText(value) === key);
+        return this.getPartArchiveLookup()(name, model);
     }
 
     togglePartArchive(name, model) {
@@ -3319,9 +3616,9 @@ class MaintenanceStore {
     getRetiredPartFilter() {
         const data = this.activeData;
         if (!data.archivedParts?.length && !data.deletedPartKeys?.length) return () => false;
-        const archived = new Set((data.archivedParts || []).filter(k => typeof k === 'string').map(MaintenanceStore.normalizePartText));
+        const archiveIndex = this.getPartArchiveLookup();
         const keys = new Set((data.deletedPartKeys || []).map(MaintenanceStore.normalizePartText));
-        const retired = (name, model) => archived.has(MaintenanceStore.normalizePartText(`${name}::${model || ''}`))
+        const retired = (name, model) => archiveIndex(name, model) >= 0
             || keys.has(MaintenanceStore.partIdentityKey(name, model));
         // A distinct physical card takes precedence over an alias with the same name and model.
         for (const master of data.partsMaster || []) {
@@ -3343,20 +3640,42 @@ class MaintenanceStore {
         const registered = new Set([part, ...(part.seeds || [])].map(p => MaintenanceStore.partIdentityKey(p.name, p.model)));
         // Backups predating detachedPart can still have a deletion marker before re-registration.
         const removed = new Set(data.deletedPartKeys.map(MaintenanceStore.normalizePartText).filter(key => registered.has(key)));
-        if (removed.size) this.detachPartRecords(removed);
+        if (removed.size) {
+            this.detachPartRecords(removed);
+            part.stockCardId = this.generateId();
+        }
         data.deletedPartKeys = data.deletedPartKeys.filter(key => !registered.has(MaintenanceStore.normalizePartText(key)));
     }
 
-    detachPartRecords(keys) {
+    detachPartRecords(keys, target = null) {
         const data = this.activeData;
-        for (const order of data.partOrders || []) {
-            if (keys.has(MaintenanceStore.partIdentityKey(order.name, order.model))) {
-                if (MaintenanceStore.partOrderStatus(order).remaining > 0) throw Error('未入荷の発注があります。発注リストを確認してください。');
-                order.detachedPart = true;
+        const owns = (name, model) => keys.has(MaintenanceStore.partIdentityKey(name, model))
+            && (!target || this.getPartMaster(name, model) === target);
+        const orders = (data.partOrders || []).filter(order => owns(order.name, order.model));
+        if (orders.some(order => MaintenanceStore.partOrderStatus(order).remaining > 0)) {
+            throw Error('未入荷の発注があります。発注リストを確認してください。');
+        }
+        for (const order of orders) order.detachedPart = true;
+        for (const move of data.partStockMovements || []) {
+            if (owns(move.partName, move.partModel)) move.detachedPart = true;
+        }
+        // Legacy reports may have no movement ID. Keep the original usage and costs for reporting.
+        for (const record of data.history || []) {
+            for (const p of record.replacedParts || []) {
+                if (!owns(p.name, p.model)) continue;
+                const key = MaintenanceStore.partIdentityKey(p.name, p.model);
+                if (!record.detachedStockParts?.includes(key)) (record.detachedStockParts ??= []).push(key);
             }
         }
-        for (const move of data.partStockMovements || []) {
-            if (keys.has(MaintenanceStore.partIdentityKey(move.partName, move.partModel))) move.detachedPart = true;
+        for (const log of data.historyImportLogs || []) {
+            for (const correction of log.undo?.corrections || []) {
+                for (const move of correction.movements || []) {
+                    if (owns(move.name, move.model)) move.detachedPart = true;
+                }
+            }
+            for (const change of log.undo?.partsMaster || []) {
+                if (change.after && owns(change.after.name, change.after.model)) change.detachedPart = true;
+            }
         }
     }
 
@@ -3365,7 +3684,7 @@ class MaintenanceStore {
         const data = this.activeData;
         const key = MaintenanceStore.partIdentityKey(name, model);
         const deleted = new Set(data.deletedPartKeys || []);
-        deleted.add(key);
+        const archived = this.getArchivedPartIndex(name, model);
         const masters = data.partsMaster || [];
         const target = masters.find(p => p.name === name && (p.model || '') === (model || ''))
             || masters.find(p => MaintenanceStore.partIdentityKey(p.name, p.model) === key);
@@ -3376,11 +3695,11 @@ class MaintenanceStore {
             for (const alias of target.seeds || []) {
                 if (this.getPartMaster(alias.name, alias.model) === target) keys.add(MaintenanceStore.partIdentityKey(alias.name, alias.model));
             }
-            this.detachPartRecords(keys);
-            for (const identity of keys) deleted.add(identity);
+            this.detachPartRecords(keys, target);
             data.partsMaster = masters.filter(p => p !== target);
-        }
-        const archived = this.getArchivedPartIndex(name, model);
+            const retained = new Set(data.partsMaster.map(p => MaintenanceStore.partIdentityKey(p.name, p.model)));
+            for (const identity of keys) if (!retained.has(identity)) deleted.add(identity);
+        } else deleted.add(key);
         if (archived >= 0) data.archivedParts.splice(archived, 1);
         data.deletedPartKeys = [...deleted];
         this.save();

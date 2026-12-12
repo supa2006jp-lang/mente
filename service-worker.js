@@ -1,5 +1,5 @@
 // The app shell is safe to cache. User records stay in IndexedDB/localStorage.
-const APP_BUILD = '20261213-maintenance85';
+const APP_BUILD = '20261213-maintenance86';
 const CACHE_NAME = 'maintenance-next-static-' + APP_BUILD;
 const CACHE_PREFIX = 'maintenance-next-static-';
 const SHELL_FILES = [
@@ -18,12 +18,13 @@ const SHELL_FILES = [
     './all.min.css?v=6.5.1-embedded3',
     './style.css?v=20261213-maintenance82',
     './part-orders.css?v=20261213-maintenance85',
+    './part-inventory.css?v=20261213-maintenance86',
     './assets/vendor/chart.js/4.6.1/chart.umd.min.js',
     './assets/vendor/chartjs-plugin-datalabels/2.2.0/chartjs-plugin-datalabels.min.js',
     './assets/vendor/kuromoji/0.1.2/kuromoji.js',
     './assets/vendor/kuroshiro/1.2.0/kuroshiro.min.js',
     './assets/vendor/kuroshiro-analyzer-kuromoji/1.1.0/kuroshiro-analyzer-kuromoji.min.js',
-    './store.js?v=20261213-maintenance85',
+    './store.js?v=20261213-maintenance86',
     './app.js?v=20261213-maintenance82',
     './app-settings.js?v=20261206-maintenance64',
     './app-todos.js?v=20261206-maintenance65',
@@ -34,9 +35,9 @@ const SHELL_FILES = [
     './app-calendar-support.js?v=20261206-maintenance62',
     './app-departments.js?v=20261205-maintenance59',
     './app-machines.js?v=20261206-maintenance66',
-    './app-maintenance-forms.js?v=20261213-maintenance85',
-    './app-history.js?v=20261206-maintenance67',
-    './app-analysis-dashboard.js?v=20261213-maintenance85',
+    './app-maintenance-forms.js?v=20261213-maintenance86',
+    './app-history.js?v=20261213-maintenance86',
+    './app-analysis-dashboard.js?v=20261213-maintenance86',
     './app-ranking-guides.js?v=20261206-maintenance67',
     './app-tips.js?v=20261115-five1',
     './app-skills.js?v=20261211-maintenance72',
@@ -47,10 +48,11 @@ const SHELL_FILES = [
     './app-persistence.js?v=20261213-maintenance85',
     './app-recovery.js?v=20261213-maintenance82',
     './app-csv.js?v=20261206-maintenance67',
-    './app-parts-catalog.js?v=20261213-maintenance85',
-    './app-part-orders.js?v=20261213-maintenance85',
+    './app-parts-catalog.js?v=20261213-maintenance86',
+    './app-part-orders.js?v=20261213-maintenance86',
+    './app-part-inventory.js?v=20261213-maintenance86',
     './app-import-input.js?v=20261205-maintenance61',
-    './app-import-undo.js?v=20261213-maintenance83',
+    './app-import-undo.js?v=20261213-maintenance86',
     './app-import-review.js?v=20261206-maintenance67',
     './app-misc-analysis.js?v=20261205-maintenance59',
     './assets/vendor/ffmpeg/0.11.6/ffmpeg.min.js',

@@ -77,6 +77,13 @@
             if (group.length === 1) return source;
             const sheets = [...new Set(group.map(row => row.sheet))];
             const lineLabel = row => sheets.length === 1 ? row.line : row.sheet + ' ' + row.line;
+            // Never combine a price/count in pieces with a weight from a duplicate row.
+            // Kilograms have already been converted to grams by inventoryRow.
+            if (labels === partLabels && new Set(group.map(r => r.values.unit).filter(Boolean)).size > 1
+                && group.some(r => ['price', 'stock', 'minStock', 'targetStock'].some(k => r.values[k] != null))) {
+                throw Error('「' + partLabel(source) + '」の管理単位が一致しません（' + group.map(lineLabel).join('、')
+                    + '行目）。Excelの単位を揃えるか、管理単位のチェックを外して数量と単価を除外してください。');
+            }
             const conflicts = [];
             for (const [key, label] of Object.entries(labels)) {
                 const options = new Map();
@@ -102,6 +109,11 @@
     }
 
     function catalogSheet(sheet) {
+        const first = sheet.rows[0] || [];
+        if (first.includes('棚卸照合') || (first.includes('帳簿在庫') && first.includes('実棚数'))
+            || ['移動区分', '実入庫', '実出庫', '記録時増減'].every(key => first.includes(key))) {
+            return { name: sheet.name, rows: [], skipped: '棚卸表は「在庫一覧・棚卸」の「実棚数取込」で読み込んでください。入出庫履歴は参照用です。' };
+        }
         const parts = findTable(sheet, partColumns, ['model']);
         const table = parts || findTable(sheet, supplierColumns, ['contact', 'phone', 'mobile', 'email', 'fax']);
         const result = { name: sheet.name, kind: parts ? '部品' : '業者連絡先', rows: [] };
@@ -441,7 +453,7 @@
     }
 
     function partSnapshot(part, retired) {
-        return JSON.stringify([retired, part?.name, part?.model, part?.supplierContactId, part?.priceRaw, ...Object.keys(partLabels).map(key => clean(part?.[key]))]);
+        return JSON.stringify([retired, part?.stockCardId, part?.name, part?.model, part?.supplierContactId, part?.priceRaw, ...Object.keys(partLabels).map(key => clean(part?.[key]))]);
     }
 
     function prepareCatalogReview(catalog) {
@@ -537,7 +549,7 @@
                 if (changingNumbers && row.source.unit && MaintenanceStore.partUnitFactor(row.source.unit, finalUnit) !== 1) {
                     throw Error('「' + name + '」はExcelと管理単位が異なります。単位と数値を合わせて確認してください。');
                 }
-                if (fields.stock !== undefined && (Number(fields.stock) > Number(existing?.stock || 0))
+                if (fields.stock !== undefined && (Number(fields.stock) > MaintenanceStore.inventoryNumber(existing?.stock ?? 0, true))
                     && store.getOpenPartOrders(existing?.name ?? name, existing?.model ?? model).length) {
                     throw Error('「' + name + '」は入荷待ちです。現在庫のチェックを外し、部品カードで入荷先を指定してください。');
                 }
@@ -582,8 +594,9 @@
                 : resolve.ambiguous(name) ? '同名業者あり・要確認'
                 : vendor && !isCurrent(vendor.current) && current.has(key) ? '担当者要確認'
                 : !vendor && clean(part.supplierContactId) ? '連絡先要確認' : '';
-            const item = { index, name: part.name, model: part.model || '', stock: Number(part.stock) || 0,
-                minStock: Number(part.minStock) || 0, unit: part.unit || '個', shelf: clean(part.shelf),
+            const item = { index, name: part.name, model: part.model || '',
+                stock: MaintenanceStore.inventoryNumber(part.stock ?? 0, true), minStock: MaintenanceStore.inventoryNumber(part.minStock ?? 0, true),
+                unit: part.unit || '個', shelf: clean(part.shelf),
                 targetStock: MaintenanceStore.partReorderTarget(part), customTarget: !!part.targetStock };
             const destinations = new Map();
             const add = (supplier, contact, order) => {
@@ -612,7 +625,6 @@
     };
 
     P.exportPartOrderWorkbook = async function (groups, summary = this.getPartOrderSummary(store.getLowStockParts(), MaintenanceStore.toLocalDateString())) {
-        await window.maintenanceLazyFeatures.loadZip();
         const headers = ['仕入先', '部品名', '型番', '現在庫', '下限数', '単位', '棚番', '担当者', '電話番号'];
         const widths = [28, 30, 24, 13, 13, 10, 16, 19, 22];
         const tracking = groups.some(group => group.rows.some(item => item.orders?.length));
@@ -639,7 +651,7 @@
                 for (const order of item.orders?.length ? item.orders : [null]) {
                     const first = !counted.has(key);
                     const cells = [order ? order.supplier || '仕入先未設定' : supplier, item.name, item.model,
-                        first ? item.stock : '', first ? item.minStock : '', item.unit, item.shelf,
+                        first ? item.stock ?? '要確認' : '', first ? item.minStock ?? '要確認' : '', item.unit, item.shelf,
                         [item.contact, item.warning].filter(Boolean).join('　'), item.phone];
                     counted.add(key);
                     if (order) {
@@ -659,6 +671,14 @@
                 }
             }
         }
+        return this.exportPartsSheet('発注リスト', rows, widths);
+    };
+
+    P.exportPartsSheet = async function (name, rows, widths) {
+        await window.maintenanceLazyFeatures.loadZip();
+        const headers = rows[0];
+        const input = headers.indexOf('実棚数');
+        if (headers.length !== widths.length || headers.length > 26) throw Error('Excelの列数を確認してください。');
         const sheetNS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
         const relNS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
         const packageNS = 'http://schemas.openxmlformats.org/package/2006/relationships';
@@ -666,10 +686,10 @@
         const sheetRows = rows.map((row, i) => {
             const cells = row.map((value, j) => {
                 const ref = String.fromCharCode(65 + j) + (i + 1);
-                if (typeof value === 'number' && Number.isFinite(value)) return `<c r="${ref}"><v>${value}</v></c>`;
+                if (typeof value === 'number' && Number.isFinite(value)) return `<c r="${ref}" s="${j === input ? 2 : 0}"><v>${value}</v></c>`;
                 // Literal strings preserve leading zeros in phone numbers and model codes.
                 const text = this.escapeHtml(String(value).replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]/g, ''));
-                return `<c r="${ref}" s="${i ? 0 : 1}" t="inlineStr"><is><t xml:space="preserve">${text}</t></is></c>`;
+                return `<c r="${ref}" s="${!i ? 1 : j === input ? 2 : 0}" t="inlineStr"><is><t xml:space="preserve">${text}</t></is></c>`;
             });
             return `<row r="${i + 1}">${cells.join('')}</row>`;
         });
@@ -688,7 +708,7 @@
                 <Relationship Id="rId1" Type="${relNS}/officeDocument" Target="xl/workbook.xml"/>
             </Relationships>`),
             file('xl/workbook.xml', `<workbook xmlns="${sheetNS}" xmlns:r="${relNS}">
-                <sheets><sheet name="発注リスト" sheetId="1" r:id="rId1"/></sheets>
+                <sheets><sheet name="${this.escapeHtml(name)}" sheetId="1" r:id="rId1"/></sheets>
             </workbook>`),
             file('xl/_rels/workbook.xml.rels', `<Relationships xmlns="${packageNS}">
                 <Relationship Id="rId1" Type="${relNS}/worksheet" Target="worksheets/sheet1.xml"/>
@@ -696,22 +716,24 @@
             </Relationships>`),
             file('xl/styles.xml', `<styleSheet xmlns="${sheetNS}">
                 <fonts count="2"><font><sz val="11"/><name val="Yu Gothic"/></font><font><b/><color rgb="FFFFFFFF"/><sz val="11"/><name val="Yu Gothic"/></font></fonts>
-                <fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>
-                    <fill><patternFill patternType="solid"><fgColor rgb="FF175D63"/></patternFill></fill></fills>
+                <fills count="4"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>
+                    <fill><patternFill patternType="solid"><fgColor rgb="FF175D63"/></patternFill></fill>
+                    <fill><patternFill patternType="solid"><fgColor rgb="FFFFF1C2"/></patternFill></fill></fills>
                 <borders count="1"><border/></borders>
                 <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
-                <cellXfs count="2"><xf xfId="0" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf>
-                    <xf xfId="0" fontId="1" fillId="2" applyFont="1" applyFill="1"/></cellXfs>
+                <cellXfs count="3"><xf xfId="0" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf>
+                    <xf xfId="0" fontId="1" fillId="2" applyFont="1" applyFill="1"/>
+                    <xf xfId="0" fillId="3" applyFill="1"/></cellXfs>
                 <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
             </styleSheet>`),
             file('xl/worksheets/sheet1.xml', `<worksheet xmlns="${sheetNS}">
                 <sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>
-                <cols>${widths.map((width, i) => `<col min="${i+1}" max="${i+1}" width="${width}" customWidth="1"/>`).join('')}</cols>
+                <cols>${widths.map((width, i) => `<col min="${i+1}" max="${i+1}" width="${width || 12}" customWidth="1"${width ? '' : ' hidden="1"'}/>`).join('')}</cols>
                 <sheetData>${sheetRows.join('')}</sheetData><autoFilter ref="A1:${String.fromCharCode(64 + headers.length)}${rows.length}"/>
             </worksheet>`)
         ]);
         const link = node('a', document.body);
-        link.download = `発注リスト_${this.getLocalDateString()}.xlsx`;
+        link.download = `${name}_${this.getLocalDateString()}.xlsx`;
         link.href = URL.createObjectURL(new Blob([zip], { type: type + '.sheet' }));
         link.click();
         link.remove();
