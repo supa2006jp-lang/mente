@@ -198,6 +198,8 @@ try{
   await key('retention').selectOption('firm');assert.equal((await ready()).overlap,.48);
   await key('latch').check();
   const locked=await ready();assert.ok(locked.latch.release>locked.latch.overlap);
+  assert.equal(locked.latch.tipLength,4.05);assert.equal(locked.latch.armThickness,2.85);
+  assert.match(await dialog.locator('[data-role=latch-size]').textContent(),/爪先 4\.05 mm・背板厚 2\.85 mm/);
   assert.ok(locked.reinforced);
   if(name==='hex-case'){
    assert.ok(locked.printCheck.rows[0].bridge>35);

@@ -8,7 +8,9 @@ export function addHingeLatch(pair,frame,boxes,pos,s,reverse,axisX,hold){
  const g=s.gap,edge=g/2,sign=reverse?-1:1;
  const half=(frame.hi-frame.lo)/2,mid=(frame.hi+frame.lo)/2;
  const front=Math.min(...boxes.map(b=>b[0][1]));
- const thickness=1.35;
+ const legacy=s.legacyLatch===true;
+ const flexThickness=1.35,armThickness=flexThickness+(legacy?0:1.5);
+ const tipLength=legacy?2.05:4.05,land=legacy ? .55 : 1.55;
  const span=Math.min(10,half-.6),root=span-13.6;
  // In the legacy flat arrangement the pivot can be well below the
  // seam. Put the flexible tab on the deeper half and follow the actual
@@ -26,7 +28,7 @@ export function addHingeLatch(pair,frame,boxes,pos,s,reverse,axisX,hold){
  const overlap=axis<1e-5 ? .46:Math.max(.46,drop+.34);
  if(overlap>1.65)throw Error('平置きではふたの回転軌道に爪が届きません。横倒しを選んでください。');
  const lift=Math.max(1.5,overlap+g+.1);
- const inside=lift+g+.1,outside=inside+thickness;
+ const inside=lift+g+.1,springOutside=inside+flexThickness,outside=inside+armThickness;
  const outline=frame.plan.map(([y,z])=>[y-pos.top-front,sign*(z-mid)]);
  // Use the common face rather than anchoring on the bounding box of a
  // circular or polygonal case. Keep the lock centred if the pin moves.
@@ -63,20 +65,24 @@ export function addHingeLatch(pair,frame,boxes,pos,s,reverse,axisX,hold){
   return hold(path.lineTo([-depth,z2]).close().sketchOnPlane(yz).extrude(x2-x1).translate([x2,0,0]));
  }
  const left=-edge-armWidth,right=-edge-.08;
- const anchor=pad(left,right,root-1,root+.4,outside);
+ const anchor=pad(left,right,root-1,root+.4,springOutside);
  const lip=inside-(lift-overlap);
  const xy=(points,start,end)=>{
   let path=R.draw([points[0][0],front-points[0][1]]);
   for(const [x,u] of points.slice(1))path=path.lineTo([x,front-u]);
   return hold(path.close().sketchOnPlane('XY',start).extrude(end-start));
  };
- // Both detent faces are ramps. The short tab beyond the hook gives a
- // finger a purchase to release it without pulling on the hinge.
- const blank=xy([[left,inside],[hook,inside],[tip,inside-lip],[tip+.55,inside-lip],
-  [tip+1.65,inside],[tip+2.05,inside],[tip+2.05,outside-.3],[tip+1.75,outside],[left,outside]],root-.25,span);
- const armStart=span-3-(tip+2.05-right);
+ // Extend the flat on the tooth and the finger tab by 1 mm each.
+ // Taper the extra stock into the spring on the outside only. Leave
+ // both the flexing stem and the clearance to the keeper unchanged.
+ const end=tip+tipLength;
+ const back=legacy?[]:[[hook,outside],[right,springOutside]];
+ const blank=xy([[left,inside],[hook,inside],[tip,inside-lip],[tip+land,inside-lip],
+  [tip+land+1.1,inside],[end,inside],[end,outside-.3],[end-.3,outside],...back,[left,springOutside]],root-.25,span);
+ // Keep a 45 degree underside up to the extended end and a 3 mm end width.
+ const armStart=span-3-(end-right);
  const mask=hold(R.draw([left-.2,root-.25]).lineTo([right,root-.25]).lineTo([right,armStart])
-  .lineTo([tip+2.35,span-2.7]).lineTo([tip+2.35,span+.2]).lineTo([left-.2,span+.2])
+  .lineTo([end+.3,span-2.7]).lineTo([end+.3,span+.2]).lineTo([left-.2,span+.2])
   .close().sketchOnPlane(xz).extrude(outside+1));
  const arm=hold(blank.intersect(mask));
  const stop=pad(edge+.05,edge+keeperWidth,span-3.3,span-.2,lift);
@@ -92,6 +98,6 @@ export function addHingeLatch(pair,frame,boxes,pos,s,reverse,axisX,hold){
  };
  const hookIndex=flip?1:0;
  const shapes=pair.map((part,i)=>hold(fuseSolids(i===hookIndex?[part,place(anchor),place(arm)]:[part,place(bead)])));
- return {shapes,info:{hookIndex,overlap,armThickness:thickness,reach:outside,release:.46+g,
+ return {shapes,info:{hookIndex,overlap,armThickness,flexThickness,tipLength,reach:outside,release:.46+g,
   point:[flip?-tip:tip,front-outside,mid-frame.center+sign*(span-1.5)]}};
 }

@@ -233,6 +233,21 @@ for(const [pair,bedEnd,extensionMode,mount='side',reverse=false] of [
  const clip=R.makeBox(point.map(x=>x-8),point.map(x=>x+8)),hook=fixed.intersect(clip);
  const lifted=hook.clone().translate(outward.map(n=>n*release));
  try{
+  assert.equal(info.latch.tipLength,4.05);
+  assert.equal(info.latch.armThickness,2.85);
+  assert.equal(info.latch.flexThickness,1.35);
+  if(mount==='side'){
+   // Measure material on the solid in both bed orientations. Only the
+   // backing and finger grip should grow, not the flexible stem.
+   const [x,y,z]=point,dir=-Math.sign(info.axis[2]);
+   for(const [dx,dz,depth] of [[1.2,0,3.76],[3.1,0,2.85],[-5.7,-5.8,1.35],[4.15,0,0]]){
+    const cx=x+dir*dx,cz=z+dz;
+    const probe=R.makeBox([cx-.08,y-3.95,cz-.1],[cx+.08,y+.1,cz+.1]);
+    const cut=fixed.intersect(probe);
+    try{assert.ok(Math.abs(R.measureVolume(cut)/(.16*.2)-depth)<1e-4,'latch section at '+dx);}
+    finally{cut.delete();probe.delete();}
+   }
+  }
   assert.ok(Math.abs(info.capacity-base.info.capacity)<1e-4,'lock is outside the storage space');
   for(const [i,item] of items.entries())assert.ok(R.measureVolume(item.shape)>R.measureVolume(base.items[i].shape));
   assert.ok(R.measureDistanceBetween(fixed,moving)>.348,'no welding at rest');
@@ -338,6 +353,17 @@ for(const [mode,extension] of [['keep'],['container'],['container','symmetric']]
  assert.deepEqual(saved.analysis.offsetHinge.latch,initial.analysis.offsetHinge.latch);
  assert.equal(saved.analysis.offsetHinge.totalLength,initial.analysis.offsetHinge.totalLength);
  assert.deepEqual(saved.analysis.offsetHinge.capacity,initial.analysis.offsetHinge.capacity);
+}
+// Rebuilding a project made with the short latch preserves its envelope.
+{
+ const spec={...baseSpec,bodyMode:'container',latch:true};
+ const initial=runOperation([ca,cb],{...spec,legacyLatch:true});
+ delete initial.analysis.offsetHinge.latch.tipLength;
+ const history=[ca,cb,{kind:'cadop',id:spec.id,name:'short latch',spec,...initial}];
+ const saved=runOperation(history,{type:'replay',before:history,start:2,forceFull:true}).features.at(-1);
+ assert.equal(saved.analysis.offsetHinge.latch.tipLength,2.05);
+ assert.equal(saved.analysis.offsetHinge.latch.armThickness,1.35);
+ assert.deepEqual(saved.analysis.offsetHinge.latch.point,initial.analysis.offsetHinge.latch.point);
 }
 // A forced rebuild of an old, closed design must not silently move the
 // lid into print position or change the reference faces of later steps.

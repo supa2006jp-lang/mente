@@ -148,7 +148,7 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
     ${check('latch','ふたのロック（ヒンジの反対側）',false)}
     <button type="button" data-action="latch-view" hidden>爪を拡大</button>
    </div>
-   <small data-role="latch-help" hidden>爪を外に引いてふたを開けます。開閉表示は爪のたわみを含みません。</small>
+   <small data-role="latch-help" hidden><span data-role="latch-size"></span>爪を外に引いてふたを開けます。開閉表示は爪のたわみを含みません。</small>
    <details><summary>軸径・肉厚・取付位置</summary><div class="workshop-fields">
     ${field('pinDiameter','軸の根元径 (mm)',s.pinDiameter,2.2,12)}
     ${field('wall','軸受けの肉厚 (mm)',s.wall,.9,6)}
@@ -214,6 +214,7 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
  function showPrintCheck(info){
   const report=info.printCheck,panel=role('print-check');
   action('latch-view').hidden=!info.latch;
+  role('latch-size').textContent=info.latch?`爪先 ${info.latch.tipLength} mm・背板厚 ${info.latch.armThickness} mm。`:'';
   panel.hidden=!report;
   if(!report)return;
   const names={negative:'横倒し −',positive:'横倒し ＋',flat:'平置き'};
