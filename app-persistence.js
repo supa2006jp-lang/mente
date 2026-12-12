@@ -211,8 +211,11 @@
         const dataToLoad = imported.mainData || imported;
         const incomingDepartments = imported.type === 'single_department_backup' ? [imported.data]
             : dataToLoad.deptData ? Object.values(dataToLoad.deptData) : [dataToLoad];
+        let legacyReceipts = 0;
         for (const department of incomingDepartments) {
-            if (department?.partOrders?.length) MaintenanceStore.normalizePartOrders(department, true);
+            if (department?.partOrders?.length || department?.partStockMovements?.length) {
+                legacyReceipts += MaintenanceStore.normalizePartOrders(department, true);
+            }
         }
         if (imported?.type !== 'single_department_backup') {
             const dataIssues = store.getStoredDataShapeIssues?.(dataToLoad) || [];
@@ -304,6 +307,9 @@
         } else if (imported?.type === 'single_department_backup') {
             typeLabel = '部署単体バックアップ';
             dangerLabel = '全データ取込ではなく「部署取込」向けのファイルです';
+        }
+        if (legacyReceipts) {
+            dangerLabel += '　入荷明細のない繰越分を含む注文が' + legacyReceipts + '件あります。繰越分は累計のみに残し、日別集計・入荷訂正の対象外とします。';
         }
         return {
             jsonText,

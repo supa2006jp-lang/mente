@@ -3556,6 +3556,11 @@
                             <input type="number" id="pm-min-stock" value="${master?.minStock || 0}" step="0.001" required placeholder="0以下で無効" style="border-color:#fdba74;">
                             <p style="font-size:0.65rem; color:#9a3412; margin-top:4px;">${store.partReorderReplacement(storedMaster) ? '発注アラートは新型番で管理しています。' : '在庫がこの値以下になると発注アラートが出ます。'}</p>
                         </div>
+                        <div class="form-group">
+                            <label for="pm-target-stock" style="font-weight:800; color:#c2410c;">補充目標（任意）</label>
+                            <input type="number" id="pm-target-stock" value="${this.escapeHtml(String(master?.targetStock ?? ''))}" step="1" min="1" max="9007199254740991" placeholder="自動" aria-describedby="pm-target-hint" style="border-color:#fdba74;">
+                            <small id="pm-target-hint" style="color:#9a3412;"></small>
+                        </div>
                     </div>
 
                     <div class="form-group" style="margin-top:20px; padding:15px; border:2px dashed var(--border); border-radius:12px; background:var(--background);">
@@ -3676,7 +3681,8 @@
                             <td class="part-stock-movement-quantity ${type}">${inbound ? '+' : '-'}${this.escapeHtml(String(movement.quantity))}${this.escapeHtml(movement.unit || master?.unit || '個')}</td>
                             <td>${this.escapeHtml(String(movement.before))} → <b>${this.escapeHtml(String(movement.after))}</b></td>
                             <td>${this.escapeHtml(movement.reason || label)}${movement.source === 'part-order' && movement.correctedQuantity != null
-                                ? '<br><strong>' + (movement.correctedQuantity ? '訂正後 ' + this.escapeHtml(String(movement.correctedQuantity)) + this.escapeHtml(movement.unit) : '入荷取消済み') + '</strong>' : ''}</td>
+                                ? '<br><strong>' + (movement.correctedQuantity ? '訂正後 ' + this.escapeHtml(String(movement.correctedQuantity)) + this.escapeHtml(movement.unit) : '入荷取消済み') + '</strong>' : ''}${movement.source === 'part-order' && Array.isArray(movement.dateCorrections)
+                                ? movement.dateCorrections.map(c => '<br>入荷日訂正　' + this.escapeHtml(c?.from || '') + ' → ' + this.escapeHtml(c?.to || '')).join('') : ''}</td>
                         </tr>`;
                     }).join(''));
                     if (shown && page.length) {
@@ -3696,6 +3702,18 @@
             this.setupPartSupplierSelect(master);
             const stockInput = document.getElementById('pm-stock');
             this.setupPartStockReceipt(storedMaster, stockInput);
+            const minimum = document.getElementById('pm-min-stock'), target = document.getElementById('pm-target-stock');
+            target.syncTarget = () => {
+                const automatic = MaintenanceStore.partReorderTarget({ minStock: minimum.value });
+                target.placeholder = automatic ? '自動（' + automatic + '）' : '未設定';
+                target.setCustomValidity(target.value && target.valueAsNumber <= Number(minimum.value)
+                    ? '発注アラート閾値を超える数量を指定してください。' : '');
+                document.getElementById('pm-target-hint').textContent = '入荷待ちを差し引いて発注数を提案します。'
+                    + (automatic ? '空欄なら在庫が' + automatic + 'になるまで補充します。' : '閾値が0以下の間はアラートが出ません。');
+            };
+            minimum.addEventListener('input', target.syncTarget);
+            target.addEventListener('input', target.syncTarget);
+            target.syncTarget();
             stockInput.addEventListener('input', () => {
                 if (stockInput.step === '1') stockInput.defaultValue = stockInput.value;
                 this.updatePartAliasStockTotal();
@@ -4628,6 +4646,7 @@
                 // Fractional balances can be entered directly. Anchor the unit step at the entered balance.
                 const stockInput = document.getElementById('pm-stock');
                 stockInput.syncReceipt?.();
+                document.getElementById('pm-target-stock')?.syncTarget?.();
                 if (stockInput.step === '1') stockInput.defaultValue = stockInput.value;
             }
             if (form && !form.reportValidity()) return;
@@ -5163,6 +5182,7 @@
                     photo,
                     ...((registering || stockEdited) && !receipt && { stock }),
                     minStock: parseFloat(minStock),
+                    targetStock: document.getElementById('pm-target-stock')?.valueAsNumber || null,
                     unit,
                     seeds
                 });

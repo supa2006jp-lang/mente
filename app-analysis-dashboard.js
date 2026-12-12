@@ -314,7 +314,7 @@
                     </div>
                     ${reorderReplacement ? '<small>発注アラートは新型番で管理</small>' : minStock > 0 ? `
                         <div style="font-size:0.65rem; color:var(--text-light); margin-top:4px; display:flex; justify-content:space-between;">
-                            <span>アラート閾値: ${minStock}</span>
+                            <span>アラート閾値: ${minStock} ／ 補充目標 ${MaintenanceStore.partReorderTarget(master)}</span>
                             <span>${isLowStock ? (needsMore ? '<b>追加発注が必要</b>' : incoming.length ? '<b>入荷待ち</b>' : '<b>⚠️ 要発注</b>') : '適正'}</span>
                         </div>
                     ` : ''}

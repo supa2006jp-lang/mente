@@ -23,16 +23,24 @@
 
     function gapNotice(parent, forecast, unit) {
         if (!forecast?.required) return;
-        element(parent, 'strong', '入荷後も不足　見込 ' + amount(forecast.projected, unit)
-            + ' ／ 下限まであと ' + amount(forecast.required, unit), 'po-gap');
+        element(parent, 'strong', (forecast.incoming ? '入荷後の見込 ' : '現在庫 ') + amount(forecast.projected, unit)
+            + ' ／ 目標 ' + amount(forecast.target, unit) + ' まであと ' + amount(forecast.required, unit), 'po-gap');
     }
 
-    function orderInfo(parent, order) {
+    function orderInfo(parent, order, byReceipt) {
         const { remaining, label, overdue } = MaintenanceStore.partOrderStatus(order);
         const box = element(parent, 'div', null, 'po-summary');
         element(box, 'strong', label + (overdue ? '・納期超過' : ''), overdue ? 'po-danger' : 'po-state');
         element(box, 'span', order.date + ' 発注　' + amount(order.quantity, order.unit) + '　' + orderNumber(order));
         element(box, 'span', '入荷済 ' + amount(order.received, order.unit) + ' ／ 未入荷 ' + amount(remaining, order.unit));
+        if (order.detachedPart) element(box, 'small', '削除済み部品の履歴（参照のみ）', 'po-danger');
+        if (byReceipt && order.received) {
+            const entries = byReceipt(order);
+            const details = entries.map(m => MaintenanceStore.partStockMovementDay(m) + ' ' + amount(MaintenanceStore.receiptQuantity(m), order.unit));
+            const opening = order.received - entries.reduce((sum, m) => sum + MaintenanceStore.receiptQuantity(m), 0);
+            if (opening > 0) details.unshift('明細なし ' + amount(opening, order.unit));
+            if (details.length) element(box, 'small', '入荷内訳　' + details.join(' ／ '));
+        }
         if (order.cancelledOn) {
             element(box, 'span', order.cancelledOn + ' 取消　' + amount(order.quantity - order.received, order.unit));
         } else if (remaining) {
@@ -57,6 +65,7 @@
         const tabs = element(section, 'div', null, 'po-vendor-filters');
         const result = element(section, 'div', null, 'po-vendor-results');
         result.setAttribute('aria-live', 'polite');
+        const byReceipt = store.getPartReceiptIndex();
         const filters = [['発注合計', history], ['未入荷', pending], ['納期超過', late], ['入荷済み・取消', closed]];
         for (const [label, rows] of filters) {
             const tab = button(tabs, label + ' ' + rows.length + '件', () => {
@@ -69,7 +78,7 @@
                     for (const row of page) {
                         const article = element(result, 'article');
                         element(article, 'b', partLabel(row));
-                        orderInfo(article, row);
+                        orderInfo(article, row, byReceipt);
                     }
                     shown += page.length;
                     if (shown < rows.length) {
@@ -164,6 +173,9 @@
             select.add(new Option((index + 1) + '. ' + day + ' ' + time + '　'
                 + amount(MaintenanceStore.receiptQuantity(entry), unit), entry.id));
         }
+        const date = element(element(form, 'label', '訂正後の入荷日'), 'input');
+        date.name = 'receiptDay'; date.type = 'date'; date.required = true;
+        date.min = order.date; date.max = MaintenanceStore.toLocalDateString();
         form.insertBefore(select.parentElement, quantity.parentElement);
         const hint = element(form, 'p', '', 'po-correction-preview');
         hint.setAttribute('aria-live', 'polite');
@@ -174,20 +186,26 @@
             const value = quantity.valueAsNumber;
             const delta = value - current(), received = order.received + delta;
             const after = MaintenanceStore.addStockQuantities(stock, delta);
-            const error = delta === 0 ? '入荷数を変更してください。'
+            const beforeDay = MaintenanceStore.partStockMovementDay(original());
+            date.disabled = value === 0;
+            const error = !date.disabled && (!date.value || date.value < date.min || date.value > date.max)
+                ? '発注日から本日までの入荷日を指定してください。'
+                : delta === 0 && beforeDay === date.value ? '入荷数または入荷日を変更してください。'
                 : delta < 0 && after < 0 ? '訂正後に在庫が不足します。出庫履歴を確認してください。' : '';
             quantity.setCustomValidity(error);
             hint.textContent = error || (!Number.isSafeInteger(value) || value < 0 || value > Number(quantity.max)
                 ? '0～' + quantity.max + ' の整数を指定してください。'
-                : (value ? '入荷訂正' : 'この入荷を取り消します') + '　現在庫 ' + stock + ' → ' + amount(after, unit)
+                : (value ? (beforeDay === date.value ? '入荷訂正' : '入荷日 ' + beforeDay + ' → ' + date.value)
+                    : 'この入荷を取り消します') + '　現在庫 ' + stock + ' → ' + amount(after, unit)
                     + ' ／ ' + (order.cancelledOn ? '残数は取消済み' : '発注残 ' + amount(order.quantity - received, unit)));
         };
         select.onchange = () => {
+            date.value = MaintenanceStore.partStockMovementDay(original());
             quantity.value = current();
             quantity.max = current() + order.quantity - order.received;
             preview();
         };
-        quantity.oninput = preview;
+        date.oninput = date.onchange = quantity.oninput = preview;
         select.selectedIndex = entries.length - 1;
         select.onchange();
         button(form, 'この入荷を取り消す（0にする）', () => { quantity.value = 0; preview(); quantity.focus(); });
@@ -195,6 +213,7 @@
         return () => {
             preview();
             return { receiptId: original().id, expectedReceipt: current(), expectedStock: stock,
+                receiptDay: date.value, expectedReceiptDay: MaintenanceStore.partStockMovementDay(original()),
                 expectedCorrection: original().lastCorrectionId || '', expectedCancelled: order.cancelledOn || '' };
         };
     }
@@ -204,6 +223,7 @@
         if (departmentId !== store.data.currentDepartmentId) return this.showToast('部署を確認してください。', 'error');
         const placing = action === 'place', cancel = action === 'cancel';
         const reschedule = action === 'reschedule', correcting = action === 'correct';
+        if (order?.detachedPart) return this.showToast('削除済み部品の履歴は変更できません。', 'error');
         const entries = correcting ? store.getPartReceiptIndex()(order).filter(m => m.id).map(m => ({ ...m })) : [];
         if (correcting && !entries.length) return this.showToast('訂正できる入荷明細がありません。', 'error');
         const title = correcting ? '入荷の訂正・取り消し' : reschedule ? '入荷予定日を変更' : placing ? '発注を記録' : cancel ? '未入荷分を取り消す' : '入荷を記録';
@@ -218,7 +238,8 @@
         const vendor = (store.activeData.partSuppliers || []).find(c => c.id != null && c.id !== ''
             && String(c.id) === String(part.supplierContactId));
         const unit = part.unit || '個', today = MaintenanceStore.toLocalDateString();
-        const forecast = placing && pending.length && store.isPartLowStock(part) ? MaintenanceStore.partReorderGap(part, pending) : null;
+        const successor = placing && store.partOrderSuccessor(part);
+        const forecast = placing && (store.isPartLowStock(part) || part.targetStock) ? MaintenanceStore.partReorderGap(part, pending) : null;
         const base = { departmentId, action, name: part.name, model: part.model || '', unit,
             expectedContact: MaintenanceStore.orderContact(vendor),
             supplier: vendor?.name || part.supplier || '', contactId: String(part.supplierContactId ?? ''),
@@ -246,7 +267,25 @@
             return input;
         };
         const remaining = order && MaintenanceStore.partOrderStatus(order).remaining;
-        let quantity, date, due, confirmDuplicate, readCorrection;
+        let quantity, date, due, confirmDuplicate, confirmOldModel, readCorrection;
+        const successorKey = successor && MaintenanceStore.partIdentityKey(successor.name, successor.model);
+        if (successor) {
+            const warning = element(form, 'div', null, 'part-review-notice po-old-model');
+            element(warning, 'strong', '旧型番です。切替先は ' + partLabel(successor) + ' です。');
+            button(warning, '新型番で発注', () => {
+                if (saving || !dialog.open) return;
+                const latest = store.data.currentDepartmentId === departmentId && store.partOrderSuccessor(store.getPartMaster(part.name, part.model));
+                if (!latest || MaintenanceStore.partIdentityKey(latest.name, latest.model) !== successorKey) {
+                    message.textContent = '切替先が変わりました。部品一覧を確認してください。';
+                    return;
+                }
+                dialog.close(); dialog.remove();
+                this.openPartOrderDialog(latest, 'place', null, departmentId, filter);
+            });
+            confirmOldModel = element(element(warning, 'label', '切替先を確認し、旧型番で発注する'), 'input');
+            confirmOldModel.name = 'confirmOldModel';
+            confirmOldModel.type = 'checkbox'; confirmOldModel.required = true;
+        }
         if (correcting) {
             quantity = field('quantity', 'number', '訂正後の入荷数（' + unit + '）', '');
             quantity.min = '0'; quantity.step = '1'; quantity.inputMode = 'numeric';
@@ -294,6 +333,7 @@
             const correction = readCorrection?.();
             if (!form.reportValidity()) return;
             const request = { ...base, ...correction, date: date?.value || today, dueDate: due?.value, quantity: quantity?.valueAsNumber,
+                confirmOldModel: confirmOldModel?.checked ? successorKey : '',
                 confirmDuplicate: !!confirmDuplicate?.checked };
             saving = close.disabled = submit.disabled = true;
             message.textContent = '保存中…';
@@ -309,10 +349,10 @@
             if (this.currentView === 'analysis') this.renderAnalysis();
             if (this.currentView === 'dashboard') this.renderDashboard();
             if (document.getElementById('modal-container')?.dataset.modalType === 'low-stock-parts') this.openLowStockParts(part, filter);
-            this.showToast(correcting ? (request.quantity ? '入荷数と在庫を訂正しました。' : '入荷を取り消しました。') : reschedule ? '入荷予定日を更新しました。' : placing ? '発注を登録しました。' : cancel ? '未入荷分を取り消しました。' : amount(request.quantity, unit) + ' を入庫しました。');
+            this.showToast(correcting ? (request.quantity ? '入荷記録を訂正しました。' : '入荷を取り消しました。') : reschedule ? '入荷予定日を更新しました。' : placing ? '発注を登録しました。' : cancel ? '未入荷分を取り消しました。' : amount(request.quantity, unit) + ' を入庫しました。');
         };
         dialog.showModal();
-        (quantity || due || close).focus();
+        (dialog.querySelector('.po-old-model button') || quantity || due || close).focus();
     };
 
     const filters = {
@@ -365,16 +405,16 @@
         const summary = this.getPartOrderSummary(low, MaintenanceStore.toLocalDateString());
         const orders = filter === 'short' ? summary.pending.filter(o => summary.gaps.has(partKey(o)))
             : filter === 'needed' ? [] : filter ? summary[filter] : summary.pending;
-        const waiting = orders.map(order => store.getPartMaster(order.name, order.model)).filter(Boolean);
+        const waiting = orders.filter(o => !o.detachedPart).map(order => store.getPartMaster(order.name, order.model)).filter(Boolean);
         const shortage = new Set(low);
         const selected = !filter ? low : filter === 'needed' ? summary.needed : [];
         const parts = [...new Set([...selected, ...waiting])];
-        const groups = this.getPartOrderGroups(parts, orders);
+        const groups = this.getPartOrderGroups(parts, orders.filter(o => !o.detachedPart));
         const closed = filter ? [] : (store.activeData.partOrders || []).filter(o => !MaintenanceStore.partOrderStatus(o).remaining).reverse();
         const shown = new Set(groups.flatMap(group => group.rows.flatMap(row => row.orders)));
         const missing = orders.filter(order => !shown.has(order));
         const addCorrection = (parent, order, part) => {
-            if (!order.received || !part || part.name !== order.name || (part.model || '') !== order.model
+            if (order.detachedPart || !order.received || !part || part.name !== order.name || (part.model || '') !== order.model
                 || (part.unit || '個') !== order.unit || store.isPartRetired(part.name, part.model)
                 || !summary.byReceipt(order).some(m => m.id)) return;
             button(parent, '入荷訂正・取消', () => this.openPartOrderDialog(part, 'correct', order, departmentId, filter));
@@ -394,10 +434,10 @@
             if (!parts.length && !missing.length) element(content, 'p', filter ? '該当する部品はありません。' : '現在、在庫不足の部品はありません。');
             if (missing.length) {
                 const warning = element(content, 'section', null, 'part-review-notice');
-                element(warning, 'strong', '部品カードが見つからない注文があります。品名・型番と管理単位を確認してください。');
+                element(warning, 'strong', '現在の部品カードに紐付かない注文（参照のみ）');
                 for (const order of missing) {
                     element(warning, 'h4', partLabel(order));
-                    orderInfo(warning, order);
+                    orderInfo(warning, order, summary.byReceipt);
                 }
             }
             if (shown.size > new Set(orders.map(order => JSON.stringify([order.name, order.model]))).size) {
@@ -435,9 +475,11 @@
                     if (row.warning) element(contact, 'strong', row.warning, 'po-danger');
                     const state = element(tr, 'td');
                     if (!row.orders.length) element(state, 'strong', '未発注');
-                    gapNotice(state, summary.gaps.get(partKey(part)), row.unit);
+                    const forecast = summary.gaps.get(partKey(part)) || (!row.orders.length && MaintenanceStore.partReorderGap(part, []));
+                    if (forecast?.required) gapNotice(state, forecast, row.unit);
+                    else if (row.customTarget) element(state, 'small', '補充目標 ' + amount(row.targetStock, row.unit));
                     for (const order of row.orders) {
-                        const box = orderInfo(state, order);
+                        const box = orderInfo(state, order, summary.byReceipt);
                         if (filter === 'today') element(box, 'b', '本日入荷 ' + amount(summary.receipts.get(order.id), order.unit), 'po-state');
                         const buttons = element(box, 'div', null, 'po-row-actions');
                         addCorrection(buttons, order, part);
@@ -457,7 +499,7 @@
                     if (!history.open || history.childElementCount > 1) return;
                     for (const entry of closed) {
                         element(history, 'h4', partLabel(entry));
-                        const box = orderInfo(history, entry);
+                        const box = orderInfo(history, entry, summary.byReceipt);
                         addCorrection(box, entry, store.getPartMaster(entry.name, entry.model));
                     }
                 };

@@ -34,6 +34,11 @@
 }
 #part-order-dialog input:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 #part-order-dialog [role="alert"]:empty { display: none; }
+#part-order-dialog .part-supplier-actions {
+    position: sticky; bottom: 0; background: white; padding-block: .5rem;
+    border-top: 1px solid var(--border); z-index: 1;
+}
+#part-order-dialog { scroll-padding-bottom: 4.5rem; }
 #part-order-dialog .part-supplier-actions button { min-height: 2.75rem; }
 #part-order-dialog input[type="checkbox"] { accent-color: var(--primary); }
 .po-card-actions, .po-totals, .po-row-actions {
@@ -139,3 +144,20 @@ button.po-gap { cursor: pointer; }
 .po-vendor-results .po-summary { padding-bottom: 0; }
 .po-history .po-summary button { justify-self: start; }
 .po-row-actions:empty { display: none; }
+
+.po-old-model { display: grid; gap: .55rem; margin: .8rem 0; }
+.po-old-model strong { color: #9a3412; overflow-wrap: anywhere; }
+.po-old-model button { justify-self: start; }
+#part-catalog-import .po-catalog-fields { display: flex; flex-wrap: wrap; gap: .35rem .75rem; margin-block: .55rem; }
+#part-catalog-import .po-catalog-fields label { display: flex; align-items: center; gap: .35rem; margin: 0; }
+#part-catalog-import .po-fill-review label {
+    display: grid; grid-template-columns: minmax(0, 1fr); gap: .35rem;
+    margin-block: .75rem; overflow-wrap: anywhere;
+}
+#part-catalog-import .po-fill-review select {
+    width: 100%; min-width: 0; min-height: 2.75rem; padding: .5rem .6rem; text-overflow: ellipsis;
+    color: var(--text-main); font: inherit; background: white; border: 1px solid #e2ae50; border-radius: .55rem;
+}
+#part-catalog-import > .primary-btn:disabled { background: #e2e8f0; color: #475569; cursor: not-allowed; }
+#part-catalog-import .po-fill-review button { margin: 0 .35rem .35rem 0; }
+#part-catalog-import .part-field-review { overflow-wrap: anywhere; }
