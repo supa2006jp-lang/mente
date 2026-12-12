@@ -30,6 +30,7 @@ import {withFailureDiagnostics,invalidResultError} from './cad-failure-diagnosti
 import {inspectInteriorEdges} from './interior-edge-selection.js';
 import {makeStorageTray,makeDovetail,checkMotion,motionSettings} from './part-workshop.js';
 import {makeRatchetMechanism} from './ratchet-mechanism.js';
+import {makeOffsetHinge} from './offset-hinge.js';
 import {makeHoneycomb,honeycombBodyInfo} from './honeycomb-solid.js';
 import {makeSupportContactTrials} from './print-support-contact-trials.js';
 import {enclosureHistoryBody} from './enclosure-history-body.js';
@@ -943,7 +944,12 @@ if(spec.type==='compactProject'){const records=[],cache=new Map(),entries=featur
  else if(p.type==='slideLid'){const lidId=p.id+'-lid';if(bodies.has(lidId))throw Error('蓋のボディIDが既存のボディと重なっています');const result=makeSlideLid(base,p);try{emit(p.target,result.body);emit(lidId,result.lid);analysis=result.analysis;}finally{result.body.delete();result.lid.delete();}}
  else if(p.type==='snapLid'){if(p.target===p.lidTarget)throw Error('本体と蓋は別のボディを選択してください');const result=makeSnapLid(base,bodies.get(p.lidTarget),p);try{emit(p.target,result.body);emit(p.lidTarget,result.lid);analysis=result.analysis;}finally{result.body.delete();result.lid.delete();}}
  else if(p.type==='storageTray'){if(!p.id||bodies.has(p.id))throw Error('作成先が不正です');const made=makeStorageTray(bodies,p,onProgress,{bodyKey:shape=>bodyTokens.get(shape)});try{emit(p.id,made.shape);analysis={...analysis,storageTray:made.info};}finally{made.shape.delete();}}
- else if(p.type==='dovetail'){const made=makeDovetail(bodies,p,onProgress);try{for(const item of made.items)emit(item.id,item.shape);analysis={...analysis,dovetail:made.info};}finally{made.items.forEach(item=>item.shape.delete());}}
+ else if(p.type==='dovetail'||p.type==='offsetHinge'){
+  const make=p.type==='offsetHinge'?makeOffsetHinge:makeDovetail;
+  const made=make(bodies,p,onProgress);
+  try{for(const item of made.items)emit(item.id,item.shape);analysis={...analysis,[p.type]:made.info};}
+  finally{made.items.forEach(item=>item.shape.delete());}
+ }
  else if(p.type==='honeycomb'){const made=makeHoneycomb(base,p,onProgress);try{emit(p.target,made.shape);analysis={...analysis,honeycomb:made.info};}finally{made.shape.delete();}}
  else if(p.type==='svgWrap'){if(!base)throw Error('対象ボディが見つかりません');const wrapped=wrapSvgSolid(base,p,onProgress);try{emit(p.target,wrapped.shape);analysis=wrapped.info;}finally{wrapped.shape.delete();}}
  else if(p.type==='trimSurface'){const selection=p.faces?.[0];const result=trimSurface(base,bodies.get(selection?.bodyId),selection,p.trimSide);try{emit(p.target,result);}finally{result.delete();}}

@@ -1,0 +1,47 @@
+// Local X is normal to the contact plane, Y is the build direction and Z
+// runs along the hinge. Dimensions are in mm, including the surface gap.
+export const hingeDefaults={
+ profile:'round',sides:6,pinDiameter:2.6,wall:1.2,clearance:.35,
+ length:0,offset:0,position:0,azimuth:0,printPose:false,recess:true
+};
+
+export function hingeDimensions(input){
+ const s={...hingeDefaults,...input};
+ for(const [key,label,min,max] of [
+  ['pinDiameter','軸の根元径',2.2,12],['wall','肉厚',.9,6],['clearance','すき間',.2,.65],
+  ['length','ヒンジの長さ',0,250],['offset','追加オフセット',0,15],
+  ['position','軸方向の移動',-10000,10000],['azimuth','取付方向',-360,360]
+ ])if(!Number.isFinite(s[key])||s[key]<min||s[key]>max)throw Error(label+'は '+min+'〜'+max+' の範囲で指定してください');
+ if(!['round','polygon'].includes(s.profile)||![4,6,8,10,12].includes(s.sides)||typeof s.printPose!=='boolean'||typeof s.recess!=='boolean')throw Error('断面・辺数と印刷向きを確認してください');
+ const gap=s.clearance,pin=s.pinDiameter/2,tip=.08;
+ if(pin-tip-2*gap<.2)throw Error('軸が抜けやすい寸法です。軸の根元径を大きくするか、すき間を小さくしてください');
+ // Two opposing 45° stub axles leave no unsupported bridge across the
+ // knuckles. Offset the *normal* of the conical bearing by the requested gap.
+ const mouth=pin+(Math.SQRT2-1)*gap,flat=mouth+s.wall;
+ const endMin=Math.max(1.8,s.wall*1.5),middleMin=2*mouth+s.wall;
+ const minLength=Math.ceil((endMin*2+2*gap+middleMin)*10)/10;
+ let arc=true,points=[[flat/Math.SQRT2,-flat/Math.SQRT2],[-flat,0]];
+ let radius=flat,halfWidth=flat,halfHeight=flat;
+ if(s.profile==='polygon'){
+  arc=false;
+  radius=flat/Math.cos(Math.PI/s.sides);
+  // A flat crown keeps the height equal to the circular version.
+  const vertices=Array.from({length:s.sides},(_,i)=>{
+   const a=Math.PI/2+(i+.5)*2*Math.PI/s.sides;
+   return [radius*Math.cos(a),radius*Math.sin(a)];
+  });
+  halfWidth=Math.max(...vertices.map(([x])=>x));
+  const extent=Math.max(...vertices.map(([x,y])=>x-y));
+  const start=vertices.findIndex(([x,y])=>Math.abs(x-y-extent)<1e-7&&x>0);
+  points=[];
+  for(let j=0;j<s.sides;j++){
+   const pt=vertices[(start+j)%s.sides];
+   points.push(pt);
+   if(Math.abs(pt[0]+halfWidth)<1e-7)break;
+  }
+ }
+ // For a left-hand knuckle x-y is maximised where the ramp meets the
+ // outside profile. This is the lowest possible axis with a 1:1 ramp.
+ const ramp=points[0][0]-points[0][1];
+ return {...s,gap,pin,tip,mouth,flat,radius,arc,points,halfHeight,halfWidth,ramp,minLength,middleMin,endMin};
+}

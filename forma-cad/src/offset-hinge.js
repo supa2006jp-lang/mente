@@ -1,0 +1,226 @@
+import * as R from 'replicad';
+import * as THREE from 'three';
+import {planarContact} from './part-workshop.js';
+import {cylinderHingeInfo} from './cylinder-hinge.js';
+import {fuseSolids} from './solid-fuse.js';
+import {hingeDimensions} from './offset-hinge-section.js';
+
+const vec=a=>new THREE.Vector3(...a);
+const tuple=v=>{try{return v.toTuple();}finally{v.delete();}};
+const origin=[0,0,0],up=vec([0,0,1]),eps=1e-4;
+function bounds(shape){
+ const box=new R.BoundingBox();
+ try{R.getOC().BRepBndLib.AddOptimal(shape.wrapped,box.wrapped,false,false);return box.bounds;}
+ finally{box.delete();}
+}
+function volumeInside(a,b){
+ const part=a.intersect(b);
+ try{return Math.abs(R.measureVolume(part));}finally{part.delete();}
+}
+function checkSolid(shape){
+ const solids=shape.solids,check=new (R.getOC().BRepCheck_Analyzer)(shape.wrapped,true,false);
+ try{if(solids.length!==1||!check.IsValid())throw Error('ヒンジの根元が一体化しません。位置・長さを変更してください');}
+ finally{solids.forEach(s=>s.delete());check.delete();}
+}
+// rotate() consumes its input in replicad. Only pass temporary shapes.
+function orient(shape,q){
+ const direction=vec([q.x,q.y,q.z]);
+ if(direction.length()<1e-10)return shape;
+ const angle=2*Math.atan2(direction.length(),q.w)*180/Math.PI;
+ return shape.rotate(angle,origin,direction.normalize().toArray());
+}
+function cylinder(s){
+ try{return cylinderHingeInfo(s);}catch{return null;}
+}
+// In addition to shared planar faces, accept true side tangency. For a plane
+// against a cylinder, check the actual face rather than its infinite extension.
+function tangency(a,b){
+ const ca=cylinder(a),cb=cylinder(b);
+ if(!ca&&!cb)return null;
+ const c=ca||cb,d=vec(c.axis),center=vec(c.origin);
+ if(ca&&cb){
+  if(Math.abs(d.dot(vec(cb.axis)))<1-1e-8)return null;
+  const delta=vec(cb.origin).sub(center),along=delta.dot(d);
+  delta.addScaledVector(d,-along);
+  if(Math.abs(delta.length()-ca.radius-cb.radius)>eps||Math.min(c.height,along+cb.height)-Math.max(0,along)<eps)return null;
+  const n=delta.normalize();
+  return {n,d,offset:center.dot(n)+c.radius,radii:[ca.radius,cb.radius],point:center};
+ }
+ const faces=(ca?b:a).faces;
+ try{
+  for(const f of faces){
+   if(f.geomType!=='PLANE')continue;
+   const normal=vec(tuple(f.normalAt())).normalize(),pos=vec(tuple(f.center));
+   if(Math.abs(d.dot(normal))>1e-7||Math.abs(center.clone().sub(pos).dot(normal)-c.radius)>eps)continue;
+   if(R.measureDistanceBetween(f,ca?a:b)>eps)continue;
+   const n=ca?normal.negate():normal;
+   return {n,d,offset:pos.dot(n),radii:[ca?.radius,cb?.radius],point:center};
+  }
+ }finally{faces.forEach(f=>f.delete());}
+ return null;
+}
+function interfaceFrame(a,b,s){
+ const plane=planarContact(a,b);
+ let n,d,offset,tangent;
+ if(plane){
+  n=vec(plane.normal);offset=plane.offset;
+  d=(Math.abs(n.z)>.9999?vec([0,1,0]):up.clone()).projectOnPlane(n).normalize();
+ }else{
+  tangent=tangency(a,b);
+  if(!tangent)throw Error('接触面がありません。平面同士を合わせるか、円柱の側面を平面または平行な円柱に接してください');
+  if(Math.abs(Math.sin(s.azimuth*Math.PI/180))>1e-7)throw Error('円柱の側面に付けるときは取付方向を 0° または 180° にしてください');
+  ({n,d,offset}=tangent);
+ }
+ d.applyAxisAngle(n,s.azimuth*Math.PI/180);
+ const k=n.clone().cross(d).normalize();
+ const q=new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(n,d,k));
+ let lo,hi,center;
+ if(plane){
+  const u=vec(plane.u).dot(k),v=vec(plane.v).dot(k);
+  const projection=plane.outline.map(([x,y])=>x*u+y*v);
+  lo=Math.min(...projection);hi=Math.max(...projection);center=(lo+hi)/2;
+ }else center=tangent.point.dot(k);
+ return {n,d,k,q,offset,lo,hi,center:center+s.position,radii:tangent?.radii};
+}
+
+function placement(frame,boxes,s){
+ const {offset,center,radii}=frame;
+ if(boxes[0][1][0]>offset+eps||boxes[1][0][0]<offset-eps)throw Error('ボディが接触面の反対側まで入り込んでいます。重なりをなくしてください');
+ const lo=Math.max(frame.lo??-Infinity,...boxes.map(b=>b[0][2]));
+ const hi=Math.min(frame.hi??Infinity,...boxes.map(b=>b[1][2]));
+ const available=2*Math.min(center-lo,hi-center)-.4;
+ // Keep each foot inside the tangent circle, across the full width of the
+ // hinge. Limiting the default span also limits the height of the ramp.
+ let auto=Math.min(18,available);
+ for(const r of radii||[])if(r)auto=Math.min(auto,2*(Math.sqrt(Math.max(0,r*r-Math.max(0,r-1.3)**2))-Math.abs(s.position)));
+ const length=s.length||Math.floor(Math.max(auto,s.minLength)*10)/10;
+ if(length<s.minLength-eps||length>available+eps)throw Error('この位置のヒンジ長さは '+s.minLength+' mm 以上が必要です。配置可能な長さは '+Math.max(0,available).toFixed(1)+' mm です。位置や寸法を調整してください');
+ const top=Math.max(...boxes.map(b=>b[1][1]));
+ let inset=(Math.SQRT2-1)*s.gap;
+ for(const r of radii||[])if(r){
+  const last=Math.abs(s.position)+length/2;
+  if(last>=r)throw Error('円柱からはみ出します。長さを短くしてください');
+  inset=Math.max(inset,r-Math.sqrt(r*r-last*last)+.1);
+ }
+ const front=inset+s.gap/2,height=s.ramp+front+s.offset;
+ const middle=Math.max(s.middleMin,Math.min(length-2*(s.endMin+s.gap),length*.48));
+ return {top,length,middle,front,height,recess:0};
+}
+
+// Only trim the seam when both upper corners are solid over the entire
+// landing. Leave at least one specified wall under each bevel and keep the
+// rotating circumscribed circle a full running gap above the uncut surface.
+function lowerAxis(pair,s,pos,hold){
+ const boxes=pair.map(bounds);
+ const limit=pos.height-s.offset-s.radius-s.gap-.02;
+ const depth=Math.floor(100*Math.min(limit,...boxes.map(b=>-b[0][1]-s.wall)))/100;
+ if(depth<.2)return pair;
+ const half=pos.length/2+s.gap+.05,edge=s.gap/2;
+ const width=Math.max(depth+s.wall,s.flat),h=depth+s.wall;
+ for(const [i,shape] of pair.entries()){
+  const left=i?edge:-edge-width;
+  const stock=hold(R.makeBox([left,-h,-half],[left+width,0,half]));
+  if(volumeInside(shape,stock)<2*half*width*h*(1-1e-7))return pair;
+ }
+ const trimmed=pair.map((body,i)=>{
+  const sign=i?1:-1;
+  const cutter=hold(R.draw([sign*(edge-.2),-depth-.2])
+   .lineTo([sign*(edge+depth+.2),.2]).lineTo([sign*(edge-.2),.2])
+   .close().sketchOnPlane('XY',-half).extrude(2*half));
+  return hold(body.cut(cutter));
+ });
+ pos.height-=depth;pos.recess=depth;
+ return trimmed;
+}
+
+// Probe a thin rectangle inside the original solid. Every point of the foot
+// must be supported by material, including both ends on curved surfaces.
+function footDepth(body,x1,x2,z1,z2,box,recess){
+ const roof=box[1][1],span=roof-box[0][1],thick=Math.min(.08,span/8);
+ if(span<.4)throw Error('取付部の厚みが不足しています');
+ const expected=(x2-x1)*(z2-z1)*thick;
+ for(let depth=recess+Math.min(.35,span*.45);depth<span-thick;depth*=1.65){
+  const y=roof-depth;
+  const probe=R.makeBox([x1,y,z1],[x2,y+thick,z2]);
+  try{if(volumeInside(body,probe)>=expected*(1-1e-6))return y;}
+  finally{probe.delete();}
+ }
+ throw Error('根元の下に空間ができます。平らな場所へ移動するか、ヒンジを短くしてください');
+}
+function knuckle(body,box,sign,start,end,s,pos){
+ const {front,height}=pos;
+ const reach=(sign<0?-box[0][0]:box[1][0])-.02;
+ const back=Math.min(reach,front+Math.max(s.flat,2*s.wall));
+ if(back-front<Math.max(1.05,s.wall))throw Error('ヒンジの根元を支える幅が足りません。肉厚や長さを調整してください');
+ const x1=sign<0?-back:front,x2=sign<0?-front:back;
+ const foot=footDepth(body,x1,x2,start,end,box,pos.recess);
+ // The free side rises at 45° or steeper. The other side runs back into
+ // its own body, so each complete section is supported from below.
+ const point=([x,y])=>[-sign*x,height+y];
+ const last=s.points.at(-1);
+ if(s.halfWidth-back>height+last[1]+eps)throw Error('オフセットを増やして根元の傾斜を確保してください');
+ let path=R.draw([sign*back,foot]).lineTo([sign*front,foot]).lineTo([sign*front,-pos.recess]).lineTo(point(s.points[0]));
+ if(s.arc)path=path.threePointsArcTo(point(last),point([0,s.flat]));
+ else for(const v of s.points.slice(1))path=path.lineTo(point(v));
+ return path.lineTo([sign*back,0]).close().sketchOnPlane('XY',start).extrude(end-start);
+}
+function cone(z,dir,r,tip,height){
+ const stop=z+dir*(r-tip);
+ return R.draw([0,z]).lineTo([r,z]).lineTo([tip,stop]).lineTo([0,stop]).close()
+  .sketchOnPlane('XZ').revolve([0,0,1]).translate([0,height,0]);
+}
+function buildPair(a,b,s,pos,hold){
+ const {middle,length,height}=pos;
+ const outer=[a],boxA=bounds(a);
+ let middlePart=hold(knuckle(b,bounds(b),1,-middle/2,middle/2,s,pos));
+ for(const sign of [-1,1]){
+  const at=sign*(middle/2+s.gap),end=sign*length/2;
+  outer.push(hold(knuckle(a,boxA,-1,Math.min(at,end),Math.max(at,end),s,pos)));
+  // Start inside each parent to avoid coincident circular cap faces.
+  outer.push(hold(cone(at+sign*.1,-sign,s.pin+.1,s.tip,height)));
+  const tool=hold(cone(sign*(middle/2+.1),-sign,s.mouth+.1,s.tip,height));
+  middlePart=hold(middlePart.cut(tool));
+ }
+ const pair=[hold(fuseSolids(outer)),hold(fuseSolids([b,middlePart]))];
+ pair.forEach(checkSolid);
+ if(R.measureDistanceBetween(...pair)<s.gap-.002||volumeInside(...pair)>1e-6)throw Error('ヒンジと本体のすき間を確保できません。位置を変更してください');
+ return pair;
+}
+
+export function makeOffsetHinge(bodies,p,onProgress){
+ const a=bodies.get(p.target),b=bodies.get(p.other);
+ if(!a||!b||a===b||p.target===p.other)throw Error('接している別々のボディを2つ選択してください');
+ const s=hingeDimensions(p);
+ onProgress?.({stage:'接触面と根元を支える範囲を確認しています'});
+ const frame=interfaceFrame(a,b,s),{q,n,d,k,offset,center}=frame;
+ const temp=[],hold=o=>(temp.push(o),o),items=[];
+ try{
+  const aligned=[a,b].map(shape=>orient(shape.clone(),q.clone().invert()));
+  const boxes=aligned.map(bounds);
+  let pos,local;
+  try{
+   pos=placement(frame,boxes,s);
+   local=aligned.map((shape,i)=>hold(shape.clone().translate([-offset+(i?1:-1)*s.gap/2,-pos.top,-center])));
+  }finally{aligned.forEach(shape=>shape.delete());}
+  onProgress?.({stage:'左右の軸と中央の軸受けを各ボディに一体化しています'});
+  const parents=s.recess&&!frame.radii?lowerAxis(local,s,pos,hold):local;
+  const pair=buildPair(...parents,s,pos,hold);
+  const base=n.clone().multiplyScalar(offset+s.gap/2).addScaledVector(d,pos.top).addScaledVector(k,center);
+  const pose=q.clone();
+  if(s.printPose){
+   pose.premultiply(new THREE.Quaternion().setFromUnitVectors(d,up));
+   base.z=-Math.min(...boxes.map(box=>box[0][1]))+pos.top;
+  }
+  for(const [index,part] of pair.entries()){
+   const shape=orient(part.clone(),pose).translate(base.toArray());
+   items.push({id:index?p.other:p.target,shape});
+  }
+  const lift=vec([0,1,0]).applyQuaternion(pose),axis=up.clone().applyQuaternion(pose);
+  const pivot=base.clone().addScaledVector(lift,pos.height);
+  const info={axis:axis.toArray(),pivot:pivot.toArray(),buildDirection:lift.toArray(),aligned:lift.z>.99999,
+   length:pos.length,outerDiameter:2*s.halfWidth,thickness:2*s.halfHeight,clearance:s.gap,
+   projection:pos.height+s.halfHeight,axisOffset:pos.height,recess:pos.recess,contact:frame.radii?'tangent':'plane'};
+  return {items,info};
+ }catch(error){items.forEach(item=>item.shape.delete());throw error;}
+ finally{temp.reverse().forEach(o=>o.delete());}
+}

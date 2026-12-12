@@ -93,14 +93,19 @@ export function makeStorageTray(bodies,p,onProgress,{bodyKey=shape=>shape}={}){
 
 // Only genuine, coplanar opposite faces are candidates; nearby bounding boxes
 // alone must never select a joint plane.
-export function dovetailInterface(bodies,p){
- const a=bodies.get(p.target),b=bodies.get(p.other);if(!a||!b||p.target===p.other)throw Error('凸側と凹側に別々のボディを選択してください');
+export function planarContact(a,b,p={}){
  const af=a.faces,bf=b.faces,candidates=[];
  try{for(const f of af){if(f.geomType!=='PLANE')continue;const normal=xyz(f.normalAt()),n=new THREE.Vector3(...normal).normalize(),center=new THREE.Vector3(...xyz(f.center));if(p.faceNormal&&n.dot(vec(p.faceNormal,'選択面').normalize())<.9999)continue;if(p.facePoint&&Math.abs(center.clone().sub(vec(p.facePoint,'選択面')).dot(n))>.0001)continue;const {u,v}=assemblyBasis(normal);let first;
   for(const g of bf){if(g.geomType!=='PLANE')continue;const gn=new THREE.Vector3(...xyz(g.normalAt())).normalize();if(n.dot(gn)>-.99999)continue;const gc=new THREE.Vector3(...xyz(g.center));if(Math.abs(gc.clone().sub(center).dot(n))>.0001)continue;first??=paths(f.mesh(),u,v);const common=booleanPaths(first,paths(g.mesh(),u,v),ClipperLib.ClipType.ctIntersection).filter(path=>ClipperLib.Clipper.Orientation(path));for(const polygon of common){const area=Math.abs(ClipperLib.Clipper.Area(polygon))/SCALE**2;if(area>1)candidates.push({normal:n.toArray(),u:u.toArray(),v:v.toArray(),offset:center.dot(n),polygon,area});}
   }}
-  candidates.sort((a,b)=>b.area-a.area);if(!candidates.length)throw Error('接している平面の境界がありません。面同士を合わせてから実行してください');const chosen=candidates[0],box=limits(chosen.polygon);return {...chosen,box};
+  candidates.sort((a,b)=>b.area-a.area);if(!candidates.length)return null;const chosen=candidates[0],box=limits(chosen.polygon);return {...chosen,box,outline:ring(chosen.polygon)};
  }finally{af.forEach(f=>f.delete());bf.forEach(f=>f.delete());}
+}
+export function dovetailInterface(bodies,p){
+ const a=bodies.get(p.target),b=bodies.get(p.other);if(!a||!b||p.target===p.other)throw Error('凸側と凹側に別々のボディを選択してください');
+ const chosen=planarContact(a,b,p);
+ if(!chosen)throw Error('接している平面の境界がありません。面同士を合わせてから実行してください');
+ return chosen;
 }
 export function makeDovetail(bodies,p,onProgress){
  const info=dovetailInterface(bodies,p),width=finite(p.width,1,500,'根元の幅'),depth=finite(p.depth,.5,100,'蟻の深さ'),angle=finite(p.angle,5,45,'開き角度'),clearance=finite(p.clearance,.02,2,'片側のすき間'),offset=finite(p.offset??0,-1000,1000,'横位置'),twist=finite(p.twist??0,-180,180,'差し込み方向');

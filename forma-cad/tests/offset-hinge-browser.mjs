@@ -1,0 +1,110 @@
+import assert from 'node:assert/strict';
+import {readFile,mkdir,writeFile} from 'node:fs/promises';
+import http from 'node:http';
+import path from 'node:path';
+import {chromium} from 'playwright';
+import {STLLoader} from 'three/addons/loaders/STLLoader.js';
+import {inspectStlMesh} from '../src/stl-mesh-health.js';
+import {binaryStlReport} from './stl-topology.mjs';
+import {decodeProjectDocument} from '../src/project-codec.js';
+import {defaults} from '../src/geometry.js';
+
+const root=path.resolve('dist'),remote=process.argv[2],out='.sites-runtime/offset-hinge';
+await mkdir(out,{recursive:true});
+const types={'.html':'text/html;charset=utf-8','.js':'text/javascript','.css':'text/css','.json':'application/json','.wasm':'application/wasm'};
+const server=http.createServer(async(req,res)=>{
+ try{
+  const pathname=decodeURIComponent(new URL(req.url,'http://localhost').pathname);
+  const file=path.resolve(root,'.'+(pathname==='/'?'/index.html':pathname));
+  if(!file.startsWith(root+path.sep))throw Error();
+  const bytes=await readFile(file);
+  res.writeHead(200,{'Content-Type':types[path.extname(file)]||'application/octet-stream'});res.end(bytes);
+ }catch{res.writeHead(404);res.end();}
+});
+if(!remote)await new Promise(ok=>server.listen(0,'127.0.0.1',ok));
+const url=remote||'http://127.0.0.1:'+server.address().port+'/';
+const browser=await chromium.launch({channel:'msedge',headless:true,args:['--use-angle=swiftshader','--enable-unsafe-swiftshader']});
+const page=await browser.newPage({viewport:{width:1500,height:1000},acceptDownloads:true});
+const errors=[],dialog=page.locator('#part-workshop-dialog'),key=k=>dialog.locator('[data-key="'+k+'"]'),action=k=>dialog.locator('[data-action="'+k+'"]');
+page.on('pageerror',e=>errors.push(e.message));page.on('dialog',d=>d.accept(d.defaultValue()));
+page.setDefaultTimeout(45000);
+async function ready(){
+ await page.waitForFunction(()=>!!document.querySelector('#canvas-host').dataset.workshopPreview||!!document.querySelector('#part-workshop-dialog [data-role=error]').textContent);
+ assert.equal(await dialog.locator('[data-role=error]').textContent(),'');
+ assert.ok(await action('apply').isEnabled());
+ return JSON.parse(await page.locator('#canvas-host').getAttribute('data-workshop-preview'));
+}
+async function download(click){
+ const [file]=await Promise.all([page.waitForEvent('download'),click()]);
+ return readFile(await file.path());
+}
+async function save(){
+ const bytes=await download(()=>page.locator('#save').click());
+ return (await decodeProjectDocument(bytes.toString())).document;
+}
+async function load(project){
+ await page.locator('#file').setInputFiles({name:'hinge.forma.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(project))});
+ await page.locator('#project-preview-open').click();
+ await page.waitForFunction(()=>!document.getElementById('project-load-preview').open);
+ await page.locator('#fit').click();
+}
+async function closeBy(name){await action(name).click();await dialog.waitFor({state:'hidden'});}
+async function exportPair(name){
+ await page.locator('#export').click();await page.locator('#export-format').selectOption('stl');
+ const bytes=await download(()=>page.locator('#export-confirm').click()),stl=binaryStlReport(bytes);
+ for(const key of ['boundary','nonmanifold','orientation','degenerate'])assert.equal(stl[key],0,key);
+ const mesh=new STLLoader().parse(bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength));
+ try{
+  const vertices=Array.from(mesh.attributes.position.array),triangles=Array.from({length:vertices.length/3},(_,i)=>i);
+  const inspection=inspectStlMesh({vertices,triangles},{includeComponents:true});
+  assert.ok(inspection.ok);assert.equal(inspection.components.length,2);
+ }finally{mesh.dispose();}
+ await writeFile(out+'/'+name+'.stl',bytes);
+ console.log(name,stl.triangles,'triangles, 2 watertight parts');
+}
+try{
+ await page.addInitScript(()=>{delete window.showSaveFilePicker;});
+ if(remote)await page.route('https://**',route=>['GET','HEAD'].includes(route.request().method())&&new URL(route.request().url()).origin===new URL(url).origin?route.continue():route.abort());
+ await page.goto(url);await page.locator('#canvas-host canvas').waitFor();
+ const a={...defaults,id:'a',name:'左プレート',kind:'extrusion',width:20,height:30,depth:3,x:-10},b={...a,id:'b',name:'右プレート',x:10};
+ await load({format:'forma-cad',version:1,features:[a,b]});
+ await page.locator('[data-task-mode=assembly]').click();
+ await page.locator('[data-task-command=offsetHinge-tool]').click();
+ const first=await ready();assert.equal(first.type,'offsetHinge');assert.ok(first.thickness<5.4&&first.projection<5.7);
+ await key('recess').uncheck();const full=await ready();assert.ok(full.projection>first.projection+1);
+ await key('recess').check();await ready();
+ assert.ok(await key('sides').isHidden());
+ await action('swap').click();await ready();assert.equal(await key('target').inputValue(),'b');
+ await action('fit').click();await page.screenshot({path:out+'/round.png'});
+ await closeBy('cancel');assert.equal((await save()).features.length,2);
+ await page.locator('[data-task-mode=all]').click();await page.locator('#advanced-tools').click();
+ await page.locator('#cad-command').selectOption('offsetHinge');await ready();
+ await key('length').fill('2');
+ await dialog.locator('[data-role=error]').getByText(/長さ/).waitFor();
+ assert.ok(await action('apply').isDisabled());
+ await key('length').fill('18');await ready();
+ await closeBy('apply');
+ const doc=await save(),f=doc.features.at(-1);
+ assert.equal(f.spec.type,'offsetHinge');assert.equal(f.outputs.length,2);
+ assert.deepEqual(f.outputs.map(o=>o.id),['a','b']);
+ await writeFile(out+'/round.forma.json',JSON.stringify(doc));
+ await exportPair('round');
+ await load(doc);
+ await page.locator('[data-history-feature="'+f.id+'"] .row-label').click();
+ await ready();await key('profile').selectOption('polygon');
+ assert.equal(await key('sides').inputValue(),'6');
+ const hex=await ready();assert.ok(hex.projection>first.projection&&hex.recess>1);
+ await action('fit').click();await page.waitForTimeout(250);await page.screenshot({path:out+'/hex-closed.png'});
+ const slider=dialog.locator('[data-role=hinge-open]');await slider.fill('90');
+ assert.equal(await dialog.locator('[data-role=hinge-angle]').textContent(),'90°');
+ await action('fit').click();await page.waitForTimeout(300);await page.screenshot({path:out+'/hex.png'});
+ await closeBy('apply');
+ const edited=await save();assert.equal(edited.features.at(-1).spec.profile,'polygon');
+ await page.locator('#undo').click();assert.equal((await save()).features.at(-1).spec.profile,'round');
+ await page.locator('#redo').click();assert.equal((await save()).features.at(-1).spec.profile,'polygon');
+ await writeFile(out+'/hex.forma.json',JSON.stringify(edited));
+ await exportPair('hex');
+ assert.deepEqual(errors,[]);console.log('offset hinge browser OK',url);
+}catch(error){
+ await page.screenshot({path:out+'/failure.png'});console.error(errors,await dialog.locator('[data-role=error]').textContent().catch(()=>''));throw error;
+}finally{await browser.close();if(!remote)await new Promise(ok=>server.close(ok));}
