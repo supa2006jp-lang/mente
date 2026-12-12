@@ -209,6 +209,11 @@
         }
         const mediaBackup = this.inspectEmbeddedMedia(imported?.embeddedMedia);
         const dataToLoad = imported.mainData || imported;
+        const incomingDepartments = imported.type === 'single_department_backup' ? [imported.data]
+            : dataToLoad.deptData ? Object.values(dataToLoad.deptData) : [dataToLoad];
+        for (const department of incomingDepartments) {
+            if (department?.partOrders?.length) MaintenanceStore.normalizePartOrders(department, true);
+        }
         if (imported?.type !== 'single_department_backup') {
             const dataIssues = store.getStoredDataShapeIssues?.(dataToLoad) || [];
             if (dataIssues.length) {

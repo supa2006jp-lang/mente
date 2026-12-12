@@ -3675,7 +3675,8 @@
                             <td><span class="part-stock-movement-type ${type}"><i class="fa-solid ${icon}"></i>${label}</span></td>
                             <td class="part-stock-movement-quantity ${type}">${inbound ? '+' : '-'}${this.escapeHtml(String(movement.quantity))}${this.escapeHtml(movement.unit || master?.unit || '個')}</td>
                             <td>${this.escapeHtml(String(movement.before))} → <b>${this.escapeHtml(String(movement.after))}</b></td>
-                            <td>${this.escapeHtml(movement.reason || label)}</td>
+                            <td>${this.escapeHtml(movement.reason || label)}${movement.source === 'part-order' && movement.correctedQuantity != null
+                                ? '<br><strong>' + (movement.correctedQuantity ? '訂正後 ' + this.escapeHtml(String(movement.correctedQuantity)) + this.escapeHtml(movement.unit) : '入荷取消済み') + '</strong>' : ''}</td>
                         </tr>`;
                     }).join(''));
                     if (shown && page.length) {

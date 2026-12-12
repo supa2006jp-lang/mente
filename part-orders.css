@@ -104,6 +104,38 @@
 .po-filter b { font-size: .94rem; white-space: nowrap; }
 .po-filter[data-order-filter="ordered"] { color: #854d0e; border-color: #fde68a; background: #fffbeb; }
 .po-filter[data-order-filter="today"] { color: #11655e; border-color: #a5d6ce; background: #f0fdfa; }
-.po-filter:is([data-order-filter="needed"],[data-order-filter="overdue"]) { color: #a32318; border-color: #fecaca; background: #fff1f2; }
+.po-filter:is([data-order-filter="needed"],[data-order-filter="overdue"],[data-order-filter="short"]) { color: #a32318; border-color: #fecaca; background: #fff1f2; }
 .po-overview .po-filter:disabled { opacity: 1; cursor: default; color: #64748b; background: #f8fafc; border-color: #e2e8f0; }
 .po-filter:enabled:is(:hover, :focus-visible) { outline: 2px solid currentColor; outline-offset: 1px; }
+
+.po-gap, .po-correction-preview {
+    display: block; padding: .55rem .7rem; border: 1px solid #fdba74; border-radius: .6rem; background: #fff7ed;
+    color: #9a3412; font-size: .8rem; font-weight: 750; line-height: 1.55; overflow-wrap: anywhere;
+}
+button.po-gap { cursor: pointer; }
+.po-card-actions .po-gap { flex-basis: 100%; }
+#part-order-dialog select, .po-vendor-tab {
+    min-width: 0; max-width: 100%; min-height: 2.55rem; border-radius: .55rem; border: 1px solid var(--border);
+    padding: .5rem .65rem; background: white; color: var(--text-main); font: inherit;
+}
+#part-order-dialog select { width: 100%; }
+#part-order-dialog form > small { display: block; margin: .55rem 0; color: var(--text-light); line-height: 1.55; }
+#part-supplier-directory :is(input[type="search"], label > select) {
+    width: 100%; min-width: 0; max-width: 100%; padding: .6rem .7rem; min-height: 2.75rem; box-sizing: border-box;
+    border: 1px solid var(--border); border-radius: .55rem; background: white; color: var(--text-main); font: inherit;
+}
+#part-supplier-directory :is(input[type="search"], label > select):focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+#part-supplier-directory p { margin: .6rem 0; }
+#part-supplier-directory .part-contact-details dd { overflow-wrap: anywhere; }
+.po-vendor-orders { margin-block: .85rem; padding: .75rem; border: 1px solid var(--border); border-radius: .8rem; background: #f8fafc; }
+.po-vendor-orders h3 { margin: 0 0 .6rem; font-size: .97rem; }
+.po-vendor-filters { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,8rem),1fr)); gap: .4rem; }
+.po-vendor-tab { font-size: .8rem; font-weight: 750; cursor: pointer; }
+.po-vendor-tab[aria-pressed="true"] { color: white; background: #1d4ed8; border-color: #1d4ed8; }
+.po-vendor-tab:disabled { background: #f1f5f9; color: #64748b; cursor: default; }
+.po-vendor-results { max-height: 17rem; overflow: auto; overscroll-behavior: contain; overflow-wrap: anywhere; margin-top: .5rem; }
+.po-vendor-results article { padding: .6rem .75rem; border-radius: .55rem; background: white; }
+.po-vendor-results article + article { margin-top: .4rem; }
+.po-vendor-results .po-summary { padding-bottom: 0; }
+.po-history .po-summary button { justify-self: start; }
+.po-row-actions:empty { display: none; }

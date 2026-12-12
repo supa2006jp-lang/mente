@@ -214,7 +214,7 @@
         const contactsById = new Map((store.activeData.partSuppliers || []).filter(contact => contact.id != null && contact.id !== '')
             .map(contact => [String(contact.id), contact]));
         const parts = searchTerms.length ? activeParts.filter(part => MaintenanceStore.matchPartSearchFields(
-            part, searchTerms, contactsById.get(String(part.master?.supplierContactId ?? ''))?.name)) : activeParts;
+            part, searchTerms, contactsById.get(String(part.master?.supplierContactId ?? '')))) : activeParts;
         count.textContent = searchTerms.length ? `検索結果 ${parts.length}件 / 全${activeParts.length}件` : '';
         if (!parts.length) {
             container.innerHTML = searchTerms.length ? '<p>条件に一致する部品はありません。</p>'
@@ -275,6 +275,7 @@
             const isLowStock = store.isPartLowStock(master, retired);
             const reorderReplacement = store.partReorderReplacement(master, retired);
             const incoming = master ? openOrders(master) : [];
+            const needsMore = isLowStock && incoming.length && MaintenanceStore.partReorderGap(master, incoming).required;
 
             card.innerHTML = `
                 <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:12px; gap:12px;">
@@ -314,7 +315,7 @@
                     ${reorderReplacement ? '<small>発注アラートは新型番で管理</small>' : minStock > 0 ? `
                         <div style="font-size:0.65rem; color:var(--text-light); margin-top:4px; display:flex; justify-content:space-between;">
                             <span>アラート閾値: ${minStock}</span>
-                            <span>${isLowStock ? (incoming.length ? '<b>入荷待ち</b>' : '<b>⚠️ 要発注</b>') : '適正'}</span>
+                            <span>${isLowStock ? (needsMore ? '<b>追加発注が必要</b>' : incoming.length ? '<b>入荷待ち</b>' : '<b>⚠️ 要発注</b>') : '適正'}</span>
                         </div>
                     ` : ''}
                 </div>
@@ -969,6 +970,7 @@
             actionSummary.overdueTodos.length ? { key: 'danger', icon: 'fa-clock', label: `期限切れの依頼 ${actionSummary.overdueTodos.length}件` } : null,
             actionSummary.overdueTasks.length ? { key: 'danger', icon: 'fa-calendar-days', label: `未実施の点検 ${actionSummary.overdueTasks.length}件` } : null,
             lowStockParts.length ? { key: 'warn', icon: 'fa-box-open', label: `在庫不足 ${lowStockParts.length}件` } : null,
+            orders.short.length ? { key: 'danger', icon: 'fa-box-open', label: `入荷後も不足 ${orders.short.length}件` } : null,
             orders.overdue.length ? { key: 'danger', icon: 'fa-truck', label: `部品の納期超過 ${orders.overdue.length}件` } : null,
             times.dokatei.count ? { key: 'danger', icon: 'fa-bolt', label: `ドカ停 ${times.dokatei.count}件` } : null,
             actionSummary.importantRows.length ? { key: 'warn', icon: 'fa-star', label: `重要連絡 ${actionSummary.importantRows.length}件` } : null

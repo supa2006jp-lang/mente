@@ -368,7 +368,7 @@
             }
         }
         const retired = store.getRetiredPartFilter();
-        const suppliers = new Map((data.partSuppliers || []).filter(contact => contact.id != null && contact.id !== '').map(contact => [String(contact.id), contact.name]));
+        const suppliers = new Map((data.partSuppliers || []).filter(contact => contact.id != null && contact.id !== '').map(contact => [String(contact.id), contact]));
         const results = [];
         for (const [key, { name, model, master }] of parts) {
             if (retired(name, model)) continue;
@@ -381,7 +381,7 @@
                 departmentId: store.data.currentDepartmentId,
                 title: model ? `${name} ［${model}］` : name,
                 snippet: this.getUnifiedSearchSnippet(details.map(field => field.label + '：' + field.value).join(' / ')
-                    || [master?.manufacturer, master?.useLocation, master?.supplier || supplier].filter(Boolean).join(' / '), query),
+                    || [master?.manufacturer, master?.useLocation, master?.supplier || supplier?.name].filter(Boolean).join(' / '), query),
                 matchLabels: hits.map(field => field.label)
             });
         }

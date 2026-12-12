@@ -949,6 +949,7 @@ class MaintenanceStore {
             if (!d.partsMaster) d.partsMaster = [];
             if (!d.partSuppliers) d.partSuppliers = [];
             if (!Array.isArray(d.partOrders)) d.partOrders = [];
+            MaintenanceStore.normalizePartOrders(d);
             if (!Array.isArray(d.partStockMovements)) d.partStockMovements = [];
             d.workerCandidates ??= MaintenanceStore.getRetainedWorkerCandidates(d);
             if (!d.archivedWorkers) d.archivedWorkers = [];
@@ -1172,7 +1173,7 @@ class MaintenanceStore {
                     item[key] = factor === 1000 ? MaintenanceStore.scalePartMeasurement(value, factor) : value * factor;
                 }
             };
-            if (kind === 'movement') ['quantity', 'delta', 'before', 'after'].forEach(key => scale(key, 1000));
+            if (kind === 'movement') ['quantity', 'delta', 'before', 'after', 'correctedQuantity'].forEach(key => scale(key, 1000));
             else {
                 (kind === 'master' ? ['stock', 'minStock'] : ['count', 'qty']).forEach(key => scale(key, 1000));
                 if (!rawPrice?.weightKg) {
@@ -2116,16 +2117,68 @@ class MaintenanceStore {
         return JSON.stringify([MaintenanceStore.normalizePartText(name), MaintenanceStore.normalizePartText(model)]);
     }
 
+    static partCompanyKey(value) {
+        return String(value ?? '').normalize('NFKC').toLowerCase().replace(/\s+/g, '')
+            .replace(/^\(株\)|\(株\)$/g, '株式会社').replace(/^\(有\)|\(有\)$/g, '有限会社');
+    }
+
+    static partTradeName(key) {
+        return key.replace(/^(?:株式会社|有限会社)|(?:株式会社|有限会社)$/g, '') || key;
+    }
+
+    // An omitted corporate suffix is safe only if it identifies one legal entity.
+    static partCompanyResolver(names) {
+        const forms = new Map();
+        for (const name of names) {
+            const key = MaintenanceStore.partCompanyKey(name), base = MaintenanceStore.partTradeName(key);
+            if (base === key) continue;
+            if (!forms.has(base)) forms.set(base, new Set());
+            forms.get(base).add(key);
+        }
+        const resolve = name => {
+            const key = MaintenanceStore.partCompanyKey(name), choices = forms.get(key);
+            return choices?.size === 1 ? choices.values().next().value : key;
+        };
+        resolve.ambiguous = name => forms.get(MaintenanceStore.partCompanyKey(name))?.size > 1;
+        return resolve;
+    }
+
+    static partSupplierMismatch(part, vendor, resolve) {
+        const a = MaintenanceStore.partCompanyKey(part?.supplier), b = MaintenanceStore.partCompanyKey(vendor?.name);
+        if (!b) return String(part?.supplierContactId ?? '') !== '';
+        if (!a || a === b) return false;
+        if (resolve) return resolve(a) !== resolve(b);
+        // Accept an omitted legal form, but not two different full corporate names.
+        return a !== MaintenanceStore.partTradeName(b) && b !== MaintenanceStore.partTradeName(a);
+    }
+
+    static orderContact(vendor) {
+        return { contact: vendor?.contact || '', phone: vendor?.phone || vendor?.mobile || '',
+            mobile: vendor?.mobile || '', email: vendor?.email || '', fax: vendor?.fax || '' };
+    }
+
     static matchPartSearchFields({ name, model, master }, terms, supplier) {
+        const contact = typeof supplier === 'object' ? supplier : null;
+        const company = contact ? contact.name : supplier;
+        const linked = MaintenanceStore.partSupplierMismatch(master, contact) ? null : contact;
         const aliases = Array.isArray(master?.seeds) ? master.seeds : [];
         const fields = Object.entries({
             部品名: name, 型番: model, メーカー: master?.manufacturer, 使用箇所: master?.useLocation,
-            仕入先: [...new Set([master?.supplier, supplier].filter(Boolean))].join(' / '),
+            仕入先: [...new Set([master?.supplier, company].filter(Boolean))].join(' / '),
+            担当者: linked?.contact, 電話: linked?.phone, 携帯: linked?.mobile, メール: linked?.email, FAX: linked?.fax,
             棚番: master?.shelf, 備考: master?.remarks,
             別名: aliases.map(seed => [seed?.name, seed?.model].filter(Boolean).join(' ')).join(' / ')
         }).filter(([, value]) => value).map(([label, value]) => ({ label, value, text: MaintenanceStore.normalizePartText(value) }));
-        if (!terms.every(term => fields.some(field => field.text.includes(term)))) return null;
-        return fields.filter(field => terms.some(term => field.text.includes(term)));
+        const matches = (field, term) => {
+            if (field.text.includes(term)) return true;
+            if (field.label === '仕入先') return MaintenanceStore.partCompanyKey(master?.supplier).includes(MaintenanceStore.partCompanyKey(term))
+                || MaintenanceStore.partCompanyKey(company).includes(MaintenanceStore.partCompanyKey(term));
+            if (!['電話', '携帯', 'FAX'].includes(field.label) || !/^[+\d().‐‑‒–—―ー-]+$/.test(term)) return false;
+            const digits = term.replace(/\D/g, '');
+            return digits && field.text.replace(/\D/g, '').includes(digits);
+        };
+        if (!terms.every(term => fields.some(field => matches(field, term)))) return null;
+        return fields.filter(field => terms.some(term => matches(field, term)));
     }
 
     getPartMaster(name, model) {
@@ -2214,7 +2267,8 @@ class MaintenanceStore {
             if (MaintenanceStore.partStockMovementDay(move) !== day) continue;
             const kind = MaintenanceStore.partStockMovementKind(move);
             if (kind === 'adjustment') continue;
-            const amount = Math.abs(Number(move.quantity ?? move.delta));
+            const amount = move.source === 'part-order' ? MaintenanceStore.receiptQuantity(move)
+                : Math.abs(Number(move.quantity ?? move.delta));
             if (!Number.isFinite(amount) || !amount) continue;
             const sourceUnit = move.unit || cardUnit;
             const factor = MaintenanceStore.partUnitFactor(sourceUnit, cardUnit);
@@ -2631,8 +2685,44 @@ class MaintenanceStore {
     }
 
 
+    static orderCount(value) {
+        if (typeof value === 'string') {
+            const text = value.normalize('NFKC').trim();
+            if (!/^\d+(?:\.0+)?$/.test(text)) return NaN;
+            value = Number(text);
+        }
+        return Number.isSafeInteger(value) && value >= 0 ? value : NaN;
+    }
+
+    static normalizePartOrders(dept, strict = false) {
+        if (!Array.isArray(dept?.partOrders)) return;
+        const ids = new Set();
+        for (const order of dept.partOrders) {
+            const quantity = MaintenanceStore.orderCount(order?.quantity);
+            const received = MaintenanceStore.orderCount(order?.received === undefined ? 0 : order.received);
+            const id = String(order?.id ?? '').trim();
+            if (!(quantity > 0 && received <= quantity) || !id || ids.has(id)) {
+                if (strict) throw Error('部品発注「' + (order?.name || id || '名称なし') + '」の注文番号、発注数、入荷済数を確認してください。');
+                continue;
+            }
+            ids.add(id);
+            order.quantity = quantity;
+            order.received = received;
+            order.id = id;
+            order.model ??= '';
+        }
+    }
+
+    static partReorderGap(part, pending) {
+        const stock = Number(part.stock) || 0, threshold = Number(part.minStock) || 0;
+        const incoming = pending.reduce((sum, o) => sum + MaintenanceStore.partOrderStatus(o).remaining, 0);
+        const projected = MaintenanceStore.addStockQuantities(stock, incoming);
+        const gap = threshold > 0 ? Math.max(0, MaintenanceStore.addStockQuantities(threshold, -projected)) : 0;
+        return { incoming, projected, required: Math.ceil(gap) };
+    }
+
     static partOrderStatus(order, today = MaintenanceStore.toLocalDateString()) {
-        const outstanding = MaintenanceStore.addStockQuantities(order.quantity, -order.received);
+        const outstanding = Number(order.quantity) - Number(order.received);
         const remaining = order.cancelledOn ? 0 : outstanding;
         const label = order.cancelledOn ? (order.received ? '残数取消' : '取消済み')
             : !remaining ? '入荷済み' : order.received ? '一部入荷' : '発注済み';
@@ -2662,6 +2752,59 @@ class MaintenanceStore {
         }
     }
 
+    static receiptQuantity(move) {
+        return MaintenanceStore.orderCount(move.correctedQuantity ?? move.quantity);
+    }
+
+    getPartReceiptIndex() {
+        const index = new Map();
+        for (const move of this.activeData.partStockMovements || []) {
+            if (move?.source !== 'part-order' || move.type !== 'in' || !(MaintenanceStore.receiptQuantity(move) > 0)) continue;
+            const key = String(move.sourceId);
+            if (!index.has(key)) index.set(key, []);
+            index.get(key).push(move);
+        }
+        return order => (index.get(String(order.id)) || []).filter(move => move.partName === order.name
+            && (move.partModel || '') === (order.model || '') && move.unit === order.unit);
+    }
+
+    // Keep the original receipt and later stock transactions. Only its effective
+    // quantity counts on the receipt day. Today's adjustment records the audit trail.
+    correctPartReceipt(master, order, request) {
+        const { quantity, receiptId, expectedReceipt, expectedCorrection, expectedStock, expectedCancelled } = request;
+        const receipts = this.getPartReceiptIndex()(order);
+        const matches = receipts.filter(move => move.id === receiptId);
+        const move = matches[0];
+        const before = Number(master.stock ?? 0);
+        if (!receiptId || matches.length !== 1 || MaintenanceStore.receiptQuantity(move) !== expectedReceipt
+            || (move.lastCorrectionId || '') !== expectedCorrection || before !== expectedStock
+            || (order.cancelledOn || '') !== expectedCancelled) {
+            throw Error('入荷履歴・在庫が変更されました。発注リストを開き直してください。');
+        }
+        const delta = quantity - expectedReceipt;
+        const next = order.received + delta;
+        if (!Number.isSafeInteger(quantity) || quantity < 0 || !delta || next < 0 || next > order.quantity
+            || receipts.reduce((sum, entry) => sum + MaintenanceStore.receiptQuantity(entry), 0) > order.received) {
+            throw Error('訂正後の入荷数を確認してください。入荷取消は0を指定してください。');
+        }
+        const after = MaintenanceStore.addStockQuantities(before, delta);
+        if (!Number.isFinite(after) || Math.abs(after) > Number.MAX_SAFE_INTEGER || after === before || (delta < 0 && after < 0)) {
+            throw Error('訂正できる在庫が不足しています。出庫履歴と現在庫を確認してください。');
+        }
+        const day = MaintenanceStore.partStockMovementDay(move);
+        const change = this.recordPartStockMovement(master, delta, before, after, {
+            source: 'part-order-correction', sourceId: order.id, kind: 'adjustment', unit: order.unit,
+            reason: (quantity ? '入荷訂正' : '入荷取消') + '（' + day + ' 入荷分 ' + expectedReceipt + ' → ' + quantity
+                + ' ' + order.unit + '、注文 ' + order.id + '）'
+        });
+        change.receiptId = move.id;
+        move.correctedQuantity = quantity;
+        move.lastCorrectionId = change.id;
+        master.stock = after;
+        order.received = next;
+        return order.id;
+    }
+
     savePartOrder(request) {
         return this.runAtomicSaveBatch(() => this.applyPartOrder(request));
     }
@@ -2687,15 +2830,25 @@ class MaintenanceStore {
             if (pending.length && (!request.confirmDuplicate || pending.some(o => !request.knownOrders?.includes(o.id)))) {
                 throw Error('未入荷の発注があります。発注リストで重複を確認してください。');
             }
-            const vendor = (this.activeData.partSuppliers || []).find(row => row.id != null && row.id !== ''
+            const directory = this.activeData.partSuppliers || [];
+            const links = directory.filter(row => row.id != null && row.id !== ''
                 && String(row.id) === String(master.supplierContactId));
+            const vendor = links[0];
+            const resolve = MaintenanceStore.partCompanyResolver([...directory.map(c => c.name),
+                ...this.activeData.partsMaster.map(p => p.supplier)]);
+            if (links.length > 1 || MaintenanceStore.partSupplierMismatch(master, vendor, resolve)) {
+                throw Error('仕入先と業者一覧の連絡先が一致しません。部品カードで選び直してください。');
+            }
+            const contact = MaintenanceStore.orderContact(vendor);
+            if (request.expectedContact && Object.keys(contact).some(key => request.expectedContact[key] !== contact[key])) {
+                throw Error('連絡先が更新されました。発注先を確認し直してください。');
+            }
             const supplier = vendor?.name || master.supplier || '';
             if (supplier !== request.supplier || String(master.supplierContactId ?? '') !== request.contactId) {
                 throw Error('仕入先が変更されています。発注先を確認してください。');
             }
             const order = { id: 'po-' + this.generateId(), name, model, unit, quantity, received: 0, date, dueDate,
-                supplier, contact: vendor?.contact || '', phone: vendor?.phone || vendor?.mobile || '',
-                mobile: vendor?.mobile || '', email: vendor?.email || '' };
+                supplier, supplierContactId: request.contactId, ...contact };
             orders.push(order);
             return order.id;
         }
@@ -2703,8 +2856,13 @@ class MaintenanceStore {
         const matches = orders.filter(o => o.id === request.orderId);
         const order = matches[0];
         if (matches.length !== 1 || order.name !== name || order.model !== model || order.unit !== unit
-            || order.cancelledOn || order.received !== request.expectedReceived || order.quantity !== request.expectedQuantity
-            || order.received >= order.quantity) throw Error('発注の内容が変わりました。発注リストを開き直してください。');
+            || order.received !== request.expectedReceived || order.quantity !== request.expectedQuantity
+            || !Number.isSafeInteger(order.received) || !Number.isSafeInteger(order.quantity)
+            || order.received < 0 || order.received > order.quantity
+            || (action !== 'correct' && (order.cancelledOn || order.received >= order.quantity))) {
+            throw Error('発注の内容が変わりました。発注リストを開き直してください。');
+        }
+        if (action === 'correct') return this.correctPartReceipt(master, order, request);
         if (action === 'reschedule') {
             if (request.expectedDueDate !== (order.dueDate || '')) throw Error('入荷予定日が変わりました。発注リストを開き直してください。');
             if (dueDate && (!validDay(dueDate) || dueDate < order.date)) throw Error('入荷予定日は発注日以降にしてください。');
@@ -3799,7 +3957,10 @@ class MaintenanceStore {
             throw new Error('取込JSONに画像の内部参照が含まれています。画像本体を含むバックアップJSONを選択してください。');
         }
         const issues = this.getStoredDataShapeIssues(candidate);
-        if (!issues.length) return;
+        if (!issues.length) {
+            for (const dept of Object.values(candidate.deptData || {})) MaintenanceStore.normalizePartOrders(dept, true);
+            return;
+        }
         const details = issues.slice(0, 5).join(' / ');
         const rest = issues.length > 5 ? ` / ほか${issues.length - 5}件` : '';
         const error = new Error(`取込データの構造に異常があります: ${details}${rest}`);

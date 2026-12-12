@@ -17503,3 +17503,224 @@ test('order safeguards: dashboard links isolate unplaced, waiting, partial, over
     assert.match(today.rows[1], /C社.*本日入荷 10 個/s);
     assert.doesNotMatch(today.rows[1], /入荷処理|予定日変更/);
 });
+
+test('parts follow-up: block inconsistent suppliers, require a deliberate relink and recheck changed contacts', async t => {
+    const { run, seed } = await openMaintenanceLedgerFixture(t);
+    const p = { name: 'シール', model: 'X', stock: 0, minStock: 3, unit: '個', supplier: '青空部品株式会社', supplierContactId: 'a' };
+    await seed({ partsMaster: [p], partOrders: [], partSuppliers: [
+        { id: 'a', name: '別の商社', contact: '誤った窓口' }, { id: 'b', name: '青空部品㈱', fax: '03-1000-0001' }
+    ] });
+    const result = await run(async () => {
+        app.openLowStockParts();
+        const list = document.getElementById('modal-content').innerText;
+        [...document.querySelectorAll('#modal-content button')].find(b => b.textContent === '発注を記録').click();
+        const select = document.getElementById('pm-supplier-contact');
+        const blocked = !document.getElementById('part-order-dialog') && !select.checkValidity();
+        select.value = 'b';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+        await app.saveModalData('part-master');
+        const master = store.activeData.partsMaster[0];
+        app.openPartOrderDialog(master, 'place', null, store.data.currentDepartmentId);
+        const form = document.querySelector('#part-order-dialog form');
+        form.elements.quantity.value = 5;
+        await store.runAtomicSaveBatch(() => { store.activeData.partSuppliers[1].fax = '03-1000-0002'; });
+        await form.onsubmit(new Event('submit', { cancelable: true }));
+        return { list, blocked, link: master.supplierContactId, count: store.activeData.partOrders.length, message: form.innerText };
+    });
+    assert.match(result.list, /仕入先不一致/);
+    assert.doesNotMatch(result.list, /誤った窓口/);
+    assert.ok(result.blocked);
+    assert.equal(result.link, 'b');
+    assert.equal(result.count, 0);
+    assert.match(result.message, /連絡先が更新/);
+});
+
+test('parts follow-up: numeric order quantities in restored files add correctly and invalid totals never replace the department', async t => {
+    const { run, seed } = await openMaintenanceLedgerFixture(t);
+    await seed({ partOrders: [] });
+    const result = await run(async () => {
+        const part = { name: '軸受', model: 'A', unit: '個', stock: 2 };
+        const order = { ...part, id: 'po-in', date: '2020-01-01', quantity: '１０', received: '2' };
+        const data = { machines: [], history: [], tasks: [], partsMaster: [part], partOrders: [order] };
+        await store.importFromJSON(JSON.stringify(data), { throwOnError: true });
+        await store.savePartOrder({ departmentId: store.data.currentDepartmentId, name: part.name, model: 'A', unit: '個',
+            action: 'receive', orderId: 'po-in', date: app.getLocalDateString(), expectedReceived: 2, expectedQuantity: 10, quantity: 3 });
+        const value = () => [store.activeData.partsMaster[0].stock, store.activeData.partOrders[0].received,
+            MaintenanceStore.partOrderStatus(store.activeData.partOrders[0]).remaining];
+        const good = value(), invalid = [];
+        for (const received of ['2個', '11', '-1', '0.5', '']) {
+            const bad = JSON.stringify({ type: 'single_department_backup', data: { ...data, partOrders: [{ ...order, received }] } });
+            let warning = false;
+            try { app.getImportPreviewInfo(bad, 'sample.json'); } catch (error) { warning = error.message.includes(part.name); }
+            const outcome = await store.importToCurrentDeptFromJSON(bad);
+            invalid.push(warning && outcome.success === false);
+        }
+        return [good, invalid, value()];
+    });
+    assert.deepEqual(result, [[5, 5, 5], [true, true, true, true, true], [5, 5, 5]]);
+});
+
+test('parts follow-up: correct a closed receipt after an issue, roll back a failed write and cancel only the chosen delivery', async t => {
+    const { run, seed, page } = await openMaintenanceLedgerFixture(t);
+    const p = { name: 'オイル', model: 'G', unit: 'g', stock: 0, minStock: 1 };
+    await seed({ partsMaster: [p], partOrders: [{ ...p, id: 'po-G', quantity: 10, received: 0, date: '2020-01-01' }] });
+    await page.send('Emulation.setDeviceMetricsOverride', { width: 375, height: 810, deviceScaleFactor: 1, mobile: true });
+    const state = () => {
+        const d = store.activeData, order = d.partOrders[0], today = app.getLocalDateString();
+        const totals = day => MaintenanceStore.partStockTotalsForDay(d.partStockMovements, day, 'g')[0];
+        return [d.partsMaster[0].stock, order.received, MaintenanceStore.partOrderStatus(order).remaining, totals('2020-01-02').in,
+            totals(today).in, totals(today).out, d.partStockMovements.length, app.getPartOrderSummary([], today).today.length];
+    };
+    await run(async () => {
+        const req = { departmentId: store.data.currentDepartmentId, name: 'オイル', model: 'G', unit: 'g',
+            action: 'receive', orderId: 'po-G', expectedQuantity: 10, quantity: 5 };
+        await store.savePartOrder({ ...req, date: '2020-01-02', expectedReceived: 0 });
+        await store.savePartOrder({ ...req, date: app.getLocalDateString(), expectedReceived: 5 });
+        await store.runAtomicSaveBatch(() => store.adjustStock('オイル', 'G', -2));
+        app.openLowStockParts();
+        const history = document.querySelector('.po-history');
+        history.open = true;
+        history.ontoggle();
+        history.querySelector('button').click();
+    });
+    const before = [8, 10, 0, 5, 5, 2, 3, 1];
+    assert.deepEqual(await run(state), before);
+    const changed = await run(async () => {
+        const dialog = document.getElementById('part-order-dialog'), form = dialog.querySelector('form');
+        const select = form.elements.receiptId;
+        select.selectedIndex = 0;
+        select.onchange();
+        form.elements.quantity.value = 4;
+        form.elements.quantity.dispatchEvent(new Event('input'));
+        const write = store.writeSaveSnapshot;
+        store.writeSaveSnapshot = async () => { throw Error('入荷訂正の書込失敗'); };
+        try { await form.onsubmit(new Event('submit', { cancelable: true })); } finally { store.writeSaveSnapshot = write; }
+        return [select.options.length, dialog.scrollWidth <= dialog.clientWidth + 1, form.innerText.includes('書込失敗')];
+    });
+    assert.deepEqual(changed, [2, true, true]);
+    assert.deepEqual(await run(state), before);
+    await run(async () => {
+        const form = document.querySelector('#part-order-dialog form');
+        const send = () => form.onsubmit(new Event('submit', { cancelable: true }));
+        await Promise.all([send(), send()]);
+    });
+    assert.deepEqual(await run(state), [7, 9, 1, 4, 5, 2, 4, 1]);
+    await run(async () => {
+        const correct = [...document.querySelectorAll('#modal-content button')].find(b => b.textContent === '入荷訂正・取消');
+        correct.click();
+        const form = document.querySelector('#part-order-dialog form');
+        [...form.querySelectorAll('button')].find(b => b.textContent.includes('この入荷を取り消す')).click();
+        await form.onsubmit(new Event('submit', { cancelable: true }));
+    });
+    await reloadApp(page, 'revised deliveries, outgoing stock and audit trail');
+    assert.deepEqual(await run(state), [2, 4, 6, 4, 0, 2, 5, 0]);
+    assert.deepEqual(await run(() => {
+        const moves = store.activeData.partStockMovements;
+        return [moves[0].quantity, moves[0].correctedQuantity, moves[1].correctedQuantity, moves[3].receiptId === moves[0].id,
+            moves[4].receiptId === moves[1].id, moves[4].kind];
+    }), [5, 4, 0, true, true, 'adjustment']);
+});
+
+test('parts follow-up: sum all open balances, suggest the gap and export daily, cumulative and original FAX fields', async t => {
+    const { run, seed, downloadDir } = await openMaintenanceLedgerFixture(t);
+    const p = { name: 'ベルト', model: 'X-01', unit: '個', stock: 0, minStock: 10, supplier: 'テスト株式会社', supplierContactId: 'v' };
+    await seed({ partsMaster: [p], partOrders: [], partSuppliers: [{ id: 'v', name: p.supplier, fax: '03-0000-7654' }] });
+    const result = await run(async () => {
+        const p = store.activeData.partsMaster[0], departmentId = store.data.currentDepartmentId;
+        const base = { name: p.name, model: p.model, unit: p.unit, departmentId, action: 'place', supplier: p.supplier,
+            contactId: 'v', date: '2020-01-01' };
+        const orderId = await store.savePartOrder({ ...base, quantity: 6 });
+        await store.savePartOrder({ ...base, quantity: 1, confirmDuplicate: true, knownOrders: [orderId] });
+        const receive = (date, quantity, expectedReceived) => store.savePartOrder({ ...base, action: 'receive', orderId,
+            date, quantity, expectedReceived, expectedQuantity: 6 });
+        await receive('2020-01-02', 3, 0);
+        await receive(app.getLocalDateString(), 2, 3);
+        await store.runAtomicSaveBatch(() => { store.activeData.partSuppliers[0].fax = '03-0000-9876'; });
+        app.switchView('dashboard');
+        await app.renderDashboard();
+        const link = document.querySelector('[data-order-filter="short"]');
+        link.click();
+        const panel = document.getElementById('modal-content');
+        const summary = [link.querySelector('b').textContent, panel.innerText, panel.querySelectorAll('.po-summary').length];
+        await document.getElementById('modal-save-btn').onclick();
+        [...panel.querySelectorAll('button')].find(b => b.innerText === '追加発注').click();
+        const dialog = document.getElementById('part-order-dialog');
+        return [...summary, dialog.querySelector('input[name=quantity]').value, dialog.querySelector('p').textContent, app.partOrderNumber({ id: orderId })];
+    });
+    assert.equal(result[0], '1件');
+    assert.match(result[1], /見込 7 個.*下限まであと 3 個/);
+    assert.match(result[1], /FAX 03-0000-7654/);
+    assert.equal(result[2], 2);
+    assert.equal(result[3], '3');
+    assert.match(result[4], /FAX 03-0000-9876/);
+    const file = await until(() => fs.readdirSync(downloadDir).find(f => f.endsWith('.xlsx')), 'daily Excel order file', 8000);
+    const [header, ...rows] = await run(async data => (await app.parseHistoryImportWorkbook(
+        Uint8Array.from(atob(data), c => c.charCodeAt(0)).buffer)).workbookSheets[0].rows,
+        fs.readFileSync(path.join(downloadDir, file)).toString('base64'));
+    const first = rows.find(row => row[header.indexOf('注文番号')] === result[5]);
+    assert.deepEqual(['本日入荷数', '累計入荷数', '未入荷数', 'FAX'].map(k => first[header.indexOf(k)]), ['2', '5', '1', '03-0000-7654']);
+    assert.deepEqual(rows.map(row => row[header.indexOf('追加必要数')]), ['3', '']);
+});
+
+test('parts follow-up: contact and part lookup in both directions and company-wide orders without merging legal entities', async t => {
+    const { run, seed, page } = await openMaintenanceLedgerFixture(t);
+    const p = { name: '試験軸受', model: 'AX-6309', supplier: '㈱北風', supplierContactId: 'a', unit: '個', stock: 3 };
+    const order = { name: p.name, model: p.model, supplier: p.supplier, unit: '個', date: '2020-01-01', quantity: 5, received: 0 };
+    await seed({ partsMaster: [p], partSuppliers: [
+        { id: 'a', name: '株式会社北風', contact: '試験担当', phone: '011-123-4567', mobile: '090-0000-9876', email: 'parts@example.invalid' },
+        { id: 'b', name: '（株）北風', contact: '旧担当' }, { id: 'c', name: '有限会社北風', contact: '別会社' }
+    ], partOrders: [{ ...order, id: 'po-1', contact: '旧担当', dueDate: '2020-01-02' },
+        { ...order, id: 'po-2', supplier: '株式会社北風', received: 3 }, { ...order, id: 'po-3', received: 5 },
+        { ...order, id: 'po-4', cancelledOn: '2020-01-03' }, { ...order, id: 'po-5', supplier: '有限会社北風' }] });
+    await page.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 840, deviceScaleFactor: 1, mobile: true });
+    const result = await run(async () => {
+        const hits = ['試験担当', '0111234567', '０９０００００９８７６', 'PARTS@example.invalid', '㈱北風 AX-6309', '有限会社北風']
+            .map(term => app.collectPartSearchResults(term).length);
+        app.openPartSupplierDirectory();
+        const d = document.getElementById('part-supplier-directory'), input = d.querySelector('input[type=search]');
+        const find = query => {
+            input.value = query;
+            input.oninput();
+            return [...d.querySelectorAll('option')].map(o => o.value);
+        };
+        const reverse = [find('試験軸受'), find('試験担当 ＡＸ-６３０９')];
+        const tabs = [...d.querySelectorAll('.po-vendor-tab')];
+        const panels = tabs.map(tab => {
+            tab.click();
+            return [...d.querySelectorAll('.po-vendor-results article')].map(a => a.innerText);
+        });
+        return [hits, reverse, panels.map(rows => rows.length), panels[2][0], d.scrollWidth <= d.clientWidth + 1];
+    });
+    assert.deepEqual(result[0], [1, 1, 1, 1, 1, 0]);
+    assert.deepEqual(result[1], [['a'], ['a']]);
+    assert.deepEqual(result[2], [4, 2, 1, 2]);
+    assert.match(result[3], /納期超過.*旧担当/s);
+    assert.equal(result[4], true);
+});
+
+test('parts follow-up: stale, wrong-order and overdrawn corrections cannot change either purchase', async t => {
+    const { run, seed } = await openMaintenanceLedgerFixture(t);
+    const p = { name: '試験ねじ', model: 'M8', unit: '個', stock: 0 };
+    const order = { ...p, date: '2020-01-01', quantity: 5, received: 0 };
+    await seed({ partsMaster: [p], partOrders: [{ ...order, id: 'a' }, { ...order, id: 'b' }] });
+    const result = await run(async () => {
+        const base = { departmentId: store.data.currentDepartmentId, name: '試験ねじ', model: 'M8', unit: '個',
+            date: app.getLocalDateString(), expectedQuantity: 5 };
+        for (const orderId of ['a', 'b']) {
+            await store.savePartOrder({ ...base, orderId, action: 'receive', expectedReceived: 0, quantity: 4 });
+        }
+        const [a, b] = store.activeData.partStockMovements;
+        const change = { ...base, action: 'correct', orderId: 'a', expectedStock: 8, quantity: 3,
+            expectedReceived: 4, expectedReceipt: 4, receiptId: a.id, expectedCorrection: '', expectedCancelled: '' };
+        const blocked = async patch => {
+            try { await store.savePartOrder({ ...change, ...patch }); return false; }
+            catch { return true; }
+        };
+        const checks = [await blocked({ receiptId: b.id }), await blocked({ quantity: 6 }), await blocked({ quantity: -1 })];
+        await store.runAtomicSaveBatch(() => store.adjustStock(base.name, base.model, -7));
+        checks.push(await blocked({}), await blocked({ expectedStock: 1, quantity: 0 }));
+        const d = store.activeData;
+        return [checks, d.partsMaster[0].stock, d.partOrders.map(order => order.received), d.partStockMovements.length];
+    });
+    assert.deepEqual(result, [[true, true, true, true, true], 1, [4, 4], 3]);
+});
