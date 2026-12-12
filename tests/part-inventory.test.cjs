@@ -315,3 +315,103 @@ test('inventory: the parts page opens its illustrated guide separately, includin
     assert.equal(await (await offline(guide)).text(), html);
     assert.equal(offline(scope + 'docs/other.html'), undefined);
 });
+
+function usedEntry(s, i = 0, actual) {
+    const { name, key, revision } = s.getPartInventory('used').rows[i];
+    return { name, key, revision, actual, stockCondition: 'used' };
+}
+
+test('used inventory: legacy cards start at zero used, daily movements and orders use separate balances', async () => {
+    const s = ledger({ partsMaster: [{ ...base, stock: 0, price: 500 }], partOrders: [order] });
+    const initial = s.row();
+    assert.equal(initial.usedStock, 0);
+    assert.deepEqual([initial.low, initial.required, initial.incoming], [true, 2, 4]);
+    const used = () => s.getPartInventory('used').rows[0];
+    assert.deepEqual([used().stock, used().price, used().low, used().required, used().incoming], [0, 0, false, 0, 0]);
+    assert.notEqual(used().revision, initial.revision);
+    await assert.rejects(s.adjust({ ...usedEntry(s), quantity: 1, orderId: order.id }), /発注/);
+    await assert.rejects(s.adjust({ ...usedEntry(s), quantity: 1, direction: 'out' }), /超える/);
+    await s.adjust({ ...usedEntry(s), quantity: '１２' });
+    assert.equal(s.row().revision, initial.revision);
+    assert.deepEqual([s.row().stock, used().stock, s.row().required, s.row().low], [0, 12, 2, true]);
+    const revision = used().revision;
+    await s.adjust({ quantity: 2, orderId: order.id });
+    assert.equal(used().revision, revision);
+    const id = await s.adjust({ ...usedEntry(s), direction: 'out', quantity: 2 });
+    await s.adjust({ direction: 'out', quantity: 1 });
+    assert.deepEqual([s.row().stock, used().stock, s.row().incoming], [1, 10, 2]);
+    const daily = condition => Store.partStockTotalsForDay(s.activeData.partStockMovements, today, '個', condition)[0];
+    assert.deepEqual([daily().in, daily().out, daily('used').in, daily('used').out], [2, 1, 12, 2]);
+    await s.reverse(id);
+    assert.deepEqual([s.row().stock, used().stock, daily('used').in, daily('used').out, daily().out], [1, 12, 12, 0, 1]);
+    assert.equal(s.activeData.partOrders[0].received, 3);
+    assert.equal(s.getPartStockMovements(base.name, base.model, 'used').length, 3);
+});
+
+test('used inventory: count revisions and reversals are isolated even at equal balances', async () => {
+    const s = ledger({ partsMaster: [{ ...base, usedStock: 10 }, { ...oil, usedStock: 1.25 }] });
+    const before = s.snapshot(), used = { stockCondition: 'used' };
+    const entries = [usedEntry(s, 0, 3), usedEntry(s, 1, 0)];
+    await assert.rejects(s.check(entries), /変わりました/);
+    await assert.rejects(s.check([s.entry(0, 0)], used), /変わりました/);
+    await assert.rejects(s.check([entries[0], s.entry(1, 5)], used), /変わりました/);
+    assert.equal(s.snapshot(), before);
+    await s.check(entries, used);
+    const id = s.activeData.partStockMovements[0].id;
+    assert.deepEqual([s.row().stock, s.row().usedStock, s.row(1).stock, s.row(1).usedStock], [10, 3, 1.25, 0]);
+    assert.equal(s.getPartInventory('used').rows[0].countedOn, today);
+    assert.ok(!s.row().countedOn);
+    await assert.rejects(s.check(entries, used), /変わりました/);
+    await s.check([s.entry(0, 9)]);
+    await s.reverse(id);
+    assert.deepEqual([s.row().stock, s.row().usedStock, s.row(1).usedStock, s.row().countedOn], [9, 10, 1.25, today]);
+    assert.ok(!s.getPartInventory('used').rows[0].countedOn);
+});
+
+test('used inventory: edits, repair, units, rejected shortages and rollback never borrow unused stock', async () => {
+    const s = ledger();
+    s.updatePartMaster(oil.name, oil.model, { usedStock: '２，０００．２５', stock: 1.5 });
+    const before = s.snapshot();
+    assert.throws(() => s.updatePartMaster(oil.name, oil.model, { usedStock: -1 }));
+    assert.throws(() => s.adjustStock(oil.name, oil.model, -2001, { stockCondition: 'used' }), /中古在庫/);
+    assert.throws(() => s.adjustStock(oil.name, oil.model, -2, { stockCondition: 'typo' }));
+    assert.throws(() => s.adjustStock('未登録', '', -1, { stockCondition: 'used' }), /登録/);
+    assert.equal(s.snapshot(), before);
+    await assert.rejects(s.runAtomicSaveBatch(() => {
+        s.adjustStock(oil.name, oil.model, -1);
+        s.adjustStock(oil.name, oil.model, -3, { stockCondition: 'used', unit: 'kg' });
+    }), /中古在庫/);
+    assert.equal(s.snapshot(), before);
+    s.adjustStock(oil.name, oil.model, -1.75, { stockCondition: 'used', unit: 'kg' });
+    assert.deepEqual([s.row(1).stock, s.row(1).usedStock], [1.5, 250.25]);
+    const data = { partsMaster: [{ ...oil, unit: 'kg', usedStock: '０．２５' }],
+        history: [{ replacedParts: [{ ...oil, unit: 'kg', stockCondition: 'used', price: 200, count: .25 }] }] };
+    Store.normalizeDepartmentUnits(data);
+    Store.normalizeDepartmentUnits(data);
+    assert.deepEqual([data.partsMaster[0].stock, data.partsMaster[0].usedStock, data.history[0].replacedParts[0].price], [1250, 250, 0]);
+    s.activeData.partsMaster[0].usedStock = '不明';
+    assert.equal(s.row().usedStock, null);
+    s.repairPartBalance(base.name, base.model, '不明', 4, 'used');
+    assert.deepEqual([s.row().stock, s.row().usedStock], [10, 4]);
+    assert.equal(s.activeData.partStockMovements.at(-1).stockCondition, 'used');
+});
+
+test('used inventory: alias consolidation, partial restoration and model changes preserve both pools', async () => {
+    const alias = { ...base, name: '別名', stock: 2, usedStock: 4 };
+    const s = ledger({ partsMaster: [{ ...base, usedStock: 1, seeds: [{ name: alias.name, model: alias.model }] }, alias] });
+    await assert.rejects(s.runAtomicSaveBatch(() => s.mergePartAliasCards(base.name, base.model, [
+        { ...alias, mode: 'sum', usedStock: 3 }
+    ])), /変わりました/);
+    const detail = s.mergePartAliasCards(base.name, base.model, [{ ...alias, mode: 'sum' }]);
+    assert.deepEqual([s.row().stock, s.row().usedStock], [12, 5]);
+    s.adjustStock(base.name, base.model, -3, { stockCondition: 'used' });
+    const plan = s.getPartAliasRestorePlan(detail);
+    assert.ok(plan.needsAllocation);
+    assert.equal(plan.used.parts[0].quantity, 2);
+    assert.throws(() => s.restorePartAliasCards(detail));
+    s.restorePartAliasCards(detail, { stock: 12, quantities: [2], used: { stock: 2, quantities: [1] } });
+    assert.deepEqual([s.row().stock, s.row().usedStock, s.row(1).stock, s.row(1).usedStock], [10, 1, 2, 1]);
+    s.setPartSubstitute(base.name, base.model, { name: '新型', model: 'T-2', transferUsedQuantity: 1 }, 3);
+    assert.deepEqual([s.row().stock, s.row().usedStock, s.row(2).stock, s.row(2).usedStock], [7, 0, 3, 1]);
+    assert.deepEqual(Array.from(s.activeData.partStockMovements.slice(-2), m => [m.stockCondition, m.delta]), [['used', -1], ['used', 1]]);
+});

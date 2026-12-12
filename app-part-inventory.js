@@ -11,6 +11,7 @@
     const title = row => row.name + (row.model ? ' [' + row.model + ']' : '');
     const department = id => store.data.departments.find(d => String(d.id) === String(id))?.name || id;
     const ref = row => ({ name: row.name, key: row.key, revision: row.revision });
+    const conditions = { unused: '未使用', used: '中古' };
     const changedDepartment = () => Error('部署が変わりました。元の部署の在庫一覧を開き直してください。');
 
     function el(parent, tag, text, className) {
@@ -103,7 +104,8 @@
         if (document.getElementById('part-stock-entry')) return;
         const departmentId = options.departmentId ?? store.data.currentDepartmentId;
         const key = JSON.stringify([part.name, part.model || '']);
-        const row = store.getPartInventory().exact.get(key);
+        const rows = Object.fromEntries(Object.keys(conditions).map(c => [c, store.getPartInventory(c).exact.get(key)]));
+        let row = rows[options.stockCondition || 'unused'];
         if (store.data.currentDepartmentId !== departmentId || !row || row.retired || row.duplicate || row.stock == null
             || (part.stockCardId ?? '') !== (row.master.stockCardId ?? '')) {
             this.showToast('対象の部品と部署を確認してください。', 'error');
@@ -111,13 +113,24 @@
         }
         const { dialog, body, foot, notify, busy } = popup('part-stock-entry', '入出庫を記録',
             department(departmentId) + '　' + title(row) + (row.shelf ? '　棚 ' + row.shelf : ''));
-        const orders = row.pending.map(o => ({ ...o }));
+        const orders = rows.unused.pending.map(o => ({ ...o }));
+        const suggestedDirection = () => row.pending.length || row.stock <= 0 ? 'in' : 'out';
+        let explicitDirection = !!options.direction;
         const form = el(body, 'form');
         form.id = 'part-stock-entry-form';
+        const condition = select(form, '在庫区分', 'stockCondition', Object.entries(conditions).map(([c, label]) =>
+            [c, label + '　現在庫 ' + amount(rows[c].stock, row.unit)]), row.stockCondition);
+        for (const option of condition.options) option.disabled = rows[option.value].stock == null;
+        condition.onchange = () => {
+            row = rows[condition.value];
+            if (!explicitDirection) direction = suggestedDirection();
+            destination.value = '';
+            preview();
+        };
         const directions = el(form, 'div', null, 'pi-segment');
-        let direction = options.direction || (orders.length || row.stock <= 0 ? 'in' : 'out');
-        const inbound = button(directions, '入庫', () => { direction = 'in'; preview(); });
-        const outbound = button(directions, '出庫', () => { direction = 'out'; preview(); });
+        let direction = options.direction || suggestedDirection();
+        const inbound = button(directions, '入庫', () => { explicitDirection = true; direction = 'in'; preview(); });
+        const outbound = button(directions, '出庫', () => { explicitDirection = true; direction = 'out'; preview(); });
         const grid = el(form, 'div', null, 'pi-stock-fields');
         const count = el(grid, 'div', null, 'pi-stepper');
         const step = delta => {
@@ -138,7 +151,7 @@
         const choices = orders.map((o, i) => [String(i), [this.partOrderNumber(o), o.supplier, o.date + '発注',
             '未入荷 ' + amount(S.partOrderStatus(o).remaining, o.unit)].filter(Boolean).join('　')]);
         const destination = select(orderBox, '入荷待ちの注文', 'order', [['', '入庫先を選択'], ...choices, ['manual', '発注とは別の入庫']]);
-        const selected = () => direction === 'in' && orders[destination.value];
+        const selected = () => row.stockCondition === 'unused' && direction === 'in' && orders[destination.value];
         const rest = button(orderBox, '残りすべて', () => {
             qty.value = String(S.partOrderStatus(selected()).remaining);
             preview();
@@ -155,7 +168,7 @@
             const incoming = direction === 'in';
             inbound.setAttribute('aria-pressed', String(incoming));
             outbound.setAttribute('aria-pressed', String(!incoming));
-            orderBox.hidden = !incoming || !orders.length;
+            orderBox.hidden = row.stockCondition === 'used' || !incoming || !orders.length;
             destination.disabled = orderBox.hidden;
             destination.required = !orderBox.hidden;
             const order = selected();
@@ -164,14 +177,14 @@
             const value = S.inventoryNumber(qty.value);
             const next = S.addStockQuantities(row.stock, (incoming ? 1 : -1) * value);
             const remaining = order && S.partOrderStatus(order).remaining;
-            const error = !(value > 0) ? '数量は0より大きい数値にしてください。'
+            const error = row.stock == null ? '在庫数を確認してください。' : !(value > 0) ? '数量は0より大きい数値にしてください。'
                 : !incoming && next < 0 ? '出庫数が現在庫を超えています。'
                 : order && !Number.isSafeInteger(value) ? '発注分の入荷数は整数で入力してください。'
                 : order && value > remaining ? '数量が未入荷数を超えています。'
                 : order && order.unit !== row.unit ? '注文と現在の管理単位が異なります。' : '';
             qty.setCustomValidity(error);
             balance.classList.toggle('pi-error', !!error);
-            balance.textContent = error || '現在庫 ' + amount(row.stock, row.unit) + ' → ' + amount(next, row.unit)
+            balance.textContent = error || conditions[row.stockCondition] + '　現在庫 ' + amount(row.stock, row.unit) + ' → ' + amount(next, row.unit)
                 + (order ? '　発注残 ' + amount(remaining - value, row.unit) : '');
             hint.hidden = incoming;
             submit.textContent = order ? '入荷を記録' : incoming ? '入庫を記録' : '出庫を記録';
@@ -188,13 +201,13 @@
             preview();
             if (!form.reportValidity()) return;
             const order = selected();
-            const request = { departmentId, ...ref(row), ...readNotes(), direction, quantity: qty.value,
+            const request = { departmentId, stockCondition: row.stockCondition, ...ref(row), ...readNotes(), direction, quantity: qty.value,
                 date: date.value, orderId: order?.id, independent: destination.value === 'manual' };
             return busy(async () => {
                 await store.savePartStockEntry(request);
                 dialog.close();
                 if (departmentId !== store.data.currentDepartmentId) return;
-                const message = (order ? '入荷' : direction === 'in' ? '入庫' : '出庫') + 'を記録しました。';
+                const message = conditions[row.stockCondition] + 'の' + (order ? '入荷' : direction === 'in' ? '入庫' : '出庫') + 'を記録しました。';
                 if (options.saved) options.saved(message);
                 else { refresh(this); this.showToast(message, 'success'); }
             });
@@ -206,10 +219,10 @@
     };
 
     const stockValue = row => row.stock == null || row.stock < 0 || row.duplicate || row.price == null ? null : row.stock * row.price;
-    const labels = { all: 'すべて', need: '要発注', waiting: '入荷待ち', late: '納期超過', empty: '在庫なし',
+    const labels = { all: 'すべて', used: '中古あり', need: '要発注', waiting: '入荷待ち', late: '納期超過', empty: '在庫なし',
         unpriced: '単価なし', uncounted: '今月未棚卸', replaced: '旧型番', invalid: '要確認' };
     const predicates = {
-        all: () => true, need: r => r.required > 0, waiting: r => r.pending.length > 0, late: r => r.overdue,
+        all: () => true, used: r => r.usedStock > 0, need: r => r.required > 0, waiting: r => r.pending.length > 0, late: r => r.overdue,
         empty: r => r.stock != null && r.stock <= 0, unpriced: r => r.price == null,
         uncounted: r => r.countedOn?.slice(0, 7) !== S.toLocalDateString().slice(0, 7),
         replaced: r => !!r.master.replacedBy, invalid: r => r.stock == null || r.stock < 0 || r.duplicate
@@ -255,25 +268,29 @@
             const report = records.get(String(move.sourceId));
             return report && S.isHistoryUsageMovement(report, move) ? app.splitWorkerText(report.workers).join('、') : '';
         };
-        return (store.activeData.partStockMovements || []).map(move => movementLine(move, index, workerFor))
+        return (store.activeData.partStockMovements || []).filter(move => S.stockConditionOf(move) === index.stockCondition)
+            .map(move => movementLine(move, index, workerFor))
             .reverse().sort((a, b) => b.day.localeCompare(a.day));
     }
 
     function exportLedger(app, list) {
-        const rows = [['日付', '移動区分', '部品名', '型番', '管理単位', '実入庫', '実出庫', '記録時増減', '変更前', '変更後', '担当者', '内容', '注文番号']];
+        const rows = [['日付', '移動区分', '部品名', '型番', '管理単位', '実入庫', '実出庫', '記録時増減', '変更前', '変更後', '担当者', '内容', '注文番号', '在庫区分']];
         for (const { move: m, type, day, notes, unit, worker, delta, effective } of list) {
             const order = ['part-order', 'part-order-correction'].includes(m.source);
             rows.push([day, type, m.partName, m.partModel || '', unit, type === '入庫' ? effective : '',
                 type === '出庫' && effective != null ? Math.abs(effective) : '', delta ?? '', m.before ?? '', m.after ?? '', worker, notes,
-                order ? app.partOrderNumber({ id: m.sourceId }) : '']);
+                order ? app.partOrderNumber({ id: m.sourceId }) : '', conditions[S.stockConditionOf(m)]]);
         }
-        return app.exportPartsSheet('入出庫履歴', rows, [16, 16, 28, 24, 13, 12, 12, 16, 14, 14, 18, 45, 22]);
+        return app.exportPartsSheet(list[0].move.stockCondition === 'used' ? '中古入出庫履歴' : '入出庫履歴',
+            rows, [16, 16, 28, 24, 13, 12, 12, 16, 14, 14, 18, 45, 22, 12]);
     }
 
     function exportInventory(app, list, counting, draft, departmentId) {
-        const rows = counting ? [['棚番', '部品名', '型番', '管理単位', '帳簿在庫', '実棚数', '未入荷数', '使用箇所', '部署', '出力日', '棚卸照合']]
-            : [['棚番', '部品名', '型番', '管理単位', '現在庫', '下限数', '補充目標', '未入荷数', '入荷後見込', '追加必要数',
-                '状態', '単価', '在庫金額', '仕入先', 'メーカー', '使用箇所', '最終棚卸日', '備考']];
+        const used = list[0].stockCondition === 'used';
+        const rows = counting ? [['棚番', '部品名', '型番', '管理単位', '帳簿在庫', '実棚数', '未入荷数', '使用箇所', '部署', '出力日', '在庫区分', '棚卸照合']]
+            : used ? [['棚番', '部品名', '型番', '管理単位', '中古在庫', '未使用在庫', '状態', '仕入先', 'メーカー', '使用箇所', '中古最終棚卸日', '備考']]
+            : [['棚番', '部品名', '型番', '管理単位', '未使用在庫', '下限数', '補充目標', '未入荷数', '入荷後見込', '追加必要数',
+                '状態', '単価', '在庫金額', '仕入先', 'メーカー', '使用箇所', '最終棚卸日', '備考', '中古在庫']];
         const date = S.toLocalDateString();
         for (const row of list) {
             const { master, shelf, name, model, stock, unit, incoming } = row;
@@ -281,21 +298,24 @@
             if (counting) {
                 const input = draft.get(row.key);
                 if (input && (input.actual == null || input.revision !== row.revision)) throw Error(title(row) + 'の入力と在庫を確認してください。');
-                cells.push(input?.actual ?? '', incoming, master.useLocation || '', department(departmentId), date, row.revision);
+                cells.push(input?.actual ?? '', incoming, master.useLocation || '', department(departmentId), date, conditions[row.stockCondition], row.revision);
+            } else if (used) {
+                cells.push(row.unusedStock ?? '要確認', stateText(row), master.supplier || '', master.manufacturer || '',
+                    master.useLocation || '', row.countedOn || '', master.remarks || '');
             } else {
                 cells.push(Number(master.minStock || 0), S.partReorderTarget(master) || '', incoming,
                     stock == null ? '' : S.addStockQuantities(stock, incoming), row.required, stateText(row),
                     row.price ?? '', stockValue(row) ?? '', master.supplier || '', master.manufacturer || '',
-                    master.useLocation || '', row.countedOn || '', master.remarks || '');
+                    master.useLocation || '', row.countedOn || '', master.remarks || '', row.usedStock ?? '要確認');
             }
             rows.push(cells);
         }
-        return app.exportPartsSheet(counting ? '棚卸表' : '在庫一覧', rows, counting
-            ? [16, 28, 24, 13, 14, 15, 13, 26, 22, 16, 0] : [16, 28, 24, 13, 14, 13, 13, 13, 16, 15, 19, 14, 16, 28, 24, 26, 16, 36]);
+        return app.exportPartsSheet((used ? '中古' : '') + (counting ? '棚卸表' : '在庫一覧'), rows, counting
+            ? [16, 28, 24, 13, 14, 15, 13, 26, 22, 16, 12, 0] : used ? [16, 28, 24, 13, 14, 14, 16, 28, 24, 26, 19, 36] : [16, 28, 24, 13, 14, 13, 13, 13, 16, 15, 19, 14, 16, 28, 24, 26, 16, 36, 14]);
     }
 
     // A count workbook may be sorted. Identify each physical card independently of row order.
-    P.readPartStocktake = async function (file, departmentId, draft) {
+    P.readPartStocktake = async function (file, departmentId, draft, stockCondition = 'unused') {
         const { workbookSheets } = await this.parseHistoryImportWorkbook(await file.arrayBuffer());
         if (departmentId !== store.data.currentDepartmentId) throw changedDepartment();
         const sheets = workbookSheets.filter(sheet => sheet.rows[0]?.includes('棚卸照合'));
@@ -309,11 +329,15 @@
         const [name, model, shelf, unit, book, actual, incoming, dept, revision] =
             ['部品名', '型番', '棚番', '管理単位', '帳簿在庫', '実棚数', '未入荷数', '部署', '棚卸照合'].map(column);
         const deptName = department(departmentId);
-        const index = store.getPartInventory(), result = new Map();
+        const condition = header.includes('在庫区分') ? column('在庫区分') : -1;
+        const index = store.getPartInventory(stockCondition), result = new Map();
         for (const cells of data) {
             const raw = String(cells[actual] ?? '').trim();
             if (!raw) continue;
             const where = cells.sourceRow + '行目　' + (cells[name] || '部品名なし') + '　';
+            if ((condition < 0 ? '未使用' : cells[condition]) !== conditions[stockCondition]) {
+                throw Error(where + '在庫区分が異なります。' + conditions[stockCondition] + 'の棚卸表を選んでください。');
+            }
             const key = JSON.stringify([cells[name], cells[model] || '']);
             const row = index.exact.get(key);
             if (!row || row.duplicate || row.retired || row.stock == null || row.revision !== cells[revision] || row.unit !== cells[unit]
@@ -336,8 +360,8 @@
 
     // Keep only the unconfirmed count inputs, scoped to this tab and department.
     // Restored rows keep their old revisions until the user verifies each changed balance.
-    function stocktakeSession(departmentId) {
-        const key = 'maintenance-stocktake-v1:' + JSON.stringify([store.DB_NAME, departmentId, department(departmentId)]);
+    function stocktakeSession(departmentId, stockCondition) {
+        const key = 'maintenance-stocktake-v1:' + JSON.stringify([store.DB_NAME, departmentId, department(departmentId)]) + (stockCondition === 'used' ? ':used' : '');
         const clear = () => {
             try { sessionStorage.removeItem(key); } catch { /* Session storage can be unavailable. */ }
         };
@@ -363,16 +387,19 @@
                 return new Date(saved.at).toLocaleString('ja-JP');
             } catch { /* No readable draft in this tab. */ }
         };
-        return { clear, write, read };
+        const hasDraft = () => {
+            try { return !!sessionStorage.getItem(key); } catch { return false; }
+        };
+        return { clear, write, read, hasDraft };
     }
 
-    function reviewChanges({ departmentId, draft, reversal, saved, refreshDraft }) {
+    function reviewChanges({ departmentId, stockCondition, draft, reversal, saved, refreshDraft }) {
         if (document.getElementById('part-inventory-review')) return;
         if (departmentId !== store.data.currentDepartmentId) throw changedDepartment();
         const reverting = !!reversal;
         const lines = reverting ? reversal.lines.map(({ move, row }) => ({ row, actual: move.before })) : [...draft.values()];
         if (!lines.length) throw Error('実棚数を入力してください。');
-        const index = store.getPartInventory();
+        const index = store.getPartInventory(stockCondition);
         if (!reverting) for (const line of lines) {
             store.checkedInventoryRow(index, line);
             if (line.actual == null) throw Error(title(line.row) + 'の実棚数を確認してください。');
@@ -381,7 +408,7 @@
         const pending = !reverting && changed.some(({ row, actual }) => actual > row.stock && row.incoming);
         const heading = reverting ? (reversal.counting ? '棚卸をまとめて取り消す' : '入出庫を取り消す') : '棚卸の確認';
         const { dialog, body, foot, busy, dismiss } = popup('part-inventory-review', heading,
-            department(departmentId) + '　' + lines.length + '件中、在庫が変わる部品 ' + changed.length + '件');
+            department(departmentId) + '　' + conditions[stockCondition] + '　' + lines.length + '件中、在庫が変わる部品 ' + changed.length + '件');
         if (reverting) {
             el(body, 'p', '選んだ操作を取り消し、実行前の在庫に戻します。元の記録と取消履歴は残ります。', 'pi-note');
         } else {
@@ -414,7 +441,7 @@
                 const total = await store.reversePartInventory({ departmentId, id: reversal.id, revision: reversal.revision });
                 message = total + '件を取り消しました。';
             } else {
-                const outcome = await store.savePartStocktake({ departmentId, ...readStaff(), confirmPending: !!confirm?.checked,
+                const outcome = await store.savePartStocktake({ departmentId, stockCondition, ...readStaff(), confirmPending: !!confirm?.checked,
                     entries: lines.map(({ row, actual }) => ({ ...ref(row), actual })) });
                 message = '棚卸 ' + outcome.checked + '件を登録し、' + outcome.changed + '件の在庫を更新しました。';
                 draft.clear();
@@ -474,8 +501,10 @@
 
     function drawRows(parent, list, ui) {
         const { counting, draft, inputChanged, openPart, quick, order, trace, continueCounting } = ui;
-        const columns = counting ? ['棚番', '部品名・型番', '帳簿在庫', '実棚数', '差異', '最終棚卸日']
-            : ['棚番', '部品名・型番', '現在庫', '未入荷', '発注状況', '在庫金額', '操作'];
+        const used = list[0].stockCondition === 'used';
+        const columns = counting ? ['棚番', '部品名・型番', used ? '中古の帳簿在庫' : '未使用の帳簿在庫', '実棚数', '差異', '最終棚卸日']
+            : used ? ['棚番', '部品名・型番', '中古在庫', '未使用在庫', '状態', '最終棚卸日', '操作']
+            : ['棚番', '部品名・型番', '未使用在庫', '未入荷', '発注状況', '在庫金額', '操作'];
         const append = inventoryTable(parent, columns, counting ? '棚卸表' : '在庫一覧');
         const inputs = [];
         for (const row of list) {
@@ -495,7 +524,7 @@
                 if (blocked) { el(count, 'small', '登録内容を確認'); continue; }
                 const input = el(count, 'input');
                 input.type = 'text'; input.inputMode = 'decimal'; input.name = 'actual'; input.autocomplete = 'off';
-                input.setAttribute('aria-label', title(row) + 'の実棚数（' + unit + '）');
+                input.setAttribute('aria-label', title(row) + (used ? 'の中古' : '') + 'の実棚数（' + unit + '）');
                 input.placeholder = '未入力';
                 input.value = draft.get(row.key)?.raw ?? '';
                 const display = () => {
@@ -525,8 +554,9 @@
                 display();
                 continue;
             }
-            if (master.minStock > 0) el(current, 'small', '下限 ' + number.format(master.minStock));
-            const pending = cell(row.incoming ? amount(row.incoming, unit) : '—');
+            if (!used) el(current, 'small', '中古 ' + amount(row.usedStock, unit), 'pi-used-qty');
+            if (!used && master.minStock > 0) el(current, 'small', '下限 ' + number.format(master.minStock));
+            const pending = cell(used ? amount(row.unusedStock, unit) : row.incoming ? amount(row.incoming, unit) : '—');
             if (row.incoming) {
                 const due = row.pending.map(o => o.dueDate).filter(Boolean).sort()[0];
                 el(pending, 'small', due || '納期未定', row.overdue ? 'pi-red' : '');
@@ -537,21 +567,25 @@
                 el(status, 'small', 'あと ' + amount(row.required, unit));
                 button(status, '発注を記録', () => order(row), 'pi-link pi-order');
             }
-            const price = stockValue(row);
-            const cost = cell(price == null ? '—' : '¥' + yen.format(price), 'pi-money');
-            el(cost, 'small', row.price == null ? '単価なし' : '単価 ¥' + number.format(row.price));
+            if (used) cell(row.countedOn || '未実施');
+            else {
+                const price = stockValue(row);
+                const cost = cell(price == null ? '—' : '¥' + yen.format(price), 'pi-money');
+                el(cost, 'small', row.price == null ? '単価なし' : '単価 ¥' + number.format(row.price));
+            }
             const actions = cell(null, 'pi-action');
             if (!blocked) button(actions, '入出庫', () => quick(row), 'pi-quiet');
             button(actions, '履歴', () => trace(row));
         }
     }
 
-    P.openPartInventory = function (initial) {
+    P.openPartInventory = function (initial, stockCondition = 'unused') {
         if (document.getElementById('part-inventory')) return;
         const app = this, departmentId = store.data.currentDepartmentId;
         const { dialog, body, foot, notify, busy, dismiss } = popup('part-inventory', '在庫一覧・棚卸', department(departmentId));
         const draft = new Map(), size = 50;
-        const session = store.recoveryFile ? null : stocktakeSession(departmentId);
+        const sessionFor = condition => store.recoveryFile ? null : stocktakeSession(departmentId, condition);
+        let session = sessionFor(stockCondition);
         const tabs = { list: '在庫一覧', count: '棚卸', log: '入出庫履歴' };
         let view = Object.hasOwn(tabs, initial) ? initial : 'list';
         let index, contacts, movements, selected = '', visible = [], page = 0, changed = false;
@@ -560,12 +594,19 @@
         };
         const reload = () => {
             assertCurrent();
-            index = store.getPartInventory();
+            index = store.getPartInventory(stockCondition);
             contacts = new Map((store.activeData.partSuppliers || []).filter(c => c.id != null && c.id !== '').map(c => [String(c.id), c]));
             movements = null;
         };
         reload();
-        const restoredAt = session?.read(draft, index);
+        let restoredAt = session?.read(draft, index);
+        if (!initial && !restoredAt && stockCondition === 'unused') {
+            const usedSession = sessionFor('used');
+            const usedIndex = usedSession?.hasDraft() && store.getPartInventory('used');
+            if (usedIndex && (restoredAt = usedSession.read(draft, usedIndex))) {
+                stockCondition = 'used'; session = usedSession; index = usedIndex;
+            }
+        }
         if (restoredAt && !initial) view = 'count';
         const bar = el(body, 'div', null, 'pi-toolbar');
         const tablist = el(bar, 'div', null, 'pi-segment');
@@ -573,6 +614,32 @@
         for (const [key, label] of Object.entries(tabs)) {
             buttons[key] = button(tablist, label, () => switchView(key));
             buttons[key].dataset.inventoryView = key;
+        }
+        const conditionBar = el(bar, 'div', null, 'pi-segment pi-conditions');
+        conditionBar.setAttribute('role', 'group');
+        conditionBar.setAttribute('aria-label', '在庫区分');
+        for (const [key, label] of Object.entries(conditions)) {
+            const choice = button(conditionBar, label, () => changeCondition(key));
+            choice.dataset.stockCondition = key;
+        }
+        function changeCondition(next) {
+            if (stockCondition === next) return;
+            if (departmentId !== store.data.currentDepartmentId) return notify(changedDepartment().message, true);
+            if (draft.size && !session?.write(draft)) {
+                notify('棚卸の入力を一時保存できません。登録または入力を消去してから切り替えてください。', true);
+                return;
+            }
+            const paused = draft.size ? conditions[stockCondition] + 'の棚卸入力を一時保存しました。' : '';
+            draft.clear();
+            stockCondition = next;
+            session = sessionFor(next);
+            reload();
+            restoredAt = session?.read(draft, index);
+            if (status.selectedOptions[0]?.dataset.unused) status.value = 'all';
+            if (sort.value === 'value') sort.value = 'shelf';
+            syncShelves();
+            filter();
+            notify(paused + (restoredAt ? conditions[next] + 'の実棚数 ' + draft.size + '件を復元しました。' : ''));
         }
         const excel = el(bar, 'div', null, 'pi-excel');
         const exportButton = button(excel, 'Excel出力', () => busy(async () => {
@@ -593,7 +660,7 @@
                 return;
             }
             dialog.close();
-            this.showToast('棚卸を一時保存しました。同じタブで「在庫一覧・棚卸」を開くと再開できます。', 'success');
+            this.showToast(conditions[stockCondition] + 'の棚卸を一時保存しました。同じタブでこの区分を開くと再開できます。', 'success');
         }, 'pi-quiet');
         pause.title = '棚卸をこのタブに一時保存して閉じる';
         file.onchange = () => {
@@ -602,7 +669,7 @@
             file.value = '';
             return busy(async () => {
                 assertCurrent();
-                const values = await this.readPartStocktake(selectedFile, departmentId, draft);
+                const values = await this.readPartStocktake(selectedFile, departmentId, draft, stockCondition);
                 reload();
                 syncShelves();
                 for (const [key, value] of values) draft.set(key, value);
@@ -625,6 +692,9 @@
         }
         syncShelves();
         const status = select(filters, '状態', 'state', Object.entries(labels), 'all');
+        for (const option of status.options) {
+            if (['need', 'waiting', 'late', 'unpriced'].includes(option.value)) option.dataset.unused = 'true';
+        }
         const sort = select(filters, '並び順', 'sort', [['shelf', '棚番順'], ['part', '部品名順'], ['supplier', '仕入先順'],
             ['value', '在庫金額の高い順'], ['count', '棚卸の古い順']], 'shelf');
         const type = select(filters, '区分', 'movementType', [['', 'すべての区分'], ['入庫', '入庫'], ['出庫', '出庫'],
@@ -674,7 +744,7 @@
             draft.clear(); session?.clear(); notify(); display();
         });
         const review = button(countTools, '差異を確認', () => {
-            try { reviewChanges({ departmentId, draft, saved, refreshDraft }); }
+            try { reviewChanges({ departmentId, stockCondition, draft, saved, refreshDraft }); }
             catch (err) { refreshDraft(); notify(err.message, true); }
         }, 'pi-primary');
         const draftNotice = button(foot, '', () => switchView('count'), 'pi-quiet');
@@ -695,7 +765,7 @@
             try {
                 assertCurrent();
                 const reversal = { id, ...store.getInventoryReversal(id) };
-                reviewChanges({ departmentId, reversal, saved });
+                reviewChanges({ departmentId, stockCondition, reversal, saved });
             } catch (err) { notify(err.message, true); }
         };
         const trace = row => {
@@ -725,7 +795,7 @@
                 this.openPartOrderDialog(latest.master, 'place', null, departmentId, '', { saved, notify });
             } catch (err) { refreshDraft(); notify(err.message, true); }
         };
-        const quick = row => this.openPartStockEntry(row.master, { departmentId, saved });
+        const quick = row => this.openPartStockEntry(row.master, { departmentId, stockCondition, saved });
         const isBlank = row => !row.duplicate && row.stock != null && !draft.has(row.key);
         const needsCheck = item => {
             const row = index.exact.get(item.key);
@@ -782,6 +852,16 @@
         }
         function display() {
             const ledger = view === 'log', counting = view === 'count';
+            const used = stockCondition === 'used';
+            dialog.dataset.condition = stockCondition;
+            for (const choice of conditionBar.children) {
+                const value = choice.dataset.stockCondition;
+                const current = value === stockCondition;
+                choice.setAttribute('aria-pressed', String(current));
+                choice.textContent = conditions[value] + (!current && sessionFor(value)?.hasDraft() ? '（一時保存あり）' : '');
+            }
+            for (const option of status.options) option.hidden = used && !!option.dataset.unused;
+            sort.querySelector('[value="value"]').hidden = used;
             for (const [key, tab] of Object.entries(buttons)) tab.setAttribute('aria-pressed', String(key === view));
             for (const item of [shelf, status, sort]) item.parentNode.hidden = ledger;
             for (const item of [type, from, to]) item.parentNode.hidden = !ledger;
@@ -790,12 +870,13 @@
             pause.hidden = !counting || !session;
             exportButton.textContent = counting ? '棚卸表出力' : 'Excel出力';
             guide.hidden = !counting;
-            guide.textContent = '実棚数は空欄なら変更なし、0なら在庫なしです。Enterで次の行へ進みます。Excelでは黄色い列に実棚数を入力します。'
+            guide.textContent = conditions[stockCondition] + 'のみを数えます。実棚数は空欄なら変更なし、0なら在庫なしです。Enterで次の行へ進みます。Excelでは黄色い列に実棚数を入力します。'
                 + (session ? '一時保存で画面を閉じ、同じタブで再開できます。' : '');
             search.placeholder = ledger ? '部品名・型番・担当者・メモ' : '部品名・型番・棚番・業者名';
             const terms = S.normalizePartText(search.value).split(/\s+/).filter(Boolean);
             const match = row => !terms.length || S.matchPartSearchFields(row, terms, contacts.get(String(row.master.supplierContactId ?? '')));
             summary.replaceChildren();
+            el(summary, 'b', conditions[stockCondition], 'pi-condition-tag');
             if (ledger) {
                 movements ??= ledgerEntries(app, index);
                 if (selected) {
@@ -828,7 +909,8 @@
                     option.textContent = labels[option.value] + ' ' + scoped.filter(predicates[option.value]).length + '件';
                 }
                 el(summary, 'strong', visible.length + '件 ／ 全' + index.rows.length + '件');
-                if (!counting) {
+                if (!counting && used) el(summary, 'span', '中古あり ' + visible.filter(predicates.used).length + '件 ／ 使用時の費用は0円・発注対象外');
+                if (!counting && !used) {
                     const valued = visible.map(stockValue).filter(x => x != null);
                     el(summary, 'span', '在庫金額 ¥' + yen.format(valued.reduce((a, b) => a + b, 0)));
                     const missing = visible.length - valued.length;

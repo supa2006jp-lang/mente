@@ -53,6 +53,7 @@
             fields: fields(c.root).map((f, i) => ({ key: fieldKey(f, i), value: ['checkbox', 'radio'].includes(f.type) ? f.checked : f.multiple ? [...f.selectedOptions].map(o => o.value) : f.value })),
             parts: [...c.root.querySelectorAll('#s-parts-container .part-row')].map(row => ({
                 ...Object.fromEntries(['name', 'model', 'count', 'unit', 'price'].map(key => [key, row.querySelector('.p-' + key)?.value || ''])),
+                ...(row.querySelector('.p-stock-condition')?.value === 'used' && { stockCondition: 'used' }),
                 priceMode: row.dataset.priceMode
             })),
             photos: c.type === 'todo' ? [] : clone(window.app?._tempPhotos || []),

@@ -105,7 +105,7 @@
         label.htmlFor = 'pm-receipt-order';
         const select = element(box, 'select');
         select.id = label.htmlFor;
-        select.add(new Option('増えた在庫の入庫先を選択', ''));
+        select.add(new Option('増えた未使用在庫の入庫先を選択', ''));
         for (const order of orders) {
             const { remaining } = MaintenanceStore.partOrderStatus(order);
             select.add(new Option([order.date, '残り ' + amount(remaining, order.unit), order.supplier || '仕入先未設定',
@@ -130,7 +130,7 @@
                 : quantity > remaining ? '増加分が未入荷数を超えています。注文ごとに分けて入庫してください。' : '';
             select.setCustomValidity(error);
             const unit = part.unit || '個';
-            hint.textContent = error || (!increasing ? '在庫数を増やすと、入荷した注文を選択できます。'
+            hint.textContent = error || (!increasing ? '未使用在庫数を増やすと、入荷した注文を選択できます。'
                 : order ? (order.supplier || '仕入先未設定') + ' ' + orderNumber(order) + ' に ' + amount(quantity, unit)
                     + ' を本日の入荷として記録します。入荷後の発注残 ' + amount(remaining - quantity, unit)
                 : select.value === 'manual' ? '入庫のみ記録します。同じ入荷を発注リストで再登録しないでください。'
@@ -262,11 +262,11 @@
             element(dialog, 'p', [base.supplier || '仕入先未設定', row.contact, row.phone, row.mobile, row.email, row.fax && 'FAX ' + row.fax].filter(Boolean).join('　'));
             gapNotice(dialog, forecast, unit);
             if (row.warning) element(dialog, 'strong', row.warning + '。部品カードで発注先を確認してください。', 'po-danger');
-            element(dialog, 'small', '登録しても業者には送信されません。在庫は入荷時に増えます。');
+            element(dialog, 'small', '登録しても業者には送信されません。未使用在庫は入荷時に増えます。');
         } else {
             orderInfo(dialog, order);
             if (!reschedule && !correcting) element(dialog, 'p', cancel ? '入荷済みの在庫と履歴はそのまま残ります。' :
-                '現在庫 ' + amount(row.stock, unit) + '。今回受け取った数量だけを入庫します。');
+                '現在庫 ' + amount(row.stock, unit) + '。今回受け取った数量だけを未使用在庫に入庫します。');
         }
         const form = element(dialog, 'form');
         const field = (name, type, label, value) => {
@@ -452,7 +452,7 @@
                 }
             }
             if (shown.size > new Set(orders.map(order => JSON.stringify([order.name, order.model]))).size) {
-                element(content, 'p', 'Excelの現在庫・下限数・追加必要数は、部品ごとに先頭の注文行にだけ出力します。', 'po-export-note');
+                element(content, 'p', '発注判定には未使用在庫だけを使います。Excelの現在庫・下限数・追加必要数は、部品ごとに先頭の注文行にだけ出力します。', 'po-export-note');
             }
             let focus;
             for (const group of groups) {

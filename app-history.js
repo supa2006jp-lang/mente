@@ -987,7 +987,7 @@
             const movements = (active.partStockMovements || []).filter(move => MaintenanceStore.isHistoryUsageMovement(record, move));
             const verified = movements.flatMap(m => {
                 const delta = MaintenanceStore.partStockMovementDelta(m);
-                return delta ? [{ name: m.partName, model: m.partModel, delta: -delta, unit: m.unit, sourceId: record.id }] : [];
+                return delta ? [{ ...(m.stockCondition === 'used' && { stockCondition: 'used' }), name: m.partName, model: m.partModel, delta: -delta, unit: m.unit, sourceId: record.id }] : [];
             });
             if (!reviewLegacy || record.importBatchId || record.stockTracking === 'ledger' || movements.some(m => m.source === 'maintenance')) {
                 return verified;
@@ -1003,8 +1003,8 @@
                 if (factor === null || !Number.isFinite(count)) return;
                 quantities.set(master, MaintenanceStore.addStockQuantities(quantities.get(master) || 0, MaintenanceStore.scalePartMeasurement(count, factor)));
             };
-            for (const p of record.replacedParts || []) add(p.name, p.model, Number(p.count ?? p.qty), p.unit);
-            for (const p of verified) add(p.name, p.model, -p.delta, p.unit, true);
+            for (const p of record.replacedParts || []) if (p.stockCondition !== 'used') add(p.name, p.model, Number(p.count ?? p.qty), p.unit);
+            for (const p of verified) if (p.stockCondition !== 'used') add(p.name, p.model, -p.delta, p.unit, true);
             const parts = [...verified];
             for (const [master, delta] of quantities) {
                 if (delta > 0) parts.push({ name: master.name, model: master.model || '', unit: master.unit || '個', delta, sourceId: record.id, unverified: true });
@@ -1027,7 +1027,7 @@
             const label = document.createElement('label'), check = document.createElement('input');
             check.type = 'checkbox';
             label.style.display = 'block';
-            label.append(check, ` ${part.name}${part.model ? ` [${part.model}]` : ''}　${part.delta}${part.unit}を在庫に戻す`);
+            label.append(check, ` ${part.name}${part.model ? ` [${part.model}]` : ''}　${part.delta}${part.unit}を未使用在庫に戻す`);
             dialog.append(label);
             checks.set(part, check);
         }
@@ -1060,16 +1060,19 @@
             }
             delta = MaintenanceStore.stockQuantity(master, delta, part.unit);
             if (!delta) continue;
-            const before = MaintenanceStore.inventoryNumber(master.stock ?? 0, true);
+            const stockCondition = MaintenanceStore.stockConditionOf(part);
+            const field = MaintenanceStore.partStockField(stockCondition);
+            const before = MaintenanceStore.partStockBalance(master, stockCondition);
             const after = MaintenanceStore.addStockQuantities(before, delta);
             if (before == null || MaintenanceStore.inventoryNumber(after, true) == null || after === before) {
                 throw Error('「' + master.name + '」の現在庫を部品カードで確認してください。');
             }
-            master.stock = after;
-            const change = { master, name: master.name, model: master.model, unit: master.unit || '個', delta, movement: null };
+            if (stockCondition === 'used' && after < 0) throw Error('「' + master.name + '」の中古在庫が不足しています。');
+            master[field] = after;
+            const change = { master, ...(stockCondition === 'used' && { stockCondition }), name: master.name, model: master.model, unit: master.unit || '個', delta, movement: null };
             changes.push(change);
-            change.movement = store.recordPartStockMovement(master, delta, before, master.stock, {
-                source, sourceId: part.sourceId, reason
+            change.movement = store.recordPartStockMovement(master, delta, before, after, {
+                stockCondition, source, sourceId: part.sourceId, reason
             });
         }
     }
@@ -1079,8 +1082,8 @@
             const master = active.partsMaster?.includes(change.master)
                 ? change.master
                 : active.partsMaster?.find(part => part.name === change.name && part.model === change.model);
-            const current = MaintenanceStore.inventoryNumber(master?.stock, true);
-            if (current != null) master.stock = MaintenanceStore.addStockQuantities(current, -change.delta);
+            const current = master && MaintenanceStore.partStockBalance(master, change.stockCondition);
+            if (current != null) master[MaintenanceStore.partStockField(change.stockCondition)] = MaintenanceStore.addStockQuantities(current, -change.delta);
             if (change.movement && Array.isArray(active.partStockMovements)) {
                 const index = active.partStockMovements.indexOf(change.movement);
                 if (index !== -1) active.partStockMovements.splice(index, 1);
@@ -1199,7 +1202,7 @@
         const balances = new Map();
         for (const move of (store.activeData.partStockMovements || []).slice(movementStart)) {
             if (!sources.includes(move.source)) continue;
-            const key = JSON.stringify([move.partName, move.partModel]);
+            const key = JSON.stringify([move.partName, move.partModel, MaintenanceStore.stockConditionOf(move)]);
             const previous = balances.get(key);
             balances.set(key, { ...move, before: previous?.before ?? move.before });
         }
@@ -1211,6 +1214,8 @@
     confirmMaintenanceStockBalances(balances, question) {
         const shortages = balances.filter(move => move.after < 0 && move.after < move.before);
         if (!shortages.length) return;
+        const used = shortages.find(move => move.stockCondition === 'used');
+        if (used) throw Error('「' + used.partName + '」の中古在庫が不足しています。');
         const lines = shortages.map(({ partName, partModel, before, after, unit }) => {
             const issued = MaintenanceStore.addStockQuantities(before, -after);
             return `${partName}${partModel ? ` [${partModel}]` : ''}　現在庫 ${before}${unit}、出庫 ${issued}${unit}、不足 ${-after}${unit}（登録後 ${after}${unit}）`;
@@ -1242,7 +1247,7 @@
         // Resolve the return movements inside the save, after any pending card deletion has finished.
         const reversal = change => ({
             master: change.master, name: change.name, model: change.model,
-            delta: -change.delta, unit: change.unit, sourceId: record.id
+            delta: -change.delta, unit: change.unit, stockCondition: change.stockCondition, sourceId: record.id
         });
         let replacedLinks = [];
         const outcome = await store.runAtomicSaveBatch(() => {
@@ -1276,7 +1281,7 @@
             const byId = new Map((active.partStockMovements || []).map(move => [move.id, move]));
             const detached = MaintenanceStore.detachedStockKeys(record, active);
             const parts = [];
-            for (const change of stockChanges) {
+            for (const change of [...stockChanges].reverse()) {
                 const move = byId.get(change.movement?.id);
                 if (change.movement?.id && !move) throw Error('出庫を戻した記録が変わりました。部品の在庫を確認してください。');
                 if (move?.detachedPart) detached.add(MaintenanceStore.partIdentityKey(change.name, change.model));
@@ -2178,7 +2183,7 @@
             const replacedParts = h.replacedParts || [];
             const workers = this.splitWorkerText(h.workers);
             const partsTitle = replacedParts.length
-                ? replacedParts.map(p => `${p.name || '部品名なし'}${p.model ? ` [${p.model}]` : ''} ${p.count ?? p.qty ?? 0}${this.formatHistoryPartUnit(p.unit)}`).join(' / ')
+                ? replacedParts.map(p => `${p.stockCondition === 'used' ? '【中古】' : ''}${p.name || '部品名なし'}${p.model ? ` [${p.model}]` : ''} ${p.count ?? p.qty ?? 0}${this.formatHistoryPartUnit(p.unit)}`).join(' / ')
                 : '';
             const pricedParts = this.getHistoryPartCostItems(h);
             const cost = this.calculateHistoryCost(h, pricedParts);
@@ -2639,6 +2644,7 @@
     }
 
     getHistoryPartPrice(part, partIndex) {
+        if (part?.stockCondition === 'used') return { price: 0, source: 'used' };
         const number = value => {
             if (typeof value === 'number') return Number.isFinite(value) && value >= 0 ? value : null;
             const raw = typeof value === 'number' || typeof value === 'string' ? String(value).trim() : '';
@@ -2834,7 +2840,7 @@
                             <button type="button" class="history-parts-detail-item history-parts-detail-link" onclick="app.closeModal(); app.openPartMasterModal('${this.escapeJs(name)}', '${this.escapeJs(model)}')" title="部品マスターを編集">
                                 <div class="history-parts-detail-icon"><i class="fa-solid fa-box"></i></div>
                                 <div>
-                                    <b>${this.escapeHtml(p.name || '部品名なし')}</b>
+                                    <b>${p.stockCondition === 'used' ? '【中古】' : ''}${this.escapeHtml(p.name || '部品名なし')}</b>
                                     <span>${this.escapeHtml(p.model || '型式なし')}</span>
                                 </div>
                                 <strong>${this.escapeHtml(String(count))}${this.escapeHtml(unit)}</strong>

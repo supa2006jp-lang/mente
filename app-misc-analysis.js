@@ -358,9 +358,9 @@
                         const pName = p.name || '不明な部品';
                         const pModel = p.model || '-';
                         const unit = p.unit || '個';
-                        const pKey = JSON.stringify([pName, pModel, unit, price]);
+                        const pKey = JSON.stringify([pName, pModel, unit, price, MaintenanceStore.stockConditionOf(p)]);
                         if (!stats.partsUsed[pKey]) {
-                            stats.partsUsed[pKey] = { name: pName, model: pModel, unit, count: 0, price, cost: 0 };
+                            stats.partsUsed[pKey] = { name: pName, model: pModel, unit, count: 0, price, cost: 0, stockCondition: p.stockCondition };
                         }
                         stats.partsUsed[pKey].count += count;
                         stats.partsUsed[pKey].cost += p.cost;
@@ -399,7 +399,7 @@
         const partsBreakdown = stats => Object.values(stats.partsUsed).map(p => {
             const quantity = `${p.count}${p.unit}`;
             const cost = p.price === null ? `${quantity}（単価未設定）` : `¥${p.price.toLocaleString()} × ${quantity} = ${amount(p.cost)}`;
-            return `・${p.name} [${p.model}]: ${cost}`;
+            return `・${p.stockCondition === 'used' ? '【中古】' : ''}${p.name} [${p.model}]: ${cost}`;
         }).join('\n');
 
         container.innerHTML = `

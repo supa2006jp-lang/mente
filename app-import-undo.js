@@ -41,7 +41,8 @@
         const byId = new Map(corrections.map(item => [String(item.id), item]));
         for (const move of (store.activeData.partStockMovements || []).slice((before.partStockMovements || []).length)) {
             if (move.source === 'maintenance-edit') byId.get(String(move.sourceId))?.movements.push({
-                name: move.partName, model: move.partModel, delta: move.delta, unit: move.unit
+                name: move.partName, model: move.partModel, delta: move.delta, unit: move.unit,
+                ...(move.stockCondition === 'used' && { stockCondition: 'used' })
             });
         }
         return clone({ version: 1, records, corrections, ...changes });
@@ -86,15 +87,16 @@
             }
         }
         const balances = new Map();
-        for (const { name, model, delta, unit } of changes) {
+        for (const { name, model, delta, unit, stockCondition = 'unused' } of changes) {
             const master = store.getPartMaster(name, model);
             if (!master) throw Error(`部品「${name}」の在庫を確認できません。`);
-            if (!balances.has(master)) {
-                const before = MaintenanceStore.inventoryNumber(master.stock ?? 0, true);
+            const key = JSON.stringify([master.name, master.model || '', stockCondition]);
+            if (!balances.has(key)) {
+                const before = MaintenanceStore.partStockBalance(master, stockCondition);
                 if (before == null) throw Error('「' + master.name + '」の現在庫を部品カードで確認してください。');
-                balances.set(master, { partName: master.name, partModel: master.model || '', unit: master.unit || '個', before, after: before });
+                balances.set(key, { ...(stockCondition === 'used' && { stockCondition }), partName: master.name, partModel: master.model || '', unit: master.unit || '個', before, after: before });
             }
-            const balance = balances.get(master);
+            const balance = balances.get(key);
             balance.after = MaintenanceStore.addStockQuantities(balance.after, MaintenanceStore.stockQuantity(master, delta, unit));
         }
         return { changes, balances: [...balances.values()].filter(move => move.before !== move.after) };
@@ -116,7 +118,9 @@
                 const data = store.activeData;
                 const { changes, balances } = this.getHistoryImportUndoStock(selected, plan.id);
                 this.confirmMaintenanceStockBalances(balances, 'この在庫数でCSVの取り込みを取り消しますか？');
-                for (const { name, model, delta, ...options } of changes) {
+                // Return used quantities before issuing any that are needed by another correction in this batch.
+                for (const { name, model, delta, ...options } of changes.sort((a, b) =>
+                    Number(b.stockCondition === 'used' && b.delta > 0) - Number(a.stockCondition === 'used' && a.delta > 0))) {
                     if (!store.adjustStock(name, model, delta, options)) throw Error(`部品「${name}」の在庫を確認できません。`);
                 }
                 data.history = data.history.filter(record => !ids.has(record.id));
@@ -196,9 +200,9 @@
             stockPreview.replaceChildren();
             try {
                 const { balances } = this.getHistoryImportUndoStock(plan.entries.filter(e => plan.selected.has(e.record.id) && !(e.correction && e.changed)), plan.id);
-                for (const { partName, partModel, before, after, unit } of balances) {
+                for (const { partName, partModel, before, after, unit, stockCondition } of balances) {
                     const shortage = after < 0 && after < before ? `（不足 ${-after}${unit}）` : '';
-                    node('p', `${partName}${partModel ? ' [' + partModel + ']' : ''}　現在庫 ${before}${unit} → 取消後 ${after}${unit}${shortage}`, stockPreview);
+                    node('p', `${partName}${partModel ? ' [' + partModel + ']' : ''}　${stockCondition === 'used' ? '中古在庫' : '現在庫'} ${before}${unit} → 取消後 ${after}${unit}${shortage}`, stockPreview);
                 }
             } catch (stockError) {
                 error.textContent = stockError.message; error.hidden = false; save.disabled = true;

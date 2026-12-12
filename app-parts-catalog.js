@@ -3,10 +3,11 @@
     const P = MaintenanceApp.prototype;
     const partColumns = { name: ['品名', '部品名'], model: ['型番', '型番・スペック'], manufacturer: ['メーカー'],
         useLocation: ['使用箇所'], supplier: ['商社', '主要仕入先', '仕入先'], shelf: ['棚番', '棚番号'], remarks: ['備考', '備考・管理メモ'],
-        unit: ['単位', '管理単位', '在庫単位'], stock: ['現在庫', '現在庫数', '在庫数', '在庫'],
+        unit: ['単位', '管理単位', '在庫単位'], stock: ['現在庫', '現在庫数', '在庫数', '在庫', '未使用在庫', '未使用在庫数', '未使用数', '新品在庫', '新品在庫数'],
+        usedStock: ['中古在庫', '中古在庫数', '中古数', '中古品在庫', '中古品在庫数', '中古部品数'],
         minStock: ['下限数', '下限', '最低在庫', '最低在庫数', '発注点', '発注アラート閾値'], targetStock: ['補充目標', '補充目標数'],
         price: ['単価', '単価(円)', '購入単価', '単価（税抜）'] };
-    const inventoryLabels = { unit: '管理単位', stock: '現在庫', minStock: '下限数', targetStock: '補充目標', price: '単価' };
+    const inventoryLabels = { unit: '管理単位', stock: '現在庫（未使用）', usedStock: '中古在庫', minStock: '下限数', targetStock: '補充目標', price: '単価' };
     const partLabels = { manufacturer: 'メーカー', useLocation: '使用箇所', supplier: '仕入先', shelf: '棚番', remarks: '備考', ...inventoryLabels };
     const supplierColumns = { name: ['業者名', '会社名'], current: ['現担当'], contact: ['担当', '担当者'], email: ['アドレス', 'メールアドレス', 'メール', 'E-mail', 'Email'],
         mobile: ['携帯', '携帯電話'], phone: ['電話', '電話番号'], purpose: ['要件'], fax: ['FAX'], extra: ['補足'] };
@@ -80,7 +81,7 @@
             // Never combine a price/count in pieces with a weight from a duplicate row.
             // Kilograms have already been converted to grams by inventoryRow.
             if (labels === partLabels && new Set(group.map(r => r.values.unit).filter(Boolean)).size > 1
-                && group.some(r => ['price', 'stock', 'minStock', 'targetStock'].some(k => r.values[k] != null))) {
+                && group.some(r => ['price', 'stock', 'usedStock', 'minStock', 'targetStock'].some(k => r.values[k] != null))) {
                 throw Error('「' + partLabel(source) + '」の管理単位が一致しません（' + group.map(lineLabel).join('、')
                     + '行目）。Excelの単位を揃えるか、管理単位のチェックを外して数量と単価を除外してください。');
             }
@@ -165,7 +166,7 @@
                 values.unit = 'g';
             }
         }
-        for (const key of ['stock', 'minStock', 'targetStock', 'price']) {
+        for (const key of ['stock', 'usedStock', 'minStock', 'targetStock', 'price']) {
             if (!clean(values[key])) continue;
             let value = clean(values[key]).normalize('NFKC');
             if (key === 'price') value = value.replace(/^[¥￥]\s*|\s*円$/g, '');
@@ -544,7 +545,7 @@
                         fields.unit = unit;
                     }
                 }
-                const changingNumbers = ['stock', 'minStock', 'targetStock', 'price'].some(key => fields[key] !== undefined);
+                const changingNumbers = ['stock', 'usedStock', 'minStock', 'targetStock', 'price'].some(key => fields[key] !== undefined);
                 const finalUnit = fields.unit || existing?.unit || '個';
                 if (changingNumbers && row.source.unit && MaintenanceStore.partUnitFactor(row.source.unit, finalUnit) !== 1) {
                     throw Error('「' + name + '」はExcelと管理単位が異なります。単位と数値を合わせて確認してください。');
@@ -1159,7 +1160,7 @@
         if (!changed.length) return;
         node('h3', parent, `部品の変更候補（${changed.length}件）`);
         node('p', parent, '項目ごとに選べます。登録済みの在庫・下限・補充目標・単位・単価は、チェックした項目だけ更新します。新規部品は選択済みです。');
-        if (changed.some(row => row.changes.includes('stock'))) node('small', parent, '在庫の増減は本日の入出庫に記録します。入荷待ちの部品の増加分は部品カードで登録してください。');
+        if (changed.some(row => row.changes.includes('stock') || row.changes.includes('usedStock'))) node('small', parent, '在庫の増減は未使用・中古別に本日の入出庫に記録します。入荷待ちの部品の未使用在庫を増やすときは、部品カードで登録してください。');
         for (const row of changed) {
             const details = node('details', parent);
             details.className = 'part-field-review';

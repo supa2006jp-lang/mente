@@ -61,8 +61,8 @@
                 const factor = MaintenanceStore.partUnitFactor(sourceUnit, masterUnit);
                 const unit = factor === null ? sourceUnit : masterUnit;
                 const count = MaintenanceStore.scalePartMeasurement(part.count, factor ?? 1);
-                const key = JSON.stringify([name, model, unit]);
-                if (!totals.has(key)) totals.set(key, { name: name || '名称未設定', model, unit, count: 0, sources: new Map(), records: new Set() });
+                const key = JSON.stringify([name, model, unit, MaintenanceStore.stockConditionOf(original)]);
+                if (!totals.has(key)) totals.set(key, { name: name || '名称未設定', model, unit, ...(original.stockCondition === 'used' && { stockCondition: 'used' }), count: 0, sources: new Map(), records: new Set() });
                 const total = totals.get(key);
                 total.count = MaintenanceStore.addStockQuantities(total.count, count);
                 total.records.add(record);
@@ -181,7 +181,7 @@
             const parts = this.createEquipmentSection(root, 'parts', '使用部品（種類・対応履歴の累計）', data.parts.length);
             const quantity = new Intl.NumberFormat('ja-JP', { maximumSignificantDigits: 15 });
             for (const part of data.parts) {
-                const label = `${part.name} ${part.model}　${quantity.format(part.count)} ${part.unit}`;
+                const label = `${part.stockCondition === 'used' ? '【中古】' : ''}${part.name} ${part.model}　${quantity.format(part.count)} ${part.unit}`;
                 const hasAlias = part.sources.some(source => source.name !== part.name || source.model !== part.model);
                 if (hasAlias) {
                     const breakdown = node('details', null, parts);

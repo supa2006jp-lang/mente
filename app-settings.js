@@ -1154,13 +1154,17 @@
         const department = store.data.currentDepartmentId;
         const label = part => this.escapeHtml(`${part.name}${part.model ? ` [${part.model}]` : ''}`);
         const unit = this.escapeHtml(plan.target.unit || '個');
+        const allocationFields = (group, labelText, name) => `
+                <p>正式カード「${label(plan.target)}」の${labelText}の現在庫は <b>${group.stock} ${unit}</b> です。</p>
+                ${group.parts.map(({ part, original, maximum, quantity }) => `
+                    <label class="form-group">${label(part)}　${labelText}（統合時 ${original} ${unit}）
+                        <input type="number" name="${name}" required min="0" max="${maximum}" step="${MaintenanceStore.stockInputStep(part.unit)}" value="${quantity}">
+                    </label>`).join('')}`;
         this.openKanbanPanel('部品カードの在庫を振り分けて復元', `
             <form id="part-alias-restore-form" class="kt-modal-body">
-                <p>${stockChanged ? '確認中に在庫が変わりました。' : ''}正式カード「${label(plan.target)}」の現在庫は <b>${plan.stock} ${unit}</b> です。各カードに戻す数量を入力してください。</p>
-                ${plan.parts.map(({ part, original, maximum, quantity }) => `
-                    <label class="form-group">${label(part)}（統合時 ${original} ${unit}）
-                        <input type="number" name="quantity" required min="0" max="${maximum}" step="${MaintenanceStore.stockInputStep(part.unit)}" value="${quantity}">
-                    </label>`).join('')}
+                <p>${stockChanged ? '確認中に在庫が変わりました。' : ''}各カードに戻す数量を入力してください。</p>
+                ${allocationFields(plan, '未使用', 'quantity')}
+                ${plan.used ? allocationFields(plan.used, '中古', 'usedQuantity') : ''}
                 <p role="status" aria-live="polite"></p>
                 <div class="kt-modal-actions">
                     <button type="button" class="secondary-btn">操作ログに戻る</button>
@@ -1169,16 +1173,21 @@
             </form>`);
         const form = document.getElementById('part-alias-restore-form');
         const inputs = [...form.querySelectorAll('[name="quantity"]')];
+        const usedInputs = [...form.querySelectorAll('[name="usedQuantity"]')];
         const submit = form.querySelector('[type="submit"]');
         const status = form.querySelector('[role="status"]');
         const update = () => {
             const total = inputs.reduce((sum, input) => MaintenanceStore.addStockQuantities(sum, input.valueAsNumber), 0);
             const remaining = MaintenanceStore.addStockQuantities(plan.stock, -total);
-            const valid = inputs.every(input => input.validity.valid);
-            submit.disabled = !valid || remaining < 0;
+            const usedRemaining = plan.used ? usedInputs.reduce((sum, input) =>
+                MaintenanceStore.addStockQuantities(sum, -input.valueAsNumber), plan.used.stock) : 0;
+            const valid = [...inputs, ...usedInputs].every(input => input.validity.valid);
+            submit.disabled = !valid || remaining < 0 || usedRemaining < 0;
             if (!valid) status.textContent = '各カードの復元数量を入力してください。';
             else if (remaining < 0) status.textContent = '復元数量の合計が現在庫を超えています。';
-            else status.textContent = `正式カードに残る在庫 ${remaining} ${plan.target.unit || '個'}`;
+            else if (usedRemaining < 0) status.textContent = '中古の復元数量が中古在庫を超えています。';
+            else status.textContent = `正式カードに残る在庫 ${remaining} ${plan.target.unit || '個'}`
+                + (plan.used ? `（未使用）／ 中古 ${usedRemaining} ${plan.target.unit || '個'}` : '');
         };
         form.oninput = update;
         form.querySelector('[type="button"]').onclick = () => this.openSystemActivityLogPanel();
@@ -1186,7 +1195,10 @@
             event.preventDefault();
             if (submit.disabled) return;
             submit.disabled = true;
-            await this.restoreDeletedPartMasterLog(logId, { department, stock: plan.stock, quantities: inputs.map(input => input.valueAsNumber) });
+            await this.restoreDeletedPartMasterLog(logId, {
+                department, stock: plan.stock, quantities: inputs.map(input => input.valueAsNumber),
+                ...(plan.used && { used: { stock: plan.used.stock, quantities: usedInputs.map(input => input.valueAsNumber) } })
+            });
             if (form.isConnected) update();
         };
         update();
@@ -1204,7 +1216,7 @@
         let restored = 0;
         try {
             const plan = store.getPartAliasRestorePlan(getLog().detail);
-            const stockChanged = !!allocation && plan.stock !== allocation.stock;
+            const stockChanged = !!allocation && (plan.stock !== allocation.stock || plan.used?.stock !== allocation.used?.stock);
             if ((!allocation && plan.needsAllocation) || stockChanged) {
                 this.openPartAliasRestoreAllocation(logId, plan, stockChanged);
                 return;

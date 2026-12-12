@@ -52,10 +52,11 @@
         if (withDuration) values.push(record.workTime == null || String(record.workTime).trim() === '' ? 'missing' : String(Number(record.workTime)));
         return JSON.stringify(values);
     };
-    const describeParts = parts => (parts || []).map(p => `${p.name || ''} [${p.model || ''}] ${p.count ?? p.qty ?? 0}${p.unit || '個'} @${p.price == null || String(p.price).trim() === '' ? '未入力' : p.price}`).sort().join(' / ');
+    const describeParts = parts => (parts || []).map(p => `${p.stockCondition === 'used' ? '【中古】' : ''}${p.name || ''} [${p.model || ''}] ${p.count ?? p.qty ?? 0}${p.unit || '個'} @${p.price == null || String(p.price).trim() === '' ? '未入力' : p.price}`).sort().join(' / ');
     P.getHistoryImportPartSignature = parts => JSON.stringify((parts || []).map(part => JSON.stringify([
         part.name || '', part.model || '', Number(part.count ?? part.qty ?? 0), part.unit || '個',
-        part.price == null || String(part.price).trim() === '' ? null : Number(part.price)
+        part.stockCondition === 'used' ? 0 : part.price == null || String(part.price).trim() === '' ? null : Number(part.price),
+        part.stockCondition || 'unused'
     ])).sort());
     P.getHistoryImportDetails = function (record) {
         return {

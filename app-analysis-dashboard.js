@@ -123,7 +123,7 @@
                     groups.set(key, group);
                 }
                 date ??= this.normalizeHistoryImportDate(record.date);
-                group.records.push({ date, count: part.count, price: part.price, unit: part.unit });
+                group.records.push({ date, count: part.count, price: part.price, unit: part.unit, ...(original.stockCondition === 'used' && { stockCondition: 'used' }) });
             }
         }
         return [...groups.values()];
@@ -132,41 +132,45 @@
     getPartConsumptionByUnit(part, partIndex) {
         const cardUnit = this.normalizeImportedPartUnit(part.unit);
         const groups = new Map();
-        const groupFor = unit => {
-            if (!groups.has(unit)) groups.set(unit, { unit, totalUsed: 0, byDate: new Map(), price: null });
-            return groups.get(unit);
+        const groupFor = (unit, used = false) => {
+            const key = JSON.stringify([unit, used]);
+            if (!groups.has(key)) groups.set(key, { unit, used, totalUsed: 0, byDate: new Map(), price: null });
+            return groups.get(key);
         };
         groupFor(cardUnit);
         for (const record of part.records) {
             const sourceUnit = this.normalizeImportedPartUnit(record.unit);
             const factor = MaintenanceStore.partUnitFactor(sourceUnit, cardUnit);
-            const group = groupFor(factor === null ? sourceUnit : cardUnit);
+            const group = groupFor(factor === null ? sourceUnit : cardUnit, record.stockCondition === 'used');
             const count = record.count * (factor ?? 1);
             group.totalUsed += count;
             if (count > 0 && group.price === null && record.price !== null) group.price = record.price / (factor ?? 1);
             if (record.date && count > 0) group.byDate.set(record.date, (group.byDate.get(record.date) || 0) + count);
         }
-        return [...groups.values()].map(({ unit, totalUsed, byDate, price }) => {
+        return [...groups.values()].map(({ unit, used, totalUsed, byDate, price }) => {
             const dates = [...byDate.keys()].sort();
             let dailyRate = null;
             if (dates.length >= 2) {
                 const days = (Date.parse(dates[dates.length - 1]) - Date.parse(dates[0])) / 86400000;
                 dailyRate = [...byDate.values()].reduce((sum, count) => sum + count, 0) / days;
             }
+            if (used) return { unit, totalUsed, dailyRate, stockCondition: 'used', price: 0 };
             const standardPrice = this.getHistoryPartPrice({ name: part.name, model: part.model, unit }, partIndex).price;
             return { unit, totalUsed, dailyRate, price: standardPrice ?? price };
         });
     }
 
     getPartConsumptionPaceHtml(usage) {
-        return usage.map(({ dailyRate, totalUsed, unit }) => {
+        const split = usage.some(part => part.stockCondition === 'used');
+        return usage.map(({ dailyRate, totalUsed, unit, stockCondition }) => {
+            const prefix = split ? (stockCondition === 'used' ? '中古 ' : '未使用 ') : '';
             const label = this.escapeHtml(unit);
             if (dailyRate === null) {
                 const status = totalUsed > 0 ? '計測中' : '記録なし';
-                return usage.length > 1 ? `${label}　${status}` : status;
+                return usage.length > 1 ? `${prefix}${label}　${status}` : status;
             }
             const quantity = unit === 'g' ? 1000 : 1;
-            return `約 ${(quantity / dailyRate).toFixed(1)} 日 / ${quantity}${label}`;
+            return `${prefix}約 ${(quantity / dailyRate).toFixed(1)} 日 / ${quantity}${label}`;
         }).join('<br>');
     }
 
@@ -262,17 +266,19 @@
                 }
             }
 
-            const perUnit = format => usage.map(format).join('<br>');
+            const split = usage.some(part => part.stockCondition === 'used');
+            const perUnit = format => usage.map(item => (split ? item.stockCondition === 'used' ? '中古 ' : '未使用 ' : '') + format(item)).join('<br>');
             const labelUnit = (unit, text) => usage.length > 1 ? `${this.escapeHtml(unit)}　${text}` : text;
             const totalUsed = perUnit(({ totalUsed, unit }) =>
                 `${numberFormat.format(totalUsed)} <span style="font-size:0.7rem">${this.escapeHtml(unit)}</span>`);
             const paceDisplay = this.getPartConsumptionPaceHtml(usage);
             const yearlyEst = perUnit(({ dailyRate, unit }) => dailyRate === null ? labelUnit(unit, '計測中...')
                 : `${(dailyRate * 365).toLocaleString('ja-JP', { maximumFractionDigits: 3 })} ${this.escapeHtml(unit)}`);
-            const yearlyCost = perUnit(({ dailyRate, unit, price }) => labelUnit(unit, dailyRate === null || price === null
+            const yearlyCost = perUnit(({ dailyRate, unit, price, stockCondition }) => stockCondition === 'used' ? '¥0' : labelUnit(unit, dailyRate === null || price === null
                 ? '-' : `¥${Math.round(dailyRate * 365 * price).toLocaleString('ja-JP')}`));
 
-            const stock = MaintenanceStore.inventoryNumber(master?.stock ?? 0, true);
+            const stock = MaintenanceStore.partStockBalance(master);
+            const usedStock = MaintenanceStore.partStockBalance(master, 'used');
             const minStock = MaintenanceStore.inventoryNumber(master?.minStock ?? 0, true);
             const isLowStock = store.isPartLowStock(master, retired);
             const stockWarning = isLowStock || stock == null || stock < 0;
@@ -310,10 +316,14 @@
                 
                 <div style="margin-bottom:12px; padding:10px; background:${stockWarning ? '#fee2e2' : '#f0fdf4'}; border-radius:8px; border:1px solid ${stockWarning ? '#fecaca' : '#dcfce7'};">
                     <div style="display:flex; justify-content:space-between; align-items:flex-end;">
-                        <div style="font-size:0.65rem; color:${stockWarning ? 'var(--danger)' : '#166534'}; font-weight:800;">${stock === null ? '在庫数を確認' : stock < 0 ? 'マイナス在庫' : '現在庫状況'}</div>
+                        <div style="font-size:0.65rem; color:${stockWarning ? 'var(--danger)' : '#166534'}; font-weight:800;">${stock === null ? '未使用の在庫数を確認' : stock < 0 ? '未使用・マイナス在庫' : '未使用の現在庫状況'}</div>
                         <div style="font-size:1.3rem; font-weight:950; color:${stockWarning ? 'var(--danger)' : '#166534'}; line-height:1;">
                             ${stock == null ? '—' : numberFormat.format(stock)} <span style="font-size:0.7rem; font-weight:700;">${this.escapeHtml(displayUnit)}</span>
                         </div>
+                    </div>
+                    <div class="pi-card-used">
+                        <span>中古在庫</span>
+                        <strong>${usedStock == null ? '要確認' : numberFormat.format(usedStock)} <span>${this.escapeHtml(displayUnit)}</span></strong>
                     </div>
                     ${reorderReplacement ? '<small>発注アラートは新型番で管理</small>' : minStock > 0 ? `
                         <div style="font-size:0.65rem; color:var(--text-light); margin-top:4px; display:flex; justify-content:space-between;">

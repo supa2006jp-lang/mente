@@ -71,15 +71,21 @@
 
     formatHistoryCsvParts(parts) {
         return parts.map(part => {
-            const price = parseFloat(part.price);
+            const price = part.stockCondition === 'used' ? 0 : parseFloat(part.price);
             const amount = Number.isFinite(price) && price >= 0 ? ` @${price}` : '';
-            return `${this.getHistoryCsvPartLabel(part)} x${part.count ?? part.qty ?? 0} ${part.unit || '個'}${amount}`;
+            return `${this.getHistoryCsvPartLabel(part)} x${part.count ?? part.qty ?? 0} ${part.unit || '個'}${amount}${part.stockCondition === 'used' ? ' 【中古】' : ''}`;
         }).join(' / ');
     }
 
     parseHistoryPartsText(partsText, referenceParts = null) {
         if (!partsText) return [];
         const parseItem = item => {
+            const used = /\s【中古】\s*$/.test(item);
+            const part = parseQuantity(used ? item.replace(/\s【中古】\s*$/, '') : item);
+            if (part && used) part.stockCondition = 'used';
+            return part;
+        };
+        const parseQuantity = item => {
             const text = item.trim();
             if (!text) return null;
             const normalized = text.normalize('NFKC')
@@ -175,8 +181,10 @@
                     if (!part || typeof part.name !== 'string' || !part.name.trim() || typeof part.model !== 'string'
                         || typeof part.count !== 'number' || !Number.isFinite(part.count) || part.count < 0
                         || (part.price !== null && (typeof part.price !== 'number' || !Number.isFinite(part.price) || part.price < 0))
+                        || (part.stockCondition != null && !['unused', 'used'].includes(part.stockCondition))
                         || typeof part.unit !== 'string') throw Error('名前・型式・数量・単位・単価を確認してください。');
-                    return { name: part.name, model: part.model, count: part.count, unit: part.unit, price: part.price };
+                    return { name: part.name, model: part.model, count: part.count, unit: part.unit, price: part.price,
+                        ...(part.stockCondition === 'used' && { stockCondition: 'used' }) };
                 });
             } catch (error) { issue('交換部品データ', partsData, `再取込用の部品データが壊れています。${error.message}`); parts = []; }
         } else if (hasSplitInput) {
@@ -202,6 +210,10 @@
             const unit = this.normalizeImportedPartUnit(part.unit);
             if (!['個', 'g', 'kg'].includes(unit)) issue('部品単位', unit, '個・g・kgのいずれかを指定してください。');
             const clean = { ...part, unit }; delete clean._invalidFormat;
+            if (clean.stockCondition === 'used') {
+                if (clean.price != null && clean.price !== 0) issue('中古部品の単価', clean.price, '中古部品は0円で記録します。単価を0にしてください。');
+                clean.price = 0;
+            }
             const normalized = this.normalizeHistoryPartMeasurement(clean);
             if ((Number.isFinite(part.count) && !Number.isFinite(normalized.count)) || (Number.isFinite(part.price) && !Number.isFinite(normalized.price))) issue('部品数量・単価', '', '単位換算後の数値が大きすぎます。');
             return normalized;
@@ -225,7 +237,7 @@
             const name = part?.name || '';
             const model = part?.model || '';
             if (!name || store.isPartRetired?.(name, model)) return;
-            const price = parseFloat(part.price);
+            const price = part.stockCondition === 'used' ? null : parseFloat(part.price);
             const unit = part.unit || '個';
             const master = store.getPartMaster?.(name, model);
             if (!master) {
@@ -1098,7 +1110,8 @@
                 parts,
                 JSON.stringify({ version: 1, parts: (h.replacedParts || []).map(p => ({
                     name: p.name || '', model: p.model || '', count: Number(p.count ?? p.qty ?? 0), unit: p.unit || '個',
-                    price: p.price == null || String(p.price).trim() === '' ? null : Number(p.price)
+                    ...(p.stockCondition === 'used' && { stockCondition: 'used' }),
+                    price: p.stockCondition === 'used' ? 0 : p.price == null || String(p.price).trim() === '' ? null : Number(p.price)
                 })) }),
                 taskId,
                 taskId ? this.getHistoryScheduledDate(h, task) : '',

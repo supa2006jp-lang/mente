@@ -69,7 +69,7 @@
                     const recorded = source.replacedParts || [];
                     const value = recorded.filter(p => !store.isPartRetired(p.name, p.model));
                     return {name, field:parts, value, eligible:!!parts && !parts.querySelector('.part-row') && value.length > 0,
-                        display:value.map(p => `${p.name || ''} ${p.model || ''} ${p.count ?? p.qty ?? 0}${p.unit || '個'}`).join('、'),
+                        display:value.map(p => `${p.stockCondition === 'used' ? '中古 ' : ''}${p.name || ''} ${p.model || ''} ${p.count ?? p.qty ?? 0}${p.unit || '個'}`).join('、'),
                         reason:parts?.querySelector('.part-row') ? '入力済みの部品を保持' : recorded.length ? '廃止済みの部品は転記対象外です' : '元の記録に値がありません'};
                 }
                 const value = values[name] == null ? '' : String(values[name]);
