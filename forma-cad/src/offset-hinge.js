@@ -4,6 +4,7 @@ import {planarContact} from './part-workshop.js';
 import {cylinderHingeInfo} from './cylinder-hinge.js';
 import {fuseSolids} from './solid-fuse.js';
 import {hingeDimensions} from './offset-hinge-section.js';
+import {flatFoundation,offsetFoot,flatKnuckle} from './offset-hinge-foot.js';
 import {checkContainerFit,hollowHingeBodies} from './offset-hinge-hollow.js';
 
 const vec=a=>new THREE.Vector3(...a);
@@ -32,6 +33,22 @@ function orient(shape,q){
 }
 function cylinder(s){
  try{return cylinderHingeInfo(s);}catch{return null;}
+}
+// At a vertex of a polygon the default outward direction has no flat
+// to land on. Snap to an actual adjacent face, keeping explicit angles.
+function defaultSide(body,n,d){
+ const faces=body.faces,across=n.clone().cross(d);
+ let best=d,score=.5;
+ try{
+  for(const f of faces){
+   if(f.geomType!=='PLANE')continue;
+   const normal=vec(tuple(f.normalAt()));
+   if(Math.abs(n.dot(normal))>1e-7)continue;
+   const match=normal.dot(d)+1e-7*normal.dot(across);
+   if(match>score){best=normal;score=match;}
+  }
+  return best.projectOnPlane(n).normalize();
+ }finally{faces.forEach(f=>f.delete());}
 }
 // In addition to shared planar faces, accept true side tangency. For a plane
 // against a cylinder, check the actual face rather than its infinite extension.
@@ -66,6 +83,7 @@ function interfaceFrame(a,b,s){
  if(plane){
   n=vec(plane.normal);offset=plane.offset;
   d=(Math.abs(n.z)>.9999?vec([0,1,0]):up.clone()).projectOnPlane(n).normalize();
+  if(!s.legacyHinge&&s.azimuth===0&&plane.outline.length>=5&&plane.outline.length<=12)d=defaultSide(a,n,d);
  }else{
   tangent=tangency(a,b);
   if(!tangent)throw Error('接触面がありません。平面同士を合わせるか、円柱の側面を平面または平行な円柱に接してください');
@@ -136,9 +154,9 @@ function lowerAxis(pair,s,pos,hold){
 
 // Probe a thin rectangle inside the original solid. Every point of the foot
 // must be supported by material, including both ends on curved surfaces.
-function footDepth(body,x1,x2,z1,z2,box,recess){
+function landing(body,x1,x2,z1,z2,box,recess){
  const roof=box[1][1],span=roof-box[0][1],thick=Math.min(.08,span/8);
- if(span<.4)throw Error('取付部の厚みが不足しています');
+ if(span<.4)return null;
  const expected=(x2-x1)*(z2-z1)*thick;
  for(let depth=recess+Math.min(.35,span*.45);depth<span-thick;depth*=1.65){
   const y=roof-depth;
@@ -146,7 +164,7 @@ function footDepth(body,x1,x2,z1,z2,box,recess){
   try{if(volumeInside(body,probe)>=expected*(1-1e-6))return y;}
   finally{probe.delete();}
  }
- throw Error('根元の下に空間ができます。平らな場所へ移動するか、ヒンジを短くしてください');
+ return null;
 }
 function knuckle(body,box,sign,start,end,s,pos){
  const {front,height}=pos;
@@ -154,7 +172,8 @@ function knuckle(body,box,sign,start,end,s,pos){
  const back=Math.min(reach,front+Math.max(s.flat,2*s.wall));
  if(back-front<Math.max(1.05,s.wall))throw Error('ヒンジの根元を支える幅が足りません。肉厚や長さを調整してください');
  const x1=sign<0?-back:front,x2=sign<0?-front:back;
- const foot=footDepth(body,x1,x2,start,end,box,pos.recess);
+ const foot=landing(body,x1,x2,start,end,box,pos.recess);
+ if(foot==null)throw Error('根元の下に空間ができます。平らな場所へ移動するか、ヒンジを短くしてください');
  // The free side rises at 45° or steeper. The other side runs back into
  // its own body, so each complete section is supported from below.
  const point=([x,y])=>[-sign*x,height+y];
@@ -165,24 +184,30 @@ function knuckle(body,box,sign,start,end,s,pos){
  else for(const v of s.points.slice(1))path=path.lineTo(point(v));
  return path.lineTo([sign*back,0]).close().sketchOnPlane('XY',start).extrude(end-start);
 }
-function cone(z,dir,r,tip,height){
+function cone(z,dir,r,tip,height,axisX){
  const stop=z+dir*(r-tip);
  return R.draw([0,z]).lineTo([r,z]).lineTo([tip,stop]).lineTo([0,stop]).close()
-  .sketchOnPlane('XZ').revolve([0,0,1]).translate([0,height,0]);
+  .sketchOnPlane('XZ').revolve([0,0,1]).translate([axisX,height,0]);
 }
-function buildPair(a,b,s,pos,hold){
- const {middle,length,height}=pos;
- const outer=[a],boxA=bounds(a);
- let middlePart=hold(knuckle(b,bounds(b),1,-middle/2,middle/2,s,pos));
+function buildPair(a,b,s,pos,hold,flat){
+ const {middle,length,height}=pos,axisX=flat?.axisX??0;
+ const outer=[a],inner=[b];
+ if(flat){
+  outer.push(hold(offsetFoot(flat,0)));
+  inner.push(hold(offsetFoot(flat,1)));
+ }
+ const boxes=[a,b].map(bounds);
+ const leaf=(i,from,to)=>hold(flat?flatKnuckle(s,flat,i,from,to):knuckle(i?b:a,boxes[i],i?1:-1,from,to,s,pos));
+ let middlePart=leaf(1,-middle/2,middle/2);
  for(const sign of [-1,1]){
   const at=sign*(middle/2+s.gap),end=sign*length/2;
-  outer.push(hold(knuckle(a,boxA,-1,Math.min(at,end),Math.max(at,end),s,pos)));
+  outer.push(leaf(0,Math.min(at,end),Math.max(at,end)));
   // Start inside each parent to avoid coincident circular cap faces.
-  outer.push(hold(cone(at+sign*.1,-sign,s.pin+.1,s.tip,height)));
-  const tool=hold(cone(sign*(middle/2+.1),-sign,s.mouth+.1,s.tip,height));
+  outer.push(hold(cone(at+sign*.1,-sign,s.pin+.1,s.tip,height,axisX)));
+  const tool=hold(cone(sign*(middle/2+.1),-sign,s.mouth+.1,s.tip,height,axisX));
   middlePart=hold(middlePart.cut(tool));
  }
- const pair=[hold(fuseSolids(outer)),hold(fuseSolids([b,middlePart]))];
+ const pair=[hold(fuseSolids(outer)),hold(fuseSolids([...inner,middlePart]))];
  pair.forEach(checkSolid);
  if(R.measureDistanceBetween(...pair)<s.gap-.002||volumeInside(...pair)>1e-6)throw Error('ヒンジと本体のすき間を確保できません。位置を変更してください');
  return pair;
@@ -204,28 +229,47 @@ export function makeOffsetHinge(bodies,p,onProgress){
    pos=placement(frame,boxes,s);
    local=aligned.map((shape,i)=>hold(shape.clone().translate([-offset+(i?1:-1)*s.gap/2,-pos.top,-center])));
   }finally{aligned.forEach(shape=>shape.delete());}
+  onProgress?.({stage:'外周の取付範囲と印刷の基準面を確認しています'});
+  const legacy=p.legacyHinge===true,localBoxes=local.map(bounds);
+  const flat=!legacy&&!frame.radii?flatFoundation(local,localBoxes,s,pos,cylinder,
+   (i,x1,x2,z1,z2)=>landing(local[i],x1,x2,z1,z2,localBoxes[i],0)):null;
+  if(flat)pos.height=flat.height;
+  // Never notch the roof of a new container. Even a small inward bevel
+  // guard would start printing in air inside the common storage space.
+  const room=s.bodyMode==='keep'||legacy&&Math.min(...boxes.map(b=>b[1][1]-b[0][1]))>(1+Math.SQRT2)*s.bodyWall+pos.height-s.radius-s.gap;
+  const parents=!flat&&s.recess&&!frame.radii&&room?lowerAxis(local,s,pos,hold):local;
   onProgress?.({stage:'左右の軸と中央の軸受けを各ボディに一体化しています'});
-  const room=s.bodyMode==='keep'||Math.min(...boxes.map(b=>b[1][1]-b[0][1]))>(1+Math.SQRT2)*s.bodyWall+pos.height-s.radius-s.gap;
-  const parents=s.recess&&!frame.radii&&room?lowerAxis(local,s,pos,hold):local;
-  const pair=buildPair(...parents,s,pos,hold);
+  const pair=buildPair(...parents,s,pos,hold,flat);
   if(s.bodyMode!=='keep')onProgress?.({stage:'2部品を合わせた外形から、壁厚 '+s.bodyWall+' mm の収納部を作っています'});
   const {shapes,capacity}=hollowHingeBodies(local,pair,s,pos,hold,checkSolid);
   const base=n.clone().multiplyScalar(offset+s.gap/2).addScaledVector(d,pos.top).addScaledVector(k,center);
-  const pose=q.clone();
+  const pose=q.clone(),build=flat?n:d,axisX=flat?.axisX??0;
+  const printAngle=flat&&s.printPose?180:0;
   if(s.printPose){
-   pose.premultiply(new THREE.Quaternion().setFromUnitVectors(d,up));
-   base.z=-Math.min(...boxes.map(box=>box[0][1]))+pos.top;
+   pose.premultiply(new THREE.Quaternion().setFromUnitVectors(build,up));
+   if(!flat&&!legacy&&Math.abs(localBoxes[0][0][1]-localBoxes[1][0][1])>eps)throw Error('両方の部品が印刷面に接しません。取付方向や長さを調整してください。');
+   base.z=flat?-flat.feet[0].base:-Math.min(...localBoxes.map(box=>box[0][1]));
   }
   for(const [index,part] of shapes.entries()){
-   const shape=orient(part.clone(),pose).translate(base.toArray());
+   const placed=index&&printAngle?part.clone().rotate(printAngle,[axisX,pos.height,0],[0,0,1]):part.clone();
+   const shape=orient(placed,pose).translate(base.toArray());
    items.push({id:index?p.other:p.target,shape});
   }
-  const lift=vec([0,1,0]).applyQuaternion(pose),axis=up.clone().applyQuaternion(pose);
-  const pivot=base.clone().addScaledVector(lift,pos.height);
+  const lift=vec(flat?[1,0,0]:[0,1,0]).applyQuaternion(pose),axis=up.clone().applyQuaternion(pose);
+  const pivot=vec([axisX,pos.height,0]).applyQuaternion(pose).add(base);
+  if(flat){
+   const parts=items.map(item=>item.shape);
+   if(printAngle&&parts.some(shape=>Math.abs(bounds(shape)[0][2])>eps))throw Error('印刷面に接していない部品があります。取付位置を変更してください。');
+   const opened=printAngle?parts[1]:hold(parts[1].clone().rotate(180,pivot.toArray(),axis.toArray()));
+   if(R.measureDistanceBetween(parts[0],opened)<s.gap-.002)throw Error('開いたときの根元のすき間が不足します。ヒンジの肉厚を調整してください。');
+  }
   const info={axis:axis.toArray(),pivot:pivot.toArray(),buildDirection:lift.toArray(),aligned:lift.z>.99999,
+   foundation:flat?'outline':legacy?'legacy':'upright',printAngle,axisShift:axisX,
+   footWidth:flat?.width??0,footHeights:flat?.feet.map(f=>f.top)??[],rampAngle:45,
+   sideReturns:flat?.feet.map(f=>!!f.footprint)??[],
    bodyMode:s.bodyMode,bodyWall:s.bodyMode==='keep'?null:s.bodyWall,capacity,
    length:pos.length,outerDiameter:2*s.halfWidth,thickness:2*s.halfHeight,clearance:s.gap,
-   projection:pos.height+s.halfHeight,axisOffset:pos.height,recess:pos.recess,contact:frame.radii?'tangent':'plane'};
+   projection:pos.height+(flat?s.halfWidth:s.halfHeight),axisOffset:pos.height,recess:pos.recess,contact:frame.radii?'tangent':'plane'};
   return {items,info};
  }catch(error){items.forEach(item=>item.shape.delete());throw error;}
  finally{temp.reverse().forEach(o=>o.delete());}

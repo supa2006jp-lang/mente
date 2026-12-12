@@ -108,6 +108,12 @@ export function* replayHistorySteps(before,proposed,start,run,remap,resolveParti
     if(f.kind==='cadop'&&f.spec){let spec=copy(f.spec);
      // Older hinges only added material. Never hollow their input bodies on replay.
      if(spec.type==='offsetHinge'&&spec.bodyMode===undefined&&spec.bodyWall===undefined)spec.bodyMode='keep';
+     // Preserve the old hinge axis and downstream face references on rebuild.
+     // Explicitly editing the hinge from the workshop upgrades the geometry.
+     if(spec.type==='offsetHinge'&&f.analysis?.offsetHinge&&!f.analysis.offsetHinge.foundation){
+      spec.legacyHinge=true;
+      spec.printPose??=false;
+     }
      if(spec.type==='pipe'){const path=refreshPipePath(prefix,spec);if(path)spec.pathFeature=path;}if(spec.region)spec.region=refresh(spec.region);if(spec.sections)spec.sections=spec.sections.map(refresh);if(remap&&!replacement&&!(spec.type==='fillet'&&filletSuppressionState(spec)==='suppressed')){try{spec=spec.type==='fillet'?remapFillet(referencePrefix,prefix,spec,before.find(old=>old.id===f.id)?.spec,remap):remap(referencePrefix,prefix,spec,verifySuppressionReferences);}catch(error){referenceFailed=true;throw error;}}const result=yield* run(prefix,{...spec,id:spec.id||f.id});f={...f,spec,...result};}
    }
    if(i>start&&verifySuppressionReferences&&f.kind==='extrusion'&&remap&&[...featureReads(f)].some(id=>changed.has(id))){

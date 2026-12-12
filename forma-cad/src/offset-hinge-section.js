@@ -1,8 +1,8 @@
-// Local X is normal to the contact plane, Y is the build direction and Z
-// runs along the hinge. Dimensions are in mm, including the surface gap.
+// Local X is normal to the contact plane, Y points out of the side wall
+// and Z runs along the hinge. Dimensions in mm include the surface gap.
 export const hingeDefaults={
  profile:'round',sides:6,pinDiameter:2.6,wall:1.2,clearance:.35,
- length:0,offset:0,position:0,azimuth:0,printPose:false,recess:true,
+ length:0,offset:0,position:0,azimuth:0,printPose:true,recess:true,
  bodyMode:'container',bodyWall:2
 };
 
