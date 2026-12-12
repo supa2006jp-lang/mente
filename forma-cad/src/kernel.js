@@ -31,6 +31,7 @@ import {inspectInteriorEdges} from './interior-edge-selection.js';
 import {makeStorageTray,makeDovetail,checkMotion,motionSettings} from './part-workshop.js';
 import {makeRatchetMechanism} from './ratchet-mechanism.js';
 import {makeOffsetHinge} from './offset-hinge.js';
+import {hingePrintCheck} from './offset-hinge-print.js';
 import {makeHoneycomb,honeycombBodyInfo} from './honeycomb-solid.js';
 import {makeSupportContactTrials} from './print-support-contact-trials.js';
 import {enclosureHistoryBody} from './enclosure-history-body.js';
@@ -947,7 +948,14 @@ if(spec.type==='compactProject'){const records=[],cache=new Map(),entries=featur
  else if(p.type==='dovetail'||p.type==='offsetHinge'){
   const make=p.type==='offsetHinge'?makeOffsetHinge:makeDovetail;
   const made=make(bodies,p,onProgress);
-  try{for(const item of made.items)emit(item.id,item.shape);analysis={...analysis,[p.type]:made.info};}
+  try{
+   for(const item of made.items)emit(item.id,item.shape);
+   if(p.type==='offsetHinge'&&p.diagnosePrint===true){
+    onProgress?.({stage:'印刷方向ごとに接地面積・浮き・ブリッジを比較しています'});
+    made.info.printCheck=hingePrintCheck(p,made.info,outputs,candidate=>makeOffsetHinge(bodies,candidate));
+   }
+   analysis={...analysis,[p.type]:made.info};
+  }
   finally{made.items.forEach(item=>item.shape.delete());}
  }
  else if(p.type==='honeycomb'){const made=makeHoneycomb(base,p,onProgress);try{emit(p.target,made.shape);analysis={...analysis,honeycomb:made.info};}finally{made.shape.delete();}}

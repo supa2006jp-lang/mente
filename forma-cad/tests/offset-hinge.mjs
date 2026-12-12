@@ -4,6 +4,7 @@ import * as R from 'replicad';
 import init from '../node_modules/replicad-opencascadejs/dist/replicad_single.js';
 import {makeOffsetHinge} from '../src/offset-hinge.js';
 import {hingeDimensions} from '../src/offset-hinge-section.js';
+import {measureHingePrint,rankHingePrint} from '../src/offset-hinge-print.js';
 import {defaults} from '../src/geometry.js';
 import {runOperation} from '../src/kernel.js';
 
@@ -86,6 +87,12 @@ function rejectPair(pair,settings,reason){
 }
 const basic=testPair('round',boxPair(),{},10);
 assert.equal(basic.extensionMode,'single');
+assert.equal(basic.overlap,.32);
+assert.equal(basic.reinforced,false);
+assert.equal(basic.latch,null);
+assert.throws(()=>hingeDimensions({retention:'unavailable'}),/抜け止め/);
+assert.throws(()=>hingeDimensions({latch:true,bodyMode:'keep'}),/入れ物/);
+assert.throws(()=>hingeDimensions({reinforce:1}),/補強/);
 const both=testPair('symmetric circular',boxPair(),{extensionMode:'symmetric'},10);
 assert.equal(both.totalLength,32);assert.equal(both.extension,basic.extension);
 rejectPair(boxPair(),{extensionMode:'bad'},/延ばし方/);
@@ -192,6 +199,68 @@ const swapped=testPair('reversed unequal lid',[hexCase(16,7),hexCase(0,16)],{bod
 assert.equal(swapped.axisShift,4.5);assert.ok(Math.abs(swapped.capacity-band.capacity)<.001);
 assert.ok(Math.abs(swapped.footWidth-band.footWidth-1.5)<1e-6);
 const sample=()=>[R.makeBox([-18,-13,0],[18,13,16]),R.makeBox([-18,-13,16],[18,13,23])];
+for(const [retention,overlap,extensionMode] of [['standard',.32,'single'],['firm',.48,'single'],['strong',.64,'symmetric']]){
+ const spec={retention,extensionMode,reinforce:true,bodyMode:'container'};
+ const info=testPair(retention+' reinforced',sample(),{...spec,testRetention:true},15);
+ assert.ok(info.reinforced);assert.equal(info.overlap,overlap);
+ assert.equal(info.clearance,.35);
+ const [a,b]=sample(),{items}=makeOffsetHinge(new Map([['a',a],['b',b]]),{target:'a',other:'b',...spec});
+ const [x,y]=info.pivot;
+ // Measure the head itself and then the cylindrical journal. The pin
+ // and bore running radii stay the same across all retention settings.
+ for(const [i,z,r,inside] of [[0,.26,1.65+overlap,true],[0,2.8,1.3,true],[1,2.8,1.65,false]]){
+  const probe=R.makeCylinder(2.6,.2,[x,y,z]),cut=items[i].shape.intersect(probe);
+  const expected=Math.PI*.2*(inside?r*r:2.6**2-r*r);
+  try{assert.ok(Math.abs(R.measureVolume(cut)-expected)<1e-4,retention+' pin section at '+z);}
+  finally{probe.delete();cut.delete();}
+ }
+ [a,b,...items.map(o=>o.shape)].forEach(shape=>shape.delete());
+}
+testPair('reinforced flat foot',sample(),{bodyMode:'container',mount:'flat',reinforce:true});
+rejectPair([R.makeBox([-8,-7,0],[0,7,12]),R.makeBox([0,-7,0],[8,7,12])],{bodyMode:'container',latch:true},/ロック/);
+for(const [pair,bedEnd,extensionMode,mount='side',reverse=false] of [
+ [sample(),'positive','symmetric'],[tall(),'negative','single'],[disks(),'negative','symmetric'],
+ [[hexCase(0,70),hexCase(70,13)],'nearest','single','flat'],
+ [[hexCase(70,13),hexCase(0,70)],'nearest','single','flat',true]
+]){
+ const [a,b]=pair;
+ const op={target:'a',other:'b',bodyMode:'container',retention:'firm',reinforce:true,bedEnd,extensionMode,mount,printPose:mount!=='flat'};
+ const inputs=new Map([['a',a],['b',b]]),base=makeOffsetHinge(inputs,op);
+ const {items,info}=makeOffsetHinge(inputs,{...op,latch:true});
+ assert.equal(info.latch.hookIndex,reverse?1:0);
+ const [fixed,moving]=[items[info.latch.hookIndex].shape,items[1-info.latch.hookIndex].shape];
+ const {point,outward,release}=info.latch;
+ const clip=R.makeBox(point.map(x=>x-8),point.map(x=>x+8)),hook=fixed.intersect(clip);
+ const lifted=hook.clone().translate(outward.map(n=>n*release));
+ try{
+  assert.ok(Math.abs(info.capacity-base.info.capacity)<1e-4,'lock is outside the storage space');
+  for(const [i,item] of items.entries())assert.ok(R.measureVolume(item.shape)>R.measureVolume(base.items[i].shape));
+  assert.ok(R.measureDistanceBetween(fixed,moving)>.348,'no welding at rest');
+  let catches=false;
+  for(const angle of [1,1.5,2,2.5,3,4,5,8,12,20,45,90,180]){
+   const turn=moving.clone().rotate(reverse?-angle:angle,info.pivot,info.axis);
+   const held=hook.intersect(turn),released=lifted.intersect(turn);
+   try{
+    if(angle<12&&R.measureVolume(held)>.01)catches=true;
+    assert.ok(Math.abs(R.measureVolume(released))<1e-5,'release clears catch at '+angle);
+    if(angle>=20)assert.ok(R.measureDistanceBetween(fixed,turn)>.348,'free swing at '+angle);
+   }finally{[turn,held,released].forEach(o=>o.delete());}
+  }
+  assert.ok(catches,'the rigid hook must actually retain the lid');
+ }finally{[a,b,clip,hook,lifted,...items.map(o=>o.shape),...base.items.map(o=>o.shape)].forEach(o=>o.delete());}
+}
+{
+ const blocks=[R.makeBox([0,0,0],[3,10,5]),R.makeBox([13,0,0],[16,10,5]),R.makeBox([0,0,5],[16,10,7])];
+ const beam=blocks[0].fuse(blocks[1]),joined=beam.fuse(blocks[2]);
+ const raised=R.makeBox([18,0,2],[22,3,4]);
+ try{
+  const clear=measureHingePrint([joined.mesh()]);
+  assert.ok(Math.abs(clear.bed-60)<.01);assert.equal(clear.floating,0);assert.ok(Math.abs(clear.bridge-10)<.3);
+  const floating=measureHingePrint([joined.mesh(),raised.mesh()]);
+  assert.equal(floating.floating,1);
+  assert.equal(rankHingePrint([{key:'bad',...floating},{key:'ok',...clear},{key:'failed',error:'invalid'}]),'ok');
+ }finally{[...blocks,beam,joined,raised].forEach(o=>o.delete());}
+}
 const arranged=testPair('unequal box at Z=0',sample(),{bodyMode:'container',length:18,mount:'flat'},10);
 assert.equal(arranged.printAngle,180);
 assert.ok(Math.abs(arranged.capacity-32*22*19)<1e-5);
@@ -256,7 +325,7 @@ const ca={...defaults,id:'a',kind:'extrusion',name:'left',depth:12,width:20,heig
 const baseSpec={type:'offsetHinge',id:'hinge',target:'a',other:'b'};
 for(const [mode,extension] of [['keep'],['container'],['container','symmetric']]){
  const spec={...baseSpec,bodyMode:mode,bodyWall:2};
- if(extension)spec.extensionMode=extension;
+ if(extension)Object.assign(spec,{extensionMode:extension,retention:'strong',reinforce:true,latch:true});
  const initial=runOperation([ca,cb],spec);
  if(mode==='keep'){delete spec.bodyMode;delete spec.bodyWall;}
  const history=[ca,cb,{kind:'cadop',id:spec.id,name:'hinge',spec,...initial}];
@@ -264,6 +333,9 @@ for(const [mode,extension] of [['keep'],['container'],['container','symmetric']]
  const saved=replay.features.at(-1);
  assert.equal(saved.analysis.offsetHinge.bodyMode,mode);
  assert.equal(saved.analysis.offsetHinge.extensionMode,extension??'single');
+ assert.equal(saved.analysis.offsetHinge.reinforced,!!extension);
+ assert.equal(saved.analysis.offsetHinge.overlap,extension ? .64 : .32);
+ assert.deepEqual(saved.analysis.offsetHinge.latch,initial.analysis.offsetHinge.latch);
  assert.equal(saved.analysis.offsetHinge.totalLength,initial.analysis.offsetHinge.totalLength);
  assert.deepEqual(saved.analysis.offsetHinge.capacity,initial.analysis.offsetHinge.capacity);
 }

@@ -8,15 +8,16 @@ export function sideFoundation(frame,boxes,pos,s){
  const reverse=s.bedEnd==='positive'||s.bedEnd==='nearest'&&high<-low-1e-5;
  const symmetric=s.extensionMode==='symmetric';
  const start=reverse?-high:low,end=symmetric?-start:pos.length/2;
- const gap=s.gap,r=s.pin,catchWidth=gap+.32;
+ const gap=s.gap,r=s.pin,catchWidth=gap+s.overlap;
  // A flared pin foot retains the sleeve. Keep at least a printable outer
  // ring around the flared end, without increasing the entire wall twice.
  const flat=Math.max(r+gap+s.wall,r+catchWidth+gap+Math.max(.86,.72*s.wall));
  const radius=s.arc?flat:flat/Math.cos(Math.PI/s.sides);
  const height=radius+gap+.06+(s.recess?0:1.05)+s.offset;
- const rail=radius+gap+.06,land=Math.max(1.5,s.wall*1.25);
- const capHeight=Math.max(flat-r,rail-r*.65)+Math.max(s.wall*1.35,1.4);
- const neck=end-capHeight,stop=neck-gap;
+ const blend=s.reinforce?Math.min(1.2,.8*s.wall):0;
+ const rail=radius+gap+.06,land=Math.max(1.5,s.wall*1.25)+blend*.45;
+ const capHeight=Math.max(flat-r,rail-r*.65)+Math.max(s.wall*1.35,1.4)+blend*.45;
+ const neck=end-capHeight,stop=neck-gap-blend*(Math.SQRT2-1);
  const bottom=start+Math.max(.72,s.wall*.65);
  if(stop-bottom<catchWidth+(Math.SQRT2-1)*gap+s.wall)throw Error('軸受けの長さが足りません。ヒンジの長さを増やしてください。');
  const reach=boxes.map((b,i)=>i?b[1][0]:-b[0][0]);
@@ -30,7 +31,7 @@ export function sideFoundation(frame,boxes,pos,s){
  };
  const surface=!plan?0:symmetric?Math.min(atEnd(1),atEnd(-1)):atEnd(reverse?1:-1);
  const seat=Math.min(surface,...boxes.map(box=>box[1][1]))-.25;
- return {start,end,reverse,flat,radius,height,rail,land,reach,neck,stop,bottom,catchWidth,seat,
+ return {start,end,reverse,flat,radius,height,rail,land,reach,neck,stop,bottom,catchWidth,seat,blend,
   symmetric,extension:-start-pos.length/2,length:end-start,footWidth:height-gap*.5-.06};
 }
 
@@ -51,11 +52,19 @@ function sleeve(s,f,stop=f.stop){
  return path.close().sketchOnPlane('XY',start).extrude(stop-start);
 }
 
+// Tangent arc into a 45 degree gusset. The slope away from the vertical
+// rail never creates a shelf, even at the first layer of the transition.
+function shoulder(path,x,z,r){
+ if(!r)return path.lineTo([x,z]);
+ const point=a=>[x+r*(1-Math.cos(a)),z+r*(Math.sin(a)+1-Math.SQRT2)];
+ return path.lineTo(point(0)).threePointsArcTo(point(Math.PI/4),point(Math.PI/8));
+}
+
 // Support a one-sided pin from its upper head with a 45° web.
 function endLink(s,f,hold){
- const {neck,end,height,flat,rail,footWidth,land,stop}=f,r=s.pin;
+ const {neck,end,flat,rail,footWidth,land,stop,blend}=f,r=s.pin;
  const bridgePlane=new R.Plane([0,footWidth,0],[1,0,0],[0,-1,0]);
- const bridge=hold(R.draw([-rail-.2,neck]).lineTo([-rail,neck])
+ const bridge=hold(shoulder(R.draw([-rail-.2,neck-blend*.5]),-rail,neck,blend)
   .lineTo([-r*.65,neck+rail-r*.65]).lineTo([-r*.65,end])
   .lineTo([-rail-.2,end]).close().sketchOnPlane(bridgePlane).extrude(Math.min(footWidth,land+.45)));
  return {bridge,bearing:hold(sleeve(s,f)),aTop:footWidth,bTop:footWidth,stop,
@@ -66,19 +75,30 @@ function endLink(s,f,hold){
 // sloping faces meet between the rail and the pin, so either end can be
 // printed first. The back of the sleeve continues through the relief.
 function centreLink(s,f,hold){
- const {rail,height,radius,end,flat}=f,r=s.pin,g=s.gap;
+ const {rail,height,radius,end,flat,blend}=f,r=s.pin,g=s.gap;
  const half=Math.min(.65*r,Math.max(.8,s.wall*.65)),lip=half+g+.03;
  const outer=-rail,inner=-r*.55,mid=(outer+inner)/2;
- const waist=Math.max(.9,s.wall*.75),root=waist+(inner-outer)/2;
- const opening=root+g+.05;
+ const waist=Math.max(.9,s.wall*.75)+blend*.28,root=waist+(inner-outer)/2;
+ const opening=root+g+.05+blend*(Math.SQRT2-1);
  // Leave a full bearing at both ends. The relief widens at 45° away
  // from the wall. Even at 180° the continuous back clears the link.
  const limit=opening+lip+flat;
  if(end<limit+Math.max(.85,s.wall*.75))throw Error('両側対称の軸受けに必要な幅がありません。軸を中央へ寄せるか、軸径・肉厚を小さくしてください。');
  const plane=new R.Plane([0,height+half,0],[1,0,0],[0,-1,0]);
- const bridge=hold(R.draw([outer-.15,-root]).lineTo([outer,-root]).lineTo([mid,-waist])
-  .lineTo([inner,-root]).lineTo([inner,root]).lineTo([mid,waist])
-  .lineTo([outer,root]).lineTo([outer-.15,root]).close().sketchOnPlane(plane).extrude(2*half));
+ const curve=(path,sign,dir)=>{
+  if(!blend)return path.lineTo([mid,sign*waist]);
+  const dx=blend/Math.SQRT2,dy=blend*(Math.SQRT2-1);
+  return path.lineTo([mid-dir*dx,sign*(waist+dx)])
+   .threePointsArcTo([mid+dir*dx,sign*(waist+dx)],[mid,sign*(waist+dy)]);
+ };
+ const extent=root+blend*(Math.SQRT2-1);
+ let path=shoulder(R.draw([outer-.15,-extent]),outer,-root,blend);
+ path=curve(path,-1,1).lineTo([inner,-root]).lineTo([inner,root]);
+ path=curve(path,1,-1);
+ if(blend)path=path.lineTo([outer+blend*(1-Math.SQRT1_2),root-blend*(1-Math.SQRT1_2)])
+  .threePointsArcTo([outer,extent],[outer+blend*(1-Math.cos(Math.PI/8)),extent-blend*Math.sin(Math.PI/8)]);
+ else path=path.lineTo([outer,root]);
+ const bridge=hold(path.lineTo([outer-.15,extent]).close().sketchOnPlane(plane).extrude(2*half));
  const across=new R.Plane([-radius-1,height,0],[0,1,0],[1,0,0]);
  const notch=hold(R.draw([-lip,-opening]).lineTo([flat+1,-limit-1])
   .lineTo([flat+1,limit+1]).lineTo([-lip,opening]).close().sketchOnPlane(across).extrude(2*radius+2));

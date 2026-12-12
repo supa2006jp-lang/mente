@@ -6,6 +6,7 @@ import {fuseSolids} from './solid-fuse.js';
 import {hingeDimensions} from './offset-hinge-section.js';
 import {flatFoundation,offsetFoot,flatKnuckle} from './offset-hinge-foot.js';
 import {sideFoundation,sidePair} from './offset-hinge-side.js';
+import {addHingeLatch} from './offset-hinge-latch.js';
 import {checkContainerFit,hollowHingeBodies} from './offset-hinge-hollow.js';
 
 const vec=a=>new THREE.Vector3(...a);
@@ -244,10 +245,16 @@ export function makeOffsetHinge(bodies,p,onProgress){
   const room=s.bodyMode==='keep'||legacy&&Math.min(...boxes.map(b=>b[1][1]-b[0][1]))>(1+Math.SQRT2)*s.bodyWall+pos.height-s.radius-s.gap;
   const parents=!side&&!flat&&s.recess&&!frame.radii&&room?lowerAxis(local,s,pos,hold):local;
   onProgress?.({stage:'軸と軸受けを各ボディに一体化しています'});
-  const pair=side?sidePair(local,s,side,hold,cylinder):buildPair(...parents,s,pos,hold,flat);
-  if(side){
+  let pair=side?sidePair(local,s,side,hold,cylinder):buildPair(...parents,s,pos,hold,flat);
+  let latch=null;
+  if(s.latch){
+   onProgress?.({stage:'反対側の外壁にロック爪と受けを作っています'});
+   const result=addHingeLatch(pair,frame,localBoxes,pos,s,side?.reverse,flat?.axisX??0,hold);
+   pair=result.shapes;latch=result.info;
+  }
+  if(side||latch){
    pair.forEach(checkSolid);
-   if(R.measureDistanceBetween(...pair)<s.gap-.002||volumeInside(...pair)>1e-6)throw Error('横に延ばした取付部のすき間が不足しています。取付方向を変更してください。');
+   if(R.measureDistanceBetween(...pair)<s.gap-.002||volumeInside(...pair)>1e-6)throw Error(latch?'ロックのすき間を確保できません。取付方向を変更してください。':'横に延ばした取付部のすき間が不足しています。取付方向を変更してください。');
   }
   if(s.bodyMode!=='keep')onProgress?.({stage:'2部品を合わせた外形から、壁厚 '+s.bodyWall+' mm の収納部を作っています'});
   const {shapes,capacity}=hollowHingeBodies(local,pair,s,pos,hold,checkSolid);
@@ -274,6 +281,10 @@ export function makeOffsetHinge(bodies,p,onProgress){
   const lift=vec(side?[0,0,sense]:flat?[1,0,0]:[0,1,0]).applyQuaternion(pose),axis=up.clone().applyQuaternion(pose);
   const pivot=vec([axisX,pos.height,0]).applyQuaternion(pose).add(base);
   if(side)pivot.addScaledVector(axis,sense*(side.start+side.end)/2);
+  if(latch){
+   latch.point=vec(latch.point).applyQuaternion(pose).add(base).toArray();
+   latch.outward=vec([0,-1,0]).applyQuaternion(pose).toArray();
+  }
   if(flat||side){
    const parts=items.map(item=>item.shape);
    if(s.printPose&&parts.some(shape=>Math.abs(bounds(shape)[0][2])>eps))throw Error('印刷面に接していない部品があります。取付位置を変更してください。');
@@ -284,6 +295,7 @@ export function makeOffsetHinge(bodies,p,onProgress){
    foundation:side?'side':flat?'outline':legacy?'legacy':'upright',printAngle,axisShift:axisX,
    footWidth:side?.footWidth??flat?.width??0,footHeights:flat?.feet.map(f=>f.top)??[],rampAngle:45,
    extension:side?.extension??0,extensionMode:side?s.extensionMode:null,bedEnd:side?(side.reverse?'positive':'negative'):null,
+   retention:side?s.retention:null,overlap:side?s.overlap:null,reinforced:!!(s.reinforce&&(side||flat)),latch,
    totalLength:side?.length??pos.length,
    sideReturns:flat?.feet.map(f=>!!f.footprint)??[],
    bodyMode:s.bodyMode,bodyWall:s.bodyMode==='keep'?null:s.bodyWall,capacity,

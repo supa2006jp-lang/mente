@@ -9,7 +9,7 @@ import {binaryStlReport} from './stl-topology.mjs';
 import {decodeProjectDocument} from '../src/project-codec.js';
 import {defaults} from '../src/geometry.js';
 
-const root=path.resolve('dist'),remote=process.argv[2],out='.sites-runtime/side-hinge'+(remote?'-pages':'');
+const root=path.resolve('dist'),remote=process.argv[2],out='.sites-runtime/hinge-options'+(remote?'-pages':'');
 await mkdir(out,{recursive:true});
 const types={'.html':'text/html;charset=utf-8','.js':'text/javascript','.css':'text/css','.json':'application/json','.wasm':'application/wasm'};
 const server=http.createServer(async(req,res)=>{
@@ -83,6 +83,10 @@ try{
  assert.ok(await key('printPose').isChecked());
  assert.equal(first.foundation,'side');assert.equal(first.printAngle,0);
  assert.equal(first.extensionMode,'single');assert.equal(await key('extensionMode').inputValue(),'single');
+ assert.ok(first.reinforced);assert.equal(first.overlap,.32);assert.equal(first.latch,null);
+ assert.equal(first.printCheck.rows.length,3);
+ assert.ok(first.printCheck.rows.every(r=>r.bed>0&&r.floating===0));
+ assert.equal(first.printCheck.recommended,'flat');
  assert.equal(await key('mount').inputValue(),'side');assert.ok(Math.abs(first.axis[2])>.999);
  await key('bedEnd').selectOption('positive');assert.equal((await ready()).bedEnd,'positive');
  await key('bedEnd').selectOption('nearest');await ready();
@@ -92,14 +96,15 @@ try{
  await action('hinge-flat').click();assert.equal(await angle.textContent(),'180°');
  await action('hinge-closed').click();assert.equal(await angle.textContent(),'0°');
  await action('hinge-result').click();assert.equal(await angle.textContent(),'0°');
- await key('mount').selectOption('flat');assert.equal((await ready()).printAngle,180);assert.ok(await key('bedEnd').isHidden());assert.ok(await key('extensionMode').isHidden());
+ await dialog.locator('[data-role=print-summary]').click();await action('use-pose').click();
+ assert.equal((await ready()).printAngle,180);assert.ok(await key('bedEnd').isHidden());assert.ok(await key('extensionMode').isHidden());assert.ok(await key('retention').isHidden());
  await key('mount').selectOption('side');assert.equal((await ready()).printAngle,0);
  await key('bodyWall').fill('6');await dialog.locator('[data-role=error]').getByText(/開口が残りません/).waitFor();
  assert.ok(await action('apply').isDisabled());
  await key('bodyWall').fill('2.5');const thick=await ready();
  assert.ok(Math.abs(thick.capacity-6125)<.01);
  assert.equal(thick.thickness,first.thickness);
- await key('bodyMode').selectOption('keep');assert.ok(await key('bodyWall').isHidden());assert.equal((await ready()).capacity,0);
+ await key('bodyMode').selectOption('keep');assert.ok(await key('bodyWall').isHidden());assert.ok(await key('latch').isHidden());assert.equal((await ready()).capacity,0);
  await key('bodyMode').selectOption('container');await key('bodyWall').fill('2');await ready();
  await key('recess').uncheck();const full=await ready();assert.ok(full.projection>first.projection+1);
  await key('recess').check();await ready();
@@ -143,10 +148,12 @@ try{
  await writeFile(out+'/hex.forma.json',JSON.stringify(edited));
  await exportPair('hex',edited.features.at(-1));
  const old=structuredClone(doc);
+ delete old.features.at(-1).spec.reinforce;delete old.features.at(-1).spec.retention;delete old.features.at(-1).spec.latch;
  delete old.features.at(-1).spec.bodyMode;delete old.features.at(-1).spec.bodyWall;delete old.features.at(-1).spec.extensionMode;
  await load(old);await page.locator('[data-history-feature="'+f.id+'"] .row-label').click();
  assert.equal((await ready()).bodyMode,'keep');assert.ok(await key('bodyWall').isHidden());
  assert.equal(await key('extensionMode').inputValue(),'single');
+ assert.ok(!await key('reinforce').isChecked());assert.equal(await key('retention').inputValue(),'standard');
  await closeBy('cancel');
  // A box with a shallow lid. The single cavity crosses the horizontal seam.
  const box={...a,id:'base',name:'本体',width:36,height:26,depth:16,x:0,z:0};
@@ -188,7 +195,18 @@ try{
   await page.locator('[data-task-mode=assembly]').click();
   await page.locator('[data-task-command=offsetHinge-tool]').click();
   await ready();
+  await key('retention').selectOption('firm');assert.equal((await ready()).overlap,.48);
+  await key('latch').check();
+  const locked=await ready();assert.ok(locked.latch.release>locked.latch.overlap);
+  assert.ok(locked.reinforced);
   if(name==='hex-case'){
+   assert.ok(locked.printCheck.rows[0].bridge>35);
+   await action('latch-view').click();await page.waitForTimeout(300);
+   await page.screenshot({path:out+'/latch.png'});
+   await dialog.locator('[data-role=print-summary]').click();
+   await dialog.locator('[data-role=print-check]').evaluate(el=>el.scrollIntoView({block:'center'}));
+   await page.screenshot({path:out+'/check.png'});
+   await dialog.locator('[data-role=print-summary]').click();
    await key('printPose').uncheck();
    const closed=await ready();assert.ok(Math.abs(closed.pivot[2]-70.175)<.001);
    await action('fit').click();await page.waitForTimeout(250);await page.screenshot({path:out+'/tall-closed.png'});
@@ -204,6 +222,8 @@ try{
   await exportPair(name,sample.features.at(-1));
   const last=sample.features.at(-1);
   await page.locator('[data-history-feature="'+last.id+'"] .row-label').click();await ready();
+  assert.ok(await key('latch').isChecked());assert.equal(await key('retention').inputValue(),'firm');
+  await key('retention').selectOption('strong');assert.equal((await ready()).overlap,.64);
   await key('extensionMode').selectOption('symmetric');
   const twin=await ready();
   assert.equal(twin.extensionMode,'symmetric');
@@ -223,7 +243,8 @@ try{
   await writeFile(out+'/'+name+'-symmetric.forma.json',JSON.stringify(updated));
   await exportPair(name+'-symmetric',updated.features.at(-1));
   await load(updated);await page.locator('[data-history-feature="'+last.id+'"] .row-label').click();
-  assert.equal((await ready()).extensionMode,'symmetric');
+  assert.equal((await ready()).extensionMode,'symmetric');assert.equal(await key('retention').inputValue(),'strong');
+  await key('retention').selectOption('firm');await ready();
   await key('extensionMode').selectOption('single');assert.equal((await ready()).totalLength,shown.totalLength);
   await closeBy('cancel');
  }

@@ -121,7 +121,14 @@ export function flatKnuckle(s,f,leaf,start,end){
  const x=u=>base+direction*u;
  const point=([out,up])=>[x(f.rise+up),f.height+out];
  const inner=f.height-s.halfWidth,bottom=x(top-.15);
- let path=R.draw([bottom,f.width]).lineTo([x(f.rampStart),f.width]).lineTo(point(s.points[0]));
+ let path=R.draw([bottom,f.width]);
+ const blend=s.reinforce?Math.max(0,Math.min(.8*s.wall,(f.rampStart-top+.15)*2,(s.points[0][0]+f.height-f.width)*2)):0;
+ if(blend>.01){
+  const start=f.rampStart-blend*(Math.SQRT2-1);
+  const arc=a=>[x(start+blend*Math.sin(a)),f.width+blend*(1-Math.cos(a))];
+  path=path.lineTo(arc(0)).threePointsArcTo(arc(Math.PI/4),arc(Math.PI/8));
+ }else path=path.lineTo([x(f.rampStart),f.width]);
+ path=path.lineTo(point(s.points[0]));
  if(s.arc)path=path.threePointsArcTo(point(s.points.at(-1)),point([0,s.flat]));
  else for(const p of s.points.slice(1))path=path.lineTo(point(p));
  return path.lineTo([bottom,inner]).close().sketchOnPlane('XY',start).extrude(end-start);
