@@ -6,6 +6,8 @@ const vm = require('node:vm');
 
 const source = fs.readFileSync(path.join(__dirname, '..', 'app-calendar.js'), 'utf8');
 const supportSource = fs.readFileSync(path.join(__dirname, '..', 'app-calendar-support.js'), 'utf8');
+const storeSource = fs.readFileSync(path.join(__dirname, '..', 'store.js'), 'utf8').split('// Global instance')[0];
+const MaintenanceStore = vm.runInNewContext(storeSource + '\nMaintenanceStore');
 
 function makeApp(history, tasks = []) {
     class MaintenanceApp {}
@@ -21,13 +23,60 @@ function makeApp(history, tasks = []) {
             return metrics.get(id);
         }
     };
-    const context = vm.createContext({ MaintenanceApp, store, document, console });
+    const context = vm.createContext({ MaintenanceApp, MaintenanceStore, store, document, console });
     vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'app-history.js'), 'utf8'), context, { filename: 'app-history.js' });
     vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'app-history.js'), 'utf8'), context, { filename: 'app-history.js' });
     vm.runInContext(source, context, { filename: 'app-calendar.js' });
     vm.runInContext(supportSource, context, { filename: 'app-calendar-support.js' });
     return { app: new MaintenanceApp(), store, metrics, document };
 }
+
+test('calendar deliveries index only dated outstanding orders once and never change stock', () => {
+    const { app, store } = makeApp([]);
+    const order = { id: 'p', name: '軸受', model: 'X', unit: '個', dueDate: '2024-02-29', quantity: 7, received: 2 };
+    const orders = [
+        order, { ...order, id: 'g', unit: 'g', quantity: 350, received: 50 },
+        { ...order, id: 'closed', received: 7 }, { ...order, id: 'cancelled', cancelledOn: '2024-02-28' },
+        { ...order, id: 'undated', dueDate: '' }, { ...order, id: 'invalid', dueDate: '2024-02-30' },
+        { ...order, id: 'other', dueDate: '2024-03-01' }, { ...order, id: 'deleted', detachedPart: true },
+        { ...order, id: 'bad-count', quantity: 'unknown' }
+    ];
+    let visits = 0;
+    store.activeData.partsMaster = [{ stock: 1, usedStock: 4 }];
+    store.activeData.partOrders = new Proxy(orders, {
+        get(target, key) {
+            if (/^\d+$/.test(String(key))) visits++;
+            return target[key];
+        }
+    });
+    const before = JSON.stringify(orders);
+    const index = app.indexCalendarDeliveries('2024-02-');
+    assert.equal(visits, orders.length);
+    assert.deepEqual([...index.keys()], ['2024-02-29']);
+    assert.deepEqual(Array.from(index.get(order.dueDate), row => [row.order.id, row.remaining]), [['p', 5], ['g', 300]]);
+    assert.deepEqual(store.activeData.partsMaster, [{ stock: 1, usedStock: 4 }]);
+    assert.equal(JSON.stringify(orders), before);
+});
+
+test('calendar arrivals follow the current department, local day, rescheduling and receipt corrections', () => {
+    const { app, store } = makeApp([]);
+    const today = MaintenanceStore.toLocalDateString();
+    const order = { id: 'p', dueDate: today, quantity: 7, received: 2 };
+    const a = store.activeData;
+    a.partOrders = [order];
+    assert.equal(app.getCalendarDeliveries(today)[0].overdue, false);
+    order.dueDate = '2000-12-31';
+    assert.equal(app.getCalendarDeliveries(today).length, 0);
+    assert.equal(app.getCalendarDeliveries(order.dueDate)[0].overdue, true);
+    order.received = 7;
+    assert.equal(app.getCalendarDeliveries(order.dueDate).length, 0);
+    order.received = 6;
+    assert.equal(app.getCalendarDeliveries(order.dueDate)[0].remaining, 1);
+    store.activeData = { partOrders: [] };
+    assert.equal(app.getCalendarDeliveries(order.dueDate).length, 0);
+    store.activeData = a;
+    assert.equal(app.getCalendarDeliveries(order.dueDate).length, 1);
+});
 
 test('calendar month cache indexes history in one pass and keeps planned completion dates', () => {
     let scanned = 0;

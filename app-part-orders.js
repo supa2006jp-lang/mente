@@ -148,6 +148,58 @@
         stockInput.syncReceipt();
     };
 
+    P.setupPartMasterTransactions = function (form) {
+        const bar = form.querySelector('.pm-transactions');
+        if (!bar || form.wasRetired) { bar?.remove(); return; }
+        const { name, model = '', stockCardId } = form.partBase;
+        const departmentId = store.data.currentDepartmentId;
+        const pending = store.getOpenPartOrders(name, model);
+        const balance = condition => {
+            const n = MaintenanceStore.partStockBalance(form.partBase, condition);
+            return amount(n, form.partBase.unit || '個');
+        };
+        const summary = element(bar, 'div', null, 'pm-balance');
+        element(summary, 'span', '未使用 ' + balance('unused') + ' ／ 中古 ' + balance('used'));
+        if (pending.length) {
+            const remaining = pending.reduce((sum, o) => sum + MaintenanceStore.partOrderStatus(o).remaining, 0);
+            element(summary, 'span', '未入荷 ' + amount(remaining, form.partBase.unit || '個'),
+                pending.some(o => MaintenanceStore.partOrderStatus(o).overdue) ? 'po-danger' : 'po-state');
+        }
+
+        const launch = (trigger, afterSave) => {
+            const part = store.data.currentDepartmentId === departmentId && store.getPartMaster(name, model);
+            if (!part || part.name !== name || (part.model || '') !== model || part.stockCardId !== stockCardId
+                || store.isPartRetired(name, model)) {
+                this.showToast('部品または部署が変わりました。対象の部品を開き直してください。', 'error');
+                return;
+            }
+            // A successful editor save closes its modal. Put the saved card back under the dialog.
+            if (afterSave) this.openPartMasterModal(name, model);
+            const editor = document.getElementById('part-master-form');
+            const ordering = trigger.id === 'pm-place-order';
+            const saved = message => {
+                if (this.currentView === 'analysis') this.renderAnalysis();
+                if (this.currentView === 'dashboard') this.renderDashboard();
+                if (this.currentView === 'calendar' && !ordering) this.renderCalendar();
+                if (editor?.isConnected && editor.closest('[data-modal-type="part-master"]')
+                    && !editor.pendingProfilePhoto && !this.hasModalUnsavedChanges()) {
+                    this.openPartMasterModal(name, model);
+                    document.getElementById(trigger.id)?.focus();
+                }
+                this.showToast(message, 'success');
+            };
+            if (ordering) this.openPartOrderDialog(part, 'place', null, departmentId, '', { saved });
+            else this.openPartStockEntry(part, { departmentId, saved });
+        };
+        const start = event => {
+            const trigger = event.currentTarget;
+            if (this.confirmPartEditorExit(() => launch(trigger, true), true, trigger.textContent)) return;
+            launch(trigger, false);
+        };
+        button(bar, '発注を記録', start).id = 'pm-place-order';
+        button(bar, '入出庫', start, 'pi-button pi-quiet').id = 'pm-stock-entry';
+    };
+
     P.appendPartOrderAction = function (card, part, pending) {
         const departmentId = store.data.currentDepartmentId;
         const actions = element(card, 'div', null, 'po-card-actions');
@@ -355,7 +407,9 @@
             }
             dialog.close(); dialog.remove();
             if (store.data.currentDepartmentId !== departmentId) return;
-            if (context.saved) return context.saved(placing ? '発注を登録しました。' : '入荷明細を更新しました。');
+            if (this.currentView === 'calendar') this.renderCalendar();
+            if (context.saved) return context.saved(placing ? '発注を登録しました。' : reschedule ? '入荷予定日を更新しました。'
+                : action === 'receive' ? amount(request.quantity, unit) + ' を入庫しました。' : '入荷明細を更新しました。');
             if (this.currentView === 'analysis') this.renderAnalysis();
             if (this.currentView === 'dashboard') this.renderDashboard();
             if (document.getElementById('modal-container')?.dataset.modalType === 'low-stock-parts') this.openLowStockParts(part, filter);
@@ -408,6 +462,40 @@
             link.disabled = !count;
         }
         element(parent, 'small', '未発注・入荷後も不足は部品数、ほかは注文数。納期超過は内数で、本日入荷には分納も含みます。');
+    };
+
+    P.prependCalendarDeliveries = function (content, deliveries, refresh) {
+        const departmentId = store.data.currentDepartmentId;
+        const section = document.createElement('section');
+        section.className = 'calendar-delivery-list';
+        content.prepend(section);
+        element(section, 'h4', '部品の入荷予定');
+        element(section, 'p', '実際に届いた分だけ「入荷処理」で登録してください。予定日には自動で入庫されません。');
+        const saved = message => {
+            if (section.isConnected && !section.closest('#modal-overlay.hidden')) refresh();
+            this.showToast(message);
+        };
+        for (const { order, remaining, overdue } of deliveries) {
+            const card = element(section, 'article', null, 'calendar-delivery-item' + (overdue ? ' is-overdue' : ''));
+            const heading = element(card, 'div', null, 'calendar-delivery-title');
+            element(heading, 'strong', partLabel(order));
+            element(heading, 'strong', '未入荷 ' + amount(remaining, order.unit || '個'));
+            if (overdue) element(card, 'strong', '納期超過', 'po-danger');
+            element(card, 'div', (order.supplier || '仕入先未設定') + '　' + orderNumber(order));
+            element(card, 'div', '発注 ' + amount(order.quantity, order.unit) + ' ／ 入荷済 ' + amount(order.received, order.unit));
+            const part = store.getPartMaster(order.name, order.model);
+            if (!part || part.name !== order.name || (part.model || '') !== (order.model || '')
+                || (part.unit || '個') !== order.unit || store.isPartRetired(part.name, part.model)) {
+                element(card, 'small', '部品情報を発注リストで確認してください（参照のみ）。');
+                continue;
+            }
+            // Pass the displayed values so a later edit cannot silently change the order being received.
+            const snapshot = { ...order };
+            const open = action => this.openPartOrderDialog(part, action, snapshot, departmentId, '', { saved });
+            const actions = element(card, 'div', null, 'po-row-actions');
+            button(actions, '入荷処理', () => open('receive'), 'primary-btn');
+            button(actions, '予定日変更', () => open('reschedule'));
+        }
     };
 
     P.openLowStockParts = function (focusPart, filter = '') {

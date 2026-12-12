@@ -121,6 +121,73 @@
         }
     }
 
+    // Deliveries belong to the department, not an equipment line. Keep them
+    // out of maintenance completion counts and the task drag/drop handlers.
+    indexCalendarDeliveries(prefix) {
+        const byDate = new Map();
+        const orders = store.activeData.partOrders || [];
+        if (!orders.length) return byDate;
+        const today = MaintenanceStore.toLocalDateString();
+        for (const order of orders) {
+            const day = order?.dueDate;
+            if (typeof day !== 'string' || !day.startsWith(prefix) || order.detachedPart
+                || !MaintenanceStore.validOrderDay(day)) continue;
+            const { remaining, overdue } = MaintenanceStore.partOrderStatus(order, today);
+            if (!(remaining > 0) || !Number.isFinite(remaining)) continue;
+            if (!byDate.has(day)) byDate.set(day, []);
+            byDate.get(day).push({ order, remaining, overdue });
+        }
+        return byDate;
+    }
+
+    getCalendarDeliveries(day) {
+        return this.indexCalendarDeliveries(day).get(day) || [];
+    }
+
+    renderCalendarDeliveryBadge(container, day, entries) {
+        if (!entries?.length) return;
+        const late = entries[0].overdue;
+        const count = entries.length;
+        const label = late ? '入荷予定・納期超過' : '入荷予定';
+        const quantity = ({ order, remaining }) => String(remaining) + (order.unit || '個');
+        const partName = ({ order }) => (order.name || '部品名未設定') + (order.model ? ' [' + order.model + ']' : '');
+        const badge = document.createElement('button');
+        badge.type = 'button';
+        badge.className = 'calendar-delivery' + (late ? ' is-overdue' : '')
+            + (this.calendarCompactMode ? ' compact-event-chip' : ' calendar-delivery-card');
+        badge.title = [label + ' ' + count + '件', ...entries.map(item =>
+            partName(item) + '　未入荷 ' + quantity(item) + (item.order.supplier ? '　' + item.order.supplier : ''))].join('\n');
+        badge.setAttribute('aria-label', day + ' ' + badge.title);
+        const span = (parent, cls, text) => {
+            const node = document.createElement('span');
+            node.className = cls;
+            node.textContent = text;
+            parent.appendChild(node);
+            return node;
+        };
+        if (this.calendarCompactMode) {
+            span(badge, 'compact-event-circle', '入');
+            span(badge, 'compact-event-count', '×' + count + (late ? '！' : ''));
+        } else {
+            const heading = span(badge, 'calendar-delivery-heading', '');
+            const icon = span(heading, 'fa-solid fa-truck', '');
+            icon.setAttribute('aria-hidden', 'true');
+            span(heading, '', late ? '納期超過' : '入荷予定');
+            if (count > 1) span(heading, 'calendar-delivery-total', count + '件');
+            for (const item of entries.slice(0, 2)) {
+                const line = span(badge, 'calendar-delivery-line', '');
+                span(line, 'calendar-delivery-name', partName(item));
+                span(line, 'calendar-delivery-qty', quantity(item));
+            }
+            if (count > 2) span(badge, 'calendar-delivery-more', 'ほか' + (count - 2) + '件');
+        }
+        badge.onclick = event => {
+            event.stopPropagation();
+            this.openCalendarDayDetails(day, true);
+        };
+        container.appendChild(badge);
+    }
+
     renderCalendar() {
         this.renderCalendarMoveFeedback();
         const year = this.currentDate.getFullYear();
@@ -155,6 +222,7 @@
         this._calendarRenderCache = this.buildCalendarRenderCache();
         try {
         this.indexCalendarScheduledTasks(year, month);
+            const deliveries = this.indexCalendarDeliveries(`${year}-${String(month + 1).padStart(2, '0')}-`);
         
         // Blank cells before first day
         for (let i = 0; i < firstDay; i++) {
@@ -238,6 +306,7 @@
             const memoData = store.activeData.memos || {};
             const memoValue = memoData[dateStr];
 
+            this.renderCalendarDeliveryBadge(eventsContainer, dateStr, deliveries.get(dateStr));
             if (this.calendarCompactMode) {
                 eventsContainer.classList.add('compact-events');
                 this.renderCompactCalendarItems(eventsContainer, dateStr, dateHistory, dateScheduled, memoValue, targetDate, today);
@@ -412,6 +481,7 @@
                 <span class="calendar-legend-item"><span class="calendar-legend-stamp one-off">単</span>単発予定</span>
                 <span class="calendar-legend-item"><span class="calendar-legend-stamp done">完</span>完了</span>
                 <span class="calendar-legend-item"><span class="calendar-legend-stamp unfinished">未完</span>期限切れ</span>
+                <span class="calendar-legend-item"><span class="calendar-delivery-key">${this.calendarCompactMode ? '入' : '<i class="fa-solid fa-truck" aria-hidden="true"></i>'}</span>入荷予定</span>
             </div>
             ${compactLegendHtml}
         `;

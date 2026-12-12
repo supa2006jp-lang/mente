@@ -408,10 +408,11 @@
         });
     }
 
-    openCalendarDayDetails(dateStr) {
-        const history = this.getHistoryForDate(dateStr).filter(h => this.matchesCalendarLineFilter(h));
-        const scheduled = this.getScheduledTasksForDate(dateStr).filter(s => this.matchesCalendarLineFilter(s));
-        const memoValue = (store.activeData.memos || {})[dateStr];
+    openCalendarDayDetails(dateStr, deliveriesOnly = false) {
+        const deliveries = this.getCalendarDeliveries(dateStr);
+        const history = deliveriesOnly ? [] : this.getHistoryForDate(dateStr).filter(h => this.matchesCalendarLineFilter(h));
+        const scheduled = deliveriesOnly ? [] : this.getScheduledTasksForDate(dateStr).filter(s => this.matchesCalendarLineFilter(s));
+        const memoValue = !deliveriesOnly && (store.activeData.memos || {})[dateStr];
         const [year, month, day] = dateStr.split('-');
         const cards = [];
 
@@ -462,11 +463,18 @@
             `);
         }
 
-        this.openModal('calendar-day-details', `${month}/${day} 予定一覧 ${cards.length}件`, () => {
+        const title = deliveriesOnly ? '入荷予定' : '予定一覧';
+        this.openModal('calendar-day-details', `${month}/${day} ${title} ${cards.length + deliveries.length}件`, () => {
             const content = document.getElementById('modal-content');
-            content.innerHTML = cards.length
+            content.innerHTML = cards.length || deliveries.length
                 ? `<div class="compact-detail-list">${cards.join('')}</div>`
                 : '<p style="font-size:0.85rem; padding:12px; background:var(--background); border-radius:8px;">表示できる項目はありません。</p>';
+            if (deliveries.length) this.prependCalendarDeliveries(content, deliveries, () => {
+                if (deliveriesOnly && !this.getCalendarDeliveries(dateStr).length) this.closeModal();
+                else this.openCalendarDayDetails(dateStr, deliveriesOnly);
+            });
+            const close = document.querySelector('.modal-footer .secondary-btn');
+            if (close) close.textContent = '閉じる';
             const saveBtn = document.querySelector('.modal-footer .primary-btn');
             if (saveBtn) saveBtn.classList.add('hidden');
         });

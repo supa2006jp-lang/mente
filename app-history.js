@@ -183,6 +183,8 @@
                     <button class="secondary-btn" style="flex:1" onclick="app.closeModal(); app.openSuddenRecordModal('${dateStr}')"><i class="fa-solid fa-plus"></i> 突発対応を登録</button>
                 </div>
             `;
+            const deliveries = this.getCalendarDeliveries?.(dateStr);
+            if (deliveries?.length) this.prependCalendarDeliveries(content, deliveries, () => this.openDayQuickMenu(dateStr));
             // Remove the default save button since this is a menu
             document.querySelector('.modal-footer .primary-btn').classList.add('hidden');
         });

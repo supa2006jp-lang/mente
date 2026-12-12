@@ -18911,3 +18911,174 @@ test('used inventory: a stale card cannot overwrite a receipt and a deleted card
     assert.deepEqual(result.stock, [1, 10, 0]);
     assert.equal(result.fits, true);
 });
+
+test('calendar deliveries: dated open orders, detail and day menu, split receipt, new month and completed order', async t => {
+    const { run, page, seed, p, o } = await openPartsInventoryFixture(t);
+    const dueDate = '2020-01-31';
+    const bearing = { ...p, usedStock: 9 };
+    const oil = { ...p, name: 'グリス', model: 'H-9', unit: 'g' };
+    const first = { ...o, dueDate, quantity: 10 };
+    const second = { ...o, id: 'po-2', dueDate, name: oil.name, model: oil.model, unit: 'g', quantity: 300, received: 100 };
+    const third = { ...o, id: 'po-3', dueDate, name: '<b>軸</b>', supplier: '<img src=x>' };
+    await seed({ partsMaster: [bearing, oil], partOrders: [first, second, third,
+        { ...first, id: 'po-4', dueDate: '' }, { ...first, id: 'po-5', cancelledOn: '2020-01-02' },
+        { ...first, id: 'po-6', received: 10 }], memos: { [dueDate]: '引継ぎ' },
+        tasks: [1, 2, 3].map(i => ({ id: 'c' + i, machineId: 'm', content: '点検' + i, startDate: dueDate, periodDays: 0 })) });
+    const before = await run(() => {
+        app.switchView('calendar');
+        app.currentDate = new Date(2020, 0, 1);
+        app.calendarCompactMode = false;
+        app.calLineFilter = '2';
+        app.renderCalendar();
+        const btn = document.querySelector('#calendar-days .calendar-delivery');
+        const cell = btn.closest('.day-cell');
+        const list = () => document.querySelectorAll('#modal-content .calendar-delivery-item');
+        const panel = document.getElementById('modal-container');
+        const facts = [cell.querySelector('.day-number').textContent, btn.textContent, btn.title,
+            document.querySelectorAll('#calendar-days .calendar-delivery').length,
+            document.getElementById('cal-stat-remaining').textContent, cell.querySelectorAll('.event-badge').length];
+        cell.querySelector('.calendar-day-more-btn').click();
+        const all = [list().length, panel.querySelectorAll('.compact-detail-card').length, panel.innerText.includes('引継ぎ')];
+        app.closeModal();
+        cell.click();
+        const menu = [panel.dataset.modalType, list().length];
+        app.closeModal();
+        btn.click();
+        const detail = [panel.dataset.modalType, list().length, list()[2].textContent.includes('<b>軸</b>'),
+            !!list()[2].querySelector('b, img, button'), list()[1].textContent.includes('未入荷 200 g')];
+        app.closeModal();
+        return { facts, all, menu, detail, stock: [store.activeData.partsMaster[0].stock, store.activeData.partStockMovements.length] };
+    });
+    assert.equal(before.facts[0], '31');
+    assert.match(before.facts[1], /納期超過.*3件.*主軸ベアリング.*10個.*グリス.*200g.*ほか1件/);
+    assert.match(before.facts[2], /試験商会/);
+    assert.deepEqual(before.facts.slice(3), [1, '3', 3]);
+    assert.deepEqual(before.all, [3, 4, true]);
+    assert.deepEqual(before.menu, ['day-menu', 3]);
+    assert.deepEqual(before.detail, ['calendar-day-details', 3, true, false, true]);
+    assert.deepEqual(before.stock, [10, 0]);
+
+    await page.send('Emulation.setDeviceMetricsOverride', { width: 375, height: 812, deviceScaleFactor: 1, mobile: true });
+    const updated = await run(async () => {
+        app.calendarCompactMode = true;
+        app.renderCalendar();
+        const chip = () => document.querySelector('#calendar-days .compact-event-chip.calendar-delivery');
+        const form = () => document.querySelector('#part-order-dialog form');
+        const submit = () => form().onsubmit(new Event('submit', { cancelable: true }));
+        const first = () => document.querySelector('#modal-content .calendar-delivery-item');
+        const click = label => [...first().querySelectorAll('button')].find(b => b.textContent === label).click();
+        const title = chip().title;
+        chip().click();
+        const content = document.getElementById('modal-content');
+        const fits = content.clientWidth > 0 && content.scrollWidth <= content.clientWidth + 1;
+        click('入荷処理');
+        form().elements.quantity.value = '4';
+        await submit();
+        const partial = [chip().title.includes('未入荷 6個'), first().textContent.includes('未入荷 6 個'),
+            store.activeData.partsMaster[0].stock, store.activeData.partsMaster[0].usedStock];
+        click('予定日変更');
+        form().elements.dueDate.value = '2020-02-01';
+        await submit();
+        const moved = [chip().textContent, document.querySelectorAll('#modal-content .calendar-delivery-item').length];
+        app.closeModal();
+        document.getElementById('cal-next').click();
+        const next = [chip().closest('.day-cell').querySelector('.day-number').textContent, chip().title.includes('未入荷 6個')];
+        chip().click();
+        click('入荷処理');
+        form().elements.quantity.value = '6';
+        await submit();
+        const done = [!!chip(), document.getElementById('modal-overlay').classList.contains('hidden'),
+            store.activeData.partsMaster[0].stock, store.activeData.partsMaster[0].usedStock,
+            store.activeData.partStockMovements.map(m => [m.sourceId, m.quantity])];
+        return { title, fits, partial, moved, next, done };
+    });
+    assert.match(updated.title, /納期超過 3件/);
+    assert.equal(updated.fits, true);
+    assert.deepEqual(updated.partial, [true, true, 14, 9]);
+    assert.deepEqual(updated.moved, ['入×2！', 2]);
+    assert.deepEqual(updated.next, ['1', true]);
+    assert.deepEqual(updated.done, [false, true, 20, 9, [[o.id, 4], [o.id, 6]]]);
+    await reloadApp(page, 'delivery status after reloading');
+    assert.deepEqual(await run(() => [app.getCalendarDeliveries('2020-01-31').length,
+        app.getCalendarDeliveries('2020-02-01').length, store.activeData.partsMaster[0].stock]), [2, 0, 20]);
+});
+
+test('part master transactions: edit first, order, partial receipt and used issue stay on the right card', async t => {
+    const { run, page, seed, p } = await openPartsInventoryFixture(t);
+    await seed({ partsMaster: [{ ...p, usedStock: 4 }], partOrders: [], partStockMovements: [] });
+    await page.send('Emulation.setDeviceMetricsOverride', { width: 375, height: 812, deviceScaleFactor: 1, mobile: true });
+    const setup = await run(async () => {
+        app.switchView('analysis');
+        await app.renderAnalysis();
+        app.openPartMasterModal();
+        const onNew = !!document.querySelector('.pm-transactions');
+        app.closeModal();
+        const part = store.activeData.partsMaster[0];
+        app.openPartMasterModal(part.name, part.model);
+        await Promise.resolve();
+        const bar = document.querySelector('.pm-transactions');
+        const actions = [...bar.querySelectorAll('button')].map(b => [b.textContent, b.type]);
+        const shelf = document.getElementById('pm-shelf');
+        shelf.value = 'R-4'; shelf.dispatchEvent(new Event('input', { bubbles: true }));
+        document.getElementById('pm-place-order').click();
+        const prompt = document.getElementById('part-leave-confirm');
+        const confirm = [prompt.open, prompt.innerText.includes('発注を記録'), !!prompt.querySelector('[data-discard]')];
+        prompt.querySelector('[data-back]').click();
+        return [onNew, actions, bar.scrollWidth <= bar.clientWidth + 1, confirm];
+    });
+    assert.deepEqual(setup, [false, [['発注を記録', 'button'], ['入出庫', 'button']], true, [true, true, false]]);
+    await page.waitFor("!document.getElementById('part-leave-confirm')", 'return to the part editor');
+    assert.deepEqual(await run(() => {
+        const before = [document.getElementById('pm-shelf').value, store.activeData.partsMaster[0].shelf,
+            !!document.querySelector('#part-order-dialog')];
+        document.getElementById('pm-place-order').click();
+        document.querySelector('#part-leave-confirm [data-save]').click();
+        return before;
+    }), ['R-4', 'A-1', false]);
+    await page.waitFor("document.getElementById('part-order-dialog')?.open", 'open order after saving');
+    const result = await run(async () => {
+        const byId = id => document.getElementById(id);
+        const submit = form => form.onsubmit(new Event('submit', { cancelable: true }));
+        const orderForm = document.querySelector('#part-order-dialog form');
+        orderForm.elements.quantity.value = '10';
+        orderForm.elements.date.value = '2020-01-01';
+        orderForm.elements.date.oninput();
+        orderForm.elements.dueDate.value = '2020-01-24';
+        await submit(orderForm);
+        const info = () => [store.activeData.partsMaster[0].shelf, Number(byId('pm-stock').value), Number(byId('pm-used-stock').value),
+            store.activeData.partOrders[0].received, byId('pm-receipt-order').options[1].textContent.includes('残り 10 個')];
+        const before = info();
+        byId('pm-stock-entry').click();
+        const f = byId('part-stock-entry-form');
+        f.elements.namedItem('order').value = '0';
+        f.elements.quantity.value = '3';
+        await submit(f);
+        const partial = info();
+        return [before, partial, byId('modal-container').dataset.modalType, document.querySelector('.pm-balance').textContent,
+            byId('pm-receipt-order').options[1].textContent.includes('残り 7 個'), app.hasModalUnsavedChanges()];
+    });
+    assert.deepEqual(result, [['R-4', 10, 4, 0, true], ['R-4', 13, 4, 3, false], 'part-master',
+        '未使用 13 個 ／ 中古 4 個未入荷 7 個', true, false]);
+    await page.waitFor("!document.getElementById('part-stock-entry')", 'stock entry dismissed');
+    const final = await run(async () => {
+        const byId = id => document.getElementById(id);
+        byId('pm-stock-entry').click();
+        const f = byId('part-stock-entry-form');
+        const condition = f.elements.namedItem('stockCondition');
+        condition.value = 'used'; condition.onchange();
+        f.elements.quantity.value = '2';
+        await f.onsubmit(new Event('submit', { cancelable: true }));
+        const after = [byId('pm-stock').value, byId('pm-used-stock').value, app.hasModalUnsavedChanges()];
+        byId('pm-remarks').value = '続けて編集';
+        await app.saveModalData('part-master');
+        const card = store.activeData.partsMaster[0];
+        app.switchView('calendar');
+        app.currentDate = new Date(2020, 0, 1);
+        app.calendarCompactMode = false;
+        app.renderCalendar();
+        const arrival = document.querySelector('.calendar-delivery');
+        return [after, card.stock, card.usedStock, card.remarks, store.activeData.partStockMovements.map(m => m.delta),
+            arrival.closest('.day-cell').querySelector('.day-number').textContent, arrival.querySelector('.calendar-delivery-qty').textContent];
+    });
+    assert.deepEqual(final, [['13', '2', false], 13, 2, '続けて編集', [3, -2], '24', '7個']);
+});

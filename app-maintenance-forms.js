@@ -3300,7 +3300,7 @@
         return half.toLowerCase().trim();
     }
 
-    confirmPartEditorExit(proceed, allowSave = true) {
+    confirmPartEditorExit(proceed, allowSave = true, nextAction = '') {
         if (this._modalSaveInProgress || document.getElementById('part-leave-confirm')) return true;
         const form = document.querySelector('#modal-container[data-modal-type="part-master"] #part-master-form');
         if (!form || (!this.hasModalUnsavedChanges({ ignorePartIdentity: !allowSave }) && !form.pendingProfilePhoto)) return false;
@@ -3310,10 +3310,15 @@
         prompt.setAttribute('aria-labelledby', 'part-leave-title');
         prompt.innerHTML = `
             <h2 id="part-leave-title">未保存の部品情報があります</h2>
-            <p>${allowSave ? '変更を保存してから代替品を設定しますか？' : '入力内容を破棄して登録済みの部品を開きますか？'}</p>
+            <p>${nextAction ? '変更を保存してから「' + this.escapeHtml(nextAction) + '」を開きますか？'
+                : allowSave ? '変更を保存してから代替品を設定しますか？' : '入力内容を破棄して登録済みの部品を開きますか？'}</p>
+            ${nextAction && ['pm-stock', 'pm-used-stock'].some(id => {
+                const field = form.querySelector('#' + id);
+                return field && field.value !== field.dataset.originalStock;
+            }) ? '<p>在庫数を直接変更した分は保存時に反映されます。同じ増減を重ねて登録しないでください。</p>' : ''}
             <div class="part-supplier-actions">
                 <button type="button" class="secondary-btn" data-back>編集に戻る</button>
-                <button type="button" class="secondary-btn" data-discard>変更を破棄して進む</button>
+                ${nextAction ? '' : '<button type="button" class="secondary-btn" data-discard>変更を破棄して進む</button>'}
                 ${allowSave ? '<button type="button" class="primary-btn" data-save>保存して進む</button>' : ''}
             </div>`;
         const version = this._modalSnapshotVersion;
@@ -3327,7 +3332,7 @@
             proceed();
         };
         prompt.querySelector('[data-back]').onclick = () => prompt.close();
-        prompt.querySelector('[data-discard]').onclick = () => prompt.close('discard');
+        if (!nextAction) prompt.querySelector('[data-discard]').onclick = () => prompt.close('discard');
         if (allowSave) prompt.querySelector('[data-save]').onclick = () => prompt.close('save');
         document.body.append(prompt);
         prompt.showModal();
@@ -3472,7 +3477,7 @@
                     ` : `
                         <input type="hidden" id="pm-name" value="${this.escapeHtml(canonName)}">
                         <input type="hidden" id="pm-model" value="${this.escapeHtml(canonModel)}">
-                        <div style="padding:12px; background:var(--primary-light); border-radius:8px; margin-bottom:12px; display:flex; justify-content:space-between; align-items:flex-start;">
+                        <div class="pm-identity">
                             <div>
                                 <div style="font-size:0.75rem; color:var(--primary); font-weight:800;">現在の名称</div>
                                 <div style="font-weight:900; font-size:1.1rem;">${this.escapeHtml(canonName)}</div>
@@ -3481,6 +3486,7 @@
                             <button type="button" class="secondary-btn" style="padding:4px 10px; font-size:0.7rem;" onclick="app.openSubstituteModal('${this.escapeHtml(this.escapeJs(name))}', '${this.escapeHtml(this.escapeJs(model))}')">
                                 <i class="fa-solid fa-shuffle"></i> 代替品設定
                             </button>
+                            ${storedMaster ? '<div class="pm-transactions" role="group" aria-label="この部品の発注と入出庫"></div>' : ''}
                         </div>
                     `}
 
@@ -3815,6 +3821,7 @@
                 form.wasRetired = store.isPartRetired(master.name, master.model);
                 form.partBase = { ...master, seeds: (master.seeds || []).map(s => ({ ...s })) };
                 form.initialPartFields = Object.fromEntries([...form.elements].filter(e => e.id).map(e => [e.id, e.value]));
+                this.setupPartMasterTransactions(form);
             }
         });
     }
@@ -5367,6 +5374,7 @@
             if (deletedAliasCount > 0) this.showToast?.(`${deletedAliasCount}件の部品カードを統合しました`);
             this.closeModal();
             if (this.currentView === 'dashboard') this.renderDashboard();
+            else if (this.currentView === 'calendar') this.renderCalendar();
             else this.renderAnalysis();
             return true;
         } else if (type === 'substitute') {
