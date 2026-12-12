@@ -247,6 +247,9 @@ try{
    await key('axialClearance').fill('0.32');
   }
   const locked=await ready();assert.ok(locked.latch.release>locked.latch.overlap);
+  assert.equal(locked.latch.mounting,'wall');
+  assert.equal(locked.latch.spring,name==='hex-case'?'central':'transverse');
+  assert.match(await dialog.locator('[data-role=latch-help]').textContent(),/サポート/);
   assert.equal(locked.extensionMode,'single');
   assert.equal(locked.latch.count,1);
   assert.equal(locked.latch.tipLength,2.05);assert.equal(locked.latch.armThickness,name==='hex-case'?3.4:3.3);
@@ -306,6 +309,7 @@ try{
   await exportPair(name+'-symmetric',updated.features.at(-1));
   await load(updated);await page.locator('[data-history-feature="'+last.id+'"] .row-label').click();
   const restored=await ready();
+  assert.equal(restored.latch.mounting,'wall');
   assert.equal(restored.extensionMode,'symmetric');assert.equal(await key('retention').inputValue(),'strong');
   assert.equal(restored.latch.width,name==='hex-case'?20:3);
   assert.equal(restored.latch.flexThickness,name==='hex-case'?1.9:1.8);

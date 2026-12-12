@@ -9,13 +9,14 @@ export function addHingeLatch(pair,frame,boxes,pos,s,reverse,axisX,hold){
  const half=(frame.hi-frame.lo)/2,mid=(frame.hi+frame.lo)/2;
  const front=Math.min(...boxes.map(b=>b[0][1]));
  const legacy=s.legacyLatch===true,longTab=s.legacyLongTab===true;
+ const local=!(s.legacyLatchBase||legacy||longTab||s.legacyTwinLatch);
  const flexThickness=legacy||longTab||s.legacyHingeFit||s.legacyTwinLatch?1.35:s.latchArmThickness;
  const armThickness=flexThickness+(legacy?0:1.5);
  // X measures the tab along the lid. The tooth projects towards the
  // keeper along -U, independently of the length of that tab.
  const tabLength=longTab?4.05:2.05,land=longTab?1.55:.55;
  const inward=legacy||longTab?0:.5;
- const span=Math.min(10,half-.6),root=span-13.6;
+ const span=Math.min(10,half-(local?1.6:.6)),root=span-13.6;
  // In the legacy flat arrangement the pivot can be well below the
  // seam. Put the flexible tab on the deeper half and follow the actual
  // circular path of the keeper instead of assuming a sliding lid.
@@ -36,7 +37,11 @@ export function addHingeLatch(pair,frame,boxes,pos,s,reverse,axisX,hold){
  // Preserve saved two-tooth geometry only when replaying an old history.
  const oldMax=Math.floor((2*half-22+1e-6)*100)/100;
  const spacing=oldPair?(s.latchSpacing||Math.min(24,Math.max(10,oldMax-1.2),half*.75)):0;
- const centre=spacing/2,anchorAt=Math.min(half-1.5,oldPair?centre+13.6:width/2+16.5);
+ const centre=spacing/2;
+ // A centred spring running down the wall keeps even a wide tooth within
+ // its own footprint. Shallow cases use short transverse arms instead.
+ const depth=depths[flip?1:0],centralStem=local&&symmetric&&depth>=16;
+ const anchorAt=local?Math.min(half-3,width/2+12):Math.min(half-1.5,oldPair?centre+13.6:width/2+16.5);
  const radius=pos.height-front+1.5;
  const axis=Math.abs(axisX),hook=edge+keeperWidth+g+.1;
  const tip=hook+Math.max(.5,.85-.4*axis/radius);
@@ -64,6 +69,24 @@ export function addHingeLatch(pair,frame,boxes,pos,s,reverse,axisX,hold){
  }
  const yz=new R.Plane([0,front,0],[0,-1,0],[-1,0,0]);
  const xz=new R.Plane([0,front,0],[1,0,0],[0,-1,0]);
+ // Seat a pad directly on the wall, including on round and pointed cases.
+ // Only the inboard depth follows the outline. Neither end grows towards
+ // the bed. Evaluate both sides when the second pad is mirrored.
+ function wallDepth(z1,z2,mirror=false){
+  const at=z=>mirror?Math.max(wall(z),wall(-z)):wall(z);
+  let inset=Math.max(at(z1),at(z2));
+  for(const [,z] of outline){
+   const q=mirror?Math.abs(z):z;
+   if(q>z1&&q<z2)inset=Math.max(inset,at(q));
+  }
+  return inset+.55;
+ }
+ function wallPad(x1,x2,z1,z2,t,mirror=false){
+  const back=-wallDepth(z1,z2,mirror);
+  return hold(R.draw([back,z1]).lineTo([t,z1]).lineTo([t,z2]).lineTo([back,z2])
+   .close().sketchOnPlane(yz).extrude(x2-x1).translate([x2,0,0]));
+ }
+ // Only replays of earlier projects use the original bed-reaching ramps.
  function pad(x1,x2,z1,z2,t){
   // Slope the lower edge back into actual material. For steep profiles
   // the ramp can instead start on the bed itself.
@@ -97,8 +120,24 @@ export function addHingeLatch(pair,frame,boxes,pos,s,reverse,axisX,hold){
    .lineTo([t,z2]).lineTo([t+z2-to,to]).lineTo([-depth,to]).close()
    .sketchOnPlane(yz).extrude(x2-x1).translate([x2,0,0]));
  }
- const left=-edge-armWidth,right=-edge-.08;
- const anchor=symmetric?symmetricPad(left,right,anchorAt-.4,anchorAt+1,springOutside):pad(left,right,root-1,root+.4,springOutside);
+ const left=-edge-(centralStem?Math.min(16.4,depth-2):armWidth),right=-edge-.08;
+ const stemHalf=Math.min(width,Math.max(6.8,Math.min(11,width*.42)))/2;
+ function makeAnchor(){
+  if(!local)return symmetric?symmetricPad(left,right,anchorAt-.4,anchorAt+1,springOutside):pad(left,right,root-1,root+.4,springOutside);
+  if(centralStem){
+   // Round the inside of the cantilever root without flaring the foot
+   // sideways. Leave the working part of the arm at the chosen thickness.
+   const foot=left+3,r=.8,k=r*(1-Math.SQRT1_2),bottom=front+wallDepth(-stemHalf,stemHalf);
+   const inner=front-inside;
+   return hold(R.draw([left,bottom]).lineTo([foot,bottom]).lineTo([foot,inner+r])
+    .threePointsArcTo([foot+r,inner],[foot+k,inner+k])
+    .lineTo([foot+r,inner-.4]).lineTo([left,inner-.4]).close()
+    .sketchOnPlane('XY',-stemHalf).extrude(stemHalf*2));
+  }
+  if(symmetric)return wallPad(left,right,anchorAt-1.15,anchorAt+1.45,springOutside,true);
+  return wallPad(left,right,root-1.5,root+1.1,springOutside);
+ }
+ const anchor=makeAnchor();
  const nose=lift-overlap,toothDepth=inside-nose;
  const xy=(points,start,end)=>{
   let path=R.draw([points[0][0],front-points[0][1]]);
@@ -109,14 +148,22 @@ export function addHingeLatch(pair,frame,boxes,pos,s,reverse,axisX,hold){
  // into the flexible stem on its outer face.
  const end=tip+tabLength;
  const back=legacy?[]:[[hook,outside],[right,springOutside]];
+ const extent=centralStem?width/2:anchorAt+.25;
  const blank=xy([[left,inside],[hook,inside],[tip,nose],[tip+land,nose],
   [tip+land+1.1,inside],[end,inside],[end,outside-.3],[end-.3,outside],...back,[left,springOutside]],
-  symmetric?-anchorAt-.25:root-.25,symmetric?anchorAt+.25:span);
- // Clip only the outer 45° shoulders of the symmetric tab. Its backing
- // and inward-facing tooth remain continuous through the centre.
+  symmetric?-extent:root-.25,symmetric?extent:span);
+ // Shape the shoulders without splitting the backing or retaining tooth.
  const armStart=span-3-(end-right);
  let path;
- if(symmetric){
+ if(centralStem){
+  // Flare into the single thick back plate while keeping the whole
+  // retaining edge straight. The root stays narrower than the tooth.
+  const shoulder=Math.min(4,(width/2-stemHalf)*.9);
+  path=R.draw([left-.2,-stemHalf]).lineTo([right-1.5-shoulder,-stemHalf])
+   .lineTo([right-1.5,-width/2-.2]).lineTo([end+.2,-width/2-.2])
+   .lineTo([end+.2,width/2+.2]).lineTo([right-1.5,width/2+.2])
+   .lineTo([right-1.5-shoulder,stemHalf]).lineTo([left-.2,stemHalf]);
+ }else if(symmetric){
   const run=end-right+width/2;
   const wing=[[end+.3,centre+width/2-.3],[right,centre+run],[right,anchorAt+.5]];
   let middle=[];
@@ -133,12 +180,13 @@ export function addHingeLatch(pair,frame,boxes,pos,s,reverse,axisX,hold){
  }
  const mask=hold(path.close().sketchOnPlane(xz).extrude(outside+1));
  const arm=hold(blank.intersect(mask));
- const stop=symmetric?symmetricPad(edge+.05,edge+keeperWidth,centre-width/2-.05,centre+width/2+.05,lift):
-  pad(edge+.05,edge+keeperWidth,span-3.3,span-.2,lift);
- // Chamfer only the projecting bead. The mounting wedge must extend
- // all the way back to the wall, including at a receding corner.
+ const keeperCenter=symmetric?0:span-1.5,keeperHalf=width/2+s.axial+.05;
+ const stop=local?wallPad(edge+.05,edge+keeperWidth,keeperCenter-keeperHalf,keeperCenter+keeperHalf,lift):
+  symmetric?symmetricPad(edge+.05,edge+keeperWidth,centre-width/2-.05,centre+width/2+.05,lift):
+   pad(edge+.05,edge+keeperWidth,span-3.3,span-.2,lift);
+ // Chamfer only the projecting bead, keeping full contact at the wall.
  const keeperMask=xy([[edge,front],[edge,lift-.7],[edge+.75,lift],[edge+keeperWidth-.35,lift],
-  [edge+keeperWidth,lift-.4],[edge+keeperWidth,front]],-half-.1,(symmetric?half:span)+.1);
+  [edge+keeperWidth,lift-.4],[edge+keeperWidth,front]],-half-.1,(symmetric||local?half:span)+.1);
  const bead=hold(stop.intersect(keeperMask));
  const place=part=>{
   if(flip)part=hold(part.clone().mirror('YZ'));
@@ -147,10 +195,11 @@ export function addHingeLatch(pair,frame,boxes,pos,s,reverse,axisX,hold){
  };
  const hookIndex=flip?1:0;
  const ends=(part,both)=>both?[part,hold(part.clone().mirror('XY'))]:[part];
- const shapes=pair.map((part,i)=>hold(fuseSolids([part,...(i===hookIndex?[...ends(anchor,symmetric),arm]:ends(bead,oldPair)).map(place)])));
+ const shapes=pair.map((part,i)=>hold(fuseSolids([part,...(i===hookIndex?[...ends(anchor,symmetric&&!centralStem),arm]:ends(bead,oldPair)).map(place)])));
  const positions=oldPair?[-centre,centre]:[symmetric?0:span-1.5];
  const points=positions.map(z=>[flip?-tip:tip,front-outside,mid-frame.center+sign*z]);
  const point=oldPair?[(flip?-1:1)*(left+right)/2,front-springOutside,mid-frame.center]:points[0];
  return {shapes,info:{mode:s.latchMode,count:points.length,...(oldPair?{spacing}:{width}),points,point,
+  ...(local?{mounting:'wall',spring:centralStem?'central':'transverse',keeperWidth:2*keeperHalf}:{}),
   hookIndex,overlap,armThickness,flexThickness,tipLength:tabLength,toothDepth,reach:outside,release:.46+inward+g}};
 }

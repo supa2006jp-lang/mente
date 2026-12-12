@@ -244,7 +244,9 @@ for(const bedEnd of ['positive','negative']){
   assert.ok(info.onBed&&info.cover&&info.poseGap>.2);
   assert.equal(!!info.latch,bedEnd==='positive');
   const meshes=items.map(i=>i.shape.mesh({tolerance:.04,angularTolerance:.15}));
-  assert.equal(measureHingePrint(meshes).floating,0,'no isolated first bead layer at '+bedEnd);
+  const report=measureHingePrint(meshes);
+  assert.equal(report.parts[1].floating,0);
+  assert.equal(report.parts[0].floating,info.latch?1:0,'only the unsupported latch may start off the bed at '+bedEnd);
  }finally{items.forEach(i=>i.shape.delete());pair.forEach(o=>o.delete());}
 }
 testPair('circular snap-on lid',[R.makeCylinder(18,16),R.makeCylinder(18,7,[0,0,16])],{...covered,azimuth:35});
@@ -353,6 +355,7 @@ for(const [pair,bedEnd,extensionMode,mount='side',reverse=false] of [
  const inputs=new Map([['a',a],['b',b]]),base=makeOffsetHinge(inputs,op);
  const {items,info}=makeOffsetHinge(inputs,{...op,latch:true});
  assert.equal(info.latch.mode,'single');assert.equal(info.latch.count,1);
+ assert.equal(info.latch.mounting,'wall');
  assert.equal(info.latch.hookIndex,reverse?1:0);
  const [fixed,moving]=[items[info.latch.hookIndex].shape,items[1-info.latch.hookIndex].shape];
  const {point,outward,release}=info.latch;
@@ -378,7 +381,18 @@ for(const [pair,bedEnd,extensionMode,mount='side',reverse=false] of [
    }
   }
   assert.ok(Math.abs(info.capacity-base.info.capacity)<1e-4,'lock is outside the storage space');
-  for(const [i,item] of items.entries())assert.ok(R.measureVolume(item.shape)>R.measureVolume(base.items[i].shape));
+  for(const [i,item] of items.entries()){
+   const old=base.items[i].shape;
+   assert.ok(R.measureVolume(item.shape)>R.measureVolume(old));
+   if(mount==='side'){
+    const added=item.shape.cut(old),bounds=added.boundingBox;
+    try{
+     const [lo,hi]=bounds.bounds;
+     assert.ok(lo[2]>1,'single latch stays off the bed');
+     assert.ok(hi[2]-lo[2]<(i===0?15.2:3.8),'only the spring and local keeper remain');
+    }finally{bounds.delete();added.delete();}
+   }
+  }
   assert.ok(R.measureDistanceBetween(fixed,moving)>info.minGap-.002,'no welding at rest');
   let catches=false;
   for(const angle of [1,1.5,2,2.5,3,4,5,8,12,20,45,90,180]){
@@ -406,10 +420,28 @@ for(const [make,extensionMode,bedEnd,latchWidth,width] of [
  const [fixed,moving]=items.map(item=>item.shape),l=info.latch;
  try{
   assert.equal(info.extensionMode,extensionMode);assert.equal(l.count,1);
+  assert.equal(l.mounting,'wall');
+  assert.equal(l.spring,make===disks?'transverse':'central');
+  assert.ok(Math.abs(l.keeperWidth-l.width-2*info.axialClearance-.1)<1e-6);
   assert.equal(l.mode,'symmetric');assert.deepEqual(l.points,[l.point]);
   assert.ok(Math.abs(l.point[2]-width/2)<.001);
   assert.equal(l.width,latchWidth||width-26);
   assert.ok(R.measureDistanceBetween(fixed,moving)>.30/Math.SQRT2-.002);
+  // Measure the added material, not the bounding box of the whole case.
+  // Neither the spring nor the keeper may acquire extensions to the bed.
+  const plain=makeOffsetHinge(new Map([['a',a],['b',b]]),{...spec,latch:false});
+  try{
+   assert.ok(Math.abs(plain.info.capacity-info.capacity)<1e-5);
+   for(const [i,part] of [fixed,moving].entries()){
+    const extra=part.cut(plain.items[i].shape),box=extra.boundingBox;
+    try{
+     const [lo,hi]=box.bounds;
+     assert.ok(lo[2]>1&&hi[2]<width-1,'both side edges remain clear');
+     const span=hi[2]-lo[2];
+     if(i===1||l.spring==='central')assert.ok(Math.abs(span-(i?l.keeperWidth:l.width))<.001,'no skirt past the working width');
+    }finally{box.delete();extra.delete();}
+   }
+  }finally{plain.items.forEach(o=>o.shape.delete());}
   const [cx,cy,cz]=l.point,dir=-Math.sign(info.axis[2]);
   const length=l.width-.1;
   for(const [part,dx,offset] of [[fixed,.25,-4.45],[fixed,1.7,-2],[moving,-2.5,-4.1]]){
@@ -527,6 +559,22 @@ const baseSpec={type:'offsetHinge',id:'hinge',target:'a',other:'b'};
  assert.equal(saved.analysis.offsetHinge.axialClearance,.32);
  assert.equal(saved.analysis.offsetHinge.printAngle,90);
  assert.deepEqual(saved.analysis.offsetHinge.latch,initial.analysis.offsetHinge.latch);
+}
+// Existing bed-based locks retain their original topology on replay. An
+// explicit edit drops the legacy flag and builds the compact wall mount.
+{
+ const bodies=[{...ca,x:0,width:40,depth:30},{...cb,x:0,width:40,depth:7,z:30}];
+ const spec={...baseSpec,...wideLock,latchWidth:12,axialClearance:.3};
+ const before=runOperation(bodies,{...spec,legacyLatchBase:true});
+ const history=[...bodies,{kind:'cadop',id:spec.id,name:'old base',spec,...before}];
+ const same=runOperation(history,{type:'replay',before:history,start:2,forceFull:true}).features.at(-1);
+ assert.equal(same.spec.legacyLatchBase,true);
+ assert.deepEqual(same.outputs.map(o=>o.vertices),before.outputs.map(o=>o.vertices));
+ const after=runOperation(bodies,spec);
+ assert.equal(after.analysis.offsetHinge.latch.mounting,'wall');
+ assert.deepEqual(after.analysis.offsetHinge.pivot,before.analysis.offsetHinge.pivot);
+ for(const key of ['toothDepth','flexThickness','armThickness','overlap','width'])
+  assert.equal(after.analysis.offsetHinge.latch[key],before.analysis.offsetHinge.latch[key]);
 }
 // An automatic rebuild keeps the old paired catches and shaft profile.
 // Reapplying the current workshop settings switches both to the new fit.

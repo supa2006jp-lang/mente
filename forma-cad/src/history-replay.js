@@ -116,6 +116,9 @@ export function* replayHistorySteps(before,proposed,start,run,remap,resolveParti
      // latchWidth explicitly, opting into the continuous centred tooth.
      if(spec.type==='offsetHinge'&&spec.latch){
       const latch=f.analysis?.offsetHinge?.latch;
+      // Preserve bed-facing ramps on rebuild. An explicit workshop edit
+      // creates wall-mounted roots without changing the hinge itself.
+      if(latch&&latch.mounting===undefined)spec.legacyLatchBase=true;
       if(spec.latchMode==='symmetric'&&spec.latchWidth===undefined&&latch?.count===2)spec.legacyTwinLatch=true;
       if(latch&&latch.toothDepth==null){
        if(latch.tipLength===4.05)spec.legacyLongTab=true;

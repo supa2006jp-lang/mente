@@ -174,7 +174,7 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
     ${field('latchWidth','爪の幅 (mm)　0＝自動',s.latchWidth,0,20000)}
     ${field('latchArmThickness','腕の厚み (mm)',s.latchArmThickness,1.2,2.4)}
    </div>
-   <small data-role="latch-help" hidden><span data-role="latch-size"></span><span data-role="latch-release"></span>開閉表示は爪のたわみを含みません。</small>
+   <small data-role="latch-help" hidden><span data-role="latch-size"></span><span data-role="latch-release"></span>開閉表示は爪のたわみを含みません。爪と受けは外壁に直接取り付けます。印刷時は爪の下にサポートが必要な場合があります。</small>
    <details><summary>軸径・肉厚・取付位置</summary><div class="workshop-fields">
     ${field('pinDiameter','軸の根元径 (mm)',s.pinDiameter,2.2,12)}
     ${field('wall','軸受けの肉厚 (mm)',s.wall,.9,6)}
@@ -277,7 +277,9 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
   $('latchArmThickness').disabled=!lock;
   role('latch-size').textContent='';
   const upgrade=centred&&editing?.analysis?.offsetHinge?.latch?.count===2;
+  const oldBase=editing?.analysis?.offsetHinge?.latch;
   role('latch-release').textContent=(upgrade?'「変更を適用」で2つの爪を1つにまとめます。':'')+
+   (oldBase&&!oldBase.mounting?'「変更を適用」で基準面まで延びる爪の土台を取り除きます。':'')+
    (centred?'幅広の爪の中央を外に引いてふたを開けます。':'爪を外に引いてふたを開けます。');
   $('bodyWall').disabled=$('bodyWall').parentElement.hidden=mode==='keep'||cover;
   role('wall-help').textContent=mode==='keep'?'本体の中空加工を省きます。':'接触面を開け、閉じたときに1つの収納空間になるように外周に壁を残します。';
@@ -289,7 +291,8 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
    (info.foundation==='side'?' 接地側の差し込み部は45°で立ち上げます。':''):'';
   action('latch-view').hidden=!info.latch;
   const width=info.latch?.mode==='symmetric'?`爪の上端幅 ${+info.latch.width.toFixed(2)} mm。`:'';
-  role('latch-size').textContent=info.latch?width+`ふた側への突き出し ${info.latch.toothDepth.toFixed(2)} mm・背板厚 ${+info.latch.armThickness.toFixed(2)} mm。`:'';
+  const spring=info.latch?.spring==='central'?'中央の腕で支えます。':'';
+  role('latch-size').textContent=info.latch?width+`ふた側への突き出し ${info.latch.toothDepth.toFixed(2)} mm・背板厚 ${+info.latch.armThickness.toFixed(2)} mm。`+spring:'';
   panel.hidden=!report;
   if(!report)return;
   const names={negative:'横倒し −',positive:'横倒し ＋',flat:'平置き'};
