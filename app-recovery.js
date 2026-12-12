@@ -205,6 +205,43 @@
         return { name, handle, file, hash: file.size ? await digest(file) : null };
     }
 
+    // Only compare against the hashes recorded after a successful readback.
+    // An inspection must never create a missing file or adopt an external change.
+    async function inspectBackupPair(target, requestRead = false) {
+        const { dir } = target;
+        const both = state => ({ latest: state, previous: state });
+        const failure = error => {
+            if (error?.name === 'NotAllowedError' || error?.name === 'SecurityError') return 'permission';
+            if (error?.name === 'NotFoundError') return 'missing';
+            return 'unreadable';
+        };
+        const inspect = async (name, expected) => {
+            try {
+                const slot = await readSlot(dir, name);
+                if (!slot.handle) return !expected && name === 'previous.json' ? 'uncreated' : 'missing';
+                if (!slot.hash) return 'empty';
+                if (!expected) return 'unknown';
+                return slot.hash === expected ? 'ok' : 'different';
+            } catch (error) { return failure(error); }
+        };
+        const read = async () => {
+            // Read in sequence so two large media backups don't occupy memory together.
+            const latest = await inspect('latest.json', target.hash);
+            const previous = await inspect('previous.json', target.previousHash);
+            return { latest, previous };
+        };
+        try {
+            const mode = { mode: 'read' };
+            const permission = requestRead && dir.requestPermission
+                ? await dir.requestPermission(mode) : await dir.queryPermission?.(mode);
+            if (permission !== 'granted') return both('permission');
+            // Never observe the intermediate state while a different tab rotates the pair.
+            return navigator.locks?.request
+                ? await navigator.locks.request('maintenance-latest-json-pair', { mode: 'shared' }, read)
+                : await read();
+        } catch (error) { return both(failure(error)); }
+    }
+
     async function checkSlot(slot) {
         const file = await slot.handle.getFile();
         const current = file.size ? await digest(file) : null;
@@ -365,7 +402,9 @@
                 } catch (_) { warning = `一時退避した ${reserve.name} は残しています。`; }
             }
             const stored = unchanged ? current : summary;
-            const savedTarget = { dir, hash, latestAt: stored.savedAt, previousHash: previous.hash, previousAt };
+            // An identical re-export confirms the new revision without rotating either file.
+            const savedTarget = { dir, hash, latestAt: stored.savedAt, previousHash: previous.hash, previousAt,
+                coveredAt: summary.savedAt, coveredSequence: summary.saveSequence };
             if (!working) {
                 try {
                     await store.runMediaWriteTransaction(os => os.put(savedTarget, LATEST_DIRECTORY_KEY),
@@ -698,6 +737,7 @@
                         app._lastLatestJsonExport = null;
                         app._lastLatestJsonVerified = null;
                         app._pairWarning = '';
+                        app.markBackupFilesVerified(result.file.target);
                         app._generationSchedule = null;
                         app._generationWarning = '';
                         app._saveStatusAlternateCandidate = null;
@@ -830,7 +870,7 @@
                 if (event.detail?.status === 'saved') scheduleGeneration(app);
             });
         },
-        setupPanel, parseBackup, assertExportable, checkRevision, verifyCurrentSource, saveBackupPair, readLatestTarget,
+        setupPanel, parseBackup, assertExportable, checkRevision, verifyCurrentSource, saveBackupPair, readLatestTarget, inspectBackupPair,
         createGeneration, restoreSeparateDatabase, restoreWorkingFile
     };
 })();

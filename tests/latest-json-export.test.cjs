@@ -103,6 +103,108 @@ async function two() {
     return h;
 }
 
+const states = app => ['latest', 'previous'].map(key=>app.getBackupFileStatus()[key].state);
+
+test('checking an existing pair only reads it and reports loss, empty and mismatched files independently', async () => {
+    const h = await two();
+    const {app,dir}=h;
+    const target=app._latestJsonTarget;
+    const read = dir.getFileHandle.bind(dir);
+    const reads=[];
+    dir.getFileHandle = async (name, opts) => {
+        reads.push([name, !!opts?.create]);
+        return read(name, opts);
+    };
+    const names=[latest,previous], data=names.map(name=>dir.files.get(name));
+    const writes=dir.writes.length;
+    const evidence=JSON.stringify(app._lastLatestJsonVerified);
+    for (const [name,bad,expected] of [[latest,null,'missing'], [latest,'','empty'], [previous,'{','different'],
+        [latest,data[1],'different'],[previous,null,'missing']]) {
+        if (bad===null) dir.files.delete(name);
+        else dir.files.set(name,bad);
+        await app.refreshBackupFiles();
+        const state=app.getBackupFileStatus();
+        assert.equal(state[name.split('.')[0]].state,expected);
+        assert.equal(state[name===previous?'latest':'previous'].state,'ok');
+        assert.equal(app.getLatestJsonVerificationState().needsAction,true);
+        assert.equal(dir.files.get(name),bad===null?undefined:bad);
+        assert.equal(app._latestJsonTarget,target);
+        assert.equal(JSON.stringify(app._lastLatestJsonVerified),evidence);
+        dir.files.set(name,data[names.indexOf(name)]);
+    }
+    await app.refreshBackupFiles();
+    assert.deepEqual(states(app),['ok','ok']);
+    assert.ok(reads.length && reads.every(([,create])=>!create));
+    assert.equal(dir.writes.length,writes);
+    assert.equal(dir.requests,0);
+    assert.equal(h.pickers.length,1);
+});
+
+test('first export needs no previous copy and identical output covers the newer save without rotation', async () => {
+    const h=harness();
+    await h.export();
+    const first=h.dir.files.get(latest);
+    await h.app.refreshBackupFiles();
+    assert.deepEqual(states(h.app),['ok','uncreated']);
+    h.store.data.settings.saveSequence=4;
+    h.change('one',2);
+    assert.deepEqual(states(h.app),['pending','uncreated']);
+    await h.export();
+    await h.app.refreshBackupFiles();
+    assert.deepEqual(states(h.app),['ok','uncreated']);
+    assert.equal(h.dir.files.get(latest),first);
+    assert.equal(h.dir.files.has(previous),false);
+    h.dir.files.set(previous,first);
+    await h.app.refreshBackupFiles();
+    assert.deepEqual(states(h.app),['ok','unknown']);
+});
+
+test('the saved v81 folder is read-only until a user action grants read permission', async () => {
+    const h=await two();
+    const {coveredAt,coveredSequence,...legacy}=h.persisted;
+    const next=harness({dir:h.dir,persisted:legacy});
+    const {app,dir}=next;
+    next.change('two',2);
+    app._latestJsonTarget=legacy;
+    app._lastLatestJsonExport=h.app._lastLatestJsonExport;
+    app._lastLatestJsonVerified=h.app._lastLatestJsonVerified;
+    assert.deepEqual(states(app),['unlinked','unlinked']);
+    const permissions=[];
+    dir.queryPermission=async mode=>{permissions.push(mode.mode);return 'prompt';};
+    dir.requestPermission=async mode=>{permissions.push(mode.mode);dir.requests++;return 'granted';};
+    await app.refreshBackupFiles();
+    assert.deepEqual(states(app),['permission','permission']);
+    assert.equal(dir.requests,0);
+    await app.refreshBackupFiles(true);
+    assert.equal(dir.requests,1);
+    assert.deepEqual(permissions,['read','read']);
+    assert.deepEqual(states(app),['ok','ok']);
+    next.change('three',3);
+    assert.deepEqual(states(app),['pending','ok']);
+    dir.queryPermission=async()=>{throw Object.assign(Error('Offline'),{name:'NotReadableError'});};
+    await app.refreshBackupFiles();
+    assert.deepEqual(states(app),['unreadable','unreadable']);
+    assert.deepEqual(next.pickers,[]);
+});
+
+test('a slow check cannot overwrite the result for a newly selected backup folder',async()=>{
+    const h=await two();
+    const old=h.dir;
+    let finish;
+    old.queryPermission=()=>new Promise(resolve=>{finish=resolve;});
+    const first=h.app.refreshBackupFiles();
+    assert.equal(h.app.refreshBackupFiles(),first);
+    h.dir=folder();
+    h.app.changeLatestJsonSaveTarget();
+    await h.export();
+    assert.deepEqual(h.alerts,[]);
+    assert.deepEqual(states(h.app),['ok','uncreated']);
+    finish('denied');
+    await first;
+    assert.deepEqual(states(h.app),['ok','uncreated']);
+    assert.equal(h.app.getBackupTarget().dir,h.dir);
+});
+
 test('first complete export selects a folder and verifies latest without inventing an older copy', async () => {
     const h=harness();await h.export();
     assert.deepEqual(h.alerts,[]);

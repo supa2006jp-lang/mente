@@ -337,11 +337,15 @@ class MaintenanceApp {
         this._saveFailureHistory = this.loadSaveFailureHistory();
         this._persistentStorageState = 'checking';
         this._generationLoading = !!store.db;
+        this._backupTargetLoading = !!store.db && !store.recoveryFile;
         this._saveStatusState = store.startupSaveSafe === false && !store.recoveryFile ? 'unverified' : 'saved';
         this.updateSaveStatus(this._saveStatusState);
         window.addEventListener('maintenance-save-status', (event) => {
             const detail = event.detail || {};
             if (detail.status === 'error') this.recordSaveFailure(detail);
+            if (detail.status === 'saved' && store.recoveryFile?.target) {
+                this.markBackupFilesVerified(store.recoveryFile.target);
+            }
             this.updateSaveStatus(detail.status || 'saved', detail);
             if (detail.status === 'saved' || detail.status === 'error') this.refreshBrowserCapacity();
         });
@@ -369,9 +373,13 @@ class MaintenanceApp {
         setTimeout(() => this.refreshSaveStatusAlternateCandidate(), 0);
         this.refreshPersistentStorageStatus();
         this.refreshBrowserCapacity();
-        document.addEventListener('visibilitychange', () => {
-            if (document.visibilityState === 'visible') this.refreshBrowserCapacity();
-        });
+        const onReturn = () => {
+            if (document.visibilityState !== 'visible') return;
+            this.refreshBrowserCapacity();
+            this.refreshBackupFiles?.();
+        };
+        document.addEventListener('visibilitychange', onReturn);
+        window.addEventListener('focus', onReturn);
     }
 
     loadSaveFailureHistory() {
@@ -574,6 +582,63 @@ class MaintenanceApp {
         this.refreshStorageOverview();
     }
 
+    getBackupTarget() {
+        return store.recoveryFile ? store.recoveryFile.target : this._latestJsonTarget;
+    }
+
+    markBackupFilesVerified(target) {
+        // saveBackupPair has already read both files back. Keep this evidence in this tab only.
+        this._backupFileCheck = { target, latest: 'ok', previous: target.previousHash ? 'ok' : 'uncreated',
+            checkedAt: new Date().toISOString() };
+        this._backupTargetError = '';
+    }
+
+    getBackupFileStatus() {
+        const target = this.getBackupTarget();
+        const last = !store.recoveryFile && this._lastLatestJsonExport?.kind === 'file' ? this._lastLatestJsonExport : null;
+        const checked = target && this._backupFileCheck?.target === target ? this._backupFileCheck : null;
+        const busy = !!(target && this._backupCheckInProgress?.target === target);
+        const waiting = this._backupTargetLoading || busy ? 'checking' : 'unlinked';
+        let latest = checked?.latest || (target || last || this._backupTargetError ? waiting : 'none');
+        let previous = checked?.previous || (target || last?.paired ? waiting : 'uncreated');
+        if (store.recoveryFile && this._saveStatusState === 'error') latest = 'writeFailed';
+        if (latest === 'ok' && !store.recoveryFile) {
+            // A successful identical export can cover a later revision than the date in the JSON.
+            const covered = target.coveredAt || target.latestAt || last?.latestAt;
+            const body = store.lastSuccessfulSaveAt || store.data?.settings?.lastSuccessfulSaveAt;
+            const seq = store.data?.settings?.saveSequence || 0;
+            const delta = Date.parse(body || '') - Date.parse(covered || '');
+            if (delta > 0 || (target.coveredSequence != null && seq > target.coveredSequence)) latest = 'pending';
+            else if (delta < 0 || !Number.isFinite(delta)
+                || (target.coveredSequence != null && seq < target.coveredSequence)) latest = 'uncertain';
+        }
+        const states = {
+            ok: ['正常', 'ok', '保存時の内容と一致'],
+            pending: ['更新待ち', 'pending', '本体に新しい保存があります。全部署の完全バックアップを出力してください。'],
+            missing: ['復旧注意', 'bad', '保存先に見つかりません。別の正常なコピーを確保してください。'],
+            empty: ['復旧注意', 'bad', 'ファイルが空です。別の正常なコピーを確保してください。'],
+            different: ['復旧注意', 'bad', '保存時の内容と一致しません。外部での変更や破損を確認してください。'],
+            permission: ['要確認', 'warn', 'フォルダーの読み取り許可が必要です。'],
+            unreadable: ['要確認', 'warn', '読み取れません。保存先の接続を確認してください。'],
+            unknown: ['要確認', 'warn', '照合記録のないファイルがあります。手動で検証してください。'],
+            uncertain: ['要確認', 'warn', '本体と保存時点を比較できません。内容を確認してください。'],
+            unlinked: ['要確認', 'warn', '保存先を開けません。ファイルを選んで検証してください。'],
+            writeFailed: ['要確認', 'bad', '作業用ファイルの保存に失敗しました。'],
+            checking: ['確認中', 'idle', '保存先を確認しています。'],
+            none: ['未出力', 'idle', 'フォルダーへの保存記録なし'],
+            uncreated: ['未作成', 'idle', '内容が変わった次の出力時に作成']
+        };
+        const describe = (state, at) => {
+            const [label, level, note] = states[state];
+            return { state, label, level, note, at };
+        };
+        return {
+            latest: describe(latest, target?.latestAt || last?.latestAt),
+            previous: describe(previous, target ? target.previousAt : last?.previousAt),
+            checkedAt: checked?.checkedAt, busy, target
+        };
+    }
+
     getStorageOverview() {
         const file = store.recoveryFile;
         const locked = !!store.storageLock;
@@ -590,14 +655,7 @@ class MaintenanceApp {
         };
         const state = this._saveStatusState;
         const save = { unverified:'未確認', dirty:'未保存', saving:'保存中', error:'失敗' }[state];
-        const last = !file && this._lastLatestJsonExport?.kind === 'file' ? this._lastLatestJsonExport : null;
-        const pair = file ? file.target : this._latestJsonTarget;
-        const hasLatest = !!(pair?.hash || last);
-        const latest = pair?.latestAt ?? last?.latestAt ?? (last && this._lastLatestJsonVerified?.savedAt);
-        const hasPrevious = pair ? !!pair.previousHash : !!last?.paired;
-        const previous = pair?.previousAt || last?.previousAt;
-        const pairWarning = !!this._pairWarning || (file && state === 'error');
-        const outdated = hasLatest && !file && this.getLatestJsonVerificationState().needsAction;
+        const files = this.getBackupFileStatus();
         const schedule = !file && this._generationSchedule;
         const count = schedule?.entries?.length || 0;
         const generation = file ? '停止中' : this._generationWarning ? '要確認'
@@ -610,7 +668,7 @@ class MaintenanceApp {
         const bytes = n => n < 1024 ** 3 ? `${Math.floor(n / 1024 ** 2)} MB` : `${(n / 1024 ** 3).toFixed(1)} GB`;
         const time = v => this.formatSaveStatusTime(v);
         const rows = [];
-        const add = (id, label, value, detail, level) => rows.push({ id, label, value, detail, level });
+        const add = (id, label, value, detail, level, note = '') => rows.push({ id, label, value, detail, level, note });
         const link = locked ? '切断' : file ? '復旧中' : !normal ? '未接続' : backend === 'localStorage' ? '代替'
             : store.checkpointWarning ? '要確認' : '正常';
         add('db', '接続', link, `${link} ・ ${backend}`, locked ? 'bad' : link === '正常' ? 'ok' : 'warn');
@@ -619,12 +677,12 @@ class MaintenanceApp {
         add('quota', '容量', available, space
             ? `ブラウザーの空き 約${bytes(space.free)} / ${bytes(space.quota)}${low ? ' ・ 残りわずか' : ''}`
             : `ブラウザーの空き ${available}`, !space ? 'idle' : ratio <= 0.03 ? 'bad' : low ? 'warn' : 'ok');
-        add('latest', '最新', pairWarning ? '要確認' : hasLatest ? shortTime(latest) : '未出力',
-            `latest.json ・ ${hasLatest ? time(latest) : '保存記録なし'}`,
-            pairWarning ? 'bad' : !hasLatest ? 'idle' : outdated || !latest ? 'warn' : 'ok');
-        add('previous', '前回', pairWarning ? '要確認' : hasPrevious ? shortTime(previous) : '未作成',
-            `previous.json ・ ${hasPrevious ? time(previous) : '未作成'}`,
-            pairWarning ? 'bad' : hasPrevious && previous ? 'ok' : 'idle');
+        for (const [id, label] of [['latest', '最新'], ['previous', '前回']]) {
+            const item = files[id];
+            const at = item.at ? ` ・ ${time(item.at)}` : '';
+            add(id, label, item.state === 'ok' && item.at ? shortTime(item.at) : item.label,
+                `${id}.json ・ ${item.label}${at}`, item.level, item.note);
+        }
         add('versions', '世代', generation, schedule
             ? `保存記録 ${count} / ${schedule.keep}世代 ・ ${time(schedule.entries[0]?.at)}` : generation,
             this._generationWarning ? 'warn' : count ? 'ok' : 'idle');
@@ -647,21 +705,43 @@ class MaintenanceApp {
                 label.textContent = row.label;
                 const value = document.createElement('strong');
                 value.textContent = target === panel ? row.detail : row.value;
+                if (row.note && target === panel && row.level !== 'ok') {
+                    const hint = document.createElement('small');
+                    hint.className = 'backup-check-hint';
+                    hint.textContent = row.note;
+                    value.appendChild(hint);
+                }
+                if (row.note && target === header && row.level === 'ok' && row.value !== '正常') {
+                    const badge = document.createElement('small');
+                    badge.className = 'backup-check-ok';
+                    badge.textContent = '正常';
+                    label.appendChild(badge);
+                }
                 cell.append(label, value);
-                cell.title = row.detail;
+                cell.title = [row.detail, row.note].filter(Boolean).join('\n');
                 return cell;
             });
             target.replaceChildren(...cells);
         }
         if (header) {
-            const description = rows.map(row => row.label + ' ' + row.detail).join(' / ');
+            const description = rows.map(row => [row.label, row.detail, row.note].filter(Boolean).join(' ')).join(' / ');
             header.setAttribute('aria-label', '保存状態の詳細を表示　' + description);
             header.title = description + (this._saveStatusHint ? '\n' + this._saveStatusHint : '');
         }
     }
 
     getLatestJsonVerificationState() {
+        const files = this.getBackupFileStatus();
+        const issues = ['latest', 'previous'].filter(key => ['bad', 'warn', 'pending'].includes(files[key].level));
+        if (issues.length) return { needsAction: true,
+            text: issues.map(key => `${key}.json ${files[key].label}`).join(' ・ ') };
+        if (files.latest.state === 'checking') return { needsAction: false, text: '保存先を確認しています。' };
+        if (this._pairWarning) return { needsAction: true, text: '前回の二重保存を確認してください。' };
         const verifiedAt = Date.parse(this._lastLatestJsonVerified?.at || '');
+        // Readback can succeed even if localStorage was full when the export finished.
+        if (files.latest.state === 'ok' && (!verifiedAt || store.recoveryFile)) {
+            return { needsAction: false, text: `${this.formatSaveStatusTime(files.checkedAt)}に保存先の実ファイルを照合済み` };
+        }
         if (!verifiedAt) return { needsAction: true, text: 'バックアップ実ファイルは未検証' };
         const exportAt = Date.parse(this._lastLatestJsonExport?.at || '');
         if (exportAt > verifiedAt) return { needsAction: true, text: this._lastLatestJsonExport?.filename
@@ -747,6 +827,7 @@ class MaintenanceApp {
         if (!panel.hidden) {
             this.renderSaveStatusDiagnostics();
             this.refreshBrowserCapacity();
+            this.refreshBackupFiles?.();
         }
     }
 
@@ -774,8 +855,28 @@ class MaintenanceApp {
         this.refreshStorageOverview();
         const note = document.createElement('p');
         note.className = 'save-overview-caption';
-        note.textContent = '最新・前回はファイル内の保存日時です。容量はブラウザーの推定値です。Cドライブの空きはWindowsで確認してください。';
+        note.textContent = '最新・前回の日時は出力時に記録した保存日時です。容量はブラウザーの推定値です。Cドライブの空きはWindowsで確認してください。';
         panel.appendChild(note);
+        const files = this.getBackupFileStatus();
+        if (files.target?.dir) {
+            const button = document.createElement('button');
+            const permission = files.latest.state === 'permission' || files.previous.state === 'permission';
+            button.type = 'button';
+            button.id = 'check-backup-files';
+            button.className = 'secondary-btn app-save-backup-verify';
+            button.textContent = permission ? '読み取りを許可して再確認' : '保存先の2ファイルを再確認';
+            button.addEventListener('click', () => {
+                if (!this.refreshBackupFiles(permission)) return;
+                button.disabled = true;
+                button.textContent = '実ファイルを確認中…';
+            });
+            const checked = files.checkedAt ? new Date(files.checkedAt).toLocaleString('ja-JP', {
+                month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit'
+            }) : '確認中';
+            add('保存先の確認', (files.target.dir.name || '保存先フォルダー') + ' ・ ' + checked);
+            panel.appendChild(button);
+        }
+        if (this._backupTargetError) add('保存先の確認', this._backupTargetError);
         if (this._pairWarning && !store.recoveryFile) add('二重保存を確認', this._pairWarning);
         if (store.checkpointWarning) add('比較基準の保存', store.checkpointWarning);
         if (this._saveStatusError) add('保存エラー', this._saveStatusError.message);
@@ -823,7 +924,7 @@ class MaintenanceApp {
         if (this._lastLatestJsonExport?.kind === 'file' && this._lastLatestJsonExport.paired !== undefined) {
             const backup = this._lastLatestJsonExport;
             add('previous.json', backup.paired
-                ? '前回分を照合済み' + (backup.previousAt ? ' ・ ' + this.formatSaveStatusTime(backup.previousAt) : '')
+                ? '出力時に前回分を照合済み' + (backup.previousAt ? ' ・ ' + this.formatSaveStatusTime(backup.previousAt) : '')
                 : '次回の内容更新時に作成');
         }
         const backupVerification = this.getLatestJsonVerificationState();

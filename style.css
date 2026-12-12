@@ -7963,13 +7963,25 @@ button.history-inline-action:focus-visible {
     background: #9baec2;
 }
 .save-metric.is-ok::before { background: #08936d; }
-.save-metric.is-warn::before { background: #d78a04; }
+.save-metric.is-pending::before { background: #e9b307; }
+.save-metric.is-warn::before { background: #ea7513; }
 .save-metric.is-bad::before { background: #d64b43; }
 .save-metric strong { color: #1b324d; font-weight: 750; font-size: 12px; }
-.save-metric.is-warn strong { color: #935200; }
+.save-metric.is-pending strong { color: #795800; }
+.save-metric.is-warn strong { color: #a54805; }
 .save-metric.is-bad strong { color: #b3261e; }
 .save-metric.is-idle strong { color: #63778d; }
 #app-save-status .save-metric strong { margin-left: auto; }
+.backup-check-ok {
+    display: none;
+    margin-left: 4px;
+    font-size: 10px;
+    color: #067556;
+    white-space: nowrap;
+}
+@media (min-width: 1320px), (min-width: 380px) and (max-width: 940px) {
+    #app-save-status .backup-check-ok { display: inline; }
+}
 #save-overview-details {
     display: grid;
     gap: 7px;
@@ -7981,6 +7993,17 @@ button.history-inline-action:focus-visible {
 #save-overview-details .save-metric { font-size: 12px; align-items: baseline; gap: 8px; }
 #save-overview-details .save-metric > span { flex: 0 0 2.5em; }
 #save-overview-details .save-metric strong { flex: 1; text-align: right; overflow-wrap: anywhere; }
+#save-overview-details .save-metric[data-metric="latest"] strong,
+#save-overview-details .save-metric[data-metric="previous"] strong {
+    text-align: left;
+    line-height: 1.55;
+}
+#save-overview-details .backup-check-hint {
+    display: block;
+    font-size: 11px;
+    font-weight: 500;
+    color: #46576c;
+}
 .save-overview-caption { font-size: 11px; line-height: 1.65; color: #50627a; margin: 8px 0; white-space: normal; }
 @media (max-width: 1260px) {
     .top-header { padding-inline: 14px; }

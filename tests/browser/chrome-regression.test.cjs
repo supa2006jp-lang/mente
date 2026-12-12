@@ -399,6 +399,112 @@ test('storage v80: six current indicators, limited quota and unchanged content a
     assert.match(panel,/previous\.json/);
 });
 
+test('backup v82: verify real files on startup, focus and demand without modifying either copy', {timeout:90000}, async t => {
+    const h = await launchHarness();
+    t.after(() => h.close());
+    const {page} = h;
+    const inspect = () => page.evaluate(`[...document.querySelectorAll('#app-save-status [data-metric]')]
+        .filter(el => ['latest','previous'].includes(el.dataset.metric))
+        .map(el => [el.querySelector('strong').textContent,el.className,el.title])`);
+    const idle = () => page.waitFor('!!window.app?._backupFileCheck && !app._backupCheckInProgress', 'backup pair checked', 15000);
+    const startup = await page.evaluate(`(async () => {
+        window.alert = msg => { window.problem = msg; };
+        const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('pair-status',{create:true});
+        window.showDirectoryPicker = async () => dir;
+        store.activeData.machines = [{id:'a',name:'設備A'}];
+        await store.save();
+        await store.waitForSaveQueueIdle();
+        await app.exportOptimizedBackup();
+        if (window.problem) throw Error(window.problem);
+        return [app.getBackupFileStatus().latest.state,app.getBackupFileStatus().previous.state];
+    })()`);
+    assert.deepEqual(startup, ['ok','uncreated']);
+    await page.evaluate(`(async () => {
+        store.activeData.machines[0].name = '設備B';
+        await store.save();
+        await store.waitForSaveQueueIdle();
+    })()`);
+    const pending = await inspect();
+    assert.equal(pending[0][0], '更新待ち');
+    assert.match(pending[0][1],/is-pending/);
+    assert.equal(pending[1][0], '未作成');
+    await page.evaluate(`(async () => {
+        await app.exportOptimizedBackup();
+        if (window.problem) throw Error(window.problem);
+        const dir = app._latestJsonTarget.dir;
+        const read = async name => (await (await dir.getFileHandle(name)).getFile()).text();
+        sessionStorage.setItem('file-before',await read('latest.json'));
+        sessionStorage.setItem('old-before',await read('previous.json'));
+    })()`);
+    await reloadApp(page,'intact backup files');
+    await idle();
+    for (const [,css,title] of await inspect()) {
+        assert.match(css,/is-ok/);
+        assert.match(title,/正常/);
+    }
+    await page.evaluate(`(async () => {
+        const dir=app._latestJsonTarget.dir;
+        await dir.removeEntry('latest.json');
+        const writer=await (await dir.getFileHandle('previous.json')).createWritable();
+        await writer.write('broken');
+        await writer.close();
+    })()`);
+    await reloadApp(page,'moved and damaged backup files');
+    await idle();
+    const bad = await inspect();
+    assert.deepEqual(bad.map(cell=>cell[0]),['復旧注意','復旧注意']);
+    assert.match(bad[0][2],/見つかりません/);
+    assert.match(bad[1][2],/一致しません/);
+    assert.equal(await page.evaluate(`(async () => {
+        const dir=app._latestJsonTarget.dir;
+        const names=[];for await (const name of dir.keys()) names.push(name);
+        const content=await (await (await dir.getFileHandle('previous.json')).getFile()).text();
+        return names.join() === 'previous.json' && content === 'broken' && store.activeData.machines[0].name === '設備B';
+    })()`),true);
+    await page.evaluate(`document.getElementById('app-save-status').click()`);
+    await idle();
+    await page.evaluate(`(async () => {
+        const dir=app._latestJsonTarget.dir;
+        const write = async (name,value) => {
+            const w=await (await dir.getFileHandle(name,{create:true})).createWritable();
+            await w.write(value);
+            await w.close();
+        };
+        await write('latest.json',sessionStorage.getItem('file-before'));
+        document.getElementById('check-backup-files').click();
+    })()`);
+    await idle();
+    const fixed = await inspect();
+    assert.match(fixed[0][1],/is-ok/);
+    assert.equal(fixed[1][0],'復旧注意');
+    await page.evaluate(`(async () => {
+        const dir=app._latestJsonTarget.dir;
+        const writer=await (await dir.getFileHandle('previous.json')).createWritable();
+        await writer.write(sessionStorage.getItem('old-before'));
+        await writer.close();
+        window.dispatchEvent(new Event('focus'));
+    })()`);
+    await idle();
+    assert.ok((await inspect()).every(el=>el[1].includes('is-ok')));
+    await page.evaluate(`(async () => {
+        const dir=app._latestJsonTarget.dir;
+        window.requests=[];
+        let granted=false;
+        app._latestJsonTarget.dir={
+            name:dir.name,queryPermission:async()=>granted?'granted':'prompt',
+            requestPermission:async opts=>{requests.push(opts.mode);granted=true;return 'granted';},
+            getFileHandle:name=>dir.getFileHandle(name)
+        };
+        await app.refreshBackupFiles();
+    })()`);
+    assert.deepEqual((await inspect()).map(el=>el[0]),['要確認','要確認']);
+    assert.deepEqual(await page.evaluate('requests'),[]);
+    await page.evaluate("document.getElementById('check-backup-files').click()");
+    await idle();
+    assert.deepEqual(await page.evaluate('requests'),['read']);
+    assert.ok((await inspect()).every(el=>el[1].includes('is-ok')));
+});
+
 test('latest pair: folder reuse, previous.json restore and protection of both files', {timeout:90000}, async t=>{
     const h=await launchHarness(); t.after(()=>h.close());
     const {page}=h;

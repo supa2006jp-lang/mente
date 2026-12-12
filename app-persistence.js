@@ -253,6 +253,7 @@
             parts: (dept.partsMaster || []).length,
             partSuppliers: (dept.partSuppliers || []).length,
             partOrders: (dept.partOrders || []).length,
+            partStockMovements: (dept.partStockMovements || []).length,
             categories: (dept.machineCategories || []).length,
             workers: store.getWorkers(dept).length,
             memos: Object.keys(dept.memos || {}).length,
@@ -293,6 +294,7 @@
         } else if (legacyState) {
             typeLabel = '旧形式の部署データ';
             dangerLabel = `「${currentDeptName}」の設備・点検予定・履歴などを置き換えます。`
+                + '部品・業者・発注・入出庫履歴も対象です。ファイルにない項目は空になります。'
                 + (dataToLoad.settings ? 'ファイル内の共通設定も適用します。' : '');
         } else if (imported?.type === 'single_department_backup') {
             typeLabel = '部署単体バックアップ';
@@ -321,7 +323,7 @@
 
     renderImportDiffRows(preview) {
         const labels = [
-            ['machines', '機械'], ['tasks', '周期設定'], ['history', '履歴'], ['parts', '部品'], ['partSuppliers', '業者連絡先'], ['partOrders', '部品発注'],
+            ['machines', '機械'], ['tasks', '周期設定'], ['history', '履歴'], ['parts', '部品'], ['partSuppliers', '業者連絡先'], ['partOrders', '部品発注'], ['partStockMovements', '入出庫履歴'],
             ['categories', '装置区分'], ['workers', '作業者候補'], ['memos', 'メモ'], ['todos', 'ToDo'],
             ['skillEvaluations', 'スキル評価'], ['manualSkills', '手動スキル']
         ];
@@ -330,7 +332,7 @@
             const incoming = preview.incomingCounts[key] || 0;
             const diff = incoming - current;
             const diffClass = diff > 0 ? 'plus' : (diff < 0 ? 'minus' : '');
-            const isCriticalKey = ['machines', 'tasks', 'history', 'partOrders', 'skillEvaluations', 'manualSkills'].includes(key);
+            const isCriticalKey = ['machines', 'tasks', 'history', 'partSuppliers', 'partOrders', 'partStockMovements', 'skillEvaluations', 'manualSkills'].includes(key);
             const isDangerDrop = isCriticalKey && current > 0 && (incoming === 0 || incoming <= Math.floor(current * 0.5));
             const sign = diff > 0 ? '+' : '';
             return `
@@ -711,6 +713,30 @@
         this.showToast?.('次の完全バックアップで保存先フォルダーを選び直せます', 'info');
     }
 
+    refreshBackupFiles(requestRead = false) {
+        const target = this.getBackupTarget();
+        if (!target?.dir || this._backupExportInProgress || store.storageLock) return;
+        if (this._backupCheckInProgress?.target === target && !requestRead) return this._backupCheckInProgress.promise;
+        const check = { target };
+        this._backupCheckInProgress = check;
+        check.promise = (async () => {
+            let result;
+            try {
+                result = await window.maintenanceRecovery.inspectBackupPair(target, requestRead);
+            } catch (_) {
+                result = { latest: 'unreadable', previous: 'unreadable' };
+            }
+            // An export, a recovery or a folder switch may finish during the read.
+            if (this._backupCheckInProgress !== check) return;
+            this._backupCheckInProgress = null;
+            if (target !== this.getBackupTarget()) return;
+            this._backupFileCheck = { target, ...result, checkedAt: new Date().toISOString() };
+            this.updateSaveStatus?.(this._saveStatusState || 'saved');
+        })();
+        this.refreshStorageOverview();
+        return check.promise;
+    }
+
     async getLatestJsonTarget() {
         const target = this._latestJsonForcePicker ? null : this._latestJsonTarget;
         const permission = { mode: 'readwrite' };
@@ -837,6 +863,7 @@
             if (target) {
                 const result = await protection.saveBackupPair(this, target, data, { revision });
                 this._latestJsonTarget = result.target;
+                this.markBackupFilesVerified?.(result.target);
                 this._latestJsonStartIn = null;
                 this._latestJsonForcePicker = false;
                 const paired = !!result.target.previousHash;
@@ -893,6 +920,7 @@
         } finally {
             choiceButtons.forEach(button => { button.disabled = false; });
             this._backupExportInProgress = false;
+            if (full && !downloadOnly && this._pairWarning) this.refreshBackupFiles();
         }
     }
 
@@ -927,14 +955,21 @@
         this._latestJsonForcePicker = false;
         this._latestJsonStartIn = null;
         window.maintenanceRecovery?.readLatestTarget().then(async target => {
+            if (store.recoveryFile) return;
             if (!target?.dir) {
                 const legacy = await store.loadMediaFileHandle('maintenance_latest_json_file');
                 if (legacy?.kind === 'file' && /^latest\.json$/i.test(legacy.name)) this._latestJsonStartIn = legacy;
             } else if (!this._latestJsonTarget && !this._latestJsonForcePicker) {
                 this._latestJsonTarget = target;
-                this.refreshStorageOverview?.();
             }
-        }).catch(error => console.warn('二重保存のフォルダーを読み込めませんでした。', error));
+        }).catch(error => {
+            this._backupTargetError = '保存先の記録を読み込めませんでした。';
+            console.warn(this._backupTargetError, error);
+        }).finally(() => {
+            this._backupTargetLoading = false;
+            this.refreshBackupFiles();
+            this.updateSaveStatus?.(this._saveStatusState || 'saved');
+        });
 
         const importBtn = document.getElementById('btn-import-trigger');
         const fileInput = document.getElementById('btn-import');
