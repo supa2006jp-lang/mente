@@ -4,7 +4,7 @@ export const hingeDefaults={
  profile:'round',sides:6,pinDiameter:2.6,wall:1.2,clearance:.35,
  length:0,offset:0,position:0,azimuth:0,printPose:true,recess:true,
  bodyMode:'container',bodyWall:2,mount:'side',bedEnd:'nearest',extensionMode:'single',
- retention:'standard',reinforce:false,latch:false
+ retention:'standard',reinforce:false,latch:false,latchMode:'single',latchSpacing:0
 };
 export const retentionSteps={standard:.32,firm:.48,strong:.64};
 // Implicit dimensions stay unchanged for old projects. The workshop
@@ -21,6 +21,9 @@ export function hingeDimensions(input){
  if(!Object.hasOwn(retentionSteps,s.retention))throw Error('抜け止めの強さを選び直してください');
  if(typeof s.reinforce!=='boolean'||typeof s.latch!=='boolean')throw Error('根元補強とふたのロックを確認してください');
  if(s.latch&&s.bodyMode!=='container')throw Error('ふたのロックを付けるには「入れ物」を選んでください');
+ if(s.latch&&!['single','symmetric'].includes(s.latchMode))throw Error('ロックの配置を選び直してください');
+ if(s.latch&&s.latchMode==='symmetric'&&(!Number.isFinite(s.latchSpacing)||s.latchSpacing!==0&&s.latchSpacing<10))
+  throw Error('爪の中心間隔は 0（自動）または 10 mm 以上で指定してください');
  if(!['side','flat'].includes(s.mount)||!['nearest','negative','positive'].includes(s.bedEnd))throw Error('ヒンジの延長方向と接地する端を選び直してください');
  if(!['single','symmetric'].includes(s.extensionMode))throw Error('ヒンジの延ばし方を選び直してください');
  if(!['container','keep'].includes(s.bodyMode))throw Error('本体の加工を選び直してください');

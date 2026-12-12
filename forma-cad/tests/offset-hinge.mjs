@@ -92,6 +92,8 @@ assert.equal(basic.reinforced,false);
 assert.equal(basic.latch,null);
 assert.throws(()=>hingeDimensions({retention:'unavailable'}),/抜け止め/);
 assert.throws(()=>hingeDimensions({latch:true,bodyMode:'keep'}),/入れ物/);
+assert.throws(()=>hingeDimensions({latch:true,latchMode:'invalid'}),/ロックの配置/);
+assert.throws(()=>hingeDimensions({latch:true,latchMode:'symmetric',latchSpacing:8}),/中心間隔/);
 assert.throws(()=>hingeDimensions({reinforce:1}),/補強/);
 const both=testPair('symmetric circular',boxPair(),{extensionMode:'symmetric'},10);
 assert.equal(both.totalLength,32);assert.equal(both.extension,basic.extension);
@@ -286,6 +288,7 @@ for(const [pair,bedEnd,extensionMode,mount='side',reverse=false] of [
  const op={target:'a',other:'b',bodyMode:'container',retention:'firm',reinforce:true,bedEnd,extensionMode,mount,printPose:mount!=='flat'};
  const inputs=new Map([['a',a],['b',b]]),base=makeOffsetHinge(inputs,op);
  const {items,info}=makeOffsetHinge(inputs,{...op,latch:true});
+ assert.equal(info.latch.mode,'single');assert.equal(info.latch.count,1);
  assert.equal(info.latch.hookIndex,reverse?1:0);
  const [fixed,moving]=[items[info.latch.hookIndex].shape,items[1-info.latch.hookIndex].shape];
  const {point,outward,release}=info.latch;
@@ -325,6 +328,52 @@ for(const [pair,bedEnd,extensionMode,mount='side',reverse=false] of [
   }
   assert.ok(catches,'the rigid hook must actually retain the lid');
  }finally{[a,b,clip,hook,lifted,...items.map(o=>o.shape),...base.items.map(o=>o.shape)].forEach(o=>o.delete());}
+}
+// Two distinct catches must engage, even with a one-sided hinge.
+// Probe the actual springs and keepers on both sides of the centre plane.
+const doubleLock={bodyMode:'container',latch:true,latchMode:'symmetric'};
+rejectPair(sample(),{...doubleLock,latchSpacing:15},/中心間隔/);
+rejectPair([R.makeBox([-15,-13,0],[15,13,16]),R.makeBox([-15,-13,16],[15,13,23])],doubleLock,/幅32/);
+for(const [make,extensionMode,bedEnd,latchSpacing,width] of [
+ [sample,'single','positive',12,36],[tall,'single','negative',0,32],[disks,'symmetric','negative',0,40]
+]){
+ const [a,b]=make(),spec={target:'a',other:'b',...doubleLock,extensionMode,bedEnd,latchSpacing};
+ const {items,info}=makeOffsetHinge(new Map([['a',a],['b',b]]),spec);
+ const [fixed,moving]=items.map(item=>item.shape),l=info.latch;
+ try{
+  assert.equal(info.extensionMode,extensionMode);assert.equal(l.count,2);
+  assert.equal(l.mode,'symmetric');assert.equal(l.points.length,2);
+  const [lo,hi]=l.points.map(p=>p[2]).sort((a,b)=>a-b);
+  assert.ok(Math.abs(hi+lo-width)<.001&&Math.abs(l.point[2]-width/2)<.001);
+  assert.ok(Math.abs(hi-lo-l.spacing)<.001);
+  if(latchSpacing)assert.equal(l.spacing,latchSpacing);
+  assert.ok(R.measureDistanceBetween(fixed,moving)>.348);
+  const [cx,cy,cz]=l.point;
+  const centre=R.makeBox([cx-.1,cy-1.6,cz-.1],[cx+.1,cy+.1,cz+.1]);
+  const strip=fixed.intersect(centre);
+  try{assert.ok(Math.abs(R.measureVolume(strip)/.04-l.flexThickness)<.0001,'shared spring at centre');}
+  finally{strip.delete();centre.delete();}
+  const volumes=[];
+  for(const [x,y,z] of l.points){
+   const clip=R.makeBox([x-7,y-l.reach,z-.5],[x+7,y+.1,z+.5]);
+   const hook=fixed.intersect(clip),keeper=moving.intersect(clip);
+   const lifted=hook.clone().translate(l.outward.map(n=>n*l.release));
+   try{
+    volumes.push([R.measureVolume(hook),R.measureVolume(keeper)]);
+    let held=false;
+    for(const angle of [1,2,3,4,5,6,8,10]){
+     const turn=moving.clone().rotate(angle,info.pivot,info.axis);
+     const hit=hook.intersect(turn),free=lifted.intersect(turn);
+     try{
+      if(R.measureVolume(hit)>.01)held=true;
+      assert.ok(Math.abs(R.measureVolume(free))<1e-5,'lifted tooth clears keeper');
+     }finally{turn.delete();hit.delete();free.delete();}
+    }
+    assert.ok(held,'both teeth retain the lid');
+   }finally{[lifted,hook,keeper,clip].forEach(o=>o.delete());}
+  }
+  for(const i of [0,1])assert.ok(volumes[0][i]>.5&&Math.abs(volumes[0][i]-volumes[1][i])<.0001,'mirrored latch sections');
+ }finally{[a,b,fixed,moving].forEach(o=>o.delete());}
 }
 {
  const blocks=[R.makeBox([0,0,0],[3,10,5]),R.makeBox([13,0,0],[16,10,5]),R.makeBox([0,0,5],[16,10,7])];
@@ -400,6 +449,16 @@ for(const w of [1.2,2,2.5]){
 }
 const ca={...defaults,id:'a',kind:'extrusion',name:'left',depth:12,width:20,height:30,x:-10},cb={...ca,id:'b',name:'right',x:10};
 const baseSpec={type:'offsetHinge',id:'hinge',target:'a',other:'b'};
+{
+ const bodies=[{...ca,x:0,width:40,depth:16},{...cb,x:0,width:40,depth:7,z:16}];
+ const spec={...baseSpec,...doubleLock,bodyWall:2,latchSpacing:16,openAngle:90};
+ const initial=runOperation(bodies,spec);
+ const history=[...bodies,{kind:'cadop',id:spec.id,name:'double lock',spec,...initial}];
+ const saved=runOperation(history,{type:'replay',before:history,start:2,forceFull:true}).features.at(-1);
+ assert.equal(saved.analysis.offsetHinge.latch.spacing,16);
+ assert.equal(saved.analysis.offsetHinge.printAngle,90);
+ assert.deepEqual(saved.analysis.offsetHinge.latch,initial.analysis.offsetHinge.latch);
+}
 {
  const spec={...baseSpec,...hingeSizes.large,bodyMode:'container',bodyWall:2,openAngle:67.5,reinforce:true};
  const initial=runOperation([ca,cb],spec);

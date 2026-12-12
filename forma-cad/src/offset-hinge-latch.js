@@ -23,6 +23,13 @@ export function addHingeLatch(pair,frame,boxes,pos,s,reverse,axisX,hold){
  const keeperWidth=Math.min(2.65,depths[flip?0:1]-.15);
  if(half<9||-front<12-1e-6||armWidth<2.1||keeperWidth<1.95)
   throw Error('ロックの取付面が不足しています。幅18 mm、奥行き12 mm、本体とふたの厚みは各2.2 mm以上が目安です。');
+ // Centre the two catches on the case, not on the (movable) pivot.
+ // Reserve room for the 45° flanks, a flexible stem and an anchor at each end.
+ const twin=s.latchMode==='symmetric',maxSpacing=Math.floor((2*half-22+1e-6)*100)/100;
+ if(twin&&maxSpacing<10)throw Error('左右対称のロックには幅32 mm以上が必要です。ロックの配置を片側にしてください。');
+ if(twin&&s.latchSpacing>maxSpacing)throw Error('爪の中心間隔は 0（自動）または 10～'+maxSpacing+' mm で指定してください。');
+ const spacing=twin?(s.latchSpacing||Math.min(24,Math.max(10,maxSpacing-1.2),half*.75)):0;
+ const centre=spacing/2,anchorAt=Math.min(half-1.5,centre+13.6);
  const radius=pos.height-front+1.5;
  const axis=Math.abs(axisX),hook=edge+keeperWidth+g+.1;
  const tip=hook+Math.max(.5,.85-.4*axis/radius);
@@ -69,8 +76,22 @@ export function addHingeLatch(pair,frame,boxes,pos,s,reverse,axisX,hold){
   if(z2>z1)path.lineTo([t,z2]);
   return hold(path.lineTo([-depth,z2]).close().sketchOnPlane(yz).extrude(x2-x1).translate([x2,0,0]));
  }
+ // Slope both ends back to the wall. This also supports the reflected
+ // catch when either end of the case is chosen as the print bed.
+ function symmetricPad(x1,x2,z1,z2,t){
+  const limit=s.mount==='flat'?half-.25:half;
+  let depth=.55;
+  for(let z=Math.max(.05,z1-t-depth);z<=Math.min(limit,z2+t+depth);z+=.25){
+   const a=Math.min(z,half-.25);
+   depth=Math.max(depth,wall(a)+.55,wall(-a)+.55);
+  }
+  const from=Math.max(.05,z1-t-depth+.05),to=Math.min(limit,z2+t+depth-.05);
+  return hold(R.draw([-depth,from]).lineTo([t+from-z1,from]).lineTo([t,z1])
+   .lineTo([t,z2]).lineTo([t+z2-to,to]).lineTo([-depth,to]).close()
+   .sketchOnPlane(yz).extrude(x2-x1).translate([x2,0,0]));
+ }
  const left=-edge-armWidth,right=-edge-.08;
- const anchor=pad(left,right,root-1,root+.4,springOutside);
+ const anchor=twin?symmetricPad(left,right,anchorAt-.4,anchorAt+1,springOutside):pad(left,right,root-1,root+.4,springOutside);
  const nose=lift-overlap,toothDepth=inside-nose;
  const xy=(points,start,end)=>{
   let path=R.draw([points[0][0],front-points[0][1]]);
@@ -82,18 +103,32 @@ export function addHingeLatch(pair,frame,boxes,pos,s,reverse,axisX,hold){
  const end=tip+tabLength;
  const back=legacy?[]:[[hook,outside],[right,springOutside]];
  const blank=xy([[left,inside],[hook,inside],[tip,nose],[tip+land,nose],
-  [tip+land+1.1,inside],[end,inside],[end,outside-.3],[end-.3,outside],...back,[left,springOutside]],root-.25,span);
+  [tip+land+1.1,inside],[end,inside],[end,outside-.3],[end-.3,outside],...back,[left,springOutside]],
+  twin?-anchorAt-.25:root-.25,twin?anchorAt+.25:span);
  // Keep a 45 degree underside and a 3 mm end width.
  const armStart=span-3-(end-right);
- const mask=hold(R.draw([left-.2,root-.25]).lineTo([right,root-.25]).lineTo([right,armStart])
-  .lineTo([end+.3,span-2.7]).lineTo([end+.3,span+.2]).lineTo([left-.2,span+.2])
-  .close().sketchOnPlane(xz).extrude(outside+1));
+ let path;
+ if(twin){
+  // One continuous spring between the two anchors. Clip the inner
+  // flanks where they meet on narrow cases, keeping two distinct teeth.
+  const run=end-right+1.5;
+  const wing=[[end+.3,centre-1.2],[end+.3,centre+1.2],[right,centre+run],[right,anchorAt+.5]];
+  const middle=centre>run+.0001?[[right,run-centre],[right,centre-run]]:[[end+1.5-centre,0]];
+  path=R.draw([left-.2,-anchorAt-.5]);
+  for(const pt of [...wing.slice().reverse().map(([x,z])=>[x,-z]),...middle,...wing])path.lineTo(pt);
+  path.lineTo([left-.2,anchorAt+.5]);
+ }else{
+  path=R.draw([left-.2,root-.25]).lineTo([right,root-.25]).lineTo([right,armStart])
+   .lineTo([end+.3,span-2.7]).lineTo([end+.3,span+.2]).lineTo([left-.2,span+.2]);
+ }
+ const mask=hold(path.close().sketchOnPlane(xz).extrude(outside+1));
  const arm=hold(blank.intersect(mask));
- const stop=pad(edge+.05,edge+keeperWidth,span-3.3,span-.2,lift);
+ const stop=twin?symmetricPad(edge+.05,edge+keeperWidth,centre-1.55,centre+1.55,lift):
+  pad(edge+.05,edge+keeperWidth,span-3.3,span-.2,lift);
  // Chamfer only the projecting bead. The mounting wedge must extend
  // all the way back to the wall, including at a receding corner.
  const keeperMask=xy([[edge,front],[edge,lift-.7],[edge+.75,lift],[edge+keeperWidth-.35,lift],
-  [edge+keeperWidth,lift-.4],[edge+keeperWidth,front]],-half-.1,span+.1);
+  [edge+keeperWidth,lift-.4],[edge+keeperWidth,front]],-half-.1,(twin?half:span)+.1);
  const bead=hold(stop.intersect(keeperMask));
  const place=part=>{
   if(flip)part=hold(part.clone().mirror('YZ'));
@@ -101,7 +136,10 @@ export function addHingeLatch(pair,frame,boxes,pos,s,reverse,axisX,hold){
   return hold(oriented.clone().translate([0,0,mid-frame.center]));
  };
  const hookIndex=flip?1:0;
- const shapes=pair.map((part,i)=>hold(fuseSolids(i===hookIndex?[part,place(anchor),place(arm)]:[part,place(bead)])));
- return {shapes,info:{hookIndex,overlap,armThickness,flexThickness,tipLength:tabLength,toothDepth,reach:outside,release:.46+inward+g,
-  point:[flip?-tip:tip,front-outside,mid-frame.center+sign*(span-1.5)]}};
+ const ends=part=>twin?[part,hold(part.clone().mirror('XY'))]:[part];
+ const shapes=pair.map((part,i)=>hold(fuseSolids([part,...(i===hookIndex?[...ends(anchor),arm]:ends(bead)).map(place)])));
+ const points=(twin?[-centre,centre]:[span-1.5]).map(z=>[flip?-tip:tip,front-outside,mid-frame.center+sign*z]);
+ const point=twin?[(flip?-1:1)*(left+right)/2,front-springOutside,mid-frame.center]:points[0];
+ return {shapes,info:{mode:s.latchMode,count:points.length,spacing,points,point,
+  hookIndex,overlap,armThickness,flexThickness,tipLength:tabLength,toothDepth,reach:outside,release:.46+inward+g}};
 }

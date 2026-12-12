@@ -284,14 +284,12 @@ export function makeOffsetHinge(bodies,p,onProgress){
   const pivot=vec([axisX,pos.height,0]).applyQuaternion(pose).add(base);
   if(side)pivot.addScaledVector(axis,sense*(side.start+side.end)/2);
   if(latch){
-   if(latch.hookIndex===1&&printAngle){
-    const q=new THREE.Quaternion().setFromAxisAngle(up,printAngle*Math.PI/180);
-    const c=vec([axisX,pos.height,0]);
-    latch.point=vec(latch.point).sub(c).applyQuaternion(q).add(c).toArray();
-    latch.outward=vec([0,-1,0]).applyQuaternion(q).toArray();
-   }
-   latch.point=vec(latch.point).applyQuaternion(pose).add(base).toArray();
-   latch.outward=vec(latch.outward??[0,-1,0]).applyQuaternion(pose).toArray();
+   const turn=new THREE.Quaternion().setFromAxisAngle(up,latch.hookIndex===1?printAngle*Math.PI/180:0);
+   const c=vec([axisX,pos.height,0]);
+   const world=p=>vec(p).sub(c).applyQuaternion(turn).add(c).applyQuaternion(pose).add(base).toArray();
+   latch.point=world(latch.point);
+   latch.points=latch.points.map(world);
+   latch.outward=vec([0,-1,0]).applyQuaternion(turn).applyQuaternion(pose).toArray();
   }
   const parts=items.map(item=>item.shape);
   const onBed=s.printPose&&parts.every(shape=>Math.abs(bounds(shape)[0][2])<=eps);
