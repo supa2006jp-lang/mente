@@ -735,7 +735,7 @@
         const value = { at: new Date().toISOString(), kind, ...details };
         this._lastLatestJsonExport = value;
         try {
-            localStorage.setItem('maintenance_latest_json_export_v1', JSON.stringify(value));
+            localStorage.setItem(this.backupStatusKey('maintenance_latest_json_export_v1'), JSON.stringify(value));
         } catch (_) { /* the export itself has already finished */ }
         this.updateSaveStatus?.(this._saveStatusState || 'saved');
     }
@@ -743,7 +743,7 @@
     recordLatestVerification(verified) {
         this._lastLatestJsonVerified = verified;
         try {
-            localStorage.setItem('maintenance_latest_json_verified_v1', JSON.stringify(verified));
+            localStorage.setItem(this.backupStatusKey('maintenance_latest_json_verified_v1'), JSON.stringify(verified));
         } catch (error) {
             console.warn('バックアップ検証日時を保存できませんでした。', error);
         }
@@ -839,7 +839,8 @@
                 this._latestJsonStartIn = null;
                 this._latestJsonForcePicker = false;
                 const paired = !!result.target.previousHash;
-                this.recordLatestJsonExport('file', { paired, previousAt: result.target.previousAt });
+                this._pairWarning = '';
+                this.recordLatestJsonExport('file', { paired, previousAt: result.target.previousAt, latestAt: result.summary.savedAt });
                 this.recordLatestVerification({
                     at: new Date().toISOString(), fileName: 'latest.json', size: result.size,
                     savedAt: result.summary.savedAt, total: result.summary.total, mediaCount: result.mediaCount,
@@ -879,7 +880,13 @@
             }
             this.closeModal();
         } catch (error) {
-            if (full) store.recordStorageEvent?.('完全バックアップ出力中止', error);
+            if (full) {
+                store.recordStorageEvent?.('完全バックアップ出力中止', error);
+                if (!downloadOnly) {
+                    this._pairWarning = error?.message || '前回の二重保存に失敗しました。';
+                    this.updateSaveStatus?.(this._saveStatusState || 'saved');
+                }
+            }
             console.error('バックアップの出力に失敗しました。', error);
             alert(`バックアップを出力できませんでした。\n${error?.message || 'データを確認して再試行してください。'}`);
         } finally {
@@ -924,6 +931,7 @@
                 if (legacy?.kind === 'file' && /^latest\.json$/i.test(legacy.name)) this._latestJsonStartIn = legacy;
             } else if (!this._latestJsonTarget && !this._latestJsonForcePicker) {
                 this._latestJsonTarget = target;
+                this.refreshStorageOverview?.();
             }
         }).catch(error => console.warn('二重保存のフォルダーを読み込めませんでした。', error));
 

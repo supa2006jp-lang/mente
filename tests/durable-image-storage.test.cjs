@@ -94,10 +94,10 @@ function makePage({ state = null, local = null } = {}) {
             }, error => { this.error = error; this.onerror?.(); });
         }
     }
-    function newStore() {
+    function newStore(confirm) {
         const window = { dispatchEvent() {} };
         const context = vm.createContext({
-            window, indexedDB, Blob, FileReader, crypto: webcrypto, TextEncoder, atob, btoa, structuredClone,
+            window, indexedDB, Blob, FileReader, crypto: webcrypto, TextEncoder, atob, btoa, structuredClone, confirm,
             localStorage: {
                 getItem(itemKey) { return localEntries.get(itemKey) ?? null; },
                 setItem(itemKey, value) { localEntries.set(itemKey, String(value)); },
@@ -120,7 +120,8 @@ function makePage({ state = null, local = null } = {}) {
 
 test('first IndexedDB save moves duplicate images to one Blob and keeps runtime URLs', async () => {
     const page = makePage();
-    const store = page.newStore();
+    const prompts = [];
+    const store = page.newStore(message => { prompts.push(message); return true; });
     // init supplies the same in-memory IndexedDB instance as a normal browser boot.
     await store.init();
     store.activeData.photoManagerLibrary = [{ id: 'one', src: image }, { id: 'two', src: image }];
@@ -142,6 +143,8 @@ test('first IndexedDB save moves duplicate images to one Blob and keeps runtime 
 
     store.activeData.photoManagerLibrary = [];
     await store.save();
+    assert.equal(prompts.length, 1);
+    assert.match(prompts[0], /写真 2 → 0件/);
     assert.equal(store._durableImageRefBySource.size, 0);
     assert.equal(page.mediaEntries.size, 1); // Cleanup is deliberately deferred.
 });

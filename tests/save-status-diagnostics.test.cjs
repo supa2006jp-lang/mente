@@ -156,6 +156,29 @@ test('save failure history keeps only recent metadata across a later successful 
     assert.equal(store.data.deptData.dept_default.machines, undefined);
 });
 
+test('storage overview distinguishes browser limits, unavailable estimates and temporary checkpoints', async () => {
+    const { app, context, store } = makeApp({ deptData: { dept_default: {} } });
+    const metric = id => app.getStorageOverview().find(row => row.id === id);
+    await app.refreshBrowserCapacity();
+    assert.equal(metric('quota').value, '不明');
+    for (const [usage, level] of [[89, 'ok'], [90, 'warn'], [97, 'bad'], [101, 'bad']]) {
+        context.navigator = { storage: { estimate: async () => ({ usage, quota: 100 }) } };
+        await app.refreshBrowserCapacity();
+        assert.equal(metric('quota').level, level);
+        assert.match(metric('quota').detail, /ブラウザー/);
+    }
+    context.navigator.storage.estimate = async () => { throw new Error('unavailable'); };
+    await app.refreshBrowserCapacity();
+    assert.equal(metric('quota').value, '不明');
+    store.checkpointWarning = 'このタブのみ';
+    assert.equal(metric('db').value, '要確認');
+    app._generationSchedule = { entries: [{}, {}], keep: 7 };
+    assert.equal(metric('versions').value, '2/7');
+    store.recoveryFile = { target: {} };
+    assert.equal(metric('versions').value, '停止中');
+    assert.equal(metric('db').value, '復旧中');
+});
+
 test('persistent storage status can be checked and requested from a user action', async () => {
     const { app, context } = makeApp({ deptData: { dept_default: {} } });
     let requested = 0;

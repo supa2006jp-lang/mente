@@ -13,6 +13,7 @@
     }
     const formatTime = value => value && Number.isFinite(Date.parse(value))
         ? new Date(value).toLocaleString('ja-JP') : '記録なし';
+    const formatSnapshot = value => `${formatTime(value?.savedAt)}　更新番号 ${value?.saveSequence || '記録なし'}\n${formatCounts(value)}`;
     const token = () => (crypto.randomUUID?.() || [...crypto.getRandomValues(new Uint32Array(4))].join('-'));
     const formatCounts = value => value
         ? `${value.departments}部署・全体 ${value.total.toLocaleString()}件　機械 ${value.counts?.machines ?? '–'} / 履歴 ${value.counts?.history ?? '–'} / 写真 ${value.counts?.photos ?? '–'}`
@@ -143,6 +144,7 @@
                 const text = JSON.stringify(packed);
                 const result = await saveBackupPair(app, target, text, { working: true });
                 target = result.target;
+                this.target = target;
                 if (result.warning) app.showToast?.(result.warning, 'warning');
             }
         };
@@ -174,6 +176,8 @@
         ensure(summary.total, '全部署の記録が0件です。バックアップを保護するため出力を止めました。');
         const drop = store.getStorageDrop(store.storageBaseline, summary);
         ensure(!drop, '前回保存から大きく減ったため出力を停止しました。' + drop);
+        const rollback = store.getStorageRollback(store.storageBaseline, summary);
+        ensure(!rollback, '前回の保存状態に一致しないため出力を停止しました。' + rollback);
         return store._saveRequestedRevision;
     }
     function checkRevision(revision) {
@@ -226,13 +230,26 @@
 
     function sameBackup(a, b) {
         if (a === b) return true;
-        // An export timestamp alone must not evict a distinct recovery point.
+        // Ignore only envelope metadata. Timestamps inside records and media are real edits.
         const content = text => {
             const parsed = JSON.parse(text);
             if (parsed.imageExportMeta?.format === 'maintenance-image-assets-v1') delete parsed.imageExportMeta.createdAt;
-            return JSON.stringify(parsed);
+            const settings = (parsed.mainData || parsed).settings;
+            if (settings && typeof settings === 'object') {
+                delete settings.lastSuccessfulSaveAt;
+                delete settings.saveSequence;
+            }
+            return parsed;
         };
-        return content(a) === content(b);
+        const equal = (left, right) => {
+            if (left === right) return true;
+            if (!left || !right || typeof left !== 'object' || typeof right !== 'object'
+                || Array.isArray(left) !== Array.isArray(right)) return false;
+            const keys = Object.keys(left);
+            return keys.length === Object.keys(right).length
+                && keys.every(key => Object.hasOwn(right, key) && equal(left[key], right[key]));
+        };
+        return equal(content(a), content(b));
     }
 
     function checkExistingBackup(app, text, name, working) {
@@ -269,23 +286,35 @@
             if (latest.handle && previous.handle) {
                 ensure(!await latest.handle.isSameEntry?.(previous.handle), '2つの保存先が同じです。別フォルダーを選んでください。');
             }
-            let previousAt = target.previousAt || null;
-            if (previous.hash && target.previousHash === undefined) {
-                const old = checkExistingBackup(app, await previous.file.text(), previous.name, working);
-                previousAt = old.savedAt;
-                ensure(confirm(`このフォルダーには previous.json があります。\n${formatCounts(old)}　${formatTime(old.savedAt)}\n前回分の保存先として使用しますか？ 更新時にこのファイルも置き換わります。`),
-                    'ファイルを変更せずに中止しました。');
-            }
-
+            let previousAt = null;
             let current, unchanged = false;
             if (latest.hash) {
                 const original = await latest.file.text();
                 current = checkExistingBackup(app, original, latest.name, working);
-                unchanged = current.savedAt === summary.savedAt && sameBackup(original, text);
-                if (previous.hash === latest.hash) previousAt = current.savedAt;
+                unchanged = sameBackup(original, text);
+            }
+            // A directory inherited from an older release may already have lost
+            // a department in latest.json. Its only good copy can be previous.json.
+            const protectDepartments = (before, name) => {
+                const loss = store.getDepartmentDrop(before, summary, true);
+                ensure(!loss, `${name} に残っている部署の記録が0件になるため、2ファイルの更新を停止しました。\n${loss}\n意図した削除なら、元の2ファイルを残して別のフォルダーに保存してください。`);
+            };
+            if (!unchanged && current) protectDepartments(current, latest.name);
+            if (previous.hash) {
+                const old = previous.hash === latest.hash ? current
+                    : checkExistingBackup(app, await previous.file.text(), previous.name, working);
+                previousAt = old.savedAt;
+                if (!unchanged && current) protectDepartments(old, previous.name);
+                if (target.previousHash === undefined) {
+                    ensure(confirm(`このフォルダーには previous.json があります。\n${formatSnapshot(old)}\n前回分の保存先として使用しますか？ 更新時にこのファイルも置き換わります。`),
+                        'ファイルを変更せずに中止しました。');
+                }
+            }
+            if (current && !working && !unchanged) {
                 const drop = store.getStorageDrop(current, summary);
-                if (!working && !unchanged && (drop || current.savedAtMs > summary.savedAtMs)) {
-                    ensure(confirm(`保存済み　${formatCounts(current)}　${formatTime(current.savedAt)}\n今回　${formatCounts(summary)}　${formatTime(summary.savedAt)}\n${drop || '保存先のほうが新しい記録です。'}\n現在の latest.json を previous.json に退避して更新しますか？`),
+                const rollback = store.getStorageRollback(current, summary);
+                if (drop || rollback) {
+                    ensure(confirm(`保存済み　${formatSnapshot(current)}\n今回　${formatSnapshot(summary)}\n${[drop, rollback].filter(Boolean).join('\n')}\n現在の latest.json を previous.json に退避して更新しますか？`),
                         '元ファイルを保持しました。');
                 }
             }
@@ -335,14 +364,15 @@
                     await removeReserve(dir, reserve);
                 } catch (_) { warning = `一時退避した ${reserve.name} は残しています。`; }
             }
-            const savedTarget = { dir, hash, previousHash: previous.hash, previousAt };
+            const stored = unchanged ? current : summary;
+            const savedTarget = { dir, hash, latestAt: stored.savedAt, previousHash: previous.hash, previousAt };
             if (!working) {
                 try {
                     await store.runMediaWriteTransaction(os => os.put(savedTarget, LATEST_DIRECTORY_KEY),
                         '保存先を次回用に記録できませんでした。');
                 } catch (_) { warning += '次回は保存先フォルダーを選び直してください。'; }
             }
-            return { target: savedTarget, unchanged, size, summary, mediaCount, warning };
+            return { target: savedTarget, unchanged, size, summary: stored, mediaCount, warning };
         };
         return navigator.locks?.request ? navigator.locks.request('maintenance-latest-json-pair', perform) : perform();
     }
@@ -387,13 +417,13 @@
             const schedule = configured || await readSchedule();
             if (!schedule) return;
             app._generationSchedule = schedule;
-            if (!manual && schedule.entries[0]?.folder.startsWith(stamp().slice(0, 10))) return;
             if (!manual && !store.getStoredDataSummary(store.data).total) return;
             const permission = { mode: 'readwrite' };
             if (await schedule.dir.queryPermission(permission) !== 'granted') {
                 ensure(manual && await schedule.dir.requestPermission(permission) === 'granted',
                     '世代保存先の許可が必要です。「今すぐ世代保存」で再許可してください。');
             }
+            if (!manual && schedule.entries[0]?.folder.startsWith(stamp().slice(0, 10))) return;
             const revision = assertExportable();
             const text = await app.buildCompleteBackupJson(store.exportAsJSON({ optimizeImages: true, mode: 'complete' }));
             ensure(!store.lastExportWarnings?.length, '読み取れない項目があるため世代保存を中止しました。');
@@ -423,6 +453,7 @@
                 else app.showToast?.('世代保存を確認してください。' + errorText(error), 'warning');
             } finally {
                 app._makingGeneration = null;
+                app._generationLoading = false;
                 app.updateSaveStatus?.(app._saveStatusState);
             }
         })();
@@ -501,7 +532,7 @@
         } else {
             node(group, 'strong', '完全バックアップの世代保存');
             node(group, 'p', schedule
-                ? `${schedule.parent}/${schedule.dir.name}　直近${schedule.keep}世代・前回 ${formatTime(schedule.entries[0]?.at)}`
+                ? `${schedule.parent}/${schedule.dir.name}　保存記録 ${schedule.entries.length} / ${schedule.keep}世代・前回 ${formatTime(schedule.entries[0]?.at)}`
                 : '未設定。保存先を選ぶと、起動・保存後に1日1回、完全版を日付別に保存します。');
             if (app._generationWarning) node(group, 'p', app._generationWarning, 'recovery-error');
             const retention = node(group, 'select');
@@ -561,7 +592,8 @@
             initial: '管理帳を開始する', missing: '前回のデータを確認できません',
             working: '別フォルダーでの作業を再開',
             manual: 'バックアップから復元', unavailable: '保存先に接続できません',
-            damaged: 'データの一部を読み取れません', drop: '記録の件数が大幅に減っています',
+            damaged: 'データの一部を読み取れません', drop: '部署や記録の件数が減っています',
+            rollback: '前回より古いデータを検出しました',
             disconnected: '保存先との接続が切れました'
         }[reason] || '保存データを確認してください';
         node(dlg, 'small', initial || manual ? 'メンテ管理帳　/　保存データ' : 'データ保護中　/　書き込み停止');
@@ -574,7 +606,7 @@
             : manual ? '元の管理帳と選んだファイルを残し、別の保存領域に復元します。復元に成功すると画面を再読み込みします。'
             : '元のデータが残っている可能性があります。自動保存・編集・上書き・画像の整理を停止しました。');
         if (!initial && !manual && reason !== 'working') {
-            node(dlg, 'p', `接続 ${store.storageAttempts}回　前回の正常保存 ${formatTime(store.lastKnownGood?.savedAt)}\n${formatCounts(store.lastKnownGood)}`, 'recovery-note');
+            node(dlg, 'p', `接続 ${store.storageAttempts}回　前回の正常保存 ${formatSnapshot(store.lastKnownGood)}`, 'recovery-note');
             if (failure || store.storageWarning) node(dlg, 'p', errorText(failure || store.storageWarning), 'recovery-error');
         }
         const buttons = node(dlg, 'div', null, 'recovery-actions');
@@ -663,6 +695,9 @@
                     else {
                         app._latestJsonTarget = null;
                         app._latestJsonStartIn = null;
+                        app._lastLatestJsonExport = null;
+                        app._lastLatestJsonVerified = null;
+                        app._pairWarning = '';
                         app._generationSchedule = null;
                         app._generationWarning = '';
                         app._saveStatusAlternateCandidate = null;
@@ -680,17 +715,14 @@
                 node(preview, 'p', '別フォルダーでの復旧にはフォルダー選択に対応したEdgeまたはChromeが必要です。');
             }
         });
-        if (reason === 'drop' && store.storageBaseline?.total) {
-            node(dlg, 'p', '現在の読み込み結果　' + formatCounts(store.storageBaseline));
-            button(dlg, '減少を確認して開く', () => {
-                if (!confirm('この減少は意図したものですか？ この件数を以後の基準にします。')) return;
-                store.rememberGoodState(store.storageBaseline);
-                store.storageLock = '';
-                store.storageWarning = null;
-                store.startupSaveSafe = true;
+        if (['drop', 'rollback'].includes(reason) && store.storageBaseline?.total) {
+            node(dlg, 'p', '現在の読み込み結果　' + formatSnapshot(store.storageBaseline), 'recovery-note');
+            button(dlg, '確認した内容を新しい基準にする', () => run(async () => {
+                if (prompt('日時、更新番号、部署の件数に問題がない場合のみ「確認」と入力してください。現在の読み込み結果を今後の基準として保存し、編集を再開します。') !== '確認') return;
+                await store.acceptReviewedState();
                 dismiss(dlg);
                 startApp();
-            });
+            }));
         }
         const choice = store.getDatabaseChoice();
         const candidates = node(dlg, 'details', null, 'recovery-diagnostics');
@@ -738,6 +770,7 @@
     }
 
     async function reconnect() {
+        window.app?.refreshStorageOverview?.();
         renderConnecting();
         try {
             await store.reconnectDatabase();
@@ -778,6 +811,15 @@
         },
         started(app) {
             showFileBanner();
+            if (store.db && !store.recoveryFile) {
+                readSchedule().then(schedule => {
+                    if (app._generationLoading && !store.recoveryFile && !app._generationSchedule) app._generationSchedule = schedule;
+                }).catch(error => { app._generationWarning = errorText(error); })
+                    .finally(() => {
+                        app._generationLoading = false;
+                        app.refreshStorageOverview?.();
+                    });
+            }
             scheduleGeneration(app);
             document.addEventListener('visibilitychange', () => {
                 if (document.visibilityState === 'visible' && !app._generationSchedule?.entries?.[0]?.folder.startsWith(stamp().slice(0, 10))) {

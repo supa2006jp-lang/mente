@@ -319,25 +319,31 @@ class MaintenanceApp {
         this.cleanupExpiredShiftNotebookPhotos?.();
     }
 
+    backupStatusKey(key) {
+        return store.DB_NAME && store.DB_NAME !== store.primaryDatabase ? key + ':' + store.DB_NAME : key;
+    }
+
     setupSaveStatusIndicator() {
         try {
-            this._lastLatestJsonExport = JSON.parse(localStorage.getItem('maintenance_latest_json_export_v1') || 'null');
+            this._lastLatestJsonExport = JSON.parse(localStorage.getItem(this.backupStatusKey('maintenance_latest_json_export_v1')) || 'null');
         } catch (_) {
             this._lastLatestJsonExport = null;
         }
         try {
-            this._lastLatestJsonVerified = JSON.parse(localStorage.getItem('maintenance_latest_json_verified_v1') || 'null');
+            this._lastLatestJsonVerified = JSON.parse(localStorage.getItem(this.backupStatusKey('maintenance_latest_json_verified_v1')) || 'null');
         } catch (_) {
             this._lastLatestJsonVerified = null;
         }
         this._saveFailureHistory = this.loadSaveFailureHistory();
         this._persistentStorageState = 'checking';
+        this._generationLoading = !!store.db;
         this._saveStatusState = store.startupSaveSafe === false && !store.recoveryFile ? 'unverified' : 'saved';
         this.updateSaveStatus(this._saveStatusState);
         window.addEventListener('maintenance-save-status', (event) => {
             const detail = event.detail || {};
             if (detail.status === 'error') this.recordSaveFailure(detail);
             this.updateSaveStatus(detail.status || 'saved', detail);
+            if (detail.status === 'saved' || detail.status === 'error') this.refreshBrowserCapacity();
         });
         document.addEventListener('input', (event) => {
             if (event.target?.closest?.('#modal-content')) this.updateSaveStatus('dirty');
@@ -362,6 +368,10 @@ class MaintenanceApp {
         });
         setTimeout(() => this.refreshSaveStatusAlternateCandidate(), 0);
         this.refreshPersistentStorageStatus();
+        this.refreshBrowserCapacity();
+        document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'visible') this.refreshBrowserCapacity();
+        });
     }
 
     loadSaveFailureHistory() {
@@ -551,6 +561,105 @@ class MaintenanceApp {
             : '記録なし';
     }
 
+    async refreshBrowserCapacity() {
+        if (this._checkingCapacity) return;
+        this._checkingCapacity = true;
+        try {
+            const estimate = await globalThis.navigator?.storage?.estimate?.();
+            const { usage, quota } = estimate || {};
+            this._browserCapacity = Number.isFinite(usage) && usage >= 0 && Number.isFinite(quota) && quota > 0
+                ? { free: Math.max(0, quota - usage), quota } : null;
+        } catch (_) { this._browserCapacity = null; }
+        finally { this._checkingCapacity = false; }
+        this.refreshStorageOverview();
+    }
+
+    getStorageOverview() {
+        const file = store.recoveryFile;
+        const locked = !!store.storageLock;
+        const normal = !locked && !file && !!store.db;
+        const backend = file ? '復旧ファイル' : store.getActiveSaveBackend?.() === 'localStorage'
+            ? 'localStorage' : 'IndexedDB';
+        const bodyTime = store.lastSuccessfulSaveAt || store.data?.settings?.lastSuccessfulSaveAt;
+        const shortTime = value => {
+            const d = new Date(value || '');
+            if (!Number.isFinite(d.getTime())) return '記録なし';
+            return d.toDateString() === new Date().toDateString()
+                ? d.toLocaleTimeString('ja-JP', {hour:'2-digit',minute:'2-digit'})
+                : `${d.getMonth()+1}/${d.getDate()}`;
+        };
+        const state = this._saveStatusState;
+        const save = { unverified:'未確認', dirty:'未保存', saving:'保存中', error:'失敗' }[state];
+        const last = !file && this._lastLatestJsonExport?.kind === 'file' ? this._lastLatestJsonExport : null;
+        const pair = file ? file.target : this._latestJsonTarget;
+        const hasLatest = !!(pair?.hash || last);
+        const latest = pair?.latestAt ?? last?.latestAt ?? (last && this._lastLatestJsonVerified?.savedAt);
+        const hasPrevious = pair ? !!pair.previousHash : !!last?.paired;
+        const previous = pair?.previousAt || last?.previousAt;
+        const pairWarning = !!this._pairWarning || (file && state === 'error');
+        const outdated = hasLatest && !file && this.getLatestJsonVerificationState().needsAction;
+        const schedule = !file && this._generationSchedule;
+        const count = schedule?.entries?.length || 0;
+        const generation = file ? '停止中' : this._generationWarning ? '要確認'
+            : schedule ? `${count}/${schedule.keep}` : this._generationLoading ? '確認中' : '未設定';
+        const space = this._browserCapacity;
+        const ratio = space && space.free / space.quota;
+        const low = space && ratio <= 0.10;
+        const available = space ? `残り${Math.floor(100 * ratio)}%`
+            : this._checkingCapacity || space === undefined ? '確認中' : '不明';
+        const bytes = n => n < 1024 ** 3 ? `${Math.floor(n / 1024 ** 2)} MB` : `${(n / 1024 ** 3).toFixed(1)} GB`;
+        const time = v => this.formatSaveStatusTime(v);
+        const rows = [];
+        const add = (id, label, value, detail, level) => rows.push({ id, label, value, detail, level });
+        const link = locked ? '切断' : file ? '復旧中' : !normal ? '未接続' : backend === 'localStorage' ? '代替'
+            : store.checkpointWarning ? '要確認' : '正常';
+        add('db', '接続', link, `${link} ・ ${backend}`, locked ? 'bad' : link === '正常' ? 'ok' : 'warn');
+        add('body', '本体', save || shortTime(bodyTime),
+            `${save || '保存済み'} ・ ${time(bodyTime)}`, state === 'error' ? 'bad' : save ? 'warn' : bodyTime ? 'ok' : 'idle');
+        add('quota', '容量', available, space
+            ? `ブラウザーの空き 約${bytes(space.free)} / ${bytes(space.quota)}${low ? ' ・ 残りわずか' : ''}`
+            : `ブラウザーの空き ${available}`, !space ? 'idle' : ratio <= 0.03 ? 'bad' : low ? 'warn' : 'ok');
+        add('latest', '最新', pairWarning ? '要確認' : hasLatest ? shortTime(latest) : '未出力',
+            `latest.json ・ ${hasLatest ? time(latest) : '保存記録なし'}`,
+            pairWarning ? 'bad' : !hasLatest ? 'idle' : outdated || !latest ? 'warn' : 'ok');
+        add('previous', '前回', pairWarning ? '要確認' : hasPrevious ? shortTime(previous) : '未作成',
+            `previous.json ・ ${hasPrevious ? time(previous) : '未作成'}`,
+            pairWarning ? 'bad' : hasPrevious && previous ? 'ok' : 'idle');
+        add('versions', '世代', generation, schedule
+            ? `保存記録 ${count} / ${schedule.keep}世代 ・ ${time(schedule.entries[0]?.at)}` : generation,
+            this._generationWarning ? 'warn' : count ? 'ok' : 'idle');
+        return rows;
+    }
+
+    refreshStorageOverview() {
+        if (typeof document === 'undefined' || !document.getElementById) return;
+        const header = document.getElementById('app-save-status');
+        const panel = document.getElementById('save-overview-details');
+        if (!header && !panel) return;
+        const rows = this.getStorageOverview();
+        for (const target of [header, panel]) {
+            if (!target) continue;
+            const cells = rows.map(row => {
+                const cell = document.createElement('span');
+                cell.className = 'save-metric is-' + row.level;
+                cell.dataset.metric = row.id;
+                const label = document.createElement('span');
+                label.textContent = row.label;
+                const value = document.createElement('strong');
+                value.textContent = target === panel ? row.detail : row.value;
+                cell.append(label, value);
+                cell.title = row.detail;
+                return cell;
+            });
+            target.replaceChildren(...cells);
+        }
+        if (header) {
+            const description = rows.map(row => row.label + ' ' + row.detail).join(' / ');
+            header.setAttribute('aria-label', '保存状態の詳細を表示　' + description);
+            header.title = description + (this._saveStatusHint ? '\n' + this._saveStatusHint : '');
+        }
+    }
+
     getLatestJsonVerificationState() {
         const verifiedAt = Date.parse(this._lastLatestJsonVerified?.at || '');
         if (!verifiedAt) return { needsAction: true, text: 'バックアップ実ファイルは未検証' };
@@ -635,7 +744,10 @@ class MaintenanceApp {
         if (!panel) return;
         panel.hidden = !panel.hidden;
         document.getElementById('app-save-status')?.setAttribute('aria-expanded', String(!panel.hidden));
-        if (!panel.hidden) this.renderSaveStatusDiagnostics();
+        if (!panel.hidden) {
+            this.renderSaveStatusDiagnostics();
+            this.refreshBrowserCapacity();
+        }
     }
 
     renderSaveStatusDiagnostics() {
@@ -656,6 +768,17 @@ class MaintenanceApp {
         title.className = 'app-save-diagnostics-title';
         title.textContent = '保存状態の詳細';
         panel.appendChild(title);
+        const overview = document.createElement('div');
+        overview.id = 'save-overview-details';
+        panel.appendChild(overview);
+        this.refreshStorageOverview();
+        const note = document.createElement('p');
+        note.className = 'save-overview-caption';
+        note.textContent = '最新・前回はファイル内の保存日時です。容量はブラウザーの推定値です。Cドライブの空きはWindowsで確認してください。';
+        panel.appendChild(note);
+        if (this._pairWarning && !store.recoveryFile) add('二重保存を確認', this._pairWarning);
+        if (store.checkpointWarning) add('比較基準の保存', store.checkpointWarning);
+        if (this._saveStatusError) add('保存エラー', this._saveStatusError.message);
         const current = this.getSaveStatusCounts(store.data);
         const fallback = (store.getActiveSaveBackend?.() || (store.db ? 'indexeddb' : 'localStorage')) === 'localStorage';
         add('現在の保存先', store.recoveryFile ? '復旧用ファイル' : fallback ? '代替保存（localStorage）'
@@ -668,6 +791,7 @@ class MaintenanceApp {
             default: '保存済みデータを確認できず初期状態'
         }[store.startupStateSource] || '不明');
         add('最終成功保存', this.formatSaveStatusTime(store.lastSuccessfulSaveAt || store.data?.settings?.lastSuccessfulSaveAt));
+        add('更新番号', String(store.data?.settings?.saveSequence || '次回の保存から記録'));
         if (store.data?.settings?.restoredFromAt) add('復元元の保存日時', this.formatSaveStatusTime(store.data.settings.restoredFromAt));
         add('保存領域の永続化', {
             checking: '確認中',
@@ -828,7 +952,7 @@ class MaintenanceApp {
         const elements = document.querySelectorAll('.app-save-status');
         if (!elements.length) return;
         this._saveStatusState = status;
-        if (status === 'error') this._saveStatusError = detail.error || new Error('保存に失敗しました。');
+        if (status === 'error') this._saveStatusError = detail.error || this._saveStatusError || new Error('保存に失敗しました。');
         else if (status === 'saved') this._saveStatusError = null;
         const states = {
             unverified: { icon: 'fa-circle-question', text: '起動時データ未確認' },
@@ -850,12 +974,15 @@ class MaintenanceApp {
         const candidate = !!this._saveStatusAlternateCandidate?.source;
         const unverified = store.startupSaveSafe === false && !store.recoveryFile;
         const title = `${state.text} / ${backend} / 全体 ${counts.total}件 / ${counts.departmentName} ${counts.current}件\n最終保存 ${savedAt} / latest ${latestAt}\n${backupVerification.text}${errorText ? `\n${errorText}` : ''}${unverified ? '\n起動時に保存済みデータを確認できませんでした。入力は続けられます。' : ''}${candidate ? '\n別保存候補あり（クリックで詳細）' : ''}`;
+        this._saveStatusHint = title;
         elements.forEach(el => {
             el.className = `app-save-status ${status}${fallback ? ' local-fallback' : ''}${candidate ? ' alternate-candidate' : ''}${unverified ? ' startup-unverified' : ''}${backupWarning ? ' backup-warning' : ''}${el.classList.contains('modal-save-status') ? ' modal-save-status' : ''}`;
+            if (el.id === 'app-save-status') return;
             el.innerHTML = `<span class="app-save-status-main"><i class="fa-solid ${state.icon}"></i><strong>${state.text}</strong><em>${backend}</em>${unverified && status !== 'unverified' ? '<b>起動時データ未確認</b>' : ''}${candidate ? '<b>別保存候補あり</b>' : ''}${backupWarning ? '<b>バックアップ要確認</b>' : ''}</span><small>全体 ${counts.total}件 / 現部署 ${counts.current}件 ・保存 ${savedAt} ・latest ${latestAt}</small>${status === 'error' ? '<small class="app-save-error-reason"></small>' : ''}`;
             if (status === 'error') el.querySelector('.app-save-error-reason').textContent = `保存失敗: ${this._saveStatusError?.message || '保存先を確認してください。'}`;
             el.title = title;
         });
+        this.refreshStorageOverview();
         const panel = document.getElementById('app-save-diagnostics');
         if (panel && !panel.hidden) this.renderSaveStatusDiagnostics();
     }

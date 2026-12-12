@@ -280,6 +280,125 @@ test('recovery protection: connection error, isolated latest restore, media, rec
     assert.equal(await page.evaluate('store.activeData.machines[0].id'),'recovered');
 });
 
+test('storage v80: missing department, rollback and manual recovery without lowering the checkpoint', {timeout:90000}, async t=>{
+    const h=await launchHarness(); t.after(()=>h.close());
+    const {page}=h;
+    const state=await page.evaluate(`(async()=>{
+        window.alert=msg=>window.issue=msg;
+        window.showDirectoryPicker=()=>navigator.storage.getDirectory();
+        const history=(id,n)=>Array.from({length:n},(_,i)=>({id:id+i,machineId:id,date:'2026-12-01'}));
+        store.data.departments[0].name='A工程';
+        store.activeData.machines=[{id:'a',name:'検査設備'}];
+        store.activeData.history=history('a',100);
+        store.data.departments.push({id:'b',name:'B工程'});
+        store.data.deptData.b={machines:[{id:'b',name:'生産設備'}],tasks:[],partsMaster:[],history:history('b',900)};
+        await store.save();await store.waitForSaveQueueIdle();
+        await app.exportOptimizedBackup();
+        if(window.issue)throw Error(window.issue);
+        const db=store.db;
+        const original=await store.readPrimary(db);
+        sessionStorage.setItem('mock-before',JSON.stringify(original));
+        original.deptData.dept_default.history=[];
+        original.deptData.b.history=history('b',1000);
+        await new Promise((resolve,reject)=>{
+            const tx=db.transaction(store.STORE_NAME,'readwrite');
+            tx.objectStore(store.STORE_NAME).put(original,store.STORAGE_KEY);
+            tx.oncomplete=resolve;tx.onabort=reject;
+        });
+        return localStorage.getItem(store.checkpointKey);
+    })()`);
+    await page.send('Page.reload');
+    await page.waitFor("window.store?.storageLock==='drop' && !!document.querySelector('#recovery-choose')",'per-department protection',12000);
+    const info=await page.evaluate(`(async()=>{
+        const blocked=await store.save().then(()=>false,e=>e.code==='STORAGE_PROTECTED');
+        const before=JSON.parse(sessionStorage.getItem('mock-before'));
+        before.settings.saveSequence--;
+        await new Promise((resolve,reject)=>{
+            const tx=store.db.transaction(store.STORE_NAME,'readwrite');
+            tx.objectStore(store.STORE_NAME).put(before,store.STORAGE_KEY);
+            tx.oncomplete=resolve;tx.onabort=reject;
+        });
+        return [blocked,!!window.app,localStorage.getItem(store.checkpointKey),
+            document.getElementById('storage-recovery').innerText];
+    })()`);
+    assert.deepEqual(info.slice(0,3),[true,false,state]);
+    assert.match(info[3],/A工程.*履歴.*100.*0/);
+    await page.evaluate(`window.prompt=()=>'確認';
+        [...document.querySelectorAll('#storage-recovery button')].find(el=>el.textContent.includes('新しい基準')).click()`);
+    await page.waitFor("document.getElementById('storage-recovery').innerText.includes('確認中に保存内容が変わりました')",'stale review cannot reset checkpoint');
+    assert.equal(await page.evaluate('localStorage.getItem(store.checkpointKey)'),state);
+    await page.send('Page.reload');
+    await page.waitFor("window.store?.storageLock==='rollback' && !!document.querySelector('#recovery-choose')",'rollback protection',12000);
+    assert.equal(await page.evaluate('localStorage.getItem(store.checkpointKey)'),state);
+    assert.match(await page.evaluate("document.getElementById('storage-recovery').innerText"),/更新番号/);
+    await page.evaluate(`(async()=>{
+        window.confirm=()=>true;
+        const dir=await navigator.storage.getDirectory();
+        const transfer=new DataTransfer();transfer.items.add(await(await dir.getFileHandle('latest.json')).getFile());
+        const input=document.getElementById('recovery-json-input');
+        input.files=transfer.files;input.dispatchEvent(new Event('change'));
+    })()`);
+    await page.waitFor("!!document.getElementById('recovery-confirm')",'restore during protection');
+    await page.evaluate("document.getElementById('recovery-confirm').click()");
+    await page.waitFor("!!window.app && store.DB_NAME!==store.primaryDatabase",'restored copy',15000);
+    const restored=await page.evaluate(`(async()=>{
+        const source=await store.openAndReadDatabase(store.primaryDatabase);
+        const sequence=source.raw.settings.saveSequence; source.db.close();
+        return [store.activeData.history.length,store.data.deptData.b.history.length,sequence,
+            localStorage.getItem('maintenance_last_good_v1:'+store.primaryDatabase),!!app._lastLatestJsonExport];
+    })()`);
+    assert.deepEqual(restored,[100,900,JSON.parse(state).saveSequence-1,state,false]);
+});
+
+test('storage v80: six current indicators, limited quota and unchanged content after another save', {timeout:60000}, async t=>{
+    const h=await launchHarness(); t.after(()=>h.close());
+    const {page}=h;
+    const result=await page.evaluate(`(async()=>{
+        const dir=await navigator.storage.getDirectory();
+        window.showDirectoryPicker=async()=>dir;
+        window.alert=msg=>window.issue=msg;
+        const save=async()=>{
+            await store.save();await store.waitForSaveQueueIdle();await app.exportOptimizedBackup();
+            if(window.issue)throw Error(window.issue);
+        };
+        const text=async name=>(await(await dir.getFileHandle(name)).getFile()).text();
+        store.activeData.machines=[{id:'m',name:'old'}];await save();
+        const first=await text('latest.json');
+        store.activeData.machines[0].name='updated';await save();
+        const second=await text('latest.json');
+        await save();
+        const seq=store.data.settings.saveSequence;
+        await maintenanceRecovery.createGeneration(app,true,{dir,keep:14,entries:[],parent:'demo'});
+        navigator.storage.estimate=async()=>({usage:95*1024*1024,quota:100*1024*1024});
+        await app.refreshBrowserCapacity();
+        const read=()=>Object.fromEntries([...document.querySelectorAll('#app-save-status [data-metric]')].map(el=>[el.dataset.metric,el.querySelector('strong').textContent]));
+        return {first:first===await text('previous.json'),second:second===await text('latest.json'),
+            seq,metrics:read(),warning:!!document.querySelector('#app-save-status [data-metric="quota"].is-warn')};
+    })()`);
+    assert.ok(result.first && result.second);
+    assert.equal(result.metrics.db,'正常');
+    assert.equal(result.metrics.versions,'1/14');
+    assert.equal(result.metrics.quota,'残り5%');
+    assert.ok(result.warning);
+    for(const key of ['body','latest','previous'])assert.match(result.metrics[key],/\d+:\d+/);
+    for(const width of [1440,1024,820,390]){
+        await page.send('Emulation.setDeviceMetricsOverride',{width,height:810,deviceScaleFactor:1,mobile:false});
+        await sleep(360);
+        assert.equal(await page.evaluate(`(()=>{
+            const cells=[...document.querySelectorAll('#app-save-status [data-metric]')];
+            return cells.length===6 && cells.every(el=>{
+                const r=el.getBoundingClientRect();
+                return r.left>=0 && r.right<=innerWidth && r.height>0 && el.scrollWidth<=el.clientWidth+1;
+            });
+        })()`),true,'status metrics fit at '+width);
+    }
+    await page.evaluate("document.querySelector('#app-save-status').click()");
+    const panel=await page.evaluate("document.querySelector('#app-save-diagnostics').innerText");
+    assert.match(panel,/ブラウザーの空き.*残りわずか/);
+    assert.match(panel,/更新番号/);
+    assert.match(panel,/previous\.json/);
+});
+
 test('latest pair: folder reuse, previous.json restore and protection of both files', {timeout:90000}, async t=>{
     const h=await launchHarness(); t.after(()=>h.close());
     const {page}=h;

@@ -90,6 +90,7 @@ function makeEnvironment(idbData, localData, options = {}) {
             getItem(key) { return localValues.get(key) ?? null; },
             setItem(key, value) {
                 if (options.failPreferenceWrite && key === preferenceKey) throw new Error('quota');
+                if (options.failCheckpointWrite && key.startsWith('maintenance_last_good_v1:')) throw new Error('quota');
                 if (options.failMalformedBackupWrite && key.startsWith(`${stateKey}_invalid_original_`)) throw new Error('backup quota');
                 localValues.set(key, String(value));
                 if (key === stateKey) savedBackends.push('localStorage');
@@ -293,6 +294,118 @@ test('zero records are never written, and a large drop requires affirmative conf
     await page.store.save();
     assert.equal(page.idbState.value.deptData.dept_default.machines.length,4);
     assert.equal(page.store.lastKnownGood.total,4);
+});
+
+function ledger80(countA=100, countB=900, date='2026-12-10T08:00:00Z', saveSequence=10) {
+    const dept=(id,count)=>({machines:[{id}],tasks:[],history:Array.from({length:count},(_,i)=>({id:id+i,machineId:id}))});
+    return { currentDepartmentId:'a', departments:[{id:'a',name:'A工程'},{id:'b',name:'B工程'}],
+        deptData:{a:dept('a',countA),b:dept('b',countB)},settings:{lastSuccessfulSaveAt:date,saveSequence} };
+}
+
+test('one department losing its history blocks startup and leaves the last good checkpoint intact',async()=>{
+    const a=makeEnvironment(ledger80());
+    await a.store.init();
+    const key=a.store.checkpointKey;
+    const checkpoint=a.localValues.get(key);
+    const b=makeEnvironment(ledger80(0,1000),undefined,{localValues:a.localValues});
+    await b.store.init();
+    assert.equal(b.store.storageLock,'drop');
+    assert.match(b.store.storageWarning.message,/A工程.*履歴.*100.*0/);
+    await assert.rejects(b.store.save(),{code:'STORAGE_PROTECTED'});
+    assert.throws(()=>b.store.exportAsJSON(),{code:'STORAGE_PROTECTED'});
+    assert.equal(b.localValues.get(key),checkpoint);
+    assert.deepEqual(b.savedBackends,[]);
+});
+
+test('accepting a new baseline rechecks both the primary and the checkpoint before unlocking', async () => {
+    const a = makeEnvironment(ledger80(2, 4));
+    await a.store.init();
+    const key = a.store.checkpointKey;
+    const checkpoint = a.localValues.get(key);
+    const b = makeEnvironment(ledger80(0, 4), undefined, {localValues: a.localValues});
+    await b.store.init();
+    const original = b.idbState.value;
+    b.idbState.value = ledger80(3, 4);
+    await assert.rejects(b.store.acceptReviewedState(), /確認中に保存内容が変わりました/);
+    assert.equal(b.localValues.get(key), checkpoint);
+    b.idbState.value = original;
+    b.localValues.set(key, JSON.stringify({...JSON.parse(checkpoint), saveSequence: 11}));
+    await assert.rejects(b.store.acceptReviewedState(), /確認中に保存内容が変わりました/);
+    assert.equal(b.store.storageLock, 'drop');
+    b.localValues.set(key, checkpoint);
+    await b.store.acceptReviewedState();
+    assert.equal(b.store.storageLock, '');
+    assert.equal(JSON.parse(b.localValues.get(key)).total, b.store.storageBaseline.total);
+    assert.deepEqual(b.savedBackends, []);
+});
+
+test('a lost category triggers review even for a small department, a rename does not',async()=>{
+    const page=makeEnvironment(ledger80(1));
+    await page.store.init();
+    let msg='';
+    page.context.confirm=t=>{msg=t;return false;};
+    page.store.data.departments[0].name='新名称';
+    await page.store.save();
+    assert.equal(msg,'');
+    page.store.activeData.history=[];
+    await assert.rejects(page.store.save(),{code:'STORAGE_PROTECTED'});
+    assert.match(msg,/新名称.*履歴.*1.*0/);
+    assert.equal(page.idbState.value.deptData.a.history.length,1);
+    assert.equal(page.store.data.settings.saveSequence,11);
+});
+
+test('older date, lower save number, or missing metadata cannot silently reset the checkpoint',async()=>{
+    const a=makeEnvironment(ledger80(2,4));await a.store.init();
+    const key=a.store.checkpointKey;
+    const before=a.localValues.get(key);
+    for(const [date,n,pattern] of [['2026-12-09T08:00:00Z',11,/日時/],['2026-12-11T08:00:00Z',9,/更新番号/],
+        ['2026-12-10T08:00:00Z',null,/更新番号/],[null,10,/日時/]]) {
+        const b=makeEnvironment(ledger80(2,4,date,n),undefined,{localValues:a.localValues});
+        await b.store.init();
+        assert.equal(b.store.storageLock,'rollback');
+        assert.match(b.store.storageWarning.message,pattern);
+        assert.equal(b.localValues.get(key),before);
+        assert.equal(b.store.startupSaveSafe,false);
+        await assert.rejects(b.store.save(),{code:'STORAGE_PROTECTED'});
+    }
+});
+
+test('v79 state upgrades without a write and committed save numbers survive reload and queued saves',async()=>{
+    const data=makeData(['device'],'2025-01-01T00:00:00Z');
+    const a=makeEnvironment(data);
+    await a.store.init();
+    assert.equal(a.store.storageLock,'');
+    assert.equal(a.savedBackends.length,0);
+    await Promise.all([a.store.save(),a.store.save()]);
+    assert.equal(a.store.data.settings.saveSequence,a.savedBackends.length);
+    const b=makeEnvironment(a.idbState.value,undefined,{localValues:a.localValues});
+    await b.store.init();assert.equal(b.store.storageLock,'');
+    await b.store.save();
+    assert.equal(b.idbState.value.settings.saveSequence,a.savedBackends.length+1);
+    assert.equal(b.store.lastKnownGood.saveSequence,b.idbState.value.settings.saveSequence);
+});
+
+test('a full localStorage keeps the newer checkpoint for reload in the same tab', async () => {
+    const options = { localValues: new Map(), sessionValues: new Map() };
+    const page = makeEnvironment(ledger80(2, 4), undefined, options);
+    await page.store.init();
+    const key = page.store.checkpointKey;
+    options.failCheckpointWrite = true;
+    await page.store.save();
+    assert.equal(JSON.parse(options.localValues.get(key)).saveSequence, 10);
+    assert.equal(JSON.parse(options.sessionValues.get(key)).saveSequence, 11);
+    assert.match(page.store.checkpointWarning, /このタブ/);
+    const older = makeEnvironment(ledger80(2, 4), undefined, options);
+    await older.store.init();
+    assert.equal(older.store.storageLock, 'rollback');
+    assert.equal(older.store.lastKnownGood.saveSequence, 11);
+    options.failCheckpointWrite = false;
+    const fresh = makeEnvironment(page.idbState.value, undefined, options);
+    await fresh.store.init();
+    assert.equal(fresh.store.storageLock, '');
+    assert.equal(fresh.store.checkpointWarning, '');
+    assert.equal(JSON.parse(options.localValues.get(key)).saveSequence, 11);
+    assert.equal(options.sessionValues.has(key), false);
 });
 
 test('a failed reconnect comparison keeps the live draft and blocks every state change', async () => {

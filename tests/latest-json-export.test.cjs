@@ -146,6 +146,48 @@ test('unchanged export, even with a new packaging time, keeps the last distinct 
     assert.match(h.message,/同じ/);
 });
 
+test('save metadata changes alone never displace a distinct previous backup',async()=>{
+    const h=await two(),before=[...h.dir.files];
+    h.change('two',3);
+    h.store.data.settings.saveSequence=7;
+    await h.export();
+    assert.deepEqual(h.alerts,[]);
+    assert.deepEqual([...h.dir.files],before);
+    assert.equal(h.app._lastLatestJsonVerified.savedAt,'2026-12-02T10:00:00.000Z');
+    h.store.activeData.machines[0].updatedAt='2026-12-03';
+    await h.export();
+    assert.equal(machine(h.dir.files.get(previous)),'two');
+});
+
+test('partial loss cannot rotate away either copy even after another department is edited',async()=>{
+    const h=harness(),d=h.store.data;
+    d.departments.push({id:'other',name:'B工程'});
+    d.deptData.other={machines:[],tasks:[],history:Array.from({length:900},(_,i)=>({id:'b'+i}))};
+    h.store.activeData.history=Array.from({length:100},(_,i)=>({id:'a'+i}));
+    await h.export();h.change('two',2);await h.export();
+    assert.deepEqual(h.alerts,[]);
+    const before=[...h.dir.files];
+    h.store.activeData.history=[];h.change('three',3);await h.export();
+    d.deptData.other.history.push({id:'b900'});await h.export();
+    assert.deepEqual([...h.dir.files],before);
+    assert.equal(h.alerts.length,2);
+    assert.match(h.alerts[0],/初期部署.*履歴/);
+});
+
+test('a category surviving only in previous.json remains protected in a newly selected folder', async () => {
+    const h = await two();
+    const old = JSON.parse(h.dir.files.get(previous));
+    old.mainData.deptData.dept_default.history = [{id:'previous-only'}];
+    h.dir.files.set(previous, JSON.stringify(old));
+    const before = [...h.dir.files];
+    const fresh = harness({ dir: h.dir });
+    fresh.change('three', 3);
+    await fresh.export();
+    assert.match(fresh.alerts[0], /previous\.json.*0件/);
+    assert.deepEqual([...h.dir.files], before);
+    assert.equal(fresh.prompts.length, 0);
+});
+
 test('v78 file handle is only a start location, folder permission is obtained before rotation',async()=>{
     const old=harness();await old.export();
     const file=await old.dir.getFileHandle(latest);
@@ -241,7 +283,7 @@ test('corrupt files and unrecognized previous.json never get silently replaced',
 test('an older export rejected by the user leaves both verified backups intact',async()=>{
     const h=await two(),before=[...h.dir.files];
     h.accept=false;h.change('old',1);await h.export();
-    assert.match(h.prompts[0],/新しい記録/);
+    assert.match(h.prompts[0],/保存日時が前回より古く/);
     assert.deepEqual([...h.dir.files],before);
 });
 

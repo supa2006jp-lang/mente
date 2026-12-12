@@ -98,16 +98,21 @@ class MaintenanceStore {
             'photoManagerTrash'
         ];
         const departments = data?.deptData && typeof data.deptData === 'object' && !Array.isArray(data.deptData)
-            ? Object.values(data.deptData)
-            : [data];
+            ? Object.entries(data.deptData)
+            : [[String(data?.currentDepartmentId || 'dept_default'), data]];
+        const names = new Map((Array.isArray(data?.departments) ? data.departments : [])
+            .map(row => [String(row?.id), String(row?.name || row?.id || '')]));
+        const byDepartment = [];
         const counts = { machines: 0, tasks: 0, history: 0, parts: 0, photos: 0, notebook: 0 };
-        const total = departments.reduce((sum, department) => {
+        const total = departments.reduce((sum, [id, department]) => {
             if (!department || typeof department !== 'object') return sum;
+            const local = { notebook: Object.keys(department.shiftNotebooks || {}).length };
             for (const [field, name] of [['machines','machines'], ['tasks','tasks'], ['history','history'],
                 ['partsMaster','parts'], ['photoManagerLibrary','photos']]) {
-                if (Array.isArray(department[field])) counts[name] += department[field].length;
+                local[name] = Array.isArray(department[field]) ? department[field].length : 0;
+                counts[name] += local[name];
             }
-            counts.notebook += Object.keys(department.shiftNotebooks || {}).length;
+            counts.notebook += local.notebook;
             const records = fields.reduce((count, field) => count + (Array.isArray(department[field]) ? department[field].length : 0), 0);
             const outlook = department.outlookAssist || {};
             const outlookRecords = ['templates', 'recipientSets', 'recipientContacts', 'insertHistory']
@@ -117,12 +122,14 @@ class MaintenanceStore {
             const actualWorkers = Array.isArray(department.localTodoWorkers)
                 ? department.localTodoWorkers.filter(worker => worker && (worker.id !== 'default'
                     || (worker.name && worker.name !== '共通・未設定'))).length : 0;
-            return sum + records + outlookRecords + actualWorkers
+            const departmentTotal = records + outlookRecords + actualWorkers
                 + Object.keys(outlook.draftsByWorker || {}).length
-                + Object.keys(department.shiftNotebooks || {}).length
+                + local.notebook
                 + Object.keys(department.memos || {}).length
                 + Object.values(department.skillEvaluations || {}).reduce((count, ratings) => count + Object.keys(ratings || {}).length, 0)
                 + (department.worktimeMemo ? 1 : 0);
+            byDepartment.push({ id, name: names.get(id) || id, counts: local, total: departmentTotal });
+            return sum + departmentTotal;
         }, 0);
         const savedAt = data?.settings?.lastSuccessfulSaveAt || null;
         return {
@@ -130,6 +137,8 @@ class MaintenanceStore {
             key,
             total,
             counts,
+            byDepartment,
+            saveSequence: this.getSaveSequence(data),
             departments: Array.isArray(data?.departments) ? data.departments.length : departments.length,
             savedAt,
             savedAtMs: Date.parse(savedAt || '') || 0
@@ -292,6 +301,17 @@ class MaintenanceStore {
 
     get checkpointKey() { return 'maintenance_last_good_v1:' + this.DB_NAME; }
 
+    readCheckpoint() {
+        const saved = this.readSafetySetting(this.checkpointKey);
+        // When localStorage was full, the same tab can still guard a reload.
+        try {
+            const tab = JSON.parse(sessionStorage.getItem(this.checkpointKey) || 'null');
+            if (tab?.total && (!saved?.total || tab.saveSequence > (saved.saveSequence || 0)
+                || (tab.saveSequence === (saved.saveSequence || 0) && tab.savedAtMs > saved.savedAtMs))) return tab;
+        } catch (_) { /* session storage may be unavailable */ }
+        return saved;
+    }
+
     recordStorageEvent(phase, error = null, extra = {}) {
         const entry = {
             at: new Date().toISOString(), phase, attempt: this.storageAttempts,
@@ -321,20 +341,80 @@ class MaintenanceStore {
         this.storageBaseline = summary;
         if (!summary.total || this.recoveryFile) return;
         this.lastKnownGood = summary;
-        try { localStorage.setItem(this.checkpointKey, JSON.stringify(summary)); } catch (_) {}
+        const value = JSON.stringify(summary);
+        try {
+            localStorage.setItem(this.checkpointKey, value);
+            this.checkpointWarning = '';
+            try { sessionStorage.removeItem(this.checkpointKey); } catch (_) {}
+        } catch (_) {
+            this.checkpointWarning = '次回の比較基準を保存できませんでした。正常な内容を完全バックアップしてください。';
+            try {
+                sessionStorage.setItem(this.checkpointKey, value);
+                this.checkpointWarning = '比較基準はこのタブだけに保存されました。閉じる前に完全バックアップしてください。';
+            } catch (_) {}
+        }
     }
+
+    getSaveSequence(data) {
+        const n = data?.settings?.saveSequence;
+        return Number.isSafeInteger(n) && n > 0 ? n : 0;
+    }
+
+    getStorageRollback(previous, current) {
+        if (!previous?.total || !current?.total) return '';
+        const reasons = [];
+        const savedAt = Date.parse(previous.savedAt || '');
+        if (Number.isFinite(savedAt) && (!current.savedAtMs || current.savedAtMs < savedAt)) {
+            reasons.push(current.savedAtMs ? '保存日時が前回より古くなっています。' : '前回記録されていた保存日時がありません。');
+        }
+        if (previous.saveSequence > 0 && current.saveSequence < previous.saveSequence) {
+            reasons.push(`更新番号が ${previous.saveSequence} → ${current.saveSequence || '記録なし'} に戻っています。`);
+        }
+        return reasons.join(' ');
+    }
+
+    getDepartmentDrop(previous, current, zeroOnly = false) {
+        if (!Array.isArray(previous?.byDepartment) || !Array.isArray(current?.byDepartment)) return '';
+        const now = new Map(current.byDepartment.map(row => [row.id, row]));
+        const changes = [];
+        for (const before of previous.byDepartment) {
+            if (!before?.total) continue;
+            const after = now.get(before.id);
+            const name = `「${after?.name || before.name || before.id}」`;
+            if (!after?.total) {
+                changes.push(`${name} 全記録 ${before.total} → 0件`);
+                continue;
+            }
+            const categories = [];
+            for (const [key, label] of Object.entries(MaintenanceStore.storageLabels)) {
+                const a = before.counts?.[key], b = after.counts[key];
+                if (a > 0 && (b === 0 || (!zeroOnly && a >= 5 && b <= a / 2))) {
+                    categories.push(`${label} ${a} → ${b}件`);
+                }
+            }
+            if (categories.length) changes.push(`${name} ${categories.join('、')}`);
+            else if (!zeroOnly && before.total >= 6 && after.total <= before.total / 2) {
+                changes.push(`${name} 全記録 ${before.total} → ${after.total}件`);
+            }
+        }
+        return changes.join(' / ');
+    }
+
+    static storageLabels = { machines: '機械', tasks: '周期設定', history: '履歴',
+        parts: '部品', photos: '写真', notebook: '連絡ノート' };
 
     getStorageDrop(previous, current) {
         if (!previous?.total) return '';
         if (!current.total) return '全部署のデータが0件になっています。';
+        const local = this.getDepartmentDrop(previous, current);
+        if (local) return local;
         const changes = [];
         const check = (label, before, after, min) => {
             if (before >= min && after <= before / 2) changes.push(`${label} ${before} → ${after}${label === '部署' ? '部署' : '件'}`);
         };
         check('全体', previous.total, current.total, 6);
         check('部署', previous.departments, current.departments, 2);
-        for (const [key, label] of Object.entries({ machines: '機械', tasks: '周期設定', history: '履歴',
-            parts: '部品', photos: '写真', notebook: '連絡ノート' })) {
+        for (const [key, label] of Object.entries(MaintenanceStore.storageLabels)) {
             check(label, previous.counts?.[key], current.counts?.[key], 5);
         }
         return changes.join('、');
@@ -366,7 +446,8 @@ class MaintenanceStore {
             throw this.storageError('全件が0件になるため保存を止めました。意図的な初期化は保存状態の詳細から「新しい管理帳を作成」を使ってください。');
         }
         if (typeof confirm !== 'function' || !confirm(`記録が大幅に減っています。\n${warning}\n\n意図した変更ですか？ キャンセルすると保存しません。`)) {
-            throw this.storageError('件数が大幅に減ったため保存を止めました。保存済みの内容は維持しています。');
+            this.recordStorageEvent('記録の減少を検知・保存を停止', new Error(warning), { current: next.total });
+            throw this.storageError('件数が大幅に減ったため保存を止めました。保存済みの内容は維持しています。' + warning);
         }
     }
 
@@ -468,14 +549,33 @@ class MaintenanceStore {
         finally { this.reconnecting = null; }
     }
 
+    matchesSaveBase(raw) {
+        return JSON.stringify(raw ?? null) === this._saveBases.indexeddb
+            && (this.DB_NAME !== this.primaryDatabase || localStorage.getItem(this.STORAGE_KEY) === this._saveBases.localStorage)
+            && this.getDatabaseChoice().active === this.DB_NAME;
+    }
+
+    async acceptReviewedState() {
+        if (!['drop', 'rollback'].includes(this.storageLock) || !this.storageBaseline?.total || !this.db) {
+            throw this.storageError('保存先を確認できません。再接続してください。');
+        }
+        // A different tab could have saved while the review dialog was open.
+        const raw = await this.readPrimary(this.db);
+        if (!this.matchesSaveBase(raw) || JSON.stringify(this.readCheckpoint()) !== JSON.stringify(this.lastKnownGood)) {
+            throw this.storageError('確認中に保存内容が変わりました。再接続して最新の内容を確認してください。');
+        }
+        this.rememberGoodState(this.storageBaseline);
+        this.storageLock = '';
+        this.storageWarning = null;
+        this.startupSaveSafe = this.startupStateSource === 'indexeddb';
+    }
+
     async resumeAfterDisconnect() {
         await this.waitForSaveQueueIdle();
         this.db?.close();
         const { db, raw } = await this.connectWithRetry(true);
         try {
-            if (JSON.stringify(raw ?? null) !== this._saveBases.indexeddb ||
-                (this.DB_NAME === this.primaryDatabase && localStorage.getItem(this.STORAGE_KEY) !== this._saveBases.localStorage)
-                || this.getDatabaseChoice().active !== this.DB_NAME) {
+            if (!this.matchesSaveBase(raw)) {
                 throw new Error('切断中に保存内容が変わりました。入力中の内容は残しています。再読み込み前に控えてください。');
             }
             this.watchDatabase(db);
@@ -494,7 +594,7 @@ class MaintenanceStore {
     async init() {
         this.storageLock = 'connecting';
         this.DB_NAME = this.getDatabaseChoice().active;
-        this.lastKnownGood = this.readSafetySetting(this.checkpointKey);
+        this.lastKnownGood = this.readCheckpoint();
         const events = this.readSafetySetting('maintenance_storage_events_v1');
         if (Array.isArray(events)) this.storageEvents = events;
         try {
@@ -507,16 +607,23 @@ class MaintenanceStore {
             Object.values(this.data.deptData).forEach(MaintenanceStore.restoreRenamedTaskSkills);
             this._saveConcurrencyReady = true;
             this.storageBaseline = this.getStoredDataSummary(this.data, this.getActiveSaveBackend());
+            // Loading media is asynchronous. Another tab may have committed in the meantime.
+            this.lastKnownGood = this.readCheckpoint() || this.lastKnownGood;
             const other = this.storageCandidates[this.startupStateSource === 'localStorage' ? 'indexeddb' : 'localStorage'];
             const drop = this.getStorageDrop(this.lastKnownGood || other, this.storageBaseline);
+            const rollback = this.getStorageRollback(this.lastKnownGood, this.storageBaseline);
             if (this.startupStateSource === 'default') {
-                const previousBackup = this.readSafetySetting('maintenance_latest_json_verified_v1');
+                const previousBackup = this.DB_NAME === this.primaryDatabase
+                    ? this.readSafetySetting('maintenance_latest_json_verified_v1') : null;
                 this.storageLock = !this.lastKnownGood?.total && !previousBackup?.total && !this.malformedStorageReports.length
                     && !this._localReadError && this.DB_NAME === this.primaryDatabase ? 'initial' : 'missing';
             } else if (this.unresolvedDurableImageReferences.length || this.startupRepairSource || this._startupImageError) {
                 this.storageLock = 'damaged';
             } else if (!this.storageBaseline.total && (!this.data.settings?.initializedByUser || drop)) {
                 this.storageLock = 'missing';
+            } else if (rollback) {
+                this.storageLock = 'rollback';
+                this.storageWarning = new Error([rollback, drop].filter(Boolean).join('\n'));
             } else if (drop) {
                 this.storageLock = 'drop';
                 this.storageWarning = new Error(drop);
@@ -1498,8 +1605,6 @@ class MaintenanceStore {
                     this.notifySaveStatus('error', entry.backend, { error, revision: entry.revision });
                     continue;
                 }
-                const savedAt = new Date().toISOString();
-                entry.snapshot.settings = { ...(entry.snapshot.settings || {}), lastSuccessfulSaveAt: savedAt };
                 this.notifySaveStatus('saving', entry.backend, { revision: entry.revision });
                 try {
                     if (entry.stagedChange) {
@@ -1507,10 +1612,15 @@ class MaintenanceStore {
                         entry.stagedChange.apply(entry.snapshot);
                         this.assertValidSaveSnapshot(entry.snapshot);
                     }
+                    // Allocate at commit time, not when the UI queues or coalesces edits.
+                    const saveSequence = Math.max(this.storageBaseline?.saveSequence || 0,
+                        this.getSaveSequence(entry.snapshot)) + 1;
+                    if (!Number.isSafeInteger(saveSequence)) throw this.storageError('更新番号を確認できないため保存を停止しました。');
+                    const savedAt = new Date().toISOString();
+                    entry.snapshot.settings = { ...(entry.snapshot.settings || {}), lastSuccessfulSaveAt: savedAt, saveSequence };
                     await this.writeSaveSnapshot(entry.snapshot, entry.backend);
                     this.lastSuccessfulSaveAt = savedAt;
                     if (this.data === entry.dataRef) {
-                        this.data.settings = { ...(this.data.settings || {}), lastSuccessfulSaveAt: savedAt };
                         if (entry.stagedChange) {
                             entry.stagedChange.apply(this.data);
                             // Queued snapshots were taken before this change became durable.
@@ -1519,6 +1629,7 @@ class MaintenanceStore {
                                 entry.stagedChange.apply(pending.snapshot);
                             }
                         }
+                        this.data.settings = { ...(this.data.settings || {}), lastSuccessfulSaveAt: savedAt, saveSequence };
                     }
                     if (this._durableImageRefBySource.size) {
                         const currentSources = this.collectImageDataUrls(this.data);
