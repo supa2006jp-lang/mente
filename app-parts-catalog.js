@@ -503,15 +503,15 @@
     }
 
     function contactLabel(contact) {
-        return [contact.name, contact.contact || contact.phone || contact.email, isCurrent(contact.current) ? '現担当' : contact.current].filter(Boolean).join('　');
+        return [contact.name, contact.contact || contact.phone || contact.mobile || contact.email || contact.fax, isCurrent(contact.current) ? '現担当' : contact.current].filter(Boolean).join('　');
     }
 
-    P.getPartOrderGroups = function (parts) {
+    P.getPartOrderGroups = function (parts, orders = store.getOpenPartOrders()) {
         const contacts = new Map((store.activeData.partSuppliers || []).filter(row => row.id != null && row.id !== '')
             .map(row => [String(row.id), row]));
         const groups = new Map();
-        const resolve = directoryResolver([...contacts.values()], parts.map(part => part.supplier));
-        const pending = store.getOpenPartOrderIndex();
+        const resolve = directoryResolver([...contacts.values()], [...parts.map(p => p.supplier), ...orders.map(o => o.supplier)]);
+        const byPart = store.getOpenPartOrderIndex(orders);
         const current = new Set([...contacts.values()].filter(row => isCurrent(row.current)).map(row => resolve(row.name)));
         parts.forEach((part, index) => {
             const linked = contacts.get(String(part.supplierContactId ?? ''));
@@ -522,14 +522,30 @@
             const warning = mismatch ? '法人名不一致・要確認' : resolve.ambiguous(name) ? '同名業者あり・要確認'
                 : vendor && !isCurrent(vendor.current) && current.has(key) ? '担当者要確認'
                 : !vendor && clean(part.supplierContactId) ? '連絡先要確認' : '';
-            if (!groups.has(key)) groups.set(key, { supplier: name || '仕入先未設定', rows: [] });
-            const group = groups.get(key);
-            if (vendor?.name && (companyKey(vendor.name) === key || !group.supplier)) group.supplier = vendor.name;
-            group.rows.push({
-                index, mismatch, name: part.name, model: part.model || '', stock: Number(part.stock) || 0,
-                minStock: Number(part.minStock) || 0, unit: part.unit || '個', shelf: clean(part.shelf),
-                orders: pending(part), warning, contact: clean(vendor?.contact), phone: clean(vendor?.phone) || clean(vendor?.mobile)
-            });
+            const item = { index, name: part.name, model: part.model || '', stock: Number(part.stock) || 0,
+                minStock: Number(part.minStock) || 0, unit: part.unit || '個', shelf: clean(part.shelf) };
+            const destinations = new Map();
+            const add = (supplier, contact, order) => {
+                const company = resolve(supplier);
+                if (!groups.has(company)) groups.set(company, { supplier: supplier || '仕入先未設定', rows: [] });
+                const group = groups.get(company);
+                if (companyKey(supplier) === company && supplier) group.supplier = supplier;
+                const phone = clean(contact?.phone) || clean(contact?.mobile);
+                const mobile = clean(contact?.mobile) === phone ? '' : clean(contact?.mobile);
+                const info = { contact: clean(contact?.contact), phone, mobile, email: clean(contact?.email) };
+                const id = JSON.stringify([company, info]);
+                if (!destinations.has(id)) {
+                    const row = { ...item, ...info, orders: [], mismatch: !order && mismatch,
+                        warning: order ? (resolve.ambiguous(supplier) ? '同名業者あり・要確認' : '') : warning };
+                    destinations.set(id, row);
+                    group.rows.push(row);
+                }
+                if (order) destinations.get(id).orders.push(order);
+            };
+            // Never borrow a new supplier's contact data for an existing order.
+            const matches = byPart(part);
+            if (matches.length) for (const order of matches) add(clean(order.supplier), order, order);
+            else add(name, vendor);
         });
         return [...groups.values()].sort((a, b) => a.supplier.localeCompare(b.supplier, 'ja'));
     };
@@ -543,16 +559,28 @@
             headers.push('状況', '発注日', '発注数', '入荷済数', '未入荷数', '入荷予定日', '発注時の仕入先');
             widths.push(23, 17, 12, 12, 12, 17, 28);
         }
-        const rows = [headers];
+        const hasEmail = groups.some(g => g.rows.some(r => r.email));
+        const hasMobile = groups.some(g => g.rows.some(r => r.mobile));
+        if (hasEmail) { headers.push('メール'); widths.push(32); }
+        if (hasMobile) { headers.push('携帯電話'); widths.push(22); }
+        const rows = [headers], counted = new Set();
         for (const { supplier, rows: items } of groups) {
             for (const item of items) {
-                const base = [supplier, item.name, item.model, item.stock, item.minStock,
-                    item.unit, item.shelf, [item.contact, item.warning].filter(Boolean).join('　'), item.phone];
-                if (!item.orders?.length) rows.push(tracking ? [...base, '未発注'] : base);
-                for (const order of item.orders || []) {
-                    const { label, remaining, overdue } = MaintenanceStore.partOrderStatus(order);
-                    rows.push([...base, label + (overdue ? '・納期超過' : ''), order.date, order.quantity, order.received,
-                        remaining, order.dueDate, order.supplier]);
+                const key = JSON.stringify([item.name, item.model]);
+                for (const order of item.orders?.length ? item.orders : [null]) {
+                    const first = !counted.has(key);
+                    const cells = [order ? order.supplier || '仕入先未設定' : supplier, item.name, item.model,
+                        first ? item.stock : '', first ? item.minStock : '', item.unit, item.shelf,
+                        [item.contact, item.warning].filter(Boolean).join('　'), item.phone];
+                    counted.add(key);
+                    if (order) {
+                        const { label, remaining, overdue } = MaintenanceStore.partOrderStatus(order);
+                        cells.push(label + (overdue ? '・納期超過' : ''), order.date, order.quantity, order.received,
+                            remaining, order.dueDate || '', order.supplier || '');
+                    } else if (tracking) cells.push('未発注', '', '', '', '', '', '');
+                    if (hasEmail) cells.push(item.email);
+                    if (hasMobile) cells.push(item.mobile);
+                    rows.push(cells);
                 }
             }
         }
@@ -714,7 +742,7 @@
         const terms = clean(query).normalize('NFKC').toLowerCase().split(/\s+/).filter(Boolean);
         const fields = directoryFields.map(key => normalized(contact[key]));
         const phones = [contact.phone, contact.mobile, contact.fax].map(phoneDigits);
-        return terms.every(term => fields.some(value => value.includes(term))
+        return terms.every(term => companyKey(contact.name).includes(companyKey(term)) || fields.some(value => value.includes(term))
             || (/^[+\d().‐‑‒–—―ー-]+$/u.test(term) && phoneDigits(term) && phones.some(number => number.includes(phoneDigits(term)))));
     }
 

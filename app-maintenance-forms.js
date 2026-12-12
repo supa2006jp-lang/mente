@@ -3694,6 +3694,7 @@
             }
             this.setupPartSupplierSelect(master);
             const stockInput = document.getElementById('pm-stock');
+            this.setupPartStockReceipt(storedMaster, stockInput);
             stockInput.addEventListener('input', () => {
                 if (stockInput.step === '1') stockInput.defaultValue = stockInput.value;
                 this.updatePartAliasStockTotal();
@@ -4625,6 +4626,7 @@
             if (type === 'part-master') {
                 // Fractional balances can be entered directly. Anchor the unit step at the entered balance.
                 const stockInput = document.getElementById('pm-stock');
+                stockInput.syncReceipt?.();
                 if (stockInput.step === '1') stockInput.defaultValue = stockInput.value;
             }
             if (form && !form.reportValidity()) return;
@@ -5120,6 +5122,8 @@
             const stock = Number(stockField.value);
             const originalStock = Number(stockField?.dataset?.originalStock ?? existingPartMaster?.stock ?? 0);
             const stockEdited = stock !== originalStock;
+            const receipt = stockField.readReceipt?.();
+            const independent = document.getElementById('pm-receipt-order')?.value === 'manual';
             const minStock = document.getElementById('pm-min-stock').value;
             const unit = document.getElementById('pm-unit')?.value || '個';
 
@@ -5140,6 +5144,9 @@
                 if (current && (stockEdited || aliasChoices.length) && Number(current.stock || 0) !== originalStock) {
                     throw new Error(`編集を始めた時点の在庫は ${originalStock}、最新の在庫は ${current.stock || 0} ${current.unit || '個'} です。カードを開き直して残数を確認してください。`);
                 }
+                if (current && stock > originalStock && !receipt && !independent && store.getOpenPartOrders?.(name, model).length) {
+                    throw Error('入荷待ちの注文があります。部品カードを開き直して入庫先を選択してください。');
+                }
                 if (aliasChoices.length && current && (current.unit || '個') !== unit) {
                     throw new Error('正式カードと別名カードの在庫を同じ管理単位で確認してください。');
                 }
@@ -5153,11 +5160,12 @@
                     shelf,
                     remarks,
                     photo,
-                    ...((registering || stockEdited) && { stock }),
+                    ...((registering || stockEdited) && !receipt && { stock }),
                     minStock: parseFloat(minStock),
                     unit,
                     seeds
                 });
+                if (receipt) store.applyPartOrder(receipt);
                 if (addedSeeds.length) {
                     this.addSystemActivityLog?.('部品名寄せ', `${name}${model ? ` [${model}]` : ''} に ${addedSeeds.length}件の別名を追加`, {
                         canonical: { name, model },

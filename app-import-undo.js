@@ -140,6 +140,7 @@
                     }
                     if (this.findScheduledTaskCompletion(task, due, data.history, record.id)) throw Error(`${due} の予定には別の完了記録があるため、この訂正を取り消せません。`);
                 }
+                const openOrders = data.partOrders?.length ? store.getOpenPartOrderIndex() : null;
                 const replacementTargets = new Set((data.partsMaster || [])
                     .filter(part => part.replacedBy)
                     .map(({ replacedBy }) => store.getPartMaster(replacedBy.name, replacedBy.model)));
@@ -148,7 +149,10 @@
                     for (const change of plan.log.undo[kind] || []) {
                         const index = data[kind].findIndex(item => key(item) === key(change.after));
                         if (index < 0 || !same(data[kind][index], change.after)) continue;
-                        if (kind === 'partsMaster' && !change.before && replacementTargets.has(data[kind][index])) continue;
+                        if (kind === 'partsMaster') {
+                            const part = data[kind][index];
+                            if ((!change.before && replacementTargets.has(part)) || openOrders?.(part).length) continue;
+                        }
                         if (this.getImportReferenceSignature(data, kind, change.after) !== change.references) continue;
                         if (change.before) data[kind][index] = clone(change.before); else data[kind].splice(index, 1);
                         restored[kind]++;

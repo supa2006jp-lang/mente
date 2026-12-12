@@ -86,7 +86,24 @@
     .po-table td:nth-child(3)::before { content: "下限数"; }
     .po-table td:nth-child(4)::before { content: "棚番"; }
     .po-table td:nth-child(5)::before { content: "担当者"; }
-    .po-table td:nth-child(6)::before { content: "電話番号"; }
+    .po-table td:nth-child(6)::before { content: "連絡先"; }
     .po-table td:last-child { background: #f1f7f7; border-radius: .5rem; }
     .po-card-actions button, .part-order-table .po-table button { min-height: 40px; max-width: 100%; }
 }
+
+.po-stock-choice { grid-column: 1 / -1; min-width: 0; display: grid; gap: .45rem; }
+.po-stock-choice label { color: #9a3412; font-weight: 750; }
+.po-stock-choice select { width: 100%; min-width: 0; padding: .55rem; border: 1px solid #fdba74; border-radius: .55rem; }
+.po-stock-choice small { color: #7c2d12; line-height: 1.6; }
+.po-stock-choice select:disabled { display: none; }
+.po-export-note { font-size: .78rem; color: var(--text-light); margin: -.35rem 0 1rem; }
+.po-overview { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9.5rem), 1fr)); gap: .4rem; margin: .15rem 0 .8rem; }
+.po-overview small { grid-column: 1 / -1; font-size: .68rem; color: #64748b; line-height: 1.45; }
+.po-filter { display: flex; align-items: center; justify-content: space-between; gap: .35rem; min-height: 2.55rem; padding: .45rem .6rem;
+    font: inherit; font-weight: 750; font-size: .78rem; text-align: start; border: 1px solid #bed9f7; border-radius: .6rem; color: #1e40af; background: #eff6ff; cursor: pointer; }
+.po-filter b { font-size: .94rem; white-space: nowrap; }
+.po-filter[data-order-filter="ordered"] { color: #854d0e; border-color: #fde68a; background: #fffbeb; }
+.po-filter[data-order-filter="today"] { color: #11655e; border-color: #a5d6ce; background: #f0fdfa; }
+.po-filter:is([data-order-filter="needed"],[data-order-filter="overdue"]) { color: #a32318; border-color: #fecaca; background: #fff1f2; }
+.po-overview .po-filter:disabled { opacity: 1; cursor: default; color: #64748b; background: #f8fafc; border-color: #e2e8f0; }
+.po-filter:enabled:is(:hover, :focus-visible) { outline: 2px solid currentColor; outline-offset: 1px; }

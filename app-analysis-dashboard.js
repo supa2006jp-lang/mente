@@ -964,10 +964,12 @@
             return related.some(todo => !todo.archived && (todo.status || 'todo') !== 'done');
         });
         const lowStockParts = store.getLowStockParts();
+        const orders = this.getPartOrderSummary(lowStockParts, todayStr);
         const alertItems = [
             actionSummary.overdueTodos.length ? { key: 'danger', icon: 'fa-clock', label: `期限切れの依頼 ${actionSummary.overdueTodos.length}件` } : null,
             actionSummary.overdueTasks.length ? { key: 'danger', icon: 'fa-calendar-days', label: `未実施の点検 ${actionSummary.overdueTasks.length}件` } : null,
             lowStockParts.length ? { key: 'warn', icon: 'fa-box-open', label: `在庫不足 ${lowStockParts.length}件` } : null,
+            orders.overdue.length ? { key: 'danger', icon: 'fa-truck', label: `部品の納期超過 ${orders.overdue.length}件` } : null,
             times.dokatei.count ? { key: 'danger', icon: 'fa-bolt', label: `ドカ停 ${times.dokatei.count}件` } : null,
             actionSummary.importantRows.length ? { key: 'warn', icon: 'fa-star', label: `重要連絡 ${actionSummary.importantRows.length}件` } : null
         ].filter(Boolean);
@@ -1101,6 +1103,7 @@
                     <h4 style="margin:0; border:none; padding-left:0; font-weight:900;"><i class="fa-solid fa-box-open" style="color:var(--primary); margin-right:8px;"></i>部品在庫アラート</h4>
                     <span class="badge" style="background:var(--danger-light); color:var(--danger);">${lowStockParts.length}件</span>
                 </div>
+                <div class="po-overview" aria-label="部品の発注状況"></div>
                 <div style="flex:1; display:flex; flex-direction:column; gap:6px; overflow-y:auto; max-height:180px; padding-right:3px;">
                     ${(() => {
                         if (lowStockParts.length === 0) return '<div class="dashboard-empty-compact"><i class="fa-solid fa-circle-check"></i> 現在、在庫不足はありません</div>';
@@ -1237,6 +1240,7 @@
                 </div>
             </div>
         `;
+        this.renderPartOrderOverview(container.querySelector('.po-overview'), orders);
         this.applyDashboardHiddenCards(container);
         this.renderTodayActionLists(actionSummary);
         this.setupDashboardCardOrdering();
