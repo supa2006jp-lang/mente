@@ -8,7 +8,7 @@ function valid(shape){const check=new (R.getOC().BRepCheck_Analyzer)(shape.wrapp
 function booleanShape(a,b,common=false){const oc=R.getOC(),builder=common?new oc.BRepAlgoAPI_Common(a.wrapped,b.wrapped):new oc.BRepAlgoAPI_Cut(a.wrapped,b.wrapped);try{builder.SetNonDestructive(true);builder.SetFuzzyValue(MODEL_PRECISION.contact);builder.Build();if(!builder.IsDone())throw Error('差し引きに失敗しました');const raw=builder.Shape();try{return raw.IsNull()?null:R.cast(raw).asShape3D();}finally{raw.delete();}}finally{builder.delete();}}
 const volumeOf=shape=>shape?R.measureVolume(shape):0;
 // Work on a deep copy: native offsets/booleans may update shared TShape flags.
-function offsetSolid(source,distance,roundedCorners=true){
+export function offsetSolid(source,distance,roundedCorners=true){
  const oc=R.getOC(),builder=new oc.BRepOffsetAPI_MakeOffsetShape();let shape;
  try{
   builder.PerformByJoin(source.wrapped,distance,1e-6,oc.BRepOffset_Mode.BRepOffset_Skin,false,false,roundedCorners?oc.GeomAbs_JoinType.GeomAbs_Arc:oc.GeomAbs_JoinType.GeomAbs_Intersection,false);

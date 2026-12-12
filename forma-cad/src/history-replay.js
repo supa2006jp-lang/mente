@@ -105,7 +105,10 @@ export function* replayHistorySteps(before,proposed,start,run,remap,resolveParti
     if(f.offsetLink)f=refreshLinkedOffset(f,refresh(f.offsetLink.region));
     if(f.sketchMirrorLink?.enabled)f=resolveSketchMirrorLinks([...prefix,f,...next.slice(i+1)])[i];
     if(f.region){const region=refresh(f.region);if(region!==f.region){const n=basisFor(region).n;f={...f,region,plane:region.plane,frame:region.frame,x:n.x*region.offset,y:n.y*region.offset,z:n.z*region.offset};}}
-    if(f.kind==='cadop'&&f.spec){let spec=copy(f.spec);if(spec.type==='pipe'){const path=refreshPipePath(prefix,spec);if(path)spec.pathFeature=path;}if(spec.region)spec.region=refresh(spec.region);if(spec.sections)spec.sections=spec.sections.map(refresh);if(remap&&!replacement&&!(spec.type==='fillet'&&filletSuppressionState(spec)==='suppressed')){try{spec=spec.type==='fillet'?remapFillet(referencePrefix,prefix,spec,before.find(old=>old.id===f.id)?.spec,remap):remap(referencePrefix,prefix,spec,verifySuppressionReferences);}catch(error){referenceFailed=true;throw error;}}const result=yield* run(prefix,{...spec,id:spec.id||f.id});f={...f,spec,...result};}
+    if(f.kind==='cadop'&&f.spec){let spec=copy(f.spec);
+     // Older hinges only added material. Never hollow their input bodies on replay.
+     if(spec.type==='offsetHinge'&&spec.bodyMode===undefined&&spec.bodyWall===undefined)spec.bodyMode='keep';
+     if(spec.type==='pipe'){const path=refreshPipePath(prefix,spec);if(path)spec.pathFeature=path;}if(spec.region)spec.region=refresh(spec.region);if(spec.sections)spec.sections=spec.sections.map(refresh);if(remap&&!replacement&&!(spec.type==='fillet'&&filletSuppressionState(spec)==='suppressed')){try{spec=spec.type==='fillet'?remapFillet(referencePrefix,prefix,spec,before.find(old=>old.id===f.id)?.spec,remap):remap(referencePrefix,prefix,spec,verifySuppressionReferences);}catch(error){referenceFailed=true;throw error;}}const result=yield* run(prefix,{...spec,id:spec.id||f.id});f={...f,spec,...result};}
    }
    if(i>start&&verifySuppressionReferences&&f.kind==='extrusion'&&remap&&[...featureReads(f)].some(id=>changed.has(id))){
     remap(referencePrefix,prefix,{type:'extrusionReferences',feature:f});

@@ -2,11 +2,14 @@
 // runs along the hinge. Dimensions are in mm, including the surface gap.
 export const hingeDefaults={
  profile:'round',sides:6,pinDiameter:2.6,wall:1.2,clearance:.35,
- length:0,offset:0,position:0,azimuth:0,printPose:false,recess:true
+ length:0,offset:0,position:0,azimuth:0,printPose:false,recess:true,
+ bodyMode:'container',bodyWall:2
 };
 
 export function hingeDimensions(input){
  const s={...hingeDefaults,...input};
+ if(!['container','keep'].includes(s.bodyMode))throw Error('本体の加工を選び直してください');
+ if(s.bodyMode!=='keep'&&(!Number.isFinite(s.bodyWall)||s.bodyWall<.1||s.bodyWall>1000))throw Error('本体の壁厚は 0.1〜1000 mm で指定してください');
  for(const [key,label,min,max] of [
   ['pinDiameter','軸の根元径',2.2,12],['wall','肉厚',.9,6],['clearance','すき間',.2,.65],
   ['length','ヒンジの長さ',0,250],['offset','追加オフセット',0,15],

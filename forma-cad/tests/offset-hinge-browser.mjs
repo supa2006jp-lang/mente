@@ -9,7 +9,7 @@ import {binaryStlReport} from './stl-topology.mjs';
 import {decodeProjectDocument} from '../src/project-codec.js';
 import {defaults} from '../src/geometry.js';
 
-const root=path.resolve('dist'),remote=process.argv[2],out='.sites-runtime/offset-hinge';
+const root=path.resolve('dist'),remote=process.argv[2],out='.sites-runtime/container-hinge'+(remote?'-pages':'');
 await mkdir(out,{recursive:true});
 const types={'.html':'text/html;charset=utf-8','.js':'text/javascript','.css':'text/css','.json':'application/json','.wasm':'application/wasm'};
 const server=http.createServer(async(req,res)=>{
@@ -49,10 +49,13 @@ async function load(project){
  await page.locator('#fit').click();
 }
 async function closeBy(name){await action(name).click();await dialog.waitFor({state:'hidden'});}
-async function exportPair(name){
+async function exportPair(name,feature){
  await page.locator('#export').click();await page.locator('#export-format').selectOption('stl');
  const bytes=await download(()=>page.locator('#export-confirm').click()),stl=binaryStlReport(bytes);
  for(const key of ['boundary','nonmanifold','orientation','degenerate'])assert.equal(stl[key],0,key);
+ const expected=feature.outputs.reduce((total,o)=>total+o.shapeMetrics.volume,0);
+ assert.ok(Math.abs(stl.volume-expected)<2,'void retained in STL');
+ assert.ok(feature.analysis.offsetHinge.capacity>5000,'empty interior retained in STL');
  const mesh=new STLLoader().parse(bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength));
  try{
   const vertices=Array.from(mesh.attributes.position.array),triangles=Array.from({length:vertices.length/3},(_,i)=>i);
@@ -66,16 +69,26 @@ try{
  await page.addInitScript(()=>{delete window.showSaveFilePicker;});
  if(remote)await page.route('https://**',route=>['GET','HEAD'].includes(route.request().method())&&new URL(route.request().url()).origin===new URL(url).origin?route.continue():route.abort());
  await page.goto(url);await page.locator('#canvas-host canvas').waitFor();
- const a={...defaults,id:'a',name:'左プレート',kind:'extrusion',width:20,height:30,depth:3,x:-10},b={...a,id:'b',name:'右プレート',x:10};
+ const a={...defaults,id:'a',name:'左ボディ',kind:'extrusion',width:20,height:30,depth:12,x:-10},b={...a,id:'b',name:'右ボディ',x:10};
  await load({format:'forma-cad',version:1,features:[a,b]});
  await page.locator('[data-task-mode=assembly]').click();
  await page.locator('[data-task-command=offsetHinge-tool]').click();
  const first=await ready();assert.equal(first.type,'offsetHinge');assert.ok(first.thickness<5.4&&first.projection<5.7);
+ assert.equal(first.bodyMode,'container');assert.equal(first.bodyWall,2);
+ assert.ok(first.capacity>7400&&first.capacity<7488);
+ await key('bodyWall').fill('6');await dialog.locator('[data-role=error]').getByText(/開口が残りません/).waitFor();
+ assert.ok(await action('apply').isDisabled());
+ await key('bodyWall').fill('2.5');const thick=await ready();
+ assert.ok(thick.capacity>5900&&thick.capacity<6125);
+ assert.equal(thick.thickness,first.thickness);
+ await key('bodyMode').selectOption('keep');assert.ok(await key('bodyWall').isHidden());assert.equal((await ready()).capacity,0);
+ await key('bodyMode').selectOption('container');await key('bodyWall').fill('2');await ready();
  await key('recess').uncheck();const full=await ready();assert.ok(full.projection>first.projection+1);
  await key('recess').check();await ready();
  assert.ok(await key('sides').isHidden());
  await action('swap').click();await ready();assert.equal(await key('target').inputValue(),'b');
- await action('fit').click();await page.screenshot({path:out+'/round.png'});
+ await dialog.locator('[data-role=hinge-section]').check();
+ await action('fit').click();await page.waitForTimeout(350);await page.screenshot({path:out+'/round.png'});
  await closeBy('cancel');assert.equal((await save()).features.length,2);
  await page.locator('[data-task-mode=all]').click();await page.locator('#advanced-tools').click();
  await page.locator('#cad-command').selectOption('offsetHinge');await ready();
@@ -86,12 +99,17 @@ try{
  await closeBy('apply');
  const doc=await save(),f=doc.features.at(-1);
  assert.equal(f.spec.type,'offsetHinge');assert.equal(f.outputs.length,2);
+ assert.equal(f.spec.bodyWall,2);assert.equal(f.spec.wall,1.2);assert.equal(f.spec.bodyMode,'container');
  assert.deepEqual(f.outputs.map(o=>o.id),['a','b']);
  await writeFile(out+'/round.forma.json',JSON.stringify(doc));
- await exportPair('round');
+ await exportPair('round',f);
  await load(doc);
  await page.locator('[data-history-feature="'+f.id+'"] .row-label').click();
- await ready();await key('profile').selectOption('polygon');
+ await ready();assert.equal(await key('bodyWall').inputValue(),'2');
+ await key('bodyWall').fill('1.8');
+ const opened=await ready();assert.equal(opened.bodyMode,'container');
+ assert.ok(opened.capacity>first.capacity);
+ await key('profile').selectOption('polygon');
  assert.equal(await key('sides').inputValue(),'6');
  const hex=await ready();assert.ok(hex.projection>first.projection&&hex.recess>1);
  await action('fit').click();await page.waitForTimeout(250);await page.screenshot({path:out+'/hex-closed.png'});
@@ -100,10 +118,33 @@ try{
  await action('fit').click();await page.waitForTimeout(300);await page.screenshot({path:out+'/hex.png'});
  await closeBy('apply');
  const edited=await save();assert.equal(edited.features.at(-1).spec.profile,'polygon');
+ assert.equal(edited.features.at(-1).spec.bodyMode,'container');assert.equal(edited.features.at(-1).spec.bodyWall,1.8);
  await page.locator('#undo').click();assert.equal((await save()).features.at(-1).spec.profile,'round');
  await page.locator('#redo').click();assert.equal((await save()).features.at(-1).spec.profile,'polygon');
  await writeFile(out+'/hex.forma.json',JSON.stringify(edited));
- await exportPair('hex');
+ await exportPair('hex',edited.features.at(-1));
+ const old=structuredClone(doc);
+ delete old.features.at(-1).spec.bodyMode;delete old.features.at(-1).spec.bodyWall;
+ await load(old);await page.locator('[data-history-feature="'+f.id+'"] .row-label').click();
+ assert.equal((await ready()).bodyMode,'keep');assert.ok(await key('bodyWall').isHidden());
+ await closeBy('cancel');
+ // A box with a shallow lid. The single cavity crosses the horizontal seam.
+ const box={...a,id:'base',name:'本体',width:36,height:26,depth:16,x:0,z:0};
+ const lid={...box,id:'lid',name:'ふた',depth:7,z:16};
+ await load({format:'forma-cad',version:1,features:[box,lid]});
+ await page.locator('[data-task-mode=assembly]').click();
+ await page.locator('[data-task-command=offsetHinge-tool]').click();
+ const stacked=await ready();assert.ok(stacked.capacity>13100&&stacked.capacity<13376);
+ await slider.fill('105');await action('fit').click();await page.waitForTimeout(350);
+ await page.screenshot({path:out+'/opened.png'});
+ await closeBy('apply');
+ const assembled=await save();await writeFile(out+'/box.forma.json',JSON.stringify(assembled));
+ const hingeId=assembled.features.at(-1).id;
+ await page.locator('[data-history-feature="'+hingeId+'"] .row-label').click();await ready();
+ await key('printPose').check();assert.ok((await ready()).aligned);
+ await closeBy('apply');
+ const printed=await save();await writeFile(out+'/box-print.forma.json',JSON.stringify(printed));
+ await exportPair('box-print',printed.features.at(-1));
  assert.deepEqual(errors,[]);console.log('offset hinge browser OK',url);
 }catch(error){
  await page.screenshot({path:out+'/failure.png'});console.error(errors,await dialog.locator('[data-role=error]').textContent().catch(()=>''));throw error;

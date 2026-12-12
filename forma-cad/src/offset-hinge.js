@@ -4,6 +4,7 @@ import {planarContact} from './part-workshop.js';
 import {cylinderHingeInfo} from './cylinder-hinge.js';
 import {fuseSolids} from './solid-fuse.js';
 import {hingeDimensions} from './offset-hinge-section.js';
+import {checkContainerFit,hollowHingeBodies} from './offset-hinge-hollow.js';
 
 const vec=a=>new THREE.Vector3(...a);
 const tuple=v=>{try{return v.toTuple();}finally{v.delete();}};
@@ -199,25 +200,30 @@ export function makeOffsetHinge(bodies,p,onProgress){
   const boxes=aligned.map(bounds);
   let pos,local;
   try{
+   checkContainerFit(frame,boxes,s);
    pos=placement(frame,boxes,s);
    local=aligned.map((shape,i)=>hold(shape.clone().translate([-offset+(i?1:-1)*s.gap/2,-pos.top,-center])));
   }finally{aligned.forEach(shape=>shape.delete());}
   onProgress?.({stage:'左右の軸と中央の軸受けを各ボディに一体化しています'});
-  const parents=s.recess&&!frame.radii?lowerAxis(local,s,pos,hold):local;
+  const room=s.bodyMode==='keep'||Math.min(...boxes.map(b=>b[1][1]-b[0][1]))>(1+Math.SQRT2)*s.bodyWall+pos.height-s.radius-s.gap;
+  const parents=s.recess&&!frame.radii&&room?lowerAxis(local,s,pos,hold):local;
   const pair=buildPair(...parents,s,pos,hold);
+  if(s.bodyMode!=='keep')onProgress?.({stage:'2部品を合わせた外形から、壁厚 '+s.bodyWall+' mm の収納部を作っています'});
+  const {shapes,capacity}=hollowHingeBodies(local,pair,s,pos,hold,checkSolid);
   const base=n.clone().multiplyScalar(offset+s.gap/2).addScaledVector(d,pos.top).addScaledVector(k,center);
   const pose=q.clone();
   if(s.printPose){
    pose.premultiply(new THREE.Quaternion().setFromUnitVectors(d,up));
    base.z=-Math.min(...boxes.map(box=>box[0][1]))+pos.top;
   }
-  for(const [index,part] of pair.entries()){
+  for(const [index,part] of shapes.entries()){
    const shape=orient(part.clone(),pose).translate(base.toArray());
    items.push({id:index?p.other:p.target,shape});
   }
   const lift=vec([0,1,0]).applyQuaternion(pose),axis=up.clone().applyQuaternion(pose);
   const pivot=base.clone().addScaledVector(lift,pos.height);
   const info={axis:axis.toArray(),pivot:pivot.toArray(),buildDirection:lift.toArray(),aligned:lift.z>.99999,
+   bodyMode:s.bodyMode,bodyWall:s.bodyMode==='keep'?null:s.bodyWall,capacity,
    length:pos.length,outerDiameter:2*s.halfWidth,thickness:2*s.halfHeight,clearance:s.gap,
    projection:pos.height+s.halfHeight,axisOffset:pos.height,recess:pos.recess,contact:frame.radii?'tangent':'plane'};
   return {items,info};
