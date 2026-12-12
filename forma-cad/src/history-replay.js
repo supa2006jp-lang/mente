@@ -110,9 +110,15 @@ export function* replayHistorySteps(before,proposed,start,run,remap,resolveParti
      if(spec.type==='offsetHinge'&&spec.bodyMode===undefined&&spec.bodyWall===undefined)spec.bodyMode='keep';
      // Older print layouts use the two backs as their common datum.
      if(spec.type==='offsetHinge'&&f.analysis?.offsetHinge&&spec.mount===undefined&&f.analysis.offsetHinge.foundation!=='side')spec.mount='flat';
-     // Retain the short latch on automatic rebuilds. Reapplying the
-     // hinge in the workshop creates the longer, backed latch.
-     if(spec.type==='offsetHinge'&&spec.latch&&f.analysis?.offsetHinge?.latch&&f.analysis.offsetHinge.latch.tipLength==null)spec.legacyLatch=true;
+     // Preserve both earlier latch profiles on automatic rebuilds.
+     // Reapplying the hinge in the workshop opts in to the deeper tooth.
+     if(spec.type==='offsetHinge'&&spec.latch){
+      const latch=f.analysis?.offsetHinge?.latch;
+      if(latch&&latch.toothDepth==null){
+       if(latch.tipLength===4.05)spec.legacyLongTab=true;
+       else spec.legacyLatch=true;
+      }
+     }
      // Preserve the old hinge axis and downstream face references on rebuild.
      // Explicitly editing the hinge from the workshop upgrades the geometry.
      if(spec.type==='offsetHinge'&&f.analysis?.offsetHinge&&!f.analysis.offsetHinge.foundation){

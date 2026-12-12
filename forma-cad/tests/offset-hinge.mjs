@@ -218,6 +218,15 @@ for(const [retention,overlap,extensionMode] of [['standard',.32,'single'],['firm
 }
 testPair('reinforced flat foot',sample(),{bodyMode:'container',mount:'flat',reinforce:true});
 rejectPair([R.makeBox([-8,-7,0],[0,7,12]),R.makeBox([0,-7,0],[8,7,12])],{bodyMode:'container',latch:true},/ロック/);
+for(const clearance of [.2,.65]){
+ const [a,b]=sample();
+ const {items,info}=makeOffsetHinge(new Map([['a',a],['b',b]]),{target:'a',other:'b',bodyMode:'container',latch:true,pinDiameter:3.5,clearance});
+ try{
+  const l=info.latch;
+  assert.ok(l.reach-l.armThickness-l.toothDepth>=clearance,'nose clears the lid wall');
+  assert.ok(R.measureDistanceBetween(items[0].shape,items[1].shape)>clearance-.002);
+ }finally{[a,b,...items.map(o=>o.shape)].forEach(o=>o.delete());}
+}
 for(const [pair,bedEnd,extensionMode,mount='side',reverse=false] of [
  [sample(),'positive','symmetric'],[tall(),'negative','single'],[disks(),'negative','symmetric'],
  [[hexCase(0,70),hexCase(70,13)],'nearest','single','flat'],
@@ -233,18 +242,21 @@ for(const [pair,bedEnd,extensionMode,mount='side',reverse=false] of [
  const clip=R.makeBox(point.map(x=>x-8),point.map(x=>x+8)),hook=fixed.intersect(clip);
  const lifted=hook.clone().translate(outward.map(n=>n*release));
  try{
-  assert.equal(info.latch.tipLength,4.05);
+  assert.equal(info.latch.tipLength,2.05);
   assert.equal(info.latch.armThickness,2.85);
   assert.equal(info.latch.flexThickness,1.35);
   if(mount==='side'){
-   // Measure material on the solid in both bed orientations. Only the
-   // backing and finger grip should grow, not the flexible stem.
+   // Measure the inward tooth, the bare backing and the spring. The
+   // previous extension along the tab must be absent in both orientations.
+   assert.ok(Math.abs(info.latch.toothDepth-1.41)<1e-6);
+   assert.ok(Math.abs(info.latch.overlap-.96)<1e-6);
+   assert.ok(Math.abs(release-1.31)<1e-6);
    const [x,y,z]=point,dir=-Math.sign(info.axis[2]);
-   for(const [dx,dz,depth] of [[1.2,0,3.76],[3.1,0,2.85],[-5.7,-5.8,1.35],[4.15,0,0]]){
+   for(const [dx,dz,depth] of [[.25,0,4.26],[1.7,0,2.85],[-5.7,-5.8,1.35],[2.1,0,0]]){
     const cx=x+dir*dx,cz=z+dz;
-    const probe=R.makeBox([cx-.08,y-3.95,cz-.1],[cx+.08,y+.1,cz+.1]);
+    const probe=R.makeBox([cx-.03,y-4.45,cz-.1],[cx+.03,y+.1,cz+.1]);
     const cut=fixed.intersect(probe);
-    try{assert.ok(Math.abs(R.measureVolume(cut)/(.16*.2)-depth)<1e-4,'latch section at '+dx);}
+    try{assert.ok(Math.abs(R.measureVolume(cut)/(.06*.2)-depth)<1e-4,'latch section at '+dx);}
     finally{cut.delete();probe.delete();}
    }
   }
@@ -354,15 +366,17 @@ for(const [mode,extension] of [['keep'],['container'],['container','symmetric']]
  assert.equal(saved.analysis.offsetHinge.totalLength,initial.analysis.offsetHinge.totalLength);
  assert.deepEqual(saved.analysis.offsetHinge.capacity,initial.analysis.offsetHinge.capacity);
 }
-// Rebuilding a project made with the short latch preserves its envelope.
-{
+// Rebuilding either previous design preserves its tab and shallow tooth.
+for(const long of [false,true]){
  const spec={...baseSpec,bodyMode:'container',latch:true};
- const initial=runOperation([ca,cb],{...spec,legacyLatch:true});
- delete initial.analysis.offsetHinge.latch.tipLength;
- const history=[ca,cb,{kind:'cadop',id:spec.id,name:'short latch',spec,...initial}];
+ const initial=runOperation([ca,cb],{...spec,legacyLatch:!long,legacyLongTab:long});
+ delete initial.analysis.offsetHinge.latch.toothDepth;
+ if(!long)delete initial.analysis.offsetHinge.latch.tipLength;
+ const history=[ca,cb,{kind:'cadop',id:spec.id,name:'old latch',spec,...initial}];
  const saved=runOperation(history,{type:'replay',before:history,start:2,forceFull:true}).features.at(-1);
- assert.equal(saved.analysis.offsetHinge.latch.tipLength,2.05);
- assert.equal(saved.analysis.offsetHinge.latch.armThickness,1.35);
+ assert.equal(saved.analysis.offsetHinge.latch.tipLength,long?4.05:2.05);
+ assert.equal(saved.analysis.offsetHinge.latch.armThickness,long?2.85:1.35);
+ assert.ok(Math.abs(saved.analysis.offsetHinge.latch.toothDepth-.91)<1e-6);
  assert.deepEqual(saved.analysis.offsetHinge.latch.point,initial.analysis.offsetHinge.latch.point);
 }
 // A forced rebuild of an old, closed design must not silently move the

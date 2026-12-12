@@ -214,7 +214,7 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
  function showPrintCheck(info){
   const report=info.printCheck,panel=role('print-check');
   action('latch-view').hidden=!info.latch;
-  role('latch-size').textContent=info.latch?`爪先 ${info.latch.tipLength} mm・背板厚 ${info.latch.armThickness} mm。`:'';
+  role('latch-size').textContent=info.latch?`ふた側への突き出し ${info.latch.toothDepth.toFixed(2)} mm・背板厚 ${info.latch.armThickness} mm。`:'';
   panel.hidden=!report;
   if(!report)return;
   const names={negative:'横倒し −',positive:'横倒し ＋',flat:'平置き'};
