@@ -536,6 +536,44 @@
         showWaiting();
     }
 
+    function setupPartsGuideReturn(app) {
+        // A direct guide visit (or a closed source tab) can still open the parts view.
+        if (window.location?.hash === '#parts') {
+            app.switchView('analysis');
+            try {
+                const url = new URL(window.location.href);
+                url.hash = '';
+                window.history.replaceState(window.history.state, '', url.href);
+            } catch { /* Opening the view does not require URL rewriting. */ }
+        }
+
+        // Keep noopener. Only the originating tab can answer this guide's return request.
+        const link = window.document?.querySelector?.('#part-workspace-header .pi-guide-link');
+        if (!link || !window.BroadcastChannel || !window.crypto?.randomUUID) return;
+        let channel;
+        const connect = () => {
+            if (channel) return;
+            try {
+                const id = 'parts-guide-' + window.crypto.randomUUID();
+                channel = new BroadcastChannel(id);
+                channel.onmessage = ({ data }) => {
+                    if (data === 'return' && app.currentView === 'analysis') {
+                        channel.postMessage('ready');
+                        window.focus();
+                    }
+                };
+                link.hash = id;
+            } catch { /* The guide also has a direct link to the parts view. */ }
+        };
+        link.addEventListener('click', connect);
+        link.addEventListener('auxclick', connect);
+        window.addEventListener('pagehide', () => {
+            channel?.close();
+            channel = null;
+            link.hash = '';
+        });
+    }
+
     window.addEventListener('DOMContentLoaded', async () => {
         // Retired workspace links now use the normal save area; clear the old label in the URL.
         try {
@@ -557,6 +595,8 @@
                 }
             }
             window.maintenanceRecovery?.started(window.app);
+            try { setupPartsGuideReturn(window.app); }
+            catch (error) { console.warn('部品管理のガイドからの移動を準備できませんでした。', error); }
         };
         try {
             if (!window.maintenanceRecovery) throw new Error('保護機能を読み込めませんでした。');

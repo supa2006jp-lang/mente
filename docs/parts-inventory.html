@@ -7,9 +7,15 @@
 <style>
 :root{color-scheme:light;--ink:#192b44;--muted:#506681;--accent:#156353;--line:#dbe4ef}
 *{box-sizing:border-box}
-html{scroll-padding-top:1rem}
+html{scroll-padding-top:calc(4.8rem + env(safe-area-inset-top,0px))}
 body{margin:0;font:16px/1.84 "Yu Gothic UI",Meiryo,sans-serif;color:var(--ink);background:#f4f7fb}
-main{max-width:950px;margin:2rem auto;padding:0 1.1rem}
+main{max-width:950px;margin:0 auto 2rem;padding:0 1.1rem}
+.guide-bar{position:sticky;top:0;z-index:2;display:flex;gap:.5rem;align-items:center;justify-content:space-between;padding:calc(.65rem + env(safe-area-inset-top,0px)) 0 .65rem;background:#f4f7fb}
+.guide-bar a{display:inline-flex;align-items:center;justify-content:center;gap:.45rem;text-decoration:none;min-height:44px;line-height:1.4;font-size:.96rem;font-weight:700;color:#1c5098;background:white;border:1px solid #cad9ed;border-radius:.7rem;padding:.56rem .95rem}
+.guide-bar .back{background:var(--accent);color:white;border-color:var(--accent)}
+.guide-bar a:hover{background:#e5effd}.guide-bar .back:hover{background:#0c5042}
+.guide-bar a:focus-visible{outline:3px solid #3477ce;outline-offset:2px}
+.guide-bar svg{width:1.18rem;height:1.18rem;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 header,section{background:white;border:1px solid var(--line);border-radius:18px;padding:clamp(1rem,4vw,2.15rem);margin-bottom:1rem}
 h1,h2,h3,p,ul,ol{margin:0 0 .8rem}
 h1{font-size:clamp(1.7rem,5vw,2.3rem);letter-spacing:.02em;line-height:1.3}
@@ -23,11 +29,11 @@ figure{margin:1.2rem 0 0}img{display:block;width:100%;height:auto;border:1px sol
 figcaption{margin-top:.3rem}
 .note{padding:.65rem .95rem;border-left:4px solid var(--accent);background:#effaf6;margin:.85rem 0}
 section>:last-child{margin-bottom:0}
-@media(max-width:510px){main{padding:0 .55rem;margin:.6rem auto}body{font-size:15px}h2{font-size:1.25rem}}
+@media(max-width:510px){main{padding:0 .55rem;margin:0 auto .6rem}.guide-bar a{padding:.5rem .68rem;font-size:.92rem}body{font-size:15px}h2{font-size:1.25rem}}
 @page{size:A4;margin:15mm}
 @media print{
  body{background:white;font-size:10.5pt;line-height:1.6}main{margin:0;padding:0;max-width:none}
- header,section{border:0;margin:0;padding:0}nav{display:none}header{margin-bottom:1rem}
+ header,section{border:0;margin:0;padding:0}nav,.guide-bar{display:none}header{margin-bottom:1rem}
  section+section{break-before:page}figure{break-inside:avoid}img{width:auto;max-width:100%;max-height:127mm;margin:auto}
  h1{font-size:21pt}h2{font-size:16pt}h3{font-size:12pt}small,figcaption{font-size:9pt}
 }
@@ -35,7 +41,11 @@ section>:last-child{margin-bottom:0}
 </head>
 <body>
 <main>
-<header>
+<div class="guide-bar">
+<a id="back-to-parts" class="back" href="../index.html#parts"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H4m7-7-7 7 7 7"/></svg>部品管理に戻る</a>
+<a href="#contents"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h12M8 12h12M8 18h12M4 6h.1M4 12h.1M4 18h.1"/></svg>目次へ</a>
+</div>
+<header id="contents">
 <p><b>メンテ管理帳</b></p>
 <h1>部品管理の使い方</h1>
 <p><strong>部品管理 → 在庫一覧・棚卸</strong> を開き、左上の部署名を確認します。</p>
@@ -94,5 +104,50 @@ section>:last-child{margin-bottom:0}
 <p>「Excel出力」は条件に合う全ページの明細を出力します。</p>
 </section>
 </main>
+<script id="parts-guide-return">
+(() => {
+    // Leave normal link navigation intact when the guide was opened independently.
+    const source = history.state?.partsGuideSource || location.hash.slice(1);
+    if (!/^parts-guide-[a-f0-9-]{36}$/.test(source) || !window.BroadcastChannel) return;
+    const state = { partsGuideSource: source };
+    if (location.hash === '#' + source) history.replaceState(state, '', location.pathname + location.search);
+    const plainClick = e => !e.defaultPrevented && e.button === 0 && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey;
+
+    // Keep the reader a single history entry, even after using the table of contents.
+    for (const link of document.querySelectorAll('a[href^="#"]')) {
+        link.addEventListener('click', e => {
+            const section = document.getElementById(link.hash.slice(1));
+            if (!section || !plainClick(e)) return;
+            history.replaceState(state, '', link.hash);
+            e.preventDefault();
+            section.tabIndex = -1;
+            section.focus({ preventScroll: true });
+            section.scrollIntoView();
+        });
+    }
+
+    const back = document.getElementById('back-to-parts');
+    let returning = false;
+    back.addEventListener('click', e => {
+        if (!plainClick(e)) return;
+        if (returning) { e.preventDefault(); return; }
+        let channel;
+        try { channel = new BroadcastChannel(source); } catch { return; }
+        e.preventDefault();
+        returning = true;
+        // If the source tab has gone away, or closing a tab is restricted, use the link here.
+        setTimeout(() => {
+            channel.close();
+            location.replace(back.href);
+        }, 650);
+        channel.onmessage = ({ data }) => {
+            if (data !== 'ready') return;
+            channel.close();
+            window.close();
+        };
+        channel.postMessage('return');
+    });
+})();
+</script>
 </body>
 </html>

@@ -282,6 +282,12 @@ test('inventory: the parts page opens its illustrated guide separately, includin
     assert.equal(guide.href, scope + 'docs/parts-inventory.html');
     const html = read(guide.href.slice(scope.length));
     assert.match(html, /<title>部品管理の使い方/);
+    const back = html.match(/<a\b[^>]*id="back-to-parts"[^>]*href="([^"]+)"[^>]*>.*?部品管理に戻る<\/a>/);
+    assert.ok(back, 'the independent reader needs a real link back to the parts page');
+    assert.equal(new URL(back[1], guide).href, scope + 'index.html#parts');
+    assert.match(html, /\.guide-bar\{position:sticky/);
+    assert.match(html, /@media print\{[\s\S]*\.guide-bar\{display:none/);
+    assert.match(read('app-boot.js'), /hash === '#parts'[\s\S]*?app\.switchView\('analysis'\)/);
     assert.ok(html.includes('<img '));
     assert.doesNotMatch(html, /<img\b[^>]*src="(?!data:image\/)/);
 
