@@ -280,6 +280,7 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
   const oldBase=editing?.analysis?.offsetHinge?.latch;
   role('latch-release').textContent=(upgrade?'「変更を適用」で2つの爪を1つにまとめます。':'')+
    (oldBase&&!oldBase.mounting?'「変更を適用」で基準面まで延びる爪の土台を取り除きます。':'')+
+   (oldBase?.mounting==='wall'&&(oldBase.inward??.5)===.5?'「変更を適用」で爪の掛かりを1 mm深くします。':'')+
    (centred?'幅広の爪の中央を外に引いてふたを開けます。':'爪を外に引いてふたを開けます。');
   $('bodyWall').disabled=$('bodyWall').parentElement.hidden=mode==='keep'||cover;
   role('wall-help').textContent=mode==='keep'?'本体の中空加工を省きます。':'接触面を開け、閉じたときに1つの収納空間になるように外周に壁を残します。';
@@ -292,7 +293,7 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
   action('latch-view').hidden=!info.latch;
   const width=info.latch?.mode==='symmetric'?`爪の上端幅 ${+info.latch.width.toFixed(2)} mm。`:'';
   const spring=info.latch?.spring==='central'?'中央の腕で支えます。':'';
-  role('latch-size').textContent=info.latch?width+`ふた側への突き出し ${info.latch.toothDepth.toFixed(2)} mm・背板厚 ${+info.latch.armThickness.toFixed(2)} mm。`+spring:'';
+  role('latch-size').textContent=info.latch?width+`爪の掛かり ${info.latch.overlap.toFixed(2)} mm・ふた側への突き出し ${info.latch.toothDepth.toFixed(2)} mm・背板厚 ${+info.latch.armThickness.toFixed(2)} mm。`+spring:'';
   panel.hidden=!report;
   if(!report)return;
   const names={negative:'横倒し −',positive:'横倒し ＋',flat:'平置き'};

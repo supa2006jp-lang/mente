@@ -15,7 +15,9 @@ export function addHingeLatch(pair,frame,boxes,pos,s,reverse,axisX,hold){
  // X measures the tab along the lid. The tooth projects towards the
  // keeper along -U, independently of the length of that tab.
  const tabLength=longTab?4.05:2.05,land=longTab?1.55:.55;
- const inward=legacy||longTab?0:.5;
+ // Deepen the engagement, not the finger tab. Keep both earlier tooth
+ // profiles for automatic rebuilds of saved projects.
+ const inward=legacy||longTab?0:(local&&!s.legacyShortTooth?1.5:.5);
  const span=Math.min(10,half-(local?1.6:.6)),root=span-13.6;
  // In the legacy flat arrangement the pivot can be well below the
  // seam. Put the flexible tab on the deeper half and follow the actual
@@ -50,7 +52,8 @@ export function addHingeLatch(pair,frame,boxes,pos,s,reverse,axisX,hold){
  const pathOverlap=axis<1e-5 ? .46:Math.max(.46,drop+.34);
  if(pathOverlap>1.65)throw Error('平置きではふたの回転軌道に爪が届きません。横倒しを選んでください。');
  const overlap=pathOverlap+inward;
- // Keep the nose clear of the lid wall even at large print gaps.
+ // Raise the keeper and backing together just enough to leave the
+ // running clearance plus 0.1 mm between the longer nose and the wall.
  const lift=Math.max(1.5,overlap+g+.1);
  const inside=lift+g+.1,springOutside=inside+flexThickness,outside=inside+armThickness;
  const outline=frame.plan.map(([y,z])=>[y-pos.top-front,sign*(z-mid)]);
@@ -200,6 +203,6 @@ export function addHingeLatch(pair,frame,boxes,pos,s,reverse,axisX,hold){
  const points=positions.map(z=>[flip?-tip:tip,front-outside,mid-frame.center+sign*z]);
  const point=oldPair?[(flip?-1:1)*(left+right)/2,front-springOutside,mid-frame.center]:points[0];
  return {shapes,info:{mode:s.latchMode,count:points.length,...(oldPair?{spacing}:{width}),points,point,
-  ...(local?{mounting:'wall',spring:centralStem?'central':'transverse',keeperWidth:2*keeperHalf}:{}),
+  ...(local?{mounting:'wall',spring:centralStem?'central':'transverse',keeperWidth:2*keeperHalf,inward}:{}),
   hookIndex,overlap,armThickness,flexThickness,tipLength:tabLength,toothDepth,reach:outside,release:.46+inward+g}};
 }

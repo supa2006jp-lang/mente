@@ -306,7 +306,7 @@ for(const [extensionMode,retention,extra,diameter] of [['single','firm',.48,12.9
   assert.ok(Math.abs(info.outerDiameter-diameter)<1e-5);
   assert.ok(Math.abs(info.capacity-old.info.capacity)<1e-4);
   assert.equal(info.clearance,.35);assert.equal(info.overlap,extra);
-  assert.ok(Math.abs(info.latch.toothDepth-1.41)<1e-6);
+  assert.ok(Math.abs(info.latch.toothDepth-2.41)<1e-6);
   for(const [i,z,r,inside] of [[0,.26,2.95+extra,true],[0,4.2,2.6,true],[1,4.2,2.95,false]]){
    const probe=R.makeCylinder(4.5,.2,[x,y,z]),cut=items[i].shape.intersect(probe);
    const expected=Math.PI*.2*(inside?r*r:4.5**2-r*r);
@@ -341,7 +341,8 @@ for(const clearance of [.2,.65]){
  const {items,info}=makeOffsetHinge(new Map([['a',a],['b',b]]),{target:'a',other:'b',bodyMode:'container',latch:true,pinDiameter:3.5,clearance});
  try{
   const l=info.latch;
-  assert.ok(l.reach-l.armThickness-l.toothDepth>=clearance,'nose clears the lid wall');
+  assert.ok(Math.abs(l.reach-l.armThickness-l.toothDepth-clearance-.1)<1e-6,'nose clears the lid wall');
+  assert.ok(Math.abs(l.overlap-1.96)<1e-6,'clearance does not change engagement');
   assert.ok(R.measureDistanceBetween(items[0].shape,items[1].shape)>Math.min(clearance,.30/Math.SQRT2)-.002);
  }finally{[a,b,...items.map(o=>o.shape)].forEach(o=>o.delete());}
 }
@@ -368,13 +369,13 @@ for(const [pair,bedEnd,extensionMode,mount='side',reverse=false] of [
   if(mount==='side'){
    // Measure the inward tooth, the bare backing and the spring. The
    // previous extension along the tab must be absent in both orientations.
-   assert.ok(Math.abs(info.latch.toothDepth-1.41)<1e-6);
-   assert.ok(Math.abs(info.latch.overlap-.96)<1e-6);
-   assert.ok(Math.abs(release-1.31)<1e-6);
+   assert.ok(Math.abs(info.latch.toothDepth-2.41)<1e-6);
+   assert.ok(Math.abs(info.latch.overlap-1.96)<1e-6);
+   assert.ok(Math.abs(release-2.31)<1e-6);
    const [x,y,z]=point,dir=-Math.sign(info.axis[2]);
-   for(const [dx,dz,depth] of [[.25,0,4.71],[1.7,0,3.3],[-5.7,-5.8,1.8],[2.1,0,0]]){
+   for(const [dx,dz,depth] of [[.25,0,5.71],[1.7,0,3.3],[-5.7,-5.8,1.8],[2.1,0,0]]){
     const cx=x+dir*dx,cz=z+dz;
-    const probe=R.makeBox([cx-.03,y-4.95,cz-.1],[cx+.03,y+.1,cz+.1]);
+    const probe=R.makeBox([cx-.03,y-5.95,cz-.1],[cx+.03,y+.1,cz+.1]);
     const cut=fixed.intersect(probe);
     try{assert.ok(Math.abs(R.measureVolume(cut)/(.06*.2)-depth)<1e-4,'latch section at '+dx);}
     finally{cut.delete();probe.delete();}
@@ -444,7 +445,7 @@ for(const [make,extensionMode,bedEnd,latchWidth,width] of [
   }finally{plain.items.forEach(o=>o.shape.delete());}
   const [cx,cy,cz]=l.point,dir=-Math.sign(info.axis[2]);
   const length=l.width-.1;
-  for(const [part,dx,offset] of [[fixed,.25,-4.45],[fixed,1.7,-2],[moving,-2.5,-4.1]]){
+  for(const [part,dx,offset] of [[fixed,.25,-5.45],[fixed,1.7,-2],[moving,-2.5,-4.1]]){
    const x=cx+dir*dx,y=cy+offset;
    const probe=R.makeBox([x-.04,y-.04,cz-length/2],[x+.04,y+.04,cz+length/2]);
    const strip=part.intersect(probe);
@@ -573,8 +574,27 @@ const baseSpec={type:'offsetHinge',id:'hinge',target:'a',other:'b'};
  const after=runOperation(bodies,spec);
  assert.equal(after.analysis.offsetHinge.latch.mounting,'wall');
  assert.deepEqual(after.analysis.offsetHinge.pivot,before.analysis.offsetHinge.pivot);
- for(const key of ['toothDepth','flexThickness','armThickness','overlap','width'])
+ for(const key of ['flexThickness','armThickness','width','tipLength'])
   assert.equal(after.analysis.offsetHinge.latch[key],before.analysis.offsetHinge.latch[key]);
+ for(const key of ['toothDepth','overlap','release'])
+  assert.ok(Math.abs(after.analysis.offsetHinge.latch[key]-before.analysis.offsetHinge.latch[key]-1)<1e-6);
+}
+// A saved wall-mounted latch had no inward field. Rebuild the same
+// solids until explicitly edited, then deepen only the retaining profile.
+for(const latchMode of ['single','symmetric']){
+ const bodies=[{...ca,x:0,width:40,depth:30},{...cb,x:0,width:40,depth:7,z:30}];
+ const spec={...baseSpec,...wideLock,latchMode,axialClearance:.3};
+ const old=runOperation(bodies,{...spec,legacyShortTooth:true});
+ delete old.analysis.offsetHinge.latch.inward;
+ const history=[...bodies,{kind:'cadop',id:spec.id,name:'wall latch',spec,...old}];
+ const same=runOperation(history,{type:'replay',before:history,start:2,forceFull:true}).features.at(-1);
+ assert.equal(same.spec.legacyShortTooth,true);
+ assert.deepEqual(same.outputs.map(o=>o.vertices),old.outputs.map(o=>o.vertices));
+ const current=runOperation(bodies,spec).analysis.offsetHinge.latch;
+ const prior=old.analysis.offsetHinge.latch;
+ for(const key of ['toothDepth','overlap','release'])assert.ok(Math.abs(current[key]-prior[key]-1)<1e-6);
+ for(const key of ['mounting','spring','width','keeperWidth','armThickness','flexThickness','tipLength'])
+  assert.equal(current[key],prior[key]);
 }
 // An automatic rebuild keeps the old paired catches and shaft profile.
 // Reapplying the current workshop settings switches both to the new fit.

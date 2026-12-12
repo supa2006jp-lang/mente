@@ -254,8 +254,8 @@ try{
   assert.equal(locked.latch.count,1);
   assert.equal(locked.latch.tipLength,2.05);assert.equal(locked.latch.armThickness,name==='hex-case'?3.4:3.3);
   assert.equal(locked.axialClearance,name==='hex-case' ? .32 : .30);
-  assert.ok(Math.abs(locked.latch.toothDepth-1.41)<1e-6);
-  assert.match(await dialog.locator('[data-role=latch-size]').textContent(),/ふた側への突き出し 1\.41 mm・背板厚 3\.[34] mm/);
+  assert.ok(Math.abs(locked.latch.toothDepth-2.41)<1e-6);
+  assert.match(await dialog.locator('[data-role=latch-size]').textContent(),/爪の掛かり 1\.96 mm・ふた側への突き出し 2\.41 mm・背板厚 3\.[34] mm/);
   assert.ok(locked.reinforced);
   if(name==='hex-case'){
    assert.ok(locked.printCheck.rows[0].bridge>35);
