@@ -7758,6 +7758,19 @@ button.history-inline-action:focus-visible {
 .recovery-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
 .storage-recovery button, .recovery-settings button { font-size: 13px; line-height: 1.4; white-space: normal; padding: 10px 14px; min-height: 40px; cursor: pointer; width: auto; }
 .storage-recovery button:disabled { opacity: .55; cursor: progress; }
+.recovery-scan:not(:empty) { margin: 16px 0; border-block: 1px solid #d3e0ea; padding: 4px 0 12px; }
+.recovery-scan [role="status"] { font-weight: 700; }
+.recovery-scan-hint, .recovery-report-note { font-size: 12px; color: #495f75; line-height: 1.6; }
+.storage-recovery .recovery-report { margin-top: 12px; }
+.recovery-scan-items { display: grid; gap: 6px; max-height: min(40dvh, 360px); overflow-y: auto; overscroll-behavior: contain; padding: 4px; }
+.recovery-scan-item { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 12px; border: 1px solid #d3e0ea; border-radius: 10px; background: #f7faff; font-size: 13px; color: #193049; }
+.recovery-scan-item > div { min-width: 0; flex: 1 1 185px; overflow-wrap: anywhere; }
+.recovery-scan-item span { font-weight: 700; font-size: 12px; }
+.recovery-scan-item[data-state="best"] { background: #ecfaf5; border-color: #72b99c; }
+.recovery-scan-item[data-state="best"] span { color: #096245; }
+.recovery-scan-item[data-state="warn"] span { color: #885000; }
+.recovery-scan-item[data-state="bad"] span { color: #a32e1e; }
+.recovery-scan-item[aria-current="true"] { outline: 2px solid #216baf; }
 .protected-review table { width: 100%; border-collapse: collapse; margin: 8px 0 12px; font-size: 14px; }
 .protected-review th, .protected-review td { text-align: right; padding: 5px 10px; border-bottom: 1px solid #dbe5ee; font-variant-numeric: tabular-nums; }
 .protected-review th:first-child { text-align: left; }

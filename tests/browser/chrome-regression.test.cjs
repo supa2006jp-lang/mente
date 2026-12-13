@@ -219,6 +219,127 @@ async function launchHarness(options = {}) {
 
 function makeWorkbookFixture(files){let offset=0;const local=[],central=[];for(const [name,text] of Object.entries(files)){const n=Buffer.from(name),data=Buffer.from(text);let crc=0xffffffff;for(const byte of data){crc^=byte;for(let i=0;i<8;i++)crc=(crc>>>1)^((crc&1)?0xedb88320:0);}crc=(crc^0xffffffff)>>>0;const a=Buffer.alloc(30);a.writeUInt32LE(0x04034b50);a.writeUInt16LE(20,4);a.writeUInt32LE(crc,14);a.writeUInt32LE(data.length,18);a.writeUInt32LE(data.length,22);a.writeUInt16LE(n.length,26);local.push(a,n,data);const c=Buffer.alloc(46);c.writeUInt32LE(0x02014b50);c.writeUInt16LE(20,4);c.writeUInt16LE(20,6);c.writeUInt32LE(crc,16);c.writeUInt32LE(data.length,20);c.writeUInt32LE(data.length,24);c.writeUInt16LE(n.length,28);c.writeUInt32LE(offset,42);central.push(c,n);offset+=a.length+n.length+data.length;}const end=Buffer.alloc(22),directory=Buffer.concat(central);end.writeUInt32LE(0x06054b50);end.writeUInt16LE(central.length/2,8);end.writeUInt16LE(central.length/2,10);end.writeUInt32LE(directory.length,12);end.writeUInt32LE(offset,16);return Buffer.concat([...local,directory,end]).toString('base64');}
 
+test('recovery diagnostics: disconnected startup can download a redacted report and restore the suggested file separately', {timeout:75000}, async t => {
+    const h = await launchHarness();
+    t.after(() => h.close());
+    const {page, downloadDir} = h;
+    await page.evaluate(`(async () => {
+        store.activeData.machines = [{id:'same', name:'PRIVATE original'}];
+        await store.save();
+        await store.waitForSaveQueueIdle();
+        const data = structuredClone(store.data);
+        data.departments[0].name = 'PRIVATE department';
+        data.deptData.dept_default.machines[0].name = 'PRIVATE restored';
+        data.settings.lastSuccessfulSaveAt = '2025-11-13T09:00:00.000Z';
+        const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('PRIVATE-folder',{create:true});
+        const write = async (name, contents) => {
+            const writer = await (await dir.getFileHandle(name,{create:true})).createWritable();
+            await writer.write(contents);
+            await writer.close();
+        };
+        const body = JSON.stringify({mainData:data, imageExportMeta:{mode:'complete'}});
+        sessionStorage.setItem('source-before', body);
+        await write('previous.json', body);
+        await write('latest.json',JSON.stringify({mainData:new MaintenanceStore().data}));
+        await write('protected.json','{"protectedIntegrity":null}');
+        await write('not-for-scan.json',body);
+    })()`);
+    const {identifier} = await page.send('Page.addScriptToEvaluateOnNewDocument', {source:`
+        const open = IDBFactory.prototype.open;
+        IDBFactory.prototype.open = function(name,...args) {
+            if (name === 'FactoryMaintenanceDB') throw new DOMException('Connection disconnected PRIVATE path','InvalidStateError');
+            return open.call(this,name,...args);
+        };
+        window.showDirectoryPicker = async options => {
+            window.pickerMode = options.mode;
+            return (await navigator.storage.getDirectory()).getDirectoryHandle('PRIVATE-folder');
+        };
+        window.confirm = () => true;
+        window.alert = text => window.lastError = text;
+    `});
+    await page.send('Page.reload');
+    await page.waitFor("store.storageLock === 'unavailable' && !!document.querySelector('#recovery-scan')",'blocked startup',30000);
+    await page.evaluate("document.getElementById('recovery-scan').click()");
+    await page.waitFor("document.querySelectorAll('.recovery-scan-item').length === 3",'batch inspection',8000);
+    assert.deepEqual(await page.evaluate(`[
+        pickerMode, !!window.app, store.storageLock, document.querySelector('.recovery-scan-item[data-state=best] strong').textContent,
+        document.querySelectorAll('.recovery-scan-item button').length, !!document.getElementById('recovery-confirm')
+    ]`), ['read',false,'unavailable','previous.json',1,false]);
+    await page.evaluate("document.querySelector('#storage-recovery .recovery-report').click()");
+    const name = await until(()=>fs.readdirSync(downloadDir).find(n=>/^maintenance-diagnostics-\d+\.json$/.test(n)), 'diagnostic download', 8000);
+    const text = fs.readFileSync(path.join(downloadDir,name),'utf8');
+    assert.doesNotMatch(text,/PRIVATE|FactoryMaintenanceDB|Connection disconnected|previous\.json|same/);
+    const report = JSON.parse(text);
+    assert.match(report.アプリ版,/^\d{8}-maintenance\d+$/);
+    assert.equal(report.接続.うち再試行,3);
+    assert.equal(report.接続.直近エラー.分類,'接続切断');
+    assert.equal(report.接続と障害の履歴.filter(row=>row.処理==='起動時の接続失敗').length,4);
+    assert.equal(report.本体.読込件数,null);
+    assert.equal(report.バックアップ.一括診断.結果[0].種類,'前回');
+    assert.equal(report.バックアップ.一括診断.結果[0].推奨,true);
+    await page.evaluate("document.querySelector('.recovery-scan-item button').click()");
+    await page.waitFor("!!document.getElementById('recovery-confirm')",'candidate preview');
+    assert.equal(await page.evaluate("store.getDatabaseChoice().active"),'FactoryMaintenanceDB');
+    await page.send('Page.removeScriptToEvaluateOnNewDocument',{identifier});
+    await page.evaluate("document.getElementById('recovery-confirm').click()");
+    await page.waitFor("window.app && store.DB_NAME!==store.primaryDatabase",'recovery in separate database',12000);
+    assert.deepEqual(await page.evaluate(`(async()=>{
+        const original=await store.openAndReadDatabase(store.primaryDatabase);
+        original.db.close();
+        const dir=await (await navigator.storage.getDirectory()).getDirectoryHandle('PRIVATE-folder');
+        const previous=await (await dir.getFileHandle('previous.json')).getFile();
+        return [store.activeData.machines[0].name,original.raw.deptData.dept_default.machines[0].name,
+            await previous.text() === sessionStorage.getItem('source-before')];
+    })()`),['PRIVATE restored','PRIVATE original',true]);
+});
+
+test('recovery diagnostics: reject a changed file, keep the original ledger, and support multiple-file fallback', {timeout:45000}, async t => {
+    const h = await launchHarness();
+    t.after(() => h.close());
+    const {page} = h;
+    await page.send('Emulation.setDeviceMetricsOverride',{width:360,height:720,deviceScaleFactor:1,mobile:true});
+    await page.evaluate(`(async()=>{
+        window.confirm=()=>true;
+        const data=structuredClone(store.data);
+        data.deptData.dept_default.machines=[{id:'a',name:'original file'}];
+        data.settings.lastSuccessfulSaveAt='2025-11-01T01:00:00.000Z';
+        window.body=JSON.stringify({mainData:data,imageExportMeta:{mode:'complete'}});
+        const dir=await navigator.storage.getDirectory();
+        window.showDirectoryPicker=async()=>dir;
+        window.writeFile=async text=>{
+            const out=await (await dir.getFileHandle('latest.json',{create:true})).createWritable();
+            await out.write(text);await out.close();
+        };
+        await writeFile(body);
+        document.getElementById('app-save-status').click();
+        [...document.querySelectorAll('.recovery-settings button')].find(el=>el.textContent.includes('一括診断')).click();
+    })()`);
+    await page.waitFor("!!document.querySelector('.recovery-scan-item button')",'normal ledger scan',8000);
+    assert.ok(await page.evaluate(`['#storage-recovery','.recovery-scan-items','.recovery-scan-item'].every(s=>{
+        const el=document.querySelector(s);return el.scrollWidth <= el.clientWidth+1;
+    })`));
+    await page.evaluate(`document.querySelector('.recovery-scan-item button').click()`);
+    await page.waitFor("!!document.getElementById('recovery-confirm')",'preview before external edit');
+    await page.evaluate(`(async()=>{
+        await writeFile(body.replace('original file','different content'));
+        document.getElementById('recovery-confirm').click();
+    })()`);
+    await page.waitFor("document.querySelector('#storage-recovery [role=alert]').textContent.includes('もう一度診断')",'refuse changed preview',6000);
+    assert.equal(await page.evaluate("!!document.querySelector('#recovery-confirm, .recovery-scan-item')"),false);
+    assert.equal(await page.evaluate("store.getDatabaseChoice().active"),'FactoryMaintenanceDB');
+    await page.evaluate(`(()=>{
+        window.showDirectoryPicker=undefined;
+        const input=document.querySelector('#storage-recovery input[multiple]');
+        const transfer=new DataTransfer();
+        transfer.items.add(new File([body],'previous.json'));
+        transfer.items.add(new File(['{'],'latest.json'));
+        input.files=transfer.files; input.dispatchEvent(new Event('change'));
+    })()`);
+    await page.waitFor("document.querySelectorAll('.recovery-scan-item').length===2",'multiple files',6000);
+    assert.deepEqual(await page.evaluate(`[document.querySelector('.recovery-scan-item strong').textContent,
+        document.querySelectorAll('.recovery-scan-item button').length, !!document.querySelector('#recovery-confirm')]`),['previous.json',1,false]);
+});
+
 test('recovery protection: connection error, isolated latest restore, media, reconnection and original ledger', {timeout:120000}, async t => {
     const h = await launchHarness({showFirstRun:true});
     t.after(() => h.close());

@@ -65,7 +65,12 @@
         const legacy = parsed.mainData ? parsed : {};
         store.initializeDepartmentSkills(data, legacy);
         const summary = store.getStoredDataSummary(data, 'backup');
-        ensure(summary.total > 0, '全部署の記録が0件です。このファイルでは復元・上書きできません。別の日のバックアップを選んでください。');
+        if (!(summary.total > 0)) {
+            const error = new Error('全部署の記録が0件です。このファイルでは復元・上書きできません。別の日のバックアップを選んでください。');
+            error.code = 'EMPTY_BACKUP';
+            error.savedAt = summary.savedAt;
+            throw error;
+        }
         const media = app.inspectEmbeddedMedia(parsed.embeddedMedia);
         checkMediaKeys(media.entries);
         const partial = preview.backupMode === 'light' || (!media.present && preview.incomingMediaReferenceKeys.length);
@@ -751,6 +756,17 @@
     }
 
     function diagnostics(panel, app) {
+        const tools = window.maintenanceRecoveryDiagnostics;
+        if (tools) {
+            const save = button(panel, '障害診断レポートを出力', async () => {
+                save.disabled = true;
+                try { await tools.download(app); }
+                catch (_) { alert('診断ファイルを出力できませんでした。ダウンロード設定と保存先を確認してください。'); }
+                finally { save.disabled = false; }
+            });
+            save.classList.add('recovery-report');
+            node(panel, 'p', '接続履歴・件数・ブラウザー容量・直近の一括診断結果をJSONで保存します。業務本文、部署名、保存先、エラー原文は含みません。', 'recovery-report-note');
+        }
         const details = node(panel, 'details', null, 'recovery-diagnostics');
         node(details, 'summary', '接続・障害履歴と保存容量');
         const usage = node(details, 'p', 'ブラウザーの使用量を確認中…');
@@ -811,6 +827,12 @@
         }
         node(group, 'strong', '復元と保存先の切り替え');
         button(group, 'latest.json / previous.json / protected.json から復元', () => showProtection(app, 'manual'), true);
+        if (window.maintenanceRecoveryDiagnostics) {
+            button(group, 'バックアップを一括診断', () => {
+                showProtection(app, 'manual');
+                document.getElementById('recovery-scan').click();
+            });
+        }
         button(group, '保存先を選ぶ・新しい管理帳を作成', () => showProtection(app, 'manual'));
         diagnostics(group, app);
     }
@@ -866,9 +888,10 @@
             if (failure || store.storageWarning) node(dlg, 'p', errorText(failure || store.storageWarning), 'recovery-error');
         }
         const buttons = node(dlg, 'div', null, 'recovery-actions');
-        const preview = node(dlg, 'section', null, 'recovery-preview');
+        const list = node(dlg, 'section', null, 'recovery-scan');
         const message = node(dlg, 'p', '', 'recovery-error');
         message.setAttribute('role', 'alert');
+        const preview = node(dlg, 'section', null, 'recovery-preview');
         let busy = false;
         const run = async fn => {
             if (busy) return;
@@ -911,10 +934,7 @@
             rememberWorkingFolder(null);
             location.reload();
         });
-        input.onchange = () => run(async () => {
-            const file = input.files[0];
-            input.value = '';
-            if (!file) return;
+        const showFile = async (file, row = null, recheck = null) => {
             preview.replaceChildren();
             message.textContent = 'ファイルを確認しています…';
             const text = await file.text();
@@ -922,6 +942,10 @@
             const backup = parseBackup(app, text, file.name);
             message.textContent = '';
             node(preview, 'h3', '復元する内容の確認');
+            if (row) {
+                node(preview, 'strong', row.label);
+                if (row.status !== 'ok') node(preview, 'p', '要確認　' + window.maintenanceRecoveryDiagnostics.messages[row.status], 'recovery-error');
+            }
             if (proof) node(preview, 'p', proof.message, proof.legacy ? 'recovery-error' : 'recovery-note');
             node(preview, 'p', `${file.name}　保存日時 ${formatTime(backup.summary.savedAt)}\n${formatCounts(backup.summary)}\n音声・動画本体 ${backup.mediaCount}件`);
             for (const { name, counts } of backup.summary.byDepartment) {
@@ -933,6 +957,7 @@
             button(actions, 'この内容で復元', () => run(async () => {
                 if (!confirm(`${backup.name} を別の保存領域に復元します。切り替えると未保存の入力は失われます。続けますか？`)) return;
                 message.textContent = '復元中です。確認が終わるまで画面を閉じないでください。';
+                if (recheck) await recheck();
                 try { await restoreSeparateDatabase(app, backup); }
                 catch (error) {
                     throw new Error(`${errorText(error)}\n元のファイルを残しています。接続できない場合は「別フォルダーで復旧」を使えます。`);
@@ -945,6 +970,7 @@
                     if (!confirm('選んだフォルダーの下に新しい作業用ファイルを作ります。以降の編集はそこに保存します。再起動時は作業用の latest.json を選び直してください。未保存の入力は失われます。')) return;
                     const parent = await window.showDirectoryPicker({ mode: 'readwrite', id: 'maintenance-recovery' });
                     message.textContent = '作業用のファイルを保存・照合しています…';
+                    if (recheck) await recheck();
                     const result = await restoreWorkingFile(app, backup, parent);
                     await store.waitForSaveQueueIdle();
                     activateWorkingFile(result);
@@ -973,7 +999,15 @@
             } else {
                 node(preview, 'p', '別フォルダーでの復旧にはフォルダー選択に対応したEdgeまたはChromeが必要です。');
             }
+        };
+        input.onchange = () => run(async () => {
+            const file = input.files[0];
+            input.value = '';
+            if (!file) return;
+            list.replaceChildren();
+            await showFile(file);
         });
+        window.maintenanceRecoveryDiagnostics?.setupScan(app, { buttons, list, preview, run, showFile, node, button, formatTime });
         if (['drop', 'rollback'].includes(reason) && store.storageBaseline?.total) {
             node(dlg, 'p', '現在の読み込み結果　' + formatSnapshot(store.storageBaseline), 'recovery-note');
             button(dlg, '確認した内容を新しい基準にする', () => run(async () => {
@@ -1090,7 +1124,7 @@
                 if (event.detail?.status === 'saved') scheduleGeneration(app);
             });
         },
-        setupPanel, parseBackup, assertExportable, checkRevision, verifyCurrentSource, saveBackupPair, readLatestTarget, inspectBackupPair,
+        setupPanel, parseBackup, digest, assertExportable, checkRevision, verifyCurrentSource, saveBackupPair, readLatestTarget, inspectBackupPair,
         createGeneration, saveProtected, checkProtected, protectedStatus, waitBeforeProtection, restoreSeparateDatabase, restoreWorkingFile
     };
 })();
