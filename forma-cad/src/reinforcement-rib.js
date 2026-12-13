@@ -180,7 +180,7 @@ export function makeReinforcementRib(source, spec, bodies = new Map(), onProgres
      if(spec.previewStumps){const clip=keep(R.makeBox([c.surface-penetration-.01,c.tangent-p.tabWidth/2-.01,c.z-.01],[c.surface+p.cutOffset,c.tangent+p.tabWidth/2+.01,c.z+p.tabHeight+.01]).rotate(c.side*90,origin,Z)),part=keep(c.neck.intersect(clip)),outside=keep(part.cut(local)),placed=keep(outside.clone().rotate(p.direction,origin,Z).translate(anchor));if(Math.abs(R.measureVolume(placed))>1e-7){stumpPreviews.push(placed.mesh({tolerance:.05,angularTolerance:.15}));stumpInfo.push({point,bounds:bounds(placed),volume:Math.abs(R.measureVolume(placed))});}}
     }
     for(const lock of p.heightLocks||[])if(lock.direction!==p.direction||!contactDetails.some(c=>c.side===lock.side&&Math.abs(c.localHeight-lock.height)<.025&&Math.abs(c.tangent-lock.tangent)<.025))throw Error('固定した横つなぎの位置を保てません。固定を解除してから条件を変更してください。');
-    const baseLinks=p.firstLayerLink?firstLayerLinks(local,p,protectedFaces,protectedRegions,keep):null;
+    const baseLinks=p.firstLayerLink?firstLayerLinks(local,p,protectedFaces,protectedRegions,keep,web):null;
     const branchInfo=[];
     const top = Math.max(...builtContacts.map(c=>c.z+c.settings.tabHeight))+.8;
     for (let axis=0;axis<p.sides;axis++) {
@@ -237,7 +237,9 @@ export function makeReinforcementRib(source, spec, bodies = new Map(), onProgres
     const checks=reinforcementRibCheck(p,{bounds:combinedBounds,contacts:contactRegions,overhangs});checks.issues=checks.issues.filter(i=>!['thin-neck','few-layers','layer-rounding'].includes(i.code));for(const c of builtContacts){const row=reinforcementRibCheck(c.settings,{bounds:combinedBounds,contacts:[contactRegions[builtContacts.indexOf(c)]],overhangs:[]});checks.issues.push(...row.issues.filter(i=>['thin-neck','few-layers','layer-rounding'].includes(i.code)));}
     const rootCheck=ribRootChecks(source,contactDetails,p),footprint={source:ribBedFootprint(source,p.minBedArea,'source'),rib:ribBedFootprint(placed,p.minBedArea,'rib')};checks.issues.push(...rootCheck.issues,...footprint.source.issues,...footprint.rib.issues);
     if(base){
-      base.info.bedArea=ribBedFootprint(joined,0,'rib').area;
+      Object.assign(base.info,{target:p.target,anchor,bounds:combinedBounds,direction:p.direction,bedArea:ribBedFootprint(joined,0,'rib').area});
+      if(p.mouseEars&&!base.info.ears.length)checks.issues.push({code:'first-layer-ears',severity:'warning',message:'マウスイヤーを置ける接地辺の端がありません。底面が平らな場合は追加されません。'});
+      if(p.diagonalBraces&&base.info.braces.length<base.info.count)checks.issues.push({code:'first-layer-braces',severity:'warning',message:'斜め補強は '+base.info.braces.length+' / '+base.info.count+' 本です。すき間が狭い箇所や本体に接続できない箇所を除きました。'});
       if(base.info.skipped.length)checks.issues.push({code:'first-layer-skipped',severity:'warning',message:'支持側 '+base.info.skipped.map(i=>i+1).join('・')+' は第1層を接続できません。帯幅や禁止面を確認してください。'});
     }
     const unusedOverrides=p.contactOverrides.filter(o=>!builtContacts.some(c=>c.individual===o));if(unusedOverrides.length)checks.issues.push({code:'unmatched-contact-settings',severity:'warning',message:unusedOverrides.length+'件の個別設定が現在の接続位置と一致しません。個別設定を開き、位置を確認して解除・設定し直してください。'});

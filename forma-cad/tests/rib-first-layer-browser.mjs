@@ -86,6 +86,30 @@ try{
     const rgba=c.getContext('2d').getImageData(0,0,c.width,c.height).data;
     return rgba.some((n,i)=>i%4===0&&n===255&&rgba[i+1]===189&&rgba[i+2]===84);
   }));
+  const count=panel=>panel.locator('[data-band-count]').textContent();
+  const checkOption=async(panel,key)=>panel.locator('[name='+key+']').check();
+  await checkOption(d,'mouseEars');await ready();
+  await d.locator('[name=earDiameter]').fill('12');await ready();
+  await checkOption(d,'diagonalBraces');await ready();
+  console.log('With pads and fins',await count(d));
+  assert.match(await count(d),/円 2枚.*斜め補強 2本/);
+  const coords=async(x,y)=>{
+    await bed.scrollIntoViewIfNeeded();
+    return bed.evaluate((canvas,[x,y])=>{
+      const {x:u,y:v}=new DOMPoint(x,y).matrixTransform(canvas.getContext('2d').getTransform());
+      const rect=canvas.getBoundingClientRect();
+      return [rect.x+u*rect.width/canvas.width,rect.y+v*rect.height/canvas.height];
+    },[x,y]);
+  };
+  await page.mouse.click(...await coords(15,14));await ready();
+  console.log('After add',await count(d));assert.match(await count(d),/帯 4本（手動）/);
+  const from=await coords(15,14),to=await coords(15,16);
+  await page.mouse.move(...from);await page.mouse.down();
+  await page.mouse.move(...to,{steps:4});await page.mouse.up();await ready();
+  await d.locator('[data-band-delete]').click();
+  await page.mouse.click(...await coords(15,4.25));await ready();
+  assert.match(await count(d),/帯 3本（手動）/);
+  console.log('After drag and delete',await count(d));
   await d.locator('[data-first-layer]').scrollIntoViewIfNeeded();
   await page.screenshot({path:out+'/connection.png'});
   await step(d,3);
@@ -96,6 +120,11 @@ try{
   assert.ok(feature.spec.firstLayerLink);assert.equal(feature.analysis.firstLayer.count,3);
   assert.equal(feature.analysis.firstLayer.height,.3);
   assert.equal(feature.analysis.firstLayer.edges.length,1);
+  assert.ok(feature.spec.firstLayerBands.some(b=>Math.abs(b.tangent-16)<.55));
+  assert.ok(!feature.spec.firstLayerBands.some(b=>Math.abs(b.tangent-4.26)<1));
+  assert.equal(feature.analysis.firstLayer.braces.length,2);
+  assert.deepEqual(feature.analysis.firstLayer.ears.map(v=>v.diameter),[12,12]);
+  await fs.writeFile(out+'/contact.json',JSON.stringify(feature.analysis.firstLayer));
   await page.locator('#export').click();await page.locator('#export-format').selectOption('stl');
   const bytes=await download(()=>page.locator('#export-confirm').click());
   const stats=binaryStlReport(bytes);
@@ -104,6 +133,9 @@ try{
   await load(saved);
   await page.locator('[data-history-feature="'+feature.id+'"] .row-label').click();
   await step(d,1);await ready();assert.ok(await check.isChecked());
+  assert.match(await count(d),/帯 3本（手動）.*円 2枚/);
+  assert.ok(await d.locator('[name=diagonalBraces]').isChecked());
+  await d.locator('[data-band-auto]').click();await ready();assert.match(await count(d),/帯 3本（自動）/);
   await d.locator('[name=firstLayerWidth]').fill('5');await ready();
   await d.locator('[name=firstLayerHeight]').fill('0.25');await ready();
   await step(d,3);await d.locator('[type=submit]').click();await d.waitFor({state:'hidden'});
@@ -114,7 +146,7 @@ try{
   await layout.locator('[data-parts] [data-support]').check();
   await step(layout,1);const option=layout.locator('[name=firstLayerLink]');
   assert.ok(await option.isVisible()&&!await option.isChecked());
-  await option.check();await step(layout,2);
+  await option.check();await checkOption(layout,'mouseEars');await checkOption(layout,'diagonalBraces');await step(layout,2);
   await layout.locator('[data-calculate]').evaluate(el=>{el.closest('details').open=true;});
   await layout.locator('[data-calculate]').click();
   await page.waitForFunction(()=>{
@@ -124,10 +156,28 @@ try{
   assert.equal(await layout.locator('[data-error]').textContent(),'');
   assert.match(await layout.locator('[data-layout-summary]').textContent(),/第1層の帯/);
   assert.ok(await layout.locator('[data-first-layer-view] canvas').isVisible());
+  console.log('Layout',await count(layout));
+  assert.match(await count(layout),/円 2枚/);
+  const plan=layout.locator('[data-first-layer-view] canvas');
+  await plan.scrollIntoViewIfNeeded();
+  const pt=await plan.evaluate(c=>{
+    const ctx=c.getContext('2d'),rgba=ctx.getImageData(0,0,c.width,c.height).data;
+    const rect=c.getBoundingClientRect();
+    for(let i=0;i<rgba.length;i+=4)if(rgba[i]===23&&rgba[i+1]===49&&rgba[i+2]===73)
+      return [rect.x+((i/4)%c.width)*rect.width/c.width,rect.y+(Math.floor(i/4/c.width)+4)*rect.height/c.height];
+  });
+  assert.ok(pt);await page.mouse.click(...pt,{button:'right'});
+  await page.waitForFunction(()=>{
+   const d=document.querySelector('#rib-auto-layout-dialog');
+   return d.querySelector('[data-error]').textContent||(!d.querySelector('[data-before]').disabled&&d.querySelector('[data-band-count]').textContent.includes('手動'));
+  });
+  assert.equal(await layout.locator('[data-error]').textContent(),'');
+  console.log('Layout after delete',await count(layout));
   await page.screenshot({path:out+'/layout.png'});
   await step(layout,3);await layout.locator('[data-apply]').click();await layout.waitFor({state:'hidden'});
   const result=(await decodeProjectDocument((await download(()=>page.locator('#save').click())).toString())).document.features.at(-1);
   assert.ok(result.spec.rib.firstLayerLink&&result.analysis.groups[0].firstLayerCount>0);
+  assert.equal(result.spec.partSettings.case.firstLayerBands.length,result.analysis.groups[0].firstLayerCount);
   assert.deepEqual(errors,[]);
   console.log('Layout and individual first-layer connections OK',remote||'local');
 }catch(e){
