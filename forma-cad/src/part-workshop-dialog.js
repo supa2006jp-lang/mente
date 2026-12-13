@@ -156,8 +156,9 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
     <small data-role="detent-help"></small>
    </div>
    <label>ヒンジのサイズ<select data-role="hinge-size">
+    <option value="standard">標準（約1.5倍・軸径 ${hingeSizes.standard.pinDiameter} mm）</option>
     <option value="large">強化（約2倍・軸径 ${hingeSizes.large.pinDiameter} mm）</option>
-    <option value="compact">従来（軸径 ${hingeSizes.compact.pinDiameter} mm）</option>
+    <option value="compact">初期サイズ（軸径 ${hingeSizes.compact.pinDiameter} mm）</option>
     <option value="custom" disabled>個別指定（軸径・肉厚）</option>
    </select></label>
    <div class="workshop-fields">
@@ -192,6 +193,7 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
     <label>延ばし方<select data-key="extensionMode">
      <option value="single">片側のみ（非対称）</option>
      <option value="symmetric">両側（左右対称）</option>
+     <option value="center">中央のみ（要サポート）</option>
     </select></label>
     <label>接地する端<select data-key="bedEnd">
      <option value="nearest">自動（近い端）</option>
@@ -200,6 +202,7 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
     </select></label>
    </div>
    <small data-role="hinge-mount-help"></small>
+   <small data-role="center-warning" hidden style="color:#914600;font-weight:600"></small>
    ${check('roundEdges','仕上げ　ヒンジの取付部と爪の角を丸める',true)}
    <div data-role="cover-row" class="hinge-pair">
     ${check('cover','被せ蓋（山と溝で固定）',false)}
@@ -318,7 +321,7 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
   const dims=hingeSizes[size];
   $('pinDiameter').value=dims.pinDiameter;
   $('wall').value=dims.wall;
-  if(size==='large')$('reinforce').checked=true;
+  if(size==='standard'||size==='large')$('reinforce').checked=true;
  }
  function syncHingeFields(){
   const modeKey=$('polygonMount').value,place=role('polygon-place');
@@ -342,12 +345,18 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
    '外径の指定割合だけ軸を内側へ移動します。')+
    ($('bodyMode').value==='keep'?'元の壁に逃げを切ります。薄い壁は断面を確認してください。':'壁厚を残すため、収納部が部分的に狭くなります。');
   action('embed-view').hidden=role('embed-result').hidden=true;
-  const multiple=Number($('hingeCount').value)>1,click=$('hingeDetent').checked;
+  const click=$('hingeDetent').checked;
+  if(click)$('mount').value='side';
+  const centered=$('mount').value==='side'&&$('extensionMode').value==='center';
+  const multiple=!centered&&Number($('hingeCount').value)>1;
+  // Preserve the previous array and axial offset when the user switches back.
+  for(const key of ['hingeCount','position'])$(key).disabled=$(key).parentElement.hidden=centered;
+  role('center-warning').hidden=!centered;
+  role('center-warning').textContent='中央のヒンジの下にはサポートが必要です。';
   $('hingePitch').parentElement.hidden=$('hingePitch').disabled=role('hinge-spacing').hidden=!multiple;
   role('hinge-spacing').textContent='同じ軸上に等間隔で配置します。軸方向の移動でまとめて移動できます。';
   role('detent-options').hidden=$('detentStep').disabled=$('detentStrength').disabled=!click;
   $('mount').querySelector('[value=flat]').disabled=click;
-  if(click)$('mount').value='side';
   const step=click?Number($('detentStep').value):.1;
   role('hinge-open').step=role('hinge-degrees').step=step;
   action('hinge-half').hidden=click&&90%step!==0;
@@ -364,7 +373,7 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
     hingeAngle=Math.round(hingeAngle/step)*step;
     role('hinge-degrees').value=role('hinge-open').value=hingeAngle;
    }
-   role('detent-help').textContent='横倒し専用。接地側の1か所にばねとくぼみを作ります。保持角度は '+angles.join('°・')+'°。強さは試し刷りで確認してください。';
+   role('detent-help').textContent='横倒し専用。'+(centered?'ヒンジの端':'接地側の1か所')+'にばねとくぼみを作ります。保持角度は '+angles.join('°・')+'°。強さは試し刷りで確認してください。';
   }
   role('hinge-size').value=Object.keys(hingeSizes).find(key=>{
    const dims=hingeSizes[key];
@@ -374,9 +383,10 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
   const side=$('mount').value==='side';
   for(const key of ['extensionMode','bedEnd','retention'])$(key).parentElement.hidden=!side;
   const symmetric=$('extensionMode').value==='symmetric';
-  role('hinge-mount-help').textContent=side&&multiple?'接地側を端まで延長し、各軸受けを共通の軸でつなぎます。':!side?'本体とふたの底まで補強を延ばします。深さが違うと軸の位置が上下に移動します。':
+  role('hinge-mount-help').textContent=centered?'中央に1個だけ取り付けます。「1個の長さ」で全長を調整できます。':side&&multiple?'接地側を端まで延長し、各軸受けを共通の軸でつなぎます。':!side?'本体とふたの底まで補強を延ばします。深さが違うと軸の位置が上下に移動します。':
    symmetric?'接地する端までの長さに合わせ、ヒンジの中心から反対側にも同じ長さを延ばします。':
-   '合わせ目に沿って軸と軸受けを片側へ延ばします。横倒しにすると、選んだ端が印刷面に接します。';
+   '横倒しにすると、選んだ端が印刷面に接します。';
+  if(side)role('hinge-mount-help').textContent+='取付板は軸受けの端から外壁まで45°でつなぎます。壁に埋まる部分は省きます。';
   const mode=$('bodyMode').value;
   const cover=mode!=='keep'&&$('cover').checked;
   role('cover-row').hidden=mode==='keep';
@@ -454,6 +464,9 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
  }
  function showPrintCheck(info){
   showPolygonMount(info.polygonMount);
+  if(info.extensionMode==='center'){
+   role('center-warning').textContent='要サポート　横倒しで印刷面からヒンジ下端まで '+Number(info.supportHeight.toFixed(2))+' mm';
+  }
   const report=info.printCheck,panel=role('print-check');
   action('detent-view').hidden=!info.detent;
   action('embed-view').hidden=role('embed-result').hidden=!info.embedding;
@@ -486,6 +499,7 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
   const {rows,current,recommended}=report;
   const selected=rows.find(r=>r.key===current);
   const list=role('print-rows'),notes=[];
+  if(info.extensionMode==='center')notes.push('中央のヒンジ下にサポートが必要です。');
   list.replaceChildren();
   for(const row of rows){
    const tr=list.insertRow();
@@ -608,7 +622,9 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
    if(hingeAngle!==null)spec.openAngle=hingeAngle;
    if(spec.embedPercent===0)delete spec.embedPercent;
    if(spec.polygonMount==='auto')delete spec.polygonMount;
-   spec.hingeCount=Number(spec.hingeCount);
+   if(spec.mount==='side'&&spec.extensionMode==='center'){
+    spec.hingeCount=1;spec.position=0;
+   }else spec.hingeCount=Number(spec.hingeCount);
    if(spec.hingeCount===1){delete spec.hingeCount;delete spec.hingePitch;}
    if(spec.hingeDetent)spec.detentStep=Number(spec.detentStep);
    else{delete spec.hingeDetent;delete spec.detentStep;delete spec.detentStrength;}
@@ -652,11 +668,11 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
     (h.hingeCount>1?h.hingeCount+' 個　中心間隔 '+mm(h.hingePitch)+'\n':'')+
     (h.detent?'両方向クリック　'+h.detent.step+'° ごと　ばねの押し込み '+mm(h.detent.depth)+'\n':'')+
     '軸径 '+mm(h.pinDiameter)+'　軸受け外径 '+mm(h.outerDiameter)+'　長さ '+mm(h.length)+'\n本体からの出幅 '+mm(h.projection)+'　回転すき間 '+mm(h.clearance)+play+diagnostic+warning;
-   const pose='ふたを '+h.printAngle+'° で作成します。'+(!$('printPose').checked?'本体の向きは元のままです。':h.onBed?'両部品が印刷面に接します。':'印刷面に接しない部品があります。印刷時は角度を自動に戻してください。');
+   const pose='ふたを '+h.printAngle+'° で作成します。'+(!$('printPose').checked?'本体の向きは元のままです。':h.onBed?'両部品が印刷面に接します。':h.extensionMode==='center'?'浮いた部品にもサポートが必要です。':'印刷面に接しない部品があります。印刷時は角度を自動に戻してください。');
    const hollow=h.bodyMode==='keep'?'':(h.cover?'被せ蓋　差し込み '+mm(h.cover.insertion)+'　':'')+'本体の壁厚 '+mm(h.bodyWall)+'　収納容積 約 '+Number((h.capacity/1000).toFixed(2))+' cm³\n';
    if(h.foundation==='side'){
     const end=h.bedEnd==='positive'?'＋':'−';
-    const span=(h.extensionMode==='symmetric'&&h.hingeCount===1?'両側に各 '+mm(h.extension):'軸の '+end+' 側に '+mm(h.extension))+' 延長　全長 '+mm(h.totalLength);
+    const span=h.extensionMode==='center'?'中央のみ　全長 '+mm(h.totalLength)+'（要サポート）':(h.extensionMode==='symmetric'&&h.hingeCount===1?'両側に各 '+mm(h.extension):'軸の '+end+' 側に '+mm(h.extension))+' 延長　全長 '+mm(h.totalLength);
     return hollow+text+'\n'+span+'\n'+pose+(h.bodyMode==='container'&&$('printPose').checked?' 収納部の天井はブリッジを確認してください。':'');
    }
    const outline=h.foundation==='outline';
@@ -743,7 +759,7 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
    supports=hingeSupportView(role('hinge-support'),role('support-report'));
    hingeAngle=feature?.spec.openAngle??null;
    role('hinge-degrees').value=hingeAngle??0;
-   if(!feature)setHingeSize('large');
+   if(!feature)setHingeSize('standard');
    else{
     // Do not add material to an existing lock just by reopening its dialog.
     if(feature.spec.roundEdges===undefined)$('roundEdges').checked=false;

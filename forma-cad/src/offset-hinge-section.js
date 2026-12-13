@@ -18,6 +18,7 @@ export const retentionSteps={standard:.32,firm:.48,strong:.64};
 // Implicit dimensions stay unchanged for old projects. The workshop
 // writes explicit sizes without scaling the fit or container walls.
 export const hingeSizes={
+ standard:{pinDiameter:3.9,wall:2.5},
  large:{pinDiameter:5.2,wall:3.5},
  compact:{pinDiameter:hingeDefaults.pinDiameter,wall:hingeDefaults.wall}
 };
@@ -53,7 +54,9 @@ export function hingeDimensions(input){
   throw Error('位置決めの片側すき間は 0.20～0.50 mm で指定してください');
  if(!['auto','edge','corner'].includes(s.polygonMount))throw Error('多角形の取付位置を選び直してください');
  if(!['side','flat'].includes(s.mount)||!['nearest','negative','positive'].includes(s.bedEnd))throw Error('ヒンジの延長方向と接地する端を選び直してください');
- if(!['single','symmetric'].includes(s.extensionMode))throw Error('ヒンジの延ばし方を選び直してください');
+ if(!['single','symmetric','center'].includes(s.extensionMode))throw Error('ヒンジの延ばし方を選び直してください');
+ if(s.extensionMode==='center'&&(s.mount!=='side'||s.hingeCount!==1||s.position!==0))
+  throw Error('「中央のみ」は横倒しで1個、軸方向の移動は 0 mm にしてください。');
  if(!['container','keep'].includes(s.bodyMode))throw Error('本体の加工を選び直してください');
  if(s.bodyMode!=='keep'&&(!Number.isFinite(s.bodyWall)||s.bodyWall<.1||s.bodyWall>1000))throw Error('本体の壁厚は 0.1〜1000 mm で指定してください');
  for(const [key,label,min,max] of [

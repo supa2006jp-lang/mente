@@ -40,11 +40,11 @@ export function sideMinimumLength(s){
 export function sideFoundation(frame,boxes,pos,s){
  const low=Math.min(...boxes.map(b=>b[0][2])),high=Math.max(...boxes.map(b=>b[1][2]));
  const reverse=s.bedEnd==='positive'||s.bedEnd==='nearest'&&high<-low-1e-5;
- const symmetric=s.extensionMode==='symmetric';
+ const symmetric=s.extensionMode==='symmetric',centered=s.extensionMode==='center';
  const dims=dimensions(s),{radius,height,blend,capHeight}=dims;
  const bed=reverse?-high:low;
  const stations=pos.centres.map((shift,i)=>{
-  const start=i?-pos.length/2:bed-shift;
+  const start=i||centered?-pos.length/2:bed-shift;
   const end=symmetric&&s.hingeCount===1?-start:pos.length/2;
   const detent=i?null:dims.detent;
   const catchWidth=detent?detent.radius-s.pin:dims.catchWidth;
@@ -54,7 +54,9 @@ export function sideFoundation(frame,boxes,pos,s){
    throw Error('軸受けの長さが足りません。ヒンジの長さを増やしてください。');
   return {shift,start,end,detent,catchWidth,bottom,neck,stop};
  });
- const start=bed,end=stations.at(-1).shift+stations.at(-1).end;
+ // A supported centre hinge has its own start, independent of the
+ // bed datum used for the case, lid and snap-fit neck.
+ const start=centered?-pos.length/2:bed,end=stations.at(-1).shift+stations.at(-1).end;
  const reach=boxes.map((b,i)=>i?b[1][0]:-b[0][0]);
  // Back the landing into the *actual* outline at the bed end, including
  // a rounded end or the two sloping sides of a polygon. A shorter second
@@ -66,7 +68,7 @@ export function sideFoundation(frame,boxes,pos,s){
  };
  const surface=!plan?0:symmetric?Math.min(atEnd(1),atEnd(-1)):atEnd(reverse?1:-1);
  const seat=Math.min(surface,...boxes.map(box=>box[1][1]))-.25;
- return {...dims,start,end,stations,reverse,reach,seat,
+ return {...dims,start,end,bed,centered,stations,reverse,reach,seat,
   symmetric,extension:-start-pos.span/2,length:end-start,footWidth:height-s.gap*.5-.06};
 }
 
@@ -190,6 +192,28 @@ export function sidePair(local,s,side,hold,cylinder,parents=local){
  }
  return pair;
 }
+// Cut back only the added webs, never the barrel, journal or case. In
+// the YZ profile the inner tangent of the sleeve is the starting line.
+// One mm inward along the pin admits one mm toward the wall. Fusing
+// with the solid hides the ramp exactly where it first meets the skin.
+function bevelWeb(web,f,x1,x2,y,top,end,hold){
+ const root=f.height-f.flat;
+ if(y>=root-1e-5)return web;
+ // On a row, each exterior bevel runs in from the end of the row.
+ // Do not introduce two competing cuts across each short bearing.
+ const first=f.stations[0],last=f.stations.at(-1);
+ const start=first.start+first.shift-f.shift;
+ const finish=last.end+last.shift-f.shift-(f.end-end);
+ const mid=(start+finish)/2;
+ const tip=root-(finish-start)/2;
+ const margin=1;
+ const outside=Math.max(root,top)+2*margin;
+ const clip=hold(R.draw([root+margin,start-margin]).lineTo([outside,start-margin])
+  .lineTo([outside,finish+margin]).lineTo([root+margin,finish+margin]).lineTo([tip,mid])
+  .close().sketchOnPlane('YZ',x1-margin).extrude(x2-x1+2*margin));
+ return hold(web.intersect(clip));
+}
+
 function stationPair(pair,local,s,f,hold,cylinder){
  const {start,end,bottom,height,flat,rail,land,reach,catchWidth}=f;
  const r=s.pin,g=s.gap,edge=g/2,flare=r+catchWidth;
@@ -216,28 +240,38 @@ function stationPair(pair,local,s,f,hold,cylinder){
   if(f.shift||f.travel)shape=hold(shape.clone().translate([0,-(f.travel??0),f.shift]));
   return f.reverse?hold(shape.clone().mirror('XY')):shape;
  };
- const web=(i,x1,x2,top,z)=>{
+ const web=(i,x1,x2,top,z,links)=>{
   const tube=cylinder(local[i]);
   const axial=tube&&Math.abs(tube.axis[0])>1-1e-8;
   const y=axial?tube.origin[1]+(f.travel??0):f.seat;
-  const part=place(box(x1,x2,y,top,z));
-  if(!axial)return part;
+  const part=place(bevelWeb(box(x1,x2,y,top,z),f,x1,x2,y,top,z,hold));
+  if(!axial){
+   // A long plate can pass through a hollow wall, or emerge again on
+   // the far side of a deeply inset corner. Split it at the actual
+   // stock and keep only the pieces attached to its own hinge hardware.
+   const exposed=hold(part.cut(pair[i])).solids.map(hold);
+   if(!exposed.length)return [];
+   const joined=exposed.filter(piece=>links.some(connector=>R.measureDistanceBetween(piece,connector)<1e-5));
+   // Leave the original overlap for a robust union when no piece
+   // crossed the wall. A completely buried support adds nothing.
+   return joined.length===exposed.length?[part]:joined;
+  }
   // Follow the trimmed wall far enough to join it without filling a bore.
   const seat=tube.radius-(f.swing??0);
   if(seat<=tube.innerRadius+.01)throw Error('背面の逃げが円筒の中心まで届きます。埋め込み量を小さくしてください。');
   const tool=hold(R.makeCylinder(seat-Math.min(.15,(seat-tube.innerRadius)/2),
    x2-x1+1,[x1-.5,tube.origin[1],tube.origin[2]],[1,0,0]));
-  return hold(part.cut(tool));
+  return [hold(part.cut(tool))];
  };
  const nearA=Math.max(edge,Math.min(rail,reach[0]-land));
  const nearB=Math.max(edge,Math.min(r+.1,reach[1]-land));
- const railA=web(0,-far,-rail,link.aTop,end);
- const a=[pair[0],railA,place(link.bridge),place(pin)];
- if(nearA<rail-1e-5)a.push(web(0,-rail-.1,-nearA,.025,end));
- const railB=web(1,nearB,Math.max(nearB+land,flat+.25),link.bTop,link.stop);
- const bearing=place(link.bearing);
+ const bridge=place(link.bridge),bearing=place(link.bearing);
+ const railA=web(0,-far,-rail,link.aTop,end,[bridge]);
+ const a=[pair[0],...railA,bridge,place(pin)];
+ if(nearA<rail-1e-5)a.push(...web(0,-rail-.1,-nearA,.025,end,[...railA,bridge]));
+ const railB=web(1,nearB,Math.max(nearB+land,flat+.25),link.bTop,link.stop,[bearing]);
  const left=hold(fuseSolids(a));
- const right=hold(fuseSolids([pair[1],bearing,railB]));
+ const right=hold(fuseSolids([pair[1],bearing,...railB]));
  const sleeve=hold(right.cut(place(bore)));
  return [left,f.detent?springSeat(s,f,link,sleeve,place,hold):sleeve];
 }

@@ -143,9 +143,10 @@ function placement(frame,boxes,s){
  let auto=Math.min(18,available);
  for(const r of radii||[])if(r)auto=Math.min(auto,2*(Math.sqrt(Math.max(0,r*r-Math.max(0,r-1.3)**2))-Math.abs(s.position)));
  const {length:multiple,pitch,centres}=stationLayout(available,s);
- const length=multiple||s.length||Math.floor(Math.max(auto,s.minLength)*10)/10;
+ const minimum=s.extensionMode==='center'?sideMinimumLength(s):s.minLength;
+ const length=multiple||s.length||Math.floor(Math.max(auto,minimum)*10+eps)/10;
  const span=length+(s.hingeCount-1)*pitch;
- if(length<s.minLength-eps||length>available+eps)throw Error('この位置のヒンジ長さは '+s.minLength+' mm 以上が必要です。配置可能な長さは '+Math.max(0,available).toFixed(1)+' mm です。位置や寸法を調整してください');
+ if(length<minimum-eps||length>available+eps)throw Error('この位置のヒンジ長さは '+minimum+' mm 以上が必要です。配置可能な長さは '+Math.max(0,available).toFixed(1)+' mm です。位置や寸法を調整してください');
  const top=Math.max(...boxes.map(b=>b[1][1]));
  let inset=(Math.SQRT2-1)*s.gap;
  for(const r of radii||[])if(r){
@@ -332,7 +333,7 @@ export function makeOffsetHinge(bodies,p,onProgress){
     base.sub(mid.applyQuaternion(pose));
    }else pose.premultiply(new THREE.Quaternion().setFromUnitVectors(build,up));
    if(!side&&!flat&&!legacy&&Math.abs(localBoxes[0][0][1]-localBoxes[1][0][1])>eps)throw Error('両方の部品が印刷面に接しません。取付方向や長さを調整してください。');
-   base.z=side?-side.start:flat?-flat.feet[0].base:-Math.min(...localBoxes.map(box=>box[0][1]));
+   base.z=side?-side.bed:flat?-flat.feet[0].base:-Math.min(...localBoxes.map(box=>box[0][1]));
   }
   for(const [index,part] of shapes.entries()){
    const placed=index&&printAngle?part.clone().rotate(printAngle,[axisX,pos.height,0],[0,0,1]):part.clone();
@@ -364,7 +365,7 @@ export function makeOffsetHinge(bodies,p,onProgress){
   if(cover&&poseGap<eps)throw Error('この角度では被せ蓋の山と縁が干渉します。0°に戻すか、もう少し開いてください。');
   if(poseGap<eps)throw Error(latch?'この角度ではロック爪とふたが干渉します。0°に戻すか、もう少し開いてください。':'この角度では部品が接触します。ふたの角度を変更してください。');
   if(flat||side){
-   if(s.printPose&&!onBed&&printAngle===autoAngle)throw Error('印刷面に接していない部品があります。取付位置を変更してください。');
+   if(s.printPose&&!onBed&&printAngle===autoAngle&&!side?.centered)throw Error('印刷面に接していない部品があります。取付位置を変更してください。');
    const opened=printAngle===180?parts[1]:hold(parts[1].clone().rotate(180-printAngle,pivot.toArray(),axis.toArray()));
    if(R.measureDistanceBetween(parts[0],opened)<minGap-.002)throw Error('開いたときの根元のすき間が不足します。ヒンジの肉厚を調整してください。');
   }
@@ -381,6 +382,7 @@ export function makeOffsetHinge(bodies,p,onProgress){
    autoAngle,onBed,poseGap,minGap:closedGap,roundEdges:s.roundEdges,...(guide?{guide}:{}),axialClearance:s.legacyHingeFit?null:s.axial,
    foundation:side?'side':flat?'outline':legacy?'legacy':'upright',printAngle,axisShift:axisX,
    footWidth:side?.footWidth??flat?.width??0,footHeights:flat?.feet.map(f=>f.top)??[],rampAngle:45,
+   ...(side?.centered?{supportHeight:side.start-side.bed}:{}),
    extension:side?.extension??0,extensionMode:side?s.extensionMode:null,bedEnd:side?(side.reverse?'positive':'negative'):null,
    retention:side?s.retention:null,overlap:side?s.overlap:null,reinforced:!!(s.reinforce&&(side||flat)),latch,
    totalLength:side?.length??pos.span,

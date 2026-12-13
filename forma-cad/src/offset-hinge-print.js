@@ -132,7 +132,9 @@ export function rankHingePrint(rows){
 // the retaining head on the bed and would miss the opposite extension.
 export function hingePrintCheck(spec,current,outputs,generate){
  const key=current.foundation==='side'?current.bedEnd:'flat';
- const keys=[...new Set([key,'negative','positive','flat'])];
+ // Flat placement changes the joint itself and would remove centre-only mode.
+ const keys=[...new Set([key,'negative','positive'])];
+ if(current.extensionMode!=='center'&&!keys.includes('flat'))keys.push('flat');
  const rows=keys.map(k=>{
   const mount=k==='flat'?'flat':'side';
   try{

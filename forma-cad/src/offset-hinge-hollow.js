@@ -43,9 +43,9 @@ function supportNeck(neck,side,s,p,bounds,hold){
  if(!side)return neck;
  const [low,high]=bounds,sign=side.reverse?-1:1;
  const seam=-s.gap/2,x0=seam-.5,x1=s.gap/2+p.insertion+1;
- const start=side.start+p.lidWall+p.clearance;
+ const start=side.bed+p.lidWall+p.clearance;
  const line=x=>sign*(start+x-seam);
- const floor=sign*(side.start-1);
+ const floor=sign*(side.bed-1);
  const trim=hold(R.draw([x0,floor]).lineTo([x1,floor]).lineTo([x1,line(x1)]).lineTo([x0,line(x0)])
   .close().sketchOnPlane('XZ',-high[1]-1).extrude(high[1]-low[1]+2));
  return hold(neck.cut(trim));
