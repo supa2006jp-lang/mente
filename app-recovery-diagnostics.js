@@ -25,7 +25,7 @@
     // arbitrary user subdirectories, even when the root is a whole drive.
     async function collectFolder(app, root) {
         const files = [];
-        let skipped = 0;
+        const folders = [];
         const target = app.getBackupTarget?.();
         const schedule = app._generationSchedule;
         async function visit(dir, prefix) {
@@ -40,18 +40,20 @@
                     try {
                         if (!prefix && name === 'メンテ管理帳_世代保存') {
                             await visit(handle, name + '/');
+                            folders.push({ label: name, ok: true });
                         } else if (generation.test(name) || (!prefix && name.startsWith('管理帳_復旧_') && generation.test(name.slice('管理帳_復旧_'.length)))) {
                             const entry = scheduled && schedule.entries?.find(item => item.folder === name);
                             const latest = await handle.getFileHandle('latest.json');
                             files.push({ handle: latest, name: 'latest.json', label: prefix + name + '/latest.json',
                                 expected: entry?.hash, kind: generation.test(name) ? 'generation' : 'working' });
+                            folders.push({ label: prefix + name, ok: true });
                         }
-                    } catch (_) { skipped++; }
+                    } catch (_) { folders.push({ label: prefix + name, ok: false }); }
                 }
             }
         }
         await visit(root, '');
-        return { files, skipped };
+        return { files, folders };
     }
 
     async function inspectFile(app, file) {
@@ -66,8 +68,8 @@
             text = await bytes.text();
         } catch (_) { return { ...result, status: 'unreadable' }; }
         let proof;
-        try { proof = await recovery.checkProtected(text, file.name, result.hash); }
-        catch (_) { return { ...result, status: 'mismatch' }; }
+        try { proof = await recovery.checkBackupIntegrity(text, file.name, result.hash); }
+        catch (error) { return { ...result, status: error.name === 'SyntaxError' ? 'invalid' : 'mismatch' }; }
         try {
             const { summary, partial } = recovery.parseBackup(app, text, file.name);
             const savedAt = time(summary.savedAt);
@@ -85,28 +87,42 @@
     // One file at a time. The list keeps handles and digests, never decoded media
     // or ledger records. A selection is re-read and validated before preview.
     async function scan(app, source, progress = () => {}) {
-        const { files, skipped } = Array.isArray(source)
+        const multiple = Array.isArray(source);
+        const { files, folders } = multiple
             ? { files: source.filter(file => kindOf(file.name)).map(file => ({
                 name: file.name, label: file.name, kind: kindOf(file.name), handle: { getFile: () => file }
-            })), skipped: 0 }
+            })), folders: [] }
             : await collectFolder(app, source);
+        // Remember which slot failed without retaining any paths, handles or file contents.
+        let scope = multiple ? null : source.name;
+        // Where supported, distinguish folders with the same name on different drives.
+        if (!multiple && source.getUniqueId) {
+            try { scope = await source.getUniqueId() || scope; } catch (_) { /* use the selected folder name */ }
+        }
+        const slotId = label => window.maintenanceRecovery.digest(new Blob([JSON.stringify([scope, label])]));
         const rows = [];
         for (const file of files) {
             progress(rows.length + 1, files.length);
+            file.slot = await slotId(file.label);
             rows.push(await inspectFile(app, file));
         }
+        for (const folder of folders) folder.slot = await slotId(folder.label + '/');
         // On a PC without a local checkpoint a tiny but syntactically valid
         // snapshot must not outrank a substantially fuller backup.
-        let peak = 0;
-        for (const row of rows) if (row.status === 'ok') peak = Math.max(peak, row.total);
+        let peak = 0, newest = '';
+        for (const row of rows) {
+            if (row.status === 'ok') peak = Math.max(peak, row.total);
+            if (row.available && row.savedAt > newest && Date.parse(row.savedAt) <= Date.now() + 300000) newest = row.savedAt;
+        }
         for (const row of rows) {
             if (row.status === 'ok' && peak >= 5 && row.total * 2 <= peak) row.status = 'drop';
+            row.newest = !!newest && row.available && row.savedAt === newest;
         }
-        const rank = row => row.status === 'ok' ? 0 : row.available ? 1 : 2;
+        const rank = row => row.status === 'ok' ? (row.verified ? 0 : 1) : row.available ? 2 : 3;
         rows.sort((a, b) => rank(a) - rank(b) || (b.savedAt || '').localeCompare(a.savedAt || '')
             || Number(b.verified) - Number(a.verified) || b.total - a.total || a.label.localeCompare(b.label));
-        if (rows[0]?.status === 'ok') rows[0].recommended = true;
-        return { rows, skipped };
+        if (rows[0]?.status === 'ok' && rows[0].verified) rows[0].recommended = true;
+        return { rows, folders, skipped: folders.filter(item => !item.ok).length };
     }
 
     async function reopen(row) {
@@ -171,16 +187,62 @@
     };
     const lookup = (table, key) => typeof key === 'string' && Object.hasOwn(table, key) ? table[key] : '未確認';
     const scans = new WeakMap();
+    const kinds = { latest: '最新', previous: '前回', protected: '手動保管', generation: '世代保存', working: '復旧用', folder: 'フォルダー' };
+    const warningKey = app => app.backupStatusKey('maintenance_scan_warnings_v1');
+    const unsavedWarnings = new Map();
+    function readWarnings(app) {
+        const key = warningKey(app);
+        if (unsavedWarnings.has(key)) return unsavedWarnings.get(key);
+        const saved = store.readSafetySetting(key, []);
+        return new Map((Array.isArray(saved) ? saved : []).filter(row => /^[a-f0-9]{64}$/.test(row?.slot)
+            && Object.hasOwn(kinds, row.kind) && Object.hasOwn(messages, row.status)).map(row => [row.slot, row]));
+    }
+    function scanWarnings(app) {
+        return Array.from(readWarnings(app).values(), row => ({
+            種類: lookup(kinds, row.kind), 判定: lookup(messages, row.status)
+        }));
+    }
+    function updateWarnings(app, result) {
+        const key = warningKey(app);
+        const warnings = readWarnings(app);
+        const failed = new Set();
+        for (const row of result.rows) {
+            if (!row.available) {
+                failed.add(row.slot);
+                const requireProof = row.status === 'mismatch' || !!warnings.get(row.slot)?.requireProof;
+                warnings.set(row.slot, { slot: row.slot, kind: row.kind, status: row.status, requireProof });
+            } else if (!failed.has(row.slot) && row.status === 'ok' && (row.verified || !warnings.get(row.slot)?.requireProof)) {
+                warnings.delete(row.slot);
+            }
+        }
+        for (const { slot, ok } of result.folders || []) {
+            if (ok) warnings.delete(slot);
+            else warnings.set(slot, { slot, kind: 'folder', status: 'unreadable' });
+        }
+        try {
+            if (warnings.size) localStorage.setItem(key, JSON.stringify([...warnings.values()]));
+            else localStorage.removeItem(key);
+            unsavedWarnings.delete(key);
+        } catch (_) { unsavedWarnings.set(key, warnings); }
+    }
     function rememberScan(app, result) {
-        if (!result) { scans.delete(app); return; }
-        const kinds = { latest: '最新', previous: '前回', protected: '手動保管', generation: '世代保存', working: '復旧用' };
+        if (!result) return;
+        updateWarnings(app, result);
         scans.set(app, {
             診断日時: new Date().toISOString(), 読取不可フォルダー数: count(result.skipped),
             結果: result.rows.map(row => ({
                 種類: lookup(kinds, row.kind), 保存日時: time(row.savedAt), 件数: count(row.total),
-                判定: lookup(messages, row.status), 照合済み: !!row.verified, 推奨: !!row.recommended
+                判定: lookup(messages, row.status), 照合済み: !!row.verified, 最新: !!row.newest, 推奨: !!row.recommended
             }))
         });
+        if (window.app === app) {
+            app.refreshStorageOverview?.();
+            // Synchronize the two individual indicators only for the registered
+            // pair. A folder chosen for diagnosis must never replace its target.
+            const stale = result.rows.some(row => row.expected && ['latest','previous'].includes(row.kind)
+                && (!row.available || app._backupFileCheck?.[row.kind] !== 'ok'));
+            if (stale) app.refreshBackupFiles?.();
+        }
     }
     async function buildReport(app) {
         let estimate;
@@ -223,7 +285,7 @@
                 手動保管日時: time(receipt?.at), 手動保管の件数: count(receipt?.total), 手動保管の照合日時: time(receipt?.checkedAt),
                 世代保存数: count(entries?.length), 最終世代保存日時: time(entries?.[0]?.at),
                 世代保存の警告: app._generationWarning ? true : entries ? false : null,
-                一括診断: scans.get(app) || null
+                一括診断: scans.get(app) || null, 未解決の異常: scanWarnings(app)
             },
             接続と障害の履歴: events.map(describeEvent)
         };
@@ -246,7 +308,6 @@
         const diagnose = async source => {
             preview.replaceChildren();
             list.replaceChildren();
-            rememberScan(app, null);
             const status = node(list, 'p', 'バックアップを探しています…');
             status.setAttribute('role', 'status');
             let cancelled = false;
@@ -268,26 +329,30 @@
             status.textContent = rows.length ? rows.length + 'ファイルを診断　復元候補 ' + found + '件'
                 : '対象のバックアップが見つかりません。保存先を選び直してください。';
             if (result.skipped) node(list, 'p', '読み取れない世代・復旧フォルダー　' + result.skipped + '件', 'recovery-error');
+            const unresolved = scanWarnings(app).length;
+            if (unresolved) node(list, 'p', '未解決の異常が' + unresolved + '件あります。該当ファイルを確認し、同じ保存先で再診断してください。', 'recovery-error');
             if (!rows.length) return;
-            node(list, 'p', rows.some(row => row.recommended) ? '推奨は、異常が見つからない完全版のうち保存日時が最も新しいものです。'
-                : '推奨できる完全版はありません。別の保存先も確認してください。', 'recovery-scan-hint');
+            node(list, 'p', rows.some(row => row.recommended) ? '復元推奨は照合済みで異常のない完全版のうち、保存日時が最も新しいものです。'
+                : '推奨できる照合済みの完全版はありません。未照合の候補は保存日時と内容を確認して選べます。', 'recovery-scan-hint');
             const items = node(list, 'div', null, 'recovery-scan-items');
             for (const row of rows) {
                 const item = node(items, 'div', null, 'recovery-scan-item');
-                item.dataset.state = row.recommended ? 'best' : !row.available ? 'bad' : row.status === 'ok' ? 'ok' : 'warn';
+                item.dataset.state = row.recommended ? 'best' : !row.available ? 'bad' : row.status === 'ok' && row.verified ? 'ok' : 'warn';
                 const body = node(item, 'div');
                 node(body, 'strong', row.label);
+                if (row.newest) node(body, 'small', '最新', 'recovery-newest');
                 const size = row.total === null ? '件数不明' : row.total.toLocaleString() + '件';
                 node(body, 'div', formatTime(row.savedAt) + '　' + size);
-                const label = row.recommended ? '推奨' : !row.available ? '復元不可' : row.status === 'ok' ? '候補' : '要確認';
-                const check = row.available ? row.verified ? '・照合済み' : '・形式確認のみ' : '';
-                node(body, 'span', label + '　' + messages[row.status] + check);
+                const label = row.recommended ? '復元推奨' : !row.available ? '復元不可' : row.status === 'ok' && row.verified ? '候補' : '要確認';
+                const check = row.available ? row.verified ? '照合済み・' : '未照合（形式確認のみ）・' : '';
+                const type = row.kind === 'protected' && row.status === 'ok' ? '手動保管版' : messages[row.status];
+                node(body, 'span', check + label + '　' + type);
                 if (!row.available) continue;
                 const recheck = async () => {
                     try { return await reopen(row); }
                     catch (error) {
                         row.status = 'changed';
-                        row.verified = row.available = row.recommended = false;
+                        row.newest = row.verified = row.available = row.recommended = false;
                         rememberScan(app, result);
                         preview.replaceChildren();
                         list.replaceChildren();
@@ -322,5 +387,5 @@
         choose.title = window.showDirectoryPicker ? 'フォルダーを選択して読み取り専用で確認' : '複数のバックアップJSONを選択して確認';
     }
 
-    window.maintenanceRecoveryDiagnostics = { messages, scan, reopen, rememberScan, buildReport, download, setupScan };
+    window.maintenanceRecoveryDiagnostics = { messages, scan, reopen, rememberScan, scanWarnings, buildReport, download, setupScan };
 })();

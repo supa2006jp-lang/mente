@@ -4563,6 +4563,12 @@ class MaintenanceStore {
     }
 
     hydratePackedImageData(imported) {
+        // A rotated legacy backup may have no mainData wrapper. Its checksum
+        // belongs to the file, never to the ledger restored from that file.
+        if (!imported?.mainData && imported?.backupFormat && imported?.backupIntegrity) {
+            delete imported.backupIntegrity;
+            delete imported.backupFormat;
+        }
         const issues = this.getPackedImageDataIssues(imported);
         if (issues.length) {
             const details = issues.slice(0, 5).join(' / ');
@@ -4918,9 +4924,19 @@ class MaintenanceStore {
         return candidate;
     }
 
+    async parseImportJson(jsonString) {
+        const raw = JSON.parse(jsonString);
+        if (raw && ['backupFormat', 'backupIntegrity', 'protectedIntegrity'].some(key => Object.hasOwn(raw, key))) {
+            const check = window.maintenanceRecovery?.checkBackupIntegrity;
+            if (!check) throw new Error('バックアップの照合機能を読み込めません。ページを開き直してください。');
+            await check(jsonString, '', null, raw);
+        }
+        return this.hydratePackedImageData(raw);
+    }
+
     async importFromJSON(jsonString, options = {}) {
         try {
-            const imported = this.hydratePackedImageData(JSON.parse(jsonString));
+            const imported = await this.parseImportJson(jsonString);
             if (!this.isImportRecord(imported)) throw new Error('取込データの形式が正しくありません。');
             const wrapped = Object.prototype.hasOwnProperty.call(imported, 'mainData');
             const dataToLoad = wrapped ? imported.mainData : imported;
@@ -4979,7 +4995,7 @@ class MaintenanceStore {
 
     async importToCurrentDeptFromJSON(jsonString) {
         try {
-            const imported = this.hydratePackedImageData(JSON.parse(jsonString));
+            const imported = await this.parseImportJson(jsonString);
             
             // Validate type
             if (!this.isImportRecord(imported) || imported.type !== 'single_department_backup') {

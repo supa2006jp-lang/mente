@@ -318,6 +318,77 @@ test('storage v102: persistence and verified backup details across wake-up, repo
     assert.equal(await page.evaluate('app.getBackupRevision().delta'),2);
 });
 
+test('v104: a corrupt manual copy turns a healthy summary red through reload, then a clean rescan clears it', {timeout:65000}, async t => {
+    const h=await launchHarness();
+    t.after(()=>h.close());
+    const {page}=h;
+    const setup=()=>page.evaluate(`(async()=>{
+        window.issue='';window.alert=text=>window.issue=text;window.confirm=()=>true;
+        navigator.storage.persisted=async()=>true;
+        await app.refreshPersistentStorageStatus();
+        window.dir=await (await navigator.storage.getDirectory()).getDirectoryHandle('PRIVATE-source',{create:true});
+        window.showDirectoryPicker=async()=>dir;
+        window.readFile=async name=>await (await (await dir.getFileHandle(name)).getFile()).text();
+        window.writeFile=async (name,body)=>{
+            const w=await (await dir.getFileHandle(name,{create:true})).createWritable();
+            await w.write(body);await w.close();
+        };
+    })()`);
+    const inspect=async()=>{
+        await page.evaluate(`(()=>{
+            if(document.getElementById('app-save-diagnostics').hidden)document.getElementById('app-save-status').click();
+            document.querySelector('.recovery-settings .scan-copy-action').click();
+        })()`);
+        await page.waitFor("document.querySelectorAll('.recovery-scan-item').length===4",'four scanned copies',10000);
+    };
+    await setup();
+    await page.evaluate(`(async()=>{
+        store.activeData.machines=[{id:'m',name:'old-machine'}];
+        for(const name of ['old-machine','PRIVATE-machine']){
+            store.activeData.machines[0].name=name;
+            await store.save();await store.waitForSaveQueueIdle();
+            await app.exportOptimizedBackup('complete','all');
+            if(issue)throw Error(issue);
+        }
+        window.protecting=maintenanceRecovery.saveProtected(app);
+    })()`);
+    await page.waitFor("!!document.querySelector('.protected-review .primary-btn')",'manual protection review');
+    await page.evaluate("document.querySelector('.protected-review .primary-btn').click();protecting.then(()=>true)");
+    assert.equal(await page.evaluate('issue'),'');
+    await page.waitFor("app.getProtectionSummary().value==='良好'",'originally healthy',8000);
+    await page.evaluate(`(async()=>{
+        const sealed=await readFile('protected.json');
+        sessionStorage.setItem('valid-manual',sealed);
+        await writeFile('protected.json',sealed.replace('PRIVATE-machine','changed'));
+        const legacy=JSON.parse(await readFile('latest.json'));
+        delete legacy.backupIntegrity;delete legacy.backupFormat;
+        legacy.mainData.settings.lastSuccessfulSaveAt=new Date(Date.now()+60000).toISOString();
+        await writeFile('latest-111.json',JSON.stringify(legacy));
+    })()`);
+    await inspect();
+    assert.deepEqual(await page.evaluate(`[
+        document.querySelector('.recovery-scan-item[data-state=best] strong')?.textContent,
+        document.querySelector('.recovery-newest')?.parentElement.querySelector('strong').textContent,
+        document.querySelector('.recovery-newest')?.parentElement.textContent.includes('未照合'),
+        document.querySelector('.recovery-scan-item[data-state=bad] strong')?.textContent,
+        !!document.querySelector('.recovery-scan-item[data-state=bad] button'),
+        !!document.querySelector('#app-save-status .protection-strip.is-bad'),
+        !!document.querySelector('#app-save-diagnostics .protection-result.is-bad'),
+        !!document.querySelector('[data-protection-action=scan]'),
+        app.getProtectionSummary().protectedCopy.level
+    ]`),['latest.json','latest-111.json',true,'protected.json',false,true,true,true,'bad']);
+    await reloadApp(page,'remember warning after a fresh boot');
+    await setup();
+    await page.waitFor("!!document.querySelector('#app-save-status .protection-strip.is-bad') && !app._backupCheckInProgress",'persisted warning');
+    assert.match(await page.evaluate('app.getProtectionSummary().message'),/一括診断.*手動保管/);
+    await page.evaluate("writeFile('protected.json',sessionStorage.getItem('valid-manual'))");
+    assert.equal(await page.evaluate("app.getProtectionSummary().tone"),'bad');
+    await inspect();
+    await page.waitFor("app.getProtectionSummary().value==='良好' && !!document.querySelector('.protection-strip.is-ok')",'cleared on successful scan');
+    assert.equal(await page.evaluate("store.activeData.machines[0].name"),'PRIVATE-machine');
+    assert.equal(await page.evaluate("document.querySelectorAll('.recovery-scan-item[data-state=bad]').length"),0);
+});
+
 test('recovery diagnostics: disconnected startup can download a redacted report and restore the suggested file separately', {timeout:75000}, async t => {
     const h = await launchHarness();
     t.after(() => h.close());
@@ -336,10 +407,11 @@ test('recovery diagnostics: disconnected startup can download a redacted report 
             await writer.write(contents);
             await writer.close();
         };
-        const body = JSON.stringify({mainData:data, imageExportMeta:{mode:'complete'}});
+        const body = await maintenanceRecovery.sealBackup(JSON.stringify({mainData:data, imageExportMeta:{mode:'complete'}}));
         sessionStorage.setItem('source-before', body);
         await write('previous.json', body);
-        await write('latest.json',JSON.stringify({mainData:new MaintenanceStore().data}));
+        await write('latest.json',body.replace('PRIVATE restored','PRIVATE corrupted'));
+        await write('latest-100.json',JSON.stringify({mainData:new MaintenanceStore().data}));
         await write('protected.json','{"protectedIntegrity":null}');
         await write('not-for-scan.json',body);
     })()`);
@@ -358,8 +430,17 @@ test('recovery diagnostics: disconnected startup can download a redacted report 
     `});
     await page.send('Page.reload');
     await page.waitFor("store.storageLock === 'unavailable' && !!document.querySelector('#recovery-scan')",'blocked startup',30000);
+    await page.evaluate(`(async()=>{
+        const dir=await (await navigator.storage.getDirectory()).getDirectoryHandle('PRIVATE-folder');
+        const transfer=new DataTransfer();
+        transfer.items.add(await (await dir.getFileHandle('latest.json')).getFile());
+        const input=document.getElementById('recovery-json-input');
+        input.files=transfer.files;input.dispatchEvent(new Event('change'));
+    })()`);
+    await page.waitFor("document.querySelector('#storage-recovery [role=alert]').textContent.includes('照合に失敗')",'corrupt manual selection');
+    assert.equal(await page.evaluate("!!document.getElementById('recovery-confirm')"),false);
     await page.evaluate("document.getElementById('recovery-scan').click()");
-    await page.waitFor("document.querySelectorAll('.recovery-scan-item').length === 3",'batch inspection',8000);
+    await page.waitFor("document.querySelectorAll('.recovery-scan-item').length === 4",'batch inspection',8000);
     assert.deepEqual(await page.evaluate(`[
         pickerMode, !!window.app, store.storageLock, document.querySelector('.recovery-scan-item[data-state=best] strong').textContent,
         document.querySelectorAll('.recovery-scan-item button').length, !!document.getElementById('recovery-confirm')
@@ -376,6 +457,9 @@ test('recovery diagnostics: disconnected startup can download a redacted report 
     assert.equal(report.本体.読込件数,null);
     assert.equal(report.バックアップ.一括診断.結果[0].種類,'前回');
     assert.equal(report.バックアップ.一括診断.結果[0].推奨,true);
+    assert.equal(report.バックアップ.一括診断.結果[0].照合済み,true);
+    assert.equal(report.バックアップ.未解決の異常.length,3);
+    assert.ok(report.バックアップ.未解決の異常.some(row=>row.種類==='最新' && row.判定.includes('不一致')));
     await page.evaluate("document.querySelector('.recovery-scan-item button').click()");
     await page.waitFor("!!document.getElementById('recovery-confirm')",'candidate preview');
     assert.equal(await page.evaluate("store.getDatabaseChoice().active"),'FactoryMaintenanceDB');
@@ -1062,6 +1146,7 @@ test('recovery generations: rotate verified files, protect latest, edit a separa
         const first=await dir.getDirectoryHandle(setting.entries[0].folder);
         const handle=await first.getFileHandle('latest.json');
         const latest=await (await handle.getFile()).text();sessionStorage.setItem('file-json',latest);
+        if (!(await maintenanceRecovery.checkBackupIntegrity(latest,'latest.json'))?.seal) throw Error('Unverified generation');
         await app.exportOptimizedBackup('complete','all');
         const main=await parent.getFileHandle('latest.json');
         const source=await (await main.getFile()).text();
@@ -1096,6 +1181,10 @@ test('recovery generations: rotate verified files, protect latest, edit a separa
         const read=async h=>JSON.parse(await(await h.getFile()).text()).mainData.deptData.dept_default.machines[0].name;
         const updated=await read(file);
         const previous=await read(await dir.getFileHandle('previous.json'));
+        for(const name of ['latest.json','previous.json']){
+            const text=await (await (await dir.getFileHandle(name)).getFile()).text();
+            if (!(await maintenanceRecovery.checkBackupIntegrity(text,name))?.seal) throw Error('Unverified working copy');
+        }
         const original=await read(await parent.getFileHandle('latest.json'));
         const writer=await file.createWritable();await writer.write('external');await writer.close();
         const blocked=await store.save().then(()=>false,()=>true);

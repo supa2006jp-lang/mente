@@ -67,7 +67,7 @@ function harness({ dir = folder(), supported = true, persisted, legacy } = {}) {
         },
         crypto: webcrypto, Blob, Date, navigator: {},
         localStorage: {getItem: key=>values.get(key) ?? null, setItem: (k,v)=>values.set(k,v)},
-        URL: {createObjectURL() {return 'blob:test';}, revokeObjectURL() {}},
+        URL: {createObjectURL(blob) {h.downloadBlob=blob;return 'blob:test';}, revokeObjectURL() {}},
         setTimeout(callback) { callback(); }, confirm(msg) { prompts.push(msg);return h.accept; },
         alert(msg) { alerts.push(msg); }, console: { warn() {}, error() {} }
     });
@@ -119,6 +119,12 @@ function harness({ dir = folder(), supported = true, persisted, legacy } = {}) {
 }
 
 function machine(text) { return JSON.parse(text).mainData.deptData.dept_default.machines[0].id; }
+function legacyBackup(text) {
+    const data = JSON.parse(text);
+    delete data.backupFormat;
+    delete data.backupIntegrity;
+    return data;
+}
 
 async function two() {
     const h=harness();
@@ -128,6 +134,107 @@ async function two() {
 }
 
 const states = app => ['latest', 'previous'].map(key=>app.getBackupFileStatus()[key].state);
+
+test('v104: both files and separate downloads carry a portable SHA-256 covering media and ledger contents',async()=>{
+    const h=await two(), fresh=harness();
+    fresh.store.db=null;
+    fresh.store.storageLock='unavailable';
+    const check=fresh.window.maintenanceRecovery.checkBackupIntegrity;
+    await h.app.exportOptimizedBackup('complete','all',{downloadOnly:true});
+    for(const [name,text] of [...h.dir.files,[h.downloads[0],await h.downloadBlob.text()]]){
+        const raw=JSON.parse(text);
+        assert.equal(raw.backupIntegrity.algorithm,'SHA-256');
+        assert.match(raw.backupIntegrity.sha256,/^[0-9a-f]{64}$/);
+        const proof=await check(text,name);
+        assert.match(proof.message,/SHA-256/);
+        const recorded=fresh.app._lastLatestJsonVerified;
+        const verified=await fresh.app.verifyLatestJsonBackupFile(new File([text],name));
+        assert.match(verified.integrity,/SHA-256/);
+        const last=fresh.app._lastLatestJsonVerified;
+        if(name===previous)assert.equal(last,recorded);
+        else assert.equal(last.fileName,name);
+        for(const change of [
+            obj=>{obj.mainData.deptData.dept_default.machines[0].name='別の名前';},
+            obj=>{obj.embeddedMedia={version:1,entries:[{data:'damaged'}]};},
+            obj=>{delete obj.backupIntegrity;},
+            obj=>{delete obj.backupFormat;},
+            obj=>{obj.backupIntegrity.version=2;},
+            obj=>{obj.backupIntegrity.sha256=null;},
+            obj=>{obj.protectedIntegrity={};}
+        ]){
+            const copy=JSON.parse(text);
+            change(copy);
+            const altered=JSON.stringify(copy);
+            const reject=/照合に失敗/;
+            await assert.rejects(fresh.app.verifyLatestJsonBackupFile(new File([altered],name)),reject);
+            await assert.rejects(fresh.app.inspectProtectedCopy(altered,'renamed.json'),reject);
+            await assert.rejects(fresh.store.importFromJSON(altered,{throwOnError:true}),reject);
+            assert.equal((await fresh.store.importToCurrentDeptFromJSON(altered)).success,false);
+            await assert.rejects(fresh.window.maintenanceRecovery.sealBackup(altered),reject);
+            assert.equal(fresh.app._lastLatestJsonVerified,last);
+        }
+    }
+    assert.equal(fresh.store.storageLock,'unavailable');
+    assert.equal(fresh.store.activeData.machines[0].name,'機械one');
+});
+
+test('v104: an unknown folder with valid-looking but corrupted backup data is never overwritten',async()=>{
+    for(const name of [latest,previous]){
+        const h=await two();
+        h.dir.files.set(name,h.dir.files.get(name).replace('機械','別名'));
+        const before=[...h.dir.files], writes=h.dir.writes.length;
+        const fresh=harness({dir:h.dir});
+        fresh.change('three',3);await fresh.export();
+        assert.match(fresh.alerts[0],/照合に失敗/);
+        assert.ok(fresh.alerts[0].includes(name));
+        assert.deepEqual([...h.dir.files],before);
+        assert.equal(h.dir.writes.length,writes);
+        assert.equal(fresh.prompts.length,0);
+    }
+});
+
+test('v104: legacy backups remain readable and rotate once with a reproducible digest after a disk-full retry',async()=>{
+    const source=harness();
+    await source.export();
+    const old=JSON.stringify(legacyBackup(source.dir.files.get(latest)));
+    const h=harness();
+    h.dir.files.set(latest,old);
+    assert.equal((await h.app.verifyLatestJsonBackupFile(new File([old],latest))).total,1);
+    assert.equal(await h.window.maintenanceRecovery.checkBackupIntegrity(old,latest),null);
+    await h.export();
+    assert.deepEqual(h.dir.writes,[]);
+    assert.equal(h.dir.files.get(latest),old);
+    h.change('two',2);
+    h.dir.hooks.beforeClose=name=>{if(name===latest)throw Error('disk full');};
+    await h.export();
+    assert.match(h.alerts.pop(),/disk full/);
+    assert.equal(h.dir.files.get(latest),old);
+    const rotated=h.dir.files.get(previous);
+    assert.deepEqual(legacyBackup(rotated),JSON.parse(old));
+    assert.ok((await h.window.maintenanceRecovery.checkBackupIntegrity(rotated,previous)).seal);
+    delete h.dir.hooks.beforeClose;
+    await h.export();
+    assert.deepEqual(h.alerts,[]);
+    assert.deepEqual(h.dir.writes,[previous,latest]);
+    assert.equal(h.dir.files.get(previous),rotated);
+    assert.equal(machine(h.dir.files.get(latest)),'two');
+    assert.ok((await h.window.maintenanceRecovery.checkBackupIntegrity(h.dir.files.get(latest),latest)).seal);
+});
+
+test('v104: a legacy ledger without a wrapper restores without carrying the file checksum into the database',async()=>{
+    const h=harness();
+    const recovery=h.window.maintenanceRecovery;
+    const raw=JSON.stringify(h.store.data);
+    const sealed=await recovery.sealBackup(raw);
+    assert.ok((await recovery.checkBackupIntegrity(sealed,previous)).seal);
+    const imported=await h.store.parseImportJson(sealed);
+    const restored=recovery.parseBackup(h.app,sealed,previous).data;
+    for(const data of [imported,restored]){
+        assert.equal(data.backupFormat,undefined);
+        assert.equal(data.backupIntegrity,undefined);
+        assert.equal(data.deptData.dept_default.machines[0].id,'one');
+    }
+});
 
 test('checking an existing pair only reads it and reports loss, empty and mismatched files independently', async () => {
     const h = await two();
@@ -302,7 +409,7 @@ test('partial loss cannot rotate away either copy even after another department 
 
 test('a category surviving only in previous.json remains protected in a newly selected folder', async () => {
     const h = await two();
-    const old = JSON.parse(h.dir.files.get(previous));
+    const old = legacyBackup(h.dir.files.get(previous));
     old.mainData.deptData.dept_default.history = [{id:'previous-only'}];
     h.dir.files.set(previous, JSON.stringify(old));
     const before = [...h.dir.files];
@@ -506,7 +613,7 @@ test('v95: four missing orders or equal-size ID replacements do not rotate eithe
         await h.export();h.change('two',2);await h.export();
         assert.deepEqual(h.alerts,[]);
         if (mode==='previous') {
-            const external=JSON.parse(h.dir.files.get(latest));
+            const external=legacyBackup(h.dir.files.get(latest));
             external.mainData.deptData.dept_default.history.forEach(r=>r.id='new'+r.id);
             h.dir.files.set(latest,JSON.stringify(external));
             h.app._latestJsonTarget=undefined;
@@ -626,7 +733,7 @@ test('v97: blank fields cannot displace a good latest, previous or protected fil
     assert.deepEqual([...h.dir.files],files);
     assert.equal(h.alerts.length,3);
     assert.ok(h.alerts.every(msg=>msg.includes('作業内容 100 → 0件')));
-    h.dir.files.set(latest,JSON.stringify({...JSON.parse(h.dir.files.get(latest)),
+    h.dir.files.set(latest,JSON.stringify({...legacyBackup(h.dir.files.get(latest)),
         mainData:JSON.parse(JSON.stringify(h.store.data))}));
     const fresh=harness({dir:h.dir});
     fresh.store.activeData.history=structuredClone(d.history);
@@ -707,7 +814,7 @@ test('v97: independently stored SHA-256 catches silent changes, even after re-se
 
 test('v97: an old protected file stays recoverable with an explicit warning, without false verification',async()=>{
     const h=harness();await h.export();
-    const old=h.dir.files.get(latest);
+    const old=JSON.stringify(legacyBackup(h.dir.files.get(latest)));
     const integrity=await h.window.maintenanceRecovery.checkProtected(old,protectedName);
     assert.equal(integrity.legacy,true);
     assert.match(integrity.message,/一致は確認できません/);

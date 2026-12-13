@@ -182,7 +182,10 @@
             const receipt = !store.recoveryFile && store.readProtectedReceipts?.()[0];
             const at = receipt && (receipt.checkedAt || receipt.at);
             const old = at && Date.now() - Date.parse(at) >= 30 * 86400000;
-            const protectedCopy = {
+            const warnings = globalThis.window?.maintenanceRecoveryDiagnostics?.scanWarnings?.(this) || [];
+            const protectedCopy = warnings.some(row => row.種類 === '手動保管') ? {
+                value: '要注意', level: 'bad', note: '一括診断で異常を検出'
+            } : {
                 value: store.recoveryFile ? '対象外' : !receipt ? '未記録' : old ? '要更新' : '記録あり',
                 level: store.recoveryFile ? 'idle' : !receipt || old ? 'warn' : 'ok',
                 note: receipt ? '最終照合 ' + this.formatSaveStatusTime(at) : ''
@@ -199,6 +202,10 @@
             if (cannotSave) flag(4, '保存先とエラーを確認してください。', 'scan');
             else if (store.recoveryFile) flag(3, '復旧用ファイルで作業中です。');
             else if (metric('db').level !== 'ok' || store.startupSaveSafe === false) flag(3, '本体の保存先と比較基準を確認してください。');
+            if (warnings.length) {
+                const types = [...new Set(warnings.map(row => row.種類))].join('・');
+                flag(4, '一括診断で' + types + 'に異常が' + warnings.length + '件あります。該当の保存先を確認し、再診断してください。', 'scan');
+            }
             if (this._saveStatusState === 'dirty') flag(2, '未保存の入力があります。');
             if (this._saveStatusState === 'saving') flag(1, '保存中です。');
             const quota = metric('quota');

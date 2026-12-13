@@ -9,13 +9,15 @@ const { webcrypto } = require('node:crypto');
 const sources = ['store.js', 'app.js', 'app-storage-protection.js', 'app-persistence.js', 'app-recovery.js', 'app-recovery-diagnostics.js', 'app-archives.js']
     .map(name => new vm.Script(fs.readFileSync(path.join(__dirname, '..', name), 'utf8'), { filename: name }));
 
-function fixture() {
-    const window = {}, settings = new Map();
+function fixture(saved) {
+    const window = {}, settings = saved || new Map();
     const navigator = { storage: { estimate: async () => ({ usage: 123, quota: 456 }) } };
     const context = vm.createContext({
         window, document: { getElementById: () => null, querySelector: () => ({ content: '20261213-maintenance101' }) },
         crypto: webcrypto, Blob, navigator, console,
-        localStorage: { getItem(key) { return settings.get(key) || null; } }
+        localStorage: { getItem(key) { return settings.get(key) || null; },
+            setItem(key,value) { if (!saved) throw Error('disk full'); settings.set(key,value); },
+            removeItem(key) { settings.delete(key); } }
     });
     for (const source of sources) source.runInContext(context);
     const app = vm.runInContext('Object.create(MaintenanceApp.prototype)', context);
@@ -43,6 +45,108 @@ function folder(name, ...items) {
     };
 }
 const generation = '2025-11-02_140000_1abc234d';
+
+test('v104: independently verified complete backups have priority, with freshness separately reported offline', async () => {
+    const {app, store, tools, make, recovery} = fixture();
+    store.db = null;
+    store.storageLock = 'unavailable';
+    const legacy = new File([make(9,9)], 'latest.json');
+    const older = new File([await recovery.sealBackup(make(9,6))], 'previous.json');
+    const raw = JSON.parse(make(9,5));
+    raw.protectedIntegrity = {version:1,id:'manual-test',createdAt:'2025-11-05T10:00:00.000Z'};
+    raw.protectedIntegrity.sha256 = await recovery.digest(new Blob([JSON.stringify(raw)]));
+    const manual = new File([JSON.stringify(raw)], 'protected.json');
+    const scan = await tools.scan(app,[legacy,manual,older]);
+    assert.deepEqual(Array.from(scan.rows,r=>r.name),['previous.json','protected.json','latest.json']);
+    assert.equal(scan.rows[0].recommended,true);
+    assert.deepEqual(Array.from(scan.rows,r=>r.newest),[false,false,true]);
+    assert.equal(scan.rows[2].verified,false);
+    tools.rememberScan(app,scan);
+    const results=(await tools.buildReport(app)).バックアップ.一括診断.結果;
+    assert.ok(results[0].推奨 && results[0].照合済み && !results[0].最新);
+    assert.ok(!results[2].推奨 && !results[2].照合済み && results[2].最新);
+    const unverified=(await tools.scan(app,[legacy])).rows[0];
+    assert.ok(unverified.newest && unverified.available && !unverified.recommended);
+    assert.equal((await tools.scan(app,[legacy,manual])).rows[0].recommended,true);
+    const small = new File([await recovery.sealBackup(make(1,10))], 'previous.json');
+    assert.ok(!(await tools.scan(app,[legacy,small])).rows.some(row=>row.recommended));
+    assert.equal(store.storageLock,'unavailable');
+});
+
+test('v104: red summary survives reload, unrelated, empty and cancelled scans until the same slot verifies', async () => {
+    const settings=new Map();
+    const first=fixture(settings);
+    function healthy({app,store}) {
+        store.db={};
+        store.startupSaveSafe=true;
+        store.readProtectedReceipts=()=>[{at:new Date().toISOString()}];
+        app._persistentStorageState='granted';
+        app._saveStatusState='saved';
+        app.getBackupFileStatus=()=>({latest:{state:'ok'},previous:{state:'ok'}});
+        app.getLatestJsonVerificationState=()=>({needsAction:false});
+        return ()=>app.getProtectionSummary([{id:'db',level:'ok'},{id:'quota',level:'ok'}]);
+    }
+    const summary=healthy(first);
+    assert.equal(summary().value,'良好');
+    const body=JSON.parse(first.make(10));
+    body.protectedIntegrity={version:1,id:'PRIVATE',createdAt:'2025-11-01T10:00:00Z'};
+    body.protectedIntegrity.sha256=await first.recovery.digest(new Blob([JSON.stringify(body)]));
+    const good=JSON.stringify(body);
+    const damaged=file('protected.json',good.replace('PRIVATE機械','changed'));
+    const dir=folder('PRIVATE-folder',damaged);
+    first.tools.rememberScan(first.app,await first.tools.scan(first.app,dir));
+    assert.equal(summary().tone,'bad');
+    assert.equal(summary().protectedCopy.level,'bad');
+    assert.ok(summary().actions.includes('scan'));
+    assert.doesNotMatch(JSON.stringify([...settings.values()]),/PRIVATE|\.json/);
+    const next=fixture(settings), after=healthy(next);
+    const check=async dir=>next.tools.rememberScan(next.app,await next.tools.scan(next.app,dir));
+    assert.equal(after().tone,'bad');
+    next.store.DB_NAME='other';
+    assert.equal(after().tone,'ok');
+    next.store.DB_NAME=next.store.primaryDatabase;
+    next.tools.rememberScan(next.app,null);
+    await check(folder('PRIVATE-folder'));
+    await check(folder('another',file('protected.json',good)));
+    assert.equal(after().tone,'bad');
+    next.navigator.storage.persisted=async()=>true;
+    const report=await next.tools.buildReport(next.app);
+    assert.equal(report.バックアップ.未解決の異常[0].種類,'手動保管');
+    assert.doesNotMatch(JSON.stringify(report),/PRIVATE|protected\.json/);
+    damaged.contents=good;
+    await check(dir);
+    assert.equal(after().value,'良好');
+    assert.equal(summary().value,'良好');
+});
+
+test('v104: a full profile retains file and directory warnings in memory and cannot clear a mismatch by stripping the seal', async () => {
+    const {app,tools,recovery,make}=fixture();
+    const good=await recovery.sealBackup(make(10));
+    const latest=file('latest.json',good.replace('PRIVATE機械','changed'));
+    const scan=async (...items)=>tools.rememberScan(app,await tools.scan(app,folder('files',...items)));
+    await scan(latest,folder(generation));
+    assert.equal(tools.scanWarnings(app).length,2);
+    latest.contents=make(10);
+    await scan(latest,folder(generation,file('latest.json',good)));
+    assert.equal(tools.scanWarnings(app).length,1);
+    latest.contents=good;
+    await scan(latest);
+    assert.equal(tools.scanWarnings(app).length,0);
+});
+
+test('v104: separate drives with matching folder names keep independent warnings when directory IDs are available',async()=>{
+    const {app,tools,make}=fixture();
+    const inspect=async(id,text)=>{
+        const dir=folder('backup',file('latest.json',text));
+        dir.getUniqueId=async()=>id;
+        tools.rememberScan(app,await tools.scan(app,dir));
+    };
+    await inspect('drive-one','');
+    await inspect('drive-two',make(8));
+    assert.equal(tools.scanWarnings(app).length,1);
+    await inspect('drive-one',make(8));
+    assert.equal(tools.scanWarnings(app).length,0);
+});
 
 test('scan ranks the newest healthy candidate, skips unrelated files, never replaces the target and rechecks changes', async () => {
     const {app, store, tools, make, recovery} = fixture();

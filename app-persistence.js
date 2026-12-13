@@ -815,9 +815,13 @@
     }
 
     async inspectProtectedCopy(text, name) {
-        if (!/^protected/i.test(name || '') && !text?.includes('"protectedIntegrity"')) return null;
-        if (!window.maintenanceRecovery?.checkProtected) throw new Error('保管版の照合機能を読み込めません。ページを開き直してください。');
-        const integrity = await window.maintenanceRecovery.checkProtected(text, name);
+        if (!window.maintenanceRecovery?.checkBackupIntegrity) {
+            const value = JSON.parse(text);
+            if (!/^protected/i.test(name || '') && !['protectedIntegrity', 'backupFormat', 'backupIntegrity']
+                .some(key => Object.hasOwn(value, key))) return null;
+            throw new Error('バックアップの照合機能を読み込めません。ページを開き直してください。');
+        }
+        const integrity = await window.maintenanceRecovery.checkBackupIntegrity(text, name);
         if (integrity?.legacy) throw new Error(integrity.message + ' 保存状態から別の管理帳に復元してください。');
         return integrity;
     }
@@ -854,7 +858,7 @@
             };
             // Checking an older file does not verify the current latest.json.
             if (integrity) verified.integrity = integrity.message;
-            else if (/^latest/i.test(verified.fileName)) this.recordLatestVerification(verified);
+            if ((!integrity || integrity.kind === 'backup') && /^latest/i.test(verified.fileName)) this.recordLatestVerification(verified);
             return verified;
         } finally {
             this._latestJsonVerifyInProgress = false;
@@ -906,7 +910,7 @@
             const base = scope === 'dept' ? store.exportCurrentDeptAsJSON(options) : store.exportAsJSON(options);
             const omissions = store.lastExportWarnings?.join('、');
             if (full && omissions) throw new Error('一部の項目を読み取れないため完全バックアップを中止しました。' + omissions);
-            const data = full ? await this.buildCompleteBackupJson(base) : base;
+            let data = full ? await this.buildCompleteBackupJson(base) : base;
             if (target) {
                 const result = await protection.saveBackupPair(this, target, data, { revision });
                 this._latestJsonTarget = result.target;
@@ -929,6 +933,7 @@
                 if (result.warning) alert(result.warning);
             } else {
                 if (scope === 'all') {
+                    if (full) data = await protection.sealBackup(data);
                     protection.parseBackup(this, data);
                     await protection.verifyCurrentSource(revision);
                 }

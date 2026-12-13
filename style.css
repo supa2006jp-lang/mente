@@ -7769,10 +7769,12 @@ button.history-inline-action:focus-visible {
 .recovery-scan-item { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 12px; border: 1px solid #d3e0ea; border-radius: 10px; background: #f7faff; font-size: 13px; color: #193049; }
 .recovery-scan-item > div { min-width: 0; flex: 1 1 185px; overflow-wrap: anywhere; }
 .recovery-scan-item span { font-weight: 700; font-size: 12px; }
+.recovery-newest { display: inline-block; margin-inline-start: 6px; padding: 1px 6px; border-radius: 4px; background: #dfedff; color: #174d82; font-size: 11px; font-weight: 700; }
 .recovery-scan-item[data-state="best"] { background: #ecfaf5; border-color: #72b99c; }
 .recovery-scan-item[data-state="best"] span { color: #096245; }
 .recovery-scan-item[data-state="warn"] span { color: #885000; }
 .recovery-scan-item[data-state="bad"] span { color: #a32e1e; }
+.recovery-scan-item[data-state="bad"] { background: #fff4f2; border-color: #dfa299; }
 .recovery-scan-item[aria-current="true"] { outline: 2px solid #216baf; }
 .protected-review table { width: 100%; border-collapse: collapse; margin: 8px 0 12px; font-size: 14px; }
 .protected-review th, .protected-review td { text-align: right; padding: 5px 10px; border-bottom: 1px solid #dbe5ee; font-variant-numeric: tabular-nums; }

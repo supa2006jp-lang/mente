@@ -278,6 +278,8 @@
         const content = text => {
             const parsed = JSON.parse(text);
             delete parsed.protectedIntegrity;
+            delete parsed.backupFormat;
+            delete parsed.backupIntegrity;
             if (parsed.imageExportMeta?.format === 'maintenance-image-assets-v1') delete parsed.imageExportMeta.createdAt;
             const settings = (parsed.mainData || parsed).settings;
             if (settings && typeof settings === 'object') {
@@ -297,11 +299,12 @@
         return equal(content(a), content(b));
     }
 
-    function checkExistingBackup(app, text, name, working) {
+    async function checkExistingBackup(app, text, { name, hash }, working) {
         try {
+            const proof = await checkBackupIntegrity(text, name, hash);
             const backup = parseBackup(app, text, name);
             ensure(working || !backup.partial, '完全版ではありません。');
-            return backup.summary;
+            return { summary: backup.summary, proof };
         } catch (error) {
             throw new Error(`${name} を復元用に確認できません。元のファイルを残し、別の保存先を選んでください。\n${errorText(error)}`);
         }
@@ -325,19 +328,27 @@
             let previous = await readSlot(dir, 'previous.json');
             const conflict = ' が外部で変更されました。上書きせず、保存先と内容を確認してください。';
             ensure(target.hash === undefined || latest.hash === target.hash, 'latest.json' + conflict);
-            // After a failed final write, previous may already contain the verified latest.
-            ensure(target.previousHash === undefined || previous.hash === target.previousHash
-                || (latest.hash && previous.hash === latest.hash), 'previous.json' + conflict);
             if (latest.handle && previous.handle) {
                 ensure(!await latest.handle.isSameEntry?.(previous.handle), '2つの保存先が同じです。別フォルダーを選んでください。');
             }
             let previousAt = null;
             let current, unchanged = false;
+            let rotation = latest.file, rotationHash = latest.hash;
             if (latest.hash) {
                 const original = await latest.file.text();
-                current = checkExistingBackup(app, original, latest.name, working);
+                const checked = await checkExistingBackup(app, original, latest, working);
+                current = checked.summary;
                 unchanged = sameBackup(original, text);
+                // Preserve the exact bytes of a verified copy. Upgrade an old file only
+                // when rotating it, with a deterministic digest so a retry recognizes it.
+                if (!checked.proof && (!unchanged || (target.previousHash !== undefined && previous.hash !== target.previousHash))) {
+                    rotation = new Blob([await sealBackup(original)], { type: 'application/json' });
+                    rotationHash = await digest(rotation);
+                }
             }
+            // After a failed final write, previous may already contain the verified latest.
+            ensure(target.previousHash === undefined || previous.hash === target.previousHash
+                || (latest.hash && (previous.hash === latest.hash || previous.hash === rotationHash)), 'previous.json' + conflict);
             // A directory inherited from an older release may already have lost
             // a department in latest.json. Its only good copy can be previous.json.
             let highWater = target.highWater;
@@ -350,8 +361,11 @@
             if (current) highWater = store.countReference(current, highWater);
             if (!unchanged && current) protectDepartments(current, latest.name);
             if (previous.hash) {
-                const old = previous.hash === latest.hash ? current
-                    : checkExistingBackup(app, await previous.file.text(), previous.name, working);
+                let old = current;
+                if (previous.hash !== latest.hash && previous.hash !== rotationHash) {
+                    const original = await previous.file.text();
+                    old = (await checkExistingBackup(app, original, previous, working)).summary;
+                }
                 previousAt = old.savedAt;
                 highWater = store.countReference(old, highWater);
                 if (!unchanged) protectDepartments(old, previous.name);
@@ -374,10 +388,11 @@
                         '元ファイルを保持しました。');
                 }
             }
+            const output = unchanged ? null : await sealBackup(text);
             await guard();
             let reserve, warning = '', hash = latest.hash, size = latest.file?.size;
             try {
-                if (!unchanged && latest.hash && latest.hash !== previous.hash) {
+                if (!unchanged && latest.hash && rotationHash !== previous.hash) {
                     // Keep the older generation until BOTH new files have passed readback.
                     if (previous.hash) {
                         const name = 'previous-' + stamp() + '_' + token().slice(0, 8) + '.json';
@@ -385,14 +400,14 @@
                         ensure(!spare.handle, '一時退避先が使用中です。もう一度出力してください。');
                         reserve = await replaceSlot(dir, spare, previous.file, check, previous.hash);
                     }
-                    previous = await replaceSlot(dir, previous, latest.file, async () => {
+                    previous = await replaceSlot(dir, previous, rotation, async () => {
                         await checkSlot(latest);
                         check();
-                    }, latest.hash);
+                    }, rotationHash);
                 }
                 if (!unchanged) {
                     if (latest.hash) previousAt = current.savedAt;
-                    const blob = new Blob([text], { type: 'application/json' });
+                    const blob = new Blob([output], { type: 'application/json' });
                     size = blob.size;
                     const saved = await replaceSlot(dir, latest, blob, async () => {
                         if (previous.hash) await checkSlot(previous);
@@ -464,9 +479,7 @@
         seal.sha256 = await digest(new Blob([JSON.stringify(raw)]));
         return { text: JSON.stringify(raw), seal };
     }
-    async function checkProtected(text, name, hash = null) {
-        if (!protectedName(name) && !text.includes('"protectedIntegrity"')) return null;
-        const raw = JSON.parse(text);
+    async function checkProtected(text, name, hash = null, raw = JSON.parse(text)) {
         if (!Object.hasOwn(raw, 'protectedIntegrity')) return protectedName(name) ? {
             legacy: true, message: '照合情報がありません。旧版または変更されたファイルです。保管時の内容との一致は確認できません。'
         } : null;
@@ -481,6 +494,34 @@
         if (receipt) ensure(receipt.hash === (hash || await digest(new Blob([text]))), failure);
         return { seal, known: !!receipt, message: receipt ? '保管時の照合記録とファイル内のSHA-256が一致しました。'
             : 'ファイル内のSHA-256は一致しました。この管理帳に保存時の照合記録はありません。' };
+    }
+
+    // Cover the entire JSON payload, including embedded media and the version
+    // marker. The digest travels with the file even when IndexedDB is unavailable.
+    const backupFormat = 'maintenance-backup-v1';
+    async function sealBackup(text) {
+        const raw = JSON.parse(text);
+        if (await checkBackupIntegrity(text, '', null, raw)) return text;
+        raw.backupFormat = backupFormat;
+        const seal = raw.backupIntegrity = { version: 1, algorithm: 'SHA-256' };
+        seal.sha256 = await digest(new Blob([JSON.stringify(raw)]));
+        return JSON.stringify(raw);
+    }
+    async function checkBackupIntegrity(text, name, hash = null, raw = JSON.parse(text)) {
+        if (!Object.hasOwn(raw, 'backupFormat') && !Object.hasOwn(raw, 'backupIntegrity')) {
+            return checkProtected(text, name, hash, raw);
+        }
+        const failure = 'バックアップの照合に失敗しました。破損または内容変更の可能性があります。別のバックアップを選んでください。';
+        const seal = raw.backupIntegrity;
+        ensure(raw.backupFormat === backupFormat && !Object.hasOwn(raw, 'protectedIntegrity')
+            && seal?.version === 1 && seal.algorithm === 'SHA-256' && typeof seal.sha256 === 'string', failure);
+        const expected = seal.sha256;
+        delete seal.sha256;
+        const payload = JSON.stringify(raw);
+        seal.sha256 = expected;
+        ensure(expected === await digest(new Blob([payload])), failure);
+        ensure(!protectedName(name), '手動保管版の照合に失敗しました。元のファイル名で確認してください。');
+        return { kind: 'backup', seal, message: 'ファイル内のSHA-256が一致しました。' };
     }
 
     function waitBeforeProtection(btn) {
@@ -515,10 +556,9 @@
                 const old = await readSlot(dir, 'protected.json');
                 ensure(!old.handle || old.hash, 'protected.json が空です。上書きせず、別のフォルダーに保管してください。');
                 const original = old.hash ? await old.file.text() : null;
-                const proof = original ? await checkProtected(original, old.name, old.hash) : null;
+                const { proof, summary: before } = original ? await checkExistingBackup(app, original, old, false) : {};
                 ensure(!proof?.legacy || !store.readProtectedReceipts().length,
                     '手動保管版の照合情報がありません。上書きせず、別のフォルダーに保管してください。');
-                const before = original ? checkExistingBackup(app, original, old.name, false) : null;
                 const base = store.exportAsJSON({ optimizeImages: true, mode: 'complete' });
                 ensure(!store.lastExportWarnings?.length, '読み取れない項目があるため手動保管を中止しました。');
                 const unsigned = await app.buildCompleteBackupJson(base);
@@ -624,8 +664,9 @@
             }
             if (!manual && schedule.entries[0]?.folder.startsWith(stamp().slice(0, 10))) return;
             const revision = assertExportable();
-            const text = await app.buildCompleteBackupJson(store.exportAsJSON({ optimizeImages: true, mode: 'complete' }));
+            const unsigned = await app.buildCompleteBackupJson(store.exportAsJSON({ optimizeImages: true, mode: 'complete' }));
             ensure(!store.lastExportWarnings?.length, '読み取れない項目があるため世代保存を中止しました。');
+            const text = await sealBackup(unsigned);
             const copy = parseBackup(app, text);
             ensure(!copy.partial, '音声・動画の本体を含む完全バックアップが必要です。');
             await verifyCurrentSource(revision);
@@ -943,7 +984,7 @@
             preview.replaceChildren();
             message.textContent = 'ファイルを確認しています…';
             const text = await file.text();
-            const proof = await checkProtected(text, file.name);
+            const proof = await checkBackupIntegrity(text, file.name);
             const backup = parseBackup(app, text, file.name);
             message.textContent = '';
             node(preview, 'h3', '復元する内容の確認');
@@ -952,6 +993,7 @@
                 if (row.status !== 'ok') node(preview, 'p', '要確認　' + window.maintenanceRecoveryDiagnostics.messages[row.status], 'recovery-error');
             }
             if (proof) node(preview, 'p', proof.message, proof.legacy ? 'recovery-error' : 'recovery-note');
+            else if (!row?.verified) node(preview, 'p', '未照合の旧形式です。保存日時と内容を確認してから復元してください。', 'recovery-note');
             node(preview, 'p', `${file.name}　保存日時 ${formatTime(backup.summary.savedAt)}\n${formatCounts(backup.summary)}\n音声・動画本体 ${backup.mediaCount}件`);
             for (const { name, counts } of backup.summary.byDepartment) {
                 node(preview, 'div', `${name}　機械 ${counts.machines}件　履歴 ${counts.history}件　発注 ${counts.partOrders}件　入荷 ${counts.partReceipts}件　ToDo ${counts.localTodos}件`);
@@ -1130,6 +1172,7 @@
             });
         },
         setupPanel, parseBackup, digest, assertExportable, checkRevision, verifyCurrentSource, saveBackupPair, readLatestTarget, inspectBackupPair,
-        createGeneration, saveProtected, checkProtected, protectedStatus, waitBeforeProtection, restoreSeparateDatabase, restoreWorkingFile
+        createGeneration, saveProtected, checkProtected, sealBackup, checkBackupIntegrity,
+        protectedStatus, waitBeforeProtection, restoreSeparateDatabase, restoreWorkingFile
     };
 })();
