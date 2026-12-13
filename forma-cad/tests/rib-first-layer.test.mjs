@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import {binaryStlReport} from './stl-topology.mjs';
+import {sectionSpans} from '../src/rib-bed-sections.js';
+import {footProblem} from '../src/rib-opposite-feet.js';
 import {reinforcementRibSettings} from '../src/reinforcement-rib-settings.js';
 import {refreshRibAnalysis} from '../src/reinforcement-rib-refresh.js';
 import {makeRibAutoLayout} from '../src/rib-auto-layout-native.js';
@@ -115,9 +117,39 @@ try{
  }
  const revised=binaryStlReport(Buffer.from(await reinforced.blobSTL({binary:true,tolerance:.02}).arrayBuffer()));
  for(const k of ['degenerate','boundary','nonmanifold','orientation'])assert.equal(revised[k],0,k);
+ for(const link of bed.links){
+  const expected=link.side===0?Math.sqrt(3)*.3:.66;
+  assert.ok(Math.abs(link.section.depth-expected)<1e-4);
+  assert.ok(sectionSpans(link.section.aid,.15).length);
+ }
+ const footRows=bed.feet.map(({lane,u,width,length})=>({lane,u,width,length}));
+ const userFeet=structuredClone(footRows);
+ Object.assign(userFeet[1],{u:36.5,width:8,length:14});
+ assert.match(footProblem(bed.tracks,userFeet.slice(0,1),{...userFeet[0]},.66),/離し/);
+ assert.match(footProblem(bed.tracks,[],{...userFeet[0],u:0},.66),/近すぎ/);
+ assert.throws(()=>reinforcementRibSettings({...spec,releaseNotches:true,releaseStrength:'custom',releaseWidth:.5}),/つなぎ幅/);
+ assert.throws(()=>reinforcementRibSettings({...spec,oppositeFootEdits:[{...userFeet[0],width:0}]}),/補助足/);
+ const neck=layer=>layer.notches.find(n=>n.kind==='band').neck;
+ assert.equal(neck(bed),1.92);
+ for(const [releaseStrength,expected] of [['easy',1.32],['strong',2.64],['custom',1.8]]){
+  const {shape:item,analysis:{firstLayer:layer}}=build(base,{...applied,oppositeFootEdits:userFeet,releaseStrength,releaseWidth:1.8});
+  assert.equal(neck(layer),expected);
+  const center=layer.feet[1];
+  assert.ok(Math.abs(center.section.depth-.15*Math.sqrt(3))<.0001);
+  assert.equal(center.width,8);assert.equal(center.length,14);assert.ok(Math.abs(center.start[1]-4)<1e-5);
+  assert.ok(sample(item,[-13.5,3,.01],[-12,6,.27]).volume>1);
+  assert.equal(sample(item,[-13.5,-1,0],[-12,-.5,.27]).volume,0);
+  const cut=layer.notches.find(n=>n.kind==='band'&&n.index===1);
+  const [x,y]=cut.at;
+  assert.ok(sample(item,[x-.1,y-1.9,.01],[x+.1,y+1.9,.29]).volume>0);
+  assert.ok(Math.abs(sample(item,[x-.1,y-1.9,.01],[x+.1,y+1.9,.29]).volume/(.2*.28)-expected)<1e-4);
+ }
+ const cleared=build(base,{...applied,oppositeFootEdits:[]}).analysis.firstLayer;
+ assert.equal(cleared.feet.length,0);assert.equal(cleared.count,bed.count);assert.equal(cleared.manualFeet,true);
+ console.log('Individual foot dimensions, four physical neck widths and longitudinal sections OK');
  const collision=R.makeBox([-9,-1,0],[-8,1,.6]);held.push(collision);
  assert.throws(()=>makeReinforcementRib(base,{...spec,...applied},new Map([['other',collision]])),/別のボディ/);
- const movedFeet=build(moved,{...applied,direction:90});
+ const movedFeet=build(moved,{...applied,oppositeFootEdits:footRows,direction:90});
  assert.equal(movedFeet.analysis.firstLayer.notches.length,8);
  assert.ok(sample(movedFeet.shape,[5.4,4,.01],[6.6,6,.27]).volume>.4);
  console.log('Bed proposal, three opposing feet, eight real cut sites, collision and rotation OK');
@@ -159,13 +191,13 @@ try{
  const layout=makeRibAutoLayout(new Map([['case',pair],['other',copy]]),{
   type:'reinforcementRibLayout',id:'pair',targets:['case','other'],supportTargets:['case','other'],
   groupAssignments:{case:'A',other:'A'},supportFacing:0,rib:{...spec,mouseEars:true,earDiameter:14,diagonalBraces:true},
-  partSettings:{case:{oppositeFeet:true,oppositeFootLength:11,releaseNotches:true,sourceDirection:0,firstLayerBands:[{side:0,tangent:-5},{side:0,tangent:10}]}}
+  partSettings:{case:{oppositeFeet:true,oppositeFootLength:11,releaseNotches:true,sourceDirection:0,oppositeFootEdits:[{lane:0,u:20,width:5,length:13}],firstLayerBands:[{side:0,tangent:-5},{side:0,tangent:10}]}}
  });
  held.push(...layout.parts.map(p=>p.shape));
  const [group]=layout.analysis.groups;
- assert.equal(group.spacing,23);
+ assert.equal(group.spacing,27);
  const placed=Object.fromEntries(group.firstLayerParts.map(p=>[p.target,p.firstLayer]));
- assert.ok(placed.case.feet.length>0&&placed.case.notches.length>0);
+ assert.equal(placed.case.feet.length,1);assert.equal(placed.case.feet[0].length,13);assert.ok(placed.case.notches.length>0);
  assert.equal(placed.other.feet.length,0);
  assert.equal(placed.case.manual,true);assert.equal(placed.other.manual,false);
  assert.ok(placed.case.links.some(l=>l.tangent===-5)&&!placed.other.links.some(l=>l.tangent===-5));

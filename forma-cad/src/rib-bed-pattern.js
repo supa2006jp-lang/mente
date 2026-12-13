@@ -1,4 +1,5 @@
 import * as R from 'replicad';
+import {releaseNeck} from './reinforcement-rib-settings.js';
 
 const origin=[0,0,0],Z=[0,0,1];
 const clamp=(n,a,b)=>Math.min(b,Math.max(a,n));
@@ -8,12 +9,12 @@ const point=(start,degrees,x,y=0)=>{
  return [start[0]+x*c-y*s,start[1]+x*s+y*c,0];
 };
 const place=(s,start,angle)=>s.rotate(angle,origin,Z).translate(start);
-const cross=(lineWidth,width)=>Math.max(2.5*lineWidth,1.4,width*.48);
+const padNeck=(p,width)=>Math.max(width,p.releaseStrength==='strong'?width*1.35:releaseNeck(p,width));
 
 // Cut in the XY outline. A shallow groove in Z would often disappear when
 // the slicer samples the single printed layer. Never notch the bed rail.
-export function bedStrap({start=origin,angle,from,to,y,width,height,notch,limit,lineWidth,tip=false}){
- const half=width/2,neck=cross(lineWidth,width),slot=Math.max(1.4,lineWidth*2.5);
+export function bedStrap({start=origin,angle,from,to,y,width,height,notch,limit,settings,tip=false}){
+ const {lineWidth}=settings,half=width/2,neck=releaseNeck(settings,width),slot=Math.max(1.4,lineWidth*2.5);
  const bevel=tip?Math.min(half*.44,(to-from)*.17):0;
  const cut=Number.isFinite(notch)&&width-neck>=1.6*lineWidth&&notch>from&&notch+slot<=Math.min(limit,to-bevel);
  const points=[[from,-half]];
@@ -28,7 +29,7 @@ export function bedStrap({start=origin,angle,from,to,y,width,height,notch,limit,
 }
 
 export function bedPad({point:start,angle},diameter,height,edgeWidth,p,keep){
- const r=diameter/2,neck=Math.max(edgeWidth,cross(p.lineWidth,edgeWidth));
+ const r=diameter/2,neck=padNeck(p,edgeWidth);
  const slot=Math.max(1.4,2.5*p.lineWidth),u=r*.52;
  let shape=keep(R.makeCylinder(r,height,start));
  if(!p.releaseNotches||r<neck/2+slot*.9)return {shape};
@@ -51,28 +52,6 @@ export function exposedBedNotches(joined,info){
   const probe=R.makeLine([world[0],world[1],info.anchor[2]-.1],[world[0],world[1],info.anchor[2]+info.height]);
   try{return R.measureDistanceBetween(joined,probe)>.01;}finally{probe.delete();}
  }));
-}
-
-// The opposite side is relative to the real edge, even for diagonal lines.
-// Omit feet when walls or pads already occupy that space.
-export function oppositeStations(edge,lanes,ends,length,width){
- const {a,angle}=edge,r=angle*Math.PI/180;
- const normal=[-Math.sin(r),Math.cos(r)];
- const signs=new Set();
- for(const {side} of lanes){
-  const dot=normal[side%2]*(side<2?1:-1);
-  if(Math.abs(dot)>=Math.SQRT1_2-1e-6)signs.add(Math.sign(dot));
- }
- if(signs.size!==1)return [];
- const direction=angle-[...signs][0]*90;
- const inset=pt=>width/2+.8+(ends.find(e=>Math.hypot(e.x-pt[0],e.y-pt[1])<1e-4)?.diameter??0)/2;
- const left=inset(a),right=edge.length-inset(edge.b);
- if(right<left)return [];
- const count=clamp(Math.ceil(edge.length/26),1,Math.min(6,1+Math.floor((right-left)/(width+1.5))));
- return Array.from({length:count},(_,i)=>{
-  const u=count===1?(left+right)/2:left+(right-left)*i/(count-1);
-  return {start:point(a,angle,u),angle:direction,length,width};
- });
 }
 
 // This is an editable starting point, not a load or adhesion prediction.

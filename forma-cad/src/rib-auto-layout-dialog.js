@@ -60,10 +60,10 @@ export function createRibAutoLayoutDialog({scene,meshes,canvas,camera,controls,k
   const row=next.partSettings[target]??={sourceDirection};
   if(settings){
    Object.assign(row,settings);
-   if(next.targets.length===1)Object.assign(next.rib,settings);
+   if(next.targets.length===1&&!('oppositeFootEdits' in settings))Object.assign(next.rib,settings);
   }
   if(bands)row.firstLayerBands=bands;
-  else delete row.firstLayerBands;
+  else if(bands===null)delete row.firstLayerBands;
   writeInput(next);recordEdit();
   if(!await calculate({keepStep:true}))throw Error(q('[data-error]').textContent||'帯を変更できませんでした。');
  }),contactSize=ribContactSizeUI(dialog,{getProfile:()=>rib}),footReview=layoutFootReviewUI(dialog,{canvas,camera,controls,name:bodyName,current:()=>cached,canEdit:()=>!!cached&&!busy&&!optimizer?.running,jump:()=>simple.jump('[data-foot-editor]'),update:async(targets,index,length)=>{if(!cached||busy||optimizer?.running)throw Error('計算が完了してから調整してください。');const next=changeFootDirection(read(),targets,index,length);writeInput(next);recordEdit();if(!await calculate({keepStep:true}))throw Error(q('[data-error]').textContent||'足場を変更できませんでした。');}});

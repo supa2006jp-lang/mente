@@ -1,4 +1,6 @@
-import {bedStrap,bedPad,oppositeStations,bedAdvice} from './rib-bed-pattern.js';
+import {bedSections} from './rib-bed-sections.js';
+import {automaticFeet,footTracks,footStation,footProblem} from './rib-opposite-feet.js';
+import {bedStrap,bedPad,bedAdvice} from './rib-bed-pattern.js';
 import * as R from 'replicad';
 import {firstLayerSize} from './reinforcement-rib-settings.js';
 import {ribBedFootprint} from './reinforcement-rib-surface-check.js';
@@ -33,7 +35,8 @@ export function firstLayerLinks(body,p,protectedFaces,regions,keep,web){
  const islands=base.solids.map(keep).filter(s=>bounds(s)[0][2]<1e-5&&volume(s)>1e-8);
  if(!islands.length)throw Error('第1層に接続できる本体の断面がありません。底の位置と第1層の厚さを確認してください。');
  const bands=[],links=[],skipped=[],ears=[],braces=[],lanes=[];
- const manual=p.firstLayerBands,feet=[],notches=[],tests=new Map();
+ const manual=p.firstLayerBands,feet=[],notches=[],tests=new Map(),tracks=[];
+ const tabWidth=Math.max(5,1.5*width);
  const edgeWidth=Math.min(width,Math.max(2,4*p.lineWidth));
  const blocked=s=>touchesProtected(s,protectedFaces)||regions.some(r=>R.measureDistanceBetween(s,r.vertex)<r.radius+.02);
  // A slicer can discard the thin section between two straps. Run a narrow
@@ -69,15 +72,24 @@ export function firstLayerLinks(body,p,protectedFaces,regions,keep,web){
    ears.push({x,y,diameter});bands.push(disk);
    if(cut)notches.push({...cut,kind:'ear'});
   }
-  if(p.oppositeFeet)for(const edge of edges){
-   const tabWidth=Math.max(5,1.5*width);
-   for(const station of oppositeStations(edge,lanes,ears,footLength,tabWidth)){
-    const {shape,cut}=bedStrap({...station,y:0,from:0,to:footLength,height,lineWidth:p.lineWidth,
-     tip:true,notch:p.releaseNotches?edgeWidth/2+.5:null,limit:footLength-.5});
+  if(p.oppositeFeet){
+   tracks.push(...footTracks(edges,lanes,ears));
+   const edits=p.oppositeFootEdits??automaticFeet(tracks,footLength,tabWidth);
+   const placed=[];
+   for(const edit of edits){
+    const problem=footProblem(tracks,feet,edit,p.lineWidth);
+    if(problem)throw Error(problem);
+    const station=footStation(tracks[edit.lane],edit);
+    const {shape,cut}=bedStrap({...station,y:0,from:0,to:station.length,height,settings:p,
+     tip:true,notch:p.releaseNotches?edgeWidth/2+.5:null,limit:station.length-.5});
     keep(shape);
-    if(blocked(shape)||overlap(shape,base)<1e-7)continue;
+    if(blocked(shape)||overlap(shape,base)<1e-7||placed.some(row=>row.lane!==station.lane&&overlap(row.shape,shape)>1e-6)){
+     if(p.oppositeFootEdits)throw Error('補助足が禁止面や別の足に重なるか、接地辺につながりません。位置を変更してください。');
+     continue;
+    }
+    placed.push({lane:station.lane,shape});
     feet.push(station);bands.push(shape);
-    if(cut)notches.push({...cut,kind:'foot'});
+    if(cut)notches.push({...cut,kind:'foot',index:feet.length-1});
    }
   }
   return edges;
@@ -133,11 +145,11 @@ export function firstLayerLinks(body,p,protectedFaces,regions,keep,web){
     let cut=null;
     if(p.releaseNotches){
      const notch=narrow?(a+b)/2+edgeWidth/2+.5:b+.35;
-     ({shape:band,cut}=bedStrap({from:root,to:limit,y,width,height,angle:90*side,notch,limit:near-.2,lineWidth:p.lineWidth}));
+     ({shape:band,cut}=bedStrap({from:root,to:limit,y,width,height,angle:90*side,notch,limit:near-.2,settings:p}));
     }else band=box(root,limit,y,height);
     if(blocked(band)||overlap(band,foot)<1e-6||overlap(band,hit)<1e-7)return false;
     if(checkOnly)return true;
-    if(cut)notches.push({...cut,kind:'band'});
+    if(cut)notches.push({...cut,kind:'band',index:links.length});
     links.push({side,tangent:y,from:root,to:limit,span:near-b});
     used.push(y);parts.push(keep(band));bands.push(band);
     const placed=band;band=null;
@@ -168,7 +180,8 @@ export function firstLayerLinks(body,p,protectedFaces,regions,keep,web){
   const edges=edgeStrips();
   const advice=bedAdvice(edges,lanes,hi[2]-lo[2],width,p.lineWidth,(lane,y)=>tests.get(lane)(y));
   const shape=keep(fuseSolids(bands,{onProgress}));
-  return {shape,overlap:overlap(shape,body),info:{width,height,count:links.length,links,edges,skipped,ears,braces,lanes,advice,feet,notches,oppositeFeet:!!p.oppositeFeet,releaseNotches:!!p.releaseNotches,manual:!!manual,minSpacing:width+p.lineWidth,mouseEars:!!p.mouseEars,diagonalBraces:!!p.diagonalBraces}};
+  bedSections(body,shape,links,feet,height);
+  return {shape,overlap:overlap(shape,body),info:{width,height,count:links.length,links,edges,skipped,ears,braces,lanes,advice,feet,notches,tracks,footLength,tabWidth,lineWidth:p.lineWidth,manualFeet:p.oppositeFootEdits!=null,oppositeFeet:!!p.oppositeFeet,releaseNotches:!!p.releaseNotches,manual:!!manual,minSpacing:width+p.lineWidth,mouseEars:!!p.mouseEars,diagonalBraces:!!p.diagonalBraces}};
  }
  return {attach,finish};
 }

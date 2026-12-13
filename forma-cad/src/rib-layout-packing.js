@@ -17,7 +17,7 @@ export function layoutUnits(items,p,limit){
    const settings={...p.rib,...p.partSettings[item.id]};
    if(!settings.firstLayerLink)return 0;
    const pads=settings.mouseEars?(settings.earDiameter??10)/2:0;
-   const feet=settings.oppositeFeet?settings.oppositeFootLength??10:0;
+   const feet=!settings.oppositeFeet?0:settings.oppositeFootEdits?Math.max(0,...settings.oppositeFootEdits.map(v=>v.length)):settings.oppositeFootLength??10;
    return Math.max(pads,feet);
   };
   const maxRadius=Math.max(...members.map(radius));

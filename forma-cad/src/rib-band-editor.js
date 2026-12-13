@@ -1,3 +1,4 @@
+import {bedInspector} from './rib-foot-editor.js';
 // Bands are stored in the local frame of each part and side. Both the
 // arrows on the plan and pointer hits use the same transform as the mesh.
 function local(frame,side,x,y){
@@ -20,16 +21,21 @@ function entries(a){
  return (a.parts||[{target:a.firstLayer?.target,analysis:a}]).filter(p=>p.analysis.firstLayer).map(p=>({target:p.target,firstLayer:p.analysis.firstLayer}));
 }
 export function ribBandEditor(view,drawContact,bodyName,onChange){
- const q=s=>view.querySelector(s),canvas=q('canvas'),ctx=canvas.getContext('2d');
+ const q=s=>view.querySelector(s),canvas=q('[data-bed-plan]'),ctx=canvas.getContext('2d');
  const select=q('[data-band-part]'),hint=q('[data-band-hint]'),remove=q('[data-band-delete]'),reset=q('[data-band-auto]');
  const plan=document.createElement('canvas');plan.width=canvas.width;plan.height=canvas.height;
  const back=plan.getContext('2d');
  let rows=[],current,frame,meshes,aidMeshes,scale=1,drag=null,busy=false,deleting=false;
+ const inspector=bedInspector(view,{apply,render,busy:()=>busy||!frame,normal:()=>mode(false)});
+ const localPoint=pt=>{
+  const [x,y]=local(frame,0,pt.x,pt.y);
+  return {x,y,slop:pt.slop};
+ };
  function mode(value){
   deleting=value;
   remove.setAttribute('aria-pressed',String(value));
   remove.textContent=value?'削除を終了':'帯を削除';
-  hint.textContent=value?'削除する帯をクリックしてください。':'点線内をクリックで追加、帯をドラッグで移動。';
+  hint.textContent=value?'削除する帯をクリックしてください。':'帯や補助足をクリックで断面表示、ドラッグで移動。点線内をクリックで帯を追加。';
   canvas.style.cursor=value?'pointer':'crosshair';
  }
  function render(ghost){
@@ -63,6 +69,7 @@ export function ribBandEditor(view,drawContact,bodyName,onChange){
    ctx.beginPath();ctx.arc(center,link.tangent,7/scale,0,Math.PI*2);
    ctx.fillStyle=deleting?'#c43736':'#173149';ctx.fill();ctx.lineWidth=2.5/scale;ctx.strokeStyle='#fff';ctx.stroke();
   });
+  inFrame(ctx,frame,0,()=>inspector.draw(ctx,scale));
   if(ghost)inFrame(ctx,frame,ghost.side,()=>{
    ctx.fillStyle=ghost.invalid?'#ff625dcc':'#7ce7c8cc';
    ctx.fillRect(ghost.from,ghost.tangent-frame.width/2,ghost.to-ghost.from,frame.width);
@@ -82,7 +89,7 @@ export function ribBandEditor(view,drawContact,bodyName,onChange){
   if(f.releaseNotches)note.push('切れ込み '+f.notches.length+'か所');
   const cut=q('[data-band-cut]');
   const details=[];
-  if(f.oppositeFeet&&!f.feet.length)details.push('片側が空き、補助足が収まる接地辺はありません。');
+  if(f.oppositeFeet&&!f.feet.length&&!f.manualFeet)details.push('片側が空き、補助足が収まる接地辺はありません。');
   if(f.releaseNotches)details.push(f.notches.length?'赤い三角は切れ込みです。':'切れ込みを入れる余裕がありません。');
   if(f.braces.length)details.push('赤線は印刷後に切り離す先端です。');
   if(f.diagonalBraces&&f.braces.length<f.count)details.push('余裕のない帯は斜め補強を省きます。');
@@ -98,7 +105,7 @@ export function ribBandEditor(view,drawContact,bodyName,onChange){
   }
   q('[data-band-count]').textContent=note.join(' ／ ');
   reset.hidden=!f.manual;
-  mode(false);render();
+  mode(false);inspector.focus(frame);render();
  }
  select.oninput=e=>{e.stopPropagation();focus();};
  select.onchange=e=>e.stopPropagation();
@@ -153,7 +160,7 @@ export function ribBandEditor(view,drawContact,bodyName,onChange){
   if(index<0||frame.count===1){hint.textContent=index<0?'帯の上を選んでください。':'最後の1本です。すべて外すには第1層の接続をオフにしてください。';return;}
   const next=positions();next.splice(index,1);apply(next);
  }
- remove.onclick=()=>{if(!busy&&frame){mode(!deleting);render();}};
+ remove.onclick=()=>{if(!busy&&frame){inspector.cancel();mode(!deleting);render();}};
  reset.onclick=()=>apply(null);
  q('[data-use-advice]').onclick=()=>{
   const a=frame?.advice;
@@ -164,6 +171,7 @@ export function ribBandEditor(view,drawContact,bodyName,onChange){
   if(busy||!frame||drag||!e.isPrimary||![0,2].includes(e.button))return;
   e.preventDefault();
   const pt=point(e),index=hit(pt),link=frame.links[index];
+  if(!deleting&&inspector.down(e,localPoint(pt)))return;
   if(deleting||e.button===2){erase(index);return;}
   const offset=link?local(frame,link.side,pt.x,pt.y)[1]-link.tangent:0;
   drag={index,offset,id:e.pointerId,start:e.clientY,startX:e.clientX};
@@ -173,21 +181,24 @@ export function ribBandEditor(view,drawContact,bodyName,onChange){
  canvas.onpointermove=e=>{
   if(!frame||busy||!e.isPrimary||deleting)return;
   const pt=point(e);
+  if(!drag&&inspector.move(e,localPoint(pt)))return;
   if(!drag){canvas.style.cursor=hit(pt)>=0?'grab':'crosshair';return;}
   const c=candidate(pt,drag.index,drag.offset);render(c);
   hint.textContent=!c?'点線の範囲に置いてください。':c.invalid?'隣の帯に近すぎます。':'支持側 '+(c.side+1)+'　中心から '+c.tangent.toFixed(1)+' mm';
  };
  canvas.onpointerup=e=>{
+  if(!frame||inspector.up(e,localPoint(point(e))))return;
   if(!drag||e.pointerId!==drag.id)return;
   const {index,offset,start,startX}=drag;drag=null;
   canvas.releasePointerCapture(e.pointerId);mode(false);render();
-  if(index>=0&&Math.hypot(start-e.clientY,startX-e.clientX)<2)return;
+  if(index>=0&&Math.hypot(start-e.clientY,startX-e.clientX)<3){inspector.select('band',index);return;}
   const c=candidate(point(e),index,offset);
   if(!c||c.invalid){hint.textContent=!c?'点線の範囲に置いてください。':'隣の帯に近すぎます。位置をずらしてください。';return;}
   const next=positions();
   next[index<0?next.length:index]={side:c.side,tangent:c.tangent};
   apply(next);
  };
- canvas.onlostpointercapture=()=>{if(drag){drag=null;mode(false);render();}};
+ canvas.onpointerleave=()=>{if(frame&&!inspector.dragging()&&inspector.adding())render();};
+ canvas.onlostpointercapture=()=>{if(inspector.dragging()){inspector.cancel();mode(false);}if(drag){drag=null;mode(false);render();}};
  return preview;
 }

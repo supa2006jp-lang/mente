@@ -4,6 +4,15 @@ import {ribSafetyDefaults,ribSafetySettings} from './reinforcement-rib-safety-se
 export const reinforcementRibDefaults=Object.freeze({...ribSafetyDefaults,...ribLocalDefaults,followSource:true,supportLayout:'individual',branchDiameter:3,branchRootDiameter:4,direction:0,gap:6.1,pitch:19,tabWidth:.86,tabHeight:.64,disableAutoSupport:true,sizing:'manual',material:'PETG',nozzleDiameter:.6,lineWidth:.66,layerHeight:.24,lines:2,layers:3,removal:'plain',toolClearance:3,wallStyle:'solid',bed:[180,180,180],bedOrigin:'center',protectedFaces:[],supportSizing:'manual',wallThickness:1.8,wallLines:3,footThickness:.84,footLayers:4,footWidth:3.55,braceThickness:2.8,braceLines:4,rootExtra:0,sides:2,heightMode:'uniform',toolCheck:false,toolJawWidth:.8,toolJawThickness:1.2,toolOpening:2,toolReach:20,preferredContacts:[],wallMode:'straight',contourStep:6,cutOffset:.6,stageGapLimit:30});
 const round=n=>Math.round(n*1e6)/1e6;
 export function ribMaterialPreset(material){return /TPU|TPE/i.test(material)?{lines:2,layers:4,removal:'cut'}:/PETG|PA|NYLON/i.test(material)?{lines:2,layers:3,removal:'cut'}:{lines:2,layers:3,removal:'snap'};}
+export const releaseLimits=(line,width)=>({min:round(2*line),max:round(width-1.6*line)});
+// The standard setting retains the original cross section of saved models.
+export function releaseNeck(p,width){
+ const line=p.lineWidth;
+ if(p.releaseStrength==='custom')return p.releaseWidth;
+ if(p.releaseStrength==='easy')return round(Math.max(2*line,.33*width));
+ if(p.releaseStrength==='strong')return round(Math.max(3*line,.66*width));
+ return round(Math.max(2.5*line,1.4,.48*width));
+}
 // A slicer's first layer can differ from its regular layer pitch.
 export function firstLayerSize(p){
  const width=p.firstLayerWidth??Math.max(4,3*p.lineWidth),height=p.firstLayerHeight??p.layerHeight;
@@ -13,6 +22,11 @@ export function firstLayerSize(p){
  if(p.mouseEars&&(!Number.isFinite(diameter)||diameter<4||diameter>24))throw Error('第1層のマウスイヤーの直径は4～24 mmで指定してください。');
  const footLength=p.oppositeFootLength??10;
  if(p.oppositeFeet&&(!Number.isFinite(footLength)||footLength<4||footLength>20))throw Error('第1層の反対側の補助足は4～20 mmで指定してください。');
+ if(p.releaseNotches&&p.releaseStrength==='custom'){
+  const {min,max}=releaseLimits(p.lineWidth,width);
+  if(max<min)throw Error('切れ込みのために第1層の帯幅を '+round(3.6*p.lineWidth)+' mm以上にしてください。');
+  if(!Number.isFinite(p.releaseWidth)||p.releaseWidth<min||p.releaseWidth>max)throw Error('帯のつなぎ幅は '+min+' ～ '+max+' mm にしてください。');
+ }
  return {width,height,diameter,footLength};
 }
 export function reinforcementRibSettings(spec){
@@ -25,6 +39,11 @@ export function reinforcementRibSettings(spec){
  if(!Number.isInteger(p.lines)||!Number.isInteger(p.layers))throw Error('押出線数と層数は整数にしてください。');
  if(p.firstLayerLink!==undefined&&typeof p.firstLayerLink!=='boolean')throw Error('第1層の接続設定を確認してください。');
  for(const key of ['mouseEars','diagonalBraces','oppositeFeet','releaseNotches'])if(p[key]!=null&&typeof p[key]!=='boolean')throw Error('第1層の補強の種類を確認してください。');
+ if(p.releaseStrength!=null&&!['easy','standard','strong','custom'].includes(p.releaseStrength))throw Error('切れ込みの強度を確認してください。');
+ if(p.oppositeFootEdits!=null){
+  const rows=p.oppositeFootEdits;
+  if(!Array.isArray(rows)||rows.length>60||rows.some(v=>!v||!Number.isInteger(v.lane)||v.lane<0||!Number.isFinite(v.u)||!Number.isFinite(v.length)||v.length<4||v.length>20||!Number.isFinite(v.width)||v.width<2||v.width>24))throw Error('補助足は60本以内、長さ4～20 mm、幅2～24 mmで指定してください。');
+ }
  if(p.firstLayerBands!=null){
   const rows=p.firstLayerBands;
   if(!Array.isArray(rows)||!rows.length||rows.length>40||rows.some(v=>!v||![0,1,2,3].includes(v.side)||!Number.isFinite(v.tangent)))throw Error('第1層の帯は有効な位置に1～40本配置してください。');

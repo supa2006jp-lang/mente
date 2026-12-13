@@ -62,7 +62,7 @@ export function createReinforcementRibDialog({scene,meshes,kernel,getFeatures,bo
  const contactProfile=()=>({material:fields.material.value,nozzleDiameter:fields.nozzleDiameter.valueAsNumber,layerHeight:fields.layerHeight.valueAsNumber});const contactSize=ribContactSizeUI(dialog,{getProfile:contactProfile}),firstLayer=firstLayerControls(dialog,contactProfile,bodyName,async({target,firstLayer},bands,settings)=>{
   if(!cached||pending||saving||picking)throw Error('計算が完了してから調整してください。');
   const input=structuredClone(getInput());
-  const patch={...settings,firstLayerBands:bands,direction:firstLayer.direction};
+  const patch={...settings,...(bands===undefined?{}:{firstLayerBands:bands}),direction:firstLayer.direction};
   if(input.target===target)Object.assign(input,patch);
   if(input.overrides?.[target])Object.assign(input.overrides[target],patch);
   await adoptReview(input);
