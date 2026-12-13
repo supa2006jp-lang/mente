@@ -1,5 +1,5 @@
 // The app shell is safe to cache. User records stay in IndexedDB/localStorage.
-const APP_BUILD = '20261213-maintenance98';
+const APP_BUILD = '20261213-maintenance99';
 const CACHE_NAME = 'maintenance-next-static-' + APP_BUILD;
 const CACHE_PREFIX = 'maintenance-next-static-';
 const SHELL_FILES = [
@@ -25,8 +25,8 @@ const SHELL_FILES = [
     './assets/vendor/kuromoji/0.1.2/kuromoji.js',
     './assets/vendor/kuroshiro/1.2.0/kuroshiro.min.js',
     './assets/vendor/kuroshiro-analyzer-kuromoji/1.1.0/kuroshiro-analyzer-kuromoji.min.js',
-    './store.js?v=20261213-maintenance95',
-    './app.js?v=20261213-maintenance95',
+    './store.js?v=20261213-maintenance99',
+    './app.js?v=20261213-maintenance99',
     './app-settings.js?v=20261213-maintenance89',
     './app-todos.js?v=20261206-maintenance65',
     './app-shift-notebook-settings.js',
@@ -46,8 +46,8 @@ const SHELL_FILES = [
     './app-worktime.js?v=20261206-maintenance66',
     './app-archives.js?v=20261213-maintenance95',
     './app-hard-delete.js?v=20261205-maintenance59',
-    './app-persistence.js?v=20261213-maintenance95',
-    './app-recovery.js?v=20261213-maintenance95',
+    './app-persistence.js?v=20261213-maintenance99',
+    './app-recovery.js?v=20261213-maintenance99',
     './app-csv.js?v=20261213-maintenance89',
     './app-parts-catalog.js?v=20261213-maintenance96',
     './app-part-orders.js?v=20261213-maintenance98',

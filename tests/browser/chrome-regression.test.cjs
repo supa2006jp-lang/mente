@@ -81,11 +81,10 @@ class DevToolsPage {
         this.nextId = 1;
         socket.addEventListener('message', event => {
             const message = JSON.parse(String(event.data));
-            // Fixture transitions can replace most of the previous scenario's
-            // ledger. Acknowledge only this explicit decrease prompt. Tests
-            // covering cancellation supply their own confirm handler.
+            // Independent fixtures may remove rows or replace a small set of IDs.
+            // Tests covering cancellation supply their own confirm handler.
             if (message.method === 'Page.javascriptDialogOpening'
-                && message.params.type === 'confirm' && message.params.message.startsWith('記録が大幅に減っています。')) {
+                && message.params.type === 'confirm' && /^(記録が大幅に減っています。|記録IDがすべて変わっています。)/.test(message.params.message)) {
                 this.send('Page.handleJavaScriptDialog', {accept:true});
             }
             if (!message.id) return;
@@ -514,6 +513,120 @@ test('backup v82: verify real files on startup, focus and demand without modifyi
     await idle();
     assert.deepEqual(await page.evaluate('requests'),['read']);
     assert.ok((await inspect()).every(el=>el[1].includes('is-ok')));
+});
+
+test('v97: cumulative losses survive a reload and four new order IDs require explicit consent', {timeout:60000}, async t=>{
+    const h=await launchHarness(); t.after(()=>h.close());
+    const {page}=h;
+    await page.evaluate(`(async()=>{
+        const d=store.activeData;
+        d.machines=[{id:'m',name:'検査機'}];
+        d.history=Array.from({length:100},(_,i)=>({id:'h'+i,machineId:'m',date:'2026-01-01',
+            errorContent:'作業'+i,notes:'点検済み',workers:['担当'],workTime:20}));
+        d.partOrders=Array.from({length:4},(_,i)=>({id:'po'+i,name:'ベルト',model:'TX',unit:'個',quantity:2,received:0,date:'2025-01-01'}));
+        for (const count of [100,80,64,52]){
+            store.activeData.history.length=count;
+            await store.save();await store.waitForSaveQueueIdle();
+        }
+    })()`);
+    await reloadApp(page,'v97 normal decline');
+    const protectedState=await page.evaluate(`(async()=>{
+        const messages=[],blocked=[];
+        window.confirm=message=>{messages.push(message);return false;};
+        const attempt=async change=>{
+            try {await store.runAtomicSaveBatch(()=>change(store.activeData));}
+            catch(e){blocked.push(e.code);}
+        };
+        await attempt(d=>{d.history.length=42;});
+        await attempt(d=>{d.partOrders.forEach(o=>o.id='other'+o.id);});
+        await attempt(d=>{d.history.forEach(row=>{row.notes='';row.workers=[];row.workTime=null;});});
+        const saved=await store.readPrimary(store.db);
+        const d=saved.deptData.dept_default;
+        const kept=[d.history.length,d.history[0].workTime,d.partOrders[0].id];
+        d.history.forEach(row=>{row.notes='';row.workers=[];row.workTime=null;});
+        await new Promise((resolve,reject)=>{
+            const tx=store.db.transaction(store.STORE_NAME,'readwrite');
+            tx.objectStore(store.STORE_NAME).put(saved,store.STORAGE_KEY);
+            tx.oncomplete=resolve;tx.onabort=reject;
+        });
+        return {messages,blocked,kept};
+    })()`);
+    assert.deepEqual(protectedState.blocked,Array(3).fill('STORAGE_PROTECTED'));
+    assert.deepEqual(protectedState.kept,[52,20,'po0']);
+    assert.equal(protectedState.messages.length,2);
+    assert.match(protectedState.messages[0],/過去の基準 100 → 42件/);
+    assert.match(protectedState.messages[1],/部品発注のIDが全件/);
+    await page.send('Page.reload');
+    await page.waitFor("window.store?.storageLock==='drop' && !!document.querySelector('#recovery-choose')",'blocked empty fields');
+    assert.match(await page.evaluate("document.getElementById('storage-recovery').innerText"),/担当者 52 → 0件/);
+});
+
+test('v97: protected copy status and corrupt file rejection before preview or overwrite', {timeout:90000}, async t=>{
+    const h=await launchHarness();t.after(()=>h.close());
+    const {page}=h;
+    await page.evaluate(`(async()=>{
+        window.alert=msg=>window.testIssue=msg;
+        window.showDirectoryPicker=()=>navigator.storage.getDirectory();
+        store.activeData.machines=[{id:'one',name:'検査機'}];
+        store.activeData.history=Array.from({length:100},(_,i)=>({id:'h'+i,machineId:'one',date:'2026-01-01',notes:'点検'}));
+        await store.save();await store.waitForSaveQueueIdle();
+        document.getElementById('btn-export').click();
+    })()`);
+    await page.waitFor("!!document.querySelector('#protected-export-status') || !!window.testIssue",'complete export choices',12000);
+    assert.equal(await page.evaluate('window.testIssue||""'),'');
+    await page.waitFor("!!document.querySelector('#protected-export-button:enabled') && !store._saveQueueRunning",'enabled after pending saves',15000);
+    await page.evaluate("document.getElementById('protected-export-button').click()");
+    await page.waitFor("!!document.querySelector('.protected-review[open]') || !!window.testIssue",'manual backup review',12000);
+    assert.equal(await page.evaluate('window.testIssue||""'),'');
+    await page.evaluate("document.querySelector('.protected-review .primary-btn').click()");
+    await page.waitFor("!app._backupExportInProgress",'protected copy readback',12000);
+    assert.equal(await page.evaluate('window.testIssue||""'),'');
+    assert.match(await page.evaluate("document.getElementById('protected-export-status').innerText"),/最終保管.*101件/);
+    await reloadApp(page,'remembered manual copy');
+    const result=await page.evaluate(`(async()=>{
+        const dir=await navigator.storage.getDirectory();
+        const handle=await dir.getFileHandle('protected.json');
+        const original=await handle.getFile();
+        const checked=await app.verifyLatestJsonBackupFile(original);
+        const bad=JSON.parse(await original.text());
+        bad.mainData.deptData.dept_default.history=[];
+        const altered=JSON.stringify(bad);
+        const writer=await handle.createWritable();await writer.write(altered);await writer.close();
+        window.showDirectoryPicker=async()=>dir;
+        window.alert=msg=>window.issue=msg;
+        await window.maintenanceRecovery.saveProtected(app);
+        const file=await handle.getFile();
+        const same=(await file.text())===altered;
+        const verification=await app.verifyLatestJsonBackupFile(file).then(()=>'',e=>e.message);
+        const issue=window.issue;
+        const importChecks=[];
+        for(const id of ['btn-import','btn-import-dept']) {
+            const input=document.getElementById(id);
+            const transfer=new DataTransfer();transfer.items.add(file);
+            input.files=transfer.files;
+            const rejected=new Promise(resolve=>{
+                window.alert=resolve;
+                window.confirm=()=>{resolve('unexpected import confirmation');return false;};
+            });
+            input.dispatchEvent(new Event('change'));
+            importChecks.push(await Promise.race([rejected,new Promise(resolve=>setTimeout(()=>resolve('no warning'),3000))]));
+        }
+        document.getElementById('app-save-status').click();
+        const status=document.getElementById('protected-copy-status').innerText;
+        document.querySelector('.recovery-settings .primary-btn').click();
+        const transfer=new DataTransfer();transfer.items.add(file);
+        const input=document.getElementById('recovery-json-input');
+        input.files=transfer.files;input.dispatchEvent(new Event('change'));
+        return {status,verified:checked.integrity,verification,same,issue,importChecks};
+    })()`);
+    assert.match(result.status,/最終保管.*101件/);
+    assert.match(result.verified,/保管時の照合記録/);
+    assert.match(result.issue,/照合に失敗/);
+    assert.match(result.verification,/照合に失敗/);
+    for(const msg of result.importChecks)assert.match(msg,/照合に失敗/);
+    assert.equal(result.same,true);
+    await page.waitFor("document.querySelector('#storage-recovery').innerText.includes('照合に失敗')",'tampered file blocked',12000);
+    assert.equal(await page.evaluate("!!document.getElementById('recovery-confirm')"),false);
 });
 
 test('v95: missing orders and an equal-size history swap stop startup without lowering the baseline', {timeout:60000}, async t=>{

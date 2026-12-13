@@ -8,7 +8,7 @@ const vm = require('node:vm');
 
 const source = fs.readFileSync(path.join(__dirname, '..', 'store.js'), 'utf8');
 
-function makeStore() {
+function makeStore(confirm) {
     const events = [];
     const started = [];
     const committed = [];
@@ -16,6 +16,7 @@ function makeStore() {
     const window = { dispatchEvent(event) { events.push(event.detail.status); } };
     const context = vm.createContext({
         window,
+        confirm,
         localStorage: {
             getItem(key) { return localValues.get(key) ?? null; },
             setItem(key, value) { localValues.set(key, String(value)); },
@@ -227,7 +228,10 @@ test('repair failure discards queued snapshots of the rolled-back object but all
 });
 
 test('failed import cannot be re-saved by a later queued callback from its discarded state', async () => {
-    const page = makeStore();
+    const page = makeStore(message => {
+        assert.match(message, /機械のIDが全件入れ替わっています/);
+        return true;
+    });
     const { store } = page;
     const original = store.data;
     store.activeData.machines.push({ id: 'previous' });

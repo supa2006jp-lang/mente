@@ -135,6 +135,9 @@ test('newer local fallback opens and saves there while the older IndexedDB state
     assert.equal(page.store.getActiveSaveBackend(), 'localStorage');
     assert.equal(page.store.data.deptData.dept_default.machines[0].id, 'new');
     assert.equal(page.store.storageCandidates.indexeddb.total, 1);
+    assert.equal(page.store.storageLock, 'drop');
+    assert.match(page.store.storageWarning.message, /機械のIDが全件/);
+    await page.store.acceptReviewedState();
     page.store.activeData.machines.push({ id: 'latest' });
     await page.store.save();
     assert.equal(JSON.parse(page.localValues.get(stateKey)).deptData.dept_default.machines.length, 2);
@@ -151,6 +154,9 @@ test('newer IndexedDB state remains active and leaves the older local candidate 
     assert.equal(page.store.startupStateSource, 'indexeddb');
     assert.equal(page.store.getActiveSaveBackend(), 'indexeddb');
     assert.equal(page.store.storageCandidates.localStorage.total, 1);
+    assert.equal(page.store.storageLock, 'drop');
+    assert.match(page.store.storageWarning.message, /機械のIDが全件/);
+    await page.store.acceptReviewedState();
     page.store.activeData.machines.push({ id: 'latest' });
     await page.store.save();
     assert.equal(page.idbState.value.deptData.dept_default.machines.length, 2);
@@ -275,6 +281,17 @@ test('the last good count survives a missing primary and prevents accidental ini
     await assert.rejects(second.store.startEmptyLedger(),{code:'STORAGE_PROTECTED'});
     assert.equal(second.store.lastKnownGood.total,1);
     assert.equal(second.savedBackends.length,0);
+});
+
+test('v97: even a surviving manual receipt alone prevents first-run initialization after data loss',async()=>{
+    const page=makeEnvironment(null);
+    page.localValues.set(page.store.protectedReceiptKey,JSON.stringify([null,{},{
+        id:'copy',hash:'a'.repeat(64),at:'2026-12-12T00:00:00Z',total:101
+    }]));
+    await page.store.init();
+    assert.equal(page.store.storageLock,'missing');
+    await assert.rejects(page.store.startEmptyLedger(),{code:'STORAGE_PROTECTED'});
+    assert.deepEqual(page.savedBackends,[]);
 });
 
 test('zero records are never written, and a large drop requires affirmative confirmation', async () => {
@@ -509,6 +526,98 @@ test('v95: low quota keeps durable counts and uses the full ID comparison in the
     await fresh.store.init();
     assert.equal(fresh.store.storageLock,'drop');
     assert.match(fresh.store.storageWarning.message,/履歴 100 → 0件/);
+});
+
+test('v97: emptying important fields with unchanged IDs stops writes and protects the startup checkpoint', async () => {
+    const input=ledger80();
+    for(const row of input.deptData.a.history) Object.assign(row,{errorContent:'故障記録',notes:'対処済み',workers:['作業者A'],workTime:30});
+    const options={localValues:new Map()};
+    const page=makeEnvironment(input,undefined,options);
+    const {store}=page;
+    await store.init();
+    page.context.confirm=()=>assert.fail('mass blanking should never use ordinary confirmation');
+    store.activeData.history[0].notes='  ';
+    store.activeData.history.forEach(row=>row.workTime=0);
+    await store.save();
+    const saved=options.localValues.get(store.checkpointKey);
+    assert.doesNotMatch(saved,/作業者A|故障記録|対処済み/);
+    const blank=d=>d.history.forEach(row=>Object.assign(row,{errorContent:'',notes:null,workers:[' '],workTime:''}));
+    blank(store.activeData);
+    await assert.rejects(store.save(),{code:'STORAGE_PROTECTED',message:/空欄.*A工程.*作業内容 100 → 0件.*担当者.*作業時間/});
+    assert.equal(page.idbState.value.deptData.a.history[1].notes,'対処済み');
+    const bad=structuredClone(page.idbState.value);
+    blank(bad.deptData.a);
+    const next=makeEnvironment(bad,undefined,options);
+    await next.store.init();
+    assert.equal(next.store.storageLock,'drop');
+    assert.match(next.store.storageWarning.message,/入力済み項目/);
+    assert.equal(options.localValues.get(store.checkpointKey),saved);
+});
+
+test('v97: normal row removal is not blanking; simultaneous loss of multiple fields protects small histories',async()=>{
+    const initial=ledger80(4,1);
+    initial.deptData.a.history.forEach(row=>Object.assign(row,{notes:'作業',workers:['A']}));
+    const page=makeEnvironment(initial);
+    await page.store.init();
+    page.store.activeData.history.pop();
+    await page.store.save();
+    page.store.activeData.history.forEach(row=>{row.notes='';row.workers=[];});
+    await assert.rejects(page.store.save(),/一斉に空欄/);
+});
+
+test('v97: the per-department high-water mark survives saves and restarts, and review only resets affected counts',async()=>{
+    const options={localValues:new Map()};
+    let page=makeEnvironment(ledger80(),undefined,options);
+    await page.store.init();
+    for (const n of [80,64,52]) {
+        page.context.confirm=()=>assert.fail('not yet half the peak');
+        page.store.activeData.history.length=n;
+        page.store.data.deptData.b.history.length-=10;
+        await page.store.save();
+        page=makeEnvironment(page.idbState.value,undefined,options);
+        await page.store.init();
+        assert.equal(page.store.storageLock,'');
+    }
+    const {store}=page;
+    const saved=options.localValues.get(store.checkpointKey);
+    page.context.confirm=()=>false;
+    store.activeData.history.length=42;
+    await assert.rejects(store.save(),/A工程.*履歴 過去の基準 100 → 42件/);
+    assert.equal(page.idbState.value.deptData.a.history.length,52);
+    const damaged=structuredClone(page.idbState.value);
+    damaged.deptData.a.history.length=42;
+    const restart=makeEnvironment(damaged,undefined,options);
+    await restart.store.init();
+    assert.equal(restart.store.storageLock,'drop');
+    assert.match(restart.store.storageWarning.message,/過去の基準 100 → 42件/);
+    assert.equal(options.localValues.get(store.checkpointKey),saved);
+    await restart.store.acceptReviewedState();
+    const ref=restart.store.storageBaseline.highWater;
+    assert.equal(ref.find(row=>row.id==='a').counts.history,42);
+    assert.equal(ref.find(row=>row.id==='b').counts.history,900);
+    await restart.store.save();
+});
+
+test('v97: replacing all 1–4 IDs asks before writing; edits and partial replacements do not',async()=>{
+    for (const count of [1,2,3,4]) {
+        const initial=ledger80(1,2);
+        initial.deptData.a.partOrders=Array.from({length:count},(_,i)=>({id:'order-'+i,name:'A',model:'',unit:'個',quantity:1,received:0}));
+        const page=makeEnvironment(initial);await page.store.init();
+        const {store}=page;
+        let calls=0;
+        page.context.confirm=msg=>{calls++;assert.match(msg,/A工程.*部品発注のIDが全件/);return false;};
+        store.activeData.partOrders[0].name='編集';
+        if(count>1)store.activeData.partOrders[0].id='partial';
+        await store.save();
+        assert.equal(calls,0);
+        store.activeData.partOrders.forEach(row=>row.id='other-'+row.id);
+        await assert.rejects(store.save(),{code:'STORAGE_PROTECTED'});
+        assert.equal(calls,1);
+        assert.ok(!page.idbState.value.deptData.a.partOrders[0].id.startsWith('other-'));
+        page.context.confirm=()=>true;
+        await store.save();
+        assert.ok(page.idbState.value.deptData.a.partOrders.every(order=>order.id.startsWith('other-')));
+    }
 });
 
 test('a failed reconnect comparison keeps the live draft and blocks every state change', async () => {

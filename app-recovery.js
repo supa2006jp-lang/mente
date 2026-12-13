@@ -177,7 +177,7 @@
         const summary = store.getStoredDataSummary(store.data, store.getActiveSaveBackend());
         ensure(summary.total, '全部署の記録が0件です。バックアップを保護するため出力を止めました。');
         const drop = store.getStorageDrop(store.storageBaseline, summary);
-        ensure(!drop, '前回の保存内容と件数または記録IDが大きく異なるため出力を停止しました。' + drop);
+        ensure(!drop, '件数、入力済み項目、記録IDの変化を検知したため出力を停止しました。' + drop);
         const rollback = store.getStorageRollback(store.storageBaseline, summary);
         ensure(!rollback, '前回の保存状態に一致しないため出力を停止しました。' + rollback);
         return store._saveRequestedRevision;
@@ -272,6 +272,7 @@
         // Ignore only envelope metadata. Timestamps inside records and media are real edits.
         const content = text => {
             const parsed = JSON.parse(text);
+            delete parsed.protectedIntegrity;
             if (parsed.imageExportMeta?.format === 'maintenance-image-assets-v1') delete parsed.imageExportMeta.createdAt;
             const settings = (parsed.mainData || parsed).settings;
             if (settings && typeof settings === 'object') {
@@ -334,20 +335,31 @@
             }
             // A directory inherited from an older release may already have lost
             // a department in latest.json. Its only good copy can be previous.json.
+            let highWater = target.highWater;
             const protectDepartments = (before, name) => {
+                const empty = store.getContentLoss(before, summary);
+                ensure(!empty, `${name} と比べて入力済み項目が一斉に空欄になったため、2ファイルの更新を停止しました。\n${empty}`);
                 const loss = store.getDepartmentDrop(before, summary, 'backup');
                 ensure(!loss, `${name} と比べて0件になる項目または記録IDの大量消失があるため、2ファイルの更新を停止しました。\n${loss}\n意図した変更なら、元の2ファイルを残して別のフォルダーに保存してください。`);
             };
+            if (current) highWater = store.countReference(current, highWater);
             if (!unchanged && current) protectDepartments(current, latest.name);
             if (previous.hash) {
                 const old = previous.hash === latest.hash ? current
                     : checkExistingBackup(app, await previous.file.text(), previous.name, working);
                 previousAt = old.savedAt;
+                highWater = store.countReference(old, highWater);
                 if (!unchanged) protectDepartments(old, previous.name);
                 if (target.previousHash === undefined) {
-                    ensure(confirm(`このフォルダーには previous.json があります。\n${formatSnapshot(old)}\n前回分の保存先として使用しますか？ 更新時にこのファイルも置き換わります。`),
+                    const small = store.getDepartmentDrop(old, summary, 'small');
+                    ensure(confirm(`このフォルダーには previous.json があります。\n${formatSnapshot(old)}\n${small ? small + '\n' : ''}前回分の保存先として使用しますか？ 更新時にこのファイルも置き換わります。`),
                         'ファイルを変更せずに中止しました。');
                 }
+            }
+            if (!unchanged) {
+                const cumulative = store.getCumulativeDrop(highWater, summary);
+                ensure(!cumulative, 'この保存先の過去の正常件数から半分以下になったため、2ファイルの更新を停止しました。\n'
+                    + cumulative + '\n意図した削除なら、元のファイルを残して別のフォルダーに保存してください。');
             }
             if (current && !working && !unchanged) {
                 const drop = store.getStorageDrop(current, summary);
@@ -406,6 +418,7 @@
             const stored = unchanged ? current : summary;
             // An identical re-export confirms the new revision without rotating either file.
             const savedTarget = { dir, hash, latestAt: stored.savedAt, previousHash: previous.hash, previousAt,
+                highWater: store.countReference(stored, highWater),
                 coveredAt: summary.savedAt, coveredSequence: summary.saveSequence };
             if (!working) {
                 try {
@@ -416,6 +429,64 @@
             return { target: savedTarget, unchanged, size, summary: stored, mediaCount, warning };
         };
         return navigator.locks?.request ? navigator.locks.request('maintenance-latest-json-pair', perform) : perform();
+    }
+
+    // The file carries its own checksum for recovery on another PC. Keep a
+    // separate hash of the final bytes on this PC, without saving a directory handle.
+    const protectedName = name => /^protected(?:-[\d_-]+[a-f\d]*)?(?: \(\d+\))?\.json$/i.test(name || '');
+    function protectedStatus() {
+        const last = store.readProtectedReceipts()[0];
+        if (!last) return { warning: false, text: 'この管理帳には手動保管の照合記録がありません。' };
+        const checkedAt = Number.isFinite(Date.parse(last.checkedAt)) ? last.checkedAt : last.at;
+        const age = Math.floor((Date.now() - Date.parse(checkedAt)) / 86400000);
+        const warning = age >= 30;
+        const text = `最終保管 ${formatTime(last.at)} ・ ${last.total.toLocaleString()}件　最終照合 ${formatTime(checkedAt)}`
+            + (warning ? `\n手動保管の確認から${age}日経過しました。正常な内容を確認して再保管してください。` : '');
+        return { warning, text };
+    }
+    function saveReceipt(seal, hash, total) {
+        const row = { id: seal.id, hash, total, at: seal.createdAt, checkedAt: new Date().toISOString() };
+        const other = store.readProtectedReceipts().filter(item => item.id !== seal.id);
+        try {
+            localStorage.setItem(store.protectedReceiptKey, JSON.stringify([row, ...other.slice(0, 13)]));
+        } catch (_) {
+            alert('保管版の照合は完了しましたが、ブラウザーの容量不足などで照合記録を保存できませんでした。ファイル内の照合情報は利用できます。');
+        }
+    }
+    async function sealProtected(text) {
+        const raw = JSON.parse(text);
+        const seal = raw.protectedIntegrity = { version: 1, id: token(), createdAt: new Date().toISOString() };
+        seal.sha256 = await digest(new Blob([JSON.stringify(raw)]));
+        return { text: JSON.stringify(raw), seal };
+    }
+    async function checkProtected(text, name, hash = null) {
+        if (!protectedName(name) && !text.includes('"protectedIntegrity"')) return null;
+        const raw = JSON.parse(text);
+        if (!Object.hasOwn(raw, 'protectedIntegrity')) return protectedName(name) ? {
+            legacy: true, message: '照合情報がありません。旧版または変更されたファイルです。保管時の内容との一致は確認できません。'
+        } : null;
+        const seal = raw.protectedIntegrity;
+        const failure = '手動保管版の照合に失敗しました。破損または内容変更の可能性があります。日付付きの旧版や別のバックアップを選んでください。';
+        ensure(seal?.version === 1 && typeof seal.id === 'string' && seal.id && Number.isFinite(Date.parse(seal.createdAt)), failure);
+        const expected = seal.sha256;
+        delete seal.sha256;
+        ensure(expected === await digest(new Blob([JSON.stringify(raw)])), failure);
+        seal.sha256 = expected;
+        const receipt = store.readProtectedReceipts().find(item => item.id === seal.id);
+        if (receipt) ensure(receipt.hash === (hash || await digest(new Blob([text]))), failure);
+        return { seal, known: !!receipt, message: receipt ? '保管時の照合記録とファイル内のSHA-256が一致しました。'
+            : 'ファイル内のSHA-256は一致しました。この管理帳に保存時の照合記録はありません。' };
+    }
+
+    function waitBeforeProtection(btn) {
+        if (!btn || !store._saveQueueRunning) return;
+        const label = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = '管理帳を保存中…';
+        store.waitForSaveQueueIdle().then(() => {
+            btn.textContent = label;
+            btn.disabled = false;
+        });
     }
 
     // This directory is chosen afresh for every manual action. It must never
@@ -439,25 +510,31 @@
                 const old = await readSlot(dir, 'protected.json');
                 ensure(!old.handle || old.hash, 'protected.json が空です。上書きせず、別のフォルダーに保管してください。');
                 const original = old.hash ? await old.file.text() : null;
+                const proof = original ? await checkProtected(original, old.name, old.hash) : null;
+                ensure(!proof?.legacy || !store.readProtectedReceipts().length,
+                    '手動保管版の照合情報がありません。上書きせず、別のフォルダーに保管してください。');
                 const before = original ? checkExistingBackup(app, original, old.name, false) : null;
                 const base = store.exportAsJSON({ optimizeImages: true, mode: 'complete' });
                 ensure(!store.lastExportWarnings?.length, '読み取れない項目があるため手動保管を中止しました。');
-                const text = await app.buildCompleteBackupJson(base);
+                const unsigned = await app.buildCompleteBackupJson(base);
+                const { text, seal } = await sealProtected(unsigned);
                 const { summary, partial, mediaCount } = parseBackup(app, text, old.name);
                 ensure(!partial, '音声・動画本体が不足しているため手動保管を中止しました。');
                 await guard();
                 if (before) {
                     await checkSlot(old);
-                    if (sameBackup(original, text)) {
+                    if (proof?.known && sameBackup(original, text)) {
+                        saveReceipt(proof.seal, old.hash, before.total);
                         app.showToast?.('protected.json は保存済みの内容と同じです。ファイルは変更していません。', 'success');
                         return;
                     }
-                    const risk = store.getStorageDrop(before, summary) || store.getStorageRollback(before, summary);
+                    const risk = store.getStorageDrop(before, summary, { includeSmall: false }) || store.getStorageRollback(before, summary);
                     ensure(!risk, 'protected.json の更新を停止しました。\n' + risk
                         + '\n元の保管版を残し、意図した変更なら別のフォルダーに保管してください。');
                 }
                 const blob = new Blob([text], { type: 'application/json' });
-                if (!await reviewProtected(dir.name, before, summary, mediaCount, app.formatExportBytes(blob.size))) return;
+                const notice = [proof?.message, store.getDepartmentDrop(before, summary, 'small')].filter(Boolean).join('\n');
+                if (!await reviewProtected(dir.name, before, summary, mediaCount, app.formatExportBytes(blob.size), notice)) return;
                 await guard();
                 if (before) {
                     // A verified, permanent copy survives even a failed final readback.
@@ -471,10 +548,11 @@
                 } else {
                     ensure(!(await readSlot(dir, old.name)).handle, 'protected.json が作成されました。内容を確認し直してください。');
                 }
-                await replaceSlot(dir, old, blob, async () => {
+                const saved = await replaceSlot(dir, old, blob, async () => {
                     if (reserve) await checkSlot(reserve);
                     await guard();
                 });
+                saveReceipt(seal, saved.hash, summary.total);
                 store.recordStorageEvent('手動保管版を保存・照合済み', null, { current: summary.total });
                 app.showToast?.(`protected.json を保存・照合しました（${summary.total}件）。`
                     + (reserve ? '更新前の版も同じフォルダーに残しました。' : ''), 'success');
@@ -487,6 +565,7 @@
                 + (reserve ? '\n更新前の退避ファイルは ' + reserve.name + ' です。' : ''));
         } finally {
             app._backupExportInProgress = false;
+            app.updateSaveStatus?.(app._saveStatusState || 'saved');
         }
     }
 
@@ -613,13 +692,14 @@
         btn.addEventListener('click', action);
         return btn;
     }
-    function reviewProtected(folder, before, next, mediaCount, size) {
+    function reviewProtected(folder, before, next, mediaCount, size, notice) {
         const dialog = node(document.body, 'dialog', null, 'storage-recovery protected-review');
         dialog.setAttribute('aria-labelledby', 'protected-title');
         node(dialog, 'small', '全部署の完全バックアップ　/　手動保管');
         node(dialog, 'h2', before ? '保管版を更新しますか？' : '保管版を作成しますか？').id = 'protected-title';
         node(dialog, 'p', `${folder}/protected.json　${size}\n保存日時 ${formatTime(next.savedAt)}　音声・動画本体 ${mediaCount}件`, 'recovery-note');
         if (before) node(dialog, 'p', `現在の保管版の保存日時　${formatTime(before.savedAt)}`);
+        if (notice) node(dialog, 'p', notice, notice.includes('入れ替わ') || notice.includes('旧版') ? 'recovery-error' : 'recovery-note');
         const table = (parent, old, current) => {
             const list = node(parent, 'table');
             const head = node(node(list, 'thead'), 'tr');
@@ -701,8 +781,10 @@
             node(group, 'strong', `復旧ファイル　${store.recoveryFile.folder}/latest.json`);
         } else {
             node(group, 'strong', '手動保管版');
+            const status = protectedStatus();
+            node(group, 'p', status.text, status.warning ? 'recovery-error' : 'recovery-note').id = 'protected-copy-status';
             node(group, 'p', '全部署の完全版を毎回選んだフォルダーに保管します。自動更新・自動削除はしません。');
-            button(group, 'protected.json を手動保管', () => saveProtected(app));
+            waitBeforeProtection(button(group, 'protected.json を手動保管', () => saveProtected(app)));
             node(group, 'strong', '完全バックアップの世代保存');
             node(group, 'p', schedule
                 ? `${schedule.parent}/${schedule.dir.name}　保存記録 ${schedule.entries.length} / ${schedule.keep}世代・前回 ${formatTime(schedule.entries[0]?.at)}`
@@ -765,7 +847,7 @@
             initial: '管理帳を開始する', missing: '前回のデータを確認できません',
             working: '別フォルダーでの作業を再開',
             manual: 'バックアップから復元', unavailable: '保存先に接続できません',
-            damaged: 'データの一部を読み取れません', drop: '記録の減少またはIDの入れ替わりを検出しました',
+            damaged: 'データの一部を読み取れません', drop: '件数・入力済み項目・記録IDの変化を検出しました',
             rollback: '前回より古いデータを検出しました',
             disconnected: '保存先との接続が切れました'
         }[reason] || '保存データを確認してください';
@@ -780,6 +862,7 @@
             : '元のデータが残っている可能性があります。自動保存・編集・上書き・画像の整理を停止しました。');
         if (!initial && !manual && reason !== 'working') {
             node(dlg, 'p', `接続 ${store.storageAttempts}回　前回の正常保存 ${formatSnapshot(store.lastKnownGood)}`, 'recovery-note');
+            if (store.readProtectedReceipts().length) node(dlg, 'p', 'protected.json　' + protectedStatus().text, 'recovery-note');
             if (failure || store.storageWarning) node(dlg, 'p', errorText(failure || store.storageWarning), 'recovery-error');
         }
         const buttons = node(dlg, 'div', null, 'recovery-actions');
@@ -834,9 +917,12 @@
             if (!file) return;
             preview.replaceChildren();
             message.textContent = 'ファイルを確認しています…';
-            const backup = parseBackup(app, await file.text(), file.name);
+            const text = await file.text();
+            const proof = await checkProtected(text, file.name);
+            const backup = parseBackup(app, text, file.name);
             message.textContent = '';
             node(preview, 'h3', '復元する内容の確認');
+            if (proof) node(preview, 'p', proof.message, proof.legacy ? 'recovery-error' : 'recovery-note');
             node(preview, 'p', `${file.name}　保存日時 ${formatTime(backup.summary.savedAt)}\n${formatCounts(backup.summary)}\n音声・動画本体 ${backup.mediaCount}件`);
             for (const { name, counts } of backup.summary.byDepartment) {
                 node(preview, 'div', `${name}　機械 ${counts.machines}件　履歴 ${counts.history}件　発注 ${counts.partOrders}件　入荷 ${counts.partReceipts}件　ToDo ${counts.localTodos}件`);
@@ -891,7 +977,7 @@
         if (['drop', 'rollback'].includes(reason) && store.storageBaseline?.total) {
             node(dlg, 'p', '現在の読み込み結果　' + formatSnapshot(store.storageBaseline), 'recovery-note');
             button(dlg, '確認した内容を新しい基準にする', () => run(async () => {
-                if (prompt('日時、更新番号、部署の件数と記録IDの変更に問題がない場合のみ「確認」と入力してください。現在の読み込み結果を今後の基準として保存し、編集を再開します。') !== '確認') return;
+                if (prompt('日時、更新番号、部署の件数と記録IDに問題がなく、入力内容の消失もない場合のみ「確認」と入力してください。現在の読み込み結果を今後の基準として保存し、編集を再開します。') !== '確認') return;
                 await store.acceptReviewedState();
                 dismiss(dlg);
                 startApp();
@@ -985,6 +1071,7 @@
         started(app) {
             showFileBanner();
             if (store.db && !store.recoveryFile) {
+                if (protectedStatus().warning) app.showToast?.('手動保管の確認から30日以上経過しました。保存状態から確認してください。', 'warning');
                 readSchedule().then(schedule => {
                     if (app._generationLoading && !store.recoveryFile && !app._generationSchedule) app._generationSchedule = schedule;
                 }).catch(error => { app._generationWarning = errorText(error); })
@@ -1004,6 +1091,6 @@
             });
         },
         setupPanel, parseBackup, assertExportable, checkRevision, verifyCurrentSource, saveBackupPair, readLatestTarget, inspectBackupPair,
-        createGeneration, saveProtected, restoreSeparateDatabase, restoreWorkingFile
+        createGeneration, saveProtected, checkProtected, protectedStatus, waitBeforeProtection, restoreSeparateDatabase, restoreWorkingFile
     };
 })();

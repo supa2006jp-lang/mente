@@ -102,6 +102,19 @@ class MaintenanceStore {
         videos: '動画', audios: '音声', skillEvaluations: '技能評価', skillEvaluationHistory: '技能評価履歴'
     };
 
+    // Keep counts only. In particular, never put names, notes or work logs in the checkpoint.
+    static requiredContent = {
+        history: { errorContent: '作業内容', taskContent: '予定作業', notes: '処置・備考', workers: '担当者', workTime: '作業時間', date: '作業日' },
+        machines: { name: '機械名' }, tasks: { content: '作業内容' }, parts: { name: '部品名' },
+        partOrders: { name: '部品名' }, partSuppliers: { name: '仕入先名' }, localTodos: { title: 'タイトル' }
+    };
+
+    static hasContent(value) {
+        if (Array.isArray(value)) return value.some(MaintenanceStore.hasContent);
+        if (typeof value === 'number') return Number.isFinite(value); // A measured zero is valid.
+        return typeof value === 'string' ? !!value.trim() : !!value;
+    }
+
     // Keep only compact ID fingerprints, never record bodies or media, in the comparison data.
     static storageId(value) {
         if (typeof value !== 'string' && typeof value !== 'number') return null;
@@ -131,7 +144,7 @@ class MaintenanceStore {
         const compareIds = !!source || !!data?.deptData;
         const total = departments.reduce((sum, [id, department]) => {
             if (!department || typeof department !== 'object') return sum;
-            const local = {}, identities = {};
+            const local = {}, identities = {}, filled = {};
             const track = (name, rows, getId) => {
                 local[name] = rows.length;
                 if (!compareIds || !rows.length) return;
@@ -145,6 +158,14 @@ class MaintenanceStore {
             for (const [name, field] of Object.entries(MaintenanceStore.storageArrays)) {
                 const rows = Array.isArray(department[field]) ? department[field] : [];
                 track(name, rows, row => row?.id);
+                if (compareIds && rows.length && MaintenanceStore.requiredContent[name]) {
+                    const totals = filled[name] = {};
+                    for (const key of Object.keys(MaintenanceStore.requiredContent[name])) {
+                        let count = 0;
+                        for (const row of rows) if (MaintenanceStore.hasContent(row?.[key])) count++;
+                        if (count) totals[key] = count;
+                    }
+                }
                 if (name === 'partStockMovements') {
                     // Receipts are also stock movements. Guard them separately without counting them twice.
                     track('partReceipts', rows.filter(row => row?.source === 'part-order'), row => row.id);
@@ -169,7 +190,7 @@ class MaintenanceStore {
                 + local.notebook
                 + local.memos + local.skillEvaluations
                 + (department.worktimeMemo ? 1 : 0);
-            byDepartment.push({ id, name: names.get(id) || id, counts: local, identities, total: departmentTotal });
+            byDepartment.push({ id, name: names.get(id) || id, counts: local, identities, filled, total: departmentTotal });
             return sum + departmentTotal;
         }, 0);
         const savedAt = data?.settings?.lastSuccessfulSaveAt || null;
@@ -342,6 +363,15 @@ class MaintenanceStore {
 
     get checkpointKey() { return 'maintenance_last_good_v1:' + this.DB_NAME; }
 
+    get protectedReceiptKey() { return 'maintenance_protected_copies_v1:' + this.DB_NAME; }
+
+    readProtectedReceipts() {
+        const rows = this.readSafetySetting(this.protectedReceiptKey, []);
+        return Array.isArray(rows) ? rows.filter(row => typeof row?.id === 'string' && row.id
+            && /^[a-f0-9]{64}$/.test(row.hash) && Number.isSafeInteger(row.total) && row.total > 0
+            && Number.isFinite(Date.parse(row.at))) : [];
+    }
+
     static countsOnlySummary(summary) {
         return { ...summary, countsOnly: true, byDepartment: summary.byDepartment.map(({ identities, ...row }) => row) };
     }
@@ -384,6 +414,9 @@ class MaintenanceStore {
     }
 
     rememberGoodState(summary) {
+        const prior = this.recoveryFile ? this.storageBaseline : this.lastKnownGood;
+        // Only a committed write or an explicitly reviewed startup may lower a flagged peak.
+        summary.highWater = this.countReference(summary, prior?.highWater, true);
         this.storageBaseline = summary;
         if (!summary.total || this.recoveryFile) return;
         this.lastKnownGood = summary;
@@ -429,9 +462,74 @@ class MaintenanceStore {
         return reasons.join(' ');
     }
 
+    // A compact high-water mark per ledger and department. The reference has
+    // no IDs of individual records and is also safe to keep with a folder target.
+    countReference(summary, previous, reviewed = false) {
+        const prior = new Map((Array.isArray(previous) ? previous : []).filter(row => row?.counts).map(row => [row.id, row.counts]));
+        const next = [];
+        for (const dept of [...(summary?.byDepartment || []), { id: null, total: summary?.total }]) {
+            const counts = {};
+            const high = prior.get(dept.id);
+            prior.delete(dept.id);
+            for (const [key, n] of Object.entries({ ...dept.counts, total: dept.total })) {
+                const peak = high?.[key] || 0;
+                const value = reviewed && n <= peak / 2 ? n : Math.max(n, peak);
+                if (value >= (key === 'total' ? 6 : 5)) counts[key] = value;
+            }
+            if (Object.keys(counts).length) next.push({ id: dept.id, counts });
+        }
+        // An older backup can predate the creation of a department.
+        if (!reviewed) for (const [id, counts] of prior) next.push({ id, counts });
+        return next;
+    }
+
+    getCumulativeDrop(reference, current) {
+        if (!Array.isArray(reference) || !reference.length) return '';
+        const now = new Map((current?.byDepartment || []).map(row => [row.id, row]));
+        const changes = [];
+        for (const row of reference) {
+            if (!row?.counts) continue;
+            const dept = row.id === null ? current : now.get(row.id);
+            if (!dept) continue; // Missing departments are reported by getDepartmentDrop.
+            for (const [key, peak] of Object.entries(row.counts || {})) {
+                const value = key === 'total' ? dept.total : dept.counts?.[key];
+                if (value > peak / 2 || !Number.isFinite(value)) continue;
+                const label = key === 'total' ? '全記録' : MaintenanceStore.storageLabels[key];
+                changes.push(`${row.id === null ? '全部署' : '「' + dept.name + '」'} ${label} 過去の基準 ${peak} → ${value}件`);
+            }
+        }
+        return changes.join(' / ');
+    }
+
+    getContentLoss(previous, current) {
+        const now = new Map((current?.byDepartment || []).map(row => [row.id, row]));
+        const changes = [];
+        for (const before of previous?.byDepartment || []) {
+            const after = now.get(before.id);
+            if (!after?.filled || !before.filled) continue;
+            for (const [key, fields] of Object.entries(MaintenanceStore.requiredContent)) {
+                if (!after.counts[key] || !before.filled[key]) continue;
+                const removed = Math.max(0, before.counts[key] - after.counts[key]);
+                const lost = [], small = [];
+                for (const [field, label] of Object.entries(fields)) {
+                    const a = before.filled[key][field] || 0, b = after.filled[key]?.[field] || 0;
+                    // Deleted rows can account for at most one value per field each.
+                    if (a >= 5 && (a - b - removed) * 2 >= a) lost.push(`${label} ${a} → ${b}件`);
+                    else if (a >= 2 && !b && !removed) small.push(`${label} ${a} → 0件`);
+                }
+                if (small.length >= 2) {
+                    const ids = new Set(after.identities?.[key] || []);
+                    if (before.identities?.[key]?.some(id => ids.has(id))) lost.push(...small);
+                }
+                if (lost.length) changes.push(`「${after.name}」 ${MaintenanceStore.storageLabels[key]}の入力済み項目　${lost.join('、')}`);
+            }
+        }
+        return changes.join(' / ');
+    }
+
     getDepartmentDrop(previous, current, mode = 'all') {
         if (!Array.isArray(previous?.byDepartment) || !Array.isArray(current?.byDepartment)) return '';
-        const protectCopy = mode === 'backup', replacementsOnly = mode === 'replacement';
+        const protectCopy = mode === 'backup', smallOnly = mode === 'small', replacementsOnly = mode === 'replacement' || smallOnly;
         const now = new Map(current.byDepartment.map(row => [row.id, row]));
         const changes = [];
         for (const before of previous.byDepartment) {
@@ -450,9 +548,13 @@ class MaintenanceStore {
                     continue;
                 }
                 const prior = before.identities?.[key];
-                if (!Array.isArray(prior) || prior.length < 5 || !b) continue;
+                if (!Array.isArray(prior) || !prior.length || !b || (prior.length < 5) !== smallOnly) continue;
                 const nowIds = new Set(after.identities?.[key] || []);
                 const lost = prior.reduce((n, id) => n + (nowIds.has(id) ? 0 : 1), 0);
+                if (smallOnly) {
+                    if (lost === prior.length && b > a - lost) categories.push(`${label}のIDが全件入れ替わっています（${a} → ${b}件）`);
+                    continue;
+                }
                 if (lost * 2 < prior.length) continue;
                 // Ordinary deletions retain the existing confirmation path. Replacing
                 // records or stripping their IDs must not be hidden by a steady total.
@@ -468,10 +570,12 @@ class MaintenanceStore {
         return changes.join(' / ');
     }
 
-    getStorageDrop(previous, current) {
+    getStorageDrop(previous, current, { includeSmall = true } = {}) {
         if (!previous?.total) return '';
         if (!current.total) return '全部署のデータが0件になっています。';
-        const local = this.getDepartmentDrop(previous, current);
+        const local = this.getContentLoss(previous, current) || this.getDepartmentDrop(previous, current)
+            || this.getCumulativeDrop(previous.highWater, current)
+            || (includeSmall && this.getDepartmentDrop(previous, current, 'small'));
         if (local) return local;
         const changes = [];
         const check = (label, before, after, min) => {
@@ -510,13 +614,26 @@ class MaintenanceStore {
             this.recordStorageEvent('全件消失を検知・保存を停止', null, { current: 0 });
             throw this.storageError('全件が0件になるため保存を止めました。意図的な初期化は保存状態の詳細から「新しい管理帳を作成」を使ってください。');
         }
+        const erased = this.getContentLoss(this.storageBaseline, next);
+        if (erased) {
+            this.recordStorageEvent('記録の一斉空欄化を検知・保存を停止', new Error(erased), { current: next.total });
+            throw this.storageError('記録の内容が一斉に空欄になったため保存を止めました。' + erased
+                + ' 保存済みの記録を確認してください。');
+        }
         const replaced = this.getDepartmentDrop(this.storageBaseline, next, 'replacement');
         if (replaced) {
             this.recordStorageEvent('記録IDの大量変更を検知・保存を停止', new Error(replaced), { current: next.total });
             throw this.storageError('記録IDが大きく入れ替わったため、保存を止めました。' + replaced
                 + ' 意図した入れ替えは、元の管理帳を残して別の管理帳に復元してください。');
         }
-        if (typeof confirm !== 'function' || !confirm(`記録が大幅に減っています。\n${warning}\n\n意図した変更ですか？ キャンセルすると保存しません。`)) {
+        const small = this.getDepartmentDrop(this.storageBaseline, next, 'small');
+        const title = small && small === warning ? '記録IDがすべて変わっています。' : '記録が大幅に減っています。';
+        const detail = small && small !== warning ? warning + '\n' + small : warning;
+        if (typeof confirm !== 'function' || !confirm(`${title}\n${detail}\n\n意図した変更ですか？ 承認すると該当する件数の基準も更新します。キャンセルすると保存しません。`)) {
+            if (small) {
+                this.recordStorageEvent('少数の記録IDの入れ替わり・保存を停止', new Error(detail), { current: next.total });
+                throw this.storageError('記録IDの変更が未確認のため保存を止めました。' + detail);
+            }
             this.recordStorageEvent('記録の減少を検知・保存を停止', new Error(warning), { current: next.total });
             throw this.storageError('件数が大幅に減ったため保存を止めました。保存済みの内容は維持しています。' + warning);
         }
@@ -681,12 +798,13 @@ class MaintenanceStore {
             // Loading media is asynchronous. Another tab may have committed in the meantime.
             this.lastKnownGood = this.readCheckpoint() || this.lastKnownGood;
             const other = this.storageCandidates[this.startupStateSource === 'localStorage' ? 'indexeddb' : 'localStorage'];
-            const drop = this.getStorageDrop(this.lastKnownGood || other, this.storageBaseline);
+            const lastProtected = this.readProtectedReceipts()[0];
+            const drop = this.getStorageDrop(this.lastKnownGood || (other?.total ? other : lastProtected), this.storageBaseline);
             const rollback = this.getStorageRollback(this.lastKnownGood, this.storageBaseline);
             if (this.startupStateSource === 'default') {
                 const previousBackup = this.DB_NAME === this.primaryDatabase
                     ? this.readSafetySetting('maintenance_latest_json_verified_v1') : null;
-                this.storageLock = !this.lastKnownGood?.total && !previousBackup?.total && !this.malformedStorageReports.length
+                this.storageLock = !this.lastKnownGood?.total && !previousBackup?.total && !lastProtected && !this.malformedStorageReports.length
                     && !this._localReadError && this.DB_NAME === this.primaryDatabase ? 'initial' : 'missing';
             } else if (this.unresolvedDurableImageReferences.length || this.startupRepairSource || this._startupImageError) {
                 this.storageLock = 'damaged';

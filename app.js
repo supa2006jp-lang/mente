@@ -691,6 +691,15 @@ class MaintenanceApp {
 
     refreshStorageOverview() {
         if (typeof document === 'undefined' || !document.getElementById) return;
+        for (const id of ['protected-copy-status', 'protected-export-status']) {
+            const el = document.getElementById(id);
+            if (!el) continue;
+            const status = window.maintenanceRecovery?.protectedStatus?.();
+            if (status) {
+                el.textContent = status.text;
+                el.classList.toggle('recovery-error', status.warning);
+            }
+        }
         const header = document.getElementById('app-save-status');
         const panel = document.getElementById('save-overview-details');
         if (!header && !panel) return;

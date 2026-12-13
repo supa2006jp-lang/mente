@@ -409,7 +409,7 @@ test('corrupt files and unrecognized previous.json never get silently replaced',
 test('an older export rejected by the user leaves both verified backups intact',async()=>{
     const h=await two(),before=[...h.dir.files];
     h.accept=false;h.change('old',1);await h.export();
-    assert.match(h.prompts[0],/保存日時が前回より古く/);
+    assert.match(h.prompts.at(-1),/保存日時が前回より古く/);
     assert.deepEqual([...h.dir.files],before);
 });
 
@@ -606,6 +606,134 @@ test('v95: protected original remains recoverable after disk-full, failed readba
         if(phase==='changed') assert.equal(h.dir.files.get(protectedName),'external');
         if(phase==='readback') assert.match(h.alerts[0],/退避ファイル.*protected-/);
     }
+});
+
+const history97 = n => Array.from({length:n},(_,i)=>({id:'h'+i,machineId:'one',date:'2026-01-02',
+    errorContent:'点検'+i,notes:'対処済み',workers:['記録者'],workTime:20}));
+
+test('v97: blank fields cannot displace a good latest, previous or protected file even after another edit',async()=>{
+    const h=harness(),d=h.store.activeData;
+    h.enableReview();
+    d.history=history97(100);
+    await h.protect();await h.export();
+    d.machines[0].name='次の設備名';await h.export();
+    assert.deepEqual(h.alerts,[]);
+    const files=[...h.dir.files];
+    for(const row of d.history)Object.assign(row,{errorContent:'',notes:'',workers:[],workTime:null});
+    await h.export();
+    d.history[0].updatedAt='2026-12-05';
+    await h.export();await h.protect();
+    assert.deepEqual([...h.dir.files],files);
+    assert.equal(h.alerts.length,3);
+    assert.ok(h.alerts.every(msg=>msg.includes('作業内容 100 → 0件')));
+    h.dir.files.set(latest,JSON.stringify({...JSON.parse(h.dir.files.get(latest)),
+        mainData:JSON.parse(JSON.stringify(h.store.data))}));
+    const fresh=harness({dir:h.dir});
+    fresh.store.activeData.history=structuredClone(d.history);
+    fresh.store.activeData.machines[0].name='追加の編集';
+    const previousOnly=[...h.dir.files];
+    await fresh.export();
+    assert.match(fresh.alerts[0],/previous\.json.*空欄/);
+    assert.deepEqual([...h.dir.files],previousOnly);
+});
+
+test('v97: file pair has its own persistent peak and survives a gradual decline from 100 to 34',async()=>{
+    const h=harness();
+    for(const count of [100,80,64,52]) {
+        h.store.activeData.history=history97(count);
+        await h.export();
+    }
+    assert.deepEqual(h.alerts,[]);
+    const good=[...h.dir.files];
+    const next=harness({dir:h.dir,persisted:h.persisted});
+    next.app._latestJsonTarget=next.persisted;
+    for(const count of [42,34]) {
+        next.store.activeData.history=history97(count);
+        await next.export();
+        assert.match(next.alerts.at(-1),/履歴 過去の基準 100 → /);
+        assert.deepEqual([...h.dir.files],good);
+    }
+});
+
+test('v97: rejecting a swap of four open orders cancels rotation and preserves the manual backup',async()=>{
+    const h=harness(),d=h.store.activeData;
+    d.partOrders=Array.from({length:4},(_,i)=>({id:'po'+i,name:'ベルト',model:'TX',unit:'個',quantity:1,received:0,date:'2026-01-01'}));
+    h.enableReview();await h.protect();await h.export();
+    const before=[...h.dir.files];
+    d.partOrders.forEach(row=>row.id='other'+row.id);
+    h.accept=false;await h.export();
+    assert.match(h.prompts.at(-1),/部品発注のIDが全件/);
+    await h.protect();
+    assert.match(h.prompts.at(-1),/部品発注のIDが全件/);
+    assert.deepEqual([...h.dir.files],before);
+    h.accept=true;await h.export();
+    assert.equal(h.dir.files.get(previous),new Map(before).get(latest));
+});
+
+test('v97: independently stored SHA-256 catches silent changes, even after re-sealing the same copy',async()=>{
+    const h=harness();h.enableReview();
+    h.store.activeData.history=history97(100);
+    await h.protect();
+    const original=h.dir.files.get(protectedName);
+    const key=[...h.values.keys()].find(k=>k.startsWith('maintenance_protected_copies_v1:'));
+    assert.ok(key);
+    const saved=h.values.get(key);
+    assert.doesNotMatch(saved,/記録者|対処済み|点検0/);
+    const proof=JSON.parse(saved)[0];
+    assert.equal(proof.total,101);
+    assert.match(proof.hash,/^[a-f0-9]{64}$/);
+    const verify=(text,name=protectedName)=>h.app.verifyLatestJsonBackupFile(new File([text],name));
+    assert.match((await verify(original)).integrity,/保管時の照合記録/);
+    const raw=JSON.parse(original);
+    raw.mainData.deptData.dept_default.history=[];
+    const altered=JSON.stringify(raw);
+    await assert.rejects(verify(altered),/照合に失敗/);
+    await assert.rejects(h.app.inspectProtectedCopy(altered,'renamed.json'),/照合に失敗/);
+    const other=harness();
+    const inspect=text=>other.window.maintenanceRecovery.checkProtected(text,protectedName);
+    assert.equal((await inspect(original)).known,false);
+    await assert.rejects(inspect(altered),/照合に失敗/);
+    delete raw.protectedIntegrity.sha256;
+    raw.protectedIntegrity.sha256=require('node:crypto').createHash('sha256').update(JSON.stringify(raw)).digest('hex');
+    const changed=JSON.stringify(raw);
+    await assert.rejects(verify(changed),/照合に失敗/);
+    h.dir.files.set(protectedName,changed);
+    h.change('two',2);await h.protect();
+    assert.match(h.alerts.at(-1),/照合に失敗/);
+    assert.equal(h.dir.files.get(protectedName),changed);
+    assert.equal(h.values.get(key),saved);
+    assert.deepEqual(h.dir.writes,[protectedName]);
+});
+
+test('v97: an old protected file stays recoverable with an explicit warning, without false verification',async()=>{
+    const h=harness();await h.export();
+    const old=h.dir.files.get(latest);
+    const integrity=await h.window.maintenanceRecovery.checkProtected(old,protectedName);
+    assert.equal(integrity.legacy,true);
+    assert.match(integrity.message,/一致は確認できません/);
+    assert.ok(h.window.maintenanceRecovery.parseBackup(h.app,old,protectedName).summary.total);
+    await assert.rejects(h.app.verifyLatestJsonBackupFile(new File([old],protectedName)),/照合情報/);
+    h.dir.files.set(protectedName,old);h.enableReview();await h.protect();
+    assert.deepEqual(h.alerts,[]);
+    assert.equal(h.dir.files.get(h.dir.writes.at(-2)),old);
+    assert.ok(JSON.parse(h.dir.files.get(protectedName)).protectedIntegrity);
+});
+
+test('v97: status is per ledger, warns after 30 days and rechecking identical content never rotates it',async()=>{
+    const h=await protectedFolder();
+    const status=()=>h.window.maintenanceRecovery.protectedStatus();
+    assert.match(status().text,/最終保管.*1件/);
+    const key=[...h.values.keys()].find(k=>k.startsWith('maintenance_protected_copies_v1:'));
+    const original=JSON.parse(h.values.get(key));
+    original[0].checkedAt=new Date(Date.now()-31*86400000).toISOString();
+    h.values.set(key,JSON.stringify(original));
+    assert.equal(status().warning,true);
+    const db=h.store.DB_NAME;
+    h.store.DB_NAME='other-ledger';assert.match(status().text,/照合記録がありません/);
+    h.store.DB_NAME=db;
+    await h.protect();
+    assert.equal(status().warning,false);
+    assert.deepEqual(h.dir.writes,[protectedName]);
 });
 
 test('safety exports cannot overwrite previous.json, latest.json or a protected copy',async()=>{

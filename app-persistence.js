@@ -464,6 +464,7 @@
         let mediaWritten = false;
         let imported = false;
         try {
+            await this.inspectProtectedCopy(preview.jsonText, preview.fileName);
             const incoming = preview.raw || JSON.parse(preview.jsonText);
             const manifest = incoming?.embeddedMedia;
             const mediaRecords = this.decodeEmbeddedMedia(manifest);
@@ -665,8 +666,9 @@
                         </div>
                         <div class="backup-cleanup-panel">
                             <b>手動保管版</b>
+                            <p id="protected-export-status"></p>
                             <p>全部署の完全版を、毎回選んだフォルダーに保管します。別ドライブも選べます。更新前の版は日付付きで残し、自動更新・自動削除はしません。</p>
-                            <button type="button" class="secondary-btn" onclick="window.maintenanceRecovery.saveProtected(app)">protected.json を手動保管</button>
+                            <button type="button" class="secondary-btn" id="protected-export-button" onclick="window.maintenanceRecovery.saveProtected(app)">protected.json を手動保管</button>
                         </div>
                     ` : ''}
                     <div class="backup-cleanup-panel">
@@ -688,6 +690,9 @@
             `;
             const footer = document.querySelector('.modal-footer');
             if (footer) footer.innerHTML = '<button class="secondary-btn" onclick="app.closeModal()">閉じる</button>';
+            const status = document.getElementById('protected-export-status');
+            if (status) status.textContent = window.maintenanceRecovery?.protectedStatus?.().text || '';
+            if (status) window.maintenanceRecovery?.waitBeforeProtection?.(document.getElementById('protected-export-button'));
             setTimeout(() => this.updateBackupExportEstimates(scope), 0);
         });
     }
@@ -793,6 +798,14 @@
         this.updateSaveStatus?.(this._saveStatusState || 'saved');
     }
 
+    async inspectProtectedCopy(text, name) {
+        if (!/^protected/i.test(name || '') && !text?.includes('"protectedIntegrity"')) return null;
+        if (!window.maintenanceRecovery?.checkProtected) throw new Error('保管版の照合機能を読み込めません。ページを開き直してください。');
+        const integrity = await window.maintenanceRecovery.checkProtected(text, name);
+        if (integrity?.legacy) throw new Error(integrity.message + ' 保存状態から別の管理帳に復元してください。');
+        return integrity;
+    }
+
     async verifyLatestJsonBackupFile(file) {
         if (!file || typeof file.text !== 'function') throw new Error('検証するJSONファイルを選択してください。');
         if (!/^(?:latest(?:-\d+)?|(?:previous|protected)(?:-\d{4}-\d{2}-\d{2}_\d{6}_[a-f\d]{8})?)(?: \(\d+\))?\.json$/i.test(String(file.name || ''))) {
@@ -802,6 +815,7 @@
         this._latestJsonVerifyInProgress = true;
         try {
             const text = await file.text();
+            const integrity = await this.inspectProtectedCopy(text, file.name);
             const preview = this.getImportPreviewInfo(text, file.name || 'latest.json', { verifyFullBackup: true });
             const raw = JSON.parse(text);
             const summary = store.getStoredDataSummary(raw.mainData || raw, 'backup');
@@ -823,7 +837,8 @@
                 kind: preview.mediaBackup.present ? 'complete' : 'legacy'
             };
             // Checking an older file does not verify the current latest.json.
-            if (/^latest/i.test(verified.fileName)) this.recordLatestVerification(verified);
+            if (integrity) verified.integrity = integrity.message;
+            else if (/^latest/i.test(verified.fileName)) this.recordLatestVerification(verified);
             return verified;
         } finally {
             this._latestJsonVerifyInProgress = false;
@@ -841,7 +856,7 @@
             if (!file) return;
             try {
                 const verified = await this.verifyLatestJsonBackupFile(file);
-                this.showToast?.(`${verified.fileName} を読み取り、復元用データを確認しました`, 'success');
+                this.showToast?.(verified.integrity || `${verified.fileName} を読み取り、復元用データを確認しました`, 'success');
             } catch (error) {
                 console.error('Backup verification failed', error);
                 alert(`バックアップを検証できませんでした。${error?.message || 'ファイルを確認してください。'}`);
@@ -996,9 +1011,10 @@
                 const file = e.target.files[0];
                 if (!file) return;
                 const reader = new FileReader();
-                reader.onload = (event) => {
+                reader.onload = async (event) => {
                     const text = event.target.result;
                     try {
+                        await this.inspectProtectedCopy(text, file.name);
                         const preview = this.getImportPreviewInfo(text, file.name);
                         this.openImportPreviewModal(preview);
                     } catch (error) {
@@ -1033,6 +1049,13 @@
                 const currentDeptName = store.data.departments.find(d => d.id === store.data.currentDepartmentId)?.name || '不明';
                 const reader = new FileReader();
                 reader.onload = async (event) => {
+                    try {
+                        await this.inspectProtectedCopy(event.target.result, file.name);
+                    } catch (error) {
+                        fileDeptInput.value = '';
+                        alert('取込ファイルを確認できませんでした。' + error.message);
+                        return;
+                    }
                     let incomingDeptName = '不明';
                     try {
                         const imported = JSON.parse(event.target.result || '{}');
