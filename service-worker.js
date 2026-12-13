@@ -1,5 +1,5 @@
 // The app shell is safe to cache. User records stay in IndexedDB/localStorage.
-const APP_BUILD = '20261213-maintenance92';
+const APP_BUILD = '20261213-maintenance93';
 const CACHE_NAME = 'maintenance-next-static-' + APP_BUILD;
 const CACHE_PREFIX = 'maintenance-next-static-';
 const SHELL_FILES = [
@@ -17,7 +17,7 @@ const SHELL_FILES = [
     './assets/vendor/fontsource/noto-sans-jp/5.2.6/index.css',
     './all.min.css?v=6.5.1-embedded3',
     './style.css?v=20261213-maintenance82',
-    './part-orders.css?v=20261213-maintenance92',
+    './part-orders.css?v=20261213-maintenance93',
     './part-inventory.css?v=20261213-maintenance89',
     './docs/parts-inventory.html',
     './assets/vendor/chart.js/4.6.1/chart.umd.min.js',
