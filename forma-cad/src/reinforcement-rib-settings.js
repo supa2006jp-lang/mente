@@ -4,6 +4,13 @@ import {ribSafetyDefaults,ribSafetySettings} from './reinforcement-rib-safety-se
 export const reinforcementRibDefaults=Object.freeze({...ribSafetyDefaults,...ribLocalDefaults,followSource:true,supportLayout:'individual',branchDiameter:3,branchRootDiameter:4,direction:0,gap:6.1,pitch:19,tabWidth:.86,tabHeight:.64,disableAutoSupport:true,sizing:'manual',material:'PETG',nozzleDiameter:.6,lineWidth:.66,layerHeight:.24,lines:2,layers:3,removal:'plain',toolClearance:3,wallStyle:'solid',bed:[180,180,180],bedOrigin:'center',protectedFaces:[],supportSizing:'manual',wallThickness:1.8,wallLines:3,footThickness:.84,footLayers:4,footWidth:3.55,braceThickness:2.8,braceLines:4,rootExtra:0,sides:2,heightMode:'uniform',toolCheck:false,toolJawWidth:.8,toolJawThickness:1.2,toolOpening:2,toolReach:20,preferredContacts:[],wallMode:'straight',contourStep:6,cutOffset:.6,stageGapLimit:30});
 const round=n=>Math.round(n*1e6)/1e6;
 export function ribMaterialPreset(material){return /TPU|TPE/i.test(material)?{lines:2,layers:4,removal:'cut'}:/PETG|PA|NYLON/i.test(material)?{lines:2,layers:3,removal:'cut'}:{lines:2,layers:3,removal:'snap'};}
+// A slicer's first layer can differ from its regular layer pitch.
+export function firstLayerSize(p){
+ const width=p.firstLayerWidth??Math.max(4,3*p.lineWidth),height=p.firstLayerHeight??p.layerHeight;
+ if(!Number.isFinite(width)||width<2*p.lineWidth||width>16)throw Error('第1層の帯幅は押出幅2本分（'+Number((2*p.lineWidth).toFixed(3))+' mm）以上、16 mm以下にしてください。');
+ if(!Number.isFinite(height)||height<.02||height>Math.min(2,p.nozzleDiameter))throw Error('第1層の厚さは0.02 mm以上、ノズル径以下（最大2 mm）にしてください。');
+ return {width,height};
+}
 export function reinforcementRibSettings(spec){
  const p={...ribSafetyDefaults,...reinforcementRibDefaults,...spec};
  if(typeof p.target!=='string'||!p.target)throw Error('補強するソリッドを選択してください。');
@@ -12,6 +19,8 @@ export function reinforcementRibSettings(spec){
  if(typeof p.material!=='string'||!p.material.trim()||p.material.length>40)throw Error('材料名を確認してください。');
  for(const [key,label,min,max]of [['nozzleDiameter','ノズル径',.1,3],['lineWidth','押出幅',.1,4],['layerHeight','積層ピッチ',.02,2],['lines','押出線数',1,6],['layers','層数',1,12],['gap','部品とリブの間隔',3,15],['pitch','段の間隔',8,50],['toolClearance','工具用の空間',1.4,6]])if(!Number.isFinite(p[key])||p[key]<min||p[key]>max)throw Error(label+'を '+min+' ～ '+max+' で指定してください。');
  if(!Number.isInteger(p.lines)||!Number.isInteger(p.layers))throw Error('押出線数と層数は整数にしてください。');
+ if(p.firstLayerLink!==undefined&&typeof p.firstLayerLink!=='boolean')throw Error('第1層の接続設定を確認してください。');
+ if(p.firstLayerLink)firstLayerSize(p);
  if(p.layerHeight>p.nozzleDiameter)throw Error('積層ピッチはノズル径以下にしてください。');
  if(![2,3,4].includes(p.sides)&&!(p.supportLayout==='shared'&&p.sides===1))throw Error('支える側は2・3・4方向から選んでください。');
  for(const [key,min,max]of [['wallLines',2,16],['footLayers',2,20],['braceLines',2,16],['footWidth',2,12],['rootExtra',0,6],['toolJawWidth',.2,10],['toolJawThickness',.2,8],['toolOpening',.5,12],['toolReach',3,80],['contourStep',2,20],['cutOffset',.5,5],['stageGapLimit',5,150]])if(!Number.isFinite(p[key])||p[key]<min||p[key]>max)throw Error('寸法を確認してください：'+key+'（'+min+'～'+max+'）');
