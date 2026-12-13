@@ -106,7 +106,7 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
  }
  function hingeFields(){
   const s=hingeDefaults;
-  return `<small>接している2部品の外側に、軸と軸受けを一体で付けます。</small>
+  return `<small>接している2部品に、軸と軸受けを一体で付けます。</small>
    <div class="workshop-fields hinge-bodies">
     <label>軸側（金）<select data-key="target"></select></label>
     <button type="button" data-action="swap" aria-label="軸側と軸受け側を交換" title="軸側と軸受け側を交換">⇄</button>
@@ -120,6 +120,16 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
     ${field('bodyWall','本体の壁厚 (mm)',s.bodyWall,.1,1000)}
    </div>
    <small data-role="wall-help"></small>
+   <div class="workshop-fields">
+    <label>多角形の取付位置<select data-key="polygonMount">
+     <option value="auto">自動（従来）</option><option value="corner">角に直角</option><option value="edge">辺に平行</option>
+    </select></label>
+    <label hidden>取付先<select data-role="polygon-place"></select></label>
+   </div>
+   <div class="hinge-pair" data-role="polygon-guide" hidden>
+    <canvas data-role="polygon-plan" role="img" width="200" height="200" style="width:100px;height:100px;cursor:pointer" title="図の角または辺をクリックして選択"></canvas>
+    <small style="flex:1" data-role="polygon-help"></small>
+   </div>
    <div class="hinge-pair">
     <label class="workshop-check"><input type="checkbox" data-role="hinge-section">断面で中を確認</label>
     <label class="workshop-check"><input type="checkbox" data-role="hinge-support">サポート候補を色分け</label>
@@ -160,9 +170,10 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
    </div>
    <div class="workshop-fields">
     <label>ヒンジの埋め込み<select data-role="hinge-embed">
-     <option value="0">0％（従来）</option><option value="25">25％</option><option value="50">50％</option><option value="custom">数値指定</option>
+     <option value="0">0％（従来）</option><option value="25">25％</option><option value="50">50％</option>
+     <option value="75">75％</option><option value="100">100％（出幅なし）</option><option value="custom">数値指定</option>
     </select></label>
-    ${field('embedPercent','埋め込み量（％）',s.embedPercent,0,50,.1)}
+    ${field('embedPercent','埋め込み量（％）',s.embedPercent,0,100,.1)}
    </div>
    <div class="hinge-pair">
     <button type="button" data-action="embed-view" hidden>埋め込み断面</button>
@@ -234,7 +245,7 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
     ${field('wall','軸受けの肉厚 (mm)',s.wall,.9,6)}
     ${field('azimuth','取付方向 (°)',s.azimuth,-360,360)}
     ${field('position','軸方向の移動 (mm)',s.position,-10000,10000)}
-   </div><small>取付方向は接触面に沿って回転します。反対側に付けるには 180° にします。</small></details>
+   </div><small>取付方向は接触面に沿って回転します。角・辺を指定すると、その方向に最も近い候補を選びます。</small></details>
    ${check('printPose','印刷用に自動配置（オフで元の向き）',s.printPose)}
    <details data-role="print-check" class="hinge-check" hidden>
     <summary data-role="print-summary"></summary>
@@ -310,10 +321,25 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
   if(size==='large')$('reinforce').checked=true;
  }
  function syncHingeFields(){
+  const modeKey=$('polygonMount').value,place=role('polygon-place');
+  role('polygon-guide').hidden=place.parentElement.hidden=modeKey==='auto';
+  const canvas=role('polygon-plan');
+  const source=JSON.stringify([modeKey,$('target').value,$('other').value]);
+  if(place.dataset.source!==source){
+   place.dataset.source=source;
+   place.replaceChildren();place.disabled=true;canvas.hidden=true;
+  }
+  if(modeKey!=='auto'){
+   const corner=modeKey==='corner';
+   role('polygon-help').textContent=(corner?'中心と角を結ぶ線に直角に':'選んだ辺の中央で、その辺と平行に')+
+    'ヒンジ軸（青）を付けます。配置前の図をクリックして取付先を変えられます。';
+  }
   const custom=role('hinge-embed').value==='custom';
   $('embedPercent').parentElement.hidden=$('embedPercent').disabled=!custom;
   role('embed-help').hidden=!custom&&!$('embedPercent').valueAsNumber;
-  role('embed-help').textContent='外径の0～50％だけ軸を内側へ移動します。'+
+  role('embed-help').textContent=($('embedPercent').valueAsNumber>50?
+   '100％で元の外壁からの出幅がゼロになります。180°開くため、背面の重なる部分も削ります。':
+   '外径の指定割合だけ軸を内側へ移動します。')+
    ($('bodyMode').value==='keep'?'元の壁に逃げを切ります。薄い壁は断面を確認してください。':'壁厚を残すため、収納部が部分的に狭くなります。');
   action('embed-view').hidden=role('embed-result').hidden=true;
   const multiple=Number($('hingeCount').value)>1,click=$('hingeDetent').checked;
@@ -377,13 +403,64 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
   $('bodyWall').disabled=$('bodyWall').parentElement.hidden=mode==='keep'||cover;
   role('wall-help').textContent=mode==='keep'?'本体の中空加工を省きます。':'接触面を開け、閉じたときに1つの収納空間になるように外周に壁を残します。';
  }
+ function showPolygonMount(mount){
+  const select=role('polygon-place'),canvas=role('polygon-plan');
+  if(!mount)return;
+  const {outline,angles,selected,mode}=mount,corner=mode==='corner',index=mount.indices[selected];
+  const name=corner?'角':'辺';
+  select.replaceChildren(...angles.map((angle,i)=>new Option(
+   name+' '+(i+1)+'（'+Number(angle.toFixed(1))+'°）',String(angle))));
+  select.selectedIndex=selected;select.disabled=canvas.hidden=false;
+  const ctx=canvas.getContext('2d');
+  const a=outline[index],b=outline[(index+1)%outline.length],scale=36/Math.max(...outline.map(p=>Math.hypot(...p)));
+  const angle=angles[selected]*Math.PI/180,dx=-Math.sin(angle),dy=Math.cos(angle);
+  const x=scale*(corner?a[0]:(a[0]+b[0])/2),y=scale*(corner?a[1]:(a[1]+b[1])/2);
+  canvas.setAttribute('aria-label',name+' '+(selected+1)+' の取付位置とヒンジ軸');
+  ctx.setTransform(2,0,0,-2,100,100);ctx.clearRect(-50,-50,100,100);
+  ctx.lineCap='round';ctx.lineJoin='round';
+  ctx.beginPath();
+  for(const [x,y] of outline)ctx.lineTo(x*scale,y*scale);
+  ctx.closePath();ctx.fillStyle='#fff0ce';ctx.fill();
+  ctx.lineWidth=1.5;ctx.strokeStyle='#a67728';ctx.stroke();
+  if(corner){
+   ctx.beginPath();ctx.moveTo(0,0);ctx.lineTo(x,y);ctx.setLineDash([3,3]);ctx.stroke();ctx.setLineDash([]);
+  }else{
+   ctx.beginPath();ctx.moveTo(a[0]*scale,a[1]*scale);ctx.lineTo(b[0]*scale,b[1]*scale);
+   ctx.lineWidth=3;ctx.strokeStyle='#df800a';ctx.stroke();
+  }
+  ctx.beginPath();ctx.arc(x,y,3,0,Math.PI*2);ctx.fillStyle='#ba5300';ctx.fill();
+  ctx.strokeStyle='#007eaa';ctx.lineWidth=4;
+  ctx.beginPath();ctx.moveTo(x+7*dx-14*dy,y+7*dy+14*dx);
+  ctx.lineTo(x+7*dx+14*dy,y+7*dy-14*dx);ctx.stroke();
+  // The list remains keyboard accessible. A click on the plan finds
+  // the nearest vertex or the nearest point along a selectable edge.
+  canvas.onclick=event=>{
+   if(select.disabled)return;
+   const rect=canvas.getBoundingClientRect();
+   const px=((event.clientX-rect.left)*100/rect.width-50)/scale;
+   const py=(50-(event.clientY-rect.top)*100/rect.height)/scale;
+   let distance=13/scale,choice=-1;
+   for(const [j,i] of mount.indices.entries()){
+    const [u,v]=outline[i],[u2,v2]=outline[(i+1)%outline.length];
+    const du=u2-u,dv=v2-v;
+    const t=corner?0:Math.max(0,Math.min(1,((px-u)*du+(py-v)*dv)/(du*du+dv*dv)));
+    const delta=Math.hypot(px-u-t*du,py-v-t*dv);
+    if(delta<distance){distance=delta;choice=j;}
+   }
+   if(choice<0||choice===select.selectedIndex)return;
+   select.selectedIndex=choice;
+   select.dispatchEvent(new Event('input',{bubbles:true}));
+  };
+ }
  function showPrintCheck(info){
+  showPolygonMount(info.polygonMount);
   const report=info.printCheck,panel=role('print-check');
   action('detent-view').hidden=!info.detent;
   action('embed-view').hidden=role('embed-result').hidden=!info.embedding;
   if(info.embedding){
    const e=info.embedding;
    role('embed-result').textContent='出幅 '+e.originalProjection.toFixed(2)+' → '+info.projection.toFixed(2)+' mm';
+   if(e.swing)role('embed-result').textContent+=' ／ 背面の逃げ '+e.swing.toFixed(2)+' mm';
    if(!e.depth)role('embed-result').textContent+='（外壁の切り込みなし）';
   }
   if(info.hingeCount>1)role('hinge-spacing').textContent=info.hingeCount+' 個を中心間隔 '+Number(info.hingePitch.toFixed(2))+' mm で等間隔に配置。'+(info.foundation==='side'?'共通の軸でつなぎます。':'');
@@ -507,7 +584,7 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
     hidden.push([object,object.visible]);
     object.visible=false;
    });
-   const info=result.analysis.offsetHinge,key=[info.foundation,info.printAngle,info.bedEnd,info.extensionMode,$('printPose').checked,$('target').value,$('other').value].join(':');
+   const info=result.analysis.offsetHinge,key=[info.foundation,info.printAngle,info.bedEnd,info.extensionMode,info.polygonMount?.mode,info.polygonMount?.selected,$('printPose').checked,$('target').value,$('other').value].join(':');
    const changed=key!==hingePoseKey;
    hingePoseKey=key;
    if(role('hinge-section').checked)showHingeSection(info);
@@ -530,6 +607,7 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
   if(type==='offsetHinge'){
    if(hingeAngle!==null)spec.openAngle=hingeAngle;
    if(spec.embedPercent===0)delete spec.embedPercent;
+   if(spec.polygonMount==='auto')delete spec.polygonMount;
    spec.hingeCount=Number(spec.hingeCount);
    if(spec.hingeCount===1){delete spec.hingeCount;delete spec.hingePitch;}
    if(spec.hingeDetent)spec.detentStep=Number(spec.detentStep);
@@ -545,7 +623,7 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
    if(!spec.lidGuide)delete spec.guideClearance;
    if(!spec.latch)for(const k of ['latchMode','latchArmThickness','latchEngagement','latchGrip','latchReinforce'])delete spec[k];
    if(spec.latchMode!=='symmetric')delete spec.latchWidth;
-   if(!$('embedPercent').validity.valid)throw Error('埋め込み量は 0～50％ を 0.1％ 刻みで指定してください。');
+   if(!$('embedPercent').validity.valid)throw Error('埋め込み量は 0～100％ を 0.1％ 刻みで指定してください。');
    if(!dialog.querySelector('form').checkValidity())throw Error('寸法欄に範囲内の数値を入力してください');
    spec.sides=Number(spec.sides);
    hingeDimensions(spec);return spec;
@@ -677,7 +755,7 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
     }
    }
    const embed=$('embedPercent').valueAsNumber;
-   role('hinge-embed').value=[0,25,50].includes(embed)?String(embed):'custom';
+   role('hinge-embed').value=[0,25,50,75,100].includes(embed)?String(embed):'custom';
    if(feature&&feature.spec.bodyMode===undefined&&feature.spec.bodyWall===undefined&&feature.spec.hingeCount===undefined&&!feature.spec.hingeDetent&&!embed)$('bodyMode').value='keep';
    if(feature&&feature.spec.reinforce===undefined)$('reinforce').checked=false;
    if(feature&&feature.spec.mount===undefined&&feature.analysis?.offsetHinge?.foundation!=='side')$('mount').value='flat';
@@ -773,6 +851,7 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
      if(cached)supports.update(group);
      return;
     }
+    if(e.target===role('polygon-place'))$('azimuth').value=e.target.value;
     if(e.target===role('hinge-embed')){
      if(coverFocus)leaveCoverDetail();
      const input=$('embedPercent');

@@ -5,8 +5,13 @@ import * as R from 'replicad';
 // The clearance tools below never cut the pin, cam, bearing or spring.
 export function hingePocket(s,pos,side,flat,boxes){
  const radial=side?.radius??s.radius;
- const travel=2*radial*s.embedPercent/100;
- const height=pos.height-travel;
+ // Preserve saved 0–50% dimensions exactly. The remaining stroke also
+ // takes up the original running gap so the last preset is truly flush.
+ const outside=side?.flat??(flat?s.halfWidth:s.halfHeight);
+ const originalProjection=pos.height+outside;
+ const travel=s.embedPercent<=50?2*radial*s.embedPercent/100:
+  radial+(originalProjection-radial)*(s.embedPercent-50)/50;
+ const height=s.embedPercent===100?-outside:pos.height-travel;
  const cuts=[];
  const pad=s.gap+.025;
  const cylinder=(r,z1,z2)=>{
@@ -16,6 +21,20 @@ export function hingePocket(s,pos,side,flat,boxes){
  const slot=(x1,x2,depth,z1,z2)=>{
   if(depth>1e-5)cuts.push({x1,x2,depth,z1:z1-pad,z2:z2+pad});
  };
+ // With an inset pivot, the two backs overlap at 180° even beyond
+ // the ends of the bearing. Cut both to just behind the pivot plane
+ // over their shared reach. For intermediate angles the separating
+ // plane turns by half the lid angle. The longer back beyond the tip
+ // is never reached, so leave its outside face intact.
+ const swing=s.gap/2+.025-height;
+ let back;
+ if(swing>1e-5){
+  const axis=flat?.axisX??0;
+  const reach=Math.min(Math.max(axis-boxes[0][0][0],side?side.rail+side.land:0),
+   Math.max(boxes[1][1][0]-axis,side?s.pin+.1+side.land:0))+pad;
+  back={x1:axis-reach,x2:axis+reach,depth:swing,
+   z1:Math.min(...boxes.map(b=>b[0][2]))-1,z2:Math.max(...boxes.map(b=>b[1][2]))+1};
+ }
  if(side){
   const sign=side.reverse?-1:1;
   for(const f of side.stations){
@@ -48,7 +67,7 @@ export function hingePocket(s,pos,side,flat,boxes){
  const wall=s.bodyMode==='container'?s.bodyWall:0;
  if(depth>0&&depth+2*wall>=room-1e-4)
   throw Error('埋め込みで奥の壁まで届きます。埋め込み量または壁厚を小さくしてください。');
- return {travel,height,cuts,depth,percent:s.embedPercent};
+ return {travel,height,cuts,depth,percent:s.embedPercent,originalProjection,back,swing:back?.depth??0};
 }
 
 // Apply the same profile to the two shell blanks. Enlarge its envelope
@@ -56,7 +75,7 @@ export function hingePocket(s,pos,side,flat,boxes){
 // the curved seat, both shoulders and each axial end of the recess.
 export function relievePocket(shape,pocket,hold,wall=0,seam=0){
  if(!pocket)return shape;
- for(const c of pocket.cuts){
+ for(const c of pocket.back?[pocket.back,...pocket.cuts]:pocket.cuts){
   const z0=c.z1-wall,z1=c.z2+wall;
   const tool=hold(c.radius?
    R.makeCylinder(c.radius+wall,z1-z0,[0,pocket.height,z0]):
@@ -71,9 +90,10 @@ export function relievePocket(shape,pocket,hold,wall=0,seam=0){
 // tapered transition to keep the inset contours continuous.
 export function pocketRim(shape,pocket,hold){
  if(!pocket?.depth)return shape;
- const d=pocket.depth;
- const z0=Math.min(...pocket.cuts.map(c=>c.z1));
- const z1=Math.max(...pocket.cuts.map(c=>c.z2));
+ const {depth:d,cuts,back}=pocket;
+ if(back)shape=relievePocket(shape,{cuts:[back]},hold);
+ const z0=Math.min(...cuts.map(c=>c.z1));
+ const z1=Math.max(...cuts.map(c=>c.z2));
  const box=shape.boundingBox;
  const [[x0],[x1]]=box.bounds;box.delete();
  const tool=hold(R.draw([-d,z0]).lineTo([-d,z1]).lineTo([1,z1+d+1])

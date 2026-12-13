@@ -222,8 +222,10 @@ function stationPair(pair,local,s,f,hold,cylinder){
   const y=axial?tube.origin[1]+(f.travel??0):f.seat;
   const part=place(box(x1,x2,y,top,z));
   if(!axial)return part;
-  // Do not fill an existing bore when the input is already a tube.
-  const tool=hold(R.makeCylinder(tube.radius-Math.min(.15,(tube.radius-tube.innerRadius)/2),
+  // Follow the trimmed wall far enough to join it without filling a bore.
+  const seat=tube.radius-(f.swing??0);
+  if(seat<=tube.innerRadius+.01)throw Error('背面の逃げが円筒の中心まで届きます。埋め込み量を小さくしてください。');
+  const tool=hold(R.makeCylinder(seat-Math.min(.15,(seat-tube.innerRadius)/2),
    x2-x1+1,[x1-.5,tube.origin[1],tube.origin[2]],[1,0,0]));
   return hold(part.cut(tool));
  };

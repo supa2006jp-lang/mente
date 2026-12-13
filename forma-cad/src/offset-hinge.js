@@ -4,6 +4,7 @@ import {planarContact} from './part-workshop.js';
 import {cylinderHingeInfo} from './cylinder-hinge.js';
 import {fuseSolids} from './solid-fuse.js';
 import {hingePocket,relievePocket} from './offset-hinge-pocket.js';
+import {polygonMount} from './offset-hinge-polygon.js';
 import {hingeDimensions} from './offset-hinge-section.js';
 import {flatFoundation,offsetFoot,flatKnuckle} from './offset-hinge-foot.js';
 import {sideFoundation,sidePair,sideMinimumLength} from './offset-hinge-side.js';
@@ -82,29 +83,37 @@ function tangency(a,b){
 }
 function interfaceFrame(a,b,s){
  const plane=planarContact(a,b);
- let n,d,offset,tangent;
+ let n,d,offset,tangent,mount;
  if(plane){
   n=vec(plane.normal);offset=plane.offset;
   d=(Math.abs(n.z)>.9999?vec([0,1,0]):up.clone()).projectOnPlane(n).normalize();
-  if(!s.legacyHinge&&s.mount==='flat'&&s.azimuth===0&&plane.outline.length>=5&&plane.outline.length<=12)d=defaultSide(a,n,d);
+  if(s.polygonMount!=='auto'){
+   mount=polygonMount([a,b],plane,n,d,s);
+   d=mount.d;
+  }else if(!s.legacyHinge&&s.mount==='flat'&&s.azimuth===0&&plane.outline.length>=5&&plane.outline.length<=12)d=defaultSide(a,n,d);
  }else{
+  if(s.polygonMount!=='auto')throw Error('円柱の側面には多角形の取付位置を「自動」にしてください。');
   tangent=tangency(a,b);
   if(!tangent)throw Error('接触面がありません。平面同士を合わせるか、円柱の側面を平面または平行な円柱に接してください');
   if(Math.abs(Math.sin(s.azimuth*Math.PI/180))>1e-7)throw Error('円柱の側面に付けるときは取付方向を 0° または 180° にしてください');
   ({n,d,offset}=tangent);
  }
- d.applyAxisAngle(n,s.azimuth*Math.PI/180);
+ if(!mount)d.applyAxisAngle(n,s.azimuth*Math.PI/180);
  const k=n.clone().cross(d).normalize();
  const q=new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(n,d,k));
  let lo,hi,center,plan;
- if(plane){
+ if(mount){
+  plan=mount.points.map(p=>[p.dot(d),p.dot(k)]);
+  const projection=plan.map(p=>p[1]);
+  lo=Math.min(...projection);hi=Math.max(...projection);center=mount.anchor.dot(k);
+ }else if(plane){
   const u=vec(plane.u).dot(k),v=vec(plane.v).dot(k);
   const projection=plane.outline.map(([x,y])=>x*u+y*v);
   const du=vec(plane.u).dot(d),dv=vec(plane.v).dot(d);
   plan=plane.outline.map(([x,y],i)=>[x*du+y*dv,projection[i]]);
   lo=Math.min(...projection);hi=Math.max(...projection);center=(lo+hi)/2;
  }else center=tangent.point.dot(k);
- return {n,d,k,q,offset,lo,hi,center:center+s.position,radii:tangent?.radii,plan};
+ return {n,d,k,q,offset,lo,hi,center:center+s.position,radii:tangent?.radii,plan,polygon:mount?.info};
 }
 
 // Partition only the hardware. The opening, lid, guide and latch still
@@ -201,7 +210,7 @@ function knuckle(body,box,sign,start,end,s,pos){
  // its own body, so each complete section is supported from below.
  const point=([x,y])=>[-sign*x,height+y];
  const last=s.points.at(-1);
- if(s.halfWidth-back>height+last[1]+eps)throw Error('オフセットを増やして根元の傾斜を確保してください');
+ if(s.halfWidth-back>height+(pos.pocket?pos.recess:0)+last[1]+eps)throw Error('オフセットを増やして根元の傾斜を確保してください');
  let path=R.draw([sign*back,foot]).lineTo([sign*front,foot]).lineTo([sign*front,-pos.recess]).lineTo(point(s.points[0]));
  if(s.arc)path=path.threePointsArcTo(point(last),point([0,s.flat]));
  else for(const v of s.points.slice(1))path=path.lineTo(point(v));
@@ -275,7 +284,7 @@ export function makeOffsetHinge(bodies,p,onProgress){
    const pocket=hingePocket(s,pos,side,flat,localBoxes);
    pos.pocket=pocket;
    pos.height=pocket.height;
-   if(side)side.travel=pocket.travel;
+   if(side){side.travel=pocket.travel;side.swing=pocket.swing;}
    else if(!flat)pos.recess=pocket.depth;
    for(const shape of local){
     const tube=cylinder(shape);
@@ -376,8 +385,9 @@ export function makeOffsetHinge(bodies,p,onProgress){
    retention:side?s.retention:null,overlap:side?s.overlap:null,reinforced:!!(s.reinforce&&(side||flat)),latch,
    totalLength:side?.length??pos.span,
    hingeCount:s.hingeCount,hingePitch:pos.pitch,hingeCentres:pos.centres,
+   ...(frame.polygon?{polygonMount:frame.polygon}:{}),
    ...(pos.pocket?{embedding:{percent:pos.pocket.percent,travel:pos.pocket.travel,depth:pos.pocket.depth,
-    originalProjection:pos.height+pos.pocket.travel+(side?.flat??s.halfWidth)}}:{}),
+    originalProjection:pos.pocket.originalProjection,...(pos.pocket.swing>0?{swing:pos.pocket.swing}:{})}}:{}),
    ...(s.hingeCount>1||pos.pocket?{sectionPoint:vec([axisX,pos.height,sectionZ]).applyQuaternion(pose).add(base).toArray()}:{}),
    ...(side?.detent?{detent:{step:s.detentStep,strength:s.detentStrength,depth:s.detentDepth,
     angles:Array.from({length:180/s.detentStep+1},(_,i)=>i*s.detentStep),radius:side.detent.radius,
