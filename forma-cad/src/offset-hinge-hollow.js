@@ -1,4 +1,5 @@
 import * as R from 'replicad';
+import {pocketRim,relievePocket} from './offset-hinge-pocket.js';
 import {offsetSolid} from './enclose.js';
 import {fuseSolids} from './solid-fuse.js';
 import {snapLidTools} from './snap-lid.js';
@@ -18,7 +19,7 @@ function singleCavity(shape,hold){
 // the specified wall. Protect the ceiling there with a single symmetric ramp.
 // No partition or flange runs around the split inside the storage space.
 function protectCeiling(core,s,pos,hold){
- if(!pos.recess)return core;
+ if(!pos.recess||pos.pocket)return core;
  const half=pos.length/2+s.gap+.05+s.bodyWall;
  const limit=pos.recess+Math.SQRT2*s.bodyWall;
  const wedge=hold(R.draw([-limit-.2,.2]).lineTo([0,-limit]).lineTo([limit+.2,.2])
@@ -56,7 +57,8 @@ function coveredHingeBodies(local,pair,s,pos,side,axisX,hold,checkSolid){
  const upright=(part,dx)=>hold(part.clone().translate([dx,0,0]).rotate(-90,[0,0,0],[0,1,0]));
  const tool=part=>hold(part.clone().rotate(90,[0,0,0],[0,1,0]));
  const p=coverSettings(s);
- const t=snapLidTools(upright(local[0],0),upright(local[1],-s.gap),p,hold,s.gap);
+ const rim=local.map(shape=>pocketRim(shape,pos.pocket,hold));
+ const t=snapLidTools(upright(rim[0],0),upright(rim[1],-s.gap),p,hold,s.gap);
  const [low,high]=t.info.bounds;
  // A flat print can put the hinge axis far below the mouth of a shallow
  // lid. At the point the tip crosses the mouth, compare the swept radii.
@@ -106,12 +108,14 @@ export function hollowHingeBodies(local,pair,s,pos,hold,checkSolid,side,axisX=0)
   const outer=singleCavity(joined,hold);
   const copy=hold(R.deserializeShape(joined.serialize()).asShape3D());
   core=protectCeiling(hold(offsetSolid(copy,-s.bodyWall,false)),s,pos,hold);
+  core=relievePocket(core,pos.pocket,hold,s.bodyWall,s.gap/2);
   const inner=singleCavity(core,hold);
   const distance=R.measureDistanceBetween(outer,inner);
   volume=R.measureVolume(core);
   if(!Number.isFinite(distance)||distance<s.bodyWall-tol||!Number.isFinite(volume)||volume>=R.measureVolume(joined)-tol)throw Error(fail);
  }catch(error){
   if(error instanceof WebAssembly.RuntimeError)throw error;
+  if(pos.pocket)throw Error('埋め込み部の壁厚を残して収納部を作れません。埋め込み量か壁厚を小さくしてください。');
   throw Error(fail);
  }
  let capacity=0;
@@ -127,6 +131,19 @@ export function hollowHingeBodies(local,pair,s,pos,hold,checkSolid,side,axisX=0)
   capacity+=removed;
   return result;
  });
- if(Math.abs(capacity-volume)>Math.max(tol,volume*1e-7))throw Error(fail);
+ const tolerance=Math.max(tol,volume*1e-7);
+ if(Math.abs(capacity-volume)>tolerance){
+  if(!pos.pocket)throw Error(fail);
+  // Intersecting cylindrical faces can give different numerical volumes
+  // after the seam splits them. Check the actual missing solid instead
+  // of accepting a larger volume tolerance for a potentially open wall.
+  let missing=core;
+  for(const [i,assembly] of pair.entries()){
+   const aligned=hold(assembly.clone().translate([-shift(i),0,0]));
+   missing=hold(missing.cut(aligned));
+  }
+  if(!(Math.abs(R.measureVolume(missing))<=tolerance))throw Error(fail);
+  capacity=volume;
+ }
  return {shapes,capacity};
 }

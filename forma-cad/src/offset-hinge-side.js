@@ -173,8 +173,8 @@ function springSeat(s,f,link,right,place,hold){
  return hold(fuseSolids([relieved,place(arm),place(button)]));
 }
 
-export function sidePair(local,s,side,hold,cylinder){
- let pair=local;
+export function sidePair(local,s,side,hold,cylinder,parents=local){
+ let pair=parents;
  for(const [i,station] of side.stations.entries()){
   const f={...side,...station};
   pair=stationPair(pair,local,s,f,hold,cylinder);
@@ -184,7 +184,7 @@ export function sidePair(local,s,side,hold,cylinder){
    const prev=side.stations[i-1];
    const z=prev.shift+prev.end-.35;
    const shaft=hold(R.makeCylinder(s.pin,station.shift+station.start-z+.35,
-    [0,f.height,f.reverse?-z:z],[0,0,f.reverse?-1:1]));
+    [0,f.height-(f.travel??0),f.reverse?-z:z],[0,0,f.reverse?-1:1]));
    pair[0]=hold(fuseSolids([pair[0],shaft]));
   }
  }
@@ -213,13 +213,13 @@ function stationPair(pair,local,s,f,hold,cylinder){
    .lineTo([inner,y2]).close().sketchOnPlane('XY',start).extrude(z2-start));
  };
  const place=shape=>{
-  if(f.shift)shape=hold(shape.clone().translate([0,0,f.shift]));
+  if(f.shift||f.travel)shape=hold(shape.clone().translate([0,-(f.travel??0),f.shift]));
   return f.reverse?hold(shape.clone().mirror('XY')):shape;
  };
  const web=(i,x1,x2,top,z)=>{
   const tube=cylinder(local[i]);
   const axial=tube&&Math.abs(tube.axis[0])>1-1e-8;
-  const y=axial?tube.origin[1]:f.seat;
+  const y=axial?tube.origin[1]+(f.travel??0):f.seat;
   const part=place(box(x1,x2,y,top,z));
   if(!axial)return part;
   // Do not fill an existing bore when the input is already a tube.

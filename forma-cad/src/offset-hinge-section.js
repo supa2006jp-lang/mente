@@ -4,7 +4,7 @@ import {coverDefaults} from './snap-lid-fields.js';
 // and Z runs along the hinge. Dimensions in mm include the surface gap.
 export const hingeDefaults={
  profile:'round',sides:6,pinDiameter:2.6,wall:1.2,clearance:.35,axialClearance:.30,
- length:0,offset:0,position:0,azimuth:0,printPose:true,recess:true,
+ length:0,offset:0,position:0,azimuth:0,printPose:true,recess:true,embedPercent:0,
  hingeCount:1,hingePitch:0,hingeDetent:false,detentStep:45,detentStrength:'standard',
  bodyMode:'container',bodyWall:2,mount:'side',bedEnd:'nearest',extensionMode:'single',
  cover:false,...coverDefaults,
@@ -58,7 +58,7 @@ export function hingeDimensions(input){
  for(const [key,label,min,max] of [
   ['pinDiameter','軸の根元径',2.2,12],['wall','肉厚',.9,6],['clearance','すき間',.2,.65],
   ['axialClearance','軸方向の片側すき間',.2,.65],
-  ['length','ヒンジの長さ',0,250],['offset','追加オフセット',0,15],
+  ['embedPercent','ヒンジの埋め込み量（％）',0,50],['length','ヒンジの長さ',0,250],['offset','追加オフセット',0,15],
   ['position','軸方向の移動',-10000,10000],['azimuth','取付方向',-360,360]
  ])if(!Number.isFinite(s[key])||s[key]<min||s[key]>max)throw Error(label+'は '+min+'〜'+max+' の範囲で指定してください');
  if(!['round','polygon'].includes(s.profile)||![4,6,8,10,12].includes(s.sides)||typeof s.printPose!=='boolean'||typeof s.recess!=='boolean')throw Error('断面・辺数と印刷向きを確認してください');

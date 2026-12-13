@@ -438,6 +438,58 @@ try{
   await role('detent-before').getByText('60°').click();
   await closeBy('apply');assert.equal((await save()).features.at(-1).spec.openAngle,60);
  }
+ // Recess the original barrel without shrinking it or opening the wall.
+ {
+  page.setDefaultTimeout(140000);
+  const outline=[[-40,0],[-20,-32],[20,-32],[40,0],[20,32],[-20,32]];
+  const features=[0,52].map((z,i)=>({...defaults,id:i?'lid':'case',name:i?'ふた':'本体',kind:'extrusion',
+   profile:'region',depth:i?14:52,z,region:{plane:'XY',offset:z,outer:outline,holes:[]}}));
+  await load({format:'forma-cad',version:1,features});
+  await page.locator('[data-task-mode=assembly]').click();
+  await page.locator('[data-task-command=offsetHinge-tool]').click();
+  const preset=dialog.locator('[data-role=hinge-embed]');
+  const old=await ready();
+  assert.equal(await preset.inputValue(),'0');assert.equal(old.embedding,undefined);
+  assert.ok(await action('embed-view').isHidden());
+  await page.screenshot({path:out+'/outside.png'});
+  await preset.selectOption('25');
+  const partial=await ready();
+  assert.equal(partial.embedding.percent,25);assert.ok(partial.capacity<old.capacity);
+  assert.ok(Math.abs(old.projection-partial.projection-old.outerDiameter*.25)<1e-5);
+  await preset.selectOption('50');
+  const half=await ready();assert.equal(half.pinDiameter,old.pinDiameter);assert.equal(half.outerDiameter,old.outerDiameter);
+  assert.ok(half.capacity<partial.capacity);
+  assert.ok(Math.abs(old.projection-half.projection-old.outerDiameter*.50)<1e-5);
+  assert.ok(half.onBed&&half.poseGap>.2);
+  await page.waitForTimeout(300);
+  await page.screenshot({path:out+'/embedded.png'});
+  await action('embed-view').click();
+  assert.ok(await dialog.locator('[data-role=hinge-section]').isChecked());
+  await page.waitForTimeout(350);await page.screenshot({path:out+'/section.png'});
+  await action('embed-view').click();
+  assert.ok(!await dialog.locator('[data-role=hinge-section]').isChecked());
+  await action('hinge-flat').click();await action('hinge-result').click();
+  await closeBy('apply');
+  const doc=await save(),feature=doc.features.at(-1);
+  assert.equal(feature.spec.embedPercent,50);
+  await exportPair('recessed',feature);
+  console.log('recess (mm)',old.projection,partial.projection,half.projection);
+  await load(doc);await page.locator('[data-history-feature="'+feature.id+'"] .row-label').click();
+  assert.equal((await ready()).embedding.percent,50);
+  assert.equal(await preset.inputValue(),'50');
+  await preset.selectOption('custom');
+  await key('embedPercent').fill('55');
+  await dialog.locator('[data-role=error]').getByText(/埋め込み量/).waitFor();
+  assert.ok(await action('apply').isDisabled());
+  await key('embedPercent').fill('37.5');
+  const custom=await ready();assert.equal(custom.embedding.percent,37.5);
+  assert.ok(custom.projection>half.projection&&custom.projection<partial.projection);
+  await preset.selectOption('0');
+  const restored=await ready();
+  assert.equal(restored.projection,old.projection);
+  assert.ok(Math.abs(restored.capacity-old.capacity)<.001);
+  await closeBy('cancel');
+ }
  assert.deepEqual(errors,[]);console.log('offset hinge browser OK',url);
 }catch(error){
  await page.screenshot({path:out+'/failure.png'});console.error(errors,await dialog.locator('[data-role=error]').textContent().catch(()=>''));throw error;

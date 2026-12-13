@@ -158,6 +158,17 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
     ${field('clearance','回転すき間 (mm)',s.clearance,.2,.65)}
     ${field('axialClearance','軸の遊び・片側 (mm)',s.axialClearance,.2,.65)}
    </div>
+   <div class="workshop-fields">
+    <label>ヒンジの埋め込み<select data-role="hinge-embed">
+     <option value="0">0％（従来）</option><option value="25">25％</option><option value="50">50％</option><option value="custom">数値指定</option>
+    </select></label>
+    ${field('embedPercent','埋め込み量（％）',s.embedPercent,0,50,.1)}
+   </div>
+   <div class="hinge-pair">
+    <button type="button" data-action="embed-view" hidden>埋め込み断面</button>
+    <small data-role="embed-result" hidden></small>
+   </div>
+   <small data-role="embed-help" hidden></small>
    <div class="hinge-pair">${check('recess','薄型にする',s.recess)}${check('reinforce','根元補強（丸みと傾斜）')}</div>
    <div class="workshop-fields">
     <label>ヒンジの延長<select data-key="mount">
@@ -299,6 +310,12 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
   if(size==='large')$('reinforce').checked=true;
  }
  function syncHingeFields(){
+  const custom=role('hinge-embed').value==='custom';
+  $('embedPercent').parentElement.hidden=$('embedPercent').disabled=!custom;
+  role('embed-help').hidden=!custom&&!$('embedPercent').valueAsNumber;
+  role('embed-help').textContent='外径の0～50％だけ軸を内側へ移動します。'+
+   ($('bodyMode').value==='keep'?'元の壁に逃げを切ります。薄い壁は断面を確認してください。':'壁厚を残すため、収納部が部分的に狭くなります。');
+  action('embed-view').hidden=role('embed-result').hidden=true;
   const multiple=Number($('hingeCount').value)>1,click=$('hingeDetent').checked;
   $('hingePitch').parentElement.hidden=$('hingePitch').disabled=role('hinge-spacing').hidden=!multiple;
   role('hinge-spacing').textContent='同じ軸上に等間隔で配置します。軸方向の移動でまとめて移動できます。';
@@ -363,6 +380,12 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
  function showPrintCheck(info){
   const report=info.printCheck,panel=role('print-check');
   action('detent-view').hidden=!info.detent;
+  action('embed-view').hidden=role('embed-result').hidden=!info.embedding;
+  if(info.embedding){
+   const e=info.embedding;
+   role('embed-result').textContent='出幅 '+e.originalProjection.toFixed(2)+' → '+info.projection.toFixed(2)+' mm';
+   if(!e.depth)role('embed-result').textContent+='（外壁の切り込みなし）';
+  }
   if(info.hingeCount>1)role('hinge-spacing').textContent=info.hingeCount+' 個を中心間隔 '+Number(info.hingePitch.toFixed(2))+' mm で等間隔に配置。'+(info.foundation==='side'?'共通の軸でつなぎます。':'');
   action('cover-view').hidden=!info.cover;
   role('cover-size').textContent=info.cover?` 差し込み部の肉厚 ${+info.cover.neckWall.toFixed(2)} mm、山の掛かり ${+info.cover.retention.toFixed(2)} mm。`+
@@ -417,7 +440,8 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
   // The axial cut follows the lid. For the guide, cut across the wall
   // in the closed pose, accounting for a stored nonzero opening angle.
   const detail=coverFocus?.guide;
-  const centre=coverFocus?.detent?info.detent.centre:detail?.section??info.cover?.point??info.sectionPoint??info.pivot;
+  const centre=coverFocus?.bearing==='detent'?info.detent.centre:coverFocus?.bearing==='embedding'?info.sectionPoint:
+   detail?.section??info.cover?.point??info.sectionPoint??info.pivot;
   const axis=new THREE.Vector3(...(detail?.normal??info.axis)),pivot=new THREE.Vector3(...centre);
   if(axis.dot(camera.getWorldDirection(new THREE.Vector3()))<0)axis.negate();
   for(const [i,mesh] of group.children.entries()){
@@ -443,6 +467,7 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
   action('cover-view').textContent='はめ合い断面';
   action('guide-view').textContent='位置決め断面';
   action('detent-view').textContent='ばねの断面';
+  action('embed-view').textContent='埋め込み断面';
   coverFocus=null;
   if(cached&&group){
    render(cached.result);fitWorkshop();
@@ -504,6 +529,7 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
   }
   if(type==='offsetHinge'){
    if(hingeAngle!==null)spec.openAngle=hingeAngle;
+   if(spec.embedPercent===0)delete spec.embedPercent;
    spec.hingeCount=Number(spec.hingeCount);
    if(spec.hingeCount===1){delete spec.hingeCount;delete spec.hingePitch;}
    if(spec.hingeDetent)spec.detentStep=Number(spec.detentStep);
@@ -519,6 +545,7 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
    if(!spec.lidGuide)delete spec.guideClearance;
    if(!spec.latch)for(const k of ['latchMode','latchArmThickness','latchEngagement','latchGrip','latchReinforce'])delete spec[k];
    if(spec.latchMode!=='symmetric')delete spec.latchWidth;
+   if(!$('embedPercent').validity.valid)throw Error('埋め込み量は 0～50％ を 0.1％ 刻みで指定してください。');
    if(!dialog.querySelector('form').checkValidity())throw Error('寸法欄に範囲内の数値を入力してください');
    spec.sides=Number(spec.sides);
    hingeDimensions(spec);return spec;
@@ -543,7 +570,8 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
    const diagnostic=row&&!row.error?'\n接地 '+Number(row.bed.toFixed(1))+' mm²　浮き '+row.floating+'　ブリッジ '+mm(row.bridge):'';
    const warning=h.poseGap<h.minGap-.002?'\nこの角度では最小すき間が '+mm(h.poseGap)+' になります。':'';
    const play=h.axialClearance==null?'':'\n軸方向の遊び　片側 '+mm(h.axialClearance)+'　左右合計 '+mm(2*h.axialClearance);
-   const text=(h.hingeCount>1?h.hingeCount+' 個　中心間隔 '+mm(h.hingePitch)+'\n':'')+
+   const text=(h.embedding?'埋め込み '+h.embedding.percent+'％　軸の移動 '+mm(h.embedding.travel)+'\n':'')+
+    (h.hingeCount>1?h.hingeCount+' 個　中心間隔 '+mm(h.hingePitch)+'\n':'')+
     (h.detent?'両方向クリック　'+h.detent.step+'° ごと　ばねの押し込み '+mm(h.detent.depth)+'\n':'')+
     '軸径 '+mm(h.pinDiameter)+'　軸受け外径 '+mm(h.outerDiameter)+'　長さ '+mm(h.length)+'\n本体からの出幅 '+mm(h.projection)+'　回転すき間 '+mm(h.clearance)+play+diagnostic+warning;
    const pose='ふたを '+h.printAngle+'° で作成します。'+(!$('printPose').checked?'本体の向きは元のままです。':h.onBed?'両部品が印刷面に接します。':'印刷面に接しない部品があります。印刷時は角度を自動に戻してください。');
@@ -648,23 +676,33 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
       $('latchEngagement').value=Math.min(3,Number(prior.overlap.toFixed(2)));
     }
    }
-   if(feature&&feature.spec.bodyMode===undefined&&feature.spec.bodyWall===undefined&&feature.spec.hingeCount===undefined&&!feature.spec.hingeDetent)$('bodyMode').value='keep';
+   const embed=$('embedPercent').valueAsNumber;
+   role('hinge-embed').value=[0,25,50].includes(embed)?String(embed):'custom';
+   if(feature&&feature.spec.bodyMode===undefined&&feature.spec.bodyWall===undefined&&feature.spec.hingeCount===undefined&&!feature.spec.hingeDetent&&!embed)$('bodyMode').value='keep';
    if(feature&&feature.spec.reinforce===undefined)$('reinforce').checked=false;
    if(feature&&feature.spec.mount===undefined&&feature.analysis?.offsetHinge?.foundation!=='side')$('mount').value='flat';
    coverFocus=null;
-   action('detent-view').onclick=()=>{
-    if(coverFocus?.detent)return leaveCoverDetail();
+   const focusBearing=(name,label)=>{
+    if(coverFocus?.bearing===name)return leaveCoverDetail();
     leaveCoverDetail();
     const h=cached?.result.analysis.offsetHinge;
-    if(!h?.detent)return;
-    coverFocus={detent:true,position:camera.position.clone(),quaternion:camera.quaternion.clone(),section:role('hinge-section').checked};
-    role('hinge-section').checked=true;action('detent-view').textContent='全体に戻る';
-    const point=new THREE.Vector3(...h.detent.centre),axis=new THREE.Vector3(...h.axis);
-    camera.position.copy(point).addScaledVector(axis,h.bedEnd==='positive'?150:-150);
+    if(!h?.[name])return;
+    coverFocus={bearing:name,position:camera.position.clone(),quaternion:camera.quaternion.clone(),section:role('hinge-section').checked};
+    role('hinge-section').checked=true;action(label).textContent='全体に戻る';
+    const click=name==='detent';
+    const point=new THREE.Vector3(...(click?h.detent.centre:h.sectionPoint)),axis=new THREE.Vector3(...h.axis);
+    const distance=click&&h.bedEnd==='positive'?150:-150;
+    camera.position.copy(point).addScaledVector(axis,distance);
+    // Avoid looking exactly along the up vector on a side print.
+    if(!click&&Math.abs(axis.z)>.99999)camera.position.x-=.015;
     camera.lookAt(point);
     render(cached.result);
-    fitWorkshop(new THREE.Box3().setFromCenterAndSize(point,new THREE.Vector3().setScalar(h.outerDiameter*1.3)));
+    if((cached.spec.openAngle??null)!==hingeAngle)role('print-check').hidden=true;
+    const span=click?h.outerDiameter*1.3:h.outerDiameter*1.85+(h.bodyWall??0)*2;
+    fitWorkshop(new THREE.Box3().setFromCenterAndSize(point,new THREE.Vector3().setScalar(span)));
    };
+   action('detent-view').onclick=()=>focusBearing('detent','detent-view');
+   action('embed-view').onclick=()=>focusBearing('embedding','embed-view');
    action('guide-view').onclick=()=>{
     if(coverFocus?.guide)return leaveCoverDetail();
     leaveCoverDetail();
@@ -681,7 +719,7 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
     fitWorkshop(new THREE.Box3().setFromCenterAndSize(point,new THREE.Vector3(12,12,12)));
    };
    action('cover-view').onclick=()=>{
-    if(coverFocus&&!coverFocus.guide&&!coverFocus.detent)return leaveCoverDetail();
+    if(coverFocus&&!coverFocus.guide&&!coverFocus.bearing)return leaveCoverDetail();
     leaveCoverDetail();
     const h=cached?.result.analysis.offsetHinge;
     if(!h?.cover)return;
@@ -734,6 +772,15 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
      role('support-legend').hidden=!e.target.checked;
      if(cached)supports.update(group);
      return;
+    }
+    if(e.target===role('hinge-embed')){
+     if(coverFocus)leaveCoverDetail();
+     const input=$('embedPercent');
+     if(e.target.value==='custom'){
+      input.parentElement.hidden=input.disabled=role('embed-help').hidden=false;
+      input.focus();input.select();return;
+     }
+     input.value=e.target.value;
     }
     if(e.target===role('hinge-size'))setHingeSize(e.target.value);
     if(e.target===role('latch-fit')){

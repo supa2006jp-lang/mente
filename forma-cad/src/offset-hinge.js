@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import {planarContact} from './part-workshop.js';
 import {cylinderHingeInfo} from './cylinder-hinge.js';
 import {fuseSolids} from './solid-fuse.js';
+import {hingePocket,relievePocket} from './offset-hinge-pocket.js';
 import {hingeDimensions} from './offset-hinge-section.js';
 import {flatFoundation,offsetFoot,flatKnuckle} from './offset-hinge-foot.js';
 import {sideFoundation,sidePair,sideMinimumLength} from './offset-hinge-side.js';
@@ -204,7 +205,7 @@ function knuckle(body,box,sign,start,end,s,pos){
  let path=R.draw([sign*back,foot]).lineTo([sign*front,foot]).lineTo([sign*front,-pos.recess]).lineTo(point(s.points[0]));
  if(s.arc)path=path.threePointsArcTo(point(last),point([0,s.flat]));
  else for(const v of s.points.slice(1))path=path.lineTo(point(v));
- return path.lineTo([sign*back,0]).close().sketchOnPlane('XY',start).extrude(end-start);
+ return path.lineTo([sign*back,pos.pocket?-pos.recess:0]).close().sketchOnPlane('XY',start).extrude(end-start);
 }
 function cone(z,dir,r,tip,height,axisX){
  const stop=z+dir*(r-tip);
@@ -214,12 +215,13 @@ function cone(z,dir,r,tip,height,axisX){
 function buildPair(a,b,s,pos,hold,flat){
  const {middle,length,height}=pos,axisX=flat?.axisX??0;
  const outer=[a],inner=[b];
+ const seat=shape=>hold(flat&&pos.pocket?shape.translate([0,-pos.pocket.travel,0]):shape);
  if(flat){
-  outer.push(hold(offsetFoot(flat,0,s.roundEdges)));
-  inner.push(hold(offsetFoot(flat,1,s.roundEdges)));
+  outer.push(seat(offsetFoot(flat,0,s.roundEdges)));
+  inner.push(seat(offsetFoot(flat,1,s.roundEdges)));
  }
  const boxes=[a,b].map(bounds);
- const leaf=(i,from,to)=>hold(flat?flatKnuckle(s,flat,i,from,to):knuckle(i?b:a,boxes[i],i?1:-1,from,to,s,pos));
+ const leaf=(i,from,to)=>seat(flat?flatKnuckle(s,flat,i,from,to):knuckle(i?b:a,boxes[i],i?1:-1,from,to,s,pos));
  for(const z of pos.centres){
   let middlePart=leaf(1,z-middle/2,z+middle/2);
   for(const sign of [-1,1]){
@@ -267,9 +269,23 @@ export function makeOffsetHinge(bodies,p,onProgress){
   // Never notch the roof of a new container. Even a small inward bevel
   // guard would start printing in air inside the common storage space.
   const room=s.bodyMode==='keep'||legacy&&Math.min(...boxes.map(b=>b[1][1]-b[0][1]))>(1+Math.SQRT2)*s.bodyWall+pos.height-s.radius-s.gap;
-  const parents=s.hingeCount===1&&!side&&!flat&&s.recess&&!frame.radii&&room?lowerAxis(local,s,pos,hold):local;
+  let parents=s.hingeCount===1&&!side&&!flat&&s.recess&&!frame.radii&&room?lowerAxis(local,s,pos,hold):local;
+  if(s.embedPercent>0){
+   onProgress?.({stage:'ヒンジの回転範囲に合わせて本体とふたに逃げを作っています'});
+   const pocket=hingePocket(s,pos,side,flat,localBoxes);
+   pos.pocket=pocket;
+   pos.height=pocket.height;
+   if(side)side.travel=pocket.travel;
+   else if(!flat)pos.recess=pocket.depth;
+   for(const shape of local){
+    const tube=cylinder(shape);
+    if(tube?.innerRadius&&Math.abs(tube.axis[0])>.99999&&tube.radius-tube.innerRadius<=pocket.depth+.05)
+     throw Error('埋め込みで円筒の内側まで貫通します。埋め込み量を小さくしてください。');
+   }
+   parents=local.map(shape=>relievePocket(shape,pocket,hold));
+  }
   onProgress?.({stage:'軸と軸受けを各ボディに一体化しています'});
-  let pair=side?sidePair(local,s,side,hold,cylinder):buildPair(...parents,s,pos,hold,flat);
+  let pair=side?sidePair(local,s,side,hold,cylinder,parents):buildPair(...parents,s,pos,hold,flat);
   let latch=null;
   if(s.latch){
    onProgress?.({stage:'反対側の外壁にロック爪と受けを作っています'});
@@ -343,6 +359,15 @@ export function makeOffsetHinge(bodies,p,onProgress){
    const opened=printAngle===180?parts[1]:hold(parts[1].clone().rotate(180-printAngle,pivot.toArray(),axis.toArray()));
    if(R.measureDistanceBetween(parts[0],opened)<minGap-.002)throw Error('開いたときの根元のすき間が不足します。ヒンジの肉厚を調整してください。');
   }
+  // Choose a real sleeve section close to the wall centre. A cut at
+  // the bed end may miss the wall completely on a polygon or a cylinder.
+  let sectionZ=pos.centres[0];
+  if(side){
+   const f=side.stations[pos.pocket?Math.floor((side.stations.length-1)/2):0];
+   const inner=f.bottom+f.catchWidth+.5;
+   const upper=side.symmetric?Math.min(-1,f.start*.60):f.stop-1;
+   sectionZ=sense*(f.shift+(pos.pocket?Math.max(inner,Math.min(-f.shift,upper)):inner));
+  }
   const info={axis:axis.toArray(),pivot:pivot.toArray(),buildDirection:lift.toArray(),aligned:lift.z>.99999&&(!s.printPose||onBed),
    autoAngle,onBed,poseGap,minGap:closedGap,roundEdges:s.roundEdges,...(guide?{guide}:{}),axialClearance:s.legacyHingeFit?null:s.axial,
    foundation:side?'side':flat?'outline':legacy?'legacy':'upright',printAngle,axisShift:axisX,
@@ -351,8 +376,9 @@ export function makeOffsetHinge(bodies,p,onProgress){
    retention:side?s.retention:null,overlap:side?s.overlap:null,reinforced:!!(s.reinforce&&(side||flat)),latch,
    totalLength:side?.length??pos.span,
    hingeCount:s.hingeCount,hingePitch:pos.pitch,hingeCentres:pos.centres,
-   ...(s.hingeCount>1?{sectionPoint:vec([axisX,pos.height,side?
-    sense*(side.stations[0].shift+side.stations[0].bottom+side.stations[0].catchWidth+.5):pos.centres[0]]).applyQuaternion(pose).add(base).toArray()}:{}),
+   ...(pos.pocket?{embedding:{percent:pos.pocket.percent,travel:pos.pocket.travel,depth:pos.pocket.depth,
+    originalProjection:pos.height+pos.pocket.travel+(side?.flat??s.halfWidth)}}:{}),
+   ...(s.hingeCount>1||pos.pocket?{sectionPoint:vec([axisX,pos.height,sectionZ]).applyQuaternion(pose).add(base).toArray()}:{}),
    ...(side?.detent?{detent:{step:s.detentStep,strength:s.detentStrength,depth:s.detentDepth,
     angles:Array.from({length:180/s.detentStep+1},(_,i)=>i*s.detentStep),radius:side.detent.radius,
     centre:vec([0,pos.height,(side.start+side.detent.band/2)*sense]).applyQuaternion(pose).add(base).toArray()}}:{}),
