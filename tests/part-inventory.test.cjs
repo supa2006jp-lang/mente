@@ -31,6 +31,39 @@ function ledger(data = {}) {
     return store;
 }
 
+test('part orders: the optional orderer is a current core employee of the ordering department', async () => {
+    const s = ledger({
+        shiftNotebookGroupPresets: [{ members: [' 佐藤 ', '山田', '鈴木', '退職', '非表示'] }, { members: ['佐藤', '田中'] }],
+        shiftNotebookMemberOrder: ['鈴木', '田中', '山田', '佐藤'],
+        shiftNotebookMemberTypes: { 佐藤: 'core', 鈴木: 'support' },
+        archivedWorkers: ['非表示'], deletedWorkers: ['退職'], workerCandidates: ['作業者のみ']
+    });
+    s.data.deptData.b = { shiftNotebookGroupPresets: [{ members: ['別部署'] }] };
+    assert.deepEqual(Array.from(s.getPartOrdererNames()), ['田中', '山田', '佐藤']);
+    const place = { ...base, action: 'place', departmentId: 'a', quantity: 5, date: today, supplier: '', contactId: '' };
+    const before = s.snapshot();
+    for (const orderedBy of ['鈴木', '退職', '非表示', '別部署', '作業者のみ', ['田中'], ' ']) {
+        await assert.rejects(s.savePartOrder({ ...place, orderedBy }), /発注者/);
+        assert.equal(s.snapshot(), before);
+    }
+    await assert.rejects(s.savePartOrder({ ...place, departmentId: 'b', orderedBy: '別部署' }), /部署/);
+    s.activeData.shiftNotebookMemberTypes.田中 = 'support';
+    await assert.rejects(s.savePartOrder({ ...place, orderedBy: '田中' }), /発注者/);
+    const id = await s.savePartOrder({ ...place, orderedBy: '佐藤' });
+    assert.equal(s.activeData.partOrders[0].orderedBy, '佐藤');
+    assert.equal(s.activeData.partsMaster[0].stock, 10);
+    s.activeData.shiftNotebookGroupPresets = [];
+    const change = { ...place, orderId: id, expectedQuantity: 5, expectedReceived: 0, orderedBy: '別部署' };
+    await s.savePartOrder({ ...change, action: 'reschedule', expectedDueDate: '', dueDate: today });
+    await s.savePartOrder({ ...change, action: 'receive', quantity: 2 });
+    await s.savePartOrder({ ...change, action: 'cancel', expectedReceived: 2 });
+    await s.savePartOrder(place);
+    const restored = JSON.parse(s.snapshot());
+    Store.normalizePartOrders(restored, true);
+    assert.deepEqual(restored.partOrders.map(o => [o.orderedBy, o.received]), [['佐藤', 2], ['', 0]]);
+    assert.equal(restored.partsMaster[0].stock, 12);
+});
+
 test('inventory: blanks are not zero, malformed quantities are rejected, Japanese entry and exact decimal arithmetic work', async () => {
     const s = ledger(), before = s.snapshot();
     for (const value of ['', ' ', null, -1, '1,0', '3個', true, 'Infinity', '1e999', '9999999999999999', NaN]) {

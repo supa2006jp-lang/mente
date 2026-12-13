@@ -642,9 +642,11 @@
         const hasFax = groups.some(g => g.rows.some(r => r.fax));
         const hasEmail = groups.some(g => g.rows.some(r => r.email));
         const hasMobile = groups.some(g => g.rows.some(r => r.mobile));
+        const hasOrderer = groups.some(g => g.rows.some(r => r.orders?.some(order => order.orderedBy)));
         if (hasEmail) { headers.push('メール'); widths.push(32); }
         if (hasMobile) { headers.push('携帯電話'); widths.push(22); }
         if (hasFax) { headers.push('FAX'); widths.push(22); }
+        if (hasOrderer) { headers.push('発注者'); widths.push(20); }
         const rows = [headers], counted = new Set();
         for (const { supplier, rows: items } of groups) {
             for (const item of items) {
@@ -668,6 +670,7 @@
                     if (hasEmail) cells.push(item.email);
                     if (hasMobile) cells.push(item.mobile);
                     if (hasFax) cells.push(item.fax);
+                    if (hasOrderer) cells.push(order?.orderedBy || '');
                     rows.push(cells);
                 }
             }

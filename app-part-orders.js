@@ -20,6 +20,20 @@
     const orderNumber = order => '#' + String(order.id).replace(/^po-/, '');
     P.partOrderNumber = orderNumber;
     const partKey = part => JSON.stringify([part.name, part.model || '']);
+    const ordererLabel = order => order.orderedBy ? '発注者 ' + order.orderedBy : '';
+
+    function fillOrderers(select) {
+        const names = store.getPartOrdererNames();
+        select.replaceChildren(new Option(names.length ? '未指定' : '選択できる社員なし', ''));
+        for (const name of names) select.add(new Option(name, name));
+        select.disabled = !names.length;
+        if (select.disabled) {
+            const hint = element(select.closest('.po-place-fields'), 'small',
+                '設定の「連絡帳 人名管理」で基幹社員を登録できます。');
+            hint.id = 'po-orderer-hint';
+            select.setAttribute('aria-describedby', hint.id);
+        }
+    }
 
     function gapNotice(parent, forecast, unit) {
         if (!forecast?.required) return;
@@ -32,6 +46,7 @@
         const box = element(parent, 'div', null, 'po-summary');
         element(box, 'strong', label + (overdue ? '・納期超過' : ''), overdue ? 'po-danger' : 'po-state');
         element(box, 'span', order.date + ' 発注　' + amount(order.quantity, order.unit) + '　' + orderNumber(order));
+        if (order.orderedBy) element(box, 'span', ordererLabel(order), 'po-ordered-by');
         element(box, 'span', '入荷済 ' + amount(order.received, order.unit) + ' ／ 未入荷 ' + amount(remaining, order.unit));
         if (order.detachedPart) element(box, 'small', '削除済み部品の履歴（参照のみ）', 'po-danger');
         if (byReceipt && order.received) {
@@ -109,7 +124,7 @@
         for (const order of orders) {
             const { remaining } = MaintenanceStore.partOrderStatus(order);
             select.add(new Option([order.date, '残り ' + amount(remaining, order.unit), order.supplier || '仕入先未設定',
-                order.dueDate && '予定 ' + order.dueDate, orderNumber(order)].filter(Boolean).join('　'), order.id));
+                order.dueDate && '予定 ' + order.dueDate, ordererLabel(order), orderNumber(order)].filter(Boolean).join('　'), order.id));
         }
         select.add(new Option('発注とは別の入庫（発注残を変更しない）', 'manual'));
         const hint = element(box, 'small');
@@ -321,14 +336,14 @@
                 '現在庫 ' + amount(row.stock, unit) + '。今回受け取った数量だけを未使用在庫に入庫します。');
         }
         const form = element(dialog, 'form');
-        const field = (name, type, label, value) => {
-            const input = element(element(form, 'label', label), 'input');
+        const field = (name, type, label, value, parent = form) => {
+            const input = element(element(parent, 'label', label), 'input');
             input.type = type; input.name = name; input.value = value;
             input.required = true;
             return input;
         };
         const remaining = order && MaintenanceStore.partOrderStatus(order).remaining;
-        let quantity, date, due, confirmDuplicate, confirmOldModel, readCorrection;
+        let quantity, date, due, orderedBy, confirmDuplicate, confirmOldModel, readCorrection;
         const successorKey = successor && MaintenanceStore.partIdentityKey(successor.name, successor.model);
         if (successor) {
             const warning = element(form, 'div', null, 'part-review-notice po-old-model');
@@ -356,10 +371,16 @@
             due.required = false;
             due.min = order.date;
         } else if (!cancel) {
-            quantity = field('quantity', 'number', (placing ? '発注数' : '今回の入荷数') + '（' + unit + '）', '');
+            const fields = placing ? element(form, 'div', null, 'po-place-fields') : form;
+            quantity = field('quantity', 'number', (placing ? '発注数' : '今回の入荷数') + '（' + unit + '）', '', fields);
             quantity.min = '1'; quantity.step = '1'; quantity.inputMode = 'numeric';
             if (forecast?.required) quantity.value = forecast.required;
-            if (!placing) {
+            if (placing) {
+                orderedBy = element(element(fields, 'label', '発注者（基幹社員）'), 'select');
+                orderedBy.name = 'orderedBy';
+                orderedBy.autocomplete = 'off';
+                fillOrderers(orderedBy);
+            } else {
                 quantity.max = String(remaining);
                 button(form, '残りすべて（' + amount(remaining, unit) + '）', () => { quantity.value = remaining; quantity.focus(); });
             }
@@ -394,6 +415,7 @@
             const correction = readCorrection?.();
             if (!form.reportValidity()) return;
             const request = { ...base, ...correction, date: date?.value || today, dueDate: due?.value, quantity: quantity?.valueAsNumber,
+                orderedBy: orderedBy?.value,
                 confirmOldModel: confirmOldModel?.checked ? successorKey : '',
                 confirmDuplicate: !!confirmDuplicate?.checked };
             saving = close.disabled = submit.disabled = true;
@@ -403,6 +425,11 @@
             } catch (error) {
                 message.textContent = error.message || '保存できませんでした。';
                 saving = close.disabled = submit.disabled = false;
+                if (request.orderedBy && store.data.currentDepartmentId === departmentId
+                    && !store.getPartOrdererNames().includes(request.orderedBy)) {
+                    fillOrderers(orderedBy);
+                    orderedBy.focus();
+                }
                 return;
             }
             dialog.close(); dialog.remove();
@@ -482,6 +509,7 @@
             element(heading, 'strong', '未入荷 ' + amount(remaining, order.unit || '個'));
             if (overdue) element(card, 'strong', '納期超過', 'po-danger');
             element(card, 'div', (order.supplier || '仕入先未設定') + '　' + orderNumber(order));
+            if (order.orderedBy) element(card, 'div', ordererLabel(order), 'po-ordered-by');
             element(card, 'div', '発注 ' + amount(order.quantity, order.unit) + ' ／ 入荷済 ' + amount(order.received, order.unit));
             const part = store.getPartMaster(order.name, order.model);
             if (!part || part.name !== order.name || (part.model || '') !== (order.model || '')

@@ -19082,3 +19082,72 @@ test('part master transactions: edit first, order, partial receipt and used issu
     });
     assert.deepEqual(final, [['13', '2', false], 13, 2, '続けて編集', [3, -2], '24', '7個']);
 });
+
+test('part orderer: current core members only, saved name in orders, supplier history, calendar and Excel', async t => {
+    const { run, seed, page, downloadDir } = await openMaintenanceLedgerFixture(t);
+    const part = { name: 'ベルト', model: 'V12', unit: '個', stock: 0, minStock: 2, supplier: '試験商会', supplierContactId: 'v' };
+    const member = '田中 <A>＆B';
+    await seed({ partsMaster: [part], partOrders: [], partSuppliers: [{ id: 'v', name: part.supplier, contact: '業者担当', fax: '03-0000-0000' }],
+        shiftNotebookGroupPresets: [{ members: ['支援', '非表示', member, '佐藤'] }, { members: [member, '削除済'] }],
+        shiftNotebookMemberTypes: { 支援: 'support', 佐藤: 'core' }, shiftNotebookMemberOrder: ['佐藤', member],
+        archivedWorkers: ['非表示'], deletedWorkers: ['削除済'] });
+    await page.send('Emulation.setDeviceMetricsOverride', { width: 360, height: 740, deviceScaleFactor: 1, mobile: true });
+    const initial = await run(async member => {
+        app.openLowStockParts();
+        const panel = document.getElementById('modal-content');
+        [...panel.querySelectorAll('button')].find(b => b.textContent === '発注を記録').click();
+        const dialog = document.getElementById('part-order-dialog'), form = dialog.querySelector('form');
+        const select = form.elements.orderedBy;
+        const before = [[...select.options].map(o => o.value), select.value, select.disabled,
+            select.labels[0].textContent.includes('発注者'), dialog.scrollWidth <= dialog.clientWidth + 1];
+        form.elements.quantity.value = '6';
+        form.elements.date.value = '2020-01-01';
+        form.elements.date.oninput();
+        form.elements.dueDate.value = '2020-01-10';
+        select.value = '佐藤';
+        store.activeData.shiftNotebookMemberTypes.佐藤 = 'support';
+        const save = () => form.onsubmit(new Event('submit', { cancelable: true }));
+        await save();
+        const stale = [dialog.open, store.activeData.partOrders.length, select.value, [...select.options].map(o => o.value),
+            form.querySelector('[role=alert]').textContent.includes('発注者'), form.elements.quantity.value];
+        select.value = member;
+        await save();
+        const order = store.activeData.partOrders[0];
+        return { before, stale, saved: [order.orderedBy, order.contact, order.quantity, order.dueDate, store.activeData.partsMaster[0].stock] };
+    }, member);
+    assert.deepEqual(initial.before, [['', '佐藤', member], '', false, true, true]);
+    assert.deepEqual(initial.stale, [true, 0, '', ['', member], true, '6']);
+    assert.deepEqual(initial.saved, [member, '業者担当', 6, '2020-01-10', 0]);
+    await reloadApp(page, 'orderer survives reload');
+    const info = await run(async () => {
+        const d = store.activeData;
+        d.shiftNotebookGroupPresets = [];
+        app.switchView('calendar');
+        app.currentDate = new Date(2020, 0, 1);
+        app.renderCalendar();
+        document.querySelector('#calendar-days .calendar-delivery').click();
+        const label = root => root.querySelector('.po-ordered-by')?.textContent;
+        const calendar = label(document.querySelector('.calendar-delivery-item'));
+        app.closeModal();
+        const supplier = document.createElement('div');
+        app.renderSupplierOrders(supplier, d.partOrders);
+        app.openLowStockParts();
+        const panel = document.getElementById('modal-content');
+        const list = label(panel);
+        await document.getElementById('modal-save-btn').onclick();
+        [...panel.querySelectorAll('button')].find(b => b.textContent === '追加発注').click();
+        const dialog = document.getElementById('part-order-dialog'), form = dialog.querySelector('form');
+        const fallback = [form.elements.orderedBy.disabled, form.innerText.includes('連絡帳 人名管理'), label(form)];
+        form.elements.quantity.value = 1;
+        form.querySelector('input[type=checkbox]').checked = true;
+        await form.onsubmit(new Event('submit', { cancelable: true }));
+        return [calendar, label(supplier), list, fallback, store.activeData.partOrders.map(o => o.orderedBy)];
+    });
+    const text = '発注者 ' + member;
+    assert.deepEqual(info, [text, text, text, [true, true, text], [member, '']]);
+    const file = await until(() => fs.readdirSync(downloadDir).find(f => f.endsWith('.xlsx')), 'orderer workbook', 8000);
+    const [header, row] = await run(async data => (await app.parseHistoryImportWorkbook(
+        Uint8Array.from(atob(data), c => c.charCodeAt(0)).buffer)).workbookSheets[0].rows,
+        fs.readFileSync(path.join(downloadDir, file)).toString('base64'));
+    assert.deepEqual(['担当者', '発注者', 'FAX', '発注数'].map(key => row[header.indexOf(key)]), ['業者担当', member, '03-0000-0000', '6']);
+});

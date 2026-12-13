@@ -149,7 +149,7 @@
         date.required = true;
         const orderBox = el(form, 'div', null, 'pi-note');
         const choices = orders.map((o, i) => [String(i), [this.partOrderNumber(o), o.supplier, o.date + '発注',
-            '未入荷 ' + amount(S.partOrderStatus(o).remaining, o.unit)].filter(Boolean).join('　')]);
+            '未入荷 ' + amount(S.partOrderStatus(o).remaining, o.unit), o.orderedBy && '発注者 ' + o.orderedBy].filter(Boolean).join('　')]);
         const destination = select(orderBox, '入荷待ちの注文', 'order', [['', '入庫先を選択'], ...choices, ['manual', '発注とは別の入庫']]);
         const selected = () => row.stockCondition === 'unused' && direction === 'in' && orders[destination.value];
         const rest = button(orderBox, '残りすべて', () => {

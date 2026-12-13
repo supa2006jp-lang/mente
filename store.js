@@ -2897,6 +2897,8 @@ class MaintenanceStore {
             order.received = received;
             order.id = id;
             order.model ??= '';
+            // A past order keeps its name even if the employee has since left the roster.
+            if (order.orderedBy != null && typeof order.orderedBy !== 'string') order.orderedBy = '';
         }
         if (strict) return MaintenanceStore.checkPartReceipts(orders, dept.partStockMovements);
     }
@@ -3270,6 +3272,10 @@ class MaintenanceStore {
         return order.id;
     }
 
+    getPartOrdererNames() {
+        return this.getShiftNotebookPresetMemberNames({ coreOnly: true }).filter(name => !this.isWorkerArchived(name));
+    }
+
     savePartOrder(request) {
         return this.runAtomicSaveBatch(() => this.applyPartOrder(request));
     }
@@ -3289,6 +3295,10 @@ class MaintenanceStore {
         }
         const orders = this.activeData.partOrders ||= [];
         if (action === 'place') {
+            const orderedBy = request.orderedBy ?? '';
+            if (orderedBy !== '' && !this.getPartOrdererNames().includes(orderedBy)) {
+                throw Error('選択した発注者は現在の部署の基幹社員に含まれていません。発注者を確認してください。');
+            }
             const successor = this.partOrderSuccessor(master);
             if (successor && request.confirmOldModel !== MaintenanceStore.partIdentityKey(successor.name, successor.model)) {
                 throw Error('切替先の新型番を確認してから旧型番を発注してください。');
@@ -3319,7 +3329,7 @@ class MaintenanceStore {
                 throw Error('仕入先が変更されています。発注先を確認してください。');
             }
             const order = { id: 'po-' + this.generateId(), name, model, unit, quantity, received: 0, receiptOpening: 0, date, dueDate,
-                supplier, supplierContactId: request.contactId, ...contact };
+                orderedBy, supplier, supplierContactId: request.contactId, ...contact };
             orders.push(order);
             return order.id;
         }

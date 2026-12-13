@@ -32,7 +32,17 @@
     font: inherit;
     box-sizing: border-box;
 }
-#part-order-dialog input:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+#part-order-dialog :is(input, select):focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+#part-order-dialog .po-place-fields {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+    gap: .75rem;
+    margin: .9rem 0;
+}
+#part-order-dialog .po-place-fields label { min-width: 0; margin: 0; }
+#part-order-dialog .po-place-fields select { min-height: 2.75rem; box-sizing: border-box; }
+#po-orderer-hint { grid-column: 1 / -1; color: var(--text-light); }
+.po-ordered-by { overflow-wrap: anywhere; }
 #part-order-dialog [role="alert"]:empty { display: none; }
 #part-order-dialog .part-supplier-actions {
     position: sticky; bottom: 0; background: white; padding-block: .5rem;
