@@ -19151,3 +19151,60 @@ test('part orderer: current core members only, saved name in orders, supplier hi
         fs.readFileSync(path.join(downloadDir, file)).toString('base64'));
     assert.deepEqual(['担当者', '発注者', 'FAX', '発注数'].map(key => row[header.indexOf(key)]), ['業者担当', member, '03-0000-0000', '6']);
 });
+
+test('part arrival dates: cards and the editor show outstanding quantities by day before changing stock', async t => {
+    const { run, page, seed, p, o } = await openPartsInventoryFixture(t);
+    const oil = { ...p, name: '潤滑剤', model: 'O-1', unit: 'g' };
+    await seed({ partsMaster: [p, oil], partOrders: [
+        { ...o, id: 'future', quantity: 6, received: 2, dueDate: '2040-04-02' },
+        { ...o, id: 'unknown', quantity: 4, dueDate: '' },
+        { ...o, id: 'late', quantity: 5, received: 3, dueDate: '2020-01-04' },
+        { ...o, id: 'same', quantity: 3, dueDate: '2040-04-02' },
+        { ...o, id: 'closed', quantity: 8, received: 8 },
+        { ...o, id: 'cancel', quantity: 8, cancelledOn: '2020-01-02' },
+        { ...o, id: 'oil', name: oil.name, model: oil.model, unit: 'g', quantity: 250, received: 70, dueDate: '2040-05-01' }
+    ] });
+    await page.send('Emulation.setDeviceMetricsOverride', { width: 375, height: 812, deviceScaleFactor: 1, mobile: true });
+    const initial = await run(async () => {
+        app.switchView('analysis');
+        await app.renderAnalysis();
+        const part = store.activeData.partsMaster[0];
+        const card = name => [...document.querySelectorAll('.pi-part-card')].find(el => el.querySelector('[data-part-name]')?.dataset.partName === name);
+        const schedule = root => {
+            const node = root.querySelector('.po-arrivals');
+            return [node.querySelector('.po-arrival-total').textContent, [...node.querySelectorAll('.po-arrival-day')].map(line =>
+                [line.querySelector('time')?.dateTime || '', line.querySelector('b')?.textContent, line.classList.contains('po-danger')]),
+                node.scrollWidth <= node.clientWidth + 1];
+        };
+        const first = schedule(card(part.name)), single = schedule(card('潤滑剤'));
+        app.openPartMasterModal(part.name, part.model);
+        const box = document.querySelector('.po-stock-choice');
+        return [first, single, schedule(box), box.querySelector('label').textContent, box.querySelector('select').disabled,
+            box.innerText.includes('予定日 未定'), box.innerText.includes('2020/01/04'), box.innerText.includes('納期超過')];
+    });
+    const days = [['2020-01-04', '2 個', true], ['2040-04-02', '7 個', false], ['', '4 個', false]];
+    assert.deepEqual(initial, [['納期超過・入庫予定数 13 個', days, true],
+        ['一部入荷・入庫予定数 180 g', [['2040-05-01', null, false]], true],
+        ['入庫予定数 13 個', days, true], '入荷待ち 4件', true, true, true, true]);
+    const changed = await run(async () => {
+        app.closeModal();
+        const d = store.activeData, order = d.partOrders.find(o => o.id === 'oil');
+        const request = { ...order, orderId: order.id, departmentId: store.data.currentDepartmentId,
+            expectedQuantity: 250, expectedReceived: 70, expectedDueDate: order.dueDate };
+        await store.savePartOrder({ ...request, action: 'reschedule', dueDate: '' });
+        await store.savePartOrder({ ...request, action: 'receive', quantity: 50 });
+        await app.renderAnalysis();
+        const card = () => [...document.querySelectorAll('.pi-part-card')].find(c => c.querySelector('[data-part-name]')?.dataset.partName === order.name);
+        const schedule = root => [...root.querySelectorAll('.po-arrival-total,.po-arrival-day')].map(e => e.textContent);
+        const current = schedule(card());
+        app.openPartMasterModal(order.name, order.model);
+        const editor = schedule(document.querySelector('.po-stock-choice'));
+        app.closeModal();
+        await store.savePartOrder({ ...request, action: 'receive', expectedReceived: 120, quantity: 130 });
+        await app.renderAnalysis();
+        const done = !card().querySelector('.po-arrivals');
+        app.openPartMasterModal(order.name, order.model);
+        return [current, editor, done, !document.querySelector('.po-stock-choice'), d.partsMaster[1].stock];
+    });
+    assert.deepEqual(changed, [['一部入荷・入庫予定数 130 g', '予定日 未定'], ['入庫予定数 130 g', '予定日 未定'], true, true, 190]);
+});

@@ -110,6 +110,38 @@
         tabs.children[pending.length ? 1 : 0].click();
     };
 
+    // Both views use the outstanding quantities, grouped by the promised day.
+    function arrivalSchedule(parent, orders, unit, showStatus = false) {
+        const today = MaintenanceStore.toLocalDateString();
+        const byDay = new Map();
+        let total = 0;
+        for (const order of orders) {
+            const { remaining } = MaintenanceStore.partOrderStatus(order, today);
+            const day = MaintenanceStore.validOrderDay(order.dueDate) ? order.dueDate : '';
+            byDay.set(day, (byDay.get(day) || 0) + remaining);
+            total += remaining;
+        }
+        const days = [...byDay.keys()].filter(Boolean).sort();
+        const late = days.length && days[0] < today;
+        if (byDay.has('')) days.push('');
+        const schedule = element(parent, 'div', null, 'po-arrivals');
+        const heading = element(schedule, 'strong', null, 'po-arrival-total');
+        if (showStatus) {
+            const status = late ? '納期超過' : orders.some(o => o.received) ? '一部入荷' : '発注済み';
+            element(heading, 'span', status + '・', late ? 'po-danger' : 'po-state');
+        }
+        element(heading, 'span', '入庫予定数 ' + amount(total, unit));
+        for (const day of days) {
+            const overdue = day && day < today;
+            const line = element(schedule, 'div', null, 'po-arrival-day' + (overdue ? ' po-danger' : ''));
+            const date = element(line, 'span', '予定日 ');
+            if (day) element(date, 'time', day.replaceAll('-', '/')).dateTime = day;
+            else date.append('未定');
+            if (overdue && !showStatus) element(date, 'span', '納期超過', 'po-arrival-late');
+            if (days.length > 1) element(line, 'b', amount(byDay.get(day), unit));
+        }
+    }
+
     P.setupPartStockReceipt = function (part, stockInput) {
         if (!part) return;
         const orders = store.getOpenPartOrders(part.name, part.model).map(order => ({ ...order }));
@@ -118,6 +150,7 @@
         const box = element(stockInput.parentElement.parentElement, 'section', null, 'po-stock-choice');
         const label = element(box, 'label', '入荷待ち ' + orders.length + '件');
         label.htmlFor = 'pm-receipt-order';
+        arrivalSchedule(box, orders, part.unit || '個');
         const select = element(box, 'select');
         select.id = label.htmlFor;
         select.add(new Option('増えた未使用在庫の入庫先を選択', ''));
@@ -219,16 +252,13 @@
         const departmentId = store.data.currentDepartmentId;
         const actions = element(card, 'div', null, 'po-card-actions');
         if (pending.length) {
-            const remaining = pending.reduce((n, order) => n + MaintenanceStore.partOrderStatus(order).remaining, 0);
-            const late = pending.some(order => MaintenanceStore.partOrderStatus(order).overdue);
-            const status = late ? '納期超過' : pending.some(order => order.received) ? '一部入荷' : '発注済み';
-            element(actions, 'strong', status + '・未入荷 ' + amount(remaining, part.unit || '個'), late ? 'po-danger' : 'po-state');
+            arrivalSchedule(actions, pending, part.unit || '個', true);
             gapNotice(actions, store.partOrderForecast(part, pending), part.unit || '個');
-            button(actions, '入荷処理', () => this.openLowStockParts(part));
-        } else {
-            button(actions, '発注を記録', () => this.openPartOrderDialog(part, 'place', null, departmentId));
         }
-        const stock = button(actions, '入出庫', () => this.openPartStockEntry(part, { departmentId }), 'pi-button pi-quiet');
+        const buttons = pending.length ? element(actions, 'div', null, 'po-arrival-actions') : actions;
+        if (pending.length) button(buttons, '入荷処理', () => this.openLowStockParts(part));
+        else button(buttons, '発注を記録', () => this.openPartOrderDialog(part, 'place', null, departmentId));
+        const stock = button(buttons, '入出庫', () => this.openPartStockEntry(part, { departmentId }), 'pi-button pi-quiet');
         stock.dataset.stockAction = 'manual';
         stock.setAttribute('aria-label', partLabel(part) + 'の入出庫を記録');
     };
