@@ -234,8 +234,6 @@
     const byShelf = (a, b) => Number(!a.shelf) - Number(!b.shelf) || compare(a.shelf, b.shelf) || compare(title(a), title(b));
     const sorts = {
         shelf: byShelf, part: (a, b) => compare(title(a), title(b)) || byShelf(a, b),
-        arrival: (a, b) => Number(!a.pending.length) - Number(!b.pending.length)
-            || (a.arrivals[0]?.dueDate || '9999-12-31').localeCompare(b.arrivals[0]?.dueDate || '9999-12-31') || byShelf(a, b),
         supplier: (a, b) => compare(a.master.supplier || '', b.master.supplier || '') || byShelf(a, b),
         value: (a, b) => (stockValue(b) ?? -Infinity) - (stockValue(a) ?? -Infinity) || byShelf(a, b),
         count: (a, b) => compare(a.countedOn || '', b.countedOn || '') || byShelf(a, b)
@@ -541,20 +539,51 @@
         }
     }
 
-    function matchesInventory(row, terms, supplier, app, matchingOrders) {
+    function matchesInventory(row, terms, supplier, app, searchedOrders) {
         if (S.matchPartSearchFields(row, terms, supplier)) return true;
         if (!row.pending.length) return false;
         // Require all order-specific terms on a single order for this card.
         const rest = terms.filter(term => !S.matchPartSearchFields(row, [term], supplier));
-        let found = false;
-        for (const order of row.pending) {
+        const matches = row.pending.filter(order => {
             const text = S.normalizePartText([app.partOrderNumber(order), order.id, order.orderedBy, order.supplier].join(' '));
-            if (rest.every(term => text.includes(term))) {
-                matchingOrders.add(order);
-                found = true;
-            }
+            return rest.every(term => text.includes(term));
+        });
+        if (matches.length) searchedOrders.set(row, matches);
+        return matches.length > 0;
+    }
+
+    // Counts, ordering and actions must refer to the same order and installment.
+    // Keep the card's real stock, total incoming and reorder calculation unchanged.
+    function inventoryOrderScope(searchedOrders, state) {
+        const today = S.toLocalDateString();
+        const days = { ...S.partDeliveryFilters(today), late: d => !!d.dueDate && d.dueDate < today };
+        const ordersOf = row => searchedOrders.get(row) || row.pending;
+        const checks = { partial: row => ordersOf(row).some(o => o.received > 0) };
+        for (const [key, test] of Object.entries(days)) {
+            checks[key] = row => row.arrivals.some(day => test(day)
+                && (!searchedOrders.has(row) || day.orders.some(order => ordersOf(row).includes(order))));
         }
-        return found;
+        const matches = new Map(), first = new Map();
+        const prepare = row => {
+            if (!row.pending.length || (!searchedOrders.has(row) && !checks[state])) return;
+            const selected = new Map();
+            for (const order of ordersOf(row)) {
+                if (state === 'partial' && !order.received) continue;
+                let plan = S.partDeliveryPlan(order);
+                if (days[state]) {
+                    plan = plan.filter(days[state]);
+                    if (!plan.length) continue;
+                }
+                selected.set(order, plan);
+                const day = plan[0]?.dueDate;
+                if (day && (!first.has(row) || day < first.get(row))) first.set(row, day);
+            }
+            matches.set(row, selected);
+        };
+        const next = row => (matches.has(row) ? first.get(row) : row.arrivals[0]?.dueDate) || '9999-12-31';
+        const sort = (a, b) => Number(!a.pending.length) - Number(!b.pending.length)
+            || next(a).localeCompare(next(b)) || byShelf(a, b);
+        return { checks, prepare, matches, sort };
     }
 
     function drawRows(parent, list, ui) {
@@ -618,16 +647,20 @@
             }
             if (!used) el(current, 'small', '中古 ' + amount(row.usedStock, unit), 'pi-used-qty');
             if (!used && master.minStock > 0) el(current, 'small', '下限 ' + number.format(master.minStock));
+            const selected = matchingOrders.get(row);
             const pending = cell(used ? amount(row.unusedStock, unit) : row.incoming ? amount(row.incoming, unit) : '—');
             if (row.incoming) {
                 const days = row.arrivals;
-                const matches = row.pending.filter(o => matchingOrders.has(o));
+                const matches = selected ? [...selected.keys()] : row.pending;
+                if (selected) el(pending, 'small', '部品全体の未入荷', 'pi-aggregate');
                 for (const { dueDate, quantity, orders } of days) {
                     // A date total may include another buyer's order. Use the individual
                     // receipt controls when that total extends beyond the search results.
-                    const line = blocked || used || orders.some(order => order.unit !== unit || (matches.length && !matchingOrders.has(order)))
-                        ? el(pending, 'small', null, 'pi-arrival')
-                        : button(pending, '', () => receive(row, dueDate), 'pi-link pi-arrival');
+                    const allowed = !blocked && !used && orders.every(order => order.id && !order.detachedPart && order.unit === unit
+                        && (!selected || selected.get(order)?.some(item => item.dueDate === dueDate)));
+                    const signature = allowed && JSON.stringify(orders);
+                    const line = allowed ? button(pending, '', () => receive(row, dueDate, signature), 'pi-link pi-arrival')
+                        : el(pending, 'small', null, 'pi-arrival');
                     if (line.tagName === 'BUTTON') {
                         line.title = title(row) + '　' + (dueDate || '納期未定') + '　' + amount(quantity, unit) + ' の入荷処理';
                         line.setAttribute('aria-label', line.title);
@@ -638,23 +671,33 @@
                 }
                 if (!days.length) el(pending, 'small', '分納予定を確認', 'pi-red');
                 const details = el(pending, 'details', null, 'pi-open-orders');
-                details.open = !!matches.length;
-                el(details, 'summary', (matches.length ? '該当注文 ' + matches.length + ' / ' : '注文内訳 ') + row.pending.length + '件');
-                for (const purchase of matches.length ? matches : row.pending) {
+                details.open = !!selected;
+                el(details, 'summary', (selected ? '該当注文 ' + matches.length + ' / ' : '注文内訳 ') + row.pending.length + '件');
+                for (const purchase of matches) {
                     const remaining = S.partOrderStatus(purchase).remaining;
                     const label = [app.partOrderNumber(purchase), purchase.orderedBy || '発注者未指定',
                         purchase.supplier, '残り ' + amount(remaining, purchase.unit)].filter(Boolean).join('　');
                     const line = el(details, 'small', label);
-                    if (!blocked && !purchase.detachedPart && purchase.id && purchase.unit === unit && S.partDeliveryPlan(purchase).length) {
+                    const plan = selected?.get(purchase) || S.partDeliveryPlan(purchase);
+                    for (const { dueDate, quantity } of plan) {
+                        const date = el(line, 'span', null, 'pi-due-match');
+                        if (dueDate) el(date, 'time', dueDate.replaceAll('-', '/')).dateTime = dueDate;
+                        else el(date, 'span', '納期未定');
+                        date.append('　' + amount(quantity, purchase.unit));
+                    }
+                    if (!blocked && !purchase.detachedPart && purchase.id && purchase.unit === unit && plan.length) {
                         const signature = JSON.stringify(purchase);
-                        button(line, '入荷処理', () => receiveOrder(row, purchase.id, signature), 'pi-link')
+                        const day = plan.length === 1 ? plan[0].dueDate : undefined;
+                        button(line, '入荷処理', () => receiveOrder(row, purchase.id, signature, day), 'pi-link')
                             .setAttribute('aria-label', title(row) + '　' + label + ' の入荷処理');
                     }
                 }
             }
             const status = cell();
-            el(status, 'span', stateText(row), 'pi-pill ' + (row.overdue || row.stock < 0 || blocked ? 'bad' : row.required ? 'warn' : row.incoming ? 'good' : ''));
-            if (predicates.partial(row)) el(status, 'small', '一部入荷');
+            const summary = selected ? { ...row, pending: [...selected.keys()],
+                overdue: [...selected.values()].some(plan => plan.some(day => day.dueDate && day.dueDate < S.toLocalDateString())) } : row;
+            el(status, 'span', stateText(summary), 'pi-pill ' + (summary.overdue || row.stock < 0 || blocked ? 'bad' : row.required ? 'warn' : row.incoming ? 'good' : ''));
+            if (predicates.partial(summary)) el(status, 'small', '一部入荷');
             if (row.required && !blocked) {
                 el(status, 'small', 'あと ' + amount(row.required, unit));
                 button(status, '発注を記録', () => order(row), 'pi-link pi-order');
@@ -680,13 +723,14 @@
         let session = sessionFor(stockCondition);
         const tabs = { list: '在庫一覧', count: '棚卸', log: '入出庫履歴' };
         let view = Object.hasOwn(tabs, initial) ? initial : 'list';
-        let index, contacts, movements, selected = '', visible = [], page = 0, changed = false;
+        let index, contacts, movements, snapshot, selected = '', visible = [], page = 0, changed = false;
         const assertCurrent = () => {
             if (departmentId !== store.data.currentDepartmentId) throw changedDepartment();
         };
         const reload = () => {
             assertCurrent();
             index = store.getPartInventory(stockCondition);
+            snapshot = app.partInventorySnapshot();
             contacts = this.getPartSupplierIndex();
             movements = null;
         };
@@ -737,6 +781,11 @@
         const exportButton = button(excel, 'Excel出力', () => busy(async () => {
             assertCurrent();
             if (!visible.length) throw Error('出力する部品がありません。');
+            if (snapshot !== app.partInventorySnapshot()
+                || (view === 'log' && JSON.stringify(movements.map(m => m.worker)) !== JSON.stringify(ledgerEntries(app, index).map(m => m.worker)))) {
+                refreshDraft();
+                throw Error('在庫・注文・登録情報が変わりました。最新の一覧を確認してから再度出力してください。');
+            }
             if (view === 'log') await exportLedger(this, visible);
             else await exportInventory(this, visible, view === 'count', draft, departmentId);
             notify('表示条件に一致する' + visible.length + '件を出力しました。');
@@ -888,7 +937,7 @@
                 this.openPartOrderDialog(latest.master, 'place', null, departmentId, '', { saved, notify });
             } catch (err) { refreshDraft(); notify(err.message, true); }
         };
-        const receiveOrder = (row, id, signature) => {
+        const receiveOrder = (row, id, signature, deliveryDate) => {
             try {
                 assertCurrent();
                 const latest = store.checkedInventoryRow(store.getPartInventory(), row);
@@ -897,15 +946,19 @@
                     || store.activeData.partOrders.filter(o => o.id === id).length !== 1) {
                     throw Error('注文の内容または番号を確認してください。最新の一覧から選び直してください。');
                 }
-                this.openPartOrderDialog(latest.master, 'receive', order, departmentId, '', { saved, notify });
+                this.openPartOrderDialog(latest.master, 'receive', order, departmentId, '', { saved, notify, deliveryDate });
             } catch (error) { refreshDraft(); notify(error.message, true); }
         };
-        const receive = (row, day) => {
+        const receive = (row, day, signature) => {
             try {
                 assertCurrent();
                 const latest = store.checkedInventoryRow(store.getPartInventory(), row);
                 const arrival = latest.arrivals.find(item => item.dueDate === day);
-                if (!arrival) throw Error('入荷予定が変更されました。最新の一覧をご確認ください。');
+                const ids = new Set(arrival?.orders.map(o => o.id));
+                if (!arrival || JSON.stringify(arrival.orders) !== signature || ids.size !== arrival.orders.length
+                    || store.activeData.partOrders.filter(o => ids.has(o.id)).length !== ids.size) {
+                    throw Error('入荷予定または注文番号が変更されました。最新の一覧で選び直してください。');
+                }
                 this.openPartArrival(latest.master, day, arrival.orders.map(order => ({ ...order })), departmentId, { saved, notify });
             } catch (err) { refreshDraft(); notify(err.message, true); }
         };
@@ -1003,8 +1056,9 @@
             search.placeholder = ledger ? '部品名・注文番号・発注者・受取・仕入先・メモ'
                 : used ? '部品名・型番・棚番・業者名' : '部品名・型番・棚番・業者名・注文番号・発注者';
             const terms = S.normalizePartText(search.value).split(/\s+/).filter(Boolean);
-            const matchingOrders = new Set();
-            const match = row => !terms.length || matchesInventory(row, terms, contacts.link(row.master).search, app, matchingOrders);
+            const searchedOrders = new Map();
+            const match = row => !terms.length || matchesInventory(row, terms, contacts.link(row.master).search, app, searchedOrders);
+            const scope = inventoryOrderScope(searchedOrders, status.value);
             summary.replaceChildren();
             el(summary, 'b', conditions[stockCondition], 'pi-condition-tag');
             if (ledger) {
@@ -1037,9 +1091,10 @@
                 if (from.value && to.value && from.value > to.value) el(summary, 'b', '開始日と終了日を確認してください。', 'pi-red');
             } else {
                 const scoped = index.rows.filter(row => (!shelf.value || row.shelf === shelves[Number(shelf.value)]) && match(row));
-                const checks = { ...predicates, supplierCheck: row => !!contacts.link(row.master).issue };
-                for (const [key, match] of Object.entries(S.partDeliveryFilters())) checks[key] = row => row.arrivals.some(match);
-                visible = scoped.filter(checks[status.value]).sort(sorts[sort.value]);
+                const checks = { ...predicates, ...scope.checks, supplierCheck: row => !!contacts.link(row.master).issue };
+                visible = scoped.filter(checks[status.value]);
+                visible.forEach(scope.prepare);
+                visible.sort(sort.value === 'arrival' ? scope.sort : sorts[sort.value]);
                 for (const option of status.options) {
                     option.textContent = stateLabels[option.value] + ' ' + scoped.filter(checks[option.value]).length + '件';
                 }
@@ -1074,7 +1129,7 @@
             const rows = visible.slice(page * size, (page + 1) * size);
             if (ledger) drawLedger(viewport, rows, undo, correctReceipt);
             else drawRows(viewport, rows, { app, counting, draft, inputChanged: reportDraft,
-                quick, order, receive, receiveOrder, matchingOrders, trace, openPart, continueCounting,
+                quick, order, receive, receiveOrder, matchingOrders: scope.matches, trace, openPart, continueCounting,
                 reviewSuppliers: status.value === 'supplierCheck', contacts });
         }
         const beforeUnload = event => {

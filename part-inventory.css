@@ -186,7 +186,11 @@
 .pi-table small.pi-supplier-issue { color: #b42318; font-weight: 700; }
 .pi-arrival time { color: #b42318; font-weight: 700; white-space: nowrap; }
 .pi-arrival b { white-space: nowrap; }
+.pi-table .pi-aggregate { font-size: .72rem; }
 .pi-open-orders { font-size: .79rem; margin-top: .25rem; }
+.pi-due-match { display: block; font-variant-numeric: tabular-nums; }
+.pi-due-match time { font-weight: 700; color: #b42318; white-space: nowrap; }
+.pi-open-orders[open] { background: #f1f7ff; padding: .22rem .4rem; border-radius: .4rem; }
 .pi-open-orders summary { cursor: pointer; color: #174f98; font-weight: 700; padding: .18rem 0; }
 .pi-open-orders small { border-top: 1px solid #d9e4ed; padding: .24rem 0; overflow-wrap: anywhere; }
 .pi-table .pi-open-orders button.pi-link { display: block; min-height: 2rem; padding: .2rem 0; font-size: .8rem; text-decoration: underline; text-underline-offset: .18rem; }

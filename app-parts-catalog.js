@@ -1009,9 +1009,11 @@
         const { resolve, byId } = supplierIndex(contacts, [...orders.map(o => o.supplier), ...aliases.map(a => a.name)]);
         const byCompany = new Map(), former = new Map();
         const active = new Map(), labels = new Map(), uncertain = new Set(), keys = new Map();
+        const reliable = new Set(), linkedOrders = new Set();
         for (const contact of contacts) {
             const key = resolve(contact.name);
             if (key && !active.has(key)) active.set(key, clean(contact.name));
+            if (key && byId.get(String(contact.id)) === contact) reliable.add(key);
         }
         for (const order of orders) {
             const key = resolve(order.supplier);
@@ -1028,6 +1030,7 @@
             // Trust a renamed contact only when the recorded company is one of its known names.
             const linked = contact && (!original || original === resolve(contact.name)
                 || former.get(original)?.some(alias => alias.row === contact));
+            if (linked) linkedOrders.add(order);
             let key = linked ? resolve(contact.name) : original;
             if (!linked && !clean(order.supplierContactId) && !active.has(key) && former.has(key)) {
                 const possible = former.get(key).filter(({ identity: [kind, value] }) => !order.contact
@@ -1044,11 +1047,14 @@
         }
         return {
             ordersOf: row => byCompany.get(resolve(row.name)) || [],
+            keyOf: row => resolve(row.name),
             groupOf: order => {
                 const key = keys.get(order);
                 if (!key) return { key: '', label: '仕入先未設定', note: '' };
                 const check = resolve.ambiguous(key) || uncertain.has(key);
-                return { key, label: active.get(key) || labels.get(key) || clean(order.supplier),
+                const canConfirm = !check && reliable.has(key) && !!clean(order.supplier)
+                    && (linkedOrders.has(order) || (!clean(order.supplierContactId) && resolve(order.supplier) === key));
+                return { key, label: active.get(key) || labels.get(key) || clean(order.supplier), canConfirm,
                     note: check ? '要確認' : active.has(key) ? '' : '業者一覧外' };
             }
         };
@@ -1059,20 +1065,24 @@
         return orders.map(groupOf);
     };
 
-    function supplierScopes(ordersOf) {
+    function supplierScopes(ordersOf, partsOf, directory) {
         const orderStats = new Map();
         const hasOrders = (row, key) => {
             const orders = ordersOf(row);
             if (!orders.length) return false;
             if (!orderStats.has(orders)) {
                 const stats = orders.map(o => MaintenanceStore.partOrderStatus(o));
-                orderStats.set(orders, { pending: stats.some(s => s.remaining > 0), late: stats.some(s => s.overdue) });
+                orderStats.set(orders, { pending: stats.some(s => s.remaining > 0), late: stats.some(s => s.overdue),
+                    undated: orders.some(o => MaintenanceStore.partDeliveryPlan(o).some(day => !day.dueDate)) });
             }
             return orderStats.get(orders)[key];
         };
         return {
             all: ['すべて', () => true], current: ['現担当', row => isCurrent(row.current)],
             pending: ['未入荷あり', row => hasOrders(row, 'pending')], late: ['納期超過', row => hasOrders(row, 'late')],
+            undated: ['納期未定', row => hasOrders(row, 'undated')],
+            assigned: ['部品指定あり', row => partsOf(row).length > 0],
+            review: ['担当者要確認', row => partsOf(row).some(part => directory.link(part).issue === '担当者要確認')],
             missing: ['連絡手段未登録', row => !hasContactMethod(row)]
         };
     }
@@ -1150,7 +1160,7 @@
             report.title = '全仕入先の注文件数と明細を表示';
             if (contacts.length) {
                 const directory = supplierIndex(contacts);
-                const partsOf = supplierPartsIndex(directory), { ordersOf } = companyOrderIndex(contacts);
+                const partsOf = supplierPartsIndex(directory), { ordersOf, keyOf } = companyOrderIndex(contacts);
                 const list = node('div', content);
                 list.className = 'supplier-directory-list';
                 const left = node('div', list);
@@ -1160,7 +1170,8 @@
                 filters.className = 'supplier-filters';
                 filters.setAttribute('role', 'group');
                 filters.setAttribute('aria-label', '連絡先の絞り込み');
-                const scopes = supplierScopes(ordersOf);
+                const scopes = supplierScopes(ordersOf, partsOf, directory);
+                const initialTab = () => scope === 'late' ? 2 : scope === 'pending' || scope === 'undated' ? 1 : undefined;
                 if (!Object.hasOwn(scopes, scope)) scope = 'all';
                 const preferred = contacts.find(row => String(row.id) === String(preferredId));
                 if (message && preferred) {
@@ -1215,9 +1226,10 @@
                     if (exporting || !sorted.length || !current()) return;
                     // A receipt, date change or new part assignment can invalidate a filtered
                     // contact list even when none of the contact records themselves changed.
-                    if (query.trim() || scope === 'pending' || scope === 'late') {
-                        const linkedNow = supplierPartsIndex(supplierIndex(contacts));
-                        const check = supplierScopes(companyOrderIndex(contacts).ordersOf)[scope][1];
+                    if (query.trim() || !['all', 'current', 'missing'].includes(scope)) {
+                        const latestDirectory = supplierIndex(contacts);
+                        const linkedNow = supplierPartsIndex(latestDirectory);
+                        const check = supplierScopes(companyOrderIndex(contacts).ordersOf, linkedNow, latestDirectory)[scope][1];
                         const latest = contacts.filter(row => check(row) && contactMatches(row, query, linkedNow(row)));
                         const visible = new Set(sorted);
                         if (latest.length !== sorted.length || latest.some(row => !visible.has(row))) {
@@ -1255,7 +1267,7 @@
                     if (orderState.id !== id) {
                         const prior = directory.byId.get(String(orderState.id ?? ''));
                         orderState = prior && ordersOf(prior) === ordersOf(selected)
-                            ? { ...orderState, id } : { id, tab: scope === 'late' ? 2 : scope === 'pending' ? 1 : undefined };
+                            ? { ...orderState, id } : { id, tab: initialTab() };
                     }
                     const saved = message => {
                         if (this.currentView === 'analysis') this.renderAnalysis();
@@ -1264,13 +1276,27 @@
                         showList(id, message);
                         dialog.scrollTop = 0;
                     };
-                    this.renderSupplierOrders(linked, ordersOf(selected), { departmentId, saved, state: orderState });
+                    this.renderSupplierOrders(linked, ordersOf(selected), {
+                        departmentId, saved, state: orderState, undatedOnly: scope === 'undated',
+                        openSchedule: initialStatus => {
+                            if (!current()) return;
+                            const key = keyOf(selected);
+                            if (companyOrderIndex(contacts).keyOf(selected) !== key) {
+                                return showList(id, '仕入先が変わりました。最新の一覧で選び直してください。');
+                            }
+                            this.openPartOrderers({ bySupplier: true, schedule: true, initialGroup: key,
+                                initialSearch: orderState.query, initialStatus, onChange: () => saved('入荷予定の変更を反映しました。') });
+                        }
+                    });
                     const parts = partsOf(selected)
                         .sort((a, b) => clean(a.name).localeCompare(clean(b.name), 'ja') || clean(a.model).localeCompare(clean(b.model), 'ja'));
                     node('h3', linked, `この連絡先を指定した部品（${parts.length}件）`);
+                    if (scopes.review[1](selected)) {
+                        node('p', linked, '別の現担当が登録されています。下の部品名を押して仕入先の連絡先を確認してください。').className = 'po-danger';
+                    }
                     if (!parts.length) return;
                     const partList = node('ul', linked);
-                    for (const part of parts) action(node('li', partList), [part.name, part.model].filter(Boolean).join('　'), () => {
+                    const openPart = part => {
                         if (!current()) return;
                         const latest = store.getPartMaster(part.name, part.model);
                         if (!latest || store.isPartRetired(part.name, part.model) || directory.link(latest).contact !== selected) {
@@ -1286,7 +1312,12 @@
                             }
                         });
                         panel.prepend(back);
-                    });
+                    };
+                    for (const part of parts) {
+                        const item = node('li', partList);
+                        action(item, [part.name, part.model].filter(Boolean).join('　'), () => openPart(part));
+                        if (part.shelf) node('small', item, '棚番 ' + part.shelf);
+                    }
                 };
                 const filter = id => {
                     query = search.value;
@@ -1307,12 +1338,13 @@
                 for (const key of Object.keys(scopes)) {
                     const tab = action(filters, '', () => {
                         scope = key;
-                        orderState = { tab: key === 'late' ? 2 : key === 'pending' ? 1 : undefined,
+                        orderState = { tab: initialTab(),
                             id: selected?.id, query: orderState.query };
                         filter(selected?.id);
                     });
                     tab.dataset.scope = key;
-                    if (key === 'pending' || key === 'late') tab.title = 'この条件の注文がある会社の連絡先を表示';
+                    if (['pending', 'late', 'undated'].includes(key)) tab.title = 'この条件の注文がある会社の連絡先を表示';
+                    if (key === 'review') tab.title = '別の現担当が登録されている部品の連絡先を表示';
                 }
                 search.oninput = () => filter(selected?.id);
                 filter(preferredId);

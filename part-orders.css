@@ -5,6 +5,11 @@
 .po-totals .po-open-buyers, .po-open-suppliers.secondary-btn { min-height: 2.5rem; padding: .48rem .8rem; font-size: .85rem; }
 .po-open-suppliers.secondary-btn { color: #0b615b; background: #eefaf7; border-color: #91ccc5; }
 .po-open-suppliers.secondary-btn:hover { background: #daf5ef; }
+.po-open-schedule.secondary-btn {
+    color: #13517f; background: #eef6ff; border-color: #b3cfe5; min-height: 2.5rem; padding: .48rem .8rem; font-size: .85rem;
+}
+.po-open-schedule.secondary-btn:hover { background: #d9ecff; }
+#part-supplier-directory .po-open-schedule { width: 100%; margin-top: .5rem; }
 #part-supplier-directory .po-open-suppliers { width: 100%; margin: .2rem 0 .45rem; }
 @container (min-width: 269px) and (max-width: 695px) {
     #part-workspace-header .pi-menu:has(#btn-part-orderers) { grid-template-columns: repeat(6, minmax(0, 1fr)); }
@@ -31,6 +36,57 @@
     padding: .5rem .6rem; border: 1px solid #cbd5e1; border-radius: .55rem; background: white; color: #15253c; font-size: .9rem;
 }
 #part-orderers .po-buyer-controls button { min-height: 2.65rem; }
+#part-orderers [hidden], #part-supplier-directory .po-open-schedule[hidden] { display: none !important; }
+.po-view-tabs {
+    display: inline-flex; gap: .2rem; border-radius: .7rem; padding: .2rem; margin-bottom: .75rem;
+    max-width: 100%; background: #edf3f8;
+}
+#part-orderers .po-view-tabs button { transition: none; min-width: 0; font-weight: 700; color: #33506d; border: none; background: transparent; }
+#part-orderers .po-view-tabs button[aria-pressed="true"] { color: #fff; background: #1a5796; }
+#part-orderers .po-period { margin: .65rem 0; }
+#part-orderers .po-period summary { padding: .45rem 0; color: #1e5790; font-size: .88rem; font-weight: 700; cursor: pointer; }
+#part-orderers .po-buyer-controls.po-due-range { grid-template-columns: minmax(9.5rem,1fr) minmax(9.5rem,1fr) auto 2fr; margin-top: .15rem; }
+#part-orderers .po-due-range button[hidden] + small { grid-column: 3 / -1; }
+.po-due-range small { align-self: center; color: #475769; font-size: .82rem; line-height: 1.5; }
+.po-due-range small.po-danger { color: #b42318; }
+#part-orderers .po-due-list { display: flex; flex-direction: column; gap: .5rem; }
+#part-orderers .po-due-line {
+    display: grid; grid-template-columns: minmax(9.8rem, auto) minmax(0, 1fr) minmax(4rem,auto) auto;
+    gap: .8rem; align-items: center; padding: .72rem .86rem; font-variant-numeric: tabular-nums;
+}
+.po-due-date { font-size: .84rem; line-height: 1.5; font-weight: 700; color: #45556a; }
+.po-due-date time { display: block; color: #b42318; }
+.po-due-date span { font-size: .79rem; }
+.po-buyer-bar h3 span, .po-due-item small span { display: inline-block; max-width: 100%; overflow-wrap: anywhere; vertical-align: top; }
+.po-due-item small { display: block; margin-top: .24rem; color: #475769; font-size: .81rem; line-height: 1.5; }
+#part-orderers .po-due-qty { color: #075d50; font-size: 1.01rem; text-align: end; }
+#part-orderers .po-due-line .po-row-actions { gap: .4rem; margin: 0; }
+#part-orderers .po-due-line > small { color: #9a4111; max-width: 13rem; line-height: 1.45; }
+#po-inquiry { box-sizing: border-box; width: min(39rem,94vw); max-height: 90dvh; }
+#po-inquiry textarea {
+    box-sizing: border-box; resize: vertical; width: 100%; height: min(22rem,43dvh); font: inherit; line-height: 1.65;
+    padding: .8rem; border: 1px solid #b9c9d9; border-radius: .55rem; color: #1a3353; background: #f8fbff;
+}
+#po-inquiry p { line-height: 1.55; font-size: .88rem; }
+#po-inquiry [role="status"] { color: #075d50; font-weight: 650; }
+@media (max-width: 940px) {
+    #part-orderers .po-due-line { grid-template-columns: minmax(9.5rem,auto) minmax(0,1fr) minmax(3rem, auto); gap: .55rem; }
+    #part-orderers .po-due-line > :last-child { grid-column: 2 / -1; max-width: none; }
+}
+@media (max-width: 740px) {
+    #part-orderers .po-buyer-controls.po-due-range { grid-template-columns: repeat(2,minmax(0,1fr)); }
+    #part-orderers .po-due-range label { min-width: 0; }
+    #part-orderers .po-due-range :is(label,input) { font-size: .79rem; }
+    #part-orderers .po-due-range small, #part-orderers .po-due-range button[hidden] + small { grid-column: 1/-1; }
+    #part-orderers .po-due-range button { grid-column: 1/-1; }
+    #part-orderers .po-due-line { grid-template-columns: minmax(0,1fr) auto; padding: .65rem; gap: .5rem; }
+    #part-orderers .po-due-date { display: flex; flex-wrap: wrap; gap: .2rem .45rem; }
+    #part-orderers .po-due-qty { grid-row: 1; grid-column: 2; max-width: 8rem; }
+    #part-orderers .po-due-line :is(.po-due-item, .po-row-actions), #part-orderers .po-due-line > :last-child { grid-column: 1 / -1; }
+    #part-orderers .po-due-line .po-row-actions button { flex: 1 1 6rem; min-width: 0; padding-inline: .3rem; }
+    #part-orderers .po-buyer-bar button { flex: 1 1 auto; }
+    #po-inquiry .part-supplier-actions button { min-width: 0; padding-inline: .52rem; }
+}
 .po-buyer-notice:not(:empty) { color: #17437b; background: #edf4ff; border-radius: .5rem; margin-bottom: .8rem; padding: .6rem; font-size: .85rem; }
 .po-buyer-report { margin: 1rem 0; border-radius: .7rem; border: 1px solid #ccdce9; }
 #part-orderers .po-buyer-report > summary { padding: .78rem .9rem; color: #173d68; font-weight: 700; font-size: .95rem; cursor: pointer; }
@@ -315,6 +371,9 @@ button.po-gap { cursor: pointer; }
 #part-supplier-directory .po-vendor-tab { text-align: center; text-wrap: balance; }
 #part-supplier-directory .supplier-directory-list section ul { margin-block: .5rem; }
 #part-supplier-directory .supplier-directory-list li button { width: 100%; }
+#part-supplier-directory .supplier-directory-list li:has(> small) { display: flex; align-items: center; flex-wrap: wrap; gap: .3rem; }
+#part-supplier-directory .supplier-directory-list li:has(> small) button { flex: 1 1 10rem; min-width: 0; overflow-wrap: anywhere; }
+#part-supplier-directory .supplier-directory-list li > small { color: #475769; overflow-wrap: anywhere; }
 @media (min-width: 880px) {
     #part-supplier-directory:has(.supplier-directory-list) { width: min(66rem, calc(100% - 3rem)); }
     .supplier-directory-list { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); gap: 1.4rem; }
