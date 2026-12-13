@@ -163,7 +163,8 @@
 .pi-filters .pi-field { flex: 1 0 8rem; }
 .pi-filters .pi-field:first-child { flex: 2.25 0 14.5rem; }
 .pi-filters .pi-field:has(input[type="date"]) { flex-basis: 9.5rem; }
-.pi-filters .pi-field:has([name="state"]) { flex-basis: 11rem; }
+.pi-filters .pi-field:has([name="state"]) { flex-basis: 13.5rem; }
+.pi-filters .pi-field:has([name="state"] option[value="supplierCheck"]:checked) { flex-basis: min(100%, 15.5rem); }
 .pi-guide { font-size: .82rem; color: var(--pi-muted); }
 .pi-count-tools { margin-left: auto; font-size: .84rem; font-weight: 700; }
 .pi-pages { font-size: .83rem; color: var(--pi-muted); }
@@ -179,7 +180,10 @@
 .pi-table .pi-shelf { font-size: .9rem; color: #344a6d; }
 .pi-table .pi-title { width: 23%; font-weight: 750; }
 .pi-table .pi-title small, .pi-table .pi-amount small, .pi-table .pi-money small { font-weight: 500; margin-top: .12rem; }
-.pi-table small.pi-arrival { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 .5rem; margin-top: .16rem; font-variant-numeric: tabular-nums; }
+.pi-table .pi-arrival { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 .5rem; margin-top: .16rem; font-variant-numeric: tabular-nums; }
+.pi-table button.pi-arrival.pi-link { font-size: .8rem; line-height: 1.45; min-height: 1.9rem; align-items: center; text-decoration: underline; text-underline-offset: .2em; }
+.pi-table button.pi-arrival:hover:enabled { background: #eff6ff; }
+.pi-table small.pi-supplier-issue { color: #b42318; font-weight: 700; }
 .pi-arrival time { color: #b42318; font-weight: 700; white-space: nowrap; }
 .pi-arrival b { white-space: nowrap; }
 .pi-table .pi-amount { width: 13%; font-size: .95rem; font-weight: 800; }

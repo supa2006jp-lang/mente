@@ -504,7 +504,7 @@
     }
 
     function drawRows(parent, list, ui) {
-        const { counting, draft, inputChanged, openPart, quick, order, trace, continueCounting } = ui;
+        const { counting, draft, inputChanged, openPart, quick, order, receive, trace, continueCounting, reviewSuppliers, contacts } = ui;
         const used = list[0].stockCondition === 'used';
         const columns = counting ? ['棚番', '部品名・型番', used ? '中古の帳簿在庫' : '未使用の帳簿在庫', '実棚数', '差異', '最終棚卸日']
             : used ? ['棚番', '部品名・型番', '中古在庫', '未使用在庫', '状態', '最終棚卸日', '操作']
@@ -517,7 +517,10 @@
             const part = cell(null, 'pi-title');
             if (counting || row.duplicate) el(part, 'strong', row.name);
             else button(part, row.name, () => openPart(row), 'pi-link').title = '部品カードを開く';
-            el(part, 'small', [row.model || '型番なし', master.useLocation || master.supplier].filter(Boolean).join(' ／ '));
+            const supplier = contacts.link(master);
+            const subtitle = reviewSuppliers ? [master.supplier || supplier.contact?.name, supplier.contact?.contact] : [master.useLocation || master.supplier];
+            el(part, 'small', [row.model || '型番なし', ...subtitle].filter(Boolean).join(' ／ '));
+            if (supplier.mismatch || reviewSuppliers) el(part, 'small', supplier.issue, 'pi-red pi-supplier-issue');
             const current = cell(amount(stock, unit), 'pi-amount' + (row.low || stock < 0 || stock == null ? ' pi-red' : ''));
             const blocked = row.duplicate || stock == null;
             if (counting) {
@@ -563,8 +566,14 @@
             const pending = cell(used ? amount(row.unusedStock, unit) : row.incoming ? amount(row.incoming, unit) : '—');
             if (row.incoming) {
                 const days = row.arrivals;
-                for (const { dueDate, quantity } of days) {
-                    const line = el(pending, 'small', null, 'pi-arrival');
+                for (const { dueDate, quantity, orders } of days) {
+                    const line = blocked || used || orders.some(order => order.unit !== unit)
+                        ? el(pending, 'small', null, 'pi-arrival')
+                        : button(pending, '', () => receive(row, dueDate), 'pi-link pi-arrival');
+                    if (line.tagName === 'BUTTON') {
+                        line.title = title(row) + '　' + (dueDate || '納期未定') + '　' + amount(quantity, unit) + ' の入荷処理';
+                        line.setAttribute('aria-label', line.title);
+                    }
                     if (dueDate) el(line, 'time', dueDate.replaceAll('-', '/')).dateTime = dueDate;
                     else el(line, 'span', '納期未定');
                     if (days.length > 1) el(line, 'b', amount(quantity, unit));
@@ -605,7 +614,7 @@
         const reload = () => {
             assertCurrent();
             index = store.getPartInventory(stockCondition);
-            contacts = new Map((store.activeData.partSuppliers || []).filter(c => c.id != null && c.id !== '').map(c => [String(c.id), c]));
+            contacts = this.getPartSupplierIndex();
             movements = null;
         };
         reload();
@@ -701,7 +710,7 @@
             shelf.selectedIndex = shelves.indexOf(previous) + 1;
         }
         syncShelves();
-        const stateLabels = { ...labels, dueToday: '本日入庫予定', dueWeek: '今後7日（本日含む）', undated: '納期未定' };
+        const stateLabels = { ...labels, dueToday: '本日入庫予定', dueWeek: '今後7日（本日含む）', undated: '納期未定', supplierCheck: '仕入先・連絡先要確認' };
         const status = select(filters, '状態', 'state', Object.entries(stateLabels), 'all');
         for (const option of status.options) {
             if (['need', 'waiting', 'late', 'unpriced', 'dueToday', 'dueWeek', 'undated'].includes(option.value)) option.dataset.unused = 'true';
@@ -806,6 +815,15 @@
                 this.openPartOrderDialog(latest.master, 'place', null, departmentId, '', { saved, notify });
             } catch (err) { refreshDraft(); notify(err.message, true); }
         };
+        const receive = (row, day) => {
+            try {
+                assertCurrent();
+                const latest = store.checkedInventoryRow(store.getPartInventory(), row);
+                const arrival = latest.arrivals.find(item => item.dueDate === day);
+                if (!arrival) throw Error('入荷予定が変更されました。最新の一覧をご確認ください。');
+                this.openPartArrival(latest.master, day, arrival.orders.map(order => ({ ...order })), departmentId, { saved, notify });
+            } catch (err) { refreshDraft(); notify(err.message, true); }
+        };
         const quick = row => this.openPartStockEntry(row.master, { departmentId, stockCondition, saved });
         const isBlank = row => !row.duplicate && row.stock != null && !draft.has(row.key);
         const needsCheck = item => {
@@ -885,7 +903,7 @@
                 + (session ? '一時保存で画面を閉じ、同じタブで再開できます。' : '');
             search.placeholder = ledger ? '部品名・型番・担当者・メモ' : '部品名・型番・棚番・業者名';
             const terms = S.normalizePartText(search.value).split(/\s+/).filter(Boolean);
-            const match = row => !terms.length || S.matchPartSearchFields(row, terms, contacts.get(String(row.master.supplierContactId ?? '')));
+            const match = row => !terms.length || S.matchPartSearchFields(row, terms, contacts.link(row.master).search);
             summary.replaceChildren();
             el(summary, 'b', conditions[stockCondition], 'pi-condition-tag');
             if (ledger) {
@@ -915,7 +933,7 @@
                 if (from.value && to.value && from.value > to.value) el(summary, 'b', '開始日と終了日を確認してください。', 'pi-red');
             } else {
                 const scoped = index.rows.filter(row => (!shelf.value || row.shelf === shelves[Number(shelf.value)]) && match(row));
-                const checks = { ...predicates };
+                const checks = { ...predicates, supplierCheck: row => !!contacts.link(row.master).issue };
                 for (const [key, match] of Object.entries(S.partDeliveryFilters())) checks[key] = row => row.arrivals.some(match);
                 visible = scoped.filter(checks[status.value]).sort(sorts[sort.value]);
                 for (const option of status.options) {
@@ -951,7 +969,8 @@
             }
             const rows = visible.slice(page * size, (page + 1) * size);
             if (ledger) drawLedger(viewport, rows, undo, correctReceipt);
-            else drawRows(viewport, rows, { counting, draft, inputChanged: reportDraft, quick, order, trace, openPart, continueCounting });
+            else drawRows(viewport, rows, { counting, draft, inputChanged: reportDraft, quick, order, receive, trace, openPart, continueCounting,
+                reviewSuppliers: status.value === 'supplierCheck', contacts });
         }
         const beforeUnload = event => {
             if (draft.size) { event.preventDefault(); event.returnValue = ''; }

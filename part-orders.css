@@ -200,6 +200,62 @@ button.po-gap { cursor: pointer; }
 #part-supplier-directory :is(input[type="search"], label > select):focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
 #part-supplier-directory p { margin: .6rem 0; }
 #part-supplier-directory .part-contact-details dd { overflow-wrap: anywhere; }
+#part-supplier-directory {
+    --supplier-pad: clamp(.7rem, 2vw, 1.25rem);
+    width: min(40rem, calc(100% - 1.25rem)); max-width: calc(100% - 1rem); max-height: 90dvh;
+    padding: 0 var(--supplier-pad) var(--supplier-pad); scroll-padding-block-start: 4.5rem;
+}
+#part-supplier-directory > header {
+    position: sticky; top: 0; z-index: 1; padding-block: .8rem; border-bottom: 1px solid var(--border);
+    background: white; margin-bottom: .6rem;
+}
+#part-supplier-directory .supplier-directory-list > * { min-width: 0; }
+#part-supplier-directory .supplier-directory-list label { margin: .5rem 0; }
+#part-supplier-directory .supplier-tools { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+#part-supplier-directory .supplier-tools button { min-width: 0; padding-inline: .32rem; }
+#part-supplier-directory .po-vendor-results { max-height: clamp(20rem, 46dvh, 33rem); }
+#part-supplier-directory .po-vendor-results:not(:has(article + article)) { max-height: none; }
+#part-supplier-directory .po-vendor-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+#part-supplier-directory .po-vendor-tab { text-align: center; text-wrap: balance; }
+#part-supplier-directory .supplier-directory-list section ul { margin-block: .5rem; }
+#part-supplier-directory .supplier-directory-list li button { width: 100%; }
+@media (min-width: 880px) {
+    #part-supplier-directory:has(.supplier-directory-list) { width: min(66rem, calc(100% - 3rem)); }
+    .supplier-directory-list { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); gap: 1.4rem; }
+    #part-supplier-directory .supplier-directory-list .po-vendor-orders { margin-top: .5rem; }
+    #part-supplier-directory .supplier-directory-list > section > ul { max-height: 16rem; overflow: auto; }
+}
+.supplier-filters { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; margin-top: .6rem; }
+#part-supplier-directory .supplier-filters button {
+    min-width: 0; min-height: 2.25rem; font-size: .8rem; padding: .35rem .65rem; border: 1px solid #cbd5e1;
+    border-radius: 1rem; background: #f8fafc; color: #334155; font-weight: 700; white-space: normal;
+}
+#part-supplier-directory .supplier-filters button[aria-pressed="true"] { color: #fff; background: #0f6865; border-color: #0f6865; }
+#part-supplier-directory .supplier-filters button:hover { box-shadow: 0 0 0 2px #99d8d5; }
+#part-supplier-directory .part-supplier-actions { justify-content: flex-start; margin-block: .6rem; }
+#part-supplier-directory .part-supplier-actions button, .part-supplier-disclosure button, #pm-supplier-hint button {
+    max-width: 100%; padding: .5rem .75rem; min-height: 2.5rem; white-space: normal; overflow-wrap: anywhere; font-size: .85rem;
+}
+#part-supplier-directory .part-supplier-actions button:disabled { opacity: .6; cursor: default; }
+#part-supplier-directory textarea { box-sizing: border-box; width: 100%; }
+#part-supplier-directory [role="status"]:not(:empty) {
+    padding: .65rem .85rem; line-height: 1.55; background: #eff6ff; color: #1e3a8a; border-radius: .55rem; overflow-wrap: anywhere;
+}
+#part-supplier-directory .po-vendor-query { margin-block-start: .55rem; font-size: .9rem; }
+#part-supplier-directory .po-row-actions { margin-block: .45rem .1rem; }
+#part-supplier-directory .po-row-actions button { min-height: 2.4rem; padding: .45rem .7rem; }
+#pm-supplier-filter { width: 100%; min-width: 0; box-sizing: border-box; margin-bottom: .7rem; }
+#pm-supplier-hint { display: flex; gap: .4rem; flex-wrap: wrap; align-items: center; color: var(--text-light); font-size: .85rem; }
+#pm-supplier-hint:not(:empty) { margin-top: .5rem; }
+#pm-supplier-hint button { border-color: #75b5af; background: #edf9f6; color: #115e59; }
+@media (max-width: 520px) {
+    #part-supplier-directory .part-supplier-actions button { flex: 1 1 8rem; }
+    #part-supplier-directory .supplier-tools button { font-size: .8rem; }
+    #part-supplier-directory .po-row-actions button { flex: 1 1 5.5rem; min-width: 0; text-align: center; }
+    #part-supplier-directory .supplier-filters button { padding-inline: .5rem; }
+    #part-supplier-directory .po-vendor-orders { padding: .55rem; }
+    #part-supplier-directory .po-vendor-tab { padding: .4rem; }
+}
 .po-vendor-orders { margin-block: .85rem; padding: .75rem; border: 1px solid var(--border); border-radius: .8rem; background: #f8fafc; }
 .po-vendor-orders h3 { margin: 0 0 .6rem; font-size: .97rem; }
 .po-vendor-filters { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,8rem),1fr)); gap: .4rem; }

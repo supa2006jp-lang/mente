@@ -3526,8 +3526,11 @@
                         </div>
                     </div>
                     <div class="form-group">
+                        <label for="pm-supplier-filter">業者一覧を検索</label>
+                        <input type="search" id="pm-supplier-filter" placeholder="業者名・担当者・電話・メール" autocomplete="off">
                         <label for="pm-supplier-contact">業者一覧から連絡先を挿入</label>
                         <select id="pm-supplier-contact"><option value="">選択なし（仕入先名を直接入力）</option></select>
+                        <div id="pm-supplier-hint" aria-live="polite"></div>
                         <div id="pm-contact-details"></div>
                     </div>
                     <div class="form-group">
@@ -5354,6 +5357,7 @@
                     seeds
                 };
                 this.reconcilePartEditor(form, current, updates, aliasChoices.length);
+                document.getElementById('pm-supplier-contact')?.validateSupplier?.(updates);
                 store.updatePartMaster(name, model, updates);
                 if (receipt) store.applyPartOrder(receipt);
                 if (updates.seeds && addedSeeds.length) {

@@ -368,20 +368,20 @@
             }
         }
         const retired = store.getRetiredPartFilter();
-        const suppliers = new Map((data.partSuppliers || []).filter(contact => contact.id != null && contact.id !== '').map(contact => [String(contact.id), contact]));
+        const suppliers = this.getPartSupplierIndex();
         const results = [];
         for (const [key, { name, model, master }] of parts) {
             if (retired(name, model)) continue;
-            const supplier = suppliers.get(String(master?.supplierContactId ?? ''));
-            const hits = MaintenanceStore.matchPartSearchFields({ name, model, master }, terms, supplier);
+            const supplier = suppliers.link(master);
+            const hits = MaintenanceStore.matchPartSearchFields({ name, model, master }, terms, supplier.search);
             if (!hits) continue;
             const details = hits.filter(field => field.label !== '部品名' && field.label !== '型番');
             results.push({
                 type: 'part', typeLabel: '部品', resultKey: 'part:' + key, name, model,
                 departmentId: store.data.currentDepartmentId,
                 title: model ? `${name} ［${model}］` : name,
-                snippet: this.getUnifiedSearchSnippet(details.map(field => field.label + '：' + field.value).join(' / ')
-                    || [master?.manufacturer, master?.useLocation, master?.supplier || supplier?.name].filter(Boolean).join(' / '), query),
+                snippet: (supplier.mismatch ? '【仕入先要確認】' : '') + this.getUnifiedSearchSnippet(details.map(field => field.label + '：' + field.value).join(' / ')
+                    || [master?.manufacturer, master?.useLocation, master?.supplier || supplier.contact?.name].filter(Boolean).join(' / '), query),
                 matchLabels: hits.map(field => field.label)
             });
         }

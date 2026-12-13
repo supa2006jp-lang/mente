@@ -217,10 +217,9 @@
         const partIndex = MaintenanceStore.indexPartCards(store.activeData.partsMaster || []);
         const activeParts = this.getPartsWithUsage(history, null, partIndex).filter(part => !retired(part.name, part.model));
         const openOrders = store.getOpenPartOrderIndex();
-        const contactsById = new Map((store.activeData.partSuppliers || []).filter(contact => contact.id != null && contact.id !== '')
-            .map(contact => [String(contact.id), contact]));
+        const contactsById = this.getPartSupplierIndex();
         const parts = searchTerms.length ? activeParts.filter(part => MaintenanceStore.matchPartSearchFields(
-            part, searchTerms, contactsById.get(String(part.master?.supplierContactId ?? '')))) : activeParts;
+            part, searchTerms, contactsById.link(part.master).search)) : activeParts;
         count.textContent = searchTerms.length ? `検索結果 ${parts.length}件 / 全${activeParts.length}件` : '';
         if (!parts.length) {
             container.innerHTML = searchTerms.length ? '<p>条件に一致する部品はありません。</p>'
@@ -354,8 +353,8 @@
                 </div>
                 ${master?.remarks ? `<div style="margin-top:12px; font-size:0.7rem; color:var(--text-light); background:var(--background); padding:6px; border-radius:4px;">${this.escapeHtml(master.remarks)}</div>` : ''}
             `;
-            const contact = contactsById.get(String(master?.supplierContactId ?? ''));
-            if (contact) this.appendPartSupplierDetails(card, contact, master);
+            const link = contactsById.link(master);
+            if (link.contact || link.mismatch) this.appendPartSupplierDetails(card, link);
             if (master) this.appendPartOrderAction(card, master, incoming);
             container.appendChild(card);
         });
