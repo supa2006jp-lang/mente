@@ -448,3 +448,113 @@ test('used inventory: alias consolidation, partial restoration and model changes
     assert.deepEqual([s.row().stock, s.row().usedStock, s.row(2).stock, s.row(2).usedStock], [7, 0, 3, 1]);
     assert.deepEqual(Array.from(s.activeData.partStockMovements.slice(-2), m => [m.stockCondition, m.delta]), [['used', -1], ['used', 1]]);
 });
+
+test('split orders: reject invalid allocations and keep only the chosen balance in sync with stock and receipts', async () => {
+    const s = ledger({ partsMaster: [{ ...base, usedStock: 3 }] });
+    const d1 = '2020-01-15', d2 = '2020-01-22';
+    const place = { ...base, action: 'place', departmentId: 'a', date: '2020-01-03', quantity: 10, supplier: '', contactId: '' };
+    const row = (dueDate, quantity) => ({ dueDate, quantity });
+    const before = s.snapshot();
+    for (const deliveryPlan of [[], [row(d1, 1), row(d2, 8)], [row(d1, 4), row(d1, 6)], [row('', 3), row('', 7)],
+        [row('2020-01-02', 10)], [row('2020-02-30', 10)], [row(d1, 1.5), row('', 8.5)], [row(d1, 0), row(d2, 10)]]) {
+        await assert.rejects(s.savePartOrder({ ...place, deliveryPlan }), /分納|予定日/);
+        assert.equal(s.snapshot(), before);
+    }
+    const orderId = await s.savePartOrder({ ...place, deliveryPlan: [row(d2, 6), row(d1, 4)] });
+    const current = () => s.activeData.partOrders[0];
+    const remaining = () => Array.from(Store.partDeliveryPlan(current()), r => [r.dueDate, r.quantity]);
+    const input = { ...base, action: 'receive', departmentId: 'a', date: today, orderId, expectedQuantity: 10, expectedReceived: 0 };
+    assert.deepEqual([s.activeData.partOrders.length, current().dueDate, s.row().stock, s.row().incoming, s.row().usedStock], [1, d1, 10, 10, 3]);
+    assert.deepEqual(remaining(), [[d1, 4], [d2, 6]]);
+    const prior = s.snapshot();
+    for (const [deliveryDate, quantity] of [[undefined, 1], [d1, 5], ['', 1], [d2, 7]]) {
+        await assert.rejects(s.savePartOrder({ ...input, deliveryDate, quantity }), /予定日/);
+        assert.equal(s.snapshot(), prior);
+    }
+    const original = Store.partDeliveryKey(current());
+    await s.savePartOrder({ ...input, quantity: 2, deliveryDate: d2, expectedPlan: original, worker: ' 受取担当 ', memo: ' 確認済 ' });
+    assert.deepEqual(remaining(), [[d1, 4], [d2, 4]]);
+    assert.deepEqual([s.row().lastMove.scheduledDueDate, s.row().lastMove.worker, s.row().lastMove.memo], [d2, '受取担当', '確認済']);
+    await assert.rejects(s.savePartOrder({ ...input, expectedReceived: 2, deliveryDate: d1, expectedPlan: original, quantity: 1 }), /予定日/);
+    await s.adjust({ orderId, quantity: 4, deliveryDate: d1, worker: '乙' });
+    assert.deepEqual([s.row().stock, current().dueDate, s.row().incoming, s.row().lastMove.worker], [16, d2, 4, '乙']);
+    const receiptId = s.row().lastMove.id;
+    await s.adjust({ orderId, quantity: 4, deliveryDate: d2 });
+    assert.deepEqual(remaining(), []);
+    assert.deepEqual([s.row().stock, s.row().incoming, s.row().usedStock], [20, 0, 3]);
+    await s.savePartOrder({ ...input, action: 'correct', expectedReceived: 10, expectedReceipt: 4, expectedStock: 20,
+        receiptId, expectedCancelled: '', expectedCorrection: '', quantity: 1 });
+    assert.deepEqual(remaining(), [[d1, 3]]);
+    assert.deepEqual([s.row().stock, s.row().incoming, s.row().usedStock], [17, 3, 3]);
+    const restored = JSON.parse(s.snapshot());
+    Store.normalizePartOrders(restored, true);
+    assert.deepEqual(Array.from(restored.partOrders[0].deliveryPlan, r => [r.dueDate, r.quantity]), [[d1, 3]]);
+    restored.partOrders[0].deliveryPlan[0].quantity = 4;
+    assert.throws(() => Store.normalizePartOrders(restored, true), /分納/);
+});
+
+test('split orders: reschedule the remainder, reject stale options, restore on failed save and keep cancelled units out of inventory', async () => {
+    const s = ledger({ partOrders: [{ ...order, quantity: 11 }] });
+    const input = { ...base, action: 'reschedule', departmentId: 'a', date: today, orderId: order.id, expectedQuantity: 11,
+        expectedReceived: 1, expectedDueDate: '' };
+    const change = (n, day = '2020-01-15') => [{ dueDate: day, quantity: n }, { dueDate: '', quantity: 10 - n }];
+    await s.savePartOrder({ ...input, deliveryPlan: change(4) });
+    const prior = s.entry(0), option = Store.partDeliveryOptions(s.row().pending)[0];
+    await s.savePartOrder({ ...input, expectedDueDate: '2020-01-15', deliveryPlan: change(5) });
+    assert.notEqual(s.row().revision, prior.revision);
+    await assert.rejects(s.adjust({ ...prior, orderId: order.id, quantity: 1, deliveryDate: '' }));
+    const receive = { ...input, action: 'receive', quantity: 2, deliveryDate: '' };
+    await assert.rejects(s.savePartOrder({ ...receive, expectedPlan: option.expectedPlan }), /予定日/);
+    const snap = s.snapshot(), save = s.save;
+    s.save = async () => { if (!s._atomicSaveBatch) throw Error('保存失敗'); };
+    await assert.rejects(s.savePartOrder(receive), /保存失敗/);
+    assert.equal(s.snapshot(), snap);
+    s.save = save;
+    await s.savePartOrder(receive);
+    assert.deepEqual(Array.from(s.row().arrivals, d => [d.dueDate, d.quantity]), [['2020-01-15', 5], ['', 3]]);
+    await s.savePartOrder({ ...input, action: 'cancel', expectedReceived: 3 });
+    assert.equal(s.row().arrivals.length, 0);
+    assert.equal(s.row().stock, 12);
+    Store.normalizePartOrders(JSON.parse(s.snapshot()), true);
+});
+
+test('part orders: changing a core orderer leaves an audit trail and never changes stock or historical receiver names', async () => {
+    const s = ledger({ partOrders: [{ ...order, received: 0 }], shiftNotebookGroupPresets: [{ members: ['甲', '乙', '丙'] }],
+        shiftNotebookMemberTypes: { 丙: 'support' } });
+    const change = { ...base, action: 'changeOrderer', departmentId: 'a', date: today, orderId: order.id,
+        expectedQuantity: 5, expectedReceived: 0, expectedOrderedBy: '', expectedOrdererChanges: 0 };
+    await assert.rejects(s.savePartOrder({ ...change, orderedBy: '丙' }), /基幹社員/);
+    await s.savePartOrder({ ...change, orderedBy: '甲' });
+    await assert.rejects(s.savePartOrder({ ...change, orderedBy: '乙' }), /発注者/);
+    assert.equal(s.activeData.partStockMovements.length, 0);
+    await assert.rejects(s.adjust({ orderId: order.id, quantity: 1, expectedOrderedBy: '' }), /発注者/);
+    await s.savePartOrder({ ...change, action: 'receive', expectedOrderedBy: '甲', quantity: 5, worker: '丙', memo: '検品済' });
+    await s.savePartOrder({ ...change, expectedReceived: 5, expectedOrderedBy: '甲', expectedOrdererChanges: 1, orderedBy: '乙' });
+    const restored = JSON.parse(s.snapshot());
+    Store.normalizePartOrders(restored, true);
+    const [o] = restored.partOrders;
+    assert.deepEqual(o.ordererHistory.map(e => [e.from, e.to]), [['', '甲'], ['甲', '乙']]);
+    assert.deepEqual([o.orderedBy, s.row().stock, s.row().lastMove.worker, s.row().lastMove.memo, s.row().movementCount], ['乙', 15, '丙', '検品済', 1]);
+    o.ordererHistory[1].changedAt = '';
+    assert.throws(() => Store.normalizePartOrders(restored, true), /訂正履歴/);
+});
+
+test('delivery filters: the local seven days include today, exclude day eight and handle year boundaries', () => {
+    const filter = Store.partDeliveryFilters('2026-12-30');
+    const days = ['2026-12-29', '2026-12-30', '2027-01-05', '2027-01-06', ''].map(dueDate => ({ dueDate }));
+    assert.deepEqual(days.filter(filter.dueToday), [days[1]]);
+    assert.deepEqual(days.filter(filter.dueWeek), [days[1], days[2]]);
+    assert.deepEqual(days.filter(filter.undated), [days[4]]);
+});
+
+test('split orders: legacy kilograms and their outstanding deliveries convert to grams exactly once', () => {
+    const legacy = { partOrders: [{ ...order, quantity: 10, unit: 'kg', received: 1, receiptOpening: 1,
+        deliveryPlan: [{ dueDate: '2020-01-15', quantity: 4 }, { dueDate: '', quantity: 5 }] }] };
+    Store.normalizePartOrders(legacy, true);
+    Store.normalizeDepartmentUnits(legacy);
+    Store.normalizeDepartmentUnits(legacy);
+    Store.normalizePartOrders(legacy, true);
+    const [converted] = legacy.partOrders;
+    assert.deepEqual([converted.unit, converted.quantity, converted.received, converted.receiptOpening], ['g', 10000, 1000, 1000]);
+    assert.deepEqual(Array.from(converted.deliveryPlan, d => d.quantity), [4000, 5000]);
+});

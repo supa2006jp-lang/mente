@@ -113,7 +113,7 @@
         }
         const { dialog, body, foot, notify, busy } = popup('part-stock-entry', '入出庫を記録',
             department(departmentId) + '　' + title(row) + (row.shelf ? '　棚 ' + row.shelf : ''));
-        const orders = rows.unused.pending.map(o => ({ ...o }));
+        const orders = S.partDeliveryOptions(rows.unused.pending);
         const suggestedDirection = () => row.pending.length || row.stock <= 0 ? 'in' : 'out';
         let explicitDirection = !!options.direction;
         const form = el(body, 'form');
@@ -148,12 +148,13 @@
         date.max = date.value;
         date.required = true;
         const orderBox = el(form, 'div', null, 'pi-note');
-        const choices = orders.map((o, i) => [String(i), [this.partOrderNumber(o), o.supplier, o.date + '発注',
-            '未入荷 ' + amount(S.partOrderStatus(o).remaining, o.unit), o.orderedBy && '発注者 ' + o.orderedBy].filter(Boolean).join('　')]);
+        const choices = orders.map((o, i) => [String(i), ['予定日 ' + (o.deliveryDate || '未定'),
+            '未入荷 ' + amount(o.deliveryRemaining, o.unit), '発注者 ' + (o.orderedBy || '未指定'),
+            this.partOrderNumber(o), o.supplier, o.date + '発注'].filter(Boolean).join('　')]);
         const destination = select(orderBox, '入荷待ちの注文', 'order', [['', '入庫先を選択'], ...choices, ['manual', '発注とは別の入庫']]);
         const selected = () => row.stockCondition === 'unused' && direction === 'in' && orders[destination.value];
         const rest = button(orderBox, '残りすべて', () => {
-            qty.value = String(S.partOrderStatus(selected()).remaining);
+            qty.value = String(selected().deliveryRemaining);
             preview();
         });
         const readNotes = staffFields(form);
@@ -176,7 +177,7 @@
             date.min = order?.date || '';
             const value = S.inventoryNumber(qty.value);
             const next = S.addStockQuantities(row.stock, (incoming ? 1 : -1) * value);
-            const remaining = order && S.partOrderStatus(order).remaining;
+            const remaining = order?.deliveryRemaining;
             const error = row.stock == null ? '在庫数を確認してください。' : !(value > 0) ? '数量は0より大きい数値にしてください。'
                 : !incoming && next < 0 ? '出庫数が現在庫を超えています。'
                 : order && !Number.isSafeInteger(value) ? '発注分の入荷数は整数で入力してください。'
@@ -185,7 +186,7 @@
             qty.setCustomValidity(error);
             balance.classList.toggle('pi-error', !!error);
             balance.textContent = error || conditions[row.stockCondition] + '　現在庫 ' + amount(row.stock, row.unit) + ' → ' + amount(next, row.unit)
-                + (order ? '　発注残 ' + amount(remaining - value, row.unit) : '');
+                + (order ? '　発注残 ' + amount(S.partOrderStatus(order).remaining - value, row.unit) : '');
             hint.hidden = incoming;
             submit.textContent = order ? '入荷を記録' : incoming ? '入庫を記録' : '出庫を記録';
             notify();
@@ -202,7 +203,8 @@
             if (!form.reportValidity()) return;
             const order = selected();
             const request = { departmentId, stockCondition: row.stockCondition, ...ref(row), ...readNotes(), direction, quantity: qty.value,
-                date: date.value, orderId: order?.id, independent: destination.value === 'manual' };
+                date: date.value, orderId: order?.id, deliveryDate: order?.deliveryDate,
+                expectedPlan: order?.expectedPlan, expectedOrderedBy: order?.orderedBy || '', independent: destination.value === 'manual' };
             return busy(async () => {
                 await store.savePartStockEntry(request);
                 dialog.close();
@@ -253,6 +255,7 @@
         const effective = move.source === 'part-order' ? S.receiptQuantity(move) : delta;
         const notes = [move.detachedPart ? '削除済み部品' : row?.retired ? 'アーカイブ' : '',
             move.reason || (['maintenance', 'maintenance-edit'].includes(move.source) ? 'メンテナンス使用' : ''),
+            move.source === 'part-order' && move.scheduledDueDate != null ? '予定日 ' + (move.scheduledDueDate || '未定') : '',
             move.memo, move.source === 'part-order' && move.correctedQuantity != null ? '訂正前 ' + move.quantity + move.unit : '',
             move.source === 'part-order' && move.dateCorrections?.length ? '入荷日訂正あり' : ''].filter(Boolean).join('　');
         return { row, move, type, day, notes, unit, worker, delta, effective: S.inventoryNumber(effective, true) };
@@ -290,7 +293,7 @@
         const rows = counting ? [['棚番', '部品名', '型番', '管理単位', '帳簿在庫', '実棚数', '未入荷数', '使用箇所', '部署', '出力日', '在庫区分', '棚卸照合']]
             : used ? [['棚番', '部品名', '型番', '管理単位', '中古在庫', '未使用在庫', '状態', '仕入先', 'メーカー', '使用箇所', '中古最終棚卸日', '備考']]
             : [['棚番', '部品名', '型番', '管理単位', '未使用在庫', '下限数', '補充目標', '未入荷数', '入荷後見込', '追加必要数',
-                '状態', '単価', '在庫金額', '仕入先', 'メーカー', '使用箇所', '最終棚卸日', '備考', '中古在庫']];
+                '状態', '単価', '在庫金額', '仕入先', 'メーカー', '使用箇所', '最終棚卸日', '備考', '中古在庫', '入庫予定内訳']];
         const date = S.toLocalDateString();
         for (const row of list) {
             const { master, shelf, name, model, stock, unit, incoming } = row;
@@ -306,12 +309,13 @@
                 cells.push(Number(master.minStock || 0), S.partReorderTarget(master) || '', incoming,
                     stock == null ? '' : S.addStockQuantities(stock, incoming), row.required, stateText(row),
                     row.price ?? '', stockValue(row) ?? '', master.supplier || '', master.manufacturer || '',
-                    master.useLocation || '', row.countedOn || '', master.remarks || '', row.usedStock ?? '要確認');
+                    master.useLocation || '', row.countedOn || '', master.remarks || '', row.usedStock ?? '要確認',
+                    row.arrivals.map(d => (d.dueDate || '未定') + ' ' + amount(d.quantity, unit)).join(' ／ '));
             }
             rows.push(cells);
         }
         return app.exportPartsSheet((used ? '中古' : '') + (counting ? '棚卸表' : '在庫一覧'), rows, counting
-            ? [16, 28, 24, 13, 14, 15, 13, 26, 22, 16, 12, 0] : used ? [16, 28, 24, 13, 14, 14, 16, 28, 24, 26, 19, 36] : [16, 28, 24, 13, 14, 13, 13, 13, 16, 15, 19, 14, 16, 28, 24, 26, 16, 36, 14]);
+            ? [16, 28, 24, 13, 14, 15, 13, 26, 22, 16, 12, 0] : used ? [16, 28, 24, 13, 14, 14, 16, 28, 24, 26, 19, 36] : [16, 28, 24, 13, 14, 13, 13, 13, 16, 15, 19, 14, 16, 28, 24, 26, 16, 36, 14, 48]);
     }
 
     // A count workbook may be sorted. Identify each physical card independently of row order.
@@ -558,8 +562,14 @@
             if (!used && master.minStock > 0) el(current, 'small', '下限 ' + number.format(master.minStock));
             const pending = cell(used ? amount(row.unusedStock, unit) : row.incoming ? amount(row.incoming, unit) : '—');
             if (row.incoming) {
-                const due = row.pending.map(o => o.dueDate).filter(Boolean).sort()[0];
-                el(pending, 'small', due || '納期未定', row.overdue ? 'pi-red' : '');
+                const days = row.arrivals;
+                for (const { dueDate, quantity } of days) {
+                    const line = el(pending, 'small', null, 'pi-arrival');
+                    if (dueDate) el(line, 'time', dueDate.replaceAll('-', '/')).dateTime = dueDate;
+                    else el(line, 'span', '納期未定');
+                    if (days.length > 1) el(line, 'b', amount(quantity, unit));
+                }
+                if (!days.length) el(pending, 'small', '分納予定を確認', 'pi-red');
             }
             const status = cell();
             el(status, 'span', stateText(row), 'pi-pill ' + (row.overdue || row.stock < 0 || blocked ? 'bad' : row.required ? 'warn' : row.incoming ? 'good' : ''));
@@ -691,9 +701,10 @@
             shelf.selectedIndex = shelves.indexOf(previous) + 1;
         }
         syncShelves();
-        const status = select(filters, '状態', 'state', Object.entries(labels), 'all');
+        const stateLabels = { ...labels, dueToday: '本日入庫予定', dueWeek: '今後7日（本日含む）', undated: '納期未定' };
+        const status = select(filters, '状態', 'state', Object.entries(stateLabels), 'all');
         for (const option of status.options) {
-            if (['need', 'waiting', 'late', 'unpriced'].includes(option.value)) option.dataset.unused = 'true';
+            if (['need', 'waiting', 'late', 'unpriced', 'dueToday', 'dueWeek', 'undated'].includes(option.value)) option.dataset.unused = 'true';
         }
         const sort = select(filters, '並び順', 'sort', [['shelf', '棚番順'], ['part', '部品名順'], ['supplier', '仕入先順'],
             ['value', '在庫金額の高い順'], ['count', '棚卸の古い順']], 'shelf');
@@ -904,9 +915,11 @@
                 if (from.value && to.value && from.value > to.value) el(summary, 'b', '開始日と終了日を確認してください。', 'pi-red');
             } else {
                 const scoped = index.rows.filter(row => (!shelf.value || row.shelf === shelves[Number(shelf.value)]) && match(row));
-                visible = scoped.filter(predicates[status.value]).sort(sorts[sort.value]);
+                const checks = { ...predicates };
+                for (const [key, match] of Object.entries(S.partDeliveryFilters())) checks[key] = row => row.arrivals.some(match);
+                visible = scoped.filter(checks[status.value]).sort(sorts[sort.value]);
                 for (const option of status.options) {
-                    option.textContent = labels[option.value] + ' ' + scoped.filter(predicates[option.value]).length + '件';
+                    option.textContent = stateLabels[option.value] + ' ' + scoped.filter(checks[option.value]).length + '件';
                 }
                 el(summary, 'strong', visible.length + '件 ／ 全' + index.rows.length + '件');
                 if (!counting && used) el(summary, 'span', '中古あり ' + visible.filter(predicates.used).length + '件 ／ 使用時の費用は0円・発注対象外');

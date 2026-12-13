@@ -129,13 +129,11 @@
         if (!orders.length) return byDate;
         const today = MaintenanceStore.toLocalDateString();
         for (const order of orders) {
-            const day = order?.dueDate;
-            if (typeof day !== 'string' || !day.startsWith(prefix) || order.detachedPart
-                || !MaintenanceStore.validOrderDay(day)) continue;
-            const { remaining, overdue } = MaintenanceStore.partOrderStatus(order, today);
-            if (!(remaining > 0) || !Number.isFinite(remaining)) continue;
-            if (!byDate.has(day)) byDate.set(day, []);
-            byDate.get(day).push({ order, remaining, overdue });
+            for (const { dueDate, quantity } of MaintenanceStore.partDeliveryPlan(order)) {
+                if (!dueDate || !dueDate.startsWith(prefix)) continue;
+                if (!byDate.has(dueDate)) byDate.set(dueDate, []);
+                byDate.get(dueDate).push({ order, remaining: quantity, overdue: dueDate < today, dueDate });
+            }
         }
         return byDate;
     }

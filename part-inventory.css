@@ -179,6 +179,9 @@
 .pi-table .pi-shelf { font-size: .9rem; color: #344a6d; }
 .pi-table .pi-title { width: 23%; font-weight: 750; }
 .pi-table .pi-title small, .pi-table .pi-amount small, .pi-table .pi-money small { font-weight: 500; margin-top: .12rem; }
+.pi-table small.pi-arrival { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 .5rem; margin-top: .16rem; font-variant-numeric: tabular-nums; }
+.pi-arrival time { color: #b42318; font-weight: 700; white-space: nowrap; }
+.pi-arrival b { white-space: nowrap; }
 .pi-table .pi-amount { width: 13%; font-size: .95rem; font-weight: 800; }
 .pi-table .pi-money { width: 14%; font-weight: 750; }
 .pi-table .pi-change { width: 15%; }

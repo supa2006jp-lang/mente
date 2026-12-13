@@ -19208,3 +19208,199 @@ test('part arrival dates: cards and the editor show outstanding quantities by da
     });
     assert.deepEqual(changed, [['一部入荷・入庫予定数 130 g', '予定日 未定'], ['入庫予定数 130 g', '予定日 未定'], true, true, 190]);
 });
+
+test('split deliveries: one order number, mobile validation, calendar receipt for a later installment and rescheduling', async t => {
+    const { page, seed, p, run } = await openPartsInventoryFixture(t);
+    await seed({ partsMaster: [{ ...p, usedStock: 2 }], partOrders: [], partStockMovements: [],
+        shiftNotebookGroupPresets: [{ members: ['山田', '佐藤'] }] });
+    await page.send('Emulation.setDeviceMetricsOverride', { width: 360, height: 800, mobile: true, deviceScaleFactor: 1 });
+    const registered = await run(async () => {
+        app.openPartOrderDialog(store.activeData.partsMaster[0], 'place', null, store.data.currentDepartmentId);
+        const dialog = document.querySelector('#part-order-dialog'), form = dialog.querySelector('form'), e = form.elements;
+        const save = () => form.onsubmit(new Event('submit', { cancelable: true }));
+        e.quantity.value = 10;
+        e.orderedBy.value = '山田';
+        e.date.value = '2020-01-01'; e.date.oninput();
+        e.dueDate.value = '2020-01-15';
+        form.querySelector('.po-plan-controls button').click();
+        e.deliveryDay.value = '2020-01-22';
+        const counts = form.querySelectorAll('[name=deliveryQuantity]');
+        counts[0].value = 4; counts[1].value = 5;
+        await save();
+        const blocked = [dialog.open, form.querySelector('[role=alert]').textContent.includes('合計'), store.activeData.partOrders.length];
+        counts[1].value = 6; counts[1].oninput();
+        const fits = dialog.scrollWidth <= dialog.clientWidth + 1;
+        await save();
+        const data = store.activeData;
+        return [blocked, fits, data.partOrders.length, data.partOrders[0].orderedBy, data.partOrders[0].deliveryPlan, data.partsMaster[0].stock];
+    });
+    assert.deepEqual(registered, [[true, true, 0], true, 1, '山田',
+        [{ dueDate: '2020-01-15', quantity: 4 }, { dueDate: '2020-01-22', quantity: 6 }], 10]);
+    await reloadApp(page, 'reload one split order');
+    const received = await run(async () => {
+        app.switchView('calendar'); app.currentDate = new Date(2020, 0, 1); app.calendarCompactMode = false; app.renderCalendar();
+        const chips = () => [...document.querySelectorAll('#calendar-days .calendar-delivery')];
+        const open = label => {
+            chips()[1].click();
+            [...document.querySelectorAll('.calendar-delivery-item button')].find(b => b.textContent === label).click();
+            return document.querySelector('#part-order-dialog form');
+        };
+        const initial = chips().map(c => c.title);
+        let form = open('入荷処理');
+        const chosen = [form.elements.deliveryDate.value, form.elements.quantity.max];
+        form.elements.quantity.value = 2; form.elements.worker.value = '佐藤'; form.elements.memo.value = '一部受取';
+        await form.onsubmit(new Event('submit', { cancelable: true }));
+        const result = store.activeData, m = result.partStockMovements[0], o = result.partOrders[0];
+        const after = [m.worker, m.memo, m.scheduledDueDate, o.orderedBy, o.id === m.sourceId, o.received,
+            ...o.deliveryPlan.map(r => r.quantity), result.partsMaster[0].stock, result.partsMaster[0].usedStock];
+        app.closeModal();
+        form = open('予定日変更');
+        form.elements.deliveryDay.value = '2020-02-01';
+        await form.onsubmit(new Event('submit', { cancelable: true }));
+        return { initial, chosen, after, moved: [chips().length, app.getCalendarDeliveries('2020-02-01')[0].remaining, result.partOrders.length] };
+    });
+    assert.equal(received.initial.length, 2);
+    assert.match(received.initial[0], /未入荷 4個/);
+    assert.match(received.initial[1], /未入荷 6個/);
+    assert.deepEqual(received.chosen, ['2020-01-22', '6']);
+    assert.deepEqual(received.after, ['佐藤', '一部受取', '2020-01-22', '山田', true, 2, 4, 4, 12, 2]);
+    assert.deepEqual(received.moved, [1, 4, 1]);
+});
+
+test('split deliveries: same-day chooser, direct receipt, dated quick stock and part editor cap each installment', async t => {
+    const { seed, p, o, run } = await openPartsInventoryFixture(t);
+    await seed({ partsMaster: [p], partStockMovements: [], partOrders: [
+        { ...o, orderedBy: '甲', quantity: 8, deliveryPlan: [{ dueDate: '2020-01-20', quantity: 3 }, { dueDate: '2020-01-22', quantity: 5 }] },
+        { ...o, orderedBy: '乙', id: 'po-2' }
+    ] });
+    const result = await run(async () => {
+        app.switchView('analysis'); await app.renderAnalysis();
+        const days = () => document.querySelectorAll('.pi-part-card button.po-arrival-day');
+        const form = () => document.querySelector('#part-order-dialog form');
+        const submit = () => form().onsubmit(new Event('submit', { cancelable: true }));
+        days()[0].click();
+        const options = [...document.querySelectorAll('#po-choose-order .po-choice')];
+        const labels = options.map(b => b.textContent);
+        options[1].click();
+        form().elements.quantity.value = '1'; await submit();
+        await app.renderAnalysis();
+        days()[1].click();
+        const direct = [form().elements.deliveryDate.value, form().elements.quantity.max];
+        form().elements.quantity.value = 6; await submit();
+        const blocked = store.activeData.partStockMovements.length;
+        form().elements.quantity.value = 2; await submit();
+        const data = store.activeData;
+        app.openPartStockEntry(data.partsMaster[0]);
+        const fast = document.getElementById('part-stock-entry-form'), e = fast.elements;
+        const choices = [...e.order.options].map(o => o.textContent);
+        e.order.value = '0'; e.order.onchange(); e.quantity.value = 4; e.quantity.oninput();
+        const invalid = !e.quantity.checkValidity();
+        e.quantity.value = 1; e.worker.value = '丙'; await fast.onsubmit(new Event('submit', { cancelable: true }));
+        app.openPartMasterModal(data.partsMaster[0].name, data.partsMaster[0].model);
+        const stock = document.getElementById('pm-stock'), select = document.getElementById('pm-receipt-order');
+        stock.value = 15; stock.dispatchEvent(new Event('input', { bubbles: true }));
+        select.selectedIndex = 2; select.onchange();
+        const editor = select.selectedOptions[0].textContent;
+        document.querySelector('.po-stock-choice input[name=worker]').value = '丁';
+        await app.saveModalData('part-master');
+        return { labels, direct, blocked, choices, invalid, editor, stock: store.activeData.partsMaster[0].stock,
+            orders: store.activeData.partOrders.map(o => o.received),
+            receipts: store.activeData.partStockMovements.map(m => [m.sourceId, m.scheduledDueDate, m.worker || '']) };
+    });
+    assert.match(result.labels[0], /発注者 甲.*3 個/);
+    assert.match(result.labels[1], /発注者 乙.*4 個/);
+    assert.deepEqual(result.direct, ['2020-01-22', '5']);
+    assert.equal(result.blocked, 1);
+    assert.match(result.choices[2], /予定日 2020-01-22.*未入荷 3 個.*発注者 甲/);
+    assert.equal(result.invalid, true);
+    assert.match(result.editor, /予定日 2020\/01\/22.*残り 3 個/);
+    assert.equal(result.stock, 15);
+    assert.deepEqual(result.orders, [4, 1]);
+    assert.deepEqual(result.receipts, [['po-2', '2020-01-20', ''], [o.id, '2020-01-22', ''], [o.id, '2020-01-20', '丙'], [o.id, '2020-01-22', '丁']]);
+});
+
+test('split deliveries: inventory, Excel, dashboard and list distinguish dated, undated and actual receipts', async t => {
+    const { seed, p, o, run } = await openPartsInventoryFixture(t);
+    const [today, future] = await run(() => {
+        const date = new Date(), today = MaintenanceStore.toLocalDateString(date);
+        date.setDate(date.getDate() + 6);
+        return [today, MaintenanceStore.toLocalDateString(date)];
+    });
+    await seed({ partsMaster: [p], partStockMovements: [], partOrders: [
+        { ...o, quantity: 10, dueDate: today, deliveryPlan: [{ dueDate: today, quantity: 3 }, { dueDate: future, quantity: 5 }, { dueDate: '', quantity: 2 }] }
+    ] });
+    const result = await run(async () => {
+        const exports = {}, original = app.exportPartsSheet;
+        app.exportPartsSheet = async (name, rows, widths) => { exports[name] = [rows[0].length === widths.length, rows[1]]; };
+        try {
+            app.openPartInventory('list');
+            const inventory = document.getElementById('part-inventory'), state = inventory.querySelector('[name=state]');
+            state.value = 'dueToday'; state.dispatchEvent(new Event('change', { bubbles: true }));
+            const lines = [...inventory.querySelectorAll('.pi-arrival')].map(line =>
+                [line.querySelector('time')?.dateTime || '', line.querySelector('b').textContent]);
+            await inventory.querySelector('.pi-excel button').onclick();
+            inventory.close();
+            app.switchView('dashboard'); await app.renderDashboard();
+            const link = key => document.querySelector('.po-filter[data-order-filter="' + key + '"]');
+            const counters = ['dueToday', 'dueWeek', 'undated', 'today'].map(k => link(k).querySelector('b').textContent);
+            link('dueToday').click();
+            await document.getElementById('modal-save-btn').onclick();
+            const pick = document.getElementById('po-order-filter');
+            pick.value = 'undated'; pick.onchange();
+            const panel = document.getElementById('modal-content');
+            [...panel.querySelectorAll('button')].find(b => b.textContent === '入荷処理').click();
+            const form = document.querySelector('#part-order-dialog form');
+            const chosen = [form.elements.deliveryDate.value, form.elements.quantity.max];
+            form.elements.quantity.value = 2; form.elements.worker.value = '受取係'; form.elements.memo.value = '直送';
+            await form.onsubmit(new Event('submit', { cancelable: true }));
+            const counts = ['dueToday', 'dueWeek', 'undated', 'today'].map(k => link(k).querySelector('b').textContent);
+            const m = store.activeData.partStockMovements[0];
+            return { lines, exports, counters, chosen, counts, received: [m.scheduledDueDate, m.worker, m.memo] };
+        } finally { app.exportPartsSheet = original; }
+    });
+    assert.deepEqual(result.lines, [[today, '3 個'], [future, '5 個'], ['', '2 個']]);
+    const breakdown = today + ' 3 個 ／ ' + future + ' 5 個 ／ 未定 2 個';
+    assert.equal(result.exports.在庫一覧[0] && result.exports.在庫一覧[1].at(-1), breakdown);
+    assert.equal(result.exports.発注リスト[0] && result.exports.発注リスト[1][14], breakdown);
+    assert.deepEqual(result.counters, ['1件', '1件', '1件', '0件']);
+    assert.deepEqual(result.chosen, ['undated', '2']);
+    assert.deepEqual(result.counts, ['1件', '1件', '0件', '1件']);
+    assert.deepEqual(result.received, ['', '受取係', '直送']);
+});
+
+test('orderer audit: search unassigned and archived orders, amend core names and keep original receipts', async t => {
+    const { page, seed, p, o, run } = await openPartsInventoryFixture(t);
+    await seed({ partsMaster: [p], partStockMovements: [], partOrders: [o, { ...o, id: 'po-done', orderedBy: '甲', received: 4 }],
+        shiftNotebookGroupPresets: [{ members: ['甲', '乙', '丙'] }], shiftNotebookMemberTypes: { 丙: 'support' } });
+    const state = await run(async () => {
+        app.openLowStockParts();
+        const id = name => document.getElementById(name);
+        const box = id('po-unassigned'); box.checked = true; box.onchange();
+        const before = [id('modal-content').querySelectorAll('.po-summary').length, !!document.querySelector('.po-history')];
+        const update = async label => {
+            [...id('modal-content').querySelectorAll('button')].find(b => b.textContent === label).click();
+            const form = id('part-order-dialog').querySelector('form'), select = form.elements.orderedBy;
+            const options = [...select.options].map(o => o.value).sort();
+            select.value = '乙';
+            await form.onsubmit(new Event('submit', { cancelable: true }));
+            return options;
+        };
+        const options = await update('発注者を登録');
+        const empty = [id('po-unassigned').checked, id('modal-content').querySelectorAll('.po-summary').length];
+        id('po-unassigned').checked = false;
+        const search = id('po-query'); search.value = '甲 #ＤＯＮＥ'; search.oninput();
+        const closed = [document.querySelector('.po-history').open, id('modal-content').querySelectorAll('.po-summary').length];
+        await update('発注者を訂正');
+        return { before, options, empty, closed, count: store.activeData.partStockMovements.length };
+    });
+    assert.deepEqual(state, { before: [1, false], options: ['', '乙', '甲'], empty: [true, 0], closed: [true, 1], count: 0 });
+    await reloadApp(page, 'reload orderer changes');
+    const history = await run(() => {
+        app.openLowStockParts();
+        const field = document.getElementById('po-query'); field.value = '乙'; field.oninput();
+        return [...document.querySelectorAll('#modal-content .po-orderer-history')].map(h => h.textContent);
+    });
+    assert.equal(history.length, 2);
+    assert.match(history[0], /未指定 → 乙/);
+    assert.match(history[1], /甲 → 乙/);
+});

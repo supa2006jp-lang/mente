@@ -189,3 +189,17 @@ test('render restores the previous cache even if month indexing fails', () => {
     assert.throws(() => app.renderCalendar(), error => error === failure);
     assert.equal(app._calendarRenderCache, existingCache);
 });
+
+test('calendar deliveries split one order across months and omit only the received, cancelled and undated balances', () => {
+    const { app, store } = makeApp([]);
+    const order = { id: 'a', quantity: 10, received: 0, date: '2024-02-01', dueDate: '2024-02-29',
+        deliveryPlan: [{ dueDate: '2024-02-29', quantity: 3 }, { dueDate: '2024-03-01', quantity: 5 }, { dueDate: '', quantity: 2 }] };
+    store.activeData.partOrders = [order, { ...order, id: 'cancelled', cancelledOn: '2024-02-01' }];
+    const day = date => Array.from(app.getCalendarDeliveries(date), e => [e.order.id, e.dueDate, e.remaining]);
+    assert.deepEqual(day('2024-02-29'), [['a', '2024-02-29', 3]]);
+    assert.deepEqual(day('2024-03-01'), [['a', '2024-03-01', 5]]);
+    order.received = 5;
+    order.deliveryPlan.splice(1, 1);
+    assert.deepEqual(day('2024-03-01'), []);
+    assert.deepEqual([...app.indexCalendarDeliveries('').keys()], ['2024-02-29']);
+});

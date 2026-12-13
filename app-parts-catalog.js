@@ -632,7 +632,8 @@
         if (tracking) {
             headers.push('状況', '発注日', '発注数', '累計入荷数', '未入荷数', '入荷予定日', '発注時の仕入先',
                 '注文番号', '本日入荷数', '追加必要数');
-            widths.push(23, 17, 12, 14, 12, 17, 28, 20, 14, 14);
+            const hasSplit = groups.some(g => g.rows.some(r => r.orders?.some(order => order.deliveryPlan?.length)));
+            widths.push(23, 17, 12, 14, 12, hasSplit ? 48 : 17, 28, 20, 14, 14);
         }
         const targets = tracking || groups.some(g => g.rows.some(r => r.customTarget));
         if (targets) {
@@ -659,8 +660,11 @@
                     counted.add(key);
                     if (order) {
                         const { label, remaining, overdue } = MaintenanceStore.partOrderStatus(order);
+                        const schedule = remaining && order.deliveryPlan != null
+                            ? MaintenanceStore.partDeliveryPlan(order).map(d => (d.dueDate || '未定') + ' ' + d.quantity + ' ' + order.unit).join(' ／ ')
+                            : order.dueDate || '';
                         cells.push(label + (overdue ? '・納期超過' : ''), order.date, order.quantity, order.received,
-                            remaining, order.dueDate || '', order.supplier || '', this.partOrderNumber(order),
+                            remaining, schedule, order.supplier || '', this.partOrderNumber(order),
                             summary.receipts.get(order.id) || 0, first ? summary.gaps.get(key)?.required || 0 : '');
                     } else if (targets) {
                         if (tracking) cells.push('未発注', '', '', '', '', '', '', '', '');
