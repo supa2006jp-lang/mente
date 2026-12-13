@@ -39,6 +39,19 @@ export function ribBandEditor(view,drawContact,bodyName,onChange){
    ctx.strokeStyle='rgba(153,228,255,.8)';ctx.lineWidth=1.6/scale;ctx.setLineDash([6/scale,5/scale]);
    ctx.strokeRect(lane.from,lane.left,lane.to-lane.from,lane.right-lane.left);
   });
+  for(const foot of frame.feet||[])inFrame(ctx,frame,0,()=>{
+   ctx.translate(foot.start[0],foot.start[1]);ctx.rotate(foot.angle*Math.PI/180);
+   ctx.strokeStyle='#194845';ctx.lineWidth=2.6/scale;
+   ctx.beginPath();ctx.moveTo(foot.length*.54,0);ctx.lineTo(foot.length*.84,0);ctx.stroke();
+  });
+  for(const cut of frame.notches||[])inFrame(ctx,frame,0,()=>{
+   ctx.translate(cut.at[0],cut.at[1]);ctx.rotate(cut.angle*Math.PI/180);
+   ctx.fillStyle='#ff816e';
+   for(const sign of [1,-1]){
+    ctx.beginPath();ctx.moveTo(0,sign*cut.neck/2);ctx.lineTo(-3.6/scale,sign*(cut.neck/2+5/scale));
+    ctx.lineTo(3.6/scale,sign*(cut.neck/2+5/scale));ctx.closePath();ctx.fill();
+   }
+  });
   for(const b of frame.braces)inFrame(ctx,frame,b.side,()=>{
    ctx.fillStyle='#995328';ctx.fillRect(b.from,b.tangent-b.width/2,b.to-b.from,b.width);
    const x=b.from+.35;
@@ -65,9 +78,24 @@ export function ribBandEditor(view,drawContact,bodyName,onChange){
   const note=['帯 '+f.count+'本'+(f.manual?'（手動）':'（自動）')];
   if(f.mouseEars)note.push(f.ears.length?'円 '+f.ears.length+'枚':'円を置ける接地辺なし');
   if(f.diagonalBraces)note.push('斜め補強 '+f.braces.length+'本');
+  if(f.oppositeFeet)note.push('補助足 '+f.feet.length+'本');
+  if(f.releaseNotches)note.push('切れ込み '+f.notches.length+'か所');
   const cut=q('[data-band-cut]');
-  cut.hidden=!f.diagonalBraces;
-  cut.textContent=(f.braces.length?'赤線は印刷後に切り離す先端です。':'')+(f.braces.length<f.count?'接続の余裕がない帯は斜め補強を省きます。':'');
+  const details=[];
+  if(f.oppositeFeet&&!f.feet.length)details.push('片側が空き、補助足が収まる接地辺はありません。');
+  if(f.releaseNotches)details.push(f.notches.length?'赤い三角は切れ込みです。':'切れ込みを入れる余裕がありません。');
+  if(f.braces.length)details.push('赤線は印刷後に切り離す先端です。');
+  if(f.diagonalBraces&&f.braces.length<f.count)details.push('余裕のない帯は斜め補強を省きます。');
+  cut.hidden=!details.length;cut.textContent=details.join('');
+  const advice=f.advice;
+  q('[data-bed-advice]').hidden=!advice;
+  if(advice){
+   const matched=f.mouseEars&&f.ears.length>0&&f.ears.every(e=>e.diameter===advice.diameter)&&f.count===advice.bands.length&&advice.bands.every(b=>f.links.some(link=>link.side===b.side&&Math.abs(link.tangent-b.tangent)<.001));
+   q('[data-bed-reason]').textContent='接地辺 '+advice.edgeLength+' mm・高さ '+advice.bodyHeight+' mm からの提案';
+   q('[data-bed-values]').textContent='帯 '+advice.bands.length+'本 ／ 円の直径 '+advice.diameter+' mm';
+   q('[data-use-advice]').hidden=matched;
+   q('[data-bed-note]').textContent=matched?'提案と同じ設定です。帯はドラッグで微調整できます。':'適用すると、この部品の帯を並べ直し、両端に円を付けます。';
+  }
   q('[data-band-count]').textContent=note.join(' ／ ');
   reset.hidden=!f.manual;
   mode(false);render();
@@ -113,10 +141,10 @@ export function ribBandEditor(view,drawContact,bodyName,onChange){
   }
   return choice;
  }
- async function apply(rows){
+ async function apply(rows,patch){
   if(busy||!frame)return;
   busy=true;hint.textContent='接地を確認中…';
-  try{await onChange(current,rows);}
+  try{await onChange(current,rows,patch);}
   catch(e){hint.textContent=e.message;}
   finally{busy=false;}
  }
@@ -127,6 +155,10 @@ export function ribBandEditor(view,drawContact,bodyName,onChange){
  }
  remove.onclick=()=>{if(!busy&&frame){mode(!deleting);render();}};
  reset.onclick=()=>apply(null);
+ q('[data-use-advice]').onclick=()=>{
+  const a=frame?.advice;
+  if(a)apply(a.bands,{mouseEars:true,earDiameter:a.diameter});
+ };
  canvas.oncontextmenu=e=>e.preventDefault();
  canvas.onpointerdown=e=>{
   if(busy||!frame||drag||!e.isPrimary||![0,2].includes(e.button))return;

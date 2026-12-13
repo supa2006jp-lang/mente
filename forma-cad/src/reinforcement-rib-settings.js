@@ -11,7 +11,9 @@ export function firstLayerSize(p){
  if(!Number.isFinite(height)||height<.02||height>Math.min(2,p.nozzleDiameter))throw Error('第1層の厚さは0.02 mm以上、ノズル径以下（最大2 mm）にしてください。');
  const diameter=p.earDiameter??10;
  if(p.mouseEars&&(!Number.isFinite(diameter)||diameter<4||diameter>24))throw Error('第1層のマウスイヤーの直径は4～24 mmで指定してください。');
- return {width,height,diameter};
+ const footLength=p.oppositeFootLength??10;
+ if(p.oppositeFeet&&(!Number.isFinite(footLength)||footLength<4||footLength>20))throw Error('第1層の反対側の補助足は4～20 mmで指定してください。');
+ return {width,height,diameter,footLength};
 }
 export function reinforcementRibSettings(spec){
  const p={...ribSafetyDefaults,...reinforcementRibDefaults,...spec};
@@ -22,7 +24,7 @@ export function reinforcementRibSettings(spec){
  for(const [key,label,min,max]of [['nozzleDiameter','ノズル径',.1,3],['lineWidth','押出幅',.1,4],['layerHeight','積層ピッチ',.02,2],['lines','押出線数',1,6],['layers','層数',1,12],['gap','部品とリブの間隔',3,15],['pitch','段の間隔',8,50],['toolClearance','工具用の空間',1.4,6]])if(!Number.isFinite(p[key])||p[key]<min||p[key]>max)throw Error(label+'を '+min+' ～ '+max+' で指定してください。');
  if(!Number.isInteger(p.lines)||!Number.isInteger(p.layers))throw Error('押出線数と層数は整数にしてください。');
  if(p.firstLayerLink!==undefined&&typeof p.firstLayerLink!=='boolean')throw Error('第1層の接続設定を確認してください。');
- for(const key of ['mouseEars','diagonalBraces'])if(p[key]!=null&&typeof p[key]!=='boolean')throw Error('第1層の補強の種類を確認してください。');
+ for(const key of ['mouseEars','diagonalBraces','oppositeFeet','releaseNotches'])if(p[key]!=null&&typeof p[key]!=='boolean')throw Error('第1層の補強の種類を確認してください。');
  if(p.firstLayerBands!=null){
   const rows=p.firstLayerBands;
   if(!Array.isArray(rows)||!rows.length||rows.length>40||rows.some(v=>!v||![0,1,2,3].includes(v.side)||!Number.isFinite(v.tangent)))throw Error('第1層の帯は有効な位置に1～40本配置してください。');

@@ -59,10 +59,10 @@ export function createReinforcementRibDialog({scene,meshes,kernel,getFeatures,bo
  function invalidate(keepPreview=false){firstLayer.preview(null);finishPreview?.(false);finishPreview=null;previewReady=Promise.resolve(false);reviewUI?.invalidate();++revision;clearTimeout(timer);if(pending){kernel.reset();pending=false;}cached=null;production.invalidate();adaptive.invalidate();if(keepPreview&&displayed&&preview){reviewUI?.clear();issueFocus.clear();previewState.show(preview,true);}else clearPreview();review.invalidate();q('[data-checks]').replaceChildren();q('[data-volume]').textContent='';confirm.disabled=true;}
  function close(){targetPicker.clear();directions.stop();recovery.reset();stopPicking();invalidate();review.reset();for(const m of sourceMeshes.values()){m.geometry?.dispose();m.material?.dispose();}sourceMeshes.clear();saving=false;if(dialog.open)dialog.close();viewState?.cancel();}
  q('[data-action=close]').onclick=q('[data-action=cancel]').onclick=close;dialog.addEventListener('cancel',e=>{e.preventDefault();close();});dialog.addEventListener('close',()=>{if(!dialog.open){targetPicker.clear();recovery.reset();stopPicking();invalidate();viewState?.cancel();}});
- const contactProfile=()=>({material:fields.material.value,nozzleDiameter:fields.nozzleDiameter.valueAsNumber,layerHeight:fields.layerHeight.valueAsNumber});const contactSize=ribContactSizeUI(dialog,{getProfile:contactProfile}),firstLayer=firstLayerControls(dialog,contactProfile,bodyName,async({target,firstLayer},bands)=>{
+ const contactProfile=()=>({material:fields.material.value,nozzleDiameter:fields.nozzleDiameter.valueAsNumber,layerHeight:fields.layerHeight.valueAsNumber});const contactSize=ribContactSizeUI(dialog,{getProfile:contactProfile}),firstLayer=firstLayerControls(dialog,contactProfile,bodyName,async({target,firstLayer},bands,settings)=>{
   if(!cached||pending||saving||picking)throw Error('計算が完了してから調整してください。');
   const input=structuredClone(getInput());
-  const patch={firstLayerBands:bands,direction:firstLayer.direction};
+  const patch={...settings,firstLayerBands:bands,direction:firstLayer.direction};
   if(input.target===target)Object.assign(input,patch);
   if(input.overrides?.[target])Object.assign(input.overrides[target],patch);
   await adoptReview(input);

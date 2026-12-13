@@ -1,3 +1,4 @@
+import {exposedBedNotches} from './rib-bed-pattern.js';
 import {firstLayerLinks} from './rib-first-layer.js';
 import {branchRib} from './reinforcement-rib-branches.js';
 import {makeRemovalMeshes} from './reinforcement-rib-production.js';
@@ -238,6 +239,7 @@ export function makeReinforcementRib(source, spec, bodies = new Map(), onProgres
     const rootCheck=ribRootChecks(source,contactDetails,p),footprint={source:ribBedFootprint(source,p.minBedArea,'source'),rib:ribBedFootprint(placed,p.minBedArea,'rib')};checks.issues.push(...rootCheck.issues,...footprint.source.issues,...footprint.rib.issues);
     if(base){
       Object.assign(base.info,{target:p.target,anchor,bounds:combinedBounds,direction:p.direction,bedArea:ribBedFootprint(joined,0,'rib').area});
+      if(base.info.notches.length)base.info.notches=exposedBedNotches(joined,base.info);
       if(p.mouseEars&&!base.info.ears.length)checks.issues.push({code:'first-layer-ears',severity:'warning',message:'マウスイヤーを置ける接地辺の端がありません。底面が平らな場合は追加されません。'});
       if(p.diagonalBraces&&base.info.braces.length<base.info.count)checks.issues.push({code:'first-layer-braces',severity:'warning',message:'斜め補強は '+base.info.braces.length+' / '+base.info.count+' 本です。すき間が狭い箇所や本体に接続できない箇所を除きました。'});
       if(base.info.skipped.length)checks.issues.push({code:'first-layer-skipped',severity:'warning',message:'支持側 '+base.info.skipped.map(i=>i+1).join('・')+' は第1層を接続できません。帯幅や禁止面を確認してください。'});

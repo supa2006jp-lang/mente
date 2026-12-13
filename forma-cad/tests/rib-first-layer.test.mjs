@@ -26,7 +26,7 @@ function sample(shape,lower,upper){
   try{return {count:parts.length,volume:volume(section)};}finally{parts.forEach(s=>s.delete());}
  }finally{box.delete();section.delete();}
 }
-for(const input of [{firstLayerLink:1},{firstLayerWidth:1},{firstLayerHeight:.9},{firstLayerWidth:NaN},{mouseEars:true,earDiameter:3},{mouseEars:1},{diagonalBraces:1},{firstLayerBands:[]},{firstLayerBands:[{side:3,tangent:Infinity}]}]){
+for(const input of [{firstLayerLink:1},{oppositeFeet:1},{releaseNotches:'yes'},{oppositeFeet:true,oppositeFootLength:3},{oppositeFeet:true,oppositeFootLength:21},{firstLayerWidth:1},{firstLayerHeight:.9},{firstLayerWidth:NaN},{mouseEars:true,earDiameter:3},{mouseEars:1},{diagonalBraces:1},{firstLayerBands:[]},{firstLayerBands:[{side:3,tangent:Infinity}]}]){
  assert.throws(()=>reinforcementRibSettings({...spec,...input}),/第1層/);
 }
 const base=hex(),original=base.serialize(),held=[];
@@ -90,6 +90,37 @@ try{
  const edgeBlocker=R.makeBox([-1,-38,0],[1,-36,1]);held.push(edgeBlocker);
  assert.throws(()=>makeReinforcementRib(base,{...spec,...options},new Map([['other',edgeBlocker]])),/別のボディ/);
  console.log('12 mm pads, manual positions, triangular webs, rotation, collisions and watertight STL OK');
+ const proposal=a.firstLayer.advice;
+ assert.equal(proposal.edgeLength,65);assert.equal(proposal.bodyHeight,64);
+ assert.equal(proposal.diameter,14);assert.equal(proposal.bands.length,4);
+ assert.equal(a.firstLayer.feet.length,0);assert.equal(a.firstLayer.notches.length,0);
+ const applied={...options,earDiameter:proposal.diameter,firstLayerBands:proposal.bands,oppositeFeet:true,oppositeFootLength:11,releaseNotches:true};
+ const {shape:reinforced,analysis:details}=build(base,applied);
+ const bed=details.firstLayer;
+ assert.equal(bed.feet.length,3);
+ assert.equal(bed.notches.length,8); // three long straps, three feet, two pads. The end strap is inside the pad.
+ assert.ok(bed.feet.every(foot=>Math.cos(foot.angle*Math.PI/180)<-.999&&foot.length===11));
+ assert.equal(sample(reinforced,[-80,-80,.01],[80,80,.29]).count,1);
+ assert.ok(sample(reinforced,[-10.3,-.6,.01],[-6,.6,.29]).volume>1);
+ assert.equal(sample(reinforced,[-10.3,-.6,.31],[-6,.6,.49]).volume,0);
+ for(const notch of bed.notches){
+  assert.ok(notch.neck>=2*spec.lineWidth);
+  const [x,y]=notch.at,r=notch.angle*Math.PI/180;
+  const at=v=>{
+   const a=x-Math.sin(r)*v,b=y+Math.cos(r)*v;
+   return sample(reinforced,[a-.08,b-.08,.02],[a+.08,b+.08,.28]).volume;
+  };
+  assert.ok(at(0)>.005,notch.kind+' must stay connected');
+  for(const sign of [-1,1])assert.equal(at(sign*(notch.width+notch.neck)/4),0,notch.kind+' side slot');
+ }
+ const revised=binaryStlReport(Buffer.from(await reinforced.blobSTL({binary:true,tolerance:.02}).arrayBuffer()));
+ for(const k of ['degenerate','boundary','nonmanifold','orientation'])assert.equal(revised[k],0,k);
+ const collision=R.makeBox([-9,-1,0],[-8,1,.6]);held.push(collision);
+ assert.throws(()=>makeReinforcementRib(base,{...spec,...applied},new Map([['other',collision]])),/別のボディ/);
+ const movedFeet=build(moved,{...applied,direction:90});
+ assert.equal(movedFeet.analysis.firstLayer.notches.length,8);
+ assert.ok(sample(movedFeet.shape,[5.4,4,.01],[6.6,6,.27]).volume>.4);
+ console.log('Bed proposal, three opposing feet, eight real cut sites, collision and rotation OK');
  const blocker=R.makeBox([13,3,0],[16,5,1]);
  try{assert.throws(()=>makeReinforcementRib(base,spec,new Map([['other',blocker]])),/別のボディ/);}
  finally{blocker.delete();}
@@ -102,14 +133,18 @@ try{
  assert.equal(turned.analysis.firstLayer.height,.25);
  assert.ok(Math.abs(volume(turned.shape)-volume(off.shape)-turned.analysis.materialVolume+off.analysis.materialVolume)<.001);
  assert.equal(sample(turned.shape,[-80,-80,.01],[80,80,.2]).count,1);
- const rim=build(base,{sides:4,wallMode:'contour'});
+ const rim=build(base,{sides:4,wallMode:'contour',oppositeFeet:true});
+ assert.equal(rim.analysis.firstLayer.feet.length,0);
  assert.equal(rim.analysis.firstLayer.skipped.length,0);
  assert.equal(sample(rim.shape,[-80,-80,.01],[80,80,.29]).count,1);
  const large=hex(55,85);held.push(large);
- assert.equal(build(large,{direction:270}).analysis.levels.length,6);
+ const larger=build(large,{direction:270}).analysis;
+ assert.equal(larger.levels.length,6);
+ assert.ok(larger.firstLayer.advice.diameter>proposal.diameter);
  console.log('Off, custom dimensions, other bodies, rotated, contour and tall cases OK');
  const part=R.makeBox([-4,-4,0],[4,4,55]);held.push(part);
- const flat=build(part,{mouseEars:true});
+ const flat=build(part,{mouseEars:true,oppositeFeet:true});
+ assert.equal(flat.analysis.firstLayer.advice,null);assert.equal(flat.analysis.firstLayer.feet.length,0);
  assert.equal(flat.analysis.firstLayer.ears.length,0);
  assert.equal(flat.analysis.firstLayer.edges.length,0);
  assert.equal(flat.analysis.firstLayer.count,2);
@@ -124,12 +159,14 @@ try{
  const layout=makeRibAutoLayout(new Map([['case',pair],['other',copy]]),{
   type:'reinforcementRibLayout',id:'pair',targets:['case','other'],supportTargets:['case','other'],
   groupAssignments:{case:'A',other:'A'},supportFacing:0,rib:{...spec,mouseEars:true,earDiameter:14,diagonalBraces:true},
-  partSettings:{case:{sourceDirection:0,firstLayerBands:[{side:0,tangent:-5},{side:0,tangent:10}]}}
+  partSettings:{case:{oppositeFeet:true,oppositeFootLength:11,releaseNotches:true,sourceDirection:0,firstLayerBands:[{side:0,tangent:-5},{side:0,tangent:10}]}}
  });
  held.push(...layout.parts.map(p=>p.shape));
  const [group]=layout.analysis.groups;
- assert.equal(group.spacing,15);
+ assert.equal(group.spacing,23);
  const placed=Object.fromEntries(group.firstLayerParts.map(p=>[p.target,p.firstLayer]));
+ assert.ok(placed.case.feet.length>0&&placed.case.notches.length>0);
+ assert.equal(placed.other.feet.length,0);
  assert.equal(placed.case.manual,true);assert.equal(placed.other.manual,false);
  assert.ok(placed.case.links.some(l=>l.tangent===-5)&&!placed.other.links.some(l=>l.tangent===-5));
  assert.equal(placed.case.ears.length+placed.other.ears.length,4);

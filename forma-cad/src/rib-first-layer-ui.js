@@ -15,7 +15,10 @@ export function firstLayerControls(dialog,getProfile,bodyName,onChange){
   <label style="display:flex;align-items:center;gap:7px;justify-content:flex-start"><input style="width:auto" type="checkbox" name="mouseEars">接地辺の両端にマウスイヤー</label>
   <label hidden>円の直径（mm）<input type="number" name="earDiameter" min="4" max="24" placeholder="10" step="any"></label>
   <label style="display:flex;align-items:center;gap:7px;justify-content:flex-start"><input style="width:auto" type="checkbox" name="diagonalBraces">帯の上に三角形の斜め補強</label>
-  <small>円は辺で立つ部品用です。初層高さをスライサーに合わせ、印刷後に斜め補強の先端、帯、円を切り離します。</small>
+  <label style="display:flex;align-items:center;gap:7px;justify-content:flex-start"><input style="width:auto" type="checkbox" name="oppositeFeet">リブの反対側に補助足を付ける</label>
+  <label hidden>接地辺からの長さ（mm）<input type="number" name="oppositeFootLength" min="4" max="20" placeholder="10" step="any"></label>
+  <label style="display:flex;align-items:center;gap:7px;justify-content:flex-start"><input style="width:auto" type="checkbox" name="releaseNotches">取り外し用の切れ込みを入れる</label>
+  <small>補助足と円は辺で立つ部品用です。第1層の厚さはスライサーの初層高さに合わせます。</small>
  </div>`;
  form.querySelector('[data-status]').before(panel);
  const view=document.createElement('div');view.dataset.firstLayerView='';view.hidden=true;
@@ -23,25 +26,33 @@ export function firstLayerControls(dialog,getProfile,bodyName,onChange){
   <small style="display:block;margin-top:5px"><b>接地面（上から）</b>　<span style="color:#ffbd54">■ リブと帯</span>　<span style="color:#52cfe2">■ 本体</span></small>
   <canvas width="760" height="440" aria-label="接地面の帯をクリックで追加、ドラッグで移動" style="display:block;width:100%;height:auto;border-radius:6px;margin:6px 0;touch-action:none;background:#101d28"></canvas>
   <small data-band-count style="display:block"></small><small data-band-cut hidden></small>
-  <div style="display:flex;gap:6px;margin:5px 0"><button type="button" data-band-delete>帯を削除</button><button type="button" data-band-auto>自動に戻す</button></div>
-  <small data-band-hint aria-live="polite"></small>`;
+  <div style="display:flex;gap:6px;margin:5px 0"><button type="button" data-band-delete>帯を削除</button><button type="button" data-band-auto>帯を自動に戻す</button></div>
+  <small data-band-hint aria-live="polite"></small>
+  <div data-bed-advice hidden style="margin-top:8px;border-top:1px solid #456375;padding:7px 0">
+   <small data-bed-reason></small><div style="display:flex;gap:6px;align-items:center;justify-content:space-between;margin-top:3px">
+    <b style="font-size:12px" data-bed-values></b><button type="button" data-use-advice>提案を適用</button>
+   </div>
+   <small data-bed-note></small>
+  </div>`;
  panel.append(view);
  const preview=ribBandEditor(view,drawContact,bodyName,onChange);
  let firstLayerBands=null;
  const f=form.elements,options=panel.querySelector('[data-first-layer-options]');
- const sync=()=>{options.hidden=!f.firstLayerLink.checked;f.earDiameter.closest('label').hidden=!f.mouseEars.checked;};
+ const sync=()=>{options.hidden=!f.firstLayerLink.checked;f.earDiameter.closest('label').hidden=!f.mouseEars.checked;f.oppositeFootLength.closest('label').hidden=!f.oppositeFeet.checked;};
+ f.oppositeFeet.addEventListener('input',sync);
  f.mouseEars.addEventListener('input',sync);
  f.firstLayerLink.addEventListener('input',sync);
- const keys=['firstLayerWidth','firstLayerHeight','earDiameter'];
+ const keys=['firstLayerWidth','firstLayerHeight','earDiameter','oppositeFootLength'];
  function read(){
   const firstLayerLink=f.firstLayerLink.checked;
   const values=Object.fromEntries(keys.map(k=>[k,f[k].value===''?null:f[k].valueAsNumber]));
   if(firstLayerLink)values.firstLayerHeight??=initialHeight(getProfile());
-  return {firstLayerLink,...values,firstLayerBands,mouseEars:f.mouseEars.checked,diagonalBraces:f.diagonalBraces.checked};
+  return {firstLayerLink,...values,firstLayerBands,mouseEars:f.mouseEars.checked,diagonalBraces:f.diagonalBraces.checked,oppositeFeet:f.oppositeFeet.checked,releaseNotches:f.releaseNotches.checked};
  }
  function write(p){
   f.firstLayerLink.checked=p.firstLayerLink===true;
   f.mouseEars.checked=p.mouseEars===true;f.diagonalBraces.checked=p.diagonalBraces===true;
+  f.oppositeFeet.checked=p.oppositeFeet===true;f.releaseNotches.checked=p.releaseNotches===true;
   firstLayerBands=p.firstLayerBands??null;
   for(const key of keys)f[key].value=p[key]??'';
   sync();
@@ -94,5 +105,6 @@ export function firstLayerSummary(analysis){
  const area=parts.length===1?' ／ 本体の接地 '+analysis.footprint.source.area.toFixed(1)+' → リブ込み '+analysis.firstLayer.bedArea.toFixed(1)+' mm²':'';
  const edge=linked.some(a=>a.firstLayer.edges?.length)?' ＋ 底の辺の補強':'';
  const ears=linked.reduce((n,a)=>n+(a.firstLayer.ears?.length||0),0),braces=linked.reduce((n,a)=>n+(a.firstLayer.braces?.length||0),0);
- return '第1層の帯 '+count+'本'+edge+(ears?' ／ マウスイヤー '+ears+'枚':'')+(braces?' ／ 斜め補強 '+braces+'本':'')+area+'。';
+ const feet=linked.reduce((n,a)=>n+(a.firstLayer.feet?.length||0),0),notches=linked.reduce((n,a)=>n+(a.firstLayer.notches?.length||0),0);
+ return '第1層の帯 '+count+'本'+edge+(ears?' ／ マウスイヤー '+ears+'枚':'')+(braces?' ／ 斜め補強 '+braces+'本':'')+(feet?' ／ 補助足 '+feet+'本':'')+(notches?' ／ 切れ込み '+notches+'か所':'')+area+'。';
 }

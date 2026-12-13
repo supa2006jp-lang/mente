@@ -12,11 +12,13 @@ export function layoutUnits(items,p,limit){
  for(const item of items.filter(i=>chosen.has(i.id))){const name=assigned[item.id];if(name&&name!=='solo'){if(!groups.has(name))groups.set(name,[]);groups.get(name).push(item);}}
  const reach=p.rib.gap+p.rib.wallThickness+p.rib.rootExtra+p.rib.footWidth+1;
  function group(members,facing,spacing=p.spacing,both){
-  // Allow the end pads to extend past the original outline, even on the
-  // unbraced side. Keep pads belonging to adjacent parts separate.
+  // Reserve room for end pads and opposite feet, including oblique bed edges.
   const radius=item=>{
    const settings={...p.rib,...p.partSettings[item.id]};
-   return settings.firstLayerLink&&settings.mouseEars?(settings.earDiameter??10)/2:0;
+   if(!settings.firstLayerLink)return 0;
+   const pads=settings.mouseEars?(settings.earDiameter??10)/2:0;
+   const feet=settings.oppositeFeet?settings.oppositeFootLength??10:0;
+   return Math.max(pads,feet);
   };
   const maxRadius=Math.max(...members.map(radius));
   const u=rawGroup(members,facing,maxRadius&&members.length>1?Math.max(spacing,2*maxRadius+1):spacing,both);

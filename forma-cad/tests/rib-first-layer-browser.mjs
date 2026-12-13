@@ -21,7 +21,7 @@ const server=http.createServer(async(req,res)=>{
 await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
 let browser,page;
 const remote=process.argv[2]||process.env.FORMA_TEST_URL;
-const out='.sites-runtime/rib-bed/'+(remote?'pages':'local');
+const out='.sites-runtime/rib-bed/'+(remote?'pages-v6':'local-v6');
 await fs.mkdir(out,{recursive:true});
 try{
   browser=await chromium.launch({channel:'msedge',headless:true,args:['--use-angle=swiftshader','--enable-unsafe-swiftshader']});
@@ -110,20 +110,35 @@ try{
   await page.mouse.click(...await coords(15,4.25));await ready();
   assert.match(await count(d),/帯 3本（手動）/);
   console.log('After drag and delete',await count(d));
-  await d.locator('[data-first-layer]').scrollIntoViewIfNeeded();
+  assert.ok(!await d.locator('[name=oppositeFeet]').isChecked());
+  assert.ok(!await d.locator('[name=releaseNotches]').isChecked());
+  await checkOption(d,'oppositeFeet');await ready();
+  await d.locator('[name=oppositeFootLength]').fill('11');await ready();
+  await checkOption(d,'releaseNotches');await ready();
+  assert.match(await count(d),/帯 3本（手動）.*補助足 3本.*切れ込み/);
+  assert.match(await d.locator('[data-bed-values]').textContent(),/帯 4本.*14 mm/);
+  await d.locator('[data-use-advice]').click();await ready();
+  console.log('Opposite feet and recommendation',await count(d));
+  assert.match(await count(d),/帯 4本（手動）.*補助足 3本.*切れ込み 8か所/);
+  assert.equal(await d.locator('[name=earDiameter]').inputValue(),'14');
+  assert.ok(await d.locator('[data-use-advice]').isHidden());
+  await d.locator('[data-first-layer-view]').evaluate(el=>el.scrollIntoView({block:'center'}));
   await page.screenshot({path:out+'/connection.png'});
   await step(d,3);
   await d.locator('[type=submit]').click();await d.waitFor({state:'hidden'});
   const saved=await download(()=>page.locator('#save').click());
   const document=(await decodeProjectDocument(saved.toString('utf8'))).document;
   const feature=document.features.at(-1);
-  assert.ok(feature.spec.firstLayerLink);assert.equal(feature.analysis.firstLayer.count,3);
+  assert.ok(feature.spec.firstLayerLink);assert.equal(feature.analysis.firstLayer.count,4);
   assert.equal(feature.analysis.firstLayer.height,.3);
   assert.equal(feature.analysis.firstLayer.edges.length,1);
-  assert.ok(feature.spec.firstLayerBands.some(b=>Math.abs(b.tangent-16)<.55));
+  assert.deepEqual(feature.spec.firstLayerBands,feature.analysis.firstLayer.advice.bands);
+  assert.ok(feature.spec.oppositeFeet&&feature.spec.releaseNotches);
+  assert.equal(feature.analysis.firstLayer.feet.length,3);
+  assert.equal(feature.analysis.firstLayer.notches.length,8);
   assert.ok(!feature.spec.firstLayerBands.some(b=>Math.abs(b.tangent-4.26)<1));
-  assert.equal(feature.analysis.firstLayer.braces.length,2);
-  assert.deepEqual(feature.analysis.firstLayer.ears.map(v=>v.diameter),[12,12]);
+  assert.equal(feature.analysis.firstLayer.braces.length,3);
+  assert.deepEqual(feature.analysis.firstLayer.ears.map(v=>v.diameter),[14,14]);
   await fs.writeFile(out+'/contact.json',JSON.stringify(feature.analysis.firstLayer));
   await page.locator('#export').click();await page.locator('#export-format').selectOption('stl');
   const bytes=await download(()=>page.locator('#export-confirm').click());
@@ -133,7 +148,9 @@ try{
   await load(saved);
   await page.locator('[data-history-feature="'+feature.id+'"] .row-label').click();
   await step(d,1);await ready();assert.ok(await check.isChecked());
-  assert.match(await count(d),/帯 3本（手動）.*円 2枚/);
+  assert.match(await count(d),/帯 4本（手動）.*円 2枚.*補助足 3本/);
+  assert.equal(await d.locator('[name=oppositeFootLength]').inputValue(),'11');
+  assert.ok(await d.locator('[name=releaseNotches]').isChecked());
   assert.ok(await d.locator('[name=diagonalBraces]').isChecked());
   await d.locator('[data-band-auto]').click();await ready();assert.match(await count(d),/帯 3本（自動）/);
   await d.locator('[name=firstLayerWidth]').fill('5');await ready();
@@ -146,7 +163,7 @@ try{
   await layout.locator('[data-parts] [data-support]').check();
   await step(layout,1);const option=layout.locator('[name=firstLayerLink]');
   assert.ok(await option.isVisible()&&!await option.isChecked());
-  await option.check();await checkOption(layout,'mouseEars');await checkOption(layout,'diagonalBraces');await step(layout,2);
+  await option.check();await checkOption(layout,'mouseEars');await checkOption(layout,'diagonalBraces');await checkOption(layout,'oppositeFeet');await checkOption(layout,'releaseNotches');await step(layout,2);
   await layout.locator('[data-calculate]').evaluate(el=>{el.closest('details').open=true;});
   await layout.locator('[data-calculate]').click();
   await page.waitForFunction(()=>{
@@ -173,11 +190,21 @@ try{
   });
   assert.equal(await layout.locator('[data-error]').textContent(),'');
   console.log('Layout after delete',await count(layout));
+  await layout.locator('[data-use-advice]').click();
+  await page.waitForFunction(()=>{
+   const d=document.querySelector('#rib-auto-layout-dialog');
+   return d.querySelector('[data-error]').textContent||(!d.querySelector('[data-before]').disabled&&d.querySelector('[data-use-advice]').hidden);
+  });
+  assert.equal(await layout.locator('[data-error]').textContent(),'');
+  console.log('Layout advice',await count(layout));
+  assert.match(await count(layout),/帯 4本.*補助足 3本.*切れ込み 8か所/);
   await page.screenshot({path:out+'/layout.png'});
   await step(layout,3);await layout.locator('[data-apply]').click();await layout.waitFor({state:'hidden'});
   const result=(await decodeProjectDocument((await download(()=>page.locator('#save').click())).toString())).document.features.at(-1);
   assert.ok(result.spec.rib.firstLayerLink&&result.analysis.groups[0].firstLayerCount>0);
   assert.equal(result.spec.partSettings.case.firstLayerBands.length,result.analysis.groups[0].firstLayerCount);
+  assert.equal(result.spec.partSettings.case.earDiameter,14);
+  assert.equal(result.analysis.groups[0].firstLayerParts[0].firstLayer.feet.length,3);
   assert.deepEqual(errors,[]);
   console.log('Layout and individual first-layer connections OK',remote||'local');
 }catch(e){
