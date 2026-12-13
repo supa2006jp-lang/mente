@@ -49,6 +49,21 @@ async function load(project){
  await page.locator('#fit').click();
 }
 async function closeBy(name){await action(name).click();await dialog.waitFor({state:'hidden'});}
+// The selection mesh is independent of the body mesh. Check the rendered
+// viewport so a leftover blue silhouette fails even when the solid is hidden.
+async function selectionPixels(){
+ await page.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done()))));
+ const png=await page.locator('#canvas-host canvas').first().screenshot();
+ return page.evaluate(async data=>{
+  const image=new Image();image.src='data:image/png;base64,'+data;await image.decode();
+  const canvas=document.createElement('canvas');canvas.width=image.width;canvas.height=image.height;
+  const ctx=canvas.getContext('2d');ctx.drawImage(image,0,0);
+  const rgba=ctx.getImageData(0,0,image.width,image.height).data;
+  let count=0;
+  for(let i=0;i<rgba.length;i+=4)if(rgba[i]===0x38&&rgba[i+1]===0x68&&rgba[i+2]===0xad)count++;
+  return count;
+ },png.toString('base64'));
+}
 async function exportPair(name,feature){
  await page.locator('#export').click();await page.locator('#export-format').selectOption('stl');
  const bytes=await download(()=>page.locator('#export-confirm').click()),stl=binaryStlReport(bytes);
@@ -91,11 +106,15 @@ try{
  const a={...defaults,id:'a',name:'左ボディ',kind:'extrusion',width:20,height:30,depth:12,x:-10},b={...a,id:'b',name:'右ボディ',x:10};
  await load({format:'forma-cad',version:1,features:[a,b]});
  await page.locator('[data-task-mode=assembly]').click();
+ await page.locator('#bodies [data-body-id=a] .row-label').click();
+ await page.locator('#bodies [data-body-id=b] .row-label').click({modifiers:['Control']});
+ assert.ok(await selectionPixels()>1000);
  await page.locator('[data-task-command=offsetHinge-tool]').click();
  assert.equal(await page.locator('[data-task-command=offsetHinge-tool]').textContent(),'ヒンジ接合');
  assert.equal(await dialog.locator('[data-role=title]').textContent(),'ヒンジ接合');
  const size=dialog.locator('[data-role=hinge-size]');
  const large=await ready();assert.equal(large.pinDiameter,5.2);assert.equal(await size.inputValue(),'large');
+ assert.equal(await selectionPixels(),0);
  assert.ok(large.outerDiameter>12.8&&large.outerDiameter<13);
  assert.equal(large.clearance,.35);assert.equal(large.bodyWall,2);assert.ok(large.reinforced);
  await size.selectOption('compact');
@@ -117,6 +136,7 @@ try{
  const angle=dialog.locator('[data-role=hinge-angle]');
  assert.equal(await angle.textContent(),'0°');
  await action('hinge-flat').click();assert.equal(await angle.textContent(),'180°');
+ assert.equal(await selectionPixels(),0);
  await action('hinge-closed').click();assert.equal(await angle.textContent(),'0°');
  await action('hinge-result').click();assert.equal(await angle.textContent(),'0°');
  await dialog.locator('[data-role=print-summary]').click();await action('use-pose').click();
@@ -135,7 +155,11 @@ try{
  await action('swap').click();await ready();assert.equal(await key('target').inputValue(),'b');
  await dialog.locator('[data-role=hinge-section]').check();
  await action('fit').click();await page.waitForTimeout(350);await page.screenshot({path:out+'/round.png'});
+ assert.equal(await selectionPixels(),0);
  await closeBy('cancel');assert.equal((await save()).features.length,2);
+ await page.locator('#fit').click();
+ assert.ok(await selectionPixels()>1000);
+ assert.equal(await page.locator('#canvas-host').getAttribute('data-selected-body-count'),'2');
  await page.locator('[data-task-mode=all]').click();await page.locator('#advanced-tools').click();
  await page.locator('#cad-command').selectOption('offsetHinge');await ready();
  await size.selectOption('compact');await ready();

@@ -404,12 +404,26 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
  function stop(){playing=false;cancelAnimationFrame(playFrame);if(action('play'))action('play').textContent='▶ 再生';}
  function clear(){if(group){group.traverse(o=>{o.geometry?.dispose();if(Array.isArray(o.material))o.material.forEach(m=>m.dispose());else o.material?.dispose();});scene.remove(group);group=null;}for(const [mesh,visible]of hidden)mesh.visible=visible;hidden=[];delete host.dataset.workshopPreview;}
  function close(){leaveCoverDetail();version++;clearTimeout(timer);stop();worker.reset();clear();handle.hidden=true;drag=null;cached=null;busy=false;resultCache.clear();patternCache.clear();cacheBytes=0;requestHistory=history=original=null;dialog.close();delete host.dataset.motionPose;}
- function invalidate(){version++;clearTimeout(timer);if(busy)worker.reset();busy=false;cached=null;action('preview').disabled=false;rangeRows=[];role('range').replaceChildren();clear();role('error').textContent='';action('apply').disabled=type!=='motionSetup';role('status').textContent='設定を変更しました。プレビューで形状を確認してください';stats();}
+ function invalidate(){version++;clearTimeout(timer);if(busy)worker.reset();busy=false;cached=null;action('preview').disabled=false;rangeRows=[];role('range').replaceChildren();
+  // Keep the last preview on screen while recalculating the same pair.
+  // It cannot be applied until the new result is ready.
+  const sources=group?.userData.hingeSources;
+  if(sources?.every(id=>id===$('target').value||id===$('other').value))delete host.dataset.workshopPreview;
+  else clear();
+  role('error').textContent='';action('apply').disabled=type!=='motionSetup';role('status').textContent='設定を変更しました。プレビューで形状を確認してください';stats();}
  function addMesh(output,color,opacity=1){const mesh=new THREE.Mesh(geometry(output),new THREE.MeshStandardMaterial({color,transparent:opacity<1,opacity,roughness:.65,side:THREE.DoubleSide,depthWrite:opacity===1}));group.add(mesh);return mesh;}
  function render(result){clear();group=new THREE.Group();scene.add(group);
   for(const [i,o]of result.outputs.entries()){const shown=addMesh(o,(type==='dovetail'||type==='ratchet'||type==='offsetHinge')?(i?0x4599c6:0xe6ad45):0xe0b96c);if(type==='dovetail'&&$('showExploded').checked&&i===0)shown.position.fromArray(result.analysis.dovetail.insertionAxis).multiplyScalar(result.analysis.dovetail.length+10);const mesh=meshes.get(o.id);if(mesh){hidden.push([mesh,mesh.visible]);mesh.visible=false;}}
   if(type==='storageTray'&&$('showParts').checked){for(const pocket of result.analysis.storageTray.pockets){const source=meshes.get(pocket.id);if(!source)continue;const ghost=new THREE.Mesh(source.geometry.clone(),new THREE.MeshStandardMaterial({color:0x37a5bd,transparent:true,opacity:.3,depthWrite:false}));ghost.position.fromArray(pocket.translation);group.add(ghost);}}
   if(type==='offsetHinge'){
+   // Selected bodies, faces and edges are drawn independently of the solids.
+   const sources=result.outputs.map(o=>o.id);
+   group.userData.hingeSources=sources;
+   scene.traverseVisible(object=>{
+    if(!sources.includes(object.userData.displayBodyId))return;
+    hidden.push([object,object.visible]);
+    object.visible=false;
+   });
    const info=result.analysis.offsetHinge,key=[info.foundation,info.printAngle,info.bedEnd,info.extensionMode,$('printPose').checked,$('target').value,$('other').value].join(':');
    const changed=key!==hingePoseKey;
    hingePoseKey=key;
@@ -491,7 +505,7 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
    else{role('status').textContent='精密な形状を計算しています…';busy=true;computations++;stats();action('preview').disabled=true;result=await worker.run(requestHistory,type==='offsetHinge'?{...spec,diagnosePrint:true}:spec,{automaticPreview:true,document:original,onProgress:p=>{if(version===token)role('status').textContent=p.stage;}});}
    if(version!==token||!dialog.open)return;if(getFeatures()!==original)throw Error('モデルが変更されました。開き直してください');if(type==='storageTray'&&!previous)remember(signature,spec,result);render(result);cached={spec,result};lastMs=performance.now()-started;role('status').textContent=previewStatus(result,previous);action('apply').disabled=false;
   }
-  catch(error){if(token===version&&dialog.open){role('status').textContent='';role('error').textContent=error.message;}}
+  catch(error){if(token===version&&dialog.open){if(type==='offsetHinge')clear();role('status').textContent='';role('error').textContent=error.message;}}
   finally{if(token===version){busy=false;action('preview').disabled=false;stats();}}
  }
  function pose(){
