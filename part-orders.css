@@ -1,3 +1,88 @@
+/* Employee order report */
+#btn-part-orderers, .po-totals .po-open-buyers { color: #184d9f; border-color: #b6cffb; background: #f1f6ff; }
+#btn-part-orderers:hover, .po-totals .po-open-buyers:hover { background: #dfeaff; }
+.po-totals .po-open-buyers { margin-inline-start: auto; min-height: 2.5rem; padding: .48rem .8rem; font-size: .85rem; }
+@container (min-width: 269px) and (max-width: 695px) {
+    #part-workspace-header .pi-menu:has(#btn-part-orderers) { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+    #part-workspace-header .pi-menu:has(#btn-part-orderers) > * { grid-column: span 3; }
+    #part-workspace-header .pi-menu:has(#btn-part-orderers) > :is(:nth-child(-n+2), :last-child) { grid-column: span 2; }
+}
+#part-orderers {
+    box-sizing: border-box; padding: 0 clamp(.72rem, 2.1vw, 1.45rem) 1.3rem; width: min(67rem, 96vw); max-width: 96vw;
+    max-height: 92vh; max-height: 92dvh; scroll-padding-block-start: 4.8rem; background: #fff; overscroll-behavior: contain;
+}
+#part-orderers > header {
+    position: sticky; top: 0; z-index: 2; padding: .85rem 0; margin-bottom: .8rem;
+    background: #fff; border-bottom: 1px solid var(--border);
+}
+#part-orderers > header h2 { font-size: 1.15rem; line-height: 1.5; }
+#part-orderers button { cursor: pointer; }
+#part-orderers button:disabled { cursor: default; }
+#part-orderers :is(.primary-btn, .secondary-btn) { min-height: 2.45rem; padding: .45rem .85rem; font-size: .84rem; }
+#part-orderers :is(input,select,button,summary,[tabindex]):focus-visible { outline: 3px solid #6294fa; outline-offset: 1px; }
+#part-orderers .po-buyer-controls { display: grid; grid-template-columns: 1fr 1fr minmax(9.5rem,.8fr) 1.4fr auto; align-items: end; gap: .65rem; }
+#part-orderers .po-buyer-controls label { margin: 0; color: #344760; font-size: .82rem; font-weight: 650; min-width: 0; }
+#part-orderers .po-buyer-controls :is(select,input) {
+    box-sizing: border-box; display: block; min-width: 0; width: 100%; min-height: 2.65rem; margin-top: .25rem;
+    padding: .5rem .6rem; border: 1px solid #cbd5e1; border-radius: .55rem; background: white; color: #15253c; font-size: .9rem;
+}
+#part-orderers .po-buyer-controls button { min-height: 2.65rem; }
+.po-buyer-notice:not(:empty) { color: #17437b; background: #edf4ff; border-radius: .5rem; margin-bottom: .8rem; padding: .6rem; font-size: .85rem; }
+.po-buyer-report { margin: 1rem 0; border-radius: .7rem; border: 1px solid #ccdce9; }
+#part-orderers .po-buyer-report > summary { padding: .78rem .9rem; color: #173d68; font-weight: 700; font-size: .95rem; cursor: pointer; }
+.po-buyer-report > small { display: block; padding: 0 .9rem .7rem; font-size: .8rem; color: #46586e; line-height: 1.55; }
+.po-buyer-table { max-height: min(21rem, 36vh); overflow: auto; border-radius: 0 0 .7rem .7rem; }
+.po-buyer-table table { border-spacing: 0; border-collapse: separate; table-layout: fixed; width: 100%; font-variant-numeric: tabular-nums; }
+.po-buyer-table :is(th,td) { font-size: .82rem; text-align: center; padding: .22rem; border-top: 1px solid #e2e8f0; vertical-align: middle; }
+.po-buyer-table th:first-child { width: 24%; text-align: left; padding-inline-start: .85rem; }
+.po-buyer-table th small { display: inline-block; margin-inline: .35rem; color: #475569; font-weight: 500; }
+.po-buyer-table thead th { position: sticky; top: 0; background: #edf3f8; z-index: 1; padding-block: .55rem; color: #415772; }
+.po-buyer-total { font-weight: 700; background: #f8fafc; }
+.po-buyer-selected { background: #edf5ff; }
+.po-buyer-name, .po-buyer-count {
+    min-height: 2.25rem; max-width: 100%; border: 1px solid transparent; border-radius: .48rem; padding: .3rem .48rem;
+    font-size: .9rem; font-weight: 700; color: #174f98; background: transparent; overflow-wrap: anywhere; white-space: normal;
+}
+.po-buyer-name { text-align: start; padding-inline: 0; }
+.po-buyer-count { width: 100%; }
+.po-buyer-count span { display: none; }
+.po-buyer-count[data-state="overdue"]:enabled { color: #b42318; background: #fff1ef; }
+.po-buyer-count[data-state="complete"]:enabled { color: #086351; }
+.po-buyer-count:disabled { color: #8190a4; font-weight: 500; }
+#part-orderers .po-buyer-count[aria-pressed="true"]:enabled { background: #1d56b8; color: #fff; }
+.po-buyer-count:enabled:hover, .po-buyer-name:hover { background: #e1edff; border-color: #95baff; }
+.po-buyer-bar { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; margin: 1rem 0 .7rem; }
+#part-orderers .po-buyer-bar h3 { flex: 1 1 14rem; margin: 0; overflow-wrap: anywhere; font-size: 1rem; line-height: 1.5; }
+.po-buyer-orders { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: .7rem; }
+.po-buyer-orders article { border: 1px solid #d8e2ed; border-radius: .7rem; padding: .9rem; min-width: 0; overflow-wrap: anywhere; }
+.po-buyer-orders h4 { margin: 0; font-size: .97rem; color: #182f49; }
+.po-buyer-orders .po-summary { line-height: 1.5; }
+.po-buyer-orders .po-row-actions { margin-bottom: 0; }
+.po-buyer-unassigned { display: inline-block; font-size: .83rem; font-weight: 700; margin-block-start: .4rem; color: #994400; }
+.po-buyer-orders > :is(button,p) { grid-column: 1 / -1; }
+@media (max-width: 880px) {
+    #part-orderers .po-buyer-controls { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    #part-orderers .po-buyer-controls label:has(input[type="search"]) { grid-column: span 2; }
+}
+@media (max-width: 700px) {
+    #part-orderers .po-buyer-controls { grid-template-columns: repeat(2, minmax(0,1fr)); gap: .5rem; }
+    #part-orderers .po-buyer-controls label:has(input[type="search"]) { order: 2; }
+    #part-orderers .po-buyer-controls :is(select,input) { padding-inline: .4rem; font-size: .82rem; }
+    .po-buyer-table table, .po-buyer-table tbody { display: block; }
+    .po-buyer-table thead { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
+    .po-buyer-table thead th { position: static; white-space: nowrap; padding: 0; }
+    .po-buyer-table tbody tr { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); border-top: 1px solid #d8e2ed; padding: .45rem; gap: .3rem; }
+    .po-buyer-table th:first-child { grid-column: 1/-1; width: auto; padding: 0 .2rem; }
+    .po-buyer-table :is(th,td) { border: 0; padding: 0; }
+    .po-buyer-count { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: .12rem .4rem; background: #f3f6fa; padding: .28rem .1rem; min-height: 2.5rem; }
+    .po-buyer-count span { display: block; font-weight: 500; font-size: .74rem; }
+    .po-buyer-count:disabled { color: #59687d; }
+    .po-buyer-orders { grid-template-columns: minmax(0, 1fr); }
+    #part-orderers .po-buyer-bar h3 { flex-basis: 100%; }
+    .po-buyer-bar button { flex: auto; }
+    #part-orderers .po-buyer-orders .po-row-actions button { flex: 1 1 6rem; padding-inline: .45rem; }
+}
+
 .part-transfers {
     border: 1px solid #a5d6ce;
     background: #f2fbf9;

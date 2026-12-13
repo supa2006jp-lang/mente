@@ -3,7 +3,7 @@
 <head>
     <meta name="referrer" content="strict-origin-when-cross-origin">
     <meta charset="UTF-8">
-    <meta name="maintenance-build" content="20261213-maintenance96">
+    <meta name="maintenance-build" content="20261213-maintenance98">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
     <meta http-equiv="Pragma" content="no-cache">
@@ -16,7 +16,7 @@
     <link rel="stylesheet" href="all.min.css?v=6.5.1-embedded3">
     <link rel="stylesheet" href="style.css?v=20261213-maintenance95">
     <link rel="stylesheet" href="workspace-improvements.css?v=20261129-schedule1">
-    <link rel="stylesheet" href="part-orders.css?v=20261213-maintenance96">
+    <link rel="stylesheet" href="part-orders.css?v=20261213-maintenance98">
     <link rel="stylesheet" href="part-inventory.css?v=20261213-maintenance96">
     <!-- Chart.js -->
     <script src="assets/vendor/chart.js/4.6.1/chart.umd.min.js"></script>
@@ -874,6 +874,7 @@
                             <button type="button" id="btn-part-inventory" class="pi-button pi-quiet" onclick="app.openPartInventory()"><i class="fa-solid fa-boxes-stacked"></i> 在庫一覧・棚卸</button>
                             <a class="pi-button pi-guide-link" href="docs/parts-inventory.html" target="_blank" rel="noopener noreferrer" aria-label="部品管理の操作ガイド（新しいタブで開く）" title="部品管理の操作ガイドを新しいタブで開く"><i class="fa-solid fa-book-open" aria-hidden="true"></i> 操作ガイド</a>
                             <button type="button" class="secondary-btn" onclick="app.openLowStockParts()"><i class="fa-solid fa-clipboard-list"></i> 発注リスト</button>
+                            <button type="button" id="btn-part-orderers" class="secondary-btn" onclick="app.openPartOrderers()" title="基幹社員ごとの注文状況を確認"><i class="fa-solid fa-users" aria-hidden="true"></i> 社員別注文</button>
                             <button type="button" class="secondary-btn" onclick="app.openPartSupplierDirectory()" title="業者連絡先の確認・編集・新規登録">業者一覧</button>
                             <button type="button" class="secondary-btn" onclick="app.openPartsCatalogImport()">Excel取込</button>
                             <button type="button" class="primary-btn" onclick="app.openPartMasterModal('', '')"><i class="fa-solid fa-plus"></i> 新規部品登録</button>
@@ -1171,7 +1172,7 @@
     <script src="app-recovery.js?v=20261213-maintenance95"></script>
     <script src="app-csv.js?v=20261213-maintenance89"></script>
     <script src="app-parts-catalog.js?v=20261213-maintenance96"></script>
-    <script src="app-part-orders.js?v=20261213-maintenance96"></script>
+    <script src="app-part-orders.js?v=20261213-maintenance98"></script>
     <script src="app-part-inventory.js?v=20261213-maintenance96"></script>
     <script src="app-import-input.js?v=20261205-maintenance61"></script>
     <script src="app-import-undo.js?v=20261213-maintenance89"></script>

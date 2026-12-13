@@ -19863,3 +19863,173 @@ test('supplier workflow: company query and order search survive a part round tri
     assert.deepEqual(result.slice(0, 5), [20, 24, ['true', '電話受付', '青木', 1], 1, 0]);
     assert.match(result[5], /変わりました/);
 });
+
+test('employee orders: count one order per buyer, keep non-core history separate and drill down by month, status and search', async t => {
+    const { page, run, seed, p, o } = await openPartsInventoryFixture(t);
+    const today = await run(() => MaintenanceStore.toLocalDateString());
+    await seed({ partsMaster: [p], shiftNotebookGroupPresets: [{ members: ['田中', '田中 太郎', '山本', '支援', '元社員'] }, { members: ['山本'] }],
+        shiftNotebookMemberTypes: { 支援: 'support' }, archivedWorkers: ['元社員'], partOrders: [
+            { ...o, orderedBy: '田中', received: 1, deliveryPlan: [{ dueDate: o.dueDate, quantity: 1 }, { dueDate: today, quantity: 2 }] },
+            { ...o, id: 'po-0002', orderedBy: '田中 太郎', dueDate: '' },
+            { ...o, id: 'po-0003', orderedBy: '田中', received: 4, date: '2019-12-20' },
+            { ...o, id: 'po-0004', orderedBy: '田中', received: 2, cancelledOn: '2020-01-13' },
+            { ...o, id: 'po-0005', orderedBy: '元社員', received: 4 }, { ...o, id: 'po-0006', dueDate: '' }
+        ] });
+    await page.send('Emulation.setDeviceMetricsOverride', { width: 360, height: 760, deviceScaleFactor: 1, mobile: true });
+    const view = await run(async () => {
+        app.switchView('analysis'); await app.renderAnalysis();
+        document.getElementById('btn-part-orderers').click();
+        const d = document.getElementById('part-orderers'), find = selector => d.querySelector(selector);
+        const rows = () => [...d.querySelectorAll('tbody tr')];
+        const counts = () => Object.fromEntries(rows().map(r => [r.querySelector('button').textContent,
+            [...r.querySelectorAll('td b')].map(b => Number(b.textContent))]));
+        const initial = counts();
+        const core = [...d.querySelectorAll('optgroup[label="基幹社員"] option')].map(o => o.value).sort();
+        const select = (name, state) => rows().find(r => r.querySelector('button').textContent === name)
+            .querySelector('[data-state="' + state + '"]').click();
+        const set = (key, value) => {
+            const field = find('#po-buyer-' + key); field.value = value; (field.onchange || field.oninput)();
+        };
+        const ids = () => [...d.querySelectorAll('article')].map(a => a.textContent.match(/#\d+/)[0]);
+        select('田中', 'overdue');
+        const late = [ids(), find('#po-buyer-name').value, find('#po-buyer-status').value,
+            [...d.querySelectorAll('article time')].map(t => t.dateTime), d.scrollWidth <= d.clientWidth + 1];
+        set('status', 'dueToday'); const due = ids();
+        set('status', 'all'); set('month', '2020-01'); const january = counts()['田中'];
+        set('search', 'Ｂ－６３０７ 試験 ＃０００４'); const cancelled = [ids(), find('article').textContent];
+        find('.po-buyer-controls button').click();
+        select('発注者未指定', 'pending'); const unassigned = ids();
+        select('元社員', 'complete'); const old = [ids(), find('.po-buyer-selected small').textContent];
+        set('name', '元社員');
+        const roster = find('.po-buyer-table'), selected = find('.po-buyer-selected').getBoundingClientRect();
+        const visible = selected.top >= roster.getBoundingClientRect().top - 1 && selected.bottom <= roster.getBoundingClientRect().bottom + 1;
+        set('name', '山本');
+        return { core, initial, late, due, january, cancelled, unassigned, old,
+            empty: [visible, ids(), find('.po-buyer-bar .primary-btn').disabled, find('.po-buyer-orders').textContent] };
+    });
+    assert.deepEqual(view.core, ['田中', '田中 太郎', '山本'].sort());
+    assert.deepEqual(view.initial, { 全員: [6, 3, 1, 1, 2, 1], 田中: [3, 1, 1, 1, 1, 1], '田中 太郎': [1, 1, 0, 0, 0, 0],
+        山本: [0, 0, 0, 0, 0, 0], 元社員: [1, 0, 0, 0, 1, 0], 発注者未指定: [1, 1, 0, 0, 0, 0] });
+    assert.deepEqual(view.late, [['#0001'], '田中', 'overdue', [o.dueDate, today], true]);
+    assert.deepEqual(view.due, ['#0001']);
+    assert.deepEqual(view.january, [2, 1, 1, 1, 0, 1]);
+    assert.deepEqual(view.cancelled[0], ['#0004']);
+    assert.match(view.cancelled[1], /残数取消.*未入荷 0 個.*取消　2 個/s);
+    assert.deepEqual(view.unassigned, ['#0006']);
+    assert.deepEqual(view.old, [['#0005'], '名簿外']);
+    assert.deepEqual(view.empty, [true, [], true, '条件に合う注文はありません。']);
+});
+
+test('employee orders: receive a split shipment and correct its buyer without changing other orders or losing the list query', async t => {
+    const { page, run, seed, p, o } = await openPartsInventoryFixture(t);
+    await seed({ partsMaster: [{ ...p, usedStock: 2 }], shiftNotebookGroupPresets: [{ members: ['甲', '乙'] }], partOrders: [
+        { ...o, orderedBy: '甲', deliveryPlan: [{ dueDate: o.dueDate, quantity: 1 }, { dueDate: '', quantity: 3 }] },
+        { ...o, id: 'po-0002', orderedBy: '乙' }] });
+    const state = await run(async () => {
+        app.openLowStockParts();
+        const q = document.getElementById('po-query'); q.value = '甲'; q.oninput();
+        document.querySelector('.po-open-buyers').click();
+        const d = document.getElementById('part-orderers');
+        const select = d.querySelector('#po-buyer-name'); select.value = '甲'; select.onchange();
+        const open = label => {
+            [...d.querySelectorAll('article button')].find(b => b.textContent === label).click();
+            return document.querySelector('#part-order-dialog form');
+        };
+        const submit = form => form.onsubmit(new Event('submit', { cancelable: true }));
+        let form = open('予定日変更');
+        form.elements.deliveryDay.value = '2040-07-04';
+        await submit(form);
+        form = open('入荷処理');
+        form.elements.deliveryDate.value = '2020-01-20'; form.elements.deliveryDate.onchange();
+        form.elements.quantity.value = '1'; form.elements.worker.value = '受付';
+        await submit(form);
+        const partial = [select.value, d.querySelector('.po-buyer-selected [data-state=partial] b').textContent,
+            d.querySelector('article time').dateTime, d.querySelector('article').textContent.includes('受取 受付')];
+        form = open('発注者を訂正'); form.elements.orderedBy.value = '乙';
+        await submit(form);
+        const empty = [select.value, d.querySelectorAll('article').length];
+        select.value = '乙'; select.onchange();
+        const updated = [d.querySelectorAll('article').length, d.querySelector('.po-orderer-history').textContent];
+        d.querySelector('header button').click();
+        return { partial, empty, updated };
+    });
+    assert.deepEqual(state.partial, ['甲', '1', '2040-07-04', true]);
+    assert.deepEqual(state.empty, ['甲', 0]);
+    assert.equal(state.updated[0], 2);
+    assert.match(state.updated[1], /甲 → 乙/);
+    await page.waitFor('!document.getElementById("part-orderers")', 'return to original order list');
+    assert.deepEqual(await run(() => [document.getElementById('po-query').value,
+        document.querySelectorAll('#modal-content .po-summary').length]), ['甲', 0]);
+    await reloadApp(page, 'reload employee orders');
+    assert.deepEqual(await run(() => {
+        const d = store.activeData;
+        return [d.partsMaster[0].stock, d.partsMaster[0].usedStock, d.partOrders.map(o => [o.orderedBy, o.received]),
+            d.partStockMovements.map(m => [m.sourceId, m.worker, m.scheduledDueDate])];
+    }), [11, 2, [['乙', 1], ['乙', 0]], [[o.id, '受付', o.dueDate]]]);
+});
+
+test('employee orders: filtered Excel includes every matching page, literal names, split balances and cancelled quantities', async t => {
+    const { run, seed, p, o, downloadDir } = await openPartsInventoryFixture(t);
+    const member = '=1+2';
+    await seed({ partsMaster: [p], shiftNotebookGroupPresets: [{ members: [member, '乙'] }], partOrders: [
+        ...Array.from({ length: 20 }, (_, i) => ({ ...o, orderedBy: member, id: 'po-' + (i + 100) })),
+        { ...o, orderedBy: member, received: 1, deliveryPlan: [{ dueDate: o.dueDate, quantity: 2 }, { dueDate: '', quantity: 1 }] },
+        { ...o, id: 'po-0002', orderedBy: member, received: 2, cancelledOn: '2020-01-21' },
+        { ...o, id: 'po-0003', orderedBy: '乙' }, { ...o, id: 'po-0004', orderedBy: member, date: '2019-12-30' }
+    ] });
+    const pages = await run(async member => {
+        app.openPartOrderers();
+        const d = document.getElementById('part-orderers');
+        const name = d.querySelector('#po-buyer-name'), month = d.querySelector('#po-buyer-month');
+        name.value = member; name.onchange(); month.value = '2020-01'; month.onchange();
+        const count = () => d.querySelectorAll('article').length;
+        const first = count();
+        await d.querySelector('.po-buyer-bar .primary-btn').onclick();
+        d.querySelector('.po-buyer-orders > button').click();
+        return [first, count()];
+    }, member);
+    assert.deepEqual(pages, [20, 22]);
+    const { rows } = await readInventoryExport(run, downloadDir, '社員別注文');
+    assert.equal(rows.length, 23);
+    assert.ok(rows.slice(1).every(r => r[0] === member && r[2] === o.date));
+    const split = rows.find(r => r[1] === '#0001'), cancelled = rows.find(r => r[1] === '#0002');
+    assert.deepEqual(split.slice(6, 13), ['一部入荷・納期超過', '4', '1', '3', '0', '個', o.dueDate + ' 2 個 ／ 未定 1 個']);
+    assert.deepEqual(cancelled.slice(6, 14), ['残数取消', '4', '2', '0', '2', '個', '', '2020-01-21']);
+});
+
+test('employee orders: missing roster, read-only history and stale records never trigger an invalid receipt or export', async t => {
+    const { run, seed, p, o } = await openPartsInventoryFixture(t);
+    await seed({ partsMaster: [p], shiftNotebookGroupPresets: [], partOrders: [o,
+        { ...o, id: 'po-d', detachedPart: true, received: 4 }, { ...o, id: 'po-x' }, { ...o, id: 'po-x' },
+        { ...o, id: 'po-other', orderedBy: '前任', model: 'missing' }] });
+    const result = await run(async () => {
+        app.openPartOrderers();
+        const d = document.getElementById('part-orderers'), original = app.exportPartsSheet;
+        const status = () => d.querySelector('[role=status]').textContent;
+        const actions = [...d.querySelectorAll('article')].filter(a => a.querySelector('button'));
+        const download = d.querySelector('.po-buyer-bar .primary-btn');
+        let exported = false;
+        app.exportPartsSheet = async () => { exported = true; };
+        const dept = store.data.currentDepartmentId;
+        try {
+            await store.runAtomicSaveBatch(() => { store.activeData.partOrders[0].received = 2; });
+            actions[0].querySelector('button').click();
+            const warning = status();
+            await store.runAtomicSaveBatch(() => { store.activeData.partOrders[0].orderedBy = '前任'; });
+            await download.onclick();
+            const stale = status(), selected = d.querySelector('.po-buyer-report > small').textContent;
+            store.data.currentDepartmentId = 'switched';
+            await download.onclick();
+            return [actions.length, warning, stale, selected, status(), !document.getElementById('part-order-dialog'), exported];
+        } finally {
+            store.data.currentDepartmentId = dept;
+            app.exportPartsSheet = original;
+        }
+    });
+    assert.equal(result[0], 1);
+    assert.match(result[1], /発注内容が変わりました/);
+    assert.match(result[2], /最新の明細/);
+    assert.match(result[3], /基幹社員を設定/);
+    assert.match(result[4], /部署が変わりました/);
+    assert.deepEqual(result.slice(5), [true, false]);
+});

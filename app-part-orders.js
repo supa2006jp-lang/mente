@@ -84,7 +84,7 @@
         return box;
     }
 
-    function supplierOrderTarget() {
+    function orderActionTarget() {
         const parts = new Map(), unique = new Set(), duplicate = new Set();
         const retired = store.getRetiredPartFilter();
         for (const part of store.activeData.partsMaster || []) {
@@ -101,6 +101,34 @@
                 || (part.unit || '個') !== order.unit || retired(order.name, order.model)) return null;
             return part;
         };
+    }
+
+    function appendOrderActions(app, article, order, { target, departmentId, saved, allowReassign = false }) {
+        const pending = MaintenanceStore.partOrderStatus(order).remaining > 0;
+        if (!target || (!pending && !allowReassign) || order.detachedPart) return;
+        const part = target(order);
+        if (!part) {
+            element(article, 'small', '部品または注文の登録内容を確認してください（参照のみ）。');
+            return;
+        }
+        const signature = JSON.stringify(order), cardId = part.stockCardId;
+        const open = action => {
+            if (store.data.currentDepartmentId !== departmentId) return saved('部署を確認してください。');
+            if (document.getElementById('part-order-dialog')) return;
+            const live = (store.activeData.partOrders || []).find(o => o.id === order.id);
+            const latest = live && orderActionTarget()(live);
+            if (!latest || latest.stockCardId !== cardId || JSON.stringify(live) !== signature) {
+                saved('発注内容が変わりました。最新の一覧から選び直してください。');
+                return;
+            }
+            app.openPartOrderDialog(latest, action, live, departmentId, '', { saved });
+        };
+        const buttons = element(article, 'div', null, 'po-row-actions');
+        if (pending) {
+            button(buttons, '入荷処理', () => open('receive'), 'primary-btn');
+            button(buttons, '予定日変更', () => open('reschedule'));
+        }
+        if (allowReassign) button(buttons, order.orderedBy ? '発注者を訂正' : '発注者を登録', () => open('changeOrderer'));
     }
 
     P.renderSupplierOrders = function (parent, orders, { departmentId, saved, state = {} } = {}) {
@@ -126,30 +154,7 @@
         const result = element(section, 'div', null, 'po-vendor-results');
         result.setAttribute('aria-live', 'polite');
         const byReceipt = store.getPartReceiptIndex();
-        const target = saved && pending.length && supplierOrderTarget();
-        const actions = (article, order) => {
-            if (!target || !(MaintenanceStore.partOrderStatus(order).remaining > 0) || order.detachedPart) return;
-            const part = target(order);
-            if (!part) {
-                element(article, 'small', '部品または注文の登録内容を確認してください（参照のみ）。');
-                return;
-            }
-            const signature = JSON.stringify(order);
-            const open = action => {
-                if (store.data.currentDepartmentId !== departmentId) return saved('部署を確認してください。');
-                if (document.getElementById('part-order-dialog')) return;
-                const live = (store.activeData.partOrders || []).find(o => o.id === order.id);
-                const latest = live && supplierOrderTarget()(live);
-                if (!latest || latest.stockCardId !== part.stockCardId || JSON.stringify(live) !== signature) {
-                    saved('発注内容が変わりました。最新の一覧から選び直してください。');
-                    return;
-                }
-                this.openPartOrderDialog(latest, action, live, departmentId, '', { saved });
-            };
-            const buttons = element(article, 'div', null, 'po-row-actions');
-            button(buttons, '入荷処理', () => open('receive'), 'primary-btn');
-            button(buttons, '予定日変更', () => open('reschedule'));
-        };
+        const target = saved && pending.length && orderActionTarget();
         const searchable = new Map(history.map(row => [row, MaintenanceStore.normalizePartText(
             [orderNumber(row), row.id, row.name, row.model, row.orderedBy, row.contact, row.date].join(' '))]));
         if (!filters[state.tab]?.[1].length) state.tab = pending.length ? 1 : 0;
@@ -176,7 +181,7 @@
                     const article = element(result, 'article');
                     element(article, 'b', partLabel(row));
                     orderInfo(article, row, byReceipt);
-                    actions(article, row);
+                    appendOrderActions(this, article, row, { target, departmentId, saved });
                 }
                 shown += page.length;
                 if (shown < rows.length) {
@@ -190,6 +195,276 @@
         filters.forEach(([label], i) => button(tabs, label, () => { state.tab = i; render(); }, 'po-vendor-tab'));
         search.oninput = render;
         render();
+    };
+
+    const buyerStates = {
+        all: '合計', pending: '入荷待ち', partial: '一部入荷', overdue: '納期超過', complete: '入荷済み', cancelled: '取消'
+    };
+    const buyerOptions = { ...buyerStates, all: 'すべて', dueToday: '本日入庫予定', dueWeek: '今日から7日', undated: '納期未定' };
+    const buyerName = order => order.orderedBy || '';
+    const buyerLabel = person => person === null ? '全員' : person || '発注者未指定';
+
+    // One row per order, even when the delivery plan spans several days. Empty
+    // names are unassigned orders, while null denotes the overall total.
+    function buyerOrders(orders, today) {
+        const delivery = MaintenanceStore.partDeliveryFilters(today);
+        return orders.map(order => {
+            const { remaining, overdue, label } = MaintenanceStore.partOrderStatus(order, today);
+            const pending = remaining > 0;
+            const plan = pending ? MaintenanceStore.partDeliveryPlan(order) : [];
+            const flags = { all: true, pending, partial: pending && order.received > 0, overdue,
+                complete: !pending && !order.cancelledOn, cancelled: !!order.cancelledOn };
+            for (const [key, match] of Object.entries(delivery)) flags[key] = plan.some(match);
+            const text = MaintenanceStore.normalizePartText([orderNumber(order), order.id, order.name, order.model, order.supplier].join(' '));
+            return { order, remaining, flags, label, plan, text };
+        }).sort((a, b) => Number(b.flags.pending) - Number(a.flags.pending)
+            || (a.flags.pending && (a.plan[0]?.dueDate || '9999-12-31').localeCompare(b.plan[0]?.dueDate || '9999-12-31'))
+            || String(b.order.date).localeCompare(String(a.order.date))
+            || String(a.order.id).localeCompare(String(b.order.id), 'ja', { numeric: true }));
+    }
+
+    function buyerCounts(entries, names) {
+        const counts = new Map();
+        for (const name of [null, ...names]) counts.set(name, Object.fromEntries(Object.keys(buyerOptions).map(key => [key, 0])));
+        for (const { order, flags } of entries) {
+            const person = counts.get(buyerName(order));
+            for (const key of Object.keys(buyerOptions)) {
+                if (!flags[key]) continue;
+                counts.get(null)[key]++;
+                person[key]++;
+            }
+        }
+        return counts;
+    }
+
+    function exportBuyerOrders(app, entries) {
+        const rows = [['発注者', '注文番号', '発注日', '部品名', '型番', '仕入先', '状態', '発注数', '入荷済数', '未入荷数', '取消数', '単位', '入荷予定日・未入荷数', '取消日']];
+        for (const { order, remaining, flags, label, plan } of entries) {
+            rows.push([buyerLabel(buyerName(order)), orderNumber(order), order.date, order.name, order.model || '',
+                order.supplier || '', label + (flags.overdue ? '・納期超過' : ''), order.quantity, order.received, remaining,
+                flags.cancelled ? order.quantity - order.received : 0, order.unit,
+                plan.map(d => (d.dueDate || '未定') + ' ' + amount(d.quantity, order.unit)).join(' ／ '), order.cancelledOn || '']);
+        }
+        return app.exportPartsSheet('社員別注文', rows, [21, 24, 16, 30, 24, 28, 20, 11, 12, 12, 12, 10, 44, 16]);
+    }
+
+    function renderBuyerTable(container, counts, core, selection, show) {
+        const table = element(container, 'table');
+        table.setAttribute('aria-label', '発注者ごとの注文件数');
+        const head = element(element(table, 'thead'), 'tr');
+        for (const label of ['発注者', ...Object.values(buyerStates)]) element(head, 'th', label).scope = 'col';
+        const body = element(table, 'tbody');
+        for (const [person, totals] of counts) {
+            const row = element(body, 'tr');
+            if (person === null) row.className = 'po-buyer-total';
+            if (person === selection.name) row.classList.add('po-buyer-selected');
+            const title = element(row, 'th');
+            title.scope = 'row';
+            const name = buyerLabel(person);
+            const pick = button(title, name, () => show(person, 'all'), 'po-buyer-name');
+            pick.setAttribute('aria-label', name + 'の注文をすべて表示');
+            if (person && !core.has(person)) element(title, 'small', '名簿外');
+            for (const [key, label] of Object.entries(buyerStates)) {
+                const cell = element(row, 'td');
+                const count = totals[key];
+                const link = button(cell, '', () => show(person, key), 'po-buyer-count');
+                link.dataset.state = key;
+                link.setAttribute('aria-label', name + 'の' + label + ' ' + count + '件');
+                link.setAttribute('aria-pressed', String(person === selection.name && key === selection.status));
+                link.disabled = count === 0;
+                element(link, 'span', label);
+                element(link, 'b', count);
+            }
+        }
+    }
+
+    P.openPartOrderers = function ({ onChange } = {}) {
+        if (document.getElementById('part-orderers')) return;
+        const app = this, departmentId = store.data.currentDepartmentId;
+        const dialog = element(document.body, 'dialog', null, 'part-catalog-dialog');
+        dialog.id = 'part-orderers';
+        dialog.setAttribute('aria-labelledby', 'po-buyers-title');
+        const header = element(dialog, 'header');
+        element(header, 'h2', '社員別の注文状況').id = 'po-buyers-title';
+        const close = button(header, '閉じる', () => dialog.close());
+        const message = element(dialog, 'div', '', 'po-buyer-notice');
+        message.setAttribute('role', 'status');
+        const body = element(dialog, 'div');
+        const controls = element(body, 'div', null, 'po-buyer-controls');
+        const field = (title, key, type) => {
+            const control = element(element(controls, 'label', title), type ? 'input' : 'select');
+            if (type) control.type = type;
+            control.id = 'po-buyer-' + key;
+            return control;
+        };
+        const buyer = field('発注者', 'name');
+        const status = field('注文の状態', 'status');
+        for (const [key, label] of Object.entries(buyerOptions)) status.add(new Option(label, key));
+        const month = field('発注月', 'month', 'month');
+        const search = field('注文を検索', 'search', 'search');
+        search.placeholder = '注文番号・部品名・型番・仕入先';
+        button(controls, '条件クリア', () => {
+            month.value = search.value = '';
+            status.value = 'all';
+            buyer.selectedIndex = 0;
+            refresh();
+            table.scrollTop = 0;
+        });
+        const report = element(body, 'details', null, 'po-buyer-report');
+        report.open = true;
+        const toggle = element(report, 'summary');
+        const guide = element(report, 'small');
+        const table = element(report, 'div', null, 'po-buyer-table');
+        table.tabIndex = 0;
+        table.setAttribute('role', 'region');
+        table.setAttribute('aria-label', '社員別の集計表');
+        const bar = element(body, 'div', null, 'po-buyer-bar');
+        const title = element(bar, 'h3');
+        title.tabIndex = -1;
+        title.setAttribute('aria-live', 'polite');
+        button(bar, '社員一覧へ', () => {
+            report.open = true;
+            toggle.focus({ preventScroll: true });
+            revealBuyer();
+            dialog.scrollTop = 0;
+        });
+        const download = button(bar, '明細をExcel出力', exportRows, 'primary-btn');
+        const list = element(body, 'div', null, 'po-buyer-orders');
+
+        let entries, names, core, byReceipt, target, snapshot, results, exporting = false, changed = false;
+        const selectedName = () => buyer.selectedIndex > 0 ? names[buyer.selectedIndex - 1] : null;
+        const checkDepartment = () => {
+            if (departmentId === store.data.currentDepartmentId) return true;
+            body.hidden = true;
+            message.textContent = '部署が変わりました。社員別注文を開き直してください。';
+            close.focus();
+            return false;
+        };
+        const readSource = () => ({
+            today: MaintenanceStore.toLocalDateString(), core: store.getPartOrdererNames(),
+            orders: store.activeData.partOrders || []
+        });
+        const refresh = (notice = '') => {
+            if (!checkDepartment()) return;
+            const previous = selectedName();
+            const source = readSource();
+            snapshot = JSON.stringify(source);
+            core = new Set(source.core);
+            const former = new Set(source.orders.map(buyerName).filter(name => name && !core.has(name)));
+            if (previous && !core.has(previous)) former.add(previous);
+            names = [...core, ...[...former].sort((a, b) => a.localeCompare(b, 'ja')), ''];
+            buyer.replaceChildren(new Option('すべての発注者', ''));
+            const staff = element(buyer, 'optgroup');
+            staff.label = '基幹社員';
+            const other = element(buyer, 'optgroup');
+            other.label = '名簿外・未指定';
+            for (const name of names) {
+                const parent = core.has(name) ? staff : other;
+                parent.append(new Option(buyerLabel(name), name || '__unassigned__'));
+            }
+            buyer.selectedIndex = previous === null ? 0 : names.indexOf(previous) + 1;
+            entries = buyerOrders(structuredClone(source.orders), source.today);
+            byReceipt = store.getPartReceiptIndex();
+            target = orderActionTarget();
+            message.textContent = notice;
+            render();
+        };
+        const saved = notice => {
+            if (!dialog.open || !checkDepartment()) return;
+            changed = true;
+            if (this.currentView === 'analysis') this.renderAnalysis();
+            if (this.currentView === 'dashboard') this.renderDashboard();
+            refresh(notice);
+            dialog.scrollTop = 0;
+        };
+        function render() {
+            if (!checkDepartment()) return;
+            const terms = MaintenanceStore.normalizePartText(search.value).split(/\s+/).filter(Boolean);
+            const scoped = entries.filter(entry => (!month.value || String(entry.order.date).slice(0, 7) === month.value)
+                && terms.every(t => entry.text.includes(t)));
+            const name = selectedName();
+            const counts = buyerCounts(scoped, names);
+            for (const option of status.options) {
+                option.textContent = buyerOptions[option.value] + ' ' + counts.get(name)[option.value] + '件';
+            }
+            toggle.textContent = '発注者別の件数　基幹社員 ' + core.size + '名';
+            guide.textContent = (core.size ? '' : '「連絡帳 人名管理」で基幹社員を設定できます。')
+                + '発注月と検索条件に合う注文を集計。分納も1件です。一部入荷と納期超過は入荷待ちの内訳です。';
+            const previousScroll = table.scrollTop;
+            table.replaceChildren();
+            renderBuyerTable(table, counts, core, { name, status: status.value }, (person, key) => {
+                buyer.selectedIndex = person === null ? 0 : names.indexOf(person) + 1;
+                status.value = key;
+                draw();
+                title.focus({ preventScroll: true });
+                bar.scrollIntoView({ block: 'start' });
+            });
+            table.scrollTop = previousScroll;
+            results = scoped.filter(entry => (name === null || buyerName(entry.order) === name) && entry.flags[status.value]);
+            title.textContent = buyerLabel(name) + '　' + buyerOptions[status.value] + ' ' + results.length + '件';
+            download.disabled = exporting || !results.length;
+            list.replaceChildren();
+            if (!results.length) element(list, 'p', '条件に合う注文はありません。');
+            let shown = 0;
+            const append = () => {
+                for (const { order } of results.slice(shown, shown + 20)) {
+                    const article = element(list, 'article');
+                    element(article, 'h4', partLabel(order));
+                    if (!order.orderedBy) element(article, 'span', '発注者未指定', 'po-buyer-unassigned');
+                    orderInfo(article, order, byReceipt);
+                    appendOrderActions(app, article, order, { target, departmentId, saved, allowReassign: true });
+                    shown++;
+                }
+                if (shown < results.length) {
+                    const more = button(list, '続きを表示（残り' + (results.length - shown) + '件）', () => {
+                        more.remove();
+                        append();
+                    });
+                }
+            };
+            append();
+        }
+        function draw() {
+            message.textContent = '';
+            render();
+        }
+        async function exportRows() {
+            if (exporting || !checkDepartment() || !results.length) return;
+            if (snapshot !== JSON.stringify(readSource())) {
+                refresh('注文または名簿が変わりました。最新の明細を確認してから再度出力してください。');
+                dialog.scrollTop = 0;
+                return;
+            }
+            const rows = results;
+            exporting = download.disabled = true;
+            try {
+                await exportBuyerOrders(app, rows);
+                message.textContent = '注文の明細を' + rows.length + '件出力しました。';
+            } catch (error) {
+                message.textContent = 'Excel出力に失敗しました。' + error.message;
+            } finally {
+                exporting = false;
+                download.disabled = !results.length;
+            }
+        }
+        // Scroll only the roster, leaving the controls and order details in place.
+        function revealBuyer() {
+            if (!report.open || body.hidden) return;
+            const row = table.querySelector('.po-buyer-selected').getBoundingClientRect();
+            const box = table.getBoundingClientRect();
+            const start = box.top + table.querySelector('thead').getBoundingClientRect().height;
+            if (row.top < start || row.height > box.bottom - start) table.scrollTop += row.top - start;
+            else if (row.bottom > box.bottom) table.scrollTop += row.bottom - box.bottom;
+        }
+        report.ontoggle = revealBuyer;
+        buyer.onchange = () => { draw(); revealBuyer(); };
+        status.onchange = month.onchange = search.oninput = draw;
+        dialog.onclose = () => {
+            dialog.remove();
+            if (changed && departmentId === store.data.currentDepartmentId) onChange?.();
+        };
+        refresh();
+        dialog.showModal();
     };
 
     // Both views use the outstanding quantities, grouped by the promised day.
@@ -712,7 +987,7 @@
             dialog.close(); dialog.remove();
             if (store.data.currentDepartmentId !== departmentId) return;
             if (this.currentView === 'calendar') this.renderCalendar();
-            if (context.saved) return context.saved(placing ? '発注を登録しました。' : reschedule ? '入荷予定日を更新しました。'
+            if (context.saved) return context.saved(changing ? '発注者を更新しました。' : placing ? '発注を登録しました。' : reschedule ? '入荷予定日を更新しました。'
                 : action === 'receive' ? amount(request.quantity, unit) + ' を入庫しました。' : '入荷明細を更新しました。');
             if (this.currentView === 'analysis') this.renderAnalysis();
             if (this.currentView === 'dashboard') this.renderDashboard();
@@ -862,6 +1137,14 @@
             this.openLowStockParts(null, pick.value, { query: query.value, unassigned: unassigned.checked });
             document.getElementById('po-order-filter')?.focus();
         };
+        button(totals, '社員別の注文状況', () => this.openPartOrderers({
+            onChange: () => {
+                if (host.isConnected && store.data.currentDepartmentId === departmentId) {
+                    this.openLowStockParts(null, filter, { query: query.value, unassigned: unassigned.checked,
+                        history: host.querySelector('.po-history')?.open });
+                }
+            }
+        }), 'secondary-btn po-open-buyers');
         const feedback = element(host, 'small', '', 'po-search-count');
         feedback.setAttribute('role', 'status');
         const content = element(host, 'div');
