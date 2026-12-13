@@ -14,7 +14,7 @@ function bounds({vertices}){
  return {low,high};
 }
 
-function inspectPart({vertices:v,triangles:t},{low,high},floor,pitch,dz){
+function inspectPart({vertices:v,triangles:t},{low,high},floor,pitch,dz,mark){
  const cols=Math.ceil((high[0]-low[0])/pitch)+2,rows=Math.ceil((high[1]-low[1])/pitch)+2;
  const size=cols*rows,layers=Math.ceil((high[2]-floor)/dz)+1;
  const filled=new Uint8Array(size*layers);
@@ -40,6 +40,10 @@ function inspectPart({vertices:v,triangles:t},{low,high},floor,pitch,dz){
    filled[layer*size+j*cols+k]^=1;
   }
  }
+ // Report the same sampled cells used by the diagnosis. Marker coordinates
+ // are preview-only, never part of the saved solid or the exported mesh.
+ const emit=mark?(kind,i,l)=>mark(kind,x0+i%cols*pitch,y0+Math.floor(i/cols)*pitch,floor+l*dz):null;
+ const islands=mark?new Uint8Array(size):null;
  const state=new Uint8Array(size),stack=new Uint32Array(size),span=new Uint16Array(size);
  const offsets=[1,-1,cols,-cols];
  let first=0,floating=0,bridge=0,overhang=0,hasMaterial=false;
@@ -54,7 +58,12 @@ function inspectPart({vertices:v,triangles:t},{low,high},floor,pitch,dz){
   }
   if(!fresh)continue;
   hasMaterial=true;
-  if(!l){first=fresh;continue;}
+  if(!l){
+   first=fresh;
+   if(emit&&low[2]>floor+.01)for(let i=0;i<size;i++)if(state[i]===2)emit('floating',i,l);
+   continue;
+  }
+  islands?.fill(0);
   // Find new connected islands, not individual down-facing facets.
   // A bridge anchored to a wall therefore is not counted as floating.
   for(let i=0;i<size;i++){
@@ -68,7 +77,10 @@ function inspectPart({vertices:v,triangles:t},{low,high},floor,pitch,dz){
      else if(state[k]===2){stack[n++]=k;state[k]=3;}
     }
    }
-   if(!attached&&n*pitch*pitch>.16)floating++;
+   if(!attached&&n*pitch*pitch>.16){
+    floating++;
+    if(emit)for(let j=0;j<n;j++){islands[stack[j]]=1;emit('floating',stack[j],l);}
+   }
   }
   // Shortest of the two doubly supported spans at a cell, then the
   // longest such span across the part. Ignore one-layer sloping edges.
@@ -85,6 +97,7 @@ function inspectPart({vertices:v,triangles:t},{low,high},floor,pitch,dz){
   }
   for(let i=0;i<size;i++){
    if(state[i]!==3||state[i-1]===1||state[i+1]===1||state[i-cols]===1||state[i+cols]===1)continue;
+   if(emit&&!islands[i])emit(span[i]?'bridge':'overhang',i,l);
    if(span[i])bridge=Math.max(bridge,span[i]*pitch);
    else overhang++;
   }
@@ -94,12 +107,12 @@ function inspectPart({vertices:v,triangles:t},{low,high},floor,pitch,dz){
  return {bed:round(bed),first:round(first*pitch*pitch),floating,bridge:round(bridge),overhang:round(overhang*pitch*pitch)};
 }
 
-export function measureHingePrint(outputs){
+export function measureHingePrint(outputs,mark){
  const boxes=outputs.map(bounds);
  const floor=Math.min(...boxes.map(b=>b.low[2]));
  const span=Math.max(...boxes.flatMap(b=>[b.high[0]-b.low[0],b.high[1]-b.low[1]]));
  const pitch=Math.max(.24,span/260),dz=Math.max(.24,(Math.max(...boxes.map(b=>b.high[2]))-floor)/360);
- const parts=outputs.map((o,i)=>inspectPart(o,boxes[i],floor,pitch,dz));
+ const parts=outputs.map((o,i)=>inspectPart(o,boxes[i],floor,pitch,dz,mark));
  const sum=k=>round(parts.reduce((a,p)=>a+p[k],0));
  return {bed:sum('bed'),first:sum('first'),floating:sum('floating'),overhang:sum('overhang'),
   bridge:Math.max(...parts.map(p=>p.bridge)),pitch:round(pitch),dz:round(dz),parts};

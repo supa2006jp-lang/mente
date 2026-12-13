@@ -5,7 +5,7 @@ import {cylinderHingeInfo} from './cylinder-hinge.js';
 import {fuseSolids} from './solid-fuse.js';
 import {hingeDimensions} from './offset-hinge-section.js';
 import {flatFoundation,offsetFoot,flatKnuckle} from './offset-hinge-foot.js';
-import {sideFoundation,sidePair} from './offset-hinge-side.js';
+import {sideFoundation,sidePair,sideMinimumLength} from './offset-hinge-side.js';
 import {addHingeLatch,addLidGuide} from './offset-hinge-latch.js';
 import {checkContainerFit,hollowHingeBodies} from './offset-hinge-hollow.js';
 
@@ -106,6 +106,22 @@ function interfaceFrame(a,b,s){
  return {n,d,k,q,offset,lo,hi,center:center+s.position,radii:tangent?.radii,plan};
 }
 
+// Partition only the hardware. The opening, lid, guide and latch still
+// belong to a single pair of bodies, with one common rotation axis.
+function stationLayout(available,s){
+ const n=s.hingeCount,space=2;
+ if(n===1)return {pitch:0,centres:[0]};
+ const minimum=s.mount==='side'?sideMinimumLength(s):s.minLength;
+ const limit=(available-(n-1)*space)/n;
+ if(limit<minimum-eps)throw Error(n+' 個には取付幅が '+(n*minimum+(n-1)*space+.4).toFixed(1)+' mm 以上必要です。個数を減らすか、サイズを「従来」にしてください。');
+ const length=s.length||Math.min(Math.max(minimum,18),Math.floor((limit+eps)*10)/10);
+ if(length<minimum-eps||length>limit+eps)throw Error('1個の長さは '+minimum+'～'+(Math.floor((limit+eps)*10)/10)+' mm で指定してください。');
+ const max=(available-length)/(n-1),min=length+space;
+ const pitch=s.hingePitch||Math.max(min,Math.min(max,Math.floor(available/n*10)/10));
+ if(pitch<min-eps||pitch>max+eps)throw Error('ヒンジの中心間隔は '+min.toFixed(1)+'～'+(Math.floor((max+eps)*10)/10)+' mm です。0 で自動配置します。');
+ return {length,pitch,centres:Array.from({length:n},(_,i)=>(i-(n-1)/2)*pitch)};
+}
+
 function placement(frame,boxes,s){
  const {offset,center,radii}=frame;
  if(boxes[0][1][0]>offset+eps||boxes[1][0][0]<offset-eps)throw Error('ボディが接触面の反対側まで入り込んでいます。重なりをなくしてください');
@@ -116,18 +132,20 @@ function placement(frame,boxes,s){
  // hinge. Limiting the default span also limits the height of the ramp.
  let auto=Math.min(18,available);
  for(const r of radii||[])if(r)auto=Math.min(auto,2*(Math.sqrt(Math.max(0,r*r-Math.max(0,r-1.3)**2))-Math.abs(s.position)));
- const length=s.length||Math.floor(Math.max(auto,s.minLength)*10)/10;
+ const {length:multiple,pitch,centres}=stationLayout(available,s);
+ const length=multiple||s.length||Math.floor(Math.max(auto,s.minLength)*10)/10;
+ const span=length+(s.hingeCount-1)*pitch;
  if(length<s.minLength-eps||length>available+eps)throw Error('この位置のヒンジ長さは '+s.minLength+' mm 以上が必要です。配置可能な長さは '+Math.max(0,available).toFixed(1)+' mm です。位置や寸法を調整してください');
  const top=Math.max(...boxes.map(b=>b[1][1]));
  let inset=(Math.SQRT2-1)*s.gap;
  for(const r of radii||[])if(r){
-  const last=Math.abs(s.position)+length/2;
+  const last=Math.abs(s.position)+span/2;
   if(last>=r)throw Error('円柱からはみ出します。長さを短くしてください');
   inset=Math.max(inset,r-Math.sqrt(r*r-last*last)+.1);
  }
  const front=inset+s.gap/2,height=s.ramp+front+s.offset;
  const middle=Math.max(s.middleMin,Math.min(length-2*(s.endMin+s.endGap),length*.48));
- return {top,length,middle,front,height,recess:0};
+ return {top,length,span,pitch,centres,middle,front,height,recess:0};
 }
 
 // Only trim the seam when both upper corners are solid over the entire
@@ -138,7 +156,7 @@ function lowerAxis(pair,s,pos,hold){
  const limit=pos.height-s.offset-s.radius-s.gap-.02;
  const depth=Math.floor(100*Math.min(limit,...boxes.map(b=>-b[0][1]-s.wall)))/100;
  if(depth<.2)return pair;
- const half=pos.length/2+s.gap+.05,edge=s.gap/2;
+ const half=pos.span/2+s.gap+.05,edge=s.gap/2;
  const width=Math.max(depth+s.wall,s.flat),h=depth+s.wall;
  for(const [i,shape] of pair.entries()){
   const left=i?edge:-edge-width;
@@ -202,16 +220,19 @@ function buildPair(a,b,s,pos,hold,flat){
  }
  const boxes=[a,b].map(bounds);
  const leaf=(i,from,to)=>hold(flat?flatKnuckle(s,flat,i,from,to):knuckle(i?b:a,boxes[i],i?1:-1,from,to,s,pos));
- let middlePart=leaf(1,-middle/2,middle/2);
- for(const sign of [-1,1]){
-  const at=sign*(middle/2+s.axial),end=sign*length/2;
-  outer.push(leaf(0,Math.min(at,end),Math.max(at,end)));
-  // Start inside each parent to avoid coincident circular cap faces.
-  outer.push(hold(cone(at+sign*.1,-sign,s.pin+.1,s.tip,height,axisX)));
-  const tool=hold(cone(sign*(middle/2+.1),-sign,s.mouth+.1,s.tip,height,axisX));
-  middlePart=hold(middlePart.cut(tool));
+ for(const z of pos.centres){
+  let middlePart=leaf(1,z-middle/2,z+middle/2);
+  for(const sign of [-1,1]){
+   const at=z+sign*(middle/2+s.axial),end=z+sign*length/2;
+   outer.push(leaf(0,Math.min(at,end),Math.max(at,end)));
+   // Start inside each parent to avoid coincident circular cap faces.
+   outer.push(hold(cone(at+sign*.1,-sign,s.pin+.1,s.tip,height,axisX)));
+   const tool=hold(cone(z+sign*(middle/2+.1),-sign,s.mouth+.1,s.tip,height,axisX));
+   middlePart=hold(middlePart.cut(tool));
+  }
+  inner.push(middlePart);
  }
- const pair=[hold(fuseSolids(outer)),hold(fuseSolids([...inner,middlePart]))];
+ const pair=[hold(fuseSolids(outer)),hold(fuseSolids(inner))];
  pair.forEach(checkSolid);
  if(R.measureDistanceBetween(...pair)<Math.min(s.gap,s.axial)-.002||volumeInside(...pair)>1e-6)throw Error('ヒンジと本体のすき間を確保できません。位置を変更してください');
  return pair;
@@ -239,14 +260,14 @@ export function makeOffsetHinge(bodies,p,onProgress){
   // The shortest distance across a 45° retaining seat is measured
   // normal to the cone, not along the shaft or across the journal.
   const minGap=s.legacyHingeFit?s.gap:Math.min(s.gap,side?s.axial/Math.SQRT2:s.axial);
-  const flat=!legacy&&!side&&!frame.radii?flatFoundation(local,localBoxes,s,pos,cylinder,
+  const flat=!legacy&&!side&&!frame.radii?flatFoundation(local,localBoxes,s,{...pos,length:pos.span},cylinder,
    (i,x1,x2,z1,z2)=>landing(local[i],x1,x2,z1,z2,localBoxes[i],0)):null;
   if(flat)pos.height=flat.height;
   if(side)pos.height=side.height;
   // Never notch the roof of a new container. Even a small inward bevel
   // guard would start printing in air inside the common storage space.
   const room=s.bodyMode==='keep'||legacy&&Math.min(...boxes.map(b=>b[1][1]-b[0][1]))>(1+Math.SQRT2)*s.bodyWall+pos.height-s.radius-s.gap;
-  const parents=!side&&!flat&&s.recess&&!frame.radii&&room?lowerAxis(local,s,pos,hold):local;
+  const parents=s.hingeCount===1&&!side&&!flat&&s.recess&&!frame.radii&&room?lowerAxis(local,s,pos,hold):local;
   onProgress?.({stage:'軸と軸受けを各ボディに一体化しています'});
   let pair=side?sidePair(local,s,side,hold,cylinder):buildPair(...parents,s,pos,hold,flat);
   let latch=null;
@@ -328,7 +349,13 @@ export function makeOffsetHinge(bodies,p,onProgress){
    footWidth:side?.footWidth??flat?.width??0,footHeights:flat?.feet.map(f=>f.top)??[],rampAngle:45,
    extension:side?.extension??0,extensionMode:side?s.extensionMode:null,bedEnd:side?(side.reverse?'positive':'negative'):null,
    retention:side?s.retention:null,overlap:side?s.overlap:null,reinforced:!!(s.reinforce&&(side||flat)),latch,
-   totalLength:side?.length??pos.length,
+   totalLength:side?.length??pos.span,
+   hingeCount:s.hingeCount,hingePitch:pos.pitch,hingeCentres:pos.centres,
+   ...(s.hingeCount>1?{sectionPoint:vec([axisX,pos.height,side?
+    sense*(side.stations[0].shift+side.stations[0].bottom+side.stations[0].catchWidth+.5):pos.centres[0]]).applyQuaternion(pose).add(base).toArray()}:{}),
+   ...(side?.detent?{detent:{step:s.detentStep,strength:s.detentStrength,depth:s.detentDepth,
+    angles:Array.from({length:180/s.detentStep+1},(_,i)=>i*s.detentStep),radius:side.detent.radius,
+    centre:vec([0,pos.height,(side.start+side.detent.band/2)*sense]).applyQuaternion(pose).add(base).toArray()}}:{}),
    sideReturns:flat?.feet.map(f=>!!f.footprint)??[],
    bodyMode:s.bodyMode,bodyWall:s.bodyMode==='keep'?null:s.bodyWall,capacity,...(cover?{cover}:{}),
    length:pos.length,pinDiameter:s.pinDiameter,outerDiameter:2*(side?.radius??s.halfWidth),thickness:2*(side?.flat??s.halfHeight),clearance:s.gap,

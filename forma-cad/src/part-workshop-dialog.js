@@ -2,7 +2,8 @@ import {hingeCommandName} from './tool-catalog.js';
 import {motionRowColor,motionReportCsv} from './motion-report.js';
 import {crossedCollision} from './motion-sampling.js';
 import {featureEnabled} from './feature-switches.js';
-import {hingeDimensions,hingeDefaults,hingeSizes,retentionSteps,latchEngagements} from './offset-hinge-section.js';
+import {hingeSupportView} from './offset-hinge-support-view.js';
+import {hingeDimensions,hingeDefaults,hingeSizes,retentionSteps,latchEngagements,detentSteps} from './offset-hinge-section.js';
 import {snapLidFields,coverKey,coverDefaults} from './snap-lid-fields.js';
 import {sectionCap,sectionSegments} from './section-view.js';
 import {getPrintProfile} from './project-session.js';
@@ -54,6 +55,7 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
   while(resultCache.size>3||cacheBytes>24*1024*1024){const [key,value]=resultCache.entries().next().value;resultCache.delete(key);cacheBytes-=value.bytes;}
  }
  const $=key=>dialog.querySelector(`[data-key="${key}"]`),action=key=>dialog.querySelector(`[data-action="${key}"]`),role=key=>dialog.querySelector(`[data-role="${key}"]`);
+ let supports=null;
  let fitFirstRatchet=false,hingePoseKey='',hingeAngle=null,coverFocus=null;
  function syncRatchet(){
   const oneWay=$('mode').value==='ratchet';
@@ -117,8 +119,32 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
     </select></label>
     ${field('bodyWall','本体の壁厚 (mm)',s.bodyWall,.1,1000)}
    </div>
-   <label class="workshop-check"><input type="checkbox" data-role="hinge-section">断面で中を確認（表示のみ）</label>
    <small data-role="wall-help"></small>
+   <div class="hinge-pair">
+    <label class="workshop-check"><input type="checkbox" data-role="hinge-section">断面で中を確認</label>
+    <label class="workshop-check"><input type="checkbox" data-role="hinge-support">サポート候補を色分け</label>
+   </div>
+   <div data-role="support-legend" class="hinge-check" hidden>
+    <small><b style="color:#c01338">● 浮き</b>　<b style="color:#c84900">● 張り出し</b>　<b style="color:#7723c4">● ブリッジ</b></small>
+    <small data-role="support-report" aria-live="polite"></small>
+    <small>現在の配置で下から積層した場合の推定です。裏側の候補も透かして表示します。印刷前にスライサーで確認してください。</small>
+   </div>
+   <div class="workshop-fields">
+    <label>ヒンジの個数<select data-key="hingeCount"><option value="1">1 個</option><option value="2">2 個</option><option value="3">3 個</option></select></label>
+    ${field('hingePitch','中心間隔 (mm)　0＝自動',0,0,10000)}
+   </div>
+   <small data-role="hinge-spacing" hidden></small>
+   <div class="hinge-pair">
+    ${check('hingeDetent','クリック式（両方向）',false)}
+    <button type="button" data-action="detent-view" hidden>ばねの断面</button>
+   </div>
+   <div data-role="detent-options" hidden>
+    <div class="workshop-fields">
+     <label>クリック間隔<select data-key="detentStep">${detentSteps.map(n=>'<option value="'+n+'">'+n+'° ごと</option>').join('')}</select></label>
+     <label>クリックの強さ<select data-key="detentStrength"><option value="light">軽め</option><option value="standard" selected>標準</option><option value="firm">強め</option></select></label>
+    </div>
+    <small data-role="detent-help"></small>
+   </div>
    <label>ヒンジのサイズ<select data-role="hinge-size">
     <option value="large">強化（約2倍・軸径 ${hingeSizes.large.pinDiameter} mm）</option>
     <option value="compact">従来（軸径 ${hingeSizes.compact.pinDiameter} mm）</option>
@@ -127,7 +153,7 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
    <div class="workshop-fields">
     <label>ヒンジの断面<select data-key="profile"><option value="round">円形</option><option value="polygon">多角形</option></select></label>
     <label hidden>辺数<select data-key="sides">${[4,6,8,10,12].map(n=>'<option value="'+n+'" '+(n===s.sides?'selected':'')+'>'+n+'角形</option>').join('')}</select></label>
-    ${field('length','長さ (mm)　0＝自動',s.length,0,250)}
+    ${field('length','1個の長さ (mm)　0＝自動',s.length,0,250)}
     ${field('offset','追加オフセット (mm)',s.offset,0,15)}
     ${field('clearance','回転すき間 (mm)',s.clearance,.2,.65)}
     ${field('axialClearance','軸の遊び・片側 (mm)',s.axialClearance,.2,.65)}
@@ -212,7 +238,7 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
    </div>
    <input aria-label="ふたの開閉角度" data-role="hinge-open" type="range" min="0" max="180" step="0.1" value="0">
    <button type="button" data-action="hinge-closed">閉じる 0°</button>
-   <button type="button" data-action="hinge-half">90°</button>
+   <span data-role="detent-before"></span><button type="button" data-action="hinge-half">90°</button><span data-role="detent-after"></span>
    <button type="button" data-action="hinge-flat">開く 180°</button>
    <small><span data-role="hinge-mode"></span><output data-role="hinge-angle">0°</output> でモデルに保存します。</small>`;
  }
@@ -228,6 +254,8 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
   role('hinge-angle').textContent=angle+'°';
   action('guide-view').disabled=angle!==0;
   slider.disabled=false;
+  role('support-legend').hidden=!!coverFocus||!role('hinge-support').checked;
+  supports?.update(coverFocus?null:group);
  }
  function chooseHingeAngle(angle,{fit=false,typing=false}={}){
   if(coverFocus)leaveCoverDetail();
@@ -271,6 +299,30 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
   if(size==='large')$('reinforce').checked=true;
  }
  function syncHingeFields(){
+  const multiple=Number($('hingeCount').value)>1,click=$('hingeDetent').checked;
+  $('hingePitch').parentElement.hidden=$('hingePitch').disabled=role('hinge-spacing').hidden=!multiple;
+  role('hinge-spacing').textContent='同じ軸上に等間隔で配置します。軸方向の移動でまとめて移動できます。';
+  role('detent-options').hidden=$('detentStep').disabled=$('detentStrength').disabled=!click;
+  $('mount').querySelector('[value=flat]').disabled=click;
+  if(click)$('mount').value='side';
+  const step=click?Number($('detentStep').value):.1;
+  role('hinge-open').step=role('hinge-degrees').step=step;
+  action('hinge-half').hidden=click&&90%step!==0;
+  for(const slot of ['detent-before','detent-after'])role(slot).replaceChildren();
+  if(click){
+   const angles=Array.from({length:180/step+1},(_,i)=>i*step);
+   for(const degree of angles.slice(1,-1)){
+    if(degree===90)continue;
+    const btn=document.createElement('button');btn.type='button';btn.textContent=degree+'°';
+    btn.onclick=()=>chooseHingeAngle(degree,{fit:true});
+    role(degree<90?'detent-before':'detent-after').append(btn);
+   }
+   if(hingeAngle!==null){
+    hingeAngle=Math.round(hingeAngle/step)*step;
+    role('hinge-degrees').value=role('hinge-open').value=hingeAngle;
+   }
+   role('detent-help').textContent='横倒し専用。接地側の1か所にばねとくぼみを作ります。保持角度は '+angles.join('°・')+'°。強さは試し刷りで確認してください。';
+  }
   role('hinge-size').value=Object.keys(hingeSizes).find(key=>{
    const dims=hingeSizes[key];
    return dims.pinDiameter===$('pinDiameter').valueAsNumber&&dims.wall===$('wall').valueAsNumber;
@@ -279,7 +331,7 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
   const side=$('mount').value==='side';
   for(const key of ['extensionMode','bedEnd','retention'])$(key).parentElement.hidden=!side;
   const symmetric=$('extensionMode').value==='symmetric';
-  role('hinge-mount-help').textContent=!side?'本体とふたの底まで補強を延ばします。深さが違うと軸の位置が上下に移動します。':
+  role('hinge-mount-help').textContent=side&&multiple?'接地側を端まで延長し、各軸受けを共通の軸でつなぎます。':!side?'本体とふたの底まで補強を延ばします。深さが違うと軸の位置が上下に移動します。':
    symmetric?'接地する端までの長さに合わせ、ヒンジの中心から反対側にも同じ長さを延ばします。':
    '合わせ目に沿って軸と軸受けを片側へ延ばします。横倒しにすると、選んだ端が印刷面に接します。';
   const mode=$('bodyMode').value;
@@ -310,6 +362,8 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
  }
  function showPrintCheck(info){
   const report=info.printCheck,panel=role('print-check');
+  action('detent-view').hidden=!info.detent;
+  if(info.hingeCount>1)role('hinge-spacing').textContent=info.hingeCount+' 個を中心間隔 '+Number(info.hingePitch.toFixed(2))+' mm で等間隔に配置。'+(info.foundation==='side'?'共通の軸でつなぎます。':'');
   action('cover-view').hidden=!info.cover;
   role('cover-size').textContent=info.cover?` 差し込み部の肉厚 ${+info.cover.neckWall.toFixed(2)} mm、山の掛かり ${+info.cover.retention.toFixed(2)} mm。`+
    (info.foundation==='side'?' 接地側の差し込み部は45°で立ち上げます。':''):'';
@@ -363,7 +417,8 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
   // The axial cut follows the lid. For the guide, cut across the wall
   // in the closed pose, accounting for a stored nonzero opening angle.
   const detail=coverFocus?.guide;
-  const axis=new THREE.Vector3(...(detail?.normal??info.axis)),pivot=new THREE.Vector3(...(detail?.section??info.cover?.point??info.pivot));
+  const centre=coverFocus?.detent?info.detent.centre:detail?.section??info.cover?.point??info.sectionPoint??info.pivot;
+  const axis=new THREE.Vector3(...(detail?.normal??info.axis)),pivot=new THREE.Vector3(...centre);
   if(axis.dot(camera.getWorldDirection(new THREE.Vector3()))<0)axis.negate();
   for(const [i,mesh] of group.children.entries()){
    const plane=new THREE.Plane().setFromNormalAndCoplanarPoint(axis,pivot);
@@ -387,6 +442,7 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
   role('hinge-section').checked=coverFocus.section;
   action('cover-view').textContent='はめ合い断面';
   action('guide-view').textContent='位置決め断面';
+  action('detent-view').textContent='ばねの断面';
   coverFocus=null;
   if(cached&&group){
    render(cached.result);fitWorkshop();
@@ -397,14 +453,16 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
   leaveCoverDetail();
   syncHingeFields();
   role('print-check').hidden=true;action('guide-view').hidden=action('latch-view').hidden=action('cover-view').hidden=true;
+  action('detent-view').hidden=true;
   invalidate();action('fit').disabled=true;
   role('status').textContent='形状を更新します…';
   timer=setTimeout(preview,320);
  }
  function stop(){playing=false;cancelAnimationFrame(playFrame);if(action('play'))action('play').textContent='▶ 再生';}
- function clear(){if(group){group.traverse(o=>{o.geometry?.dispose();if(Array.isArray(o.material))o.material.forEach(m=>m.dispose());else o.material?.dispose();});scene.remove(group);group=null;}for(const [mesh,visible]of hidden)mesh.visible=visible;hidden=[];delete host.dataset.workshopPreview;}
- function close(){leaveCoverDetail();version++;clearTimeout(timer);stop();worker.reset();clear();handle.hidden=true;drag=null;cached=null;busy=false;resultCache.clear();patternCache.clear();cacheBytes=0;requestHistory=history=original=null;dialog.close();delete host.dataset.motionPose;}
+ function clear(){supports?.clear();if(group){group.traverse(o=>{o.geometry?.dispose();if(Array.isArray(o.material))o.material.forEach(m=>m.dispose());else o.material?.dispose();});scene.remove(group);group=null;}for(const [mesh,visible]of hidden)mesh.visible=visible;hidden=[];delete host.dataset.workshopPreview;}
+ function close(){leaveCoverDetail();version++;clearTimeout(timer);stop();worker.reset();clear();supports=null;handle.hidden=true;drag=null;cached=null;busy=false;resultCache.clear();patternCache.clear();cacheBytes=0;requestHistory=history=original=null;dialog.close();delete host.dataset.motionPose;}
  function invalidate(){version++;clearTimeout(timer);if(busy)worker.reset();busy=false;cached=null;action('preview').disabled=false;rangeRows=[];role('range').replaceChildren();
+  supports?.clear();
   // Keep the last preview on screen while recalculating the same pair.
   // It cannot be applied until the new result is ready.
   const sources=group?.userData.hingeSources;
@@ -446,6 +504,10 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
   }
   if(type==='offsetHinge'){
    if(hingeAngle!==null)spec.openAngle=hingeAngle;
+   spec.hingeCount=Number(spec.hingeCount);
+   if(spec.hingeCount===1){delete spec.hingeCount;delete spec.hingePitch;}
+   if(spec.hingeDetent)spec.detentStep=Number(spec.detentStep);
+   else{delete spec.hingeDetent;delete spec.detentStep;delete spec.detentStrength;}
    if(spec.mount!=='side'){delete spec.extensionMode;delete spec.retention;}
    if(spec.bodyMode==='keep'){delete spec.bodyWall;delete spec.latch;delete spec.cover;}
    if(!spec.cover){
@@ -481,12 +543,14 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
    const diagnostic=row&&!row.error?'\n接地 '+Number(row.bed.toFixed(1))+' mm²　浮き '+row.floating+'　ブリッジ '+mm(row.bridge):'';
    const warning=h.poseGap<h.minGap-.002?'\nこの角度では最小すき間が '+mm(h.poseGap)+' になります。':'';
    const play=h.axialClearance==null?'':'\n軸方向の遊び　片側 '+mm(h.axialClearance)+'　左右合計 '+mm(2*h.axialClearance);
-   const text='軸径 '+mm(h.pinDiameter)+'　軸受け外径 '+mm(h.outerDiameter)+'　長さ '+mm(h.length)+'\n本体からの出幅 '+mm(h.projection)+'　回転すき間 '+mm(h.clearance)+play+diagnostic+warning;
+   const text=(h.hingeCount>1?h.hingeCount+' 個　中心間隔 '+mm(h.hingePitch)+'\n':'')+
+    (h.detent?'両方向クリック　'+h.detent.step+'° ごと　ばねの押し込み '+mm(h.detent.depth)+'\n':'')+
+    '軸径 '+mm(h.pinDiameter)+'　軸受け外径 '+mm(h.outerDiameter)+'　長さ '+mm(h.length)+'\n本体からの出幅 '+mm(h.projection)+'　回転すき間 '+mm(h.clearance)+play+diagnostic+warning;
    const pose='ふたを '+h.printAngle+'° で作成します。'+(!$('printPose').checked?'本体の向きは元のままです。':h.onBed?'両部品が印刷面に接します。':'印刷面に接しない部品があります。印刷時は角度を自動に戻してください。');
    const hollow=h.bodyMode==='keep'?'':(h.cover?'被せ蓋　差し込み '+mm(h.cover.insertion)+'　':'')+'本体の壁厚 '+mm(h.bodyWall)+'　収納容積 約 '+Number((h.capacity/1000).toFixed(2))+' cm³\n';
    if(h.foundation==='side'){
     const end=h.bedEnd==='positive'?'＋':'−';
-    const span=(h.extensionMode==='symmetric'?'両側に各 '+mm(h.extension):'軸の '+end+' 側に '+mm(h.extension))+' 延長　全長 '+mm(h.totalLength);
+    const span=(h.extensionMode==='symmetric'&&h.hingeCount===1?'両側に各 '+mm(h.extension):'軸の '+end+' 側に '+mm(h.extension))+' 延長　全長 '+mm(h.totalLength);
     return hollow+text+'\n'+span+'\n'+pose+(h.bodyMode==='container'&&$('printPose').checked?' 収納部の天井はブリッジを確認してください。':'');
    }
    const outline=h.foundation==='outline';
@@ -570,6 +634,7 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
   }
   if(feature){for(const [key,value]of Object.entries(feature.spec)){const input=$(key);if(!input)continue;if(input.type==='checkbox')input.checked=value;else input.value=value;}if(kind==='storageTray')feature.spec.targets.forEach((id,i)=>{const input=dialog.querySelector('[data-label-body="'+CSS.escape(id)+'"]');if(input)input.value=feature.spec.labelTexts?.[i]||'';});if(kind==='motionSetup'){pickedAxis=feature.spec.axisVector;$('axis').add(new Option('保存した軸','picked'));$('axis').value='picked';['X','Y','Z'].forEach((a,i)=>$('pivot'+a).value=feature.spec.pivot[i]);}}
   if(kind==='offsetHinge'){
+   supports=hingeSupportView(role('hinge-support'),role('support-report'));
    hingeAngle=feature?.spec.openAngle??null;
    role('hinge-degrees').value=hingeAngle??0;
    if(!feature)setHingeSize('large');
@@ -583,10 +648,23 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
       $('latchEngagement').value=Math.min(3,Number(prior.overlap.toFixed(2)));
     }
    }
-   if(feature&&feature.spec.bodyMode===undefined&&feature.spec.bodyWall===undefined)$('bodyMode').value='keep';
+   if(feature&&feature.spec.bodyMode===undefined&&feature.spec.bodyWall===undefined&&feature.spec.hingeCount===undefined&&!feature.spec.hingeDetent)$('bodyMode').value='keep';
    if(feature&&feature.spec.reinforce===undefined)$('reinforce').checked=false;
    if(feature&&feature.spec.mount===undefined&&feature.analysis?.offsetHinge?.foundation!=='side')$('mount').value='flat';
    coverFocus=null;
+   action('detent-view').onclick=()=>{
+    if(coverFocus?.detent)return leaveCoverDetail();
+    leaveCoverDetail();
+    const h=cached?.result.analysis.offsetHinge;
+    if(!h?.detent)return;
+    coverFocus={detent:true,position:camera.position.clone(),quaternion:camera.quaternion.clone(),section:role('hinge-section').checked};
+    role('hinge-section').checked=true;action('detent-view').textContent='全体に戻る';
+    const point=new THREE.Vector3(...h.detent.centre),axis=new THREE.Vector3(...h.axis);
+    camera.position.copy(point).addScaledVector(axis,h.bedEnd==='positive'?150:-150);
+    camera.lookAt(point);
+    render(cached.result);
+    fitWorkshop(new THREE.Box3().setFromCenterAndSize(point,new THREE.Vector3().setScalar(h.outerDiameter*1.3)));
+   };
    action('guide-view').onclick=()=>{
     if(coverFocus?.guide)return leaveCoverDetail();
     leaveCoverDetail();
@@ -603,7 +681,7 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
     fitWorkshop(new THREE.Box3().setFromCenterAndSize(point,new THREE.Vector3(12,12,12)));
    };
    action('cover-view').onclick=()=>{
-    if(coverFocus&&!coverFocus.guide)return leaveCoverDetail();
+    if(coverFocus&&!coverFocus.guide&&!coverFocus.detent)return leaveCoverDetail();
     leaveCoverDetail();
     const h=cached?.result.analysis.offsetHinge;
     if(!h?.cover)return;
@@ -651,6 +729,12 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
   action('close').onclick=action('cancel').onclick=close;action('fit').onclick=()=>kind==='offsetHinge'&&coverFocus?leaveCoverDetail():fitWorkshop();if(kind!=='motionSetup')action('preview').onclick=preview;
   dialog.querySelector('form').onsubmit=e=>{e.preventDefault();commit();};dialog.oninput=e=>{
    if(kind==='offsetHinge'){
+    if(e.target===role('hinge-support')){
+     if(coverFocus&&e.target.checked)leaveCoverDetail();
+     role('support-legend').hidden=!e.target.checked;
+     if(cached)supports.update(group);
+     return;
+    }
     if(e.target===role('hinge-size'))setHingeSize(e.target.value);
     if(e.target===role('latch-fit')){
      if(e.target.value==='custom'){$('latchEngagement').select();return;}
@@ -666,7 +750,7 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
     }
     if(e.target===role('hinge-open')||e.target===role('hinge-degrees')){
      if(!e.target.validity.valid){
-      role('error').textContent='ふたの角度は 0～180° を 0.1° 刻みで指定してください。';
+      role('error').textContent='ふたの角度は 0～180° を '+e.target.step+'° 刻みで指定してください。';
       action('apply').disabled=true;return;
      }
      chooseHingeAngle(e.target.valueAsNumber,{typing:e.target===role('hinge-degrees')});return;

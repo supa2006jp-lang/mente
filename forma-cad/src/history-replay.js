@@ -107,7 +107,7 @@ export function* replayHistorySteps(before,proposed,start,run,remap,resolveParti
     if(f.region){const region=refresh(f.region);if(region!==f.region){const n=basisFor(region).n;f={...f,region,plane:region.plane,frame:region.frame,x:n.x*region.offset,y:n.y*region.offset,z:n.z*region.offset};}}
     if(f.kind==='cadop'&&f.spec){let spec=copy(f.spec);
      // Older hinges only added material. Never hollow their input bodies on replay.
-     if(spec.type==='offsetHinge'&&spec.bodyMode===undefined&&spec.bodyWall===undefined)spec.bodyMode='keep';
+     if(spec.type==='offsetHinge'&&spec.bodyMode===undefined&&spec.bodyWall===undefined&&spec.hingeCount===undefined&&!spec.hingeDetent)spec.bodyMode='keep';
      // Older print layouts use the two backs as their common datum.
      if(spec.type==='offsetHinge'&&f.analysis?.offsetHinge&&spec.mount===undefined&&f.analysis.offsetHinge.foundation!=='side')spec.mount='flat';
      if(spec.type==='offsetHinge'&&f.analysis?.offsetHinge&&spec.axialClearance===undefined&&f.analysis.offsetHinge.axialClearance==null)

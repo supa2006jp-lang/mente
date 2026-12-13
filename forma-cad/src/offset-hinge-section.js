@@ -5,12 +5,15 @@ import {coverDefaults} from './snap-lid-fields.js';
 export const hingeDefaults={
  profile:'round',sides:6,pinDiameter:2.6,wall:1.2,clearance:.35,axialClearance:.30,
  length:0,offset:0,position:0,azimuth:0,printPose:true,recess:true,
+ hingeCount:1,hingePitch:0,hingeDetent:false,detentStep:45,detentStrength:'standard',
  bodyMode:'container',bodyWall:2,mount:'side',bedEnd:'nearest',extensionMode:'single',
  cover:false,...coverDefaults,
  retention:'standard',reinforce:false,latch:false,latchMode:'single',latchWidth:0,latchArmThickness:1.8,
  latchGrip:false,latchReinforce:false,roundEdges:false,lidGuide:false,guideClearance:.22
 };
 export const latchEngagements={shallow:1.46,standard:1.96,deep:2.46};
+export const detentDepths={light:.35,standard:.50,firm:.65};
+export const detentSteps=[45,60,90];
 export const retentionSteps={standard:.32,firm:.48,strong:.64};
 // Implicit dimensions stay unchanged for old projects. The workshop
 // writes explicit sizes without scaling the fit or container walls.
@@ -25,6 +28,14 @@ export function hingeDimensions(input){
  if(s.cover)s.bodyWall=s.coverBodyWall;
  if(s.openAngle!==undefined&&(!Number.isFinite(s.openAngle)||s.openAngle<0||s.openAngle>180))
   throw Error('ふたの角度は 0～180° で指定してください');
+ if(![1,2,3].includes(s.hingeCount))throw Error('ヒンジの個数は 1～3 個です');
+ if(!Number.isFinite(s.hingePitch)||s.hingePitch<0||s.hingePitch>10000)throw Error('ヒンジの中心間隔は 0（自動）または正の数で指定してください');
+ if(typeof s.hingeDetent!=='boolean')throw Error('クリック式の設定を確認してください');
+ if(s.hingeDetent){
+  if(s.mount!=='side')throw Error('クリック式は「横へ延長・横倒し」を選んでください。ばねを軸受けの端に作ります。');
+  if(!detentSteps.includes(s.detentStep)||!Object.hasOwn(detentDepths,s.detentStrength))throw Error('クリックの間隔と強さを選び直してください');
+  if(s.openAngle!==undefined&&s.openAngle%s.detentStep!==0)throw Error('クリック式は '+s.detentStep+'° 刻みで作成してください。');
+ }
  if(!Object.hasOwn(retentionSteps,s.retention))throw Error('抜け止めの強さを選び直してください');
  if(typeof s.reinforce!=='boolean'||typeof s.latch!=='boolean')throw Error('根元補強とふたのロックを確認してください');
  if(s.latch&&s.bodyMode!=='container')throw Error('ふたのロックを付けるには「入れ物」を選んでください');
@@ -59,7 +70,7 @@ export function hingeDimensions(input){
  // knuckles. Offset the *normal* of the conical bearing by the requested gap.
  const mouth=pin+(Math.SQRT2-1)*gap,flat=mouth+s.wall;
  const endMin=Math.max(1.8,s.wall*1.5),middleMin=2*mouth+s.wall;
- const minLength=Math.ceil((endMin*2+2*endGap+middleMin)*10)/10;
+ const minLength=Math.max(s.hingeDetent?22:0,Math.ceil((endMin*2+2*endGap+middleMin)*10)/10);
  let arc=true,points=[[flat/Math.SQRT2,-flat/Math.SQRT2],[-flat,0]];
  let radius=flat,halfWidth=flat,halfHeight=flat;
  if(s.profile==='polygon'){
@@ -83,5 +94,5 @@ export function hingeDimensions(input){
  // For a left-hand knuckle x-y is maximised where the ramp meets the
  // outside profile. This is the lowest possible axis with a 1:1 ramp.
  const ramp=points[0][0]-points[0][1];
- return {...s,overlap:retentionSteps[s.retention],gap,axial,endGap,pin,tip,mouth,flat,radius,arc,points,halfHeight,halfWidth,ramp,minLength,middleMin,endMin};
+ return {...s,detentDepth:detentDepths[s.detentStrength],overlap:retentionSteps[s.retention],gap,axial,endGap,pin,tip,mouth,flat,radius,arc,points,halfHeight,halfWidth,ramp,minLength,middleMin,endMin};
 }

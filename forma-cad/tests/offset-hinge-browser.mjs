@@ -387,6 +387,57 @@ try{
   await key('extensionMode').selectOption('single');assert.equal((await ready()).totalLength,shown.totalLength);
   await closeBy('cancel');
  }
+ // One row of independent bearings, a single cam, and view-only risk colours.
+ {
+  page.setDefaultTimeout(140000);
+  const base={...defaults,id:'case',name:'試験用の本体',kind:'extrusion',width:128,height:54,depth:34,x:0,y:0,z:0};
+  const top={...base,id:'lid',name:'試験用のふた',depth:14,z:34};
+  await load({format:'forma-cad',version:1,features:[base,top]});
+  await page.locator('[data-task-mode=assembly]').click();
+  await page.locator('[data-task-command=offsetHinge-tool]').click();
+  const role=k=>dialog.locator('[data-role="'+k+'"]');
+  assert.equal(await key('hingeCount').inputValue(),'1');
+  assert.ok(await key('hingePitch').isHidden());
+  assert.ok(!await key('hingeDetent').isChecked());
+  await key('hingeCount').selectOption('3');
+  await key('hingePitch').fill('41');
+  await key('hingeDetent').check();
+  const h=await ready();
+  assert.deepEqual(h.hingeCentres,[-41,0,41]);assert.equal(h.hingeCount,3);
+  assert.deepEqual(h.detent.angles,[0,45,90,135,180]);assert.ok(h.poseGap>.2);
+  await action('fit').click();
+  await page.screenshot({path:out+'/triple.png'});
+  await action('detent-view').click();
+  assert.ok(await role('hinge-section').isChecked());
+  await page.screenshot({path:out+'/detent.png'});
+  await action('detent-view').click();
+  await role('hinge-support').check();
+  await role('support-report').getByText(/浮き/).waitFor();
+  await page.screenshot({path:out+'/support.png'});
+  assert.ok(await action('apply').isEnabled());
+  await role('detent-after').getByText('135°').click();
+  assert.equal(await role('hinge-angle').textContent(),'135°');
+  await role('support-report').getByText(/浮き/).waitFor();
+  await role('hinge-support').uncheck();assert.ok(await role('support-legend').isHidden());
+  await action('hinge-closed').click();
+  await closeBy('apply');
+  const doc=await save(),feature=doc.features.at(-1);
+  assert.equal(feature.spec.hingePitch,41);assert.equal(feature.spec.hingeCount,3);
+  assert.equal(feature.spec.detentStep,45);assert.ok(feature.spec.hingeDetent);
+  assert.equal(feature.spec.hingeSupport,undefined);
+  await exportPair('indexed-hinge',feature);
+  await load(doc);await page.locator('[data-history-feature="'+feature.id+'"] .row-label').click();
+  assert.equal((await ready()).hingeCount,3);
+  assert.ok(!await role('hinge-support').isChecked());
+  assert.equal(await key('hingePitch').inputValue(),'41');
+  await key('hingeCount').selectOption('2');await key('hingePitch').fill('0');
+  await key('detentStep').selectOption('60');await key('detentStrength').selectOption('light');
+  const edited=await ready();assert.ok(edited.hingePitch>50);assert.equal(edited.hingeCount,2);
+  assert.ok(await action('hinge-half').isHidden());
+  assert.deepEqual(edited.detent.angles,[0,60,120,180]);assert.equal(edited.detent.depth,.35);
+  await role('detent-before').getByText('60°').click();
+  await closeBy('apply');assert.equal((await save()).features.at(-1).spec.openAngle,60);
+ }
  assert.deepEqual(errors,[]);console.log('offset hinge browser OK',url);
 }catch(error){
  await page.screenshot({path:out+'/failure.png'});console.error(errors,await dialog.locator('[data-role=error]').textContent().catch(()=>''));throw error;

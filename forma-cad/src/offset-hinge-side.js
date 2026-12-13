@@ -1,25 +1,60 @@
 import * as R from 'replicad';
 import {fuseSolids} from './solid-fuse.js';
 
+// A single indexing cam at the bed end drives the whole lid. Its round
+// pockets let the follower climb out in either direction. End journals
+// on the other stations stay smooth, avoiding summed spring forces.
+function dimensions(s){
+ const detent=s.hingeDetent?{
+  nose:.9,band:2.7,width:2.5,thick:1.3,
+  radius:Math.max(3.45,s.pin+s.gap+s.detentDepth+.55)+s.overlap-.32,
+ }:null;
+ const gap=s.gap,r=s.pin,catchWidth=gap+s.overlap;
+ // A flared pin foot retains the sleeve. Keep at least a printable outer
+ // ring around the flared end, without increasing the entire wall twice.
+ const flat=Math.max(detent?detent.radius+gap+detent.thick+s.detentDepth+.65:0,r+gap+s.wall,r+catchWidth+gap+Math.max(.86,.72*s.wall));
+ const radius=s.arc?flat:flat/Math.cos(Math.PI/s.sides);
+ const height=radius+gap+.06+(s.recess?0:1.05)+s.offset;
+ const blend=s.reinforce?Math.min(1.2,.8*s.wall):0;
+ const rail=radius+gap+.06,land=Math.max(1.5,s.wall*1.25)+blend*.45;
+ const capHeight=Math.max(flat-r,rail-r*.65)+Math.max(s.wall*1.35,1.4)+blend*.45;
+ return {detent,catchWidth,flat,radius,height,blend,rail,land,capHeight};
+}
+function centralOpening(s,f){
+ const half=Math.min(.65*s.pin,Math.max(.8,s.wall*.65)),lip=half+s.gap+.03;
+ const waist=Math.max(.9,s.wall*.75)+f.blend*.28,root=waist+(f.rail-s.pin*.55)/2;
+ const opening=root+s.gap+.05+f.blend*(Math.SQRT2-1);
+ return {half,lip,waist,root,opening,limit:opening+lip+f.flat};
+}
+export function sideMinimumLength(s){
+ const f=dimensions(s),bottom=f.detent?.band??Math.max(.72,s.wall*.65);
+ const seat=f.detent?f.detent.radius-s.pin:f.catchWidth;
+ const top=f.capHeight+s.gap+f.blend*(Math.SQRT2-1);
+ const length=s.extensionMode==='symmetric'?2*(centralOpening(s,f).limit+Math.max(.85,s.wall*.75)):
+  top+Math.max(f.detent?14:0,bottom+seat+(Math.SQRT2-1)*s.gap+s.wall);
+ return Math.max(s.minLength,Math.ceil(length*10)/10);
+}
+
 // In this frame X crosses the joint, Y points out from the wall and Z
 // runs along the hinge. Only Z is lengthened. The pivot stays at X = 0.
 export function sideFoundation(frame,boxes,pos,s){
  const low=Math.min(...boxes.map(b=>b[0][2])),high=Math.max(...boxes.map(b=>b[1][2]));
  const reverse=s.bedEnd==='positive'||s.bedEnd==='nearest'&&high<-low-1e-5;
  const symmetric=s.extensionMode==='symmetric';
- const start=reverse?-high:low,end=symmetric?-start:pos.length/2;
- const gap=s.gap,r=s.pin,catchWidth=gap+s.overlap;
- // A flared pin foot retains the sleeve. Keep at least a printable outer
- // ring around the flared end, without increasing the entire wall twice.
- const flat=Math.max(r+gap+s.wall,r+catchWidth+gap+Math.max(.86,.72*s.wall));
- const radius=s.arc?flat:flat/Math.cos(Math.PI/s.sides);
- const height=radius+gap+.06+(s.recess?0:1.05)+s.offset;
- const blend=s.reinforce?Math.min(1.2,.8*s.wall):0;
- const rail=radius+gap+.06,land=Math.max(1.5,s.wall*1.25)+blend*.45;
- const capHeight=Math.max(flat-r,rail-r*.65)+Math.max(s.wall*1.35,1.4)+blend*.45;
- const neck=end-capHeight,stop=neck-gap-blend*(Math.SQRT2-1);
- const bottom=start+Math.max(.72,s.wall*.65);
- if(stop-bottom<catchWidth+(Math.SQRT2-1)*gap+s.wall)throw Error('軸受けの長さが足りません。ヒンジの長さを増やしてください。');
+ const dims=dimensions(s),{radius,height,blend,capHeight}=dims;
+ const bed=reverse?-high:low;
+ const stations=pos.centres.map((shift,i)=>{
+  const start=i?-pos.length/2:bed-shift;
+  const end=symmetric&&s.hingeCount===1?-start:pos.length/2;
+  const detent=i?null:dims.detent;
+  const catchWidth=detent?detent.radius-s.pin:dims.catchWidth;
+  const bottom=start+(detent?.band??Math.max(.72,s.wall*.65));
+  const neck=end-capHeight,stop=neck-s.gap-blend*(Math.SQRT2-1);
+  if(stop-bottom<catchWidth+(Math.SQRT2-1)*s.gap+s.wall||detent&&!symmetric&&stop-start<14-1e-5)
+   throw Error('軸受けの長さが足りません。ヒンジの長さを増やしてください。');
+  return {shift,start,end,detent,catchWidth,bottom,neck,stop};
+ });
+ const start=bed,end=stations.at(-1).shift+stations.at(-1).end;
  const reach=boxes.map((b,i)=>i?b[1][0]:-b[0][0]);
  // Back the landing into the *actual* outline at the bed end, including
  // a rounded end or the two sloping sides of a polygon. A shorter second
@@ -31,8 +66,8 @@ export function sideFoundation(frame,boxes,pos,s){
  };
  const surface=!plan?0:symmetric?Math.min(atEnd(1),atEnd(-1)):atEnd(reverse?1:-1);
  const seat=Math.min(surface,...boxes.map(box=>box[1][1]))-.25;
- return {start,end,reverse,flat,radius,height,rail,land,reach,neck,stop,bottom,catchWidth,seat,blend,
-  symmetric,extension:-start-pos.length/2,length:end-start,footWidth:height-gap*.5-.06};
+ return {...dims,start,end,stations,reverse,reach,seat,
+  symmetric,extension:-start-pos.span/2,length:end-start,footWidth:height-s.gap*.5-.06};
 }
 
 function turned(points,height){
@@ -86,13 +121,8 @@ function endLink(s,f,hold){
 // printed first. The back of the sleeve continues through the relief.
 function centreLink(s,f,hold){
  const {rail,height,radius,end,flat,blend}=f,r=s.pin,g=s.gap;
- const half=Math.min(.65*r,Math.max(.8,s.wall*.65)),lip=half+g+.03;
+ const {half,lip,waist,root,opening,limit}=centralOpening(s,f);
  const outer=-rail,inner=-r*.55,mid=(outer+inner)/2;
- const waist=Math.max(.9,s.wall*.75)+blend*.28,root=waist+(inner-outer)/2;
- const opening=root+g+.05+blend*(Math.SQRT2-1);
- // Leave a full bearing at both ends. The relief widens at 45° away
- // from the wall. Even at 180° the continuous back clears the link.
- const limit=opening+lip+flat;
  if(end<limit+Math.max(.85,s.wall*.75))throw Error('両側対称の軸受けに必要な幅がありません。軸を中央へ寄せるか、軸径・肉厚を小さくしてください。');
  const plane=new R.Plane([0,height+half,0],[1,0,0],[0,-1,0]);
  const curve=(path,sign,dir)=>{
@@ -116,13 +146,58 @@ function centreLink(s,f,hold){
  return {bridge,bearing:hold(tube.cut(notch)),aTop:height+half,bTop:height-lip,stop:end};
 }
 
-export function sidePair(local,s,f,hold,cylinder){
+// Slot the flared foot only, leaving the full pin core and the opposite
+// retaining seat intact. At rest the nose has the specified running gap.
+function indexCam(pin,s,f,hold){
+ const {radius,band,nose}=f.detent;
+ const centre=radius+nose-s.detentDepth,cutters=[];
+ for(let i=0;i<360;i+=s.detentStep){
+  const a=i*Math.PI/180;
+  const cutter=hold(R.makeCylinder(nose+s.gap,band+f.catchWidth+.4,
+   [Math.sin(a)*centre,f.height-Math.cos(a)*centre,f.start-.2]));
+  cutters.push(cutter);
+ }
+ return hold(pin.cut(hold(R.makeCompound(cutters).asShape3D())));
+}
+
+// An axial cantilever is part of the sleeve. The open end of the relief
+// and nose both start at the bed. The inside of the tab clears the lands.
+function springSeat(s,f,link,right,place,hold){
+ const {start,height,detent:{radius,nose,band,width,thick}}=f;
+ const reach=radius+s.gap,half=width/2,slot=half+Math.max(.5,s.gap);
+ const root=start+Math.min(14,link.stop-start-1.25);
+ const relief=hold(R.makeBox([-slot,height-f.radius-.12,start-.2],[slot,height-s.pin*.8,root]));
+ const arm=hold(R.makeBox([-half,height-reach-thick,start],[half,height-reach,root+.65]));
+ const button=hold(R.makeCylinder(nose,band,[0,height-radius-nose+s.detentDepth,start]));
+ const relieved=hold(right.cut(place(relief)));
+ return hold(fuseSolids([relieved,place(arm),place(button)]));
+}
+
+export function sidePair(local,s,side,hold,cylinder){
+ let pair=local;
+ for(const [i,station] of side.stations.entries()){
+  const f={...side,...station};
+  pair=stationPair(pair,local,s,f,hold,cylinder);
+  if(i){
+   // Keep the upper pin printable: a common shaft spans the space
+   // between separate bearings, from the preceding retaining head.
+   const prev=side.stations[i-1];
+   const z=prev.shift+prev.end-.35;
+   const shaft=hold(R.makeCylinder(s.pin,station.shift+station.start-z+.35,
+    [0,f.height,f.reverse?-z:z],[0,0,f.reverse?-1:1]));
+   pair[0]=hold(fuseSolids([pair[0],shaft]));
+  }
+ }
+ return pair;
+}
+function stationPair(pair,local,s,f,hold,cylinder){
  const {start,end,bottom,height,flat,rail,land,reach,catchWidth}=f;
  const r=s.pin,g=s.gap,edge=g/2,flare=r+catchWidth;
  const link=f.symmetric?centreLink(s,f,hold):endLink(s,f,hold);
- const mirror=points=>points.slice().reverse().map(([x,z])=>[x,-z]);
+ const mirror=points=>points.slice().reverse().map(([x,z])=>[x,start+end-z]);
  const foot=[[0,start],[flare-.15,start],[flare,start+.15],[flare,bottom],[r,bottom+catchWidth]];
- const pin=hold(turned([...foot,...(link.head??mirror(foot))],height));
+ let pin=hold(turned([...foot,...(link.head??mirror(foot))],height));
+ if(f.detent)pin=indexCam(pin,s,f,hold);
  // On a 45° seat, axial travel equals radial clearance plus the
  // difference between the two shoulder heights. Keep the journal unchanged.
  const seatEnd=bottom+(s.legacyHingeFit?(Math.SQRT2-1)*g:s.axial-g);
@@ -137,7 +212,10 @@ export function sidePair(local,s,f,hold,cylinder){
   return hold(R.draw([inner,y1]).lineTo([edge,y1]).lineTo([edge,y2]).customCorner(rad)
    .lineTo([inner,y2]).close().sketchOnPlane('XY',start).extrude(z2-start));
  };
- const place=shape=>f.reverse?hold(shape.clone().mirror('XY')):shape;
+ const place=shape=>{
+  if(f.shift)shape=hold(shape.clone().translate([0,0,f.shift]));
+  return f.reverse?hold(shape.clone().mirror('XY')):shape;
+ };
  const web=(i,x1,x2,top,z)=>{
   const tube=cylinder(local[i]);
   const axial=tube&&Math.abs(tube.axis[0])>1-1e-8;
@@ -152,11 +230,12 @@ export function sidePair(local,s,f,hold,cylinder){
  const nearA=Math.max(edge,Math.min(rail,reach[0]-land));
  const nearB=Math.max(edge,Math.min(r+.1,reach[1]-land));
  const railA=web(0,-far,-rail,link.aTop,end);
- const a=[local[0],railA,place(link.bridge),place(pin)];
+ const a=[pair[0],railA,place(link.bridge),place(pin)];
  if(nearA<rail-1e-5)a.push(web(0,-rail-.1,-nearA,.025,end));
  const railB=web(1,nearB,Math.max(nearB+land,flat+.25),link.bTop,link.stop);
  const bearing=place(link.bearing);
  const left=hold(fuseSolids(a));
- const right=hold(fuseSolids([local[1],bearing,railB]));
- return [left,hold(right.cut(place(bore)))];
+ const right=hold(fuseSolids([pair[1],bearing,railB]));
+ const sleeve=hold(right.cut(place(bore)));
+ return [left,f.detent?springSeat(s,f,link,sleeve,place,hold):sleeve];
 }
