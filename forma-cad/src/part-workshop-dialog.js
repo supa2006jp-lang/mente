@@ -201,6 +201,10 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
      <option value="positive">軸の ＋ 側</option>
     </select></label>
    </div>
+   <div class="workshop-fields" data-role="root-row">
+    ${field('rootFillet','取付板の根元R (mm)',s.rootFillet,0,5,.1)}
+    <small>0で丸みなし。斜面が短い箇所は自動で縮小します。<br><span data-role="root-result" aria-live="polite"></span></small>
+   </div>
    <small data-role="hinge-mount-help"></small>
    <small data-role="center-warning" hidden style="color:#914600;font-weight:600"></small>
    ${check('roundEdges','仕上げ　ヒンジの取付部と爪の角を丸める',true)}
@@ -382,6 +386,8 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
   $('sides').parentElement.hidden=$('profile').value!=='polygon';
   const side=$('mount').value==='side';
   for(const key of ['extensionMode','bedEnd','retention'])$(key).parentElement.hidden=!side;
+  role('root-row').hidden=$('rootFillet').disabled=!side;
+  role('root-result').textContent='';
   const symmetric=$('extensionMode').value==='symmetric';
   role('hinge-mount-help').textContent=centered?'中央に1個だけ取り付けます。「1個の長さ」で全長を調整できます。':side&&multiple?'接地側を端まで延長し、各軸受けを共通の軸でつなぎます。':!side?'本体とふたの底まで補強を延ばします。深さが違うと軸の位置が上下に移動します。':
    symmetric?'接地する端までの長さに合わせ、ヒンジの中心から反対側にも同じ長さを延ばします。':
@@ -464,6 +470,11 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
  }
  function showPrintCheck(info){
   showPolygonMount(info.polygonMount);
+  if(info.rootFillets){
+   const radii=info.rootFillets,lo=Math.min(...radii),hi=Math.max(...radii);
+   role('root-result').textContent=radii.length?
+    '適用 '+radii.length+'か所　R'+lo+(hi>lo?'～'+hi:'')+' mm':'丸みを付けられる根元がありません。';
+  }
   if(info.extensionMode==='center'){
    role('center-warning').textContent='要サポート　横倒しで印刷面からヒンジ下端まで '+Number(info.supportHeight.toFixed(2))+' mm';
   }
@@ -628,7 +639,8 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
    if(spec.hingeCount===1){delete spec.hingeCount;delete spec.hingePitch;}
    if(spec.hingeDetent)spec.detentStep=Number(spec.detentStep);
    else{delete spec.hingeDetent;delete spec.detentStep;delete spec.detentStrength;}
-   if(spec.mount!=='side'){delete spec.extensionMode;delete spec.retention;}
+   if(spec.mount!=='side'){delete spec.extensionMode;delete spec.retention;delete spec.rootFillet;}
+   else if(!$('rootFillet').validity.valid)throw Error('取付板の根元Rは 0～5 mm を 0.1 mm 刻みで指定してください。');
    if(spec.bodyMode==='keep'){delete spec.bodyWall;delete spec.latch;delete spec.cover;}
    if(!spec.cover){
     delete spec.cover;
@@ -759,9 +771,11 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
    supports=hingeSupportView(role('hinge-support'),role('support-report'));
    hingeAngle=feature?.spec.openAngle??null;
    role('hinge-degrees').value=hingeAngle??0;
-   if(!feature)setHingeSize('standard');
-   else{
-    // Do not add material to an existing lock just by reopening its dialog.
+   if(!feature){
+    setHingeSize('standard');
+    $('rootFillet').value=2;
+   }else{
+    // Keep the original finish and latch when reopening saved hinges.
     if(feature.spec.roundEdges===undefined)$('roundEdges').checked=false;
     if(feature.spec.latch){
      for(const k of ['latchGrip','latchReinforce'])if(feature.spec[k]===undefined)$(k).checked=false;

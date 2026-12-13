@@ -42,7 +42,7 @@ export function sideFoundation(frame,boxes,pos,s){
  const reverse=s.bedEnd==='positive'||s.bedEnd==='nearest'&&high<-low-1e-5;
  const symmetric=s.extensionMode==='symmetric',centered=s.extensionMode==='center';
  const dims=dimensions(s),{radius,height,blend,capHeight}=dims;
- const bed=reverse?-high:low;
+ const bed=reverse?-high:low,opposite=reverse?-low:high;
  const stations=pos.centres.map((shift,i)=>{
   const start=i||centered?-pos.length/2:bed-shift;
   const end=symmetric&&s.hingeCount===1?-start:pos.length/2;
@@ -68,7 +68,7 @@ export function sideFoundation(frame,boxes,pos,s){
  };
  const surface=!plan?0:symmetric?Math.min(atEnd(1),atEnd(-1)):atEnd(reverse?1:-1);
  const seat=Math.min(surface,...boxes.map(box=>box[1][1]))-.25;
- return {...dims,start,end,bed,centered,stations,reverse,reach,seat,
+ return {...dims,start,end,bed,opposite,centered,stations,reverse,reach,seat,
   symmetric,extension:-start-pos.span/2,length:end-start,footWidth:height-s.gap*.5-.06};
 }
 
@@ -177,6 +177,7 @@ function springSeat(s,f,link,right,place,hold){
 
 export function sidePair(local,s,side,hold,cylinder,parents=local){
  let pair=parents;
+ side.rootFillets=[];
  for(const [i,station] of side.stations.entries()){
   const f={...side,...station};
   pair=stationPair(pair,local,s,f,hold,cylinder);
@@ -192,6 +193,15 @@ export function sidePair(local,s,side,hold,cylinder,parents=local){
  }
  return pair;
 }
+function webLimits(f,end){
+ // On a row, each exterior bevel runs in from the end of the row.
+ // Do not introduce two competing cuts across each short bearing.
+ const first=f.stations[0],last=f.stations.at(-1);
+ const start=first.start+first.shift-f.shift;
+ const finish=last.end+last.shift-f.shift-(f.end-end);
+ return {start,finish};
+}
+
 // Cut back only the added webs, never the barrel, journal or case. In
 // the YZ profile the inner tangent of the sleeve is the starting line.
 // One mm inward along the pin admits one mm toward the wall. Fusing
@@ -199,11 +209,7 @@ export function sidePair(local,s,side,hold,cylinder,parents=local){
 function bevelWeb(web,f,x1,x2,y,top,end,hold){
  const root=f.height-f.flat;
  if(y>=root-1e-5)return web;
- // On a row, each exterior bevel runs in from the end of the row.
- // Do not introduce two competing cuts across each short bearing.
- const first=f.stations[0],last=f.stations.at(-1);
- const start=first.start+first.shift-f.shift;
- const finish=last.end+last.shift-f.shift-(f.end-end);
+ const {start,finish}=webLimits(f,end);
  const mid=(start+finish)/2;
  const tip=root-(finish-start)/2;
  const margin=1;
@@ -212,6 +218,55 @@ function bevelWeb(web,f,x1,x2,y,top,end,hold){
   .lineTo([outside,finish+margin]).lineTo([root+margin,finish+margin]).lineTo([tip,mid])
   .close().sketchOnPlane('YZ',x1-margin).extrude(x2-x1+2*margin));
  return hold(web.intersect(clip));
+}
+
+// Round only the X-parallel seams where an exposed 45° ramp actually
+// enters the stock. The other transverse edges bound the end cap,
+// bearing or pocket and must keep their original dimensions.
+function roundWebRoots(shape,f,x1,x2,end,requested,hold){
+ if(!requested)return shape;
+ const {start,finish}=webLimits(f,end),root=f.height-f.flat-(f.travel??0);
+ const edges=shape.edges,seams=[],eps=1e-5;
+ try{
+  for(const edge of edges){
+   if(edge.geomType!=='LINE'||Math.abs(edge.length-(x2-x1))>eps)continue;
+   const a=edge.startPoint,b=edge.endPoint;
+   try{
+    const [x,y,z]=a.toTuple(),[u,v,w]=b.toTuple();
+    if(Math.abs(Math.min(x,u)-x1)>eps||Math.abs(Math.max(x,u)-x2)>eps||
+     Math.abs(y-v)>eps||Math.abs(z-w)>eps)continue;
+    const t=(f.reverse?-z:z)-f.shift,drop=root-y;
+    if(t<f.start-eps||t>end+eps||drop<=eps||Math.abs(drop-Math.min(t-start,finish-t))>eps)continue;
+    // A fillet in a 45° valley consumes R/tan(22.5°) on each
+    // surface. Leave a margin on the ramp and at the print bed.
+    const room=Math.min(Math.SQRT2*drop,t+f.shift-f.bed,f.opposite-t-f.shift);
+    const limit=.9*(Math.SQRT2-1)*room;
+    const radius=Math.min(requested,Math.floor(limit*100)/100);
+    if(radius>=.05)seams.push({edge,radius});
+   }finally{a.delete();b.delete();}
+  }
+  if(!seams.length)return shape;
+  const before=R.measureVolume(shape);
+  // Nearby corners and cutouts can shorten the wall further. Always
+  // retry from the unmodified solid and accept only an additive blend.
+  for(const factor of [1,.5,.25]){
+   const radii=seams.map(s=>Math.floor(s.radius*factor*100+1e-6)/100);
+   if(Math.min(...radii)<.05)break;
+   try{
+    const rounded=hold(shape.fillet(edge=>{
+     const i=seams.findIndex(s=>s.edge.isSame(edge));
+     return i<0?0:radii[i];
+    }));
+    const check=new (R.getOC().BRepCheck_Analyzer)(rounded.wrapped,true,false),solids=rounded.solids;
+    try{
+     if(solids.length!==1||!check.IsValid()||R.measureVolume(rounded)<=before)continue;
+     f.rootFillets.push(...radii);
+     return rounded;
+    }finally{check.delete();solids.forEach(o=>o.delete());}
+   }catch{ /* A local blend can run into a neighbouring face. */ }
+  }
+  return shape;
+ }finally{edges.forEach(e=>e.delete());}
 }
 
 function stationPair(pair,local,s,f,hold,cylinder){
@@ -269,9 +324,14 @@ function stationPair(pair,local,s,f,hold,cylinder){
  const railA=web(0,-far,-rail,link.aTop,end,[bridge]);
  const a=[pair[0],...railA,bridge,place(pin)];
  if(nearA<rail-1e-5)a.push(...web(0,-rail-.1,-nearA,.025,end,[...railA,bridge]));
- const railB=web(1,nearB,Math.max(nearB+land,flat+.25),link.bTop,link.stop,[bearing]);
+ const farB=Math.max(nearB+land,flat+.25);
+ const railB=web(1,nearB,farB,link.bTop,link.stop,[bearing]);
  const left=hold(fuseSolids(a));
  const right=hold(fuseSolids([pair[1],bearing,...railB]));
  const sleeve=hold(right.cut(place(bore)));
- return [left,f.detent?springSeat(s,f,link,sleeve,place,hold):sleeve];
+ const lid=f.detent?springSeat(s,f,link,sleeve,place,hold):sleeve;
+ return [
+  railA.length?roundWebRoots(left,f,-far,-rail,end,s.rootFillet,hold):left,
+  railB.length?roundWebRoots(lid,f,nearB,farB,link.stop,s.rootFillet,hold):lid,
+ ];
 }

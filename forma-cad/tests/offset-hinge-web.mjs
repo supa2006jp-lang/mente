@@ -58,13 +58,61 @@ for(const bore of [false,true])for(const embedPercent of [0,50,100]){
 
 const sample=new Map([['case',hex(0,42)],['lid',hex(42,14)]]);
 try{
- const center={...settings,extensionMode:'center',printPose:true};
+ // The two sloped sides of this hexagon meet each 45° web at
+ // y=30*(34-|x|)/17. Probe inside the original V on both parts.
+ const compareRoots=(bodies,spec)=>{
+  const sharp=makeOffsetHinge(bodies,spec);
+  let rounded;
+  try{
+   rounded=makeOffsetHinge(bodies,{...spec,rootFillet:2});
+   const h=rounded.info;
+   assert.equal(sharp.info.rootFillets,undefined);
+   assert.deepEqual(h.rootFillets,[2,2,2,2]);
+   for(const key of ['pivot','axis','pinDiameter','outerDiameter','clearance','axialClearance'])
+    assert.deepEqual(h[key],sharp.info[key]);
+   assert.ok(Math.abs(h.capacity-sharp.info.capacity)<1e-4,'preserve the storage cavity');
+   for(const [i,{shape}] of rounded.items.entries()){
+    const original=sharp.items[i].shape;
+    assert.ok(R.measureVolume(shape)>R.measureVolume(original)+1,'web should gain material on each part');
+    if(spec.polygonMount==='edge'){
+     const roof=h.pivot[1]-h.outerDiameter/2,drop=roof*17/47;
+     const y=roof-drop,z=h.pivot[2]+(i?4.2:-6.4);
+     for(const sign of [-1,1]){
+      const x=sign*(34-drop+.15);
+      const probe=p=>volume(p,[x-.02,y-.02,z],[x+.02,y+.02,z+.04]);
+      assert.ok(Math.abs(probe(original))<1e-8);
+      assert.ok(probe(shape)>.000063);
+     }
+    }
+   }
+   const [a,b]=rounded.items.map(o=>o.shape);
+   for(const angle of [0,15,45,75,90,120,165,180]){
+    const moved=b.clone().rotate(angle,h.pivot,h.axis);
+    try{assert.ok(R.measureDistanceBetween(a,moved)>.2,'fillet clearance '+angle);}
+    finally{moved.delete();}
+   }
+  }finally{for(const pair of [sharp,rounded])pair?.items.forEach(o=>o.shape.delete());}
+ };
+ compareRoots(sample,settings);
+ compareRoots(sample,{...settings,embedPercent:100,bedEnd:'positive'});
+ const roundCase=new Map([['case',R.makeCylinder(34,42)],['lid',R.makeCylinder(34,14,[0,0,42])]]);
+ try{compareRoots(roundCase,{...settings,polygonMount:'auto'});}
+ finally{for(const s of roundCase.values())s.delete();}
+ for(const rootFillet of [-.1,5.1,NaN])
+  assert.throws(()=>makeOffsetHinge(sample,{...settings,rootFillet}),/根元R/);
+ console.log('Root fillets on both parts, clearance and capacity passed');
+ const center={...settings,extensionMode:'center',printPose:true,rootFillet:2};
  for(const spec of [{},{length:22,bedEnd:'positive'},{embedPercent:100},{hingeDetent:true},{cover:true},{polygonMount:'corner'}]){
   const {items,info:h}=makeOffsetHinge(sample,{...center,...spec});
   const [a,b]=items.map(o=>o.shape);
   try{
    assert.equal(h.extensionMode,'center');assert.equal(h.hingeCount,1);
    assert.equal(h.totalLength,h.length);assert.equal(h.extension,0);
+   if(spec.embedPercent===100)assert.deepEqual(h.rootFillets,[]);
+   else if(spec.polygonMount!=='corner'){
+    assert.equal(h.rootFillets.length,4);
+    assert.ok(h.rootFillets.every(r=>r>0&&r<.25),'limit R to the short exposed ramp');
+   }
    if(spec.length)assert.equal(h.length,spec.length);
    else if(!spec.hingeDetent)assert.equal(h.length,18);
    assert.ok(h.onBed&&h.supportHeight>0);

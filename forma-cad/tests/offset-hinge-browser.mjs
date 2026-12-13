@@ -115,6 +115,10 @@ try{
  const size=dialog.locator('[data-role=hinge-size]');
  const standard=await ready();assert.equal(standard.pinDiameter,3.9);assert.equal(await size.inputValue(),'standard');
  assert.ok(Math.abs(standard.outerDiameter-9.6)<.001&&standard.reinforced);
+ assert.equal(await key('rootFillet').inputValue(),'2');
+ assert.ok(standard.rootFillets.length>0);
+ await key('rootFillet').fill('0');assert.equal((await ready()).rootFillets,undefined);
+ await key('rootFillet').fill('2');await ready();
  assert.equal(standard.clearance,.35);assert.equal(standard.bodyWall,2);
  await size.selectOption('large');
  const large=await ready();assert.equal(large.pinDiameter,5.2);assert.equal(await size.inputValue(),'large');
@@ -144,7 +148,7 @@ try{
  await action('hinge-closed').click();assert.equal(await angle.textContent(),'0°');
  await action('hinge-result').click();assert.equal(await angle.textContent(),'0°');
  await dialog.locator('[data-role=print-summary]').click();await action('use-pose').click();
- assert.equal((await ready()).printAngle,180);assert.ok(await key('bedEnd').isHidden());assert.ok(await key('extensionMode').isHidden());assert.ok(await key('retention').isHidden());
+ assert.equal((await ready()).printAngle,180);assert.ok(await key('rootFillet').isHidden());assert.ok(await key('bedEnd').isHidden());assert.ok(await key('extensionMode').isHidden());assert.ok(await key('retention').isHidden());
  await key('mount').selectOption('side');assert.equal((await ready()).printAngle,0);
  await key('bodyWall').fill('6');await dialog.locator('[data-role=error]').getByText(/開口が残りません/).waitFor();
  assert.ok(await action('apply').isDisabled());
@@ -171,9 +175,10 @@ try{
  await dialog.locator('[data-role=error]').getByText(/長さ/).waitFor();
  assert.ok(await action('apply').isDisabled());
  await key('length').fill('18');await ready();
+ await key('rootFillet').fill('1.5');await ready();
  await closeBy('apply');
  const doc=await save(),f=doc.features.at(-1);
- assert.equal(f.name,'ヒンジ接合');
+ assert.equal(f.name,'ヒンジ接合');assert.equal(f.spec.rootFillet,1.5);
  assert.equal(f.spec.type,'offsetHinge');assert.equal(f.outputs.length,2);
  assert.equal(f.spec.bodyWall,2);assert.equal(f.spec.wall,1.2);assert.equal(f.spec.bodyMode,'container');
  assert.deepEqual(f.outputs.map(o=>o.id),['a','b']);
@@ -184,6 +189,7 @@ try{
  assert.match(await page.locator('[data-history-feature="'+f.id+'"] .row-label').textContent(),/ヒンジ接合/);
  await page.locator('[data-history-feature="'+f.id+'"] .row-label').click();
  await ready();assert.equal(await key('bodyWall').inputValue(),'2');
+ assert.equal(await key('rootFillet').inputValue(),'1.5');
  await key('bodyWall').fill('1.8');
  const opened=await ready();assert.equal(opened.bodyMode,'container');
  assert.ok(opened.capacity>first.capacity);
@@ -203,11 +209,13 @@ try{
  await writeFile(out+'/hex.forma.json',JSON.stringify(edited));
  await exportPair('hex',edited.features.at(-1));
  const old=structuredClone(doc);
+ delete old.features.at(-1).spec.rootFillet;
  delete old.features.at(-1).spec.reinforce;delete old.features.at(-1).spec.retention;delete old.features.at(-1).spec.latch;
  delete old.features.at(-1).spec.bodyMode;delete old.features.at(-1).spec.bodyWall;delete old.features.at(-1).spec.extensionMode;
  await load(old);await page.locator('[data-history-feature="'+f.id+'"] .row-label').click();
  assert.equal((await ready()).bodyMode,'keep');assert.ok(await key('bodyWall').isHidden());
  assert.equal(await key('extensionMode').inputValue(),'single');
+ assert.equal(await key('rootFillet').inputValue(),'0');
  assert.ok(!await key('reinforce').isChecked());assert.equal(await key('retention').inputValue(),'standard');
  await closeBy('cancel');
  // A box with a shallow lid. The single cavity crosses the horizontal seam.
