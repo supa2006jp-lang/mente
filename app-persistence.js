@@ -660,8 +660,13 @@
                             <p>保存中は一時退避のための空き容量も必要です。日付別の完全バックアップは右上の保存状態から設定できます。</p>
                             <p>PCリンク動画と外部URL動画は参照先のファイル・URLが別途必要です。</p>
                             <button type="button" class="secondary-btn" onclick="app.changeLatestJsonSaveTarget()">保存先を変更</button>
-                            <button type="button" class="secondary-btn" onclick="app.chooseLatestJsonBackupForVerification()">latest.json / previous.json を検証</button>
+                            <button type="button" class="secondary-btn" onclick="app.chooseLatestJsonBackupForVerification()">latest.json / previous.json / protected.json を検証</button>
                             <button type="button" class="secondary-btn" onclick="app.exportOptimizedBackup('complete', 'all', {downloadOnly:true})">完全版を別名でダウンロード</button>
+                        </div>
+                        <div class="backup-cleanup-panel">
+                            <b>手動保管版</b>
+                            <p>全部署の完全版を、毎回選んだフォルダーに保管します。別ドライブも選べます。更新前の版は日付付きで残し、自動更新・自動削除はしません。</p>
+                            <button type="button" class="secondary-btn" onclick="window.maintenanceRecovery.saveProtected(app)">protected.json を手動保管</button>
                         </div>
                     ` : ''}
                     <div class="backup-cleanup-panel">
@@ -790,8 +795,8 @@
 
     async verifyLatestJsonBackupFile(file) {
         if (!file || typeof file.text !== 'function') throw new Error('検証するJSONファイルを選択してください。');
-        if (!/^(?:latest(?:-\d+)?|previous(?:-\d{4}-\d{2}-\d{2}_\d{6}_[a-f\d]{8})?)(?: \(\d+\))?\.json$/i.test(String(file.name || ''))) {
-            throw new Error('latest.json または previous.json を選択してください。');
+        if (!/^(?:latest(?:-\d+)?|(?:previous|protected)(?:-\d{4}-\d{2}-\d{2}_\d{6}_[a-f\d]{8})?)(?: \(\d+\))?\.json$/i.test(String(file.name || ''))) {
+            throw new Error('latest.json、previous.json または protected.json を選択してください。');
         }
         if (this._latestJsonVerifyInProgress) throw new Error('別のバックアップを検証中です。');
         this._latestJsonVerifyInProgress = true;
@@ -802,7 +807,7 @@
             const summary = store.getStoredDataSummary(raw.mainData || raw, 'backup');
             if (!summary.total) throw new Error('記録が0件のため復元用バックアップとして使えません。');
             if (preview.backupMode === 'light') {
-                throw new Error('軽量バックアップは一部の画像を省略しています。完全バックアップの latest.json を選択してください。');
+                throw new Error('軽量バックアップは一部の画像を省略しています。全部署の完全バックアップを選択してください。');
             }
             if (!preview.mediaBackup.present && preview.incomingMediaReferenceKeys.length) {
                 throw new Error('音声・動画の本体が含まれていないため、完全な復元用バックアップとして検証できません。');
@@ -818,7 +823,7 @@
                 kind: preview.mediaBackup.present ? 'complete' : 'legacy'
             };
             // Checking an older file does not verify the current latest.json.
-            if (!/^previous/i.test(verified.fileName)) this.recordLatestVerification(verified);
+            if (/^latest/i.test(verified.fileName)) this.recordLatestVerification(verified);
             return verified;
         } finally {
             this._latestJsonVerifyInProgress = false;

@@ -120,7 +120,9 @@
             }
             const summary = next.getStoredDataSummary(read, 'indexeddb');
             ensure(empty || summary.total > 0, '復元後のデータが0件です。');
-            const entry = { name: next.DB_NAME, time: new Date().toISOString(), summary, empty };
+            // Only the checkpoint needs the ID lists, not the ledger selector.
+            const display = MaintenanceStore.countsOnlySummary(summary);
+            const entry = { name: next.DB_NAME, time: new Date().toISOString(), summary: display, empty };
             changeDatabase(next.DB_NAME, entry);
             next.rememberGoodState(summary);
             store.recordStorageEvent(empty ? '別の管理帳を新規作成' : '別の保存領域に復元・再照合済み', null, { current: summary.total });
@@ -175,7 +177,7 @@
         const summary = store.getStoredDataSummary(store.data, store.getActiveSaveBackend());
         ensure(summary.total, '全部署の記録が0件です。バックアップを保護するため出力を止めました。');
         const drop = store.getStorageDrop(store.storageBaseline, summary);
-        ensure(!drop, '前回保存から大きく減ったため出力を停止しました。' + drop);
+        ensure(!drop, '前回の保存内容と件数または記録IDが大きく異なるため出力を停止しました。' + drop);
         const rollback = store.getStorageRollback(store.storageBaseline, summary);
         ensure(!rollback, '前回の保存状態に一致しないため出力を停止しました。' + rollback);
         return store._saveRequestedRevision;
@@ -333,15 +335,15 @@
             // A directory inherited from an older release may already have lost
             // a department in latest.json. Its only good copy can be previous.json.
             const protectDepartments = (before, name) => {
-                const loss = store.getDepartmentDrop(before, summary, true);
-                ensure(!loss, `${name} に残っている部署の記録が0件になるため、2ファイルの更新を停止しました。\n${loss}\n意図した削除なら、元の2ファイルを残して別のフォルダーに保存してください。`);
+                const loss = store.getDepartmentDrop(before, summary, 'backup');
+                ensure(!loss, `${name} と比べて0件になる項目または記録IDの大量消失があるため、2ファイルの更新を停止しました。\n${loss}\n意図した変更なら、元の2ファイルを残して別のフォルダーに保存してください。`);
             };
             if (!unchanged && current) protectDepartments(current, latest.name);
             if (previous.hash) {
                 const old = previous.hash === latest.hash ? current
                     : checkExistingBackup(app, await previous.file.text(), previous.name, working);
                 previousAt = old.savedAt;
-                if (!unchanged && current) protectDepartments(old, previous.name);
+                if (!unchanged) protectDepartments(old, previous.name);
                 if (target.previousHash === undefined) {
                     ensure(confirm(`このフォルダーには previous.json があります。\n${formatSnapshot(old)}\n前回分の保存先として使用しますか？ 更新時にこのファイルも置き換わります。`),
                         'ファイルを変更せずに中止しました。');
@@ -414,6 +416,78 @@
             return { target: savedTarget, unchanged, size, summary: stored, mediaCount, warning };
         };
         return navigator.locks?.request ? navigator.locks.request('maintenance-latest-json-pair', perform) : perform();
+    }
+
+    // This directory is chosen afresh for every manual action. It must never
+    // become a remembered target for the pair or the rotating generations.
+    async function saveProtected(app) {
+        if (app._backupExportInProgress) return;
+        app._backupExportInProgress = true;
+        let reserve;
+        try {
+            const revision = assertExportable();
+            ensure(window.showDirectoryPicker, '手動保管にはフォルダー保存に対応したEdgeまたはChromeを使用してください。');
+            let dir;
+            try { dir = await window.showDirectoryPicker({ mode: 'readwrite', id: 'maintenance-protected' }); }
+            catch (error) {
+                if (error.name === 'AbortError') return;
+                throw error;
+            }
+            const guard = () => verifyCurrentSource(revision);
+            const perform = async () => {
+                await guard();
+                const old = await readSlot(dir, 'protected.json');
+                ensure(!old.handle || old.hash, 'protected.json が空です。上書きせず、別のフォルダーに保管してください。');
+                const original = old.hash ? await old.file.text() : null;
+                const before = original ? checkExistingBackup(app, original, old.name, false) : null;
+                const base = store.exportAsJSON({ optimizeImages: true, mode: 'complete' });
+                ensure(!store.lastExportWarnings?.length, '読み取れない項目があるため手動保管を中止しました。');
+                const text = await app.buildCompleteBackupJson(base);
+                const { summary, partial, mediaCount } = parseBackup(app, text, old.name);
+                ensure(!partial, '音声・動画本体が不足しているため手動保管を中止しました。');
+                await guard();
+                if (before) {
+                    await checkSlot(old);
+                    if (sameBackup(original, text)) {
+                        app.showToast?.('protected.json は保存済みの内容と同じです。ファイルは変更していません。', 'success');
+                        return;
+                    }
+                    const risk = store.getStorageDrop(before, summary) || store.getStorageRollback(before, summary);
+                    ensure(!risk, 'protected.json の更新を停止しました。\n' + risk
+                        + '\n元の保管版を残し、意図した変更なら別のフォルダーに保管してください。');
+                }
+                const blob = new Blob([text], { type: 'application/json' });
+                if (!await reviewProtected(dir.name, before, summary, mediaCount, app.formatExportBytes(blob.size))) return;
+                await guard();
+                if (before) {
+                    // A verified, permanent copy survives even a failed final readback.
+                    const spare = await readSlot(dir, 'protected-' + stamp() + '_' + token().slice(0, 8) + '.json');
+                    ensure(!spare.handle, '退避先に同名ファイルがあります。もう一度やり直してください。');
+                    await checkSlot(old);
+                    reserve = await replaceSlot(dir, spare, old.file, async () => {
+                        await checkSlot(old);
+                        await guard();
+                    }, old.hash);
+                } else {
+                    ensure(!(await readSlot(dir, old.name)).handle, 'protected.json が作成されました。内容を確認し直してください。');
+                }
+                await replaceSlot(dir, old, blob, async () => {
+                    if (reserve) await checkSlot(reserve);
+                    await guard();
+                });
+                store.recordStorageEvent('手動保管版を保存・照合済み', null, { current: summary.total });
+                app.showToast?.(`protected.json を保存・照合しました（${summary.total}件）。`
+                    + (reserve ? '更新前の版も同じフォルダーに残しました。' : ''), 'success');
+            };
+            if (navigator.locks?.request) await navigator.locks.request('maintenance-protected-json', perform);
+            else await perform();
+        } catch (error) {
+            store.recordStorageEvent('手動保管を中止', error);
+            alert('手動保管を完了できませんでした。\n' + errorText(error)
+                + (reserve ? '\n更新前の退避ファイルは ' + reserve.name + ' です。' : ''));
+        } finally {
+            app._backupExportInProgress = false;
+        }
     }
 
     // The index of folders owned by this installation is kept with the directory
@@ -539,6 +613,63 @@
         btn.addEventListener('click', action);
         return btn;
     }
+    function reviewProtected(folder, before, next, mediaCount, size) {
+        const dialog = node(document.body, 'dialog', null, 'storage-recovery protected-review');
+        dialog.setAttribute('aria-labelledby', 'protected-title');
+        node(dialog, 'small', '全部署の完全バックアップ　/　手動保管');
+        node(dialog, 'h2', before ? '保管版を更新しますか？' : '保管版を作成しますか？').id = 'protected-title';
+        node(dialog, 'p', `${folder}/protected.json　${size}\n保存日時 ${formatTime(next.savedAt)}　音声・動画本体 ${mediaCount}件`, 'recovery-note');
+        if (before) node(dialog, 'p', `現在の保管版の保存日時　${formatTime(before.savedAt)}`);
+        const table = (parent, old, current) => {
+            const list = node(parent, 'table');
+            const head = node(node(list, 'thead'), 'tr');
+            for (const label of ['項目', '保管版', '今回']) node(head, 'th', label).scope = 'col';
+            const body = node(list, 'tbody');
+            const row = (label, a, b) => {
+                const line = node(body, 'tr', null, b < a ? 'protected-decrease' : '');
+                node(line, 'th', label).scope = 'row';
+                node(line, 'td', old ? a.toLocaleString() : '–');
+                node(line, 'td', b.toLocaleString() + (b < a ? ' ↓' : ''));
+            };
+            if (current.departments) row('部署数', old?.departments, current.departments);
+            row('全記録', old?.total, current.total);
+            for (const [key, name] of Object.entries(MaintenanceStore.storageLabels)) {
+                const a = old?.counts[key] || 0, b = current.counts[key];
+                if (a || b) row(name, a, b);
+            }
+        };
+        table(dialog, before, next);
+        if (next.departments > 1) {
+            const details = node(dialog, 'details');
+            node(details, 'summary', '部署別の件数を確認');
+            for (const dept of next.byDepartment) {
+                node(details, 'h3', dept.name);
+                table(details, before?.byDepartment.find(old => old.id === dept.id), dept);
+            }
+        }
+        let input;
+        if (before) {
+            node(dialog, 'p', '更新前の保管版も日付付きで残します。どちらも自動削除されません。');
+            const label = node(dialog, 'label', '件数を確認し、更新する場合は「更新」と入力してください。');
+            input = node(label, 'input');
+            input.autocomplete = 'off';
+        } else node(dialog, 'p', '自動更新・自動削除は行いません。外部リンク先の動画は別途保管してください。');
+        const actions = node(dialog, 'div', null, 'recovery-actions');
+        button(actions, 'キャンセル', () => dialog.close());
+        const submit = button(actions, before ? '保管版を更新' : '保管版を作成', () => dialog.close('save'), true);
+        if (input) {
+            submit.disabled = true;
+            input.addEventListener('input', () => { submit.disabled = input.value.trim() !== '更新'; });
+        }
+        return new Promise(resolve => {
+            dialog.addEventListener('close', () => {
+                dialog.remove();
+                resolve(dialog.returnValue === 'save' && (!input || input.value.trim() === '更新'));
+            }, { once: true });
+            dialog.showModal();
+        });
+    }
+
     function diagnostics(panel, app) {
         const details = node(panel, 'details', null, 'recovery-diagnostics');
         node(details, 'summary', '接続・障害履歴と保存容量');
@@ -569,6 +700,9 @@
         if (store.recoveryFile) {
             node(group, 'strong', `復旧ファイル　${store.recoveryFile.folder}/latest.json`);
         } else {
+            node(group, 'strong', '手動保管版');
+            node(group, 'p', '全部署の完全版を毎回選んだフォルダーに保管します。自動更新・自動削除はしません。');
+            button(group, 'protected.json を手動保管', () => saveProtected(app));
             node(group, 'strong', '完全バックアップの世代保存');
             node(group, 'p', schedule
                 ? `${schedule.parent}/${schedule.dir.name}　保存記録 ${schedule.entries.length} / ${schedule.keep}世代・前回 ${formatTime(schedule.entries[0]?.at)}`
@@ -594,7 +728,7 @@
             }
         }
         node(group, 'strong', '復元と保存先の切り替え');
-        button(group, 'latest.json または previous.json から復元', () => showProtection(app, 'manual'), true);
+        button(group, 'latest.json / previous.json / protected.json から復元', () => showProtection(app, 'manual'), true);
         button(group, '保存先を選ぶ・新しい管理帳を作成', () => showProtection(app, 'manual'));
         diagnostics(group, app);
     }
@@ -631,7 +765,7 @@
             initial: '管理帳を開始する', missing: '前回のデータを確認できません',
             working: '別フォルダーでの作業を再開',
             manual: 'バックアップから復元', unavailable: '保存先に接続できません',
-            damaged: 'データの一部を読み取れません', drop: '部署や記録の件数が減っています',
+            damaged: 'データの一部を読み取れません', drop: '記録の減少またはIDの入れ替わりを検出しました',
             rollback: '前回より古いデータを検出しました',
             disconnected: '保存先との接続が切れました'
         }[reason] || '保存データを確認してください';
@@ -679,8 +813,8 @@
         input.hidden = true;
         input.accept = '.json,application/json';
         input.id = 'recovery-json-input';
-        button(buttons, 'latest.json または previous.json を選んで復元', () => input.click(), true).id = 'recovery-choose';
-        node(dlg, 'p', '最新の記録は latest.json、ひとつ前の記録は previous.json です。選んだファイルの日時と件数を確認してから復元できます。', 'recovery-note');
+        button(buttons, 'latest.json / previous.json / protected.json を選んで復元', () => input.click(), true).id = 'recovery-choose';
+        node(dlg, 'p', '最新は latest.json、ひとつ前は previous.json です。両方が使えないときは、手動保管した protected.json や日付付きの保管版を選べます。日時と件数を確認してください。', 'recovery-note');
         if (initial) {
             button(buttons, '新規に開始', () => run(async () => {
                 await store.startEmptyLedger();
@@ -704,9 +838,8 @@
             message.textContent = '';
             node(preview, 'h3', '復元する内容の確認');
             node(preview, 'p', `${file.name}　保存日時 ${formatTime(backup.summary.savedAt)}\n${formatCounts(backup.summary)}\n音声・動画本体 ${backup.mediaCount}件`);
-            for (const [key, dept] of Object.entries(backup.data.deptData)) {
-                const name = backup.data.departments?.find(row => String(row.id) === key)?.name || key;
-                node(preview, 'div', `${name}　機械 ${dept.machines?.length || 0}件　履歴 ${dept.history?.length || 0}件`);
+            for (const { name, counts } of backup.summary.byDepartment) {
+                node(preview, 'div', `${name}　機械 ${counts.machines}件　履歴 ${counts.history}件　発注 ${counts.partOrders}件　入荷 ${counts.partReceipts}件　ToDo ${counts.localTodos}件`);
             }
             if (backup.partial) node(preview, 'p', '軽量版または旧形式です。省略された画像・音声・動画は復元できません。', 'recovery-error');
             node(preview, 'p', 'ファイルにある時点まで戻します。それ以降の入力や、外部リンク先の動画本体は含まれません。');
@@ -758,7 +891,7 @@
         if (['drop', 'rollback'].includes(reason) && store.storageBaseline?.total) {
             node(dlg, 'p', '現在の読み込み結果　' + formatSnapshot(store.storageBaseline), 'recovery-note');
             button(dlg, '確認した内容を新しい基準にする', () => run(async () => {
-                if (prompt('日時、更新番号、部署の件数に問題がない場合のみ「確認」と入力してください。現在の読み込み結果を今後の基準として保存し、編集を再開します。') !== '確認') return;
+                if (prompt('日時、更新番号、部署の件数と記録IDの変更に問題がない場合のみ「確認」と入力してください。現在の読み込み結果を今後の基準として保存し、編集を再開します。') !== '確認') return;
                 await store.acceptReviewedState();
                 dismiss(dlg);
                 startApp();
@@ -871,6 +1004,6 @@
             });
         },
         setupPanel, parseBackup, assertExportable, checkRevision, verifyCurrentSource, saveBackupPair, readLatestTarget, inspectBackupPair,
-        createGeneration, restoreSeparateDatabase, restoreWorkingFile
+        createGeneration, saveProtected, restoreSeparateDatabase, restoreWorkingFile
     };
 })();

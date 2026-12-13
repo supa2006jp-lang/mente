@@ -7758,6 +7758,15 @@ button.history-inline-action:focus-visible {
 .recovery-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
 .storage-recovery button, .recovery-settings button { font-size: 13px; line-height: 1.4; white-space: normal; padding: 10px 14px; min-height: 40px; cursor: pointer; width: auto; }
 .storage-recovery button:disabled { opacity: .55; cursor: progress; }
+.protected-review table { width: 100%; border-collapse: collapse; margin: 8px 0 12px; font-size: 14px; }
+.protected-review th, .protected-review td { text-align: right; padding: 5px 10px; border-bottom: 1px solid #dbe5ee; font-variant-numeric: tabular-nums; }
+.protected-review th:first-child { text-align: left; }
+.protected-review thead { background: #edf4fa; }
+.protected-review .protected-decrease { color: #9d291a; background: #fff1e9; }
+.protected-review details { margin: 12px 0; overflow-wrap: anywhere; }
+.protected-review summary { cursor: pointer; color: #225d94; }
+.protected-review input { display: block; width: 100%; box-sizing: border-box; margin-top: 6px; border: 1px solid #94a3b8; border-radius: 6px; padding: 8px; font-size: 16px; }
+.protected-review button:disabled { cursor: not-allowed; }
 .storage-recovery button:focus-visible, .recovery-settings button:focus-visible { outline: 3px solid #e2a82f; outline-offset: 2px; }
 .recovery-settings, .recovery-diagnostics { margin: 12px 0 0; border-top: 1px solid #dae5f0; padding: 12px 0 0; }
 .recovery-settings { display: flex; gap: 6px; flex-flow: row wrap; text-align: left; font-size: 12px; }

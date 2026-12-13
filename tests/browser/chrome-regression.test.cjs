@@ -132,6 +132,17 @@ async function reloadApp(page, label) {
     await page.waitFor(`performance.timeOrigin !== ${previousOrigin} && Boolean(window.app && window.store?.data)`, label);
 }
 
+// Unrelated fixtures must not overwrite another scenario's saved IDs.
+// Use the application's normal new-ledger action and keep its checks active.
+async function freshFixtureLedger(page) {
+    await page.evaluate(`(async()=>{
+        await store.waitForSaveQueueIdle();
+        await window.maintenanceRecovery.restoreSeparateDatabase(app,{data:new MaintenanceStore().data,summary:{}},true);
+    })()`);
+    await reloadApp(page, 'separate ledger for independent fixture');
+    await page.evaluate('Promise.all([maintenanceLazyFeatures.loadNotebook(), maintenanceLazyFeatures.loadPhotos()]).then(()=>true)');
+}
+
 async function launchHarness(options = {}) {
     const server = await startServer(options);
     const origin = `http://127.0.0.1:${server.address().port}`;
@@ -503,6 +514,127 @@ test('backup v82: verify real files on startup, focus and demand without modifyi
     await idle();
     assert.deepEqual(await page.evaluate('requests'),['read']);
     assert.ok((await inspect()).every(el=>el[1].includes('is-ok')));
+});
+
+test('v95: missing orders and an equal-size history swap stop startup without lowering the baseline', {timeout:60000}, async t=>{
+    const h=await launchHarness(); t.after(()=>h.close());
+    const {page}=h;
+    const checkpoint=await page.evaluate(`(async()=>{
+        store.activeData.machines=[{id:'m',name:'設備'}];
+        store.activeData.history=Array.from({length:100},(_,i)=>({id:'h'+i,machineId:'m',date:'2026-12-01'}));
+        store.activeData.partOrders=Array.from({length:4},(_,i)=>({id:'po'+i,name:'ベルト',model:'TX',unit:'個',quantity:2,received:0,date:'2025-01-01'}));
+        await store.save();await store.waitForSaveQueueIdle();
+        sessionStorage.setItem('v95-good',JSON.stringify(await store.readPrimary(store.db)));
+        return localStorage.getItem(store.checkpointKey);
+    })()`);
+    for(const loss of ['orders','ids']) {
+        const before=await page.evaluate(`(async()=>{
+            const saved=JSON.parse(sessionStorage.getItem('v95-good'));
+            const d=saved.deptData.dept_default;
+            if('${loss}'==='orders')d.partOrders=[];
+            else d.history.slice(0,50).forEach(record=>record.id='changed-'+record.id);
+            await new Promise((resolve,reject)=>{
+                const tx=store.db.transaction(store.STORE_NAME,'readwrite');
+                tx.objectStore(store.STORE_NAME).put(saved,store.STORAGE_KEY);
+                tx.oncomplete=resolve;tx.onabort=reject;
+            });
+            return performance.timeOrigin;
+        })()`);
+        await page.send('Page.reload');
+        await page.waitFor(`performance.timeOrigin!==${before} && window.store?.storageLock==='drop' && !!document.querySelector('#recovery-choose')`,loss);
+        const warning=await page.evaluate("document.getElementById('storage-recovery').innerText");
+        assert.match(warning,loss==='orders'?/部品発注 4 → 0件/:/履歴のID 100件中50件/);
+        assert.match(warning,/protected\.json/);
+        assert.equal(await page.evaluate('store.save().then(()=>false,e=>e.code==="STORAGE_PROTECTED")'),true);
+        assert.equal(await page.evaluate('localStorage.getItem(store.checkpointKey)'),checkpoint);
+    }
+});
+
+test('v95: manual protected copy survives rotation, failed pair and independent recovery with media', {timeout:90000}, async t=>{
+    const h=await launchHarness(); t.after(()=>h.close());
+    const {page}=h;
+    const waitReview=async()=>{
+        await page.waitFor("!!document.querySelector('dialog.protected-review[open]') || !!window.issue",'manual review');
+        assert.equal(await page.evaluate('window.issue || ""'),'');
+    };
+    const waitWrite=async()=>{
+        await page.waitFor("!app._backupExportInProgress",'protected write');
+        assert.equal(await page.evaluate('window.issue || ""'),'');
+    };
+    await page.evaluate(`(async()=>{
+        window.alert=msg=>window.issue=msg;window.confirm=()=>true;
+        window.dir=await (await navigator.storage.getDirectory()).getDirectoryHandle('safe',{create:true});
+        window.showDirectoryPicker=async()=>dir;
+        window.file=async name=>(await dir.getFileHandle(name)).getFile();
+        window.read=async name=>(await file(name)).text();
+        window.saveMachine=async name=>{
+            store.activeData.machines=[{id:'one',name}];
+            await store.save();await store.waitForSaveQueueIdle();
+        };
+        store.activeData.partOrders=[{id:'po1',name:'ベルト',model:'TX',unit:'個',quantity:2,received:0,date:'2025-01-01'}];
+        store.activeData.photoManagerAudios=[{id:'sample',mediaKey:'audio:safe'}];
+        await store.saveMediaBlob('audio:safe',new Blob(['protected audio'],{type:'audio/wav'}));
+        await saveMachine('初版');
+        document.getElementById('app-save-status').click();
+        const buttons=document.querySelectorAll('#app-save-diagnostics .recovery-settings button');
+        [...buttons].find(btn=>btn.innerText.includes('手動保管')).click();
+    })()`);
+    await waitReview();
+    assert.match(await page.evaluate("document.querySelector('.protected-review').innerText"),/部品発注/);
+    await page.evaluate("document.querySelector('.protected-review .primary-btn').click()");
+    await waitWrite();
+    await page.evaluate(`(async()=>{
+        window.first=await read('protected.json');
+        await saveMachine('手動保管');
+        window.maintenanceRecovery.saveProtected(app);
+    })()`);
+    await waitReview();
+    const buttons=await page.evaluate(`(()=>{
+        const dlg=document.querySelector('.protected-review');
+        const submit=dlg.querySelector('.primary-btn'),input=dlg.querySelector('input');
+        const values=[submit.disabled];
+        for(const value of ['誤入力','更新']){
+            input.value=value;input.dispatchEvent(new Event('input'));values.push(submit.disabled);
+        }
+        submit.click();return values;
+    })()`);
+    assert.deepEqual(buttons,[true,true,false]);
+    await waitWrite();
+    const check=await page.evaluate(`(async()=>{
+        const copy=await read('protected.json');
+        for(const name of ['前回','最新','最新の編集']){
+            await saveMachine(name);await app.exportOptimizedBackup('complete','all');
+        }
+        if(window.issue)throw Error(window.issue);
+        for(const name of ['latest.json','previous.json']){
+            const writer=await (await dir.getFileHandle(name)).createWritable();await writer.write('{');await writer.close();
+        }
+        const names=[];for await(const name of dir.keys())names.push(name);
+        const reserve=names.find(n=>n.startsWith('protected-'));
+        const protectedFile=await file('protected.json');
+        const verification=await app.verifyLatestJsonBackupFile(protectedFile);
+        const btn=document.querySelector('#app-save-diagnostics .recovery-settings .primary-btn');
+        if(btn)btn.click();
+        else {
+            document.getElementById('app-save-status').click();
+            document.querySelector('#app-save-diagnostics .recovery-settings .primary-btn').click();
+        }
+        const transfer=new DataTransfer();transfer.items.add(protectedFile);
+        const input=document.getElementById('recovery-json-input');
+        input.files=transfer.files;input.dispatchEvent(new Event('change'));
+        return [names.length,copy===await protectedFile.text(),first===await read(reserve),verification.fileName];
+    })()`);
+    assert.deepEqual(check,[4,true,true,'protected.json']);
+    await page.waitFor("!!document.getElementById('recovery-confirm')",'preview protected.json');
+    assert.match(await page.evaluate("document.querySelector('.recovery-preview').innerText"),/発注 1件/);
+    const before=await page.evaluate('performance.timeOrigin');
+    await page.evaluate("document.getElementById('recovery-confirm').click()");
+    await page.waitFor(`performance.timeOrigin!==${before} && !!window.app`,'recovered protected copy');
+    assert.deepEqual(await page.evaluate(`(async()=>{
+        const original=await store.openAndReadDatabase(store.primaryDatabase);original.db.close();
+        return [store.activeData.machines[0].name,original.raw.deptData.dept_default.machines[0].name,
+            store.activeData.partOrders[0].id,await (await store.loadMediaBlob('audio:safe')).text()];
+    })()`),['手動保管','最新の編集','po1','protected audio']);
 });
 
 test('latest pair: folder reuse, previous.json restore and protection of both files', {timeout:90000}, async t=>{
@@ -2413,7 +2545,9 @@ test('part master units, maintenance CSV round trips, low stock and ToDo archive
     });
 
     await t.test('manual moves persist, and old hand-archived work appears on the local calendar day', async () => {
+        await freshFixtureLedger(page);
         await evaluate(async () => {
+            window.confirm = () => true;
             const recent = new Date().toISOString();
             const old = '2024-03-05T15:30:00.000Z';
             await store.runAtomicSaveBatch(() => {
@@ -2520,6 +2654,8 @@ test('guide references and drafts, retired machines and scoped trouble compariso
     });
 
     await t.test('deleting a retired machine preserves its searchable name, model and scheduled work in CSV after reload', async () => {
+        await freshFixtureLedger(page);
+        await loadEditors();
         await seed({machines:[machine('oven','三号乾燥炉','D-21')], tasks:[{id:'plan',machineId:'oven',content:'温度点検',startDate:day,periodDays:7}],
             history:[record('oven-history','oven','',{taskId:'plan',isSudden:false,scheduledDate:day})]});
         await run(async () => {
@@ -4137,6 +4273,7 @@ test('maintenance stock returns, recurrence links, worktime drill-down and zero 
     });
 
     await t.test('time breakdowns carry dates, line and grouping through history and back', async () => {
+        await freshFixtureLedger(page);
         await seed([{ id: 'oct', date: '2026-10-20', workTime: 70 }, { id: 'nov', date: '2026-11-05', workTime: 30 },
             { id: 'line3', machineId: 'm3', machineCategory: '包装', lineNo: '3', workTime: 80 },
             { id: 'single', isSingleMaintenance: true, isSudden: false, errorContent: '給油', workers: ['田中'], workTime: 20 },
@@ -4184,6 +4321,7 @@ test('maintenance stock returns, recurrence links, worktime drill-down and zero 
     });
 
     await t.test('zero hourly labor rates persist across views while recorded part prices still count', async () => {
+        await freshFixtureLedger(page);
         await seed([{ id: 'rate', workTime: 60, replacedParts: [{ name: 'シール', count: 2, unit: '個', price: 100 }] }]);
         const change = (view, value) => run(async (view, value) => {
             await Promise.all([maintenanceLazyFeatures.loadNotebook(), maintenanceLazyFeatures.loadPhotos()]);
@@ -4344,6 +4482,7 @@ test('guide photo destinations, selected history edits, completed reports and fa
     });
 
     await t.test('fault charts and history drilldown use the same type, custom period, line and machine', async () => {
+        await freshFixtureLedger(page);
         await seed([
             { id: 'break', category: 'electric', cause: '断線' },
             { id: 'major', isDokatei: true, category: 'electric', cause: '接触不良' },
@@ -5650,8 +5789,10 @@ test('integrity refinements: exact exports, strict CSV, selected worksheets, sto
         await page.send('Emulation.clearDeviceMetricsOverride');
     });
     await t.test('legacy kg records and import-undo baselines keep cost through repeated persistence reloads',async()=>{
+        await freshFixtureLedger(page);
         await page.evaluate(`(async()=>{
             await store.runAtomicSaveBatch(()=>{
+                store.activeData.machines=[{id:'if1',name:'対象ポンプ',model:'P1',lineNo:'1',category:'循環'}];
                 store.activeData.partsMaster=[{name:'旧油',model:'',unit:'kg',stock:10,minStock:1,price:1500,priceRaw:'1500'}];
                 const record={id:'legacy-weight',machineId:'if1',date:'2026-11-15',isSudden:true,errorContent:'旧データ確認',workTime:0,workers:[],importBatchId:'legacy-batch',replacedParts:[{name:'旧油',model:'',unit:'kg',count:2,price:1500}]};
                 store.activeData.history=[record];store.activeData.partStockMovements=[{id:'weight-movement',partName:'旧油',partModel:'',unit:'kg',delta:-.5,quantity:.5,before:10.5,after:10,source:'manual',sourceId:''}];
@@ -8169,6 +8310,7 @@ test('maintenance ledger: filtered notebook deletion, stock consumption, quality
     });
 
     await t.test('previous and next visit each equipment record once in both directions, including tied and missing times', async () => {
+        await freshFixtureLedger(page);
         const history = [
             { id: 'afternoon', startTime: '14:00' }, { id: 'tie-first', startTime: '08:00' },
             { id: 'yesterday', date: '2026-11-15' }, { id: 88, startTime: '8:00' }, { id: 'end-only', endTime: '10:30' },
@@ -8719,6 +8861,7 @@ test('maintenance ledger: equipment references, recent trouble, dashboard reques
     });
 
     await t.test('same-day identical symptoms open by ID and preserve the machine search on return', async () => {
+        await freshFixtureLedger(page);
         const symptom = "搬送停止 'A' <確認>";
         await seed({ machines, history: ['morning', 'afternoon'].map((id, i) => ({
             ...report(id, 'press', symptom), date: '2020-02-02', notes: ['午前の処置', '午後の処置'][i]
@@ -9894,6 +10037,7 @@ test('maintenance ledger: unexported CSV rows, missing comparison times, retired
     });
 
     await t.test('both day detail views display the saved equipment name and model after permanent removal and reload', async () => {
+        await freshFixtureLedger(page);
         const old = {id:'oven', name:'三号乾燥炉', model:'D<21>', lineNo:'2', category:'搬送'};
         const records = Array.from({length:8}, (_, i) => ({id:'r'+i, machineId:'oven', date:day, isSudden:true,
             errorContent:'温度低下'+i, lineNo:'2', workers:['佐藤'], workTime:20}));
@@ -11753,7 +11897,7 @@ test('skill map: notebook core employees appear before their first report', { ti
 });
 
 test('maintenance ledger: scoped worktime rows, skill evidence, related guides and deadline order', { timeout: 120000 }, async function (t) {
-    const { run, seed } = await openMaintenanceLedgerFixture(t);
+    const { page, run, seed } = await openMaintenanceLedgerFixture(t);
     const day = await run(() => app.getLocalDateString());
     const machine = (id, name, model = 'B-1', lineNo = '1') => ({ id, name, model, lineNo, category: '搬送' });
     const record = (id, machineId, label, workTime, extras = {}) => ({
@@ -11833,6 +11977,7 @@ test('maintenance ledger: scoped worktime rows, skill evidence, related guides a
     });
 
     await t.test('skill evidence uses contributing records across periods without matching notes or unrelated work', async () => {
+        await freshFixtureLedger(page);
         const label = 'ベルト__張力点検';
         const old = '2000-08-01';
         await seed({
@@ -11878,6 +12023,7 @@ test('maintenance ledger: scoped worktime rows, skill evidence, related guides a
     });
 
     await t.test('the sudden form and equipment workspace agree on own, same-model, blank and archived guides', async () => {
+        await freshFixtureLedger(page);
         const guide = (id, machineId) => record(id, machineId, '登録手順 ' + id, 10, { guide: { title: '登録手順 ' + id, text: '点検', photos: [] } });
         await seed({
             machines: [machine(0, '第一設備', 'Ｘ－１'), machine('other', '第二設備', 'x-1', '2'),
@@ -12247,6 +12393,7 @@ test('maintenance ledger: portable department media, machine card IDs, complete 
     });
 
     await t.test('all four pies and printed percentages use the whole total and the remainder opens its exact records', async () => {
+        await freshFixtureLedger(page);
         const types = { pt: { isSudden: false, historyType: 'periodic', taskContent: '定期点検' }, st: {}, np: { isNonProductionStop: true }, dt: { isDokatei: true } };
         const categories = Array.from({ length: 16 }, (_, i) => i ? '区分' + i : 'その他');
         const history = Object.entries(types).flatMap(([key, flags]) => categories.map((name, i) =>
@@ -12291,6 +12438,7 @@ test('maintenance ledger: portable department media, machine card IDs, complete 
     });
 
     await t.test('zero-quantity CSV rows remain visible without changing actual use dates, frequency or equipment parts', async () => {
+        await freshFixtureLedger(page);
         const before = await run(() => { const date = new Date(); date.setDate(date.getDate()-7); return app.getLocalDateString(date); });
         const part = count => ({ name: 'シール', model: '', unit: '個', count, price: 40 });
         await seed({ machines: [machine('m')], history: [record('used','m',{
@@ -13025,6 +13173,7 @@ test('maintenance ledger: chart record links, usage prices, partial history cost
     });
 
     await t.test('editing a zero-quantity inventory check leaves the usage-based annual price intact', async () => {
+        await freshFixtureLedger(page);
         await seed({ partsMaster: [{ name: '軸受', model: 'b1', unit: '個', price: 0, priceRaw: '', stock: 20 }], history: [
             record('点検A', lastWeek, '点検A', 10, { replacedParts: [part(1, 100)] }),
             record('点検B', twoWeeksAgo, '点検B', 10, { replacedParts: [part(1, 100)] }),
@@ -14299,6 +14448,7 @@ test('maintenance ledger: fractional stock, legacy equipment reports, recurrence
     });
 
     await t.test('the list, chart and printable sheet share the selected range and exclude other dates', async () => {
+        await freshFixtureLedger(page);
         await seed({ history: ['2026-12-03', '2026-11-27'].map((date, i) => ({ id: 'work-' + i, date, machineId: 'm',
             taskContent: '軸受給油', isSudden: true, category: 'clean', workers: ['佐藤'], workTime: i ? 100 : 15 })) });
         const result = await run(() => {
@@ -14768,6 +14918,7 @@ test('maintenance ledger: ambiguous schedules, durable ToDo restores, manual rat
     });
 
     await t.test('duplicate department names leave the active records intact and only one concurrent creation succeeds', async () => {
+        await freshFixtureLedger(page);
         await seed({ history: [{ id: 'original', machineId: 'm', date: day, errorContent: '元の部署の記録' }] });
         const current = await run(async () => {
             const current = store.data.currentDepartmentId;
@@ -15797,6 +15948,7 @@ test('guide photos: print masks, rotation, stable references and filtered select
     });
 
     await t.test('single and bulk OCR append recognized tags, preserve manual tags and count only additions', async () => {
+        await freshFixtureLedger(page);
         const result = await run(async () => {
             const d = store.activeData;
             const labelImage = text => {

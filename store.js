@@ -88,13 +88,37 @@ class MaintenanceStore {
         return this.db && this.saveTarget !== 'localStorage' ? 'indexeddb' : 'localStorage';
     }
 
+    static storageArrays = {
+        machines: 'machines', tasks: 'tasks', history: 'history', parts: 'partsMaster',
+        photos: 'photoManagerLibrary', partOrders: 'partOrders', partSuppliers: 'partSuppliers',
+        partStockMovements: 'partStockMovements', localTodos: 'localTodos', localTodoLogs: 'localTodoLogs',
+        videos: 'photoManagerVideos', audios: 'photoManagerAudios', skillEvaluationHistory: 'skillEvaluationHistory'
+    };
+
+    static storageLabels = {
+        machines: '機械', tasks: '周期設定', history: '履歴', parts: '部品', photos: '写真', notebook: '連絡ノート',
+        partOrders: '部品発注', partReceipts: '入荷履歴', partStockMovements: '在庫移動', partSuppliers: '仕入先',
+        localTodos: 'ToDo', localTodoLogs: 'ToDo履歴', memos: 'カレンダーメモ',
+        videos: '動画', audios: '音声', skillEvaluations: '技能評価', skillEvaluationHistory: '技能評価履歴'
+    };
+
+    // Keep only compact ID fingerprints, never record bodies or media, in the comparison data.
+    static storageId(value) {
+        if (typeof value !== 'string' && typeof value !== 'number') return null;
+        const id = String(value).trim();
+        if (!id) return null;
+        let hash = 2166136261;
+        for (let i = 0; i < id.length; i++) hash = Math.imul(hash ^ id.charCodeAt(i), 16777619);
+        return hash >>> 0;
+    }
+
     getStoredDataSummary(data, source, key = this.STORAGE_KEY) {
         const fields = [
             'machines', 'tasks', 'history', 'manualGuideDrafts', 'partsMaster', 'partSuppliers', 'partOrders', 'partStockMovements',
             'workerCandidates', 'archivedWorkers', 'deletedWorkers', 'archivedTasks', 'deletedSkillKeys', 'archivedParts', 'deletedPartKeys', 'archivedMaintenanceTasks', 'archivedGuides',
             'machineCategories', 'archivedMachineCategories', 'tipsNotes',
             'localTodos', 'localTodoLogs', 'historyImportLogs', 'shiftNotebookGroupPresets',
-            'photoManagerLibrary', 'photoManagerVideos', 'photoManagerAudios', 'manualSkills', 'tips',
+            'photoManagerLibrary', 'photoManagerVideos', 'photoManagerAudios', 'manualSkills', 'skillEvaluationHistory', 'tips',
             'photoManagerTrash'
         ];
         const departments = data?.deptData && typeof data.deptData === 'object' && !Array.isArray(data.deptData)
@@ -103,16 +127,34 @@ class MaintenanceStore {
         const names = new Map((Array.isArray(data?.departments) ? data.departments : [])
             .map(row => [String(row?.id), String(row?.name || row?.id || '')]));
         const byDepartment = [];
-        const counts = { machines: 0, tasks: 0, history: 0, parts: 0, photos: 0, notebook: 0 };
+        const counts = Object.fromEntries(Object.keys(MaintenanceStore.storageLabels).map(key => [key, 0]));
+        const compareIds = !!source || !!data?.deptData;
         const total = departments.reduce((sum, [id, department]) => {
             if (!department || typeof department !== 'object') return sum;
-            const local = { notebook: Object.keys(department.shiftNotebooks || {}).length };
-            for (const [field, name] of [['machines','machines'], ['tasks','tasks'], ['history','history'],
-                ['partsMaster','parts'], ['photoManagerLibrary','photos']]) {
-                local[name] = Array.isArray(department[field]) ? department[field].length : 0;
-                counts[name] += local[name];
+            const local = {}, identities = {};
+            const track = (name, rows, getId) => {
+                local[name] = rows.length;
+                if (!compareIds || !rows.length) return;
+                const keys = new Set();
+                for (const row of rows) {
+                    const hash = MaintenanceStore.storageId(getId(row));
+                    if (hash !== null) keys.add(hash);
+                }
+                if (keys.size) identities[name] = [...keys];
+            };
+            for (const [name, field] of Object.entries(MaintenanceStore.storageArrays)) {
+                const rows = Array.isArray(department[field]) ? department[field] : [];
+                track(name, rows, row => row?.id);
+                if (name === 'partStockMovements') {
+                    // Receipts are also stock movements. Guard them separately without counting them twice.
+                    track('partReceipts', rows.filter(row => row?.source === 'part-order'), row => row.id);
+                }
             }
-            counts.notebook += local.notebook;
+            track('notebook', Object.keys(department.shiftNotebooks || {}), key => key);
+            track('memos', Object.keys(department.memos || {}), key => key);
+            local.skillEvaluations = Object.values(department.skillEvaluations || {})
+                .reduce((count, ratings) => count + Object.keys(ratings || {}).length, 0);
+            for (const key of Object.keys(counts)) counts[key] += local[key];
             const records = fields.reduce((count, field) => count + (Array.isArray(department[field]) ? department[field].length : 0), 0);
             const outlook = department.outlookAssist || {};
             const outlookRecords = ['templates', 'recipientSets', 'recipientContacts', 'insertHistory']
@@ -125,10 +167,9 @@ class MaintenanceStore {
             const departmentTotal = records + outlookRecords + actualWorkers
                 + Object.keys(outlook.draftsByWorker || {}).length
                 + local.notebook
-                + Object.keys(department.memos || {}).length
-                + Object.values(department.skillEvaluations || {}).reduce((count, ratings) => count + Object.keys(ratings || {}).length, 0)
+                + local.memos + local.skillEvaluations
                 + (department.worktimeMemo ? 1 : 0);
-            byDepartment.push({ id, name: names.get(id) || id, counts: local, total: departmentTotal });
+            byDepartment.push({ id, name: names.get(id) || id, counts: local, identities, total: departmentTotal });
             return sum + departmentTotal;
         }, 0);
         const savedAt = data?.settings?.lastSuccessfulSaveAt || null;
@@ -301,13 +342,18 @@ class MaintenanceStore {
 
     get checkpointKey() { return 'maintenance_last_good_v1:' + this.DB_NAME; }
 
+    static countsOnlySummary(summary) {
+        return { ...summary, countsOnly: true, byDepartment: summary.byDepartment.map(({ identities, ...row }) => row) };
+    }
+
     readCheckpoint() {
         const saved = this.readSafetySetting(this.checkpointKey);
         // When localStorage was full, the same tab can still guard a reload.
         try {
             const tab = JSON.parse(sessionStorage.getItem(this.checkpointKey) || 'null');
             if (tab?.total && (!saved?.total || tab.saveSequence > (saved.saveSequence || 0)
-                || (tab.saveSequence === (saved.saveSequence || 0) && tab.savedAtMs > saved.savedAtMs))) return tab;
+                || (tab.saveSequence === (saved.saveSequence || 0) && (tab.savedAtMs > saved.savedAtMs
+                    || (saved.countsOnly && tab.savedAtMs === saved.savedAtMs && tab.total === saved.total))))) return tab;
         } catch (_) { /* session storage may be unavailable */ }
         return saved;
     }
@@ -347,10 +393,20 @@ class MaintenanceStore {
             this.checkpointWarning = '';
             try { sessionStorage.removeItem(this.checkpointKey); } catch (_) {}
         } catch (_) {
-            this.checkpointWarning = '次回の比較基準を保存できませんでした。正常な内容を完全バックアップしてください。';
+            // A long ID list must not displace the durable count and rollback checks.
+            let countsSaved = false;
+            try {
+                localStorage.setItem(this.checkpointKey, JSON.stringify(MaintenanceStore.countsOnlySummary(summary)));
+                countsSaved = true;
+            } catch (_) {}
+            this.checkpointWarning = countsSaved
+                ? '保存容量が不足しています。次回は件数と保存日時・更新番号だけを照合できます。完全バックアップしてください。'
+                : '次回の比較基準を保存できませんでした。正常な内容を完全バックアップしてください。';
             try {
                 sessionStorage.setItem(this.checkpointKey, value);
-                this.checkpointWarning = '比較基準はこのタブだけに保存されました。閉じる前に完全バックアップしてください。';
+                this.checkpointWarning = countsSaved
+                    ? '保存容量が不足しています。記録IDの照合はこのタブだけで有効です。閉じる前に完全バックアップしてください。'
+                    : '比較基準はこのタブだけに保存されました。閉じる前に完全バックアップしてください。';
             } catch (_) {}
         }
     }
@@ -373,8 +429,9 @@ class MaintenanceStore {
         return reasons.join(' ');
     }
 
-    getDepartmentDrop(previous, current, zeroOnly = false) {
+    getDepartmentDrop(previous, current, mode = 'all') {
         if (!Array.isArray(previous?.byDepartment) || !Array.isArray(current?.byDepartment)) return '';
+        const protectCopy = mode === 'backup', replacementsOnly = mode === 'replacement';
         const now = new Map(current.byDepartment.map(row => [row.id, row]));
         const changes = [];
         for (const before of previous.byDepartment) {
@@ -382,26 +439,34 @@ class MaintenanceStore {
             const after = now.get(before.id);
             const name = `「${after?.name || before.name || before.id}」`;
             if (!after?.total) {
-                changes.push(`${name} 全記録 ${before.total} → 0件`);
+                if (!replacementsOnly) changes.push(`${name} 全記録 ${before.total} → 0件`);
                 continue;
             }
             const categories = [];
             for (const [key, label] of Object.entries(MaintenanceStore.storageLabels)) {
                 const a = before.counts?.[key], b = after.counts[key];
-                if (a > 0 && (b === 0 || (!zeroOnly && a >= 5 && b <= a / 2))) {
+                if (!replacementsOnly && a > 0 && (b === 0 || (!protectCopy && a >= 5 && b <= a / 2))) {
                     categories.push(`${label} ${a} → ${b}件`);
+                    continue;
+                }
+                const prior = before.identities?.[key];
+                if (!Array.isArray(prior) || prior.length < 5 || !b) continue;
+                const nowIds = new Set(after.identities?.[key] || []);
+                const lost = prior.reduce((n, id) => n + (nowIds.has(id) ? 0 : 1), 0);
+                if (lost * 2 < prior.length) continue;
+                // Ordinary deletions retain the existing confirmation path. Replacing
+                // records or stripping their IDs must not be hidden by a steady total.
+                if (!replacementsOnly || b > a - lost) {
+                    categories.push(`${label}のID ${prior.length}件中${lost}件が見つかりません（${a} → ${b}件）`);
                 }
             }
             if (categories.length) changes.push(`${name} ${categories.join('、')}`);
-            else if (!zeroOnly && before.total >= 6 && after.total <= before.total / 2) {
+            else if (!protectCopy && !replacementsOnly && before.total >= 6 && after.total <= before.total / 2) {
                 changes.push(`${name} 全記録 ${before.total} → ${after.total}件`);
             }
         }
         return changes.join(' / ');
     }
-
-    static storageLabels = { machines: '機械', tasks: '周期設定', history: '履歴',
-        parts: '部品', photos: '写真', notebook: '連絡ノート' };
 
     getStorageDrop(previous, current) {
         if (!previous?.total) return '';
@@ -444,6 +509,12 @@ class MaintenanceStore {
         if (!next.total) {
             this.recordStorageEvent('全件消失を検知・保存を停止', null, { current: 0 });
             throw this.storageError('全件が0件になるため保存を止めました。意図的な初期化は保存状態の詳細から「新しい管理帳を作成」を使ってください。');
+        }
+        const replaced = this.getDepartmentDrop(this.storageBaseline, next, 'replacement');
+        if (replaced) {
+            this.recordStorageEvent('記録IDの大量変更を検知・保存を停止', new Error(replaced), { current: next.total });
+            throw this.storageError('記録IDが大きく入れ替わったため、保存を止めました。' + replaced
+                + ' 意図した入れ替えは、元の管理帳を残して別の管理帳に復元してください。');
         }
         if (typeof confirm !== 'function' || !confirm(`記録が大幅に減っています。\n${warning}\n\n意図した変更ですか？ キャンセルすると保存しません。`)) {
             this.recordStorageEvent('記録の減少を検知・保存を停止', new Error(warning), { current: next.total });

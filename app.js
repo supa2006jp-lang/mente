@@ -935,7 +935,7 @@ class MaintenanceApp {
         const verifyBackupButton = document.createElement('button');
         verifyBackupButton.type = 'button';
         verifyBackupButton.className = 'secondary-btn app-save-backup-verify';
-        verifyBackupButton.textContent = 'latest.json / previous.json を検証';
+        verifyBackupButton.textContent = 'latest.json / previous.json / protected.json を検証';
         verifyBackupButton.addEventListener('click', () => this.chooseLatestJsonBackupForVerification());
         panel.appendChild(verifyBackupButton);
         if (store.db && typeof store.cleanupUnusedImageBlobs === 'function') {

@@ -91,6 +91,30 @@ function harness({ dir = folder(), supported = true, persisted, legacy } = {}) {
     };
     h.change('one',1);
     h.export = () => app.exportOptimizedBackup('complete','all');
+    h.protect = () => window.maintenanceRecovery.saveProtected(app);
+    h.enableReview = () => {
+        // Drive the same modal as the browser, including typing the confirmation.
+        const element = tag => ({
+            tag, value:'', children:[], events:{},
+            appendChild(child) { this.children.push(child); },
+            setAttribute() {}, remove() {},
+            addEventListener(name, action) { this.events[name]=action; },
+            close(result) { this.returnValue=result; this.events.close(); },
+            showModal() {
+                const flat=node=>[node,...node.children.flatMap(flat)];
+                const elements=flat(this);
+                h.prompts.push(elements.map(el=>el.textContent).filter(Boolean).join(' '));
+                const input=elements.find(el=>el.tag==='input');
+                if (input && h.accept) { input.value='更新';input.events.input(); }
+                h.beforeReviewClose?.();
+                const submit=elements.find(el=>el.className==='primary-btn');
+                if (h.accept && !submit.disabled) submit.events.click();
+                else this.close();
+            }
+        });
+        ctx.document.body=element('body');
+        ctx.document.createElement=element;
+    };
     return h;
 }
 
@@ -474,9 +498,121 @@ test('changed save revision during the copy aborts before committing latest',asy
     assert.match(h.alerts.at(-1),/保存中|出力中/);
 });
 
-test('safety exports cannot overwrite previous.json or latest.json',async()=>{
-    const h=await two(),before=[...h.dir.files];
-    for(const name of [latest,previous]){
+test('v95: four missing orders or equal-size ID replacements do not rotate either file', async()=>{
+    for (const mode of ['orders','ids','previous']) {
+        const h=harness(),dept=h.store.activeData;
+        dept.history=Array.from({length:100},(_,i)=>({id:'h'+i}));
+        dept.partOrders=Array.from({length:4},(_,i)=>({id:'po'+i,name:'ベルト',model:'TX',unit:'個',quantity:2,received:0,date:'2026-01-01'}));
+        await h.export();h.change('two',2);await h.export();
+        assert.deepEqual(h.alerts,[]);
+        if (mode==='previous') {
+            const external=JSON.parse(h.dir.files.get(latest));
+            external.mainData.deptData.dept_default.history.forEach(r=>r.id='new'+r.id);
+            h.dir.files.set(latest,JSON.stringify(external));
+            h.app._latestJsonTarget=undefined;
+            h.persisted=null;
+        }
+        const before=[...h.dir.files];
+        if (mode==='orders') dept.partOrders=[];
+        else dept.history.forEach(r=>r.id='new'+r.id);
+        for (const day of [3,4]) { h.change('machine'+day,day);await h.export(); }
+        assert.deepEqual([...h.dir.files],before);
+        assert.equal(h.alerts.length,2);
+        assert.match(h.alerts[0],mode==='orders'?/部品発注 4 → 0件/:/履歴のID 100件中100件/);
+        if(mode==='previous') assert.match(h.alerts[0],/previous\.json/);
+    }
+});
+
+const protectedName='protected.json';
+async function protectedFolder(){
+    const h=harness();h.enableReview();await h.protect();
+    assert.deepEqual(h.alerts,[]);
+    assert.equal(machine(h.dir.files.get(protectedName)),'one');
+    return h;
+}
+
+test('v95: protected backup requires explicit consent, a fresh folder choice and a verified permanent reserve',async()=>{
+    const h=await protectedFolder(),original=h.dir.files.get(protectedName);
+    assert.equal(h.persisted,undefined);
+    assert.equal(h.app._lastLatestJsonVerified,undefined);
+    assert.match(h.prompts[0],/保管版を作成.*機械/s);
+    await h.protect();
+    assert.equal(h.prompts.length,1);
+    assert.deepEqual(h.dir.writes,[protectedName]);
+    h.change('two',2);
+    h.accept=false;await h.protect();
+    assert.deepEqual(h.dir.writes,[protectedName]);
+    h.accept=true;await h.protect();
+    const reserve=h.dir.writes[1];
+    assert.match(reserve,/^protected-\d{4}-\d\d-\d\d_\d{6}_[a-f\d]{8}\.json$/);
+    assert.deepEqual(h.dir.writes,[protectedName,reserve,protectedName]);
+    assert.equal(h.dir.files.get(reserve),original);
+    assert.equal(machine(h.dir.files.get(protectedName)),'two');
+    assert.equal(h.pickers.length,4);
+    assert.ok(h.pickers.every(opts=>opts.id==='maintenance-protected'));
+    const copies=[...h.dir.files];
+    await h.export();h.change('three',3);await h.export();h.change('four',4);await h.export();
+    const latestEvidence=h.app._lastLatestJsonVerified;
+    for (const [name,text] of copies) {
+        assert.equal(h.dir.files.get(name),text);
+        const info=await h.app.verifyLatestJsonBackupFile(new File([text],name));
+        assert.equal(info.fileName,name);
+        assert.equal(h.app._lastLatestJsonVerified,latestEvidence);
+    }
+    assert.deepEqual(h.alerts,[]);
+});
+
+test('v95: protect refuses cancellation, incomplete files, data loss, rollback and stale sources',async()=>{
+    const h=harness();h.enableReview();
+    h.accept=false;await h.protect();
+    h.accept=true;h.pickerError=Object.assign(Error('cancel'),{name:'AbortError'});await h.protect();
+    assert.equal(h.dir.files.size,0);
+    assert.deepEqual(h.alerts,[]);
+    h.pickerError=null;
+    for(const bad of ['', '{','{}']) {
+        h.dir.files.set(protectedName,bad);await h.protect();
+        assert.equal(h.dir.files.get(protectedName),bad);
+    }
+    assert.equal(h.alerts.length,3);
+    h.dir.files.delete(protectedName);
+    h.change('two',2);
+    h.store.activeData.history=[{id:'h'}];await h.protect();
+    const before=[...h.dir.files];
+    h.store.activeData.history=[];await h.protect();
+    assert.match(h.alerts.at(-1),/履歴 1 → 0件/);
+    h.store.activeData.history=[{id:'h'}];h.change('one',1);await h.protect();
+    assert.match(h.alerts.at(-1),/古くなって/);
+    h.change('three',3);
+    h.beforeReviewClose=()=>h.store._saveRequestedRevision++;
+    await h.protect();
+    assert.match(h.alerts.at(-1),/保存中|変更|変わりました/);
+    assert.deepEqual([...h.dir.files],before);
+});
+
+test('v95: protected original remains recoverable after disk-full, failed readback or concurrent change',async()=>{
+    for(const phase of ['disk','reserve','commit','changed','readback']){
+        const h=await protectedFolder(),original=h.dir.files.get(protectedName);
+        h.change('two',2);
+        h.dir.hooks.onwrite=name=>{
+            if(phase==='disk'||(phase==='commit' && name===protectedName)) throw Error('Disk full');
+            if(phase==='changed' && name===protectedName)h.dir.files.set(name,'external');
+        };
+        h.dir.hooks.onclose=name=>{
+            if((phase==='reserve' && name!==protectedName)||(phase==='readback' && name===protectedName))h.dir.files.set(name,'bad');
+        };
+        await h.protect();
+        assert.equal(h.alerts.length,1,phase);
+        assert.ok([...h.dir.files.values()].includes(original),phase);
+        if(phase==='changed') assert.equal(h.dir.files.get(protectedName),'external');
+        if(phase==='readback') assert.match(h.alerts[0],/退避ファイル.*protected-/);
+    }
+});
+
+test('safety exports cannot overwrite previous.json, latest.json or a protected copy',async()=>{
+    const h=await two();
+    for(const name of ['Protected.json','protected-2026-12-13_151515_0123abcd.json'])h.dir.files.set(name,'keep');
+    const before=[...h.dir.files];
+    for(const name of h.dir.files.keys()){
         const handle=await h.dir.getFileHandle(name);
         await assert.rejects(h.app.saveVerifiedSafetyBackup('x.json','{}',{kind:'file',outcome:Promise.resolve({handle})}),/上書きできません/);
     }

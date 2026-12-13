@@ -91,6 +91,7 @@ function makeEnvironment(idbData, localData, options = {}) {
             setItem(key, value) {
                 if (options.failPreferenceWrite && key === preferenceKey) throw new Error('quota');
                 if (options.failCheckpointWrite && key.startsWith('maintenance_last_good_v1:')) throw new Error('quota');
+                if (options.checkpointLimit && key.startsWith('maintenance_last_good_v1:') && value.length > options.checkpointLimit) throw new Error('quota');
                 if (options.failMalformedBackupWrite && key.startsWith(`${stateKey}_invalid_original_`)) throw new Error('backup quota');
                 localValues.set(key, String(value));
                 if (key === stateKey) savedBackends.push('localStorage');
@@ -354,6 +355,86 @@ test('a lost category triggers review even for a small department, a rename does
     assert.equal(page.store.data.settings.saveSequence,11);
 });
 
+test('v95: each new category protects a single department even when the overall count rises', async () => {
+    const page=makeEnvironment(ledger80(6,10));
+    const {store}=page;
+    const check = (values, label, replacement={}) => {
+        const old=ledger80(6,10), now=ledger80(6,101);
+        Object.assign(old.deptData.a,values);
+        Object.assign(now.deptData.a,replacement);
+        const warning=store.getStorageDrop(store.getStoredDataSummary(old),store.getStoredDataSummary(now));
+        assert.ok(warning.includes('A工程') && warning.includes(label+' 1 → 0件'), warning || label);
+    };
+    for (const [field,label] of Object.entries({
+        partOrders:'部品発注',partSuppliers:'仕入先',partStockMovements:'在庫移動',
+        localTodos:'ToDo',localTodoLogs:'ToDo履歴',photoManagerVideos:'動画',photoManagerAudios:'音声',
+        skillEvaluationHistory:'技能評価履歴'
+    })) check({[field]:[{id:'one'}]},label);
+    check({memos:{'2026-12-01':'メモ'}},'カレンダーメモ');
+    check({skillEvaluations:{a:{job:'A'}}},'技能評価');
+    check({partStockMovements:[{source:'part-order',id:'r1'}]},'入荷履歴',
+        {partStockMovements:[{source:'manual',id:'m1'},{source:'part-order-correction',id:'r2'}]});
+});
+
+test('v95: completing a real order keeps that order and counts the movement only once', async () => {
+    const input=ledger80(1,1);
+    const item={name:'ベルト',model:'TX',unit:'個'};
+    input.deptData.a.partsMaster=[{...item,stock:0}];
+    input.deptData.a.partOrders=[{...item,id:'order',quantity:2,received:0,date:'2025-01-01'}];
+    const page=makeEnvironment(input);
+    await page.store.init();
+    const before=page.store.storageBaseline.total;
+    page.context.confirm=()=>assert.fail('ordinary receipt should not trigger a loss warning');
+    await page.store.savePartOrder({...item,departmentId:'a',action:'receive',orderId:'order',date:'2025-01-03',
+        quantity:2,expectedReceived:0,expectedQuantity:2});
+    const {counts,total}=page.store.storageBaseline;
+    assert.equal(page.store.getOpenPartOrders().length,0);
+    assert.deepEqual([counts.partOrders,counts.partReceipts,counts.partStockMovements,total],[1,1,1,before+1]);
+});
+
+test('v95: same-size ID replacement is blocked on save and restart without rewriting the checkpoint',async()=>{
+    const input=ledger80(10,20);
+    input.deptData.a.history.forEach((r,i)=>r.id='original-sensitive-id-'+i);
+    const page=makeEnvironment(structuredClone(input));
+    await page.store.init();
+    const key=page.store.checkpointKey, baseline=page.localValues.get(key);
+    assert.doesNotMatch(baseline,/original-sensitive-id/);
+    page.context.confirm=()=>assert.fail('replacement cannot be approved as an ordinary deletion');
+    const damaged=structuredClone(input);
+    damaged.deptData.a.history.slice(0,5).forEach((r,i)=>r.id='new-'+i);
+    page.store.activeData.history=damaged.deptData.a.history;
+    await assert.rejects(page.store.save(),{code:'STORAGE_PROTECTED',message:/A工程.*履歴のID.*10件中5件/});
+    assert.deepEqual(page.savedBackends,[]);
+    const restart=makeEnvironment(damaged,undefined,{localValues:page.localValues});
+    await restart.store.init();
+    assert.equal(restart.store.storageLock,'drop');
+    assert.match(restart.store.storageWarning.message,/履歴のID.*10 → 10件/);
+    assert.equal(page.localValues.get(key),baseline);
+});
+
+test('v95: edits, numeric IDs, sorting, a minority of new IDs and old checkpoints remain usable',async()=>{
+    const input=ledger80(10,1);
+    input.deptData.a.history.forEach((r,i)=>r.id=i);
+    const page=makeEnvironment(input);
+    await page.store.init();
+    const {store}=page;
+    page.context.confirm=()=>assert.fail('unexpected warning');
+    store.activeData.history.reverse().forEach((r,i)=>{r.id=String(r.id);r.note='edited '+i;});
+    await store.save();
+    store.activeData.history.slice(0,4).forEach((r,i)=>r.id='new-'+i);
+    await store.save();
+    const baseline=JSON.parse(page.localValues.get(store.checkpointKey));
+    for (const dept of baseline.byDepartment) {
+        delete dept.identities;
+        delete dept.counts.partOrders;
+    }
+    page.localValues.set(store.checkpointKey,JSON.stringify(baseline));
+    const restart=makeEnvironment(page.idbState.value,undefined,{localValues:page.localValues});
+    await restart.store.init();
+    assert.equal(restart.store.storageLock,'');
+    assert.equal(restart.store.storageBaseline.byDepartment[0].identities.history.length,10);
+});
+
 test('older date, lower save number, or missing metadata cannot silently reset the checkpoint',async()=>{
     const a=makeEnvironment(ledger80(2,4));await a.store.init();
     const key=a.store.checkpointKey;
@@ -406,6 +487,28 @@ test('a full localStorage keeps the newer checkpoint for reload in the same tab'
     assert.equal(fresh.store.checkpointWarning, '');
     assert.equal(JSON.parse(options.localValues.get(key)).saveSequence, 11);
     assert.equal(options.sessionValues.has(key), false);
+});
+
+test('v95: low quota keeps durable counts and uses the full ID comparison in the same tab', async () => {
+    const options={localValues:new Map(),sessionValues:new Map(),checkpointLimit:3000};
+    const page=makeEnvironment(ledger80(),undefined,options);
+    await page.store.init();
+    const key=page.store.checkpointKey;
+    const compact=JSON.parse(options.localValues.get(key));
+    assert.equal(compact.countsOnly,true);
+    assert.equal(compact.byDepartment[0].identities,undefined);
+    assert.equal(compact.byDepartment[0].counts.history,100);
+    assert.match(page.store.checkpointWarning,/記録ID.*このタブ/);
+    const replaced=ledger80();
+    replaced.deptData.a.history.forEach(r=>r.id='replacement-'+r.id);
+    const tab=makeEnvironment(replaced,undefined,options);
+    await tab.store.init();
+    assert.equal(tab.store.storageLock,'drop');
+    assert.match(tab.store.storageWarning.message,/履歴のID/);
+    const fresh=makeEnvironment(ledger80(0,1000),undefined,{localValues:options.localValues});
+    await fresh.store.init();
+    assert.equal(fresh.store.storageLock,'drop');
+    assert.match(fresh.store.storageWarning.message,/履歴 100 → 0件/);
 });
 
 test('a failed reconnect comparison keeps the live draft and blocks every state change', async () => {
