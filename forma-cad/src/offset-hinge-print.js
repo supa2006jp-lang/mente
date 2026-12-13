@@ -142,7 +142,10 @@ export function hingePrintCheck(spec,current,outputs,generate){
     if(k==='flat'&&current.foundation!=='outline')throw Error('平置き用の取付面が不足しています');
     return {key:k,...measureHingePrint(outputs)};
    }
-   const alternative=generate({...spec,mount,printPose:true,bedEnd:k==='flat'?'nearest':k});
+   // Compare print directions at the selected depth without launching
+   // a new search for each orientation.
+   const alternative=generate({...spec,mount,printPose:true,bedEnd:k==='flat'?'nearest':k,
+    autoEmbed:false,embedPercent:current.embedding?.percent??0,checkSwing:false});
    try{
     if(mount==='flat'&&alternative.info.foundation!=='outline')throw Error('平置き用の取付面が不足しています');
     return {key:k,...measureHingePrint(alternative.items.map(({shape})=>shape.mesh({tolerance:.04,angularTolerance:.15})))};

@@ -55,7 +55,10 @@ export function snapLidTools(lower,upper,p,hold,gap=0){
   const neckRidge=hold(neck.fuse(ridge));
   const lidCavity=prism(p.lidWall,mouth-.1,lidHeight-p.floor+.1);
   const grooveOuter=taper([[peak-half-p.clearance,p.lidWall],[peak,p.lidWall-p.ridge],[peak+half+p.clearance,p.lidWall]]);
-  return {info,face,fillet,opening,divider,neckWall,hollowTool,neckRidge,lidCavity,grooveOuter};
+  // An optional hinge relief must follow the actual mouth contour,
+  // including polygon corners and any recess already cut in the rim.
+  const mouthTool=depth=>prism(p.lidWall-depth,mouth-.1,p.insertion+.1);
+  return {info,face,fillet,opening,divider,neckWall,hollowTool,neckRidge,lidCavity,grooveOuter,mouthTool};
 }
 
 export function makeSnapLid(lower,upper,p){

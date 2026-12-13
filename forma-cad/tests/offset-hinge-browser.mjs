@@ -459,6 +459,62 @@ try{
   await role('detent-before').getByText('60°').click();
   await closeBy('apply');assert.equal((await save()).features.at(-1).spec.openAngle,60);
  }
+ // Review is temporary. The sweep and cutting use the closed geometry,
+ // including while editing a project saved in an open printing pose.
+ {
+  page.setDefaultTimeout(160000);
+  const outline=[[-32,-20],[0,-40],[32,-20],[32,20],[0,40],[-32,20]];
+  const features=[0,70].map((z,i)=>({...defaults,id:i?'lid':'case',name:i?'ふた':'本体',kind:'extrusion',
+   profile:'region',depth:i?13:70,z,region:{plane:'XY',offset:z,outer:outline,holes:[]}}));
+  await load({format:'forma-cad',version:1,features});
+  await page.locator('[data-task-mode=assembly]').click();
+  await page.locator('[data-task-command=offsetHinge-tool]').click();
+  const field=k=>dialog.locator('[data-role="'+k+'"]');
+  const preset=field('hinge-embed');
+  const original=await ready();assert.equal(original.swing.rigid.length,0);
+  await key('polygonMount').selectOption('edge');await ready();
+  await key('cover').check();
+  const raw=await ready();
+  assert.ok(raw.swing.rigid.some(r=>r.from<=10&&r.to>=10));assert.ok(raw.swing.flex.length);
+  console.log('before cut',raw.swing.rigid);
+  await field('swing-positions').getByText(/干渉/).first().click();
+  await field('swing-check').scrollIntoViewIfNeeded();await page.waitForTimeout(300);
+  assert.ok(await action('swing-return').isVisible());
+  assert.equal(await field('hinge-degrees').inputValue(),'0');
+  await page.screenshot({path:out+'/swing-contact.png'});
+  await action('swing-return').click();assert.ok(await action('swing-return').isHidden());
+  await key('autoRelief').check();
+  const cleared=await ready();
+  assert.equal(cleared.swing.rigid.length,0);assert.ok(cleared.swing.relief.removed>0);
+  assert.equal(cleared.cover.retention,raw.cover.retention);assert.ok(cleared.swing.flex.length);
+  console.log('cut',cleared.swing.relief);
+  await field('hinge-open').fill('10');await field('swing-check').scrollIntoViewIfNeeded();
+  await page.waitForTimeout(300);await page.screenshot({path:out+'/swing-cut.png'});
+  await closeBy('apply');
+  const trimmed=await save(),saved=trimmed.features.at(-1);
+  assert.equal(saved.spec.autoRelief,true);assert.equal(saved.spec.openAngle,10);
+  await exportPair('clearance',saved);
+  await load(trimmed);await page.locator('[data-history-feature="'+saved.id+'"] .row-label').click();
+  assert.ok((await ready()).swing.relief.removed>0);assert.ok(await key('autoRelief').isChecked());
+  await action('hinge-result').click();await preset.selectOption('auto');
+  const optimised=await ready();
+  assert.equal(optimised.optimisation.percent,100);assert.equal(optimised.projection,0);
+  assert.equal(optimised.swing.rigid.length,0);assert.ok(optimised.swing.flex.length);
+  await field('swing-positions').getByText(/掛かり/).first().click();
+  await field('auto-depth').scrollIntoViewIfNeeded();await page.waitForTimeout(300);
+  await page.screenshot({path:out+'/swing-optimised.png'});
+  await closeBy('apply');const autoDoc=await save(),auto=autoDoc.features.at(-1);
+  assert.ok(auto.spec.autoEmbed);assert.equal(auto.spec.openAngle,undefined);
+  assert.equal(auto.spec.embedPercent,undefined);
+  await exportPair('optimised',auto);
+  await load(autoDoc);await page.locator('[data-history-feature="'+auto.id+'"] .row-label').click();
+  assert.equal((await ready()).optimisation.percent,100);assert.equal(await preset.inputValue(),'auto');
+  await preset.selectOption('25');await key('autoRelief').uncheck();
+  const manual=await ready();assert.equal(manual.embedding.percent,25);
+  assert.equal(manual.optimisation,undefined);assert.ok(manual.swing.rigid.length);
+  await closeBy('cancel');
+  console.log('swing checks, cuts, automatic depth and reopening passed');
+ }
  // Recess the original barrel without shrinking it or opening the wall.
  {
   page.setDefaultTimeout(140000);

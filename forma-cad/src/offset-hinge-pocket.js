@@ -65,6 +65,8 @@ export function hingePocket(s,pos,side,flat,boxes){
  const depth=Math.max(0,...cuts.map(c=>c.depth??c.radius-height));
  const room=Math.min(...boxes.map(box=>-box[0][1]));
  const wall=s.bodyMode==='container'?s.bodyWall:0;
+ if(s.autoEmbed&&s.bodyMode==='keep'&&depth>0&&room-depth<s.bodyWall)
+  throw Error('元のボディの奥に '+s.bodyWall+' mm の厚みを残せません。');
  if(depth>0&&depth+2*wall>=room-1e-4)
   throw Error('埋め込みで奥の壁まで届きます。埋め込み量または壁厚を小さくしてください。');
  return {travel,height,cuts,depth,percent:s.embedPercent,originalProjection,back,swing:back?.depth??0};

@@ -91,7 +91,23 @@ function coveredHingeBodies(local,pair,s,pos,side,axisX,hold,checkSolid){
  const capacity=boreArea*(bodyHeight-p.floor+p.insertion+s.gap)+lidArea*(lidHeight-p.floor-p.insertion);
  if(!Number.isFinite(capacity)||capacity<=tol)throw Error(fail);
  const point=[s.gap/2+p.insertion/2,low[1]+p.lidWall,-(low[0]+high[0])/2];
- return {shapes,capacity,cover:{...p,neckWall:t.neckWall,retention:p.ridge-p.clearance,separation,point}};
+ // Limit every pass to the measured track inside the lid. The deepest
+ // tool has the same offset as the original retaining groove. Never
+ // touch the outer shell, floor, collar, shaft or the front catch.
+ const relieve=(track,depth,keepTo)=>{
+  const {min,max}=track,margin=.25;
+  const x0=Math.max(s.gap/2-.06,min.x-margin),x1=Math.min(s.gap/2+p.insertion,max.x+margin);
+  const y0=Math.max(keepTo,min.y-margin);
+  if(x0>=x1-tol||y0>=max.y+margin-tol)return null;
+  const window=hold(R.makeBox([x0,y0,min.z-margin],[x1,max.y+margin,max.z+margin]));
+  const cutter=hold(tool(t.mouthTool(depth)).intersect(window));
+  const result=hold(lid.cut(cutter));
+  checkSolid(result);singleCavity(result,hold);
+  const removed=R.measureVolume(lid)-R.measureVolume(result);
+  if(!(removed>tol))throw Error('蓋の内側に削れる部分がありません。');
+  return {shapes:[body,result],removed,depth,surface:'ふたの内側'};
+ };
+ return {shapes,capacity,relieve,cover:{...p,neckWall:t.neckWall,retention:p.ridge-p.clearance,separation,point}};
 }
 
 // First reverse the print clearance. A single inward offset of the union
@@ -109,6 +125,7 @@ export function hollowHingeBodies(local,pair,s,pos,hold,checkSolid,side,axisX=0)
   const copy=hold(R.deserializeShape(joined.serialize()).asShape3D());
   core=protectCeiling(hold(offsetSolid(copy,-s.bodyWall,false)),s,pos,hold);
   core=relievePocket(core,pos.pocket,hold,s.bodyWall,s.gap/2);
+  if(pos.extra)core=relievePocket(core,pos.extra,hold,s.bodyWall,s.gap/2);
   const inner=singleCavity(core,hold);
   const distance=R.measureDistanceBetween(outer,inner);
   volume=R.measureVolume(core);
@@ -146,4 +163,38 @@ export function hollowHingeBodies(local,pair,s,pos,hold,checkSolid,side,axisX=0)
   capacity=volume;
  }
  return {shapes,capacity};
+}
+
+// Restrict a rear relief to the swept contact patch on the original
+// stock. A pocket must never eat into the newly added pin or sleeve.
+// For a container the same slots (expanded by the wall) also trim the
+// cavity tool, so making room cannot leave a hole into the contents.
+export function trimHingeBacks(tracks,parents,local,pair,s,pos,hold,checkSolid){
+ const pad=s.gap/2+.025,slots=[];
+ let removed=0;
+ const trimmed=pair.map((shape,i)=>{
+  const {min,max}=tracks[i];
+  if(max.y>tol||min.y<Math.min(pos.height,0)-s.wall-s.gap)return shape;
+  const x1=i?Math.max(s.gap/2,min.x-pad):min.x-pad;
+  const x2=i?max.x+pad:Math.min(-s.gap/2,max.x+pad);
+  if(x1>=x2-tol)return shape;
+  const z1=min.z-pad,z2=max.z+pad,depth=pad-min.y;
+  const block=hold(R.makeBox([x1,-depth,z1],[x2,.01,z2]));
+  const stock=hold(parents[i].intersect(block));
+  if(R.measureVolume(stock)<tol)return shape;
+  if(s.bodyMode==='keep'){
+   // Without a generated cavity, require intact backing in the stock.
+   const backing=hold(R.makeBox([x1,-depth-s.bodyWall,z1],[x2,-depth,z2]));
+   const full=R.measureVolume(backing);
+   if(R.measureVolume(hold(parents[i].intersect(backing)))<full-tol)return shape;
+  }
+  const cut=hold(shape.cut(stock));
+  checkSolid(cut);
+  removed+=R.measureVolume(shape)-R.measureVolume(cut);
+  slots.push({x1,x2,z1,z2,depth});
+  return cut;
+ });
+ if(!(removed>tol))return null;
+ const next=hollowHingeBodies(local,trimmed,s,{...pos,extra:{cuts:slots}},hold,checkSolid);
+ return {...next,removed,depth:Math.max(...slots.map(c=>c.depth)),surface:'背面'};
 }

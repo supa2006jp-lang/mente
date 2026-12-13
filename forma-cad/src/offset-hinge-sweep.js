@@ -1,0 +1,145 @@
+import * as THREE from 'three';
+import {MeshBVH,SAH} from 'three-mesh-bvh';
+
+// All tests are in the closed hinge frame. The print orientation and
+// saved opening angle have no effect on either contact or machining.
+export function hingeLimits(s,pos,side,boxes,axisX,latch,cover){
+ const front=Math.min(...boxes.map(b=>b[0][1]));
+ const limits={axisX,height:pos.height};
+ if(latch)limits.hook={front,points:latch.points,half:(latch.keeperWidth??latch.width)/2+1};
+ if(side?.detent)limits.cam={sign:side.reverse?-1:1,start:side.start,
+  length:side.detent.band+side.stations[0].catchWidth+.05,radius:side.detent.radius+.05};
+ // Retain the front section of the snap bead. Only its actual width
+ // counts as a snap contact, not the straight wall of the collar.
+ if(cover)limits.bead={peak:s.gap/2+cover.insertion/2,half:cover.ridge+.15,
+  keepTo:front*.75};
+ return limits;
+}
+
+function flexible(p,limits,inverse){
+ const {axisX,height,cam,hook,bead}=limits;
+ if(cam){
+  const t=p.z*cam.sign-cam.start;
+  if(t>=-.001&&t<=cam.length&&Math.hypot(p.x-axisX,p.y-height)<=cam.radius)return true;
+ }
+ if(hook&&p.y<=hook.front+.01&&hook.points.some(a=>Math.abs(p.z-a[2])<=hook.half))return true;
+ return !!(bead&&Math.abs(p.x-bead.peak)<=bead.half&&p.applyMatrix4(inverse).y<=bead.keepTo+.001);
+}
+
+export function hingeRotation({axisX,height},angle){
+ const m=new THREE.Matrix4().makeRotationZ(angle*Math.PI/180);
+ const c=new THREE.Vector3(axisX,height,0);
+ return m.setPosition(c.clone().sub(c.applyMatrix4(m)));
+}
+
+// Use intersecting triangle segments instead of colouring entire bodies.
+// Both the worker and the live slider use the same classification.
+export function hingeProbe(geometries,limits){
+ const [fixed,moving]=geometries.map(g=>new MeshBVH(g,{strategy:SAH,targetLeafSize:4,indirect:true}));
+ const one=new THREE.Box3(),two=new THREE.Box3(),line=new THREE.Line3(),mid=new THREE.Vector3();
+ return (angle,onSegment)=>{
+  const matrix=hingeRotation(limits,angle),inverse=hingeRotation(limits,-angle);
+  let rigid=0,flex=0;
+  fixed.bvhcast(moving,matrix,{intersectsTriangles(a,b){
+   if(!one.setFromPoints(a.points).intersectsBox(two.setFromPoints(b.points))||
+    !a.intersectsTriangle(b,line,true)||line.distanceSq()<1e-12)return false;
+   const yielding=flexible(line.getCenter(mid),limits,inverse);
+   if(yielding)flex++;else rigid++;
+   onSegment?.(line,yielding,inverse);
+   return false;
+  }});
+  return {rigid,flex};
+ };
+}
+
+// Extra samples close to the mouth catch brief contacts on long lids.
+const angles=[0,.25,.5,.75,1,1.5,2,2.5,3,3.5,4,4.5,...Array.from({length:176},(_,i)=>i+5)];
+function addRange(list,angle,score,previous){
+ if(!score)return;
+ let row=list.at(-1);
+ if(!row||row.to!==previous){
+  row={from:angle,to:angle,focus:angle,score};list.push(row);
+ }
+ row.to=angle;
+ if(score>row.score){row.focus=angle;row.score=score;}
+}
+
+export function scanHinge(shapes,limits,onContact){
+ const geometry=[];
+ try{
+  for(const shape of shapes){
+   const {vertices,triangles}=shape.mesh({tolerance:.025,angularTolerance:.16});
+   const g=new THREE.BufferGeometry();geometry.push(g);
+   g.setAttribute('position',new THREE.Float32BufferAttribute(vertices,3));g.setIndex(triangles);
+  }
+  const probe=hingeProbe(geometry,limits),rigid=[],flex=[];
+  let previous;
+  for(const angle of angles){
+   const row=probe(angle,onContact?(line,yielding,inverse)=>{
+    if(!yielding)onContact(line,inverse);
+   }:null);
+   addRange(rigid,angle,row.rigid,previous);
+   addRange(flex,angle,row.flex,previous);
+   previous=angle;
+  }
+  return {step:1,samples:angles.length,rigid,flex,limits};
+ }finally{geometry.forEach(g=>g.dispose());}
+}
+
+// Search whole models, not just the diameter of the bearing. A candidate
+// has to survive the same hollowing, retaining seats and pose checks as a
+// manual build, as well as the motion scan. Never reuse a failed solid.
+export function optimiseHinge(build,onProgress){
+ let rejected=null;
+ for(let percent=100;percent>=0;percent-=5){
+  onProgress?.({stage:'埋め込み '+percent+'％ で壁厚と開閉範囲を確認しています'});
+  let result;
+  try{
+   result=build(percent);
+   const h=result.info;
+   if(h.swing.rigid.length)throw Error(h.swing.rigid[0].from+'° で干渉します。');
+   h.optimisation={percent,step:5,rejected};
+   return result;
+  }catch(e){
+   result?.items.forEach(o=>o.shape.delete());
+   if(e instanceof WebAssembly.RuntimeError)throw e;
+   if(!percent)throw Error('自動で埋め込める位置がありません。'+(e.message||'取付位置を変更してください。'));
+   rejected={percent,reason:e.message||'形状を作成できません。'};
+  }
+ }
+}
+
+// Keep the inverse track in the moving part's coordinates: a contact
+// on the fixed collar sweeps through different places on the lid.
+export function inspectHinge(result,limits,s,onProgress,cutBacks){
+ const {shapes,relieve,cover}=result;
+ const tracks=[new THREE.Box3(),new THREE.Box3()],point=new THREE.Vector3();
+ const record=(line,inverse)=>{
+  for(const p of [line.start,line.end]){
+   tracks[0].expandByPoint(p);
+   tracks[1].expandByPoint(point.copy(p).applyMatrix4(inverse));
+  }
+ };
+ onProgress?.({stage:'0～180° の開閉中の干渉を調べています'});
+ const initial=scanHinge(shapes,limits,s.autoRelief?record:null);
+ if(!initial.rigid.length||!s.autoRelief)return initial;
+ onProgress?.({stage:'回転軌跡に合わせて逃げを作り、開閉を再検査しています'});
+ const attempts=cover?[...new Set([Math.min(cover.ridge,cover.retention+.08),cover.ridge])]:[null];
+ for(const pass of attempts){
+  try{
+   const trial=cover?relieve(tracks[1],pass,limits.bead.keepTo):cutBacks(tracks);
+   if(!trial)break;
+   const after=scanHinge(trial.shapes,limits);
+   if(after.rigid.length)continue;
+   result.shapes=trial.shapes;
+   if(trial.capacity!=null)result.capacity=trial.capacity;
+   const {removed,depth,surface}=trial;
+   after.relief={before:initial.rigid,removed,depth,surface};
+   return after;
+  }catch(e){
+   if(e instanceof WebAssembly.RuntimeError)throw e;
+   // Never keep a partial cut. Retry only up to the original groove.
+  }
+ }
+ return initial;
+}

@@ -5,11 +5,12 @@ import {cylinderHingeInfo} from './cylinder-hinge.js';
 import {fuseSolids} from './solid-fuse.js';
 import {hingePocket,relievePocket} from './offset-hinge-pocket.js';
 import {polygonMount} from './offset-hinge-polygon.js';
+import {hingeLimits,inspectHinge,optimiseHinge} from './offset-hinge-sweep.js';
 import {hingeDimensions} from './offset-hinge-section.js';
 import {flatFoundation,offsetFoot,flatKnuckle} from './offset-hinge-foot.js';
 import {sideFoundation,sidePair,sideMinimumLength} from './offset-hinge-side.js';
 import {addHingeLatch,addLidGuide} from './offset-hinge-latch.js';
-import {checkContainerFit,hollowHingeBodies} from './offset-hinge-hollow.js';
+import {checkContainerFit,hollowHingeBodies,trimHingeBacks} from './offset-hinge-hollow.js';
 
 const vec=a=>new THREE.Vector3(...a);
 const tuple=v=>{try{return v.toTuple();}finally{v.delete();}};
@@ -254,6 +255,10 @@ export function makeOffsetHinge(bodies,p,onProgress){
  const a=bodies.get(p.target),b=bodies.get(p.other);
  if(!a||!b||a===b||p.target===p.other)throw Error('接している別々のボディを2つ選択してください');
  const s=hingeDimensions(p);
+ if(s.autoEmbed)return optimiseHinge(embedPercent=>buildHinge(a,b,{...s,embedPercent}),onProgress);
+ return buildHinge(a,b,s,onProgress);
+}
+function buildHinge(a,b,s,onProgress){
  onProgress?.({stage:'接触面と根元を支える範囲を確認しています'});
  const frame=interfaceFrame(a,b,s),{q,n,d,k,offset,center}=frame;
  const temp=[],hold=o=>(temp.push(o),o),items=[];
@@ -267,7 +272,7 @@ export function makeOffsetHinge(bodies,p,onProgress){
    local=aligned.map((shape,i)=>hold(shape.clone().translate([-offset+(i?1:-1)*s.gap/2,-pos.top,-center])));
   }finally{aligned.forEach(shape=>shape.delete());}
   onProgress?.({stage:'ヒンジ軸に沿って外周と接地する端を調べています'});
-  const legacy=p.legacyHinge===true,localBoxes=local.map(bounds);
+  const legacy=s.legacyHinge===true,localBoxes=local.map(bounds);
   const side=!legacy&&s.mount==='side'?sideFoundation(frame,localBoxes,pos,s):null;
   // The shortest distance across a 45° retaining seat is measured
   // normal to the cone, not along the shaft or across the journal.
@@ -289,6 +294,9 @@ export function makeOffsetHinge(bodies,p,onProgress){
    else if(!flat)pos.recess=pocket.depth;
    for(const shape of local){
     const tube=cylinder(shape);
+    if(s.autoEmbed&&tube?.innerRadius&&Math.abs(tube.axis[0])>.99999&&pocket.depth>0&&
+     tube.radius-tube.innerRadius-pocket.depth<s.bodyWall-eps)
+     throw Error('埋め込み後の円筒の肉厚が '+s.bodyWall+' mm を下回ります。');
     if(tube?.innerRadius&&Math.abs(tube.axis[0])>.99999&&tube.radius-tube.innerRadius<=pocket.depth+.05)
      throw Error('埋め込みで円筒の内側まで貫通します。埋め込み量を小さくしてください。');
    }
@@ -317,7 +325,12 @@ export function makeOffsetHinge(bodies,p,onProgress){
     throw Error('ふたの位置決めと周囲のすき間が不足します。爪の掛かりや取付方向を変更してください。');
   }
   if(s.bodyMode!=='keep')onProgress?.({stage:'2部品を合わせた外形から、壁厚 '+s.bodyWall+' mm の収納部を作っています'});
-  const {shapes,capacity,cover}=hollowHingeBodies(local,pair,s,pos,hold,checkSolid,side,flat?.axisX);
+  const result=hollowHingeBodies(local,pair,s,pos,hold,checkSolid,side,flat?.axisX);
+  const swing=s.autoEmbed||s.autoRelief||s.checkSwing?
+   inspectHinge(result,hingeLimits(s,pos,side,localBoxes,flat?.axisX??0,latch,result.cover),s,onProgress,
+    tracks=>trimHingeBacks(tracks,parents,local,pair,s,pos,hold,checkSolid)):null;
+  const {shapes,capacity,cover}=result;
+  if(cover&&swing?.relief)cover.separation=R.measureDistanceBetween(...shapes);
   const base=n.clone().multiplyScalar(offset+s.gap/2).addScaledVector(d,pos.top).addScaledVector(k,center);
   const pose=q.clone(),sense=side?.reverse?-1:1,build=side?k.clone().multiplyScalar(sense):flat?n:d,axisX=flat?.axisX??0;
   // An explicit opening belongs to the solids and survives replay.
@@ -338,7 +351,7 @@ export function makeOffsetHinge(bodies,p,onProgress){
   for(const [index,part] of shapes.entries()){
    const placed=index&&printAngle?part.clone().rotate(printAngle,[axisX,pos.height,0],[0,0,1]):part.clone();
    const shape=orient(placed,pose).translate(base.toArray());
-   items.push({id:index?p.other:p.target,shape});
+   items.push({id:index?s.other:s.target,shape});
   }
   const lift=vec(side?[0,0,sense]:flat?[1,0,0]:[0,1,0]).applyQuaternion(pose),axis=up.clone().applyQuaternion(pose);
   const pivot=vec([axisX,pos.height,0]).applyQuaternion(pose).add(base);
@@ -358,6 +371,7 @@ export function makeOffsetHinge(bodies,p,onProgress){
    if(guide.index)point.sub(c).applyAxisAngle(up,printAngle*Math.PI/180).add(c);
    guide.point=point.applyQuaternion(pose).add(base).toArray();
   }
+  if(swing)swing.frame=new THREE.Matrix4().makeRotationFromQuaternion(pose).setPosition(base).toArray();
   const parts=items.map(item=>item.shape);
   if(cover)cover.point=vec(cover.point).applyQuaternion(pose).add(base).toArray();
   const onBed=s.printPose&&parts.every(shape=>Math.abs(bounds(shape)[0][2])<=eps);
@@ -382,6 +396,7 @@ export function makeOffsetHinge(bodies,p,onProgress){
    autoAngle,onBed,poseGap,minGap:closedGap,roundEdges:s.roundEdges,...(guide?{guide}:{}),axialClearance:s.legacyHingeFit?null:s.axial,
    foundation:side?'side':flat?'outline':legacy?'legacy':'upright',printAngle,axisShift:axisX,
    footWidth:side?.footWidth??flat?.width??0,footHeights:flat?.feet.map(f=>f.top)??[],rampAngle:45,
+   ...(swing?{swing,autoRelief:s.autoRelief}:{}),
    ...(side&&s.rootFillet?{rootFillets:side.rootFillets}:{}),
    ...(side?.centered?{supportHeight:side.start-side.bed}:{}),
    extension:side?.extension??0,extensionMode:side?s.extensionMode:null,bedEnd:side?(side.reverse?'positive':'negative'):null,
