@@ -219,6 +219,105 @@ async function launchHarness(options = {}) {
 
 function makeWorkbookFixture(files){let offset=0;const local=[],central=[];for(const [name,text] of Object.entries(files)){const n=Buffer.from(name),data=Buffer.from(text);let crc=0xffffffff;for(const byte of data){crc^=byte;for(let i=0;i<8;i++)crc=(crc>>>1)^((crc&1)?0xedb88320:0);}crc=(crc^0xffffffff)>>>0;const a=Buffer.alloc(30);a.writeUInt32LE(0x04034b50);a.writeUInt16LE(20,4);a.writeUInt32LE(crc,14);a.writeUInt32LE(data.length,18);a.writeUInt32LE(data.length,22);a.writeUInt16LE(n.length,26);local.push(a,n,data);const c=Buffer.alloc(46);c.writeUInt32LE(0x02014b50);c.writeUInt16LE(20,4);c.writeUInt16LE(20,6);c.writeUInt32LE(crc,16);c.writeUInt32LE(data.length,20);c.writeUInt32LE(data.length,24);c.writeUInt16LE(n.length,28);c.writeUInt32LE(offset,42);central.push(c,n);offset+=a.length+n.length+data.length;}const end=Buffer.alloc(22),directory=Buffer.concat(central);end.writeUInt32LE(0x06054b50);end.writeUInt16LE(central.length/2,8);end.writeUInt16LE(central.length/2,10);end.writeUInt32LE(directory.length,12);end.writeUInt32LE(offset,16);return Buffer.concat([...local,directory,end]).toString('base64');}
 
+test('storage v102: persistence and verified backup details across wake-up, reporting and reload', {timeout:65000}, async t => {
+    const h=await launchHarness();
+    t.after(()=>h.close());
+    const {page,downloadDir}=h;
+    const click=s=>page.evaluate('document.querySelector('+JSON.stringify(s)+').click()');
+    const status=()=>page.evaluate("document.querySelector('#app-save-status .protection-strip').textContent");
+    const panel=()=>page.evaluate("if(document.getElementById('app-save-diagnostics').hidden)document.getElementById('app-save-status').click()");
+    await page.evaluate(`(async()=>{
+        window.issue='';window.alert=text=>window.issue=text;window.confirm=()=>true;
+        window.requestCount=0;window.grant=false;
+        navigator.storage.persisted=async()=>window.grant;
+        navigator.storage.persist=async()=>{ window.requestCount++;return window.grant; };
+        window.dir=await (await navigator.storage.getDirectory()).getDirectoryHandle('PRIVATE-test',{create:true});
+        window.showDirectoryPicker=async()=>dir;
+        store.activeData.machines=[{id:'m',name:'PRIVATE-machine'}];
+        window.saveLedger=async()=>{await store.save();await store.waitForSaveQueueIdle();};
+        await saveLedger();
+        await app.refreshPersistentStorageStatus();
+    })()`);
+    await panel();
+    assert.match(await status(),/通常保存/);
+    await click('.app-save-persist-button');
+    await page.waitFor("app._persistentStorageState==='denied'",'denied');
+    assert.match(await status(),/保護未許可/);
+    await page.evaluate('window.grant=true');
+    await click('.app-save-persist-button');
+    await page.waitFor("app._persistentStorageState==='granted'",'granted');
+    assert.match(await status(),/保護有効/);
+    await page.evaluate("window.grant=false;document.dispatchEvent(new Event('resume'))");
+    await page.waitFor("app._persistentStorageState==='revoked'",'revocation');
+    assert.match(await status(),/保護解除/);
+    assert.ok(await page.evaluate("document.querySelector('#toast-container').textContent.includes('保護が解除')"));
+    await page.evaluate("window.grant=true;window.dispatchEvent(new Event('focus'))");
+    await page.waitFor("app._persistentStorageState==='granted'",'grant outside the page');
+    assert.equal(await page.evaluate('requestCount'),2);
+    await click('[data-protection-action=export]');
+    await page.waitFor("!!document.querySelector('.backup-export-choice.recommended:enabled')",'export shortcut',12000);
+    assert.ok(await page.evaluate(`(async()=>{
+        const complete=document.querySelector('.backup-export-choice.recommended');
+        await store.waitForSaveQueueIdle();
+        const pending=saveLedger();
+        const gated=complete.disabled && complete.getAttribute('aria-busy')==='true';
+        await pending;
+        return gated;
+    })()`),'a save starting while the picker is open blocks backup');
+    await page.waitFor(`(()=>{
+        const b=document.querySelector('.backup-export-choice.recommended:enabled');
+        if (!b || store._saveQueueRunning) return false;
+        b.click();return true;
+    })()`,'export after save');
+    await page.waitFor("window.issue || (!!app._latestJsonTarget?.dir && !app._backupExportInProgress)",'verified export',12000);
+    assert.equal(await page.evaluate('window.issue'),'');
+    assert.equal(await page.evaluate('app.getBackupRevision().delta'),0);
+    await page.evaluate(`(async()=>{
+        store.activeData.machines[0].name='PRIVATE-updated';
+        await saveLedger();await app.exportOptimizedBackup();
+        await saveLedger();await app.exportOptimizedBackup();
+        if(issue)throw Error(issue);
+    })()`);
+    assert.equal(await page.evaluate('app.getBackupRevision().delta'),0,'re-export verified the new sequence');
+    await panel();
+    await page.waitFor("!!document.querySelector('[data-protection-action=protect]') && !app._backupCheckInProgress",'manual copy shortcut',6000);
+    await click('[data-protection-action=protect]');
+    await page.waitFor("!!document.querySelector('.protected-review .primary-btn')",'review',8000);
+    await click('.protected-review .primary-btn');
+    await page.waitFor("store.readProtectedReceipts().length && !app._backupExportInProgress",'manual copy',8000);
+    assert.equal(await page.evaluate('app.getBackupRevision().kind'),'手動保管');
+    assert.match(await status(),/良好/);
+    await page.evaluate(`(async()=>{
+        await maintenanceRecovery.createGeneration(app,true,{dir,keep:7,entries:[],parent:'PRIVATE'});
+        store.activeData.machines[0].name='PRIVATE-latest';
+        await saveLedger();await saveLedger();
+        if(issue)throw Error(issue);
+    })()`);
+    await panel();
+    await page.waitFor("!app._backupCheckInProgress && document.querySelector('.protection-updates')?.textContent.includes('2回')",'two saves since generation',8000);
+    assert.doesNotMatch(await status(),/良好/);
+    for(const width of [1366,1024,390]){
+        await page.send('Emulation.setDeviceMetricsOverride',{width,height:810,deviceScaleFactor:1,mobile:false});
+        await sleep(210);
+        assert.ok(await page.evaluate(`['.protection-strip','#app-save-diagnostics','[data-metric=persistence]'].every(s=>{
+            const e=document.querySelector(s);return e && e.scrollWidth<=e.clientWidth+1 && e.getBoundingClientRect().right<=innerWidth;
+        })`),'protection layout '+width);
+    }
+    await click('#app-save-diagnostics .recovery-report');
+    const file=await until(()=>fs.readdirSync(downloadDir).find(n=>/^maintenance-diagnostics-\d+\.json$/.test(n)),'protection download',8000);
+    const text=fs.readFileSync(path.join(downloadDir,file),'utf8');
+    const report=JSON.parse(text);
+    assert.doesNotMatch(text,/PRIVATE/);
+    assert.equal(report.永続化.状態,'保護有効');
+    assert.equal(report.永続化.最終要求結果,'許可');
+    assert.ok(report.永続化.履歴.some(row=>row.状態==='保護解除'));
+    assert.ok(report.ブラウザー容量の推移.length);
+    assert.equal(report.バックアップ.最終バックアップ以降の更新回数,2);
+    assert.equal(report.バックアップ.最終照合保存の種類,'世代保存');
+    await reloadApp(page,'restart after backup and updates');
+    assert.equal(await page.evaluate('app.getBackupRevision().delta'),2);
+});
+
 test('recovery diagnostics: disconnected startup can download a redacted report and restore the suggested file separately', {timeout:75000}, async t => {
     const h = await launchHarness();
     t.after(() => h.close());

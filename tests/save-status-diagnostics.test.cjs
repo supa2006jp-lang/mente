@@ -7,6 +7,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const source = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8');
+const protection = fs.readFileSync(path.join(__dirname, '..', 'app-storage-protection.js'), 'utf8');
 
 function makeApp(currentData, alternateData = null, legacyAlternateData = null) {
     const store = {
@@ -27,6 +28,7 @@ function makeApp(currentData, alternateData = null, legacyAlternateData = null) 
     };
     const context = vm.createContext({ store, localStorage, console });
     vm.runInContext(`${source}\nglobalThis.TestApp = MaintenanceApp;`, context, { filename: 'app.js' });
+    vm.runInContext(protection, context, { filename: 'app-storage-protection.js' });
     const app = Object.create(context.TestApp.prototype);
     app.updateSaveStatus = () => {};
     return { app, store, context, localStorage };
@@ -191,6 +193,120 @@ test('persistent storage status can be checked and requested from a user action'
     await app.requestPersistentStorage();
     assert.equal(requested, 1);
     assert.equal(app._persistentStorageState, 'granted');
+});
+
+test('persistence distinguishes first check, denied request, revocation and read error across sessions', async () => {
+    const { app, context, store } = makeApp({ deptData: { dept_default: {} } });
+    let granted = false, requests = 0;
+    context.navigator = { storage: {
+        async persisted() { return granted; },
+        async persist() { requests++; return granted; }
+    }};
+    assert.equal(await app.refreshPersistentStorageStatus(),'not-granted');
+    assert.equal(app.getProtectionSummary().persistence.value,'通常保存');
+    assert.equal(app.getProtectionHistory().永続化.最終要求結果,null);
+    assert.equal(await app.requestPersistentStorage(),'denied');
+    assert.equal(app.getProtectionSummary().persistence.value,'保護未許可');
+    const reloaded = Object.create(context.TestApp.prototype);
+    const warnings = [];
+    reloaded.showToast = text => warnings.push(text);
+    assert.equal(await reloaded.refreshPersistentStorageStatus(),'denied');
+    assert.equal(reloaded.getProtectionHistory().永続化.最終要求結果,'未許可');
+    granted = true;
+    await reloaded.requestPersistentStorage();
+    assert.equal(reloaded.getProtectionSummary().persistence.value,'保護有効');
+    context.navigator.storage.persisted = async () => { throw Error('PRIVATE'); };
+    assert.equal(await reloaded.refreshPersistentStorageStatus(),'error');
+    assert.equal(reloaded.getProtectionSummary().persistence.value,'要確認');
+    assert.equal(warnings.length,0);
+    context.navigator.storage.persisted = async () => false;
+    assert.equal(await reloaded.refreshPersistentStorageStatus(),'revoked');
+    await reloaded.refreshPersistentStorageStatus();
+    assert.equal(warnings.length,1);
+    assert.match(warnings[0],/解除/);
+    assert.equal(requests,2);
+    const log = reloaded.getProtectionHistory().永続化;
+    assert.ok(Date.parse(log.最終要求日時));
+    assert.equal(log.最終要求結果,'許可');
+    assert.equal(log.状態,'保護解除');
+    assert.doesNotMatch(JSON.stringify(log),/PRIVATE/);
+    assert.deepEqual(Object.keys(store.data),['deptData']);
+});
+
+test('a late persisted response cannot undo a grant or issue another request', async () => {
+    const {app,context} = makeApp({deptData:{}});
+    let finishCheck, finishRequest, requests = 0;
+    context.navigator = { storage: {
+        persisted: () => new Promise(resolve=>finishCheck=resolve),
+        persist: () => { requests++; return new Promise(resolve=>finishRequest=resolve); }
+    }};
+    const pending = app.refreshPersistentStorageStatus();
+    const asking = app.requestPersistentStorage();
+    await app.requestPersistentStorage();
+    await app.refreshPersistentStorageStatus();
+    finishRequest(true);
+    await asking;
+    finishCheck(false);
+    await pending;
+    assert.equal(requests,1);
+    assert.equal(app._persistentStorageState,'granted');
+    assert.equal(app.getProtectionHistory().永続化.履歴.length,1);
+});
+
+test('clock gap, page resume and foreground events recheck without asking for permission', async () => {
+    const {app,context} = makeApp({deptData:{}});
+    const listeners = {};
+    let now = 1, tick, checks = 0, requests = 0;
+    const listen = (key, handler) => { listeners[key] = handler; };
+    context.Date = class extends Date { static now() { return now; } };
+    context.window = { addEventListener: listen, setInterval: fn=>{tick=fn;} };
+    context.document = { visibilityState:'visible', addEventListener:listen, getElementById:()=>null };
+    context.navigator = { storage: {
+        persisted: async()=>{ checks++;return false; }, persist:async()=>{requests++;return true;}
+    }};
+    app.monitorStorageProtection();
+    tick();
+    listeners.focus();
+    listeners.resume();
+    listeners.pageshow({persisted:true});
+    context.document.visibilityState = 'hidden';
+    listeners.visibilitychange();
+    context.document.visibilityState = 'visible';
+    listeners.visibilitychange();
+    now += 130000;
+    tick();
+    await Promise.resolve();
+    assert.equal(checks,6);
+    assert.equal(requests,0);
+});
+
+test('protection summary reflects saved state, both files, receipts and storage pressure', () => {
+    const {app,store} = makeApp({machines:[{}],settings:{saveSequence:12,lastSuccessfulSaveAt:'2025-01-01T00:00:00.000Z'}});
+    app._persistentStorageState='granted';
+    app._saveStatusState='saved';
+    app._browserCapacity={free:700,quota:1000};
+    const target=app._latestJsonTarget={dir:{},coveredSequence:12,coveredAt:store.lastSuccessfulSaveAt};
+    app._backupFileCheck={target,latest:'ok',previous:'ok',checkedAt:new Date().toISOString()};
+    const check=()=>app.getProtectionSummary();
+    assert.equal(check().protectedCopy.value,'未記録');
+    assert.ok(check().actions.includes('protect'));
+    store.readProtectedReceipts=()=>[{at:new Date().toISOString()}];
+    assert.equal(check().value,'良好');
+    app._backupFileCheck.previous='different';
+    assert.equal(check().tone,'bad');
+    assert.ok(check().actions.includes('scan'));
+    app._backupFileCheck.previous='ok';
+    app._browserCapacity.free=20;
+    assert.equal(check().tone,'bad');
+    app._browserCapacity.free=500;
+    app._saveStatusState='error';
+    assert.equal(check().tone,'bad');
+    assert.ok(!check().actions.includes('export'));
+    app._saveStatusState='saved';
+    app._persistentStorageState='not-granted';
+    assert.notEqual(check().tone,'ok');
+    store.storageLock='disconnected';
+    assert.equal(check().tone,'bad');
 });
 
 test('save failure history is copyable without copying saved data contents', async () => {

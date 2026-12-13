@@ -6,14 +6,14 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const { webcrypto } = require('node:crypto');
-const sources = ['store.js', 'app.js', 'app-persistence.js', 'app-recovery.js', 'app-recovery-diagnostics.js', 'app-archives.js']
+const sources = ['store.js', 'app.js', 'app-storage-protection.js', 'app-persistence.js', 'app-recovery.js', 'app-recovery-diagnostics.js', 'app-archives.js']
     .map(name => new vm.Script(fs.readFileSync(path.join(__dirname, '..', name), 'utf8'), { filename: name }));
 
 function fixture() {
     const window = {}, settings = new Map();
     const navigator = { storage: { estimate: async () => ({ usage: 123, quota: 456 }) } };
     const context = vm.createContext({
-        window, document: { querySelector: () => ({ content: '20261213-maintenance101' }) },
+        window, document: { getElementById: () => null, querySelector: () => ({ content: '20261213-maintenance101' }) },
         crypto: webcrypto, Blob, navigator, console,
         localStorage: { getItem(key) { return settings.get(key) || null; } }
     });
@@ -129,4 +129,58 @@ test('report excludes names, IDs, paths, raw exceptions and unexpected fields an
     assert.equal(report.バックアップ.一括診断.結果[0].件数,11);
     navigator.storage.estimate = async () => {throw Error('PRIVATE');};
     assert.equal((await tools.buildReport(app)).ブラウザー容量.上限バイト,null);
+});
+
+test('protection report uses verified points for this ledger and keeps the last good sequence on startup failure', async () => {
+    const {app, store, settings, navigator, tools} = fixture();
+    const checkpoint = { total: 2, saveSequence: 16 };
+    store.storageBaseline = checkpoint;
+    store.lastKnownGood = checkpoint;
+    settings.set('maintenance_protection_history_v1', JSON.stringify({
+        events:[{at:'2025-01-01T00:00:00Z',action:'request',state:'granted',reason:'PRIVATE'},
+            {at:'2025-01-01T00:00:00Z',action:'request',state:'PRIVATE'}],
+        samples:[{at:'2025-01-01T00:00:00Z',usage:123,quota:900,other:'PRIVATE'}]
+    }));
+    navigator.storage.persisted=async()=>false;
+    app.recordBackupRevision('protected',14);
+    const report=await tools.buildReport(app);
+    assert.equal(report.バックアップ.最終バックアップ以降の更新回数,2);
+    assert.equal(report.バックアップ.最終照合保存の種類,'手動保管');
+    assert.equal(report.永続化.状態,'保護解除');
+    assert.equal(report.永続化.最終要求結果,'許可');
+    assert.equal(report.ブラウザー容量の推移.length,2);
+    assert.equal(report.ブラウザー容量の推移[0].空きバイト,333);
+    assert.doesNotMatch(JSON.stringify(report),/PRIVATE/);
+    store.storageLock='unavailable';
+    store.storageBaseline=null;
+    const locked=await tools.buildReport(app);
+    assert.equal(locked.バックアップ.最終バックアップ以降の更新回数,2);
+    assert.equal(locked.バックアップ.更新回数の基準,'前回の正常保存まで');
+    store.DB_NAME='FactoryMaintenanceDB_recovery_another';
+    assert.equal(app.getBackupRevision(),null);
+    store.DB_NAME=store.primaryDatabase;
+    store.lastKnownGood={saveSequence:12};
+    assert.equal(app.getBackupRevision().delta,null);
+    store.recoveryFile={};
+    assert.equal(app.getBackupRevision(),null);
+});
+
+test('protection history is bounded, deduplicates checks and remains usable if local storage is full', async () => {
+    const {app,navigator,store} = fixture();
+    navigator.storage.persisted=async()=>false;
+    await app.refreshPersistentStorageStatus();
+    await app.refreshPersistentStorageStatus();
+    assert.equal(app.getProtectionHistory().永続化.履歴.length,1);
+    for(let i=0;i<35;i++){
+        navigator.storage.persisted=async()=>!(i%2);
+        await app.refreshPersistentStorageStatus();
+        app.recordCapacitySample({usage:i%2?99:20,quota:100});
+    }
+    app.recordCapacitySample({usage:21,quota:100});
+    const history=app.getProtectionHistory();
+    assert.equal(history.永続化.履歴.length,30);
+    assert.equal(history.ブラウザー容量の推移.length,24);
+    assert.equal(history.ブラウザー容量の推移[0].使用バイト,20);
+    assert.equal(history.ブラウザー容量の推移[1].使用バイト,99);
+    assert.equal(store.storageEvents.length,0);
 });

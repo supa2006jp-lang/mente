@@ -5209,6 +5209,9 @@ body {
     cursor: pointer;
 }
 
+.backup-export-choice[aria-busy="true"] { cursor: progress; }
+.backup-export-choice[aria-busy="true"] b em { display: none; }
+.backup-export-choice[aria-busy="true"] b::after { content: "　管理帳を保存中…"; color: #80510c; font-size: 12px; }
 .backup-export-choice:hover,
 .backup-export-choice.recommended {
     border-color: #2563eb;
@@ -8013,7 +8016,7 @@ button.history-inline-action:focus-visible {
     border: 1px solid #dbe5f0;
 }
 #save-overview-details .save-metric { font-size: 12px; align-items: baseline; gap: 8px; }
-#save-overview-details .save-metric > span { flex: 0 0 2.5em; }
+#save-overview-details .save-metric > span { flex: 0 0 3.25em; white-space: nowrap; }
 #save-overview-details .save-metric strong { flex: 1; text-align: right; overflow-wrap: anywhere; }
 #save-overview-details .save-metric[data-metric="latest"] strong,
 #save-overview-details .save-metric[data-metric="previous"] strong {
@@ -8027,6 +8030,50 @@ button.history-inline-action:focus-visible {
     color: #46576c;
 }
 .save-overview-caption { font-size: 11px; line-height: 1.65; color: #50627a; margin: 8px 0; white-space: normal; }
+#app-save-status:has(.protection-strip) {
+    padding-block: 4px;
+    row-gap: 2px;
+    line-height: 1.24;
+}
+.protection-strip, .protection-result {
+    background: #e6edf5;
+    color: #35526b;
+    border-radius: 6px;
+}
+.protection-strip {
+    grid-column: 1 / -1;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 3px;
+    padding: 3px 6px;
+    font-size: 11px;
+    font-weight: 600;
+    white-space: nowrap;
+}
+.protection-strip strong { font-weight: 800; }
+.protection-strip.is-ok, .protection-result.is-ok { color: #07614a; background: #dcf7ee; }
+.protection-strip.is-pending, .protection-result.is-pending { color: #745201; background: #fff5cc; }
+.protection-strip.is-warn, .protection-result.is-warn { color: #97420b; background: #ffecd8; }
+.protection-strip.is-bad, .protection-result.is-bad { color: #a32623; background: #ffe6e4; }
+.protection-result { font-size: 12px; line-height: 1.55; padding: 8px 10px; white-space: normal; text-wrap: pretty; }
+.protection-result strong { display: block; margin-bottom: 2px; font-size: 14px; }
+.protection-note, .protection-updates {
+    color: #374e64;
+    font-size: 12px;
+    line-height: 1.55;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+.protection-updates { border-top: 1px solid #dbe5f0; padding-top: 6px; font-weight: 650; }
+.protection-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.protection-actions button { font-size: 12px; min-height: 36px; padding: 7px 10px; white-space: normal; }
+#app-save-diagnostics .app-save-persist-button { margin-bottom: 2px; font-weight: 700; min-height: 40px; }
+#app-save-diagnostics .app-save-persist-button + .save-overview-caption { margin-top: 3px; }
+#save-overview-details .save-metric[data-metric="protected"] strong { white-space: normal; text-align: left; }
+@media (max-width: 1150px) {
+    .protection-strip { font-size: 10px; padding-inline: 4px; }
+}
 @media (max-width: 1260px) {
     .top-header { padding-inline: 14px; }
     .top-header .header-left { gap: 8px; }

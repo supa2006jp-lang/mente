@@ -342,6 +342,7 @@ class MaintenanceApp {
         this.updateSaveStatus(this._saveStatusState);
         window.addEventListener('maintenance-save-status', (event) => {
             const detail = event.detail || {};
+            if (detail.status === 'saving') this.waitForBackupSource?.();
             if (detail.status === 'error') this.recordSaveFailure(detail);
             if (detail.status === 'saved' && store.recoveryFile?.target) {
                 this.markBackupFilesVerified(store.recoveryFile.target);
@@ -371,15 +372,8 @@ class MaintenanceApp {
             if (event.key === 'Escape') this.closeSaveStatusDiagnostics();
         });
         setTimeout(() => this.refreshSaveStatusAlternateCandidate(), 0);
-        this.refreshPersistentStorageStatus();
+        this.monitorStorageProtection?.();
         this.refreshBrowserCapacity();
-        const onReturn = () => {
-            if (document.visibilityState !== 'visible') return;
-            this.refreshBrowserCapacity();
-            this.refreshBackupFiles?.();
-        };
-        document.addEventListener('visibilitychange', onReturn);
-        window.addEventListener('focus', onReturn);
     }
 
     loadSaveFailureHistory() {
@@ -485,48 +479,6 @@ class MaintenanceApp {
         }
     }
 
-    async refreshPersistentStorageStatus() {
-        if (typeof navigator === 'undefined' || typeof navigator.storage?.persisted !== 'function') {
-            this._persistentStorageState = 'unsupported';
-        } else {
-            try {
-                this._persistentStorageState = await navigator.storage.persisted() ? 'granted' : 'not-granted';
-            } catch (error) {
-                console.warn('保存領域の永続化状態を確認できませんでした。', error);
-                this._persistentStorageState = 'error';
-            }
-        }
-        const panel = typeof document !== 'undefined' && document.getElementById('app-save-diagnostics');
-        if (panel && !panel.hidden) this.renderSaveStatusDiagnostics();
-        return this._persistentStorageState;
-    }
-
-    async requestPersistentStorage() {
-        if (this._persistentStorageRequestInProgress) return;
-        if (typeof navigator === 'undefined' || typeof navigator.storage?.persist !== 'function') {
-            this._persistentStorageState = 'unsupported';
-            this.renderSaveStatusDiagnostics();
-            return;
-        }
-        this._persistentStorageRequestInProgress = true;
-        this._persistentStorageState = 'requesting';
-        this.renderSaveStatusDiagnostics();
-        try {
-            const granted = await navigator.storage.persist();
-            this._persistentStorageState = granted ? 'granted' : 'not-granted';
-        } catch (error) {
-            console.warn('保存領域の永続化を要求できませんでした。', error);
-            this._persistentStorageState = 'error';
-        } finally {
-            this._persistentStorageRequestInProgress = false;
-            this.renderSaveStatusDiagnostics();
-            if (typeof document !== 'undefined') {
-                const nextFocus = document.getElementById('app-save-diagnostics')?.querySelector('.app-save-persist-button')
-                    || document.getElementById('app-save-status');
-                nextFocus?.focus?.();
-            }
-        }
-    }
 
     getSaveStatusCounts(data = store.data) {
         const fields = [
@@ -577,6 +529,7 @@ class MaintenanceApp {
             const { usage, quota } = estimate || {};
             this._browserCapacity = Number.isFinite(usage) && usage >= 0 && Number.isFinite(quota) && quota > 0
                 ? { free: Math.max(0, quota - usage), quota } : null;
+            if (this._browserCapacity) this.recordCapacitySample?.({ usage, quota });
         } catch (_) { this._browserCapacity = null; }
         finally { this._checkingCapacity = false; }
         this.refreshStorageOverview();
@@ -737,6 +690,7 @@ class MaintenanceApp {
             header.setAttribute('aria-label', '保存状態の詳細を表示　' + description);
             header.title = description + (this._saveStatusHint ? '\n' + this._saveStatusHint : '');
         }
+        this.renderStorageProtection?.(header, panel, rows);
     }
 
     getLatestJsonVerificationState() {
@@ -862,6 +816,19 @@ class MaintenanceApp {
         overview.id = 'save-overview-details';
         panel.appendChild(overview);
         this.refreshStorageOverview();
+        if (['not-granted', 'denied', 'revoked', 'error'].includes(this._persistentStorageState)
+            && typeof globalThis.navigator?.storage?.persist === 'function') {
+            const requestButton = document.createElement('button');
+            requestButton.type = 'button';
+            requestButton.className = 'secondary-btn app-save-persist-button';
+            requestButton.textContent = '保存領域の永続化を要求';
+            requestButton.addEventListener('click', () => this.requestPersistentStorage());
+            panel.appendChild(requestButton);
+            const help = document.createElement('p');
+            help.className = 'save-overview-caption';
+            help.textContent = 'ブラウザーに自動削除からの保護を申請します。管理帳やバックアップの内容は変わりません。';
+            panel.appendChild(help);
+        }
         const note = document.createElement('p');
         note.className = 'save-overview-caption';
         note.textContent = '最新・前回の日時は出力時に記録した保存日時です。容量はブラウザーの推定値です。Cドライブの空きはWindowsで確認してください。';
@@ -903,23 +870,8 @@ class MaintenanceApp {
         add('最終成功保存', this.formatSaveStatusTime(store.lastSuccessfulSaveAt || store.data?.settings?.lastSuccessfulSaveAt));
         add('更新番号', String(store.data?.settings?.saveSequence || '次回の保存から記録'));
         if (store.data?.settings?.restoredFromAt) add('復元元の保存日時', this.formatSaveStatusTime(store.data.settings.restoredFromAt));
-        add('保存領域の永続化', {
-            checking: '確認中',
-            requesting: '許可を確認中',
-            granted: '許可済み',
-            'not-granted': '未許可（通常のブラウザー保存）',
-            unsupported: 'このブラウザーでは確認できません',
-            error: '状態を確認できませんでした'
-        }[this._persistentStorageState] || '確認中');
-        if (['not-granted', 'error'].includes(this._persistentStorageState)
-            && typeof navigator !== 'undefined' && typeof navigator.storage?.persist === 'function') {
-            const requestButton = document.createElement('button');
-            requestButton.type = 'button';
-            requestButton.className = 'secondary-btn app-save-persist-button';
-            requestButton.textContent = '保存領域の永続化を要求';
-            requestButton.addEventListener('click', () => this.requestPersistentStorage());
-            panel.appendChild(requestButton);
-        }
+        const protection = this.getProtectionHistory?.().永続化;
+        if (protection?.最終要求日時) add('永続化の最終申請', this.formatSaveStatusTime(protection.最終要求日時) + ' ・ ' + protection.最終要求結果);
         add('全体の主要データ', `${current.total}件 / ${current.departments}部署`);
         add('表示中の部署', `${current.departmentName} (${current.currentId}) / ${current.current}件`);
         if (store.startupSaveSafe === false && !store.recoveryFile) add('起動時の確認', '自動整理を停止しています。保存先をご確認ください。');

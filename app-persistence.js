@@ -626,6 +626,21 @@
         }).join('');
     }
 
+    waitForBackupSource() {
+        if (!store._saveQueueRunning || this.pendingBackupExportScope !== 'all' || this._backupExportInProgress) return;
+        const complete = document.querySelector('.backup-export-choice.recommended');
+        if (!complete || complete.disabled) return;
+        // The modal can open before a background save starts. Wait for the
+        // entire queue here so the picker itself stays in the user's click.
+        complete.disabled = true;
+        complete.setAttribute('aria-busy', 'true');
+        store.waitForSaveQueueIdle().then(() => {
+            complete.removeAttribute('aria-busy');
+            complete.disabled = false;
+            if (store._saveQueueRunning) this.waitForBackupSource();
+        });
+    }
+
     openBackupExportModal(scope = 'all') {
         const analysis = this.getBackupExportAnalysis(scope);
         this.pendingBackupExportScope = scope;
@@ -693,6 +708,7 @@
             const status = document.getElementById('protected-export-status');
             if (status) status.textContent = window.maintenanceRecovery?.protectedStatus?.().text || '';
             if (status) window.maintenanceRecovery?.waitBeforeProtection?.(document.getElementById('protected-export-button'));
+            this.waitForBackupSource();
             setTimeout(() => this.updateBackupExportEstimates(scope), 0);
         });
     }
@@ -894,6 +910,7 @@
             if (target) {
                 const result = await protection.saveBackupPair(this, target, data, { revision });
                 this._latestJsonTarget = result.target;
+                this.recordBackupRevision?.('latest', result.target.coveredSequence);
                 this.markBackupFilesVerified?.(result.target);
                 this._latestJsonStartIn = null;
                 this._latestJsonForcePicker = false;
@@ -951,6 +968,7 @@
         } finally {
             choiceButtons.forEach(button => { button.disabled = false; });
             this._backupExportInProgress = false;
+            this.waitForBackupSource();
             if (full && !downloadOnly && this._pairWarning) this.refreshBackupFiles();
         }
     }

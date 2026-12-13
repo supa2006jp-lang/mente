@@ -185,6 +185,9 @@
     async function buildReport(app) {
         let estimate;
         try { estimate = await navigator.storage?.estimate?.(); } catch (_) { /* optional on a broken profile */ }
+        await app.refreshPersistentStorageStatus?.();
+        app.recordCapacitySample?.(estimate);
+        const point = app.getBackupRevision?.();
         const build = document.querySelector('meta[name="maintenance-build"]')?.content;
         const attempts = count(store.storageAttempts);
         const receipt = store.readProtectedReceipts()[0];
@@ -196,7 +199,8 @@
         const events = Array.isArray(store.storageEvents) ? store.storageEvents.slice(0, 30) : [];
         const failure = store.lastStorageError || store.storageWarning;
         return {
-            形式: 'メンテ管理帳 障害診断 v1', 出力日時: new Date().toISOString(),
+            形式: 'メンテ管理帳 障害診断 v2', 出力日時: new Date().toISOString(),
+            ...app.getProtectionHistory?.(),
             アプリ版: /^\d{8}-maintenance\d+$/.test(build) ? build : null,
             注記: '時刻はUTC。容量はブラウザーの推定値です。Cドライブの空き容量は取得していません。nullは記録なし、または取得不可です。',
             接続: {
@@ -210,6 +214,9 @@
             },
             ブラウザー容量: capacity(estimate),
             バックアップ: {
+                最終照合保存日時: point?.at ?? null, 最終照合保存の種類: point?.kind ?? null,
+                照合時の更新番号: point?.sequence ?? null, 最終バックアップ以降の更新回数: point?.delta ?? null,
+                更新回数の基準: store.storageLock ? '前回の正常保存まで' : '本体の保存済み更新番号まで',
                 最新: lookup(fileStates, pair?.latest.state), 前回: lookup(fileStates, pair?.previous.state),
                 二重保存の確認日時: time(pair?.checkedAt), 二重保存の警告: pair ? !!app._pairWarning : null,
                 完全版の最終検証日時: time(verified?.at), 検証時の件数: count(verified?.total),

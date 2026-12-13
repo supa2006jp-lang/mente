@@ -530,6 +530,7 @@
                     await checkSlot(old);
                     if (proof?.known && sameBackup(original, text)) {
                         saveReceipt(proof.seal, old.hash, before.total);
+                        app.recordBackupRevision?.('protected', summary.saveSequence);
                         app.showToast?.('protected.json は保存済みの内容と同じです。ファイルは変更していません。', 'success');
                         return;
                     }
@@ -558,6 +559,7 @@
                     await guard();
                 });
                 saveReceipt(seal, saved.hash, summary.total);
+                app.recordBackupRevision?.('protected', summary.saveSequence);
                 store.recordStorageEvent('手動保管版を保存・照合済み', null, { current: summary.total });
                 app.showToast?.(`protected.json を保存・照合しました（${summary.total}件）。`
                     + (reserve ? '更新前の版も同じフォルダーに残しました。' : ''), 'success');
@@ -630,6 +632,7 @@
             const folder = stamp() + '_' + token().slice(0, 8);
             const handle = await newFolderFile(schedule.dir, folder);
             const hash = await writeChecked(handle, new Blob([text], { type: 'application/json' }), () => checkRevision(revision));
+            app.recordBackupRevision?.('generation', copy.summary.saveSequence);
             schedule.entries.unshift({ folder, hash, at: new Date().toISOString(), total: copy.summary.total });
             await saveSchedule(schedule);
             const kept = await trimSchedule(schedule);
@@ -765,7 +768,7 @@
                 finally { save.disabled = false; }
             });
             save.classList.add('recovery-report');
-            node(panel, 'p', '接続履歴・件数・ブラウザー容量・直近の一括診断結果をJSONで保存します。業務本文、部署名、保存先、エラー原文は含みません。', 'recovery-report-note');
+            node(panel, 'p', '接続履歴・件数・永続化の申請結果と履歴・容量の推移・バックアップ後の更新回数・一括診断結果をJSONで保存します。業務本文、部署名、保存先、エラー原文は含みません。', 'recovery-report-note');
         }
         const details = node(panel, 'details', null, 'recovery-diagnostics');
         node(details, 'summary', '接続・障害履歴と保存容量');
@@ -800,7 +803,9 @@
             const status = protectedStatus();
             node(group, 'p', status.text, status.warning ? 'recovery-error' : 'recovery-note').id = 'protected-copy-status';
             node(group, 'p', '全部署の完全版を毎回選んだフォルダーに保管します。自動更新・自動削除はしません。');
-            waitBeforeProtection(button(group, 'protected.json を手動保管', () => saveProtected(app)));
+            const protect = button(group, 'protected.json を手動保管', () => saveProtected(app));
+            protect.classList.add('protect-copy-action');
+            waitBeforeProtection(protect);
             node(group, 'strong', '完全バックアップの世代保存');
             node(group, 'p', schedule
                 ? `${schedule.parent}/${schedule.dir.name}　保存記録 ${schedule.entries.length} / ${schedule.keep}世代・前回 ${formatTime(schedule.entries[0]?.at)}`
@@ -831,7 +836,7 @@
             button(group, 'バックアップを一括診断', () => {
                 showProtection(app, 'manual');
                 document.getElementById('recovery-scan').click();
-            });
+            }).classList.add('scan-copy-action');
         }
         button(group, '保存先を選ぶ・新しい管理帳を作成', () => showProtection(app, 'manual'));
         diagnostics(group, app);
