@@ -119,7 +119,7 @@ export function* replayHistorySteps(before,proposed,start,run,remap,resolveParti
       // Preserve bed-facing ramps on rebuild. An explicit workshop edit
       // creates wall-mounted roots without changing the hinge itself.
       if(latch&&latch.mounting===undefined)spec.legacyLatchBase=true;
-      if(latch?.mounting==='wall'&&(latch.inward??.5)===.5)spec.legacyShortTooth=true;
+      if(spec.latchEngagement===undefined&&latch?.mounting==='wall'&&(latch.inward??.5)===.5)spec.legacyShortTooth=true;
       if(spec.latchMode==='symmetric'&&spec.latchWidth===undefined&&latch?.count===2)spec.legacyTwinLatch=true;
       if(latch&&latch.toothDepth==null){
        if(latch.tipLength===4.05)spec.legacyLongTab=true;

@@ -86,29 +86,49 @@ function polygonBand(body,x1,x2,half,width){
 // footprint down to each back plane. The inner edge is buried in the
 // original wall, so the union follows the true arc or flats of the body.
 // The common cavity is cut afterwards, using only the original two bodies.
-export function offsetFoot(f,leaf){
+export function offsetFoot(f,leaf,roundEdges=false){
+ const radius=roundEdges?Math.min(.65,f.width*.36):0;
  const {width,half}=f,{span,seat,x1,x2,footprint,circle}=f.feet[leaf];
  if(circle){
   // Follow the cylinder itself, even on thin-walled tubes. A chord
   // between the endpoints of a long landing could fill part of the bore.
-  const {origin:[,cy,cz],radius}=circle;
-  const onCircle=(z,delta=0)=>[cy+Math.sqrt((radius+delta)**2-(z-cz)**2),z];
-  let path=R.draw([width,-half]).lineTo([width,half]);
-  if(span>half)path=path.lineTo(onCircle(span,width));
-  path=path.lineTo(onCircle(span)).threePointsArcTo(onCircle(-span),onCircle(0));
-  if(span>half)path=path.lineTo(onCircle(-span,width));
+  const {origin:[,cy,cz],radius:bodyRadius}=circle;
+  const onCircle=(z,delta=0)=>[cy+Math.sqrt((bodyRadius+delta)**2-(z-cz)**2),z];
+  if(!radius){
+   let path=R.draw([width,-half]).lineTo([width,half]);
+   if(span>half)path=path.lineTo(onCircle(span,width));
+   path=path.lineTo(onCircle(span)).threePointsArcTo(onCircle(-span),onCircle(0));
+   if(span>half)path=path.lineTo(onCircle(-span,width));
+   return path.close().sketchOnPlane('YZ',x1).extrude(x2-x1);
+  }
+  const corner=span>half?Math.min(radius,(span-half)*.3):radius;
+  const path=R.draw([width,0]).lineTo([width,half]);
+  if(span>half)path.lineTo(onCircle(span,width));
+  if(corner)path.customCorner(corner);
+  path.lineTo(onCircle(span)).threePointsArcTo(onCircle(-span),onCircle(0));
+  if(span>half)path.lineTo(onCircle(-span,width));
+  else path.lineTo([width,-half]);
+  if(corner)path.customCorner(corner);
+  if(span>half)path.lineTo([width,-half]);
   return path.close().sketchOnPlane('YZ',x1).extrude(x2-x1);
  }
  if(footprint){
   let path=R.draw(footprint[0]);
-  for(const p of footprint.slice(1))path=path.lineTo(p);
+  for(const [i,p] of footprint.entries()){
+   if(!i)continue;
+   path=path.lineTo(p);
+   if(radius&&(i===3||i===4))path=path.customCorner(radius);
+  }
   return path.close().sketchOnPlane('YZ',x1).extrude(x2-x1);
  }
  const bevel=span-half;
  const side=width-Math.min(bevel*1.5,(width-seat)*.88);
  let path=R.draw([seat,-span]);
  if(bevel>0)path=path.lineTo([side,-span]);
- path=path.lineTo([width,-half]).lineTo([width,half]);
+ path=path.lineTo([width,-half]);
+ if(radius)path.customCorner(radius);
+ path=path.lineTo([width,half]);
+ if(radius)path.customCorner(radius);
  if(bevel>0)path=path.lineTo([side,span]);
  return path.lineTo([seat,span]).close().sketchOnPlane('YZ',x1).extrude(x2-x1);
 }

@@ -48,8 +48,12 @@ function sleeve(s,f,stop=f.stop){
   return [radius*Math.cos(angle),height+radius*Math.sin(angle)];
  });
  let path=R.draw(points[0]);
- for(const p of points.slice(1))path=path.lineTo(p);
- return path.close().sketchOnPlane('XY',start).extrude(stop-start);
+ const corner=s.roundEdges?Math.min(.6,.3*s.wall):0;
+ for(const p of points.slice(1)){
+  path.lineTo(p);
+  if(corner)path.customCorner(corner);
+ }
+ return (corner?path.closeWithCustomCorner(corner):path.close()).sketchOnPlane('XY',start).extrude(stop-start);
 }
 
 // Tangent arc into a 45 degree gusset. The slope away from the vertical
@@ -125,7 +129,14 @@ export function sidePair(local,s,f,hold,cylinder){
  const socket=[[0,start-.5],[flare+g,start-.5],[flare+g,seatEnd],[r+g,seatEnd+catchWidth]];
  const bore=hold(turned([...socket,...(link.mouth??mirror(socket))],height));
  const far=rail+land;
- const box=(x1,x2,y1,y2,z2)=>hold(R.makeBox([x1,y1,start],[x2,y2,z2]));
+ // Round only the exposed rail corners. The journal, seats, web landing
+ // and flat bed contact retain their full working dimensions.
+ const box=(x1,x2,y1,y2,z2)=>{
+  if(!s.roundEdges||y2<.1)return hold(R.makeBox([x1,y1,start],[x2,y2,z2]));
+  const rad=Math.min(.85,.42*(x2-x1),.42*(y2-y1)),edge=x2<0?x1:x2,inner=edge===x1?x2:x1;
+  return hold(R.draw([inner,y1]).lineTo([edge,y1]).lineTo([edge,y2]).customCorner(rad)
+   .lineTo([inner,y2]).close().sketchOnPlane('XY',start).extrude(z2-start));
+ };
  const place=shape=>f.reverse?hold(shape.clone().mirror('XY')):shape;
  const web=(i,x1,x2,top,z)=>{
   const tube=cylinder(local[i]);

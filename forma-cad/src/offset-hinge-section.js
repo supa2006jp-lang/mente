@@ -7,8 +7,10 @@ export const hingeDefaults={
  length:0,offset:0,position:0,azimuth:0,printPose:true,recess:true,
  bodyMode:'container',bodyWall:2,mount:'side',bedEnd:'nearest',extensionMode:'single',
  cover:false,...coverDefaults,
- retention:'standard',reinforce:false,latch:false,latchMode:'single',latchWidth:0,latchArmThickness:1.8
+ retention:'standard',reinforce:false,latch:false,latchMode:'single',latchWidth:0,latchArmThickness:1.8,
+ latchGrip:false,latchReinforce:false,roundEdges:false,lidGuide:false,guideClearance:.22
 };
+export const latchEngagements={shallow:1.46,standard:1.96,deep:2.46};
 export const retentionSteps={standard:.32,firm:.48,strong:.64};
 // Implicit dimensions stay unchanged for old projects. The workshop
 // writes explicit sizes without scaling the fit or container walls.
@@ -31,6 +33,13 @@ export function hingeDimensions(input){
   throw Error('爪の幅は 0（自動）または 6 mm 以上で指定してください');
  if(s.latch&&(!Number.isFinite(s.latchArmThickness)||s.latchArmThickness<1.2||s.latchArmThickness>2.4))
   throw Error('ロックの腕厚は 1.2～2.4 mm で指定してください');
+ for(const key of ['latchGrip','latchReinforce','roundEdges','lidGuide'])
+  if(typeof s[key]!=='boolean')throw Error('爪・位置決め・丸みの設定を確認してください');
+ if(s.latch&&s.latchEngagement!==undefined&&(!Number.isFinite(s.latchEngagement)||s.latchEngagement<.6||s.latchEngagement>3))
+  throw Error('爪の掛かりは 0.60～3.00 mm で指定してください');
+ if(s.lidGuide&&s.bodyMode!=='container')throw Error('ふたの位置決めには「入れ物」を選んでください');
+ if(s.lidGuide&&(!Number.isFinite(s.guideClearance)||s.guideClearance<.2||s.guideClearance>.5))
+  throw Error('位置決めの片側すき間は 0.20～0.50 mm で指定してください');
  if(!['side','flat'].includes(s.mount)||!['nearest','negative','positive'].includes(s.bedEnd))throw Error('ヒンジの延長方向と接地する端を選び直してください');
  if(!['single','symmetric'].includes(s.extensionMode))throw Error('ヒンジの延ばし方を選び直してください');
  if(!['container','keep'].includes(s.bodyMode))throw Error('本体の加工を選び直してください');

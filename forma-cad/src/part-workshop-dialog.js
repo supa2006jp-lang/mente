@@ -2,7 +2,7 @@ import {hingeCommandName} from './tool-catalog.js';
 import {motionRowColor,motionReportCsv} from './motion-report.js';
 import {crossedCollision} from './motion-sampling.js';
 import {featureEnabled} from './feature-switches.js';
-import {hingeDimensions,hingeDefaults,hingeSizes,retentionSteps} from './offset-hinge-section.js';
+import {hingeDimensions,hingeDefaults,hingeSizes,retentionSteps,latchEngagements} from './offset-hinge-section.js';
 import {snapLidFields,coverKey,coverDefaults} from './snap-lid-fields.js';
 import {sectionCap,sectionSegments} from './section-view.js';
 import {getPrintProfile} from './project-session.js';
@@ -152,6 +152,7 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
     </select></label>
    </div>
    <small data-role="hinge-mount-help"></small>
+   ${check('roundEdges','仕上げ　ヒンジの取付部と爪の角を丸める',true)}
    <div data-role="cover-row" class="hinge-pair">
     ${check('cover','被せ蓋（山と溝で固定）',false)}
     <button type="button" data-action="cover-view" hidden>はめ合い断面</button>
@@ -163,6 +164,14 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
     }).join('')}
    </div>
    <small data-role="cover-help" hidden>金色の本体の山を、青色のふたの内溝に掛けます。接触面が同じ輪郭の2部品を選んでください。爪も併用できます。<span data-role="cover-size"></span></small>
+   <div data-role="guide-row" class="hinge-pair">
+    ${check('lidGuide','ふたの位置決め（横ずれ防止）',false)}
+    <button type="button" data-action="guide-view" hidden>位置決め断面</button>
+   </div>
+   <div data-role="guide-options" hidden>
+    ${field('guideClearance','位置決めのすき間・片側 (mm)',s.guideClearance,.2,.5,.01)}
+    <small>閉じると外壁の突起が左右のガイドに入ります。<span data-role="guide-size"></span> 断面は閉じる 0° で確認できます。印刷時はサポートが必要な場合があります。</small>
+   </div>
    <div data-role="latch-row" class="hinge-pair">
     ${check('latch','爪でロック（ヒンジの反対側）',false)}
     <button type="button" data-action="latch-view" hidden>爪を拡大</button>
@@ -174,6 +183,13 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
     </select></label>
     ${field('latchWidth','爪の幅 (mm)　0＝自動',s.latchWidth,0,20000)}
     ${field('latchArmThickness','腕の厚み (mm)',s.latchArmThickness,1.2,2.4)}
+    <label>爪の掛かり<select data-role="latch-fit">
+     ${Object.entries(latchEngagements).map(([key,n])=>'<option value="'+key+'">'+({shallow:'浅め',standard:'標準',deep:'深め'})[key]+'　'+n+' mm</option>').join('')}
+     <option value="custom">数値指定</option>
+    </select></label>
+    ${field('latchEngagement','掛かり量 (mm)',latchEngagements.standard,.6,3,.01)}
+    ${check('latchGrip','指掛かり＋滑り止め',true)}
+    ${check('latchReinforce','爪の根元補強',true)}
    </div>
    <small data-role="latch-help" hidden><span data-role="latch-size"></span><span data-role="latch-release"></span>開閉表示は爪のたわみを含みません。爪と受けは外壁に直接取り付けます。印刷時は爪の下にサポートが必要な場合があります。</small>
    <details><summary>軸径・肉厚・取付位置</summary><div class="workshop-fields">
@@ -210,6 +226,7 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
   moving.quaternion.copy(rotation);
   moving.position.copy(point).applyQuaternion(rotation).negate().add(point);
   role('hinge-angle').textContent=angle+'°';
+  action('guide-view').disabled=angle!==0;
   slider.disabled=false;
  }
  function chooseHingeAngle(angle,{fit=false,typing=false}={}){
@@ -271,17 +288,22 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
   role('cover-options').hidden=role('cover-help').hidden=!cover;
   for(const key of Object.keys(coverDefaults))$(key).disabled=!cover;
   role('cover-size').textContent='';
+  role('guide-row').hidden=mode==='keep';
+  const guide=mode!=='keep'&&$('lidGuide').checked;
+  role('guide-options').hidden=$('guideClearance').disabled=!guide;
+  role('guide-size').textContent='';
   role('latch-row').hidden=mode==='keep';
   const lock=mode!=='keep'&&$('latch').checked,centred=lock&&$('latchMode').value==='symmetric';
   role('latch-options').hidden=role('latch-help').hidden=$('latchMode').disabled=!lock;
   $('latchWidth').parentElement.hidden=$('latchWidth').disabled=!centred;
-  $('latchArmThickness').disabled=!lock;
+  for(const key of ['latchArmThickness','latchEngagement','latchGrip','latchReinforce'])$(key).disabled=!lock;
+  role('latch-fit').value=Object.keys(latchEngagements).find(k=>latchEngagements[k]===$('latchEngagement').valueAsNumber)??'custom';
   role('latch-size').textContent='';
   const upgrade=centred&&editing?.analysis?.offsetHinge?.latch?.count===2;
   const oldBase=editing?.analysis?.offsetHinge?.latch;
   role('latch-release').textContent=(upgrade?'「変更を適用」で2つの爪を1つにまとめます。':'')+
    (oldBase&&!oldBase.mounting?'「変更を適用」で基準面まで延びる爪の土台を取り除きます。':'')+
-   (oldBase?.mounting==='wall'&&(oldBase.inward??.5)===.5?'「変更を適用」で爪の掛かりを1 mm深くします。':'')+
+   (oldBase?.mounting==='wall'&&editing?.spec.latchEngagement===undefined&&(oldBase.inward??.5)===.5&&Math.abs($('latchEngagement').valueAsNumber-oldBase.overlap-1)<.001?'「変更を適用」で爪の掛かりを1 mm深くします。':'')+
    (centred?'幅広の爪の中央を外に引いてふたを開けます。':'爪を外に引いてふたを開けます。');
   $('bodyWall').disabled=$('bodyWall').parentElement.hidden=mode==='keep'||cover;
   role('wall-help').textContent=mode==='keep'?'本体の中空加工を省きます。':'接触面を開け、閉じたときに1つの収納空間になるように外周に壁を残します。';
@@ -291,10 +313,19 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
   action('cover-view').hidden=!info.cover;
   role('cover-size').textContent=info.cover?` 差し込み部の肉厚 ${+info.cover.neckWall.toFixed(2)} mm、山の掛かり ${+info.cover.retention.toFixed(2)} mm。`+
    (info.foundation==='side'?' 接地側の差し込み部は45°で立ち上げます。':''):'';
+  action('guide-view').hidden=!info.guide;
+  if(info.guide){
+   const g=info.guide;
+   role('guide-size').textContent=' 閉じたときの設計上の遊びは片側 '+g.closedPlay.toFixed(2)+' mm。'+
+    (g.clearance>=info.axialClearance?'軸の遊びより小さい値にすると横ずれを抑えられます。':'');
+  }
   action('latch-view').hidden=!info.latch;
   const width=info.latch?.mode==='symmetric'?`爪の上端幅 ${+info.latch.width.toFixed(2)} mm。`:'';
   const spring=info.latch?.spring==='central'?'中央の腕で支えます。':'';
-  role('latch-size').textContent=info.latch?width+`爪の掛かり ${info.latch.overlap.toFixed(2)} mm・ふた側への突き出し ${info.latch.toothDepth.toFixed(2)} mm・背板厚 ${+info.latch.armThickness.toFixed(2)} mm。`+spring:'';
+  role('latch-size').textContent=info.latch?width+`爪の掛かり ${info.latch.overlap.toFixed(2)} mm・ふた側への突き出し ${info.latch.toothDepth.toFixed(2)} mm・背板厚 ${+info.latch.armThickness.toFixed(2)} mm。`+spring+
+   `解除の目安は外へ ${info.latch.release.toFixed(2)} mm。`+
+   (info.latch.gripLength?'指掛かり ＋2.4 mm。':'')+
+   (info.latch.rootRadius?'腕の根元 R'+info.latch.rootRadius+' mm。':''):'';
   panel.hidden=!report;
   if(!report)return;
   const names={negative:'横倒し −',positive:'横倒し ＋',flat:'平置き'};
@@ -329,12 +360,18 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
   };
  }
  function showHingeSection(info){
-  // All points of this plane stay on it as the moving part turns. The
-  // coloured caps follow their preview meshes without another CAD operation.
-  const axis=new THREE.Vector3(...info.axis),pivot=new THREE.Vector3(...(info.cover?.point??info.pivot));
+  // The axial cut follows the lid. For the guide, cut across the wall
+  // in the closed pose, accounting for a stored nonzero opening angle.
+  const detail=coverFocus?.guide;
+  const axis=new THREE.Vector3(...(detail?.normal??info.axis)),pivot=new THREE.Vector3(...(detail?.section??info.cover?.point??info.pivot));
   if(axis.dot(camera.getWorldDirection(new THREE.Vector3()))<0)axis.negate();
-  const plane=new THREE.Plane().setFromNormalAndCoplanarPoint(axis,pivot);
-  for(const mesh of group.children){
+  for(const [i,mesh] of group.children.entries()){
+   const plane=new THREE.Plane().setFromNormalAndCoplanarPoint(axis,pivot);
+   if(detail&&i===1&&info.printAngle){
+    const p=new THREE.Vector3(...info.pivot),q=new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(...info.axis),info.printAngle*Math.PI/180);
+    const m=new THREE.Matrix4().makeRotationFromQuaternion(q);
+    plane.applyMatrix4(m.setPosition(p.clone().sub(p.applyQuaternion(q))));
+   }
    mesh.material.clippingPlanes=[plane];
    // A pure section makes the narrow clearance visible even when the
    // opposite wall would project through the opening.
@@ -349,6 +386,7 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
   camera.position.copy(coverFocus.position);camera.quaternion.copy(coverFocus.quaternion);
   role('hinge-section').checked=coverFocus.section;
   action('cover-view').textContent='はめ合い断面';
+  action('guide-view').textContent='位置決め断面';
   coverFocus=null;
   if(cached&&group){
    render(cached.result);fitWorkshop();
@@ -358,7 +396,7 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
  function scheduleHinge(){
   leaveCoverDetail();
   syncHingeFields();
-  role('print-check').hidden=true;action('latch-view').hidden=action('cover-view').hidden=true;
+  role('print-check').hidden=true;action('guide-view').hidden=action('latch-view').hidden=action('cover-view').hidden=true;
   invalidate();action('fit').disabled=true;
   role('status').textContent='形状を更新します…';
   timer=setTimeout(preview,320);
@@ -401,7 +439,9 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
     for(const key of Object.keys(coverDefaults))delete spec[key];
     if(spec.bodyMode!=='keep'&&!$('bodyWall').validity.valid)throw Error('本体の壁厚は 0.1〜1000 mm で指定してください');
    }else delete spec.bodyWall;
-   if(!spec.latch){delete spec.latchMode;delete spec.latchArmThickness;}
+   if(spec.bodyMode==='keep')delete spec.lidGuide;
+   if(!spec.lidGuide)delete spec.guideClearance;
+   if(!spec.latch)for(const k of ['latchMode','latchArmThickness','latchEngagement','latchGrip','latchReinforce'])delete spec[k];
    if(spec.latchMode!=='symmetric')delete spec.latchWidth;
    if(!dialog.querySelector('form').checkValidity())throw Error('寸法欄に範囲内の数値を入力してください');
    spec.sides=Number(spec.sides);
@@ -519,12 +559,38 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
    hingeAngle=feature?.spec.openAngle??null;
    role('hinge-degrees').value=hingeAngle??0;
    if(!feature)setHingeSize('large');
+   else{
+    // Do not add material to an existing lock just by reopening its dialog.
+    if(feature.spec.roundEdges===undefined)$('roundEdges').checked=false;
+    if(feature.spec.latch){
+     for(const k of ['latchGrip','latchReinforce'])if(feature.spec[k]===undefined)$(k).checked=false;
+     const prior=feature.analysis?.offsetHinge?.latch;
+     if(feature.spec.latchEngagement===undefined&&prior?.inward===1.5)
+      $('latchEngagement').value=Math.min(3,Number(prior.overlap.toFixed(2)));
+    }
+   }
    if(feature&&feature.spec.bodyMode===undefined&&feature.spec.bodyWall===undefined)$('bodyMode').value='keep';
    if(feature&&feature.spec.reinforce===undefined)$('reinforce').checked=false;
    if(feature&&feature.spec.mount===undefined&&feature.analysis?.offsetHinge?.foundation!=='side')$('mount').value='flat';
    coverFocus=null;
+   action('guide-view').onclick=()=>{
+    if(coverFocus?.guide)return leaveCoverDetail();
+    leaveCoverDetail();
+    const h=cached?.result.analysis.offsetHinge;
+    if(!h?.guide)return;
+    coverFocus={guide:h.guide,position:camera.position.clone(),quaternion:camera.quaternion.clone(),section:role('hinge-section').checked};
+    action('guide-view').textContent='全体に戻る';
+    const point=new THREE.Vector3(...h.guide.section);
+    const dir=new THREE.Vector3(...h.guide.normal).addScaledVector(new THREE.Vector3(...h.axis),.001);
+    camera.position.copy(point).addScaledVector(dir,Math.max(100,camera.position.length()));camera.lookAt(point);
+    role('hinge-section').checked=true;
+    render(cached.result);
+    if((cached.spec.openAngle??null)!==hingeAngle)role('print-check').hidden=true;
+    fitWorkshop(new THREE.Box3().setFromCenterAndSize(point,new THREE.Vector3(12,12,12)));
+   };
    action('cover-view').onclick=()=>{
-    if(coverFocus)return leaveCoverDetail();
+    if(coverFocus&&!coverFocus.guide)return leaveCoverDetail();
+    leaveCoverDetail();
     const h=cached?.result.analysis.offsetHinge;
     if(!h?.cover)return;
     coverFocus={position:camera.position.clone(),quaternion:camera.quaternion.clone(),section:role('hinge-section').checked};
@@ -572,6 +638,10 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
   dialog.querySelector('form').onsubmit=e=>{e.preventDefault();commit();};dialog.oninput=e=>{
    if(kind==='offsetHinge'){
     if(e.target===role('hinge-size'))setHingeSize(e.target.value);
+    if(e.target===role('latch-fit')){
+     if(e.target.value==='custom'){$('latchEngagement').select();return;}
+     $('latchEngagement').value=latchEngagements[e.target.value];
+    }
     if(e.target===role('hinge-section')){
      if(coverFocus){coverFocus.section=e.target.checked;leaveCoverDetail();return;}
      if(cached){

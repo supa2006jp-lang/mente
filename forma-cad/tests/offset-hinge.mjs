@@ -547,6 +547,56 @@ for(const w of [1.2,2,2.5]){
   }
  }finally{probe.delete();bodies.forEach(o=>o.delete());result.items.forEach(o=>o.shape.delete());}
 }
+// Compare material and the actual stops, not just the dialog values.
+for(const value of [.59,3.01,NaN])assert.throws(()=>hingeDimensions({latch:true,latchEngagement:value}),/掛かり/);
+for(const value of [.19,.51,Infinity])assert.throws(()=>hingeDimensions({lidGuide:true,guideClearance:value}),/位置決め/);
+assert.throws(()=>hingeDimensions({bodyMode:'keep',lidGuide:true}),/入れ物/);
+for(const [make,mode,amount,extra] of [
+ [sample,'single',1.46,{bedEnd:'positive'}],
+ [tall,'symmetric',2.46,{extensionMode:'symmetric'}],
+ [disks,'symmetric',1.77,{profile:'polygon'}]
+]){
+ const [a,b]=make(),inputs=new Map([['a',a],['b',b]]);
+ const p={target:'a',other:'b',latch:true,latchMode:mode,latchEngagement:amount,...extra};
+ const own=[a,b],makeParts=spec=>{
+  const value=makeOffsetHinge(inputs,spec);
+  own.push(...value.items.map(o=>o.shape));return value;
+ };
+ try{
+  const plain=makeParts(p),grip=makeParts({...p,latchGrip:true}),reinforced=makeParts({...p,latchReinforce:true});
+  const volume=o=>R.measureVolume(o.items[0].shape);
+  assert.ok(volume(grip)>volume(plain)+8,'pull lip adds solid material');
+  assert.ok(volume(reinforced)>volume(plain)+.2,'root gusset adds material');
+  const finished=makeParts({...p,roundEdges:true});
+  assert.ok(volume(finished)<volume(plain)-.05,'outside corner rounded');
+  const built=makeParts({...p,latchGrip:true,latchReinforce:true,roundEdges:true,lidGuide:true});
+  const {info,items}=built,l=info.latch;
+  assert.equal(l.overlap,amount);assert.equal(l.rootRadius,1.4);assert.equal(l.gripLength,2.4);
+  assert.ok(Math.abs(l.toothDepth-amount-.45)<1e-6&&l.wallGap>.449);
+  assert.ok(Math.abs(info.capacity-plain.info.capacity)<1e-4);
+  assert.equal(info.guide.closedPlay,.22);assert.deepEqual(plain.info.pivot,info.pivot);
+  // At 0.25 mm of axial shift the 0.30 mm pivot is free but the
+  // guide must already stop the lid, on either side.
+  for(const distance of [-.25,-.19,.19,.25]){
+   const moved=items[1].shape.clone().translate(info.axis.map(v=>v*distance));
+   const cut=items[0].shape.intersect(moved);
+   try{assert.equal(R.measureVolume(cut)>.001,Math.abs(distance)>.22,'lateral stop '+distance);}
+   finally{cut.delete();moved.delete();}
+  }
+ }finally{own.forEach(o=>o.delete());}
+}
+for(const mount of ['side','flat']){
+ const [a,b]=sample(),inputs=new Map([['a',a],['b',b]]);
+ const {info,items}=makeOffsetHinge(inputs,{target:'a',other:'b',mount,printPose:false,lidGuide:true,roundEdges:true});
+ try{
+  for(const angle of [0,.5,1,1.5,2,3,4,5,10,45,90,180]){
+   const moved=items[1].shape.clone().rotate(angle,info.pivot,info.axis);
+   try{assert.ok(R.measureDistanceBetween(items[0].shape,moved)>.05,'guide binds at '+angle);}
+   finally{moved.delete();}
+  }
+ }finally{[a,b,...items.map(o=>o.shape)].forEach(o=>o.delete());}
+}
+console.log('hinge options geometry OK');
 const ca={...defaults,id:'a',kind:'extrusion',name:'left',depth:12,width:20,height:30,x:-10},cb={...ca,id:'b',name:'right',x:10};
 const baseSpec={type:'offsetHinge',id:'hinge',target:'a',other:'b'};
 {
@@ -559,6 +609,18 @@ const baseSpec={type:'offsetHinge',id:'hinge',target:'a',other:'b'};
  assert.equal(saved.analysis.offsetHinge.latch.flexThickness,1.9);
  assert.equal(saved.analysis.offsetHinge.axialClearance,.32);
  assert.equal(saved.analysis.offsetHinge.printAngle,90);
+ assert.deepEqual(saved.analysis.offsetHinge.latch,initial.analysis.offsetHinge.latch);
+}
+// A deliberately shallow user setting is not the legacy short tooth.
+{
+ const bodies=[{...ca,x:0,width:40,depth:16},{...cb,x:0,width:40,depth:7,z:16}];
+ const spec={...baseSpec,...wideLock,latchWidth:11,latchEngagement:.96,lidGuide:true,guideClearance:.21,latchGrip:true,latchReinforce:true,roundEdges:true};
+ const initial=runOperation(bodies,spec);
+ const history=[...bodies,{kind:'cadop',id:spec.id,name:'custom lock',spec,...initial}];
+ const saved=runOperation(history,{type:'replay',before:history,start:2,forceFull:true}).features.at(-1);
+ assert.equal(saved.spec.legacyShortTooth,undefined);
+ assert.equal(saved.analysis.offsetHinge.latch.overlap,.96);
+ assert.deepEqual(saved.analysis.offsetHinge.guide,initial.analysis.offsetHinge.guide);
  assert.deepEqual(saved.analysis.offsetHinge.latch,initial.analysis.offsetHinge.latch);
 }
 // Existing bed-based locks retain their original topology on replay. An

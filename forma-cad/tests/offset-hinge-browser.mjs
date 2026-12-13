@@ -249,9 +249,27 @@ try{
    assert.equal(await key('bodyWall').inputValue(),'2');
   }
   assert.ok(await key('latchMode').isHidden());
+  assert.ok(await key('roundEdges').isChecked());
+  assert.ok(await key('guideClearance').isHidden());
+  assert.ok(await key('latchEngagement').isHidden());
   await key('latch').check();
   assert.equal((await ready()).latch.count,1);
   assert.ok(await key('latchWidth').isHidden());
+  const fit=dialog.locator('[data-role=latch-fit]');
+  assert.equal(await fit.inputValue(),'standard');
+  assert.ok(await key('latchGrip').isChecked()&&await key('latchReinforce').isChecked());
+  if(name==='hex-case'){
+   await key('lidGuide').check();
+   const guided=await ready();assert.equal(guided.guide.closedPlay,.22);
+   await action('guide-view').click();assert.ok(await dialog.locator('[data-role=hinge-section]').isChecked());
+   await action('guide-view').click();
+   for(const [setting,value] of [['shallow',1.46],['deep',2.46]]){
+    await fit.selectOption(setting);assert.equal((await ready()).latch.overlap,value);
+   }
+   await fit.selectOption('custom');await key('latchEngagement').fill('1.72');
+   assert.equal((await ready()).latch.overlap,1.72);assert.equal(await fit.inputValue(),'custom');
+   await fit.selectOption('standard');await ready();
+  }
   assert.equal(await key('latchArmThickness').inputValue(),'1.8');
   assert.equal(await key('axialClearance').inputValue(),'0.3');
   if(name==='hex-case'){
@@ -264,6 +282,8 @@ try{
   }
   const locked=await ready();assert.ok(locked.latch.release>locked.latch.overlap);
   assert.equal(locked.latch.mounting,'wall');
+  assert.equal(locked.latch.rootRadius,1.4);assert.equal(locked.latch.gripLength,2.4);
+  assert.equal(locked.roundEdges,true);
   assert.equal(locked.latch.spring,name==='hex-case'?'central':'transverse');
   assert.match(await dialog.locator('[data-role=latch-help]').textContent(),/サポート/);
   assert.equal(locked.extensionMode,'single');
@@ -326,6 +346,9 @@ try{
   await load(updated);await page.locator('[data-history-feature="'+last.id+'"] .row-label').click();
   const restored=await ready();
   assert.equal(restored.latch.mounting,'wall');
+  assert.equal(!!restored.guide,name==='hex-case');
+  assert.equal(restored.latch.gripLength,2.4);assert.equal(restored.latch.rootRadius,1.4);
+  assert.equal(restored.latch.overlap,1.96);assert.equal(restored.roundEdges,true);
   assert.equal(restored.extensionMode,'symmetric');assert.equal(await key('retention').inputValue(),'strong');
   assert.equal(restored.latch.width,name==='hex-case'?20:3);
   assert.equal(restored.latch.flexThickness,name==='hex-case'?1.9:1.8);

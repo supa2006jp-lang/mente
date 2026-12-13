@@ -6,7 +6,7 @@ import {fuseSolids} from './solid-fuse.js';
 import {hingeDimensions} from './offset-hinge-section.js';
 import {flatFoundation,offsetFoot,flatKnuckle} from './offset-hinge-foot.js';
 import {sideFoundation,sidePair} from './offset-hinge-side.js';
-import {addHingeLatch} from './offset-hinge-latch.js';
+import {addHingeLatch,addLidGuide} from './offset-hinge-latch.js';
 import {checkContainerFit,hollowHingeBodies} from './offset-hinge-hollow.js';
 
 const vec=a=>new THREE.Vector3(...a);
@@ -197,8 +197,8 @@ function buildPair(a,b,s,pos,hold,flat){
  const {middle,length,height}=pos,axisX=flat?.axisX??0;
  const outer=[a],inner=[b];
  if(flat){
-  outer.push(hold(offsetFoot(flat,0)));
-  inner.push(hold(offsetFoot(flat,1)));
+  outer.push(hold(offsetFoot(flat,0,s.roundEdges)));
+  inner.push(hold(offsetFoot(flat,1,s.roundEdges)));
  }
  const boxes=[a,b].map(bounds);
  const leaf=(i,from,to)=>hold(flat?flatKnuckle(s,flat,i,from,to):knuckle(i?b:a,boxes[i],i?1:-1,from,to,s,pos));
@@ -259,6 +259,16 @@ export function makeOffsetHinge(bodies,p,onProgress){
    pair.forEach(checkSolid);
    if(R.measureDistanceBetween(...pair)<minGap-.002||volumeInside(...pair)>1e-6)throw Error(latch?'ロックのすき間を確保できません。取付方向を変更してください。':'横に延ばした取付部のすき間が不足しています。取付方向を変更してください。');
   }
+  let guide=null;
+  const closedGap=s.lidGuide?Math.min(minGap,s.guideClearance):minGap;
+  if(s.lidGuide){
+   onProgress?.({stage:'ふたの位置決め突起とガイドを作っています'});
+   const result=addLidGuide(pair,frame,localBoxes,pos,s,side?.reverse,flat?.axisX??0,latch,hold);
+   pair=result.shapes;guide=result.info;
+   pair.forEach(checkSolid);
+   if(R.measureDistanceBetween(...pair)<closedGap-.002||volumeInside(...pair)>1e-6)
+    throw Error('ふたの位置決めと周囲のすき間が不足します。爪の掛かりや取付方向を変更してください。');
+  }
   if(s.bodyMode!=='keep')onProgress?.({stage:'2部品を合わせた外形から、壁厚 '+s.bodyWall+' mm の収納部を作っています'});
   const {shapes,capacity,cover}=hollowHingeBodies(local,pair,s,pos,hold,checkSolid,side,flat?.axisX);
   const base=n.clone().multiplyScalar(offset+s.gap/2).addScaledVector(d,pos.top).addScaledVector(k,center);
@@ -294,10 +304,17 @@ export function makeOffsetHinge(bodies,p,onProgress){
    latch.points=latch.points.map(world);
    latch.outward=vec([0,-1,0]).applyQuaternion(turn).applyQuaternion(pose).toArray();
   }
+  if(guide){
+   const point=vec(guide.point),c=vec([axisX,pos.height,0]);
+   guide.section=point.clone().addScaledVector(vec([0,1,0]),.32).applyQuaternion(pose).add(base).toArray();
+   guide.normal=vec([0,-1,0]).applyQuaternion(pose).toArray();
+   if(guide.index)point.sub(c).applyAxisAngle(up,printAngle*Math.PI/180).add(c);
+   guide.point=point.applyQuaternion(pose).add(base).toArray();
+  }
   const parts=items.map(item=>item.shape);
   if(cover)cover.point=vec(cover.point).applyQuaternion(pose).add(base).toArray();
   const onBed=s.printPose&&parts.every(shape=>Math.abs(bounds(shape)[0][2])<=eps);
-  const poseGap=printAngle>0&&printAngle<180?R.measureDistanceBetween(...parts):printAngle===0&&cover?cover.separation:minGap;
+  const poseGap=printAngle>0&&printAngle<180?R.measureDistanceBetween(...parts):printAngle===0?(cover?.separation??closedGap):minGap;
   if(cover&&poseGap<eps)throw Error('この角度では被せ蓋の山と縁が干渉します。0°に戻すか、もう少し開いてください。');
   if(poseGap<eps)throw Error(latch?'この角度ではロック爪とふたが干渉します。0°に戻すか、もう少し開いてください。':'この角度では部品が接触します。ふたの角度を変更してください。');
   if(flat||side){
@@ -306,7 +323,7 @@ export function makeOffsetHinge(bodies,p,onProgress){
    if(R.measureDistanceBetween(parts[0],opened)<minGap-.002)throw Error('開いたときの根元のすき間が不足します。ヒンジの肉厚を調整してください。');
   }
   const info={axis:axis.toArray(),pivot:pivot.toArray(),buildDirection:lift.toArray(),aligned:lift.z>.99999&&(!s.printPose||onBed),
-   autoAngle,onBed,poseGap,minGap,axialClearance:s.legacyHingeFit?null:s.axial,
+   autoAngle,onBed,poseGap,minGap:closedGap,roundEdges:s.roundEdges,...(guide?{guide}:{}),axialClearance:s.legacyHingeFit?null:s.axial,
    foundation:side?'side':flat?'outline':legacy?'legacy':'upright',printAngle,axisShift:axisX,
    footWidth:side?.footWidth??flat?.width??0,footHeights:flat?.feet.map(f=>f.top)??[],rampAngle:45,
    extension:side?.extension??0,extensionMode:side?s.extensionMode:null,bedEnd:side?(side.reverse?'positive':'negative'):null,
