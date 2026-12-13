@@ -1,7 +1,11 @@
 /* Employee order report */
 #btn-part-orderers, .po-totals .po-open-buyers { color: #184d9f; border-color: #b6cffb; background: #f1f6ff; }
 #btn-part-orderers:hover, .po-totals .po-open-buyers:hover { background: #dfeaff; }
-.po-totals .po-open-buyers { margin-inline-start: auto; min-height: 2.5rem; padding: .48rem .8rem; font-size: .85rem; }
+.po-totals .po-open-buyers { margin-inline-start: auto; }
+.po-totals .po-open-buyers, .po-open-suppliers.secondary-btn { min-height: 2.5rem; padding: .48rem .8rem; font-size: .85rem; }
+.po-open-suppliers.secondary-btn { color: #0b615b; background: #eefaf7; border-color: #91ccc5; }
+.po-open-suppliers.secondary-btn:hover { background: #daf5ef; }
+#part-supplier-directory .po-open-suppliers { width: 100%; margin: .2rem 0 .45rem; }
 @container (min-width: 269px) and (max-width: 695px) {
     #part-workspace-header .pi-menu:has(#btn-part-orderers) { grid-template-columns: repeat(6, minmax(0, 1fr)); }
     #part-workspace-header .pi-menu:has(#btn-part-orderers) > * { grid-column: span 3; }
@@ -285,6 +289,13 @@ button.po-gap { cursor: pointer; }
 #part-supplier-directory :is(input[type="search"], label > select):focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
 #part-supplier-directory p { margin: .6rem 0; }
 #part-supplier-directory .part-contact-details dd { overflow-wrap: anywhere; }
+#part-supplier-directory .supplier-method { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: start; gap: .45rem; }
+#part-supplier-directory .supplier-method button {
+    padding: .25rem .48rem; margin: 0; border-radius: .42rem; border: 1px solid #cbd9e8;
+    min-height: 1.9rem; font-size: .75rem; color: #174f98; background: #f5f9ff; cursor: pointer;
+}
+#part-supplier-directory .supplier-method button:hover { background: #e2efff; }
+#part-supplier-directory .supplier-method span { padding-block: .23rem; }
 #part-supplier-directory {
     --supplier-pad: clamp(.7rem, 2vw, 1.25rem);
     width: min(40rem, calc(100% - 1.25rem)); max-width: calc(100% - 1rem); max-height: 90dvh;

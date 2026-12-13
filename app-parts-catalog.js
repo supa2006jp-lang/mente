@@ -609,15 +609,23 @@
         });
     };
 
-    function showContact(parent, contact) {
+    function showContact(parent, contact, copyField) {
         parent.replaceChildren();
         if (!contact) return;
         const details = node('dl', parent);
         details.className = 'part-contact-details';
-        for (const [key, label] of Object.entries(contactLabels)) {
-            if (!contact[key]) continue;
+        for (const [key, label] of Object.entries(copyField ? directoryLabels : contactLabels)) {
+            if (!clean(contact[key])) continue;
             node('dt', details, label);
-            node('dd', details, contact[key]);
+            const value = node('dd', details);
+            if (copyField && ['phone', 'mobile', 'email', 'fax'].includes(key)) {
+                value.className = 'supplier-method';
+                node('span', value, contact[key]);
+                const copy = node('button', value, 'コピー');
+                copy.type = 'button';
+                copy.setAttribute('aria-label', label + 'をコピー');
+                copy.onclick = () => copyField(contact, key);
+            } else value.textContent = contact[key];
         }
     }
 
@@ -994,12 +1002,21 @@
         return row => parts.get(String(row.id)) || [];
     }
 
-    function companyOrderIndex(contacts) {
-        const orders = store.activeData.partOrders || [];
+    // Use the same company resolution for the contact detail and the company report.
+    // Do not multiply orders by the number of contacts at a company.
+    function companyOrderIndex(contacts, orders = store.activeData.partOrders || []) {
         const aliases = contacts.flatMap(formerContacts);
         const { resolve, byId } = supplierIndex(contacts, [...orders.map(o => o.supplier), ...aliases.map(a => a.name)]);
         const byCompany = new Map(), former = new Map();
-        const active = new Set(contacts.map(row => resolve(row.name)));
+        const active = new Map(), labels = new Map(), uncertain = new Set(), keys = new Map();
+        for (const contact of contacts) {
+            const key = resolve(contact.name);
+            if (key && !active.has(key)) active.set(key, clean(contact.name));
+        }
+        for (const order of orders) {
+            const key = resolve(order.supplier);
+            if (key && (!labels.has(key) || companyKey(order.supplier) === key)) labels.set(key, clean(order.supplier));
+        }
         for (const alias of aliases) {
             const key = resolve(alias.name);
             if (!former.has(key)) former.set(key, []);
@@ -1012,19 +1029,52 @@
             const linked = contact && (!original || original === resolve(contact.name)
                 || former.get(original)?.some(alias => alias.row === contact));
             let key = linked ? resolve(contact.name) : original;
-            if (!key || resolve.ambiguous(key)) continue;
             if (!linked && !clean(order.supplierContactId) && !active.has(key) && former.has(key)) {
                 const possible = former.get(key).filter(({ identity: [kind, value] }) => !order.contact
                     || (kind === '担当' && normalized(order.contact) === value));
                 const successors = new Set(possible.map(a => resolve(a.row.name)));
-                if (successors.size !== 1) continue;
-                key = [...successors][0];
-                if (!key || resolve.ambiguous(key)) continue;
+                const successor = successors.size === 1 && [...successors][0];
+                if (successor && !resolve.ambiguous(key) && !resolve.ambiguous(successor)) key = successor;
+                else uncertain.add(key);
             }
+            keys.set(order, key);
+            if (!key || resolve.ambiguous(key) || uncertain.has(key)) continue;
             if (!byCompany.has(key)) byCompany.set(key, []);
             byCompany.get(key).push(order);
         }
-        return row => byCompany.get(resolve(row.name)) || [];
+        return {
+            ordersOf: row => byCompany.get(resolve(row.name)) || [],
+            groupOf: order => {
+                const key = keys.get(order);
+                if (!key) return { key: '', label: '仕入先未設定', note: '' };
+                const check = resolve.ambiguous(key) || uncertain.has(key);
+                return { key, label: active.get(key) || labels.get(key) || clean(order.supplier),
+                    note: check ? '要確認' : active.has(key) ? '' : '業者一覧外' };
+            }
+        };
+    }
+
+    P.getPartOrderCompanies = function (orders) {
+        const { groupOf } = companyOrderIndex(store.activeData.partSuppliers || [], orders);
+        return orders.map(groupOf);
+    };
+
+    function supplierScopes(ordersOf) {
+        const orderStats = new Map();
+        const hasOrders = (row, key) => {
+            const orders = ordersOf(row);
+            if (!orders.length) return false;
+            if (!orderStats.has(orders)) {
+                const stats = orders.map(o => MaintenanceStore.partOrderStatus(o));
+                orderStats.set(orders, { pending: stats.some(s => s.remaining > 0), late: stats.some(s => s.overdue) });
+            }
+            return orderStats.get(orders)[key];
+        };
+        return {
+            all: ['すべて', () => true], current: ['現担当', row => isCurrent(row.current)],
+            pending: ['未入荷あり', row => hasOrders(row, 'pending')], late: ['納期超過', row => hasOrders(row, 'late')],
+            missing: ['連絡手段未登録', row => !hasContactMethod(row)]
+        };
     }
 
     P.openPartSupplierDirectory = function ({ selectedId, query = '', scope = 'all', orderState = {} } = {}) {
@@ -1083,13 +1133,24 @@
                 status.textContent = '部署が変わりました。業者一覧を開き直してください。';
                 return;
             }
-            const contacts = (store.activeData.partSuppliers || []).map(row => ({ ...row }));
+            const contacts = structuredClone(store.activeData.partSuppliers || []);
             let selected;
             const actions = node('div');
             actions.className = 'part-supplier-actions';
+            const report = action(content, '仕入先別注文', () => {
+                if (departmentId !== store.data.currentDepartmentId) return showList();
+                this.openPartOrderers({
+                    bySupplier: true,
+                    onChange: () => {
+                        if (dialog.open) showList(selected?.id, '注文の変更を反映しました。');
+                    }
+                });
+            });
+            report.classList.add('po-open-suppliers');
+            report.title = '全仕入先の注文件数と明細を表示';
             if (contacts.length) {
                 const directory = supplierIndex(contacts);
-                const partsOf = supplierPartsIndex(directory), ordersOf = companyOrderIndex(contacts);
+                const partsOf = supplierPartsIndex(directory), { ordersOf } = companyOrderIndex(contacts);
                 const list = node('div', content);
                 list.className = 'supplier-directory-list';
                 const left = node('div', list);
@@ -1099,21 +1160,7 @@
                 filters.className = 'supplier-filters';
                 filters.setAttribute('role', 'group');
                 filters.setAttribute('aria-label', '連絡先の絞り込み');
-                const orderStats = new Map();
-                const hasOrders = (row, key) => {
-                    const orders = ordersOf(row);
-                    if (!orders.length) return false;
-                    if (!orderStats.has(orders)) {
-                        const stats = orders.map(o => MaintenanceStore.partOrderStatus(o));
-                        orderStats.set(orders, { pending: stats.some(s => s.remaining > 0), late: stats.some(s => s.overdue) });
-                    }
-                    return orderStats.get(orders)[key];
-                };
-                const scopes = {
-                    all: ['すべて', () => true], current: ['現担当', row => isCurrent(row.current)],
-                    pending: ['未入荷あり', row => hasOrders(row, 'pending')], late: ['納期超過', row => hasOrders(row, 'late')],
-                    missing: ['連絡手段未登録', row => !hasContactMethod(row)]
-                };
+                const scopes = supplierScopes(ordersOf);
                 if (!Object.hasOwn(scopes, scope)) scope = 'all';
                 const preferred = contacts.find(row => String(row.id) === String(preferredId));
                 if (message && preferred) {
@@ -1144,27 +1191,40 @@
                     }
                     return true;
                 };
-                const copy = action(actions, '連絡先をコピー', async () => {
-                    if (!selected || !current()) return;
-                    const text = Object.entries(directoryLabels).filter(([key]) => clean(selected[key]))
-                        .map(([key, label]) => label + '：' + clean(selected[key])).join('\n');
-                    const row = selected;
+                const copyContact = async (row, field) => {
+                    if (!row || row !== selected || !current()) return;
+                    const label = field ? directoryLabels[field] : '連絡先';
+                    const text = field ? clean(row[field]) : Object.entries(directoryLabels)
+                        .filter(([key]) => clean(row[key])).map(([key, title]) => title + '：' + clean(row[key])).join('\n');
                     try {
                         await navigator.clipboard.writeText(text);
                         if (selected === row && manual.isConnected) {
                             manual.replaceChildren();
-                            status.textContent = '連絡先をコピーしました。';
+                            status.textContent = label + 'をコピーしました。';
                         }
                     } catch {
                         if (row !== selected || !manual.isConnected) return;
                         manual.replaceChildren();
-                        const field = node('textarea', node('label', manual, '自動コピーできませんでした。選択した連絡先をコピーしてください。'));
+                        const field = node('textarea', node('label', manual, '自動コピーできませんでした。選択した' + label + 'をコピーしてください。'));
                         field.value = text; field.rows = 4; field.readOnly = true;
                         field.focus(); field.select();
                     }
-                });
+                };
+                const copy = action(actions, '連絡先をコピー', () => copyContact(selected));
                 const download = action(actions, 'Excel出力', async () => {
                     if (exporting || !sorted.length || !current()) return;
+                    // A receipt, date change or new part assignment can invalidate a filtered
+                    // contact list even when none of the contact records themselves changed.
+                    if (query.trim() || scope === 'pending' || scope === 'late') {
+                        const linkedNow = supplierPartsIndex(supplierIndex(contacts));
+                        const check = supplierScopes(companyOrderIndex(contacts).ordersOf)[scope][1];
+                        const latest = contacts.filter(row => check(row) && contactMatches(row, query, linkedNow(row)));
+                        const visible = new Set(sorted);
+                        if (latest.length !== sorted.length || latest.some(row => !visible.has(row))) {
+                            showList(null, '部品または注文が変わりました。最新の検索結果を確認してから再度出力してください。');
+                            return;
+                        }
+                    }
                     exporting = download.disabled = true;
                     try {
                         const rows = sorted.map(c => directoryFields.map(key => clean(c[key])));
@@ -1182,7 +1242,7 @@
                 select.onchange = () => {
                     selected = sorted[select.selectedIndex];
                     edit.disabled = copy.disabled = !selected;
-                    showContact(details, selected);
+                    showContact(details, selected, copyContact);
                     manual.replaceChildren();
                     linked.replaceChildren();
                     if (!selected) return;
@@ -1192,7 +1252,11 @@
                     } else if (!hasContactMethod(selected)) {
                         node('p', details, '電話・携帯・メール・FAXが未登録です。').className = 'po-danger';
                     }
-                    if (orderState.id !== id) orderState = { id, tab: scope === 'late' ? 2 : scope === 'pending' ? 1 : undefined };
+                    if (orderState.id !== id) {
+                        const prior = directory.byId.get(String(orderState.id ?? ''));
+                        orderState = prior && ordersOf(prior) === ordersOf(selected)
+                            ? { ...orderState, id } : { id, tab: scope === 'late' ? 2 : scope === 'pending' ? 1 : undefined };
+                    }
                     const saved = message => {
                         if (this.currentView === 'analysis') this.renderAnalysis();
                         if (this.currentView === 'dashboard') this.renderDashboard();
@@ -1243,7 +1307,8 @@
                 for (const key of Object.keys(scopes)) {
                     const tab = action(filters, '', () => {
                         scope = key;
-                        orderState = { tab: key === 'late' ? 2 : key === 'pending' ? 1 : undefined, id: selected?.id };
+                        orderState = { tab: key === 'late' ? 2 : key === 'pending' ? 1 : undefined,
+                            id: selected?.id, query: orderState.query };
                         filter(selected?.id);
                     });
                     tab.dataset.scope = key;
