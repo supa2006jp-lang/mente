@@ -10,7 +10,7 @@ export function snapLidFilletSettings(p,info,face){
  const box=face.boundingBox;let width;try{const [a,b]=box.bounds;width=Math.min(b[0]-a[0],b[1]-a[1]);}finally{box.delete();}
  const innerRadius=p.filletInside?Math.min(p.innerFilletRadius,Math.max(0,(width-2*p.bodyWall)/4)):0;
  const innerEndRadius=p.filletInside?Math.min(innerRadius,info.bodyHeight-p.floor):0;
- const outerRadius=p.filletOutside?Math.min(p.outerFilletRadius,p.floor-1.2,loss>1e-9?(p.lidWall-p.ridge-1.2)/loss:Infinity,width/4):0;
+ const outerRadius=p.filletOutside?Math.min(p.outerFilletRadius,p.floor-1.2,loss>1e-9?(p.lidWall-(p.grooveDepth??p.ridge)-1.2)/loss:Infinity,width/4):0;
  if(p.filletInside&&innerRadius<.05)throw Error('本体内面のフィレットを収める空間がありません。壁厚を小さくしてください');
  if(p.filletOutside&&outerRadius<.05)throw Error('外側を丸める余裕がありません。底・天井の厚さや蓋壁厚を増やしてください');
  return {innerRadius,innerEndRadius:innerEndRadius>=.05?innerEndRadius:0,outerRadius,requestedInnerRadius:p.filletInside?p.innerFilletRadius:0,requestedOuterRadius:p.filletOutside?p.outerFilletRadius:0,innerEdges:0,outerEdges:0};

@@ -1,5 +1,6 @@
+import {ridgeOptions} from './snap-lid-ridge.js';
 export const snapLidPresetKey='forma-cad-snap-lid-presets-v1';
-const numbers={bodyWall:[1.2,1000],lidWall:[1.2,1000],floor:[1.2,1000],insertion:[2,1000],clearance:[.05,1],ridge:[.05,1],dividerThickness:[1.2,1000],innerFilletRadius:[.05,1000],outerFilletRadius:[.05,1000],openingWidth:[.05,1000],openingHeight:[.05,1000],openingDepth:[.05,1000]};
+const numbers={bodyWall:[1.2,1000],lidWall:[1.2,1000],floor:[1.2,1000],insertion:[2,1000],clearance:[.05,1],ridge:[.05,1000],dividerThickness:[1.2,1000],innerFilletRadius:[.05,1000],outerFilletRadius:[.05,1000],openingWidth:[.05,1000],openingHeight:[.05,1000],openingDepth:[.05,1000]};
 const flags=['divider','filletInside','filletOutside','openingGroove'];
 const enums={dividerDirection:['short','long'],openingMode:['both','single','selected'],pose:['print','assembled']};
 export const snapLidPresetFields=[...Object.keys(numbers),...flags,...Object.keys(enums),'dividerCompartments','dividerOffsets','openingSide'];
@@ -8,6 +9,12 @@ export function validateSnapLidPreset(values){
  for(const [key,[min,max]]of Object.entries(numbers)){const v=values?.[key];if(typeof v!=='number'||!Number.isFinite(v)||v<min||v>max)throw Error('寸法が範囲外です：'+key);out[key]=v;}
  for(const key of flags){if(typeof values?.[key]!=='boolean')throw Error('チェック設定が不正です');out[key]=values[key];}
  for(const [key,options]of Object.entries(enums)){if(!options.includes(values?.[key]))throw Error('選択設定が不正です');out[key]=values[key];}
+ for(const key of ridgeOptions){
+  if(values[key]===undefined)continue;
+  if(!Number.isFinite(values[key])||values[key]<.05||values[key]>1000)throw Error('山の根元幅と蓋の溝寸法を確認してください。');
+  out[key]=values[key];
+ }
+ if((out.grooveDepth===undefined)!==(out.grooveWidth===undefined))throw Error('固定する溝の深さと幅を確認してください。');
  const count=values?.dividerCompartments;if(!Number.isInteger(count)||count<2||count>4)throw Error('収納部分は2〜4分割で指定してください');out.dividerCompartments=count;
  const offsets=values?.dividerOffsets;if(!Array.isArray(offsets)||offsets.length!==count-1||!offsets.every(v=>typeof v==='number'&&Number.isFinite(v)&&Math.abs(v)<=1000))throw Error('仕切りの位置が不正です');out.dividerOffsets=[...offsets];
  if(![0,1].includes(values?.openingSide))throw Error('爪掛けの位置が不正です');out.openingSide=values.openingSide;

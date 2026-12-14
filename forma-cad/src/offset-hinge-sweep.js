@@ -11,7 +11,7 @@ export function hingeLimits(s,pos,side,boxes,axisX,latch,cover){
   length:side.detent.band+side.stations[0].catchWidth+.05,radius:side.detent.radius+.05};
  // Retain the front section of the snap bead. Only its actual width
  // counts as a snap contact, not the straight wall of the collar.
- if(cover)limits.bead={peak:s.gap/2+cover.insertion/2,half:cover.ridge+.15,
+ if(cover)limits.bead={peak:s.gap/2+cover.insertion/2,half:cover.ridgeFit?cover.ridgeFit.width/2:cover.ridge+.15,
   keepTo:front*.75};
  return limits;
 }
@@ -124,7 +124,8 @@ export function inspectHinge(result,limits,s,onProgress,cutBacks){
  const initial=scanHinge(shapes,limits,s.autoRelief?record:null);
  if(!initial.rigid.length||!s.autoRelief)return initial;
  onProgress?.({stage:'回転軌跡に合わせて逃げを作り、開閉を再検査しています'});
- const attempts=cover?[...new Set([Math.min(cover.ridge,cover.retention+.08),cover.ridge])]:[null];
+ const maxDepth=cover?.ridgeFit?.grooveDepth??cover?.ridge;
+ const attempts=cover?[...new Set([Math.min(maxDepth,cover.retention+.08),maxDepth])]:[null];
  for(const pass of attempts){
   try{
    const trial=cover?relieve(tracks[1],pass,limits.bead.keepTo):cutBacks(tracks);

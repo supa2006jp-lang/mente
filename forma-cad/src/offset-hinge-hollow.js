@@ -107,7 +107,7 @@ function coveredHingeBodies(local,pair,s,pos,side,axisX,hold,checkSolid){
   if(!(removed>tol))throw Error('蓋の内側に削れる部分がありません。');
   return {shapes:[body,result],removed,depth,surface:'ふたの内側'};
  };
- return {shapes,capacity,relieve,cover:{...p,neckWall:t.neckWall,retention:p.ridge-p.clearance,separation,point}};
+ return {shapes,capacity,relieve,cover:{...p,ridgeFit:t.fit,neckWall:t.neckWall,retention:t.fit.retention,separation,point}};
 }
 
 // First reverse the print clearance. A single inward offset of the union

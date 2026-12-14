@@ -5,6 +5,7 @@ import {featureEnabled} from './feature-switches.js';
 import {showSwingReport,swingOverlay} from './offset-hinge-sweep-view.js';
 import {hingeSupportView} from './offset-hinge-support-view.js';
 import {hingeDimensions,hingeDefaults,hingeSizes,retentionSteps,latchEngagements,detentSteps} from './offset-hinge-section.js';
+import {ridgeEditor} from './snap-lid-ridge-ui.js';
 import {snapLidFields,coverKey,coverDefaults} from './snap-lid-fields.js';
 import {sectionCap,sectionSegments} from './section-view.js';
 import {getPrintProfile} from './project-session.js';
@@ -57,7 +58,7 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
  }
  const $=key=>dialog.querySelector(`[data-key="${key}"]`),action=key=>dialog.querySelector(`[data-action="${key}"]`),role=key=>dialog.querySelector(`[data-role="${key}"]`);
  let supports=null,swingMarks=null;
- let fitFirstRatchet=false,hingePoseKey='',hingeAngle=null,coverFocus=null;
+ let fitFirstRatchet=false,hingePoseKey='',hingeAngle=null,coverFocus=null,coverRidgeEditor;
  function syncRatchet(){
   const oneWay=$('mode').value==='ratchet';
   const inside=$('pawlSide').value==='inside',print=$('layout').value==='print';
@@ -228,7 +229,7 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
    <div data-role="cover-options" class="workshop-fields" hidden>
     ${Object.entries(snapLidFields).map(([key,[label,value]])=>{
      const small=key==='ridge'||key==='clearance';
-     return field(coverKey(key),label,value,small ? .05 : key==='insertion'?2:1.2,small?1:1000,.05);
+     return field(coverKey(key),label,value,small ? .05 : key==='insertion'?2:1.2,key==='clearance'?1:1000,.05);
     }).join('')}
    </div>
    <small data-role="cover-help" hidden>金色の本体の山を、青色のふたの内溝に掛けます。接触面が同じ輪郭の2部品を選んでください。爪も併用できます。<span data-role="cover-size"></span></small>
@@ -430,6 +431,7 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
   role('cover-row').hidden=mode==='keep';
   role('cover-options').hidden=role('cover-help').hidden=!cover;
   for(const key of Object.keys(coverDefaults))$(key).disabled=!cover;
+  coverRidgeEditor.sync();
   role('cover-size').textContent='';
   role('guide-row').hidden=mode==='keep';
   const guide=mode!=='keep'&&$('lidGuide').checked;
@@ -528,7 +530,7 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
   }
   if(info.hingeCount>1)role('hinge-spacing').textContent=info.hingeCount+' 個を中心間隔 '+Number(info.hingePitch.toFixed(2))+' mm で等間隔に配置。'+(info.foundation==='side'?'共通の軸でつなぎます。':'');
   action('cover-view').hidden=!info.cover;
-  role('cover-size').textContent=info.cover?` 差し込み部の肉厚 ${+info.cover.neckWall.toFixed(2)} mm、山の掛かり ${+info.cover.retention.toFixed(2)} mm。`+
+  role('cover-size').textContent=info.cover?` 差し込み部の肉厚 ${+info.cover.neckWall.toFixed(2)} mm。`+
    (info.foundation==='side'?' 接地側の差し込み部は45°で立ち上げます。':''):'';
   action('guide-view').hidden=!info.guide;
   if(info.guide){
@@ -688,7 +690,7 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
     delete spec.cover;
     for(const key of Object.keys(coverDefaults))delete spec[key];
     if(spec.bodyMode!=='keep'&&!$('bodyWall').validity.valid)throw Error('本体の壁厚は 0.1〜1000 mm で指定してください');
-   }else delete spec.bodyWall;
+   }else{delete spec.bodyWall;Object.assign(spec,coverRidgeEditor.read());}
    if(spec.bodyMode==='keep')delete spec.lidGuide;
    if(!spec.lidGuide)delete spec.guideClearance;
    if(!spec.latch)for(const k of ['latchMode','latchArmThickness','latchEngagement','latchGrip','latchReinforce'])delete spec[k];
@@ -810,6 +812,8 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
   }
   if(feature){for(const [key,value]of Object.entries(feature.spec)){const input=$(key);if(!input)continue;if(input.type==='checkbox')input.checked=value;else input.value=value;}if(kind==='storageTray')feature.spec.targets.forEach((id,i)=>{const input=dialog.querySelector('[data-label-body="'+CSS.escape(id)+'"]');if(input)input.value=feature.spec.labelTexts?.[i]||'';});if(kind==='motionSetup'){pickedAxis=feature.spec.axisVector;$('axis').add(new Option('保存した軸','picked'));$('axis').value='picked';['X','Y','Z'].forEach((a,i)=>$('pivot'+a).value=feature.spec.pivot[i]);}}
   if(kind==='offsetHinge'){
+   coverRidgeEditor=ridgeEditor($('coverRidge'),$('coverClearance'),true);
+   coverRidgeEditor.write(feature?.spec);
    supports=hingeSupportView(role('hinge-support'),role('support-report'));
    hingeAngle=feature?.spec.openAngle??null;
    role('hinge-degrees').value=hingeAngle??0;

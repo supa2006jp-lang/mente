@@ -1,0 +1,135 @@
+import assert from 'node:assert/strict';
+import {readFile,mkdir} from 'node:fs/promises';
+import http from 'node:http';
+import path from 'node:path';
+import {chromium} from 'playwright';
+import {decodeProjectDocument} from '../src/project-codec.js';
+import {defaults} from '../src/geometry.js';
+
+const root=path.resolve('dist'),remote=process.argv[2],out='.sites-runtime/ridge-fit/browser'+(remote?'-pages':'');
+await mkdir(out,{recursive:true});
+const types={'.html':'text/html;charset=utf-8','.js':'text/javascript','.css':'text/css','.json':'application/json','.wasm':'application/wasm'};
+const server=http.createServer(async(req,res)=>{
+ try{
+  const pathname=decodeURIComponent(new URL(req.url,'http://localhost').pathname);
+  const file=path.resolve(root,'.'+(pathname==='/'?'/index.html':pathname));
+  if(!file.startsWith(root+path.sep))throw Error();
+  const bytes=await readFile(file);
+  res.writeHead(200,{'Content-Type':types[path.extname(file)]||'application/octet-stream'});res.end(bytes);
+ }catch{res.writeHead(404);res.end();}
+});
+if(!remote)await new Promise(ok=>server.listen(0,'127.0.0.1',ok));
+const url=remote||'http://127.0.0.1:'+server.address().port+'/';
+const browser=await chromium.launch({channel:'msedge',headless:true,args:['--use-angle=swiftshader','--enable-unsafe-swiftshader']});
+const page=await browser.newPage({viewport:{width:1500,height:1000},acceptDownloads:true});
+const errors=[],dialog=page.locator('#part-workshop-dialog'),key=k=>dialog.locator('[data-key="'+k+'"]'),action=k=>dialog.locator('[data-action="'+k+'"]');
+page.on('pageerror',e=>errors.push(e.message));page.on('dialog',d=>d.accept(d.defaultValue()));
+page.setDefaultTimeout(100000);
+async function ready(){
+ await page.waitForFunction(()=>!!document.querySelector('#canvas-host').dataset.workshopPreview||!!document.querySelector('#part-workshop-dialog [data-role=error]').textContent);
+ assert.equal(await dialog.locator('[data-role=error]').textContent(),'');
+ assert.ok(await action('apply').isEnabled());
+ return JSON.parse(await page.locator('#canvas-host').getAttribute('data-workshop-preview'));
+}
+async function download(click){
+ const [file]=await Promise.all([page.waitForEvent('download'),click()]);
+ return readFile(await file.path());
+}
+async function save(){
+ const bytes=await download(()=>page.locator('#save').click());
+ return (await decodeProjectDocument(bytes.toString())).document;
+}
+async function load(project){
+ await page.locator('#file').setInputFiles({name:'hinge.forma.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(project))});
+ await page.locator('#project-preview-open').click();
+ await page.waitForFunction(()=>!document.getElementById('project-load-preview').open);
+ await page.locator('#fit').click();
+}
+async function closeBy(name){await action(name).click();await dialog.waitFor({state:'hidden'});}
+try{
+ await page.addInitScript(()=>{delete window.showSaveFilePicker;});
+ if(remote)await page.route('https://**',route=>['GET','HEAD'].includes(route.request().method())&&new URL(route.request().url()).origin===new URL(url).origin?route.continue():route.abort());
+ await page.goto(url);await page.locator('#canvas-host canvas').waitFor();
+ const a={...defaults,kind:'extrusion',id:'body',name:'本体',width:80,height:50,depth:30};
+ const project={format:'forma-cad',version:1,features:[a,{...a,id:'lid',name:'蓋',z:30,depth:12}]};
+ const field=k=>page.locator('#snap-lid-'+k);
+ async function snapReady(){
+  await page.waitForFunction(()=>!document.getElementById('snap-lid-apply').disabled);
+  assert.match(await field('info').textContent(),/干渉なし/);
+ }
+ const close=(v,x)=>assert.ok(Math.abs(v-x)<1e-6,v+' != '+x);
+ await load(project);
+ await page.locator('[data-task-mode=all]').click();
+ await field('tool').click();
+ await snapReady();
+ assert.equal(await field('ridge').inputValue(),'0.4');
+ assert.match(await field('ridgeWidth').getAttribute('placeholder'),/1.10/);
+ await field('lockGroove').check();
+ await field('ridge').fill('0.50');
+ await field('ridgeWidth').fill('1.40');
+ await snapReady();
+ await field('section').click();
+ const panel=field('section-panel');
+ await panel.waitFor({state:'visible'});
+ assert.match(await panel.textContent(),/根元幅 1.40 mm/);
+ assert.match(await panel.textContent(),/山先のすき間 0.15 mm/);
+ assert.match(await panel.textContent(),/0.40 \/ 1.60 mm/);
+ console.log('Snap section',await panel.locator('svg title').textContent());
+ await field('ridge').evaluate(el=>el.scrollIntoView({block:'center'}));
+ await page.screenshot({path:out+'/fit.png'});
+ await panel.screenshot({path:out+'/section.png'});
+ await panel.locator('.snap-section-close').click();
+ if(!remote){
+  await field('preset-name').fill('PETG A1 mini');
+  await field('preset-save').click();
+  assert.match(await field('preset-status').textContent(),/保存しました/);
+  await field('ridge').fill('0.65');
+  await page.waitForFunction(()=>document.getElementById('snap-lid-error').textContent.includes('溝の底'));
+  assert.ok(await field('apply').isDisabled());
+  await field('ridge').fill('0.50');
+  await field('ridgeWidth').fill('3.30');
+  await page.waitForFunction(()=>document.getElementById('snap-lid-error').textContent.includes('斜面'));
+  assert.ok(await field('apply').isDisabled());
+  await field('lockGroove').uncheck();
+  await field('ridgeWidth').fill('');
+  await snapReady();
+  assert.match(await field('ridgeWidth').getAttribute('placeholder'),/1.30/);
+  await field('preset-apply').click();await snapReady();
+  assert.equal(await field('ridgeWidth').inputValue(),'1.4');
+  assert.ok(await field('lockGroove').isChecked());
+  console.log('Preset, height, width and collision messages OK');
+ }
+ await field('apply').click();await field('dialog').waitFor({state:'hidden'});
+ const saved=await save(),feature=saved.features.at(-1);
+ assert.equal(feature.spec.ridgeWidth,1.4);assert.equal(feature.spec.grooveDepth,.4);
+ close(feature.spec.grooveWidth,1.6);close(feature.analysis.ridgeFit.retention,.25);
+ await load(saved);
+ await page.locator('[data-history-feature="'+feature.id+'"] .row-label').click();await snapReady();
+ assert.ok(await field('lockGroove').isChecked());assert.equal(await field('ridgeWidth').inputValue(),'1.4');
+ await field('cancel').click();
+ console.log('Reopened saved snap lid with frozen groove');
+ const box={...a,id:'base',width:36,height:26,depth:16,x:0,z:0};
+ const lid={...box,id:'lid',name:'ふた',depth:7,z:16};
+ await load({format:'forma-cad',version:1,features:[box,lid]});
+ await page.locator('[data-task-mode=assembly]').click();
+ await page.locator('[data-task-command=offsetHinge-tool]').click();
+ await ready();await key('cover').check();await ready();
+ const lock=dialog.locator('#hinge-cover-lockGroove'),width=dialog.locator('#hinge-cover-ridgeWidth');
+ await lock.check();await key('coverRidge').fill('0.48');await width.fill('1.32');
+ const paired=await ready();
+ close(paired.cover.ridgeFit.width,1.32);close(paired.cover.ridgeFit.tipGap,.17);
+ await width.evaluate(el=>el.scrollIntoView({block:'center'}));
+ await page.screenshot({path:out+'/hinge.png'});
+ await closeBy('apply');
+ const hinged=(await save()).features.at(-1);
+ assert.equal(hinged.spec.coverRidgeWidth,1.32);assert.equal(hinged.spec.coverGrooveDepth,.4);
+ await page.locator('[data-history-feature="'+hinged.id+'"] .row-label').click();await ready();
+ assert.ok(await lock.isChecked());assert.equal(await width.inputValue(),'1.32');
+ await key('cover').uncheck();assert.equal((await ready()).cover,undefined);
+ await closeBy('cancel');
+ assert.deepEqual(errors,[]);
+ console.log('Hinged mode retained body-only fit in history',url);
+}catch(e){
+ console.error('Page errors',errors,await page.locator('#snap-lid-error').allTextContents(),await dialog.locator('[data-role=error]').allTextContents());
+ await page.screenshot({path:out+'/failure.png'});throw e;
+}finally{await browser.close();if(!remote)await new Promise(ok=>server.close(ok));}

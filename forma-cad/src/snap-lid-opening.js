@@ -25,9 +25,9 @@ export function snapLidOpeningSettings(face,p,fillet,info){
  // Keep a full two-line lip at the opening edge. The horizontal pulling ledge is the
  // pocket ceiling when assembled and its floor after flipping the lid for printing.
  const lip=1.2,maxHeight=info.lidHeight-p.floor-lip-1.2;
- const height=Math.min(p.openingHeight,maxHeight),depth=Math.min(p.openingDepth,p.lidWall-p.ridge-1.2,height-.6);
+ const height=Math.min(p.openingHeight,maxHeight),depth=Math.min(p.openingDepth,p.lidWall-(p.grooveDepth??p.ridge)-1.2,height-.6);
  if(width<3||height<.9||depth<.3)throw Error('爪掛け溝を収める余裕がありません。蓋壁厚・蓋高さや箱の幅を増やしてください');
- return {width,height,depth,lip,rampHeight:depth,pullingFace:'horizontal',remainingWall:p.lidWall-p.ridge-depth,count:sides.length,mode,sides:sides.map(({center,normal,length})=>({center,normal,length})),adjusted:width<p.openingWidth-1e-6||height<p.openingHeight-1e-6||depth<p.openingDepth-1e-6};
+ return {width,height,depth,lip,rampHeight:depth,pullingFace:'horizontal',remainingWall:p.lidWall-(p.grooveDepth??p.ridge)-depth,count:sides.length,mode,sides:sides.map(({center,normal,length})=>({center,normal,length})),adjusted:width<p.openingWidth-1e-6||height<p.openingHeight-1e-6||depth<p.openingDepth-1e-6};
 }
 export function cutSnapLidOpenings(lid,seam,q){
  if(!q)return lid.clone();let result=lid.clone();
