@@ -62,7 +62,7 @@ export function ridgeEditor(height,clearance,hinged=false){
   profile.sync(disabled,replacing,d);
   entry.sync(disabled,params,d);
   const fmt=n=>Number.isFinite(n)?n.toFixed(2):'—';
-  width.placeholder=fmt(profile.angled.checked?d.width:2*(d.height+.15))+'（自動）';
+  width.placeholder=fmt(profile.angled.checked?d.width:2*(params.ridge+.15))+'（自動）';
   if(profile.angled.checked){if(width.value)width.dataset.manualWidth=width.value;width.value='';}
   const valid=Number.isFinite(d.tipGap)&&Number.isFinite(d.retention)&&!width.validity.badInput;
   info.textContent=valid?'山の掛かり '+fmt(d.retention)+' mm　山先のすき間 '+fmt(d.tipGap)+' mm':'';

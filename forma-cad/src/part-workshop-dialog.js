@@ -227,6 +227,11 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
     <button type="button" data-action="cover-view" hidden>はめ合い断面</button>
    </div>
    <div data-role="cover-options" class="workshop-fields" hidden>
+    <div style="grid-column:1/-1">
+     ${check('coverAutoFit','面取りと逃げで開閉干渉を自動修正',false)}
+     <small data-role="cover-repair-help">本体の差し込み先端・蓋の入口や内側で、当たる範囲だけを加工します。固定山は残します。</small>
+     <div data-role="cover-repair-result" role="status" style="font-size:13px;line-height:1.6;font-weight:600"></div>
+    </div>
     ${Object.entries(snapLidFields).map(([key,[label,value]])=>{
      const small=key==='ridge'||key==='clearance';
      return field(coverKey(key),label,value,small ? .05 : key==='insertion'?2:1.2,key==='clearance'?1:1000,.05);
@@ -426,7 +431,11 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
   if(side)role('hinge-mount-help').textContent+='取付板は軸受けの端から外壁まで45°でつなぎます。壁に埋まる部分は省きます。';
   const mode=$('bodyMode').value;
   const cover=mode!=='keep'&&$('cover').checked;
-  role('cut-help').hidden=!$('autoRelief').checked;
+  const fitCover=cover&&$('coverAutoFit').checked;
+  $('coverAutoFit').disabled=!cover;
+  $('autoRelief').disabled=fitCover;
+  role('cut-help').hidden=!$('autoRelief').checked||fitCover;
+  role('cover-repair-result').textContent='';
   role('cut-help').textContent=cover?'ふたの内側に逃げを作ります。正面の固定用の山は残します。':'干渉する背面だけを削り、軸と軸受けは残します。';
   role('cover-row').hidden=mode==='keep';
   role('cover-options').hidden=role('cover-help').hidden=!cover;
@@ -530,6 +539,13 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
   }
   if(info.hingeCount>1)role('hinge-spacing').textContent=info.hingeCount+' 個を中心間隔 '+Number(info.hingePitch.toFixed(2))+' mm で等間隔に配置。'+(info.foundation==='side'?'共通の軸でつなぎます。':'');
   action('cover-view').hidden=!info.cover;
+  if(info.coverAutoFit&&info.swing){
+   const el=role('cover-repair-result'),{relief,rigid}=info.swing;
+   const cuts=relief?.bevel?Object.entries(relief.bevel).filter(([,v])=>v>0).map(([k,v])=>(k==='body'?'本体先端':'蓋入口')+' C'+v.toFixed(2)).join(' ／ '):'';
+   el.style.color=rigid.length?'#a73423':'#116848';
+   el.textContent=rigid.length?'干渉が残るため未加工です。開閉チェックで位置を確認してください。':
+    relief?(cuts||'蓋の内側を '+relief.depth.toFixed(2)+' mm逃がしました')+'。再検査で干渉なし。':'干渉なし。追加の加工はありません。';
+  }
   role('cover-size').textContent=info.cover?` 差し込み部の肉厚 ${+info.cover.neckWall.toFixed(2)} mm。`+
    (info.cover.entry?.pad?' 横ガタ防止の突起 '+info.cover.entry.pad.sites.length+' か所。':'')+
    (info.foundation==='side'?' 接地側の差し込み部は45°で立ち上げます。':''):'';
@@ -676,7 +692,8 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
    if(hingeAngle!==null)spec.openAngle=hingeAngle;
    if(role('hinge-embed').value==='auto'){spec.autoEmbed=true;delete spec.embedPercent;}
    else if(spec.embedPercent===0)delete spec.embedPercent;
-   if(!spec.autoRelief)delete spec.autoRelief;
+   if(!spec.coverAutoFit||!spec.cover||spec.bodyMode==='keep')delete spec.coverAutoFit;
+   if(!spec.autoRelief||spec.coverAutoFit)delete spec.autoRelief;
    if(spec.polygonMount==='auto')delete spec.polygonMount;
    if(spec.mount==='side'&&spec.extensionMode==='center'){
     spec.hingeCount=1;spec.position=0;

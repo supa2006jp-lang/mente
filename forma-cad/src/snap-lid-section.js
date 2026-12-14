@@ -26,10 +26,10 @@ export function snapLidSectionData(result,spec,atEntry=false,atRidge=false){
   const geometry=new THREE.BufferGeometry();geometry.setAttribute('position',new THREE.Float32BufferAttribute(vertices,3));geometry.setIndex(output.triangles);
   try{const segments=sectionSegments(geometry,new THREE.Plane(new THREE.Vector3(0,1,0),0));parts.push({lid:index===1,segments,fill:sectionFillStrips(segments)});}finally{geometry.dispose();}
  }
- const peak=spec.insertion/2,root=-spec.lidWall-spec.clearance,fit=q.ridgeFit??ridgeDimensions(spec);
+ const peak=spec.insertion/2,root=-spec.lidWall-spec.clearance,fit=q.ridgeFit??ridgeDimensions(spec),tip=peak+(fit.tip?.offset??0);
  return {parts,side,q,spec,fit,
-  gap:{a:[root+fit.height,peak],b:[-spec.lidWall+fit.grooveDepth,peak],value:fit.tipGap},
-  ridge:{a:[root,peak],b:[root+fit.height,peak],value:fit.height},
+  gap:{a:[root+fit.height,tip],b:[root+fit.height+fit.tipGap,tip],value:fit.tipGap},
+  ridge:{a:[root,tip],b:[root+fit.height,tip],value:fit.height},
   width:{a:[root,peak-(fit.bottom??fit.width/2)],b:[root,peak+(fit.top??fit.width/2)],value:fit.width}};
 }
 const ns='http://www.w3.org/2000/svg',fmt=v=>v.toFixed(2),node=(tag,attrs={},text)=>{const el=document.createElementNS(ns,tag);for(const [k,v]of Object.entries(attrs))el.setAttribute(k,v);if(text!==undefined)el.textContent=text;return el;};
@@ -70,7 +70,7 @@ export function createSnapLidSection(parent){
   }
   if(focus==='joint'){
    dimension(gap,'山先のすき間',68,'#075b76');
-   dimension(ridge,'山の高さ',316,'#985310');
+   dimension(ridge,fit.tip?'丸め後の高さ':'山の高さ',316,'#985310');
    dimension(width,'根元幅',152,'#125691',true);
   }
   if(focus==='entry'){
@@ -83,7 +83,7 @@ export function createSnapLidSection(parent){
    }
   }
   if(focus==='opening'&&q.opening)dimension({a:[-q.opening.depth,q.opening.lip+q.opening.height],b:[0,q.opening.lip+q.opening.height],value:q.opening.depth},'爪掛け深さ',58,'#985310');
-  const ridgeSize=['山の高さ / 根元幅',[fit.height,fit.width]],retention=['山の掛かり / 山先のすき間',[fit.retention,fit.tipGap]];
+  const ridgeSize=[fit.tip?'丸め後の高さ / 根元幅':'山の高さ / 根元幅',[fit.height,fit.width]],retention=['山の掛かり / 山先のすき間',[fit.retention,fit.tipGap]];
   const entries=[];
   if(focus==='entry'||focus==='all'){
    if(entry?.body||entry?.lid)entries.push(['面取り C（本体 / 蓋）',[entry.body,entry.lid]]);
@@ -93,7 +93,7 @@ export function createSnapLidSection(parent){
   if(focus==='entry'||focus==='opening')entries.push(ridgeSize,retention);
   else entries.push(ridgeSize,['蓋の溝の深さ / 幅',[fit.grooveDepth,fit.grooveWidth]],retention,['差し込み部の肉厚',q.neckWall]);
   metrics.replaceChildren(...entries.map(([label,value])=>{const el=document.createElement('div');el.textContent=label;const b=document.createElement('b');b.textContent=(Array.isArray(value)?value.map(fmt).join(' / '):fmt(value))+' mm';el.append(b);return el;}));
-  status.textContent='外側 → 右 ／ 内側 → 左。'+(focus==='entry'&&entry.pad?'突起の中央を通る断面です。':focus==='joint'&&spec.closeAngle?'閉める側 '+spec.closeAngle+'° ／ 開ける側 '+spec.openAngle+'°（差し込み方向から）':'寸法は計算後の値です。');panel.dataset.focus=focus;panel.dataset.clearance=spec.clearance;panel.dataset.openingCount=q.opening?.count??0;for(const button of panel.querySelectorAll('[data-snap-focus]')){button.setAttribute('aria-pressed',String(button.dataset.snapFocus===focus));if(button.dataset.snapFocus==='opening')button.disabled=!q.opening;}
+  status.textContent='外側 → 右 ／ 内側 → 左。'+(focus==='entry'&&entry.pad?'突起の中央を通る断面です。':focus==='joint'&&spec.closeAngle?'閉める側 '+spec.closeAngle+'° ／ 開ける側 '+spec.openAngle+'°（差し込み方向から）':'寸法は計算後の値です。');if(fit.tip&&focus==='joint')status.textContent+='　山先 R'+fmt(fit.tip.radius)+' mm';panel.dataset.focus=focus;panel.dataset.clearance=spec.clearance;panel.dataset.openingCount=q.opening?.count??0;for(const button of panel.querySelectorAll('[data-snap-focus]')){button.setAttribute('aria-pressed',String(button.dataset.snapFocus===focus));if(button.dataset.snapFocus==='opening')button.disabled=!q.opening;}
  }
  panel.querySelector('.snap-section-close').onclick=()=>panel.hidden=true;for(const button of panel.querySelectorAll('[data-snap-focus]'))button.onclick=()=>{focus=button.dataset.snapFocus;draw();};
  return {open(){panel.hidden=false;draw();},close(){panel.hidden=true;source=data=null;svg.replaceChildren();metrics.replaceChildren();},pending(){source=data=null;delete panel.dataset.clearance;delete panel.dataset.openingCount;svg.replaceChildren();metrics.replaceChildren();status.textContent='形状を計算して断面を更新しています…';},error(message){this.pending();status.textContent=message;},update(result,spec){source={result};data=snapLidSectionData(result,spec);draw();}};

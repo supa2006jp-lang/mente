@@ -326,7 +326,7 @@ function buildHinge(a,b,s,onProgress){
   }
   if(s.bodyMode!=='keep')onProgress?.({stage:'2部品を合わせた外形から、壁厚 '+s.bodyWall+' mm の収納部を作っています'});
   const result=hollowHingeBodies(local,pair,s,pos,hold,checkSolid,side,flat?.axisX);
-  const swing=s.autoEmbed||s.autoRelief||s.checkSwing?
+  const swing=s.autoEmbed||s.autoRelief||s.coverAutoFit||s.checkSwing?
    inspectHinge(result,hingeLimits(s,pos,side,localBoxes,flat?.axisX??0,latch,result.cover),s,onProgress,
     tracks=>trimHingeBacks(tracks,parents,local,pair,s,pos,hold,checkSolid)):null;
   const {shapes,capacity,cover}=result;
@@ -396,7 +396,7 @@ function buildHinge(a,b,s,onProgress){
    autoAngle,onBed,poseGap,minGap:closedGap,roundEdges:s.roundEdges,...(guide?{guide}:{}),axialClearance:s.legacyHingeFit?null:s.axial,
    foundation:side?'side':flat?'outline':legacy?'legacy':'upright',printAngle,axisShift:axisX,
    footWidth:side?.footWidth??flat?.width??0,footHeights:flat?.feet.map(f=>f.top)??[],rampAngle:45,
-   ...(swing?{swing,autoRelief:s.autoRelief}:{}),
+   ...(swing?{swing,autoRelief:s.autoRelief,...(s.coverAutoFit?{coverAutoFit:true}:{})}:{}),
    ...(side&&s.rootFillet?{rootFillets:side.rootFillets}:{}),
    ...(side?.centered?{supportHeight:side.start-side.bed}:{}),
    extension:side?.extension??0,extensionMode:side?s.extensionMode:null,bedEnd:side?(side.reverse?'positive':'negative'):null,

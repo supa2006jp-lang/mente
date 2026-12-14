@@ -15,6 +15,10 @@ export function showSwingReport(info,role,review){
  if(relief)status.textContent+='　'+(relief.surface??'ふたの内側')+'を '+Number(relief.removed.toFixed(2))+' mm³ 切削済み';
  const note=role('swing-note');
  note.textContent=relief?'切削前の干渉　'+ranges(relief.before):'';
+ if(info.coverAutoFit&&relief?.bevel){
+  for(const [k,amount] of Object.entries(relief.bevel))if(amount)note.textContent+='　'+(k==='body'?'本体先端':'蓋入口')+' C'+amount.toFixed(2);
+ }else if(info.coverAutoFit&&relief)note.textContent+='　逃げの深さ '+relief.depth.toFixed(2)+' mm';
+ if(info.coverAutoFit&&!relief&&rigid.length)note.textContent='固定山や肉厚を保ったまま解消できないため、元の形状を維持しました。';
  if(!relief&&rigid.length&&info.autoRelief)note.textContent='壁厚や接合部を保ったまま解消できないため、切削を見送りました。';
  note.hidden=!note.textContent;
  for(const [rows,label,color] of [[rigid,'干渉','#b22435'],[flex,'掛かり','#a64a06']]){

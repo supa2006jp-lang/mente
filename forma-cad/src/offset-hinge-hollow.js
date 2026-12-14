@@ -1,3 +1,4 @@
+import {coverBevels} from './offset-hinge-cover-fit.js';
 import * as R from 'replicad';
 import {pocketRim,relievePocket} from './offset-hinge-pocket.js';
 import {offsetSolid} from './enclose.js';
@@ -108,7 +109,9 @@ function coveredHingeBodies(local,pair,s,pos,side,axisX,hold,checkSolid){
   if(!(removed>tol))throw Error('蓋の内側に削れる部分がありません。');
   return {shapes:[body,result],removed,depth,surface:'ふたの内側'};
  };
- return {shapes,capacity,relieve,cover:{...p,entry:t.entry,ridgeFit:t.fit,neckWall:t.neckWall,retention:t.fit.retention,separation,point}};
+ const bevel=s.coverAutoFit?coverBevels({shapes,neck,mouth:s.gap/2,t,p,hold,tool,
+  validate:shape=>{checkSolid(shape);singleCavity(shape,hold);}}):null;
+ return {shapes,capacity,relieve,bevel,cover:{...p,entry:t.entry,ridgeFit:t.fit,neckWall:t.neckWall,retention:t.fit.retention,separation,point}};
 }
 
 // First reverse the print clearance. A single inward offset of the union

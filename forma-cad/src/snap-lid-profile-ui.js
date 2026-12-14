@@ -18,6 +18,13 @@ export function profileEditor(anchor,hinged){
    <small data-angle-info style="line-height:1.6"></small>
   </div>
  </div>
+ <label class="${hinged?'workshop-check':'snap-lid-check'}"><input type="checkbox" id="${prefix}roundRidge">山先を丸める</label>
+ <div data-round hidden>
+  <div style="${pair}">
+   <label>山先のR (mm)<input type="number" id="${prefix}ridgeRadius" min="0.01" step="0.01" required></label>
+   <small data-radius-info style="line-height:1.6"></small>
+  </div>
+ </div>
  <label>固定山の配置<select id="${prefix}ridgeLayout">
   <option value="all">全周</option><option value="corners">四隅・各頂点（円は4か所）</option>
   <option value="opposite">対向する2面</option><option value="face">指定した面のみ</option>
@@ -43,7 +50,7 @@ export function profileEditor(anchor,hinged){
  const angled=el('angles'),mode=el('ridgeLayout'),direction=el('ridgeDirection');
  const numbers=['closeAngle','openAngle','ridgeReach','ridgeDirection'];
  function read(){
-  const v={};
+  const v=el('roundRidge').checked?{ridgeRadius:el('ridgeRadius').valueAsNumber}:{};
   if(angled.checked){v.closeAngle=el('closeAngle').valueAsNumber;v.openAngle=el('openAngle').valueAsNumber;}
   if(mode.value!=='all'){
    v.ridgeLayout=mode.value;
@@ -53,13 +60,18 @@ export function profileEditor(anchor,hinged){
   return v;
  }
  function write(p){
+  el('roundRidge').checked=p[key('ridgeRadius')]!==undefined;
+  el('ridgeRadius').value=p[key('ridgeRadius')]??.15;
   angled.checked=p[key('closeAngle')]!==undefined;
   mode.value=p[key('ridgeLayout')]??'all';
   for(const [i,k]of numbers.entries())el(k).value=p[key(k)]??[30,55,6,hinged?-90:0][i];
  }
  function sync(disabled,replacing,d){
   const corners=mode.value==='corners',pickable=['opposite','face'].includes(mode.value);
-  angled.disabled=mode.disabled=disabled;
+  angled.disabled=mode.disabled=el('roundRidge').disabled=disabled;
+  row('round').hidden=!el('roundRidge').checked;
+  el('ridgeRadius').disabled=disabled||row('round').hidden;
+  row('radius-info').textContent=d.tip&&d.height>0?'丸め後の高さ '+d.height.toFixed(2)+' mm。蓋の溝と山の根元は維持します。':'Rを小さくすると山の掛かりが増えます。';
   row('angles').hidden=!angled.checked;
   row('corner').hidden=!corners;row('corner').style.display=corners?'block':'none';
   row('direction').hidden=!pickable;
@@ -74,8 +86,14 @@ export function profileEditor(anchor,hinged){
   row('replace-fit').hidden=!replacing;
   el('grooveDepth').disabled=el('grooveWidth').disabled=!replacing;
   if(angled.checked&&Number.isFinite(d.width)&&d.width>0&&d.height>0){
-   const scale=Math.min(53/d.height,56/d.width);
-   box.querySelector('path').setAttribute('d','M6 3 H19 V8 L'+(19+d.height*scale)+' '+(8+d.top*scale)+' L19 '+(8+d.width*scale)+' V69 H6 Z');
+   const h=d.height+(d.tip?.loss??0),scale=Math.min(53/h,56/d.width);
+   let crest='L'+(19+h*scale)+' '+(8+d.top*scale);
+   if(d.tip&&d.tip.radius<d.tip.limit){
+    const rad=d.tip.radius*scale,x=19+d.height*scale-rad,y=8+(d.top-d.tip.offset)*scale;
+    const a=Math.atan2(h,d.top),b=Math.atan2(h,d.bottom);
+    crest='L'+(x+rad*Math.cos(a))+' '+(y-rad*Math.sin(a))+' A'+rad+' '+rad+' 0 0 1 '+(x+rad*Math.cos(b))+' '+(y+rad*Math.sin(b));
+   }
+   box.querySelector('path').setAttribute('d','M6 3 H19 V8 '+crest+' L19 '+(8+d.width*scale)+' V69 H6 Z');
    row('angle-info').textContent='差し込み方向を0°として、小さい角度ほど緩い斜面になります。根元幅 '+d.width.toFixed(2)+' mm';
   }
  }

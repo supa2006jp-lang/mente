@@ -12,13 +12,13 @@ export function validateSnapLidPreset(values){
  for(const [key,options]of Object.entries(enums)){if(!options.includes(values?.[key]))throw Error('選択設定が不正です');out[key]=values[key];}
  for(const key of ridgeOptions){
   if(values[key]===undefined)continue;
-  if(!Number.isFinite(values[key])||values[key]<.05||values[key]>1000)throw Error('山の根元幅と蓋の溝寸法を確認してください。');
+  if(!Number.isFinite(values[key])||values[key]<(key==='ridgeRadius' ? .01 : .05)||values[key]>1000)throw Error('山の根元幅と蓋の溝寸法を確認してください。');
   out[key]=values[key];
  }
  if((out.grooveDepth===undefined)!==(out.grooveWidth===undefined))throw Error('固定する溝の深さと幅を確認してください。');
  for(const k of placementOptions)if(values[k]!==undefined)out[k]=values[k];
  checkPlacement(out);
- if(out.closeAngle!==undefined||out.openAngle!==undefined||out.grooveTop!==undefined)checkRidgeFit(out);
+ if(out.ridgeRadius!==undefined||out.closeAngle!==undefined||out.openAngle!==undefined||out.grooveTop!==undefined)checkRidgeFit(out);
  if(values.entryChamfer!==undefined||values.playPadHeight!==undefined||values.entrySide!==undefined){
   entrySettings(values,ridgeDimensions(values));
   for(const k of ['entryChamfer','entrySide','playPadHeight'])if(values[k]!==undefined)out[k]=values[k];

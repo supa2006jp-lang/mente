@@ -1,3 +1,4 @@
+import {fitSwing} from './offset-hinge-cover-fit.js';
 import * as THREE from 'three';
 import {MeshBVH,SAH} from 'three-mesh-bvh';
 
@@ -121,8 +122,17 @@ export function inspectHinge(result,limits,s,onProgress,cutBacks){
   }
  };
  onProgress?.({stage:'0～180° の開閉中の干渉を調べています'});
- const initial=scanHinge(shapes,limits,s.autoRelief?record:null);
- if(!initial.rigid.length||!s.autoRelief)return initial;
+ const improve=!!(s.coverAutoFit&&cover&&result.bevel);
+ const initial=scanHinge(shapes,limits,s.autoRelief||improve?record:null);
+ if(!initial.rigid.length||!s.autoRelief&&!improve)return initial;
+ if(improve){
+  const match=fitSwing(result,tracks,limits,scanHinge,onProgress);
+  if(!match)return initial;
+  const {trial,after}=match,{removed,depth,surface,bevel}=trial;
+  result.shapes=trial.shapes;
+  after.relief={before:initial.rigid,removed,depth,surface,...(bevel?{bevel}:{})};
+  return after;
+ }
  onProgress?.({stage:'回転軌跡に合わせて逃げを作り、開閉を再検査しています'});
  const maxDepth=cover?.ridgeFit?.grooveDepth??cover?.ridge;
  const attempts=cover?[...new Set([Math.min(maxDepth,cover.retention+.08),maxDepth])]:[null];

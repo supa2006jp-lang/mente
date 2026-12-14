@@ -1,6 +1,6 @@
 // Dimensions along the insertion axis are referenced to the bead peak.
 // The upper ramp is encountered first when the lid is pushed on.
-export const ridgeOptions=['ridgeWidth','grooveDepth','grooveWidth','grooveTop','closeAngle','openAngle'];
+export const ridgeOptions=['ridgeWidth','grooveDepth','grooveWidth','grooveTop','closeAngle','openAngle','ridgeRadius'];
 export const placementOptions=['ridgeLayout','ridgeDirection','ridgeReach'];
 const run=(height,degrees)=>height/Math.tan(degrees*Math.PI/180);
 export function ridgeDimensions(p){
@@ -12,9 +12,18 @@ export function ridgeDimensions(p){
  const grooveTop=p.grooveWidth===undefined?top+clearance:p.grooveTop??p.grooveWidth/2;
  const grooveBottom=p.grooveWidth===undefined?bottom+clearance:p.grooveWidth-grooveTop;
  const grooveWidth=p.grooveWidth??width+2*clearance;
- const retention=height-clearance;
- const tipGap=grooveDepth===height?clearance:grooveDepth-retention;
- return {height,width,grooveDepth,grooveWidth,retention,tipGap,top,bottom,grooveTop,grooveBottom};
+ // Centre of the arc tangent to the two flanks, measured from the
+ // original peak. Unequal slopes also move the outermost point axially.
+ const radius=p.ridgeRadius??0,ta=height/top,tb=height/bottom;
+ const sa=Math.hypot(1,ta),sb=Math.hypot(1,tb);
+ const shift=(sb-sa)/(ta+tb),offset=radius*shift;
+ const loss=radius*((tb*sa+ta*sb)/(ta+tb)-1);
+ const limit=Math.min(top/(shift+ta/sa),bottom/(tb/sb-shift));
+ const actual=height-loss,retention=actual-clearance;
+ const grooveAtPeak=grooveDepth*(1-Math.abs(offset)/(offset>0?grooveTop:grooveBottom));
+ const tipGap=grooveAtPeak===actual?clearance:grooveAtPeak-retention;
+ return {height:actual,width,grooveDepth,grooveWidth,retention,tipGap,top,bottom,grooveTop,grooveBottom,
+  ...(radius?{tip:{radius,offset,loss,limit}}:{})};
 }
 
 export function checkRidgeFit(p){
@@ -28,8 +37,14 @@ export function checkRidgeFit(p){
  for(const key of ridgeOptions){
   if(p[key]!==undefined&&(!Number.isFinite(p[key])||p[key]<=0))throw Error('山の根元幅と溝の寸法を確認してください。');
  }
+ if(d.tip){
+  const max=Math.floor((d.tip.limit-1e-5)*100)/100;
+  if(d.tip.radius<.01||d.tip.radius>=d.tip.limit-1e-5)
+   throw Error('山先のRが斜面に収まりません。'+(max>=.01?'R0.01〜'+max.toFixed(2)+' mmで指定してください。':'山の根元幅を広げてください。'));
+  if(retention<=1e-5)throw Error('丸めると山の掛かりがなくなります。山先のRか差し込みのすき間を小さくしてください。');
+ }
  if(retention<=0)throw Error('本体の山の高さは差し込みのすき間より大きくしてください。');
- if(tipGap<=1e-5)throw Error('山の先端が固定した溝の底に当たります。山の高さを下げるか、溝の固定を解除してください。');
+ if(tipGap<=1e-5||grooveDepth-height+p.clearance<=1e-5)throw Error('山の先端が固定した溝の底に当たります。山の高さを下げるか、溝の固定を解除してください。');
  for(const [span,groove] of [[top,grooveTop],[bottom,grooveBottom]]){
   if(!(groove>0))throw Error('溝の上下の幅を確認してください。');
   if(span>groove&&p.clearance-height*(1-groove/span)<=1e-5)
