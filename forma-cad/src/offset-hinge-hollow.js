@@ -58,7 +58,8 @@ function coveredHingeBodies(local,pair,s,pos,side,axisX,hold,checkSolid){
  const tool=part=>hold(part.clone().rotate(90,[0,0,0],[0,1,0]));
  const p=coverSettings(s);
  const rim=local.map(shape=>pocketRim(shape,pos.pocket,hold));
- const t=snapLidTools(upright(rim[0],0),upright(rim[1],-s.gap),p,hold,s.gap);
+ const bedLimit=side?{sign:side.reverse?-1:1,edge:side.bed+p.lidWall+p.clearance+s.gap}:null;
+ const t=snapLidTools(upright(rim[0],0),upright(rim[1],-s.gap),p,hold,s.gap,bedLimit);
  const [low,high]=t.info.bounds;
  // A flat print can put the hinge axis far below the mouth of a shallow
  // lid. At the point the tip crosses the mouth, compare the swept radii.
@@ -107,7 +108,7 @@ function coveredHingeBodies(local,pair,s,pos,side,axisX,hold,checkSolid){
   if(!(removed>tol))throw Error('蓋の内側に削れる部分がありません。');
   return {shapes:[body,result],removed,depth,surface:'ふたの内側'};
  };
- return {shapes,capacity,relieve,cover:{...p,ridgeFit:t.fit,neckWall:t.neckWall,retention:t.fit.retention,separation,point}};
+ return {shapes,capacity,relieve,cover:{...p,entry:t.entry,ridgeFit:t.fit,neckWall:t.neckWall,retention:t.fit.retention,separation,point}};
 }
 
 // First reverse the print clearance. A single inward offset of the union

@@ -6,7 +6,7 @@ import {chromium} from 'playwright';
 import {decodeProjectDocument} from '../src/project-codec.js';
 import {defaults} from '../src/geometry.js';
 
-const root=path.resolve('dist'),remote=process.argv[2],out='.sites-runtime/ridge-fit/browser'+(remote?'-pages':'');
+const root=path.resolve('dist'),remote=process.argv[2],out='.sites-runtime/lid-468/browser'+(remote?'-pages':'');
 await mkdir(out,{recursive:true});
 const types={'.html':'text/html;charset=utf-8','.js':'text/javascript','.css':'text/css','.json':'application/json','.wasm':'application/wasm'};
 const server=http.createServer(async(req,res)=>{
@@ -64,6 +64,8 @@ try{
  await snapReady();
  assert.equal(await field('ridge').inputValue(),'0.4');
  assert.match(await field('ridgeWidth').getAttribute('placeholder'),/1.10/);
+ assert.ok(!await field('leadIn').isChecked()&&!await field('playPads').isChecked());
+ await field('leadIn').check();await field('playPads').check();
  await field('lockGroove').check();
  await field('ridge').fill('0.50');
  await field('ridgeWidth').fill('1.40');
@@ -78,11 +80,24 @@ try{
  await field('ridge').evaluate(el=>el.scrollIntoView({block:'center'}));
  await page.screenshot({path:out+'/fit.png'});
  await panel.screenshot({path:out+'/section.png'});
+ await panel.locator('[data-snap-focus=entry]').click();
+ assert.match(await panel.textContent(),/片側すき間 0.13 mm/);
+ assert.match(await panel.textContent(),/本体 C 0.30 mm/);
+ assert.match(await panel.textContent(),/蓋 C 0.30 mm/);
+ assert.match(await panel.locator('.snap-section-metrics').textContent(),/0.12 \/ 0.13 mm/);
+ assert.ok(await panel.evaluate(el=>el.scrollHeight<=el.clientHeight+1),'all entry dimensions should fit the panel');
+ await field('leadIn').evaluate(el=>el.scrollIntoView({block:'center'}));
+ await page.screenshot({path:out+'/controls.png'});
+ await panel.screenshot({path:out+'/entry.png'});
  await panel.locator('.snap-section-close').click();
  if(!remote){
   await field('preset-name').fill('PETG A1 mini');
   await field('preset-save').click();
   assert.match(await field('preset-status').textContent(),/保存しました/);
+  await field('playPadHeight').fill('0.25');
+  await page.waitForFunction(()=>document.getElementById('snap-lid-error').textContent.includes('突起の出幅'));
+  assert.ok(await field('apply').isDisabled());
+  await field('playPads').uncheck();await field('leadIn').uncheck();
   await field('ridge').fill('0.65');
   await page.waitForFunction(()=>document.getElementById('snap-lid-error').textContent.includes('溝の底'));
   assert.ok(await field('apply').isDisabled());
@@ -97,15 +112,22 @@ try{
   await field('preset-apply').click();await snapReady();
   assert.equal(await field('ridgeWidth').inputValue(),'1.4');
   assert.ok(await field('lockGroove').isChecked());
+  assert.ok(await field('leadIn').isChecked()&&await field('playPads').isChecked());
+  assert.equal(await field('playPadHeight').inputValue(),'0.12');
   console.log('Preset, height, width and collision messages OK');
  }
  await field('apply').click();await field('dialog').waitFor({state:'hidden'});
  const saved=await save(),feature=saved.features.at(-1);
  assert.equal(feature.spec.ridgeWidth,1.4);assert.equal(feature.spec.grooveDepth,.4);
  close(feature.spec.grooveWidth,1.6);close(feature.analysis.ridgeFit.retention,.25);
+ assert.equal(feature.spec.entryChamfer,.3);assert.equal(feature.spec.playPadHeight,.12);
+ assert.equal(feature.analysis.entry.pad.sites.length,8);
  await load(saved);
  await page.locator('[data-history-feature="'+feature.id+'"] .row-label').click();await snapReady();
  assert.ok(await field('lockGroove').isChecked());assert.equal(await field('ridgeWidth').inputValue(),'1.4');
+ assert.equal(await field('entrySide').inputValue(),'both');
+ assert.equal(await field('entryChamfer').inputValue(),'0.3');
+ assert.ok(await field('playPads').isChecked());
  await field('cancel').click();
  console.log('Reopened saved snap lid with frozen groove');
  const box={...a,id:'base',width:36,height:26,depth:16,x:0,z:0};
@@ -116,15 +138,27 @@ try{
  await ready();await key('cover').check();await ready();
  const lock=dialog.locator('#hinge-cover-lockGroove'),width=dialog.locator('#hinge-cover-ridgeWidth');
  await lock.check();await key('coverRidge').fill('0.48');await width.fill('1.32');
+ const option=k=>dialog.locator('#hinge-cover-'+k);
+ assert.ok(await option('frontRidge').isChecked());
+ await option('leadIn').check();await option('playPads').check();
  const paired=await ready();
+ assert.ok(paired.cover.frontRidge&&Number.isFinite(paired.cover.entry.ridgeEnd));
+ close(paired.cover.entry.pad.gap,.13);
+ if(!remote){
+  await option('frontRidge').uncheck();assert.equal((await ready()).cover.entry.ridgeEnd,undefined);
+  await option('frontRidge').check();await ready();
+ }
  close(paired.cover.ridgeFit.width,1.32);close(paired.cover.ridgeFit.tipGap,.17);
- await width.evaluate(el=>el.scrollIntoView({block:'center'}));
+ await option('leadIn').evaluate(el=>el.scrollIntoView({block:'center'}));
  await page.screenshot({path:out+'/hinge.png'});
  await closeBy('apply');
  const hinged=(await save()).features.at(-1);
+ assert.equal(hinged.spec.coverEntryChamfer,.30);assert.equal(hinged.spec.coverPlayPadHeight,.12);
+ assert.equal(hinged.spec.coverFrontRidge,true);
  assert.equal(hinged.spec.coverRidgeWidth,1.32);assert.equal(hinged.spec.coverGrooveDepth,.4);
  await page.locator('[data-history-feature="'+hinged.id+'"] .row-label').click();await ready();
  assert.ok(await lock.isChecked());assert.equal(await width.inputValue(),'1.32');
+ assert.ok(await option('frontRidge').isChecked()&&await option('playPads').isChecked()&&await option('leadIn').isChecked());
  await key('cover').uncheck();assert.equal((await ready()).cover,undefined);
  await closeBy('cancel');
  assert.deepEqual(errors,[]);

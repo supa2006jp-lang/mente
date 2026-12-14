@@ -1,3 +1,4 @@
+import {entryEditor} from './snap-lid-entry-ui.js';
 import {checkRidgeFit,ridgeDimensions} from './snap-lid-ridge.js';
 import {coverKey} from './snap-lid-fields.js';
 
@@ -25,6 +26,7 @@ export function ridgeEditor(height,clearance,hinged=false){
  info.dataset.ridgeFit='';info.setAttribute('aria-live','polite');
  hint.style.marginBottom='8px';
  row.before(label);row.after(widthRow,info,hint);
+ const entry=entryEditor(hint,hinged);
  let fixed=null;
  function values(){
   return {ridge:height.valueAsNumber,clearance:clearance.valueAsNumber,
@@ -37,7 +39,7 @@ export function ridgeEditor(height,clearance,hinged=false){
   fixed={grooveDepth,grooveWidth};
  });
  function read(){
-  const options={};
+  const options=entry.read();
   if(width.value!=='')options[key('ridgeWidth')]=width.valueAsNumber;
   if(fixed){
    options[key('grooveDepth')]=fixed.grooveDepth;
@@ -47,14 +49,16 @@ export function ridgeEditor(height,clearance,hinged=false){
  }
  function sync(){
   width.disabled=lock.disabled=height.disabled;
-  const d=ridgeDimensions({...values(),...fixed});
+  const params={...values(),...fixed,insertion:dimension('insertion'),lidWall:dimension('lidWall'),bodyWall:dimension('bodyWall')};
+  const d=ridgeDimensions(params);
+  entry.sync(height.disabled,params,d);
   const fmt=n=>Number.isFinite(n)?n.toFixed(2):'—';
   width.placeholder=fmt(2*(d.height+.15))+'（自動）';
   const valid=Number.isFinite(d.tipGap)&&Number.isFinite(d.retention)&&!width.validity.badInput;
   info.textContent=valid?'山の掛かり '+fmt(d.retention)+' mm　山先のすき間 '+fmt(d.tipGap)+' mm':'';
   info.style.color='';
   if(valid){
-   try{checkRidgeFit({...values(),...fixed,insertion:dimension('insertion'),lidWall:dimension('lidWall')});}
+   try{checkRidgeFit(params);}
    catch(e){info.textContent=e.message;info.style.color=hinged?'#a73d10':'#ffb295';}
   }
   hint.textContent=(fixed?'固定中':'山に連動')+'　蓋の溝は深さ '+fmt(d.grooveDepth)+' mm、幅 '+fmt(d.grooveWidth)+' mm。'+
@@ -62,6 +66,7 @@ export function ridgeEditor(height,clearance,hinged=false){
    (fixed?'':'今の蓋を使うときは、山を変える前に溝を固定します。');
  }
  function write(p={}){
+  entry.write(p);
   width.value=p[key('ridgeWidth')]??'';
   const grooveDepth=p[key('grooveDepth')],grooveWidth=p[key('grooveWidth')];
   fixed=grooveDepth===undefined?null:{grooveDepth,grooveWidth};

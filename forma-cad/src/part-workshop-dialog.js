@@ -531,6 +531,7 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
   if(info.hingeCount>1)role('hinge-spacing').textContent=info.hingeCount+' 個を中心間隔 '+Number(info.hingePitch.toFixed(2))+' mm で等間隔に配置。'+(info.foundation==='side'?'共通の軸でつなぎます。':'');
   action('cover-view').hidden=!info.cover;
   role('cover-size').textContent=info.cover?` 差し込み部の肉厚 ${+info.cover.neckWall.toFixed(2)} mm。`+
+   (info.cover.entry?.pad?' 横ガタ防止の突起 '+info.cover.entry.pad.sites.length+' か所。':'')+
    (info.foundation==='side'?' 接地側の差し込み部は45°で立ち上げます。':''):'';
   action('guide-view').hidden=!info.guide;
   if(info.guide){

@@ -1,4 +1,5 @@
-import {ridgeOptions} from './snap-lid-ridge.js';
+import {entrySettings} from './snap-lid-entry.js';
+import {ridgeDimensions,ridgeOptions} from './snap-lid-ridge.js';
 export const snapLidPresetKey='forma-cad-snap-lid-presets-v1';
 const numbers={bodyWall:[1.2,1000],lidWall:[1.2,1000],floor:[1.2,1000],insertion:[2,1000],clearance:[.05,1],ridge:[.05,1000],dividerThickness:[1.2,1000],innerFilletRadius:[.05,1000],outerFilletRadius:[.05,1000],openingWidth:[.05,1000],openingHeight:[.05,1000],openingDepth:[.05,1000]};
 const flags=['divider','filletInside','filletOutside','openingGroove'];
@@ -15,6 +16,10 @@ export function validateSnapLidPreset(values){
   out[key]=values[key];
  }
  if((out.grooveDepth===undefined)!==(out.grooveWidth===undefined))throw Error('固定する溝の深さと幅を確認してください。');
+ if(values.entryChamfer!==undefined||values.playPadHeight!==undefined||values.entrySide!==undefined){
+  entrySettings(values,ridgeDimensions(values));
+  for(const k of ['entryChamfer','entrySide','playPadHeight'])if(values[k]!==undefined)out[k]=values[k];
+ }
  const count=values?.dividerCompartments;if(!Number.isInteger(count)||count<2||count>4)throw Error('収納部分は2〜4分割で指定してください');out.dividerCompartments=count;
  const offsets=values?.dividerOffsets;if(!Array.isArray(offsets)||offsets.length!==count-1||!offsets.every(v=>typeof v==='number'&&Number.isFinite(v)&&Math.abs(v)<=1000))throw Error('仕切りの位置が不正です');out.dividerOffsets=[...offsets];
  if(![0,1].includes(values?.openingSide))throw Error('爪掛けの位置が不正です');out.openingSide=values.openingSide;
