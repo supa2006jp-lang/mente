@@ -12,9 +12,8 @@
 #part-supplier-directory .po-open-schedule { width: 100%; margin-top: .5rem; }
 #part-supplier-directory .po-open-suppliers { width: 100%; margin: .2rem 0 .45rem; }
 @container (min-width: 269px) and (max-width: 695px) {
-    #part-workspace-header .pi-menu:has(#btn-part-orderers) { grid-template-columns: repeat(6, minmax(0, 1fr)); }
-    #part-workspace-header .pi-menu:has(#btn-part-orderers) > * { grid-column: span 3; }
-    #part-workspace-header .pi-menu:has(#btn-part-orderers) > :is(:nth-child(-n+2), :last-child) { grid-column: span 2; }
+    #part-workspace-header .pi-menu:has(#btn-part-receipts) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    #part-workspace-header .pi-menu:has(#btn-part-receipts) > * { order: 0; }
 }
 #part-orderers {
     box-sizing: border-box; padding: 0 clamp(.72rem, 2.1vw, 1.45rem) 1.3rem; width: min(67rem, 96vw); max-width: 96vw;
@@ -43,6 +42,23 @@
 }
 #part-orderers .po-view-tabs button { transition: none; min-width: 0; font-weight: 700; color: #33506d; border: none; background: transparent; }
 #part-orderers .po-view-tabs button[aria-pressed="true"] { color: #fff; background: #1a5796; }
+#part-orderers .po-schedule-contact {
+    display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; margin: .7rem 0 .45rem;
+    color: #344760; font-size: .85rem; font-weight: 650;
+}
+#po-schedule-contact {
+    min-width: 0; max-width: 100%; flex: 0 1 25rem; min-height: 2.55rem; background: white;
+    color: #15253c; font-size: .9rem; border: 1px solid #cbd5e1; border-radius: .55rem; padding: .45rem;
+}
+#part-orderers .po-receive-open { background: #e5f7f3; color: #065b51; border-color: #9adace; font-weight: 700; }
+#part-orderers .po-receive-open:enabled:hover { background: #ccf2ea; }
+#part-orderers .po-receive-open:disabled { opacity: .6; }
+#part-orderers .po-receive-help { display: block; margin: 0 0 .75rem; color: #425670; font-size: .85rem; }
+.po-receive-item .po-batch-inputs { grid-template-columns: minmax(0,1fr); }
+.po-receive-item .po-batch-inputs small { margin: 0; }
+@media (min-width: 721px) {
+    .po-batch-item.po-receive-item { grid-template-columns: minmax(0,1fr) minmax(10rem, 28%); align-items: center; }
+}
 #part-orderers .po-period { margin: .65rem 0; }
 #part-orderers .po-period summary { padding: .45rem 0; color: #1e5790; font-size: .88rem; font-weight: 700; cursor: pointer; }
 #part-orderers .po-buyer-controls.po-due-range { grid-template-columns: minmax(9.5rem,1fr) minmax(9.5rem,1fr) auto 2fr; margin-top: .15rem; }

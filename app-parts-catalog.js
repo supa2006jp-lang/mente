@@ -1082,15 +1082,16 @@
         return orders.map(groupOf);
     };
 
-    function supplierScopes(ordersOf, partsOf, directory, replenishment) {
+    function supplierScopes(ordersOf, partsOf, directory, replenishment, today = MaintenanceStore.toLocalDateString()) {
         const orderStats = new Map();
         const hasOrders = (row, key) => {
             const orders = ordersOf(row);
             if (!orders.length) return false;
             if (!orderStats.has(orders)) {
-                const stats = orders.map(o => MaintenanceStore.partOrderStatus(o));
+                const stats = orders.map(o => MaintenanceStore.partOrderStatus(o, today));
+                const days = new Set(orders.flatMap(o => MaintenanceStore.partDeliveryPlan(o).map(d => d.dueDate)));
                 orderStats.set(orders, { pending: stats.some(s => s.remaining > 0), late: stats.some(s => s.overdue),
-                    undated: orders.some(o => MaintenanceStore.partDeliveryPlan(o).some(day => !day.dueDate)) });
+                    undated: days.has(''), dueToday: days.has(today) });
             }
             return orderStats.get(orders)[key];
         };
@@ -1099,6 +1100,7 @@
             reorder: ['要発注', (row, search) => partsOf(row).some(part => replenishment.has(part)
                 && contactMatches(row, search, [part]))],
             pending: ['未入荷あり', row => hasOrders(row, 'pending')], late: ['納期超過', row => hasOrders(row, 'late')],
+            dueToday: ['本日入荷予定', row => hasOrders(row, 'dueToday')],
             undated: ['納期未定', row => hasOrders(row, 'undated')],
             assigned: ['部品指定あり', (row, search) => partsOf(row).length > 0 && contactMatches(row, search, partsOf(row))],
             unassigned: ['連絡先未指定の部品あり', (row, search) => partsOf.unassigned(row).length > 0
@@ -1115,7 +1117,7 @@
         const status = node('p', dialog);
         status.setAttribute('role', 'status');
         const content = node('div', dialog);
-        let saving = false, isDirty = () => false, confirmation;
+        let saving = false, isDirty = () => false, confirmation, refreshDay;
         const action = (parent, label, handler) => {
             const button = node('button', parent, label);
             button.type = 'button';
@@ -1157,6 +1159,7 @@
         dialog.oncancel = escape;
         dialog.onkeydown = event => { if (event.key === 'Escape') escape(event); };
         const showList = (preferredId, message = '') => {
+            refreshDay = null;
             isDirty = () => false;
             content.replaceChildren();
             status.textContent = message;
@@ -1192,8 +1195,9 @@
                 filters.setAttribute('role', 'group');
                 filters.setAttribute('aria-label', '連絡先の絞り込み');
                 const replenishment = this.getPartReplenishment(directory);
-                const scopes = supplierScopes(ordersOf, partsOf, directory, replenishment);
-                const initialTab = () => scope === 'late' ? 2 : scope === 'pending' || scope === 'undated' ? 1 : undefined;
+                let scopeDay = MaintenanceStore.toLocalDateString();
+                let scopes = supplierScopes(ordersOf, partsOf, directory, replenishment, scopeDay);
+                const initialTab = () => scope === 'late' ? 2 : ['pending', 'undated', 'dueToday'].includes(scope) ? 1 : undefined;
                 if (!Object.hasOwn(scopes, scope)) scope = 'all';
                 const preferred = contacts.find(row => String(row.id) === String(preferredId));
                 if (message && preferred) {
@@ -1292,12 +1296,27 @@
                         orderState = prior && ordersOf(prior) === ordersOf(selected)
                             ? { ...orderState, id } : { id, tab: initialTab() };
                     }
-                    const saved = message => {
+                    const saved = (message, article) => {
                         if (this.currentView === 'analysis') this.renderAnalysis();
                         if (this.currentView === 'dashboard') this.renderDashboard();
                         if (!dialog.open) return;
+                        const prior = article?.closest('.po-vendor-results');
+                        const index = prior ? [...prior.querySelectorAll('article')].indexOf(article) : -1;
+                        const offset = prior && article.getBoundingClientRect().top;
+                        const tab = orderState.tab;
                         showList(id, message);
-                        dialog.scrollTop = 0;
+                        const results = dialog.querySelector('.po-vendor-results');
+                        const rows = results?.querySelectorAll('article');
+                        if (index < 0 || !rows?.length || orderState.tab !== tab) {
+                            dialog.scrollTop = 0;
+                            return;
+                        }
+                        // Keep the next line near the same point, even past the first 20 orders.
+                        const next = rows[Math.min(index, rows.length - 1)];
+                        next.tabIndex = -1;
+                        next.focus({ preventScroll: true });
+                        results.scrollTop += next.getBoundingClientRect().top - offset;
+                        dialog.scrollTop += next.getBoundingClientRect().top - offset;
                     };
                     const parts = partsOf(selected).filter(part => scope !== 'reorder'
                         || (replenishment.has(part) && contactMatches(selected, query, [part])))
@@ -1326,7 +1345,7 @@
                             '確認が必要な' + (needs.length - available.length) + '部品は対象外です。下の部品一覧で確認してください。');
                     }
                     this.renderSupplierOrders(linked, ordersOf(selected), {
-                        departmentId, saved, state: orderState, undatedOnly: scope === 'undated',
+                        departmentId, saved, state: orderState, dueScope: ['undated', 'dueToday'].includes(scope) ? scope : '',
                         openSchedule: initialStatus => {
                             if (!current()) return;
                             const key = keyOf(selected);
@@ -1393,6 +1412,12 @@
                     }
                 };
                 const filter = id => {
+                    const today = MaintenanceStore.toLocalDateString();
+                    if (scopeDay !== today) {
+                        scopeDay = today;
+                        scopes = supplierScopes(ordersOf, partsOf, directory, replenishment, today);
+                        status.textContent = '日付が変わったため、入荷予定と納期超過を更新しました。';
+                    }
                     query = search.value;
                     const matches = contacts.filter(row => partsOf.matches(row, query));
                     for (const tab of filters.children) {
@@ -1416,12 +1441,15 @@
                         filter(selected?.id);
                     });
                     tab.dataset.scope = key;
-                    if (['pending', 'late', 'undated'].includes(key)) tab.title = 'この条件の注文がある会社の連絡先を表示';
+                    if (['pending', 'late', 'dueToday', 'undated'].includes(key)) tab.title = 'この条件の注文がある会社の連絡先を表示';
                     if (key === 'reorder') tab.title = '未発注の不足品、または入荷後も不足する部品を指定した連絡先を表示';
                     if (key === 'unassigned') tab.title = '同じ仕入先の部品で、連絡先の候補を1件に絞れるものを表示';
                     if (key === 'review') tab.title = '別の現担当が登録されている部品の連絡先を表示';
                 }
                 search.oninput = () => filter(selected?.id);
+                refreshDay = () => {
+                    if (list.isConnected && scopeDay !== MaintenanceStore.toLocalDateString()) filter(selected?.id);
+                };
                 filter(preferredId);
             } else {
                 node('p', content, '登録された連絡先はありません。');
@@ -1597,6 +1625,7 @@
         };
         showList(selectedId);
         dialog.showModal();
+        this.watchPartReportDay(dialog, () => refreshDay?.());
     };
 
     function showFieldDifference(parent, row, current, key, title, refresh) {

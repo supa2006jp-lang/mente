@@ -3,7 +3,7 @@
 <head>
     <meta name="referrer" content="strict-origin-when-cross-origin">
     <meta charset="UTF-8">
-    <meta name="maintenance-build" content="20261214-maintenance105">
+    <meta name="maintenance-build" content="20261214-maintenance106">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
     <meta http-equiv="Pragma" content="no-cache">
@@ -16,7 +16,7 @@
     <link rel="stylesheet" href="all.min.css?v=6.5.1-embedded3">
     <link rel="stylesheet" href="style.css?v=20261214-maintenance104">
     <link rel="stylesheet" href="workspace-improvements.css?v=20261129-schedule1">
-    <link rel="stylesheet" href="part-orders.css?v=20261214-maintenance105">
+    <link rel="stylesheet" href="part-orders.css?v=20261214-maintenance106">
     <link rel="stylesheet" href="part-inventory.css?v=20261214-maintenance103">
     <!-- Chart.js -->
     <script src="assets/vendor/chart.js/4.6.1/chart.umd.min.js"></script>
@@ -874,6 +874,7 @@
                             <button type="button" id="btn-part-inventory" class="pi-button pi-quiet" onclick="app.openPartInventory()"><i class="fa-solid fa-boxes-stacked"></i> 在庫一覧・棚卸</button>
                             <a class="pi-button pi-guide-link" href="docs/parts-inventory.html" target="_blank" rel="noopener noreferrer" aria-label="部品管理の操作ガイド（新しいタブで開く）" title="部品管理の操作ガイドを新しいタブで開く"><i class="fa-solid fa-book-open" aria-hidden="true"></i> 操作ガイド</a>
                             <button type="button" class="secondary-btn" onclick="app.openLowStockParts()"><i class="fa-solid fa-clipboard-list"></i> 発注リスト</button>
+                            <button type="button" id="btn-part-receipts" class="secondary-btn po-open-schedule" onclick="app.openPartOrderers({ bySupplier: true, schedule: true })" title="仕入先の入荷予定を確認し、届いた分をまとめて入荷"><i class="fa-solid fa-truck"></i> 入荷予定表</button>
                             <button type="button" id="btn-part-orderers" class="secondary-btn" onclick="app.openPartOrderers()" title="基幹社員ごとの注文状況を確認"><i class="fa-solid fa-users" aria-hidden="true"></i> 社員別注文</button>
                             <button type="button" class="secondary-btn" onclick="app.openPartSupplierDirectory()" title="業者連絡先の確認・編集・新規登録">業者一覧</button>
                             <button type="button" class="secondary-btn" onclick="app.openPartsCatalogImport()">Excel取込</button>
@@ -1147,7 +1148,7 @@
     <script src="assets/vendor/kuromoji/0.1.2/kuromoji.js"></script>
     <script src="assets/vendor/kuroshiro/1.2.0/kuroshiro.min.js"></script>
     <script src="assets/vendor/kuroshiro-analyzer-kuromoji/1.1.0/kuroshiro-analyzer-kuromoji.min.js"></script>
-    <script src="store.js?v=20261214-maintenance105"></script>
+    <script src="store.js?v=20261214-maintenance106"></script>
     <script src="app.js?v=20261213-maintenance102"></script>
     <script src="app-storage-protection.js?v=20261214-maintenance104"></script>
     <script src="app-settings.js?v=20261213-maintenance89"></script>
@@ -1173,9 +1174,9 @@
     <script src="app-recovery.js?v=20261214-maintenance104"></script>
     <script src="app-recovery-diagnostics.js?v=20261214-maintenance104"></script>
     <script src="app-csv.js?v=20261213-maintenance89"></script>
-    <script src="app-parts-catalog.js?v=20261214-maintenance105"></script>
-    <script src="app-part-orders.js?v=20261214-maintenance105"></script>
-    <script src="app-part-inventory.js?v=20261214-maintenance103"></script>
+    <script src="app-parts-catalog.js?v=20261214-maintenance106"></script>
+    <script src="app-part-orders.js?v=20261214-maintenance106"></script>
+    <script src="app-part-inventory.js?v=20261214-maintenance106"></script>
     <script src="app-import-input.js?v=20261205-maintenance61"></script>
     <script src="app-import-undo.js?v=20261213-maintenance89"></script>
     <script src="app-import-review.js?v=20261213-maintenance89"></script>

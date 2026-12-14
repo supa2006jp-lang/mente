@@ -584,3 +584,86 @@ test('orders: a colliding order number cannot leave a partial purchase in an ato
     }), /注文番号が重複/);
     assert.equal(s.snapshot(), before);
 });
+
+function deliverySlip() {
+    const split = { ...order, date: '2020-01-03', quantity: 10, received: 2, receiptOpening: 2, dueDate: '2020-01-10',
+        deliveryPlan: [{ dueDate: '2020-01-10', quantity: 3 }, { dueDate: '', quantity: 5 }] };
+    const other = { ...order, id: 'po-2', received: 0, dueDate: '2020-01-12' };
+    const grams = { ...order, id: 'po-3', name: oil.name, model: oil.model, unit: oil.unit, received: 0, quantity: 250 };
+    const s = ledger({ partsMaster: [{ ...base, stockCardId: 'm1', usedStock: 8 }, oil], partOrders: [split, other, grams] });
+    const entry = (o, deliveryDate, quantity) => {
+        const p = s.getPartMaster(o.name, o.model);
+        return { orderId: o.id, deliveryDate, quantity, expected: { order: JSON.stringify(o), cardId: p.stockCardId, stock: p.stock } };
+    };
+    const request = { departmentId: 'a', date: '2020-01-08', worker: '佐藤', memo: '納品書 004',
+        items: [entry(split, '', 4), entry(other, other.dueDate, 5), entry(split, split.dueDate, 3), entry(grams, '', 25)] };
+    const save = () => s.runAtomicSaveBatch(() => s.applyPartReceipts(request));
+    return { s, request, save, data: s.activeData };
+}
+
+test('delivery slip: two orders on one card, multiple days of one order, a partial balance and decimal stock', async () => {
+    const { s, request, save, data } = deliverySlip();
+    const initial = s.snapshot();
+    const previews = s.preparePartReceipts(request);
+    assert.equal(s.snapshot(), initial);
+    assert.deepEqual(Array.from(previews, r => [r.stock, r.after, r.remaining]), [[10,14,1], [14,19,0], [19,22,0], [1.25,26.25,225]]);
+    await save();
+    assert.deepEqual(data.partsMaster.map(p => p.stock), [22,26.25]);
+    assert.equal(data.partsMaster[0].usedStock, 8);
+    assert.deepEqual(data.partOrders.map(o => o.received), [9,5,25]);
+    assert.deepEqual(Array.from(Store.partDeliveryPlan(data.partOrders[0]), d => [d.dueDate,d.quantity]), [['',1]]);
+    assert.equal(new Set(data.partStockMovements.map(m => m.id)).size, 4);
+    assert.ok(data.partStockMovements.every(m => m.date === request.date && m.worker === request.worker && m.memo === request.memo));
+    assert.equal(Store.checkPartReceipts(data.partOrders, data.partStockMovements), 1);
+    const beforeRetry = s.snapshot();
+    await assert.rejects(save(), /注文|在庫/);
+    assert.equal(s.snapshot(), beforeRetry);
+});
+
+test('delivery slip: no duplicate installments, wrong cards, stale dates, invalid quantities or mixed departments', async () => {
+    const cases = [
+        ({ request }) => { request.departmentId = 'x'; },
+        ({ request }) => { request.date = '2020-01-01'; },
+        ({ request }) => { request.date = '2099-02-30'; },
+        ({ request }) => { request.items = []; },
+        ({ request }) => request.items.push(request.items[0]),
+        ({ request }) => { request.items[2].quantity = 4; },
+        ({ request }) => { request.items[0].deliveryDate = '2030-01-01'; },
+        ({ request }) => { request.items[3].quantity = 0.5; },
+        ({ data }) => { data.partOrders[0].orderedBy = '別の担当'; },
+        ({ data }) => { data.partOrders[0].deliveryPlan[0].quantity = 1; },
+        ({ data }) => { data.partOrders[1].cancelledOn = today; },
+        ({ data }) => { data.partsMaster[0].stockCardId = 'replaced'; },
+        ({ data }) => { data.partsMaster[1].stock++; },
+        ({ data }) => data.partsMaster.push({ ...data.partsMaster[0] }),
+        ({ data }) => data.partOrders.push({ ...data.partOrders[0] })
+    ];
+    for (const mutate of cases) {
+        const fixture = deliverySlip();
+        mutate(fixture);
+        const before = fixture.s.snapshot();
+        await assert.rejects(fixture.save(), /入荷|注文|在庫|部署|部品|発注/);
+        assert.equal(fixture.s.snapshot(), before);
+    }
+});
+
+test('delivery slip: a repeated receipt number or interrupted write rolls back every line', async () => {
+    const { s, save } = deliverySlip();
+    const snapshot = s.snapshot();
+    const record = s.recordPartStockMovement;
+    s.recordPartStockMovement = function (...args) {
+        const move = record.apply(this, args);
+        move.id = 'repeated';
+        return move;
+    };
+    await assert.rejects(save(), /入荷履歴/);
+    assert.equal(s.snapshot(), snapshot);
+    s.recordPartStockMovement = record;
+    const persist = s.save;
+    s.save = async () => { if (!s._atomicSaveBatch) throw Error('write failed'); };
+    await assert.rejects(save(), /write failed/);
+    assert.equal(s.snapshot(), snapshot);
+    s.save = persist;
+    await save();
+    assert.equal(s.activeData.partStockMovements.length, 4);
+});

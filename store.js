@@ -3295,7 +3295,8 @@ class MaintenanceStore {
                 if (!order || direction !== 'in') throw Error('該当する入荷待ちの注文がありません。');
                 this.applyPartOrder({ departmentId: input.departmentId, name, model, unit, date, quantity,
                     action: 'receive', orderId, expectedQuantity: order.quantity, expectedReceived: order.received,
-                    deliveryDate: input.deliveryDate, expectedPlan: input.expectedPlan, expectedOrderedBy: input.expectedOrderedBy });
+                    deliveryDate: input.deliveryDate, expectedPlan: input.expectedPlan, expectedTarget: input.expectedTarget,
+                    expectedOrderedBy: input.expectedOrderedBy });
                 move = this.activeData.partStockMovements.at(-1);
             } else {
                 if (direction === 'in' && pending.length && !input.independent) throw Error('入荷する注文または発注とは別の入庫を選んでください。');
@@ -3424,6 +3425,11 @@ class MaintenanceStore {
             catch { return []; }
         }
         return [{ dueDate: MaintenanceStore.validOrderDay(order.dueDate) ? order.dueDate : '', quantity: remaining }];
+    }
+
+    static partOrderTargetKey(part, order) {
+        return JSON.stringify([part.stockCardId, order.date, order.supplier, order.supplierContactId, order.contact,
+            order.phone, order.mobile, order.email, order.fax]);
     }
 
     static partDeliveryKey(order) {
@@ -3579,6 +3585,74 @@ class MaintenanceStore {
         return this.runAtomicSaveBatch(() => this.applyPartOrder(request));
     }
 
+    // Validate the entire delivery slip against the same pre-receipt state. A slip
+    // may include several dates of one order or multiple orders for the same card.
+    preparePartReceipts({ departmentId, date, items }) {
+        if (departmentId !== this.data.currentDepartmentId) throw Error('部署が変わりました。元の部署で開き直してください。');
+        if (!MaintenanceStore.validOrderDay(date) || date > MaintenanceStore.toLocalDateString()) {
+            throw Error('入荷日は本日以前の日付を指定してください。');
+        }
+        if (!items?.length) throw Error('入荷した部品を選択してください。');
+        const cards = MaintenanceStore.indexPartCards(this.activeData.partsMaster || []);
+        const retired = this.getRetiredPartFilter(), orders = new Map(), seen = new Set(), balances = new Map();
+        for (const order of this.activeData.partOrders || []) {
+            orders.set(order.id, orders.has(order.id) ? null : order);
+        }
+        return items.map(({ orderId, expected, deliveryDate, quantity }) => {
+            const order = orders.get(orderId);
+            if (!orderId || !order || order.detachedPart || order.cancelledOn || !MaintenanceStore.validOrderDay(order.date)) {
+                throw Error('注文を特定できません。最新の入荷予定表を確認してください。');
+            }
+            const { name, model, unit } = order;
+            const key = cards.key(name, model);
+            const card = cards.exact.get(key);
+            const label = name + (model ? ' [' + model + ']' : '');
+            const before = card && MaintenanceStore.partStockBalance(card);
+            if (!name || !card || cards.duplicates.has(key) || retired(name, model) || (card.unit || '個') !== unit
+                || before == null || !expected || expected.cardId !== card.stockCardId || before !== expected.stock
+                || JSON.stringify(order) !== expected.order) {
+                throw Error(label + ' の注文または在庫が変わりました。入荷予定表を更新してください。');
+            }
+            if (date < order.date) throw Error(label + ' の発注日以降を入荷日にしてください。');
+            const installment = JSON.stringify([orderId, deliveryDate]);
+            if (seen.has(installment)) throw Error(label + ' の同じ入荷予定が重複しています。');
+            seen.add(installment);
+            const plan = MaintenanceStore.partDeliveryPlan(order).find(day => day.dueDate === deliveryDate);
+            if (!Number.isSafeInteger(order.quantity) || !Number.isSafeInteger(order.received) || order.received < 0
+                || !plan || !Number.isSafeInteger(quantity) || quantity < 1 || quantity > plan.quantity) {
+                throw Error(label + ' の入荷数は予定日ごとの未入荷数以内で入力してください。');
+            }
+            const stock = balances.get(key) ?? before;
+            const after = MaintenanceStore.addStockQuantities(stock, quantity);
+            if (MaintenanceStore.inventoryNumber(after, true) == null || after <= stock) {
+                throw Error(label + ' の現在庫と入荷数を確認してください。');
+            }
+            balances.set(key, after);
+            return { order, deliveryDate, quantity, stock, after, remaining: plan.quantity - quantity };
+        });
+    }
+
+    // Called inside runAtomicSaveBatch. The second installment of the same order
+    // must use the balance and delivery plan left by the first one.
+    applyPartReceipts(request) {
+        const rows = this.preparePartReceipts(request);
+        const { departmentId, date, worker, memo } = request;
+        const ids = new Set((this.activeData.partStockMovements || []).map(move => move.id));
+        for (const { order, deliveryDate, quantity, after } of rows) {
+            this.applyPartOrder({
+                action: 'receive', departmentId, date, worker, memo, deliveryDate, quantity,
+                name: order.name, model: order.model, unit: order.unit, orderId: order.id,
+                expectedQuantity: order.quantity, expectedReceived: order.received,
+                expectedOrderedBy: order.orderedBy || '', expectedPlan: MaintenanceStore.partDeliveryKey(order)
+            });
+            const move = this.activeData.partStockMovements.at(-1);
+            if (!move?.id || ids.has(move.id) || move.sourceId !== order.id || move.after !== after) {
+                throw Error('入荷履歴を確認できないため、全件の入荷を中止しました。');
+            }
+            ids.add(move.id);
+        }
+    }
+
     // A receipt entered from the part editor shares its transaction and stock movement.
     applyPartOrder(request) {
         const { departmentId, name, model = '', unit, action, quantity, date, dueDate = '' } = request;
@@ -3649,6 +3723,9 @@ class MaintenanceStore {
             || order.received < 0 || order.received > order.quantity
             || (action !== 'correct' && action !== 'changeOrderer' && (order.cancelledOn || order.received >= order.quantity))) {
             throw Error('発注の内容が変わりました。発注リストを開き直してください。');
+        }
+        if (request.expectedTarget !== undefined && request.expectedTarget !== MaintenanceStore.partOrderTargetKey(master, order)) {
+            throw Error('部品カードまたは発注先が変わりました。注文を確認し直してください。');
         }
         if (request.expectedPlan !== undefined && request.expectedPlan !== MaintenanceStore.partDeliveryKey(order)) {
             throw Error('入荷予定日が変わりました。分納数も含め、発注リストを開き直してください。');

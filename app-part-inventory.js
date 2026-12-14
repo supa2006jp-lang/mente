@@ -204,6 +204,7 @@
             const order = selected();
             const request = { departmentId, stockCondition: row.stockCondition, ...ref(row), ...readNotes(), direction, quantity: qty.value,
                 date: date.value, orderId: order?.id, deliveryDate: order?.deliveryDate,
+                expectedTarget: order && S.partOrderTargetKey(rows.unused.master, order),
                 expectedPlan: order?.expectedPlan, expectedOrderedBy: order?.orderedBy || '', independent: destination.value === 'manual' };
             return busy(async () => {
                 await store.savePartStockEntry(request);
@@ -246,7 +247,12 @@
     // Pair receipts (including subsequent corrections) only with their original order.
     // A reused number, different card or stock condition must not borrow another buyer.
     function movementOrders(app) {
-        const orders = new Map();
+        const orders = new Map(), receipts = new Map();
+        for (const move of store.activeData.partStockMovements || []) {
+            if (move.source !== 'part-order' || !move.id) continue;
+            const id = String(move.id);
+            receipts.set(id, receipts.has(id) ? null : move);
+        }
         for (const order of store.activeData.partOrders || []) {
             const id = String(order.id ?? '');
             if (id) orders.set(id, orders.has(id) ? null : order);
@@ -259,7 +265,14 @@
                 || move.partName !== order.name || (move.partModel || '') !== (order.model || '') || move.unit !== order.unit) {
                 return { orderNo };
             }
-            return { orderNo, order };
+            // Associate adjustments with the original slip only for a unique,
+            // matching receipt. The worker on the adjustment is never inferred.
+            const receipt = move.source === 'part-order' ? move : receipts.get(String(move.receiptId ?? ''));
+            if (receipt?.type !== 'in' || String(receipt.sourceId) !== String(order.id)
+                || receipt.partName !== move.partName || (receipt.partModel || '') !== (move.partModel || '')
+                || receipt.unit !== move.unit || !!receipt.detachedPart !== !!move.detachedPart
+                || S.stockConditionOf(receipt) !== 'unused') return { orderNo, order };
+            return { orderNo, order, receipt };
         };
     }
 
@@ -275,12 +288,15 @@
             : move.source === 'part-order' && move.correctedQuantity === 0 ? '入荷取消'
             : delta == null ? '数量要確認' : delta > 0 ? '入庫' : '出庫';
         const effective = move.source === 'part-order' ? S.receiptQuantity(move) : delta;
+        const purchase = orderFor(move);
+        const original = purchase.receipt !== move && purchase.receipt;
         const notes = [move.detachedPart ? '削除済み部品' : row?.retired ? 'アーカイブ' : '',
             move.reason || (['maintenance', 'maintenance-edit'].includes(move.source) ? 'メンテナンス使用' : ''),
             move.source === 'part-order' && move.scheduledDueDate != null ? '予定日 ' + (move.scheduledDueDate || '未定') : '',
-            move.memo, move.source === 'part-order' && move.correctedQuantity != null ? '訂正前 ' + move.quantity + move.unit : '',
+            move.memo, original?.memo && '元の入荷メモ ' + original.memo,
+            move.source === 'part-order' && move.correctedQuantity != null ? '訂正前 ' + move.quantity + move.unit : '',
             move.source === 'part-order' && move.dateCorrections?.length ? '入荷日訂正あり' : ''].filter(Boolean).join('　');
-        return { row, move, type, day, notes, unit, worker, delta, ...orderFor(move), effective: S.inventoryNumber(effective, true) };
+        return { row, move, type, day, notes, unit, worker, delta, ...purchase, effective: S.inventoryNumber(effective, true) };
     }
 
     function ledgerEntries(app, index) {
@@ -307,11 +323,18 @@
             rows[0].push('発注者', '発注時の仕入先');
             widths.push(20, 30);
         }
-        for (const { move: m, type, day, notes, unit, worker, delta, effective, orderNo, order } of list) {
+        const slipDetails = purchases && list.some(({ order, receipt }) => order?.contact || receipt?.memo || receipt?.scheduledDueDate != null);
+        if (slipDetails) {
+            rows[0].push('窓口（発注時）', '入荷時の予定日', '入荷メモ');
+            widths.push(24, 19, 38);
+        }
+        for (const { move: m, type, day, notes, unit, worker, delta, effective, orderNo, order, receipt } of list) {
             rows.push([day, type, m.partName, m.partModel || '', unit, type === '入庫' ? effective : '',
                 type === '出庫' && effective != null ? Math.abs(effective) : '', delta ?? '', m.before ?? '', m.after ?? '', worker, notes,
                 orderNo || '', conditions[S.stockConditionOf(m)]]);
             if (purchases) rows[rows.length - 1].push(order?.orderedBy || '', order?.supplier || '');
+            if (slipDetails) rows[rows.length - 1].push(order?.contact || '',
+                receipt?.scheduledDueDate == null ? '' : receipt.scheduledDueDate || '未定', receipt?.memo || '');
         }
         return app.exportPartsSheet(list[0].move.stockCondition === 'used' ? '中古入出庫履歴' : '入出庫履歴',
             rows, widths);
@@ -519,7 +542,8 @@
                 el(name, 'small', '注文 ' + orderNo);
                 if (order) {
                     el(name, 'small', '発注者 ' + (order.orderedBy || '未指定'));
-                    if (order.supplier) el(name, 'small', '発注時 ' + order.supplier);
+                    const vendor = [order.supplier, order.contact].filter(Boolean).join(' ／ ');
+                    if (vendor) el(name, 'small', '発注時 ' + vendor);
                 } else el(name, 'small', '元の注文を確認してください', 'pi-red');
             }
             cell(effective == null ? '—' : difference(effective, unit), 'pi-amount' + (move.voidedBy ? ' pi-void' : ''));
@@ -1053,7 +1077,7 @@
             guide.hidden = !counting;
             guide.textContent = conditions[stockCondition] + 'のみを数えます。実棚数は空欄なら変更なし、0なら在庫なしです。Enterで次の行へ進みます。Excelでは黄色い列に実棚数を入力します。'
                 + (session ? '一時保存で画面を閉じ、同じタブで再開できます。' : '');
-            search.placeholder = ledger ? '部品名・注文番号・発注者・受取・仕入先・メモ'
+            search.placeholder = ledger ? '部品名・注文番号・発注者・受取・仕入先・窓口・メモ'
                 : used ? '部品名・型番・棚番・業者名' : '部品名・型番・棚番・業者名・注文番号・発注者';
             const terms = S.normalizePartText(search.value).split(/\s+/).filter(Boolean);
             const searchedOrders = new Map();
@@ -1076,8 +1100,9 @@
                     } else if (type.value && (type.value === 'adjustment' ? ['入庫', '出庫', '棚卸', '移動'].includes(kind) : kind !== type.value)) return false;
                     if (!terms.length) return true;
                     const text = S.normalizePartText([move.partName, move.partModel, row?.shelf, worker, move.sourceId, notes,
-                        orderNo, order?.orderedBy, order?.supplier].join(' '));
-                    return terms.every(term => text.includes(term));
+                        orderNo, order?.orderedBy, order?.supplier, order?.contact].join(' '));
+                    return terms.every(term => text.includes(term)
+                        || (order?.supplier && S.partCompanyKey(order.supplier).includes(S.partCompanyKey(term))));
                 });
                 el(summary, 'strong', visible.length + '件');
                 const groups = new Map();
