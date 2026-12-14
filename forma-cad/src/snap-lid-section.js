@@ -16,9 +16,10 @@ export function poseSnapPoint(point,index,analysis,pose){
  return [point[0]+translation[0],2*pivot[1]-point[1]+translation[1],2*pivot[2]-point[2]+translation[2]];
 }
 export function unposeSnapNormal(normal,pose){return pose==='print'?[normal[0],-normal[1],-normal[2]]:[...normal];}
-export function snapLidSectionData(result,spec,atEntry=false){
+export function snapLidSectionData(result,spec,atEntry=false,atRidge=false){
  const q=result.analysis,pad=atEntry&&q.entry?.pad?.sites[0],offset=spec.lidWall+spec.clearance;
- const side=pad?{center:[pad.x+pad.nx*offset,pad.y+pad.ny*offset],normal:[pad.nx,pad.ny]}:q.opening?.sides[0]||q.sectionSides.reduce((a,b)=>(b.length??Infinity)<(a.length??Infinity)?b:a),{center,normal}=side,tangent=[normal[1],-normal[0]],parts=[];
+ const focusSide=q.entry?.layout?.stations?.[0];
+ const side=pad?{center:[pad.x+pad.nx*offset,pad.y+pad.ny*offset],normal:[pad.nx,pad.ny]}:(atRidge&&focusSide||q.opening?.sides[0]||focusSide||q.sectionSides.reduce((a,b)=>(b.length??Infinity)<(a.length??Infinity)?b:a)),{center,normal}=side,tangent=[normal[1],-normal[0]],parts=[];
  for(const [index,output]of result.outputs.entries()){
   const vertices=[];
   for(let i=0;i<output.vertices.length;i+=3){const p=unposeSnapPoint(output.vertices.slice(i,i+3),index,q,spec.pose),x=p[0]-center[0],y=p[1]-center[1];vertices.push(x*normal[0]+y*normal[1],x*tangent[0]+y*tangent[1],p[2]-q.seam);}
@@ -29,7 +30,7 @@ export function snapLidSectionData(result,spec,atEntry=false){
  return {parts,side,q,spec,fit,
   gap:{a:[root+fit.height,peak],b:[-spec.lidWall+fit.grooveDepth,peak],value:fit.tipGap},
   ridge:{a:[root,peak],b:[root+fit.height,peak],value:fit.height},
-  width:{a:[root,peak-fit.width/2],b:[root,peak+fit.width/2],value:fit.width}};
+  width:{a:[root,peak-(fit.bottom??fit.width/2)],b:[root,peak+(fit.top??fit.width/2)],value:fit.width}};
 }
 const ns='http://www.w3.org/2000/svg',fmt=v=>v.toFixed(2),node=(tag,attrs={},text)=>{const el=document.createElementNS(ns,tag);for(const [k,v]of Object.entries(attrs))el.setAttribute(k,v);if(text!==undefined)el.textContent=text;return el;};
 export function createSnapLidSection(parent){
@@ -43,11 +44,12 @@ export function createSnapLidSection(parent){
   panel.querySelector('[data-snap-focus=entry]').hidden=!enabled;
   if(focus==='entry'&&!enabled||focus==='opening'&&!data.q.opening)focus='joint';
   const {parts,q,spec,gap,ridge,width,fit}=focus==='entry'&&entry.pad?
-   (source.slice??=snapLidSectionData(source.result,data.spec,true)):data;
+   (source.slice??=snapLidSectionData(source.result,data.spec,true)):focus==='joint'&&entry?.layout?.mode!=='all'&&data.q.opening?
+   (source.bead??=snapLidSectionData(source.result,data.spec,false,true)):data;
   const W=640,H=380;svg.replaceChildren();
   // Frame the bead itself, even on a deep collar or a thick wall.
   const mid=spec.insertion/2,centre=(ridge.a[0]+gap.b[0])/2;
-  const hz=Math.max(1.15,Math.max(fit.width,fit.grooveWidth)*.75);
+  const hz=Math.max(1.15,Math.max(fit.width*.75,fit.grooveWidth*.75,(fit.grooveTop??0)*1.2,(fit.grooveBottom??0)*1.2));
   const hx=Math.max(2,2.1*(gap.b[0]-ridge.a[0]));
   let bounds=[centre-hx,mid-hz,centre+hx,mid+hz];
   if(focus==='entry')bounds=[-spec.bodyWall-1,-.65,.8,spec.insertion+.65];
@@ -91,7 +93,7 @@ export function createSnapLidSection(parent){
   if(focus==='entry'||focus==='opening')entries.push(ridgeSize,retention);
   else entries.push(ridgeSize,['蓋の溝の深さ / 幅',[fit.grooveDepth,fit.grooveWidth]],retention,['差し込み部の肉厚',q.neckWall]);
   metrics.replaceChildren(...entries.map(([label,value])=>{const el=document.createElement('div');el.textContent=label;const b=document.createElement('b');b.textContent=(Array.isArray(value)?value.map(fmt).join(' / '):fmt(value))+' mm';el.append(b);return el;}));
-  status.textContent='外側 → 右 ／ 内側 → 左。'+(focus==='entry'&&entry.pad?'突起の中央を通る断面です。':'寸法は計算後の値です。');panel.dataset.focus=focus;panel.dataset.clearance=spec.clearance;panel.dataset.openingCount=q.opening?.count??0;for(const button of panel.querySelectorAll('[data-snap-focus]')){button.setAttribute('aria-pressed',String(button.dataset.snapFocus===focus));if(button.dataset.snapFocus==='opening')button.disabled=!q.opening;}
+  status.textContent='外側 → 右 ／ 内側 → 左。'+(focus==='entry'&&entry.pad?'突起の中央を通る断面です。':focus==='joint'&&spec.closeAngle?'閉める側 '+spec.closeAngle+'° ／ 開ける側 '+spec.openAngle+'°（差し込み方向から）':'寸法は計算後の値です。');panel.dataset.focus=focus;panel.dataset.clearance=spec.clearance;panel.dataset.openingCount=q.opening?.count??0;for(const button of panel.querySelectorAll('[data-snap-focus]')){button.setAttribute('aria-pressed',String(button.dataset.snapFocus===focus));if(button.dataset.snapFocus==='opening')button.disabled=!q.opening;}
  }
  panel.querySelector('.snap-section-close').onclick=()=>panel.hidden=true;for(const button of panel.querySelectorAll('[data-snap-focus]'))button.onclick=()=>{focus=button.dataset.snapFocus;draw();};
  return {open(){panel.hidden=false;draw();},close(){panel.hidden=true;source=data=null;svg.replaceChildren();metrics.replaceChildren();},pending(){source=data=null;delete panel.dataset.clearance;delete panel.dataset.openingCount;svg.replaceChildren();metrics.replaceChildren();status.textContent='形状を計算して断面を更新しています…';},error(message){this.pending();status.textContent=message;},update(result,spec){source={result};data=snapLidSectionData(result,spec);draw();}};

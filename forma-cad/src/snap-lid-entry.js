@@ -17,12 +17,12 @@ export function entrySettings(p,fit,hinged=false){
   const max=Math.max(0,Math.floor((Math.min(wall-1.2,span-.05)+1e-7)*100)/100);
   if(value>max+1e-7)throw Error(name+'の面取りが大きすぎます。'+(max?'C'+max+' mm 以下にしてください。':'肉厚や差し込み高さを増やしてください。'));
  };
- const rootRoom=(p.insertion-fit.width)/2,grooveRoom=(p.insertion-fit.grooveWidth)/2;
+ const rootRoom=p.insertion/2-fit.top,grooveRoom=p.insertion/2-fit.grooveBottom;
  limit('本体',body,neck,rootRoom);
  limit('蓋',lid,p.lidWall,grooveRoom);
  // Keep the flat bearing surface above the mouth bevel and below both
  // triangles. A ramp lets the lip ride onto each pad during insertion.
- const end=Math.min(1.8,Math.min(rootRoom,grooveRoom)-.08),land=end-Math.max(.28,h);
+ const end=Math.min(1.8,Math.min(p.insertion/2-fit.bottom,grooveRoom)-.08),land=end-Math.max(.28,h);
  if(h&&land-lid<.25-1e-7)throw Error('突起を置く直線部分が不足します。蓋の面取りや山の幅を小さくするか、差し込み高さを増やしてください。');
  return {body,lid,pad:h?{height:h,gap:p.clearance-h,land,end}:null};
 }

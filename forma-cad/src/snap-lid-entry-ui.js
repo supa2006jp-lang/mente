@@ -44,7 +44,10 @@ export function entryEditor(anchor,hinged){
   box.querySelector('[data-lead-fields]').hidden=!lead.checked;
   box.querySelector('[data-pad-fields]').hidden=!pads.checked;
   if(front){
-   front.disabled=disabled;
+   const partial=spec.ridgeLayout&&spec.ridgeLayout!=='all';
+   front.disabled=disabled||!!partial;
+   front.closest('label').style.display=partial?'none':'';
+   box.querySelector('[data-keep-front]').hidden=!!partial;
    box.querySelector('[data-keep-front]').textContent=front.checked?'反対側から奥行きの約1/3に固定山を残します。蓋の溝は全周です。':'本体の固定山と蓋の溝を全周に作ります。';
   }
   const gap=spec.clearance-height.valueAsNumber;

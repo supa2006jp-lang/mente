@@ -1,5 +1,5 @@
 import {entrySettings} from './snap-lid-entry.js';
-import {ridgeDimensions,ridgeOptions} from './snap-lid-ridge.js';
+import {ridgeDimensions,ridgeOptions,checkPlacement,checkRidgeFit,placementOptions} from './snap-lid-ridge.js';
 export const snapLidPresetKey='forma-cad-snap-lid-presets-v1';
 const numbers={bodyWall:[1.2,1000],lidWall:[1.2,1000],floor:[1.2,1000],insertion:[2,1000],clearance:[.05,1],ridge:[.05,1000],dividerThickness:[1.2,1000],innerFilletRadius:[.05,1000],outerFilletRadius:[.05,1000],openingWidth:[.05,1000],openingHeight:[.05,1000],openingDepth:[.05,1000]};
 const flags=['divider','filletInside','filletOutside','openingGroove'];
@@ -16,6 +16,9 @@ export function validateSnapLidPreset(values){
   out[key]=values[key];
  }
  if((out.grooveDepth===undefined)!==(out.grooveWidth===undefined))throw Error('固定する溝の深さと幅を確認してください。');
+ for(const k of placementOptions)if(values[k]!==undefined)out[k]=values[k];
+ checkPlacement(out);
+ if(out.closeAngle!==undefined||out.openAngle!==undefined||out.grooveTop!==undefined)checkRidgeFit(out);
  if(values.entryChamfer!==undefined||values.playPadHeight!==undefined||values.entrySide!==undefined){
   entrySettings(values,ridgeDimensions(values));
   for(const k of ['entryChamfer','entrySide','playPadHeight'])if(values[k]!==undefined)out[k]=values[k];

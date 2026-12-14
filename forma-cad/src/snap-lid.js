@@ -1,3 +1,4 @@
+import {layoutRidge} from './snap-lid-layout.js';
 import {entrySettings} from './snap-lid-entry.js';
 import {addPlayPads,keepFrontRidge} from './snap-lid-pads.js';
 import {checkRidgeFit} from './snap-lid-ridge.js';
@@ -56,15 +57,17 @@ export function snapLidTools(lower,upper,p,hold,gap=0,bedLimit=null){
   const neckOuter=entry.body?taper([[seam-.02,neckOffset],[tip-entry.body,neckOffset],[tip,neckOffset+entry.body]]):
    prism(neckOffset,seam-.02,p.insertion+gap+.02);
   const neckInner=prism(p.bodyWall,seam-.1,p.insertion+gap+.2,null,true,true),neckHollowTool=dividerTool?hold(neckInner.cut(dividerTool)):neckInner,neck=hold(neckOuter.cut(neckHollowTool));
-  const peak=mouth+p.insertion*.5,half=fit.width/2,ridgeOuter=taper([[peak-half,neckOffset],[peak,neckOffset-p.ridge],[peak+half,neckOffset]]),ridgeInner=prism(p.bodyWall,peak-half-.1,half*2+.2,null,true,true),ridge=hold(ridgeOuter.cut(ridgeInner));
-  const pads=entry.pad?addPlayPads(neck,hold(inset(neckOffset)),neckOffset,seam-.02,mouth,entry.pad,bedLimit,taper,hold):neck;
+  const peak=mouth+p.insertion*.5,half=Math.max(fit.top,fit.bottom),ridgeOuter=taper([[peak-fit.bottom,neckOffset],[peak,neckOffset-p.ridge],[peak+fit.top,neckOffset]]),ridgeInner=prism(p.bodyWall,peak-fit.bottom-.1,fit.width+.2,null,true,true),ridge=hold(ridgeOuter.cut(ridgeInner));
+  const contour=hold(inset(neckOffset));
+  const placed=layoutRidge(ridge,contour,p,peak,fit,hold);
+  if(placed.layout)entry.layout=placed.layout;
+  const pads=entry.pad?addPlayPads(neck,contour,neckOffset,seam-.02,mouth,entry.pad,bedLimit,taper,hold):neck;
   const front=p.frontRidge?keepFrontRidge(ridge,neckOuter,peak,half,hold):null;
   if(front)entry.ridgeEnd=front.until;
-  const neckRidge=hold(pads.fuse(front?.trimmed??ridge));
+  const neckRidge=hold(pads.fuse(front?.trimmed??placed.shape));
   const lidCavity=entry.lid?taper([[mouth-.1,p.lidWall-entry.lid-.1],[mouth+entry.lid,p.lidWall],[mouth+lidHeight-p.floor,p.lidWall]]):
    prism(p.lidWall,mouth-.1,lidHeight-p.floor+.1);
-  const grooveHalf=fit.grooveWidth/2;
-  const grooveOuter=taper([[peak-grooveHalf,p.lidWall],[peak,p.lidWall-fit.grooveDepth],[peak+grooveHalf,p.lidWall]]);
+  const grooveOuter=taper([[peak-fit.grooveBottom,p.lidWall],[peak,p.lidWall-fit.grooveDepth],[peak+fit.grooveTop,p.lidWall]]);
   // An optional hinge relief must follow the actual mouth contour,
   // including polygon corners and any recess already cut in the rim.
   const mouthTool=depth=>prism(p.lidWall-depth,mouth-.1,p.insertion+.1);

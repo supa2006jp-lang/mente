@@ -84,6 +84,7 @@ import {makeSlideLid} from './slide-lid.js';
 import {makeSlideLidTrials} from './slide-lid-trials.js';
 import {planPrintLayout,planPrintPlates,printLayoutBounds,printPlacementMatrix,validatePrintPlan} from './print-layout.js';
 import {makeSnapLid,snapLidInfo} from './snap-lid.js';
+import {makeSnapSamples} from './snap-lid-samples.js';
 import {svgCylinderInfo,wrapSvgSolid} from './svg-wrap.js';
 import {allExtrusionTargets,multipleExtrusionTargets,extrusionTargetEntries,batchExtrusionFeature} from './extrusion-targets.js';
 import {validateTaperAngle,validateTaperOptions} from './taper.js';
@@ -735,6 +736,13 @@ function* computeOperation(features,spec,onProgress,context={}){
   }finally{for(const body of bodies.values())body.delete();}
  }
  if(spec.type==='snapLidInfo'){const bodies=kernelBodies(features);try{return snapLidInfo(bodies.get(spec.target),bodies.get(spec.lidTarget));}finally{for(const body of bodies.values())body.delete();}}
+ if(spec.type==='snapLidSamples'){
+  const bodies=kernelBodies(features);let pieces;
+  try{
+   pieces=makeSnapSamples(bodies.get(spec.target),bodies.get(spec.lidTarget),spec,spec.sampleStep);
+   return {outputs:pieces.parts.map((s,i)=>({id:'snap-test-'+i,brep:s.serialize(),...s.mesh({tolerance:.02,angularTolerance:.1})})),analysis:{rows:pieces.rows}};
+  }finally{pieces?.parts.forEach(s=>s.delete());bodies.forEach(s=>s.delete());}
+ }
  if(spec.type==='circularPatternSpacing'){const bodies=kernelBodies(features);try{const base=bodies.get(spec.target);if(!base)throw Error('原型ボディを選択してください');return circularPatternSpacing(base,spec,onProgress);}finally{bodies.forEach(shape=>shape.delete());}}
  if(spec.type==='circularPatternInfo'){const bodies=kernelBodies(features);let entries=[];try{const base=bodies.get(spec.target);if(!base)throw Error('原型ボディを選択してください');entries=patternCavityEntries(base,onProgress);return {cavities:entries.map(({shape,...entry})=>({...entry,...shape.mesh({tolerance:.08,angularTolerance:.15})}))};}finally{entries.forEach(e=>e.shape.delete());bodies.forEach(shape=>shape.delete());}}
  if(spec.type==='svgWrapInfo'){const bodies=kernelBodies(features);try{return svgCylinderInfo(bodies.get(spec.target),spec.surfacePoint);}finally{for(const body of bodies.values())body.delete();}}

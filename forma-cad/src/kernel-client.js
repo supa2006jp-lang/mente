@@ -48,6 +48,7 @@ const fatalKernelError=message=>/indirect call to null|null function|(?:memory a
 // Requests run one at a time. A queued request cannot time out an active CAD job.
 export function kernelTimeout(features,spec){
  if(spec.type==='repairPrintModel')return 300000;
+ if(spec.type==='snapLidSamples')return 240000;
  if(['geometryHistoryTrace','assemblyAudit','assemblyAuditPair'].includes(spec.type))return 32000;
  if(spec.type==='sketchRegionAnalysis')return 15000;
  if(spec.type==='meshCombinePreview')return 5000;

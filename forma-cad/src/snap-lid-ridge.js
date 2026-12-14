@@ -1,32 +1,53 @@
-// Height is radial. Width is the full root-to-root span along the insertion axis.
-// Without overrides the two triangular sections are the original paired profile.
-export const ridgeOptions=['ridgeWidth','grooveDepth','grooveWidth'];
-
+// Dimensions along the insertion axis are referenced to the bead peak.
+// The upper ramp is encountered first when the lid is pushed on.
+export const ridgeOptions=['ridgeWidth','grooveDepth','grooveWidth','grooveTop','closeAngle','openAngle'];
+export const placementOptions=['ridgeLayout','ridgeDirection','ridgeReach'];
+const run=(height,degrees)=>height/Math.tan(degrees*Math.PI/180);
 export function ridgeDimensions(p){
  const {ridge:height,clearance}=p;
- const width=p.ridgeWidth??2*(height+.15);
- const grooveDepth=p.grooveDepth??height,grooveWidth=p.grooveWidth??width+2*clearance;
+ const half=(p.ridgeWidth??2*(height+.15))/2;
+ const top=p.closeAngle===undefined?half:run(height,p.closeAngle);
+ const bottom=p.openAngle===undefined?half:run(height,p.openAngle);
+ const width=top+bottom,grooveDepth=p.grooveDepth??height;
+ const grooveTop=p.grooveWidth===undefined?top+clearance:p.grooveTop??p.grooveWidth/2;
+ const grooveBottom=p.grooveWidth===undefined?bottom+clearance:p.grooveWidth-grooveTop;
+ const grooveWidth=p.grooveWidth??width+2*clearance;
  const retention=height-clearance;
  const tipGap=grooveDepth===height?clearance:grooveDepth-retention;
- return {height,width,grooveDepth,grooveWidth,retention,tipGap};
+ return {height,width,grooveDepth,grooveWidth,retention,tipGap,top,bottom,grooveTop,grooveBottom};
 }
 
 export function checkRidgeFit(p){
  const d=ridgeDimensions(p);
- const {height,width,grooveDepth,grooveWidth,retention,tipGap}=d;
- if((p.grooveDepth===undefined)!==(p.grooveWidth===undefined))throw Error('固定する溝の深さと幅を両方指定してください。');
+ const {height,grooveDepth,retention,tipGap,top,bottom,grooveTop,grooveBottom}=d;
+ if((p.grooveDepth===undefined)!==(p.grooveWidth===undefined)||p.grooveTop!==undefined&&p.grooveWidth===undefined)
+  throw Error('固定する溝の深さと幅を両方指定してください。');
+ if((p.closeAngle===undefined)!==(p.openAngle===undefined)||p.closeAngle!==undefined&&
+   (p.ridgeWidth!==undefined||![p.closeAngle,p.openAngle].every(v=>Number.isFinite(v)&&v>=5&&v<=80)))
+  throw Error('閉める側と開ける側をそれぞれ5〜80°で指定してください。山の根元幅は角度から計算します。');
  for(const key of ridgeOptions){
-  if(p[key]!==undefined&&(!Number.isFinite(p[key])||p[key]<=0))throw Error('山の根元幅と溝の寸法は正の数値で指定してください。');
+  if(p[key]!==undefined&&(!Number.isFinite(p[key])||p[key]<=0))throw Error('山の根元幅と溝の寸法を確認してください。');
  }
  if(retention<=0)throw Error('本体の山の高さは差し込みのすき間より大きくしてください。');
  if(tipGap<=1e-5)throw Error('山の先端が固定した溝の底に当たります。山の高さを下げるか、溝の固定を解除してください。');
- // On each half of the profile the gap is piecewise linear. A wide root
- // can hit the lip of the groove even when the tip still has clearance.
- if(width>grooveWidth&&p.clearance-height*(1-grooveWidth/width)<=1e-5)
-  throw Error('山の斜面が固定した溝の縁に当たります。山の根元幅を狭めるか、溝の固定を解除してください。');
- if(Math.max(width,grooveWidth)>=p.insertion-.2-1e-8)
-  throw Error('山と溝を収めるため、山の根元幅を狭めるか差し込み高さを増やしてください。');
- if(p.lidWall-grooveDepth<1.2-1e-6)
-  throw Error('溝の外側に1.2 mm以上の肉厚が必要です。溝を浅くするか蓋の壁厚を増やしてください。');
+ for(const [span,groove] of [[top,grooveTop],[bottom,grooveBottom]]){
+  if(!(groove>0))throw Error('溝の上下の幅を確認してください。');
+  if(span>groove&&p.clearance-height*(1-groove/span)<=1e-5)
+   throw Error('山の斜面が固定した溝の縁に当たります。溝を広げるか、溝の固定を解除してください。');
+  if(Math.max(span,groove)>=p.insertion/2-.1-1e-8)
+   throw Error('山と溝が収まりません。角度を大きくするか、根元幅を狭めるか、差し込み高さを増やしてください。');
+ }
+ if(p.lidWall-grooveDepth<1.2-1e-6)throw Error('溝の外側に1.2 mm以上の肉厚が必要です。溝を浅くするか蓋の壁厚を増やしてください。');
  return d;
+}
+
+export function checkPlacement(p){
+ const mode=p.ridgeLayout??'all';
+ if(!['all','corners','opposite','face'].includes(mode))throw Error('固定山の配置を選んでください。');
+ if(p.ridgeDirection!==undefined&&(!Number.isFinite(p.ridgeDirection)||Math.abs(p.ridgeDirection)>360))
+  throw Error('固定する面の方向を−360〜360°で指定してください。');
+ if(p.ridgeReach!==undefined&&(!Number.isFinite(p.ridgeReach)||p.ridgeReach<1||p.ridgeReach>1000))
+  throw Error('角から伸ばす長さは1〜1000 mmで指定してください。');
+ if(mode!=='all'&&p.frontRidge)throw Error('ヒンジ側の山を省く設定と部分配置は同時に使えません。');
+ return mode;
 }
