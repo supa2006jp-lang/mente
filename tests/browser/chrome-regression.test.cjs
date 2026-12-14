@@ -21036,3 +21036,411 @@ test('receiving schedule: keep the unassigned query and the expanded list after 
     assert.deepEqual(result.after.slice(0, 2), [true, result.filtered[1]]);
     assert.match(result.after[2], /入荷予定25件/);
 });
+
+async function orderBatchFixture(t) {
+    const fixture = await openPartsInventoryFixture(t);
+    const { p, o, seed } = fixture;
+    const supplier = '北風商事株式会社';
+    const contact = { id: 'c1', name: supplier, current: '○', contact: '営業一課', email: 'contact@example.invalid', phone: '03-0123-4567' };
+    const part = { ...p, supplier, supplierContactId: contact.id, stock: 1, usedStock: 18, targetStock: 12, remarks: '社外秘' };
+    const data = {
+        shiftNotebookGroupPresets: [{ members: ['山本', '伊藤', '支援', '退職'] }],
+        shiftNotebookMemberTypes: { 支援: 'support' }, archivedWorkers: ['退職'],
+        partsMaster: [
+            part,
+            { ...part, name: '潤滑剤', model: '0012', unit: 'g', minStock: 250, stock: 10.5, targetStock: 500, shelf: 'B-08' },
+            { ...part, name: 'パッキン', model: 'PK-9', shelf: 'C-09' },
+            { ...part, name: 'カバー', model: 'AB-5', stock: 8, shelf: 'D-1' },
+            { ...part, name: '他窓口', supplierContactId: 'c2', shelf: 'D-2' },
+            { ...part, name: '別会社品', supplier: '東工業', supplierContactId: 'c3', shelf: 'D-3' }
+        ],
+        partSuppliers: [contact, { ...contact, id: 'c2', current: '', contact: '旧窓口' },
+            { id: 'c3', name: '東工業', contact: '工務課', mobile: '090-1234-5678' }],
+        partOrders: [{ ...o, id: 'po-older', quantity: 8, received: 3, receiptOpening: 3, orderedBy: '山本',
+            supplier, supplierContactId: contact.id, contact: contact.contact, deliveryPlan: [
+                { dueDate: o.dueDate, quantity: 2 }, { dueDate: '', quantity: 3 }] },
+            { ...o, id: 'po-cover', name: 'カバー', model: 'AB-5', supplier, supplierContactId: contact.id }],
+        partStockMovements: [], history: []
+    };
+    await seed(data);
+    return { ...fixture, data, contact };
+}
+test('replenishment: order the actual shortfall by contact, exclude used stock, acknowledge a split order and preserve individual dates', async t => {
+    const { run, page, data } = await orderBatchFixture(t);
+    const r = await run(async () => {
+        app.openPartSupplierDirectory({ selectedId: 'c1', scope: 'reorder' });
+        const d = document.getElementById('part-supplier-directory');
+        const links = d.querySelector('section > ul').textContent, count = d.querySelector('[data-scope=reorder]').textContent;
+        d.querySelector('.po-batch-open').click();
+        const b = document.getElementById('part-order-batch'), f = b.querySelector('form');
+        const row = model => [...b.querySelectorAll('article')].find(el => el.textContent.includes(model));
+        const qty = model => row(model).querySelector('input[type=number]');
+        const before = [qty('B-6307').value, qty('0012').value, qty('PK-9').value,
+            [...f.elements.orderedBy.options].map(option => option.value).sort()];
+        f.elements.date.value = '2024-02-28'; f.elements.date.oninput();
+        f.elements.dueDate.value = '2024-03-03'; f.elements.orderedBy.value = '伊藤';
+        b.querySelector('.po-batch-tools button').click();
+        const picked = [qty('B-6307').disabled, qty('0012').disabled, qty('PK-9').disabled];
+        row('B-6307').querySelector('input').click();
+        qty('PK-9').value = '12'; qty('PK-9').oninput();
+        row('0012').querySelector('input[type=date]').value = '2024-02-29';
+        const search = f.querySelector('input[type=search]'); search.value = 'Ｂ－０８'; search.oninput();
+        const total = f.querySelector('[role=status]').textContent;
+        f.querySelector('[type=submit]').click();
+        const confirm = b.querySelector('section'), save = confirm.querySelector('.primary-btn');
+        const safe = [save.disabled, confirm.querySelector('textarea').value, confirm.innerText, store.activeData.partOrders.length];
+        confirm.querySelector('input[type=checkbox]').click();
+        await Promise.all([save.onclick(), save.onclick()]);
+        const current = store.activeData, clerk = d.querySelector('select').value;
+        return { links, count, before, picked, total, safe, clerk,
+            orders: current.partOrders, stocks: current.partsMaster.map(p => [p.stock, p.usedStock]),
+            moves: current.partStockMovements.length, open: b.open, scope: d.querySelector('[data-scope=all]').getAttribute('aria-pressed') };
+    });
+    assert.match(r.count, /要発注 3/);
+    assert.doesNotMatch(r.links, /カバー|別会社品|他窓口/);
+    assert.match(r.links, /未使用 1個.*未入荷 5個.*追加必要 6個/);
+    assert.deepEqual(r.before, ['6', '490', '11', ['', '伊藤', '山本']]);
+    assert.deepEqual(r.picked, [true, false, false]);
+    assert.match(r.total, /3部品.*18 個.*490 g.*検索対象外 2件/);
+    assert.equal(r.safe[0], true);
+    assert.match(r.safe[1], /北風商事株式会社.*営業一課.*潤滑剤.*0012.*490 g.*2024\/02\/29/s);
+    assert.doesNotMatch(r.safe[1], /未使用|社外秘|伊藤|山本|A-1|B-08|東工業|旧窓口|contact@|03-0123/);
+    assert.match(r.safe[2], /必要数より 1 個 多く発注/);
+    assert.equal(r.safe[3], 2);
+    assert.equal(r.orders.length, 5);
+    assert.equal(new Set(r.orders.map(o => o.id)).size, 5);
+    assert.equal(r.orders[0].received, 3);
+    assert.deepEqual(r.orders[0].deliveryPlan, data.partOrders[0].deliveryPlan);
+    for (const o of r.orders.slice(2)) {
+        assert.equal(o.orderedBy, '伊藤'); assert.equal(o.supplierContactId, 'c1'); assert.equal(o.date, '2024-02-28');
+        assert.equal(o.dueDate, o.model === '0012' ? '2024-02-29' : '2024-03-03');
+        assert.equal(o.quantity, { 'PK-9': 12, '0012': 490, 'B-6307': 6 }[o.model]);
+        assert.equal(o.received, 0); assert.equal(o.phone, '03-0123-4567');
+        assert.equal('basis' in o, false);
+    }
+    assert.deepEqual(r.stocks, data.partsMaster.map(p => [p.stock, p.usedStock]));
+    assert.deepEqual([r.moves, r.open, r.scope, r.clerk], [0, false, 'true', 'c1']);
+    await reloadApp(page, 'bulk order persisted');
+    assert.deepEqual(await run(() => store.activeData.partOrders.map(o => [o.id, o.quantity, o.dueDate])),
+        r.orders.map(o => [o.id, o.quantity, o.dueDate]));
+});
+
+test('replenishment: a failure halfway or on disk rolls back all orders; retry is atomic and preserves the search', async t => {
+    const { run } = await orderBatchFixture(t);
+    const r = await run(async () => {
+        app.openLowStockParts(null, 'reorder', { query: '北風' });
+        const button = document.querySelector('.part-order-group .po-batch-open');
+        const before = button.textContent;
+        button.click();
+        const b = document.getElementById('part-order-batch');
+        b.querySelector('.po-batch-tools button').click();
+        b.querySelector('[type=submit]').click();
+        const save = b.querySelector('section .primary-btn'), original = store.applyPartOrder, writer = store.writeSaveSnapshot;
+        const status = () => [store.activeData.partOrders.length, b.querySelector('[role=alert]').textContent, b.open, save.disabled];
+        let calls = 0;
+        store.applyPartOrder = function (request) {
+            if (++calls === 2) throw Error('2件目のテスト失敗');
+            return original.call(this, request);
+        };
+        try { await save.onclick(); } finally { store.applyPartOrder = original; }
+        const second = status();
+        store.writeSaveSnapshot = async () => { throw Error('テスト書込失敗'); };
+        try { await save.onclick(); } finally { store.writeSaveSnapshot = writer; }
+        const disk = status();
+        let writes = 0;
+        store.writeSaveSnapshot = async function (...args) { writes++; return writer.apply(this, args); };
+        try { await save.onclick(); } finally { store.writeSaveSnapshot = writer; }
+        return [before, second, disk, writes, store.activeData.partOrders.length,
+            document.getElementById('po-query').value, document.getElementById('po-order-filter').value,
+            document.querySelector('.part-order-group .po-batch-open')?.textContent, b.open];
+    });
+    assert.match(r[0], /3件.*営業一課/);
+    assert.deepEqual(r[1], [2, '2件目のテスト失敗', true, false]);
+    assert.deepEqual(r[2], [2, 'テスト書込失敗', true, false]);
+    assert.deepEqual(r.slice(3, 7), [1, 4, '北風', 'reorder']);
+    assert.match(r[7], /1件/);
+    assert.equal(r[8], false);
+});
+
+test('replenishment: scoped supplier search, stale proposals, staff changes and order substitutions never commit or copy an obsolete list', async t => {
+    const { run } = await orderBatchFixture(t);
+    const state = await run(async () => {
+        app.openPartSupplierDirectory({ selectedId: 'c1', scope: 'reorder', query: '北風 B-08' });
+        const d = document.getElementById('part-supplier-directory'), open = () => d.querySelector('.po-batch-open').click();
+        const find = () => document.getElementById('part-order-batch');
+        const members = d.querySelector('section > ul').textContent;
+        const targets = d.querySelector('[data-scope=reorder]').textContent;
+        const oil = () => store.activeData.partsMaster.find(p => p.model === '0012');
+        oil().stock += 1;
+        open();
+        const rejected = [!find(), d.querySelector('[role=status]').textContent];
+        open();
+        const b = find(), form = b.querySelector('form'), buyer = form.elements.orderedBy;
+        b.querySelector('.po-batch-tools button').click();
+        buyer.value = '伊藤';
+        const qty = form.querySelector('input[type=number]').value;
+        const preview = () => form.querySelector('[type=submit]').click();
+        preview();
+        const save = b.querySelector('section .primary-btn'), copy = b.querySelector('details.po-batch-draft button');
+        let copies = 0;
+        Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async () => { copies++; } } });
+        store.activeData.archivedWorkers.push('伊藤');
+        await save.onclick();
+        const error = () => b.querySelector('[role=alert]').textContent;
+        const staff = error();
+        store.activeData.archivedWorkers.pop();
+        const vendor = store.activeData.partSuppliers[0];
+        vendor.phone = '0120-000-009';
+        await copy.onclick(); await save.onclick();
+        const changed = error();
+        store.activeData.partSuppliers[0].phone = '03-0123-4567';
+        const previous = store.runAtomicSaveBatch;
+        // A concurrent arrival can land while an earlier save is draining.
+        store.runAtomicSaveBatch = function (mutate) {
+            oil().stock += 1;
+            return previous.call(this, mutate);
+        };
+        try { await save.onclick(); } finally { store.runAtomicSaveBatch = previous; }
+        return { members, targets, rejected, qty, staff, changed, copies, late: error(), stock: oil().stock,
+            orders: store.activeData.partOrders.length, open: b.open };
+    });
+    assert.match(state.members, /潤滑剤/);
+    assert.doesNotMatch(state.members, /ベアリング|パッキン/);
+    assert.match(state.targets, /要発注 1/);
+    assert.equal(state.rejected[0], true); assert.match(state.rejected[1], /変わりました/);
+    assert.equal(state.qty, '489'); assert.match(state.staff, /発注者/); assert.match(state.changed, /発注先/);
+    assert.match(state.late, /在庫/);
+    assert.deepEqual([state.copies, state.stock, state.orders, state.open], [0, 12.5, 2, true]);
+});
+
+test('replenishment: same company contacts are separate; reassignment switches only checked cards and preserves existing purchase data', async t => {
+    const { run, data, seed } = await orderBatchFixture(t);
+    data.partsMaster.push({ ...data.partsMaster[4], model: '別の旧窓口' });
+    const oldOrder = { ...data.partOrders[0], id: 'po-before', name: '他窓口', supplierContactId: 'c2', contact: '旧窓口' };
+    data.partOrders.push(oldOrder);
+    await seed(data);
+    const result = await run(async () => {
+        app.openPartSupplierDirectory({ selectedId: 'c2', scope: 'reorder' });
+        const d = document.getElementById('part-supplier-directory');
+        const old = [!d.querySelector('.po-batch-open'), d.querySelector('section > ul').innerText];
+        d.querySelector('.po-handoff').click();
+        const form = d.querySelector('form');
+        const inputs = [...form.querySelectorAll('.part-transfers div input')];
+        inputs.find(c => c.parentElement.textContent.includes('B-6307')).click();
+        await form.onsubmit(new Event('submit', { cancelable: true }));
+        const after = store.activeData;
+        const now = d.querySelector('select');
+        now.value = 'c1'; now.onchange();
+        d.querySelector('.po-batch-open').click();
+        const list = document.querySelector('#part-order-batch form').innerText;
+        return [old, inputs.length, after.partsMaster.slice(-3).map(p => p.supplierContactId),
+            after.partOrders.at(-1).supplierContactId, after.partOrders.at(-1).contact, list];
+    });
+    assert.equal(result[0][0], true); assert.match(result[0][1], /担当者要確認/);
+    assert.deepEqual(result.slice(1, 5), [2, ['c1', 'c3', 'c2'], 'c2', '旧窓口']);
+    assert.match(result[5], /他窓口.*B-6307/s);
+    assert.doesNotMatch(result[5], /別の旧窓口|別会社品/);
+});
+
+test('replenishment: selecting a supplier never guesses a contact or mixes duplicates, superseded parts and fully covered shortages', async t => {
+    const { seed, run, data } = await orderBatchFixture(t);
+    const a = data.partsMaster[0];
+    data.partSuppliers.push({ id: 'd', name: '北風商事', contact: '同名' },
+        { id: 'e', name: '株式会社北風商事', contact: '別の法人' });
+    data.partsMaster.push({ ...a, name: '未指定', supplierContactId: '' },
+        { ...a, name: '同名会社', supplierContactId: 'd', supplier: '北風商事' },
+        { ...a, name: '旧型', replacedBy: { name: a.name, model: a.model, keepSourceAlert: true } },
+        { ...a, name: '重複' }, { ...a, name: '重複' }, { ...a, name: '一致しない', supplier: '東工業' });
+    await seed(data);
+    const result = await run(() => {
+        const eligible = [...app.getPartReplenishment().values()].filter(r => !r.warning).map(r => r.part.name).sort();
+        app.openLowStockParts(null, 'reorder');
+        const options = [...document.querySelectorAll('.po-batch-open')].map(btn => btn.textContent);
+        const q = document.getElementById('po-query');
+        q.value = '追加発注と無関係'; q.oninput();
+        const hidden = !document.querySelector('.po-batch-open');
+        q.value = '営業一課 B-08'; q.oninput();
+        document.querySelector('.po-batch-open').click();
+        const b = document.getElementById('part-order-batch');
+        return [eligible, options, hidden, b.querySelectorAll('article').length, b.querySelector('article strong').textContent];
+    });
+    assert.deepEqual(result[0], ['主軸ベアリング', '潤滑剤', 'パッキン', '別会社品'].sort());
+    assert.equal(result[1].length, 2);
+    assert.deepEqual(result.slice(2), [true, 1, '潤滑剤 [0012]']);
+});
+
+test('replenishment: Excel, message copy and fallback are separate from registration; filtered hidden dates remain validated', async t => {
+    const { run, downloadDir, page } = await orderBatchFixture(t);
+    await page.send('Emulation.setDeviceMetricsOverride', { width: 360, height: 750, deviceScaleFactor: 1, mobile: true });
+    const result = await run(async () => {
+        app.openPartSupplierDirectory({ selectedId: 'c1' });
+        document.querySelector('#part-supplier-directory .po-batch-open').click();
+        const b = document.getElementById('part-order-batch'), f = b.querySelector('form');
+        const search = f.querySelector('input[type=search]');
+        const oil = [...f.querySelectorAll('article')].find(row => row.textContent.includes('0012'));
+        const qty = oil.querySelector('[type=number]'), due = oil.querySelector('[type=date]');
+        oil.querySelector('input').click();
+        f.elements.orderedBy.value = '山本'; f.elements.date.value = '2024-04-01'; f.elements.date.oninput();
+        due.value = '2024-03-31'; search.value = '主軸'; search.oninput();
+        const next = () => f.querySelector('[type=submit]').click();
+        next();
+        const dateGuard = [search.value, oil.hidden, due.validity.valid, f.hidden];
+        qty.value = '1.25'; due.value = '2024-04-11'; next();
+        const numberGuard = [qty.validity.valid, f.hidden];
+        qty.value = '600'; qty.oninput(); next();
+        const draft = b.querySelector('section .po-batch-draft');
+        draft.open = true;
+        const [copy, excel] = draft.querySelectorAll('button');
+        let copied;
+        Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async v => { copied = v; } } });
+        await copy.onclick(); await excel.onclick();
+        Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async () => { throw Error('denied'); } } });
+        await copy.onclick();
+        const field = draft.querySelector('textarea');
+        const fallback = [field.readOnly, field.selectionStart, field.selectionEnd === field.value.length, draft.innerText];
+        const width = b.scrollWidth <= b.clientWidth + 2;
+        b.querySelector('section .po-batch-bar button').click();
+        const back = [f.hidden, qty.value, due.value, f.elements.orderedBy.value];
+        b.querySelector('header button').click();
+        b.querySelector('[role=alertdialog] button').click();
+        const kept = b.open && !f.inert && qty.value === '600';
+        b.querySelector('header button').click();
+        b.querySelector('[role=alertdialog] button:last-child').click();
+        return { dateGuard, numberGuard, copied, fallback, width, back, kept, closed: !b.open,
+            orders: store.activeData.partOrders.length, movements: store.activeData.partStockMovements.length };
+    });
+    assert.deepEqual(result.dateGuard, ['', false, false, false]);
+    assert.deepEqual(result.numberGuard, [false, false]);
+    assert.match(result.copied, /潤滑剤.*0012.*600 g.*2024\/04\/11/);
+    assert.doesNotMatch(result.copied, /主軸|パッキン|山本|未使用|在庫/);
+    assert.deepEqual(result.fallback.slice(0, 3), [true, 0, true]); assert.match(result.fallback[3], /自動コピーできません/);
+    assert.deepEqual(result.back, [false, '600', '2024-04-11', '山本']);
+    assert.deepEqual([result.width, result.kept, result.closed, result.orders, result.movements], [true, true, true, 2, 0]);
+    const { rows } = await readInventoryExport(run, downloadDir, '発注明細');
+    assert.deepEqual(rows, [['仕入先', '部品名', '型番', 'メーカー', '発注数', '単位', '希望納期'],
+        ['北風商事株式会社', '潤滑剤', '0012', 'AB工業', '600', 'g', '2024-04-11']]);
+});
+
+test('replenishment: a new supplier is never offered under an old order, and stale filtered exports see changed stock', async t => {
+    const { seed, run, data } = await orderBatchFixture(t);
+    data.partOrders[0].supplier = '別の商会'; data.partOrders[0].supplierContactId = 'old-id';
+    data.partOrders[0].contact = '以前の担当';
+    await seed(data);
+    const state = await run(async () => {
+        app.openLowStockParts(null, 'short');
+        const group = document.querySelector('.part-order-group');
+        const history = [group.innerText, !!group.querySelector('.po-batch-open')];
+        app.closeModal();
+        app.openPartSupplierDirectory({ scope: 'reorder', query: 'B-08' });
+        const d = document.getElementById('part-supplier-directory');
+        const scopes = () => [d.querySelector('select').options.length, d.querySelector('[data-scope=reorder]').textContent];
+        const before = scopes();
+        const prior = app.exportPartsSheet;
+        let calls = 0;
+        app.exportPartsSheet = async () => { calls++; };
+        store.activeData.partsMaster.find(p => p.model === '0012').stock = 550;
+        try { await [...d.querySelectorAll('button')].find(btn => btn.textContent === 'Excel出力').onclick(); }
+        finally { app.exportPartsSheet = prior; }
+        return [history, before, scopes(), calls, d.querySelector('[role=status]').textContent];
+    });
+    assert.match(state[0][0], /別の商会.*追加発注先を確認/s);
+    assert.doesNotMatch(state[0][0], /北風|営業一課/);
+    assert.equal(state[0][1], false);
+    assert.deepEqual(state.slice(1, 4), [[1, '要発注 1'], [0, '要発注 0'], 0]);
+    assert.match(state[4], /最新の検索結果/);
+});
+
+test('supplier assignments: only reviewed name-only matches can be linked; stale, ambiguous, duplicate and retired cards are left alone', async t => {
+    const { run, data, seed, page } = await orderBatchFixture(t);
+    const unassigned = { ...data.partsMaster[0], supplier: '北風商事', supplierContactId: '', shelf: 'E-09' };
+    data.partsMaster.push({ ...unassigned, name: '発注用部品', model: '001' },
+        { ...unassigned, name: '発注用部品', model: '002', supplier: '北風商事（株）' },
+        { ...unassigned, name: '発注用部品', model: '003', shelf: 'E-10' },
+        { ...unassigned, name: '重複品' }, { ...unassigned, name: '重複品' },
+        { ...unassigned, name: '判断不可', supplier: '照合商事' },
+        { ...unassigned, name: '古い登録番号', supplierContactId: 'missing-id' },
+        { ...unassigned, name: 'アーカイブ品', model: 'X' });
+    data.partSuppliers.push({ name: '株式会社照合商事', id: 'ex1' }, { name: '照合商事株式会社', id: 'ex2' });
+    data.archivedParts = ['アーカイブ品::X'];
+    data.partOrders.push({ ...data.partOrders[0], id: 'po-historical', name: '発注用部品', model: '001',
+        supplier: '当時の仕入先', supplierContactId: '', contact: '従来窓口' });
+    await seed(data);
+    const result = await run(async () => {
+        app.openPartSupplierDirectory({ scope: 'unassigned', query: 'E-09' });
+        const d = document.getElementById('part-supplier-directory');
+        const options = [...d.querySelector('select').options].map(o => o.value);
+        const before = d.querySelector('.po-assign-open').textContent;
+        d.querySelector('.po-assign-open').click();
+        const f = d.querySelector('form'), choices = [...f.querySelectorAll('.part-transfers div input')];
+        const selected = () => f.querySelector('button[type=submit]').textContent;
+        const all = f.querySelector('.part-transfers > label input');
+        const unselected = selected();
+        all.click();
+        const both = selected();
+        const save = () => f.onsubmit(new Event('submit', { cancelable: true }));
+        const second = () => store.activeData.partsMaster.find(p => p.model === '002');
+        second().supplierContactId = 'c2';
+        await save();
+        const blocked = [d.querySelector('[role=status]').textContent,
+            store.activeData.partsMaster.find(p => p.model === '001').supplierContactId, second().supplierContactId];
+        choices.find(check => check.parentElement.textContent.includes('002')).click();
+        const one = selected();
+        await save();
+        const linked = store.activeData.partsMaster.slice(6).map(p => p.supplierContactId);
+        const old = store.activeData.partOrders.at(-1);
+        const newBtn = d.querySelector('.po-batch-open');
+        return [options, before, choices.length, unselected, both, blocked, one, linked, old.supplier, old.contact,
+            old.supplierContactId, store.activeData.partStockMovements.length, newBtn?.textContent];
+    });
+    assert.deepEqual(result[0], ['c1']); assert.match(result[1], /2件/);
+    assert.equal(result[2], 2);
+    assert.match(result[3], /^0部品/); assert.match(result[4], /^2部品/);
+    assert.match(result[5][0], /変わりました/);
+    assert.deepEqual(result[5].slice(1), ['', 'c2']); assert.match(result[6], /^1部品/);
+    assert.deepEqual(result[7], ['c1', 'c2', '', '', '', '', 'missing-id', '']);
+    assert.deepEqual(result.slice(8, 12), ['当時の仕入先', '従来窓口', '', 0]);
+    assert.match(result[12], /1件/);
+    await reloadApp(page, 'linked supplier persists');
+    assert.equal(await run(() => store.activeData.partsMaster.find(p => p.model === '001').supplierContactId), 'c1');
+});
+
+test('replenishment: keep separate windows at the same company distinct and retain the draft on repeated Escape', async t => {
+    const { run, page, data, seed } = await orderBatchFixture(t);
+    data.partSuppliers[0].current = '';
+    data.partSuppliers[1].contact = '別窓口';
+    data.partSuppliers[1].phone = '03-0000-2222';
+    data.shiftNotebookGroupPresets = [];
+    await seed(data);
+    const first = await run(() => {
+        app.openLowStockParts(null, 'needed', { query: '北風' });
+        const options = [...document.querySelectorAll('.po-batch-open')];
+        options.find(btn => btn.textContent.includes('別窓口')).click();
+        const b = document.getElementById('part-order-batch');
+        const f = b.querySelector('form');
+        f.querySelector('input[type=checkbox]').click();
+        f.querySelector('input[type=number]').value = '7';
+        f.querySelector('[type=submit]').click();
+        return [options.length, f.elements.orderedBy.disabled, f.querySelectorAll('article').length,
+            b.querySelector('section textarea').value];
+    });
+    assert.deepEqual(first.slice(0, 3), [2, true, 1]);
+    assert.match(first[3], /別窓口.*他窓口.*7 個/s);
+    assert.doesNotMatch(first[3], /営業一課|パッキン|潤滑剤/);
+    const escape = async () => {
+        for (const type of ['keyDown', 'keyUp']) {
+            await page.send('Input.dispatchKeyEvent', { type, key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+        }
+    };
+    await escape(); await escape();
+    assert.ok(await run(() => !!document.querySelector('#part-order-batch[open] [role=alertdialog]')));
+    await escape();
+    const final = await run(async () => {
+        const b = document.getElementById('part-order-batch');
+        b.querySelector('form [type=submit]').click();
+        await b.querySelector('section .primary-btn').onclick();
+        const order = store.activeData.partOrders.at(-1);
+        return [order.orderedBy, order.contact, order.supplierContactId, order.phone, order.quantity,
+            store.activeData.partOrders.length, document.getElementById('po-query').value];
+    });
+    assert.deepEqual(final, ['', '別窓口', 'c2', '03-0000-2222', 7, 3, '北風']);
+});

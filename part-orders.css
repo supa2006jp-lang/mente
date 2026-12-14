@@ -570,3 +570,97 @@ button.calendar-delivery:focus-visible { outline: 2px solid var(--delivery-accen
 .calendar-delivery-title strong:last-child { color: var(--delivery-ink); }
 .calendar-delivery-item .po-row-actions { margin: .35rem 0 0; }
 .calendar-delivery-item .po-row-actions button { padding: .45rem .85rem; min-height: 38px; font-size: .84rem; }
+
+/* Replenishment by the contact selected on each card. */
+.po-batch-links, .po-reorder-info { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; margin: .5rem 0 .8rem; }
+.po-batch-open.secondary-btn, .po-handoff.secondary-btn, .po-assign-open.secondary-btn {
+    max-width: 100%; min-height: 2.6rem; padding: .53rem .85rem; border-color: #8bc9ba;
+    background: #effbf7; color: #075f54; font-size: .88rem; white-space: normal; overflow-wrap: anywhere;
+}
+.po-batch-open.secondary-btn:hover, .po-handoff.secondary-btn:hover, .po-assign-open.secondary-btn:hover { background: #daf5ef; }
+.po-assign-open.secondary-btn { margin-block: .5rem; width: 100%; }
+.po-reorder-info { padding: .65rem; background: #f4fbf9; color: #09594f; border: 1px solid #c2e5da; border-radius: .75rem; }
+.po-reorder-info small { flex: 1 1 100%; color: #775010; }
+#part-supplier-directory .supplier-directory-list li > .po-reorder-need {
+    flex: 1 1 100%; padding: 0 .25rem .4rem; color: #99540d; font-weight: 650;
+}
+#part-order-batch {
+    width: min(51rem, calc(100% - 1rem)); max-width: calc(100% - 1rem);
+    max-height: min(92dvh, 60rem); padding: clamp(.7rem, 2.4vw, 1.35rem);
+    overflow-wrap: anywhere; overscroll-behavior: contain; line-height: 1.5;
+}
+#part-order-batch [hidden], #part-order-batch [role="alert"]:empty { display: none; }
+#part-order-batch header { gap: .5rem; }
+#part-order-batch h2, #part-order-batch h3 { margin: 0; }
+#part-order-batch h2:focus { outline: none; }
+#part-order-batch :is(p, label, small, button, summary) { font-size: .87rem; }
+#part-order-batch :is(p, label) { margin: .56rem 0; }
+#part-order-batch button { padding: .5rem .86rem; min-height: 2.6rem; max-width: 100%; white-space: normal; }
+#part-order-batch button:disabled { opacity: .55; cursor: default; }
+#part-order-batch header button { flex-shrink: 0; }
+#part-order-batch .po-batch-contact {
+    padding: .6rem .9rem; margin: .6rem 0; background: #eff9f7; border-left: .23rem solid #127d73;
+    border-radius: .2rem .6rem .6rem .2rem; color: #084e48;
+}
+#part-order-batch small { display: block; color: #495e73; font-size: .8rem; }
+#part-order-batch .po-danger { color: #b01e23; }
+#part-order-batch .po-batch-check {
+    display: flex; align-items: center; gap: .55rem; margin: 0 0 .25rem; min-height: 2.1rem; cursor: pointer;
+}
+#part-order-batch input[type="checkbox"] { flex: none; width: 1.25rem; height: 1.25rem; margin: 0; accent-color: #107468; }
+#part-order-batch :is(input:not([type="checkbox"]), select, textarea) {
+    min-width: 0; width: 100%; box-sizing: border-box; border: 1px solid #c6d4e2; border-radius: .55rem;
+    padding: .5rem; min-height: 2.6rem; background: white; color: var(--text-main); font: inherit; font-size: 1rem;
+}
+#part-order-batch :is(input, select):disabled { background: #f2f5f8; color: #5c6c80; }
+#part-order-batch :is(input, select, button, summary, textarea):focus-visible { outline: 2px solid #135dae; outline-offset: 2px; }
+#part-order-batch .po-place-fields, .po-batch-inputs, .po-batch-tools, .po-batch-item, .po-batch-summary {
+    display: grid; align-items: start; gap: .6rem; min-width: 0;
+}
+#part-order-batch .po-place-fields { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+#part-order-batch .po-place-fields > small { grid-column: 1 / -1; }
+#part-order-batch .po-place-fields label, #part-order-batch .po-batch-inputs label { min-width: 0; margin: 0; font-weight: 600; }
+.po-batch-tools { grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; margin: .75rem 0 .55rem; }
+#part-order-batch .po-batch-tools input { margin: 0; }
+.po-batch-list { display: grid; gap: .5rem; max-height: min(45dvh, 27rem); overflow: auto; padding: .15rem; }
+.po-batch-item, .po-batch-summary {
+    padding: .7rem; border: 1px solid #d9e3ee; border-radius: .7rem; background: #fafbfd;
+}
+.po-batch-item { grid-template-columns: minmax(0, 1fr) minmax(18rem, 44%); }
+.po-batch-item:has(input:checked) { background: #f0fbf8; border-color: #70bcae; }
+.po-batch-item details { margin-top: .45rem; }
+.po-batch-inputs { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: .35rem .65rem; }
+.po-batch-inputs small { grid-column: 1 / -1; }
+.po-batch-summary { grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; font-size: .9rem; }
+.po-batch-summary time { font-weight: 700; }
+.po-batch-bar {
+    display: flex; gap: .5rem; margin-top: .5rem; padding-top: .7rem; border-top: 1px solid #dae3ed;
+    flex-wrap: wrap; justify-content: space-between; align-items: center; font-size: .91rem;
+}
+.po-batch-draft { border: 1px solid #d6e2ef; padding: .65rem .8rem; margin: .8rem 0; border-radius: .55rem; }
+.po-batch-draft summary { color: #15509f; font-weight: 650; }
+.po-batch-draft textarea { resize: vertical; margin-top: .55rem; }
+#part-order-batch .part-review-notice { margin-top: .7rem; }
+#part-order-batch .part-review-notice .po-batch-check { margin: .5rem 0 0; }
+@media (max-width: 720px) {
+    #part-order-batch { max-height: 92dvh; }
+    #part-order-batch .po-batch-list { max-height: none; overflow: visible; }
+    #part-order-batch form .po-batch-bar {
+        position: sticky; bottom: -.7rem; background: white; margin-inline: -.2rem; padding: .5rem .2rem;
+    }
+    #part-order-batch form .po-batch-item { scroll-margin-bottom: 7rem; }
+    .po-batch-item { grid-template-columns: minmax(0, 1fr); }
+    #part-order-batch .po-place-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .45rem; }
+    #part-order-batch .po-place-fields label:first-child, .po-batch-tools input { grid-column: 1 / -1; }
+    .po-batch-tools { grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: .4rem; }
+    #part-order-batch .po-batch-tools button { height: 100%; padding-inline: .3rem; }
+    .po-batch-summary { grid-template-columns: minmax(0, 1fr) auto; }
+    .po-batch-summary > div { grid-column: 1 / -1; }
+    .po-batch-bar > strong { flex-basis: 100%; }
+    .po-batch-bar button { flex: 1 1 auto; }
+}
+@media (max-width: 389px) {
+    #part-order-batch .po-place-fields { grid-template-columns: minmax(0, 1fr); }
+    #part-order-batch :is(input:not([type="checkbox"]), select) { padding-inline: .25rem; }
+    .po-batch-inputs { grid-template-columns: minmax(0, 1fr) minmax(9.25rem, 1.6fr); gap: .25rem; }
+}

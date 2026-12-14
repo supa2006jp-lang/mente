@@ -558,3 +558,29 @@ test('split orders: legacy kilograms and their outstanding deliveries convert to
     assert.deepEqual([converted.unit, converted.quantity, converted.received, converted.receiptOpening], ['g', 10000, 1000, 1000]);
     assert.deepEqual(Array.from(converted.deliveryPlan, d => d.quantity), [4000, 5000]);
 });
+
+test('orders: duplicate physical cards cannot acquire a new purchase or an arrival, even when created while a dialog was open', async () => {
+    const s = ledger({ partOrders: [order] });
+    const request = { departmentId: 'a', name: base.name, model: base.model, unit: '個', date: today, quantity: 1 };
+    s.activeData.partsMaster.push({ ...base, supplier: '別の仕入先', stock: 13 });
+    const before = s.snapshot();
+    await assert.rejects(s.savePartOrder({ ...request, action: 'receive', orderId: order.id,
+        expectedReceived: 1, expectedQuantity: 5 }), /部品名と型番が重複/);
+    await assert.rejects(s.savePartOrder({ ...request, action: 'place', supplier: '', contactId: '',
+        confirmDuplicate: true, knownOrders: [order.id] }), /部品名と型番が重複/);
+    assert.equal(s.snapshot(), before);
+    s.activeData.partsMaster[2].model = 'T-2';
+    await s.savePartOrder({ ...request, action: 'receive', orderId: order.id, expectedReceived: 1, expectedQuantity: 5 });
+    assert.deepEqual(Array.from(s.activeData.partsMaster, p => p.stock), [11, 1.25, 13]);
+});
+
+test('orders: a colliding order number cannot leave a partial purchase in an atomic batch', async () => {
+    const s = ledger();
+    const before = s.snapshot();
+    s.generateId = () => 'same';
+    await assert.rejects(s.runAtomicSaveBatch(() => {
+        for (const p of [base, oil]) s.applyPartOrder({ departmentId: 'a', name: p.name, model: p.model, unit: p.unit,
+            action: 'place', supplier: '', contactId: '', date: today, quantity: 1 });
+    }), /注文番号が重複/);
+    assert.equal(s.snapshot(), before);
+});

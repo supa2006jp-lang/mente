@@ -3586,6 +3586,11 @@ class MaintenanceStore {
         const master = this.getPartMaster(name, model);
         if (!master || master.name !== name || (master.model || '') !== model || (master.unit || '個') !== unit
             || this.isPartRetired(name, model)) throw Error('部品または単位が変更されています。部品一覧を確認してください。');
+        // A legacy import can leave two physical cards with the same exact key.
+        // Never credit the first matching card or create an order that cannot be received.
+        if (this.activeData.partsMaster.filter(part => part.name === name && (part.model || '') === model).length > 1) {
+            throw Error('部品名と型番が重複しています。部品カードを確認してから発注・入荷処理をしてください。');
+        }
         const today = MaintenanceStore.toLocalDateString();
         const validDay = MaintenanceStore.validOrderDay;
         if (!validDay(date) || date > today) throw Error('日付は本日以前の有効な日付を指定してください。');
@@ -3630,6 +3635,7 @@ class MaintenanceStore {
             const order = { id: 'po-' + this.generateId(), name, model, unit, quantity, received: 0, receiptOpening: 0, date, dueDate,
                 orderedBy, supplier, supplierContactId: request.contactId, ...contact };
             if (request.deliveryPlan != null) MaintenanceStore.setDeliveryPlan(order, request.deliveryPlan);
+            if (orders.some(entry => entry.id === order.id)) throw Error('注文番号が重複しました。もう一度登録してください。');
             orders.push(order);
             return order.id;
         }
