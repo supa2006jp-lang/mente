@@ -53,6 +53,14 @@
 #part-orderers .po-receive-open { background: #e5f7f3; color: #065b51; border-color: #9adace; font-weight: 700; }
 #part-orderers .po-receive-open:enabled:hover { background: #ccf2ea; }
 #part-orderers .po-receive-open:disabled { opacity: .6; }
+#part-orderers .po-change-dates:disabled { opacity: .6; }
+.po-delivery-history {
+    font-size: .82rem; line-height: 1.5; min-width: 0; max-width: 100%; overflow-wrap: anywhere;
+}
+.po-delivery-history summary { cursor: pointer; color: #164c99; font-weight: 650; padding: .3rem 0; }
+.po-delivery-history > div { background: #f2f6fc; padding: .45rem .6rem; border-radius: .45rem; margin-bottom: .35rem; }
+.po-delivery-history small, .po-summary .po-delivery-history small { display: block; font-size: inherit; color: #364b61; }
+#part-order-dialog .po-original-receipt { display: block; overflow-wrap: anywhere; color: #465b71; }
 #part-orderers .po-receive-help { display: block; margin: 0 0 .75rem; color: #425670; font-size: .85rem; }
 .po-receive-item .po-batch-inputs { grid-template-columns: minmax(0,1fr); }
 .po-receive-item .po-batch-inputs small { margin: 0; }
@@ -600,6 +608,14 @@ button.calendar-delivery:focus-visible { outline: 2px solid var(--delivery-accen
 #part-supplier-directory .supplier-directory-list li > .po-reorder-need {
     flex: 1 1 100%; padding: 0 .25rem .4rem; color: #99540d; font-weight: 650;
 }
+#part-supplier-directory .supplier-directory-list li > .po-vendor-stock { flex: 1 1 100%; padding: 0 .25rem .4rem; }
+#part-supplier-directory .po-clear-part-search { font-size: .84rem; padding: .45rem .65rem; }
+#part-order-batch[data-operation="reschedule"] .po-place-fields { align-items: end; }
+#part-order-batch[data-operation="reschedule"] .po-place-fields .po-batch-check { min-height: 2.6rem; }
+#part-order-batch .po-new-plan { grid-template-columns: minmax(0, 1fr); gap: .3rem; }
+#part-order-batch[data-operation="reschedule"] .po-receive-item:has(input:disabled) { background: #f1f5f9; }
+#part-order-batch[data-operation="reschedule"] .po-batch-inputs:has(small:empty) { display: none; }
+#part-order-batch[data-operation="reschedule"] .po-receive-item:not(:has(input:disabled)) { grid-template-columns: minmax(0,1fr); }
 #part-order-batch {
     width: min(51rem, calc(100% - 1rem)); max-width: calc(100% - 1rem);
     max-height: min(92dvh, 60rem); padding: clamp(.7rem, 2.4vw, 1.35rem);

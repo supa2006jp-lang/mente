@@ -1374,6 +1374,11 @@ class MaintenanceStore {
             else if (kind === 'order') {
                 ['quantity', 'received', 'receiptOpening'].forEach(key => scale(key, 1000));
                 if (Array.isArray(item.deliveryPlan)) item.deliveryPlan.forEach(row => scale('quantity', 1000, row));
+                if (Array.isArray(item.deliveryHistory)) for (const change of item.deliveryHistory) {
+                    for (const plan of [change?.from, change?.to]) {
+                        if (Array.isArray(plan)) plan.forEach(row => scale('quantity', 1000, row));
+                    }
+                }
             } else {
                 (kind === 'master' ? ['stock', 'usedStock', 'minStock', 'targetStock'] : ['count', 'qty']).forEach(key => scale(key, 1000));
                 if (!rawPrice?.weightKg) {
@@ -3098,6 +3103,18 @@ class MaintenanceStore {
                     // Do not discard an unreadable plan in local data. Never use it for a receipt.
                 }
             }
+            if (strict && order.deliveryHistory != null) {
+                try {
+                    if (!Array.isArray(order.deliveryHistory)) throw Error();
+                    for (const change of order.deliveryHistory) {
+                        const total = change.from.reduce((sum, row) => sum + MaintenanceStore.orderCount(row.quantity), 0);
+                        if (!(total > 0 && total <= quantity) || typeof change.changedAt !== 'string'
+                            || !Number.isFinite(Date.parse(change.changedAt)) || (change.memo != null && typeof change.memo !== 'string')) throw Error();
+                        change.from = MaintenanceStore.checkedDeliveryPlan(change.from, order.date, total);
+                        change.to = MaintenanceStore.checkedDeliveryPlan(change.to, order.date, total);
+                    }
+                } catch { throw Error('部品発注「' + order.name + '」の予定日変更履歴を確認してください。'); }
+            }
             if (order.ordererHistory != null && (!Array.isArray(order.ordererHistory)
                 || order.ordererHistory.some(entry => typeof entry?.from !== 'string' || typeof entry.to !== 'string'
                     || typeof entry.changedAt !== 'string' || !Number.isFinite(Date.parse(entry.changedAt))))) {
@@ -3144,6 +3161,11 @@ class MaintenanceStore {
                 continue;
             }
             const effective = MaintenanceStore.receiptQuantity(move);
+            if (move.noteCorrections != null && (!Array.isArray(move.noteCorrections) || move.noteCorrections.some(entry =>
+                typeof entry?.worker !== 'string' || typeof entry.memo !== 'string'
+                || typeof entry.changedAt !== 'string' || !Number.isFinite(Date.parse(entry.changedAt))))) {
+                fail(order, '受取担当者・入荷メモの訂正履歴を確認してください。');
+            }
             if (move.scheduledDueDate != null && move.scheduledDueDate !== '' && !MaintenanceStore.validOrderDay(move.scheduledDueDate)) {
                 fail(order, '入荷明細の予定日を確認してください。');
             }
@@ -3433,7 +3455,8 @@ class MaintenanceStore {
     }
 
     static partDeliveryKey(order) {
-        return JSON.stringify([order.dueDate || '', order.deliveryPlan ?? null]);
+        const revision = order.deliveryHistory?.length;
+        return JSON.stringify([order.dueDate || '', order.deliveryPlan ?? null, ...(revision ? [revision] : [])]);
     }
 
     static partDeliveryFilters(today = MaintenanceStore.toLocalDateString()) {
@@ -3504,10 +3527,27 @@ class MaintenanceStore {
         return MaintenanceStore.orderCount(move.correctedQuantity ?? move.quantity);
     }
 
+    static receiptNotesKey(move) {
+        return JSON.stringify([move.worker || '', move.memo || '', move.noteCorrections?.length || 0]);
+    }
+
+    // A single-date order can also have been rescheduled since a partial receipt.
+    // A correction belongs to its original installment, including an undated one.
+    static receiptCorrectionPlan(order, move) {
+        const remaining = order.quantity - order.received;
+        const plan = order.deliveryPlan != null
+            ? MaintenanceStore.checkedDeliveryPlan(order.deliveryPlan, order.date, remaining)
+            : remaining ? [{ dueDate: order.dueDate || '', quantity: remaining }] : [];
+        const dueDate = move.scheduledDueDate ?? (plan.length === 1 ? plan[0].dueDate : '');
+        const row = plan.find(entry => entry.dueDate === dueDate);
+        return { plan, dueDate, row, maximum: MaintenanceStore.receiptQuantity(move) + (row?.quantity || 0) };
+    }
+
     getPartReceiptIndex() {
         const index = new Map();
         for (const move of this.activeData.partStockMovements || []) {
-            if (move?.source !== 'part-order' || move.type !== 'in' || !(MaintenanceStore.receiptQuantity(move) > 0)) continue;
+            if (move?.source !== 'part-order' || move.type !== 'in' || MaintenanceStore.stockConditionOf(move) !== 'unused'
+                || !(MaintenanceStore.receiptQuantity(move) > 0)) continue;
             const key = String(move.sourceId);
             if (!index.has(key)) index.set(key, []);
             index.get(key).push(move);
@@ -3530,28 +3570,34 @@ class MaintenanceStore {
         if (order.detachedPart || move?.detachedPart || (request.expectedReceiptDay !== undefined && day !== request.expectedReceiptDay)
             || !receiptId || matches.length !== 1 || MaintenanceStore.receiptQuantity(move) !== expectedReceipt
             || (move.lastCorrectionId || '') !== expectedCorrection || before !== expectedStock
-            || (order.cancelledOn || '') !== expectedCancelled) {
+            || (order.cancelledOn || '') !== expectedCancelled
+            || (request.expectedNotes !== undefined && request.expectedNotes !== MaintenanceStore.receiptNotesKey(move))) {
             throw Error('入荷履歴・在庫が変更されました。発注リストを開き直してください。');
         }
+        const notes = request.receiptNotes;
+        if (notes != null && (request.expectedNotes === undefined || typeof notes.worker !== 'string'
+            || typeof notes.memo !== 'string' || notes.worker.length > 60 || notes.memo.length > 200
+            || (move.noteCorrections != null && !Array.isArray(move.noteCorrections)))) {
+            throw Error('受取担当者と入荷メモを確認してください。');
+        }
+        const editNotes = notes && (notes.worker.trim() !== (move.worker || '') || notes.memo.trim() !== (move.memo || ''));
         const revisedDay = quantity === 0 ? day : (request.receiptDay ?? day);
         if (!MaintenanceStore.validOrderDay(revisedDay) || revisedDay < order.date || revisedDay > MaintenanceStore.toLocalDateString()) {
             throw Error('入荷日は発注日から本日までの範囲で指定してください。');
         }
         const delta = quantity - expectedReceipt;
         const next = order.received + delta;
-        if (!Number.isSafeInteger(quantity) || quantity < 0 || (!delta && day === revisedDay) || next < 0 || next > order.quantity
+        if (!Number.isSafeInteger(quantity) || quantity < 0 || (!delta && day === revisedDay && !editNotes) || next < 0 || next > order.quantity
             || receipts.reduce((sum, entry) => sum + MaintenanceStore.receiptQuantity(entry), 0) > order.received) {
             throw Error('訂正後の入荷数を確認してください。入荷取消は0を指定してください。');
         }
         let correctedPlan;
-        if (delta && order.deliveryPlan != null) {
-            const plan = MaintenanceStore.checkedDeliveryPlan(order.deliveryPlan, order.date, order.quantity - order.received);
-            const dueDate = move.scheduledDueDate ?? (plan.length === 1 ? plan[0].dueDate : '');
-            let row = plan.find(entry => entry.dueDate === dueDate);
-            if (!row) { row = { dueDate, quantity: 0 }; plan.push(row); }
-            if (delta > row.quantity) throw Error('この予定日の未入荷数を超えます。ほかの予定日分は別に入荷してください。');
-            row.quantity -= delta;
-            correctedPlan = plan.filter(entry => entry.quantity > 0);
+        if (delta && (order.deliveryPlan != null || (move.scheduledDueDate != null && move.scheduledDueDate !== (order.dueDate || '')))) {
+            const { plan, dueDate, row, maximum } = MaintenanceStore.receiptCorrectionPlan(order, move);
+            if (quantity > maximum) throw Error('この予定日の未入荷数を超えます。ほかの予定日分は別に入荷してください。');
+            if (row) row.quantity -= delta;
+            else plan.push({ dueDate, quantity: -delta });
+            correctedPlan = MaintenanceStore.checkedDeliveryPlan(plan.filter(entry => entry.quantity > 0), order.date, order.quantity - next);
         }
         const after = MaintenanceStore.addStockQuantities(before, delta);
         if (!Number.isFinite(after) || Math.abs(after) > Number.MAX_SAFE_INTEGER || (delta && after === before) || (delta < 0 && after < 0)) {
@@ -3561,6 +3607,11 @@ class MaintenanceStore {
             const audit = Array.isArray(move.dateCorrections) ? move.dateCorrections : [];
             move.dateCorrections = [...audit, { from: day, to: revisedDay, changedAt: new Date().toISOString() }];
             move.date = revisedDay;
+        }
+        if (editNotes) {
+            (move.noteCorrections ||= []).push({ worker: move.worker || '', memo: move.memo || '', changedAt: new Date().toISOString() });
+            move.worker = notes.worker.trim();
+            move.memo = notes.memo.trim();
         }
         if (!delta) return order.id;
         const change = this.recordPartStockMovement(master, delta, before, after, {
@@ -3585,20 +3636,16 @@ class MaintenanceStore {
         return this.runAtomicSaveBatch(() => this.applyPartOrder(request));
     }
 
-    // Validate the entire delivery slip against the same pre-receipt state. A slip
-    // may include several dates of one order or multiple orders for the same card.
-    preparePartReceipts({ departmentId, date, items }) {
+    // Resolve each selected date against the same set of cards and orders before
+    // changing any one of them. Incoming stock and date changes share these checks.
+    scheduledPartLookup(departmentId) {
         if (departmentId !== this.data.currentDepartmentId) throw Error('部署が変わりました。元の部署で開き直してください。');
-        if (!MaintenanceStore.validOrderDay(date) || date > MaintenanceStore.toLocalDateString()) {
-            throw Error('入荷日は本日以前の日付を指定してください。');
-        }
-        if (!items?.length) throw Error('入荷した部品を選択してください。');
         const cards = MaintenanceStore.indexPartCards(this.activeData.partsMaster || []);
-        const retired = this.getRetiredPartFilter(), orders = new Map(), seen = new Set(), balances = new Map();
+        const retired = this.getRetiredPartFilter(), orders = new Map(), seen = new Set();
         for (const order of this.activeData.partOrders || []) {
             orders.set(order.id, orders.has(order.id) ? null : order);
         }
-        return items.map(({ orderId, expected, deliveryDate, quantity }) => {
+        return ({ orderId, expected, deliveryDate }) => {
             const order = orders.get(orderId);
             if (!orderId || !order || order.detachedPart || order.cancelledOn || !MaintenanceStore.validOrderDay(order.date)) {
                 throw Error('注文を特定できません。最新の入荷予定表を確認してください。');
@@ -3613,13 +3660,77 @@ class MaintenanceStore {
                 || JSON.stringify(order) !== expected.order) {
                 throw Error(label + ' の注文または在庫が変わりました。入荷予定表を更新してください。');
             }
-            if (date < order.date) throw Error(label + ' の発注日以降を入荷日にしてください。');
             const installment = JSON.stringify([orderId, deliveryDate]);
             if (seen.has(installment)) throw Error(label + ' の同じ入荷予定が重複しています。');
             seen.add(installment);
             const plan = MaintenanceStore.partDeliveryPlan(order).find(day => day.dueDate === deliveryDate);
             if (!Number.isSafeInteger(order.quantity) || !Number.isSafeInteger(order.received) || order.received < 0
-                || !plan || !Number.isSafeInteger(quantity) || quantity < 1 || quantity > plan.quantity) {
+                || !plan || !Number.isSafeInteger(plan.quantity) || plan.quantity < 1) {
+                throw Error(label + ' の未入荷数と入荷予定日を確認してください。');
+            }
+            return { order, label, key, before, plan };
+        };
+    }
+
+    // Move only the selected outstanding installments. Several days of an
+    // order can converge on one date, which can already contain a balance.
+    preparePartReschedules({ departmentId, dueDate, items }) {
+        const lookup = this.scheduledPartLookup(departmentId);
+        if (!items?.length) throw Error('変更する予定を選択してください。');
+        if (dueDate !== '' && !MaintenanceStore.validOrderDay(dueDate)) throw Error('変更後の予定日を確認してください。');
+        const groups = new Map();
+        for (const item of items) {
+            const { order, label, plan } = lookup(item);
+            if (dueDate && dueDate < order.date) throw Error(label + ' の発注日以降を予定日にしてください。');
+            if (item.deliveryDate === dueDate || item.quantity !== plan.quantity) {
+                throw Error(label + ' の予定日と変更する数量を確認してください。');
+            }
+            if (!groups.has(order)) groups.set(order, new Set());
+            groups.get(order).add(item.deliveryDate);
+        }
+        return Array.from(groups, ([order, days]) => {
+            const from = MaintenanceStore.partDeliveryPlan(order);
+            const keep = from.filter(row => !days.has(row.dueDate) && row.dueDate !== dueDate);
+            const moved = from.filter(row => days.has(row.dueDate)).reduce((n, row) => n + row.quantity, 0);
+            const existing = from.find(row => row.dueDate === dueDate)?.quantity || 0;
+            const to = MaintenanceStore.checkedDeliveryPlan([...keep, { dueDate, quantity: moved + existing }],
+                order.date, order.quantity - order.received);
+            return { order, from, to, moved, existing };
+        });
+    }
+
+    // Called within runAtomicSaveBatch. Revalidate the preview after queued writes.
+    applyPartReschedules(request) {
+        const changes = this.preparePartReschedules(request);
+        const changedAt = new Date().toISOString();
+        for (const { order, from, to } of changes) {
+            MaintenanceStore.reschedulePart(order, from, to, request.memo, changedAt);
+        }
+    }
+
+    static reschedulePart(order, from, to, memo, changedAt = new Date().toISOString()) {
+        if (order.deliveryHistory != null && !Array.isArray(order.deliveryHistory)) throw Error('予定日変更履歴を確認してください。');
+        if (memo != null && (typeof memo !== 'string' || memo.length > 200)) throw Error('変更メモは200文字以内で入力してください。');
+        if (JSON.stringify(from) === JSON.stringify(to)) throw Error('予定日または分納数を変更してください。');
+        if (order.deliveryPlan != null || to.length > 1) MaintenanceStore.setDeliveryPlan(order, to);
+        else order.dueDate = to[0].dueDate;
+        if (from.length) {
+            (order.deliveryHistory ||= []).push({ changedAt, from, to, ...(memo?.trim() ? { memo: memo.trim() } : {}) });
+        }
+    }
+
+    preparePartReceipts({ departmentId, date, items }) {
+        const lookup = this.scheduledPartLookup(departmentId);
+        if (!MaintenanceStore.validOrderDay(date) || date > MaintenanceStore.toLocalDateString()) {
+            throw Error('入荷日は本日以前の日付を指定してください。');
+        }
+        if (!items?.length) throw Error('入荷した部品を選択してください。');
+        const balances = new Map();
+        return items.map(item => {
+            const { deliveryDate, quantity } = item;
+            const { order, label, key, before, plan } = lookup(item);
+            if (date < order.date) throw Error(label + ' の発注日以降を入荷日にしてください。');
+            if (!Number.isSafeInteger(quantity) || quantity < 1 || quantity > plan.quantity) {
                 throw Error(label + ' の入荷数は予定日ごとの未入荷数以内で入力してください。');
             }
             const stock = balances.get(key) ?? before;
@@ -3747,9 +3858,10 @@ class MaintenanceStore {
         if (action === 'reschedule') {
             if (request.expectedDueDate !== (order.dueDate || '')) throw Error('入荷予定日が変わりました。発注リストを開き直してください。');
             if (dueDate && (!validDay(dueDate) || dueDate < order.date)) throw Error('入荷予定日は発注日以降にしてください。');
-            if (request.deliveryPlan != null) MaintenanceStore.setDeliveryPlan(order, request.deliveryPlan);
-            else if (order.deliveryPlan != null) throw Error('変更後の分納予定を確認してください。');
-            else order.dueDate = dueDate;
+            if (request.deliveryPlan == null && order.deliveryPlan != null) throw Error('変更後の分納予定を確認してください。');
+            const from = MaintenanceStore.partDeliveryPlan(order), remaining = order.quantity - order.received;
+            const to = MaintenanceStore.checkedDeliveryPlan(request.deliveryPlan ?? [{ dueDate, quantity: remaining }], order.date, remaining);
+            MaintenanceStore.reschedulePart(order, from, to, request.memo);
             return order.id;
         }
         if (date < order.date) throw Error('入荷日は発注日以降にしてください。');

@@ -72,6 +72,24 @@
             + ' ／ 目標 ' + amount(forecast.target, unit) + ' まであと ' + amount(forecast.required, unit), 'po-gap');
     }
 
+    const changesFor = order => Array.isArray(order.deliveryHistory)
+        ? order.deliveryHistory.filter(item => Array.isArray(item?.from) && Array.isArray(item.to)) : [];
+    const planLabel = (plan, unit) => plan.map(day => displayDate(day?.dueDate) + ' ' + amount(day?.quantity, unit)).join(' ／ ');
+
+    function deliveryHistory(parent, order) {
+        const changes = changesFor(order);
+        if (!changes.length) return;
+        const history = element(parent, 'details', null, 'po-delivery-history');
+        element(history, 'summary', '予定日変更履歴（' + changes.length + '件）');
+        for (const change of changes.reverse()) {
+            const row = element(history, 'div');
+            element(row, 'strong', new Date(change.changedAt).toLocaleString('ja-JP'));
+            element(row, 'small', '変更前　' + planLabel(change.from, order.unit));
+            element(row, 'small', '変更後　' + planLabel(change.to, order.unit));
+            if (change.memo) element(row, 'small', 'メモ　' + change.memo);
+        }
+    }
+
     function orderInfo(parent, order, byReceipt) {
         const { remaining, label, overdue } = MaintenanceStore.partOrderStatus(order);
         const box = element(parent, 'div', null, 'po-summary');
@@ -109,6 +127,7 @@
             }
             if (!plan.length) element(box, 'strong', '分納予定を確認してください。', 'po-danger');
         }
+        deliveryHistory(box, order);
         const destination = [...new Set([order.supplier, order.contact, order.phone, order.mobile, order.email, order.fax && 'FAX ' + order.fax].filter(Boolean))].join('　');
         if (destination) element(box, 'small', '発注時　' + destination);
         return box;
@@ -277,7 +296,7 @@
         return { line, check, state, due, search, additional: !!pending.length, read, dirty };
     }
 
-    function receiptItem(parent, { entry, dueDate, quantity, label: stateLabel }, update, today) {
+    function receiptItem(parent, { entry, dueDate, quantity, label: stateLabel }, update, today, rescheduling) {
         const { order, shelf, stock, cardId } = entry, { unit } = order;
         const title = partLabel(order), ref = orderNumber(order);
         const line = element(parent, 'article', null, 'po-batch-item po-receive-item');
@@ -292,6 +311,19 @@
             '未使用 ' + amount(stock, unit)].filter(Boolean).join(' ／ '));
         check.setAttribute('aria-label', [title, ref, day, amount(quantity, unit)].join('　'));
         const controls = element(line, 'div', null, 'po-batch-inputs');
+        const expected = { order: JSON.stringify(order), cardId, stock };
+        const search = entry.text + ' ' + displayDate(dueDate) + ' ' + dueDate;
+        if (rescheduling) {
+            const hint = element(controls, 'small');
+            check.onchange = update;
+            const target = day => {
+                check.disabled = dueDate === day;
+                if (check.disabled) check.checked = false;
+                hint.textContent = check.disabled ? '変更先と同日のため対象外' : '';
+            };
+            return { line, check, target, search, ordered: order.date, dirty: () => check.checked,
+                read: () => ({ orderId: order.id, deliveryDate: dueDate, expected, unit, quantity }) };
+        }
         const qty = element(element(controls, 'label', '入荷数（' + unit + '）'), 'input');
         qty.type = 'number'; qty.min = '1'; qty.step = '1'; qty.max = quantity;
         qty.inputMode = 'numeric'; qty.value = quantity;
@@ -307,9 +339,7 @@
         };
         state();
         check.onchange = qty.oninput = () => { state(); update(); };
-        const expected = { order: JSON.stringify(order), cardId, stock };
         const read = () => ({ orderId: order.id, deliveryDate: dueDate, expected, unit, quantity: qty.valueAsNumber });
-        const search = entry.text + ' ' + displayDate(dueDate) + ' ' + dueDate;
         const dirty = () => check.checked || qty.valueAsNumber !== quantity;
         return { line, check, state, search, read, dirty, additional: !dueDate || dueDate > today, ordered: order.date };
     }
@@ -329,6 +359,20 @@
             element(line, 'time', '予定日 ' + displayDate(deliveryDate) + (deliveryDate > date ? '（前倒し）' : ''), 'po-danger');
         }
         element(confirmation, 'p', '選んだ分だけ未使用在庫に加算します。中古在庫は変わりません。');
+    }
+
+    function showReschedulePreview(parent, changes, request) {
+        element(parent, 'p', '変更先　' + displayDate(request.dueDate) + (request.memo ? ' ／ ' + request.memo : ''));
+        const preview = element(parent, 'div', null, 'po-batch-list');
+        for (const { order, from, to, moved, existing } of changes) {
+            const line = element(preview, 'article', null, 'po-batch-summary po-new-plan');
+            element(line, 'strong', [partLabel(order), orderNumber(order), order.contact, ordererLabel(order)].filter(Boolean).join(' ／ '));
+            element(line, 'small', '変更前　' + planLabel(from, order.unit));
+            element(line, 'b', '変更後　' + planLabel(to, order.unit), 'po-danger');
+            if (existing) element(line, 'small', '変更先にある ' + amount(existing, order.unit)
+                + ' と選択分 ' + amount(moved, order.unit) + ' を合算します。');
+        }
+        element(parent, 'p', '変更するのは未入荷分の予定日だけです。入荷済みの数量と在庫は変わりません。');
     }
 
     function batchMessage(vendor, selected) {
@@ -355,19 +399,20 @@
     // The receipt sheet uses order installments, never replenishment suggestions.
     function openBatch(app, { departmentId, saved, reload, rows, vendor, receipt }) {
         if (!rows.length || document.getElementById('part-order-batch')) return;
-        const receiving = !!receipt, operation = receiving ? '入荷' : '発注';
-        const heading = receiving ? 'まとめて入荷' : 'まとめて発注を記録';
+        const rescheduling = !!receipt?.reschedule, receiving = !!receipt && !rescheduling;
+        const operation = rescheduling ? '変更' : receiving ? '入荷' : '発注';
+        const heading = rescheduling ? '予定日を一括変更' : receiving ? 'まとめて入荷' : 'まとめて発注を記録';
         const today = MaintenanceStore.toLocalDateString();
         const dialog = element(document.body, 'dialog', null, 'part-catalog-dialog');
         dialog.id = 'part-order-batch';
-        dialog.dataset.operation = receiving ? 'receive' : 'place';
+        dialog.dataset.operation = rescheduling ? 'reschedule' : receiving ? 'receive' : 'place';
         dialog.setAttribute('aria-labelledby', 'po-batch-title');
         const head = element(dialog, 'header');
         const title = element(head, 'h2', heading);
         title.id = 'po-batch-title'; title.tabIndex = -1;
         const close = button(head, '閉じる', () => requestClose());
         const destination = element(dialog, 'div', null, 'po-batch-contact');
-        if (receiving) {
+        if (receipt) {
             element(destination, 'strong', receipt.company);
             element(destination, 'small', '対象 ' + rows.length + '件 ／ 分納は予定日ごとに選びます。');
         } else {
@@ -377,34 +422,46 @@
         }
         const edit = element(dialog, 'form');
         const fields = element(edit, 'div', null, 'po-place-fields');
-        let buyer, common, notes;
-        if (!receiving) {
+        let buyer, common, notes, undated, reason;
+        if (!receipt) {
             buyer = element(element(fields, 'label', '発注者（基幹社員）'), 'select');
             buyer.name = 'orderedBy';
             fillOrderers(buyer);
         }
-        const date = element(element(fields, 'label', operation + '日'), 'input');
-        date.type = 'date'; date.name = 'date'; date.value = today; date.max = today; date.required = true;
+        const date = element(element(fields, 'label', rescheduling ? '変更後の入荷予定日' : operation + '日'), 'input');
+        date.type = 'date'; date.required = true;
+        if (rescheduling) {
+            date.name = 'dueDate';
+            const choice = element(fields, 'label', null, 'po-batch-check');
+            undated = element(choice, 'input');
+            undated.type = 'checkbox'; undated.name = 'undated';
+            choice.append('納期未定に戻す');
+            reason = element(element(fields, 'label', '変更メモ（任意）'), 'input');
+            reason.name = 'memo'; reason.maxLength = 200;
+            element(edit, 'p', '変更先を指定し、移動する予定にチェックを入れます。同じ注文で変更先の日付が重なる分は合算します。');
+        } else {
+            date.name = 'date'; date.value = today; date.max = today;
+        }
         if (receiving) {
             notes = receiptNotes(edit, fields);
             element(edit, 'p', '届いた分にチェックを入れ、数量を確認してください。「本日までを選択」は表示中の本日分・納期超過分が対象です。明日以降と未定の分は個別に選べます。');
-        } else {
+        } else if (!receipt) {
             common = element(element(fields, 'label', '共通の入荷予定日'), 'input');
             common.type = 'date'; common.name = 'dueDate'; common.min = today;
             element(edit, 'p', '発注数は補充目標から未使用在庫と未入荷数を引いた目安です。個別の予定日が異なる部品は個別欄に入力します。両方が空欄なら未定です。');
         }
         const tools = element(edit, 'div', null, 'po-batch-tools');
         const search = element(tools, 'input');
-        search.type = 'search'; search.placeholder = receiving ? '部品名・型番・注文番号・棚番など' : '部品名・型番・棚番など';
+        search.type = 'search'; search.placeholder = receipt ? '部品名・型番・注文番号・棚番・予定日' : '部品名・型番・棚番など';
         search.setAttribute('aria-label', operation + '候補を検索');
-        const all = button(tools, receiving ? '本日までを選択' : '表示中の未発注を選択', () => {
-            for (const item of items) if (!item.line.hidden && !item.additional) {
-                item.check.checked = true; item.state();
+        const all = button(tools, rescheduling ? '表示中を選択' : receiving ? '本日までを選択' : '表示中の未発注を選択', () => {
+            for (const item of items) if (!item.line.hidden && !item.additional && !item.check.disabled) {
+                item.check.checked = true; item.state?.();
             }
             update();
         });
         const clear = button(tools, '選択を解除', () => {
-            for (const item of items) { item.check.checked = false; item.state(); }
+            for (const item of items) { item.check.checked = false; item.state?.(); }
             update();
         });
         const list = element(edit, 'div', null, 'po-batch-list');
@@ -421,20 +478,24 @@
         const refresh = button(dialog, '一覧を更新して選び直す', () => {
             if (busy) return;
             dialog.close();
-            reload(receiving ? '最新の入荷予定を確認してください。' : '最新の一覧に更新しました。数量と発注先を確認してください。');
+            reload(receipt ? '最新の入荷予定を確認してください。' : '最新の一覧に更新しました。数量と発注先を確認してください。');
         });
         refresh.hidden = true;
         let busy = false, discard;
-        const items = rows.map(row => receiving ? receiptItem(list, row, update, today) : batchItem(list, row, update));
+        const items = rows.map(row => receipt ? receiptItem(list, row, update, today, rescheduling) : batchItem(list, row, update));
         function update() {
+            if (rescheduling) {
+                date.disabled = undated.checked;
+                for (const item of items) item.target(undated.checked ? '' : date.value || null);
+            }
             const chosen = items.filter(item => item.check.checked);
             const hidden = chosen.filter(item => item.line.hidden).length;
             const visible = items.filter(item => !item.line.hidden);
-            if (receiving) date.min = chosen.reduce((day, item) => item.ordered > day ? item.ordered : day, '');
-            total.textContent = '選択 ' + batchTotal(chosen.map(item => item.read()), receiving)
+            if (receipt) date.min = chosen.reduce((day, item) => item.ordered > day ? item.ordered : day, '');
+            total.textContent = '選択 ' + batchTotal(chosen.map(item => item.read()), !!receipt)
                 + (hidden ? '（検索対象外 ' + hidden + '件を含む）' : '');
             review.disabled = clear.disabled = !chosen.length;
-            all.disabled = !visible.some(item => !item.additional && !item.check.checked);
+            all.disabled = !visible.some(item => !item.additional && !item.check.checked && !item.check.disabled);
             empty.hidden = !!visible.length;
         }
         search.oninput = () => {
@@ -443,16 +504,18 @@
             update();
         };
         const setMinimum = () => {
+            if (rescheduling) return update();
             if (receiving) return;
             common.min = date.value;
             for (const item of items) item.due.min = date.value;
         };
         date.oninput = setMinimum;
+        if (undated) undated.onchange = () => { if (undated.checked) date.value = ''; update(); };
         setMinimum();
         update();
         function requestClose() {
             if (busy || discard) return;
-            if (!items.some(item => item.dirty()) && date.value === today
+            if (!items.some(item => item.dirty()) && date.value === (rescheduling ? '' : today) && !reason?.value && !undated?.checked
                 && !buyer?.value && !common?.value && !notes?.read().worker && !notes?.read().memo) return dialog.close();
             const focus = document.activeElement;
             discard = element(dialog, 'div', null, 'part-review-notice');
@@ -496,7 +559,7 @@
             review.focus();
         };
         const verify = (selected, orderedBy) => {
-            if (receiving) return receipt.check();
+            if (receipt) return receipt.check();
             checkReplenishment(app, departmentId, selected);
             if (orderedBy && !store.getPartOrdererNames().includes(orderedBy)) {
                 throw Error('発注者が変更されています。基幹社員を確認し直してください。');
@@ -570,9 +633,9 @@
         edit.onsubmit = event => {
             event.preventDefault();
             if (busy || discard || edit.hidden || !dialog.open) return;
+            setMinimum();
             const chosen = items.filter(item => item.check.checked);
             if (!chosen.length) return;
-            setMinimum();
             if (!edit.checkValidity()) {
                 // A selected row can be hidden by the search; reveal its invalid field.
                 search.value = ''; search.oninput(); edit.reportValidity();
@@ -581,12 +644,15 @@
             const orderedBy = buyer?.value, day = date.value;
             const selected = chosen.map(item => {
                 const row = item.read();
-                return receiving ? row : { ...row, dueDate: row.dueDate || common.value };
+                return receipt ? row : { ...row, dueDate: row.dueDate || common.value };
             });
             let request, previewRows;
             try {
                 verify(selected, orderedBy);
-                if (receiving) {
+                if (rescheduling) {
+                    request = { departmentId, dueDate: undated.checked ? '' : day, memo: reason.value.trim(), items: selected };
+                    previewRows = store.preparePartReschedules(request);
+                } else if (receiving) {
                     const { worker, memo } = notes.read();
                     request = { departmentId, date: day, worker: worker.trim(), memo: memo.trim(), items: selected };
                     previewRows = store.preparePartReceipts(request);
@@ -595,12 +661,13 @@
             message.textContent = ''; refresh.hidden = true;
             edit.hidden = true; confirmation.hidden = false;
             title.textContent = operation + '内容の確認';
-            element(confirmation, 'h3', batchTotal(selected, receiving));
+            element(confirmation, 'h3', batchTotal(selected, !!receipt));
+            if (rescheduling) showReschedulePreview(confirmation, previewRows, request);
             if (receiving) showReceiptPreview(confirmation, previewRows, request);
-            const { accepted, copy, excel } = receiving ? {} : showOrderPreview(selected, orderedBy, day);
+            const { accepted, copy, excel } = receipt ? {} : showOrderPreview(selected, orderedBy, day);
             const actions = element(confirmation, 'div', null, 'po-batch-bar');
             const change = button(actions, '入力に戻る', back);
-            const save = button(actions, selected.length + '件の' + operation + 'を登録', async () => {
+            const save = button(actions, selected.length + '件の' + (rescheduling ? '予定日を変更' : operation + 'を登録'), async () => {
                 if (busy || discard || !dialog.open || !save.isConnected || (accepted && !accepted.checked)) return;
                 busy = close.disabled = change.disabled = save.disabled = true;
                 if (accepted) accepted.disabled = true;
@@ -610,6 +677,7 @@
                     // rules to every part in one transaction and roll back the whole selection.
                     await store.runAtomicSaveBatch(() => {
                         verify(selected, orderedBy);
+                        if (rescheduling) return store.applyPartReschedules(request);
                         if (receiving) return store.applyPartReceipts(request);
                         for (const item of selected) store.applyPartOrder({
                             ...item.request, quantity: item.quantity, dueDate: item.dueDate, departmentId, orderedBy,
@@ -625,7 +693,8 @@
                 dialog.close(); dialog.remove();
                 if (store.data.currentDepartmentId !== departmentId) return;
                 if (app.currentView === 'calendar') app.renderCalendar();
-                saved(receiving ? selected.length + '件の入荷を登録し、未使用在庫に反映しました。'
+                saved(rescheduling ? selected.length + '件の予定日を変更しました。在庫は変わりません。'
+                    : receiving ? selected.length + '件の入荷を登録し、未使用在庫に反映しました。'
                     : selected.length + '件の発注を登録しました。業者には送信していません。');
             }, 'primary-btn');
             if (accepted) {
@@ -683,7 +752,7 @@
         const late = pending.filter(o => MaintenanceStore.partOrderStatus(o).overdue);
         const closed = history.filter(o => !MaintenanceStore.partOrderStatus(o).remaining);
         const dateCheck = deliveryChecks(MaintenanceStore.toLocalDateString())[dueScope];
-        const waiting = dateCheck ? [dueScope === 'dueToday' ? '本日入荷予定' : '納期未定',
+        const waiting = dateCheck ? [dueScope === 'dueToday' ? '本日入荷予定' : dueScope === 'dueWeek' ? '今日から7日' : '納期未定',
             pending.filter(order => MaintenanceStore.partDeliveryPlan(order).some(dateCheck))] : ['未入荷', pending];
         const filters = [['発注合計', history], waiting, ['納期超過', late], ['入荷済み・取消', closed]];
         const tabs = element(section, 'div', null, 'po-vendor-filters');
@@ -751,7 +820,8 @@
     const buyerStates = {
         all: '合計', pending: '入荷待ち', partial: '一部入荷', overdue: '納期超過', complete: '入荷済み', cancelled: '取消'
     };
-    const buyerOptions = { ...buyerStates, all: 'すべて', dueToday: '本日入庫予定', dueWeek: '今日から7日', undated: '納期未定' };
+    const buyerOptions = { ...buyerStates, all: 'すべて', dueToday: '本日入庫予定', dueWeek: '今日から7日', undated: '納期未定',
+        rescheduled: '予定変更あり' };
     const buyerName = order => order.orderedBy || '';
     const buyerLabel = person => person === null ? '全員' : person || '発注者未指定';
 
@@ -795,7 +865,7 @@
             const pending = remaining > 0;
             const plan = pending ? MaintenanceStore.partDeliveryPlan(order) : [];
             const flags = { all: true, pending, partial: pending && order.received > 0, overdue,
-                complete: !pending && !order.cancelledOn, cancelled: !!order.cancelledOn };
+                complete: !pending && !order.cancelledOn, cancelled: !!order.cancelledOn, rescheduled: changesFor(order).length > 0 };
             for (const [key, match] of Object.entries(delivery)) flags[key] = plan.some(match);
             const company = companies?.[index];
             const group = company?.key ?? buyerName(order);
@@ -833,12 +903,22 @@
             rows[0].unshift('集計先', '登録状況');
             widths.unshift(28, 16);
         }
+        const history = entries.some(entry => entry.flags.rescheduled);
+        if (history) {
+            rows[0].push('予定変更回数', '最終変更日時', '最終変更前の予定', '最終変更後の予定', '最終変更メモ');
+            widths.push(14, 24, 42, 42, 36);
+        }
         for (const { order, company, remaining, flags, label, plan } of entries) {
             rows.push([buyerLabel(buyerName(order)), orderNumber(order), order.date, order.name, order.model || '',
                 order.supplier || '', label + (flags.overdue ? '・納期超過' : ''), order.quantity, order.received, remaining,
                 flags.cancelled ? order.quantity - order.received : 0, order.unit,
                 plan.map(d => (d.dueDate || '未定') + ' ' + amount(d.quantity, order.unit)).join(' ／ '), order.cancelledOn || '']);
             if (bySupplier) rows[rows.length - 1].unshift(company.label, company.key ? company.note || '登録済み' : '未設定');
+            if (history) {
+                const changes = changesFor(order), last = changes.at(-1);
+                rows.at(-1).push(changes.length, last ? new Date(last.changedAt).toLocaleString('ja-JP') : '',
+                    last ? planLabel(last.from, order.unit) : '', last ? planLabel(last.to, order.unit) : '', last?.memo || '');
+            }
         }
         return app.exportPartsSheet(bySupplier ? '仕入先別注文' : '社員別注文', rows, widths);
     }
@@ -876,7 +956,7 @@
 
     const scheduleStates = {
         all: '未入荷すべて', overdue: '納期超過', dueToday: '本日入庫予定', dueWeek: '今日から7日',
-        undated: '納期未定', partial: '一部入荷の注文'
+        undated: '納期未定', partial: '一部入荷の注文', rescheduled: '予定変更ありの注文'
     };
 
     // An order is one row in the order report, but each open installment is
@@ -888,7 +968,7 @@
             for (const day of entry.plan) {
                 const { dueDate, quantity } = day;
                 if ((from || to) && (!dueDate || (from && dueDate < from) || (to && dueDate > to))) continue;
-                const flags = { all: true, partial: entry.flags.partial };
+                const flags = { all: true, partial: entry.flags.partial, rescheduled: entry.flags.rescheduled };
                 for (const [key, match] of Object.entries(checks)) flags[key] = match(day);
                 const label = flags.overdue ? '納期超過' : flags.dueToday ? '本日' : flags.undated ? '納期未定' : '入荷待ち';
                 rows.push({ entry, dueDate, quantity, label, flags });
@@ -992,6 +1072,7 @@
         if (company && (company.note || company.label !== order.supplier)) {
             element(part, 'small', '集計先 ' + company.label + (company.note ? '（' + company.note + '）' : ''));
         }
+        deliveryHistory(part, order);
         element(row, 'strong', amount(quantity, order.unit), 'po-due-qty');
         appendOrderActions(app, row, order, { ...options, deliveryDate: dueDate });
     }
@@ -1122,24 +1203,28 @@
             }
         });
         inquiry.title = '登録済みの仕入先を1社選んで、表示中の未入荷分の確認文を作成';
-        const receive = button(bar, 'まとめて入荷', () => {
-            if (!schedule || receive.disabled || receive.hidden || !current('入荷')) return;
+        const openDeliveries = reschedule => {
+            const trigger = reschedule ? changeDates : receive;
+            if (!schedule || trigger.disabled || trigger.hidden || !current(reschedule ? '予定日を変更' : '入荷')) return;
             const company = [groups.label(selectedName()), audience].filter(Boolean).join(' ／ ');
             const receiptDay = today, receiptSnapshot = snapshot;
             openBatch(app, { departmentId, rows: receivable, saved, reload: notice => refresh(notice),
-                receipt: { company, check() {
+                receipt: { company, reschedule, check() {
                     if (!dialog.open || departmentId !== store.data.currentDepartmentId) {
                         throw Error('部署が変わりました。元の部署で入荷予定表を開き直してください。');
                     }
                     if (receiptDay !== MaintenanceStore.toLocalDateString()) {
-                        throw Error('日付が変わりました。入荷予定表を更新し、入荷日と届いた分を選び直してください。');
+                        throw Error(reschedule ? '日付が変わりました。入荷予定表を更新して変更する予定を選び直してください。'
+                            : '日付が変わりました。入荷予定表を更新し、入荷日と届いた分を選び直してください。');
                     }
                     if (receiptSnapshot !== JSON.stringify(readSource())) {
                         throw Error('注文、在庫または仕入先が変わりました。入荷予定表を更新して選び直してください。');
                     }
                 } }
             });
-        }, 'secondary-btn po-receive-open');
+        };
+        const changeDates = button(bar, '予定日を一括変更', () => openDeliveries(true), 'secondary-btn po-change-dates');
+        const receive = button(bar, 'まとめて入荷', () => openDeliveries(false), 'secondary-btn po-receive-open');
         const download = button(bar, '明細をExcel出力', exportRows, 'primary-btn');
         const receiptHint = element(body, 'small', '', 'po-receive-help');
         const list = element(body, 'div', null, 'po-buyer-orders');
@@ -1255,15 +1340,15 @@
             results = rows.filter(row => row.flags[status.value]);
             audience = windows.describe?.(results);
             scheduleSummary(title, [groups.label(name), audience].filter(Boolean).join(' ／ '), results);
-            receive.hidden = !bySupplier || !name || !groups.listed.has(name);
+            changeDates.hidden = receive.hidden = !bySupplier || !name || !groups.listed.has(name);
             receivable = receive.hidden ? [] : results.filter(({ entry, quantity }) => entry.actionable && entry.company.canConfirm
                 && entry.stock != null && MaintenanceStore.validOrderDay(entry.order.date)
                 && Number.isSafeInteger(quantity) && quantity > 0);
-            receive.disabled = !receivable.length;
+            changeDates.disabled = receive.disabled = !receivable.length;
             receive.textContent = 'まとめて入荷' + (receivable.length ? '（' + receivable.length + '件）' : '');
             receiptHint.hidden = !bySupplier || !results.length || results.length === receivable.length;
-            receiptHint.textContent = name === null ? '仕入先を1社選ぶと、届いた分をまとめて入荷できます。'
-                : (results.length - receivable.length) + '件は仕入先・注文・在庫の確認が必要なため、一括入荷の対象外です。';
+            receiptHint.textContent = name === null ? '仕入先を1社選ぶと、予定日の一括変更とまとめて入荷ができます。'
+                : (results.length - receivable.length) + '件は仕入先・注文・在庫の確認が必要なため、予定日の一括変更と一括入荷の対象外です。';
             inquiry.hidden = !bySupplier || !name;
             inquiry.disabled = !name || !groups.listed.has(name) || !results.length
                 || results.some(({ entry }) => !entry.actionable || !entry.company?.canConfirm);
@@ -1276,7 +1361,7 @@
             }
         }
         function renderOrders(scoped, name) {
-            inquiry.hidden = receive.hidden = receiptHint.hidden = true;
+            inquiry.hidden = changeDates.hidden = receive.hidden = receiptHint.hidden = true;
             if (desk) desk.field.hidden = true;
             const counts = reportCounts(scoped, groups.names);
             for (const option of status.options) {
@@ -1610,11 +1695,17 @@
         date.name = 'receiptDay'; date.type = 'date'; date.required = true;
         date.min = order.date; date.max = MaintenanceStore.toLocalDateString();
         form.insertBefore(select.parentElement, quantity.parentElement);
+        const notes = receiptNotes(form);
+        const source = element(form, 'small', '', 'po-original-receipt');
         const hint = element(form, 'p', '', 'po-correction-preview');
         hint.setAttribute('aria-live', 'polite');
         const stock = MaintenanceStore.inventoryNumber(part.stock ?? 0, true);
         const original = () => entries[select.selectedIndex];
         const current = () => MaintenanceStore.receiptQuantity(original());
+        const noteChanges = () => {
+            const { worker, memo } = notes.read();
+            return worker.trim() !== (original().worker || '') || memo.trim() !== (original().memo || '');
+        };
         const preview = () => {
             const value = quantity.valueAsNumber;
             const delta = value - current(), received = order.received + delta;
@@ -1623,35 +1714,43 @@
             date.disabled = value === 0;
             const error = !date.disabled && (!date.value || date.value < date.min || date.value > date.max)
                 ? '発注日から本日までの入荷日を指定してください。'
-                : delta === 0 && beforeDay === date.value ? '入荷数または入荷日を変更してください。'
+                : delta === 0 && beforeDay === date.value && !noteChanges() ? '入荷数・入荷日・受取担当者・メモのいずれかを変更してください。'
                 : delta < 0 && after < 0 ? '訂正後に在庫が不足します。出庫履歴を確認してください。' : '';
             quantity.setCustomValidity(error);
             hint.textContent = error || (!Number.isSafeInteger(value) || value < 0 || value > Number(quantity.max)
                 ? '0～' + quantity.max + ' の整数を指定してください。'
+                : !delta && beforeDay === date.value ? '受取担当者・メモのみ訂正します。在庫と入荷数は変わりません。'
                 : (value ? (beforeDay === date.value ? '入荷訂正' : '入荷日 ' + beforeDay + ' → ' + date.value)
                     : 'この入荷を取り消します') + '　現在庫 ' + stock + ' → ' + amount(after, unit)
                     + ' ／ ' + (order.cancelledOn ? '残数は取消済み' : '発注残 ' + amount(order.quantity - received, unit)));
         };
         select.onchange = () => {
-            date.value = MaintenanceStore.partStockMovementDay(original());
+            const move = original();
+            date.value = MaintenanceStore.partStockMovementDay(move);
             quantity.value = current();
-            quantity.max = current() + order.quantity - order.received;
-            if (Array.isArray(order.deliveryPlan)) {
-                const day = original().scheduledDueDate ?? (order.deliveryPlan.length === 1 ? order.deliveryPlan[0].dueDate : '');
-                quantity.max = current() + (order.deliveryPlan.find(r => r.dueDate === day)?.quantity || 0);
+            const { dueDate, maximum } = MaintenanceStore.receiptCorrectionPlan(order, move);
+            quantity.max = maximum;
+            notes.worker.value = move.worker || '';
+            notes.memo.value = move.memo || '';
+            source.textContent = '訂正対象　' + [date.value, amount(current(), unit), move.scheduledDueDate != null && '予定日 ' + displayDate(dueDate),
+                move.worker && '受取 ' + move.worker, move.memo].filter(Boolean).join(' ／ ');
+            if (maximum < current() + order.quantity - order.received) {
+                source.append('。別の予定日分は「入荷処理」から記録してください。');
             }
             preview();
         };
-        date.oninput = date.onchange = quantity.oninput = preview;
+        notes.worker.oninput = notes.memo.oninput = date.oninput = date.onchange = quantity.oninput = preview;
         if (receiptId) select.value = receiptId;
         else select.selectedIndex = entries.length - 1;
         select.onchange();
         button(form, 'この入荷を取り消す（0にする）', () => { quantity.value = 0; preview(); quantity.focus(); });
-        element(form, 'small', '「訂正を保存」で確定します。入荷日の集計を訂正し、現在庫には差額だけを反映します。');
+        element(form, 'small', '数量の差額だけを在庫に反映します。受取担当者・メモの訂正前の内容は入出庫履歴に残ります。');
         return () => {
             preview();
             return { receiptId: original().id, expectedReceipt: current(), expectedStock: stock,
                 receiptDay: date.value, expectedReceiptDay: MaintenanceStore.partStockMovementDay(original()),
+                expectedNotes: MaintenanceStore.receiptNotesKey(original()),
+                receiptNotes: noteChanges() ? notes.read() : undefined,
                 expectedCorrection: original().lastCorrectionId || '', expectedCancelled: order.cancelledOn || '' };
         };
     }
@@ -1742,7 +1841,7 @@
         }
         const memo = element(element(notes, 'label', 'メモ（任意）'), 'input');
         memo.name = 'memo'; memo.maxLength = 200;
-        return { notes, read: () => ({ worker: worker.value, memo: memo.value }) };
+        return { notes, worker, memo, read: () => ({ worker: worker.value, memo: memo.value }) };
     }
 
     function receiptTarget(form, order, quantity, unit, selectedDay) {
@@ -1784,10 +1883,14 @@
         const reschedule = action === 'reschedule', correcting = action === 'correct';
         const changing = action === 'changeOrderer';
         if (order?.detachedPart) return this.showToast('削除済み部品の履歴は変更できません。', 'error');
-        const entries = correcting ? store.getPartReceiptIndex()(order).filter(m => m.id).map(m => ({ ...m })) : [];
+        const entries = correcting ? structuredClone(store.getPartReceiptIndex()(order).filter(m => m.id)) : [];
         if (correcting && (!entries.length || (context.receiptId && !entries.some(m => m.id === context.receiptId)))) {
             if (context.notify) return context.notify('対象の入荷明細が変更されています。履歴を開き直してください。', true);
             return this.showToast('訂正できる入荷明細がありません。', 'error');
+        }
+        if (correcting && order.deliveryPlan != null) {
+            try { MaintenanceStore.checkedDeliveryPlan(order.deliveryPlan, order.date, order.quantity - order.received); }
+            catch { return this.showToast('分納予定を確認してから訂正してください。', 'error'); }
         }
         const title = changing ? (order.orderedBy ? '発注者を訂正' : '発注者を登録') : correcting ? '入荷の訂正・取り消し'
             : reschedule ? '入荷予定日を変更' : placing ? '発注を記録' : cancel ? '未入荷分を取り消す' : '入荷を記録';
@@ -1868,6 +1971,9 @@
             readCorrection = correctionFields(form, part, { ...order }, entries, quantity, unit, context.receiptId);
         } else if (reschedule) {
             plan = deliveryFields(form, field, order, null, null, unit, context.deliveryDate);
+            const memo = field('memo', 'text', '変更メモ（任意）', '');
+            memo.required = false; memo.maxLength = 200;
+            notes = { read: () => ({ memo: memo.value.trim() }) };
         } else if (!cancel) {
             const fields = placing ? element(form, 'div', null, 'po-place-fields') : form;
             quantity = field('quantity', 'number', (placing ? '発注数' : '今回の入荷数') + '（' + unit + '）', '', fields);

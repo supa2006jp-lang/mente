@@ -667,3 +667,155 @@ test('delivery slip: a repeated receipt number or interrupted write rolls back e
     await save();
     assert.equal(s.activeData.partStockMovements.length, 4);
 });
+
+test('delivery changes: correcting an earlier receipt never consumes a later promise, even for a single-date order', async () => {
+    const oldDay = '2020-01-03', nextDay = '2020-02-02';
+    const s = ledger({ partOrders: [{ ...order, received: 0, dueDate: oldDay }] });
+    const data = { ...base, departmentId: 'a', date: today, orderId: order.id, expectedQuantity: 5 };
+    await s.savePartOrder({ ...data, action: 'receive', quantity: 3, expectedReceived: 0 });
+    const receiptId = s.row().lastMove.id;
+    await s.savePartOrder({ ...data, action: 'reschedule', expectedReceived: 3, expectedDueDate: oldDay, dueDate: nextDay });
+    const correct = quantity => s.savePartOrder({ ...data, action: 'correct', quantity, expectedReceived: 3,
+        expectedReceipt: 3, receiptId, expectedStock: 13, expectedCancelled: '', expectedCorrection: '' });
+    const prior = s.snapshot();
+    await assert.rejects(correct(4), /予定日/);
+    assert.equal(s.snapshot(), prior);
+    await correct(1);
+    assert.deepEqual(Array.from(s.row().arrivals, r => [r.dueDate, r.quantity]), [[oldDay, 2], [nextDay, 2]]);
+    assert.equal(s.row().stock, 11);
+    Store.normalizePartOrders(JSON.parse(s.snapshot()), true);
+});
+
+function dateChanges() {
+    const { s, request } = deliverySlip();
+    const items = request.items;
+    items[0].quantity = 5;
+    items[3].quantity = 250;
+    const changes = { departmentId: 'a', dueDate: '2020-01-19', memo: ' 先方回答 1/9 ', items };
+    const save = () => s.runAtomicSaveBatch(() => s.applyPartReschedules(changes));
+    return { s, changes, save };
+}
+
+test('delivery changes: merge only selected dates, retain other days, units, stock, previous versions and legacy opening balance', async () => {
+    const { s, changes, save } = dateChanges();
+    const before = s.snapshot();
+    const preview = s.preparePartReschedules(changes);
+    assert.equal(s.snapshot(), before);
+    assert.deepEqual(Array.from(preview, p => [p.order.id, p.moved, p.existing]), [['po-1', 8, 0], ['po-2', 5, 0], ['po-3', 250, 0]]);
+    await save();
+    const saved = JSON.parse(s.snapshot());
+    assert.deepEqual(saved.partsMaster, JSON.parse(before).partsMaster);
+    assert.deepEqual(saved.partStockMovements, []);
+    assert.equal(new Set(saved.partOrders.map(p => p.deliveryHistory[0].changedAt)).size, 1);
+    assert.deepEqual(saved.partOrders.map(p => [p.dueDate, p.received, p.quantity, p.deliveryHistory[0].memo]),
+        [[changes.dueDate,2,10,'先方回答 1/9'], [changes.dueDate,0,5,'先方回答 1/9'], [changes.dueDate,0,250,'先方回答 1/9']]);
+    assert.equal(Store.normalizePartOrders(saved, true), 1);
+    assert.deepEqual(JSON.parse(JSON.stringify(saved.partOrders[0].deliveryHistory[0].from)),
+        [{ dueDate: '2020-01-10', quantity: 3 }, { dueDate: '', quantity: 5 }]);
+    const snapshot = s.snapshot();
+    await assert.rejects(save(), /変わりました/);
+    assert.equal(s.snapshot(), snapshot);
+    await s.adjust({ orderId: 'po-1', quantity: 4, deliveryDate: changes.dueDate });
+    assert.equal(s.activeData.partOrders[0].deliveryHistory[0].to[0].quantity, 8);
+    assert.equal(s.activeData.partOrders[0].deliveryPlan[0].quantity, 4);
+    Store.normalizePartOrders(JSON.parse(s.snapshot()), true);
+});
+
+test('delivery changes: a destination already on the plan is combined once and a different split stays separate', async () => {
+    const { s, changes, save } = dateChanges();
+    const p = s.activeData.partOrders[0];
+    p.deliveryPlan[1].quantity -= 2;
+    p.deliveryPlan.splice(1, 0, { dueDate: '2020-01-20', quantity: 2 });
+    changes.items = [{ ...changes.items[2], expected: { ...changes.items[2].expected, order: JSON.stringify(p) } }];
+    changes.dueDate = '';
+    assert.equal(s.preparePartReschedules(changes)[0].existing, 3);
+    await save();
+    assert.deepEqual(Array.from(p.deliveryPlan, row => [row.dueDate, row.quantity]), [['2020-01-20', 2], ['', 6]]);
+    assert.equal(p.dueDate, '2020-01-20');
+    assert.equal(s.activeData.partOrders[1].deliveryHistory, undefined);
+    assert.equal(s.row().stock, 10);
+});
+
+test('delivery changes: invalid, stale and duplicated lines, different departments, card changes and failed writes are atomic', async () => {
+    for (const change of [
+        q => { q.departmentId = 'wrong'; }, q => { q.dueDate = '2020-02-31'; }, q => { q.dueDate = '2020-01-02'; },
+        q => { q.items.push(q.items[0]); }, q => { q.items = []; }, q => { q.items[0].deliveryDate = '2040-02-01'; },
+        q => { q.items[3].quantity = 249; }, q => { q.items[0].quantity = 0; }, q => { q.memo = 'あ'.repeat(201); },
+        (q,d) => { d.partOrders[2].orderedBy = '変更'; }, (q,d) => { d.partOrders[2].received = 1; },
+        (q,d) => { d.partOrders[2].cancelledOn = today; }, (q,d) => { d.partsMaster[0].stockCardId = 'other'; },
+        (q,d) => { d.partsMaster.push({ ...d.partsMaster[0] }); }, (q,d) => { d.partOrders.push({ ...d.partOrders[0] }); }
+    ]) {
+        const { s, changes, save } = dateChanges();
+        change(changes, s.activeData);
+        const prior = s.snapshot();
+        await assert.rejects(save());
+        assert.equal(s.snapshot(), prior);
+    }
+    const { s, save } = dateChanges();
+    const prior = s.snapshot(), persist = s.save;
+    s.save = async () => { if (!s._atomicSaveBatch) throw Error('disk'); };
+    await assert.rejects(save(), /disk/);
+    assert.equal(s.snapshot(), prior);
+    s.save = persist;
+    await save();
+    assert.equal(s.activeData.partOrders[0].deliveryHistory.length, 1);
+});
+
+test('delivery changes: returning to an old date does not revive stale forms; imported change history must balance', async () => {
+    const s = ledger({ partOrders: [{ ...order, received: 0, dueDate: '' }] });
+    const request = { ...base, action: 'reschedule', departmentId: 'a', date: today, orderId: order.id, expectedQuantity: 5, expectedReceived: 0 };
+    const planKey = () => Store.partDeliveryKey(s.activeData.partOrders[0]);
+    const original = planKey();
+    const unchanged = s.snapshot();
+    await assert.rejects(s.savePartOrder({ ...request, expectedDueDate: '', dueDate: '', memo: '変更なし' }), /変更してください/);
+    assert.equal(s.snapshot(), unchanged);
+    await s.savePartOrder({ ...request, expectedDueDate: '', dueDate: '2020-01-26' });
+    await s.savePartOrder({ ...request, expectedDueDate: '2020-01-26', dueDate: '' });
+    assert.notEqual(planKey(), original);
+    await assert.rejects(s.savePartOrder({ ...request, expectedDueDate: '', dueDate: '2020-03-06', expectedPlan: original }), /予定日/);
+    const snapshot = JSON.parse(s.snapshot());
+    Store.normalizePartOrders(snapshot, true);
+    const o = snapshot.partOrders[0];
+    assert.equal(o.deliveryHistory.length, 2);
+    o.unit = 'kg';
+    Store.normalizeDepartmentUnits(snapshot);
+    Store.normalizeDepartmentUnits(snapshot);
+    assert.equal(o.deliveryHistory[0].from[0].quantity, 5000);
+    assert.equal(o.deliveryHistory[1].to[0].quantity, 5000);
+    Store.normalizePartOrders(snapshot, true);
+    o.deliveryHistory[0].to[0].quantity -= 1;
+    assert.throws(() => Store.normalizePartOrders(snapshot, true), /予定日変更履歴/);
+});
+
+test('receipt annotations: correct or clear a slip and worker without moving stock; reject stale changes and keep the old text', async () => {
+    const { s, save } = deliverySlip();
+    await save();
+    const receipt = () => s.activeData.partStockMovements[0];
+    const request = { ...base, departmentId: 'a', date: today, action: 'correct', orderId: 'po-1', expectedQuantity: 10,
+        expectedReceived: 9, expectedReceipt: 4, expectedStock: 22, expectedCancelled: '', expectedCorrection: '',
+        quantity: 4, receiptId: receipt().id, expectedNotes: Store.receiptNotesKey(receipt()),
+        receiptNotes: { worker: ' 山田 ', memo: ' 納品書 007 ' } };
+    const oldOrders = JSON.stringify(s.activeData.partOrders);
+    await s.savePartOrder(request);
+    assert.deepEqual([receipt().worker, receipt().memo, receipt().noteCorrections[0].worker, receipt().noteCorrections[0].memo],
+        ['山田', '納品書 007', '佐藤', '納品書 004']);
+    const stable = s.snapshot();
+    await assert.rejects(s.savePartOrder({ ...request, quantity: 3 }), /入荷履歴/);
+    await assert.rejects(s.savePartOrder({ ...request, expectedNotes: undefined }), /受取/);
+    assert.equal(s.snapshot(), stable);
+    const clear = { ...request, expectedNotes: Store.receiptNotesKey(receipt()), receiptNotes: { worker: '', memo: '' } };
+    const persist = s.save;
+    s.save = async () => { if (!s._atomicSaveBatch) throw Error('disk'); };
+    await assert.rejects(s.savePartOrder(clear), /disk/);
+    assert.equal(s.snapshot(), stable);
+    s.save = persist;
+    await s.savePartOrder(clear);
+    assert.deepEqual([receipt().worker, receipt().memo, receipt().noteCorrections.length], ['', '', 2]);
+    assert.equal(JSON.stringify(s.activeData.partOrders), oldOrders);
+    assert.equal(s.row().stock, 22);
+    assert.equal(s.activeData.partStockMovements.length, 4);
+    const restored = JSON.parse(s.snapshot());
+    Store.normalizePartOrders(restored, true);
+    restored.partStockMovements[0].noteCorrections[0].worker = 5;
+    assert.throws(() => Store.normalizePartOrders(restored, true), /受取/);
+});

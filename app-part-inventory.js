@@ -295,6 +295,7 @@
             move.source === 'part-order' && move.scheduledDueDate != null ? '予定日 ' + (move.scheduledDueDate || '未定') : '',
             move.memo, original?.memo && '元の入荷メモ ' + original.memo,
             move.source === 'part-order' && move.correctedQuantity != null ? '訂正前 ' + move.quantity + move.unit : '',
+            move.source === 'part-order' && move.noteCorrections?.length ? '受取・メモ訂正あり' : '',
             move.source === 'part-order' && move.dateCorrections?.length ? '入荷日訂正あり' : ''].filter(Boolean).join('　');
         return { row, move, type, day, notes, unit, worker, delta, ...purchase, effective: S.inventoryNumber(effective, true) };
     }
@@ -531,7 +532,7 @@
 
     function drawLedger(parent, list, openReversal, correctReceipt) {
         const append = inventoryTable(parent, ['日付・区分', '部品名・型番', '数量', '記録時の在庫', '担当者・内容', '操作'], '入出庫履歴');
-        for (const { move, type, day, notes, unit, worker, effective, row, orderNo, order } of list) {
+        for (const { move, type, day, notes, unit, worker, effective, row, orderNo, order, receipt } of list) {
             const cell = append();
             const date = cell(null, 'pi-first');
             el(date, 'b', day || '日付なし');
@@ -552,8 +553,16 @@
             const detail = cell();
             if (worker) el(detail, 'b', move.source === 'part-order' ? '受取 ' + worker : worker);
             el(detail, 'small', notes);
+            if (receipt === move && Array.isArray(move.noteCorrections) && move.noteCorrections.length) {
+                const history = el(detail, 'details', null, 'po-delivery-history');
+                el(history, 'summary', '訂正前の受取・メモ（' + move.noteCorrections.length + '件）');
+                for (const prior of move.noteCorrections.slice().reverse()) {
+                    if (prior) el(history, 'small', new Date(prior.changedAt).toLocaleString('ja-JP')
+                        + ' 変更前　受取 ' + (prior.worker || '未指定') + ' ／ ' + (prior.memo || 'メモなし'));
+                }
+            }
             const action = cell(null, 'pi-action');
-            if (move.source === 'part-order' && order && move.id && row && !row.retired && !row.duplicate && row.stock != null) {
+            if (receipt === move && effective > 0 && move.id && row && !row.retired && !row.duplicate && row.stock != null) {
                 button(action, '入荷訂正', () => correctReceipt(row, move));
             }
             if (['quick-stock', 'stocktake'].includes(move.source) && !move.voidedBy && !move.detachedPart && !row?.retired) {

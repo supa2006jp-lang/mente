@@ -21896,3 +21896,301 @@ test('overnight receiving: stale confirmation leaves the whole delivery unbooked
     assert.match(result.contents, /カバー/);
     assert.deepEqual([result.date, result.checked, result.movements, result.stock], [next, 0, 0, 1]);
 });
+
+test('delivery changes: a week in the supplier directory and its schedule selects the same installments and preserves a searched part', async t => {
+    const { run, data, seed, page, today } = await receiptBatchFixture(t);
+    const plus = n => { const day = new Date(today + 'T00:00:00Z'); day.setUTCDate(day.getUTCDate()+n); return day.toISOString().slice(0,10); };
+    data.partsMaster[1].seeds = [{ name: '旧グリス', model: 'OLD' }];
+    data.partOrders[1].dueDate = plus(6);
+    data.partOrders[2].dueDate = plus(7);
+    data.partOrders[4].dueDate = plus(-1);
+    await seed(data);
+    await page.send('Emulation.setDeviceMetricsOverride', { width: 360, height: 780, deviceScaleFactor: 1, mobile: true });
+    const result = await run(() => {
+        app.openPartSupplierDirectory({ selectedId:'c1' });
+        const d = document.getElementById('part-supplier-directory'), q = s => d.querySelector(s);
+        const search = q('[type=search]');
+        const find = value => { search.value = value; search.oninput(); return q('section > ul')?.textContent || ''; };
+        const stock = find('北風 Ｂ－０８ 旧グリス');
+        const count = q('section > ul').children.length;
+        const press = q('.po-clear-part-search');
+        press.click();
+        const all = [q('select').value, search.value, q('section > ul').children.length];
+        find('B-08 PK-9');
+        const noMixed = q('select').length;
+        find('営業一課');
+        q('[data-scope=dueWeek]').click();
+        const rows = q('.po-vendor-results').textContent;
+        const state = [q('select').value, q('.po-vendor-tab[aria-pressed=true]').textContent, d.scrollWidth <= d.clientWidth+1];
+        q('.po-open-schedule').click();
+        const report = document.getElementById('part-orderers');
+        return { stock, count, all, noMixed, rows, state, status: report.querySelector('#po-buyer-status').value,
+            lines: [...report.querySelectorAll('.po-due-line')].map(r => [r.querySelector('time').dateTime, r.querySelector('.po-due-qty').textContent]),
+            fit: report.scrollWidth <= report.clientWidth+1 };
+    });
+    assert.deepEqual([result.count,result.noMixed,result.all], [1,0,['c1','',4]]);
+    assert.match(result.stock, /潤滑剤.*未使用 10.5g.*中古 18g.*未入荷 490g/);
+    assert.doesNotMatch(result.stock, /パッキン|主軸ベアリング/);
+    assert.match(result.rows, /パッキン/); assert.doesNotMatch(result.rows, /潤滑剤|別会社品|カバー/);
+    assert.deepEqual(result.state, ['c1','今日から7日 2件',true]);
+    assert.deepEqual([result.status,result.lines,result.fit], ['dueWeek',[[today,'2 個'],[plus(6),'11 個']],true]);
+});
+
+test('delivery changes: selected installments merge with an existing undated balance, never adjust inventory and keep notes internal', async t => {
+    const { run, page, downloadDir, today } = await receiptBatchFixture(t);
+    await page.send('Emulation.setDeviceMetricsOverride', {width: 375,height: 800,deviceScaleFactor:1,mobile:true});
+    const result = await run(async () => {
+        app.openPartSupplierDirectory({ selectedId: 'c1', scope: 'dueToday' });
+        const directory = document.getElementById('part-supplier-directory');
+        directory.querySelector('.po-open-schedule').click();
+        const report = document.getElementById('part-orderers'), q = s => report.querySelector(s);
+        const count = () => report.querySelectorAll('.po-due-line').length;
+        const before = count(), stock = JSON.stringify(store.activeData.partsMaster);
+        q('.po-change-dates').click();
+        const b = document.getElementById('part-order-batch'), f = b.querySelector('form');
+        const review = () => f.querySelector('[type=submit]').click();
+        const search = f.querySelector('[type=search]');
+        const find = text => { search.value = text; search.oninput(); };
+        const pick = () => f.querySelector('.po-batch-tools button').click();
+        find('#older'); pick(); find('0012'); pick();
+        const hidden = f.querySelector('[role=status]').textContent;
+        const date = f.elements.dueDate;
+        date.value = '2000-01-01'; date.oninput(); review();
+        const invalid = [!f.hidden,!date.validity.valid];
+        f.elements.undated.click();
+        f.elements.memo.value = '社内回答 0111';
+        const fit = b.scrollWidth <= b.clientWidth+1;
+        review();
+        const preview = b.querySelector('section').innerText;
+        const previewFit = b.scrollWidth <= b.clientWidth+1;
+        b.querySelector('section button').click();
+        const selection = [f.querySelectorAll('article input:checked').length, f.elements.memo.value];
+        review();
+        await b.querySelector('section .primary-btn').onclick();
+        const pending = count();
+        const status = q('#po-buyer-status');
+        status.value = 'rescheduled'; status.onchange();
+        const history = q('.po-due-list').textContent;
+        [...report.querySelectorAll('button')].find(el => el.textContent === '納期確認文').click();
+        const message = document.getElementById('po-inquiry'), external = message.querySelector('textarea').value;
+        message.close();
+        [...report.querySelectorAll('.po-view-tabs button')][0].click();
+        const flag = status.value;
+        await q('.po-buyer-bar .primary-btn').onclick();
+        const data = store.activeData;
+        return { before, hidden, invalid, fit, preview, previewFit, selection, pending, flag, history, external,
+            unchanged: [stock===JSON.stringify(data.partsMaster),data.partStockMovements.length],
+            orders: data.partOrders.map(o=>[o.id, o.dueDate, o.received, o.deliveryHistory?.length||0]), plan:data.partOrders[0].deliveryPlan };
+    });
+    assert.deepEqual([result.before, result.invalid, result.fit, result.previewFit, result.pending, result.flag], [3,[true,true],true,true,1,'rescheduled']);
+    assert.match(result.hidden, /検索対象外 1件/);
+    assert.match(result.preview, /合算/); assert.match(result.preview, /未定 5 個/); assert.doesNotMatch(result.preview, /パッキン|カバー|別会社品/);
+    assert.deepEqual(result.selection, [2,'社内回答 0111']);
+    assert.deepEqual(result.unchanged, [true,0]);
+    assert.deepEqual(result.orders, [['po-older','',3,1],['po-packing',today,0,0],['po-oil','',0,1],['po-spare','2041-10-04',0,0],['po-other',today,0,0]]);
+    assert.deepEqual(result.plan,[{dueDate:'',quantity:5}]);
+    assert.match(result.history,/変更前.*変更後.*社内回答 0111/s);
+    assert.match(result.external,/主軸ベアリング/); assert.doesNotMatch(result.external,/社内回答|パッキン|別会社品/);
+    const { rows } = await readInventoryExport(run,downloadDir,'仕入先別注文');
+    assert.equal(rows.length,3);
+    assert.equal(rows[0].at(-1),'最終変更メモ');
+    for (const row of rows.slice(1)) {
+        assert.equal(row.at(-1),'社内回答 0111');
+        assert.match(row.at(-3),new RegExp(today.replaceAll('-','/')));
+        assert.match(row.at(-2),/未定/);
+    }
+});
+
+test('delivery changes: one desk, same-day exclusion, stale selection, rollback and retry across more than one page', async t => {
+    const { run, data, seed } = await receiptBatchFixture(t);
+    data.partOrders[3].contact = '営業一課';
+    data.partOrders[3].email = 'spare@example.invalid';
+    data.partOrders[2].dueDate = '2041-01-15';
+    for (let i=0; i<26; i++) data.partOrders.push({ ...data.partOrders[1], id:'po-repeat-'+i });
+    await seed(data);
+    const result = await run(async () => {
+        document.querySelector('#btn-part-receipts').click();
+        const d = document.getElementById('part-orderers'), q = s => d.querySelector(s);
+        const open = q('.po-change-dates'), hidden = open.hidden;
+        const company = q('#po-buyer-name'), desk = q('#po-schedule-contact');
+        company.value = '北風商事株式会社'; company.onchange();
+        desk.selectedIndex = [...desk.options].findIndex((o,i)=>i&& !o.text.includes('spare'));
+        desk.onchange();
+        const first = d.querySelectorAll('article').length;
+        const preview = () => {
+            open.click();
+            const b = document.getElementById('part-order-batch'), f=b.querySelector('form');
+            f.elements.dueDate.value='2041-01-15'; f.elements.dueDate.oninput();
+            f.querySelector('.po-batch-tools button').click();
+            const targets=[f.querySelectorAll('article').length, f.querySelectorAll('article input:checked').length,
+                f.querySelectorAll('article input:disabled').length];
+            f.querySelector('[type=submit]').click();
+            return { b, save:b.querySelector('section .primary-btn'), targets };
+        };
+        let {b,save,targets}=preview();
+        const snapshot=()=>JSON.stringify(store.activeData.partOrders);
+        const original=snapshot(), persist=store.save;
+        try {
+            store.save=async function(...args) {
+                if(!this._atomicSaveBatch) throw Error('一括変更の保存失敗');
+                return persist.apply(this,args);
+            };
+            await save.onclick();
+        } finally { store.save=persist; }
+        const failed=[b.querySelector('[role=alert]').textContent,original===snapshot(),!save.disabled];
+        await store.runAtomicSaveBatch(()=>{store.activeData.partOrders.at(-1).orderedBy='伊藤から変更';});
+        const changed=snapshot();
+        await save.onclick();
+        const stale=[b.querySelector('[role=alert]').textContent,changed===snapshot()];
+        const closed=new Promise(resolve=>b.addEventListener('close',resolve,{once:true}));
+        [...b.querySelectorAll('button')].find(n=>n.textContent==='一覧を更新して選び直す').click();
+        await closed;
+        const next=preview();
+        await next.save.onclick();
+        const orders=store.activeData.partOrders;
+        return {hidden,first,targets,failed,stale, revised:orders.filter(o=>o.deliveryHistory).length,
+            balances:orders[0].deliveryPlan, extra:[orders[2].deliveryHistory?.length||0,orders[3].dueDate,orders.at(-1).dueDate],
+            stock:store.activeData.partsMaster[0].stock, movements:store.activeData.partStockMovements.length};
+    });
+    assert.deepEqual([result.hidden,result.first,result.targets],[true,20,[30,29,1]]);
+    assert.match(result.failed[0],/保存失敗/);assert.deepEqual(result.failed.slice(1),[true,true]);
+    assert.match(result.stale[0], /変わりました/);assert.equal(result.stale[1],true);
+    assert.deepEqual([result.revised,result.balances,result.extra,result.stock,result.movements],
+        [28,[{dueDate:'2041-01-15',quantity:5}],[0,'2041-10-04','2041-01-15'],1,0]);
+});
+
+test('delivery changes: individual memo and receipt correction keep the new promise after a partial shipment and a reload', async t => {
+    const { run, page, today } = await receiptBatchFixture(t);
+    const result = await run(async () => {
+        app.openPartSupplierDirectory({ selectedId:'c1' });
+        const d = document.getElementById('part-supplier-directory');
+        const purchase = name => {
+            const row = [...d.querySelectorAll('.po-vendor-results article')].find(o => o.innerText.includes('#packing'));
+            [...row.querySelectorAll('button')].find(b=>b.textContent===name).click();
+            return document.querySelector('#part-order-dialog form');
+        };
+        const submit = async f => {
+            await f.onsubmit(new Event('submit',{cancelable:true}));
+            if (f.isConnected) throw Error(f.innerText);
+        };
+        let f = purchase('入荷処理');
+        f.elements.quantity.value = 6;
+        f.elements.memo.value = '伝票0612';
+        await submit(f);
+        f = purchase('予定日変更');
+        f.elements.dueDate.value = '2044-02-06';
+        f.elements.memo.value = '先方回答待ち';
+        await submit(f);
+        const history = d.querySelector('.po-delivery-history').textContent;
+        f = purchase('入荷訂正・取消');
+        const field = f.elements.quantity;
+        field.value = 8; field.oninput();
+        const cap = [field.max,field.validity.rangeOverflow,f.elements.memo.value];
+        field.value = 2; field.oninput(); await submit(f);
+        const data = store.activeData;
+        return [cap, history, data.partsMaster[2].stock, data.partsMaster[2].usedStock, data.partStockMovements.length,
+            data.partOrders[1].deliveryPlan, data.partOrders[1].deliveryHistory[0].to];
+    });
+    assert.deepEqual(result[0],['6',true,'伝票0612']);
+    assert.match(result[1],/先方回答待ち/);
+    assert.deepEqual(result.slice(2),[3,18,2,[{dueDate:today,quantity:4},{dueDate:'2044-02-06',quantity:5}],[{dueDate:'2044-02-06',quantity:5}]]);
+    await reloadApp(page,'rescheduled single delivery');
+    assert.deepEqual(await run(()=> {
+        const o = store.activeData.partOrders[1];
+        return [o.deliveryHistory.length,o.deliveryHistory[0].memo,o.received,o.deliveryPlan.length];
+    }),[1,'先方回答待ち',2,2]);
+});
+
+test('receipt annotations: edit the right delivery slip in the ledger, export corrected details and leave cancelled rows read-only', async t=>{
+    const { run, page, downloadDir } = await receiptBatchFixture(t);
+    await page.send('Emulation.setDeviceMetricsOverride',{width:360,height:800,deviceScaleFactor:1,mobile:true});
+    const data = await run(async()=>{
+        app.openPartSupplierDirectory({selectedId:'c1'});
+        const directory = document.getElementById('part-supplier-directory');
+        const submit = async f=>{
+            await f.onsubmit(new Event('submit',{cancelable:true}));
+            if(f.isConnected)throw Error(f.innerText);
+        };
+        for(const n of [21,22]) {
+            [...directory.querySelectorAll('article')].find(row=>row.textContent.includes('#oil')).querySelector('.primary-btn').click();
+            const f = document.querySelector('#part-order-dialog form');
+            f.elements.quantity.value=n;f.elements.memo.value='旧伝票'+n;f.elements.worker.value='担当'+n;
+            await submit(f);
+        }
+        directory.close(); directory.remove();
+        app.openPartInventory('log');
+        const d = document.getElementById('part-inventory');
+        const line = term=>[...d.querySelectorAll('tbody tr')].find(tr=>tr.innerText.includes(term));
+        line('旧伝票21').querySelector('button').click();
+        const form = document.querySelector('#part-order-dialog form'), f = form.elements;
+        const before = [f.worker.value,f.memo.value,f.quantity.value,f.receiptId.selectedIndex,form.parentNode.scrollWidth<=form.parentNode.clientWidth+1];
+        f.receiptId.selectedIndex=1; f.receiptId.onchange();
+        const second=[f.worker.value,f.memo.value,f.quantity.value];
+        f.receiptId.selectedIndex=0; f.receiptId.onchange();
+        f.memo.value='訂正分 ０１０５';f.memo.dispatchEvent(new Event('input'));
+        f.worker.value='受取丙';f.worker.dispatchEvent(new Event('input'));
+        const preview=[form.checkValidity(),form.querySelector('.po-correction-preview').textContent];
+        await submit(form);
+        const search=d.querySelector('[name=query]');
+        search.value='0105 受取丙';search.oninput();
+        const corrected=line('訂正分'), history=corrected.querySelector('details').textContent;
+        await d.querySelector('.pi-excel button').onclick();
+        return {before,second,preview,history,lines:d.querySelectorAll('tbody tr').length,
+            moved:store.activeData.partStockMovements.map(m=>[m.memo,m.quantity]),stock:store.activeData.partsMaster[1].stock};
+    });
+    assert.deepEqual(data.before,['担当21','旧伝票21','21',0,true]);
+    assert.deepEqual(data.second,['担当22','旧伝票22','22']);
+    assert.equal(data.preview[0],true);assert.match(data.preview[1],/変わりません/);
+    assert.match(data.history,/担当21.*旧伝票21/);
+    assert.deepEqual([data.lines,data.moved,data.stock],[1,[['訂正分 ０１０５',21],['旧伝票22',22]],53.5]);
+    const {rows}=await readInventoryExport(run,downloadDir,'入出庫履歴');
+    assert.equal(rows.length,2);
+    assert.equal(rows[1][rows[0].indexOf('担当者')],'受取丙');
+    assert.equal(rows[1][rows[0].indexOf('入荷メモ')],'訂正分 ０１０５');
+    await reloadApp(page,'corrected note');
+    const cancelled=await run(async()=>{
+        app.openPartInventory('log');
+        const d = document.getElementById('part-inventory');
+        const original = ()=>[...d.querySelectorAll('tbody tr')].find(r=>r.querySelector('details'));
+        original().querySelector('button').click();
+        const f = document.querySelector('#part-order-dialog form');
+        f.elements.quantity.value=0; f.elements.quantity.oninput();
+        await f.onsubmit(new Event('submit',{cancelable:true}));
+        return [original().innerText,!!original().querySelector('button'),store.activeData.partsMaster[1].stock,store.activeData.partOrders[2].received];
+    });
+    assert.match(cancelled[0],/入荷取消/);
+    assert.deepEqual(cancelled.slice(1),[false,32.5,22]);
+});
+
+test('delivery changes: the last open preview cannot commit past midnight, change departments or silently discard an edited date', async t=>{
+    const { run, next } = await nextReceiptDayFixture(t);
+    const outcome=await run(async next=>{
+        app.openPartSupplierDirectory({ selectedId:'c1',scope:'dueToday' });
+        document.querySelector('#part-supplier-directory .po-open-schedule').click();
+        const d=document.getElementById('part-orderers'), open=d.querySelector('.po-change-dates');
+        open.click();
+        const batch=document.getElementById('part-order-batch'), f=batch.querySelector('form');
+        const initial=JSON.stringify(store.activeData.partOrders);
+        f.elements.dueDate.value=next; f.elements.dueDate.oninput();
+        batch.querySelector('header button').click();
+        const prompt=batch.querySelector('[role=alertdialog]');
+        prompt.querySelector('button').click();
+        f.querySelector('.po-batch-tools button').click();
+        f.querySelector('button[type=submit]').click();
+        const old=MaintenanceStore.toLocalDateString;
+        const active=store.data.currentDepartmentId;
+        let departmentWarning;
+        try {
+            store.data.currentDepartmentId='other-test-dept';
+            await batch.querySelector('section .primary-btn').onclick();
+            departmentWarning=batch.querySelector('[role=alert]').textContent;
+        } finally { store.data.currentDepartmentId=active; }
+        try {
+            MaintenanceStore.toLocalDateString=(...args)=>args.length ? old(...args) : next;
+            await batch.querySelector('section .primary-btn').onclick();
+            return [f.elements.dueDate.value, batch.querySelector('[role=alert]').textContent,
+                JSON.stringify(store.activeData.partOrders)===initial, store.activeData.partStockMovements.length, departmentWarning];
+        } finally { MaintenanceStore.toLocalDateString=old; }
+    },next);
+    assert.equal(outcome[0],next);assert.match(outcome[1],/日付が変わりました/);assert.deepEqual(outcome.slice(2,4),[true,0]); assert.match(outcome[4],/部署/);
+});
