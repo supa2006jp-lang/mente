@@ -298,9 +298,11 @@
     color: white;
     background: #0f766e;
 }
-.photo-direct-color,
+.photo-direct-color, .photo-direct-tools,
 .photo-direct-active .shift-photo-compare-picker-status,
-.photo-direct-active .shift-photo-compare-picker-palette.is-compact .photo-direct-color ~ * {
+.photo-direct-active .shift-photo-compare-picker-palette.is-compact .photo-direct-tools ~ *,
+.photo-direct-active .photo-direct-tools[data-mode] ~ .shift-photo-compare-picker-hint,
+.photo-direct-active .photo-direct-tools [hidden] {
     display: none;
 }
 .photo-direct-active .photo-direct-color {
@@ -343,6 +345,83 @@
 }
 .photo-direct-color :is(.photo-direct-compact, .photo-direct-zoom) { min-height: 30px; white-space: nowrap; }
 .shift-photo-compare-picker-palette[data-size="small"] .photo-direct-color output { display: none; }
+.photo-direct-active .photo-direct-tools {
+    display: grid;
+    gap: 5px;
+    margin-top: 5px;
+    background: white;
+    color: #134e4a;
+    font-size: 12px;
+}
+.photo-direct-tools:has(.photo-direct-actions:not([hidden])) {
+    position: sticky;
+    top: 0;
+    z-index: 3;
+    box-shadow: 0 -4px white, 0 4px white;
+}
+.photo-direct-options {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    gap: 4px;
+}
+.photo-direct-tools :is(select, button) {
+    font: 700 12px/1.35 system-ui, sans-serif;
+    cursor: pointer;
+    min-width: 0;
+    min-height: 32px;
+    padding: 4px 7px;
+    white-space: nowrap;
+    background: white;
+    color: #134e4a;
+    border: 1px solid #8dbeb8;
+    border-radius: 7px;
+    touch-action: manipulation;
+}
+.photo-direct-tools select { padding-inline: 4px; }
+.photo-direct-tools :is(select:focus-visible, button:focus-visible) { outline: 2px solid #155e75; }
+.photo-direct-tools select:has(option:checked:not([value=""])),
+.photo-direct-tools button:hover {
+    background: #e6fcf6;
+    border-color: #0d9488;
+}
+.photo-direct-tools :is([aria-pressed="true"], .photo-direct-apply):not(:disabled) {
+    background: #0f766e;
+    color: #fff;
+    border-color: #115e59;
+}
+.photo-direct-tools button:disabled { cursor: default; background: #f1f5f9; color: #475569; border-color: #cbd5e1; }
+.photo-direct-review {
+    display: grid;
+    gap: 5px;
+    padding: 6px;
+    border-radius: 8px;
+    background: #f0fdfa;
+    border: 1px solid #99d9cf;
+}
+.photo-direct-info, .photo-direct-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 1.4;
+}
+.photo-direct-info span { flex: 1; overflow-wrap: anywhere; }
+.photo-direct-info select { flex-shrink: 0; background: white; }
+.photo-direct-tools .photo-direct-apply { flex: 1; }
+.photo-direct-tools .photo-direct-sample { padding: 3px; }
+.photo-direct-tools .photo-direct-sample::before, .photo-direct-tools .photo-direct-sample::after {
+    width: 17px;
+    height: 17px;
+    box-shadow: 0 0 0 1px #0f172a44;
+}
+.shift-photo-compare-picker-palette[data-size="small"] .photo-direct-tools :is(select, button) {
+    font-size: 11px;
+    padding-inline: 3px;
+}
+@media (pointer: coarse) {
+    .photo-direct-tools :is(select, button) { min-height: 38px; }
+}
 .photo-direct-loupe {
     position: fixed;
     z-index: 2147483646;
@@ -466,7 +545,8 @@
     background: var(--current-ink, var(--direct-ink));
 }
 .photo-direct-list footer { border-top: 1px solid #e2e8f0; padding-top: 9px; }
-.photo-direct-list footer button { font-size: 13px; }
+.photo-direct-list footer button { font-size: 13px; padding-inline: 6px; white-space: nowrap; }
+.photo-direct-list footer [hidden] { display: none; }
 .photo-direct-list [data-action="apply"] { flex: 1; background: #0f766e; color: #fff; border-color: #115e59; }
 .photo-direct-list [data-action="apply"]:hover { background: #115e59; }
 @media (max-width: 560px), (max-height: 530px) {
@@ -512,7 +592,7 @@
 }
 .photo-direct-choice {
     position: fixed;
-    z-index: 2147483646;
+    z-index: 31;
     box-sizing: border-box;
     border: 2px dashed #5eead4;
     border-radius: 5px;

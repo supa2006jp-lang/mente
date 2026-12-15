@@ -17290,7 +17290,7 @@
         this.setShiftPhotoCompareBlankBackground({ color: gradient.color, gradient: { ...gradient, color: this.getShiftPhotoCompareBlankBaseColor() } });
     }
 
-    setShiftPhotoCompareBlankBackground({ color = this.getShiftPhotoCompareBlankBaseColor(), gradient, targetPhoto = null } = {}) {
+    setShiftPhotoCompareBlankBackground({ color = this.getShiftPhotoCompareBlankBaseColor(), gradient, targetPhoto = null, recordUndo = true } = {}) {
         if (this._shiftPhotoCompareContext?._imageComparison || this._shiftPhotoCompareContext?._saving) return;
         const context = this._shiftPhotoCompareContext;
         const photos = Array.isArray(context?.photos) ? context.photos : [];
@@ -17300,7 +17300,7 @@
         const safeColor = /^#[0-9a-fA-F]{6}$/.test(String(color || '')) ? String(color).toLowerCase() : '#ffffff';
         const background = this.normalizeShiftPhotoCompareBlankGradient(gradient === undefined ? blank.blankBaseGradient : gradient);
         const src = this.createShiftPhotoCompareBlankBaseSrc(safeColor, background);
-        this.pushShiftPhotoCompareUndo();
+        if (recordUndo) this.pushShiftPhotoCompareUndo();
         photos.forEach(photo => {
             if (!applies(photo)) return;
             photo.src = src;
@@ -18325,7 +18325,7 @@
         event?.stopImmediatePropagation?.();
         if (this._shiftPhotoCompareContext?.directColor) {
             const direct = this._shiftPhotoCompareContext.directColor;
-            if (!direct.dismissList()) direct.stop();
+            if (!direct.dismissPending()) direct.stop();
             return;
         }
         if (this._shiftPhotoCompareContext?.cancelDrawing) {
@@ -21636,7 +21636,7 @@
         const mode = direct ? 'directColor' : this._shiftPhotoCompareMarkMode || '';
         const brushMode = direct ? '' : this._shiftPhotoCompareImageBrushMode || '';
         const labels = {
-            directColor: '強制変換中　・　長押しで候補一覧　・　Tabで切り替え　・　クリックかEnterで反映　・　Escで終了',
+            directColor: '強制変換中　・　長押しで候補一覧　・　Tabで切り替え　・　Fで固定　・　Escで解除',
             erase: '消したい記号をクリック　・　Ctrl＋Zで元に戻す　・　Vで移動',
             eraseRange: '範囲削除モード中: ドラッグで囲むと範囲内の記号をまとめて削除します。',
             mosaicRange: 'モザイク範囲モード中: ドラッグで囲んだ範囲にモザイクをかけます。',
@@ -22398,6 +22398,36 @@
                     <span><i class="fa-solid fa-eye-dropper"></i> 反映先</span>
                     <select class="shift-photo-compare-picker-target" aria-label="パレットの反映先" onchange="app.setShiftPhotoComparePaletteTarget(this.value)"></select>
                 </div>
+                <div class="photo-direct-tools">
+                    <div class="photo-direct-options">
+                        <select class="photo-direct-filter" aria-label="変換対象" title="色を変える部分を限定">
+                            <option value="">すべての部分</option>
+                            <option value="text">文字の中だけ</option>
+                            <option value="outerOutlineColor">外縁だけ</option>
+                            <option value="innerOutlineColor">内縁だけ</option>
+                            <option value="line">線だけ</option>
+                            <option value="border">枠線・罫線だけ</option>
+                            <option value="fill">塗りだけ</option>
+                            <option value="background">背景だけ</option>
+                        </select>
+                        <button type="button" class="photo-direct-pin" aria-pressed="false" title="次に選ぶ部分を固定して色を試す（F）"><i class="fa-solid fa-thumbtack" aria-hidden="true"></i> 固定</button>
+                        <button type="button" class="photo-direct-batch" aria-pressed="false" title="同じ色の部分をまとめて確認してから反映">同色一括</button>
+                    </div>
+                    <div class="photo-direct-review" hidden>
+                        <div class="photo-direct-info">
+                            <span role="status"></span>
+                            <select class="photo-direct-scope" aria-label="同色一括の範囲" hidden>
+                                <option value="local">この写真</option>
+                                <option value="all">比較全体</option>
+                            </select>
+                        </div>
+                        <div class="photo-direct-actions" hidden>
+                            <i class="photo-direct-sample" role="img"><b></b></i>
+                            <button type="button" class="photo-direct-cancel" title="試した色を取り消す（Esc）">解除</button>
+                            <button type="button" class="photo-direct-apply" title="プレビューした色を反映（Enter）"></button>
+                        </div>
+                    </div>
+                </div>
                 <div class="shift-photo-compare-picker-hint">パレットの色をクリックして反映できます。</div>
                 <div class="shift-photo-compare-picker-recent"${this.getShiftPhotoComparePaletteRecentColors().length ? '' : ' hidden'}>
                     <span>最近使った色</span>
@@ -22610,7 +22640,7 @@
         const hint = palette.querySelector('.shift-photo-compare-picker-hint');
         if (hint) {
             hint.textContent = this._shiftPhotoCompareContext?.directColor
-                ? '長押しで候補一覧。Tabで次へ、Shift＋Tabで前へ。色を確認してクリックかEnterで反映。'
+                ? '長押しで候補一覧。Tabで次へ、Shift＋Tabで前へ。Fで固定、クリックかEnterで反映。'
                 : this._shiftPhotoCompareEyedropperTarget === 'choose'
                 ? '色をクリックすると、反映先を選ぶ小メニューが開きます。'
                 : picking ? '色をクリックで取得。右クリック・Esc・終了ボタンで解除できます。' : 'パレットの色をクリックして現在の色に反映できます。';
@@ -22927,7 +22957,7 @@
 
     handleShiftPhotoComparePalettePointerDown(event) {
         this.clearShiftPhotoComparePalettePreview();
-        if (event?.target?.closest?.('select, .photo-direct-color')) return;
+        if (event?.target?.closest?.('select, .photo-direct-color, .photo-direct-tools')) return;
         if (event?.target?.closest?.('button') && !event?.target?.closest?.('.shift-photo-compare-picker-swatch')) return;
         event?.preventDefault?.();
         event?.stopPropagation?.();

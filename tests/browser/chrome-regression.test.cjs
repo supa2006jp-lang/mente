@@ -17826,7 +17826,7 @@ test('photo direct color: select the painted part, show a tip and apply one undo
         assert.equal(await hover(face), '文字の中');
         assert.match(await cycle(), /内縁\s*2\/3/);
         assert.deepEqual(await run(() => {
-            const sample = document.querySelector('.photo-direct-sample');
+            const sample = document.querySelector('.photo-direct-tip .photo-direct-sample');
             const style = getComputedStyle(sample);
             return ['--current-ink', '--direct-ink'].map(key => style.getPropertyValue(key).trim());
         }), [text.innerOutlineColor, blue]);
@@ -18024,6 +18024,244 @@ test('photo direct color: select the painted part, show a tip and apply one undo
         assert.equal(await lensOpen(), true);
     });
 
+    const pin = '.photo-direct-pin', batch = '.photo-direct-batch', apply = '.photo-direct-apply';
+    const favorite = hex => palette + ' .shift-photo-compare-picker-favorite-list [data-color="' + hex + '"]';
+    const change = async (selector, value) => {
+        await run((selector, value) => {
+            const el = document.querySelector(selector);
+            el.focus({ preventScroll: true });
+            el.value = value;
+            el.dispatchEvent(new Event('change', { bubbles: true }));
+        }, selector, value);
+        await settle();
+    };
+    const filter = value => change('.photo-direct-filter', value);
+    const scope = value => change('.photo-direct-scope', value);
+    const review = () => run(() => {
+        const actions = document.querySelector('.photo-direct-actions');
+        return actions.hidden ? '' : actions.querySelector('.photo-direct-apply').textContent;
+    });
+    const inks = (selector, prop = '--mark-color') => run((selector, prop) =>
+        Array.from(document.querySelectorAll(selector), mark => getComputedStyle(mark).getPropertyValue(prop).trim()),
+        selector, prop);
+    const edgeOf = async selector => {
+        const r = await bounds(selector);
+        return [Math.round(r.cx), Math.round(r.y + 2)];
+    };
+
+    await t.test('pin a one-pixel edge, try favourites and custom colours, release or commit only once', async () => {
+        await reset([{ ...text, outerOutlineWidth: 1 }]);
+        await enter();
+        const selector = layer + '.text', edge = '--outer-outline-color';
+        const [face] = await samples(selector, [text.color]);
+        await press(pin);
+        await hover(face);
+        assert.match(await cycle(true), /外縁/);
+        await point(face);
+        assert.equal(await review(), 'この色を反映');
+        assert.equal(await lensOpen(), false);
+        assert.deepEqual(await inks(selector, edge), [blue]);
+        await press(favorite('#16a34a'));
+        await hover([30, 40]);
+        assert.deepEqual(await inks(selector, edge), ['#16a34a']);
+        await run(() => {
+            window.dispatchEvent(new Event('blur'));
+            const input = document.querySelector('.photo-direct-color input');
+            input.value = '#ea580c';
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        await settle();
+        assert.deepEqual(await inks(selector, edge), ['#ea580c']);
+        assert.deepEqual(await inks(selector), [text.color]);
+        assert.equal((await marks())[0].outerOutlineColor, text.outerOutlineColor);
+        assert.deepEqual(await history(), [0, 0]);
+        await key('Escape'); await settle();
+        assert.equal(await review(), '');
+        assert.equal(await active(), true);
+        assert.deepEqual(await inks(selector, edge), [text.outerOutlineColor]);
+        await hover(face); await cycle(true);
+        await key('f'); await settle();
+        await press(swatch); await press(apply); await settle();
+        assert.equal((await marks())[0].outerOutlineColor, blue);
+        assert.deepEqual(await history(), [1, 0]);
+        await key('z', 2); await settle();
+        assert.equal((await marks())[0].outerOutlineColor, text.outerOutlineColor);
+    });
+
+    await t.test('restrict repeated conversions to existing edges or text, never fall back to unrelated ink', async () => {
+        const shape = { ...base, stretch: 1, outline: true, outerOutlineWidth: 1, outerOutlineColor: '#7c3aed' };
+        await reset([{ ...shape, x: 19 }, { ...shape, x: 34 }, { ...shape, x: 49, outline: false },
+            { ...text, x: 61, size: 56, angle: 0, stretch: 1, text: '田' }]);
+        await enter();
+        const edge = i => edgeOf(rect + ':nth-child(' + i + ' of .rect)');
+        await filter('outerOutlineColor');
+        for (const i of [1, 2]) {
+            const p = await edge(i);
+            assert.equal(await hover(p), '外縁');
+            await point(p);
+        }
+        assert.equal(await hover(await edge(3)), '');
+        await point(await edge(3));
+        assert.deepEqual((await marks()).slice(0, 3).map(m => m.outerOutlineColor), [blue, blue, shape.outerOutlineColor]);
+        assert.deepEqual(await history(), [2, 0]);
+        const [face, outer] = await samples(layer + '.text', [text.color, text.outerOutlineColor]);
+        assert.equal(await hover(face), '外縁');
+        await filter('text');
+        assert.equal(await hover(outer), '文字の中');
+        await point(outer);
+        const changed = (await marks())[3];
+        assert.deepEqual([changed.color, changed.outerOutlineColor], [blue, text.outerOutlineColor]);
+        await filter('line');
+        await point(await edge(3));
+        assert.deepEqual((await marks()).map(m => m.color), [base.color, base.color, blue, blue]);
+        assert.deepEqual(await history(), [4, 0]);
+    });
+
+    await t.test('pin a mark behind two others and restore their original opacity on cancel and apply', async () => {
+        const shape = { ...base, outline: false, innerOutline: false };
+        await reset([{ ...shape, color: '#16a34a' }, { ...shape, locked: true }, { ...shape, opacity: 0.7 }]);
+        await enter();
+        const edge = await edgeOf(rect);
+        const opacity = async () => (await inks(rect, 'opacity')).map(Number);
+        const initial = await opacity();
+        await hover(edge);
+        assert.match(await cycle(), /手前を透過中/);
+        const faded = await opacity();
+        assert.equal(faded[0], initial[0]);
+        for (const i of [1, 2]) assert.ok(faded[i] > 0 && faded[i] < initial[i] / 2);
+        await screenshot('pool-behind');
+        await cycle();
+        assert.deepEqual(await opacity(), initial);
+        await hold(edge); await press(option(1));
+        await press(menu + ' [data-action="pin"]'); await settle();
+        assert.equal(await listOpen(), false);
+        assert.deepEqual(await opacity(), faded);
+        await press('.photo-direct-cancel'); await settle();
+        assert.deepEqual(await opacity(), initial);
+        assert.deepEqual(await history(), [0, 0]);
+        await hover(edge); await cycle(); await key('Enter'); await settle();
+        assert.deepEqual(await opacity(), initial);
+        assert.deepEqual((await marks()).map(m => m.color), [blue, base.color, base.color]);
+        assert.deepEqual(await history(), [1, 0]);
+    });
+
+    await t.test('same-colour preview respects locks, scope and filter changes and is a single undo', async () => {
+        const red = base.color;
+        const shape = { ...base, outline: false, innerOutline: false };
+        await reset([{ ...shape, x: 34 }, { ...shape, x: 20, y: 36, mode: 'circle' }, { ...shape, x: 60, locked: true },
+            { ...text, x: 50, y: 68, size: 65, angle: 0, stretch: 1, innerOutline: false }]);
+        await run(color => {
+            const global = document.querySelector('.shift-photo-compare-global-layer');
+            global.insertAdjacentHTML('beforeend', app.getShiftPhotoCompareMarkHtml({
+                mode: 'arrow', x: 55, y: 25, size: 64, stretch: 2, color, outline: false
+            }));
+            app.syncShiftPhotoCompareGlobalMarks(global);
+        }, red);
+        const globalArrow = '.shift-photo-compare-global-layer .shift-photo-compare-mark.arrow';
+        const stored = () => run(() => {
+            const snap = app.captureImageEditSnapshot();
+            return [...drawing.marks().map(m => m.color), snap.globalMarks[0].color];
+        });
+        await enter();
+        const edge = await edgeOf(rect);
+        await press(batch); await point(edge);
+        assert.equal(await review(), '3か所に反映');
+        assert.deepEqual(await inks(layer + '.shift-photo-compare-mark'), [blue, blue, red, blue]);
+        assert.deepEqual(await inks(globalArrow), [red]);
+        await scope('all');
+        assert.equal(await review(), '4か所に反映');
+        assert.deepEqual(await inks(globalArrow), [blue]);
+        await screenshot('pool-batch');
+        await filter('line');
+        assert.equal(await review(), '3か所に反映');
+        assert.deepEqual(await inks(layer + '.text'), [red]);
+        await press(pin); await settle();
+        assert.equal(await review(), 'この色を反映');
+        assert.deepEqual(await inks(layer + '.circle'), [red]);
+        await press(batch); await settle();
+        await press(favorite(red));
+        assert.equal(await run(s => document.querySelector(s).disabled, apply), true);
+        await press(swatch); await settle();
+        assert.deepEqual(await stored(), [red, red, red, red, red]);
+        assert.deepEqual(await history(), [0, 0]);
+        await key('Enter'); await settle();
+        assert.deepEqual(await stored(), [blue, blue, red, red, blue]);
+        assert.deepEqual(await history(), [1, 0]);
+        await key('z', 2); await settle();
+        assert.deepEqual(await stored(), [red, red, red, red, red]);
+        await key('y', 2); await settle();
+        assert.deepEqual(await stored(), [blue, blue, red, red, blue]);
+    });
+
+    await t.test('a batch combines rich text, table cells and polygon regions without overwriting other colours', async () => {
+        const red = base.color, green = '#16a34a';
+        const spec = { ...text, mode: 'boxedText', x: 33, text: '田田田田', size: 90, stretch: 1, angle: 0,
+            color: green, fillColor: red, textColor: red, textColorRuns: [
+                { start: 0, end: 1, color: red }, { start: 1, end: 2, color: green }, { start: 2, end: 3, color: red }
+            ] };
+        const poly = { mode: 'polyline', size: 62, color: red, outline: false, polylineFill: true, polylineFillColor: red,
+            points: [{ x: 10, y: 25 }, { x: 22, y: 25 }, { x: 19, y: 80 }, { x: 10, y: 25 }] };
+        const table = { mode: 'table', x: 54, y: 50, color: green, tableRows: 1, tableCols: 2,
+            tableCells: [{ text: '田', textColor: red, fillColor: red }, { text: '', textColor: red, fillColor: red }] };
+        await reset([spec, poly, table]);
+        await enter();
+        const before = await marks();
+        await press(batch);
+        const r = await bounds(layer);
+        await point([Math.round(r.x + r.w * 0.17), Math.round(r.cy)]);
+        assert.equal(await review(), '9か所に反映');
+        assert.deepEqual(await inks(layer + '.shift-photo-table-cell', '--table-cell-fill'), [blue, blue]);
+        assert.deepEqual(await marks(), before);
+        await press(apply); await settle();
+        const [box, path, grid] = await marks();
+        assert.deepEqual([box.color, box.fillColor, box.textColor], [green, blue, blue]);
+        assert.deepEqual(box.textColorRuns.map(r => r.color), [blue, green, blue]);
+        assert.deepEqual([path.color, path.polylineRegionFills[0].color], [blue, blue]);
+        assert.deepEqual(grid.tableCells.map(c => [c.textColor, c.fillColor]), [[blue, blue], [red, blue]]);
+        assert.deepEqual(await history(), [1, 0]);
+        await key('z', 2); await settle();
+        const [oldBox, oldPath, oldGrid] = await marks();
+        assert.deepEqual(oldBox.textColorRuns, before[0].textColorRuns);
+        assert.deepEqual([oldPath.color, oldPath.polylineRegionFills[0].color], [red, red]);
+        assert.deepEqual(oldGrid.tableCells, before[2].tableCells);
+    });
+
+    await t.test('compare-wide paper changes leave annotations alone and saving discards an unconfirmed preview', async () => {
+        await run(async color => {
+            await app.closeShiftPhotoCompare();
+            const blank = () => app.createShiftPhotoCompareBlankBasePhoto(color);
+            await app.openShiftPhotoCompareWithPhotos([blank(), blank()], { onSync() {} });
+            const global = document.querySelector('.shift-photo-compare-global-layer');
+            global.insertAdjacentHTML('beforeend', app.getShiftPhotoCompareMarkHtml({ mode: 'arrow', x: 25, y: 60, size: 64, color }));
+            app.syncShiftPhotoCompareGlobalMarks(global);
+            await Promise.all([...document.querySelectorAll('.shift-photo-compare-image-wrap > img')].map(img => img.decode()));
+            await drawing.settle();
+        }, base.color);
+        await enter();
+        const state = () => run(() => {
+            const snap = app.captureImageEditSnapshot();
+            return [snap.globalMarks[0].color, ...snap.wraps.map(w => w.blankBaseColor)];
+        });
+        const r = await bounds('.shift-photo-compare-image-wrap');
+        const pos = [Math.round(r.cx), Math.round(r.y + r.h * 0.25)];
+        await press(batch); await point(pos);
+        assert.equal(await review(), '1か所に反映');
+        await scope('all');
+        assert.equal(await review(), '2か所に反映');
+        assert.deepEqual(await state(), Array(3).fill(base.color));
+        await press(apply); await settle();
+        assert.deepEqual(await state(), [base.color, blue, blue]);
+        assert.deepEqual(await history(), [1, 0]);
+        await key('z', 2); await settle();
+        assert.deepEqual(await state(), Array(3).fill(base.color));
+        await press(pin); await point(pos);
+        assert.equal(await review(), 'この色を反映');
+        assert.equal(await run(() => app.saveShiftPhotoCompare()), true);
+        assert.equal(await active(), false);
+        assert.deepEqual(await state(), Array(3).fill(base.color));
+        assert.equal(await run(() => !!document.querySelector('.shift-palette-background-preview')), false);
+    });
+
     await t.test('touch folds the swatches, previews while dragging and commits only on release', async () => {
         await resize(390, 844);
         await reset([{ ...base, x: 52, y: 65, outline: true, outerOutlineWidth: 10, innerOutline: false }]);
@@ -18073,6 +18311,17 @@ test('photo direct color: select the painted part, show a tip and apply one undo
             assert.equal(await listOpen(), false);
             assert.equal((await marks())[0].outerOutlineColor, blue);
             assert.deepEqual(await history(), [2, 0]);
+            await tap(pin);
+            await touch('touchStart', end); await touch('touchEnd'); await settle();
+            assert.equal(await review(), 'この色を反映');
+            await tap('.photo-direct-compact');
+            await tap(favorite('#16a34a'));
+            assert.deepEqual(await inks(rect), ['#16a34a']);
+            assert.equal((await marks())[0].color, blue);
+            await screenshot('pool-touch');
+            await tap(apply);
+            assert.equal((await marks())[0].color, '#16a34a');
+            assert.deepEqual(await history(), [3, 0]);
             await tap('.photo-direct-compact');
             await tap('.shift-photo-compare-picker-close');
             assert.equal(await active(), false);
