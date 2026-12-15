@@ -1310,6 +1310,9 @@ class MaintenanceApp {
         } else if (viewName === 'analysis') {
             this.costDrillDownCategory = null;
             this.costFilter = 'all';
+            this.partQuickState = 'all';
+            const finder = document.getElementById('parts-find');
+            if (finder) finder.value = '';
         }
         else if (viewName === 'worktime') {
             this.workTimeDrillDownCategory = null;
@@ -1454,7 +1457,7 @@ class MaintenanceApp {
         Object.assign(map, {
             machines: [{ src: 'assets/view-guide-machines.svg', title: 'メンテ・周期設定の使い方' }],
             guides: [{ src: 'assets/view-guide-guides.svg', title: '手順書の使い方' }],
-            analysis: [{ src: 'assets/view-guide-analysis.svg', title: '部品管理の見方' }],
+            analysis: [{ src: 'assets/view-guide-analysis.svg', title: '部品管理の見方', alt: '在庫一覧・棚卸で棚の数を確認。発注リストは注文の記録、入荷予定表は届いた数の登録、新規部品登録は新しい部品の追加に使います。' }],
             worktime: [{ src: 'assets/view-guide-worktime.svg', title: '作業時間集計の見方' }],
             ranking: [{ src: 'assets/view-guide-ranking.svg', title: '異常頻度ランクの見方' }],
             workers: [{ src: 'assets/view-guide-workers.svg', title: 'スキルマップの見方' }]
@@ -1467,6 +1470,7 @@ class MaintenanceApp {
         if (!images.length) return;
         const safeIndex = Math.max(0, Math.min(images.length - 1, Number(index) || 0));
         document.getElementById('view-guide-viewer')?.remove();
+        const parts = viewName === 'analysis';
         document.body.insertAdjacentHTML('beforeend', `
             <div id="view-guide-viewer" class="shift-guide-viewer" data-action="close-view-guide-if-backdrop">
                 <div class="shift-guide-viewer-card">
@@ -1477,9 +1481,22 @@ class MaintenanceApp {
                         </div>
                         <button type="button" data-action="close-view-guide" aria-label="閉じる"><i class="fa-solid fa-xmark"></i></button>
                     </div>
-                    <div class="shift-guide-viewer-stage">
-                        <img src="${this.escapeHtml(images[safeIndex].src)}" alt="${this.escapeHtml(images[safeIndex].title)}">
+                    <div class="shift-guide-viewer-stage${parts ? ' pi-help-stage' : ''}">
+                        <img src="${this.escapeHtml(images[safeIndex].src)}" alt="${this.escapeHtml(images[safeIndex].alt || images[safeIndex].title)}">
+                        ${parts ? `<dl class="pi-help-list">
+                            <dt>部品を探す</dt>
+                            <dd>部品名・型番・棚番で検索します。日々の増減は「入出庫を記録」を押します。</dd>
+                            <dt>在庫一覧・棚卸</dt>
+                            <dd>棚を数えたら「棚卸」で実際の数を入力します。空欄は変更なし、0 は在庫なしです。</dd>
+                            <dt>発注リスト</dt>
+                            <dd>不足分を調べ、仕入先に注文してから「発注を記録」を押します。</dd>
+                            <dt>入荷予定表</dt>
+                            <dd>届いた注文を選び、「入荷処理」で今回届いた数だけ在庫に加えます。</dd>
+                            <dt>新規部品登録</dt>
+                            <dd>部品名と型番を入力します。一覧表からまとめて登録するときは「Excel取込」を使います。</dd>
+                        </dl>` : ''}
                     </div>
+                    ${parts ? '<a class="pi-help-detail" target="_blank" rel="noopener noreferrer" href="docs/parts-inventory.html">詳しい操作ガイドを開く <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i></a>' : ''}
                 </div>
             </div>
         `);
@@ -1565,7 +1582,9 @@ class MaintenanceApp {
         }
 
         if (viewName === 'analysis') {
-            items.push({ icon: 'fa-filter', text: '期間とラインを絞ると、部品消費の傾向が読みやすくなります。' });
+            items.push({ icon: 'fa-boxes-stacked', text: '部品名や棚番で探して「入出庫を記録」を押すと、在庫を増減できます。' });
+            items.push({ icon: 'fa-truck', text: '注文したら「発注を記録」、届いたら「入荷予定表」で届いた数を記録します。' });
+            items.push({ icon: 'fa-filter', text: '「要発注」は不足する部品、「入荷待ち」はまだ届いていない注文がある部品です。' });
             items.push({ icon: 'fa-yen-sign', text: '価格未設定の部品はコスト予測に反映されないので、部品カードから設定できます。' });
             return items;
         }

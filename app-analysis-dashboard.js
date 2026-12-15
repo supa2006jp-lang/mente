@@ -38,11 +38,14 @@
                 return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
             };
             const secondaryWeight = gradient.enabled ? gradient.strength / 200 : 0;
-            const luminance = relativeLuminance(safeColor) * (1 - secondaryWeight) + relativeLuminance(gradient.color) * secondaryWeight;
+            const startTone = relativeLuminance(safeColor);
+            const endTone = relativeLuminance(gradient.color);
+            const luminance = startTone * (1 - secondaryWeight) + endTone * secondaryWeight;
             const useLightText = luminance < 0.24;
             container.classList.toggle('part-management-card-custom', safeColor !== '#ffffff' || gradient.enabled);
             container.classList.toggle('part-management-card-gradient-active', gradient.enabled);
             container.classList.toggle('part-management-card-dark', useLightText);
+            container.classList.toggle('pi-contrast-gradient', gradient.enabled && (startTone < .24) !== (endTone < .24));
             container.dataset.cardTextTone = useLightText ? 'light' : 'dark';
         }
         const colorInput = document.getElementById('part-management-card-color');
@@ -174,6 +177,73 @@
         }).join('<br>');
     }
 
+    findPartCards(value) {
+        // Only share a query with the header in its explicit "this view" mode.
+        // A lookup on the parts page must not change the all-workspace search.
+        if (document.getElementById('search-scope')?.value === 'view') {
+            const input = document.getElementById('global-search');
+            input.value = value;
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+        } else {
+            this.renderAnalysis(value);
+        }
+    }
+
+    filterPartCards(state) {
+        this.partQuickState = state;
+        this.renderAnalysis();
+        this.refreshSearchConditionSummary?.();
+    }
+
+    clearPartsFinder() {
+        this.partQuickState = 'all';
+        const input = document.getElementById('parts-find');
+        input.value = '';
+        this.findPartCards('');
+        input.focus();
+    }
+
+    partCardQuery(searchQuery) {
+        const view = document.getElementById('search-scope')?.value === 'view';
+        const shared = document.getElementById('global-search')?.value || '';
+        const input = document.getElementById('parts-find');
+        if (!input) return searchQuery ?? (view ? shared : '');
+        const department = store.data.currentDepartmentId;
+        if (this._partSearchDepartment !== department) {
+            this._partSearchDepartment = department;
+            this.partQuickState = 'all';
+            input.value = '';
+        }
+        if (view) {
+            if (input.value !== shared) input.value = shared;
+        } else if (input.dataset.scope === 'view') input.value = '';
+        input.dataset.scope = view ? 'view' : 'all';
+        return searchQuery ?? input.value;
+    }
+
+    filterPartsByState(matches, openOrders, retired) {
+        const counts = { all: matches.length, need: 0, pending: 0 };
+        const state = ['need', 'pending'].includes(this.partQuickState) ? this.partQuickState : 'all';
+        // These are temporary groups from getPartsWithUsage, not stored master records.
+        const parts = matches.filter(part => {
+            part.pending = part.master ? openOrders(part.master) : [];
+            part.required = part.master ? store.partOrderForecast(part.master, part.pending, retired)?.required || 0 : 0;
+            if (part.required) counts.need++;
+            if (part.pending.length) counts.pending++;
+            return state === 'all' || (state === 'need' ? part.required > 0 : part.pending.length > 0);
+        });
+        const finder = document.getElementById('parts-finder');
+        if (finder) {
+            for (const button of finder.querySelectorAll('[data-parts-state]')) {
+                const key = button.dataset.partsState;
+                button.setAttribute('aria-pressed', String(state === key));
+                button.querySelector('b').textContent = counts[key].toLocaleString('ja-JP');
+            }
+            document.getElementById('parts-find-clear').hidden = !document.getElementById('parts-find').value && state === 'all';
+        }
+        return parts;
+    }
+
     renderAnalysis(searchQuery) {
         const container = document.getElementById('analysis-container');
         if (!container) return;
@@ -183,11 +253,11 @@
         this.applyPartManagementCardColor();
         this.syncLaborRateInputs?.(this.laborRate);
 
-        const qInput = document.getElementById('global-search');
-        const query = searchQuery ?? (document.getElementById('search-scope')?.value === 'view' ? qInput?.value : '') ?? '';
+        const query = this.partCardQuery(searchQuery);
         const searchTerms = MaintenanceStore.normalizePartText(query).split(/\s+/).filter(Boolean);
         const count = document.getElementById('analysis-part-search-count');
-        count.hidden = !searchTerms.length || this.analysisMode === 'machines';
+        const state = this.partQuickState || 'all';
+        count.hidden = (!searchTerms.length && state === 'all') || this.analysisMode === 'machines';
 
         const pFilter = document.getElementById('analysis-filter-period');
         const period = pFilter?.value || 'this_month';
@@ -218,12 +288,25 @@
         const activeParts = this.getPartsWithUsage(history, null, partIndex).filter(part => !retired(part.name, part.model));
         const openOrders = store.getOpenPartOrderIndex();
         const contactsById = this.getPartSupplierIndex();
-        const parts = searchTerms.length ? activeParts.filter(part => MaintenanceStore.matchPartSearchFields(
+        const matches = searchTerms.length ? activeParts.filter(part => MaintenanceStore.matchPartSearchFields(
             part, searchTerms, contactsById.link(part.master).search)) : activeParts;
-        count.textContent = searchTerms.length ? `検索結果 ${parts.length}件 / 全${activeParts.length}件` : '';
+        const parts = this.filterPartsByState(matches, openOrders, retired);
+        count.textContent = count.hidden ? '' : `検索結果 ${parts.length}件 / 全${activeParts.length}件`;
         if (!parts.length) {
-            container.innerHTML = searchTerms.length ? '<p>条件に一致する部品はありません。</p>'
-                : '<div style="padding:40px; color:var(--text-light)">表示する部品はありません</div>';
+            const empty = document.createElement('div');
+            empty.className = 'pi-list-empty';
+            if (searchTerms.length || state !== 'all') {
+                const message = searchTerms.length ? '条件に一致する部品はありません。'
+                    : state === 'need' ? '発注が必要な部品はありません。' : '入荷待ちの部品はありません。';
+                empty.innerHTML = '<strong>' + message + '</strong><button type="button" class="secondary-btn" onclick="app.clearPartsFinder()">絞り込みを解除</button>';
+            } else {
+                empty.innerHTML = `<i class="fa-solid fa-box-open" aria-hidden="true"></i>
+                    <strong>まだ表示する部品がありません</strong>
+                    <p>まずは部品名と型番を登録しましょう。手元に一覧表があれば、Excelからまとめて登録できます。</p>
+                    <div><button type="button" class="primary-btn" onclick="app.openPartMasterModal('', '')">部品を登録する</button>
+                    <button type="button" class="secondary-btn" onclick="app.openPartsCatalogImport()">Excelから取り込む</button></div>`;
+            }
+            container.append(empty);
             return;
         }
 
@@ -279,83 +362,65 @@
             const stock = MaintenanceStore.partStockBalance(master);
             const usedStock = MaintenanceStore.partStockBalance(master, 'used');
             const minStock = MaintenanceStore.inventoryNumber(master?.minStock ?? 0, true);
-            const isLowStock = store.isPartLowStock(master, retired);
-            const stockWarning = isLowStock || stock == null || stock < 0;
             const reorderReplacement = store.partReorderReplacement(master, retired);
-            const incoming = master ? openOrders(master) : [];
-            const needsMore = incoming.length && store.partOrderForecast(master, incoming, retired)?.required;
+            const incoming = part.pending;
+            const needsMore = incoming.length && part.required;
 
+            const tone = !master ? 'unregistered' : stock == null || stock < 0 ? 'check'
+                : part.required ? 'need' : incoming.length ? 'pending' : 'normal';
+            const badge = { check: '在庫を確認', need: needsMore ? '追加発注が必要' : '要発注',
+                pending: '入荷待ち', unregistered: '履歴のみ' }[tone];
+            const escapedName = this.escapeHtml(part.name);
+            const escapedModel = this.escapeHtml(part.model);
+            const numberWithUnit = value => value === null ? '要確認'
+                : numberFormat.format(value) + ' <span>' + this.escapeHtml(displayUnit) + '</span>';
+            card.dataset.stockState = tone;
             card.innerHTML = `
-                <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:12px; gap:12px;">
-                    <div class="img-box" style="width:50px; height:50px; border-radius:10px; position:relative;">
-                        ${master?.photo ? `<img loading="lazy" decoding="async" src="${this.escapeHtml(master.photo)}" alt="">` : `<button type="button" class="machine-photo-placeholder part" data-photo-name="${this.escapeHtml(part.name)}" data-photo-model="${this.escapeHtml(part.model)}" data-photo-unit="${this.escapeHtml(displayUnit)}" onclick="app.openPartPhotoChoice(this.dataset.photoName, this.dataset.photoModel, event, this.dataset.photoUnit)" title="画像を選択"><i class="fa-solid fa-gear"></i></button>`}
-                        ${stockWarning ? '<span class="pi-stock-flag">' + (stock == null || stock < 0 ? '要確認' : '在庫少') + '</span>' : ''}
+                <div class="pi-part-top">
+                    <div class="img-box">
+                        ${master?.photo ? `<img loading="lazy" decoding="async" src="${this.escapeHtml(master.photo)}" alt="">` : `<button type="button" class="machine-photo-placeholder part" data-photo-name="${escapedName}" data-photo-model="${escapedModel}" data-photo-unit="${this.escapeHtml(displayUnit)}" onclick="app.openPartPhotoChoice(this.dataset.photoName, this.dataset.photoModel, event, this.dataset.photoUnit)" title="画像を選択" aria-label="${escapedName}の写真を追加"><i class="fa-solid fa-camera" aria-hidden="true"></i></button>`}
                     </div>
-                    <div style="flex:1; overflow:hidden;">
-                        <h4 style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis; margin-bottom:4px;" title="${this.escapeHtml(part.name)}">${this.highlightText(this.escapeHtml(part.name), query)}</h4>
-                        <div style="font-size:0.9rem; font-weight:900; color:var(--primary);">${priceDisplay}</div>
+                    <div class="pi-part-identity">
+                        <h4 title="${escapedName}">${this.highlightText(escapedName, query)}</h4>
+                        <p>${this.highlightText(escapedModel, query) || '型番なし'}</p>
                     </div>
-                    <button class="icon-btn" data-part-name="${this.escapeHtml(part.name)}" data-part-model="${this.escapeHtml(part.model)}" onclick="app.openPartMasterModal(this.dataset.partName, this.dataset.partModel)" title="マスター情報を編集" style="flex-shrink:0;">
-                        <i class="fa-solid fa-pen-to-square"></i>
-                    </button>
-                    <button class="icon-btn" data-part-name="${this.escapeHtml(part.name)}" data-part-model="${this.escapeHtml(part.model)}" onclick="app.archivePart(this.dataset.partName, this.dataset.partModel)" title="アーカイブへ送る" style="flex-shrink:0; color:var(--text-light);">
-                        <i class="fa-solid fa-box-archive"></i>
-                    </button>
+                    <button class="pi-card-edit" type="button" data-part-name="${escapedName}" data-part-model="${escapedModel}" onclick="app.openPartMasterModal(this.dataset.partName, this.dataset.partModel)" title="マスター情報を編集" aria-label="${escapedName} ${escapedModel} の${master ? '部品情報を編集' : '部品を登録'}"><i class="fa-solid fa-pen-to-square" aria-hidden="true"></i> ${master ? '編集' : '登録'}</button>
                 </div>
-                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
-                    <p style="font-size:0.75rem; color:var(--text-light); font-weight:700; margin:0;">${this.highlightText(this.escapeHtml(part.model), query)}</p>
-                    ${master?.replacedBy ? `<small>代替品　${this.escapeHtml(master.replacedBy.name)} [${this.escapeHtml(master.replacedBy.model)}]</small>` : ''}
-                    ${shelf ? `<div style="font-size:0.65rem; background:#f1f5f9; color:#475569; padding:2px 8px; border-radius:4px; font-weight:900; border:1px solid #e2e8f0;"><i class="fa-solid fa-location-dot" style="margin-right:4px;"></i>${this.escapeHtml(shelf)}</div>` : ''}
+                <div class="pi-card-locator">
+                    <span><i class="fa-solid fa-location-dot" aria-hidden="true"></i> ${shelf ? '棚番 ' + this.escapeHtml(shelf) : '棚番未設定'}</span>
+                    ${badge ? `<b>${badge}</b>` : ''}
                 </div>
-                ${master?.manufacturer || master?.useLocation ? `<dl class="part-contact-details part-catalog-card">
-                    ${master.manufacturer ? `<dt>メーカー</dt><dd>${this.escapeHtml(master.manufacturer)}</dd>` : ''}
-                    ${master.useLocation ? `<dt>使用箇所</dt><dd>${this.escapeHtml(master.useLocation)}</dd>` : ''}
-                </dl>` : ''}
+                ${master ? `<div class="pi-card-stock">
+                    <div>
+                        <div>${stock === null ? '未使用の在庫数を確認' : stock < 0 ? '未使用・マイナス在庫' : '未使用の現在庫状況'}</div>
+                        <strong>${numberWithUnit(stock)}</strong>
+                    </div>
+                    <div><div>中古在庫</div><strong>${numberWithUnit(usedStock)}</strong></div>
+                    ${reorderReplacement ? '<small>発注の目安は新型番で管理</small>'
+                        : minStock > 0 ? `<small><span>発注の目安 ${numberWithUnit(minStock)}以下</span> <span>補充目標 ${numberWithUnit(MaintenanceStore.partReorderTarget(master))}</span></small>` : ''}
+                </div>` : '<p class="pi-part-history-only">使用履歴から表示しています。部品を登録すると在庫を管理できます。</p>'}
+                ${master?.replacedBy ? `<small>代替品　${this.escapeHtml(master.replacedBy.name)} [${this.escapeHtml(master.replacedBy.model)}]</small>` : ''}
+                <div class="pi-part-operations"></div>
+                <dl class="pi-part-info">
+                    <dt>仕入先</dt><dd>${this.escapeHtml(supplier)}</dd>
+                    <dt>単価</dt><dd>${priceDisplay}</dd>
+                    ${master?.manufacturer ? `<dt>メーカー</dt><dd>${this.escapeHtml(master.manufacturer)}</dd>` : ''}
+                    ${master?.useLocation ? `<dt>使用箇所</dt><dd>${this.escapeHtml(master.useLocation)}</dd>` : ''}
+                </dl>
                 ${aliasChips}
-                
-                <div style="margin-bottom:12px; padding:10px; background:${stockWarning ? '#fee2e2' : '#f0fdf4'}; border-radius:8px; border:1px solid ${stockWarning ? '#fecaca' : '#dcfce7'};">
-                    <div style="display:flex; justify-content:space-between; align-items:flex-end;">
-                        <div style="font-size:0.65rem; color:${stockWarning ? 'var(--danger)' : '#166534'}; font-weight:800;">${stock === null ? '未使用の在庫数を確認' : stock < 0 ? '未使用・マイナス在庫' : '未使用の現在庫状況'}</div>
-                        <div style="font-size:1.3rem; font-weight:950; color:${stockWarning ? 'var(--danger)' : '#166534'}; line-height:1;">
-                            ${stock == null ? '—' : numberFormat.format(stock)} <span style="font-size:0.7rem; font-weight:700;">${this.escapeHtml(displayUnit)}</span>
-                        </div>
-                    </div>
-                    <div class="pi-card-used">
-                        <span>中古在庫</span>
-                        <strong>${usedStock == null ? '要確認' : numberFormat.format(usedStock)} <span>${this.escapeHtml(displayUnit)}</span></strong>
-                    </div>
-                    ${reorderReplacement ? '<small>発注アラートは新型番で管理</small>' : minStock > 0 ? `
-                        <div style="font-size:0.65rem; color:var(--text-light); margin-top:4px; display:flex; justify-content:space-between;">
-                            <span>アラート閾値: ${this.escapeHtml(String(minStock))} ／ 補充目標 ${MaintenanceStore.partReorderTarget(master)}</span>
-                            <span>${stock == null ? '<b>在庫要確認</b>' : needsMore ? '<b>追加発注が必要</b>' : incoming.length ? '<b>入荷待ち</b>' : isLowStock ? '<b>⚠️ 要発注</b>' : '適正'}</span>
-                        </div>
-                    ` : ''}
+                ${master?.remarks ? `<p class="pi-part-remarks">${this.escapeHtml(master.remarks)}</p>` : ''}
+                <div class="pi-part-metrics">
+                    <div><div>合計使用数 / 消費ペース</div><div>${totalUsed}</div><div>( ${paceDisplay} )</div></div>
+                    <div><div>年間推定消費量</div><div>${yearlyEst}</div></div>
+                    <div><div>年間推定コスト</div><div>${yearlyCost}</div></div>
                 </div>
-
-                <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
-                    <div>
-                        <div style="font-size:0.65rem; color:var(--text-light)">合計使用数 / 消費ペース</div>
-                        <div style="font-weight:900; font-size:1.1rem">${totalUsed}</div>
-                        <div style="font-size:0.7rem; color:var(--primary); font-weight:800; margin-top:2px;">( ${paceDisplay} )</div>
-                    </div>
-                    <div>
-                        <div style="font-size:0.65rem; color:var(--text-light)">仕入先</div>
-                        <div style="font-weight:700; font-size:0.85rem; color:var(--text-main); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${this.escapeHtml(supplier)}</div>
-                    </div>
-                    <div style="grid-column: span 1; border-top:1px solid var(--border); padding-top:12px;">
-                        <div style="font-size:0.65rem; color:var(--text-light)">年間推定消費量</div>
-                        <div style="font-weight:900; font-size:1.1rem; color:var(--primary)">${yearlyEst}</div>
-                    </div>
-                    <div style="grid-column: span 1; border-top:1px solid var(--border); padding-top:12px;">
-                        <div style="font-size:0.65rem; color:var(--text-light)">年間推定コスト</div>
-                        <div style="font-weight:900; font-size:1.1rem; color:var(--danger)">${yearlyCost}</div>
-                    </div>
+                <div class="pi-card-bottom">
+                    <button type="button" class="pi-archive" data-part-name="${escapedName}" data-part-model="${escapedModel}" onclick="app.archivePart(this.dataset.partName, this.dataset.partModel)" title="アーカイブへ送る" aria-label="${escapedName} ${escapedModel} を一覧から外す（アーカイブ）"><i class="fa-solid fa-box-archive" aria-hidden="true"></i> 一覧から外す</button>
                 </div>
-                ${master?.remarks ? `<div style="margin-top:12px; font-size:0.7rem; color:var(--text-light); background:var(--background); padding:6px; border-radius:4px;">${this.escapeHtml(master.remarks)}</div>` : ''}
             `;
             const link = contactsById.link(master);
-            if (link.contact || link.mismatch) this.appendPartSupplierDetails(card, link);
-            if (master) this.appendPartOrderAction(card, master, incoming);
+            if (link.contact || link.mismatch) this.appendPartSupplierDetails(card.querySelector('.pi-card-bottom'), link);
+            if (master) this.appendPartOrderAction(card.querySelector('.pi-part-operations'), master, incoming);
             container.appendChild(card);
         });
     }

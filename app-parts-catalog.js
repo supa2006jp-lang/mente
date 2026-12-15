@@ -1211,6 +1211,14 @@
                 filters.className = 'supplier-filters';
                 filters.setAttribute('role', 'group');
                 filters.setAttribute('aria-label', '連絡先の絞り込み');
+                const quickScopes = new Set(['all', 'current', 'reorder', 'pending']);
+                const moreFilters = node('details', left);
+                moreFilters.className = 'supplier-more-filters';
+                const moreLabel = node('summary', moreFilters);
+                const more = node('div', moreFilters);
+                more.className = 'supplier-filters';
+                more.setAttribute('role', 'group');
+                more.setAttribute('aria-label', '納期・担当者などの条件');
                 const replenishment = this.getPartReplenishment(directory);
                 let scopeDay = MaintenanceStore.toLocalDateString();
                 let scopes = supplierScopes(ordersOf, partsOf, directory, replenishment, scopeDay);
@@ -1451,11 +1459,14 @@
                     }
                     query = search.value;
                     const matches = contacts.filter(row => partsOf.matches(row, query));
-                    for (const tab of filters.children) {
+                    for (const tab of [...filters.children, ...more.children]) {
                         const [label, check] = scopes[tab.dataset.scope];
                         tab.textContent = label + ' ' + matches.filter(row => check(row, query)).length;
                         tab.setAttribute('aria-pressed', String(tab.dataset.scope === scope));
                     }
+                    moreLabel.textContent = quickScopes.has(scope)
+                        ? 'さらに絞り込む（納期・担当者など）'
+                        : '絞り込み中　' + scopes[scope][0];
                     select.replaceChildren();
                     sorted = fillSupplierSelect(select, matches.filter(row => scopes[scope][1](row, query)));
                     if (id != null && sorted.some(row => String(row.id) === String(id))) select.value = String(id);
@@ -1464,8 +1475,9 @@
                     count.textContent = query.trim() || scope !== 'all' ? `検索結果 ${sorted.length}件 / 全${contacts.length}件` : `登録済みの連絡先　${contacts.length}件`;
                     select.onchange();
                 };
+                moreFilters.open = !quickScopes.has(scope);
                 for (const key of Object.keys(scopes)) {
-                    const tab = action(filters, '', () => {
+                    const tab = action(quickScopes.has(key) ? filters : more, '', () => {
                         scope = key;
                         orderState = { tab: initialTab(),
                             id: selected?.id, query: orderState.query };
@@ -1852,9 +1864,19 @@
         if (!view) return;
         const { dialog, close } = view, departmentId = store.data.currentDepartmentId;
         const department = store.data.departments.find(d => String(d.id) === String(departmentId));
-        node('p', dialog, `取り込み先　${department?.name || departmentId}`);
-        node('p', dialog, '同じ品名・型番の部品は、現在の登録内容とExcelを比較して更新できます。空欄は上書きしません。');
+        node('p', dialog, `取り込み先　${department?.name || departmentId}`).className = 'po-catalog-destination';
+        const steps = node('ol', dialog);
+        steps.className = 'po-import-steps';
+        steps.setAttribute('aria-label', 'Excel取込の手順');
+        for (const label of ['ファイル選択', '内容を確認', '取り込む']) node('li', steps, label);
+        const showStep = step => Array.from(steps.children).forEach((item, index) => {
+            if (index === step) item.setAttribute('aria-current', 'step');
+            else item.removeAttribute('aria-current');
+        });
+        showStep(0);
+        node('p', dialog, 'ファイルを選ぶと、保存前に内容を確認できます。同じ部品名・型番の行は現在の登録内容と比較し、空欄は上書きしません。').className = 'po-catalog-explain';
         const label = node('label', dialog, '部品表・業者一覧（.xlsx）');
+        label.className = 'po-catalog-source';
         const input = node('input', label);
         input.type = 'file'; input.accept = '.xlsx'; input.id = 'part-catalog-file';
         const status = node('p', dialog); status.setAttribute('role', 'status');
@@ -1946,10 +1968,13 @@
             sheetBox.replaceChildren();
             duplicateBox.replaceChildren();
             reviewBox.replaceChildren();
+            steps.lastElementChild.textContent = '取り込む';
+            showStep(0);
             if (!file) return;
             try {
                 const data = await this.readPartsCatalog(file, { previewSheets: true });
                 if (input.files[0] !== file || !dialog.open) return;
+                showStep(1);
                 if (data.sheets) { showSheets(data.sheets); return; }
                 prepared = data;
                 showDuplicateRows(duplicateBox, data.duplicates, preview);
@@ -1959,18 +1984,22 @@
         apply.onclick = async () => {
             if (!prepared || !review || saving) return;
             saving = true; apply.disabled = input.disabled = close.disabled = sheetBox.inert = duplicateBox.inert = reviewBox.inert = true;
+            showStep(2);
             try {
                 const result = await this.importPartsCatalog(prepared, departmentId, review);
                 const contacts = result.contacts;
                 status.textContent = `保存しました。部品は新規 ${result.added}件、更新 ${result.updated}件、変更なし ${result.unchanged}件。業者連絡先は新規 ${contacts.added}件、更新 ${contacts.updated}件、変更なし ${contacts.unchanged}件、取り込まない ${contacts.skipped}件。`
                     + (result.skipped ? ` アーカイブ・削除済みの部品 ${result.skipped}件は対象外です。` : '');
                 if (result.transferred) status.textContent += ' 部品' + result.transferred + '件の担当者を変更しました。';
+                steps.lastElementChild.textContent = '取込完了';
+                input.value = '';
                 prepared = null;
                 sheetBox.replaceChildren();
                 duplicateBox.replaceChildren();
                 reviewBox.replaceChildren();
                 this.updateDataLists(); this.renderAnalysis();
             } catch (error) {
+                showStep(1);
                 status.textContent = error.message;
                 if (String(store.data.currentDepartmentId) === String(departmentId) && error.code === 'CATALOG_REVIEW_STALE') {
                     preview();

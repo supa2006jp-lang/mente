@@ -131,6 +131,8 @@
         let direction = options.direction || suggestedDirection();
         const inbound = button(directions, '入庫', () => { explicitDirection = true; direction = 'in'; preview(); });
         const outbound = button(directions, '出庫', () => { explicitDirection = true; direction = 'out'; preview(); });
+        el(inbound, 'small', '増やす');
+        el(outbound, 'small', '減らす');
         const grid = el(form, 'div', null, 'pi-stock-fields');
         const count = el(grid, 'div', null, 'pi-stepper');
         const step = delta => {
@@ -151,7 +153,8 @@
         const choices = orders.map((o, i) => [String(i), ['予定日 ' + (o.deliveryDate || '未定'),
             '未入荷 ' + amount(o.deliveryRemaining, o.unit), '発注者 ' + (o.orderedBy || '未指定'),
             this.partOrderNumber(o), o.supplier, o.date + '発注'].filter(Boolean).join('　')]);
-        const destination = select(orderBox, '入荷待ちの注文', 'order', [['', '入庫先を選択'], ...choices, ['manual', '発注とは別の入庫']]);
+        const destination = select(orderBox, '入荷待ちの注文', 'order', [['', '該当する注文を選択'], ...choices, ['manual', '発注とは別の入庫']]);
+        el(orderBox, 'small', '注文を選ぶと、届いた分だけ未入荷数も減ります。');
         const selected = () => row.stockCondition === 'unused' && direction === 'in' && orders[destination.value];
         const rest = button(orderBox, '残りすべて', () => {
             qty.value = String(selected().deliveryRemaining);
@@ -779,6 +782,8 @@
         if (restoredAt && !initial) view = 'count';
         const bar = el(body, 'div', null, 'pi-toolbar');
         const tablist = el(bar, 'div', null, 'pi-segment');
+        tablist.setAttribute('role', 'group');
+        tablist.setAttribute('aria-label', '作業を選択');
         const buttons = {};
         for (const [key, label] of Object.entries(tabs)) {
             buttons[key] = button(tablist, label, () => switchView(key));
@@ -1083,9 +1088,11 @@
             importButton.hidden = countTools.hidden = !counting;
             pause.hidden = !counting || !session;
             exportButton.textContent = counting ? '棚卸表出力' : 'Excel出力';
-            guide.hidden = !counting;
-            guide.textContent = conditions[stockCondition] + 'のみを数えます。実棚数は空欄なら変更なし、0なら在庫なしです。Enterで次の行へ進みます。Excelでは黄色い列に実棚数を入力します。'
-                + (session ? '一時保存で画面を閉じ、同じタブで再開できます。' : '');
+            guide.textContent = counting
+                ? conditions[stockCondition] + 'だけを数え、実棚数に入力します。空欄は変更なし、0 は在庫なしです。Enter で次の行へ進みます。Excel は黄色い列に入力します。'
+                    + (session ? '「一時保存」で閉じ、同じタブで再開できます。' : '')
+                : ledger ? '日付や部品名で絞り込み、在庫の増減とその理由を確認できます。'
+                    : '「入出庫」で増減を記録します。棚の実数に合わせるときは「棚卸」を選びます。';
             search.placeholder = ledger ? '部品名・注文番号・発注者・受取・仕入先・窓口・メモ'
                 : used ? '部品名・型番・棚番・業者名' : '部品名・型番・棚番・業者名・注文番号・発注者';
             const terms = S.normalizePartText(search.value).split(/\s+/).filter(Boolean);

@@ -2179,7 +2179,7 @@
                 }
                 if (event.key !== 'Tab') return;
                 const focusable = Array.from(container.querySelectorAll(
-                    'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+                    'a[href], details > summary, button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
                 )).filter(element => element.getClientRects().length > 0 && !element.closest('[hidden]'));
                 if (!focusable.length) {
                     event.preventDefault();
@@ -3459,169 +3459,191 @@
                 return physical + (transfers.length ? `　カード間移動（${transfers.join(' ／ ')}）` : '');
             }).join('　');
 
-        this.openModal('part-master', isNew ? '新規部品の登録' : '部品マスターの編集', () => {
+        this.openModal('part-master', storedMaster ? '部品情報を編集' : '新規部品の登録', () => {
             const content = document.getElementById('modal-content');
             content.innerHTML = `
                 <form id="part-master-form" data-registration="${storedMaster ? 'edit' : 'create'}" data-department-id="${this.escapeHtml(store.data.currentDepartmentId)}">
-                    ${isNew ? `
-                        <div style="display:grid; grid-template-columns: 1fr 1fr; gap:16px;">
-                            <div class="form-group">
-                                <label for="pm-name">部品名称 <span style="color:var(--danger)">*</span></label>
-                                <input type="text" id="pm-name" placeholder="例: ベアリング" pattern=".*\\S.*" required>
+                    <section class="pm-block" aria-label="基本情報">
+                        <h4>基本情報</h4>
+                        ${isNew ? `
+                            <div class="pm-fields pm-names">
+                                <div class="form-group">
+                                    <label for="pm-name">部品名 <span class="pm-required">必須</span></label>
+                                    <input type="text" id="pm-name" placeholder="例: ベアリング" pattern=".*\\S.*" required>
+                                </div>
+                                <div class="form-group">
+                                    <label for="pm-model">型番・規格 <span class="pm-required">必須</span></label>
+                                    <input type="text" id="pm-model" placeholder="例: 6204ZZ" pattern=".*\\S.*" required>
+                                </div>
                             </div>
-                            <div class="form-group">
-                                <label for="pm-model">型番・スペック <span style="color:var(--danger)">*</span></label>
-                                <input type="text" id="pm-model" placeholder="例: 6204ZZ" pattern=".*\\S.*" required>
+                        ` : `
+                            <input type="hidden" id="pm-name" value="${this.escapeHtml(canonName)}">
+                            <input type="hidden" id="pm-model" value="${this.escapeHtml(canonModel)}">
+                            <div class="pm-identity">
+                                <div>
+                                    <div style="font-size:0.75rem; color:var(--primary); font-weight:800;">現在の名称</div>
+                                    <div style="font-weight:900; font-size:1.1rem;">${this.escapeHtml(canonName)}</div>
+                                    <div style="font-weight:700; color:var(--text-light);">${this.escapeHtml(canonModel)}</div>
+                                </div>
+                                <button type="button" class="secondary-btn" style="padding:4px 10px; font-size:0.7rem;" onclick="app.openSubstituteModal('${this.escapeHtml(this.escapeJs(name))}', '${this.escapeHtml(this.escapeJs(model))}')">
+                                    <i class="fa-solid fa-shuffle"></i> 代替品設定
+                                </button>
+                                ${storedMaster ? '<div class="pm-transactions" role="group" aria-label="この部品の発注と入出庫"></div>' : ''}
                             </div>
-                        </div>
-                    ` : `
-                        <input type="hidden" id="pm-name" value="${this.escapeHtml(canonName)}">
-                        <input type="hidden" id="pm-model" value="${this.escapeHtml(canonModel)}">
-                        <div class="pm-identity">
-                            <div>
-                                <div style="font-size:0.75rem; color:var(--primary); font-weight:800;">現在の名称</div>
-                                <div style="font-weight:900; font-size:1.1rem;">${this.escapeHtml(canonName)}</div>
-                                <div style="font-weight:700; color:var(--text-light);">${this.escapeHtml(canonModel)}</div>
-                            </div>
-                            <button type="button" class="secondary-btn" style="padding:4px 10px; font-size:0.7rem;" onclick="app.openSubstituteModal('${this.escapeHtml(this.escapeJs(name))}', '${this.escapeHtml(this.escapeJs(model))}')">
-                                <i class="fa-solid fa-shuffle"></i> 代替品設定
-                            </button>
-                            ${storedMaster ? '<div class="pm-transactions" role="group" aria-label="この部品の発注と入出庫"></div>' : ''}
-                        </div>
-                    `}
+                        `}
 
-                    ${!storedMaster ? `<div id="pm-existing-part" hidden>
-                        <p role="status"></p><button type="button" class="secondary-btn">登録済みの部品を開く</button>
-                    </div>` : ''}
-                    <div style="display:grid; grid-template-columns: 1fr 1fr; gap:16px;">
-                        <div class="form-group">
-                            <label style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;" for="pm-price-raw">
-                                標準単価
-                                <span style="font-size:0.65rem; color:var(--text-light); font-weight:400;">「金額/重量(kg)」は、g管理では1gの単価、それ以外では管理単位1つ分の金額として計算します</span>
-                            </label>
-                            <input type="text" id="pm-price-raw" value="${this.escapeHtml(String(displayedPrice))}" aria-describedby="pm-price-hint" placeholder="例: 1,500 または 15,000/20" oninput="app.calcPartMasterPrice(this.value)" style="font-family:monospace;">
-                            <div id="pm-price-hint" style="font-size:0.7rem; color:var(--primary); font-weight:700; min-height:1.2em;"></div>
-                            <input type="hidden" id="pm-price" value="${master?.price || ''}">
-                        </div>
-                        <div style="display:grid; grid-template-columns: 1fr 1fr; gap:12px;">
+                        ${!storedMaster ? `<div id="pm-existing-part" hidden>
+                            <p role="status"></p><button type="button" class="secondary-btn">登録済みの部品を開く</button>
+                        </div>` : ''}
+                        <div class="pm-fields">
                             <div class="form-group">
-                                <label for="pm-supplier">主要仕入先</label>
-                                <input type="text" id="pm-supplier" value="${this.escapeHtml(master?.supplier || '')}" placeholder="例: 〇〇商事">
+                                 <label for="pm-unit">管理単位</label>
+                                 <select id="pm-unit" aria-describedby="pm-unit-hint" data-original-unit="${this.escapeHtml(storedMaster ? storedMaster.unit || '個' : '')}">
+                                     <option value="個" ${MaintenanceStore.partUnitFactor(master?.unit, '個') === 1 ? 'selected' : ''}>個 (pcs)</option>
+                                     <option value="g" ${MaintenanceStore.partUnitFactor(master?.unit, 'g') === 1 ? 'selected' : ''}>g (グラム)</option>
+                                     ${master?.unit && MaintenanceStore.partUnitFactor(master.unit, '個') === null && MaintenanceStore.partUnitFactor(master.unit, 'g') === null
+                                         ? `<option selected value="${this.escapeHtml(master.unit)}">${this.escapeHtml(master.unit)}</option>` : ''}
+                                 </select>
+                                 <small id="pm-unit-hint" role="status"></small>
                             </div>
                             <div class="form-group">
-                                <label for="pm-shelf">棚番 (任意)</label>
+                                <label for="pm-shelf">棚番（任意）</label>
                                 <input type="text" id="pm-shelf" value="${this.escapeHtml(master?.shelf || '')}" placeholder="例: A-1-2">
                             </div>
                         </div>
-                    </div>
-
-                    <div class="part-catalog-fields">
-                        <div class="form-group">
-                            <label for="pm-manufacturer">メーカー</label>
-                            <input type="text" id="pm-manufacturer" value="${this.escapeHtml(master?.manufacturer || '')}">
-                        </div>
-                        <div class="form-group">
-                            <label for="pm-use-location">使用箇所</label>
-                            <input type="text" id="pm-use-location" value="${this.escapeHtml(master?.useLocation || '')}">
-                        </div>
-                    </div>
-                    <div class="form-group">
-                        <label for="pm-supplier-filter">業者一覧を検索</label>
-                        <input type="search" id="pm-supplier-filter" placeholder="業者名・担当者・電話・メール" autocomplete="off">
-                        <label for="pm-supplier-contact">業者一覧から連絡先を挿入</label>
-                        <select id="pm-supplier-contact"><option value="">選択なし（仕入先名を直接入力）</option></select>
-                        <div id="pm-supplier-hint" aria-live="polite"></div>
-                        <div id="pm-contact-details"></div>
-                    </div>
-                    <div class="form-group">
-                        <label for="pm-remarks">備考・管理メモ</label>
-                        <textarea id="pm-remarks" rows="2" placeholder="図面番号や保管場所など">${this.escapeHtml(master?.remarks || '')}</textarea>
-                    </div>
-
-                    <div class="form-group">
-                        <label for="pm-seeds" style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
-                            別名・名寄せ
-                            <span style="font-size:0.65rem; color:var(--text-light); font-weight:400;">1行に1つ。例: ベルト x1 個 @1200 / ﾍﾞﾙﾄ / 旧型番</span>
-                        </label>
-                        <div class="part-alias-help">
-                            履歴やCSVで表記ゆれした部品名を、この正式な部品としてまとめる設定です。登録した別名はコスト集計・使用履歴・部品検索で同じ部品として扱われます。
-                        </div>
-                        <div id="pm-alias-chips" class="part-alias-chips">
-                            ${(master?.seeds || []).map(seed => {
-                                const label = `${seed.name || ''}${seed.model ? ` [${seed.model}]` : ''}`.trim();
-                                return label ? `<button type="button" onclick="app.removePartAliasLine('${this.escapeJs(label)}')" title="この別名を解除">${this.escapeHtml(label)} <i class="fa-solid fa-xmark"></i></button>` : '';
-                            }).join('') || '<span>登録済みの別名はありません</span>'}
-                        </div>
-                        <div id="pm-alias-candidates" class="part-alias-candidates">
-                            ${this.renderPartAliasCandidates(name, model)}
-                        </div>
-                        <textarea id="pm-seeds" rows="3" placeholder="この部品として扱いたい表記ゆれを入力" oninput="app.updatePartAliasPreview()">${(master?.seeds || []).map(seed => `${seed.name || ''}${seed.model ? ` [${seed.model}]` : ''}`).join('\n')}</textarea>
-                        <div id="pm-alias-preview" class="part-alias-preview"></div>
-                        <div id="pm-alias-stock-options"></div>
-                        <p id="pm-alias-stock-total" aria-live="polite" hidden></p>
-                    </div>
-
-                    <div style="display:grid; grid-template-columns: 1fr 1fr; gap:16px; margin-top:16px; padding:15px; background:#fff7ed; border:1.5px solid #fed7aa; border-radius:12px;">
-                        <div class="form-group" style="grid-column: span 2;">
-                             <label for="pm-unit" style="font-weight:800; color:#c2410c;">管理単位</label>
-                             <select id="pm-unit" aria-describedby="pm-unit-hint" data-original-unit="${this.escapeHtml(storedMaster ? storedMaster.unit || '個' : '')}" style="border-color:#fdba74;">
-                                 <option value="個" ${MaintenanceStore.partUnitFactor(master?.unit, '個') === 1 ? 'selected' : ''}>個 (pcs)</option>
-                                 <option value="g" ${MaintenanceStore.partUnitFactor(master?.unit, 'g') === 1 ? 'selected' : ''}>g (グラム)</option>
-                                 ${master?.unit && MaintenanceStore.partUnitFactor(master.unit, '個') === null && MaintenanceStore.partUnitFactor(master.unit, 'g') === null
-                                     ? `<option selected value="${this.escapeHtml(master.unit)}">${this.escapeHtml(master.unit)}</option>` : ''}
-                             </select>
-                             <small id="pm-unit-hint" role="status" style="color:var(--danger)"></small>
-                        </div>
-                        <div class="form-group">
-                            <label style="font-weight:800; color:#c2410c;" for="pm-stock"><i class="fa-solid fa-boxes-stacked"></i> 未使用在庫数</label>
-                            <input type="number" id="pm-stock" value="${displayedStock ?? ''}" data-original-stock="${displayedStock ?? ''}" ${displayedStock == null ? 'min="0"' : ''} step="1" required placeholder="在庫なしは0" style="border-color:#fdba74; font-size:1.1rem; font-weight:900;">
-                            ${displayedStock == null ? `<label class="pi-repair">
-                                <input type="checkbox" id="pm-stock-repair" required>
-                                <span>以前の在庫「${this.escapeHtml(String(master.stock).trim() || '空欄')}」を読み取れません。実数を確認し、入出庫に含めず帳簿を修正します。未入荷数は変わりません。</span>
-                            </label>` : ''}
-                        </div>
-                        <div class="form-group">
-                            <label style="font-weight:800; color:#0f766e;" for="pm-used-stock"><i class="fa-solid fa-recycle"></i> 中古在庫数</label>
-                            <input type="number" id="pm-used-stock" value="${displayedUsed ?? ''}" data-original-stock="${displayedUsed ?? ''}" step="1" required placeholder="在庫なしは0" style="border-color:#5ebaaa; font-size:1.1rem; font-weight:900;" aria-describedby="pm-used-hint">
-                            <small id="pm-used-hint" style="color:#115e59;">使用時の費用は0円です。発注判定には含めません。</small>
-                            ${displayedUsed == null ? `<label class="pi-repair">
-                                <input type="checkbox" id="pm-used-stock-repair" required>
-                                <span>中古在庫「${this.escapeHtml(String(master.usedStock).trim() || '空欄')}」を読み取れません。実数を確認し、入出庫に含めず帳簿を修正します。</span>
-                            </label>` : ''}
-                        </div>
-                        <div class="form-group">
-                            <label style="font-weight:800; color:#c2410c;" for="pm-min-stock"><i class="fa-solid fa-bell"></i> 発注アラート閾値</label>
-                            <input type="number" id="pm-min-stock" value="${displayedMinimum ?? ''}" step="0.001" required placeholder="0以下で無効" style="border-color:#fdba74;">
-                            <p style="font-size:0.65rem; color:#9a3412; margin-top:4px;">${store.partReorderReplacement(storedMaster) ? '発注アラートは新型番で管理しています。' : '未使用在庫がこの値以下になると発注アラートが出ます。'}</p>
-                        </div>
-                        <div class="form-group">
-                            <label for="pm-target-stock" style="font-weight:800; color:#c2410c;">補充目標（任意）</label>
-                            <input type="number" id="pm-target-stock" value="${this.escapeHtml(String(master?.targetStock ?? ''))}" step="1" min="1" max="9007199254740991" placeholder="自動" aria-describedby="pm-target-hint" style="border-color:#fdba74;">
-                            <small id="pm-target-hint" style="color:#9a3412;"></small>
-                        </div>
-                    </div>
-
-                    <div class="form-group" style="margin-top:20px; padding:15px; border:2px dashed var(--border); border-radius:12px; background:var(--background);">
-                        <label for="pm-photo" style="margin-bottom:12px; display:block;">部品の写真</label>
-                        <div style="display:flex; gap:20px; align-items:center;">
-                            <div id="pm-photo-preview" class="img-box" style="width:100px; height:100px; border-radius:10px;">
-                                ${master && master.photo ? `<img src="${master.photo}">` : '<i class="fa-solid fa-camera" style="font-size:1.8rem; color:#cbd5e1;"></i>'}
+                    </section>
+                    <section class="pm-block pm-on-hand" aria-label="現在の在庫">
+                        <h4>現在の在庫 <small>${storedMaster ? '在庫数を変えると、差分を本日の入出庫として記録します。' : '在庫がなければ 0 のまま登録できます。'}</small></h4>
+                        <div class="pm-fields">
+                            <div class="form-group">
+                                <label for="pm-stock"><i class="fa-solid fa-boxes-stacked"></i> 未使用在庫数</label>
+                                <input type="number" id="pm-stock" value="${displayedStock ?? ''}" data-original-stock="${displayedStock ?? ''}" ${displayedStock == null ? 'min="0"' : ''} step="1" required placeholder="在庫なしは0">
+                                ${displayedStock == null ? `<label class="pi-repair">
+                                    <input type="checkbox" id="pm-stock-repair" required>
+                                    <span>以前の在庫「${this.escapeHtml(String(master.stock).trim() || '空欄')}」を読み取れません。実数を確認し、入出庫に含めず帳簿を修正します。未入荷数は変わりません。</span>
+                                </label>` : ''}
                             </div>
-                            <div style="flex:1">
-                                <input type="file" id="pm-photo" accept="image/*" style="font-size:0.8rem; margin-bottom:8px;">
-                                <input type="hidden" id="pm-photo-base64" value="${master ? master.photo || '' : ''}">
-                                <div class="profile-photo-actions" style="display:flex; flex-wrap:wrap; gap:6px; margin-top:4px; margin-bottom:4px;">
-                                    <button type="button" class="secondary-btn f-rotate-btn" style="padding:2px 8px; font-size:0.7rem; display:${master && master.photo ? 'inline-block' : 'none'};" onclick="app.rotateSinglePhotoField('pm-photo-base64', 'pm-photo-preview')"><i class="fa-solid fa-rotate-right"></i> 向きを修正</button>
-                                    <button type="button" class="secondary-btn f-delete-photo-btn" style="padding:2px 8px; font-size:0.7rem; color:var(--danger); border-color:#fecaca; display:${master && master.photo ? 'inline-block' : 'none'};" onclick="app.clearSinglePhotoField('pm-photo-base64', 'pm-photo-preview', 'pm-photo')"><i class="fa-solid fa-trash"></i> 画像削除</button>
+                            <div class="form-group">
+                                <label for="pm-used-stock"><i class="fa-solid fa-recycle"></i> 中古在庫数</label>
+                                <input type="number" id="pm-used-stock" value="${displayedUsed ?? ''}" data-original-stock="${displayedUsed ?? ''}" step="1" required placeholder="在庫なしは0" aria-describedby="pm-used-hint">
+                                <small id="pm-used-hint">中古は使用時に0円で計算し、発注判定から除きます。</small>
+                                ${displayedUsed == null ? `<label class="pi-repair">
+                                    <input type="checkbox" id="pm-used-stock-repair" required>
+                                    <span>中古在庫「${this.escapeHtml(String(master.usedStock).trim() || '空欄')}」を読み取れません。実数を確認し、入出庫に含めず帳簿を修正します。</span>
+                                </label>` : ''}
+                            </div>
+                        </div>
+                    </section>
+                    <section class="pm-block pm-order-levels" aria-label="発注の目安">
+                        <h4>発注の目安 <small>在庫不足のお知らせが不要なときは下限数を 0 にします。</small></h4>
+                        <div class="pm-fields">
+                            <div class="form-group">
+                                <label for="pm-min-stock"><i class="fa-solid fa-bell"></i> 未使用在庫の下限数</label>
+                                <input type="number" id="pm-min-stock" value="${displayedMinimum ?? ''}" step="0.001" required placeholder="0以下で無効">
+                                <small>${store.partReorderReplacement(storedMaster) ? '発注アラートは新型番で管理しています。' : '未使用在庫がこの数以下になるとお知らせします。'}</small>
+                            </div>
+                            <div class="form-group">
+                                <label for="pm-target-stock">補充目標（任意）</label>
+                                <input type="number" id="pm-target-stock" value="${this.escapeHtml(String(master?.targetStock ?? ''))}" step="1" min="1" max="9007199254740991" placeholder="自動" aria-describedby="pm-target-hint">
+                                <small id="pm-target-hint"></small>
+                            </div>
+                        </div>
+                    </section>
+                    <h4 class="pm-more-label">必要に応じて入力</h4>
+                    <details class="pm-extra" id="pm-purchase" ${storedMaster ? 'open' : ''}>
+                        <summary>単価・仕入先・業者の連絡先</summary>
+                        <div class="pm-extra-body">
+                            <div class="pm-fields">
+                                <div class="form-group">
+                                    <label for="pm-price-raw">標準単価（円）</label>
+                                    <input type="text" id="pm-price-raw" value="${this.escapeHtml(String(displayedPrice))}" aria-describedby="pm-price-hint" placeholder="例: 1,500 または 15,000/20" oninput="app.calcPartMasterPrice(this.value)" style="font-family:monospace;">
+                                    <div id="pm-price-hint" style="font-size:0.7rem; color:var(--primary); font-weight:700; min-height:1.2em;"></div>
+                                    <small>金額/重量(kg) で入力すると、g 管理では 1 g あたりの単価に換算します。</small>
+                                    <input type="hidden" id="pm-price" value="${this.escapeHtml(String(master?.price || ''))}">
                                 </div>
-                                <div style="font-size:0.65rem; color:var(--text-light); line-height:1.4;">
-                                    ※現場での識別を容易にするために、現物の全体写真やラベル等のアップロードを推奨します。
+                                <div class="form-group">
+                                    <label for="pm-supplier">主要仕入先</label>
+                                    <input type="text" id="pm-supplier" value="${this.escapeHtml(master?.supplier || '')}" placeholder="例: 〇〇商事">
+                                </div>
+                            </div>
+                            <div class="form-group">
+                                <label for="pm-supplier-filter">業者一覧を検索</label>
+                                <input type="search" id="pm-supplier-filter" placeholder="業者名・担当者・電話・メール" autocomplete="off">
+                                <label for="pm-supplier-contact">業者一覧から連絡先を挿入</label>
+                                <select id="pm-supplier-contact"><option value="">選択なし（仕入先名を直接入力）</option></select>
+                                <div id="pm-supplier-hint" aria-live="polite"></div>
+                                <div id="pm-contact-details"></div>
+                            </div>
+                        </div>
+                    </details>
+                    <details class="pm-extra" id="pm-description">
+                        <summary>メーカー・使用箇所・備考</summary>
+                        <div class="pm-extra-body">
+                            <div class="part-catalog-fields pm-fields">
+                                <div class="form-group">
+                                    <label for="pm-manufacturer">メーカー</label>
+                                    <input type="text" id="pm-manufacturer" value="${this.escapeHtml(master?.manufacturer || '')}">
+                                </div>
+                                <div class="form-group">
+                                    <label for="pm-use-location">使用箇所</label>
+                                    <input type="text" id="pm-use-location" value="${this.escapeHtml(master?.useLocation || '')}">
+                                </div>
+                            </div>
+                            <div class="form-group">
+                                <label for="pm-remarks">備考・管理メモ</label>
+                                <textarea id="pm-remarks" rows="2" placeholder="図面番号や保管場所など">${this.escapeHtml(master?.remarks || '')}</textarea>
+                            </div>
+                        </div>
+                    </details>
+                    <details class="pm-extra" id="pm-image">
+                        <summary>部品の写真${master?.photo ? '（登録済み）' : ''}</summary>
+                        <div class="form-group pm-extra-body">
+                            <label for="pm-photo">写真を選択</label>
+                            <div class="pm-photo-tools">
+                                <div id="pm-photo-preview" class="img-box">
+                                    ${master?.photo ? `<img src="${this.escapeHtml(master.photo)}" alt="登録済みの写真">` : '<i class="fa-solid fa-camera" aria-hidden="true"></i>'}
+                                </div>
+                                <div>
+                                    <input type="file" id="pm-photo" accept="image/*">
+                                    <input type="hidden" id="pm-photo-base64" value="${this.escapeHtml(master?.photo || '')}">
+                                    <div class="profile-photo-actions">
+                                        <button type="button" class="secondary-btn f-rotate-btn" style="display:${master && master.photo ? 'inline-block' : 'none'};" onclick="app.rotateSinglePhotoField('pm-photo-base64', 'pm-photo-preview')"><i class="fa-solid fa-rotate-right"></i> 向きを修正</button>
+                                        <button type="button" class="secondary-btn f-delete-photo-btn" style="display:${master && master.photo ? 'inline-block' : 'none'};" onclick="app.clearSinglePhotoField('pm-photo-base64', 'pm-photo-preview', 'pm-photo')"><i class="fa-solid fa-trash"></i> 画像削除</button>
+                                    </div>
+                                    <small>部品の全体やラベルが写っていると、現物と照合しやすくなります。</small>
                                 </div>
                             </div>
                         </div>
-                    </div>
-
-                    <div style="display:grid; grid-template-columns: 1fr 2fr; gap:16px; margin-top:16px;">
+                    </details>
+                    <details class="pm-extra" id="pm-aliases">
+                        <summary>別名・旧型番をまとめる${master?.seeds?.length ? `（${master.seeds.length}件）` : ''}</summary>
+                        <div class="pm-extra-body">
+                            <div class="form-group">
+                                <label for="pm-seeds" style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                                    別名
+                                    <span style="font-size:0.65rem; color:var(--text-light); font-weight:400;">1行に1つ。例: ベルト x1 個 @1200 / ﾍﾞﾙﾄ / 旧型番</span>
+                                </label>
+                                <div class="part-alias-help">
+                                    履歴やCSVで表記ゆれした部品名を、この正式な部品としてまとめる設定です。登録した別名はコスト集計・使用履歴・部品検索で同じ部品として扱われます。
+                                </div>
+                                <div id="pm-alias-chips" class="part-alias-chips">
+                                    ${(master?.seeds || []).map(seed => {
+                                        const label = `${seed.name || ''}${seed.model ? ` [${seed.model}]` : ''}`.trim();
+                                        return label ? `<button type="button" onclick="app.removePartAliasLine('${this.escapeJs(label)}')" title="この別名を解除">${this.escapeHtml(label)} <i class="fa-solid fa-xmark"></i></button>` : '';
+                                    }).join('') || '<span>登録済みの別名はありません</span>'}
+                                </div>
+                                <div id="pm-alias-candidates" class="part-alias-candidates">
+                                    ${this.renderPartAliasCandidates(name, model)}
+                                </div>
+                                <textarea id="pm-seeds" rows="3" placeholder="この部品として扱いたい表記ゆれを入力" oninput="app.updatePartAliasPreview()">${this.escapeHtml((master?.seeds || []).map(seed => `${seed.name || ''}${seed.model ? ` [${seed.model}]` : ''}`).join('\n'))}</textarea>
+                                <div id="pm-alias-preview" class="part-alias-preview"></div>
+                                <div id="pm-alias-stock-options"></div>
+                                <p id="pm-alias-stock-total" aria-live="polite" hidden></p>
+                            </div>
+                        </div>
+                    </details>
+                    ${!isNew ? `
+                    <div class="pm-history">
                         <div>
                             <div style="font-size:0.85rem; font-weight:700; display:block; margin-bottom:8px;">年度別消費金額</div>
                             <div style="background:var(--background); border-radius:8px; padding:12px; max-height:220px; overflow-y:auto;">
@@ -3669,7 +3691,6 @@
                             </div>
                         </div>
                     </div>
-                    ${!isNew ? `
                         <section class="part-stock-ledger">
                             <header>
                                 <div><i class="fa-solid fa-arrow-right-arrow-left"></i><span>入出庫履歴</span><b>${stockMovements.length}件</b></div>
@@ -3734,6 +3755,11 @@
                 more?.addEventListener('click', appendMovements);
                 appendMovements();
             }
+            document.getElementById('modal-save-btn').textContent = storedMaster ? '変更を保存' : '部品を登録';
+            content.querySelector('#part-master-form').addEventListener('invalid', event => {
+                const section = event.target.closest('details');
+                if (section) section.open = true;
+            }, true);
             this.setupPartSupplierSelect(master);
             const stockInput = document.getElementById('pm-stock');
             if (displayedStock != null) this.setupPartStockReceipt(storedMaster, stockInput);
@@ -3742,9 +3768,10 @@
                 const automatic = MaintenanceStore.partReorderTarget({ minStock: minimum.value });
                 target.placeholder = automatic ? '自動（' + automatic + '）' : '未設定';
                 target.setCustomValidity(target.value && target.valueAsNumber <= Number(minimum.value)
-                    ? '発注アラート閾値を超える数量を指定してください。' : '');
-                document.getElementById('pm-target-hint').textContent = '入荷待ちを差し引いて発注数を提案します。'
-                    + (automatic ? '空欄なら在庫が' + automatic + 'になるまで補充します。' : '閾値が0以下の間はアラートが出ません。');
+                    ? '下限数より大きい数量を指定してください。' : '');
+                const goal = target.value || automatic;
+                document.getElementById('pm-target-hint').textContent = !goal ? '入荷後に確保したい在庫数です。'
+                    : (target.value ? '' : '空欄なら ') + goal + ' を目標に、入荷待ちを差し引いて発注数を提案します。';
             };
             minimum.addEventListener('input', target.syncTarget);
             target.addEventListener('input', target.syncTarget);

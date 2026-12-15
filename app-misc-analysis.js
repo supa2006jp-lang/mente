@@ -254,8 +254,15 @@
         const mode = this.analysisMode;
         const btnParts = document.getElementById('btn-analysis-parts');
         const btnMachines = document.getElementById('btn-analysis-machines');
-        if (btnParts) btnParts.classList.toggle('active', mode === 'parts');
-        if (btnMachines) btnMachines.classList.toggle('active', mode === 'machines');
+        for (const [button, active] of [[btnParts, mode === 'parts'], [btnMachines, mode === 'machines']]) {
+            if (!button) continue;
+            button.classList.toggle('active', active);
+            button.setAttribute('aria-pressed', String(active));
+        }
+        const finder = document.getElementById('parts-finder');
+        if (finder) finder.hidden = mode === 'machines';
+        const range = document.getElementById('pi-range-label');
+        if (range) range.textContent = mode === 'machines' ? 'コストの集計' : '使用実績の集計';
         
         const rateBox = document.getElementById('cost-labor-rate-box');
         if (rateBox) rateBox.style.display = (mode === 'machines' ? 'flex' : 'none');
@@ -266,12 +273,15 @@
         const subtitle = document.getElementById('analysis-subtitle');
         if (subtitle) {
             subtitle.textContent = mode === 'parts' 
-                ? '交換部品の消費ペースと年間コスト予測' 
+                ? '部品名や棚番で検索し、在庫の確認、入出庫、発注、入荷を記録できます。'
                 : '装置ごとの年間メンテナンスコスト（部品代＋作業人件費）算出';
         }
         ['all', 'periodic', 'sudden'].forEach(f => {
             const btn = document.getElementById(`btn-cost-${f}`);
-            if (btn) btn.classList.toggle('active', f === this.costFilter);
+            if (btn) {
+                btn.classList.toggle('active', f === this.costFilter);
+                btn.setAttribute('aria-pressed', String(f === this.costFilter));
+            }
         });
     }
 
@@ -403,27 +413,27 @@
         }).join('\n');
 
         container.innerHTML = `
-            <div class="card" style="grid-column: 1 / -1; padding: 24px; margin-bottom: 24px;">
-                <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:20px;">
+            <div class="card pi-cost-summary">
+                <div class="pi-cost-heading">
                     <div>
                         <h3 style="font-size:1.1rem; font-weight:900; margin-bottom:4px;">
                             <i class="fa-solid fa-chart-bar" style="margin-right:8px; color:var(--primary);"></i> 
                             ${isDrilledDown ? `${this.escapeHtml(this.costDrillDownCategory)} 内のコスト詳細` : '装置区分別 メンテナンスコスト順位'}
                         </h3>
-                        <p style="font-size:0.8rem; color:var(--text-light);">
-                            ${isDrilledDown ? '※棒をクリックすると区分一覧に戻ります' : '※棒をクリックすると個別の機械にドリルダウンします'} 
-                            / 人件費単価: ${laborRate.toLocaleString()}円/人時<br>
-                            人件費＝作業時間（時間換算）×作業人数（重複除外）×単価。作業者未入力は1人として算出。
-                            ${missingPriceCount || missingTimeCount ? '<br>順位とグラフは、入力済みの作業時間と判明した部品代で集計しています。' : ''}
-                        </p>
+                        ${sorted.length ? `<p>${isDrilledDown ? '棒グラフを押すと装置区分の一覧に戻ります。' : '棒グラフを押すと、その区分の機械別コストを確認できます。'}</p>` : ''}
+                        ${missingPriceCount || missingTimeCount ? '<p>入力済みの作業時間と判明した部品代で集計しています。</p>' : ''}
+                        <details class="pi-cost-help">
+                            <summary>コストの計算方法</summary>
+                            <p>部品代と作業人件費の合計です。人件費は作業時間（時間）× 作業人数 × ${laborRate.toLocaleString()}円で計算します。重複する作業者は1人として数え、未入力の場合は1人とします。</p>
+                        </details>
                     </div>
-                    <div style="display:flex; gap:8px; align-items:center;">
+                    <div class="pi-cost-totals">
                         ${isDrilledDown ? `
                             <button class="secondary-btn" style="padding:6px 12px; font-size:0.75rem; font-weight:800;" onclick="app.clearCostDrilldown()">
                                 <i class="fa-solid fa-arrow-left"></i> 区分別に戻る
                             </button>
                         ` : ''}
-                        <div style="background:#f1f5f9; padding:8px 16px; border-radius:8px; text-align:right;">
+                        <div class="pi-cost-amount">
                             <div style="font-size:0.65rem; color:var(--text-light); font-weight:800;">集計期間内 総コスト</div>
                             <div style="font-size:1.2rem; font-weight:900; color:var(--primary);">${amount(totalCost, missingPriceCount || missingTimeCount)}</div>
                             ${missingPriceCount ? `<div>部品単価未設定 ${missingPriceCount}件</div>` : ''}
@@ -437,7 +447,7 @@
                     </div>` : '<p class="dashboard-empty-compact" role="status">対象データなし</p>'}
             </div>
 
-            <div class="card" style="grid-column: 1 / -1; padding:0; overflow-x:auto;">
+            <div class="card pi-cost-table" tabindex="0" role="region" aria-label="コスト内訳の一覧。横にスクロールできます。">
                 <table class="data-table" style="margin-bottom:0; min-width:800px;">
                     <thead>
                         <tr style="background:#f8fafc;">

@@ -3,7 +3,7 @@
 <head>
     <meta name="referrer" content="strict-origin-when-cross-origin">
     <meta charset="UTF-8">
-    <meta name="maintenance-build" content="20261216-maintenance127">
+    <meta name="maintenance-build" content="20261216-maintenance129">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
     <meta http-equiv="Pragma" content="no-cache">
@@ -16,8 +16,8 @@
     <link rel="stylesheet" href="all.min.css?v=6.5.1-embedded3">
     <link rel="stylesheet" href="style.css?v=20261216-maintenance126">
     <link rel="stylesheet" href="workspace-improvements.css?v=20261216-maintenance127">
-    <link rel="stylesheet" href="part-orders.css?v=20261215-maintenance110">
-    <link rel="stylesheet" href="part-inventory.css?v=20261214-maintenance103">
+    <link rel="stylesheet" href="part-orders.css?v=20261216-maintenance129">
+    <link rel="stylesheet" href="part-inventory.css?v=20261216-maintenance129">
     <!-- Chart.js -->
     <script src="assets/vendor/chart.js/4.6.1/chart.umd.min.js"></script>
     <script src="assets/vendor/chartjs-plugin-datalabels/2.2.0/chartjs-plugin-datalabels.min.js"></script>
@@ -880,25 +880,36 @@
 
                 <section id="view-analysis" class="view">
                     <div class="view-header" id="part-workspace-header">
-                        <div class="title-group">
-                            <p class="subtitle" id="analysis-subtitle">交換部品の消費ペースと年間コスト予測</p>
-                            <div id="analysis-common-filter-badge" class="common-filter-badge-slot"></div>
-                        </div>
                         <div class="pi-menu" role="group" aria-label="部品管理の操作">
-                            <button type="button" id="btn-part-inventory" class="pi-button pi-quiet" onclick="app.openPartInventory()"><i class="fa-solid fa-boxes-stacked"></i> 在庫一覧・棚卸</button>
-                            <a class="pi-button pi-guide-link" href="docs/parts-inventory.html" target="_blank" rel="noopener noreferrer" aria-label="部品管理の操作ガイド（新しいタブで開く）" title="部品管理の操作ガイドを新しいタブで開く"><i class="fa-solid fa-book-open" aria-hidden="true"></i> 操作ガイド</a>
-                            <button type="button" class="secondary-btn" onclick="app.openLowStockParts()"><i class="fa-solid fa-clipboard-list"></i> 発注リスト</button>
-                            <button type="button" id="btn-part-receipts" class="secondary-btn po-open-schedule" onclick="app.openPartOrderers({ bySupplier: true, schedule: true })" title="仕入先の入荷予定を確認し、届いた分をまとめて入荷"><i class="fa-solid fa-truck"></i> 入荷予定表</button>
-                            <button type="button" id="btn-part-orderers" class="secondary-btn" onclick="app.openPartOrderers()" title="基幹社員ごとの注文状況を確認"><i class="fa-solid fa-users" aria-hidden="true"></i> 社員別注文</button>
-                            <button type="button" class="secondary-btn" onclick="app.openPartSupplierDirectory()" title="業者連絡先の確認・編集・新規登録">業者一覧</button>
-                            <button type="button" class="secondary-btn" onclick="app.openPartsCatalogImport()">Excel取込</button>
-                            <button type="button" class="primary-btn" onclick="app.openPartMasterModal('', '')"><i class="fa-solid fa-plus"></i> 新規部品登録</button>
+                            <button type="button" id="btn-part-inventory" class="pi-task pi-task-stock" onclick="app.openPartInventory()">
+                                <i class="fa-solid fa-boxes-stacked" aria-hidden="true"></i>
+                                <span><b>在庫一覧・棚卸</b><small>在庫の確認・増減を記録</small></span>
+                            </button>
+                            <button type="button" id="btn-part-orders" class="pi-task pi-task-order" onclick="app.openLowStockParts()">
+                                <i class="fa-solid fa-clipboard-list" aria-hidden="true"></i>
+                                <span><b>発注リスト</b><small>不足分の発注を記録</small></span>
+                            </button>
+                            <button type="button" id="btn-part-receipts" class="pi-task pi-task-arrival" onclick="app.openPartOrderers({ bySupplier: true, schedule: true })">
+                                <i class="fa-solid fa-truck" aria-hidden="true"></i>
+                                <span><b>入荷予定表</b><small>納期確認・入荷を記録</small></span>
+                            </button>
+                            <button type="button" id="btn-part-new" class="pi-task pi-task-new" onclick="app.openPartMasterModal('', '')">
+                                <i class="fa-solid fa-plus" aria-hidden="true"></i>
+                                <span><b>新規部品登録</b><small>部品を1件ずつ追加</small></span>
+                            </button>
+                            <span class="pi-tools">
+                                <button type="button" id="btn-part-contacts" onclick="app.openPartSupplierDirectory()" title="業者と担当者の連絡先を検索・登録"><i class="fa-solid fa-address-book" aria-hidden="true"></i>業者一覧<span>・連絡先</span></button>
+                                <button type="button" id="btn-part-orderers" onclick="app.openPartOrderers()" title="誰が注文したか、社員ごとに確認"><i class="fa-solid fa-users" aria-hidden="true"></i>社員別注文<span>の確認</span></button>
+                                <button type="button" id="btn-part-import" onclick="app.openPartsCatalogImport()" title="Excelから部品や業者をまとめて登録"><i class="fa-solid fa-file-excel" aria-hidden="true"></i><span>部品・業者の</span>Excel取込</button>
+                                <a class="pi-guide-link" href="docs/parts-inventory.html" target="_blank" rel="noopener noreferrer" aria-label="部品管理の操作ガイド（新しいタブで開く）" title="部品管理の操作ガイドを新しいタブで開く"><i class="fa-solid fa-book-open" aria-hidden="true"></i> 操作ガイド</a>
+                            </span>
                         </div>
-                        <div class="filter-bar" style="margin-top:0;">
-                            <div class="btn-group">
-                                <button class="secondary-btn active" id="btn-analysis-parts" onclick="app.setAnalysisMode('parts')" style="padding:6px 14px; font-size:0.75rem;">部品別</button>
-                                <button class="secondary-btn" id="btn-analysis-machines" onclick="app.setAnalysisMode('machines')" style="padding:6px 14px; font-size:0.75rem;">装置別コスト</button>
+                        <div class="filter-bar">
+                            <div class="btn-group" role="group" aria-label="表示の切り替え">
+                                <button type="button" class="secondary-btn active" id="btn-analysis-parts" aria-pressed="true" onclick="app.setAnalysisMode('parts')">部品一覧</button>
+                                <button type="button" class="secondary-btn" id="btn-analysis-machines" aria-pressed="false" onclick="app.setAnalysisMode('machines')">装置別コスト</button>
                             </div>
+                            <span class="pi-range-label" id="pi-range-label">使用実績の集計</span>
                             <div id="cost-labor-rate-box" style="display:none; align-items:center; gap:8px; background:white; padding:4px 12px; border-radius:99px; border:1px solid var(--border);">
                                 <label style="font-size:0.7rem; color:var(--text-light); font-weight:800; white-space:nowrap;">人件費単価:</label>
                                 <input type="number" id="analysis-labor-rate" value="3500" min="0" step="100" onblur="this.value = app.getHistoryLaborRate()" style="width:70px; border:none; font-weight:800; color:var(--primary); outline:none;" oninput="app.updateAnalysisLaborRate(this.value);">
@@ -935,8 +946,22 @@
                                 <option value="all" selected>累計 (全ての記録)</option>
                             </select>
                         </div>
+                        <p class="subtitle pi-screen-reader" id="analysis-subtitle"></p>
+                        <div id="analysis-common-filter-badge" class="common-filter-badge-slot pi-screen-reader"></div>
                     </div>
-                    <p id="analysis-part-search-count" role="status" hidden></p>
+                    <div id="parts-finder" role="search" aria-label="部品一覧を絞り込む">
+                        <div class="pi-find-field">
+                            <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                            <input type="search" id="parts-find" placeholder="部品名・型番・棚番・仕入先で検索" aria-label="部品名・型番・棚番・仕入先で検索" autocomplete="off" aria-controls="analysis-container" oninput="if (!event.isComposing) app.findPartCards(this.value)" oncompositionend="app.findPartCards(this.value)">
+                            <button type="button" id="parts-find-clear" aria-label="部品の検索と状態の絞り込みをクリア" onclick="app.clearPartsFinder()" hidden>クリア</button>
+                        </div>
+                        <div class="pi-states" role="group" aria-label="部品の状態で絞り込む">
+                            <button type="button" data-parts-state="all" aria-pressed="true" onclick="app.filterPartCards('all')">すべて <b></b></button>
+                            <button type="button" data-parts-state="need" aria-pressed="false" onclick="app.filterPartCards('need')" title="入荷待ちを差し引いても発注が必要な部品">要発注 <b></b></button>
+                            <button type="button" data-parts-state="pending" aria-pressed="false" onclick="app.filterPartCards('pending')" title="発注済みで、まだ届いていない部品">入荷待ち <b></b></button>
+                        </div>
+                        <p id="analysis-part-search-count" role="status" hidden></p>
+                    </div>
                     <div id="analysis-container" class="analysis-grid"></div>
                 </section>
 
@@ -1163,7 +1188,7 @@
     <script src="assets/vendor/kuroshiro/1.2.0/kuroshiro.min.js"></script>
     <script src="assets/vendor/kuroshiro-analyzer-kuromoji/1.1.0/kuroshiro-analyzer-kuromoji.min.js"></script>
     <script src="store.js?v=20261215-maintenance107"></script>
-    <script src="app.js?v=20261215-maintenance113"></script>
+    <script src="app.js?v=20261216-maintenance129"></script>
     <script src="app-storage-protection.js?v=20261214-maintenance104"></script>
     <script src="app-settings.js?v=20261213-maintenance89"></script>
     <script src="app-todos.js?v=20261206-maintenance65"></script>
@@ -1174,9 +1199,9 @@
     <script src="app-calendar-support.js?v=20261216-maintenance126"></script>
     <script src="app-departments.js?v=20261205-maintenance59"></script>
     <script src="app-machines.js?v=20261215-maintenance113"></script>
-    <script src="app-maintenance-forms.js?v=20261216-maintenance121"></script>
+    <script src="app-maintenance-forms.js?v=20261216-maintenance129"></script>
     <script src="app-history.js?v=20261216-maintenance126"></script>
-    <script src="app-analysis-dashboard.js?v=20261213-maintenance96"></script>
+    <script src="app-analysis-dashboard.js?v=20261216-maintenance129"></script>
     <script src="app-ranking-guides.js?v=20261206-maintenance67"></script>
     <script src="app-tips.js?v=20261115-five1"></script>
     <script src="app-skills.js?v=20261211-maintenance72"></script>
@@ -1188,20 +1213,20 @@
     <script src="app-recovery.js?v=20261214-maintenance104"></script>
     <script src="app-recovery-diagnostics.js?v=20261214-maintenance104"></script>
     <script src="app-csv.js?v=20261213-maintenance89"></script>
-    <script src="app-parts-catalog.js?v=20261215-maintenance107"></script>
-    <script src="app-part-orders.js?v=20261216-maintenance126"></script>
-    <script src="app-part-inventory.js?v=20261215-maintenance107"></script>
+    <script src="app-parts-catalog.js?v=20261216-maintenance129"></script>
+    <script src="app-part-orders.js?v=20261216-maintenance129"></script>
+    <script src="app-part-inventory.js?v=20261216-maintenance129"></script>
     <script src="app-import-input.js?v=20261205-maintenance61"></script>
     <script src="app-import-undo.js?v=20261213-maintenance89"></script>
     <script src="app-import-review.js?v=20261213-maintenance89"></script>
-    <script src="app-misc-analysis.js?v=20261213-maintenance89"></script>
+    <script src="app-misc-analysis.js?v=20261216-maintenance129"></script>
     <script src="assets/vendor/ffmpeg/0.11.6/ffmpeg.min.js"></script>
     <script src="app-dom-actions.js"></script>
     <script src="app-edit-safety.js?v=20261213-maintenance89"></script>
     <script src="app-equipment-workspace.js?v=20261213-maintenance89"></script>
     <script src="app-record-assist.js?v=20261213-maintenance89"></script>
     <script src="app-worktime-evidence.js?v=20261206-maintenance66"></script>
-    <script src="app-search-presets.js?v=20261215-maintenance113"></script>
+    <script src="app-search-presets.js?v=20261216-maintenance129"></script>
     <script src="app-photo-selection.js?v=20261215-maintenance112"></script>
     <script src="app-photo-appearance.js?v=20261215-maintenance112"></script>
     <script src="app-photo-direct-color.js?v=20261216-maintenance127"></script>

@@ -29,7 +29,7 @@
         calendar: ['calLineFilter'],
         history: ['customStartDate', 'customEndDate', 'modelFilter', 'workerFilter', 'machineCategoryFilter', 'historyMissingDetailFilter', 'historyRecurrenceFrequencyFilter'],
         worktime: ['customStartDate', 'customEndDate', 'workTimeGroupBy', 'workTimeDrillDownCategory', 'workTimeSearchQuery', 'excludePeriodicInTrend'],
-        analysis: ['customStartDate', 'customEndDate', 'analysisMode', 'costDrillDownCategory', 'costFilter'],
+        analysis: ['customStartDate', 'customEndDate', 'analysisMode', 'costDrillDownCategory', 'costFilter', 'partQuickState'],
         ranking: ['customStartDate', 'customEndDate', 'rankingPeriod'],
         dashboard: ['customStartDate', 'customEndDate', 'dashboardPeriod', 'todayWorkspaceFilters'],
         fiveS: ['customStartDate', 'customEndDate'],
@@ -86,6 +86,7 @@
             const scope = preset.scope === 'all' ? 'all' : 'view';
             if (scope === 'view') {
                 this.switchView(preset.view);
+                if (preset.view === 'analysis') this.partQuickState = 'all';
                 if (preset.view === 'history') this.historyReturnContext = historyMatch(preset.historyMatch);
                 if (preset.view === 'analysis' && !preset.props?.analysisMode && preset.props?.costDrillDownCategory) {
                     this.analysisMode = 'machines';

@@ -1077,6 +1077,135 @@
         appendOrderActions(app, row, order, { ...options, deliveryDate: dueDate });
     }
 
+    // The calendar and the detail list share the same open installments. Return
+    // only the visible selection so exports, inquiries and bulk actions agree.
+    function createArrivalCalendar(parent, redraw) {
+        const panel = element(parent, 'section', null, 'po-calendar');
+        panel.id = 'po-arrival-calendar';
+        panel.setAttribute('aria-label', '入荷予定の月間カレンダー');
+        const nav = element(panel, 'div', null, 'po-cal-nav');
+        let month = '', selected = null, currentMonth;
+        const monthLabel = key => key.slice(0, 4) + '年' + Number(key.slice(5)) + '月';
+        const move = next => {
+            month = next;
+            selected = null;
+            redraw();
+        };
+        const offset = step => {
+            const date = new Date(month + '-01T00:00:00Z');
+            date.setUTCMonth(date.getUTCMonth() + step);
+            move(date.toISOString().slice(0, 7));
+        };
+        const prev = button(nav, '前月', () => offset(-1));
+        const jump = element(nav, 'select');
+        jump.setAttribute('aria-label', '入荷予定の表示月（予定のある月に移動）');
+        jump.onchange = () => move(jump.value);
+        const next = button(nav, '翌月', () => offset(1));
+        button(nav, '今月', () => move(currentMonth));
+        const count = element(nav, 'strong');
+        count.setAttribute('role', 'status');
+        const choose = day => {
+            selected = day;
+            redraw(true);
+        };
+        const unknown = button(nav, '', () => choose(''), 'secondary-btn po-cal-undated');
+        const grid = element(panel, 'div', null, 'po-cal-grid');
+        const guide = element(panel, 'div', null, 'po-cal-guide');
+        const help = element(guide, 'span');
+        const late = element(guide, 'span', '納期超過', 'po-cal-late');
+        function render(rows, today, rangeMonth) {
+            currentMonth = today.slice(0, 7);
+            const months = new Map(), days = new Map();
+            for (const row of rows) {
+                const date = row.dueDate || '';
+                if (!days.has(date)) days.set(date, []);
+                days.get(date).push(row);
+                if (!date) continue;
+                const key = date.slice(0, 7);
+                months.set(key, (months.get(key) || 0) + 1);
+            }
+            // scheduleRows is sorted by due date. Prefer this month, then the
+            // nearest future month or the last overdue month on first display.
+            if (!month) {
+                const keys = [...months.keys()];
+                month = keys.find(key => key >= currentMonth) || keys.at(-1) || rangeMonth || currentMonth;
+                if (!keys.length && days.has('')) selected = '';
+            }
+            prev.disabled = month === '0000-01';
+            next.disabled = month === '9999-12';
+            jump.replaceChildren();
+            for (const key of [...new Set([...months.keys(), month])].sort()) {
+                jump.add(new Option(monthLabel(key), key));
+            }
+            jump.value = month;
+            jump.disabled = jump.length === 1;
+            count.textContent = '月内 ' + (months.get(month) || 0) + '件';
+            unknown.textContent = '納期未定 ' + (days.get('')?.length || 0) + '件';
+            unknown.hidden = !days.has('') && selected !== '';
+            unknown.setAttribute('aria-pressed', String(selected === ''));
+            grid.replaceChildren();
+            for (const name of '日月火水木金土') element(grid, 'span', name, 'po-cal-weekday');
+            const first = new Date(month + '-01T00:00:00Z');
+            const start = first.getUTCDay();
+            first.setUTCMonth(first.getUTCMonth() + 1, 0);
+            const length = first.getUTCDate();
+            for (let i = 0; i < Math.ceil((start + length) / 7) * 7; i++) {
+                const n = i - start + 1;
+                if (n < 1 || n > length) {
+                    element(grid, 'span', '', 'po-cal-pad');
+                    continue;
+                }
+                const date = month + '-' + String(n).padStart(2, '0');
+                const items = days.get(date);
+                const cell = items ? button(grid, '', () => choose(date), 'po-cal-day')
+                    : element(grid, 'div', null, 'po-cal-day');
+                cell.dataset.date = date;
+                element(cell, 'time', n).dateTime = date;
+                if (date === today) cell.setAttribute('aria-current', 'date');
+                if (!items) continue;
+                cell.setAttribute('aria-pressed', String(selected === date));
+                cell.classList.toggle('is-overdue', date < today);
+                const summary = [displayDate(date) + '（' + weekday(date) + '）' + items[0].label + ' ' + items.length + '件'];
+                element(cell, 'span', items.length + '件', 'po-cal-count');
+                for (const { entry: { order }, quantity } of items.slice(0, 2)) {
+                    const text = amount(quantity, order.unit);
+                    const event = element(cell, 'span', null, 'po-cal-entry');
+                    element(event, 'span', order.name);
+                    element(event, 'b', text);
+                    summary.push([partLabel(order), text, order.supplier].filter(Boolean).join('　'));
+                }
+                if (items.length > 2) {
+                    const more = 'ほか' + (items.length - 2) + '件';
+                    element(cell, 'span', more, 'po-cal-more');
+                    summary.push(more);
+                }
+                cell.title = summary.join('\n');
+                cell.setAttribute('aria-label', summary.join('、'));
+            }
+            help.textContent = months.has(month) ? '予定のある日を押すと、その日の入荷明細を確認できます。'
+                : 'この月に日付の決まった入荷予定はありません。';
+            if (months.size > Number(months.has(month))) help.textContent += ' 年月を選ぶと予定のある月に移動できます。';
+            late.hidden = !grid.querySelector('.is-overdue');
+            return selected === null ? rows.filter(row => row.dueDate?.startsWith(month + '-')) : days.get(selected) || [];
+        }
+        return {
+            panel, render,
+            reset() { month = ''; selected = null; },
+            get isMonth() { return selected === null; },
+            label() {
+                if (selected === null) return monthLabel(month);
+                return selected ? displayDate(selected) + '（' + weekday(selected) + '）' : '納期未定';
+            },
+            showMonth() {
+                const day = selected;
+                move(month);
+                const target = day === '' ? unknown : grid.querySelector(day ? 'button[data-date="' + day + '"]' : 'button');
+                (target && !target.hidden ? target : prev.disabled ? next : prev).focus({ preventScroll: true });
+                panel.scrollIntoView({ block: 'start' });
+            }
+        };
+    }
+
     function exportSchedule(app, entries) {
         const rows = [['入荷予定日', '曜日', '状態', '入荷予定数', '単位', '部品名', '型番', '棚番', '発注時の仕入先', '担当者',
             '発注者', '注文番号', '発注日']];
@@ -1142,13 +1271,21 @@
         const message = element(dialog, 'div', '', 'po-buyer-notice');
         message.setAttribute('role', 'status');
         const body = element(dialog, 'div');
-        const tabs = element(body, 'div', null, 'po-view-tabs');
+        const modeBar = element(body, 'div', null, 'po-mode-bar');
+        const tabs = element(modeBar, 'div', null, 'po-view-tabs');
         tabs.setAttribute('role', 'group');
         tabs.setAttribute('aria-label', '表示の切り替え');
-        const ordersTab = button(tabs, '注文ごと', () => setMode(false));
-        const scheduleTab = button(tabs, '入荷予定表', () => setMode(true));
+        const ordersTab = button(tabs, '注文ごと', () => setMode('orders'));
+        const scheduleTab = button(tabs, '入荷予定表', () => setMode('schedule'));
         scheduleTab.id = 'po-show-schedule';
-        const controls = element(body, 'div', null, 'po-buyer-controls');
+        const calendarTab = button(tabs, 'カレンダー', () => setMode('calendar'));
+        calendarTab.id = 'po-show-calendar';
+        const showFilters = button(modeBar, '絞り込み', () => setFiltersOpen(filters.hidden), 'secondary-btn po-cal-filters');
+        const task = element(body, 'p', '', 'po-task-help');
+        const filters = element(body, 'div');
+        filters.id = 'po-report-filters';
+        showFilters.setAttribute('aria-controls', filters.id);
+        const controls = element(filters, 'div', null, 'po-buyer-controls');
         const field = (title, key, type, parent = controls) => {
             const control = element(element(parent, 'label', title), type ? 'input' : 'select');
             if (type) control.type = type;
@@ -1158,14 +1295,14 @@
         const groupTitle = bySupplier ? '仕入先' : '発注者';
         const buyer = field(groupTitle, 'name');
         const status = field('注文の状態', 'status');
-        const desk = bySupplier && scheduleContactFilter(body);
-        const period = element(body, 'details', null, 'po-period');
+        const desk = bySupplier && scheduleContactFilter(filters);
+        const period = element(filters, 'details', null, 'po-period');
         period.open = !window.matchMedia('(max-width: 740px)').matches;
         const caption = element(period, 'summary');
         const range = element(period, 'div', null, 'po-buyer-controls po-due-range');
         const from = field('入荷予定日（開始）', 'from', 'date', range);
         const to = field('入荷予定日（終了）', 'to', 'date', range);
-        const clearDates = button(range, '期間クリア', () => { from.value = to.value = ''; draw(); });
+        const clearDates = button(range, '期間クリア', () => { from.value = to.value = ''; filtersChanged(); });
         const hint = element(range, 'small');
         const month = field('発注月', 'month', 'month');
         const search = field('注文を検索', 'search', 'search');
@@ -1176,21 +1313,31 @@
             if (desk) desk.clear();
             status.value = 'all';
             buyer.selectedIndex = 0;
+            calendar.reset();
             refresh();
             table.scrollTop = 0;
         });
         const report = element(body, 'details', null, 'po-buyer-report');
-        report.open = true;
+        report.open = !window.matchMedia('(max-width: 740px)').matches;
         const toggle = element(report, 'summary');
         const guide = element(report, 'small');
         const table = element(report, 'div', null, 'po-buyer-table');
         table.tabIndex = 0;
         table.setAttribute('role', 'region');
         table.setAttribute('aria-label', mode + 'の集計表');
+        const calendar = createArrivalCalendar(body, showDay => {
+            draw();
+            if (showDay && !body.hidden) {
+                title.focus({ preventScroll: true });
+                bar.scrollIntoView({ block: 'start' });
+            }
+        });
+        calendarTab.setAttribute('aria-controls', calendar.panel.id);
         const bar = element(body, 'div', null, 'po-buyer-bar');
         const title = element(bar, 'h3');
         title.tabIndex = -1;
         title.setAttribute('aria-live', 'polite');
+        const backToMonth = button(bar, 'カレンダーに戻る', () => calendar.showMonth());
         const back = button(bar, bySupplier ? '仕入先一覧へ' : '社員一覧へ', () => {
             report.open = true;
             toggle.focus({ preventScroll: true });
@@ -1232,23 +1379,39 @@
         let entries, groups, byReceipt, target, snapshot, results, exporting = false, changed = false;
         let today, receivable, audience;
         const selectedName = () => !groups ? initialGroup : buyer.selectedIndex > 0 ? groups.names[buyer.selectedIndex - 1] : null;
-        function setMode(next, first = false) {
-            if (!first && next === schedule) return;
+        let calendarView = false, filterSummary = '';
+        function setFiltersOpen(open) {
+            filters.hidden = !open;
+            showFilters.setAttribute('aria-expanded', String(open));
+            showFilters.textContent = open ? '絞り込みを閉じる' : filterSummary;
+        }
+        function setMode(view, first = false) {
+            if (!first && view === (calendarView ? 'calendar' : schedule ? 'schedule' : 'orders')) return;
             const previous = first ? initialStatus : status.value;
-            schedule = next;
+            calendarView = view === 'calendar';
+            schedule = view !== 'orders';
+            if (!schedule) calendar.reset();
             const options = schedule ? scheduleStates : buyerOptions;
-            heading.textContent = mode + (schedule ? 'の入荷予定表' : 'の注文状況');
+            heading.textContent = mode + (calendarView ? 'の入荷カレンダー' : schedule ? 'の入荷予定表' : 'の注文状況');
+            task.hidden = calendarView;
+            task.textContent = schedule
+                ? '届いた注文の「入荷処理」で、今回届いた数だけ在庫に加えます。納期で探すときは「入荷予定日」で絞り込みます。'
+                : groupTitle + 'や発注月で注文を探せます。届いた分を記録するときは「入荷予定表」を開きます。';
             status.replaceChildren();
             for (const [key, label] of Object.entries(options)) status.add(new Option(label, key));
             status.value = Object.hasOwn(options, previous) ? previous : 'all';
-            scheduleTab.setAttribute('aria-pressed', String(schedule));
+            scheduleTab.setAttribute('aria-pressed', String(schedule && !calendarView));
             ordersTab.setAttribute('aria-pressed', String(!schedule));
+            calendarTab.setAttribute('aria-pressed', String(calendarView));
+            calendar.panel.hidden = backToMonth.hidden = !calendarView;
+            showFilters.hidden = !calendarView;
+            setFiltersOpen(!calendarView);
             report.hidden = back.hidden = schedule;
             period.hidden = !schedule;
             list.classList.toggle('po-due-list', schedule);
             download.textContent = schedule ? '予定表をExcel出力' : '明細をExcel出力';
             if (!first) {
-                (schedule ? scheduleTab : ordersTab).focus({ preventScroll: true });
+                (calendarView ? calendarTab : schedule ? scheduleTab : ordersTab).focus({ preventScroll: true });
                 draw();
                 if (!schedule) revealBuyer();
             }
@@ -1338,8 +1501,19 @@
                 option.textContent = scheduleStates[option.value] + ' ' + n + '件';
             }
             results = rows.filter(row => row.flags[status.value]);
+            if (calendarView) {
+                if (invalid || missing) setFiltersOpen(true);
+                const selection = [name !== null && groups.label(name), desk && !desk.field.hidden && desk.select.selectedIndex > 0
+                    && desk.select.selectedOptions[0].textContent, status.value !== 'all' && scheduleStates[status.value],
+                    month.value && '発注月 ' + month.value, search.value.trim(), (from.value || to.value) && caption.textContent].filter(Boolean);
+                filterSummary = ['絞り込み', ...selection].join(' ／ ');
+                if (filters.hidden) showFilters.textContent = filterSummary;
+                const anchor = from.value || to.value;
+                results = calendar.render(results, today, MaintenanceStore.validOrderDay(anchor) && anchor.slice(0, 7));
+                backToMonth.textContent = calendar.isMonth ? 'カレンダーに戻る' : '月全体に戻る';
+            }
             audience = windows.describe?.(results);
-            scheduleSummary(title, [groups.label(name), audience].filter(Boolean).join(' ／ '), results);
+            scheduleSummary(title, [calendarView && calendar.label(), groups.label(name), audience].filter(Boolean).join(' ／ '), results);
             changeDates.hidden = receive.hidden = !bySupplier || !name || !groups.listed.has(name);
             receivable = receive.hidden ? [] : results.filter(({ entry, quantity }) => entry.actionable && entry.company.canConfirm
                 && entry.stock != null && MaintenanceStore.validOrderDay(entry.order.date)
@@ -1444,6 +1618,10 @@
             message.textContent = '';
             render();
         }
+        function filtersChanged() {
+            calendar.reset();
+            draw();
+        }
         function current(operation = '出力') {
             if (!dialog.open || !checkDepartment() || refreshDay()) return false;
             if (snapshot === JSON.stringify(readSource())) return true;
@@ -1476,19 +1654,23 @@
             else if (row.bottom > box.bottom) table.scrollTop += row.bottom - box.bottom;
         }
         report.ontoggle = revealBuyer;
-        if (desk) desk.select.onchange = () => { desk.change(); draw(); };
-        buyer.onchange = () => { draw(); revealBuyer(); };
-        status.onchange = draw;
-        from.onchange = to.onchange = draw;
+        if (desk) desk.select.onchange = () => { desk.change(); filtersChanged(); };
+        buyer.onchange = () => {
+            if (!schedule && buyer.selectedIndex > 0) report.open = true;
+            filtersChanged();
+            revealBuyer();
+        };
+        status.onchange = filtersChanged;
+        from.onchange = to.onchange = filtersChanged;
         month.onchange = search.oninput = () => {
-            draw();
+            filtersChanged();
             if (bySupplier) revealBuyer();
         };
         dialog.onclose = () => {
             dialog.remove();
             if (changed && departmentId === store.data.currentDepartmentId) onChange?.();
         };
-        setMode(schedule, true);
+        setMode(schedule ? 'schedule' : 'orders', true);
         refresh();
         dialog.showModal();
         this.watchPartReportDay(dialog, refreshDay);
@@ -1642,20 +1824,27 @@
     P.openPartArrival = function (part, day, orders, departmentId, context = {}) {
         if (departmentId !== store.data.currentDepartmentId) return this.showToast('部署を確認してください。', 'error');
         if (document.getElementById('po-choose-order') || !orders.length) return;
-        const receive = order => this.openPartOrderDialog(part, 'receive', order, departmentId, '', { ...context, deliveryDate: day });
+        // An empty date is an undated installment. Only a missing day means "all orders on the card".
+        const byDay = day != null;
+        const receive = order => this.openPartOrderDialog(part, 'receive', order, departmentId, '',
+            byDay ? { ...context, deliveryDate: day } : context);
         if (orders.length === 1) return receive(orders[0]);
         const dialog = element(document.body, 'dialog', null, 'part-catalog-dialog');
         dialog.id = 'po-choose-order';
         dialog.setAttribute('aria-labelledby', 'po-choice-title');
         element(dialog, 'h2', '入荷した注文を選択').id = 'po-choice-title';
-        element(dialog, 'h3', partLabel(part) + '　予定日 ' + displayDate(day));
+        element(dialog, 'h3', partLabel(part) + (byDay ? '　予定日 ' + displayDate(day) : ''));
+        if (!byDay) element(dialog, 'p', '注文番号や予定日を確認して、届いた注文を選びます。', 'po-task-help');
         for (const order of orders) {
-            const item = MaintenanceStore.partDeliveryPlan(order).find(d => d.dueDate === day);
+            const plan = MaintenanceStore.partDeliveryPlan(order);
+            const remaining = byDay ? plan.find(d => d.dueDate === day)?.quantity : MaintenanceStore.partOrderStatus(order).remaining;
+            if (!remaining) continue;
             const choice = button(dialog, '', () => {
                 dialog.close(); dialog.remove();
                 receive(order);
             }, 'po-choice');
-            element(choice, 'strong', (ordererLabel(order) || '発注者 未指定') + '　未入荷 ' + amount(item.quantity, order.unit));
+            element(choice, 'strong', (ordererLabel(order) || '発注者 未指定') + '　未入荷 ' + amount(remaining, order.unit));
+            if (!byDay) element(choice, 'span', '予定日 ' + plan.map(d => displayDate(d.dueDate)).join('・'));
             element(choice, 'span', [orderNumber(order), order.date + ' 発注', order.supplier].filter(Boolean).join('　'));
         }
         button(dialog, '戻る', () => dialog.close());
@@ -1666,17 +1855,33 @@
     P.appendPartOrderAction = function (card, part, pending) {
         const departmentId = store.data.currentDepartmentId;
         const actions = element(card, 'div', null, 'po-card-actions');
-        if (pending.length) {
-            arrivalSchedule(actions, pending.map(order => ({ ...order })), part.unit || '個',
-                (day, orders) => this.openPartArrival(part, day, orders, departmentId));
-            gapNotice(actions, store.partOrderForecast(part, pending), part.unit || '個');
-        }
-        const buttons = pending.length ? element(actions, 'div', null, 'po-arrival-actions') : actions;
-        if (pending.length) button(buttons, '入荷処理', () => this.openLowStockParts(part));
-        else button(buttons, '発注を記録', () => this.openPartOrderDialog(part, 'place', null, departmentId));
-        const stock = button(buttons, '入出庫', () => this.openPartStockEntry(part, { departmentId }), 'pi-button pi-quiet');
+        const buttons = element(actions, 'div', null, 'po-arrival-actions');
+        const identifier = partLabel(part);
+        const orders = pending.length ? structuredClone(pending) : [];
+        const stock = button(buttons, '入出庫を記録', () => this.openPartStockEntry(part, { departmentId }), 'pi-button pi-quiet');
         stock.dataset.stockAction = 'manual';
-        stock.setAttribute('aria-label', partLabel(part) + 'の入出庫を記録');
+        stock.title = '入庫で在庫を増やし、出庫で減らします';
+        stock.setAttribute('aria-label', identifier + 'の入出庫を記録');
+        let primary;
+        if (!pending.length) {
+            primary = button(buttons, '発注を記録', () => this.openPartOrderDialog(part, 'place', null, departmentId));
+            primary.title = '発注した数量を記録します。仕入先への送信はありません';
+        } else {
+            primary = button(buttons, orders.length === 1 ? '入荷処理' : '入荷する注文を選ぶ',
+                () => this.openPartArrival(part, null, orders, departmentId));
+            primary.title = '届いた分だけ入荷を記録します';
+        }
+        primary.setAttribute('aria-label', identifier + 'の' + primary.textContent);
+        if (pending.length) {
+            arrivalSchedule(actions, orders, part.unit || '個',
+                (day, matches) => this.openPartArrival(part, day, matches, departmentId));
+            const forecast = store.partOrderForecast(part, pending);
+            gapNotice(actions, forecast, part.unit || '個');
+            if (forecast?.required > 0) {
+                const extra = button(actions, '追加発注を記録', () => this.openPartOrderDialog(part, 'place', null, departmentId), 'secondary-btn po-extra-order');
+                extra.setAttribute('aria-label', identifier + 'の追加発注を記録');
+            }
+        }
     };
 
     function correctionFields(form, part, order, entries, quantity, unit, receiptId) {
@@ -2173,6 +2378,9 @@
         this.openModal('low-stock-parts', '発注リスト');
         const host = document.getElementById('modal-content');
         const download = document.getElementById('modal-save-btn');
+        element(host, 'p', focusPart && store.getOpenPartOrders(focusPart.name, focusPart.model).length
+            ? '注文番号や予定日を確認し、届いた注文の「入荷処理」を選びます。'
+            : '仕入先に注文したら「発注を記録」を選びます。仕入先への自動送信はありません。在庫は入荷時に増えます。', 'po-task-help');
         const totals = element(host, 'div', null, 'po-totals');
         if (filter) {
             element(totals, 'strong', choices[filter] + ' ' + summary[filter].length + '件');
@@ -2183,6 +2391,9 @@
             if (summary.short.length) button(totals, '入荷後も不足 ' + summary.short.length + '件', () => this.openLowStockParts(null, 'short'), 'po-gap');
             if (summary.overdue.length) element(totals, 'strong', '納期超過 ' + summary.overdue.length + '件', 'po-danger');
         }
+        const reports = element(host, 'div', null, 'po-reports');
+        reports.setAttribute('role', 'group');
+        reports.setAttribute('aria-label', '注文を確認する');
         const toolbar = element(host, 'div', null, 'po-search');
         const pick = element(element(toolbar, 'label', '状態'), 'select');
         pick.id = 'po-order-filter';
@@ -2218,9 +2429,9 @@
                 }
             }
         });
-        button(totals, '社員別の注文状況', () => showReport(false), 'secondary-btn po-open-buyers');
-        button(totals, '仕入先別注文', () => showReport(true), 'secondary-btn po-open-suppliers');
-        button(totals, '入荷予定表', () => showReport(true, true), 'secondary-btn po-open-schedule');
+        button(reports, '社員別注文', () => showReport(false), 'secondary-btn po-open-buyers');
+        button(reports, '仕入先別注文', () => showReport(true), 'secondary-btn po-open-suppliers');
+        button(reports, '入荷予定表', () => showReport(true, true), 'secondary-btn po-open-schedule');
         const feedback = element(host, 'small', '', 'po-search-count');
         feedback.setAttribute('role', 'status');
         const content = element(host, 'div');
@@ -2326,13 +2537,15 @@
                     if (!searching && focusPart?.name === row.name && (focusPart.model || '') === row.model) focus = tr;
                     element(tr, 'td', amount(row.stock, row.unit), shortage.has(part) || row.stock == null || row.stock < 0 ? 'po-danger' : '');
                     element(tr, 'td', amount(row.minStock, row.unit));
-                    element(tr, 'td', row.shelf || '—');
+                    element(tr, 'td', row.shelf || '—', row.shelf ? '' : 'po-blank');
                     const contact = element(tr, 'td', row.contact || '—');
                     const details = element(tr, 'td', row.phone || row.email || (row.fax ? '' : '—'));
                     if (row.fax) element(details, 'div', 'FAX ' + row.fax);
                     if (row.mobile) element(details, 'div', row.mobile);
                     if (row.phone && row.email) element(details, 'div', row.email);
                     if (row.warning) element(contact, 'strong', row.warning, 'po-danger');
+                    if (!row.contact && !row.warning) contact.classList.add('po-blank');
+                    if (!row.phone && !row.email && !row.fax && !row.mobile) details.classList.add('po-blank');
                     const state = element(tr, 'td');
                     if (duplicate) {
                         element(state, 'strong', '部品名・型番が重複しています（参照のみ）', 'po-danger');
@@ -2364,7 +2577,7 @@
                     button(state, row.orders.length ? '追加発注' : '発注を記録', () => {
                         if (snapshot !== this.partInventorySnapshot()) return refreshList('在庫・注文・仕入先が変わりました。最新の一覧で選び直してください。', true);
                         this.openPartOrderDialog(part, 'place', null, departmentId, filter);
-                    });
+                    }, row.orders.length ? 'secondary-btn po-place-more' : 'secondary-btn po-place-first');
                 }
             }
             if (closed.length) {
