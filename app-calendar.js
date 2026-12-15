@@ -11,6 +11,7 @@
         document.getElementById('cal-next').onclick = () => moveMonth(1);
         document.getElementById('cal-today').onclick = () => this.focusCalendarDate(new Date());
         document.getElementById('cal-background').onclick = () => this.toggleCalendarBackgroundMode();
+        document.getElementById('cal-agenda').onclick = () => this.openCalendarAgenda();
         this.setupCalendarMonthPicker();
         days.addEventListener('keydown', event => {
             if (!event.target.matches('.day-number') || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
@@ -133,7 +134,11 @@
         const cell = button.closest('.day-cell');
         const inset = parseFloat(getComputedStyle(view).scrollPaddingTop) || 0;
         const available = view.clientHeight - inset;
-        const block = cell.offsetHeight > available ? 'start' : 'nearest';
+        const top = view.getBoundingClientRect().top;
+        const bounds = cell.getBoundingClientRect();
+        const fits = bounds.top >= top + inset && bounds.bottom <= top + view.clientHeight;
+        // Leave room for the search header to finish wrapping after a display change.
+        const block = cell.offsetHeight > available ? 'start' : fits ? 'nearest' : 'center';
         cell.scrollIntoView({ block, inline: 'nearest', behavior: 'instant' });
     }
 
@@ -173,7 +178,7 @@
         text.textContent = label;
         content.appendChild(text);
         badge.appendChild(content);
-        badge.title = [stamp, label, action].filter(Boolean).join('\n');
+        badge.title = [this.calendarEquipmentLabel(item, machine), description, action].filter(Boolean).join('\n');
     }
 
     buildCalendarRenderCache() {
@@ -427,42 +432,7 @@
                 continue;
             }
 
-            // 1. History (Completed)
-            dateHistory.forEach(h => {
-                const badge = document.createElement('button');
-                badge.type = 'button';
-                const isSudden = !this.isPlannedHistory(h);
-                badge.className = `event-badge ${isSudden ? 'sudden' : 'success'}`;
-                
-                const displayText = this.getHistoryDisplayText(h);
-                
-                const workers = Array.isArray(h.workers) ? h.workers : (typeof h.workers === 'string' ? h.workers.split(',').map(s => s.trim()) : []);
-                const workerText = workers.length > 0 ? ` [${workers.join(', ')}]` : '';
-                this.renderCalendarBadgeText(badge, h, displayText + workerText, 'クリックして編集');
-
-                if (!isSudden) {
-                    const doneStamp = document.createElement('span');
-                    doneStamp.className = 'stamp-done';
-                    doneStamp.textContent = '完';
-                    badge.appendChild(doneStamp);
-                }
-
-                // Dokatei Stamp (Top-left)
-                if (this.getHistoryTypeKey(h) === 'dokatei') {
-                    const dokaStamp = document.createElement('span');
-                    dokaStamp.className = 'stamp-dokatei';
-                    dokaStamp.textContent = 'ドカ停';
-                    badge.appendChild(dokaStamp);
-                }
-
-                badge.onclick = (e) => {
-                    e.stopPropagation();
-                    this.openHistoryEditForm(h.id);
-                };
-                eventsContainer.appendChild(badge);
-            });
-
-            // 2. Scheduled (Planned)
+            // Keep open work ahead of history when only three entries fit.
             dateScheduled.forEach(s => {
                 const badge = document.createElement('button');
                 badge.type = 'button';
@@ -502,11 +472,48 @@
                 eventsContainer.appendChild(badge);
             });
 
-            // 3. Memo
+            // Recorded work
+            dateHistory.forEach(h => {
+                const badge = document.createElement('button');
+                badge.type = 'button';
+                const isSudden = !this.isPlannedHistory(h);
+                badge.className = `event-badge ${isSudden ? 'sudden' : 'success'}`;
+                
+                const displayText = this.getHistoryDisplayText(h);
+                
+                const workers = Array.isArray(h.workers) ? h.workers : (typeof h.workers === 'string' ? h.workers.split(',').map(s => s.trim()) : []);
+                const workerText = workers.length > 0 ? ` [${workers.join(', ')}]` : '';
+                this.renderCalendarBadgeText(badge, h, displayText + workerText, 'クリックして編集');
+
+                if (!isSudden) {
+                    const doneStamp = document.createElement('span');
+                    doneStamp.className = 'stamp-done';
+                    doneStamp.textContent = '完';
+                    badge.appendChild(doneStamp);
+                }
+
+                // Dokatei Stamp (Top-left)
+                if (this.getHistoryTypeKey(h) === 'dokatei') {
+                    const dokaStamp = document.createElement('span');
+                    dokaStamp.className = 'stamp-dokatei';
+                    dokaStamp.textContent = 'ドカ停';
+                    badge.appendChild(dokaStamp);
+                }
+
+                badge.onclick = (e) => {
+                    e.stopPropagation();
+                    this.openHistoryEditForm(h.id);
+                };
+                eventsContainer.appendChild(badge);
+            });
+
+            // Calendar memo
             const hasMemo = !!String(memoValue || '').trim();
-            const memoBox = document.createElement('div');
+            const memoBox = document.createElement('button');
+            memoBox.type = 'button';
             memoBox.className = `calendar-day-memo calendar-memo-icon-wrap ${hasMemo ? 'has-memo' : 'empty-memo'}`;
-            memoBox.title = hasMemo ? 'メモを編集' : 'メモを追加';
+            memoBox.title = hasMemo ? 'メモを編集\n' + memoValue : 'メモを追加';
+            memoBox.setAttribute('aria-label', this.calendarDayLabel(dateStr) + (hasMemo ? 'のメモを編集' : 'にメモを追加'));
             memoBox.innerHTML = `
                 <i class="fa-solid fa-note-sticky"></i>
                 ${hasMemo ? `<i class="fa-solid fa-xmark calendar-day-memo-delete" title="メモを削除" onclick="event.stopPropagation(); app.deleteDayMemo('${dateStr}');"></i>` : ''}
@@ -584,7 +591,8 @@
         moreBtn.type = 'button';
         moreBtn.className = 'calendar-day-more-btn';
         moreBtn.textContent = `+${items.length - maxVisible}件`;
-        moreBtn.title = 'この日の予定をすべて表示';
+        moreBtn.title = 'この日の予定をすべて表示\n' + items.slice(maxVisible, maxVisible + 5)
+            .map(item => item.querySelector('.calendar-event-text')?.textContent || 'メモ').join('\n');
         moreBtn.setAttribute('aria-label', dateStr + ' ほか' + (items.length - maxVisible) + '件、すべての予定を表示');
         moreBtn.onclick = (e) => {
             e.stopPropagation();

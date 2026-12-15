@@ -1964,21 +1964,21 @@
             const content = document.getElementById('modal-content');
             content.innerHTML = `
                 <form id="complete-form">
-                    <input type="hidden" id="c-task-id" value="${taskId}">
-                    <input type="hidden" id="c-machine-id" value="${task.machineId}">
+                    <input type="hidden" id="c-task-id" value="${this.escapeHtml(taskId)}">
+                    <input type="hidden" id="c-machine-id" value="${this.escapeHtml(task.machineId)}">
 
                     <div class="form-group" style="background:#f1f5f9; padding:12px; border-radius:8px; border:1px solid #cbd5e1; margin-bottom:15px;">
                         <label for="c-line-no" style="font-weight:900; color:#475569;"><i class="fa-solid fa-list-ol"></i> 実施ライン番号 <span style="color:var(--danger)">*</span></label>
                         <select id="c-line-no" required style="height:44px; font-weight:900; color:var(--primary); font-size:1rem; border:2px solid var(--primary);">
                             <option value="">-- ラインを選択してください --</option>
-                            ${this.generateLineOptionsHTML(machine?.lineNo || '')}
+                            ${this.generateLineOptionsHTML(String(task.lineNo ?? '').trim() || machine?.lineNo || '')}
                         </select>
                     </div>
 
                     <div style="padding:12px; background:var(--primary-light); border-radius:8px; margin-bottom:20px;">
                         <div style="font-size:0.75rem; color:var(--primary); font-weight:800;">対象</div>
-                        <div style="font-weight:900; font-size:1.1rem;">${machine?.name}</div>
-                        <div style="font-weight:700; color:var(--text-light);">${task.content}</div>
+                        <div style="font-weight:900; font-size:1.1rem; overflow-wrap:anywhere;">${this.escapeHtml(this.calendarEquipmentLabel?.(task, machine) || machine?.name)}</div>
+                        <div style="font-weight:700; color:var(--text-light); overflow-wrap:anywhere;">${this.escapeHtml(task.content)}</div>
                     </div>
                     <div class="form-group">
                         <label for="c-scheduled-date">対象の予定日 <span style="color:var(--danger)">*</span></label>

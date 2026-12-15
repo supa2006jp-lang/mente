@@ -23427,3 +23427,205 @@ test('calendar counts: line summaries, honest overflow, plain text, overdue repo
         assert.deepEqual(result, [[30,36,true], ['36','60'], true, true, false, 'machines','all']);
     });
 });
+
+async function seedCalendarAgenda(t) {
+    const fixture = await openMaintenanceLedgerFixture(t);
+    const {run,seed} = fixture;
+    const machines = [{id:'m',name:'搬送機',model:'CV-02',lineNo:'2',category:'搬送'}, {id:'m5',name:'搬送機',model:'CV-05',lineNo:'5',category:'搬送'}];
+    const date = '2024-02-29';
+    const tasks = [
+        {id:'belt',machineId:'m',content:'ベルトの張り具合を確認',startDate:date,periodDays:7},
+        {id:'head',machineId:'m',content:'ノズルの清掃',startDate:date,periodDays:0},
+        {id:'oil',machineId:'m5',content:'スプロケットに給油',startDate:date,periodDays:0},
+        {id:'cancel',machineId:'m',content:'中止済み',startDate:date,periodDays:0,scheduleCancelled:true},
+        {id:'before',machineId:'m',content:'清掃用具の棚卸し',startDate:'2024-02-01',periodDays:0},
+        {id:'after',machineId:'m',content:'交換後の点検',startDate:'2024-03-01',periodDays:0}
+    ];
+    const history = ['始業前の点検','給油口の清掃','センサーの状態を確認'].map((taskContent,i)=>({
+        id:'h'+i,date,taskId:'past'+i,taskContent,machineId:'m',workers:['担当甲']
+    }));
+    history.push({id:'transfer',machineId:'m5',date:'2024-02-12',lineNo:' 2 ',isDokatei:true,errorContent:'移設前の調整',workers:['担当乙']},
+        {id:'guide',machineId:'m',date,isManualGuide:true,errorContent:'手順書データ'});
+    const part={name:'主軸ベアリング',model:'B-6307',stock:2,usedStock:3,unit:'個',supplier:'試験商会'};
+    const order={id:'o',name:part.name,model:part.model,unit:'個',supplier:part.supplier,orderedBy:'試験担当',date:'2024-01-20',
+        dueDate:'2024-02-19',quantity:10,received:2,deliveryPlan:[{dueDate:'2024-02-19',quantity:3},{dueDate:date,quantity:4},{dueDate:'',quantity:1}]};
+    const memos = {'2024-02-05':'カバーの採寸をお願いします。','2024-02-17':'　 ',[date]:'  引き継ぎ <b>重要</b>\n翌朝に再点検  '};
+    await seed({machines,history,tasks,partsMaster:[part],memos,partOrders:[order,{...order,id:'cancelled',cancelledOn:'2024-01-24'}]});
+    await run(()=>{
+        app.switchView('calendar');app.calendarCompactMode=false;app.calLineFilter='2';
+        app.showCalendarMonth(2024,1);
+    });
+    return {...fixture,date,memos};
+}
+
+test('calendar agenda: searches, shared deliveries, daily navigation and historical lines', {timeout:90000}, async t => {
+    const {run, date} = await seedCalendarAgenda(t);
+    await t.test('pending work is visible first, and day details retain the right owner and memo', async () => {
+        const result = await run(date => {
+            const cell=document.querySelector('.day-number[data-date="'+date+'"]').closest('.day-cell');
+            const shown=[...cell.querySelectorAll('.event-badge')].filter(b=>b.getClientRects().length).map(b=>b.textContent);
+            const more=cell.querySelector('.calendar-day-more-btn');
+            more.click();
+            const panel=document.getElementById('modal-content');
+            const facts=[shown.length,shown[0].includes('ベルト'),shown[1].includes('ノズル'),more.textContent,
+                panel.querySelectorAll('.compact-detail-card').length,panel.querySelectorAll('.calendar-delivery-item').length,
+                panel.querySelector('.compact-detail-card.memo').textContent.includes('<b>重要</b>'),
+                panel.querySelector('.compact-detail-card.memo b')===null];
+            panel.querySelector('.compact-detail-card.planned').click();
+            facts.push(...['c-machine-id','c-task-id','c-scheduled-date'].map(id=>document.getElementById(id).value));
+            app.closeModal();
+            return facts;
+        },date);
+        assert.deepEqual(result,[3,true,true,'+3件',6,1,true,true,'m','belt',date]);
+    });
+
+    await t.test('counts exclude cancelled, finished, undated and other-line items, even for split shipments',async()=>{
+        const snapshot=await run(()=>{
+            document.getElementById('cal-agenda').click();
+            const q=s=>document.querySelector(s);
+            const rows=[...document.querySelectorAll('.calendar-agenda-day')];
+            const counts=[...document.querySelectorAll('.calendar-agenda-kinds b')].map(b=>Number(b.innerText));
+            const text=q('#modal-content').innerText;
+            return [counts,rows.map(b=>b.dataset.date),q('.calendar-agenda-scope strong').textContent,
+                text.includes('2号ライン ／ 搬送機 [CV-05]'),text.includes('中止済み'),text.includes('手順書データ')];
+        });
+        assert.deepEqual(snapshot,[[11,3,2,4,2],['2024-02-01','2024-02-05','2024-02-12','2024-02-19',date],'5日分・11件',true,false,false]);
+        const filtered=await run(()=>{
+            const input=document.querySelector('.calendar-agenda-search input');
+            const search=value=>{
+                input.value=value;input.dispatchEvent(new Event('input'));
+                return [...document.querySelectorAll('.calendar-agenda-day')].map(b=>b.dataset.date);
+            };
+            const data=[search('担当甲 ノズル'),search('ＣＶ－０５　担当乙'),search('引き継ぎ 重要'),search('手順書データ')];
+            document.querySelector('.calendar-agenda-kinds [data-kind="delivery"]').click();
+            data.push(search('ｂ－６３０７　試験担当'));
+            const text=document.getElementById('modal-content').textContent;
+            data.push(text.includes('3個'),text.includes('4個'),!text.includes('10個'));
+            return data;
+        });
+        assert.deepEqual(filtered,[[],['2024-02-12'],[date],[],['2024-02-19',date],true,true,true]);
+    });
+
+    await t.test('a leap-day drilldown can cross months, restore results, and reveal the selected day without writing stock', async()=>{
+        const info=await run(date=>{
+            const q=s=>document.querySelector(s), before=JSON.stringify(store.activeData.partOrders);
+            const row=q('.calendar-agenda-day:last-child');
+            row.click();
+            const day=[q('#modal-title').innerText,q('.calendar-day-task small').textContent,
+                q('.calendar-delivery-item').textContent.includes('4 個'),q('.calendar-day-tools').textContent.includes('2号ライン')];
+            q('.calendar-day-nav [data-offset="1"]').click();
+            day.push(q('#modal-title').innerText,q('.calendar-day-task strong').innerText);
+            q('.calendar-agenda-back').click();
+            day.push(q('.calendar-agenda-search input').value,q('.calendar-agenda-kinds [aria-pressed="true"]').dataset.kind,
+                document.activeElement.dataset.date);
+            q('.calendar-agenda-reset').click();
+            day.push(q('.calendar-agenda-scope strong').textContent);
+            q('.calendar-agenda-day[data-date="'+date+'"]').click();
+            q('.calendar-day-locate').click();
+            day.push(document.activeElement.dataset.date,app.calLineFilter,before===JSON.stringify(store.activeData.partOrders),store.activeData.partsMaster[0].stock);
+            return day;
+        },date);
+        assert.deepEqual(info,['2024年2月29日（木）','2号ライン ／ 搬送機 [CV-02]',true,true,'2024年3月1日（金）','交換後の点検',
+            'ｂ－６３０７　試験担当','delivery',date,'5日分・11件',date,'2',true,2]);
+    });
+
+    await t.test('compact task previews and day controls retain machine and date for quoted identifiers', async()=>{
+        const selected=await run(async date=>{
+            const id="a'22"+'"'+'&台';
+            store.activeData.tasks[1].id=id;
+            store.activeData.tasks[1].content='ノズルの清掃 <b>点検</b>';
+            app.calendarCompactMode=true;app.renderCalendar();
+            const cell=document.querySelector('.day-number[data-date="'+date+'"]').closest('.day-cell');
+            const chip=cell.querySelector('.one-off-planned');
+            const data=[chip.title.includes('ノズルの清掃'),chip.title.includes('CV-02'),chip.classList.contains('is-late')];
+            chip.click();
+            document.querySelector('.calendar-day-open').click();
+            const task=[...document.querySelectorAll('.calendar-day-task button')].find(b=>b.dataset.task===id);
+            task.click();
+            data.push(document.getElementById('c-task-id').value===id,document.getElementById('c-machine-id').value,document.getElementById('c-scheduled-date').value);
+            const form=document.getElementById('complete-form');
+            data.push(form.textContent.includes('ノズルの清掃 <b>点検</b>'),form.textContent.includes('CV-02'));
+            document.getElementById('c-workers').value='確認担当';
+            document.getElementById('c-category').value='machine';
+            document.getElementById('c-work-time').value='8';
+            await app.saveModalData('complete');
+            data.push(store.activeData.history.filter(h=>h.taskId===id&&h.scheduledDate===date).length);
+            return data;
+        },date);
+        assert.deepEqual(selected,[true,true,true,true,'m',date,true,true,1]);
+    });
+});
+
+test('calendar memo and agenda layout: narrow screens, unchanged notes, IME and saved text', {timeout:90000},async t=>{
+    const {page,run,date,memos}=await seedCalendarAgenda(t);
+    await t.test('day and agenda controls fit the viewport without horizontal clipping', async()=>{
+        for (const [width,height,scale] of [[1366,640,1],[960,420,2],[640,340,1.25],[390,720,1],[320,500,1]]) {
+            await page.send('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:scale,mobile:false});
+            const results=await run(async date=>{
+                const q=s=>document.querySelector(s), next=()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+                const fits=el=>el.scrollWidth<=el.clientWidth+1;
+                const dialog=()=>fits(q('#modal-container'))&&fits(q('#modal-content'))&&q('#modal-content').clientHeight>=76;
+                q('#cal-agenda').click();await next();
+                const facts=[fits(q('.calendar-header')),dialog(),[...document.querySelectorAll('.calendar-agenda-day')].every(fits)];
+                q('.calendar-agenda-day:last-child').click();await next();
+                facts.push(dialog(),q('.calendar-day-tools').getBoundingClientRect().bottom<innerHeight);
+                q('.calendar-day-note-edit').click();await next();
+                const editor=app._calendarMemoEditor,save=editor.querySelector('.calendar-memo-editor-save');
+                const bounds=save.getBoundingClientRect();
+                facts.push(fits(editor),editor.scrollHeight<=editor.clientHeight+1,editor.querySelector('textarea').clientHeight>=64,
+                    bounds.bottom<=innerHeight,save.contains(document.elementFromPoint(bounds.x+bounds.width/2,bounds.y+bounds.height/2)));
+                app.closeCalendarMemoEditor();
+                return facts;
+            },date);
+            assert.deepEqual(results,Array(10).fill(true),width+': '+JSON.stringify(results));
+        }
+    });
+
+    await t.test('reading and browsing across a month preserve whitespace and never request a save',async()=>{
+        const result=await run(async date=>{
+            const original=store.runAtomicSaveBatch;
+            let writes=0;
+            store.runAtomicSaveBatch=function(...args){writes++;return original.apply(this,args)};
+            try {
+                app.openCalendarMemoEditor(date);
+                const input=app._calendarMemoEditor.querySelector('textarea');
+                input.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',isComposing:true,bubbles:true,cancelable:true}));
+                const stayed=app._calendarMemoEditorDate;
+                await app.moveCalendarMemoEditorDate(date,1);
+                const next=[app._calendarMemoEditorDate,app.currentDate.getMonth()];
+                await app.moveCalendarMemoEditorDate('2024-03-01',-1);
+                await app.saveCalendarMemoEditor(date);
+                return [stayed,...next,app.currentDate.getMonth(),writes,store.activeData.memos[date],!app._calendarMemoEditor];
+            }finally{store.runAtomicSaveBatch=original;}
+        },date);
+        assert.deepEqual(result,[date,'2024-03-01',2,1,0,memos[date],true]);
+    });
+
+    await t.test('an edited note is saved once and the day and month reflect it after a reload',async()=>{
+        const note='\n  新しい引き継ぎ\n  確認済み  ';
+        const result=await run(async (date,note)=>{
+            const original=store.runAtomicSaveBatch;
+            let writes=0;
+            store.runAtomicSaveBatch=function(...args){writes++;return original.apply(this,args)};
+            try {
+                app.openCalendarAgenda();
+                document.querySelector('.calendar-agenda-kinds [data-kind="memo"]').click();
+                document.querySelector('.calendar-agenda-day:last-child').click();
+                document.querySelector('.calendar-day-note-edit').click();
+                const editor=app._calendarMemoEditor,area=editor.querySelector('textarea');
+                area.value=note;area.dispatchEvent(new Event('input'));
+                const dirty=editor.querySelector('.calendar-memo-editor-status').textContent;
+                await app.saveCalendarMemoEditorInPlace(date);
+                await app.saveCalendarMemoEditorAndReturnToDayMenu(date);
+                const text=document.querySelector('.calendar-day-note').textContent;
+                document.querySelector('.calendar-agenda-back').click();
+                const matched=document.querySelector('.calendar-agenda-day:last-child').textContent.includes('新しい引き継ぎ');
+                app.closeModal();
+                return [dirty,writes,text,matched];
+            }finally{store.runAtomicSaveBatch=original;}
+        },date,note);
+        assert.deepEqual(result,['未保存',1,note,true]);
+        await reloadApp(page,'edited calendar note after restart');
+        assert.equal(await run(date=>store.activeData.memos[date],date),note);
+    });
+});

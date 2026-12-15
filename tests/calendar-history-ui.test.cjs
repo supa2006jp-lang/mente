@@ -16,6 +16,8 @@ function makeElement() {
         },
         appendChild(child) { this.children.push(child); return child; },
         addEventListener() {},
+        setAttribute(key, value) { (this.attributes ||= {})[key] = String(value); },
+        getAttribute(key) { return this.attributes?.[key] ?? null; },
         closest() { return null; },
         querySelector(selector) { return selector === '.events-container' ? this.events : makeElement(); },
         querySelectorAll() { return []; },
@@ -63,7 +65,8 @@ function makeApp(task) {
     app.escapeHtml = value => String(value);
     app.escapeJs = value => String(value).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
     app.getLocalDateString = () => '2026-11-16';
-    return { app, calendarDays, modalContent };
+    app.getLineLabel = line => line + '号ライン';
+    return { app, calendarDays, modalContent, store };
 }
 
 test('calendar badges block dragging historical dates while retaining completion click', () => {
@@ -156,4 +159,49 @@ test('calendar line checks keep snapshots and tolerate padded spreadsheet values
     assert.equal(app.matchesCalendarLineFilter({lineNo:'   '},{lineNo:' 2 '}),true);
     app.calLineFilter='all';
     assert.equal(app.matchesCalendarLineFilter({}),true);
+});
+
+test('agenda includes open days once, separates recorded lines and ignores guides, cancelled work and blank notes', () => {
+    const {app,store} = makeApp({id:'p',machineId:'machine-1',lineNo:'2',startDate:'2026-11-02',periodDays:7,content:'給油'});
+    store.activeData.tasks.push({id:'c',machineId:'machine-1',lineNo:'2',startDate:'2026-11-04',periodDays:0,scheduleCancelled:true});
+    store.activeData.history = [
+        {id:'done',machineId:'machine-1',taskId:'p',lineNo:'2',date:'2026-11-11',scheduledDate:'2026-11-09',taskContent:'給油'},
+        {id:'old',machineId:'machine-1',lineNo:' 5 ',date:'2026-11-02',errorContent:'旧ライン'},
+        {id:'guide',lineNo:'2',isManualGuide:true,date:'2026-11-28'}
+    ];
+    store.activeData.memos = {'2026-11-01':'　 ','2026-11-02':'引き継ぎ'};
+    const before = JSON.stringify(store.activeData);
+    const items = () => Array.from(app.getCalendarAgendaDays(2026,10), d => [d.date,Array.from(d.entries,e=>e.kind)]);
+    app.calLineFilter = '2';
+    assert.deepEqual(items(),[['2026-11-02',['plan','memo']],['2026-11-11',['history']],['2026-11-16',['plan']],['2026-11-23',['plan']],['2026-11-30',['plan']]]);
+    const plans = app.getCalendarAgendaDays(2026,10).flatMap(d=>d.entries).filter(e=>e.kind==='plan');
+    assert.deepEqual(Array.from(plans,p=>p.late),[true,false,false,false]);
+    app.calLineFilter = '5';
+    assert.deepEqual(items(),[['2026-11-02',['history','memo']]]);
+    assert.equal(JSON.stringify(store.activeData),before);
+});
+
+test('date labels, adjacent days and historical equipment lines are unambiguous across years', () => {
+    const {app}=makeApp({id:'x'});
+    assert.equal(app.calendarDayLabel('2024-02-29'),'2024年2月29日（木）');
+    assert.equal(app.getCalendarMemoNeighborInfo('2024-02-29',1).dateStr,'2024-03-01');
+    assert.equal(app.getCalendarMemoNeighborInfo('2024-01-01',-1).dateStr,'2023-12-31');
+    assert.equal(app.getCalendarMemoNeighborInfo('1000-01-01',-1).dateStr,'');
+    assert.equal(app.getCalendarMemoNeighborInfo('9999-12-31',1).dateStr,'');
+    const current = {name:'搬送機',model:'CV-2',lineNo:'5'};
+    assert.equal(app.calendarEquipmentLabel({lineNo:' 2 '},current),'2号ライン ／ 搬送機 [CV-2]');
+    assert.equal(app.calendarEquipmentLabel({lineNo:'　'},current),'5号ライン ／ 搬送機 [CV-2]');
+});
+
+test('an outstanding plan stays ahead of finished work and the memo has a date-specific button label', () => {
+    const {app,store,calendarDays}=makeApp({id:'a',machineId:'machine-1',startDate:'2026-11-03',periodDays:0,content:'週末点検'});
+    store.activeData.history=[1,2,3].map(id=>({id,machineId:'machine-1',date:'2026-11-03',errorContent:'修理'+id}));
+    store.activeData.memos={'2026-11-03':'申し送り'};
+    app.renderCalendar();
+    const items=calendarDays.children[2].events.children;
+    assert.equal(items[0].classList.contains('one-off-planned'),true);
+    assert.equal(items[0].classList.contains('calendar-day-overflow-hidden'),false);
+    assert.equal(items[3].classList.contains('calendar-day-overflow-hidden'),true);
+    assert.equal(items.at(-1).textContent,'+2件');
+    assert.equal(items[4].getAttribute('aria-label'),'2026年11月3日（火）のメモを編集');
 });

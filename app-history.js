@@ -127,67 +127,116 @@
             price: price === null ? part.price : price / 1000 };
     }
 
-    openDayQuickMenu(dateStr) {
+    openDayQuickMenu(dateStr, calendarList = null) {
         const scheduled = this.getScheduledTasksForDate(dateStr).filter(item => this.matchesCalendarLineFilter(item));
         const history = this.getHistoryForDate(dateStr).filter(item => this.matchesCalendarLineFilter(item));
-        const [year, month, day] = dateStr.split('-');
-
-        this.openModal('day-menu', `${month}/${day} の管理メニュー`, () => {
+        const deliveries = this.getCalendarDeliveries(dateStr);
+        const memo = String(store.activeData.memos?.[dateStr] ?? '');
+        const late = dateStr < this.getLocalDateString();
+        const line = this.calendarLineCaption();
+        const escape = value => this.escapeHtml(String(value ?? ''));
+        this.openModal('day-menu', this.calendarDayLabel(dateStr), () => {
             const content = document.getElementById('modal-content');
-            content.innerHTML = `
-                <div style="margin-bottom: 24px;">
-                    <h4 style="font-size:0.85rem; color:var(--text-light); margin-bottom:12px;"><i class="fa-solid fa-wrench"></i> メンテナンス予定</h4>
-                    ${scheduled.length === 0 ? '<p style="font-size:0.85rem; padding:12px; background:var(--background); border-radius:8px;">予定はありません。</p>' : `
-                        <div style="display:flex; flex-direction:column; gap:10px;">
-                            ${scheduled.map(s => `
-                                <div style="display:flex; justify-content:space-between; align-items:center; padding:12px; background:var(--primary-light); border-radius:8px; border:1px solid var(--primary);">
-                                    <div>
-                                        <div style="font-weight:800; color:var(--primary);">${this.escapeHtml(s.content)}</div>
-                                        <div style="font-size:0.75rem; color:var(--text-light);">${this.escapeHtml(this.getHistoryMachine(s)?.name || '不明')}</div>
-                                    </div>
-                                    <button class="primary-btn" style="padding:4px 12px; font-size:0.75rem" onclick="app.closeModal(); app.openCompletionForm('${this.escapeJs(s.id)}', '${dateStr}', '', '${this.escapeHtml(this.escapeJs(s.machineId))}')">完了を記録</button>
-                                </div>
-                            `).join('')}
-                        </div>
-                    `}
-                </div>
-
-                <div style="margin-bottom: 24px;">
-                    <h4 style="font-size:0.85rem; color:var(--text-light); margin-bottom:12px;"><i class="fa-solid fa-clock-rotate-left"></i> 完了済みの記録</h4>
-                    ${history.length === 0 ? '<p style="font-size:0.85rem; padding:12px; background:var(--background); border-radius:8px;">記録はありません。</p>' : `
-                        <div style="display:flex; flex-direction:column; gap:10px;">
-                            ${history.map(h => `
-                                <button type="button" class="history-inline-action" style="display:flex; width:100%; justify-content:space-between; align-items:center; padding:12px; background:white; border:1px solid var(--border); border-radius:8px; text-align:left;" onclick="app.closeModal(); app.openHistoryEditForm('${this.escapeJs(h.id)}')">
-                                    <span>
-                                        <span style="display:block; font-weight:800;">${h.isSudden ? '<span style="color:var(--danger)">[突発]</span> ' : ''}${this.escapeHtml(this.getHistoryDisplayText(h))}</span>
-                                        <span style="display:block; font-size:0.75rem; color:var(--text-light);">${this.escapeHtml(this.getHistoryMachine(h)?.name || '不明')}</span>
-                                    </span>
-                                </button>
-                            `).join('')}
-                        </div>
-                    `}
-                </div>
-
-                <div style="margin-bottom: 24px;">
-                    <h4 style="font-size:0.85rem; color:var(--text-light); margin-bottom:12px;"><i class="fa-solid fa-note-sticky"></i> カレンダーに表示するメモ</h4>
-                    <div style="padding:14px; border:1px solid #fde68a; border-radius:12px; background:#fffbeb;">
-                        <div style="font-size:0.92rem; color:#78350f; font-weight:850; line-height:1.65; margin-bottom:12px; min-height:86px; max-height:180px; overflow:auto; white-space:pre-wrap;">${store.activeData.memos[dateStr] ? this.escapeHtml(store.activeData.memos[dateStr]) : 'この日のメモは未入力です。'}</div>
-                        <button class="primary-btn" style="width:100%; font-weight:900;" onclick="app.closeModal(); app.openCalendarMemoEditor('${dateStr}', null, { returnToDayMenu: true })">
-                            <i class="fa-solid fa-note-sticky"></i> 大きいメモ編集を開く
-                        </button>
-                        <p style="font-size:0.65rem; color:var(--text-light); margin-top:6px;">※カレンダーセルのメモアイコンと同じ編集画面を開きます。</p>
+            const plans = scheduled.map(task => {
+                const period = this.getScheduledTaskOccurrencePeriodDays(task, dateStr);
+                const type = period > 0 ? '定期' : '単発';
+                return `<article class="calendar-day-task">
+                    <div>
+                        <span class="calendar-label ${late ? 'late' : 'plan'}">${type}${late ? '・期限切れ' : ''}</span>
+                        <strong>${escape(task.content || '予定')}</strong>
+                        <small>${escape(this.calendarEquipmentLabel(task))}</small>
                     </div>
+                    <button type="button" class="primary-btn" data-task="${escape(task.id)}" data-machine="${escape(task.machineId)}"
+                        onclick="app.closeModal(); app.openCompletionForm('${escape(this.escapeJs(task.id))}', '${escape(this.escapeJs(dateStr))}', '', '${escape(this.escapeJs(task.machineId))}')">完了を記録</button>
+                </article>`;
+            });
+            const records = history.map(record => {
+                const workers = Array.isArray(record.workers) ? record.workers.join('、') : record.workers;
+                const description = [this.calendarEquipmentLabel(record), workers].filter(Boolean).join(' ／ ');
+                return `<button type="button" class="history-inline-action calendar-day-record" data-record="${escape(record.id)}"
+                    onclick="app.closeModal(); app.openHistoryEditForm('${escape(this.escapeJs(record.id))}')">
+                    <span>
+                        <span class="calendar-label ${this.isPlannedHistory(record) ? 'history' : 'incident'}">${this.calendarRecordLabel(record)}</span>
+                        <strong>${escape(this.getHistoryDisplayText(record))}</strong>
+                        <small>${escape(description)}</small>
+                    </span>
+                    <i class="fa-solid fa-chevron-right" aria-hidden="true"></i>
+                </button>`;
+            });
+            content.innerHTML = `
+                <section data-section="plan" data-day="${escape(dateStr)}">
+                    <h4>メンテナンス予定 <span>${plans.length}件</span></h4>
+                    ${plans.join('') || '<p class="calendar-day-empty">予定はありません。</p>'}
+                </section>
+                <section data-section="history">
+                    <h4>作業記録 <span>${records.length}件</span></h4>
+                    ${records.join('') || '<p class="calendar-day-empty">記録はありません。</p>'}
+                </section>
+                <section data-section="memo">
+                    <h4>メモ</h4>
+                    ${memo.trim() ? `<p class="calendar-day-note">${escape(memo)}</p>` : ''}
+                    <button type="button" class="secondary-btn calendar-day-note-edit"><i class="fa-solid fa-note-sticky" aria-hidden="true"></i>
+                        ${memo.trim() ? 'メモを編集' : 'メモを追加'}</button>
+                </section>`;
+            content.querySelector('.calendar-day-note-edit').onclick = () => {
+                this.closeModal();
+                this.openCalendarMemoEditor(dateStr, null, { returnToDayMenu: true, calendarList });
+            };
+            if (deliveries.length) {
+                this.prependCalendarDeliveries(content, deliveries, () => this.openDayQuickMenu(dateStr, calendarList));
+                const section = content.querySelector('.calendar-delivery-list');
+                section.dataset.section = 'delivery';
+                section.querySelector('h4').textContent = '部品の入荷予定 ' + deliveries.length + '件';
+                content.querySelector('[data-section="plan"]').after(section);
+            }
+            const tools = document.createElement('div');
+            tools.className = 'calendar-day-tools';
+            tools.innerHTML = `
+                <div class="calendar-day-nav">
+                    <button type="button" data-offset="-1"><i class="fa-solid fa-chevron-left" aria-hidden="true"></i> 前日</button>
+                    <button type="button" class="calendar-day-locate">この日を表示</button>
+                    <button type="button" data-offset="1">翌日 <i class="fa-solid fa-chevron-right" aria-hidden="true"></i></button>
                 </div>
-
-                <div style="border-top: 1px dashed var(--border); padding-top: 16px; display:flex; gap:8px;">
-                    <button class="secondary-btn" style="flex:1" onclick="app.closeModal(); app.openSuddenRecordModal('${dateStr}')"><i class="fa-solid fa-plus"></i> 突発対応を登録</button>
-                </div>
-            `;
-            const deliveries = this.getCalendarDeliveries?.(dateStr);
-            if (deliveries?.length) this.prependCalendarDeliveries(content, deliveries, () => this.openDayQuickMenu(dateStr));
-            // Remove the default save button since this is a menu
-            document.querySelector('.modal-footer .primary-btn').classList.add('hidden');
+                <span>${escape(line)}${this.calLineFilter && this.calLineFilter !== 'all' ? '（入荷・メモは部署共通）' : ''}</span>`;
+            content.before(tools);
+            for (const button of tools.querySelectorAll('[data-offset]')) {
+                const neighbor = this.getCalendarMemoNeighborInfo(dateStr, Number(button.dataset.offset));
+                button.disabled = !neighbor.dateStr;
+                button.onclick = () => {
+                    this.openDayQuickMenu(neighbor.dateStr, calendarList && { ...calendarList, section: '' });
+                    const next = document.querySelector(`.calendar-day-nav [data-offset="${button.dataset.offset}"]`);
+                    if (!next?.disabled) next?.focus({ preventScroll: true });
+                };
+            }
+            tools.querySelector('.calendar-day-locate').onclick = () => {
+                this.closeModal();
+                if (this.currentView !== 'calendar') this.switchView('calendar');
+                this.focusCalendarDate(new Date(dateStr + 'T12:00:00'));
+            };
+            const footer = document.querySelector('#modal-container .modal-footer');
+            const close = footer.querySelector('.secondary-btn');
+            close.textContent = '閉じる';
+            if (calendarList) {
+                const back = document.createElement('button');
+                back.type = 'button';
+                back.className = 'secondary-btn calendar-agenda-back';
+                back.textContent = '月一覧に戻る';
+                back.onclick = () => this.openCalendarAgenda(calendarList);
+                footer.prepend(back);
+            }
+            const sudden = document.createElement('button');
+            sudden.type = 'button';
+            sudden.className = 'primary-btn calendar-day-register';
+            sudden.textContent = '突発対応を登録';
+            sudden.onclick = () => { this.closeModal(); this.openSuddenRecordModal(dateStr); };
+            footer.appendChild(sudden);
+            document.getElementById('modal-save-btn').classList.add('hidden');
         });
+        if (calendarList?.section) {
+            const body = document.getElementById('modal-content');
+            const target = [...body.querySelectorAll('[data-section]')].find(el => el.dataset.section === calendarList.section);
+            if (target && target !== body.firstElementChild) body.scrollTop = target.getBoundingClientRect().top - body.getBoundingClientRect().top - 10;
+        }
     }
 
     async deleteDayMemo(date) {
