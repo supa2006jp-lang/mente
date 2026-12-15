@@ -56,6 +56,23 @@
         return query.normalize('NFKC').toLowerCase().split(/\s+/).filter(Boolean);
     }
 
+    bindCalendarListSearch(query, render, firstResult) {
+        query.oninput = render;
+        query.onkeydown = event => {
+            if (event.isComposing || event.keyCode === 229) {
+                event.stopPropagation();
+            } else if (event.key === 'Escape' && query.value) {
+                event.stopPropagation();
+                event.preventDefault();
+                query.value = '';
+                render();
+            } else if (event.key === 'Enter') {
+                event.preventDefault();
+                firstResult();
+            }
+        };
+    }
+
     calendarAgendaFilter(query) {
         const terms = this.calendarAgendaWords(query).map(word => {
             // Compare dates numerically so that "2/1" cannot also select the 10th–19th.
@@ -291,20 +308,7 @@
                     row?.focus({ preventScroll: true });
                 }
             };
-            query.oninput = render;
-            query.onkeydown = event => {
-                if (event.isComposing || event.keyCode === 229) {
-                    event.stopPropagation();
-                } else if (event.key === 'Escape' && query.value) {
-                    event.stopPropagation();
-                    event.preventDefault();
-                    query.value = '';
-                    render();
-                } else if (event.key === 'Enter') {
-                    event.preventDefault();
-                    body.querySelector('.calendar-agenda-day')?.click();
-                }
-            };
+            this.bindCalendarListSearch(query, render, () => body.querySelector('.calendar-agenda-day')?.click());
             reset.onclick = () => { query.value = ''; selected = 'all'; render(); query.focus(); };
             render();
         });

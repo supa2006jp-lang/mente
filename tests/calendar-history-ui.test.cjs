@@ -237,3 +237,64 @@ test('the overdue view groups only uncompleted work and remaining deliveries bef
     assert.deepEqual(get('2026-01-01'),[]);
     assert.deepEqual(get('2026-01-02'),[]);
 });
+
+test('deadline search preserves maintenance scope, order identity, date precision and existing completions', () => {
+    const task = { id:'same', machineId:'machine-1', lineNo:'2', content:'送り点検', startDate:'2026-11-01', periodDays:7 };
+    const {app,store} = makeApp(task);
+    store.activeData.tasks.push({...task, machineId:'machine-2', lineNo:'5', content:'別ライン'});
+    store.getMachines = () => [{id:'machine-1',name:'搬送機',model:'CV-12'}, {id:'machine-2',name:'別設備',lineNo:'5'}];
+    store.activeData.history.push({taskId:'same',machineId:'machine-1',scheduledDate:'2026-11-08',date:'2026-11-09'});
+    const order = {id:'po-PK-7',name:'パッキン',model:'3/4',unit:'個',orderedBy:'担当甲',supplier:'仕入先'};
+    app.indexCalendarDeliveries = () => new Map(['2026-10-28','2026-11-10','2026-11-16'].map(dueDate =>
+        [dueDate,[{order,dueDate,remaining:3,overdue:dueDate<'2026-11-16'}]]));
+    app.calLineFilter='2';
+    const rows=app.getCalendarOverdueRows();
+    const results = query => {
+        const test=app.calendarAgendaFilter(query);
+        return Array.from(rows.filter(row=>test(app.calendarOverdueEntry(row),row.date)),row=>row.date);
+    };
+    assert.deepEqual(results(''), ['2026-10-28','2026-11-01','2026-11-10','2026-11-15']);
+    assert.deepEqual(results('ＣＶ－１２　送り　１１／１'), ['2026-11-01']);
+    assert.deepEqual(results('仕入先　＃ｐｋ－７　担当甲　３／４'), ['2026-10-28','2026-11-10']);
+    assert.deepEqual(results('11/1 担当甲'), []);
+    app.calLineFilter='5';
+    assert.equal(app.getCalendarOverdueRows().length,5);
+    assert.equal(JSON.stringify(order).includes('entry'),false);
+});
+
+test('a cross-month move reports affected cycles and completion links before it writes anything', () => {
+    const task={id:'weekly',machineId:'machine-1',content:'点検',startDate:'2026-12-01',periodDays:7};
+    const {app,store}=makeApp(task);
+    const history={id:'r',taskId:task.id,machineId:task.machineId,date:'2026-12-17',scheduledDate:'2026-12-15'};
+    store.activeData.history.push(history);
+    store.data={currentDepartmentId:'a'};
+    const before=JSON.stringify(store.activeData);
+    const preview=target=>app.calendarMoveProposal(task,'2026-12-08',target);
+    for(const bad of ['2026-12-08','2026-12-01','2026-12-15','2027-02-29','9999-12-31','']) assert.ok(preview(bad).error,bad);
+    const proposal=preview('2027-01-01');
+    assert.match(proposal.confirmText,/2026-12-08 → 2027-01-01/);
+    assert.match(proposal.confirmText,/3回分/);
+    assert.match(proposal.confirmText,/2026-12-15 → 2027-01-08/);
+    assert.equal(proposal.move.machineId,task.machineId);
+    assert.equal(proposal.move.department,'a');
+    assert.equal(JSON.stringify(store.activeData),before);
+});
+
+test('the date picker rechecks the task before saving, including same id renames and newly completed occurrences', async () => {
+    const task={id:'m',machineId:'machine-1',content:'伝動点検',startDate:'2024-02-29',periodDays:0};
+    const {app,store}=makeApp(task);
+    store.data={currentDepartmentId:'d'};
+    app.renderCalendar=()=>{};
+    store.runAtomicSaveBatch=async cb=>cb();
+    const move=app.calendarMoveProposal(task,task.startDate,'2024-03-01').move;
+    store.data.currentDepartmentId='changed';
+    assert.ok((await app.saveCalendarTaskMove(move,true)).error);
+    store.data.currentDepartmentId='d';
+    task.content='別の点検';
+    assert.ok((await app.saveCalendarTaskMove(move,true)).error);
+    task.content=move.content;
+    store.activeData.history.push({taskId:'m',machineId:'machine-1',date:'2024-03-01',scheduledDate:'2024-02-29'});
+    assert.ok((await app.saveCalendarTaskMove(move,true)).error);
+    assert.equal(task.startDate,'2024-02-29');
+    assert.ok(!app._calendarMoveFailure);
+});

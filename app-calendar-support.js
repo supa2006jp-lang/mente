@@ -7,34 +7,162 @@
     handleTaskDrop(taskId, sourceDate, targetDate, machineId) {
         if (sourceDate === targetDate || this._calendarMoveSaving) return;
         const task = this.findScheduledTask(taskId, machineId);
-        if (!task || !this.isCalendarTaskVisible(task) || !this.isTaskScheduleOccurrenceDraggable(task, sourceDate)
-            || this.isScheduledTaskOccurrenceDone(task, sourceDate, undefined, null)) return;
-
-        const sourceTime = this.parseTaskScheduleDate(sourceDate);
-        const targetTime = this.parseTaskScheduleDate(targetDate);
-        if (sourceTime === null || targetTime === null) return;
-        const completions = this.getCalendarCompletionMoves(task, sourceDate, targetDate);
-        const conflict = this.getCalendarMoveTargetConflict(task, targetDate, completions, sourceDate);
-        if (conflict) {
-            this.showToast?.(conflict, 'warning');
+        const proposal = this.calendarMoveProposal(task, sourceDate, targetDate);
+        if (proposal.error) {
+            this.showToast?.(proposal.error, 'warning');
             return;
         }
-        const diffDays = Math.round((targetTime - sourceTime) / 86400000);
-        const isOneOff = (parseInt(task.periodDays) || 0) <= 0;
-        const moveText = diffDays > 0 ? `${diffDays}日後に移動` : `${Math.abs(diffDays)}日前へ移動`;
-        const confirmText = isOneOff
-            ? `単発予定「${task.content}」の日付を ${moveText} しますか？`
-            : `「${task.content}」のこの予定を ${moveText} し、以降の周期を調整しますか？`;
+        if (confirm(proposal.confirmText)) return this.saveCalendarTaskMove(proposal.move);
+    }
 
-        const dates = [...new Set(completions.map(change => `${change.from} → ${change.to}`))];
-        const impact = dates.length ? `\n\n完了済みの${completions.length}件を次の予定日に引き継ぎます。実施日は保持されます。\n${dates.join('\n')}` : '';
-        const occupied = this.isScheduledTaskOccurrenceDate(task, targetDate)
-            ? `\n\n${targetDate} には同じ点検の未完了予定があります。移動後はこの日の点検を1回として扱います。` : '';
-        if (!confirm(confirmText + occupied + impact)) return;
-        return this.saveCalendarTaskMove({
+    calendarMoveProposal(task, sourceDate, targetDate) {
+        if (!task || !this.isCalendarTaskVisible(task) || !this.isTaskScheduleOccurrenceDraggable(task, sourceDate)
+            || this.isScheduledTaskOccurrenceDone(task, sourceDate, undefined, null)) {
+            return { error: '対象の予定が変更されたか、すでに完了しています。カレンダーで確認してください。' };
+        }
+        const sourceTime = this.parseTaskScheduleDate(sourceDate);
+        const targetTime = this.parseTaskScheduleDate(targetDate);
+        if (sourceTime === null || targetTime === null || targetDate < '1000-01-01') return { error: '変更先の日付を入力してください。' };
+        if (sourceDate === targetDate) return { error: '元の予定日とは別の日付を選んでください。' };
+        const completions = this.getCalendarCompletionMoves(task, sourceDate, targetDate);
+        if (completions.some(change => this.parseTaskScheduleDate(change.to) === null)) {
+            return { error: '変更後の完了記録がカレンダーの表示範囲を超えます。' };
+        }
+        const conflict = this.getCalendarMoveTargetConflict(task, targetDate, completions, sourceDate);
+        if (conflict) return { error: conflict };
+        const days = (targetTime - sourceTime) / 86400000;
+        const period = parseInt(task.periodDays, 10) || 0;
+        const moveText = days > 0 ? days + '日後に移動' : Math.abs(days) + '日前へ移動';
+        const question = period <= 0
+            ? '単発予定「' + task.content + '」の日付を ' + moveText + ' しますか？'
+            : '「' + task.content + '」のこの予定を ' + moveText + ' し、以降の周期を調整しますか？';
+        const notes = [];
+        if (period > 0) {
+            // A forward jump can replace whole cycles even when the destination itself is empty.
+            if (days < 0) notes.push('元の予定日より前に設定されていた予定は残ります。');
+            const between = Math.floor((days - 1) / period);
+            if (between > 0) notes.push('移動先までの間にある' + between + '回分の元の定期予定も組み直します。');
+            const step = period * 86400000;
+            const nextTime = targetTime + Math.max(1, Math.ceil((sourceTime - targetTime) / step)) * step;
+            if (nextTime <= Date.UTC(9999, 11, 31)) {
+                notes.push('新しい周期の次回予定は ' + new Date(nextTime).toISOString().slice(0, 10) + ' です。');
+            }
+        }
+        if (this.isScheduledTaskOccurrenceDate(task, targetDate)) {
+            notes.push(targetDate + ' には同じ点検の未完了予定があります。移動後はこの日の点検を1回として扱います。');
+        }
+        const dates = [...new Set(completions.map(change => change.from + ' → ' + change.to))];
+        if (dates.length) notes.push('完了済みの' + completions.length + '件を次の予定日に引き継ぎます。実施日は保持されます。\n' + dates.join('\n'));
+        const confirmText = [question, sourceDate + ' → ' + targetDate, ...notes].join('\n\n');
+        const move = {
             department: store.data.currentDepartmentId, taskId: task.id, machineId: task.machineId, content: task.content, sourceDate, targetDate,
             schedule: JSON.stringify(this.getTaskScheduleSegments(task)), completions: completionSignature(completions)
-        });
+        };
+        return { move, confirmText, notes };
+    }
+
+    addCalendarMoveButton(primary, task, sourceDate, moved) {
+        if (!this.isTaskScheduleOccurrenceDraggable(task, sourceDate)) return;
+        const change = document.createElement('button');
+        change.type = 'button';
+        change.className = 'secondary-btn calendar-move-date';
+        change.textContent = '予定日変更';
+        change.onclick = () => this.openCalendarMoveDialog(task, sourceDate, moved);
+        primary.after(change);
+    }
+
+    openCalendarMoveDialog(task, sourceDate, moved) {
+        if (this._calendarMoveSaving || document.getElementById('calendar-move-dialog')) return;
+        const department = store.data.currentDepartmentId;
+        const schedule = JSON.stringify(this.getTaskScheduleSegments(task));
+        const { id, machineId, content } = task;
+        const dialog = document.createElement('dialog');
+        dialog.id = 'calendar-move-dialog';
+        dialog.setAttribute('aria-labelledby', 'calendar-move-title');
+        dialog.innerHTML = `
+            <form>
+                <h3 id="calendar-move-title">メンテの予定日を変更</h3>
+                <div class="calendar-move-work"><small></small><strong></strong><span></span></div>
+                <label for="calendar-move-target">変更先の日付</label>
+                <input id="calendar-move-target" type="date" required min="1000-01-01" max="9999-12-31">
+                <div class="calendar-move-presets">
+                    <button type="button" data-days="0">今日</button>
+                    <button type="button" data-days="1">明日</button>
+                    <button type="button" data-days="7">1週間後</button>
+                </div>
+                <p class="calendar-move-notes" role="status"></p>
+                <div class="calendar-move-buttons">
+                    <button type="button" class="secondary-btn">戻る</button>
+                    <button type="submit" class="primary-btn">変更を確認</button>
+                </div>
+            </form>`;
+        const form = dialog.querySelector('form');
+        const input = form.querySelector('input');
+        const status = form.querySelector('[role="status"]');
+        const back = form.querySelector('.secondary-btn');
+        const save = form.querySelector('.primary-btn');
+        const period = parseInt(task.periodDays, 10) || 0;
+        form.querySelector('small').textContent = this.calendarEquipmentLabel(task);
+        form.querySelector('strong').textContent = content || 'メンテナンス';
+        form.querySelector('.calendar-move-work span').textContent = this.calendarDayLabel(sourceDate)
+            + (period > 0 ? '・' + period + '日周期' : '・単発');
+        input.value = sourceDate;
+        let busy = false;
+        const preview = () => {
+            const latest = this.findScheduledTask(id, machineId);
+            const stale = department !== store.data.currentDepartmentId || !latest || latest.content !== content
+                || JSON.stringify(this.getTaskScheduleSegments(latest)) !== schedule;
+            const plan = stale ? { error: '対象の予定が変更されました。カレンダーから選び直してください。' }
+                : this.calendarMoveProposal(latest, sourceDate, input.value);
+            const summary = period > 0 ? 'この回以降も' + period + '日周期で変更します。' : 'この単発予定を移動します。';
+            status.textContent = plan.error || [summary, ...plan.notes].join('\n');
+            status.classList.toggle('is-error', !!plan.error && (stale || input.value !== sourceDate));
+            save.disabled = !!plan.error;
+            return plan;
+        };
+        input.oninput = preview;
+        for (const button of form.querySelectorAll('[data-days]')) {
+            const day = () => {
+                const date = new Date();
+                date.setDate(date.getDate() + Number(button.dataset.days));
+                return this.getLocalDateString(date);
+            };
+            button.title = this.calendarDayLabel(day());
+            button.onclick = () => {
+                input.value = day();
+                preview();
+            };
+        }
+        back.onclick = () => dialog.close();
+        dialog.oncancel = event => { if (busy) event.preventDefault(); };
+        dialog.onclose = () => dialog.remove();
+        form.onsubmit = async event => {
+            event.preventDefault();
+            if (busy) return;
+            const plan = preview();
+            if (plan.error || !confirm(plan.confirmText)) return;
+            busy = true;
+            for (const control of form.elements) control.disabled = true;
+            status.textContent = '保存中…';
+            const result = await this.saveCalendarTaskMove(plan.move, true);
+            busy = false;
+            if (result.error) {
+                for (const control of form.elements) control.disabled = false;
+                status.textContent = result.error;
+                status.classList.add('is-error');
+                save.focus();
+                return;
+            }
+            dialog.close();
+            dialog.remove();
+            if (department === store.data.currentDepartmentId && this.currentView === 'calendar') {
+                moved(plan.move.targetDate, '予定日を ' + plan.move.targetDate.replaceAll('-', '/') + ' に変更しました。');
+            }
+        };
+        document.body.append(dialog);
+        preview();
+        dialog.showModal();
+        input.focus();
     }
 
     getCalendarCompletionMoves(task, sourceDate, targetDate) {
@@ -73,8 +201,10 @@
         return '';
     }
 
-    async saveCalendarTaskMove(move) {
-        if (!move || this._calendarMoveSaving || move.department !== store.data.currentDepartmentId) return;
+    async saveCalendarTaskMove(move, inDialog = false) {
+        if (!move || this._calendarMoveSaving || move.department !== store.data.currentDepartmentId) {
+            return { error: '保存中の処理と選択中の部署を確認してください。' };
+        }
         const { taskId, sourceDate, targetDate } = move;
         this._calendarMoveSaving = true;
         this.renderCalendarMoveFeedback();
@@ -83,6 +213,7 @@
                 const task = this.findScheduledTask(taskId, move.machineId);
                 const completions = task ? this.getCalendarCompletionMoves(task, sourceDate, targetDate) : [];
                 const changed = move.department !== store.data.currentDepartmentId || !task || !this.isCalendarTaskVisible(task)
+                    || task.content !== move.content || !this.isTaskScheduleOccurrenceDraggable(task, sourceDate)
                     || JSON.stringify(this.getTaskScheduleSegments(task)) !== move.schedule
                     || this.isScheduledTaskOccurrenceDone(task, sourceDate, undefined, null);
                 const conflict = changed ? '予定が変更されました。カレンダーで現在の予定を確認してください。'
@@ -116,7 +247,11 @@
                 for (const { record, date } of retained.legacyLinks) record.scheduledDate = date;
             });
             this._calendarMoveFailure = null;
+            return { saved: true };
         } catch (error) {
+            if (inDialog) {
+                return { error: error.code === 'SCHEDULE_CHANGED' ? error.message : '保存できませんでした。元の予定は変わっていません。もう一度お試しください。' };
+            }
             this._calendarMoveFailure = error.code === 'SCHEDULE_CHANGED' ? null : move;
             if (!this._calendarMoveFailure) this.showToast?.(error.message, 'warning');
         } finally {
@@ -444,89 +579,264 @@
         return groups.sort((a, b) => a.dates[0].localeCompare(b.dates[0]));
     }
 
-    updateTelop() {
+    getCalendarOverdueDeliveries(deliveries = this.indexCalendarDeliveries()) {
+        const late = [];
+        for (const entries of deliveries.values()) {
+            for (const entry of entries) if (entry.overdue) late.push(entry);
+        }
+        return late.sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+    }
+
+    updateTelop(deliveries) {
         const text = document.getElementById('cal-telop-text');
         const button = document.getElementById('cal-telop-container');
+        const arrivals = document.getElementById('cal-overdue-deliveries');
         if (!text || !button) return;
         const groups = this.getCalendarOverdueGroups();
         const count = groups.reduce((sum, group) => sum + group.dates.length, 0);
+        const late = arrivals ? this.getCalendarOverdueDeliveries(deliveries) : [];
+        const showCount = (control, label, number, first, caption, kind) => {
+            control.title = caption + '\n' + first;
+            control.setAttribute('aria-label', label + ' ' + number + '件。' + control.title);
+            control.querySelector('.telop-text').innerHTML =
+                '<strong>' + label + ' <span>' + number + '件</span></strong><span class="calendar-status-preview">'
+                + this.escapeHtml(first) + '</span><i class="fa-solid fa-chevron-right" aria-hidden="true"></i>';
+            control.onclick = () => this.openCalendarOverdueList(kind);
+        };
         button.disabled = count === 0;
+        button.hidden = !count && !!late.length;
         if (count) {
+            button.classList.remove('all-clear');
             const { machine, task, dates } = groups[0];
             const first = [dates[0].replaceAll('-', '/'), machine?.model || machine?.name, task.content].filter(Boolean).join(' ');
-            button.classList.remove('all-clear');
-            button.title = '昨日までの未完了を表示（全期間）\n' + first;
-            text.innerHTML = '<strong>期限切れ ' + count + '件</strong><span class="calendar-status-preview">'
-                + this.escapeHtml(first) + '</span><i class="fa-solid fa-chevron-right" aria-hidden="true"></i>';
-            button.onclick = () => this.openCalendarOverdueList();
+            showCount(button, '期限切れ', count, first, '昨日までの未完了を表示（全期間）', 'plan');
         } else {
-            button.classList.add('all-clear');
             button.title = '昨日までの未完了はありません';
+            button.classList.add('all-clear');
+            button.removeAttribute?.('aria-label');
             text.innerHTML = '<i class="fa-solid fa-circle-check" aria-hidden="true"></i> 期限切れなし'
                 + '<span class="sr-only">未完了の定期メンテナンスはありません</span>';
             button.onclick = null;
         }
+        if (!arrivals) return;
+        arrivals.hidden = !late.length;
+        if (late.length) {
+            const { order, dueDate, remaining } = late[0];
+            const first = [dueDate.replaceAll('-', '/'), order.name, order.model, '未入荷 ' + remaining + (order.unit || '個')].filter(Boolean).join(' ');
+            showCount(arrivals, '納期超過', late.length, first, '昨日までの未入荷を予定日別に表示（全期間・部署共通）', 'delivery');
+        } else {
+            arrivals.querySelector('.telop-text').replaceChildren();
+            arrivals.removeAttribute('aria-label');
+            arrivals.title = '';
+            arrivals.onclick = null;
+        }
     }
 
-    openCalendarOverdueList() {
-        const groups = this.getCalendarOverdueGroups(this.buildCalendarRenderCache());
-        const rows = groups.flatMap(group => group.dates.map(date => ({ date, task: group.task, machine: group.machine })));
-        if (!rows.length) {
-            this.renderCalendar();
-            return;
+    getCalendarOverdueRows() {
+        const rows = [];
+        for (const { task, machine, dates } of this.getCalendarOverdueGroups(this.buildCalendarRenderCache())) {
+            for (const date of dates) rows.push({ kind: 'plan', date, task, machine });
         }
-        rows.sort((a, b) => a.date.localeCompare(b.date));
-        const line = this.calLineFilter === 'all' ? '全ライン' : this.getLineLabel(this.calLineFilter);
-        this.openModal('calendar-overdue', '期限切れ ' + rows.length + '件', () => {
-            const body = document.getElementById('modal-content');
-            const scope = document.createElement('p');
-            scope.className = 'calendar-overdue-scope';
-            scope.textContent = line + '　昨日までの未完了（単発・定期）';
-            const list = document.createElement('div');
-            list.className = 'calendar-overdue-list';
-            const more = document.createElement('button');
-            more.type = 'button';
-            more.className = 'secondary-btn calendar-overdue-more';
-            body.append(scope, list, more);
-            let offset = 0;
-            const appendPage = () => {
-                const end = Math.min(offset + 30, rows.length);
-                for (; offset < end; offset++) {
-                    const { task, machine, date } = rows[offset];
-                    const item = document.createElement('div');
-                    item.className = 'calendar-overdue-row';
-                    const openDate = document.createElement('button');
-                    openDate.type = 'button';
-                    openDate.textContent = date.replaceAll('-', '/');
-                    openDate.title = 'カレンダーでこの日を表示';
-                    openDate.onclick = () => {
-                        this.closeModal();
-                        this.focusCalendarDate(new Date(date + 'T12:00:00'));
-                    };
-                    const taskLine = String(task.lineNo ?? '').trim() || machine?.lineNo;
-                    const description = document.createElement('div');
-                    const equipment = document.createElement('small');
-                    equipment.textContent = [this.getLineLabel(taskLine), machine?.name, machine?.model].filter(Boolean).join(' ／ ');
-                    description.append(equipment, task.content || 'メンテナンス');
-                    const finish = document.createElement('button');
-                    finish.className = 'secondary-btn';
-                    finish.type = 'button';
-                    finish.textContent = '完了報告';
-                    finish.onclick = () => {
-                        this.closeModal();
-                        this.openCompletionForm(task.id, date, '', task.machineId);
-                    };
-                    item.append(openDate, description, finish);
-                    list.appendChild(item);
-                }
-                more.hidden = offset === rows.length;
-                more.textContent = 'さらに表示（残り' + (rows.length - offset) + '件）';
+        for (const delivery of this.getCalendarOverdueDeliveries()) {
+            rows.push({ kind: 'delivery', date: delivery.dueDate, delivery });
+        }
+        return rows.sort((a, b) => a.date.localeCompare(b.date));
+    }
+
+    // Build the same searchable text as the monthly list, once per visible or searched occurrence.
+    calendarOverdueEntry(row) {
+        if (!row.entry) {
+            row.entry = this.calendarAgendaEntries(row.date, row.task ? [row.task] : [],
+                row.delivery ? [row.delivery] : [], [], '', () => row.machine)[0];
+        }
+        return row.entry;
+    }
+
+    calendarOverdueCard(row, today, words, department, finish, afterChange) {
+        const { date, task, delivery } = row;
+        const item = document.createElement('article');
+        item.className = 'calendar-overdue-row';
+        item.dataset.kind = row.kind;
+        const openDate = document.createElement('button');
+        openDate.type = 'button';
+        openDate.textContent = date.replaceAll('-', '/');
+        openDate.title = this.calendarDayLabel(date) + 'をカレンダーで表示';
+        const lag = document.createElement('span');
+        lag.textContent = (today - this.parseTaskScheduleDate(date)) / 86400000 + '日超過';
+        openDate.append(lag);
+        openDate.setAttribute('aria-label', openDate.title + '、' + lag.textContent);
+        openDate.onclick = () => {
+            this.closeModal();
+            this.focusCalendarDate(new Date(date + 'T12:00:00'));
+        };
+        const description = document.createElement('div');
+        description.className = 'calendar-overdue-description';
+        const entry = this.calendarOverdueEntry(row);
+        const label = document.createElement('span');
+        label.className = 'calendar-label ' + row.kind;
+        label.textContent = entry.tag;
+        const name = document.createElement('strong');
+        const info = document.createElement('small');
+        info.textContent = entry.info;
+        description.append(label, name, info);
+        item.append(openDate, description);
+        if (task) {
+            name.textContent = entry.name;
+            label.after(info);
+            const report = document.createElement('button');
+            report.className = 'secondary-btn';
+            report.type = 'button';
+            report.textContent = '完了報告';
+            report.onclick = () => finish(item, row);
+            const actions = document.createElement('span');
+            actions.className = 'calendar-task-actions';
+            actions.append(report);
+            item.append(actions);
+            this.addCalendarMoveButton(report, task, date, (_, notice) => afterChange(item, notice));
+        } else {
+            const { order, remaining } = delivery;
+            name.textContent = [order.name || '部品名未設定', order.model && '[' + order.model + ']'].filter(Boolean).join(' ');
+            const quantity = document.createElement('b');
+            quantity.textContent = '未入荷 ' + remaining + (order.unit || '個');
+            info.before(quantity);
+            this.appendCalendarDeliveryActions(item, order, date, department, notice => afterChange(item, notice));
+        }
+        if (words.length) this.markCalendarMatch(description, words);
+        return item;
+    }
+
+    openCalendarOverdueList(kind = 'plan', previous = null) {
+        const department = store.data.currentDepartmentId;
+        const line = this.calLineFilter;
+        const current = () => this.currentView === 'calendar' && department === store.data.currentDepartmentId && line === this.calLineFilter;
+        const labels = { all: 'すべて', plan: 'メンテ', delivery: '入荷' };
+        let rows = this.getCalendarOverdueRows();
+        let newest = previous?.newest || false;
+        this.openModal('calendar-overdue', '期限切れ・納期超過');
+        const body = document.getElementById('modal-content');
+        const tools = document.createElement('div');
+        tools.className = 'calendar-agenda-tools calendar-overdue-tools';
+        tools.innerHTML = `
+            <div class="calendar-agenda-search">
+                <input type="search" placeholder="設備・部品・発注者・注文番号・日付など" aria-label="期限切れ・納期超過を検索">
+                <button type="button" class="calendar-agenda-reset">条件クリア</button>
+            </div>
+            <div class="calendar-agenda-kinds" role="group" aria-label="表示する種類と並び順">
+                ${Object.entries(labels).map(([key, label]) =>
+                    `<button type="button" data-kind="${key}">${label} <b></b></button>`).join('')}
+                <button type="button" class="calendar-overdue-sort" title="予定日の並び順を切り替え"></button>
+            </div>
+            <div class="calendar-agenda-scope"><span></span><strong role="status"></strong></div>`;
+        body.before(tools);
+        const input = tools.querySelector('input');
+        input.value = previous?.query || '';
+        const reset = tools.querySelector('.calendar-agenda-reset');
+        const sort = tools.querySelector('.calendar-overdue-sort');
+        const kinds = tools.querySelectorAll('[data-kind]');
+        const status = tools.querySelector('[role="status"]');
+        tools.querySelector('.calendar-agenda-scope span').textContent = this.calendarLineCaption() + '・昨日までの全期間（入荷は部署共通）';
+        const list = document.createElement('div');
+        list.className = 'calendar-overdue-list';
+        const empty = document.createElement('p');
+        empty.className = 'calendar-agenda-empty';
+        const more = document.createElement('button');
+        more.type = 'button';
+        more.className = 'secondary-btn calendar-overdue-more';
+        body.append(list, empty, more);
+
+        // An id alone does not distinguish machines, recurring dates or split deliveries.
+        const key = row => JSON.stringify([row.kind, row.date, row.task?.machineId, row.task?.id ?? row.delivery?.order.id]);
+        let matches = [];
+        let today = this.getLocalDateString();
+        const remember = item => {
+            const index = item ? Number(item.dataset.index) : -1;
+            return { index, key: index >= 0 ? key(matches[index]) : null, scroll: body.scrollTop,
+                count: list.children.length, newest, query: input.value };
+        };
+        const finish = (item, { task, date }) => {
+            if (!current()) return;
+            const saved = remember(item);
+            body.resumeCalendarDay = () => {
+                if (current()) this.openCalendarOverdueList(kind, saved);
             };
-            more.onclick = appendPage;
-            appendPage();
-            document.getElementById('modal-save-btn').classList.add('hidden');
-            document.querySelector('#modal-container .modal-footer .secondary-btn').textContent = '閉じる';
-        });
+            this.openCalendarDayEditor(() => this.openCompletionForm(task.id, date, '', task.machineId), '一覧に戻る');
+        };
+        const afterChange = (item, notice) => {
+            if (item.isConnected && current() && !body.closest('#modal-overlay.hidden')) refresh(remember(item));
+            this.showToast(notice);
+        };
+        const render = saved => {
+            const words = this.calendarAgendaWords(input.value);
+            const test = this.calendarAgendaFilter(input.value);
+            const totals = { all: 0, plan: 0, delivery: 0 };
+            matches = rows.filter(row => {
+                if (words.length && !test(this.calendarOverdueEntry(row), row.date)) return false;
+                totals.all++;
+                totals[row.kind]++;
+                return kind === 'all' || kind === row.kind;
+            });
+            if (newest) matches.reverse();
+            for (const button of kinds) {
+                button.querySelector('b').textContent = totals[button.dataset.kind];
+                button.setAttribute('aria-pressed', String(button.dataset.kind === kind));
+            }
+            sort.textContent = newest ? '新しい順' : '古い順';
+            reset.disabled = !input.value && kind === 'all' && !newest;
+            status.textContent = '該当 ' + matches.length + '件';
+            empty.hidden = matches.length > 0;
+            empty.textContent = !rows.length ? '期限切れ・納期超過はありません。'
+                : words.length ? '条件に合う項目がありません。'
+                : kind === 'plan' ? '期限切れのメンテナンスはありません。' : '納期を過ぎた入荷予定はありません。';
+            list.replaceChildren();
+            const midnight = this.parseTaskScheduleDate(today);
+            const append = limit => {
+                const page = document.createDocumentFragment();
+                const end = Math.min(limit, matches.length);
+                for (let i = list.children.length; i < end; i++) {
+                    const item = this.calendarOverdueCard(matches[i], midnight, words, department, finish, afterChange);
+                    item.dataset.index = i;
+                    page.append(item);
+                }
+                list.append(page);
+                more.hidden = end === matches.length;
+                more.textContent = 'さらに表示（残り' + (matches.length - end) + '件）';
+            };
+            more.onclick = () => {
+                const start = list.children.length;
+                append(start + 30);
+                list.children[start]?.querySelector('button').focus();
+            };
+            let index = saved?.key ? matches.findIndex(row => key(row) === saved.key) : -1;
+            if (index < 0 && saved?.index >= 0) index = Math.min(saved.index, matches.length - 1);
+            append(Math.max(30, saved?.count || 0, index + 1));
+            body.scrollTop = saved?.scroll || 0;
+            const target = list.children[index]?.querySelector('button');
+            if (target) {
+                target.focus({ preventScroll: true });
+                target.scrollIntoView({ block: 'nearest', behavior: 'instant' });
+            } else if (saved?.key) (reset.disabled ? sort : reset).focus({ preventScroll: true });
+        };
+        const refresh = saved => {
+            today = this.getLocalDateString();
+            rows = this.getCalendarOverdueRows();
+            render(saved);
+        };
+        body.refreshCalendarDay = () => {
+            if (!current() || !body.isConnected || body.closest('#modal-overlay.hidden') || today === this.getLocalDateString()) return;
+            const dialog = document.querySelector('dialog[open]');
+            if (dialog) {
+                dialog.addEventListener('close', body.refreshCalendarDay, { once: true });
+                return;
+            }
+            refresh(remember(document.activeElement.closest('.calendar-overdue-row')));
+        };
+        for (const button of kinds) button.onclick = () => { kind = button.dataset.kind; render(); };
+        sort.onclick = () => { newest = !newest; render(); };
+        reset.onclick = () => { input.value = ''; kind = 'all'; newest = false; render(); input.focus(); };
+        this.bindCalendarListSearch(input, () => render(), () => list.querySelector('button')?.focus());
+        document.getElementById('modal-save-btn').classList.add('hidden');
+        document.querySelector('#modal-container .modal-footer .secondary-btn').textContent = '閉じる';
+        render(previous);
     }
 
     getHistoryForDate(dateStr) {

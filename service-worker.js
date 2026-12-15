@@ -1,5 +1,5 @@
 // The app shell is safe to cache. User records stay in IndexedDB/localStorage.
-const APP_BUILD = '20261216-maintenance125';
+const APP_BUILD = '20261216-maintenance126';
 const CACHE_NAME = 'maintenance-next-static-' + APP_BUILD;
 const CACHE_PREFIX = 'maintenance-next-static-';
 const SHELL_FILES = [
@@ -16,7 +16,7 @@ const SHELL_FILES = [
     './assets/vendor/fontsource/inter/5.2.6/index.css',
     './assets/vendor/fontsource/noto-sans-jp/5.2.6/index.css',
     './all.min.css?v=6.5.1-embedded3',
-    './style.css?v=20261216-maintenance121',
+    './style.css?v=20261216-maintenance126',
     './part-orders.css?v=20261215-maintenance110',
     './part-inventory.css?v=20261214-maintenance103',
     './docs/parts-inventory.html',
@@ -31,14 +31,14 @@ const SHELL_FILES = [
     './app-settings.js?v=20261213-maintenance89',
     './app-todos.js?v=20261206-maintenance65',
     './app-shift-notebook-settings.js',
-    './app-calendar.js?v=20261216-maintenance121',
-    './app-calendar-details.js?v=20261216-maintenance121',
+    './app-calendar.js?v=20261216-maintenance126',
+    './app-calendar-details.js?v=20261216-maintenance126',
     './app-shift-notebook-editor.js?v=20261129-ledger6',
-    './app-calendar-support.js?v=20261215-maintenance113',
+    './app-calendar-support.js?v=20261216-maintenance126',
     './app-departments.js?v=20261205-maintenance59',
     './app-machines.js?v=20261215-maintenance113',
     './app-maintenance-forms.js?v=20261216-maintenance121',
-    './app-history.js?v=20261216-maintenance121',
+    './app-history.js?v=20261216-maintenance126',
     './app-analysis-dashboard.js?v=20261213-maintenance96',
     './app-ranking-guides.js?v=20261206-maintenance67',
     './app-tips.js?v=20261115-five1',
@@ -52,7 +52,7 @@ const SHELL_FILES = [
     './app-recovery-diagnostics.js?v=20261214-maintenance104',
     './app-csv.js?v=20261213-maintenance89',
     './app-parts-catalog.js?v=20261215-maintenance107',
-    './app-part-orders.js?v=20261215-maintenance107',
+    './app-part-orders.js?v=20261216-maintenance126',
     './app-part-inventory.js?v=20261215-maintenance107',
     './app-import-input.js?v=20261205-maintenance61',
     './app-import-undo.js?v=20261213-maintenance89',

@@ -238,7 +238,7 @@
 
     // Deliveries belong to the department, not an equipment line. Keep them
     // out of maintenance completion counts and the task drag/drop handlers.
-    indexCalendarDeliveries(prefix) {
+    indexCalendarDeliveries(prefix = '') {
         const byDate = new Map();
         const orders = store.activeData.partOrders || [];
         if (!orders.length) return byDate;
@@ -344,7 +344,8 @@
         this._calendarRenderCache = this.buildCalendarRenderCache();
         try {
         this.indexCalendarScheduledTasks(year, month);
-            const deliveries = this.indexCalendarDeliveries(`${year}-${String(month + 1).padStart(2, '0')}-`);
+            // Reuse the same pass over split orders for the grid and the all-month alerts.
+            const deliveries = this.indexCalendarDeliveries();
         
         // Blank cells before first day
         for (let i = 0; i < firstDay; i++) {
@@ -530,7 +531,7 @@
         }
 
         this.updateCalendarStats();
-        this.updateTelop();
+        this.updateTelop(deliveries);
         } finally {
             this._calendarRenderCache = previousCache || null;
         }

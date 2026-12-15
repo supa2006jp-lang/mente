@@ -2108,6 +2108,21 @@
         element(parent, 'small', '未発注・入荷後も不足は部品数、ほかは注文数。今後7日は本日を含みます。分納は各条件で1注文1件です。');
     };
 
+    P.appendCalendarDeliveryActions = function (card, order, dueDate, departmentId, saved) {
+        const part = store.getPartMaster(order.name, order.model);
+        if (!part || part.name !== order.name || (part.model || '') !== (order.model || '')
+            || (part.unit || '個') !== order.unit || store.isPartRetired(part.name, part.model)) {
+            element(card, 'small', '部品情報を発注リストで確認してください（参照のみ）。');
+            return;
+        }
+        // Pass the displayed values so a later edit cannot silently change the order being received.
+        const snapshot = structuredClone(order);
+        const open = action => this.openPartOrderDialog(part, action, snapshot, departmentId, '', { saved, deliveryDate: dueDate });
+        const actions = element(card, 'div', null, 'po-row-actions');
+        button(actions, '入荷処理', () => open('receive'), 'primary-btn');
+        button(actions, '予定日変更', () => open('reschedule'));
+    };
+
     P.prependCalendarDeliveries = function (content, deliveries, refresh) {
         const departmentId = store.data.currentDepartmentId;
         const section = document.createElement('section');
@@ -2128,18 +2143,7 @@
             element(card, 'div', (order.supplier || '仕入先未設定') + '　' + orderNumber(order));
             if (order.orderedBy) element(card, 'div', ordererLabel(order), 'po-ordered-by');
             element(card, 'div', '発注 ' + amount(order.quantity, order.unit) + ' ／ 入荷済 ' + amount(order.received, order.unit));
-            const part = store.getPartMaster(order.name, order.model);
-            if (!part || part.name !== order.name || (part.model || '') !== (order.model || '')
-                || (part.unit || '個') !== order.unit || store.isPartRetired(part.name, part.model)) {
-                element(card, 'small', '部品情報を発注リストで確認してください（参照のみ）。');
-                continue;
-            }
-            // Pass the displayed values so a later edit cannot silently change the order being received.
-            const snapshot = { ...order };
-            const open = action => this.openPartOrderDialog(part, action, snapshot, departmentId, '', { saved, deliveryDate: dueDate });
-            const actions = element(card, 'div', null, 'po-row-actions');
-            button(actions, '入荷処理', () => open('receive'), 'primary-btn');
-            button(actions, '予定日変更', () => open('reschedule'));
+            this.appendCalendarDeliveryActions(card, order, dueDate, departmentId, saved);
         }
     };
 

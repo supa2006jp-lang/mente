@@ -25645,3 +25645,301 @@ test('calendar midnight: an open filtered month follows the date without resetti
     assert.deepEqual(facts,[['2026-12-31','0日分・0件','0',true,'true'],['2027-01-01','1日分・2件','2',false,'true'],
         true,'年末点検',1,2,'2026年12月の一覧',1,0,[true,true],[false,false],true,true,'未保存の入力','引き継ぎ']);
 });
+
+test('calendar deadlines: separate alerts, filtered work and installment-specific actions across months', {timeout:120000}, async t => {
+    const {run,seed,page,p,o}=await openPartsInventoryFixture(t);
+    const plan=[{dueDate:'2024-01-31',quantity:4},{dueDate:'2024-02-29',quantity:6},{dueDate:'',quantity:2}];
+    const order={...o,id:'po-M-37',date:'2023-12-10',quantity:12,received:0,orderedBy:'確認担当',dueDate:'2024-01-31',deliveryPlan:plan};
+    const task={id:'shared',machineId:'m',content:'グリスの補充',startDate:'2024-02-05',periodDays:0};
+    const machines=[{id:'m',name:'搬送機',model:'CV-02',lineNo:'2'},{id:'m5',name:'ポンプ',model:'P-05',lineNo:'5'}];
+    await seed({machines,partsMaster:[{...p,usedStock:5}],history:[],partStockMovements:[],
+        tasks:[task,{...task,machineId:'m5',content:'ホース交換'}],
+        partOrders:[order,{...order,id:'po-cancel',cancelledOn:'2024-01-03'},{...order,id:'po-detach',detachedPart:true},
+            {...o,id:'po-future',dueDate:'2099-06-01'}, {...o,id:'po-closed',received:o.quantity},
+            {...o,id:'po-read',name:'<i>欠番</i>',dueDate:'2024-03-31'}]});
+    await t.test('line restrictions never hide a late department order, and browsing cannot modify stock',async()=>{
+        const data=await run(()=>{
+            const q=s=>document.querySelector(s);
+            app.switchView('calendar'); app.calLineFilter='2'; app.showCalendarMonth(2024,5);
+            const before=JSON.stringify(store.activeData.partOrders);
+            const alerts=[q('#cal-telop-text strong').textContent,q('#cal-overdue-deliveries strong').textContent,
+                q('#cal-overdue-deliveries').title.includes('2024/01/31'),!!q('.calendar-delivery')];
+            q('#cal-overdue-deliveries').click();
+            const lines=()=>[...document.querySelectorAll('.calendar-overdue-row')];
+            const facts=[lines().length,q('[data-kind="delivery"][aria-pressed]').getAttribute('aria-pressed'),
+                lines().at(-1).textContent.includes('<i>欠番</i>'),!lines().at(-1).querySelector('i,.po-row-actions')];
+            q('.calendar-overdue-tools [data-kind="all"]').click();
+            facts.push(lines().map(n=>n.dataset.kind),lines()[1].textContent.includes('グリス'),!q('#modal-content').textContent.includes('ホース'));
+            q('.calendar-overdue-sort').click();
+            facts.push(lines()[0].textContent.includes('2024/03/31'));
+            const input=q('.calendar-overdue-tools input');
+            const search=str=>{input.value=str;input.dispatchEvent(new Event('input'));return lines().length};
+            facts.push(search('ＣＶ－０２　グリス'),search('グリス 確認担当'),search('＃ｍ－３７　確認担当　２／２９'),q('.calendar-overdue-description b').innerText);
+            input.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true,isComposing:true}));
+            facts.push(input.value!=='');
+            input.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));
+            facts.push(input.value,lines().length);
+            q('.calendar-overdue-tools .calendar-agenda-reset').click();
+            q('.calendar-overdue-row > button').click();
+            return [alerts,facts,document.activeElement.dataset.date,before===JSON.stringify(store.activeData.partOrders),
+                store.activeData.partsMaster[0].stock,store.activeData.partStockMovements.length];
+        });
+        assert.deepEqual(data,[['期限切れ 1件','納期超過 3件',true,false],
+            [3,'true',true,true,['delivery','plan','delivery','delivery'],true,true,true,1,0,1,'未入荷 6個',true,'',4],'2024-01-31',true,10,0]);
+    });
+    await t.test('the selected installment is received exactly once and its remaining units can move out of the overdue list',async()=>{
+        const result=await run(async()=>{
+            const q=s=>document.querySelector(s), orderForm=()=>q('#part-order-dialog form');
+            const submit=()=>orderForm().onsubmit(new Event('submit',{cancelable:true}));
+            q('#cal-overdue-deliveries').click();
+            const input=q('.calendar-overdue-tools input');
+            input.value='＃Ｍ－３７　２／２９'; input.dispatchEvent(new Event('input'));
+            q('.calendar-overdue-row .po-row-actions .primary-btn').click();
+            const facts=[orderForm().elements.deliveryDate.value,orderForm().elements.quantity.max];
+            orderForm().elements.quantity.value='2';
+            await submit();
+            const data=store.activeData;
+            const pending=()=>[...data.partOrders[0].deliveryPlan.map(r=>[r.dueDate,r.quantity])];
+            facts.push(input===q('.calendar-overdue-tools input'),input.value,q('.calendar-overdue-description b').textContent,
+                data.partsMaster[0].stock,data.partsMaster[0].usedStock,data.partStockMovements[0].scheduledDueDate,pending());
+            q('.calendar-overdue-row .po-row-actions .secondary-btn').click();
+            const day=[...orderForm().querySelectorAll('input[type="date"]')].find(el=>el.value==='2024-02-29');
+            if(document.activeElement!==day)throw Error('wrong selected delivery date');
+            day.value='2099-01-02'; day.dispatchEvent(new Event('input')); await submit();
+            facts.push(q('.calendar-overdue-tools [role="status"]').textContent,q('#cal-overdue-deliveries strong').textContent,
+                app.getCalendarDeliveries('2099-01-02')[0].remaining,data.partStockMovements.length,pending());
+            app.closeModal();
+            return facts;
+        });
+        assert.deepEqual(result,['2024-02-29','6',true,'＃Ｍ－３７　２／２９','未入荷 4個',12,5,'2024-02-29',
+            [['2024-01-31',4],['2024-02-29',4],['',2]],'該当 0件','納期超過 2件',4,1,
+            [['2024-01-31',4],['2099-01-02',4],['',2]]]);
+        await reloadApp(page,'persist the selected installment from all-period alerts');
+        assert.deepEqual(await run(()=>[store.activeData.partsMaster[0].stock,store.activeData.partsMaster[0].usedStock,
+            store.activeData.partStockMovements.map(m=>m.sourceId),app.getCalendarDeliveries('2099-01-02')[0].remaining]),[12,5,['po-M-37'],4]);
+    });
+    await t.test('a report on the second page returns to the right machine, search and position even after completion',async()=>{
+        const tasks=Array.from({length:36},(_,i)=>({...task,id:'e'+i,content:'補充 No.'+i}));
+        await seed({machines,tasks:[...tasks,{...tasks[32],machineId:'m5'}],partsMaster:[],history:[],partOrders:[]});
+        await page.send('Emulation.setDeviceMetricsOverride',{width:640,height:340,deviceScaleFactor:1,mobile:false});
+        const facts=await run(async()=>{
+            const q=s=>document.querySelector(s);
+            const lines=()=>[...document.querySelectorAll('.calendar-overdue-row')];
+            const find=()=>lines().find(item=>item.innerText.includes('No.32'));
+            app.switchView('calendar');app.calLineFilter='2';app.showCalendarMonth(2024,1);
+            q('#cal-telop-container').click();
+            const input=q('.calendar-overdue-tools input');
+            input.value='補充';input.dispatchEvent(new Event('input'));q('.calendar-overdue-more').click();
+            find().scrollIntoView({block:'center',behavior:'instant'});
+            const report=()=>find().querySelector('.calendar-task-actions button').click();
+            report();
+            const result=[q('#c-machine-id').value,q('#c-task-id').value,q('.modal-footer .secondary-btn').textContent];
+            q('.modal-footer .secondary-btn').click();
+            result.push(lines().length,q('.calendar-overdue-tools input').value,document.activeElement.closest('article')===find(),q('#modal-content').scrollTop>0);
+            report();
+            q('#c-workers').value='確認担当';q('#c-category').value='machine';q('#c-work-time').value='12';
+            if(!q('#c-machine-category').value) q('#c-machine-category').value='搬送';
+            await app.saveModalData('complete');
+            result.push(lines().length,!!find(),q('.calendar-overdue-tools input').value,q('#cal-telop-text strong').textContent,
+                store.activeData.history.map(h=>[h.machineId,h.taskId,h.scheduledDate]),app.getScheduledTasksForDate('2024-02-05').filter(t=>t.id==='e32').map(t=>t.machineId));
+            return result;
+        });
+        assert.deepEqual(facts,['m','e32','一覧に戻る',36,'補充',true,true,35,false,'補充','期限切れ 35件',[['m','e32','2024-02-05']],['m5']]);
+    });
+});
+
+test('calendar date changes: previews, collisions, retries, and links to existing reports', {timeout:120000}, async t => {
+    const {run,seed,page}=await openMaintenanceLedgerFixture(t);
+    const task={id:'weekly',machineId:'m',content:'歯車の点検 <b>１</b>',startDate:'2024-02-10',periodDays:7};
+    const done={id:'linked',machineId:'m',taskId:'weekly',scheduledDate:'2024-02-24',date:'2024-02-26',workTime:20,isSudden:false};
+    await seed({tasks:[task],history:[done],partOrders:[]});
+    await t.test('changing a date by keyboard works across months, checks for conflicts and retains past and completed work',async()=>{
+        const facts=await run(async()=>{
+            const q=s=>document.querySelector(s);
+            app.switchView('calendar'); app.showCalendarMonth(2024,1);
+            q('.day-number[data-date="2024-02-17"]').click();
+            q('.calendar-day-task .calendar-move-date').click();
+            const dialog=q('#calendar-move-dialog'),field=q('#calendar-move-target'),save=dialog.querySelector('[type=submit]');
+            const change=date=>{field.value=date;field.dispatchEvent(new Event('input',{bubbles:true}));return save.disabled};
+            const info=()=>dialog.querySelector('[role=status]').textContent;
+            const submit=()=>dialog.querySelector('form').onsubmit(new Event('submit',{cancelable:true}));
+            const result=[dialog.open,document.activeElement===field,save.disabled,dialog.innerText.includes('<b>１</b>'),
+                !q('.calendar-move-work b'),change('2024-02-10'),info().includes('未完了'),change('2024-02-24'),info().includes('完了記録'),
+                change('2024-03-01'),info().includes('2024-02-24 → 2024-03-08')];
+            const before=JSON.stringify(store.activeData.tasks);
+            const ok=window.confirm;
+            try {
+                window.confirm=()=>false;
+                await submit();
+                result.push(dialog.open,JSON.stringify(store.activeData.tasks)===before,store.activeData.history[0].scheduledDate);
+                window.confirm=s=>s.includes('2024-02-17 → 2024-03-01') && s.includes('2024-02-24 → 2024-03-08');
+                await submit();
+                const current=store.activeData.tasks[0];
+                result.push(!dialog.open,document.activeElement.dataset.date,app.getTaskScheduledDatesBetween(current,'2024-02-01','2024-03-16'),
+                    store.activeData.history.map(h=>[h.date,h.scheduledDate]),app.getScheduledTasksForDate('2024-03-08').length);
+                app.openDayQuickMenu('2024-02-10');
+                result.push(!!q('.calendar-day-task .primary-btn'),!q('.calendar-day-task .calendar-move-date'));
+                app.closeModal();
+                return result;
+            } finally {window.confirm=ok}
+        });
+        assert.deepEqual(facts,[true,true,true,true,true,true,true,true,true,false,true,true,true,'2024-02-24',true,'2024-03-01',
+            ['2024-02-10','2024-03-01','2024-03-08','2024-03-15'],[['2024-02-26','2024-03-08']],0,true,true]);
+        await reloadApp(page,'reload cross-month cycle changes');
+        assert.deepEqual(await run(()=>[store.activeData.tasks[0].startDate,store.activeData.history[0].scheduledDate,store.activeData.history[0].date]),
+            ['2024-03-01','2024-03-08','2024-02-26']);
+    });
+    await t.test('a failed save stays open, double submit is ignored and only the selected machine moves',async()=>{
+        const once={id:'same-id',machineId:'m',content:'調整',periodDays:0,startDate:'2024-12-31'};
+        await seed({machines:[{id:'m',name:'ポンプ１',model:'A-1',lineNo:'2'},{id:'b',name:'ポンプ２',model:'A-2',lineNo:'5'}],
+            tasks:[once,{...once,machineId:'b'}],history:[],partOrders:[]});
+        await page.send('Emulation.setDeviceMetricsOverride',{width:375,height:660,deviceScaleFactor:1,mobile:true});
+        const facts=await run(async()=>{
+            app.switchView('calendar');app.calLineFilter='2';app.showCalendarMonth(2024,11);
+            const q=s=>document.querySelector(s);
+            q('#cal-telop-container').click();
+            const search=q('.calendar-overdue-tools input');
+            search.value='Ａ－１　調整';search.dispatchEvent(new Event('input'));
+            q('.calendar-overdue-row .calendar-move-date').click();
+            const dialog=q('#calendar-move-dialog'),input=q('#calendar-move-target');
+            const submit=()=>dialog.querySelector('form').onsubmit(new Event('submit',{cancelable:true}));
+            const facts=[dialog.scrollWidth<=dialog.clientWidth+1,dialog.getBoundingClientRect().bottom<=innerHeight];
+            dialog.querySelector('[data-days="0"]').click();
+            facts.push(input.value===app.getLocalDateString());
+            input.value='2099-01-02';input.dispatchEvent(new Event('input'));
+            const ok=window.confirm,write=store.runAtomicSaveBatch;
+            let writes=0;
+            try {
+                window.confirm=()=>true;
+                store.runAtomicSaveBatch=async function(...args){
+                    writes++;
+                    if(writes===1)throw Error('test save failure');
+                    return write.apply(this,args);
+                };
+                await submit();
+                facts.push(dialog.open,input.value,dialog.innerText.includes('保存できません'),store.activeData.tasks[0].startDate,!app._calendarMoveFailure);
+                await Promise.all([submit(),submit()]);
+                facts.push(writes,dialog.open,store.activeData.tasks.map(t=>[t.machineId,t.startDate]),q('.calendar-overdue-tools input').value,
+                    q('.calendar-overdue-tools [role="status"]').textContent,q('#cal-telop-container').disabled,store.activeData.history.length);
+                app.closeModal();
+                return facts;
+            }finally{window.confirm=ok;store.runAtomicSaveBatch=write}
+        });
+        assert.deepEqual(facts,[true,true,true,true,'2099-01-02',true,'2024-12-31',true,2,false,
+            [['m','2099-01-02'],['b','2024-12-31']],'Ａ－１　調整','該当 0件',true,0]);
+    });
+    await t.test('an open move dialog rejects a stale schedule without changing a different occurrence',async()=>{
+        const once={id:'once',machineId:'m',startDate:'2024-02-02',content:'単発試験',periodDays:0};
+        await seed({tasks:[once],history:[],partOrders:[]});
+        const result=await run(async()=>{
+            const q=s=>document.querySelector(s);
+            app.switchView('calendar');app.calLineFilter='all';app.showCalendarMonth(2024,1);
+            app.openDayQuickMenu('2024-02-02');
+            q('.calendar-day-task .calendar-move-date').click();
+            const d=q('#calendar-move-dialog'),field=q('#calendar-move-target');
+            field.value='2024-02-29';field.dispatchEvent(new Event('input'));
+            const before=d.querySelector('[type=submit]').disabled;
+            store.activeData.tasks[0].startDate='2024-03-04';
+            await d.querySelector('form').onsubmit(new Event('submit',{cancelable:true}));
+            const output=[before,d.open,d.querySelector('[type=submit]').disabled,d.innerText.includes('選び直し'),store.activeData.tasks[0].startDate];
+            d.querySelector('.secondary-btn').click();
+            app.closeModal();
+            return output;
+        });
+        assert.deepEqual(result,[false,true,true,true,'2024-03-04']);
+    });
+});
+
+test('calendar alerts at midnight: update both counts and preserve an active search or an unsaved receipt', {timeout:90000},async t=>{
+    const {run,page,p,o,seed}=await openPartsInventoryFixture(t);
+    const task={id:'jan',machineId:'m',startDate:'2026-12-31',periodDays:0,content:'月末確認'};
+    const order={...o,id:'po-old',orderedBy:'確認担当',dueDate:'2026-12-30',quantity:4};
+    await seed({tasks:[task],history:[],partOrders:[order,{...order,id:'po-new',dueDate:'2026-12-31'}],
+        partStockMovements:[],partsMaster:[p]});
+    const facts=await run(()=>{
+        const Real=Date;
+        let time=new Real(2026,11,31,23,59).getTime();
+        window.Date=class extends Real{
+            constructor(...args){ super(...(args.length?args:[time])) }
+            static now(){return time}
+        };
+        const q=s=>document.querySelector(s),wake=()=>window.dispatchEvent(new Event('focus'));
+        app.switchView('calendar');app.showCalendarMonth(2026,11);wake();
+        const read=()=>[q('#cal-telop-container').disabled,q('#cal-overdue-deliveries strong').textContent,
+            q('.calendar-overdue-tools [role=status]').textContent,document.querySelectorAll('.calendar-overdue-row').length];
+        q('#cal-overdue-deliveries').click();
+        q('.calendar-overdue-tools [data-kind=all]').click();
+        const input=q('.calendar-overdue-tools input');
+        input.value='確認';input.dispatchEvent(new Event('input'));input.focus();input.setSelectionRange(1,2);
+        const out=[read()];
+        time+=120000;wake();
+        out.push(read(),input===document.activeElement,input.selectionStart,input.selectionEnd);
+        q('.calendar-overdue-row .po-row-actions .primary-btn').click();
+        const field=q('#part-order-dialog input[name=quantity]');
+        field.value='2';field.focus();
+        time-=120000; wake();
+        out.push(q('#part-order-dialog').open,document.activeElement===field,field.value,document.querySelectorAll('.calendar-overdue-row').length);
+        q('#part-order-dialog .part-supplier-actions .secondary-btn').click();
+        return out;
+    });
+    assert.deepEqual(facts,[[true,'納期超過 1件','該当 1件',1],[false,'納期超過 2件','該当 3件',3],true,1,2,true,true,'2',3]);
+    await page.waitFor("!document.querySelector('#part-order-dialog') && document.querySelectorAll('.calendar-overdue-row').length===1",
+        'deferred alert refresh after cancelling a receipt');
+    assert.deepEqual(await run(()=>[document.querySelector('.calendar-overdue-tools input').value,store.activeData.partsMaster[0].stock,
+        store.activeData.partStockMovements.length,store.activeData.partOrders.map(o=>o.received)]),['確認',10,0,[0,0]]);
+});
+
+test('calendar alert layout: lateral scrolling keeps the controls visible and a move from a search reveals the correct day', {timeout:90000},async t=>{
+    const {run,page,seed}=await openMaintenanceLedgerFixture(t);
+    const target='2024-03-02',source='2024-02-29';
+    const siblings=Array.from({length:12},(_,i)=>({id:'sibling-'+i,machineId:'m',startDate:target,content:'点検 '+i,periodDays:0}));
+    const last={id:'move-target',machineId:'m',startDate:source,content:'単発交換',periodDays:0};
+    await seed({tasks:[...siblings,last],history:[],partOrders:[
+        {id:'p',name:'交換部品',model:'GK',unit:'個',quantity:2,received:0,date:'2024-02-01',dueDate:'2024-02-28'}]});
+    await run(()=>{ app.switchView('calendar');app.calLineFilter='2';app.showCalendarMonth(2024,1) });
+    for (const [width,height] of [[1160,640],[850,422],[640,340],[390,730],[320,480]]) {
+        await page.send('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
+        const problem=await run(async()=>{
+            const q=s=>document.querySelector(s);
+            const v=q('#content-viewport'),header=q('.calendar-header');
+            await document.fonts.ready;
+            for(const x of [0,v.scrollWidth]){
+                v.scrollLeft=x;
+                await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
+                const view=v.getBoundingClientRect();
+                for (const el of [header,...header.querySelectorAll('button,select,.calendar-alerts,.telop-text')]){
+                    if(!el.offsetWidth)continue;
+                    const r=el.getBoundingClientRect();
+                    if (r.left<view.left-1 || r.right>view.left+v.clientWidth+1 || el.scrollWidth>el.clientWidth+1) return el.id||el.className;
+                }
+            }
+            v.scrollLeft=0;
+            return '';
+        });
+        assert.equal(problem,'',width+' '+problem);
+    }
+    const facts=await run(async()=>{
+        const q=s=>document.querySelector(s);
+        q('#cal-agenda').click();
+        const input=q('.calendar-agenda-tools input');
+        input.value='単発交換';input.dispatchEvent(new Event('input'));
+        q('.calendar-agenda-day').click();q('.calendar-day-task .calendar-move-date').click();
+        const dialog=q('#calendar-move-dialog'),target=q('#calendar-move-target');
+        const result=[dialog.open,dialog.scrollWidth<=dialog.clientWidth+1];
+        target.value='2024-03-02';target.dispatchEvent(new Event('input'));
+        const confirm=window.confirm;
+        try {
+            window.confirm=()=>true;
+            await dialog.querySelector('form').onsubmit(new Event('submit',{cancelable:true}));
+        }finally{ window.confirm=confirm }
+        const active=document.activeElement;
+        const bounds=active.getBoundingClientRect(),box=q('#modal-content').getBoundingClientRect();
+        result.push(active.dataset.task,active.dataset.day,bounds.top>=box.top-1 && bounds.bottom<=box.bottom+1);
+        q('.calendar-agenda-back').click();
+        result.push(q('.calendar-agenda-tools input').value,q('.calendar-agenda-scope strong').innerText);
+        q('.calendar-agenda-months [data-step="1"]').click();
+        result.push(q('.calendar-agenda-day').dataset.date,q('.calendar-agenda-scope strong').innerText);
+        return result;
+    });
+    assert.deepEqual(facts,[true,true,last.id,target,true,last.content,'0日分・0件',target,'1日分・1件']);
+});

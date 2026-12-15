@@ -127,7 +127,7 @@
             price: price === null ? part.price : price / 1000 };
     }
 
-    async openCalendarDayEditor(open) {
+    async openCalendarDayEditor(open, backLabel = '日付に戻る') {
         const day = document.getElementById('modal-content');
         const resume = day.resumeCalendarDay;
         this.closeModal();
@@ -145,7 +145,7 @@
             if (form.isConnected && document.getElementById('modal-overlay').classList.contains('hidden')) resume();
         };
         const back = document.querySelector('#modal-container .modal-footer .secondary-btn');
-        back.textContent = '日付に戻る';
+        back.textContent = backLabel;
         back.onclick = () => {
             if (this.requestCloseModal()) form.resumeCalendarDay();
         };
@@ -207,6 +207,22 @@
                     <button type="button" class="secondary-btn calendar-day-note-edit"><i class="fa-solid fa-note-sticky" aria-hidden="true"></i>
                         ${memo.trim() ? 'メモを編集' : 'メモを追加'}</button>
                 </section>`;
+            content.querySelectorAll('.calendar-day-task .primary-btn').forEach((button, index) => {
+                this.addCalendarMoveButton(button, scheduled[index], dateStr, (target, notice) => {
+                    if (!button.isConnected || content.closest('#modal-overlay.hidden')) return;
+                    if (calendarList) {
+                        this.openDayQuickMenu(target, calendarList);
+                        const match = [...document.querySelectorAll('#modal-content .calendar-day-task .primary-btn')].find(el =>
+                            el.dataset.task === button.dataset.task && el.dataset.machine === button.dataset.machine);
+                        match?.focus({ preventScroll: true });
+                        match?.closest('.calendar-day-task').scrollIntoView({ block: 'nearest', behavior: 'instant' });
+                    } else {
+                        this.closeModal();
+                        this.focusCalendarDate(new Date(target + 'T12:00:00'));
+                    }
+                    this.showToast(notice);
+                });
+            });
             content.querySelector('.calendar-day-note-edit').onclick = () => {
                 this.closeModal();
                 this.openCalendarMemoEditor(dateStr, null, { returnToDayMenu: true, calendarList });

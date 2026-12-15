@@ -11864,6 +11864,7 @@ button.history-inline-action:focus-visible {
 /* The viewport is the only scroll area for the month. A short window must
    never force the last weeks into a clipped child, even in compact mode. */
 #content-viewport:has(> #view-calendar.active) {
+    container: calendar-screen / inline-size;
     scroll-padding-top: 3.25rem;
 }
 
@@ -12386,18 +12387,18 @@ button.history-inline-action:focus-visible {
 .compact-detail-card .calendar-label { margin-bottom: 4px; }
 button.compact-detail-card.memo .compact-detail-sub { white-space: pre-wrap; }
 button.compact-detail-card.memo:hover { cursor: pointer; border-color: #eab308; }
-#modal-container:is([data-modal-type="calendar-agenda"],[data-modal-type="day-menu"],[data-modal-type="calendar-day-details"],[data-modal-type="compact-calendar-details"]) {
+#modal-container:is([data-modal-type="calendar-agenda"],[data-modal-type="calendar-overdue"],[data-modal-type="day-menu"],[data-modal-type="calendar-day-details"],[data-modal-type="compact-calendar-details"]) {
     --day-edge: clamp(14px, 2.2vw, 22px);
     max-height: min(95vh, 95dvh);
     overflow: hidden;
 }
-#modal-container[data-modal-type="calendar-agenda"] { height: min(88dvh, 820px); }
-#modal-container:is([data-modal-type="calendar-agenda"],[data-modal-type="day-menu"],[data-modal-type="calendar-day-details"],[data-modal-type="compact-calendar-details"]) :is(.modal-footer,.modal-header) {
+#modal-container:is([data-modal-type="calendar-agenda"],[data-modal-type="calendar-overdue"]) { height: min(88dvh, 820px); }
+#modal-container:is([data-modal-type="calendar-agenda"],[data-modal-type="calendar-overdue"],[data-modal-type="day-menu"],[data-modal-type="calendar-day-details"],[data-modal-type="compact-calendar-details"]) :is(.modal-footer,.modal-header) {
     padding: 13px var(--day-edge);
     gap: 8px;
     flex-shrink: 0;
 }
-#modal-container:is([data-modal-type="calendar-agenda"],[data-modal-type="day-menu"],[data-modal-type="calendar-day-details"],[data-modal-type="compact-calendar-details"]) #modal-content {
+#modal-container:is([data-modal-type="calendar-agenda"],[data-modal-type="calendar-overdue"],[data-modal-type="day-menu"],[data-modal-type="calendar-day-details"],[data-modal-type="compact-calendar-details"]) #modal-content {
     min-height: 0;
     padding: 14px var(--day-edge);
     overscroll-behavior: contain;
@@ -12568,21 +12569,21 @@ button.compact-detail-card.memo:hover { cursor: pointer; border-color: #eab308; 
     outline-offset: 3px;
 }
 @media (max-width: 680px), (max-height: 510px) {
-    #modal-container:is([data-modal-type="calendar-agenda"],[data-modal-type="day-menu"],[data-modal-type="calendar-day-details"],[data-modal-type="compact-calendar-details"]) {
+    #modal-container:is([data-modal-type="calendar-agenda"],[data-modal-type="calendar-overdue"],[data-modal-type="day-menu"],[data-modal-type="calendar-day-details"],[data-modal-type="compact-calendar-details"]) {
         --day-edge: 10px;
         max-height: calc(100dvh - 14px);
     }
-    #modal-container[data-modal-type="calendar-agenda"] { height: calc(100dvh - 14px); }
-    #modal-container:is([data-modal-type="calendar-agenda"],[data-modal-type="day-menu"],[data-modal-type="calendar-day-details"],[data-modal-type="compact-calendar-details"]) :is(.modal-header,.modal-footer) {
+    #modal-container:is([data-modal-type="calendar-agenda"],[data-modal-type="calendar-overdue"]) { height: calc(100dvh - 14px); }
+    #modal-container:is([data-modal-type="calendar-agenda"],[data-modal-type="calendar-overdue"],[data-modal-type="day-menu"],[data-modal-type="calendar-day-details"],[data-modal-type="compact-calendar-details"]) :is(.modal-header,.modal-footer) {
         padding-block: 7px;
         gap: 5px;
         flex-wrap: wrap;
     }
-    #modal-container:is([data-modal-type="calendar-agenda"],[data-modal-type="day-menu"],[data-modal-type="calendar-day-details"],[data-modal-type="compact-calendar-details"]) #modal-title {
+    #modal-container:is([data-modal-type="calendar-agenda"],[data-modal-type="calendar-overdue"],[data-modal-type="day-menu"],[data-modal-type="calendar-day-details"],[data-modal-type="compact-calendar-details"]) #modal-title {
         font-size: .945rem;
         flex: 1;
     }
-    #modal-container:is([data-modal-type="calendar-agenda"],[data-modal-type="day-menu"],[data-modal-type="calendar-day-details"],[data-modal-type="compact-calendar-details"]) .modal-footer button {
+    #modal-container:is([data-modal-type="calendar-agenda"],[data-modal-type="calendar-overdue"],[data-modal-type="day-menu"],[data-modal-type="calendar-day-details"],[data-modal-type="compact-calendar-details"]) .modal-footer button {
         font-size: .76rem;
         padding: 6px 8px;
         min-width: 0;
@@ -12624,6 +12625,34 @@ button.compact-detail-card.memo:hover { cursor: pointer; border-color: #eab308; 
     #cal-agenda i { display: none; }
     #current-month-display { min-width: 115px; font-size: .99rem; }
     #cal-agenda { padding-inline: 8px; }
+}
+
+/* Keep month controls and both alerts reachable when the seven-day grid scrolls sideways. */
+@container calendar-screen (max-width: 603px) {
+    #view-calendar.calendar-season-bg > .calendar-header {
+        position: sticky;
+        left: 0;
+        width: 100cqw;
+        display: grid;
+        grid-template-columns: minmax(98px, 30%) minmax(0,1fr) auto auto;
+        grid-template-areas: "month month today list" "line alerts alerts background";
+        gap: 5px;
+    }
+    .calendar-header .month-selector { grid-area: month; }
+    .calendar-header #current-month-display { flex: 1; min-width: 0; font-size: .91rem; padding: 0; }
+    .calendar-header #cal-today { grid-area: today; }
+    .calendar-header #cal-agenda { grid-area: list; }
+    .calendar-header #cal-filter-line {
+        grid-area: line; width: 100%; min-width: 0; max-width: none; font-size: .78rem; padding-inline: 5px;
+    }
+    .calendar-header .calendar-alerts { grid-area: alerts; gap: 4px; }
+    .calendar-header .telop-container { padding-inline: 3px; border-radius: 9px; }
+    .calendar-header #cal-background { grid-area: background; }
+}
+@container calendar-screen (max-width: 314px) {
+    .calendar-header #current-month-display::after { display: none; }
+    .calendar-header #current-month-display { font-size: .85rem; }
+    .calendar-header #cal-today, .calendar-header #cal-agenda { padding-inline: 6px; font-size: .79rem; }
 }
 
 /* Calendar Grid */
@@ -35525,11 +35554,21 @@ button.shift-photo-compare-animation-symbol-badge.dragging {
     transform: translateY(-5px);
 }
 
-/* Telop Styles */
+/* All-period calendar alerts share one slot in the month toolbar. */
+.calendar-alerts {
+    display: flex;
+    flex: 1 1 0;
+    gap: 6px;
+    min-width: 0;
+}
+.calendar-alerts [hidden] { display: none; }
+#cal-overdue-deliveries { color: #9f1239; background: #fff1f2; border-color: #fecdd3; }
+#cal-overdue-deliveries:hover { background: #ffe4e6; border-color: #fb7185; }
 .telop-container {
+    container: calendar-alert / inline-size;
     flex: 1 1 0;
     min-width: 0;
-    padding: 0 12px;
+    padding: 0 9px;
     background: #fff7ed;
     border-color: #fed7aa;
     color: #9a3412;
@@ -35555,11 +35594,89 @@ button.shift-photo-compare-animation-symbol-badge.dragging {
     .telop-container { padding-inline: 8px; }
     .telop-text { gap: 5px; }
 }
-.calendar-overdue-scope { margin: 0 0 14px; color: #475569; font-weight: 700; font-size: .875rem; }
-.calendar-overdue-list { display: grid; gap: 8px; }
+@container calendar-alert (max-width: 184px) {
+    .telop-text { justify-content: center; gap: 4px; }
+    .telop-text .fa-chevron-right { margin-left: 0; }
+    .calendar-status-preview { display: none; }
+}
+@container calendar-alert (max-width: 119px) {
+    .telop-text { text-align: center; font-size: .76rem; }
+    .telop-text strong { line-height: 1.2; }
+    .telop-text strong span { display: block; font-variant-numeric: tabular-nums; }
+    .telop-text .fa-chevron-right { display: none; }
+}
+@container calendar-alert (max-width: 57px) {
+    .telop-text { font-size: clamp(10px, 23cqi, 12px); }
+}
+.calendar-overdue-tools .calendar-agenda-kinds {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+.calendar-overdue-tools .calendar-overdue-sort { margin-left: auto; }
+.calendar-overdue-tools .calendar-overdue-sort::before { content: "⇅"; margin-right: 4px; }
+.calendar-task-actions { display: inline-flex; flex: none; align-items: center; gap: 6px; }
+.calendar-day-task > div { flex: 1; min-width: 0; }
+.calendar-move-date {
+    flex: none;
+    padding: 8px 10px;
+    white-space: nowrap;
+    min-width: 0;
+    font-size: .82rem;
+}
+.calendar-overdue-row .calendar-task-actions .secondary-btn:first-child { color: #1d4ed8; border-color: #bfdbfe; }
+#calendar-move-dialog {
+    margin: auto;
+    padding: 0;
+    width: min(456px, 94vw);
+    max-height: 94dvh;
+    border: 1px solid #cbd5e1;
+    border-radius: 15px;
+    color: #0f172a;
+    background: #fff;
+    box-shadow: 0 16px 54px #0f172a45;
+    overflow: auto;
+    overscroll-behavior: contain;
+}
+#calendar-move-dialog::backdrop { background: #0f172a75; }
+#calendar-move-dialog form { padding: 18px 18px 0; }
+#calendar-move-dialog h3 { margin: 0 0 12px; font-size: 1.08rem; }
+.calendar-move-work { display: grid; gap: 4px; border-radius: 10px; padding: 12px; background: #f1f5f9; overflow-wrap: anywhere; }
+.calendar-move-work small, .calendar-move-work span { color: #475569; font-size: .84rem; font-weight: 650; }
+.calendar-move-work strong { font-size: 1.03rem; }
+#calendar-move-dialog label { display: block; margin: 14px 0 6px; color: #334155; font-weight: 750; font-size: .92rem; }
+#calendar-move-target { width: 100%; min-width: 0; border: 1px solid #94a3b8; border-radius: 8px; padding: 9px; font: inherit; }
+.calendar-move-presets, .calendar-move-buttons { display: flex; gap: 8px; }
+.calendar-move-presets { margin-top: 9px; }
+.calendar-move-presets button {
+    flex: 1;
+    padding: 7px 0;
+    border: 1px solid #bfdbfe;
+    border-radius: 8px;
+    background: #eff6ff;
+    color: #1d4ed8;
+    cursor: pointer;
+    font-size: .88rem;
+    font-weight: 750;
+}
+.calendar-move-presets button:hover { background: #dbeafe; }
+.calendar-move-notes { white-space: pre-line; margin: 14px 0; color: #334155; font-size: .85rem; line-height: 1.6; }
+.calendar-move-notes.is-error { color: #b42318; font-weight: 700; }
+.calendar-move-buttons { position: sticky; bottom: 0; justify-content: flex-end; background: #fff; padding: 12px 0; border-top: 1px solid #e2e8f0; }
+.calendar-move-buttons button { font-size: .88rem; min-width: 0; padding: 9px 14px; }
+.calendar-move-buttons button:disabled { opacity: .5; cursor: default; }
+@media (max-width: 680px) {
+    .calendar-overdue-row > .calendar-task-actions { justify-self: stretch; }
+    .calendar-overdue-row > .calendar-task-actions button { flex: 1; }
+    .calendar-day-task:has(> .calendar-move-date) { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; }
+    .calendar-day-task:has(> .calendar-move-date) > div { grid-row: span 2; align-self: center; }
+    .calendar-day-task > button { padding: 7px 8px; font-size: .78rem; }
+    #calendar-move-dialog form { padding: 12px 12px 0; }
+}
+.calendar-overdue-list { display: grid; gap: 9px; }
 .calendar-overdue-row {
     display: grid;
-    grid-template-columns: auto 1fr auto;
+    grid-template-columns: auto minmax(0, 1fr) auto;
     align-items: center;
     gap: 14px;
     padding: 12px;
@@ -35567,10 +35684,17 @@ button.shift-photo-compare-animation-symbol-badge.dragging {
     border: 1px solid var(--border);
     border-radius: 12px;
     font-weight: 800;
+    line-height: 1.5;
     overflow-wrap: anywhere;
 }
-.calendar-overdue-row small { display: block; font-weight: 650; color: #475569; margin-bottom: 2px; }
-.calendar-overdue-row button:first-child {
+.calendar-overdue-description { font-size: .94rem; }
+.calendar-overdue-description small { display: inline; font-size: .81rem; font-weight: 650; color: #475569; }
+.calendar-overdue-description .calendar-label { margin-right: 7px; }
+.calendar-overdue-description strong { display: block; margin-top: 3px; }
+.calendar-overdue-row[data-kind="delivery"] strong { display: inline; }
+.calendar-overdue-description b { color: #b42318; font-size: .88rem; display: inline-block; margin-left: 9px; }
+.calendar-overdue-row[data-kind="delivery"] small { display: block; margin-top: 3px; }
+.calendar-overdue-row > button:first-child {
     background: #fff1f2;
     color: #b42318;
     border: 0;
@@ -35580,13 +35704,30 @@ button.shift-photo-compare-animation-symbol-badge.dragging {
     cursor: pointer;
     text-decoration: underline;
     text-underline-offset: 2px;
+    font-size: .81rem;
+    white-space: nowrap;
 }
-.calendar-overdue-row .secondary-btn { padding: 7px 10px; color: #1d4ed8; }
+.calendar-overdue-row > button:first-child:hover { background: #ffe4e6; }
+.calendar-overdue-row > button:first-child span { display: block; font-size: .74rem; margin-top: 3px; }
+.calendar-overdue-row .po-row-actions { gap: 6px; margin: 0; }
+.calendar-overdue-row :is(.secondary-btn, .primary-btn) { min-width: 0; padding: 8px 11px; font-size: .83rem; white-space: nowrap; }
+.calendar-overdue-row > small { max-width: 12em; font-weight: 650; color: #475569; }
 .calendar-overdue-more { margin-top: 10px; width: 100%; }
-@media (max-width: 620px) {
-    .calendar-overdue-row { grid-template-columns: 1fr auto; gap: 8px; }
-    .calendar-overdue-row div { grid-row: 1; grid-column: 1/-1; }
-    .calendar-overdue-row button:first-child { justify-self: start; }
+@media (max-width: 680px) {
+    .calendar-overdue-row { grid-template-columns: auto minmax(0, 1fr); gap: 8px; padding: 9px; }
+    .calendar-overdue-row > :last-child { grid-column: 1/-1; justify-self: end; max-width: 100%; }
+    .calendar-overdue-row > .po-row-actions { justify-self: stretch; }
+    .calendar-overdue-row > .po-row-actions button { flex: 1; }
+    .calendar-overdue-row > button:first-child { padding: 6px; font-size: .76rem; }
+    .calendar-overdue-description { font-size: .85rem; }
+    .calendar-overdue-description b { display: block; margin-left: 0; }
+    .calendar-overdue-tools .calendar-agenda-kinds { display: grid; grid-template-columns: repeat(3,1fr) auto; gap: 4px; }
+    .calendar-overdue-tools .calendar-agenda-kinds button { padding-inline: 4px; }
+    .calendar-overdue-tools .calendar-agenda-scope { font-size: .71rem; gap: 4px; }
+}
+@media (max-height: 375px) {
+    .calendar-overdue-tools { gap: 4px; padding-block: 4px; }
+    .calendar-overdue-tools .calendar-agenda-kinds b { display: inline; }
 }
 
 /* Utils */

@@ -203,3 +203,27 @@ test('calendar deliveries split one order across months and omit only the receiv
     assert.deepEqual(day('2024-03-01'), []);
     assert.deepEqual([...app.indexCalendarDeliveries('').keys()], ['2024-02-29']);
 });
+
+test('one order scan serves the whole calendar and all past split dates with no auto-receipt', () => {
+    const {app,store}=makeApp([]);
+    const order={id:'A',date:'2019-11-01',name:'補修部品',model:'K1',quantity:17,received:4,
+        deliveryPlan:[{dueDate:'2019-12-25',quantity:2},{dueDate:'2020-01-05',quantity:5},{dueDate:'',quantity:6}]};
+    const others=[{...order,id:'B',cancelledOn:'2020-01-01'},{...order,id:'C',detachedPart:true},
+        {id:'D',dueDate:MaintenanceStore.toLocalDateString(),quantity:1,received:0},
+        {id:'E',dueDate:'2018-10-15',quantity:'8',received:'5'}];
+    let scanned=0;
+    store.activeData.partOrders=new Proxy([order,...others],{get(list,key) {
+        if (/^\d+$/.test(String(key))) scanned++;
+        return list[key];
+    }});
+    const original=JSON.stringify([order,...others]);
+    const days=app.indexCalendarDeliveries();
+    const overdue=app.getCalendarOverdueDeliveries(days);
+    assert.equal(scanned,5);
+    assert.deepEqual(Array.from(overdue,r=>[r.order.id,r.dueDate,r.remaining]),[
+        ['E','2018-10-15',3],['A','2019-12-25',2],['A','2020-01-05',5]]);
+    assert.equal(days.get(MaintenanceStore.toLocalDateString())[0].overdue,false);
+    assert.equal(JSON.stringify([order,...others]),original);
+    store.activeData={partOrders:[]};
+    assert.equal(app.getCalendarOverdueDeliveries().length,0);
+});
