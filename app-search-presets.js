@@ -313,7 +313,12 @@
         };
         setOpen(false);
         toggle.addEventListener('click', event => { if (media.matches) { event.stopImmediatePropagation(); setOpen(!sidebar.classList.contains('mobile-open')); } }, true);
-        sidebar.addEventListener('click', event => { if (media.matches && event.target.closest('.nav-btn')) setOpen(false); });
+        sidebar.addEventListener('click', event => {
+            if (media.matches && event.target.closest('.nav-btn, .clickable-stat')) setOpen(false);
+        });
+        sidebar.addEventListener('keydown', event => {
+            if (media.matches && ['Enter', ' '].includes(event.key) && event.target.closest('.clickable-stat')) setOpen(false);
+        });
         document.addEventListener('keydown', event => { if (event.key === 'Escape') setOpen(false); });
         backdrop.onclick = () => setOpen(false);
         media.addEventListener('change', () => setOpen(false));

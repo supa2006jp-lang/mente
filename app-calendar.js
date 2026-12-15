@@ -3,42 +3,138 @@
 
     class MaintenanceAppCalendarMethods extends MaintenanceApp {
     setupCalendarControls() {
-        const prevBtn = document.getElementById('cal-prev');
-        const nextBtn = document.getElementById('cal-next');
+        const days = document.getElementById('calendar-days');
+        if (!days || days.dataset.calendarControls) return;
+        days.dataset.calendarControls = 'true';
+        const moveMonth = step => this.showCalendarMonth(this.currentDate.getFullYear(), this.currentDate.getMonth() + step);
+        document.getElementById('cal-prev').onclick = () => moveMonth(-1);
+        document.getElementById('cal-next').onclick = () => moveMonth(1);
+        document.getElementById('cal-today').onclick = () => this.focusCalendarDate(new Date());
+        document.getElementById('cal-background').onclick = () => this.toggleCalendarBackgroundMode();
+        this.setupCalendarMonthPicker();
+        days.addEventListener('keydown', event => {
+            if (!event.target.matches('.day-number') || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
+            const date = new Date(event.target.dataset.date + 'T12:00:00');
+            const steps = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7, Home: -date.getDay(), End: 6 - date.getDay() };
+            if (Object.hasOwn(steps, event.key)) date.setDate(date.getDate() + steps[event.key]);
+            else if (event.key === 'PageUp' || event.key === 'PageDown') {
+                const day = date.getDate();
+                date.setMonth(date.getMonth() + (event.key === 'PageUp' ? -1 : 1), 1);
+                date.setDate(Math.min(day, new Date(date.getFullYear(), date.getMonth() + 1, 0).getDate()));
+            } else return;
+            event.preventDefault();
+            this.focusCalendarDate(date);
+        });
+
         const compactBtn = document.getElementById('calendar-compact-toggle');
-
-        if (prevBtn) {
-            prevBtn.addEventListener('click', () => {
-                this.currentDate.setMonth(this.currentDate.getMonth() - 1, 1);
-                this.renderCalendar();
-            });
-        }
-
-        if (nextBtn) {
-            nextBtn.addEventListener('click', () => {
-                this.currentDate.setMonth(this.currentDate.getMonth() + 1, 1);
-                this.renderCalendar();
-            });
-        }
-
         if (compactBtn) {
-            compactBtn.classList.toggle('active', this.calendarCompactMode);
-            compactBtn.setAttribute('aria-pressed', String(this.calendarCompactMode));
+            const syncCompact = () => {
+                compactBtn.classList.toggle('active', this.calendarCompactMode);
+                compactBtn.setAttribute('aria-pressed', String(this.calendarCompactMode));
+            };
+            syncCompact();
             compactBtn.addEventListener('click', () => {
                 this.calendarCompactMode = !this.calendarCompactMode;
                 localStorage.setItem('calendar_compact_mode', String(this.calendarCompactMode));
-                compactBtn.classList.toggle('active', this.calendarCompactMode);
-                compactBtn.setAttribute('aria-pressed', String(this.calendarCompactMode));
+                syncCompact();
                 this.renderCalendar();
             });
         }
 
-        const monthDisplay = document.getElementById('current-month-display');
-        if (monthDisplay && monthDisplay.dataset.bgToggleBound !== 'true') {
-            monthDisplay.classList.add('calendar-bg-toggle');
-            monthDisplay.addEventListener('click', () => this.toggleCalendarBackgroundMode());
-            monthDisplay.dataset.bgToggleBound = 'true';
+        // A shared PC can stay open overnight. Refresh date-dependent badges without
+        // changing the selected month or discarding an editor that is still open.
+        const refreshDay = () => {
+            clearTimeout(this._calendarMidnightTimer);
+            if (document.hidden) return;
+            const now = new Date();
+            const next = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 1);
+            this._calendarMidnightTimer = setTimeout(refreshDay, next - now);
+            if (this.currentView === 'calendar' && this._calendarRenderedDay && this._calendarRenderedDay !== this.getLocalDateString(now)) {
+                this.renderCalendar();
+            }
+        };
+        document.addEventListener('visibilitychange', refreshDay);
+        window.addEventListener('focus', refreshDay);
+        refreshDay();
+    }
+
+    setupCalendarMonthPicker() {
+        const picker = document.getElementById('calendar-month-picker');
+        const field = picker.querySelector('#cal-picker-year');
+        const months = picker.querySelector('.calendar-picker-months');
+        const sync = () => {
+            const year = field.valueAsNumber;
+            const today = new Date();
+            for (const button of months.children) {
+                const month = Number(button.dataset.month);
+                const current = year === this.currentDate.getFullYear() && month === this.currentDate.getMonth();
+                button.setAttribute('aria-pressed', String(current));
+                if (year === today.getFullYear() && month === today.getMonth()) button.setAttribute('aria-current', 'date');
+                else button.removeAttribute('aria-current');
+            }
+            for (const button of picker.querySelectorAll('[data-year-step]')) {
+                button.disabled = Number(button.dataset.yearStep) < 0 ? year <= 1000 : year >= 9999;
+            }
+        };
+        for (let month = 0; month < 12; month++) {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.dataset.month = month;
+            button.textContent = (month + 1) + '月';
+            button.onclick = () => {
+                if (!field.reportValidity()) return;
+                picker.close();
+                this.showCalendarMonth(field.valueAsNumber, month);
+            };
+            months.appendChild(button);
         }
+        field.oninput = sync;
+        for (const button of picker.querySelectorAll('[data-year-step]')) {
+            button.onclick = () => {
+                if (!field.reportValidity()) return;
+                field.value = field.valueAsNumber + Number(button.dataset.yearStep);
+                sync();
+            };
+        }
+        document.getElementById('current-month-display').onclick = () => {
+            field.value = this.currentDate.getFullYear();
+            sync();
+            picker.showModal();
+            months.children[this.currentDate.getMonth()].focus();
+        };
+        picker.querySelector('[data-picker-close]').onclick = () => picker.close();
+        picker.onclick = event => {
+            if (event.target !== picker) return;
+            const box = picker.getBoundingClientRect();
+            if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) picker.close();
+        };
+    }
+
+    showCalendarMonth(year, month) {
+        const first = new Date(year, month, 1);
+        if (!(first.getFullYear() >= 1000 && first.getFullYear() <= 9999)) return;
+        this.currentDate = first;
+        this.renderCalendar();
+        const view = document.getElementById('content-viewport');
+        view.scrollTop = 0;
+        view.scrollLeft = 0;
+    }
+
+    focusCalendarDate(date) {
+        const year = date.getFullYear();
+        const month = date.getMonth();
+        if (year !== this.currentDate.getFullYear() || month !== this.currentDate.getMonth()) this.showCalendarMonth(year, month);
+        const button = document.querySelector('#calendar-days .day-number[data-date="' + this.getLocalDateString(date) + '"]');
+        if (!button) return;
+        button.focus({ preventScroll: true });
+        // Reveal the whole cell when possible. In a tall week, keep the date and the
+        // first entries below the weekday heading, even on a low-height display.
+        const view = document.getElementById('content-viewport');
+        const cell = button.closest('.day-cell');
+        const inset = parseFloat(getComputedStyle(view).scrollPaddingTop) || 0;
+        const available = view.clientHeight - inset;
+        const block = cell.offsetHeight > available ? 'start' : 'nearest';
+        cell.scrollIntoView({ block, inline: 'nearest', behavior: 'instant' });
     }
 
     getCalendarBackgroundMode() {
@@ -54,17 +150,30 @@
         }
     }
 
-    updateCalendarBackgroundModeUI(monthDisplay) {
-        if (!monthDisplay) return;
-        const mode = this.getCalendarBackgroundMode();
-        monthDisplay.classList.add('calendar-bg-toggle');
-        if (monthDisplay.dataset.bgToggleBound !== 'true') {
-            monthDisplay.addEventListener('click', () => this.toggleCalendarBackgroundMode());
-            monthDisplay.dataset.bgToggleBound = 'true';
+    renderCalendarBadgeText(badge, item, description, action) {
+        const machine = this.getHistoryMachine(item);
+        const line = String(item.lineNo ?? '').trim() || String(machine?.lineNo ?? '').trim();
+        const category = String(item.machineCategory || machine?.category || '').slice(0, 1);
+        const stamp = [line && this.getLineStampLabel(line), category].filter(Boolean).join('-');
+        const model = MaintenanceApp.isModelBlank(machine?.model) ? machine?.name : machine.model;
+        const label = [model, description].filter(Boolean).join('・');
+        const content = document.createElement('span');
+        content.className = 'calendar-event-body';
+        if (stamp) {
+            const colors = this.getLineColors(line) || this.getLineColors('');
+            const tag = document.createElement('span');
+            tag.className = 'calendar-event-line';
+            tag.style.backgroundColor = colors.bg;
+            tag.style.color = colors.text;
+            tag.textContent = /^\d+$/.test(line) ? [line + '号', category].filter(Boolean).join('・') : stamp;
+            content.appendChild(tag);
         }
-        monthDisplay.dataset.bgMode = '切替';
-        monthDisplay.title = mode === 'anime' ? 'クリックで季節背景に切り替え' : 'クリックでアニメ調背景に切り替え';
-        monthDisplay.setAttribute('aria-label', `${monthDisplay.textContent} 背景切り替え`);
+        const text = document.createElement('span');
+        text.className = 'calendar-event-text';
+        text.textContent = label;
+        content.appendChild(text);
+        badge.appendChild(content);
+        badge.title = [stamp, label, action].filter(Boolean).join('\n');
     }
 
     buildCalendarRenderCache() {
@@ -194,7 +303,12 @@
         const monthDisplay = document.getElementById('current-month-display');
         if (monthDisplay) {
             monthDisplay.textContent = `${year}年 ${month + 1}月`;
-            this.updateCalendarBackgroundModeUI(monthDisplay);
+            monthDisplay.setAttribute('aria-label', monthDisplay.textContent + '、年月を選択');
+            document.getElementById('cal-prev').disabled = year === 1000 && month === 0;
+            document.getElementById('cal-next').disabled = year === 9999 && month === 11;
+            const background = document.getElementById('cal-background');
+            background.title = this.getCalendarBackgroundMode() === 'anime' ? '季節背景に切り替え' : 'アニメ調背景に切り替え';
+            background.setAttribute('aria-label', background.title);
         }
         const calendarView = document.getElementById('view-calendar');
         if (calendarView) {
@@ -209,7 +323,11 @@
         if (!calContainer) return;
         calContainer.closest('.calendar-grid-container')?.classList.toggle('compact-calendar-grid', !!this.calendarCompactMode);
 
-        if (document.getElementById('cal-filter-line')) this.refreshRecordLineFilters();
+        const lineFilter = document.getElementById('cal-filter-line');
+        if (lineFilter) {
+            this.refreshRecordLineFilters();
+            lineFilter.classList.toggle('is-filtered', this.calLineFilter !== 'all');
+        }
 
         calContainer.innerHTML = '';
 
@@ -229,21 +347,17 @@
             calContainer.appendChild(emptyCell);
         }
 
+        const today = new Date();
+        today.setHours(0, 0, 0, 0);
+        this._calendarRenderedDay = this.getLocalDateString(today);
         // Fill days
         for (let d = 1; d <= lastDate; d++) {
             const cell = document.createElement('div');
             cell.className = 'day-cell';
             const dateStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-            const [y_c, m_c, d_c] = dateStr.split('-').map(Number);
-            const targetDate = new Date(y_c, m_c - 1, d_c);
-            targetDate.setHours(0,0,0,0);
-            
-            // Highlight today
-            const today = new Date();
-            today.setHours(0,0,0,0);
-            if (today.getTime() === targetDate.getTime()) {
-                cell.classList.add('today');
-            }
+            const targetDate = new Date(year, month, d);
+            const isToday = dateStr === this._calendarRenderedDay;
+            if (isToday) cell.classList.add('today');
 
             // Detect Weekend
             const dayOfWeek = (firstDay + d - 1) % 7;
@@ -252,14 +366,15 @@
 
             cell.innerHTML = `
                 <div class="day-top-row">
-                    <span class="day-number">${d}</span>
+                    <button type="button" class="day-number" data-date="${dateStr}"${isToday ? ' aria-current="date"' : ''}
+                          aria-label="${month + 1}月${d}日${isToday ? ' 今日' : ''}の予定" title="この日の予定を開く">${d}</button>
                     <div class="shift-note-stamps" aria-label="連絡帳">
                         <button type="button" class="shift-note-stamp early" title="早番の連絡帳" data-shift="early">早</button>
                         <button type="button" class="shift-note-stamp late" title="遅番の連絡帳" data-shift="late">遅</button>
                         <button type="button" class="shift-note-stamp night" title="深夜の連絡帳" data-shift="night">深</button>
                     </div>
                 </div>
-                <span class="add-sudden-btn" title="突発を登録">+登録</span>
+                <button type="button" class="add-sudden-btn" title="突発を登録" aria-label="${month + 1}月${d}日の突発を登録">+登録</button>
                 <div class="events-container"></div>
             `;
             
@@ -314,50 +429,32 @@
 
             // 1. History (Completed)
             dateHistory.forEach(h => {
-                const badge = document.createElement('div');
+                const badge = document.createElement('button');
+                badge.type = 'button';
                 const isSudden = !this.isPlannedHistory(h);
                 badge.className = `event-badge ${isSudden ? 'sudden' : 'success'}`;
-                
-                const machine = this.getHistoryMachine(h);
-                const lineNo = String(h.lineNo ?? '') || machine?.lineNo;
-                const machineCategory = h.machineCategory || machine?.category || '';
-                const categoryChar = machineCategory ? machineCategory.charAt(0) : '';
-                
-                let stampText = '';
-                const lineStampLabel = lineNo ? this.getLineStampLabel(lineNo) : '';
-                if (lineStampLabel && categoryChar) stampText = `${lineStampLabel}-${categoryChar}`;
-                else if (lineStampLabel) stampText = lineStampLabel;
-                else if (categoryChar) stampText = categoryChar;
-
-                const colors = lineNo ? this.getLineColors(lineNo) : { bg: '#facc15', text: '#dc2626' };
-                const combinedStamp = stampText ? `<span style="display:inline-flex; align-items:center; justify-content:center; background:${colors.bg}; color:${colors.text}; min-width:24px; padding:0 4px; height:18px; border-radius:3px; font-weight:950; font-size:0.75rem; margin-right:4px; border:1px solid ${colors.bg}; flex-shrink:0; vertical-align:middle;">${stampText}</span>` : '';
-                
-                const modelOrName = MaintenanceApp.isModelBlank(machine?.model) ? (machine?.name || '') : (machine?.model || '');
-                const modelStr = modelOrName ? `${modelOrName}: ` : '';
                 
                 const displayText = this.getHistoryDisplayText(h);
                 
                 const workers = Array.isArray(h.workers) ? h.workers : (typeof h.workers === 'string' ? h.workers.split(',').map(s => s.trim()) : []);
                 const workerText = workers.length > 0 ? ` [${workers.join(', ')}]` : '';
-                badge.innerHTML = `<span style="text-overflow:ellipsis; overflow:hidden; display:flex; align-items:center;">${combinedStamp}${modelStr}${displayText}${workerText}</span>`;
-                
-                // Done Stamp (Always Periodic if h.taskId exists)
-                if (this.isPlannedHistory(h)) {
-                    const doneStamp = document.createElement('div');
+                this.renderCalendarBadgeText(badge, h, displayText + workerText, 'クリックして編集');
+
+                if (!isSudden) {
+                    const doneStamp = document.createElement('span');
                     doneStamp.className = 'stamp-done';
                     doneStamp.textContent = '完';
                     badge.appendChild(doneStamp);
                 }
 
                 // Dokatei Stamp (Top-left)
-                if (h.isDokatei) {
-                    const dokaStamp = document.createElement('div');
+                if (this.getHistoryTypeKey(h) === 'dokatei') {
+                    const dokaStamp = document.createElement('span');
                     dokaStamp.className = 'stamp-dokatei';
                     dokaStamp.textContent = 'ドカ停';
                     badge.appendChild(dokaStamp);
                 }
 
-                badge.title = 'クリックして編集';
                 badge.onclick = (e) => {
                     e.stopPropagation();
                     this.openHistoryEditForm(h.id);
@@ -367,7 +464,8 @@
 
             // 2. Scheduled (Planned)
             dateScheduled.forEach(s => {
-                const badge = document.createElement('div');
+                const badge = document.createElement('button');
+                badge.type = 'button';
                 const isOneOff = this.getScheduledTaskOccurrencePeriodDays(s, dateStr) <= 0;
                 badge.className = `event-badge success${isOneOff ? ' one-off-planned' : ''}`;
                 const canMove = this.isTaskScheduleOccurrenceDraggable(s, dateStr);
@@ -380,25 +478,11 @@
                     badge.ondragend = () => badge.classList.remove('dragging');
                 }
 
-                const machine = this.getHistoryMachine(s);
-                const lineNo = String(s.lineNo ?? '') || machine?.lineNo;
-                const machineCategory = machine?.category || '';
-                const categoryChar = machineCategory ? machineCategory.charAt(0) : '';
-
-                let stampText = '';
-                const lineStampLabel = lineNo ? this.getLineStampLabel(lineNo) : '';
-                if (lineStampLabel && categoryChar) stampText = `${lineStampLabel}-${categoryChar}`;
-                else if (lineStampLabel) stampText = lineStampLabel;
-                else if (categoryChar) stampText = categoryChar;
-
-                const colors = lineNo ? this.getLineColors(lineNo) : { bg: '#facc15', text: '#dc2626' };
-                const combinedStamp = stampText ? `<span style="display:inline-flex; align-items:center; justify-content:center; background:${colors.bg}; color:${colors.text}; min-width:24px; padding:0 4px; height:18px; border-radius:3px; font-weight:950; font-size:0.75rem; margin-right:4px; border:1px solid ${colors.bg}; flex-shrink:0; vertical-align:middle;">${stampText}</span>` : '';
-                const modelOrName = MaintenanceApp.isModelBlank(machine?.model) ? (machine?.name || '') : (machine?.model || '');
-                const modelStr = modelOrName ? `${MaintenanceApp.toHalfWidthLower(modelOrName)}: ` : '';
-                badge.innerHTML = `<span style="display:flex; align-items:center;">${combinedStamp}${this.escapeHtml(modelStr)}${this.escapeHtml(s.content || '')}</span>`;
+                this.renderCalendarBadgeText(badge, s, s.content || '予定',
+                    canMove ? 'クリックして完了報告' : '過去の周期の予定は移動できません。クリックして完了報告');
 
                 if (isOneOff) {
-                    const oneOffStamp = document.createElement('div');
+                    const oneOffStamp = document.createElement('span');
                     oneOffStamp.className = 'stamp-one-off';
                     oneOffStamp.textContent = '単';
                     badge.appendChild(oneOffStamp);
@@ -406,12 +490,11 @@
 
                 // Unfinished Stamp (If past today)
                 if (targetDate < today) {
-                    const unfStamp = document.createElement('div');
+                    const unfStamp = document.createElement('span');
                     unfStamp.className = 'stamp-unfinished';
                     unfStamp.textContent = '未完';
                     badge.appendChild(unfStamp);
                 }
-                badge.title = canMove ? 'クリックして完了報告' : '過去の周期の予定は移動できません。クリックして完了報告';
                 badge.onclick = (e) => {
                     e.stopPropagation();
                     this.openCompletionForm(s.id, dateStr, '', s.machineId);
@@ -491,7 +574,8 @@
 
     applyCalendarDayOverflow(eventsContainer, dateStr) {
         const items = Array.from(eventsContainer.children)
-            .filter(child => child.classList.contains('event-badge') || child.classList.contains('calendar-day-memo'));
+            .filter(child => child.classList.contains('event-badge')
+                || (child.classList.contains('calendar-day-memo') && child.classList.contains('has-memo')));
         const maxVisible = 3;
         if (items.length <= maxVisible) return;
         items.slice(maxVisible).forEach(item => item.classList.add('calendar-day-overflow-hidden'));
@@ -501,6 +585,7 @@
         moreBtn.className = 'calendar-day-more-btn';
         moreBtn.textContent = `+${items.length - maxVisible}件`;
         moreBtn.title = 'この日の予定をすべて表示';
+        moreBtn.setAttribute('aria-label', dateStr + ' ほか' + (items.length - maxVisible) + '件、すべての予定を表示');
         moreBtn.onclick = (e) => {
             e.stopPropagation();
             this.openCalendarDayDetails(dateStr);

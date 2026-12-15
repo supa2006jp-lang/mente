@@ -88,9 +88,9 @@
         if (line === 'all') return records;
         const machinesById = new Map(machines.map(machine => [String(machine.id), machine]));
         return records.filter(record => {
-            const recordedLine = String(record.lineNo ?? '');
+            const recordedLine = String(record.lineNo ?? '').trim();
             const machineLine = machinesById.get(this.getHistoryMachineId(record, owners))?.lineNo;
-            return (recordedLine || String(machineLine ?? '')) === String(line);
+            return (recordedLine || String(machineLine ?? '').trim()) === String(line);
         });
     }
 
@@ -3049,7 +3049,13 @@
         if (globalSearch) globalSearch.value = '';
         if (periodFilter) periodFilter.value = 'custom_range';
         if (machineFilter) machineFilter.value = '';
-        if (lineFilter) lineFilter.value = 'all';
+        if (lineFilter) {
+            const line = this.calLineFilter || 'all';
+            if (line !== 'all' && !Array.from(lineFilter.options).some(option => option.value === line)) {
+                lineFilter.add(new Option(this.getLineLabel(line), line));
+            }
+            lineFilter.value = line;
+        }
         if (typeFilter) typeFilter.value = type === 'dokatei' ? 'dokatei' : 'suddenBundle';
         if (partsFilter) partsFilter.checked = false;
         if (photosFilter) photosFilter.checked = false;
@@ -3058,6 +3064,10 @@
         this.workerFilter = null;
         this.machineCategoryFilter = null;
         this.historyMissingDetailFilter = null;
+        this.historyRecurrenceFrequencyFilter = null;
+        this.historyReturnContext = null;
+        this._viewSearchQueries ||= Object.create(null);
+        this._viewSearchQueries.history = '';
 
         this.switchView('history');
         this.renderHistory('');

@@ -122,3 +122,38 @@ test('calendar detail actions render as keyboard-activatable buttons', () => {
     app.openCompactCalendarDetails('2026-11-16', 'planned');
     assert.match(modalContent.innerHTML, /<button type="button" class="compact-detail-card planned"/);
 });
+
+test('calendar overflow counts real records and written memos, never the empty memo control or delivery badge', () => {
+    const {app} = makeApp({id:'t',machineId:'machine-1'});
+    const fake = cls => ({ classList:{contains:name=>cls.split(' ').includes(name),add(){}} });
+    for (const state of ['empty-memo','has-memo']) {
+        const list = ['event-badge','event-badge','calendar-delivery','calendar-day-memo '+state];
+        if (state === 'empty-memo') list.unshift('event-badge');
+        const items = list.map(fake);
+        app.applyCalendarDayOverflow({children:items, appendChild:()=>assert.fail('unexpected overflow')}, '2026-11-20');
+    }
+});
+
+test('calendar overdue dates use the selected line, a recording-time override and the original scheduled dates', () => {
+    const task = {id:'t',machineId:'machine-1',lineNo:'2',content:'周期確認',startDate:'2026-11-01',periodDays:7};
+    const {app} = makeApp(task);
+    const dates = () => app.getCalendarOverdueGroups(app.buildCalendarRenderCache()).flatMap(group=>group.dates);
+    app.calLineFilter='1';
+    assert.equal(dates().length,0);
+    app.calLineFilter='2';
+    assert.deepEqual(Array.from(dates()),['2026-11-01','2026-11-08','2026-11-15']);
+    app.calLineFilter='all';
+    assert.equal(dates().length,3);
+    task.scheduleCancelled=true;
+    assert.equal(dates().length,0);
+});
+
+test('calendar line checks keep snapshots and tolerate padded spreadsheet values', () => {
+    const {app} = makeApp({id:'t',machineId:'machine-1'});
+    app.calLineFilter='2';
+    assert.equal(app.matchesCalendarLineFilter({lineNo:' 2 '},{lineNo:'1'}),true);
+    assert.equal(app.matchesCalendarLineFilter({lineNo:1},{lineNo:'2'}),false);
+    assert.equal(app.matchesCalendarLineFilter({lineNo:'   '},{lineNo:' 2 '}),true);
+    app.calLineFilter='all';
+    assert.equal(app.matchesCalendarLineFilter({}),true);
+});

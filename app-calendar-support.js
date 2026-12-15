@@ -431,34 +431,102 @@
             .filter(date => !this.isScheduledTaskOccurrenceDone(task, date, history, cache));
     }
 
-    updateTelop() {
-        const telopText = document.getElementById('cal-telop-text');
-        const telopContainer = document.getElementById('cal-telop-container');
-        if (!telopText || !telopContainer) return;
-
-        const today = this.getLocalDateString();
-        const yesterday = new Date(this.parseTaskScheduleDate(today) - 86400000).toISOString().slice(0, 10);
-        
-        let unfinishedCount = 0;
-        const details = [];
+    getCalendarOverdueGroups(cache = this._calendarRenderCache) {
+        const yesterday = new Date(this.parseTaskScheduleDate(this.getLocalDateString()) - 86400000).toISOString().slice(0, 10);
         const machines = new Map(store.getMachines().map(machine => [String(machine.id), machine]));
-        for (const t of this.getVisibleCalendarTasks(machines)) {
-            const machine = machines.get(String(t.machineId));
-            const missed = this.getUnfinishedTaskDatesThrough(t, yesterday);
-            if (!missed.length) continue;
-            const modelLabel = MaintenanceApp.toHalfWidthLower(machine?.model || '？');
-            unfinishedCount += missed.length;
-            details.push(this.escapeHtml(`${modelLabel}: ${t.content}`));
+        const groups = [];
+        for (const task of this.getVisibleCalendarTasks(machines)) {
+            const machine = machines.get(String(task.machineId));
+            if (this.calLineFilter && this.calLineFilter !== 'all' && !this.matchesCalendarLineFilter(task, machine)) continue;
+            const dates = this.getUnfinishedTaskDatesThrough(task, yesterday, store.activeData.history, cache);
+            if (dates.length) groups.push({ task, machine, dates });
         }
+        return groups.sort((a, b) => a.dates[0].localeCompare(b.dates[0]));
+    }
 
-        if (unfinishedCount > 0) {
-            telopContainer.classList.remove('all-clear');
-            const separator = `<span style="color:var(--primary); margin:0 8px; font-weight:900;">|</span>`;
-            telopText.innerHTML = `⚠️ <span style="margin-right:20px;">未完了の点検が <b>${unfinishedCount}件</b> あります：<b>${details.join(separator)}</b> などを早急に実施してください！</span>`;
+    updateTelop() {
+        const text = document.getElementById('cal-telop-text');
+        const button = document.getElementById('cal-telop-container');
+        if (!text || !button) return;
+        const groups = this.getCalendarOverdueGroups();
+        const count = groups.reduce((sum, group) => sum + group.dates.length, 0);
+        button.disabled = count === 0;
+        if (count) {
+            const { machine, task, dates } = groups[0];
+            const first = [dates[0].replaceAll('-', '/'), machine?.model || machine?.name, task.content].filter(Boolean).join(' ');
+            button.classList.remove('all-clear');
+            button.title = '昨日までの未完了を表示（全期間）\n' + first;
+            text.innerHTML = '<strong>期限切れ ' + count + '件</strong><span class="calendar-status-preview">'
+                + this.escapeHtml(first) + '</span><i class="fa-solid fa-chevron-right" aria-hidden="true"></i>';
+            button.onclick = () => this.openCalendarOverdueList();
         } else {
-            telopContainer.classList.add('all-clear');
-            telopText.innerHTML = `✅ <span style="margin-right:20px;">現在、未完了の定期メンテナンスはありません。良好な状態です。</span>`;
+            button.classList.add('all-clear');
+            button.title = '昨日までの未完了はありません';
+            text.innerHTML = '<i class="fa-solid fa-circle-check" aria-hidden="true"></i> 期限切れなし'
+                + '<span class="sr-only">未完了の定期メンテナンスはありません</span>';
+            button.onclick = null;
         }
+    }
+
+    openCalendarOverdueList() {
+        const groups = this.getCalendarOverdueGroups(this.buildCalendarRenderCache());
+        const rows = groups.flatMap(group => group.dates.map(date => ({ date, task: group.task, machine: group.machine })));
+        if (!rows.length) {
+            this.renderCalendar();
+            return;
+        }
+        rows.sort((a, b) => a.date.localeCompare(b.date));
+        const line = this.calLineFilter === 'all' ? '全ライン' : this.getLineLabel(this.calLineFilter);
+        this.openModal('calendar-overdue', '期限切れ ' + rows.length + '件', () => {
+            const body = document.getElementById('modal-content');
+            const scope = document.createElement('p');
+            scope.className = 'calendar-overdue-scope';
+            scope.textContent = line + '　昨日までの未完了（単発・定期）';
+            const list = document.createElement('div');
+            list.className = 'calendar-overdue-list';
+            const more = document.createElement('button');
+            more.type = 'button';
+            more.className = 'secondary-btn calendar-overdue-more';
+            body.append(scope, list, more);
+            let offset = 0;
+            const appendPage = () => {
+                const end = Math.min(offset + 30, rows.length);
+                for (; offset < end; offset++) {
+                    const { task, machine, date } = rows[offset];
+                    const item = document.createElement('div');
+                    item.className = 'calendar-overdue-row';
+                    const openDate = document.createElement('button');
+                    openDate.type = 'button';
+                    openDate.textContent = date.replaceAll('-', '/');
+                    openDate.title = 'カレンダーでこの日を表示';
+                    openDate.onclick = () => {
+                        this.closeModal();
+                        this.focusCalendarDate(new Date(date + 'T12:00:00'));
+                    };
+                    const taskLine = String(task.lineNo ?? '').trim() || machine?.lineNo;
+                    const description = document.createElement('div');
+                    const equipment = document.createElement('small');
+                    equipment.textContent = [this.getLineLabel(taskLine), machine?.name, machine?.model].filter(Boolean).join(' ／ ');
+                    description.append(equipment, task.content || 'メンテナンス');
+                    const finish = document.createElement('button');
+                    finish.className = 'secondary-btn';
+                    finish.type = 'button';
+                    finish.textContent = '完了報告';
+                    finish.onclick = () => {
+                        this.closeModal();
+                        this.openCompletionForm(task.id, date, '', task.machineId);
+                    };
+                    item.append(openDate, description, finish);
+                    list.appendChild(item);
+                }
+                more.hidden = offset === rows.length;
+                more.textContent = 'さらに表示（残り' + (rows.length - offset) + '件）';
+            };
+            more.onclick = appendPage;
+            appendPage();
+            document.getElementById('modal-save-btn').classList.add('hidden');
+            document.querySelector('#modal-container .modal-footer .secondary-btn').textContent = '閉じる';
+        });
     }
 
     getHistoryForDate(dateStr) {
@@ -503,14 +571,22 @@
         let scheduledDoneCount = 0;
         let suddenCount = 0;
         const indexedHistory = this._calendarRenderCache?.historyByDate;
+        const line = this.calLineFilter || 'all';
+        const matchesLine = item => line === 'all' || this.matchesCalendarLineFilter(item);
+        const summaryPeriod = document.getElementById('calendar-summary-period');
+        if (summaryPeriod) {
+            const label = line === 'all' ? '全ライン' : this.getLineLabel(line);
+            summaryPeriod.textContent = year + '年' + (month + 1) + '月・' + label;
+            summaryPeriod.title = summaryPeriod.textContent;
+        }
 
         for (let d = 1; d <= lastDate; d++) {
             const dateStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-            const history = (indexedHistory ? (indexedHistory.get(dateStr) || []) : (store.activeData.history || []).filter(h => h.date === dateStr)).filter(h => !h.isManualGuide);
+            const history = (indexedHistory ? (indexedHistory.get(dateStr) || []) : (store.activeData.history || []).filter(h => h.date === dateStr)).filter(h => !h.isManualGuide && matchesLine(h));
             scheduledDoneCount += history.filter(h => this.isPlannedHistory(h)).length;
             suddenCount += history.filter(h => this.isCalendarSuddenResponseHistory(h)).length;
             const scheduled = this.getScheduledTasksForDate(dateStr);
-            totalRemaining += scheduled.length;
+            totalRemaining += line === 'all' ? scheduled.length : scheduled.filter(matchesLine).length;
             const dokas = history.filter(h => this.getHistoryTypeKey(h) === 'dokatei');
             dokateiCount += dokas.length;
             dokateiTime += dokas.reduce((sum, h) => sum + (this.getRecordWorkMinutes(h)), 0);

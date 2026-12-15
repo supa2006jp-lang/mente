@@ -3,7 +3,7 @@
 <head>
     <meta name="referrer" content="strict-origin-when-cross-origin">
     <meta charset="UTF-8">
-    <meta name="maintenance-build" content="20261215-maintenance111">
+    <meta name="maintenance-build" content="20261215-maintenance113">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
     <meta http-equiv="Pragma" content="no-cache">
@@ -14,7 +14,7 @@
     <link rel="stylesheet" href="assets/vendor/fontsource/noto-sans-jp/5.2.6/index.css">
     <!-- FontAwesome -->
     <link rel="stylesheet" href="all.min.css?v=6.5.1-embedded3">
-    <link rel="stylesheet" href="style.css?v=20261215-maintenance110">
+    <link rel="stylesheet" href="style.css?v=20261215-maintenance113">
     <link rel="stylesheet" href="workspace-improvements.css?v=20261215-maintenance111">
     <link rel="stylesheet" href="part-orders.css?v=20261215-maintenance110">
     <link rel="stylesheet" href="part-inventory.css?v=20261214-maintenance103">
@@ -78,21 +78,21 @@
             </div>
             <!-- Stats in Sidebar (Toggleable Status Summary) -->
             <div class="nav-divider" onclick="app.toggleSidebarStats()" style="cursor:pointer; display:flex; justify-content:space-between; align-items:center; transition: var(--transition); user-select: none;">
-                <span>状況サマリー</span>
+                <span>状況サマリー</span><span id="calendar-summary-period"></span>
                 <i id="sidebar-stats-chevron" class="fa-solid fa-chevron-down" style="transition: transform 0.3s ease;"></i>
             </div>
             <div id="sidebar-stats-container" class="sidebar-stats-container">
-                <div class="stat-widget danger clickable-stat" role="button" tabindex="0" title="定期メンテ残りをリスト表示" onclick="app.openRemainingMaintenanceList()" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault(); app.openRemainingMaintenanceList();}">
+                <div class="stat-widget danger clickable-stat" role="button" tabindex="0" title="単発・定期の残りをリスト表示" onclick="app.openRemainingMaintenanceList()" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault(); app.openRemainingMaintenanceList();}">
                     <div class="stat-icon"><i class="fa-solid fa-triangle-exclamation"></i></div>
                     <div class="stat-info">
-                        <span class="label">定期メンテ残り</span>
+                        <span class="label">メンテ残り</span>
                         <span class="value" id="cal-stat-remaining">0</span>
                     </div>
                 </div>
-                <div class="stat-widget success clickable-stat" role="button" tabindex="0" title="完了した定期メンテをリスト表示" onclick="app.openCompletedMaintenanceList()" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault(); app.openCompletedMaintenanceList();}">
+                <div class="stat-widget success clickable-stat" role="button" tabindex="0" title="単発・定期の完了報告をリスト表示" onclick="app.openCompletedMaintenanceList()" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault(); app.openCompletedMaintenanceList();}">
                     <div class="stat-icon"><i class="fa-solid fa-circle-check"></i></div>
                     <div class="stat-info">
-                        <span class="label">定期メンテ完了</span>
+                        <span class="label">メンテ完了</span>
                         <span class="value" id="cal-stat-done">0</span>
                     </div>
                 </div>
@@ -259,22 +259,33 @@
             <div id="content-viewport" class="viewport">
                 <!-- Views will be rendered here -->
                 <section id="view-calendar" class="view active">
-                    <div class="calendar-header" style="display:flex; align-items:center; justify-content:space-between;">
+                    <div class="calendar-header">
                         <div class="month-selector">
-                            <button class="icon-btn" id="cal-prev" type="button" aria-label="前の月"><i class="fa-solid fa-chevron-left" aria-hidden="true"></i></button>
-                            <h3 id="current-month-display">2026年 3月</h3>
-                            <button class="icon-btn" id="cal-next" type="button" aria-label="次の月"><i class="fa-solid fa-chevron-right" aria-hidden="true"></i></button>
+                            <button class="calendar-nav-btn" id="cal-prev" type="button" aria-label="前の月" title="前の月"><i class="fa-solid fa-chevron-left" aria-hidden="true"></i></button>
+                            <button id="current-month-display" type="button" aria-haspopup="dialog" aria-controls="calendar-month-picker" title="年月を選択" aria-live="polite">年月を選択</button>
+                            <button class="calendar-nav-btn" id="cal-next" type="button" aria-label="次の月" title="次の月"><i class="fa-solid fa-chevron-right" aria-hidden="true"></i></button>
                         </div>
-                        <div style="display:flex; align-items:center; gap:10px;">
-                            <label style="font-size:0.75rem; color:var(--text-light); font-weight:700; white-space:nowrap;"><i class="fa-solid fa-filter"></i> ライン絞込:</label>
-                            <select id="cal-filter-line" style="font-size:0.8rem; padding:6px 14px; border-radius:99px; border:1.5px solid var(--border); background:white; font-weight:700; cursor:pointer;" onchange="app.calLineFilter=this.value; app.renderCalendar();">
-                                <option value="all">全ライン</option>
-                            </select>
-                        </div>
-                        <div id="cal-telop-container" class="telop-container">
-                            <div id="cal-telop-text" class="telop-text"></div>
-                        </div>
+                        <button class="calendar-nav-btn" id="cal-today" type="button" title="今日の日付に移動">今日</button>
+                        <select id="cal-filter-line" aria-label="カレンダーのライン絞り込み" title="ラインを絞り込む" onchange="app.calLineFilter=this.value; app.renderCalendar();">
+                            <option value="all">全ライン</option>
+                        </select>
+                        <button id="cal-telop-container" class="telop-container" type="button" disabled>
+                            <span id="cal-telop-text" class="telop-text"></span>
+                        </button>
+                        <button class="calendar-nav-btn" id="cal-background" type="button" aria-label="背景を切り替え"><i class="fa-regular fa-image" aria-hidden="true"></i><span>背景</span></button>
                     </div>
+                    <dialog id="calendar-month-picker" aria-labelledby="cal-picker-title">
+                        <div class="calendar-picker-heading">
+                            <h3 id="cal-picker-title">年月を選択</h3>
+                            <button type="button" class="calendar-nav-btn" data-picker-close aria-label="閉じる"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+                        </div>
+                        <div class="calendar-picker-year">
+                            <button class="calendar-nav-btn" type="button" data-year-step="-1" aria-label="前年"><i class="fa-solid fa-chevron-left" aria-hidden="true"></i></button>
+                            <label><input id="cal-picker-year" aria-label="西暦" type="number" inputmode="numeric" step="1" min="1000" max="9999" required> 年</label>
+                            <button class="calendar-nav-btn" type="button" data-year-step="1" aria-label="翌年"><i class="fa-solid fa-chevron-right" aria-hidden="true"></i></button>
+                        </div>
+                        <div class="calendar-picker-months"></div>
+                    </dialog>
                     <div id="calendar-move-feedback" class="schedule-feedback" role="status" hidden>
                         <span></span> <button type="button" class="secondary-btn">移動を再試行</button>
                     </div>
@@ -1146,19 +1157,19 @@
     <script src="assets/vendor/kuroshiro/1.2.0/kuroshiro.min.js"></script>
     <script src="assets/vendor/kuroshiro-analyzer-kuromoji/1.1.0/kuroshiro-analyzer-kuromoji.min.js"></script>
     <script src="store.js?v=20261215-maintenance107"></script>
-    <script src="app.js?v=20261213-maintenance102"></script>
+    <script src="app.js?v=20261215-maintenance113"></script>
     <script src="app-storage-protection.js?v=20261214-maintenance104"></script>
     <script src="app-settings.js?v=20261213-maintenance89"></script>
     <script src="app-todos.js?v=20261206-maintenance65"></script>
     <script src="app-shift-notebook-settings.js"></script>
-    <script src="app-calendar.js?v=20261215-maintenance110"></script>
-    <script src="app-calendar-details.js?v=20261213-maintenance90"></script>
+    <script src="app-calendar.js?v=20261215-maintenance113"></script>
+    <script src="app-calendar-details.js?v=20261215-maintenance113"></script>
     <script src="app-shift-notebook-editor.js?v=20261129-ledger6"></script>
-    <script src="app-calendar-support.js?v=20261206-maintenance62"></script>
+    <script src="app-calendar-support.js?v=20261215-maintenance113"></script>
     <script src="app-departments.js?v=20261205-maintenance59"></script>
-    <script src="app-machines.js?v=20261206-maintenance66"></script>
+    <script src="app-machines.js?v=20261215-maintenance113"></script>
     <script src="app-maintenance-forms.js?v=20261213-maintenance96"></script>
-    <script src="app-history.js?v=20261213-maintenance90"></script>
+    <script src="app-history.js?v=20261215-maintenance113"></script>
     <script src="app-analysis-dashboard.js?v=20261213-maintenance96"></script>
     <script src="app-ranking-guides.js?v=20261206-maintenance67"></script>
     <script src="app-tips.js?v=20261115-five1"></script>
@@ -1184,7 +1195,7 @@
     <script src="app-equipment-workspace.js?v=20261213-maintenance89"></script>
     <script src="app-record-assist.js?v=20261213-maintenance89"></script>
     <script src="app-worktime-evidence.js?v=20261206-maintenance66"></script>
-    <script src="app-search-presets.js?v=20261215-maintenance110"></script>
+    <script src="app-search-presets.js?v=20261215-maintenance113"></script>
     <script src="app-photo-selection.js?v=20261215-maintenance111"></script>
     <script src="app-image-edit-workspace.js?v=20261215-maintenance111"></script>
     <script src="app-boot.js?v=20261215-maintenance111"></script>

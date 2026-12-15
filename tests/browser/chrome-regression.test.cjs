@@ -23161,3 +23161,269 @@ test('calendar viewport: the last week remains reachable on short or scaled disp
         await check(true, '31', 5, 1366);
     });
 });
+
+test('calendar navigation: month chooser, today, keyboard dates, one-line header and date rollover', { timeout: 75000 }, async t => {
+    const { run, page, seed } = await openMaintenanceLedgerFixture(t);
+    await seed({ tasks: [], history: [], memos: {}, partOrders: [] });
+    await run(() => {
+        app.switchView('calendar');
+        app.calLineFilter = '2';
+        app.currentDate = new Date(2024, 0, 31);
+        app.renderCalendar();
+    });
+    const key = async (key, code = key) => {
+        const windowsVirtualKeyCode = { Escape:27, Enter:13, PageUp:33, PageDown:34, End:35, Home:36,
+            ArrowLeft:37, ArrowUp:38, ArrowRight:39, ArrowDown:40 }[key];
+        for (const type of ['keyDown', 'keyUp']) {
+            await page.send('Input.dispatchKeyEvent', { type, key, code, windowsVirtualKeyCode,
+                ...(key === 'Enter' && type === 'keyDown' ? { text:'\r' } : {}) });
+        }
+    };
+    const activeDate = () => run(() => document.activeElement.dataset.date);
+    await t.test('month selection keeps filters and background separate, works across years and dismisses on Escape', async () => {
+        const first = await run(() => {
+            const byId = id => document.getElementById(id);
+            const month = () => byId('current-month-display').textContent;
+            const bg = app.getCalendarBackgroundMode();
+            byId('cal-next').click();
+            const feb = [month(), byId('calendar-days').lastElementChild.querySelector('.day-number').textContent];
+            byId('current-month-display').click();
+            const dialog = byId('calendar-month-picker');
+            const picked = dialog.querySelector('[aria-pressed="true"]').textContent;
+            dialog.querySelector('[data-year-step="1"]').click();
+            dialog.querySelector('[data-month="11"]').click();
+            const dec = [month(), dialog.open, byId('cal-filter-line').value, app.getCalendarBackgroundMode() === bg];
+            byId('cal-next').click();
+            const jan = month();
+            byId('cal-prev').click();
+            byId('cal-background').click();
+            const changed = app.getCalendarBackgroundMode() !== bg;
+            byId('cal-background').click();
+            byId('current-month-display').click();
+            return [feb, picked, dec, jan, month(), changed, dialog.open];
+        });
+        assert.deepEqual(first, [['2024年 2月','29'], '2月', ['2025年 12月', false, '2', true], '2026年 1月', '2025年 12月', true, true]);
+        await key('Escape');
+        await page.waitFor("!document.getElementById('calendar-month-picker').open", 'month chooser dismissed', 2500);
+        assert.equal(await run(() => document.getElementById('current-month-display').textContent), '2025年 12月');
+    });
+
+    await t.test('date focus crosses the leap day and the year boundary, and Enter opens the intended day', async () => {
+        await run(() => {
+            document.getElementById('current-month-display').click();
+            const year = document.getElementById('cal-picker-year');
+            year.value = '2024';
+            year.dispatchEvent(new Event('input'));
+            document.querySelector('#calendar-month-picker [data-month="0"]').click();
+            document.querySelector('.day-number[data-date="2024-01-31"]').focus();
+        });
+        await key('PageDown'); assert.equal(await activeDate(), '2024-02-29');
+        await key('ArrowRight'); assert.equal(await activeDate(), '2024-03-01');
+        await key('ArrowUp'); assert.equal(await activeDate(), '2024-02-23');
+        await key('ArrowDown'); assert.equal(await activeDate(), '2024-03-01');
+        await key('Home'); assert.equal(await activeDate(), '2024-02-25');
+        await key('End'); assert.equal(await activeDate(), '2024-03-02');
+        await run(() => {
+            document.getElementById('current-month-display').click();
+            document.querySelector('#calendar-month-picker [data-month="0"]').click();
+            document.querySelector('.day-number[data-date="2024-01-01"]').focus();
+        });
+        await key('ArrowLeft'); assert.equal(await activeDate(), '2023-12-31');
+        await key('Enter');
+        await page.waitFor("!document.getElementById('modal-overlay').classList.contains('hidden')", 'keyboard opens day', 3000);
+        const details = await run(() => {
+            const content = document.getElementById('modal-content').innerHTML;
+            app.closeModal();
+            return content.includes('2023-12-31');
+        });
+        assert.equal(details, true);
+    });
+
+    await t.test('today is reachable at high zoom and both calendar modes keep all controls above the single legend row', async () => {
+        for (const [width, height, scale] of [[1366, 640, 1], [960, 420, 2], [640, 340, 1.5], [1093, 520, 1.25]]) {
+            await page.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: scale, mobile: false });
+            const result = await run(async () => {
+                const q = s => document.querySelector(s);
+                q('#calendar-compact-toggle').click();
+                q('#cal-today').click();
+                await document.fonts.ready;
+                await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+                const today = q('.day-cell.today .day-number[aria-current="date"]');
+                const rect = today.getBoundingClientRect();
+                const point = document.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2);
+                const cell = today.closest('.day-cell').getBoundingClientRect();
+                const view = q('#content-viewport');
+                const free = view.clientHeight - (parseFloat(getComputedStyle(view).scrollPaddingTop) || 0);
+                const revealed = cell.height > free || cell.bottom <= view.getBoundingClientRect().top + view.clientHeight + 1;
+                const header = q('.calendar-header');
+                const onRow = [...header.children].every(n => n.getBoundingClientRect().bottom <= header.getBoundingClientRect().bottom + 1);
+                return [today.dataset.date === app.getLocalDateString(), document.activeElement === today, today.contains(point),
+                    onRow && revealed, header.scrollWidth <= header.clientWidth+1, q('#calendar-legend').getBoundingClientRect().height <= 32,
+                    q('#cal-filter-line').value, q('#cal-telop-container').disabled];
+            });
+            assert.deepEqual(result, [true, true, true, true, true, true, '2', true], width + ': ' + JSON.stringify(result));
+        }
+    });
+
+    await t.test('a wake-up refresh repairs a stale date without changing the selected month or writing records', async () => {
+        const result = await run(() => {
+            const record = JSON.stringify(store.activeData.history);
+            const shown = app.currentDate.getTime();
+            document.querySelector('.day-cell.today').classList.remove('today');
+            app._calendarRenderedDay = '2000-02-01';
+            window.dispatchEvent(new Event('focus'));
+            return [document.querySelector('.day-cell.today .day-number').dataset.date === app.getLocalDateString(),
+                shown === app.currentDate.getTime(), JSON.stringify(store.activeData.history) === record];
+        });
+        assert.deepEqual(result, [true,true,true]);
+    });
+});
+
+test('calendar counts: line summaries, honest overflow, plain text, overdue reports and narrow navigation', { timeout: 90000 }, async t => {
+    const { page, run, seed } = await openMaintenanceLedgerFixture(t);
+    const date = '2024-02-29';
+    const base = {
+        machines: [{id:'m1', name:'試験機1', category:'試験', lineNo:'1', model:'A'},
+            {id:'m2', name:'試験機2', category:'試験', lineNo:'2', model:'B'}],
+        tasks: [
+            {id:'01', machineId:'m2', content:'給油', periodDays:0, startDate:date},
+            {id:'02', machineId:'m2', content:'締め付け', periodDays:0, startDate:date},
+            {id:'03', machineId:'m2', content:'目視確認', periodDays:0, startDate:date},
+            {id:'04', machineId:'m1', content:'他ライン点検', periodDays:0, startDate:date},
+            {id:'05', machineId:'m2', content:'過去の単発', periodDays:0, startDate:'2023-10-01'},
+            {id:'06', machineId:'m2', content:'中止済み', periodDays:0, startDate:date, scheduleCancelled:true}
+        ],
+        history: [
+            {id:'one', date:'2024-02-12', machineId:'m1', isDokatei:true, workTime:35, errorContent:'他ラインの記録'},
+            {id:'previous', date:'2024-02-13', machineId:'m1', lineNo:'2', isDokatei:true, workTime:25, errorContent:'移設前'},
+            {id:'done', date:'2024-02-14', machineId:'m2', taskId:'done', taskContent:'完了した点検'},
+            {id:'text', date:'2024-02-15', machineId:'m2', errorContent:'<b>調整</b>' + '部品の確認'.repeat(60), workers:['<i>確認者</i>']},
+            {id:'manual', date:'2024-02-15', machineId:'m2', isManualGuide:true, errorContent:'手順書'}
+        ],
+        partOrders: [{id:'delivery',name:'交換用パッキン',unit:'個',quantity:3,received:0,date:'2024-02-01',dueDate:date}],
+        memos: {}
+    };
+    await seed(base);
+    const display = () => run(() => {
+        app.switchView('calendar');
+        app.currentDate = new Date(2024,1,1);
+        app.calendarCompactMode = false;
+        const line = document.getElementById('cal-filter-line');
+        line.value = '2';
+        line.dispatchEvent(new Event('change', {bubbles:true}));
+    });
+    await display();
+
+    await t.test('empty memo placeholders do not count as events and long literal text stays readable', async () => {
+        const layout = await run(() => {
+            const cell = day => document.querySelector('.day-number[data-date="2024-02-' + day + '"]').closest('.day-cell');
+            const last = cell('29');
+            const badge = cell('15').querySelector('.event-badge');
+            const text = badge.querySelector('.calendar-event-text');
+            const facts = [last.querySelectorAll('.event-badge').length, !!last.querySelector('.calendar-day-more-btn'),
+                !!last.querySelector('.calendar-delivery'), !!last.querySelector('.calendar-day-memo.empty-memo'),
+                !!badge.querySelector('b,i'), badge.textContent.includes('<b>調整</b>'), badge.title.includes('<i>確認者</i>'),
+                text.clientHeight <= parseFloat(getComputedStyle(text).lineHeight)*2+1, text.scrollHeight>text.clientHeight];
+            app.openCalendarDayDetails('2024-02-15');
+            facts.push(document.querySelector('.compact-detail-title').textContent.endsWith('部品の確認'.repeat(60)));
+            app.closeModal();
+            return facts;
+        });
+        assert.deepEqual(layout, [3, false, true, true, false, true, true, true, true, true]);
+        const more = await run(date => {
+            const counts = [];
+            for (const memo of ['   ', '月末の引き継ぎ']) {
+                store.activeData.memos[date] = memo;
+                app.renderCalendar();
+                const btn = document.querySelector('.day-cell:last-child .calendar-day-more-btn');
+                counts.push(btn?.textContent || '');
+                if (btn) {
+                    btn.click();
+                    counts.push(document.getElementById('modal-content').textContent.includes(memo));
+                    app.closeModal();
+                }
+            }
+            return counts;
+        }, date);
+        assert.deepEqual(more, ['', '+1件', true]);
+    });
+
+    await t.test('all four summary links keep the calendar month and line, including historical equipment snapshots', async () => {
+        const result = await run(() => {
+            const q = s => document.querySelector(s);
+            const entry = id => q('#cal-stat-'+id);
+            const open = id => entry(id).closest('.clickable-stat').click();
+            const totals = ['remaining','done','sudden-count','dokatei-count','dokatei-time'].map(k=>entry(k).textContent);
+            const label = q('#calendar-summary-period').textContent;
+            const rows = [];
+            for (const id of ['remaining','done']) {
+                open(id);
+                const list = q('#machines-list');
+                rows.push([app.currentView, list.querySelector('[title="ラインで絞り込み"]').value,
+                    list.querySelector('.machine-maintenance-list-head span').textContent, list.textContent.includes('他ライン点検')]);
+                app.switchView('calendar');
+            }
+            for (const id of ['sudden-count','dokatei-count']) {
+                app._viewSearchQueries.history = '無関係な前回の検索';
+                app.historyRecurrenceFrequencyFilter = { ids:['one'] };
+                app.historyReturnContext = { equipmentRecordIds:['one'] };
+                open(id);
+                rows.push([app.currentView, q('#hist-filter-line').value, app.getFilteredHistoryContext('').filtered.map(r=>r.id).sort()]);
+                app.switchView('calendar');
+            }
+            return [totals, label, rows];
+        });
+        assert.deepEqual(result,[['3','1','2','1','25'],'2024年2月・2号ライン',[
+            ['machines','2','3件',false],['machines','2','1件',false],
+            ['history','2',['previous','text']],['history','2',['previous']]
+        ]]);
+    });
+
+    await t.test('overdue work spans months, keeps the correct date and machine and never touches inventory', async () => {
+        const result = await run(() => {
+            const q = s=>document.querySelector(s);
+            const before = JSON.stringify(store.activeData.partOrders);
+            const header = q('#cal-telop-text').textContent;
+            q('#cal-telop-container').click();
+            const list = [...document.querySelectorAll('.calendar-overdue-row')];
+            const labels = list.map(el=>el.textContent);
+            list[0].querySelector('button').click();
+            const date = document.activeElement.dataset.date;
+            q('#cal-telop-container').click();
+            q('.calendar-overdue-row .secondary-btn').click();
+            const detail = [q('#c-task-id').value, q('#c-scheduled-date').value];
+            app.closeModal();
+            return [header, labels.length, labels[0], labels.join(' ').includes('他ライン点検'), date, detail, before === JSON.stringify(store.activeData.partOrders)];
+        });
+        assert.match(result[0], /4件.*過去の単発/);
+        assert.match(result[2], /2023\/10\/01.*試験機2.*過去の単発/);
+        assert.deepEqual([result[1],...result.slice(3)], [4, false, '2023-10-01', ['05','2023-10-01'],true]);
+    });
+
+    await t.test('more than one page of overdue results, full-line reset and narrow sidebar actions stay reachable', async () => {
+        await seed({ ...base, tasks:[...base.tasks, ...Array.from({length:32},(_,i)=>({
+            id:'extended-'+i, machineId:'m2', content:'追加点検'+i, periodDays:0, startDate:date
+        }))] });
+        await display();
+        await page.send('Emulation.setDeviceMetricsOverride',{width:840,height:410,deviceScaleFactor:1.5,mobile:false});
+        const result = await run(async () => {
+            await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+            const q = s=>document.querySelector(s);
+            q('#cal-telop-container').click();
+            const size = () => document.querySelectorAll('.calendar-overdue-row').length;
+            const length = [size()];
+            q('.calendar-overdue-more').click();
+            length.push(size(), q('.calendar-overdue-more').hidden);
+            app.closeModal();
+            const line = q('#cal-filter-line');
+            line.value = 'all'; line.dispatchEvent(new Event('change',{bubbles:true}));
+            const all = [q('#cal-stat-remaining').textContent, q('#cal-stat-dokatei-time').textContent];
+            q('#sidebar-toggle').click();
+            const open = q('#sidebar').classList.contains('mobile-open');
+            q('#cal-stat-remaining').closest('.clickable-stat').click();
+            return [length, all, open, q('.mobile-sidebar-backdrop').hidden, q('#sidebar').classList.contains('mobile-open'),
+                app.currentView, app.machineMaintenanceListFilters.line];
+        });
+        assert.deepEqual(result, [[30,36,true], ['36','60'], true, true, false, 'machines','all']);
+    });
+});

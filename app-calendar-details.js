@@ -2,10 +2,10 @@
     if (typeof MaintenanceApp === 'undefined') return;
 
     class MaintenanceAppCalendarDetailMethods extends MaintenanceApp {
-    matchesCalendarLineFilter(item) {
+    matchesCalendarLineFilter(item, machine) {
         if (!this.calLineFilter || this.calLineFilter === 'all') return true;
-        const lineNo = String(item.lineNo ?? '') || this.getHistoryMachine(item)?.lineNo;
-        return String(lineNo) === String(this.calLineFilter);
+        const lineNo = String(item.lineNo ?? '').trim() || (machine || this.getHistoryMachine(item))?.lineNo;
+        return String(lineNo ?? '').trim() === String(this.calLineFilter);
     }
 
     renderCompactCalendarItems(container, dateStr, history, scheduled, memoValue, targetDate, today) {
@@ -23,7 +23,7 @@
                 type: 'dokatei',
                 label: 'ド',
                 title: 'ドカ停',
-                items: history.filter(h => !!h.isDokatei),
+                items: history.filter(h => this.getHistoryTypeKey(h) === 'dokatei'),
                 className: 'dokatei'
             },
             {
@@ -36,7 +36,7 @@
             {
                 type: 'done',
                 label: '完',
-                title: '完了済み定期メンテ',
+                title: '完了済みメンテ',
                 items: history.filter(h => this.isPlannedHistory(h)),
                 className: 'done'
             },
@@ -340,9 +340,9 @@
 
         const configMap = {
             sudden: { title: '突発対応', items: history.filter(h => this.getHistoryTypeKey(h) === 'sudden'), icon: 'fa-bolt-lightning' },
-            dokatei: { title: 'ドカ停', items: history.filter(h => !!h.isDokatei), icon: 'fa-triangle-exclamation' },
+            dokatei: { title: 'ドカ停', items: history.filter(h => this.getHistoryTypeKey(h) === 'dokatei'), icon: 'fa-triangle-exclamation' },
             nonProductionStop: { title: '非生産停止', items: history.filter(h => this.getHistoryTypeKey(h) === 'nonProductionStop'), icon: 'fa-circle-pause' },
-            done: { title: '完了済み定期メンテ', items: history.filter(h => this.isPlannedHistory(h)), icon: 'fa-circle-check' },
+            done: { title: '完了済みメンテ', items: history.filter(h => this.isPlannedHistory(h)), icon: 'fa-circle-check' },
             oneOffPlanned: { title: targetDate < today ? '未完了の単発メンテ' : '単発メンテ予定', items: scheduled.filter(s => this.getScheduledTaskOccurrencePeriodDays(s, dateStr) <= 0), icon: 'fa-calendar-day' },
             planned: { title: targetDate < today ? '未完了定期メンテ' : '定期メンテ予定', items: scheduled.filter(s => this.getScheduledTaskOccurrencePeriodDays(s, dateStr) > 0), icon: targetDate < today ? 'fa-triangle-exclamation' : 'fa-wrench' },
             memo: { title: 'メモ', items: memoValue ? [{ value: memoValue }] : [], icon: 'fa-note-sticky' }
@@ -361,7 +361,7 @@
                         <div class="compact-detail-icon"><i class="fa-solid ${config.icon}"></i></div>
                         <div class="compact-detail-main">
                             <div class="compact-detail-title">カレンダーメモ</div>
-                            <div class="compact-detail-sub">${this.escapeHtml(memoValue).replace(/\n/g, '<br>')}</div>
+                            <div class="compact-detail-sub">${this.escapeHtml(String(memoValue)).replace(/\n/g, '<br>')}</div>
                         </div>
                     </div>
                 `;
@@ -451,13 +451,13 @@
             `);
         });
 
-        if (memoValue) {
+        if (memoValue && String(memoValue).trim()) {
             cards.push(`
                 <div class="compact-detail-card memo">
                     <div class="compact-detail-icon"><i class="fa-solid fa-note-sticky"></i></div>
                     <div class="compact-detail-main">
                         <div class="compact-detail-title">カレンダーメモ</div>
-                        <div class="compact-detail-sub">${this.escapeHtml(memoValue).replace(/\n/g, '<br>')}</div>
+                        <div class="compact-detail-sub">${this.escapeHtml(String(memoValue)).replace(/\n/g, '<br>')}</div>
                     </div>
                 </div>
             `);

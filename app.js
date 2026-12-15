@@ -107,6 +107,9 @@ class MaintenanceApp {
     refreshRecordLineFilters(machines = store.getMachines(true), records = store.activeData.history || []) {
         const historyLines = new Set(machines.map(machine => machine.lineNo));
         const calendarLines = new Set(historyLines);
+        for (const task of store.activeData.tasks || []) {
+            if (task?.lineNo && !task.scheduleCancelled) calendarLines.add(task.lineNo);
+        }
         for (const record of records) {
             calendarLines.add(record.lineNo);
             if (!record.isManualGuide) historyLines.add(record.lineNo);

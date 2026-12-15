@@ -534,7 +534,7 @@
         this.machineMaintenanceListFilters = {
             status,
             kind: 'all',
-            line: 'all'
+            line: this.calLineFilter || 'all'
         };
         this._viewSearchQueries ||= Object.create(null);
         this._viewSearchQueries.machines = '';
@@ -554,7 +554,7 @@
             .sort((a, b) => b.date.localeCompare(a.date) || String(b.scheduledDate || '').localeCompare(String(a.scheduledDate || '')))
             .flatMap(record => {
                 const machine = this.getHistoryMachineFromMap(record, machineMap, owners);
-                const line = String(record.lineNo ?? '') || String(machine?.lineNo ?? '');
+                const line = String(record.lineNo ?? '').trim() || String(machine?.lineNo ?? '').trim();
                 if (filters.line !== 'all' && String(line) !== String(filters.line)) return [];
                 const task = findTask(record.taskId, record.machineId);
                 const scheduled = this.getHistoryScheduledDate(record, task);
@@ -615,7 +615,9 @@
             const periodDays = row.periodDays;
             const isDoneOneOff = periodDays <= 0 && row.nextDue === '完了済み';
             const isOverdue = row.nextDue && row.nextDue !== '完了済み' && row.nextDue < todayStr;
-            const lineNo = row.machine?.lineNo || '';
+            const lineNo = showOccurrences
+                ? String(row.task.lineNo ?? '').trim() || String(row.machine?.lineNo ?? '').trim()
+                : row.machine?.lineNo || '';
             if (listFilters.status === 'overdue' && !isOverdue) return false;
             if (listFilters.status === 'active' && isDoneOneOff) return false;
             if (listFilters.kind === 'periodic' && periodDays <= 0) return false;
@@ -656,6 +658,7 @@
         return rows.map(row => {
             const task = row.task;
             const machine = row.machine;
+            const lineNo = (showOccurrences && String(task.lineNo ?? '').trim()) || machine?.lineNo;
             const periodDays = row.periodDays;
             const periodLabel = periodDays > 0 ? `${periodDays}日毎` : '単発';
             const nextDueClass = row.nextDue && row.nextDue !== '完了済み' && row.nextDue < todayStr ? ' overdue' : '';
@@ -669,7 +672,7 @@
                             ${machine?.photo ? `<img src="${machine.photo}" alt="">` : (machine ? `<button type="button" class="machine-photo-placeholder small" onclick="app.openMachinePhotoChoice('${this.escapeJs(machine.id)}', event)" title="画像を選択"><i class="fa-solid fa-industry"></i></button>` : '<span><i class="fa-solid fa-industry"></i></span>')}
                             <div>
                                 <b>${this.escapeHtml(machineLabel)}</b>
-                                <small>${machine?.lineNo ? this.escapeHtml(this.getLineLabel(machine.lineNo)) : 'ライン未設定'}${machine?.category ? ` / ${this.escapeHtml(machine.category)}` : ''}</small>
+                                <small>${lineNo ? this.escapeHtml(this.getLineLabel(lineNo)) : 'ライン未設定'}${machine?.category ? ` / ${this.escapeHtml(machine.category)}` : ''}</small>
                             </div>
                         </div>
                     </td>
@@ -720,10 +723,14 @@
         const headings = completed ? ['実施日', '予定日', '装置', 'メンテ内容', '種別', '作業者', '操作']
             : ['装置', 'メンテ内容', '周期', '開始日', listFilters.status === 'calendarRemaining' ? '予定日' : '次回予定', '直近実績', '実績', '操作'];
         const lines = machines.map(m => m.lineNo);
+        if (listFilters.status === 'calendarRemaining') {
+            for (const task of store.activeData.tasks || []) if (task?.lineNo && !task.scheduleCancelled) lines.push(task.lineNo);
+        }
+        if (listFilters.line !== 'all' && (completed || listFilters.status === 'calendarRemaining')) lines.push(listFilters.line);
         if (completed) {
             for (const record of store.activeData.history || []) if (record.lineNo && this.isPlannedHistory(record)) lines.push(record.lineNo);
         }
-        const lineOptions = Array.from(new Set(lines.filter(Boolean).map(String)))
+        const lineOptions = Array.from(new Set(lines.map(line => String(line ?? '').trim()).filter(Boolean)))
             .sort((a, b) => String(a).localeCompare(String(b), undefined, { numeric: true }))
             .map(line => `<option value="${this.escapeHtml(line)}" ${String(listFilters.line) === String(line) ? 'selected' : ''}>${this.escapeHtml(this.getLineLabel(line))}</option>`)
             .join('');
@@ -731,7 +738,7 @@
         container.innerHTML = `
             <div class="machine-maintenance-list-head">
                 <div>
-                    <b>${completed ? `${viewYear}年${viewMonth + 1}月の完了報告` : 'メンテリスト'}</b>
+                    <b>${completed ? `${viewYear}年${viewMonth + 1}月の完了報告` : listFilters.status === 'calendarRemaining' ? `${viewYear}年${viewMonth + 1}月の残り` : 'メンテリスト'}</b>
                     <span>${tableRows.length}件</span>
                 </div>
                 ${completed ? '' : '<small>完了ボタンでメンテナンス完了報告を開きます。</small>'}
