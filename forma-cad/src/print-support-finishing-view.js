@@ -15,10 +15,15 @@ export function installFinishing({$,anchor,change}){
   pair('firstLayerLink',field('firstLayerWidth','帯幅 (mm)',.4,16)+field('firstLayerHeight','第1層の厚さ (mm)',.06,.4)+
    field('firstLayerPitch','帯の間隔 (mm)',5,100)+field('firstLayerReach','届く距離 (mm)',1,100)+
    '<small style="grid-column:1/-1">厚さはスライサーの初層高さに合わせてください。ベッドに接する本体とリブだけをつなぎます。</small>')+
+  check('firstLayerNeck','本体側だけ細くして切り取りやすくする')+
+  pair('firstLayerNeck',field('firstLayerNeckWidth','本体側に残す幅 (mm)',.2,16)+
+   '<small>細くすると外しやすくなりますが、接地の補強は弱まります。線幅以上、帯幅未満にしてください。</small>')+
   check('perforate','縦のミシン目で折り分ける')+
   pair('perforate',field('perforationPitch','列の間隔 (mm)',6,100)+field('perforationWidth','穴の幅 (mm)',.2,2)+
    field('perforationLength','穴の長さ (mm)',1,15)+field('perforationLayers','つなぎの層数',1,12)+
-   '<small style="grid-column:1/-1">長いリブを等分し、指定長を層に合わせて切り上げます。上下の薄皮と横つなぎを残します。</small>')+
+   '<small style="grid-column:1/-1">穴の間に残す層が多いほど折れにくくなります。</small>')+
+  check('linkedPerforations','薄皮と横つなぎも分割位置をそろえる')+
+  '<small data-id="fold-help">同じ下面のリブをまとめて折れるようにします。印刷中に離れないよう、穴の間につなぎを残します。</small>'+
   check('nipperAccess','ニッパーの差し込み口')+
   pair('nipperAccess',field('nipperDepth','奥行き (mm)',1,15)+field('nipperHeight','高さ (mm)',1,12))+
   '<label>折り取り用のくびれ<select data-id="snapEnd"><option value="off">なし</option><option value="top">上端</option><option value="bottom">下端</option><option value="both">上下両端</option></select></label>'+
@@ -29,11 +34,18 @@ export function installFinishing({$,anchor,change}){
   pair('brimEars',field('earDiameter','耳の直径 (mm)',4,30)+field('earLayers','耳の層数',1,4))+
   '<small data-id="finishing-status" role="status" style="display:block;line-height:1.6"></small>';
  anchor.append(panel);
- const enabled=k=>k==='snapEnd'?$(k).value!=='off':$(k).checked;
+ const parent={firstLayerNeck:'firstLayerLink',linkedPerforations:'perforate'};
+ const enabled=k=>k==='snapEnd'?$(k).value!=='off':$(k).checked&&(!parent[k]||$(parent[k]).checked);
  const groups={firstLayerLink:['firstLayerWidth','firstLayerHeight','firstLayerPitch','firstLayerReach'],
+  firstLayerNeck:['firstLayerNeckWidth'],
   perforate:['perforationPitch','perforationWidth','perforationLength','perforationLayers'],angleEnabled:['ribAngle'],nipperAccess:['nipperDepth','nipperHeight'],snapEnd:['snapWidth','snapLayers'],
   protectHinge:['hingeMargin'],brimEars:['earDiameter','earLayers']};
  function fields(){
+  for(const [key,owner]of Object.entries(parent)){
+   $(key).closest('label').hidden=!enabled(owner);
+   $(key).disabled=!enabled(owner);
+  }
+  $('fold-help').hidden=!enabled('linkedPerforations');
   for(const key of Object.keys(groups)){
    const row=panel.querySelector('[data-fields="'+key+'"]');
    row.style.display=enabled(key)?groups[key].length>=2?'grid':'block':'none';
@@ -48,6 +60,10 @@ export function installFinishing({$,anchor,change}){
  }
  panel.oninput=e=>{
   const k=e.target.dataset.id;
+  if(k==='firstLayerNeck'&&enabled(k)){
+   const w=$('firstLayerWidth').valueAsNumber,line=$('lineWidth').valueAsNumber;
+   if($('firstLayerNeckWidth').valueAsNumber>=w)$('firstLayerNeckWidth').value=Math.max(line,+(w/2).toFixed(3));
+  }
   if(k==='perforate'&&enabled(k))$('perforationWidth').value=Math.max($('lineWidth').valueAsNumber,$('perforationWidth').valueAsNumber);
   if(k==='snapEnd'&&enabled(k)&&$('snapWidth').valueAsNumber<$('lineWidth').valueAsNumber)
    $('snapWidth').value=$('lineWidth').value;
@@ -61,6 +77,7 @@ export function installFinishing({$,anchor,change}){
    if(key!=='angleEnabled')out[key]=key==='snapEnd'?$(key).value:true;
    for(const k of keys)out[k]=$(k).valueAsNumber;
   }
+  if(enabled('linkedPerforations'))out.linkedPerforations=true;
   if(out.ribAngle!=null)out.wallDirection='x';
   return out;
  }
@@ -72,7 +89,10 @@ export function installFinishing({$,anchor,change}){
   }
   const rows=[],a=analysis?.finishing,base=analysis?.firstLayer;
   if(base)rows.push(base.links.length?'第1層の連結 '+base.links.length+' 本'+(base.limited?'（上限）':''):'第1層の連結なし。'+base.reason);
+  if(base?.neckWidth&&base.links.length)rows.push('本体側の幅 '+base.neckWidth+' mm');
   if(a?.perforation){
+   const {cuts,skipped}=a.perforation;
+   if(cuts)rows.push('連動分割 '+cuts.length+' 箇所'+(skipped?'（つなぎを残せない '+skipped+' 箇所を省略）':''));
    const {rows:lines,holes,limited}=a.perforation;
    rows.push(holes?'ミシン目 '+lines.length+' 列・'+holes+' 穴'+(limited?'（上限）':''):'ミシン目なし。列の間隔か穴の長さを小さくしてください');
   }

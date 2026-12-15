@@ -84,7 +84,7 @@ export function* finishWalls(records,candidates,bodies,tools,skins,ties,settings
    }
   }
   const before=wall;
-  if(p.perforate)wall=perforateWall(wall,record,p,info.perforation,{hold,box,roof,sole,obstacles});
+  if(p.perforate&&!p.linkedPerforations)wall=perforateWall(wall,record,p,info.perforation,{hold,box,roof,sole,obstacles});
   if(wall!==before||info.notches.length+info.necks.length>samples){
    record.shape=global(wall);
    if(p.preview&&!p.contactLines)Object.assign(candidate,cadMesh(record.shape));

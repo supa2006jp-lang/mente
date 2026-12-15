@@ -33,6 +33,7 @@ try{
  const goal=k=>page.locator('#print-support-dialog [data-goal="'+k+'"]');
  await load(tee);
  await page.locator('#print-support-tool').click();await ready();
+ await q('menu-detail').click();
  const initial=await q('wallPitch').inputValue();
  console.log('ready');
  await goal('adhesion').click();await ready();

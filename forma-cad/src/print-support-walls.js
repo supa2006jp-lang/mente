@@ -1,5 +1,6 @@
 import {addBedLinks} from './print-support-bed-links.js';
 import {hingeTools} from './print-support-hinge-guards.js';
+import {splitRibGroup} from './print-support-linked-folds.js';
 import {finishWalls} from './print-support-finishing.js';
 import {ribFrameTies,ribFrameWindows,turnShape} from './print-support-rib-frame.js';
 import {separateSupport} from './print-support-breaks.js';
@@ -627,6 +628,7 @@ function* prepareWallSupports(bodies,p,onProgress,scopeCache,ceilingContext,layo
  const modelBounds=skipSmallExterior||p.sideGap?bodyBounds.get(p.target):null;
  const selection=p.mode==='face'?resolveSupportFaces(model,p):null,faces=selection?.faces||model.faces;
  const owned=[],hold=shape=>(owned.push(shape),shape);
+ const foldGroups=[];
  const wallRecords=[],candidateRibs=[],ribIssues=[],excludedScope=[],ties=[],roofs=[],roofTabs=[],roofPreview=[],roofPlacements=[],roofMatched=[];
  const tieLevels=new Set(),blockers=[],baseBodyIds=new Set(),manualBlockers=[],skinPreview=[],exclusionPreview=[],skinChecks=[];
  const columns=[],columnBlockers=[];
@@ -760,7 +762,8 @@ function* prepareWallSupports(bodies,p,onProgress,scopeCache,ceilingContext,layo
     writtenCeilings.push(partKey);
     if(part.layoutKey)scopeCache.layouts.set(part.layoutKey,partKey,part.layoutKey.length+partKey.length);
    }
-   if(contactStructure&&part.wallRecords.length)contactStructure.push([part.geometryVersion,part.tieVersion??null]);
+   if(p.perforate&&p.linkedPerforations&&part.wallRecords.length)foldGroups.push({part,settings});
+    if(contactStructure&&part.wallRecords.length)contactStructure.push([part.geometryVersion,part.tieVersion??null]);
    if(part.following)following.push({...part.following,ceilingId});
    if(follow&&!part.wallRecords.length&&!part.candidateRibs.length&&!part.omittedBore){
     if(selection)throw Error('選んだ面にリブを置けません。支え始める場所・外周の余白・壁の厚みを確認してください。');
@@ -870,7 +873,24 @@ function* prepareWallSupports(bodies,p,onProgress,scopeCache,ceilingContext,layo
    }finally{sourceFaces.forEach(face=>face.delete());}
   }
   const {info,ears}=yield* finishWalls(wallRecords,candidateRibs,bodies,protectionTools,[...bottomSkins,...roofs,...roofTabs],ties,p,hold,onProgress);
-  const walls=wallRecords.map(record=>record.shape);
+  if(p.perforate&&p.linkedPerforations){
+    const perforation=Object.assign(info.perforation,{cuts:[],skipped:0});
+    for(const {part,settings} of foldGroups){
+     const updated=yield* splitRibGroup(part,settings,perforation,hold,onProgress);
+     if(!updated.size)continue;
+     for(const shapes of [roofs,bottomSkins])for(const [i,s]of shapes.entries())if(updated.has(s))shapes[i]=updated.get(s);
+     for(const check of skinChecks)if(updated.has(check.shape))check.shape=updated.get(check.shape);
+     if(p.preview&&part.skinPreview.length){
+      const axis=part.wallRecords[0].axis,preview=[];
+      for(const s of [...part.bottomSkins,...(part.roof?[part.roof]:[])]){
+       const side=s===part.roof?'upper':'lower',sample=part.skinPreview.find(v=>v.side===side);
+       if(sample)preview.push(...previewSkin(updated.get(s)??s,axis,side,part.wallRecords).map(piece=>({...sample,...piece})));
+      }
+      part.skinPreview.splice(0,part.skinPreview.length,...preview);
+     }
+    }
+   }
+   const walls=wallRecords.map(record=>record.shape);
   // Leave slicer support available below omitted ceilings and excluded ribs.
   const trimBlockers=tool=>{const [low,high]=bounds(tool);for(let i=0;i<blockers.length;i++){const b=bounds(blockers[i]);if([0,1,2].some(k=>b[1][k]<=low[k]||b[0][k]>=high[k]))continue;const next=blockers[i].cut(tool);blockers[i].delete();blockers[i]=next;trimmedBlockers.add(i);}};
   for(const cell of excludedScope){const tool=R.makeBox(cell.low,cell.high);try{trimBlockers(tool);}finally{tool.delete();}}
@@ -1124,7 +1144,7 @@ export function* makeWallSupportSteps(bodies,p,onProgress,{bodyKey}={}){
   if(shape&&p.contactLines){
    const cut=yield* supportContactSteps(shape,contactRegions,p,onProgress,{
     ribRecords:wallRecords,ribsAreContained:!p.wallWindows,
-    allowPartial:contactRegions.some(region=>region.seams?.length)||ribPreview.some(rib=>rib.excluded&&rib.id!==rib.ribId),cache:scopes?.contact,meshCache:scopes?.ribMeshes,
+    allowPartial:!!analysis.finishing?.perforation?.cuts?.length||contactRegions.some(region=>region.seams?.length)||ribPreview.some(rib=>rib.excluded&&rib.id!==rib.ribId),cache:scopes?.contact,meshCache:scopes?.ribMeshes,
     previewCache:scopes?.contactPreviews,structure:prepared.contactStructure,
    });
    shape.delete();shape=cut.shape;contactAnalysis=cut.analysis;contactPreview=cut.preview;flatSkinPreview=cut.flatSkinPreview;

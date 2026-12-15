@@ -33,6 +33,7 @@ try{
  const removal=key=>page.locator('[data-removal="'+key+'"]');
  await load(box);
  await page.locator('#print-support-tool').click();await ready();
+ await q('menu-detail').click();
  console.log('box ready');
  await open('rib-finishing');
  await q('angleEnabled').check();await page.locator('#print-support-dialog [data-angle="30"]').click();

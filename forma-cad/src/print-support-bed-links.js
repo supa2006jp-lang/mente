@@ -59,9 +59,22 @@ function stations(body,foot,p,z){
  return choices;
 }
 
+// Keep the bed height and the full overlap at the rib. Narrow only the
+// contact at the model, then trim the profile against the actual body.
+function bandBlank(p,length,lap){
+ const w=p.firstLayerWidth/2,h=p.firstLayerHeight;
+ if(!p.firstLayerNeck)return R.makeBox([-lap,-w,0],[length+lap,w,h]);
+ const n=p.firstLayerNeckWidth/2,start=Math.min(.45,length*.35);
+ const end=Math.min(length,start+Math.max(.6,w-n));
+ return R.draw([-lap,-n]).lineTo([start,-n]).lineTo([end,-w]).lineTo([length+lap,-w])
+  .lineTo([length+lap,w]).lineTo([end,w]).lineTo([start,n]).lineTo([-lap,n])
+  .close().sketchOnPlane('XY').extrude(h);
+}
+
 export function* addBedLinks(support,bodies,settings,onProgress){
  const p={...finishingDefaults,...settings},target=bodies.get(p.target),z=p.bedZ,h=p.firstLayerHeight,w=p.firstLayerWidth;
  const summary={width:w,height:h,links:[],skipped:0};
+ if(p.firstLayerNeck)summary.neckWidth=p.firstLayerNeckWidth;
  const unchanged=reason=>({shape:support,summary:{...summary,reason}});
  if(Math.abs(bounds(target)[0][2]-z)>.001)return unchanged('本体の下端がベッド面にありません');
  if(Math.abs(bounds(support)[0][2]-z)>.001)return unchanged('ベッドに接するリブがありません');
@@ -110,7 +123,7 @@ export function* addBedLinks(support,bodies,settings,onProgress){
    onProgress?.({stage:'第1層の本体とリブの接続を確認しています（'+(bands.length+1)+'本目）'});
    const angle=Math.atan2(to[1]-from[1],to[0]-from[0])*180/Math.PI;
    const lap=Math.max(.7,p.lineWidth);
-   const raw=hold(R.makeBox([-lap,-w/2,0],[length+lap,w/2,h]).rotate(angle,[0,0,0],[0,0,1]).translate([from[0],from[1],z]));
+   const raw=hold(bandBlank(p,length,lap).rotate(angle,[0,0,0],[0,0,1]).translate([from[0],from[1],z]));
    const box=bounds(raw);
    if(avoid.some(o=>touch(box,o.box)&&R.measureDistanceBetween(raw,o.shape)<.01)||
       overlap(raw,body)<1e-6||overlap(raw,foot)<1e-6){summary.skipped++;continue;}
