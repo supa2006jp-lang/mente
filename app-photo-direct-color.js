@@ -84,9 +84,9 @@
         finally { mirror.remove(); }
     }
 
-    // Render just the pointer pixel. Channels encode the face and the two strokes
-    // separately, so even identical colours and holes in glyphs are unambiguous.
-    function textHit(ctx, mark, x, y, cell = null, fragment = null) {
+    // Render a single pixel for hit testing, or a small patch for the loupe.
+    // Separate channels distinguish the face and both strokes even in one colour.
+    function renderTextMask(ctx, mark, x, y, cell, fragment, scale) {
         const d = mark.dataset;
         const boxed = d.mode === 'boxedText' || d.mode === 'callout';
         const el = cell ? cell.querySelector('.shift-photo-table-cell-editor')
@@ -99,7 +99,8 @@
         const font = getComputedStyle(el);
         const matrix = axes(el);
         ctx.resetTransform();
-        ctx.clearRect(0, 0, 1, 1);
+        const center = ctx.canvas.width / 2;
+        ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
         ctx.font = [font.fontStyle, font.fontWeight, font.fontSize, font.fontFamily].join(' ');
         ctx.letterSpacing = font.letterSpacing === 'normal' ? '0px' : font.letterSpacing;
         ctx.textAlign = 'center';
@@ -113,10 +114,9 @@
                 const gap = Math.hypot(Math.max(0, r.left - x, x - r.right), Math.max(0, r.top - y, y - r.bottom));
                 if (gap < (fragment.gap ?? Infinity)) Object.assign(fragment, { gap, index: offset });
             }
-            if (!inBox(r, x, y, inner + outer + 3)) return;
-            const scale = window.devicePixelRatio || 1;
+            if (!inBox(r, x, y, inner + outer + 3 + center / scale)) return;
             ctx.setTransform(matrix.a * scale, matrix.b * scale, matrix.c * scale, matrix.d * scale,
-                (r.left + r.width / 2 - x) * scale + 0.5, (r.top + r.height / 2 - y) * scale + 0.5);
+                (r.left + r.width / 2 - x) * scale + center, (r.top + r.height / 2 - y) * scale + center);
             const y0 = baseline || 0;
             if (outer) {
                 ctx.strokeStyle = '#0000ff';
@@ -130,12 +130,19 @@
             }
             ctx.fillStyle = '#ff0000';
             ctx.fillText(text, 0, y0);
-            if (data.hasPartialTextColor === '1' && faceIndex < 0 && ctx.getImageData(0, 0, 1, 1).data[0] >= 128) {
+            if (ctx.canvas.width === 1 && data.hasPartialTextColor === '1' && faceIndex < 0 && ctx.getImageData(0, 0, 1, 1).data[0] >= 128) {
                 faceIndex = offset;
             }
         };
         if (cell) cellFragments(el, font, matrix, draw);
         else eachTextFragment(el, draw);
+        return faceIndex;
+    }
+
+    function textHit(ctx, mark, x, y, cell = null, fragment = null) {
+        const faceIndex = renderTextMask(ctx, mark, x, y, cell, fragment, window.devicePixelRatio || 1);
+        if (faceIndex === null) return null;
+        const boxed = mark.dataset.mode === 'boxedText' || mark.dataset.mode === 'callout';
         const [face, inside, outside, alpha] = ctx.getImageData(0, 0, 1, 1).data;
         if (alpha < 64) return null;
         if (face < Math.max(inside, outside)) return outline(inside > outside);
@@ -278,12 +285,12 @@
         if (!rect || !inBox(rect, x, y)) return null;
         const u = (x - rect.left) / rect.width, v = (y - rect.top) / rect.height;
         const gradient = app.normalizeShiftPhotoCompareBlankGradient(photo.blankBaseGradient);
-        if (!gradient.enabled) return { photo, label: '背景' };
+        if (!gradient.enabled) return { photo, wrap, label: '背景' };
         const cx = gradient.centerX / 100, cy = gradient.centerY / 100;
         const t = gradient.type === 'radial'
             ? Math.hypot((u - cx) * 1.6, v - cy) / Math.hypot(Math.max(cx, 1 - cx) * 1.6, Math.max(cy, 1 - cy))
             : { horizontal: u, vertical: v, diagonal: (u + v) / 2, diagonalReverse: (1 - u + v) / 2 }[gradient.direction];
-        return { photo, end: t > 0.5, label: t > 0.5 ? '背景の終了色' : '背景の開始色' };
+        return { photo, wrap, end: t > 0.5, label: t > 0.5 ? '背景の終了色' : '背景の開始色' };
     }
 
     function textRange(mark) {
@@ -493,6 +500,339 @@
         return true;
     }
 
+    function partName(app, hit) {
+        if (!hit.mark) return hit.label;
+        const name = app.getShiftPhotoCompareMarkLabel(hit.mark, Number(hit.mark.dataset.markListIndex) || 0)
+            .split(' ').slice(0, 2).join(' ');
+        return name + ' ・ ' + hit.label;
+    }
+
+    // A preview overrides only the rendered paint. No edits to inline styles,
+    // mark data, the selection or undo stack, even during a save or export.
+    function inkTargets(app, hit, mark) {
+        if (hit.cell != null) {
+            const cell = mark.querySelector('.shift-photo-table-cell[data-cell-index="' + hit.cell + '"]');
+            return [[cell, hit.key === 'fillColor' ? '--table-cell-fill' : '--table-cell-text']];
+        }
+        if (hit.region != null) {
+            const area = mark.querySelector('.shift-photo-polyline-region[data-region-index="' + hit.region + '"]');
+            const id = area?.getAttribute('fill')?.match(/^url\(#(.+)\)$/)?.[1];
+            const pattern = id && mark.querySelector('#' + CSS.escape(id));
+            if (pattern) return Array.from(pattern.querySelectorAll('path, circle'), node =>
+                [node, node.hasAttribute('stroke') ? 'stroke' : 'fill']);
+            return [[area, 'fill']];
+        }
+        if (hit.key === 'textColor' && mark.dataset.hasPartialTextColor === '1') {
+            const { run, values } = readInk(app, hit);
+            let offset = 0;
+            const entries = [];
+            for (const span of mark.querySelectorAll('.shift-photo-text-color-mirror > span')) {
+                const range = values?.find(entry => entry.start <= offset && offset < entry.end);
+                if (range === run) entries.push([span, 'color']);
+                offset += span.textContent.length;
+            }
+            if (entries.length) return entries;
+        }
+        const prop = {
+            color: '--mark-color', textColor: '--callout-text-color', fillColor: '--mark-fill',
+            innerOutlineColor: '--inner-outline-color', outerOutlineColor: '--outer-outline-color'
+        }[hit.key];
+        return [[mark, prop]];
+    }
+
+    function previewInk(app, hit, mark, color, pulse) {
+        const animations = [];
+        const colors = [color, color];
+        if (pulse && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+            // Two gentle pulses, then leave the exact requested colour in place.
+            const [r, g, b] = color.slice(1).match(/../g).map(n => parseInt(n, 16));
+            const contrast = (r * 3 + g * 6 + b) > 1470 ? 18 : 255;
+            for (let i = 1; i <= 24; i++) {
+                const mix = Math.sin(Math.PI * i / 12) ** 2 * 0.6;
+                const rgb = [r, g, b].map(n => Math.round(n * (1 - mix) + contrast * mix));
+                colors.push('rgb(' + rgb.join(',') + ')');
+            }
+            colors.push(color);
+        }
+        for (const [node, prop] of inkTargets(app, hit, mark)) {
+            if (!node || !prop) continue;
+            const animation = node.animate({ [prop]: colors }, { duration: colors.length > 2 ? 950 : 1, fill: 'forwards' });
+            animations.push(animation);
+        }
+        return () => animations.forEach(animation => animation.cancel());
+    }
+
+    function previewBackground(app, hit, color) {
+        const { base, gradient } = readInk(app, hit);
+        const img = hit.wrap?.querySelector(':scope > img');
+        if (!img) return;
+        const src = app.createShiftPhotoCompareBlankBaseSrc(hit.end ? base : color,
+            hit.end ? { ...gradient, color } : gradient);
+        const layer = document.createElement('div');
+        const rect = app.getShiftPhotoCompareRenderedImageRect(img, hit.wrap.clientWidth, hit.wrap.clientHeight);
+        layer.className = 'shift-palette-background-preview';
+        Object.assign(layer.style, { left: rect.x + 'px', top: rect.y + 'px',
+            width: rect.width + 'px', height: rect.height + 'px', backgroundImage: 'url("' + src + '")' });
+        hit.wrap.append(layer);
+        return () => layer.remove();
+    }
+
+    function samePart(a, b) {
+        return a && b && a.mark === b.mark && a.key === b.key && a.cell === b.cell &&
+            a.region === b.region && a.faceIndex === b.faceIndex && a.photo === b.photo && a.end === b.end;
+    }
+
+    // Tab can choose a part several pixels away from the pointer. Centre the
+    // lens on that ink without moving the pointer or changing the hit test.
+    function detailPoint(hit, x, y) {
+        const { mark, key } = hit;
+        if (!mark) return { x, y };
+        const d = mark.dataset;
+        if (['rect', 'circle'].includes(d.mode) || (key === 'color' && ['boxedText', 'callout'].includes(d.mode))) {
+            const p = localPoint(mark, x, y);
+            const inner = d.innerOutline === '1' ? Number(d.innerOutlineWidth) || 0 : 0;
+            const offset = key === 'innerOutlineColor' ? inner / 2 : inner + (Number(d.outerOutlineWidth) || 0) / 2;
+            const w = p.w + (key === 'color' ? -parseFloat(p.style.borderLeftWidth) / 2 : offset);
+            const h = p.h + (key === 'color' ? -parseFloat(p.style.borderTopWidth) / 2 : offset);
+            let u = p.x, v = p.y;
+            if (d.mode === 'circle') {
+                const angle = Math.atan2(v, u);
+                u = w * Math.cos(angle);
+                v = h * Math.sin(angle);
+            } else if (w - Math.abs(u) < h - Math.abs(v)) u = u < 0 ? -w : w;
+            else v = v < 0 ? -h : h;
+            const delta = new DOMPoint(u - p.x, v - p.y).matrixTransform(axes(mark));
+            return { x: x + delta.x, y: y + delta.y };
+        }
+        if (['text', 'number', 'boxedText', 'callout'].includes(d.mode) && key !== 'fillColor') {
+            const canvas = document.createElement('canvas');
+            const scale = 3, radius = 84, size = radius * 2 + 1;
+            canvas.width = canvas.height = size;
+            const ctx = canvas.getContext('2d');
+            renderTextMask(ctx, mark, x, y, null, null, scale);
+            const rgba = ctx.getImageData(0, 0, size, size).data;
+            const channel = key === 'innerOutlineColor' ? 1 : key === 'outerOutlineColor' ? 2 : 0;
+            let best = Infinity, dx = 0, dy = 0;
+            for (let i = 0; i < rgba.length; i += 4) {
+                if (rgba[i + 3] < 96 || rgba[i + channel] < 130) continue;
+                const u = i / 4 % size - radius, v = Math.floor(i / 4 / size) - radius;
+                const distance = u * u + v * v;
+                if (distance < best) { best = distance; dx = u; dy = v; }
+            }
+            // Aim just inside the stroke instead of at its anti-aliased boundary.
+            if (best > 0 && Number.isFinite(best)) {
+                const length = Math.sqrt(best);
+                let depth = 0;
+                for (let step = 1; step <= 12 * scale; step++) {
+                    const u = Math.round(radius + dx * (1 + step / length));
+                    const v = Math.round(radius + dy * (1 + step / length));
+                    if (u < 0 || v < 0 || u >= size || v >= size) break;
+                    const i = (v * size + u) * 4;
+                    if (rgba[i + 3] < 96 || rgba[i + channel] < 130) break;
+                    depth = step;
+                }
+                dx *= 1 + depth / (2 * length);
+                dy *= 1 + depth / (2 * length);
+            }
+            return { x: x + dx / scale, y: y + dy / scale };
+        }
+        return { x, y };
+    }
+
+    // On a narrow screen the pointer, caption and palette can occupy most
+    // of the available space. Prefer a free edge, keeping the target visible.
+    function placePanel(node, x, y, avoid) {
+        const w = node.offsetWidth, h = node.offsetHeight;
+        const xs = [x - w / 2], ys = [y - h / 2];
+        const protectedAreas = [[{ left: x - 25, top: y - 25, right: x + 25, bottom: y + 32 }, 500]];
+        for (const [el, priority] of avoid) {
+            if (el.hidden || getComputedStyle(el).visibility === 'hidden') continue;
+            protectedAreas.push([el.getBoundingClientRect(), priority]);
+        }
+        for (const [r] of protectedAreas) {
+            xs.push(r.right + 12, r.left - w - 12);
+            ys.push(r.top - h - 12, r.bottom + 12);
+        }
+        let best = Infinity, left, top;
+        for (const px of xs) for (const py of ys) {
+            const l = Math.max(8, Math.min(innerWidth - w - 8, px));
+            const t = Math.max(8, Math.min(innerHeight - h - 8, py));
+            let score = Math.hypot(l + w / 2 - x, t + h / 2 - y);
+            for (const [r, weight] of protectedAreas) {
+                const dx = Math.min(l + w, r.right + 5) - Math.max(l, r.left - 5);
+                const dy = Math.min(t + h, r.bottom + 5) - Math.max(t, r.top - 5);
+                if (dx > 0 && dy > 0) score += Math.sqrt(dx * dy) * weight;
+            }
+            if (score < best) { best = score; left = l; top = t; }
+        }
+        node.style.left = Math.round(left) + 'px';
+        node.style.top = Math.round(top) + 'px';
+    }
+
+    // Shadow DOM keeps magnified copies outside the editor's hit tests, mark
+    // lists and serialization. Use the same styles and coordinates as the photo.
+    function createLoupe(app, overlay, zoomButton) {
+        const loupe = document.createElement('div');
+        loupe.className = 'photo-direct-loupe';
+        loupe.hidden = true;
+        loupe.inert = true;
+        loupe.setAttribute('aria-hidden', 'true');
+        const viewport = document.createElement('div');
+        viewport.className = 'photo-direct-glass';
+        const shadow = viewport.attachShadow({ mode: 'open' });
+        for (const sheet of document.querySelectorAll('link[rel="stylesheet"]')) {
+            if (/\/(style|workspace-improvements)\.css$/.test(new URL(sheet.href).pathname)) {
+                shadow.append(sheet.cloneNode(false));
+            }
+        }
+        const world = document.createElement('div');
+        world.style.cssText = 'position:absolute;left:50%;top:50%;transform-origin:0 0;pointer-events:none';
+        shadow.append(world);
+        loupe.append(viewport);
+        overlay.append(loupe);
+        let source, anchor, part, cancelInk;
+        const hide = () => {
+            cancelInk?.();
+            cancelInk = part = anchor = source = null;
+            world.replaceChildren();
+            loupe.hidden = true;
+        };
+        const at = (rect, z) => {
+            const frame = document.createElement('div');
+            Object.assign(frame.style, { position: 'absolute', zIndex: z, left: (rect.left - anchor.x) + 'px',
+                top: (rect.top - anchor.y) + 'px', width: rect.width + 'px', height: rect.height + 'px' });
+            world.append(frame);
+            return frame;
+        };
+        const build = (hit, x, y) => {
+            hide();
+            anchor = { x, y };
+            const photo = app.findShiftPhotoCompareImageWrapAtPoint(x, y);
+            const image = photo?.querySelector(':scope > img');
+            if (image) {
+                const copy = image.cloneNode(false);
+                copy.style.cssText = 'width:100%;height:100%;object-fit:contain;display:block';
+                at(image.getBoundingClientRect(), 0).append(copy);
+            }
+            for (const layer of [photo?.querySelector('.shift-photo-compare-mark-layer'),
+                overlay.querySelector('.shift-photo-compare-global-layer')]) {
+                if (!layer) continue;
+                const rect = layer.getBoundingClientRect();
+                const frame = at(rect, 1);
+                for (const mark of layer.querySelectorAll('.shift-photo-compare-mark')) {
+                    if (mark.hidden || mark.dataset.animationGhost === '1' || mark.dataset.drawingPreview ||
+                        getComputedStyle(mark).visibility !== 'visible') continue;
+                    const active = mark === hit.mark;
+                    if (!active && !inBox(app.getShiftPhotoCompareMarkVisualRect(mark), x, y, 64)) continue;
+                    // Never play media or reveal masked image pixels through the loupe.
+                    if (['video', 'mosaic', 'mosaicRange'].includes(mark.dataset.mode)) {
+                        at(mark.getBoundingClientRect(), 3).style.background = '#475569';
+                        continue;
+                    }
+                    const clone = mark.cloneNode(true);
+                    clone.classList.remove('selected', 'locked');
+                    clone.querySelectorAll('.shift-photo-compare-resize-handle, .shift-photo-compare-rotate-handle, ' +
+                        '.shift-photo-polyline-vertex, .shift-photo-polyline-endpoint, .shift-photo-plain-text-move-handle, ' +
+                        '.shift-photo-animation-order-badge, .shift-photo-callout-tail-handle').forEach(node => node.remove());
+                    if (active) {
+                        source = { mark, clone };
+                        at(rect, 2).append(clone);
+                    } else frame.append(clone);
+                    const editors = mark.querySelectorAll('textarea');
+                    clone.querySelectorAll('textarea').forEach((el, i) => {
+                        el.scrollTop = editors[i].scrollTop;
+                        el.scrollLeft = editors[i].scrollLeft;
+                    });
+                }
+            }
+        };
+        const show = (hit, x, y, color, avoid, cycle) => {
+            if (zoomButton.getAttribute('aria-pressed') !== 'true' || hit.locked || hit.photo) {
+                if (!loupe.hidden) hide();
+                return;
+            }
+            if (cycle && cycle.detailHit !== hit) {
+                cycle.detailHit = hit;
+                cycle.detail = detailPoint(hit, x, y);
+            }
+            const focus = cycle?.detail || { x, y };
+            if (!anchor || source?.mark !== hit.mark || Math.hypot(focus.x - anchor.x, focus.y - anchor.y) > 28) {
+                build(hit, focus.x, focus.y);
+            }
+            if (source && (!samePart(part, hit) || part.color !== color || part.cycle !== cycle)) {
+                cancelInk?.();
+                cancelInk = previewInk(app, hit, source.clone, color, !!cycle);
+                part = { ...hit, color, cycle };
+            }
+            world.style.transform = 'scale(4) translate(' + (anchor.x - focus.x) + 'px,' + (anchor.y - focus.y) + 'px)';
+            loupe.hidden = false;
+            placePanel(loupe, x, y, avoid);
+        };
+        return { show, hide, remove: () => { hide(); loupe.remove(); } };
+    }
+
+    function createPartList(app, overlay, signal, actions) {
+        const panel = document.createElement('section');
+        panel.className = 'photo-direct-list';
+        panel.hidden = true;
+        panel.setAttribute('role', 'dialog');
+        panel.setAttribute('aria-label', '変換する部分');
+        panel.innerHTML = `
+            <header>変換する部分 <span></span><button type="button" data-action="close" aria-label="候補を閉じる">×</button></header>
+            <div role="listbox" aria-label="色を変える候補" tabindex="0"></div>
+            <footer>
+                <button type="button" data-action="cancel">キャンセル</button>
+                <button type="button" data-action="apply">この色を反映</button>
+            </footer>`;
+        overlay.append(panel);
+        const choices = panel.querySelector('[role="listbox"]');
+        const count = panel.querySelector('header span');
+        panel.addEventListener('click', e => {
+            const button = e.target.closest('button');
+            if (!button) return;
+            e.stopPropagation();
+            if (button.dataset.index != null) actions.select(Number(button.dataset.index));
+            else if (button.dataset.action === 'apply') actions.apply();
+            else actions.cancel();
+        }, { signal });
+        const select = index => {
+            const row = choices.children[index];
+            if (!row) return;
+            choices.querySelector('[aria-selected="true"]')?.setAttribute('aria-selected', 'false');
+            row.setAttribute('aria-selected', 'true');
+            choices.setAttribute('aria-activedescendant', row.id);
+            count.textContent = (index + 1) + '/' + choices.childElementCount;
+            const top = row.offsetTop, bottom = top + row.offsetHeight;
+            if (top < choices.scrollTop) choices.scrollTop = top;
+            else if (bottom > choices.scrollTop + choices.clientHeight) choices.scrollTop = bottom - choices.clientHeight;
+        };
+        const show = (cycle, color, avoid) => {
+            choices.replaceChildren(...cycle.items.map((hit, index) => {
+                const row = document.createElement('button');
+                row.type = 'button';
+                row.id = 'photo-direct-option-' + index;
+                row.tabIndex = -1;
+                row.dataset.index = index;
+                row.setAttribute('role', 'option');
+                row.setAttribute('aria-selected', 'false');
+                row.style.setProperty('--current-ink', readInk(app, hit).current || 'transparent');
+                row.textContent = partName(app, hit);
+                return row;
+            }));
+            panel.hidden = false;
+            panel.style.setProperty('--direct-ink', color);
+            placePanel(panel, cycle.x, cycle.y, avoid);
+            choices.focus({ preventScroll: true });
+            select(cycle.index);
+        };
+        const hide = () => {
+            if (panel.hidden) return;
+            panel.hidden = true;
+            choices.replaceChildren();
+        };
+        return { panel, show, hide, select };
+    }
+
     P.togglePhotoDirectColor = function () {
         const context = this._shiftPhotoCompareContext;
         if (context?.directColor) return context.directColor.stop();
@@ -525,8 +865,29 @@
         const controller = new AbortController();
         const { signal } = controller;
         const capture = { signal, capture: true };
+        const zoom = palette.querySelector('.photo-direct-zoom');
+        const loupe = createLoupe(this, overlay, zoom);
         let press = null, frame = 0, timer = 0, cursor = null, cycle = null, shown = null;
+        let previewed = null, cancelPreview = null;
+        const clearPreview = () => {
+            cancelPreview?.();
+            cancelPreview = previewed = null;
+        };
+        const list = createPartList(this, overlay, signal, {
+            select: index => {
+                cycle.index = index;
+                preview(cursor);
+            },
+            apply: () => {
+                apply(cursor);
+                reset();
+            },
+            cancel: () => reset()
+        });
         const clearChoice = () => {
+            clearPreview();
+            list.hide();
+            loupe.hide();
             cycle = null;
             shown = null;
             tip.classList.remove('has-choice');
@@ -567,6 +928,8 @@
             reset();
             tip.remove();
             indicator.remove();
+            list.panel.remove();
+            loupe.remove();
             delete context.directColor;
             overlay.classList.remove('photo-direct-active');
             toggle.setAttribute('aria-pressed', 'false');
@@ -576,7 +939,12 @@
             fold(false);
         };
         const initial = this.getShiftPhotoCompareCurrentApplyColor();
-        context.directColor = { choose, stop };
+        const dismissList = () => {
+            if (list.panel.hidden) return false;
+            reset();
+            return true;
+        };
+        context.directColor = { choose, stop, dismissList };
         overlay.classList.add('photo-direct-active');
         toggle.setAttribute('aria-pressed', 'true');
         choose(initial);
@@ -584,6 +952,11 @@
         this.updateShiftPhotoCompareModeHint();
         fold(false);
         compact.addEventListener('click', () => fold(!palette.classList.contains('is-compact')), { signal });
+        zoom.addEventListener('click', () => {
+            const enabled = zoom.getAttribute('aria-pressed') !== 'true';
+            zoom.setAttribute('aria-pressed', String(enabled));
+            if (!enabled) loupe.hide();
+        }, { signal });
         input.addEventListener('input', () => choose(input.value), { signal });
 
         const onSurface = e => {
@@ -607,39 +980,51 @@
                 width: Math.max(0, right - left) + 'px', height: Math.max(0, bottom - top) + 'px' });
             indicator.hidden = false;
         };
-        const preview = event => {
+        const preview = (event, committed = false) => {
             const { clientX: x, clientY: y } = event;
             cursor = event;
             // Tolerate a small movement as the mouse button is pressed.
-            if (cycle && (Math.hypot(x - cycle.x, y - cycle.y) > 5 || !onSurface(event))) clearChoice();
+            if (cycle && list.panel.hidden && (Math.hypot(x - cycle.x, y - cycle.y) > 5 || !onSurface(event))) clearChoice();
             const hit = selected() || findTarget(this, overlay, ctx, x, y);
             if (!hit || (hit.mark && (!hit.mark.isConnected || this.isShiftPhotoCompareMarkLocked(hit.mark)))) {
                 clearChoice();
                 tip.hidden = true;
                 return null;
             }
-            if (cycle && shown !== hit) {
+            const { color } = context.directColor;
+            const canPreview = !committed && (hit.mark || (hit.photo && (press || cycle)));
+            if (!canPreview) clearPreview();
+            else if (!samePart(previewed, hit) || previewed.color !== color || previewed.cycle !== cycle) {
+                clearPreview();
+                previewed = { ...hit, color, cycle };
+                cancelPreview = hit.photo ? previewBackground(this, hit, color)
+                    : previewInk(this, hit, hit.mark, color, !!cycle);
+            }
+            if (cycle ? shown !== hit : !samePart(shown, hit) || shown.label !== hit.label) {
                 shown = hit;
-                showCandidate(hit);
-                const before = readInk(this, hit).current;
-                const sample = document.createElement('i');
-                sample.className = 'photo-direct-sample';
-                sample.style.setProperty('--current-ink', before || 'transparent');
-                sample.textContent = '→';
-                sample.setAttribute('role', 'img');
-                sample.setAttribute('aria-label', (before || '無色') + ' から ' + context.directColor.color + ' へ');
-                const name = hit.mark && this.getShiftPhotoCompareMarkLabel(hit.mark, Number(hit.mark.dataset.markListIndex) || 0)
-                    .split(' ').slice(0, 2).join(' ');
-                const count = document.createElement('span');
-                count.textContent = (cycle.index + 1) + '/' + cycle.items.length;
-                tip.classList.add('has-choice');
-                tip.replaceChildren(sample, (name ? name + ' ・ ' : '') + hit.label, count);
-            } else if (!cycle) {
-                const label = hit.empty ? '無色　Tabで候補を選択' : hit.label;
-                if (tip.textContent !== label) tip.textContent = label;
+                tip.classList.toggle('has-choice', !!(hit.mark || hit.photo));
+                if (hit.locked || hit.empty) {
+                    tip.textContent = hit.empty ? '無色　Tabで候補を選択' : hit.label;
+                } else {
+                    const before = readInk(this, hit).current;
+                    const sample = document.createElement('i');
+                    sample.className = 'photo-direct-sample';
+                    sample.style.setProperty('--current-ink', before || 'transparent');
+                    sample.append(document.createElement('b'));
+                    sample.setAttribute('role', 'img');
+                    sample.setAttribute('aria-label', (before || '無色') + ' から ' + color + ' へ');
+                    tip.replaceChildren(sample, cycle ? partName(this, hit) : hit.label);
+                    if (cycle) {
+                        showCandidate(hit);
+                        if (!list.panel.hidden) list.select(cycle.index);
+                        const count = document.createElement('span');
+                        count.textContent = (cycle.index + 1) + '/' + cycle.items.length;
+                        tip.append(count);
+                    }
+                }
             }
             tip.classList.toggle('is-locked', !!(hit.locked || hit.empty));
-            tip.hidden = false;
+            tip.hidden = !list.panel.hidden;
             const gap = event.pointerType === 'touch' ? 58 : 16;
             const w = tip.offsetWidth, h = tip.offsetHeight;
             const left = Math.max(5, Math.min(innerWidth - w - 5, x - w / 2));
@@ -648,40 +1033,61 @@
             tip.style.setProperty('--tip-x', Math.max(6, Math.min(w - 14, x - left - 5)) + 'px');
             tip.style.left = left + 'px';
             tip.style.top = (below ? y + gap : y - gap - h) + 'px';
+            loupe.show(hit, x, y, color, [[list.panel, 300], [tip, 120], [indicator, 8], [palette, 6]], cycle);
             return hit;
         };
         const apply = event => {
             const hit = preview(event);
             const { color } = context.directColor;
+            clearPreview();
             if (paint(this, hit, color)) {
                 this.rememberShiftPhotoComparePaletteColor(color);
                 choose(color);
-                if (cycle) {
+                if (list.panel.hidden && event.pointerType !== 'touch') {
                     shown = null;
-                    preview(event);
+                    loupe.hide();
+                    preview(event, true);
                 }
             }
+        };
+        const openList = () => {
+            if (!press || !cursor || !isEditable(context) || !onSurface(cursor)) return;
+            const options = cycle || choicesAt(this, overlay, ctx, cursor.clientX, cursor.clientY);
+            if (!options.items.length) return;
+            cancelAnimationFrame(frame);
+            cycle = options;
+            if (cycle.index < 0) cycle.index = 0;
+            showCandidate(selected());
+            list.show(cycle, context.directColor.color, [[indicator, 12], [palette, 5]]);
+            preview(cursor);
         };
         const consume = e => { e.preventDefault(); e.stopImmediatePropagation(); };
         window.addEventListener('keydown', e => {
             if ((e.ctrlKey || e.metaKey) && ['z', 'y'].includes(e.key.toLowerCase())) reset();
+            const inList = !list.panel.hidden;
             if (!cursor || e.defaultPrevented || e.isComposing || e.ctrlKey || e.metaKey || e.altKey ||
-                !isEditable(context) || !['Tab', 'Enter'].includes(e.key) || !onSurface(cursor) ||
+                !isEditable(context) || (!inList && !onSurface(cursor)) ||
                 (e.target !== input && e.target.closest?.('textarea, select, input, [contenteditable="true"], dialog'))) return;
             if (e.key === 'Enter') {
                 if (!cycle || press) return;
                 consume(e);
-                if (!e.repeat) apply(cursor);
+                if (!e.repeat) {
+                    apply(cursor);
+                    if (inList) reset();
+                }
                 return;
             }
+            if (e.key !== 'Tab' && !(inList && ['ArrowDown', 'ArrowUp'].includes(e.key))) return;
             const options = cycle || choicesAt(this, overlay, ctx, cursor.clientX, cursor.clientY);
             const n = options.items.length;
             // Native Tab still moves focus when there is nothing else to select.
             if (!n || (!cycle && n === 1 && options.index === 0)) { reset(); return; }
             consume(e);
             cancelAnimationFrame(frame);
+            clearTimeout(timer);
             cycle = options;
-            cycle.index = cycle.index === -1 ? (e.shiftKey ? n - 1 : 0) : (cycle.index + (e.shiftKey ? -1 : 1) + n) % n;
+            const back = e.key === 'ArrowUp' || (e.key === 'Tab' && e.shiftKey);
+            cycle.index = cycle.index === -1 ? (back ? n - 1 : 0) : (cycle.index + (back ? -1 : 1) + n) % n;
             preview(cursor);
         }, capture);
         const tools = '.shift-photo-compare-markbar, .image-edit-toolbar-tabs, .photo-selection-strip, ' +
@@ -691,6 +1097,7 @@
             if (!e.detail && e.target.closest(tools)) stop();
         }, capture);
         window.addEventListener('pointerdown', e => {
+            if (list.panel.contains(e.target)) return;
             const wrap = e.target.closest?.(surface);
             if (!wrap || !overlay.contains(wrap)) {
                 reset();
@@ -698,17 +1105,22 @@
                 return;
             }
             consume(e);
+            if (dismissList()) return;
             if (e.button !== 0 || !e.isPrimary || press) return;
             release();
-            press = { id: e.pointerId, surface: wrap };
+            press = { id: e.pointerId, surface: wrap, x: e.clientX, y: e.clientY };
             wrap.setPointerCapture(e.pointerId);
             preview(e);
+            timer = setTimeout(openList, 460);
         }, capture);
         window.addEventListener('pointermove', e => {
-            if (!e.isPrimary) return;
+            if (!e.isPrimary || !list.panel.hidden) return;
             if (!press && !e.target.closest?.(surface)) { reset(); return; }
             e.stopImmediatePropagation();
             cursor = e;
+            if (press && Math.hypot(e.clientX - press.x, e.clientY - press.y) > (e.pointerType === 'touch' ? 10 : 6)) {
+                clearTimeout(timer);
+            }
             if (cycle && Math.hypot(e.clientX - cycle.x, e.clientY - cycle.y) > 5) clearChoice();
             cancelAnimationFrame(frame);
             frame = requestAnimationFrame(() => preview(e));
@@ -717,6 +1129,7 @@
             if (press?.id !== e.pointerId) return;
             consume(e);
             release();
+            if (!list.panel.hidden) return;
             apply(e);
             if (e.pointerType === 'touch') {
                 cursor = null;
@@ -724,16 +1137,26 @@
                 timer = setTimeout(() => { tip.hidden = true; }, 800);
             }
         }, capture);
-        window.addEventListener('pointercancel', reset, capture);
-        document.documentElement.addEventListener('pointerleave', reset, { signal });
+        window.addEventListener('pointercancel', e => {
+            if (press?.id !== e.pointerId) return;
+            if (list.panel.hidden) reset();
+            else release();
+        }, capture);
+        // A touch tap can emit both touch and compatibility mouse leave events.
+        // A pinned list must survive either one.
+        document.documentElement.addEventListener('pointerleave', e => {
+            if (list.panel.hidden && e.pointerType === 'mouse' && cursor?.pointerType === 'mouse') reset();
+        }, { signal });
         window.addEventListener('blur', reset, { signal });
         window.addEventListener('resize', reset, { signal });
-        window.addEventListener('scroll', reset, capture);
+        window.addEventListener('scroll', e => {
+            if (!list.panel.contains(e.target)) reset();
+        }, capture);
         for (const type of ['click', 'dblclick', 'contextmenu']) {
             window.addEventListener(type, e => {
                 if (!e.target.closest?.(surface) || !overlay.contains(e.target)) return;
                 consume(e);
-                if (type === 'contextmenu' && e.pointerType !== 'touch') stop();
+                if (type === 'contextmenu' && list.panel.hidden && e.pointerType !== 'touch' && cursor?.pointerType !== 'touch') stop();
             }, capture);
         }
     };

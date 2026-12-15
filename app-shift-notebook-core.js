@@ -18324,7 +18324,8 @@
         event?.stopPropagation?.();
         event?.stopImmediatePropagation?.();
         if (this._shiftPhotoCompareContext?.directColor) {
-            this._shiftPhotoCompareContext.directColor.stop();
+            const direct = this._shiftPhotoCompareContext.directColor;
+            if (!direct.dismissList()) direct.stop();
             return;
         }
         if (this._shiftPhotoCompareContext?.cancelDrawing) {
@@ -21635,7 +21636,7 @@
         const mode = direct ? 'directColor' : this._shiftPhotoCompareMarkMode || '';
         const brushMode = direct ? '' : this._shiftPhotoCompareImageBrushMode || '';
         const labels = {
-            directColor: '強制変換中　・　Tabで候補を切り替え　・　クリックかEnterで反映　・　Escで終了',
+            directColor: '強制変換中　・　長押しで候補一覧　・　Tabで切り替え　・　クリックかEnterで反映　・　Escで終了',
             erase: '消したい記号をクリック　・　Ctrl＋Zで元に戻す　・　Vで移動',
             eraseRange: '範囲削除モード中: ドラッグで囲むと範囲内の記号をまとめて削除します。',
             mosaicRange: 'モザイク範囲モード中: ドラッグで囲んだ範囲にモザイクをかけます。',
@@ -22390,6 +22391,7 @@
                 </div>
                 <div class="photo-direct-color">
                     <label>変換色 <input type="color" aria-label="強制変換の色"><output></output></label>
+                    <button type="button" class="photo-direct-zoom" aria-label="4倍ルーペ" aria-pressed="true" title="4倍ルーペの表示を切り替え"><i class="fa-solid fa-magnifying-glass-plus" aria-hidden="true"></i> 4倍</button>
                     <button type="button" class="photo-direct-compact" aria-expanded="true">たたむ</button>
                 </div>
                 <div class="shift-photo-compare-picker-status">
@@ -22608,7 +22610,7 @@
         const hint = palette.querySelector('.shift-photo-compare-picker-hint');
         if (hint) {
             hint.textContent = this._shiftPhotoCompareContext?.directColor
-                ? '細い線や重なりはTabで次へ、Shift＋Tabで前へ。クリックかEnterで反映。Escで終了。'
+                ? '長押しで候補一覧。Tabで次へ、Shift＋Tabで前へ。色を確認してクリックかEnterで反映。'
                 : this._shiftPhotoCompareEyedropperTarget === 'choose'
                 ? '色をクリックすると、反映先を選ぶ小メニューが開きます。'
                 : picking ? '色をクリックで取得。右クリック・Esc・終了ボタンで解除できます。' : 'パレットの色をクリックして現在の色に反映できます。';

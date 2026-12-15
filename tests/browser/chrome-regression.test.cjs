@@ -17925,6 +17925,105 @@ test('photo direct color: select the painted part, show a tip and apply one undo
         assert.deepEqual(await history(), [2, 0]);
     });
 
+    const menu = '.photo-direct-list';
+    const option = index => menu + ' [data-index="' + index + '"]';
+    const listOpen = () => run(s => document.querySelector(s)?.hidden === false, menu);
+    const lensOpen = () => run(() => document.querySelector('.photo-direct-loupe')?.hidden === false);
+    const hold = async xy => {
+        await mouse('mousePressed', ...xy);
+        await page.waitFor("document.querySelector('.photo-direct-list')?.hidden === false", 'long press list', 8000);
+        await mouse('mouseReleased', ...xy);
+        await settle();
+        assert.equal(await listOpen(), true);
+    };
+
+    await t.test('the 4x loupe follows the actual glyph and only the chosen ink pulses, without writing edits', async () => {
+        await reset([text]);
+        await enter();
+        const initial = await marks();
+        const [face] = await samples(layer + '.text', [text.color]);
+        const inspect = () => run(async selector => {
+            const mark = document.querySelector(selector);
+            const lens = document.querySelector('.photo-direct-glass').shadowRoot.querySelector('.shift-photo-compare-mark.text');
+            const animations = mark.getAnimations().filter(a => a.effect.getKeyframes().some(f => f['--inner-outline-color']));
+            await Promise.all(animations.map(a => a.finished));
+            const colors = node => ['--mark-color', '--inner-outline-color', '--outer-outline-color']
+                .map(key => getComputedStyle(node).getPropertyValue(key).trim());
+            return [colors(mark), colors(lens), lens.getBoundingClientRect().width / mark.getBoundingClientRect().width,
+                animations[0]?.effect.getKeyframes().length || 0, document.querySelectorAll(selector).length];
+        }, layer + '.text');
+        await page.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
+        try {
+            assert.equal(await hover(face), '文字の中');
+            assert.equal(await lensOpen(), true);
+            assert.equal(await run(s => getComputedStyle(document.querySelector(s)).getPropertyValue('--mark-color').trim(), layer + '.text'), blue);
+            assert.match(await cycle(), /内縁/);
+            const [actual, zoomed, ratio, frames, originals] = await inspect();
+            assert.deepEqual(actual, [text.color, blue, text.outerOutlineColor]);
+            assert.deepEqual(zoomed, actual);
+            assert.ok(Math.abs(ratio - 4) < 0.03, 'magnified rotated text');
+            assert.ok(frames > 2, 'a short highlight runs only on the targeted part');
+            assert.equal(originals, 1, 'lens copies cannot enter the document mark list');
+            assert.deepEqual(await marks(), initial);
+            assert.deepEqual(await history(), [0, 0]);
+            await screenshot('assist-outline');
+            await hover([7, 7]);
+            assert.equal(await lensOpen(), false);
+            assert.equal(await run(s => getComputedStyle(document.querySelector(s)).getPropertyValue('--inner-outline-color').trim(),
+                layer + '.text'), text.innerOutlineColor);
+            await page.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+            await hover(face);
+            await cycle();
+            const [still, copy, , steps] = await inspect();
+            assert.deepEqual(still, actual);
+            assert.deepEqual(copy, actual);
+            assert.equal(steps, 2, 'reduced motion keeps a static preview');
+            assert.equal(await run(() => app.saveShiftPhotoCompare()), true);
+            assert.equal(await active(), false);
+            assert.deepEqual(await marks(), initial, 'saving never commits preview paint');
+            assert.equal(await run(() => !!document.querySelector('.photo-direct-loupe, .photo-direct-list')), false);
+        } finally {
+            await page.send('Emulation.setEmulatedMedia', { features: [] });
+        }
+    });
+
+    await t.test('hold to compare overlapping marks, cancel, choose the back one and undo once', async () => {
+        const shape = { ...base, outline: false, innerOutline: false };
+        const green = '#16a34a';
+        await reset([{ ...shape, color: green }, { ...shape, locked: true }, shape]);
+        await enter();
+        const r = await bounds(rect);
+        const edge = [Math.round(r.cx), Math.round(r.y + 2)];
+        await hold(edge);
+        assert.deepEqual(await run(s => Array.from(document.querySelectorAll(s + ' [role="option"]'), b => b.textContent), menu),
+            ['3. 四角 ・ 線', '1. 四角 ・ 線']);
+        await key('ArrowDown'); await settle();
+        assert.equal(await run(s => document.querySelector(s).getAttribute('aria-selected'), option(1)), 'true');
+        await screenshot('assist-choices');
+        await key('Escape'); await settle();
+        assert.equal(await listOpen(), false);
+        assert.equal(await lensOpen(), false);
+        assert.equal(await active(), true);
+        assert.deepEqual(await history(), [0, 0]);
+        assert.deepEqual((await marks()).map(m => m.color), [green, base.color, base.color]);
+        await hold(edge);
+        await press(option(1)); await settle();
+        assert.deepEqual(await history(), [0, 0]);
+        await press(menu + ' [data-action="apply"]'); await settle();
+        assert.equal(await listOpen(), false);
+        assert.deepEqual((await marks()).map(m => m.color), [blue, base.color, base.color]);
+        assert.deepEqual(await history(), [1, 0]);
+        await key('z', 2); await settle();
+        assert.deepEqual((await marks()).map(m => m.color), [green, base.color, base.color]);
+        await press('.photo-direct-zoom');
+        await hover(edge);
+        await cycle();
+        assert.equal(await lensOpen(), false);
+        await press('.photo-direct-zoom');
+        await hover(edge);
+        assert.equal(await lensOpen(), true);
+    });
+
     await t.test('touch folds the swatches, previews while dragging and commits only on release', async () => {
         await resize(390, 844);
         await reset([{ ...base, x: 52, y: 65, outline: true, outerOutlineWidth: 10, innerOutline: false }]);
@@ -17956,6 +18055,24 @@ test('photo direct color: select the painted part, show a tip and apply one undo
             await touch('touchEnd'); await settle();
             assert.equal((await marks())[0].color, blue);
             assert.deepEqual(await history(), [1, 0]);
+            await touch('touchStart', end);
+            await page.waitFor("document.querySelector('.photo-direct-list')?.hidden === false", 'touch candidate list', 8000);
+            await touch('touchEnd'); await settle();
+            assert.equal(await listOpen(), true, 'lifting a finger keeps the list available');
+            await tap(option(1));
+            assert.equal(await listOpen(), true);
+            assert.equal(await lensOpen(), true);
+            const parts = await Promise.all([bounds(menu), bounds('.photo-direct-loupe')]);
+            const [panel, lens] = parts;
+            assert.ok(parts.every(b => b.x >= 0 && b.y >= 0 && b.x + b.w <= 390 && b.y + b.h <= 844));
+            assert.ok(panel.y + panel.h <= lens.y || lens.y + lens.h <= panel.y ||
+                panel.x + panel.w <= lens.x || lens.x + lens.w <= panel.x, 'menu leaves the lens visible');
+            await screenshot('assist-mobile');
+            assert.deepEqual(await history(), [1, 0]);
+            await tap(menu + ' [data-action="apply"]');
+            assert.equal(await listOpen(), false);
+            assert.equal((await marks())[0].outerOutlineColor, blue);
+            assert.deepEqual(await history(), [2, 0]);
             await tap('.photo-direct-compact');
             await tap('.shift-photo-compare-picker-close');
             assert.equal(await active(), false);
