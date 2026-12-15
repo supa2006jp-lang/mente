@@ -118,7 +118,11 @@ import {contactRoleSettings} from './print-support-contact-settings.js';
 import {savedSupportPackage} from './print-support-saved-export.js';
 import {inspectPrintSupportPackage} from './print-support-preflight.js';
 import {inspectSupportRemoval} from './print-support-removal.js';
+import {hingeGuards} from './print-support-hinge-guards.js';
 import {inspectSupportRemovalSections} from './print-support-removal-order.js';
+import {inspectRemovalPath} from './print-support-removal-path.js';
+import {proposeSupportCuts} from './print-support-cut-proposals.js';
+import {supportCoupon} from './print-support-coupon.js';
 import {inspectSupportSlicePaths} from './print-support-slice-paths.js';
 import {resolveSupportFaces,supportSelectedFaceMeshes} from './print-support-faces.js';
 import {meshBrep,savedBodyMeshes} from './cad-output-mesh.js';
@@ -629,6 +633,10 @@ function* computeOperation(features,spec,onProgress,context={}){
   const bodies=kernelBodies(features);try{return {info:honeycombBodyInfo(bodies.get(spec.target),spec.heightAxis||'Z')};}finally{bodies.forEach(shape=>shape.delete());}
  }
  if(spec.type==='slideLidTrial')return makeSlideLidTrials(spec.settings,spec.dimensions,onProgress,spec.comparison);
+ if(spec.type==='printSupportCoupon'){
+  const bodies=kernelBodies(features);
+  try{return supportCoupon(features,bodies,spec,onProgress);}finally{bodies.forEach(s=>s.delete());}
+ }
  if(spec.type==='printSupportTrial')return makeSupportContactTrials(spec.settings,onProgress);
  if(spec.type==='printSupportHoleOpenings'){
   const bodies=kernelBodies(features);
@@ -649,6 +657,8 @@ function* computeOperation(features,spec,onProgress,context={}){
   if(!['posts','walls'].includes(spec.style)||!Number.isFinite(spec.bedZ)||!Number.isFinite(spec.topGap))throw Error('サポートの形と高さの条件を確認してください');
   const bodies=kernelBodies(features);let selected;try{const model=bodies.get(spec.target);if(!model)throw Error('対象ボディが見つかりません');selected=resolveSupportFaces(model,spec,{allowEmpty:true,toggle:spec.toggle});return {faces:selected.selections,selectedFaces:supportSelectedFaceMeshes(selected)};}finally{selected?.faces.forEach(f=>f.delete());bodies.forEach(s=>s.delete());}
  }
+ if(spec.type==='printSupportPath')return inspectRemovalPath(spec,onProgress);
+ if(spec.type==='printSupportCuts')return proposeSupportCuts(spec,onProgress);
  if(spec.type==='printSupportRemoval')return inspectSupportRemoval(spec,onProgress);
  if(spec.type==='printSupportRemovalSections')return inspectSupportRemovalSections(spec,onProgress);
  if(spec.type==='printSupportSliceReview')return inspectSupportSlicePaths(spec,onProgress);
@@ -789,6 +799,7 @@ if(spec.type==='compactProject'){const records=[],cache=new Map(),entries=featur
   const previousSupports=new Set(p.batch===true?features.filter(f=>f.spec?.type==='printSupport').flatMap(f=>f.outputs.map(o=>o.id)):[]);
   previousSupports.delete(p.target);
   const supportBodies=previousSupports.size?new Map([...bodies].filter(([id])=>!previousSupports.has(id))):bodies;
+  if(p.protectHinge)p={...p,hingeZones:hingeGuards(features,p.target,p.hingeMargin)};
   const previewSettings=p.preview===true&&p.style==='walls'?validatePrintSupport(p):null;
   // A disabled or absent contact layer cannot change this checked geometry.
   const previewKey=previewSettings?JSON.stringify([

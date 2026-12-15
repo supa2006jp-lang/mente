@@ -125,6 +125,7 @@ export function createSupportRibView({host,canvas,camera,onToggle}){
     }
     if(low>=skin.limits[1]||high<=skin.limits[0]||low>=high)continue;
     const axis=new THREE.Vector3().setComponent(rib.axis,1);
+     if(rib.angle)axis.applyAxisAngle(new THREE.Vector3(0,0,1),rib.angle*Math.PI/180);
     const planes=[new THREE.Plane(axis,-low),new THREE.Plane(axis.clone().negate(),high)];
     if(rib.id!==rib.ribId){
      const other=1-rib.axis,direction=new THREE.Vector3().setComponent(other,1);

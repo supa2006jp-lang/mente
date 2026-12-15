@@ -8,7 +8,7 @@ function freeIntervals(lo,hi,blocked){
  for(const [a,b] of blocked.filter(([a,b])=>b>lo&&a<hi).sort((a,b)=>a[0]-b[0])){if(a>cursor)intervals.push([cursor,Math.min(a,hi)]);cursor=Math.max(cursor,b);}
  if(cursor<hi)intervals.push([cursor,hi]);return intervals;
 }
-function prism(points,axis,center,thickness){
+export function ribPrism(points,axis,center,thickness){
  const origin=[0,0,0];origin[axis]=center+(axis===0?-1:1)*thickness/2;
  const plane=new R.Plane(origin,axis===0?[0,1,0]:[1,0,0],axis===0?[1,0,0]:[0,-1,0]);
  try{let drawing=R.draw(points[0]);for(const point of points.slice(1))drawing=drawing.lineTo(point);return drawing.close().sketchOnPlane(plane).extrude(thickness);}finally{plane.delete();}
@@ -34,9 +34,9 @@ export function makeWallWindows(shape,records,ties,p,onProgress,protectedShapes=
      onProgress?.({stage:'リブの中央を窓抜きしています（'+(tools.length+1)+'箇所目）'});
      let guard=null,common=null,tool=null;
      try{
-      guard=prism([[x-width/2-margin,z0-band],[x+width/2+margin,z0-band],[x+width/2+margin,z1+band],[x-width/2-margin,z1+band]],axis,center,p.wallThickness);common=guard.intersect(record.shape);
+      guard=ribPrism([[x-width/2-margin,z0-band],[x+width/2+margin,z0-band],[x+width/2+margin,z1+band],[x-width/2-margin,z1+band]],axis,center,p.wallThickness);common=guard.intersect(record.shape);
       const volume=R.measureVolume(guard);if(Math.abs(R.measureVolume(common)-volume)>Math.max(.0001,volume*1e-6)){skipped++;continue;}
-      tool=prism([[x,z0],[x+width/2,z],[x,z1],[x-width/2,z]],axis,center,p.wallThickness+.2);
+      tool=ribPrism([[x,z0],[x+width/2,z],[x,z1],[x-width/2,z]],axis,center,p.wallThickness+.2);
       const box=bounds(tool);if(tieBoxes.some(b=>overlaps(box,b))||protectedBoxes.some(b=>overlaps(box,b))||wallBoxes.some(item=>item.record!==record&&overlaps(box,item.box))){skipped++;continue;}
       tools.push(tool);tool=null;
       if(p.preview&&record.supportFace?.ceilingId)cuts.push({ceilingId:record.supportFace.ceilingId,axis,center,x,z0,z1,width});

@@ -169,7 +169,7 @@ export function installSurfaceTools({$,anchor,canvas,camera,schedule}){
    button.onclick=()=>update(current().filter((_,j)=>j!==i));list.append(button);
   }
  }
- return {sync,clear,pick,get picking(){return picking;},
+ return {sync,clear,pick,end,addCuts:rows=>update([...current(),...rows]),get picking(){return picking;},
   show(data,preview){group=preview;result=data;display();},
   load(values){cuts.clear();if(values.supportCuts?.length)cuts.set(target(),structuredClone(values.supportCuts));
    $('gap-map').checked=false;$('cut-at').value='';$('cut-status').textContent='';},

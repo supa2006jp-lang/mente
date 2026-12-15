@@ -29,6 +29,7 @@ export function separateSupport(original,cuts,records,p,onProgress){
   for(const piece of pieces){
    const box=bounds(piece);
    if(box[0][2]<=p.bedZ+.001)continue;
+   if(!records.length&&p.previewRibs?.some(r=>supportBoxesTouch(box,r.worldBounds||r.bounds)))continue;
    if(!records.some(({shape:wall})=>supportBoxesTouch(box,bounds(wall))&&overlap(piece,wall)>.001))
     throw Error('切断で薄皮か横つなぎが孤立します。分割位置をリブの間に移してください。');
   }

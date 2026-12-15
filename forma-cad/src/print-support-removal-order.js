@@ -1,3 +1,4 @@
+import {turnPoint} from './print-support-rib-frame.js';
 import * as R from 'replicad';
 import {inspectSupportRemoval} from './print-support-removal.js';
 import {printSupportExportMesh} from './print-support-export-mesh.js';
@@ -70,7 +71,19 @@ export function inspectSupportRemovalSections({brep,ribs,wallThickness,obstacles
  const ids=new Set(obstacles.map(obstacle=>obstacle.id));
  try{
   for(const solid of solids){
-   const section=splitSolid(solid,ribs.filter(rib=>!rib.excluded),wallThickness,onProgress);
+   const active=ribs.filter(rib=>!rib.excluded);
+   const angle=active[0]?.angle||0;
+   const local=angle?solid.clone().rotate(-angle,[0,0,0],[0,0,1]):solid;
+   let section;
+   try{section=splitSolid(local,active,wallThickness,onProgress);}
+   finally{if(local!==solid)local.delete();}
+   if(angle){
+    for(const cut of section.cuts)cut.angle=angle;
+    for(const mesh of section.meshes)for(let i=0;i<mesh.vertices.length;i+=3){
+     const point=turnPoint(mesh.vertices.slice(i,i+3),angle);
+     for(let k=0;k<3;k++)mesh.vertices[i+k]=point[k];
+    }
+   }
    cuts.push(...section.cuts);
    for(const mesh of section.meshes){
     const number=parts.length+1;

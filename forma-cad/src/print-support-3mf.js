@@ -9,8 +9,7 @@ export function printSupport3mf(pkg){
  const config='<?xml version="1.0" encoding="UTF-8"?><config><object id="'+group+'"><metadata key="name" value="FormaCAD 連結リブサポート"/><metadata key="extruder" value="1"/><metadata key="layer_height" value="'+xml(pkg.layerHeight)+'"/>'+parts.map((o,i)=>'<part id="'+(i+1)+'" subtype="'+o.type+'"><metadata key="name" value="'+xml(o.id)+'"/><metadata key="matrix" value="1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1"/></part>').join('')+'</object><plate><metadata key="plater_id" value="1"/><model_instance><metadata key="object_id" value="'+group+'"/><metadata key="instance_id" value="0"/><metadata key="identify_id" value="1"/></model_instance></plate></config>';
  return pack3mf(model,{'Metadata/model_settings.config':config});
 }
-export async function savePrintSupport3mf(packageOrCreate,download,isCurrent=()=>true){
- const suggestedName='design-support.3mf';
+export async function savePrintSupport3mf(packageOrCreate,download,isCurrent=()=>true,suggestedName='design-support.3mf'){
  const ensure=()=>{if(!isCurrent())throw Error('モデルや設定が変更されたため3MF出力を中止しました');};
  const createData=async()=>{
   ensure();

@@ -1,3 +1,4 @@
+import {turnPoint,turnShape} from './print-support-rib-frame.js';
 import * as R from 'replicad';
 import {splitFollowingSkin} from './print-support-surface-seams.js';
 import {ceilingVolume,surfaceNormal,upTolerance} from './print-support-surfaces.js';
@@ -48,13 +49,15 @@ export function* followingCeiling(face,p,{patch,bodies,bodyBounds,protectionTool
  const band=(s,d)=>cut(s,shift(s,d));
  const envelope=ceilingVolume(face,patch,p,inset,hold);
  if(!envelope)return;
- const box=bounds(envelope),[low,high]=box;
+ const box=bounds(envelope);
+ let [low,high]=box;
+ const angle=p.ribAngle||0;
  const tool=(a,b)=>hold(R.makeBox(a,b));
  const column=(axis,left,right,span)=>{
   const a=low.map(x=>x-1),b=high.map(x=>x+1);
   a[axis]=left;b[axis]=right;
   if(span)[a[1-axis],b[1-axis]]=span;
-  return tool(a,b);
+  return turnShape(tool(a,b),angle,hold);
  };
  let available=envelope;
  for(const [x,y,u,v]of p.noSupport||[])available=cut(available,tool([x,y,low[2]-1],[u,v,high[2]+1]));
@@ -93,14 +96,15 @@ export function* followingCeiling(face,p,{patch,bodies,bodyBounds,protectionTool
  // single solid containing a roof, a floor and an intervening cavity.
  free=solidSubset(free,hold,s=>landed(s)&&reachesTop(s));
  if(!free)return;
- const [a,b]=bounds(free);
- const axis=p.wallDirection==='x'?1:p.wallDirection==='y'?0:b[0]-a[0]>=b[1]-a[1]?0:1;
+ const local=turnShape(free,-angle,hold),[a,b]=bounds(local);
+ low=a;high=b;
+ const axis=angle?1:p.wallDirection==='x'?1:p.wallDirection==='y'?0:b[0]-a[0]>=b[1]-a[1]?0:1;
  const other=1-axis;
  const layout=supportRibPlacement(a[axis],b[axis],{...p,
-  loadProfile:p.adaptivePitch?cadMesh(free):null,keepThickness:true,ribAxis:axis,edgeRibs:p.edgeRibs||p.edgeAssist});
+  loadProfile:p.adaptivePitch?cadMesh(local):null,keepThickness:true,ribAxis:axis,edgeRibs:p.edgeRibs||p.edgeAssist});
  const slots=layout.centers.map((center,i)=>({center,cell:layout.cells[i]}));
  for(const rib of p.localRibs||[]){
-  const center=rib.at[axis],span=[rib.at[other]-rib.length/2,rib.at[other]+rib.length/2];
+  const at=turnPoint(rib.at,-angle),center=at[axis],span=[at[other]-rib.length/2,at[other]+rib.length/2];
   if(slots.some(s=>Math.abs(s.center-center)<p.wallThickness))continue;
   slots.push({center,span,cell:[center-p.wallThickness/2,center+p.wallThickness/2]});
  }
@@ -116,14 +120,14 @@ export function* followingCeiling(face,p,{patch,bodies,bodyBounds,protectionTool
   const strip=column(axis,center-thickness/2,center+thickness/2,span);
   const wall=solidSubset(common(free,strip),hold,s=>landed(s)&&reachesTop(s));
   if(!wall)continue;
-  const bound=bounds(wall);
+  const bound=bounds(turnShape(wall,-angle,hold));
   if(bound[1][other]-bound[0][other]<p.lineWidth)continue;
   const excluded=p.excludedRibs.includes(id),autoBlocked=p.excludedRibBlockers.includes(id);
   const candidate={id,ribId:id,exclusionId:id,ceilingId,axis,center,thickness,ceiling:supportFace.height,
-   excluded,autoBlocked,bounds:bound,band:cell,local:!!span,following:true};
+   excluded,autoBlocked,bounds:bound,...(angle?{angle,worldBounds:bounds(wall)}:{}),band:cell,local:!!span,following:true};
   if(p.preview&&(!p.contactLines||excluded))Object.assign(candidate,cadMesh(wall));
   part.candidateRibs.push(candidate);
-  if(!excluded)records.push({id,shape:wall,axis,center,local:!!span,span,supportFace});
+  if(!excluded)records.push({id,shape:wall,axis,center,angle,local:!!span,span,supportFace});
   else removed.push({tool:column(axis,...cell,span),autoBlocked});
  }
  if(!records.length)return;

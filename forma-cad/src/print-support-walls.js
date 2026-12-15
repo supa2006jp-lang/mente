@@ -1,3 +1,6 @@
+import {hingeTools} from './print-support-hinge-guards.js';
+import {finishWalls} from './print-support-finishing.js';
+import {ribFrameTies,ribFrameWindows,turnShape} from './print-support-rib-frame.js';
 import {separateSupport} from './print-support-breaks.js';
 import {raisedLandings,followingCeiling} from './print-support-follow.js';
 import {surfaceNormal,undersidePatch,upTolerance} from './print-support-surfaces.js';
@@ -36,7 +39,9 @@ const bounds=s=>{const b=s.boundingBox;try{return b.bounds;}finally{b.delete();}
 function previewSkin(shape,axis,side,records){
  const parts=shape.solids;
  try{return parts.map(part=>{
-  const [low,high]=bounds(part),ribs=[];
+  const angle=records[0]?.angle;
+   const local=angle?turnShape(part,-angle,s=>s):null;
+   const [low,high]=bounds(local||part),ribs=[];local?.delete();
   for(const record of records){
    if(record.center<low[axis]||record.center>high[axis])continue;
    const common=part.intersect(record.shape);
@@ -569,7 +574,7 @@ function makeCeilingTies(part,bodies,p,onProgress,hold,variants){
   }
   let prism=part.tiePrism;
   for(const {low,high} of part.tieExclusions)prism=hold(prism.cut(hold(R.makeBox(low,high))));
-  const {shapes,...detail}=makeWallTies(part.wallRecords,prism,bodies,p,onProgress,part.tieSections,pairs);
+  const {shapes,...detail}=ribFrameTies(makeWallTies,part,bodies,p,onProgress,hold,pairs,prism);
   part.ties=shapes.map(hold);
   part.tieInfo=detail;
   part.tiePrism=prism;
@@ -653,13 +658,14 @@ function* prepareWallSupports(bodies,p,onProgress,scopeCache,ceilingContext,layo
    if(nz>=-upTolerance)return null;
    if(maxAngle<90&&-nz<Math.cos(maxAngle*Math.PI/180)-1e-8){omittedByAngle++;return null;}
    const horizontal=nz<=-.999999;
-   return {b,horizontal,follow:!horizontal||!!slopedBase?.(b,b[0][2])};
+   return {b,horizontal,follow:!!p.ribAngle||!horizontal||!!slopedBase?.(b,b[0][2])};
   }
   const n=tuple(face.normalAt());
   if(n[2]>=0||n[2]>-.5*Math.hypot(...n))return null;
   const b=bounds(face);
   if(b[0][2]<=p.bedZ+p.topGap+1)return null;
-  return {b,horizontal:face.geomType==='PLANE'&&n[2]<=-.999999};
+  const horizontal=face.geomType==='PLANE'&&n[2]<=-.999999;
+  return {b,horizontal,follow:horizontal&&!!p.ribAngle};
  }
  function nonHorizontal(face,b){
   nonHorizontalFaces++;
@@ -676,6 +682,7 @@ function* prepareWallSupports(bodies,p,onProgress,scopeCache,ceilingContext,layo
  }
  try{
   const protectionTools=supportHoleProtectionTools(model,p.holeProtections,hold);
+  if(p.protectHinge)protectionTools.push(...hingeTools(p.hingeZones||[],hold));
   selectedFacePreview=p.preview&&selection?supportSelectedFaceMeshes(selection):null;
   const eligible=[];
   for(const [index,face] of faces.entries()){
@@ -804,7 +811,10 @@ function* prepareWallSupports(bodies,p,onProgress,scopeCache,ceilingContext,layo
     candidateRibs.push(rib);
    }
    if(part.skinPreview.length)skinPreview.push(part.skinPreview);
-   wallRecords.push(...part.wallRecords);
+   for(const record of part.wallRecords){
+    if(override)record.skinOverride={wallRoof:settings.wallRoof,roofLayers:settings.roofLayers,wallBottomSkin:settings.wallBottomSkin};
+    wallRecords.push(record);
+   }
    for(const id of part.baseBodyIds||[])baseBodyIds.add(id);
    contactRegions.push(...part.contactRegions);
    clearanceRegions.push(...part.clearanceRegions);
@@ -858,6 +868,7 @@ function* prepareWallSupports(bodies,p,onProgress,scopeCache,ceilingContext,layo
     }
    }finally{sourceFaces.forEach(face=>face.delete());}
   }
+  const {info,ears}=yield* finishWalls(wallRecords,candidateRibs,bodies,protectionTools,[...bottomSkins,...roofs,...roofTabs],ties,p,hold,onProgress);
   const walls=wallRecords.map(record=>record.shape);
   // Leave slicer support available below omitted ceilings and excluded ribs.
   const trimBlockers=tool=>{const [low,high]=bounds(tool);for(let i=0;i<blockers.length;i++){const b=bounds(blockers[i]);if([0,1,2].some(k=>b[1][k]<=low[k]||b[0][k]>=high[k]))continue;const next=blockers[i].cut(tool);blockers[i].delete();blockers[i]=next;trimmedBlockers.add(i);}};
@@ -892,10 +903,10 @@ function* prepareWallSupports(bodies,p,onProgress,scopeCache,ceilingContext,layo
     throw error;
    }
   }
-  if(walls.length)shape=yield* fuse([...walls,...ties,...roofs,...roofTabs,...bottomSkins]);
+  if(walls.length)shape=yield* fuse([...walls,...ties,...roofs,...roofTabs,...bottomSkins,...ears]);
   if(shape&&p.wallWindows){
    yield;
-   const cut=makeWallWindows(shape,wallRecords,ties,p,onProgress,[...roofs,...roofTabs,...bottomSkins]);
+   const cut=ribFrameWindows(makeWallWindows,shape,wallRecords,ties,p,onProgress,[...roofs,...roofTabs,...bottomSkins,...ears],hold);
    shape.delete();shape=cut.shape;windows=cut.analysis;windowCuts=cut.cuts;
   }
   if(columns.length){
@@ -905,7 +916,8 @@ function* prepareWallSupports(bodies,p,onProgress,scopeCache,ceilingContext,layo
   for(const candidate of candidateRibs)if(!candidate.excluded){const b=candidate.bounds;candidate.risk=supportRibRisk({height:b[1][2]-b[0][2],thickness:candidate.thickness??p.wallThickness,bottom:b[0][2],top:b[1][2],levels:tieAttachments.filter(a=>a.ribs.includes(candidate.id)).map(a=>a.z)});}
   const analysis={style:'walls',edgeMargin:p.edgeMargin,count:walls.length,contacts:[],topGap:p.topGap,bottomGap:0,baseMode:p.baseMode,baseBodyIds:[...baseBodyIds],modelBasedCount:baseBodyIds.size?walls.length:0,bedBasedCount:baseBodyIds.size?0:walls.length,footDiameter:p.footDiameter,postDiameter:p.wallThickness,reinforcements:ties.length,skipped:omitted,omittedReinforcement:skippedTies,limited:false,bedZ:p.bedZ,wallPitch:p.wallPitch,wallThickness:p.wallThickness,layerHeight:p.layerHeight,faceCount,blockerCount:blockers.length,complete:omitted===0&&!ribIssues.length,wallTies:{enabled:p.wallTies,interval:p.tieInterval,count:ties.length,levels:[...tieLevels].sort((a,b)=>a-b),thickness:2*p.layerHeight,neckWidth:Math.min(Math.max(1.6,Math.min(3,2*p.wallThickness)),Math.max(.6,p.wallThickness))}};
   if(p.sideGap)analysis.sideGap=p.sideGap;
-  if(protectionTools.length)analysis.holeProtections=protectionTools.map(tool=>tool.protection);
+  if(p.holeProtections?.length)analysis.holeProtections=protectionTools.filter(t=>!t.protection.kind).map(tool=>tool.protection);
+  if(p.protectHinge||p.brimEars||p.nipperAccess||p.snapEnd&&p.snapEnd!=='off'||p.ribAngle!=null)analysis.finishing=info;
   if(p.fillGaps)analysis.gapFill=gapFill;
   if(p.fallbackPosts){
    const fallback=columns.filter(column=>!column.local);
@@ -928,7 +940,7 @@ function* prepareWallSupports(bodies,p,onProgress,scopeCache,ceilingContext,layo
   if(clearanceRegions.length)analysis.clearanceRegions=clearanceRegions;
   analysis.bottomSkin={enabled:faceNumber?lowerEnabled:!!p.wallBottomSkin,...(lowerPerFace?{perFace:true}:{}),count:bottomSkins.length,layers:p.bottomSkinLayers,thickness:p.bottomSkinLayers*p.layerHeight,heights:[...new Set(bottomHeights)].sort((a,b)=>a-b),contactGap:0,...(p.bottomSeams?{seams:bottomSeams}:{})};analysis.wallTies.auto=!!p.autoReinforce;analysis.wallTies.intervals=[...tieIntervals].sort((a,b)=>a-b);analysis.strength={heuristic:true,ribs:candidateRibs.filter(r=>!r.excluded).map(({id,number,risk})=>({id,number,...risk})),skippedTies};
   analysis.roof={enabled:faceNumber?upperEnabled:!!p.wallRoof,...(upperPerFace?{perFace:true}:{}),count:roofs.length,layers:p.roofLayers??2,thickness:(p.roofLayers??2)*p.layerHeight};if(analysis.roof.enabled&&p.roofSeams)analysis.roof.seams={enabled:true,count:roofCuts,skipped:roofSkippedCuts,sections:roofSections,spacing:p.roofSectionLength,width:p.roofSeamWidth};if(analysis.roof.enabled&&(p.roofTabs||p.surfaceTabs))analysis.roof.tabs={enabled:true,count:roofTabs.length,skipped:roofSkippedTabs,length:p.roofTabLength,width:4,...((p.roofTabPlacements||[]).length?{manualInvalid:roofManualInvalid}:{})};if(roofManualInvalid)analysis.complete=false;analysis.windows=windows;analysis.printSettings=supportPrintSettings(p);analysis.ribs={total:candidateRibs.length,excluded:candidateRibs.filter(r=>r.excluded).length,direction:p.wallDirection,edgeAligned:!!p.edgeRibs,issues:[...new Set(ribIssues)],missing:missingRibs};analysis.selection={mode:p.mode,count:selection?.faces.length||0};const result={shape,analysis,blockers,coverage,autoSupportFaces,selectedFaces:selectedFacePreview,
-   wallRecords:p.preview&&p.contactLines?wallRecords.map(record=>({...record,shape:record.shape.clone()})):[],
+   wallRecords:p.preview&&p.contactLines||p.supportCuts?.length?wallRecords.map(record=>({...record,shape:record.shape.clone()})):[],
    contactRegions:contactRegions.map(region=>({...region,shape:region.shape.clone()})),
    skinChecks:skinChecks.map(({item,shape})=>({index:coverage.indexOf(item),shape:shape.clone()})),
    ribPreview:candidateRibs,skinPreview,exclusionPreview,windowCuts,roofPreview:{contactLines:!!p.contactLines,parts:roofPreview,placements:roofPlacements,missing:missingPlacements},

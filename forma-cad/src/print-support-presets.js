@@ -1,3 +1,4 @@
+import {finishingKeys} from './print-support-finishing-settings.js';
 import {printSupportDefaults,validatePrintSupport} from './print-support.js';
 import {printSupportNewDefaults} from './print-support-new-defaults.js';
 export const printSupportPresetKey='forma-cad-print-support-presets-v1';
@@ -7,7 +8,7 @@ export function validatePrintSupportPreset(values){
  if(!values||typeof values!=='object'||Array.isArray(values))throw Error('プリセットの設定が不正です');
  const settings=Object.fromEntries(printSupportPresetFields.map(key=>[key,values[key]===undefined?presetDefaults[key]:values[key]]));
  settings.autoReinforce=values.autoReinforce??false;settings.roofTabs=false;
- const optional=['limitSlope','normalGap','adaptivePitch','surfaceTabs','supportAngle'];
+ const optional=[...finishingKeys,'limitSlope','normalGap','adaptivePitch','surfaceTabs','supportAngle'];
  for(const key of optional)if(values[key]!==undefined)settings[key]=values[key];
  if(values.followSurfaces!==undefined)settings.followSurfaces=values.followSurfaces;
  const valid=validatePrintSupport({...settings,type:'printSupport',target:'preset',mode:'auto',faces:[],excludedRibs:[],roofTabPlacements:[],bedZ:0});
