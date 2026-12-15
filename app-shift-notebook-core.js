@@ -21635,7 +21635,7 @@
         const mode = direct ? 'directColor' : this._shiftPhotoCompareMarkMode || '';
         const brushMode = direct ? '' : this._shiftPhotoCompareImageBrushMode || '';
         const labels = {
-            directColor: '強制変換中　・　吹き出しで対象を確認してクリック　・　Escで終了',
+            directColor: '強制変換中　・　Tabで候補を切り替え　・　クリックかEnterで反映　・　Escで終了',
             erase: '消したい記号をクリック　・　Ctrl＋Zで元に戻す　・　Vで移動',
             eraseRange: '範囲削除モード中: ドラッグで囲むと範囲内の記号をまとめて削除します。',
             mosaicRange: 'モザイク範囲モード中: ドラッグで囲んだ範囲にモザイクをかけます。',
@@ -22608,7 +22608,7 @@
         const hint = palette.querySelector('.shift-photo-compare-picker-hint');
         if (hint) {
             hint.textContent = this._shiftPhotoCompareContext?.directColor
-                ? '色を選び、変えたい部分をクリック。押したまま位置を調整できます。Escで終了。'
+                ? '細い線や重なりはTabで次へ、Shift＋Tabで前へ。クリックかEnterで反映。Escで終了。'
                 : this._shiftPhotoCompareEyedropperTarget === 'choose'
                 ? '色をクリックすると、反映先を選ぶ小メニューが開きます。'
                 : picking ? '色をクリックで取得。右クリック・Esc・終了ボタンで解除できます。' : 'パレットの色をクリックして現在の色に反映できます。';

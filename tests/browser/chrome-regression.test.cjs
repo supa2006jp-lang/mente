@@ -17810,6 +17810,121 @@ test('photo direct color: select the painted part, show a tip and apply one undo
         await key('Escape');
     });
 
+    const cycle = async (back = false) => {
+        await key('Tab', back ? 8 : 0);
+        await settle();
+        return tip();
+    };
+    const highlighted = () => run(() => !!document.querySelector('.photo-direct-choice:not([hidden])'));
+
+    await t.test('Tab previews thin text outlines, Shift+Tab reverses and a small click drift keeps the chosen part', async () => {
+        await reset([{ ...text, innerOutlineWidth: 1, outerOutlineWidth: 1 }]);
+        await enter();
+        // Selecting a custom ink leaves the native colour input focused.
+        await run(() => document.querySelector('.photo-direct-color input').focus({ preventScroll: true }));
+        const [face] = await samples(layer + '.text', [text.color]);
+        assert.equal(await hover(face), '文字の中');
+        assert.match(await cycle(), /内縁\s*2\/3/);
+        assert.deepEqual(await run(() => {
+            const sample = document.querySelector('.photo-direct-sample');
+            const style = getComputedStyle(sample);
+            return ['--current-ink', '--direct-ink'].map(key => style.getPropertyValue(key).trim());
+        }), [text.innerOutlineColor, blue]);
+        assert.equal(await highlighted(), true);
+        assert.match(await cycle(), /外縁\s*3\/3/);
+        assert.match(await cycle(), /文字の中\s*1\/3/);
+        assert.match(await cycle(true), /外縁\s*3\/3/);
+        assert.match(await cycle(true), /内縁\s*2\/3/);
+        assert.deepEqual(await history(), [0, 0]);
+        assert.equal(await count(), 0);
+        await screenshot('tab-outline');
+        await point([face[0] + 1, face[1] + 1]);
+        const colors = async () => (await marks()).map(m => [m.color, m.innerOutlineColor, m.outerOutlineColor])[0];
+        assert.deepEqual(await colors(), [text.color, blue, text.outerOutlineColor]);
+        assert.deepEqual(await history(), [1, 0]);
+        assert.match(await cycle(), /外縁\s*3\/3/);
+        await key('Enter'); await settle();
+        assert.deepEqual(await colors(), [text.color, blue, blue]);
+        assert.deepEqual(await history(), [2, 0]);
+        await key('z', 2); await settle();
+        assert.deepEqual(await colors(), [text.color, blue, text.outerOutlineColor]);
+        assert.equal(await highlighted(), false);
+        await key('Escape');
+        assert.equal(await active(), false);
+        assert.equal(await run(() => !!document.querySelector('.photo-direct-choice')), false);
+    });
+
+    await t.test('overlaps cycle front to back, skip locked marks and work while holding the mouse', async () => {
+        const shape = { ...base, outline: false, innerOutline: false };
+        await reset([{ ...shape, color: '#16a34a' }, { ...shape, locked: true }, shape]);
+        await enter();
+        const r = await bounds(rect);
+        const edge = [Math.round(r.cx), Math.round(r.y + 2)];
+        assert.equal(await hover(edge), '線');
+        await mouse('mousePressed', ...edge);
+        assert.match(await cycle(), /1\. 四角 .*線\s*2\/2/);
+        assert.deepEqual(await history(), [0, 0]);
+        await mouse('mouseReleased', ...edge); await settle();
+        assert.deepEqual((await marks()).map(m => m.color), [blue, base.color, base.color]);
+        assert.deepEqual(await history(), [1, 0]);
+        const hole = [Math.round(r.cx), Math.round(r.cy)];
+        assert.match(await hover(hole), /無色.*Tab/);
+        assert.equal(await highlighted(), false);
+        await point(hole);
+        assert.deepEqual(await history(), [1, 0], 'clicking transparency alone is harmless');
+        assert.match(await cycle(true), /1\. 四角 .*線\s*2\/2/);
+        assert.match(await cycle(), /3\. 四角 .*線\s*1\/2/);
+        await key('Enter'); await settle();
+        assert.deepEqual((await marks()).map(m => m.color), [blue, base.color, blue]);
+        assert.equal(await count(), 0);
+        assert.deepEqual(await history(), [2, 0]);
+    });
+
+    await t.test('one narrow line can be found from nearby clear pixels without trapping Tab elsewhere', async () => {
+        await reset([{ mode: 'freehand', size: 14, color: base.color, outline: false, innerOutline: false,
+            points: [{ x: 35, y: 25 }, { x: 35, y: 75 }] }]);
+        await enter();
+        const r = await bounds(layer);
+        const near = [Math.round(r.x + r.w * 0.35) + 5, Math.round(r.cy)];
+        assert.match(await hover(near), /無色.*Tab/);
+        assert.match(await cycle(), /ペン .*線\s*1\/1/);
+        assert.match(await cycle(), /ペン .*線\s*1\/1/);
+        await key('Enter'); await settle();
+        assert.equal((await marks())[0].color, blue);
+        assert.equal(await hover([near[0] + 80, near[1]]), '');
+        assert.equal(await highlighted(), false);
+        const nativeTab = () => run(() => !document.activeElement.dispatchEvent(
+            new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })));
+        assert.equal(await nativeTab(), false, 'empty photo space keeps normal keyboard navigation');
+        await run(() => document.querySelector('.shift-photo-compare-caption-input').focus({ preventScroll: true }));
+        await hover(near);
+        assert.equal(await nativeTab(), false, 'typing in a field keeps normal keyboard navigation');
+        assert.equal(await highlighted(), false);
+        assert.deepEqual(await history(), [1, 0]);
+    });
+
+    await t.test('Tab picks a fill behind its polygon edge and cell text independently of the grid', async () => {
+        const poly = { mode: 'polyline', color: base.color, size: 84, outline: false, polylineFill: true,
+            polylineFillColor: '#f97316', points: [{ x: 30, y: 25 }, { x: 52, y: 25 }, { x: 48, y: 80 }, { x: 30, y: 25 }] };
+        const table = { mode: 'table', x: 63, y: 55, tableRows: 1, tableCols: 1,
+            tableCells: [{ text: '田', textColor: '#e11d48', fillColor: '#fde68a', fontSize: 32 }] };
+        await reset([poly, table]);
+        await enter();
+        const r = await bounds(layer);
+        assert.equal(await hover([Math.round(r.x + r.w * 0.4), Math.round(r.y + r.h * 0.25) + 1]), '線');
+        assert.match(await cycle(), /塗り\s*2\/2/);
+        await key('Enter'); await settle();
+        const [cell] = await samples(layer + '.table', ['#fde68a']);
+        assert.equal(await hover(cell), 'セルの塗り');
+        assert.match(await cycle(), /罫線\s*2\/3/);
+        assert.match(await cycle(), /文字の中\s*3\/3/);
+        await point(cell);
+        const [path, grid] = await marks();
+        assert.deepEqual([path.color, path.polylineRegionFills[0].color], [base.color, blue]);
+        assert.deepEqual([grid.tableCells[0].fillColor, grid.tableCells[0].textColor], ['#fde68a', blue]);
+        assert.deepEqual(await history(), [2, 0]);
+    });
+
     await t.test('touch folds the swatches, previews while dragging and commits only on release', async () => {
         await resize(390, 844);
         await reset([{ ...base, x: 52, y: 65, outline: true, outerOutlineWidth: 10, innerOutline: false }]);

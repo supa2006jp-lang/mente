@@ -86,7 +86,7 @@
 
     // Render just the pointer pixel. Channels encode the face and the two strokes
     // separately, so even identical colours and holes in glyphs are unambiguous.
-    function textHit(ctx, mark, x, y, cell = null) {
+    function textHit(ctx, mark, x, y, cell = null, fragment = null) {
         const d = mark.dataset;
         const boxed = d.mode === 'boxedText' || d.mode === 'callout';
         const el = cell ? cell.querySelector('.shift-photo-table-cell-editor')
@@ -109,6 +109,10 @@
         ctx.textBaseline = Number.isFinite(baseline) ? 'alphabetic' : 'middle';
         let faceIndex = -1;
         const draw = (text, r, offset) => {
+            if (fragment) {
+                const gap = Math.hypot(Math.max(0, r.left - x, x - r.right), Math.max(0, r.top - y, y - r.bottom));
+                if (gap < (fragment.gap ?? Infinity)) Object.assign(fragment, { gap, index: offset });
+            }
             if (!inBox(r, x, y, inner + outer + 3)) return;
             const scale = window.devicePixelRatio || 1;
             ctx.setTransform(matrix.a * scale, matrix.b * scale, matrix.c * scale, matrix.d * scale,
@@ -255,11 +259,11 @@
             ? target('fillColor', '塗り') : target('color', '枠線');
     }
 
-    function markHit(ctx, mark, x, y) {
+    function markHit(ctx, mark, x, y, fragment) {
         switch (mark.dataset.mode) {
             case 'text': case 'number': return textHit(ctx, mark, x, y);
             case 'boxedText': case 'callout':
-                return tailHit(mark, x, y) || textHit(ctx, mark, x, y) || boxHit(ctx, mark, x, y);
+                return tailHit(mark, x, y) || textHit(ctx, mark, x, y, null, fragment) || boxHit(ctx, mark, x, y);
             case 'xmark': case 'triangle': case 'polyline': case 'freehand':
                 return svgHit(mark, x, y);
             case 'arrow': case 'dimension': return arrowHit(mark, x, y);
@@ -282,16 +286,100 @@
         return { photo, end: t > 0.5, label: t > 0.5 ? '背景の終了色' : '背景の開始色' };
     }
 
-    function findTarget(app, overlay, ctx, x, y) {
+    function textRange(mark) {
+        const range = document.createRange();
+        range.selectNodeContents(mark.querySelector('.shift-photo-plain-text-display') || mark);
+        return range;
+    }
+
+    function textOutlinePadding(d) {
+        const widths = (d.outline === '1' ? Number(d.outerOutlineWidth) || 0 : 0)
+            + (d.innerOutline === '1' ? Number(d.innerOutlineWidth) || 0 : 0);
+        return widths / 2 * Math.max(1, Number(d.stretch) || 1, Number(d.stretchY) || 1);
+    }
+
+    // With a transparent pixel, look for an editable annotation close enough to
+    // suggest Tab. A pen or polyline spans the whole photo, so use its wide SVG
+    // hit path, never the outer element's bounds.
+    function nearMark(mark, x, y) {
+        const mode = mark.dataset.mode;
+        if (mode === 'freehand' || mode === 'polyline') {
+            const path = mark.querySelector('.shift-photo-freehand-hit, .shift-photo-polyline-hit');
+            const transform = path?.getScreenCTM();
+            if (!transform) return false;
+            const point = new DOMPoint(x, y).matrixTransform(transform.inverse());
+            return path.isPointInStroke(point) || (mode === 'polyline' && mark.dataset.polylineClosed === '1' && path.isPointInFill(point));
+        }
+        if (mode === 'text' || mode === 'number') {
+            const range = textRange(mark);
+            const pad = 10 + textOutlinePadding(mark.dataset);
+            return !!range.toString().trim() && Array.from(range.getClientRects()).some(r => inBox(r, x, y, pad));
+        }
+        if (!['circle', 'rect', 'xmark', 'triangle', 'arrow', 'dimension', 'callout', 'boxedText'].includes(mode)) return false;
+        const p = localPoint(mark, x, y);
+        const pad = 10 / Math.max(0.05, Math.min(Number(mark.dataset.stretch) || 1, Number(mark.dataset.stretchY) || 1));
+        if (mode === 'circle') return Math.hypot(p.x, p.y) <= p.w + pad;
+        return Math.abs(p.x) <= p.w + pad && Math.abs(p.y) <= p.h + pad;
+    }
+
+    // Offer only parts the mark actually paints. Keep the direct hit itself
+    // (including its region, table cell or rich text range) as the first choice.
+    function partsFor(mark, hit, fragment, x, y) {
+        const d = mark.dataset, mode = d.mode;
+        const parts = [];
+        const outlines = () => {
+            if (d.innerOutline === '1') parts.push(outline(true));
+            if (d.outline === '1') parts.push(outline(false));
+        };
+        if (['text', 'number', 'boxedText', 'callout'].includes(mode)) {
+            const boxed = mode === 'boxedText' || mode === 'callout';
+            if (!boxed || d.text?.trim()) {
+                const face = target(boxed ? 'textColor' : 'color', '文字の中');
+                if (fragment?.index != null) face.faceIndex = fragment.index;
+                parts.push(face);
+                outlines();
+            }
+            if (boxed) {
+                if (!d.wallpaperSrc) parts.push(target('fillColor', '塗り'));
+                if (parseFloat(getComputedStyle(mark).borderLeftWidth) > 0) parts.push(target('color', '枠線'));
+            }
+        } else if (mode === 'table' && hit?.cell != null) {
+            const cell = mark.querySelector('[data-cell-index="' + hit.cell + '"]');
+            if (cell?.querySelector('.shift-photo-table-cell-editor')?.value.trim()) {
+                parts.push({ ...target('textColor', '文字の中'), cell: hit.cell });
+            }
+            parts.push({ ...target('fillColor', 'セルの塗り'), cell: hit.cell });
+            if (Number(d.tableBorderWidth)) parts.push(target('color', '罫線'));
+        } else if (mode === 'dimension') {
+            parts.push(target('color', '寸法'));
+        } else if (['circle', 'rect', 'xmark', 'triangle', 'arrow', 'freehand', 'polyline'].includes(mode)) {
+            parts.push(line());
+            outlines();
+            // A polygon stroke can cover its own fill. Offer that region too.
+            if (mode === 'polyline') {
+                for (const region of mark.querySelectorAll('.shift-photo-polyline-region[data-region-enabled="1"]')) {
+                    const transform = region.getScreenCTM();
+                    if (!transform || !region.isPointInFill(new DOMPoint(x, y).matrixTransform(transform.inverse()))) continue;
+                    parts.push({ ...target('color', '塗り'), region: Number(region.dataset.regionIndex) });
+                }
+            }
+        }
+        if (!hit) return parts;
+        const current = parts.findIndex(part => part.key === hit.key && part.region === hit.region && part.cell === hit.cell);
+        if (current < 0) return [hit, ...parts];
+        return [hit, ...parts.slice(current + 1), ...parts.slice(0, current)];
+    }
+
+    function findTarget(app, overlay, ctx, x, y, layers = null) {
         // Pointer coordinates are CSS pixels. Sample the centre of the physical pixel.
         const scale = window.devicePixelRatio || 1;
         x = (Math.floor(x * scale) + 0.5) / scale;
         y = (Math.floor(y * scale) + 0.5) / scale;
         const top = document.elementFromPoint(x, y);
         if (!top?.closest(surface) || !overlay.contains(top)) return null;
-        const wraps = Array.from(overlay.querySelectorAll('.shift-photo-compare-grid .shift-photo-compare-image-wrap'));
-        const photo = wraps.find(wrap => inBox(wrap.getBoundingClientRect(), x, y));
+        const photo = app.findShiftPhotoCompareImageWrapAtPoint(x, y);
         const global = overlay.querySelector('.shift-photo-compare-global-layer');
+        let first = null, nearby = false;
         for (const wrap of [global, photo]) {
             if (!wrap || !inBox(wrap.getBoundingClientRect(), x, y)) continue;
             const marks = Array.from(wrap.querySelectorAll('.shift-photo-compare-mark')).reverse();
@@ -300,33 +388,56 @@
                 if (d.animationGhost === '1' || d.drawingPreview || mark.hidden) continue;
                 const padding = (Number(d.outerOutlineWidth) + Number(d.innerOutlineWidth) || 0) *
                     Math.max(1, Number(d.stretch) || 1, Number(d.stretchY) || 1);
-                if (!inBox(mark.getBoundingClientRect(), x, y, padding + 4) &&
+                if (!inBox(mark.getBoundingClientRect(), x, y, padding + 10) &&
                     !(d.mode === 'callout' && d.tailEnabled === '1')) continue;
                 const style = getComputedStyle(mark);
                 if (style.visibility !== 'visible' || style.opacity === '0') continue;
-                const hit = markHit(ctx, mark, x, y);
-                if (!hit) continue;
-                if (hit.blocked) return null;
-                if (app.isShiftPhotoCompareMarkLocked(mark)) return { locked: true, label: 'ロック中' };
-                return { ...hit, mark, wrap };
+                const fragment = layers && d.hasPartialTextColor === '1' ? {} : null;
+                const hit = markHit(ctx, mark, x, y, fragment);
+                if (hit?.blocked) return first;
+                const locked = app.isShiftPhotoCompareMarkLocked(mark);
+                if (hit && !first) {
+                    first = locked ? { locked: true, label: 'ロック中' } : { ...hit, mark, wrap };
+                    if (!layers) return first;
+                }
+                if (locked || (!hit && !nearMark(mark, x, y))) continue;
+                nearby = true;
+                if (layers) layers.push({ mark, wrap, hit, parts: partsFor(mark, hit, fragment, x, y) });
             }
         }
-        return photo ? backgroundHit(app, photo, x, y) : null;
+        return first || (photo && backgroundHit(app, photo, x, y)) || (nearby ? { empty: true, label: '無色' } : null);
     }
 
-    function paint(app, hit, color) {
-        if (!hit || hit.locked || !isEditable(app._shiftPhotoCompareContext)) return false;
+    function choicesAt(app, overlay, ctx, x, y) {
+        const layers = [];
+        const direct = findTarget(app, overlay, ctx, x, y, layers);
+        const items = [];
+        // Visit the ink directly under the cursor front to back first, then
+        // other parts of those objects and nearby marks (including hollow ones).
+        if (direct?.photo) items.push(direct);
+        for (const { mark, wrap, hit } of layers) {
+            if (hit) items.push({ ...hit, mark, wrap });
+        }
+        for (const { mark, wrap, hit, parts } of layers) {
+            if (!hit) continue;
+            for (const part of parts) {
+                if (part !== hit) items.push({ ...part, mark, wrap });
+            }
+        }
+        for (const { mark, wrap, hit, parts } of layers) {
+            if (!hit) for (const part of parts) items.push({ ...part, mark, wrap });
+        }
+        return { x, y, items, index: direct?.mark || direct?.photo ? 0 : -1 };
+    }
+
+    // Use the same resolved colour for the preview swatch and the edit.
+    function readInk(app, hit) {
         const { mark, key, photo } = hit;
         if (photo) {
             const gradient = app.normalizeShiftPhotoCompareBlankGradient(photo.blankBaseGradient);
             const base = photo.blankBaseColor || '#ffffff';
-            if ((hit.end ? gradient.color : base).toLowerCase() === color) return false;
-            if (hit.end) gradient.color = color;
-            app.setShiftPhotoCompareBlankBackground({ color: hit.end ? base : color, gradient, targetPhoto: photo });
-            app.autoSaveShiftNotebook(true);
-            return true;
+            return { current: hit.end ? gradient.color : base, base, gradient };
         }
-        if (!mark?.isConnected || app.isShiftPhotoCompareMarkLocked(mark)) return false;
         const d = mark.dataset;
         let values, item, run;
         if (hit.cell != null) {
@@ -344,7 +455,23 @@
             run = values.find(r => r.start <= hit.faceIndex && r.end > hit.faceIndex);
             item = run || d;
         } else item = d;
-        if (!item || (run ? run.color : item[key])?.toLowerCase() === color) return false;
+        return { current: run ? run.color : item?.[key], values, item, run };
+    }
+
+    function paint(app, hit, color) {
+        if (!hit || hit.locked || hit.empty || !isEditable(app._shiftPhotoCompareContext)) return false;
+        const { mark, key, photo } = hit;
+        if (!photo && (!mark?.isConnected || app.isShiftPhotoCompareMarkLocked(mark))) return false;
+        const { current, base, gradient, item, values, run } = readInk(app, hit);
+        if (current?.toLowerCase() === color) return false;
+        if (photo) {
+            if (hit.end) gradient.color = color;
+            app.setShiftPhotoCompareBlankBackground({ color: hit.end ? base : color, gradient, targetPhoto: photo });
+            app.autoSaveShiftNotebook(true);
+            return true;
+        }
+        if (!item) return false;
+        const d = mark.dataset;
         const before = app.getShiftPhotoCompareSnapshot();
         if (hit.cell != null) {
             item[key] = color;
@@ -387,19 +514,34 @@
         tip.className = 'photo-direct-tip';
         tip.setAttribute('role', 'status');
         tip.hidden = true;
-        overlay.append(tip);
+        const indicator = document.createElement('div');
+        indicator.className = 'photo-direct-choice';
+        indicator.hidden = true;
+        indicator.setAttribute('aria-hidden', 'true');
+        overlay.append(indicator, tip);
         const canvas = document.createElement('canvas');
         canvas.width = canvas.height = 1;
         const ctx = canvas.getContext('2d', { willReadFrequently: true });
         const controller = new AbortController();
         const { signal } = controller;
         const capture = { signal, capture: true };
-        let press = null, frame = 0, timer = 0;
-        const reset = () => {
+        let press = null, frame = 0, timer = 0, cursor = null, cycle = null, shown = null;
+        const clearChoice = () => {
+            cycle = null;
+            shown = null;
+            tip.classList.remove('has-choice');
+            indicator.hidden = true;
+        };
+        const release = () => {
             if (press?.surface.hasPointerCapture(press.id)) press.surface.releasePointerCapture(press.id);
             press = null;
             cancelAnimationFrame(frame);
             clearTimeout(timer);
+        };
+        const reset = () => {
+            release();
+            clearChoice();
+            cursor = null;
             tip.hidden = true;
         };
         const fold = value => {
@@ -424,6 +566,7 @@
             controller.abort();
             reset();
             tip.remove();
+            indicator.remove();
             delete context.directColor;
             overlay.classList.remove('photo-direct-active');
             toggle.setAttribute('aria-pressed', 'false');
@@ -443,12 +586,59 @@
         compact.addEventListener('click', () => fold(!palette.classList.contains('is-compact')), { signal });
         input.addEventListener('input', () => choose(input.value), { signal });
 
+        const onSurface = e => {
+            const el = document.elementFromPoint(e.clientX, e.clientY);
+            return el?.closest(surface) && overlay.contains(el);
+        };
+        const selected = () => cycle?.items[cycle.index];
+        const showCandidate = hit => {
+            const { mark, wrap } = hit;
+            if (!mark) { indicator.hidden = true; return; }
+            const cell = hit.cell != null && mark.querySelector('.shift-photo-table-cell[data-cell-index="' + hit.cell + '"]');
+            const region = hit.region != null && mark.querySelector('.shift-photo-polyline-region[data-region-index="' + hit.region + '"]');
+            const glyphs = mark.dataset.mode === 'text' && textRange(mark);
+            const part = cell || region || glyphs;
+            const rect = part ? part.getBoundingClientRect() : this.getShiftPhotoCompareMarkVisualRect(mark);
+            const bounds = wrap.getBoundingClientRect();
+            const pad = 4 + (glyphs ? textOutlinePadding(mark.dataset) : 0);
+            const left = Math.max(rect.left - pad, bounds.left), top = Math.max(rect.top - pad, bounds.top);
+            const right = Math.min(rect.right + pad, bounds.right), bottom = Math.min(rect.bottom + pad, bounds.bottom);
+            Object.assign(indicator.style, { left: left + 'px', top: top + 'px',
+                width: Math.max(0, right - left) + 'px', height: Math.max(0, bottom - top) + 'px' });
+            indicator.hidden = false;
+        };
         const preview = event => {
             const { clientX: x, clientY: y } = event;
-            const hit = findTarget(this, overlay, ctx, x, y);
-            if (!hit) { tip.hidden = true; return null; }
-            if (tip.textContent !== hit.label) tip.textContent = hit.label;
-            tip.classList.toggle('is-locked', !!hit.locked);
+            cursor = event;
+            // Tolerate a small movement as the mouse button is pressed.
+            if (cycle && (Math.hypot(x - cycle.x, y - cycle.y) > 5 || !onSurface(event))) clearChoice();
+            const hit = selected() || findTarget(this, overlay, ctx, x, y);
+            if (!hit || (hit.mark && (!hit.mark.isConnected || this.isShiftPhotoCompareMarkLocked(hit.mark)))) {
+                clearChoice();
+                tip.hidden = true;
+                return null;
+            }
+            if (cycle && shown !== hit) {
+                shown = hit;
+                showCandidate(hit);
+                const before = readInk(this, hit).current;
+                const sample = document.createElement('i');
+                sample.className = 'photo-direct-sample';
+                sample.style.setProperty('--current-ink', before || 'transparent');
+                sample.textContent = '→';
+                sample.setAttribute('role', 'img');
+                sample.setAttribute('aria-label', (before || '無色') + ' から ' + context.directColor.color + ' へ');
+                const name = hit.mark && this.getShiftPhotoCompareMarkLabel(hit.mark, Number(hit.mark.dataset.markListIndex) || 0)
+                    .split(' ').slice(0, 2).join(' ');
+                const count = document.createElement('span');
+                count.textContent = (cycle.index + 1) + '/' + cycle.items.length;
+                tip.classList.add('has-choice');
+                tip.replaceChildren(sample, (name ? name + ' ・ ' : '') + hit.label, count);
+            } else if (!cycle) {
+                const label = hit.empty ? '無色　Tabで候補を選択' : hit.label;
+                if (tip.textContent !== label) tip.textContent = label;
+            }
+            tip.classList.toggle('is-locked', !!(hit.locked || hit.empty));
             tip.hidden = false;
             const gap = event.pointerType === 'touch' ? 58 : 16;
             const w = tip.offsetWidth, h = tip.offsetHeight;
@@ -460,7 +650,40 @@
             tip.style.top = (below ? y + gap : y - gap - h) + 'px';
             return hit;
         };
+        const apply = event => {
+            const hit = preview(event);
+            const { color } = context.directColor;
+            if (paint(this, hit, color)) {
+                this.rememberShiftPhotoComparePaletteColor(color);
+                choose(color);
+                if (cycle) {
+                    shown = null;
+                    preview(event);
+                }
+            }
+        };
         const consume = e => { e.preventDefault(); e.stopImmediatePropagation(); };
+        window.addEventListener('keydown', e => {
+            if ((e.ctrlKey || e.metaKey) && ['z', 'y'].includes(e.key.toLowerCase())) reset();
+            if (!cursor || e.defaultPrevented || e.isComposing || e.ctrlKey || e.metaKey || e.altKey ||
+                !isEditable(context) || !['Tab', 'Enter'].includes(e.key) || !onSurface(cursor) ||
+                (e.target !== input && e.target.closest?.('textarea, select, input, [contenteditable="true"], dialog'))) return;
+            if (e.key === 'Enter') {
+                if (!cycle || press) return;
+                consume(e);
+                if (!e.repeat) apply(cursor);
+                return;
+            }
+            const options = cycle || choicesAt(this, overlay, ctx, cursor.clientX, cursor.clientY);
+            const n = options.items.length;
+            // Native Tab still moves focus when there is nothing else to select.
+            if (!n || (!cycle && n === 1 && options.index === 0)) { reset(); return; }
+            consume(e);
+            cancelAnimationFrame(frame);
+            cycle = options;
+            cycle.index = cycle.index === -1 ? (e.shiftKey ? n - 1 : 0) : (cycle.index + (e.shiftKey ? -1 : 1) + n) % n;
+            preview(cursor);
+        }, capture);
         const tools = '.shift-photo-compare-markbar, .image-edit-toolbar-tabs, .photo-selection-strip, ' +
             '.image-edit-common-tools :is(.shift-photo-compare-move, .shift-photo-compare-select-range, .shift-photo-compare-clear)';
         // A keyboard activation can switch tools without a pointerdown.
@@ -476,7 +699,7 @@
             }
             consume(e);
             if (e.button !== 0 || !e.isPrimary || press) return;
-            reset();
+            release();
             press = { id: e.pointerId, surface: wrap };
             wrap.setPointerCapture(e.pointerId);
             preview(e);
@@ -485,25 +708,27 @@
             if (!e.isPrimary) return;
             if (!press && !e.target.closest?.(surface)) { reset(); return; }
             e.stopImmediatePropagation();
+            cursor = e;
+            if (cycle && Math.hypot(e.clientX - cycle.x, e.clientY - cycle.y) > 5) clearChoice();
             cancelAnimationFrame(frame);
             frame = requestAnimationFrame(() => preview(e));
         }, capture);
         window.addEventListener('pointerup', e => {
             if (press?.id !== e.pointerId) return;
             consume(e);
-            reset();
-            const hit = preview(e);
-            const { color } = context.directColor;
-            if (paint(this, hit, color)) {
-                this.rememberShiftPhotoComparePaletteColor(color);
-                choose(color);
+            release();
+            apply(e);
+            if (e.pointerType === 'touch') {
+                cursor = null;
+                clearChoice();
+                timer = setTimeout(() => { tip.hidden = true; }, 800);
             }
-            if (e.pointerType === 'touch') timer = setTimeout(() => { tip.hidden = true; }, 800);
         }, capture);
         window.addEventListener('pointercancel', reset, capture);
         document.documentElement.addEventListener('pointerleave', reset, { signal });
         window.addEventListener('blur', reset, { signal });
         window.addEventListener('resize', reset, { signal });
+        window.addEventListener('scroll', reset, capture);
         for (const type of ['click', 'dblclick', 'contextmenu']) {
             window.addEventListener(type, e => {
                 if (!e.target.closest?.(surface) || !overlay.contains(e.target)) return;
