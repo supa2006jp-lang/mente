@@ -66,7 +66,7 @@
         const edit = group(details, 'edit', '編集と削除');
         edit.addEventListener('click', e => { if (e.target.closest('button')) details.hidePopover(); });
         styles.addEventListener('click', e => {
-            if (e.target.closest('.shift-photo-compare-eyedropper, .shift-photo-compare-palette-toggle')) details.hidePopover();
+            if (e.target.closest('.shift-photo-compare-eyedropper')) details.hidePopover();
         });
 
         // Share the original controls, including user presets and their handlers, with the other tabs.
@@ -101,6 +101,7 @@
         use(styles, '.shift-photo-compare-mark-color-action:last-of-type');
         use(colors, '.shift-photo-compare-color:not(.shift-photo-compare-fill-color, .shift-photo-compare-callout-text-color)');
         use(colors, '.shift-photo-compare-mark-color-presets');
+        use(colors, '.shift-photo-compare-palette-toggle');
         const widths = group(ink, 'widths', '線の太さ');
         for (const [value, label, height] of [[50, '細', 2], [100, '中', 4], [180, '太', 7]]) {
             const width = button(widths, null, () => this.setShiftPhotoCompareMarkStroke(value));
@@ -121,7 +122,6 @@
         use(sizes, '.shift-photo-compare-size:has(input[oninput*="MarkStroke"])');
         use(sizes, '.shift-photo-compare-size:has(input[oninput*="MarkSize"])');
         use(styles, '.shift-photo-compare-color-target');
-        use(styles, '.shift-photo-compare-palette-toggle');
         use(styles, '.shift-photo-compare-inner-outline');
         use(transform, '.shift-photo-compare-angle-dial');
         use(transform, '.shift-photo-compare-size:has(input[oninput*="MarkStretch"])');
@@ -159,7 +159,12 @@
         };
         placeSizes();
         wide.addEventListener('change', placeSizes);
-        context.disposeDrawingTools = () => wide.removeEventListener('change', placeSizes);
+        const placePalette = () => this.positionShiftPhotoComparePickerPalette();
+        window.addEventListener('resize', placePalette);
+        context.disposeDrawingTools = () => {
+            window.removeEventListener('resize', placePalette);
+            wide.removeEventListener('change', placeSizes);
+        };
         const symbolReset = bar.querySelector('.shift-photo-compare-symbol-reset');
         const defaultReset = bar.querySelector('.shift-photo-compare-default-reset');
         const symbolLabel = symbolReset.textContent, defaultLabel = defaultReset.textContent;
@@ -190,7 +195,7 @@
         if (!panel) return;
         const color = panel.querySelector('.image-draw-colors input[type="color"]');
         if (color) this.updateShiftPhotoCompareMarkColorPresetSelection(color.value);
-        const stroke = Number(this._shiftPhotoCompareMarkStroke) || 100;
+        const stroke = panel.querySelector('.mixed-stroke') ? null : Number(this._shiftPhotoCompareMarkStroke) || 100;
         panel.querySelectorAll('[data-draw-stroke]').forEach(b => b.setAttribute('aria-pressed', String(Number(b.dataset.drawStroke) === stroke)));
         const mark = this._shiftPhotoComparePendingPolylineMark;
         panel.querySelector('.image-draw-finish').disabled = !mark?.isConnected || mark.dataset.hasPath !== '1';
@@ -269,6 +274,7 @@
         if (sample) { sample.dataset.editorCategories = 'draw text'; bar.append(sample); }
         this.initializeImageDrawingTools(overlay, bar);
         this.initializePhotoSelectionTools(overlay);
+        this.initializePhotoAppearance(overlay);
         this.setImageEditToolbarCategory('draw', { follow: true });
     };
 
@@ -288,6 +294,7 @@
         const bar = overlay.querySelector('.shift-photo-compare-markbar');
         const mode = this._shiftPhotoCompareSelectedMark?.dataset.mode || this._shiftPhotoCompareMarkMode;
         context.arrangeDrawingTools?.(category === 'draw', mode);
+        context.photoAppearance?.layout();
         for (const control of bar.children) {
             control.classList.toggle('image-edit-category-hidden', !String(control.dataset.editorCategories || '').split(' ').includes(category));
         }
@@ -503,6 +510,8 @@
     P.setImageEditReadOnly = function (active) {
         const overlay = document.getElementById('shift-photo-compare-overlay'); if (!overlay) return;
         if (active) {
+            this._shiftPhotoCompareContext?.photoAppearance?.close();
+            this.toggleShiftPhotoComparePickerPalette(false);
             document.getElementById('shift-photo-compare-blank-bg-panel')?.hidePopover();
             document.getElementById('image-draw-details')?.hidePopover();
         }

@@ -9,6 +9,7 @@ const vm = require('node:vm');
 class MaintenanceApp {}
 vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'app-shift-notebook-core.js'), 'utf8'), { MaintenanceApp });
 vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'app-photo-selection.js'), 'utf8'), { MaintenanceApp });
+vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'app-photo-appearance.js'), 'utf8'), { MaintenanceApp });
 const app = new MaintenanceApp();
 const near = (a, b) => assert.ok(Math.abs(a - b) < 0.001, a + ' ≠ ' + b);
 
@@ -110,4 +111,45 @@ test('a corner or side can pass the size slider limits while keeping a serializa
             near(result.size * result.stretchY, angle % 180 ? expectedW : expectedH);
         }
     }
+});
+
+test('appearance edits preserve untouched mixed values and use each tool’s valid stroke range', () => {
+    const states = [
+        {mode:'rect', stroke:2.98, color:'#dc2626'},
+        {mode:'polyline', stroke:4.5, color:'#2563eb'},
+        {mode:'freehand', stroke:0.12, color:'#dc2626'}
+    ];
+    const changes = edits => JSON.parse(JSON.stringify(app.photoAppearanceChanges({ states }, edits)));
+    assert.equal(changes({rotation:360,color:'invalid',stroke:Infinity}).changed, false);
+    assert.equal(changes({rotation:-405}).rotation,-45);
+    assert.deepEqual(changes({color:'#DC2626'}).styles,[{},{color:'#dc2626'},{}]);
+    assert.deepEqual(changes({strokeDelta:10}).styles,[{stroke:3},{stroke:4.6},{stroke:0.22}]);
+    assert.deepEqual(changes({strokeDelta:-10}).styles,[{stroke:2.88},{stroke:4.4},{stroke:0.1}]);
+    assert.deepEqual(changes({stroke:900}).styles,[{stroke:3},{stroke:8},{stroke:8}]);
+    assert.deepEqual([...app.getShiftPhotoCompareStrokeLimits(states.map(s => s.mode))],[35,300]);
+    assert.deepEqual([...app.getShiftPhotoCompareStrokeLimits(['polyline','freehand'])],[10,800]);
+});
+
+test('rotating a group transforms vertices, editable pen sources and symbols around one pixel pivot', () => {
+    const subject = new MaintenanceApp();
+    subject.updateShiftPhotoCompareFreehandMark = (el, points) => { el.dataset.points = JSON.stringify(points); };
+    const mark = () => ({ dataset:{}, style:{ setProperty(key, value) { this[key] = value; } } });
+    const shape = { mark:mark(), layer:{left:100,top:40,width:600,height:260}, x:40,y:50,points:[],angle:345.5 };
+    const pen = { mark:mark(), layer:{left:180,top:50,width:400,height:200}, angle:0,
+        points:[{x:40,y:50},{x:55,y:45}], source:'[{"x":60,"y":30}]' };
+    const model = { states:[shape,pen], bounds:{cx:380,cy:150} };
+    subject.rotatePhotoSelection(model,90);
+    near(parseFloat(shape.mark.style.left),260/6);
+    near(parseFloat(shape.mark.style.top),70/2.6);
+    near(Number(shape.mark.dataset.angle),75.5);
+    assert.equal(pen.mark.style['--mark-rotate'],'0deg');
+    const [a,b] = JSON.parse(pen.mark.dataset.points), [original] = JSON.parse(pen.mark.dataset.freehandSourcePoints);
+    near(a.x,50); near(a.y,30);
+    near(b.x,52.5); near(b.y,60);
+    near(original.x,60); near(original.y,70);
+    // Pointer samples use the same initial model. Returning to zero must restore the original geometry.
+    subject.rotatePhotoSelection(model,0);
+    near(parseFloat(shape.mark.style.left),40); near(parseFloat(shape.mark.style.top),50);
+    assert.deepEqual(JSON.parse(pen.mark.dataset.points),pen.points);
+    assert.equal(pen.mark.dataset.freehandSourcePoints,pen.source);
 });

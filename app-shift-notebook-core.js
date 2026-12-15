@@ -17290,18 +17290,19 @@
         this.setShiftPhotoCompareBlankBackground({ color: gradient.color, gradient: { ...gradient, color: this.getShiftPhotoCompareBlankBaseColor() } });
     }
 
-    setShiftPhotoCompareBlankBackground({ color = this.getShiftPhotoCompareBlankBaseColor(), gradient } = {}) {
+    setShiftPhotoCompareBlankBackground({ color = this.getShiftPhotoCompareBlankBaseColor(), gradient, targetPhoto = null } = {}) {
         if (this._shiftPhotoCompareContext?._imageComparison || this._shiftPhotoCompareContext?._saving) return;
         const context = this._shiftPhotoCompareContext;
         const photos = Array.isArray(context?.photos) ? context.photos : [];
-        const blank = photos.find(photo => photo?.isBlankBase);
+        const applies = photo => photo?.isBlankBase && (!targetPhoto || targetPhoto === photo);
+        const blank = photos.find(applies);
         if (!blank) return;
         const safeColor = /^#[0-9a-fA-F]{6}$/.test(String(color || '')) ? String(color).toLowerCase() : '#ffffff';
         const background = this.normalizeShiftPhotoCompareBlankGradient(gradient === undefined ? blank.blankBaseGradient : gradient);
         const src = this.createShiftPhotoCompareBlankBaseSrc(safeColor, background);
         this.pushShiftPhotoCompareUndo();
         photos.forEach(photo => {
-            if (!photo?.isBlankBase) return;
+            if (!applies(photo)) return;
             photo.src = src;
             photo.blankBaseColor = safeColor;
             photo.blankBaseGradient = { ...background };
@@ -17309,7 +17310,7 @@
         document.querySelectorAll('.shift-photo-compare-image-wrap').forEach(wrap => {
             const index = Number(wrap.dataset.photoIndex);
             const photo = photos.find(item => Number(item.index) === index) || photos[index];
-            if (!photo?.isBlankBase) return;
+            if (!applies(photo)) return;
             const img = wrap.querySelector('img');
             if (img) img.src = src;
         });
@@ -17710,8 +17711,9 @@
                                 <input type="color" value="#dc2626" oninput="app.setShiftPhotoCompareMarkColor(this.value)">
                                 <button type="button" class="shift-photo-compare-eyedropper" onclick="app.pickShiftPhotoCompareScreenColor('choose')" title="画面上から色を取得して反映先を選ぶ"><i class="fa-solid fa-eye-dropper"></i></button>
                             </label>
-                            <button type="button" class="shift-photo-compare-palette-toggle" id="shift-photo-compare-palette-toggle" onclick="app.toggleShiftPhotoComparePickerPalette()" title="スポイトで拾うための色パレットを画像の外側に表示">
-                                <i class="fa-solid fa-palette"></i><span>パレット</span>
+                            <button type="button" class="shift-photo-compare-palette-toggle" id="shift-photo-compare-palette-toggle" onclick="app.toggleShiftPhotoComparePickerPalette()"
+                                title="カラーパレットを開閉" aria-label="カラーパレット" aria-controls="shift-photo-compare-picker-palette" aria-expanded="false">
+                                <i class="fa-solid fa-palette" aria-hidden="true"></i><span>パレット</span>
                             </button>
                             <button type="button" class="shift-photo-compare-animation-auto-order-btn" onclick="app.autoOrderShiftPhotoCompareAnimationMarks()" title="全記号を上から下・左から右の順に自動採番" aria-label="記号を自動採番">
                                 <i class="fa-solid fa-arrow-down-1-9"></i><span>自動順</span>
@@ -17906,8 +17908,8 @@
                     <div class="shift-photo-compare-global-layer" onpointerdown="app.startShiftPhotoCompareGlobalMarkDrag(event, this)" ondragover="app.handleShiftPhotoCompareRecentImageDragOver(event)" ondrop="app.dropShiftPhotoCompareRecentImageStamp(event, this)">
                         ${this.getShiftPhotoCompareInitialGlobalMarks(contextRow, options).map(mark => this.getShiftPhotoCompareMarkHtml(mark)).join('')}
                     </div>
-                    ${this.getShiftPhotoComparePickerPaletteHtml()}
                 </div></div>
+                ${this.getShiftPhotoComparePickerPaletteHtml()}
                 <div class="shift-photo-compare-mini-toolbar" id="shift-photo-compare-mini-toolbar" hidden onpointerdown="app.startShiftPhotoCompareMiniToolbarDrag(event, this)">
                     <button type="button" class="shift-photo-compare-animation-end-save-btn" hidden onpointerdown="event.stopPropagation()" onclick="event.stopPropagation(); app.saveSelectedShiftPhotoCompareAnimationEndpoint()" title="この位置・大きさ・角度を可変動の終点として保存"><i class="fa-solid fa-check"></i><span>終点保存</span></button>
                     <div class="shift-photo-compare-mini-copy-wrap" onpointerdown="event.stopPropagation()">
@@ -18247,6 +18249,8 @@
                 this.handleShiftPhotoCompareEscape(e);
                 return;
             }
+            if (overlay.querySelector('#photo-appearance:popover-open')) return;
+            if (this._shiftPhotoCompareContext?.directColor && !e.ctrlKey && !e.metaKey) return;
             const active = document.activeElement;
             const isTextInput = active && (
                 active.tagName === 'TEXTAREA'
@@ -18319,6 +18323,10 @@
         event?.preventDefault?.();
         event?.stopPropagation?.();
         event?.stopImmediatePropagation?.();
+        if (this._shiftPhotoCompareContext?.directColor) {
+            this._shiftPhotoCompareContext.directColor.stop();
+            return;
+        }
         if (this._shiftPhotoCompareContext?.cancelDrawing) {
             this._shiftPhotoCompareContext.cancelDrawing();
             this.showShiftPhotoCompareActionMessage('操作を取り消しました。');
@@ -18337,6 +18345,10 @@
         if (this._shiftPhotoCompareEyedropperTarget) {
             this.cancelShiftPhotoCompareEyedropper();
             this.showShiftPhotoCompareActionMessage('スポイトをキャンセルしました。');
+            return;
+        }
+        if (document.getElementById('shift-photo-compare-picker-palette')?.hidden === false) {
+            this.toggleShiftPhotoComparePickerPalette(false);
             return;
         }
         if (this._shiftPhotoCompareMarkMode === 'move' && this.getShiftPhotoCompareSelectedMarks().length) {
@@ -21619,9 +21631,11 @@
         const hint = document.getElementById('shift-photo-compare-mode-hint');
         if (!hint) return;
         if (!message) hint.classList.remove('notice');
-        const mode = this._shiftPhotoCompareMarkMode || '';
-        const brushMode = this._shiftPhotoCompareImageBrushMode || '';
+        const direct = this._shiftPhotoCompareContext?.directColor;
+        const mode = direct ? 'directColor' : this._shiftPhotoCompareMarkMode || '';
+        const brushMode = direct ? '' : this._shiftPhotoCompareImageBrushMode || '';
         const labels = {
+            directColor: '強制変換中　・　吹き出しで対象を確認してクリック　・　Escで終了',
             erase: '消したい記号をクリック　・　Ctrl＋Zで元に戻す　・　Vで移動',
             eraseRange: '範囲削除モード中: ドラッグで囲むと範囲内の記号をまとめて削除します。',
             mosaicRange: 'モザイク範囲モード中: ドラッグで囲んだ範囲にモザイクをかけます。',
@@ -21655,6 +21669,7 @@
         const chip = document.getElementById('shift-photo-compare-mode-chip');
         if (chip) {
             const shortLabels = {
+                directColor: '強制変換',
                 erase: '削除',
                 eraseRange: '範囲削除',
                 mosaicRange: 'モザイク',
@@ -22109,7 +22124,7 @@
     updateShiftPhotoCompareMarkColorPresetSelection(color = this.getShiftPhotoCompareCurrentMarkColor()) {
         const safeColor = /^#[0-9a-f]{6}$/i.test(color || '') ? color.toLowerCase() : '#dc2626';
         document.querySelectorAll('.shift-photo-compare-mark-color-preset-item').forEach(item => {
-            const selected = item.dataset.markColorPreset === safeColor;
+            const selected = item.dataset.markColorPreset === safeColor && !item.closest('.mixed-ink');
             item.classList.toggle('selected', selected);
             item.querySelector('.shift-photo-compare-mark-color-preset')?.setAttribute('aria-pressed', String(selected));
         });
@@ -22182,6 +22197,7 @@
     }
 
     pickShiftPhotoCompareScreenColor(target = 'active') {
+        this._shiftPhotoCompareContext?.directColor?.stop();
         this.clearShiftPhotoComparePalettePreview();
         const safeTarget = ['active', 'blank', 'blankEnd', 'fill', 'text', 'border', 'favorite', 'choose'].includes(target) ? target : 'active';
         this._shiftPhotoCompareEyedropperTarget = safeTarget;
@@ -22365,11 +22381,16 @@
         return `
             <div class="shift-photo-compare-picker-palette" id="shift-photo-compare-picker-palette" data-size="${this.getShiftPhotoComparePickerPaletteSize()}" hidden onpointerdown="app.handleShiftPhotoComparePalettePointerDown(event)" onclick="if(event.detail === 0) app.handleShiftPhotoComparePalettePointerDown(event)" onpointerover="app.previewShiftPhotoComparePaletteColor(event)" onpointerleave="app.clearShiftPhotoComparePalettePreview()" onfocusin="app.previewShiftPhotoComparePaletteColor(event)" onfocusout="app.clearShiftPhotoComparePalettePreview()">
                 <div class="shift-photo-compare-picker-palette-head" onpointerdown="app.startShiftPhotoComparePickerPaletteDrag(event)" title="ドラッグでパレットを移動">
-                    <span><i class="fa-solid fa-palette"></i> スポイト用パレット</span>
+                    <span><i class="fa-solid fa-palette"></i> カラーパレット</span>
                     <button type="button" class="shift-photo-compare-picker-close" onclick="app.toggleShiftPhotoComparePickerPalette(false)" title="パレットを閉じる"><i class="fa-solid fa-xmark"></i></button>
                 </div>
-                <div class="shift-photo-compare-picker-size-row" aria-label="パレットサイズ">
+                <div class="shift-photo-compare-picker-size-row" aria-label="パレットサイズと強制変換">
                     ${['small', 'normal', 'large'].map(size => `<button type="button" data-palette-size="${size}" onclick="app.setShiftPhotoComparePickerPaletteSize('${size}')" title="パレットを${size === 'small' ? '小さく' : size === 'large' ? '大きく' : '標準サイズに'}する">${size === 'small' ? '小' : size === 'large' ? '大' : '標準'}</button>`).join('')}
+                    <button type="button" id="shift-photo-compare-force-color" aria-pressed="false" onclick="app.togglePhotoDirectColor()" title="選んだ色を、クリックした文字の中・縁・線などに直接適用"><i class="fa-solid fa-fill-drip" aria-hidden="true"></i> 強制変換</button>
+                </div>
+                <div class="photo-direct-color">
+                    <label>変換色 <input type="color" aria-label="強制変換の色"><output></output></label>
+                    <button type="button" class="photo-direct-compact" aria-expanded="true">たたむ</button>
                 </div>
                 <div class="shift-photo-compare-picker-status">
                     <span><i class="fa-solid fa-eye-dropper"></i> 反映先</span>
@@ -22423,14 +22444,7 @@
             palette.querySelectorAll('[data-palette-size]').forEach(button => {
                 button.classList.toggle('active', button.dataset.paletteSize === safeSize);
             });
-            const wrap = palette.closest('.shift-photo-compare-image-wrap');
-            if (wrap) {
-                const left = parseFloat(palette.style.left || '12') || 12;
-                const top = parseFloat(palette.style.top || '12') || 12;
-                const clamped = this.clampShiftPhotoComparePickerPalettePosition(palette, wrap, left, top);
-                palette.style.left = `${clamped.left}px`;
-                palette.style.top = `${clamped.top}px`;
-            }
+            if (!palette.hidden) this.positionShiftPhotoComparePickerPalette();
         }
     }
 
@@ -22458,6 +22472,7 @@
     }
 
     getShiftPhotoCompareCurrentApplyColor() {
+        if (this._shiftPhotoCompareContext?.directColor) return this._shiftPhotoCompareContext.directColor.color;
         const target = this.getShiftPhotoCompareCurrentColorTarget();
         const input = document.querySelector('.shift-photo-compare-color input[type="color"]');
         if (input && /^#[0-9a-f]{6}$/i.test(input.value || '')) return input.value.toLowerCase();
@@ -22548,17 +22563,21 @@
         const palette = document.getElementById('shift-photo-compare-picker-palette');
         if (!palette) return;
         const shouldShow = force === null ? palette.hidden : !!force;
+        const hadFocus = palette.contains(document.activeElement);
         palette.hidden = !shouldShow;
-        document.getElementById('shift-photo-compare-palette-toggle')?.classList.toggle('active', shouldShow);
+        const toggle = document.getElementById('shift-photo-compare-palette-toggle');
+        toggle?.classList.toggle('active', shouldShow);
+        toggle?.setAttribute('aria-expanded', String(shouldShow));
         if (!shouldShow) {
+            this._shiftPhotoCompareContext?.directColor?.stop();
             this.clearShiftPhotoComparePalettePreview();
             if (this._shiftPhotoCompareEyedropperTarget) this.cancelShiftPhotoCompareEyedropper();
             if (this._shiftPhotoCompareFallbackEyedropper) this.stopShiftPhotoCompareFallbackEyedropper();
+            if (hadFocus) toggle?.focus({ preventScroll: true });
             return;
         }
         this.positionShiftPhotoComparePickerPalette();
         this.updateShiftPhotoComparePaletteEyedropperState();
-        this.showShiftPhotoCompareActionMessage?.('パレットを表示しました。スポイト中に色をクリックできます。');
     }
 
     stopShiftPhotoComparePaletteEyedropper() {
@@ -22588,7 +22607,9 @@
         }
         const hint = palette.querySelector('.shift-photo-compare-picker-hint');
         if (hint) {
-            hint.textContent = this._shiftPhotoCompareEyedropperTarget === 'choose'
+            hint.textContent = this._shiftPhotoCompareContext?.directColor
+                ? '色を選び、変えたい部分をクリック。押したまま位置を調整できます。Escで終了。'
+                : this._shiftPhotoCompareEyedropperTarget === 'choose'
                 ? '色をクリックすると、反映先を選ぶ小メニューが開きます。'
                 : picking ? '色をクリックで取得。右クリック・Esc・終了ボタンで解除できます。' : 'パレットの色をクリックして現在の色に反映できます。';
         }
@@ -22640,20 +22661,37 @@
         return labels[target] || '選択中の色';
     }
 
+    getShiftPhotoComparePaletteArea(panel) {
+        // On a scrolling photo stack the second photo can be completely off screen.
+        const photos = panel.querySelectorAll('.shift-photo-compare-image-wrap');
+        const photo = photos[1] || photos[0];
+        const viewport = panel.querySelector('.shift-photo-compare-viewport');
+        if (!photo || photo.clientWidth < 310 || photo.clientHeight < 300 || viewport?.clientWidth) return panel;
+        return photo;
+    }
+
     positionShiftPhotoComparePickerPalette() {
         const palette = document.getElementById('shift-photo-compare-picker-palette');
-        const wraps = Array.from(document.querySelectorAll('.shift-photo-compare-image-wrap'));
-        const wrap = wraps[1] || wraps[0];
-        if (!palette || !wrap) return;
+        if (!palette || palette.hidden) return;
+        const panel = palette.parentElement;
+        const wrap = this.getShiftPhotoComparePaletteArea(panel);
+        const compact = wrap === panel;
+        const wrapRect = wrap.getBoundingClientRect(), panelRect = panel.getBoundingClientRect();
+        // Keep the palette above selection handles while preserving photo-relative drag positions.
+        palette.style.translate = compact ? '' : `${wrapRect.left - panelRect.left - panel.clientLeft}px ${wrapRect.top - panelRect.top - panel.clientTop}px`;
         palette.dataset.size = this.getShiftPhotoComparePickerPaletteSize();
-        const movedToNewWrap = palette.parentElement !== wrap;
-        if (movedToNewWrap) {
-            wrap.appendChild(palette);
+        const side = compact && getComputedStyle(panel).getPropertyValue('--photo-side-width');
+        const toggle = panel.querySelector('#shift-photo-compare-palette-toggle');
+        const below = compact && !side ? Math.max(8, toggle.getBoundingClientRect().bottom - panelRect.top + 6) : 8;
+        const space = Math.min(wrap.clientHeight - 16, Math.max(300, wrap.clientHeight - below - 8));
+        palette.style.maxHeight = Math.min(680, space) + 'px';
+        const area = !compact ? 'photo' : side ? 'sidebar' : 'panel';
+        if (palette.dataset.area !== area) {
+            palette.dataset.area = area;
             palette.dataset.manualPosition = '';
         }
-        palette.hidden = false;
-        const savedPosition = this.getShiftPhotoComparePickerPalettePosition();
-        if (savedPosition && !palette.dataset.manualPosition) {
+        const savedPosition = !palette.dataset.manualPosition && this.getShiftPhotoComparePickerPalettePosition(area);
+        if (savedPosition) {
             palette.dataset.manualPosition = '1';
             palette.style.left = `${savedPosition.left}px`;
             palette.style.top = `${savedPosition.top}px`;
@@ -22666,12 +22704,16 @@
             palette.style.top = `${clamped.top}px`;
             return;
         }
-        const imageRect = this.getShiftPhotoCompareDisplayImageRect(wrap);
-        const wrapRect = wrap.getBoundingClientRect();
+        const imageRect = !compact && this.getShiftPhotoCompareDisplayImageRect(wrap);
         const paletteWidth = palette.offsetWidth || 280;
         const paletteHeight = palette.offsetHeight || 230;
-        let left = imageRect ? imageRect.right - wrapRect.left + 8 : 12;
-        let top = imageRect ? imageRect.top - wrapRect.top + 8 : 12;
+        let left = imageRect ? imageRect.right - wrapRect.left + 8 : 8;
+        let top = imageRect ? imageRect.top - wrapRect.top + 8 : below;
+        if (compact) {
+            const header = panel.querySelector('.shift-photo-compare-header');
+            left = side ? (header.offsetWidth - paletteWidth) / 2 + header.offsetLeft : toggle.getBoundingClientRect().left - panelRect.left;
+            if (side) top = (panel.clientHeight - paletteHeight) / 2;
+        }
         if (left + paletteWidth > wrap.clientWidth - 8) {
             left = imageRect ? imageRect.left - wrapRect.left - paletteWidth - 8 : wrap.clientWidth - paletteWidth - 12;
         }
@@ -22682,9 +22724,14 @@
         palette.style.top = `${clamped.top}px`;
     }
 
-    getShiftPhotoComparePickerPalettePosition() {
+    getShiftPhotoComparePickerPalettePositionKey(area) {
+        const key = 'shift_photo_compare_picker_palette_position';
+        return area === 'panel' || area === 'sidebar' ? key + '_' + area : key;
+    }
+
+    getShiftPhotoComparePickerPalettePosition(area) {
         try {
-            const parsed = JSON.parse(localStorage.getItem('shift_photo_compare_picker_palette_position') || 'null');
+            const parsed = JSON.parse(localStorage.getItem(this.getShiftPhotoComparePickerPalettePositionKey(area)) || 'null');
             if (!parsed || typeof parsed !== 'object') return null;
             const left = Number(parsed.left);
             const top = Number(parsed.top);
@@ -22694,9 +22741,9 @@
         }
     }
 
-    saveShiftPhotoComparePickerPalettePosition(left, top) {
+    saveShiftPhotoComparePickerPalettePosition(left, top, area) {
         if (!Number.isFinite(left) || !Number.isFinite(top)) return;
-        localStorage.setItem('shift_photo_compare_picker_palette_position', JSON.stringify({ left: Math.round(left), top: Math.round(top) }));
+        localStorage.setItem(this.getShiftPhotoComparePickerPalettePositionKey(area), JSON.stringify({ left: Math.round(left), top: Math.round(top) }));
     }
 
     clampShiftPhotoComparePickerPalettePosition(palette, wrap, left, top) {
@@ -22713,18 +22760,17 @@
     startShiftPhotoComparePickerPaletteDrag(event) {
         if (event?.button !== 0 || event?.target?.closest?.('button')) return;
         const palette = document.getElementById('shift-photo-compare-picker-palette');
-        const wrap = palette?.closest?.('.shift-photo-compare-image-wrap');
-        if (!palette || !wrap) return;
+        if (!palette) return;
+        const wrap = this.getShiftPhotoComparePaletteArea(palette.parentElement);
         event.preventDefault();
         event.stopPropagation();
-        const paletteRect = palette.getBoundingClientRect();
-        const wrapRect = wrap.getBoundingClientRect();
         const startX = event.clientX;
         const startY = event.clientY;
-        const startLeft = paletteRect.left - wrapRect.left;
-        const startTop = paletteRect.top - wrapRect.top;
+        const startLeft = palette.offsetLeft;
+        const startTop = palette.offsetTop;
         palette.classList.add('dragging');
         const move = moveEvent => {
+            if (moveEvent.pointerId !== event.pointerId) return;
             moveEvent.preventDefault();
             const next = this.clampShiftPhotoComparePickerPalettePosition(
                 palette,
@@ -22735,13 +22781,17 @@
             palette.style.left = `${next.left}px`;
             palette.style.top = `${next.top}px`;
             palette.dataset.manualPosition = '1';
-            this.saveShiftPhotoComparePickerPalettePosition(next.left, next.top);
         };
-        const stop = () => {
+        const stop = up => {
+            if (up.pointerId !== event.pointerId) return;
             window.removeEventListener('pointermove', move, true);
             window.removeEventListener('pointerup', stop, true);
             window.removeEventListener('pointercancel', stop, true);
             palette.classList.remove('dragging');
+            if (up.type === 'pointerup' && (up.clientX !== startX || up.clientY !== startY)) {
+                move(up);
+                this.saveShiftPhotoComparePickerPalettePosition(palette.offsetLeft, palette.offsetTop, palette.dataset.area);
+            }
         };
         window.addEventListener('pointermove', move, true);
         window.addEventListener('pointerup', stop, true);
@@ -22807,7 +22857,7 @@
     }
 
     previewShiftPhotoComparePaletteColor(event) {
-        if (event?.pointerType === 'touch') return;
+        if (event?.pointerType === 'touch' || this._shiftPhotoCompareContext?.directColor) return;
         const color = this.getShiftPhotoComparePaletteColorFromEvent(event);
         if (!color) { this.clearShiftPhotoComparePalettePreview(); return; }
         if (this._shiftPhotoCompareContext?._saving || this._shiftPhotoCompareContext?._imageComparison) return;
@@ -22875,11 +22925,16 @@
 
     handleShiftPhotoComparePalettePointerDown(event) {
         this.clearShiftPhotoComparePalettePreview();
+        if (event?.target?.closest?.('select, .photo-direct-color')) return;
         if (event?.target?.closest?.('button') && !event?.target?.closest?.('.shift-photo-compare-picker-swatch')) return;
         event?.preventDefault?.();
         event?.stopPropagation?.();
         const color = this.getShiftPhotoComparePaletteColorFromEvent(event);
         if (!color) return;
+        if (this._shiftPhotoCompareContext?.directColor) {
+            this._shiftPhotoCompareContext.directColor.choose(color, event.pointerType === 'touch');
+            return;
+        }
         if (this._shiftPhotoCompareFallbackEyedropper) {
             this._shiftPhotoCompareFallbackEyedropper.applyColor(event);
             return;
@@ -24836,10 +24891,18 @@
         }
     }
 
+    getShiftPhotoCompareStrokeLimits(modes) {
+        if (!modes) {
+            const marks = this._shiftPhotoCompareMarkMode === 'move' ? this.getShiftPhotoCompareStyleTargetMarks() : [];
+            modes = marks.length ? marks.map(mark => mark.dataset.mode) : [this._shiftPhotoCompareMarkMode];
+        }
+        // A shared width must be valid for every unlocked mark in a mixed selection.
+        return modes.every(mode => this.isShiftPhotoComparePointPathMode(mode)) ? [10, 800] : [35, 300];
+    }
+
     setShiftPhotoCompareMarkStroke(value) {
-        const freehandActive = this.isShiftPhotoComparePointPathMode(this._shiftPhotoCompareMarkMode)
-            || this.getShiftPhotoCompareSelectedMarks().some(mark => this.isShiftPhotoComparePointPathMode(mark.dataset.mode));
-        const stroke = Math.max(freehandActive ? 10 : 35, Math.min(freehandActive ? 800 : 300, parseInt(value, 10) || 100));
+        const [min, max] = this.getShiftPhotoCompareStrokeLimits();
+        const stroke = Math.max(min, Math.min(max, parseInt(value, 10) || 100));
         this._shiftPhotoCompareMarkStroke = stroke;
         this.updateShiftPhotoCompareStrokeControl();
         this.applyShiftPhotoCompareSettingsToSelectedMark({ stroke: stroke / 100 });
@@ -24850,17 +24913,19 @@
     updateShiftPhotoCompareStrokeControl() {
         const input = document.querySelector('.shift-photo-compare-size input[oninput*="MarkStroke"]');
         if (!input) return;
-        const freehandActive = this.isShiftPhotoComparePointPathMode(this._shiftPhotoCompareMarkMode)
-            || this.getShiftPhotoCompareSelectedMarks().some(mark => this.isShiftPhotoComparePointPathMode(mark.dataset.mode));
-        input.min = freehandActive ? '10' : '35';
-        input.max = freehandActive ? '800' : '300';
+        const [min, max] = this.getShiftPhotoCompareStrokeLimits();
+        input.min = min;
+        input.max = max;
         input.value = String(this._shiftPhotoCompareMarkStroke || 100);
         const label = document.getElementById('shift-photo-compare-stroke-value');
-        if (label) label.textContent = input.value;
+        const mixed = !!document.querySelector('.image-draw-ink.mixed-stroke');
+        if (label) {
+            label.classList.toggle('mixed', mixed);
+            label.textContent = mixed ? '混在' : input.value;
+        }
+        input.setAttribute('aria-valuetext', mixed ? '複数の太さ' : input.value + '%');
         this.updateImageDrawingTools?.();
-        input.closest('label')?.setAttribute('title', freehandActive
-            ? '線描画の太さ（10～800）'
-            : '線の太さ（35～300）');
+        input.closest('label')?.setAttribute('title', `線の太さ（${min}～${max}%）`);
     }
 
     beginShiftPhotoCompareStyleEdit(targets, key) {
@@ -26967,7 +27032,7 @@
                 <span class="shift-photo-compare-resize-handle sw" data-corner="sw" title="全体を拡大・縮小"></span>
                 <span class="shift-photo-compare-resize-handle s" data-corner="s" title="縦だけ拡大・縮小 / Shiftで中心基準"></span>
                 <span class="shift-photo-compare-resize-handle se" data-corner="se" title="全体を拡大・縮小"></span>
-                <span class="shift-photo-compare-rotate-handle" title="ドラッグで回転 / 45度ごとに吸着"></span>
+                <span class="shift-photo-compare-rotate-handle"><i class="fa-solid fa-rotate-right" aria-hidden="true"></i></span>
                 <span class="shift-photo-compare-resize-guide" hidden></span>
                 <span class="shift-photo-compare-resize-readout" hidden></span>
             `;
@@ -26989,7 +27054,9 @@
         box.dataset.hasArrow = selected.some(mark => ['arrow', 'dimension'].includes(mark.dataset.mode)) ? '1' : '';
         box.dataset.regionCommentOnly = regionCommentOnly ? '1' : '';
         box.dataset.hasResize = regionCommentOnly ? '' : '1';
-        box.dataset.hasRotate = !regionCommentOnly && selected.some(mark => !['arrow', 'dimension'].includes(mark.dataset.mode || '')) ? '1' : '';
+        box.dataset.hasRotate = !regionCommentOnly && (drawing || selected.some(mark => !['arrow', 'dimension'].includes(mark.dataset.mode || ''))) ? '1' : '';
+        box.querySelector('.shift-photo-compare-rotate-handle').title = drawing
+            ? 'ドラッグで回転　タップで角度を指定　Shiftで45°刻み　Altで吸着なし' : 'ドラッグで回転 / 45度ごとに吸着';
         box.dataset.drawing = drawing ? '1' : '';
         box.dataset.locked = !unlocked.length ? '1' : '';
         box.dataset.singleArrow = targets.length === 1 && ['arrow', 'dimension'].includes(targets[0].dataset.mode) ? '1' : '';
@@ -27523,8 +27590,16 @@
         const shouldExpandPairs = settingKeys.length > 0 && settingKeys.every(key => visualKeys.includes(key));
         const targetMarks = this.getShiftPhotoCompareUnlockedMarks(shouldExpandPairs ? this.expandShiftPhotoCompareMarksWithPairs(marks) : marks);
         if (!targetMarks.length) return;
+        const drawing = this.isPhotoDrawingSelection?.(targetMarks) && settingKeys.length === 1;
+        const rotation = drawing && settingKeys[0] === 'angle' ? this.getPhotoSelectionModel(targetMarks) : null;
+        const reference = targetMarks.includes(this._shiftPhotoCompareSelectedMark) ? this._shiftPhotoCompareSelectedMark : targetMarks[0];
+        const delta = rotation ? (Number(settings.angle) - (Number(reference.dataset.angle) || 0)) % 360 : 0;
+        if (rotation && !delta) return;
+        if (drawing && ['stroke', 'color'].includes(settingKeys[0]) &&
+            targetMarks.every(mark => mark.dataset[settingKeys[0]] === String(settings[settingKeys[0]]))) return;
         this.beginShiftPhotoCompareStyleEdit(targetMarks, settingKeys.join(','));
-        targetMarks.forEach(mark => {
+        if (rotation) this.rotatePhotoSelection(rotation, delta);
+        else targetMarks.forEach(mark => {
             if (!document.contains(mark)) return;
             this.applyShiftPhotoCompareSettingsToMark(mark, settings);
             this.rememberShiftPhotoCompareRecentImageSizePreset(mark);
@@ -32087,6 +32162,7 @@
 
     startShiftPhotoCompareOutlineFallbackEyedropper(applyPickedColor, label = '縁') {
         if (typeof applyPickedColor !== 'function') return;
+        this._shiftPhotoCompareContext?.directColor?.stop();
         this.stopShiftPhotoCompareFallbackEyedropper();
         const overlay = document.querySelector('.shift-photo-compare-overlay');
         if (!overlay) {
@@ -32148,6 +32224,7 @@
 
     startShiftPhotoCompareFallbackEyedropper(mark, regionIndex = -1, transparencyPercent = 0) {
         if (!mark || !document.contains(mark)) return;
+        this._shiftPhotoCompareContext?.directColor?.stop();
         this.stopShiftPhotoCompareFallbackEyedropper();
         const overlay = mark.closest('.shift-photo-compare-overlay') || document.querySelector('.shift-photo-compare-overlay');
         if (!overlay) {
@@ -44889,6 +44966,7 @@
         const context = this._shiftPhotoCompareContext;
         if (context?._saving || context?.annotatedPhotoSaves?.size) return false;
         if (context && !await this.saveShiftPhotoCompare()) return false;
+        context?.directColor?.stop();
         context?.disposeDrawingTools?.();
         this._shiftPhotoCompareBlankBgListeners?.abort();
         this._shiftPhotoCompareBlankBgListeners = null;

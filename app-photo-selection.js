@@ -63,7 +63,7 @@
         box.classList.toggle('grip-above', above && !below);
         box.classList.toggle('grip-inside', !above && !below);
         const x = (left + right) / 2;
-        const mx = clamp(x - (sideBySide ? 15 : 0), area.left + 20, area.right - (sideBySide ? 46 : 20));
+        const mx = clamp(x - (sideBySide ? 18 : 0), area.left + 20, area.right - (sideBySide ? 51 : 20));
         box.style.setProperty('--grip-x', mx - left + 'px');
         const labelX = x + 182 < area.right ? x + 24 : Math.max(area.left + 2, x - 176);
         box.style.setProperty('--readout-x', labelX - left + 'px');
@@ -102,7 +102,7 @@
             const angle = Number(mark.dataset.angle) || 0;
             const rect = this.getShiftPhotoCompareMarkVisualRect(mark);
             states.push({ mark, mode, wrap, layer, rect, points, x, y, size, angle, stretch, stretchY,
-                stroke: Number(mark.dataset.stroke) || 1,
+                stroke: Number(mark.dataset.stroke) || 1, color: (mark.dataset.color || '#dc2626').toLowerCase(),
                 source: mark.dataset.freehandSourcePoints, fills: mark.dataset.polylineRegionFills });
         }
         if (!states.length) return null;
@@ -389,42 +389,87 @@
         });
     };
 
-    P.startPhotoDrawingRotation = function (event, marks) {
-        const model = this.getPhotoSelectionModel(marks);
-        if (!model) return;
-        const { cx, cy } = model.bounds;
-        const direction = e => Math.atan2(e.clientY - cy, e.clientX - cx) * 180 / Math.PI;
-        const start = direction(event), initial = model.states[0].angle;
-        const normalize = degrees => (degrees % 360 + 360) % 360;
-        this.trackPhotoSelectionEdit(event, model, 'rotate', e => {
-            let angle = initial + direction(e) - start;
-            const snap = Math.round(angle / 45) * 45;
-            if (e.shiftKey || (!e.altKey && Math.abs(snap - angle) <= 5)) angle = snap;
-            const degrees = Math.round(angle - initial), radians = degrees * Math.PI / 180;
-            const cos = Math.cos(radians), sin = Math.sin(radians);
-            for (const state of model.states) {
-                const { mark, layer, points, source } = state;
-                const turn = point => {
-                    const x = layer.left + point.x * layer.width / 100 - cx;
-                    const y = layer.top + point.y * layer.height / 100 - cy;
-                    return {
-                        x: (cx + x * cos - y * sin - layer.left) * 100 / layer.width,
-                        y: (cy + x * sin + y * cos - layer.top) * 100 / layer.height
-                    };
+    // Numeric input, quarter turns and the drag handle all use the same pixel pivot.
+    // Points are stored in layer percentages. Rotate them once in screen space, never in CSS as well.
+    const rotationGeometry = ({ mark, layer }) => [
+        mark, layer.left, layer.top, layer.width, layer.height, mark.style.left, mark.style.top,
+        mark.dataset.angle, mark.dataset.points, mark.dataset.size, mark.dataset.stretch, mark.dataset.stretchY
+    ];
+
+    P.getPhotoRotationPivot = function (model) {
+        if (model.pivot) return model.pivot;
+        const { states, bounds } = model;
+        if (states.length > 1) {
+            // An asymmetric group's enclosing rectangle changes as it turns. Keep the original
+            // center only while the same marks and layers still match the previous rotation.
+            const prior = this._shiftPhotoCompareContext?.rotationGroup;
+            if (prior?.geometry.length === states.length && states.every((state, i) =>
+                rotationGeometry(state).every((value, j) => value === prior.geometry[i][j]))) return prior.pivot;
+            return bounds;
+        }
+        const { points, layer, angle } = states[0];
+        if (!points.length || angle % 90 === 0) return bounds;
+        // A pen path stores its turned vertices, unlike a symbol with a CSS rotation.
+        // Find its center in its own axes so returning to 0° also restores its position.
+        const radians = angle * Math.PI / 180, cos = Math.cos(radians), sin = Math.sin(radians);
+        let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+        for (const p of points) {
+            const x = p.x * layer.width / 100, y = p.y * layer.height / 100;
+            const u = x * cos + y * sin, v = y * cos - x * sin;
+            left = Math.min(left, u); right = Math.max(right, u);
+            top = Math.min(top, v); bottom = Math.max(bottom, v);
+        }
+        const u = (left + right) / 2, v = (top + bottom) / 2;
+        return { cx: layer.left + u * cos - v * sin, cy: layer.top + u * sin + v * cos };
+    };
+
+    P.rotatePhotoSelection = function (model, degrees) {
+        model.pivot ||= this.getPhotoRotationPivot(model);
+        const { cx, cy } = model.pivot;
+        const radians = degrees * Math.PI / 180, cos = Math.cos(radians), sin = Math.sin(radians);
+        for (const state of model.states) {
+            const { mark, layer, points, source } = state;
+            const turn = point => {
+                const x = layer.left + point.x * layer.width / 100 - cx;
+                const y = layer.top + point.y * layer.height / 100 - cy;
+                return {
+                    x: (cx + x * cos - y * sin - layer.left) * 100 / layer.width,
+                    y: (cy + x * sin + y * cos - layer.top) * 100 / layer.height
                 };
-                mark.dataset.angle = String(normalize(state.angle + degrees));
-                if (points.length) {
-                    this.updateShiftPhotoCompareFreehandMark(mark, points.map(turn));
-                    if (source) mark.dataset.freehandSourcePoints = JSON.stringify(this.parseShiftPhotoCompareFreehandPoints(source).map(turn));
-                } else {
+            };
+            mark.dataset.angle = String(((state.angle + degrees) % 360 + 360) % 360);
+            if (points.length) {
+                mark.style.setProperty('--mark-rotate', '0deg');
+                this.updateShiftPhotoCompareFreehandMark(mark, points.map(turn));
+                if (source) mark.dataset.freehandSourcePoints = JSON.stringify(this.parseShiftPhotoCompareFreehandPoints(source).map(turn));
+            } else {
+                if (model.states.length > 1) {
                     const point = turn(state);
                     mark.style.left = point.x + '%';
                     mark.style.top = point.y + '%';
-                    mark.style.setProperty('--mark-rotate', mark.dataset.angle + 'deg');
                 }
+                mark.style.setProperty('--mark-rotate', mark.dataset.angle + 'deg');
             }
-            return degrees % 360 === 0 ? '' : Math.round(normalize(initial + degrees)) + '°';
-        });
+        }
+        if (this._shiftPhotoCompareContext && model.states.length > 1 && !model.preview) {
+            this._shiftPhotoCompareContext.rotationGroup = { pivot: model.pivot, geometry: model.states.map(rotationGeometry) };
+        }
+    };
+
+    P.startPhotoDrawingRotation = function (event, marks) {
+        const model = this.getPhotoSelectionModel(marks);
+        if (!model) return;
+        const { cx, cy } = this.getPhotoRotationPivot(model);
+        const direction = e => Math.atan2(e.clientY - cy, e.clientX - cx) * 180 / Math.PI;
+        const start = direction(event), initial = model.states[0].angle;
+        this.trackPhotoSelectionEdit(event, model, 'rotate', e => {
+            const angle = initial + direction(e) - start;
+            const snap = Math.round(angle / 45) * 45;
+            const snapped = e.shiftKey || (!e.altKey && Math.abs(snap - angle) <= 5);
+            const degrees = snapped ? snap - initial : Math.round(angle - initial);
+            this.rotatePhotoSelection(model, degrees);
+            return degrees % 360 === 0 ? '' : Math.round(Number(model.states[0].mark.dataset.angle)) % 360 + '°';
+        }, () => this._shiftPhotoCompareContext.photoAppearance?.openAngle());
     };
 
     P.editPhotoSelectionByStep = function (action, x, y, repeat = false) {
@@ -459,6 +504,13 @@
             document.querySelector('dialog[open], :popover-open, .shift-photo-compare-image-context-menu')) return false;
         const directions = { ArrowLeft: [-1,0], ArrowRight: [1,0], ArrowUp: [0,-1], ArrowDown: [0,1] };
         const dir = directions[event.key];
+        if ([',','.','<','>','[',']'].includes(event.key) && context.toolbarCategory === 'draw' &&
+            this.isPhotoDrawingSelection(this.getShiftPhotoCompareSelectedMarks())) {
+            event.preventDefault();
+            if (event.key === '[' || event.key === ']') this.editPhotoAppearance({ strokeDelta: event.key === '[' ? -10 : 10 }, event.repeat);
+            else this.editPhotoAppearance({ rotation: ([',','<'].includes(event.key) ? -1 : 1) * (event.shiftKey ? 15 : 1) }, event.repeat);
+            return true;
+        }
         const scale = ['+', '='].includes(event.key) ? 1.1 : event.key === '-' ? 1 / 1.1 : 0;
         if ((!dir && !scale) || !this.isPhotoDrawingSelection(this.getShiftPhotoCompareSelectedMarks())) return false;
         event.preventDefault();
@@ -641,23 +693,8 @@
             };
         };
         pop.addEventListener('beforetoggle', e => { if (e.newState === 'open') adjust(); });
-        // Keep the drawing visible when nudging it, especially on a portrait screen.
         pop.addEventListener('toggle', e => {
-            if (e.newState !== 'open') return;
-            const box = overlay.querySelector('.shift-photo-compare-selection-bounds')?.getBoundingClientRect();
-            if (!box) return;
-            const trigger = dimensions.getBoundingClientRect();
-            const height = pop.offsetHeight, width = pop.offsetWidth;
-            const maxX = innerWidth - width - 12, maxY = innerHeight - height - 12;
-            let left = clamp(trigger.left - 32, 12, maxX), top = clamp(trigger.bottom + 9, 12, maxY);
-            if (box.left < left + width + 10 && box.right > left - 10 && box.top < top + height + 10 && box.bottom > top - 10) {
-                if (box.right + 12 < maxX) left = box.right + 12;
-                else if (box.left - width > 24) left = box.left - width - 12;
-                else top = box.bottom + 16 <= maxY || innerHeight - box.bottom > box.top
-                    ? Math.min(maxY, box.bottom + 36) : Math.max(12, box.top - height - 48);
-            }
-            pop.style.left = left + 'px';
-            pop.style.top = top + 'px';
+            if (e.newState === 'open') this.positionPhotoSelectionPopup(overlay, pop, dimensions);
         });
         pop.addEventListener('keydown', e => {
             if (e.key !== 'Enter' || ![width, height].includes(e.target)) return;
@@ -685,13 +722,14 @@
             this.updateShiftPhotoCompareSelectionBounds();
         };
         const hideExtras = () => {
+            if (context.photoAppearance?.close()) return true;
             if (pop.matches(':popover-open')) { pop.hidePopover(); return true; }
             if (overlay.classList.contains('photo-selection-expanded')) { expand(false); return true; }
             return false;
         };
         context.hideSelectionExtras = hideExtras;
         overlay.addEventListener('pointerdown', e => {
-            if (!e.target.closest('.photo-selection-strip, .shift-photo-compare-mini-toolbar')) hideExtras();
+            if (!e.target.closest('.photo-selection-strip, .shift-photo-compare-mini-toolbar, .photo-appearance, .photo-appearance-tools')) hideExtras();
         }, true);
         const name = strip.querySelector('.photo-selection-name'), hint = strip.querySelector('.photo-selection-help');
         const dimensions = strip.querySelector('.photo-selection-value');
@@ -700,6 +738,12 @@
         let primary = null;
         context.renderPhotoSelection = (selected, bounds) => {
             const active = !!bounds && this.isPhotoDrawingSelection(selected) && this._shiftPhotoCompareMarkMode === 'move';
+            if (context.rotationGroup && (!active || context.rotationGroup.geometry.some(([mark]) => !selected.includes(mark)))) {
+                delete context.rotationGroup;
+            }
+            if (!overlay.dataset.manipulating || ['rotate','endpoint'].includes(overlay.dataset.manipulating)) {
+                context.photoAppearance?.sync(active ? selected : []);
+            }
             if (!active) {
                 if (!strip.hidden) {
                     hideExtras();
