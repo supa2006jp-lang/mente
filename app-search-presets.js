@@ -303,9 +303,15 @@
         const sidebar = document.getElementById('sidebar'), toggle = document.getElementById('sidebar-toggle');
         if (!sidebar || !toggle || sidebar.dataset.compactNavigation) return;
         sidebar.dataset.compactNavigation = '1';
-        const media = window.matchMedia('(max-width: 720px)');
+        const media = window.matchMedia('(max-width: 940px)');
         const backdrop = document.createElement('button'); backdrop.type = 'button'; backdrop.className = 'mobile-sidebar-backdrop'; backdrop.hidden = true; backdrop.setAttribute('aria-label', 'メニューを閉じる'); document.body.append(backdrop);
-        const setOpen = open => { sidebar.classList.toggle('mobile-open', open); backdrop.hidden = !open; toggle.setAttribute('aria-expanded', String(open)); };
+        const setOpen = open => {
+            sidebar.classList.toggle('mobile-open', open);
+            backdrop.hidden = !open;
+            if (media.matches) toggle.setAttribute('aria-expanded', String(open));
+            else toggle.removeAttribute('aria-expanded');
+        };
+        setOpen(false);
         toggle.addEventListener('click', event => { if (media.matches) { event.stopImmediatePropagation(); setOpen(!sidebar.classList.contains('mobile-open')); } }, true);
         sidebar.addEventListener('click', event => { if (media.matches && event.target.closest('.nav-btn')) setOpen(false); });
         document.addEventListener('keydown', event => { if (event.key === 'Escape') setOpen(false); });

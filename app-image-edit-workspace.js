@@ -10,6 +10,207 @@
         ['output', '出力', 'fa-file-export', '画像出力・アニメ・読み上げ・保存した版']
     ];
 
+    const drawingTools = [
+        ['freehand', 'ペン', 'P', 'ドラッグして手描き'],
+        ['polyline', '直線', 'L', '点をつないで直線や折れ線を描く。確定はEnter'],
+        ['arrow', '矢印', 'A', 'ドラッグで向きと長さを指定。Shiftで45度刻み'],
+        ['circle', '丸', 'C', 'ドラッグで楕円、Shiftで正円'],
+        ['rect', '四角', 'R', 'ドラッグで長方形、Shiftで正方形'],
+        ['triangle', '三角', '', '三角を置く'],
+        ['xmark', 'バツ', 'X', 'バツ印を置く'],
+        ['dimension', '寸法', 'D', '測りたい区間をドラッグして寸法線を引く']
+    ];
+    const drawingShortcuts = new Map([
+        ...drawingTools.filter(([, , key]) => key).map(([mode, , key]) => [key, mode]),
+        ['V', 'move'], ['E', 'erase']
+    ]);
+
+    P.initializeImageDrawingTools = function (overlay, bar) {
+        const panel = node('div', null, bar);
+        panel.className = 'image-draw-panel';
+        panel.addEventListener('click', e => {
+            if (e.target.closest('button')) this._shiftPhotoCompareStyleEditingActive = null;
+        }, true);
+        panel.addEventListener('change', () => { this._shiftPhotoCompareStyleEditingActive = null; });
+        panel.dataset.editorCategories = 'draw';
+        bar.prepend(panel);
+        const group = (parent, className, label) => {
+            const row = node('div', null, parent);
+            row.className = 'image-draw-' + className;
+            row.setAttribute('role', 'group');
+            row.setAttribute('aria-label', label);
+            return row;
+        };
+        const tools = group(panel, 'tools', '線と図形');
+        for (const [mode, label, key, hint] of drawingTools) {
+            const control = bar.querySelector('[data-mark-mode="' + mode + '"]');
+            control.title = key ? hint + '（' + key + '）' : hint;
+            if (key) control.setAttribute('aria-keyshortcuts', key);
+            control.querySelector('i')?.setAttribute('aria-hidden', 'true');
+            node('span', label, control);
+            tools.append(control);
+        }
+        const actions = group(panel, 'actions', '描画の操作');
+        const ink = group(panel, 'ink', '線の色と太さ');
+        const details = group(panel, 'details', '描画の詳細設定');
+        details.id = 'image-draw-details';
+        details.setAttribute('popover', 'auto');
+        const title = node('div', null, details);
+        title.className = 'image-draw-details-title';
+        node('strong', '描画の詳細設定', title);
+        button(title, '閉じる', () => details.hidePopover());
+        const sizes = group(details, 'sizes', '太さと大きさ');
+        const styles = group(details, 'styles', '線と色');
+        const transform = group(details, 'transform', '角度と倍率');
+        const presets = group(details, 'presets', '記号の設定');
+        const edit = group(details, 'edit', '編集と削除');
+        edit.addEventListener('click', e => { if (e.target.closest('button')) details.hidePopover(); });
+        styles.addEventListener('click', e => {
+            if (e.target.closest('.shift-photo-compare-eyedropper, .shift-photo-compare-palette-toggle')) details.hidePopover();
+        });
+
+        // Share the original controls, including user presets and their handlers, with the other tabs.
+        const shared = [];
+        const use = (parent, selector) => {
+            const control = bar.querySelector(selector);
+            if (!control) return;
+            const placeholder = document.createComment('shared control');
+            control.before(placeholder);
+            shared.push({ parent, control, placeholder });
+        };
+        use(actions, '.shift-photo-compare-one-shot-toggle');
+        use(actions, '.shift-photo-compare-global-target');
+        use(actions, '.shift-photo-compare-snap-toggle');
+        actions.append(bar.querySelector('.shift-photo-compare-polyline-snap-toggle'));
+        const finish = button(actions, '確定', () => this.finishShiftPhotoComparePolyline());
+        finish.className = 'image-draw-finish';
+        finish.title = '直線を確定して次の線を描く（Enter）';
+        finish.setAttribute('aria-keyshortcuts', 'Enter');
+        finish.disabled = true;
+        const more = button(actions, null, null);
+        more.className = 'image-draw-more';
+        more.innerHTML = '<i class="fa-solid fa-sliders" aria-hidden="true"></i>詳細';
+        more.title = '描画の詳細設定・プリセット・範囲削除';
+        more.popoverTargetElement = details;
+        more.setAttribute('aria-controls', details.id);
+        more.setAttribute('aria-expanded', 'false');
+        details.addEventListener('beforetoggle', e => more.setAttribute('aria-expanded', String(e.newState === 'open')));
+        const colors = group(ink, 'colors', '線の色');
+        use(styles, '.shift-photo-compare-color .shift-photo-compare-eyedropper');
+        use(styles, '.shift-photo-compare-mark-color-action:first-of-type');
+        use(styles, '.shift-photo-compare-mark-color-action:last-of-type');
+        use(colors, '.shift-photo-compare-color:not(.shift-photo-compare-fill-color, .shift-photo-compare-callout-text-color)');
+        use(colors, '.shift-photo-compare-mark-color-presets');
+        const widths = group(ink, 'widths', '線の太さ');
+        for (const [value, label, height] of [[50, '細', 2], [100, '中', 4], [180, '太', 7]]) {
+            const width = button(widths, null, () => this.setShiftPhotoCompareMarkStroke(value));
+            width.dataset.drawStroke = String(value);
+            width.title = '線の太さ ' + value + '%';
+            width.setAttribute('aria-label', label + '（' + value + '%）');
+            width.style.setProperty('--draw-stroke', height + 'px');
+            node('span', label, width);
+        }
+        const extra = group(actions, 'extra', '線の設定');
+        use(extra, '.shift-photo-compare-outline');
+        const dashed = bar.querySelector('.shift-photo-compare-dashed');
+        node('span', '点線', dashed);
+        extra.append(dashed);
+        const dimension = group(ink, 'dimension', '寸法の値');
+        use(dimension, '.shift-photo-compare-text');
+        use(styles, '.shift-photo-compare-font');
+        use(sizes, '.shift-photo-compare-size:has(input[oninput*="MarkStroke"])');
+        use(sizes, '.shift-photo-compare-size:has(input[oninput*="MarkSize"])');
+        use(styles, '.shift-photo-compare-color-target');
+        use(styles, '.shift-photo-compare-palette-toggle');
+        use(styles, '.shift-photo-compare-inner-outline');
+        use(transform, '.shift-photo-compare-angle-dial');
+        use(transform, '.shift-photo-compare-size:has(input[oninput*="MarkStretch"])');
+        use(transform, '.shift-photo-compare-size:has(input[oninput*="MarkStretchY"])');
+        use(transform, '.shift-photo-compare-stretch-reset');
+        use(presets, '.shift-photo-compare-symbol-preset');
+        use(presets, '.shift-photo-compare-symbol-reset');
+        use(presets, '.shift-photo-compare-default-reset');
+        use(presets, '.shift-photo-compare-sample-inline');
+        for (const [name, label] of [['cancel-placement', '解除'], ['copy', '複製'], ['range-delete', '範囲削除'], ['clear-all', '全消去']]) {
+            const control = bar.querySelector('.shift-photo-compare-' + name);
+            if (name === 'clear-all') control.textContent = '';
+            node('span', label, control).className = 'image-draw-edit-label';
+            use(edit, '.shift-photo-compare-' + name);
+        }
+        const shortcuts = node('p', 'P ペン　L 直線　A 矢印　C 丸　R 四角　X バツ　D 寸法　V 移動　E 消しゴム', details);
+        shortcuts.className = 'image-draw-shortcuts';
+        node('p', '丸・四角・矢印はクリックで配置、Alt＋ドラッグで大きさを変えずに移動。Escで描画を取り消します。', details);
+
+        const chip = bar.querySelector('.shift-photo-compare-mode-chip');
+        overlay.querySelector('.image-edit-common-tools').append(chip);
+        const global = bar.querySelector('.shift-photo-compare-global-target');
+        global.textContent = '写真ごと';
+        global.setAttribute('aria-pressed', 'false');
+        global.title = '写真ごとに描く／写真をまたいで全体に描く';
+        const slider = bar.querySelector('input[oninput*="MarkStroke"]');
+        bar.querySelector('.shift-photo-compare-color input').setAttribute('aria-label', '記号の色');
+        slider.setAttribute('aria-label', '線の太さ');
+        slider.closest('label').querySelector('span').textContent = '線幅';
+        const context = this._shiftPhotoCompareContext;
+        const wide = window.matchMedia('(min-width: 1101px)');
+        const placeSizes = () => {
+            if (wide.matches) ink.append(sizes);
+            else title.after(sizes);
+        };
+        placeSizes();
+        wide.addEventListener('change', placeSizes);
+        context.disposeDrawingTools = () => wide.removeEventListener('change', placeSizes);
+        const symbolReset = bar.querySelector('.shift-photo-compare-symbol-reset');
+        const defaultReset = bar.querySelector('.shift-photo-compare-default-reset');
+        const symbolLabel = symbolReset.textContent, defaultLabel = defaultReset.textContent;
+        let arranged = false;
+        context.arrangeDrawingTools = (active, mode) => {
+            if (active !== arranged) {
+                if (!active) details.hidePopover();
+                symbolReset.textContent = active ? 'この記号をリセット' : symbolLabel;
+                defaultReset.textContent = active ? '設定を標準に戻す' : defaultLabel;
+                for (const { parent, control, placeholder } of shared) {
+                    if (active) {
+                        control.classList.remove('image-edit-category-hidden');
+                        parent.append(control);
+                    } else placeholder.after(control);
+                }
+                arranged = active;
+                bar.scrollTop = 0;
+            }
+            dimension.hidden = mode !== 'dimension';
+            details.querySelector('.shift-photo-compare-font')?.classList.toggle('image-edit-category-hidden', dimension.hidden);
+            panel.classList.toggle('is-dimension', !dimension.hidden);
+        };
+        this.updateImageDrawingTools();
+    };
+
+    P.updateImageDrawingTools = function () {
+        const panel = document.querySelector('.image-draw-panel');
+        if (!panel) return;
+        const color = panel.querySelector('.image-draw-colors input[type="color"]');
+        if (color) this.updateShiftPhotoCompareMarkColorPresetSelection(color.value);
+        const stroke = Number(this._shiftPhotoCompareMarkStroke) || 100;
+        panel.querySelectorAll('[data-draw-stroke]').forEach(b => b.setAttribute('aria-pressed', String(Number(b.dataset.drawStroke) === stroke)));
+        const mark = this._shiftPhotoComparePendingPolylineMark;
+        panel.querySelector('.image-draw-finish').disabled = !mark?.isConnected || mark.dataset.hasPath !== '1';
+        for (const control of panel.querySelectorAll('.shift-photo-compare-outline, .shift-photo-compare-inner-outline, .shift-photo-compare-dashed')) {
+            control.setAttribute('aria-pressed', String(control.classList.contains('active')));
+        }
+    };
+
+    P.handleImageDrawingShortcut = function (event) {
+        const context = this._shiftPhotoCompareContext;
+        if (!context || context.toolbarCategory !== 'draw' || context.cancelDrawing || context._saving || context._imageComparison
+            || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey || event.repeat || event.defaultPrevented
+            || this._shiftPhotoCompareEyedropperTarget || document.querySelector('dialog[open], :popover-open, .shift-photo-compare-image-context-menu')) return false;
+        const mode = drawingShortcuts.get(event.key?.toUpperCase());
+        if (!mode || !event.target.closest?.('#shift-photo-compare-overlay') || event.target.closest('input, select, textarea, [contenteditable]')) return false;
+        event.preventDefault();
+        if (this._shiftPhotoCompareMarkMode !== mode) this.setShiftPhotoCompareMarkMode(mode);
+        return true;
+    };
+
     P.getImageEditToolbarCategoryForMode = function (mode) {
         if (['text', 'boxedText', 'callout', 'number', 'table'].includes(mode)) return 'text';
         if (['image', 'video', 'mosaic', 'mosaicRange'].includes(mode)) return 'image';
@@ -24,8 +225,14 @@
         if (!bar || actions.querySelector('.image-edit-toolbar-tabs')) return;
         overlay.classList.add('image-edit-categorized');
         const common = node('div', null, actions); common.className = 'image-edit-common-tools'; common.setAttribute('aria-label', '共通操作');
-        for (const selector of ['.shift-photo-compare-move', '.shift-photo-compare-select-range', '.shift-photo-compare-undo', '.shift-photo-compare-redo']) {
-            const control = bar.querySelector(selector); if (control) common.append(control);
+        for (const [name, label, key] of [['move', '移動', 'V'], ['select-range', '範囲選択'], ['clear', '消しゴム', 'E'], ['undo', '元に戻す', 'Control+Z'], ['redo', 'やり直す', 'Control+Y']]) {
+            const control = bar.querySelector('.shift-photo-compare-' + name);
+            if (!control) continue;
+            control.setAttribute('aria-label', label);
+            if (key) control.setAttribute('aria-keyshortcuts', key);
+            if (key?.length === 1) control.title += '（' + key + '）';
+            node('span', label, control);
+            common.append(control);
         }
         const tabs = node('div', null, actions); tabs.className = 'image-edit-toolbar-tabs'; tabs.setAttribute('role', 'tablist'); tabs.setAttribute('aria-label', '画像編集のカテゴリ');
         for (const [key, label, icon, title] of toolbarCategories) {
@@ -60,6 +267,8 @@
         }
         const sample = overlay.querySelector('.shift-photo-compare-sample-inline');
         if (sample) { sample.dataset.editorCategories = 'draw text'; bar.append(sample); }
+        this.initializeImageDrawingTools(overlay, bar);
+        this.initializePhotoSelectionTools(overlay);
         this.setImageEditToolbarCategory('draw', { follow: true });
     };
 
@@ -78,10 +287,11 @@
         overlay.dataset.editorCategory = category;
         const bar = overlay.querySelector('.shift-photo-compare-markbar');
         const mode = this._shiftPhotoCompareSelectedMark?.dataset.mode || this._shiftPhotoCompareMarkMode;
+        context.arrangeDrawingTools?.(category === 'draw', mode);
         for (const control of bar.children) {
-            const dimensionText = category === 'draw' && mode === 'dimension' && control.matches('.shift-photo-compare-text, .shift-photo-compare-font');
-            control.classList.toggle('image-edit-category-hidden', !dimensionText && !String(control.dataset.editorCategories || '').split(' ').includes(category));
+            control.classList.toggle('image-edit-category-hidden', !String(control.dataset.editorCategories || '').split(' ').includes(category));
         }
+        this.updateImageDrawingTools();
         bar.setAttribute('aria-labelledby', `image-edit-tab-${category}`);
         overlay.querySelectorAll('[data-editor-category]').forEach(tab => {
             if (tab === overlay) return;
@@ -248,8 +458,11 @@
                 if (saved.isBlankBase && img.src !== saved.src) img.src = saved.src;
                 wrap.querySelector('.shift-photo-compare-mark-layer').innerHTML = marks.map(mark => this.getShiftPhotoCompareMarkHtml(mark)).join('');
                 const metadata = preview ? { ...photo } : photo;
-                metadata.caption = saved.caption || '';
-                this.updateShiftPhotoComparePhotoPairMeta(metadata);
+                // A drawing-only undo must keep the current labels and photo viewport.
+                if ((metadata.caption || '') !== (saved.caption || '')) {
+                    metadata.caption = saved.caption || '';
+                    this.updateShiftPhotoComparePhotoPairMeta(metadata);
+                }
                 display[index] = metadata;
                 if (!preview) {
                     photo.marks = marks;
@@ -289,13 +502,17 @@
 
     P.setImageEditReadOnly = function (active) {
         const overlay = document.getElementById('shift-photo-compare-overlay'); if (!overlay) return;
-        if (active) document.getElementById('shift-photo-compare-blank-bg-panel')?.hidePopover();
-        for (const element of overlay.querySelectorAll('.shift-photo-compare-markbar, .image-edit-common-tools, .image-edit-toolbar-tabs, .shift-photo-compare-grid, .shift-photo-compare-mini-toolbar')) element.inert = active;
+        if (active) {
+            document.getElementById('shift-photo-compare-blank-bg-panel')?.hidePopover();
+            document.getElementById('image-draw-details')?.hidePopover();
+        }
+        for (const element of overlay.querySelectorAll('.shift-photo-compare-markbar, .image-edit-common-tools, .image-edit-toolbar-tabs, .shift-photo-compare-grid, .shift-photo-compare-mini-toolbar, .photo-selection-strip, .shift-photo-compare-mark-list')) element.inert = active;
         overlay.classList.toggle('image-edit-readonly', active);
     };
 
     P.toggleImageEditComparison = function () {
         const context = this._shiftPhotoCompareContext; if (!context || context._saving) return;
+        context.cancelDrawing?.();
         const compare = document.getElementById('image-edit-compare');
         if (context._imageComparison) {
             const current = context._imageComparison; context._imageComparison = null;
@@ -311,6 +528,7 @@
     P.redoShiftPhotoCompareMarkChange = function () {
         const context = this._shiftPhotoCompareContext;
         if (!context || context._saving || context._imageComparison) return;
+        if (context.cancelDrawing) return context.cancelDrawing();
         const snapshot = this._shiftPhotoCompareRedoStack?.pop(); if (!snapshot) return;
         this._shiftPhotoCompareUndoStack.push(this.getShiftPhotoCompareSnapshot());
         this.restoreShiftPhotoCompareSnapshot(snapshot); this.showShiftPhotoCompareActionMessage('やり直しました。');

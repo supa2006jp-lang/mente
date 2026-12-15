@@ -500,18 +500,6 @@ button.po-gap { cursor: pointer; }
 }
 
 /* A single delivery summary per day, independent of the maintenance overflow. */
-.calendar-grid-container:has(.calendar-delivery) :is(.calendar-weekdays, .calendar-days) {
-    min-width: 58.625rem;
-    grid-template-columns: repeat(7, minmax(0, 1fr)) !important;
-}
-.compact-calendar-grid:has(.calendar-delivery) {
-    overflow: auto;
-    min-height: min(280px, 65vh);
-    scroll-padding-top: 3rem;
-}
-.compact-calendar-grid:has(.calendar-delivery) .calendar-days { flex: 1 0 auto; grid-auto-rows: auto; }
-.compact-calendar-grid:has(.calendar-delivery) .calendar-weekdays { position: sticky; top: 0; z-index: 2; }
-.calendar-grid-container:has(.calendar-delivery) .event-badge { overflow-wrap: anywhere; }
 .calendar-delivery, .calendar-delivery-key, .calendar-delivery-item {
     --delivery-ink: #115e59;
     --delivery-accent: #0f766e;
@@ -574,6 +562,12 @@ button.calendar-delivery:focus-visible { outline: 2px solid var(--delivery-accen
 .calendar-delivery-qty, .calendar-delivery-total { flex: none; font-weight: 900; font-variant-numeric: tabular-nums; }
 .calendar-delivery-name, .calendar-delivery-qty { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .calendar-delivery-qty { max-width: 55%; }
+@container (max-width: 940px) {
+    .calendar-delivery-card { padding-inline: 3px; }
+    .calendar-delivery-heading { flex-wrap: wrap; gap: 2px; }
+    .calendar-delivery-line { flex-direction: column; gap: 0; }
+    .calendar-delivery-qty, .calendar-delivery-name { max-width: 100%; }
+}
 .calendar-delivery-more { text-align: right; font-size: .66rem; }
 .calendar-delivery-list { display: grid; gap: .6rem; margin-bottom: 1rem; overflow-wrap: anywhere; }
 .calendar-delivery-list h4, .calendar-delivery-list p { margin: 0; }

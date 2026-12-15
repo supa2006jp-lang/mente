@@ -1,4 +1,4 @@
-﻿(function () {
+(function () {
     if (typeof MaintenanceApp === 'undefined') return;
 
     class MaintenanceAppCalendarMethods extends MaintenanceApp {
@@ -457,9 +457,7 @@
         }
         const collapsed = localStorage.getItem('calendar_legend_collapsed') === 'true';
         legend.classList.toggle('collapsed', collapsed);
-        legend.classList.toggle('compact-active', !!this.calendarCompactMode);
-        const compactLegendHtml = this.calendarCompactMode ? `
-            <div class="calendar-legend-items compact-legend-items">
+        const symbols = this.calendarCompactMode ? `
                 <span class="calendar-legend-item"><span class="compact-legend-mark sudden">突</span>突発</span>
                 <span class="calendar-legend-item"><span class="compact-legend-mark dokatei">ド</span>ドカ停</span>
                 <span class="calendar-legend-item"><span class="compact-legend-mark non-production-stop">非</span>非生産停止</span>
@@ -468,20 +466,20 @@
                 <span class="calendar-legend-item"><span class="compact-legend-mark planned">定</span>定期予定</span>
                 <span class="calendar-legend-item"><span class="compact-legend-mark unfinished">未</span>期限切れ</span>
                 <span class="calendar-legend-item"><span class="compact-legend-mark memo"><i class="fa-solid fa-note-sticky"></i></span>メモ</span>
-            </div>
-        ` : '';
+            ` : `
+                <span class="calendar-legend-item"><span class="calendar-legend-dot periodic"></span>定期予定</span>
+                <span class="calendar-legend-item"><span class="calendar-legend-stamp one-off">単</span>単発予定</span>
+                <span class="calendar-legend-item"><span class="calendar-legend-stamp done">完</span>完了</span>
+                <span class="calendar-legend-item"><span class="calendar-legend-stamp unfinished">未完</span>期限切れ</span>
+            `;
         legend.innerHTML = `
             <button type="button" class="calendar-legend-toggle" onclick="app.toggleCalendarLegend()" aria-expanded="${!collapsed}">
                 <i class="fa-solid fa-circle-info"></i> 凡例
             </button>
             <div class="calendar-legend-items">
-                <span class="calendar-legend-item"><span class="calendar-legend-dot periodic"></span>定期予定</span>
-                <span class="calendar-legend-item"><span class="calendar-legend-stamp one-off">単</span>単発予定</span>
-                <span class="calendar-legend-item"><span class="calendar-legend-stamp done">完</span>完了</span>
-                <span class="calendar-legend-item"><span class="calendar-legend-stamp unfinished">未完</span>期限切れ</span>
+                ${symbols}
                 <span class="calendar-legend-item"><span class="calendar-delivery-key">${this.calendarCompactMode ? '入' : '<i class="fa-solid fa-truck" aria-hidden="true"></i>'}</span>入荷予定</span>
             </div>
-            ${compactLegendHtml}
         `;
     }
 
