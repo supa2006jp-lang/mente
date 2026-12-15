@@ -26,6 +26,9 @@ try{
  await page.addInitScript(()=>window.showSaveFilePicker=undefined);
  if(remote)await page.route('https://**',route=>['GET','HEAD'].includes(route.request().method())&&new URL(route.request().url()).origin===new URL(remote).origin?route.continue():route.abort());
  await page.goto(remote||'http://127.0.0.1:'+server.address().port+'/');
+ // The Pages entry redirects to dist/. The static file input exists before
+ // the module attaches its change listener on a cold start.
+ await q('followSurfaces').waitFor({state:'attached',timeout:45000});
  await load(project);
  await page.locator('#print-support-tool').click();
  if(await q('target').inputValue()!=='top')await q('target').selectOption('top');
@@ -66,4 +69,4 @@ try{
  assert(await q('followSurfaces').isChecked());
  assert.deepEqual(errors,[]);
  console.log('Create, save, reload and reopen two faces OK',remote||'local');
-}catch(e){console.error(await q('error').textContent().catch(()=>''),await q('face-info').textContent().catch(()=>''),errors);await page.screenshot({path:out+'/failure.png'});throw e;}finally{await browser.close();if(!remote)await new Promise(r=>server.close(r));}
+}catch(e){console.error(await q('error').textContent({timeout:1000}).catch(()=>''),await q('face-info').textContent({timeout:1000}).catch(()=>''),errors);await page.screenshot({path:out+'/failure.png'});throw e;}finally{await browser.close();if(!remote)await new Promise(r=>server.close(r));}
