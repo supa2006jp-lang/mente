@@ -22439,6 +22439,10 @@
                             <button type="button" class="photo-direct-resample" hidden>取り直す</button>
                             <button type="button" class="photo-direct-format-end" hidden>終了</button>
                         </div>
+                        <div class="photo-direct-format-actions" hidden>
+                            <button type="button" class="photo-direct-format-range" aria-pressed="false" title="ドラッグで貼り付け先を囲む・もう一度押して個別貼り付けに戻る">範囲指定</button>
+                            <button type="button" class="photo-direct-paste" disabled>一括貼り付け</button>
+                        </div>
                         <div class="photo-direct-similar" hidden>
                             <label for="photo-direct-tolerance">類似色</label>
                             <input type="range" id="photo-direct-tolerance" min="0" max="25" step="1" value="0" aria-label="類似色の許容範囲" title="右に動かすと元の色に近い色も含めます">
@@ -22446,6 +22450,11 @@
                         </div>
                         <div class="photo-direct-exclude" hidden>
                             <button type="button" class="photo-direct-guides" aria-pressed="true" aria-label="変換対象の目印" title="変換する図形を点線、除外した図形を×で表示"><i aria-hidden="true"></i> 目印</button>
+                            <div class="photo-direct-range" role="group" aria-label="ドラッグで範囲を選択" hidden>
+                                <button type="button" data-area="new" aria-pressed="true" title="ドラッグで範囲を選び直す">新規</button>
+                                <button type="button" data-area="add" aria-pressed="false" title="範囲を追加（Shift＋ドラッグ）">＋追加</button>
+                                <button type="button" data-area="remove" aria-pressed="false" title="範囲から除外（Ctrl または ⌘＋ドラッグ）">−除外</button>
+                            </div>
                             <span>押して除外・復帰</span>
                             <button type="button" class="photo-direct-include-all" hidden>除外を解除</button>
                         </div>
@@ -26887,7 +26896,20 @@
             return;
         }
         const left = Math.max(8, Math.min(panelRect.width - toolbar.offsetWidth - 8, markRect.left - panelRect.left + markRect.width / 2 - toolbar.offsetWidth / 2));
-        const top = Math.max(48, Math.min(panelRect.height - toolbar.offsetHeight - 8, markRect.top - panelRect.top - toolbar.offsetHeight - 51));
+        const bottomLimit = panelRect.height - toolbar.offsetHeight - 8;
+        let top = Math.max(48, Math.min(bottomLimit, markRect.top - panelRect.top - toolbar.offsetHeight - 51));
+        // A selection containing paths can span the full layer. Keep the
+        // drawing palette reachable when positioning its floating tools.
+        const paletteButton = panel.querySelector('#shift-photo-compare-palette-toggle')?.getBoundingClientRect();
+        if (paletteButton?.width && toolbar.offsetWidth && panelRect.left + left < paletteButton.right &&
+            panelRect.left + left + toolbar.offsetWidth > paletteButton.left && panelRect.top + top < paletteButton.bottom &&
+            panelRect.top + top + toolbar.offsetHeight > paletteButton.top) {
+            const visible = selected.map(item => this.getShiftPhotoCompareMarkVisualRect(item));
+            const minimum = paletteButton.bottom - panelRect.top + 8;
+            const above = Math.min(...visible.map(rect => rect.top)) - panelRect.top - toolbar.offsetHeight - 24;
+            const below = Math.max(...visible.map(rect => rect.bottom)) - panelRect.top + 24;
+            top = Math.min(bottomLimit, Math.max(minimum, above >= minimum || below > bottomLimit ? above : below));
+        }
         toolbar.style.left = `${left}px`;
         toolbar.style.top = `${top}px`;
         this.updateShiftPhotoCompareMiniPanelDirection();

@@ -646,10 +646,7 @@
                 continue;
             }
             for (const mark of wrap.querySelectorAll('.shift-photo-compare-mark')) {
-                if (mark.hidden || mark.dataset.animationGhost === '1' || mark.dataset.drawingPreview ||
-                    app.isShiftPhotoCompareMarkLocked(mark) || !mark.getClientRects().length) continue;
-                const style = getComputedStyle(mark);
-                if (style.visibility !== 'visible' || style.opacity === '0') continue;
+                if (!canSelect(app, mark)) continue;
                 for (const part of allParts(app, mark, cache)) add({ ...part, mark, wrap });
             }
         }
@@ -664,13 +661,21 @@
             !!part.end === !!hit.end && part.runStart === runStart);
     }
 
-    // The marquee uses the editor's existing range rule (shape centres and
-    // pen/polyline points). Freeze membership, not screen coordinates, so a
-    // scroll or a resize never adds a new mark to a pending conversion.
-    function captureArea(app, overlay, grid, rect) {
+    function canSelect(app, mark) {
+        if (!mark?.isConnected || mark.hidden || mark.dataset.drawingPreview || mark.dataset.animationGhost === '1' ||
+            app.isShiftPhotoCompareMarkLocked(mark) || !mark.getClientRects().length) return false;
+        const style = getComputedStyle(mark);
+        return style.visibility === 'visible' && style.opacity !== '0';
+    }
+
+    // Use the editor's range rule (shape centres and pen/polyline points).
+    // Keep membership stable even if the user scrolls or resizes the window.
+    function captureArea(app, overlay, grid, rect, previous, operation) {
         const box = grid.getBoundingClientRect();
         if (!box.width || !box.height) return null;
-        const marks = new Set();
+        const base = operation === 'new' ? null : previous;
+        const marks = new Set(base?.marks);
+        const remove = operation === 'remove';
         for (const wrap of overlay.querySelectorAll(surface)) {
             const r = app.getShiftPhotoCompareMarkLayerRect(wrap);
             if (!r?.width || !r.height || r.right < rect.left || r.left > rect.right ||
@@ -680,12 +685,18 @@
                 right: (rect.right - r.left) * 100 / r.width, bottom: (rect.bottom - r.top) * 100 / r.height
             };
             for (const mark of wrap.querySelectorAll('.shift-photo-compare-mark')) {
-                if (!mark.hidden && !mark.dataset.drawingPreview && mark.dataset.animationGhost !== '1' &&
-                    !app.isShiftPhotoCompareMarkLocked(mark) && app.isShiftPhotoCompareMarkInRange(mark, range)) marks.add(mark);
+                if (!app.isShiftPhotoCompareMarkInRange(mark, range) || !canSelect(app, mark)) continue;
+                if (remove) marks.delete(mark);
+                else marks.add(mark);
             }
         }
-        return { marks, left: (rect.left - box.left) / box.width, top: (rect.top - box.top) / box.height,
+        if (base && marks.size === base.marks.size) return base;
+        const frame = { operation, left: (rect.left - box.left) / box.width, top: (rect.top - box.top) / box.height,
             right: (rect.right - box.left) / box.width, bottom: (rect.bottom - box.top) / box.height };
+        // Repeating a drag over the same rectangle replaces the old sign.
+        const frames = (base?.frames || []).filter(f => ['left', 'right', 'top', 'bottom'].some(k =>
+            Math.abs(f[k] - frame[k]) * (k === 'left' || k === 'right' ? box.width : box.height) > 1));
+        return { marks, frames: [...frames, frame] };
     }
 
     function partRect(app, hit, padding) {
@@ -714,39 +725,81 @@
             width: Math.max(0, r.right - r.left) + 'px', height: Math.max(0, r.bottom - r.top) + 'px' });
     }
 
+    // A cell or polygon region has its own box. Colours of separate rich-text
+    // runs share a box, but excluding one run never means excluding the face.
+    const partGroup = hit => hit.cell != null ? 'cell' + hit.cell : hit.region != null ? 'region' + hit.region : 'base';
+    function partCaption(parts, included, excluded) {
+        if (parts.length < 2 || included.length === parts.length || excluded.length === parts.length) return '';
+        const chosen = excluded.length ? excluded : included;
+        const names = new Set(chosen.map(hit => hit.label === '文字の中' ? '文字色' : hit.label));
+        const action = excluded.length ? '除外' : '変更';
+        if (names.has('文字色') && parts.some(p => p.label === '文字の中' && !chosen.includes(p))) {
+            return names.size === 1 ? '文字の一部を' + action : chosen.length + 'か所を' + action;
+        }
+        return names.size > 2 ? chosen.length + 'か所を' + action : [...names].join('・') + 'のみ' + action;
+    }
+
     // Outside the mark layers: neither exports, hit tests nor undo snapshots
     // can include the marquee, dashed outlines or exclusion badges.
-    function drawGuides(app, layer, grid, area, fixed) {
+    function drawGuides(app, layer, grid, area, fixed, targets) {
         const fragment = document.createDocumentFragment();
         if (area) {
             const box = grid.getBoundingClientRect();
-            const frame = document.createElement('div');
-            frame.className = 'photo-direct-area';
-            placeRect(frame, { left: box.left + area.left * box.width, top: box.top + area.top * box.height,
-                right: box.left + area.right * box.width, bottom: box.top + area.bottom * box.height });
-            fragment.append(frame);
+            for (const f of area.frames) {
+                const frame = document.createElement('div');
+                frame.className = 'photo-direct-area';
+                frame.dataset.area = f.operation;
+                placeRect(frame, { left: box.left + f.left * box.width, top: box.top + f.top * box.height,
+                    right: box.left + f.right * box.width, bottom: box.top + f.bottom * box.height });
+                fragment.append(frame);
+            }
         }
-        if (fixed) {
+        if (fixed || targets) {
             const groups = new Map();
+            const parts = new Map();
+            for (const hit of fixed?.parts || []) {
+                if (!hit.mark) continue;
+                if (!parts.has(hit.mark)) parts.set(hit.mark, new Map());
+                const byPart = parts.get(hit.mark), key = partGroup(hit);
+                if (!byPart.has(key)) byPart.set(key, []);
+                byPart.get(key).push(hit);
+            }
             const add = (hit, excluded) => {
                 const rect = partRect(app, hit, 4);
                 if (!rect) return;
                 // Several edges, even coincident objects, can share one box.
                 // An x and a dashed border together mean a partial exclusion.
                 const key = [rect.left, rect.top, rect.right, rect.bottom].map(Math.round).join(',');
-                let marker = groups.get(key);
-                if (!marker) {
-                    marker = document.createElement('div');
+                if (!groups.has(key)) {
+                    const marker = document.createElement('div');
                     marker.className = 'photo-direct-marker';
                     placeRect(marker, rect);
                     fragment.append(marker);
-                    groups.set(key, marker);
+                    groups.set(key, { marker, rect, owners: new Map() });
                 }
+                const { marker, owners } = groups.get(key);
                 marker.classList.add(excluded ? 'is-excluded' : 'is-included');
+                const group = parts.get(hit.mark)?.get(partGroup(hit));
+                if (!group) return;
+                if (!owners.has(group)) owners.set(group, { included: [], excluded: [] });
+                owners.get(group)[excluded ? 'excluded' : 'included'].push(hit);
             };
-            for (const hit of fixed.hits) add(hit, false);
-            if (fixed.excludedCount) {
+            for (const hit of targets || fixed.hits) add(hit, false);
+            if (fixed?.excludedCount) {
                 for (const hit of fixed.matches) if (fixed.excluded.has(hit)) add(hit, true);
+            }
+            for (const { marker, rect, owners } of groups.values()) {
+                for (const [group, { included, excluded }] of owners) {
+                    const label = partCaption(group, included, excluded);
+                    if (!label) continue;
+                    const badge = document.createElement('span');
+                    badge.className = 'photo-direct-part' + (excluded.length ? ' is-excluded' : '');
+                    const index = group[0].mark.dataset.markListIndex;
+                    badge.textContent = (owners.size > 1 && index ? index + '. ' : '') + label;
+                    marker.classList.toggle('is-below', rect.top < 32 + 22 * marker.childElementCount);
+                    marker.classList.toggle('align-end', rect.left > innerWidth - 150);
+                    marker.append(badge);
+                }
             }
         }
         layer.replaceChildren(fragment);
@@ -861,13 +914,14 @@
         return items;
     }
 
-    function applyFormat(app, source, hit) {
+    // Resolve the compatible changes once for both the preview and the write.
+    function formatPlan(app, source, hit) {
         const dest = readFormat(app, hit);
-        if (!dest || !isEditable(app._shiftPhotoCompareContext) || dest.mark === source.mark) return false;
+        if (!dest || !isEditable(app._shiftPhotoCompareContext) || dest.mark === source.mark) return null;
         const fields = source.fields;
         const { mark } = dest, d = mark.dataset;
         const settings = {};
-        let region, range;
+        let regions, range;
         if (fields.has('main') && dest.main !== source.main) {
             if (dest.box && hit.faceIndex != null) range = readInk(app, hit);
             if (!range?.run) settings[dest.box ? 'textColor' : 'color'] = source.main;
@@ -890,25 +944,53 @@
                 settings[d.mode === 'boxedText' ? 'boxedBorderWidth' : 'calloutBorderWidth'] = source.borderWidth;
             }
         }
-        if (fields.has('fill') && source.fill && dest.fill && dest.fill !== source.fill) {
-            if (hit.region != null) region = readInk(app, hit);
-            else settings.fillColor = source.fill;
+        if (fields.has('fill') && source.fill) {
+            if (hit.whole && d.mode === 'polyline') {
+                // A selected polygon can have several painted regions. Leave
+                // unfilled regions and their stored fill preferences alone.
+                const { values } = readInk(app, { mark, key: 'color', region: 0 });
+                for (const node of mark.querySelectorAll('.shift-photo-polyline-region[data-region-enabled="1"]')) {
+                    const item = values[Number(node.dataset.regionIndex)];
+                    if (item && item.color !== source.fill) {
+                        item.color = source.fill;
+                        regions = values;
+                    }
+                }
+            } else if (dest.fill && dest.fill !== source.fill) {
+                if (hit.region != null) {
+                    const { values, item } = readInk(app, hit);
+                    item.color = source.fill;
+                    regions = values;
+                } else settings.fillColor = source.fill;
+            }
         }
-        if (!Object.keys(settings).length && !range?.run && !region?.item) return false;
-        const before = app.getShiftPhotoCompareSnapshot();
+        if (!Object.keys(settings).length && !range?.run && !regions) return null;
+        const plan = { hit, settings };
         if (range?.run) {
             range.run.color = source.main;
-            d.textColorRuns = JSON.stringify(range.values);
+            plan.runs = JSON.stringify(range.values);
+        }
+        if (regions) plan.regions = JSON.stringify(regions);
+        return plan;
+    }
+
+    function writeFormat(app, mark, { settings, runs, regions }) {
+        if (runs) {
+            mark.dataset.textColorRuns = runs;
             app.updateShiftPhotoCompareRichTextColorMirror(mark);
             app.persistCurrentShiftPhotoCompareMarkPage(mark);
         }
-        if (region?.item) {
-            region.item.color = source.fill;
-            d.polylineRegionFills = JSON.stringify(region.values);
-        }
+        if (regions) mark.dataset.polylineRegionFills = regions;
         app.applyShiftPhotoCompareSettingsToMark(mark, settings);
-        if (region?.item) app.refreshShiftPhotoComparePolylineRegions(mark);
-        app.commitPhotoSelectionEdit({ states: [hit] }, before);
+        if (regions) app.refreshShiftPhotoComparePolylineRegions(mark);
+    }
+
+    function applyFormats(app, plans) {
+        if (!plans.length || !isEditable(app._shiftPhotoCompareContext) ||
+            plans.some(({ hit }) => !hit.wrap?.contains(hit.mark) || !canSelect(app, hit.mark))) return false;
+        const before = app.getShiftPhotoCompareSnapshot();
+        for (const plan of plans) writeFormat(app, plan.hit.mark, plan);
+        app.commitPhotoSelectionEdit({ states: plans.map(plan => plan.hit) }, before);
         return true;
     }
 
@@ -1102,8 +1184,54 @@
         node.style.top = Math.round(top) + 'px';
     }
 
-    // Shadow DOM keeps magnified copies outside the editor's hit tests, mark
-    // lists and serialization. Use the same styles and coordinates as the photo.
+    // Render copies outside the editor's hit tests, mark lists and snapshots.
+    function photoShadow(host) {
+        const shadow = host.attachShadow({ mode: 'open' });
+        for (const sheet of document.querySelectorAll('link[rel="stylesheet"]')) {
+            if (/\/(style|workspace-improvements)\.css$/.test(new URL(sheet.href).pathname)) {
+                shadow.append(sheet.cloneNode(false));
+            }
+        }
+        return shadow;
+    }
+
+    function visualCopy(mark) {
+        const clone = mark.cloneNode(true);
+        clone.classList.remove('selected', 'locked');
+        clone.querySelectorAll('.shift-photo-compare-resize-handle, .shift-photo-compare-rotate-handle, ' +
+            '.shift-photo-polyline-vertex, .shift-photo-polyline-endpoint, .shift-photo-plain-text-move-handle, ' +
+            '.shift-photo-compare-animation-order-badge, .shift-photo-callout-tail-handle').forEach(node => node.remove());
+        return clone;
+    }
+
+    function copyScroll(mark, clone) {
+        const editors = mark.querySelectorAll('textarea');
+        clone.querySelectorAll('textarea').forEach((el, i) => {
+            el.scrollTop = editors[i].scrollTop;
+            el.scrollLeft = editors[i].scrollLeft;
+        });
+    }
+
+    // Keep the copy in the original stacking order and coordinate system. A
+    // cancellable filter leaves opacity, geometry and hit detection unchanged.
+    function previewFormat(app, plan) {
+        const { mark } = plan.hit;
+        const host = document.createElement('div');
+        host.className = 'photo-direct-format-preview';
+        host.inert = true;
+        host.setAttribute('aria-hidden', 'true');
+        const clone = visualCopy(mark);
+        photoShadow(host).append(clone);
+        mark.before(host);
+        writeFormat(app, clone, plan);
+        copyScroll(mark, clone);
+        const hide = mark.animate({ filter: ['opacity(0)', 'opacity(0)'] }, { duration: 1, fill: 'forwards' });
+        return () => {
+            hide.cancel();
+            host.remove();
+        };
+    }
+
     function createLoupe(app, overlay, zoomButton) {
         const loupe = document.createElement('div');
         loupe.className = 'photo-direct-loupe';
@@ -1112,12 +1240,7 @@
         loupe.setAttribute('aria-hidden', 'true');
         const viewport = document.createElement('div');
         viewport.className = 'photo-direct-glass';
-        const shadow = viewport.attachShadow({ mode: 'open' });
-        for (const sheet of document.querySelectorAll('link[rel="stylesheet"]')) {
-            if (/\/(style|workspace-improvements)\.css$/.test(new URL(sheet.href).pathname)) {
-                shadow.append(sheet.cloneNode(false));
-            }
-        }
+        const shadow = photoShadow(viewport);
         const world = document.createElement('div');
         world.style.cssText = 'position:absolute;left:50%;top:50%;transform-origin:0 0;pointer-events:none';
         shadow.append(world);
@@ -1137,7 +1260,7 @@
             world.append(frame);
             return frame;
         };
-        const build = (hit, x, y) => {
+        const build = (hit, x, y, plan) => {
             hide();
             anchor = { x, y };
             const photo = app.findShiftPhotoCompareImageWrapAtPoint(x, y);
@@ -1162,24 +1285,17 @@
                         at(mark.getBoundingClientRect(), 3).style.background = '#475569';
                         continue;
                     }
-                    const clone = mark.cloneNode(true);
-                    clone.classList.remove('selected', 'locked');
-                    clone.querySelectorAll('.shift-photo-compare-resize-handle, .shift-photo-compare-rotate-handle, ' +
-                        '.shift-photo-polyline-vertex, .shift-photo-polyline-endpoint, .shift-photo-plain-text-move-handle, ' +
-                        '.shift-photo-animation-order-badge, .shift-photo-callout-tail-handle').forEach(node => node.remove());
+                    const clone = visualCopy(mark);
                     if (active) {
-                        source = { mark, clone };
+                        source = { mark, clone, plan };
                         at(rect, 2).append(clone);
+                        if (plan) writeFormat(app, clone, plan);
                     } else frame.append(clone);
-                    const editors = mark.querySelectorAll('textarea');
-                    clone.querySelectorAll('textarea').forEach((el, i) => {
-                        el.scrollTop = editors[i].scrollTop;
-                        el.scrollLeft = editors[i].scrollLeft;
-                    });
+                    copyScroll(mark, clone);
                 }
             }
         };
-        const show = (hit, x, y, color, avoid, cycle) => {
+        const show = (hit, x, y, color, avoid, cycle, plan) => {
             if (zoomButton.getAttribute('aria-pressed') !== 'true' || hit.locked || hit.photo) {
                 if (!loupe.hidden) hide();
                 return;
@@ -1189,10 +1305,10 @@
                 cycle.detail = detailPoint(hit, x, y);
             }
             const focus = cycle?.detail || hit.snap || { x, y };
-            if (!anchor || source?.mark !== hit.mark || Math.hypot(focus.x - anchor.x, focus.y - anchor.y) > 28) {
-                build(hit, focus.x, focus.y);
+            if (!anchor || source?.mark !== hit.mark || source?.plan !== plan || Math.hypot(focus.x - anchor.x, focus.y - anchor.y) > 28) {
+                build(hit, focus.x, focus.y, plan);
             }
-            if (source && (!samePart(part, hit) || part.color !== color || part.cycle !== cycle)) {
+            if (source && !plan && (!samePart(part, hit) || part.color !== color || part.cycle !== cycle)) {
                 cancelInk?.();
                 cancelInk = previewInk(app, hit, source.clone, color, !!cycle);
                 part = { ...hit, color, cycle };
@@ -1338,16 +1454,37 @@
         const exclude = controls.querySelector('.photo-direct-exclude');
         const includeAll = controls.querySelector('.photo-direct-include-all');
         const guideButton = controls.querySelector('.photo-direct-guides');
+        const rangeTools = controls.querySelector('.photo-direct-range');
+        const formatActions = controls.querySelector('.photo-direct-format-actions');
+        const formatRange = controls.querySelector('.photo-direct-format-range');
+        const paste = controls.querySelector('.photo-direct-paste');
         let mode = '', fixed = null, copied = null, comparing = null, cancelTrial = null;
-        let area = null, chosenFields = null;
+        let area = null, operation = 'new', choosing = false, chosenFields = null, plans = [];
         const inBatch = () => !!fixed && mode === 'batch';
         const inRange = () => mode === 'batch' && scope.value === 'range';
+        const choosingTargets = () => !!copied && choosing;
+        const usingArea = () => inRange() || choosingTargets();
+        const markHitFor = mark => ({ mark, wrap: mark.closest(surface), whole: true });
+        const selectionPlans = () => {
+            if (!copied?.fields.size) return [];
+            const marks = choosing ? area?.marks || [] : this.getShiftPhotoCompareSelectedMarks();
+            const changes = [];
+            for (const mark of marks) {
+                if (!overlay.contains(mark) || !canSelect(this, mark)) continue;
+                const hit = markHitFor(mark);
+                const plan = hit.wrap && formatPlan(this, copied, hit);
+                if (plan) changes.push(plan);
+            }
+            return changes;
+        };
         const showGuides = () => {
-            if (mode !== 'batch' || comparing || guideButton.getAttribute('aria-pressed') !== 'true') {
+            if ((mode !== 'batch' && !choosingTargets()) || comparing || guideButton.getAttribute('aria-pressed') !== 'true') {
                 guides.replaceChildren();
                 return;
             }
-            drawGuides(this, guides, grid, inRange() && area, fixed);
+            const targets = choosingTargets() ? plans.map(plan => plan.hit)
+                : !fixed && inRange() && area ? Array.from(area.marks, markHitFor) : null;
+            drawGuides(this, guides, grid, usingArea() && area, fixed, targets);
         };
         const clearTrial = () => {
             cancelTrial?.();
@@ -1369,6 +1506,7 @@
             },
             pin: () => fix(selected()),
             label: () => {
+                if (choosingTargets()) return area?.marks.has(selected()?.mark) ? '対象から外す' : '対象に追加';
                 if (mode === 'format') return copied ? '書式を反映' : '書式を取得';
                 if (inBatch()) return fixed.excluded.has(batchEntry(this, fixed, selected())) ? '対象に戻す' : '対象から除外';
                 return mode === 'batch' ? '一括プレビュー' : mode === 'pin' ? 'この部分を固定' : 'この色を反映';
@@ -1545,21 +1683,34 @@
             tolerance.setAttribute('aria-valuetext', exact.textContent);
             resample.hidden = !styling || !copied;
             finishFormat.hidden = !styling;
-            exclude.hidden = !inBatch() && !inRange();
+            exclude.hidden = !inBatch() && !usingArea();
+            rangeTools.hidden = !usingArea();
+            if (operation === 'remove' && !area?.marks.size) operation = 'new';
+            for (const button of rangeTools.children) {
+                button.setAttribute('aria-pressed', String(button.dataset.area === operation));
+                button.disabled = button.dataset.area === 'remove' && !area?.marks.size;
+            }
             review.hidden = !mode;
             actions.hidden = !fixed;
             const global = fixed?.hit.wrap.matches('.shift-photo-compare-global-layer');
             scope.options[0].textContent = global ? '全体レイヤー' : 'この写真';
             fields.hidden = !copied;
+            formatActions.hidden = !copied;
+            formatRange.setAttribute('aria-pressed', String(choosing));
+            plans = selectionPlans();
             if (copied) {
                 allFields.textContent = copied.fields.size === sourceRow.childElementCount ? '全解除' : '全選択';
                 for (const button of sourceRow.children) {
                     button.setAttribute('aria-pressed', String(copied.fields.has(button.dataset.field)));
                 }
+                paste.disabled = !plans.length;
+                paste.textContent = plans.length ? (choosing ? '範囲内' : '選択中') + plans.length + '件に貼り付け' : '一括貼り付け';
+                paste.title = '変更のある図形だけに貼り付けます。コピー元とロック中の図形は対象外です';
             }
             if (styling) {
                 info.textContent = !copied ? '書式のコピー元を選択'
-                    : copied.fields.size ? '貼り付け先を選択' : '項目を選択';
+                    : !copied.fields.size ? '項目を選択' : !choosing ? '合わせて試し表示'
+                    : !area ? 'ドラッグで囲む' : plans.length ? '押して追加・除外' : '変更対象なし';
             } else if (!fixed) {
                 info.textContent = inRange() ? (!area ? 'ドラッグで囲む' : area.marks.size ? '範囲内の色を選択' : '図形なし・再指定')
                     : many ? '元の色を画面で選択' : '固定する部分を選択';
@@ -1577,10 +1728,11 @@
                 confirm.textContent = many ? hits.length + 'か所に反映' : 'この色を反映';
                 confirm.disabled = before.disabled = !hits.length;
             }
-            if (many) {
+            if (many || choosingTargets()) {
                 includeAll.hidden = !fixed?.excludedCount;
-                exclude.querySelector('span').textContent = fixed?.excludedCount ? fixed.excludedCount + 'か所を除外中'
-                    : inRange() ? (area ? 'ドラッグで再指定' : '図形を囲んで選択') : '押すと除外・もう一度で復帰';
+                const hint = exclude.querySelector('span');
+                hint.hidden = usingArea() && !fixed?.excludedCount;
+                hint.textContent = fixed?.excludedCount ? fixed.excludedCount + 'か所を除外中' : '押すと除外・もう一度で復帰';
             }
             if (!palette.hidden) this.positionShiftPhotoComparePickerPalette();
         };
@@ -1619,6 +1771,8 @@
             chosenFields = null;
             setFormat(null);
             area = null;
+            operation = 'new';
+            choosing = false;
             if (scope.value === 'range') scope.value = 'local';
             guides.replaceChildren();
             mode = '';
@@ -1631,7 +1785,15 @@
         };
         const setMode = next => {
             if (mode === next) return discard();
-            if (next === 'format' || mode === 'format') discard();
+            if (next === 'format' || mode === 'format') {
+                const selection = (inRange() || choosing) && area;
+                discard();
+                if (selection && (next === 'batch' || next === 'format')) {
+                    area = selection;
+                    if (next === 'format') choosing = true;
+                    else scope.value = 'range';
+                }
+            }
             reset();
             if (next === 'batch' && scope.value === 'range' && (filter.value === 'background' || fixed?.hit.photo)) {
                 scope.value = 'local';
@@ -1666,7 +1828,51 @@
         pin.addEventListener('click', () => setMode('pin'), { signal });
         batch.addEventListener('click', () => setMode('batch'), { signal });
         format.addEventListener('click', () => setMode('format'), { signal });
-        resample.addEventListener('click', () => { setFormat(null); updateReview(); }, { signal });
+        resample.addEventListener('click', () => { reset(); setFormat(null); refreshFixed(); }, { signal });
+        rangeTools.addEventListener('click', event => {
+            const button = event.target.closest('button[data-area]');
+            if (!button || button.disabled) return;
+            reset();
+            operation = button.dataset.area;
+            updateReview();
+            if (event.detail) button.blur();
+        }, { signal });
+        formatRange.addEventListener('click', () => {
+            reset();
+            choosing = !choosing;
+            refreshFixed();
+        }, { signal });
+        paste.addEventListener('click', () => {
+            reset();
+            const current = selectionPlans();
+            if (current.length === plans.length && current.every((p, i) => p.hit.mark === plans[i].hit.mark) &&
+                applyFormats(this, current)) {
+                this.showShiftPhotoCompareActionMessage(current.length + '件に書式を反映しました。');
+            } else this.showShiftPhotoCompareActionMessage('対象が変わりました。もう一度確認してください。');
+            refreshFixed();
+        }, { signal });
+        // A fast marquee can suppress the next synthetic click on touch screens.
+        // Handle a clean tap once, leaving scrolling and multi-touch to the browser.
+        let tap = null;
+        review.addEventListener('touchstart', e => {
+            const button = e.target.closest('.photo-direct-range button, .photo-direct-format-actions button');
+            const touch = e.touches[0];
+            tap = button && !button.disabled && e.touches.length === 1
+                ? { button, x: touch.clientX, y: touch.clientY } : null;
+        }, { signal, passive: true });
+        review.addEventListener('touchmove', e => {
+            const touch = e.touches[0];
+            if (tap && (e.touches.length !== 1 || Math.hypot(touch.clientX - tap.x, touch.clientY - tap.y) > 9)) tap = null;
+        }, { signal, passive: true });
+        review.addEventListener('touchcancel', () => { tap = null; }, { signal });
+        review.addEventListener('touchend', e => {
+            const button = tap?.button;
+            tap = null;
+            if (!button || e.touches.length || !e.cancelable) return;
+            const touch = e.changedTouches[0];
+            e.preventDefault();
+            if (inBox(button.getBoundingClientRect(), touch.clientX, touch.clientY)) button.click();
+        }, { signal, passive: false });
         fields.addEventListener('click', event => {
             const button = event.target.closest('button');
             if (!copied || !button) return;
@@ -1681,7 +1887,7 @@
             // Taking another sample must not silently turn every field on.
             chosenFields = chosen.size === sourceRow.childElementCount ? null : new Set(chosen);
             reset();
-            updateReview();
+            refreshFixed();
             if (event.detail) button.blur();
         }, { signal });
         finishFormat.addEventListener('click', discard, { signal });
@@ -1809,7 +2015,11 @@
             else if (!samePart(previewed, hit) || previewed.color !== color || previewed.cycle !== cycle) {
                 clearPreview();
                 previewed = { ...hit, color, cycle };
-                cancelPreview = previewParts(this, hit, entry || styling ? [] : [hit], color, !!cycle);
+                const undo = previewParts(this, hit, entry || styling ? [] : [hit], color, !!cycle);
+                const plan = copied && formatPlan(this, copied, hit);
+                const cancelFormat = plan && previewFormat(this, plan);
+                previewed.plan = plan;
+                cancelPreview = () => { cancelFormat?.(); undo(); };
             }
             if (cycle ? shown !== hit : !samePart(shown, hit) || shown.label !== hit.label || !!shown.snap !== !!hit.snap) {
                 shown = hit;
@@ -1822,9 +2032,11 @@
                     if (entry) {
                         tip.textContent = partName(this, hit) + (omitted ? ' ・ 押して復帰' : ' ・ 押して除外');
                     } else if (styling) {
-                        tip.textContent = partName(this, hit).split(' ・ ')[0] + (copied
-                            ? hit.mark === copied.mark ? ' ・ コピー元' : copied.fields.size ? ' ・ 書式を反映' : ' ・ 項目を選択'
-                            : ' ・ 書式を取得');
+                        const action = !copied ? '書式を取得' : hit.mark === copied.mark ? 'コピー元'
+                            : !copied.fields.size ? '項目を選択' : !previewed?.plan ? '変更なし'
+                            : choosing ? area?.marks.has(hit.mark) ? '押して除外' : '押して追加'
+                            : '試し表示・押して書式を反映';
+                        tip.textContent = partName(this, hit).split(' ・ ')[0] + ' ・ ' + action;
                     } else {
                         const original = readInk(this, hit).current;
                         const sample = document.createElement('i');
@@ -1855,12 +2067,16 @@
             const gap = event.pointerType === 'touch' ? 58 : 16;
             const w = tip.offsetWidth, h = tip.offsetHeight;
             const left = Math.max(5, Math.min(innerWidth - w - 5, x - w / 2));
-            const below = y < h + gap + 5;
+            const target = previewed?.plan && !indicator.hidden && indicator.getBoundingClientRect();
+            const around = target && target.height < innerHeight * 0.45;
+            const aboveY = around ? Math.min(y - gap, target.top - 9) : y - gap;
+            const belowY = around ? Math.max(y + gap, target.bottom + 9) : y + gap;
+            const below = aboveY < h + 5 && belowY + h + 5 <= innerHeight;
             tip.classList.toggle('below', below);
             tip.style.setProperty('--tip-x', Math.max(6, Math.min(w - 14, x - left - 5)) + 'px');
             tip.style.left = left + 'px';
-            tip.style.top = (below ? y + gap : y - gap - h) + 'px';
-            loupe.show(hit, x, y, color, [[list.panel, 300], [tip, 120], [indicator, 8], [palette, 6]], cycle);
+            tip.style.top = Math.max(5, below ? belowY : aboveY - h) + 'px';
+            loupe.show(hit, x, y, color, [[list.panel, 300], [tip, 120], [indicator, 8], [palette, 6]], cycle, previewed?.plan);
             return hit;
         };
         const apply = event => {
@@ -1868,11 +2084,18 @@
             if (!hit || hit.empty || hit.locked) return;
             if (mode === 'format') {
                 if (!copied) setFormat(readFormat(this, hit));
-                else if (applyFormat(this, copied, hit)) {
-                    this.showShiftPhotoCompareActionMessage('書式を反映しました。続けて別の図形を選べます。');
+                else {
+                    clearPreview();
+                    const plan = formatPlan(this, copied, hit);
+                    if (plan && choosing) {
+                        if (!area) area = { marks: new Set(), frames: [] };
+                        if (!area.marks.delete(hit.mark)) area.marks.add(hit.mark);
+                    } else if (plan && applyFormats(this, [plan])) {
+                        this.showShiftPhotoCompareActionMessage('書式を反映しました。続けて別の図形を選べます。');
+                    }
                 }
                 reset();
-                updateReview();
+                refreshFixed();
                 return;
             }
             if (inBatch()) {
@@ -1917,7 +2140,7 @@
         window.addEventListener('keydown', e => {
             if ((e.ctrlKey || e.metaKey) && ['z', 'y'].includes(e.key.toLowerCase())) discard();
             if (press?.dragging) return;
-            if (fixed && e.target.closest?.('.photo-direct-before, .photo-direct-mini, .photo-direct-include-all, .photo-direct-exact, .photo-direct-guides, .photo-direct-snap')) return;
+            if (fixed && e.target.closest?.('.photo-direct-before, .photo-direct-mini, .photo-direct-include-all, .photo-direct-exact, .photo-direct-guides, .photo-direct-snap, .photo-direct-range')) return;
             if (comparing) return;
             if (fixed && !(inBatch() && cursor && (e.key === 'Tab' || cycle))) {
                 if (e.key === 'Enter' && !e.isComposing && !e.defaultPrevented && !e.ctrlKey && !e.altKey && !e.metaKey &&
@@ -1964,8 +2187,8 @@
         overlay.addEventListener('click', e => {
             if (!e.detail && e.target.closest(tools)) stop();
         }, capture);
-        // A tap still chooses/excludes one part. Dragging in range mode
-        // replaces the marquee without applying anything or changing selection.
+        // Freeze the operation on pointerdown. Cancelled drags leave the
+        // previous set intact, including explicit exclusions of individual inks.
         const dragArea = e => {
             const r = grid.getBoundingClientRect();
             const end = { x: Math.min(r.right, Math.max(r.left, e.clientX)),
@@ -1976,7 +2199,8 @@
                 clearChoice();
                 cursor = null;
                 tip.hidden = true;
-                guides.hidden = true;
+                guides.hidden = press.operation === 'new';
+                marquee.dataset.area = press.operation;
                 press.dragging = true;
             }
             const rect = this.getShiftPhotoCompareRangeRect(press, end);
@@ -2002,7 +2226,9 @@
             if ((fixed && !inBatch()) || dismissList()) return;
             if (e.button !== 0 || !e.isPrimary || press) return;
             release();
-            press = { id: e.pointerId, surface: wrap, x: e.clientX, y: e.clientY };
+            const op = e.ctrlKey || e.metaKey ? 'remove' : e.shiftKey ? 'add' : operation;
+            press = { id: e.pointerId, surface: wrap, x: e.clientX, y: e.clientY,
+                operation: op === 'remove' && !area?.marks.size ? 'new' : op };
             wrap.setPointerCapture(e.pointerId);
             if (inRange() && !area) return;
             preview(e);
@@ -2016,7 +2242,7 @@
             }
             e.stopImmediatePropagation();
             cursor = e;
-            if (press && inRange() && (press.dragging ||
+            if (press && (inRange() || copied) && (press.dragging ||
                 Math.hypot(e.clientX - press.x, e.clientY - press.y) > (e.pointerType === 'touch' ? 9 : 5))) {
                 dragArea(e);
                 return;
@@ -2031,12 +2257,14 @@
         window.addEventListener('pointerup', e => {
             if (press?.id !== e.pointerId) return;
             consume(e);
-            if (inRange() && list.panel.hidden && (press.dragging ||
+            if ((inRange() || copied) && list.panel.hidden && (press.dragging ||
                 Math.hypot(e.clientX - press.x, e.clientY - press.y) > (e.pointerType === 'touch' ? 9 : 5))) {
                 const rect = dragArea(e);
+                const op = press.operation;
                 reset();
                 if (rect.right - rect.left >= 4 && rect.bottom - rect.top >= 4) {
-                    area = captureArea(this, overlay, grid, rect);
+                    area = captureArea(this, overlay, grid, rect, area, op);
+                    if (copied) choosing = true;
                     refreshFixed();
                 }
                 return;
@@ -2068,7 +2296,7 @@
         const reposition = () => {
             if (comparing) return;
             reset();
-            if (mode === 'batch') showGuides();
+            if (mode === 'batch' || choosingTargets()) showGuides();
         };
         window.addEventListener('resize', reposition, { signal });
         window.addEventListener('scroll', e => {
