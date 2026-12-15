@@ -1,17 +1,17 @@
 import {layoutRidge} from './snap-lid-layout.js';
 import {entrySettings} from './snap-lid-entry.js';
 import {addPlayPads,keepFrontRidge} from './snap-lid-pads.js';
-import {checkRidgeFit} from './snap-lid-ridge.js';
+import {checkRidgeFit,resolveRidge} from './snap-lid-ridge.js';
 import {snapLidOpeningSettings,cutSnapLidOpenings,snapLidSides} from './snap-lid-opening.js';
 import {snapLidFilletSettings,roundSnapProfile,filletSnapEnd,filletSnapOutside} from './snap-lid-fillet.js';
 import * as R from 'replicad';
 import {snapLidDividerSettings,makeSnapLidDivider,roundSnapCompartmentProfiles} from './snap-lid-divider.js';
 const fail='上下が同じ輪郭で、XY平面で接する2つのボディを選択してください';
 const tuple=v=>{try{return v.toTuple();}finally{v.delete();}};
-function bounds(shape){const box=shape.boundingBox;try{return box.bounds;}finally{box.delete();}}
+export function snapBounds(shape){const box=shape.boundingBox;try{return box.bounds;}finally{box.delete();}}
 function cap(shape,z){const faces=shape.faces;try{const found=faces.filter(f=>f.geomType==='PLANE'&&Math.abs(tuple(f.center)[2]-z)<1e-5&&Math.abs(tuple(f.normalAt())[2])>.999999).sort((a,b)=>R.measureArea(b)-R.measureArea(a))[0];if(!found)throw Error(fail);return R.makeFace(found.clone().outerWire());}finally{faces.forEach(f=>f.delete());}}
 function extrude(face,height){const v=new R.Vector([0,0,height]);try{return R.basicFaceExtrusion(face,v);}finally{v.delete();}}
-function valid(shape,label){const check=new (R.getOC().BRepCheck_Analyzer)(shape.wrapped,true,false),solids=shape.solids;try{if(!check.IsValid()||solids.length!==1||!(R.measureVolume(shape)>1e-7))throw Error(label+'を有効なソリッドにできません。壁厚や差し込み寸法を変更してください');}finally{check.delete();solids.forEach(s=>s.delete());}}
+export function validateSnapSolid(shape,label){const check=new (R.getOC().BRepCheck_Analyzer)(shape.wrapped,true,false),solids=shape.solids;try{if(!check.IsValid()||solids.length!==1||!(R.measureVolume(shape)>1e-7))throw Error(label+'を有効なソリッドにできません。壁厚や差し込み寸法を変更してください');}finally{check.delete();solids.forEach(s=>s.delete());}}
 function roundBead(ring,peak,tip,hold){
  if(!tip)return ring;
  const edges=ring.edges;
@@ -26,12 +26,13 @@ function roundBead(ring,peak,tip,hold){
   throw Error('この輪郭の山先を丸められません。山先のRを小さくしてください。');
  }finally{edges.forEach(e=>e.delete());}
 }
-export function snapLidInfo(lower,upper){if(!lower||!upper||lower===upper)throw Error(fail);const a=bounds(lower),b=bounds(upper),seam=a[1][2];if(Math.abs(seam-b[0][2])>1e-5||a[1][2]<=a[0][2]||b[1][2]<=b[0][2])throw Error(fail);let bottom,top,tool,other,common;try{bottom=cap(lower,seam);top=cap(upper,seam);tool=extrude(bottom,.1);other=extrude(top,.1);common=tool.intersect(other);const volume=R.measureVolume(common);if(Math.abs(volume-R.measureVolume(tool))>1e-5||Math.abs(volume-R.measureVolume(other))>1e-5)throw Error(fail);return {seam,lowerMin:a[0][2],upperMax:b[1][2],bodyHeight:seam-a[0][2],lidHeight:b[1][2]-seam,bounds:a};}finally{bottom?.delete();top?.delete();tool?.delete();other?.delete();common?.delete();}}
+export function snapLidInfo(lower,upper){if(!lower||!upper||lower===upper)throw Error(fail);const a=snapBounds(lower),b=snapBounds(upper),seam=a[1][2];if(Math.abs(seam-b[0][2])>1e-5||a[1][2]<=a[0][2]||b[1][2]<=b[0][2])throw Error(fail);let bottom,top,tool,other,common;try{bottom=cap(lower,seam);top=cap(upper,seam);tool=extrude(bottom,.1);other=extrude(top,.1);common=tool.intersect(other);const volume=R.measureVolume(common);if(Math.abs(volume-R.measureVolume(tool))>1e-5||Math.abs(volume-R.measureVolume(other))>1e-5)throw Error(fail);return {seam,lowerMin:a[0][2],upperMax:b[1][2],bodyHeight:seam-a[0][2],lidHeight:b[1][2]-seam,bounds:a};}finally{bottom?.delete();top?.delete();tool?.delete();other?.delete();common?.delete();}}
 
 // Both lid commands use the same shoulder, neck, retaining bead and groove.
 // In the hinge frame the mating faces have already been separated. Bridge
 // that gap with the neck and measure insertion from the actual lid mouth.
 export function snapLidTools(lower,upper,p,hold,gap=0,bedLimit=null){
+  p=resolveRidge(p);
   let info;
   try{info=snapLidInfo(lower,upper);}catch(error){
    if(gap&&error.message===fail)throw Error('被せ蓋には、平らな接触面の輪郭が一致する本体とふたを選んでください。');
@@ -104,10 +105,10 @@ export function makeSnapLid(lower,upper,p){
   const roundedLower=filletSnapOutside(lower,info.lowerMin,fillet.outerRadius),roundedUpper=filletSnapOutside(upper,info.upperMax,fillet.outerRadius);hold(roundedLower.shape);hold(roundedUpper.shape);fillet.outerEdges=roundedLower.edges+roundedUpper.edges;
   const bodyHollow=hold(roundedLower.shape.cut(hollowTool)),body=hold(bodyHollow.fuse(neckRidge));
   const lidHollow=hold(roundedUpper.shape.cut(lidCavity)),lidRetained=hold(lidHollow.cut(grooveOuter)),lid=hold(cutSnapLidOpenings(lidRetained,seam,opening));
-  valid(body,'本体');valid(lid,'蓋');const common=hold(body.intersect(lid)),overlap=R.measureVolume(common);if(overlap>1e-5)throw Error('本体と蓋が干渉します。すき間を増やしてください');
+  validateSnapSolid(body,'本体');validateSnapSolid(lid,'蓋');const common=hold(body.intersect(lid)),overlap=R.measureVolume(common);if(overlap>1e-5)throw Error('本体と蓋が干渉します。すき間を増やしてください');
   let bodyOut=body.clone(),lidOut=lid.clone(),lidPose=null;
   let sectionSides;try{sectionSides=snapLidSides(face).map(({center,normal,length})=>({center,normal,length}));}catch{sectionSides=[{center:[info.bounds[1][0],(info.bounds[0][1]+info.bounds[1][1])/2],normal:[1,0,0]}];}
-  if(p.pose==='print'){bodyOut=bodyOut.translate([0,0,-info.lowerMin]);lidOut=lidOut.rotate(180,[0,0,info.upperMax],[1,0,0]);const lb=bounds(lidOut),bb=bounds(bodyOut);lidPose={pivot:[0,0,info.upperMax],translation:[bb[1][0]-lb[0][0]+10,0,-lb[0][2]]};lidOut=lidOut.translate(lidPose.translation);}
+  if(p.pose==='print'){bodyOut=bodyOut.translate([0,0,-info.lowerMin]);lidOut=lidOut.rotate(180,[0,0,info.upperMax],[1,0,0]);const lb=snapBounds(lidOut),bb=snapBounds(bodyOut);lidPose={pivot:[0,0,info.upperMax],translation:[bb[1][0]-lb[0][0]+10,0,-lb[0][2]]};lidOut=lidOut.translate(lidPose.translation);}
   return {body:bodyOut,lid:lidOut,analysis:{...info,neckWall,overlap,fillet,opening,divider,sectionSides,lidPose,retention:fit.retention,ridgeFit:fit,entry}};
  }finally{for(const object of objects.reverse())object.delete();}
 }

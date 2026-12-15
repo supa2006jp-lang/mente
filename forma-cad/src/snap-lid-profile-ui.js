@@ -66,12 +66,12 @@ export function profileEditor(anchor,hinged){
   mode.value=p[key('ridgeLayout')]??'all';
   for(const [i,k]of numbers.entries())el(k).value=p[key(k)]??[30,55,6,hinged?-90:0][i];
  }
- function sync(disabled,replacing,d){
+ function sync(disabled,replacing,d,automatic){
   const corners=mode.value==='corners',pickable=['opposite','face'].includes(mode.value);
   angled.disabled=mode.disabled=el('roundRidge').disabled=disabled;
   row('round').hidden=!el('roundRidge').checked;
   el('ridgeRadius').disabled=disabled||row('round').hidden;
-  row('radius-info').textContent=d.tip&&d.height>0?'丸め後の高さ '+d.height.toFixed(2)+' mm。蓋の溝と山の根元は維持します。':'Rを小さくすると山の掛かりが増えます。';
+  row('radius-info').textContent=d.tip&&d.height>0?'丸め後の高さ '+d.height.toFixed(2)+(automatic?' mm。掛かり量を維持します。':' mm。蓋の溝と山の根元は維持します。'):'Rを小さくすると山の掛かりが増えます。';
   row('angles').hidden=!angled.checked;
   row('corner').hidden=!corners;row('corner').style.display=corners?'block':'none';
   row('direction').hidden=!pickable;

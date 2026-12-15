@@ -1,7 +1,7 @@
 import {profileEditor} from './snap-lid-profile-ui.js';
 import {fixedGroove} from './snap-lid-replacement.js';
 import {entryEditor} from './snap-lid-entry-ui.js';
-import {checkRidgeFit,ridgeDimensions} from './snap-lid-ridge.js';
+import {checkRidgeFit,ridgeDimensions,resolveRidge} from './snap-lid-ridge.js';
 import {coverKey} from './snap-lid-fields.js';
 
 // Both commands keep the same optional dimensions. An empty width deliberately
@@ -30,13 +30,30 @@ export function ridgeEditor(height,clearance,hinged=false){
  row.before(label);row.after(widthRow,info,hint);
  const entry=entryEditor(hint,hinged);
  const profile=profileEditor(widthRow,hinged);
+ const prefix=hinged?'hinge-cover-':'snap-lid-';
+ const targetRow=document.createElement('div');
+ targetRow.style.cssText='grid-column:1/-1;min-width:0;margin:4px 0 8px';
+ targetRow.innerHTML=`<label class="${label.className}"><input type="checkbox" id="${prefix}lockRetention">山の掛かり量を固定</label>
+ <div hidden><div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;align-items:center">
+  <label>目標の掛かり量 (mm)<input type="number" min=".01" max="1000" step="any" required id="${prefix}targetRetention"></label>
+  <small style="line-height:1.55">すき間と山先の丸みに合わせ、山の高さを自動で調整します。</small>
+ </div></div>`;
+ widthRow.after(targetRow);
+ const keep=targetRow.querySelector('input'),target=targetRow.querySelector('input[type=number]');
+ const automatic=()=>keep.checked&&!replacing;
+ const goal=()=>automatic()?{targetRetention:target.valueAsNumber}:{};
  const front=hinged?height.form.querySelector('#hinge-cover-frontRidge'):null;
- let fixed=null,replacing=false;
+ let fixed=null,replacing=false,corrected=null;
  const withPrefix=options=>Object.fromEntries(Object.entries(options).map(([k,n])=>[key(k),n]));
  function values(){
-  return {ridge:height.valueAsNumber,clearance:clearance.valueAsNumber,...profile.read(),
+  return {ridge:height.valueAsNumber,clearance:clearance.valueAsNumber,...profile.read(),...goal(),
    ...(!profile.angled.checked&&width.value!==''?{ridgeWidth:width.valueAsNumber}:{})};
  }
+ keep.addEventListener('input',()=>{
+  if(!keep.checked){if(corrected!==null)height.value=corrected;return;}
+  const fit=ridgeDimensions({...values(),targetRetention:undefined});
+  target.value=fit.retention>=.01?Number(fit.retention.toFixed(6)):.15;
+ });
  lock.addEventListener('input',()=>{
   if(!lock.checked){fixed=null;return;}
   const next=fixedGroove(values());
@@ -49,7 +66,8 @@ export function ridgeEditor(height,clearance,hinged=false){
   return {grooveDepth,grooveWidth,...(fixed.grooveTop===undefined?{}:{grooveTop:fixed.grooveTop*(grooveWidth/fixed.grooveWidth)})};
  }
  function read(){
-  const options={...entry.read(),...withPrefix(profile.read()),...withPrefix(groove()??{})};
+  const options={...entry.read(),...withPrefix(profile.read()),...withPrefix(goal()),...withPrefix(groove()??{})};
+  if(automatic()&&corrected!==null)options[key('ridge')]=corrected;
   if(!profile.angled.checked&&width.value!=='')options[key('ridgeWidth')]=width.valueAsNumber;
   if(front&&profile.mode.value!=='all')delete options[key('frontRidge')];
   return options;
@@ -57,9 +75,18 @@ export function ridgeEditor(height,clearance,hinged=false){
  function sync(){
   const disabled=height.disabled||replacing;
   width.disabled=disabled||profile.angled.checked;lock.disabled=disabled;
-  const params={...values(),...groove(),insertion:dimension('insertion'),lidWall:dimension('lidWall'),bodyWall:dimension('bodyWall')};
+  keep.disabled=disabled;target.disabled=disabled||!automatic();
+  targetRow.querySelector('div').hidden=!automatic();
+  height.readOnly=automatic();
+  height.style.opacity=automatic()?'.75':'';
+  height.step=automatic()||!Number.isInteger(height.valueAsNumber*100)?'any':'0.01';
+  const params=resolveRidge({...values(),...groove(),insertion:dimension('insertion'),lidWall:dimension('lidWall'),bodyWall:dimension('bodyWall')});
+  // Round only the read-only display. Keep the full value in the spec
+  // so locking the groove or replacing a lid cannot shift the body.
+  corrected=automatic()&&Number.isFinite(params.ridge)?params.ridge:null;
+  if(corrected!==null)height.value=Number(corrected.toFixed(4));
   const d=ridgeDimensions(params);
-  profile.sync(disabled,replacing,d);
+  profile.sync(disabled,replacing,d,automatic());
   entry.sync(disabled,params,d);
   const fmt=n=>Number.isFinite(n)?n.toFixed(2):'—';
   width.placeholder=fmt(profile.angled.checked?d.width:2*(params.ridge+.15))+'（自動）';
@@ -71,13 +98,16 @@ export function ridgeEditor(height,clearance,hinged=false){
    try{checkRidgeFit(params);}
    catch(e){info.textContent=e.message;info.style.color=hinged?'#a73d10':'#ffb295';}
   }
-  hint.textContent=(fixed?'固定中':'山に連動')+'　蓋の溝は深さ '+fmt(d.grooveDepth)+' mm、幅 '+fmt(d.grooveWidth)+' mm。'+
+  hint.textContent=(replacing?'本体固定中は山の高さを維持します。':automatic()?'補正後の山の高さ '+params.ridge.toFixed(4)+' mm。':'')+(fixed?'固定中':'山に連動')+'　蓋の溝は深さ '+fmt(d.grooveDepth)+' mm、幅 '+fmt(d.grooveWidth)+' mm。'+
    (profile.angled.checked?'根元幅は角度から自動計算します。':'根元幅は差し込み方向の寸法です。空欄で自動に戻ります。')+
    (fixed?'':'今の蓋を使うときは、山を変える前に溝を固定します。');
  }
  profile.angled.addEventListener('input',()=>{if(!profile.angled.checked)width.value=width.dataset.manualWidth??'';});
  function write(p={},only=false){
   replacing=only;
+  keep.checked=!only&&p[key('targetRetention')]!==undefined;
+  target.value=p[key('targetRetention')]??.15;
+  if(!hinged&&p.ridge!==undefined)height.value=resolveRidge(p).ridge;
   entry.write(p);profile.write(p);
   width.value=p[key('ridgeWidth')]??'';width.dataset.manualWidth=width.value;
   const grooveDepth=p[key('grooveDepth')],grooveWidth=p[key('grooveWidth')],grooveTop=p[key('grooveTop')];

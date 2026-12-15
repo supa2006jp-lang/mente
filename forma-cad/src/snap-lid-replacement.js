@@ -1,9 +1,12 @@
-import {checkRidgeFit,ridgeDimensions} from './snap-lid-ridge.js';
+import {checkRidgeFit,ridgeDimensions,resolveRidge} from './snap-lid-ridge.js';
 import {entrySettings} from './snap-lid-entry.js';
 
 const round=n=>Number(n.toFixed(9));
 export function replacementSpec(original,values){
- const result={...original};
+ const result={...resolveRidge(original)};
+ // A printed body cannot follow clearance changes in a replacement lid
+ // or the three test pairs. Keep its actual, compensated height.
+ if(values.clearance!==original.clearance)delete result.targetRetention;
  // The original outside contour and neck inset stay fixed. Only the lid
  // inner face moves. In particular, do not derive a new width from clearance.
  const c=values.clearance;

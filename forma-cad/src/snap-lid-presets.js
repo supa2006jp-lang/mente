@@ -1,5 +1,5 @@
 import {entrySettings} from './snap-lid-entry.js';
-import {ridgeDimensions,ridgeOptions,checkPlacement,checkRidgeFit,placementOptions} from './snap-lid-ridge.js';
+import {resolveRidge,ridgeDimensions,ridgeOptions,checkPlacement,checkRidgeFit,placementOptions} from './snap-lid-ridge.js';
 export const snapLidPresetKey='forma-cad-snap-lid-presets-v1';
 const numbers={bodyWall:[1.2,1000],lidWall:[1.2,1000],floor:[1.2,1000],insertion:[2,1000],clearance:[.05,1],ridge:[.05,1000],dividerThickness:[1.2,1000],innerFilletRadius:[.05,1000],outerFilletRadius:[.05,1000],openingWidth:[.05,1000],openingHeight:[.05,1000],openingDepth:[.05,1000]};
 const flags=['divider','filletInside','filletOutside','openingGroove'];
@@ -12,13 +12,13 @@ export function validateSnapLidPreset(values){
  for(const [key,options]of Object.entries(enums)){if(!options.includes(values?.[key]))throw Error('選択設定が不正です');out[key]=values[key];}
  for(const key of ridgeOptions){
   if(values[key]===undefined)continue;
-  if(!Number.isFinite(values[key])||values[key]<(key==='ridgeRadius' ? .01 : .05)||values[key]>1000)throw Error('山の根元幅と蓋の溝寸法を確認してください。');
+  if(!Number.isFinite(values[key])||values[key]<(key==='ridgeRadius'||key==='targetRetention' ? .01 : .05)||values[key]>1000)throw Error('山の根元幅と蓋の溝寸法を確認してください。');
   out[key]=values[key];
  }
  if((out.grooveDepth===undefined)!==(out.grooveWidth===undefined))throw Error('固定する溝の深さと幅を確認してください。');
  for(const k of placementOptions)if(values[k]!==undefined)out[k]=values[k];
  checkPlacement(out);
- if(out.ridgeRadius!==undefined||out.closeAngle!==undefined||out.openAngle!==undefined||out.grooveTop!==undefined)checkRidgeFit(out);
+ if(out.targetRetention!==undefined||out.ridgeRadius!==undefined||out.closeAngle!==undefined||out.openAngle!==undefined||out.grooveTop!==undefined)checkRidgeFit(out);
  if(values.entryChamfer!==undefined||values.playPadHeight!==undefined||values.entrySide!==undefined){
   entrySettings(values,ridgeDimensions(values));
   for(const k of ['entryChamfer','entrySide','playPadHeight'])if(values[k]!==undefined)out[k]=values[k];
@@ -26,10 +26,10 @@ export function validateSnapLidPreset(values){
  const count=values?.dividerCompartments;if(!Number.isInteger(count)||count<2||count>4)throw Error('収納部分は2〜4分割で指定してください');out.dividerCompartments=count;
  const offsets=values?.dividerOffsets;if(!Array.isArray(offsets)||offsets.length!==count-1||!offsets.every(v=>typeof v==='number'&&Number.isFinite(v)&&Math.abs(v)<=1000))throw Error('仕切りの位置が不正です');out.dividerOffsets=[...offsets];
  if(![0,1].includes(values?.openingSide))throw Error('爪掛けの位置が不正です');out.openingSide=values.openingSide;
- return out;
+ return resolveRidge(out);
 }
 export function installSnapLidPresets(parent,{read,apply,storage=()=>window.localStorage}){
- const box=document.createElement('fieldset');box.id='snap-lid-presets';box.innerHTML='<legend>被せ蓋のプリセット</legend><label>保存済みの設定<select id="snap-lid-preset-select"><option value="">設定を選択</option></select></label><div class="snap-lid-preset-actions"><button id="snap-lid-preset-apply" type="button">呼び出す</button><button id="snap-lid-preset-delete" type="button">削除</button></div><label>名前（プリンター・材料など）<input id="snap-lid-preset-name" type="text" maxlength="60" placeholder="例：自宅プリンター・PLA"></label><button id="snap-lid-preset-save" type="button">現在の設定を保存／同名を更新</button><p>寸法・すき間・仕切り・フィレット・爪掛け・配置を、このブラウザーに保存します。対象ボディは現在の選択を使います。クリック指定の爪掛け面は呼び出した後に選び直してください。</p><p id="snap-lid-preset-status" role="status" aria-live="polite"></p>';
+ const box=document.createElement('fieldset');box.dataset.skipDraft='';box.id='snap-lid-presets';box.innerHTML='<legend>被せ蓋のプリセット</legend><label>保存済みの設定<select id="snap-lid-preset-select"><option value="">設定を選択</option></select></label><div class="snap-lid-preset-actions"><button id="snap-lid-preset-apply" type="button">呼び出す</button><button id="snap-lid-preset-delete" type="button">削除</button></div><label>名前（プリンター・材料など）<input id="snap-lid-preset-name" type="text" maxlength="60" placeholder="例：自宅プリンター・PLA"></label><button id="snap-lid-preset-save" type="button">現在の設定を保存／同名を更新</button><p>寸法・すき間・仕切り・フィレット・爪掛け・配置を、このブラウザーに保存します。対象ボディは現在の選択を使います。クリック指定の爪掛け面は呼び出した後に選び直してください。</p><p id="snap-lid-preset-status" role="status" aria-live="polite"></p>';
  parent.querySelector('#snap-lid-target').closest('label').before(box);box.addEventListener('input',e=>e.stopPropagation());const el=id=>box.querySelector('#'+id),status=(message,error=false)=>{el('snap-lid-preset-status').textContent=message;el('snap-lid-preset-status').classList.toggle('error',error);};let presets=[];
  function refresh(selected=''){el('snap-lid-preset-select').replaceChildren(new Option('設定を選択',''));for(const p of presets)el('snap-lid-preset-select').add(new Option(p.name,p.name));el('snap-lid-preset-select').value=selected;el('snap-lid-preset-apply').disabled=el('snap-lid-preset-delete').disabled=!selected;}
  try{const raw=storage().getItem(snapLidPresetKey);if(raw){const data=JSON.parse(raw);if(data.version!==1||!Array.isArray(data.presets)||data.presets.length>50)throw Error();const names=new Set();presets=data.presets.map(p=>{if(typeof p.name!=='string'||!p.name.trim()||p.name.length>60||names.has(p.name))throw Error();names.add(p.name);return {name:p.name,values:validateSnapLidPreset(p.values)};});}}catch{status('保存済みの設定を読み込めませんでした。被せ蓋は通常どおり使用できます。',true);}refresh();
