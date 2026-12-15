@@ -1,3 +1,4 @@
+import {installSupportGoals} from './print-support-goals.js';
 import {installSurfaceTools} from './print-support-surface-tools.js';
 import {installFinishing} from './print-support-finishing-view.js';
 import {installSupportCoupon} from './print-support-coupon-view.js';
@@ -243,9 +244,22 @@ export function createPrintSupportDialog({getControls=()=>null,scene,host,canvas
   if(!dialog.open||inflight||batchPending||getFeatures()!==original)return [];
   return (batching()?currentBatch():cached?[cached]:[]).filter(supportPreviewExportable);
  }});
- const coupon=installSupportCoupon({$,anchor:followRow,host,canvas,camera,scene,meshes,download,
+ function applyRibSettings(patch){
+  const before=spec();
+  stopPicking();resetStructure();
+  for(const [name,value]of Object.entries(patch)){
+   const el=$(name);if(!el)throw Error('設定欄が見つかりません。'+name);
+   el[el.type==='checkbox'?'checked':'value']=value;
+  }
+  alignWidth();schedule(false,null,changedFields(before,spec()));
+ }
+ const goals=installSupportGoals({$,anchor:followRow,apply:applyRibSettings});
+ const coupon=installSupportCoupon({$,anchor:followRow,host,canvas,camera,scene,meshes,download,fitPreview,applySettings:applyRibSettings,
   state:()=>({preview,input:cached?.input,trial:trialPreview?.kind==='coupon'?trialPreview:null}),
-  stopPick:surfaceTools.end,show:trial=>{trialPreview=trial;controls();},restore:()=>{clearTrialPreview();controls();},
+  stopPick:surfaceTools.end,show:trial=>{trialPreview=trial;controls();},restore:()=>{
+   const refit=trialPreview?.comparison;clearTrialPreview();controls();
+   if(refit&&preview)fitPreview(new THREE.Box3().setFromObject(preview));
+  },
   async run(spec){
    if(!canExportPreview()||batching())return;
    const current=previewOutputIsCurrent();busy=true;trialBusy=true;controls();
@@ -255,7 +269,7 @@ export function createPrintSupportDialog({getControls=()=>null,scene,host,canvas
   async save(exportFile){
    if(busy||trialPreview?.kind!=='coupon')return;
    const current=previewOutputIsCurrent();busy=true;controls();
-   try{if(await exportFile(current))notify('実モデルの試験片を3MF出力しました');}
+   try{if(await exportFile(current))notify(trialPreview?.comparison?'比較用の3種類を1枚の3MFに出力しました':'実モデルの試験片を3MF出力しました');}
    catch(error){if(current())$('coupon-status').textContent=error.message;}
    finally{if(current()){busy=false;controls();}}
   }
@@ -413,6 +427,7 @@ export function createPrintSupportDialog({getControls=()=>null,scene,host,canvas
   comparisonControls();
   const blocked=busy||picking||inflight||batchPending;
   const masked=removal.active||ribPicking||ribBatch||contactView.active||!!ribReview.length;
+  goals.sync(walls,busy||masked||picking||!!trialPreview||sliceReview.checking);
   coupon.sync(walls&&!batch,blocked||masked||!!trialPreview&&trialPreview.kind!=='coupon'||sliceReview.checking||!cached?.result.supportPreview?.exportStatus?.ok);
   sliceReview.panel.hidden=!walls;
   sliceReview.sync(blocked||masked||!!trialPreview,!blocked&&!masked&&trialPreview?.kind==='slice');
@@ -432,6 +447,8 @@ export function createPrintSupportDialog({getControls=()=>null,scene,host,canvas
    exportState.dataset.state=count&&!batchPending?'ready':batchPending?'checking':'unavailable';
    exportState.textContent=batchPending?'3MF：対象ごとに検査中…':count?'3MF出力可能：'+count+'ボディ。出力可能な対象・リブと必要な土台をまとめます。':'3MF出力可能なボディはありません。';
   }
+  // Leave the trial output controls unobstructed by the full-model footer.
+  $('apply').parentElement.style.position=trialPreview?.kind==='coupon'?'static':'';
   if(trialPreview||sliceReview.checking){
    for(const control of [$('apply'),$('export3mf'),$('rib-pick'),$('rib-batch'),$('contact-highlight'),$('trial-export')])control.disabled=true;
   }
@@ -727,7 +744,7 @@ export function createPrintSupportDialog({getControls=()=>null,scene,host,canvas
   for(const key of surfaceKeys)$(key)[$(key).type==='checkbox'?'checked':'value']=settings[key];
   if($('style').value!==settings.style){clearRibEdits();excludedRibs=[];excludedRibBlockers=[];}
   for(const key of ['style','baseMode','wallDirection'])$(key).value=settings[key];
-  finishing.load(settings);wallOffset=settings.wallOffset||0;alignWidth();schedule(false,null,changedFields(before,spec()));
+  goals.reset();finishing.load(settings);wallOffset=settings.wallOffset||0;alignWidth();schedule(false,null,changedFields(before,spec()));
  }});
  function showFailureDetails(record){
   const calculation=record.calculation,stage=supportCalculationLabel(calculation),retryResult=supportRetryLabel(calculation?.retry);
@@ -1168,7 +1185,7 @@ export function createPrintSupportDialog({getControls=()=>null,scene,host,canvas
   onStart();original=getFeatures();editing=feature;const index=feature?original.findIndex(f=>f.id===feature.id):-1;if(feature&&index<0)return;history=feature?original.slice(0,index):original;
   stopPicking();holeOpenings.clear();
   const rendered=rebuild(history);let ids;try{ids=[...rendered.keys()];fastView.prepare(rendered,restored?.input.target||feature?.spec.target||target||ids[0]);}finally{rendered.forEach(b=>b.geometry.dispose());}if(!ids.length){notify('先にソリッドを作成してください');return;}
-  $('target').replaceChildren(...ids.map(bodyId=>new Option(bodyName(bodyId),bodyId)));$('target').value=restored?.input.target||feature?.spec.target||target||ids[0];if(!$('target').value)$('target').value=ids[0];id=feature?.id||restored?.input.id||crypto.randomUUID();selectedFaces=structuredClone(restored?.input.faces||feature?.spec.faces||(selection?[selection]:[]));const values=restored?.input||feature?.spec||{...printSupportDefaults,...printSupportNewDefaults};coupon.reset();surfaceTools.load(values);finishing.load(values);
+  $('target').replaceChildren(...ids.map(bodyId=>new Option(bodyName(bodyId),bodyId)));$('target').value=restored?.input.target||feature?.spec.target||target||ids[0];if(!$('target').value)$('target').value=ids[0];id=feature?.id||restored?.input.id||crypto.randomUUID();selectedFaces=structuredClone(restored?.input.faces||feature?.spec.faces||(selection?[selection]:[]));const values=restored?.input||feature?.spec||{...printSupportDefaults,...printSupportNewDefaults};goals.reset();coupon.reset();surfaceTools.load(values);finishing.load(values);
   for(const key of surfaceKeys)$(key)[$(key).type==='checkbox'?'checked':'value']=values[key]??surfaceDefaults[key];
   $('style').value=restored?values.style||'posts':feature?(feature.spec.style||'posts'):printSupportNewDefaults.style;for(const key of keys){const legacy={bottomInterfaceLineWidth:'interfaceLineWidth',bottomInterfaceSpacing:'interfaceSpacing'}[key];$(key).value=values[key]??(legacy?values[legacy]??printSupportDefaults[legacy]:printSupportDefaults[key]);}for(const key of toggles)$(key).checked=['wallTies','autoReinforce'].includes(key)&&feature&&!restored?!!feature.spec[key]:values[key]??(key==='skipSmallExterior'?!restored:key==='skipSmallBores'?printSupportNewDefaults.skipSmallBores:printSupportDefaults[key]);$('mode').value=restored?values.mode:feature?feature.spec.mode:selectedFaces.length?'face':'auto';$('baseMode').value=restored?values.baseMode||'bed':feature?(feature.spec.baseMode||'bed'):values.baseMode;$('wallDirection').value=values.wallDirection||'auto';wallOffset=values.wallOffset||0;planPanel.open=false;clearRibEdits();ribLayoutTarget=$('target').value;excludedRibs=[...(values.excludedRibs||[])];excludedRibBlockers=[...(values.excludedRibBlockers||[])];faceOverrides=new Map();if(values.faceOverrides?.length)faceOverrides.set($('target').value,structuredClone(values.faceOverrides));batchEntries=new Map();batchIds=new Map();batchAdjustments=new Map();batchGroup=crypto.randomUUID();targetCount=ids.length;batchPanel.init(ids,initialTargets.filter(id=>ids.includes(id)).slice(0,12));coverageView.resetDisplay();$('rib-print-policies').checked=false;ribPicking=false;ribView.setDisplay();roofView.setSelected(null);busy=false;picking=false;cached=null;fitted=false;exportFocus=false;$('apply').textContent=feature?'変更を適用':'連結リブサポートを作成';lastFailure=null;materialInvalid=false;failurePanel.hidden=true;presets.reload();if(restored)for(const key of [...keys,...toggles,'style','mode','baseMode','wallDirection','target']){const value=restored.fields[key];if(value!==undefined){if(toggles.includes(key))$(key).checked=value===true;else if(key!=='target'||ids.includes(value))$(key).value=value;}}holeView.reset($('target').value,values.holeProtections);dialog.show();if(restored){invalidate();controls();retry.hidden=false;$('info').textContent='失敗した設定を復元しました。値を変更するか「この設定でプレビュー」を押してください。';$('error').textContent='';}else schedule();
  }

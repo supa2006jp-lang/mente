@@ -1,3 +1,4 @@
+import {perforateWall} from './print-support-perforate.js';
 import {ribPrism} from './print-support-wall-windows.js';
 import * as R from 'replicad';
 import {cadMesh} from './cad-mesh.js';
@@ -19,7 +20,8 @@ export function* finishWalls(records,candidates,bodies,tools,skins,ties,settings
  const p={...finishingDefaults,...settings},ears=[];
  const info={angle:p.ribAngle??null,notches:[],necks:[],ears:[],guards:(p.hingeZones||[]).map(g=>g.kind)};
  const snap=p.snapEnd!=='off';
- if(!snap&&!p.brimEars&&!p.nipperAccess)return {ears,info};
+ if(p.perforate)info.perforation={rows:[],holes:0};
+ if(!snap&&!p.brimEars&&!p.nipperAccess&&!p.perforate)return {ears,info};
  const reserved=[...bodies.values(),...tools.map(t=>t.shape)];
  const obstacles=reserved.concat(ties,skins).map(shape=>({shape,box:bounds(shape)}));
  const clear=(probe,items)=>{
@@ -81,7 +83,9 @@ export function* finishWalls(records,candidates,bodies,tools,skins,ties,settings
     wall=next;info.notches.push({id,point:turnPoint(point(mid,end,z+h/2),angle),depth:d,height:h});break search;
    }
   }
-  if(info.notches.length+info.necks.length>samples){
+  const before=wall;
+  if(p.perforate)wall=perforateWall(wall,record,p,info.perforation,{hold,box,roof,sole,obstacles});
+  if(wall!==before||info.notches.length+info.necks.length>samples){
    record.shape=global(wall);
    if(p.preview&&!p.contactLines)Object.assign(candidate,cadMesh(record.shape));
   }

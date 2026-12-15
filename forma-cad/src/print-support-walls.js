@@ -1,3 +1,4 @@
+import {addBedLinks} from './print-support-bed-links.js';
 import {hingeTools} from './print-support-hinge-guards.js';
 import {finishWalls} from './print-support-finishing.js';
 import {ribFrameTies,ribFrameWindows,turnShape} from './print-support-rib-frame.js';
@@ -917,7 +918,7 @@ function* prepareWallSupports(bodies,p,onProgress,scopeCache,ceilingContext,layo
   const analysis={style:'walls',edgeMargin:p.edgeMargin,count:walls.length,contacts:[],topGap:p.topGap,bottomGap:0,baseMode:p.baseMode,baseBodyIds:[...baseBodyIds],modelBasedCount:baseBodyIds.size?walls.length:0,bedBasedCount:baseBodyIds.size?0:walls.length,footDiameter:p.footDiameter,postDiameter:p.wallThickness,reinforcements:ties.length,skipped:omitted,omittedReinforcement:skippedTies,limited:false,bedZ:p.bedZ,wallPitch:p.wallPitch,wallThickness:p.wallThickness,layerHeight:p.layerHeight,faceCount,blockerCount:blockers.length,complete:omitted===0&&!ribIssues.length,wallTies:{enabled:p.wallTies,interval:p.tieInterval,count:ties.length,levels:[...tieLevels].sort((a,b)=>a-b),thickness:2*p.layerHeight,neckWidth:Math.min(Math.max(1.6,Math.min(3,2*p.wallThickness)),Math.max(.6,p.wallThickness))}};
   if(p.sideGap)analysis.sideGap=p.sideGap;
   if(p.holeProtections?.length)analysis.holeProtections=protectionTools.filter(t=>!t.protection.kind).map(tool=>tool.protection);
-  if(p.protectHinge||p.brimEars||p.nipperAccess||p.snapEnd&&p.snapEnd!=='off'||p.ribAngle!=null)analysis.finishing=info;
+  if(p.perforate||p.protectHinge||p.brimEars||p.nipperAccess||p.snapEnd&&p.snapEnd!=='off'||p.ribAngle!=null)analysis.finishing=info;
   if(p.fillGaps)analysis.gapFill=gapFill;
   if(p.fallbackPosts){
    const fallback=columns.filter(column=>!column.local);
@@ -1142,6 +1143,11 @@ export function* makeWallSupportSteps(bodies,p,onProgress,{bodyKey}={}){
    const result=separateSupport(shape,p.supportCuts,wallRecords,p,onProgress);
    shape.delete();shape=result.shape;
    analysis.supportCuts=result.summary;analysis.blockerCount=blockers.length;
+  }
+  if(shape&&p.firstLayerLink){
+   const added=yield* addBedLinks(shape,bodies,p,onProgress);
+   if(added.shape!==shape){shape.delete();shape=added.shape;}
+   analysis.firstLayer=added.summary;
   }
   if(shape){
    onProgress?.({stage:'サポート全体と本体の干渉を確認しています'});

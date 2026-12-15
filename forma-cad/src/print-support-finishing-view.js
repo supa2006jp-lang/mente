@@ -11,6 +11,14 @@ export function installFinishing({$,anchor,change}){
   check('angleEnabled','リブの向きを角度で指定')+
   '<div data-fields="angleEnabled">'+field('ribAngle','X方向からの角度 (°)',-180,180)+
   '<div class="editor-actions">'+[0,30,45,60,90].map(a=>'<button type="button" data-angle="'+a+'">'+a+'°</button>').join('')+'</div></div>'+
+  check('firstLayerLink','第1層から本体とつなぐ')+
+  pair('firstLayerLink',field('firstLayerWidth','帯幅 (mm)',.4,16)+field('firstLayerHeight','第1層の厚さ (mm)',.06,.4)+
+   field('firstLayerPitch','帯の間隔 (mm)',5,100)+field('firstLayerReach','届く距離 (mm)',1,100)+
+   '<small style="grid-column:1/-1">厚さはスライサーの初層高さに合わせてください。ベッドに接する本体とリブだけをつなぎます。</small>')+
+  check('perforate','縦のミシン目で折り分ける')+
+  pair('perforate',field('perforationPitch','列の間隔 (mm)',6,100)+field('perforationWidth','穴の幅 (mm)',.2,2)+
+   field('perforationLength','穴の長さ (mm)',1,15)+field('perforationLayers','つなぎの層数',1,12)+
+   '<small style="grid-column:1/-1">長いリブを等分し、指定長を層に合わせて切り上げます。上下の薄皮と横つなぎを残します。</small>')+
   check('nipperAccess','ニッパーの差し込み口')+
   pair('nipperAccess',field('nipperDepth','奥行き (mm)',1,15)+field('nipperHeight','高さ (mm)',1,12))+
   '<label>折り取り用のくびれ<select data-id="snapEnd"><option value="off">なし</option><option value="top">上端</option><option value="bottom">下端</option><option value="both">上下両端</option></select></label>'+
@@ -22,13 +30,14 @@ export function installFinishing({$,anchor,change}){
   '<small data-id="finishing-status" role="status" style="display:block;line-height:1.6"></small>';
  anchor.append(panel);
  const enabled=k=>k==='snapEnd'?$(k).value!=='off':$(k).checked;
- const groups={angleEnabled:['ribAngle'],nipperAccess:['nipperDepth','nipperHeight'],snapEnd:['snapWidth','snapLayers'],
+ const groups={firstLayerLink:['firstLayerWidth','firstLayerHeight','firstLayerPitch','firstLayerReach'],
+  perforate:['perforationPitch','perforationWidth','perforationLength','perforationLayers'],angleEnabled:['ribAngle'],nipperAccess:['nipperDepth','nipperHeight'],snapEnd:['snapWidth','snapLayers'],
   protectHinge:['hingeMargin'],brimEars:['earDiameter','earLayers']};
  function fields(){
   for(const key of Object.keys(groups)){
    const row=panel.querySelector('[data-fields="'+key+'"]');
-   row.style.display=enabled(key)?groups[key].length===2?'grid':'block':'none';
-   for(const k of groups[key])$(k).disabled=!enabled(key);
+   row.style.display=enabled(key)?groups[key].length>=2?'grid':'block':'none';
+   for(const k of groups[key]){$(k).disabled=!enabled(key);$(k).required=enabled(key);}
   }
  }
  function load(values){
@@ -39,6 +48,7 @@ export function installFinishing({$,anchor,change}){
  }
  panel.oninput=e=>{
   const k=e.target.dataset.id;
+  if(k==='perforate'&&enabled(k))$('perforationWidth').value=Math.max($('lineWidth').valueAsNumber,$('perforationWidth').valueAsNumber);
   if(k==='snapEnd'&&enabled(k)&&$('snapWidth').valueAsNumber<$('lineWidth').valueAsNumber)
    $('snapWidth').value=$('lineWidth').value;
   fields();change(k);
@@ -56,11 +66,16 @@ export function installFinishing({$,anchor,change}){
  }
  function sync(walls,analysis,busy){
   panel.hidden=!walls;fields();
-  if(busy)for(const control of panel.querySelectorAll('input,select,button'))control.disabled=true;
+  if(!walls||busy)for(const control of panel.querySelectorAll('input,select,button'))control.disabled=true;
   if(walls&&enabled('angleEnabled')){
    $('wallDirection').disabled=true;$('rib-rotate').disabled=true;
   }
-  const rows=[],a=analysis?.finishing;
+  const rows=[],a=analysis?.finishing,base=analysis?.firstLayer;
+  if(base)rows.push(base.links.length?'第1層の連結 '+base.links.length+' 本'+(base.limited?'（上限）':''):'第1層の連結なし。'+base.reason);
+  if(a?.perforation){
+   const {rows:lines,holes,limited}=a.perforation;
+   rows.push(holes?'ミシン目 '+lines.length+' 列・'+holes+' 穴'+(limited?'（上限）':''):'ミシン目なし。列の間隔か穴の長さを小さくしてください');
+  }
   if(a){
    if(a.angle!=null)rows.push('X方向から '+a.angle+'°');
    if(enabled('nipperAccess'))rows.push('差し込み口 '+a.notches.length+' / '+analysis.count+' 枚');
