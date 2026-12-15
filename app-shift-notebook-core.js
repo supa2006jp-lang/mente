@@ -3583,6 +3583,11 @@
             const parsedMarks = JSON.parse(value || '[]');
             if (!Array.isArray(parsedMarks)) return [];
             const marks = this.expandShiftPhotoCompareMarkImageRefs(parsedMarks);
+            // Undoing a colour or width edit must preserve unset motion endpoints.
+            const endValue = (value, min, max) => {
+                const n = this.getShiftPhotoCompareAnimationNumber(value);
+                return n === '' ? '' : Math.max(min, Math.min(max, n));
+            };
             return marks.map(mark => ({
                 mode: ['circle', 'triangle', 'arrow', 'dimension', 'rect', 'table', 'text', 'boxedText', 'callout', 'number', 'xmark', 'freehand', 'polyline', 'mosaic', 'image', 'video'].includes(mark.mode) ? mark.mode : 'circle',
                 x: Number.isFinite(Number(mark.x)) ? Number(mark.x) : 0,
@@ -3716,10 +3721,10 @@
                 animationEndY: this.getShiftPhotoCompareAnimationNumber(mark.animationEndY),
                 animationEndImageX: this.getShiftPhotoCompareAnimationNumber(mark.animationEndImageX),
                 animationEndImageY: this.getShiftPhotoCompareAnimationNumber(mark.animationEndImageY),
-                animationEndSize: Number.isFinite(Number(mark.animationEndSize)) ? Math.max(8, Math.min(1400, Number(mark.animationEndSize))) : '',
-                animationEndAngle: Number.isFinite(Number(mark.animationEndAngle)) ? Math.max(0, Math.min(360, Number(mark.animationEndAngle))) : '',
-                animationEndStretch: Number.isFinite(Number(mark.animationEndStretch)) ? Math.max(0.05, Math.min(1000, Number(mark.animationEndStretch))) : '',
-                animationEndStretchY: Number.isFinite(Number(mark.animationEndStretchY)) ? Math.max(0.05, Math.min(1000, Number(mark.animationEndStretchY))) : '',
+                animationEndSize: endValue(mark.animationEndSize, 8, 1400),
+                animationEndAngle: endValue(mark.animationEndAngle, 0, 360),
+                animationEndStretch: endValue(mark.animationEndStretch, 0.05, 1000),
+                animationEndStretchY: endValue(mark.animationEndStretchY, 0.05, 1000),
                 wrapWidth: Math.max(0, Number(mark.wrapWidth) || 0),
                 wrapHeight: Math.max(0, Number(mark.wrapHeight) || 0),
                 ...(Array.isArray(mark.photoFrames) && mark.photoFrames.length ? { photoFrames: mark.photoFrames } : {}),
@@ -22390,7 +22395,8 @@
                     <button type="button" id="shift-photo-compare-force-color" aria-pressed="false" onclick="app.togglePhotoDirectColor()" title="選んだ色を、クリックした文字の中・縁・線などに直接適用"><i class="fa-solid fa-fill-drip" aria-hidden="true"></i> 強制変換</button>
                 </div>
                 <div class="photo-direct-color">
-                    <label>変換色 <input type="color" aria-label="強制変換の色"><output></output></label>
+                    <label><span>変換色</span> <input type="color" aria-label="強制変換の色"><output></output></label>
+                    <button type="button" class="photo-direct-snap" aria-label="細い線や縁に吸着" aria-pressed="true" title="近くの線や縁が1つのときに吸着します。重なったらTabで選択">吸着</button>
                     <button type="button" class="photo-direct-zoom" aria-label="4倍ルーペ" aria-pressed="true" title="4倍ルーペの表示を切り替え"><i class="fa-solid fa-magnifying-glass-plus" aria-hidden="true"></i> 4倍</button>
                     <button type="button" class="photo-direct-compact" aria-expanded="true">たたむ</button>
                 </div>
@@ -22416,12 +22422,19 @@
                     </div>
                     <div class="photo-direct-mini" role="group" aria-label="ミニパレット"></div>
                     <div class="photo-direct-review" hidden>
-                        <div class="photo-direct-source"></div>
+                        <div class="photo-direct-fields" hidden>
+                            <div class="photo-direct-fields-head">
+                                <span>コピーする項目</span>
+                                <button type="button" class="photo-direct-fields-all">全解除</button>
+                            </div>
+                            <div class="photo-direct-source" role="group" aria-label="コピーする項目"></div>
+                        </div>
                         <div class="photo-direct-info">
                             <span role="status"></span>
                             <select class="photo-direct-scope" aria-label="同色一括の範囲" hidden>
                                 <option value="local">この写真</option>
                                 <option value="all">比較全体</option>
+                                <option value="range">範囲指定</option>
                             </select>
                             <button type="button" class="photo-direct-resample" hidden>取り直す</button>
                             <button type="button" class="photo-direct-format-end" hidden>終了</button>
@@ -22432,7 +22445,8 @@
                             <button type="button" class="photo-direct-exact" title="許容範囲を0に戻す">完全一致</button>
                         </div>
                         <div class="photo-direct-exclude" hidden>
-                            <span>タップで除外・復帰</span>
+                            <button type="button" class="photo-direct-guides" aria-pressed="true" aria-label="変換対象の目印" title="変換する図形を点線、除外した図形を×で表示"><i aria-hidden="true"></i> 目印</button>
+                            <span>押して除外・復帰</span>
                             <button type="button" class="photo-direct-include-all" hidden>除外を解除</button>
                         </div>
                         <div class="photo-direct-actions" hidden>
@@ -22730,7 +22744,8 @@
         const toggle = panel.querySelector('#shift-photo-compare-palette-toggle');
         // Keep the folded palette off the photo on narrow portrait screens.
         // The user's saved drag position, if present, still takes precedence.
-        const folded = palette.classList.contains('is-compact') && panel.clientWidth <= 560;
+        const folded = panel.clientWidth <= 560 && (palette.classList.contains('is-compact')
+            || palette.querySelector('.photo-direct-tools[data-mode="format"]'));
         const below = compact && !side && !folded ? Math.max(8, toggle.getBoundingClientRect().bottom - panelRect.top + 6) : 8;
         const space = Math.min(wrap.clientHeight - 16, Math.max(300, wrap.clientHeight - below - 8));
         palette.style.maxHeight = Math.min(680, space) + 'px';
