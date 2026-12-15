@@ -22410,19 +22410,33 @@
                             <option value="fill">塗りだけ</option>
                             <option value="background">背景だけ</option>
                         </select>
-                        <button type="button" class="photo-direct-pin" aria-pressed="false" title="次に選ぶ部分を固定して色を試す（F）"><i class="fa-solid fa-thumbtack" aria-hidden="true"></i> 固定</button>
-                        <button type="button" class="photo-direct-batch" aria-pressed="false" title="同じ色の部分をまとめて確認してから反映">同色一括</button>
+                        <button type="button" class="photo-direct-pin" aria-pressed="false" title="次に選ぶ部分を固定して色を試す（F）">固定</button>
+                        <button type="button" class="photo-direct-batch" aria-pressed="false" title="同じ色や似た色の部分をまとめて確認してから反映">同色一括</button>
+                        <button type="button" class="photo-direct-format" aria-label="書式スポイト" aria-pressed="false" title="書式スポイトで色・縁・線幅を別の図形にコピー"><i class="fa-solid fa-eye-dropper" aria-hidden="true"></i> 書式</button>
                     </div>
+                    <div class="photo-direct-mini" role="group" aria-label="ミニパレット"></div>
                     <div class="photo-direct-review" hidden>
+                        <div class="photo-direct-source"></div>
                         <div class="photo-direct-info">
                             <span role="status"></span>
                             <select class="photo-direct-scope" aria-label="同色一括の範囲" hidden>
                                 <option value="local">この写真</option>
                                 <option value="all">比較全体</option>
                             </select>
+                            <button type="button" class="photo-direct-resample" hidden>取り直す</button>
+                            <button type="button" class="photo-direct-format-end" hidden>終了</button>
+                        </div>
+                        <div class="photo-direct-similar" hidden>
+                            <label for="photo-direct-tolerance">類似色</label>
+                            <input type="range" id="photo-direct-tolerance" min="0" max="25" step="1" value="0" aria-label="類似色の許容範囲" title="右に動かすと元の色に近い色も含めます">
+                            <button type="button" class="photo-direct-exact" title="許容範囲を0に戻す">完全一致</button>
+                        </div>
+                        <div class="photo-direct-exclude" hidden>
+                            <span>タップで除外・復帰</span>
+                            <button type="button" class="photo-direct-include-all" hidden>除外を解除</button>
                         </div>
                         <div class="photo-direct-actions" hidden>
-                            <i class="photo-direct-sample" role="img"><b></b></i>
+                            <button type="button" class="photo-direct-before" aria-label="押している間だけ変更前を表示" aria-pressed="false" title="押している間だけ変更前を表示"><i class="photo-direct-sample" role="img"><b></b></i><span>長押し比較</span></button>
                             <button type="button" class="photo-direct-cancel" title="試した色を取り消す（Esc）">解除</button>
                             <button type="button" class="photo-direct-apply" title="プレビューした色を反映（Enter）"></button>
                         </div>
@@ -22714,7 +22728,10 @@
         palette.dataset.size = this.getShiftPhotoComparePickerPaletteSize();
         const side = compact && getComputedStyle(panel).getPropertyValue('--photo-side-width');
         const toggle = panel.querySelector('#shift-photo-compare-palette-toggle');
-        const below = compact && !side ? Math.max(8, toggle.getBoundingClientRect().bottom - panelRect.top + 6) : 8;
+        // Keep the folded palette off the photo on narrow portrait screens.
+        // The user's saved drag position, if present, still takes precedence.
+        const folded = palette.classList.contains('is-compact') && panel.clientWidth <= 560;
+        const below = compact && !side && !folded ? Math.max(8, toggle.getBoundingClientRect().bottom - panelRect.top + 6) : 8;
         const space = Math.min(wrap.clientHeight - 16, Math.max(300, wrap.clientHeight - below - 8));
         palette.style.maxHeight = Math.min(680, space) + 'px';
         const area = !compact ? 'photo' : side ? 'sidebar' : 'panel';

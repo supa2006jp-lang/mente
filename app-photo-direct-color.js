@@ -536,13 +536,39 @@
         return parts;
     }
 
-    function matchingParts(app, overlay, hit, source, filter, all) {
-        const matches = [];
+    // Perceptual distance in OKLab. At zero use the original hex value,
+    // so exact matches stay exact regardless of rounding or destination ink.
+    function oklab(hex) {
+        const [r, g, b] = hex.slice(1).match(/../g).map(pair => {
+            const n = parseInt(pair, 16) / 255;
+            return n <= 0.04045 ? n / 12.92 : ((n + 0.055) / 1.055) ** 2.4;
+        });
+        const l = Math.cbrt(0.4122214708*r + 0.5363325363*g + 0.0514459929*b);
+        const m = Math.cbrt(0.2119034982*r + 0.6806995451*g + 0.1073969566*b);
+        const s = Math.cbrt(0.0883024619*r + 0.2817188376*g + 0.6299787005*b);
+        return [0.2104542553*l + 0.793617785*m - 0.0040720468*s,
+            1.9779984951*l - 2.428592205*m + 0.4505937099*s,
+            0.0259040371*l + 0.7827717662*m - 0.808675766*s];
+    }
+
+    // Keep a stable entry per setting while the preview is open. Changing
+    // scope, filter, tolerance or trial ink must not lose manual exclusions.
+    function batchParts(app, overlay, hit, source) {
+        const parts = [];
         const cache = new Map();
+        const distances = new Map([[source, 0]]);
+        const origin = oklab(source);
         const add = part => {
-            if (matchesFilter(part, filter) && readInk(app, part, cache).current?.toLowerCase() === source) matches.push(part);
+            const ink = readInk(app, part, cache);
+            const original = ink.current?.toLowerCase();
+            if (!/^#[0-9a-f]{6}$/.test(original)) return;
+            if (!distances.has(original)) {
+                const delta = oklab(original).map((n, i) => n - origin[i]);
+                distances.set(original, Math.hypot(...delta) * 100);
+            }
+            parts.push({ ...part, original, distance: distances.get(original), runStart: ink.run?.start });
         };
-        for (const wrap of all ? overlay.querySelectorAll(surface) : [hit.wrap]) {
+        for (const wrap of overlay.querySelectorAll(surface)) {
             if (!wrap.getClientRects().length) continue;
             // Paper colours and annotation colours are separate scopes. A
             // white stroke should never turn the underlying sheet blue.
@@ -564,7 +590,15 @@
                 for (const part of allParts(app, mark, cache)) add({ ...part, mark, wrap });
             }
         }
-        return matches;
+        return parts;
+    }
+
+    function batchEntry(app, fixed, hit) {
+        if (!hit || (!hit.photo && !hit.mark)) return null;
+        const runStart = hit.faceIndex != null ? readInk(app, hit).run?.start : undefined;
+        return fixed.byOwner.get(hit.photo || hit.mark)?.find(part =>
+            part.key === hit.key && part.cell === hit.cell && part.region === hit.region &&
+            !!part.end === !!hit.end && part.runStart === runStart);
     }
 
     function paint(app, hits, color, source) {
@@ -576,7 +610,8 @@
             const { mark, photo, key, wrap } = hit;
             if (!wrap?.isConnected || (!photo && (!mark?.isConnected || app.isShiftPhotoCompareMarkLocked(mark)))) return false;
             const { current, base, gradient, item, values, run } = readInk(app, hit, cache);
-            if (!current || current.toLowerCase() === color || (source && current.toLowerCase() !== source)) return false;
+            const expected = hit.original || source;
+            if (!current || current.toLowerCase() === color || (expected && current.toLowerCase() !== expected)) return false;
             if (photo) {
                 if (app.getShiftPhotoComparePhotoByWrap(wrap) !== photo || !photo.isBlankBase) return false;
                 if (!backgrounds.has(photo)) backgrounds.set(photo, { targetPhoto: photo, color: base, gradient });
@@ -623,6 +658,88 @@
             }
         }
         app.commitPhotoSelectionEdit({ states: hits }, before);
+        return true;
+    }
+
+    // Copy only the appearance shared by the two marks. In particular, never
+    // carry over their point paths, text, size, pages or group/lock state.
+    const lineModes = ['circle', 'rect', 'xmark', 'triangle', 'arrow', 'freehand', 'polyline'];
+    function readFormat(app, hit) {
+        const mark = hit?.mark;
+        if (!mark?.isConnected || app.isShiftPhotoCompareMarkLocked(mark)) return null;
+        const d = mark.dataset;
+        const box = ['boxedText', 'callout'].includes(d.mode);
+        const text = box || ['number', 'text'].includes(d.mode);
+        const line = lineModes.includes(d.mode);
+        if (!text && !line && d.mode !== 'dimension' && !(d.mode === 'image' && d.imageShape === 'circle')) return null;
+        const ink = box && hit.faceIndex != null ? readInk(app, hit) : null;
+        const main = ink?.run?.color || (box ? d.textColor : d.color);
+        const format = { main, box, text, mark };
+        if (!text) format.stroke = Number(d.stroke);
+        if (text || line) {
+            format.edges = { outline: d.outline === '1', innerOutline: d.innerOutline === '1' };
+            for (const side of ['inner', 'outer']) {
+                if (!(side === 'inner' ? format.edges.innerOutline : format.edges.outline)) continue;
+                format.edges[side + 'OutlineColor'] = d[side + 'OutlineColor'];
+                format.edges[side + 'OutlineWidth'] = Number(d[side + 'OutlineWidth']);
+            }
+            if (text && format.edges.outline) format.edges.outerOutlineBlur = d.outerOutlineBlur === '1';
+        }
+        if (box) {
+            format.border = d.color;
+            format.borderWidth = Number(d.mode === 'boxedText' ? d.boxedBorderWidth : d.calloutBorderWidth);
+        }
+        if ((box && !d.wallpaperSrc) || d.mode === 'image') format.fill = d.fillColor;
+        if (hit.region != null) format.fill = readInk(app, hit).current;
+        return format;
+    }
+
+    function applyFormat(app, source, hit) {
+        const dest = readFormat(app, hit);
+        if (!dest || !isEditable(app._shiftPhotoCompareContext) || dest.mark === source.mark) return false;
+        const { mark } = dest, d = mark.dataset;
+        const settings = {};
+        let region, range;
+        if (dest.main !== source.main) {
+            if (dest.box && hit.faceIndex != null) range = readInk(app, hit);
+            if (!range?.run) settings[dest.box ? 'textColor' : 'color'] = source.main;
+        }
+        if (dest.stroke != null && source.stroke != null) {
+            const [min, max] = app.getShiftPhotoCompareStrokeLimits([d.mode]);
+            const stroke = Math.max(min, Math.min(max, source.stroke * 100)) / 100;
+            if (dest.stroke !== stroke) settings.stroke = stroke;
+        }
+        if (source.edges && dest.edges) {
+            for (const [key, value] of Object.entries(source.edges)) {
+                if (key === 'outerOutlineBlur' && !dest.text) continue;
+                if (value !== dest.edges[key]) settings[key] = value;
+            }
+        }
+        if (source.box && dest.box) {
+            if (source.border !== dest.border) settings.color = source.border;
+            if (source.borderWidth !== dest.borderWidth) {
+                settings[d.mode === 'boxedText' ? 'boxedBorderWidth' : 'calloutBorderWidth'] = source.borderWidth;
+            }
+        }
+        if (source.fill && dest.fill && dest.fill !== source.fill) {
+            if (hit.region != null) region = readInk(app, hit);
+            else settings.fillColor = source.fill;
+        }
+        if (!Object.keys(settings).length && !range?.run && !region?.item) return false;
+        const before = app.getShiftPhotoCompareSnapshot();
+        if (range?.run) {
+            range.run.color = source.main;
+            d.textColorRuns = JSON.stringify(range.values);
+            app.updateShiftPhotoCompareRichTextColorMirror(mark);
+            app.persistCurrentShiftPhotoCompareMarkPage(mark);
+        }
+        if (region?.item) {
+            region.item.color = source.fill;
+            d.polylineRegionFills = JSON.stringify(region.values);
+        }
+        app.applyShiftPhotoCompareSettingsToMark(mark, settings);
+        if (region?.item) app.refreshShiftPhotoComparePolylineRegions(mark);
+        app.commitPhotoSelectionEdit({ states: [hit] }, before);
         return true;
     }
 
@@ -951,14 +1068,14 @@
             row.setAttribute('aria-selected', 'true');
             choices.setAttribute('aria-activedescendant', row.id);
             count.textContent = (index + 1) + '/' + choices.childElementCount;
+            panel.querySelector('[data-action="apply"]').textContent = actions.label();
             const top = row.offsetTop, bottom = top + row.offsetHeight;
             if (top < choices.scrollTop) choices.scrollTop = top;
             else if (bottom > choices.scrollTop + choices.clientHeight) choices.scrollTop = bottom - choices.clientHeight;
         };
         const show = (cycle, color, avoid, mode) => {
             panel.querySelector('[data-action="pin"]').hidden = !!mode;
-            panel.querySelector('[data-action="apply"]').textContent = mode === 'batch' ? '一括プレビュー'
-                : mode === 'pin' ? 'この部分を固定' : 'この色を反映';
+            panel.querySelector('[data-action="apply"]').textContent = actions.label();
             choices.replaceChildren(...cycle.items.map((hit, index) => {
                 const row = document.createElement('button');
                 row.type = 'button';
@@ -1030,7 +1147,22 @@
         const sample = review.querySelector('.photo-direct-sample');
         const actions = review.querySelector('.photo-direct-actions');
         const confirm = actions.querySelector('.photo-direct-apply');
-        let mode = '', fixed = null;
+        const mini = controls.querySelector('.photo-direct-mini');
+        const format = controls.querySelector('.photo-direct-format');
+        const resample = controls.querySelector('.photo-direct-resample');
+        const finishFormat = controls.querySelector('.photo-direct-format-end');
+        const before = controls.querySelector('.photo-direct-before');
+        const tolerance = controls.querySelector('#photo-direct-tolerance');
+        const exact = controls.querySelector('.photo-direct-exact');
+        const exclude = controls.querySelector('.photo-direct-exclude');
+        const includeAll = controls.querySelector('.photo-direct-include-all');
+        let mode = '', fixed = null, copied = null, comparing = null, cancelTrial = null;
+        const inBatch = () => !!fixed && mode === 'batch';
+        const clearTrial = () => {
+            cancelTrial?.();
+            cancelTrial = null;
+        };
+        tolerance.value = '0';
         filter.value = '';
         scope.value = 'local';
         let press = null, frame = 0, timer = 0, cursor = null, cycle = null, shown = null;
@@ -1045,6 +1177,11 @@
                 preview(cursor);
             },
             pin: () => fix(selected()),
+            label: () => {
+                if (mode === 'format') return copied ? '書式を反映' : '書式を取得';
+                if (inBatch()) return fixed.excluded.has(batchEntry(this, fixed, selected())) ? '対象に戻す' : '対象から除外';
+                return mode === 'batch' ? '一括プレビュー' : mode === 'pin' ? 'この部分を固定' : 'この色を反映';
+            },
             apply: () => {
                 apply(cursor);
                 if (!fixed) reset();
@@ -1058,6 +1195,8 @@
             cycle = null;
             shown = null;
             tip.classList.remove('has-choice');
+            tip.classList.remove('is-excluded');
+            indicator.classList.remove('is-excluded');
             indicator.hidden = true;
         };
         const release = () => {
@@ -1071,17 +1210,35 @@
             clearChoice();
             cursor = null;
             tip.hidden = true;
+            if (fixed && !comparing) showCandidate(fixed.hit);
+        };
+        // Keep buttons in the same place while the user tries colours. Only
+        // committed edits enter the application's persistent recent list.
+        const renderMini = () => {
+            const colors = new Set([...this.getShiftPhotoComparePaletteRecentColors(),
+                ...this.getShiftPhotoCompareFavoritePickerColors(), '#dc2626', '#2563eb',
+                '#16a34a', '#f59e0b', '#111827', '#ffffff']);
+            mini.replaceChildren(...Array.from(colors).slice(0, 6).map(color => {
+                const button = document.createElement('button');
+                button.type = 'button';
+                button.dataset.color = color;
+                button.setAttribute('aria-label', button.title = color.toUpperCase());
+                button.setAttribute('aria-pressed', String(color === context.directColor.color));
+                button.style.setProperty('--mini-ink', color);
+                return button;
+            }));
         };
         const fold = value => {
+            if (value) renderMini();
             palette.classList.toggle('is-compact', value);
             compact.setAttribute('aria-expanded', String(!value));
             compact.textContent = value ? '色一覧' : 'たたむ';
             palette.scrollTop = 0;
             if (!palette.hidden) this.positionShiftPhotoComparePickerPalette();
         };
-        const swatches = () => palette.querySelectorAll('.shift-photo-compare-picker-swatch');
+        const swatches = () => palette.querySelectorAll('.shift-photo-compare-picker-swatch, .photo-direct-mini button');
         const choose = (color, touch = false) => {
-            if (!/^#[0-9a-f]{6}$/i.test(color)) return;
+            if (!/^#[0-9a-f]{6}$/i.test(color) || comparing) return;
             color = color.toLowerCase();
             context.directColor.color = color;
             input.value = color;
@@ -1091,6 +1248,12 @@
             if (fixed) refreshFixed(false);
             if (touch) fold(true);
         };
+        mini.addEventListener('click', event => {
+            const chip = event.target.closest('button');
+            if (!chip) return;
+            choose(chip.dataset.color);
+            if (event.detail) chip.blur();
+        }, { signal });
         const stop = () => {
             controller.abort();
             discard();
@@ -1154,52 +1317,115 @@
                 width: Math.max(0, right - left) + 'px', height: Math.max(0, bottom - top) + 'px' });
             indicator.hidden = false;
         };
+        const showFormat = () => {
+            const row = review.querySelector('.photo-direct-source');
+            row.replaceChildren();
+            if (!copied) return;
+            const part = (name, color) => {
+                const label = document.createElement('span');
+                if (color) {
+                    const chip = document.createElement('i');
+                    chip.style.backgroundColor = color;
+                    label.title = color.toUpperCase();
+                    label.append(chip);
+                }
+                label.append(name);
+                row.append(label);
+            };
+            part(copied.text ? '文字' : '線', copied.main);
+            if (copied.edges?.innerOutline) part('内縁', copied.edges.innerOutlineColor);
+            if (copied.edges?.outline) part('外縁', copied.edges.outerOutlineColor);
+            if (copied.fill) part('塗り', copied.fill);
+            if (copied.border) part('枠線', copied.border);
+            if (copied.stroke) part('線幅 ' + Math.round(copied.stroke * 100) + '%');
+        };
         const updateReview = () => {
-            const many = mode === 'batch';
+            const many = mode === 'batch', styling = mode === 'format';
             pin.setAttribute('aria-pressed', String(mode === 'pin'));
             batch.setAttribute('aria-pressed', String(many));
+            format.setAttribute('aria-pressed', String(styling));
+            filter.disabled = styling;
+            input.disabled = styling;
             if (mode) controls.dataset.mode = mode;
             else delete controls.dataset.mode;
             scope.hidden = !many;
+            tolerance.parentElement.hidden = !many;
+            const limit = Number(tolerance.value);
+            exact.textContent = limit ? '許容差 ' + limit + ' ↺' : '完全一致';
+            tolerance.setAttribute('aria-valuetext', exact.textContent);
+            resample.hidden = !styling || !copied;
+            finishFormat.hidden = !styling;
+            exclude.hidden = !inBatch();
             review.hidden = !mode;
             actions.hidden = !fixed;
             const global = fixed?.hit.wrap.matches('.shift-photo-compare-global-layer');
             scope.options[0].textContent = global ? '全体レイヤー' : 'この写真';
-            if (!fixed) {
+            showFormat();
+            if (styling) {
+                info.textContent = copied ? '貼り付け先を順に選択' : '書式のコピー元を選択';
+            } else if (!fixed) {
                 info.textContent = many ? '元の色を画面で選択' : '固定する部分を選択';
             } else {
                 const { hit, source, hits } = fixed;
                 const { color } = context.directColor;
-                const name = many ? (hit.photo ? '背景 ' : '') + hits.length + 'か所' : partName(this, hit);
-                info.textContent = name + (source === color ? '　別の色を選択' : '　試し塗り中');
+                const count = many ? fixed.matches.length - fixed.excludedCount : 1;
+                const pending = !hits.length && count > 0;
+                const name = many ? (hit.photo ? '背景 ' : '') + (pending ? count : hits.length) + 'か所' : partName(this, hit);
+                info.textContent = name + (pending ? '　別の色を選択' : hits.length ? '　試し塗り中' : '');
+                if (many) {
+                    includeAll.hidden = !fixed.excludedCount;
+                    exclude.querySelector('span').textContent = fixed.excludedCount
+                        ? fixed.excludedCount + 'か所を除外中' : '対象を押すと除外、もう一度で復帰';
+                }
                 sample.style.setProperty('--current-ink', source);
                 sample.style.setProperty('--direct-ink', color);
-                sample.title = source.toUpperCase() + ' → ' + color.toUpperCase();
-                sample.setAttribute('aria-label', sample.title);
+                sample.setAttribute('aria-label', source.toUpperCase() + ' → ' + color.toUpperCase());
                 confirm.textContent = many ? hits.length + 'か所に反映' : 'この色を反映';
-                confirm.disabled = !hits.length || source === color;
+                confirm.disabled = before.disabled = !hits.length;
             }
             if (!palette.hidden) this.positionShiftPhotoComparePickerPalette();
         };
         const refreshFixed = (recount = true) => {
-            clearPreview();
+            clearTrial();
             if (fixed) {
-                const { hit, source } = fixed;
-                if (recount) fixed.hits = mode === 'batch'
-                    ? matchingParts(this, overlay, hit, source, filter.value, scope.value === 'all') : [hit];
-                cancelPreview = previewParts(this, hit, fixed.hits, context.directColor.color);
-                showCandidate(hit);
+                const { hit, source, excluded } = fixed;
+                const { color } = context.directColor;
+                if (inBatch()) {
+                    if (!fixed.parts) fixed.parts = batchParts(this, overlay, hit, source);
+                    if (recount) {
+                        fixed.byOwner = new Map();
+                        fixed.matches = fixed.parts.filter(item => (scope.value === 'all' || item.wrap === hit.wrap) &&
+                            matchesFilter(item, filter.value) && item.distance <= Number(tolerance.value));
+                        for (const part of fixed.matches) {
+                            const owner = part.photo || part.mark;
+                            if (!fixed.byOwner.has(owner)) fixed.byOwner.set(owner, []);
+                            fixed.byOwner.get(owner).push(part);
+                        }
+                    }
+                    const included = fixed.matches.filter(part => !excluded.has(part));
+                    fixed.excludedCount = fixed.matches.length - included.length;
+                    fixed.hits = included.filter(part => part.original !== color);
+                } else fixed.hits = source === color ? [] : [hit];
+                if (!comparing) {
+                    cancelTrial = previewParts(this, hit, fixed.hits, color);
+                    showCandidate(hit);
+                }
             }
             updateReview();
         };
         const discard = () => {
-            fixed = null;
+            fixed = copied = comparing = null;
             mode = '';
+            before.setAttribute('aria-pressed', 'false');
+            before.querySelector('span').textContent = '長押し比較';
+            tolerance.value = '0';
+            clearTrial();
             reset();
             updateReview();
         };
         const setMode = next => {
             if (mode === next) return discard();
+            if (next === 'format' || mode === 'format') discard();
             reset();
             mode = next;
             refreshFixed();
@@ -1210,28 +1436,32 @@
             if (!source) return;
             reset();
             if (!mode) mode = 'pin';
-            fixed = { hit, source };
+            fixed = { hit, source, excluded: new Set() };
             palette.scrollTop = 0;
             refreshFixed();
         };
         const commit = () => {
-            if (!fixed || confirm.disabled) return;
+            if (!fixed || comparing || confirm.disabled) return;
             const { hits, source } = fixed;
             const { color } = context.directColor;
             discard();
             if (paint(this, hits, color, source)) {
                 this.rememberShiftPhotoComparePaletteColor(color);
                 choose(color);
+                renderMini();
                 this.showShiftPhotoCompareActionMessage(hits.length + 'か所の色を変更しました。');
             } else this.showShiftPhotoCompareActionMessage('対象が変わりました。もう一度選択してください。');
         };
         pin.addEventListener('click', () => setMode('pin'), { signal });
         batch.addEventListener('click', () => setMode('batch'), { signal });
+        format.addEventListener('click', () => setMode('format'), { signal });
+        resample.addEventListener('click', () => { copied = null; updateReview(); }, { signal });
+        finishFormat.addEventListener('click', discard, { signal });
         actions.querySelector('.photo-direct-cancel').addEventListener('click', discard, { signal });
         confirm.addEventListener('click', commit, { signal });
         filter.addEventListener('change', () => {
             reset();
-            if (fixed && !matchesFilter(fixed.hit, filter.value)) fixed = null;
+            if (fixed && !inBatch() && !matchesFilter(fixed.hit, filter.value)) fixed = null;
             refreshFixed();
             filter.blur();
         }, { signal });
@@ -1239,42 +1469,132 @@
             refreshFixed();
             scope.blur();
         }, { signal });
-        const optionsAt = event => choicesAt(this, overlay, ctx, event.clientX, event.clientY, filter.value);
+        tolerance.addEventListener('input', () => refreshFixed(), { signal });
+        exact.addEventListener('click', () => {
+            tolerance.value = '0';
+            refreshFixed();
+        }, { signal });
+        includeAll.addEventListener('click', () => {
+            fixed?.excluded.clear();
+            refreshFixed(false);
+        }, { signal });
+        // A momentary comparison only suspends the visual overrides. Keep the
+        // trial colour, tolerance, exclusions and undo stack completely intact.
+        const compare = token => {
+            if (!fixed || before.disabled || comparing) return;
+            comparing = token;
+            reset();
+            clearTrial();
+            indicator.hidden = true;
+            before.setAttribute('aria-pressed', 'true');
+            before.querySelector('span').textContent = '変更前';
+        };
+        const resume = () => {
+            if (!comparing) return;
+            comparing = null;
+            before.setAttribute('aria-pressed', 'false');
+            before.querySelector('span').textContent = '長押し比較';
+            refreshFixed(false);
+        };
+        before.addEventListener('pointerdown', e => {
+            if (!e.isPrimary || e.button !== 0 || comparing || !fixed) return;
+            e.preventDefault();
+            before.setPointerCapture(e.pointerId);
+            compare(e.pointerId);
+        }, { signal });
+        for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+            before.addEventListener(type, e => { if (comparing === e.pointerId) resume(); }, { signal });
+        }
+        before.addEventListener('contextmenu', e => e.preventDefault(), { signal });
+        before.addEventListener('keydown', e => {
+            if (![' ', 'Enter'].includes(e.key)) return;
+            e.preventDefault();
+            if (!e.repeat) compare('keyboard');
+        }, { signal });
+        before.addEventListener('keyup', e => {
+            if (comparing === 'keyboard' && [' ', 'Enter'].includes(e.key)) resume();
+        }, { signal });
+        before.addEventListener('blur', () => { if (comparing === 'keyboard') resume(); }, { signal });
+        window.addEventListener('blur', resume, { signal });
+        document.addEventListener('visibilitychange', () => { if (document.hidden) resume(); }, { signal });
+        const optionsAt = event => {
+            const options = choicesAt(this, overlay, ctx, event.clientX, event.clientY, mode === 'format' ? '' : filter.value);
+            if (inBatch() || mode === 'format') {
+                const direct = options.items[options.index];
+                const seen = new Set();
+                options.items = options.items.filter(item => {
+                    const key = inBatch() ? batchEntry(this, fixed, item)
+                        : readFormat(this, item) && item.mark;
+                    if (!key || seen.has(key)) return false;
+                    seen.add(key);
+                    return true;
+                });
+                options.index = options.items.indexOf(direct);
+            }
+            return options;
+        };
+        const pickAt = event => {
+            if (selected()) return selected();
+            if (inBatch() || (filter.value && mode !== 'format')) {
+                const options = optionsAt(event);
+                return options.items[options.index] || (options.items.length ? { empty: true, label: '候補あり' } : null);
+            }
+            const direct = findTarget(this, overlay, ctx, event.clientX, event.clientY);
+            if (mode === 'format' && (direct?.empty || direct?.photo)) {
+                return optionsAt(event).items[0] || direct;
+            }
+            return direct;
+        };
         const preview = (event, committed = false) => {
             const { clientX: x, clientY: y } = event;
             cursor = event;
             // Tolerate a small movement as the mouse button is pressed.
             if (cycle && list.panel.hidden && (Math.hypot(x - cycle.x, y - cycle.y) > 5 || !onSurface(event))) clearChoice();
-            const hit = selected() || (filter.value ? optionsAt(event).items[0] : findTarget(this, overlay, ctx, x, y));
-            if (!hit || (hit.mark && (!hit.mark.isConnected || this.isShiftPhotoCompareMarkLocked(hit.mark)))) {
+            const hit = pickAt(event);
+            const styling = mode === 'format';
+            if (!hit || (hit.mark && (!hit.mark.isConnected || this.isShiftPhotoCompareMarkLocked(hit.mark))) ||
+                (styling && !hit.empty && !hit.locked && !readFormat(this, hit))) {
                 clearChoice();
+                if (fixed) showCandidate(fixed.hit);
                 tip.hidden = true;
                 return null;
             }
-            const { color } = context.directColor;
+            const entry = inBatch() && batchEntry(this, fixed, hit);
+            const omitted = !!entry && fixed.excluded.has(entry);
+            const color = (styling && hit.mark ? readInk(this, hit).current : omitted ? entry.original : null)
+                || context.directColor.color;
             const canPreview = !committed && (hit.mark || (hit.photo && (press || cycle)));
             if (!canPreview) clearPreview();
             else if (!samePart(previewed, hit) || previewed.color !== color || previewed.cycle !== cycle) {
                 clearPreview();
                 previewed = { ...hit, color, cycle };
-                cancelPreview = previewParts(this, hit, [hit], color, !!cycle);
+                cancelPreview = previewParts(this, hit, entry || styling ? [] : [hit], color, !!cycle);
             }
             if (cycle ? shown !== hit : !samePart(shown, hit) || shown.label !== hit.label) {
                 shown = hit;
                 tip.classList.toggle('has-choice', !!(hit.mark || hit.photo));
+                tip.classList.toggle('is-excluded', omitted);
+                indicator.classList.toggle('is-excluded', omitted);
                 if (hit.locked || hit.empty) {
-                    tip.textContent = hit.empty ? '無色　Tabで候補を選択' : hit.label;
+                    tip.textContent = hit.empty ? hit.label + '　Tabで候補を選択' : hit.label;
                 } else {
-                    const before = readInk(this, hit).current;
-                    const sample = document.createElement('i');
-                    sample.className = 'photo-direct-sample';
-                    sample.style.setProperty('--current-ink', before || 'transparent');
-                    sample.append(document.createElement('b'));
-                    sample.setAttribute('role', 'img');
-                    sample.setAttribute('aria-label', (before || '無色') + ' から ' + color + ' へ');
-                    tip.replaceChildren(sample, cycle ? partName(this, hit) : hit.label);
+                    if (entry) {
+                        tip.textContent = partName(this, hit) + (omitted ? ' ・ 押して復帰' : ' ・ 押して除外');
+                    } else if (styling) {
+                        tip.textContent = partName(this, hit).split(' ・ ')[0] + (copied
+                            ? hit.mark === copied.mark ? ' ・ コピー元' : ' ・ 書式を反映' : ' ・ 書式を取得');
+                    } else {
+                        const original = readInk(this, hit).current;
+                        const sample = document.createElement('i');
+                        sample.className = 'photo-direct-sample';
+                        sample.style.setProperty('--current-ink', original || 'transparent');
+                        sample.append(document.createElement('b'));
+                        sample.setAttribute('role', 'img');
+                        sample.setAttribute('aria-label', (original || '無色') + ' から ' + color + ' へ');
+                        tip.replaceChildren(sample, cycle ? partName(this, hit) : hit.label);
+                    }
+                    if (entry || styling || cycle) showCandidate(hit);
                     if (cycle) {
-                        showCandidate(hit);
                         if (!list.panel.hidden) list.select(cycle.index);
                         const count = document.createElement('span');
                         count.textContent = (cycle.index + 1) + '/' + cycle.items.length;
@@ -1299,12 +1619,35 @@
         const apply = event => {
             const hit = preview(event);
             if (!hit || hit.empty || hit.locked) return;
+            if (mode === 'format') {
+                if (!copied) copied = readFormat(this, hit);
+                else if (applyFormat(this, copied, hit)) {
+                    this.showShiftPhotoCompareActionMessage('書式を反映しました。続けて別の図形を選べます。');
+                }
+                reset();
+                updateReview();
+                return;
+            }
+            if (inBatch()) {
+                const entry = batchEntry(this, fixed, hit);
+                if (!entry) return;
+                if (fixed.excluded.has(entry)) fixed.excluded.delete(entry);
+                else fixed.excluded.add(entry);
+                refreshFixed(false);
+                if (!list.panel.hidden || event.pointerType === 'touch') reset();
+                else {
+                    shown = null;
+                    preview(event);
+                }
+                return;
+            }
             if (mode) return fix(hit);
             const { color } = context.directColor;
             clearPreview();
             if (paint(this, [hit], color)) {
                 this.rememberShiftPhotoComparePaletteColor(color);
                 choose(color);
+                renderMini();
                 if (list.panel.hidden && event.pointerType !== 'touch') {
                     shown = null;
                     loupe.hide();
@@ -1326,7 +1669,9 @@
         const consume = e => { e.preventDefault(); e.stopImmediatePropagation(); };
         window.addEventListener('keydown', e => {
             if ((e.ctrlKey || e.metaKey) && ['z', 'y'].includes(e.key.toLowerCase())) discard();
-            if (fixed) {
+            if (fixed && e.target.closest?.('.photo-direct-before, .photo-direct-mini, .photo-direct-include-all, .photo-direct-exact')) return;
+            if (comparing) return;
+            if (fixed && !(inBatch() && cursor && (e.key === 'Tab' || cycle))) {
                 if (e.key === 'Enter' && !e.isComposing && !e.defaultPrevented && !e.ctrlKey && !e.altKey && !e.metaKey &&
                     !e.target.closest?.('select, input, .photo-direct-cancel, .shift-photo-compare-picker-swatch')) {
                     consume(e);
@@ -1338,7 +1683,7 @@
             if (!cursor || e.defaultPrevented || e.isComposing || e.ctrlKey || e.metaKey || e.altKey ||
                 !isEditable(context) || (!inList && !onSurface(cursor)) ||
                 (e.target !== input && e.target.closest?.('textarea, select, input, [contenteditable="true"], dialog'))) return;
-            if (e.key.toLowerCase() === 'f' && !press && (shown?.mark || shown?.photo)) {
+            if (e.key.toLowerCase() === 'f' && !press && !fixed && mode !== 'format' && (shown?.mark || shown?.photo)) {
                 consume(e);
                 if (!e.repeat) fix(shown);
                 return;
@@ -1373,7 +1718,11 @@
         }, capture);
         window.addEventListener('pointerdown', e => {
             if (list.panel.contains(e.target)) return;
-            if (fixed && palette.contains(e.target)) return;
+            if (comparing) return;
+            if (fixed && palette.contains(e.target)) {
+                if (cursor || cycle) reset();
+                return;
+            }
             const wrap = e.target.closest?.(surface);
             if (!wrap || !overlay.contains(wrap)) {
                 if (fixed) discard();
@@ -1382,7 +1731,7 @@
                 return;
             }
             consume(e);
-            if (fixed || dismissList()) return;
+            if ((fixed && !inBatch()) || dismissList()) return;
             if (e.button !== 0 || !e.isPrimary || press) return;
             release();
             press = { id: e.pointerId, surface: wrap, x: e.clientX, y: e.clientY };
@@ -1391,8 +1740,11 @@
             timer = setTimeout(openList, 460);
         }, capture);
         window.addEventListener('pointermove', e => {
-            if (!e.isPrimary || !list.panel.hidden || fixed) return;
-            if (!press && !e.target.closest?.(surface)) { reset(); return; }
+            if (!e.isPrimary || !list.panel.hidden || comparing || (fixed && !inBatch())) return;
+            if (!press && !e.target.closest?.(surface)) {
+                if (cursor || cycle) reset();
+                return;
+            }
             e.stopImmediatePropagation();
             cursor = e;
             if (press && Math.hypot(e.clientX - press.x, e.clientY - press.y) > (e.pointerType === 'touch' ? 10 : 6)) {
@@ -1426,7 +1778,7 @@
         }, { signal });
         // Native colour inputs move focus out of the window while open.
         window.addEventListener('blur', () => { if (!fixed) reset(); }, { signal });
-        const reposition = () => fixed ? showCandidate(fixed.hit) : reset();
+        const reposition = () => { if (!comparing) reset(); };
         window.addEventListener('resize', reposition, { signal });
         window.addEventListener('scroll', e => {
             if (!list.panel.contains(e.target) && !palette.contains(e.target)) reposition();

@@ -18272,6 +18272,219 @@ test('photo direct color: select the painted part, show a tip and apply one undo
         assert.equal(await run(() => !!document.querySelector('.shift-palette-background-preview')), false);
     });
 
+    const mini = '.photo-direct-mini', compact = '.photo-direct-compact';
+    const compare = '.photo-direct-before', format = '.photo-direct-format';
+    const tolerance = '#photo-direct-tolerance';
+    const setLimit = async limit => {
+        await run((selector, limit) => {
+            const el = document.querySelector(selector);
+            el.value = limit;
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+        }, tolerance, limit);
+        await settle();
+    };
+    const nearRed = '#d3262a', purple = '#7c3aed', green = '#16a34a';
+    const stroke = { ...base, stretch: 1, size: 76, stroke: 1.4, outline: false, innerOutline: false };
+    const redSet = [{ ...stroke, x: 32 }, { ...stroke, x: 44, mode: 'circle' },
+        { ...stroke, x: 56, color: nearRed }, { ...stroke, x: 65, locked: true }];
+    const allMarks = layer + '.shift-photo-compare-mark';
+    const nth = n => allMarks + ':nth-child(' + n + ' of .shift-photo-compare-mark)';
+    const disabled = selector => run(s => document.querySelector(s).disabled, selector);
+    const storedColors = async () => (await marks()).map(m => m.color);
+
+    await t.test('similar colours, individual exclusions and compact recents share a single reversible edit', async () => {
+        const original = redSet.map(m => m.color);
+        await reset(redSet);
+        await run(color => app.rememberShiftPhotoComparePaletteColor(color), purple);
+        await enter();
+        const [a, b, c, locked] = await Promise.all([1, 2, 3, 4].map(i => edgeOf(nth(i))));
+        await press(batch); await point(a);
+        assert.equal(await run(s => document.querySelector(s).value, tolerance), '0');
+        assert.equal(await review(), '2か所に反映');
+        assert.deepEqual(await inks(allMarks), [blue, blue, nearRed, base.color]);
+        await setLimit(5);
+        assert.equal(await review(), '3か所に反映');
+        assert.deepEqual(await inks(allMarks), [blue, blue, blue, base.color]);
+        await point(locked);
+        assert.equal(await review(), '3か所に反映');
+        assert.match(await hover(c), /除外/);
+        await point(c);
+        assert.match(await tip(), /復帰/);
+        assert.deepEqual(await inks(allMarks), [blue, blue, nearRed, base.color]);
+        await press('.photo-direct-exact');
+        await setLimit(5);
+        assert.equal(await review(), '2か所に反映', 'the excluded shade must stay excluded');
+        await point(b); await point(a);
+        assert.equal(await disabled(apply), true);
+        assert.deepEqual(await inks(allMarks), original);
+        await press('.photo-direct-include-all'); await settle();
+        assert.equal(await review(), '3か所に反映');
+        await point(b); await point(b);
+        assert.equal(await review(), '3か所に反映');
+        await point(b);
+        await press(compact); await settle();
+        assert.equal(await run(s => document.querySelector(s + ' button').dataset.color, mini), purple);
+        await press(mini + ' button'); await settle();
+        assert.equal(await review(), '2か所に反映');
+        assert.deepEqual(await inks(allMarks), [purple, base.color, purple, base.color]);
+        assert.deepEqual(await storedColors(), original);
+        assert.deepEqual(await history(), [0, 0]);
+        await screenshot('refined-shades');
+        await press(apply); await settle();
+        assert.deepEqual(await storedColors(), [purple, base.color, purple, base.color]);
+        assert.deepEqual(await history(), [1, 0]);
+        await key('z', 2); await settle();
+        assert.deepEqual(await storedColors(), original);
+        await key('y', 2); await settle();
+        assert.deepEqual(await storedColors(), [purple, base.color, purple, base.color]);
+    });
+
+    await t.test('momentary original view restores a pinned edge or an adjusted batch, also after blur', async () => {
+        await reset(redSet); await enter();
+        const a = await edgeOf(nth(1)), b = await edgeOf(nth(2));
+        const originals = redSet.map(m => m.color);
+        await press(pin); await point(a);
+        await mouse('mousePressed', ...await center(compare)); await settle();
+        assert.deepEqual(await inks(allMarks), originals);
+        assert.equal(await highlighted(), false);
+        await mouse('mouseReleased', 25, 20); await settle();
+        assert.deepEqual(await inks(allMarks), [blue, ...originals.slice(1)]);
+        await press(batch); await setLimit(4); await point(b);
+        const trial = [blue, base.color, blue, base.color];
+        assert.deepEqual(await inks(allMarks), trial);
+        await mouse('mousePressed', ...await center(compare)); await settle();
+        assert.deepEqual(await inks(allMarks), originals);
+        assert.equal(await run(s => document.querySelector(s).getAttribute('aria-pressed'), compare), 'true');
+        await run(() => window.dispatchEvent(new Event('blur'))); await settle();
+        assert.deepEqual(await inks(allMarks), trial);
+        await mouse('mouseReleased', 25, 20);
+        await run(s => document.querySelector(s).focus({ preventScroll: true }), compare);
+        const space = type => page.send('Input.dispatchKeyEvent', { type, key: ' ', code: 'Space', windowsVirtualKeyCode: 32 });
+        await space('keyDown'); await settle();
+        assert.deepEqual(await inks(allMarks), originals);
+        await space('keyUp'); await settle();
+        assert.deepEqual(await inks(allMarks), trial);
+        await key('Escape'); await settle();
+        assert.deepEqual(await inks(allMarks), originals);
+        assert.deepEqual(await storedColors(), originals);
+        assert.deepEqual(await history(), [0, 0]);
+    });
+
+    await t.test('Tab and a long press exclude only the chosen layer or edge, including coincident inks', async () => {
+        const shape = { ...stroke, outline: true, outerOutlineWidth: 3, outerOutlineColor: base.color };
+        await reset([shape, shape]); await enter();
+        const edge = await edgeOf(rect);
+        await press(batch); await point(edge);
+        assert.equal(await review(), '4か所に反映');
+        await hover(edge);
+        assert.match(await cycle(), /1\. 四角.*除外/);
+        await point(edge);
+        assert.equal(await review(), '3か所に反映');
+        assert.deepEqual(await inks(rect), [base.color, blue]);
+        assert.deepEqual(await inks(rect, '--outer-outline-color'), [blue, blue]);
+        await hover([20, 30]);
+        await hold(edge);
+        await press(option(2)); await settle();
+        await press(menu + ' [data-action="apply"]'); await settle();
+        assert.equal(await listOpen(), false);
+        assert.equal(await review(), '2か所に反映');
+        assert.deepEqual(await inks(rect, '--outer-outline-color'), [blue, base.color]);
+        await press(apply); await settle();
+        assert.deepEqual((await marks()).map(m => [m.color, m.outerOutlineColor]), [[base.color, blue], [blue, base.color]]);
+        assert.deepEqual(await history(), [1, 0]);
+    });
+
+    await t.test('format eyedropper copies both edges and width repeatedly without copying shape geometry', async () => {
+        const source = { ...stroke, x: 30, outline: true, innerOutline: true, innerOutlineColor: '#fefefe',
+            outerOutlineColor: '#0f766e', outerOutlineWidth: 6, innerOutlineWidth: 3, stroke: 1.7, color: '#172554' };
+        const dest = { ...stroke, x: 46, mode: 'circle', angle: 37, size: 58, stroke: 0.5, color: green };
+        const other = { ...stroke, x: 59, size: 55, stretch: 1.4, angle: 24 };
+        await reset([source, dest, other, { ...stroke, x: 17, locked: true }]);
+        await enter();
+        const original = await marks();
+        const centers = await Promise.all([1, 2, 3].map(i => center(nth(i))));
+        const style = m => [m.color, m.stroke, m.outline, m.innerOutline, m.innerOutlineColor,
+            m.outerOutlineColor, m.innerOutlineWidth, m.outerOutlineWidth];
+        const geometry = m => [m.mode, m.x, m.y, m.angle, m.stretch, m.stretchY, m.size];
+        await press(format);
+        assert.match(await hover(centers[0]), /書式を取得/);
+        await point(centers[0]);
+        assert.deepEqual(await history(), [0, 0]);
+        await point(await edgeOf(nth(4)));
+        assert.deepEqual(await history(), [0, 0]);
+        assert.match(await hover(centers[1]), /書式を反映/);
+        await point(centers[1]); await point(centers[2]); await point(centers[2]);
+        const after = await marks();
+        assert.deepEqual(after.map(geometry), original.map(geometry));
+        assert.deepEqual(after.map(style), [style(source), style(source), style(source), style(original[3])]);
+        assert.deepEqual(await history(), [2, 0], 'applying the same style twice is a no-op');
+        await screenshot('refined-format');
+        await press('.photo-direct-resample');
+        await point(centers[1]);
+        await press('.photo-direct-format-end');
+        assert.equal(await active(), true);
+        await key('z', 2); await settle();
+        assert.deepEqual((await marks()).map(style), [style(source), style(source), style(original[2]), style(original[3])]);
+    });
+
+    await t.test('format eyedropper preserves text and copies separate face, border, fill and outline settings', async () => {
+        const box = { ...text, mode: 'boxedText', x: 29, text: '元', size: 100, stretch: 1, angle: 0,
+            textColor: '#0891b2', fillColor: '#fde68a', boxedBorderWidth: 7 };
+        const target = { ...box, x: 51, mode: 'callout', angle: 7, text: '確認', textColor: '#e11d48',
+            fillColor: '#ffffff', color: '#16a34a', calloutBorderWidth: 2, outline: false, innerOutline: false };
+        await reset([box, target]); await enter();
+        const original = await marks();
+        await press(format);
+        await point(await center(layer + '.boxedText'));
+        await point(await center(layer + '.callout'));
+        const [from, to] = await marks();
+        assert.deepEqual(from, original[0]);
+        assert.deepEqual([to.mode, to.text, to.angle, to.calloutBorderWidth], ['callout', target.text, target.angle, 7]);
+        for (const key of ['color', 'textColor', 'fillColor', 'outline', 'innerOutline', 'outerOutlineWidth',
+            'innerOutlineWidth', 'outerOutlineColor', 'innerOutlineColor']) assert.equal(to[key], from[key], key);
+        assert.deepEqual(await history(), [1, 0]);
+        await key('Escape'); await settle();
+        assert.equal(await active(), true);
+        await key('z', 2); await settle();
+        assert.deepEqual((await marks())[1].textColor, target.textColor);
+    });
+
+    await t.test('touch: folded palette, exclusions and pressing the original survive a cancelled touch', async () => {
+        await resize(390, 844);
+        const item = { ...stroke, y: 66, size: 44 };
+        await reset([{ ...item, x: 21 }, { ...item, x: 52, color: nearRed }, { ...item, x: 79 }]);
+        await run(c => app.rememberShiftPhotoComparePaletteColor(c), green);
+        await page.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 2 });
+        const touch = (type, xy) => page.send('Input.dispatchTouchEvent', {
+            type, touchPoints: xy ? [{ id: 1, x: xy[0], y: xy[1] }] : []
+        });
+        const tap = async item => {
+            await touch('touchStart', typeof item === 'string' ? await center(item) : item);
+            await touch('touchEnd'); await settle();
+        };
+        try {
+            await tap('#shift-photo-compare-palette-toggle'); await tap(toggle); await tap(swatch);
+            await tap(batch); await setLimit(5);
+            await tap(await edgeOf(nth(1))); await tap(await edgeOf(nth(3)));
+            assert.equal(await review(), '2か所に反映');
+            await tap(mini + ' [data-color="' + green + '"]');
+            assert.deepEqual(await inks(rect), [green, green, base.color]);
+            const p = await bounds(palette);
+            assert.ok(p.y + p.h < (await bounds(rect)).y && p.x >= 0 && p.x + p.w <= 390);
+            await screenshot('refined-touch');
+            await touch('touchStart', await center(compare)); await settle();
+            assert.deepEqual(await inks(rect), [base.color, nearRed, base.color]);
+            await touch('touchCancel'); await settle();
+            assert.deepEqual(await inks(rect), [green, green, base.color]);
+            assert.deepEqual(await history(), [0, 0]);
+            await tap(apply);
+            assert.deepEqual(await storedColors(), [green, green, base.color]);
+            assert.deepEqual(await history(), [1, 0]);
+        } finally {
+            await page.send('Emulation.setTouchEmulationEnabled', { enabled: false });
+        }
+    });
+
     await t.test('touch folds the swatches, previews while dragging and commits only on release', async () => {
         await resize(390, 844);
         await reset([{ ...base, x: 52, y: 65, outline: true, outerOutlineWidth: 10, innerOutline: false }]);
