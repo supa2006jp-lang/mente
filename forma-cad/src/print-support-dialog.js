@@ -17,6 +17,7 @@ import {createSupportRoofView} from './print-support-roof-view.js';
 import {createSupportRibView,supportPolicyLegend} from './print-support-rib-view.js';
 import {remapRibExclusions,ribExclusionLocations} from './print-support-rib-remap.js';
 import {supportPrintSettings} from './print-support-print-settings.js';
+import {installSupportAdvice} from './print-support-advice-view.js';
 import {installSupportMenu} from './print-support-menu.js';
 import {installPrintSupportPresets} from './print-support-presets.js';
 import {failureDocument,failureRecord} from './failure-recovery-store.js';
@@ -278,6 +279,7 @@ export function createPrintSupportDialog({getControls=()=>null,scene,host,canvas
  $('cut-pick').addEventListener('click',coupon.end);
  function clear(){coupon.clear();surfaceTools.clear();clearTrialPreview();sliceReview.reset();autoFaceButton.hidden=true;adjustmentReview.clearFocus();coverageView.clear();clearanceView.clear();contactView.clear();fastView.clear();removal.reset();faceView.clear();ribView.clear();roofView.clear();$('roof-legend').replaceChildren();for(const [mesh,visible]of hidden)mesh.visible=getBodyVisibility(mesh.userData.bodyId)??visible;hidden=[];if(preview){scene.remove(preview);preview.traverse(o=>{o.geometry?.dispose();o.material?.dispose();});preview=null;}delete host.dataset.printSupport;delete host.dataset.supportExportStatus;exportState.replaceChildren();}
  function invalidate({preserveWorker=false}={}){
+  advice.clear();
   revision++;batchPending=false;clearTimeout(timer);pendingPreview=null;
   if(inflight||selectionBusy||trialBusy){
    if(preserveWorker&&inflight&&!selectionBusy&&!trialBusy)activeRun?.supersede?.();
@@ -458,6 +460,7 @@ export function createPrintSupportDialog({getControls=()=>null,scene,host,canvas
   menu.sync({walls,forceDetail:batch||masked||!!holeTarget||!!trialPreview&&trialPreview.kind!=='coupon'||sliceReview.checking,
    locked:busy||picking||!!trialPreview||surfaceTools.picking||coupon.picking,
    analysis:cached?.result.analysis.printSupport,overrides:overridesFor(coverageTarget).length>0});
+  advice.sync(!walls||batch||blocked||masked||!!trialPreview||surfaceTools.picking||coupon.picking||sliceReview.checking);
   syncSavedExport();
  }
  function comparisonControls(){
@@ -751,6 +754,7 @@ export function createPrintSupportDialog({getControls=()=>null,scene,host,canvas
   goals.reset();finishing.load(settings);wallOffset=settings.wallOffset||0;alignWidth();schedule(false,null,changedFields(before,spec()));
  }});
  const menu=installSupportMenu(dialog,$);
+ const advice=installSupportAdvice({dialog,$,menu,apply:applyRibSettings});
  function showFailureDetails(record){
   const calculation=record.calculation,stage=supportCalculationLabel(calculation),retryResult=supportRetryLabel(calculation?.retry);
   const details=$('failure-calculation');
@@ -1091,8 +1095,8 @@ export function createPrintSupportDialog({getControls=()=>null,scene,host,canvas
   if(changeBaseline)supportComparison.pending(changeBaseline);
   controls();$('error').textContent='';$('info').textContent='';
   if(batching()){scheduleBatch(request,retryFailed);return;}
-  let input;
-  try{input=validatePrintSupport(spec());}catch(e){$('error').textContent=e.message;supportComparison.fail();return;}
+  let raw,input;
+  try{raw=spec();input=validatePrintSupport(raw);}catch(e){$('error').textContent=e.message;advice.show(raw,e);supportComparison.fail();return;}
   const draft=!input.ribAngle&&!input.protectHinge&&fastView.show(input);
   if(draft){
    const live=meshes.get(id);
@@ -1130,6 +1134,7 @@ export function createPrintSupportDialog({getControls=()=>null,scene,host,canvas
     if(e.supportCoverage)coverageView.show(e.supportCoverage);
     $('info').textContent=e.code==='preview-manual'?'簡易表示中・精密確認待ち':'';
     $('error').textContent=e.message;
+    advice.show(input,e,true);
     supportComparison.fail();
    }finally{finishPreview(job);}
   };

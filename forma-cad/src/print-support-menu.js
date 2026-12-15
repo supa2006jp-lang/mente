@@ -8,6 +8,13 @@ const css=`
 #print-support-dialog .rib-mode-bar [aria-pressed="true"]{background:#04677d;border-color:#04677d;color:white}
 #print-support-dialog .rib-menu-footer{bottom:-18px;z-index:11;background:#f5fbff!important;margin:8px 0 0!important;padding:10px 0 14px;border-top:1px solid #c7dce7}
 #print-support-dialog .rib-menu-footer [type=submit]{flex:1}
+#print-support-dialog [data-id=support-advice]{flex:1 0 100%;min-width:0;box-sizing:border-box;padding:8px 10px;background:#fff5df;color:#6c3908;border-left:3px solid #c87515;border-radius:5px;font-size:13px;line-height:1.5}
+#print-support-dialog [data-id=support-advice][data-type=changed]{background:#e4f4f1;border-color:#268477;color:#135546}
+#print-support-dialog .advice-actions{display:flex;gap:5px;flex-wrap:wrap;margin-top:5px}
+#print-support-dialog .advice-actions button{padding:6px 8px;font-size:12px}
+#print-support-dialog button[data-id=advice-fix]{color:white;background:#036782;border-color:#036782}
+#print-support-dialog form [aria-invalid=true]{outline:2px solid #c87515;outline-offset:1px}
+@media(max-height:480px){#print-support-dialog .rib-menu-footer:has([data-id=support-advice]:not([hidden])){position:static!important}}
 #print-support-dialog .rib-nav{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;margin:9px 0}
 #print-support-dialog .rib-nav button{font-size:12px;padding:5px 2px}
 #print-support-dialog[data-rib-menu=basic] form>:not(.rib-core):not(.precision-preview-controls),
@@ -26,6 +33,7 @@ const css=`
 #print-support-dialog .rib-start input[type=checkbox]{flex:none;margin:3px 7px 0 0;accent-color:#036782}
 #print-support-dialog .rib-start input[type=number],#print-support-dialog .rib-start select{background:#f7fafc;color:#18364c;border:1px solid #a2bcc9;padding:7px;border-radius:5px;min-width:0;margin-top:3px}
 #print-support-dialog .rib-start [data-id=support-goals]{border:none!important;margin:0!important;padding:0!important}
+#print-support-dialog [data-goal=balanced]{grid-column:1/-1;font-weight:650}
 #print-support-dialog .rib-start [data-goal]{background:#eef6f9;border-color:#a8c5d3;font-size:13px}
 #print-support-dialog .rib-start [data-id=rib-finishing]{padding-bottom:0!important}
 #print-support-dialog .rib-start [data-fields=firstLayerNeck] small{grid-column:1/-1}
@@ -66,7 +74,7 @@ export function installSupportMenu(dialog,$){
   '<small>印刷する向きにしてから、オレンジ色の支えが必要な場所に付くか確認します。</small>'+
   '<div data-step="target"></div></section>'+
   '<section><h3><span>2</span>目的を選ぶ</h3>'+
-  '<small>標準のままでも作成できます。接地面が狭い場合は「剥がれ防止優先」がおすすめです。</small>'+
+  '<small>接地面が狭く、印刷後も外しやすくしたいときは「剥がれ防止＋取り外し」を選びます。</small>'+
   '<div data-step="purpose"></div></section>'+
   '<section><h3><span>3</span>仕上がりを確認する</h3>'+
   '<small>下の2つの値をスライサーの印刷設定に合わせます。</small>'+
@@ -175,7 +183,16 @@ export function installSupportMenu(dialog,$){
   }
   report.querySelector('summary').textContent=a?'計算結果を詳しく見る':'計算状況';
  }
- return {sync,open(advanced){
+ function reveal(key){
+  const el=$(key);
+  if(!el)return;
+  if(dialog.dataset.ribMenu==='basic'&&(!start.contains(el)||el.closest('.rib-fine')))layout('detail');
+  const focus=el.tagName==='DETAILS'?el.querySelector('summary'):el;
+  for(let node=el;node&&node!==form;node=node.parentElement)if(node.tagName==='DETAILS')node.open=true;
+  (el.closest('label')||focus).scrollIntoView({block:'center'});
+  focus.focus({preventScroll:true});
+ }
+ return {sync,reveal,open(advanced){
   layout(advanced?'detail':preferenceValue);
   dialog.scrollTop=0;
  }};

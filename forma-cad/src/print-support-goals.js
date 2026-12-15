@@ -1,5 +1,5 @@
 const rounded=n=>Number(n.toFixed(4));
-const labels={adhesion:'剥がれ防止優先',release:'取り外し優先',strength:'強度優先',material:'材料節約'};
+const labels={balanced:'剥がれ防止＋取り外し',adhesion:'剥がれ防止優先',release:'取り外し優先',strength:'強度優先',material:'材料節約'};
 
 // Apply just the controls concerned with strength, grip and break-away.
 // Targets, angle, reserved zones, layer height and face overrides stay intact.
@@ -10,12 +10,17 @@ export function supportGoal(name,p){
   wallWindows:false,autoReinforce:false,firstLayerLink:false,firstLayerNeck:false,linkedPerforations:false,brimEars:false,
   wallBottomSkin:true,bottomSkinLayers:1,connectFeet:true,nipperAccess:false,snapEnd:'off',perforate:false};
  const normal=Math.max(.8,2*w);
+ const grip={firstLayerLink:true,firstLayerWidth:4,firstLayerPitch:24,firstLayerReach:24,
+  brimEars:true,earDiameter:10,earLayers:1};
+ const release={nipperAccess:true,nipperHeight:4,nipperDepth:4,snapEnd:'both',snapLayers:2,
+  snapWidth:rounded(Math.max(w,.45)),perforate:true,linkedPerforations:true,perforationPitch:22,
+  perforationWidth:Math.max(w,.8),perforationLength:4,perforationLayers:3};
+ const common={...base,wallPitch:10,wallThickness:rounded(normal),tieInterval:18};
  switch(name){
-  case 'adhesion':return {...base,wallPitch:10,wallThickness:rounded(normal),tieInterval:18,
-   firstLayerLink:true,firstLayerWidth:4,firstLayerPitch:24,firstLayerReach:24,brimEars:true,earDiameter:10,earLayers:1};
-  case 'release':return {...base,wallPitch:10,wallThickness:rounded(normal),tieInterval:24,
-   nipperAccess:true,nipperHeight:4,nipperDepth:4,snapEnd:'both',snapLayers:2,snapWidth:rounded(Math.max(w,.45)),
-   perforate:true,linkedPerforations:true,perforationPitch:22,perforationWidth:Math.max(w,.8),perforationLength:4,perforationLayers:3};
+  case 'balanced':return {...common,...grip,...release,firstLayerNeck:true,
+   firstLayerNeckWidth:rounded(Math.max(1.2,2*w))};
+  case 'adhesion':return {...common,...grip};
+  case 'release':return {...common,...release,tieInterval:24};
   case 'strength':return {...base,wallPitch:7,wallThickness:rounded(Math.min(2,Math.max(1.2,w*3))),tieInterval:12,
    autoReinforce:true,roofLayers:3,bottomSkinLayers:2,brimEars:true,earDiameter:10,earLayers:2};
   case 'material':return {...base,wallPitch:14,wallThickness:rounded(Math.max(w,.6)),tieInterval:30,
@@ -35,7 +40,8 @@ export function installSupportGoals({$,anchor,apply}){
  anchor.prepend(panel);
  const note=$('goal-note'),undo=$('goal-undo');
  const buttons=Array.from(panel.querySelectorAll('[data-goal]'));
- const descriptions={adhesion:'第1層の連結帯と直径10 mmの耳で接地を補強',release:'ニッパー口・上下のくびれを追加し、薄皮と横つなぎもミシン目に合わせます',
+ const descriptions={balanced:'連結帯と耳で足元を広げ、本体側は細くします。くびれと連動ミシン目で折り取れます',
+  adhesion:'第1層の連結帯と直径10 mmの耳で接地を補強',release:'ニッパー口・上下のくびれを追加し、薄皮と横つなぎもミシン目に合わせます',
   strength:'リブ間隔7 mm、横つなぎ12 mm、自動補強と厚い薄皮',material:'リブ間隔14 mm、窓抜き、底の薄皮と足の連結を省略'};
  let original=null;
  function reset(){
@@ -59,7 +65,7 @@ export function installSupportGoals({$,anchor,apply}){
     button.setAttribute('aria-pressed',String(selected));button.style.background=selected?'#036782':'';
     button.style.color=selected?'white':'';
    }
-  }catch(error){note.textContent=error.message;}
+  }catch(error){note.textContent=error.message;const field=$('lineWidth');field.focus();}
  };
  undo.onclick=()=>{if(original)apply(original);reset();};
  reset();
