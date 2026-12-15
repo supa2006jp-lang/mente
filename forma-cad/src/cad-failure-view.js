@@ -116,10 +116,15 @@ export function createCadFailureView({scene,host,meshes,getFeatures,getBodyName,
    if(onTrace)action('形状異常を履歴で探す'+(ids.length>1?' ／ '+getBodyName(id):''),()=>{clear();onTrace({target:id});});
   }
   if(error.featureId)action('失敗した工程を開く',()=>onFeature(error.featureId));
-  const container=document.querySelector(type==='hole'?'#hole-panel:not([hidden])':'#fillet-history-dialog[open],#tools-dialog[open]');
+  // An independent failure card at the lower right covers the command's
+  // corrective action. Dock the detailed diagnosis inside its own menu.
+  const owner=[...document.querySelectorAll('dialog[open][data-command-view]')].find(dialog=>
+   [operation?.type,type].some(kind=>kind&&(dialog.dataset.workshop===kind||
+    dialog.id.slice(0,-7).replace(/-([a-z])/g,(_,letter)=>letter.toUpperCase())===kind)));
+  const container=owner||document.querySelector(type==='hole'?'#hole-panel:not([hidden])':'#fillet-history-dialog[open],#tools-dialog[open]');
   if(container){
    panel.style.cssText='position:relative;width:auto;max-height:none;overflow:visible;margin:10px 0;box-shadow:none;grid-column:1/-1';
-   const anchor=container.querySelector('#cad-fields,#hole-diameter')?.closest('#cad-fields,label')??container.querySelector('.editor-actions');
+   const anchor=container.querySelector('#cad-fields,#hole-diameter')?.closest('#cad-fields,label')??container.querySelector('.ball-footer,.boss-footer,.command-actions,.editor-actions');
    if(anchor)anchor.before(panel);else container.append(panel);
    if(container instanceof HTMLDialogElement)container.addEventListener('close',clear,{once:true});
   }else{host.parentElement.append(panel);panel.style.cssText='';}

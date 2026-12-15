@@ -53,7 +53,7 @@ export function legalValue(value,{min='',max='',step='any',defaultValue=''}={},d
 
 // These are geometric constraints, not recommendations for a particular
 // material. Keep them aligned with the respective kernel validators.
-export function geometryIssue(command,v){
+export function geometryIssue(command,v,fit){
  const fix=(key,value,why,dir='ceil')=>({key,value:round(value),why,dir});
  const below=(key,n)=>v[key]<n-1e-6;
  if(command==='snap-lid-dialog'||(command==='offsetHinge'&&v.cover)){
@@ -66,7 +66,7 @@ export function geometryIssue(command,v){
   const gap=read('clearance'),ridge=read('ridge');
   if(gap>1)return fix(key('clearance'),1,'差し込みのすき間は1 mmまでです');
   if(!read('lockRetention')&&ridge<=gap)return fix(key('ridge'),gap+.15,'山がすき間以下で、蓋に掛かりません');
-  const outer=(read('lockGroove')?read('grooveDepth'):ridge)+1.2;
+  const outer=(fit?.grooveDepth??(read('lockGroove')?read('grooveDepth'):ridge))+1.2;
   if(below(key('lidWall'),outer))return fix(key('lidWall'),outer,'溝の外側に1.2 mmの肉厚が必要です');
   const required=read('lidWall')+gap+1.2;
   if(below(key('bodyWall'),required))return fix(key('bodyWall'),required,'差し込み部に1.2 mmの肉厚が必要です');

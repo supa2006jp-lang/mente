@@ -4,6 +4,11 @@ import {entryEditor} from './snap-lid-entry-ui.js';
 import {checkRidgeFit,ridgeDimensions,resolveRidge} from './snap-lid-ridge.js';
 import {coverKey} from './snap-lid-fields.js';
 
+// Keep the unrounded profile from the editor, including a locked groove
+// whose original depth is intentionally absent from the editable fields.
+const currentFit=new WeakMap();
+export function liveRidgeFit(root){return currentFit.get(root.querySelector('[data-ridge-fit]'));}
+
 // Both commands keep the same optional dimensions. An empty width deliberately
 // stays empty in the saved spec so that it continues to follow the height.
 export function ridgeEditor(height,clearance,hinged=false){
@@ -86,6 +91,7 @@ export function ridgeEditor(height,clearance,hinged=false){
   corrected=automatic()&&Number.isFinite(params.ridge)?params.ridge:null;
   if(corrected!==null)height.value=Number(corrected.toFixed(4));
   const d=ridgeDimensions(params);
+  currentFit.set(info,d);
   profile.sync(disabled,replacing,d,automatic());
   entry.sync(disabled,params,d);
   const fmt=n=>Number.isFinite(n)?n.toFixed(2):'—';

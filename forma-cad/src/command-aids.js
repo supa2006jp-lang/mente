@@ -1,5 +1,7 @@
 import {categoryFor,categories,purposes,geometryIssue,legalValue} from './command-aid-settings.js';
 import {dimensionKind,dimensionUnit,illustration} from './command-aid-diagrams.js';
+import {liveRidgeFit} from './snap-lid-ridge-ui.js';
+import {commandProgress} from './command-progress.js';
 import {highlightDimensions} from './command-aid-preview.js';
 
 const numeric='input[type=number]';
@@ -12,6 +14,7 @@ function button(cls,text,action){
 }
 function fieldKey(el,prefix){
  const id=el.id;
+ if(el.hasAttribute('data-radius'))return 'radius';
  return el.dataset.key||el.dataset.id||el.dataset.role||(id.startsWith(prefix)?id.slice(prefix.length):id)||el.name||'';
 }
 function metadata(command,el,prefix){
@@ -24,7 +27,7 @@ function metadata(command,el,prefix){
 const same=(a,b)=>a===b||a!==''&&b!==''&&Number(a)===Number(b);
 const display=(n,unit)=>n===''?'未指定':Number(n)+unit;
 
-function findIssue(command,fields,values){
+function findIssue(command,fields,values,fit){
  for(const info of fields){
   const {el,initial}=info;
   if(!editable(el)||!el.willValidate||el.validity.valid)continue;
@@ -34,7 +37,7 @@ function findIssue(command,fields,values){
   const next=legalValue(Number.isFinite(el.valueAsNumber)?el.valueAsNumber:Number(initial||el.defaultValue||el.min||1),el);
   if(next!==null&&!same(String(next),el.value))return {info,next,why};
  }
- const issue=geometryIssue(command,values);
+ const issue=geometryIssue(command,values,fit);
  if(!issue)return;
  const info=fields.find(f=>f.key===issue.key);
  if(!editable(info?.el))return;
@@ -49,7 +52,7 @@ export function dimensionFocus(view){
  const highlight=highlightDimensions(view);
  const card=make('aside','dimension-aid');
  card.setAttribute('aria-label','入力中の寸法');
- card.innerHTML='<div class="aid-heading"></div><div class="aid-reading"></div><div class="aid-figure"></div><div class="aid-caption"></div><div class="aid-surface"></div><div class="aid-actions"></div>';
+ card.innerHTML='<div class="aid-heading"></div><div class="aid-reading"></div><div class="aid-figure"></div><div class="aid-caption"></div><div class="aid-result"></div><div class="aid-surface"></div><div class="aid-actions"></div>';
  const dismiss=button('aid-dismiss','×',()=>close());
  dismiss.setAttribute('aria-label','寸法の図解を閉じる');
  card.append(dismiss);
@@ -101,6 +104,7 @@ export function dimensionFocus(view){
   current=context;
   const value=info.el.value;
   at('reading').textContent=display(value,info.unit);
+  at('result').textContent=context.reading||'';
   const signature=[value,info.initial,issue?.why,issue?.info.key,issue?.next].join('|');
   if(signature!==actionsKey){
    actionsKey=signature;
@@ -128,12 +132,13 @@ export function dimensionFocus(view){
  return {show,close,active:root=>current?.root===root?current.info.el:null};
 }
 
-export function installCommandAids(root,bar,prefix,focus,setView){
+export function installCommandAids(root,bar,prefix,focus,setView,view){
  const presets=make('div','aid-presets'),folds=make('div','aid-folds');
  const edits=make('details','aid-edits'),summary=make('summary',''),list=make('div','aid-list');
  edits.append(summary,list);edits.hidden=true;
  const warning=make('div','aid-warning');warning.setAttribute('role','status');
  bar?.append(presets,folds,edits,warning);
+ const progress=bar&&commandProgress(root,bar,warning,view,schedule,unfold);
  let command='',start=new WeakMap(),fields=[],values={},issue,queued=false,collapsed=new Set();
  let recent='',problem='',groups=[],choices=[];
  function unfold(el){
@@ -211,12 +216,13 @@ export function installCommandAids(root,bar,prefix,focus,setView){
  }
  function sync(){
   if(!command)return;
-  const updated=[],next=[];
+  const updated=[],next=[],controls=new Map();
   const active=focus.active(root);
   const previousY=active?.getBoundingClientRect().top;
-  values={};
-  for(const el of root.querySelectorAll('input,select')){
+  values=Object.create(null);
+  for(const el of root.querySelectorAll('input,select,textarea')){
    const key=fieldKey(el,prefix);
+   if(key)controls.set(key,el);
    if(key)values[key]=el.type==='checkbox'?el.checked:el.type==='number'?el.valueAsNumber:el.value;
    if(!el.matches(numeric))continue;
    if(!start.has(el))start.set(el,{...metadata(command,el,prefix),initial:el.value});
@@ -245,13 +251,15 @@ export function installCommandAids(root,bar,prefix,focus,setView){
    summary.textContent='変更した数値 '+updated.length+' 件　個別に戻す';
    list.replaceChildren(...updated.map(f=>button('aid-reset',f.name+'　'+display(f.el.value,f.unit)+' → '+display(f.initial,f.unit),()=>reset(f))));
   }
-  issue=findIssue(command,fields,values);
+  const fit=command==='snap-lid-dialog'||command==='offsetHinge'&&values.cover?liveRidgeFit(root):undefined;
+  issue=findIssue(command,fields,values,fit);
   if(issue)issue.label=issue.info.name+'を '+display(issue.next,issue.info.unit)+' に修正';
   const message=issue?issue.why+issue.label:'';
   if(message!==problem){
    warning.replaceChildren();problem=message;
    if(issue)warning.append(make('span','aid-reason',issue.why),button('aid-correct',issue.label,fix));
   }
+  progress.update(command,values,issue,fields,controls,fit);
   if(active){
    // Messages appear above the fields. Keep the active input stationary.
    const delta=active.getBoundingClientRect().top-previousY;
@@ -263,7 +271,7 @@ export function installCommandAids(root,bar,prefix,focus,setView){
   const info=start.get(el);
   if(!info||!command)return;
   if(!bar)issue=findIssue(command,[info],values);
-  focus.show({root,info,command,issue,values,reset,fix});
+  focus.show({root,info,command,issue,values,reset,fix,reading:progress?.reading(info.key)});
  }
  function schedule(){
   if(queued||!command)return;
@@ -274,10 +282,11 @@ export function installCommandAids(root,bar,prefix,focus,setView){
   if(bar)classify();sync();
  }
  function close(){
-  focus.close(root);command='';start=new WeakMap();fields=[];choices=[];collapsed.clear();
+  progress?.close();focus.close(root);command='';start=new WeakMap();fields=[];choices=[];collapsed.clear();
   recent=problem='';presets.replaceChildren();warning.replaceChildren();edits.hidden=true;
   for(const el of root.querySelectorAll('[data-aid-changed]'))el.removeAttribute('data-aid-changed');
  }
+ root.addEventListener('focusout',schedule);
  root.addEventListener('focusin',e=>{
   if(!e.target.matches(numeric)||!command)return;
   sync();show(e.target);
@@ -289,7 +298,7 @@ export function installCommandAids(root,bar,prefix,focus,setView){
  for(const event of ['input','change','invalid'])root.addEventListener(event,schedule,true);
  // A command may change its dependent values after an asynchronous preview.
  const dependencies=new MutationObserver(records=>{
-  if(records.some(r=>r.target.matches(numeric)||r.type==='childList'&&!r.target.closest('.command-guide,.dimension-aid')&&
+  if(records.some(r=>r.target.matches(numeric)||r.type==='childList'&&!r.target.closest('.command-guide,.dimension-aid,.command-guard')&&
     (r.target.matches('[role=status],[id$="-error"],[data-role=error]')||[...r.addedNodes,...r.removedNodes].some(n=>n.nodeType===1&&(n.matches(numeric)||n.querySelector(numeric))))))schedule();
  });
  if(bar)dependencies.observe(root,{subtree:true,attributes:true,attributeFilter:['readonly','disabled'],childList:true});

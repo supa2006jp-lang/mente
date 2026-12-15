@@ -1,5 +1,6 @@
 import {panelGuides,solidGuides,workshopGuides} from './command-guide-profiles.js';
 import {commandGuideStyle} from './command-guide-style.js';
+import {commandProgressStyle} from './command-progress-style.js';
 import {commandAidStyle} from './command-aid-style.js';
 import {dimensionFocus,installCommandAids} from './command-aids.js';
 
@@ -54,7 +55,7 @@ function guideBar(){
 export function installCommandGuides(view){
  if(document.getElementById('forma-command-guide-style'))return;
  const style=document.createElement('style');
- style.id='forma-command-guide-style';style.textContent=commandGuideStyle+commandAidStyle;document.head.append(style);
+ style.id='forma-command-guide-style';style.textContent=commandGuideStyle+commandAidStyle+commandProgressStyle;document.head.append(style);
  const preferences=readPreferences(),attached=new WeakSet();
  const linkedViews=[],focus=dimensionFocus(view);
  const linked=new Set(['extrude-distance','editor']);
@@ -87,7 +88,7 @@ export function installCommandGuides(view){
   basic.onclick=()=>choose('basic');
   detail.onclick=()=>choose('detail');
 
-  const aids=installCommandAids(root,bar,prefix,focus,setView);
+  const aids=installCommandAids(root,bar,prefix,focus,setView,view);
   function refresh(){
    if(root.tagName==='DIALOG'&&!root.open||root.hidden){aids.close();return;}
    const command=tools?document.getElementById('cad-command').value:workshop?root.dataset.workshop:id;
