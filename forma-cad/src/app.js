@@ -49,6 +49,7 @@ import {installWorkflowTools} from './workflow-tools.js';
 import {restoreProjectSession,projectSessionFields,portableProjectSessionFields,projectSessionRevision,getPrintProfile,readPrintProfile} from './project-session.js';
 import {installWorkspaceHub} from './workspace-hub.js';
 import {installTopMenuLayout,closeTopMenu} from './top-menu-layout.js';
+import {installCommandGuides} from './command-guide.js';
 import {installPublicSculpt,readPublicSculptDraft,portableSculptDraft} from './sculpt-public.js';
 let publicSculpt=null;
 import {assertProjectBytes} from './project-limits.js';
@@ -6739,3 +6740,4 @@ installAdvancedWorkspace({source:()=>features,notify,
 installTaskWorkspaces({state:()=>({stage,count:selectionBodyIds().length}),command(type){$('cad-command').value=type;$('advanced-tools').click();}});
 
 queueMicrotask(installTopMenuLayout);
+queueMicrotask(installCommandGuides);
