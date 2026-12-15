@@ -22,6 +22,21 @@ body.has-top-menu > header{height:auto;min-height:48px;flex-wrap:nowrap;gap:14px
 .top-menu-options #favorite-commands-open,.top-menu-options select{font-size:12px;min-height:28px;margin:0}
 .top-menu-options select{width:auto;padding:3px 4px;background:#202e3c;color:inherit;border:1px solid #3a4d5f;border-radius:5px}
 .top-menu-options #favorite-commands-open{padding:4px 7px}
+.top-menu-options [data-top-menu=size]{font-size:12px;min-height:28px;margin:0;padding:4px 7px;white-space:nowrap}
+#top-menu-size{width:min(286px,calc(100vw - 12px));box-sizing:border-box;padding:14px}
+#top-menu-size > div{display:flex;align-items:center;justify-content:space-between;gap:10px}
+#top-menu-size label{display:block;margin:0;color:inherit;font-size:14px;font-weight:600}
+#top-menu-size output{color:#81dfed;font-size:16px;font-variant-numeric:tabular-nums;font-weight:600}
+#top-menu-size .command-size-controls{margin:12px 0}
+#top-menu-size input[type=range]{flex:1;min-width:0;height:30px;accent-color:#53cadd;cursor:pointer;padding:0;margin:0}
+#top-menu-size button{padding:5px 9px;font-size:12px}
+#top-menu-size .command-size-controls button{flex:none;width:34px;height:34px;font-size:20px;padding:0;line-height:1}
+#top-menu-size small{font-size:12px;color:#b3c7d7}
+@media(max-width:960px){
+ .top-menu-options [data-top-menu=size]{font-size:0;gap:0;padding:3px 6px}
+ .top-menu-options [data-top-menu=size]::before{content:'大小';font-size:12px}
+ .top-menu-options [data-top-menu=size]::after{display:none}
+}
 .top-menu-layout #workspace-tasks:not([hidden]){display:contents}
 .top-menu-layout #workspace-tasks [data-tabs]{grid-column:2;grid-row:1;align-items:center;gap:2px;flex-wrap:nowrap;min-width:0}
 .top-menu-layout #workspace-tasks [data-tabs] button{padding:4px 8px;min-height:28px;background:transparent;border-color:transparent;color:#bed0db}
@@ -58,7 +73,9 @@ body.has-top-menu > header{height:auto;min-height:48px;flex-wrap:nowrap;gap:14px
 .top-menu-rail > nav,.has-top-menu .top-menu-rail > #favorite-commands{flex:1 1 0;min-width:0;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;overscroll-behavior-x:contain}
 .top-menu-rail > nav::-webkit-scrollbar{display:none}
 .top-menu-rail > .command-toolbar,.has-top-menu .top-menu-rail > #favorite-commands{gap:2px;padding:3px 8px}
-.has-top-menu .top-menu-rail .command-row{min-height:30px}
+.has-top-menu .top-menu-rail .command-row{min-height:calc(30px * var(--command-scale,1))}
+/* Zoom only individual commands. The scroller, paging controls and row measurements stay in page pixels. */
+.has-top-menu .top-menu-rail .command-row button{zoom:var(--command-scale,1)}
 .has-top-menu .top-menu-rail .command-row[hidden]{display:none!important}
 .has-top-menu .top-menu-rail .command-toolbar button,.has-top-menu #favorite-commands .command-row > button{padding:3px 7px;min-height:28px;gap:4px}
 .has-top-menu .top-menu-rail .command-toolbar .cad-tool-icon{width:20px;height:20px;flex-basis:20px}
@@ -127,5 +144,12 @@ body.forma-focus .top-menu-sketch-scroll,body.forma-focus .top-menu-rail[data-ra
  .top-menu-layout #workspace-support > button{padding:3px 6px}
  .top-menu-pages{padding:0 2px}
  .top-menu-pages button{width:25px}
+}
+@media(max-width:425px){
+ .top-menu-layout #workspace-support > button:is([data-search],[data-top-menu]){font-size:0;padding-inline:4px;gap:3px}
+ .top-menu-layout #workspace-support > button::before{font-size:12px}
+ .top-menu-layout #workspace-support > [data-search]::before{content:'検索'}
+ .top-menu-layout #workspace-support > [data-top-menu=selection]::before{content:attr(data-short-label)}
+ .top-menu-layout #workspace-support > [data-top-menu=tools]::before{content:'補助'}
 }
 `;

@@ -21,6 +21,25 @@ try{
  await page.goto(url);await ready();assert.equal(await rows.inputValue(),'1');
  const commandIds=()=>original.locator('button[id]').evaluateAll(nodes=>nodes.map(n=>n.id));
  const all=await commandIds();assert(all.length>25);
+  const sizeRange=$('#command-size'),sizeValue=$('#top-menu-size output');
+  const scaleButton=name=>menu('size').getByRole('button',{name,exact:true});
+  const command=$('#solid-tool'),icon=command.locator('svg').first();
+  const itemSize=async el=>{await frame();const b=await el.boundingBox();return [b.width,b.height];};
+  const base=await itemSize(command),iconSize=await itemSize(icon);
+  await open('size');assert.equal(await sizeRange.inputValue(),'100');
+  await scaleButton('ボタンを小さく').click();assert.equal(await sizeValue.textContent(),'95%');
+  await sizeRange.press('Home');assert.equal(await sizeValue.textContent(),'80%');
+  assert(await scaleButton('ボタンを小さく').isDisabled());
+  assert((await itemSize(command)).every((v,i)=>v<base[i]));
+  assert((await itemSize(icon)).every((v,i)=>v<iconSize[i]));
+  await sizeRange.press('End');assert.equal(await sizeValue.textContent(),'140%');
+  assert(await scaleButton('ボタンを大きく').isDisabled());
+  assert((await itemSize(command)).every((v,i)=>v>base[i]));
+  assert((await itemSize(icon)).every((v,i)=>v>iconSize[i]));
+  await close('size');await page.reload();await ready();await open('size');
+  assert.equal(await sizeRange.inputValue(),'140');
+  await scaleButton('標準に戻す').click();assert.deepEqual(await itemSize(command),base);
+  await close('size');
  assert(await $('#advanced-tools').evaluate(b=>b.getBoundingClientRect().left<70));
  const next=rail.locator('[data-page=next]'),previous=rail.locator('[data-page=previous]');
  await next.click();await page.waitForFunction(()=>document.querySelector('.command-toolbar').scrollLeft>30);
@@ -52,6 +71,9 @@ try{
   assert(geometry.top<=(width>=1000?210:285),'header height at '+width);
   assert.equal(await rowCount(original),1);
   for(const key of ['files','tools']){await open(key);await close(key);}
+   await open('size');await close('size');
+   const sizeBox=await $('#favorite-commands-open').boundingBox(),support=await trigger('tools').boundingBox();
+   assert(sizeBox.x>=support.x+support.width-1&&sizeBox.x+sizeBox.width<=width,'toolbar options stay clear of the tools menu at '+width);
   if(width<1280){
    await open('selection');await $('#workspace-support [data-mode=edge]').click();
    assert.equal(await $('#selection-mode').inputValue(),'edge');assert(await menu('selection').isHidden());
@@ -72,6 +94,16 @@ try{
  const order=()=>fav.locator('[data-favorite-command]').evaluateAll(nodes=>nodes.map(n=>n.dataset.favoriteCommand));
  assert.deepEqual(await order(),favorites);const color=await fav.locator('[data-favorite-command]').first().evaluate(b=>getComputedStyle(b).backgroundColor);
  assert.equal(color,'rgb(0, 119, 136)');await rows.selectOption('2');await frame();assert.equal(await rowCount(fav),2);assert.deepEqual(await order(),favorites);
+  const first=fav.locator('[data-favorite-command]').first(),standard=await itemSize(first);
+  await open('size');await scaleButton('ボタンを大きく').click();
+  assert.equal(await sizeValue.textContent(),'105%');
+  await sizeRange.press('End');
+  assert((await itemSize(first)).every((v,i)=>v>standard[i]),'favorites resize too');
+  assert.deepEqual(await order(),favorites);assert.equal(await rowCount(fav),2);
+  assert.equal(await first.evaluate(b=>getComputedStyle(b).backgroundColor),color);
+  await close('size');
+  await $('.top-menu-rail[data-rail=favorites] [data-page=next]').click();
+  await page.waitForFunction(()=>document.querySelector('#favorite-commands').scrollLeft>30);
  await rows.selectOption('1');await frame();assert.equal(await rowCount(fav),1);
  const favHeight=Math.round((await $('#canvas-host').boundingBox()).y);
  assert.deepEqual(await page.evaluate(()=>JSON.parse(localStorage.getItem('forma-command-toolbar-v1'))),saved);

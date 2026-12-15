@@ -4,7 +4,7 @@ const rowsKey='forma.top-menu.rows';
 
 // Keep the original controls in the menus. Disabled state, keyboard shortcuts,
 // favorites and commands installed by the workspace continue to use the same nodes.
-function disclosure(parent,key,label){
+function disclosure(parent,key,label,closeOnCommand=true){
  const button=document.createElement('button'),panel=document.createElement('div');
  button.type='button';button.className='top-menu-trigger';button.dataset.topMenu=key;button.textContent=label;
  panel.className='top-menu-popup';panel.id='top-menu-'+key;panel.setAttribute('popover','auto');
@@ -20,10 +20,46 @@ function disclosure(parent,key,label){
  }
  panel.addEventListener('beforetoggle',e=>{button.setAttribute('aria-expanded',String(e.newState==='open'));});
  panel.addEventListener('toggle',()=>{if(panel.matches(':popover-open'))position();});
- panel.addEventListener('click',e=>{if(e.target.closest('button:not(:disabled)')&&panel.matches(':popover-open'))panel.hidePopover();});
+ if(closeOnCommand)panel.addEventListener('click',e=>{if(e.target.closest('button:not(:disabled)')&&panel.matches(':popover-open'))panel.hidePopover();});
  const reposition=()=>{if(panel.matches(':popover-open'))position();};
  window.addEventListener('resize',reposition);window.addEventListener('scroll',reposition,{passive:true});
  return {button,panel};
+}
+
+// Store this separately from toolbar contents so changing size never edits a user's favorites.
+function installCommandSize(options){
+ const {button,panel}=disclosure(options,'size','サイズ変更',false);
+ button.title='コマンドボタンのサイズ変更';
+ button.setAttribute('aria-label','サイズ変更');
+ panel.innerHTML=`
+  <div><label for="command-size">コマンドボタンの大きさ</label><output for="command-size"></output></div>
+  <div class="command-size-controls">
+   <button type="button" aria-label="ボタンを小さく" title="小さく">−</button>
+   <input type="range" id="command-size" min="80" max="140" step="5" value="100">
+   <button type="button" aria-label="ボタンを大きく" title="大きく">＋</button>
+  </div>
+  <div><small>お気に入りにも適用</small><button type="button">標準に戻す</button></div>`;
+ const slider=panel.querySelector('input'),output=panel.querySelector('output');
+ const [less,more,reset]=panel.querySelectorAll('button');
+ const key='forma.top-menu.size';
+ try{
+  const saved=Number(localStorage.getItem(key));
+  if(saved>=+slider.min&&saved<=+slider.max&&saved%Number(slider.step)===0)slider.value=saved;
+ }catch{}
+ function apply(){
+  const size=slider.valueAsNumber;
+  output.value=size+'%';slider.setAttribute('aria-valuetext',output.value);
+  less.disabled=size===+slider.min;more.disabled=size===+slider.max;reset.disabled=size===100;
+  document.body.style.setProperty('--command-scale',String(size/100));
+  window.dispatchEvent(new Event('forma-toolbar-rows'));
+ }
+ function save(){try{localStorage.setItem(key,slider.value);}catch{}}
+ slider.addEventListener('input',apply);
+ slider.addEventListener('change',save);
+ less.onclick=()=>{slider.stepDown();apply();save();};
+ more.onclick=()=>{slider.stepUp();apply();save();};
+ reset.onclick=()=>{slider.value='100';apply();save();};
+ apply();
 }
 
 function menuGroup(panel,name,controls){
@@ -63,6 +99,7 @@ function arrangeSupport(support){
  function selectionLabel(){
   const active=modes.querySelector('[aria-pressed=true]')?.textContent||'自動',name='選択：'+active;
   if(pick.button.textContent!==name)pick.button.textContent=name;
+  if(pick.button.dataset.shortLabel!==active)pick.button.dataset.shortLabel=active;
  }
  new MutationObserver(selectionLabel).observe(modes,{subtree:true,attributes:true,attributeFilter:['aria-pressed']});selectionLabel();
  const wide=matchMedia('(min-width: 1280px)');
@@ -108,6 +145,7 @@ function toolRail(bar,key,name){
  function schedule(){if(!frame)frame=requestAnimationFrame(sync);}
  const size=new ResizeObserver(schedule);size.observe(rail);size.observe(scroller);
  new MutationObserver(schedule).observe(bar,{subtree:true,childList:true,attributes:true,attributeFilter:['hidden']});
+ window.addEventListener('forma-toolbar-rows',schedule);
  scroller.addEventListener('scroll',schedule,{passive:true});document.fonts?.ready.then(schedule);schedule();
 }
 
@@ -141,7 +179,8 @@ export function installTopMenuLayout(){
  try{rows.value=localStorage.getItem(rowsKey)==='2'?'2':'1';}catch{rows.value='1';}
  function applyRows(){document.body.dataset.toolbarRows=rows.value;window.dispatchEvent(new Event('forma-toolbar-rows'));}
  rows.onchange=()=>{try{localStorage.setItem(rowsKey,rows.value);}catch{}applyRows();};
- settings.title=settings.title||'ツール設定';options.append(settings,rows);tabs.prepend(mode);if(tasks){
+ settings.title=settings.title||'ツール設定';options.append(settings,rows);installCommandSize(options);
+ tabs.prepend(mode);if(tasks){
   tabs.append(tasks);
   const details=document.createElement('div');details.className='top-menu-task-actions';
   details.append(...tasks.querySelectorAll('[data-tools],[data-guide],[data-action-guide]'));tasks.append(details);

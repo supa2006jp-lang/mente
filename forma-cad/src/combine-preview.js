@@ -1,10 +1,11 @@
 import * as THREE from 'three';
+import {cutPreviewOpacity} from './cut-preview-style.js';
 import {KernelClient} from './kernel-client.js';
 import {combinePreviewMeshes} from './combine-mesh-preview.js';
 export function installCombinePreview({scene,host,getMesh,getSelectedIds,getFeatures}){
  const dialog=document.getElementById('tools-dialog'),fields=document.getElementById('cad-fields'),command=document.getElementById('cad-command'),error=document.getElementById('cad-error'),client=new KernelClient();let preview=null,muted=[],timer=null,revision=0,ownError=false;
  function clear(){++revision;client.reset();if(preview){scene.remove(preview);preview.geometry.dispose();preview.material.dispose();preview=null;}for(const [mesh,material] of muted){mesh.material.dispose();mesh.material=material;}muted=[];delete host.dataset.combinePreview;delete host.dataset.combineClearance;if(ownError){error.textContent='';ownError=false;}}
- function show(geometry,target,tools,mode,matrix){preview=new THREE.Mesh(geometry,new THREE.MeshBasicMaterial({color:0xf04438,transparent:true,opacity:.72,depthTest:false,depthWrite:false,side:THREE.DoubleSide}));if(matrix){preview.matrix.copy(matrix);preview.matrix.decompose(preview.position,preview.quaternion,preview.scale);}preview.renderOrder=50;scene.add(preview);for(const mesh of new Set([target,...tools])){muted.push([mesh,mesh.material]);mesh.material=mesh.material.clone();mesh.material.transparent=true;mesh.material.opacity=.25;mesh.material.depthWrite=false;}host.dataset.combinePreview=mode;}
+ function show(geometry,target,tools,mode,matrix){preview=new THREE.Mesh(geometry,new THREE.MeshBasicMaterial({color:0xf04438,transparent:true,opacity:cutPreviewOpacity,depthTest:false,depthWrite:false,side:THREE.DoubleSide}));if(matrix){preview.matrix.copy(matrix);preview.matrix.decompose(preview.position,preview.quaternion,preview.scale);}preview.renderOrder=50;scene.add(preview);for(const mesh of new Set([target,...tools])){muted.push([mesh,mesh.material]);mesh.material=mesh.material.clone();mesh.material.transparent=true;mesh.material.opacity=.25;mesh.material.depthWrite=false;}host.dataset.combinePreview=mode;}
  async function update(all=false){
   clear();if(!dialog.open||command.value!=='join'||document.getElementById('cad-apply').disabled)return;
   const mode=document.getElementById('cad-combineMode')?.value;if(!['切り取り','交差'].includes(mode))return;

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import {cutPreviewOpacity} from './cut-preview-style.js';
 import {makeGeometry} from './geometry.js';
 import {basisFor} from './frames.js';
 import {planeCoordinates} from './regions.js';
@@ -18,7 +19,7 @@ export function createFastExtrusionPreview({maxEntries=32,maxBytes=16*1024*1024}
     const geometry=makeGeometry({...feature,depth:tapered?feature.depth:1}),edges=new THREE.EdgesGeometry(geometry,25),bytes=geometry.attributes.position.array.byteLength+(geometry.index?.array.byteLength||0)+edges.attributes.position.array.byteLength;entry={geometry,edges,bytes};
     if(bytes<=maxBytes){cache.set(key,entry);size+=bytes;while(cache.size>maxEntries||size>maxBytes){const first=cache.keys().next().value,old=cache.get(first);old.geometry.dispose();old.edges.dispose();size-=old.bytes;cache.delete(first);}}
    }
-   const cut=feature.operation==='cut',mesh=new THREE.Mesh(entry.geometry.clone(),new THREE.MeshBasicMaterial({color:cut?0xe78065:0x47bdd3,transparent:true,opacity:.3,depthWrite:false,depthTest:false,side:THREE.DoubleSide}));mesh.renderOrder=15;
+   const cut=feature.operation==='cut',mesh=new THREE.Mesh(entry.geometry.clone(),new THREE.MeshBasicMaterial({color:cut?0xe78065:0x47bdd3,transparent:true,opacity:cut?cutPreviewOpacity:.3,depthWrite:false,depthTest:false,side:THREE.DoubleSide}));mesh.renderOrder=15;
    const edges=new THREE.LineSegments(entry.edges.clone(),new THREE.LineBasicMaterial({color:cut?0xb15240:0x1f849b,transparent:true,opacity:.7,depthTest:false}));edges.renderOrder=16;mesh.add(edges);
    if(!tapered){const n=basisFor(feature.region||feature).n,offset=feature.region?.offset??planeCoordinates(feature).offset,k=feature.depth-1,a=n.toArray();mesh.matrix.set(1+k*a[0]*a[0],k*a[0]*a[1],k*a[0]*a[2],-k*offset*a[0],k*a[1]*a[0],1+k*a[1]*a[1],k*a[1]*a[2],-k*offset*a[1],k*a[2]*a[0],k*a[2]*a[1],1+k*a[2]*a[2],-k*offset*a[2],0,0,0,1);mesh.matrixAutoUpdate=false;}
    group.add(mesh);if(!cache.has(key)){entry.geometry.dispose();entry.edges.dispose();}
