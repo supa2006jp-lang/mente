@@ -656,7 +656,7 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
   else clear();
   role('error').textContent='';action('apply').disabled=type!=='motionSetup';role('status').textContent='設定を変更しました。プレビューで形状を確認してください';stats();}
  function addMesh(output,color,opacity=1){const mesh=new THREE.Mesh(geometry(output),new THREE.MeshStandardMaterial({color,transparent:opacity<1,opacity,roughness:.65,side:THREE.DoubleSide,depthWrite:opacity===1}));group.add(mesh);return mesh;}
- function render(result){clear();group=new THREE.Group();scene.add(group);
+ function render(result){clear();group=new THREE.Group();group.userData.commandAid={command:type,analysis:result.analysis[type]};scene.add(group);
   for(const [i,o]of result.outputs.entries()){const shown=addMesh(o,(type==='dovetail'||type==='ratchet'||type==='offsetHinge')?(i?0x4599c6:0xe6ad45):0xe0b96c);if(type==='dovetail'&&$('showExploded').checked&&i===0)shown.position.fromArray(result.analysis.dovetail.insertionAxis).multiplyScalar(result.analysis.dovetail.length+10);const mesh=meshes.get(o.id);if(mesh){hidden.push([mesh,mesh.visible]);mesh.visible=false;}}
   if(type==='storageTray'&&$('showParts').checked){for(const pocket of result.analysis.storageTray.pockets){const source=meshes.get(pocket.id);if(!source)continue;const ghost=new THREE.Mesh(source.geometry.clone(),new THREE.MeshStandardMaterial({color:0x37a5bd,transparent:true,opacity:.3,depthWrite:false}));ghost.position.fromArray(pocket.translation);group.add(ghost);}}
   if(type==='offsetHinge'){

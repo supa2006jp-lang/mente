@@ -34,7 +34,7 @@ export function cylinderHingeDialog({scene,meshes,host,kernel,getFeatures,getSel
    if(result.analysis.printBounds)preview.add(hingePlate(result.analysis.printBounds,materials));
    // Re-edit preview replaces the whole current history; later operations must not obscure it.
    for(const [bodyId,m]of meshes)if(editing||[input.target,id+'-lid'].includes(bodyId)){hidden.push([m,m.visible]);m.visible=false;}
-   scene.add(preview);cached={key:JSON.stringify(input),result};host.dataset.cylinderHinge=JSON.stringify(result.analysis);
+   preview.userData.commandAid={command:'cylinder-hinge-dialog',analysis:result.analysis,settings:input};scene.add(preview);cached={key:JSON.stringify(input),result};host.dataset.cylinderHinge=JSON.stringify(result.analysis);
    const view=JSON.stringify([input.target,input.pose,input.printArrange]);if(view!==lastView){fitPreview(new THREE.Box3().setFromObject(preview));lastView=view;}
    const a=result.analysis,bounds=a.printBounds;
    $('plate-info').textContent=bounds?'配置全体 '+bounds.width.toFixed(2)+' × '+bounds.depth.toFixed(2)+' mm ／ 180 × 180 mm '+(bounds.fits?'枠内に収まります':'に収まりません。はみ出す部分は赤色です')+'。'+(a.layout?'一組で '+a.layout.angle.toFixed(2)+'°回転 ／ 端の余白 '+a.layout.margin.toFixed(2)+' mm。'+(bounds.fits?'':'この配置に必要なプレート '+a.layout.requiredWidth.toFixed(2)+' × '+a.layout.requiredDepth.toFixed(2)+' mm（正方形なら '+a.layout.requiredSquare.toFixed(2)+' mm四方）。'):'枠は本体と蓋を合わせた中心に表示。'):'印刷範囲は「一体印刷用」で確認できます。';

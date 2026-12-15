@@ -200,7 +200,7 @@ export function printLayoutDialog({scene,host,canvas,camera,meshes,kernel,getFea
    $('plate').replaceChildren(...plates.flatMap((plate,i)=>plate.placements.length?[new Option((i+1)+' / '+plates.length+' 枚目（'+plate.placements.length+'部品）',String(i))]:[]));
    if(plates[previous]?.placements.length)$('plate').value=String(previous);
    if(!preview){preview=new THREE.Group();const bodies=rebuild(history);try{for(const {id:target} of items){const source=bodies.get(target);if(!source)throw Error('配置するボディがありません');const m=new THREE.Mesh(copyCadCoordinates(source.geometry,source.geometry.clone()),new THREE.MeshStandardMaterial({color:0x68b4cf,roughness:.65}));m.userData.layoutId=target;m.matrixAutoUpdate=false;preview.add(m);} }finally{for(const b of bodies.values())b.geometry.dispose();}
-    for(const {id:target} of items){const m=meshes.get(target);if(m){hidden.push([m,m.visible]);m.visible=false;}}scene.add(preview);
+    for(const {id:target} of items){const m=meshes.get(target);if(m){hidden.push([m,m.visible]);m.visible=false;}}preview.userData.commandAid={command:'print-layout-dialog'};scene.add(preview);
    }
    showCurrentPlate();
   }catch(error){clearPreview();plates=[];$('plate').replaceChildren();delete host.dataset.printLayout;$('error').textContent=error.message;}

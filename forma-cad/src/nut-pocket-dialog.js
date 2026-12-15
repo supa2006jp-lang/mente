@@ -214,7 +214,7 @@ export function createNutPocketDialog({scene,meshes,canvas,camera,kernel,getFeat
   $('size').textContent=Number.isFinite(clearance)&&clearance>=0?
    '仕上がりの対辺 '+number(nut.across+2*clearance)+' mm ／ 深さ '+number(nut.depth)+' mm':'';
  }
- function showPreview(output,target){
+ function showPreview(output,target,analysis){
   const geometry=new THREE.BufferGeometry().setAttribute('position',new THREE.Float32BufferAttribute(output.vertices,3)).setIndex(output.triangles);
   if(output.normals?.length===output.vertices.length)geometry.setAttribute('normal',new THREE.Float32BufferAttribute(output.normals,3));
   else geometry.computeVertexNormals();
@@ -222,7 +222,7 @@ export function createNutPocketDialog({scene,meshes,canvas,camera,kernel,getFeat
   preview.add(new THREE.LineSegments(new THREE.EdgesGeometry(geometry,30),new THREE.LineBasicMaterial({color:0x245c55})));
   const mesh=meshes.get(target);
   if(mesh){hidden={mesh,visible:mesh.visible};mesh.visible=false;}
-  scene.add(preview);
+  preview.userData.commandAid={command:'nut-pocket-dialog',analysis};scene.add(preview);
  }
  function schedule(){
   if(!dialog.open||busy)return;
@@ -242,7 +242,7 @@ export function createNutPocketDialog({scene,meshes,canvas,camera,kernel,getFeat
     const result=await kernel.run(history,inlineNut?{...spec,type:'nutPocketPreview'}:spec,{foreground:true,document:original});
     if(token!==revision||!dialog.open)return;
     if(getFeatures()!==original)throw Error('モデルが変更されました。加工する穴を選び直してください');
-    showPreview(result.outputs[0],spec.target);
+    showPreview(result.outputs[0],spec.target,result.analysis);
     cached={spec,result};status.textContent='緑色で加工後の本体を表示しています。';controls();
    }catch(error){if(token===revision&&dialog.open)status.textContent=error.message;}
   },160);

@@ -163,7 +163,7 @@ export function createFreeScrewDialog({kernel,scene,host,getFeatures,getBody,pla
    const body=getBody(output.id);
    if(body?.visible){hiddenBodies.push(body);body.visible=false;}
   }
-  scene.add(preview);$('fit').disabled=false;
+  preview.userData.commandAid={command:'free-screw-dialog',settings};scene.add(preview);$('fit').disabled=false;
   if(needsFit){needsFit=false;fitPreview();}
  }
  function schedule(){

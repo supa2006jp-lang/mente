@@ -6740,4 +6740,10 @@ installAdvancedWorkspace({source:()=>features,notify,
 installTaskWorkspaces({state:()=>({stage,count:selectionBodyIds().length}),command(type){$('cad-command').value=type;$('advanced-tools').click();}});
 
 queueMicrotask(installTopMenuLayout);
-queueMicrotask(installCommandGuides);
+queueMicrotask(()=>installCommandGuides({
+ scene,
+ getPreview:id=>id==='tools-dialog'?machiningPreview||revolvePreview:
+  ['hole-panel','extrude-distance','editor'].includes(id)?preview:null,
+ getRim:()=>selectedEdge?.circle,
+ getBody:id=>id?meshes.get(id):null,
+}));

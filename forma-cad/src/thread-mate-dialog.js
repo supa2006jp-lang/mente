@@ -44,7 +44,7 @@ export function threadMateDialog({scene,meshes,host,kernel,getFeatures,bodyName,
    preview=new THREE.Group();for(const out of result.outputs){const g=new THREE.BufferGeometry().setAttribute('position',new THREE.Float32BufferAttribute(out.vertices,3)).setIndex(out.triangles);if(out.normals?.length===out.vertices.length)g.setAttribute('normal',new THREE.Float32BufferAttribute(out.normals,3));else g.computeVertexNormals();preview.add(new THREE.Mesh(g,new THREE.MeshStandardMaterial({color:0x64c8b0,roughness:.65,side:THREE.DoubleSide})));}
    const hide=new Set([...(editing?.outputs||[]).map(o=>o.id),...(existing()?result.outputs.map(o=>o.id):[])]);
    for(const body of hide){const mesh=meshes.get(body);if(mesh){hidden.push([mesh,mesh.visible]);mesh.visible=false;}}
-   scene.add(preview);host.dataset.threadMate=JSON.stringify(result.analysis);cached={key:JSON.stringify(spec),result};
+   preview.userData.commandAid={command:'thread-mate-dialog'};scene.add(preview);host.dataset.threadMate=JSON.stringify(result.analysis);cached={key:JSON.stringify(spec),result};
    if(!fitted&&!existing()){const box=new THREE.Box3().setFromObject(preview);for(const mesh of meshes.values())if(mesh.visible)box.expandByObject(mesh);fitPreview(box);fitted=true;}
    $('info').textContent=(info.internal?(existing()?'ねじ穴':'円筒ナット'):(existing()?'突出した雄ねじ':'ねじ付き円柱'))+' ／ Ø'+Number(info.diameter.toFixed(4))+' × '+info.pitch+' mm ／ '+(info.leftHand?'左ねじ':'右ねじ')+' ／ 長さ '+spec.length+' mm ／ 逃がし量 '+spec.clearance+' mm';
    $('error').textContent=existing()?'緑色：加工後のボディ（元のねじは変更しません）':'緑色：新しく作成する相手ねじ';$('apply').disabled=false;

@@ -1,5 +1,7 @@
 import {panelGuides,solidGuides,workshopGuides} from './command-guide-profiles.js';
 import {commandGuideStyle} from './command-guide-style.js';
+import {commandAidStyle} from './command-aid-style.js';
+import {dimensionFocus,installCommandAids} from './command-aids.js';
 
 const storageKey='forma-cad-command-view-v1';
 const readPreferences=()=>{
@@ -49,12 +51,12 @@ function guideBar(){
  return bar;
 }
 
-export function installCommandGuides(){
+export function installCommandGuides(view){
  if(document.getElementById('forma-command-guide-style'))return;
  const style=document.createElement('style');
- style.id='forma-command-guide-style';style.textContent=commandGuideStyle;document.head.append(style);
+ style.id='forma-command-guide-style';style.textContent=commandGuideStyle+commandAidStyle;document.head.append(style);
  const preferences=readPreferences(),attached=new WeakSet();
- const linkedViews=[];
+ const linkedViews=[],focus=dimensionFocus(view);
  const linked=new Set(['extrude-distance','editor']);
 
  function attach(root){
@@ -69,7 +71,8 @@ export function installCommandGuides(){
    root.dataset.commandView=view;
    basic.setAttribute('aria-pressed',String(view==='basic'));
    detail.setAttribute('aria-pressed',String(view==='detail'));
-   note.textContent=view==='basic'&&changed?'詳細で変更した設定も有効です。':'';
+   const edited=changed||root.querySelector('[data-command-extra] [data-aid-changed]');
+   note.textContent=view==='basic'&&edited?'詳細で変更した設定も有効です。':'';
   }
   function choose(view){
    if(view==='detail')preferences.add(key);else preferences.delete(key);
@@ -84,12 +87,13 @@ export function installCommandGuides(){
   basic.onclick=()=>choose('basic');
   detail.onclick=()=>choose('detail');
 
+  const aids=installCommandAids(root,bar,prefix,focus,setView);
   function refresh(){
-   if(root.tagName==='DIALOG'&&!root.open||root.hidden)return;
+   if(root.tagName==='DIALOG'&&!root.open||root.hidden){aids.close();return;}
    const command=tools?document.getElementById('cad-command').value:workshop?root.dataset.workshop:id;
    const profile=tools?solidGuides[command]:workshop?workshopGuides[command]:panelGuides[id];
    if(!profile){
-    bar.remove();delete root.dataset.commandView;return;
+    aids.close();bar.remove();delete root.dataset.commandView;return;
    }
    const next=linked.has(id)?'extrude-distance':command;
    if(next!==key){key=next;changed=false;}
@@ -100,21 +104,21 @@ export function installCommandGuides(){
    const dark=rgb&&rgb[3]!==0?rgb[0]+rgb[1]+rgb[2]<380:id==='editor';
    root.toggleAttribute('data-guide-dark',dark);
    markFields(root,profile,prefix);
+   aids.open(command);
    setView(preferences.has(key)?'detail':'basic');
   }
   root.addEventListener('input',event=>{
-   if(event.target.closest('[data-command-extra]'))changed=true;
+   if(!event.target.matches('input[type=number]')&&event.target.closest('[data-command-extra]'))changed=true;
   },true);
   root.addEventListener('invalid',event=>{
    const field=event.target;
-   if(root.dataset.commandView!=='basic'||!field.closest('[data-command-extra]'))return;
-   setView('detail');
-   for(let el=field.parentElement;el&&el!==root;el=el.parentElement)if(el.tagName==='DETAILS')el.open=true;
+   if(!field.closest('[data-command-extra],[data-aid-folded]'))return;
+   aids.unfold(field);
    // Reaching an invalid field is temporary. It must not change the saved preference.
    if(!root.querySelector(':invalid:focus'))field.scrollIntoView({block:'center'});
   },true);
   const observer=new MutationObserver(records=>{
-   if(records.some(r=>r.attributeName==='open'||r.attributeName==='hidden'))changed=false;
+   if(records.some(r=>r.attributeName==='open'||r.attributeName==='hidden')){changed=false;aids.close();}
    refresh();
   });
   observer.observe(root,{attributes:true,attributeFilter:['open','hidden','data-workshop']});
@@ -125,9 +129,30 @@ export function installCommandGuides(){
    document.getElementById('cad-command').addEventListener('change',()=>queueMicrotask(refresh));
   }
   if(workshop)observer.observe(root.querySelector('[data-role=fields]'),{childList:true});
+  if(id==='editor'){
+   // The side editor remains mounted between model, sketch and extrusion.
+   const stage=()=>['model-stage','sketch-stage','region-extrusion'].filter(c=>root.classList.contains(c)).join(' ');
+   let last=stage();
+   new MutationObserver(()=>{
+    const now=stage();
+    if(now===last)return;
+    last=now;changed=false;aids.close();refresh();
+   }).observe(root,{attributes:true,attributeFilter:['class']});
+  }
   refresh();
  }
  for(const id of ['tools-dialog','part-workshop-dialog',...Object.keys(panelGuides)])attach(document.getElementById(id));
+ // These panels already own a guided workflow. Share the number inspector
+ // without replacing their step navigation, goals or category controls.
+ for(const id of ['print-support-dialog','rib-auto-layout-dialog','reinforcement-rib-dialog']){
+  const root=document.getElementById(id);
+  if(!root)continue;
+  root.dataset.aidLocal='';
+  const aids=installCommandAids(root,null,'',focus);
+  const toggle=()=>root.open?aids.open(id):aids.close();
+  new MutationObserver(toggle).observe(root,{attributes:true,attributeFilter:['open']});
+  toggle();
+ }
  // The sculpt editor is constructed on demand and removed when closed.
  new MutationObserver(records=>{
   for(const r of records)for(const node of r.addedNodes)if(node.id==='forma-sculpt')attach(node);

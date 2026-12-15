@@ -65,7 +65,7 @@ export function createAssemblyDialog({host,scene,camera,canvas,meshes,kernel,get
   for(const out of result.outputs){const object=meshOf(out,0x36b5aa,.85),live=meshes.get(out.id);object.visible=live?.visible??true;movingPreview.add(object);previewObjects.set(out.id,object);if(live){hidden.push([live,live.visible]);live.visible=false;}}
   const stationary=result.assemblyPreview?.stationary||[];
   for(const out of stationary){const ghost=meshOf(out,0xd6a44b,.3);preview.add(ghost);previewObjects.set(out.id,ghost);const live=meshes.get(out.id);if(live){hidden.push([live,live.visible]);live.visible=false;}}
-  scene.add(preview);preview.updateMatrixWorld(true);
+  preview.userData.commandAid={command:'assembly-dialog'};scene.add(preview);preview.updateMatrixWorld(true);
   host.dataset.assemblyPreview=JSON.stringify({source:source.bodyId,destination:destination.bodyId,targets:result.outputs.map(o=>o.id),planeAlignment:$('alignment').value,sourceAnchor:previewBase.source.anchor,destinationAnchor:previewBase.destination.anchor,contactAnchor:previewBase.contactAnchor,basis:previewBase.basis,adjustment:previewBase.adjustment});
   host.dataset.assemblyContact=JSON.stringify(result.analysis.assemblyContact);contact.show(result.analysis.assemblyContact,result.assemblyPreview?.highlights);handles.update();
  }
