@@ -35,14 +35,14 @@ function splitSolid(solid,ribs,thickness,onProgress){
  return {meshes,cuts};
 }
 
-export function planSupportRemovalOrder(parts,obstacles,onProgress){
+export function planSupportRemovalOrder(parts,obstacles,onProgress,diagonals=false){
  const fixed=new Set(obstacles.map(part=>part.id));
  const remaining=new Set(parts.map(part=>part.id));
  const analyses=new Map();
  for(const [i,moving] of parts.entries()){
   onProgress?.({stage:'区画 '+(i+1)+' / '+parts.length+' の抜ける方向を調べています'});
   const nearby=[...obstacles,...parts.filter(part=>part!==moving)];
-  const {directions}=inspectSupportRemoval({moving,obstacles:nearby,allDirections:true});
+  const {directions}=inspectSupportRemoval({moving,obstacles:nearby,allDirections:true,diagonals});
   analyses.set(moving.id,directions);
  }
  const steps=[];
@@ -63,7 +63,7 @@ export function planSupportRemovalOrder(parts,obstacles,onProgress){
  return {steps,remaining:[...remaining].map(id=>({id,unknown:analyses.get(id).some(direction=>direction.state==='unknown')}))};
 }
 
-export function inspectSupportRemovalSections({brep,ribs,wallThickness,obstacles},onProgress){
+export function inspectSupportRemovalSections({brep,ribs,wallThickness,obstacles,diagonals=false},onProgress){
  if(typeof brep!=='string'||!Array.isArray(ribs)||!Array.isArray(obstacles)||!obstacles.length||
   !Number.isFinite(wallThickness)||wallThickness<=0)throw Error('精密プレビューを作成してから区画を確認してください');
  const body=R.deserializeShape(brep).asShape3D(),solids=body.solids,parts=[],cuts=[];
@@ -82,6 +82,6 @@ export function inspectSupportRemovalSections({brep,ribs,wallThickness,obstacles
     throw Error('区画が多いため一度に確認できません。面または対象ボディを絞ってください');
   }
   if(!parts.length)throw Error('取り外しを確認する区画が見つかりませんでした');
-  return {parts,cuts,...planSupportRemovalOrder(parts,obstacles,onProgress)};
+  return {parts,cuts,...planSupportRemovalOrder(parts,obstacles,onProgress,diagonals)};
  }finally{solids.forEach(solid=>solid.delete());body.delete();}
 }

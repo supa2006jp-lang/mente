@@ -61,12 +61,22 @@ export function resolveSupportFaces(model,p,{allowEmpty=false,toggle=null}={}){
 }
 export function supportSelectedFaceMeshes(resolved){return resolved.faces.map((face,i)=>({selection:resolved.selections[i],area:R.measureArea(face),...(face.geomType==='PLANE'?cadMesh(face):undersidePatch(face))}));}
 
-export function validateSupportFaceOverrides(overrides,target,wallThickness){
+export function validateSupportFaceOverrides(overrides,target,wallThickness,defaults={}){
  if(!Array.isArray(overrides)||overrides.length>32)throw Error('下面の個別設定は32面までです');
  const faces=validateSupportFaces(overrides.map(row=>row?.selection),target,{allowEmpty:true});
  return overrides.map((row,i)=>{
   const {wallPitch,roofLayers,bottomSkinLayers,wallRoof,wallBottomSkin,noSupport,allowAutoSupport,edgeAssist,localRibs,ribWidths}=row;
-  if(wallPitch!=null&&(!Number.isFinite(wallPitch)||wallPitch<2||wallPitch>15||wallPitch<=wallThickness))
+  const specific={};
+  for(const [key,min,max]of [['wallThickness',.4,2],['topGap',.05,1.5],['bottomGap',.05,1.5]]){
+   const value=row[key];
+   if(value==null)continue;
+   if(!Number.isFinite(value)||value<min||value>max)throw Error('面ごとの厚みは0.4〜2 mm、すき間は0.05〜1.5 mmで指定してください');
+   specific[key]=value;
+  }
+  if(specific.topGap&&defaults.layerHeight&&Math.abs(specific.topGap/defaults.layerHeight-Math.round(specific.topGap/defaults.layerHeight))>1e-5)
+   throw Error('面ごとの上側のすき間は積層ピッチの整数倍にしてください');
+  if(specific.wallThickness>=(wallPitch??defaults.wallPitch))throw Error('下面の薄壁の厚みは間隔より小さくしてください');
+  if(wallPitch!=null&&(!Number.isFinite(wallPitch)||wallPitch<2||wallPitch>15||wallPitch<=(specific.wallThickness??wallThickness)))
    throw Error('下面の薄壁間隔は2〜15 mmで、薄壁の厚みより大きくしてください');
   for(const layers of [roofLayers,bottomSkinLayers])if(layers!=null&&(!Number.isInteger(layers)||layers<1||layers>6))
    throw Error('下面の薄皮は1〜6層で指定してください');
@@ -86,9 +96,9 @@ export function validateSupportFaceOverrides(overrides,target,wallThickness){
    new Set(ribWidths.map(rib=>rib?.id)).size!==ribWidths.length||ribWidths.some(rib=>
     !rib||typeof rib.id!=='string'||!rib.id.length||rib.id.length>500||
     !Number.isFinite(rib.width)||rib.width<.4||rib.width>2)))throw Error('リブごとの厚みは0.4〜2 mmで指定してください');
-  if([wallPitch,roofLayers,bottomSkinLayers,wallRoof,wallBottomSkin].every(v=>v==null)&&!noSupport?.length&&!edgeAssist&&!localRibs?.length&&!ribWidths?.length)
+  if(!Object.keys(specific).length&&[wallPitch,roofLayers,bottomSkinLayers,wallRoof,wallBottomSkin].every(v=>v==null)&&!noSupport?.length&&!edgeAssist&&!localRibs?.length&&!ribWidths?.length)
    throw Error('下面の個別設定が空です');
-  return {selection:faces[i],...(wallPitch!=null?{wallPitch}:{}),...(roofLayers!=null?{roofLayers}:{}),
+  return {selection:faces[i],...specific,...(wallPitch!=null?{wallPitch}:{}),...(roofLayers!=null?{roofLayers}:{}),
    ...(bottomSkinLayers!=null?{bottomSkinLayers}:{}),...(wallRoof!==undefined?{wallRoof}:{}),...(wallBottomSkin!==undefined?{wallBottomSkin}:{}),
    ...(noSupport?.length?{noSupport:noSupport.map(zone=>[...zone])}:{}),
    ...(allowAutoSupport?.length?{allowAutoSupport:[...allowAutoSupport]}:{}),...(edgeAssist?{edgeAssist}: {}),
@@ -103,7 +113,17 @@ export function supportFaceContainsPoint(face,coords){
 }
 
 export function matchSupportFaceOverride(face,overrides,height){
- const matches=overrides.filter(row=>Math.abs(row.selection.point[2]-height)<=1e-5&&supportFaceContainsPoint(face,row.selection.point));
+ const matches=overrides.filter(({selection})=>{
+  if(height!=null&&Math.abs(selection.point[2]-height)>1e-5)return false;
+  if(face.geomType==='PLANE')return !selection.curved&&supportFaceContainsPoint(face,selection.point);
+  if(!selection.curved)return false;
+  const point=R.makeVertex(selection.point);
+  try{
+   if(R.measureDistanceBetween(point,face)>.1)return false;
+   const normal=surfaceNormal(face,selection.point);
+   return !selection.normal||normal.reduce((sum,n,k)=>sum+n*selection.normal[k],0)>.99;
+  }finally{point.delete();}
+ });
  if(matches.length>1)throw Error('同じ下面に複数の個別設定があります');
  return matches[0];
 }

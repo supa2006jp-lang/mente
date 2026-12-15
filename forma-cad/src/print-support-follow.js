@@ -1,4 +1,5 @@
 import * as R from 'replicad';
+import {splitFollowingSkin} from './print-support-surface-seams.js';
 import {ceilingVolume,surfaceNormal,upTolerance} from './print-support-surfaces.js';
 import {supportShapeBounds as bounds,supportBoxesTouch} from './print-support-solid-groups.js';
 import {supportOverlapVolume as overlap} from './print-support-boolean.js';
@@ -71,7 +72,16 @@ export function* followingCeiling(face,p,{patch,bodies,bodyBounds,protectionTool
   yield;
   free=cut(free,model);
   if(p.baseMode==='bedOrModel'){
-   free=cut(free,shift(model,p.bottomGap));
+   if(p.normalGap){
+    // When a single solid supplies both contact faces, avoid expanding
+    // the opposing roof by the larger of two independently specified gaps.
+    for(const solid of model.solids.map(hold)){
+     if(!supportBoxesTouch(box,bounds(solid)))continue;
+     const outer=hold(R.makeOffset(solid,p.bottomGap));
+     const landing=id===p.target&&p.bottomGap>p.topGap?band(outer,-Math.max(2,12*p.bottomGap)):outer;
+     free=cut(free,landing);
+    }
+   }else free=cut(free,shift(model,p.bottomGap));
    bases.push(id);
   }
  }
@@ -86,7 +96,8 @@ export function* followingCeiling(face,p,{patch,bodies,bodyBounds,protectionTool
  const [a,b]=bounds(free);
  const axis=p.wallDirection==='x'?1:p.wallDirection==='y'?0:b[0]-a[0]>=b[1]-a[1]?0:1;
  const other=1-axis;
- const layout=supportRibPlacement(a[axis],b[axis],{...p,keepThickness:true,ribAxis:axis,edgeRibs:p.edgeRibs||p.edgeAssist});
+ const layout=supportRibPlacement(a[axis],b[axis],{...p,
+  loadProfile:p.adaptivePitch?cadMesh(free):null,keepThickness:true,ribAxis:axis,edgeRibs:p.edgeRibs||p.edgeAssist});
  const slots=layout.centers.map((center,i)=>({center,cell:layout.cells[i]}));
  for(const rib of p.localRibs||[]){
   const center=rib.at[axis],span=[rib.at[other]-rib.length/2,rib.at[other]+rib.length/2];
@@ -119,6 +130,7 @@ export function* followingCeiling(face,p,{patch,bodies,bodyBounds,protectionTool
  part.baseBodyIds=bases;
  const heightRanges=records.map(row=>bounds(row.shape).map(v=>v[2]));
  part.following={kind:patch?'curved':face.geomType==='PLANE'&&surfaceNormal(face)[2]<-.999999?'platform':'sloped',
+  normalGap:!!p.normalGap,angle:patch?null:Math.acos(Math.min(1,Math.abs(surfaceNormal(face)[2])))*180/Math.PI,
   ribs:records.length,base:bases.length>0,topGap:p.topGap,bottomGap:bases.length?p.bottomGap:0,
   minHeight:Math.min(...heightRanges.map(([z,h])=>h-z)),maxHeight:Math.max(...heightRanges.map(([z,h])=>h-z))};
  let contact=free,blocked=free;
@@ -128,7 +140,10 @@ export function* followingCeiling(face,p,{patch,bodies,bodyBounds,protectionTool
  }
  // Extend the blocker through the very first model layer at the ceiling.
  // Keep the volume below the landing and outside this footprint unblocked.
- if(volume(blocked)>.001)part.blocker=shift(blocked,p.topGap+p.layerHeight);
+ if(volume(blocked)>.001){
+  const verticalGap=p.normalGap&&!patch?p.topGap/Math.abs(surfaceNormal(face)[2]):p.topGap;
+  part.blocker=shift(blocked,verticalGap+p.layerHeight);
+ }
  part.tiePrism=contact;
  const anchored=s=>records.some(r=>supportBoxesTouch(bounds(r.shape),bounds(s))&&overlap(r.shape,s)>.00001);
  const skin=(side,n)=>{
@@ -136,11 +151,16 @@ export function* followingCeiling(face,p,{patch,bodies,bodyBounds,protectionTool
   const mask=upper?common(contact,band(available,-p.layerHeight*n)):band(contact,p.layerHeight*n);
   const surface=solidSubset(mask,hold,anchored);
   if(!surface)return null;
+  const split=upper?p.roofSeams||p.surfaceTabs:p.wallBottomSkin&&p.bottomSeams;
+  const finished=split?splitFollowingSkin(surface,upper,axis,p,{hold,anchored,part,limits,bodies,protectionTools}):surface;
+  const seams=(upper?part.roofInfo?.seams:part.bottomSeams)?.ranges;
   if(p.contactLines){
+   // Cut the continuous one-layer envelope against the finished skin, so
+   // contact grooves do not terminate at coincident seam edges.
    const layer=n===1?surface:band(surface,(upper?-1:1)*p.layerHeight);
-   part.contactRegions.push({shape:layer,role:side,axis,supportFace,contained:true,following:true});
+   part.contactRegions.push({shape:layer,role:side,axis,supportFace,contained:!split,following:true,seams});
   }
-  return surface;
+  return finished;
  };
  if(p.wallRoof)part.roof=skin('upper',p.roofLayers);
  if(p.wallBottomSkin||p.connectFeet){

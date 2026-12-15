@@ -134,7 +134,7 @@ export function* supportContactSteps(original,regions,p,onProgress,{ribRecords=[
  // This avoids storing the same large groove BREP for every rib it crosses.
  const maskRecipes=meshCache?new Map():null;
  try{
-  for(const {shape,role,axis,supportFace,following}of regions){
+  for(const {shape,role,axis,supportFace,following,seams}of regions){
    const settings=contactRoleSettings(p,role);if(!settings.enabled)continue;const b=bounds(shape),other=1-axis;if(role==='lower'&&b[0][2]<=p.bedZ+1e-6){analysis.bedPreserved++;continue;}const low=b[0][other],high=b[1][other],pitch=settings.width+settings.spacing;
    onProgress?.({stage:(role==='upper'?'上面':'底面')+'に線状の接触層を作成しています',supportFace});
    yield;
@@ -143,6 +143,9 @@ export function* supportContactSteps(original,regions,p,onProgress,{ribRecords=[
    try{
     const spans=[];
     for(let at=low+settings.width;at<high-settings.width-1e-6;at+=pitch){
+     // Leave a full extrusion next to a relief slit. A second groove
+     // crossing the edge would leave a detached sliver at the seam.
+     if(seams?.some(([lo,hi])=>at+settings.spacing>lo-settings.width&&at<hi+settings.width))continue;
      if(++analysis.slots>1024)throw Error('接触層の線が多すぎます。線の隙間を広げるか対象面を絞ってください');
      spans.push([at,Math.min(at+settings.spacing,high-settings.width)]);
     }
@@ -157,7 +160,7 @@ export function* supportContactSteps(original,regions,p,onProgress,{ribRecords=[
      analysis.bottomEndRelief={distance:p.bottomContactInset,count:(analysis.bottomEndRelief?.count||0)+1};
     }
     if(!spans.length)continue;
-    const grooveKey=cache&&JSON.stringify(['grooves',skinKey,role,axis,z,top,settings.width,settings.spacing,rimWidth]);
+    const grooveKey=cache&&JSON.stringify(['grooves',skinKey,role,axis,z,top,settings.width,settings.spacing,rimWidth,seams]);
     const groove=cachedSupportGeometry(cache,grooveKey,()=>makeGrooveMask(shape,spans,{role,axis,z,top,b,settings,rimWidth,cache,skinKey,following}));
     offset=groove.offset;
     if(rimWidth){

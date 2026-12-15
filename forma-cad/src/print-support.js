@@ -12,6 +12,16 @@ const vector=v=>{try{return v.toTuple();}finally{v.delete();}};
 const box=shape=>{const b=shape.boundingBox;try{return b.bounds;}finally{b.delete();}};
 export function validatePrintSupport(input){
  // Existing saved supports keep their original bed-only placement on replay.
+ for(const key of ['limitSlope','normalGap','adaptivePitch','surfaceTabs'])
+  if(input[key]!==undefined&&typeof input[key]!=='boolean')throw Error('リブの自動調整設定が不正です');
+ if(input.supportAngle!==undefined&&(!Number.isFinite(input.supportAngle)||input.supportAngle<1||input.supportAngle>89))
+  throw Error('支える面の角度は水平から1〜89°で指定してください');
+ if(input.supportCuts!==undefined){
+  const pos=n=>Number.isFinite(n)&&Math.abs(n)<=100000;
+  if(!Array.isArray(input.supportCuts)||input.supportCuts.length>16||input.supportCuts.some(c=>!c||![0,1].includes(c.axis)||
+    !pos(c.at)||!Number.isFinite(c.width)||c.width<.4||c.width>3||
+    (c.start!==undefined||c.end!==undefined)&&(!pos(c.start)||!pos(c.end)||c.end-c.start<.4)))throw Error('分割は16箇所まで、切り幅は0.4〜3 mm、範囲の長さは0.4 mm以上で指定してください');
+ }
  const p={...printSupportDefaults,...input,baseMode:input.baseMode??'bed',wallTies:input.wallTies??false,wallWindows:input.wallWindows??false,wallRoof:input.wallRoof??false,roofTabs:input.roofTabs??false,roofSeams:input.roofSeams??false};
  normalizeContactSettings(input,p);
  if(input.followSurfaces!==undefined&&typeof input.followSurfaces!=='boolean')throw Error('斜面・曲面への追従設定を確認してください。');
@@ -61,7 +71,7 @@ export function validatePrintSupport(input){
  if(p.mode==='face')p.faces=validateSupportFaces(p.faces,p.target);
  if(input.skipSmallExterior!==undefined&&typeof input.skipSmallExterior!=='boolean')throw Error('外側の小片を省く設定が不正です');
  if(input.skipSmallBores!==undefined&&typeof input.skipSmallBores!=='boolean')throw Error('小さな丸穴を省く設定が不正です');
- if(p.style==='walls'&&p.faceOverrides!==undefined)p.faceOverrides=validateSupportFaceOverrides(p.faceOverrides,p.target,p.wallThickness);
+ if(p.style==='walls'&&p.faceOverrides!==undefined)p.faceOverrides=validateSupportFaceOverrides(p.faceOverrides,p.target,p.wallThickness,p);
  for(const key of ['connectFeet','braces','lockToModel'])if(typeof p[key]!=='boolean')throw Error('サポートの設定が不正です');
  return p;
 }

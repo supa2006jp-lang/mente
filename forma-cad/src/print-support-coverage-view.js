@@ -164,9 +164,12 @@ export function createSupportCoverageView({anchor,host,canvas,camera,scene,bodyN
    label.append(title,choice);edit.append(label);
    return [key,choice];
   });
-  const inputs=fields.map(([key,name,min,max,step])=>{
+  const contactFields=[['wallThickness','薄壁の厚み (mm)',.4,2,'any'],['topGap','上側のすき間 (mm)',.05,1.5,'any']];
+   if(row.following)contactFields.push(['bottomGap','土台側のすき間 (mm)',.05,1.5,'any']);
+   const inputs=[...fields,...contactFields].map(([key,name,min,max,step])=>{
    const label=document.createElement('label'),input=document.createElement('input');
-   Object.assign(input,{type:'number',min,max,step,value:row.override[key]??'',placeholder:String(row.settings[key]),disabled:busy});
+   input.dataset.faceSetting=key;
+   Object.assign(input,{type:'number',min,max,step,value:row.override[key]??'',placeholder:String(row.settings[key]??row.contactSettings?.[key]??row.wallThickness),disabled:busy});
    label.append(name,input);edit.append(label);return [key,input];
   });
   const note=document.createElement('small');note.textContent='空欄は共通設定を使います。薄皮の層数は、対応する薄皮がオンのときに反映します。';edit.append(note);

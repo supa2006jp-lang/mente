@@ -13,6 +13,7 @@ export function supportCoverageFace(face,target,settings,override,editable=true)
   largest=area;point=a.map((value,k)=>(value+b[k]+c[k])/3);
  }
  return {selection:override?.selection||{bodyId:target,point,normal:[0,0,-1]},editable,
+  contactSettings:{topGap:settings.topGap,bottomGap:settings.bottomGap},
   settings:{wallPitch:settings.wallPitch,roofLayers:settings.roofLayers,bottomSkinLayers:settings.bottomSkinLayers},
   wallThickness:settings.wallThickness,ribAxis:settings.wallDirection==='x'?1:settings.wallDirection==='y'?0:null,
   override:override?Object.fromEntries(Object.entries(override).filter(([key])=>key!=='selection')):{},

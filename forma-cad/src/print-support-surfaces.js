@@ -33,7 +33,8 @@ export function followingInterior(layer,width,bottom=false){
 
 // Only project the side which faces the bed. In particular a whole cylinder
 // or sphere can be a single CAD face with an upward and a downward half.
-export function undersidePatch(face){
+export function undersidePatch(face,maxAngle=90){
+ const minCos=Math.cos(maxAngle*Math.PI/180);
  const m=cadMesh(face,{tolerance:.04,angularTolerance:.12});
  const vertices=[],triangles=[];
  let low=Infinity,high=-Infinity,point=null,area=0;
@@ -41,6 +42,11 @@ export function undersidePatch(face){
   const [a,b,c]=m.triangles.slice(i,i+3).map(k=>m.vertices.slice(k*3,k*3+3));
   const cross=(b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]);
   if(cross>=-1e-10)continue;
+  if(maxAngle<90){
+   const dx=(b[1]-a[1])*(c[2]-a[2])-(b[2]-a[2])*(c[1]-a[1]);
+   const dy=(b[2]-a[2])*(c[0]-a[0])-(b[0]-a[0])*(c[2]-a[2]);
+   if(-cross<minCos*Math.hypot(dx,dy,cross)-1e-10)continue;
+  }
   if(-cross>area){
    area=-cross;
    point=a.map((n,j)=>(n+b[j]+c[j])/3);
@@ -49,7 +55,7 @@ export function undersidePatch(face){
   vertices.push(...a,...b,...c);triangles.push(start,start+1,start+2);
   low=Math.min(low,a[2],b[2],c[2]);high=Math.max(high,a[2],b[2],c[2]);
  }
- return point?{vertices,triangles,low,high,point}:null;
+ return point?{vertices,triangles,low,high,point,maxAngle}:null;
 }
 
 // The mesh defines the XY silhouette only. Top and bottom surfaces of the
@@ -69,34 +75,56 @@ function projection(patch,margin){
   .filter(({outer})=>outer.length>=3);
 }
 
-function cylinderForSphere(face,patch,margin,hold){
+function cylinderForSphere(face,patch,margin,hold,gap){
  const surface=hold(face.surface),sphere=hold(surface.wrapped.Sphere()),center=hold(sphere.Location());
- const radius=sphere.Radius(),r=radius-margin;
+ const radius=sphere.Radius(),r=radius*Math.sin(patch.maxAngle*Math.PI/180)-margin;
  if(r<.2||Math.abs(patch.low-(center.Z()-radius))>.1)return null;
  // Only use a circular trim for a full sphere. A trimmed dome can have
  // openings or a boundary that is not circular when viewed from above.
  if(Math.abs(R.measureArea(face)-4*Math.PI*radius*radius)>1e-5)return null;
- return hold(R.makeCylinder(r,radius+1,[center.X(),center.Y(),center.Z()-radius-1]));
+ return hold(R.makeCylinder(r,radius+1+gap,[center.X(),center.Y(),center.Z()-radius-1-gap]));
 }
 
-function curvedCaps(face,patch,margin,hold){
+function curvedCaps(face,patch,margin,hold,gap){
+ // Intersect the original XY footprint with the outward offset surface.
+ // An inside bend also needs the smaller footprint of its offset.
+ let source=face,inner;
+ if(gap){
+  const shell=hold(R.makeOffset(face,gap)),faces=shell.faces.map(hold);
+  if(faces.length!==1)throw Error('曲面を指定のすき間で補正できません。すき間を小さくしてください。');
+  source=faces[0];
+  inner=undersidePatch(source,patch.maxAngle);
+  if(!inner)return [];
+  if(inner.low>patch.low+.01)throw Error('曲面のすき間の方向を確認できませんでした');
+ }
  const tools=[];
  if(face.geomType==='SPHERE'){
-  const round=cylinderForSphere(face,patch,margin,hold);
+  const round=cylinderForSphere(face,patch,margin,hold,gap);
   if(round)tools.push(round);
  }
  if(!tools.length){
-  const z=patch.low-.2,height=patch.high-patch.low+.4;
+  const z=gap?bounds(source)[0][2]-.2:patch.low-.2;
+  const height=(gap?bounds(source)[1][2]:patch.high)-z+.2;
   const block=path=>hold(drawPath(path,z,height));
   for(const {outer,holes}of projection(patch,margin)){
    let tool=block(outer);
    for(const hole of holes)if(hole.length>2)tool=hold(tool.cut(block(hole)));
+   if(gap){
+    const adjusted=projection(inner,margin);
+    const masks=adjusted.map(({outer,holes})=>{
+     let mask=block(outer);
+     for(const h of holes)if(h.length>=3)mask=hold(mask.cut(block(h)));
+     return mask;
+    });
+    if(!masks.length)continue;
+    tool=hold(tool.intersect(masks.length===1?masks[0]:hold(R.makeCompound(masks.map(s=>s.clone())).asShape3D())));
+   }
    tools.push(tool);
   }
  }
  const caps=[],oc=R.getOC();
  for(const tool of tools){
-  const common=hold(new oc.BRepAlgoAPI_Common(face.wrapped,tool.wrapped));
+  const common=hold(new oc.BRepAlgoAPI_Common(source.wrapped,tool.wrapped));
   if(common.HasErrors())throw Error('曲面の投影範囲を切り出せません。外周の余白を調整してください。');
   const pieces=hold(R.cast(common.Shape())).faces;
   for(const part of pieces.map(hold)){
@@ -117,16 +145,18 @@ function drawPath(path,z,height){
 export function ceilingVolume(face,patch,settings,inset,hold){
  const {bedZ,topGap,edgeMargin}=settings;
  let caps;
- try{caps=patch?curvedCaps(face,patch,edgeMargin,hold):[hold(inset(face,edgeMargin))];}
+ try{caps=patch?curvedCaps(face,patch,edgeMargin,hold,settings.normalGap?topGap:0):[hold(inset(face,edgeMargin))];}
  catch(error){
   // An incidental bevel narrower than two margins must not prevent the
   // remaining auto-detected ceilings from receiving their ribs.
   if(settings.mode==='auto'&&error.code==='support-inset')return null;
   throw error;
  }
+ // A vertical shift d / |n.z| gives exactly d perpendicular clearance.
+ const dz=settings.normalGap?(patch?0:topGap/Math.abs(surfaceNormal(face)[2])):topGap;
  const volumes=[];
  for(const cap of caps){
-  const top=hold(cap.clone().translate([0,0,-topGap]));
+  const top=dz?hold(cap.clone().translate([0,0,-dz])):cap;
   const [[x,y],[u,v,height]]=bounds(top);
   if(height<=bedZ+.1)continue;
   const vDown=hold(new R.Vector([0,0,bedZ-height-1]));
