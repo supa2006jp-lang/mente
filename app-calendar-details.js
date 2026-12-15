@@ -22,60 +22,153 @@
         return ({ periodic: '定期完了', singleMaintenance: '単発完了', dokatei: 'ドカ停', nonProductionStop: '非生産停止' })[this.getHistoryTypeKey(item)] || '突発';
     }
 
-    // Use the calendar's date indexes, including historical line assignments and
-    // unfinished installments. Memos and deliveries apply to the whole department.
+    // The day view and the month must search the same fields. Keep the position
+    // within each section, not a record ID (older equipment can share task IDs).
+    calendarAgendaEntries(date, scheduled, deliveries, history, memo, machineFor = item => this.getHistoryMachine(item), today = this.getLocalDateString()) {
+        const entries = [];
+        const label = this.calendarDayLabel(date);
+        const add = (kind, index, tag, name, info, extra = '', late = false) => {
+            const key = [date, label, tag, name, info, extra].join(' ').normalize('NFKC').toLowerCase();
+            entries.push({ kind, index, tag, name, info, key, late });
+        };
+        scheduled.forEach((task, i) => {
+            const tag = this.getScheduledTaskOccurrencePeriodDays(task, date) <= 0 ? '単発' : '定期';
+            add('plan', i, tag, task.content || '予定', this.calendarEquipmentLabel(task, machineFor(task)),
+                tag + '予定 未完了' + (date < today ? ' 期限切れ' : ''), date < today);
+        });
+        deliveries.forEach(({ order, remaining, overdue }, i) => {
+            const part = [order.name || '部品名未設定', order.model && `[${order.model}]`].filter(Boolean).join(' ');
+            const number = order.id ? '#' + String(order.id).replace(/^po-/, '') : '';
+            const info = [order.supplier, order.orderedBy, number].filter(Boolean).join(' ／ ');
+            add('delivery', i, '入荷', `${part}　${remaining}${order.unit || '個'}`, info,
+                [order.id, order.orderNumber, '入荷予定 未入荷', overdue && '納期超過'].filter(Boolean).join(' '), overdue);
+        });
+        history.forEach((record, i) => {
+            const workers = Array.isArray(record.workers) ? record.workers.join('、') : record.workers;
+            add('history', i, this.calendarRecordLabel(record), this.getHistoryDisplayText(record),
+                [this.calendarEquipmentLabel(record, machineFor(record, true)), workers].filter(Boolean).join(' ／ '), '記録');
+        });
+        if (memo.trim()) add('memo', 0, 'メモ', memo.trim(), '');
+        return entries;
+    }
+
+    calendarAgendaWords(query) {
+        return query.normalize('NFKC').toLowerCase().split(/\s+/).filter(Boolean);
+    }
+
+    calendarAgendaFilter(query) {
+        const terms = this.calendarAgendaWords(query).map(word => {
+            // Compare dates numerically so that "2/1" cannot also select the 10th–19th.
+            const match = word.match(/^(?:(\d{4})\/)?(\d{1,2})\/(\d{1,2})$/)
+                || word.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/)
+                || word.match(/^(?:(\d{4})年)?(\d{1,2})月(\d{1,2})日?$/);
+            if (!match) return (entry) => entry.key.includes(word);
+            const [, year, month, day] = match;
+            const suffix = '-' + month.padStart(2, '0') + '-' + day.padStart(2, '0');
+            // A fitting's size (e.g. 1/2) can also be a literal in the part name.
+            const size = !year && word.includes('/') && new RegExp('(?:^|[^0-9])' + month + '/' + day + '(?![0-9])');
+            return (entry, date) => date === (year || date.slice(0, 4)) + suffix || (size && size.test(entry.key));
+        });
+        return (entry, date) => terms.every(test => test(entry, date));
+    }
+
+    calendarTextMatch(text, words) {
+        if (!words.length) return null;
+        const folded = text.normalize('NFKC').toLowerCase();
+        const word = words.find(part => folded.includes(part));
+        if (!word) return null;
+        const start = folded.indexOf(word);
+        const end = start + word.length;
+        if (folded.length === text.length) return { start, end };
+        // Half-width voiced kana and compatibility characters can change length.
+        let offset = 0, first;
+        for (const { segment, index } of new Intl.Segmenter('ja').segment(text)) {
+            offset += segment.normalize('NFKC').toLowerCase().length;
+            if (offset > start && first === undefined) first = index;
+            if (offset >= end) return { start: first, end: index + segment.length };
+        }
+        return null;
+    }
+
+    markCalendarMatch(card, words) {
+        const marked = card.querySelector('mark.calendar-hit');
+        if (!words.length || marked) return marked;
+        const walker = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
+        while (walker.nextNode()) {
+            const text = walker.currentNode;
+            if (text.parentElement.closest('.po-row-actions, .calendar-day-task button')) continue;
+            const match = this.calendarTextMatch(text.data, words);
+            if (!match) continue;
+            const mark = document.createElement('mark');
+            mark.className = 'calendar-hit';
+            const range = document.createRange();
+            range.setStart(text, match.start);
+            range.setEnd(text, match.end);
+            range.surroundContents(mark);
+            return mark;
+        }
+        return null;
+    }
+
+    // Memos and split deliveries belong to the department, not an equipment line.
     getCalendarAgendaDays(year, month) {
         const cache = this.buildCalendarRenderCache();
         this.indexCalendarScheduledTasks(year, month, cache);
         const arrivals = this.indexCalendarDeliveries(`${year}-${String(month + 1).padStart(2, '0')}-`);
         const machines = new Map(store.getMachines(true).map(machine => [String(machine.id), machine]));
         const owners = this.getScheduledTaskOwners();
+        const machineFor = (item, recorded) => recorded ? this.getHistoryMachineFromMap(item, machines, owners)
+            : machines.get(String(item.machineId));
         const today = this.getLocalDateString();
         const days = [];
         for (const [date, planned] of cache.scheduledByDate) {
-            const entries = [];
-            const label = this.calendarDayLabel(date);
-            const add = (kind, tag, name, info, extra = '', late = false) => {
-                const key = [date, label, tag, name, info, extra].join(' ').normalize('NFKC').toLowerCase();
-                entries.push({ kind, tag, name, info, key, late });
-            };
-            for (const task of planned) {
-                const machine = machines.get(String(task.machineId));
-                if (!this.matchesCalendarLineFilter(task, machine)) continue;
-                const single = this.getScheduledTaskOccurrencePeriodDays(task, date) <= 0;
-                add('plan', single ? '単発' : '定期', task.content || '予定', this.calendarEquipmentLabel(task, machine),
-                    date < today ? '予定 未完了 期限切れ' : '予定 未完了', date < today);
-            }
-            for (const { order, remaining, overdue } of arrivals.get(date) || []) {
-                const part = [order.name || '部品名未設定', order.model && `[${order.model}]`].filter(Boolean).join(' ');
-                const info = [order.supplier, order.orderedBy].filter(Boolean).join(' ／ ');
-                add('delivery', '入荷', `${part}　${remaining}${order.unit || '個'}`, info,
-                    [order.id, order.orderNumber, '入荷予定', overdue && '納期超過'].filter(Boolean).join(' '), overdue);
-            }
-            for (const record of cache.historyByDate.get(date) || []) {
-                if (record.isManualGuide) continue;
-                const machine = this.getHistoryMachineFromMap(record, machines, owners);
-                if (!this.matchesCalendarLineFilter(record, machine)) continue;
-                const workers = Array.isArray(record.workers) ? record.workers.join('、') : record.workers;
-                add('history', this.calendarRecordLabel(record), this.getHistoryDisplayText(record),
-                    [this.calendarEquipmentLabel(record, machine), workers].filter(Boolean).join(' ／ '), '記録');
-            }
-            const memo = String(store.activeData.memos?.[date] ?? '').trim();
-            if (memo) add('memo', 'メモ', memo, '');
-            if (entries.length) days.push({ date, label, entries });
+            const scheduled = planned.filter(task => this.matchesCalendarLineFilter(task, machineFor(task)));
+            const history = (cache.historyByDate.get(date) || []).filter(item =>
+                !item.isManualGuide && this.matchesCalendarLineFilter(item, machineFor(item, true)));
+            const memo = String(store.activeData.memos?.[date] ?? '');
+            const entries = this.calendarAgendaEntries(date, scheduled, arrivals.get(date) || [], history, memo, machineFor, today);
+            if (entries.length) days.push({ date, label: this.calendarDayLabel(date), entries });
         }
         return days;
     }
 
+    calendarAgendaMonthControls(year, month, move) {
+        const controls = document.createElement('div');
+        controls.className = 'calendar-agenda-months';
+        controls.setAttribute('role', 'group');
+        controls.setAttribute('aria-label', '月の切り替え');
+        const now = new Date();
+        const current = year === now.getFullYear() && month === now.getMonth();
+        for (const [step, name, icon] of [[-1, '前月', 'left'], [0, '今月', ''], [1, '翌月', 'right']]) {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.dataset.step = step;
+            button.title = name;
+            button.setAttribute('aria-label', name);
+            button.innerHTML = icon ? `<i class="fa-solid fa-chevron-${icon}" aria-hidden="true"></i>` : name;
+            button.disabled = step === 0 ? current : step < 0 ? year === 1000 && month === 0 : year === 9999 && month === 11;
+            button.onclick = () => {
+                const next = step ? new Date(year, month + step, 1) : new Date();
+                move(next.getFullYear(), next.getMonth(), step);
+            };
+            controls.append(button);
+        }
+        document.getElementById('modal-title').after(controls);
+        return controls;
+    }
+
     openCalendarAgenda(previous = null) {
-        const year = this.currentDate.getFullYear();
-        const month = this.currentDate.getMonth();
         const line = this.calLineFilter;
         const department = store.data.currentDepartmentId;
-        const saved = previous && previous.year === year && previous.month === month && previous.line === line
-            && previous.department === department ? previous : {};
-        const days = this.getCalendarAgendaDays(year, month);
-        const today = this.getLocalDateString();
+        const saved = previous && previous.line === line && previous.department === department ? previous : {};
+        // Following a memo to the next month may have changed the grid behind the dialog.
+        if (saved.date && (saved.year !== this.currentDate.getFullYear() || saved.month !== this.currentDate.getMonth())) {
+            this.showCalendarMonth(saved.year, saved.month);
+        }
+        const year = this.currentDate.getFullYear();
+        const month = this.currentDate.getMonth();
+        let days = this.getCalendarAgendaDays(year, month);
+        let today = this.getLocalDateString();
         const categories = { all: 'すべて', plan: '予定', delivery: '入荷', history: '記録', memo: 'メモ' };
         let selected = saved.selected || 'all';
         this.openModal('calendar-agenda', `${year}年${month + 1}月の一覧`, () => {
@@ -84,7 +177,7 @@
             tools.className = 'calendar-agenda-tools';
             tools.innerHTML = `
                 <div class="calendar-agenda-search">
-                    <input type="search" placeholder="設備名・型番・部品名・メモなど" aria-label="この月の一覧を検索">
+                    <input type="search" placeholder="設備名・部品名・注文番号・日付・メモなど" aria-label="この月の一覧を検索">
                     <button type="button" class="calendar-agenda-reset">条件クリア</button>
                 </div>
                 <div class="calendar-agenda-kinds" role="group" aria-label="表示する種類">
@@ -98,19 +191,45 @@
             body.before(tools);
             const query = tools.querySelector('input');
             query.value = saved.query || '';
+            const state = () => ({ year, month, line, department, selected, query: query.value });
+            const months = this.calendarAgendaMonthControls(year, month, (y, m, step) => {
+                this.showCalendarMonth(y, m);
+                this.openCalendarAgenda({ ...state(), year: y, month: m });
+                const button = document.querySelector(`.calendar-agenda-months [data-step="${step}"]:enabled`);
+                (button || document.getElementById('modal-container')).focus({ preventScroll: true });
+            });
             const reset = tools.querySelector('.calendar-agenda-reset');
-            const kinds = Array.from(tools.querySelectorAll('[data-kind]'));
+            const footer = document.querySelector('#modal-container .modal-footer');
+            footer.querySelector('#modal-save-btn').classList.add('hidden');
+            footer.querySelector('.secondary-btn').textContent = '閉じる';
+            const late = document.createElement('button');
+            late.type = 'button';
+            late.className = 'calendar-agenda-late';
+            late.dataset.kind = 'late';
+            late.title = '期限切れの予定と納期超過の入荷をまとめて表示';
+            late.innerHTML = '期限切れ・納期超過 <b></b>件';
+            footer.prepend(late);
+            const kinds = [...tools.querySelectorAll('[data-kind]'), late];
             const render = () => {
-                const terms = query.value.normalize('NFKC').toLowerCase().split(/\s+/).filter(Boolean);
-                const totals = { all: 0, plan: 0, delivery: 0, history: 0, memo: 0 };
+                const test = this.calendarAgendaFilter(query.value);
+                const words = this.calendarAgendaWords(query.value);
+                const preview = value => {
+                    const text = String(value);
+                    const hit = text.length > 16 && this.calendarTextMatch(text, words);
+                    if (!hit || hit.start < 9) return this.escapeHtml(text);
+                    const prefix = Array.from(text.slice(0, hit.start)).slice(-4).join('');
+                    return '…' + this.escapeHtml(prefix + text.slice(hit.start));
+                };
+                const totals = { all: 0, plan: 0, delivery: 0, history: 0, memo: 0, late: 0 };
                 const results = document.createDocumentFragment();
                 let count = 0;
                 for (const { date, label, entries } of days) {
                     const matches = entries.filter(entry => {
-                        if (!terms.every(term => entry.key.includes(term))) return false;
+                        if (!test(entry, date)) return false;
                         totals.all++;
                         totals[entry.kind]++;
-                        return selected === 'all' || selected === entry.kind;
+                        if (entry.late) totals.late++;
+                        return this.calendarAgendaIncludes(entry, selected);
                     });
                     if (!matches.length) continue;
                     count++;
@@ -121,19 +240,18 @@
                     const d = new Date(date + 'T12:00:00');
                     const weekday = '日月火水木金土'[d.getDay()];
                     if (date === today) row.setAttribute('aria-current', 'date');
-                    const titles = matches.slice(0, 2).map(item => {
+                    const other = matches.find(item => item.kind !== matches[0].kind);
+                    const previews = other ? [matches[0], other] : matches.slice(0, 2);
+                    const titles = previews.map(item => {
                         const tag = item.late ? (item.kind === 'delivery' ? '納期超過' : '期限切れ') : item.tag;
                         return `<span class="calendar-agenda-preview"><span class="calendar-label ${item.late ? 'late' : item.kind}">${tag}</span>
-                            <span>${this.escapeHtml(item.name)}${item.info ? `<small>${this.escapeHtml(item.info)}</small>` : ''}</span></span>`;
+                            <span>${preview(item.name)}${item.info ? `<small>${preview(item.info)}</small>` : ''}</span></span>`;
                     });
                     row.innerHTML = `<span class="calendar-agenda-date"><time datetime="${date}">${d.getDate()}<small>（${weekday}）</small></time>${date === today ? '<small>今日</small>' : ''}</span>
                         <span class="calendar-agenda-items">${titles.join('')}</span>
                         <span class="calendar-agenda-count">${matches.length}件 <i class="fa-solid fa-chevron-right" aria-hidden="true"></i></span>`;
                     row.title = label + 'の詳細を開く';
-                    row.onclick = () => this.openDayQuickMenu(date, {
-                        year, month, line, department, selected, query: query.value, scroll: body.scrollTop,
-                        date, section: selected === 'all' ? matches[0].kind : selected
-                    });
+                    row.onclick = () => this.openDayQuickMenu(date, { ...state(), date, scroll: body.scrollTop });
                     results.appendChild(row);
                 }
                 for (const button of kinds) {
@@ -145,26 +263,138 @@
                 if (!count) {
                     const empty = document.createElement('p');
                     empty.className = 'calendar-agenda-empty';
-                    empty.textContent = !days.length ? 'この月には予定・入荷・記録・メモがありません。' : '条件に合う項目がありません。';
+                    empty.textContent = !days.length ? 'この月には予定・入荷・記録・メモがありません。'
+                        : selected === 'late' && !query.value.trim() ? 'この月に期限切れの予定・納期超過の入荷はありません。'
+                            : '条件に合う項目がありません。';
                     results.appendChild(empty);
                 }
                 body.replaceChildren(results);
                 body.scrollTop = 0;
             };
-            for (const button of kinds) button.onclick = () => { selected = button.dataset.kind; render(); };
+            for (const button of kinds) button.onclick = () => {
+                selected = button === late && selected === 'late' ? 'all' : button.dataset.kind;
+                render();
+            };
+            // Keep the actual search field (including an active IME composition).
+            body.refreshCalendarDay = () => {
+                if (department !== store.data.currentDepartmentId || line !== this.calLineFilter) return;
+                const scroll = body.scrollTop;
+                const active = body.contains(document.activeElement) && document.activeElement.dataset.date;
+                const now = new Date();
+                today = this.getLocalDateString(now);
+                days = this.getCalendarAgendaDays(year, month);
+                months.querySelector('[data-step="0"]').disabled = year === now.getFullYear() && month === now.getMonth();
+                render();
+                body.scrollTop = scroll;
+                if (active) {
+                    const row = [...body.querySelectorAll('[data-date]')].find(button => button.dataset.date === active);
+                    row?.focus({ preventScroll: true });
+                }
+            };
             query.oninput = render;
+            query.onkeydown = event => {
+                if (event.isComposing || event.keyCode === 229) {
+                    event.stopPropagation();
+                } else if (event.key === 'Escape' && query.value) {
+                    event.stopPropagation();
+                    event.preventDefault();
+                    query.value = '';
+                    render();
+                } else if (event.key === 'Enter') {
+                    event.preventDefault();
+                    body.querySelector('.calendar-agenda-day')?.click();
+                }
+            };
             reset.onclick = () => { query.value = ''; selected = 'all'; render(); query.focus(); };
             render();
-            document.getElementById('modal-save-btn').classList.add('hidden');
-            document.querySelector('#modal-container .modal-footer .secondary-btn').textContent = '閉じる';
         });
-        const content = document.getElementById('modal-content');
         if (saved.date) {
+            const content = document.getElementById('modal-content');
             content.scrollTop = saved.scroll || 0;
-            const match = [...content.querySelectorAll('button[data-date]')].find(node => node.dataset.date === saved.date);
+            const rows = [...content.querySelectorAll('button[data-date]')];
+            const match = rows.find(node => node.dataset.date >= saved.date) || rows.at(-1);
             match?.focus({ preventScroll: true });
             match?.scrollIntoView({ block: 'nearest', behavior: 'instant' });
         }
+    }
+
+    calendarAgendaIncludes(entry, selected) {
+        return selected === 'late' ? entry.late : selected === 'all' || selected === entry.kind;
+    }
+
+    // Only read-only day dialogs register this callback. Never replace a form or
+    // remove the receipt dialog's underlying order while the user is typing.
+    registerCalendarDayRefresh(body, reopen) {
+        const department = store.data?.currentDepartmentId;
+        body.refreshCalendarDay = () => {
+            if (department !== store.data?.currentDepartmentId ||
+                body !== document.querySelector('#modal-overlay:not(.hidden) #modal-content')) return;
+            const dialog = document.querySelector('dialog[open]');
+            if (dialog) {
+                dialog.addEventListener('close', body.refreshCalendarDay, { once: true });
+                return;
+            }
+            const host = document.getElementById('modal-container');
+            const button = [...host.querySelectorAll('button')].indexOf(document.activeElement);
+            const scroll = body.scrollTop;
+            reopen();
+            document.getElementById('modal-content').scrollTop = scroll;
+            if (button >= 0) host.querySelectorAll('button')[button]?.focus({ preventScroll: true });
+        };
+    }
+
+    revealCalendarAgendaMatches(date, state, scheduled, deliveries, history, memo) {
+        if (state?.date !== date || (state.selected === 'all' && !state.query.trim())) return;
+        const body = document.getElementById('modal-content');
+        const cards = {
+            plan: body.querySelectorAll('.calendar-day-task'),
+            delivery: body.querySelectorAll('.calendar-delivery-item'),
+            history: body.querySelectorAll('.calendar-day-record'),
+            memo: body.querySelectorAll('.calendar-day-note')
+        };
+        const test = this.calendarAgendaFilter(state.query);
+        const words = this.calendarAgendaWords(state.query);
+        const matches = this.calendarAgendaEntries(date, scheduled, deliveries, history, memo)
+            .filter(entry => this.calendarAgendaIncludes(entry, state.selected) && test(entry, date))
+            .map(entry => cards[entry.kind][entry.index]).filter(Boolean);
+        const controls = document.createElement('div');
+        controls.className = 'calendar-day-matches';
+        const status = document.createElement('span');
+        status.setAttribute('role', 'status');
+        controls.append(status);
+        document.querySelector('.calendar-day-nav').after(controls);
+        if (!matches.length) {
+            status.textContent = '該当なし';
+            return;
+        }
+        let position = Math.min(state.matchIndex || 0, matches.length - 1);
+        const reveal = index => {
+            matches[position].classList.remove('calendar-current-match');
+            position = (index + matches.length) % matches.length;
+            state.matchIndex = position;
+            const card = matches[position];
+            card.classList.add('calendar-current-match');
+            status.textContent = matches.length > 1 ? `該当 ${position + 1} / ${matches.length}` : '該当 1件';
+            const mark = this.markCalendarMatch(card, words);
+            const bounds = card.getBoundingClientRect();
+            const rect = mark && bounds.height > body.clientHeight - 12 ? mark.getBoundingClientRect() : bounds;
+            const viewport = body.getBoundingClientRect();
+            if (rect.top < viewport.top || rect.bottom > viewport.bottom) {
+                body.scrollTop += rect.top - viewport.top - Math.max(6, (body.clientHeight - rect.height) / 2);
+            }
+        };
+        if (matches.length > 1) {
+            for (const [step, name, icon] of [[-1, '前の該当項目', 'up'], [1, '次の該当項目', 'down']]) {
+                const button = document.createElement('button');
+                button.type = 'button';
+                button.title = name;
+                button.setAttribute('aria-label', name);
+                button.innerHTML = `<i class="fa-solid fa-chevron-${icon}" aria-hidden="true"></i>`;
+                button.onclick = () => reveal(position + step);
+                controls.append(button);
+            }
+        }
+        reveal(position);
     }
 
     matchesCalendarLineFilter(item, machine) {
@@ -354,7 +584,8 @@
         todayBtn?.addEventListener('click', () => this.openTodayCalendarMemoEditor(dateStr));
         discardBtn?.addEventListener('click', () => {
             this.closeCalendarMemoEditor();
-            this.focusCalendarMemoTrigger(dateStr);
+            if (popover.calendarList) this.openDayQuickMenu(dateStr, popover.calendarList);
+            else this.focusCalendarMemoTrigger(dateStr);
         });
         returnBtn?.addEventListener('click', () => this.saveCalendarMemoEditorAndReturnToDayMenu(dateStr));
         deleteBtn?.addEventListener('click', () => this.deleteDayMemo(dateStr));
@@ -475,7 +706,7 @@
             if (redraw) this.renderCalendar();
             if (changed && typeof this.renderDashboard === 'function' && document.getElementById('dashboard-widgets')) this.renderDashboard();
             if (next) this.openCalendarMemoEditor(next.dateStr, next.anchorEl, next.options);
-            else if (returnToDayMenu) this.openDayQuickMenu(dateStr, editor.calendarList);
+            else if (returnToDayMenu || (editor.calendarList && !outside && !keepOpen)) this.openDayQuickMenu(dateStr, editor.calendarList);
             else if (!outside && !keepOpen) this.focusCalendarMemoTrigger(dateStr);
         };
         // Reading a note or browsing adjacent days must never rewrite its contents.
@@ -602,6 +833,7 @@
         const modalType = category ? 'compact-calendar-details' : 'calendar-day-details';
         this.openModal(modalType, `${this.calendarDayLabel(dateStr)}　${title} ${cards.length + deliveries.length}件`, () => {
             const content = document.getElementById('modal-content');
+            this.registerCalendarDayRefresh(content, () => this.openCalendarDayDetails(dateStr, deliveriesOnly, category));
             content.innerHTML = cards.length || deliveries.length
                 ? `<div class="compact-detail-list">${cards.join('')}</div>`
                 : '<p class="calendar-day-empty">表示できる項目はありません。</p>';

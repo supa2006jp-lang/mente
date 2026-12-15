@@ -5400,6 +5400,7 @@
             this.updateDataLists();
             this.renderAnalysis();
         }
+        if (form?.resumeCalendarDay) queueMicrotask(form.resumeCalendarDay);
         } catch (err) {
             if (err.code === 'STOCK_ISSUE_CANCELLED') {
                 const master = store.getPartMaster(err.part.partName, err.part.partModel);

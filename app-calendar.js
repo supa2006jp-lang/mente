@@ -52,6 +52,7 @@
             this._calendarMidnightTimer = setTimeout(refreshDay, next - now);
             if (this.currentView === 'calendar' && this._calendarRenderedDay && this._calendarRenderedDay !== this.getLocalDateString(now)) {
                 this.renderCalendar();
+                document.querySelector('#modal-overlay:not(.hidden) #modal-content')?.refreshCalendarDay?.();
             }
         };
         document.addEventListener('visibilitychange', refreshDay);

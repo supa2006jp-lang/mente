@@ -205,3 +205,35 @@ test('an outstanding plan stays ahead of finished work and the memo has a date-s
     assert.equal(items.at(-1).textContent,'+2件');
     assert.equal(items[4].getAttribute('aria-label'),'2026年11月3日（火）のメモを編集');
 });
+
+test('monthly search compares dates exactly and accepts Japanese input, display numbers and status text', () => {
+    const {app} = makeApp({id:'t'});
+    const date = '2024-02-19';
+    const order = {id:'po-TR-19', name:'ポンプ用パッキン', model:'AB-5', orderedBy:'担当Ａ', supplier:'試験商会', unit:'個'};
+    const [part, memo] = app.calendarAgendaEntries(date, [], [{order, remaining:3, overdue:true}], [], '交換予定');
+    assert.equal(part.info, '試験商会 ／ 担当Ａ ／ #TR-19');
+    for (const text of ['2024/02/19', '２０２４／２／１９', '2/19', '02月19日', '２月１９日', '2024-2-19', '2024年2月19日']) {
+        assert.ok(app.calendarAgendaFilter(text)(part, date), text);
+    }
+    for (const text of ['2/1','2/9','2月1日','2023/2/19','2024/2/190','02月09日']) {
+        assert.equal(app.calendarAgendaFilter(text)(part, date), false, text);
+    }
+    assert.equal(app.calendarAgendaFilter('＃ｔｒ－１９　担当a ３個 納期超過')(part,date),true);
+    assert.equal(app.calendarAgendaFilter('2/19 交換')(part,date),false);
+    assert.equal(app.calendarAgendaFilter('2/19 交換')(memo,date),true);
+    assert.equal(app.calendarAgendaIncludes(part,'late'),true);
+    assert.equal(app.calendarAgendaIncludes(memo,'late'),false);
+});
+
+test('the overdue view groups only uncompleted work and remaining deliveries before today', () => {
+    const {app} = makeApp({id:'t'});
+    const get = date => {
+        const order = {id:'po-42',name:'シール'};
+        const entries = app.calendarAgendaEntries(date, [{id:'t1',content:'給油',startDate:date,periodDays:0}],
+            [{order,remaining:1,overdue:date<'2026-01-01'}], [{id:'h',errorContent:'修理',date}], 'メモ', () => null, '2026-01-01');
+        return Array.from(entries.filter(entry=>app.calendarAgendaIncludes(entry,'late')),entry=>entry.kind);
+    };
+    assert.deepEqual(get('2025-12-31'),['plan','delivery']);
+    assert.deepEqual(get('2026-01-01'),[]);
+    assert.deepEqual(get('2026-01-02'),[]);
+});

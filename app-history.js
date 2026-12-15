@@ -127,6 +127,30 @@
             price: price === null ? part.price : price / 1000 };
     }
 
+    async openCalendarDayEditor(open) {
+        const day = document.getElementById('modal-content');
+        const resume = day.resumeCalendarDay;
+        this.closeModal();
+        const pending = open();
+        if (!resume) return;
+        // The first history edit after reloading loads the photo editor on demand.
+        if (pending?.then) await pending;
+        const form = document.querySelector('#modal-content :is(#complete-form, #edit-history-form, #sudden-form)');
+        if (!form) {
+            if (day.isConnected && document.getElementById('modal-overlay').classList.contains('hidden')) resume();
+            return;
+        }
+        // Keep the return path on this form only. Opening any other form drops it.
+        form.resumeCalendarDay = () => {
+            if (form.isConnected && document.getElementById('modal-overlay').classList.contains('hidden')) resume();
+        };
+        const back = document.querySelector('#modal-container .modal-footer .secondary-btn');
+        back.textContent = '日付に戻る';
+        back.onclick = () => {
+            if (this.requestCloseModal()) form.resumeCalendarDay();
+        };
+    }
+
     openDayQuickMenu(dateStr, calendarList = null) {
         const scheduled = this.getScheduledTasksForDate(dateStr).filter(item => this.matchesCalendarLineFilter(item));
         const history = this.getHistoryForDate(dateStr).filter(item => this.matchesCalendarLineFilter(item));
@@ -137,6 +161,11 @@
         const escape = value => this.escapeHtml(String(value ?? ''));
         this.openModal('day-menu', this.calendarDayLabel(dateStr), () => {
             const content = document.getElementById('modal-content');
+            this.registerCalendarDayRefresh(content, () => this.openDayQuickMenu(dateStr, calendarList));
+            if (calendarList) content.resumeCalendarDay = () => {
+                if (this.currentView === 'calendar' && calendarList.department === store.data.currentDepartmentId &&
+                    calendarList.line === this.calLineFilter) this.openDayQuickMenu(dateStr, calendarList);
+            };
             const plans = scheduled.map(task => {
                 const period = this.getScheduledTaskOccurrencePeriodDays(task, dateStr);
                 const type = period > 0 ? '定期' : '単発';
@@ -146,15 +175,15 @@
                         <strong>${escape(task.content || '予定')}</strong>
                         <small>${escape(this.calendarEquipmentLabel(task))}</small>
                     </div>
-                    <button type="button" class="primary-btn" data-task="${escape(task.id)}" data-machine="${escape(task.machineId)}"
-                        onclick="app.closeModal(); app.openCompletionForm('${escape(this.escapeJs(task.id))}', '${escape(this.escapeJs(dateStr))}', '', '${escape(this.escapeJs(task.machineId))}')">完了を記録</button>
+                    <button type="button" class="primary-btn" data-task="${escape(task.id)}" data-machine="${escape(task.machineId)}" data-day="${escape(dateStr)}"
+                        onclick="app.openCalendarDayEditor(() => app.openCompletionForm(this.dataset.task, this.dataset.day, '', this.dataset.machine))">完了を記録</button>
                 </article>`;
             });
             const records = history.map(record => {
                 const workers = Array.isArray(record.workers) ? record.workers.join('、') : record.workers;
                 const description = [this.calendarEquipmentLabel(record), workers].filter(Boolean).join(' ／ ');
                 return `<button type="button" class="history-inline-action calendar-day-record" data-record="${escape(record.id)}"
-                    onclick="app.closeModal(); app.openHistoryEditForm('${escape(this.escapeJs(record.id))}')">
+                    onclick="app.openCalendarDayEditor(() => app.openHistoryEditForm(this.dataset.record))">
                     <span>
                         <span class="calendar-label ${this.isPlannedHistory(record) ? 'history' : 'incident'}">${this.calendarRecordLabel(record)}</span>
                         <strong>${escape(this.getHistoryDisplayText(record))}</strong>
@@ -203,7 +232,7 @@
                 const neighbor = this.getCalendarMemoNeighborInfo(dateStr, Number(button.dataset.offset));
                 button.disabled = !neighbor.dateStr;
                 button.onclick = () => {
-                    this.openDayQuickMenu(neighbor.dateStr, calendarList && { ...calendarList, section: '' });
+                    this.openDayQuickMenu(neighbor.dateStr, calendarList);
                     const next = document.querySelector(`.calendar-day-nav [data-offset="${button.dataset.offset}"]`);
                     if (!next?.disabled) next?.focus({ preventScroll: true });
                 };
@@ -228,15 +257,11 @@
             sudden.type = 'button';
             sudden.className = 'primary-btn calendar-day-register';
             sudden.textContent = '突発対応を登録';
-            sudden.onclick = () => { this.closeModal(); this.openSuddenRecordModal(dateStr); };
+            sudden.onclick = () => this.openCalendarDayEditor(() => this.openSuddenRecordModal(dateStr));
             footer.appendChild(sudden);
             document.getElementById('modal-save-btn').classList.add('hidden');
         });
-        if (calendarList?.section) {
-            const body = document.getElementById('modal-content');
-            const target = [...body.querySelectorAll('[data-section]')].find(el => el.dataset.section === calendarList.section);
-            if (target && target !== body.firstElementChild) body.scrollTop = target.getBoundingClientRect().top - body.getBoundingClientRect().top - 10;
-        }
+        this.revealCalendarAgendaMatches(dateStr, calendarList, scheduled, deliveries, history, memo);
     }
 
     async deleteDayMemo(date) {
@@ -302,7 +327,7 @@
             const content = document.getElementById('modal-content');
             content.innerHTML = `
                 <form id="edit-history-form">
-                    <input type="hidden" id="e-h-id" value="${historyId}">
+                    <input type="hidden" id="e-h-id" value="${this.escapeHtml(String(historyId))}">
                     ${this.getHistoryNeighborNavHtml(h)}
                     
                     <div class="form-group" style="background:#f1f5f9; padding:12px; border-radius:8px; border:1px solid #cbd5e1; margin-bottom:15px;">
@@ -387,7 +412,7 @@
 
                     <div class="form-group">
                         <label>メンテナンス項目 <span style="color:var(--danger)">*</span></label>
-                        <textarea id="e-symptom" class="sudden-detail-textarea" rows="6" placeholder="メンテナンス項目を入力してください" required oninput="app.updateHistorySmartAssist('e-', true, '${this.escapeJs(historyId)}')">${this.escapeHtml(h.errorContent || this.getHistoryDisplayText(h) || '')}</textarea>
+                        <textarea id="e-symptom" class="sudden-detail-textarea" rows="6" placeholder="メンテナンス項目を入力してください" required oninput="app.updateHistorySmartAssist('e-', true, this.form.elements['e-h-id'].value)">${this.escapeHtml(h.errorContent || this.getHistoryDisplayText(h) || '')}</textarea>
                     </div>
                     <div id="e-history-assist-panel"></div>
 

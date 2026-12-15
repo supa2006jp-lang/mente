@@ -9894,25 +9894,35 @@ test('maintenance ledger: incomplete plans, memo date switches, recorded units a
             ] });
         await reloadApp(page, 'two calendar lines');
         await run(() => { app.calendarCompactMode = false; app.switchView('calendar', { force: true }); });
-        const inspect = line => run(line => {
+        const inspect = line => run(async line => {
             const select = document.getElementById('cal-filter-line');
             select.value = line; select.dispatchEvent(new Event('change', { bubbles: true }));
             const cell = document.querySelector('#calendar-days .today');
             const badges = cell.querySelectorAll('.event-badge').length;
             cell.click();
-            const menu = document.getElementById('modal-content');
-            const planned = [...menu.querySelectorAll('button[onclick*="openCompletionForm"]')];
-            const history = [...menu.querySelectorAll('button[onclick*="openHistoryEditForm"]')];
-            const ids = (buttons, field) => buttons.map(b => b.getAttribute('onclick').match(field)[1]).sort();
-            const idsShown = [badges, ids(planned, /openCompletionForm\('([^']+)'/), ids(history, /openHistoryEditForm\('([^']+)'/)];
-            planned[0].click();
-            idsShown.push(document.getElementById('c-task-id').value);
+            const openEach = async (selector, recordField, machineField) => {
+                const results = [];
+                const count = document.querySelectorAll(selector).length;
+                for (let i = 0; i < count; i++) {
+                    document.querySelectorAll(selector)[i].click();
+                    const deadline = Date.now() + 15000;
+                    while (!document.getElementById(recordField) && Date.now() < deadline) {
+                        await new Promise(resolve => setTimeout(resolve, 25));
+                    }
+                    results.push([document.getElementById(recordField).value, document.getElementById(machineField).value]);
+                    app.closeModal();
+                    cell.click();
+                }
+                return results.sort((a, b) => a[0].localeCompare(b[0]));
+            };
+            const plans = await openEach('#modal-content button[data-task]', 'c-task-id', 'c-machine-id');
+            const records = await openEach('#modal-content button[data-record]', 'e-h-id', 'e-machine-id');
             app.closeModal();
-            return idsShown;
+            return [badges, plans, records];
         }, line);
-        assert.deepEqual(await inspect('1'), [3, ['t0'], ['r1', 'r3'], 't0']);
-        assert.deepEqual(await inspect('2'), [2, ['t1'], ['r2'], 't1']);
-        assert.deepEqual(await inspect('all'), [5, ['t0', 't1'], ['r1', 'r2', 'r3'], 't0']);
+        assert.deepEqual(await inspect('1'), [3, [['t0', '11']], [['r1', '11'], ['r3', 'm2']]]);
+        assert.deepEqual(await inspect('2'), [2, [['t1', 'm2']], [['r2', 'm2']]]);
+        assert.deepEqual(await inspect('all'), [5, [['t0', '11'], ['t1', 'm2']], [['r1', '11'], ['r2', 'm2'], ['r3', 'm2']]]);
     });
 });
 
@@ -24844,4 +24854,330 @@ test('calendar memo and agenda layout: narrow screens, unchanged notes, IME and 
         await reloadApp(page,'edited calendar note after restart');
         assert.equal(await run(date=>store.activeData.memos[date],date),note);
     });
+});
+
+async function prepareBusyCalendar(t){
+ const {page,seed,run}=await openMaintenanceLedgerFixture(t);
+ const date='2024-02-29',part={name:'ポンプ用パッキン',model:'AB-5',unit:'個',supplier:'試験商会',stock:4,minStock:1};
+ const tasks=Array.from({length:10},(_,i)=>({id:'task-'+i,machineId:'m',content:'確認作業 '+(i+1)+(i===9?' 最終検査':''),startDate:date,periodDays:0}));
+ const history=Array.from({length:12},(_,i)=>({id:'h-'+i,machineId:'m',date,taskId:'older',taskContent:'記録済み '+(i+1),workers:['担当'+i]}));
+ const partOrders=Array.from({length:8},(_,i)=>({id:'po-TR-'+(12+i),date:'2024-02-01',name:part.name,model:part.model,supplier:part.supplier,quantity:i+1,unit:'個',received:0,dueDate:date,orderedBy:'社員'+i}));
+ const memos={'2024-02-28':'受入検査の準備',[date]:'受入検査の確認','2024-03-01':'受入検査の立ち会い'};
+ await seed({tasks,history,memos,partsMaster:[part],partOrders});
+ await page.send('Emulation.setDeviceMetricsOverride',{width:1060,height:520,deviceScaleFactor:1,mobile:false});
+ await run(()=>{app.switchView('calendar');app.calLineFilter='2';app.showCalendarMonth(2024,1);app.openCalendarAgenda()});
+ return {page,seed,run,date};
+}
+
+test('calendar search workflow: focused results and safe month navigation through dense days', { timeout:120000 }, async t=>{
+    const {run, date} = await prepareBusyCalendar(t);
+    await t.test('a formatted order number reveals the matching installment, not the first order', async()=>{
+        const facts = await run(()=>{
+            const q=s=>document.querySelector(s);
+            const input=q('.calendar-agenda-search input');
+            const search=text=>{
+                input.value=text;
+                input.dispatchEvent(new Event('input'));
+                return q('.calendar-agenda-scope strong').textContent;
+            };
+            const result=[search('２０２４／２／２９'),search('2/2'),search('社員7 ＃ＴＲ－１８'),search('2/29　＃ＴＲ－１９')];
+            result.push(q('.calendar-agenda-day').innerText.includes('#TR-19'));
+            input.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));
+            const selected=q('.calendar-current-match'), box=q('#modal-content').getBoundingClientRect();
+            const bounds=selected.getBoundingClientRect();
+            result.push(selected.innerText.includes('#TR-19'),selected.innerText.includes('未入荷 8 個'),
+                bounds.top>=box.top-1 && bounds.bottom<=box.bottom+1,document.querySelectorAll('.calendar-delivery-item').length);
+            q('.calendar-agenda-back').click();
+            result.push(q('.calendar-agenda-search input').value,document.activeElement.dataset.date);
+            return result;
+        });
+        assert.deepEqual(facts,['1日分・31件','0日分・0件','0日分・0件','1日分・1件',true,true,true,true,8,'2/29　＃ＴＲ－１９',date]);
+    });
+
+    await t.test('Japanese composition cannot close the list or open a result, and Escape clears the search first',async()=>{
+        const facts=await run(()=>{
+            const q=s=>document.querySelector(s);
+            const input=q('.calendar-agenda-search input');
+            const key=(name,options={})=>input.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,cancelable:true,key:name,...options}));
+            input.focus();
+            key('Escape',{isComposing:true}); key('Enter',{isComposing:true}); key('Escape',{keyCode:229});
+            const result=[q('#modal-container').dataset.modalType,input.value];
+            key('Escape');
+            result.push(q('#modal-container').dataset.modalType,input.value,q('.calendar-agenda-scope strong').innerText);
+            key('Escape');
+            result.push(q('#modal-overlay').classList.contains('hidden'));
+            return result;
+        });
+        assert.deepEqual(facts,['calendar-agenda','2/29　＃ＴＲ－１９','calendar-agenda','','2日分・32件',true]);
+    });
+
+    await t.test('the overdue shortcut spans maintenance and pending receipts, and match navigation wraps both ways', async()=>{
+        const result=await run(()=>{
+            app.openCalendarAgenda();
+            const q=s=>document.querySelector(s);
+            q('.calendar-agenda-late').click();
+            const facts=[q('.calendar-agenda-late b').innerText,q('.calendar-agenda-scope strong').innerText];
+            q('.calendar-agenda-day').click();
+            const [prev,next]=document.querySelectorAll('.calendar-day-matches button');
+            facts.push(q('.calendar-current-match button').dataset.task);
+            prev.click();
+            facts.push(q('.calendar-current-match').innerText.includes('#TR-19'));
+            next.click();
+            facts.push(q('.calendar-current-match button').dataset.task);
+            q('.calendar-agenda-back').click();
+            facts.push(q('.calendar-agenda-late').getAttribute('aria-pressed'));
+            q('.calendar-agenda-months [data-step="1"]').click();
+            facts.push(q('#modal-title').innerText,q('.calendar-agenda-scope strong').innerText,q('.calendar-agenda-empty').innerText.includes('納期超過'));
+            q('.calendar-agenda-months [data-step="-1"]').click();
+            q('.calendar-agenda-reset').click();
+            facts.push(q('.calendar-agenda-scope strong').innerText,q('.calendar-agenda-late').getAttribute('aria-pressed'));
+            return facts;
+        });
+        assert.deepEqual(result,['18','1日分・18件','task-0',true,'task-0','true','2024年3月の一覧','0日分・0件',true,'2日分・32件','false']);
+    });
+
+    await t.test('month controls, adjacent memos and the return link keep the original search, date and line',async()=>{
+        const facts=await run(async date=>{
+            const q=s=>document.querySelector(s);
+            app.openCalendarAgenda();
+            const input=q('.calendar-agenda-search input');
+            input.value='受入検査'; input.dispatchEvent(new Event('input'));
+            q('[data-kind="memo"]').click();
+            q('.calendar-agenda-months [data-step="1"]').click();
+            const result=[q('#modal-title').innerText,q('.calendar-agenda-search input').value,q('.calendar-agenda-day').dataset.date];
+            q('.calendar-agenda-months [data-step="-1"]').click();
+            q('.calendar-agenda-day:last-child').click();
+            q('.calendar-day-note-edit').click();
+            await app.moveCalendarMemoEditorDate(date,1);
+            await app.saveCalendarMemoEditorAndReturnToDayMenu('2024-03-01');
+            result.push(q('#modal-title').innerText);
+            q('.calendar-agenda-back').click();
+            result.push(q('#modal-title').innerText,q('.calendar-agenda-search input').value,
+                q('.calendar-agenda-kinds [aria-pressed="true"]').dataset.kind,document.activeElement.dataset.date,
+                app.currentDate.getMonth(),app.calLineFilter);
+            return result;
+        },date);
+        assert.deepEqual(facts,['2024年3月の一覧','受入検査','2024-03-01','2024年3月1日（金）','2024年2月の一覧','受入検査','memo',date,1,'2']);
+    });
+
+    await t.test('the year wraps and current month resets the grid without changing the query',async()=>{
+        const facts=await run(()=>{
+            const q=s=>document.querySelector(s);
+            app.closeModal();
+            app.showCalendarMonth(2024,11); app.openCalendarAgenda();
+            q('.calendar-agenda-search input').value='ポンプ';
+            q('.calendar-agenda-months [data-step="1"]').click();
+            const title=q('#modal-title').innerText;
+            q('.calendar-agenda-months [data-step="0"]').click();
+            const today=new Date();
+            return [title,q('.calendar-agenda-months [data-step="0"]').disabled,q('.calendar-agenda-search input').value,
+                app.currentDate.getFullYear()===today.getFullYear() && app.currentDate.getMonth()===today.getMonth()];
+        });
+        assert.deepEqual(facts,['2025年1月の一覧',true,'ポンプ',true]);
+    });
+});
+
+test('calendar detail return: complete, edit, cancel, retry and refocus across viewports', { timeout:120000 }, async t=>{
+    const {run,page,date} = await prepareBusyCalendar(t);
+
+    await t.test('the matching work and both navigation controls remain reachable on compact and enlarged displays', async()=>{
+        for (const [width,height,scale] of [[1160,720,1],[960,420,2],[640,340,1.25],[390,755,2],[320,480,1]]) {
+            await page.send('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:scale,mobile:false});
+            const facts=await run(()=>{
+                const q=s=>document.querySelector(s);
+                const fit=node=>node.scrollWidth<=node.clientWidth+1;
+                app.openCalendarAgenda();
+                const search=q('.calendar-agenda-search input');
+                search.value='最終検査'; search.dispatchEvent(new Event('input'));
+                const result=[fit(q('#modal-container')),fit(q('.modal-header')),fit(q('.modal-footer')),q('#modal-content').clientHeight>=70];
+                q('.calendar-agenda-day').click();
+                const view=q('#modal-content').getBoundingClientRect();
+                const found=q('.calendar-current-match'),bounds=found.getBoundingClientRect();
+                result.push(fit(q('.calendar-day-tools')),fit(q('#modal-container')),bounds.top>=view.top-1 && bounds.bottom<=view.bottom+1,
+                    found.querySelector('button').dataset.task==='task-9');
+                q('.calendar-agenda-back').click();
+                return result;
+            });
+            assert.deepEqual(facts,Array(8).fill(true),width+': '+JSON.stringify(facts));
+        }
+    });
+
+    await t.test('the back button respects the unsaved input guard before returning to the same result', async()=>{
+        const result=await run(async()=>{
+            const q=s=>document.querySelector(s);
+            q('.calendar-agenda-day').click();
+            q('.calendar-current-match button').click();
+            await Promise.resolve();
+            const original=window.confirm, durable=app.hasDurableEditDraft;
+            const info=[q('#c-task-id').value,q('#c-scheduled-date').value];
+            let prompted=0;
+            try{
+                app.hasDurableEditDraft=()=>false;
+                window.confirm=()=>{prompted++;return false};
+                q('#c-workers').value='未保存担当';
+                const back=q('.modal-footer .secondary-btn');
+                info.push(back.innerText);
+                back.click();
+                info.push(prompted,q('#modal-container').dataset.modalType,q('#c-workers')?.value);
+                window.confirm=()=>true;
+                back.click();
+                info.push(q('#modal-container').dataset.modalType,q('.calendar-current-match button')?.dataset.task);
+                return info;
+            }finally{
+                window.confirm=original;
+                app.hasDurableEditDraft=durable;
+            }
+        });
+        assert.deepEqual(result,['task-9',date,'日付に戻る',1,'complete','未保存担当','day-menu','task-9']);
+    });
+
+    await t.test('a completed item leaves the filtered plan list and never changes stock just by browsing',async()=>{
+        const result=await run(async()=>{
+            const q=s=>document.querySelector(s);
+            const prior=JSON.stringify(store.activeData.partOrders);
+            q('.calendar-agenda-back').click();
+            q('.calendar-agenda-kinds [data-kind="plan"]').click();
+            q('.calendar-agenda-day').click();
+            q('.calendar-current-match button').click();
+            q('#c-workers').value='点検担当';
+            q('#c-category').value='machine';
+            q('#c-work-time').value='12';
+            await app.saveModalData('complete');
+            const facts=[q('#modal-container').dataset.modalType,store.activeData.history.filter(h=>h.taskId==='task-9').length,
+                document.querySelectorAll('.calendar-day-task').length,q('.calendar-day-matches')?.textContent];
+            q('.calendar-agenda-back').click();
+            facts.push(q('.calendar-agenda-search input').value,q('[data-kind="plan"]').getAttribute('aria-pressed'),
+                q('.calendar-agenda-scope strong').innerText,JSON.stringify(store.activeData.partOrders)===prior);
+            return facts;
+        });
+        assert.deepEqual(result,['day-menu',1,9,'該当なし','最終検査','true','0日分・0件',true]);
+    });
+
+    await t.test('history and incident forms restore the day only when launched from the monthly list',async()=>{
+        const facts=await run(()=>{
+            const q=s=>document.querySelector(s);
+            app.openCalendarAgenda();
+            q('[data-kind="history"]').click();
+            q('.calendar-agenda-day').click();
+            q('.calendar-day-record').click();
+            const result=[q('#modal-container').dataset.modalType];
+            q('.modal-footer .secondary-btn').click();
+            result.push(q('#modal-container').dataset.modalType);
+            q('.calendar-day-register').click();
+            result.push(q('#modal-container').dataset.modalType);
+            q('.modal-footer .secondary-btn').click();
+            result.push(!!q('.calendar-agenda-back'));
+            app.closeModal();
+            app.openDayQuickMenu('2024-02-29');
+            q('.calendar-day-task button').click();
+            result.push(q('.modal-footer .secondary-btn').textContent.trim());
+            q('.modal-footer .secondary-btn').click();
+            result.push(q('#modal-overlay').classList.contains('hidden'));
+            return result;
+        });
+        assert.deepEqual(facts,['edit-history','day-menu','sudden',true,'キャンセル',true]);
+    });
+});
+
+test('calendar memo search: terms in a long memo, part sizes and preserving context after failures', {timeout:90000},async t=>{
+    const {page,run,seed}=await openMaintenanceLedgerFixture(t);
+    const date='2024-02-29';
+    const memo='点検の詳細です。\n'.repeat(96)+'追加メモ ｶﾞｽｹｯﾄ ＡＢＣ－７８９ <b>重要</b> 完了後の確認\n'+'記録\n'.repeat(14);
+    const part={name:'継手 1/2',model:'ＮＰＴ１／２',unit:'個',stock:2};
+    await seed({memos:{[date]:memo},partsMaster:[part],partOrders:[{id:'po-NPT12',name:part.name,model:part.model,unit:part.unit,
+        quantity:1,received:0,date:'2024-01-29',dueDate:date}]});
+    await page.send('Emulation.setDeviceMetricsOverride',{width:960,height:415,deviceScaleFactor:1,mobile:false});
+    const facts=await run(async (date,memo)=>{
+        app.switchView('calendar'); app.calLineFilter='all'; app.showCalendarMonth(2024,1); app.openCalendarAgenda();
+        const q=s=>document.querySelector(s);
+        const input=q('.calendar-agenda-search input');
+        const find=term=>{input.value=term;input.dispatchEvent(new Event('input'));return q('.calendar-agenda-scope strong').textContent};
+        const result=[find('継手　１／２'),find('ガスケット abc-789'),q('.calendar-agenda-day').innerText.includes('ｶﾞｽｹｯﾄ')];
+        q('.calendar-agenda-day').click();
+        const body=q('#modal-content').getBoundingClientRect(),mark=q('.calendar-day-note mark'),hit=mark.getBoundingClientRect();
+        result.push(mark.textContent,hit.top>=body.top && hit.bottom<=body.bottom,q('.calendar-day-note').textContent===memo,!q('.calendar-day-note b'));
+        q('.calendar-day-note-edit').click();
+        q('.calendar-memo-editor-text').value='破棄する下書き';
+        q('.calendar-memo-editor-discard').click();
+        result.push(q('#modal-container').dataset.modalType,store.activeData.memos[date]===memo);
+        q('.calendar-day-note-edit').click();
+        const write=store.writeSaveSnapshot;
+        try {
+            q('.calendar-memo-editor-text').value='正しいメモ';
+            store.writeSaveSnapshot=async()=>{throw Error('temporary failure')};
+            await app.saveCalendarMemoEditorAndReturnToDayMenu(date);
+            result.push(q('.calendar-memo-editor-text').value,store.activeData.memos[date]===memo);
+        } finally { store.writeSaveSnapshot=write; }
+        await app.saveCalendarMemoEditorAndReturnToDayMenu(date);
+        result.push(q('.calendar-day-note').textContent);
+        q('.calendar-agenda-back').click();
+        result.push(q('.calendar-agenda-search input').value,q('.calendar-agenda-scope strong').textContent);
+        return result;
+    },date,memo);
+    assert.deepEqual(facts,['1日分・1件','1日分・1件',true,'ｶﾞｽｹｯﾄ',true,true,true,'day-menu',true,'正しいメモ',true,'正しいメモ','ガスケット abc-789','0日分・0件']);
+});
+
+test('calendar lazy history: first edit after a reload restores the selected result and search query', {timeout:90000},async t=>{
+    const {page,run,seed}=await openMaintenanceLedgerFixture(t);
+    const date='2025-02-27',id="work-01\"'&02";
+    await seed({history:[{id,machineId:'m',date,isSudden:true,errorContent:'ローラー調整',workers:['点検担当']}],memos:{}});
+    await reloadApp(page,'calendar after a clean reload');
+    await run(()=>{
+        app.switchView('calendar');app.showCalendarMonth(2025,1);app.openCalendarAgenda();
+        const input=document.querySelector('.calendar-agenda-search input');
+        input.value='ローラー';input.dispatchEvent(new Event('input'));
+        document.querySelector('.calendar-agenda-day').click();
+        document.querySelector('.calendar-day-record').click();
+    });
+    await page.waitFor('document.getElementById("e-h-id")?.value','history opened after loading features',20000);
+    const result=await run(()=>{
+        const q=s=>document.querySelector(s);
+        const back=q('.modal-footer .secondary-btn');
+        const facts=[back.innerText,q('#e-machine-id').value,q('#e-h-id').value];
+        back.click();
+        facts.push(q('.calendar-current-match')?.dataset.record);
+        q('.calendar-agenda-back').click();
+        return [...facts,q('.calendar-agenda-search input').value,document.activeElement.dataset.date];
+    });
+    assert.deepEqual(result,['日付に戻る','m',id,id,'ローラー',date]);
+});
+
+test('calendar midnight: an open filtered month follows the date without resetting search or editing a note', {timeout:90000},async t=>{
+    const {run,seed}=await openMaintenanceLedgerFixture(t);
+    const task={machineId:'m',startDate:'2026-12-31',periodDays:0,content:'年末点検',id:'closing'};
+    const order={id:'po-22',name:'年末点検用シール',model:'PK-10',unit:'個',quantity:4,received:1,date:'2026-12-22',dueDate:'2026-12-31'};
+    await seed({tasks:[task],history:[],partOrders:[order],memos:{'2026-12-31':'引き継ぎ'}});
+    const facts=await run(()=>{
+        const Real=Date;
+        let fake=new Real(2026,11,31,23,57,0).getTime();
+        window.Date=class extends Real{
+            constructor(...args){super(...(args.length?args:[fake]))}
+            static now(){return fake}
+        };
+        const q=s=>document.querySelector(s);
+        const wake=()=>window.dispatchEvent(new Event('focus'));
+        app.switchView('calendar'); app.showCalendarMonth(2026,11); wake(); app.openCalendarAgenda();
+        const input=q('.calendar-agenda-search input');
+        input.value='年末点検';input.dispatchEvent(new Event('input'));
+        q('.calendar-agenda-late').click();input.focus();input.setSelectionRange(1,2);
+        const inspect=()=>[app._calendarRenderedDay,q('.calendar-agenda-scope strong').textContent,q('.calendar-agenda-late b').innerText,
+            q('.calendar-agenda-months [data-step="0"]').disabled,q('.calendar-agenda-late').getAttribute('aria-pressed')];
+        const data=[inspect()];
+        fake=new Real(2027,0,1,0,1,0).getTime();wake();
+        data.push(inspect(),input===document.activeElement,input.value,input.selectionStart,input.selectionEnd,q('#modal-title').innerText,
+            store.activeData.partOrders[0].received,store.activeData.history.length);
+        q('.calendar-agenda-day').click();
+        const late=()=>[q('.calendar-day-task .calendar-label').textContent.includes('期限切れ'),!!q('.calendar-delivery-item.is-overdue')];
+        data.push(late());
+        fake-=86400000;wake();data.push(late());
+        app.closeModal();app.openCalendarDayDetails('2026-12-31',true);
+        fake+=86400000;wake();data.push(!!q('.calendar-delivery-item.is-overdue'));
+        app.closeModal();app.openCalendarMemoEditor('2026-12-31');
+        const note=q('.calendar-memo-editor-text');note.value='未保存の入力';
+        fake+=86400000;wake();
+        data.push(note===q('.calendar-memo-editor-text'),note.value,store.activeData.memos['2026-12-31']);
+        return data;
+    });
+    assert.deepEqual(facts,[['2026-12-31','0日分・0件','0',true,'true'],['2027-01-01','1日分・2件','2',false,'true'],
+        true,'年末点検',1,2,'2026年12月の一覧',1,0,[true,true],[false,false],true,true,'未保存の入力','引き継ぎ']);
 });
