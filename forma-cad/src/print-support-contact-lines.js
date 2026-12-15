@@ -1,3 +1,4 @@
+import {followingInterior} from './print-support-surfaces.js';
 import {supportLocalPreview} from './print-support-local-preview.js';
 import {supportNonDestructiveBoolean} from './print-support-boolean.js';
 import {contactRoleSettings} from './print-support-contact-settings.js';
@@ -64,7 +65,7 @@ function contactGrooveOffset(skin,spans,axis,height,settings){
  return nearestFreeGrooveOffset(alignments,maximum,clearance)??nearestFreeGrooveOffset(alignments,maximum,.002)??0;
 }
 
-function makeGrooveMask(shape,spans,{role,axis,z,top,b,settings,rimWidth,cache,skinKey}){
+function makeGrooveMask(shape,spans,{role,axis,z,top,b,settings,rimWidth,cache,skinKey,following}){
  const other=1-axis,offset=contactGrooveOffset(shape,spans,other,role==='upper'?top:z,settings);
  const stripes=[];
  let compound,cut,interior,trimmed;
@@ -81,6 +82,7 @@ function makeGrooveMask(shape,spans,{role,axis,z,top,b,settings,rimWidth,cache,s
   if(rimWidth){
    const rimKey=cache&&JSON.stringify(['rim',skinKey,z,top,rimWidth]);
    const rim=cachedSupportGeometry(cache,rimKey,()=>{
+    if(following)return followingInterior(shape,rimWidth);
     const {interior,preserved}=upperContactRimInterior(shape,z,top,rimWidth);
     return {shape:interior,preserved};
    });
@@ -132,11 +134,11 @@ export function* supportContactSteps(original,regions,p,onProgress,{ribRecords=[
  // This avoids storing the same large groove BREP for every rib it crosses.
  const maskRecipes=meshCache?new Map():null;
  try{
-  for(const {shape,role,axis,supportFace}of regions){
+  for(const {shape,role,axis,supportFace,following}of regions){
    const settings=contactRoleSettings(p,role);if(!settings.enabled)continue;const b=bounds(shape),other=1-axis;if(role==='lower'&&b[0][2]<=p.bedZ+1e-6){analysis.bedPreserved++;continue;}const low=b[0][other],high=b[1][other],pitch=settings.width+settings.spacing;
    onProgress?.({stage:(role==='upper'?'上面':'底面')+'に線状の接触層を作成しています',supportFace});
    yield;
-   const z=role==='upper'?Math.max(b[0][2],b[1][2]-p.layerHeight):b[0][2],top=role==='upper'?b[1][2]:Math.min(b[1][2],z+p.layerHeight),start=masks.length,slots=analysis.slots,cutCount=analysis[role],relief=analysis.bottomEndRelief?.count??0;
+   const z=following?b[0][2]-.01:role==='upper'?Math.max(b[0][2],b[1][2]-p.layerHeight):b[0][2],top=following?b[1][2]+.01:role==='upper'?b[1][2]:Math.min(b[1][2],z+p.layerHeight),start=masks.length,slots=analysis.slots,cutCount=analysis[role],relief=analysis.bottomEndRelief?.count??0;
    let offset=0;
    try{
     const spans=[];
@@ -149,14 +151,14 @@ export function* supportContactSteps(original,regions,p,onProgress,{ribRecords=[
      if(b[1][axis]-b[0][axis]<2*p.bottomContactInset+p.lineWidth||high-low<2*p.bottomContactInset+pitch+settings.width)
       throw Error('底面の端の逃げが大きすぎて十分な接触線を残せません。値を小さくするか0にしてください');
      const insetKey=cache&&JSON.stringify(['inset',skinKey,z,top,p.bottomContactInset]);
-     const inset=cachedSupportGeometry(cache,insetKey,()=>({shape:bottomContactInsetMask(shape,z,top,p.bottomContactInset)}));
+     const inset=cachedSupportGeometry(cache,insetKey,()=>following?followingInterior(shape,p.bottomContactInset,true):({shape:bottomContactInsetMask(shape,z,top,p.bottomContactInset)}));
      masks.push(inset.shape);if(insetKey)maskRecipes?.set(inset.shape,insetKey);
-     landings.push({shape,b,z,top,width:settings.width});
+     landings.push({shape,b,z,top,width:settings.width,following});
      analysis.bottomEndRelief={distance:p.bottomContactInset,count:(analysis.bottomEndRelief?.count||0)+1};
     }
     if(!spans.length)continue;
     const grooveKey=cache&&JSON.stringify(['grooves',skinKey,role,axis,z,top,settings.width,settings.spacing,rimWidth]);
-    const groove=cachedSupportGeometry(cache,grooveKey,()=>makeGrooveMask(shape,spans,{role,axis,z,top,b,settings,rimWidth,cache,skinKey}));
+    const groove=cachedSupportGeometry(cache,grooveKey,()=>makeGrooveMask(shape,spans,{role,axis,z,top,b,settings,rimWidth,cache,skinKey,following}));
     offset=groove.offset;
     if(rimWidth){
      analysis.topRim??={enabled:true,width:p.topContactRimWidth,count:0};analysis.topRim.count++;
@@ -247,17 +249,19 @@ export function* supportContactSteps(original,regions,p,onProgress,{ribRecords=[
   }
   const grooveOffsets=groups.filter(group=>group.cut&&group.offset&&!skipped.has(group.shape)).map(({role,offset})=>({role,offset}));
   if(grooveOffsets.length)analysis.grooveOffsets=grooveOffsets;
-  for(const {shape,b,z,top,width}of landings){if(skipped.has(shape))continue;const box=R.makeBox([b[0][0],b[0][1],z],[b[1][0],b[1][1],top]);let layer,remaining;try{layer=shape.intersect(box);remaining=result.intersect(layer);if(volume(remaining)<p.lineWidth*width*(top-z))throw Error('底面の端の逃げが大きすぎて十分な接触線を残せません。値を小さくするか0にしてください');}finally{remaining?.delete();layer?.delete();box.delete();}}
+  for(const {shape,b,z,top,width,following}of landings){if(skipped.has(shape))continue;const box=R.makeBox([b[0][0],b[0][1],z],[b[1][0],b[1][1],top]);let layer,remaining;try{layer=shape.intersect(box);remaining=result.intersect(layer);if(volume(remaining)<p.lineWidth*width*(following?p.layerHeight:top-z))throw Error('底面の端の逃げが大きすぎて十分な接触線を残せません。値を小さくするか0にしてください');}finally{remaining?.delete();layer?.delete();box.delete();}}
   analysis.settings={upper:contactRoleSettings(p,'upper'),lower:contactRoleSettings(p,'lower')};
   if(p.preview){
    local=supportLocalPreview(original,activeMasks,maskRecipes);
-   for(const {shape,role,axis,supportFace,contained} of regions){
+   for(const {shape,role,axis,supportFace,contained,following} of regions){
     if(skipped.has(shape)||!contactRoleSettings(p,role).enabled)continue;
     const b=bounds(shape);
     if(role==='lower'&&b[0][2]<=p.bedZ+1e-6)continue;
     const a=[...b[0]],c=[...b[1]];
-    if(role==='upper')a[2]=Math.max(a[2],c[2]-p.layerHeight);
-    else c[2]=Math.min(c[2],a[2]+p.layerHeight);
+    if(!following){
+     if(role==='upper')a[2]=Math.max(a[2],c[2]-p.layerHeight);
+     else c[2]=Math.min(c[2],a[2]+p.layerHeight);
+    }
     let box,mask,display;
     try{
      if(a[2]===b[0][2]&&c[2]===b[1][2])mask=shape.clone();

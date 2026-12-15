@@ -75,7 +75,7 @@ function cylinderGuard(face,[low,high],gap){
 }
 
 // Extrude the clearance horizontally so a landing can still touch its floor.
-export function createSupportSideGap(bodies,scope,gap){
+export function createSupportSideGap(bodies,scope,gap,verticalOnly=false){
  const tools=[];
  const dispose=()=>tools.forEach(({shape})=>shape.delete());
  if(!gap)return {cuts:()=>false,trim:shape=>shape,trimRib:shape=>shape,placement:()=>({}),dispose};
@@ -87,6 +87,10 @@ export function createSupportSideGap(bodies,scope,gap){
     for(const face of faces){
      const box=bounds(face);
      if(!intersects(box,scope,gap))continue;
+     if(verticalOnly&&face.geomType==='PLANE'){
+      const normal=face.normalAt();
+      try{if(Math.abs(normal.toTuple()[2])>tolerance)continue;}finally{normal.delete();}
+     }
      const tool=face.geomType==='PLANE'?planeGuard(face,box,gap):
       face.geomType==='CYLINDRE'?{shape:cylinderGuard(face,box,gap)}:null;
      if(tool?.shape)tools.push({...tool,box:bounds(tool.shape)});

@@ -3,7 +3,7 @@ import {printSupportNewDefaults,printSupportNewDefaultName} from '../src/print-s
 const uploaded=JSON.parse(fs.readFileSync(new URL('./fixtures/print-support-default-1026.json',import.meta.url),'utf8')).presets[0];
 test('new supports use 0.5 mm lateral clearance and skip small bore fragments by default',()=>{
  assert.equal(printSupportNewDefaultName,uploaded.name);
- assert.deepEqual(printSupportNewDefaults,{...uploaded.values,sideGap:.5,skipSmallBores:true});
+ assert.deepEqual(printSupportNewDefaults,{...uploaded.values,sideGap:.5,skipSmallBores:true,followSurfaces:true});
  assert.deepEqual(validatePrintSupportPreset(printSupportNewDefaults),printSupportNewDefaults);
  const [legacy]=decodePrintSupportPresets(fs.readFileSync(new URL('./fixtures/print-support-default-1026.json',import.meta.url),'utf8'));
  assert.deepEqual(legacy.values,{...uploaded.values,sideGap:0,skipSmallBores:true});

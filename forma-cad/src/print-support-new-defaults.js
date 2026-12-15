@@ -2,6 +2,7 @@
 export const printSupportNewDefaultName="最新1026";
 export const printSupportNewDefaults=Object.freeze({
   "style": "walls",
+  "followSurfaces": true,
   "contactLines": true,
   "topContactLines": true,
   "bottomContactLines": true,

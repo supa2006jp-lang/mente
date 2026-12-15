@@ -7,10 +7,12 @@ export function validatePrintSupportPreset(values){
  if(!values||typeof values!=='object'||Array.isArray(values))throw Error('プリセットの設定が不正です');
  const settings=Object.fromEntries(printSupportPresetFields.map(key=>[key,values[key]===undefined?presetDefaults[key]:values[key]]));
  settings.autoReinforce=values.autoReinforce??false;settings.roofTabs=false;
+ if(values.followSurfaces!==undefined)settings.followSurfaces=values.followSurfaces;
  const valid=validatePrintSupport({...settings,type:'printSupport',target:'preset',mode:'auto',faces:[],excludedRibs:[],roofTabPlacements:[],bedZ:0});
  const hasColumnSettings=valid.fallbackPosts||valid.fillGaps||valid.fallbackDiameter!==printSupportDefaults.fallbackDiameter;
  const fields=printSupportPresetFields.filter(key=>(key!=='wallOffset'||valid.wallOffset)&&
   (hasColumnSettings||!['fallbackPosts','fallbackDiameter'].includes(key))&&(key!=='fillGaps'||valid.fillGaps));
+ if(valid.followSurfaces!==undefined)fields.push('followSurfaces');
  return Object.fromEntries(fields.map(key=>[key,valid[key]]));
 }
 function validateRows(rows){

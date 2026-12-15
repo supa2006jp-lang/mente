@@ -14,6 +14,7 @@ export function validatePrintSupport(input){
  // Existing saved supports keep their original bed-only placement on replay.
  const p={...printSupportDefaults,...input,baseMode:input.baseMode??'bed',wallTies:input.wallTies??false,wallWindows:input.wallWindows??false,wallRoof:input.wallRoof??false,roofTabs:input.roofTabs??false,roofSeams:input.roofSeams??false};
  normalizeContactSettings(input,p);
+ if(input.followSurfaces!==undefined&&typeof input.followSurfaces!=='boolean')throw Error('斜面・曲面への追従設定を確認してください。');
  if(input.holeProtections!==undefined)p.holeProtections=validateSupportHoleProtections(input.holeProtections);
  p.edgeMargin=input.edgeMargin??.5;if(!Number.isFinite(p.edgeMargin)||p.edgeMargin<.1||p.edgeMargin>2)throw Error('外周からの余白は0.1〜2 mmで指定してください');
  p.sideGap=input.sideGap??0;

@@ -1,3 +1,5 @@
+import {raisedLandings,followingCeiling} from './print-support-follow.js';
+import {surfaceNormal,undersidePatch,upTolerance} from './print-support-surfaces.js';
 import {supportContactSteps} from './print-support-contact-lines.js';
 import * as R from 'replicad';
 import {resolveSupportFaces,supportSelectedFaceMeshes,matchSupportFaceOverride,supportFaceContainsPoint} from './print-support-faces.js';
@@ -63,7 +65,7 @@ function scopedBlocker(face,p,z,cells){
 function inset(face,distance){
  const owned=[],hold=s=>(owned.push(s),s);
  try{
-  function offset(wire,smaller,amount=distance){const original=hold(R.makeFace(wire.clone())),area=R.measureArea(original);for(const sign of [1,-1]){let w,f;try{w=wire.clone().offset2D(sign*amount,'intersection');f=R.makeFace(w.clone());const a=R.measureArea(f);if(a>1e-6&&(smaller?a<area:a>area)){const answer=w;w=null;return answer;}}catch{}finally{w?.delete();f?.delete();}}throw Error('薄壁の外周のすき間を作れません。柱型を選ぶか対象面を選び直してください');}
+  function offset(wire,smaller,amount=distance){const original=hold(R.makeFace(wire.clone())),area=R.measureArea(original);for(const sign of [1,-1]){let w,f;try{w=wire.clone().offset2D(sign*amount,'intersection');f=R.makeFace(w.clone());const a=R.measureArea(f);if(a>1e-6&&(smaller?a<area:a>area)){const answer=w;w=null;return answer;}}catch{}finally{w?.delete();f?.delete();}}throw Object.assign(Error('薄壁の外周のすき間を作れません。柱型を選ぶか対象面を選び直してください'),{code:'support-inset'});}
   const outer=hold(face.clone().outerWire()),inner=face.clone().innerWires();inner.forEach(hold);const out=hold(offset(outer,true)),holes=inner.map(w=>hold(offset(w,false,.5))),profile=hold(R.makeFace(out.clone()));return holes.length?R.addHolesInFace(profile,holes):profile.clone();
  }finally{owned.forEach(s=>s.delete());}
 }
@@ -97,7 +99,7 @@ function threadOpeningBlocker({center:[x,y,height],radius,top},bodies,bodyBounds
  return R.makeCylinder(radius,top+p.layerHeight-bottom,[x,y,bottom]);
 }
 
-function* prepareWallCeiling(face,p,{b,z,bodies,bodyBounds,model,modelBounds,skipSmallExterior,sideGap,limits,override,ceilingId,supportFace,progress,getBases,threadRunout,scopeCache,freshLayout,layoutContext,protectionTools}){
+function* prepareWallCeiling(face,p,{b,z,follow,patch,bodies,bodyBounds,model,modelBounds,skipSmallExterior,sideGap,limits,override,ceilingId,supportFace,progress,getBases,threadRunout,scopeCache,freshLayout,layoutContext,protectionTools}){
  const item=p.preview||p.fillGaps?supportCoverageFace(face,p.target,p,override):null;
  if(item){
   item.ceilingId=ceilingId;
@@ -116,7 +118,7 @@ function* prepareWallCeiling(face,p,{b,z,bodies,bodyBounds,model,modelBounds,ski
  let complete=false;
  try{
   const suppressBores=p.mode==='auto'&&p.skipSmallBores&&!override;
-  const boreReason=threadRunout?'thread':suppressBores&&omitSmallBore(face,b,model)?'bore':null;
+  const boreReason=threadRunout?'thread':suppressBores&&(!follow||supportFace.horizontal)&&omitSmallBore(face,b,model)?'bore':null;
   if(boreReason){
    if(boreReason==='bore'&&(p.preview||p.saveSupportExport||p.batch===true)){
     const shifted=hold(face.clone().translate([0,0,p.layerHeight]));
@@ -128,10 +130,30 @@ function* prepareWallCeiling(face,p,{b,z,bodies,bodyBounds,model,modelBounds,ski
    complete=true;
    return part;
   }
-  if(skipSmallExterior&&!p.noSupport?.length&&!p.edgeAssist&&!p.localRibs?.length&&isSmallExteriorLip(face,b,model,modelBounds,z,item?.face)){
+  if(!follow&&skipSmallExterior&&!p.noSupport?.length&&!p.edgeAssist&&!p.localRibs?.length&&isSmallExteriorLip(face,b,model,modelBounds,z,item?.face)){
    part.blocker=hold(scopedBlocker(face,p,z,[]));
    part.omittedExterior=true;
    if(coverage)coverage.item.suppressed=true;
+   complete=true;
+   return part;
+  }
+  if(follow){
+   if(item){
+    item.editable=false;
+    if(patch)item.face={vertices:patch.vertices,triangles:patch.triangles};
+    const point=patch?.point??item.selection.point;
+    item.selection={bodyId:p.target,point,normal:surfaceNormal(face,point),...(patch?{curved:true}:{})};
+   }
+   yield* followingCeiling(face,p,{patch,bodies,bodyBounds,protectionTools,supportFace,hold,inset,part,item,limits,onProgress});
+   ribGapWidths(part.candidateRibs);
+   if(p.wallTies&&part.tiePrism)makeCeilingTies(part,bodies,p,onProgress,hold);
+   if(p.preview&&part.wallRecords.length){
+    const axis=part.wallRecords[0].axis;
+    part.skinPreview=[
+     ...part.bottomSkins.flatMap(s=>previewSkin(s,axis,'lower',part.wallRecords)),
+     ...(part.roof?previewSkin(part.roof,axis,'upper',part.wallRecords):[])
+    ].map(s=>({...s,ceilingId,layers:s.side==='upper'?p.roofLayers:p.bottomSkinLayers}));
+   }
    complete=true;
    return part;
   }
@@ -172,7 +194,7 @@ function* prepareWallCeiling(face,p,{b,z,bodies,bodyBounds,model,modelBounds,ski
     let profile;
     try{profile=hold(inset(face,p.edgeMargin));}
     catch(error){
-     if(!p.fallbackPosts||error.message!=='薄壁の外周のすき間を作れません。柱型を選ぶか対象面を選び直してください')throw error;
+     if(!p.fallbackPosts||error.code!=='support-inset')throw error;
      part.skippedScope=hold(scopedBlocker(face,p,z,[]));break;
     }
     const shifted=hold(profile.translate([0,0,-p.topGap])),v=new R.Vector([0,0,p.bedZ-z+p.topGap]);
@@ -600,7 +622,8 @@ function* prepareWallSupports(bodies,p,onProgress,scopeCache,ceilingContext,layo
  const wallRecords=[],candidateRibs=[],ribIssues=[],excludedScope=[],ties=[],roofs=[],roofTabs=[],roofPreview=[],roofPlacements=[],roofMatched=[];
  const tieLevels=new Set(),blockers=[],baseBodyIds=new Set(),manualBlockers=[],skinPreview=[],exclusionPreview=[],skinChecks=[];
  const columns=[],columnBlockers=[];
- const writtenCeilings=[];
+ const writtenCeilings=[],following=[];
+ const slopedBase=p.followSurfaces&&p.baseMode==='bedOrModel'?raisedLandings(bodies):null;
  const contactStructure=scopeCache&&!p.wallWindows&&!p.fillGaps&&!p.fallbackPosts?[]:null;
  let shape,sideGap,selectedFacePreview,firstSkinFailure,columnBases,accepted=false;
  let omitted=0,faceCount=0,skippedTies=0,roofCuts=0,roofSkippedCuts=0,roofSections=0,roofSkippedTabs=0,roofManualInvalid=0;
@@ -613,6 +636,19 @@ function* prepareWallSupports(bodies,p,onProgress,scopeCache,ceilingContext,layo
  let windowCuts=[];
  const exportFaces=p.preview||p.saveSupportExport||p.batch===true;
  function faceInfo(face){
+  if(p.followSurfaces){
+   const b=bounds(face),minZ=p.bedZ+p.topGap+1;
+   if(b[1][2]<=minZ)return null;
+   if(face.geomType!=='PLANE'){
+    const patch=undersidePatch(face);
+    if(!patch||patch.high<=minZ)return null;
+    return {b,patch,horizontal:false,follow:true};
+   }
+   const nz=surfaceNormal(face)[2];
+   if(nz>=-upTolerance)return null;
+   const horizontal=nz<=-.999999;
+   return {b,horizontal,follow:!horizontal||!!slopedBase?.(b,b[0][2])};
+  }
   const n=tuple(face.normalAt());
   if(n[2]>=0||n[2]>-.5*Math.hypot(...n))return null;
   const b=bounds(face);
@@ -639,20 +675,21 @@ function* prepareWallSupports(bodies,p,onProgress,scopeCache,ceilingContext,layo
   for(const [index,face] of faces.entries()){
    const info=faceInfo(face);
    if(!info)continue;
-   const z=info.horizontal?tuple(face.center)[2]:null;
+   const z=info.horizontal?tuple(face.center)[2]:info.follow?info.patch?.high??info.b[1][2]:null;
    eligible.push({face,index,z,...info,override:info.horizontal?matchSupportFaceOverride(face,p.faceOverrides||[],z):null});
   }
   const threadHoles=p.mode==='auto'&&p.skipSmallBores?
    supportThreadRunoutPlan(eligible.filter(row=>row.horizontal),eligible.filter(row=>!row.horizontal)):null;
   if(exportFaces&&threadHoles)for(const opening of threadHoles.blockers)
    manualBlockers.push(threadOpeningBlocker(opening,bodies,bodyBounds,p));
-  for(const {face,index,b,horizontal,z,override} of eligible){
-   if(!horizontal){
+  for(const {face,index,b,horizontal,z,override,follow,patch} of eligible){
+   if(!horizontal&&threadHoles?.internalFaces.has(index))continue;
+   if(!horizontal&&!follow){
     if(selection)throw Error('薄壁型は水平な平面の下面を選択してください');
-    if(!threadHoles?.internalFaces.has(index))nonHorizontal(face,b);
+    nonHorizontal(face,b);
     continue;
    }
-   const ceilingId=p.mode+':'+index,supportFace={number:++faceNumber,height:z,ceilingId};
+   const ceilingId=p.mode+':'+index,supportFace={number:++faceNumber,height:z,ceilingId,horizontal};
    if(override)usedOverrides.add(override);
    const settings=override?{...p,...override}:p;
    upperEnabled||=settings.wallRoof;
@@ -670,7 +707,7 @@ function* prepareWallSupports(bodies,p,onProgress,scopeCache,ceilingContext,layo
    }else{
     onProgress?.({stage:'リブの配置を準備しています',supportFace});
     yield;
-    if(p.sideGap&&!sideGap){
+    if(!follow&&p.sideGap&&!sideGap){
      const scope=[[...modelBounds[0]],[...modelBounds[1]]];
      scope[0][2]=p.bedZ;
      if(p.roofTabs)for(const axis of [0,1]){scope[0][axis]-=p.roofTabLength;scope[1][axis]+=p.roofTabLength;}
@@ -678,7 +715,7 @@ function* prepareWallSupports(bodies,p,onProgress,scopeCache,ceilingContext,layo
     }
     const layout=layoutContext&&JSON.stringify([layoutContext,ceilingId,b,z,limits,
      override&&Object.entries(override).filter(([key])=>key!=='wallPitch')]);
-    part=yield* prepareWallCeiling(face,settings,{b,z,bodies,bodyBounds,model,modelBounds,skipSmallExterior,sideGap,limits,override,ceilingId,supportFace,progress:onProgress,getBases,
+    part=yield* prepareWallCeiling(face,settings,{b,z,follow,patch,bodies,bodyBounds,model,modelBounds,skipSmallExterior,sideGap,limits,override,ceilingId,supportFace,progress:onProgress,getBases,
      threadRunout:threadHoles?.runouts.has(index),scopeCache,freshLayout:cacheRun.fresh,layoutContext:layout,protectionTools});
     if(part.reusedScope)reusedScopes++;
     if(part.reusedLayout){
@@ -710,12 +747,17 @@ function* prepareWallSupports(bodies,p,onProgress,scopeCache,ceilingContext,layo
     if(part.layoutKey)scopeCache.layouts.set(part.layoutKey,partKey,part.layoutKey.length+partKey.length);
    }
    if(contactStructure&&part.wallRecords.length)contactStructure.push([part.geometryVersion,part.tieVersion??null]);
+   if(part.following)following.push({...part.following,ceilingId});
+   if(follow&&!part.wallRecords.length&&!part.candidateRibs.length&&!part.omittedBore){
+    if(selection)throw Error('選んだ面にリブを置けません。支え始める場所・外周の余白・壁の厚みを確認してください。');
+    if(!horizontal){nonHorizontal(face,b);part.coverage=null;}
+   }
    if(part.coverage)coverageRows.push(part.coverage);
    if(part.skippedScope)skippedScopes.push(part.skippedScope);
    for(const column of part.fillColumns)columns.push({...column,ceilingId,ceilingNumber:supportFace.number,id:'column-'+(columns.length+1)});
    if(part.gapFill){gapFill.ribs+=part.gapFill.ribs;gapFill.columns+=part.gapFill.columns;gapFill.faces++;}
    let addedColumns=[];
-   if(p.fallbackPosts&&columns.length<p.maxSupports&&!part.candidateRibs.length&&!part.omittedExterior&&!part.omittedBore&&!part.skippedCeiling){
+   if(!follow&&p.fallbackPosts&&columns.length<p.maxSupports&&!part.candidateRibs.length&&!part.omittedExterior&&!part.omittedBore&&!part.skippedCeiling){
     addedColumns=supportFallbackColumns({face,faceBounds:b,height:z,bodies,bases:getBases(),settings,
      limit:p.maxSupports-columns.length,protectionTools,onProgress:update=>onProgress?.({...update,supportFace})});
     addedColumns.forEach(({shape,blocker})=>{hold(shape);columnBlockers.push(blocker);});
@@ -801,7 +843,7 @@ function* prepareWallSupports(bodies,p,onProgress,scopeCache,ceilingContext,layo
      const info=faceInfo(face);
      if(!info)continue;
      const {b,horizontal}=info;
-     if(!horizontal){nonHorizontal(face,b);continue;}
+     if(!horizontal){if(!p.followSurfaces||!faces.some(f=>f.isSame(face)||f.geomType==='PLANE'&&face.geomType==='PLANE'&&supportFaceContainsPoint(f,tuple(face.center))))nonHorizontal(face,b);continue;}
      const z=tuple(face.center)[2];
      const item=supportCoverageFace(face,p.target,p,null,false);
      if(!item||faces.some(selected=>supportFaceContainsPoint(selected,item.selection.point)))continue;
@@ -823,7 +865,7 @@ function* prepareWallSupports(bodies,p,onProgress,scopeCache,ceilingContext,layo
   if(p.mode==='auto'&&usedOverrides.size!==(p.faceOverrides?.length||0))throw Error('個別設定の下面が見つかりません。設定する下面を選び直してください');
   if(faceNumber===1)for(const hint of adjustmentHints)if(hint.selection)hint.onlyCeiling=true;
   if(!candidateRibs.length&&!columns.length){
-   const error=firstSkinFailure||Error(sideGapLimited?(p.keepRibThickness?'指定した厚みと':'')+'側壁との横すき間を確保できる場所がありません。すき間を小さくするか、対象面を選び直してください':omittedExterior?'外側の細い張り出しを省きました。支える場合は対象面を選ぶか、外側の小片を省く設定を外してください':omittedBoreFaces?'小さな丸穴の底・段差を自動配置で省きました。支える場合は下面を選んでください。':'薄壁を置ける水平な下面がありません。土台と高さを確認してください');
+   const error=firstSkinFailure||Error(sideGapLimited?(p.keepRibThickness?'指定した厚みと':'')+'側壁との横すき間を確保できる場所がありません。すき間を小さくするか、対象面を選び直してください':omittedExterior?'外側の細い張り出しを省きました。支える場合は対象面を選ぶか、外側の小片を省く設定を外してください':omittedBoreFaces?'小さな丸穴の底・段差を自動配置で省きました。支える場合は下面を選んでください。':p.followSurfaces?'薄壁を置ける下面がありません。土台の位置・リブの厚み・高さを確認してください。':'薄壁を置ける水平な下面がありません。土台と高さを確認してください');
    if(firstSkinFailure)error.supportClearanceRegions=clearanceRegions;
    if(coverage.length)error.supportCoverage=coverage;
    if(sideGapLimited)adjustmentHints.push({kind:'no-width'});
@@ -865,6 +907,7 @@ function* prepareWallSupports(bodies,p,onProgress,scopeCache,ceilingContext,layo
   }
   if(alignedCeilings)analysis.sideGapAlignedCeilings=alignedCeilings;
   if(sectionCount)analysis.sideGapSections=sectionCount;
+  if(following.length){analysis.following=following;if(following.some(s=>s.base))analysis.bottomGap=p.bottomGap;}
   if(nonHorizontalFaces)analysis.nonHorizontalFaces=nonHorizontalFaces;
   if(reusedCeilings)analysis.ceilingReuse={reused:reusedCeilings,rebuilt:rebuiltCeilings};
   if(reusedScopes)analysis.ceilingScopeReuse={reused:reusedScopes};

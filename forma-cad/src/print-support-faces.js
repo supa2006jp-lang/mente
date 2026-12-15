@@ -1,25 +1,65 @@
 import * as R from 'replicad';
 import {selectedConnectedPlanarFace} from './cad-planar-face.js';
+import {surfaceNormal,undersidePatch,upTolerance} from './print-support-surfaces.js';
 import {cadMesh} from './cad-mesh.js';
 const tuple=v=>{try{return v.toTuple();}finally{v.delete();}};
 export function validateSupportFaces(faces,target,{allowEmpty=false}={}){
  const vector=v=>Array.isArray(v)&&v.length===3&&v.every(n=>Number.isFinite(n)&&Math.abs(n)<=100000);
  if(!Array.isArray(faces)||faces.length>32||!allowEmpty&&!faces.length||faces.some(f=>!f||f.bodyId!==target||!vector(f.point)||f.normal!=null&&(!vector(f.normal)||Math.hypot(...f.normal)<1e-8)))throw Error('同じ対象ボディの下面を1〜32面選択してください');
- return faces.map(f=>({bodyId:f.bodyId,point:[...f.point],...(f.normal!=null?{normal:[...f.normal]}:{})}));
+ return faces.map(f=>({bodyId:f.bodyId,point:[...f.point],...(f.normal!=null?{normal:[...f.normal]}:{}),...(f.curved===true?{curved:true}:{})}));
+}
+// A display triangle's centroid can lie just inside the true surface.
+function pickFollowingFace(model,ref){
+ const faces=model.faces,point=R.makeVertex(ref.point);
+ try{
+  let chosen=null,best=Infinity;
+  for(const face of faces){
+   const curved=face.geomType!=='PLANE';
+   if(ref.curved&&!curved)continue;
+   const d=R.measureDistanceBetween(point,face);
+   if(d>.2||d>best+1e-6)continue;
+   const n=surfaceNormal(face,ref.point);
+   const alignment=ref.normal?n.reduce((sum,v,k)=>sum+v*ref.normal[k],0)/Math.hypot(...ref.normal):1;
+   if(alignment<(curved ? .93 : .999999))continue;
+   const score=d+.1*(1-alignment);
+   if(score<best){chosen=face;best=score;}
+  }
+  if(!chosen)throw Error('選んだ面が見つかりません。支えたい下面の中央寄りを選んでください。');
+  return chosen.geomType==='PLANE'?selectedConnectedPlanarFace(model,ref):chosen.clone();
+ }finally{faces.forEach(f=>f.delete());point.delete();}
 }
 // Resolve the same connected native planar patch used by generation. Points on
 // a separate coplanar island remain separate; matching the plane alone is unsafe.
 export function resolveSupportFaces(model,p,{allowEmpty=false,toggle=null}={}){
  const refs=validateSupportFaces(p.faces,p.target,{allowEmpty}),faces=[],selections=[];
- const same=(ref,face)=>{if(!ref.normal)return false;const n=tuple(face.normalAt()),length=Math.hypot(...ref.normal);if(n.reduce((sum,v,i)=>sum+v*ref.normal[i]/length,0)<.999999)return false;const vertex=R.makeVertex(ref.point);try{return R.measureDistanceBetween(vertex,face)<1e-5;}finally{vertex.delete();}};
- function add(ref){if(faces.some(f=>same(ref,f)))return;const face=selectedConnectedPlanarFace(model,ref);let keep=false;try{const normal=tuple(face.normalAt());if(normal[2]>-.5)throw Error('下向きの平面を選択してください');if(p.style==='walls'&&normal[2]>-.999999)throw Error('薄壁型は水平な平面の下面を選択してください');const center=tuple(face.center);if(p.style==='walls'&&center[2]<=p.bedZ+p.topGap+1)throw Error('選んだ下面はサポートを置く高さが足りません。面を外すかベッド高さを変更してください');if(faces.some(f=>same({...ref,normal},f)))return;if(faces.length>=32)throw Error('一度に選択できる下面は32面までです');faces.push(face);selections.push({...ref,normal});keep=true;}finally{if(!keep)face.delete();}}
+ const follow=p.style==='walls'&&p.followSurfaces===true;
+ function add(ref,toggling=false){
+  const face=follow?pickFollowingFace(model,ref):selectedConnectedPlanarFace(model,ref);
+  let keep=false;
+  try{
+   const curved=face.geomType!=='PLANE',normal=surfaceNormal(face,ref.point);
+   if(follow&&normal[2]>=-upTolerance)throw Error('下を向いた側を選んでください。土台の斜面は「ベッドとモデルの上面」で自動検出します。');
+   if(!follow&&normal[2]>-.5)throw Error('下向きの平面を選択してください');
+   if(!follow&&p.style==='walls'&&normal[2]>-.999999)throw Error('薄壁型で斜面を使うには「斜面・曲面に追従」をオンにしてください');
+   if(!curved&&p.style==='walls'&&normal[2]<=-.999999&&tuple(face.center)[2]<=p.bedZ+p.topGap+1)
+    throw Error('選んだ下面はサポートを置く高さが足りません。面を外すかベッド高さを変更してください');
+   const index=faces.findIndex((f,i)=>face.isSame(f)||!curved&&f.geomType==='PLANE'&&
+    normal.reduce((sum,v,k)=>sum+v*selections[i].normal[k],0)>.999999&&supportFaceContainsPoint(f,ref.point));
+   if(index>=0){
+    if(toggling){faces[index].delete();faces.splice(index,1);selections.splice(index,1);}
+    return;
+   }
+   if(faces.length>=32)throw Error('一度に選択できる下面は32面までです');
+   faces.push(face);selections.push({...ref,normal,...(curved?{curved:true}:{})});keep=true;
+  }finally{if(!keep)face.delete();}
+ }
  try{
   for(const ref of refs)add(ref);
-  if(toggle){const ref=validateSupportFaces([toggle],p.target)[0],index=faces.findIndex(f=>same(ref,f));if(index>=0){faces[index].delete();faces.splice(index,1);selections.splice(index,1);}else add(ref);}
+  if(toggle)add(validateSupportFaces([toggle],p.target)[0],true);
   return {faces,selections};
  }catch(error){faces.forEach(f=>f.delete());throw error;}
 }
-export function supportSelectedFaceMeshes(resolved){return resolved.faces.map((face,i)=>({selection:resolved.selections[i],area:R.measureArea(face),...cadMesh(face)}));}
+export function supportSelectedFaceMeshes(resolved){return resolved.faces.map((face,i)=>({selection:resolved.selections[i],area:R.measureArea(face),...(face.geomType==='PLANE'?cadMesh(face):undersidePatch(face))}));}
 
 export function validateSupportFaceOverrides(overrides,target,wallThickness){
  if(!Array.isArray(overrides)||overrides.length>32)throw Error('下面の個別設定は32面までです');
