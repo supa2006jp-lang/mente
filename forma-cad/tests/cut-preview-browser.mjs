@@ -65,6 +65,56 @@ try{
   return colors;
  }
  await load(sample);await wait(550);
+ const picker=q('#workspace-commands'),query=picker.locator('[data-query]'),category=picker.locator('[data-category]');
+ const chosen=()=>picker.locator('[aria-selected=true]').getAttribute('data-command',{timeout:2000});
+ const palette=async()=>{await page.keyboard.press('Control+k');await picker.waitFor();await query.focus();};
+ await palette();
+ await query.press('Enter');assert(await picker.isVisible(),'empty query does not run a command');
+ await query.fill('オフセットヒンジ');
+ assert.equal(await picker.locator('[data-results] button').count(),1);
+ assert.equal(await picker.locator('[data-command=offsetHinge-tool]').count(),1);
+ await query.press('Enter');assert(await picker.isVisible(),'one body cannot start a two-body hinge');
+ await query.fill('ミラー');
+ assert.equal(await picker.locator('[data-results] button').count(),2);
+ await category.selectOption('作図');
+ assert.equal(await chosen(),'sketch-mirror-tool');
+ await category.selectOption('立体編集');assert.equal(await chosen(),'direct-mirror');
+ await category.selectOption('すべて');
+ await query.fill('動作確認');assert.equal(await picker.locator('[data-results] button').count(),1);
+ await query.fill('ＢＯＸ');
+ assert.equal(await picker.locator('[data-command=direct-enclose]').count(),1);
+ assert.equal(await picker.locator('[data-command=native-enclose]').count(),0);
+ await query.fill('フタ');await wait(200);
+ console.log('Lids',await picker.locator('[data-results] button').allTextContents());
+ assert.equal(await picker.locator('[data-results] button').count(),3);
+ await page.screenshot({path:out+'/search-lid.png'});
+ const first=await chosen();
+ await query.press('ArrowDown');assert.notEqual(await chosen(),first);
+ await query.press('ArrowUp');assert.equal(await chosen(),first);
+ await query.fill('分割');await wait(140);
+ console.log('Split results',await picker.locator('[data-results] button').allTextContents());
+ assert.equal(await chosen(),'split-tool');
+ await query.evaluate(el=>el.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,isComposing:true})));
+ assert(await picker.isVisible(),'IME composition must not run the command');
+ await query.press('Enter');
+ await picker.waitFor({state:'hidden'});await q('#tools-dialog').waitFor();
+ assert.equal(await q('#cad-command').inputValue(),'split');
+ await q('#cad-cancel').click();await palette();
+ assert.equal(await picker.locator('[data-command]').first().getAttribute('data-command'),'split-tool');
+ assert.equal(await picker.locator('[data-command=split-tool]').count(),1);
+ await page.screenshot({path:out+'/recent.png'});
+ assert.equal(await picker.locator('[data-command=viewport-navigation-toggle]').count(),0);
+ await category.selectOption('印刷');await query.fill('箱');assert.equal(await picker.locator('[data-command=direct-enclose]').count(),0);
+ await category.selectOption('すべて');await query.fill('箱');
+ console.log('Boxes',await picker.locator('[data-results] button').allTextContents());
+ assert.equal(await chosen(),'direct-enclose');
+ await query.fill('xxzzQQ_NotACmd');await query.press('Enter');assert(await picker.isVisible());
+ assert.match(await picker.locator('[data-results]').textContent(),/該当する/);
+ await query.fill('');await picker.locator('[data-clear-recent]').click();
+ assert.equal(await page.evaluate(()=>localStorage.getItem('forma.commands.recent.v1')),null);
+ await page.keyboard.press('Escape');await picker.waitFor({state:'hidden'});
+ console.log('Keyboard, Japanese search, categories, IME, command launch and recents OK');
+
  await q('#selection-mode').selectOption('face');
  await page.mouse.click(...await screen([0,0,60]));
  await page.waitForFunction(()=>document.getElementById('canvas-host').dataset.selectedFaceCount==='1',null,{timeout:7000});
@@ -95,7 +145,7 @@ try{
  await q('#cad-plane').selectOption('XY');
  const numeric=q('#split-viewport-offset'),offset=q('#cad-offset'),handle=q('#split-offset-handle');
  await handle.waitFor({state:'visible',timeout:5000});
- const drag=async (delta,normal=[0,0,1],edge=false)=>{
+ const drag=async (delta,normal=[0,0,1],edge=false,cancel=false)=>{
   const before=await host.getAttribute('data-camera-state');
   const [x,y]=await screen([0,0,0]),[u,v]=await screen(normal);
   const r=await handle.boundingBox();
@@ -107,13 +157,58 @@ try{
    throw Error('enclosure rim not draggable');
   }):[r.x+r.width/2,r.y+r.height/2];
   await page.mouse.move(cx,cy);await page.mouse.down();
-  await page.mouse.move(cx+delta*(u-x),cy+delta*(v-y),{steps:5});await page.mouse.up();
+  await page.mouse.move(cx+delta*(u-x),cy+delta*(v-y),{steps:5});if(cancel)await page.keyboard.press('Escape');await page.mouse.up();
   const after=JSON.parse(await host.getAttribute('data-camera-state'));
   assert(JSON.parse(before).every((v,i)=>Math.abs(v-after[i])<1e-8),'camera must stay still');
   const value=Number(await numeric.inputValue());
   assert.equal(+await q('#cad-offset,#cad-splitOffset').inputValue(),value);
   return value;
  };
+
+ const lo=q('#split-lower-length'),hi=q('#split-upper-length'),middle=q('#split-to-center');
+ const checkLengths=async(a,b)=>{
+  assert.equal(+await lo.inputValue(),a,'negative side');
+  assert.equal(+await hi.inputValue(),b,'positive side');
+ };
+ await numeric.fill('80');
+ assert(await q('#split-distance[data-outside]').isVisible());
+ await middle.click();assert.equal(await offset.inputValue(),'30');await checkLengths(30,30);
+ await hi.fill('12.25');assert.equal(+await offset.inputValue(),47.75);await checkLengths(47.75,12.25);
+ await lo.fill('12.075');assert.equal(+await offset.inputValue(),12.075);
+ await q('#split-distance .split-inline button').last().click();
+ assert.equal(+await offset.inputValue(),20);
+ await numeric.press('ArrowDown');assert.equal(+await numeric.inputValue(),10);
+ await numeric.press('ArrowUp');assert.equal(+await numeric.inputValue(),20);
+ await handle.focus();await page.keyboard.press('Shift+ArrowDown');assert.equal(+await offset.inputValue(),19);
+ await page.keyboard.press('ArrowUp');assert.equal(+await offset.inputValue(),20);
+ await page.mouse.move(3,3);await wait(180);
+ await page.screenshot({path:out+'/split-controls.png'});
+ await page.keyboard.down('Shift');assert.equal(await drag(3.2),23);await page.keyboard.up('Shift');
+ await page.keyboard.down('Alt');assert(Math.abs(await drag(2.5)-25.5)<.6);await page.keyboard.up('Alt');
+ await numeric.fill('22.375');assert.equal(await drag(12,[0,0,1],false,true),22.375);
+ assert(await q('#tools-dialog').isVisible());
+ assert.equal(await drag(7,[0,0,1],true),30);
+ await checkLengths(30,30);
+ assert.doesNotMatch(await q('#split-distance small').textContent(),/Esc/);
+ console.log('Split preview side lengths, center, nudge, Shift/Alt, Esc, rim OK');
+ // With a short viewport, move the dimensions to the sidebar without covering the arrow.
+ const initialNav=await q('#viewport-navigation-toggle').getAttribute('aria-expanded');
+ await page.setViewportSize({width:860,height:620});
+ await q('.tree-panel #split-distance').waitFor();
+ await q('#split-distance .split-inline button').last().click();
+ assert.equal(+await offset.inputValue(),40);
+ await middle.click();await checkLengths(30,30);
+ assert(await q('#measurement').isHidden(),'do not cover a narrow split view with the selection popup');
+ const menuBox=await q('#tools-dialog').boundingBox();
+ for(const target of ['cad-apply','cad-cancel']){
+  const rect=await q('#'+target).boundingBox();
+  assert(rect.y+rect.height<=menuBox.y+menuBox.height,'action buttons fit inside the command dialog');
+ }
+ assert((await handle.boundingBox()).x+(await handle.boundingBox()).width<=menuBox.x);
+ await page.screenshot({path:out+'/split-narrow.png'});
+ await page.setViewportSize({width:1480,height:970});
+ await q('.viewport #split-distance').waitFor();await wait(220);
+ await checkLengths(30,30);
  assert.equal(await q('#snap-enabled').isChecked(),true);
  assert.equal(await q('#snap-step').inputValue(),'10');
  await numeric.fill('12.075');assert.equal(await offset.inputValue(),'12.075');
@@ -133,6 +228,9 @@ try{
  await q('#cad-apply').click();
  await page.waitForFunction(()=>!document.getElementById('tools-dialog').open,null,{timeout:45000});
  assert.equal(await q('#body-count').textContent(),'2');
+ await handle.waitFor({state:'hidden'});
+ assert.equal(await q('#viewport-navigation-toggle').getAttribute('aria-expanded'),initialNav);
+ assert.equal(await q('#tools-dialog').getAttribute('data-split-controls'),null);
  console.log('Split plane drag, manual offset, disabled snap and split OK');
 
  // The enclosure tool splits at an absolute X, Y or Z position and
@@ -145,7 +243,25 @@ try{
  assert(await handle.isHidden());
  await axis.selectOption('XY');await handle.waitFor({state:'visible',timeout:5000});
  assert.equal(+await seam.inputValue(),30);
- assert.equal(await q('#split-distance label').textContent(),'分割平面の位置');
+ assert.equal(await q('#split-distance label').first().textContent(),'分割平面の位置');
+ await numeric.fill('20');await checkLengths(23,43);
+ await q('#cad-hinge').check();await wait(150);
+ const gap=+await q('#cad-seamGap').inputValue();
+ await checkLengths(23-gap/2,43-gap/2);
+ await hi.fill('12.5');assert.equal(+await q('#cad-splitOffset').inputValue(),63-gap/2-12.5);
+ await page.waitForFunction(()=>{
+  const d=document.getElementById('canvas-host').dataset;
+  return d.machiningPreview==='enclose'&&d.machiningPreviewPhase==='precise';
+ },null,{timeout:60000});
+ await page.mouse.move(4,4);await wait(130);
+ await q('#enclosure-hinge-status').waitFor({state:'visible'});
+ const panelBox=await q('#split-distance').boundingBox(),statusBox=await q('#enclosure-hinge-status').boundingBox();
+ assert(panelBox.x+panelBox.width<=statusBox.x||panelBox.x>=statusBox.x+statusBox.width||
+  panelBox.y+panelBox.height<=statusBox.y||panelBox.y>=statusBox.y+statusBox.height,'hinge status must leave the dimensions readable');
+ await page.screenshot({path:out+'/hinged-size.png'});
+ await middle.click();await checkLengths(33-gap/2,33-gap/2);
+ console.log('Hinged box, seam and remaining height OK');
+ await q('#cad-hinge').uncheck();await wait(160);
  await numeric.fill('12.075');assert.equal(await seam.inputValue(),'12.075');
  assert.equal(await drag(9),20);
  await q('#enclose-center').click();await wait(100);assert.equal(+await numeric.inputValue(),30);
@@ -156,6 +272,8 @@ try{
  await axis.selectOption('YZ');await wait(120);assert.equal(await drag(8,[1,0,0]),10);
  await axis.selectOption('XY');await wait(120);
  assert.equal(await drag(12,[0,0,1],true),40);
+ await hi.fill('22.5');await hi.press('Enter');
+ assert.equal(+await seam.inputValue(),40.5);await checkLengths(43.5,22.5);
  await page.waitForFunction(()=>{
   const d=document.getElementById('canvas-host').dataset;
   return d.machiningPreview==='enclose'&&d.machiningPreviewPhase==='precise';
@@ -166,12 +284,12 @@ try{
  await handle.waitFor({state:'hidden',timeout:5000});
  const enclosureDownload=page.waitForEvent('download');await openTool('save');
  const enclosure=JSON.parse(await fs.readFile(await(await enclosureDownload).path(),'utf8')).features.at(-1);
- assert.equal(enclosure.spec.splitOffset,40);assert.equal(enclosure.outputs.length,2);
+ assert.equal(enclosure.spec.splitOffset,40.5);assert.equal(enclosure.outputs.length,2);
  const limits=enclosure.outputs.map(o=>{
   const z=o.vertices.filter((_,i)=>i%3===2);
   return [Math.min(...z),Math.max(...z)];
  }).sort((a,b)=>a[0]-b[0]);
- assert(Math.abs(limits[0][1]-40)<.01&&Math.abs(limits[1][0]-40)<.01,JSON.stringify(limits));
+ assert(Math.abs(limits[0][1]-40.5)<.01&&Math.abs(limits[1][0]-40.5)<.01,JSON.stringify(limits));
  console.log('Enclosure XY/XZ/YZ drag, rim, face picking, numeric sync and saved seam OK',limits);
 
  await load({format:'forma-cad',version:1,features:[body('shaft',R.makeCylinder(5,10))]});

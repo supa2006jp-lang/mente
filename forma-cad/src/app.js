@@ -161,7 +161,8 @@ import {assignHistoryGroup,inheritSketchHistoryGroups,historyFeatureName} from '
 import {circularPatternEditView} from './circular-pattern-edit.js';
 import {patternOutputColor} from './pattern-preview-colors.js';
 import {cutPreviewOpacity} from './cut-preview-style.js';
-import {snapOffsetDrag} from './offset-extrusion-snap.js';
+import {projectedLimits,dragPosition} from './split-position.js';
+import {installSplitControls} from './split-position-controls.js';
 import {installDimensionExpressions} from './dimension-expression-input.js';
 let namedDimensions=readNamedDimensions();
 let projectDrafts=null;
@@ -1559,6 +1560,7 @@ function handleToolEscape(e){
 }
 function performToolEscape(){
  if(closeTopMenu())return;
+ if(splitDrag){endSplitDrag({pointerId:splitDrag.id,type:'pointercancel'});return;}
 if(usabilityTools?.escapePick())return;if(enclosureAnglePreview?.escape())return;
  if($('free-screw-dialog').open){$('free-screw-dialog').close();return;}
  if(nutPocketController?.active){nutPocketController.close();return;}
@@ -3555,6 +3557,16 @@ function splitOffsetInput(){
  const type=$('cad-command').value;
  return type==='split'?$('cad-offset'):type==='enclose'?$('cad-splitOffset'):null;
 }
+function writeSplitPosition(value){
+ const input=splitOffsetInput();
+ if(!input||!Number.isFinite(value)||input.valueAsNumber===value)return;
+ input.value=String(value);
+ input.dispatchEvent(new Event('input',{bubbles:true}));
+}
+const splitControls=installSplitControls({
+ host,panel:$('split-distance'),handle:$('split-offset-handle'),dialog:$('tools-dialog'),
+ getStep:()=>$('snap-enabled').checked?gridStep:0,write:writeSplitPosition
+});
 function setSplitControlsVisible(visible){
  // Unlike HTML controls, an SVG can retain its hidden attribute after .hidden=false.
  const guide=$('split-guide'),hidden=!visible;
@@ -3570,7 +3582,7 @@ function clearSplitPreview(){
  }
  if(splitPreviewPlane){disposeObject(splitPreviewPlane);splitPreviewPlane=null;}
  splitPreviewKey='';splitStateCache=null;splitStateKey='';
- setSplitControlsVisible(false);
+ splitControls.reset();setSplitControlsVisible(false);
  delete host.dataset.splitPreview;
 }
 function splitPreviewState(){
@@ -3599,7 +3611,10 @@ function splitPreviewState(){
  minU-=padU;maxU+=padU;minV-=padV;maxV+=padV;
  const midU=(minU+maxU)/2,midV=(minV+maxV)/2,planarCenter=u.clone().multiplyScalar(midU).addScaledVector(v,midV);
  const start=planarCenter.clone().addScaledVector(n,baseOffset),end=planarCenter.clone().addScaledVector(n,absoluteOffset);
- splitStateKey=stateKey;splitStateCache={enclose,offsetInput,plane,target,basis,relative,absoluteOffset,minU,maxU,minV,maxV,start,end,key:stateKey};
+ // Moving the plane should never rescan a large part's vertices.
+ const limits=splitStateCache?.mesh===mesh&&splitStateCache.basis.n.equals(n)?splitStateCache.limits:projectedLimits(mesh,n);
+ splitStateKey=stateKey;
+ splitStateCache={enclose,offsetInput,plane,target,mesh,limits,baseOffset,rim,basis,relative,absoluteOffset,minU,maxU,minV,maxV,start,end,key:stateKey};
  return splitStateCache;
 }
 function makeSplitPreviewPlane(state){
@@ -3628,32 +3643,21 @@ function updateSplitPreview(){
   const label=state.enclose?'分割平面の位置':'分離面のオフセット距離';
   $('split-distance').querySelector('label').textContent=label;
   $('split-viewport-offset').setAttribute('aria-label',state.enclose?'画面上の分割平面の位置':'画面上の分離面オフセット距離');
-  $('split-offset-handle').title='ドラッグして'+label+'を変更';
+  $('split-offset-handle').title=label+'を変更。Shiftで細かく、Altで吸着を一時解除、Escでドラッグを取り消し';
   $('split-offset-handle').setAttribute('aria-label',state.enclose?'分割平面の位置をドラッグ':'分離平面の位置をドラッグ');
-  if(!state.enclose)splitPlaneHit.removeAttribute('d');
  }
  host.dataset.splitPreview='true';
  setSplitControlsVisible(true);
- if(state.enclose){
-  // Leave the face interior available to orbit or pick an opening.
-  const d=splitPreviewPlane.userData.corners.map((corner,i)=>{
-   const p=screenPoint(corner);return (i?'L':'M')+p.x.toFixed(2)+' '+p.y.toFixed(2);
-  }).join('')+'Z';
-  if(splitPlaneHit.getAttribute('d')!==d)splitPlaneHit.setAttribute('d',d);
- }
+ // Only the rim intercepts pointer events. The face interior stays available for selection and orbit.
+ const outline=splitPreviewPlane.userData.corners.map(screenPoint);
+ const d=outline.map((p,i)=>(i?'L':'M')+p.x.toFixed(2)+' '+p.y.toFixed(2)).join('')+'Z';
+ if(splitPlaneHit.getAttribute('d')!==d)splitPlaneHit.setAttribute('d',d);
  const start=screenPoint(state.start),end=screenPoint(state.end),normalTip=screenPoint(state.end.clone().add(state.basis.n));
  const x=Math.max(20,Math.min(host.clientWidth-20,end.x)),y=Math.max(20,Math.min(host.clientHeight-20,end.y));
  const handle=$('split-offset-handle');handle.style.left=x+'px';handle.style.top=y+'px';
  const dx=normalTip.x-end.x,dy=normalTip.y-end.y,angle=Math.hypot(dx,dy)<.1?0:Math.atan2(dy,dx)*180/Math.PI+90;
  handle.style.transform='translate(-50%,-50%) rotate('+angle+'deg)';
- const panel=$('split-distance'),hint=panel.querySelector('small');
- const action=state.enclose?'矢印か外枠をドラッグ':'矢印をドラッグ';
- const note=$('snap-enabled').checked?action+'（'+fmt(gridStep)+' mm刻み）':action;
- if(hint.textContent!==note)hint.textContent=note;
- const width=panel.offsetWidth,height=panel.offsetHeight;
- panel.style.left=Math.max(8,Math.min(host.clientWidth-width-8,x+width+46>host.clientWidth?x-width-28:x+28))+'px';
- panel.style.top=Math.max(8,Math.min(host.clientHeight-height-8,y+20))+'px';
- const input=$('split-viewport-offset');if(document.activeElement!==input&&input.value!==state.offsetInput.value)input.value=state.offsetInput.value;
+ splitControls.update(state,x,y,splitDrag,outline);
  const guide=$('split-guide-line');guide.setAttribute('x1',start.x);guide.setAttribute('y1',start.y);guide.setAttribute('x2',end.x);guide.setAttribute('y2',end.y);
 }
 $('split-viewport-offset').addEventListener('input',()=>{
@@ -3672,7 +3676,7 @@ function beginSplitDrag(e){
  const p=screenPoint(state.end),q=screenPoint(state.end.clone().add(state.basis.n));
  let dx=q.x-p.x,dy=q.y-p.y;
  if(Math.hypot(dx,dy)<.1){dx=0;dy=-host.clientHeight/viewHeight();}
- splitDrag={id:e.pointerId,input:state.offsetInput,x:e.clientX,y:e.clientY,offset:state.relative,dx,dy,enabled:controls.enabled};
+ splitDrag={id:e.pointerId,input:state.offsetInput,original:state.offsetInput.value,fine:e.shiftKey,free:e.altKey,x:e.clientX,y:e.clientY,offset:state.relative,dx,dy,enabled:controls.enabled};
  controls.enabled=false;
  const handle=$('split-offset-handle');handle._splitPointerId=e.pointerId;handle.setPointerCapture(e.pointerId);
 }
@@ -3681,16 +3685,18 @@ splitPlaneHit.addEventListener('pointerdown',beginSplitDrag);
 $('split-offset-handle').addEventListener('pointermove',e=>{
  const drag=splitDrag;if(!drag||drag.id!==e.pointerId)return;
  const delta=((e.clientX-drag.x)*drag.dx+(e.clientY-drag.y)*drag.dy)/(drag.dx*drag.dx+drag.dy*drag.dy);
- const raw=drag.offset+delta;
- const value=$('snap-enabled').checked?snapOffsetDrag(raw,gridStep):Math.round(Math.max(-10000,Math.min(10000,raw))*1000)/1000;
- if(drag.input!==splitOffsetInput()||drag.input.valueAsNumber===value)return;
- drag.input.value=String(value);
- drag.input.dispatchEvent(new Event('input',{bubbles:true}));
+ if(drag.input!==splitOffsetInput())return;
+ drag.fine=e.shiftKey;drag.free=e.altKey;
+ writeSplitPosition(dragPosition(drag.offset+delta,$('snap-enabled').checked?gridStep:0,e));
 });
 function endSplitDrag(e){
  if(!splitDrag||splitDrag.id!==e.pointerId)return;
- controls.enabled=splitDrag.enabled;splitDrag=null;
+ const drag=splitDrag;splitDrag=null;controls.enabled=drag.enabled;
  const handle=$('split-offset-handle');if(handle.hasPointerCapture(e.pointerId))handle.releasePointerCapture(e.pointerId);
+ if(e.type!=='pointerup'&&drag.input===splitOffsetInput()&&drag.input.value!==drag.original){
+  drag.input.value=drag.original;
+  drag.input.dispatchEvent(new Event('input',{bubbles:true}));
+ }
 }
 $('split-offset-handle').addEventListener('pointerup',endSplitDrag);
 $('split-offset-handle').addEventListener('pointercancel',endSplitDrag);
