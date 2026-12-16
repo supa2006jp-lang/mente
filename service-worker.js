@@ -1,5 +1,5 @@
 // The app shell is safe to cache. User records stay in IndexedDB/localStorage.
-const APP_BUILD = '20261217-maintenance136';
+const APP_BUILD = '20261217-maintenance137';
 const CACHE_NAME = 'maintenance-next-static-' + APP_BUILD;
 const CACHE_PREFIX = 'maintenance-next-static-';
 const SHELL_FILES = [
@@ -16,9 +16,9 @@ const SHELL_FILES = [
     './assets/vendor/fontsource/inter/5.2.6/index.css',
     './assets/vendor/fontsource/noto-sans-jp/5.2.6/index.css',
     './all.min.css?v=6.5.1-embedded3',
-    './style.css?v=20261216-maintenance126',
-    './part-orders.css?v=20261216-maintenance133',
-    './part-inventory.css?v=20261216-maintenance133',
+    './style.css?v=20261217-maintenance137',
+    './part-orders.css?v=20261217-maintenance137',
+    './part-inventory.css?v=20261217-maintenance137',
     './docs/parts-inventory.html',
     './assets/view-guide-analysis.svg',
     './assets/vendor/chart.js/4.6.1/chart.umd.min.js',
@@ -40,9 +40,9 @@ const SHELL_FILES = [
     './app-machines.js?v=20261215-maintenance113',
     './app-maintenance-forms.js?v=20261216-maintenance129',
     './app-history.js?v=20261216-maintenance126',
-    './app-analysis-dashboard.js?v=20261216-maintenance129',
+    './app-analysis-dashboard.js?v=20261217-maintenance137',
     './app-ranking-guides.js?v=20261206-maintenance67',
-    './app-tips.js?v=20261115-five1',
+    './app-tips.js?v=20261217-maintenance137',
     './app-skills.js?v=20261211-maintenance72',
     './app-outlook-assist.js?v=20261114-fix123',
     './app-worktime.js?v=20261206-maintenance66',
@@ -53,7 +53,7 @@ const SHELL_FILES = [
     './app-recovery-diagnostics.js?v=20261214-maintenance104',
     './app-csv.js?v=20261213-maintenance89',
     './app-parts-catalog.js?v=20261216-maintenance133',
-    './app-part-orders.js?v=20261216-maintenance133',
+    './app-part-orders.js?v=20261217-maintenance137',
     './app-part-inventory.js?v=20261216-maintenance133',
     './app-import-input.js?v=20261205-maintenance61',
     './app-import-undo.js?v=20261213-maintenance89',

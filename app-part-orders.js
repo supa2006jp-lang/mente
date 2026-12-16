@@ -50,30 +50,31 @@
 
     // A workstation may stay open past midnight or resume after several days.
     // Never redraw a report behind a receipt confirmation or an editor.
+    function watchLocalDay(check, signal) {
+        let timer;
+        const schedule = () => {
+            clearTimeout(timer);
+            if (document.hidden) return;
+            const now = new Date();
+            const midnight = new Date(now).setHours(24, 0, 0, 0);
+            timer = setTimeout(schedule, midnight - now + 100);
+            check();
+        };
+        signal?.addEventListener('abort', () => clearTimeout(timer), { once: true });
+        document.addEventListener('visibilitychange', schedule, { signal });
+        window.addEventListener('focus', schedule, { signal });
+        schedule();
+    }
+
     P.watchPartReportDay = function (dialog, check) {
         const listeners = new AbortController();
-        const options = { signal: listeners.signal };
-        let timer;
         const visible = () => {
             const active = document.activeElement?.closest('dialog');
             if (dialog.open && !document.hidden && (!active || active === dialog)) check();
         };
-        const schedule = () => {
-            clearTimeout(timer);
-            if (!dialog.open || document.hidden) return;
-            const now = new Date();
-            const midnight = new Date(now).setHours(24, 0, 0, 0);
-            timer = setTimeout(schedule, midnight - now + 100);
-            visible();
-        };
-        dialog.addEventListener('close', () => {
-            clearTimeout(timer);
-            listeners.abort();
-        }, { once: true });
-        document.addEventListener('visibilitychange', schedule, options);
-        window.addEventListener('focus', schedule, options);
-        dialog.addEventListener('focusin', visible, options);
-        schedule();
+        dialog.addEventListener('close', () => listeners.abort(), { once: true });
+        dialog.addEventListener('focusin', visible, { signal: listeners.signal });
+        watchLocalDay(visible, listeners.signal);
     };
 
     function fillOrderers(select) {
@@ -1143,7 +1144,7 @@
 
     // The calendar and the detail list share the same open installments. Return
     // only the visible selection so exports, inquiries and bulk actions agree.
-    function createArrivalCalendar(parent, redraw) {
+    function createArrivalCalendar(parent, redraw, receiveItem) {
         const panel = element(parent, 'section', null, 'po-calendar');
         panel.id = 'po-arrival-calendar';
         panel.setAttribute('aria-label', '入荷予定の月間カレンダー');
@@ -1221,34 +1222,60 @@
                 }
                 const date = month + '-' + String(n).padStart(2, '0');
                 const items = days.get(date);
-                const cell = items ? button(grid, '', () => choose(date), 'po-cal-day')
-                    : element(grid, 'div', null, 'po-cal-day');
+                const cell = element(grid, 'div', null, 'po-cal-day');
                 cell.dataset.date = date;
-                element(cell, 'time', n).dateTime = date;
                 if (date === today) cell.setAttribute('aria-current', 'date');
-                if (!items) continue;
-                cell.setAttribute('aria-pressed', String(selected === date));
+                if (!items) {
+                    element(cell, 'time', n).dateTime = date;
+                    continue;
+                }
+                // A date filters the report. Each visible installment is its own keyboard-accessible action.
+                const day = button(cell, '', () => choose(date), 'po-cal-date');
+                day.dataset.date = date;
+                element(day, 'time', n).dateTime = date;
+                day.setAttribute('aria-pressed', String(selected === date));
                 cell.classList.toggle('is-overdue', date < today);
+                cell.onclick = event => { if (event.target === cell) choose(date); };
                 const summary = [displayDate(date) + '（' + weekday(date) + '）' + items[0].label + ' ' + items.length + '件'];
-                element(cell, 'span', items.length + '件', 'po-cal-count');
-                for (const { entry: { order }, quantity } of items.slice(0, 2)) {
+                const canReceive = item => item.entry.actionable && !item.entry.order.detachedPart;
+                const activate = item => canReceive(item) ? receiveItem(item) : choose(date);
+                const countButton = button(cell, items.length + '件',
+                    () => items.length === 1 ? activate(items[0]) : choose(date), 'po-cal-count');
+                for (const item of items.slice(0, 2)) {
+                    const { entry: { order }, quantity } = item;
                     const text = amount(quantity, order.unit);
-                    const event = element(cell, 'span', null, 'po-cal-entry');
-                    element(event, 'span', order.name);
+                    const event = button(cell, '', () => activate(item), 'po-cal-entry');
+                    const name = element(event, 'span', order.name);
+                    if (items.some(other => other !== item && other.entry.order.name === order.name)) {
+                        element(name, 'small', [order.orderedBy, orderNumber(order)].filter(Boolean).join(' '));
+                    }
                     element(event, 'b', text);
-                    summary.push([partLabel(order), text, order.supplier].filter(Boolean).join('　'));
+                    const description = [partLabel(order), text, order.supplier, ordererLabel(order), orderReference(order)].filter(Boolean).join('　');
+                    const action = canReceive(item) ? '入荷処理' : '入荷明細を表示（参照のみ）';
+                    event.title = action + '　' + displayDate(date) + '　' + description;
+                    event.setAttribute('aria-label', event.title);
+                    if (!canReceive(item)) event.classList.add('is-readonly');
+                    if (items.length === 1) {
+                        countButton.setAttribute('aria-label', event.title);
+                        countButton.classList.toggle('is-receivable', canReceive(item));
+                    }
+                    summary.push(description);
                 }
                 if (items.length > 2) {
                     const more = 'ほか' + (items.length - 2) + '件';
-                    element(cell, 'span', more, 'po-cal-more');
+                    button(cell, more, () => choose(date), 'po-cal-more').setAttribute('aria-label', displayDate(date) + 'の入荷明細をすべて表示');
                     summary.push(more);
                 }
                 cell.title = summary.join('\n');
-                cell.setAttribute('aria-label', summary.join('、'));
+                day.setAttribute('aria-label', '入荷明細を表示　' + summary.join('、'));
+                if (items.length > 1) countButton.setAttribute('aria-label', day.getAttribute('aria-label'));
             }
-            help.textContent = months.has(month) ? '予定のある日を押すと、その日の入荷明細を確認できます。'
-                : 'この月に日付の決まった入荷予定はありません。';
-            if (months.size > Number(months.has(month))) help.textContent += ' 年月を選ぶと予定のある月に移動できます。';
+            help.replaceChildren();
+            if (months.has(month)) {
+                element(help, 'span', '部品名・数量で入荷処理、日付でその日の明細を開きます。', 'po-cal-wide');
+                element(help, 'span', '「1件」で入荷処理、日付や複数件の表示でその日の明細を開きます。', 'po-cal-narrow');
+            } else help.textContent = 'この月に日付の決まった入荷予定はありません。';
+            if (months.size > Number(months.has(month))) help.append(' 年月を選ぶと予定のある月に移動できます。');
             late.hidden = !grid.querySelector('.is-overdue');
             return selected === null ? rows.filter(row => row.dueDate?.startsWith(month + '-')) : days.get(selected) || [];
         }
@@ -1263,7 +1290,7 @@
             showMonth() {
                 const day = selected;
                 move(month);
-                const target = day === '' ? unknown : grid.querySelector(day ? 'button[data-date="' + day + '"]' : 'button');
+                const target = day === '' ? unknown : grid.querySelector(day ? '.po-cal-date[data-date="' + day + '"]' : '.po-cal-date');
                 (target && !target.hidden ? target : prev.disabled ? next : prev).focus({ preventScroll: true });
                 panel.scrollIntoView({ block: 'start' });
             }
@@ -1399,6 +1426,22 @@
                 title.focus({ preventScroll: true });
                 bar.scrollIntoView({ block: 'start' });
             }
+        }, ({ entry, dueDate }) => {
+            if (!calendarView || document.getElementById('part-order-dialog') || !current('入荷処理')) return;
+            const part = target(entry.order);
+            if (!part || !entry.actionable || entry.order.detachedPart) return;
+            // Keep month, supplier/employee, day selection and scroll position after an installment disappears.
+            const scroll = dialog.scrollTop;
+            app.openPartOrderDialog(part, 'receive', entry.order, departmentId, '', {
+                deliveryDate: dueDate,
+                saved: notice => {
+                    saved(notice);
+                    if (!dialog.open || body.hidden || !calendarView) return;
+                    const day = calendar.panel.querySelector('.po-cal-date[data-date="' + dueDate + '"]');
+                    (day || calendarTab).focus({ preventScroll: true });
+                    dialog.scrollTop = scroll;
+                }
+            });
         });
         calendarTab.setAttribute('aria-controls', calendar.panel.id);
         const bar = element(body, 'div', null, 'po-buyer-bar');
@@ -1743,34 +1786,65 @@
         this.watchPartReportDay(dialog, refreshDay);
     };
 
+    // Update only the date labels. Rebuilding the whole card can lose focus or a form in progress.
+    function markArrivalDays(schedule, today) {
+        const heading = schedule.querySelector('[data-order-status]');
+        const lines = schedule.querySelectorAll('.po-arrival-day');
+        let late = false;
+        for (const line of lines) {
+            const date = line.firstElementChild, day = date.querySelector('time')?.dateTime;
+            if (!day) continue;
+            const overdue = day < today;
+            late ||= overdue;
+            line.classList.toggle('po-danger', overdue);
+            date.querySelector('.po-arrival-late, .po-arrival-today')?.remove();
+            if (overdue && (!heading || lines.length > 1)) element(date, 'span', '納期超過', 'po-arrival-late');
+            else if (heading && day === today) element(date, 'span', '本日', 'po-arrival-today');
+            if (heading) {
+                line.title = (overdue ? '納期超過　' : day === today ? '本日　' : '') + line.dataset.receipt;
+                line.setAttribute('aria-label', line.title);
+            }
+        }
+        if (heading) {
+            heading.textContent = (late ? '納期超過' : heading.dataset.orderStatus) + '・';
+            heading.className = late ? 'po-danger' : 'po-state';
+        }
+    }
+
+    let watchingArrivals = false;
     // Both views use the outstanding quantities, grouped by the promised day.
     function arrivalSchedule(parent, orders, unit, onReceive) {
         const today = MaintenanceStore.toLocalDateString();
         const days = MaintenanceStore.partDeliveryGroups(orders);
         const total = orders.reduce((sum, order) => sum + MaintenanceStore.partOrderStatus(order, today).remaining, 0);
-        const late = days[0]?.dueDate && days[0].dueDate < today;
         const schedule = element(parent, 'div', null, 'po-arrivals');
         const heading = element(schedule, 'strong', null, 'po-arrival-total');
-        if (onReceive) {
-            const status = late ? '納期超過' : orders.some(o => o.received) ? '一部入荷' : '発注済み';
-            element(heading, 'span', status + '・', late ? 'po-danger' : 'po-state');
-        }
+        if (onReceive) element(heading, 'span').dataset.orderStatus = orders.some(o => o.received > 0) ? '一部入荷' : '発注済み';
         element(heading, 'span', '入庫予定数 ' + amount(total, unit));
         if (total !== days.reduce((sum, day) => sum + day.quantity, 0)) element(schedule, 'small', '分納予定を確認してください。', 'po-danger');
         for (const { dueDate: day, quantity, orders: matches } of days) {
-            const overdue = day && day < today;
-            const style = 'po-arrival-day' + (overdue ? ' po-danger' : '');
-            const line = onReceive ? button(schedule, '', e => { e.stopPropagation(); onReceive(day, matches); }, style)
-                : element(schedule, 'div', null, style);
+            const line = onReceive ? button(schedule, '', e => { e.stopPropagation(); onReceive(day, matches); }, 'po-arrival-day')
+                : element(schedule, 'div', null, 'po-arrival-day');
             if (onReceive) {
-                line.title = '予定日 ' + displayDate(day) + '　' + amount(quantity, unit) + ' の入荷処理';
+                line.title = line.dataset.receipt = '予定日 ' + displayDate(day) + '　' + amount(quantity, unit) + ' の入荷処理';
                 line.setAttribute('aria-label', line.title);
             }
             const date = element(line, 'span', '予定日 ');
             if (day) element(date, 'time', displayDate(day)).dateTime = day;
             else date.append('未定');
-            if (overdue && !onReceive) element(date, 'span', '納期超過', 'po-arrival-late');
             if (days.length > 1) element(line, 'b', amount(quantity, unit));
+        }
+        markArrivalDays(schedule, today);
+        if (!watchingArrivals) {
+            watchingArrivals = true;
+            let last = today;
+            watchLocalDay(() => {
+                const day = MaintenanceStore.toLocalDateString();
+                if (day === last) return;
+                last = day;
+                document.querySelectorAll('.po-card-actions .po-arrivals, .po-stock-choice .po-arrivals')
+                    .forEach(box => markArrivalDays(box, day));
+            });
         }
     }
 
@@ -1919,6 +1993,13 @@
         dialog.showModal();
     };
 
+    function cardActionIcon(control, icon) {
+        const mark = document.createElement('i');
+        mark.className = 'fa-solid fa-' + icon;
+        mark.setAttribute('aria-hidden', 'true');
+        control.prepend(mark);
+    }
+
     P.appendPartOrderAction = function (card, part, pending) {
         const departmentId = store.data.currentDepartmentId;
         const actions = element(card, 'div', null, 'po-card-actions');
@@ -1927,6 +2008,7 @@
         const orders = pending.length ? structuredClone(pending) : [];
         const stock = button(buttons, '入出庫を記録', () => this.openPartStockEntry(part, { departmentId }), 'pi-button pi-quiet');
         stock.dataset.stockAction = 'manual';
+        cardActionIcon(stock, 'right-left');
         stock.title = '入庫で在庫を増やし、出庫で減らします';
         stock.setAttribute('aria-label', identifier + 'の入出庫を記録');
         let primary;
@@ -1938,6 +2020,8 @@
                 () => this.openPartArrival(part, null, orders, departmentId));
             primary.title = '届いた分だけ入荷を記録します';
         }
+        primary.dataset.orderAction = orders.length ? 'receive' : 'place';
+        cardActionIcon(primary, orders.length ? 'truck' : 'cart-shopping');
         primary.setAttribute('aria-label', identifier + 'の' + primary.textContent);
         if (pending.length) {
             arrivalSchedule(actions, orders, part.unit || '個',
@@ -1946,6 +2030,7 @@
             gapNotice(actions, forecast, part.unit || '個');
             if (forecast?.required > 0) {
                 const extra = button(actions, '追加発注を記録', () => this.openPartOrderDialog(part, 'place', null, departmentId), 'secondary-btn po-extra-order');
+                cardActionIcon(extra, 'cart-plus');
                 extra.setAttribute('aria-label', identifier + 'の追加発注を記録');
             }
         }

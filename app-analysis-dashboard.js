@@ -322,6 +322,8 @@
             }
         }
 
+        const stockTag = (state, icon, label) =>
+            `<b class="pi-stock-tag" data-state="${state}"><i class="fa-solid fa-${icon}" aria-hidden="true"></i>${label}</b>`;
         parts
             .sort((a, b) => b.records.length - a.records.length)
             .forEach(part => {
@@ -368,8 +370,15 @@
 
             const tone = !master ? 'unregistered' : stock == null || stock < 0 ? 'check'
                 : part.required ? 'need' : incoming.length ? 'pending' : 'normal';
-            const badge = { check: '在庫を確認', need: needsMore ? '追加発注が必要' : '要発注',
-                pending: '入荷待ち', unregistered: '履歴のみ' }[tone];
+            // Replenishment and outstanding shipments are independent. A part can match both filters.
+            const badges = [];
+            if (!master) badges.push(stockTag('history', 'clock-rotate-left', '履歴のみ'));
+            else if (tone === 'check') badges.push(stockTag('check', 'circle-exclamation', '在庫を確認'));
+            else if (tone === 'normal') badges.push(stock > 0
+                ? stockTag('normal', 'circle-check', '在庫あり') : stockTag('empty', 'box-open', '新品なし'));
+            if (part.required) badges.push(stockTag('need', 'triangle-exclamation', needsMore ? '追加発注が必要' : '要発注'));
+            if (incoming.length) badges.push(incoming.some(order => order.received > 0)
+                ? stockTag('partial', 'circle-half-stroke', '一部入荷') : stockTag('pending', 'truck', '入荷待ち'));
             const escapedName = this.escapeHtml(part.name);
             const escapedModel = this.escapeHtml(part.model);
             const numberWithUnit = value => value === null ? '要確認'
@@ -388,14 +397,14 @@
                 </div>
                 <div class="pi-card-locator">
                     <span><i class="fa-solid fa-location-dot" aria-hidden="true"></i> ${shelf ? '棚番 ' + this.escapeHtml(shelf) : '棚番未設定'}</span>
-                    ${badge ? `<b>${badge}</b>` : ''}
+                    <div class="pi-card-status">${badges.join('')}</div>
                 </div>
                 ${master ? `<div class="pi-card-stock">
                     <div>
-                        <div>${stock === null ? '未使用の在庫数を確認' : stock < 0 ? '未使用・マイナス在庫' : '未使用の現在庫状況'}</div>
+                        <div>新品</div>
                         <strong>${numberWithUnit(stock)}</strong>
                     </div>
-                    <div><div>中古在庫</div><strong>${numberWithUnit(usedStock)}</strong></div>
+                    <div><div>中古</div><strong>${numberWithUnit(usedStock)}</strong></div>
                     ${reorderReplacement ? '<small>発注の目安は新型番で管理</small>'
                         : minStock > 0 ? `<small><span>発注の目安 ${numberWithUnit(minStock)}以下</span> <span>補充目標 ${numberWithUnit(MaintenanceStore.partReorderTarget(master))}</span></small>` : ''}
                 </div>` : '<p class="pi-part-history-only">使用履歴から表示しています。部品を登録すると在庫を管理できます。</p>'}

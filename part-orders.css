@@ -1049,20 +1049,30 @@ button.calendar-delivery:focus-visible { outline: 2px solid var(--delivery-accen
 .po-cal-day:nth-child(7n) { background: #f4f9ff; color: #1d599e; }
 .po-cal-day time { display: grid; place-items: center; align-self: center; width: 1.55rem; height: 1.55rem; border-radius: 50%; }
 .po-cal-day[aria-current="date"] time { background: #1d5fba; color: #fff; }
-button.po-cal-day { background: #e7f7f3; }
-button.po-cal-day.is-overdue { background: #fff1e9; }
-button.po-cal-day:hover { box-shadow: inset 0 0 0 2px #4f8cc2; }
-button.po-cal-day[aria-pressed="true"] { background: #d7eaff; box-shadow: inset 0 0 0 3px #1c63ad; }
-#part-orderers button.po-cal-day:focus-visible { outline-color: #1658a5; outline-offset: -3px; }
-.po-cal-entry {
-    display: flex; align-items: baseline; gap: .25rem; box-sizing: border-box;
-    color: #fff; background: #08736b; padding: .2rem .32rem; border-radius: .28rem; font-size: .78rem;
+.po-cal-day:has(.po-cal-date) { cursor: pointer; background: #e7f7f3; }
+.po-cal-day.is-overdue { background: #fff1e9; }
+.po-cal-day:has(.po-cal-date:hover) { box-shadow: inset 0 0 0 2px #4f8cc2; }
+.po-cal-day:has(.po-cal-date[aria-pressed="true"]) { background: #d7eaff; box-shadow: inset 0 0 0 3px #1c63ad; }
+.po-cal-day button {
+    font: inherit; color: inherit; border: none; border-radius: .32rem; padding: 0; margin: 0;
+    width: 100%; min-width: 0; background: transparent; line-height: 1.35;
+}
+.po-cal-day .po-cal-date { display: grid; justify-items: center; }
+.po-cal-day .po-cal-date:hover { text-decoration: underline; }
+.po-cal-day .po-cal-entry {
+    display: flex; align-items: baseline; gap: .25rem; box-sizing: border-box; text-align: start;
+    color: #fff; background: #08736b; padding: .32rem; min-height: 1.85rem; font-weight: 700; font-size: .78rem;
 }
 .po-cal-entry span { flex: 1; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+.po-cal-entry span:has(small) { display: block; }
+.po-cal-entry small { display: block; font-weight: 600; }
 .po-cal-entry b { max-width: 60%; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
 .po-cal-day.is-overdue .po-cal-entry { background: #a84124; }
-.po-cal-more { font-size: .72rem; color: #1d4f82; text-align: right; }
-.po-cal-count { display: none; }
+.po-cal-day .po-cal-entry.is-readonly { background: #526579; }
+.po-cal-day .po-cal-entry:hover { filter: brightness(.83); text-decoration: underline; }
+#part-orderers .po-cal-day button:focus-visible { outline-color: #142f60; box-shadow: inset 0 0 0 2px white; }
+.po-cal-day .po-cal-more { font-size: .75rem; color: #1d4f82; text-align: right; min-height: 1.5rem; text-decoration: underline; }
+.po-cal-count, .po-cal-narrow { display: none; }
 .po-cal-guide { display: flex; gap: .4rem; align-items: center; font-size: .8rem; color: #405b74; padding: .45rem .7rem; }
 .po-cal-late { margin-inline-start: auto; white-space: nowrap; color: #a63718; font-weight: 700; }
 .po-cal-late::before { content: "■ "; }
@@ -1077,9 +1087,14 @@ button.po-cal-day[aria-pressed="true"] { background: #d7eaff; box-shadow: inset 
     .po-cal-nav strong { grid-column: 1 / 3; margin: 0; }
     .po-cal-undated { grid-column: 3 / 5; }
     .po-cal-day { align-items: center; min-height: 3.35rem; padding: .15rem 0 .3rem; font-size: .79rem; }
-    .po-cal-entry, .po-cal-more { display: none; }
-    .po-cal-count { display: block; max-width: 100%; font-size: .71rem; color: #046155; overflow-wrap: anywhere; }
-    .po-cal-day.is-overdue .po-cal-count { color: #a63718; }
+    .po-cal-day .po-cal-entry, .po-cal-day .po-cal-more, .po-cal-wide { display: none; }
+    .po-cal-narrow { display: inline; }
+    .po-cal-day .po-cal-count {
+        display: block; width: calc(100% - .35rem); min-height: 1.75rem; font-size: .73rem; font-weight: 800;
+        color: #104c86; background: #d5e7fa; overflow-wrap: anywhere;
+    }
+    .po-cal-day .po-cal-count.is-receivable { background: #08736b; color: #fff; }
+    .po-cal-day.is-overdue .po-cal-count { background: #a84124; color: #fff; }
 }
 @media (max-width: 380px) {
     #part-orderers > header h2 { font-size: .96rem; }

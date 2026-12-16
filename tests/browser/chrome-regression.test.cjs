@@ -2238,7 +2238,7 @@ test('maintenance report corrections, CSV links, part cards and skill ratings', 
             return {zero, fallback, missing:card()};
         });
         assert.match(result.zero, /¥0\b/);
-        assert.match(result.zero, /現在庫状況 0\.4 g/);
+        assert.match(result.zero, /新品 0\.4 g 中古 0 g/);
         assert.match(result.zero, /合計使用数 \/ 消費ペース 0\.25 g/);
         assert.match(result.fallback, /¥1,200/);
         assert.match(result.missing, /価格未設定/);
@@ -27924,7 +27924,7 @@ test('order calendar: supplier list, leap day, split quantities and filter scope
         set('to', '2024-02-27');
         q('#po-show-calendar').click();
         const invalid = [rows().length, q('.po-buyer-bar .primary-btn').disabled, q('#po-report-filters').hidden,
-            d.querySelectorAll('button.po-cal-day').length, store.activeData.partStockMovements.length];
+            d.querySelectorAll('button.po-cal-date').length, store.activeData.partStockMovements.length];
         return { listStyle, start, month, selected, all, march, undated, bounded, restored, invalid };
     }, day);
     assert.deepEqual(result.listStyle, ['top', 'solid', true]);
@@ -28015,7 +28015,7 @@ test('order calendar: small-screen employee view receives the selected split and
             return pick;
         };
         const first = await receive('2');
-        const remaining = [q('.po-due-qty').textContent, cell().getAttribute('aria-pressed'), cell().title.includes('3 個')];
+        const remaining = [q('.po-due-qty').textContent, cell().querySelector('.po-cal-date').getAttribute('aria-pressed'), cell().title.includes('3 個')];
         const second = await receive('3');
         const empty = [q('.po-buyer-bar .primary-btn').disabled, !!q('.po-due-line'), cell().tagName, q('.po-buyer-bar h3').textContent];
         q('.po-cal-undated').click();
@@ -28524,4 +28524,294 @@ test('system order number: one common reference applies to checked parts only an
     assert.doesNotMatch(result.draft, /0009/);
     assert.deepEqual(result.numbers, [...data.partOrders.map(() => ''), '0009', '0009']);
     assert.equal(result.count, result.numbers.length);
+});
+
+test('parts workspace: distinguish stock status, partial deliveries and the actions for each card', async t => {
+    const { page, run, seed, data, p } = await openPartsInventoryFixture(t);
+    await seed({ ...data, partsMaster: [...data.partsMaster, { ...p, model: 'NONE', stock: 0, usedStock: 2, minStock: 0 }] });
+    await page.send('Emulation.setDeviceMetricsOverride', { width: 360, height: 812, mobile: true, deviceScaleFactor: 1 });
+    const result = await run(async () => {
+        app.switchView('analysis');
+        await app.renderAnalysis();
+        const card = model => document.querySelector('.pi-card-edit[data-part-model="' + model + '"]').closest('.pi-part-card');
+        const tags = model => [...card(model).querySelectorAll('.pi-stock-tag')].map(el => el.textContent);
+        const stock = [...card('NONE').querySelectorAll('.pi-card-stock > div')].map(el => [el.firstElementChild.textContent, el.lastElementChild.textContent]);
+        const buttons = ['[data-stock-action="manual"]', '[data-order-action="place"]', '[data-order-action="receive"]', '.po-extra-order']
+            .map(selector => document.querySelector('.pi-part-operations ' + selector));
+        const styles = buttons.map(el => {
+            const css = getComputedStyle(el);
+            return [css.backgroundColor, css.color, !!el.querySelector('i[aria-hidden="true"]'),
+                el.getBoundingClientRect().height >= 43, el.scrollWidth <= el.clientWidth + 1, el.getAttribute('aria-label').includes(el.textContent)];
+        });
+        return { stock, styles, tags: ['B-6307', 'AC-307', 'H-902', 'EL-119', 'P30', 'NONE'].map(tags),
+            late: card('AC-307').querySelector('.po-arrivals .po-danger').textContent };
+    });
+    assert.deepEqual(result.stock, [['新品', '0 個'], ['中古', '2 個']]);
+    assert.deepEqual(result.tags, [['入荷待ち'], ['追加発注が必要', '一部入荷'], ['要発注'], ['在庫あり'], ['在庫を確認'], ['新品なし']]);
+    assert.match(result.late, /納期超過/);
+    assert.equal(new Set(result.styles.map(s => s[0])).size, 4);
+    for (const style of result.styles) assert.deepEqual(style.slice(1), ['rgb(255, 255, 255)', true, true, true, true]);
+});
+
+test('order calendar: names and quantities open the exact receipt while the date keeps its day selection', async t => {
+    const { run, seed, p, o } = await openPartsInventoryFixture(t);
+    const due = '2040-12-22', earlier = '2040-12-15';
+    await seed({ partsMaster: [{ ...p, usedStock: 9 }], partOrders: [
+        { ...o, dueDate: earlier, quantity: 7, orderedBy: '佐藤', deliveryPlan: [
+            { dueDate: earlier, quantity: 3 }, { dueDate: due, quantity: 4 }] },
+        { ...o, id: 'po-0002', dueDate: due, quantity: 9, orderedBy: '田中' }
+    ] });
+    const result = await run(async day => {
+        app.openPartOrderers({ bySupplier: true, schedule: true, startInCalendar: true });
+        const dialog = document.querySelector('#part-orderers');
+        const q = selector => dialog.querySelector(selector);
+        const events = () => [...q('.po-cal-day[data-date="' + day + '"]').querySelectorAll('button.po-cal-entry')];
+        const event = name => events().find(el => el.getAttribute('aria-label').includes(name));
+        const receipt = () => document.querySelector('#part-order-dialog form');
+        const first = [events().length, !!q('button button'), q('.po-cal-nav select').value];
+        event('田中').querySelector('b').click();
+        const cancelled = [receipt().elements.quantity.max, document.getElementById('po-title').textContent];
+        const overlay = receipt().closest('dialog');
+        const closed = new Promise(resolve => overlay.addEventListener('close', resolve, { once: true }));
+        overlay.querySelector('.part-supplier-actions button').click();
+        await closed;
+        const unchanged = [store.activeData.partsMaster[0].stock, store.activeData.partStockMovements.length];
+        const dayButton = () => q('button.po-cal-date[data-date="' + day + '"]');
+        dayButton().click();
+        const selected = [!receipt(), dayButton().getAttribute('aria-pressed'), dialog.querySelectorAll('.po-due-line').length];
+        event('佐藤').querySelector('span').click();
+        const selectedSplit = [receipt().elements.deliveryDate.value, receipt().elements.quantity.max];
+        receipt().elements.quantity.value = '2';
+        await receipt().onsubmit(new Event('submit', { cancelable: true }));
+        const d = store.activeData;
+        return { first, cancelled, unchanged, selected, selectedSplit, remaining: event('佐藤').querySelector('b').textContent,
+            month: q('.po-cal-nav select').value, sameDay: dayButton().getAttribute('aria-pressed'),
+            focus: document.activeElement === dayButton(), changes: d.partOrders.map(order => order.received),
+            balances: [d.partsMaster[0].stock, d.partsMaster[0].usedStock],
+            ledger: d.partStockMovements.map(move => [move.sourceId, move.scheduledDueDate]) };
+    }, due);
+    assert.deepEqual(result, { first: [2, false, '2040-12'], cancelled: ['9', '入荷を記録'], unchanged: [10, 0],
+        selected: [true, 'true', 2], selectedSplit: [due, '4'], remaining: '2 個', month: '2040-12', sameDay: 'true',
+        focus: true, changes: [2, 0], balances: [12, 9], ledger: [[o.id, due]] });
+});
+
+test('order calendar: single delivery count on mobile, stale orders and completed receipts', async t => {
+    const { run, page, seed, p, o } = await openPartsInventoryFixture(t);
+    await page.send('Emulation.setDeviceMetricsOverride', { width: 375, height: 812, mobile: true, deviceScaleFactor: 1 });
+    await seed({ partsMaster: [p], partOrders: [{ ...o, dueDate: '2040-12-22', orderedBy: '佐藤' }] });
+    const facts = await run(async () => {
+        app.openPartOrderers({ initialGroup: '佐藤', schedule: true, startInCalendar: true });
+        const dialog = document.querySelector('#part-orderers'), q = selector => dialog.querySelector(selector);
+        const count = () => q('button.po-cal-count');
+        const receipt = () => document.querySelector('#part-order-dialog form');
+        const first = [count().innerText, count().getBoundingClientRect().height > 20, dialog.scrollWidth <= dialog.clientWidth + 1];
+        await store.runAtomicSaveBatch(() => { store.activeData.partOrders[0].quantity = 6; });
+        count().click();
+        const stopped = [!receipt(), q('.po-buyer-notice').textContent.includes('変わりました'), store.activeData.partStockMovements.length];
+        count().click();
+        const limit = receipt().elements.quantity.max;
+        receipt().elements.quantity.value = '6';
+        await receipt().onsubmit(new Event('submit', { cancelable: true }));
+        return [first, stopped, limit, !!count(), !!q('.po-due-line'), q('.po-cal-nav select').value,
+            q('.po-buyer-bar h3').textContent.includes('佐藤'), store.activeData.partsMaster[0].stock];
+    });
+    assert.deepEqual(facts, [['1件', true, true], [true, true, 0], '6', false, false, '2040-12', true, 16]);
+});
+
+test('parts workspace: overnight delivery markers move to the correct installment without replacing controls', async t => {
+    const { seed, run, p, o } = await openPartsInventoryFixture(t);
+    await seed({ partsMaster: [p], partOrders: [{ ...o, dueDate: '2041-10-24', deliveryPlan: [
+        { dueDate: '2041-10-24', quantity: 3 }, { dueDate: '2041-10-25', quantity: 1 }
+    ] }] });
+    const result = await run(async () => {
+        const original = MaintenanceStore.toLocalDateString;
+        try {
+            let day = '2041-10-24';
+            MaintenanceStore.toLocalDateString = (...args) => args.length ? original(...args) : day;
+            app.switchView('analysis');
+            await app.renderAnalysis();
+            const buttons = [...document.querySelectorAll('.po-card-actions .po-arrival-day')];
+            buttons[0].focus();
+            const before = buttons.map(button => button.querySelector('.po-arrival-today')?.textContent || '');
+            day = '2041-10-25';
+            window.dispatchEvent(new Event('focus'));
+            const after = buttons.map(button => [button.querySelector('.po-arrival-late, .po-arrival-today')?.textContent, button.getAttribute('aria-label').split('　')[0]]);
+            return [before, after, document.activeElement === buttons[0], document.querySelector('.po-arrival-total').textContent, store.activeData.partsMaster[0].stock];
+        } finally { MaintenanceStore.toLocalDateString = original; }
+    });
+    assert.deepEqual(result, [['本日', ''], [['納期超過', '納期超過'], ['本日', '本日']], true, '納期超過・入庫予定数 4 個', 10]);
+});
+
+test('TIPS owners: core roster, individual selection, shared legacy notes, map, label edits and search', async t => {
+    const { page, seed, run } = await openMaintenanceLedgerFixture(t);
+    const note = { group: '保全', branch: '週次', createdAt: '2026-03-01T12:00:00Z', attachments: [] };
+    await seed({ shiftNotebookGroupPresets: [{ members: ['山本', '中村', '応援', '退職', '田中'] }, { members: ['中村'] }],
+        shiftNotebookMemberTypes: { '応援': 'support' }, shiftNotebookMemberOrder: ['田中', '中村', '山本'],
+        archivedWorkers: ['退職'], tipsNotes: [
+            { ...note, id: 'a', body: '共通メモ' }, { ...note, id: 'b', body: '確認先乙', owner: '中村' },
+            { ...note, id: 'c', body: '確認先甲', owner: '田中' }, { ...note, id: 'd', body: '閲覧履歴', owner: '前任' }
+        ] });
+    await page.send('Emulation.setDeviceMetricsOverride', { width: 375, height: 812, mobile: true, deviceScaleFactor: 1 });
+    const state = await run(async () => {
+        app.switchView('tips');
+        await app.renderTips();
+        const q = selector => document.querySelector(selector);
+        const filter = q('#tips-owner-filter'), dest = q('#tips-owner');
+        const choose = key => { filter.value = key; filter.onchange(); };
+        const cards = () => [...document.querySelectorAll('#tips-list .tips-note-body')].map(el => el.textContent);
+        const people = [...dest.options].map(option => option.textContent);
+        const all = [cards().length, filter.options.length, dest.value, q('.tips-owner-bar').scrollWidth <= q('.tips-owner-bar').clientWidth + 1];
+        choose('owner:');
+        const shared = [cards(), dest.value, q('#tips-count-pill').textContent];
+        choose('owner:田中');
+        const one = [cards(), dest.value, q('#tips-storage-summary').textContent.trim().startsWith('1件')];
+        q('#tips-view-time').click();
+        const byTime = cards();
+        q('#tips-search-input').value = '乙';
+        await app.renderTips();
+        const filtered = cards();
+        q('#tips-search-input').value = '';
+        q('#tips-view-map').click();
+        const group = app.normalizeTipsLabel('保全');
+        app.openTipsMapNodeNotes('group', group, '保全');
+        const popup = q('#tips-map-node-notes');
+        const map = [popup.querySelectorAll('.tips-map-node-note-item').length, popup.textContent.includes('確認先甲'),
+            popup.textContent.includes('確認先乙'), app.getTipsPreviewContextIds(store.activeData.tipsNotes[2])];
+        app.closeTipsFloatingViews();
+        const prompt = window.prompt;
+        window.prompt = () => '田中用';
+        try { app.renameTipsMapLabelV2('group', group, '保全'); } finally { window.prompt = prompt; }
+        const labels = store.activeData.tipsNotes.map(tip => tip.group);
+        q('#tips-view-group').click();
+        choose('owner:山本');
+        const empty = [cards(), dest.value, q('.tips-empty').textContent.includes('山本')];
+        choose('owner:前任');
+        const former = [cards(), dest.value, !![...dest.options].find(opt => opt.value === '前任')];
+        choose('');
+        return { people, all, shared, one, byTime, filtered, map, labels, empty, former, restored: cards().length };
+    });
+    assert.deepEqual(state, { people: ['共通', '田中', '中村', '山本'], all: [4, 6, '', true],
+        shared: [['共通メモ'], '', '1件'], one: [['確認先甲'], '田中', true], byTime: ['確認先甲'], filtered: [],
+        map: [1, true, false, ['c']], labels: ['保全', '保全', '田中用', '保全'], empty: [[], '山本', true],
+        former: [['閲覧履歴'], '', false], restored: 4 });
+    await page.send('Emulation.setDeviceMetricsOverride', { width: 320, height: 740, mobile: true, deviceScaleFactor: 1 });
+    assert.deepEqual(await run(async () => {
+        const name = '田中 <試験> & 長い名前の確認用';
+        store.activeData.shiftNotebookGroupPresets[0].members.push(name);
+        await app.renderTips();
+        const filter = document.getElementById('tips-owner-filter'), field = document.getElementById('tips-owner');
+        filter.value = 'owner:' + name; filter.onchange();
+        const fits = el => el.getBoundingClientRect().left >= 0 && el.getBoundingClientRect().right <= innerWidth;
+        return [field.value === name, fits(filter), fits(field), fits(filter.parentElement)];
+    }), [true, true, true, true]);
+    const order = await run(async () => {
+        const notes = store.activeData.tipsNotes;
+        notes.splice(0, notes.length);
+        for (const [group, owner] of [['A', '田中'], ['B', '中村'], ['C', '田中'], ['C', '田中'], ['A', '中村'], ['A', '中村']]) {
+            notes.push({ id: 'map' + notes.length, group, owner, body: '手順' });
+        }
+        const filter = document.getElementById('tips-owner-filter');
+        const pick = key => { filter.value = key; filter.onchange(); };
+        const sequence = () => app.collectTipsMapGroupsV4(app.getOwnerTips()).map(group => group.label).join('');
+        pick('owner:田中');
+        const a = app.normalizeTipsLabel('A'), c = app.normalizeTipsLabel('C');
+        app.moveTipsCircleGroup(a, 1);
+        const moved = sequence();
+        app._tipsCircleDragGroupKey = a;
+        app._tipsCircleDropBefore = true;
+        app.dropTipsCircleGroup(new Event('drop'), c);
+        const dropped = sequence();
+        app.sortTipsCircleGroups('count');
+        const sorted = sequence();
+        pick('owner:中村');
+        const other = sequence();
+        pick('');
+        const everyone = sequence();
+        pick('owner:田中');
+        await store.waitForSaveQueueIdle();
+        return [moved, dropped, sorted, other, everyone, sequence()];
+    });
+    assert.deepEqual(order, ['CA', 'AC', 'CA', 'AB', 'ABC', 'CA']);
+});
+
+test('TIPS owners: destination on create and edit, draft protection, reload, backups and reassignment to common', async t => {
+    const { page, seed, run } = await openMaintenanceLedgerFixture(t);
+    await seed({ shiftNotebookGroupPresets: [{ members: ['甲', '乙'] }], tipsNotes: [
+        { id: 'legacy', group: '日報', body: '古いメモ', createdAt: '2025-10-01T00:00:00Z',
+            attachments: [{ name: 'memo.txt', size: 1, type: 'text/plain', dataUrl: 'data:text/plain;base64,QQ==' }] }
+    ] });
+    const actual = await run(async () => {
+        app.switchView('tips');
+        await app.renderTips();
+        const filter = document.getElementById('tips-owner-filter'), field = document.getElementById('tips-owner');
+        const body = document.getElementById('tips-body-input');
+        const pick = value => { filter.value = value; filter.onchange(); };
+        pick('owner:甲');
+        body.value = '下書き';
+        const old = window.confirm;
+        window.confirm = () => false;
+        try { pick('owner:乙'); } finally { window.confirm = old; }
+        const blocked = [body.value, field.value, filter.value];
+        await app.saveTipsNote();
+        const added = [field.value, app.getOwnerTips().map(note => [note.body, note.owner])];
+        pick('owner:');
+        app.editTipsNote('legacy');
+        field.value = '乙'; field.onchange();
+        await app.renderTips();
+        const change = [field.value, app.hasUnsavedTipsDraft()];
+        await app.saveTipsNote();
+        await store.waitForSaveQueueIdle();
+        const dept = JSON.parse(store.exportAsJSON()).mainData.deptData[store.data.currentDepartmentId];
+        const info = dept.tipsNotes.map(note => [note.owner, note.attachments.length]);
+        const backup = store.exportCurrentDeptAsJSON();
+        await store.runAtomicSaveBatch(() => { store.activeData.tipsNotes = []; });
+        const restored = await store.importToCurrentDeptFromJSON(backup);
+        await store.waitForSaveQueueIdle();
+        return { blocked, added, change, info, imported: restored.success, owners: store.activeData.tipsNotes.map(note => note.owner) };
+    });
+    assert.deepEqual(actual, { blocked: ['下書き', '甲', 'owner:甲'], added: ['甲', [['下書き', '甲']]],
+        change: ['乙', true], info: [['甲', 0], ['乙', 1]], imported: true, owners: ['甲', '乙'] });
+    await reloadApp(page, 'reload department with TIPS owners');
+    const after = await run(async () => {
+        await Promise.all([maintenanceLazyFeatures.loadNotebook(), maintenanceLazyFeatures.loadPhotos()]);
+        app.switchView('tips');
+        await app.renderTips();
+        const filter = document.getElementById('tips-owner-filter'), field = document.getElementById('tips-owner');
+        filter.value = 'owner:乙'; filter.onchange();
+        const visible = app.getOwnerTips().map(note => [note.id, note.owner, note.body]);
+        app.editTipsNote('legacy');
+        field.value = ''; field.onchange();
+        await app.saveTipsNote();
+        filter.value = 'owner:'; filter.onchange();
+        const [shared] = app.getOwnerTips();
+        return [visible, shared.id, 'owner' in shared, shared.attachments[0].dataUrl, store.activeData.tipsNotes.length];
+    });
+    assert.deepEqual(after, [[['legacy', '乙', '古いメモ']], 'legacy', false, 'data:text/plain;base64,QQ==', 2]);
+});
+
+test('TIPS owners: changed roster cannot silently reroute a draft, and a former employee note can move', async t => {
+    const { seed, run } = await openMaintenanceLedgerFixture(t);
+    await seed({ shiftNotebookGroupPresets: [{ members: ['作業者A', '作業者B'] }], tipsNotes: [
+        { id: 'old', owner: '作業者A', group: '試験', body: '保存済み' }
+    ] });
+    const actual = await run(async () => {
+        app.switchView('tips');
+        await app.renderTips();
+        const filter = document.getElementById('tips-owner-filter'), field = document.getElementById('tips-owner');
+        filter.value = 'owner:作業者A'; filter.onchange();
+        const body = document.getElementById('tips-body-input');
+        body.value = '新しいメモ';
+        store.activeData.shiftNotebookMemberTypes = { '作業者A': 'support' };
+        await app.saveTipsNote();
+        const stopped = [store.activeData.tipsNotes.length, body.value, field.value, field.selectedOptions[0].disabled];
+        field.value = '作業者B'; field.onchange();
+        await app.saveTipsNote();
+        app.editTipsNote('old');
+        const previous = [field.value, field.selectedOptions[0].disabled];
+        field.value = '作業者B'; field.onchange();
+        await app.saveTipsNote();
+        return [stopped, previous, store.activeData.tipsNotes.map(note => note.owner),
+            [...filter.options].some(option => option.value === 'owner:作業者A')];
+    });
+    assert.deepEqual(actual, [[1, '新しいメモ', '作業者A', true], ['作業者A', true], ['作業者B', '作業者B'], false]);
 });

@@ -10,6 +10,97 @@
         return d.tipsNotes;
     };
 
+    // A missing owner denotes a shared note. Keep the department's original array for writes.
+    const tipOwner = note => typeof note?.owner === 'string' ? note.owner.trim() : '';
+    const tipMembers = () => store.getShiftNotebookPresetMemberNames({ coreOnly: true })
+        .filter(name => !store.isWorkerArchived(name));
+    const ownerKey = name => name == null ? '' : 'owner:' + name;
+
+    proto.getOwnerTips = function (notes = this.ensureTipsState()) {
+        const name = this._tipsOwnerScope;
+        return name == null ? notes : notes.filter(note => tipOwner(note) === name);
+    };
+
+    proto.getTipsOwnerBadge = function (note) {
+        const name = tipOwner(note);
+        return `<span class="tips-owner-tag${name ? '' : ' shared'}"><i class="fa-solid fa-${name ? 'user' : 'users'}" aria-hidden="true"></i>${this.escapeHtml(name || '共通')}</span>`;
+    };
+
+    proto.renderTipsOwners = function (notes) {
+        const filter = document.getElementById('tips-owner-filter');
+        const field = document.getElementById('tips-owner');
+        if (!filter || !field) return;
+        const departmentId = store.data?.currentDepartmentId;
+        if (this._tipsOwnerDepartment !== departmentId) {
+            if (this._tipsOwnerDepartment != null) {
+                this.closeTipsFloatingViews();
+                this.clearTipsForm();
+            }
+            this._tipsOwnerDepartment = departmentId;
+            this._tipsOwnerScope = null;
+            this._tipsDraftOwner = null;
+        }
+        const members = new Set(tipMembers());
+        const counts = new Map();
+        for (const note of notes) {
+            const name = tipOwner(note);
+            counts.set(name, (counts.get(name) || 0) + 1);
+        }
+        // If a name leaves the roster, its notes remain accessible for reassignment.
+        const former = [...counts.keys()].filter(name => name && !members.has(name));
+        const scope = this._tipsOwnerScope;
+        if (scope && !members.has(scope) && !counts.has(scope)) this._tipsOwnerScope = null;
+        const section = (select, label) => {
+            const group = document.createElement('optgroup');
+            group.label = label;
+            select.append(group);
+            return group;
+        };
+        const option = name => new Option((name || '共通') + '（' + (counts.get(name) || 0) + '件）', ownerKey(name));
+        filter.replaceChildren(new Option('全員（' + notes.length + '件）', ''), option(''));
+        field.replaceChildren(new Option('共通', ''));
+        if (members.size) {
+            const targets = section(filter, '基幹社員');
+            const destinations = section(field, '基幹社員');
+            for (const name of members) {
+                targets.append(option(name));
+                destinations.append(new Option(name, name));
+            }
+        }
+        if (former.length) {
+            const group = section(filter, '名簿外の既存TIPS');
+            for (const name of former) group.append(option(name));
+        }
+        filter.value = ownerKey(this._tipsOwnerScope);
+        const selected = this._tipsDraftOwner ?? (members.has(this._tipsOwnerScope) ? this._tipsOwnerScope : '');
+        if (selected && !members.has(selected)) {
+            const old = new Option(selected + '（名簿外）', selected);
+            old.disabled = true;
+            field.append(old);
+        }
+        field.value = selected;
+        this._tipsDraftOwner = selected;
+        field.onchange = () => { this._tipsDraftOwner = field.value; };
+        const hint = document.getElementById('tips-owner-hint');
+        hint.textContent = !members.size ? '設定の「連絡帳 人名管理」で基幹社員を登録できます。'
+            : this._tipsOwnerScope && !members.has(this._tipsOwnerScope) ? '名簿外のTIPSです。編集で保存先を変更できます。'
+            : '個人のTIPSも「全員」から確認できます。';
+    };
+
+    proto.switchTipsOwner = function (select) {
+        const next = select.value ? select.value.slice('owner:'.length) : null;
+        if (next === this._tipsOwnerScope) return;
+        if (this._tipsSaveInProgress || this._tipsDeleteInProgress || (this.hasUnsavedTipsDraft()
+            && !confirm('未保存のTIPSがあります。入力内容を破棄して表示を切り替えますか？'))) {
+            select.value = ownerKey(this._tipsOwnerScope);
+            return;
+        }
+        this.closeTipsFloatingViews();
+        this._tipsOwnerScope = next;
+        this.clearTipsForm();
+        this.renderTips();
+    };
+
     proto.normalizeTipsLabel = function (value = '') {
         return String(value || '')
             .normalize('NFKC')
@@ -258,9 +349,12 @@
     proto.renderTips = function () {
         this.stopTipsInlineAudio?.();
         this.stopTipsSyntheticSpeech?.();
-        const notes = this.ensureTipsState();
         const list = document.getElementById('tips-list');
         if (!list) return;
+        const allNotes = this.ensureTipsState();
+        this.renderTipsOwners(allNotes);
+        const notes = this.getOwnerTips(allNotes);
+        this._tipsPreviewContextIds = [];
         this.applyTipsComposeBackground();
 
         const mode = ['group', 'time', 'map'].includes(this.tipsDisplayMode) ? this.tipsDisplayMode : 'group';
@@ -309,6 +403,7 @@
                 if (!this.matchesTipsAttachmentFilter(note, filters.attachment)) return false;
                 if (!query) return true;
                 const haystack = [
+                    tipOwner(note) || '共通',
                     note.group,
                     note.branch,
                     note.subBranch,
@@ -332,15 +427,17 @@
             list.innerHTML = `
                 <div class="tips-empty">
                     <i class="fa-regular fa-note-sticky"></i>
-                    <b>${notes.length ? '条件に合うTIPSがありません' : 'まだTIPSがありません'}</b>
-                    <span>グループ名と本文を入れて登録してください。</span>
+                    <b>${notes.length ? '条件に合うTIPSがありません' : this._tipsOwnerScope == null ? 'まだTIPSがありません' : this.escapeHtml(this._tipsOwnerScope || '共通') + 'のTIPSはまだありません'}</b>
+                    <span>${notes.length ? '検索語や絞り込み条件を変更してください。' : '保存先を確認して、本文を入力してください。'}</span>
                 </div>
             `;
             return;
         }
 
+        const duplicates = mode === 'map' ? null : this.getTipsAttachmentDuplicateIndex(notes);
+        const card = note => this.getTipsCardHtml(note, notes, duplicates);
         if (mode === 'time') {
-            list.innerHTML = `<div class="tips-time-grid">${filtered.map(note => this.getTipsCardHtml(note)).join('')}</div>`;
+            list.innerHTML = `<div class="tips-time-grid">${filtered.map(card).join('')}</div>`;
             return;
         }
 
@@ -364,7 +461,7 @@
                     <span>${items.length}件</span>
                 </header>
                 <div class="tips-card-grid">
-                    ${items.map(note => this.getTipsCardHtml(note)).join('')}
+                    ${items.map(card).join('')}
                 </div>
             </section>
         `).join('');
@@ -416,7 +513,7 @@
         return `file:${file.name || ''}:${Number(file.size) || 0}`;
     };
 
-    proto.getTipsAttachmentDuplicateIndex = function (notes = this.ensureTipsState()) {
+    proto.getTipsAttachmentDuplicateIndex = function (notes = this.getOwnerTips()) {
         const counts = new Map();
         (notes || []).forEach(note => (Array.isArray(note.attachments) ? note.attachments : []).forEach(file => {
             const key = this.getTipsAttachmentKey(file);
@@ -508,7 +605,7 @@
     };
 
     proto.markTipsNoteViewed = function (noteId = '') {
-        const note = this.ensureTipsState().find(item => item.id === noteId);
+        const note = this.getOwnerTips().find(item => item.id === noteId);
         if (!note) return null;
         note.lastViewedAt = new Date().toISOString();
         store.save();
@@ -571,15 +668,16 @@
         return `添付${index + 1}`;
     };
 
-    proto.getTipsCardHtml = function (note) {
+    proto.getTipsCardHtml = function (note, notes = this.getOwnerTips(), duplicates) {
         const attachments = Array.isArray(note.attachments) ? note.attachments : [];
         const totalBytes = this.getTipsNoteAttachmentBytes(note);
-        const duplicateCount = this.getTipsNoteDuplicateAttachmentCount(note);
-        const heat = this.getTipsHeatInfo(note);
+        const duplicateCount = this.getTipsNoteDuplicateAttachmentCount(note, duplicates);
+        const heat = this.getTipsHeatInfo(note, notes);
         return `
             <article class="tips-note-card ${this._editingTipsId === note.id ? 'editing' : ''}" style="${this.getTipsCardStyle(note)}" draggable="true" onclick="app.onTipsCardClick(event, '${this.escapeJs(note.id)}')" ondragstart="app.startTipsNoteDrag(event, '${this.escapeJs(note.id)}')" ondragend="app.endTipsNoteDrag(event)">
                 <div class="tips-note-top">
                     <div class="tips-note-badges">
+                        ${this.getTipsOwnerBadge(note)}
                         <span class="tips-note-group">${this.escapeHtml(note.group || '未分類')}</span>
                         ${note.branch ? `<span class="tips-note-branch"><i class="fa-solid fa-code-branch"></i>${this.escapeHtml(note.branch)}</span>` : ''}
                         ${note.subBranch ? `<span class="tips-note-sub-branch"><i class="fa-solid fa-turn-down"></i>${this.escapeHtml(note.subBranch)}</span>` : ''}
@@ -694,7 +792,7 @@
         return `
             <article class="tips-map-note" onclick="app.editTipsNote('${this.escapeJs(note.id)}')" title="クリックで編集">
                 <div class="tips-map-note-head">
-                    <i class="fa-regular fa-note-sticky"></i>
+                    ${this.getTipsOwnerBadge(note)}
                     <span><time>${this.escapeHtml(this.formatTipsDateTime(note.updatedAt || note.createdAt))}</time>${this.getTipsSoundButtonHtml(note, 'tips-sound-action-btn tips-map-note-sound-btn')}</span>
                 </div>
                 <p>${this.escapeHtml(summary || '本文なし')}</p>
@@ -859,7 +957,7 @@
         this._tipsMapCollapsedBranches.clear();
         if (collapsed) {
             const groups = new Map();
-            this.ensureTipsState().forEach(note => {
+            this.getOwnerTips().forEach(note => {
                 const groupLabel = (note.group || '未分類').trim() || '未分類';
                 const branchLabel = (note.branch || '分岐なし').trim() || '分岐なし';
                 const groupKey = this.normalizeTipsLabel(groupLabel) || '未分類';
@@ -885,10 +983,21 @@
         this.renderTips();
     };
 
-    proto.getTipsCircleGroupOrder = function () {
+    // A filtered map inherits the original order until it is rearranged in that view.
+    function circlePreferences(owner, create = false) {
         const data = store.activeData || {};
-        if (!Array.isArray(data.tipsMapCircleGroupOrder)) data.tipsMapCircleGroupOrder = [];
-        return [...new Set(data.tipsMapCircleGroupOrder.map(value => String(value || '')).filter(Boolean))];
+        if (owner == null) return data;
+        const views = Array.isArray(data.tipsMapCircleViews) ? data.tipsMapCircleViews : [];
+        const current = views.find(view => view?.owner === owner);
+        if (current || !create) return current || data;
+        const view = { owner };
+        data.tipsMapCircleViews = [...views, view];
+        return view;
+    }
+
+    proto.getTipsCircleGroupOrder = function () {
+        const order = circlePreferences(this._tipsOwnerScope).tipsMapCircleGroupOrder;
+        return Array.isArray(order) ? [...new Set(order.map(value => String(value || '')).filter(Boolean))] : [];
     };
 
     proto.sortTipsMapGroupsBySavedOrder = function (groups = []) {
@@ -903,18 +1012,19 @@
     };
 
     proto.getTipsCircleSortMode = function () {
-        const mode = String(store.activeData?.tipsMapCircleSortMode || 'custom');
+        const mode = String(circlePreferences(this._tipsOwnerScope).tipsMapCircleSortMode || 'custom');
         return ['custom', 'name', 'count', 'updated', 'color'].includes(mode) ? mode : 'custom';
     };
 
     proto.saveTipsCircleGroupOrder = function (order = [], mode = 'custom') {
-        store.activeData.tipsMapCircleGroupOrder = [...new Set(order.map(value => String(value || '')).filter(Boolean))];
-        store.activeData.tipsMapCircleSortMode = mode;
+        const view = circlePreferences(this._tipsOwnerScope, true);
+        view.tipsMapCircleGroupOrder = [...new Set(order.map(value => String(value || '')).filter(Boolean))];
+        view.tipsMapCircleSortMode = mode;
         store.save();
     };
 
     proto.moveTipsCircleGroup = function (groupKey = '', direction = 0) {
-        const keys = this.collectTipsMapGroupsV4(this.ensureTipsState()).map(group => group.key);
+        const keys = this.collectTipsMapGroupsV4(this.getOwnerTips()).map(group => group.key);
         const from = keys.indexOf(groupKey);
         const to = from + (Number(direction) < 0 ? -1 : 1);
         if (from < 0 || to < 0 || to >= keys.length) return;
@@ -943,7 +1053,7 @@
 
     proto.sortTipsCircleGroups = function (mode = 'custom') {
         const safeMode = ['custom', 'name', 'count', 'updated', 'color'].includes(mode) ? mode : 'custom';
-        const groups = this.collectTipsMapGroupsV4(this.ensureTipsState());
+        const groups = this.collectTipsMapGroupsV4(this.getOwnerTips());
         if (safeMode !== 'custom') {
             const labelCompare = (a, b) => a.label.normalize('NFKC').localeCompare(b.label.normalize('NFKC'), 'ja');
             groups.sort((a, b) => {
@@ -1004,13 +1114,11 @@
         if (this._tipsCircleNoteDragId) return this.moveTipsNoteToCircleGroup(this._tipsCircleNoteDragId, targetKey);
         const sourceKey = String(this._tipsCircleDragGroupKey || '');
         if (!sourceKey || !targetKey || sourceKey === targetKey) return this.endTipsCircleGroupDrag();
-        const allKeys = this.collectTipsMapGroupsV4(this.ensureTipsState()).map(group => group.key);
-        const order = this.getTipsCircleGroupOrder().filter(key => allKeys.includes(key) && key !== sourceKey);
-        allKeys.forEach(key => { if (!order.includes(key) && key !== sourceKey) order.push(key); });
-        let targetIndex = order.indexOf(targetKey);
-        if (targetIndex < 0) targetIndex = order.length;
-        if (!this._tipsCircleDropBefore) targetIndex += 1;
-        order.splice(Math.max(0, Math.min(order.length, targetIndex)), 0, sourceKey);
+        const allKeys = this.collectTipsMapGroupsV4(this.getOwnerTips()).map(group => group.key);
+        if (!allKeys.includes(sourceKey) || !allKeys.includes(targetKey)) return this.endTipsCircleGroupDrag();
+        const order = allKeys.filter(key => key !== sourceKey);
+        const targetIndex = order.indexOf(targetKey) + (this._tipsCircleDropBefore ? 0 : 1);
+        order.splice(targetIndex, 0, sourceKey);
         this.saveTipsCircleGroupOrder(order, 'custom');
         this.endTipsCircleGroupDrag();
         this.renderTips();
@@ -1039,8 +1147,8 @@
     };
 
     proto.moveTipsNoteToCircleGroup = function (noteId = '', targetKey = '') {
-        const note = this.ensureTipsState().find(item => item.id === noteId);
-        const target = this.collectTipsMapGroupsV4(this.ensureTipsState()).find(group => group.key === targetKey);
+        const note = this.getOwnerTips().find(item => item.id === noteId);
+        const target = this.collectTipsMapGroupsV4(this.getOwnerTips()).find(group => group.key === targetKey);
         if (!note || !target) return this.endTipsCircleNoteDrag();
         if (this.normalizeTipsLabel(note.group || '未分類') === targetKey) {
             this.endTipsCircleNoteDrag();
@@ -1426,7 +1534,7 @@
 
     proto.openTipsGroupColorDialog = function (groupKey = '', label = '') {
         const normalized = groupKey || this.normalizeTipsLabel(label || 'unclassified');
-        const notes = this.ensureTipsState();
+        const notes = this.getOwnerTips();
         const sample = notes.find(note => this.normalizeTipsLabel(note.group || '') === normalized) || { group: label };
         const current = this.getTipsGroupBaseColor(label) || this.getTipsAutoCardColors(label).edge;
         const swatches = ['#f59e0b', '#ef4444', '#ec4899', '#8b5cf6', '#3b82f6', '#06b6d4', '#22c55e', '#84cc16', '#64748b', '#111827'];
@@ -1517,7 +1625,7 @@
         const nextLabel = (prompt(`${key === 'branch' ? '分岐名' : 'グループ名'}を変更`, currentLabel || '') || '').trim();
         if (!nextLabel || this.normalizeTipsLabel(nextLabel) === normalized) return;
         let changed = 0;
-        this.ensureTipsState().forEach(note => {
+        this.getOwnerTips().forEach(note => {
             if (this.normalizeTipsLabel(note?.[key] || '') === normalized && note[key] !== nextLabel) {
                 note[key] = nextLabel;
                 note.updatedAt = new Date().toISOString();
@@ -1535,7 +1643,7 @@
         const nextLabel = (prompt(`${labelName}を変更`, currentLabel || '') || '').trim();
         if (!nextLabel || this.normalizeTipsLabel(nextLabel) === normalized) return;
         let changed = 0;
-        this.ensureTipsState().forEach(note => {
+        this.getOwnerTips().forEach(note => {
             if (this.normalizeTipsLabel(note?.[key] || '') === normalized && note[key] !== nextLabel) {
                 note[key] = nextLabel;
                 note.updatedAt = new Date().toISOString();
@@ -1549,7 +1657,7 @@
     };
 
     proto.openTipsMapNodeNotes = function (key = 'branch', normalized = '', label = '', groupKey = '') {
-        const notes = this.ensureTipsState()
+        const notes = this.getOwnerTips()
             .filter(note => {
                 if (groupKey && this.normalizeTipsLabel(note.group || '') !== groupKey) return false;
                 return this.normalizeTipsLabel(note?.[key] || '') === normalized;
@@ -1582,7 +1690,7 @@
                             <div class="tips-map-node-note-item" style="${this.getTipsNoteHierarchyStyle(note)}" data-tips-node-note-kind="${String(note.body || '').trim() && Array.isArray(note.attachments) && note.attachments.length ? 'both' : String(note.body || '').trim() ? 'body' : Array.isArray(note.attachments) && note.attachments.length ? 'attachment' : 'empty'}" data-tips-node-note-search="${this.escapeHtml(`${note.group || ''} ${note.branch || ''} ${note.subBranch || ''} ${note.body || ''} ${(Array.isArray(note.attachments) ? note.attachments : []).map((file, index) => this.getTipsAttachmentDisplayName(file, index)).join(' ')}`.toLowerCase())}">
                                 <button type="button" class="tips-map-node-note-open" onclick="app.openTipsNotePreview('${this.escapeJs(note.id)}')">
                                     <span>
-                                        <b>${this.escapeHtml(note.group || '未分類')}${note.branch ? ` / ${this.escapeHtml(note.branch)}` : ''}${note.subBranch ? ` / ${this.escapeHtml(note.subBranch)}` : ''}</b>
+                                        <b>${this.getTipsOwnerBadge(note)} ${this.escapeHtml(note.group || '未分類')}${note.branch ? ` / ${this.escapeHtml(note.branch)}` : ''}${note.subBranch ? ` / ${this.escapeHtml(note.subBranch)}` : ''}</b>
                                         <small>${Array.isArray(note.attachments) && note.attachments.length ? `<i class="fa-solid fa-paperclip"></i> ${note.attachments.length} ` : ''}${this.escapeHtml(this.formatTipsDateTime(note.updatedAt || note.createdAt))}</small>
                                     </span>
                                     <p class="${String(note.body || '').trim() ? '' : 'tips-map-node-note-empty-body'}">${String(note.body || '').trim() ? this.escapeHtml(String(note.body || '').slice(0, 90)) : (Array.isArray(note.attachments) && note.attachments.length ? '<i class="fa-solid fa-paperclip"></i> 添付のみ' : '本文なし')}</p>
@@ -1623,7 +1731,7 @@
     };
 
     proto.openTipsNotePreview = function (noteId = '', options = {}) {
-        const note = this.ensureTipsState().find(item => item.id === noteId);
+        const note = this.getOwnerTips().find(item => item.id === noteId);
         if (!note) return;
         const attachments = Array.isArray(note.attachments) ? note.attachments : [];
         const contextIds = this.getTipsPreviewContextIds(note);
@@ -1639,7 +1747,7 @@
                 <div class="tips-note-preview-card tips-preview-font-${this.escapeHtml(fontSize)}${expandBody ? ' tips-note-preview-card-expanded' : ''}" style="${this.getTipsNoteHierarchyStyle(note)}" onclick="event.stopPropagation()">
                     <header>
                         <div>
-                            <b><i class="fa-regular fa-note-sticky"></i>${this.escapeHtml(note.group || 'TIPS')}</b>
+                            <b>${this.getTipsOwnerBadge(note)} ${this.escapeHtml(note.group || 'TIPS')}</b>
                             <span>${this.escapeHtml([note.branch, note.subBranch].filter(Boolean).join(' / ') || '分類なし')} / ${this.escapeHtml(this.formatTipsDateTime(note.updatedAt || note.createdAt))}</span>
                         </div>
                         <button type="button" onclick="app.closeTipsNotePreview()" title="閉じる"><i class="fa-solid fa-xmark"></i></button>
@@ -1704,7 +1812,7 @@
     proto.getTipsPreviewContextIds = function (note = {}) {
         const saved = Array.isArray(this._tipsPreviewContextIds) ? this._tipsPreviewContextIds : [];
         if (saved.includes(note.id)) return saved;
-        const sameScope = this.ensureTipsState()
+        const sameScope = this.getOwnerTips()
             .filter(item => {
                 if ((item.group || '') !== (note.group || '')) return false;
                 if (note.subBranch) return (item.branch || '') === (note.branch || '') && (item.subBranch || '') === (note.subBranch || '');
@@ -1751,7 +1859,7 @@
     };
 
     proto.copyTipsNotePreview = async function (noteId = '', mode = 'body', button = null) {
-        const note = this.ensureTipsState().find(item => item.id === noteId);
+        const note = this.getOwnerTips().find(item => item.id === noteId);
         if (!note) return;
         const text = this.getTipsCopyText(note, mode);
         try {
@@ -2069,7 +2177,7 @@
             this.showToast('このブラウザーでは合成音声を利用できません', 'error');
             return;
         }
-        const note = this.ensureTipsState().find(item => item.id === noteId);
+        const note = this.getOwnerTips().find(item => item.id === noteId);
         const text = String(overrideText || note?.body || '').replace(/\s+/g, ' ').trim();
         if (!text) return this.showToast('読み上げる本文がありません', 'warning');
         const settings = this.getShiftPhotoCompareSpeechSettings?.()
@@ -2217,7 +2325,7 @@
             return;
         }
         this.stopTipsInlineAudio();
-        const note = this.ensureTipsState().find(item => item.id === noteId);
+        const note = this.getOwnerTips().find(item => item.id === noteId);
         const file = Array.isArray(note?.attachments) ? note.attachments[Number(attachmentIndex)] : null;
         if (!file || this.getTipsFileType(file) !== 'audio') {
             this.showToast('音声ファイルを再生できませんでした', 'error');
@@ -2291,7 +2399,7 @@
     };
     proto.openTipsAttachment = async function (noteId, attachmentIndex = 0) {
         this.markTipsNoteViewed(noteId);
-        const note = this.ensureTipsState().find(item => item.id === noteId);
+        const note = this.getOwnerTips().find(item => item.id === noteId);
         const attachments = Array.isArray(note?.attachments) ? note.attachments : [];
         const safeIndex = Math.max(0, Math.min(Number(attachmentIndex) || 0, attachments.length - 1));
         const file = attachments[safeIndex];
@@ -2422,7 +2530,7 @@
     };
 
     proto.deleteTipsAttachmentFromViewer = function (noteId, attachmentIndex = 0) {
-        const note = this.ensureTipsState().find(item => item.id === noteId);
+        const note = this.getOwnerTips().find(item => item.id === noteId);
         const attachments = Array.isArray(note?.attachments) ? note.attachments : [];
         const file = attachments[attachmentIndex];
         if (!file) return;
@@ -2610,7 +2718,7 @@
         if (!box) return;
         const noteId = this._tipsBodyEditorNoteId || '';
         if (noteId) {
-            const note = this.ensureTipsState().find(item => item.id === noteId);
+            const note = this.getOwnerTips().find(item => item.id === noteId);
             const attachments = Array.isArray(note?.attachments) ? note.attachments : [];
             this.revokeTipsBodyEditorObjectUrls();
             const resolvedAttachments = await Promise.all(attachments.map(async file => {
@@ -2696,7 +2804,9 @@
     proto.saveTipsNote = async function (options = {}) {
         if (this._tipsSaveInProgress) return;
         this._tipsSaveInProgress = true;
-        const controls = Array.from(document.querySelectorAll('#tips-compose-panel input, #tips-compose-panel textarea, #tips-compose-panel select, #tips-compose-panel button'));
+        const departmentId = store.data?.currentDepartmentId;
+        const owner = document.getElementById('tips-owner')?.value || '';
+        const controls = Array.from(document.querySelectorAll('#tips-compose-panel input, #tips-compose-panel textarea, #tips-compose-panel select, #tips-compose-panel button, #tips-owner-filter'));
         const previouslyDisabled = controls.map(control => !!control.disabled);
         controls.forEach(control => { control.disabled = true; });
         try {
@@ -2730,11 +2840,25 @@
             const clonedAttachments = Array.isArray(this._tipsClonedAttachments) ? this._tipsClonedAttachments : [];
             attachments = [...attachments, ...photoAttachments.map(item => ({ ...item })), ...audioDatabaseAttachments.map(item => ({ ...item })), ...clonedAttachments.map(({ _cloneId, ...item }) => ({ ...item }))];
 
+            if (store.data?.currentDepartmentId !== departmentId || this._tipsOwnerDepartment !== departmentId) {
+                this.showToast('部署が変わりました。TIPSを開き直してください。', 'error');
+                return;
+            }
             const notes = this.ensureTipsState();
             const editingId = this._editingTipsId || '';
             const existing = editingId ? notes.find(note => note.id === editingId) : null;
             const cloningId = this._tipsCloningSourceId || '';
             const cloningSource = cloningId ? notes.find(note => note.id === cloningId) : null;
+            if ((editingId && (!existing || tipOwner(existing) !== this._tipsEditingOwner)) || (cloningId && !cloningSource)) {
+                this.showToast('元のTIPSが変更されています。内容を確認してから開き直してください。', 'error');
+                return;
+            }
+            const keepingOwner = existing && !saveAsNew && owner === tipOwner(existing);
+            if (owner && !keepingOwner && !tipMembers().includes(owner)) {
+                this.renderTipsOwners(notes);
+                this.showToast('基幹社員の登録が変更されました。保存先を選び直してください。', 'warning');
+                return;
+            }
             const duplicateSource = (saveAsNew && existing) ? existing : cloningSource;
             if (duplicateSource) {
                 const sourcePath = [duplicateSource.group || '未分類', duplicateSource.branch, duplicateSource.subBranch].filter(Boolean).join(' / ');
@@ -2744,7 +2868,14 @@
             }
             try {
                 await store.runAtomicSaveBatch(() => {
+                    if (store.data?.currentDepartmentId !== departmentId || notes !== this.ensureTipsState()
+                        || (existing && (!notes.includes(existing) || tipOwner(existing) !== this._tipsEditingOwner))
+                        || (owner && !keepingOwner && !tipMembers().includes(owner))) {
+                        throw new Error('TIPSの保存先が変わりました。');
+                    }
                     if (existing && !saveAsNew) {
+                        if (owner) existing.owner = owner;
+                        else delete existing.owner;
                         existing.group = group;
                         existing.branch = branch;
                         existing.subBranch = subBranch;
@@ -2757,6 +2888,7 @@
                             : [];
                         notes.unshift({
                             id: `tips_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+                            ...(owner ? { owner } : {}),
                             group,
                             branch,
                             subBranch,
@@ -2773,7 +2905,8 @@
             }
             this.clearTipsForm();
             this.renderTips();
-            this.showToast(saveAsNew && existing ? '別のTIPSとして新規登録しました' : (existing ? 'TIPSを更新しました' : 'TIPSを登録しました'), 'success');
+            const message = saveAsNew && existing ? '別のTIPSとして新規登録しました' : (existing ? 'TIPSを更新しました' : 'TIPSを登録しました');
+            this.showToast(message + '（保存先　' + (owner || '共通') + '）', 'success');
         } finally {
             controls.forEach((control, index) => { control.disabled = previouslyDisabled[index]; });
             this._tipsSaveInProgress = false;
@@ -2871,7 +3004,7 @@
     };
 
     proto.openTipsBodyEditor = function (noteId = '') {
-        const note = noteId ? this.ensureTipsState().find(item => item.id === noteId) : null;
+        const note = noteId ? this.getOwnerTips().find(item => item.id === noteId) : null;
         if (noteId && !note) return;
         if (note) this.editTipsNote(note.id);
         const bodyInput = document.getElementById('tips-body-input');
@@ -2953,7 +3086,7 @@
         if (!editor) return;
         const noteId = this._tipsBodyEditorNoteId || '';
         if (noteId) {
-            const note = this.ensureTipsState().find(item => item.id === noteId);
+            const note = this.getOwnerTips().find(item => item.id === noteId);
             const body = editor.value.trim();
             if (!note) return;
             if (!body) {
@@ -3008,7 +3141,7 @@
 
     proto.deleteTipsBodyEditorNote = function () {
         const noteId = this._tipsBodyEditorNoteId || '';
-        const note = this.ensureTipsState().find(item => item.id === noteId);
+        const note = this.getOwnerTips().find(item => item.id === noteId);
         if (!note) return;
         const location = [note.group || '未分類', note.branch, note.subBranch].filter(Boolean).join(' / ');
         if (!confirm(`TIPS「${location}」を削除しますか？\n削除直後は10秒間取り消せます。`)) return;
@@ -3040,6 +3173,7 @@
         const editing = this._editingTipsId
             ? this.ensureTipsState().find(note => note.id === this._editingTipsId) : null;
         if (editing) {
+            if (read('tips-owner') !== tipOwner(editing)) return true;
             return values.some((value, index) => value !== String([
                 editing.group || '', editing.branch || '', editing.subBranch || '', editing.body || ''
             ][index]));
@@ -3056,6 +3190,10 @@
     };
 
     proto.clearTipsForm = function () {
+        this._tipsDraftOwner = null;
+        this._tipsEditingOwner = null;
+        const owner = document.getElementById('tips-owner');
+        if (owner) owner.value = this._tipsOwnerScope && tipMembers().includes(this._tipsOwnerScope) ? this._tipsOwnerScope : '';
         const groupInput = document.getElementById('tips-group-input');
         const branchInput = document.getElementById('tips-branch-input');
         const subBranchInput = document.getElementById('tips-sub-branch-input');
@@ -3092,13 +3230,14 @@
 
     proto.editTipsNote = function (id, jumpToBody = false) {
         if (this._tipsSaveInProgress) return;
-        const note = this.ensureTipsState().find(item => item.id === id);
+        const note = this.getOwnerTips().find(item => item.id === id);
         if (!note) return;
         if (this.hasUnsavedTipsDraft()
             && !confirm('未保存のTIPSがあります。内容を破棄して別のTIPSを編集しますか？')) return;
         note.lastViewedAt = new Date().toISOString();
         store.save();
         this._editingTipsId = id;
+        this._tipsEditingOwner = this._tipsDraftOwner = tipOwner(note);
         const groupInput = document.getElementById('tips-group-input');
         const branchInput = document.getElementById('tips-branch-input');
         const subBranchInput = document.getElementById('tips-sub-branch-input');
@@ -3127,12 +3266,13 @@
 
     proto.duplicateTipsNoteForEdit = function (id = '') {
         if (this._tipsSaveInProgress) return;
-        const note = this.ensureTipsState().find(item => item.id === id);
+        const note = this.getOwnerTips().find(item => item.id === id);
         if (!note) return;
         if (this.hasUnsavedTipsDraft()
             && !confirm('未保存のTIPSがあります。内容を破棄して複製を始めますか？')) return;
         this._editingTipsId = '';
         this._tipsCloningSourceId = id;
+        this._tipsDraftOwner = tipMembers().includes(tipOwner(note)) ? tipOwner(note) : '';
         const groupInput = document.getElementById('tips-group-input');
         const branchInput = document.getElementById('tips-branch-input');
         const subBranchInput = document.getElementById('tips-sub-branch-input');
@@ -3167,7 +3307,7 @@
     proto.deleteTipsAttachment = async function (noteId, attachmentIndex = 0, options = {}) {
         if (this._tipsDeleteInProgress) return false;
         const index = Number(attachmentIndex);
-        const note = this.ensureTipsState().find(item => item.id === noteId);
+        const note = this.getOwnerTips().find(item => item.id === noteId);
         const file = Number.isInteger(index) && index >= 0 ? note?.attachments?.[index] : null;
         if (!file) return false;
         const dataRef = store.data;
@@ -3218,7 +3358,7 @@
     };
 
     proto.deleteTipsAttachmentFromCard = function (noteId, attachmentIndex = 0) {
-        const note = this.ensureTipsState().find(item => item.id === noteId);
+        const note = this.getOwnerTips().find(item => item.id === noteId);
         const attachments = Array.isArray(note?.attachments) ? note.attachments : [];
         const file = attachments[attachmentIndex];
         if (!file) return;
@@ -3228,7 +3368,7 @@
     };
 
     proto.replaceTipsAttachment = function (noteId, attachmentIndex = 0) {
-        const note = this.ensureTipsState().find(item => item.id === noteId);
+        const note = this.getOwnerTips().find(item => item.id === noteId);
         if (!note || !Array.isArray(note.attachments)) return;
         const input = document.createElement('input');
         input.type = 'file';
@@ -3255,7 +3395,7 @@
 
     proto.getTipsLabelGroups = function (key = 'group') {
         const groups = new Map();
-        this.ensureTipsState().forEach(note => {
+        this.getOwnerTips().forEach(note => {
             const label = (note?.[key] || '').trim();
             if (!label) return;
             const normalized = this.normalizeTipsLabel(label);
@@ -3327,7 +3467,7 @@
             return;
         }
         let changed = 0;
-        this.ensureTipsState().forEach(note => {
+        this.getOwnerTips().forEach(note => {
             if (this.normalizeTipsLabel(note?.[key] || '') === normalized && note[key] !== nextLabel) {
                 note[key] = nextLabel;
                 note.updatedAt = new Date().toISOString();
@@ -3757,7 +3897,7 @@
         if (this._tipsDeleteInProgress) return false;
         const notes = this.ensureTipsState();
         const index = notes.findIndex(note => note.id === id);
-        if (index < 0) return false;
+        if (index < 0 || (this._tipsOwnerScope != null && tipOwner(notes[index]) !== this._tipsOwnerScope)) return false;
         const deletedNote = notes[index];
         const dataRef = store.data;
         const departmentId = dataRef.currentDepartmentId;

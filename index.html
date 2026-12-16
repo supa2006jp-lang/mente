@@ -3,7 +3,7 @@
 <head>
     <meta name="referrer" content="strict-origin-when-cross-origin">
     <meta charset="UTF-8">
-    <meta name="maintenance-build" content="20261217-maintenance136">
+    <meta name="maintenance-build" content="20261217-maintenance137">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
     <meta http-equiv="Pragma" content="no-cache">
@@ -14,10 +14,10 @@
     <link rel="stylesheet" href="assets/vendor/fontsource/noto-sans-jp/5.2.6/index.css">
     <!-- FontAwesome -->
     <link rel="stylesheet" href="all.min.css?v=6.5.1-embedded3">
-    <link rel="stylesheet" href="style.css?v=20261216-maintenance126">
+    <link rel="stylesheet" href="style.css?v=20261217-maintenance137">
     <link rel="stylesheet" href="workspace-improvements.css?v=20261217-maintenance136">
-    <link rel="stylesheet" href="part-orders.css?v=20261216-maintenance133">
-    <link rel="stylesheet" href="part-inventory.css?v=20261216-maintenance133">
+    <link rel="stylesheet" href="part-orders.css?v=20261217-maintenance137">
+    <link rel="stylesheet" href="part-inventory.css?v=20261217-maintenance137">
     <!-- Chart.js -->
     <script src="assets/vendor/chart.js/4.6.1/chart.umd.min.js"></script>
     <script src="assets/vendor/chartjs-plugin-datalabels/2.2.0/chartjs-plugin-datalabels.min.js"></script>
@@ -607,6 +607,12 @@
 
                 <section id="view-tips" class="view">
                     <div class="tips-shell">
+                        <div class="tips-owner-bar">
+                            <label for="tips-owner-filter"><i class="fa-solid fa-users" aria-hidden="true"></i> 基幹社員別の表示</label>
+                            <select id="tips-owner-filter" onchange="app.switchTipsOwner(this)"><option value="">全員</option></select>
+                            <span id="tips-owner-hint" role="status"></span>
+                            <button type="button" onclick="document.getElementById('tips-board').scrollIntoView({block:'start'})">一覧へ <i class="fa-solid fa-arrow-down" aria-hidden="true"></i></button>
+                        </div>
                         <section class="tips-compose-panel" id="tips-compose-panel" ondragover="app.onTipsFileDragOver(event)" ondragleave="app.onTipsFileDragLeave(event)" ondrop="app.dropTipsFilesToForm(event)">
                             <div class="tips-compose-head">
                                 <div>
@@ -636,6 +642,10 @@
                                     <span class="tips-count-pill" id="tips-count-pill">0件</span>
                                 </div>
                             </div>
+                            <label class="tips-owner-field">
+                                <span><i class="fa-solid fa-user" aria-hidden="true"></i> 保存先</span>
+                                <select id="tips-owner"><option value="">共通</option></select>
+                            </label>
                             <div class="tips-form-grid">
                                 <label>
                                     <span>グループ名</span>
@@ -717,7 +727,7 @@
                             <datalist id="tips-sub-branch-list"></datalist>
                         </section>
 
-                        <section class="tips-board-panel">
+                        <section class="tips-board-panel" id="tips-board">
                             <div class="tips-toolbar">
                                 <div class="tips-toolbar-actions">
                                 <div class="tips-view-toggle" role="group" aria-label="TIPS表示切替">
@@ -1201,9 +1211,9 @@
     <script src="app-machines.js?v=20261215-maintenance113"></script>
     <script src="app-maintenance-forms.js?v=20261216-maintenance129"></script>
     <script src="app-history.js?v=20261216-maintenance126"></script>
-    <script src="app-analysis-dashboard.js?v=20261216-maintenance129"></script>
+    <script src="app-analysis-dashboard.js?v=20261217-maintenance137"></script>
     <script src="app-ranking-guides.js?v=20261206-maintenance67"></script>
-    <script src="app-tips.js?v=20261115-five1"></script>
+    <script src="app-tips.js?v=20261217-maintenance137"></script>
     <script src="app-skills.js?v=20261211-maintenance72"></script>
     <script src="app-outlook-assist.js?v=20261114-fix123"></script>
     <script src="app-worktime.js?v=20261206-maintenance66"></script>
@@ -1214,7 +1224,7 @@
     <script src="app-recovery-diagnostics.js?v=20261214-maintenance104"></script>
     <script src="app-csv.js?v=20261213-maintenance89"></script>
     <script src="app-parts-catalog.js?v=20261216-maintenance133"></script>
-    <script src="app-part-orders.js?v=20261216-maintenance133"></script>
+    <script src="app-part-orders.js?v=20261217-maintenance137"></script>
     <script src="app-part-inventory.js?v=20261216-maintenance133"></script>
     <script src="app-import-input.js?v=20261205-maintenance61"></script>
     <script src="app-import-undo.js?v=20261213-maintenance89"></script>
