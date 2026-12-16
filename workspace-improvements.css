@@ -1487,7 +1487,34 @@
     grid-template-columns: minmax(0, 1fr) auto;
     grid-template-areas: "tools actions" "ink ink";
 }
-.image-draw-tools { grid-area: tools; display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 4px; max-width: 760px; }
+.image-draw-tools { grid-area: tools; display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)) auto; gap: 4px; max-width: 1020px; }
+.image-draw-shape-icon {
+    width: 17px; height: 17px; flex: none;
+    stroke: currentColor; stroke-width: 2.1; stroke-linejoin: round; fill: none;
+}
+.image-draw-solid {
+    display: flex; align-items: center; gap: 4px; padding-left: 9px;
+    margin-left: 4px; border-left: 1px solid #475569;
+}
+.image-draw-solid-title { font-size: 12px; color: #d1deef; font-weight: 700; margin-right: 2px; }
+.image-draw-tools .image-draw-solid button { width: 42px; }
+.image-draw-solid .image-draw-shape-icon {
+    width: 20px; height: 20px; fill: var(--solid-ink, #dc2626);
+    stroke: #f1f5f9; stroke-width: 1.25;
+}
+.image-draw-solid button span { display: none; }
+@media (min-width: 1280px), (min-width: 811px) and (max-width: 1100px) and (min-height: 541px) {
+    .image-draw-tools .image-draw-solid button { width: 68px; }
+    .image-draw-solid button span { display: inline; }
+}
+@media (min-width: 1101px) and (max-width: 1279px), (min-width: 661px) and (max-width: 810px) {
+    .image-draw-tools button[data-mark-mode] { gap: 3px; padding: 0; }
+}
+@media (max-width: 660px) {
+    .image-draw-tools .image-draw-solid button { width: 33px; }
+    .image-draw-solid { padding-left: 4px; margin-left: 1px; gap: 3px; }
+    .image-draw-solid-title { font-size: 11px; }
+}
 .image-draw-tools button { height: 38px; padding: 0 3px; }
 .image-draw-tools button i { font-size: 14px; }
 .image-draw-tools button.active { box-shadow: inset 0 -2px #5eead4; }
@@ -1681,6 +1708,88 @@
     .image-edit-categorized .image-edit-common-tools button { flex-basis: 32px; width: 32px; }
     .image-edit-categorized .image-edit-toolbar-tabs i { display: none; }
     .image-draw-widths button { width: 30px; }
+}
+.shift-photo-compare-mark:is(.circle, .rect)[data-fill-with-border="1"]:is([data-fill-pattern="solid"], :not([data-fill-pattern])):not([data-dashed="1"]) {
+    /* Overlap the border to avoid a hairline gap at fractional scales. */
+    background-clip: border-box !important;
+}
+/* Solid fills should meet the stroke. Keep outlines outside the shape. */
+.shift-photo-compare-mark:is(.circle, .rect)[data-fill-with-border="1"]:is([data-fill-pattern="solid"], :not([data-fill-pattern])):is([data-outline="1"], [data-inner-outline="1"]) {
+    box-shadow:
+        0 0 0 var(--solid-inner, 0px) var(--inner-outline-color, #111),
+        0 0 0 calc(var(--solid-inner, 0px) + var(--solid-outer, 0px)) var(--outer-outline-color, #fff),
+        0 8px 18px rgba(15, 23, 42, .28);
+}
+.shift-photo-compare-mark[data-fill-with-border="1"][data-inner-outline="1"] { --solid-inner: var(--inner-outline-width, 3px); }
+.shift-photo-compare-mark[data-fill-with-border="1"][data-outline="1"] { --solid-outer: var(--outer-outline-width, 6px); }
+
+/* Place each fill directly below its outline when space is limited. */
+@media (max-width: 525px), (max-width: 1100px) and (max-height: 540px) {
+    .image-draw-tools { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+    .image-draw-tools button[data-mark-mode] { height: 37px; gap: 1px; }
+    .image-draw-tools .image-draw-shape-icon { width: 16px; height: 16px; }
+    .image-draw-solid { display: contents; }
+    .image-draw-solid-title { font-size: 11px; margin: auto; max-width: 3em; text-align: center; line-height: 1.3; }
+    .image-draw-tools .image-draw-solid button { width: auto; }
+    .image-draw-solid button span { display: inline; }
+}
+@media (max-width: 660px), (max-width: 1100px) and (max-height: 540px) {
+    .image-edit-categorized .image-edit-common-tools .shift-photo-compare-clipboard {
+        flex-direction: column; gap: 1px; font-size: 12px;
+    }
+    .image-edit-categorized .image-edit-common-tools .shift-photo-compare-clipboard::after {
+        content: "貼付"; font-size: 10px; line-height: 1.1;
+    }
+}
+@media (max-width: 525px) {
+    .image-edit-categorized[data-editor-category="draw"] .shift-photo-compare-markbar { padding-block: 3px; }
+    .image-draw-panel, .image-draw-tools { gap: 2px; }
+    .image-draw-tools button[data-mark-mode] { height: 32px; flex-direction: row; gap: 3px; }
+    .image-draw-tools .image-draw-shape-icon { width: 15px; height: 15px; }
+    .image-draw-solid-title { line-height: 1.2; }
+}
+/* Paste is available from every tab, including the narrow drawing toolbar. */
+.image-edit-categorized .image-edit-common-tools .shift-photo-compare-clipboard {
+    flex: none;
+    color: #d0f8ef;
+    background: #134e4a;
+    border-color: #5ab8af;
+}
+.image-edit-categorized .image-edit-common-tools .shift-photo-compare-clipboard:hover { background: #115e59; }
+.shift-photo-compare-clipboard[aria-busy="true"] { opacity: .72; cursor: progress; }
+.image-edit-dialog.photo-paste-dialog { width: min(380px, calc(100vw - 24px)); }
+.photo-paste-area {
+    display: grid;
+    place-items: center;
+    padding: 12px;
+    min-height: 74px;
+    background: #f0fdfa;
+    color: #115e59;
+    border: 2px dashed #0d9488;
+    border-radius: 10px;
+    font-size: 15px;
+    font-weight: 700;
+    user-select: text;
+    -webkit-user-select: text;
+}
+.photo-paste-area:empty::before { content: "ここに画像を貼り付け"; pointer-events: none; }
+.photo-paste-area:focus { outline: 2px solid #0f766e; outline-offset: 2px; }
+.photo-paste-dialog [role="alert"]:empty { display: none; }
+.photo-paste-dialog .image-edit-dialog-actions { margin-top: 14px; flex-wrap: wrap; }
+@media (max-width: 660px), (max-width: 1100px) and (max-height: 540px) {
+    .image-edit-categorized .image-edit-common-tools .shift-photo-compare-clipboard span { display: none; }
+}
+@media (max-width: 422px), (max-width: 700px) and (max-height: 540px) {
+    .image-edit-categorized .image-edit-common-tools .shift-photo-compare-mode-chip { display: none; }
+    .image-edit-categorized .image-edit-common-tools { gap: 3px; }
+    .image-edit-categorized .image-edit-common-tools button { width: 32px; flex-basis: 32px; }
+}
+@media (max-width: 369px) {
+    .image-edit-categorized .shift-photo-compare-header { grid-template-columns: minmax(0,1fr) minmax(0,1.5fr) 62px 32px; }
+    .image-edit-categorized .shift-photo-compare-save { min-width: 0; }
+    .image-edit-categorized .shift-photo-compare-save i { display: none; }
+    .image-edit-categorized .image-edit-common-tools { gap: 2px; }
+    .image-edit-categorized .image-edit-common-tools button { width: 28px; flex-basis: 28px; }
 }
 /* Keep all six defaults beside the palette, including in the landscape sidebar. */
 @container draw-colors (max-width: 246px) {
@@ -2049,7 +2158,15 @@
 @media (min-width: 540px) and (max-width: 1100px) and (max-height: 350px) {
     .image-edit-categorized[data-editor-category="draw"] .shift-photo-compare-header { gap: 2px; }
     .image-edit-categorized .image-edit-workspace-tools button { font-size: 10px; padding: 2px 3px; min-height: 24px; }
-    .image-draw-tools button { height: 38px; }
+    .image-edit-categorized[data-editor-category="draw"] .shift-photo-compare-panel {
+        grid-template-rows: minmax(0,max-content) minmax(0,1fr) 34px;
+    }
+    .image-edit-categorized .image-edit-toolbar-tabs button { height: 28px; }
+    .image-edit-categorized[data-editor-category="draw"] .shift-photo-compare-markbar { padding-block: 3px; }
+    .image-draw-tools button[data-mark-mode] { height: 28px; flex-direction: row; gap: 2px; }
+    .image-draw-tools .image-draw-shape-icon { width: 14px; height: 14px; }
+    .image-draw-solid-title { font-size: 10px; }
+    .image-draw-actions button { height: 30px; }
     .image-draw-panel { gap: 2px; }
     .photo-appearance:popover-open { gap: 4px; padding: 7px; }
     .photo-appearance input[type=range] { height: 22px; }

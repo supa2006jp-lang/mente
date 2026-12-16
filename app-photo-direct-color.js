@@ -9,12 +9,17 @@
     const target = (key, label) => ({ key, label });
     const outline = inner => inner ? target('innerOutlineColor', '内縁') : target('outerOutlineColor', '外縁');
     const line = () => target('color', '線');
+    const solidShape = d => d.fillWithBorder === '1' && (!d.fillPattern || d.fillPattern === 'solid')
+        && ['circle', 'rect', 'triangle'].includes(d.mode);
+    // These symbols share a single colour between the stroke and its solid fill.
+    const solidInk = () => target('color', '塗り・線');
     const blocked = { blocked: true };
 
     function matchesFilter(part, filter) {
         if (!filter) return true;
         if (part.photo) return filter === 'background';
         if (part.region != null || part.key === 'fillColor') return filter === 'fill';
+        if (part.key === 'color' && solidShape(part.mark.dataset)) return filter === 'fill' || filter === 'line';
         if (part.key === 'outerOutlineColor' || part.key === 'innerOutlineColor') return filter === part.key;
         if (part.key === 'textColor' || ['text', 'number'].includes(part.mark.dataset.mode)) return filter === 'text';
         return ['boxedText', 'callout', 'image', 'table'].includes(part.mark.dataset.mode)
@@ -170,6 +175,8 @@
             const matrix = shape.getScreenCTM();
             if (!matrix) continue;
             const p = new DOMPoint(x, y).matrixTransform(matrix.inverse());
+            if (shape.matches('.shift-photo-triangle-main') && solidShape(mark.dataset)
+                && (shape.isPointInFill(p) || shape.isPointInStroke(p))) return solidInk();
             if (shape.matches('.shift-photo-polyline-region')) {
                 if (shape.dataset.regionEnabled === '1' && shape.isPointInFill(p)) {
                     return { key: 'color', label: '塗り', region: Number(shape.dataset.regionIndex) };
@@ -213,6 +220,7 @@
         const bx = parseFloat(p.style.borderLeftWidth), by = parseFloat(p.style.borderTopWidth);
         if (mode === 'circle' || mode === 'rect') {
             const gap = Math.max(edge, round ? -edge - bx : -Math.max(dx + bx, dy + by));
+            if (edge < 0 && gap > 0 && solidShape(d)) return solidInk();
             if (gap <= 0) {
                 if (mode === 'rect' && d.dashed === '1') {
                     const dots = mark.querySelectorAll('.shift-photo-rect-dashes :is(.corner, b)');
@@ -223,7 +231,7 @@
                     });
                     if (!onDot) return null;
                 }
-                return line();
+                return solidShape(d) ? solidInk() : line();
             }
             const inner = d.innerOutline === '1' ? Number(d.innerOutlineWidth) : 0;
             if (gap <= inner) return outline(true);
@@ -375,7 +383,7 @@
         } else if (mode === 'dimension') {
             parts.push(target('color', '寸法'));
         } else if (['circle', 'rect', 'xmark', 'triangle', 'arrow', 'freehand', 'polyline'].includes(mode)) {
-            parts.push(line());
+            parts.push(solidShape(d) ? solidInk() : line());
             outlines();
             // A polygon stroke can cover its own fill. Offer that region too.
             if (mode === 'polyline') {

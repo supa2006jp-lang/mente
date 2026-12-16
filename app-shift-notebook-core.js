@@ -17699,8 +17699,8 @@
                             <button type="button" class="shift-photo-compare-mark-btn shift-photo-compare-video-insert-btn" onclick="app.openShiftPhotoCompareVideoPicker()" title="写真管理に登録した動画を配置">
                                 <i class="fa-solid fa-video"></i><span>動画</span>
                             </button>
-                            <button type="button" class="shift-photo-compare-clipboard" onclick="app.loadShiftPhotoCompareImageStampFromClipboard()" title="クリップボード画像を貼り付け">
-                                <i class="fa-solid fa-paste"></i>
+                            <button type="button" class="shift-photo-compare-clipboard" onclick="app.loadShiftPhotoCompareImageStampFromClipboard(event.shiftKey)" title="クリップボードの画像を貼り付け（Ctrl+V / ⌘V）・Shift＋クリックで位置指定">
+                                <i class="fa-solid fa-paste" aria-hidden="true"></i>
                             </button>
                             <label class="shift-photo-compare-color-target" title="色を変更する対象">
                                 <span>対象</span>
@@ -18555,9 +18555,16 @@
         }
     }
 
-    setShiftPhotoCompareMarkMode(mode) {
-        this._shiftPhotoCompareContext?.cancelDrawing?.();
-        const nextMode = this._shiftPhotoCompareMarkMode === mode ? '' : mode;
+    isShiftPhotoCompareSolidTool(mode = this._shiftPhotoCompareMarkMode) {
+        return !!mode && this._shiftPhotoCompareContext?.solidShape === mode;
+    }
+
+    setShiftPhotoCompareMarkMode(mode, { solid = false } = {}) {
+        const context = this._shiftPhotoCompareContext;
+        context?.cancelDrawing?.();
+        const sameTool = this._shiftPhotoCompareMarkMode === mode && this.isShiftPhotoCompareSolidTool(mode) === solid;
+        const nextMode = sameTool ? '' : mode;
+        if (context) context.solidShape = solid && ['circle', 'rect', 'triangle'].includes(nextMode) ? nextMode : '';
         const resumePolyline = nextMode === 'polyline'
             ? this.getShiftPhotoCompareSelectedMarks().find(mark => mark.dataset.mode === 'polyline')
             : null;
@@ -18598,7 +18605,8 @@
             this.clearShiftPhotoCompareImageBrushMode({ silent: true });
         }
         document.querySelectorAll('#shift-photo-compare-overlay button[data-mark-mode]').forEach(button => {
-            const active = button.dataset.markMode === this._shiftPhotoCompareMarkMode;
+            const active = button.dataset.markMode === this._shiftPhotoCompareMarkMode
+                && button.hasAttribute('data-solid-shape') === this.isShiftPhotoCompareSolidTool();
             button.classList.toggle('active', active);
             button.setAttribute('aria-pressed', String(active));
         });
@@ -18642,6 +18650,7 @@
 
     setShiftPhotoCompareMarkModeDirect(mode = '') {
         this._shiftPhotoCompareContext?.cancelDrawing?.();
+        if (this._shiftPhotoCompareContext) this._shiftPhotoCompareContext.solidShape = '';
         if (this._shiftPhotoCompareMarkMode === 'polyline' && mode !== 'polyline') this.removeEmptyShiftPhotoComparePolylineMarks();
         if (mode !== 'polyline') {
             this.setShiftPhotoCompareActivePolyline(null);
@@ -19921,17 +19930,6 @@
             this.restoreShiftPhotoCompareAnimationVideo(mark, !onlyStopOnClick);
             if (!onlyStopOnClick) video.currentTime = Math.max(0, Number(mark?.dataset?.videoTrimStart) || 0);
         });
-    }
-
-    loadShiftPhotoCompareImageStampBlob(blob, message = 'クリップボード画像を読み込みました。写真上をクリックして配置できます。') {
-        if (!blob || !/^image\//i.test(blob.type || '')) return false;
-        this.optimizeShiftPhotoCompareImageBlob(blob)
-            .then(result => this.applyLoadedShiftPhotoCompareImageStamp(result, 'クリップボード', message))
-            .catch(error => {
-                console.warn('Clipboard image optimization failed.', error);
-                this.showShiftPhotoCompareActionMessage('クリップボード画像を読み込めませんでした。');
-            });
-        return true;
     }
 
     getShiftPhotoCompareRecentImageStamps() {
@@ -21439,86 +21437,27 @@
     }
 
     handleShiftPhotoComparePasteEvent(event) {
-        if (!document.getElementById('shift-photo-compare-overlay') || this._shiftPhotoCompareAnimationState
-            || this._shiftPhotoCompareContext?._imageComparison || document.querySelector('.image-edit-dialog[open]')) return;
-        // Native text paste does not pass through the mark-placement cleanup path.
-        // Clear any guide left by the pointer/context-menu operation before pasting.
+        if (event.defaultPrevented || !this.canPastePhotoImage()) return;
+        // The cell and rich-text editors have their own paste paths. In
+        // particular, office applications can offer both text and an image.
         this.clearShiftPhotoCompareSnapGuides();
         this.clearShiftPhotoCompareResizeWidthMatchGuide();
-        const items = Array.from(event?.clipboardData?.items || []);
-        const imageItem = items.find(item => /^image\//i.test(item.type || ''));
-        const file = imageItem?.getAsFile?.();
-        if (!file) return;
+        const editable = node => node?.isContentEditable || node?.matches?.(
+            'textarea, select, input:not([type="range"],[type="color"],[type="button"],[type="checkbox"],[type="radio"])');
+        if (editable(event.target) || editable(document.activeElement)) return;
+        const blob = this.photoImageFromPaste(event.clipboardData);
+        if (!blob) return;
         event.preventDefault();
-        this.loadShiftPhotoCompareImageStampBlob(file);
+        return this.pastePhotoImage({ blob, atPointer: true });
     }
 
-    async loadShiftPhotoCompareImageStampFromClipboard() {
-        if (!document.getElementById('shift-photo-compare-overlay')) return;
-        if (!navigator.clipboard?.read) {
-            this.showShiftPhotoCompareActionMessage('Ctrl+Vでクリップボード画像を貼り付けできます。');
-            return;
-        }
-        try {
-            const items = await navigator.clipboard.read();
-            for (const item of items) {
-                const type = item.types?.find(value => /^image\//i.test(value));
-                if (!type) continue;
-                const blob = await item.getType(type);
-                if (this.loadShiftPhotoCompareImageStampBlob(blob)) return;
-            }
-            this.showShiftPhotoCompareActionMessage('クリップボードに画像がありません。');
-        } catch (error) {
-            this.showShiftPhotoCompareActionMessage('Ctrl+Vでクリップボード画像を貼り付けできます。');
-        }
+    loadShiftPhotoCompareImageStampFromClipboard(manual = false) {
+        return this.pastePhotoImage({ manual });
     }
 
-    async pasteShiftPhotoCompareClipboardImageAt(point = {}, wrap = null) {
-        if (!wrap || !document.getElementById('shift-photo-compare-overlay')) return;
-        if (!navigator.clipboard?.read) {
-            this.showShiftPhotoCompareActionMessage('この環境では右クリック貼り付けが使えません。Ctrl+Vを使用してください。');
-            return;
-        }
-        try {
-            const clipboardItems = await navigator.clipboard.read();
-            let blob = null;
-            for (const item of clipboardItems) {
-                const type = item.types?.find(value => /^image\//i.test(value));
-                if (!type) continue;
-                blob = await item.getType(type);
-                break;
-            }
-            if (!blob) {
-                this.showShiftPhotoCompareActionMessage('クリップボードに画像がありません。');
-                return;
-            }
-            const optimized = await this.optimizeShiftPhotoCompareImageBlob(blob);
-            const src = optimized.src;
-            if (!src) throw new Error('clipboard image is empty');
-            this._shiftPhotoCompareImageStampSrc = src;
-            this._shiftPhotoComparePendingCircleImageEdit = null;
-            this._shiftPhotoCompareImageFit = '';
-            this.rememberShiftPhotoCompareImageStamp(src, 'クリップボード');
-            this.resetShiftPhotoComparePlacementDefaultsWhenToolChanges('image', { src });
-            this.setShiftPhotoCompareMarkModeDirect('image');
-            this.pushShiftPhotoCompareUndo();
-            const mark = this.addShiftPhotoCompareMark({
-                clientX: Number(point.clientX) || 0,
-                clientY: Number(point.clientY) || 0
-            }, wrap);
-            if (!mark) return;
-            this.selectShiftPhotoCompareMark(mark);
-            this.setShiftPhotoCompareMarkModeDirect('move');
-            this.refreshShiftPhotoCompareMarkList();
-            this.updateShiftPhotoCompareSample();
-            this.autoSaveShiftNotebook(true);
-            this.showShiftPhotoCompareActionMessage(optimized.optimized
-                ? `クリップボード画像を${optimized.width}×${optimized.height}pxへ最適化して貼り付けました。`
-                : 'クリップボード画像を右クリック位置へ貼り付けました。');
-        } catch (error) {
-            console.warn('Clipboard context paste failed', error);
-            this.showShiftPhotoCompareActionMessage('貼り付けできませんでした。Ctrl+Vを使用してください。');
-        }
+    pasteShiftPhotoCompareClipboardImageAt(point = {}, wrap = null) {
+        if (!wrap) return;
+        return this.pastePhotoImage({ point, wrap });
     }
 
     async pasteShiftPhotoCompareClipboardTextAt(point = {}, wrap = null, targetMark = null) {
@@ -21670,7 +21609,10 @@
             : (brushMode === 'erase'
                 ? `画像消しゴム中: 太さ${this.getShiftPhotoCompareImageBrushSize()}。画像スタンプ上をドラッグすると透明にします。`
                 : '');
-        const text = message || brushText || labels[mode] || '';
+        const solid = this.isShiftPhotoCompareSolidTool(mode);
+        const solidName = solid ? { circle: '丸', rect: '四角', triangle: '三角' }[mode] : '';
+        const solidHint = solid ? `塗りつぶしの${solidName}　・　クリックで配置、ドラッグで大きさを指定　・　中をタップして編集` : '';
+        const text = message || brushText || solidHint || labels[mode] || '';
         hint.hidden = !text;
         hint.textContent = text;
         const noticeType = message ? this.getShiftPhotoCompareNoticeType(message) : '';
@@ -21699,6 +21641,7 @@
                 number: '番号',
                 image: '画像'
             };
+            if (solid) shortLabels[mode] = '塗り' + solidName;
             chip.textContent = brushMode === 'restore' ? '復元ブラシ' : (brushMode === 'erase' ? '画像消しゴム' : (shortLabels[mode] || '通常'));
             chip.classList.toggle('danger', mode === 'erase' || mode === 'eraseRange' || brushMode === 'erase');
             chip.classList.toggle('active', !!mode || !!brushMode);
@@ -22133,6 +22076,7 @@
 
     updateShiftPhotoCompareMarkColorPresetSelection(color = this.getShiftPhotoCompareCurrentMarkColor()) {
         const safeColor = /^#[0-9a-f]{6}$/i.test(color || '') ? color.toLowerCase() : '#dc2626';
+        document.querySelector('.image-draw-solid')?.style.setProperty('--solid-ink', safeColor);
         document.querySelectorAll('.shift-photo-compare-mark-color-preset-item').forEach(item => {
             const selected = item.dataset.markColorPreset === safeColor && !item.closest('.mixed-ink');
             item.classList.toggle('selected', selected);
@@ -26430,7 +26374,7 @@
         if (active.matches('.shift-photo-plain-text-editor')) clearTimeout(this._shiftPhotoComparePlainTextTimer);
     }
 
-    selectShiftPhotoCompareMark(mark, additive = false) {
+    selectShiftPhotoCompareMark(mark, additive = false, { followToolbar = true } = {}) {
         this._shiftPhotoCompareStyleEditingActive = null;
         this.finishShiftPhotoCompareInlineTextEditing(mark);
         if (!additive) {
@@ -26566,7 +26510,7 @@
         this.updateShiftPhotoCompareExtendedColorControls();
         this.updateShiftPhotoCompareDashedButton(mark);
         this.updateShiftPhotoCompareStrokeControl();
-        this.followImageEditToolbarMode?.(mark.dataset.mode);
+        if (followToolbar) this.followImageEditToolbarMode?.(mark.dataset.mode);
     }
 
     updateShiftPhotoCompareMiniToolbar() {
@@ -38053,7 +37997,9 @@
         const xmarkOuterUnits = outerOutlineWidth / Math.max(1, size) * 100;
         const xmarkInnerUnits = innerOutlineWidth / Math.max(1, size) * 100;
         const triangleBaseStroke = 8 * stroke;
-        box.innerHTML = `<div class="shift-photo-compare-mark ${mode} sample" data-font="${font}" data-outline="${outline ? '1' : '0'}" data-inner-outline="${innerOutline ? '1' : '0'}" data-outer-outline-blur="${outerOutlineBlur ? '1' : '0'}" data-text-effect="${this.escapeHtml(textEffect)}" data-text="${this.escapeHtml(text)}" data-dashed="${dashed ? '1' : '0'}" data-arrow-head-hidden="${arrowHeadHidden ? '1' : '0'}" data-text-align="${textAlign}" data-image-fit="${imageFit}" data-flip-x="${flipX}" data-flip-y="${flipY}" style="--mark-size:${size}px; --mark-rotate:${angle}deg; --mark-scale-x:${stretch}; --mark-scale-y:${stretchY}; --rect-dot-inverse-x:${1 / Math.max(0.5, stretch)}; --rect-dot-inverse-y:${1 / Math.max(0.5, stretchY)}; --mark-stroke:${stroke}; --xmark-stroke:${xmarkBaseStroke}; --xmark-outer-stroke:${xmarkBaseStroke + xmarkOuterUnits * 2}; --xmark-outer-with-inner-stroke:${xmarkBaseStroke + (xmarkOuterUnits + xmarkInnerUnits) * 2}; --xmark-inner-stroke:${xmarkBaseStroke + xmarkInnerUnits * 2}; --triangle-stroke:${triangleBaseStroke}; --triangle-outer-stroke:${triangleBaseStroke + xmarkOuterUnits * 2}; --triangle-outer-with-inner-stroke:${triangleBaseStroke + (xmarkOuterUnits + xmarkInnerUnits) * 2}; --triangle-inner-stroke:${triangleBaseStroke + xmarkInnerUnits * 2}; --mark-color:${this.escapeHtml(color)}; --mark-fill:${this.escapeHtml(fillColor)}; --callout-text-color:${this.escapeHtml(textColor)}; --mark-font:${fontFamily}; --mark-opacity:${opacity}; --outer-outline-width:${outerOutlineWidth}px; --inner-outline-width:${innerOutlineWidth}px; --outer-outline-color:${this.escapeHtml(outerOutlineColor)}; --inner-outline-color:${this.escapeHtml(innerOutlineColor)};">${sampleContent}</div>`;
+        const solid = selectedMark ? selectedMark.dataset.fillWithBorder === '1' && (!selectedMark.dataset.fillPattern || selectedMark.dataset.fillPattern === 'solid')
+            : this.isShiftPhotoCompareSolidTool(mode);
+        box.innerHTML = `<div class="shift-photo-compare-mark ${mode} sample" data-fill-with-border="${solid ? '1' : '0'}" data-font="${font}" data-outline="${outline ? '1' : '0'}" data-inner-outline="${innerOutline ? '1' : '0'}" data-outer-outline-blur="${outerOutlineBlur ? '1' : '0'}" data-text-effect="${this.escapeHtml(textEffect)}" data-text="${this.escapeHtml(text)}" data-dashed="${dashed ? '1' : '0'}" data-arrow-head-hidden="${arrowHeadHidden ? '1' : '0'}" data-text-align="${textAlign}" data-image-fit="${imageFit}" data-flip-x="${flipX}" data-flip-y="${flipY}" style="--mark-size:${size}px; --mark-rotate:${angle}deg; --mark-scale-x:${stretch}; --mark-scale-y:${stretchY}; --rect-dot-inverse-x:${1 / Math.max(0.5, stretch)}; --rect-dot-inverse-y:${1 / Math.max(0.5, stretchY)}; --mark-stroke:${stroke}; --xmark-stroke:${xmarkBaseStroke}; --xmark-outer-stroke:${xmarkBaseStroke + xmarkOuterUnits * 2}; --xmark-outer-with-inner-stroke:${xmarkBaseStroke + (xmarkOuterUnits + xmarkInnerUnits) * 2}; --xmark-inner-stroke:${xmarkBaseStroke + xmarkInnerUnits * 2}; --triangle-stroke:${triangleBaseStroke}; --triangle-outer-stroke:${triangleBaseStroke + xmarkOuterUnits * 2}; --triangle-outer-with-inner-stroke:${triangleBaseStroke + (xmarkOuterUnits + xmarkInnerUnits) * 2}; --triangle-inner-stroke:${triangleBaseStroke + xmarkInnerUnits * 2}; --mark-color:${this.escapeHtml(color)}; --mark-fill:${this.escapeHtml(fillColor)}; --callout-text-color:${this.escapeHtml(textColor)}; --mark-font:${fontFamily}; --mark-opacity:${opacity}; --outer-outline-width:${outerOutlineWidth}px; --inner-outline-width:${innerOutlineWidth}px; --outer-outline-color:${this.escapeHtml(outerOutlineColor)}; --inner-outline-color:${this.escapeHtml(innerOutlineColor)};">${sampleContent}</div>`;
     }
 
     getShiftPhotoCompareMarkPosition(event, wrap) {
@@ -39612,7 +39558,7 @@
         const mark = this.addShiftPhotoCompareMark(event, wrap, { preview: true });
         if (!mark) return;
         const start = { x: event.clientX, y: event.clientY };
-        const fixedSize = event.altKey || mode === 'triangle' || mode === 'xmark';
+        const fixedSize = event.altKey || (mode === 'triangle' && !this.isShiftPhotoCompareSolidTool(mode)) || mode === 'xmark';
         const initial = {
             size: Number(mark.dataset.size), angle: Number(mark.dataset.angle),
             stretch: Number(mark.dataset.stretch), stretchY: Number(mark.dataset.stretchY)
@@ -39936,6 +39882,11 @@
         }
         mark.dataset.dashed = this._shiftPhotoCompareMarkDashed && this.isShiftPhotoCompareDashableMode(mode) ? '1' : '0';
         mark.dataset.arrowHeadHidden = '0';
+        if (this.isShiftPhotoCompareSolidTool(mode)) {
+            // The existing border-colour fill survives history, copies and export.
+            mark.dataset.fillWithBorder = '1';
+            mark.dataset.fillPattern = 'solid';
+        }
         mark.dataset.color = color;
         mark.dataset.text = text;
         mark.dataset.fillColor = ['callout', 'boxedText'].includes(mode) ? (this._shiftPhotoCompareCalloutFill || (mode === 'boxedText' ? '#fff7fb' : '#fff3a3')) : (mode === 'image' ? (circleEdit && /^#[0-9a-f]{6}$/i.test(circleEdit.fillColor || '') ? circleEdit.fillColor : '#ffffff') : '');
@@ -41737,7 +41688,8 @@
         };
         const mode = mark?.dataset?.mode || 'circle';
         const text = (mark?.dataset?.text || mark?.textContent || '').trim().replace(/\s+/g, ' ');
-        return `${index + 1}. ${labels[mode] || '記号'}${text ? ` ${text.slice(0, 12)}` : ''}`;
+        const filled = mark?.dataset?.fillWithBorder === '1' ? '塗り' : '';
+        return `${index + 1}. ${filled}${labels[mode] || '記号'}${text ? ` ${text.slice(0, 12)}` : ''}`;
     }
 
     getShiftPhotoCompareMarkBadgesHtml(mark, scope = '') {
@@ -44125,6 +44077,9 @@
         ctx.lineCap = 'round';
         ctx.shadowColor = outlineEnabled ? outerOutlineColor : 'transparent';
         ctx.shadowBlur = outlineEnabled ? Math.max(4, size * 0.05) : 0;
+        const solidSymbol = mark.dataset.fillWithBorder === '1'
+            && (!mark.dataset.fillPattern || mark.dataset.fillPattern === 'solid')
+            && ['circle', 'triangle', 'rect'].includes(mode);
         const drawOutlinedStroke = (drawPath, width = ctx.lineWidth, customDashPattern = null, customLineCap = '') => {
             const dashPattern = dashed
                 ? (customDashPattern || [Math.max(8, size * 0.20), Math.max(6, size * 0.14)])
@@ -44158,6 +44113,12 @@
             if (customLineCap) ctx.lineCap = customLineCap;
             ctx.setLineDash(dashPattern);
             drawPath();
+            if (solidSymbol) {
+                // Paint over the inward half of the outline, just like the editor.
+                ctx.shadowBlur = 0;
+                ctx.fillStyle = color;
+                ctx.fill();
+            }
             ctx.stroke();
             ctx.setLineDash([]);
             if (customLineCap) ctx.lineCap = 'round';
@@ -44167,7 +44128,7 @@
                 ctx.beginPath();
                 ctx.arc(0, 0, size / 2, 0, Math.PI * 2);
             };
-            if (mark.dataset.fillWithBorder === '1') {
+            if (mark.dataset.fillWithBorder === '1' && !solidSymbol) {
                 drawCircle();
                 if (['svg', 'svg-tile'].includes(mark.dataset.fillPattern) && mark.dataset.fillSvgSrc) {
                     ctx.save();
@@ -44183,12 +44144,15 @@
         } else if (mode === 'triangle') {
             const drawTriangle = () => {
                 ctx.beginPath();
-                ctx.moveTo(0, -size * 0.44);
-                ctx.lineTo(size * 0.44, size * 0.38);
-                ctx.lineTo(-size * 0.44, size * 0.38);
+                // Solid triangles use the same proportions as the SVG preview.
+                const half = size * (solidSymbol ? 0.38 : 0.44);
+                const bottom = size * (solidSymbol ? 0.32 : 0.38);
+                ctx.moveTo(0, -size * (solidSymbol ? 0.34 : 0.44));
+                ctx.lineTo(half, bottom);
+                ctx.lineTo(-half, bottom);
                 ctx.closePath();
             };
-            if (mark.dataset.fillWithBorder === '1') {
+            if (mark.dataset.fillWithBorder === '1' && !solidSymbol) {
                 drawTriangle();
                 if (['svg', 'svg-tile'].includes(mark.dataset.fillPattern) && mark.dataset.fillSvgSrc) {
                     ctx.save();
@@ -44202,7 +44166,7 @@
             }
             drawOutlinedStroke(drawTriangle);
         } else if (mode === 'rect') {
-            if (mark.dataset.fillWithBorder === '1') {
+            if (mark.dataset.fillWithBorder === '1' && (!solidSymbol || dashed)) {
                 if (['svg', 'svg-tile'].includes(mark.dataset.fillPattern) && mark.dataset.fillSvgSrc) {
                     ctx.save();
                     ctx.beginPath();

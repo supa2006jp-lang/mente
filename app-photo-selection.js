@@ -559,6 +559,17 @@
                 const y = dy * Math.cos(radians) - dx * Math.sin(radians);
                 const w = size * (Number(mark.dataset.stretch) || 1) / 2;
                 const h = size * (Number(mark.dataset.stretchY) || 1) / 2;
+                // A solid centre is ink too. Test in local coordinates so
+                // rotated or stretched shapes keep their transparent corners.
+                if (mark.dataset.fillWithBorder === '1' && (!mark.dataset.fillPattern || mark.dataset.fillPattern === 'solid')) {
+                    if (mode === 'circle' && Math.hypot(x / w, y / h) <= 1) return mark;
+                    if (mode === 'rect' && x <= w && Math.abs(y) <= h) return mark;
+                    if (mode === 'triangle') {
+                        const path = mark.querySelector('.shift-photo-triangle-main');
+                        const transform = path?.getScreenCTM();
+                        if (transform && path.isPointInFill(new DOMPoint(px, py).matrixTransform(transform.inverse()))) return mark;
+                    }
+                }
                 if (mode === 'circle') {
                     const angle = Math.atan2(y / h, x / w);
                     d = Math.hypot(w * Math.cos(angle) - x, h * Math.sin(angle) - y);

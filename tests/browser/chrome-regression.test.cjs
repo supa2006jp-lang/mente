@@ -19776,6 +19776,400 @@ test('photo direct color: edit colour substitutions, linked frames and suggested
 });
 
 
+test('photo clipboard and solid shapes: paste straight into the active picture and insert filled symbols', { timeout: 180000 }, async t => {
+    const { run, page, key, press, drag, resize, screenshot, layer, bounds, center, reset, history, settle, near, base } =
+        await startPhotoSelectionHarness(t);
+    const paste = '.image-edit-common-tools .shift-photo-compare-clipboard';
+    const pic = layer + '.image', photos = '.shift-photo-compare-image-wrap';
+    const mark = '.shift-photo-compare-grid .shift-photo-compare-mark.image';
+    const status = '#shift-photo-compare-mode-hint', dialog = '.photo-paste-dialog[open]';
+    const count = (s = mark) => run(s => document.querySelectorAll(s).length, s);
+    const read = s => run(s => document.querySelector(s)?.textContent.trim(), s);
+    const marks = () => run(() => drawing.marks());
+    const moveTo = async (x, y) => {
+        await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+        await settle();
+    };
+    // Synthetic clipboard data only. Never read or overwrite the host clipboard.
+    await run(async () => {
+        const png = (width, height) => new Promise(resolve => {
+            const canvas = document.createElement('canvas');
+            canvas.width = width; canvas.height = height;
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = '#0f766e'; ctx.fillRect(0, 0, width, height);
+            ctx.clearRect(0, 0, width / 5, height / 5);
+            ctx.fillStyle = 'white'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+            ctx.font = 'bold ' + Math.max(12, Math.round(height * .28)) + 'px sans-serif';
+            ctx.fillText('点検済', width / 2, height / 2, width * .8);
+            canvas.toBlob(blob => resolve(new File([blob], 'inspection.png', { type: 'image/png' })));
+        });
+        const file = await png(180, 90);
+        const item = { types: ['text/plain', 'image/png'], getType: async type => type === 'image/png' ? file : null };
+        const clip = {
+            file, item, png, reads: 0,
+            send: (dest, text = null, image = true) => {
+                const data = new DataTransfer();
+                if (text != null) data.setData('text/plain', text);
+                if (image) data.items.add(clip.file);
+                const el = dest ? document.querySelector(dest) : document.getElementById('shift-photo-compare-overlay');
+                el.focus({ preventScroll: true });
+                const event = new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true });
+                el.dispatchEvent(event);
+                return event.defaultPrevented;
+            }
+        };
+        Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+            read: async () => { clip.reads++; return [item]; }
+        } });
+        window.photoClip = clip;
+    });
+    const done = async () => {
+        await page.waitFor('!app._shiftPhotoCompareContext?.pastingImage', 'clipboard operation finishes');
+        await settle();
+    };
+    const send = async (dest, text, image = true) => {
+        const prevented = await run((dest, text, image) => photoClip.send(dest, text, image), dest, text, image);
+        await done();
+        return prevented;
+    };
+    const openPair = async () => {
+        await run(async () => { await drawing.open(2); app.setShiftPhotoCompareMarkModeDirect('move'); await drawing.settle(); });
+    };
+    await t.test('one click places an editable, transparent image with a single undo on every tab', async () => {
+        await reset([base]);
+        assert.equal(await run(() => photoClip.reads), 0);
+        assert.equal(await read(paste), '画像を貼る');
+        const before = await marks();
+        await press(paste); await done();
+        assert.equal(await count(pic + '.selected'), 1);
+        assert.equal(await run(() => app._shiftPhotoCompareMarkMode), 'move');
+        assert.deepEqual(await history(), [1, 0]);
+        assert.equal(await run(() => app._shiftPhotoCompareContext.toolbarCategory), 'draw');
+        const r = await bounds(pic), w = await bounds(photos);
+        near(r.cx, w.cx); near(r.cy, w.cy); near(r.w / r.h, 2, 'ratio', .02);
+        assert.equal(await run(s => document.querySelector(s).querySelector('img').naturalWidth, pic), 180);
+        const image = (await marks())[1];
+        assert.match(image.imageSrc, /^data:image\/png/);
+        assert.equal(await run(() => app.getShiftPhotoCompareRecentImageStamps()[0].label), 'クリップボード');
+        await screenshot('toolbar');
+        await drag(...await center(pic), 29, -12); await settle();
+        assert.ok((await bounds(pic)).cx > r.cx + 15);
+        await key('z', 2); await settle(); assert.equal(await count(), 1);
+        await key('z', 2); await settle(); assert.deepEqual(await marks(), before);
+        await key('y', 2); await settle(); assert.equal(await count(), 1);
+        for (const cat of ['image', 'text', 'background', 'output', 'draw']) {
+            await press('#image-edit-tab-' + cat); await settle();
+            assert.ok((await bounds(paste)).w > 0);
+        }
+    });
+
+    await t.test('native paste uses the hovered photo and point, then the button uses that photo’s centre', async () => {
+        await openPair();
+        const right = photos + '[data-photo-index="1"]', r = await bounds(right);
+        const x = Math.round(r.cx + 62), y = Math.round(r.cy - 47);
+        const reads = await run(() => photoClip.reads);
+        await moveTo(x, y);
+        assert.equal(await send(), true); assert.equal(await run(() => photoClip.reads), reads);
+        assert.equal(await count(right + ' .image'), 1);
+        assert.equal((await marks()).length, 0);
+        const pasted = await bounds(pic); near(pasted.cx, x); near(pasted.cy, y);
+        await screenshot('point');
+        await send(); const next = await bounds(pic + '.selected');
+        assert.ok(Math.abs(next.cx - x) > 5 && Math.abs(next.cy - y) > 5);
+        await key('z',2); await settle();
+        await press(paste); await done();
+        assert.equal(await count(right + ' .image'), 2);
+        const placed = await bounds(pic + '.selected'); near(placed.cx, r.cx); near(placed.cy, r.cy);
+        assert.deepEqual(await history(), [2, 0]);
+    });
+
+    await t.test('text, mixed office data in an input, and pasted captions stay with the text editor', async () => {
+        await reset();
+        const reads = await run(() => photoClip.reads);
+        assert.equal(await send(null, 'text only', false), false);
+        assert.equal(await send('.shift-photo-compare-caption-input', '点検表'), false);
+        assert.equal(await run(() => app.photoImageFromPaste({files:[photoClip.file]}) === photoClip.file), true);
+        assert.equal(await count(), 0);
+        assert.deepEqual(await history(), [0, 0]);
+        assert.equal(await run(() => photoClip.reads), reads);
+    });
+
+    await t.test('permission denial offers keyboard or long-press paste, with cancel and no duplicate insertion', async () => {
+        await reset();
+        await run(() => {
+            photoClip.read = navigator.clipboard.read;
+            navigator.clipboard.read = async () => { throw new DOMException('Denied', 'NotAllowedError'); };
+        });
+        await press(paste); await done();
+        assert.equal(await count(dialog), 1);
+        assert.equal(await send('.photo-paste-area', '点検', false), true);
+        assert.match(await read(dialog + ' [role=alert]'), /画像をコピー/);
+        assert.deepEqual(await history(), [0, 0]);
+        await screenshot('fallback');
+        await key('Escape'); await settle();
+        assert.equal(await count(dialog), 0);
+        await run(() => { navigator.clipboard.read = undefined; });
+        await press(paste); await done();
+        assert.equal(await send('.photo-paste-area'), true);
+        assert.equal(await count(dialog), 0);
+        assert.equal(await count(), 1);
+        assert.deepEqual(await history(), [1, 0]);
+        await run(() => { navigator.clipboard.read = photoClip.read; });
+    });
+
+    await t.test('an empty clipboard, unsupported format or a failed decode never changes history', async () => {
+        await reset();
+        await run(() => { navigator.clipboard.read = async () => [{ types:['text/plain'] }]; });
+        await press(paste); await done();
+        assert.match(await read(status), /画像がありません/);
+        await run(() => { navigator.clipboard.read = async () => [
+            {types:['image/png'], getType:async () => new Blob(['not an image'],{type:'image/png'})}
+        ]; });
+        await press(paste); await done();
+        assert.equal(await count(), 0); assert.deepEqual(await history(), [0, 0]);
+        await run(() => { navigator.clipboard.read = async () => [
+            { types:['image/png'], getType:async () => { throw Error('No PNG'); } }, photoClip.item
+        ]; });
+        await press(paste); await done();
+        assert.equal(await count(), 1);
+        await run(() => { navigator.clipboard.read = photoClip.read; });
+    });
+
+    await t.test('repeat clicks offset the next stamp, while Shift + click still selects manual placement', async () => {
+        await reset();
+        await press(paste); await done();
+        const r = await bounds(pic);
+        await press(paste); await done();
+        const second = await bounds(pic + '.selected');
+        near(second.cx, r.cx + 16); near(second.cy, r.cy + 16);
+        assert.deepEqual(await history(), [2, 0]);
+        await reset();
+        await drag(...await center(paste), 0, 0, 8); await done();
+        assert.equal(await count(), 0);
+        assert.equal(await run(() => app._shiftPhotoCompareMarkMode), 'image');
+        await drag(...await center(photos), 0, 0); await settle();
+        assert.equal(await count(), 1);
+    });
+
+    await t.test('context paste stays inside the visible photo and global paste uses the shared layer', async () => {
+        await reset();
+        const r = await bounds(photos);
+        await run((x, y) => app.pasteShiftPhotoCompareClipboardImageAt({clientX:x,clientY:y}, drawing.wrap()).then(Boolean), r.x + 4, r.y + 2);
+        await done();
+        const p = await bounds(pic);
+        const visible = await run(() => app.getShiftPhotoCompareDisplayImageRect(drawing.wrap()));
+        assert.ok(p.x >= visible.left && p.y >= visible.top);
+        assert.deepEqual(await history(), [1,0]);
+        await openPair();
+        await press('.image-draw-actions .shift-photo-compare-global-target'); await settle();
+        await press(paste); await done();
+        assert.equal(await count('.shift-photo-compare-global-layer .image'), 1);
+        assert.equal(await count(pic), 0);
+        await key('z', 2); await settle();
+        assert.equal(await count('.shift-photo-compare-global-layer .image'), 0);
+        await press('.image-draw-actions .shift-photo-compare-global-target'); await settle();
+    });
+
+    await t.test('a delayed permission response cannot spill into a reopened comparison', async () => {
+        await reset();
+        await run(() => {
+            photoClip.requests = 0;
+            navigator.clipboard.read = () => new Promise(resolve => {
+                photoClip.requests++;
+                photoClip.finish = () => resolve([photoClip.item]);
+            });
+        });
+        await press(paste); await press(paste);
+        assert.equal(await run(() => photoClip.requests), 1);
+        await reset();
+        await run(async () => { photoClip.finish(); navigator.clipboard.read = photoClip.read; await drawing.settle(); });
+        await done();
+        assert.equal(await count(), 0);
+        assert.deepEqual(await history(), [0, 0]);
+    });
+
+    await t.test('a large screenshot is bounded, editable, and remains proportional when reopened', async () => {
+        await reset();
+        await run(async () => { photoClip.original = photoClip.file; photoClip.file = await photoClip.png(2400,900); });
+        assert.equal(await send(), true);
+        const before = await bounds(pic), image = await bounds(photos);
+        assert.ok(before.w <= image.w * .56 && before.h <= image.h * .56);
+        near(before.w / before.h, 8/3, 'screenshot aspect ratio', .03);
+        assert.ok(await run(s => document.querySelector(s + ' img').naturalWidth <= 1600, pic));
+        await drag(...await center('.shift-photo-compare-selection-bounds [data-corner="se"]'), -60, -23);
+        await settle();
+        assert.ok((await bounds(pic)).w < before.w - 30);
+        await key('z', 2); await settle();
+        await reset(await marks());
+        const restored = await bounds(pic);
+        near(restored.w / restored.h, 8/3, 'restored ratio', .03);
+        await run(() => { photoClip.file = photoClip.original; });
+    });
+
+    const shapes = ['circle', 'rect', 'triangle'];
+    const filled = mode => '.image-draw-tools [data-solid-shape="' + mode + '"]';
+    const hollow = mode => '.image-draw-tools [data-mark-mode="' + mode + '"]:not([data-solid-shape])';
+    const ink = color => '.image-draw-colors [data-mark-color-preset="' + color + '"] .shift-photo-compare-mark-color-preset';
+    const short = () => run(() => drawing.marks().map(m => [m.mode, m.fillWithBorder, m.color]));
+    const drawSolids = async () => {
+        await reset();
+        const [x, y] = await center(photos);
+        for (const [i,mode] of shapes.entries()) {
+            await press(filled(mode)); await settle();
+            assert.equal(await count(filled(mode) + '[aria-pressed=true]'), 1);
+            assert.equal(await count('.image-draw-tools .active'), 1);
+            await press(ink(['#dc2626','#2563eb','#16a34a'][i])); await settle();
+            await drag(x - 204 + i * 150, y - 49, 108, 98); await settle();
+        }
+    };
+    const centersRGB = () => run(async () => {
+        const wrap = drawing.wrap(), view = app.getShiftPhotoCompareDisplayImageRect(wrap);
+        const output = await app.renderShiftPhotoCompareWrapToCanvas(wrap);
+        const ctx = output.getContext('2d');
+        return Array.from(drawing.layer().children).filter(el => el.matches('.shift-photo-compare-mark')).map(el => {
+            const r = el.getBoundingClientRect();
+            const x = (r.left + r.width / 2 - view.left) * output.width / view.width;
+            const y = (r.top + r.height / 2 - view.top) * output.height / view.height;
+            return Array.from(ctx.getImageData(Math.round(x), Math.round(y), 1, 1).data);
+        });
+    });
+
+    await t.test('solid circle, rectangle and triangle use the chosen ink from first drag through export, undo and reopen', async () => {
+        await drawSolids();
+        const expected = [['circle',true,'#dc2626'],['rect',true,'#2563eb'],['triangle',true,'#16a34a']];
+        assert.deepEqual(await short(), expected);
+        assert.deepEqual(await history(), [3,0]);
+        for (const mode of shapes) {
+            const b = await bounds(layer + '.' + mode);
+            near(b.w, 108); near(b.h, 98);
+        }
+        assert.match(await read(status), /塗りつぶしの三角/);
+        assert.equal(await run(() => getComputedStyle(document.querySelector('.image-draw-solid svg')).fill), 'rgb(22, 163, 74)');
+        assert.equal(await run(() => Array.from(drawing.layer().querySelectorAll('.circle,.rect'))
+            .every(m => !getComputedStyle(m).boxShadow.includes('inset'))), true);
+        await screenshot('solids');
+        const pixels = [[220,38,38,255],[37,99,235,255],[22,163,74,255]];
+        assert.deepEqual(await centersRGB(), pixels);
+        await key('z',2); await settle();
+        assert.deepEqual(await short(), expected.slice(0,2));
+        await key('y',2); await settle();
+        assert.deepEqual(await short(), expected);
+        await reset(await marks());
+        assert.deepEqual(await short(), expected);
+        assert.deepEqual(await centersRGB(), pixels);
+    });
+
+    await t.test('switching directly to the matching outline keeps the centre hollow and leaves existing fills alone', async () => {
+        for (const mode of shapes) {
+            await reset();
+            const [x,y] = await center(photos);
+            await press(filled(mode)); await drag(x-55,y,0,0); await settle();
+            await press(hollow(mode)); await settle();
+            assert.equal(await count(hollow(mode) + '.active'),1);
+            assert.equal(await count(filled(mode) + '.active'),0);
+            await drag(x+55,y,0,0); await settle();
+            assert.deepEqual((await short()).map(([type,fill]) => [type,fill]), [[mode,true],[mode,false]]);
+            const rgb = await centersRGB();
+            assert.notDeepEqual(rgb[0], [248,250,252,255]);
+            assert.deepEqual(rgb[1], [248,250,252,255]);
+            await press(filled(mode)); await settle();
+            assert.equal(await count(filled(mode) + '.active'),1);
+            await press(filled(mode)); await settle();
+            assert.equal(await count('.image-draw-tools .active'),0);
+        }
+    });
+
+    await t.test('tapping inside each shape selects the ink for recolouring, moving and resizing', async () => {
+        await drawSolids();
+        for (const mode of shapes) {
+            const selector = layer + '.' + mode;
+            if (mode !== 'circle') { await key('p'); await settle(); await press(filled(mode)); await settle(); }
+            await press(selector); await settle();
+            assert.equal(await count(selector + '.selected'), 1, mode);
+            assert.equal((await marks()).length, 3);
+            await press(ink('#eab308')); await settle();
+            assert.equal((await marks()).find(m => m.mode === mode).color, '#eab308');
+            const r = await bounds(selector);
+            await drag(...await center(selector), 14, 25); await settle();
+            const moved = await bounds(selector); near(moved.cy, r.cy + 25);
+            await drag(...await center('.shift-photo-compare-selection-bounds [data-corner="se"]'), 22, 16);
+            await settle();
+            assert.ok((await bounds(selector)).w > moved.w + 10);
+        }
+        assert.deepEqual(await centersRGB(), shapes.map(() => [234,179,8,255]));
+    });
+
+    await t.test('the palette can force-change each filled centre including a rotated triangle', async () => {
+        await reset(shapes.map((mode, index) => ({...base, mode, x: 39 + index * 11, y: 64,
+            size: 80, stretch: 1.16, angle: 25, fillWithBorder: true, outline: false})));
+        await press('#shift-photo-compare-palette-toggle');
+        await press('#shift-photo-compare-force-color');
+        await press('#shift-photo-compare-picker-palette .shift-photo-compare-picker-favorite-list [data-color="#2563eb"]');
+        await settle();
+        for (const [i, mode] of shapes.entries()) {
+            const selector = layer + '.' + mode;
+            await moveTo(...await center(selector));
+            assert.match(await read('.photo-direct-tip'), /塗り/);
+            await press(selector); await settle();
+            assert.deepEqual((await short())[i], [mode,true,'#2563eb']);
+        }
+        await key('Escape'); await settle();
+        assert.deepEqual(await history(),[3,0]);
+    });
+
+    await t.test('mobile taps insert an image, a solid square, circle and triangle without opening details', async () => {
+        await resize(390,844);
+        await page.send('Emulation.setTouchEmulationEnabled', { enabled:true, maxTouchPoints:2 });
+        const touch = (type,x,y) => page.send('Input.dispatchTouchEvent', {
+            type, touchPoints:type === 'touchEnd' ? [] : [{ id:1, x, y }]
+        });
+        const tap = async (x,y) => { await touch('touchStart',x,y); await touch('touchEnd'); await settle(); };
+        try {
+            await reset();
+            await tap(...await center(paste)); await done();
+            assert.equal(await count(pic + '.selected'),1);
+            await reset();
+            for (const [i,mode] of shapes.entries()) {
+                await tap(...await center(filled(mode)));
+                const [x,y] = await center(photos);
+                await tap(x - 95 + i * 95,y);
+            }
+            assert.deepEqual((await short()).map(([mode,fill]) => [mode,fill]), shapes.map(s => [s,true]));
+            await screenshot('mobile');
+            assert.deepEqual(await history(),[3,0]);
+        } finally {
+            await page.send('Emulation.setTouchEmulationEnabled', { enabled:false });
+            await resize(1366,900);
+        }
+    });
+    await t.test('the clipboard button stays reachable without hiding navigation, save, undo or the drawing tools', async () => {
+        await reset();
+        for (const [w,h] of [[1440,900],[1180,720],[1101,800],[1024,768],[768,900],[661,680],[568,320],[526,760],[660,740],[390,844],[370,700],[360,640],[320,568]]) {
+            await resize(w,h);
+            const problems = await run(() => {
+                const issues = [];
+                const selector = '.image-edit-common-tools button, .shift-photo-compare-save, .shift-photo-compare-close, ' +
+                    '.image-draw-tools button, .image-draw-more, .image-edit-toolbar-tabs [role=tab]';
+                for (const el of document.querySelectorAll(selector)) {
+                    const b = el.getBoundingClientRect();
+                    const hit = document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2);
+                    if (b.left < 0 || b.right > innerWidth || b.height < 28 || !el.contains(hit) || el.scrollWidth > el.clientWidth + 2)
+                        issues.push(el.className || el.id);
+                }
+                const panel = document.querySelector('.shift-photo-compare-panel');
+                if (panel.scrollWidth > panel.clientWidth) issues.push('panel');
+                if (document.querySelector('.shift-photo-compare-markbar').offsetHeight > 162) issues.push('toolbar height');
+                return issues;
+            });
+            if (w === 390 || w === 320 || w === 1101 || w === 568) await screenshot('width-' + w);
+            assert.deepEqual(problems, [], 'layout at ' + w + '×' + h + ': ' + problems.join(', '));
+        }
+        await resize(1366,900);
+    });
+    await run(() => app.closeShiftPhotoCompare());
+});
+
+
 test('photo palette: the drawing color row opens the palette before drawing and with a selection', { timeout: 90000 }, async t => {
     const { run, resize, press, key, click, drag, center, bounds, settle, reset, base, rect, history, count, page } =
         await startPhotoSelectionHarness(t);

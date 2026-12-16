@@ -50,6 +50,27 @@
             node('span', label, control);
             tools.append(control);
         }
+        const solids = group(tools, 'solid', '塗りつぶしの図形');
+        node('span', '塗りつぶし', solids).className = 'image-draw-solid-title';
+        const shapes = [
+            ['circle', '丸', '<circle cx="10" cy="10" r="8" />'],
+            ['rect', '四角', '<rect x="2" y="2" width="16" height="16" rx="1.5" />'],
+            ['triangle', '三角', '<path d="M10 2 19 18H1Z" />']
+        ];
+        for (const [mode, name, path] of shapes) {
+            const icon = '<svg viewBox="0 0 20 20" class="image-draw-shape-icon" aria-hidden="true">' + path + '</svg>';
+            const outline = tools.querySelector('[data-mark-mode="' + mode + '"]');
+            outline.querySelector('i').outerHTML = icon;
+            outline.setAttribute('aria-label', name + '（枠線のみ）');
+            const control = button(solids, null, () => this.setShiftPhotoCompareMarkMode(mode, { solid: true }));
+            control.dataset.markMode = mode;
+            control.dataset.solidShape = mode;
+            control.title = '塗りつぶしの' + name + '（クリックで配置、ドラッグで大きさを指定）';
+            control.setAttribute('aria-label', '塗りつぶしの' + name);
+            control.setAttribute('aria-pressed', 'false');
+            control.innerHTML = icon;
+            node('span', name, control);
+        }
         const actions = group(panel, 'actions', '描画の操作');
         const ink = group(panel, 'ink', '線の色と太さ');
         const details = group(panel, 'details', '描画の詳細設定');
@@ -139,7 +160,7 @@
         }
         const shortcuts = node('p', 'P ペン　L 直線　A 矢印　C 丸　R 四角　X バツ　D 寸法　V 移動　E 消しゴム', details);
         shortcuts.className = 'image-draw-shortcuts';
-        node('p', '丸・四角・矢印はクリックで配置、Alt＋ドラッグで大きさを変えずに移動。Escで描画を取り消します。', details);
+        node('p', '丸・四角・三角は枠線と塗りつぶしを選べます。クリックで配置、Alt＋ドラッグで大きさを変えずに移動。Escで描画を取り消します。', details);
 
         const chip = bar.querySelector('.shift-photo-compare-mode-chip');
         overlay.querySelector('.image-edit-common-tools').append(chip);
@@ -212,7 +233,7 @@
         const mode = drawingShortcuts.get(event.key?.toUpperCase());
         if (!mode || !event.target.closest?.('#shift-photo-compare-overlay') || event.target.closest('input, select, textarea, [contenteditable]')) return false;
         event.preventDefault();
-        if (this._shiftPhotoCompareMarkMode !== mode) this.setShiftPhotoCompareMarkMode(mode);
+        if (this._shiftPhotoCompareMarkMode !== mode || this.isShiftPhotoCompareSolidTool(mode)) this.setShiftPhotoCompareMarkMode(mode);
         return true;
     };
 
@@ -223,6 +244,255 @@
         return '';
     };
 
+    // Store the last photo, not clipboard contents. Mouse paste can use the
+    // pointer directly, while the toolbar has to work after leaving the canvas.
+    const photoWrap = '.shift-photo-compare-image-wrap';
+    const globalLayer = '.shift-photo-compare-global-layer';
+    function trackPastePhoto(app, overlay) {
+        const context = app._shiftPhotoCompareContext;
+        const grid = overlay.querySelector('.shift-photo-compare-grid');
+        const track = event => {
+            if (!event.isPrimary || context._imageComparison) return;
+            const { clientX, clientY } = event;
+            const photo = event.target.closest(photoWrap) || app.findShiftPhotoCompareImageWrapAtPoint(clientX, clientY);
+            if (photo) context.lastPastePhoto = photo;
+            if (event.type === 'pointerdown') context.touchedPhoto = photo;
+            context.pastePointer = { clientX, clientY, photo };
+        };
+        grid.addEventListener('pointermove', track, true);
+        grid.addEventListener('pointerdown', track, true);
+        grid.addEventListener('pointerleave', () => { context.pastePointer = null; });
+    }
+
+    P.canPastePhotoImage = function (context = this._shiftPhotoCompareContext) {
+        return !!(context && context === this._shiftPhotoCompareContext &&
+            context.departmentId === store.data.currentDepartmentId &&
+            !context._disposed && !context._closing && !context._saving && !context._imageComparison &&
+            !context._applyingImageSnapshot && !context.cancelDrawing && !this._shiftPhotoCompareAnimationState &&
+            document.getElementById('shift-photo-compare-overlay') && !document.querySelector('dialog[open]'));
+    };
+
+    const imageBlob = file => file?.size > 0 && /^image\//i.test(file.type);
+    P.photoImageFromPaste = function (data) {
+        for (const item of data?.items || []) {
+            if (!/^image\//i.test(item.type)) continue;
+            const file = item.getAsFile?.();
+            if (imageBlob(file)) return file;
+        }
+        return Array.from(data?.files || []).find(imageBlob);
+    };
+
+    // Only a deliberate press on a paste command uses the permission-based API.
+    // Native Ctrl/Command+V uses the image already supplied by the paste event.
+    async function readClipboardImage() {
+        const items = await navigator.clipboard.read();
+        for (const item of items) {
+            const types = item.types.filter(type => /^image\//i.test(type));
+            types.sort((a, b) => Number(b === 'image/png') - Number(a === 'image/png'));
+            for (const type of types) {
+                try {
+                    const file = await item.getType(type);
+                    if (imageBlob(file)) return file;
+                } catch (error) {
+                    // A clipboard can advertise several formats but only supply one.
+                    if (error.name === 'NotAllowedError') throw error;
+                }
+            }
+        }
+        return null;
+    }
+
+    function pasteBounds(app, wrap) {
+        const layer = app.getShiftPhotoCompareMarkLayerRect(wrap);
+        if (!layer?.width || !layer.height) return null;
+        const image = wrap.matches(photoWrap) && app.getShiftPhotoCompareDisplayImageRect(wrap);
+        const viewport = wrap.closest('.shift-photo-compare-viewport')?.getBoundingClientRect();
+        const visible = viewport?.width && viewport.height ? viewport : layer;
+        const rect = image || layer;
+        const left = Math.max(0, layer.left, rect.left, visible.left);
+        const top = Math.max(0, layer.top, rect.top, visible.top);
+        const right = Math.min(innerWidth, layer.right, rect.right, visible.right);
+        const bottom = Math.min(innerHeight, layer.bottom, rect.bottom, visible.bottom);
+        if (right <= left || bottom <= top) return null;
+        return { layer, left, top, width: right - left, height: bottom - top };
+    }
+
+    function pasteTarget(app, overlay, options) {
+        const context = app._shiftPhotoCompareContext;
+        const pointer = options.atPointer && context.pastePointer;
+        const selected = app._shiftPhotoCompareSelectedMark?.closest(photoWrap);
+        const shared = app._shiftPhotoCompareGlobalTarget && overlay.querySelector(globalLayer);
+        const candidates = options.wrap ? [options.wrap] : shared ? [shared] : [
+            pointer?.photo, selected, context.touchedPhoto, context.lastPastePhoto, ...overlay.querySelectorAll(photoWrap)
+        ];
+        for (const wrap of new Set(candidates)) {
+            if (!wrap || !overlay.contains(wrap)) continue;
+            const point = options.point || (shared || wrap === pointer?.photo ? pointer : null);
+            const box = pasteBounds(app, wrap);
+            if (!box) continue;
+            const { layer } = box;
+            return { wrap, manual: !!options.manual,
+                u: point ? (point.clientX - layer.left) / layer.width : null,
+                v: point ? (point.clientY - layer.top) / layer.height : null };
+        }
+        return null;
+    }
+
+    // Keep the original pixel ratio, including transparent margins. Fit large
+    // screenshots inside the visible photo so the handles are usable immediately.
+    function placeClipboardImage(app, context, overlay, target, image) {
+        const { wrap, u, v } = target;
+        const layer = wrap.matches(globalLayer) ? wrap : wrap.querySelector(':scope > .shift-photo-compare-mark-layer');
+        if (!layer || !overlay.contains(layer)) return null;
+        const box = pasteBounds(app, wrap);
+        if (!box) return null;
+        const longSide = Math.max(image.width, image.height);
+        const factor = Math.min(Math.max(1, 32 / longSide), 480 / longSide,
+            box.width * .55 / image.width, box.height * .55 / image.height);
+        const width = image.width * factor, height = image.height * factor;
+        const longer = Math.max(width, height), shorter = Math.min(width, height);
+        // Saved stamps support scale factors between 0.5 and 5. For extreme
+        // aspect ratios use the existing 'contain' rendering instead of stretching.
+        const size = Math.max(24, Math.ceil(longer / 5), Math.floor(Math.min(longer, shorter * 2)));
+        const fits = shorter >= size / 2;
+        const w = fits ? width : Math.max(24, longer);
+        const h = fits ? height : Math.max(24, longer);
+        const previous = context.lastImagePaste;
+        const repeat = previous?.wrap === wrap && previous.mark.isConnected && previous.u === u && previous.v === v;
+        const step = repeat ? (previous.step + 1) % 6 : 0;
+        const center = (fraction, origin, extent, offset, length, span) => {
+            const middle = offset + length / 2;
+            const proposed = fraction == null ? middle : origin + extent * fraction;
+            const edge = Math.min(length / 2, span / 2 + 8);
+            const min = offset + edge, max = offset + length - edge;
+            const initial = Math.min(max, Math.max(min, proposed));
+            const shift = Math.min(16, (max - min) / 10) * step;
+            const px = initial + (initial > middle ? -shift : shift);
+            return (px - origin) * 100 / extent;
+        };
+        const { layer: bounds } = box;
+        const spec = {
+            mode: 'image', imageSrc: image.src, imageFit: fits ? 'fill' : '', fitPhoto: true, outline: false,
+            size: fits ? size : w, stretch: fits ? w / size : 1, stretchY: fits ? h / size : 1,
+            x: center(u, bounds.left, bounds.width, box.left, box.width, w),
+            y: center(v, bounds.top, bounds.height, box.top, box.height, h)
+        };
+        const template = document.createElement('template');
+        template.innerHTML = app.getShiftPhotoCompareMarkHtml(spec);
+        const mark = template.content.firstElementChild;
+        if (!mark) return null;
+        const before = app.getShiftPhotoCompareSnapshot();
+        layer.append(mark);
+        // Keep the current tab and its height, so the pasted image stays
+        // under the pointer when the image tools would otherwise appear.
+        app.selectShiftPhotoCompareMark(mark, false, { followToolbar: false });
+        app.commitPhotoSelectionEdit({ states: [{ mark, wrap }] }, before);
+        context.lastImagePaste = { wrap, mark, step, u, v };
+        app.rememberShiftPhotoCompareImageStamp(image.src, 'クリップボード');
+        app.updateShiftPhotoCompareSelectionBounds();
+        overlay.focus({ preventScroll: true });
+        return mark;
+    }
+
+    function showPasteFallback(app, overlay, target) {
+        const dialog = node('dialog', null, overlay);
+        dialog.className = 'image-edit-dialog photo-paste-dialog';
+        dialog.setAttribute('aria-label', '画像を貼り付ける');
+        node('h3', '画像を貼り付ける', dialog);
+        node('p', 'Ctrl＋V（Macは⌘V）で貼り付けてください。スマホでは下の枠を長押しして「貼り付け」を選びます。', dialog);
+        const area = node('div', null, dialog);
+        area.className = 'photo-paste-area';
+        area.contentEditable = 'true';
+        area.setAttribute('role', 'textbox');
+        area.setAttribute('aria-label', '画像の貼り付け先');
+        area.setAttribute('inputmode', 'none');
+        area.spellcheck = false;
+        area.onbeforeinput = event => event.preventDefault();
+        area.ondrop = event => event.preventDefault();
+        const warning = node('p', '', dialog);
+        warning.setAttribute('role', 'alert');
+        const file = node('input', null, dialog);
+        file.type = 'file';
+        file.accept = 'image/*';
+        file.hidden = true;
+        const accept = blob => {
+            if (!imageBlob(blob)) {
+                warning.textContent = '画像をコピーしてから、もう一度貼り付けてください。';
+                area.focus();
+                return;
+            }
+            dialog.close();
+            app.pastePhotoImage({ target, blob });
+        };
+        dialog.onkeydown = event => {
+            if (event.key !== 'Escape' || event.isComposing) return;
+            event.preventDefault();
+            event.stopPropagation();
+            dialog.close();
+        };
+        dialog.onpaste = event => {
+            event.preventDefault();
+            event.stopPropagation();
+            accept(app.photoImageFromPaste(event.clipboardData));
+        };
+        file.onchange = () => accept(file.files[0]);
+        const footer = node('div', null, dialog);
+        footer.className = 'image-edit-dialog-actions';
+        button(footer, 'キャンセル', () => dialog.close());
+        button(footer, '画像ファイルを選ぶ', () => file.click());
+        dialog.onclose = () => dialog.remove();
+        dialog.showModal();
+        area.focus({ preventScroll: true });
+    }
+
+    P.pastePhotoImage = async function (options = {}) {
+        const context = this._shiftPhotoCompareContext;
+        if (!this.canPastePhotoImage(context) || context.pastingImage) return;
+        const overlay = document.getElementById('shift-photo-compare-overlay');
+        const target = options.target || pasteTarget(this, overlay, options);
+        if (!target) return this.showShiftPhotoCompareActionMessage('貼り付け先の写真を表示してください。');
+        const control = overlay.querySelector('.shift-photo-compare-clipboard');
+        const current = () => this.canPastePhotoImage(context) && overlay.contains(target.wrap);
+        context.pastingImage = true;
+        control.setAttribute('aria-busy', 'true');
+        try {
+            let blob = options.blob;
+            if (!blob) {
+                try {
+                    blob = await readClipboardImage();
+                } catch {
+                    if (current()) showPasteFallback(this, overlay, target);
+                    return;
+                }
+            }
+            if (!current()) return;
+            if (!imageBlob(blob)) return this.showShiftPhotoCompareActionMessage('クリップボードに画像がありません。画像をコピーしてください。');
+            const image = await this.optimizeShiftPhotoCompareImageBlob(blob);
+            if (!current()) return;
+            if (!image.src || !image.width || !image.height) throw Error('Invalid clipboard image');
+            context.directColor?.stop();
+            context.photoAppearance?.close();
+            this.hideShiftPhotoComparePlacementPreview();
+            this.clearShiftPhotoCompareSnapGuides();
+            this.clearShiftPhotoCompareResizeWidthMatchGuide();
+            if (target.manual) {
+                this.applyLoadedShiftPhotoCompareImageStamp(image, 'クリップボード', '貼り付けたい位置をクリックしてください。');
+                return;
+            }
+            this.clearShiftPhotoCompareImageBrushMode({ silent: true });
+            this.setShiftPhotoCompareMarkModeDirect('move');
+            const mark = placeClipboardImage(this, context, overlay, target, image);
+            if (!mark) return this.showShiftPhotoCompareActionMessage('貼り付け先の写真を表示してください。');
+            this.showShiftPhotoCompareActionMessage('画像を貼り付けました。ドラッグで移動、四隅でサイズ変更できます。');
+            return mark;
+        } catch (error) {
+            if (current()) this.showShiftPhotoCompareActionMessage('画像を貼り付けられませんでした。画像をコピーし直してください。');
+        } finally {
+            context.pastingImage = false;
+            control.removeAttribute('aria-busy');
+        }
+    };
+
     P.initializeImageEditToolbar = function () {
         const overlay = document.getElementById('shift-photo-compare-overlay');
         const actions = overlay?.querySelector('.shift-photo-compare-header-actions');
@@ -230,7 +500,7 @@
         if (!bar || actions.querySelector('.image-edit-toolbar-tabs')) return;
         overlay.classList.add('image-edit-categorized');
         const common = node('div', null, actions); common.className = 'image-edit-common-tools'; common.setAttribute('aria-label', '共通操作');
-        for (const [name, label, key] of [['move', '移動', 'V'], ['select-range', '範囲選択'], ['clear', '消しゴム', 'E'], ['undo', '元に戻す', 'Control+Z'], ['redo', 'やり直す', 'Control+Y']]) {
+        for (const [name, label, key] of [['move', '移動', 'V'], ['select-range', '範囲選択'], ['clear', '消しゴム', 'E'], ['clipboard', '画像を貼る', 'Control+V Meta+V'], ['undo', '元に戻す', 'Control+Z'], ['redo', 'やり直す', 'Control+Y']]) {
             const control = bar.querySelector('.shift-photo-compare-' + name);
             if (!control) continue;
             control.setAttribute('aria-label', label);
@@ -239,6 +509,7 @@
             node('span', label, control);
             common.append(control);
         }
+        trackPastePhoto(this, overlay);
         const tabs = node('div', null, actions); tabs.className = 'image-edit-toolbar-tabs'; tabs.setAttribute('role', 'tablist'); tabs.setAttribute('aria-label', '画像編集のカテゴリ');
         for (const [key, label, icon, title] of toolbarCategories) {
             const tab = button(tabs, null, () => this.setImageEditToolbarCategory(key));
@@ -261,7 +532,7 @@
             ['.shift-photo-compare-wallpaper-btn, .shift-photo-compare-wallpaper-clear, .shift-photo-compare-fill-color, .shift-photo-compare-fill-presets', 'text background'],
             ['.shift-photo-compare-callout-text-color, .shift-photo-compare-callout-text-presets, .shift-photo-compare-font, .shift-photo-compare-text, .shift-photo-compare-number-reset', 'text'],
             ['.shift-photo-compare-image-ocr-btn, .shift-photo-compare-animation-auto-order-btn, .shift-photo-compare-animation-play-btn, .shift-photo-compare-export, .shift-photo-compare-copy-all, .shift-photo-compare-export-one', 'output'],
-            ['.shift-photo-compare-video-insert-btn, .shift-photo-compare-clipboard, .shift-photo-compare-brush-size, .shift-photo-compare-image-cutout, .shift-photo-compare-image-ratio-reset, .shift-photo-compare-aspect-lock', 'image'],
+            ['.shift-photo-compare-video-insert-btn, .shift-photo-compare-brush-size, .shift-photo-compare-image-cutout, .shift-photo-compare-image-ratio-reset, .shift-photo-compare-aspect-lock', 'image'],
             ['.shift-photo-compare-polyline-snap-toggle, .shift-photo-compare-dashed', 'draw'],
             ['.shift-photo-compare-outline, .shift-photo-compare-inner-outline, .shift-photo-compare-symbol-preset, .shift-photo-compare-mark-color-presets', 'draw text']
         ];
