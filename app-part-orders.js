@@ -90,7 +90,7 @@
         }
     }
 
-    function orderInfo(parent, order, byReceipt) {
+    function orderInfo(parent, order, byReceipt, matchDay) {
         const { remaining, label, overdue } = MaintenanceStore.partOrderStatus(order);
         const box = element(parent, 'div', null, 'po-summary');
         element(box, 'strong', label + (overdue ? '・納期超過' : ''), overdue ? 'po-danger' : 'po-state');
@@ -119,11 +119,16 @@
             element(box, 'span', order.cancelledOn + ' 取消　' + amount(order.quantity - order.received, order.unit));
         } else if (remaining) {
             const plan = MaintenanceStore.partDeliveryPlan(order);
-            for (const { dueDate, quantity } of plan) {
+            for (const delivery of plan) {
+                const { dueDate, quantity } = delivery;
                 const day = element(box, 'span', '入荷予定 ', 'po-order-day');
                 if (dueDate) element(day, 'time', dueDate).dateTime = dueDate;
                 else day.append('未定');
                 if (plan.length > 1) day.append('　' + amount(quantity, order.unit));
+                if (plan.length > 1 && matchDay?.(delivery)) {
+                    day.classList.add('po-matched-day');
+                    day.append('　該当分');
+                }
             }
             if (!plan.length) element(box, 'strong', '分納予定を確認してください。', 'po-danger');
         }
@@ -740,9 +745,31 @@
         if (allowReassign) button(buttons, order.orderedBy ? '発注者を訂正' : '発注者を登録', () => open('changeOrderer'));
     }
 
-    P.renderSupplierOrders = function (parent, orders, { departmentId, saved, state = {}, dueScope, openSchedule } = {}) {
+    // Keep a directory search on the same purchase when opening a supplier
+    // report or its calendar. Only an unambiguous card can contribute a shelf.
+    function orderSearchText(order, company, card) {
+        return MaintenanceStore.normalizePartText([orderNumber(order), order.id, order.name, order.model,
+            order.supplier, company?.label, order.orderedBy || '未指定', order.contact, order.date,
+            card?.shelf, card?.useLocation, card?.manufacturer].join(' '));
+    }
+    function matchesOrder(order, text, terms) {
+        return terms.every(term => term === '発注者未指定' ? !order.orderedBy : text.includes(term)
+            || MaintenanceStore.partCompanyKey(order.supplier).includes(MaintenanceStore.partCompanyKey(term)));
+    }
+    P.partOrderMatcher = function (companyOf) {
+        const target = orderActionTarget(), cache = new Map();
+        return (order, terms) => {
+            if (!terms.length) return true;
+            if (!cache.has(order)) cache.set(order, orderSearchText(order, companyOf?.(order), target(order)));
+            return matchesOrder(order, cache.get(order), terms);
+        };
+    };
+
+    P.renderSupplierOrders = function (parent, orders, { departmentId, saved, state = {}, dueScope, openSchedule,
+        match = this.partOrderMatcher(), orderQuery, companyName } = {}) {
         const section = element(parent, 'section', null, 'po-vendor-orders');
-        element(section, 'h3', 'この業者の発注状況（全担当者）');
+        element(section, 'h3', (companyName || 'この業者') + 'の発注状況（全担当者）');
+        if (orderQuery) element(section, 'small', '注文の絞り込み　' + orderQuery, 'po-vendor-filter-note');
         if (!orders.length) {
             element(section, 'small', 'この業者への発注記録はありません。');
             return;
@@ -760,23 +787,24 @@
         tabs.setAttribute('aria-label', '注文の状態');
         const search = element(section, 'input', null, 'po-vendor-query');
         search.type = 'search';
-        search.placeholder = '注文番号・発注者・部品名・型番';
+        search.placeholder = orderQuery ? 'この会社の注文を絞り込む' : '注文番号・発注者・部品名・型番・棚番';
         search.setAttribute('aria-label', 'この業者の注文を検索');
         search.value = state.query || '';
-        const schedule = pending.length && openSchedule && button(section, 'この会社の入荷予定表', () => {
-            openSchedule(state.tab === 2 ? 'overdue' : state.tab === 1 && dateCheck ? dueScope : 'all');
-        }, 'secondary-btn po-open-schedule');
+        const schedule = pending.length && openSchedule && element(section, 'div', null, 'po-vendor-views');
+        if (schedule) {
+            const open = calendar => openSchedule(state.tab === 2 ? 'overdue' : state.tab === 1 && dateCheck ? dueScope : 'all', calendar);
+            button(schedule, 'この会社の入荷予定表', () => open(false), 'secondary-btn po-open-schedule');
+            button(schedule, 'カレンダー', () => open(true), 'secondary-btn po-open-calendar');
+        }
         const result = element(section, 'div', null, 'po-vendor-results');
         result.setAttribute('aria-live', 'polite');
         const byReceipt = store.getPartReceiptIndex();
         const target = saved && orderActionTarget();
-        const searchable = new Map(history.map(row => [row, MaintenanceStore.normalizePartText(
-            [orderNumber(row), row.id, row.name, row.model, row.orderedBy, row.contact, row.date].join(' '))]));
         if (!filters[state.tab]?.[1].length) state.tab = pending.length ? 1 : 0;
         const render = () => {
             state.query = search.value;
             const terms = MaintenanceStore.normalizePartText(search.value).split(/\s+/).filter(Boolean);
-            const matches = order => terms.every(term => searchable.get(order).includes(term));
+            const matches = order => match(order, terms);
             const groups = filters.map(([label, entries], i) => {
                 const rows = terms.length ? entries.filter(matches) : entries;
                 const tab = tabs.children[i];
@@ -788,7 +816,11 @@
             const rows = groups[state.tab];
             const checks = deliveryChecks(MaintenanceStore.toLocalDateString());
             const check = state.tab === 2 ? checks.overdue : state.tab === 1 ? dateCheck : null;
-            if (schedule) schedule.hidden = state.tab === 3;
+            if (schedule) {
+                schedule.hidden = state.tab === 3;
+                const hasPending = rows.some(order => MaintenanceStore.partOrderStatus(order).remaining > 0);
+                for (const action of schedule.children) action.disabled = !hasPending;
+            }
             result.replaceChildren();
             result.scrollTop = 0;
             if (!rows.length) element(result, 'small', 'この状態に該当する注文はありません。');
@@ -798,7 +830,7 @@
                 for (const row of page) {
                     const article = element(result, 'article');
                     element(article, 'b', partLabel(row));
-                    orderInfo(article, row, byReceipt);
+                    orderInfo(article, row, byReceipt, check);
                     appendOrderActions(this, article, row, { target, departmentId, saved, byReceipt,
                         deliveryDate: singleDay(MaintenanceStore.partDeliveryPlan(row), check) });
                 }
@@ -870,9 +902,7 @@
             const company = companies?.[index];
             const group = company?.key ?? buyerName(order);
             const shelf = cards[index]?.shelf || '';
-            const text = MaintenanceStore.normalizePartText([orderNumber(order), order.id, order.name, order.model,
-                order.supplier, company?.label, order.orderedBy || '未指定', order.contact, order.date, shelf,
-                cards[index]?.location, cards[index]?.manufacturer].join(' '));
+            const text = orderSearchText(order, company, cards[index]);
             return { order, group, company, remaining, flags, label, plan, text, shelf, actionable: !!cards[index],
                 cardId: cards[index]?.id, stock: cards[index]?.stock };
         }).sort((a, b) => Number(b.flags.pending) - Number(a.flags.pending)
@@ -1257,7 +1287,7 @@
     }
 
     P.openPartOrderers = function ({ onChange, bySupplier = false, schedule = false,
-        initialGroup = null, initialStatus = 'all', initialSearch = '' } = {}) {
+        initialGroup = null, initialStatus = 'all', initialSearch = '', startInCalendar = false } = {}) {
         if (document.getElementById('part-orderers')) return;
         const app = this, departmentId = store.data.currentDepartmentId;
         const dialog = element(document.body, 'dialog', null, 'part-catalog-dialog');
@@ -1430,7 +1460,7 @@
             const cards = orders.map(order => {
                 const part = lookup(order);
                 return part ? { id: part.stockCardId, stock: MaintenanceStore.partStockBalance(part), shelf: String(part.shelf ?? '').trim(),
-                    location: part.useLocation, manufacturer: part.manufacturer } : null;
+                    useLocation: part.useLocation, manufacturer: part.manufacturer } : null;
             });
             return { today: MaintenanceStore.toLocalDateString(), orders, cards, ...grouping };
         };
@@ -1572,8 +1602,7 @@
             if (!checkDepartment()) return;
             const terms = MaintenanceStore.normalizePartText(search.value).split(/\s+/).filter(Boolean);
             const scoped = entries.filter(entry => (!month.value || String(entry.order.date).slice(0, 7) === month.value)
-                && terms.every(t => t === '発注者未指定' ? !entry.order.orderedBy : entry.text.includes(t)
-                    || MaintenanceStore.partCompanyKey(entry.order.supplier).includes(MaintenanceStore.partCompanyKey(t))));
+                && matchesOrder(entry.order, entry.text, terms));
             if (schedule) renderSchedule(scoped, selectedName());
             else renderOrders(scoped, selectedName());
             download.disabled = exporting || !results.length;
@@ -1670,7 +1699,7 @@
             dialog.remove();
             if (changed && departmentId === store.data.currentDepartmentId) onChange?.();
         };
-        setMode(schedule ? 'schedule' : 'orders', true);
+        setMode(startInCalendar ? 'calendar' : schedule ? 'schedule' : 'orders', true);
         refresh();
         dialog.showModal();
         this.watchPartReportDay(dialog, refreshDay);

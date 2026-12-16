@@ -404,6 +404,39 @@ button.po-gap { cursor: pointer; }
 }
 #part-supplier-directory .supplier-directory-list > * { min-width: 0; }
 #part-supplier-directory .supplier-directory-list label { margin: .5rem 0; }
+#part-supplier-directory .po-directory-summary {
+    display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .6rem; padding-block: .35rem;
+    border-block: 1px solid #c9d9e8;
+}
+#part-supplier-directory .po-directory-summary p { flex: 1 1 10rem; margin: 0; color: #204468; font-size: .88rem; font-weight: 700; }
+#part-supplier-directory .po-directory-clear {
+    padding: .38rem .68rem; font-size: .8rem; min-width: 0; min-height: 2.25rem; border-color: #a9bfd8; color: #164d87;
+}
+#part-supplier-directory .po-directory-hint:not([hidden]), .po-vendor-filter-note {
+    display: block; margin-top: .45rem; color: #315775; font-size: .82rem; line-height: 1.5; overflow-wrap: anywhere;
+}
+#part-supplier-directory .po-vendor-views:not([hidden]) {
+    display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; margin-top: .5rem;
+}
+#part-supplier-directory .po-vendor-views button {
+    flex: 1 1 auto; width: auto; min-width: 0; min-height: 2.5rem; margin: 0; padding: .45rem .55rem;
+    text-align: center; justify-content: center; font-size: .85rem;
+}
+#part-supplier-directory .po-vendor-orders h3 { overflow-wrap: anywhere; }
+#part-supplier-directory .po-directory-summary + .po-directory-hint { margin-bottom: .55rem; }
+#part-supplier-directory .po-vendor-filter-note { margin-bottom: .4rem; }
+#part-supplier-directory .po-vendor-orders:first-child { margin-top: 0; }
+#part-supplier-directory .po-contact-parts-note {
+    display: block; border-top: 1px solid #c5d6e6; padding-top: .7rem; margin-block: .8rem .5rem;
+    color: #3e5774; font-size: .85rem; font-weight: 700;
+}
+#part-supplier-directory .po-matched-day {
+    width: fit-content; max-width: 100%; padding: .12rem .4rem; border-radius: .3rem;
+    background: #dcf6ee; color: #075b52; font-weight: 700;
+}
+#part-supplier-directory .po-vendor-views .po-open-calendar { background: #195991; border-color: #195991; color: white; }
+#part-supplier-directory .po-vendor-views .po-open-calendar:enabled:hover { background: #123f69; }
+#part-supplier-directory .po-vendor-views button:disabled { opacity: .55; cursor: default; }
 #part-supplier-directory .supplier-tools { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 #part-supplier-directory .supplier-tools button { min-width: 0; padding-inline: .32rem; }
 #part-supplier-directory .po-vendor-results { max-height: clamp(20rem, 46dvh, 33rem); }

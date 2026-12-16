@@ -1094,6 +1094,20 @@
         return orders.map(groupOf);
     };
 
+    // Match whole orders before checking deadlines. A supplier with multiple
+    // contacts must share one filtered set, even after a contact handover.
+    function filterCompanyOrders(ordersOf, match, query) {
+        const terms = MaintenanceStore.normalizePartText(query).split(/\s+/).filter(Boolean);
+        if (!terms.length) return ordersOf;
+        const filtered = new Map();
+        return row => {
+            const orders = ordersOf(row);
+            if (!orders.length) return orders;
+            if (!filtered.has(orders)) filtered.set(orders, orders.filter(order => match(order, terms)));
+            return filtered.get(orders);
+        };
+    }
+
     function supplierScopes(ordersOf, partsOf, directory, replenishment, today = MaintenanceStore.toLocalDateString()) {
         const orderStats = new Map();
         const { dueWeek } = MaintenanceStore.partDeliveryFilters(today);
@@ -1126,7 +1140,7 @@
         };
     }
 
-    P.openPartSupplierDirectory = function ({ selectedId, query = '', scope = 'all', orderState = {} } = {}) {
+    P.openPartSupplierDirectory = function ({ selectedId, query = '', scope = 'all', orderState = {}, orderQuery = '' } = {}) {
         const view = openDialog('part-supplier-directory', '業者一覧');
         if (!view) return;
         const { dialog, close } = view, departmentId = store.data.currentDepartmentId;
@@ -1174,7 +1188,7 @@
         };
         dialog.oncancel = escape;
         dialog.onkeydown = event => { if (event.key === 'Escape') escape(event); };
-        const showList = (preferredId, message = '') => {
+        const showList = (preferredId, message = '', revealContact = false) => {
             refreshDay = null;
             isDirty = () => false;
             content.replaceChildren();
@@ -1190,7 +1204,7 @@
             const report = action(content, '仕入先別注文', () => {
                 if (departmentId !== store.data.currentDepartmentId) return showList();
                 this.openPartOrderers({
-                    bySupplier: true,
+                    bySupplier: true, initialSearch: orderQuery,
                     onChange: () => {
                         if (dialog.open) showList(selected?.id, '注文の変更を反映しました。');
                     }
@@ -1200,13 +1214,20 @@
             report.title = '全仕入先の注文件数と明細を表示';
             if (contacts.length) {
                 const directory = supplierIndex(contacts);
-                const partsOf = supplierPartsIndex(directory), { ordersOf, keyOf } = companyOrderIndex(contacts);
+                const partsOf = supplierPartsIndex(directory), companies = companyOrderIndex(contacts);
+                const { keyOf } = companies;
+                const match = this.partOrderMatcher(companies.groupOf);
+                let ordersOf = filterCompanyOrders(companies.ordersOf, match, orderQuery);
                 const pendingFor = store.getOpenPartOrderIndex();
                 const list = node('div', content);
                 list.className = 'supplier-directory-list';
                 const left = node('div', list);
                 const search = node('input', node('label', left, '業者を検索'));
                 search.type = 'search'; search.placeholder = '業者名・旧社名・担当者・電話・部品名・型番・棚番';
+                const byOrder = node('input', node('label', left, '注文から業者を探す'));
+                byOrder.type = 'search'; byOrder.id = 'po-directory-order';
+                byOrder.placeholder = '注文番号・発注者・部品名・発注時の担当者';
+                byOrder.value = orderQuery;
                 const filters = node('div', left);
                 filters.className = 'supplier-filters';
                 filters.setAttribute('role', 'group');
@@ -1226,7 +1247,16 @@
                 const initialTab = () => scope === 'late' ? 2 : (scope === 'pending' || dueScope()) ? 1 : undefined;
                 if (!Object.hasOwn(scopes, scope)) scope = 'all';
                 const preferred = contacts.find(row => String(row.id) === String(preferredId));
-                if (message && preferred) {
+                // Keep an order search after a receipt. A newly saved contact,
+                // however, must remain visible even without a matching purchase.
+                if (revealContact && preferred && orderQuery.trim() && !ordersOf(preferred).length) {
+                    orderQuery = byOrder.value = '';
+                    orderState = {};
+                    ordersOf = companies.ordersOf;
+                    scopes = supplierScopes(ordersOf, partsOf, directory, replenishment, scopeDay);
+                    status.textContent += ' 保存した連絡先を表示するため注文検索を解除しました。';
+                }
+                if (message && preferred && (revealContact || !orderQuery.trim())) {
                     if (!partsOf.matches(preferred, query)) query = '';
                     if (!scopes[scope][1](preferred, query)) {
                         scope = 'all';
@@ -1234,8 +1264,21 @@
                     }
                 }
                 search.value = query;
-                const count = node('p', left);
+                const tools = node('div', left);
+                tools.className = 'po-directory-summary';
+                const count = node('p', tools);
+                count.setAttribute('role', 'status');
                 count.setAttribute('aria-live', 'polite');
+                const clear = action(tools, '条件クリア', () => {
+                    search.value = byOrder.value = '';
+                    scope = 'all';
+                    orderState = {};
+                    filter(selected?.id);
+                    search.focus({ preventScroll: true });
+                });
+                clear.classList.add('po-directory-clear');
+                const hint = node('small', left);
+                hint.className = 'po-directory-hint';
                 const select = node('select', node('label', left, '業者・担当者'));
                 actions.classList.add('supplier-tools');
                 left.append(actions);
@@ -1278,12 +1321,15 @@
                     if (exporting || !sorted.length || !current()) return;
                     // A receipt, date change or new part assignment can invalidate a filtered
                     // contact list even when none of the contact records themselves changed.
-                    if (query.trim() || !['all', 'current', 'missing'].includes(scope)) {
+                    if (query.trim() || orderQuery.trim() || !['all', 'current', 'missing'].includes(scope)) {
                         const latestDirectory = supplierIndex(contacts);
                         const linkedNow = supplierPartsIndex(latestDirectory);
-                        const check = supplierScopes(companyOrderIndex(contacts).ordersOf, linkedNow, latestDirectory,
+                        const latestOrders = companyOrderIndex(contacts);
+                        const matching = filterCompanyOrders(latestOrders.ordersOf, this.partOrderMatcher(latestOrders.groupOf), orderQuery);
+                        const check = supplierScopes(matching, linkedNow, latestDirectory,
                             scope === 'reorder' && this.getPartReplenishment(latestDirectory))[scope][1];
-                        const latest = contacts.filter(row => check(row, query) && linkedNow.matches(row, query));
+                        const latest = contacts.filter(row => (!orderQuery.trim() || matching(row).length)
+                            && check(row, query) && linkedNow.matches(row, query));
                         const visible = new Set(sorted);
                         if (latest.length !== sorted.length || latest.some(row => !visible.has(row))) {
                             showList(null, '部品または注文が変わりました。最新の検索結果を確認してから再度出力してください。');
@@ -1372,17 +1418,25 @@
                             '確認が必要な' + (needs.length - available.length) + '部品は対象外です。下の部品一覧で確認してください。');
                     }
                     this.renderSupplierOrders(linked, ordersOf(selected), {
-                        departmentId, saved, state: orderState, dueScope: dueScope(),
-                        openSchedule: initialStatus => {
+                        departmentId, saved, state: orderState, dueScope: dueScope(), match,
+                        orderQuery: orderQuery.trim(), companyName: selected.name,
+                        openSchedule: (initialStatus, startInCalendar) => {
                             if (!current()) return;
                             const key = keyOf(selected);
                             if (companyOrderIndex(contacts).keyOf(selected) !== key) {
                                 return showList(id, '仕入先が変わりました。最新の一覧で選び直してください。');
                             }
-                            this.openPartOrderers({ bySupplier: true, schedule: true, initialGroup: key,
-                                initialSearch: orderState.query, initialStatus, onChange: () => saved('入荷予定の変更を反映しました。') });
+                            this.openPartOrderers({ bySupplier: true, schedule: true, startInCalendar, initialGroup: key,
+                                initialSearch: [orderQuery.trim(), orderState.query].filter(Boolean).join(' '), initialStatus,
+                                onChange: () => saved('入荷予定の変更を反映しました。') });
                         }
                     });
+                    if (orderQuery.trim()) {
+                        const orders = linked.querySelector('.po-vendor-orders');
+                        const note = node('small', linked, 'この連絡先の登録部品（注文検索の対象外）');
+                        note.className = 'po-contact-parts-note';
+                        linked.prepend(orders, note);
+                    }
                     const partTitle = scope === 'reorder' ? 'この連絡先の要発注部品' : 'この連絡先を指定した部品';
                     node('h3', linked, partTitle + '（' + parts.length + (terms.length ? ' / ' + assigned.length : '') + '件）');
                     if (terms.length && assigned.length > parts.length) {
@@ -1422,7 +1476,7 @@
                         const panel = document.getElementById('modal-content');
                         const back = action(panel, '業者一覧に戻る', () => {
                             if (this.requestCloseModal() && store.data.currentDepartmentId === departmentId) {
-                                this.openPartSupplierDirectory({ selectedId: id, query, scope, orderState });
+                                this.openPartSupplierDirectory({ selectedId: id, query, scope, orderState, orderQuery });
                             }
                         });
                         panel.prepend(back);
@@ -1445,20 +1499,23 @@
                             + (need ? ' ／ ' + (gap.incoming ? '追加必要 ' : '要発注 ') + quantity(gap.required)
                                 + (need.warning ? '（' + need.warning + '）' : '') : '')).className = need ? 'po-reorder-need' : 'po-vendor-stock';
                     }
-                    if (scope === 'reorder' || terms.length) {
+                    if (!orderQuery.trim() && (scope === 'reorder' || terms.length)) {
                         const orders = linked.querySelector('.po-vendor-orders');
                         if (orders) linked.append(orders);
                     }
                 };
                 const filter = id => {
                     const today = MaintenanceStore.toLocalDateString();
-                    if (scopeDay !== today) {
+                    if (scopeDay !== today || orderQuery !== byOrder.value) {
+                        if (scopeDay !== today) status.textContent = '日付が変わったため、入荷予定と納期超過を更新しました。';
+                        orderQuery = byOrder.value;
+                        ordersOf = filterCompanyOrders(companies.ordersOf, match, orderQuery);
                         scopeDay = today;
                         scopes = supplierScopes(ordersOf, partsOf, directory, replenishment, today);
-                        status.textContent = '日付が変わったため、入荷予定と納期超過を更新しました。';
                     }
                     query = search.value;
-                    const matches = contacts.filter(row => partsOf.matches(row, query));
+                    const hasOrderFilter = !!orderQuery.trim();
+                    const matches = contacts.filter(row => (!hasOrderFilter || ordersOf(row).length) && partsOf.matches(row, query));
                     for (const tab of [...filters.children, ...more.children]) {
                         const [label, check] = scopes[tab.dataset.scope];
                         tab.textContent = label + ' ' + matches.filter(row => check(row, query)).length;
@@ -1472,7 +1529,14 @@
                     if (id != null && sorted.some(row => String(row.id) === String(id))) select.value = String(id);
                     select.disabled = !sorted.length;
                     download.disabled = exporting || !sorted.length;
-                    count.textContent = query.trim() || scope !== 'all' ? `検索結果 ${sorted.length}件 / 全${contacts.length}件` : `登録済みの連絡先　${contacts.length}件`;
+                    const filtered = !!query.trim() || scope !== 'all' || hasOrderFilter;
+                    count.textContent = hasOrderFilter ? new Set(sorted.map(keyOf)).size + '社 ／ 連絡先 ' + sorted.length + '件'
+                        : filtered ? '検索結果 ' + sorted.length + '件 / 全' + contacts.length + '件' : '登録済みの連絡先　' + contacts.length + '件';
+                    clear.hidden = !filtered;
+                    hint.hidden = !hasOrderFilter;
+                    hint.textContent = sorted.length ? '注文は会社単位で検索します。発注時の窓口は注文の明細で確認できます。'
+                        : '該当する連絡先がありません。上の「仕入先別注文」では一覧外の注文も検索できます。';
+                    report.title = hasOrderFilter ? '注文の検索語を引き継ぎ、一覧外を含むすべての仕入先を表示' : '全仕入先の注文件数と明細を表示';
                     select.onchange();
                 };
                 moreFilters.open = !quickScopes.has(scope);
@@ -1490,6 +1554,10 @@
                     if (key === 'review') tab.title = '別の現担当が登録されている部品の連絡先を表示';
                 }
                 search.oninput = () => filter(selected?.id);
+                byOrder.oninput = () => {
+                    orderState = { tab: initialTab(), id: selected?.id };
+                    filter(selected?.id);
+                };
                 refreshDay = () => {
                     if (list.isConnected && scopeDay !== MaintenanceStore.toLocalDateString()) filter(selected?.id);
                 };
@@ -1658,7 +1726,7 @@
                 status.textContent = '保存中…';
                 try {
                     const id = await saveDirectoryContact(departmentId, original, values, choices, transfers, newId);
-                    showList(id, '連絡先を保存しました。' + (transfers.size ? ' 部品' + transfers.size + '件の担当者を変更しました。' : ''));
+                    showList(id, '連絡先を保存しました。' + (transfers.size ? ' 部品' + transfers.size + '件の担当者を変更しました。' : ''), true);
                     if (this.currentView === 'analysis') this.renderAnalysis();
                     content.querySelector('select')?.focus();
                 } catch (error) { status.textContent = error.message || '連絡先を保存できませんでした。'; }

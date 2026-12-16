@@ -344,12 +344,14 @@
             rows, widths);
     }
 
-    function exportInventory(app, list, counting, draft, departmentId) {
+    function exportInventory(app, list, counting, draft, departmentId, matchingOrders) {
         const used = list[0].stockCondition === 'used';
+        const filtered = !counting && !used && matchingOrders.size > 0;
         const rows = counting ? [['棚番', '部品名', '型番', '管理単位', '帳簿在庫', '実棚数', '未入荷数', '使用箇所', '部署', '出力日', '在庫区分', '棚卸照合']]
             : used ? [['棚番', '部品名', '型番', '管理単位', '中古在庫', '未使用在庫', '状態', '仕入先', 'メーカー', '使用箇所', '中古最終棚卸日', '備考']]
             : [['棚番', '部品名', '型番', '管理単位', '未使用在庫', '下限数', '補充目標', '未入荷数', '入荷後見込', '追加必要数',
-                '状態', '単価', '在庫金額', '仕入先', 'メーカー', '使用箇所', '最終棚卸日', '備考', '中古在庫', '入庫予定内訳']];
+                '状態', '単価', '在庫金額', '仕入先', 'メーカー', '使用箇所', '最終棚卸日', '備考', '中古在庫',
+                ...(filtered ? ['該当分の未入荷数', '該当分の入荷予定・注文番号・発注者・仕入先'] : []), '入庫予定内訳']];
         const date = S.toLocalDateString();
         for (const row of list) {
             const { master, shelf, name, model, stock, unit, incoming } = row;
@@ -362,16 +364,30 @@
                 cells.push(row.unusedStock ?? '要確認', stateText(row), master.supplier || '', master.manufacturer || '',
                     master.useLocation || '', row.countedOn || '', master.remarks || '');
             } else {
+                const matched = matchingOrders.get(row);
                 cells.push(Number(master.minStock || 0), S.partReorderTarget(master) || '', incoming,
-                    stock == null ? '' : S.addStockQuantities(stock, incoming), row.required, stateText(row),
+                    stock == null ? '' : S.addStockQuantities(stock, incoming), row.required, stateText(matched?.summary || row),
                     row.price ?? '', stockValue(row) ?? '', master.supplier || '', master.manufacturer || '',
-                    master.useLocation || '', row.countedOn || '', master.remarks || '', row.usedStock ?? '要確認',
-                    row.arrivals.map(d => (d.dueDate || '未定') + ' ' + amount(d.quantity, unit)).join(' ／ '));
+                    master.useLocation || '', row.countedOn || '', master.remarks || '', row.usedStock ?? '要確認');
+                if (filtered) {
+                    const lines = [];
+                    if (matched) {
+                        for (const [order, plan] of matched.plans) {
+                            const info = orderIdentity(app, order);
+                            for (const d of plan) lines.push((d.dueDate || '未定') + ' ' + amount(d.quantity, order.unit) + '　' + info);
+                            if (!plan.length) lines.push('予定要確認　' + info);
+                        }
+                    }
+                    cells.push(matched ? matched.quantity ?? '要確認' : '', lines.join(' ／ '));
+                }
+                // Keep the complete delivery breakdown in the last column.
+                cells.push(row.arrivals.map(d => (d.dueDate || '未定') + ' ' + amount(d.quantity, unit)).join(' ／ '));
             }
             rows.push(cells);
         }
         return app.exportPartsSheet((used ? '中古' : '') + (counting ? '棚卸表' : '在庫一覧'), rows, counting
-            ? [16, 28, 24, 13, 14, 15, 13, 26, 22, 16, 12, 0] : used ? [16, 28, 24, 13, 14, 14, 16, 28, 24, 26, 19, 36] : [16, 28, 24, 13, 14, 13, 13, 13, 16, 15, 19, 14, 16, 28, 24, 26, 16, 36, 14, 48]);
+            ? [16, 28, 24, 13, 14, 15, 13, 26, 22, 16, 12, 0] : used ? [16, 28, 24, 13, 14, 14, 16, 28, 24, 26, 19, 36]
+                : [16, 28, 24, 13, 14, 13, 13, 13, 16, 15, 19, 14, 16, 28, 24, 26, 16, 36, 14, ...(filtered ? [20, 60] : []), 48]);
     }
 
     // A count workbook may be sorted. Identify each physical card independently of row order.
@@ -575,14 +591,20 @@
         }
     }
 
+    function orderIdentity(app, order) {
+        return [app.partOrderNumber(order), order.orderedBy ? '発注者 ' + order.orderedBy : '発注者未指定',
+            order.supplier, order.contact && '発注時の担当者 ' + order.contact].filter(Boolean).join('　');
+    }
+
+    const unassigned = term => term === '発注者未指定';
     function matchesInventory(row, terms, supplier, app, searchedOrders) {
-        if (S.matchPartSearchFields(row, terms, supplier)) return true;
+        if (!terms.some(unassigned) && S.matchPartSearchFields(row, terms, supplier)) return true;
         if (!row.pending.length) return false;
         // Require all order-specific terms on a single order for this card.
-        const rest = terms.filter(term => !S.matchPartSearchFields(row, [term], supplier));
+        const rest = terms.filter(term => unassigned(term) || !S.matchPartSearchFields(row, [term], supplier));
         const matches = row.pending.filter(order => {
-            const text = S.normalizePartText([app.partOrderNumber(order), order.id, order.orderedBy, order.supplier].join(' '));
-            return rest.every(term => text.includes(term));
+            const text = S.normalizePartText([app.partOrderNumber(order), order.id, order.orderedBy, order.supplier, order.contact].join(' '));
+            return rest.every(term => unassigned(term) ? !order.orderedBy : text.includes(term));
         });
         if (matches.length) searchedOrders.set(row, matches);
         return matches.length > 0;
@@ -614,7 +636,17 @@
                 const day = plan[0]?.dueDate;
                 if (day && (!first.has(row) || day < first.get(row))) first.set(row, day);
             }
-            matches.set(row, selected);
+            let quantity = 0, overdue = false;
+            for (const [order, plan] of selected) {
+                if (!plan.length || order.unit !== row.unit) quantity = NaN;
+                for (const day of plan) {
+                    if (!Number.isSafeInteger(day.quantity) || day.quantity <= 0) quantity = NaN;
+                    quantity += day.quantity;
+                    if (days.late(day)) overdue = true;
+                }
+            }
+            matches.set(row, { plans: selected, quantity: Number.isSafeInteger(quantity) ? quantity : null,
+                summary: { ...row, pending: [...selected.keys()], overdue } });
         };
         const next = row => (matches.has(row) ? first.get(row) : row.arrivals[0]?.dueDate) || '9999-12-31';
         const sort = (a, b) => Number(!a.pending.length) - Number(!b.pending.length)
@@ -623,7 +655,7 @@
     }
 
     function drawRows(parent, list, ui) {
-        const { app, counting, draft, inputChanged, openPart, quick, order, receive, receiveOrder,
+        const { app, counting, draft, inputChanged, openPart, quick, order, receive, openPurchase,
             matchingOrders, trace, continueCounting, reviewSuppliers, contacts } = ui;
         const used = list[0].stockCondition === 'used';
         const columns = counting ? ['棚番', '部品名・型番', used ? '中古の帳簿在庫' : '未使用の帳簿在庫', '実棚数', '差異', '最終棚卸日']
@@ -683,27 +715,35 @@
             }
             if (!used) el(current, 'small', '中古 ' + amount(row.usedStock, unit), 'pi-used-qty');
             if (!used && master.minStock > 0) el(current, 'small', '下限 ' + number.format(master.minStock));
-            const selected = matchingOrders.get(row);
-            const pending = cell(used ? amount(row.unusedStock, unit) : row.incoming ? amount(row.incoming, unit) : '—');
+            const matched = matchingOrders.get(row), selected = matched?.plans;
+            const pending = cell(used ? amount(row.unusedStock, unit) : matched ? null : row.incoming ? amount(row.incoming, unit) : '—');
             if (row.incoming) {
+                pending.classList.add('pi-scheduled');
                 const days = row.arrivals;
                 const matches = selected ? [...selected.keys()] : row.pending;
-                if (selected) el(pending, 'small', '部品全体の未入荷', 'pi-aggregate');
+                let arrivals = pending;
+                if (matched) {
+                    el(pending, 'strong', '該当分 ' + amount(matched.quantity, unit), 'pi-matched-qty');
+                    // A date can also contain other buyers' quantities. Keep the
+                    // complete breakdown separate from the selected deliveries.
+                    if (days.length) arrivals = el(pending, 'details', null, 'pi-all-arrivals');
+                    el(arrivals, days.length ? 'summary' : 'small', '部品全体の未入荷 ' + amount(row.incoming, unit), 'pi-aggregate');
+                }
                 for (const { dueDate, quantity, orders } of days) {
                     // A date total may include another buyer's order. Use the individual
                     // receipt controls when that total extends beyond the search results.
                     const allowed = !blocked && !used && orders.every(order => order.id && !order.detachedPart && order.unit === unit
                         && (!selected || selected.get(order)?.some(item => item.dueDate === dueDate)));
                     const signature = allowed && JSON.stringify(orders);
-                    const line = allowed ? button(pending, '', () => receive(row, dueDate, signature), 'pi-link pi-arrival')
-                        : el(pending, 'small', null, 'pi-arrival');
+                    const line = allowed ? button(arrivals, '', () => receive(row, dueDate, signature), 'pi-link pi-arrival')
+                        : el(arrivals, 'small', null, 'pi-arrival');
                     if (line.tagName === 'BUTTON') {
                         line.title = title(row) + '　' + (dueDate || '納期未定') + '　' + amount(quantity, unit) + ' の入荷処理';
                         line.setAttribute('aria-label', line.title);
                     }
                     if (dueDate) el(line, 'time', dueDate.replaceAll('-', '/')).dateTime = dueDate;
                     else el(line, 'span', '納期未定');
-                    if (days.length > 1) el(line, 'b', amount(quantity, unit));
+                    if (days.length > 1 || matched) el(line, 'b', amount(quantity, unit));
                 }
                 if (!days.length) el(pending, 'small', '分納予定を確認', 'pi-red');
                 const details = el(pending, 'details', null, 'pi-open-orders');
@@ -711,8 +751,7 @@
                 el(details, 'summary', (selected ? '該当注文 ' + matches.length + ' / ' : '注文内訳 ') + row.pending.length + '件');
                 for (const purchase of matches) {
                     const remaining = S.partOrderStatus(purchase).remaining;
-                    const label = [app.partOrderNumber(purchase), purchase.orderedBy || '発注者未指定',
-                        purchase.supplier, '残り ' + amount(remaining, purchase.unit)].filter(Boolean).join('　');
+                    const label = orderIdentity(app, purchase) + '　注文の残り ' + amount(remaining, purchase.unit);
                     const line = el(details, 'small', label);
                     const plan = selected?.get(purchase) || S.partDeliveryPlan(purchase);
                     for (const { dueDate, quantity } of plan) {
@@ -724,14 +763,16 @@
                     if (!blocked && !purchase.detachedPart && purchase.id && purchase.unit === unit && plan.length) {
                         const signature = JSON.stringify(purchase);
                         const day = plan.length === 1 ? plan[0].dueDate : undefined;
-                        button(line, '入荷処理', () => receiveOrder(row, purchase.id, signature, day), 'pi-link')
-                            .setAttribute('aria-label', title(row) + '　' + label + ' の入荷処理');
+                        const actions = el(line, 'span', null, 'pi-purchase-actions');
+                        for (const [key, text] of [['receive', '入荷処理'], ['reschedule', '予定日変更']]) {
+                            button(actions, text, () => openPurchase(key, row, purchase.id, signature, day), 'pi-link')
+                                .setAttribute('aria-label', title(row) + '　' + label + ' の' + text);
+                        }
                     }
                 }
             }
-            const status = cell();
-            const summary = selected ? { ...row, pending: [...selected.keys()],
-                overdue: [...selected.values()].some(plan => plan.some(day => day.dueDate && day.dueDate < S.toLocalDateString())) } : row;
+            const status = cell(null, 'pi-stock-state');
+            const summary = matched?.summary || row;
             el(status, 'span', stateText(summary), 'pi-pill ' + (summary.overdue || row.stock < 0 || blocked ? 'bad' : row.required ? 'warn' : row.incoming ? 'good' : ''));
             if (predicates.partial(summary)) el(status, 'small', '一部入荷');
             if (row.required && !blocked) {
@@ -759,12 +800,13 @@
         let session = sessionFor(stockCondition);
         const tabs = { list: '在庫一覧', count: '棚卸', log: '入出庫履歴' };
         let view = Object.hasOwn(tabs, initial) ? initial : 'list';
-        let index, contacts, movements, snapshot, selected = '', visible = [], page = 0, changed = false;
+        let index, contacts, movements, snapshot, asOf, matchingOrders, selected = '', visible = [], page = 0, changed = false;
         const assertCurrent = () => {
             if (departmentId !== store.data.currentDepartmentId) throw changedDepartment();
         };
         const reload = () => {
             assertCurrent();
+            asOf = S.toLocalDateString();
             index = store.getPartInventory(stockCondition);
             snapshot = app.partInventorySnapshot();
             contacts = this.getPartSupplierIndex();
@@ -825,7 +867,7 @@
                 throw Error('在庫・注文・登録情報が変わりました。最新の一覧を確認してから再度出力してください。');
             }
             if (view === 'log') await exportLedger(this, visible);
-            else await exportInventory(this, visible, view === 'count', draft, departmentId);
+            else await exportInventory(this, visible, view === 'count', draft, departmentId, matchingOrders);
             notify('表示条件に一致する' + visible.length + '件を出力しました。');
         }));
         const file = el(excel, 'input');
@@ -975,7 +1017,7 @@
                 this.openPartOrderDialog(latest.master, 'place', null, departmentId, '', { saved, notify });
             } catch (err) { refreshDraft(); notify(err.message, true); }
         };
-        const receiveOrder = (row, id, signature, deliveryDate) => {
+        const openPurchase = (action, row, id, signature, deliveryDate) => {
             try {
                 assertCurrent();
                 const latest = store.checkedInventoryRow(store.getPartInventory(), row);
@@ -984,7 +1026,7 @@
                     || store.activeData.partOrders.filter(o => o.id === id).length !== 1) {
                     throw Error('注文の内容または番号を確認してください。最新の一覧から選び直してください。');
                 }
-                this.openPartOrderDialog(latest.master, 'receive', order, departmentId, '', { saved, notify, deliveryDate });
+                this.openPartOrderDialog(latest.master, action, order, departmentId, '', { saved, notify, deliveryDate });
             } catch (error) { refreshDraft(); notify(error.message, true); }
         };
         const receive = (row, day, signature) => {
@@ -1071,6 +1113,11 @@
         }
         function display() {
             const ledger = view === 'log', counting = view === 'count';
+            if (asOf !== S.toLocalDateString() && departmentId === store.data.currentDepartmentId) {
+                reload();
+                syncShelves();
+                notify('日付が変わったため、入荷予定と棚卸の状態を更新しました。');
+            }
             const used = stockCondition === 'used';
             dialog.dataset.condition = stockCondition;
             for (const choice of conditionBar.children) {
@@ -1094,11 +1141,12 @@
                 : ledger ? '日付や部品名で絞り込み、在庫の増減とその理由を確認できます。'
                     : '「入出庫」で増減を記録します。棚の実数に合わせるときは「棚卸」を選びます。';
             search.placeholder = ledger ? '部品名・注文番号・発注者・受取・仕入先・窓口・メモ'
-                : used ? '部品名・型番・棚番・業者名' : '部品名・型番・棚番・業者名・注文番号・発注者';
+                : used ? '部品名・型番・棚番・業者名' : '部品名・型番・棚番・業者名・注文番号・発注者・発注者未指定';
             const terms = S.normalizePartText(search.value).split(/\s+/).filter(Boolean);
             const searchedOrders = new Map();
             const match = row => !terms.length || matchesInventory(row, terms, contacts.link(row.master).search, app, searchedOrders);
             const scope = inventoryOrderScope(searchedOrders, status.value);
+            matchingOrders = scope.matches;
             summary.replaceChildren();
             el(summary, 'b', conditions[stockCondition], 'pi-condition-tag');
             if (ledger) {
@@ -1142,6 +1190,15 @@
                 el(summary, 'strong', visible.length + '件 ／ 全' + index.rows.length + '件');
                 if (!counting && used) el(summary, 'span', '中古あり ' + visible.filter(predicates.used).length + '件 ／ 使用時の費用は0円・発注対象外');
                 if (!counting && !used) {
+                    if (matchingOrders.size) {
+                        const totals = new Map();
+                        for (const [row, match] of matchingOrders) {
+                            const prior = totals.get(row.unit) || 0n;
+                            totals.set(row.unit, match.quantity == null || totals.get(row.unit) === null ? null : prior + BigInt(match.quantity));
+                        }
+                        const quantities = [...totals].map(([unit, n]) => n == null ? unit + ' 要確認' : n.toLocaleString('ja-JP') + ' ' + unit);
+                        el(summary, 'b', '該当分の未入荷 ' + quantities.join(' ／ '), 'pi-matched-qty');
+                    }
                     const valued = visible.map(stockValue).filter(x => x != null);
                     el(summary, 'span', '在庫金額 ¥' + yen.format(valued.reduce((a, b) => a + b, 0)));
                     const missing = visible.length - valued.length;
@@ -1170,7 +1227,7 @@
             const rows = visible.slice(page * size, (page + 1) * size);
             if (ledger) drawLedger(viewport, rows, undo, correctReceipt);
             else drawRows(viewport, rows, { app, counting, draft, inputChanged: reportDraft,
-                quick, order, receive, receiveOrder, matchingOrders: scope.matches, trace, openPart, continueCounting,
+                quick, order, receive, openPurchase, matchingOrders, trace, openPart, continueCounting,
                 reviewSuppliers: status.value === 'supplierCheck', contacts });
         }
         const beforeUnload = event => {
@@ -1193,6 +1250,15 @@
         window.addEventListener('pagehide', remember);
         window.addEventListener('beforeunload', beforeUnload);
         dialog.showModal();
+        this.watchPartReportDay(dialog, () => {
+            // Never replace a stocktake input or an active receipt form on a timer.
+            if (view !== 'list' || body.inert || asOf === S.toLocalDateString()) return;
+            if (departmentId !== store.data.currentDepartmentId) return notify(changedDepartment().message, true);
+            const top = viewport.scrollTop, outer = body.scrollTop;
+            display();
+            viewport.scrollTop = top;
+            body.scrollTop = outer;
+        });
         if (window.matchMedia('(pointer:fine)').matches) search.focus({ preventScroll: true });
     };
 })();

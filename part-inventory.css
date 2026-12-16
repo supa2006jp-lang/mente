@@ -326,7 +326,17 @@
 .pi-table small.pi-supplier-issue { color: #b42318; font-weight: 700; }
 .pi-arrival time { color: #b42318; font-weight: 700; white-space: nowrap; }
 .pi-arrival b { white-space: nowrap; }
-.pi-table .pi-aggregate { font-size: .72rem; }
+.pi-table .pi-aggregate { font-size: .78rem; color: #455f7b; }
+.pi-table .pi-all-arrivals { margin-top: .18rem; }
+.pi-table .pi-all-arrivals summary { cursor: pointer; padding-block: .25rem; }
+.pi-table .pi-all-arrivals[open] { background: #f4f6f9; border-radius: .4rem; padding-inline: .38rem; }
+.pi-table .pi-stock-state { min-width: 5.5rem; }
+.pi-matched-qty {
+    display: inline-block; max-width: 100%; padding: .14rem .38rem; color: #075b52; background: #dcf6ee;
+    border: 1px solid #a5d6c8; border-radius: .35rem; font-size: .82rem; overflow-wrap: anywhere;
+    font-variant-numeric: tabular-nums;
+}
+.pi-table .pi-purchase-actions { display: flex; flex-wrap: wrap; gap: .15rem .6rem; margin-top: .2rem; }
 .pi-open-orders { font-size: .79rem; margin-top: .25rem; }
 .pi-due-match { display: block; font-variant-numeric: tabular-nums; }
 .pi-due-match time { font-weight: 700; color: #b42318; white-space: nowrap; }
@@ -334,6 +344,7 @@
 .pi-open-orders summary { cursor: pointer; color: #174f98; font-weight: 700; padding: .18rem 0; }
 .pi-open-orders small { border-top: 1px solid #d9e4ed; padding: .24rem 0; overflow-wrap: anywhere; }
 .pi-table .pi-open-orders button.pi-link { display: block; min-height: 2rem; padding: .2rem 0; font-size: .8rem; text-decoration: underline; text-underline-offset: .18rem; }
+.pi-table .pi-purchase-actions button.pi-link { min-width: 0; min-height: 2.25rem; max-width: 100%; white-space: normal; }
 .pi-table .pi-amount { width: 13%; font-size: .95rem; font-weight: 800; }
 .pi-table .pi-money { width: 14%; font-weight: 750; }
 .pi-table .pi-change { width: 15%; }
@@ -363,6 +374,10 @@
     .pi-table tr td:nth-child(2) { grid-column: span 2; }
     .pi-table tr td:nth-child(n+3):not(.pi-action)::before { content: attr(data-label); display: block; font-size: .7rem; font-weight: 600; color: var(--pi-muted); margin-bottom: .2rem; }
     .pi-table tr td.pi-action { grid-column: span 2; text-align: right; }
+    .pi-table tr td.pi-scheduled { grid-column: 1 / -1; grid-row: 3; border-top: 1px solid var(--pi-line); }
+    .pi-table tr td.pi-scheduled ~ td.pi-action { grid-column: 1 / -1; }
+    .pi-table .pi-purchase-actions { gap: .35rem 1rem; }
+    .pi-table .pi-purchase-actions button.pi-link { min-height: 2.55rem; }
     .pi-table tr td.pi-action:empty { display: none; }
     .pi-table .pi-button:not(.pi-link) { min-height: 2.45rem; min-width: 4.5rem; }
     .pi-table .pi-count-cell input { font-size: 1rem; padding-inline: .38rem; }
