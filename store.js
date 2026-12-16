@@ -3076,6 +3076,16 @@ class MaintenanceStore {
         return Number.isSafeInteger(value) && value >= 0 ? value : NaN;
     }
 
+    // The purchasing system may use one reference for several parts. Only id links receipts.
+    static partSystemOrderNumber(value) {
+        if (value == null) return '';
+        if (Number.isSafeInteger(value) && value >= 0) return String(value);
+        if (typeof value !== 'string' || /[\x00-\x1f\x7f]/.test(value.trim())) {
+            throw Error('システム発注番号は1行の文字列で入力してください。');
+        }
+        return value.trim();
+    }
+
     static normalizePartOrders(dept, strict = false) {
         if (!dept) return;
         const orders = Array.isArray(dept.partOrders) ? dept.partOrders : [];
@@ -3095,6 +3105,16 @@ class MaintenanceStore {
             order.model ??= '';
             // A past order keeps its name even if the employee has since left the roster.
             if (order.orderedBy != null && typeof order.orderedBy !== 'string') order.orderedBy = '';
+            if ('systemOrderNumber' in order) {
+                try {
+                    const number = MaintenanceStore.partSystemOrderNumber(order.systemOrderNumber);
+                    if (number) order.systemOrderNumber = number;
+                    else delete order.systemOrderNumber;
+                } catch (error) {
+                    if (strict) throw Error('部品発注「' + order.name + '」の' + error.message);
+                    delete order.systemOrderNumber;
+                }
+            }
             if (order.deliveryPlan != null) {
                 try {
                     MaintenanceStore.setDeliveryPlan(order, order.deliveryPlan);
@@ -3451,7 +3471,7 @@ class MaintenanceStore {
 
     static partOrderTargetKey(part, order) {
         return JSON.stringify([part.stockCardId, order.date, order.supplier, order.supplierContactId, order.contact,
-            order.phone, order.mobile, order.email, order.fax]);
+            order.phone, order.mobile, order.email, order.fax, order.systemOrderNumber || '']);
     }
 
     static partDeliveryKey(order) {
@@ -3819,6 +3839,8 @@ class MaintenanceStore {
             }
             const order = { id: 'po-' + this.generateId(), name, model, unit, quantity, received: 0, receiptOpening: 0, date, dueDate,
                 orderedBy, supplier, supplierContactId: request.contactId, ...contact };
+            const number = MaintenanceStore.partSystemOrderNumber(request.systemOrderNumber);
+            if (number) order.systemOrderNumber = number;
             if (request.deliveryPlan != null) MaintenanceStore.setDeliveryPlan(order, request.deliveryPlan);
             if (orders.some(entry => entry.id === order.id)) throw Error('注文番号が重複しました。もう一度登録してください。');
             orders.push(order);
@@ -3832,17 +3854,26 @@ class MaintenanceStore {
             || order.received !== request.expectedReceived || order.quantity !== request.expectedQuantity
             || !Number.isSafeInteger(order.received) || !Number.isSafeInteger(order.quantity)
             || order.received < 0 || order.received > order.quantity
-            || (action !== 'correct' && action !== 'changeOrderer' && (order.cancelledOn || order.received >= order.quantity))) {
+            || (!['correct', 'changeOrderer', 'changeSystemOrderNumber'].includes(action) && (order.cancelledOn || order.received >= order.quantity))) {
             throw Error('発注の内容が変わりました。発注リストを開き直してください。');
         }
-        if (request.expectedTarget !== undefined && request.expectedTarget !== MaintenanceStore.partOrderTargetKey(master, order)) {
-            throw Error('部品カードまたは発注先が変わりました。注文を確認し直してください。');
+        if ((request.expectedTarget !== undefined || action === 'changeSystemOrderNumber')
+            && request.expectedTarget !== MaintenanceStore.partOrderTargetKey(master, order)) {
+            throw Error('部品カード、発注先またはシステム発注番号が変わりました。注文を確認し直してください。');
         }
         if (request.expectedPlan !== undefined && request.expectedPlan !== MaintenanceStore.partDeliveryKey(order)) {
             throw Error('入荷予定日が変わりました。分納数も含め、発注リストを開き直してください。');
         }
         if (action === 'receive' && request.expectedOrderedBy !== undefined && request.expectedOrderedBy !== (order.orderedBy || '')) {
             throw Error('発注者が変わりました。入荷する注文を確認し直してください。');
+        }
+        if (action === 'changeSystemOrderNumber') {
+            if (typeof request.systemOrderNumber !== 'string') throw Error('システム発注番号を確認してください。');
+            const number = MaintenanceStore.partSystemOrderNumber(request.systemOrderNumber);
+            if (number === (order.systemOrderNumber || '')) throw Error('システム発注番号が変更されていません。');
+            if (number) order.systemOrderNumber = number;
+            else delete order.systemOrderNumber;
+            return order.id;
         }
         if (action === 'changeOrderer') {
             const from = order.orderedBy || '', history = order.ordererHistory ?? [];

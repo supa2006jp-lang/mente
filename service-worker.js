@@ -1,5 +1,5 @@
 // The app shell is safe to cache. User records stay in IndexedDB/localStorage.
-const APP_BUILD = '20261216-maintenance132';
+const APP_BUILD = '20261216-maintenance133';
 const CACHE_NAME = 'maintenance-next-static-' + APP_BUILD;
 const CACHE_PREFIX = 'maintenance-next-static-';
 const SHELL_FILES = [
@@ -17,8 +17,8 @@ const SHELL_FILES = [
     './assets/vendor/fontsource/noto-sans-jp/5.2.6/index.css',
     './all.min.css?v=6.5.1-embedded3',
     './style.css?v=20261216-maintenance126',
-    './part-orders.css?v=20261216-maintenance130',
-    './part-inventory.css?v=20261216-maintenance130',
+    './part-orders.css?v=20261216-maintenance133',
+    './part-inventory.css?v=20261216-maintenance133',
     './docs/parts-inventory.html',
     './assets/view-guide-analysis.svg',
     './assets/vendor/chart.js/4.6.1/chart.umd.min.js',
@@ -26,14 +26,14 @@ const SHELL_FILES = [
     './assets/vendor/kuromoji/0.1.2/kuromoji.js',
     './assets/vendor/kuroshiro/1.2.0/kuroshiro.min.js',
     './assets/vendor/kuroshiro-analyzer-kuromoji/1.1.0/kuroshiro-analyzer-kuromoji.min.js',
-    './store.js?v=20261215-maintenance107',
+    './store.js?v=20261216-maintenance133',
     './app.js?v=20261216-maintenance129',
     './app-storage-protection.js?v=20261214-maintenance104',
     './app-settings.js?v=20261213-maintenance89',
     './app-todos.js?v=20261206-maintenance65',
     './app-shift-notebook-settings.js',
     './app-calendar.js?v=20261216-maintenance126',
-    './app-calendar-details.js?v=20261216-maintenance126',
+    './app-calendar-details.js?v=20261216-maintenance133',
     './app-shift-notebook-editor.js?v=20261129-ledger6',
     './app-calendar-support.js?v=20261216-maintenance126',
     './app-departments.js?v=20261205-maintenance59',
@@ -52,9 +52,9 @@ const SHELL_FILES = [
     './app-recovery.js?v=20261214-maintenance104',
     './app-recovery-diagnostics.js?v=20261214-maintenance104',
     './app-csv.js?v=20261213-maintenance89',
-    './app-parts-catalog.js?v=20261216-maintenance130',
-    './app-part-orders.js?v=20261216-maintenance130',
-    './app-part-inventory.js?v=20261216-maintenance130',
+    './app-parts-catalog.js?v=20261216-maintenance133',
+    './app-part-orders.js?v=20261216-maintenance133',
+    './app-part-inventory.js?v=20261216-maintenance133',
     './app-import-input.js?v=20261205-maintenance61',
     './app-import-undo.js?v=20261213-maintenance89',
     './app-import-review.js?v=20261213-maintenance89',

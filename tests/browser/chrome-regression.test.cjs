@@ -27568,3 +27568,212 @@ test('parts desk: the matched quantity and export include other pages and reset 
     });
     assert.deepEqual(result, ['該当分の未入荷 204 個', '該当分の未入荷 204 個', '', [[52, 22, 4], [52, 20, null]]]);
 });
+
+test('part editor: colored sections, readable controls and reachable actions in the editor and order form', async t => {
+    const { page, run, seed, p } = await openPartsInventoryFixture(t);
+    await seed({ partsMaster: [p], partOrders: [], partStockMovements: [], shiftNotebookGroupPresets: [] });
+    for (const [width, height] of [[960, 540], [320, 610]]) {
+        await page.send('Emulation.setDeviceMetricsOverride', { width, height, mobile: width === 320, deviceScaleFactor: 1 });
+        const state = await run(() => {
+            const q = css => document.querySelector(css);
+            const light = color => color.match(/\d+/g).slice(0, 3).reduce((n, c, i) => {
+                const f = Number(c) / 255;
+                return n + [.2126, .7152, .0722][i] * (f <= .04045 ? f / 12.92 : ((f + .055) / 1.055) ** 2.4);
+            }, .05);
+            const contrast = selector => {
+                const css = getComputedStyle(q(selector)), a = light(css.color), b = light(css.backgroundColor);
+                return Math.max(a, b) / Math.min(a, b) >= 4.5;
+            };
+            const colors = nodes => new Set(nodes.map(n => getComputedStyle(n).backgroundColor)).size;
+            const fits = n => n.scrollWidth <= n.clientWidth + 1;
+            app.openPartMasterModal();
+            const create = colors([...document.querySelectorAll('.pm-block > h4')]);
+            app.closeModal();
+            const part = store.activeData.partsMaster[0];
+            app.openPartMasterModal(part.name, part.model);
+            const editor = [colors([...document.querySelectorAll('.pm-block')]), fits(q('#modal-content')),
+                ['#pm-place-order', '#pm-stock-entry', '#modal-save-btn', '.pm-block h4', '.pm-on-hand h4', '.pm-order-levels h4'].every(contrast)];
+            q('#pm-place-order').click();
+            const dialog = q('#part-order-dialog'), form = dialog.querySelector('form'), e = form.elements;
+            const order = [colors(['.po-order-info', '.po-place-fields', '.po-order-dates'].map(css => dialog.querySelector(css))),
+                fits(dialog), e.quantity === document.activeElement, e.orderedBy.disabled, !e.systemOrderNumber.disabled,
+                contrast('#po-title'), contrast('#part-order-dialog .primary-btn')];
+            dialog.querySelector('.po-plan-controls button').click();
+            dialog.scrollTop = dialog.scrollHeight;
+            const submit = dialog.querySelector('[type=submit]').getBoundingClientRect();
+            const split = [fits(dialog), submit.top > 0 && submit.bottom <= innerHeight, !!e.deliveryDay];
+            dialog.close(); dialog.remove(); app.closeModal();
+            return { create, editor, order, split };
+        });
+        assert.deepEqual(state, { create: 3, editor: [3, true, true], order: [3, true, true, true, true, true, true],
+            split: [true, true, true] }, 'layout at width ' + width);
+    }
+});
+
+test('system order number: separate literal reference survives split delivery, reload, Excel and both backup formats', async t => {
+    const { page, run, seed, p, downloadDir } = await openPartsInventoryFixture(t);
+    const number = '000007-A/<B>&9';
+    await seed({ partsMaster: [p], partOrders: [], partStockMovements: [], history: [],
+        shiftNotebookGroupPresets: [{ members: ['注文担当'] }] });
+    const id = await run(async number => {
+        app.openPartOrderDialog(store.activeData.partsMaster[0], 'place', null, store.data.currentDepartmentId);
+        const form = document.querySelector('#part-order-dialog form'), e = form.elements;
+        if (e.systemOrderNumber.type !== 'text' || e.systemOrderNumber.required || e.systemOrderNumber.value
+            || e.systemOrderNumber.placeholder !== '例：0123' || e.systemOrderNumber.inputMode !== 'numeric') return null;
+        e.quantity.value = '4'; e.orderedBy.value = '注文担当'; e.systemOrderNumber.value = '  ' + number + '  ';
+        e.date.value = '2020-01-01'; e.date.oninput(); e.dueDate.value = '2020-01-04';
+        form.querySelector('.po-plan-controls button').click();
+        e.deliveryDay.value = '2020-01-07';
+        const quantities = form.querySelectorAll('[name=deliveryQuantity]');
+        quantities[0].value = '1'; quantities[1].value = '3';
+        await form.onsubmit(new Event('submit', { cancelable: true }));
+        return store.activeData.partOrders[0]?.id;
+    }, number);
+    assert.match(id, /^po-/);
+    await reloadApp(page, 'reload order with separate company number');
+    const saved = await run(async () => {
+        app.openLowStockParts();
+        const query = document.getElementById('po-query');
+        query.value = '０００００７－ａ 注文担当'; query.oninput();
+        const badge = document.querySelector('#modal-content .po-system-number');
+        const order = store.activeData.partOrders[0];
+        await document.getElementById('modal-save-btn').onclick();
+        return [badge?.textContent, badge?.childElementCount, order.id, order.systemOrderNumber, order.orderedBy,
+            order.deliveryPlan.map(d => d.quantity), store.activeData.partsMaster[0].stock];
+    });
+    assert.deepEqual(saved, ['システム発注番号 ' + number, 0, id, number, '注文担当', [1, 3], p.stock]);
+    const { rows: [header, line] } = await readInventoryExport(run, downloadDir, '発注リスト');
+    assert.equal(line[header.indexOf('注文番号')], '#' + id.slice(3));
+    assert.equal(line[header.indexOf('システム発注番号')], number);
+    const restored = await run(async () => {
+        app.closeModal();
+        const order = store.activeData.partOrders[0], original = store.activeData.partsMaster[0];
+        app.openPartOrderDialog(original, 'receive', order, store.data.currentDepartmentId, '', { deliveryDate: '2020-01-07' });
+        const form = document.querySelector('#part-order-dialog form');
+        const shown = form.closest('dialog').querySelector('.po-system-number')?.textContent;
+        form.elements.quantity.value = '2';
+        await form.onsubmit(new Event('submit', { cancelable: true }));
+        const backup = JSON.parse(store.exportAsJSON()).mainData.deptData[store.data.currentDepartmentId];
+        const json = store.exportCurrentDeptAsJSON();
+        await store.runAtomicSaveBatch(() => { store.activeData.partOrders = []; store.activeData.partStockMovements = []; });
+        const imported = await store.importToCurrentDeptFromJSON(json);
+        const d = store.activeData, o = d.partOrders[0];
+        return [shown, backup.partOrders[0].systemOrderNumber, imported.success, o.systemOrderNumber, o.id, o.received,
+            d.partStockMovements[0]?.sourceId, d.partsMaster[0].stock];
+    });
+    assert.deepEqual(restored, ['システム発注番号 ' + number, number, true, number, id, 2, id, p.stock + 2]);
+});
+
+test('system order number: amend and clear a legacy reference without changing a completed order or its receipt', async t => {
+    const { run, seed, p, o } = await openPartsInventoryFixture(t);
+    const done = { ...o, received: o.quantity, orderedBy: '登録時の発注者' };
+    await seed({ partsMaster: [p], partOrders: [done], partStockMovements: [], history: [] });
+    const result = await run(async () => {
+        const q = selector => document.querySelector(selector);
+        app.openLowStockParts();
+        const read = () => store.activeData.partOrders[0];
+        const open = () => {
+            const history = q('.po-history');
+            history.open = true; history.ontoggle();
+            [...history.querySelectorAll('button')].find(b => b.textContent.startsWith('システム発注番号')).click();
+            return q('#part-order-dialog form');
+        };
+        const save = (form, number) => {
+            form.elements.systemOrderNumber.value = number;
+            return form.onsubmit(new Event('submit', { cancelable: true }));
+        };
+        const form = open(), before = [form.elements.systemOrderNumber.value, form.elements.systemOrderNumber.placeholder];
+        await save(form, '0123');
+        const added = read().systemOrderNumber;
+        const edit = open(), loaded = edit.elements.systemOrderNumber.value;
+        await save(edit, '0086');
+        const changed = read().systemOrderNumber;
+        const stale = open();
+        await store.runAtomicSaveBatch(() => { read().systemOrderNumber = '別の記録'; });
+        await save(stale, '上書き禁止');
+        const rejected = [read().systemOrderNumber, stale.closest('dialog')?.open, stale.querySelector('[role=alert]').textContent];
+        stale.closest('dialog').close(); stale.closest('dialog').remove();
+        app.openLowStockParts();
+        await save(open(), '   ');
+        return { before, added, loaded, changed, rejected, cleared: read(), stock: store.activeData.partsMaster[0].stock,
+            movements: store.activeData.partStockMovements.length };
+    });
+    assert.deepEqual([result.before, result.added, result.loaded, result.changed], [['', '例：0123'], '0123', '0123', '0086']);
+    assert.deepEqual(result.rejected.slice(0, 2), ['別の記録', true]);
+    assert.match(result.rejected[2], /変わり/);
+    assert.deepEqual([result.cleared, result.stock, result.movements], [done, p.stock, 0]);
+});
+
+test('system order number: reports, directory, calendar and stock search keep combined terms on the same purchase', async t => {
+    const { run, seed, p, o } = await openPartsInventoryFixture(t);
+    const number = '0028';
+    await seed({ partsMaster: [{ ...p, supplierContactId: 'v' }], partStockMovements: [],
+        partSuppliers: [{ id: 'v', name: p.supplier, contact: '営業課' }],
+        partOrders: [{ ...o, supplierContactId: 'v', systemOrderNumber: number, orderedBy: '甲' },
+            { ...o, supplierContactId: 'v', id: 'po-0002', systemOrderNumber: '1093', orderedBy: '乙' }] });
+    const result = await run(async () => {
+        const d = store.activeData, q = css => document.querySelector(css);
+        const exports = [];
+        app.exportPartsSheet = async (name, rows, widths) => {
+            const col = rows[0].indexOf('システム発注番号');
+            exports.push([name, rows.length, rows[1][col], widths.length === rows[0].length && rows[1].length === widths.length]);
+        };
+        const search = (css, text) => { const input = q(css); input.value = text; input.oninput(); };
+        const query = '００２８ 甲';
+        app.openPartInventory('list');
+        const list = '#part-inventory [name=query]';
+        search(list, '0028 乙');
+        const mixed = !!q('#part-inventory .pi-open-orders');
+        search(list, query);
+        const inventory = q('#part-inventory .pi-open-orders')?.textContent;
+        q('#part-inventory').close(); q('#part-inventory')?.remove();
+        app.openPartSupplierDirectory({ selectedId: 'v' });
+        search('#po-directory-order', query);
+        const directory = q('#part-supplier-directory .po-vendor-results')?.textContent;
+        q('#part-supplier-directory').close(); q('#part-supplier-directory')?.remove();
+        for (const bySupplier of [false, true]) {
+            app.openPartOrderers({ bySupplier });
+            search('#po-buyer-search', query);
+            await q('#part-orderers .po-buyer-bar .primary-btn').onclick();
+            if (bySupplier) {
+                q('#po-show-schedule').click();
+                await q('#part-orderers .po-buyer-bar .primary-btn').onclick();
+            }
+            q('#part-orderers').close(); q('#part-orderers')?.remove();
+        }
+        const order = d.partOrders[0];
+        const entry = app.calendarAgendaEntries(order.dueDate, [], [{ order, remaining: 4 }], [], '')[0];
+        return { mixed, inventory, directory, exports, calendar: entry.info, key: entry.key };
+    });
+    assert.equal(result.mixed, false);
+    for (const text of [result.inventory, result.directory, result.calendar]) {
+        assert.ok(text?.includes(number), text);
+        assert.ok(!text.includes('1093'), text);
+    }
+    assert.ok(result.key.includes(number.toLowerCase()));
+    assert.deepEqual(result.exports, ['社員別注文', '仕入先別注文', '入荷予定表'].map(name => [name, 2, number, true]));
+});
+
+test('system order number: one common reference applies to checked parts only and stays out of supplier drafts', async t => {
+    const { run, data } = await orderBatchFixture(t);
+    const result = await run(async () => {
+        app.openPartSupplierDirectory({ selectedId: 'c1', scope: 'reorder' });
+        document.querySelector('#part-supplier-directory .po-batch-open').click();
+        const b = document.getElementById('part-order-batch'), form = b.querySelector('form');
+        const example = form.elements.systemOrderNumber.placeholder;
+        form.elements.systemOrderNumber.value = ' 0009 ';
+        b.querySelector('.po-batch-tools button').click();
+        form.querySelector('[type=submit]').click();
+        const preview = b.querySelector('section');
+        const badge = preview.querySelector('.po-system-number')?.textContent;
+        const draft = preview.querySelector('textarea').value;
+        await preview.querySelector('.primary-btn').onclick();
+        const orders = store.activeData.partOrders;
+        return { badge, draft, example, numbers: orders.map(o => o.systemOrderNumber || ''), count: new Set(orders.map(o => o.id)).size };
+    });
+    assert.equal(result.example, '例：0123');
+    assert.equal(result.badge, 'システム発注番号 0009');
+    assert.doesNotMatch(result.draft, /0009/);
+    assert.deepEqual(result.numbers, [...data.partOrders.map(() => ''), '0009', '0009']);
+    assert.equal(result.count, result.numbers.length);
+});

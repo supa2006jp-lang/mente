@@ -39,7 +39,8 @@
         deliveries.forEach(({ order, remaining, overdue }, i) => {
             const part = [order.name || '部品名未設定', order.model && `[${order.model}]`].filter(Boolean).join(' ');
             const number = order.id ? '#' + String(order.id).replace(/^po-/, '') : '';
-            const info = [order.supplier, order.orderedBy, number].filter(Boolean).join(' ／ ');
+            const info = [order.supplier, order.orderedBy, number,
+                order.systemOrderNumber && 'システム発注番号 ' + order.systemOrderNumber].filter(Boolean).join(' ／ ');
             add('delivery', i, '入荷', `${part}　${remaining}${order.unit || '個'}`, info,
                 [order.id, order.orderNumber, '入荷予定 未入荷', overdue && '納期超過'].filter(Boolean).join(' '), overdue);
         });

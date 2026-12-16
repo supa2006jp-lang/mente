@@ -695,6 +695,8 @@
         if (hasMobile) { headers.push('携帯電話'); widths.push(22); }
         if (hasFax) { headers.push('FAX'); widths.push(22); }
         if (hasOrderer) { headers.push('発注者'); widths.push(20); }
+        const numbered = groups.some(g => g.rows.some(r => r.orders?.some(order => order.systemOrderNumber)));
+        if (numbered) { headers.push('システム発注番号'); widths.push(26); }
         const rows = [headers], counted = new Set();
         for (const { supplier, rows: items } of groups) {
             for (const item of items) {
@@ -722,6 +724,7 @@
                     if (hasMobile) cells.push(item.mobile);
                     if (hasFax) cells.push(item.fax);
                     if (hasOrderer) cells.push(order?.orderedBy || '');
+                    if (numbered) cells.push(order?.systemOrderNumber || '');
                     rows.push(cells);
                 }
             }
@@ -1226,7 +1229,7 @@
                 search.type = 'search'; search.placeholder = '業者名・旧社名・担当者・電話・部品名・型番・棚番';
                 const byOrder = node('input', node('label', left, '注文から業者を探す'));
                 byOrder.type = 'search'; byOrder.id = 'po-directory-order';
-                byOrder.placeholder = '注文番号・発注者・部品名・発注時の担当者';
+                byOrder.placeholder = '注文番号・システム発注番号・発注者・部品名・発注時の担当者';
                 byOrder.value = orderQuery;
                 const filters = node('div', left);
                 filters.className = 'supplier-filters';

@@ -31,6 +31,53 @@ function ledger(data = {}) {
     return store;
 }
 
+test('part orders: a company number is optional text, never the identity used by a receipt', async () => {
+    const s = ledger();
+    const place = { ...base, action: 'place', departmentId: 'a', quantity: 5, date: today, supplier: '', contactId: '' };
+    const original = s.snapshot();
+    for (const value of [['123'], {}, false, 'A\nB', 'A\u0000B']) {
+        await assert.rejects(s.savePartOrder({ ...place, systemOrderNumber: value }), /システム発注番号/);
+        assert.equal(s.snapshot(), original);
+    }
+    const orderId = await s.savePartOrder({ ...place, systemOrderNumber: ' 001-AB/4 ' });
+    const entry = () => s.activeData.partOrders[0];
+    assert.equal(entry().systemOrderNumber, '001-AB/4');
+    const expectedTarget = Store.partOrderTargetKey(base, entry());
+    const edit = { ...place, action: 'changeSystemOrderNumber', orderId, expectedReceived: 0, expectedQuantity: 5,
+        expectedTarget, systemOrderNumber: '00000012345678912345' };
+    await assert.rejects(s.savePartOrder({ ...edit, departmentId: 'b' }), /部署/);
+    await assert.rejects(s.savePartOrder({ ...edit, expectedTarget: undefined }), /発注番号/);
+    await assert.rejects(s.savePartOrder({ ...edit, systemOrderNumber: ' 001-AB/4' }), /変更/);
+    assert.equal(await s.savePartOrder(edit), orderId);
+    const changed = s.snapshot();
+    await assert.rejects(s.savePartOrder({ ...edit, action: 'receive', quantity: 1 }), /発注番号/);
+    await assert.rejects(s.savePartOrder({ ...edit, systemOrderNumber: '' }), /発注番号/);
+    assert.equal(s.snapshot(), changed);
+    const next = { ...edit, expectedTarget: Store.partOrderTargetKey(base, entry()) };
+    await s.savePartOrder({ ...next, action: 'reschedule', expectedDueDate: '', dueDate: today });
+    await s.savePartOrder({ ...next, action: 'receive', quantity: 1, systemOrderNumber: 'ignored' });
+    assert.equal(s.activeData.partStockMovements[0].sourceId, orderId);
+    assert.equal(entry().systemOrderNumber, edit.systemOrderNumber);
+    await s.savePartOrder({ ...next, action: 'cancel', expectedReceived: 1 });
+    await s.savePartOrder({ ...next, expectedReceived: 1, systemOrderNumber: '' });
+    assert.equal('systemOrderNumber' in entry(), false);
+    assert.equal(entry().cancelledOn, today);
+    assert.equal(s.activeData.partsMaster[0].stock, 11);
+    assert.equal(s.activeData.partStockMovements.length, 1);
+    await s.savePartOrder({ ...place, systemOrderNumber: '  ' });
+    assert.equal('systemOrderNumber' in s.activeData.partOrders[1], false);
+});
+
+test('part orders: restore old orders and shared purchasing references without losing zeros or merging order IDs', () => {
+    const dept = { partOrders: [{ ...order }, { ...order, id: 'po-2', systemOrderNumber: ' 000009 ' },
+        { ...order, id: 'po-3', systemOrderNumber: '000009' }, { ...order, id: 'po-4', systemOrderNumber: 0 }] };
+    Store.normalizePartOrders(dept, true);
+    assert.deepEqual(dept.partOrders.map(o => o.systemOrderNumber), [undefined, '000009', '000009', '0']);
+    assert.equal('systemOrderNumber' in dept.partOrders[0], false);
+    assert.throws(() => Store.normalizePartOrders({ partOrders: [{ ...order, systemOrderNumber: {} }] }, true), /システム発注番号/);
+    assert.throws(() => Store.normalizePartOrders({ partOrders: [{ ...order }, { ...order, systemOrderNumber: '001' }] }, true), /注文番号/);
+});
+
 test('part orders: the optional orderer is a current core employee of the ordering department', async () => {
     const s = ledger({
         shiftNotebookGroupPresets: [{ members: [' 佐藤 ', '山田', '鈴木', '退職', '非表示'] }, { members: ['佐藤', '田中'] }],

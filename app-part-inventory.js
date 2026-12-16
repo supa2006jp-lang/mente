@@ -152,7 +152,7 @@
         const orderBox = el(form, 'div', null, 'pi-note');
         const choices = orders.map((o, i) => [String(i), ['予定日 ' + (o.deliveryDate || '未定'),
             '未入荷 ' + amount(o.deliveryRemaining, o.unit), '発注者 ' + (o.orderedBy || '未指定'),
-            this.partOrderNumber(o), o.supplier, o.date + '発注'].filter(Boolean).join('　')]);
+            this.partOrderReference(o), o.supplier, o.date + '発注'].filter(Boolean).join('　')]);
         const destination = select(orderBox, '入荷待ちの注文', 'order', [['', '該当する注文を選択'], ...choices, ['manual', '発注とは別の入庫']]);
         el(orderBox, 'small', '注文を選ぶと、届いた分だけ未入荷数も減ります。');
         const selected = () => row.stockCondition === 'unused' && direction === 'in' && orders[destination.value];
@@ -332,6 +332,8 @@
             rows[0].push('窓口（発注時）', '入荷時の予定日', '入荷メモ');
             widths.push(24, 19, 38);
         }
+        const numbered = list.some(line => line.order?.systemOrderNumber);
+        if (numbered) { rows[0].push('システム発注番号'); widths.push(26); }
         for (const { move: m, type, day, notes, unit, worker, delta, effective, orderNo, order, receipt } of list) {
             rows.push([day, type, m.partName, m.partModel || '', unit, type === '入庫' ? effective : '',
                 type === '出庫' && effective != null ? Math.abs(effective) : '', delta ?? '', m.before ?? '', m.after ?? '', worker, notes,
@@ -339,6 +341,7 @@
             if (purchases) rows[rows.length - 1].push(order?.orderedBy || '', order?.supplier || '');
             if (slipDetails) rows[rows.length - 1].push(order?.contact || '',
                 receipt?.scheduledDueDate == null ? '' : receipt.scheduledDueDate || '未定', receipt?.memo || '');
+            if (numbered) rows.at(-1).push(order?.systemOrderNumber || '');
         }
         return app.exportPartsSheet(list[0].move.stockCondition === 'used' ? '中古入出庫履歴' : '入出庫履歴',
             rows, widths);
@@ -561,6 +564,7 @@
             if (orderNo) {
                 el(name, 'small', '注文 ' + orderNo);
                 if (order) {
+                    if (order.systemOrderNumber) el(name, 'small', 'システム発注番号 ' + order.systemOrderNumber);
                     el(name, 'small', '発注者 ' + (order.orderedBy || '未指定'));
                     const vendor = [order.supplier, order.contact].filter(Boolean).join(' ／ ');
                     if (vendor) el(name, 'small', '発注時 ' + vendor);
@@ -592,7 +596,7 @@
     }
 
     function orderIdentity(app, order) {
-        return [app.partOrderNumber(order), order.orderedBy ? '発注者 ' + order.orderedBy : '発注者未指定',
+        return [app.partOrderReference(order), order.orderedBy ? '発注者 ' + order.orderedBy : '発注者未指定',
             order.supplier, order.contact && '発注時の担当者 ' + order.contact].filter(Boolean).join('　');
     }
 
@@ -603,7 +607,7 @@
         // Require all order-specific terms on a single order for this card.
         const rest = terms.filter(term => unassigned(term) || !S.matchPartSearchFields(row, [term], supplier));
         const matches = row.pending.filter(order => {
-            const text = S.normalizePartText([app.partOrderNumber(order), order.id, order.orderedBy, order.supplier, order.contact].join(' '));
+            const text = S.normalizePartText([app.partOrderNumber(order), order.id, order.systemOrderNumber, order.orderedBy, order.supplier, order.contact].join(' '));
             return rest.every(term => unassigned(term) ? !order.orderedBy : text.includes(term));
         });
         if (matches.length) searchedOrders.set(row, matches);
@@ -1140,8 +1144,8 @@
                     + (session ? '「一時保存」で閉じ、同じタブで再開できます。' : '')
                 : ledger ? '日付や部品名で絞り込み、在庫の増減とその理由を確認できます。'
                     : '「入出庫」で増減を記録します。棚の実数に合わせるときは「棚卸」を選びます。';
-            search.placeholder = ledger ? '部品名・注文番号・発注者・受取・仕入先・窓口・メモ'
-                : used ? '部品名・型番・棚番・業者名' : '部品名・型番・棚番・業者名・注文番号・発注者・発注者未指定';
+            search.placeholder = ledger ? '部品名・注文番号・システム発注番号・発注者・受取・仕入先・窓口・メモ'
+                : used ? '部品名・型番・棚番・業者名' : '部品名・型番・棚番・業者名・注文番号・システム発注番号・発注者・発注者未指定';
             const terms = S.normalizePartText(search.value).split(/\s+/).filter(Boolean);
             const searchedOrders = new Map();
             const match = row => !terms.length || matchesInventory(row, terms, contacts.link(row.master).search, app, searchedOrders);
@@ -1164,7 +1168,7 @@
                     } else if (type.value && (type.value === 'adjustment' ? ['入庫', '出庫', '棚卸', '移動'].includes(kind) : kind !== type.value)) return false;
                     if (!terms.length) return true;
                     const text = S.normalizePartText([move.partName, move.partModel, row?.shelf, worker, move.sourceId, notes,
-                        orderNo, order?.orderedBy, order?.supplier, order?.contact].join(' '));
+                        orderNo, order?.systemOrderNumber, order?.orderedBy, order?.supplier, order?.contact].join(' '));
                     return terms.every(term => text.includes(term)
                         || (order?.supplier && S.partCompanyKey(order.supplier).includes(S.partCompanyKey(term))));
                 });

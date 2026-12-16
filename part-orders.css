@@ -1,3 +1,107 @@
+/* Company purchasing references are distinct from the internal #number. */
+.po-system-number {
+    justify-self: start; min-width: 0; max-width: 100%; overflow-wrap: anywhere;
+    color: #163e77; background: #deedff; border: 1px solid #93b6da;
+    padding: .16rem .42rem; border-radius: .35rem; font-weight: 700;
+}
+.po-system-field { grid-column: 1 / -1; min-width: 0; }
+.po-system-field small { display: block; margin-top: .3rem; line-height: 1.5; color: #344e64; font-size: .8rem; }
+#part-order-batch .po-system-field { margin-block: .6rem; }
+#part-order-batch .po-system-field label { margin: 0; color: #133f63; }
+#part-order-batch .po-system-field input { width: 100%; border-color: #647d97; }
+
+/* Placing an order: supplier, quantities and dates share the editor's palette. */
+#part-order-dialog:is([data-action="place"], [data-action="changeSystemOrderNumber"]) {
+    --po-gutter: clamp(.55rem, 2vw, .95rem);
+    box-sizing: border-box; width: min(37rem, calc(100% - 1rem)); max-height: min(95dvh, calc(100dvh - 1rem));
+    padding: 0; border: 1px solid #839bb4; border-radius: .9rem; background: #dde7f1;
+    color: #112940; box-shadow: 0 16px 54px #102f5240;
+}
+#part-order-dialog[data-action] > .po-order-info,
+#part-order-dialog[data-action] .po-order-dates,
+#part-order-dialog[data-action] .po-place-fields:has(.po-system-field) {
+    margin: .65rem var(--po-gutter);
+    padding: .7rem .85rem; border-radius: .65rem; border: 1px solid #6594cb;
+}
+#part-order-dialog:has(.po-order-info) > h2 {
+    background: #183c61; color: #fff; margin: 0; border-bottom: 3px solid #2c9a99;
+    padding: .82rem 1.1rem; font-size: 1.13rem; line-height: 1.4;
+}
+#part-order-dialog .po-order-info { background: #e2efff; color: #193d63; }
+#part-order-dialog .po-order-info h3 { margin: 0; line-height: 1.45; font-size: 1.07rem; color: #0c305c; }
+#part-order-dialog .po-order-info p { margin: .3rem 0; font-size: .93rem; line-height: 1.5; }
+#part-order-dialog .po-order-info > small {
+    display: block; margin-top: .45rem; padding-top: .45rem; border-top: 1px solid #98b8dc;
+    line-height: 1.5; font-size: .8rem; color: #304f6e;
+}
+#part-order-dialog[data-action] .po-place-fields:has(.po-system-field) {
+    background: #dcf6ee; border-color: #43998e; color: #064e45; gap: .65rem .8rem;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 12.75rem), 1fr));
+}
+#part-order-dialog .po-place-fields:has(.po-system-field) #po-orderer-hint {
+    font-size: .8rem; color: #314e57; margin-top: -.3rem;
+}
+#part-order-dialog[data-action] .po-order-dates {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14.25rem), 1fr));
+    gap: .65rem .8rem; background: #fff1d3; border-color: #c38a34; color: #693900;
+}
+#part-order-dialog .po-order-dates > *, #part-order-dialog .po-order-dates .po-plan-row { min-width: 0; }
+#part-order-dialog .po-order-dates .po-plan.is-split {
+    grid-column: 1 / -1; border: 0; border-radius: 0; border-top: 1px solid #cba76b;
+    background: transparent; padding: .65rem 0 0;
+}
+#part-order-dialog .po-order-dates .po-plan-row + .po-plan-row { border-color: #cba76b; }
+@media (min-width: 38rem) {
+    #part-order-dialog[data-action] .po-order-dates:not(:has(.is-split)) {
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1.95fr);
+    }
+    #part-order-dialog .po-order-dates .po-plan:not(.is-split) {
+        display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: .7rem;
+    }
+    #part-order-dialog .po-plan:not(.is-split) .po-plan-controls { margin: 0; }
+    #part-order-dialog .po-order-dates .po-plan-controls button { min-height: 2.75rem; }
+}
+#part-order-dialog .po-order-dates .po-plan button { border-color: #ac762a; color: #763c05; background: #fffaf1; }
+#part-order-dialog .po-order-dates .po-plan button:hover { background: #ffe2aa; }
+#part-order-dialog :is(.po-place-fields:has(.po-system-field), .po-order-dates) label {
+    margin: 0; font-size: .91rem; line-height: 1.4; font-weight: 750;
+}
+#part-order-dialog :is(.po-place-fields:has(.po-system-field), .po-order-dates) :is(input, select) {
+    border: 1px solid #617b92; background: #fff; color: #10243d;
+    margin-top: .28rem; border-radius: .48rem; font-size: 1rem; font-weight: 500;
+}
+#part-order-dialog .po-system-field input::placeholder { color: #556679; opacity: 1; }
+#part-order-dialog .po-place-fields:has(.po-system-field) select:disabled {
+    opacity: 1; background: #e7eef1; color: #40566d;
+}
+#part-order-dialog:has(.po-order-info) :is(button, input, select):focus-visible {
+    outline: 3px solid #175ace; outline-offset: 2px;
+}
+#part-order-dialog:has(.po-order-info) input:user-invalid {
+    border-color: #b42318; box-shadow: 0 0 0 1px #b42318;
+}
+#part-order-dialog:has(.po-order-info) :is(.part-review-notice, form > [role="alert"]) {
+    margin: .65rem var(--po-gutter); color: #873407; background: #fff1e4;
+    padding: .65rem .8rem; border: 1px solid #ca723d; border-radius: .65rem;
+}
+#part-order-dialog:has(.po-order-info) .part-supplier-actions {
+    margin: .65rem 0 0; border-top: 1px solid #92a9bf; padding: .6rem var(--po-gutter);
+    background: #edf3f9;
+}
+#part-order-dialog:has(.po-order-info) .part-supplier-actions .secondary-btn {
+    background: white; border-color: #69849f; color: #234568;
+}
+#part-order-dialog:has(.po-order-info) .part-supplier-actions .secondary-btn:hover { background: #dcecff; }
+#part-order-dialog:has(.po-order-info) .primary-btn { color: #fff; background: #1556bb; }
+#part-order-dialog:has(.po-order-info) .primary-btn:hover { background: #0e4294; }
+@media (max-width: 480px), (max-height: 620px) {
+    #part-order-dialog:has(.po-order-info) > h2 { padding: .6rem .85rem; }
+    #part-order-dialog[data-action] :is(.po-order-info, .po-order-dates, .po-place-fields:has(.po-system-field)) {
+        padding: .6rem; margin-block: .5rem;
+    }
+    #part-order-dialog:has(.po-order-info) .part-supplier-actions button { padding-inline: .9rem; }
+}
+
 /* Employee order report */
 .po-task-help, #part-orderers .po-task-help {
     margin: 0 0 .85rem; font-size: .86rem; line-height: 1.65; color: #324f72;
