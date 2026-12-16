@@ -20142,6 +20142,47 @@ test('photo clipboard and solid shapes: paste straight into the active picture a
             await resize(1366,900);
         }
     });
+
+    await t.test('pasting over the photo library places a mark, and only imports after closing comparison', async () => {
+        // Opening Photos registers its document paste listener before the editor's.
+        const initial = await run(async () => {
+            await app.closeShiftPhotoCompare();
+            await maintenanceLazyFeatures.loadPhotos();
+            app.switchView('photos');
+            app.renderPhotoManager();
+            await drawing.settle();
+            return app.getPhotoManagerLibrary().length;
+        });
+        assert.equal(await run(() => app.currentView), 'photos');
+        await openPair();
+        const right = photos + '[data-photo-index="1"]', area = await bounds(right);
+        const x = Math.round(area.cx + 46), y = Math.round(area.cy - 38);
+        await moveTo(x, y);
+        assert.equal(await send(), true);
+        assert.equal(await count(right + ' .image.selected'), 1);
+        const placed = await bounds(pic);
+        near(placed.cx, x); near(placed.cy, y);
+        assert.deepEqual(await history(), [1, 0]);
+        await screenshot('library-comparison');
+        await key('z', 2); await settle();
+        assert.equal(await count(), 0);
+        await run(() => app.toggleImageEditComparison()); await settle();
+        assert.equal(await send(), false, 'a read-only comparison does not fall through to library import');
+        await run(() => app.toggleImageEditComparison()); await settle();
+        assert.equal(await send('.shift-photo-compare-caption-input', '点検'), false);
+        assert.equal(await count(), 0);
+        assert.equal(await run(() => app.getPhotoManagerLibrary().length), initial);
+        await run(() => app.closeShiftPhotoCompare()); await settle();
+        await run(() => document.addEventListener('paste', e => e.preventDefault(), { capture:true, once:true }));
+        assert.equal(await send('body'), true);
+        assert.equal(await run(() => app.getPhotoManagerLibrary().length), initial, 'honour an already handled paste');
+        assert.equal(await send('body'), true);
+        await page.waitFor('app.getPhotoManagerLibrary().length === ' + (initial + 1), 'library paste works after closing');
+        assert.match(await run(() => app.getPhotoManagerLibrary()[0].name), /クリップボード画像/);
+        await page.waitFor("!!document.getElementById('shift-photo-compare-alpha-preview')", 'library import preview');
+        await run(() => app.closeShiftPhotoCompareBaseImageTransparencyPreview());
+    });
+
     await t.test('the clipboard button stays reachable without hiding navigation, save, undo or the drawing tools', async () => {
         await reset();
         for (const [w,h] of [[1440,900],[1180,720],[1101,800],[1024,768],[768,900],[661,680],[568,320],[526,760],[660,740],[390,844],[370,700],[360,640],[320,568]]) {

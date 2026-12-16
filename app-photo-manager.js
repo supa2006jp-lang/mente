@@ -5031,7 +5031,10 @@
         ensurePhotoManagerPasteImportListener() {
             if (this._photoManagerPasteImportListener) return;
             this._photoManagerPasteImportListener = async (event) => {
-                if (this.currentView !== 'photos') return;
+                // Photo comparison opens over the library without changing currentView.
+                // Leave paste to the foreground editor even when it is read-only or saving.
+                if (this.currentView !== 'photos' || event.defaultPrevented
+                    || document.getElementById('shift-photo-compare-overlay')) return;
                 const active = document.activeElement;
                 const isInput = active && (['INPUT', 'TEXTAREA', 'SELECT'].includes(active.tagName) || active.isContentEditable);
                 if (isInput) return;
