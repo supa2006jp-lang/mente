@@ -2241,10 +2241,63 @@
 .photo-lens-placing .shift-photo-compare-selection-bounds, .photo-lens-placing .shift-photo-compare-mini-toolbar { display: none !important; }
 .photo-lens-placing .shift-photo-compare-image-wrap:has(.photo-lens-target),
 .photo-lens-placing .shift-photo-compare-image-wrap:has(.photo-lens-target) * { cursor: crosshair !important; touch-action: none; }
-@media (max-width: 700px) {
-    .photo-lens-placement span { display: none; }
+.photo-shape-panel .photo-lens-reset [data-op="size"] {
+    flex: 1; gap: 6px; background: #173b4c; color: #e0f2fe; border-color: #388296;
+    font-size: 12px; min-height: 34px;
+}
+.photo-lens-reset [data-op="size"] output { color: #99f6e4; font-variant-numeric: tabular-nums; }
+.photo-lens-placing .photo-selection-strip { position: relative; z-index: 31; container: lens-toolbar / inline-size; }
+.photo-lens-placement strong { white-space: nowrap; }
+.photo-lens-dimensions {
+    display: flex; gap: 5px; justify-content: center; align-items: center;
+    font-weight: 600; white-space: nowrap; color: #e2e8f0;
+}
+.photo-lens-dimensions label { display: inline-flex; align-items: center; gap: 4px; color: inherit; font-size: 12px; }
+.photo-selection-strip .photo-lens-dimensions input[type="number"] {
+    box-sizing: border-box; width: 59px; height: 32px; margin: 0; padding: 0 5px; border: 1px solid #55718c;
+    border-radius: 6px; color: #fff; background: #101d31; font-size: 14px;
+    line-height: 1.2; font-variant-numeric: tabular-nums; text-align: center; appearance: textfield;
+}
+.photo-lens-dimensions input::-webkit-inner-spin-button, .photo-lens-dimensions input::-webkit-outer-spin-button { appearance: none; margin: 0; }
+.photo-selection-strip .photo-lens-dimensions button { padding: 0 5px; }
+.photo-selection-strip .photo-lens-dimensions button[data-ratio] { min-width: 30px; }
+.photo-lens-grips {
+    position: absolute; z-index: 15; pointer-events: auto; outline: 1px dashed #38bdf8;
+    box-sizing: border-box; transform-origin: center; user-select: none;
+}
+.photo-lens-placing .shift-photo-compare-image-wrap:has(.photo-lens-target) .photo-lens-grips { cursor: move !important; }
+.photo-lens-grips [data-lens-grip] {
+    position: absolute; width: var(--grip-hit); height: var(--grip-hit);
+    transform: translate(-50%, -50%); pointer-events: auto; touch-action: none;
+}
+.photo-lens-grips [data-lens-grip]::after {
+    content: ""; position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+    width: 11px; height: 11px; box-sizing: border-box; border-radius: 3px;
+    background: #0284c7; border: 2px solid #fff; box-shadow: 0 0 0 1px #0c4a6e, 0 1px 4px #020617aa;
+}
+.photo-lens-grips [data-lens-grip]:not([hidden]):is(:hover,:active)::after { background: #0f766e; width: 14px; height: 14px; }
+@container lens-toolbar (max-width: 945px) {
+    .photo-lens-placement > span { display: none; }
+}
+@container lens-toolbar (max-width: 664px) {
+    .photo-lens-dimensions {
+        position: absolute; inset: auto 0 calc(100% + 4px); min-height: 39px;
+        border: 1px solid #4b7389; border-radius: 8px; background: #172438;
+    }
+    .photo-selection-strip .photo-lens-dimensions input[type="number"] { font-size: 16px; }
+}
+@media (max-width: 700px), (min-width: 540px) and (max-width: 1100px) and (max-height: 540px) {
+    .photo-lens-placing .image-draw-actions { visibility: hidden; }
+}
+@media (min-width: 540px) and (max-width: 1100px) and (max-height: 540px) {
+    .photo-lens-placing .shift-photo-compare-mode-hint.notice { display: none !important; }
 }
 @media (max-width: 380px) {
+    .photo-lens-reset [data-op="size"] i { display: none; }
+}
+@container lens-toolbar (max-width: 353px) {
+    .photo-lens-dimensions, .photo-lens-dimensions label { gap: 3px; }
+    .photo-selection-strip .photo-lens-dimensions input[type="number"] { width: 51px; padding: 0 2px; }
     .photo-lens-placement strong { display: none; }
     .photo-lens-placement:not([hidden]) { gap: 3px; }
     .photo-selection-strip .photo-lens-placement button { padding-inline: 4px; min-width: 30px; }

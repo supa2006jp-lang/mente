@@ -20021,6 +20021,181 @@ test('photo drawing effects: edit shapes, focus, link, hold and highlight', { ti
             await resize(1366,900);
         }
     });
+    const grips = '.photo-lens-grips:not([hidden])';
+    const grip = name => grips+' [data-lens-grip="'+name+'"]';
+    const lensField = axis => placement+' input[data-axis="'+axis+'"]';
+    const lensConfirm = placement+' [data-place="ok"]', lensCancel = placement+' [data-place="cancel"]';
+    const ratioButton = placement+' [data-ratio]';
+    const frameSize = () => run(() => {
+        const el = document.querySelector('.photo-lens-grips');
+        return [parseFloat(el.style.width),parseFloat(el.style.height)];
+    });
+    const typeSize = async (axis, value) => {
+        await press(lensField(axis)); await key('a',2);
+        await page.send('Input.insertText',{text:String(value)});
+        await settle();
+    };
+    const openSize = async () => {
+        await press(tool);
+        await press(op('size'));
+        await settle();
+        assert.equal(await count(grips),1);
+    };
+    await t.test('resize a magnifier by a corner, preserve the source and undo as one edit', async () => {
+        await reset([magnifier]);await select(rect);
+        const before=await marks();await openSize();
+        const [w,h]=await frameSize(),[x,y]=await center(grip('se'));
+        const [ax,ay]=await center(grip('nw'));
+        await screen('ready');
+        await drag(x,y,26,26);await settle();await screen('dragged');
+        const [newW,newH]=await frameSize();
+        near(newW,w+26,'width');near(newH,h+26,'height');
+        const [bx,by]=await center(grip('nw'));near(ax,bx);near(ay,by);
+        assert.deepEqual(await marks(),before);
+        assert.deepEqual(await history(),[0,0]);
+        await press(lensConfirm);await settle();
+        const [m]=await marks();
+        assert.ok(m.lensWidth>0 && m.lensHeight>0);
+        assert.deepEqual([m.x,m.y,m.size,m.lensZoom],[before[0].x,before[0].y,before[0].size,2]);
+        assert.deepEqual(await history(),[1,0]);
+        await undo();assert.deepEqual(await marks(),before);
+        await redo();assert.deepEqual(await marks(),[m]);
+        await reset([m]);await select(rect);await openSize();
+        const [rw,rh]=await frameSize();near(rw,newW);near(rh,newH);
+        await press(lensCancel);
+    });
+    await t.test('type independent lens dimensions, keep them when zoom changes, and restore automatic sizing', async () => {
+        await reset([magnifier]);await select(rect);
+        await openSize();await typeSize('w',160);
+        const [w,h]=await frameSize();near(w,160);near(h,160);
+        await press(ratioButton);await typeSize('h',99);await screen('typed');
+        const [a,b]=await frameSize();near(a,160);near(b,99);
+        await key('Enter');await settle();
+        assert.equal(await count(grips),0);
+        const [resized]=await marks();
+        await press(tool);await press(op('zoom-in'));await settle();
+        const [zoomed]=await marks();
+        assert.equal(zoomed.lensZoom,2.5);
+        assert.deepEqual([zoomed.lensWidth,zoomed.lensHeight],[resized.lensWidth,resized.lensHeight]);
+        await press(op('size'));await settle();
+        const [zw,zh]=await frameSize();near(zw,160);near(zh,99);
+        await press(placement+' [data-auto-size]');await settle();
+        const [aw,ah]=await frameSize();near(aw,110);near(ah,110);
+        await press(lensConfirm);await settle();assert.equal((await marks())[0].lensWidth,undefined);
+        await undo();assert.deepEqual(await marks(),[zoomed]);
+    });
+    const setRatioLock = async enabled => {
+        const linked = await run(s => document.querySelector(s).getAttribute('aria-pressed') === 'true', ratioButton);
+        if (enabled !== linked) await press(ratioButton);
+    };
+    await t.test('rotate a lens, drag one side along its axis, clamp at the photo and cancel the draft', async () => {
+        await reset([{ ...magnifier, angle: 30, lensX: 55, lensY: 50 }]);
+        await select(rect);
+        const before = await marks();
+        await openSize();
+        await setRatioLock(false);
+        const [w,h] = await frameSize(), [ax,ay] = await center(grip('w'));
+        await drag(...await center(grip('e')), Math.cos(Math.PI/6)*40, 20);
+        await settle();
+        const [nw,nh] = await frameSize(), [bx,by] = await center(grip('w'));
+        near(nw,w+40,'rotated width',2); near(nh,h);
+        near(ax,bx,'opposite x'); near(ay,by,'opposite y');
+        await screen('angle');
+        const photo = await imageBox();
+        await drag(...await center(grip('se')), 380, 470);
+        await settle();
+        const r = await bounds(grips);
+        assert.ok(r.x >= photo.left && r.y >= photo.top && r.x+r.w <= photo.left+photo.width+.2 &&
+            r.y+r.h <= photo.top+photo.height+.2, JSON.stringify({r,photo}));
+        await key('Escape'); await settle();
+        assert.deepEqual(await marks(),before);
+        assert.deepEqual(await history(),[0,0]);
+        await openSize();
+        const [x,y] = await center(grip('ne'));
+        await mouse('mousePressed',x,y); await mouse('mouseMoved',x+42,y-10); await settle();
+        await key('Escape'); await mouse('mouseReleased',x+42,y-10); await settle();
+        assert.equal(await count(grips),0);
+        assert.deepEqual(await marks(),before);
+        assert.deepEqual(await history(),[0,0]);
+    });
+    await t.test('allow a wide oval and export only its confirmed frame across renderers', async () => {
+        await reset([{ ...magnifier, x: 30, y: 30, mode: 'circle', size: 40, lensX: 52, lensY: 60 }]);
+        await select(layer+'.circle');
+        const p = await imageBox(), w = Math.round(p.width*.65), h = Math.round(p.height*.32);
+        await openSize(); await setRatioLock(false);
+        await typeSize('w', w); await typeSize('h', h);
+        const [nw,nh] = await frameSize();
+        near(nw,w,'wide lens'); near(nh,h);
+        const [x,y] = await lensCenter(), points = [[x+w/2,y],[x,y+h/2]];
+        const red = ([r,g,b,a]) => r>145 && r>g*1.5 && r>b*1.5 && a>110;
+        assert.ok((await canvasCheck('live',points)).every(red));
+        assert.ok(!(await canvasCheck('saved',points)).some(red));
+        await press(lensConfirm); await settle();
+        await screen('oval');
+        for (const mode of ['live','photo','saved','all','animation','manager']) {
+            const colors = await canvasCheck(mode,points);
+            assert.ok(colors.every(red),mode+' '+JSON.stringify(colors));
+        }
+        await press(tool); await press(op('lens')); await settle();
+        const [off] = await marks();
+        assert.deepEqual([off.lensZoom,off.lensWidth,off.lensHeight],[undefined,undefined,undefined]);
+        await press(op('lens')); await settle();
+        assert.equal((await marks())[0].lensWidth,undefined);
+        await press(op('close'));
+    });
+    await t.test('drag a triangle magnifier on a phone and preserve its proportions on a larger screen', async () => {
+        await resize(390,844);
+        await reset([{ ...magnifier, mode: 'triangle', lensX: 62, lensY: 51, size: 58 }]);
+        await select(layer+'.triangle');
+        await openSize(); await setRatioLock(true);
+        const [w,h] = await frameSize();
+        const small = await imageBox();
+        await page.send('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:2});
+        const touch = (type,x,y) => page.send('Input.dispatchTouchEvent',{type,touchPoints:x==null?[]:[{id:1,x,y}]});
+        try {
+            const [x,y] = await center(grip('se'));
+            await touch('touchStart',x,y); await touch('touchMove',x+27,y+25); await touch('touchEnd');
+            await settle(); await screen('phone');
+            const [nw,nh] = await frameSize();
+            assert.ok(nw>w+20 && nh>h+15);
+            near(nw/nh,w/h,'touch ratio',.01);
+            await touch('touchStart',...await center(lensConfirm)); await touch('touchEnd'); await settle();
+            assert.deepEqual(await history(),[1,0]);
+            assert.equal(await count(grips),0);
+            const saved = await marks();
+            await resize(1366,900);
+            await reset(saved); await select(layer+'.triangle'); await openSize();
+            const big = await imageBox(), [bw,bh] = await frameSize();
+            near(bw,nw*big.width/small.width,'restored width',1);
+            near(bh,nh*big.height/small.height,'restored height',1);
+            await press(lensCancel);
+        } finally {
+            await page.send('Emulation.setTouchEmulationEnabled',{enabled:false});
+            await resize(1366,900);
+        }
+    });
+    await t.test('resize freely at an edge, move the draft without a jump and confirm once', async () => {
+        await reset([magnifier]); await select(rect);
+        const before = await marks(), [x,y] = await lensCenter(), p = await imageBox();
+        await drag(x,y,0,0); await settle();
+        const [w,h] = await frameSize(), [gx,gy] = await center(grip('se'));
+        await drag(gx,gy,340,30,8); await settle();
+        const [nw,nh] = await frameSize();
+        near(nh,h+30,'height independent at right edge');
+        assert.ok(nw>w+50 && nw<p.width);
+        const r = await bounds(grips);
+        near(r.x+r.w,p.left+p.width-6,'right edge');
+        await drag(r.cx+12,r.cy-7,-37,-11); await settle();
+        const moved = await bounds(grips);
+        near(moved.cx,r.cx-37,'drag offset x'); near(moved.cy,r.cy-11,'drag offset y');
+        assert.deepEqual(await marks(),before);
+        assert.deepEqual(await history(),[0,0]);
+        await press(lensConfirm); await settle();
+        const [mx,my] = await lensCenter();
+        near(mx,moved.cx); near(my,moved.cy);
+        assert.deepEqual(await history(),[1,0]);
+        await undo(); assert.deepEqual(await marks(),before);
+    });
     await t.test('attach to the outline, follow a shape, release, undo and duplicate the linked pair', async () => {
         const arrow = layer + '.arrow';
         const ends = () => run(s => app.getShiftPhotoCompareArrowEndpointPixels(document.querySelector(s),drawing.wrap()),arrow);

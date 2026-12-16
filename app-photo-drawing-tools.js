@@ -22,6 +22,11 @@
                 fields.lensZoom = clamp(num(data.lensZoom), 1.5, 5);
                 fields.lensX = clamp(num(data.lensX, 75), 0, 100);
                 fields.lensY = clamp(num(data.lensY, 25), 0, 100);
+                // Use percentages of the same diagonal for both axes, even on rotated photos.
+                if (num(data.lensWidth) > 0 && num(data.lensHeight) > 0) {
+                    fields.lensWidth = clamp(num(data.lensWidth), .001, 100);
+                    fields.lensHeight = clamp(num(data.lensHeight), .001, 100);
+                }
             }
         } else if (data.mode === 'arrow' && validId(data.arrowTarget)) {
             fields.arrowTarget = data.arrowTarget;
@@ -226,18 +231,61 @@
         return Number.isFinite(t) ? { x: box.x + t * v.x, y: box.y + t * v.y } : box;
     }
 
+    const minLensSide = 16;
+    const lensUnit = photo => Math.hypot(photo.width, photo.height) / 100;
     function lensBox(source, photo, d) {
         const zoom = clamp(num(d.lensZoom), 1.5, 5);
-        const factor = source.mode === 'triangle' ? .76 : 1;
-        const w = source.w * factor, h = source.h * (source.mode === 'triangle' ? .66 : 1);
         const c = Math.abs(Math.cos(source.angle)), s = Math.abs(Math.sin(source.angle));
         const margin = Math.min(6 * source.sizeScale, .05 * Math.min(photo.width, photo.height));
-        const scale = Math.min(zoom, photo.width * .55 / (w * c + h * s), photo.height * .55 / (h * c + w * s));
-        const edgeX = (w * c + h * s) * scale / 2 + margin, edgeY = (h * c + w * s) * scale / 2 + margin;
+        let w, h;
+        if (num(d.lensWidth) > 0 && num(d.lensHeight) > 0) {
+            const unit = lensUnit(photo);
+            w = num(d.lensWidth) * unit;
+            h = num(d.lensHeight) * unit;
+            const fit = Math.min(1, (photo.width - 2 * margin) / (w * c + h * s),
+                (photo.height - 2 * margin) / (h * c + w * s));
+            w *= fit;
+            h *= fit;
+        } else {
+            // Unedited lenses keep their original zoom-dependent framing.
+            w = source.w * (source.mode === 'triangle' ? .76 : 1);
+            h = source.h * (source.mode === 'triangle' ? .66 : 1);
+            const scale = Math.min(zoom, photo.width * .55 / (w * c + h * s), photo.height * .55 / (h * c + w * s));
+            w *= scale;
+            h *= scale;
+        }
+        const edgeX = (w * c + h * s) / 2 + margin, edgeY = (h * c + w * s) / 2 + margin;
         const x = photo.x + clamp(num(d.lensX, 75) * photo.width / 100, edgeX, photo.width - edgeX);
         const y = photo.y + clamp(num(d.lensY, 25) * photo.height / 100, edgeY, photo.height - edgeY);
-        return { ...source, mode: source.mode === 'circle' ? 'circle' : 'rect', x, y, zoom,
-            w: w * scale, h: h * scale, edgeX, edgeY };
+        return { ...source, mode: source.mode === 'circle' ? 'circle' : 'rect', x, y, zoom, w, h, edgeX, edgeY, margin };
+    }
+    // A grip fixes the opposite edge. Typed dimensions grow around the centre and
+    // move it inward only as far as needed to keep the rotated frame in the photo.
+    function resizeLens(d, { source, photo, lens }, dw, dh, sx = 0, sy = 0) {
+        const c = Math.cos(lens.angle), s = Math.sin(lens.angle);
+        const dx = (sx * dw * c - sy * dh * s) / 2, dy = (sx * dw * s + sy * dh * c) / 2;
+        const ex = (Math.abs(c) * dw + Math.abs(s) * dh) / 2;
+        const ey = (Math.abs(s) * dw + Math.abs(c) * dh) / 2;
+        let t = 1;
+        const limit = (room, growth) => {
+            if (growth > 1e-7) t = Math.min(t, Math.max(0, room) / growth);
+        };
+        limit(lens.w - Math.min(minLensSide, lens.w), -dw);
+        limit(lens.h - Math.min(minLensSide, lens.h), -dh);
+        if (sx || sy) {
+            limit(lens.x - photo.x - lens.edgeX, ex - dx);
+            limit(photo.x + photo.width - lens.x - lens.edgeX, ex + dx);
+            limit(lens.y - photo.y - lens.edgeY, ey - dy);
+            limit(photo.y + photo.height - lens.y - lens.edgeY, ey + dy);
+        } else {
+            limit(photo.width / 2 - lens.edgeX, ex);
+            limit(photo.height / 2 - lens.edgeY, ey);
+        }
+        if ((sx || sy) && Math.hypot(dw, dh) * t < .25) return;
+        const unit = lensUnit(photo);
+        d.lensWidth = (lens.w + dw * t) / unit;
+        d.lensHeight = (lens.h + dh * t) / unit;
+        setLensCenter(d, lens.x + dx * t, lens.y + dy * t, photo, lensBox(source, photo, d));
     }
     function setLensCenter(d, x, y, photo, lens) {
         d.lensX = String(100 * clamp(x - photo.x, lens.edgeX, photo.width - lens.edgeX) / photo.width);
@@ -518,6 +566,7 @@
         const preview = pendingLenses.get(layer);
         const lenses = this.drawPhotoEffects(ctx, marks, projection, image, photo,
             sharedMasks(layer, rect => projected(rect, bounds)), stamps, preview);
+        if (preview) preview.updateFrame(lenses.find(item => item.mark === preview.mark)?.lens);
         // Include only the photo, never the letterbox margins. Keep this guide out of exports.
         if (preview && photo) {
             ctx.save();
@@ -585,7 +634,7 @@
                     <button type="button" data-op="place" title="写真を押して配置・矢印で微調整"><i class="fa-solid fa-arrows-up-down-left-right"></i>位置を指定</button>
                 </div>
                 <div class="photo-lens-reset">
-                    <span>拡大窓はドラッグでも移動できます</span>
+                    <button type="button" data-op="size" aria-label="拡大窓の大きさを調整"><i class="fa-solid fa-up-right-and-down-left-from-center"></i>窓サイズ <output></output></button>
                     <button type="button" data-op="reposition">位置リセット</button>
                 </div>
                 <button type="button" data-op="spotlight"><i class="fa-solid fa-circle-half-stroke"></i>スポットライト</button>
@@ -636,13 +685,22 @@
                 row.querySelector('output').textContent = d[key] + (key === 'lensZoom' ? '倍' : '%');
             }
             panel.querySelector('.photo-lens-reset').hidden = !d.lensZoom;
+            if (local && d.lensZoom) {
+                const layer = mark.closest(layerSelector);
+                const bounds = layer.getBoundingClientRect();
+                const { photo } = localPhoto(app, layer, bounds);
+                if (photo) {
+                    const lens = lensBox(geometry(mark, projected(bounds, bounds)), photo, d);
+                    op('size').querySelector('output').textContent = Math.round(lens.w) + ' × ' + Math.round(lens.h) + ' px';
+                }
+            }
             op('zoom-out').disabled = num(d.lensZoom) <= 1.5;
             op('zoom-in').disabled = num(d.lensZoom) >= 5;
             op('lighter').disabled = num(d.spotlight) <= 15;
             op('darker').disabled = num(d.spotlight) >= 85;
             panel.querySelector('small').textContent = !single ? '選択中の図形をまとめて変更します。写真の効果は1つずつ設定できます。'
                 : !local ? '写真の効果は「写真ごと」で描いた図形で使えます。'
-                : d.lensZoom ? '「位置を指定」で拡大窓だけを移動します。元の図形を動かすと拡大する場所が変わります。'
+                : d.lensZoom ? '拡大窓を押すと青い点で大きさを調整できます。倍率とは別に幅と高さを指定できます。'
                 : d.spotlight ? '複数の範囲を明るく残せます。周囲の暗さは写真ごとに共通です。'
                 : '写真の効果を使うと、枠の中に元の写真が見えます。';
             position();
@@ -698,7 +756,7 @@
             const bounds = layer.getBoundingClientRect();
             const { photo } = localPhoto(app, layer, bounds);
             if (op && !photo) return;
-            if (op === 'place') return beginPosition(mark);
+            if (op === 'place' || op === 'size') return beginPosition(mark);
             commit(() => {
                 if (shape) return selection.forEach(m => convert(app, m, shape));
                 if (fill) return selection.forEach(m => {
@@ -709,6 +767,8 @@
                         delete m.dataset.lensZoom;
                         delete m.dataset.lensX;
                         delete m.dataset.lensY;
+                        delete m.dataset.lensWidth;
+                        delete m.dataset.lensHeight;
                     }
                 });
                 if (op === 'spotlight') {
@@ -726,6 +786,8 @@
                     delete d.lensZoom;
                     delete d.lensX;
                     delete d.lensY;
+                    delete d.lensWidth;
+                    delete d.lensHeight;
                 } else if (op === 'lens' || op === 'reposition') {
                     d.lensZoom ||= '2';
                     d.fillWithBorder = '0';
@@ -787,40 +849,92 @@
             app.showShiftPhotoCompareActionMessage('矢印を' + shapeNames[target.dataset.mode] + 'に連結しました。');
         };
         // The preview belongs to the editor only. During placement the mark, its
-        // stored position and every export still refer to the last confirmed centre.
+        // stored dimensions and every export still refer to the last confirmed frame.
         const controls = document.createElement('div');
         controls.className = 'photo-lens-placement';
         controls.setAttribute('role', 'group');
-        controls.setAttribute('aria-label', '拡大窓の位置');
+        controls.setAttribute('aria-label', '拡大窓の位置と大きさ');
         controls.hidden = true;
         controls.innerHTML = `
-            <strong>拡大窓</strong><span>写真内を押して配置　・　矢印で微調整</span>
+            <strong>拡大窓</strong>
+            <div class="photo-lens-dimensions" role="group" aria-label="拡大窓の大きさ（px）">
+                <label>幅<input type="number" data-axis="w" min="1" step="1" inputmode="numeric" aria-label="拡大窓の幅（px）"></label>
+                <button type="button" data-ratio aria-pressed="true" aria-label="拡大窓の縦横比を固定" title="縦横比を固定中。押すと幅と高さを別々に調整できます"><i class="fa-solid fa-link"></i></button>
+                <label>高さ<input type="number" data-axis="h" min="1" step="1" inputmode="numeric" aria-label="拡大窓の高さ（px）">px</label>
+                <button type="button" data-auto-size title="倍率に合わせた大きさに戻す" aria-label="拡大窓の大きさを自動に戻す">自動</button>
+            </div>
+            <span>青い点で伸縮　・　窓をドラッグで移動</span>
             <button type="button" data-step="1" title="移動量を1pxと10pxで切り替え">1px</button>
             <button type="button" data-dir="ArrowLeft" aria-label="拡大窓を左へ">←</button>
             <button type="button" data-dir="ArrowUp" aria-label="拡大窓を上へ">↑</button>
             <button type="button" data-dir="ArrowDown" aria-label="拡大窓を下へ">↓</button>
             <button type="button" data-dir="ArrowRight" aria-label="拡大窓を右へ">→</button>
-            <button type="button" data-place="ok" title="位置を確定（Enter）">確定</button>
-            <button type="button" data-place="cancel" title="元の位置に戻す（Esc）">中止</button>`;
+            <button type="button" data-place="ok" title="位置と大きさを確定（Enter）">確定</button>
+            <button type="button" data-place="cancel" title="元の位置と大きさに戻す（Esc）">中止</button>`;
         overlay.querySelector('.photo-selection-strip').append(controls);
         const step = controls.querySelector('[data-step]');
         const directions = { ArrowLeft: [-1,0], ArrowRight: [1,0], ArrowUp: [0,-1], ArrowDown: [0,1] };
         let placing = null, previewFrame = 0;
+        const width = controls.querySelector('[data-axis="w"]'), height = controls.querySelector('[data-axis="h"]');
+        const ratio = controls.querySelector('[data-ratio]'), automatic = controls.querySelector('[data-auto-size]');
+        const locked = () => ratio.getAttribute('aria-pressed') === 'true';
+        const frame = document.createElement('div');
+        frame.className = 'photo-lens-grips';
+        frame.setAttribute('aria-hidden', 'true');
+        const grips = { nw: [-1,-1], n: [0,-1], ne: [1,-1], e: [1,0], se: [1,1], s: [0,1], sw: [-1,1], w: [-1,0] };
+        for (const [key, [sx, sy]] of Object.entries(grips)) {
+            const handle = document.createElement('i');
+            handle.dataset.lensGrip = key;
+            handle.style.left = (sx + 1) * 50 + '%';
+            handle.style.top = (sy + 1) * 50 + '%';
+            frame.append(handle);
+        }
+        const updateFrame = lens => {
+            frame.hidden = !lens;
+            if (!lens) return;
+            Object.assign(frame.style, {
+                left: lens.x + 'px', top: lens.y + 'px', width: lens.w + 'px', height: lens.h + 'px',
+                transform: 'translate(-50%,-50%) rotate(' + lens.angle + 'rad)'
+            });
+            frame.style.setProperty('--grip-hit', clamp(Math.min(lens.w, lens.h) * .75, 12, 30) + 'px');
+            for (const handle of frame.children) {
+                const [sx, sy] = grips[handle.dataset.lensGrip];
+                handle.hidden = (!sx && lens.w < 60) || (!sy && lens.h < 60);
+                const angle = Math.atan2(sy, sx) + lens.angle;
+                const cursor = ['ew', 'nwse', 'ns', 'nesw'][(Math.round(angle * 4 / Math.PI) + 8) % 4];
+                handle.style.setProperty('cursor', cursor + '-resize', 'important');
+            }
+            if (document.activeElement !== width) width.value = Math.round(lens.w);
+            if (document.activeElement !== height) height.value = Math.round(lens.h);
+            automatic.disabled = !placing.lensWidth;
+        };
         const finishPosition = (apply, focus = false) => {
             if (!placing) return;
-            const { mark, layer, lensX, lensY, abort } = placing;
+            const { mark, layer, lensX, lensY, lensWidth, lensHeight, abort } = placing;
             placing = null;
             abort?.();
             cancelAnimationFrame(previewFrame);
             previewFrame = 0;
             pendingLenses.delete(layer);
+            frame.remove();
             controls.hidden = true;
             overlay.classList.remove('photo-lens-placing');
             layer.classList.remove('photo-lens-target');
             const d = mark.dataset;
-            if (apply && mark === selection[0] && d.lensZoom &&
-                Math.hypot(lensX - d.lensX, lensY - d.lensY) > .00001) {
-                commit(() => { d.lensX = lensX; d.lensY = lensY; });
+            const changed = Math.hypot(lensX - d.lensX, lensY - d.lensY,
+                num(lensWidth) - num(d.lensWidth), num(lensHeight) - num(d.lensHeight)) > .00001;
+            if (apply && changed && mark === selection[0] && d.lensZoom) {
+                commit(() => {
+                    d.lensX = lensX;
+                    d.lensY = lensY;
+                    if (lensWidth && lensHeight) {
+                        d.lensWidth = lensWidth;
+                        d.lensHeight = lensHeight;
+                    } else {
+                        delete d.lensWidth;
+                        delete d.lensHeight;
+                    }
+                });
             }
             if (layer.isConnected && !signal.aborted) app.renderPhotoDrawingLayer(layer);
             if (focus) overlay.focus({ preventScroll: true });
@@ -829,8 +943,9 @@
             if (!mark.dataset.lensZoom || app.isShiftPhotoCompareMarkLocked(mark) || !editable(app, context)) return;
             close();
             const layer = mark.closest(layerSelector);
-            const { lensX, lensY, lensZoom } = mark.dataset;
-            placing = { mark, layer, lensX, lensY, lensZoom };
+            const { lensX, lensY, lensZoom, lensWidth, lensHeight } = mark.dataset;
+            placing = { mark, layer, lensX, lensY, lensZoom, lensWidth, lensHeight, updateFrame };
+            layer.append(frame);
             pendingLenses.set(layer, placing);
             step.dataset.step = '1';
             step.textContent = '1px';
@@ -839,22 +954,25 @@
             layer.classList.add('photo-lens-target');
             overlay.focus({ preventScroll: true });
             app.renderPhotoDrawingLayer(layer);
-            app.showShiftPhotoCompareActionMessage('枠内を押して配置、または矢印で動かして「確定」');
+            app.showShiftPhotoCompareActionMessage('青い点で伸縮、窓をドラッグで移動して「確定」。窓の外の写真を押すと即配置します。');
         };
         const placementBounds = () => {
             const { layer, mark } = placing;
             const bounds = layer.getBoundingClientRect();
             const { photo } = localPhoto(app, layer, bounds);
             if (!photo) return null;
-            const lens = lensBox(geometry(mark, projected(bounds, bounds)), photo, placing);
-            return { bounds, photo, lens };
+            const source = geometry(mark, projected(bounds, bounds));
+            return { bounds, photo, source, lens: lensBox(source, photo, placing) };
         };
-        const previewPosition = (x, y, { photo, lens }) => {
-            setLensCenter(placing, x, y, photo, lens);
+        const redraw = () => {
             if (!previewFrame) previewFrame = requestAnimationFrame(() => {
                 previewFrame = 0;
                 if (placing) app.renderPhotoDrawingLayer(placing.layer);
             });
+        };
+        const previewPosition = (x, y, { photo, lens }) => {
+            setLensCenter(placing, x, y, photo, lens);
+            redraw();
         };
         const nudge = (key, large) => {
             const area = placementBounds();
@@ -862,10 +980,110 @@
             const [dx, dy] = directions[key], amount = large ? 10 : Number(step.dataset.step);
             previewPosition(area.lens.x + dx * amount, area.lens.y + dy * amount, area);
         };
+        const lensState = ({ lensX, lensY, lensWidth, lensHeight }) => ({ lensX, lensY, lensWidth, lensHeight });
+        const dragFrame = (e, key, area) => {
+            const { lens, photo } = area, [sx, sy] = grips[key] || [0, 0];
+            const c = Math.cos(lens.angle), s = Math.sin(lens.angle);
+            const draft = placing, origin = lensState(draft);
+            const move = p => {
+                const dx = p.clientX - e.clientX, dy = p.clientY - e.clientY;
+                Object.assign(draft, origin);
+                if (!key) {
+                    // Keep the point under the finger stationary relative to the window.
+                    if (Math.hypot(dx, dy) < 2) return redraw();
+                    return previewPosition(lens.x + dx, lens.y + dy, area);
+                }
+                let dw = sx * (c * dx + s * dy), dh = sy * (c * dy - s * dx);
+                if (locked() !== !!p.shiftKey) {
+                    const relative = (dw * lens.w + dh * lens.h) / ((sx * lens.w) ** 2 + (sy * lens.h) ** 2);
+                    dw = lens.w * relative;
+                    dh = lens.h * relative;
+                } else if (sx && sy) {
+                    // Slide the corner along the photo edge when only one axis runs out of room.
+                    const x = lens.x + (sx * lens.w * c - sy * lens.h * s) / 2;
+                    const y = lens.y + (sx * lens.w * s + sy * lens.h * c) / 2;
+                    const tx = clamp(x + dx, photo.x + lens.margin, photo.x + photo.width - lens.margin) - x;
+                    const ty = clamp(y + dy, photo.y + lens.margin, photo.y + photo.height - lens.margin) - y;
+                    dw = Math.max(sx * (c * tx + s * ty), Math.min(0, minLensSide - lens.w));
+                    dh = Math.max(sy * (c * ty - s * tx), Math.min(0, minLensSide - lens.h));
+                }
+                resizeLens(draft, area, dw, dh, sx, sy);
+                redraw();
+            };
+            app.trackShiftPhotoCompareDrawing(e, wrapOf(draft.mark), {
+                move,
+                finish: p => { move(p); delete draft.abort; },
+                cancel: () => {
+                    delete draft.abort;
+                    if (placing === draft) { Object.assign(draft, origin); redraw(); }
+                }
+            });
+            draft.abort = context.cancelDrawing;
+        };
+        for (const input of [width, height]) {
+            let start = null, initial = null, selectOnClick = false;
+            input.addEventListener('pointerdown', () => { selectOnClick = document.activeElement !== input; });
+            input.addEventListener('focus', () => {
+                if (!placing) return;
+                start = placementBounds();
+                initial = lensState(placing);
+                input.select();
+            });
+            input.addEventListener('click', () => {
+                if (selectOnClick) input.select();
+                selectOnClick = false;
+            });
+            input.addEventListener('input', () => {
+                const value = input.valueAsNumber;
+                if (!placing) return;
+                if (!Number.isFinite(value) || value <= 0) {
+                    if (initial) Object.assign(placing, initial);
+                    return redraw();
+                }
+                const area = start || placementBounds();
+                if (!area) return;
+                const { w, h } = area.lens;
+                const target = Math.min(value, Math.hypot(area.photo.width, area.photo.height));
+                const factor = target / (input === width ? w : h);
+                const dw = input === width || locked() ? w * (factor - 1) : 0;
+                const dh = input === height || locked() ? h * (factor - 1) : 0;
+                resizeLens(placing, area, dw, dh);
+                redraw();
+            });
+            input.addEventListener('blur', () => {
+                start = initial = null;
+                if (placing) updateFrame(placementBounds()?.lens);
+            });
+        }
+        const resetLensSize = () => {
+            const area = placementBounds();
+            if (!area) return;
+            delete placing.lensWidth;
+            delete placing.lensHeight;
+            const lens = lensBox(area.source, area.photo, placing);
+            setLensCenter(placing, lens.x, lens.y, area.photo, lens);
+            redraw();
+        };
+        // Mobile browsers can suppress the first click right after a fast grip drag.
+        // Accept a tap released on the same button once, leaving inputs to the browser.
+        controls.addEventListener('touchend', e => {
+            const btn = e.target.closest('button');
+            if (!placing || !btn || btn.disabled || !e.cancelable || e.touches.length || e.changedTouches.length !== 1) return;
+            const { clientX, clientY } = e.changedTouches[0];
+            if (!btn.contains(document.elementFromPoint(clientX, clientY))) return;
+            e.preventDefault();
+            btn.focus({ preventScroll: true });
+            btn.click();
+        }, { passive: false });
         controls.addEventListener('click', e => {
             const btn = e.target.closest('button');
             if (!btn || !placing || placing.abort) return;
-            if (btn === step) {
+            if (btn === ratio) {
+                ratio.setAttribute('aria-pressed', String(!locked()));
+                ratio.querySelector('i').className = 'fa-solid fa-' + (locked() ? 'link' : 'link-slash');
+                ratio.title = locked() ? '縦横比を固定中。押すと幅と高さを別々に調整できます' : '縦横比を固定する';
+            } else if (btn === automatic) resetLensSize();
+            else if (btn === step) {
                 step.dataset.step = step.dataset.step === '1' ? '10' : '1';
                 step.textContent = step.dataset.step + 'px';
             } else if (btn.dataset.dir) nudge(btn.dataset.dir, e.shiftKey);
@@ -876,6 +1094,7 @@
             e.stopImmediatePropagation();
             const area = placementBounds();
             if (!area) return finishPosition(false);
+            if (frame.contains(e.target)) return dragFrame(e, e.target.dataset.lensGrip, area);
             const { bounds, photo } = area;
             const x = e.clientX - bounds.left - photo.x, y = e.clientY - bounds.top - photo.y;
             if (x < 0 || y < 0 || x > photo.width || y > photo.height) {
@@ -956,7 +1175,9 @@
             if (placing && !editable(app, context)) finishPosition(false);
             if (placing && !e.isComposing) {
                 const arrow = Object.hasOwn(directions, e.key);
-                if (e.key === 'Enter' && controls.contains(e.target)) return;
+                if (e.target === width || e.target === height) {
+                    if (e.key !== 'Escape' && e.key !== 'Enter') return;
+                } else if (e.key === 'Enter' && controls.contains(e.target)) return;
                 if (e.key === 'Escape' || e.key === 'Enter' || arrow) {
                     e.preventDefault();
                     e.stopImmediatePropagation();
@@ -973,7 +1194,10 @@
             stopLink();
             close();
         }, options);
-        window.addEventListener('resize', () => { if (open()) position(); }, { signal });
+        window.addEventListener('resize', () => {
+            if (open()) refresh();
+            if (placing) redraw();
+        }, { signal });
         return { sync, close: () => { finishPosition(false); stopLink(); close(); } };
     }
 
@@ -1017,7 +1241,7 @@
         });
         if (grid) {
             changes.observe(grid, { subtree: true, childList: true, attributes: true, attributeFilter: [
-                'class', 'style', 'data-points', 'data-lens-zoom', 'data-lens-x', 'data-lens-y', 'data-spotlight',
+                'class', 'style', 'data-points', 'data-lens-zoom', 'data-lens-x', 'data-lens-y', 'data-lens-width', 'data-lens-height', 'data-spotlight',
                 'data-highlighter', 'data-arrow-target', 'data-mode', 'data-color', 'data-size', 'data-angle', 'data-stroke',
                 'data-stretch', 'data-stretch-y'
             ] });
