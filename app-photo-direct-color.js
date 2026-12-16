@@ -646,7 +646,7 @@
                 continue;
             }
             for (const mark of wrap.querySelectorAll('.shift-photo-compare-mark')) {
-                if (!canSelect(app, mark)) continue;
+                if (!visibleMark(mark)) continue;
                 for (const part of allParts(app, mark, cache)) add({ ...part, mark, wrap });
             }
         }
@@ -662,41 +662,141 @@
     }
 
     function canSelect(app, mark) {
+        return visibleMark(mark) && !app.isShiftPhotoCompareMarkLocked(mark);
+    }
+
+    function visibleMark(mark) {
         if (!mark?.isConnected || mark.hidden || mark.dataset.drawingPreview || mark.dataset.animationGhost === '1' ||
-            app.isShiftPhotoCompareMarkLocked(mark) || !mark.getClientRects().length) return false;
+            !mark.getClientRects().length) return false;
         const style = getComputedStyle(mark);
         return style.visibility === 'visible' && style.opacity !== '0';
     }
 
-    // Use the editor's range rule (shape centres and pen/polyline points).
-    // Keep membership stable even if the user scrolls or resizes the window.
-    function captureArea(app, overlay, grid, rect, previous, operation) {
-        const box = grid.getBoundingClientRect();
-        if (!box.width || !box.height) return null;
-        const base = operation === 'new' ? null : previous;
-        const marks = new Set(base?.marks);
-        const remove = operation === 'remove';
-        for (const wrap of overlay.querySelectorAll(surface)) {
-            const r = app.getShiftPhotoCompareMarkLayerRect(wrap);
-            if (!r?.width || !r.height || r.right < rect.left || r.left > rect.right ||
-                r.bottom < rect.top || r.top > rect.bottom) continue;
-            const range = {
-                left: (rect.left - r.left) * 100 / r.width, top: (rect.top - r.top) * 100 / r.height,
-                right: (rect.right - r.left) * 100 / r.width, bottom: (rect.bottom - r.top) * 100 / r.height
-            };
-            for (const mark of wrap.querySelectorAll('.shift-photo-compare-mark')) {
-                if (!app.isShiftPhotoCompareMarkInRange(mark, range) || !canSelect(app, mark)) continue;
-                if (remove) marks.delete(mark);
-                else marks.add(mark);
+    // A linked frame uses the displayed photograph (without the letterbox)
+    // as its coordinate system. Plain frames can still cross several photos.
+    const imageWrap = '.shift-photo-compare-image-wrap';
+    const clamp = (n, min, max) => Math.max(min, Math.min(max, n));
+    function areaBox(app, grid, wrap) {
+        return (wrap && app.getShiftPhotoCompareDisplayImageRect(wrap)) || grid.getBoundingClientRect();
+    }
+
+    function screenFrame(frame, box) {
+        return { left: box.left + frame.left * box.width, top: box.top + frame.top * box.height,
+            right: box.left + frame.right * box.width, bottom: box.top + frame.bottom * box.height };
+    }
+
+    function relativeFrame(rect, box) {
+        const x = n => clamp((n - box.left) / box.width, 0, 1);
+        const y = n => clamp((n - box.top) / box.height, 0, 1);
+        return { left: x(rect.left), top: y(rect.top), right: x(rect.right), bottom: y(rect.bottom) };
+    }
+
+    // Freeze the contents on release. Resizing the window only moves guides.
+    function measureFrame(app, overlay, grid, frame) {
+        const members = new Set();
+        const surfaces = overlay.querySelectorAll(surface);
+        for (const photo of frame.photos) {
+            const rect = screenFrame(frame, areaBox(app, grid, photo));
+            if (rect.right <= rect.left || rect.bottom <= rect.top) continue;
+            for (const wrap of surfaces) {
+                if (photo && photo !== wrap && wrap.matches(imageWrap)) continue;
+                const r = app.getShiftPhotoCompareMarkLayerRect(wrap);
+                if (!r?.width || !r.height || r.right < rect.left || r.left > rect.right ||
+                    r.bottom < rect.top || r.top > rect.bottom) continue;
+                const range = {
+                    left: (rect.left - r.left) * 100 / r.width, top: (rect.top - r.top) * 100 / r.height,
+                    right: (rect.right - r.left) * 100 / r.width, bottom: (rect.bottom - r.top) * 100 / r.height
+                };
+                for (const mark of wrap.querySelectorAll('.shift-photo-compare-mark')) {
+                    if (mark.dataset.animationGhost !== '1' && !mark.dataset.drawingPreview && !mark.hidden &&
+                        app.isShiftPhotoCompareMarkInRange(mark, range)) members.add(mark);
+                }
             }
         }
-        if (base && marks.size === base.marks.size) return base;
-        const frame = { operation, left: (rect.left - box.left) / box.width, top: (rect.top - box.top) / box.height,
-            right: (rect.right - box.left) / box.width, bottom: (rect.bottom - box.top) / box.height };
-        // Repeating a drag over the same rectangle replaces the old sign.
-        const frames = (base?.frames || []).filter(f => ['left', 'right', 'top', 'bottom'].some(k =>
-            Math.abs(f[k] - frame[k]) * (k === 'left' || k === 'right' ? box.width : box.height) > 1));
-        return { marks, frames: [...frames, frame] };
+        return { ...frame, members };
+    }
+
+    function createFrame(app, overlay, grid, rect, operation, home, linked) {
+        const photos = linked && home ? [home, ...Array.from(overlay.querySelectorAll(imageWrap))
+            .filter(item => item !== home && app.getShiftPhotoCompareDisplayImageRect(item))] : [null];
+        const box = areaBox(app, grid, photos[0]);
+        if (!box.width || !box.height) return null;
+        const f = relativeFrame(rect, box);
+        if ((f.right - f.left) * box.width < 3 || (f.bottom - f.top) * box.height < 3) return null;
+        return measureFrame(app, overlay, grid, { ...f, operation, home, photos });
+    }
+
+    // Replay additions and subtractions in order when an earlier frame moves.
+    // Keep individual taps separate so editing a frame respects explicit choices.
+    function selectedArea(app, frames, overrides = new Map()) {
+        const inside = new Set(), removed = new Set();
+        const set = (mark, on) => {
+            if (on) { inside.add(mark); removed.delete(mark); }
+            else if (inside.delete(mark)) removed.add(mark);
+        };
+        for (const frame of frames) {
+            for (const mark of frame.members) set(mark, frame.operation !== 'remove');
+        }
+        for (const [mark, included] of overrides) {
+            set(mark, included);
+            if (!included) removed.add(mark);
+        }
+        const marks = new Set([...inside].filter(mark => canSelect(app, mark)));
+        return { frames, overrides, inside, removed, marks };
+    }
+
+    function captureArea(app, overlay, grid, rect, previous, operation, home, linked) {
+        const frame = createFrame(app, overlay, grid, rect, operation, home, linked);
+        if (!frame) return previous;
+        const base = operation === 'new' ? null : previous;
+        if (!base) return operation === 'remove' ? previous : selectedArea(app, [frame]);
+        const overrides = new Map(base.overrides);
+        for (const mark of frame.members) overrides.delete(mark);
+        const next = selectedArea(app, [...base.frames, frame], overrides);
+        if (next.inside.size === base.inside.size && [...next.inside].every(mark => base.inside.has(mark))) return previous;
+        return next;
+    }
+
+    function adjustFrame(frame, box, handle, dx, dy) {
+        const w = Math.min(0.5, 5 / box.width), h = Math.min(0.5, 5 / box.height);
+        const x = dx / box.width, y = dy / box.height;
+        const { left, top, right, bottom } = frame;
+        if (handle === 'move') {
+            const u = clamp(x, -left, 1 - right), v = clamp(y, -top, 1 - bottom);
+            return { ...frame, left: left + u, top: top + v, right: right + u, bottom: bottom + v };
+        }
+        return { ...frame,
+            left: handle.includes('w') ? clamp(left + x, 0, right - w) : left,
+            top: handle.includes('n') ? clamp(top + y, 0, bottom - h) : top,
+            right: handle.includes('e') ? clamp(right + x, left + w, 1) : right,
+            bottom: handle.includes('s') ? clamp(bottom + y, top + h, 1) : bottom };
+    }
+
+    const handleNames = { nw: '左上', n: '上', ne: '右上', e: '右', se: '右下', s: '下', sw: '左下', w: '左' };
+    function frameGuides(app, fragment, grid, area, editing) {
+        area.frames.forEach((f, index) => f.photos.forEach((photo, side) => {
+            const frame = document.createElement('div');
+            frame.className = 'photo-direct-area';
+            frame.dataset.area = f.operation;
+            frame.dataset.frame = index;
+            frame.dataset.side = side;
+            frame.classList.toggle('is-linked', !!photo);
+            placeRect(frame, screenFrame(f, areaBox(app, grid, photo)));
+            if (editing) {
+                frame.classList.add('is-editable');
+                const label = '範囲' + (index + 1) + (side ? '（連動）' : '');
+                for (const [key, name] of Object.entries({ move: '移動', ...handleNames })) {
+                    const button = document.createElement('button');
+                    button.type = 'button';
+                    button.dataset.handle = key;
+                    button.setAttribute('aria-label', label + ' ' + name + (key === 'move' ? '' : 'のサイズ変更'));
+                    button.title = button.getAttribute('aria-label') + '（ドラッグ・矢印キー）';
+                    if (key === 'move') button.textContent = index + 1;
+                    frame.append(button);
+                }
+            }
+            fragment.append(frame);
+        }));
     }
 
     function partRect(app, hit, padding) {
@@ -741,19 +841,9 @@
 
     // Outside the mark layers: neither exports, hit tests nor undo snapshots
     // can include the marquee, dashed outlines or exclusion badges.
-    function drawGuides(app, layer, grid, area, fixed, targets) {
+    function drawGuides(app, layer, grid, area, fixed, targets, editing) {
         const fragment = document.createDocumentFragment();
-        if (area) {
-            const box = grid.getBoundingClientRect();
-            for (const f of area.frames) {
-                const frame = document.createElement('div');
-                frame.className = 'photo-direct-area';
-                frame.dataset.area = f.operation;
-                placeRect(frame, { left: box.left + f.left * box.width, top: box.top + f.top * box.height,
-                    right: box.left + f.right * box.width, bottom: box.top + f.bottom * box.height });
-                fragment.append(frame);
-            }
-        }
+        if (area) frameGuides(app, fragment, grid, area, editing);
         if (fixed || targets) {
             const groups = new Map();
             const parts = new Map();
@@ -914,6 +1004,104 @@
         return items;
     }
 
+    const favoriteKey = 'shift_photo_compare_format_favorites';
+    const validInk = value => typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value);
+    // Always build a fresh whitelist, including when reading old or damaged
+    // local storage. A preset cannot carry text, pictures or a source node.
+    function preset(name, source, fields) {
+        if (typeof name !== 'string' || !name.trim() || !validInk(source?.main) || !Array.isArray(fields)) return null;
+        const data = { main: source.main, text: source.text === true, box: source.box === true };
+        const width = (n, min, max) => Number.isFinite(n) && n >= min && n <= max;
+        if (data.box) {
+            if (!data.text || !width(source.borderWidth, 0, 80) || !validInk(source.border)) return null;
+            data.borderWidth = source.borderWidth;
+            data.border = source.border;
+        } else if (!data.text) {
+            if (!width(source.stroke, 0.1, 8)) return null;
+            data.stroke = source.stroke;
+        }
+        if (validInk(source.fill)) data.fill = source.fill;
+        if (source.edges) {
+            const e = source.edges;
+            data.edges = { outline: e.outline === true, innerOutline: e.innerOutline === true };
+            for (const side of ['inner', 'outer']) {
+                if (!(side === 'inner' ? data.edges.innerOutline : data.edges.outline)) continue;
+                const size = side + 'OutlineWidth', ink = side + 'OutlineColor';
+                if (!width(e[size], 1, side === 'inner' ? 30 : 40) || !validInk(e[ink])) return null;
+                data.edges[size] = e[size];
+                data.edges[ink] = e[ink];
+            }
+            if (data.text && data.edges.outline) data.edges.outerOutlineBlur = e.outerOutlineBlur === true;
+        }
+        const enabled = formatItems(data).map(([key]) => key).filter(key => fields.includes(key));
+        return enabled.length ? { name: name.trim().slice(0, 24), data, fields: enabled } : null;
+    }
+
+    function readPresets() {
+        try {
+            const raw = JSON.parse(localStorage.getItem(favoriteKey) || '[]');
+            return Array.isArray(raw) ? raw.map(item => preset(item?.name, item?.data, item?.fields)).filter(Boolean) : [];
+        } catch { return []; }
+    }
+
+    function formatDifferences(plan, source) {
+        const { dest, settings } = plan;
+        const changes = [];
+        const change = (name, from, to) => changes.push({ name, from, to });
+        const percent = n => Math.round(n * 100) + '%';
+        if (settings.stroke != null) change('線幅', percent(dest.stroke), percent(settings.stroke));
+        const borderWidth = settings.boxedBorderWidth ?? settings.calloutBorderWidth;
+        if (borderWidth != null) change('枠線幅', dest.borderWidth + 'px', borderWidth + 'px');
+        if (dest.edges && source.edges) {
+            for (const [key, side, name] of [['innerOutline', 'inner', '内縁'], ['outline', 'outer', '外縁']]) {
+                const size = side + 'OutlineWidth', ink = side + 'OutlineColor';
+                if (key in settings || size in settings) {
+                    const value = e => e[key] ? e[size] + 'px' : 'なし';
+                    change(name, value(dest.edges), value(source.edges));
+                }
+                if (ink in settings) change(name + '色', dest.edges[ink] || 'なし', settings[ink]);
+            }
+            if ('outerOutlineBlur' in settings) {
+                change('外縁ぼかし', dest.edges.outerOutlineBlur ? 'あり' : 'なし', settings.outerOutlineBlur ? 'あり' : 'なし');
+            }
+        }
+        if (plan.runs || 'textColor' in settings || (!dest.box && 'color' in settings)) {
+            change(dest.text ? '文字色' : '線色', dest.main, source.main);
+        }
+        if (dest.box && 'color' in settings) change('枠線色', dest.border, settings.color);
+        if (plan.regions || 'fillColor' in settings) change('塗り', dest.fill || plan.regionInk, source.fill);
+        return changes;
+    }
+
+    function uiNode(tag, className, text) {
+        const element = document.createElement(tag);
+        if (className) element.className = className;
+        if (text != null) element.textContent = text;
+        if (tag === 'button') element.type = 'button';
+        return element;
+    }
+
+    function valueNode(value) {
+        const span = uiNode('span');
+        if (validInk(value)) {
+            const chip = uiNode('i', 'photo-value-chip');
+            chip.style.backgroundColor = value;
+            span.append(chip, value.toUpperCase());
+        } else span.textContent = value;
+        return span;
+    }
+
+    function showDifferences(changes, limit = Infinity) {
+        const group = uiNode('div', 'photo-direct-diffs');
+        for (const { name, from, to } of changes.slice(0, limit)) {
+            const row = uiNode('div', 'photo-direct-difference');
+            row.append(uiNode('b', '', name), valueNode(from), ' → ', valueNode(to));
+            group.append(row);
+        }
+        if (changes.length > limit) group.append(uiNode('small', '', 'ほか' + (changes.length - limit) + '項目'));
+        return group;
+    }
+
     // Resolve the compatible changes once for both the preview and the write.
     function formatPlan(app, source, hit) {
         const dest = readFormat(app, hit);
@@ -921,7 +1109,7 @@
         const fields = source.fields;
         const { mark } = dest, d = mark.dataset;
         const settings = {};
-        let regions, range;
+        let regions, range, regionInk;
         if (fields.has('main') && dest.main !== source.main) {
             if (dest.box && hit.faceIndex != null) range = readInk(app, hit);
             if (!range?.run) settings[dest.box ? 'textColor' : 'color'] = source.main;
@@ -952,6 +1140,7 @@
                 for (const node of mark.querySelectorAll('.shift-photo-polyline-region[data-region-enabled="1"]')) {
                     const item = values[Number(node.dataset.regionIndex)];
                     if (item && item.color !== source.fill) {
+                        regionInk = !regionInk || regionInk === item.color ? item.color : '複数色';
                         item.color = source.fill;
                         regions = values;
                     }
@@ -965,7 +1154,7 @@
             }
         }
         if (!Object.keys(settings).length && !range?.run && !regions) return null;
-        const plan = { hit, settings };
+        const plan = { hit, settings, dest, regionInk };
         if (range?.run) {
             range.run.color = source.main;
             plan.runs = JSON.stringify(range.values);
@@ -1185,11 +1374,20 @@
     }
 
     // Render copies outside the editor's hit tests, mark lists and snapshots.
-    function photoShadow(host) {
+    function photoShadow(app, host) {
         const shadow = host.attachShadow({ mode: 'open' });
         for (const sheet of document.querySelectorAll('link[rel="stylesheet"]')) {
             if (/\/(style|workspace-improvements)\.css$/.test(new URL(sheet.href).pathname)) {
-                shadow.append(sheet.cloneNode(false));
+                const link = sheet.cloneNode(false);
+                // A shadow stylesheet can load after the first animation frame.
+                // Remeasure the preview's outlines once the editor has its real width.
+                link.addEventListener('load', () => {
+                    if (!host.isConnected) return;
+                    for (const mark of shadow.querySelectorAll('.shift-photo-compare-mark:is(.boxedText, .callout)')) {
+                        app.syncShiftPhotoCompareTextOutlineMirror(mark);
+                    }
+                }, { once: true });
+                shadow.append(link);
             }
         }
         return shadow;
@@ -1221,7 +1419,7 @@
         host.inert = true;
         host.setAttribute('aria-hidden', 'true');
         const clone = visualCopy(mark);
-        photoShadow(host).append(clone);
+        photoShadow(app, host).append(clone);
         mark.before(host);
         writeFormat(app, clone, plan);
         copyScroll(mark, clone);
@@ -1240,7 +1438,7 @@
         loupe.setAttribute('aria-hidden', 'true');
         const viewport = document.createElement('div');
         viewport.className = 'photo-direct-glass';
-        const shadow = photoShadow(viewport);
+        const shadow = photoShadow(app, viewport);
         const world = document.createElement('div');
         world.style.cssText = 'position:absolute;left:50%;top:50%;transform-origin:0 0;pointer-events:none';
         shadow.append(world);
@@ -1445,6 +1643,9 @@
         const format = controls.querySelector('.photo-direct-format');
         const fields = controls.querySelector('.photo-direct-fields');
         const allFields = fields.querySelector('.photo-direct-fields-all');
+        const fieldToggle = fields.querySelector('.photo-fields-toggle');
+        const smallScreen = matchMedia('(max-height: 480px), (max-width: 420px)');
+        let fieldsOpen = null;
         const sourceRow = fields.querySelector('.photo-direct-source');
         const resample = controls.querySelector('.photo-direct-resample');
         const finishFormat = controls.querySelector('.photo-direct-format-end');
@@ -1458,6 +1659,24 @@
         const formatActions = controls.querySelector('.photo-direct-format-actions');
         const formatRange = controls.querySelector('.photo-direct-format-range');
         const paste = controls.querySelector('.photo-direct-paste');
+        const rangeActions = controls.querySelector('.photo-area-actions');
+        const undoArea = controls.querySelector('.photo-area-undo');
+        const redoArea = controls.querySelector('.photo-area-redo');
+        const editArea = controls.querySelector('.photo-area-edit');
+        const linkAreas = controls.querySelector('.photo-area-link');
+        const gallery = controls.querySelector('.photo-format-library');
+        const inspect = controls.querySelector('.photo-direct-inspect');
+        const targetsButton = controls.querySelector('.photo-change-list');
+        const trial = controls.querySelector('.photo-format-trial');
+        const original = controls.querySelector('.photo-format-before');
+        const panel = controls.querySelector('.photo-direct-panel');
+        const panelBack = panel.querySelector('.photo-panel-back');
+        const panelBody = panel.querySelector('.photo-panel-body');
+        const panelStatus = panel.querySelector('.photo-panel-status');
+        const past = [], future = [];
+        const skipped = new Set();
+        let linked = false, editing = false, trying = false;
+        const canLink = overlay.querySelectorAll(imageWrap).length > 1;
         let mode = '', fixed = null, copied = null, comparing = null, cancelTrial = null;
         let area = null, operation = 'new', choosing = false, chosenFields = null, plans = [];
         const inBatch = () => !!fixed && mode === 'batch';
@@ -1470,7 +1689,7 @@
             const marks = choosing ? area?.marks || [] : this.getShiftPhotoCompareSelectedMarks();
             const changes = [];
             for (const mark of marks) {
-                if (!overlay.contains(mark) || !canSelect(this, mark)) continue;
+                if ((!choosing && skipped.has(mark)) || !overlay.contains(mark) || !canSelect(this, mark)) continue;
                 const hit = markHitFor(mark);
                 const plan = hit.wrap && formatPlan(this, copied, hit);
                 if (plan) changes.push(plan);
@@ -1478,17 +1697,39 @@
             return changes;
         };
         const showGuides = () => {
+            guides.setAttribute('aria-hidden', String(!editing));
             if ((mode !== 'batch' && !choosingTargets()) || comparing || guideButton.getAttribute('aria-pressed') !== 'true') {
                 guides.replaceChildren();
                 return;
             }
             const targets = choosingTargets() ? plans.map(plan => plan.hit)
                 : !fixed && inRange() && area ? Array.from(area.marks, markHitFor) : null;
-            drawGuides(this, guides, grid, usingArea() && area, fixed, targets);
+            drawGuides(this, guides, grid, usingArea() && area, fixed, targets, editing);
         };
+        const trialCopies = new Map();
         const clearTrial = () => {
             cancelTrial?.();
             cancelTrial = null;
+            for (const copy of trialCopies.values()) copy.remove();
+            trialCopies.clear();
+        };
+        // A checkbox or frame edit should not reload the other previews and
+        // their stylesheets. Replace a copy only if its planned appearance changed.
+        const syncTrialCopies = () => {
+            const remaining = new Set(trialCopies.keys());
+            for (const plan of plans) {
+                const { mark } = plan.hit;
+                remaining.delete(mark);
+                const signature = JSON.stringify([plan.settings, plan.runs, plan.regions]);
+                const previous = trialCopies.get(mark);
+                if (previous?.signature === signature) continue;
+                previous?.remove();
+                trialCopies.set(mark, { signature, remove: previewFormat(this, plan) });
+            }
+            for (const mark of remaining) {
+                trialCopies.get(mark).remove();
+                trialCopies.delete(mark);
+            }
         };
         tolerance.value = '0';
         filter.value = '';
@@ -1532,7 +1773,9 @@
             marquee.hidden = true;
             guides.hidden = false;
             if (press?.surface.hasPointerCapture(press.id)) press.surface.releasePointerCapture(press.id);
+            const adjusting = press?.control;
             press = null;
+            if (adjusting) showGuides();
             cancelAnimationFrame(frame);
             clearTimeout(timer);
         };
@@ -1575,6 +1818,7 @@
             input.value = color;
             output.textContent = color.toUpperCase();
             tip.style.setProperty('--direct-ink', color);
+            palette.style.setProperty('--direct-ink', color);
             swatches().forEach(node => node.setAttribute('aria-pressed', String(node.dataset.color === color)));
             if (fixed) refreshFixed(false);
             if (touch) fold(true);
@@ -1595,6 +1839,7 @@
             list.panel.remove();
             loupe.remove();
             delete context.directColor;
+            palette.style.removeProperty('--direct-ink');
             overlay.classList.remove('photo-direct-active');
             toggle.setAttribute('aria-pressed', 'false');
             swatches().forEach(node => node.removeAttribute('aria-pressed'));
@@ -1611,6 +1856,9 @@
         const dismissPending = () => {
             if (dismissList()) return true;
             if (press?.dragging) { reset(); return true; }
+            if (!panel.hidden) { closePanel(); return true; }
+            if (editing) { setAdjustment(false); return true; }
+            if (trying) { trying = false; refreshFixed(); return true; }
             if (!mode) return false;
             discard();
             return true;
@@ -1646,6 +1894,7 @@
             if (rect) placeRect(indicator, rect);
         };
         const setFormat = source => {
+            fieldsOpen = null;
             copied = source;
             sourceRow.replaceChildren();
             if (!source) return;
@@ -1665,12 +1914,233 @@
                 sourceRow.append(button);
             }
         };
-        const updateReview = () => {
+        const closePanel = (refocus = true) => {
+            if (panel.hidden) return;
+            const opener = panel.dataset.view === 'targets' ? targetsButton : gallery;
+            opener.setAttribute('aria-expanded', 'false');
+            panel.hidden = true;
+            delete panel.dataset.view;
+            panelBody.replaceChildren();
+            panelStatus.textContent = '';
+            indicator.hidden = true;
+            palette.scrollTop = 0;
+            if (!palette.hidden) this.positionShiftPhotoComparePickerPalette();
+            if (refocus) opener.focus({ preventScroll: true });
+        };
+        const openPanel = (view, title, button) => {
+            reset();
+            panel.dataset.view = view;
+            panel.hidden = false;
+            panel.querySelector('strong').textContent = title;
+            panelBody.replaceChildren();
+            panelBody.scrollTop = palette.scrollTop = 0;
+            panelStatus.textContent = '';
+            button.setAttribute('aria-expanded', 'true');
+            panelBack.focus({ preventScroll: true });
+        };
+        panelBack.addEventListener('click', () => closePanel(), { signal });
+        const persistPresets = (items, message) => {
+            try {
+                localStorage.setItem(favoriteKey, JSON.stringify(items));
+            } catch {
+                panelStatus.textContent = '保存できません。ブラウザの空き容量や設定を確認してください。';
+                return;
+            }
+            showLibrary();
+            panelStatus.textContent = message;
+        };
+        const showLibrary = () => {
+            openPanel('presets', '書式のお気に入り', gallery);
+            const items = readPresets();
+            if (copied?.fields.size) {
+                const saveRow = uiNode('div', 'photo-format-save-row');
+                const name = uiNode('input', 'photo-format-name');
+                name.type = 'text';
+                name.placeholder = '書式の名前';
+                name.autocomplete = 'off';
+                name.maxLength = 24;
+                name.setAttribute('aria-label', '書式の名前');
+                const save = uiNode('button', 'photo-format-save', '保存');
+                save.disabled = true;
+                const existing = () => items.some(item => item.name === name.value.trim());
+                name.oninput = () => {
+                    save.disabled = !name.value.trim();
+                    save.textContent = existing() ? '上書き保存' : '保存';
+                };
+                name.onkeydown = e => {
+                    if (e.key !== 'Enter' || e.isComposing) return;
+                    e.preventDefault();
+                    if (!e.repeat && !existing()) save.click();
+                };
+                save.onclick = () => {
+                    const record = preset(name.value, copied, [...copied.fields]);
+                    if (!record) {
+                        panelStatus.textContent = '名前とコピーする項目を確認してください。';
+                        return;
+                    }
+                    const rest = readPresets().filter(item => item.name !== record.name);
+                    persistPresets([record, ...rest], '「' + record.name + '」を保存しました');
+                };
+                saveRow.append(name, save);
+                panelBody.append(uiNode('p', '', '選択中の' + copied.fields.size + '項目をこのブラウザに保存'), saveRow);
+            } else panelBody.append(uiNode('p', '', '書式を取得し、項目を選んでから保存できます。'));
+            if (!items.length) panelBody.append(uiNode('p', 'photo-panel-empty', '保存した書式はありません'));
+            for (const item of items) {
+                const row = uiNode('div', 'photo-format-record');
+                const use = uiNode('button', 'photo-format-use');
+                use.setAttribute('aria-label', item.name + 'を呼び出す');
+                use.append(uiNode('strong', '', item.name));
+                const labels = uiNode('span', 'photo-preset-fields');
+                for (const [key, label, ink] of formatItems(item.data)) {
+                    if (!item.fields.includes(key)) continue;
+                    const part = uiNode('span');
+                    if (ink) {
+                        const chip = uiNode('i', 'photo-value-chip');
+                        chip.style.backgroundColor = ink;
+                        part.append(chip);
+                    }
+                    part.append(label);
+                    labels.append(part);
+                }
+                use.append(labels);
+                use.onclick = () => {
+                    chosenFields = new Set(item.fields);
+                    setFormat({ ...item.data, name: item.name });
+                    closePanel();
+                    refreshFixed();
+                    this.showShiftPhotoCompareActionMessage('「' + item.name + '」を呼び出しました。');
+                };
+                const remove = uiNode('button', 'photo-format-delete', '削除');
+                remove.setAttribute('aria-label', item.name + 'を削除');
+                remove.onclick = () => {
+                    if (!remove.dataset.confirm) {
+                        remove.dataset.confirm = '1';
+                        remove.textContent = '削除する';
+                        panelStatus.textContent = 'もう一度押すと「' + item.name + '」を削除します';
+                        return;
+                    }
+                    persistPresets(readPresets().filter(record => record.name !== item.name), '削除しました');
+                };
+                remove.onblur = () => {
+                    delete remove.dataset.confirm;
+                    remove.textContent = '削除';
+                    panelStatus.textContent = '';
+                };
+                row.append(use, remove);
+                panelBody.append(row);
+            }
+            this.positionShiftPhotoComparePickerPalette();
+        };
+        gallery.addEventListener('click', showLibrary, { signal });
+        const changeRows = () => {
+            if (inBatch()) {
+                const color = context.directColor.color;
+                return fixed.candidates.map(hit => {
+                    const locked = hit.mark && this.isShiftPhotoCompareMarkLocked(hit.mark);
+                    const removed = inRange() && area?.removed.has(hit.mark);
+                    const reason = locked ? 'ロック中' : removed ? '範囲から除外' : hit.original === color ? 'すでに同じ色' : '';
+                    let name = hit.label === '文字の中' ? '文字色' : hit.label;
+                    if (hit.runStart != null) name += '（' + (hit.runStart + 1) + '字目〜）';
+                    if (hit.cell != null) name += '（セル' + (hit.cell + 1) + '）';
+                    if (hit.region != null) name += '（区画' + (hit.region + 1) + '）';
+                    return { hit, reason, checked: !reason && !fixed.excluded.has(hit),
+                        changes: [{ name, from: hit.original, to: color }] };
+                });
+            }
+            if (!copied) return [];
+            // Keep a row in place as its checkbox changes, including after a range subtraction.
+            const marks = choosing ? new Set([...(area?.frames.flatMap(frame => [...frame.members]) || []),
+                ...(area?.overrides.keys() || [])].filter(mark => area.inside.has(mark) || area.removed.has(mark)))
+                : this.getShiftPhotoCompareSelectedMarks();
+            const rows = [];
+            for (const mark of marks) {
+                const hit = markHitFor(mark);
+                if (!hit.wrap || !overlay.contains(mark)) continue;
+                const plan = formatPlan(this, copied, hit);
+                const removed = choosing && area.removed.has(mark) && !area.overrides.has(mark);
+                const reason = this.isShiftPhotoCompareMarkLocked(mark) ? 'ロック中'
+                    : mark === copied.mark ? 'コピー元' : removed ? '範囲から除外'
+                    : !canSelect(this, mark) ? '非表示' : !readFormat(this, hit) ? '対象外の図形'
+                    : !copied.fields.size ? '項目未選択' : !plan ? '変更なし・該当項目なし' : '';
+                const checked = !reason && (choosing ? area.marks.has(mark) : !skipped.has(mark));
+                rows.push({ hit, reason, checked, changes: plan ? formatDifferences(plan, copied) : [] });
+            }
+            return rows;
+        };
+        const renderTargets = changedBox => {
+            const updateCount = () => {
+                const count = inBatch() ? fixed.hits.length : plans.length;
+                const excluded = panelBody.querySelectorAll('.photo-target-row').length - count;
+                panelStatus.textContent = '変更 ' + count + (inBatch() ? 'か所' : '件') + '　対象外 ' + excluded;
+            };
+            // Only this checkbox changed. Preserve the focused control, scroll
+            // position and the other rows, even for a large selection.
+            if (changedBox && panelBody.contains(changedBox)) {
+                changedBox.closest('.photo-target-row').querySelector('.photo-target-body > small').hidden = changedBox.checked;
+                updateCount();
+                return;
+            }
+            const photos = [...overlay.querySelectorAll(imageWrap)];
+            const rows = changeRows();
+            const active = panelBody.querySelector(':focus')?.dataset.row;
+            const scrollTop = panelBody.scrollTop;
+            const fragment = document.createDocumentFragment();
+            if (!rows.length) fragment.append(uiNode('p', 'photo-panel-empty', '対象がありません。図形を選択するか、範囲を指定してください。'));
+            for (const { hit, reason, checked, changes } of rows) {
+                const { mark, wrap } = hit;
+                const index = photos.indexOf(wrap);
+                const scopeName = index < 0 ? '全体' : '写真' + (index + 1);
+                const label = scopeName + '　' + (mark ? this.getShiftPhotoCompareMarkLabel(mark, Number(mark.dataset.markListIndex) || 0) : '背景');
+                const row = uiNode('label', 'photo-target-row');
+                const box = uiNode('input');
+                box.type = 'checkbox';
+                box.checked = checked;
+                box.disabled = !!reason;
+                box.dataset.row = String(fragment.childElementCount);
+                box.setAttribute('aria-label', label + ' ' + changes.map(c => c.name).join('・'));
+                const body = uiNode('span', 'photo-target-body');
+                body.append(uiNode('strong', '', label));
+                const explanation = uiNode('small', '', reason || '個別に除外');
+                explanation.hidden = checked;
+                body.append(explanation);
+                if (changes.length && (!reason || inBatch())) body.append(showDifferences(changes));
+                row.append(box, body);
+                box.onchange = () => {
+                    if (reason || comparing) return;
+                    if (inBatch()) {
+                        if (inRange()) checkpoint();
+                        if (box.checked) fixed.excluded.delete(hit);
+                        else fixed.excluded.add(hit);
+                        refreshFixed(false, box);
+                    } else if (choosing) toggleMark(mark, box);
+                    else {
+                        if (box.checked) skipped.delete(mark);
+                        else skipped.add(mark);
+                        refreshFixed(true, box);
+                    }
+                };
+                row.onpointerenter = box.onfocus = () => showCandidate(hit);
+                row.onpointerleave = box.onblur = () => { indicator.hidden = true; };
+                fragment.append(row);
+            }
+            panelBody.replaceChildren(fragment);
+            panelBody.scrollTop = scrollTop;
+            if (active != null) panelBody.querySelector('[data-row="' + active + '"]')?.focus({ preventScroll: true });
+            updateCount();
+        };
+        targetsButton.addEventListener('click', () => {
+            openPanel('targets', '変更対象の一覧', targetsButton);
+            renderTargets();
+            this.positionShiftPhotoComparePickerPalette();
+        }, { signal });
+        const updateReview = changedBox => {
             const many = mode === 'batch', styling = mode === 'format';
+            controls.classList.toggle('has-range', usingArea());
             pin.setAttribute('aria-pressed', String(mode === 'pin'));
             batch.setAttribute('aria-pressed', String(many));
             format.setAttribute('aria-pressed', String(styling));
-            filter.disabled = styling;
+            filter.disabled = filter.hidden = styling;
+            gallery.hidden = !styling;
             input.disabled = styling;
             if (mode) controls.dataset.mode = mode;
             else delete controls.dataset.mode;
@@ -1684,7 +2154,15 @@
             resample.hidden = !styling || !copied;
             finishFormat.hidden = !styling;
             exclude.hidden = !inBatch() && !usingArea();
-            rangeTools.hidden = !usingArea();
+            rangeActions.hidden = rangeTools.hidden = !usingArea();
+            if (!usingArea() || !area?.frames.length) editing = false;
+            undoArea.disabled = !past.length;
+            redoArea.disabled = !future.length;
+            linkAreas.hidden = !canLink;
+            linkAreas.setAttribute('aria-pressed', String(linked));
+            editArea.disabled = !area?.frames.length;
+            editArea.setAttribute('aria-pressed', String(editing));
+            editArea.textContent = editing ? '調整完了' : '枠調整';
             if (operation === 'remove' && !area?.marks.size) operation = 'new';
             for (const button of rangeTools.children) {
                 button.setAttribute('aria-pressed', String(button.dataset.area === operation));
@@ -1694,11 +2172,26 @@
             actions.hidden = !fixed;
             const global = fixed?.hit.wrap.matches('.shift-photo-compare-global-layer');
             scope.options[0].textContent = global ? '全体レイヤー' : 'この写真';
+            if (copied?.main) palette.style.setProperty('--shelf-ink', copied.main);
+            else palette.style.removeProperty('--shelf-ink');
             fields.hidden = !copied;
             formatActions.hidden = !copied;
             formatRange.setAttribute('aria-pressed', String(choosing));
             plans = selectionPlans();
+            inspect.hidden = !copied && !inBatch();
+            trial.hidden = !copied;
+            trial.disabled = !plans.length && !trying;
+            trial.setAttribute('aria-pressed', String(trying));
+            trial.textContent = trying ? '試し表示を終了' : '一括プレビュー';
+            original.hidden = !trying;
+            original.disabled = !plans.length;
             if (copied) {
+                const expanded = fieldsOpen ?? !(choosing && smallScreen.matches);
+                sourceRow.hidden = allFields.hidden = !expanded;
+                fieldToggle.setAttribute('aria-expanded', String(expanded));
+                fieldToggle.title = (copied.name || 'コピーする項目') + (expanded ? 'を折りたたむ' : 'を開く');
+                fieldToggle.querySelector('span').textContent = (copied.name || 'コピーする項目') +
+                    (expanded ? '' : '（' + copied.fields.size + '）');
                 allFields.textContent = copied.fields.size === sourceRow.childElementCount ? '全解除' : '全選択';
                 for (const button of sourceRow.children) {
                     button.setAttribute('aria-pressed', String(copied.fields.has(button.dataset.field)));
@@ -1709,7 +2202,7 @@
             }
             if (styling) {
                 info.textContent = !copied ? '書式のコピー元を選択'
-                    : !copied.fields.size ? '項目を選択' : !choosing ? '合わせて試し表示'
+                    : !copied.fields.size ? '項目を選択' : trying ? plans.length + '件を試し表示中' : !choosing ? '合わせて試し表示'
                     : !area ? 'ドラッグで囲む' : plans.length ? '押して追加・除外' : '変更対象なし';
             } else if (!fixed) {
                 info.textContent = inRange() ? (!area ? 'ドラッグで囲む' : area.marks.size ? '範囲内の色を選択' : '図形なし・再指定')
@@ -1734,10 +2227,13 @@
                 hint.hidden = usingArea() && !fixed?.excludedCount;
                 hint.textContent = fixed?.excludedCount ? fixed.excludedCount + 'か所を除外中' : '押すと除外・もう一度で復帰';
             }
+            if (editing) info.textContent = '枠内で移動・端で伸縮';
+            if (panel.dataset.view === 'targets') renderTargets(changedBox);
             if (!palette.hidden) this.positionShiftPhotoComparePickerPalette();
         };
-        const refreshFixed = (recount = true) => {
-            clearTrial();
+        const refreshFixed = (recount = true, changedBox = null) => {
+            const previewing = copied && trying && !comparing;
+            if (!previewing) clearTrial();
             if (fixed) {
                 const { hit, source, excluded } = fixed;
                 const { color } = context.directColor;
@@ -1745,9 +2241,12 @@
                     if (!fixed.parts) fixed.parts = batchParts(this, overlay, hit, source);
                     if (recount) {
                         fixed.byOwner = new Map();
-                        fixed.matches = fixed.parts.filter(item => (inRange() ? area?.marks.has(item.mark)
+                        fixed.candidates = fixed.parts.filter(item => (inRange()
+                            ? area?.inside.has(item.mark) || area?.removed.has(item.mark)
                             : scope.value === 'all' || item.wrap === hit.wrap) &&
                             matchesFilter(item, filter.value) && item.distance <= Number(tolerance.value));
+                        fixed.matches = fixed.candidates.filter(item => item.photo ||
+                            ((!inRange() || area?.marks.has(item.mark)) && !this.isShiftPhotoCompareMarkLocked(item.mark)));
                         for (const part of fixed.matches) {
                             const owner = part.photo || part.mark;
                             if (!fixed.byOwner.has(owner)) fixed.byOwner.set(owner, []);
@@ -1763,11 +2262,17 @@
                     if (!inBatch()) showCandidate(hit);
                 }
             }
-            updateReview();
+            updateReview(changedBox);
+            if (previewing) syncTrialCopies();
             showGuides();
         };
         const discard = () => {
-            fixed = comparing = null;
+            releaseCompare();
+            fixed = null;
+            linked = editing = trying = false;
+            skipped.clear();
+            resetHistory();
+            closePanel(false);
             chosenFields = null;
             setFormat(null);
             area = null;
@@ -1776,8 +2281,6 @@
             if (scope.value === 'range') scope.value = 'local';
             guides.replaceChildren();
             mode = '';
-            before.setAttribute('aria-pressed', 'false');
-            before.querySelector('span').textContent = '長押し比較';
             tolerance.value = '0';
             clearTrial();
             reset();
@@ -1787,9 +2290,11 @@
             if (mode === next) return discard();
             if (next === 'format' || mode === 'format') {
                 const selection = (inRange() || choosing) && area;
+                const paired = linked;
                 discard();
                 if (selection && (next === 'batch' || next === 'format')) {
                     area = selection;
+                    linked = paired;
                     if (next === 'format') choosing = true;
                     else scope.value = 'range';
                 }
@@ -1825,16 +2330,104 @@
                 this.showShiftPhotoCompareActionMessage(hits.length + 'か所の色を変更しました。');
             } else this.showShiftPhotoCompareActionMessage('対象が変わりました。もう一度選択してください。');
         };
+        // Selection edits are local to this conversion. The document receives
+        // one undo entry only after the final paint or format action.
+        const rangeState = () => ({
+            area, linked, skipped: [...skipped], excluded: [...(fixed?.excluded || [])]
+        });
+        const checkpoint = () => {
+            past.push(rangeState());
+            if (past.length > 60) past.shift();
+            future.length = 0;
+        };
+        const resetHistory = () => { past.length = future.length = 0; };
+        const restoreRange = redo => {
+            const from = redo ? future : past;
+            if (!from.length || comparing) return;
+            reset();
+            (redo ? past : future).push(rangeState());
+            const state = from.pop();
+            area = state.area;
+            linked = state.linked;
+            skipped.clear();
+            state.skipped.forEach(mark => skipped.add(mark));
+            if (fixed) fixed.excluded = new Set(state.excluded);
+            refreshFixed();
+        };
+        const changeArea = (next, changedBox) => {
+            if (next === area) return;
+            checkpoint();
+            area = next;
+            refreshFixed(true, changedBox);
+        };
+        const toggleMark = (mark, changedBox) => {
+            const overrides = new Map(area?.overrides);
+            overrides.set(mark, !area?.marks.has(mark));
+            changeArea(selectedArea(this, area?.frames || [], overrides), changedBox);
+        };
+        const setAdjustment = value => {
+            reset();
+            editing = value;
+            if (value) guideButton.setAttribute('aria-pressed', 'true');
+            updateReview();
+            showGuides();
+        };
+        undoArea.addEventListener('click', () => restoreRange(false), { signal });
+        redoArea.addEventListener('click', () => restoreRange(true), { signal });
+        editArea.addEventListener('click', () => setAdjustment(!editing), { signal });
+        linkAreas.addEventListener('click', () => {
+            reset();
+            checkpoint();
+            linked = !linked;
+            if (area) {
+                const frames = area.frames.map(f => {
+                    const rect = screenFrame(f, areaBox(this, grid, f.photos[0]));
+                    const home = f.home || this.findShiftPhotoCompareImageWrapAtPoint(
+                        (rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2);
+                    return createFrame(this, overlay, grid, rect, f.operation, home, linked) || f;
+                });
+                area = selectedArea(this, frames, area.overrides);
+            }
+            refreshFixed();
+        }, { signal });
+        const replaceFrame = (index, frame) => {
+            const frames = area.frames.slice();
+            if (frame) frames[index] = measureFrame(this, overlay, grid, frame);
+            else frames.splice(index, 1);
+            changeArea(frames.length || area.overrides.size ? selectedArea(this, frames, area.overrides) : null);
+        };
+        const controlFor = node => {
+            const button = node.closest?.('[data-handle]');
+            if (!button || !guides.contains(button) || !editing) return null;
+            const { frame, side } = button.parentElement.dataset;
+            const base = area.frames[Number(frame)];
+            return { index: Number(frame), side, handle: button.dataset.handle, base,
+                box: areaBox(this, grid, base.photos[Number(side)]) };
+        };
+        const moveFrame = event => {
+            const { index, box, handle, base } = press.control;
+            const frame = adjustFrame(base, box, handle, event.clientX - press.x, event.clientY - press.y);
+            for (const node of guides.querySelectorAll('[data-frame="' + index + '"]')) {
+                const box = areaBox(this, grid, frame.photos[Number(node.dataset.side)]);
+                placeRect(node, screenFrame(frame, box));
+            }
+            return frame;
+        };
         pin.addEventListener('click', () => setMode('pin'), { signal });
         batch.addEventListener('click', () => setMode('batch'), { signal });
         format.addEventListener('click', () => setMode('format'), { signal });
-        resample.addEventListener('click', () => { reset(); setFormat(null); refreshFixed(); }, { signal });
+        resample.addEventListener('click', () => {
+            reset();
+            trying = false;
+            setFormat(null);
+            refreshFixed();
+        }, { signal });
         rangeTools.addEventListener('click', event => {
             const button = event.target.closest('button[data-area]');
             if (!button || button.disabled) return;
             reset();
             operation = button.dataset.area;
-            updateReview();
+            setAdjustment(false);
             if (event.detail) button.blur();
         }, { signal });
         formatRange.addEventListener('click', () => {
@@ -1844,9 +2437,12 @@
         }, { signal });
         paste.addEventListener('click', () => {
             reset();
+            clearTrial();
             const current = selectionPlans();
             if (current.length === plans.length && current.every((p, i) => p.hit.mark === plans[i].hit.mark) &&
                 applyFormats(this, current)) {
+                trying = editing = false;
+                resetHistory();
                 this.showShiftPhotoCompareActionMessage(current.length + '件に書式を反映しました。');
             } else this.showShiftPhotoCompareActionMessage('対象が変わりました。もう一度確認してください。');
             refreshFixed();
@@ -1855,7 +2451,8 @@
         // Handle a clean tap once, leaving scrolling and multi-touch to the browser.
         let tap = null;
         review.addEventListener('touchstart', e => {
-            const button = e.target.closest('.photo-direct-range button, .photo-direct-format-actions button');
+            const button = e.target.closest('.photo-direct-range button, .photo-direct-format-actions button, ' +
+                '.photo-area-actions button, .photo-change-list, .photo-format-trial');
             const touch = e.touches[0];
             tap = button && !button.disabled && e.touches.length === 1
                 ? { button, x: touch.clientX, y: touch.clientY } : null;
@@ -1875,7 +2472,7 @@
         }, { signal, passive: false });
         fields.addEventListener('click', event => {
             const button = event.target.closest('button');
-            if (!copied || !button) return;
+            if (!copied || !button || button === fieldToggle) return;
             const chosen = copied.fields;
             const key = button.dataset.field;
             if (button === allFields) {
@@ -1907,8 +2504,7 @@
         }, { signal });
         guideButton.addEventListener('click', event => {
             guideButton.setAttribute('aria-pressed', String(guideButton.getAttribute('aria-pressed') !== 'true'));
-            reset();
-            showGuides();
+            setAdjustment(false);
             if (event.detail) guideButton.blur();
         }, { signal });
         tolerance.addEventListener('input', () => refreshFixed(), { signal });
@@ -1917,47 +2513,64 @@
             refreshFixed();
         }, { signal });
         includeAll.addEventListener('click', () => {
+            if (inRange() && fixed?.excluded.size) checkpoint();
             fixed?.excluded.clear();
             refreshFixed(false);
         }, { signal });
-        // A momentary comparison only suspends the visual overrides. Keep the
-        // trial colour, tolerance, exclusions and undo stack completely intact.
-        const compare = token => {
-            if (!fixed || before.disabled || comparing) return;
-            comparing = token;
+        fieldToggle.addEventListener('click', () => {
+            fieldsOpen = sourceRow.hidden;
+            updateReview();
+        }, { signal });
+        smallScreen.addEventListener('change', () => { if (copied) updateReview(); }, { signal });
+        trial.addEventListener('click', () => {
+            reset();
+            trying = !trying;
+            refreshFixed();
+        }, { signal });
+        // Holding either compare button suspends just the visual overrides.
+        const compare = (button, token) => {
+            if (button.disabled || comparing) return;
+            comparing = { button, token };
             reset();
             clearTrial();
             guides.replaceChildren();
             indicator.hidden = true;
-            before.setAttribute('aria-pressed', 'true');
-            before.querySelector('span').textContent = '変更前';
+            button.setAttribute('aria-pressed', 'true');
+            (button.querySelector('span') || button).textContent = '変更前';
+        };
+        const releaseCompare = () => {
+            if (!comparing) return;
+            const { button } = comparing;
+            comparing = null;
+            button.setAttribute('aria-pressed', 'false');
+            (button.querySelector('span') || button).textContent = '長押し比較';
         };
         const resume = () => {
             if (!comparing) return;
-            comparing = null;
-            before.setAttribute('aria-pressed', 'false');
-            before.querySelector('span').textContent = '長押し比較';
+            releaseCompare();
             refreshFixed(false);
         };
-        before.addEventListener('pointerdown', e => {
-            if (!e.isPrimary || e.button !== 0 || comparing || !fixed) return;
-            e.preventDefault();
-            before.setPointerCapture(e.pointerId);
-            compare(e.pointerId);
-        }, { signal });
-        for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
-            before.addEventListener(type, e => { if (comparing === e.pointerId) resume(); }, { signal });
+        for (const button of [before, original]) {
+            button.addEventListener('pointerdown', e => {
+                if (!e.isPrimary || e.button !== 0 || comparing || button.disabled) return;
+                e.preventDefault();
+                button.setPointerCapture(e.pointerId);
+                compare(button, e.pointerId);
+            }, { signal });
+            for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+                button.addEventListener(type, e => { if (comparing?.token === e.pointerId) resume(); }, { signal });
+            }
+            button.addEventListener('contextmenu', e => e.preventDefault(), { signal });
+            button.addEventListener('keydown', e => {
+                if (![' ', 'Enter'].includes(e.key)) return;
+                e.preventDefault();
+                if (!e.repeat) compare(button, 'keyboard');
+            }, { signal });
+            button.addEventListener('keyup', e => {
+                if (comparing?.token === 'keyboard' && [' ', 'Enter'].includes(e.key)) resume();
+            }, { signal });
+            button.addEventListener('blur', () => { if (comparing?.token === 'keyboard') resume(); }, { signal });
         }
-        before.addEventListener('contextmenu', e => e.preventDefault(), { signal });
-        before.addEventListener('keydown', e => {
-            if (![' ', 'Enter'].includes(e.key)) return;
-            e.preventDefault();
-            if (!e.repeat) compare('keyboard');
-        }, { signal });
-        before.addEventListener('keyup', e => {
-            if (comparing === 'keyboard' && [' ', 'Enter'].includes(e.key)) resume();
-        }, { signal });
-        before.addEventListener('blur', () => { if (comparing === 'keyboard') resume(); }, { signal });
         window.addEventListener('blur', resume, { signal });
         document.addEventListener('visibilitychange', () => { if (document.hidden) resume(); }, { signal });
         const radiusAt = event => mode === 'format' || snap.getAttribute('aria-pressed') !== 'true'
@@ -2017,7 +2630,7 @@
                 previewed = { ...hit, color, cycle };
                 const undo = previewParts(this, hit, entry || styling ? [] : [hit], color, !!cycle);
                 const plan = copied && formatPlan(this, copied, hit);
-                const cancelFormat = plan && previewFormat(this, plan);
+                const cancelFormat = plan && !trying && previewFormat(this, plan);
                 previewed.plan = plan;
                 cancelPreview = () => { cancelFormat?.(); undo(); };
             }
@@ -2037,6 +2650,7 @@
                             : choosing ? area?.marks.has(hit.mark) ? '押して除外' : '押して追加'
                             : '試し表示・押して書式を反映';
                         tip.textContent = partName(this, hit).split(' ・ ')[0] + ' ・ ' + action;
+                        if (previewed?.plan) tip.append(showDifferences(formatDifferences(previewed.plan, copied), 3));
                     } else {
                         const original = readInk(this, hit).current;
                         const sample = document.createElement('i');
@@ -2062,6 +2676,7 @@
                     if (!committed && hit.front?.length) tip.append(' ・ 手前を透過中');
                 }
             }
+            tip.classList.toggle('has-format', !!previewed?.plan);
             tip.classList.toggle('is-locked', !!(hit.locked || hit.empty));
             tip.hidden = !list.panel.hidden;
             const gap = event.pointerType === 'touch' ? 58 : 16;
@@ -2088,9 +2703,11 @@
                     clearPreview();
                     const plan = formatPlan(this, copied, hit);
                     if (plan && choosing) {
-                        if (!area) area = { marks: new Set(), frames: [] };
-                        if (!area.marks.delete(hit.mark)) area.marks.add(hit.mark);
+                        reset();
+                        toggleMark(hit.mark);
+                        return;
                     } else if (plan && applyFormats(this, [plan])) {
+                        resetHistory();
                         this.showShiftPhotoCompareActionMessage('書式を反映しました。続けて別の図形を選べます。');
                     }
                 }
@@ -2101,6 +2718,7 @@
             if (inBatch()) {
                 const entry = batchEntry(this, fixed, hit);
                 if (!entry) return;
+                if (inRange()) checkpoint();
                 if (fixed.excluded.has(entry)) fixed.excluded.delete(entry);
                 else fixed.excluded.add(entry);
                 refreshFixed(false);
@@ -2138,8 +2756,36 @@
         };
         const consume = e => { e.preventDefault(); e.stopImmediatePropagation(); };
         window.addEventListener('keydown', e => {
-            if ((e.ctrlKey || e.metaKey) && ['z', 'y'].includes(e.key.toLowerCase())) discard();
-            if (press?.dragging) return;
+            if (e.isComposing || e.target.closest?.('.photo-direct-panel input[type="text"]')) return;
+            if ((e.ctrlKey || e.metaKey) && ['z', 'y'].includes(e.key.toLowerCase())) {
+                if (usingArea() && (past.length || future.length || press?.dragging)) {
+                    consume(e);
+                    if (press?.dragging) reset();
+                    else if (!e.repeat) restoreRange(e.shiftKey || e.key.toLowerCase() === 'y');
+                    return;
+                }
+                discard();
+                return;
+            }
+            if (press?.dragging || !panel.hidden) return;
+            const control = controlFor(e.target);
+            if (control) {
+                const { index, side, box, handle, base } = control;
+                if (e.key === 'Delete' || e.key === 'Backspace') {
+                    consume(e);
+                    if (!e.repeat) replaceFrame(index, null);
+                } else if (['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key)) {
+                    consume(e);
+                    const step = e.shiftKey ? 10 : 1;
+                    const x = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
+                    const y = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
+                    replaceFrame(index, adjustFrame(base, box, handle, x, y));
+                    guides.querySelector('[data-frame="' + index + '"][data-side="' + side + '"] [data-handle="' + handle + '"]')
+                        ?.focus({ preventScroll: true });
+                }
+                return;
+            }
+            if (e.target.closest?.('.photo-area-actions, .photo-direct-inspect, .photo-format-library, .photo-palette-stow')) return;
             if (fixed && e.target.closest?.('.photo-direct-before, .photo-direct-mini, .photo-direct-include-all, .photo-direct-exact, .photo-direct-guides, .photo-direct-snap, .photo-direct-range')) return;
             if (comparing) return;
             if (fixed && !(inBatch() && cursor && (e.key === 'Tab' || cycle))) {
@@ -2211,7 +2857,17 @@
         window.addEventListener('pointerdown', e => {
             if (list.panel.contains(e.target)) return;
             if (comparing) return;
-            if (fixed && palette.contains(e.target)) {
+            const control = controlFor(e.target);
+            if (control) {
+                consume(e);
+                if (e.button !== 0 || !e.isPrimary || press) return;
+                reset();
+                press = { id: e.pointerId, surface: e.target, control, x: e.clientX, y: e.clientY, dragging: true };
+                e.target.setPointerCapture(e.pointerId);
+                return;
+            }
+            if (palette.contains(e.target) || (palette.classList.contains('is-stowed') &&
+                e.target.closest?.('#shift-photo-compare-palette-toggle'))) {
                 if (cursor || cycle) reset();
                 return;
             }
@@ -2223,18 +2879,30 @@
                 return;
             }
             consume(e);
+            if (editing) { setAdjustment(false); return; }
+            if (!panel.hidden && !palette.classList.contains('is-stowed')) { closePanel(); return; }
+            if (trying && !choosing) {
+                this.showShiftPhotoCompareActionMessage('一括プレビュー中です。貼り付けを確定するか、試し表示を終了してください。');
+                return;
+            }
             if ((fixed && !inBatch()) || dismissList()) return;
             if (e.button !== 0 || !e.isPrimary || press) return;
             release();
             const op = e.ctrlKey || e.metaKey ? 'remove' : e.shiftKey ? 'add' : operation;
             press = { id: e.pointerId, surface: wrap, x: e.clientX, y: e.clientY,
-                operation: op === 'remove' && !area?.marks.size ? 'new' : op };
+                home: this.findShiftPhotoCompareImageWrapAtPoint(e.clientX, e.clientY),
+                operation: op };
             wrap.setPointerCapture(e.pointerId);
             if (inRange() && !area) return;
             preview(e);
             timer = setTimeout(openList, 460);
         }, capture);
         window.addEventListener('pointermove', e => {
+            if (press?.control) {
+                if (press.id === e.pointerId) { consume(e); moveFrame(e); }
+                return;
+            }
+            if (editing || (trying && !choosing) || (!panel.hidden && !palette.classList.contains('is-stowed'))) return;
             if (!e.isPrimary || !list.panel.hidden || comparing || (fixed && !inBatch())) return;
             if (!press && !e.target.closest?.(surface)) {
                 if (cursor || cycle) reset();
@@ -2257,15 +2925,23 @@
         window.addEventListener('pointerup', e => {
             if (press?.id !== e.pointerId) return;
             consume(e);
+            if (press.control) {
+                const { index } = press.control;
+                const moved = Math.hypot(press.x - e.clientX, press.y - e.clientY) > 1;
+                const adjusted = moveFrame(e);
+                release();
+                if (moved) replaceFrame(index, adjusted);
+                return;
+            }
             if ((inRange() || copied) && list.panel.hidden && (press.dragging ||
                 Math.hypot(e.clientX - press.x, e.clientY - press.y) > (e.pointerType === 'touch' ? 9 : 5))) {
                 const rect = dragArea(e);
-                const op = press.operation;
+                const { operation: op, home } = press;
                 reset();
                 if (rect.right - rect.left >= 4 && rect.bottom - rect.top >= 4) {
-                    area = captureArea(this, overlay, grid, rect, area, op);
-                    if (copied) choosing = true;
-                    refreshFixed();
+                    const next = captureArea(this, overlay, grid, rect, area, op, home, linked && usingArea());
+                    if (copied && next !== area) choosing = true;
+                    changeArea(next);
                 }
                 return;
             }

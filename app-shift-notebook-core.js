@@ -18328,6 +18328,10 @@
         event?.preventDefault?.();
         event?.stopPropagation?.();
         event?.stopImmediatePropagation?.();
+        if (document.querySelector('#shift-photo-compare-picker-palette.is-stowed')) {
+            this.toggleShiftPhotoComparePaletteShelf(false);
+            return;
+        }
         if (this._shiftPhotoCompareContext?.directColor) {
             const direct = this._shiftPhotoCompareContext.directColor;
             if (!direct.dismissPending()) direct.stop();
@@ -22387,7 +22391,8 @@
         return `
             <div class="shift-photo-compare-picker-palette" id="shift-photo-compare-picker-palette" data-size="${this.getShiftPhotoComparePickerPaletteSize()}" hidden onpointerdown="app.handleShiftPhotoComparePalettePointerDown(event)" onclick="if(event.detail === 0) app.handleShiftPhotoComparePalettePointerDown(event)" onpointerover="app.previewShiftPhotoComparePaletteColor(event)" onpointerleave="app.clearShiftPhotoComparePalettePreview()" onfocusin="app.previewShiftPhotoComparePaletteColor(event)" onfocusout="app.clearShiftPhotoComparePalettePreview()">
                 <div class="shift-photo-compare-picker-palette-head" onpointerdown="app.startShiftPhotoComparePickerPaletteDrag(event)" title="ドラッグでパレットを移動">
-                    <span><i class="fa-solid fa-palette"></i> カラーパレット</span>
+                    <span><i class="fa-solid fa-palette" aria-hidden="true"></i> <b>カラーパレット</b></span>
+                    <button type="button" class="photo-palette-stow" aria-label="パレットを収納" title="パレットを収納" aria-expanded="true" onclick="app.toggleShiftPhotoComparePaletteShelf()"><i class="fa-solid fa-minus" aria-hidden="true"></i></button>
                     <button type="button" class="shift-photo-compare-picker-close" onclick="app.toggleShiftPhotoComparePickerPalette(false)" title="パレットを閉じる"><i class="fa-solid fa-xmark"></i></button>
                 </div>
                 <div class="shift-photo-compare-picker-size-row" aria-label="パレットサイズと強制変換">
@@ -22405,6 +22410,11 @@
                     <select class="shift-photo-compare-picker-target" aria-label="パレットの反映先" onchange="app.setShiftPhotoComparePaletteTarget(this.value)"></select>
                 </div>
                 <div class="photo-direct-tools">
+                    <section class="photo-direct-panel" aria-label="パレットの詳細" hidden>
+                        <header><button type="button" class="photo-panel-back">‹ 戻る</button><strong></strong></header>
+                        <div class="photo-panel-body"></div>
+                        <div class="photo-panel-status" role="status"></div>
+                    </section>
                     <div class="photo-direct-options">
                         <select class="photo-direct-filter" aria-label="変換対象" title="色を変える部分を限定">
                             <option value="">すべての部分</option>
@@ -22416,6 +22426,7 @@
                             <option value="fill">塗りだけ</option>
                             <option value="background">背景だけ</option>
                         </select>
+                        <button type="button" class="photo-format-library" title="書式を名前付きで保存・呼び出し" hidden><i class="fa-regular fa-star" aria-hidden="true"></i> お気に入り</button>
                         <button type="button" class="photo-direct-pin" aria-pressed="false" title="次に選ぶ部分を固定して色を試す（F）">固定</button>
                         <button type="button" class="photo-direct-batch" aria-pressed="false" title="同じ色や似た色の部分をまとめて確認してから反映">同色一括</button>
                         <button type="button" class="photo-direct-format" aria-label="書式スポイト" aria-pressed="false" title="書式スポイトで色・縁・線幅を別の図形にコピー"><i class="fa-solid fa-eye-dropper" aria-hidden="true"></i> 書式</button>
@@ -22424,10 +22435,10 @@
                     <div class="photo-direct-review" hidden>
                         <div class="photo-direct-fields" hidden>
                             <div class="photo-direct-fields-head">
-                                <span>コピーする項目</span>
+                                <button type="button" class="photo-fields-toggle" aria-expanded="true" aria-controls="photo-format-fields"><span>コピーする項目</span><i class="fa-solid fa-chevron-up" aria-hidden="true"></i></button>
                                 <button type="button" class="photo-direct-fields-all">全解除</button>
                             </div>
-                            <div class="photo-direct-source" role="group" aria-label="コピーする項目"></div>
+                            <div class="photo-direct-source" id="photo-format-fields" role="group" aria-label="コピーする項目"></div>
                         </div>
                         <div class="photo-direct-info">
                             <span role="status"></span>
@@ -22443,6 +22454,11 @@
                             <button type="button" class="photo-direct-format-range" aria-pressed="false" title="ドラッグで貼り付け先を囲む・もう一度押して個別貼り付けに戻る">範囲指定</button>
                             <button type="button" class="photo-direct-paste" disabled>一括貼り付け</button>
                         </div>
+                        <div class="photo-direct-inspect" hidden>
+                            <button type="button" class="photo-change-list" aria-expanded="false">対象一覧</button>
+                            <button type="button" class="photo-format-trial" aria-pressed="false" hidden>一括プレビュー</button>
+                            <button type="button" class="photo-format-before" aria-pressed="false" aria-label="押している間だけ元の書式を表示" hidden>長押し比較</button>
+                        </div>
                         <div class="photo-direct-similar" hidden>
                             <label for="photo-direct-tolerance">類似色</label>
                             <input type="range" id="photo-direct-tolerance" min="0" max="25" step="1" value="0" aria-label="類似色の許容範囲" title="右に動かすと元の色に近い色も含めます">
@@ -22457,6 +22473,12 @@
                             </div>
                             <span>押して除外・復帰</span>
                             <button type="button" class="photo-direct-include-all" hidden>除外を解除</button>
+                        </div>
+                        <div class="photo-area-actions" role="group" aria-label="範囲の編集" hidden>
+                            <button type="button" class="photo-area-undo" title="範囲を1つ戻す（Ctrl＋Z）" aria-label="範囲を1つ戻す"><i class="fa-solid fa-rotate-left" aria-hidden="true"></i> 戻す</button>
+                            <button type="button" class="photo-area-redo" title="範囲をやり直す（Ctrl＋Y）" aria-label="範囲をやり直す"><i class="fa-solid fa-rotate-right" aria-hidden="true"></i></button>
+                            <button type="button" class="photo-area-edit" aria-pressed="false" title="枠内をドラッグして移動、辺・角でサイズを調整">枠調整</button>
+                            <button type="button" class="photo-area-link" aria-pressed="false" title="各写真の同じ相対位置に範囲を連動" hidden>写真連動</button>
                         </div>
                         <div class="photo-direct-actions" hidden>
                             <button type="button" class="photo-direct-before" aria-label="押している間だけ変更前を表示" aria-pressed="false" title="押している間だけ変更前を表示"><i class="photo-direct-sample" role="img"><b></b></i><span>長押し比較</span></button>
@@ -22628,12 +22650,31 @@
         this._shiftPhotoCompareFavoriteColorDrag = '';
     }
 
+    toggleShiftPhotoComparePaletteShelf(value) {
+        const palette = document.getElementById('shift-photo-compare-picker-palette');
+        if (!palette) return;
+        const stow = value ?? !palette.classList.contains('is-stowed');
+        const button = palette.querySelector('.photo-palette-stow');
+        if (stow) palette.dataset.previousScroll = String(palette.scrollTop);
+        palette.classList.toggle('is-stowed', stow);
+        button.setAttribute('aria-expanded', String(!stow));
+        button.setAttribute('aria-label', button.title = stow ? 'パレットを戻す' : 'パレットを収納');
+        button.querySelector('i').className = stow ? 'fa-solid fa-palette' : 'fa-solid fa-minus';
+        if (!palette.hidden) this.positionShiftPhotoComparePickerPalette();
+        if (!stow) palette.scrollTop = Number(palette.dataset.previousScroll) || 0;
+    }
+
     toggleShiftPhotoComparePickerPalette(force = null) {
         const palette = document.getElementById('shift-photo-compare-picker-palette');
         if (!palette) return;
+        if (force !== false && palette.classList.contains('is-stowed')) {
+            this.toggleShiftPhotoComparePaletteShelf(false);
+            return;
+        }
         const shouldShow = force === null ? palette.hidden : !!force;
         const hadFocus = palette.contains(document.activeElement);
         palette.hidden = !shouldShow;
+        if (!shouldShow && palette.classList.contains('is-stowed')) this.toggleShiftPhotoComparePaletteShelf(false);
         const toggle = document.getElementById('shift-photo-compare-palette-toggle');
         toggle?.classList.toggle('active', shouldShow);
         toggle?.setAttribute('aria-expanded', String(shouldShow));
@@ -22743,6 +22784,16 @@
         const palette = document.getElementById('shift-photo-compare-picker-palette');
         if (!palette || palette.hidden) return;
         const panel = palette.parentElement;
+        if (palette.classList.contains('is-stowed')) {
+            // Dock outside the photo where possible, clear of Save and Close.
+            const hint = panel.querySelector('.shift-photo-compare-mode-hint');
+            const viewport = panel.querySelector('.shift-photo-compare-viewport');
+            const anchor = panel.clientWidth > 740 && hint?.offsetHeight ? hint : viewport;
+            const y = anchor?.getBoundingClientRect().top - panel.getBoundingClientRect().top;
+            const top = anchor === hint ? y + (hint.offsetHeight - 44) / 2 : y + 6;
+            palette.style.setProperty('--shelf-top', Math.min(panel.clientHeight - 52, Math.max(56, top || 0)) + 'px');
+            return;
+        }
         const wrap = this.getShiftPhotoComparePaletteArea(panel);
         const compact = wrap === panel;
         const wrapRect = wrap.getBoundingClientRect(), panelRect = panel.getBoundingClientRect();
@@ -22757,7 +22808,10 @@
             || palette.querySelector('.photo-direct-tools[data-mode="format"]'));
         const below = compact && !side && !folded ? Math.max(8, toggle.getBoundingClientRect().bottom - panelRect.top + 6) : 8;
         const space = Math.min(wrap.clientHeight - 16, Math.max(300, wrap.clientHeight - below - 8));
-        palette.style.maxHeight = Math.min(680, space) + 'px';
+        const direct = palette.querySelector('.photo-direct-tools[data-mode]');
+        // On desktop a short photo can leave most of the panel below it free.
+        const extra = !compact && direct ? Math.max(0, panelRect.bottom - wrapRect.bottom - 8) : 0;
+        palette.style.maxHeight = Math.min(680, space + extra) + 'px';
         const area = !compact ? 'photo' : side ? 'sidebar' : 'panel';
         if (palette.dataset.area !== area) {
             palette.dataset.area = area;
