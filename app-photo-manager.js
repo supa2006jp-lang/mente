@@ -5300,6 +5300,8 @@
                 src: value?.src || '',
                 caption: value?.caption || '',
                 marks: (Array.isArray(value?.marks) ? value.marks : []).map(mark => ({
+                    ...this.photoDrawingFields?.(mark || {}),
+                    fillWithBorder: mark?.fillWithBorder === true || mark?.fillWithBorder === '1',
                     mode: mark?.mode || 'circle',
                     x: Number(mark?.x) || 0,
                     y: Number(mark?.y) || 0,
@@ -7825,10 +7827,23 @@
                 // Asset IDs are local to each saved layer, including the pages of a stamp.
                 const ordered = layers.flatMap(marks => this.expandShiftPhotoCompareMarkImageRefs(marks))
                     .sort((a, b) => Number(a.mode === 'mosaic') - Number(b.mode === 'mosaic'));
+                const projections = new Map();
                 for (const mark of ordered) {
                     const projected = this.getPhotoManagerMarkProjection(mark, img, source, output, global);
-                    if (projected) await this.drawShiftPhotoCompareLayerMark(ctx, this.createPhotoManagerMarkElement(mark), projected);
+                    if (projected) projections.set(this.createPhotoManagerMarkElement(mark), projected);
                 }
+                const masks = [];
+                if (!global && ordered.some(mark => mark.lensZoom)) {
+                    for (const [marks, origin] of [[item.globalMarks, item], [item.managerGlobalMarks, { photoIndex: 0, photoCount: 1 }]]) {
+                        for (const mask of marks || []) {
+                            if (mask.mode !== 'mosaic') continue;
+                            const projection = this.getPhotoManagerMarkProjection(mask, img, origin, output, true);
+                            if (projection) masks.push(this.photoMaskGeometry(this.createPhotoManagerMarkElement(mask), projection));
+                        }
+                    }
+                }
+                const marks = await this.photoEffectMarks(ctx, Array.from(projections.keys()), mark => projections.get(mark), img, output, masks);
+                for (const mark of marks) await this.drawShiftPhotoCompareLayerMark(ctx, mark, projections.get(mark));
             };
             await drawLayers([item.marks, item.managerMarks], item, false);
             await drawLayers([item.globalMarks], item, true);

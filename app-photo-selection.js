@@ -103,7 +103,7 @@
             const rect = this.getShiftPhotoCompareMarkVisualRect(mark);
             states.push({ mark, mode, wrap, layer, rect, points, x, y, size, angle, stretch, stretchY,
                 stroke: Number(mark.dataset.stroke) || 1, color: (mark.dataset.color || '#dc2626').toLowerCase(),
-                source: mark.dataset.freehandSourcePoints, fills: mark.dataset.polylineRegionFills });
+                arrowTarget: mark.dataset.arrowTarget, source: mark.dataset.freehandSourcePoints, fills: mark.dataset.polylineRegionFills });
         }
         if (!states.length) return null;
         const bounds = union(states.map(item => item.rect));
@@ -252,6 +252,7 @@
                 mark.style.left = state.x + '%';
                 mark.style.top = state.y + '%';
             }
+            if (state.arrowTarget) mark.dataset.arrowTarget = state.arrowTarget;
             if (modes.has(mode)) {
                 for (const key of ['size', 'angle', 'stretch', 'stretchY', 'stroke']) mark.dataset[key] = String(state[key]);
                 mark.style.setProperty('--mark-size', state.size + 'px');
@@ -540,7 +541,7 @@
             const box = mark.getBoundingClientRect();
             if (!box.width || px < box.left - radius || px > box.right + radius || py < box.top - radius || py > box.bottom + radius) continue;
             const size = Number(mark.dataset.size) || 56;
-            const stroke = Math.max(1, size * 0.04 * (Number(mark.dataset.stroke) || 1));
+            const stroke = Math.max(1, size * (mark.dataset.highlighter ? .16 : .04) * (Number(mark.dataset.stroke) || 1));
             let d = Infinity;
             if (this.isShiftPhotoComparePointPathMode(mode)) {
                 const pts = this.parseShiftPhotoCompareFreehandPoints(mark.dataset.points);
@@ -740,7 +741,7 @@
         };
         context.hideSelectionExtras = hideExtras;
         overlay.addEventListener('pointerdown', e => {
-            if (!e.target.closest('.photo-selection-strip, .shift-photo-compare-mini-toolbar, .photo-appearance, .photo-appearance-tools')) hideExtras();
+            if (!e.target.closest('.photo-selection-strip, .shift-photo-compare-mini-toolbar, .photo-appearance, .photo-appearance-tools, .photo-shape-panel')) hideExtras();
         }, true);
         const name = strip.querySelector('.photo-selection-name'), hint = strip.querySelector('.photo-selection-help');
         const dimensions = strip.querySelector('.photo-selection-value');
@@ -754,6 +755,7 @@
             }
             if (!overlay.dataset.manipulating || ['rotate','endpoint'].includes(overlay.dataset.manipulating)) {
                 context.photoAppearance?.sync(active ? selected : []);
+                context.drawingEffects?.sync(active ? selected : []);
             }
             if (!active) {
                 if (!strip.hidden) {

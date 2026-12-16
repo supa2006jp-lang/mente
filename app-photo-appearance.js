@@ -379,6 +379,8 @@
         const landscape = ', (max-width: 1100px) and (max-height: 540px)';
         const narrow = matchMedia('(max-width: 610px)' + landscape);
         const tiny = matchMedia('(max-width: 420px)' + landscape);
+        const compact = matchMedia('(max-width: 495px)' + landscape);
+        const extra = actions.querySelector('.image-draw-extra');
         const placement = document.createElement('div');
         placement.className = 'photo-appearance-placement';
         details.querySelector('.image-draw-edit').before(placement);
@@ -389,6 +391,8 @@
             if (desktop.matches && quick.parentElement !== strip) strip.querySelector('.photo-selection-step').after(quick);
             if (!desktop.matches && quick.parentElement !== actions) actions.prepend(quick);
             if (context.toolbarCategory !== 'draw') return;
+            const extraParent = active && compact.matches ? placement : actions;
+            if (extra.parentElement !== extraParent) extraParent.append(extra);
             controls.forEach((control, i) => {
                 const parent = active && (i === 2 ? tiny.matches : narrow.matches) ? placement : actions;
                 if (control.parentElement !== parent) parent.append(control);

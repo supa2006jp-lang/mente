@@ -50,6 +50,15 @@
             node('span', label, control);
             tools.append(control);
         }
+        const pen = tools.querySelector('[data-mark-mode="freehand"]');
+        const highlighter = button(tools, null, () => this.setShiftPhotoCompareMarkMode('freehand', { highlighter: true }));
+        highlighter.dataset.markMode = 'freehand';
+        highlighter.dataset.highlighter = '1';
+        highlighter.setAttribute('aria-label', '蛍光ペン');
+        highlighter.setAttribute('aria-pressed', 'false');
+        highlighter.title = '蛍光ペン　同じ場所に重ねても濃くならない半透明のペン';
+        highlighter.innerHTML = '<i class="fa-solid fa-highlighter" aria-hidden="true"></i><span>蛍光</span>';
+        pen.after(highlighter);
         const solids = group(tools, 'solid', '塗りつぶしの図形');
         node('span', '塗りつぶし', solids).className = 'image-draw-solid-title';
         const shapes = [
@@ -158,6 +167,23 @@
             node('span', label, control).className = 'image-draw-edit-label';
             use(edit, '.shift-photo-compare-' + name);
         }
+        const autoLabel = node('label', null, details);
+        autoLabel.className = 'image-draw-auto-shape';
+        const auto = node('input', null, autoLabel);
+        auto.type = 'checkbox';
+        node('span', 'ペンで丸・四角・三角を描いて長押しすると整形', autoLabel);
+        auto.checked = true;
+        try { auto.checked = localStorage.getItem('photo-pen-auto-shape') !== 'off'; } catch {}
+        const setAuto = () => {
+            this._shiftPhotoCompareContext.autoShape = auto.checked;
+            pen.title = auto.checked ? '手描き。丸・四角・三角を閉じて長押しで整形（P）' : 'ドラッグして手描き（P）';
+        };
+        setAuto();
+        auto.onchange = () => {
+            setAuto();
+            try { localStorage.setItem('photo-pen-auto-shape', auto.checked ? 'on' : 'off'); } catch {}
+            this.updateShiftPhotoCompareModeHint();
+        };
         const shortcuts = node('p', 'P ペン　L 直線　A 矢印　C 丸　R 四角　X バツ　D 寸法　V 移動　E 消しゴム', details);
         shortcuts.className = 'image-draw-shortcuts';
         node('p', '丸・四角・三角は枠線と塗りつぶしを選べます。クリックで配置、Alt＋ドラッグで大きさを変えずに移動。Escで描画を取り消します。', details);
@@ -233,7 +259,7 @@
         const mode = drawingShortcuts.get(event.key?.toUpperCase());
         if (!mode || !event.target.closest?.('#shift-photo-compare-overlay') || event.target.closest('input, select, textarea, [contenteditable]')) return false;
         event.preventDefault();
-        if (this._shiftPhotoCompareMarkMode !== mode || this.isShiftPhotoCompareSolidTool(mode)) this.setShiftPhotoCompareMarkMode(mode);
+        if (this._shiftPhotoCompareMarkMode !== mode || this.isShiftPhotoCompareSolidTool(mode) || context.highlighter) this.setShiftPhotoCompareMarkMode(mode);
         return true;
     };
 
@@ -546,6 +572,7 @@
         this.initializeImageDrawingTools(overlay, bar);
         this.initializePhotoSelectionTools(overlay);
         this.initializePhotoAppearance(overlay);
+        this.initializePhotoDrawingEffects(overlay);
         this.setImageEditToolbarCategory('draw', { follow: true });
     };
 
