@@ -156,7 +156,8 @@
                     if (!shape) return;
                     const data = mark.dataset;
                     const template = document.createElement('template');
-                    template.innerHTML = this.getShiftPhotoCompareMarkHtml({ ...shape, color: data.color,
+                    template.innerHTML = this.getShiftPhotoCompareMarkHtml({
+                        ...shape, color: data.color, fillWithBorder: context.autoShapeFill, fillPattern: 'solid',
                         stroke: data.stroke, dashed: data.dashed, outline: data.outline, innerOutline: data.innerOutline,
                         outerOutlineColor: data.outerOutlineColor, innerOutlineColor: data.innerOutlineColor,
                         outerOutlineWidth: data.outerOutlineWidth, innerOutlineWidth: data.innerOutlineWidth });
@@ -164,7 +165,7 @@
                     preview.dataset.drawingPreview = '1';
                     mark.style.visibility = 'hidden';
                     mark.after(preview);
-                    this.showShiftPhotoCompareActionMessage(shapeNames[shape.mode] + 'に整形　離して確定・動かして手描きに戻す');
+                    this.showShiftPhotoCompareActionMessage((context.autoShapeFill ? '塗りつぶしの' : '') + shapeNames[shape.mode] + 'に整形　離して確定・動かして手描きに戻す');
                 }, 580);
             },
             finish: e => {

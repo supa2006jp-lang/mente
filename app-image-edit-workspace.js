@@ -89,6 +89,38 @@
         title.className = 'image-draw-details-title';
         node('strong', '描画の詳細設定', title);
         button(title, '閉じる', () => details.hidePopover());
+        const penOptions = group(details, 'pen-options', 'ペンの自動整形');
+        const penOption = (name, label, defaultOn) => {
+            const row = node('label', null, penOptions);
+            row.className = 'image-draw-' + name;
+            const check = node('input', null, row);
+            check.type = 'checkbox';
+            node('span', label, row);
+            const key = 'photo-pen-' + name;
+            check.checked = defaultOn;
+            try {
+                const saved = localStorage.getItem(key);
+                if (saved !== null) check.checked = saved === 'on';
+            } catch {}
+            check.onchange = () => {
+                try { localStorage.setItem(key, check.checked ? 'on' : 'off'); } catch {}
+                setAuto();
+                this.updateShiftPhotoCompareModeHint();
+            };
+            return check;
+        };
+        const auto = penOption('auto-shape', 'ペンで丸・四角・三角を描いて長押しすると整形', true);
+        const fill = penOption('auto-fill', '整形した図形をペンの色で塗りつぶす', false);
+        const setAuto = () => {
+            const context = this._shiftPhotoCompareContext;
+            context.autoShape = auto.checked;
+            fill.disabled = !auto.checked;
+            context.autoShapeFill = auto.checked && fill.checked;
+            pen.title = auto.checked
+                ? '手描き。丸・四角・三角を閉じて長押しで整形' + (context.autoShapeFill ? '・塗りつぶし' : '') + '（P）'
+                : 'ドラッグして手描き（P）';
+        };
+        setAuto();
         const sizes = group(details, 'sizes', '太さと大きさ');
         const styles = group(details, 'styles', '線と色');
         const transform = group(details, 'transform', '角度と倍率');
@@ -167,23 +199,6 @@
             node('span', label, control).className = 'image-draw-edit-label';
             use(edit, '.shift-photo-compare-' + name);
         }
-        const autoLabel = node('label', null, details);
-        autoLabel.className = 'image-draw-auto-shape';
-        const auto = node('input', null, autoLabel);
-        auto.type = 'checkbox';
-        node('span', 'ペンで丸・四角・三角を描いて長押しすると整形', autoLabel);
-        auto.checked = true;
-        try { auto.checked = localStorage.getItem('photo-pen-auto-shape') !== 'off'; } catch {}
-        const setAuto = () => {
-            this._shiftPhotoCompareContext.autoShape = auto.checked;
-            pen.title = auto.checked ? '手描き。丸・四角・三角を閉じて長押しで整形（P）' : 'ドラッグして手描き（P）';
-        };
-        setAuto();
-        auto.onchange = () => {
-            setAuto();
-            try { localStorage.setItem('photo-pen-auto-shape', auto.checked ? 'on' : 'off'); } catch {}
-            this.updateShiftPhotoCompareModeHint();
-        };
         const shortcuts = node('p', 'P ペン　L 直線　A 矢印　C 丸　R 四角　X バツ　D 寸法　V 移動　E 消しゴム', details);
         shortcuts.className = 'image-draw-shortcuts';
         node('p', '丸・四角・三角は枠線と塗りつぶしを選べます。クリックで配置、Alt＋ドラッグで大きさを変えずに移動。Escで描画を取り消します。', details);

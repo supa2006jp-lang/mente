@@ -2174,11 +2174,16 @@
 
 /* Drawing tools and the contextual shape editor */
 .image-draw-tools button[data-highlighter] i { color: #fde047; }
-.image-draw-auto-shape {
+.image-draw-details > .image-draw-pen-options {
+    display: grid; gap: 0; padding: 4px 10px; border: 1px solid #475569; border-radius: 8px;
+}
+.image-draw-pen-options label {
     display: flex; align-items: center; gap: 8px; color: #e0f2fe; font-size: 12px;
     line-height: 1.5; cursor: pointer; padding: 6px 0;
 }
-.image-draw-auto-shape input { accent-color: #14b8a6; width: 18px; height: 18px; flex: none; }
+.image-draw-pen-options .image-draw-auto-fill { padding-left: 22px; }
+.image-draw-auto-fill:has(:disabled) { color: #94a3b8; cursor: default; }
+.image-draw-pen-options input { accent-color: #14b8a6; width: 18px; height: 18px; flex: none; }
 .photo-appearance-tools button.photo-shape-tool {
     display: inline-flex; align-items: center; justify-content: center; gap: 5px;
     color: #ccfbf1; background: #134e4a; border-color: #2dd4bf;

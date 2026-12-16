@@ -19936,19 +19936,81 @@ test('photo drawing effects: edit shapes, focus, link, hold and highlight', { ti
         await press('.photo-turn-buttons [data-turn="1"]');await settle();
         near((await ends()).end.x,(await bounds(rect)).x,'90° edge');
     });
+    const penPath = async mode => {
+        const {cx:x,cy:y} = await layerBox();
+        return mode === 'rect' ? [[x-70,y-40],[x+70,y-40],[x+70,y+40],[x-70,y+40],[x-70,y-40]]
+            : mode === 'triangle' ? [[x,y-45],[x+56,y+45],[x-56,y+45],[x,y-45]]
+            : Array.from({length:25}, (_,i) => [x+62*Math.cos(i*Math.PI/12),y+52*Math.sin(i*Math.PI/12)]);
+    };
+    const normalPen = '.image-draw-tools [data-mark-mode="freehand"]:not([data-highlighter])';
     await t.test('pen hold recognises a closed circle, rectangle and triangle without changing ordinary strokes', async () => {
         for (const mode of ['rect','triangle','circle']) {
             await reset();
-            await activate('.image-draw-tools [data-mark-mode="freehand"]:not([data-highlighter])');
-            const {cx:x,cy:y}=await layerBox();
-            const path = mode === 'rect' ? [[x-70,y-40],[x+70,y-40],[x+70,y+40],[x-70,y+40],[x-70,y-40]]
-                : mode === 'triangle' ? [[x,y-45],[x+56,y+45],[x-56,y+45],[x,y-45]]
-                : Array.from({length:25}, (_,i) => [x+62*Math.cos(i*Math.PI/12),y+52*Math.sin(i*Math.PI/12)]);
-            await trace(path,true);
-            assert.deepEqual((await marks()).map(m=>m.mode),[mode]);
+            await activate(normalPen);
+            await trace(await penPath(mode), true);
+            assert.deepEqual((await marks()).map(m => [m.mode, m.fillWithBorder]), [[mode, false]]);
             assert.deepEqual(await history(),[1,0]);
             await undo();assert.equal((await marks()).length,0);await redo();
             assert.equal((await marks())[0].mode,mode);
+        }
+    });
+    await t.test('optional auto-fill follows the pen colour in preview, saved shapes and export', async () => {
+        const fill = '.image-draw-auto-fill input', auto = '.image-draw-auto-shape input';
+        await reset();
+        await press('.image-draw-more');
+        assert.equal(await count(fill + ':enabled:not(:checked)'), 1);
+        await press(fill);
+        await press(auto);
+        assert.equal(await count(fill + ':disabled:checked'), 1);
+        await press(auto);
+        assert.equal(await count(fill + ':enabled:checked'), 1);
+        await screen('auto-fill-setting');
+        await key('Escape');
+        try {
+            for (const mode of ['rect', 'triangle', 'circle']) {
+                await reset();
+                assert.equal(await count(fill + ':checked'), 1);
+                await activate(normalPen);
+                await run(() => app.setShiftPhotoCompareMarkColor('#2563eb'));
+                const path = await penPath(mode);
+                await trace(path, true, false);
+                assert.equal(await count(layer + '.' + mode + '[data-drawing-preview][data-fill-with-border="1"][data-color="#2563eb"]'), 1);
+                assert.deepEqual(await history(), [0, 0]);
+                await mouse('mouseReleased', ...path.at(-1));
+                await settle();
+                const [mark] = await marks();
+                assert.deepEqual([mark.mode, mark.fillWithBorder, mark.fillPattern, mark.color], [mode, true, 'solid', '#2563eb']);
+                const {cx,cy} = await layerBox();
+                for (const output of ['photo', 'saved']) {
+                    const [pixel] = await canvasCheck(output, [[cx,cy]]);
+                    assert.deepEqual(pixel, [37,99,235,255], mode + ' ' + output);
+                }
+                await undo();
+                assert.equal((await marks()).length, 0);
+                await redo();
+                assert.equal((await marks())[0].fillWithBorder, true);
+            }
+            await reset();
+            await activate(normalPen);
+            await trace(await penPath('rect'));
+            assert.equal((await marks())[0].mode, 'freehand');
+            await reset();
+            await activate(marker);
+            await trace(await penPath('rect'), true);
+            assert.equal((await marks())[0].highlighter, true);
+            await press('.image-draw-more');
+            await press(fill);
+            await key('Escape');
+            await reset();
+            await activate(normalPen);
+            await trace(await penPath('rect'), true);
+            assert.equal((await marks())[0].fillWithBorder, false);
+        } finally {
+            await run(() => {
+                localStorage.removeItem('photo-pen-auto-fill');
+                localStorage.removeItem('photo-pen-auto-shape');
+                app.setShiftPhotoCompareMarkColor('#dc2626');
+            });
         }
     });
     await t.test('highlighter uses one opacity for repeated strokes in the editor and exports', async () => {
