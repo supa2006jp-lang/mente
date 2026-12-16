@@ -19879,6 +19879,148 @@ test('photo drawing effects: edit shapes, focus, link, hold and highlight', { ti
         const [nx,ny] = await lensCenter();near(nx,lx-28);near(ny,ly-40);
         await undo(); near((await lensCenter())[0],lx); await redo();near((await lensCenter())[1],ny);
     });
+    const placement = '.photo-lens-placement';
+    const arrangeLens = async () => {
+        await press(tool);
+        await press(op('place'));
+        await settle();
+        assert.equal(await count(panel + ':popover-open'), 0);
+        assert.equal(await count(placement + ':not([hidden])'), 1);
+    };
+    const magnifier = { ...base, x: 32, y: 42, stretch: 1, size: 44, lensZoom: 2, lensX: 69, lensY: 62 };
+    await t.test('pick a position for just the magnifier with a click, constrain it to the photo, undo and reopen', async () => {
+        await reset([magnifier]);
+        await select(rect);
+        const [before] = await marks(), photo = await imageBox();
+        const x = Math.round(photo.left + photo.width * .77), y = Math.round(photo.top + photo.height * .3);
+        await arrangeLens();
+        await screen('placement');
+        await drag(x, y, 0, 0);
+        await settle();
+        const [mx,my] = await lensCenter();
+        near(mx,x); near(my,y);
+        assert.equal(await count(placement + ':not([hidden])'), 0);
+        const [after] = await marks();
+        assert.deepEqual([after.x, after.y, after.lensZoom], [before.x, before.y, before.lensZoom]);
+        assert.deepEqual(await history(), [1,0]);
+        await undo(); near((await lensCenter())[0], photo.left + photo.width * .69);
+        await redo(); near((await lensCenter())[0], x);
+        await reset([after]); await select(rect);
+        near((await lensCenter())[1], y);
+        await arrangeLens();
+        await drag(photo.left+2,photo.top+2,0,0); await settle();
+        const [lx,ly] = await lensCenter();
+        assert.ok(lx >= photo.left + 44 && ly >= photo.top + 44);
+        await press(tool); await press(op('reposition')); await press(op('close')); await settle();
+        assert.ok((await lensCenter())[0] > lx + 10);
+    });
+    await t.test('lens preview supports mouse, keyboard and touch-sized steps without committing a cancelled change', async () => {
+        await reset([magnifier]); await select(rect);
+        const before = await marks(), [x,y] = await lensCenter();
+        await drag(x,y,0,0); await settle();
+        assert.equal(await count(placement + ':not([hidden])'),1);
+        await key('ArrowRight'); await key('ArrowUp',8); await settle();
+        assert.deepEqual(await marks(), before);
+        assert.deepEqual(await history(),[0,0]);
+        await key('Escape'); await settle();
+        assert.equal(await count(placement + ':not([hidden])'),0);
+        assert.deepEqual(await marks(), before);
+        await arrangeLens();
+        await press(placement+' [data-step]');
+        await press(placement+' [data-dir="ArrowLeft"]');
+        await press(placement+' [data-step]');
+        await press(placement+' [data-dir="ArrowDown"]');
+        await press(placement+' [data-place="ok"]'); await settle();
+        const [nx, ny] = await lensCenter();
+        near(nx,x-10,'left step',.1); near(ny,y+1,'down step',.1);
+        assert.deepEqual(await history(),[1,0]);
+        await arrangeLens();
+        await key('ArrowRight'); await key('ArrowUp',8); await key('Enter'); await settle();
+        const [kx,ky] = await lensCenter();
+        near(kx,nx+1,'key right',.1); near(ky,ny-10,'key up',.1);
+        assert.deepEqual(await history(),[2,0]);
+        await arrangeLens();
+        await key('ArrowLeft');await press(placement+' [data-place="cancel"]');await settle();
+        near((await lensCenter())[0],kx); assert.deepEqual(await history(),[2,0]);
+        await arrangeLens();
+        await mouse('mousePressed',x-40,y-12);await mouse('mouseMoved',x-52,y+11);await settle();
+        await key('Escape');await mouse('mouseReleased',x-52,y+11);await settle();
+        near((await lensCenter())[0],kx);assert.deepEqual(await history(),[2,0]);
+        assert.equal(await count('.photo-lens-placing'),0);
+    });
+    await t.test('the lens position preview stays out of exports and cannot jump between photos', async () => {
+        await run(async m => {
+            await drawing.open(2,[m]);
+            app.setShiftPhotoCompareMarkModeDirect('move');
+            await drawing.settle();
+        },magnifier);
+        await select(rect);
+        const first = await marks(), p = await imageBox();
+        const other = await run(()=>app.getShiftPhotoCompareDisplayImageRect(document.querySelectorAll('.shift-photo-compare-image-wrap')[1]));
+        const left = p.left+1, top = p.top+p.height/2;
+        const [before] = await canvasCheck('photo',[[left,top]]);
+        await arrangeLens();
+        await drag(other.left+other.width/2,other.top+other.height/2,0,0);await settle();
+        assert.deepEqual(await history(),[0,0]);
+        assert.equal(await count(placement + ':not([hidden])'),1);
+        await press(placement+' [data-step]');await press(placement+' [data-dir="ArrowLeft"]');await settle();
+        const [edge] = await canvasCheck('live',[[left,top]]);
+        assert.ok(edge[1] > edge[0] && edge[3] > 70,'photo-only guide');
+        const [after] = await canvasCheck('photo',[[left,top]]);
+        assert.deepEqual(after,before);
+        assert.deepEqual(await marks(),first);
+        assert.deepEqual(await history(),[0,0]);
+        await press('.image-draw-tools button[data-mark-mode="rect"]:not([data-solid-shape])');
+        assert.equal(await count('.photo-lens-placing'),0);
+        assert.deepEqual(await marks(),first);
+        const [hidden] = await canvasCheck('live',[[left,top]]);
+        assert.equal(hidden[3],0);
+    });
+    await t.test('lens placement fits narrow screens and stays with the correct photo on touch', async () => {
+        const mark = { ...magnifier, x: 38, size: 32, lensX: 73, lensY: 70, mode: 'circle' };
+        const circle = layer + '.circle';
+        for(const [w,h] of [[1366,900],[721,880],[700,800],[525,760],[421,750],[390,844],[381,820],[366,760],[320,750],[568,320]]) {
+            await resize(w,h);await reset([mark]);await select(circle);
+            await press(tool);await settle();
+            const issues = await run((panel,s) => {
+                const check = document.querySelector(s);
+                check.scrollIntoView({block:'nearest'});
+                const el = document.querySelector(panel);
+                const r = el.getBoundingClientRect();
+                const a = check.getBoundingClientRect();
+                return [r.left >= 0 && r.top >= 0 && r.right <= innerWidth+1 && r.bottom <= innerHeight+1,
+                    el.scrollWidth <= el.clientWidth+1, check.contains(document.elementFromPoint(a.left+a.width/2,a.top+a.height/2))];
+            },panel,op('place'));
+            if([390,320,568,1366].includes(w))await screen('position-options-'+w);
+            assert.deepEqual(issues,[true,true,true],'panel '+w+' '+issues);
+            await press(op('place')); await settle();
+            if([390,320,568,1366].includes(w))await screen('position-controls-'+w);
+            const blocked = await run(p => Array.from(document.querySelectorAll(p+' button')).filter(b=>{
+                const r=b.getBoundingClientRect();
+                return r.left < 0 || r.right > innerWidth || r.width < 27 || !b.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
+            }).map(b=>b.outerHTML),placement);
+            assert.deepEqual(blocked,[],'controls at '+w+' '+JSON.stringify(blocked));
+            await press(placement+' [data-place="cancel"]');
+        }
+        await resize(390,844);await reset([mark]);await select(circle);
+        await page.send('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:2});
+        const touch=(type,x,y)=>page.send('Input.dispatchTouchEvent',{type,touchPoints:x==null?[]:[{id:1,x,y}]});
+        const tap=async s=>{await touch('touchStart',...await center(s));await touch('touchEnd');await settle();};
+        try {
+            await tap(tool);await tap(op('place'));
+            const p=await imageBox(), x=p.left+p.width*.32,y=p.top+p.height*.73;
+            await touch('touchStart',x,y);await touch('touchMove',x+12,y-5);await touch('touchEnd');await settle();
+            const [tx,ty]=await lensCenter();
+            near(tx,x+12,'touch x',2);near(ty,y-5,'touch y',2);
+            assert.deepEqual(await history(),[1,0]);
+            await touch('touchStart',tx,ty);await touch('touchEnd');await settle();
+            await tap(placement+' [data-step]');await tap(placement+' [data-dir="ArrowRight"]');await tap(placement+' [data-place="ok"]');
+            near((await lensCenter())[0],tx+10,'touch nudge',1);
+        } finally {
+            await page.send('Emulation.setTouchEmulationEnabled',{enabled:false});
+            await resize(1366,900);
+        }
+    });
     await t.test('attach to the outline, follow a shape, release, undo and duplicate the linked pair', async () => {
         const arrow = layer + '.arrow';
         const ends = () => run(s => app.getShiftPhotoCompareArrowEndpointPixels(document.querySelector(s),drawing.wrap()),arrow);

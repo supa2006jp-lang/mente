@@ -1,5 +1,5 @@
 // The app shell is safe to cache. User records stay in IndexedDB/localStorage.
-const APP_BUILD = '20261217-maintenance138';
+const APP_BUILD = '20261217-maintenance139';
 const CACHE_NAME = 'maintenance-next-static-' + APP_BUILD;
 const CACHE_PREFIX = 'maintenance-next-static-';
 const SHELL_FILES = [
@@ -10,7 +10,7 @@ const SHELL_FILES = [
     './app-five-s-management.js?v=20261206-maintenance64',
     './app-unified-search.js?v=20261213-maintenance96',
     './app-photo-export.js?v=20261115-workspace6',
-    './workspace-improvements.css?v=20261217-maintenance138',
+    './workspace-improvements.css?v=20261217-maintenance139',
     './',
     './index.html',
     './assets/vendor/fontsource/inter/5.2.6/index.css',
@@ -67,7 +67,7 @@ const SHELL_FILES = [
     './app-photo-appearance.js?v=20261217-maintenance136',
     './app-photo-direct-color.js?v=20261216-maintenance134',
     './app-image-edit-workspace.js?v=20261217-maintenance138',
-    './app-photo-drawing-tools.js?v=20261217-maintenance138',
+    './app-photo-drawing-tools.js?v=20261217-maintenance139',
     './app-boot.js?v=20261217-maintenance136',
     './app-shift-notebook-core.js?v=20261217-maintenance136',
     './app-photo-manager.js?v=20261217-maintenance136',

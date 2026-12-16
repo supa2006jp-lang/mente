@@ -2220,7 +2220,36 @@
 .photo-shape-panel [data-setting] span { margin-right: auto; }
 .photo-shape-panel [data-setting] output { min-width: 44px; text-align: center; font-weight: bold; font-variant-numeric: tabular-nums; }
 .photo-shape-panel [data-setting] button { flex: none; min-width: 34px; height: 34px; padding: 0 6px; }
-.photo-shape-panel [data-setting] [data-op="reposition"] { min-width: 0; font-size: 11px; }
+.photo-shape-panel [data-setting] [data-op="place"] {
+    min-width: 0; padding: 0 9px; color: #ccfbf1; background: #134e4a; border-color: #2dd4bf; font-size: 12px;
+}
+.photo-lens-reset { display: flex; align-items: center; justify-content: space-between; gap: 6px; color: #b7cade; font-size: 11px; }
+.photo-shape-panel .photo-lens-reset button { height: 30px; padding: 0 6px; white-space: nowrap; font-size: 11px; }
+.photo-lens-placement:not([hidden]) {
+    display: flex; align-items: center; justify-content: center; gap: 5px;
+    width: 100%; min-width: 0; color: #ccfbf1; font-size: 13px;
+}
+.photo-lens-placement strong { color: #5eead4; }
+.photo-lens-placement span { margin-right: 10px; }
+.photo-selection-strip .photo-lens-placement button {
+    height: 33px; min-width: 34px; justify-content: center; padding: 0 8px; font-variant-numeric: tabular-nums;
+}
+.photo-selection-strip .photo-lens-placement button[data-dir] { font-size: 18px; padding: 0 3px; }
+.photo-selection-strip .photo-lens-placement button[data-step] { min-width: 52px; }
+.photo-selection-strip .photo-lens-placement button[data-place="ok"] { background: #0f766e; border-color: #2dd4bf; color: white; }
+.photo-lens-placing .photo-selection-strip > :not(.photo-lens-placement),
+.photo-lens-placing .shift-photo-compare-selection-bounds, .photo-lens-placing .shift-photo-compare-mini-toolbar { display: none !important; }
+.photo-lens-placing .shift-photo-compare-image-wrap:has(.photo-lens-target),
+.photo-lens-placing .shift-photo-compare-image-wrap:has(.photo-lens-target) * { cursor: crosshair !important; touch-action: none; }
+@media (max-width: 700px) {
+    .photo-lens-placement span { display: none; }
+}
+@media (max-width: 380px) {
+    .photo-lens-placement strong { display: none; }
+    .photo-lens-placement:not([hidden]) { gap: 3px; }
+    .photo-selection-strip .photo-lens-placement button { padding-inline: 4px; min-width: 30px; }
+    .photo-selection-strip .photo-lens-placement button[data-step] { min-width: 43px; }
+}
 .photo-shape-panel small { font-size: 12px; color: #b7cade; line-height: 1.55; }
 .photo-drawing-effects { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 0; }
 /* Keep the SVG stroke available for the palette's precise hit testing. The canvas paints its pixels. */
