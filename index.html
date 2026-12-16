@@ -3,7 +3,7 @@
 <head>
     <meta name="referrer" content="strict-origin-when-cross-origin">
     <meta charset="UTF-8">
-    <meta name="maintenance-build" content="20261217-maintenance139">
+    <meta name="maintenance-build" content="20261217-maintenance140">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
     <meta http-equiv="Pragma" content="no-cache">
@@ -16,8 +16,8 @@
     <link rel="stylesheet" href="all.min.css?v=6.5.1-embedded3">
     <link rel="stylesheet" href="style.css?v=20261217-maintenance137">
     <link rel="stylesheet" href="workspace-improvements.css?v=20261217-maintenance139">
-    <link rel="stylesheet" href="part-orders.css?v=20261217-maintenance137">
-    <link rel="stylesheet" href="part-inventory.css?v=20261217-maintenance137">
+    <link rel="stylesheet" href="part-orders.css?v=20261217-maintenance140">
+    <link rel="stylesheet" href="part-inventory.css?v=20261217-maintenance140">
     <!-- Chart.js -->
     <script src="assets/vendor/chart.js/4.6.1/chart.umd.min.js"></script>
     <script src="assets/vendor/chartjs-plugin-datalabels/2.2.0/chartjs-plugin-datalabels.min.js"></script>
@@ -908,6 +908,7 @@
                                 <span><b>新規部品登録</b><small>部品を1件ずつ追加</small></span>
                             </button>
                             <span class="pi-tools">
+                                <button type="button" id="btn-part-easy" onclick="app.openPartEasy()" aria-haspopup="dialog"><i class="fa-solid fa-compass" aria-hidden="true"></i>かんたん操作</button>
                                 <button type="button" id="btn-part-contacts" onclick="app.openPartSupplierDirectory()" title="業者と担当者の連絡先を検索・登録"><i class="fa-solid fa-address-book" aria-hidden="true"></i>業者一覧<span>・連絡先</span></button>
                                 <button type="button" id="btn-part-orderers" onclick="app.openPartOrderers()" title="誰が注文したか、社員ごとに確認"><i class="fa-solid fa-users" aria-hidden="true"></i>社員別注文<span>の確認</span></button>
                                 <button type="button" id="btn-part-import" onclick="app.openPartsCatalogImport()" title="Excelから部品や業者をまとめて登録"><i class="fa-solid fa-file-excel" aria-hidden="true"></i><span>部品・業者の</span>Excel取込</button>
@@ -1211,7 +1212,7 @@
     <script src="app-machines.js?v=20261215-maintenance113"></script>
     <script src="app-maintenance-forms.js?v=20261216-maintenance129"></script>
     <script src="app-history.js?v=20261216-maintenance126"></script>
-    <script src="app-analysis-dashboard.js?v=20261217-maintenance137"></script>
+    <script src="app-analysis-dashboard.js?v=20261217-maintenance140"></script>
     <script src="app-ranking-guides.js?v=20261206-maintenance67"></script>
     <script src="app-tips.js?v=20261217-maintenance137"></script>
     <script src="app-skills.js?v=20261211-maintenance72"></script>
@@ -1224,8 +1225,8 @@
     <script src="app-recovery-diagnostics.js?v=20261214-maintenance104"></script>
     <script src="app-csv.js?v=20261213-maintenance89"></script>
     <script src="app-parts-catalog.js?v=20261216-maintenance133"></script>
-    <script src="app-part-orders.js?v=20261217-maintenance137"></script>
-    <script src="app-part-inventory.js?v=20261216-maintenance133"></script>
+    <script src="app-part-orders.js?v=20261217-maintenance140"></script>
+    <script src="app-part-inventory.js?v=20261217-maintenance140"></script>
     <script src="app-import-input.js?v=20261205-maintenance61"></script>
     <script src="app-import-undo.js?v=20261213-maintenance89"></script>
     <script src="app-import-review.js?v=20261213-maintenance89"></script>

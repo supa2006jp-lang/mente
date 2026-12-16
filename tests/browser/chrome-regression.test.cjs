@@ -29019,3 +29019,282 @@ test('TIPS owners: changed roster cannot silently reroute a draft, and a former 
     });
     assert.deepEqual(actual, [[1, '新しいメモ', '作業者A', true], ['作業者A', true], ['作業者B', '作業者B'], false]);
 });
+
+test('parts beginner: pick a shelf and used stock, cancel, then record a single issue without changing the order', async t => {
+    const { run, seed, p, o } = await openPartsInventoryFixture(t);
+    await seed({ partsMaster: [{ ...p, usedStock: 3 }, { ...p, model: 'B-99', shelf: '別棚', stock: 0 }], partOrders: [o] });
+    const result = await run(async () => {
+        app.switchView('analysis');
+        await app.renderAnalysis();
+        const q = s => document.querySelector(s);
+        q('#btn-part-easy').click();
+        q('#part-easy [data-task="out"]').click();
+        const empty = q('.pi-easy-list').textContent.includes('出庫できる在庫がありません。');
+        const disabled = q('.pi-easy-list').querySelectorAll('button:disabled').length;
+        const search = q('[name=easyQuery]');
+        search.value = 'Ａ－１　主軸';
+        search.oninput();
+        const pick = q('.pi-easy-actions button:last-child');
+        pick.click();
+        const form = () => q('#part-stock-entry form');
+        const values = [form().elements.stockCondition.value, form().querySelector('[aria-pressed=true]').textContent,
+            form().querySelector('.pi-note').hidden, form().querySelector('.pi-balance').textContent];
+        const closed = new Promise(resolve => q('#part-stock-entry').addEventListener('close', resolve, { once: true }));
+        q('#part-stock-entry .pi-head button').click();
+        await closed;
+        const cancelled = [search.value, q('#part-easy').open, store.activeData.partStockMovements.length];
+        pick.click();
+        const qty = form().elements.quantity;
+        qty.value = '4'; qty.oninput();
+        const invalid = !form().checkValidity();
+        qty.value = '2'; qty.oninput();
+        const active = form();
+        await Promise.all([active.onsubmit(new Event('submit')), active.onsubmit(new Event('submit'))]);
+        const d = store.activeData;
+        return { values, empty, disabled, cancelled, invalid, closed: !q('#part-easy[open]'),
+            stocks: d.partsMaster.map(p => [p.stock, p.usedStock || 0]), received: d.partOrders[0].received,
+            moves: d.partStockMovements.map(m => [m.source, m.stockCondition, m.delta]) };
+    });
+    assert.deepEqual(result, { values: ['used', '出庫減らす', true, '中古　現在庫 3 個 → 2 個'], empty: true, disabled: 2,
+        cancelled: ['Ａ－１　主軸', true, 0], invalid: true, closed: true, stocks: [[10, 1], [0, 0]], received: 0,
+        moves: [['quick-stock', 'used', -2]] });
+});
+
+test('parts beginner: manual replenishment requires an explicit choice when an order is pending', async t => {
+    const { run, seed, p, o } = await openPartsInventoryFixture(t);
+    await seed({ partsMaster: [{ ...p, stock: 1.5, unit: 'g', usedStock: 8 }], partOrders: [{ ...o, unit: 'g' }] });
+    const result = await run(async () => {
+        app.switchView('analysis');
+        await app.renderAnalysis();
+        const q = s => document.querySelector(s);
+        q('#btn-part-easy').click();
+        q('#part-easy [data-task="in"]').click();
+        q('.pi-easy-actions button').click();
+        const form = q('#part-stock-entry form');
+        const { order, quantity, stockCondition } = form.elements;
+        const before = [stockCondition.value, form.checkValidity(), q('.pi-balance').textContent,
+            q('#part-stock-entry [aria-pressed=true]').textContent];
+        await form.onsubmit(new Event('submit'));
+        const untouched = store.activeData.partStockMovements.length;
+        order.value = 'manual'; order.onchange();
+        quantity.value = '0.2'; quantity.oninput();
+        const preview = q('.pi-balance').textContent;
+        await form.onsubmit(new Event('submit'));
+        const d = store.activeData;
+        return { before, untouched, preview, saved: [d.partsMaster[0].stock, d.partsMaster[0].usedStock, d.partOrders[0].received],
+            log: d.partStockMovements.map(m => [m.delta, m.unit, m.source]) };
+    });
+    assert.deepEqual(result, { before: ['unused', false, '入荷待ちの注文か「発注とは別の入庫」を選んでください。', '入庫増やす'],
+        untouched: 0, preview: '新品（未使用）　現在庫 1.5 g → 1.7 g', saved: [1.7, 8, 0], log: [[0.2, 'g', 'quick-stock']] });
+});
+
+test('parts beginner: locate one split by company number, preview partial and full delivery and save only that line', async t => {
+    const { run, seed, p, o } = await openPartsInventoryFixture(t);
+    await seed({ partsMaster: [{ ...p, usedStock: 3 }], partOrders: [
+        { ...o, id: 'po-first', dueDate: '', orderedBy: '佐藤', systemOrderNumber: '0456' },
+        { ...o, id: 'po-split', quantity: 6, dueDate: '2040-12-10', orderedBy: '鈴木', systemOrderNumber: '0123',
+            deliveryPlan: [{ dueDate: '2040-12-10', quantity: 2 }, { dueDate: '2040-12-22', quantity: 4 }] },
+        { ...o, id: 'po-done', received: 4 }, { ...o, id: 'po-cancel', cancelledOn: '2020-02-01' }
+    ] });
+    const result = await run(async () => {
+        app.switchView('analysis');
+        await app.renderAnalysis();
+        const q = s => document.querySelector(s);
+        q('#btn-part-easy').click();
+        q('#part-easy [data-task="receive"]').click();
+        const lines = [...document.querySelectorAll('.pi-easy-delivery')].map(el => el.textContent);
+        const search = q('[name=easyQuery]');
+        search.value = 'Ａ－１　０１２３ 鈴木';
+        search.oninput();
+        const rows = document.querySelectorAll('.pi-easy-item');
+        rows[1].querySelector('button').click();
+        const form = q('#part-order-dialog form');
+        const { deliveryDate: day, quantity } = form.elements;
+        const preview = () => q('.po-receipt-preview').textContent;
+        const selected = [rows.length, day.value, quantity.max, quantity.value];
+        form.querySelector('button').click();
+        const all = preview();
+        day.value = '2040-12-10'; day.onchange();
+        const reset = [quantity.value, quantity.max, !preview().includes('→')];
+        quantity.value = '3'; quantity.oninput();
+        const invalid = [!form.checkValidity(), preview()];
+        day.value = '2040-12-22'; day.onchange();
+        quantity.value = '1'; quantity.oninput();
+        const partial = preview();
+        await form.onsubmit(new Event('submit'));
+        const d = store.activeData;
+        return { lines, selected, all, reset, invalid, partial, received: d.partOrders.map(o => o.received),
+            balances: [d.partsMaster[0].stock, d.partsMaster[0].usedStock],
+            moves: d.partStockMovements.map(m => [m.sourceId, m.scheduledDueDate, m.quantity]),
+            outstanding: d.partOrders[1].deliveryPlan.map(d => d.quantity), closed: !q('#part-easy[open]') };
+    });
+    assert.deepEqual(result, { lines: ['予定日 2040/12/10　未入荷 2 個', '予定日 2040/12/22　未入荷 4 個', '予定日 未定　未入荷 4 個'],
+        selected: [2, '2040-12-22', '4', ''], all: '新品 10 個 → 14 個　この注文の未入荷 6 個 → 2 個',
+        reset: ['', '2', true], invalid: [true, 'この予定日の未入荷数は 2 個です。'],
+        partial: '新品 10 個 → 11 個　この注文の未入荷 6 個 → 5 個', received: [0, 1, 4, 0], balances: [11, 3],
+        moves: [['po-split', '2040-12-22', 1]], outstanding: [2, 3], closed: true });
+});
+
+test('parts beginner: reorder suggestions, no automatic receipts and the existing duplicate-order guard', async t => {
+    const { run, seed, p } = await openPartsInventoryFixture(t);
+    await seed({ partsMaster: [{ ...p, name: 'A', stock: 10 }, { ...p, stock: 1, usedStock: 15, minStock: 4, targetStock: 6 }], partOrders: [] });
+    const result = await run(async () => {
+        app.switchView('analysis');
+        await app.renderAnalysis();
+        const q = s => document.querySelector(s);
+        q('#btn-part-easy').click();
+        q('#part-easy [data-task="place"]').click();
+        const advice = [q('.pi-easy-item strong').textContent, q('.pi-easy-delivery').textContent,
+            q('.pi-easy-intro').textContent.includes('送信されず')];
+        q('.pi-easy-actions button').click();
+        const form = q('#part-order-dialog form');
+        const suggested = form.elements.quantity.value;
+        form.elements.quantity.value = '2';
+        form.elements.quantity.dispatchEvent(new Event('input', { bubbles: true }));
+        form.elements.systemOrderNumber.value = '0123';
+        const closed = new Promise(resolve => q('#part-easy').addEventListener('close', resolve, { once: true }));
+        await form.onsubmit(new Event('submit'));
+        if (!q('#part-easy[open]')) await closed;
+        q('#btn-part-easy').click();
+        q('[data-task=place]').click();
+        const again = q('.pi-easy-actions button').textContent;
+        q('.pi-easy-actions button').click();
+        const guard = q('#part-order-dialog input[type=checkbox]');
+        const d = store.activeData;
+        return { advice, suggested, again, protected: !!guard?.required && !guard.checked,
+            orders: d.partOrders.map(o => [o.name, o.systemOrderNumber, o.quantity, o.received]),
+            stocks: [d.partsMaster[1].stock, d.partsMaster[1].usedStock, d.partStockMovements.length] };
+    });
+    assert.deepEqual(result, { advice: ['主軸ベアリング [B-6307]', '発注の目安 5 個', true], suggested: '5',
+        again: '追加発注を記録', protected: true, orders: [[p.name, '0123', 2, 0]], stocks: [1, 15, 0] });
+});
+
+test('parts beginner: stale orders, changed departments, duplicates and archived cards cannot open a wrong record', async t => {
+    const { run, seed, p, o } = await openPartsInventoryFixture(t);
+    await seed({ partsMaster: [p, { ...p, model: '重複' }, { ...p, model: '重複' }, { ...p, model: '廃止' }], partOrders: [o] });
+    const result = await run(async () => {
+        app.switchView('analysis');
+        store.activeData.deletedPartKeys = [MaintenanceStore.partIdentityKey('主軸ベアリング', '廃止')];
+        await app.renderAnalysis();
+        const q = s => document.querySelector(s);
+        q('#btn-part-easy').click();
+        q('[data-task=out]').click();
+        const available = [document.querySelectorAll('.pi-easy-item').length,
+            document.querySelectorAll('.pi-easy-actions').length, !q('.pi-easy-list').textContent.includes('廃止')];
+        const issue = q('.pi-easy-actions button');
+        store.activeData.partsMaster[0].usedStock = 3;
+        issue.click();
+        const changed = [!q('#part-stock-entry'), q('.pi-info').classList.contains('pi-error'),
+            q('.pi-easy-actions button:last-child').textContent];
+        q('#part-easy .pi-foot button').click();
+        q('[data-task=receive]').click();
+        const search = q('[name=easyQuery]');
+        search.value = 'Ｂ－６３０７'; search.oninput();
+        store.activeData.partOrders[0].dueDate = '2041-01-21';
+        q('.pi-easy-actions button').click();
+        const refreshed = [q('[name=easyQuery]').value, !q('#part-order-dialog'), q('.pi-easy-delivery').textContent];
+        const dept = store.data.currentDepartmentId;
+        try {
+            store.data.currentDepartmentId = 'test-other';
+            q('.pi-easy-actions button').click();
+            return { available, changed, refreshed, blocked: !q('#part-order-dialog') && q('#part-easy .pi-info').textContent.includes('部署') };
+        } finally { store.data.currentDepartmentId = dept; }
+    });
+    assert.deepEqual(result, { available: [3, 1, true], changed: [true, true, '中古 3 個'],
+        refreshed: ['Ｂ－６３０７', true, '予定日 2041/01/21　未入荷 4 個'], blocked: true });
+});
+
+test('parts beginner: recover from a restrictive filter without losing the search or changing its scope', async t => {
+    const { run } = await openPartsInventoryFixture(t);
+    const result = await run(async () => {
+        app.switchView('analysis');
+        await app.renderAnalysis();
+        const q = s => document.querySelector(s);
+        const scope = q('#search-scope'), local = q('#parts-find'), global = q('#global-search');
+        const check = value => {
+            scope.value = value; scope.onchange();
+            q('[data-parts-state=pending]').click();
+            local.value = 'Ｈ－９０２'; local.dispatchEvent(new Event('input', { bubbles: true }));
+            const hint = q('.pi-list-empty strong').textContent;
+            q('.pi-list-empty button').click();
+            return [hint.includes('入荷待ち') && hint.includes('1件'), !!q('.pi-card-edit[data-part-model="H-902"]'),
+                scope.value, local.value, global.value, app.partQuickState, document.activeElement === local];
+        };
+        const a = check('all'), b = check('view');
+        q('#btn-part-easy').click();
+        q('[data-task=in]').click();
+        const field = q('[name=easyQuery]');
+        field.value = '該当なし'; field.oninput();
+        q('.pi-easy-empty button').click();
+        return [a, b, field.value, document.querySelectorAll('.pi-easy-item').length, local.value];
+    });
+    assert.deepEqual(result, [[true, true, 'all', 'Ｈ－９０２', '', 'all', true],
+        [true, true, 'view', 'Ｈ－９０２', 'Ｈ－９０２', 'all', true], '', 7, 'Ｈ－９０２']);
+});
+
+test('parts beginner: empty data, new registration, stocktake and ledger shortcuts on a 320px screen', async t => {
+    const { page, run, seed } = await openPartsInventoryFixture(t);
+    await page.send('Emulation.setDeviceMetricsOverride', { width: 320, height: 568, mobile: true, deviceScaleFactor: 1 });
+    await seed({ partOrders: [], partSuppliers: [] });
+    const result = await run(async () => {
+        app.switchView('analysis');
+        await app.renderAnalysis();
+        await document.fonts.ready;
+        const q = s => document.querySelector(s);
+        const open = () => q('#btn-part-easy').click();
+        const fits = s => q(s).clientWidth > 0 && q(s).scrollWidth <= q(s).clientWidth + 1;
+        const close = async el => {
+            const p = new Promise(resolve => el.addEventListener('close', resolve, { once: true }));
+            el.close();
+            await p;
+        };
+        const tabs = [];
+        for (const link of [1, 2]) {
+            open();
+            const easy = q('#part-easy');
+            const closed = new Promise(resolve => easy.addEventListener('close', resolve, { once: true }));
+            q('.pi-easy-links button:nth-child(' + link + ')').click();
+            await closed;
+            tabs.push(q('#part-inventory [data-inventory-view][aria-pressed=true]').dataset.inventoryView);
+            await close(q('#part-inventory'));
+        }
+        open();
+        const widths = ['#part-workspace-header .pi-tools', '#part-easy', '#part-easy .pi-body', '.pi-easy-tasks'].map(fits);
+        q('[data-task=receive]').click();
+        const empty = q('.pi-easy-empty').textContent;
+        q('#part-easy .pi-foot button').click();
+        q('[data-task=out]').click();
+        q('.pi-easy-empty button').click();
+        return { tabs, widths, empty, form: [!q('#part-easy[open]'), q('#pm-name').value, q('#pm-model').value],
+            writes: [store.activeData.partsMaster.length, store.activeData.partStockMovements.length] };
+    });
+    assert.deepEqual(result, { tabs: ['count', 'log'], widths: [true, true, true, true],
+        empty: '入荷待ちの注文はありません。', form: [true, '', ''], writes: [0, 0] });
+});
+
+test('parts beginner: page through a long shelf and search the whole catalogue without dropping duplicate names', async t => {
+    const { run, seed, p } = await openPartsInventoryFixture(t);
+    await seed({ partsMaster: Array.from({ length: 55 }, (_, i) => ({
+        ...p, name: 'ベアリング <小型>', model: 'BR-' + (100 + i), shelf: '棚-' + i, usedStock: i
+    })), partOrders: [] });
+    const result = await run(async () => {
+        app.switchView('analysis');
+        await app.renderAnalysis();
+        const q = s => document.querySelector(s);
+        q('#btn-part-easy').click();
+        q('[data-task=out]').click();
+        const visible = () => document.querySelectorAll('.pi-easy-list .pi-easy-item').length;
+        const first = visible();
+        q('.pi-easy-list > button').click();
+        const second = visible();
+        const field = q('[name=easyQuery]');
+        field.value = '試験商会 ＢＲ－１５４'; field.oninput();
+        const selected = [visible(), q('.pi-easy-item strong').textContent, !!q('.pi-easy-list > button')];
+        q('.pi-easy-actions button:last-child').click();
+        const form = q('#part-stock-entry');
+        return { first, second, selected, part: form.querySelector('small').textContent.includes('BR-154'),
+            balance: form.querySelector('.pi-balance').textContent, changes: store.activeData.partStockMovements.length };
+    });
+    assert.deepEqual(result, { first: 24, second: 48, selected: [1, 'ベアリング <小型> [BR-154]', false],
+        part: true, balance: '中古　現在庫 54 個 → 53 個', changes: 0 });
+});

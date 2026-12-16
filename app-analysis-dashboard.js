@@ -298,7 +298,17 @@
             if (searchTerms.length || state !== 'all') {
                 const message = searchTerms.length ? '条件に一致する部品はありません。'
                     : state === 'need' ? '発注が必要な部品はありません。' : '入荷待ちの部品はありません。';
-                empty.innerHTML = '<strong>' + message + '</strong><button type="button" class="secondary-btn" onclick="app.clearPartsFinder()">絞り込みを解除</button>';
+                if (searchTerms.length && state !== 'all' && matches.length) {
+                    const label = state === 'need' ? '要発注' : '入荷待ち';
+                    empty.innerHTML = '<strong>「' + label + '」の中には見つかりません。ほかの部品に' + matches.length + '件一致します。</strong>'
+                        + '<button type="button" class="secondary-btn">検索語を残して「すべて」で見る</button>';
+                    empty.querySelector('button').onclick = () => {
+                        this.filterPartCards('all');
+                        document.getElementById('parts-find').focus();
+                    };
+                } else {
+                    empty.innerHTML = '<strong>' + message + '</strong><button type="button" class="secondary-btn" onclick="app.clearPartsFinder()">絞り込みを解除</button>';
+                }
             } else {
                 empty.innerHTML = `<i class="fa-solid fa-box-open" aria-hidden="true"></i>
                     <strong>まだ表示する部品がありません</strong>

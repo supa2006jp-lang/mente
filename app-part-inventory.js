@@ -100,6 +100,206 @@
         if (app.currentView === 'dashboard') app.renderDashboard();
     }
 
+    const easyTasks = {
+        out: ['部品を使った', '出庫で在庫を減らす', 'arrow-up-from-bracket', '使った部品の「新品」か「中古」を選びます。メンテ履歴に入力した分は、ここで出庫する必要はありません。'],
+        receive: ['発注品が届いた', '注文を選んで入荷を記録', 'truck', '注文と予定日を確認し、今回届いた分だけ入力します。新品の在庫が増え、未入荷数が減ります。'],
+        place: ['部品を発注した', '仕入先への注文を記録', 'cart-shopping', '発注した部品を選びます。ここでは記録だけを行います。仕入先へは送信されず、在庫は入荷時に増えます。'],
+        in: ['返却・補充した', '注文以外の入庫で増やす', 'boxes-stacked', '戻す部品の「新品」か「中古」を選びます。発注品の受け取りは「発注品が届いた」を使ってください。']
+    };
+
+    function easyItems(app, task) {
+        const contacts = app.getPartSupplierIndex();
+        const matchOrder = app.partOrderMatcher();
+        const items = [];
+        for (const row of store.getPartInventory().rows) {
+            const supplier = contacts.link(row.master).search;
+            const deliveries = task === 'receive' ? S.partDeliveryOptions(row.pending) : [null];
+            for (const order of deliveries) {
+                const matches = terms => terms.every(term => S.matchPartSearchFields(row, [term], supplier)
+                    || (order && matchOrder(order, [term])));
+                items.push({ row, order, matches });
+            }
+        }
+        return items.sort((a, b) => {
+            if (a.order) {
+                const byDay = compare(a.order.deliveryDate || '9999-99-99', b.order.deliveryDate || '9999-99-99');
+                if (byDay) return byDay;
+            }
+            if (task === 'place' && !!a.row.required !== !!b.row.required) return a.row.required ? -1 : 1;
+            return compare(title(a.row), title(b.row)) || compare(a.order?.id || '', b.order?.id || '');
+        });
+    }
+
+    P.openPartEasy = function () {
+        if (document.getElementById('part-easy')) return;
+        const departmentId = store.data.currentDepartmentId;
+        const { dialog, body, foot, notify, dismiss } = popup('part-easy', 'かんたん操作', department(departmentId));
+        const current = () => {
+            if (!dialog.open) return false;
+            if (departmentId === store.data.currentDepartmentId) return true;
+            notify('部署が変わりました。「かんたん操作」を開き直してください。', true);
+            return false;
+        };
+        const go = action => {
+            if (!current()) return;
+            dismiss();
+            action();
+        };
+        const register = () => go(() => this.openPartMasterModal('', ''));
+        const saved = message => {
+            dismiss();
+            refresh(this);
+            this.showToast(message, 'success');
+        };
+
+        const home = previous => {
+            body.replaceChildren();
+            foot.replaceChildren();
+            foot.hidden = true;
+            notify();
+            el(body, 'h3', '何をしますか？');
+            const tasks = el(body, 'div', null, 'pi-easy-tasks');
+            for (const [key, [name, note, icon]] of Object.entries(easyTasks)) {
+                const tile = button(tasks, '', () => choose(key));
+                tile.dataset.task = key;
+                el(tile, 'i', '', 'fa-solid fa-' + icon).setAttribute('aria-hidden', 'true');
+                el(tile, 'b', name);
+                el(tile, 'small', note);
+            }
+            const links = el(body, 'div', null, 'pi-easy-links');
+            button(links, '棚の数に合わせる（棚卸）', () => go(() => this.openPartInventory('count')));
+            button(links, '入出庫履歴を見る・訂正する', () => go(() => this.openPartInventory('log')));
+            button(links, '部品を新規登録する', register);
+            body.scrollTop = 0;
+            if (previous) tasks.querySelector('[data-task="' + previous + '"]').focus();
+        };
+
+        const choose = (task, query = '') => {
+            if (!current()) return;
+            notify();
+            body.replaceChildren();
+            foot.replaceChildren();
+            foot.hidden = false;
+            button(foot, '目的を選び直す', () => home(task));
+            const receiving = task === 'receive';
+            const [name, , , note] = easyTasks[task];
+            const intro = el(body, 'div', null, 'pi-easy-intro');
+            const heading = el(intro, 'h3', name);
+            heading.tabIndex = -1;
+            el(intro, 'p', note);
+            const find = field(body, receiving ? '届いた注文を探す' : '部品を探す', 'easyQuery', 'search', query);
+            find.placeholder = receiving ? '発注番号・部品名・仕入先・発注者など' : '部品名・型番・棚番・仕入先など';
+            const count = el(body, 'small');
+            count.setAttribute('role', 'status');
+            const list = el(body, 'div', null, 'pi-easy-list');
+            const snapshot = this.partInventorySnapshot();
+            const items = easyItems(this, task);
+
+            // Open the existing forms so validation, confirmations and ledger updates stay identical.
+            const open = (item, condition) => {
+                if (!current() || !list.isConnected) return;
+                if (snapshot !== this.partInventorySnapshot()) {
+                    choose(task, find.value);
+                    notify('在庫や注文が変わりました。内容を確認して、もう一度選んでください。', true);
+                    return;
+                }
+                notify();
+                try {
+                    const latest = store.checkedInventoryRow(store.getPartInventory(), item.row);
+                    if (receiving) {
+                        const order = latest.pending.find(o => o.id === item.order.id);
+                        if (!order || store.activeData.partOrders.filter(o => o.id === order.id).length !== 1) {
+                            throw Error('注文番号に重複がないか、発注リストを確認してください。');
+                        }
+                        this.openPartOrderDialog(latest.master, 'receive', order, departmentId, '',
+                            { deliveryDate: item.order.deliveryDate, saved, notify });
+                    } else if (task === 'place') {
+                        this.openPartOrderDialog(latest.master, 'place', null, departmentId, '', { saved, notify });
+                    } else {
+                        this.openPartStockEntry(latest.master, { departmentId, direction: task, stockCondition: condition, saved });
+                    }
+                } catch (error) { notify(error.message, true); }
+            };
+
+            const renderItem = item => {
+                const { row, order } = item;
+                const entry = el(list, 'div', null, 'pi-easy-item');
+                const info = el(entry, 'div');
+                el(info, 'strong', title(row));
+                const detail = [row.shelf && '棚 ' + row.shelf, order ? order.supplier : row.master.supplier];
+                if (order) {
+                    detail.push('発注者 ' + (order.orderedBy || '未指定'), this.partOrderReference(order));
+                    el(info, 'b', '予定日 ' + (order.deliveryDate?.replaceAll('-', '/') || '未定') + '　未入荷 '
+                        + amount(order.deliveryRemaining, order.unit), 'pi-easy-delivery');
+                } else if (task === 'place') {
+                    detail.push('新品 ' + amount(row.stock, row.unit), '未入荷 ' + amount(row.incoming, row.unit));
+                    if (row.required) el(info, 'b', '発注の目安 ' + amount(row.required, row.unit), 'pi-easy-delivery');
+                }
+                if (detail.some(Boolean)) el(info, 'small', detail.filter(Boolean).join('　'));
+                if (row.duplicate || row.stock == null || (order && order.unit !== row.unit)) {
+                    el(info, 'small', row.duplicate ? '部品名と型番が重複しています。部品カードを確認してください。'
+                        : '在庫数と管理単位を部品カードで確認してください。', 'pi-red');
+                    return;
+                }
+                const actions = el(entry, 'div', null, 'pi-easy-actions');
+                if (receiving || task === 'place') {
+                    const action = receiving ? '入荷処理' : row.pending.length ? '追加発注を記録' : '発注を記録';
+                    const b = button(actions, action, () => open(item), 'pi-primary');
+                    b.setAttribute('aria-label', action + ' ' + title(row) + (order
+                        ? ' ' + this.partOrderReference(order) + ' 予定日 ' + (order.deliveryDate || '未定') : ''));
+                } else {
+                    for (const [key, label] of [['unused', '新品'], ['used', '中古']]) {
+                        const stock = row[key + 'Stock'];
+                        const text = label + ' ' + amount(stock, row.unit);
+                        const b = button(actions, text, () => open(item, key), key === 'used' ? 'pi-quiet' : '');
+                        b.disabled = stock == null || (task === 'out' && stock <= 0);
+                        b.setAttribute('aria-label', title(row) + ' ' + text + (task === 'out' ? ' から出庫' : ' に入庫'));
+                    }
+                    if (task === 'out' && row.stock <= 0 && !(row.usedStock > 0)) {
+                        el(info, 'small', '出庫できる在庫がありません。', 'pi-red');
+                    }
+                }
+            };
+
+            const render = () => {
+                notify();
+                list.replaceChildren();
+                const terms = S.normalizePartText(find.value).split(/\s+/).filter(Boolean);
+                const results = terms.length ? items.filter(item => item.matches(terms)) : items;
+                count.textContent = (receiving ? '入荷予定 ' : '部品 ') + results.length + '件';
+                if (!results.length) {
+                    const empty = el(list, 'div', null, 'pi-easy-empty');
+                    el(empty, 'p', items.length ? '見つかりません。検索語を短くしてみてください。'
+                        : receiving ? '入荷待ちの注文はありません。' : 'この部署に登録された部品はありません。');
+                    if (items.length) button(empty, '検索をクリア', () => { find.value = ''; render(); find.focus(); });
+                    else if (!receiving) button(empty, '部品を新規登録する', register, 'pi-primary');
+                }
+                let shown = 0;
+                const more = () => {
+                    const batch = results.slice(shown, shown + 24);
+                    batch.forEach(renderItem);
+                    shown += batch.length;
+                    if (shown < results.length) {
+                        const next = button(list, 'さらに表示（残り' + (results.length - shown) + '件）', () => {
+                            next.remove();
+                            const offset = list.children.length;
+                            more();
+                            list.children[offset]?.querySelector('button:enabled')?.focus();
+                        });
+                    }
+                };
+                more();
+                body.scrollTop = 0;
+            };
+            find.oninput = render;
+            render();
+            if (matchMedia('(pointer: coarse)').matches) heading.focus();
+            else find.focus();
+        };
+        home();
+        dialog.showModal();
+    };
+
     P.openPartStockEntry = function (part, options = {}) {
         if (document.getElementById('part-stock-entry')) return;
         const departmentId = options.departmentId ?? store.data.currentDepartmentId;
@@ -118,7 +318,8 @@
         let explicitDirection = !!options.direction;
         const form = el(body, 'form');
         form.id = 'part-stock-entry-form';
-        const condition = select(form, '在庫区分', 'stockCondition', Object.entries(conditions).map(([c, label]) =>
+        const labels = { unused: '新品（未使用）', used: '中古' };
+        const condition = select(form, '在庫区分', 'stockCondition', Object.entries(labels).map(([c, label]) =>
             [c, label + '　現在庫 ' + amount(rows[c].stock, row.unit)]), row.stockCondition);
         for (const option of condition.options) option.disabled = rows[option.value].stock == null;
         condition.onchange = () => {
@@ -154,7 +355,7 @@
             '未入荷 ' + amount(o.deliveryRemaining, o.unit), '発注者 ' + (o.orderedBy || '未指定'),
             this.partOrderReference(o), o.supplier, o.date + '発注'].filter(Boolean).join('　')]);
         const destination = select(orderBox, '入荷待ちの注文', 'order', [['', '該当する注文を選択'], ...choices, ['manual', '発注とは別の入庫']]);
-        el(orderBox, 'small', '注文を選ぶと、届いた分だけ未入荷数も減ります。');
+        el(orderBox, 'small', '発注品は届いた注文を選びます。返却などは「発注とは別の入庫」を選んでください。');
         const selected = () => row.stockCondition === 'unused' && direction === 'in' && orders[destination.value];
         const rest = button(orderBox, '残りすべて', () => {
             qty.value = String(selected().deliveryRemaining);
@@ -187,9 +388,12 @@
                 : order && value > remaining ? '数量が未入荷数を超えています。'
                 : order && order.unit !== row.unit ? '注文と現在の管理単位が異なります。' : '';
             qty.setCustomValidity(error);
+            const chooseOrder = destination.required && !destination.value;
             balance.classList.toggle('pi-error', !!error);
-            balance.textContent = error || conditions[row.stockCondition] + '　現在庫 ' + amount(row.stock, row.unit) + ' → ' + amount(next, row.unit)
-                + (order ? '　発注残 ' + amount(S.partOrderStatus(order).remaining - value, row.unit) : '');
+            balance.classList.toggle('pi-prompt', !error && chooseOrder);
+            balance.textContent = error || (chooseOrder ? '入荷待ちの注文か「発注とは別の入庫」を選んでください。'
+                : labels[row.stockCondition] + '　現在庫 ' + amount(row.stock, row.unit) + ' → ' + amount(next, row.unit)
+                + (order ? '　発注残 ' + amount(S.partOrderStatus(order).remaining - value, row.unit) : ''));
             hint.hidden = incoming;
             submit.textContent = order ? '入荷を記録' : incoming ? '入庫を記録' : '出庫を記録';
             notify();

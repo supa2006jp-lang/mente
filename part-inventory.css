@@ -202,7 +202,10 @@
     #part-workspace-header .pi-task { gap: .23rem; padding-inline: .34rem; }
     #part-workspace-header .pi-task b { font-size: .81rem; }
     #part-workspace-header .pi-task small { font-size: .67rem; }
-    #part-workspace-header .pi-tools :is(button,a) { font-size: .72rem; padding-inline: .08rem; }
+    #part-workspace-header .pi-tools { display: grid; grid-template-columns: repeat(6, minmax(0,1fr)); }
+    #part-workspace-header .pi-tools :is(button,a) { font-size: .76rem; padding-inline: .08rem; grid-column: span 2; }
+    #part-workspace-header .pi-tools :is(#btn-part-import, .pi-guide-link) { grid-column: span 3; }
+    #part-workspace-header .pi-tools :is(#btn-part-import, .pi-guide-link) i { display: inline-block; }
     #part-workspace-header .btn-group button { font-size: .78rem; padding-inline: .56rem; }
     .pi-states button { padding-inline: .28rem; font-size: .75rem; gap: .15rem; }
     .pi-states b { font-size: .73rem; }
@@ -221,6 +224,59 @@
     background: white; color: var(--pi-text); font-size: .91rem; line-height: 1.55; text-align: start;
     box-shadow: 0 16px 65px #03204b45; overflow: hidden; overflow-wrap: anywhere; color-scheme: light;
 }
+/* A short, task-based path to the existing inventory and order forms. */
+#part-workspace-header .pi-tools #btn-part-easy { background: #08645c; color: white; }
+#part-workspace-header #btn-part-easy i { color: inherit; }
+#part-workspace-header .pi-tools #btn-part-easy:hover { background: #034b46; }
+#part-workspace-header #btn-part-easy:focus-visible { outline: 3px solid #2764ce; outline-offset: 2px; }
+#part-easy { width: min(41rem, calc(100% - 1rem)); }
+#part-easy .pi-head { background: #153b5b; color: white; }
+#part-easy .pi-head small { color: #d9ebff; }
+#part-easy .pi-body { background: #f1f5fa; gap: .78rem; }
+#part-easy h3 { margin: 0; font-size: 1.06rem; }
+#part-easy .pi-easy-tasks {
+    --ink: #934000; --soft: #fff0d9;
+    display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: .68rem;
+}
+#part-easy .pi-easy-tasks button {
+    display: grid; align-content: start; justify-content: stretch; gap: .27rem; padding: .85rem 1rem;
+    text-align: left; color: var(--ink); border-top: .26rem solid;
+}
+#part-easy [data-task="receive"] { --ink: #006456; --soft: #d9f5ec; }
+#part-easy [data-task="place"] { --ink: #164da2; --soft: #dfeaff; }
+#part-easy [data-task="in"] { --ink: #624293; --soft: #eee6ff; }
+#part-easy .pi-easy-tasks button:hover { background: var(--soft); border-color: var(--ink); }
+#part-easy .pi-easy-tasks i { font-size: 1.13rem; margin: .12rem 0 .3rem; }
+#part-easy .pi-easy-tasks b { font-size: 1rem; }
+#part-easy .pi-easy-tasks small { font-weight: 550; text-wrap: balance; }
+#part-easy .pi-easy-links, #part-easy .pi-easy-list { display: grid; grid-template-columns: minmax(0,1fr); gap: .5rem; }
+#part-easy .pi-easy-links button { justify-content: space-between; }
+#part-easy .pi-easy-links button::after { content: ''; width: .46rem; height: .46rem; border: solid #476480; border-width: 2px 2px 0 0; transform: rotate(45deg); }
+#part-easy .pi-easy-intro p { color: #344d69; font-size: .85rem; margin-top: .2rem; }
+#part-easy .pi-easy-item, #part-easy .pi-easy-empty {
+    display: flex; align-items: center; flex-wrap: wrap; gap: .65rem; padding: .78rem;
+    border: 1px solid #c2d2e3; border-radius: .65rem; background: white;
+}
+#part-easy .pi-easy-item > div:first-child { flex: 1 1 15rem; min-width: 0; }
+#part-easy .pi-easy-delivery { display: block; color: #a12c16; font-size: .82rem; }
+#part-easy .pi-easy-actions { display: flex; flex-wrap: wrap; gap: .4rem; max-width: 100%; }
+#part-easy .pi-easy-actions button { padding-inline: .72rem; overflow-wrap: anywhere; }
+#part-easy .pi-easy-actions button:first-child:not(.pi-primary):enabled { color: #17469a; background: #edf4ff; border-color: #99b6df; }
+#part-easy .pi-easy-actions button:hover:enabled { outline: 2px solid #4f7fab; }
+#part-easy .pi-foot { justify-content: flex-start; }
+#part-stock-entry .pi-segment button[aria-pressed="true"] { color: white; background: #006456; }
+#part-stock-entry .pi-segment button:last-child[aria-pressed="true"] { background: #9a410a; }
+#part-stock-entry .pi-segment button[aria-pressed="true"] small { color: inherit; }
+#part-stock-entry .pi-balance.pi-prompt { background: #ffefd1; color: #774004; }
+@media (max-width: 520px) {
+    #part-easy .pi-easy-tasks { gap: .46rem; }
+    #part-easy .pi-easy-tasks button { padding: .65rem; }
+    #part-easy .pi-easy-tasks b { font-size: .91rem; }
+    #part-easy .pi-easy-actions { width: 100%; }
+    #part-easy .pi-easy-actions button { flex: 1 1 auto; min-height: 2.75rem; }
+    #part-easy .pi-field input { font-size: 1rem; }
+}
+
 .pi-dialog[open] { display: flex; flex-direction: column; }
 .pi-dialog::backdrop { background: #0f1f37a1; }
 .pi-dialog *, .pi-dialog *::after, .pi-dialog *::before { box-sizing: border-box; }

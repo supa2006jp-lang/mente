@@ -2201,7 +2201,7 @@
         return { notes, worker, memo, read: () => ({ worker: worker.value, memo: memo.value }) };
     }
 
-    function receiptTarget(form, order, quantity, unit, selectedDay) {
+    function receiptTarget(form, order, quantity, unit, selectedDay, stock) {
         const plan = MaintenanceStore.partDeliveryPlan(order);
         let select;
         if (plan.length > 1) {
@@ -2216,12 +2216,30 @@
             form.insertBefore(select.parentElement, quantity.parentElement);
         }
         const target = () => select ? plan[select.selectedIndex - 1] : plan[0];
-        const rest = button(form, '', () => { quantity.value = target().quantity; quantity.focus(); });
+        const rest = button(form, '', () => { quantity.value = target().quantity; preview(); quantity.focus(); });
+        const balance = element(form, 'div', '', 'po-receipt-preview');
+        balance.setAttribute('role', 'status');
+        const remaining = MaintenanceStore.partOrderStatus(order).remaining;
+        const preview = () => {
+            const line = target();
+            const value = quantity.valueAsNumber;
+            const error = quantity.validity.badInput ? '今回届いた数を入力してください。'
+                : !line || !quantity.value ? ''
+                : !Number.isSafeInteger(value) || value < 1 ? '入荷数は1以上の整数で入力してください。'
+                : value > line.quantity ? (select ? 'この予定日の' : 'この注文の') + '未入荷数は ' + amount(line.quantity, unit) + 'です。' : '';
+            balance.classList.toggle('is-error', !!error);
+            balance.textContent = error || (!line ? '該当する予定日を選んでください。' : !quantity.value
+                ? '一部だけ届いた場合は、今回届いた数を入力します。'
+                : '新品 ' + amount(stock, unit) + ' → ' + amount(MaintenanceStore.addStockQuantities(stock, value), unit)
+                    + '　この注文の未入荷 ' + amount(remaining, unit) + ' → ' + amount(remaining - value, unit));
+        };
+        quantity.oninput = preview;
         const sync = () => {
             const row = target();
             rest.disabled = !row;
             rest.textContent = row ? (select ? 'この予定日の' : '') + '残りすべて（' + amount(row.quantity, unit) + '）' : '予定日を選んでください';
             quantity.max = row ? row.quantity : '';
+            preview();
         };
         if (select) select.onchange = () => { quantity.value = ''; sync(); };
         sync();
@@ -2351,7 +2369,7 @@
                 fillOrderers(orderedBy);
                 systemNumber = systemNumberField(fields, '', '会社の発注システムの4桁の番号です。発注リストから後で入力・変更できます。');
             } else {
-                arrival = receiptTarget(form, order, quantity, unit, context.deliveryDate);
+                arrival = receiptTarget(form, order, quantity, unit, context.deliveryDate, row.stock);
             }
             const dates = placing ? element(form, 'div', null, 'po-order-dates') : form;
             date = field('date', 'date', placing ? '発注日' : '入荷日', today, dates);
