@@ -22392,6 +22392,7 @@
             <div class="shift-photo-compare-picker-palette" id="shift-photo-compare-picker-palette" data-size="${this.getShiftPhotoComparePickerPaletteSize()}" hidden onpointerdown="app.handleShiftPhotoComparePalettePointerDown(event)" onclick="if(event.detail === 0) app.handleShiftPhotoComparePalettePointerDown(event)" onpointerover="app.previewShiftPhotoComparePaletteColor(event)" onpointerleave="app.clearShiftPhotoComparePalettePreview()" onfocusin="app.previewShiftPhotoComparePaletteColor(event)" onfocusout="app.clearShiftPhotoComparePalettePreview()">
                 <div class="shift-photo-compare-picker-palette-head" onpointerdown="app.startShiftPhotoComparePickerPaletteDrag(event)" title="ドラッグでパレットを移動">
                     <span><i class="fa-solid fa-palette" aria-hidden="true"></i> <b>カラーパレット</b></span>
+                    <button type="button" class="photo-palette-pin" aria-pressed="false" title="自動退避中・押すと位置を固定" aria-label="パレットの位置を固定"><i class="fa-solid fa-thumbtack" aria-hidden="true"></i></button>
                     <button type="button" class="photo-palette-stow" aria-label="パレットを収納" title="パレットを収納" aria-expanded="true" onclick="app.toggleShiftPhotoComparePaletteShelf()"><i class="fa-solid fa-minus" aria-hidden="true"></i></button>
                     <button type="button" class="shift-photo-compare-picker-close" onclick="app.toggleShiftPhotoComparePickerPalette(false)" title="パレットを閉じる"><i class="fa-solid fa-xmark"></i></button>
                 </div>
@@ -22412,6 +22413,7 @@
                 <div class="photo-direct-tools">
                     <section class="photo-direct-panel" aria-label="パレットの詳細" hidden>
                         <header><button type="button" class="photo-panel-back">‹ 戻る</button><strong></strong></header>
+                        <div class="photo-panel-tools" hidden></div>
                         <div class="photo-panel-body"></div>
                         <div class="photo-panel-status" role="status"></div>
                     </section>
@@ -22430,6 +22432,10 @@
                         <button type="button" class="photo-direct-pin" aria-pressed="false" title="次に選ぶ部分を固定して色を試す（F）">固定</button>
                         <button type="button" class="photo-direct-batch" aria-pressed="false" title="同じ色や似た色の部分をまとめて確認してから反映">同色一括</button>
                         <button type="button" class="photo-direct-format" aria-label="書式スポイト" aria-pressed="false" title="書式スポイトで色・縁・線幅を別の図形にコピー"><i class="fa-solid fa-eye-dropper" aria-hidden="true"></i> 書式</button>
+                    </div>
+                    <div class="photo-direct-shortcuts">
+                        <button type="button" class="photo-used-colors" aria-expanded="false" title="使っている色と件数を表示して複数色を置き換え"><i class="fa-solid fa-palette" aria-hidden="true"></i> 使用色一覧</button>
+                        <button type="button" class="photo-legibility" aria-expanded="false" title="背景に合わせて文字の外縁を提案"><i class="fa-solid fa-font" aria-hidden="true"></i> 文字の見やすさ</button>
                     </div>
                     <div class="photo-direct-mini" role="group" aria-label="ミニパレット"></div>
                     <div class="photo-direct-review" hidden>
@@ -22460,6 +22466,7 @@
                             <button type="button" class="photo-format-before" aria-pressed="false" aria-label="押している間だけ元の書式を表示" hidden>長押し比較</button>
                         </div>
                         <div class="photo-direct-similar" hidden>
+                            <button type="button" class="photo-used-colors" title="使用色一覧を開く" aria-expanded="false">使用色</button>
                             <label for="photo-direct-tolerance">類似色</label>
                             <input type="range" id="photo-direct-tolerance" min="0" max="25" step="1" value="0" aria-label="類似色の許容範囲" title="右に動かすと元の色に近い色も含めます">
                             <button type="button" class="photo-direct-exact" title="許容範囲を0に戻す">完全一致</button>
@@ -22479,6 +22486,10 @@
                             <button type="button" class="photo-area-redo" title="範囲をやり直す（Ctrl＋Y）" aria-label="範囲をやり直す"><i class="fa-solid fa-rotate-right" aria-hidden="true"></i></button>
                             <button type="button" class="photo-area-edit" aria-pressed="false" title="枠内をドラッグして移動、辺・角でサイズを調整">枠調整</button>
                             <button type="button" class="photo-area-link" aria-pressed="false" title="各写真の同じ相対位置に範囲を連動" hidden>写真連動</button>
+                        </div>
+                        <div class="photo-area-correction" hidden>
+                            <button type="button" class="photo-area-single" aria-pressed="false" title="つかんだ写真の枠だけ移動・伸縮">片側だけ</button>
+                            <button type="button" class="photo-area-reset" title="全写真の枠を最初に囲んだ写真の位置と大きさに揃える">補正を戻す</button>
                         </div>
                         <div class="photo-direct-actions" hidden>
                             <button type="button" class="photo-direct-before" aria-label="押している間だけ変更前を表示" aria-pressed="false" title="押している間だけ変更前を表示"><i class="photo-direct-sample" role="img"><b></b></i><span>長押し比較</span></button>
@@ -22655,7 +22666,11 @@
         if (!palette) return;
         const stow = value ?? !palette.classList.contains('is-stowed');
         const button = palette.querySelector('.photo-palette-stow');
-        if (stow) palette.dataset.previousScroll = String(palette.scrollTop);
+        if (stow) {
+            palette._avoid?.cancel();
+            this._shiftPhotoCompareContext?.directColor?.endZoom?.();
+            palette.dataset.previousScroll = String(palette.scrollTop);
+        }
         palette.classList.toggle('is-stowed', stow);
         button.setAttribute('aria-expanded', String(!stow));
         button.setAttribute('aria-label', button.title = stow ? 'パレットを戻す' : 'パレットを収納');
@@ -22687,6 +22702,7 @@
             return;
         }
         this.positionShiftPhotoComparePickerPalette();
+        palette._avoid?.reveal();
         this.updateShiftPhotoComparePaletteEyedropperState();
     }
 
@@ -22784,6 +22800,7 @@
         const palette = document.getElementById('shift-photo-compare-picker-palette');
         if (!palette || palette.hidden) return;
         const panel = palette.parentElement;
+        this.initPhotoPaletteAvoidance?.(palette);
         if (palette.classList.contains('is-stowed')) {
             // Dock outside the photo where possible, clear of Save and Close.
             const hint = panel.querySelector('.shift-photo-compare-mode-hint');
@@ -22804,14 +22821,21 @@
         const toggle = panel.querySelector('#shift-photo-compare-palette-toggle');
         // Keep the folded palette off the photo on narrow portrait screens.
         // The user's saved drag position, if present, still takes precedence.
-        const folded = panel.clientWidth <= 560 && (palette.classList.contains('is-compact')
+        const detail = palette.querySelector('.photo-direct-panel:not([hidden])');
+        const folded = panel.clientWidth <= 560 && (detail || palette.classList.contains('is-compact')
             || palette.querySelector('.photo-direct-tools[data-mode="format"]'));
         const below = compact && !side && !folded ? Math.max(8, toggle.getBoundingClientRect().bottom - panelRect.top + 6) : 8;
         const space = Math.min(wrap.clientHeight - 16, Math.max(300, wrap.clientHeight - below - 8));
-        const direct = palette.querySelector('.photo-direct-tools[data-mode]');
+        const direct = detail || palette.querySelector('.photo-direct-tools[data-mode]');
         // On desktop a short photo can leave most of the panel below it free.
         const extra = !compact && direct ? Math.max(0, panelRect.bottom - wrapRect.bottom - 8) : 0;
-        palette.style.maxHeight = Math.min(680, space + extra) + 'px';
+        const available = Math.min(680, space + extra);
+        palette.style.maxHeight = available + 'px';
+        if (detail) {
+            const above = detail.getBoundingClientRect().top - palette.getBoundingClientRect().top + palette.scrollTop;
+            const padding = parseFloat(getComputedStyle(palette).paddingBottom) || 0;
+            palette.style.setProperty('--detail-height', Math.max(152, available - above - padding - 3) + 'px');
+        }
         const area = !compact ? 'photo' : side ? 'sidebar' : 'panel';
         if (palette.dataset.area !== area) {
             palette.dataset.area = area;
@@ -22820,10 +22844,11 @@
         const savedPosition = !palette.dataset.manualPosition && this.getShiftPhotoComparePickerPalettePosition(area);
         if (savedPosition) {
             palette.dataset.manualPosition = '1';
+            palette._avoid?.setPin(true);
             palette.style.left = `${savedPosition.left}px`;
             palette.style.top = `${savedPosition.top}px`;
         }
-        if (palette.dataset.manualPosition === '1') {
+        if (palette.dataset.manualPosition) {
             const currentLeft = parseFloat(palette.style.left || '12') || 12;
             const currentTop = parseFloat(palette.style.top || '12') || 12;
             const clamped = this.clampShiftPhotoComparePickerPalettePosition(palette, wrap, currentLeft, currentTop);
@@ -22917,6 +22942,7 @@
             palette.classList.remove('dragging');
             if (up.type === 'pointerup' && (up.clientX !== startX || up.clientY !== startY)) {
                 move(up);
+                palette._avoid?.setPin(true);
                 this.saveShiftPhotoComparePickerPalettePosition(palette.offsetLeft, palette.offsetTop, palette.dataset.area);
             }
         };

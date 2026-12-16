@@ -680,7 +680,8 @@
         return (wrap && app.getShiftPhotoCompareDisplayImageRect(wrap)) || grid.getBoundingClientRect();
     }
 
-    function screenFrame(frame, box) {
+    function screenFrame(frame, box, photo) {
+        frame = frame.corrections?.get(photo) || frame;
         return { left: box.left + frame.left * box.width, top: box.top + frame.top * box.height,
             right: box.left + frame.right * box.width, bottom: box.top + frame.bottom * box.height };
     }
@@ -696,7 +697,7 @@
         const members = new Set();
         const surfaces = overlay.querySelectorAll(surface);
         for (const photo of frame.photos) {
-            const rect = screenFrame(frame, areaBox(app, grid, photo));
+            const rect = screenFrame(frame, areaBox(app, grid, photo), photo);
             if (rect.right <= rect.left || rect.bottom <= rect.top) continue;
             for (const wrap of surfaces) {
                 if (photo && photo !== wrap && wrap.matches(imageWrap)) continue;
@@ -757,19 +758,34 @@
         return next;
     }
 
-    function adjustFrame(frame, box, handle, dx, dy) {
+    // Keep each photo's correction in image coordinates. A shared drag uses
+    // one bounded delta, so reaching one photo's edge never loses the offset.
+    function adjustFrame(frame, box, handle, dx, dy, side, single) {
+        const local = single && frame.photos.length > 1;
+        const sides = new Map(frame.corrections);
+        const photo = frame.photos[side];
+        const position = sides.get(photo) || frame;
+        const bounds = local ? [position] : [frame, ...sides.values()];
         const w = Math.min(0.5, 5 / box.width), h = Math.min(0.5, 5 / box.height);
-        const x = dx / box.width, y = dy / box.height;
-        const { left, top, right, bottom } = frame;
-        if (handle === 'move') {
-            const u = clamp(x, -left, 1 - right), v = clamp(y, -top, 1 - bottom);
-            return { ...frame, left: left + u, top: top + v, right: right + u, bottom: bottom + v };
+        const move = handle === 'move';
+        const left = move || handle.includes('w'), right = move || handle.includes('e');
+        const top = move || handle.includes('n'), bottom = move || handle.includes('s');
+        let x = dx / box.width, y = dy / box.height;
+        for (const r of bounds) {
+            x = clamp(x, left ? -r.left : Math.min(0, r.left + w - r.right),
+                right ? 1 - r.right : Math.max(0, r.right - w - r.left));
+            y = clamp(y, top ? -r.top : Math.min(0, r.top + h - r.bottom),
+                bottom ? 1 - r.bottom : Math.max(0, r.bottom - h - r.top));
         }
-        return { ...frame,
-            left: handle.includes('w') ? clamp(left + x, 0, right - w) : left,
-            top: handle.includes('n') ? clamp(top + y, 0, bottom - h) : top,
-            right: handle.includes('e') ? clamp(right + x, left + w, 1) : right,
-            bottom: handle.includes('s') ? clamp(bottom + y, top + h, 1) : bottom };
+        const shift = r => ({ left: r.left + (left ? x : 0), right: r.right + (right ? x : 0),
+            top: r.top + (top ? y : 0), bottom: r.bottom + (bottom ? y : 0) });
+        if (!(x && (left || right)) && !(y && (top || bottom))) return frame;
+        if (local) {
+            sides.set(photo, shift(position));
+            return { ...frame, corrections: sides };
+        }
+        for (const [key, r] of sides) sides.set(key, shift(r));
+        return { ...frame, ...shift(frame), corrections: sides };
     }
 
     const handleNames = { nw: '左上', n: '上', ne: '右上', e: '右', se: '右下', s: '下', sw: '左下', w: '左' };
@@ -781,7 +797,8 @@
             frame.dataset.frame = index;
             frame.dataset.side = side;
             frame.classList.toggle('is-linked', !!photo);
-            placeRect(frame, screenFrame(f, areaBox(app, grid, photo)));
+            frame.classList.toggle('is-corrected', !!f.corrections?.has(photo));
+            placeRect(frame, screenFrame(f, areaBox(app, grid, photo), photo));
             if (editing) {
                 frame.classList.add('is-editable');
                 const label = '範囲' + (index + 1) + (side ? '（連動）' : '');
@@ -895,12 +912,14 @@
         layer.replaceChildren(fragment);
     }
 
-    function paint(app, hits, color, source) {
+    function paint(app, hits, requested, source) {
         if (!hits.length || !isEditable(app._shiftPhotoCompareContext)) return false;
         const cache = new Map(), changes = new Map(), backgrounds = new Map();
         // Validate every part before making any changes. Never silently expand
         // a previously previewed batch, or write to a stale/locked annotation.
         for (const hit of hits) {
+            const color = typeof requested === 'function' ? requested(hit) : requested;
+            if (!validInk(color)) return false;
             const { mark, photo, key, wrap } = hit;
             if (!wrap?.isConnected || (!photo && (!mark?.isConnected || app.isShiftPhotoCompareMarkLocked(mark)))) return false;
             const { current, base, gradient, item, values, run } = readInk(app, hit, cache);
@@ -1044,32 +1063,62 @@
         } catch { return []; }
     }
 
-    function formatDifferences(plan, source) {
+    // Overrides belong to a destination, never to the sampled style or a
+    // saved favourite. Zero width explicitly disables an edge.
+    function tailoredFormat(source, patch) {
+        if (!patch?.size) return source;
+        const updated = { ...source, edges: source.edges && { ...source.edges } };
+        for (const [key, value] of patch) {
+            if (key === 'stroke') updated.stroke = value / 100;
+            else if (key === 'outerOutlineWidth' || key === 'innerOutlineWidth') {
+                const side = key.startsWith('inner') ? 'inner' : 'outer';
+                const enabled = side === 'inner' ? 'innerOutline' : 'outline';
+                updated.edges[enabled] = value > 0;
+                if (value) {
+                    updated.edges[key] = value;
+                    updated.edges[side + 'OutlineColor'] ||= side === 'inner' ? '#111111' : '#ffffff';
+                }
+            } else if (key.includes('Outline')) updated.edges[key] = value;
+            else updated[key] = value;
+        }
+        if (updated.edges) {
+            for (const [side, enabled] of [['inner', 'innerOutline'], ['outer', 'outline']]) {
+                if (updated.edges[enabled]) continue;
+                delete updated.edges[side + 'OutlineColor'];
+                delete updated.edges[side + 'OutlineWidth'];
+                delete updated.edges[side + 'OutlineBlur'];
+            }
+        }
+        return updated;
+    }
+
+    function formatDifferences(plan) {
+        const { source } = plan;
         const { dest, settings } = plan;
         const changes = [];
-        const change = (name, from, to) => changes.push({ name, from, to });
+        const change = (name, from, to, key) => changes.push({ name, from, to, key });
         const percent = n => Math.round(n * 100) + '%';
-        if (settings.stroke != null) change('線幅', percent(dest.stroke), percent(settings.stroke));
+        if (settings.stroke != null) change('線幅', percent(dest.stroke), percent(settings.stroke), 'stroke');
         const borderWidth = settings.boxedBorderWidth ?? settings.calloutBorderWidth;
-        if (borderWidth != null) change('枠線幅', dest.borderWidth + 'px', borderWidth + 'px');
+        if (borderWidth != null) change('枠線幅', dest.borderWidth + 'px', borderWidth + 'px', 'borderWidth');
         if (dest.edges && source.edges) {
             for (const [key, side, name] of [['innerOutline', 'inner', '内縁'], ['outline', 'outer', '外縁']]) {
                 const size = side + 'OutlineWidth', ink = side + 'OutlineColor';
                 if (key in settings || size in settings) {
                     const value = e => e[key] ? e[size] + 'px' : 'なし';
-                    change(name, value(dest.edges), value(source.edges));
+                    change(name, value(dest.edges), value(source.edges), size);
                 }
-                if (ink in settings) change(name + '色', dest.edges[ink] || 'なし', settings[ink]);
+                if (ink in settings) change(name + '色', dest.edges[ink] || 'なし', settings[ink], ink);
             }
             if ('outerOutlineBlur' in settings) {
-                change('外縁ぼかし', dest.edges.outerOutlineBlur ? 'あり' : 'なし', settings.outerOutlineBlur ? 'あり' : 'なし');
+                change('外縁ぼかし', dest.edges.outerOutlineBlur ? 'あり' : 'なし', settings.outerOutlineBlur ? 'あり' : 'なし', 'outerOutlineBlur');
             }
         }
         if (plan.runs || 'textColor' in settings || (!dest.box && 'color' in settings)) {
-            change(dest.text ? '文字色' : '線色', dest.main, source.main);
+            change(dest.text ? '文字色' : '線色', dest.main, source.main, 'main');
         }
-        if (dest.box && 'color' in settings) change('枠線色', dest.border, settings.color);
-        if (plan.regions || 'fillColor' in settings) change('塗り', dest.fill || plan.regionInk, source.fill);
+        if (dest.box && 'color' in settings) change('枠線色', dest.border, settings.color, 'border');
+        if (plan.regions || 'fillColor' in settings) change('塗り', dest.fill || plan.regionInk, source.fill, 'fill');
         return changes;
     }
 
@@ -1079,6 +1128,470 @@
         if (text != null) element.textContent = text;
         if (tag === 'button') element.type = 'button';
         return element;
+    }
+
+    function actionButton(label, css, action, title = '') {
+        const button = uiNode('button', css, label);
+        if (title) button.title = title;
+        button.onclick = action;
+        return button;
+    }
+
+    function dropDown(label, css, options, value) {
+        const select = uiNode('select', css);
+        select.setAttribute('aria-label', label);
+        for (const [id, text] of options) select.add(new Option(text, id));
+        if ([...select.options].some(option => option.value === value)) select.value = value;
+        return select;
+    }
+
+    function colorWell(label, color, preview) {
+        const input = uiNode('input', 'photo-color-well');
+        input.type = 'color';
+        input.value = color;
+        input.title = label;
+        input.setAttribute('aria-label', label);
+        input.oninput = () => preview(input.value);
+        return input;
+    }
+
+    function photoScopes(overlay) {
+        return Array.from(overlay.querySelectorAll(imageWrap), (wrap, i) => [wrap, '写真' + (i + 1)])
+            .concat([[overlay.querySelector('.shift-photo-compare-global-layer'), '全体レイヤー']]);
+    }
+
+    // All substitutions refer to the original colours, even when a destination
+    // is itself a source. The live draft is never written to the annotations.
+    function usedColors(app, panel, sources, initial, actions) {
+        const { tools, body, status } = panel;
+        const photos = photoScopes(actions.overlay);
+        const scopeOptions = [['all', '比較全体'], ...photos.map(([, name], i) => [String(i), name])];
+        if (initial.area) scopeOptions.push(['range', '範囲内']);
+        const scope = dropDown('使用色を調べる範囲', 'photo-ink-scope', scopeOptions,
+            initial.scope === 'local' ? String(photos.findIndex(([wrap]) => wrap === initial.wrap)) : initial.scope);
+        const filter = initial.filter.cloneNode(true);
+        filter.hidden = filter.disabled = false;
+        filter.className = 'photo-ink-filter';
+        filter.value = initial.filter.value;
+        filter.setAttribute('aria-label', '色を置き換える部分');
+        const pair = actionButton('2色を交換', 'photo-ink-pair', () => {
+            swapping = !swapping;
+            first = null;
+            update();
+        });
+        const note = uiNode('span', 'photo-panel-note');
+        const options = uiNode('div', 'photo-panel-options');
+        options.append(scope, filter);
+        const line = uiNode('div', 'photo-panel-line');
+        line.append(note, pair);
+        tools.hidden = false;
+        tools.append(options, line);
+        const review = actionButton('対象一覧', 'photo-ink-review', () => finish(true));
+        const apply = actionButton('反映', 'photo-ink-apply photo-panel-apply', () => finish(false));
+        status.append(review, apply);
+        const previous = new Map(initial.mapping);
+        const mapping = new Map(previous);
+        const overrides = new Map(initial.inks);
+        let grouped, swapping = false, first = null, undo, visible;
+        const locked = hit => hit.mark && app.isShiftPhotoCompareMarkLocked(hit.mark);
+        const makeTrial = () => {
+            const active = new Map([...mapping].filter(([ink]) => grouped.has(ink)));
+            // Reopening the colour list must retain individual edits. A new
+            // replacement for the same source supersedes that source's edits.
+            const inks = new Map([...overrides].filter(([part]) => active.has(part.original) &&
+                previous.get(part.original) === active.get(part.original)));
+            const hits = visible.filter(hit => active.has(hit.original) && !locked(hit) &&
+                !initial.excluded.has(hit) && inks.get(hit) !== hit.original);
+            return { parts: filter.value === 'background' ? sources.paper : sources.drawing,
+                mapping: active, hits, inks, hit: hits[0] || visible.find(hit => active.has(hit.original)),
+                scope: scope.value, filter: filter.value };
+        };
+        const finish = showList => {
+            const trial = makeTrial();
+            if (trial.hits.length || (showList && trial.mapping.size)) actions.ready(trial, showList);
+        };
+        const update = () => {
+            undo?.();
+            const trial = makeTrial();
+            undo = previewParts(app, {}, trial.hits, part => trial.inks.get(part) || trial.mapping.get(part.original));
+            const n = trial.hits.length;
+            apply.disabled = !n || swapping;
+            review.disabled = !trial.mapping.size || swapping;
+            apply.textContent = n ? n + 'か所に反映' : '色を選択';
+            pair.setAttribute('aria-pressed', String(swapping));
+            pair.textContent = swapping ? '交換を中止' : '2色を交換';
+            pair.disabled = [...grouped.values()].filter(group => group.count).length < 2;
+            note.textContent = swapping ? (first ? '交換する2色目' : '交換する1色目')
+                : grouped.size + '色・' + (trial.mapping.size ? trial.mapping.size + '色を試し塗り' : '元の色 → 新しい色');
+            for (const [ink, group] of grouped) {
+                const to = mapping.get(ink);
+                group.pick.setAttribute('aria-pressed', String(swapping ? ink === first : !!to));
+                group.well.value = to || ink;
+                group.well.title = ink.toUpperCase() + ' → ' + group.well.value.toUpperCase();
+                group.well.disabled = swapping || !group.count;
+                group.reset.disabled = !to || swapping;
+                group.row.classList.toggle('is-changed', !!to);
+            }
+        };
+        const set = (ink, value) => {
+            if (ink === value) mapping.delete(ink);
+            else mapping.set(ink, value);
+            update();
+        };
+        const render = () => {
+            swapping = false;
+            first = null;
+            const sheet = filter.value === 'background';
+            filter.querySelector('[value="background"]').disabled = scope.value === 'range';
+            const areaChoice = scope.querySelector('[value="range"]');
+            if (areaChoice) areaChoice.disabled = sheet;
+            visible = (sheet ? sources.paper : sources.drawing).filter(part =>
+                (scope.value === 'range' ? initial.area?.marks.has(part.mark) :
+                    scope.value === 'all' || part.wrap === photos[Number(scope.value)]?.[0]) &&
+                matchesFilter(part, filter.value));
+            grouped = new Map();
+            for (const part of visible) {
+                if (!grouped.has(part.original)) grouped.set(part.original, { count: 0, locked: 0 });
+                grouped.get(part.original)[locked(part) ? 'locked' : 'count']++;
+            }
+            const fragment = document.createDocumentFragment();
+            for (const [ink, group] of [...grouped].sort((a, b) => b[1].count - a[1].count)) {
+                const row = uiNode('div', 'photo-ink-row');
+                const hex = ink.toUpperCase();
+                const pick = actionButton('', 'photo-ink-pick', () => {
+                    if (!swapping) {
+                        if (ink === initial.color) well.click();
+                        else set(ink, initial.color);
+                        return;
+                    }
+                    if (first && first !== ink) {
+                        mapping.set(first, ink);
+                        mapping.set(ink, first);
+                        swapping = false;
+                        first = null;
+                    } else first = first ? null : ink;
+                    update();
+                }, '押すと変換色 ' + initial.color.toUpperCase() + ' を試します');
+                pick.dataset.ink = ink;
+                pick.disabled = !group.count;
+                pick.append(valueNode(ink), uiNode('small', '', group.count + 'か所' +
+                    (group.locked ? '・ロック' + group.locked : '')));
+                const well = colorWell(hex + ' の変更先', ink, color => set(ink, color));
+                const reset = actionButton('↶', 'photo-ink-reset', () => set(ink, ink), hex + ' の置き換えを解除');
+                reset.setAttribute('aria-label', reset.title);
+                row.append(pick, uiNode('span', '', '→'), well, reset);
+                fragment.append(row);
+                Object.assign(group, { row, pick, well, reset });
+            }
+            if (!grouped.size) fragment.append(uiNode('p', 'photo-panel-empty',
+                sheet ? '背景色を変更できる用紙がありません。' : 'この範囲に変更できる描画色はありません。'));
+            body.replaceChildren(fragment);
+            body.scrollTop = 0;
+            update();
+            app.positionShiftPhotoComparePickerPalette();
+        };
+        scope.onchange = filter.onchange = render;
+        render();
+        return () => undo?.();
+    }
+
+    // Sample only the area under the lettering. Never read pixels from
+    // masked images or video. Solid text boxes supply their own backdrop.
+    function outlineSuggestion(app, mark, wrap, overlay) {
+        const d = mark.dataset;
+        const boxed = d.mode === 'boxedText' || d.mode === 'callout';
+        const glyphs = mark.querySelector('.shift-photo-plain-text-display, .shift-photo-text-color-mirror') || mark;
+        const font = parseFloat(getComputedStyle(glyphs).fontSize) || 18;
+        const r = glyphs.getBoundingClientRect();
+        const face = d.innerOutline === '1' ? d.innerOutlineColor : boxed ? d.textColor : d.color;
+        const light = hex => (parseInt(hex.slice(1, 3), 16) * .2126 + parseInt(hex.slice(3, 5), 16) * .7152 +
+            parseInt(hex.slice(5), 16) * .0722) / 255;
+        const ink = validInk(face) ? light(face) : .5;
+        const tones = [];
+        let surfaceName = '背景';
+        if (boxed && !d.wallpaperSrc && validInk(d.fillColor)) {
+            tones.push(light(d.fillColor));
+            surfaceName = '塗り';
+        } else if (!d.wallpaperSrc) {
+            const photo = wrap.matches(imageWrap) ? wrap : app.findShiftPhotoCompareImageWrapAtPoint(
+                (r.left + r.right) / 2, (r.top + r.bottom) / 2);
+            const img = photo?.querySelector(':scope > img');
+            const rect = photo && app.getShiftPhotoCompareDisplayImageRect(photo);
+            const protectedContent = '[data-mode="mosaic"], [data-mode="mosaicRange"], [data-mode="video"]';
+            if (rect && img?.complete && img.naturalWidth && !photo.querySelector(protectedContent) &&
+                !overlay.querySelector('.shift-photo-compare-global-layer')?.querySelector(protectedContent)) {
+                const left = Math.max(r.left, rect.left), top = Math.max(r.top, rect.top);
+                const width = Math.min(r.right, rect.right) - left, height = Math.min(r.bottom, rect.bottom) - top;
+                if (width > 0 && height > 0) {
+                    const canvas = uiNode('canvas');
+                    canvas.width = 12;
+                    canvas.height = 6;
+                    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+                    const x = img.naturalWidth / rect.width, y = img.naturalHeight / rect.height;
+                    try {
+                        ctx.drawImage(img, (left - rect.left) * x, (top - rect.top) * y, width * x, height * y,
+                            0, 0, canvas.width, canvas.height);
+                        const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+                        for (let i = 0; i < pixels.length; i += 4) {
+                            if (pixels[i + 3] > 128) tones.push((pixels[i] * .2126 + pixels[i+1] * .7152 + pixels[i+2] * .0722) / 255);
+                        }
+                    } catch { /* An unreadable photo falls back to the text colour. */ }
+                }
+            }
+        }
+        const mean = tones.length ? tones.reduce((a, b) => a + b, 0) / tones.length : ink;
+        const busy = tones.length && Math.max(...tones) - Math.min(...tones) > .42;
+        // Preserve the letter shape on black or white type. For mid-tone
+        // inks, prioritise separation from the local photo background.
+        const darkEdge = ink > .84 || (ink >= .16 && (mean * .72 + ink * .28) >= .5);
+        const width = clamp(Math.round(font * (.085 + (busy ? .055 : 0) + (Math.abs(mean - ink) < .25 ? .025 : 0))), 1, 40);
+        const label = !tones.length ? '文字色から提案' : busy ? surfaceName + 'に明暗あり'
+            : (mean > .55 ? '明るい' : '暗い') + surfaceName;
+        return { color: darkEdge ? '#000000' : '#ffffff', label, width };
+    }
+
+    function readableText(app, panel, overlay, actions) {
+        const { tools, body, status } = panel;
+        const photos = photoScopes(overlay);
+        const selection = new Set(app.getShiftPhotoCompareSelectedMarks());
+        const items = [];
+        for (const [i, [wrap, name]] of photos.entries()) {
+            if (!wrap) continue;
+            for (const mark of wrap.querySelectorAll('.shift-photo-compare-mark')) {
+                const d = mark.dataset;
+                if (!['text', 'number', 'boxedText', 'callout'].includes(d.mode) || !visibleMark(mark) ||
+                    (d.mode !== 'number' && !d.text?.trim())) continue;
+                const hit = { mark, wrap, whole: true };
+                items.push({ hit, i, name, proposal: outlineSuggestion(app, mark, wrap, overlay) });
+            }
+        }
+        const hasSelection = items.some(item => selection.has(item.hit.mark));
+        const choices = [['all', '比較全体'], ...photos.map(([, name], i) => [String(i), name])];
+        if (hasSelection) choices.push(['selected', '選択中の文字']);
+        const scope = dropDown('縁取りを提案する範囲', 'photo-legibility-scope', choices, hasSelection ? 'selected' : 'all');
+        const ink = dropDown('外縁の色', 'photo-legibility-ink',
+            [['', '自動で白黒'], ['#ffffff', '白縁'], ['#000000', '黒縁']]);
+        const weight = dropDown('外縁の太さ', 'photo-legibility-weight',
+            [['0', 'おすすめ幅'], ['-1', '細め −1px'], ['1', '太め ＋1px'], ['2', '太め ＋2px']]);
+        const options = uiNode('div', 'photo-panel-options');
+        const preview = actionButton('試し表示', 'photo-legibility-preview', () => {
+            trying = !trying;
+            update();
+        });
+        options.append(scope, ink, weight, preview);
+        tools.append(options);
+        tools.hidden = false;
+        const note = uiNode('span', 'photo-panel-note');
+        const apply = actionButton('反映', 'photo-legibility-apply photo-panel-apply', () => actions.ready(plans));
+        status.append(note, apply);
+        const excluded = new Set(), copies = new Map();
+        let trying = true, plans = [];
+        const cancel = () => {
+            for (const undo of copies.values()) undo();
+            copies.clear();
+        };
+        const update = () => {
+            plans = [];
+            for (const item of items) {
+                const { hit, settings } = item;
+                const enabled = settings && !excluded.has(hit.mark);
+                if (enabled) plans.push({ hit, settings });
+                if (!enabled || !trying) {
+                    copies.get(item)?.();
+                    copies.delete(item);
+                } else if (!copies.has(item)) copies.set(item, previewFormat(app, { hit, settings }));
+            }
+            preview.setAttribute('aria-pressed', String(trying));
+            preview.textContent = trying ? '試し表示中' : '試し表示';
+            note.textContent = trying && plans.length ? '外縁のみ変更' : '元の表示';
+            apply.textContent = plans.length + '件に反映';
+            apply.disabled = !plans.length;
+        };
+        const render = () => {
+            cancel();
+            const rows = document.createDocumentFragment();
+            for (const item of items) {
+                const { hit, name, proposal, i } = item;
+                const { mark } = hit;
+                const d = mark.dataset;
+                item.settings = null;
+                if (!(scope.value === 'all' || scope.value === String(i) ||
+                    (scope.value === 'selected' && selection.has(mark)))) continue;
+                const color = ink.value || proposal.color;
+                const width = clamp(proposal.width + Number(weight.value), 1, 40);
+                const locked = app.isShiftPhotoCompareMarkLocked(mark);
+                const same = d.outline === '1' && d.outerOutlineColor?.toLowerCase() === color &&
+                    Number(d.outerOutlineWidth) === width;
+                const row = uiNode('label', 'photo-legibility-row');
+                const box = uiNode('input');
+                box.type = 'checkbox';
+                box.disabled = locked || same;
+                box.checked = !box.disabled && !excluded.has(mark);
+                if (!box.disabled) item.settings = { outline: true, outerOutlineColor: color, outerOutlineWidth: width };
+                box.onchange = () => {
+                    if (box.checked) excluded.delete(mark);
+                    else excluded.add(mark);
+                    update();
+                };
+                const desc = uiNode('span');
+                const text = d.text?.trim() || mark.textContent.trim();
+                const title = uiNode('strong', '', name + '　' + text);
+                title.title = title.textContent;
+                desc.append(title, uiNode('small', '', locked ? 'ロック中' : proposal.label + (same ? '・変更なし' : '')));
+                if (!locked) desc.append(valueNode(color === '#ffffff' ? '白縁 ' + width + 'px' : '黒縁 ' + width + 'px'));
+                row.append(box, desc);
+                row.onpointerenter = box.onfocus = () => actions.locate(hit);
+                row.onpointerleave = box.onblur = () => actions.locate(null);
+                rows.append(row);
+            }
+            if (!rows.childElementCount) rows.append(uiNode('p', 'photo-panel-empty', 'この範囲に文字・番号・吹き出しがありません。'));
+            body.replaceChildren(rows);
+            update();
+            app.positionShiftPhotoComparePickerPalette();
+        };
+        scope.onchange = ink.onchange = weight.onchange = render;
+        render();
+        return cancel;
+    }
+
+    const markTypes = {
+        text: '文字', boxedText: '枠付き文字', callout: '吹き出し', number: '番号',
+        arrow: '矢印', freehand: 'ペン・直線', polyline: '折れ線', dimension: '寸法',
+        circle: '丸', rect: '四角', triangle: '三角', xmark: 'バツ', image: '画像',
+        table: '表', background: '背景'
+    };
+
+    function targetFilters(tools, onGroup, updated) {
+        const details = uiNode('details', 'photo-target-filters');
+        const summary = uiNode('summary', '', '絞り込み・まとめて選択');
+        const bar = uiNode('div', 'photo-panel-options');
+        const photo = dropDown('写真で絞り込み', 'photo-filter-photo', []);
+        const kind = dropDown('種類で絞り込み', 'photo-filter-kind', []);
+        const item = dropDown('変更項目で絞り込み', 'photo-filter-item', []);
+        const reset = actionButton('絞り込み解除', 'photo-filter-clear', () => {
+            photo.value = kind.value = item.value = '';
+            filter();
+        });
+        const all = actionButton('表示分を選択', 'photo-select-visible', () => onGroup(available(), true));
+        const none = actionButton('表示分を除外', 'photo-exclude-visible', () => onGroup(available(), false));
+        bar.append(photo, kind, item, reset, all, none);
+        details.append(summary, bar);
+        tools.hidden = false;
+        tools.append(details);
+        const view = { rows: [], visible: [], details };
+        const available = () => view.visible.filter(row => !row.box.disabled);
+        const count = () => {
+            const rows = available();
+            all.disabled = !rows.some(row => !row.box.checked);
+            none.disabled = !rows.some(row => row.box.checked);
+            const active = photo.value || kind.value || item.value;
+            reset.disabled = !active;
+            summary.textContent = active ? '絞り込み中　' + view.visible.length + ' / ' + view.rows.length + '件'
+                : '絞り込み・まとめて選択';
+        };
+        const filter = () => {
+            view.visible = view.rows.filter(row => {
+                row.node.hidden = !!((photo.value && row.photo !== photo.value) ||
+                    (kind.value && row.kind !== kind.value) || (item.value && !row.fields.includes(item.value)));
+                return !row.node.hidden;
+            });
+            count();
+            updated(view);
+        };
+        const options = (select, label, values) => {
+            const previous = select.value;
+            select.replaceChildren(new Option(label, ''));
+            for (const value of new Set(values)) select.add(new Option(value, value));
+            if (values.includes(previous)) select.value = previous;
+        };
+        view.set = rows => {
+            view.rows = rows;
+            options(photo, 'すべての写真', rows.map(row => row.photo));
+            options(kind, 'すべての種類', rows.map(row => row.kind));
+            options(item, 'すべての項目', rows.flatMap(row => row.fields));
+            filter();
+        };
+        view.count = count;
+        photo.onchange = kind.onchange = item.onchange = filter;
+        details.ontoggle = () => updated(view);
+        return view;
+    }
+
+    function valueEditor(app, hit, change, button, actions) {
+        const { key, to, name } = change;
+        const editor = uiNode('div', 'photo-value-editor');
+        editor.setAttribute('role', 'group');
+        editor.setAttribute('aria-label', name + 'の個別調整');
+        const line = uiNode('div', 'photo-panel-line');
+        const apply = actionButton('完了', 'photo-edit-done photo-panel-apply', () => actions.done());
+        const reset = actionButton('初期値', 'photo-edit-reset', () => actions.clear(), 'この項目を一括設定の値に戻す');
+        const cancel = actionButton('取消', 'photo-edit-cancel', () => actions.cancel());
+        const title = uiNode('label', 'photo-edit-label', name);
+        const input = uiNode('input', 'photo-edit-input');
+        input.setAttribute('aria-label', name + 'の変更後の値');
+        const changeValue = (value, text) => {
+            const valid = value !== null;
+            apply.disabled = !valid;
+            input.setAttribute('aria-invalid', String(!valid));
+            if (!valid) return;
+            button.replaceChildren(valueNode(text));
+            actions.update(value);
+        };
+        if (validInk(to)) {
+            const well = colorWell(name, to, color => {
+                input.value = color.toUpperCase();
+                changeValue(color, color);
+            });
+            input.type = 'text';
+            input.value = to.toUpperCase();
+            input.maxLength = 7;
+            input.spellcheck = false;
+            input.oninput = () => {
+                const color = ('#' + input.value.trim().replace(/^#/, '')).toLowerCase();
+                if (validInk(color)) well.value = color;
+                changeValue(validInk(color) ? color : null, color);
+            };
+            line.append(well, input);
+        } else if (key === 'outerOutlineBlur') {
+            input.type = 'checkbox';
+            input.checked = to === 'あり';
+            input.onchange = () => changeValue(input.checked, input.checked ? 'あり' : 'なし');
+            title.append(input);
+        } else {
+            const stroke = key === 'stroke', unit = stroke ? '%' : 'px';
+            const [min, max] = stroke ? app.getShiftPhotoCompareStrokeLimits([hit.mark.dataset.mode])
+                : [0, key === 'borderWidth' ? 80 : key === 'innerOutlineWidth' ? 30 : 40];
+            input.type = 'number';
+            input.step = '1';
+            input.min = min;
+            input.max = max;
+            input.value = parseFloat(to) || 0;
+            title.textContent += '（' + min + '〜' + max + unit + '）';
+            input.oninput = () => {
+                const value = input.valueAsNumber;
+                changeValue(input.validity.valid && Number.isFinite(value) ? value : null,
+                    !value && key !== 'borderWidth' ? 'なし' : value + unit);
+            };
+            const step = n => {
+                input.value = clamp((input.valueAsNumber || 0) + n, min, max);
+                input.oninput();
+            };
+            line.append(actionButton('−', '', () => step(-1)), input, uiNode('span', '', unit), actionButton('＋', '', () => step(1)));
+        }
+        editor.onkeydown = e => {
+            if (e.key === 'Enter' && !e.isComposing && e.target === input) {
+                e.preventDefault();
+                apply.click();
+            }
+        };
+        const commands = uiNode('div', 'photo-panel-line');
+        commands.append(reset, cancel, apply);
+        editor.append(title, line, commands);
+        button.parentElement.after(editor);
+        input.focus({ preventScroll: true });
+        if (input.type === 'text' || input.type === 'number') input.select();
+        editor.scrollIntoView({ block: 'nearest' });
+        return editor;
     }
 
     function valueNode(value) {
@@ -1091,11 +1604,19 @@
         return span;
     }
 
-    function showDifferences(changes, limit = Infinity) {
+    function showDifferences(changes, limit = Infinity, edit) {
         const group = uiNode('div', 'photo-direct-diffs');
-        for (const { name, from, to } of changes.slice(0, limit)) {
+        for (const change of changes.slice(0, limit)) {
+            const { name, from, to, key } = change;
             const row = uiNode('div', 'photo-direct-difference');
-            row.append(uiNode('b', '', name), valueNode(from), ' → ', valueNode(to));
+            row.append(uiNode('b', '', name), valueNode(from), ' → ');
+            if (edit && key) {
+                const value = actionButton('', 'photo-diff-edit', () => edit(change, value), name + 'を個別に調整');
+                value.setAttribute('aria-label', value.title + ' ' + to);
+                value.dataset.property = key;
+                value.append(valueNode(to));
+                row.append(value);
+            } else row.append(valueNode(to));
             group.append(row);
         }
         if (changes.length > limit) group.append(uiNode('small', '', 'ほか' + (changes.length - limit) + '項目'));
@@ -1154,7 +1675,7 @@
             }
         }
         if (!Object.keys(settings).length && !range?.run && !regions) return null;
-        const plan = { hit, settings, dest, regionInk };
+        const plan = { hit, settings, dest, regionInk, source };
         if (range?.run) {
             range.run.color = source.main;
             plan.runs = JSON.stringify(range.values);
@@ -1245,12 +1766,12 @@
         return () => animations.forEach(animation => animation.cancel());
     }
 
-    function previewBackground(app, hit, color, both = false) {
+    function previewBackground(app, hit, colors) {
         const { base, gradient } = readInk(app, hit);
         const img = hit.wrap?.querySelector(':scope > img');
         if (!img) return;
-        const src = app.createShiftPhotoCompareBlankBaseSrc(hit.end && !both ? base : color,
-            hit.end || both ? { ...gradient, color } : gradient);
+        const src = app.createShiftPhotoCompareBlankBaseSrc(colors.base || base,
+            colors.end ? { ...gradient, color: colors.end } : gradient);
         const layer = document.createElement('div');
         const rect = app.getShiftPhotoCompareRenderedImageRect(img, hit.wrap.clientWidth, hit.wrap.clientHeight);
         layer.className = 'shift-palette-background-preview';
@@ -1260,17 +1781,19 @@
         return () => layer.remove();
     }
 
-    function previewParts(app, primary, hits, color, pulse = false) {
+    function previewParts(app, primary, hits, requested, pulse = false) {
         const undo = [];
         const backgrounds = new Map();
         for (const hit of hits) {
+            const color = typeof requested === 'function' ? requested(hit) : requested;
             if (hit.photo) {
-                backgrounds.set(hit.photo, { hit, both: backgrounds.has(hit.photo) });
+                if (!backgrounds.has(hit.photo)) backgrounds.set(hit.photo, { hit });
+                backgrounds.get(hit.photo)[hit.end ? 'end' : 'base'] = color;
             } else {
                 undo.push(previewInk(app, hit, hit.mark, color, pulse && hit === primary));
             }
         }
-        for (const { hit, both } of backgrounds.values()) undo.push(previewBackground(app, hit, color, both));
+        for (const bg of backgrounds.values()) undo.push(previewBackground(app, bg.hit, bg));
         // Use a temporary, cancellable effect. Never change the stored opacity
         // or reveal pixels covered by a mosaic, even while hovering.
         for (const mark of primary.front || []) {
@@ -1430,6 +1953,123 @@
         };
     }
 
+    // A temporary enlarged view leaves the real grid at its native scale.
+    // No screen-space dimensions leak into snapshots, exports or undo.
+    function targetZoom(app, overlay, palette, list, first, actions) {
+        const windowBox = uiNode('section', 'photo-target-focus');
+        windowBox.setAttribute('role', 'region');
+        windowBox.setAttribute('aria-label', '対象を拡大表示');
+        const title = uiNode('strong');
+        const stage = uiNode('div', 'photo-focus-stage');
+        stage.inert = true;
+        const shadow = photoShadow(app, stage);
+        const footer = uiNode('div', 'photo-focus-controls');
+        const previous = actionButton('‹ 前', 'photo-focus-previous', () => next(-1));
+        const following = actionButton('次 ›', 'photo-focus-next', () => next(1));
+        const restore = actionButton('元の倍率', 'photo-focus-restore', actions.end);
+        const count = uiNode('span');
+        count.setAttribute('role', 'status');
+        previous.disabled = following.disabled = list.visible.length < 2;
+        footer.append(previous, count, following, restore);
+        windowBox.append(title, stage, footer);
+        overlay.append(windowBox);
+        let current = first, world, effects = [];
+        const clear = () => {
+            for (const undo of effects) undo();
+            effects = [];
+            world?.remove();
+        };
+        const refresh = () => {
+            clear();
+            const { hit } = current;
+            const rect = partRect(app, hit, 6) || hit.mark?.getBoundingClientRect() || hit.wrap.getBoundingClientRect();
+            const cx = (rect.left + rect.right) / 2, cy = (rect.top + rect.bottom) / 2;
+            const p = palette.getBoundingClientRect();
+            const w = innerWidth, h = innerHeight;
+            const areas = [[12, 12, p.left - 22, h - 24], [p.right + 10, 12, w - p.right - 22, h - 24],
+                [12, p.bottom + 10, w - 24, h - p.bottom - 22], [12, 12, w - 24, p.top - 22]];
+            const score = ([,, width, height]) => Math.min(780, width) * Math.min(555, height);
+            const [x, y, availW, availH] = areas.filter(([, , a, b]) => a >= 195 && b >= 155)
+                .sort((a, b) => score(b) - score(a))[0] || [10, 10, w - 20, h - 20];
+            const width = Math.min(780, availW), height = Math.min(555, availH);
+            placeRect(windowBox, { left: x + (availW - width) / 2, top: y + (availH - height) / 2,
+                right: x + (availW + width) / 2, bottom: y + (availH + height) / 2 });
+            const zoom = clamp(Math.min(stage.clientWidth / Math.max(1, rect.right - rect.left),
+                stage.clientHeight / Math.max(1, rect.bottom - rect.top)) * .82, 1.25, 6);
+            title.textContent = current.label + (hit.label ? '　' + current.changes[0].name : '');
+            count.textContent = (list.visible.indexOf(current) + 1) + '/' + list.visible.length + '　' + Number(zoom.toFixed(1)) + '倍';
+            world = uiNode('div');
+            world.style.cssText = 'position:absolute;left:50%;top:50%;width:0;height:0;transform:scale(' + zoom + ')';
+            shadow.append(world);
+            const add = (r, z) => {
+                const node = uiNode('div');
+                node.style.cssText = 'position:absolute;z-index:' + z;
+                placeRect(node, { left: r.left - cx, top: r.top - cy, right: r.right - cx, bottom: r.bottom - cy });
+                world.append(node);
+                return node;
+            };
+            const photo = hit.wrap.matches(imageWrap) ? hit.wrap : app.findShiftPhotoCompareImageWrapAtPoint(cx, cy);
+            const layers = [photo?.querySelector('.shift-photo-compare-mark-layer'),
+                overlay.querySelector('.shift-photo-compare-global-layer')].filter(Boolean);
+            const img = photo?.querySelector(':scope > img');
+            // Protect masked areas even if the mask is behind another annotation.
+            const protectedPhoto = layers.some(layer => layer.querySelector('[data-mode="mosaic"],[data-mode="mosaicRange"],[data-mode="video"]'));
+            if (img && !protectedPhoto) {
+                const copy = img.cloneNode(false);
+                copy.style.cssText = 'width:100%;height:100%;object-fit:contain;display:block';
+                if (hit.photo) {
+                    const { base, gradient } = readInk(app, hit);
+                    let from = base;
+                    for (const [part, color] of actions.sheet(hit.photo)) {
+                        if (part.end) gradient.color = color;
+                        else from = color;
+                    }
+                    copy.src = app.createShiftPhotoCompareBlankBaseSrc(from, gradient);
+                }
+                add(img.getBoundingClientRect(), 0).append(copy);
+            }
+            if (protectedPhoto) title.textContent += '（背景を保護）';
+            const radius = Math.max(width, height) / zoom;
+            for (const layer of layers) {
+                const bounds = layer.getBoundingClientRect();
+                for (const mark of layer.querySelectorAll('.shift-photo-compare-mark')) {
+                    if (!visibleMark(mark) || ['video','mosaic','mosaicRange'].includes(mark.dataset.mode)) continue;
+                    const active = mark === hit.mark;
+                    if (!active && !inBox(mark.getBoundingClientRect(), cx, cy, radius)) continue;
+                    const holder = add(bounds, active ? 3 : 1);
+                    holder.style.overflow = 'hidden';
+                    if (!active && !hit.photo) holder.style.opacity = '.35';
+                    const clone = visualCopy(mark);
+                    holder.append(clone);
+                    const plan = actions.format(mark);
+                    if (plan) writeFormat(app, clone, plan);
+                    for (const [part, ink] of actions.colors(mark)) effects.push(previewInk(app, part, clone, ink));
+                    copyScroll(mark, clone);
+                }
+            }
+            current.node.classList.add('is-focused');
+            current.zoom.setAttribute('aria-pressed', 'true');
+        };
+        const next = direction => {
+            current.node.classList.remove('is-focused');
+            current.zoom.setAttribute('aria-pressed', 'false');
+            const rows = list.visible;
+            current = rows[(rows.indexOf(current) + direction + rows.length) % rows.length];
+            current.node.scrollIntoView({ block: 'nearest' });
+            refresh();
+        };
+        const close = () => {
+            current.node.classList.remove('is-focused');
+            current.zoom.setAttribute('aria-pressed', 'false');
+            if (windowBox.contains(document.activeElement)) current.zoom.focus({ preventScroll: true });
+            clear();
+            windowBox.remove();
+        };
+        refresh();
+        restore.focus({ preventScroll: true });
+        return { contains: node => windowBox.contains(node), refresh, next, close };
+    }
+
     function createLoupe(app, overlay, zoomButton) {
         const loupe = document.createElement('div');
         loupe.className = 'photo-direct-loupe';
@@ -1585,6 +2225,85 @@
         return { panel, show, hide, select };
     }
 
+    // Bind once per palette. A deliberate drag pins the palette. Automatic
+    // moves are transient and never replace the user's saved position.
+    P.initPhotoPaletteAvoidance = function (palette) {
+        if (palette._avoid) return;
+        const panel = palette.parentElement;
+        const pin = palette.querySelector('.photo-palette-pin');
+        let timer, previous = -Infinity, pending;
+        const cancel = () => {
+            clearTimeout(timer);
+            pending = null;
+        };
+        const setPin = value => {
+            cancel();
+            pin.setAttribute('aria-pressed', String(value));
+            pin.title = value ? '位置を固定中・押すと自動退避' : '自動退避中・押すと位置を固定';
+            if (value) palette.dataset.manualPosition = '1';
+        };
+        const blocked = () => palette.hidden || !palette.isConnected || palette.matches('.dragging, .is-stowed') ||
+            pin.getAttribute('aria-pressed') === 'true' || palette.querySelector('.photo-direct-panel:not([hidden])');
+        const moveAside = (rect, x, y) => {
+            if (blocked() || !rect || performance.now() - previous < 420) return;
+            const p = palette.getBoundingClientRect();
+            const overlap = (a, b) => Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left)) *
+                Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
+            if (!overlap(p, rect)) return;
+            const wrap = this.getShiftPhotoComparePaletteArea(panel);
+            const maxX = wrap.clientWidth - p.width - 8, maxY = wrap.clientHeight - p.height - 8;
+            const left = palette.offsetLeft, top = palette.offsetTop;
+            const choices = [[left > maxX / 2 ? 8 : maxX, top], [left, top > maxY / 2 ? 8 : maxY],
+                [8, 8], [maxX, 8], [8, maxY], [maxX, maxY]];
+            for (const [a, b] of choices) {
+                if (a < 8 || b < 8 || Math.hypot(a - left, b - top) < 28) continue;
+                const box = new DOMRect(p.left + a - left, p.top + b - top, p.width, p.height);
+                if (overlap(box, rect) || inBox(box, x, y, 24)) continue;
+                palette.style.left = Math.round(a) + 'px';
+                palette.style.top = Math.round(b) + 'px';
+                palette.dataset.manualPosition = 'auto';
+                previous = performance.now();
+                return;
+            }
+        };
+        const point = (x, y, dragging = false, mark = null) => {
+            if (blocked()) return;
+            if (dragging) {
+                cancel();
+                moveAside(new DOMRect(x - 24, y - 24, 48, 48), x, y);
+                return;
+            }
+            if (!mark || this.isShiftPhotoCompareMarkLocked(mark)) { cancel(); return; }
+            if (pending === mark) return;
+            cancel();
+            pending = mark;
+            timer = setTimeout(() => {
+                pending = null;
+                if (blocked() || !visibleMark(mark) || palette.matches(':hover')) return;
+                moveAside(this.getShiftPhotoCompareMarkVisualRect(mark), x, y);
+            }, 210);
+        };
+        pin.onclick = () => {
+            const pinned = pin.getAttribute('aria-pressed') !== 'true';
+            setPin(pinned);
+            if (!pinned) palette._avoid.reveal();
+        };
+        panel.addEventListener('pointermove', e => {
+            if (palette.hidden || !palette.isConnected) return;
+            if (palette.contains(e.target)) { cancel(); return; }
+            if (this._shiftPhotoCompareContext?.directColor || !e.isPrimary || blocked()) return;
+            if (!e.target.closest(surface)) { cancel(); return; }
+            point(e.clientX, e.clientY, !!e.buttons, e.target.closest('.shift-photo-compare-mark'));
+        }, true);
+        panel.addEventListener('pointerleave', cancel);
+        palette.addEventListener('pointerenter', cancel);
+        palette._avoid = { point, cancel, setPin, reveal: () => {
+            const selected = this.getShiftPhotoCompareSelectedMarks().find(mark => visibleMark(mark) &&
+                !this.isShiftPhotoCompareMarkLocked(mark));
+            if (selected) moveAside(this.getShiftPhotoCompareMarkVisualRect(selected));
+        } };
+    };
+
     P.togglePhotoDirectColor = function () {
         const context = this._shiftPhotoCompareContext;
         if (context?.directColor) return context.directColor.stop();
@@ -1664,6 +2383,10 @@
         const redoArea = controls.querySelector('.photo-area-redo');
         const editArea = controls.querySelector('.photo-area-edit');
         const linkAreas = controls.querySelector('.photo-area-link');
+        const correction = controls.querySelector('.photo-area-correction');
+        const singleButton = controls.querySelector('.photo-area-single');
+        const clearCorrection = controls.querySelector('.photo-area-reset');
+        let single = false;
         const gallery = controls.querySelector('.photo-format-library');
         const inspect = controls.querySelector('.photo-direct-inspect');
         const targetsButton = controls.querySelector('.photo-change-list');
@@ -1672,14 +2395,21 @@
         const panel = controls.querySelector('.photo-direct-panel');
         const panelBack = panel.querySelector('.photo-panel-back');
         const panelBody = panel.querySelector('.photo-panel-body');
+        const panelTools = panel.querySelector('.photo-panel-tools');
+        const usedButtons = controls.querySelectorAll('.photo-used-colors');
+        const readability = controls.querySelector('.photo-legibility');
+        let panelOpener, disposePanel, detailEditor, focusZoom, listView;
         const panelStatus = panel.querySelector('.photo-panel-status');
         const past = [], future = [];
         const skipped = new Set();
+        const adjustments = new Map();
+        const sourceFor = hit => tailoredFormat(copied, adjustments.get(hit.mark));
         let linked = false, editing = false, trying = false;
         const canLink = overlay.querySelectorAll(imageWrap).length > 1;
         let mode = '', fixed = null, copied = null, comparing = null, cancelTrial = null;
         let area = null, operation = 'new', choosing = false, chosenFields = null, plans = [];
         const inBatch = () => !!fixed && mode === 'batch';
+        const inkFor = (state, hit) => state.inks?.get(hit) || state.mapping?.get(hit.original) || context.directColor.color;
         const inRange = () => mode === 'batch' && scope.value === 'range';
         const choosingTargets = () => !!copied && choosing;
         const usingArea = () => inRange() || choosingTargets();
@@ -1691,7 +2421,7 @@
             for (const mark of marks) {
                 if ((!choosing && skipped.has(mark)) || !overlay.contains(mark) || !canSelect(this, mark)) continue;
                 const hit = markHitFor(mark);
-                const plan = hit.wrap && formatPlan(this, copied, hit);
+                const plan = hit.wrap && formatPlan(this, sourceFor(hit), hit);
                 if (plan) changes.push(plan);
             }
             return changes;
@@ -1780,6 +2510,7 @@
             clearTimeout(timer);
         };
         const reset = () => {
+            palette._avoid?.cancel();
             release();
             clearChoice();
             cursor = null;
@@ -1856,6 +2587,8 @@
         const dismissPending = () => {
             if (dismissList()) return true;
             if (press?.dragging) { reset(); return true; }
+            if (detailEditor) { detailEditor.cancel(); return true; }
+            if (focusZoom) { endZoom(); return true; }
             if (!panel.hidden) { closePanel(); return true; }
             if (editing) { setAdjustment(false); return true; }
             if (trying) { trying = false; refreshFixed(); return true; }
@@ -1863,7 +2596,7 @@
             discard();
             return true;
         };
-        context.directColor = { choose, stop, dismissPending };
+        context.directColor = { choose, stop, dismissPending, endZoom: () => endZoom() };
         overlay.classList.add('photo-direct-active');
         toggle.setAttribute('aria-pressed', 'true');
         choose(initial);
@@ -1894,6 +2627,7 @@
             if (rect) placeRect(indicator, rect);
         };
         const setFormat = source => {
+            adjustments.clear();
             fieldsOpen = null;
             copied = source;
             sourceRow.replaceChildren();
@@ -1916,7 +2650,13 @@
         };
         const closePanel = (refocus = true) => {
             if (panel.hidden) return;
-            const opener = panel.dataset.view === 'targets' ? targetsButton : gallery;
+            const opener = panelOpener;
+            const interrupted = !!detailEditor;
+            detailEditor?.cancel(false);
+            endZoom();
+            listView = null;
+            panelTools.hidden = true;
+            panelTools.replaceChildren();
             opener.setAttribute('aria-expanded', 'false');
             panel.hidden = true;
             delete panel.dataset.view;
@@ -1924,11 +2664,16 @@
             panelStatus.textContent = '';
             indicator.hidden = true;
             palette.scrollTop = 0;
+            const cleanup = disposePanel;
+            disposePanel = null;
+            cleanup?.(refocus);
+            if (interrupted && refocus) refreshFixed();
             if (!palette.hidden) this.positionShiftPhotoComparePickerPalette();
             if (refocus) opener.focus({ preventScroll: true });
         };
         const openPanel = (view, title, button) => {
             reset();
+            panelOpener = button;
             panel.dataset.view = view;
             panel.hidden = false;
             panel.querySelector('strong').textContent = title;
@@ -2032,19 +2777,67 @@
             this.positionShiftPhotoComparePickerPalette();
         };
         gallery.addEventListener('click', showLibrary, { signal });
+        const pane = { tools: panelTools, body: panelBody, status: panelStatus };
+        readability.addEventListener('click', () => {
+            openPanel('contrast', '文字の見やすさ', readability);
+            disposePanel = readableText(this, pane, overlay, {
+                locate: hit => { if (hit) showCandidate(hit); else indicator.hidden = true; },
+                ready: changes => {
+                    if (!changes.length) return;
+                    closePanel();
+                    if (applyFormats(this, changes)) this.showShiftPhotoCompareActionMessage(changes.length + '件の文字に縁取りを反映しました。');
+                    else this.showShiftPhotoCompareActionMessage('対象が変わりました。もう一度確認してください。');
+                }
+            });
+        }, { signal });
+        for (const button of usedButtons) button.addEventListener('click', () => {
+            openPanel('colors', '使用色・置き換え', button);
+            clearTrial();
+            guides.replaceChildren();
+            const old = inBatch() ? fixed : null;
+            const sources = {
+                drawing: old && !old.hit.photo ? old.parts : batchParts(this, overlay, {}, '#000000'),
+                paper: old?.hit.photo ? old.parts : batchParts(this, overlay, { photo: true }, '#000000')
+            };
+            const excluded = old?.excluded || new Set();
+            const cleanup = usedColors(this, pane, sources, {
+                scope: inRange() && area ? 'range' : old && scope.value === 'local' ? 'local' : 'all',
+                wrap: old?.hit.wrap, area, filter, excluded, inks: old?.inks, color: context.directColor.color,
+                mapping: old?.mapping || (old && old.source !== context.directColor.color
+                    ? [[old.source, context.directColor.color]] : [])
+            }, { overlay, ready: (trial, showList) => {
+                const hit = trial.hit;
+                if (!hit || !isEditable(context)) return;
+                closePanel(false);
+                mode = 'batch';
+                filter.value = trial.filter;
+                scope.value = ['range', 'all'].includes(trial.scope) ? trial.scope : 'local';
+                tolerance.value = '0';
+                editing = false;
+                fixed = { hit, source: hit.original, excluded, parts: trial.parts, mapping: trial.mapping, inks: trial.inks };
+                refreshFixed();
+                if (showList) targetsButton.click();
+                else commit();
+            } });
+            disposePanel = restore => {
+                cleanup();
+                if (restore) refreshFixed();
+            };
+        }, { signal });
+
         const changeRows = () => {
             if (inBatch()) {
-                const color = context.directColor.color;
                 return fixed.candidates.map(hit => {
                     const locked = hit.mark && this.isShiftPhotoCompareMarkLocked(hit.mark);
                     const removed = inRange() && area?.removed.has(hit.mark);
-                    const reason = locked ? 'ロック中' : removed ? '範囲から除外' : hit.original === color ? 'すでに同じ色' : '';
+                    const to = inkFor(fixed, hit);
+                    const reason = locked ? 'ロック中' : removed ? '範囲から除外' : hit.original === to ? 'すでに同じ色' : '';
                     let name = hit.label === '文字の中' ? '文字色' : hit.label;
                     if (hit.runStart != null) name += '（' + (hit.runStart + 1) + '字目〜）';
                     if (hit.cell != null) name += '（セル' + (hit.cell + 1) + '）';
                     if (hit.region != null) name += '（区画' + (hit.region + 1) + '）';
                     return { hit, reason, checked: !reason && !fixed.excluded.has(hit),
-                        changes: [{ name, from: hit.original, to: color }] };
+                        changes: [{ name, from: hit.original, to, key: 'ink' }] };
                 });
             }
             if (!copied) return [];
@@ -2056,57 +2849,169 @@
             for (const mark of marks) {
                 const hit = markHitFor(mark);
                 if (!hit.wrap || !overlay.contains(mark)) continue;
-                const plan = formatPlan(this, copied, hit);
+                const plan = formatPlan(this, sourceFor(hit), hit);
                 const removed = choosing && area.removed.has(mark) && !area.overrides.has(mark);
                 const reason = this.isShiftPhotoCompareMarkLocked(mark) ? 'ロック中'
                     : mark === copied.mark ? 'コピー元' : removed ? '範囲から除外'
                     : !canSelect(this, mark) ? '非表示' : !readFormat(this, hit) ? '対象外の図形'
                     : !copied.fields.size ? '項目未選択' : !plan ? '変更なし・該当項目なし' : '';
                 const checked = !reason && (choosing ? area.marks.has(mark) : !skipped.has(mark));
-                rows.push({ hit, reason, checked, changes: plan ? formatDifferences(plan, copied) : [] });
+                rows.push({ hit, reason, checked, changes: plan ? formatDifferences(plan) : [] });
             }
             return rows;
+        };
+        const groupRows = (rows, include) => {
+            const changed = rows.filter(row => row.box.checked !== include && !row.reason);
+            if (!changed.length || comparing) return;
+            if (usingArea()) checkpoint();
+            if (inBatch()) {
+                for (const { hit } of changed) {
+                    if (include) fixed.excluded.delete(hit);
+                    else fixed.excluded.add(hit);
+                }
+            } else if (choosing) {
+                const overrides = new Map(area?.overrides);
+                for (const { hit } of changed) overrides.set(hit.mark, include);
+                area = selectedArea(this, area?.frames || [], overrides);
+            } else {
+                for (const { hit } of changed) {
+                    if (include) skipped.delete(hit.mark);
+                    else skipped.add(hit.mark);
+                }
+            }
+            refreshFixed();
+        };
+        const editValue = (row, change, button) => {
+            if (detailEditor || row.reason || !row.box.checked || comparing) return;
+            const { hit, box } = row;
+            const wasTrying = trying;
+            const ink = inBatch();
+            if (ink) fixed.inks ||= new Map();
+            else if (!adjustments.has(hit.mark)) adjustments.set(hit.mark, new Map());
+            const patch = ink ? fixed.inks : adjustments.get(hit.mark);
+            const key = ink ? hit : change.key;
+            const previous = patch.get(key);
+            const write = value => value === undefined ? patch.delete(key) : patch.set(key, value);
+            const finish = (cancel, refresh = true) => {
+                if (cancel) {
+                    write(previous);
+                    trying = wasTrying;
+                }
+                if (!ink && !patch.size) adjustments.delete(hit.mark);
+                detailEditor.node.remove();
+                detailEditor = null;
+                panelTools.inert = false;
+                if (!refresh) return;
+                refreshFixed(false);
+                const focus = panelBody.querySelector('[data-row="' + box.dataset.row + '"]');
+                if (focus) {
+                    const value = focus.closest('.photo-target-row').querySelector('[data-property="' + change.key + '"]');
+                    (value || focus).focus({ preventScroll: true });
+                }
+            };
+            detailEditor = { cancel: refresh => finish(true, refresh) };
+            panelTools.inert = true;
+            detailEditor.node = valueEditor(this, hit, change, button, {
+                update: value => {
+                    write(value);
+                    if (!ink) trying = true;
+                    refreshFixed(false, box);
+                },
+                clear: () => { write(undefined); finish(false); },
+                cancel: () => finish(true), done: () => finish(false)
+            });
+        };
+        const endZoom = () => {
+            if (!focusZoom) return;
+            focusZoom.close();
+            focusZoom = null;
+        };
+        const zoomRow = row => {
+            if (detailEditor) return;
+            endZoom();
+            focusZoom = targetZoom(this, overlay, palette, listView, row, {
+                end: endZoom,
+                colors: mark => fixed?.hits.filter(hit => hit.mark === mark).map(hit => [hit, inkFor(fixed, hit)]) || [],
+                format: mark => trying && plans.find(plan => plan.hit.mark === mark),
+                sheet: photo => fixed?.hits.filter(hit => hit.photo === photo).map(hit => [hit, inkFor(fixed, hit)]) || []
+            });
         };
         const renderTargets = changedBox => {
             const updateCount = () => {
                 const count = inBatch() ? fixed.hits.length : plans.length;
-                const excluded = panelBody.querySelectorAll('.photo-target-row').length - count;
+                const excluded = listView.rows.length - count;
                 panelStatus.textContent = '変更 ' + count + (inBatch() ? 'か所' : '件') + '　対象外 ' + excluded;
+                listView.count();
             };
-            // Only this checkbox changed. Preserve the focused control, scroll
-            // position and the other rows, even for a large selection.
             if (changedBox && panelBody.contains(changedBox)) {
-                changedBox.closest('.photo-target-row').querySelector('.photo-target-body > small').hidden = changedBox.checked;
+                const row = changedBox.closest('.photo-target-row');
+                row.querySelector('.photo-target-body > small').hidden = changedBox.checked;
+                row.querySelectorAll('.photo-diff-edit').forEach(button => { button.disabled = !changedBox.checked; });
                 updateCount();
+                focusZoom?.refresh();
                 return;
             }
-            const photos = [...overlay.querySelectorAll(imageWrap)];
+            if (detailEditor) return;
+            endZoom();
+            if (!listView) {
+                listView = targetFilters(panelTools, groupRows, view => {
+                    if (panel.hidden || view !== listView) return;
+                    endZoom();
+                    const empty = panelBody.querySelector('.photo-panel-empty');
+                    if (empty) empty.hidden = !!view.visible.length;
+                    this.positionShiftPhotoComparePickerPalette();
+                });
+            }
+            const photos = photoScopes(overlay);
             const rows = changeRows();
             const active = panelBody.querySelector(':focus')?.dataset.row;
             const scrollTop = panelBody.scrollTop;
             const fragment = document.createDocumentFragment();
-            if (!rows.length) fragment.append(uiNode('p', 'photo-panel-empty', '対象がありません。図形を選択するか、範囲を指定してください。'));
-            for (const { hit, reason, checked, changes } of rows) {
+            for (const entry of rows) {
+                const { hit, reason, checked, changes } = entry;
                 const { mark, wrap } = hit;
-                const index = photos.indexOf(wrap);
-                const scopeName = index < 0 ? '全体' : '写真' + (index + 1);
-                const label = scopeName + '　' + (mark ? this.getShiftPhotoCompareMarkLabel(mark, Number(mark.dataset.markListIndex) || 0) : '背景');
-                const row = uiNode('label', 'photo-target-row');
+                const photo = photos.find(([item]) => item === wrap)?.[1] || '全体';
+                const label = photo + '　' + (mark ? this.getShiftPhotoCompareMarkLabel(mark, Number(mark.dataset.markListIndex) || 0) : '背景');
+                const row = uiNode('div', 'photo-target-row');
                 const box = uiNode('input');
                 box.type = 'checkbox';
                 box.checked = checked;
                 box.disabled = !!reason;
                 box.dataset.row = String(fragment.childElementCount);
+                box.id = 'photo-target-' + box.dataset.row;
                 box.setAttribute('aria-label', label + ' ' + changes.map(c => c.name).join('・'));
-                const body = uiNode('span', 'photo-target-body');
-                body.append(uiNode('strong', '', label));
+                const body = uiNode('div', 'photo-target-body');
+                const top = uiNode('div', 'photo-target-top');
+                const heading = uiNode('label');
+                heading.htmlFor = box.id;
+                heading.append(uiNode('strong', '', label));
+                const zoom = actionButton('', 'photo-target-zoom', () => zoomRow(entry), 'この部分を拡大');
+                zoom.append(uiNode('i', 'fa-solid fa-magnifying-glass-plus'));
+                zoom.setAttribute('aria-label', label + (hit.label ? ' ' + changes[0].name : '') + 'を拡大');
+                top.append(heading, zoom);
+                body.append(top);
                 const explanation = uiNode('small', '', reason || '個別に除外');
                 explanation.hidden = checked;
                 body.append(explanation);
-                if (changes.length && (!reason || inBatch())) body.append(showDifferences(changes));
+                if (changes.length && (!reason || inBatch())) {
+                    body.append(showDifferences(changes, Infinity, reason ? null : (change, button) => editValue(entry, change, button)));
+                }
+                if (inBatch() ? fixed.inks?.has(hit) : adjustments.get(mark)?.size) {
+                    body.append(actionButton('個別調整を戻す', 'photo-diff-reset', () => {
+                        if (detailEditor) return;
+                        if (inBatch()) fixed.inks.delete(hit);
+                        else adjustments.delete(mark);
+                        refreshFixed(false);
+                    }));
+                }
+                body.querySelectorAll('.photo-diff-edit').forEach(button => { button.disabled = !checked; });
                 row.append(box, body);
+                const mode = mark?.dataset.mode || 'background';
+                Object.assign(entry, { box, node: row, label, photo, zoom,
+                    kind: markTypes[mode] || mode, fields: changes.map(c => c.name.split('（')[0]) });
                 box.onchange = () => {
-                    if (reason || comparing) return;
+                    if (reason || comparing || detailEditor) { box.checked = entry.checked; return; }
+                    entry.checked = box.checked;
                     if (inBatch()) {
                         if (inRange()) checkpoint();
                         if (box.checked) fixed.excluded.delete(hit);
@@ -2119,11 +3024,14 @@
                         refreshFixed(true, box);
                     }
                 };
-                row.onpointerenter = box.onfocus = () => showCandidate(hit);
+                row.onpointerenter = box.onfocus = () => { if (!focusZoom) showCandidate(hit); };
                 row.onpointerleave = box.onblur = () => { indicator.hidden = true; };
                 fragment.append(row);
             }
+            fragment.append(uiNode('p', 'photo-panel-empty', rows.length ? '絞り込みに一致する対象はありません。'
+                : '対象がありません。図形を選択するか、範囲を指定してください。'));
             panelBody.replaceChildren(fragment);
+            listView.set(rows);
             panelBody.scrollTop = scrollTop;
             if (active != null) panelBody.querySelector('[data-row="' + active + '"]')?.focus({ preventScroll: true });
             updateCount();
@@ -2148,6 +3056,10 @@
             scope.querySelector('[value="range"]').disabled = !!fixed?.hit.photo || filter.value === 'background';
             filter.querySelector('[value="background"]').disabled = inRange();
             tolerance.parentElement.hidden = !many;
+            const mapped = many && !!fixed?.mapping;
+            controls.classList.toggle('is-mapped', mapped);
+            usedButtons[1].textContent = mapped ? '使用色を編集（' + fixed.mapping.size + '色）' : '使用色';
+            pin.disabled = !!mapped;
             const limit = Number(tolerance.value);
             exact.textContent = limit ? '許容差 ' + limit + ' ↺' : '完全一致';
             tolerance.setAttribute('aria-valuetext', exact.textContent);
@@ -2160,6 +3072,11 @@
             redoArea.disabled = !future.length;
             linkAreas.hidden = !canLink;
             linkAreas.setAttribute('aria-pressed', String(linked));
+            correction.hidden = !(linked && editing);
+            if (correction.hidden) single = false;
+            singleButton.setAttribute('aria-pressed', String(single));
+            clearCorrection.disabled = !area?.frames.some(f => f.corrections?.size);
+            guides.classList.toggle('is-correcting', single);
             editArea.disabled = !area?.frames.length;
             editArea.setAttribute('aria-pressed', String(editing));
             editArea.textContent = editing ? '調整完了' : '枠調整';
@@ -2211,12 +3128,13 @@
                 const { hit, source, hits } = fixed;
                 const { color } = context.directColor;
                 const count = many ? fixed.matches.length - fixed.excludedCount : 1;
-                const pending = !hits.length && count > 0;
+                const pending = !hits.length && count > 0 && !fixed.mapping;
                 const name = many ? (hit.photo ? '背景 ' : '') + (pending ? count : hits.length) + 'か所' : partName(this, hit);
                 info.textContent = name + (pending ? '　別の色を選択' : hits.length ? '　試し塗り中' : '');
                 if (inRange() && !area) info.textContent = 'ドラッグで囲む';
                 sample.style.setProperty('--current-ink', source);
                 sample.style.setProperty('--direct-ink', color);
+                sample.hidden = !!fixed.mapping || !!fixed.inks?.size;
                 sample.setAttribute('aria-label', source.toUpperCase() + ' → ' + color.toUpperCase());
                 confirm.textContent = many ? hits.length + 'か所に反映' : 'この色を反映';
                 confirm.disabled = before.disabled = !hits.length;
@@ -2227,7 +3145,7 @@
                 hint.hidden = usingArea() && !fixed?.excludedCount;
                 hint.textContent = fixed?.excludedCount ? fixed.excludedCount + 'か所を除外中' : '押すと除外・もう一度で復帰';
             }
-            if (editing) info.textContent = '枠内で移動・端で伸縮';
+            if (editing) info.textContent = single ? 'つかんだ側だけ調整' : '枠内で移動・端で伸縮';
             if (panel.dataset.view === 'targets') renderTargets(changedBox);
             if (!palette.hidden) this.positionShiftPhotoComparePickerPalette();
         };
@@ -2244,7 +3162,8 @@
                         fixed.candidates = fixed.parts.filter(item => (inRange()
                             ? area?.inside.has(item.mark) || area?.removed.has(item.mark)
                             : scope.value === 'all' || item.wrap === hit.wrap) &&
-                            matchesFilter(item, filter.value) && item.distance <= Number(tolerance.value));
+                            matchesFilter(item, filter.value) && (fixed.mapping
+                                ? fixed.mapping.has(item.original) : item.distance <= Number(tolerance.value)));
                         fixed.matches = fixed.candidates.filter(item => item.photo ||
                             ((!inRange() || area?.marks.has(item.mark)) && !this.isShiftPhotoCompareMarkLocked(item.mark)));
                         for (const part of fixed.matches) {
@@ -2255,10 +3174,10 @@
                     }
                     const included = fixed.matches.filter(part => !excluded.has(part));
                     fixed.excludedCount = fixed.matches.length - included.length;
-                    fixed.hits = included.filter(part => part.original !== color);
+                    fixed.hits = included.filter(part => part.original !== inkFor(fixed, part));
                 } else fixed.hits = source === color ? [] : [hit];
                 if (!comparing) {
-                    cancelTrial = previewParts(this, hit, fixed.hits, color);
+                    cancelTrial = previewParts(this, hit, fixed.hits, part => inkFor(fixed, part));
                     if (!inBatch()) showCandidate(hit);
                 }
             }
@@ -2273,6 +3192,7 @@
             skipped.clear();
             resetHistory();
             closePanel(false);
+            trying = false;
             chosenFields = null;
             setFormat(null);
             area = null;
@@ -2320,12 +3240,13 @@
         };
         const commit = () => {
             if (!fixed || comparing || confirm.disabled) return;
-            const { hits, source } = fixed;
-            const { color } = context.directColor;
+            const state = fixed;
+            const { hits, source } = state;
+            const colors = [...new Set(hits.map(hit => inkFor(state, hit)))];
             discard();
-            if (paint(this, hits, color, source)) {
-                this.rememberShiftPhotoComparePaletteColor(color);
-                choose(color);
+            if (paint(this, hits, hit => inkFor(state, hit), source)) {
+                for (const color of colors) this.rememberShiftPhotoComparePaletteColor(color);
+                choose(colors.at(-1));
                 renderMini();
                 this.showShiftPhotoCompareActionMessage(hits.length + 'か所の色を変更しました。');
             } else this.showShiftPhotoCompareActionMessage('対象が変わりました。もう一度選択してください。');
@@ -2375,13 +3296,23 @@
         undoArea.addEventListener('click', () => restoreRange(false), { signal });
         redoArea.addEventListener('click', () => restoreRange(true), { signal });
         editArea.addEventListener('click', () => setAdjustment(!editing), { signal });
+        singleButton.addEventListener('click', () => {
+            single = !single;
+            setAdjustment(true);
+        }, { signal });
+        clearCorrection.addEventListener('click', () => {
+            if (!area || clearCorrection.disabled) return;
+            const frames = area.frames.map(f => f.corrections?.size
+                ? measureFrame(this, overlay, grid, { ...f, corrections: null }) : f);
+            changeArea(selectedArea(this, frames, area.overrides));
+        }, { signal });
         linkAreas.addEventListener('click', () => {
             reset();
             checkpoint();
             linked = !linked;
             if (area) {
                 const frames = area.frames.map(f => {
-                    const rect = screenFrame(f, areaBox(this, grid, f.photos[0]));
+                    const rect = screenFrame(f, areaBox(this, grid, f.photos[0]), f.photos[0]);
                     const home = f.home || this.findShiftPhotoCompareImageWrapAtPoint(
                         (rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2);
                     return createFrame(this, overlay, grid, rect, f.operation, home, linked) || f;
@@ -2391,6 +3322,7 @@
             refreshFixed();
         }, { signal });
         const replaceFrame = (index, frame) => {
+            if (area.frames[index] === frame) return;
             const frames = area.frames.slice();
             if (frame) frames[index] = measureFrame(this, overlay, grid, frame);
             else frames.splice(index, 1);
@@ -2405,11 +3337,12 @@
                 box: areaBox(this, grid, base.photos[Number(side)]) };
         };
         const moveFrame = event => {
-            const { index, box, handle, base } = press.control;
-            const frame = adjustFrame(base, box, handle, event.clientX - press.x, event.clientY - press.y);
+            palette._avoid?.point(event.clientX, event.clientY, true);
+            const { index, box, handle, base, side } = press.control;
+            const frame = adjustFrame(base, box, handle, event.clientX - press.x, event.clientY - press.y, side, single);
             for (const node of guides.querySelectorAll('[data-frame="' + index + '"]')) {
-                const box = areaBox(this, grid, frame.photos[Number(node.dataset.side)]);
-                placeRect(node, screenFrame(frame, box));
+                const photo = frame.photos[Number(node.dataset.side)];
+                placeRect(node, screenFrame(frame, areaBox(this, grid, photo), photo));
             }
             return frame;
         };
@@ -2452,7 +3385,7 @@
         let tap = null;
         review.addEventListener('touchstart', e => {
             const button = e.target.closest('.photo-direct-range button, .photo-direct-format-actions button, ' +
-                '.photo-area-actions button, .photo-change-list, .photo-format-trial');
+                '.photo-area-actions button, .photo-area-correction button, .photo-change-list, .photo-format-trial');
             const touch = e.touches[0];
             tap = button && !button.disabled && e.touches.length === 1
                 ? { button, x: touch.clientX, y: touch.clientY } : null;
@@ -2611,6 +3544,7 @@
             // Tolerate a small movement as the mouse button is pressed.
             if (cycle && list.panel.hidden && (Math.hypot(x - cycle.x, y - cycle.y) > 5 || !onSurface(event))) clearChoice();
             const hit = pickAt(event);
+            palette._avoid?.point(x, y, false, hit?.mark);
             const styling = mode === 'format';
             if (!hit || (hit.mark && (!hit.mark.isConnected || this.isShiftPhotoCompareMarkLocked(hit.mark))) ||
                 (styling && !hit.empty && !hit.locked && !readFormat(this, hit))) {
@@ -2621,15 +3555,15 @@
             }
             const entry = inBatch() && batchEntry(this, fixed, hit);
             const omitted = !!entry && fixed.excluded.has(entry);
-            const color = (styling && hit.mark ? readInk(this, hit).current : omitted ? entry.original : null)
-                || context.directColor.color;
+            const color = (styling && hit.mark ? readInk(this, hit).current
+                : entry ? omitted ? entry.original : inkFor(fixed, entry) : null) || context.directColor.color;
             const canPreview = !committed && (hit.mark || (hit.photo && (press || cycle)));
             if (!canPreview) clearPreview();
             else if (!samePart(previewed, hit) || previewed.color !== color || previewed.cycle !== cycle) {
                 clearPreview();
                 previewed = { ...hit, color, cycle };
                 const undo = previewParts(this, hit, entry || styling ? [] : [hit], color, !!cycle);
-                const plan = copied && formatPlan(this, copied, hit);
+                const plan = copied && formatPlan(this, sourceFor(hit), hit);
                 const cancelFormat = plan && !trying && previewFormat(this, plan);
                 previewed.plan = plan;
                 cancelPreview = () => { cancelFormat?.(); undo(); };
@@ -2650,7 +3584,7 @@
                             : choosing ? area?.marks.has(hit.mark) ? '押して除外' : '押して追加'
                             : '試し表示・押して書式を反映';
                         tip.textContent = partName(this, hit).split(' ・ ')[0] + ' ・ ' + action;
-                        if (previewed?.plan) tip.append(showDifferences(formatDifferences(previewed.plan, copied), 3));
+                        if (previewed?.plan) tip.append(showDifferences(formatDifferences(previewed.plan), 3));
                     } else {
                         const original = readInk(this, hit).current;
                         const sample = document.createElement('i');
@@ -2701,7 +3635,7 @@
                 if (!copied) setFormat(readFormat(this, hit));
                 else {
                     clearPreview();
-                    const plan = formatPlan(this, copied, hit);
+                    const plan = formatPlan(this, sourceFor(hit), hit);
                     if (plan && choosing) {
                         reset();
                         toggleMark(hit.mark);
@@ -2756,7 +3690,16 @@
         };
         const consume = e => { e.preventDefault(); e.stopImmediatePropagation(); };
         window.addEventListener('keydown', e => {
-            if (e.isComposing || e.target.closest?.('.photo-direct-panel input[type="text"]')) return;
+            if (e.isComposing || e.target.closest?.('.photo-direct-panel input:not([type="checkbox"])')) return;
+            if (detailEditor && (e.ctrlKey || e.metaKey) && ['z','y'].includes(e.key.toLowerCase())) {
+                consume(e);
+                detailEditor.cancel();
+                return;
+            }
+            if (!panel.hidden && disposePanel && (e.ctrlKey || e.metaKey) && ['z','y'].includes(e.key.toLowerCase())) {
+                consume(e);
+                return;
+            }
             if ((e.ctrlKey || e.metaKey) && ['z', 'y'].includes(e.key.toLowerCase())) {
                 if (usingArea() && (past.length || future.length || press?.dragging)) {
                     consume(e);
@@ -2765,6 +3708,12 @@
                     return;
                 }
                 discard();
+                return;
+            }
+            if (focusZoom && ['ArrowLeft', 'ArrowRight'].includes(e.key) &&
+                !e.target.closest?.('select, input') && !detailEditor) {
+                consume(e);
+                focusZoom.next(e.key === 'ArrowLeft' ? -1 : 1);
                 return;
             }
             if (press?.dragging || !panel.hidden) return;
@@ -2779,13 +3728,13 @@
                     const step = e.shiftKey ? 10 : 1;
                     const x = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
                     const y = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
-                    replaceFrame(index, adjustFrame(base, box, handle, x, y));
+                    replaceFrame(index, adjustFrame(base, box, handle, x, y, side, single));
                     guides.querySelector('[data-frame="' + index + '"][data-side="' + side + '"] [data-handle="' + handle + '"]')
                         ?.focus({ preventScroll: true });
                 }
                 return;
             }
-            if (e.target.closest?.('.photo-area-actions, .photo-direct-inspect, .photo-format-library, .photo-palette-stow')) return;
+            if (e.target.closest?.('.photo-area-actions, .photo-area-correction, .photo-direct-inspect, .photo-format-library, .photo-palette-stow, .photo-palette-pin, .photo-used-colors, .photo-legibility')) return;
             if (fixed && e.target.closest?.('.photo-direct-before, .photo-direct-mini, .photo-direct-include-all, .photo-direct-exact, .photo-direct-guides, .photo-direct-snap, .photo-direct-range')) return;
             if (comparing) return;
             if (fixed && !(inBatch() && cursor && (e.key === 'Tab' || cycle))) {
@@ -2836,6 +3785,7 @@
         // Freeze the operation on pointerdown. Cancelled drags leave the
         // previous set intact, including explicit exclusions of individual inks.
         const dragArea = e => {
+            palette._avoid?.point(e.clientX, e.clientY, true);
             const r = grid.getBoundingClientRect();
             const end = { x: Math.min(r.right, Math.max(r.left, e.clientX)),
                 y: Math.min(r.bottom, Math.max(r.top, e.clientY)) };
@@ -2855,7 +3805,8 @@
             return rect;
         };
         window.addEventListener('pointerdown', e => {
-            if (list.panel.contains(e.target)) return;
+            if (list.panel.contains(e.target) || focusZoom?.contains(e.target)) return;
+            if (focusZoom && e.target.closest?.('.shift-photo-compare-picker-palette-head') && !e.target.closest('button')) endZoom();
             if (comparing) return;
             const control = controlFor(e.target);
             if (control) {
@@ -2880,7 +3831,7 @@
             }
             consume(e);
             if (editing) { setAdjustment(false); return; }
-            if (!panel.hidden && !palette.classList.contains('is-stowed')) { closePanel(); return; }
+            if (!panel.hidden && (!palette.classList.contains('is-stowed') || disposePanel)) { closePanel(); return; }
             if (trying && !choosing) {
                 this.showShiftPhotoCompareActionMessage('一括プレビュー中です。貼り付けを確定するか、試し表示を終了してください。');
                 return;
@@ -2971,6 +3922,7 @@
         window.addEventListener('blur', () => { if (!fixed || press) reset(); }, { signal });
         const reposition = () => {
             if (comparing) return;
+            focusZoom?.refresh();
             reset();
             if (mode === 'batch' || choosingTargets()) showGuides();
         };

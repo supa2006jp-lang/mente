@@ -19373,6 +19373,409 @@ test('photo direct color: refine ranges, inspect changes and reuse saved formats
     await run(() => app.closeShiftPhotoCompare());
 });
 
+test('photo direct color: edit colour substitutions, linked frames and suggested outlines', { timeout: 120000 }, async t => {
+    const { run, resize, page, press, drag, key, bounds, center, reset, settle, history, near,
+        screenshot, layer, base } = await startPhotoSelectionHarness(t);
+    const palette = '#shift-photo-compare-picker-palette', stow = '.photo-palette-stow';
+    const opener = '#shift-photo-compare-palette-toggle', toggle = '#shift-photo-compare-force-color';
+    const batch = '.photo-direct-batch', format = '.photo-direct-format', range = '.photo-direct-format-range';
+    const undo = '.photo-area-undo', redo = '.photo-area-redo', edit = '.photo-area-edit', link = '.photo-area-link';
+    const list = '.photo-change-list', back = '.photo-panel-back', panel = '.photo-direct-panel';
+    const paste = '.photo-direct-paste';
+    const frame = '.photo-direct-area[data-frame="0"]', handle = (name, side = 0) =>
+        frame + '[data-side="' + side + '"] [data-handle="' + name + '"]';
+    const row = i => '.photo-target-row:has([data-row="' + i + '"])';
+    const shapes = layer + '.shift-photo-compare-mark';
+    const nth = index => shapes + ':nth-child(' + index + ' of .shift-photo-compare-mark)';
+    const marks = () => run(() => drawing.marks());
+    const label = s => run(s => document.querySelector(s).textContent, s);
+    const disabled = s => run(s => document.querySelector(s).disabled, s);
+    const pressed = s => run(s => document.querySelector(s).getAttribute('aria-pressed') === 'true', s);
+    const total = s => run(s => document.querySelectorAll(s).length, s);
+    const previews = () => total('.photo-direct-format-preview');
+    const checked = () => run(() => [...document.querySelectorAll('.photo-target-row > input')].map(el => el.checked));
+    const paint = '.photo-direct-apply', blue = '#2563eb';
+    const plain = { ...base, stretch: 1, size: 62, stroke: 1.4, innerOutline: false, outline: false };
+    const source = { ...plain, x: 23, color: '#7c3aed', stroke: 1.9, innerOutline: true, innerOutlineWidth: 3,
+        innerOutlineColor: '#fde68a', outline: true, outerOutlineWidth: 5, outerOutlineColor: '#16a34a' };
+    const group = [source, { ...plain, x: 37, mode: 'circle' }, { ...plain, x: 50 }, { ...plain, x: 62, locked: true }];
+    const enter = async () => {
+        await press(opener); await press(toggle);
+        await press(palette + ' .shift-photo-compare-picker-favorite-list [data-color="' + blue + '"]');
+        await settle();
+    };
+    const pick = async n => {
+        const r = await bounds(nth(n));
+        await drag(Math.round(r.cx), Math.round(r.y + 2), 0, 0);
+        await settle();
+    };
+    const startBatch = async () => {
+        await enter(); await press(batch);
+        await run(() => {
+            const el = document.querySelector('.photo-direct-scope');
+            el.value = 'range'; el.dispatchEvent(new Event('change', { bubbles: true }));
+        });
+        await settle();
+    };
+    const sweep = async (first, last, modifiers = 0) => {
+        const a = await bounds(nth(first)), b = await bounds(nth(last));
+        await drag(Math.round(a.x - 12), Math.round(a.y - 12),
+            Math.round(b.x + b.w - a.x + 24), Math.round(b.y + b.h - a.y + 24), modifiers);
+        await settle();
+    };
+    const sample = async () => { await enter(); await press(format); await press(nth(1)); await settle(); };
+
+    const colors = '.photo-direct-shortcuts .photo-used-colors', apply = '.photo-ink-apply', pair = '.photo-ink-pair';
+    const red = '#dc2626', green = '#16a34a';
+    const chip = ink => '.photo-ink-pick[data-ink="' + ink + '"]';
+    const choose = (s, value, type = 'change') => run((s, value, type) => {
+        const el = document.querySelector(s);
+        el.value = value;
+        el.dispatchEvent(new Event(type, { bubbles: true }));
+        return drawing.settle();
+    }, s, value, type);
+    const input = (s, value) => choose(s, value, 'input');
+    const tap = async s => {
+        await run(s => document.querySelector(s).scrollIntoView({ block: 'nearest' }), s);
+        await settle();
+        await press(s);
+        await settle();
+    };
+    const hover = async (x, y) => {
+        await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+        await run(() => new Promise(done => setTimeout(done, 300)));
+    };
+    const colorsGroup = [
+        { ...plain, x: 23, outline: true, outerOutlineWidth: 2, outerOutlineColor: blue },
+        { ...plain, x: 37, color: blue, mode: 'circle' },
+        { ...plain, x: 52, color: green }, { ...plain, x: 65, locked: true }
+    ];
+    await t.test('list original colours including fine edges and exchange two plus a third without cascading', async () => {
+        await reset(colorsGroup); const original = await marks();
+        await enter(); await press(colors); await settle();
+        assert.equal(await total('.photo-ink-row'), 3);
+        assert.match(await label(chip(red)), /1か所・ロック1/);
+        assert.match(await label(chip(blue)), /2か所/);
+        await press(pair); await press(chip(red)); await press(chip(blue));
+        await input('.photo-ink-row:has([data-ink="' + green + '"]) .photo-color-well', '#ffffff');
+        assert.equal(await label(apply), '4か所に反映');
+        assert.deepEqual(await marks(), original); assert.deepEqual(await history(), [0, 0]);
+        await screenshot('swap-colors');
+        await press(back); await settle(); assert.deepEqual(await marks(), original);
+        await press(colors); await press(pair); await press(chip(blue)); await press(chip(red));
+        await press(chip(green)); await press(apply); await settle();
+        const after = await marks();
+        assert.deepEqual(after.map(m => m.color), [blue, red, blue, red]);
+        assert.equal(after[0].outerOutlineColor, red); assert.deepEqual(after[3], original[3]);
+        assert.deepEqual(await history(), [1, 0]);
+        await key('z', 2); await settle(); assert.deepEqual(await marks(), original);
+        await key('y', 2); await settle(); assert.deepEqual(await marks(), after);
+    });
+
+    await t.test('filter usage by part and retain an individual override while reviewing a swap', async () => {
+        await reset(colorsGroup); const original = await marks();
+        await enter(); await press(colors);
+        await choose('.photo-ink-filter', 'outerOutlineColor');
+        assert.equal(await total('.photo-ink-row'), 1);
+        assert.match(await label(chip(blue)), /1か所/);
+        await input('.photo-color-well', '#ff00ff');
+        await press('.photo-ink-review'); await settle();
+        assert.equal(await total('.photo-target-row'), 1);
+        await tap('.photo-diff-edit'); await input('.photo-edit-input', '#aB12Ff');
+        await press('.photo-edit-done'); await settle(); assert.match(await label(panel), /#AB12FF/);
+        assert.deepEqual(await marks(), original);
+        await press(back); await tap('.photo-direct-similar .photo-used-colors'); await tap('.photo-ink-review');
+        assert.match(await label(panel), /#AB12FF/);
+        await press(back); await press(paint); await settle();
+        const after = await marks(); assert.equal(after[0].outerOutlineColor, '#ab12ff');
+        assert.equal(after[0].color, red);
+        assert.deepEqual(after.slice(1), original.slice(1)); assert.deepEqual(await history(), [1, 0]);
+    });
+
+    await t.test('filter by type and item, exclude only matching rows and navigate a non-destructive zoom', async () => {
+        await reset(colorsGroup); const original = await marks();
+        await enter(); await press(colors); await press(pair); await press(chip(red)); await press(chip(blue));
+        await press('.photo-ink-review'); await settle();
+        const rows = '.photo-target-row:not([hidden])', filters = '.photo-target-filters summary';
+        assert.equal(await total(rows), 4);
+        await press(filters); await choose('.photo-filter-kind', '四角');
+        assert.equal(await total(rows), 3);
+        await choose('.photo-filter-item', '外縁');
+        assert.equal(await total(rows), 1);
+        await press('.photo-exclude-visible'); await settle();
+        assert.equal(await disabled('.photo-exclude-visible'), true);
+        assert.match(await label('.photo-panel-status'), /変更 2か所/);
+        await screenshot('filter-colors');
+        await press('.photo-select-visible'); await press('.photo-filter-clear'); await settle();
+        assert.equal(await total(rows), 4);
+        await press(filters);
+        const initial = await bounds(nth(1));
+        await tap(row(0) + ' .photo-target-zoom');
+        assert.match(await label('.photo-focus-controls span'), /1\/4/);
+        assert.equal(await run(() => document.querySelector('.photo-focus-stage').shadowRoot.querySelectorAll('.shift-photo-compare-mark').length > 0), true);
+        await press('.photo-focus-next'); await settle();
+        assert.match(await label('.photo-focus-controls span'), /2\/4/);
+        await screenshot('zoom-colors');
+        await key('ArrowLeft'); assert.match(await label('.photo-focus-controls span'), /1\/4/);
+        await press('.photo-focus-restore'); assert.equal(await total('.photo-target-focus'), 0);
+        assert.deepEqual(await bounds(nth(1)), initial);
+        await tap(row(0) + ' .photo-target-zoom'); await key('Escape');
+        assert.equal(await total('.photo-target-focus'), 0); assert.equal(await total(panel + ':not([hidden])'), 1);
+        assert.deepEqual(await marks(), original); assert.deepEqual(await history(), [0, 0]);
+        await press(back); await press(paint); await settle();
+        assert.equal((await marks())[0].outerOutlineColor, red);
+    });
+
+    await t.test('edit line width, outline and ink for just one format destination without changing the sample', async () => {
+        await reset(group); const before = await marks();
+        await sample(); await press(range); await sweep(1, 4); await press(list); await settle();
+        assert.deepEqual(await checked(), [false, true, true, false]);
+        const field = name => row(1) + ' [data-property="' + name + '"]';
+        const value = '.photo-edit-input', done = '.photo-edit-done';
+        await tap(field('stroke')); await input(value, '99999');
+        assert.equal(await disabled(done), true);
+        await input(value, '150');
+        assert.equal(await previews(), 2);
+        assert.equal(await label(field('stroke')), '150%');
+        assert.deepEqual(await marks(), before); assert.deepEqual(await history(), [0, 0]);
+        await screenshot('edit-width');
+        await key('Enter'); await settle();
+        await tap(field('outerOutlineWidth')); await input(value, '8'); await tap(done);
+        await tap(field('main')); await input(value, 'invalid');
+        assert.equal(await disabled(done), true);
+        await input(value, '11aa33'); await tap(done);
+        await tap(field('stroke')); await input(value, '175'); await key('Escape'); await settle();
+        assert.equal(await label(field('stroke')), '150%');
+        await press(back); await tap(paste);
+        const after = await marks();
+        assert.equal(after[1].stroke, 1.5); assert.equal(after[1].outerOutlineWidth, 8);
+        assert.equal(after[1].color, '#11aa33');
+        assert.equal(after[2].stroke, source.stroke); assert.equal(after[2].color, source.color);
+        assert.deepEqual(after[0], before[0]); assert.deepEqual(after[3], before[3]);
+        assert.deepEqual(await history(), [1, 0]);
+        await key('z', 2); await settle(); assert.deepEqual(await marks(), before);
+    });
+
+    await t.test('group exclusions in a format range are undoable and resetting an override restores the sample', async () => {
+        await reset(group); await sample(); await press(range); await sweep(1, 4); await press(list);
+        await tap(row(1) + ' [data-property="main"]'); await input('.photo-edit-input', '#ABCDEF'); await tap('.photo-edit-done');
+        assert.match(await label(row(1)), /#ABCDEF/);
+        await tap(row(1) + ' .photo-diff-reset');
+        assert.doesNotMatch(await label(row(1)), /#ABCDEF/);
+        await press('.photo-target-filters summary'); await choose('.photo-filter-kind', '丸');
+        await press('.photo-exclude-visible'); await settle();
+        assert.deepEqual(await checked(), [false, false, true, false]); assert.equal(await previews(), 1);
+        await press(back); await press(undo); assert.equal(await previews(), 2);
+        await press(redo); assert.equal(await previews(), 1);
+        await tap(paste); const after = await marks();
+        assert.equal(after[1].color, red); assert.equal(after[2].color, source.color);
+        assert.equal(after[3].color, red); assert.deepEqual(await history(), [1, 0]);
+    });
+
+    await t.test('correct one side by position and size and keep that correction during linked changes', async () => {
+        const colors = () => run(() => app.captureImageEditSnapshot().wraps.map(w => w.marks.map(m => m.color)));
+        await run(async shape => {
+            await drawing.open(2, [shape]);
+            app.setShiftPhotoCompareMarkModeDirect('move');
+            const next = document.querySelectorAll('.shift-photo-compare-image-wrap')[1];
+            const canvas = document.createElement('canvas'); canvas.width = 640; canvas.height = 960;
+            const image = next.querySelector('img');
+            image.src = canvas.toDataURL(); await image.decode(); await drawing.settle();
+            next.querySelector('.shift-photo-compare-mark-layer').insertAdjacentHTML('beforeend',
+                app.getShiftPhotoCompareMarkHtml({ ...shape, mode: 'circle' }));
+            app.syncShiftPhotoCompareMarks(next); await drawing.settle();
+        }, { ...plain, x: 50, size: 36 });
+        const fractions = () => run(s => [...document.querySelectorAll(s)].map((el, i) => {
+            const box = app.getShiftPhotoCompareDisplayImageRect(document.querySelectorAll('.shift-photo-compare-image-wrap')[i]);
+            const r = el.getBoundingClientRect();
+            return [(r.x - box.left) / box.width, (r.y - box.top) / box.height, r.width / box.width, r.height / box.height];
+        }), frame);
+        const before = await colors(); await startBatch();
+        await sweep(1, 1); await pick(1); await press(link); await press(edit);
+        const single = '.photo-area-single', restore = '.photo-area-reset';
+        await tap(single); assert.equal(await pressed(single), true);
+        await press(stow);
+        const [a, b] = await fractions();
+        await drag(...await center(handle('move', 1)), 12, -9); await settle();
+        await drag(...await center(handle('se', 1)), 14, 11); await settle();
+        const [left, right] = await fractions();
+        assert.deepEqual(a, left); assert.ok(right[0] > b[0] && right[1] < b[1]);
+        assert.ok(right[2] > b[2] && right[3] > b[3]); assert.equal(await total(frame + '.is-corrected'), 1);
+        await screenshot('offset-frames');
+        await press(stow); await tap(single); await press(stow);
+        await drag(...await center(handle('move', 0)), 10, 1); await settle();
+        const [m, n] = await fractions();
+        near(n[0] - m[0], right[0] - left[0], 'relative offset', .004);
+        near(n[2] - m[2], right[2] - left[2], 'relative size', .004);
+        assert.ok(m[0] > left[0]); await press(stow); await tap(restore);
+        const [c, d] = await fractions();
+        c.forEach((v, i) => near(v, d[i], 'reset', .004));
+        assert.equal(await disabled(restore), true); await press(undo);
+        assert.equal(await total(frame + '.is-corrected'), 1); await press(redo);
+        assert.equal(await total(frame + '.is-corrected'), 0);
+        await press(edit); await tap(list); await press('.photo-target-filters summary');
+        await choose('.photo-filter-photo', '写真2');
+        assert.equal(await total('.photo-target-row:not([hidden])'), 1);
+        await tap('.photo-exclude-visible'); await tap(back); await tap(paint);
+        assert.deepEqual(await colors(), [[blue], [red]]); assert.deepEqual(await history(), [1, 0]);
+        await key('z', 2); await settle(); assert.deepEqual(await colors(), before);
+    });
+
+    await t.test('local brightness and solid fills suggest editable outlines without overwriting original text or locks', async () => {
+        const text = { mode: 'text', text: '明部', x: 40, y: 43, size: 42, color: '#dc2626', outline: false };
+        await reset([text, { ...text, text: '暗部', x: 60 }, { ...text, y: 76, text: '固定', locked: true },
+            { ...text, mode: 'boxedText', y: 76, x: 59, size: 33, fillColor: '#ffffff', text: '白い枠', textColor: red }]);
+        await run(async () => {
+            const c = document.createElement('canvas'); c.width = 1200; c.height = 800;
+            const ctx = c.getContext('2d'); ctx.fillStyle = '#fdfdfd'; ctx.fillRect(0, 0, 600, 800);
+            ctx.fillStyle = '#151515'; ctx.fillRect(600, 0, 600, 800);
+            const image = drawing.wrap().querySelector('img');
+            image.src = c.toDataURL(); await image.decode(); await drawing.settle();
+        });
+        const before = await marks(), leg = '.photo-legibility', apply = '.photo-legibility-apply';
+        await enter(); await press(leg); await settle();
+        assert.match(await label(panel), /明るい背景黒縁/);
+        assert.match(await label(panel), /暗い背景白縁/);
+        assert.match(await label(panel), /明るい塗り黒縁/);
+        assert.match(await label(panel), /ロック中/);
+        assert.equal(await previews(), 3);
+        await screenshot('legibility');
+        await press('.photo-legibility-preview'); assert.equal(await previews(), 0);
+        await press('.photo-legibility-preview'); await choose('.photo-legibility-ink', '#ffffff');
+        assert.doesNotMatch(await label('.photo-panel-body'), /黒縁/);
+        await key('Escape'); await settle(); assert.equal(await previews(), 0);
+        assert.deepEqual(await marks(), before); assert.deepEqual(await history(), [0, 0]);
+        await press(leg); await choose('.photo-legibility-weight', '1');
+        await tap('.photo-legibility-row:last-child input'); assert.equal(await label(apply), '2件に反映');
+        await press(apply); await settle();
+        const after = await marks();
+        assert.deepEqual(after.slice(2), before.slice(2));
+        assert.equal(after[0].outerOutlineColor, '#000000'); assert.equal(after[1].outerOutlineColor, '#ffffff');
+        assert.ok(after[0].outerOutlineWidth > 1 && after[0].outline);
+        assert.equal(after[1].text, before[1].text); assert.equal(after[1].color, before[1].color);
+        assert.deepEqual(await history(), [1, 0]);
+        await key('z', 2); await settle(); assert.deepEqual(await marks(), before);
+    });
+
+    await t.test('palette moves away only when needed, respects its pin and does not save an automatic move', async () => {
+        await reset([{ ...plain, x: 20, size: 98 }, { ...plain, x: 75, size: 98 }]);
+        const pin = '.photo-palette-pin';
+        await enter();
+        const before = await bounds(palette);
+        const target = before.cx > 683 ? 2 : 1, other = 3 - target;
+        const touchEdge = async index => {
+            const r = await bounds(nth(index));
+            const dir = index === 2 ? -1 : 1;
+            return hover(Math.round(r.cx + dir * (r.w / 2 - 2)), Math.round(r.cy));
+        };
+        assert.equal(await pressed(pin), false);
+        await touchEdge(target); const moved = await bounds(palette);
+        assert.ok(Math.abs(moved.x - before.x) > 300, JSON.stringify([before, moved]));
+        await press(pin); assert.equal(await pressed(pin), true);
+        await touchEdge(other);
+        near((await bounds(palette)).x, moved.x);
+        await press(pin); await touchEdge(other);
+        assert.ok(Math.abs((await bounds(palette)).x - moved.x) > 300);
+        assert.equal(await run(s => app.getShiftPhotoComparePickerPalettePosition(document.querySelector(s).dataset.area), palette), null);
+        assert.deepEqual(await history(), [0, 0]);
+    });
+
+    await t.test('swapping two colours on rich text, table cells and polygon fills respects each original part', async () => {
+        const spec = { y: 50, outline: false, boxedBorderWidth: 3, mode: 'boxedText', x: 33, text: '田田田田', size: 90, stretch: 1, angle: 0,
+            color: green, fillColor: red, textColor: red, textColorRuns: [
+                { start: 0, end: 1, color: red }, { start: 1, end: 2, color: green }, { start: 2, end: 3, color: red }
+            ] };
+        const poly = { mode: 'polyline', size: 62, color: red, outline: false, polylineFill: true, polylineFillColor: red,
+            points: [{ x: 10, y: 25 }, { x: 22, y: 25 }, { x: 19, y: 80 }, { x: 10, y: 25 }] };
+        const table = { mode: 'table', x: 54, y: 50, color: green, tableRows: 1, tableCols: 2,
+            tableCells: [{ text: '田', textColor: red, fillColor: red }, { text: '', textColor: red, fillColor: red }] };
+        await reset([spec, poly, table]);
+        const before = await marks();
+        await enter(); await press(colors);
+        await press(pair); await tap(chip(green)); await tap(chip(red));
+        assert.deepEqual(await marks(), before);
+        await tap(apply);
+        const [box, path, grid] = await marks();
+        assert.deepEqual([box.color, box.fillColor, box.textColor], [red, green, green]);
+        assert.deepEqual(box.textColorRuns.map(r => r.color), [green, red, green]);
+        assert.deepEqual([path.color, path.polylineRegionFills[0].color], [green, green]);
+        assert.deepEqual(grid.tableCells.map(c => [c.textColor, c.fillColor]), [[green, green], [red, green]]);
+        assert.deepEqual(await history(), [1, 0]);
+        await key('z', 2); await settle();
+        assert.deepEqual((await marks())[0].textColorRuns, before[0].textColorRuns);
+        assert.deepEqual((await marks())[2].tableCells, before[2].tableCells);
+    });
+
+    await t.test('exchange gradient stops on a single sheet without changing a drawing or the next sheet', async () => {
+        await run(async (from, to, shape) => {
+            await app.closeShiftPhotoCompare();
+            const blank = () => app.createShiftPhotoCompareBlankBasePhoto(from, { enabled: true, color: to, direction: 'horizontal' });
+            await app.openShiftPhotoCompareWithPhotos([{ ...blank(), marks: [shape] }, blank()], { onSync() {} });
+            await Promise.all([...document.querySelectorAll('.shift-photo-compare-image-wrap > img')].map(img => img.decode()));
+            await drawing.settle();
+        }, red, blue, plain);
+        const state = () => run(() => app.captureImageEditSnapshot().wraps.map(w =>
+            [w.blankBaseColor, w.blankBaseGradient.color, w.blankBaseGradient.direction, ...w.marks.map(m => m.color)]));
+        const before = await state();
+        await enter(); await press(colors);
+        await choose('.photo-ink-filter', 'background'); await choose('.photo-ink-scope', '0');
+        await press(pair); await tap(chip(blue)); await tap(chip(red));
+        assert.equal(await total('.shift-palette-background-preview'), 1);
+        assert.deepEqual(await state(), before);
+        await tap(apply); assert.equal(await total('.shift-palette-background-preview'), 0);
+        assert.deepEqual(await state(), [[blue, red, 'horizontal', red], before[1]]);
+        assert.deepEqual(await history(), [1, 0]); await key('z', 2); await settle();
+        assert.deepEqual(await state(), before);
+    });
+
+    await t.test('touch: the swap, preview list, zoom and return controls stay accessible on a phone', async () => {
+        await resize(390, 844); await reset(colorsGroup.map(m => ({ ...m, y: 76, size: 35 })));
+        await page.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 2 });
+        const tap = async s => {
+            const [x, y] = await center(s);
+            await page.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ id: 1, x, y }] });
+            await page.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+            await settle();
+        };
+        try {
+            const before = await marks();
+            await tap(opener); await tap(toggle); await tap(colors); await tap(pair); await tap(chip(red)); await tap(chip(blue));
+            assert.equal(await label(apply), '3か所に反映');
+            await screenshot('phone-colors');
+            await tap('.photo-ink-review'); await tap('.photo-target-zoom'); await tap('.photo-focus-next');
+            assert.match(await label('.photo-focus-controls span'), /2\/4/);
+            await screenshot('phone-zoom');
+            await tap('.photo-focus-restore'); assert.equal(await total('.photo-target-focus'), 0);
+            await tap(back); await tap('.photo-direct-cancel');
+            assert.deepEqual(await marks(), before); assert.deepEqual(await history(), [0, 0]);
+        } finally {
+            await page.send('Emulation.setTouchEmulationEnabled', { enabled: false });
+            await resize(1366, 900);
+        }
+    });
+
+    await t.test('a masked photo uses the text colour and omits the underlying image from the enlarged view', async () => {
+        await reset([{ mode: 'text', x: 52, y: 48, color: red, text: 'マスク', size: 42, outline: false }]);
+        await run(() => {
+            const mask = document.createElement('div');
+            mask.dataset.mode = 'mosaic';
+            drawing.layer().append(mask);
+        });
+        await enter(); await press('.photo-legibility'); await settle();
+        assert.match(await label(panel), /文字色から提案/);
+        await press(back); await press(colors); await tap(chip(red)); await tap('.photo-ink-review');
+        await tap('.photo-target-zoom');
+        assert.match(await label('.photo-target-focus strong'), /文字色（背景を保護）/);
+        assert.equal(await run(() => document.querySelector('.photo-focus-stage').shadowRoot.querySelectorAll('img').length), 0);
+        await press(stow); assert.equal(await total('.photo-target-focus'), 0);
+        await press(stow); await tap(back); await tap('.photo-direct-cancel');
+        assert.deepEqual(await history(), [0, 0]);
+    });
+
+    await run(() => app.closeShiftPhotoCompare());
+});
+
+
 test('photo palette: the drawing color row opens the palette before drawing and with a selection', { timeout: 90000 }, async t => {
     const { run, resize, press, key, click, drag, center, bounds, settle, reset, base, rect, history, count, page } =
         await startPhotoSelectionHarness(t);
