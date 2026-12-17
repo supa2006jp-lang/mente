@@ -3,7 +3,7 @@
 <head>
     <meta name="referrer" content="strict-origin-when-cross-origin">
     <meta charset="UTF-8">
-    <meta name="maintenance-build" content="20261217-maintenance148">
+    <meta name="maintenance-build" content="20261217-maintenance149">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
     <meta http-equiv="Pragma" content="no-cache">
@@ -14,7 +14,7 @@
     <link rel="stylesheet" href="assets/vendor/fontsource/noto-sans-jp/5.2.6/index.css">
     <!-- FontAwesome -->
     <link rel="stylesheet" href="all.min.css?v=6.5.1-embedded3">
-    <link rel="stylesheet" href="style.css?v=20261217-maintenance148">
+    <link rel="stylesheet" href="style.css?v=20261217-maintenance149">
     <link rel="stylesheet" href="workspace-improvements.css?v=20261217-maintenance147">
     <link rel="stylesheet" href="part-orders.css?v=20261217-maintenance140">
     <link rel="stylesheet" href="part-inventory.css?v=20261217-maintenance142">
@@ -681,7 +681,9 @@
                                 </label>
                                 <label class="tips-file-field">
                                     <span>添付ファイル</span>
-                                    <input type="file" id="tips-file-input" multiple>
+                                    <span class="tips-file-picker"><i class="fa-solid fa-paperclip" aria-hidden="true"></i> ファイルを追加
+                                        <input type="file" id="tips-file-input" aria-label="ファイルを追加" multiple>
+                                    </span>
                                 </label>
                                 <input type="file" id="tips-photo-manager-input" accept="image/*" multiple hidden>
                                 <div class="tips-attachment-source-actions">
@@ -698,7 +700,7 @@
                                 <span>ここへファイルをドラッグして添付</span>
                             </div>
                             <div id="tips-existing-files" class="tips-existing-files" hidden></div>
-                            <div id="tips-selected-files" class="tips-selected-files"></div>
+                            <div id="tips-selected-files" class="tips-selected-files" aria-live="polite"></div>
                             <div id="tips-editing-hint" class="tips-editing-hint" hidden></div>
                             <div id="tips-editing-meta" class="tips-editing-meta" hidden></div>
                             <div class="tips-compose-actions">
@@ -717,6 +719,10 @@
                                 <button type="button" id="tips-save-btn" class="primary-btn" onclick="app.saveTipsNote()">
                                     <i class="fa-solid fa-plus"></i> 登録
                                 </button>
+                            </div>
+                            <div id="tips-saved-outside" role="status" hidden>
+                                <span>保存しました。今の絞り込みでは一覧に表示されません。</span>
+                                <button type="button">保存したカードを読む</button>
                             </div>
                             <datalist id="tips-group-list"></datalist>
                             <datalist id="tips-branch-list"></datalist>
@@ -785,6 +791,13 @@
                             <div class="tips-results-bar">
                                 <div id="tips-storage-summary" class="tips-storage-summary" role="status" aria-atomic="true"></div>
                                 <button type="button" id="tips-reset-filters" onclick="app.resetTipsFilters()" hidden><i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i> 絞り込み解除</button>
+                                <button type="button" id="tips-select-start" onclick="app.setTipsSelectionMode(true)" hidden><i class="fa-solid fa-list-check" aria-hidden="true"></i> 選んで移動</button>
+                            </div>
+                            <div id="tips-selection-bar" role="group" aria-label="選んだカードの移動" hidden>
+                                <label><input type="checkbox" id="tips-select-all" onchange="app.selectAllVisibleTips(this.checked)"> 表示分を全選択</label>
+                                <span id="tips-selection-count" role="status" aria-atomic="true"></span>
+                                <button type="button" id="tips-selection-cancel" onclick="app.setTipsSelectionMode(false)">キャンセル</button>
+                                <button type="button" id="tips-selection-move" data-selection="true" onclick="app.openTipsOwnerMove(this)" disabled>移動先を選ぶ</button>
                             </div>
                             <div id="tips-list" class="tips-list"></div>
                         </section>
@@ -1217,7 +1230,7 @@
     <script src="app-history.js?v=20261216-maintenance126"></script>
     <script src="app-analysis-dashboard.js?v=20261217-maintenance140"></script>
     <script src="app-ranking-guides.js?v=20261206-maintenance67"></script>
-    <script src="app-tips.js?v=20261217-maintenance148"></script>
+    <script src="app-tips.js?v=20261217-maintenance149"></script>
     <script src="app-skills.js?v=20261211-maintenance72"></script>
     <script src="app-outlook-assist.js?v=20261114-fix123"></script>
     <script src="app-worktime.js?v=20261206-maintenance66"></script>
