@@ -9,7 +9,7 @@ export function installPrecisionPreviewControls(){
    clearPreviewTimeouts();
    authorizePrecisionPreview();
   }else cancelAutomaticPrecisionPreviews();
-  for(const dialog of document.querySelectorAll('dialog[open]'))dialog.dispatchEvent(new Event('forma-preview-retry'));
+  for(const dialog of document.querySelectorAll('dialog[open]:not([data-skip-draft])'))dialog.dispatchEvent(new Event('forma-preview-retry'));
   document.dispatchEvent(new CustomEvent('forma-precision-preview-refresh',{detail:{explicit}}));
  }
  function sync(){
@@ -49,7 +49,7 @@ export function installPrecisionPreviewControls(){
  subscribePrecisionPreviewMode(sync);
  subscribeKernelActivity(event=>{
   if(!isPrecisionPreview(event.spec,event.automaticPreview))return;
-  const dialog=[...document.querySelectorAll('dialog[open]')].at(-1);
+  const dialog=[...document.querySelectorAll('dialog[open]:not([data-skip-draft])')].at(-1);
   if(!dialog||dialogs.has(dialog))return;
   dialogs.add(dialog);
   add(dialog.querySelector('form')||dialog);

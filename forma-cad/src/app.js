@@ -50,6 +50,9 @@ import {restoreProjectSession,projectSessionFields,portableProjectSessionFields,
 import {installWorkspaceHub} from './workspace-hub.js';
 import {installTopMenuLayout,closeTopMenu} from './top-menu-layout.js';
 import {installCommandGuides} from './command-guide.js';
+import {installManualKeyboard} from './manual-reader.js';
+import {installManualMenus} from './manual-menus.js';
+import {manualKey} from './manual-catalog.js';
 import {installPublicSculpt,readPublicSculptDraft,portableSculptDraft} from './sculpt-public.js';
 let publicSculpt=null;
 import {assertProjectBytes} from './project-limits.js';
@@ -493,6 +496,7 @@ async function prepareLegacyForUI(input){const request=++legacyUIRevision,origin
 async function rebuildForUI(input){await prepareLegacyForUI(input);return rebuild(input);}
 function backgroundUI(action){return Promise.resolve().then(action).catch(error=>{if(error.code!=='cancelled')notify(appErrorMessage(error));});}
 const $=id=>document.getElementById(id),clone=x=>structuredClone(x);
+installManualKeyboard();
 for(const prefix of ['', 'viewport-']){
  const label=document.createElement('label');
  label.title='スケッチ面と判定対象のボディが重なる範囲を除き、残った部分だけを押し出します。新規・結合で使用できます。';
@@ -6712,7 +6716,7 @@ favoriteCommandsController=installFavoriteCommands({bar:document.querySelector('
 if(typeof FORMA_CHAT_BUILD==='undefined'||!FORMA_CHAT_BUILD)publicSculpt=installPublicSculpt({
  anchor:document.querySelector('.command-toolbar'),notify,
  capture(){return {reference:features,dimensions:namedDimensions,revision:projectDocumentRevision,ready:stage==='model'&&!extrusionBusy&&!pendingExtrude&&!projectSaving&&!projectFileTarget.busy&&!document.querySelector('dialog[open]'),document:{features:clone(features),namedDimensions:clone(namedDimensions)},context:{bodies:availableTargets().filter(b=>meshes.has(b.id)).map(b=>({id:b.id,name:b.name})),selected:selectionBodyIds()}};},
- isCurrent(snapshot){return features===snapshot.reference&&namedDimensions===snapshot.dimensions&&snapshot.revision===projectDocumentRevision&&stage==='model'&&!extrusionBusy&&!pendingExtrude&&!document.querySelector('dialog[open]:not(#forma-sculpt)');},
+ isCurrent(snapshot){return features===snapshot.reference&&namedDimensions===snapshot.dimensions&&snapshot.revision===projectDocumentRevision&&stage==='model'&&!extrusionBusy&&!pendingExtrude&&!document.querySelector('dialog[open]:not(#forma-sculpt):not(#forma-manual)');},
  run:(features,spec)=>kernelClient.run(features,spec,{foreground:true}),cancel:()=>kernelClient.reset(),
  modified(){modified=true;renderProjectSaveStatus();},
  async commit(next,snapshot,isActive){const current=()=>this.isCurrent(snapshot)&&isActive();if(!current())throw Error('モデルが変更されたため確定を中止しました。');await prepareLegacyForUI(next);if(!current())throw Error('モデルが変更されたため確定を中止しました。');setProject(next,{dimensions:readNamedDimensions(snapshot.dimensions)});stage='model';selected=null;clearEdgeSelection();updateTargets();syncFields();renderTree();fit();notify('スカルプトを確定しました。「戻す」で取り消せます。');}
@@ -6798,4 +6802,18 @@ queueMicrotask(()=>installCommandGuides({
   ['hole-panel','extrude-distance','editor'].includes(id)?preview:null,
  getRim:()=>selectedEdge?.circle,
  getBody:id=>id?meshes.get(id):null,
+}));
+queueMicrotask(()=>installManualMenus({
+ editorKey(){
+  if(stage==='model')return 'start';
+  if(stage==='sketch'){
+   if(deletingSketch)return 'deleteLine';
+   const current=document.querySelector('.toolbar[aria-label="スケッチコマンド"] [aria-pressed="true"]');
+   if(current?.id==='select-sketch-edge'&&enteredSketchNumber!=null&&
+      !features.some(f=>f.kind==='sketch'&&f.groupNumber===enteredSketchNumber))return 'sketch';
+   return manualKey(current?.id)||'sketch';
+  }
+  return mode==='thin'?'thin':'extrude';
+ },
+ isSketchMirror:()=>mirrorSketchSources().length>0,
 }));

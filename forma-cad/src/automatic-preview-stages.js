@@ -12,9 +12,9 @@ export function installAutomaticPreviewStages({scene,meshes,host}){
  },true);
  subscribeKernelActivity(event=>{
   if(!event.automaticPreview)return;const spec=event.spec?.type==='preview'?event.spec.operation:event.spec;if(['meshExtrusionProbe','nativeExtrusionProbe','sketchRegionAnalysis','meshCombinePreview','exactExtrusionPreview'].includes(spec?.type))return;
-  const dialog=[...document.querySelectorAll('dialog[open]')].at(-1);if(!dialog||dialog.id==='tools-dialog')return;if(event.error?.code==='preview-manual'){specs.set(dialog,spec);show(dialog,spec);dialog.querySelector('.automatic-preview-phase').textContent='簡易表示中です。「精密確認」で加工後の形状を計算します。';return;}
+  const dialog=[...document.querySelectorAll('dialog[open]:not([data-skip-draft])')].at(-1);if(!dialog||dialog.id==='tools-dialog')return;if(event.error?.code==='preview-manual'){specs.set(dialog,spec);show(dialog,spec);dialog.querySelector('.automatic-preview-phase').textContent='簡易表示中です。「精密確認」で加工後の形状を計算します。';return;}
   if(event.state==='started'){active={client:event.client,id:event.id,dialog};specs.set(dialog,spec);show(dialog,spec);}
   else if(active?.client===event.client&&active.id===event.id&&['completed','cancelled','error'].includes(event.state)){draft.clear();const label=active.dialog.querySelector('.automatic-preview-phase');if(label)label.textContent=event.state==='completed'?'精密プレビュー':event.state==='cancelled'?'':'精密プレビューを中断しました';active=null;}
  });
- document.addEventListener('close',()=>{draft.clear();active=null;},true);
+ document.addEventListener('close',event=>{if(event.target.matches?.('[data-skip-draft]'))return;draft.clear();active=null;},true);
 }
