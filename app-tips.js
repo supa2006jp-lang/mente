@@ -434,6 +434,7 @@
             .slice()
             .sort((a, b) => this.compareTipsNotes(a, b, filters.sort));
 
+        this._tipsVisibleIds = new Set(filtered.map(note => note.id));
         if (!filtered.length) {
             list.innerHTML = `
                 <div class="tips-empty">
@@ -470,6 +471,7 @@
                 <header>
                     <h4><i class="fa-solid fa-layer-group"></i>${this.escapeHtml(group)}</h4>
                     <span>${items.length}件</span>
+                    ${this.getTipsGroupMoveButton(group)}
                 </header>
                 <div class="tips-card-grid">
                     ${items.map(card).join('')}
@@ -687,37 +689,69 @@
                 </button>`;
     };
 
+    proto.getTipsGroupMoveButton = function (group) {
+        const name = String(group || '').trim() || '未分類';
+        return `<button type="button" class="tips-group-move-btn" data-group="${this.escapeHtml(name)}"
+                    data-scope="${this.escapeHtml(ownerKey(this._tipsOwnerScope))}"
+                    aria-label="${this.escapeHtml(name)} グループを移動"
+                    onclick="event.stopPropagation(); app.openTipsOwnerMove(this)">
+                    <i class="fa-solid fa-people-arrows" aria-hidden="true"></i> グループを移動
+                </button>`;
+    };
+
     proto.openTipsOwnerMove = function (trigger) {
         const previousDialog = document.getElementById('tips-owner-move');
         if (!trigger?.isConnected || this._tipsSaveInProgress || this._tipsDeleteInProgress || previousDialog?.open) return;
         previousDialog?.remove();
         const data = store.data, departmentId = data.currentDepartmentId;
-        const { noteId, owner: previous } = trigger.dataset;
+        const scope = this._tipsOwnerScope;
+        const { noteId, owner: previous, group: groupName } = trigger.dataset;
+        const grouped = groupName != null;
+        const groupKey = this.normalizeTipsLabel(groupName);
         const sameDepartment = () => store.data === data && store.data.currentDepartmentId === departmentId
             && this._tipsOwnerDepartment === departmentId;
-        const lookup = () => {
-            if (!sameDepartment() || !noteId || (this._tipsOwnerScope != null && this._tipsOwnerScope !== previous)) return null;
-            const matches = this.ensureTipsState().filter(n => String(n.id) === noteId);
-            return matches.length === 1 && tipOwner(matches[0]) === previous ? matches[0] : null;
+        const matchesGroup = note => (this.normalizeTipsLabel(note.group) || '未分類') === groupKey;
+        // Use the full group, even when a search, branch or attachment filter hides part of it.
+        const readCards = () => {
+            if (!sameDepartment() || this._tipsOwnerScope !== scope) return [];
+            const notes = this.ensureTipsState();
+            if (grouped) {
+                if (!groupKey || trigger.dataset.scope !== ownerKey(scope)) return [];
+                return notes.filter(matchesGroup);
+            }
+            if (!noteId || (scope != null && scope !== previous)) return [];
+            return notes.filter(n => String(n.id) === noteId && tipOwner(n) === previous);
         };
-        const note = lookup();
-        if (!note) {
-            this.showToast('部署またはカードが変わりました。一覧を確認して選び直してください。', 'warning');
+        const cards = readCards().map(note => ({ note, id: String(note.id ?? ''), owner: tipOwner(note) }));
+        const unique = () => {
+            const ids = new Set(cards.map(card => card.id));
+            if (!ids.size || ids.has('') || ids.size !== cards.length) return false;
+            return this.ensureTipsState().filter(note => ids.has(String(note.id))).length === cards.length;
+        };
+        const candidates = cards.filter(c => scope == null || c.owner === scope);
+        const changed = '部署またはカードが変わりました。一覧から選び直してください。';
+        if (!candidates.length || !unique() || (!grouped && cards.length !== 1)) {
+            this.showToast(changed, 'warning');
             this.renderTips();
             return;
         }
-        const editing = this._editingTipsId === note.id;
-        const otherDraft = !editing && (this._editingTipsId || this.hasUnsavedTipsDraft());
+        const origins = new Map();
+        for (const card of candidates) origins.set(card.owner, (origins.get(card.owner) || 0) + 1);
+        const mixed = origins.size > 1;
         const dialog = document.createElement('dialog');
         dialog.id = 'tips-owner-move';
         dialog.setAttribute('aria-labelledby', 'tips-owner-move-title');
         dialog.innerHTML = `
-            <form>
-                <h2 id="tips-owner-move-title"><i class="fa-solid fa-user" aria-hidden="true"></i> カードを移動</h2>
+            <form class="${grouped ? 'tips-move-group' : 'tips-move-single'}">
+                <h2 id="tips-owner-move-title"><i class="fa-solid fa-${grouped ? 'layer-group' : 'user'}" aria-hidden="true"></i> ${grouped ? 'グループを移動' : 'カードを移動'}</h2>
                 <div class="tips-move-content">
                     <div class="tips-move-card"><b></b><p></p><small></small></div>
+                    ${mixed ? `<label for="tips-move-from">移動元</label>
+                        <select id="tips-move-from" required autofocus></select>` : ''}
                     <label for="tips-move-to">移動先</label>
-                    <select id="tips-move-to" required autofocus></select>
+                    <select id="tips-move-to" required ${mixed ? '' : 'autofocus'}></select>
+                    ${grouped ? `<p class="tips-move-summary" role="status"></p>
+                        <details class="tips-move-list" hidden><summary></summary><ul></ul></details>` : ''}
                     <label class="tips-move-follow"><input type="checkbox" checked> 移動後に移動先のカードを表示</label>
                     <p class="tips-move-draft" hidden></p>
                     <p>本文・添付・グループはそのままです。個人のカードも「全員」から確認できます。</p>
@@ -729,73 +763,126 @@
                 </footer>
             </form>`;
         const q = selector => dialog.querySelector(selector);
-        const select = q('select'), follow = q('input');
+        const from = q('#tips-move-from'), select = q('#tips-move-to'), follow = q('input');
         const cancel = q('[type="button"]'), submit = q('[type="submit"]');
-        const error = q('.tips-move-error');
+        const error = q('.tips-move-error'), hint = q('.tips-move-draft');
         const warn = message => { error.textContent = message; error.hidden = !message; };
-        q('.tips-move-card b').textContent = '移動元　' + (previous || '共通');
-        q('.tips-move-card p').textContent = String(note.body || '').trim().slice(0, 160) || '本文なし';
-        const path = [note.group || '未分類', note.branch].filter(Boolean).join(' / ');
-        q('.tips-move-card small').textContent = path + (note.attachments?.length ? '　添付 ' + note.attachments.length + '件' : '');
-        if (otherDraft || (editing && this.hasUnsavedTipsDraft())) {
-            const hint = q('.tips-move-draft');
-            hint.hidden = false;
+        if (mixed) {
+            from.add(new Option('移動元を選択', ''));
+            const add = owner => from.add(new Option((owner || '共通') + '（' + origins.get(owner) + '件）', ownerKey(owner)));
+            if (origins.has('')) add('');
+            for (const owner of origins.keys()) if (owner) add(owner);
+            from.add(new Option('全員分（計' + candidates.length + '件）', 'all'));
+        }
+        const sourceKey = () => mixed ? from.value : ownerKey(candidates[0].owner);
+        const inSource = card => sourceKey() === 'all' || ownerKey(card.owner) === sourceKey();
+        const nameOf = key => key.slice('owner:'.length);
+        const selectedCards = () => candidates.filter(c => inSource(c) && ownerKey(c.owner) !== select.value);
+        const editingIn = moving => moving.some(c => c.note.id === this._editingTipsId);
+        const targets = () => ['', ...new Set(tipMembers().filter(Boolean))].filter(name => ownerKey(name) !== sourceKey());
+        if (grouped) {
+            q('.tips-move-card b').textContent = 'グループ名';
+            q('.tips-move-card p').textContent = groupName;
+            q('.tips-move-card small').textContent = mixed ? '複数の保存先に同じグループがあります。'
+                : '移動元　' + (candidates[0].owner || '共通') + '（' + candidates.length + '件）';
+        } else {
+            const note = cards[0].note;
+            q('.tips-move-card b').textContent = '移動元　' + (previous || '共通');
+            q('.tips-move-card p').textContent = String(note.body || '').trim().slice(0, 160) || '本文なし';
+            const path = [note.group || '未分類', note.branch].filter(Boolean).join(' / ');
+            q('.tips-move-card small').textContent = path + (note.attachments?.length ? '　添付 ' + note.attachments.length + '件' : '');
+        }
+        const review = () => {
+            const moving = selectedCards();
+            const editing = editingIn(moving);
+            const draft = this.hasUnsavedTipsDraft();
+            const otherDraft = !editing && (this._editingTipsId || draft);
+            follow.parentElement.hidden = !!otherDraft;
+            if (otherDraft && sourceKey()) follow.checked = false;
+            hint.hidden = !(otherDraft || (editing && draft));
             hint.textContent = otherDraft ? '別の入力があるため、今の一覧と入力内容を残します。'
                 : '編集中の変更は入力欄に残ります。変更も保存するには移動後に「更新」を押してください。';
-            if (otherDraft) {
-                follow.checked = false;
-                follow.parentElement.hidden = true;
+            submit.disabled = !select.value || !moving.length;
+            if (!grouped) return;
+            const hidden = moving.filter(card => !this._tipsVisibleIds.has(card.note.id)).length;
+            const atDestination = cards.filter(card => ownerKey(card.owner) === select.value).length;
+            const messages = [];
+            if (!sourceKey()) messages.push('別の人のカードも含める場合は「全員分」を選びます。');
+            else {
+                messages.push('分岐に関係なく、グループ内のカードを移動します。');
+                if (hidden) messages.push('現在の絞り込みで非表示の' + hidden + '件も含みます。');
+                if (atDestination) messages.push('移動先の同名グループ' + atDestination + '件と合わせて' + (atDestination + moving.length) + '件になります。');
             }
-        }
-        const targets = () => [...new Set(tipMembers())].filter(name => name && name !== previous);
+            q('.tips-move-summary').textContent = messages.join('');
+            const detail = q('.tips-move-list');
+            detail.hidden = !moving.length;
+            q('summary').textContent = '対象のカードを確認（' + moving.length + '件）';
+            q('ul').replaceChildren(...moving.map(({ note, owner }) => {
+                const item = document.createElement('li');
+                const body = String(note.body || '').trim();
+                item.textContent = [owner || '共通', note.branch, body ? body.slice(0, 70) + (body.length > 70 ? '…' : '') : '本文なし'].filter(Boolean).join(' ／ ');
+                return item;
+            }));
+            submit.textContent = moving.length ? moving.length + '件を移動' : '移動する';
+        };
         const populate = () => {
             select.replaceChildren(new Option('移動先を選択', ''));
-            if (previous) select.add(new Option('共通', ownerKey('')));
-            for (const name of targets()) select.add(new Option(name, ownerKey(name)));
-            submit.disabled = true;
+            if (sourceKey()) for (const name of targets()) select.add(new Option(name || '共通', ownerKey(name)));
             select.disabled = select.options.length === 1;
-            if (select.disabled) warn('「設定」の「連絡帳 人名管理」で基幹社員を登録してください。');
+            if (select.disabled && sourceKey()) warn('「設定」の「連絡帳 人名管理」で基幹社員を登録してください。');
+            review();
         };
         populate();
-        select.onchange = () => { warn(''); submit.disabled = !select.value; };
+        if (from) from.onchange = () => { warn(''); populate(); };
+        select.onchange = () => { warn(''); review(); };
         let busy = false;
         dialog.oncancel = event => { if (busy) event.preventDefault(); };
         dialog.onclose = () => dialog.remove();
         cancel.onclick = () => dialog.close();
         q('form').onsubmit = async event => {
             event.preventDefault();
-            if (busy || this._tipsSaveInProgress || this._tipsDeleteInProgress || !select.value) return;
-            const destination = select.value.slice('owner:'.length);
-            const validTarget = () => destination !== previous && (!destination || targets().includes(destination));
-            const changed = '部署またはカードが変わりました。一覧から選び直してください。';
+            if (busy || this._tipsSaveInProgress || this._tipsDeleteInProgress || !select.value || select.disabled) return;
+            const source = sourceKey(), destination = nameOf(select.value);
+            const moving = selectedCards();
+            if (!source || !moving.length) return;
+            const editing = editingIn(moving);
             const roster = '基幹社員の登録が変わりました。移動先を選び直してください。';
             const check = () => {
-                if (!dialog.open || lookup() !== note) return changed;
-                if (!validTarget()) return roster;
+                if (!dialog.open || sourceKey() !== source || select.value !== ownerKey(destination)) return changed;
+                const current = new Set(readCards());
+                if (current.size !== cards.length || !unique() || cards.some(c => !current.has(c.note)
+                    || String(c.note.id) !== c.id || tipOwner(c.note) !== c.owner)) return changed;
+                if (!targets().includes(destination)) return roster;
                 return '';
             };
             const problem = check();
             if (problem) {
                 warn(problem);
                 if (problem === roster) populate();
-                else submit.disabled = select.disabled = true;
+                else {
+                    submit.disabled = select.disabled = true;
+                    if (from) from.disabled = true;
+                }
                 return;
             }
             busy = this._tipsSaveInProgress = true;
             submit.disabled = cancel.disabled = select.disabled = follow.disabled = true;
+            if (from) from.disabled = true;
             submit.textContent = '移動中…';
             try {
                 await store.runAtomicSaveBatch(() => {
                     const problem = check();
                     if (problem) throw new Error(problem);
-                    if (destination) note.owner = destination;
-                    else delete note.owner;
+                    for (const { note } of moving) {
+                        if (destination) note.owner = destination;
+                        else delete note.owner;
+                    }
                 });
             } catch (err) {
-                // Failed atomic writes restore the department from a snapshot, invalidating the old reference.
+                // Failed writes restore the department and invalidate the original card references.
                 dialog.close();
                 this.renderTips();
-                this.showToast([changed, roster].includes(err?.message) ? err.message : 'カードを移動できませんでした。保存先を確認して、もう一度お試しください。', 'error');
+                this.showToast([changed, roster].includes(err?.message) ? err.message : '移動できませんでした。保存先を確認して、もう一度お試しください。', 'error');
                 return;
             } finally {
                 busy = this._tipsSaveInProgress = false;
@@ -807,12 +894,18 @@
             if (editing || follow.checked) this._tipsDraftOwner = destination;
             if (follow.checked) this._tipsOwnerScope = destination;
             this.renderTips();
-            this.showToast('カードを「' + (destination || '共通') + '」へ移動しました。', 'success');
-            const moved = Array.from(document.querySelectorAll('#tips-list .tips-owner-move-btn'))
-                .find(button => button.dataset.noteId === noteId);
+            this.showToast((grouped ? '「' + groupName + '」の' + moving.length + '件' : 'カード') + 'を「' + (destination || '共通') + '」へ移動しました。', 'success');
+            const moved = grouped
+                ? Array.from(document.querySelectorAll('#tips-list .tips-group-move-btn'))
+                    .find(button => this.normalizeTipsLabel(button.dataset.group) === groupKey)
+                : Array.from(document.querySelectorAll('#tips-list .tips-owner-move-btn'))
+                    .find(button => button.dataset.noteId === noteId);
             const filter = document.getElementById('tips-board-owner-filter');
             (moved || (filter?.offsetWidth ? filter : document.getElementById('tips-owner-filter')))?.focus({ preventScroll: true });
-            if (follow.checked) moved?.closest('.tips-note-card')?.scrollIntoView({ block: 'nearest' });
+            if (follow.checked && moved) {
+                const item = grouped ? moved : moved.closest('.tips-note-card, .tips-map-note');
+                item?.scrollIntoView({ block: 'nearest' });
+            }
         };
         document.body.append(dialog);
         dialog.showModal();
@@ -1514,6 +1607,7 @@
         }).join('');
         return `
             <section class="tips-circle-group" id="tips-map-group-${this.escapeHtml(group.key)}" data-tips-circle-group-key="${this.escapeHtml(group.key)}" ondragover="app.dragOverTipsCircleGroup(event, '${this.escapeJs(group.key)}')" ondragleave="app.leaveTipsCircleGroupDrag(event)" ondrop="app.dropTipsCircleGroup(event, '${this.escapeJs(group.key)}')" style="${this.getTipsCardStyle(group.notes?.[0] || {})}">
+                ${this.getTipsGroupMoveButton(group.label)}
                 <div class="tips-circle-ring">
                     <div class="tips-circle-center">
                         <button type="button" class="tips-circle-drag-handle" draggable="true" ondragstart="app.startTipsCircleGroupDrag(event, '${this.escapeJs(group.key)}')" ondragend="app.endTipsCircleGroupDrag()" onclick="event.preventDefault()" title="ドラッグしてサークルを並べ替え" aria-label="${this.escapeHtml(group.label || '未分類')}を並べ替え"><i class="fa-solid fa-grip"></i></button>
@@ -1553,6 +1647,7 @@
                             <button type="button" onclick="event.stopPropagation(); app.renameTipsMapLabel('group', '${this.escapeJs(group.key)}', '${this.escapeJs(group.label)}')" title="グループ名を変更"><i class="fa-solid fa-pen"></i></button>
                             <button type="button" onclick="event.stopPropagation(); app.toggleTipsMapGroup('${this.escapeJs(group.key)}')" title="${groupCollapsed ? '開く' : '折りたたむ'}"><i class="fa-solid ${groupCollapsed ? 'fa-chevron-down' : 'fa-chevron-up'}"></i></button>
                         </div>
+                        ${this.getTipsGroupMoveButton(group.label)}
                     </div>
                     <div class="tips-map-branches">
                         ${branches.map(branch => {
