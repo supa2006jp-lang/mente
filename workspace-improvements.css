@@ -2449,3 +2449,192 @@
 .photo-plain-view .photo-assist-panel { opacity: 0; pointer-events: none; }
 .photo-assist-panel [data-peek] { user-select: none; touch-action: none; }
 
+
+/* Photo comparison, registration and annotations */
+.image-edit-categorized .image-edit-common-tools .photo-annotation-trigger {
+    color: #ccfbf1; border-color: #2dd4bf; background: #134e4a; width: auto; flex: none;
+}
+.image-edit-categorized .image-edit-common-tools .photo-annotation-trigger:hover { background: #115e59; }
+.shift-photo-compare-image-wrap:has(> .photo-aligned-base) > img { opacity: 0; }
+.photo-annotation-trigger small { display: none; }
+.photo-aligned-base { position: absolute; pointer-events: none; margin: 0; max-width: none; max-height: none; }
+:is(#shift-photo-compare-overlay,.shift-photo-compare-grid) .shift-photo-compare-mark:has(> .photo-custom-ink) {
+    background: none !important; border-color: transparent !important; box-shadow: none !important;
+    filter: none !important; overflow: visible !important;
+}
+:is(#shift-photo-compare-overlay,.shift-photo-compare-grid) .shift-photo-compare-mark:has(> .photo-custom-ink)::before,
+:is(#shift-photo-compare-overlay,.shift-photo-compare-grid) .shift-photo-compare-mark:has(> .photo-custom-ink)::after,
+:is(#shift-photo-compare-overlay,.shift-photo-compare-grid) .shift-photo-compare-mark:has(> .photo-custom-ink) > :is(svg,.shift-photo-fill-svg,.shift-photo-arrow-outline-layer,
+    .shift-photo-arrow-line,.shift-photo-arrow-head,.shift-photo-rect-dots,.shift-photo-rect-dashes) { opacity: 0 !important; }
+.shift-photo-compare-mark > .photo-custom-ink {
+    display: block; position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+    margin: 0; max-width: none; max-height: none; pointer-events: none; z-index: 1; border: none;
+}
+.shift-photo-compare-mark:is(.freehand,.polyline,.dimension,.xmark)[data-line-alpha]:not([data-highlighter]) { opacity: var(--photo-line-alpha,1); }
+.shift-photo-compare-mark.arrow > button.photo-bend {
+    display: grid; place-items: center; position: absolute; left: 50%; z-index: 29;
+    box-sizing: border-box; padding: 0; margin: 0; width: 23px; min-width: 23px; height: 23px; min-height: 23px;
+    border: 2px solid white; border-radius: 50%; background: #0891b2; color: white; font-size: 12px; line-height: 1;
+    box-shadow: 0 0 0 1px #164e63, 0 2px 5px #0f172a66; touch-action: none; cursor: grab; pointer-events: auto;
+}
+.shift-photo-compare-mark.arrow > .photo-bend i { pointer-events: none; }
+.shift-photo-compare-mark.arrow > .photo-bend:active { cursor: grabbing; }
+.shift-photo-compare-mark.arrow:not(.selected) .photo-bend, .photo-appearance-ghost .photo-bend { display: none !important; }
+.photo-shape-panel .photo-lens-more:has([data-op="ink"]) { grid-template-columns: 1fr 1fr 1fr; gap: 4px; }
+.photo-shape-panel .photo-lens-more:has([data-op="ink"]) button { padding-inline: 4px; font-size: 12px; min-width: 0; }
+.photo-shape-panel .photo-lens-more [data-op="ink"] { background: #134e4a; border-color: #2dd4bf; color: #ccfbf1; }
+.photo-annotations {
+    --pa-dark: #101b2e; --pa-panel: #1c2a3f; --pa-border: #405571; --pa-text: #eaf2fc;
+    --pa-highlight: #5eead4; --pa-muted: #bdcbdf;
+    position: fixed; inset: 0; margin: auto; box-sizing: border-box; padding: 0; border: 1px solid var(--pa-border);
+    border-radius: 16px; color: var(--pa-text); color-scheme: dark; background: var(--pa-dark);
+    width: min(820px, calc(100vw - 30px)); max-width: none; max-height: calc(100dvh - 30px);
+    font: 500 14px/1.55 system-ui,"Yu Gothic",sans-serif; text-align: left; overflow: hidden;
+    box-shadow: 0 18px 80px #03091c99;
+}
+.photo-annotations:not([open]), .photo-annotations [hidden] { display: none !important; }
+.photo-annotations[open] { display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto; }
+.photo-annotations::backdrop { background: #020617b8; }
+.photo-annotations * { box-sizing: border-box; }
+.photo-annotations :is(header,footer,.pa-row,.pa-actions,.pa-field,.pa-check,.pa-item,.pa-note,.pa-selection) {
+    display: flex; align-items: center; gap: 9px; min-width: 0;
+}
+.photo-annotations :is(header,footer) { padding: 13px 18px; color: var(--pa-text); background: var(--pa-dark); }
+.photo-annotations header strong { font-size: 18px; letter-spacing: .04em; }
+.photo-annotations header span, .photo-annotations small, .photo-annotations .pa-hint { color: var(--pa-muted); font-size: 13px; }
+.photo-annotations .pa-hint { margin: 0; padding: 0; line-height: 1.65; }
+.photo-annotations :is(.pa-instruction,output) { color: var(--pa-highlight); font-weight: 700; }
+.photo-annotations :is(button,select,input:not([type="checkbox"],[type="range"]),textarea) {
+    font: inherit; color: var(--pa-text); border-radius: 8px; border: 1px solid var(--pa-border); box-shadow: none;
+    background: var(--pa-panel); min-height: 38px; min-width: 0; max-width: 100%; width: auto;
+    padding: 6px 11px; margin: 0; line-height: 1.45;
+}
+.photo-annotations :is(input[type="range"],input[type="checkbox"]) { accent-color: #2dd4bf; cursor: pointer; margin: 0; }
+.photo-annotations input[type="range"] { height: 30px; min-width: 0; padding: 0; }
+.photo-annotations input[type="checkbox"] { width: 18px; height: 18px; flex: none; }
+.photo-annotations input[type="color"] { width: 44px; height: 38px; padding: 3px; cursor: pointer; }
+.photo-annotations input[type="text"], .photo-annotations input:not([type]) { background: #0b1425; }
+.photo-annotations input::placeholder { color: #94a8c1; }
+.photo-annotations :is(button,select) { cursor: pointer; font-weight: 650; white-space: nowrap; }
+.photo-annotations :is(button,input,select):disabled { cursor: default; opacity: .52; }
+.photo-annotations button:hover:not(:disabled) { background: #2f425b; border-color: #7391af; }
+.photo-annotations button[aria-pressed="true"], .photo-annotations button[aria-pressed="true"]:hover {
+    color: #ccfbf1; border-color: #2dd4bf; background: #134e4a;
+}
+.photo-annotations button.pa-primary { color: #042f2e; border-color: #5eead4; background: #5eead4; }
+.photo-annotations button.pa-primary:hover:not(:disabled) { color: #042f2e; background: #99f6e4; }
+.photo-annotations :focus-visible { outline: 2px solid #93c5fd; outline-offset: 2px; }
+.photo-annotations button.pa-close { font-size: 23px; line-height: 1; margin-left: auto; min-height: 34px; width: 34px; padding: 0; }
+.photo-annotations .pa-tabs { display: grid; grid-template-columns: repeat(6,minmax(0,1fr)); gap: 6px; padding: 0 18px 14px; }
+.photo-annotations .pa-tabs button { padding: 6px 3px; }
+.photo-annotations .pa-body {
+    display: flex; flex-direction: column; align-items: stretch; gap: 15px;
+    padding: 18px; min-height: 0; min-width: 0; overflow-y: auto; overscroll-behavior: contain;
+    background: #142237; border-block: 1px solid #354660;
+}
+.photo-annotations .pa-body > * { flex-shrink: 0; }
+.photo-annotations :is(.pa-row,.pa-selection,footer,.pa-actions) { flex-wrap: wrap; }
+.photo-annotations .pa-field { font-weight: 650; flex-wrap: wrap; }
+.photo-annotations .pa-check { cursor: pointer; }
+.photo-annotations :is(.pa-field,.pa-check) { font-size: 13px; margin: 0; color: var(--pa-text); gap: 7px; }
+.photo-annotations footer { justify-content: space-between; }
+.photo-annotations footer > span { color: var(--pa-muted); font-size: 13px; overflow-wrap: anywhere; }
+.photo-annotations .pa-actions { margin-left: auto; justify-content: flex-end; }
+.pa-compare, .pa-look { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; min-width: 0; }
+.pa-compare > div {
+    display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 6px;
+    min-width: 0; border: 2px solid transparent; background: #070e1b; border-radius: 10px; gap: 6px;
+}
+.pa-compare > .pa-active { border-color: #2dd4bf; }
+.pa-compare strong { font-weight: 600; font-size: 13px; }
+.pa-compare canvas, .photo-annotations .pa-pad canvas { display: block; width: auto; max-width: 100%; height: auto; touch-action: none; }
+.pa-compare canvas { max-height: min(41dvh, 440px); cursor: crosshair; }
+.photo-annotations .pa-pad {
+    display: grid; place-items: center; padding: 10px; background: #070e1b; min-width: 0; border-radius: 10px;
+}
+.photo-annotations .pa-pad canvas { width: min(100%, 46dvh * var(--pad-ratio)); max-height: 46dvh; box-shadow: 0 0 0 2px #5eead4; cursor: crosshair; }
+.photo-annotations .pa-pad canvas.round { border-radius: 50%; }
+.photo-annotations .pa-selection span {
+    border-radius: 6px; background: #22344d; border-left: 5px solid var(--sample); padding: 8px 10px; overflow-wrap: anywhere;
+}
+.photo-annotations .pa-library, .photo-annotations .pa-notes { display: grid; gap: 9px; }
+.photo-annotations .pa-item { border: 1px solid #354660; border-radius: 10px; padding: 12px; background: #101b2e; }
+.photo-annotations .pa-item > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.photo-annotations small { display: block; }
+.photo-annotations .pa-note > input { flex: 1; }
+.photo-annotations .pa-note > button { min-width: 38px; height: 38px; padding: 0 6px; border-radius: 50%; background: var(--sample); color: #fff; text-shadow: 0 1px 3px black; }
+.photo-annotations .pa-map { margin: auto; position: relative; height: 100px; max-width: 95%; background: #0b1425; border: 1px solid #526985; border-radius: 6px; }
+.photo-annotations .pa-map span { position: absolute; transform: translate(-50%, -50%); font-size: 12px; border-radius: 50%; padding: 4px 7px; }
+.photo-annotations .pa-look { align-items: center; }
+.photo-annotations .pa-look canvas {
+    width: 100%; min-width: 0; border-radius: 10px; background: repeating-conic-gradient(#bccada 0 25%, #e9f0f6 0 50%) 0 / 34px 34px;
+}
+.photo-annotations .pa-slider { display: grid; grid-template-columns: 1fr auto; align-items: center; color: var(--pa-text); margin: 0 0 14px; font-size: 14px; }
+.photo-annotations .pa-slider input { width: 100%; grid-column: 1/-1; }
+@media (max-width: 1430px) {
+    .image-edit-categorized .image-edit-common-tools .photo-annotation-trigger { padding-inline: 6px; font-size: 12px; }
+}
+@media (max-width: 895px), (min-width: 1101px) and (max-width: 1320px), (max-width: 1100px) and (max-height: 540px) {
+    .image-edit-categorized .image-edit-common-tools .photo-annotation-trigger span { display: none; }
+    .image-edit-categorized .image-edit-common-tools .photo-annotation-trigger { width: 35px; flex-direction: column; gap: 1px; }
+    .image-edit-categorized .image-edit-common-tools .photo-annotation-trigger small { display: block; color: inherit; font-size: 10px; line-height: 1.05; }
+}
+@media (max-width: 680px) {
+    .photo-annotations { width: calc(100vw - 14px); max-height: calc(100dvh - 14px); font-size: 13px; }
+    .photo-annotations :is(header,footer,.pa-body) { padding: 10px; gap: 9px; }
+    .photo-annotations .pa-tabs { padding: 0 10px 10px; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 5px; }
+    .photo-annotations .pa-tabs button { font-size: 12px; min-height: 34px; }
+    .photo-annotations .pa-look { grid-template-columns: 1fr; }
+    .photo-annotations .pa-look canvas { width: min(100%, 235px); margin: auto; }
+    .pa-compare { gap: 4px; }
+    .pa-compare > div { padding: 3px; }
+    .photo-annotations .pa-row { gap: 6px; }
+    .photo-annotations :is(button,select) { padding-inline: 7px; }
+    .photo-annotations header strong { font-size: 16px; }
+}
+@media (max-width: 430px) {
+    .image-edit-categorized .image-edit-common-tools .photo-annotation-trigger { width: 29px; padding: 0; }
+    .photo-annotations .pa-field { gap: 4px; }
+    .photo-annotations .pa-tabs button, .photo-annotations button { font-size: 12px; }
+}
+@media (max-width: 380px) {
+    .image-edit-categorized .image-edit-common-tools .photo-annotation-trigger { width: 26px; }
+}
+@media (max-width: 400px), (min-width: 540px) and (max-width: 1100px) and (max-height: 540px) {
+    .image-edit-categorized .shift-photo-compare-header:has(.photo-annotation-trigger) {
+        grid-template-columns: minmax(0,1fr) minmax(0,1.5fr) 50px 32px; column-gap: 2px;
+    }
+    .image-edit-categorized .shift-photo-compare-header:has(.photo-annotation-trigger) .shift-photo-compare-save {
+        min-width: 0; padding-inline: 2px; font-size: 12px;
+    }
+    .image-edit-categorized .shift-photo-compare-header:has(.photo-annotation-trigger) .shift-photo-compare-save i { display:none; }
+}
+/* The drawing tools share a 308–354px side panel in landscape. */
+@media (min-width: 540px) and (max-width: 1100px) and (max-height: 540px) {
+    .image-edit-categorized[data-editor-category="draw"] .image-edit-common-tools { gap: 2px; }
+    .image-edit-categorized[data-editor-category="draw"] .image-edit-common-tools .shift-photo-compare-mode-chip { display: none; }
+    .image-edit-categorized[data-editor-category="draw"] .image-edit-common-tools button {
+        width: clamp(28px, calc(6.5vw - 13px), 34px); padding-inline: 0; flex: none;
+    }
+}
+@media (max-width: 330px) {
+    .image-edit-categorized .shift-photo-compare-header:has(.photo-annotation-trigger) {
+        grid-template-columns: minmax(0,1fr) minmax(0,1.5fr) 40px 32px;
+    }
+}
+@media (max-height: 530px) {
+    .photo-annotations :is(header,footer,.pa-body) { padding: 6px 10px; }
+    .photo-annotations .pa-tabs { padding-bottom: 6px; grid-template-columns: repeat(6,minmax(0,1fr)); }
+    .photo-annotations .pa-tabs button { min-height: 30px; padding: 3px; font-size: 11px; }
+    .photo-annotations .pa-body { gap: 8px; }
+}
+.photo-appearance button.pa-appearance-link {
+    flex: none; height: 28px; min-height: 0; padding: 0 7px; font-size: 11px; color: #ccfbf1; background: #134e4a; border-color: #2dd4bf;
+}
+.photo-appearance:has(.pa-appearance-link) .photo-appearance-scope { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.photo-annotations .pa-map { height: auto; width: min(320px,90%); align-self: center; max-height: 270px; }
+.photo-annotations .pa-map canvas { width: 100%; height: 100%; position: absolute; inset: 0; border-radius: 6px; }
+.photo-annotations .pa-map span { outline: 2px solid white; box-shadow: 0 0 0 5px #0f766e; font-weight: 800; color: white; }
+/* Keep a scaled legend and its text together. Independent caption boxes retain their usual font size. */
+.shift-photo-compare-mark.boxedText[data-number-legend="1"] > .shift-photo-boxed-text-content { transform: none !important; }
+.shift-photo-compare-mark.boxedText[data-number-legend="1"] .shift-photo-boxed-text-editor { pointer-events: none; }

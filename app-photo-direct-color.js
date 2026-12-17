@@ -188,7 +188,21 @@
         return null;
     }
 
+    function bendDistance(mark, x, y) {
+        const ends = P.getShiftPhotoCompareArrowEndpointPixels(mark, mark.closest(surface));
+        return ends ? P.photoCurveDistance(ends, Number(mark.dataset.curve), x, y, mark.dataset) : Infinity;
+    }
     function arrowHit(mark, x, y) {
+        const d = mark.dataset;
+        if (d.curve) {
+            const distance = bendDistance(mark, x, y);
+            const width = Math.max(1, Number(d.size) * .04 * Number(d.stroke));
+            const inner = d.innerOutline === '1' ? Number(d.innerOutlineWidth) : 0;
+            if (distance <= width) return line();
+            if (inner && distance <= width + inner) return outline(true);
+            if (d.outline === '1' && distance <= width + inner + Number(d.outerOutlineWidth)) return outline(false);
+            return null;
+        }
         const parts = mark.querySelectorAll('.shift-photo-arrow-line, .shift-photo-arrow-head, .shift-photo-arrow-tip, ' +
             '.shift-photo-dimension-line, .shift-photo-dimension-value, .shift-photo-dimension-extension, .shift-photo-dimension-head');
         for (const part of Array.from(parts).reverse()) {
@@ -344,6 +358,7 @@
         const p = localPoint(mark, x, y);
         const edge = (mark.dataset.outline === '1' ? Number(mark.dataset.outerOutlineWidth) || 0 : 0)
             + (mark.dataset.innerOutline === '1' ? Number(mark.dataset.innerOutlineWidth) || 0 : 0);
+        if (mark.dataset.curve) return bendDistance(mark, x, y) <= edge + 10 + Number(mark.dataset.size) * .04 * Number(mark.dataset.stroke);
         const pad = edge + 10 / Math.max(0.05, Math.min(Number(mark.dataset.stretch) || 1, Number(mark.dataset.stretchY) || 1));
         if (mode === 'circle') return Math.hypot(p.x, p.y) <= p.w + pad;
         return Math.abs(p.x) <= p.w + pad && Math.abs(p.y) <= p.h + pad;
@@ -465,7 +480,7 @@
                 if (d.animationGhost === '1' || d.drawingPreview || mark.hidden) continue;
                 const padding = (Number(d.outerOutlineWidth) + Number(d.innerOutlineWidth) || 0) *
                     Math.max(1, Number(d.stretch) || 1, Number(d.stretchY) || 1);
-                if (!inBox(mark.getBoundingClientRect(), x, y, padding + 10) &&
+                if (!d.curve && !inBox(mark.getBoundingClientRect(), x, y, padding + 10) &&
                     !(d.mode === 'callout' && d.tailEnabled === '1')) continue;
                 const style = getComputedStyle(mark);
                 if (style.display === 'none' || style.visibility !== 'visible' || style.opacity === '0') continue;

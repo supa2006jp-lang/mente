@@ -1,5 +1,5 @@
 // The app shell is safe to cache. User records stay in IndexedDB/localStorage.
-const APP_BUILD = '20261217-maintenance144';
+const APP_BUILD = '20261217-maintenance145';
 const CACHE_NAME = 'maintenance-next-static-' + APP_BUILD;
 const CACHE_PREFIX = 'maintenance-next-static-';
 const SHELL_FILES = [
@@ -10,7 +10,7 @@ const SHELL_FILES = [
     './app-five-s-management.js?v=20261206-maintenance64',
     './app-unified-search.js?v=20261213-maintenance96',
     './app-photo-export.js?v=20261115-workspace6',
-    './workspace-improvements.css?v=20261217-maintenance143',
+    './workspace-improvements.css?v=20261217-maintenance145',
     './',
     './index.html',
     './assets/vendor/fontsource/inter/5.2.6/index.css',
@@ -63,15 +63,17 @@ const SHELL_FILES = [
     './assets/vendor/ffmpeg/0.11.6/046d0074eee1d99a674a.js',
     './app-dom-actions.js',
     './app-edit-safety.js?v=20261213-maintenance89',
-    './app-photo-selection.js?v=20261217-maintenance143',
+    './app-photo-selection.js?v=20261217-maintenance145',
     './app-photo-appearance.js?v=20261217-maintenance136',
-    './app-photo-direct-color.js?v=20261216-maintenance134',
+    './app-photo-direct-color.js?v=20261217-maintenance145',
     './app-image-edit-workspace.js?v=20261217-maintenance138',
-    './app-photo-drawing-tools.js?v=20261217-maintenance143',
+    './app-photo-drawing-tools.js?v=20261217-maintenance145',
     './app-photo-drawing-plus.js?v=20261217-maintenance143',
-    './app-boot.js?v=20261217-maintenance143',
-    './app-shift-notebook-core.js?v=20261217-maintenance143',
-    './app-photo-manager.js?v=20261217-maintenance136',
+    './app-photo-annotations.js?v=20261217-maintenance145',
+    './app-photo-annotation-editor.js?v=20261217-maintenance145',
+    './app-boot.js?v=20261217-maintenance145',
+    './app-shift-notebook-core.js?v=20261217-maintenance145',
+    './app-photo-manager.js?v=20261217-maintenance145',
     './app-shift-photo-camera.js?v=20260906-avatar-stage72',
     './app-shift-photo-reveal.js?v=20260906-avatar-stage72',
     './app-shift-avatar-conversation.js?v=20260906-avatar-stage72'

@@ -3582,13 +3582,13 @@
         try {
             const parsedMarks = JSON.parse(value || '[]');
             if (!Array.isArray(parsedMarks)) return [];
-            const marks = this.expandShiftPhotoCompareMarkImageRefs(parsedMarks);
+            const marks = this.expandShiftPhotoCompareMarkImageRefs(parsedMarks).filter(m => m?.mode !== 'registration');
             // Undoing a colour or width edit must preserve unset motion endpoints.
             const endValue = (value, min, max) => {
                 const n = this.getShiftPhotoCompareAnimationNumber(value);
                 return n === '' ? '' : Math.max(min, Math.min(max, n));
             };
-            return marks.map(mark => ({
+            return this.withPhotoRegistration(marks.map(mark => ({
                 ...this.photoDrawingFields?.(mark),
                 mode: ['circle', 'triangle', 'arrow', 'dimension', 'rect', 'table', 'text', 'boxedText', 'callout', 'number', 'xmark', 'freehand', 'polyline', 'mosaic', 'image', 'video'].includes(mark.mode) ? mark.mode : 'circle',
                 x: Number.isFinite(Number(mark.x)) ? Number(mark.x) : 0,
@@ -3742,7 +3742,7 @@
                 currentPage: Math.max(0, Math.min(98, Math.round(Number(mark.currentPage) || 0))),
                 points: this.getShiftPhotoComparePathPoints(mark.points),
                 freehandSourcePoints: this.getShiftPhotoComparePathPoints(mark.freehandSourcePoints)
-            }));
+            })), parsedMarks.find(m => m?.mode === 'registration'));
         } catch {
             return [];
         }
@@ -3788,6 +3788,7 @@
     }
 
     getShiftPhotoCompareBoxedTextMaxLength(mark = null) {
+        if ((mark?.dataset || mark)?.numberLegend === '1') return 16000;
         return mark?.regionComment === true || mark?.regionComment === '1' || mark?.dataset?.regionComment === '1' ? 800 : 120;
     }
 
@@ -3869,7 +3870,7 @@
         const placeholder = safeText ? '' : 'クリックして文字入力';
         const maxLength = this.getShiftPhotoCompareBoxedTextMaxLength(options);
         const inputAttrs = this.getShiftPhotoCompareTextInputAttrs();
-        return `<span class="shift-photo-boxed-text-content"><span class="shift-photo-text-outline-mirror shift-photo-boxed-text-outline-mirror" aria-hidden="true">${this.escapeHtml(safeText)}</span><span class="shift-photo-text-inner-outline-mirror shift-photo-boxed-text-inner-outline-mirror" aria-hidden="true">${this.escapeHtml(safeText)}</span>${this.getShiftPhotoCompareRichTextColorMirrorHtml(safeText, options)}<textarea class="shift-photo-boxed-text-editor" maxlength="${maxLength}" rows="1" placeholder="${placeholder}" ${inputAttrs} onpointerdown="app.handleShiftPhotoCompareBoxedTextPointerDown(event, this)" onwheel="app.handleShiftPhotoCompareBoxedTextWheel(event, this)" onclick="event.stopPropagation(); app.selectShiftPhotoCompareMark(this.closest('.shift-photo-compare-mark')); this.focus()" onfocus="app.updateShiftPhotoCompareMiniToolbar()" onblur="app.updateShiftPhotoCompareMiniToolbar()" onkeydown="app.handleShiftPhotoCompareTextMergeKeydown(event, this)" onselect="app.rememberShiftPhotoCompareTextSelection(this)" onkeyup="app.rememberShiftPhotoCompareTextSelection(this)" onmouseup="app.rememberShiftPhotoCompareTextSelection(this)" onpaste="app.handleShiftPhotoCompareFormattedTextPaste(event, this)" onscroll="app.scheduleShiftPhotoCompareTextOutlineMirrorSync(this.closest('.shift-photo-compare-mark'))" oninput="app.updateShiftPhotoCompareBoxedText(this)">${this.escapeHtml(safeText)}</textarea></span>`;
+        return `<span class="shift-photo-boxed-text-content"><span class="shift-photo-text-outline-mirror shift-photo-boxed-text-outline-mirror" aria-hidden="true">${this.escapeHtml(safeText)}</span><span class="shift-photo-text-inner-outline-mirror shift-photo-boxed-text-inner-outline-mirror" aria-hidden="true">${this.escapeHtml(safeText)}</span>${this.getShiftPhotoCompareRichTextColorMirrorHtml(safeText, options)}<textarea class="shift-photo-boxed-text-editor" ${(options?.dataset || options)?.numberLegend === '1' ? 'readonly title="「比較・注釈」の番号一覧から編集"' : ''} maxlength="${maxLength}" rows="1" placeholder="${placeholder}" ${inputAttrs} onpointerdown="app.handleShiftPhotoCompareBoxedTextPointerDown(event, this)" onwheel="app.handleShiftPhotoCompareBoxedTextWheel(event, this)" onclick="event.stopPropagation(); app.selectShiftPhotoCompareMark(this.closest('.shift-photo-compare-mark')); this.focus()" onfocus="app.updateShiftPhotoCompareMiniToolbar()" onblur="app.updateShiftPhotoCompareMiniToolbar()" onkeydown="app.handleShiftPhotoCompareTextMergeKeydown(event, this)" onselect="app.rememberShiftPhotoCompareTextSelection(this)" onkeyup="app.rememberShiftPhotoCompareTextSelection(this)" onmouseup="app.rememberShiftPhotoCompareTextSelection(this)" onpaste="app.handleShiftPhotoCompareFormattedTextPaste(event, this)" onscroll="app.scheduleShiftPhotoCompareTextOutlineMirrorSync(this.closest('.shift-photo-compare-mark'))" oninput="app.updateShiftPhotoCompareBoxedText(this)">${this.escapeHtml(safeText)}</textarea></span>`;
     }
 
     getShiftPhotoCompareCalloutTextEditorHtml(text = '', options = {}) {
@@ -5351,6 +5352,7 @@
     }
 
     getShiftPhotoCompareMarkHtml(mark = {}) {
+        if (mark.mode === 'registration') return this.photoRegistrationHTML(mark);
         const mode = ['circle', 'triangle', 'arrow', 'dimension', 'rect', 'table', 'text', 'boxedText', 'callout', 'number', 'xmark', 'freehand', 'polyline', 'mosaic', 'image', 'video'].includes(mark.mode) ? mark.mode : 'circle';
         const x = Number.isFinite(Number(mark.x)) ? Number(mark.x) : 0;
         const y = Number.isFinite(Number(mark.y)) ? Number(mark.y) : 0;
@@ -5555,7 +5557,7 @@
         const xmarkHtml = this.getShiftPhotoCompareXMarkHtml();
         const dimensionHtml = `<span class="shift-photo-dimension-line"></span><span class="shift-photo-dimension-extension start"></span><span class="shift-photo-dimension-extension end"></span><span class="shift-photo-dimension-head start"></span><span class="shift-photo-dimension-head end"></span><span class="shift-photo-dimension-value">${this.escapeHtml(text || '100 mm')}</span><span class="shift-photo-arrow-end start" data-arrow-end="start"></span><span class="shift-photo-arrow-end end" data-arrow-end="end"></span>`;
         const boxedTextHtml = mode === 'boxedText'
-            ? `${wallpaperSrc ? `<img class="shift-photo-mark-wallpaper" src="${this.escapeHtml(wallpaperSrc)}" alt="">` : ''}${this.getShiftPhotoCompareBoxedTextEditorHtml(text, { regionComment, textColorRuns, textColor })}${regionComment ? this.getShiftPhotoCompareRegionInfoButtonHtml() : ''}`
+            ? `${wallpaperSrc ? `<img class="shift-photo-mark-wallpaper" src="${this.escapeHtml(wallpaperSrc)}" alt="">` : ''}${this.getShiftPhotoCompareBoxedTextEditorHtml(text, { regionComment, textColorRuns, textColor, numberLegend: mark.numberLegend })}${regionComment ? this.getShiftPhotoCompareRegionInfoButtonHtml() : ''}`
             : '';
         return `<div class="shift-photo-compare-mark ${mode}${lockedClass}" ${common} style="left:${x}%; top:${y}%; --mark-size:${size}px; --mark-rotate:${angle}deg; --mark-scale-x:${stretch}; --mark-scale-y:${stretchY}; --boxed-text-font-scale:${textScale}; --plain-text-font-scale:${textScale}; --plain-text-bg-padding-x:${plainTextBgPaddingX}px; --plain-text-bg-padding-y:${plainTextBgPaddingY}px; --boxed-text-inverse-x:${1 / stretch}; --boxed-text-inverse-y:${1 / stretchY}; --boxed-text-border-inverse-x:${1 / stretch}; --boxed-text-border-inverse-y:${1 / stretchY}; ${hasBoxedBorderWidth ? `--boxed-text-border-width-custom:${boxedBorderWidth}px;` : ''} --region-comment-width:${regionCommentWidth}px; --region-comment-height:${regionCommentHeight}px; --rect-dot-inverse-x:${1 / stretch}; --rect-dot-inverse-y:${1 / stretchY}; --mark-stroke:${stroke}; --xmark-stroke:${xmarkStroke}; --xmark-outer-stroke:${xmarkOuterStroke}; --xmark-outer-with-inner-stroke:${xmarkOuterWithInnerStroke}; --xmark-inner-stroke:${xmarkInnerStroke}; --triangle-stroke:${triangleStroke}; --triangle-outer-stroke:${triangleOuterStroke}; --triangle-outer-with-inner-stroke:${triangleOuterWithInnerStroke}; --triangle-inner-stroke:${triangleInnerStroke}; --fill-pattern-size:${fillPatternScale}px; --fill-pattern-line-width:${fillPatternLineWidth}px; --fill-pattern-opacity-pct:${Math.round(fillPatternOpacity * 100)}%; --fill-pattern-background:${fillPatternBackground}; --mark-color:${this.escapeHtml(color)}; --mark-fill:${this.escapeHtml(fillColor)}; --callout-text-color:${this.escapeHtml(textColor)}; --mark-font:${fontFamily}; --outer-outline-width:${outerOutlineWidth}px; --inner-outline-width:${innerOutlineWidth}px; ${outlineStyle} --fill-svg-src:url(&quot;${this.escapeHtml(fillSvgSrc)}&quot;); --fill-svg-zoom:${fillSvgZoom}; --fill-svg-offset-x:${fillSvgOffsetX}%; --fill-svg-offset-y:${fillSvgOffsetY}%; --fill-svg-rotation:${fillSvgRotation}deg; --fill-svg-flip-x:${fillSvgFlipX ? -1 : 1}; --fill-svg-flip-y:${fillSvgFlipY ? -1 : 1}; --fill-svg-opacity:${fillSvgOpacity};">${fillSvgSrc ? `<span class="shift-photo-fill-svg" data-svg-fit="${fillSvgFit}" data-pattern="${fillPattern}"><i></i></span>` : ''}${mode === 'arrow' ? this.getShiftPhotoCompareArrowHtml(true) : (mode === 'dimension' ? dimensionHtml : (mode === 'triangle' ? this.getShiftPhotoCompareTriangleHtml() : (mode === 'rect' ? this.getShiftPhotoCompareRectDashHtml(size, stroke, stretch, stretchY) : (mode === 'xmark' ? xmarkHtml : (mode === 'boxedText' ? boxedTextHtml : (mode === 'text' ? this.getShiftPhotoComparePlainTextEditorHtml(text) : (mode === 'number' ? this.escapeHtml(text) : '')))))))}${orderBadgeHtml}</div>`;
     }
@@ -6019,7 +6021,7 @@
         const wrapRect = this.getShiftPhotoCompareMarkLayerRect(wrap);
         const wrapWidth = Math.max(1, wrapRect?.width || Number(wrap?.dataset?.markWrapWidth) || 0);
         const wrapHeight = Math.max(1, wrapRect?.height || Number(wrap?.dataset?.markWrapHeight) || 0);
-        return Array.from(wrap?.querySelectorAll('.shift-photo-compare-mark') || [])
+        return this.withPhotoRegistration(Array.from(wrap?.querySelectorAll('.shift-photo-compare-mark') || [])
         .filter(mark => mark.dataset.animationGhost !== '1' && mark.dataset.drawingPreview !== '1')
         .map(mark => ({
             ...this.photoDrawingFields?.(mark.dataset),
@@ -6175,7 +6177,7 @@
             currentPage: Math.max(0, Math.min(98, Math.round(Number(mark.dataset.currentPage) || 0))),
             points: this.parseShiftPhotoCompareFreehandPoints(mark.dataset.points || '[]'),
             freehandSourcePoints: this.parseShiftPhotoCompareFreehandPoints(mark.dataset.freehandSourcePoints || '[]')
-        }));
+        })), this.photoRegistration(wrap));
     }
 
     addShiftPhotoCompareImageCoordinates(marks = [], wrap, imageWrap = wrap) {
@@ -6185,6 +6187,7 @@
         const imageLeft = imageRect.left - wrapRect.left;
         const imageTop = imageRect.top - wrapRect.top;
         return marks.map(mark => {
+            if (mark.mode === 'registration') return mark;
             const next = {
                 ...mark,
                 imageDisplayWidth: imageRect.width,
@@ -6408,6 +6411,7 @@
         if (context?._imageComparison || context?._applyingImageSnapshot) return;
         if (!context || !Number.isFinite(photoIndex)) return;
         const photo = context.photos?.[photoIndex];
+        this.syncPhotoAnnotations?.(wrap);
         let marks = this.readShiftPhotoCompareMarksFromWrap(wrap);
         marks = this.addShiftPhotoCompareImageCoordinates(marks, wrap);
         const domMarks = Array.from(wrap?.querySelectorAll('.shift-photo-compare-mark') || [])
@@ -6432,6 +6436,7 @@
     syncShiftPhotoCompareGlobalMarks(layer = document.querySelector('.shift-photo-compare-global-layer')) {
         const context = this._shiftPhotoCompareContext;
         if (!context || !layer || context._imageComparison || context._applyingImageSnapshot) return;
+        this.syncPhotoAnnotations?.(layer);
         const marks = this.readShiftPhotoCompareMarksFromWrap(layer);
         if (marks.length) {
             const layerRect = layer.getBoundingClientRect();
@@ -40346,6 +40351,8 @@
             .filter(Boolean)
             .map(mark => {
                 const copy = { ...mark };
+                delete copy.copyGroup;
+                delete copy.numberLegend;
                 if (copy.regionComment === true || copy.regionComment === '1') copy.text = '';
                 return copy;
             });
@@ -43167,7 +43174,10 @@
         ctx.restore();
     }
 
-    async drawShiftPhotoCompareMark(ctx, mark, rect, sizeScale = 1) {
+    async drawShiftPhotoCompareMark(ctx, mark, rect, sizeScale = 1, pass = '') {
+        if (!pass && !mark.dataset.highlighter && (mark.dataset.lineAlpha != null || mark.dataset.fillAlpha != null)) {
+            return this.paintPhotoAlpha(ctx, mark, rect, sizeScale);
+        }
         if (mark.dataset.highlighter === '1') {
             this.drawPhotoEffects(ctx, [mark], { rect, sizeScale });
             return;
@@ -44131,11 +44141,12 @@
         ctx.lineJoin = 'round';
         ctx.lineCap = 'round';
         ctx.shadowColor = outlineEnabled ? outerOutlineColor : 'transparent';
-        ctx.shadowBlur = outlineEnabled ? Math.max(4, size * 0.05) : 0;
+        ctx.shadowBlur = outlineEnabled && pass !== 'fill' ? Math.max(4, size * 0.05) : 0;
         const solidSymbol = mark.dataset.fillWithBorder === '1'
             && (!mark.dataset.fillPattern || mark.dataset.fillPattern === 'solid')
             && ['circle', 'triangle', 'rect'].includes(mode);
         const drawOutlinedStroke = (drawPath, width = ctx.lineWidth, customDashPattern = null, customLineCap = '') => {
+            if (pass === 'fill') return;
             const dashPattern = dashed
                 ? (customDashPattern || [Math.max(8, size * 0.20), Math.max(6, size * 0.14)])
                 : [];
@@ -44168,7 +44179,7 @@
             if (customLineCap) ctx.lineCap = customLineCap;
             ctx.setLineDash(dashPattern);
             drawPath();
-            if (solidSymbol) {
+            if (solidSymbol && pass !== 'line') {
                 // Paint over the inward half of the outline, just like the editor.
                 ctx.shadowBlur = 0;
                 ctx.fillStyle = color;
@@ -44183,7 +44194,7 @@
                 ctx.beginPath();
                 ctx.arc(0, 0, size / 2, 0, Math.PI * 2);
             };
-            if (mark.dataset.fillWithBorder === '1' && !solidSymbol) {
+            if (pass !== 'line' && mark.dataset.fillWithBorder === '1' && (!solidSymbol || pass === 'fill')) {
                 drawCircle();
                 if (['svg', 'svg-tile'].includes(mark.dataset.fillPattern) && mark.dataset.fillSvgSrc) {
                     ctx.save();
@@ -44207,7 +44218,7 @@
                 ctx.lineTo(-half, bottom);
                 ctx.closePath();
             };
-            if (mark.dataset.fillWithBorder === '1' && !solidSymbol) {
+            if (pass !== 'line' && mark.dataset.fillWithBorder === '1' && (!solidSymbol || pass === 'fill')) {
                 drawTriangle();
                 if (['svg', 'svg-tile'].includes(mark.dataset.fillPattern) && mark.dataset.fillSvgSrc) {
                     ctx.save();
@@ -44221,7 +44232,7 @@
             }
             drawOutlinedStroke(drawTriangle);
         } else if (mode === 'rect') {
-            if (mark.dataset.fillWithBorder === '1' && (!solidSymbol || dashed)) {
+            if (pass !== 'line' && mark.dataset.fillWithBorder === '1' && (!solidSymbol || dashed || pass === 'fill')) {
                 if (['svg', 'svg-tile'].includes(mark.dataset.fillPattern) && mark.dataset.fillSvgSrc) {
                     ctx.save();
                     ctx.beginPath();
@@ -44234,7 +44245,7 @@
                     ctx.fillRect(-size / 2, -size / 2, size, size);
                 }
             }
-            if (dashed) {
+            if (dashed && pass !== 'fill') {
                 const dotSize = ctx.lineWidth;
                 const half = size / 2;
                 const horizontalCount = this.getShiftPhotoCompareRectDashCount(size, stroke, stretch);
@@ -44311,15 +44322,19 @@
             const headLength = size * 0.30;
             const headHeight = size * 0.24 * stretchY;
             const arrowHeadHidden = mark.dataset.arrowHeadHidden === '1';
+            const bend = Number(mark.dataset.curve) || 0;
+            const theta = Math.atan(-4 * bend);
             drawOutlinedStroke(() => {
                 ctx.beginPath();
                 ctx.moveTo(-length / 2, 0);
-                ctx.lineTo(length / 2, 0);
+                if (bend) ctx.quadraticCurveTo(0, 2 * length * bend, length / 2, 0);
+                else ctx.lineTo(length / 2, 0);
                 if (!arrowHeadHidden) {
-                    ctx.moveTo(length / 2, 0);
-                    ctx.lineTo(length / 2 - headLength, -headHeight);
-                    ctx.moveTo(length / 2, 0);
-                    ctx.lineTo(length / 2 - headLength, headHeight);
+                    for (const side of [-1, 1]) {
+                        ctx.moveTo(length / 2, 0);
+                        ctx.lineTo(length / 2 - headLength * Math.cos(theta) - side * headHeight * Math.sin(theta),
+                            -headLength * Math.sin(theta) + side * headHeight * Math.cos(theta));
+                    }
                 }
             });
         } else if (mode === 'boxedText') {
@@ -44434,8 +44449,9 @@
             ctx.textAlign = textAlign;
             ctx.textBaseline = 'alphabetic';
             const effectivePaddingX = isRegionComment ? 6 * (Number(sizeScale) || 1) : paddingX;
-            const exportTextScaleX = isRegionComment ? 1 : Math.max(0.05, stretch);
-            const exportTextScaleY = isRegionComment ? 1 : Math.max(0.05, stretchY);
+            const scaleWithBox = isRegionComment || mark.dataset.numberLegend === '1';
+            const exportTextScaleX = scaleWithBox ? 1 : Math.max(0.05, stretch);
+            const exportTextScaleY = scaleWithBox ? 1 : Math.max(0.05, stretchY);
             const textX = textAlign === 'right'
                 ? boxWidth / 2 - effectivePaddingX
                 : (textAlign === 'center' ? 0 : -boxWidth / 2 + effectivePaddingX);

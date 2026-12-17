@@ -7828,7 +7828,9 @@
                 const ordered = layers.flatMap(marks => this.expandShiftPhotoCompareMarkImageRefs(marks))
                     .sort((a, b) => Number(a.mode === 'mosaic') - Number(b.mode === 'mosaic'));
                 const projections = new Map();
+                const sourceImage = this.paintPhotoRegistration(ctx, img, output, !global && ordered.find(m => m.mode === 'registration'));
                 for (const mark of ordered) {
+                    if (mark.mode === 'registration') continue;
                     const projected = this.getPhotoManagerMarkProjection(mark, img, source, output, global);
                     if (projected) projections.set(this.createPhotoManagerMarkElement(mark), projected);
                 }
@@ -7842,7 +7844,7 @@
                         }
                     }
                 }
-                const marks = await this.photoEffectMarks(ctx, Array.from(projections.keys()), mark => projections.get(mark), img, output, masks);
+                const marks = await this.photoEffectMarks(ctx, Array.from(projections.keys()), mark => projections.get(mark), sourceImage, output, masks);
                 for (const mark of marks) await this.drawShiftPhotoCompareLayerMark(ctx, mark, projections.get(mark));
             };
             await drawLayers([item.marks, item.managerMarks], item, false);

@@ -32,14 +32,14 @@
         return result;
     }
     function clearLens(d) {
-        for (const key of [...lensGeometry, ...styleKeys, 'lensGroup']) delete d[key];
+        for (const key of [...lensGeometry, ...styleKeys, 'lensGroup', 'lensInk']) delete d[key];
     }
     const attribute = value => String(value === true ? 1 : value).replace(/&/g, '&amp;').replace(/"/g, '&quot;')
         .replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
     // The same optional fields round-trip through saved versions, undo, and DOM data attributes.
     P.photoDrawingFields = function (data) {
-        const fields = {};
+        const fields = this.photoAnnotationFields(data);
         if (isShape(data.mode)) {
             if (validId(data.shapeId)) fields.shapeId = data.shapeId;
             if (num(data.spotlight) > 0) fields.spotlight = clamp(num(data.spotlight), 15, 85);
@@ -514,7 +514,10 @@
         lines.forEach((text, index) => ctx.fillText(text, x + w / 2,
             y + h / 2 + (index - (lines.length - 1) / 2) * font * 1.29, w - font));
     }
-    function drawLens(app, ctx, source, lens, image, photo, masked, stamps) {
+    function drawLens(app, ctx, source, lens, image, photo, masked, stamps, ink) {
+        if (ink.some(s => s.both)) app.paintPhotoLensInk(ctx, {
+            ...lens, x: source.x, y: source.y, w: lens.w / lens.zoom, h: lens.h / lens.zoom
+        }, ink, true);
         const { sizeScale, stroke, shadow } = lens;
         const line = leaderPath(source, lens);
         const frame = trace(new Path2D(), lens);
@@ -544,12 +547,44 @@
         ctx.restore();
         ctx.save();
         ctx.clip(frame);
+        ctx.save();
         paintMagnified(app, ctx, source, lens, image, photo, masked, stamps);
+        ctx.restore();
+        app.paintPhotoLensInk(ctx, lens, ink);
         ctx.restore();
         border(frame);
         drawCaption(ctx, lens, photo);
         ctx.restore();
     }
+
+    P.photoLensPad = function (mark) {
+        const layer = layerOf(wrapOf(mark)), bounds = layer?.getBoundingClientRect();
+        if (!bounds?.width || !mark.dataset.lensZoom) return null;
+        const { image, photo } = localPhoto(this, layer, bounds);
+        if (!image) return null;
+        const projection = projected(bounds, bounds);
+        const source = geometry(mark, projection), lens = lensBox(source, photo, mark.dataset);
+        const masked = sharedMasks(layer, r => projected(r, bounds)), stamps = [];
+        const marks = Array.from(layer.querySelectorAll(markSelector));
+        for (const m of marks) if (m.dataset.mode === 'mosaic') masked.push(geometry(m, projection));
+        for (const m of marks.slice(0, marks.findIndex(hasEffect))) {
+            const img = m.dataset.mode === 'image' && m.querySelector('img');
+            if (img?.naturalWidth) stamps.push({ mark: m, img, projection });
+        }
+        const pad = document.createElement('canvas'), scale = 1440 / Math.max(lens.w, lens.h);
+        pad.width = Math.max(1, Math.round(lens.w * scale));
+        pad.height = Math.max(1, Math.round(lens.h * scale));
+        const ctx = pad.getContext('2d');
+        ctx.translate(pad.width / 2, pad.height / 2);
+        ctx.scale(scale, scale);
+        ctx.rotate(-lens.angle);
+        ctx.translate(-lens.x, -lens.y);
+        ctx.clip(trace(new Path2D(), lens));
+        ctx.fillStyle = '#172033';
+        ctx.fillRect(lens.x - lens.w - lens.h, lens.y - lens.w - lens.h, (lens.w + lens.h) * 2, (lens.w + lens.h) * 2);
+        paintMagnified(this, ctx, source, lens, image, photo, masked, stamps);
+        return { pad, box: { mode: lens.mode, x: pad.width / 2, y: pad.height / 2, w: pad.width, h: pad.height } };
+    };
 
     function paintPrecision(app, canvas, wrap, clientX, clientY, side, scale) {
         const layer = layerOf(wrap);
@@ -606,7 +641,10 @@
         ctx.lineWidth = Math.max(2, num(d.size, 56) * .32 * num(d.stroke, 1)) * sizeScale;
         ctx.strokeStyle = d.color || '#facc15';
         ctx.lineJoin = ctx.lineCap = 'round';
+        ctx.save();
+        ctx.globalAlpha *= num(d.lineAlpha, 100) / 100;
         ctx.stroke();
+        ctx.restore();
     }
     P.drawPhotoEffects = function (ctx, marks, projection, image, photo, masks = [], stamps = [], preview = null) {
         const project = mark => typeof projection === 'function' ? projection(mark) : projection;
@@ -639,7 +677,8 @@
                 ctx.fill(frame);
                 ctx.restore();
             }
-            for (const { source, lens } of lenses) drawLens(this, ctx, source, lens, image, photo, masked, stamps);
+            for (const { mark, source, lens } of lenses) drawLens(this, ctx, source, lens, image, photo, masked, stamps,
+                this.photoLensStrokes(mark.dataset.lensInk));
             ctx.restore();
         }
         if (strokes.length) {
@@ -720,6 +759,7 @@
         const ids = new Map();
         for (const { dataset: d } of copies) {
             delete d.lensGroup;
+            delete d.copyGroup;
             if (d.shapeId) {
                 const id = store.generateId();
                 ids.set(d.shapeId, id);
@@ -737,7 +777,7 @@
     function localPhoto(app, layer, origin) {
         const image = imageOf(layer);
         const bounds = image?.naturalWidth && app.getShiftPhotoCompareDisplayImageRect(wrapOf(layer));
-        return bounds?.width && bounds.height ? { image, photo: projected(bounds, origin).rect } : {};
+        return bounds?.width && bounds.height ? { image: app.photoAlignedImage(image, app.photoRegistration(layer)), photo: projected(bounds, origin).rect } : {};
     }
     function sharedMasks(layer, projection) {
         const shared = layer.closest('.shift-photo-compare-grid')?.querySelector('.shift-photo-compare-global-layer');
@@ -772,7 +812,11 @@
         return marks.slice(first).filter(m => !m.dataset.highlighter);
     };
     P.photoWrapOutputMarks = async function (ctx, wrap, image, photo, options = {}, marks = null) {
-        const list = marks || this.getShiftPhotoCompareOutputMarks(wrap, options);
+        const raw = marks || this.getShiftPhotoCompareOutputMarks(wrap, options);
+        const list = raw.filter(m => m.dataset.mode !== 'registration');
+        const saved = raw.find(m => m.dataset.mode === 'registration');
+        const data = saved?.dataset || (Array.isArray(options.marks) ? null : this.photoRegistration(wrap));
+        image = this.paintPhotoRegistration(ctx, image, photo, data);
         if (!list.some(hasEffect)) return list;
         const bounds = this.getShiftPhotoCompareDisplayImageRect(wrap);
         const layer = this.getShiftPhotoCompareMarkLayerRect(wrap);
@@ -787,6 +831,8 @@
     P.renderPhotoDrawingLayer = function (layer) {
         if (!layer?.isConnected) return;
         this.refreshPhotoArrows(layer);
+        this.renderPhotoRegistration(layer);
+        this.renderPhotoAnnotationMarks(layer);
         let canvas = layer.querySelector(':scope > .photo-drawing-effects');
         if (!canvas && !layer.querySelector('[data-lens-zoom],[data-spotlight],[data-highlighter]')) return;
         const marks = Array.from(layer.querySelectorAll(previewSelector)).filter(mark =>
@@ -1051,6 +1097,7 @@
                 <div class="photo-shape-options photo-lens-more">
                     <button type="button" data-op="style"><i class="fa-solid fa-palette"></i>枠・線・説明</button>
                     <button type="button" data-op="pair" title="比較中の写真に窓を追加し、位置・大きさ・倍率を連動">写真間連動</button>
+                    <button type="button" data-op="ink" title="拡大窓の中に描画"><i class="fa-solid fa-pen"></i>窓に描画</button>
                 </div>
                 <button type="button" data-op="spotlight"><i class="fa-solid fa-circle-half-stroke"></i>スポットライト</button>
                 <div class="photo-shape-options" data-setting="spotlight">
@@ -1283,6 +1330,7 @@
             if (op && !photo) return;
             if (op === 'place' || op === 'size') return beginPosition(mark);
             if (op === 'style') return startStyle(mark);
+            if (op === 'ink') { close(); context.openAnnotation('ink'); return; }
             commit(states => {
                 if (op === 'pair') {
                     if (d.lensGroup) {
@@ -1791,6 +1839,7 @@
         const panel = bindPhotoDrawingPanel(this, overlay, context, listeners.signal);
         const plus = this.initializePhotoDrawingPlus(overlay, context, listeners.signal,
             (...args) => drawNewLens(this, context, ...args), (...args) => paintPrecision(this, ...args));
+        this.initializePhotoAnnotationEditor(overlay, context, listeners.signal);
         const grid = overlay.querySelector('.shift-photo-compare-grid');
         let frame = 0;
         const pending = new Set();
@@ -1815,14 +1864,15 @@
                         if (Array.from(addedNodes).some(n => n.matches?.(layerSelector) || n.querySelector?.(layerSelector))) watch();
                         continue;
                     }
-                    if (![...addedNodes, ...removedNodes].some(n => n.matches?.(previewSelector))) continue;
+                    if (![...addedNodes, ...removedNodes].some(n => n.matches?.(previewSelector + ', .photo-registration'))) continue;
                 } else if (!target.matches(previewSelector) && !target.matches('.shift-photo-compare-image-wrap > img')) continue;
                 const layer = target.closest(layerSelector) || layerOf(wrapOf(target));
                 if (!layer) continue;
                 if (!localLayer(layer) && (type === 'childList' || target.dataset.mode === 'mosaic')) {
                     grid.querySelectorAll('.shift-photo-compare-mark-layer:has([data-lens-zoom])').forEach(queue);
                 }
-                if (layer.querySelector('[data-lens-zoom],[data-spotlight],[data-highlighter],[data-arrow-target],.photo-drawing-effects')) queue(layer);
+                if (layer.querySelector('[data-lens-zoom],[data-spotlight],[data-highlighter],[data-arrow-target],.photo-drawing-effects,.photo-registration,[data-line-alpha],[data-fill-alpha],[data-curve],.photo-custom-ink,[data-mode="arrow"],[data-copy-group]') ||
+                    layer.parentElement?.querySelector(':scope > .photo-aligned-base')) queue(layer);
             }
         });
         if (grid) {
@@ -1830,7 +1880,8 @@
                 'class', 'style', 'data-points', 'data-lens-zoom', 'data-lens-x', 'data-lens-y', 'data-lens-width', 'data-lens-height', 'data-spotlight',
                 'data-lens-color', 'data-lens-stroke', 'data-lens-round', 'data-lens-shadow', 'data-lens-leader',
                 'data-lens-caption', 'data-lens-caption-side', 'data-highlighter', 'data-arrow-target', 'data-mode', 'data-color', 'data-size', 'data-angle', 'data-stroke',
-                'data-stretch', 'data-stretch-y'
+                'data-stretch', 'data-stretch-y', 'data-lens-ink', 'data-line-alpha', 'data-fill-alpha', 'data-curve', 'data-dashed',
+                'data-inner-outline', 'data-outline', 'data-fill-pattern', 'data-fill-with-border', 'data-arrow-head-hidden', 'data-copy-group'
             ] });
             grid.addEventListener('load', e => {
                 if (e.target.matches('.shift-photo-compare-image-wrap > img, .shift-photo-compare-mark.image > img')) queue(layerOf(wrapOf(e.target)));

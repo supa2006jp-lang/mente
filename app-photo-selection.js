@@ -33,7 +33,8 @@
         const grid = panel.querySelector('.shift-photo-compare-grid');
         const viewport = panel.querySelector('.shift-photo-compare-viewport');
         const layers = new Set(marks.map(layerOf));
-        const bounds = union(rects);
+        const grips = marks.filter(m => m.dataset.curve).map(m => m.querySelector('.photo-bend')?.getBoundingClientRect()).filter(Boolean);
+        const bounds = union([...rects, ...grips]);
         const area = union([...layers].map(layer => this.getShiftPhotoCompareMarkLayerRect(layer)));
         for (const region of [viewport, grid]) {
             const r = region?.getBoundingClientRect();
@@ -540,7 +541,8 @@
             if (!modes.has(mode) || drawingPreview || animationGhost === '1' || mark.hidden ||
                 mark.classList.contains('shift-photo-compare-animation-hidden')) continue;
             const box = mark.getBoundingClientRect();
-            if (!box.width || px < box.left - radius || px > box.right + radius || py < box.top - radius || py > box.bottom + radius) continue;
+            const bent = mode === 'arrow' && Number(mark.dataset.curve);
+            if (!bent && (!box.width || px < box.left - radius || px > box.right + radius || py < box.top - radius || py > box.bottom + radius)) continue;
             const size = Number(mark.dataset.size) || 56;
             const stroke = Math.max(1, size * (mark.dataset.highlighter ? .16 : .04) * (Number(mark.dataset.stroke) || 1));
             let d = Infinity;
@@ -553,7 +555,8 @@
                 }
             } else if (isArrow(mode)) {
                 const ends = this.getShiftPhotoCompareArrowEndpointPixels(mark, wrap);
-                if (ends) d = distance(px, py, ends.start.x, ends.start.y, ends.end.x, ends.end.y);
+                if (ends && bent) d = this.photoCurveDistance(ends, bent, px, py, mark.dataset);
+                else if (ends) d = distance(px, py, ends.start.x, ends.start.y, ends.end.x, ends.end.y);
             } else {
                 const radians = (Number(mark.dataset.angle) || 0) * Math.PI / 180;
                 const dx = px - box.left - box.width / 2, dy = py - box.top - box.height / 2;
@@ -563,7 +566,7 @@
                 const h = size * (Number(mark.dataset.stretchY) || 1) / 2;
                 // A solid centre is ink too. Test in local coordinates so
                 // rotated or stretched shapes keep their transparent corners.
-                if (mark.dataset.fillWithBorder === '1' && (!mark.dataset.fillPattern || mark.dataset.fillPattern === 'solid')) {
+                if (mark.dataset.fillWithBorder === '1' && mark.dataset.fillAlpha !== '0' && (!mark.dataset.fillPattern || mark.dataset.fillPattern === 'solid')) {
                     if (mode === 'circle' && Math.hypot(x / w, y / h) <= 1) return mark;
                     if (mode === 'rect' && x <= w && Math.abs(y) <= h) return mark;
                     if (mode === 'triangle') {

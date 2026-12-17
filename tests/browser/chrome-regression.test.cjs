@@ -19776,6 +19776,393 @@ test('photo direct color: edit colour substitutions, linked frames and suggested
 });
 
 
+function photoOutputSampler(run) {
+    return async (mode, points) => run(async (mode, points) => {
+        const wrap = drawing.wrap(), layer = drawing.layer();
+        const bounds = layer.getBoundingClientRect(), image = app.getShiftPhotoCompareDisplayImageRect(wrap);
+        let canvas = layer.querySelector('.photo-drawing-effects');
+        if (mode === 'photo') canvas = await app.renderShiftPhotoCompareWrapToCanvas(wrap);
+        if (mode === 'saved') canvas = await app.renderShiftPhotoCompareStoredMarksToCanvas(wrap,1200,{marks:drawing.marks()});
+        if (mode === 'all') canvas = await app.renderShiftPhotoCompareAllVisibleImagesToCanvas(1200);
+        if (mode === 'animation') {
+            const original = app._shiftPhotoCompareAnimationState;
+            app._shiftPhotoCompareAnimationState = { grid: wrap.closest('.shift-photo-compare-grid') };
+            try { canvas = await app.renderShiftPhotoCompareAnimationContentToCanvas(1200); }
+            finally { app._shiftPhotoCompareAnimationState = original; }
+        }
+        if (mode === 'manager') {
+            const url = await app.renderPhotoManagerImageWithMarks({src:wrap.querySelector(':scope > img').src,
+                marks:drawing.marks(),managerMarks:[],globalMarks:[],managerGlobalMarks:[],photoIndex:0,photoCount:1});
+            const img = await app.loadShiftPhotoCompareImage(url);
+            canvas = document.createElement('canvas'); canvas.width = img.naturalWidth; canvas.height = img.naturalHeight;
+            canvas.getContext('2d').drawImage(img,0,0);
+        }
+        const box = mode === 'live' ? bounds : mode === 'animation' ? wrap.closest('.shift-photo-compare-grid').getBoundingClientRect() : image;
+        return points.map(([x,y]) => {
+            const px = Math.floor((x - box.left) / box.width * canvas.width), py = Math.floor((y - box.top) / box.height * canvas.height);
+            return Array.from(canvas.getContext('2d').getImageData(px,py,1,1).data);
+        });
+    },mode,points);
+}
+
+test('photo annotations: registration, lenses, links, sets, curves, opacity and numbered notes', { timeout: 190000 }, async t => {
+    const { run, page, key, press, drag, mouse, resize, screenshot, layer, action, bounds, center, reset, history, settle, near, base, rect } =
+        await startPhotoSelectionHarness(t);
+    const tool = '.photo-shape-tool', op = name => '#photo-shape-panel [data-op="' + name + '"]';
+    const select = async selector => { await run(s => app.selectShiftPhotoCompareMark(document.querySelector(s)), selector); await settle(); };
+    const marks = () => run(() => drawing.marks());
+    const count = s => run(s => document.querySelectorAll(s).length, s);
+    const screen = async name => { await settle(); await screenshot('annotations-' + name); };
+    const canvasCheck = photoOutputSampler(run);
+    const imageBox = () => run(() => app.getShiftPhotoCompareDisplayImageRect(drawing.wrap()));
+    const lensCenter = async () => {
+        const [m] = await marks(), p = await imageBox();
+        return [p.left+p.width*m.lensX/100, p.top+p.height*m.lensY/100];
+    };
+    const selectedMode = () => run(() => app.getShiftPhotoCompareSelectedMarks().map(m => m.dataset.mode));
+    const undo = async () => { await key('z',2); await settle(); };
+    const redo = async () => { await key('y',2); await settle(); };
+    const dlg = '.photo-annotations',open='.photo-annotation-trigger',tab=name=>'[data-anno-tab="'+name+'"]',act=name=>dlg+' [data-anno-action="'+name+'"]';
+    const set = async (selector,value) => { await run((s,v)=>{const el=document.querySelector(s);if(el.type==='checkbox')el.checked=v;else el.value=v;el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));},selector,value);await settle(); };
+    const show = async name=>{await press(open);await settle();if(name)await press(tab(name));await settle();assert.equal(await run(()=>document.querySelector('.photo-annotations').open),true);};
+    const apply = async ()=>{await press(act('apply'));await settle();assert.equal(await run(()=>document.querySelector('.photo-annotations').open),false,await run(()=>document.querySelector('.photo-annotations footer').innerText));};
+    const close = async ()=>{await press(act('close'));await settle();};
+    const many = async (list,n=2)=>{await run(async (m,n)=>{await drawing.open(n,m);app._shiftPhotoCompareSnapGuideEnabled=false; app.setShiftPhotoCompareMarkModeDirect('move');await drawing.settle();},list,n);};
+    const screenPoint=async (selector,x,y)=>{let b=await bounds(selector);await mouse('mousePressed',b.x+b.w*x,b.y+b.h*y);await mouse('mouseReleased',b.x+b.w*x,b.y+b.h*y);await settle();};
+    const lens={...base,x:39,y:59,stretch:1.25,lensZoom:2,lensX:75,lensY:43,lensWidth:23,lensHeight:21,outline:false,lensLeader:'none'};
+    const arrow={...base,mode:'arrow',x:50,y:54,stretch:2,size:60,outline:false};
+
+    await t.test('align two landmarks without changing the source, undo, reopen and reset', async () => {
+        await many([]);
+        const baseCanvas = '[data-anno-image="base"]', targetCanvas = '[data-anno-image="target"]';
+        const source = await run(()=>document.querySelectorAll('.shift-photo-compare-image-wrap > img')[1].src);
+        const get = () => run(()=>app.captureImageEditSnapshot().wraps[1].marks);
+        await show('align');
+        await screenPoint(baseCanvas,.3,.34); await screenPoint(baseCanvas,.7,.34);
+        await screenPoint(targetCanvas,.2,.34); await screenPoint(targetCanvas,.6,.34);
+        await screen('alignment');
+        await apply();
+        const [record] = await get();
+        assert.equal(record.mode, 'registration');
+        near(record.matrix[0],1,'scale',.018);near(record.matrix[1],0,'rotation',.018);
+        near(record.matrix[2],.1,'horizontal shift',.018);near(record.matrix[3],0,'vertical shift',.018);
+        assert.equal(await count('.photo-aligned-base'),1);
+        assert.equal(await count(layer+'.shift-photo-compare-mark'),0);
+        assert.equal(await run(()=>document.querySelectorAll('.shift-photo-compare-image-wrap > img')[1].src),source);
+        await screen('aligned');
+        await undo();assert.deepEqual(await get(),[]);assert.equal(await count('.photo-aligned-base'),0);
+        await redo();assert.deepEqual(await get(),[record]);assert.equal(await count('.photo-aligned-base'),1);
+        await reset([record]);
+        const p=await imageBox();
+        const coords = [[p.left+.04*p.width,p.top+.4*p.height],[p.left+.5*p.width,p.top+.4*p.height]];
+        for (const mode of ['photo','saved','all','animation','manager']) {
+            const [a,b] = await canvasCheck(mode,coords);
+            assert.ok(a[0]<45 && b[0]>215,mode+' '+JSON.stringify([a,b]));
+        }
+        await many([record]);
+        await show('align');
+        await set('.pa-body select:nth-of-type(1)',1);
+        await press(act('reset'));await settle();
+        assert.equal(await count('.photo-aligned-base'),0);
+        assert.deepEqual(await marks(),[]);
+        const solutions=await run(()=>[app.solvePhotoRegistration([{x:.2,y:.3},{x:.2,y:.7}],[{x:.2,y:.2},{x:.3,y:.2}],.5),
+            app.solvePhotoRegistration([{x:.2,y:.3},{x:.2,y:.7}],[{x:.2,y:.2},{x:.2,y:.2}],.5)]);
+        near(solutions[0].matrix[1],2,'rotation + resize',.001);
+        assert.equal(solutions[1],null);
+        await many([{...base,mode:'mosaic'}]);
+        await show('align');
+        assert.ok(await run(()=>document.querySelector('.pa-compare').hidden && document.querySelector('.pa-instruction').textContent.includes('モザイク')));
+        await close();
+    });
+
+    await t.test('ink inside a magnifier and optionally on the original, reversible and exported',async()=>{
+        await reset([lens]);await select(rect);
+        await press(tool);await settle();await screen('lensMenu');
+        await press(op('ink'));await settle();
+        assert.equal(await run(()=>document.querySelector('.photo-annotations').dataset.panel),'ink');
+        const canvas='.pa-pad canvas';
+        await press(act('ink-line'));await settle();
+        const b=await bounds(canvas);
+        await drag(b.x+.2*b.w,b.y+.34*b.h,.6*b.w,0);await settle();
+        await press('.photo-annotations .pa-check');await settle();
+        await drag(b.x+.2*b.w,b.y+.50*b.h,.6*b.w,0);await settle();
+        await press(act('undo'));await press(act('redo'));await settle();
+        await screen('pad');await apply();await screen('ink');
+        const m=(await marks())[0];const strokes=JSON.parse(m.lensInk);
+        assert.deepEqual(strokes.map(s=>[s.tool,s.both]),[['line',false],['line',true]]);
+        const p=await imageBox(),box=await bounds(rect),[x,y]=await lensCenter();
+        const h=Math.hypot(p.width,p.height)*m.lensHeight/100;
+        const coords=[[x,y-h*.16],[x,y],[box.cx,box.cy],[box.cx,box.cy-h*.08]];
+        for(const mode of ['live','photo','saved','all','animation','manager']){
+            const rgba=await canvasCheck(mode,coords);
+            const red=c=>c[0]-c[1]>60;
+            assert.deepEqual(rgba.map(red),[true,true,true,false],mode+' '+JSON.stringify(rgba));
+        }
+        await undo();assert.equal((await marks())[0].lensInk,undefined);
+        await redo();assert.equal((await marks())[0].lensInk,m.lensInk);
+        await reset([m]);await show('ink');await press(act('clear'));await close();
+        assert.equal((await marks())[0].lensInk,m.lensInk);
+        await show('ink');await press(act('clear'));await apply();
+        assert.equal((await marks())[0].lensInk,undefined);
+    });
+
+    await t.test('drag a curved arrow, preserve endpoints and hit area, reset to straight', async()=>{
+        await reset([arrow]);await select(layer+'.arrow');
+        const grip=layer+'.photo-bend';
+        const endpoints=()=>run(()=>app.getShiftPhotoCompareArrowEndpointPixels(drawing.layer().querySelector('.arrow'),drawing.wrap()));
+        const ends=await endpoints(),before=await history();
+        const [x,y]=await center(grip);
+        await drag(x,y,0,50);await settle();await screen('bend');
+        const bend=(await marks())[0].curve;
+        near(bend,50/103.2,'midpoint',.025);
+        assert.deepEqual(await endpoints(),ends);
+        const mid=[(ends.start.x+ends.end.x)/2,ends.start.y+50];
+        assert.equal(await run(([clientX,clientY])=>app.findPhotoDrawingAt({clientX,clientY},drawing.wrap())?.dataset.mode,mid),'arrow');
+        for(const mode of ['photo','saved','all','animation','manager']){
+            const [a,b]=await canvasCheck(mode,[mid,[mid[0],mid[1]-50]]);
+            assert.ok(a[0]-a[1]>100&&b[1]>190,mode+' '+JSON.stringify([a,b]));
+        }
+        assert.equal((await history())[0],before[0]+1);
+        await undo();assert.equal((await marks())[0].curve,undefined);
+        await redo();near((await marks())[0].curve,bend,'redo',.001);
+        await select(layer+'.arrow');await show('style');
+        await press(act('straight'));await apply();
+        assert.equal((await marks())[0].curve,undefined);
+    });
+
+    await t.test('independent border and fill alpha including zero, history and output',async()=>{
+        for(const mode of ['rect','circle','triangle']){
+            await reset([{...base,mode,size:90,stretch:1,outline:false,fillWithBorder:true,fillPattern:'solid',color:'#ff0000'}]);
+            const selector=layer+'.'+mode;
+            await select(selector);await show('style');
+            await set('[data-anno-range="lineAlpha"]',0);await set('[data-anno-range="fillAlpha"]',75);await apply();
+            await screen('alpha-'+mode);
+            const box=await bounds(selector);
+            const coords=[[box.cx,box.cy],[box.cx,box.cy+90*(mode==='triangle'?.32:.5)]];
+            const m=(await marks())[0];assert.equal(m.fillAlpha,25);assert.equal(m.lineAlpha,undefined);
+            const live=await run(()=>{const c=drawing.layer().querySelector('canvas.photo-custom-ink');return [...c.getContext('2d').getImageData(c.width/2,c.height/2,1,1).data];});
+            near(live[3],64,mode+' center alpha',4);
+            const baseLayer = await run(s => {
+                const m = document.querySelector(s), style = getComputedStyle(m);
+                return [style.backgroundColor, style.backgroundImage, style.borderTopColor,
+                    m.querySelector('svg') ? getComputedStyle(m.querySelector('svg')).opacity : '0'];
+            }, selector);
+            assert.deepEqual(baseLayer, ['rgba(0, 0, 0, 0)', 'none', 'rgba(0, 0, 0, 0)', '0'], mode+' has no opaque layer beneath translucent ink');
+            for(const out of ['photo','saved','all','animation','manager']){
+                const [a,b]=await canvasCheck(out,coords);
+                assert.ok(a[0]>230&&a[1]>160&&a[1]<205&&b[1]<80,mode+' '+out+' '+JSON.stringify([a,b]));
+            }
+            await show('style');await set('[data-anno-range="lineAlpha"]',100);await set('[data-anno-range="fillAlpha"]',100);await apply();
+            const invisible=(await marks())[0];assert.equal(invisible.lineAlpha,0);assert.equal(invisible.fillAlpha,0);
+            await undo();assert.equal((await marks())[0].fillAlpha,25);await redo();assert.equal((await marks())[0].fillAlpha,0);
+        }
+    });
+
+
+    const group = [ { ...base, x:31,y:45,mode:'circle',shapeId:'existing-1' }, { ...arrow,x:65,y:60,curve:-.26 },
+        { ...base,x:50,y:30,mode:'text',size:30,text:'点検箇所' } ];
+    const selectAll = async ()=>{await run(()=>{app.selectShiftPhotoCompareMark(null);for(const m of drawing.layer().querySelectorAll('.shift-photo-compare-mark')) app.selectShiftPhotoCompareMark(m,true);});await settle();};
+    const allMarks = ()=>run(()=>app.captureImageEditSnapshot().wraps.map(w=>w.marks));
+    await t.test('linked drawings sync geometry in either direction, retain their own color and undo together',async()=>{
+        await many(group);
+        await selectAll();
+        assert.equal((await selectedMode()).length,3);
+        await show('copy');await press('.pa-body .pa-check');await settle();await screen('copy');await apply();
+        let [a,b]=await allMarks();
+        assert.equal(b.length,3);
+        for(let i=0;i<3;i++){
+            assert.ok(a[i].copyGroup);assert.equal(a[i].copyGroup,b[i].copyGroup);
+            near(a[i].imageX,b[i].imageX,'x',.01);near(a[i].imageY,b[i].imageY,'y',.01);
+        }
+        assert.notEqual(a[0].shapeId,b[0].shapeId);
+        assert.equal(b[2].text,'点検箇所');
+        await screen('copied');
+        const other='.shift-photo-compare-image-wrap[data-photo-index="1"] .shift-photo-compare-mark';
+        await select(other+'.circle');
+        await run(()=>app.editPhotoSelectionByStep('move',15,9));await settle();
+        let [a2,b2]=await allMarks();
+        near(a2[0].imageX,b2[0].imageX,'linked move',.01);
+        assert.ok(a2[0].x>a[0].x);
+        await undo();near((await allMarks())[0][0].imageX,a[0].imageX,'undo',.02);
+        await redo();near((await allMarks())[0][0].imageX,a2[0].imageX,'redo',.02);
+        await select(other+'.circle');
+        await run(()=>app.editPhotoAppearance({color:'#16a34a'}));await settle();
+        await select(layer+'.circle');await press(action('larger'));await settle();
+        [a2,b2]=await allMarks();
+        assert.equal(a2[0].color,base.color);assert.equal(b2[0].color,'#16a34a');
+        assert.ok(a2[0].size*a2[0].stretch>a[0].size*a[0].stretch);
+        near(a2[0].size*a2[0].stretch,b2[0].size*b2[0].stretch,'linked resize',.1);
+        await show('copy');await press(act('unlink'));await settle();
+        [a2,b2]=await allMarks();assert.ok(!a2[0].copyGroup&&!b2[0].copyGroup);
+        await many([base]);await select(rect);await show('copy');await apply();
+        [a2,b2]=await allMarks();assert.equal(b2.length,1);assert.ok(!a2[0].copyGroup&&!b2[0].copyGroup);
+        await undo();assert.equal((await allMarks())[1].length,0);
+    });
+    await t.test('named drawing set survives reopen with fresh IDs and a single undo step',async()=>{
+        await reset(group);await selectAll();
+        await show('sets');await set('.pa-field input','点検 <図> 1');await press(act('save-set'));await settle();await screen('set');
+        assert.equal(await count('.pa-library .pa-item'),1);
+        await close();await reset([]);
+        await show('sets');await press(act('insert-set'));await settle();await screen('inserted');
+        let inserted=await marks();
+        assert.equal(inserted.length,3);assert.ok(inserted[0].groupId);
+        assert.notEqual(inserted[0].shapeId,'existing-1');
+        assert.equal(new Set(inserted.map(m=>m.groupId)).size,1);
+        assert.equal(inserted[1].curve,-.26);
+        assert.equal(inserted[2].text,'点検箇所');
+        await undo();assert.equal((await marks()).length,0);
+        await redo();assert.equal((await marks()).length,3);
+        await show('sets');await press(act('delete-set'));await press(act('delete-set'));await settle();
+        assert.equal(await count('.pa-library .pa-item'),0);
+        await close();
+    });
+    await t.test('numeric order, safe notes, paired labels and a movable legend that follows deletions',async()=>{
+        const number={...base,mode:'number',size:32,stretch:1};
+        await reset([{...number,x:80,text:'10'},{...number,x:40,text:'2',pairId:'pair-1',pairRole:'number'},
+            {...number,x:20,text:'1'},{...number,mode:'text',text:'既存の説明',y:70,pairId:'pair-1',pairRole:'text'}]);
+        await show('notes');
+        assert.deepEqual(await run(()=>Array.from(document.querySelectorAll('.pa-note button'),b=>b.textContent)),['1','2','10']);
+        const field=i=>'.pa-note:nth-child('+i+') input';
+        assert.equal(await run(s=>document.querySelector(s).value,field(2)),'既存の説明');
+        await set(field(1),'点検 <b> & "補修"');await set(field(3),'作業後');await screen('notes');await apply();await screen('legend');
+        const snapshot=await marks();
+        assert.equal(snapshot.find(m=>m.text==='1').numberNote,'点検 <b> & "補修"');
+        const legend=snapshot.find(m=>m.numberLegend);
+        assert.ok(legend);
+        assert.equal(legend.text,'1　点検 <b> & "補修"\n2　既存の説明\n10　作業後');
+        await undo();assert.ok(!(await marks()).some(m=>m.numberLegend||m.numberNote));
+        await redo();assert.equal((await marks()).find(m=>m.numberLegend).text,legend.text);
+        await select(layer+'.number');await run(()=>app.deleteSelectedShiftPhotoCompareMark());await settle();
+        assert.equal((await marks()).find(m=>m.numberLegend).text,legend.text.split('\n').slice(0,2).join('\n'));
+        await reset(snapshot);await show('notes');await set(field(1),'修正済み');await apply();
+        const refreshed=await marks();assert.equal(refreshed.filter(m=>m.numberLegend).length,1);
+        assert.ok(refreshed.find(m=>m.numberLegend).text.includes('修正済み'));
+    });
+
+    await t.test('direct color follows a rotated curve outside the arrow frame',async()=>{
+      await reset([{...arrow,stretch:4,curve:-.62,angle:12,outline:false}]);
+      const end=await run(()=>app.getShiftPhotoCompareArrowEndpointPixels(drawing.layer().querySelector('.arrow'),drawing.wrap()));
+      const {start:a,end:b}=end;
+      const x=(a.x+b.x)/2+(b.y-a.y)*.62, y=(a.y+b.y)/2-(b.x-a.x)*.62;
+      await mouse('mousePressed',x,y);await mouse('mouseReleased',x,y);await settle();
+      assert.deepEqual(await selectedMode(),['arrow']);
+      await screen('curved');
+      await run(()=>app.selectShiftPhotoCompareMark(null));await settle();
+      await press('#shift-photo-compare-palette-toggle');await settle();
+      await press('#shift-photo-compare-force-color');await settle();
+      await press('#shift-photo-compare-picker-palette .shift-photo-compare-picker-favorite-list [data-color="#2563eb"]');await settle();
+      await page.send('Input.dispatchMouseEvent',{type:'mouseMoved',x,y});await settle();
+      assert.match(await run(()=>document.querySelector('.photo-direct-tip')?.textContent), /線/);
+      await mouse('mousePressed',x,y);await mouse('mouseReleased',x,y);await settle();
+      assert.equal((await marks())[0].color,'#2563eb');
+      await press('#shift-photo-compare-force-color');await settle();
+    });
+    await t.test('narrow and wide controls, Escape discards only the open dialog',async()=>{
+      await many([lens]);
+      for (const [w,h] of [[320,640],[360,740],[390,810],[430,780],[600,730],[768,420],[956,760],[1130,750],[1440,880]]) {
+        await resize(w,h);
+        const ui=await run(()=>[...document.querySelectorAll('.photo-annotation-trigger,.shift-photo-compare-save,.shift-photo-compare-close')].map(b=>{let r=b.getBoundingClientRect();return [r.x,r.y,r.width,b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))]}));
+        assert.ok(ui.length>=3 && ui.every(x=>x[3]),w+' '+JSON.stringify(ui));
+        await show('ink');
+        const pane=await run(()=>{const d=document.querySelector('.photo-annotations'),p=d.querySelector('.pa-body');return[d.scrollWidth-d.clientWidth,p.scrollWidth-p.clientWidth]});
+        assert.ok(pane.every(d=>d<=1),w+' '+JSON.stringify(pane));
+        await key('Escape');await settle();
+        assert.equal(await run(()=>[!!drawing.wrap(),document.querySelector('.photo-annotations')?.open].join(',')),'true,false');
+      }
+    });
+    await t.test('linked text follows movement, rotation and scale through save',async()=>{
+      await many([{...base,mode:'text',stretch:1,x:43,y:47,size:30,text:'要確認'}]);
+      await select(layer+'.text');await show('copy');await press('.pa-body .pa-check');await apply();
+      const act=async n=>run(n=>{const w=drawing.wrap(),m=w.querySelector('.text');m.style.left='55%';app.applyShiftPhotoCompareSettingsToMark(m,{angle:n,size:42});app.syncShiftPhotoCompareMarks(w);return app.captureImageEditSnapshot().wraps.map(w=>w.marks.map(d=>[d.imageX,d.size,d.angle,d.copyGroup]));},n);
+      const result=await act(45);
+      near(result[0][0][0],result[1][0][0],'position',.015);near(result[0][0][1],result[1][0][1],'size',.1);assert.equal(result[1][0][2],45);
+      await run(async()=>{await app.saveShiftPhotoCompare();});await settle();
+    });
+    await t.test('transparent dashed border, freehand, auto outline, reset and opaque style',async()=>{
+      await reset([{...base,fillWithBorder:true,fillAlpha:0,lineAlpha:0,dashed:true,outline:true,x:50}]);await screen('dash');
+      await select(rect);await show('style');await press(act('opaque'));await apply();
+      assert.equal(await count('.photo-custom-ink'),0);
+      await reset([{...base,mode:'freehand',points:[{x:44,y:45},{x:56,y:55}],outline:false,stroke:1.4,lineAlpha:60}]);
+      await screen('ink-alpha');
+      await select(layer+'.freehand');await show('style');await press(act('opaque'));await apply();
+      assert.equal(await run(()=>getComputedStyle(drawing.layer().querySelector('.freehand')).opacity),'1');
+    });
+    await t.test('save, preview, reload and recover registration plus editable annotations',async()=>{
+        await many([{...lens,lensInk:JSON.stringify([{tool:'arrow',xy:[.15,.4,.65,.5],width:.03,color:'#ef2929',both:true}])},
+            {...arrow,x:51,y:50,curve:.42,copyGroup:'photo-edit-01',lineAlpha:68},
+            {...base,x:55,y:65,mode:'circle',fillWithBorder:true,fillAlpha:30,lineAlpha:55},
+            {...base,x:40,y:38,mode:'number',text:'②',numberNote:'表示を点検'},
+            {...base,x:55,y:75,mode:'boxedText',numberLegend:'1',text:'②　表示を点検',size:26},
+            {mode:'registration',matrix:[1,.08,.07,-.04]}]);
+        const fields=()=>run(()=>drawing.marks().map(m=>[m.mode,m.numberNote||null,m.numberLegend||null,m.matrix||null,m.lensInk||null,m.curve||null,m.copyGroup||null,m.lineAlpha??null,m.fillAlpha??null]));
+        const old = await fields();assert.equal(old.length,6);
+        const proof=await run(async()=>{
+            const saved=await app.saveShiftPhotoCompare();
+            const entry=app.getImageEditVersions().filter(v=>v.kind==='saved').at(-1);
+            return [saved,entry?.snapshot?.wraps?.[0]?.marks?.map(m=>m.mode),!!entry];
+        });
+        assert.deepEqual(proof,[true,old.map(m=>m[0]),true]);
+        await reset([]);await many([]);
+        await run(async()=>{const saved=app.getImageEditVersions().filter(v=>v.kind==='saved').at(-1);if(!saved)throw Error('missing snapshot');app.applyImageEditSnapshot(saved.snapshot,false,true);await drawing.settle();});
+        assert.deepEqual(await fields(),old);
+        assert.equal(await count('.photo-aligned-base'),1);
+        await screen('restored');
+        await run(()=>app.toggleImageEditComparison());await settle();
+        assert.equal(await count('.photo-aligned-base'),0);
+        await run(()=>app.toggleImageEditComparison());await settle();
+        assert.equal(await count('.photo-aligned-base'),1);
+        assert.deepEqual(await fields(),old);
+        await undo();assert.equal(await count('.photo-aligned-base'),0);
+        await redo();assert.equal(await count('.photo-aligned-base'),1);
+        assert.deepEqual(await fields(),old);
+    });
+    await t.test('edit from the stroke dialog and cancel an uncommitted bend',async()=>{
+       await reset([arrow]);await select(layer+'.arrow');
+       await press('[data-adjust="line"]');await settle();
+       await press('[data-weight="180"]');await settle();
+       await press('.pa-appearance-link');await settle();
+       assert.equal(await run(()=>document.querySelector('.photo-annotations').open),true);
+       await set('[data-anno-range="lineAlpha"]',38);await apply();
+       let m=(await marks())[0];assert.equal(m.lineAlpha,62);assert.equal(m.stroke,1.8);
+       const [x,y]=await center(layer+'.photo-bend'),before=await history();
+       await mouse('mousePressed',x,y);await mouse('mouseMoved',x,y-45);await settle();await key('Escape');await mouse('mouseReleased',x,y-45);await settle();
+       assert.equal((await marks())[0].curve,undefined);assert.deepEqual(await history(),before);
+    });
+    await t.test('responsive lens pad without masks leaking through the source',async()=>{
+       await reset([{...base,mode:'mosaic',x:48,y:50,stretch:1,size:100},{...lens,x:48,y:50,angle:27,mode:'circle'}]);
+       await show('ink');
+       const sample=await run(()=>{let c=document.querySelector('.pa-pad canvas'),g=c.getContext('2d');return[...g.getImageData(c.width/2,c.height/2,1,1).data]});
+       assert.deepEqual(sample.slice(0,3),[51,65,85]);
+       await close();
+    });
+
+    await t.test('long explanations wrap in the photo without hiding a numbered pin', async () => {
+        const note = '点検時にボルトのゆるみとパッキンの破損を確認して、異常がある場合は点検簿に記録。';
+        await resize(1366,900);
+        await reset(Array.from({length:8}, (_,i) => ({...base,mode:'number',text:String(i+1),size:33,stretch:1,
+            x:37+7*(i%4), y:34+18*Math.floor(i/4), numberNote:i===2?note:'動作を確認'})));
+        await show('notes');
+        await apply();
+        await run(()=>app.selectShiftPhotoCompareMark(null));
+        await settle();
+        const legend=await bounds('[data-number-legend="1"]'), image=await imageBox();
+        assert.ok(legend.x>=image.left-1 && legend.x+legend.w<=image.right+1);
+        assert.ok(legend.y>=image.top-1 && legend.y+legend.h<=image.bottom+1);
+        const saved=await marks();
+        assert.equal(saved[2].numberNote,note);
+        assert.ok(saved.at(-1).text.split('\n').length>8);
+        const hidden=await run(()=>{
+            const box=drawing.layer().querySelector('[data-number-legend]').getBoundingClientRect();
+            return [...drawing.layer().querySelectorAll('.number')].some(m=>{
+                const r=m.getBoundingClientRect();
+                return r.left < box.right && r.right > box.left && r.top < box.bottom && r.bottom > box.top;
+            });
+        });
+        assert.equal(hidden,false);
+    });
+    await run(() => app.closeShiftPhotoCompare());
+});
+
 test('photo drawing effects: edit shapes, focus, link, hold and highlight', { timeout: 200000 }, async t => {
     const { run, page, key, press, drag, mouse, resize, screenshot, layer, action, bounds, center, reset, history, settle, near, base, rect } =
         await startPhotoSelectionHarness(t);
@@ -19803,32 +20190,7 @@ test('photo drawing effects: edit shapes, focus, link, hold and highlight', { ti
         await press(selector); await settle();
         assert.equal(await run(s => document.querySelector(s).getAttribute('aria-pressed'),selector),'true',selector);
     };
-    const canvasCheck = async (mode, points) => run(async (mode, points) => {
-        const wrap = drawing.wrap(), layer = drawing.layer();
-        const bounds = layer.getBoundingClientRect(), image = app.getShiftPhotoCompareDisplayImageRect(wrap);
-        let canvas = layer.querySelector('.photo-drawing-effects');
-        if (mode === 'photo') canvas = await app.renderShiftPhotoCompareWrapToCanvas(wrap);
-        if (mode === 'saved') canvas = await app.renderShiftPhotoCompareStoredMarksToCanvas(wrap,1200,{marks:drawing.marks()});
-        if (mode === 'all') canvas = await app.renderShiftPhotoCompareAllVisibleImagesToCanvas(1200);
-        if (mode === 'animation') {
-            const original = app._shiftPhotoCompareAnimationState;
-            app._shiftPhotoCompareAnimationState = { grid: wrap.closest('.shift-photo-compare-grid') };
-            try { canvas = await app.renderShiftPhotoCompareAnimationContentToCanvas(1200); }
-            finally { app._shiftPhotoCompareAnimationState = original; }
-        }
-        if (mode === 'manager') {
-            const url = await app.renderPhotoManagerImageWithMarks({src:wrap.querySelector(':scope > img').src,
-                marks:drawing.marks(),managerMarks:[],globalMarks:[],managerGlobalMarks:[],photoIndex:0,photoCount:1});
-            const img = await app.loadShiftPhotoCompareImage(url);
-            canvas = document.createElement('canvas'); canvas.width = img.naturalWidth; canvas.height = img.naturalHeight;
-            canvas.getContext('2d').drawImage(img,0,0);
-        }
-        const box = mode === 'live' ? bounds : mode === 'animation' ? wrap.closest('.shift-photo-compare-grid').getBoundingClientRect() : image;
-        return points.map(([x,y]) => {
-            const px = Math.floor((x - box.left) / box.width * canvas.width), py = Math.floor((y - box.top) / box.height * canvas.height);
-            return Array.from(canvas.getContext('2d').getImageData(px,py,1,1).data);
-        });
-    },mode,points);
+    const canvasCheck = photoOutputSampler(run);
     const imageBox = () => run(() => app.getShiftPhotoCompareDisplayImageRect(drawing.wrap()));
     const lensCenter = async () => {
         const [m] = await marks(), p = await imageBox();
