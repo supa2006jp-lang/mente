@@ -51,7 +51,8 @@ body #forma-manual[open]{display:flex;flex-direction:column}
  min-height:0;padding:22px 30px 24px;overflow:auto;overscroll-behavior:contain;overflow-wrap:anywhere;
  scrollbar-gutter:stable;scrollbar-color:#b7cbd5 transparent;outline-offset:-3px;
 }
-#forma-manual .manual-category{font-size:13px;color:#206680;font-weight:600;line-height:1.45}
+#forma-manual .manual-category{display:flex;align-items:baseline;flex-wrap:wrap;gap:2px 8px;font-size:13px;color:#206680;font-weight:600;line-height:1.45}
+#forma-manual .manual-terms-hint{margin-left:auto;color:#506c7d;font-size:12px;font-weight:400}
 #forma-manual h2{font-size:24px;font-weight:750;line-height:1.4;margin:3px 0 9px;outline:none;color:#102e43}
 #forma-manual h3{margin:20px 0 8px;font-size:15px;font-weight:700;line-height:1.5;color:#0f405a}
 #forma-manual .manual-intro{font-size:16px;line-height:1.65}
@@ -102,5 +103,101 @@ body #forma-manual[data-directory]{height:min(880px,calc(100dvh - 36px))}
  #forma-manual .manual-filters{top:-16px;grid-template-columns:1fr}
  #forma-manual .manual-list{grid-template-columns:1fr}
  #forma-manual .manual-first,#forma-manual .manual-example,#forma-manual .manual-tip{padding:10px 12px}
+}
+#forma-manual .manual-head button[data-manual-pin]{gap:6px;background:#086c81;border-color:#086c81;color:#fff}
+#forma-manual .manual-head button[data-manual-pin]:hover{background:#005467}
+#forma-manual .manual-head button[data-manual-pin] svg{flex:none}
+#forma-manual .manual-notice,#forma-manual .manual-current{
+ font-size:14px;line-height:1.7;border-radius:5px 10px 10px 5px;padding:9px 14px;
+ margin:13px 0 0;color:#663803;background:#fff4db;border-left:4px solid #cc6c0b;
+}
+#forma-manual .manual-current{background:#f3f7fb;border-color:#608bad;color:#274a65}
+#forma-manual .manual-notice strong,#forma-manual .manual-current strong{font-size:14px;font-weight:750}
+#forma-manual .manual-notice>p,#forma-manual .manual-current p{margin:1px 0 0}
+#forma-manual .manual-first{margin:13px 0}
+#forma-manual ol li{grid-template-columns:25px minmax(0,1fr) auto;padding:4px 0;row-gap:4px}
+#forma-manual ol li[aria-current=step]{background:#edf7fa;border-radius:6px;box-shadow:0 0 0 5px #edf7fa}
+#forma-manual button.manual-where{
+ gap:5px;background:#f5fafb;color:#0c647a;border-color:#bdd6df;padding:4px 8px;
+ min-height:30px;font-size:13px;white-space:nowrap;align-self:start;
+}
+#forma-manual button.manual-where::before{
+ content:'';width:10px;height:10px;border-radius:50%;border:1.5px solid currentColor;
+ background:radial-gradient(circle,currentColor 2px,transparent 2.4px);
+}
+#forma-manual button.manual-where:hover,#forma-manual button.manual-lessons:hover{background:#d4f1f6;border-color:#66a7b7}
+#forma-manual li button.manual-link{padding:3px 7px;min-height:28px;font-size:13px;margin-top:4px}
+#forma-manual li button.manual-link::before{content:'解説';margin-right:6px;font-weight:400;color:#386277}
+#forma-manual button.manual-lessons{
+ display:flex;width:100%;justify-content:space-between;margin:14px 0 10px;
+ padding:9px 14px;background:#ecf7fa;border-color:#b0d9e2;color:#085b70;
+}
+#forma-manual button.manual-lessons::after{content:'›';font-size:21px;font-weight:400;line-height:1}
+#forma-manual p.manual-howto{font-size:14px;color:#456278;margin-bottom:10px}
+#forma-manual button.manual-term{
+ display:inline;vertical-align:baseline;white-space:normal;padding:0;margin:0;min-height:0;
+ font:inherit;line-height:inherit;letter-spacing:inherit;text-align:inherit;
+ background:none;border:none;box-shadow:none;border-radius:2px;cursor:help;
+ color:#00627a;text-decoration:underline dotted 1.5px;text-underline-offset:3px;
+}
+#forma-manual .manual-notice button.manual-term{color:#83450b}
+#forma-manual button.manual-term:hover,#forma-manual button.manual-term[aria-expanded=true]{background:#d3f1f7;color:#07475c;text-decoration-style:solid}
+#forma-manual .manual-meaning{border:1px solid #a5cdd8;border-radius:9px;background:white;color:#20445b;margin:8px 0 3px;line-height:1.65;padding:10px 13px;font-size:14px;scroll-margin-block:9px}
+#forma-manual .manual-meaning strong{color:#065e72;font-size:15px}
+#forma-manual .manual-meaning button{float:right;min-height:28px;width:28px;font-size:19px;padding:0;line-height:1;margin:0 0 3px 7px}
+#forma-manual .manual-meaning .manual-figure{display:block;max-width:380px;width:100%;height:auto;margin:6px auto 0}
+#forma-manual .manual-visual{background:#f7fbfc;border-radius:11px;padding:10px 12px 8px;border:1px solid #d4e4eb;margin:13px 0 10px;font-size:14px}
+#forma-manual .manual-switches{display:flex;align-items:stretch;padding:3px;gap:2px;border-radius:8px;background:#e2eef2}
+#forma-manual .manual-switches button{flex:1 1 auto;border-color:transparent;background:transparent;color:#37586e;padding:5px 7px;min-height:32px;border-radius:6px;font-size:13px}
+#forma-manual .manual-switches button:hover{background:#f5fafb}
+#forma-manual .manual-switches button[aria-pressed=true]{color:#005970;background:white;border-color:#c0d5db;box-shadow:0 1px 2px #30586919}
+#forma-manual .manual-diagram>.manual-figure{margin:10px auto 4px}
+#forma-manual .manual-compare{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;margin:9px 0 2px}
+#forma-manual .manual-compare strong{grid-column:1/-1;text-align:center;color:#204055}
+#forma-manual .manual-compare>div{background:#fff;border:1px solid #c3dfd3;border-radius:7px;padding:6px 6px 8px}
+#forma-manual .manual-compare>div.manual-bad{border-color:#eed0c5}
+#forma-manual .manual-compare svg{width:100%;max-width:194px;margin:2px auto 5px}
+#forma-manual .manual-figure .ink{fill:#23516a}
+#forma-manual .manual-figure .helix{stroke-width:4;stroke:#237b9a}
+#forma-manual .manual-compare p{display:flex;gap:5px;justify-content:center;align-items:baseline;color:#195c47;line-height:1.5;font-size:14px}
+#forma-manual .manual-compare p b{font-size:17px;line-height:1;font-weight:800}
+#forma-manual .manual-compare .manual-bad p{color:#973b23}
+#forma-manual .manual-trial{padding:7px 3px 2px}
+#forma-manual .manual-readout{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+#forma-manual .manual-readout output{
+ display:inline;color:#00647b;
+ font-family:inherit;font-size:16px;font-weight:700;line-height:1.3;font-variant-numeric:tabular-nums;
+ background:none;padding:0;width:auto;min-width:0;border:none;
+}
+#forma-manual button.manual-reset{margin-left:auto;font-size:12px;border-radius:6px;padding:3px 8px;min-height:27px}
+#forma-manual .manual-trial svg{max-width:405px;margin:4px auto 0}
+#forma-manual .manual-trial input[type=range]{
+ display:block;width:100%;padding:0;border:0;min-height:30px;height:32px;margin:3px 0;
+ background:none;cursor:ew-resize;accent-color:#08778e;appearance:auto;touch-action:pan-y;
+}
+#forma-manual .manual-trial small{display:block;color:#466477;font-size:12px;margin-top:4px}
+body #thread-fit-note{margin:0;padding:6px 9px;color:inherit;background:#ed9b1924;border-left:3px solid #e69622;border-radius:4px;font-size:13px;line-height:1.5}
+body [data-manual-highlight]{outline:3px solid #ff940a!important;outline-offset:2px!important;box-shadow:0 0 0 6px #fff7e4,0 0 0 8px #b3540e55!important;scroll-margin:12px}
+body :is(input,select,textarea)[data-manual-highlight]{outline-offset:-1px!important;box-shadow:0 0 0 2px #fff7e4!important}
+body :is(canvas,[data-manual-viewport])[data-manual-highlight]{outline-offset:-5px!important;box-shadow:none!important}
+@media(max-width:620px){
+ #forma-manual:not([data-directory]) .manual-brand{display:none}
+ #forma-manual .manual-head [data-manual-close]{margin-left:auto}
+ #forma-manual .manual-head{gap:4px;padding:8px}
+}
+@media(max-width:520px){
+ #forma-manual ol li{grid-template-columns:25px minmax(0,1fr);column-gap:7px}
+ #forma-manual button.manual-where{grid-column:2;justify-self:start}
+ #forma-manual .manual-visual{padding:7px}
+ #forma-manual .manual-switches button{padding:5px 3px;font-size:12px}
+ #forma-manual .manual-compare p{font-size:13px}
+ #forma-manual .manual-compare>div{padding:3px 4px 6px}
+ #forma-manual .manual-head button{padding:5px 6px;font-size:13px}
+}
+@media(max-width:385px){
+ #forma-manual .manual-head button[data-manual-pin] svg{display:none}
+ #forma-manual .manual-head button{font-size:12px;padding:5px}
+ #forma-manual .manual-readout output{font-size:14px}
+ #forma-manual .manual-meaning{padding:8px}
 }
 `;

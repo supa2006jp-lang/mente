@@ -16,6 +16,14 @@ export function renderThreadDialog(surface){
  options.innerHTML='<label>作成時に自動プル<input id="thread-auto-pull" type="checkbox"></label><label>プル距離 (mm)<input id="thread-pull-distance" type="number" min="-1000" max="1000" step="any" disabled></label><p>チェックすると、ねじの両側面と山頂面をまとめて調整してから作成します。マイナスで山を引っ込め、かみ合わせに余裕を付けます。距離は「プレス／プル」と共通で記憶します。</p>';
  $('thread-direction').closest('label').after(options);
  const checkbox=$('thread-auto-pull'),distance=$('thread-pull-distance');distance.value=rememberedDistance();
+ if(surface?.internal){
+  const note=document.createElement('p');
+  note.id='thread-fit-note';
+  note.textContent='メネジは自動プルをオンにし、距離をマイナスにします。オフで印刷すると、同じ径のボルトでもはまらないことがあります。';
+  options.prepend(note);
+  checkbox.setAttribute('aria-describedby',note.id);
+  distance.setAttribute('aria-describedby',note.id);
+ }
  checkbox.onchange=()=>{distance.disabled=!checkbox.checked;distance.required=checkbox.checked;if(checkbox.checked){distance.value=rememberedDistance();distance.focus();distance.select();}};
  distance.addEventListener('input',()=>{if(checkbox.checked)rememberDistance(distance.value);});
 }

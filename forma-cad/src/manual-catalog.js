@@ -1,3 +1,4 @@
+import {lessons,lessonGroup} from './manual-lessons.js';
 import {basicsPages} from './manual-basics.js';
 import {sketchPages} from './manual-sketch.js';
 import {solidPages} from './manual-solid.js';
@@ -18,6 +19,7 @@ import {commandSearchText} from './command-search.js';
 // Use stable command IDs. Labels can change with selection, mode or the file name.
 export const manualGroups=[
  ['はじめの一歩',basicsPages],
+ [lessonGroup,lessons],
  ['スケッチを描く',sketchPages],
  ['立体を作る・削る',solidPages],
  ['移動・複製・曲面',editPages],
@@ -197,13 +199,14 @@ export function manualKey(id){
 // A new user may know the result they want but not its CAD name.
 // Exact everyday phrases take priority over a partial title such as 保存した視点.
 const intentions={
+ thread:'メネジ めねじ 雌ねじ オネジ 雄ねじ 自動プル ボルトが入らない ボルトがはまらない ねじが入らない ねじがきつい',
  start:'はじめて 初めて 初心者 入門 最初 何から始める 板を作る 板を作りたい 直方体 四角い板',
  view:'見失った モデルが消えた 全体を見たい 拡大 ズーム 見る向きを変える 視点を変えたい',
  choose:'選び方 選べない クリックできない 面を選びたい',
  rectangle:'しかく 四角 四角形 ちょうほうけい 四角を描く 四角を描きたい',
  circle:'えん 丸 まる 円を描く 円を描きたい 円柱 円柱を作る 円柱を作りたい 円盤',
  line:'せん 直線 線を引く 線を引きたい 線を描く',
- extrude:'立体にする 立体にしたい 厚みをつけたい 厚さをつけたい 押し出したい',
+ extrude:'テーパー プロファイル 立体にする 立体にしたい 厚みをつけたい 厚さをつけたい 押し出したい',
  hole:'あな あなあけ 穴をあける 穴を開ける 穴をあけたい 穴を開けたい 穴のあけ方 穴の開け方 丸い穴 貫通穴',
  fillet:'角を丸く かどを丸く かどをまるく 角を丸くする 角を丸くしたい かどをまるくしたい 角を丸めたい',
  chamfer:'角を落としたい 角を斜めにする 角を削る',
@@ -233,7 +236,7 @@ export function searchManuals(query){
  // over a cross-reference in a troubleshooting note.
  index??=Object.entries(manuals).map(([key,p])=>{
   const phrases=intentions[key]?.split(' ').map(normalize)||[];
-  const fields=[p.title,commandSearchText(p.title)+' '+phrases.join(' '),p.summary+' '+p.first,p.steps.join(' '),p.example+' '+p.fix].map(normalize);
+  const fields=[p.title,commandSearchText(p.title)+' '+phrases.join(' '),p.summary+' '+p.first+' '+(p.notice||''),p.steps.join(' '),p.example+' '+p.fix].map(normalize);
   return {key,fields,phrases};
  });
  const results=[];

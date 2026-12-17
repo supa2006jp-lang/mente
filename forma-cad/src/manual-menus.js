@@ -1,5 +1,6 @@
 import {manualBindings,manualKey,manuals} from './manual-catalog.js';
 import {bookIcon,openManual} from './manual-reader.js';
+import {configureManual,bindManualPanel} from './manual-context.js';
 import {manualStyle} from './manual-style.js';
 
 const modes={
@@ -80,8 +81,9 @@ function mount(root,button){
  if(title&&button.parentElement!==title)title.append(button);
 }
 
-export function installManualMenus({editorKey,isSketchMirror}){
+export function installManualMenus({editorKey,isSketchMirror,selection}){
  if(document.getElementById('forma-manual-style'))return;
+ configureManual(selection);
  const style=document.createElement('style');style.id='forma-manual-style';
  style.textContent=manualStyle;document.head.append(style);
  const seen=new WeakSet();
@@ -101,6 +103,7 @@ export function installManualMenus({editorKey,isSketchMirror}){
   }
   const caption=id==='editor'?key=>key==='start'?'使い方':'':id==='workspace-commands'?(key,title)=>key==='search'?'使い方':title:null;
   const {button,sync}=manualButton(resolve,caption);
+  bindManualPanel(button,root);
   function refresh(){
    if(!root.isConnected||root.hidden||root.tagName==='DIALOG'&&!root.open)return;
    mount(root,button);

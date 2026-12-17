@@ -1,5 +1,10 @@
 import {manualGroups,manuals,searchManuals} from './manual-catalog.js';
-import {manualFigure} from './manual-figures.js';
+import {lessonGroup} from './manual-lessons.js';
+import {currentHint} from './manual-context.js';
+import {createCoach} from './manual-coach.js';
+import {stepTargets} from './manual-places.js';
+import {manualVisual} from './manual-visual.js';
+import {markTerms,closeTerm} from './manual-terms.js';
 
 export const bookIcon='<svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true" focusable="false">'+
  '<path d="M12 6C9.6 4.4 5.3 4 2 5v14c3.3-1 7.6-.6 10 1 2.4-1.6 6.7-2 10-1V5c-3.3-1-7.6-.6-10 1Zm0 0v14M5 9c1.3-.2 2.7 0 4 .5M15 9.5c1.3-.5 2.7-.7 4-.5"/></svg>';
@@ -15,7 +20,7 @@ function action(label,run,cls){
  const b=element('button',label,cls);b.type='button';b.onclick=run;return b;
 }
 
-let reader;
+let reader,coach;
 // A modal can sit on top of an already open command dialog. The outer
 // command and its inputs stay mounted for the whole visit, including Back.
 function makeReader(){
@@ -25,50 +30,97 @@ function makeReader(){
  dialog.id='forma-manual';dialog.setAttribute('aria-labelledby','manual-heading');
  dialog.innerHTML='<div class="manual-head"><span class="manual-brand">'+bookIcon+'操作マニュアル</span>'+
   '<button type="button" data-manual-back>← 戻る</button>'+
+  '<button type="button" data-manual-pin title="小窓にして手順を見ながら作業します"><svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="1.5" y="3" width="17" height="14" rx="2"/><path d="M2 7h16M11 7v10"/></svg>見ながら作業</button>'+
   '<button type="button" data-manual-index>目次・検索</button>'+
   '<button type="button" data-manual-close aria-label="マニュアルを閉じる" title="閉じる（Esc）">×</button></div>'+
   '<div class="manual-scroll" tabindex="0" role="region" aria-labelledby="manual-heading"></div>';
  const page=dialog.querySelector('.manual-scroll'),back=dialog.querySelector('[data-manual-back]');
  const contents=dialog.querySelector('[data-manual-index]'),close=dialog.querySelector('[data-manual-close]');
  let opener,location,history=[],outside=false;
+ const pin=dialog.querySelector('[data-manual-pin]');
  function exit(){
   dialog.close();
   if(opener?.isConnected)opener.focus({preventScroll:true});
-  opener=null;history=[];location=null;
+  opener=null;history=[];location=null;coach?.resume();
  }
- function go(key){
+ function follow(index,locate=false){
+  const key=location.key;
+  coach??=createCoach((topic,step)=>reader.open(topic,opener,step));
+  coach.pause();
+  dialog.close();
+  history=[];location=null;
+  coach.start(key,index,locate);
+ }
+ pin.onclick=()=>follow(location.step);
+ function go(key,category='',step=0){
   if(location){
    location.top=page.scrollTop;
    location.focus=document.activeElement?.dataset.manualLink;
    history.push(location);
   }
-  location={key,query:'',top:0};render();
+  location={key,category,step,query:'',top:0};render();
  }
  function link(key){
   const btn=action(manuals[key].title,()=>go(key),'manual-link');
   btn.dataset.manualLink=key;
   return btn;
  }
+ function lessonsLink(){
+  const b=action('目的別チュートリアル',()=>go(null,lessonGroup),'manual-lessons');
+  b.title='小物入れ、名札、ねじ、ヒンジ付きケースなどを順番に作ります';
+  return b;
+ }
  function article(key){
-  const {summary,first,steps,example,fix,links}=manuals[key];
+  const {summary,first,steps,example,fix,links,notice,topics}=manuals[key];
   const intro=element('div',null,'manual-intro');
   intro.append(element('p',summary));
-  const figure=manualFigure(key);
+  if(notice){
+   const note=element('div',null,'manual-notice');
+   note.append(element('strong','メネジ側の注意'),element('p',notice));
+   intro.append(note);
+  }
+  const figure=manualVisual(key);
   if(figure)intro.append(figure);
+  const hint=currentHint(topics?.[location.step]||key);
+  if(hint){
+   const status=element('div',null,'manual-current');
+   status.append(element('strong',hint.summary),element('p',hint.next));
+   intro.append(status);
+  }
   const start=element('div',null,'manual-first');start.append(element('h3','はじめに'),element('p',first));
   const instructions=element('ol');
-  steps.forEach(step=>instructions.append(element('li',step)));
+  steps.forEach((step,index)=>{
+   const li=element('li'),body=element('div');
+   body.append(element('p',step));
+   if(topics)body.append(link(topics[index]));
+   li.append(body);
+   if(stepTargets[key][index]!=='outside'){
+    const where=action('場所を表示',()=>follow(index,true),'manual-where');
+    where.setAttribute('aria-label','手順'+(index+1)+'の場所を表示');
+    where.title='小窓にして、使うボタンや入力欄を囲みます';
+    li.append(where);
+   }
+   if(index===location.step&&coach?.lesson?.key===key)li.setAttribute('aria-current','step');
+   instructions.append(li);
+  });
   const sample=element('div',null,'manual-example');
   sample.append(element('h3','たとえば'),element('p',example));
   const help=element('div',null,'manual-tip');
   help.append(element('h3','うまくいかないとき'),element('p',fix));
+  if(key==='start')page.append(lessonsLink());
+  if(topics)page.append(element('p','「見ながら作業」で手順を小窓にできます。下の各手順から使う機能の説明も読めます。','manual-howto'));
   page.append(intro,start,element('h3','操作手順'),instructions,sample,help);
+  markTerms(page);
+  if(page.querySelector('.manual-term')){
+   page.querySelector('.manual-category').append(element('span','点線の用語を押すと図で解説','manual-terms-hint'));
+  }
   if(links.length){
    const related=element('div',null,'manual-links');
    for(const next of links)related.append(link(next));
    page.append(element('h3','関連する操作'),related);
   }
-  page.append(action('操作に戻る',exit,'manual-return'));
+  if(key!=='start')page.append(lessonsLink());
+  page.append(action(coach?.lesson?'小窓に戻る':'操作に戻る',exit,'manual-return'));
  }
  function directory(){
   const input=element('input');input.type='search';input.autocomplete='off';
@@ -93,6 +145,7 @@ function makeReader(){
    const query=input.value;
    location.query=query;
    location.category=category.value;
+   tutorials.hidden=!!category.value||!!query;
    const keys=searchManuals(query).filter(key=>!category.value||categories.get(key)===category.value);
    results.replaceChildren();
    if(!query.trim()&&!category.value){
@@ -103,13 +156,14 @@ function makeReader(){
     section('',keys);
    }
   }
-  page.append(filters,count,results);
+  const tutorials=lessonsLink();tutorials.onclick=()=>{input.value='';category.value=lessonGroup;update();page.scrollTop=0;};
+  page.append(tutorials,filters,count,results);
   input.oninput=category.onchange=()=>{update();page.scrollTop=0;};update();
  }
  function render(restore=false){
   const key=location.key;
   dialog.toggleAttribute('data-directory',!key);
-  back.hidden=history.length===0;contents.hidden=!key;
+  back.hidden=history.length===0;contents.hidden=!key;pin.hidden=!key;
   const heading=element('h2',key?manuals[key].title:'目次');heading.id='manual-heading';heading.tabIndex=-1;
   page.replaceChildren();
   if(key)page.append(element('div',categories.get(key),'manual-category'));
@@ -118,7 +172,7 @@ function makeReader(){
   const target=restore&&location.focus;
   const control=target&&page.querySelector('[data-manual-link="'+target+'"]');
   page.scrollTop=location.top;
-  if(dialog.open)(control||page.querySelector('input')||heading).focus({preventScroll:true});
+  if(dialog.open)(control||page.querySelector('input[type=search]')||heading).focus({preventScroll:true});
  }
  back.onclick=()=>{if(history.length){location=history.pop();render(true);}};
  contents.onclick=()=>go(null);
@@ -140,11 +194,12 @@ function makeReader(){
  });
  dialog.addEventListener('wheel',e=>e.stopPropagation(),{passive:true});
  document.body.append(dialog);
- return {dialog,exit,open(key,trigger){
+ return {dialog,exit,open(key,trigger,step=0){
   if(dialog.open)return;
-  opener=trigger;go(key);dialog.showModal();
-  (page.querySelector('input')||page.querySelector('h2')).focus({preventScroll:true});
+  coach?.pause();opener=trigger;go(key,'',step);dialog.showModal();
+  (page.querySelector('input[type=search]')||page.querySelector('h2')).focus({preventScroll:true});
   page.scrollTop=0;
+  if(step)page.querySelector('li[aria-current=step]')?.scrollIntoView({block:'center'});
  }};
 }
 export function openManual(key,trigger){
@@ -163,6 +218,14 @@ export function installManualKeyboard(){
    if(event.type==='keyup'||event.repeat){event.preventDefault();event.stopImmediatePropagation();return;}
   }
   if(!reader?.dialog.open){
+   if(coach&&event.target===coach.host){
+    event.stopImmediatePropagation();
+    if(event.type==='keydown'&&!event.isComposing){
+     if(escape){event.preventDefault();release=true;coach.end();}
+     else if(coach.dragKey(event.key))event.preventDefault();
+    }
+    return;
+   }
    if(event.target?.closest?.('button[data-manual]')&&['Enter',' '].includes(event.key))event.stopImmediatePropagation();
    return;
   }
@@ -170,7 +233,7 @@ export function installManualKeyboard(){
   if(event.isComposing||event.keyCode===229)return;
   if(escape&&event.type==='keydown'){
    event.preventDefault();
-   if(!event.repeat){release=true;reader.exit();}
+   if(!event.repeat){release=true;if(!closeTerm(reader.dialog))reader.exit();}
   }
   if((event.ctrlKey||event.metaKey)&&['s','k'].includes(event.key.toLowerCase()))event.preventDefault();
  }
