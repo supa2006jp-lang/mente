@@ -3,7 +3,7 @@
 <head>
     <meta name="referrer" content="strict-origin-when-cross-origin">
     <meta charset="UTF-8">
-    <meta name="maintenance-build" content="20261217-maintenance143">
+    <meta name="maintenance-build" content="20261217-maintenance144">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
     <meta http-equiv="Pragma" content="no-cache">
@@ -14,7 +14,7 @@
     <link rel="stylesheet" href="assets/vendor/fontsource/noto-sans-jp/5.2.6/index.css">
     <!-- FontAwesome -->
     <link rel="stylesheet" href="all.min.css?v=6.5.1-embedded3">
-    <link rel="stylesheet" href="style.css?v=20261217-maintenance137">
+    <link rel="stylesheet" href="style.css?v=20261217-maintenance144">
     <link rel="stylesheet" href="workspace-improvements.css?v=20261217-maintenance143">
     <link rel="stylesheet" href="part-orders.css?v=20261217-maintenance140">
     <link rel="stylesheet" href="part-inventory.css?v=20261217-maintenance142">
@@ -655,10 +655,6 @@
                                     <span>グループ内分岐（任意）</span>
                                     <input type="text" id="tips-branch-input" list="tips-branch-list" placeholder="例: 電気 / 機械 / Aライン">
                                 </label>
-                                <label>
-                                    <span>下位分岐（任意）</span>
-                                    <input type="text" id="tips-sub-branch-input" list="tips-sub-branch-list" placeholder="例: センサー / リフト / 設定値">
-                                </label>
                                 <label class="tips-body-field">
                                     <div class="tips-body-label-row">
                                         <span>本文</span>
@@ -724,10 +720,13 @@
                             </div>
                             <datalist id="tips-group-list"></datalist>
                             <datalist id="tips-branch-list"></datalist>
-                            <datalist id="tips-sub-branch-list"></datalist>
                         </section>
 
                         <section class="tips-board-panel" id="tips-board">
+                            <label class="tips-board-owner" for="tips-board-owner-filter">
+                                <span><i class="fa-solid fa-users" aria-hidden="true"></i> カード表示</span>
+                                <select id="tips-board-owner-filter" onchange="app.switchTipsOwner(this)"><option value="">全員</option></select>
+                            </label>
                             <div class="tips-toolbar">
                                 <div class="tips-toolbar-actions">
                                 <div class="tips-view-toggle" role="group" aria-label="TIPS表示切替">
@@ -1214,7 +1213,7 @@
     <script src="app-history.js?v=20261216-maintenance126"></script>
     <script src="app-analysis-dashboard.js?v=20261217-maintenance140"></script>
     <script src="app-ranking-guides.js?v=20261206-maintenance67"></script>
-    <script src="app-tips.js?v=20261217-maintenance137"></script>
+    <script src="app-tips.js?v=20261217-maintenance144"></script>
     <script src="app-skills.js?v=20261211-maintenance72"></script>
     <script src="app-outlook-assist.js?v=20261114-fix123"></script>
     <script src="app-worktime.js?v=20261206-maintenance66"></script>

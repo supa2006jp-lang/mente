@@ -29611,14 +29611,16 @@ test('TIPS owners: changed roster cannot silently reroute a draft, and a former 
         const stopped = [store.activeData.tipsNotes.length, body.value, field.value, field.selectedOptions[0].disabled];
         field.value = '作業者B'; field.onchange();
         await app.saveTipsNote();
+        const selected = [filter.value, app.getOwnerTips().map(n => n.body)];
+        filter.value = 'owner:作業者A'; filter.onchange();
         app.editTipsNote('old');
         const previous = [field.value, field.selectedOptions[0].disabled];
         field.value = '作業者B'; field.onchange();
         await app.saveTipsNote();
-        return [stopped, previous, store.activeData.tipsNotes.map(note => note.owner),
+        return [stopped, selected, previous, store.activeData.tipsNotes.map(note => note.owner),
             [...filter.options].some(option => option.value === 'owner:作業者A')];
     });
-    assert.deepEqual(actual, [[1, '新しいメモ', '作業者A', true], ['作業者A', true], ['作業者B', '作業者B'], false]);
+    assert.deepEqual(actual, [[1, '新しいメモ', '作業者A', true], ['owner:作業者B', ['新しいメモ']], ['作業者A', true], ['作業者B', '作業者B'], false]);
 });
 
 test('parts beginner: pick a shelf and used stock, cancel, then record a single issue without changing the order', async t => {
@@ -30280,4 +30282,298 @@ test('parts first steps: long suggestions, totals and matching controls stay rea
             q('#part-inventory [name=actual]').value, q('.pi-count-progress').classList.contains('pi-complete')];
     });
     assert.deepEqual(result, [true, true, true, '0', true]);
+});
+
+async function openTipsCardTransferFixture(t, overrides = {}) {
+    const fixture = await openMaintenanceLedgerFixture(t);
+    const shared = { id: 's', group: '点検', branch: '朝', subBranch: '旧分類名', body: '共通のメモ',
+        createdAt: '2026-01-02T01:02:03Z', updatedAt: '2026-02-03T04:05:06Z',
+        attachments: [{ name: '添付.txt', type: 'text/plain', size: 1, dataUrl: 'data:text/plain;base64,QQ==' }] };
+    await fixture.seed({
+        shiftNotebookGroupPresets: [{ members: ['甲', '乙', '応援', '旧担当'] }],
+        archivedWorkers: ['旧担当'], shiftNotebookMemberTypes: { '応援': 'support' },
+        tipsNotes: [shared, { id: 'a', group: '点検', branch: '朝', owner: '甲', body: '始業点検' },
+            { id: 'b', group: '部品', owner: '乙', body: '棚卸し' }], ...overrides
+    });
+    await fixture.run(async () => {
+        app.switchView('tips');
+        await app.renderTips();
+        app.setTipsDisplayMode('group');
+    });
+    return { ...fixture, shared };
+}
+
+test('TIPS card transfer: shared to core member keeps one complete card and survives reload', async t => {
+    const { run, page, shared } = await openTipsCardTransferFixture(t);
+    const result = await run(async () => {
+        const q = s => document.querySelector(s);
+        const move = q('#tips-list .tips-owner-move-btn[data-note-id=s]');
+        move.click();
+        const select = q('#tips-move-to'), form = select.form;
+        const initial = [move.textContent.trim(), !!app._editingTipsId, q('#tips-owner-move').open,
+            [...select.options].map(o => o.value).sort(), form.querySelector('[type=submit]').disabled];
+        select.value = 'owner:甲'; select.onchange();
+        await form.onsubmit(new Event('submit'));
+        await store.waitForSaveQueueIdle();
+        return [initial, q('#tips-owner-filter').value, q('#tips-board-owner-filter').value, q('#tips-owner').value,
+            q('#tips-count-pill').textContent, [...document.querySelectorAll('#tips-list .tips-owner-move-btn')].map(b => b.dataset.noteId).sort(),
+            store.activeData.tipsNotes.length, store.activeData.tipsNotes.find(n => n.id === 's')];
+    });
+    assert.deepEqual(result, [['個人へ移動', false, true, ['', 'owner:乙', 'owner:甲'], true],
+        'owner:甲', 'owner:甲', '甲', '2件', ['a', 's'], 3, { ...shared, owner: '甲' }]);
+    await reloadApp(page, 'reload after TIPS transfer');
+    const saved = await run(() => store.activeData.tipsNotes.filter(n => n.id === 's'));
+    assert.deepEqual(saved, [{ ...shared, owner: '甲' }]);
+});
+
+test('TIPS card transfer: cancel, stay in source for further moves, transfer between people and back to shared', async t => {
+    const { run } = await openTipsCardTransferFixture(t);
+    const result = await run(async () => {
+        const q = s => document.querySelector(s), filter = q('#tips-owner-filter');
+        const choose = value => { filter.value = value; filter.onchange(); };
+        const move = async (value, follow) => {
+            q('#tips-list .tips-owner-move-btn[data-note-id=s]').click();
+            const dialog = q('#tips-owner-move'), select = q('#tips-move-to');
+            const done = new Promise(resolve => dialog.addEventListener('close', () => resolve(), { once: true }));
+            const choices = [...select.options].map(o => o.value).sort();
+            if (!value) q('#tips-owner-move [type=button]').click();
+            else {
+                select.value = value; select.onchange();
+                q('#tips-owner-move input').checked = follow;
+                await select.form.onsubmit(new Event('submit'));
+            }
+            await done;
+            return [choices, filter.value, q('#tips-owner').value, app.getOwnerTips().map(n => n.id).sort()];
+        };
+        choose('owner:');
+        const cancelled = await move(null), stayed = await move('owner:甲', false);
+        choose('owner:甲');
+        const changed = await move('owner:乙', true), shared = await move('owner:', true);
+        choose('');
+        return [cancelled, stayed, changed, shared, app.getOwnerTips().length, 'owner' in app.getOwnerTips().find(n => n.id === 's')];
+    });
+    assert.deepEqual(result, [
+        [['', 'owner:乙', 'owner:甲'], 'owner:', '', ['s']],
+        [['', 'owner:乙', 'owner:甲'], 'owner:', '', []],
+        [['', 'owner:', 'owner:乙'], 'owner:乙', '乙', ['b', 's']],
+        [['', 'owner:', 'owner:甲'], 'owner:', '', ['s']], 3, false
+    ]);
+});
+
+test('TIPS card transfer: destination and both owner filters follow the visible cards without losing unsaved content', async t => {
+    const { run } = await openTipsCardTransferFixture(t);
+    const actual = await run(async () => {
+        const q = s => document.querySelector(s), field = q('#tips-owner'), top = q('#tips-owner-filter'), board = q('#tips-board-owner-filter');
+        const body = q('#tips-body-input');
+        const change = (control, value) => { control.value = value; control.dispatchEvent(new Event('change')); };
+        const snapshot = () => [top.value, board.value, field.value, body.value, q('#tips-count-pill').textContent,
+            [...document.querySelectorAll('#tips-list .tips-note-body')].map(el => el.textContent.trim()).sort()];
+        body.value = '入力中';
+        change(field, '甲');
+        const first = snapshot();
+        q('#tips-view-time').click();
+        change(field, '乙');
+        const second = snapshot();
+        const confirm = window.confirm;
+        window.confirm = () => false;
+        change(board, 'owner:甲');
+        const blocked = snapshot();
+        window.confirm = () => true;
+        change(board, 'owner:');
+        window.confirm = confirm;
+        const common = snapshot();
+        change(top, 'owner:乙');
+        q('#tips-view-map').click();
+        app.setTipsMapLayout('tree');
+        const map = () => [q('#tips-list').textContent.includes('始業点検'), q('#tips-list').textContent.includes('棚卸し'),
+            q('#tips-list').textContent.includes('共通のメモ'), q('#tips-board-owner-filter').value];
+        const tree = map();
+        change(field, '甲');
+        app.setTipsMapLayout('circle');
+        const circle = map();
+        change(board, '');
+        return [first, second, blocked, common, tree, circle, app.getOwnerTips().length, field.value];
+    });
+    const b = ['owner:乙', 'owner:乙', '乙', '入力中', '1件', ['棚卸し']];
+    assert.deepEqual(actual, [
+        ['owner:甲', 'owner:甲', '甲', '入力中', '1件', ['始業点検']], b, b,
+        ['owner:', 'owner:', '', '', '1件', ['共通のメモ']], [false, true, false, 'owner:乙'],
+        [true, false, false, 'owner:甲'], 3, ''
+    ]);
+});
+
+test('TIPS card transfer: map, preview and edit keep legacy cards together with two visible levels', async t => {
+    const { run } = await openTipsCardTransferFixture(t);
+    const result = await run(async () => {
+        const q = s => document.querySelector(s);
+        const hidden = () => !q('[id^=tips-sub-branch]') && !q('#tips-list').innerHTML.includes('旧分類名')
+            && !document.body.innerText.includes('下位分岐') && !document.body.innerText.includes('旧分類名');
+        const initial = hidden();
+        const old = store.activeData.tipsNotes.find(n => n.id === 's');
+        const copy = app.getTipsCopyText(old, 'full');
+        q('#tips-search-input').value = '旧分類名'; app.renderTips();
+        const excluded = !q('#tips-list .tips-note-card');
+        q('#tips-search-input').value = '';
+        q('#tips-view-time').click();
+        const time = hidden();
+        q('#tips-view-map').click(); app.setTipsMapLayout('circle');
+        const circle = [hidden(), q('#tips-list').textContent.includes('始業点検'), q('#tips-list').textContent.includes('共通のメモ')];
+        app.setTipsMapLayout('tree');
+        const tree = [hidden(), document.querySelectorAll('#tips-list .tips-map-note').length];
+        app.openTipsMapNodeNotes('branch', app.normalizeTipsLabel('朝'), '朝', app.normalizeTipsLabel('点検'));
+        const items = [hidden(), document.querySelectorAll('#tips-map-node-notes .tips-owner-move-btn').length];
+        app.openTipsNotePreview('s');
+        const preview = hidden();
+        q('#tips-note-preview .tips-owner-move-btn').click();
+        const select = q('#tips-move-to');
+        select.value = 'owner:甲'; select.onchange();
+        await select.form.onsubmit(new Event('submit'));
+        const closed = !q('#tips-map-node-notes') && !q('#tips-note-preview');
+        app.editTipsNote('s');
+        const clean = !app.hasUnsavedTipsDraft();
+        q('#tips-body-input').value = '訂正済み';
+        await app.saveTipsNote();
+        q('#tips-body-input').value = '追加カード';
+        await app.saveTipsNote();
+        const notes = store.activeData.tipsNotes;
+        const edited = notes.find(n => n.id === 's'), added = notes.find(n => n.body === '追加カード');
+        return [initial, copy, excluded, time, circle, tree, items, preview, closed, clean, hidden(),
+            edited.subBranch, edited.body, edited.owner, added.owner, 'subBranch' in added];
+    });
+    assert.deepEqual(result, [true, '点検 / 朝\n共通のメモ', true, true, [true, true, true], [true, 3],
+        [true, 2], true, true, true, true, '旧分類名', '訂正済み', '甲', '甲', false]);
+});
+
+test('TIPS card transfer: keep a different draft in place and preserve pending edits to the moved card', async t => {
+    const { run } = await openTipsCardTransferFixture(t);
+    const result = await run(async () => {
+        const q = s => document.querySelector(s), filter = q('#tips-owner-filter');
+        const move = async id => {
+            q('#tips-list [data-note-id=' + id + '].tips-owner-move-btn').click();
+            const dialog = q('#tips-owner-move');
+            const done = new Promise(resolve => dialog.addEventListener('close', () => resolve(), { once: true }));
+            const select = q('#tips-move-to');
+            const follow = [q('.tips-move-follow').hidden, q('.tips-move-follow input').checked, !q('.tips-move-draft').hidden];
+            select.value = 'owner:乙'; select.onchange();
+            await select.form.onsubmit(new Event('submit'));
+            await done;
+            return follow;
+        };
+        app.editTipsNote('s');
+        const body = q('#tips-body-input');
+        body.value = '未保存の更新';
+        const other = [await move('a'), body.value, filter.value, q('#tips-owner').value, app._editingTipsId];
+        const same = [await move('s'), body.value, filter.value, q('#tips-owner').value, app._editingTipsId,
+            app.hasUnsavedTipsDraft(), store.activeData.tipsNotes.find(n => n.id === 's').body];
+        await app.saveTipsNote();
+        const s = store.activeData.tipsNotes.find(n => n.id === 's');
+        return [other, same, s.owner, s.body, s.attachments.length, app.hasUnsavedTipsDraft()];
+    });
+    assert.deepEqual(result, [[[true, false, true], '未保存の更新', '', '', 's'],
+        [[false, true, true], '未保存の更新', 'owner:乙', '乙', 's', true, '共通のメモ'],
+        '乙', '未保存の更新', 1, false]);
+});
+
+test('TIPS card transfer: an edit destination changes the board immediately but keeps the source attachment usable until save', async t => {
+    const { run } = await openTipsCardTransferFixture(t);
+    const result = await run(async () => {
+        const q = s => document.querySelector(s), field = q('#tips-owner');
+        app.editTipsNote('s');
+        q('#tips-body-input').value = '保存して移動';
+        field.value = '甲'; field.onchange();
+        const before = [q('#tips-list .tips-note-body').textContent.trim(), app.getOwnerTips().length,
+            'owner' in store.activeData.tipsNotes.find(n => n.id === 's'), q('#tips-body-input').value];
+        await app.openTipsAttachment('s', 0);
+        const open = !!q('#tips-attachment-viewer');
+        app.closeTipsAttachmentViewer();
+        await app.openTipsAttachment('b', 0);
+        const blocked = !q('#tips-attachment-viewer') && !app.getTipsActionNote('b');
+        await app.saveTipsNote();
+        const saved = store.activeData.tipsNotes.find(n => n.id === 's');
+        return [before, open, blocked, saved.owner, saved.body, saved.attachments.length, app.getOwnerTips().length];
+    });
+    assert.deepEqual(result, [['始業点検', 1, false, '保存して移動'], true, true, '甲', '保存して移動', 1, 2]);
+});
+
+test('TIPS card transfer: stale destinations, departments and ambiguous card IDs never change an owner', async t => {
+    const { run } = await openTipsCardTransferFixture(t);
+    const result = await run(async () => {
+        const q = s => document.querySelector(s);
+        const card = () => q('#tips-list .tips-owner-move-btn[data-note-id=s]');
+        card().click();
+        const select = q('#tips-move-to');
+        select.value = 'owner:甲'; select.onchange();
+        store.activeData.shiftNotebookMemberTypes['甲'] = 'support';
+        await select.form.onsubmit(new Event('submit'));
+        const changed = [select.value, [...select.options].map(o => o.value), q('#tips-owner-move [type=submit]').disabled,
+            !q('.tips-move-error').hidden];
+        select.value = 'owner:乙'; select.onchange();
+        const dept = store.data.currentDepartmentId;
+        store.data.currentDepartmentId = 'changed-during-move';
+        try { await select.form.onsubmit(new Event('submit')); }
+        finally { store.data.currentDepartmentId = dept; }
+        const stopped = select.disabled && q('.tips-move-error').textContent.includes('部署');
+        const dialog = q('#tips-owner-move');
+        const closed = new Promise(resolve => dialog.addEventListener('close', () => resolve(), { once: true }));
+        dialog.close(); await closed;
+        const notes = store.activeData.tipsNotes;
+        notes.push({ id: 's', group: '別', body: '別カード' });
+        card().click();
+        return [changed, stopped, !q('#tips-owner-move'), notes.filter(n => n.id === 's').map(n => 'owner' in n)];
+    });
+    assert.deepEqual(result, [['', ['', 'owner:乙'], true, true], true, true, [false, false]]);
+});
+
+test('TIPS card transfer: no core roster prevents new transfers but former staff cards can return to shared', async t => {
+    const { run } = await openTipsCardTransferFixture(t, { shiftNotebookGroupPresets: [],
+        tipsNotes: [{ id: 's', body: '共有' }, { id: 'a', owner: '元担当', body: '申し送り' }] });
+    const actual = await run(async () => {
+        const q = s => document.querySelector(s);
+        q('#tips-list .tips-owner-move-btn[data-note-id=s]').click();
+        const dialog = q('#tips-owner-move');
+        const noTarget = [q('#tips-move-to').disabled, q('#tips-owner-move [type=submit]').disabled,
+            q('.tips-move-error').textContent.includes('基幹社員')];
+        const closed = new Promise(resolve => dialog.addEventListener('close', () => resolve(), { once: true }));
+        dialog.close(); await closed;
+        const filter = q('#tips-owner-filter');
+        filter.value = 'owner:元担当'; filter.onchange();
+        q('#tips-list .tips-owner-move-btn[data-note-id=a]').click();
+        const select = q('#tips-move-to');
+        const choices = [...select.options].map(o => o.value);
+        select.value = 'owner:'; select.onchange();
+        await select.form.onsubmit(new Event('submit'));
+        return [noTarget, choices, filter.value, app.getOwnerTips().length, [...filter.options].some(o => o.value === 'owner:元担当')];
+    });
+    assert.deepEqual(actual, [[true, true, true], ['', 'owner:'], 'owner:', 2, false]);
+});
+
+test('TIPS card transfer: failed storage rolls back and double submit writes just once on retry', async t => {
+    const { run } = await openTipsCardTransferFixture(t);
+    const result = await run(async () => {
+        const q = s => document.querySelector(s);
+        const write = store.writeSaveSnapshot;
+        const filter = q('#tips-owner-filter');
+        filter.value = 'owner:'; filter.onchange();
+        await store.waitForSaveQueueIdle();
+        const move = async () => {
+            q('#tips-list .tips-owner-move-btn[data-note-id=s]').click();
+            const dialog = q('#tips-owner-move');
+            const closed = new Promise(resolve => dialog.addEventListener('close', () => resolve(), { once: true }));
+            const select = q('#tips-move-to');
+            select.value = 'owner:乙'; select.onchange();
+            await Promise.all([select.form.onsubmit(new Event('submit')), select.form.onsubmit(new Event('submit'))]);
+            await closed;
+            return [filter.value, app.getOwnerTips().map(n => n.id).sort(), store.activeData.tipsNotes.length,
+                store.activeData.tipsNotes.find(n => n.id === 's').owner || '', app._tipsSaveInProgress];
+        };
+        let writes = 0;
+        try {
+            store.writeSaveSnapshot = async () => { throw new Error('TIPS simulated save error'); };
+            const rollback = await move();
+            store.writeSaveSnapshot = async function (...args) { writes++; return write.apply(this, args); };
+            const retry = await move();
+            return [rollback, retry, writes];
+        } finally { store.writeSaveSnapshot = write; }
+    });
+    assert.deepEqual(result, [['owner:', ['s'], 3, '', false], ['owner:乙', ['b', 's'], 3, '乙', false], 1]);
 });
