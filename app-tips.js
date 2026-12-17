@@ -401,6 +401,8 @@
     };
 
     proto.renderTips = function () {
+        this._tipsCircleObserver?.disconnect();
+        this._tipsCircleObserver = null;
         this.stopTipsInlineAudio?.();
         this.stopTipsSyntheticSpeech?.();
         const list = document.getElementById('tips-list');
@@ -461,6 +463,7 @@
 
         this._tipsVisibleIds = new Set(filtered.map(note => note.id));
         this.syncTipsSelection(filtered);
+        if (!filtered.length || mode !== 'map' || this.getTipsMapLayout() !== 'circle') this._tipsCircleSelection = null;
         const active = !!(terms.length || filters.group || filters.branch || filters.attachment !== 'all');
         this.renderTipsStorageSummary(filtered, active ? notes.length : null);
         document.getElementById('tips-reset-filters').hidden = !active;
@@ -486,6 +489,8 @@
 
         if (mode === 'map') {
             list.innerHTML = this.getTipsMemoryMapHtmlV3(filtered);
+            const grid = list.querySelector('.tips-map-circle-grid');
+            if (grid) this.bindTipsCircleMap(grid);
             return;
         }
 
@@ -1474,9 +1479,12 @@
 
     proto.moveTipsCircleGroup = function (groupKey = '', direction = 0) {
         const keys = this.collectTipsMapGroupsV4(this.getOwnerTips()).map(group => group.key);
+        // Move past the next visible group without changing the slots of hidden groups.
+        const shown = [...document.querySelectorAll('#tips-list .tips-circle-group')].map(el => el.dataset.tipsCircleGroupKey);
+        const visible = shown.includes(groupKey) ? shown : keys;
         const from = keys.indexOf(groupKey);
-        const to = from + (Number(direction) < 0 ? -1 : 1);
-        if (from < 0 || to < 0 || to >= keys.length) return;
+        const to = keys.indexOf(visible[visible.indexOf(groupKey) + (Number(direction) < 0 ? -1 : 1)]);
+        if (from < 0 || to < 0) return;
         [keys[from], keys[to]] = [keys[to], keys[from]];
         this.saveTipsCircleGroupOrder(keys, 'custom');
         this.renderTips();
@@ -1647,7 +1655,7 @@
                         <i class="fa-regular fa-circle-dot"></i> サークル
                     </button>
                 </div>
-                ${layout === 'circle' ? `
+                ${layout === 'circle' && sortedGroups.length > 1 ? `
                     <label class="tips-circle-sort-controls">
                         <i class="fa-solid fa-arrow-down-a-z"></i>
                         <span>自動整理</span>
@@ -1660,16 +1668,16 @@
                         </select>
                     </label>
                 ` : ''}
-                <div class="tips-map-bulk-actions">
+                ${layout === 'tree' ? `<div class="tips-map-bulk-actions">
                     <button type="button" onclick="app.setTipsMapCollapseAll(false)">
                         <i class="fa-solid fa-up-right-and-down-left-from-center"></i> 全て開く
                     </button>
                     <button type="button" onclick="app.setTipsMapCollapseAll(true)">
                         <i class="fa-solid fa-down-left-and-up-right-to-center"></i> 全て閉じる
                     </button>
+                </div>` : ''}
                 </div>
-                </div>
-                <div class="tips-map-minimap">
+                ${layout === 'circle' && sortedGroups.length === 1 ? '' : `<div class="tips-map-minimap">
                     <b><i class="fa-solid fa-map"></i> ミニマップ</b>
                     <div>
                         ${sortedGroups.map(group => `
@@ -1679,7 +1687,7 @@
                             </button>
                         `).join('')}
                     </div>
-                </div>
+                </div>`}
                 ${bodyHtml}
             </div>
         `;
@@ -1740,115 +1748,208 @@
         return `<div class="tips-map-circle-grid">${sortedGroups.map((group, index) => this.getTipsMemoryMapCircleGroupHtmlV2(group, index, sortedGroups.length)).join('')}</div>`;
     };
 
-    proto.getTipsMemoryMapCircleGroupHtml = function (group = {}) {
-        const branches = [...(group.branches?.values?.() || [])].sort((a, b) => a.label.normalize('NFKC').localeCompare(b.label.normalize('NFKC'), 'ja'));
-        const nodes = [];
-        branches.forEach((branch, branchIndex) => {
-            const baseAngle = (Math.PI * 2 * branchIndex) / Math.max(branches.length, 1) - Math.PI / 2;
-            nodes.push({
-                type: 'branch',
-                label: branch.label,
-                count: branch.notes.length,
-                angle: baseAngle,
-                radius: 30,
-                html: `<button type="button" class="tips-circle-node branch" onclick="app.renameTipsMapLabel('branch', '${this.escapeTipsAction(branch.key)}', '${this.escapeTipsAction(branch.label)}', '${this.escapeTipsAction(group.key)}')" title="分岐名を変更"><i class="fa-solid fa-code-branch"></i><span>${this.escapeHtml(branch.label)}</span><small>${branch.notes.length}</small></button>`
-            });
-            const notes = branch.notes
-                .slice()
-                .sort((a, b) => this.compareTipsNotes(a, b, 'updatedDesc'))
-                .slice(0, 8);
-            notes.forEach((note, noteIndex) => {
-                const spread = Math.min(0.7, Math.PI / Math.max(notes.length + 1, 3));
-                const offset = (noteIndex - (notes.length - 1) / 2) * spread;
+    // Use fixed positions for the branches, but let CSS measure the cards.
+    // The keys identify the path even after sorting, editing or reflow.
+    proto.getTipsMemoryMapCircleGroupHtmlV2 = function (group, groupIndex = 0, groupCount = 1) {
+        const branches = [...group.branches.values()].sort((a, b) => a.label.normalize('NFKC').localeCompare(b.label.normalize('NFKC'), 'ja'));
+        const layout = branches.length === 1 ? 'single'
+            : branches.length <= 4 && branches.every(b => b.notes.length <= 2) ? 'orbit' : 'fan';
+        const label = group.label || '未分類';
+        const key = this.escapeTipsAction(group.key);
+        const name = this.escapeTipsAction(label);
+        const pathKey = (...parts) => this.escapeHtml(JSON.stringify([group.key, ...parts]));
+        const branchHtml = (branch, side) => {
+            const open = `app.openTipsMapNodeNotes('branch', '${this.escapeTipsAction(branch.key)}', '${this.escapeTipsAction(branch.label)}', '${key}')`;
+            const recent = [...branch.notes].sort((a, b) => this.compareTipsNotes(a, b, 'updatedDesc')).slice(0, 8);
+            const cards = recent.map(note => {
                 const body = String(note.body || '').trim();
-                const summary = body.length > 22 ? `${body.slice(0, 22)}...` : body;
-                nodes.push({
-                    type: 'note',
-                    angle: baseAngle + offset,
-                    radius: 50,
-                    html: `<button type="button" class="tips-circle-node note" onclick="app.openTipsNotePreview('${this.escapeTipsAction(note.id)}')" title="${this.escapeHtml(body || '本文なし')}"><i class="fa-regular fa-note-sticky"></i><span>${this.escapeHtml(summary || '本文なし')}</span></button>`
-                });
-            });
-        });
-        const nodeHtml = nodes.map(node => {
-            const x = 50 + Math.cos(node.angle) * node.radius;
-            const y = 50 + Math.sin(node.angle) * node.radius;
-            return `<div class="tips-circle-node-wrap ${this.escapeHtml(node.type)}" style="left:${x.toFixed(2)}%;top:${y.toFixed(2)}%;">${node.html}</div>`;
-        }).join('');
-        return `
-            <section class="tips-circle-group" id="tips-map-group-${this.escapeHtml(group.key)}" style="${this.getTipsCardStyle(group.notes?.[0] || {})}">
-                <div class="tips-circle-ring">
-                    <div class="tips-circle-center">
-                        <span class="tips-map-hub-icon"><i class="fa-solid fa-layer-group"></i></span>
-                        <b>${this.escapeHtml(group.label || '未分類')}</b>
-                        <small>${group.notes?.length || 0}件 / ${branches.length}分岐</small>
-                        <div class="tips-map-label-actions">
-                            <button type="button" class="tips-map-color-btn" onclick="app.openTipsGroupColorDialog('${this.escapeTipsAction(group.key)}', '${this.escapeTipsAction(group.label)}')" title="系統色を変更"><i class="fa-solid fa-palette"></i></button>
-                            <button type="button" onclick="app.renameTipsMapLabel('group', '${this.escapeTipsAction(group.key)}', '${this.escapeTipsAction(group.label)}')" title="グループ名を変更"><i class="fa-solid fa-pen"></i></button>
-                        </div>
-                    </div>
-                    ${nodeHtml}
+                const text = body || String(note.attachments?.[0]?.name || '本文なし');
+                const title = text.length > 96 ? Array.from(text.slice(0, 96)).slice(0, 48).join('') + '…' : text;
+                const id = this.escapeTipsAction(note.id);
+                const sound = body || this.getTipsPrimaryAudioIndex(note) >= 0 ? this.getTipsSoundButtonHtml(note, 'tips-circle-audio-btn') : '';
+                return `<div class="tips-circle-node-wrap note" data-circle-target="${pathKey(branch.key, note.id)}">
+                    <button type="button" class="tips-circle-node note" draggable="true"
+                        ondragstart="app.startTipsCircleNoteDrag(event, '${id}')" ondragend="app.endTipsCircleNoteDrag()"
+                        onclick="${body ? `app.openTipsBodyEditor('${id}', true)` : `app.editTipsNote('${id}')`}"
+                        title="${this.escapeHtml(title)}" aria-label="${this.escapeHtml(title)}を${body ? '拡大表示' : '編集'}">
+                        <i class="fa-regular fa-note-sticky" aria-hidden="true"></i><span>${this.escapeHtml(title)}</span>
+                    </button>
+                    ${sound}
+                </div>`;
+            }).join('');
+            const remaining = branch.notes.length - recent.length;
+            return `<div class="tips-circle-arm ${side}">
+                <div class="tips-circle-node-wrap branch" data-circle-target="${pathKey(branch.key)}">
+                    <button type="button" class="tips-circle-node branch" onclick="${open}" title="${this.escapeHtml(branch.label)} のTIPSを表示">
+                        <i class="fa-solid fa-code-branch" aria-hidden="true"></i><span>${this.escapeHtml(branch.label)}</span><small>${branch.notes.length}</small>
+                    </button>
                 </div>
-            </section>
-        `;
+                <div class="tips-circle-leaves">${cards}
+                    ${remaining ? `<button type="button" class="tips-circle-more" onclick="${open}" data-circle-target="${pathKey(branch.key, null)}" title="この分岐の一覧を表示">ほか${remaining}件</button>` : ''}
+                </div>
+            </div>`;
+        };
+        let arms;
+        if (layout === 'fan') {
+            const wings = [[], []], sizes = [0, 0];
+            for (const branch of branches) {
+                const side = sizes[0] <= sizes[1] ? 0 : 1;
+                wings[side].push(branchHtml(branch, side ? 'east' : 'west'));
+                sizes[side] += Math.min(branch.notes.length, 9);
+            }
+            arms = wings.map((parts, i) => `<div class="tips-circle-wing ${i ? 'east' : 'west'}">${parts.join('')}</div>`).join('');
+        } else {
+            const slots = branches.length === 1 ? ['east'] : branches.length === 2 ? ['west', 'east'] : ['north', 'west', 'east', 'south'];
+            arms = branches.map((branch, i) => branchHtml(branch, slots[i])).join('');
+        }
+        const reorder = groupCount > 1 ? `<div class="tips-circle-order-actions" role="group" aria-label="サークルの順番を変更">
+            <button type="button" class="tips-circle-drag-handle" draggable="true" ondragstart="app.startTipsCircleGroupDrag(event, '${key}')" ondragend="app.endTipsCircleGroupDrag()" title="ドラッグして並べ替え" aria-label="${this.escapeHtml(label)}をドラッグして並べ替え"><i class="fa-solid fa-grip" aria-hidden="true"></i></button>
+            <button type="button" onclick="app.moveTipsCircleGroup('${key}', -1)" ${groupIndex === 0 ? 'disabled' : ''} title="前へ移動" aria-label="前へ移動"><i class="fa-solid fa-chevron-left" aria-hidden="true"></i></button>
+            <button type="button" onclick="app.moveTipsCircleGroup('${key}', 1)" ${groupIndex === groupCount - 1 ? 'disabled' : ''} title="後へ移動" aria-label="後へ移動"><i class="fa-solid fa-chevron-right" aria-hidden="true"></i></button>
+        </div>` : '<div class="tips-circle-caption"><i class="fa-regular fa-circle-dot" aria-hidden="true"></i>サークル</div>';
+        return `<section class="tips-circle-group ${layout}" id="tips-map-group-${this.escapeHtml(group.key)}" data-tips-circle-group-key="${this.escapeHtml(group.key)}"
+            aria-label="${this.escapeHtml(label)}" ondragover="app.dragOverTipsCircleGroup(event, '${key}')" ondragleave="app.leaveTipsCircleGroupDrag(event)" ondrop="app.dropTipsCircleGroup(event, '${key}')" style="${this.getTipsCardStyle({group: label})}">
+            <div class="tips-circle-tools">
+                ${reorder}
+                ${this.getTipsGroupMoveButton(label)}
+                <details class="tips-circle-editor">
+                    <summary><i class="fa-solid fa-pen" aria-hidden="true"></i>グループ編集</summary>
+                    <div>
+                        <button type="button" class="tips-map-color-btn" onclick="this.closest('details').open=false; app.openTipsGroupColorDialog('${key}', '${name}')" title="系統色を変更"><i class="fa-solid fa-palette" aria-hidden="true"></i>色変更</button>
+                        <button type="button" onclick="this.closest('details').open=false; app.renameTipsMapLabelV2('group', '${key}', '${name}')" title="グループ名を変更"><i class="fa-solid fa-pen" aria-hidden="true"></i>名前変更</button>
+                    </div>
+                </details>
+            </div>
+            <div class="tips-circle-ring">
+                <svg class="tips-circle-links" aria-hidden="true" preserveAspectRatio="none"></svg>
+                <button type="button" class="tips-circle-center" data-circle-target="${pathKey()}" onclick="app.openTipsMapNodeNotes('group', '${key}', '${name}')" title="${this.escapeHtml(label)} のTIPSを表示">
+                    <i class="fa-solid fa-layer-group" aria-hidden="true"></i><b>${this.escapeHtml(label)}</b><small>${group.notes.length}件</small>
+                </button>
+                ${arms}
+            </div>
+        </section>`;
     };
 
-    proto.getTipsMemoryMapCircleGroupHtmlV2 = function (group = {}, groupIndex = 0, groupCount = 0) {
-        const branches = [...(group.branches?.values?.() || [])].sort((a, b) => a.label.normalize('NFKC').localeCompare(b.label.normalize('NFKC'), 'ja'));
-        const nodes = [];
-        branches.forEach((branch, branchIndex) => {
-            const baseAngle = (Math.PI * 2 * branchIndex) / Math.max(branches.length, 1) - Math.PI / 2;
-            nodes.push({
-                type: 'branch',
-                angle: baseAngle,
-                radius: 24,
-                html: `<button type="button" class="tips-circle-node branch" onclick="app.openTipsMapNodeNotes('branch', '${this.escapeTipsAction(branch.key)}', '${this.escapeTipsAction(branch.label)}', '${this.escapeTipsAction(group.key)}')" title="配下のTIPSを表示"><i class="fa-solid fa-code-branch"></i><span>${this.escapeHtml(branch.label)}</span><small>${branch.notes.length}</small></button>`
-            });
-            const notes = branch.notes
-                .slice()
-                .sort((a, b) => this.compareTipsNotes(a, b, 'updatedDesc'))
-                .slice(0, 8);
-            notes.forEach((note, noteIndex) => {
-                const spread = Math.min(0.86, Math.PI / Math.max(notes.length + 1, 3));
-                const offset = (noteIndex - (notes.length - 1) / 2) * spread;
-                const body = String(note.body || '').trim();
-                const summary = body.length > 22 ? `${body.slice(0, 22)}...` : body;
-                const soundButton = this.getTipsSoundButtonHtml(note, 'tips-circle-audio-btn');
-                nodes.push({
-                    type: 'note',
-                    angle: baseAngle + offset,
-                    radius: 45,
-                    html: `<button type="button" class="tips-circle-node note${body ? ' has-body' : ''}" draggable="true" ondragstart="app.startTipsCircleNoteDrag(event, '${this.escapeTipsAction(note.id)}')" ondragend="app.endTipsCircleNoteDrag()" onclick="${body ? `app.openTipsBodyEditor('${this.escapeTipsAction(note.id)}')` : `app.editTipsNote('${this.escapeTipsAction(note.id)}')`}" title="${body ? 'クリックで本文を拡大表示' : 'クリックで編集'} / ドラッグで別サークルへ移動"><i class="fa-regular fa-note-sticky"></i><span>${this.escapeHtml(summary || '本文なし')}</span></button>${soundButton}`
-                });
-            });
+    // Build connections once per render. Use rendered coordinates so text wrapping,
+    // browser zoom and a resized sidebar all keep the two ends on the right cards.
+    function drawCircleLinks(ring) {
+        const frame = ring.getBoundingClientRect();
+        if (!frame.width || !frame.height || !ring.isConnected) return;
+        const svg = ring.querySelector('.tips-circle-links');
+        const flow = getComputedStyle(ring).getPropertyValue('--circle-flow').trim();
+        const rect = el => {
+            const b = el.getBoundingClientRect();
+            return { x: b.left - frame.left + b.width / 2, y: b.top - frame.top + b.height / 2,
+                w: b.width / 2, h: b.height / 2 };
+        };
+        const hub = rect(ring.querySelector('.tips-circle-center'));
+        const curve = (a, b, vertical) => {
+            if (vertical) {
+                const sign = Math.sign(b.y - a.y);
+                const from = a.y + sign * a.h, to = b.y - sign * b.h;
+                const mid = (from + to) / 2;
+                return `M${a.x},${from} C${a.x},${mid} ${b.x},${mid} ${b.x},${to}`;
+            }
+            const sign = Math.sign(b.x - a.x);
+            const from = a.x + sign * a.w, to = b.x - sign * b.w;
+            const mid = (from + to) / 2;
+            return `M${from},${a.y} C${mid},${a.y} ${mid},${b.y} ${to},${b.y}`;
+        };
+        const lines = [];
+        for (const arm of ring.querySelectorAll('.tips-circle-arm')) {
+            const branch = rect(arm.querySelector('.tips-circle-node-wrap.branch'));
+            const upright = flow === 'column' || (flow === 'orbit' && arm.matches('.north, .south'));
+            if (flow === 'rail') {
+                const x = Math.min(12, (branch.x - branch.w) / 2);
+                lines.push(`M${hub.x - hub.w},${hub.y} H${x+6} q-6,0 -6,6 V${branch.y-6} q0,6 6,6 H${branch.x-branch.w}`);
+            } else lines.push(curve(hub, branch, upright));
+            for (const leaf of arm.querySelectorAll('.tips-circle-leaves > *')) {
+                lines.push(curve(branch, rect(leaf), upright || flow === 'orbit'));
+            }
+        }
+        svg.setAttribute('viewBox', `0 0 ${frame.width} ${frame.height}`);
+        lines.forEach((line, i) => svg.children[i].setAttribute('d', line));
+    }
+
+    proto.bindTipsCircleMap = function (grid) {
+        const scope = JSON.stringify([store.data.currentDepartmentId, this._tipsOwnerScope]);
+        const parents = new Map(), wires = new Map(), children = new Map();
+        const observer = this._tipsCircleObserver = new ResizeObserver(entries => {
+            const rings = new Set(entries.map(entry => entry.target.closest('.tips-circle-ring')));
+            for (const ring of rings) if (ring) drawCircleLinks(ring);
         });
-        const nodeHtml = nodes.map(node => {
-            const x = 50 + Math.cos(node.angle) * node.radius;
-            const y = 50 + Math.sin(node.angle) * node.radius;
-            return `<div class="tips-circle-node-wrap ${this.escapeHtml(node.type)}" style="left:${x.toFixed(2)}%;top:${y.toFixed(2)}%;">${node.html}</div>`;
-        }).join('');
-        return `
-            <section class="tips-circle-group" id="tips-map-group-${this.escapeHtml(group.key)}" data-tips-circle-group-key="${this.escapeHtml(group.key)}" ondragover="app.dragOverTipsCircleGroup(event, '${this.escapeTipsAction(group.key)}')" ondragleave="app.leaveTipsCircleGroupDrag(event)" ondrop="app.dropTipsCircleGroup(event, '${this.escapeTipsAction(group.key)}')" style="${this.getTipsCardStyle(group.notes?.[0] || {})}">
-                ${this.getTipsGroupMoveButton(group.label)}
-                <div class="tips-circle-ring">
-                    <div class="tips-circle-center">
-                        <button type="button" class="tips-circle-drag-handle" draggable="true" ondragstart="app.startTipsCircleGroupDrag(event, '${this.escapeTipsAction(group.key)}')" ondragend="app.endTipsCircleGroupDrag()" onclick="event.preventDefault()" title="ドラッグしてサークルを並べ替え" aria-label="${this.escapeHtml(group.label || '未分類')}を並べ替え"><i class="fa-solid fa-grip"></i></button>
-                        <span class="tips-map-hub-icon"><i class="fa-solid fa-layer-group"></i></span>
-                        <b>${this.escapeHtml(group.label || '未分類')}</b>
-                        <small>${group.notes?.length || 0}件 / ${branches.length}分岐</small>
-                        <div class="tips-map-label-actions">
-                            <button type="button" class="tips-map-color-btn" onclick="app.openTipsGroupColorDialog('${this.escapeTipsAction(group.key)}', '${this.escapeTipsAction(group.label)}')" title="系統色を変更"><i class="fa-solid fa-palette"></i></button>
-                            <button type="button" onclick="app.renameTipsMapLabelV2('group', '${this.escapeTipsAction(group.key)}', '${this.escapeTipsAction(group.label)}')" title="グループ名を変更"><i class="fa-solid fa-pen"></i></button>
-                        </div>
-                        <div class="tips-circle-order-actions" aria-label="サークルの順番を変更">
-                            <button type="button" onclick="app.moveTipsCircleGroup('${this.escapeTipsAction(group.key)}', -1)" ${groupIndex <= 0 ? 'disabled' : ''} title="前へ移動"><i class="fa-solid fa-chevron-left"></i></button>
-                            <button type="button" onclick="app.moveTipsCircleGroup('${this.escapeTipsAction(group.key)}', 1)" ${groupIndex >= groupCount - 1 ? 'disabled' : ''} title="後へ移動"><i class="fa-solid fa-chevron-right"></i></button>
-                        </div>
-                    </div>
-                    ${nodeHtml}
-                </div>
-            </section>
-        `;
+        for (const ring of grid.querySelectorAll('.tips-circle-ring')) {
+            const svg = ring.querySelector('.tips-circle-links');
+            const hub = ring.querySelector('.tips-circle-center');
+            const connect = (parent, node) => {
+                const wire = document.createElementNS(svg.namespaceURI, 'path');
+                svg.append(wire);
+                parents.set(node, parent);
+                wires.set(node, wire);
+                if (!children.has(parent)) children.set(parent, []);
+                children.get(parent).push(node);
+            };
+            for (const arm of ring.querySelectorAll('.tips-circle-arm')) {
+                const branch = arm.querySelector('.tips-circle-node-wrap.branch');
+                connect(hub, branch);
+                for (const leaf of arm.querySelectorAll('.tips-circle-leaves > *')) connect(branch, leaf);
+                observer.observe(arm);
+            }
+            observer.observe(ring);
+        }
+        let active, selected;
+        const marked = [];
+        const show = target => {
+            if (target === active) return;
+            for (const el of marked) el.classList.remove('on-route', 'route-end');
+            marked.length = 0;
+            active = target;
+            if (!target) return;
+            function mark(node) {
+                marked.push(node);
+                if (wires.has(node)) marked.push(wires.get(node));
+            }
+            for (let node = target; node; node = parents.get(node)) mark(node);
+            if (target.matches('.branch')) (children.get(target) || []).forEach(mark);
+            for (const el of marked) el.classList.add('on-route');
+            target.classList.add('route-end');
+        };
+        const select = target => {
+            selected = target;
+            this._tipsCircleSelection = target ? { scope, key: target.dataset.circleTarget } : null;
+            show(target);
+        };
+        const last = this._tipsCircleSelection;
+        if (last) {
+            const nodes = last.scope === scope ? grid.querySelectorAll('[data-circle-target]') : [];
+            select([...nodes].find(el => el.dataset.circleTarget === last.key) || null);
+        }
+        const nodeAt = el => {
+            const node = el?.closest?.('[data-circle-target]');
+            return node && grid.contains(node) ? node : null;
+        };
+        grid.addEventListener('pointerover', event => {
+            const target = nodeAt(event.target);
+            if (target && event.pointerType !== 'touch') show(target);
+        });
+        grid.addEventListener('pointerout', event => {
+            if (nodeAt(event.target) && !nodeAt(event.relatedTarget)) show(nodeAt(document.activeElement) || selected);
+        });
+        grid.addEventListener('focusin', event => show(nodeAt(event.target) || selected));
+        grid.addEventListener('focusout', event => show(nodeAt(event.relatedTarget) || selected));
+        // Capture the path before the editor re-renders, or the audio button stops propagation.
+        grid.addEventListener('click', event => {
+            const target = nodeAt(event.target);
+            if (target || event.target.closest('.tips-circle-ring')) select(target || null);
+        }, true);
+        grid.addEventListener('keydown', event => {
+            if (event.key !== 'Escape') return;
+            const menu = event.target.closest('details[open]');
+            if (menu) {
+                menu.open = false;
+                menu.querySelector('summary').focus();
+            } else select(null);
+        });
     };
 
     proto.getTipsMemoryMapTreeHtml = function (sortedGroups = []) {
@@ -3520,17 +3621,18 @@
         textarea.dispatchEvent(new Event('input', { bubbles: true }));
     };
 
-    proto.openTipsBodyEditor = function (noteId = '') {
+    proto.openTipsBodyEditor = function (noteId = '', fromCircle = false) {
         if (this._tipsSaveInProgress || this._tipsDeleteInProgress) return;
         const note = noteId ? this.getTipsActionNote(noteId) : null;
         if (noteId && !note) return;
         if (note && note.id !== this._editingTipsId) {
-            this.editTipsNote(note.id);
+            this.editTipsNote(note.id, false, fromCircle);
             if (this._editingTipsId !== note.id) return;
         }
         const bodyInput = document.getElementById('tips-body-input');
         if (!note && !bodyInput) return;
         this._tipsBodyEditorNoteId = note?.id || '';
+        this._tipsCircleReturn = fromCircle ? document.querySelector('.tips-circle-node-wrap.note.route-end .tips-circle-node') : null;
         const sourceBody = bodyInput?.value ?? note?.body ?? '';
         this._tipsBodyEditorSource = { data: store.data, department: store.data.currentDepartmentId, body: note?.body, owner: tipOwner(note) };
         this._tipsBodyEditorInitialValue = sourceBody;
@@ -3703,6 +3805,8 @@
         this.revokeTipsBodyEditorObjectUrls?.();
         this._tipsBodyEditorNoteId = '';
         this._tipsBodyEditorSource = null;
+        if (this._tipsCircleReturn?.isConnected) this._tipsCircleReturn.focus({ preventScroll: true });
+        this._tipsCircleReturn = null;
         this._tipsBodyEditorInitialValue = '';
     };
 
@@ -3777,13 +3881,13 @@
         }, 180);
     };
 
-    proto.editTipsNote = function (id, jumpToBody = false) {
+    proto.editTipsNote = function (id, jumpToBody = false, preventScroll = false) {
         if (this._tipsSaveInProgress || this._tipsDeleteInProgress) return;
         const note = this.getOwnerTips().find(item => item.id === id);
         if (!note) return;
         if (id === this._editingTipsId && this.matchesTipsEditSource(note)) {
             const body = document.getElementById('tips-body-input');
-            body?.focus();
+            body?.focus({ preventScroll });
             if (jumpToBody) body?.scrollIntoView({ block: 'center' });
             return true;
         }
@@ -3805,7 +3909,7 @@
         if (branchInput) branchInput.value = note.branch || '';
         if (bodyInput) {
             bodyInput.value = note.body || '';
-            bodyInput.focus();
+            bodyInput.focus({ preventScroll });
         }
         if (fileInput) fileInput.value = '';
         this._tipsLocalFiles = [];

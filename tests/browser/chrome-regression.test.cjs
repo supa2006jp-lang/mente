@@ -32108,3 +32108,291 @@ test('TIPS board: long text and attachment names stay inside a narrow board and 
     });
     assert.deepEqual(result, [[true, true, true, true], true, true]);
 });
+
+async function openTipsCircleFixture(t, sizes = [1]) {
+    const tipsNotes = sizes.flatMap((count, i) => Array.from({ length: count }, (_, j) => ({
+        id: 'c' + i + '-' + j, group: '連絡帳', branch: ['メンバー', '仕入先', '保全', '総務', '物流'][i],
+        body: i + j ? '連絡先 ' + i + j : 'ABCDE', attachments: [],
+        updatedAt: new Date(Date.UTC(2026, 11, 1) - j * 1000).toISOString()
+    })));
+    const fixture = await openTipsCardTransferFixture(t, { tipsNotes });
+    await fixture.run(async () => {
+        app.setTipsDisplayMode('map');
+        app.setTipsMapLayout('circle');
+        await document.fonts.ready;
+    });
+    return fixture;
+}
+
+test('TIPS circle: one note uses a compact chain with a single hub and no redundant controls', async t => {
+    const { run } = await openTipsCircleFixture(t);
+    const result = await run(async () => {
+        const group = document.querySelector('.tips-circle-group');
+        const q = s => group.querySelector(s);
+        group.style.width = '38rem';
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const ring = q('.tips-circle-ring');
+        const xs = [...ring.querySelectorAll('[data-circle-target]')].map(el => el.getBoundingClientRect().left);
+        const hidden = !document.querySelector('.tips-circle-order-actions,.tips-circle-drag-handle,.tips-circle-sort-controls,.tips-map-bulk-actions,.tips-map-minimap');
+        return [q('.tips-circle-center b').textContent, q('.branch span').textContent, q('.note span').textContent,
+            hidden, ring.clientHeight < 300, xs.length === 3 && xs[0] < xs[1] && xs[1] < xs[2],
+            ring.querySelectorAll('path[d]').length, !!q('.tips-group-move-btn'), !!q('.tips-circle-editor summary')];
+    });
+    assert.deepEqual(result, ['連絡帳', 'メンバー', 'ABCDE', true, true, true, 2, true, true]);
+});
+
+test('TIPS circle: redraws all links after container changes without covering the text or audio controls', async t => {
+    const { run } = await openTipsCircleFixture(t, [2, 2, 2]);
+    const rows = await run(async () => {
+        const panel = document.querySelector('.tips-circle-group');
+        const board = panel.querySelector('.tips-circle-ring');
+        const out = [];
+        for (const width of [680, 260, 490, 720]) {
+            panel.style.width = width + 'px';
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            const frame = board.getBoundingClientRect();
+            const parts = [...board.querySelectorAll('[data-circle-target]')].map(el => el.getBoundingClientRect());
+            const clear = parts.every((a, i) => a.left >= frame.left - 1 && a.right <= frame.right + 1
+                && parts.slice(i + 1).every(b => a.right <= b.left || a.bottom <= b.top || b.right <= a.left || b.bottom <= a.top));
+            const sound = [...board.querySelectorAll('.tips-circle-audio-btn')];
+            const inside = sound.every(s => {
+                const a = s.getBoundingClientRect(), b = s.parentElement.getBoundingClientRect();
+                const text = s.previousElementSibling.getBoundingClientRect();
+                return a.left >= text.right && a.top >= b.top && a.bottom <= b.bottom && a.right <= b.right;
+            });
+            const paths = [...board.querySelectorAll('path')];
+            const cards = parts.slice(1);
+            const exact = paths.every((path,i) => {
+                const end = path.getPointAtLength(path.getTotalLength());
+                const card = cards[i], x = end.x + frame.x, y = end.y + frame.y;
+                return x >= card.left - 1 && x <= card.right + 1 && y >= card.top - 1 && y <= card.bottom + 1;
+            });
+            out.push([getComputedStyle(board).getPropertyValue('--circle-flow').trim(), clear, inside, sound.length, paths.length, exact,
+                Math.abs(board.querySelector('svg').viewBox.baseVal.width - frame.width) < 1]);
+        }
+        return out;
+    });
+    assert.deepEqual(rows, ['orbit', 'rail', 'orbit', 'orbit'].map(v => [v, true, true, 6, 9, true, true]));
+});
+
+test('TIPS circle: hover, focus, sound and editing highlight just the path and keep it across redraws', async t => {
+    const { run } = await openTipsCircleFixture(t, [2, 2, 2]);
+    const result = await run(() => {
+        const q = s => document.querySelector(s);
+        const count = s => document.querySelectorAll(s).length;
+        const marked = () => [count('.tips-circle-center.on-route'), count('.branch.on-route'), count('.note.on-route'),
+            count('.tips-circle-links path.on-route'), q('.note.on-route span')?.textContent || ''];
+        const note = q('.tips-circle-node.note');
+        note.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }));
+        const hover = marked();
+        note.dispatchEvent(new PointerEvent('pointerout', { bubbles: true }));
+        const leave = marked();
+        q('.tips-circle-node.branch').focus();
+        const branch = marked();
+        let id = '';
+        app.toggleTipsSyntheticSpeech = (button, key) => { id = key; };
+        q('.tips-circle-audio-btn').click();
+        const audio = [id, !!q('#tips-body-editor-modal'), marked()];
+        note.click();
+        const opened = [app._tipsBodyEditorNoteId, marked()];
+        app.closeTipsBodyEditor();
+        const back = [document.activeElement === q('.tips-circle-node.note'), marked()];
+        q('#tips-search-input').value = '連絡先';
+        app.renderTips();
+        return [hover, leave, branch, audio, opened, back, marked()];
+    });
+    const single = [1, 1, 1, 2, 'ABCDE'], none = [0, 0, 0, 0, ''];
+    assert.deepEqual(result, [single, none, [1, 1, 2, 3, 'ABCDE'], ['c0-0', false, single], ['c0-0', single], [true, single], none]);
+});
+
+test('TIPS circle: more link opens all matching notes and the hub obeys the current branch and search filters', async t => {
+    const { run } = await openTipsCircleFixture(t, [12, 1]);
+    const result = await run(() => {
+        const q = s => document.querySelector(s);
+        const contents = () => [...document.querySelectorAll('.tips-map-node-note-item')].map(e => e.dataset.tipsNodeId);
+        const first = q('.tips-circle-arm');
+        const count = first.querySelectorAll('.tips-circle-node.note').length;
+        const more = first.querySelector('.tips-circle-more');
+        more.click();
+        const list = contents();
+        app.closeTipsMapNodeNotes();
+        q('#tips-search-input').value = 'ABCDE';
+        app.renderTips();
+        q('.tips-circle-center').click();
+        return [count, more.textContent, list, contents(), !q('.tips-circle-more')];
+    });
+    assert.deepEqual(result, [8, 'ほか4件', Array.from({length:12}, (_, j) => 'c0-' + j), ['c0-0'], true]);
+});
+
+
+test('TIPS circle: top right actions retain group color, rename and whole group transfer', async t => {
+    const { run } = await openTipsCircleFixture(t, [1, 2]);
+    const result = await run(async () => {
+        const q = s => document.querySelector(s);
+        const tools = s => q('.tips-circle-tools ' + s);
+        const edit = () => tools('summary').click();
+        edit();
+        const visible = [tools('details').open, !q('.tips-circle-center button')];
+        tools('.tips-map-color-btn').click();
+        const chosen = '#184f45';
+        app.setTipsGroupColorInput(chosen);
+        app.saveTipsGroupColor('連絡帳');
+        await store.waitForSaveQueueIdle();
+        const changed = q('.tips-circle-group').style.getPropertyValue('--tips-card-edge');
+        edit();
+        const prior = window.prompt;
+        const saved = app.saveTipsLabelChange;
+        let pending;
+        try {
+            window.prompt = () => '担当一覧';
+            app.saveTipsLabelChange = function (...args) { return pending = saved.apply(this, args); };
+            tools('[title="グループ名を変更"]').click();
+            await pending;
+        } finally {
+            window.prompt = prior;
+            app.saveTipsLabelChange = saved;
+        }
+        tools('.tips-group-move-btn').click();
+        const opened = q('#tips-owner-move').open;
+        q('#tips-owner-move').close();
+        return [visible, changed, q('.tips-circle-center b').textContent, opened,
+            store.activeData.tipsNotes.map(n => n.group)];
+    });
+    assert.deepEqual(result, [[true,true], '#184f45', '担当一覧', true, ['担当一覧','担当一覧','担当一覧']]);
+});
+
+test('TIPS circle: reorder uses visible neighbours without displacing hidden groups or other employee views', async t => {
+    const { run } = await openTipsCircleFixture(t);
+    const result = await run(async () => {
+        store.activeData.tipsNotes = ['A','B','C'].map((group,i)=>({ id:'n'+i, group, body:i===1?'対象外':'一致' }));
+        app.renderTips();
+        const q = s => document.querySelector(s);
+        const order = () => [...document.querySelectorAll('.tips-circle-center b')].map(e=>e.textContent).join('');
+        const search = v => { q('#tips-search-input').value=v; app.renderTips(); };
+        const original=order();
+        search('一致');
+        const filtered=order();
+        const controls=!!q('.tips-circle-drag-handle[draggable=true]') && !!q('.tips-circle-sort-controls select');
+        q('.tips-circle-order-actions [title="後へ移動"]').click();
+        await store.waitForSaveQueueIdle();
+        const after=order();
+        search('対象外');
+        const solitary=[order(),!!q('.tips-circle-order-actions'),!!q('.tips-circle-sort-controls')];
+        search('');
+        return [original, filtered, controls, after, solitary, order(), store.activeData.tipsNotes.map(n=>n.group).join('')];
+    });
+    assert.deepEqual(result, ['ABC','AC',true,'CA',['B',false,false],'CBA','ABC']);
+});
+
+test('TIPS circle: speech, attached audio and file-only notes have separate correctly targeted controls', async t => {
+    const { run } = await openTipsCircleFixture(t);
+    const result = await run(() => {
+        const data = store.activeData.tipsNotes;
+        const file = { name:'点検手順.txt', type:'text/plain', dataUrl:'data:text/plain;base64,QQ==' };
+        data.push({ id:'voice', group:'連絡帳', branch:'音声', body:'録音', attachments:[file,
+            {name:'voice.wav',type:'audio/wav',dataUrl:'data:audio/wav;base64,QQ=='}] },
+            {id:'txt',group:'連絡帳',branch:'添付',body:'',attachments:[file]});
+        app.renderTips();
+        const cards = [...document.querySelectorAll('.tips-circle-node-wrap.note')];
+        const by = s => cards.find(c=>c.querySelector('span').textContent===s);
+        const clicked = [];
+        app.toggleTipsInlineAudio = (btn, id, i) => clicked.push([id, i, btn.title]);
+        app.toggleTipsSyntheticSpeech = (btn, id) => clicked.push([id, btn.title]);
+        by('ABCDE').querySelector('.tips-circle-audio-btn').click();
+        by('録音').querySelector('.tips-circle-audio-btn').click();
+        const fileOnly = by('点検手順.txt');
+        const before = [!!fileOnly.querySelector('.tips-circle-audio-btn'), !!app._editingTipsId, !!document.querySelector('#tips-body-editor-modal')];
+        fileOnly.querySelector('button').click();
+        return [clicked, before, app._editingTipsId, document.querySelectorAll('.tips-circle-node button').length];
+    });
+    assert.deepEqual(result, [[['c0-0','本文を合成音声で読み上げ'],['voice',1,'添付音声を再生']], [false,false,false], 'txt',0]);
+});
+
+test('TIPS circle: branches with identical names, quotes and markup stay scoped to the group and person', async t => {
+    const { run } = await openTipsCircleFixture(t);
+    const result = await run(() => {
+        const group = 'A & "設備" <確認>', branch = "朝's <b>日常</b>";
+        store.activeData.tipsNotes = [
+            { id:"a'x",group,branch,body:'<b>その一</b>',owner:'甲' },
+            { id:'b',group:'B',branch,body:'その二',owner:'甲' },
+            { id:'c',group,branch,body:'その三',owner:'乙' }
+        ];
+        app.renderTips();
+        const q = s=>document.querySelector(s);
+        const scope = q('#tips-board-owner-filter');
+        scope.value='owner:甲';scope.onchange();
+        const groupEl = [...document.querySelectorAll('.tips-circle-group')].find(el=>el.getAttribute('aria-label')===group);
+        groupEl.querySelector('.tips-circle-node.branch').click();
+        const list = [...document.querySelectorAll('.tips-map-node-note-item')].map(n=>n.dataset.tipsNodeId);
+        app.closeTipsMapNodeNotes();
+        const current = [groupEl.querySelector('.tips-circle-node.note span').textContent,
+            groupEl.querySelector('.tips-circle-node.branch span').textContent,!!groupEl.querySelector('.tips-circle-node b'),
+            document.querySelectorAll('.tips-circle-center.on-route').length];
+        scope.value='owner:乙';scope.onchange();
+        return [list, current, q('.tips-circle-node.note span').textContent,!!q('.tips-circle-center.on-route')];
+    });
+    assert.deepEqual(result, [["a'x"], ['<b>その一</b>', "朝's <b>日常</b>", false, 1], 'その三',false]);
+});
+
+test('TIPS circle: dragging an actual card between circles and reordering a group keep its branch and ownership', async t => {
+    const { run } = await openTipsCircleFixture(t, [2]);
+    const result = await run(async () => {
+        const notes = store.activeData.tipsNotes;
+        notes[0].owner = '甲';
+        notes.push({id:'other',group:'部品',branch:'手順',body:'発注'});
+        app.renderTips();
+        const groups = () => [...document.querySelectorAll('.tips-circle-group')];
+        const group = name => groups().find(g => g.getAttribute('aria-label') === name);
+        const order = () => groups().map(g=>g.getAttribute('aria-label'));
+        const transfer = new DataTransfer();
+        const fire = (node,name,opts={}) => node.dispatchEvent(new DragEvent(name,{bubbles:true,cancelable:true,dataTransfer:transfer,...opts}));
+        const before = order();
+        fire(groups()[1].querySelector('.tips-circle-drag-handle'),'dragstart');
+        fire(groups()[0],'dragover');
+        fire(groups()[0],'drop');
+        await store.waitForSaveQueueIdle();
+        const changed = order();
+        const source = group('連絡帳').querySelector('.tips-circle-node.note');
+        fire(source,'dragstart');
+        fire(group('部品'),'dragover');
+        const target = group('部品').classList.contains('tips-note-drop-target');
+        fire(group('部品'),'drop');
+        await store.waitForSaveQueueIdle();
+        const saved = store.activeData.tipsNotes.find(n=>n.id==='c0-0');
+        return [changed[0]===before[1], target, saved.group, saved.owner, saved.branch, saved.body,
+            !!document.querySelector('.tips-note-drop-target,.dragging-note,.drag-before,.drag-after')];
+    });
+    assert.deepEqual(result,[true,true,'部品','甲','メンバー','ABCDE',false]);
+});
+
+test('TIPS circle: long labels and dense groups stay inside at narrow, regular and expanded widths', async t => {
+    const { run } = await openTipsCircleFixture(t, [2, 3, 1, 9, 2]);
+    const result = await run(async () => {
+        for (const n of store.activeData.tipsNotes) {
+            n.group = '長いグループ名'.repeat(10);
+            n.branch += '南側受け入れ設備'.repeat(5);
+            n.body = n.id.endsWith('0') ? 'テスト' : 'W'.repeat(400);
+        }
+        app.renderTips();
+        const panel = document.querySelector('.tips-circle-group');
+        const board = panel.querySelector('.tips-circle-ring');
+        const out = [];
+        for (const width of [245, 360, 750, 960]) {
+            panel.style.width = width + 'px';
+            await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+            const nodes = [...board.querySelectorAll('[data-circle-target]')];
+            const rect = board.getBoundingClientRect();
+            const fit = nodes.every(el=>{
+                const b = el.getBoundingClientRect();
+                return b.width > 0 && b.height > 0 && b.left >= rect.left-1 && b.top >= rect.top-1
+                    && b.right <= rect.right+1 && b.bottom <= rect.bottom+1;
+            });
+            out.push([getComputedStyle(board).getPropertyValue('--circle-flow').trim(),fit,
+                panel.scrollWidth <= panel.clientWidth+1,board.querySelectorAll('.tips-circle-node.note').length,
+                board.querySelectorAll('path[d]').length,board.querySelector('.tips-circle-more').textContent]);
+        }
+        app.setTipsMapLayout('tree');
+        return [out, !!app._tipsCircleObserver, !!document.querySelector('.tips-circle-group'),!!document.querySelector('.tips-map-bulk-actions')];
+    });
+    assert.deepEqual(result,[['rail','rail','fan','fan'].map(flow=>[flow,true,true,16,22,'ほか1件']),false,false,true]);
+});
