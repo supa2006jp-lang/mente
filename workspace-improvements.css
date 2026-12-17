@@ -2159,7 +2159,7 @@
     .image-edit-categorized[data-editor-category="draw"] .shift-photo-compare-header { gap: 2px; }
     .image-edit-categorized .image-edit-workspace-tools button { font-size: 10px; padding: 2px 3px; min-height: 24px; }
     .image-edit-categorized[data-editor-category="draw"] .shift-photo-compare-panel {
-        grid-template-rows: minmax(0,max-content) minmax(0,1fr) 34px;
+        grid-template-rows: minmax(0,max-content) minmax(0,1fr) 34px; padding-block: 3px;
     }
     .image-edit-categorized .image-edit-toolbar-tabs button { height: 28px; }
     .image-edit-categorized[data-editor-category="draw"] .shift-photo-compare-markbar { padding-block: 3px; }
@@ -2611,6 +2611,17 @@
 }
 /* The drawing tools share a 308–354px side panel in landscape. */
 @media (min-width: 540px) and (max-width: 1100px) and (max-height: 540px) {
+    .image-edit-categorized[data-editor-category="draw"] .shift-photo-compare-header:has(.photo-annotation-trigger) {
+        grid-template-columns: minmax(0,1fr) minmax(151px,1.5fr) 50px 32px;
+        row-gap: 2px;
+    }
+    .image-edit-categorized[data-editor-category="draw"] .image-edit-workspace-tools { flex-wrap: nowrap; }
+    .image-edit-categorized[data-editor-category="draw"] .image-edit-workspace-tools button {
+        min-height: 24px; padding: 2px 3px; font-size: 10px;
+    }
+    .image-edit-categorized[data-editor-category="draw"] #image-edit-save-status {
+        min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
     .image-edit-categorized[data-editor-category="draw"] .image-edit-common-tools { gap: 2px; }
     .image-edit-categorized[data-editor-category="draw"] .image-edit-common-tools .shift-photo-compare-mode-chip { display: none; }
     .image-edit-categorized[data-editor-category="draw"] .image-edit-common-tools button {
