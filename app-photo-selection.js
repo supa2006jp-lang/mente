@@ -275,7 +275,8 @@
             }
             this.syncPhotoSelectionSizes(model.states[0].mark);
         }
-        for (const wrap of new Set(model.states.map(item => item.wrap))) {
+        const changes = this._shiftPhotoCompareContext?.drawingEffects?.linkedChanges?.(model.states) || model.states;
+        for (const wrap of new Set(changes.map(item => item.wrap))) {
             if (wrap.classList.contains('shift-photo-compare-global-layer')) this.syncShiftPhotoCompareGlobalMarks(wrap);
             else this.syncShiftPhotoCompareMarks(wrap);
         }

@@ -18643,6 +18643,7 @@
         this.updateShiftPhotoComparePolylineSnapButton();
         this.updateShiftPhotoCompareSizeControls();
         this.followImageEditToolbarMode?.(this._shiftPhotoCompareMarkMode);
+        this._shiftPhotoCompareContext?.drawingEffects?.modeChanged?.();
     }
 
     clearShiftPhotoCompareTransientModes({ keepMove = true, silent = true } = {}) {
@@ -21593,6 +21594,9 @@
         const mode = direct ? 'directColor' : this._shiftPhotoCompareMarkMode || '';
         const brushMode = direct ? '' : this._shiftPhotoCompareImageBrushMode || '';
         const labels = {
+            lensDraw: '拡大したい場所をドラッグ　・　窓を押して調整　・　形や連動は「補助」から',
+            inkCut: 'ペン・蛍光ペンの消す部分をなぞる　・　消し幅は「部分消し」から',
+            lasso: '図形の中心や線を囲んで選択　・　Escで中止',
             directColor: '強制変換中　・　長押しで候補一覧　・　Tabで切り替え　・　Fで固定　・　Escで解除',
             erase: '消したい記号をクリック　・　Ctrl＋Zで元に戻す　・　Vで移動',
             eraseRange: '範囲削除モード中: ドラッグで囲むと範囲内の記号をまとめて削除します。',
@@ -21632,6 +21636,7 @@
         const chip = document.getElementById('shift-photo-compare-mode-chip');
         if (chip) {
             const shortLabels = {
+                lensDraw: '拡大窓', inkCut: '部分消し', lasso: '投げ縄',
                 directColor: '強制変換',
                 erase: '削除',
                 eraseRange: '範囲削除',
@@ -27730,6 +27735,10 @@
             targetMarks.forEach(mark => this.rememberShiftPhotoCompareSymbolSettingsFromMark(mark));
         }
         const syncTargets = new Set(targetMarks.map(mark => mark.closest('.shift-photo-compare-image-wrap') || mark.closest('.shift-photo-compare-global-layer')).filter(Boolean));
+        if (settingKeys.some(key => ['angle', 'size', 'stretch', 'stretchY'].includes(key))) {
+            const changes = this._shiftPhotoCompareContext?.drawingEffects?.linkedChanges?.(targetMarks.map(mark => ({ mark })));
+            for (const change of changes || []) if (change.wrap) syncTargets.add(change.wrap);
+        }
         syncTargets.forEach(target => {
             if (target.classList.contains('shift-photo-compare-global-layer')) this.syncShiftPhotoCompareGlobalMarks(target);
             else this.syncShiftPhotoCompareMarks(target);
@@ -38660,6 +38669,8 @@
             Object.assign(mark.dataset, { highlighter: '1', dashed: '0', outline: '0', innerOutline: '0' });
         }
         const hold = this.photoPenHold?.(mark, rect);
+        // Shape recognition uses the raw samples even when the rendered stroke is smoothed.
+        const ink = () => this.smoothPhotoPen?.(points, rect, this._shiftPhotoCompareContext?.penSmoothing) || points;
         mark.innerHTML = this.getShiftPhotoCompareFreehandSvg('');
         const lines = mark.querySelectorAll('polyline:not(.shift-photo-freehand-hit)');
         let points = [], frame = 0;
@@ -38684,10 +38695,11 @@
                 if (frame || points.length < 2) return;
                 frame = requestAnimationFrame(() => {
                     frame = 0;
-                    const path = points.map(p => p.x.toFixed(3) + ',' + p.y.toFixed(3)).join(' ');
+                    const shown = ink();
+                    const path = shown.map(p => p.x.toFixed(3) + ',' + p.y.toFixed(3)).join(' ');
                     lines.forEach(line => line.setAttribute('points', path));
                     if (mark.dataset.highlighter) {
-                        mark.dataset.points = JSON.stringify(points);
+                        mark.dataset.points = JSON.stringify(shown);
                         this.renderPhotoDrawingLayer(layer);
                     }
                 });
@@ -38701,7 +38713,7 @@
                     this.editTappedPhotoDrawing(event, wrap);
                     return;
                 }
-                this.updateShiftPhotoCompareFreehandMark(mark, this.fitShiftPhotoComparePenPoints(points, rect.width, rect.height));
+                this.updateShiftPhotoCompareFreehandMark(mark, this.fitShiftPhotoComparePenPoints(ink(), rect.width, rect.height));
                 this.commitShiftPhotoCompareDrawing(wrap, mark);
             },
             cancel: () => { cancelAnimationFrame(frame); hold?.cancel(); mark.remove(); }

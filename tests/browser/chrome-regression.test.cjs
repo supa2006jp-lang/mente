@@ -20196,6 +20196,432 @@ test('photo drawing effects: edit shapes, focus, link, hold and highlight', { ti
         assert.deepEqual(await history(),[1,0]);
         await undo(); assert.deepEqual(await marks(),before);
     });
+    const lensTool = '.image-draw-tools [data-mark-mode="lensDraw"]';
+    const helpers = '.photo-assist-trigger', assistant = '#photo-assist', lensMark = layer + '[data-lens-zoom]';
+    const help = async name => {
+        if (!await count(assistant + ':popover-open')) { await press(helpers); await settle(); }
+        await press(assistant + ' ' + name); await settle();
+    };
+    const editInput = async (selector, value) => {
+        await run((s,v) => {
+            const input = document.querySelector(s);
+            input.value = v;
+            input.dispatchEvent(new Event('input', { bubbles:true }));
+            input.dispatchEvent(new Event('change', { bubbles:true }));
+        },selector,value);
+        await settle();
+    };
+    const moveTool = async () => { await run(() => app.setShiftPhotoCompareMarkModeDirect('move')); await settle(); };
+    const openCompare = async (source = []) => {
+        await run(async source => {
+            await drawing.open(2,source); app._shiftPhotoCompareSnapGuideEnabled = false;
+            app.setShiftPhotoCompareMarkModeDirect('move'); await drawing.settle();
+        },source);
+    };
+    const allMarks = () => run(() => app.captureImageEditSnapshot().wraps.map(w => w.marks));
+    const openLensOption = async name => {
+        await moveTool(); await select(lensMark); await press(tool); await settle();
+        await press(op(name)); await settle();
+    };
+    const previewMove = '.photo-lens-placement [data-pan]';
+    const sampleLens = { ...base, x:44, y:42, stretch:1, size:54, lensZoom:2, lensX:72, lensY:67 };
+
+    await t.test('create a lens by dragging, with a cancellable preview and a tap shortcut', async () => {
+        await reset();
+        const p = await imageBox(), x = p.left+p.width*.34, y = p.top+p.height*.45;
+        await help('[data-close]');
+        await activate(lensTool);
+        await trace([[x-31,y-22],[x+31,y+22]],false,false);
+        assert.equal(await count(lensMark+'[data-drawing-preview]'),1);
+        assert.equal((await marks()).length,0);
+        await key('Escape'); await mouse('mouseReleased',x+31,y+22); await settle();
+        assert.equal(await count(lensMark),0);
+        assert.deepEqual(await history(),[0,0]);
+        if (await run(() => app._shiftPhotoCompareMarkMode !== 'lensDraw')) await activate(lensTool);
+        await drag(x-31,y-22,62,44); await settle();
+        const [m] = await marks();
+        assert.equal(m.lensZoom,2); assert.equal(m.mode,'circle');
+        near(m.size*m.stretch,62); near(m.size*m.stretchY,44);
+        assert.deepEqual(await history(),[1,0]);
+        await moveTool(); await undo(); assert.equal(await count(lensMark),0);
+        await redo(); assert.equal(await count(lensMark),1);
+        await help('[data-close]');
+        await editInput('#photo-assist [data-source-shape]','rect');
+        await activate(lensTool); await drag(x+118,y-80,0,0); await settle();
+        assert.deepEqual((await marks()).map(m => m.mode),['circle','rect']);
+        await editInput('#photo-assist [data-source-shape]','triangle');
+        if (await run(() => app._shiftPhotoCompareMarkMode !== 'lensDraw')) await activate(lensTool);
+        await drag(x-40,y+75,56,47); await settle();
+        const last = (await marks()).at(-1);
+        assert.equal(last.mode,'triangle'); near(last.size*last.stretch*.76,56,'triangle width');
+        await editInput('#photo-assist [data-source-shape]','circle');
+    });
+
+    await t.test('keep the lens fixed while panning its contents, support arrows, undo and Escape', async () => {
+        await reset([sampleLens]);
+        const [initial] = await marks(), r = await layerBox(), [cx,cy] = await lensCenter();
+        await drag(cx,cy,0,0); await settle(); await activate(previewMove);
+        await drag(cx,cy,34,-18); await settle();
+        assert.deepEqual((await marks())[0],initial);
+        near((await bounds(lensMark)).cx,r.x+initial.x*r.w/100-17);
+        near((await bounds(lensMark)).cy,r.y+initial.y*r.h/100+9);
+        await key('Escape'); await settle();
+        assert.deepEqual(await history(),[0,0]);
+        near((await bounds(lensMark)).cx,r.x+initial.x*r.w/100);
+        await openLensOption('place'); await activate(previewMove);
+        await drag(cx,cy,34,-18); await settle();
+        await key('ArrowRight',8); await settle();
+        await press('.photo-lens-placement [data-place="ok"]'); await settle();
+        const [adjusted] = await marks();
+        near((adjusted.x-initial.x)*r.w/100,-22); near((adjusted.y-initial.y)*r.h/100,9);
+        near(adjusted.lensX,initial.lensX); near(adjusted.lensY,initial.lensY);
+        assert.deepEqual(await history(),[1,0]);
+        await undo(); near((await marks())[0].x,initial.x);
+        await redo(); near((await marks())[0].x,adjusted.x);
+    });
+
+    await t.test('pair before and after lenses, mirror zoom, position and size, then detach without deleting', async () => {
+        await openCompare();
+        await help('[data-pair]');
+        await help('[data-close]');
+        await activate(lensTool);
+        const p = await imageBox(), x = p.left+p.width*.32, y = p.top+p.height*.36;
+        await drag(x-23,y-20,46,40); await moveTool();
+        const both = async () => {
+            const [[a],[b]] = await allMarks();
+            assert.ok(a?.lensGroup && b?.lensGroup && a.lensGroup === b.lensGroup);
+            for (const k of ['mode','lensZoom','lensX','lensY','lensWidth','lensHeight']) assert.equal(a[k],b[k],k);
+            near(a.x,b.x); near(a.y,b.y);
+            return a;
+        };
+        const a = await both(); assert.equal(a.lensZoom,2); assert.deepEqual(await history(),[1,0]);
+        await undo(); assert.deepEqual(await allMarks(),[[],[]]); await redo();
+        await openLensOption('zoom-in'); assert.equal((await both()).lensZoom,2.5);
+        await key('Escape'); await settle();
+        const [cx,cy] = await lensCenter();
+        await drag(cx,cy,-24,-21); await settle();
+        const moved = await both(); assert.ok(moved.lensX < a.lensX);
+        await openLensOption('size'); await editInput('.photo-lens-placement [data-axis="w"]','88');
+        await press('.photo-lens-placement [data-place="ok"]'); await settle();
+        assert.ok((await both()).lensWidth>0);
+        await openLensOption('pair'); await key('Escape'); await settle();
+        const [[first],[second]] = await allMarks();
+        assert.ok(!first.lensGroup && !second.lensGroup);
+        await openLensOption('zoom-in');
+        assert.equal((await allMarks())[1][0].lensZoom,2.5);
+        await key('Escape'); await settle();
+        await undo(); await undo(); await both();
+        await openCompare([sampleLens]); await openLensOption('pair'); await both();
+    });
+
+    await t.test('edit frame, leader and caption in one step, preserve safe caption text on save and render it in every output', async () => {
+        await reset([sampleLens]);
+        const style = '.photo-lens-style', field = name => style + ' [data-field="' + name + '"]';
+        const caption = '交換後 "A" & <1> 予備';
+        const [cx,cy] = await lensCenter();
+        const initial = await marks();
+        await openLensOption('style');
+        await editInput(field('lensColor'),'#16a34a');
+        await editInput(field('lensStroke'),'6');
+        await editInput(field('lensRound'),'22');
+        await press(field('lensShadow'));
+        await editInput(field('lensCaptionSide'),'top');
+        await editInput(field('lensCaption'),caption);
+        const leader = async name => {
+            await editInput(field('lensLeader'),name);
+            return run(() => {
+                const canvas = drawing.layer().querySelector('.photo-drawing-effects');
+                const bytes = canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data;
+                let hash = 0;
+                for(let i=0;i<bytes.length;i+=4) hash = (Math.imul(31,hash)+bytes[i+1]+2*bytes[i+3])>>>0;
+                return hash;
+            });
+        };
+        const outputs = new Set();
+        for (const name of ['straight','elbow','dashed','none','arrow']) outputs.add(await leader(name));
+        assert.equal(outputs.size,5);
+        assert.deepEqual(await marks(),initial);
+        assert.deepEqual(await history(),[0,0]);
+        await screen('lens-style');
+        await press(style + ' [data-style-apply]'); await settle();
+        const [m] = await marks();
+        assert.deepEqual([m.lensColor,m.lensStroke,m.lensRound,!!m.lensShadow,m.lensLeader,m.lensCaption,m.lensCaptionSide],
+            ['#16a34a',6,22,true,'arrow',caption,'top']);
+        assert.deepEqual(await history(),[1,0]);
+        const points = [[cx+54,cy],[cx-28,cy-63]];
+        for (const mode of ['live','photo','manager','saved','all','animation']) {
+            const [color,label] = await canvasCheck(mode,points);
+            assert.ok(color[1]>color[0]+50 && color[1]>color[2]+30,mode+' frame '+color);
+            assert.ok(label[0]<150 && label[2]<170 && label[3]>200,mode+' label '+label);
+        }
+        await undo(); assert.deepEqual(await marks(),initial); await redo();
+        await openLensOption('style'); await press(style+' [data-style-default]'); await key('Escape'); await settle();
+        assert.equal((await marks())[0].lensCaption,caption);
+        await reset([m]);
+        assert.equal((await marks())[0].lensCaption,caption);
+        assert.equal(await run(s => document.querySelector(s).dataset.lensCaption,lensMark),caption);
+    });
+
+    await t.test('default placement avoids existing text and lenses and manual placement remains available', async () => {
+        await reset([sampleLens]);
+        await openLensOption('reposition'); await key('Escape'); await settle();
+        const [autoX,autoY] = await lensCenter(), b = await layerBox();
+        const note = {mode:'boxedText',x:100*(autoX-b.x)/b.w,y:100*(autoY-b.y)/b.h,size:66,text:'部品番号'};
+        await reset([sampleLens,note]); await openLensOption('reposition'); await key('Escape'); await settle();
+        const [cx,cy] = await lensCenter();
+        const box = await bounds(layer+'.boxedText');
+        assert.ok(Math.abs(cx-box.cx) >= box.w/2+52 || Math.abs(cy-box.cy)>=box.h/2+52);
+        await help('[data-avoid]'); await help('[data-close]'); await openLensOption('reposition'); await key('Escape'); await settle();
+        const [x,y] = await lensCenter();
+        near(x,autoX); near(y,autoY);
+    });
+
+    await t.test('cut sparse ink and highlighter strokes together, leave locked paths intact and undo the complete drag', async () => {
+        const pen = { mode:'freehand', stroke:1, color:'#dc2626', outline:false, size:56,
+            points:[{x:41,y:42},{x:59,y:42}] };
+        const yellow = {...pen, color:'#facc15', highlighter:true, points:[{x:41,y:58},{x:59,y:58}]};
+        await reset([pen, yellow, {...pen,locked:true}, {...base,stretch:1,size:45}]);
+        const original = await marks();
+        const {cx:x,cy:y,h} = await layerBox();
+        await help('[data-mark-mode="inkCut"]');
+        await trace([[x,y-.2*h],[x,y+.2*h]],false,false);
+        assert.deepEqual(await marks(),original);
+        assert.equal(await count('.photo-cut-source'),2);
+        const [empty] = await canvasCheck('live',[[x,y+.08*h]]);
+        assert.equal(empty[3],0);
+        await key('Escape'); await mouse('mouseReleased',x,y+.2*h); await settle();
+        assert.deepEqual(await marks(),original);
+        assert.deepEqual(await history(),[0,0]);
+        if (await run(() => app._shiftPhotoCompareMarkMode !== 'inkCut')) await help('[data-mark-mode="inkCut"]');
+        await drag(x,y-.2*h,0,.4*h); await settle();
+        const after = await marks();
+        assert.equal(after.length,6);
+        assert.deepEqual(after.slice(4),original.slice(2));
+        assert.deepEqual(after.slice(0,4).map(m=>!!m.highlighter),[false,false,true,true]);
+        for (const m of after.slice(0,4)) {
+            assert.ok(m.points.every(p=>p.x<50) || m.points.every(p=>p.x>50));
+        }
+        assert.deepEqual(await history(),[1,0]);
+        await moveTool(); await undo(); assert.deepEqual(await marks(),original);
+        await redo(); assert.deepEqual(await marks(),after);
+        await help('[data-mark-mode="inkCut"]');
+        await drag(x+60,y-.08*h,0,0); await settle();
+        assert.equal((await marks()).length,7);
+    });
+
+    await t.test('lasso selects enclosed centres and crossing paths, excludes locked symbols and cancels cleanly', async () => {
+        await reset([{...base,x:46,y:46,size:35},{...base,mode:'circle',x:54,y:46,size:35},
+            {...base,mode:'triangle',x:50,y:50,size:30,locked:true},{...base,mode:'xmark',x:50,y:85,size:34},
+            {mode:'freehand',points:[{x:39,y:59},{x:61,y:59}],size:56,stroke:1,color:'#2563eb'}]);
+        const {cx:x,cy:y,w,h} = await layerBox();
+        const polygon = [[x-w*.075,y-h*.16],[x+w*.075,y-h*.16],[x+w*.075,y+h*.05],[x,y+h*.18],
+            [x-w*.075,y+h*.05],[x-w*.075,y-h*.16]];
+        await help('[data-mark-mode="lasso"]'); await trace(polygon,false,false);
+        assert.equal(await count('.photo-lasso-path'),1);
+        assert.equal(await count('.range-select-target'),3);
+        await key('Escape'); await mouse('mouseReleased',...polygon.at(-1)); await settle();
+        assert.equal(await count('.range-select-target,.photo-lasso-path'),0); assert.deepEqual(await selectedMode(),[]);
+        if (await run(() => app._shiftPhotoCompareMarkMode !== 'lasso')) await help('[data-mark-mode="lasso"]');
+        await trace(polygon); await settle();
+        assert.deepEqual((await selectedMode()).sort(),['circle','freehand','rect']);
+        assert.deepEqual(await history(),[0,0]);
+        await key('ArrowRight',8); await settle();
+        assert.deepEqual(await history(),[1,0]);
+    });
+
+    await t.test('precision loupe respects mosaic masks and peek hides drawings temporarily without altering output', async () => {
+        await reset([sampleLens, { mode:'mosaic', x:50,y:50, size:66,stretch:1,stretchY:1 }]);
+        const {cx:x,cy:y} = await layerBox();
+        const origin = await marks(), [lx,ly] = await lensCenter();
+        const before = await canvasCheck('photo',[[lx+54,ly]]);
+        await help('[data-loupe]');
+        await mouse('mouseMoved',x,y); await settle();
+        const sample = () => run(() => {
+            const glass = document.querySelector('.photo-hand-loupe');
+            if (glass.hidden) return null;
+            return Array.from(glass.getContext('2d').getImageData(glass.width/2,glass.height/2,1,1).data);
+        });
+        assert.deepEqual(await sample(),[51,65,85,255]);
+        await mouse('mouseMoved',x+108,y-44); await settle();
+        near((await sample())[0],248);
+        await screen('precision');
+        const visibility = () => run(()=>['.shift-photo-compare-mark.rect','.photo-drawing-effects','.shift-photo-compare-mark.mosaic']
+            .map(s => getComputedStyle(drawing.layer().querySelector(s)).visibility));
+        await page.send('Input.dispatchKeyEvent',{type:'keyDown',key:' ',code:'Space'}); await settle();
+        assert.deepEqual(await visibility(),['hidden','hidden','visible']); assert.equal(await sample(),null);
+        assert.deepEqual(await canvasCheck('photo',[[lx+54,ly]]),before);
+        await page.send('Input.dispatchKeyEvent',{type:'keyUp',key:' ',code:'Space'}); await settle();
+        assert.deepEqual(await visibility(),['visible','visible','visible']);
+        await press(helpers); await settle();
+        const at = await center(assistant+' [data-peek]');
+        await mouse('mousePressed',...at); await settle();
+        assert.deepEqual(await visibility(),['hidden','hidden','visible']);
+        await mouse('mouseReleased',...at); await settle();
+        assert.deepEqual(await visibility(),['visible','visible','visible']);
+        assert.deepEqual(await marks(),origin);
+        assert.deepEqual(await history(),[0,0]);
+    });
+
+    await t.test('smooth pen ink and highlighter only when enabled, preserve endpoints and the original hold gesture', async () => {
+        await reset(); const {cx:x,cy:y} = await layerBox();
+        const zigzag = Array.from({length:30},(_,i)=>[x-70+i*5,y+(i%2?-2:2)]);
+        const plainPen = '.image-draw-tools [data-mark-mode="freehand"]:not([data-highlighter])';
+        const stroke = async (tool,level) => {
+            await editInput('#photo-assist [data-smooth]',level);
+            if (!await count(tool+'.active')) await activate(tool);
+            await trace(zigzag);
+            return (await marks()).at(-1).points;
+        };
+        const plain = await stroke(plainPen,'0');
+        const variation = pts => pts.slice(1).reduce((n,p,i)=>n+Math.abs(pts[i].y-p.y),0);
+        for(const pen of [plainPen,marker]){
+            const adjusted = await stroke(pen,'3');
+            assert.ok(variation(adjusted)<variation(plain)*.65);
+            assert.deepEqual(adjusted[0],plain[0]); assert.deepEqual(adjusted.at(-1),plain.at(-1));
+        }
+        await editInput('#photo-assist [data-smooth]','0');
+    });
+
+    await t.test('touch creation, panning, preview, and controls fit a phone in portrait and landscape', async () => {
+        await resize(390,844); await reset();
+        await page.send('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:2});
+        const touch = (type,x,y) => page.send('Input.dispatchTouchEvent',{type,touchPoints:x==null?[]:[{id:1,x,y}]});
+        const tap = async selector => {
+            await touch('touchStart',...await center(selector)); await touch('touchEnd'); await settle();
+        };
+        const swipe = async (x,y,dx,dy) => {
+            await touch('touchStart',x,y); await touch('touchMove',x+dx,y+dy); await touch('touchEnd'); await settle();
+        };
+        try {
+            await tap(lensTool);
+            const {left,top,width,height} = await imageBox();
+            await swipe(left+width*.21,top+height*.26,42,37);
+            const [single] = await marks();
+            assert.equal(single.lensZoom,2);
+            const [cx,cy] = await lensCenter();
+            await swipe(cx,cy,0,0);
+            await tap(previewMove);
+            const [fx,fy] = await center('.photo-lens-grips');
+            const start = (await marks())[0];
+            await swipe(fx,fy-16,15,-8);
+            await tap('.photo-lens-placement [data-place="ok"]');
+            const [panned] = await marks();
+            assert.ok(panned.x<start.x && panned.y>start.y);
+            near(panned.lensX,single.lensX); near(panned.lensY,single.lensY); assert.ok(!panned.lensWidth);
+            await tap(helpers);
+            await screen('assist-phone');
+            await touch('touchStart',...await center(assistant+' [data-peek]')); await settle();
+            assert.equal(await count('.photo-plain-view'),1);
+            await touch('touchEnd'); await settle();
+            assert.equal(await count('.photo-plain-view'),0);
+            assert.equal((await marks()).length,1);
+            for (const [w,h] of [[320,620],[390,844],[568,320],[810,390],[1101,840],[1440,960]]) {
+                await resize(w,h);
+                await run(()=>app.selectShiftPhotoCompareMark(null)); await settle();
+                const bad = await run(()=> {
+                    const tools = Array.from(document.querySelectorAll('.image-draw-tools button'));
+                    return tools.filter(b=>{
+                        const r=b.getBoundingClientRect(), at=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);
+                        return r.width<25 || r.height<28 || !b.contains(at) || r.right>innerWidth || r.left<0 || b.scrollWidth>b.clientWidth+1;
+                    }).map(b=>b.title);
+                });
+                assert.deepEqual(bad,[],'draw toolbar '+w);
+            }
+        } finally {
+            await page.send('Emulation.setTouchEmulationEnabled',{enabled:false}); await resize(1366,900);
+        }
+    });
+
+    await t.test('mirror source geometry in both directions, preserve local descriptions, and keep duplicates independent',async () => {
+        await openCompare([sampleLens]); await openLensOption('pair'); await key('Escape'); await settle();
+        const all = await allMarks();
+        const a = all[0][0], b = all[1][0];
+        const other = await run(()=>{
+            const m=document.querySelectorAll('.shift-photo-compare-image-wrap [data-lens-group]')[1];
+            const r=m.getBoundingClientRect();
+            return [r.x+r.width/2,r.y+r.height/2];
+        });
+        await drag(...other,18,11); await settle();
+        let [[first],[second]] = await allMarks();
+        assert.ok(first.x > a.x && second.x > b.x); near(first.x,second.x);
+        await openLensOption('style');
+        await editInput('.photo-lens-style [data-field="lensCaption"]','対応前のみ');
+        await press('.photo-lens-style [data-style-apply]'); await settle();
+        [[first],[second]] = await allMarks();
+        assert.equal(first.lensCaption,'対応前のみ');
+        assert.ok(!second.lensCaption);
+        await press(action('copy')); await settle();
+        const [left,right]=await allMarks();
+        assert.equal(left.length,2); assert.equal(right.length,1);
+        assert.ok(left[0].lensGroup && !left[1].lensGroup);
+    });
+
+
+    await t.test('store individual Japanese captions and paired lens geometry, reopen a saved version and continue editing', async () => {
+        await openCompare([{...sampleLens,lensWidth:14,lensHeight:10,lensStroke:5,lensColor:'#0d9488',
+            lensShadow:true,lensRound:20,lensLeader:'elbow',lensCaption:'点検前の状態',lensCaptionSide:'top'}]);
+        await openLensOption('pair'); await key('Escape'); await settle();
+        const rightMark = '.shift-photo-compare-image-wrap[data-photo-index="1"] [data-lens-zoom]';
+        await select(rightMark); await press(tool);await settle();await press(op('style'));await settle();
+        const input = '.photo-lens-style [data-field="lensCaption"]';
+        await press(input); await page.send('Input.dispatchKeyEvent',{type:'keyDown',key:'a',code:'KeyA',modifiers:2,windowsVirtualKeyCode:65,commands:['SelectAll']});
+        await page.send('Input.dispatchKeyEvent',{type:'keyUp',key:'a',code:'KeyA',modifiers:2,windowsVirtualKeyCode:65});
+        await page.send('Input.insertText',{text:'対応後 "済" & <✓>'});await settle();
+        await key('Enter');await settle();
+        const before=await allMarks();
+        assert.deepEqual(before.map(row=>row[0].lensCaption),['点検前の状態','対応後 "済" & <✓>']);
+        const fields=rows=>rows.map(row=>row.map(m=>Object.fromEntries(Object.entries(m).filter(([key])=>key.startsWith('lens')))));
+        const saved=await run(async()=>{
+            const success=await app.saveShiftPhotoCompare(); await drawing.settle();
+            const ctx=app._shiftPhotoCompareContext, entry=app.getImageEditVersions(ctx).filter(v=>v.kind==='saved').at(-1);
+            return [success,entry?.snapshot.wraps.map(w=>w.marks),ctx.photos.map(w=>w.marks)];
+        });
+        assert.equal(saved[0],true);assert.deepEqual(fields(saved[1]),fields(before));assert.deepEqual(fields(saved[2]),fields(before));
+        await openLensOption('pair');await key('Escape');await settle();
+        assert.ok(!(await marks())[0].lensGroup);
+        await run(async()=>{
+            const entry=app.getImageEditVersions().filter(v=>v.kind==='saved').at(-1);
+            app.applyImageEditSnapshot(entry.snapshot,false,true); await drawing.settle();
+        });
+        assert.deepEqual(fields(await allMarks()),fields(before));
+        await openLensOption('zoom-in');await key('Escape');await settle();
+        assert.deepEqual((await allMarks()).map(w=>w[0].lensZoom),[2.5,2.5]);
+        await run(async () => {
+            const photos=JSON.parse(JSON.stringify(app._shiftPhotoCompareContext.photos));
+            await app.closeShiftPhotoCompare();
+            await app.openShiftPhotoCompareWithPhotos(photos,{onSync:()=>{}});
+            app.setShiftPhotoCompareMarkModeDirect('move');
+            await Promise.all([...document.querySelectorAll('.shift-photo-compare-image-wrap > img')].map(img=>img.decode()));
+            await drawing.settle();
+        });
+        const reopened=await allMarks();
+        assert.deepEqual(reopened.map(w=>w[0].lensCaption),['点検前の状態','対応後 "済" & <✓>']);
+        assert.deepEqual(reopened.map(w=>w[0].lensZoom),[2.5,2.5]);
+        await openLensOption('zoom-in');assert.deepEqual((await allMarks()).map(w=>w[0].lensZoom),[3,3]);
+        await key('Escape');await settle();
+    });
+
+
+    await t.test('a label on the second photo influences automatic placement on both sides', async () => {
+        await openCompare([sampleLens]); await openLensOption('reposition'); await key('Escape'); await settle();
+        const [first] = await marks();
+        await run(async m=>{
+            const wrap = document.querySelectorAll('.shift-photo-compare-image-wrap')[1];
+            const layer = wrap.querySelector('.shift-photo-compare-mark-layer'), b = layer.getBoundingClientRect();
+            const p = app.getShiftPhotoCompareDisplayImageRect(wrap);
+            const x = ((p.left-b.left)*100+p.width*m.lensX)/b.width;
+            const y = ((p.top-b.top)*100+p.height*m.lensY)/b.height;
+            layer.insertAdjacentHTML('beforeend',app.getShiftPhotoCompareMarkHtml({mode:'boxedText',x,y,size:58,text:'確認済み'}));
+            app.syncShiftPhotoCompareMarks(wrap); await drawing.settle();
+        },first);
+        await openLensOption('pair'); await key('Escape'); await settle();
+        await openLensOption('reposition'); await key('Escape'); await settle();
+        const [[a],[note,b]]=await allMarks();
+        assert.equal(note.mode,'boxedText');assert.equal(a.lensGroup,b.lensGroup);
+        assert.equal(a.lensX,b.lensX); assert.equal(a.lensY,b.lensY);
+        assert.ok(Math.hypot(first.lensX-a.lensX,first.lensY-a.lensY)>5);
+    });
+
     await t.test('attach to the outline, follow a shape, release, undo and duplicate the linked pair', async () => {
         const arrow = layer + '.arrow';
         const ends = () => run(s => app.getShiftPhotoCompareArrowEndpointPixels(document.querySelector(s),drawing.wrap()),arrow);
