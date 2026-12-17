@@ -3300,8 +3300,9 @@
         return half.toLowerCase().trim();
     }
 
-    confirmPartEditorExit(proceed, allowSave = true, nextAction = '') {
+    confirmPartEditorExit(proceed, allowSave = true, nextAction = '', canDiscard = null) {
         if (this._modalSaveInProgress || document.getElementById('part-leave-confirm')) return true;
+        if (canDiscard && !canDiscard()) return true;
         const form = document.querySelector('#modal-container[data-modal-type="part-master"] #part-master-form');
         if (!form || (!this.hasModalUnsavedChanges({ ignorePartIdentity: !allowSave }) && !form.pendingProfilePhoto)) return false;
         const prompt = document.createElement('dialog');
@@ -3327,8 +3328,10 @@
             if (version !== this._modalSnapshotVersion || !form.isConnected) return;
             if (prompt.returnValue === 'save') {
                 if (!await this.saveModalData('part-master')) return;
-            } else if (prompt.returnValue === 'discard') this.closeModal();
-            else return;
+            } else if (prompt.returnValue === 'discard') {
+                if (canDiscard && !canDiscard()) return;
+                this.closeModal();
+            } else return;
             proceed();
         };
         prompt.querySelector('[data-back]').onclick = () => prompt.close();
@@ -3516,7 +3519,7 @@
                         <h4>現在の在庫 <small>${storedMaster ? '在庫数を変えると、差分を本日の入出庫として記録します。' : '在庫がなければ 0 のまま登録できます。'}</small></h4>
                         <div class="pm-fields">
                             <div class="form-group">
-                                <label for="pm-stock"><i class="fa-solid fa-boxes-stacked"></i> 未使用在庫数</label>
+                                <label for="pm-stock"><i class="fa-solid fa-boxes-stacked"></i> 新品在庫数</label>
                                 <input type="number" id="pm-stock" value="${displayedStock ?? ''}" data-original-stock="${displayedStock ?? ''}" ${displayedStock == null ? 'min="0"' : ''} step="1" required placeholder="在庫なしは0">
                                 ${displayedStock == null ? `<label class="pi-repair">
                                     <input type="checkbox" id="pm-stock-repair" required>
@@ -3538,9 +3541,9 @@
                         <h4>発注の目安 <small>在庫不足のお知らせが不要なときは下限数を 0 にします。</small></h4>
                         <div class="pm-fields">
                             <div class="form-group">
-                                <label for="pm-min-stock"><i class="fa-solid fa-bell"></i> 未使用在庫の下限数</label>
+                                <label for="pm-min-stock"><i class="fa-solid fa-bell"></i> 新品の下限数</label>
                                 <input type="number" id="pm-min-stock" value="${displayedMinimum ?? ''}" step="0.001" required placeholder="0以下で無効">
-                                <small>${store.partReorderReplacement(storedMaster) ? '発注アラートは新型番で管理しています。' : '未使用在庫がこの数以下になるとお知らせします。'}</small>
+                                <small>${store.partReorderReplacement(storedMaster) ? '発注アラートは新型番で管理しています。' : '新品がこの数以下になるとお知らせします。'}</small>
                             </div>
                             <div class="form-group">
                                 <label for="pm-target-stock">補充目標（任意）</label>
@@ -3548,6 +3551,7 @@
                                 <small id="pm-target-hint"></small>
                             </div>
                         </div>
+                        <div id="pm-order-preview" role="status" hidden><strong></strong><span></span></div>
                     </section>
                     <h4 class="pm-more-label">必要に応じて入力</h4>
                     <details class="pm-extra" id="pm-purchase" ${storedMaster ? 'open' : ''}>
@@ -3769,9 +3773,8 @@
                 target.placeholder = automatic ? '自動（' + automatic + '）' : '未設定';
                 target.setCustomValidity(target.value && target.valueAsNumber <= Number(minimum.value)
                     ? '下限数より大きい数量を指定してください。' : '');
-                const goal = target.value || automatic;
-                document.getElementById('pm-target-hint').textContent = !goal ? '入荷後に確保したい在庫数です。'
-                    : (target.value ? '' : '空欄なら ') + goal + ' を目標に、入荷待ちを差し引いて発注数を提案します。';
+                document.getElementById('pm-target-hint').textContent = !target.value && automatic
+                    ? '空欄なら ' + automatic + ' を目標にします。' : '入荷後に確保したい新品の数です。';
             };
             minimum.addEventListener('input', target.syncTarget);
             target.addEventListener('input', target.syncTarget);
@@ -3833,18 +3836,7 @@
                 refreshUnitDetails();
             });
             const notice = document.getElementById('pm-existing-part');
-            if (notice) {
-                for (const id of ['pm-name', 'pm-model']) {
-                    document.getElementById(id).addEventListener('input', () => this.checkPartRegistration());
-                }
-                notice.querySelector('button').onclick = () => {
-                    const existing = this.checkPartRegistration();
-                    if (!existing) return;
-                    const openExisting = () => this.openPartMasterModal(existing.name, existing.model || '');
-                    if (!this.confirmPartEditorExit(openExisting, false)) openExisting();
-                };
-                this.checkPartRegistration();
-            }
+            if (notice) this.setupPartRegistrationHints(notice, nameField, modelField);
             onIdentityChange();
             if (storedMaster) {
                 const form = document.getElementById('part-master-form');
@@ -3853,6 +3845,7 @@
                 form.initialPartFields = Object.fromEntries([...form.elements].filter(e => e.id).map(e => [e.id, e.value]));
                 this.setupPartMasterTransactions(form);
             }
+            this.setupPartReorderPreview(master, quantityFormat);
         });
     }
 
@@ -3883,6 +3876,173 @@
             }
             for (const key of keys) delete updates[key];
         }
+    }
+
+    setupPartReorderPreview(master, quantityFormat) {
+        const S = MaintenanceStore;
+        const form = document.getElementById('part-master-form');
+        const field = key => form.querySelector('#pm-' + key);
+        const stock = field('stock'), min = field('min-stock'), target = field('target-stock');
+        const unit = field('unit'), receipt = field('receipt-order');
+        const box = field('order-preview');
+        const pending = master ? store.getOpenPartOrders(master.name, master.model).map(order => ({ ...order })) : [];
+        const show = (state, title, detail = '') => {
+            box.hidden = !title;
+            box.dataset.state = state;
+            box.querySelector('strong').textContent = title;
+            box.querySelector('span').textContent = detail;
+        };
+        const update = () => {
+            if (form.dataset.departmentId !== String(store.data.currentDepartmentId) || form.wasRetired
+                || (master && store.partReorderReplacement(master)) || field('existing-part')?.hidden === false) {
+                return show('', '');
+            }
+            if (!target.validity.valid) return show('error', target.validity.customError
+                ? '補充目標は下限数より大きくしてください。' : '補充目標は1以上の整数で入力してください。');
+            if (!stock.validity.valid || !min.validity.valid || !unit.validity.valid
+                || S.inventoryNumber(stock.valueAsNumber, true) == null || S.inventoryNumber(min.valueAsNumber, true) == null) return show('', '');
+            const minStock = min.valueAsNumber;
+            const targetStock = target.valueAsNumber || null;
+            if (!(minStock > 0) && !targetStock) return show('', '');
+            if (receipt?.required && !receipt.value) {
+                return show('help', '入荷待ちの注文を確認してください。', '入荷した注文か「発注とは別の入庫」を選ぶと、発注の目安が表示されます。');
+            }
+            if (receipt?.required && !receipt.validity.valid) return show('error', receipt.validationMessage);
+            if (pending.some(order => order.unit !== unit.value)) return show('', '');
+
+            // Preview the same stock and outstanding quantities that saving the form would leave.
+            let balance = stock.valueAsNumber;
+            for (const select of form.querySelectorAll('#pm-alias-stock-options select')) {
+                if (select.value === 'sum') balance = S.addStockQuantities(balance, Number(select.dataset.stock));
+            }
+            const part = { name: field('name').value.trim(), model: field('model').value.trim(), stock: balance, minStock, targetStock };
+            const arrival = stock.readReceipt?.();
+            const remaining = [];
+            for (const order of pending) {
+                if (!arrival || order.id !== arrival.orderId) remaining.push(order);
+                else if (arrival.quantity < S.partOrderStatus(order).remaining) {
+                    remaining.push({ ...order, received: Number(order.received) + arrival.quantity });
+                }
+            }
+            const amount = value => quantityFormat.format(value) + ' ' + unit.value;
+            const forecast = store.partOrderForecast(part, remaining);
+            if (!forecast) {
+                if (!(minStock > 0)) return show('help', '下限数が0以下のため、在庫不足のお知らせは出ません。');
+                return show('good', '今は発注不要', '新品 ' + amount(balance) + '。' + amount(minStock) + '以下になるとお知らせします。');
+            }
+            const { required, incoming, projected, target: goal } = forecast;
+            const details = '新品 ' + amount(balance) + (incoming ? ' ＋ 未入荷 ' + amount(incoming) + ' ＝ ' + amount(projected) : '')
+                + ' ／ 補充目標 ' + amount(goal);
+            const text = required ? (incoming ? '追加発注の目安 ' : '発注の目安 ') + amount(required)
+                : balance >= goal ? '補充目標に達しています' : '入荷待ちで目標に届きます';
+            show(required ? 'need' : 'good', text, details);
+        };
+        for (const control of [stock, min, target, unit, receipt, field('name'), field('model'), field('seeds')]) {
+            control?.addEventListener('input', update);
+            control?.addEventListener('change', update);
+        }
+        field('alias-stock-options').addEventListener('change', update);
+        update();
+    }
+
+    setupPartRegistrationHints(notice, nameField, modelField) {
+        const form = notice.closest('form');
+        const departmentId = store.data.currentDepartmentId;
+        const panel = document.createElement('details');
+        panel.className = 'pm-similar';
+        const summary = document.createElement('summary');
+        const list = document.createElement('div');
+        panel.append(summary, list);
+        notice.after(panel);
+
+        // Suggestions only. The store's exact name, model and alias checks still decide duplicates.
+        const normalize = value => MaintenanceStore.normalizePartText(value).replace(/\s+/g, '').replace(/[‐‑–−]/g, '-');
+        const keys = item => [normalize(item.name), normalize(item.model)];
+        const retired = store.getRetiredPartFilter();
+        const candidates = (store.activeData.partsMaster || []).filter(p => !retired(p.name, p.model)).map(part => ({
+            part: { name: part.name, model: part.model, shelf: part.shelf, supplier: part.supplier, stockCardId: part.stockCardId },
+            keys: [keys(part), ...(part.seeds || []).filter(seed => seed?.name).map(keys)]
+        }));
+        const open = (part, suggested = false) => {
+            const { name, stockCardId } = part;
+            const model = part.model || '';
+            const available = () => {
+                const active = departmentId === store.data.currentDepartmentId;
+                const cards = active && MaintenanceStore.indexPartCards(store.activeData.partsMaster || []);
+                const key = active && cards.key(name, model);
+                const current = active && cards.exact.get(key);
+                if (!current || current.stockCardId !== stockCardId || cards.duplicates.has(key)
+                    || (suggested && store.isPartRetired(name, model))) {
+                    this.showToast('部署または部品が変わりました。部品一覧から選び直してください。', 'error');
+                    return false;
+                }
+                return true;
+            };
+            const show = () => this.openPartMasterModal(name, model);
+            if (form.isConnected && !this.confirmPartEditorExit(show, false, '', available)) show();
+        };
+        const update = () => {
+            panel.hidden = true;
+            list.replaceChildren();
+            if (departmentId !== store.data.currentDepartmentId || this.checkPartRegistration()) return;
+            const name = normalize(nameField.value), model = normalize(modelField.value);
+            if (!name && !model) return;
+
+            const matches = [];
+            for (const item of candidates) {
+                let rank = 0;
+                for (const [n, m] of item.keys) {
+                    rank = Math.max(rank, (name && n === name ? 1 : 0) + (model && m === model ? 2 : 0));
+                }
+                if (rank) matches.push({ part: item.part, rank });
+            }
+            if (!matches.length) return;
+            matches.sort((a, b) => b.rank - a.rank);
+            summary.textContent = '登録済みの候補 ' + matches.length + '件　重複しないか確認';
+            const note = document.createElement('small');
+            note.textContent = '部品名または型番が一致します。別の部品なら、このまま登録できます。';
+            list.append(note);
+            let shown = 0;
+            const more = () => {
+                for (const { part } of matches.slice(shown, shown + 5)) {
+                    const button = document.createElement('button');
+                    button.type = 'button';
+                    const text = document.createElement('span');
+                    text.textContent = [part.name, part.model && '[' + part.model + ']'].filter(Boolean).join(' ');
+                    const info = document.createElement('small');
+                    info.textContent = [part.shelf && '棚 ' + part.shelf, part.supplier].filter(Boolean).join('　');
+                    text.append(info);
+                    button.append(text, '開く');
+                    button.onclick = () => open(part, true);
+                    list.append(button);
+                    shown++;
+                }
+                if (shown < matches.length) {
+                    const next = document.createElement('button');
+                    next.type = 'button';
+                    next.textContent = 'さらに表示（残り' + (matches.length - shown) + '件）';
+                    next.onclick = () => {
+                        const previous = next.previousElementSibling;
+                        next.remove();
+                        more();
+                        previous.nextElementSibling.focus();
+                    };
+                    list.append(next);
+                }
+            };
+            more();
+            panel.hidden = false;
+        };
+        for (const field of [nameField, modelField]) field.addEventListener('input', update);
+        notice.querySelector('button').onclick = () => {
+            if (departmentId !== store.data.currentDepartmentId) {
+                this.showToast('部署が変わりました。部品一覧から選び直してください。', 'error');
+                return;
+            }
+            const existing = this.checkPartRegistration();
+            if (existing) open(existing);
+        };
+        update();
     }
 
     checkPartRegistration() {
@@ -3930,8 +4090,9 @@
     setPartAliasLines(lines = []) {
         const unique = [...new Set(lines.map(s => String(s || '').trim()).filter(Boolean))];
         const textarea = document.getElementById('pm-seeds');
-        if (textarea) textarea.value = unique.join('\n');
-        this.updatePartAliasPreview();
+        if (!textarea) return;
+        textarea.value = unique.join('\n');
+        textarea.dispatchEvent(new Event('input', { bubbles: true }));
     }
 
     addPartAliasLine(label) {

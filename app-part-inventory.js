@@ -174,7 +174,10 @@
             if (previous) tasks.querySelector('[data-task="' + previous + '"]').focus();
         };
 
-        const choose = (task, query = '') => {
+        // Keep this lookup independent of the header and of the parts list's status filters.
+        let lastQuery = this.currentView === 'analysis' && this.analysisMode !== 'machines' && this._partSearchDepartment === departmentId
+            ? document.getElementById('parts-find')?.value.trim() || '' : '';
+        const choose = (task, query = lastQuery) => {
             if (!current()) return;
             notify();
             body.replaceChildren();
@@ -189,8 +192,11 @@
             el(intro, 'p', note);
             const find = field(body, receiving ? '届いた注文を探す' : '部品を探す', 'easyQuery', 'search', query);
             find.placeholder = receiving ? '発注番号・部品名・仕入先・発注者など' : '部品名・型番・棚番・仕入先など';
-            const count = el(body, 'small');
+            const resultsBar = el(body, 'div', null, 'pi-easy-results');
+            const count = el(resultsBar, 'small');
             count.setAttribute('role', 'status');
+            const clearQuery = () => { find.value = ''; render(); find.focus(); };
+            const clear = button(resultsBar, '検索をクリア', clearQuery, 'pi-link');
             const list = el(body, 'div', null, 'pi-easy-list');
             const snapshot = this.partInventorySnapshot();
             const items = easyItems(this, task);
@@ -264,14 +270,16 @@
             const render = () => {
                 notify();
                 list.replaceChildren();
+                lastQuery = find.value;
                 const terms = S.normalizePartText(find.value).split(/\s+/).filter(Boolean);
                 const results = terms.length ? items.filter(item => item.matches(terms)) : items;
                 count.textContent = (receiving ? '入荷予定 ' : '部品 ') + results.length + '件';
+                clear.hidden = !find.value || (!results.length && items.length > 0);
                 if (!results.length) {
                     const empty = el(list, 'div', null, 'pi-easy-empty');
                     el(empty, 'p', items.length ? '見つかりません。検索語を短くしてみてください。'
                         : receiving ? '入荷待ちの注文はありません。' : 'この部署に登録された部品はありません。');
-                    if (items.length) button(empty, '検索をクリア', () => { find.value = ''; render(); find.focus(); });
+                    if (items.length) button(empty, '検索をクリア', clearQuery);
                     else if (!receiving) button(empty, '部品を新規登録する', register, 'pi-primary');
                 }
                 let shown = 0;
@@ -343,7 +351,8 @@
         };
         const minus = button(count, '−', () => step(-1));
         minus.setAttribute('aria-label', '1' + row.unit + '減らす');
-        const qty = field(count, '数量（' + row.unit + '）', 'quantity', 'text', '1');
+        const qty = field(count, '数量', 'quantity', 'text', '1');
+        const qtyLabel = qty.parentElement.querySelector('span');
         qty.inputMode = 'decimal';
         qty.required = true;
         button(count, '＋', () => step(1)).setAttribute('aria-label', '1' + row.unit + '増やす');
@@ -378,14 +387,16 @@
             destination.required = !orderBox.hidden;
             const order = selected();
             rest.hidden = !order;
+            qtyLabel.textContent = (order ? '今回届いた数' : incoming ? '入庫する数' : '出庫する数') + '（' + row.unit + '）';
             date.min = order?.date || '';
             const value = S.inventoryNumber(qty.value);
             const next = S.addStockQuantities(row.stock, (incoming ? 1 : -1) * value);
             const remaining = order?.deliveryRemaining;
             const error = row.stock == null ? '在庫数を確認してください。' : !(value > 0) ? '数量は0より大きい数値にしてください。'
-                : !incoming && next < 0 ? '出庫数が現在庫を超えています。'
+                : !incoming && next < 0 ? (row.stock > 0 ? '出庫できるのは ' + amount(row.stock, row.unit) + 'までです。'
+                    : '出庫できる在庫がありません。在庫区分を確認してください。')
                 : order && !Number.isSafeInteger(value) ? '発注分の入荷数は整数で入力してください。'
-                : order && value > remaining ? '数量が未入荷数を超えています。'
+                : order && value > remaining ? 'この予定日の未入荷数は ' + amount(remaining, row.unit) + 'です。'
                 : order && order.unit !== row.unit ? '注文と現在の管理単位が異なります。' : '';
             qty.setCustomValidity(error);
             const chooseOrder = destination.required && !destination.value;
@@ -866,7 +877,7 @@
         const { app, counting, draft, inputChanged, openPart, quick, order, receive, openPurchase,
             matchingOrders, trace, continueCounting, reviewSuppliers, contacts } = ui;
         const used = list[0].stockCondition === 'used';
-        const columns = counting ? ['棚番', '部品名・型番', used ? '中古の帳簿在庫' : '未使用の帳簿在庫', '実棚数', '差異', '最終棚卸日']
+        const columns = counting ? ['棚番', '部品名・型番', used ? '中古の帳簿数' : '新品の帳簿数', '実棚数', '差異', '最終棚卸日']
             : used ? ['棚番', '部品名・型番', '中古在庫', '未使用在庫', '状態', '最終棚卸日', '操作']
             : ['棚番', '部品名・型番', '未使用在庫', '未入荷', '発注状況', '在庫金額', '操作'];
         const append = inventoryTable(parent, columns, counting ? '棚卸表' : '在庫一覧');
@@ -894,10 +905,21 @@
                 input.setAttribute('aria-label', title(row) + (used ? 'の中古' : '') + 'の実棚数（' + unit + '）');
                 input.placeholder = '未入力';
                 input.value = draft.get(row.key)?.raw ?? '';
+                const same = stock < 0 ? null : button(count, '帳簿どおり', event => {
+                    if (draft.has(row.key) || input.value.trim() || !input.isConnected) return;
+                    input.value = String(stock);
+                    input.oninput();
+                    if (!event?.detail || !matchMedia('(pointer: coarse)').matches) {
+                        input.focus({ preventScroll: true });
+                        input.select();
+                    }
+                }, 'pi-match-stock');
+                same?.setAttribute('aria-label', title(row) + 'の' + (used ? '中古' : '新品') + 'を帳簿どおり ' + amount(stock, unit) + ' と入力');
                 const display = () => {
                     const item = draft.get(row.key);
                     const error = item && (item.revision !== row.revision ? '在庫変更あり' : item.actual == null ? '数値を確認' : '');
                     const change = item && S.addStockQuantities(item.actual, -stock);
+                    if (same) same.disabled = !!item;
                     input.setAttribute('aria-invalid', String(!!error));
                     delta.textContent = error || (!item ? '—' : change ? difference(change, unit) : '一致');
                     delta.className = 'pi-delta ' + (error || change < 0 ? 'pi-red' : item ? 'pi-green' : '');
@@ -1145,6 +1167,7 @@
         const counter = el(paging, 'span');
         const right = button(paging, '次へ', () => { page++; display(); });
         const countTools = el(foot, 'div', null, 'pi-count-tools');
+        const countProgress = el(null, 'span', '', 'pi-count-progress');
         const countStatus = el(countTools, 'span');
         countStatus.setAttribute('aria-live', 'polite');
         const locate = button(countTools, '次の未入力', () => {
@@ -1272,7 +1295,21 @@
             if (!items.length && restoredAt) session?.clear();
             const bad = items.filter(needsCheck).length;
             locate.textContent = bad ? '要確認へ' : '次の未入力';
-            locate.disabled = !bad && !visible.some(isBlank);
+            if (view === 'count') {
+                let total = 0, blanks = 0, issues = 0;
+                for (const row of visible) {
+                    if (row.duplicate || row.stock == null) continue;
+                    total++;
+                    const item = draft.get(row.key);
+                    if (!item) blanks++;
+                    else if (needsCheck(item)) issues++;
+                }
+                const checked = total - blanks - issues;
+                countProgress.textContent = '表示対象の入力 ' + checked + ' / ' + total + '件　未入力 ' + blanks + '件'
+                    + (issues ? '　要確認 ' + issues + '件' : '');
+                countProgress.classList.toggle('pi-complete', total > 0 && checked === total);
+                locate.disabled = !bad && !blanks;
+            }
             const differences = items.filter(item => item.actual != null && item.row.stock !== item.actual).length;
             const shown = items.length && view === 'count' ? new Set(visible.map(row => row.key)) : null;
             const other = shown ? items.filter(item => !shown.has(item.key)).length : 0;
@@ -1344,7 +1381,7 @@
             pause.hidden = !counting || !session;
             exportButton.textContent = counting ? '棚卸表出力' : 'Excel出力';
             guide.textContent = counting
-                ? conditions[stockCondition] + 'だけを数え、実棚数に入力します。空欄は変更なし、0 は在庫なしです。Enter で次の行へ進みます。Excel は黄色い列に入力します。'
+                ? (used ? '中古' : '新品（未使用）') + 'だけを数え、実際の合計を入力。同じなら「帳簿どおり」。空欄は変更なし、0 は在庫なしです。Enter で次へ。'
                     + (session ? '「一時保存」で閉じ、同じタブで再開できます。' : '')
                 : ledger ? '日付や部品名で絞り込み、在庫の増減とその理由を確認できます。'
                     : '「入出庫」で増減を記録します。棚の実数に合わせるときは「棚卸」を選びます。';
@@ -1396,6 +1433,7 @@
                     option.textContent = stateLabels[option.value] + ' ' + scoped.filter(checks[option.value]).length + '件';
                 }
                 el(summary, 'strong', visible.length + '件 ／ 全' + index.rows.length + '件');
+                if (counting && visible.length) summary.append(countProgress);
                 if (!counting && used) el(summary, 'span', '中古あり ' + visible.filter(predicates.used).length + '件 ／ 使用時の費用は0円・発注対象外');
                 if (!counting && !used) {
                     if (matchingOrders.size) {

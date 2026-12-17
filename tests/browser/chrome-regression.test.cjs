@@ -29473,3 +29473,385 @@ test('parts beginner: page through a long shelf and search the whole catalogue w
     assert.deepEqual(result, { first: 24, second: 48, selected: [1, 'ベアリング <小型> [BR-154]', false],
         part: true, balance: '中古　現在庫 54 個 → 53 個', changes: 0 });
 });
+
+test('parts first steps: compare similar names and old model numbers without overwriting the draft', async t => {
+    const { run, seed, p } = await openPartsInventoryFixture(t);
+    const parts = Array.from({ length: 7 }, (_, i) => ({ ...p, model: 'R-' + i, shelf: 'A-' + i }));
+    parts.push({ ...p, name: '試験 <b>工具</b>', seeds: [{ name: '旧工具', model: 'TX-80' }] });
+    await seed({ partsMaster: parts, partOrders: [], archivedParts: [p.name + '::R-4'] });
+    const result = await run(async name => {
+        const q = s => document.querySelector(s);
+        const type = (id, value) => {
+            const input = q('#pm-' + id);
+            input.value = value;
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+        };
+        app.openPartMasterModal('', '');
+        await Promise.resolve();
+        const panel = q('.pm-similar');
+        const empty = panel.hidden;
+        type('name', name);
+        type('model', 'R-9');
+        panel.open = true;
+        const limited = [panel.querySelector('summary').textContent, panel.querySelectorAll('button span').length];
+        panel.querySelector('button:last-child').click();
+        const all = [panel.querySelectorAll('button span').length, panel.textContent.includes('R-4')];
+        type('model', 'R-1');
+        const exact = [panel.hidden, q('#pm-existing-part').hidden];
+        type('name', '別の工具');
+        type('model', 'ＴＸ－８０');
+        type('shelf', 'X-2');
+        const match = [panel.querySelector('button span').firstChild.data, !!panel.querySelector('b')];
+        panel.querySelector('button').click();
+        await new Promise(resolve => {
+        panel.querySelector('button').click();
+            document.getElementById('part-leave-confirm').addEventListener('close', resolve, { once: true });
+        panel.querySelector('button').click();
+            q('#part-leave-confirm [data-back]').click();
+        panel.querySelector('button').click();
+        });
+        const draft = [q('#pm-name').value, q('#pm-shelf').value];
+        panel.querySelector('button').click();
+        await new Promise(resolve => {
+        panel.querySelector('button').click();
+            document.getElementById('part-leave-confirm').addEventListener('close', resolve, { once: true });
+        panel.querySelector('button').click();
+            q('#part-leave-confirm [data-discard]').click();
+        panel.querySelector('button').click();
+        });
+        return { empty, limited, all, exact, match, draft, opened: q('#pm-name').value,
+            changes: [store.activeData.partsMaster.length, store.activeData.partStockMovements.length] };
+    }, p.name);
+    assert.deepEqual(result, { empty: true, limited: ['登録済みの候補 6件　重複しないか確認', 5], all: [6, false],
+        exact: [true, false], match: ['試験 <b>工具</b> [B-6307]', false], draft: ['別の工具', 'X-2'],
+        opened: '試験 <b>工具</b>', changes: [8, 0] });
+});
+
+test('parts first steps: changed or ambiguous suggestions stay closed and different models can be registered', async t => {
+    const { run, seed, p } = await openPartsInventoryFixture(t);
+    await seed({ partsMaster: [p], partOrders: [] });
+    const result = await run(async p => {
+        app.openPartMasterModal('', '');
+        await Promise.resolve();
+        const form = document.getElementById('part-master-form');
+        for (const [key, value] of Object.entries({ name: p.name, model: 'B-6308', stock: '2', 'min-stock': '3', 'target-stock': '12' })) {
+            const field = document.getElementById('pm-' + key);
+            field.value = value;
+            field.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        const button = form.querySelector('.pm-similar button');
+        const parts = store.activeData.partsMaster;
+        const blocked = [];
+        for (const change of ['rename', 'duplicate', 'archive']) {
+            if (change === 'rename') {
+                parts[0].model = 'B-6309';
+                button.click();
+                blocked.push(!document.getElementById('part-leave-confirm') && form.querySelector('#pm-model').value);
+                parts[0].model = p.model;
+                continue;
+            }
+            button.click();
+            if (change === 'duplicate') parts.push({ ...p });
+            if (change === 'archive') store.activeData.archivedParts.push(p.name + '::' + p.model);
+            const prompt = document.getElementById('part-leave-confirm');
+            if (!prompt) throw Error('Missing unsaved prompt on ' + change);
+            await new Promise(resolve => {
+                prompt.addEventListener('close', resolve, { once: true });
+                prompt.querySelector('[data-discard]').click();
+            });
+            blocked.push(!document.getElementById('modal-overlay').classList.contains('hidden') && form.querySelector('#pm-model').value);
+            parts.length = 1;
+            store.activeData.archivedParts.length = 0;
+        }
+        const estimate = form.querySelector('#pm-order-preview strong').textContent;
+        await app.saveModalData('part-master');
+        const rows = store.getPartInventory().rows;
+        return { blocked, estimate, rows: rows.map(r => [r.model, r.stock, r.required]), orders: store.activeData.partOrders.length };
+    }, p);
+    assert.deepEqual(result, { blocked: ['B-6308', 'B-6308', 'B-6308'], estimate: '発注の目安 10 個',
+        rows: [['B-6307', 10, 0], ['B-6308', 2, 10]], orders: 0 });
+});
+
+test('parts first steps: order preview follows partial deliveries, separate receipts and live stock after save', async t => {
+    const { run } = await openPartsInventoryFixture(t);
+    const result = await run(async () => {
+        app.openPartMasterModal('カップリング', 'AC-307');
+        const q = id => document.getElementById('pm-' + id);
+        const text = () => [...q('order-preview').children].map(el => el.textContent);
+        const edit = (name, value) => {
+            q(name).value = value;
+            q(name).dispatchEvent(new Event('input', { bubbles: true }));
+        };
+        const order = q('receipt-order');
+        const select = index => {
+            order.selectedIndex = index;
+            order.dispatchEvent(new Event('change', { bubbles: true }));
+            return text();
+        };
+        const start = text();
+        edit('used-stock', '18');
+        const used = text();
+        edit('stock', '3');
+        const unconfirmed = q('order-preview').dataset.state;
+        const independent = select(order.options.length - 1);
+        const arrival = select(1);
+        edit('stock', '6');
+        const full = text();
+        edit('stock', '7');
+        const exceeded = q('order-preview').dataset.state;
+        edit('stock', '3');
+        const before = [store.activeData.partsMaster[1].stock, store.activeData.partOrders[0].received];
+        await app.saveModalData('part-master');
+        const row = store.getPartInventory().rows.find(r => r.model === 'AC-307');
+        return { start, used, unconfirmed, independent, arrival, full, exceeded, before,
+            saved: [row.stock, row.usedStock, row.incoming, row.required, store.activeData.partOrders[0].received] };
+    });
+    assert.deepEqual(result.start, ['追加発注の目安 9 個', '新品 1 個 ＋ 未入荷 5 個 ＝ 6 個 ／ 補充目標 15 個']);
+    assert.deepEqual(result.used, result.start);
+    assert.equal(result.unconfirmed, 'help');
+    assert.deepEqual(result.independent, ['追加発注の目安 7 個', '新品 3 個 ＋ 未入荷 5 個 ＝ 8 個 ／ 補充目標 15 個']);
+    assert.deepEqual(result.arrival, ['追加発注の目安 9 個', '新品 3 個 ＋ 未入荷 3 個 ＝ 6 個 ／ 補充目標 15 個']);
+    assert.deepEqual(result.full, ['今は発注不要', '新品 6 個。5 個以下になるとお知らせします。']);
+    assert.equal(result.exceeded, 'error');
+    assert.deepEqual(result.before, [1, 1]);
+    assert.deepEqual(result.saved, [3, 18, 3, 9, 3]);
+});
+
+test('parts first steps: automatic reorder targets, disabled alerts and invalid amounts use the same units as the part', async t => {
+    const { run, seed, p } = await openPartsInventoryFixture(t);
+    await seed({ partsMaster: [{ ...p, stock: 0.25, unit: 'g', minStock: 2 }], partOrders: [] });
+    const result = await run(async p => {
+        app.openPartMasterModal(p.name, p.model);
+        await Promise.resolve();
+        const box = document.getElementById('pm-order-preview');
+        const read = () => box.hidden ? 'hidden' : box.dataset.state + ' ' + box.querySelector('strong').textContent;
+        const set = (name, value) => {
+            const input = document.getElementById('pm-' + name);
+            input.value = value;
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+            return read();
+        };
+        return [read(), box.querySelector('span').textContent, set('target-stock', '2'),
+            set('target-stock', '7'), set('min-stock', '0'), set('target-stock', ''), set('stock', ''),
+            store.getPartInventory().rows[0].required, app.hasModalUnsavedChanges()];
+    }, p);
+    assert.deepEqual(result, ['need 発注の目安 3 g', '新品 0.25 g ／ 補充目標 3 g', 'error 補充目標は下限数より大きくしてください。',
+        'need 発注の目安 7 g', 'help 下限数が0以下のため、在庫不足のお知らせは出ません。', 'hidden', 'hidden', 3, true]);
+});
+
+test('parts first steps: reuse the parts query across tasks, clear locally and isolate other departments', async t => {
+    const { run } = await openPartsInventoryFixture(t);
+    const result = await run(async () => {
+        app.switchView('analysis');
+        await app.renderAnalysis();
+        const q = s => document.querySelector(s);
+        const parts = q('#parts-find');
+        parts.value = '  B-6307  ';
+        parts.dispatchEvent(new Event('input', { bubbles: true }));
+        q('#btn-part-easy').click();
+        const view = task => {
+            q('#part-easy [data-task=' + task + ']').click();
+            return [q('#part-easy [name=easyQuery]').value, q('.pi-easy-results small').textContent];
+        };
+        const out = view('out');
+        q('#part-easy .pi-foot button').click();
+        const receive = view('receive');
+        q('.pi-easy-results button').click();
+        const clear = [q('#part-easy [name=easyQuery]').value, q('.pi-easy-results small').textContent,
+            parts.value.trim(), document.activeElement.name];
+        q('#part-easy .pi-foot button').click();
+        const reselect = view('in');
+        await new Promise(resolve => {
+            const dialog = q('#part-easy');
+            dialog.addEventListener('close', resolve, { once: true });
+            dialog.close();
+        });
+        app._partSearchDepartment = 'previous department';
+        app.openPartEasy();
+        const other = view('place');
+        return { out, receive, clear, reselect, other, moves: store.activeData.partStockMovements.length };
+    });
+    assert.deepEqual(result, { out: ['B-6307', '部品 1件'], receive: ['B-6307', '入荷予定 1件'],
+        clear: ['', '入荷予定 2件', 'B-6307', 'easyQuery'], reselect: ['', '部品 7件'], other: ['', '部品 7件'], moves: 1 });
+});
+
+test('parts first steps: the quantity field explains the operation, available stock and delivery limit', async t => {
+    const { run } = await openPartsInventoryFixture(t);
+    const result = await run(() => {
+        app.openPartStockEntry(store.activeData.partsMaster[0], { direction: 'out' });
+        const form = document.getElementById('part-stock-entry-form');
+        const { quantity, order, stockCondition } = form.elements;
+        const check = value => {
+            quantity.value = value;
+            quantity.oninput();
+            return [quantity.parentElement.querySelector('span').textContent, quantity.validationMessage];
+        };
+        const out = check('11');
+        form.querySelector('.pi-segment button').click();
+        const stock = check('1');
+        order.value = '0';
+        order.onchange();
+        const receipt = check('5');
+        const partial = check('2');
+        const preview = form.querySelector('.pi-balance').textContent;
+        order.value = 'manual';
+        order.onchange();
+        const separate = check('6');
+        stockCondition.value = 'used';
+        stockCondition.onchange();
+        form.querySelector('.pi-segment button:last-child').click();
+        return { out, stock, receipt, partial, preview, separate, empty: check('1'),
+            before: [store.activeData.partsMaster[0].stock, store.activeData.partOrders[1].received] };
+    });
+    assert.deepEqual(result.out, ['出庫する数（個）', '出庫できるのは 10 個までです。']);
+    assert.deepEqual(result.stock, ['入庫する数（個）', '']);
+    assert.deepEqual(result.receipt, ['今回届いた数（個）', 'この予定日の未入荷数は 4 個です。']);
+    assert.deepEqual(result.partial, ['今回届いた数（個）', '']);
+    assert.equal(result.preview, '新品（未使用）　現在庫 10 個 → 12 個　発注残 2 個');
+    assert.deepEqual(result.separate, result.stock);
+    assert.deepEqual(result.empty, ['出庫する数（個）', '出庫できる在庫がありません。在庫区分を確認してください。']);
+    assert.deepEqual(result.before, [10, 0]);
+});
+
+test('parts first steps: stocktake copies only counted rows, leaves blanks alone and waits for confirmation', async t => {
+    const { run, seed, p, o } = await openPartsInventoryFixture(t);
+    await seed({ partsMaster: [p, { ...p, model: 'C', shelf: 'A-2', stock: 0, usedStock: 3 },
+        { ...p, model: 'D', shelf: 'A-3', stock: 0.125, unit: 'g' }, { ...p, model: 'E', shelf: 'A-4', stock: 4 },
+        { ...p, model: 'F', shelf: 'A-5', stock: -1 }], partOrders: [o] });
+    const result = await run(async () => {
+        app.openPartInventory('count');
+        const q = s => document.querySelector('#part-inventory ' + s);
+        const cells = [...document.querySelectorAll('#part-inventory .pi-count-cell')];
+        const buttons = cells.map(td => td.querySelector('.pi-match-stock'));
+        const fields = cells.map(td => td.querySelector('input'));
+        const type = value => { fields[0].value = value; fields[0].oninput(); };
+        const progress = () => q('.pi-count-progress').textContent;
+        const first = progress();
+        type('x');
+        const issue = [progress(), buttons[0].disabled, q('.pi-count-tools .pi-primary').disabled];
+        type('');
+        buttons[0].click();
+        const matched = [fields[0].value, buttons[0].disabled, q('.pi-delta').textContent];
+        type('8');
+        buttons[0].click();
+        buttons[1].click();
+        buttons[2].click();
+        const inputs = fields.map(f => f.value);
+        const checked = progress();
+        q('.pi-count-tools .pi-primary').click();
+        const data = store.activeData;
+        const preview = [data.partsMaster[0].stock, data.partStockMovements.length, data.partOrders[0].received];
+        await document.querySelector('#part-inventory-review .pi-primary').onclick();
+        return { first, issue, matched, inputs, checked, negative: !!buttons[4], preview,
+            balances: data.partsMaster.map(p => p.stock), used: data.partsMaster[1].usedStock, pending: data.partOrders[0].received,
+            moves: data.partStockMovements.map(m => [m.source, m.before, m.after]), after: progress() };
+    });
+    assert.equal(result.first, '表示対象の入力 0 / 5件　未入力 5件');
+    assert.deepEqual(result.issue, ['表示対象の入力 0 / 5件　未入力 4件　要確認 1件', true, true]);
+    assert.deepEqual(result.matched, ['10', true, '一致']);
+    assert.deepEqual(result.inputs, ['8', '0', '0.125', '', '']);
+    assert.equal(result.negative, false);
+    assert.equal(result.checked, '表示対象の入力 3 / 5件　未入力 2件');
+    assert.deepEqual(result.preview, [10, 0, 0]);
+    assert.deepEqual(result.balances, [8, 0, 0.125, 4, -1]);
+    assert.deepEqual([result.used, result.pending], [3, 0]);
+    assert.deepEqual(result.moves, [['stocktake', 10, 8], ['stocktake', 0, 0], ['stocktake', 0.125, 0.125]]);
+    assert.equal(result.after, result.first);
+});
+
+test('parts first steps: stocktake progress respects used stock, filters, pages and stale balances on a short screen', async t => {
+    const { page, run, seed, p } = await openPartsInventoryFixture(t);
+    await page.send('Emulation.setDeviceMetricsOverride', { width: 1024, height: 550, deviceScaleFactor: 1, mobile: false });
+    const parts = Array.from({ length: 52 }, (_, i) => ({ ...p, name: 'テスト軸', model: 'AB-' + i, shelf: 'A-' + i, usedStock: 2 + i }));
+    await seed({ partsMaster: parts, partOrders: [] });
+    const result = await run(async () => {
+        app.openPartInventory('count');
+        const q = s => document.querySelector('#part-inventory ' + s);
+        q('[data-stock-condition=used]').click();
+        await document.fonts.ready;
+        const progress = () => q('.pi-count-progress').textContent;
+        const rect = s => q(s).getBoundingClientRect();
+        const fit = rect('.pi-match-stock').bottom <= rect('.pi-foot').top && rect('.pi-match-stock').right < innerWidth;
+        q('.pi-match-stock').click();
+        const first = [q('[name=actual]').value, progress()];
+        q('.pi-pages button:last-child').click();
+        q('.pi-match-stock').click();
+        const second = [q('[name=actual]').value, progress()];
+        const find = q('[name=query]');
+        find.value = 'AB-50';
+        find.oninput();
+        const filtered = [progress(), q('.pi-count-progress').classList.contains('pi-complete'),
+            q('.pi-count-tools span').textContent.includes('対象外に入力 1件')];
+        store.activeData.partsMaster[50].usedStock = 55;
+        q('.pi-count-tools .pi-primary').click();
+        const stale = [progress(), q('[name=actual]').value, q('.pi-match-stock').disabled, q('.pi-count-tools .pi-primary').disabled];
+        const field = q('[name=actual]');
+        field.value = '';
+        field.oninput();
+        q('.pi-match-stock').click();
+        return { fit, first, second, filtered, stale, current: field.value, movement: store.activeData.partStockMovements.length };
+    });
+    assert.deepEqual(result, { fit: true, first: ['2', '表示対象の入力 1 / 52件　未入力 51件'],
+        second: ['52', '表示対象の入力 2 / 52件　未入力 50件'], filtered: ['表示対象の入力 1 / 1件　未入力 0件', true, true],
+        stale: ['表示対象の入力 0 / 1件　未入力 0件　要確認 1件', '52', true, true], current: '55', movement: 0 });
+});
+
+test('parts first steps: removing an alias or switching from a merged balance updates the estimate', async t => {
+    const { run, seed, p } = await openPartsInventoryFixture(t);
+    await seed({ partsMaster: [{ ...p, stock: 2, minStock: 5, targetStock: 10 },
+        { ...p, stock: 3, usedStock: 7, name: '旧軸受', model: 'A' }], partOrders: [] });
+    const result = await run(p => {
+        app.openPartMasterModal(p.name, p.model);
+        const title = () => document.querySelector('#pm-order-preview strong').textContent;
+        const stocks = [];
+        const toggle = value => {
+            const select = document.querySelector('#pm-alias-stock-options select');
+            select.value = value;
+            select.dispatchEvent(new Event('change', { bubbles: true }));
+            stocks.push(title());
+        };
+        app.addPartAliasLine('旧軸受 [A]');
+        stocks.push(title());
+        toggle('sum');
+        toggle('keep');
+        toggle('sum');
+        app.removePartAliasLine('旧軸受 [A]');
+        return [stocks, title(), store.activeData.partsMaster.map(m => m.stock)];
+    }, p);
+    assert.deepEqual(result, [['発注の目安 8 個', '発注の目安 5 個', '発注の目安 8 個', '発注の目安 5 個'], '発注の目安 8 個', [2, 3]]);
+});
+
+test('parts first steps: long suggestions, totals and matching controls stay readable at 320px', async t => {
+    const { page, run, seed, p } = await openPartsInventoryFixture(t);
+    await page.send('Emulation.setDeviceMetricsOverride', { width: 320, height: 568, deviceScaleFactor: 1, mobile: true });
+    await seed({ partsMaster: [{ ...p, name: '防塵シール', model: 'BX'.repeat(40), supplier: 'A'.repeat(80), stock: 0 }], partOrders: [] });
+    const result = await run(async () => {
+        const q = s => document.querySelector(s);
+        const fits = selector => {
+            const item = q(selector);
+            const rect = item.getBoundingClientRect();
+            return rect.left >= -1 && rect.right <= innerWidth + 1 && rect.width > 0 && item.scrollWidth <= item.clientWidth + 1;
+        };
+        app.openPartMasterModal('', '');
+        await document.fonts.ready;
+        for (const [key, value] of Object.entries({ name: '防塵シール', model: 'BX1', 'min-stock': '15' })) {
+            const field = q('#pm-' + key);
+            field.value = value;
+            field.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        q('.pm-similar').open = true;
+        const fieldFit = ['.pm-similar', '.pm-similar button', '#pm-order-preview'].every(fits);
+        app.closeModal();
+        app.openPartInventory('count');
+        const button = q('#part-inventory .pi-match-stock');
+        button.scrollIntoView({ block: 'center', behavior: 'instant' });
+        const rect = button.getBoundingClientRect();
+        const visible = rect.top >= q('#part-inventory .pi-head').getBoundingClientRect().bottom
+            && rect.bottom <= q('#part-inventory .pi-foot').getBoundingClientRect().top;
+        q('#part-inventory [name=actual]').value = ' ';
+        button.click();
+        return [fieldFit, visible, ['.pi-count-cell', '.pi-match-stock', '.pi-count-progress'].every(fits),
+            q('#part-inventory [name=actual]').value, q('.pi-count-progress').classList.contains('pi-complete')];
+    });
+    assert.deepEqual(result, [true, true, true, '0', true]);
+});
