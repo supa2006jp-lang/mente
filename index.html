@@ -3,7 +3,7 @@
 <head>
     <meta name="referrer" content="strict-origin-when-cross-origin">
     <meta charset="UTF-8">
-    <meta name="maintenance-build" content="20261217-maintenance147">
+    <meta name="maintenance-build" content="20261217-maintenance148">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
     <meta http-equiv="Pragma" content="no-cache">
@@ -14,7 +14,7 @@
     <link rel="stylesheet" href="assets/vendor/fontsource/noto-sans-jp/5.2.6/index.css">
     <!-- FontAwesome -->
     <link rel="stylesheet" href="all.min.css?v=6.5.1-embedded3">
-    <link rel="stylesheet" href="style.css?v=20261217-maintenance146">
+    <link rel="stylesheet" href="style.css?v=20261217-maintenance148">
     <link rel="stylesheet" href="workspace-improvements.css?v=20261217-maintenance147">
     <link rel="stylesheet" href="part-orders.css?v=20261217-maintenance140">
     <link rel="stylesheet" href="part-inventory.css?v=20261217-maintenance142">
@@ -750,25 +750,26 @@
                                 <div class="tips-toolbar-query">
                                 <div class="tips-search-inline">
                                     <i class="fa-solid fa-magnifying-glass"></i>
-                                    <input type="search" id="tips-search-input" placeholder="TIPSを検索" oninput="app.renderTips()">
+                                    <input type="search" id="tips-search-input" placeholder="空白で複数語を検索" aria-label="TIPSを検索（空白で複数語を指定）" oninput="app.renderTips()">
                                 </div>
-                                <select id="tips-filter-group" class="tips-filter-select" onchange="app.renderTips()" title="グループで絞り込み">
+                                <select id="tips-filter-group" class="tips-filter-select" onchange="app.renderTips()" aria-label="グループで絞り込み" title="グループで絞り込み">
                                     <option value="">全グループ</option>
                                 </select>
-                                <select id="tips-filter-branch" class="tips-filter-select" onchange="app.renderTips()" title="分岐で絞り込み">
+                                <select id="tips-filter-branch" class="tips-filter-select" onchange="app.renderTips()" aria-label="分岐で絞り込み" title="分岐で絞り込み">
                                     <option value="">全分岐</option>
                                 </select>
-                                <select id="tips-filter-attachment" class="tips-filter-select" onchange="app.renderTips()" title="添付種別で絞り込み">
+                                <select id="tips-filter-attachment" class="tips-filter-select" onchange="app.renderTips()" aria-label="添付種別で絞り込み" title="添付種別で絞り込み">
                                     <option value="all">添付すべて</option>
                                     <option value="with">添付あり</option>
                                     <option value="none">添付なし</option>
                                     <option value="image">画像</option>
+                                    <option value="video">動画</option>
                                     <option value="audio">音声</option>
                                     <option value="pdf">PDF</option>
                                     <option value="office">Office</option>
                                     <option value="other">その他</option>
                                 </select>
-                                <select id="tips-sort-select" class="tips-filter-select" onchange="app.renderTips()" title="並び順">
+                                <select id="tips-sort-select" class="tips-filter-select" onchange="app.renderTips()" aria-label="並び順" title="並び順">
                                     <option value="createdDesc">登録 新しい順</option>
                                     <option value="createdAsc">登録 古い順</option>
                                     <option value="updatedDesc">更新 新しい順</option>
@@ -781,7 +782,10 @@
                                     <span>ここへドラッグで削除</span>
                                 </div>
                             </div>
-                            <div id="tips-storage-summary" class="tips-storage-summary"></div>
+                            <div class="tips-results-bar">
+                                <div id="tips-storage-summary" class="tips-storage-summary" role="status" aria-atomic="true"></div>
+                                <button type="button" id="tips-reset-filters" onclick="app.resetTipsFilters()" hidden><i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i> 絞り込み解除</button>
+                            </div>
                             <div id="tips-list" class="tips-list"></div>
                         </section>
                     </div>
@@ -1213,7 +1217,7 @@
     <script src="app-history.js?v=20261216-maintenance126"></script>
     <script src="app-analysis-dashboard.js?v=20261217-maintenance140"></script>
     <script src="app-ranking-guides.js?v=20261206-maintenance67"></script>
-    <script src="app-tips.js?v=20261217-maintenance146"></script>
+    <script src="app-tips.js?v=20261217-maintenance148"></script>
     <script src="app-skills.js?v=20261211-maintenance72"></script>
     <script src="app-outlook-assist.js?v=20261114-fix123"></script>
     <script src="app-worktime.js?v=20261206-maintenance66"></script>

@@ -48574,8 +48574,104 @@ body:has(#app-save-diagnostics:not([hidden])) .toast-container {
     white-space: nowrap;
 }
 
-.tips-storage-summary {
+.tips-results-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 10px;
     margin: 0 0 10px;
+}
+
+.tips-results-bar .tips-storage-summary {
+    min-width: 0;
+    margin: 0;
+}
+
+.tips-storage-summary.filtered > span:first-child {
+    background: #e0f2fe;
+    color: #0c4a6e;
+    border-color: #7dd3fc;
+}
+
+#tips-reset-filters:not([hidden]) {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 34px;
+    padding: 6px 12px;
+    border: 1px solid #81a7d5;
+    border-radius: 8px;
+    background: #f1f7ff;
+    color: #164783;
+    font: inherit;
+    font-size: .81rem;
+    font-weight: 800;
+    cursor: pointer;
+}
+
+#tips-reset-filters:hover { background: #deedff; }
+#tips-reset-filters:focus-visible, #tips-move-undo button:focus-visible {
+    outline: 3px solid #38bdf8;
+    outline-offset: 2px;
+}
+
+#tips-move-undo {
+    width: max-content;
+    max-width: min(620px, calc(100vw - 24px));
+    padding: 10px 12px;
+    gap: 8px;
+    border: 1px solid #477c8e;
+    border-radius: 14px;
+    background: #123748;
+    font-size: .86rem;
+    line-height: 1.45;
+}
+
+#tips-move-undo span:first-child {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    max-height: 5.8em;
+    overflow-y: auto;
+}
+
+#tips-move-undo .undo-countdown { color: #cdeaf6; font-size: .78rem; white-space: nowrap; }
+#tips-move-undo button { min-height: 36px; white-space: nowrap; border-radius: 9px; }
+#tips-move-undo .tips-undo-dismiss {
+    background: transparent;
+    color: white;
+    min-width: 34px;
+    padding: 0;
+    font-size: 1.25rem;
+}
+
+@media (max-width: 560px) {
+    #tips-move-undo {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto auto;
+        width: min(380px, calc(100vw - 24px));
+    }
+    #tips-move-undo span:first-child { grid-column: 1 / -1; }
+    #tips-move-undo button { min-height: 40px; }
+    .tips-results-bar .tips-storage-summary { gap: 4px; }
+    #tips-reset-filters:not([hidden]) { min-height: 40px; }
+    #tips-board .tips-toolbar-query {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 6px;
+    }
+    #tips-board .tips-toolbar-query .tips-search-inline {
+        grid-column: 1 / -1;
+        min-width: 0;
+        max-width: none;
+    }
+    #tips-board .tips-toolbar-query .tips-filter-select {
+        min-width: 0;
+        width: 100%;
+        max-width: none;
+        padding-inline: 6px;
+    }
+    #tips-board #tips-trash:not(.ready) { display: none; }
+    .tips-results-bar .tips-storage-summary span { padding-inline: 5px; gap: 3px; }
 }
 
 .tips-list,

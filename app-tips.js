@@ -29,6 +29,11 @@
             && this._tipsEditingOwner === tipOwner(note)) return note;
     };
 
+    // Values in an inline handler are first read as an HTML attribute, then as a quoted JS string.
+    proto.escapeTipsAction = function (value) {
+        return this.escapeHtml(this.escapeJs(value));
+    };
+
     proto.getTipsOwnerBadge = function (note) {
         const name = tipOwner(note);
         return `<span class="tips-owner-tag${name ? '' : ' shared'}"><i class="fa-solid fa-${name ? 'user' : 'users'}" aria-hidden="true"></i>${this.escapeHtml(name || '共通')}</span>`;
@@ -40,6 +45,7 @@
         if (!filter || !field) return;
         const departmentId = store.data?.currentDepartmentId;
         if (this._tipsOwnerDepartment !== departmentId) {
+            this._tipsDismissMoveUndo?.();
             if (this._tipsOwnerDepartment != null) {
                 this.closeTipsFloatingViews();
                 this.clearTipsForm();
@@ -133,10 +139,10 @@
             .toLocaleLowerCase('ja-JP');
     };
 
-    proto.collectTipsUniqueLabels = function (notes = [], key = 'group') {
+    proto.collectTipsUniqueLabels = function (notes = [], key = 'group', display = null) {
         const labels = new Map();
         notes.forEach(note => {
-            const label = (note?.[key] || '').trim();
+            const label = display ? display(note) : (note?.[key] || '').trim();
             if (!label) return;
             const normalized = this.normalizeTipsLabel(label);
             if (!labels.has(normalized)) labels.set(normalized, label);
@@ -286,9 +292,39 @@
     };
 
     proto.getTipsSearchQuery = function () {
-        const local = document.getElementById('tips-search-input')?.value || '';
-        const global = this.currentView === 'tips' ? (document.getElementById('global-search')?.value || '') : '';
-        return (local || global || '').trim().toLowerCase();
+        const local = document.getElementById('tips-search-input')?.value.trim();
+        const global = this.currentView === 'tips' && document.getElementById('global-search');
+        return local || (global && !global.disabled ? global.value.trim() : '');
+    };
+
+    // Keep word boundaries between fields, but accept differences in width and spacing within a name.
+    const tipGroup = note => String(note.group || '').trim() || '未分類';
+    const tipBranch = note => String(note.branch || '').trim() || '分岐なし';
+    const attachmentLabels = { image: '画像', video: '動画', audio: '音声', office: 'Office', pdf: 'PDF', other: 'その他' };
+
+    proto.getTipsSearchTerms = function (query) {
+        return String(query || '').normalize('NFKC').split(/\s+/).filter(Boolean).map(term => this.normalizeTipsLabel(term));
+    };
+
+    proto.getTipsSearchText = function (note) {
+        const fields = [tipOwner(note) || '共通', tipGroup(note), tipBranch(note), note.body, note.createdAt, note.updatedAt];
+        for (const [i, file] of (Array.isArray(note.attachments) ? note.attachments : []).entries()) {
+            const type = this.getTipsFileType(file);
+            fields.push(file.name, file.displayName, this.getTipsAttachmentDisplayName(file, i), type, attachmentLabels[type],
+                this.formatTipsFileSize(Number(file.size) || this.estimateTipsDataUrlBytes(file.dataUrl || '')));
+        }
+        return fields.filter(Boolean).map(value => this.normalizeTipsLabel(value)).join(' ');
+    };
+
+    proto.resetTipsFilters = function (focus = true) {
+        document.getElementById('tips-search-input').value = '';
+        const global = document.getElementById('global-search');
+        if (this.currentView === 'tips' && global && !global.disabled) global.value = '';
+        document.getElementById('tips-filter-group').value = '';
+        document.getElementById('tips-filter-branch').value = '';
+        document.getElementById('tips-filter-attachment').value = 'all';
+        this.renderTips();
+        if (focus) document.getElementById('tips-search-input').focus({ preventScroll: true });
     };
 
     proto.formatTipsDateTime = function (value) {
@@ -371,7 +407,6 @@
         const allNotes = this.ensureTipsState();
         this.renderTipsOwners(allNotes);
         const notes = this.getOwnerTips(allNotes);
-        this._tipsPreviewContextIds = [];
         this.applyTipsComposeBackground();
 
         const mode = ['group', 'time', 'map'].includes(this.tipsDisplayMode) ? this.tipsDisplayMode : 'group';
@@ -400,41 +435,28 @@
             branchList.innerHTML = branches.map(branch => `<option value="${this.escapeHtml(branch)}"></option>`).join('');
         }
         this.renderTipsFilterOptions(notes);
-        this.renderTipsStorageSummary(notes);
 
         this.renderTipsSelectedFiles();
         this.updateTipsEditStateUI();
 
-        const query = this.getTipsSearchQuery();
-        const normalizedQuery = this.normalizeTipsLabel(query);
+        const terms = this.getTipsSearchTerms(this.getTipsSearchQuery());
         const filters = this.getTipsFilters();
         const filtered = notes
             .filter(note => {
-                if (filters.group && this.normalizeTipsLabel(note.group || '未分類') !== filters.group) return false;
-                if (filters.branch && this.normalizeTipsLabel(note.branch || '') !== filters.branch) return false;
+                if (filters.group && this.normalizeTipsLabel(tipGroup(note)) !== filters.group) return false;
+                if (filters.branch && this.normalizeTipsLabel(tipBranch(note)) !== filters.branch) return false;
                 if (!this.matchesTipsAttachmentFilter(note, filters.attachment)) return false;
-                if (!query) return true;
-                const haystack = [
-                    tipOwner(note) || '共通',
-                    note.group,
-                    note.branch,
-                    note.body,
-                    note.createdAt,
-                    ...(note.attachments || []).flatMap((file, index) => [
-                        file.name,
-                        file.displayName,
-                        this.getTipsAttachmentDisplayName(file, index),
-                        this.getTipsFileType(file),
-                        this.formatTipsFileSize(Number(file.size) || this.estimateTipsDataUrlBytes?.(file.dataUrl || '') || 0)
-                    ])
-                ].join(' ').toLowerCase();
-                const normalizedHaystack = this.normalizeTipsLabel(haystack);
-                return haystack.includes(query) || normalizedHaystack.includes(normalizedQuery);
+                if (!terms.length) return true;
+                const text = this.getTipsSearchText(note);
+                return terms.every(term => text.includes(term));
             })
             .slice()
             .sort((a, b) => this.compareTipsNotes(a, b, filters.sort));
 
         this._tipsVisibleIds = new Set(filtered.map(note => note.id));
+        const active = !!(terms.length || filters.group || filters.branch || filters.attachment !== 'all');
+        this.renderTipsStorageSummary(filtered, active ? notes.length : null);
+        document.getElementById('tips-reset-filters').hidden = !active;
         if (!filtered.length) {
             list.innerHTML = `
                 <div class="tips-empty">
@@ -447,7 +469,9 @@
         }
 
         const duplicates = mode === 'map' ? null : this.getTipsAttachmentDuplicateIndex(notes);
-        const card = note => this.getTipsCardHtml(note, notes, duplicates);
+        // The badge reaches its maximum contribution at five related cards.
+        const related = mode === 'map' ? null : this.createTipsRelatedCounter(notes);
+        const card = note => this.getTipsCardHtml(note, notes, duplicates, related(note, 5));
         if (mode === 'time') {
             list.innerHTML = `<div class="tips-time-grid">${filtered.map(card).join('')}</div>`;
             return;
@@ -489,7 +513,10 @@
             const select = document.getElementById(config.id);
             if (!select) return;
             const current = select.value;
-            const labels = this.collectTipsUniqueLabels(notes, config.key);
+            const group = document.getElementById('tips-filter-group')?.value;
+            const scoped = config.key === 'branch' && group
+                ? notes.filter(note => this.normalizeTipsLabel(tipGroup(note)) === group) : notes;
+            const labels = this.collectTipsUniqueLabels(scoped, config.key, config.key === 'group' ? tipGroup : tipBranch);
             select.innerHTML = `<option value="">${config.label}</option>${labels.map(label => {
                 const value = this.normalizeTipsLabel(label);
                 return `<option value="${this.escapeHtml(value)}">${this.escapeHtml(label)}</option>`;
@@ -547,23 +574,46 @@
         return Math.max(0, (Date.now() - time) / 86400000);
     };
 
-    proto.getTipsRelatedCount = function (note = {}, notes = this.ensureTipsState()) {
-        const group = this.normalizeTipsLabel(note.group || '');
-        const branch = this.normalizeTipsLabel(note.branch || '');
-        const attachmentKeys = new Set((Array.isArray(note.attachments) ? note.attachments : []).map(file => this.getTipsAttachmentKey(file)));
-        return (notes || []).filter(other => {
-            if (!other || other.id === note.id) return false;
-            if (group && this.normalizeTipsLabel(other.group || '') === group) return true;
-            if (branch && this.normalizeTipsLabel(other.branch || '') === branch) return true;
-            return (Array.isArray(other.attachments) ? other.attachments : []).some(file => attachmentKeys.has(this.getTipsAttachmentKey(file)));
-        }).length;
+    // Build once per board render. Count a card just once even if several labels and files match.
+    proto.createTipsRelatedCounter = function (notes) {
+        const index = new Map();
+        const keys = note => {
+            const group = this.normalizeTipsLabel(note.group), branch = this.normalizeTipsLabel(note.branch);
+            const values = [];
+            if (group) values.push('g:' + group);
+            if (branch) values.push('b:' + branch);
+            if (Array.isArray(note.attachments)) {
+                for (const file of note.attachments) values.push('f:' + this.getTipsAttachmentKey(file));
+            }
+            return values;
+        };
+        for (const note of notes || []) {
+            if (!note) continue;
+            for (const key of keys(note)) {
+                if (!index.has(key)) index.set(key, new Set());
+                index.get(key).add(note.id);
+            }
+        }
+        return (note, limit = Infinity) => {
+            const ids = new Set();
+            for (const key of keys(note)) {
+                for (const id of index.get(key) || []) {
+                    if (id !== note.id) ids.add(id);
+                    if (ids.size >= limit) return ids.size;
+                }
+            }
+            return ids.size;
+        };
     };
 
-    proto.getTipsHeatInfo = function (note = {}, notes = this.ensureTipsState()) {
+    proto.getTipsRelatedCount = function (note = {}, notes = this.ensureTipsState()) {
+        return this.createTipsRelatedCounter(notes)(note);
+    };
+
+    proto.getTipsHeatInfo = function (note = {}, notes = this.ensureTipsState(), related = this.getTipsRelatedCount(note, notes)) {
         const updatedDays = this.getTipsDaysSince(note.updatedAt || note.createdAt);
         const viewedDays = this.getTipsDaysSince(note.lastViewedAt || '');
         const attachments = Array.isArray(note.attachments) ? note.attachments : [];
-        const related = this.getTipsRelatedCount(note, notes);
         let score = 0;
         if (updatedDays <= 1) score += 34;
         else if (updatedDays <= 7) score += 24;
@@ -579,8 +629,9 @@
     };
 
     proto.getTipsHeatPanelHtml = function (notes = []) {
+        const related = this.createTipsRelatedCounter(Array.isArray(notes) ? notes : []);
         const ranked = (Array.isArray(notes) ? notes : [])
-            .map(note => ({ note, heat: this.getTipsHeatInfo(note, notes) }))
+            .map(note => ({ note, heat: this.getTipsHeatInfo(note, notes, related(note, 5)) }))
             .sort((a, b) => b.heat.score - a.heat.score);
         if (!ranked.length) return '';
         const hot = ranked.slice(0, 3);
@@ -589,7 +640,7 @@
             .slice(-3)
             .reverse();
         const itemHtml = item => `
-            <button type="button" onclick="app.editTipsNote('${this.escapeJs(item.note.id)}')">
+            <button type="button" onclick="app.editTipsNote('${this.escapeTipsAction(item.note.id)}')">
                 <span class="tips-heat-dot ${this.escapeHtml(item.heat.level)}"></span>
                 <b>${this.escapeHtml(item.note.group || '未分類')}</b>
                 <small>${item.heat.score}pt</small>
@@ -644,15 +695,16 @@
         return createdB - createdA;
     };
 
-    proto.renderTipsStorageSummary = function (notes = []) {
+    proto.renderTipsStorageSummary = function (notes = [], totalCount = null) {
         const box = document.getElementById('tips-storage-summary');
         if (!box) return;
         const attachments = notes.flatMap(note => Array.isArray(note.attachments) ? note.attachments : []);
-        const total = attachments.reduce((sum, file) => sum + (Number(file.size) || 0), 0);
+        const total = notes.reduce((sum, note) => sum + this.getTipsNoteAttachmentBytes(note), 0);
         const warn = total >= this.getTipsTotalAttachmentWarnBytes();
         box.classList.toggle('warn', warn);
+        box.classList.toggle('filtered', totalCount !== null);
         box.innerHTML = `
-            <span><i class="fa-regular fa-note-sticky"></i>${notes.length}件</span>
+            <span><i class="fa-regular fa-note-sticky" aria-hidden="true"></i>${totalCount == null ? notes.length + '件' : notes.length + '件表示 / 全' + totalCount + '件'}</span>
             <span><i class="fa-solid fa-paperclip"></i>${attachments.length}添付</span>
             <span><i class="fa-solid fa-database"></i>${this.escapeHtml(this.formatTipsFileSize(total))}</span>
             ${warn ? '<b><i class="fa-solid fa-triangle-exclamation"></i> 添付容量が大きくなっています</b>' : ''}
@@ -846,6 +898,7 @@
             const moving = selectedCards();
             if (!source || !moving.length) return;
             const editing = editingIn(moving);
+            const filters = { ...this.getTipsFilters(), query: this.getTipsSearchQuery() };
             const roster = '基幹社員の登録が変わりました。移動先を選び直してください。';
             const check = () => {
                 if (!dialog.open || sourceKey() !== source || select.value !== ownerKey(destination)) return changed;
@@ -894,7 +947,10 @@
             if (editing || follow.checked) this._tipsDraftOwner = destination;
             if (follow.checked) this._tipsOwnerScope = destination;
             this.renderTips();
-            this.showToast((grouped ? '「' + groupName + '」の' + moving.length + '件' : 'カード') + 'を「' + (destination || '共通') + '」へ移動しました。', 'success');
+            const reveal = follow.checked && moving.some(c => !this._tipsVisibleIds.has(c.note.id));
+            if (reveal) this.resetTipsFilters(false);
+            const label = grouped ? '「' + groupName + '」の' + moving.length + '件' : 'カード';
+            this.offerTipsMoveUndo(label, moving, destination, scope, follow.checked, reveal ? filters : null);
             const moved = grouped
                 ? Array.from(document.querySelectorAll('#tips-list .tips-group-move-btn'))
                     .find(button => this.normalizeTipsLabel(button.dataset.group) === groupKey)
@@ -911,13 +967,80 @@
         dialog.showModal();
     };
 
-    proto.getTipsCardHtml = function (note, notes = this.getOwnerTips(), duplicates) {
+    // Keep the exact membership of the last transfer. The destination can already contain a group of the same name.
+    proto.offerTipsMoveUndo = function (label, moving, destination, scope, followed, cleared) {
+        const data = store.data, department = data.currentDepartmentId;
+        const original = new Map(moving.map(c => [c.id, { owner: c.owner, note: c.note }]));
+        const notice = label + 'を「' + (destination || '共通') + '」へ移動しました。' + (cleared ? '絞り込みを解除しました。' : '');
+        const sameDepartment = () => store.data === data && store.data.currentDepartmentId === department
+            && this._tipsOwnerDepartment === department;
+        const verify = () => {
+            if (!sameDepartment() || this.currentView !== 'tips') throw new Error('部署または画面が変わりました。');
+            const current = this.ensureTipsState().filter(n => original.has(String(n.id)));
+            if (current.length !== original.size || current.some(n => original.get(String(n.id)).note !== n
+                || tipOwner(n) !== destination) || new Set(current).size !== current.length) {
+                throw new Error('移動後にカードが変更されています。');
+            }
+        };
+        this.showTipsUndoNotice(notice, async () => {
+            if (this._tipsSaveInProgress || this._tipsDeleteInProgress) throw new Error('ほかの保存が終わってから再試行してください。');
+            verify();
+            this._tipsSaveInProgress = true;
+            let written = false;
+            try {
+                await store.runAtomicSaveBatch(() => {
+                    verify();
+                    for (const { note, owner } of original.values()) {
+                        if (owner) note.owner = owner;
+                        else delete note.owner;
+                    }
+                    written = true;
+                });
+            } catch (error) {
+                // A failed write restores a cloned snapshot. Only rebind these exact cards for a retry.
+                if (written && sameDepartment()) {
+                    for (const note of this.ensureTipsState()) {
+                        const entry = original.get(String(note.id));
+                        if (entry && note.createdAt === entry.note.createdAt && tipOwner(note) === destination) entry.note = note;
+                    }
+                }
+                throw error;
+            } finally {
+                this._tipsSaveInProgress = false;
+            }
+            if (!sameDepartment()) return;
+            const editing = this._editingTipsId && original.get(String(this._editingTipsId));
+            const free = !this._editingTipsId && !this.hasUnsavedTipsDraft();
+            if (editing) {
+                this._tipsEditingOwner = editing.owner;
+                if (this._tipsDraftOwner === destination) this._tipsDraftOwner = editing.owner;
+            }
+            const back = followed && this._tipsOwnerScope === destination && (free || editing);
+            if (back) {
+                this._tipsOwnerScope = scope;
+                if (free) this._tipsDraftOwner = null;
+            }
+            this.closeTipsFloatingViews();
+            this.renderTips();
+            const filters = this.getTipsFilters();
+            if (back && cleared && !this.getTipsSearchQuery() && !filters.group && !filters.branch && filters.attachment === 'all') {
+                document.getElementById('tips-search-input').value = cleared.query;
+                document.getElementById('tips-filter-group').value = cleared.group;
+                this.renderTipsFilterOptions(this.getOwnerTips());
+                document.getElementById('tips-filter-branch').value = cleared.branch;
+                document.getElementById('tips-filter-attachment').value = cleared.attachment;
+                this.renderTips();
+            }
+        }, true);
+    };
+
+    proto.getTipsCardHtml = function (note, notes = this.getOwnerTips(), duplicates, related) {
         const attachments = Array.isArray(note.attachments) ? note.attachments : [];
         const totalBytes = this.getTipsNoteAttachmentBytes(note);
         const duplicateCount = this.getTipsNoteDuplicateAttachmentCount(note, duplicates);
-        const heat = this.getTipsHeatInfo(note, notes);
+        const heat = this.getTipsHeatInfo(note, notes, related);
         return `
-            <article class="tips-note-card ${this._editingTipsId === note.id ? 'editing' : ''}" style="${this.getTipsCardStyle(note)}" draggable="true" onclick="app.onTipsCardClick(event, '${this.escapeJs(note.id)}')" ondragstart="app.startTipsNoteDrag(event, '${this.escapeJs(note.id)}')" ondragend="app.endTipsNoteDrag(event)">
+            <article class="tips-note-card ${this._editingTipsId === note.id ? 'editing' : ''}" style="${this.getTipsCardStyle(note)}" draggable="true" onclick="app.onTipsCardClick(event, '${this.escapeTipsAction(note.id)}')" ondragstart="app.startTipsNoteDrag(event, '${this.escapeTipsAction(note.id)}')" ondragend="app.endTipsNoteDrag(event)">
                 <div class="tips-note-top">
                     <div class="tips-note-badges">
                         ${this.getTipsOwnerBadge(note)}
@@ -938,11 +1061,11 @@
                     <div class="tips-attachments">
                         ${attachments.map((file, index) => `
                             <span class="tips-attachment-pill">
-                                <button type="button" class="tips-attachment-pill-open" onclick="event.stopPropagation(); app.openTipsAttachment('${this.escapeJs(note.id)}', ${index})" title="${this.escapeHtml(this.getTipsAttachmentDisplayName(file, index))}">
+                                <button type="button" class="tips-attachment-pill-open" onclick="event.stopPropagation(); app.openTipsAttachment('${this.escapeTipsAction(note.id)}', ${index})" title="${this.escapeHtml(this.getTipsAttachmentDisplayName(file, index))}">
                                     <i class="fa-solid ${this.getTipsAttachmentIconClass(file)}"></i>
                                     <span>${this.escapeHtml(this.getTipsAttachmentDisplayName(file, index))}</span>
                                 </button>
-                                <button type="button" class="tips-attachment-pill-delete" onclick="event.stopPropagation(); app.deleteTipsAttachmentFromCard('${this.escapeJs(note.id)}', ${index})" title="この添付を削除">
+                                <button type="button" class="tips-attachment-pill-delete" onclick="event.stopPropagation(); app.deleteTipsAttachmentFromCard('${this.escapeTipsAction(note.id)}', ${index})" title="この添付を削除">
                                     <i class="fa-solid fa-xmark"></i>
                                 </button>
                             </span>
@@ -952,10 +1075,10 @@
                 <div class="tips-note-actions">
                     ${this.getTipsOwnerMoveButton(note)}
                     ${this.getTipsSoundButtonHtml(note, 'tips-sound-action-btn')}
-                    <button type="button" class="tips-icon-btn tips-duplicate-btn" title="複製して編集" onclick="event.stopPropagation(); app.duplicateTipsNoteForEdit('${this.escapeJs(note.id)}')">
+                    <button type="button" class="tips-icon-btn tips-duplicate-btn" title="複製して編集" onclick="event.stopPropagation(); app.duplicateTipsNoteForEdit('${this.escapeTipsAction(note.id)}')">
                         <i class="fa-solid fa-copy"></i>
                     </button>
-                    <button type="button" class="tips-icon-btn" title="このTIPSを削除" onclick="event.stopPropagation(); app.deleteTipsNote('${this.escapeJs(note.id)}')">
+                    <button type="button" class="tips-icon-btn" title="このTIPSを削除" onclick="event.stopPropagation(); app.deleteTipsNote('${this.escapeTipsAction(note.id)}')">
                         <i class="fa-solid fa-trash-can"></i>
                     </button>
                 </div>
@@ -1033,7 +1156,7 @@
         const body = String(note.body || '').trim();
         const summary = body.length > 58 ? `${body.slice(0, 58)}...` : body;
         return `
-            <article class="tips-map-note" onclick="app.editTipsNote('${this.escapeJs(note.id)}')" title="クリックで編集">
+            <article class="tips-map-note" onclick="app.editTipsNote('${this.escapeTipsAction(note.id)}')" title="クリックで編集">
                 <div class="tips-map-note-head">
                     ${this.getTipsOwnerBadge(note)}
                     <span><time>${this.escapeHtml(this.formatTipsDateTime(note.updatedAt || note.createdAt))}</time>${this.getTipsSoundButtonHtml(note, 'tips-sound-action-btn tips-map-note-sound-btn')}</span>
@@ -1043,7 +1166,7 @@
                 ${attachments.length ? `
                     <div class="tips-map-attachments">
                         ${attachments.slice(0, 3).map((file, index) => `
-                            <button type="button" onclick="event.stopPropagation(); app.openTipsAttachment('${this.escapeJs(note.id)}', ${index})" title="${this.escapeHtml(this.getTipsAttachmentDisplayName(file, index))}">
+                            <button type="button" onclick="event.stopPropagation(); app.openTipsAttachment('${this.escapeTipsAction(note.id)}', ${index})" title="${this.escapeHtml(this.getTipsAttachmentDisplayName(file, index))}">
                                 <i class="fa-solid ${this.getTipsAttachmentIconClass(file)}"></i>
                                 <span>${this.escapeHtml(this.getTipsAttachmentDisplayName(file, index))}</span>
                             </button>
@@ -1097,9 +1220,9 @@
                             <small>${group.notes.length}件 / ${branches.length}分岐 / ${this.escapeHtml(this.formatTipsFileSize(groupBytes))}</small>
                         </div>
                         <div class="tips-map-label-actions">
-                            <button type="button" class="tips-map-color-btn" onclick="app.openTipsGroupColorDialog('${this.escapeJs(group.key)}', '${this.escapeJs(group.label)}')" title="系統色を変更"><i class="fa-solid fa-palette"></i></button>
-                            <button type="button" onclick="app.renameTipsMapLabel('group', '${this.escapeJs(group.key)}', '${this.escapeJs(group.label)}')" title="グループ名を変更"><i class="fa-solid fa-pen"></i></button>
-                            <button type="button" onclick="app.toggleTipsMapGroup('${this.escapeJs(group.key)}')" title="${groupCollapsed ? '開く' : '折りたたむ'}"><i class="fa-solid ${groupCollapsed ? 'fa-chevron-down' : 'fa-chevron-up'}"></i></button>
+                            <button type="button" class="tips-map-color-btn" onclick="app.openTipsGroupColorDialog('${this.escapeTipsAction(group.key)}', '${this.escapeTipsAction(group.label)}')" title="系統色を変更"><i class="fa-solid fa-palette"></i></button>
+                            <button type="button" onclick="app.renameTipsMapLabel('group', '${this.escapeTipsAction(group.key)}', '${this.escapeTipsAction(group.label)}')" title="グループ名を変更"><i class="fa-solid fa-pen"></i></button>
+                            <button type="button" onclick="app.toggleTipsMapGroup('${this.escapeTipsAction(group.key)}')" title="${groupCollapsed ? '開く' : '折りたたむ'}"><i class="fa-solid ${groupCollapsed ? 'fa-chevron-down' : 'fa-chevron-up'}"></i></button>
                         </div>
                     </div>
                     <div class="tips-map-branches">
@@ -1112,8 +1235,8 @@
                                         <i class="fa-solid fa-code-branch"></i>
                                         <span>${this.escapeHtml(branch.label)}</span>
                                         <small>${branch.notes.length}件</small>
-                                        <button type="button" onclick="app.renameTipsMapLabel('branch', '${this.escapeJs(branch.key)}', '${this.escapeJs(branch.label)}')" title="分岐名を変更"><i class="fa-solid fa-pen"></i></button>
-                                        <button type="button" onclick="app.toggleTipsMapBranch('${this.escapeJs(group.key)}', '${this.escapeJs(branch.key)}')" title="${branchCollapsed ? '開く' : '折りたたむ'}"><i class="fa-solid ${branchCollapsed ? 'fa-chevron-down' : 'fa-chevron-up'}"></i></button>
+                                        <button type="button" onclick="app.renameTipsMapLabel('branch', '${this.escapeTipsAction(branch.key)}', '${this.escapeTipsAction(branch.label)}', '${this.escapeTipsAction(group.key)}')" title="分岐名を変更"><i class="fa-solid fa-pen"></i></button>
+                                        <button type="button" onclick="app.toggleTipsMapBranch('${this.escapeTipsAction(group.key)}', '${this.escapeTipsAction(branch.key)}')" title="${branchCollapsed ? '開く' : '折りたたむ'}"><i class="fa-solid ${branchCollapsed ? 'fa-chevron-down' : 'fa-chevron-up'}"></i></button>
                                     </div>
                                     <div class="tips-map-note-row">
                                         ${branch.notes
@@ -1144,7 +1267,7 @@
                     <b><i class="fa-solid fa-map"></i> ミニマップ</b>
                     <div>
                         ${sortedGroups.map(group => `
-                            <button type="button" onclick="app.scrollToTipsMapGroup('${this.escapeJs(group.key)}')" style="${this.getTipsHierarchyStyle('group', group.label, group.notes[0] || {})}">
+                            <button type="button" onclick="app.scrollToTipsMapGroup('${this.escapeTipsAction(group.key)}')" style="${this.getTipsHierarchyStyle('group', group.label, group.notes[0] || {})}">
                                 <span>${this.escapeHtml(group.label)}</span>
                                 <small>${group.notes.length}</small>
                             </button>
@@ -1370,19 +1493,14 @@
 
     proto.moveTipsNoteToCircleGroup = function (noteId = '', targetKey = '') {
         const note = this.getOwnerTips().find(item => item.id === noteId);
-        const target = this.collectTipsMapGroupsV4(this.getOwnerTips()).find(group => group.key === targetKey);
-        if (!note || !target) return this.endTipsCircleNoteDrag();
-        if (this.normalizeTipsLabel(note.group || '未分類') === targetKey) {
-            this.endTipsCircleNoteDrag();
-            return this.showToast('同じサークルです', 'info');
-        }
-        const previousGroup = note.group || '未分類';
-        note.group = target.label;
-        note.updatedAt = new Date().toISOString();
-        store.save();
+        const target = this.getOwnerTips().find(n => this.normalizeTipsLabel(tipGroup(n)) === targetKey);
         this.endTipsCircleNoteDrag();
-        this.renderTips();
-        this.showToast(`${previousGroup} から ${target.label} へ移動しました`, 'success');
+        if (!note || !target) return;
+        if (this.normalizeTipsLabel(tipGroup(note)) === targetKey) return this.showToast('同じサークルです', 'info');
+        const name = tipGroup(target);
+        const affected = () => this.getOwnerTips().some(n => tipGroup(n) === name)
+            ? this.getOwnerTips().filter(n => n.id === noteId) : [];
+        return this.saveTipsLabelChange('group', affected, name, tipGroup(note) + ' から ' + name + ' へ移動しました');
     };
     proto.collectTipsMapGroups = function (notes = []) {
         const groups = new Map();
@@ -1451,7 +1569,7 @@
                     <b><i class="fa-solid fa-map"></i> ミニマップ</b>
                     <div>
                         ${sortedGroups.map(group => `
-                            <button type="button" onclick="app.scrollToTipsMapGroup('${this.escapeJs(group.key)}')" style="${this.getTipsHierarchyStyle('group', group.label, group.notes[0] || {})}">
+                            <button type="button" onclick="app.scrollToTipsMapGroup('${this.escapeTipsAction(group.key)}')" style="${this.getTipsHierarchyStyle('group', group.label, group.notes[0] || {})}">
                                 <span>${this.escapeHtml(group.label)}</span>
                                 <small>${group.notes.length}</small>
                             </button>
@@ -1477,9 +1595,9 @@
                             <small>${group.notes.length}件 / ${branches.length}分岐 / ${this.escapeHtml(this.formatTipsFileSize(groupBytes))}</small>
                         </div>
                         <div class="tips-map-label-actions">
-                            <button type="button" class="tips-map-color-btn" onclick="app.openTipsGroupColorDialog('${this.escapeJs(group.key)}', '${this.escapeJs(group.label)}')" title="系統色を変更"><i class="fa-solid fa-palette"></i></button>
-                            <button type="button" onclick="app.renameTipsMapLabel('group', '${this.escapeJs(group.key)}', '${this.escapeJs(group.label)}')" title="グループ名を変更"><i class="fa-solid fa-pen"></i></button>
-                            <button type="button" onclick="app.toggleTipsMapGroup('${this.escapeJs(group.key)}')" title="${groupCollapsed ? '開く' : '折りたたむ'}"><i class="fa-solid ${groupCollapsed ? 'fa-chevron-down' : 'fa-chevron-up'}"></i></button>
+                            <button type="button" class="tips-map-color-btn" onclick="app.openTipsGroupColorDialog('${this.escapeTipsAction(group.key)}', '${this.escapeTipsAction(group.label)}')" title="系統色を変更"><i class="fa-solid fa-palette"></i></button>
+                            <button type="button" onclick="app.renameTipsMapLabel('group', '${this.escapeTipsAction(group.key)}', '${this.escapeTipsAction(group.label)}')" title="グループ名を変更"><i class="fa-solid fa-pen"></i></button>
+                            <button type="button" onclick="app.toggleTipsMapGroup('${this.escapeTipsAction(group.key)}')" title="${groupCollapsed ? '開く' : '折りたたむ'}"><i class="fa-solid ${groupCollapsed ? 'fa-chevron-down' : 'fa-chevron-up'}"></i></button>
                         </div>
                     </div>
                     <div class="tips-map-branches">
@@ -1492,8 +1610,8 @@
                                         <i class="fa-solid fa-code-branch"></i>
                                         <span>${this.escapeHtml(branch.label)}</span>
                                         <small>${branch.notes.length}件</small>
-                                        <button type="button" onclick="app.renameTipsMapLabel('branch', '${this.escapeJs(branch.key)}', '${this.escapeJs(branch.label)}')" title="分岐名を変更"><i class="fa-solid fa-pen"></i></button>
-                                        <button type="button" onclick="app.toggleTipsMapBranch('${this.escapeJs(group.key)}', '${this.escapeJs(branch.key)}')" title="${branchCollapsed ? '開く' : '折りたたむ'}"><i class="fa-solid ${branchCollapsed ? 'fa-chevron-down' : 'fa-chevron-up'}"></i></button>
+                                        <button type="button" onclick="app.renameTipsMapLabel('branch', '${this.escapeTipsAction(branch.key)}', '${this.escapeTipsAction(branch.label)}', '${this.escapeTipsAction(group.key)}')" title="分岐名を変更"><i class="fa-solid fa-pen"></i></button>
+                                        <button type="button" onclick="app.toggleTipsMapBranch('${this.escapeTipsAction(group.key)}', '${this.escapeTipsAction(branch.key)}')" title="${branchCollapsed ? '開く' : '折りたたむ'}"><i class="fa-solid ${branchCollapsed ? 'fa-chevron-down' : 'fa-chevron-up'}"></i></button>
                                     </div>
                                     ${this.getTipsMapBranchBodyHtml(branch)}
                                 </div>
@@ -1529,7 +1647,7 @@
                 count: branch.notes.length,
                 angle: baseAngle,
                 radius: 30,
-                html: `<button type="button" class="tips-circle-node branch" onclick="app.renameTipsMapLabel('branch', '${this.escapeJs(branch.key)}', '${this.escapeJs(branch.label)}')" title="分岐名を変更"><i class="fa-solid fa-code-branch"></i><span>${this.escapeHtml(branch.label)}</span><small>${branch.notes.length}</small></button>`
+                html: `<button type="button" class="tips-circle-node branch" onclick="app.renameTipsMapLabel('branch', '${this.escapeTipsAction(branch.key)}', '${this.escapeTipsAction(branch.label)}', '${this.escapeTipsAction(group.key)}')" title="分岐名を変更"><i class="fa-solid fa-code-branch"></i><span>${this.escapeHtml(branch.label)}</span><small>${branch.notes.length}</small></button>`
             });
             const notes = branch.notes
                 .slice()
@@ -1544,7 +1662,7 @@
                     type: 'note',
                     angle: baseAngle + offset,
                     radius: 50,
-                    html: `<button type="button" class="tips-circle-node note" onclick="app.openTipsNotePreview('${this.escapeJs(note.id)}')" title="${this.escapeHtml(body || '本文なし')}"><i class="fa-regular fa-note-sticky"></i><span>${this.escapeHtml(summary || '本文なし')}</span></button>`
+                    html: `<button type="button" class="tips-circle-node note" onclick="app.openTipsNotePreview('${this.escapeTipsAction(note.id)}')" title="${this.escapeHtml(body || '本文なし')}"><i class="fa-regular fa-note-sticky"></i><span>${this.escapeHtml(summary || '本文なし')}</span></button>`
                 });
             });
         });
@@ -1561,8 +1679,8 @@
                         <b>${this.escapeHtml(group.label || '未分類')}</b>
                         <small>${group.notes?.length || 0}件 / ${branches.length}分岐</small>
                         <div class="tips-map-label-actions">
-                            <button type="button" class="tips-map-color-btn" onclick="app.openTipsGroupColorDialog('${this.escapeJs(group.key)}', '${this.escapeJs(group.label)}')" title="系統色を変更"><i class="fa-solid fa-palette"></i></button>
-                            <button type="button" onclick="app.renameTipsMapLabel('group', '${this.escapeJs(group.key)}', '${this.escapeJs(group.label)}')" title="グループ名を変更"><i class="fa-solid fa-pen"></i></button>
+                            <button type="button" class="tips-map-color-btn" onclick="app.openTipsGroupColorDialog('${this.escapeTipsAction(group.key)}', '${this.escapeTipsAction(group.label)}')" title="系統色を変更"><i class="fa-solid fa-palette"></i></button>
+                            <button type="button" onclick="app.renameTipsMapLabel('group', '${this.escapeTipsAction(group.key)}', '${this.escapeTipsAction(group.label)}')" title="グループ名を変更"><i class="fa-solid fa-pen"></i></button>
                         </div>
                     </div>
                     ${nodeHtml}
@@ -1580,7 +1698,7 @@
                 type: 'branch',
                 angle: baseAngle,
                 radius: 24,
-                html: `<button type="button" class="tips-circle-node branch" onclick="app.openTipsMapNodeNotes('branch', '${this.escapeJs(branch.key)}', '${this.escapeJs(branch.label)}', '${this.escapeJs(group.key)}')" title="配下のTIPSを表示"><i class="fa-solid fa-code-branch"></i><span>${this.escapeHtml(branch.label)}</span><small>${branch.notes.length}</small></button>`
+                html: `<button type="button" class="tips-circle-node branch" onclick="app.openTipsMapNodeNotes('branch', '${this.escapeTipsAction(branch.key)}', '${this.escapeTipsAction(branch.label)}', '${this.escapeTipsAction(group.key)}')" title="配下のTIPSを表示"><i class="fa-solid fa-code-branch"></i><span>${this.escapeHtml(branch.label)}</span><small>${branch.notes.length}</small></button>`
             });
             const notes = branch.notes
                 .slice()
@@ -1596,7 +1714,7 @@
                     type: 'note',
                     angle: baseAngle + offset,
                     radius: 45,
-                    html: `<button type="button" class="tips-circle-node note${body ? ' has-body' : ''}" draggable="true" ondragstart="app.startTipsCircleNoteDrag(event, '${this.escapeJs(note.id)}')" ondragend="app.endTipsCircleNoteDrag()" onclick="${body ? `app.openTipsBodyEditor('${this.escapeJs(note.id)}')` : `app.editTipsNote('${this.escapeJs(note.id)}')`}" title="${body ? 'クリックで本文を拡大表示' : 'クリックで編集'} / ドラッグで別サークルへ移動"><i class="fa-regular fa-note-sticky"></i><span>${this.escapeHtml(summary || '本文なし')}</span></button>${soundButton}`
+                    html: `<button type="button" class="tips-circle-node note${body ? ' has-body' : ''}" draggable="true" ondragstart="app.startTipsCircleNoteDrag(event, '${this.escapeTipsAction(note.id)}')" ondragend="app.endTipsCircleNoteDrag()" onclick="${body ? `app.openTipsBodyEditor('${this.escapeTipsAction(note.id)}')` : `app.editTipsNote('${this.escapeTipsAction(note.id)}')`}" title="${body ? 'クリックで本文を拡大表示' : 'クリックで編集'} / ドラッグで別サークルへ移動"><i class="fa-regular fa-note-sticky"></i><span>${this.escapeHtml(summary || '本文なし')}</span></button>${soundButton}`
                 });
             });
         });
@@ -1606,21 +1724,21 @@
             return `<div class="tips-circle-node-wrap ${this.escapeHtml(node.type)}" style="left:${x.toFixed(2)}%;top:${y.toFixed(2)}%;">${node.html}</div>`;
         }).join('');
         return `
-            <section class="tips-circle-group" id="tips-map-group-${this.escapeHtml(group.key)}" data-tips-circle-group-key="${this.escapeHtml(group.key)}" ondragover="app.dragOverTipsCircleGroup(event, '${this.escapeJs(group.key)}')" ondragleave="app.leaveTipsCircleGroupDrag(event)" ondrop="app.dropTipsCircleGroup(event, '${this.escapeJs(group.key)}')" style="${this.getTipsCardStyle(group.notes?.[0] || {})}">
+            <section class="tips-circle-group" id="tips-map-group-${this.escapeHtml(group.key)}" data-tips-circle-group-key="${this.escapeHtml(group.key)}" ondragover="app.dragOverTipsCircleGroup(event, '${this.escapeTipsAction(group.key)}')" ondragleave="app.leaveTipsCircleGroupDrag(event)" ondrop="app.dropTipsCircleGroup(event, '${this.escapeTipsAction(group.key)}')" style="${this.getTipsCardStyle(group.notes?.[0] || {})}">
                 ${this.getTipsGroupMoveButton(group.label)}
                 <div class="tips-circle-ring">
                     <div class="tips-circle-center">
-                        <button type="button" class="tips-circle-drag-handle" draggable="true" ondragstart="app.startTipsCircleGroupDrag(event, '${this.escapeJs(group.key)}')" ondragend="app.endTipsCircleGroupDrag()" onclick="event.preventDefault()" title="ドラッグしてサークルを並べ替え" aria-label="${this.escapeHtml(group.label || '未分類')}を並べ替え"><i class="fa-solid fa-grip"></i></button>
+                        <button type="button" class="tips-circle-drag-handle" draggable="true" ondragstart="app.startTipsCircleGroupDrag(event, '${this.escapeTipsAction(group.key)}')" ondragend="app.endTipsCircleGroupDrag()" onclick="event.preventDefault()" title="ドラッグしてサークルを並べ替え" aria-label="${this.escapeHtml(group.label || '未分類')}を並べ替え"><i class="fa-solid fa-grip"></i></button>
                         <span class="tips-map-hub-icon"><i class="fa-solid fa-layer-group"></i></span>
                         <b>${this.escapeHtml(group.label || '未分類')}</b>
                         <small>${group.notes?.length || 0}件 / ${branches.length}分岐</small>
                         <div class="tips-map-label-actions">
-                            <button type="button" class="tips-map-color-btn" onclick="app.openTipsGroupColorDialog('${this.escapeJs(group.key)}', '${this.escapeJs(group.label)}')" title="系統色を変更"><i class="fa-solid fa-palette"></i></button>
-                            <button type="button" onclick="app.renameTipsMapLabelV2('group', '${this.escapeJs(group.key)}', '${this.escapeJs(group.label)}')" title="グループ名を変更"><i class="fa-solid fa-pen"></i></button>
+                            <button type="button" class="tips-map-color-btn" onclick="app.openTipsGroupColorDialog('${this.escapeTipsAction(group.key)}', '${this.escapeTipsAction(group.label)}')" title="系統色を変更"><i class="fa-solid fa-palette"></i></button>
+                            <button type="button" onclick="app.renameTipsMapLabelV2('group', '${this.escapeTipsAction(group.key)}', '${this.escapeTipsAction(group.label)}')" title="グループ名を変更"><i class="fa-solid fa-pen"></i></button>
                         </div>
                         <div class="tips-circle-order-actions" aria-label="サークルの順番を変更">
-                            <button type="button" onclick="app.moveTipsCircleGroup('${this.escapeJs(group.key)}', -1)" ${groupIndex <= 0 ? 'disabled' : ''} title="前へ移動"><i class="fa-solid fa-chevron-left"></i></button>
-                            <button type="button" onclick="app.moveTipsCircleGroup('${this.escapeJs(group.key)}', 1)" ${groupIndex >= groupCount - 1 ? 'disabled' : ''} title="後へ移動"><i class="fa-solid fa-chevron-right"></i></button>
+                            <button type="button" onclick="app.moveTipsCircleGroup('${this.escapeTipsAction(group.key)}', -1)" ${groupIndex <= 0 ? 'disabled' : ''} title="前へ移動"><i class="fa-solid fa-chevron-left"></i></button>
+                            <button type="button" onclick="app.moveTipsCircleGroup('${this.escapeTipsAction(group.key)}', 1)" ${groupIndex >= groupCount - 1 ? 'disabled' : ''} title="後へ移動"><i class="fa-solid fa-chevron-right"></i></button>
                         </div>
                     </div>
                     ${nodeHtml}
@@ -1636,16 +1754,16 @@
             const groupCollapsed = this._tipsMapCollapsedGroups.has(group.key);
             return `
                 <section class="tips-map-group ${groupCollapsed ? 'collapsed' : ''}" id="tips-map-group-${this.escapeHtml(group.key)}" style="${this.getTipsHierarchyStyle('group', group.label, group.notes[0] || {})}">
-                    <div class="tips-map-hub" onclick="app.openTipsMapNodeNotes('group', '${this.escapeJs(group.key)}', '${this.escapeJs(group.label)}')">
+                    <div class="tips-map-hub" onclick="app.openTipsMapNodeNotes('group', '${this.escapeTipsAction(group.key)}', '${this.escapeTipsAction(group.label)}')">
                         <span class="tips-map-hub-icon"><i class="fa-solid fa-layer-group"></i></span>
                         <div>
                             <b>${this.escapeHtml(group.label)}</b>
                             <small>${group.notes.length}件 / ${branches.length}分岐 / ${this.escapeHtml(this.formatTipsFileSize(groupBytes))}</small>
                         </div>
                         <div class="tips-map-label-actions">
-                            <button type="button" class="tips-map-color-btn" onclick="event.stopPropagation(); app.openTipsGroupColorDialog('${this.escapeJs(group.key)}', '${this.escapeJs(group.label)}')" title="系統色を変更"><i class="fa-solid fa-palette"></i></button>
-                            <button type="button" onclick="event.stopPropagation(); app.renameTipsMapLabel('group', '${this.escapeJs(group.key)}', '${this.escapeJs(group.label)}')" title="グループ名を変更"><i class="fa-solid fa-pen"></i></button>
-                            <button type="button" onclick="event.stopPropagation(); app.toggleTipsMapGroup('${this.escapeJs(group.key)}')" title="${groupCollapsed ? '開く' : '折りたたむ'}"><i class="fa-solid ${groupCollapsed ? 'fa-chevron-down' : 'fa-chevron-up'}"></i></button>
+                            <button type="button" class="tips-map-color-btn" onclick="event.stopPropagation(); app.openTipsGroupColorDialog('${this.escapeTipsAction(group.key)}', '${this.escapeTipsAction(group.label)}')" title="系統色を変更"><i class="fa-solid fa-palette"></i></button>
+                            <button type="button" onclick="event.stopPropagation(); app.renameTipsMapLabel('group', '${this.escapeTipsAction(group.key)}', '${this.escapeTipsAction(group.label)}')" title="グループ名を変更"><i class="fa-solid fa-pen"></i></button>
+                            <button type="button" onclick="event.stopPropagation(); app.toggleTipsMapGroup('${this.escapeTipsAction(group.key)}')" title="${groupCollapsed ? '開く' : '折りたたむ'}"><i class="fa-solid ${groupCollapsed ? 'fa-chevron-down' : 'fa-chevron-up'}"></i></button>
                         </div>
                         ${this.getTipsGroupMoveButton(group.label)}
                     </div>
@@ -1655,12 +1773,12 @@
                             const branchCollapsed = this._tipsMapCollapsedBranches.has(branchKey);
                             return `
                                 <div class="tips-map-branch ${branchCollapsed ? 'collapsed' : ''}" style="${this.getTipsHierarchyStyle('branch', branch.label, branch.notes?.[0] || {})}">
-                                    <div class="tips-map-branch-label" onclick="app.openTipsMapNodeNotes('branch', '${this.escapeJs(branch.key)}', '${this.escapeJs(branch.label)}', '${this.escapeJs(group.key)}')">
+                                    <div class="tips-map-branch-label" onclick="app.openTipsMapNodeNotes('branch', '${this.escapeTipsAction(branch.key)}', '${this.escapeTipsAction(branch.label)}', '${this.escapeTipsAction(group.key)}')">
                                         <i class="fa-solid fa-code-branch"></i>
                                         <span>${this.escapeHtml(branch.label)}</span>
                                         <small>${branch.notes.length}件</small>
-                                        <button type="button" onclick="event.stopPropagation(); app.renameTipsMapLabel('branch', '${this.escapeJs(branch.key)}', '${this.escapeJs(branch.label)}')" title="分岐名を変更"><i class="fa-solid fa-pen"></i></button>
-                                        <button type="button" onclick="event.stopPropagation(); app.toggleTipsMapBranch('${this.escapeJs(group.key)}', '${this.escapeJs(branch.key)}')" title="${branchCollapsed ? '開く' : '折りたたむ'}"><i class="fa-solid ${branchCollapsed ? 'fa-chevron-down' : 'fa-chevron-up'}"></i></button>
+                                        <button type="button" onclick="event.stopPropagation(); app.renameTipsMapLabel('branch', '${this.escapeTipsAction(branch.key)}', '${this.escapeTipsAction(branch.label)}', '${this.escapeTipsAction(group.key)}')" title="分岐名を変更"><i class="fa-solid fa-pen"></i></button>
+                                        <button type="button" onclick="event.stopPropagation(); app.toggleTipsMapBranch('${this.escapeTipsAction(group.key)}', '${this.escapeTipsAction(branch.key)}')" title="${branchCollapsed ? '開く' : '折りたたむ'}"><i class="fa-solid ${branchCollapsed ? 'fa-chevron-down' : 'fa-chevron-up'}"></i></button>
                                     </div>
                                     ${branchCollapsed ? '' : this.getTipsMapBranchBodyHtml(branch)}
                                 </div>
@@ -1702,10 +1820,10 @@
                         ${swatches.map(color => `<button type="button" style="--swatch:${color}" onclick="app.setTipsGroupColorInput('${color}')" title="${color}"></button>`).join('')}
                     </div>
                     <footer>
-                        <button type="button" class="secondary-btn" onclick="app.resetTipsGroupColor('${this.escapeJs(normalized)}')">
+                        <button type="button" class="secondary-btn" onclick="app.resetTipsGroupColor('${this.escapeTipsAction(normalized)}')">
                             <i class="fa-solid fa-rotate-left"></i> 自動色に戻す
                         </button>
-                        <button type="button" class="primary-btn" onclick="app.saveTipsGroupColor('${this.escapeJs(normalized)}')">
+                        <button type="button" class="primary-btn" onclick="app.saveTipsGroupColor('${this.escapeTipsAction(normalized)}')">
                             <i class="fa-solid fa-check"></i> 保存
                         </button>
                     </footer>
@@ -1761,23 +1879,67 @@
         document.getElementById(`tips-map-group-${groupKey}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     };
 
-    proto.renameTipsMapLabel = function (key = 'group', normalized = '', currentLabel = '') {
-        if (key !== 'group' && key !== 'branch') return;
-        const labelName = key === 'branch' ? '分岐名' : 'グループ名';
-        const nextLabel = (prompt(`${labelName}を変更`, currentLabel || '') || '').trim();
-        if (!nextLabel || this.normalizeTipsLabel(nextLabel) === normalized) return;
-        let changed = 0;
-        this.getOwnerTips().forEach(note => {
-            if (this.normalizeTipsLabel(note?.[key] || '') === normalized && note[key] !== nextLabel) {
-                note[key] = nextLabel;
-                note.updatedAt = new Date().toISOString();
-                changed += 1;
-            }
-        });
-        if (!changed) return this.showToast('変更対象がありません', 'info');
-        store.save();
+    proto.saveTipsLabelChange = async function (key, affected, next, message) {
+        if (this._tipsSaveInProgress || this._tipsDeleteInProgress || !['group', 'branch'].includes(key)) return false;
+        const data = store.data, department = data.currentDepartmentId, scope = this._tipsOwnerScope;
+        const before = new Map(affected().map(n => [n, { id: n.id, owner: tipOwner(n), group: n.group, branch: n.branch }]));
+        const targets = [...before.keys()].filter(n => n[key] !== next);
+        if (!targets.length) {
+            this.showToast('変更対象はありません', 'info');
+            return false;
+        }
+        const sameScope = () => store.data === data && data.currentDepartmentId === department && this._tipsOwnerScope === scope;
+        this._tipsSaveInProgress = true;
+        try {
+            await store.runAtomicSaveBatch(() => {
+                const current = new Set(sameScope() ? affected() : []);
+                if (current.size !== before.size || [...before].some(([n, old]) => !current.has(n)
+                    || old.id !== n.id || old.owner !== tipOwner(n) || old.group !== n.group || old.branch !== n.branch)) {
+                    throw new Error('変更対象が変わりました。');
+                }
+                const now = new Date().toISOString();
+                for (const n of targets) {
+                    n[key] = next;
+                    n.updatedAt = now;
+                }
+            });
+        } catch (error) {
+            this.showToast('変更できませんでした。対象のカードと保存先を確認してください。', 'error');
+            return false;
+        } finally {
+            this._tipsSaveInProgress = false;
+        }
+        if (!sameScope()) return false;
+        const editing = targets.find(n => n.id === this._editingTipsId);
+        const field = document.getElementById('tips-' + key + '-input');
+        if (editing && field.value === (before.get(editing)[key] || '')) field.value = next;
+        const filter = document.getElementById('tips-filter-' + key);
+        const previous = before.get(targets[0]);
+        const follow = filter.value === this.normalizeTipsLabel(key === 'group' ? tipGroup(previous) : tipBranch(previous));
+        if (follow) {
+            this.renderTipsFilterOptions(this.getOwnerTips());
+            filter.value = this.normalizeTipsLabel(next);
+        }
         this.renderTips();
-        this.showToast(`${changed}件の${labelName}を変更しました`, 'success');
+        this.showToast(message || targets.length + '件の' + (key === 'group' ? 'グループ名' : '分岐名') + 'を変更しました', 'success');
+        return true;
+    };
+
+    proto.renameTipsMapLabel = function (key = 'group', normalized = '', currentLabel = '', groupKey = '') {
+        if (key !== 'group' && key !== 'branch' || key === 'branch' && !groupKey) return;
+        const affected = () => this.getOwnerTips().filter(n => {
+            const g = this.normalizeTipsLabel(tipGroup(n));
+            return key === 'group' ? g === normalized : g === groupKey && this.normalizeTipsLabel(tipBranch(n)) === normalized;
+        });
+        const notes = affected();
+        if (!notes.length) return;
+        const name = key === 'branch' ? '「' + tipGroup(notes[0]) + '」の分岐名' : 'グループ名';
+        const owner = this._tipsOwnerScope == null ? '全員' : this._tipsOwnerScope || '共通';
+        const hidden = notes.filter(n => !this._tipsVisibleIds.has(n.id)).length;
+        const count = notes.length + '件' + (hidden ? '、非表示の' + hidden + '件を含む' : '');
+        const next = (prompt(name + 'を変更（' + owner + '・' + count + '）', currentLabel) || '').trim();
+        if (!next || next === currentLabel) return;
+        return this.saveTipsLabelChange(key, affected, next);
     };
 
     proto.renameTipsMapLabelV2 = proto.renameTipsMapLabel;
@@ -1786,12 +1948,12 @@
         if (key !== 'group' && key !== 'branch') return;
         const notes = this.getOwnerTips()
             .filter(note => {
-                const group = this.normalizeTipsLabel(note.group || '未分類');
+                if (!this._tipsVisibleIds.has(note.id)) return false;
+                const group = this.normalizeTipsLabel(tipGroup(note));
                 if (groupKey && group !== groupKey) return false;
-                return (key === 'group' ? group : this.normalizeTipsLabel(note.branch || '分岐なし')) === normalized;
+                return (key === 'group' ? group : this.normalizeTipsLabel(tipBranch(note))) === normalized;
             })
             .sort((a, b) => this.compareTipsNotes(a, b, 'updatedDesc'));
-        this._tipsPreviewContextIds = notes.map(note => note.id);
         const modalStyle = this.getTipsHierarchyStyle(key, label || normalized, notes[0] || {});
         document.getElementById('tips-map-node-notes')?.remove();
         document.body.insertAdjacentHTML('beforeend', `
@@ -1800,23 +1962,26 @@
                     <header>
                         <div>
                             <b><i class="fa-solid fa-list"></i>${this.escapeHtml(label || 'TIPS一覧')}</b>
-                            <span>${notes.length}件のTIPS</span>
+                            <span id="tips-node-count" role="status">${notes.length}件のTIPS</span>
                         </div>
                         <button type="button" onclick="app.closeTipsMapNodeNotes()" title="閉じる"><i class="fa-solid fa-xmark"></i></button>
                     </header>
                     <label class="tips-map-node-search">
                         <i class="fa-solid fa-magnifying-glass"></i>
-                        <input type="search" placeholder="この一覧を検索" oninput="app.filterTipsMapNodeNotes(this.value)">
+                        <input type="search" aria-label="この一覧を検索（空白で複数語を指定）" placeholder="この一覧を検索" oninput="app.filterTipsMapNodeNotes(this.value)">
                     </label>
-                    <div class="tips-map-node-filter" role="group" aria-label="TIPS filter">
+                    <div class="tips-map-node-filter" role="group" aria-label="本文・添付で絞り込み">
                         <button type="button" class="active" data-tips-node-filter="all" onclick="app.setTipsMapNodeFilter('all')"><i class="fa-solid fa-border-all"></i> 全て</button>
                         <button type="button" data-tips-node-filter="body" onclick="app.setTipsMapNodeFilter('body')"><i class="fa-regular fa-note-sticky"></i> 本文あり</button>
                         <button type="button" data-tips-node-filter="attachment" onclick="app.setTipsMapNodeFilter('attachment')"><i class="fa-solid fa-paperclip"></i> 添付あり</button>
                     </div>
                     <div class="tips-map-node-note-list">
                         ${notes.length ? notes.map(note => `
-                            <div class="tips-map-node-note-item" style="${this.getTipsNoteHierarchyStyle(note)}" data-tips-node-note-kind="${String(note.body || '').trim() && Array.isArray(note.attachments) && note.attachments.length ? 'both' : String(note.body || '').trim() ? 'body' : Array.isArray(note.attachments) && note.attachments.length ? 'attachment' : 'empty'}" data-tips-node-note-search="${this.escapeHtml(`${note.group || ''} ${note.branch || ''} ${note.body || ''} ${(Array.isArray(note.attachments) ? note.attachments : []).map((file, index) => this.getTipsAttachmentDisplayName(file, index)).join(' ')}`.toLowerCase())}">
-                                <button type="button" class="tips-map-node-note-open" onclick="app.openTipsNotePreview('${this.escapeJs(note.id)}')">
+                            <div class="tips-map-node-note-item" style="${this.getTipsNoteHierarchyStyle(note)}"
+                                data-tips-node-id="${this.escapeHtml(String(note.id))}"
+                                data-tips-node-note-kind="${String(note.body || '').trim() ? (note.attachments?.length ? 'both' : 'body') : (note.attachments?.length ? 'attachment' : 'empty')}"
+                                data-tips-node-note-search="${this.escapeHtml(this.getTipsSearchText(note))}">
+                                <button type="button" class="tips-map-node-note-open" onclick="app.openTipsNotePreview('${this.escapeTipsAction(note.id)}')">
                                     <span>
                                         <b>${this.getTipsOwnerBadge(note)} ${this.escapeHtml(note.group || '未分類')}${note.branch ? ` / ${this.escapeHtml(note.branch)}` : ''}</b>
                                         <small>${Array.isArray(note.attachments) && note.attachments.length ? `<i class="fa-solid fa-paperclip"></i> ${note.attachments.length} ` : ''}${this.escapeHtml(this.formatTipsDateTime(note.updatedAt || note.createdAt))}</small>
@@ -1836,21 +2001,26 @@
     };
 
     proto.filterTipsMapNodeNotes = function (value = '') {
-        const query = String(value || '').trim().toLowerCase();
+        const terms = this.getTipsSearchTerms(value);
+        const list = document.querySelector('#tips-map-node-notes .tips-map-node-note-list');
+        if (!list) return;
         const activeFilter = document.querySelector('#tips-map-node-notes .tips-map-node-filter button.active')?.dataset?.tipsNodeFilter || 'all';
-        document.querySelectorAll('#tips-map-node-notes .tips-map-node-note-list > [data-tips-node-note-kind]').forEach(button => {
+        const items = list.querySelectorAll('[data-tips-node-id]');
+        let visible = 0;
+        items.forEach(button => {
             const haystack = button.getAttribute('data-tips-node-note-search') || '';
             const kind = button.getAttribute('data-tips-node-note-kind') || 'empty';
-            const matchesText = query ? haystack.includes(query) : true;
+            const matchesText = terms.every(term => haystack.includes(term));
             const matchesFilter = activeFilter === 'all'
                 || (activeFilter === 'body' && (kind === 'body' || kind === 'both'))
                 || (activeFilter === 'attachment' && (kind === 'attachment' || kind === 'both'));
             button.hidden = !(matchesText && matchesFilter);
+            if (!button.hidden) visible++;
         });
-        const list = document.querySelector('#tips-map-node-notes .tips-map-node-note-list');
-        if (!list) return;
-        const hasVisible = [...list.querySelectorAll(':scope > [data-tips-node-note-kind]')].some(item => !item.hidden);
-        list.classList.toggle('is-empty-filtered', !hasVisible);
+        list.classList.toggle('is-empty-filtered', !!items.length && !visible);
+        document.getElementById('tips-node-count').textContent = terms.length || activeFilter !== 'all'
+            ? visible + '件表示 / 全' + items.length + '件' : visible + '件のTIPS';
+        list.scrollTop = 0;
     };
 
     proto.setTipsMapNodeFilter = function (filter = 'all') {
@@ -1884,14 +2054,14 @@
                         <button type="button" onclick="app.closeTipsNotePreview()" title="閉じる"><i class="fa-solid fa-xmark"></i></button>
                     </header>
                     <div class="tips-note-preview-nav">
-                        <button type="button" ${prevId ? '' : 'disabled'} onclick="app.openTipsNotePreview('${this.escapeJs(prevId)}')"><i class="fa-solid fa-chevron-left"></i> 前へ</button>
+                        <button type="button" ${prevId ? '' : 'disabled'} onclick="app.openTipsNotePreview('${this.escapeTipsAction(prevId)}')"><i class="fa-solid fa-chevron-left"></i> 前へ</button>
                         <span>${currentIndex >= 0 ? `${currentIndex + 1} / ${contextIds.length}` : ''}</span>
                         <div class="tips-note-preview-size" title="文字サイズ">
                             ${['small', 'normal', 'large'].map(size => `
                                 <button type="button" class="${fontSize === size ? 'active' : ''}" onclick="app.setTipsPreviewFontSize('${size}')">${size === 'small' ? '小' : size === 'large' ? '大' : '標準'}</button>
                             `).join('')}
                         </div>
-                        <button type="button" ${nextId ? '' : 'disabled'} onclick="app.openTipsNotePreview('${this.escapeJs(nextId)}')">次へ <i class="fa-solid fa-chevron-right"></i></button>
+                        <button type="button" ${nextId ? '' : 'disabled'} onclick="app.openTipsNotePreview('${this.escapeTipsAction(nextId)}')">次へ <i class="fa-solid fa-chevron-right"></i></button>
                     </div>
                     <div class="tips-note-preview-body ${longBody && !expandBody ? 'collapsed' : ''}" id="tips-note-preview-body">${this.renderTipsBodyHtml(note.body || '本文なし')}</div>
                     ${longBody ? `<button type="button" class="tips-note-preview-expand" onclick="app.toggleTipsNotePreviewFull()"><i class="fa-solid ${expandBody ? 'fa-down-left-and-up-right-to-center' : 'fa-up-right-and-down-left-from-center'}"></i> ${expandBody ? '折りたたむ' : '全文表示'}</button>` : ''}
@@ -1904,7 +2074,7 @@
                                 </div>
                                 <div class="tips-note-preview-image-grid">
                                     ${attachments.map((file, index) => this.getTipsFileType(file) === 'image' && file.dataUrl ? `
-                                        <button type="button" onclick="app.openTipsAttachment('${this.escapeJs(note.id)}', ${index})" title="${this.escapeHtml(this.getTipsAttachmentDisplayName(file, index))}">
+                                        <button type="button" onclick="app.openTipsAttachment('${this.escapeTipsAction(note.id)}', ${index})" title="${this.escapeHtml(this.getTipsAttachmentDisplayName(file, index))}">
                                             <img src="${this.escapeHtml(file.dataUrl)}" alt="${this.escapeHtml(this.getTipsAttachmentDisplayName(file, index))}">
                                             <span>${this.escapeHtml(this.getTipsAttachmentDisplayName(file, index))}</span>
                                         </button>
@@ -1913,7 +2083,7 @@
                             </div>
                             <div class="tips-note-preview-thumbs">
                                 ${attachments.map((file, index) => this.getTipsFileType(file) === 'image' && file.dataUrl ? `
-                                    <button type="button" onclick="app.openTipsAttachment('${this.escapeJs(note.id)}', ${index})" title="${this.escapeHtml(this.getTipsAttachmentDisplayName(file, index))}">
+                                    <button type="button" onclick="app.openTipsAttachment('${this.escapeTipsAction(note.id)}', ${index})" title="${this.escapeHtml(this.getTipsAttachmentDisplayName(file, index))}">
                                         <img src="${this.escapeHtml(file.dataUrl)}" alt="${this.escapeHtml(this.getTipsAttachmentDisplayName(file, index))}">
                                         <span>${this.escapeHtml(this.getTipsAttachmentDisplayName(file, index))}</span>
                                     </button>
@@ -1922,7 +2092,7 @@
                         ` : ''}
                         <div class="tips-note-preview-files">
                             ${attachments.map((file, index) => `
-                                <button type="button" onclick="app.openTipsAttachment('${this.escapeJs(note.id)}', ${index})" title="${this.escapeHtml(this.getTipsAttachmentDisplayName(file, index))}">
+                                <button type="button" onclick="app.openTipsAttachment('${this.escapeTipsAction(note.id)}', ${index})" title="${this.escapeHtml(this.getTipsAttachmentDisplayName(file, index))}">
                                     <i class="fa-solid ${this.getTipsAttachmentIconClass(file)}"></i>
                                     <span>${this.escapeHtml(this.getTipsAttachmentDisplayName(file, index))}</span>
                                 </button>
@@ -1932,9 +2102,9 @@
                     <footer>
                         ${this.getTipsSoundButtonHtml(note, 'tips-sound-action-btn tips-preview-sound-btn')}
                         ${this.getTipsOwnerMoveButton(note)}
-                        <button type="button" onclick="app.copyTipsNotePreview('${this.escapeJs(note.id)}', 'body', this)"><i class="fa-regular fa-copy"></i> 本文コピー</button>
-                        <button type="button" onclick="app.copyTipsNotePreview('${this.escapeJs(note.id)}', 'full', this)"><i class="fa-solid fa-copy"></i> 階層ごとコピー</button>
-                        <button type="button" onclick="app.editTipsNoteFromPreview('${this.escapeJs(note.id)}')"><i class="fa-solid fa-pen"></i> 編集</button>
+                        <button type="button" onclick="app.copyTipsNotePreview('${this.escapeTipsAction(note.id)}', 'body', this)"><i class="fa-regular fa-copy"></i> 本文コピー</button>
+                        <button type="button" onclick="app.copyTipsNotePreview('${this.escapeTipsAction(note.id)}', 'full', this)"><i class="fa-solid fa-copy"></i> 階層ごとコピー</button>
+                        <button type="button" onclick="app.editTipsNoteFromPreview('${this.escapeTipsAction(note.id)}')"><i class="fa-solid fa-pen"></i> 編集</button>
                     </footer>
                 </div>
             </div>
@@ -1942,14 +2112,17 @@
     };
 
     proto.getTipsPreviewContextIds = function (note = {}) {
-        const saved = Array.isArray(this._tipsPreviewContextIds) ? this._tipsPreviewContextIds : [];
-        if (saved.includes(note.id)) return saved;
-        const sameScope = this.getOwnerTips()
-            .filter(item => {
-                if ((item.group || '') !== (note.group || '')) return false;
-                if (note.branch) return (item.branch || '') === (note.branch || '');
-                return true;
-            })
+        const notes = this.getOwnerTips().filter(item => this._tipsVisibleIds.has(item.id));
+        const list = document.querySelector('#tips-map-node-notes .tips-map-node-note-list');
+        if (list) {
+            const ids = new Map(notes.map(item => [String(item.id), item.id]));
+            const visible = Array.from(list.querySelectorAll('[data-tips-node-id]:not([hidden])'),
+                el => ids.get(el.dataset.tipsNodeId)).filter(id => id != null);
+            return visible.includes(note.id) ? visible : [note.id];
+        }
+        const group = this.normalizeTipsLabel(tipGroup(note)), branch = this.normalizeTipsLabel(tipBranch(note));
+        const sameScope = notes
+            .filter(item => this.normalizeTipsLabel(tipGroup(item)) === group && this.normalizeTipsLabel(tipBranch(item)) === branch)
             .sort((a, b) => this.compareTipsNotes(a, b, 'updatedDesc'))
             .map(item => item.id);
         return sameScope.length ? sameScope : [note.id];
@@ -2051,7 +2224,7 @@
         const clonedAttachments = Array.isArray(this._tipsClonedAttachments) ? this._tipsClonedAttachments : [];
         const allPending = [...files, ...photoAttachments, ...audioDatabaseAttachments, ...clonedAttachments];
         box.innerHTML = allPending.length
-            ? `<b class="tips-file-section-title"><i class="fa-solid fa-plus"></i> 追加予定の添付</b>${this.getTipsAttachmentWarningHtml(allPending)}${this.getTipsDuplicateWarningHtml(allPending)}${files.map(file => `<span class="${file.size >= this.getTipsLargeAttachmentBytes() ? 'warn' : ''}"><i class="fa-solid ${this.getTipsAttachmentIconClass(file)}"></i>${this.escapeHtml(file.name)}<small>${this.formatTipsFileSize(file.size)}</small></span>`).join('')}${photoAttachments.map((file, index) => `<span class="tips-photo-manager-chip ${file.size >= this.getTipsLargeAttachmentBytes() ? 'warn' : ''}"><i class="fa-solid fa-images"></i>${this.escapeHtml(this.getTipsAttachmentDisplayName(file, index))}<small>${this.formatTipsFileSize(file.size)}</small><button type="button" onclick="app.removeTipsPhotoManagerAttachment('${this.escapeJs(file.id)}')" title="この写真管理画像を外す"><i class="fa-solid fa-xmark"></i></button></span>`).join('')}${audioDatabaseAttachments.map((file, index) => `<span class="tips-photo-manager-chip tips-audio-database-chip"><i class="fa-solid fa-database"></i>${this.escapeHtml(this.getTipsAttachmentDisplayName(file, index))}<small>${this.formatTipsFileSize(file.size)}・DB参照</small><button type="button" onclick="app.removeTipsAudioDatabaseAttachment('${this.escapeJs(file.id)}')" title="この音声DB参照を外す"><i class="fa-solid fa-xmark"></i></button></span>`).join('')}${clonedAttachments.map((file, index) => `<span class="tips-photo-manager-chip tips-cloned-attachment-chip"><i class="fa-solid ${this.getTipsAttachmentIconClass(file)}"></i>${this.escapeHtml(this.getTipsAttachmentDisplayName(file, index))}<small>${this.formatTipsFileSize(file.size)}・複製</small><button type="button" onclick="app.removeTipsClonedAttachment('${this.escapeJs(file._cloneId)}')" title="複製対象から外す"><i class="fa-solid fa-xmark"></i></button></span>`).join('')}`
+            ? `<b class="tips-file-section-title"><i class="fa-solid fa-plus"></i> 追加予定の添付</b>${this.getTipsAttachmentWarningHtml(allPending)}${this.getTipsDuplicateWarningHtml(allPending)}${files.map(file => `<span class="${file.size >= this.getTipsLargeAttachmentBytes() ? 'warn' : ''}"><i class="fa-solid ${this.getTipsAttachmentIconClass(file)}"></i>${this.escapeHtml(file.name)}<small>${this.formatTipsFileSize(file.size)}</small></span>`).join('')}${photoAttachments.map((file, index) => `<span class="tips-photo-manager-chip ${file.size >= this.getTipsLargeAttachmentBytes() ? 'warn' : ''}"><i class="fa-solid fa-images"></i>${this.escapeHtml(this.getTipsAttachmentDisplayName(file, index))}<small>${this.formatTipsFileSize(file.size)}</small><button type="button" onclick="app.removeTipsPhotoManagerAttachment('${this.escapeTipsAction(file.id)}')" title="この写真管理画像を外す"><i class="fa-solid fa-xmark"></i></button></span>`).join('')}${audioDatabaseAttachments.map((file, index) => `<span class="tips-photo-manager-chip tips-audio-database-chip"><i class="fa-solid fa-database"></i>${this.escapeHtml(this.getTipsAttachmentDisplayName(file, index))}<small>${this.formatTipsFileSize(file.size)}・DB参照</small><button type="button" onclick="app.removeTipsAudioDatabaseAttachment('${this.escapeTipsAction(file.id)}')" title="この音声DB参照を外す"><i class="fa-solid fa-xmark"></i></button></span>`).join('')}${clonedAttachments.map((file, index) => `<span class="tips-photo-manager-chip tips-cloned-attachment-chip"><i class="fa-solid ${this.getTipsAttachmentIconClass(file)}"></i>${this.escapeHtml(this.getTipsAttachmentDisplayName(file, index))}<small>${this.formatTipsFileSize(file.size)}・複製</small><button type="button" onclick="app.removeTipsClonedAttachment('${this.escapeTipsAction(file._cloneId)}')" title="複製対象から外す"><i class="fa-solid fa-xmark"></i></button></span>`).join('')}`
             : '';
     };
 
@@ -2074,15 +2247,15 @@
             <b class="tips-file-section-title"><i class="fa-solid fa-paperclip"></i> 登録済み添付</b>
             ${attachments.length ? attachments.map((file, index) => `
                 <div class="tips-existing-file-row">
-                    <button type="button" class="tips-existing-file-open" onclick="app.openTipsAttachment('${this.escapeJs(editingNote.id)}', ${index})" title="${this.escapeHtml(this.getTipsAttachmentDisplayName(file, index))}">
+                    <button type="button" class="tips-existing-file-open" onclick="app.openTipsAttachment('${this.escapeTipsAction(editingNote.id)}', ${index})" title="${this.escapeHtml(this.getTipsAttachmentDisplayName(file, index))}">
                         <i class="fa-solid ${this.getTipsAttachmentIconClass(file)}"></i>
                         <span>${this.escapeHtml(this.getTipsAttachmentDisplayName(file, index))}</span>
                         <small>${this.escapeHtml(this.formatTipsFileSize(file.size || 0))}</small>
                     </button>
-                    <button type="button" class="tips-existing-file-replace" onclick="app.replaceTipsAttachment('${this.escapeJs(editingNote.id)}', ${index})" title="この添付を差し替え">
+                    <button type="button" class="tips-existing-file-replace" onclick="app.replaceTipsAttachment('${this.escapeTipsAction(editingNote.id)}', ${index})" title="この添付を差し替え">
                         <i class="fa-solid fa-arrow-right-arrow-left"></i>
                     </button>
-                    <button type="button" class="tips-existing-file-delete" onclick="app.deleteTipsAttachment('${this.escapeJs(editingNote.id)}', ${index})" title="この添付を削除">
+                    <button type="button" class="tips-existing-file-delete" onclick="app.deleteTipsAttachment('${this.escapeTipsAction(editingNote.id)}', ${index})" title="この添付を削除">
                         <i class="fa-solid fa-xmark"></i>
                     </button>
                 </div>
@@ -2221,8 +2394,8 @@
         const audioIndex = this.getTipsPrimaryAudioIndex(note);
         const label = String(note.body || '').trim().slice(0, 24) || 'このTIPS';
         return audioIndex >= 0
-            ? `<button type="button" class="${this.escapeHtml(className)}" onclick="event.stopPropagation(); app.toggleTipsInlineAudio(this, '${this.escapeJs(note.id)}', ${audioIndex})" title="添付音声を再生" aria-label="${this.escapeHtml(label)}の添付音声を再生"><i class="fa-solid fa-microphone"></i></button>`
-            : `<button type="button" class="${this.escapeHtml(`${className} tips-synthetic-speech-btn`)}" onclick="event.stopPropagation(); app.toggleTipsSyntheticSpeech(this, '${this.escapeJs(note.id)}')" title="本文を合成音声で読み上げ" aria-label="${this.escapeHtml(label)}を合成音声で読み上げ"><i class="fa-solid fa-music"></i></button>`;
+            ? `<button type="button" class="${this.escapeHtml(className)}" onclick="event.stopPropagation(); app.toggleTipsInlineAudio(this, '${this.escapeTipsAction(note.id)}', ${audioIndex})" title="添付音声を再生" aria-label="${this.escapeHtml(label)}の添付音声を再生"><i class="fa-solid fa-microphone"></i></button>`
+            : `<button type="button" class="${this.escapeHtml(`${className} tips-synthetic-speech-btn`)}" onclick="event.stopPropagation(); app.toggleTipsSyntheticSpeech(this, '${this.escapeTipsAction(note.id)}')" title="本文を合成音声で読み上げ" aria-label="${this.escapeHtml(label)}を合成音声で読み上げ"><i class="fa-solid fa-music"></i></button>`;
     };
 
     proto.toggleTipsBodyEditorSound = function (button, noteId = '', audioIndex = -1) {
@@ -2599,7 +2772,7 @@
         const tabsHtml = attachments.length > 1 ? `
             <nav class="tips-preview-tabs" aria-label="添付ファイル切替">
                 ${attachments.map((item, index) => `
-                    <button type="button" class="${index === safeIndex ? 'active' : ''}" onclick="app.openTipsAttachment('${this.escapeJs(noteId)}', ${index})" title="${this.escapeHtml(this.getTipsAttachmentDisplayName(item, index))}">
+                    <button type="button" class="${index === safeIndex ? 'active' : ''}" onclick="app.openTipsAttachment('${this.escapeTipsAction(noteId)}', ${index})" title="${this.escapeHtml(this.getTipsAttachmentDisplayName(item, index))}">
                         <i class="fa-solid ${this.getTipsAttachmentIconClass(item)}"></i>
                         <span>${this.escapeHtml(this.getTipsAttachmentDisplayName(item, index))}</span>
                     </button>
@@ -2617,9 +2790,9 @@
                         <div class="tips-attachment-header-actions">
                             ${attachments.length > 1 ? `
                                 <div class="tips-preview-nav">
-                                    <button type="button" onclick="app.openTipsAttachment('${this.escapeJs(noteId)}', ${prevIndex})" title="前の添付"><i class="fa-solid fa-chevron-left"></i></button>
+                                    <button type="button" onclick="app.openTipsAttachment('${this.escapeTipsAction(noteId)}', ${prevIndex})" title="前の添付"><i class="fa-solid fa-chevron-left"></i></button>
                                     <span>${safeIndex + 1} / ${attachments.length}</span>
-                                    <button type="button" onclick="app.openTipsAttachment('${this.escapeJs(noteId)}', ${nextIndex})" title="次の添付"><i class="fa-solid fa-chevron-right"></i></button>
+                                    <button type="button" onclick="app.openTipsAttachment('${this.escapeTipsAction(noteId)}', ${nextIndex})" title="次の添付"><i class="fa-solid fa-chevron-right"></i></button>
                                 </div>
                             ` : ''}
                             ${attachmentType === 'audio' ? '' : `
@@ -2638,7 +2811,7 @@
                     ${tabsHtml}
                     <div class="tips-attachment-stage">${previewHtml}</div>
                     <footer>
-                        <button type="button" class="tips-attachment-delete" onclick="app.deleteTipsAttachmentFromViewer('${this.escapeJs(noteId)}', ${safeIndex})">
+                        <button type="button" class="tips-attachment-delete" onclick="app.deleteTipsAttachmentFromViewer('${this.escapeTipsAction(noteId)}', ${safeIndex})">
                             <i class="fa-solid fa-trash-can"></i> 削除
                         </button>
                         <a class="primary-btn tips-attachment-download" href="${this.escapeHtml(sourceUrl)}" download="${this.escapeHtml(name)}">
@@ -2881,7 +3054,7 @@
                 ${resolvedAttachments.some(item => this.getTipsFileType(item.file) === 'image' && item.source) ? `
                     <div class="tips-body-editor-image-preview-grid">
                         ${resolvedAttachments.map((item, index) => this.getTipsFileType(item.file) === 'image' && item.source ? `
-                            <button type="button" class="tips-body-editor-attachment-image" onclick="app.openTipsAttachment('${this.escapeJs(note.id)}', ${index})" title="${this.escapeHtml(this.getTipsAttachmentDisplayName(item.file, index))}">
+                            <button type="button" class="tips-body-editor-attachment-image" onclick="app.openTipsAttachment('${this.escapeTipsAction(note.id)}', ${index})" title="${this.escapeHtml(this.getTipsAttachmentDisplayName(item.file, index))}">
                                 <img src="${this.escapeHtml(item.source)}" alt="${this.escapeHtml(this.getTipsAttachmentDisplayName(item.file, index))}">
                                 <span>${this.escapeHtml(this.getTipsAttachmentDisplayName(item.file, index))}</span>
                             </button>
@@ -2907,7 +3080,7 @@
                 ` : ''}
                 <div class="tips-body-editor-attachment-list">
                     ${attachments.map((file, index) => `
-                        <button type="button" onclick="app.openTipsAttachment('${this.escapeJs(note.id)}', ${index})" title="${this.escapeHtml(this.getTipsAttachmentDisplayName(file, index))}">
+                        <button type="button" onclick="app.openTipsAttachment('${this.escapeTipsAction(note.id)}', ${index})" title="${this.escapeHtml(this.getTipsAttachmentDisplayName(file, index))}">
                             <i class="fa-solid ${this.getTipsAttachmentIconClass(file)}"></i>
                             <span>${this.escapeHtml(this.getTipsAttachmentDisplayName(file, index))}</span>
                             <small>${this.escapeHtml(this.formatTipsFileSize(file.size || 0))}</small>
@@ -2938,7 +3111,7 @@
     };
 
     proto.saveTipsNote = async function (options = {}) {
-        if (this._tipsSaveInProgress) return;
+        if (this._tipsSaveInProgress || this._tipsDeleteInProgress) return;
         this._tipsSaveInProgress = true;
         const departmentId = store.data?.currentDepartmentId;
         const owner = document.getElementById('tips-owner')?.value || '';
@@ -3136,20 +3309,25 @@
     };
 
     proto.openTipsBodyEditor = function (noteId = '') {
+        if (this._tipsSaveInProgress || this._tipsDeleteInProgress) return;
         const note = noteId ? this.getTipsActionNote(noteId) : null;
         if (noteId && !note) return;
-        if (note) this.editTipsNote(note.id);
+        if (note && note.id !== this._editingTipsId) {
+            this.editTipsNote(note.id);
+            if (this._editingTipsId !== note.id) return;
+        }
         const bodyInput = document.getElementById('tips-body-input');
         if (!note && !bodyInput) return;
         this._tipsBodyEditorNoteId = note?.id || '';
-        const sourceBody = note ? (note.body || '') : (bodyInput?.value || '');
+        const sourceBody = bodyInput?.value ?? note?.body ?? '';
+        this._tipsBodyEditorSource = { data: store.data, department: store.data.currentDepartmentId, body: note?.body, owner: tipOwner(note) };
         this._tipsBodyEditorInitialValue = sourceBody;
         const subtitle = note
             ? `${[note.group, note.branch].filter(Boolean).join(' / ') || '分類なし'}・本文の編集と添付の確認ができます`
             : '大きな入力欄で本文を編集できます';
         const audioIndex = note ? this.getTipsPrimaryAudioIndex(note) : -1;
         const soundButton = note ? `
-            <button type="button" class="tips-sound-action-btn tips-body-editor-sound-btn${audioIndex < 0 ? ' tips-synthetic-speech-btn' : ''}" onclick="app.toggleTipsBodyEditorSound(this, '${this.escapeJs(note.id)}', ${audioIndex})" title="${audioIndex >= 0 ? '添付音声を再生' : '本文を合成音声で読み上げ'}">
+            <button type="button" class="tips-sound-action-btn tips-body-editor-sound-btn${audioIndex < 0 ? ' tips-synthetic-speech-btn' : ''}" onclick="app.toggleTipsBodyEditorSound(this, '${this.escapeTipsAction(note.id)}', ${audioIndex})" title="${audioIndex >= 0 ? '添付音声を再生' : '本文を合成音声で読み上げ'}">
                 <i class="fa-solid ${audioIndex >= 0 ? 'fa-microphone' : 'fa-music'}"></i>
                 <span>${audioIndex >= 0 ? '添付音声を再生' : '本文を読み上げ'}</span>
             </button>
@@ -3196,7 +3374,7 @@
                             <i class="fa-solid fa-xmark"></i> 閉じる
                         </button>
                         <button type="button" class="primary-btn" onclick="app.applyTipsBodyEditor()">
-                            <i class="fa-solid fa-check"></i> 反映して閉じる
+                            <i class="fa-solid fa-check"></i> ${note ? '本文を保存して閉じる' : '入力欄に反映'}
                         </button>
                     </footer>
                 </div>
@@ -3213,27 +3391,50 @@
         }, 60);
     };
 
-    proto.applyTipsBodyEditor = function () {
+    proto.applyTipsBodyEditor = async function () {
+        if (this._tipsSaveInProgress || this._tipsDeleteInProgress) return;
         const editor = document.getElementById('tips-body-editor-textarea');
         if (!editor) return;
         const noteId = this._tipsBodyEditorNoteId || '';
+        const source = this._tipsBodyEditorSource;
+        const valid = () => source?.data === store.data && source.department === store.data.currentDepartmentId
+            && editor === document.getElementById('tips-body-editor-textarea');
+        if (!valid()) return this.showToast('部署が変わったため本文を反映できません。', 'warning');
         if (noteId) {
             const note = this.getTipsActionNote(noteId);
             const body = editor.value.trim();
-            if (!note) return;
+            const unchanged = () => valid() && note && note === this.getTipsActionNote(noteId) && this._editingTipsId === noteId
+                && note.body === source.body && tipOwner(note) === source.owner;
+            if (!unchanged()) return this.showToast('元のTIPSが変更されました。入力内容をコピーして開き直してください。', 'warning');
             if (!body) {
                 this.showToast('本文を入力してください', 'warning');
                 editor.focus();
                 return;
             }
-            note.body = body;
-            note.updatedAt = new Date().toISOString();
+            this._tipsSaveInProgress = true;
+            const buttons = document.querySelectorAll('#tips-body-editor-modal button:not(:disabled)');
+            editor.readOnly = true;
+            buttons.forEach(button => { button.disabled = true; });
+            try {
+                await store.runAtomicSaveBatch(() => {
+                    if (!unchanged()) throw new Error('対象の本文が変わりました。');
+                    note.body = body;
+                    note.updatedAt = new Date().toISOString();
+                });
+            } catch (error) {
+                this.showToast('本文を保存できませんでした。入力内容は残しています。', 'error');
+                return;
+            } finally {
+                editor.readOnly = false;
+                buttons.forEach(button => { button.disabled = false; });
+                this._tipsSaveInProgress = false;
+            }
+            if (!valid()) return;
             const bodyInput = document.getElementById('tips-body-input');
             if (this._editingTipsId === noteId && bodyInput) {
                 bodyInput.value = body;
                 bodyInput.dispatchEvent(new Event('input', { bubbles: true }));
             }
-            store.save();
             this.closeTipsBodyEditor(null, true);
             this.renderTips();
             this.showToast('TIPS本文を更新しました', 'success');
@@ -3276,18 +3477,19 @@
         const note = this.getTipsActionNote(noteId);
         if (!note) return;
         const location = [note.group || '未分類', note.branch].filter(Boolean).join(' / ');
-        if (!confirm(`TIPS「${location}」を削除しますか？\n削除直後は10秒間取り消せます。`)) return;
-        return this.deleteTipsNote(noteId);
+        return this.deleteTipsNote(noteId, `TIPS「${location}」を削除しますか？`);
     };
 
     proto.closeTipsBodyEditor = function (event = null, force = false) {
         if (event && event.target?.id !== 'tips-body-editor-modal') return;
+        if (!force && this._tipsSaveInProgress) return;
         if (!force && this.isTipsBodyEditorDirty() && !confirm('本文に未保存の変更があります。変更を破棄して閉じますか？')) return;
         document.getElementById('tips-body-editor-modal')?.remove();
         this.stopTipsInlineAudio?.();
         this.stopTipsSyntheticSpeech?.();
         this.revokeTipsBodyEditorObjectUrls?.();
         this._tipsBodyEditorNoteId = '';
+        this._tipsBodyEditorSource = null;
         this._tipsBodyEditorInitialValue = '';
     };
 
@@ -3431,7 +3633,7 @@
     };
 
     proto.deleteTipsAttachment = async function (noteId, attachmentIndex = 0, options = {}) {
-        if (this._tipsDeleteInProgress) return false;
+        if (this._tipsDeleteInProgress || this._tipsSaveInProgress) return false;
         const index = Number(attachmentIndex);
         const note = this.getTipsActionNote(noteId);
         const file = Number.isInteger(index) && index >= 0 ? note?.attachments?.[index] : null;
@@ -3442,7 +3644,8 @@
         try {
             await store.runAtomicSaveBatch(() => {
                 const current = this.ensureTipsState().find(item => item.id === noteId);
-                if (current?.attachments?.[index] !== file) {
+                if (store.data !== dataRef || dataRef.currentDepartmentId !== departmentId || current !== note
+                    || this.getTipsActionNote(noteId) !== note || current?.attachments?.[index] !== file) {
                     throw new Error('削除する添付が変更されました。');
                 }
                 current.attachments.splice(index, 1);
@@ -3455,6 +3658,7 @@
         } finally {
             this._tipsDeleteInProgress = false;
         }
+        if (store.data !== dataRef || dataRef.currentDepartmentId !== departmentId) return true;
         const savedNote = this.ensureTipsState().find(item => item.id === noteId);
         this.renderTipsExistingFiles(this._editingTipsId === noteId ? savedNote : null);
         this.renderTips();
@@ -3470,7 +3674,8 @@
             }
             await store.runAtomicSaveBatch(() => {
                 const current = this.ensureTipsState().find(item => item.id === noteId);
-                if (!current) throw new Error('元のTIPSが見つかりません。');
+                if (store.data !== dataRef || dataRef.currentDepartmentId !== departmentId || !current
+                    || current.createdAt !== note.createdAt) throw new Error('元のTIPSが見つかりません。');
                 if (!Array.isArray(current.attachments)) current.attachments = [];
                 if (current.attachments.includes(file)) throw new Error('添付はすでに復元されています。');
                 current.attachments.splice(Math.min(index, current.attachments.length), 0, file);
@@ -3495,7 +3700,11 @@
 
     proto.replaceTipsAttachment = function (noteId, attachmentIndex = 0) {
         const note = this.getTipsActionNote(noteId);
-        if (!note || !Array.isArray(note.attachments)) return;
+        const original = note?.attachments?.[attachmentIndex];
+        if (!original || this._tipsSaveInProgress || this._tipsDeleteInProgress) return;
+        const data = store.data, department = data.currentDepartmentId;
+        const unchanged = () => data === store.data && department === data.currentDepartmentId
+            && this.getTipsActionNote(noteId) === note && note.attachments?.[attachmentIndex] === original;
         const input = document.createElement('input');
         input.type = 'file';
         input.onchange = async () => {
@@ -3504,22 +3713,31 @@
             if (file.size >= this.getTipsLargeAttachmentBytes()) {
                 this.showToast(`大きい添付です: ${this.formatTipsFileSize(file.size)}`, 'warning');
             }
+            if (this._tipsSaveInProgress || this._tipsDeleteInProgress || !unchanged()) {
+                this.showToast('対象を確認して添付を選び直してください。', 'warning');
+                return;
+            }
+            this._tipsSaveInProgress = true;
             try {
-                const original = note.attachments[attachmentIndex];
                 const replacement = await this.readTipsFile(file);
-                if (this.getTipsActionNote(noteId) !== note || note.attachments[attachmentIndex] !== original) {
+                if (!unchanged()) {
                     this.showToast('対象のカードまたは添付が変わりました。改めて選び直してください。', 'warning');
                     return;
                 }
-                note.attachments[attachmentIndex] = replacement;
-                note.updatedAt = new Date().toISOString();
-                store.save();
+                await store.runAtomicSaveBatch(() => {
+                    if (!unchanged()) throw new Error('対象の添付が変わりました。');
+                    note.attachments[attachmentIndex] = replacement;
+                    note.updatedAt = new Date().toISOString();
+                });
+                if (data !== store.data || department !== data.currentDepartmentId) return;
                 this.renderTipsExistingFiles(note);
                 this.renderTips();
                 this.showToast('添付ファイルを差し替えました', 'success');
             } catch (error) {
                 console.error('Failed to replace tips attachment', error);
                 this.showToast('添付ファイルを差し替えできませんでした', 'error');
+            } finally {
+                this._tipsSaveInProgress = false;
             }
         };
         input.click();
@@ -3558,7 +3776,7 @@
                     <header>
                         <div>
                             <b><i class="fa-solid fa-tags"></i> 表記統一</b>
-                            <span>全角/半角など同一扱いの表記をまとめて変更します</span>
+                            <span>${this.escapeHtml(this._tipsOwnerScope == null ? '全員' : this._tipsOwnerScope || '共通')}の全グループが対象です。絞り込みで非表示のカードも含みます。</span>
                         </div>
                         <button type="button" onclick="app.closeTipsLabelManager()" title="閉じる"><i class="fa-solid fa-xmark"></i></button>
                     </header>
@@ -3581,7 +3799,7 @@
                             ${group.labels.map(item => `<span>${this.escapeHtml(item.label)}<small>${item.count}</small></span>`).join('')}
                         </div>
                         <input type="text" value="${this.escapeHtml(group.suggested)}" data-tips-label-key="${this.escapeHtml(section.key)}" data-tips-label-normalized="${this.escapeHtml(group.key)}">
-                        <button type="button" onclick="app.applyTipsLabelRename('${this.escapeJs(section.key)}', '${this.escapeJs(group.key)}')">
+                        <button type="button" onclick="app.applyTipsLabelRename('${this.escapeTipsAction(section.key)}', '${this.escapeTipsAction(group.key)}')">
                             <i class="fa-solid fa-check"></i> 統一
                         </button>
                     </div>
@@ -3590,7 +3808,8 @@
         `;
     };
 
-    proto.applyTipsLabelRename = function (key = 'group', normalized = '') {
+    proto.applyTipsLabelRename = async function (key = 'group', normalized = '') {
+        if (key !== 'group' && key !== 'branch') return;
         const input = Array.from(document.querySelectorAll('[data-tips-label-key][data-tips-label-normalized]'))
             .find(el => el.dataset.tipsLabelKey === key && el.dataset.tipsLabelNormalized === normalized);
         const nextLabel = (input?.value || '').trim();
@@ -3598,22 +3817,8 @@
             this.showToast('統一後の表記を入力してください', 'warning');
             return;
         }
-        let changed = 0;
-        this.getOwnerTips().forEach(note => {
-            if (this.normalizeTipsLabel(note?.[key] || '') === normalized && note[key] !== nextLabel) {
-                note[key] = nextLabel;
-                note.updatedAt = new Date().toISOString();
-                changed += 1;
-            }
-        });
-        if (!changed) {
-            this.showToast('変更対象はありません', 'info');
-            return;
-        }
-        store.save();
-        this.renderTips();
-        this.openTipsLabelManager();
-        this.showToast(`${changed}件の表記を統一しました`, 'success');
+        const affected = () => this.getOwnerTips().filter(n => this.normalizeTipsLabel(n[key]) === normalized);
+        if (await this.saveTipsLabelChange(key, affected, nextLabel) && input.isConnected) this.openTipsLabelManager();
     };
 
     proto.closeTipsLabelManager = function (event) {
@@ -3783,7 +3988,7 @@
                     <header><strong><i class="fa-solid fa-database"></i> 音声DBからTIPSへ添付</strong><button type="button" onclick="app.closeTipsAudioDatabase()" aria-label="閉じる"><i class="fa-solid fa-xmark"></i></button></header>
                     <div class="shift-photo-compare-animation-audio-database-search"><i class="fa-solid fa-magnifying-glass"></i><input type="search" placeholder="音声名・認識内容を検索" oninput="app.filterTipsAudioDatabase(this.value)" aria-label="音声DBを検索"><span>${audios.length}件</span></div>
                     <div class="shift-photo-compare-animation-audio-database-list">
-                        ${audios.length ? audios.map(audio => `<article data-tips-audio-db-id="${this.escapeHtml(audio.id)}"><div><strong>${this.escapeHtml(audio.name || '音声')}</strong><small>${this.formatTipsFileSize(audio.size || 0)} / ${this.formatShiftPhotoCompareRecordedAudioDuration?.(audio.duration || 0) || '0:00'}</small>${audio.transcript ? `<div class="photo-manager-audio-transcript"><strong>${audio.transcriptManuallyEdited ? '認識内容（手動修正済み）' : '認識内容'}</strong><p>${this.escapeHtml(audio.transcript)}</p></div>` : ''}<audio controls preload="metadata"></audio></div><button type="button" onclick="app.useTipsAudioDatabase('${this.escapeJs(audio.id)}')"><i class="fa-solid fa-paperclip"></i>TIPSへ添付</button></article>`).join('') : '<p class="empty">写真管理の「音声」から音声ファイルを登録してください。</p>'}
+                        ${audios.length ? audios.map(audio => `<article data-tips-audio-db-id="${this.escapeHtml(audio.id)}"><div><strong>${this.escapeHtml(audio.name || '音声')}</strong><small>${this.formatTipsFileSize(audio.size || 0)} / ${this.formatShiftPhotoCompareRecordedAudioDuration?.(audio.duration || 0) || '0:00'}</small>${audio.transcript ? `<div class="photo-manager-audio-transcript"><strong>${audio.transcriptManuallyEdited ? '認識内容（手動修正済み）' : '認識内容'}</strong><p>${this.escapeHtml(audio.transcript)}</p></div>` : ''}<audio controls preload="metadata"></audio></div><button type="button" onclick="app.useTipsAudioDatabase('${this.escapeTipsAction(audio.id)}')"><i class="fa-solid fa-paperclip"></i>TIPSへ添付</button></article>`).join('') : '<p class="empty">写真管理の「音声」から音声ファイルを登録してください。</p>'}
                         <p class="empty tips-audio-database-search-empty" hidden>該当する音声はありません。</p>
                     </div>
                     <div class="shift-photo-compare-animation-timeline-dialog-actions"><button type="button" class="secondary" onclick="app.closeTipsAudioDatabase()">キャンセル</button></div>
@@ -3987,6 +4192,9 @@
     };
 
     proto.startTipsNoteDrag = function (event, id) {
+        const note = this.getOwnerTips().find(n => n.id === id);
+        if (!note || this._tipsSaveInProgress || this._tipsDeleteInProgress) return event.preventDefault();
+        this._tipsDraggedNote = note;
         this._tipsDragging = true;
         event.dataTransfer?.setData('text/plain', id);
         event.dataTransfer?.setData('application/x-tips-note-id', id);
@@ -3995,6 +4203,7 @@
     };
 
     proto.endTipsNoteDrag = function (event) {
+        this._tipsDraggedNote = null;
         event.currentTarget?.classList.remove('dragging');
         document.getElementById('tips-trash')?.classList.remove('ready', 'over');
         window.setTimeout(() => { this._tipsDragging = false; }, 0);
@@ -4013,7 +4222,9 @@
         event.preventDefault();
         const id = event.dataTransfer?.getData('application/x-tips-note-id') || event.dataTransfer?.getData('text/plain');
         event.currentTarget?.classList.remove('ready', 'over');
-        if (id) this.deleteTipsNote(id);
+        const note = this._tipsDraggedNote;
+        this._tipsDraggedNote = null;
+        if (note && String(note.id) === id && this.getOwnerTips().includes(note)) return this.deleteTipsNote(note.id);
     };
 
     proto.deleteEditingTipsNote = function () {
@@ -4021,15 +4232,20 @@
         const note = id ? this.ensureTipsState().find(item => item.id === id) : null;
         if (!note) return this.showToast('削除するTIPSが選択されていません', 'warning');
         const location = [note.group || '未分類', note.branch].filter(Boolean).join(' / ');
-        if (!confirm(`編集中のTIPS「${location}」を削除しますか？\n削除直後は10秒間取り消せます。`)) return;
-        return this.deleteTipsNote(id);
+        return this.deleteTipsNote(id, `編集中のTIPS「${location}」を削除しますか？`);
     };
 
-    proto.deleteTipsNote = async function (id) {
-        if (this._tipsDeleteInProgress) return false;
+    proto.deleteTipsNote = async function (id, question = '') {
+        if (this._tipsDeleteInProgress || this._tipsSaveInProgress) return false;
         const notes = this.ensureTipsState();
         const index = notes.findIndex(note => note.id === id);
         if (index < 0 || notes[index] !== this.getTipsActionNote(id)) return false;
+        const dirty = (this._editingTipsId === id && this.hasUnsavedTipsDraft())
+            || (this._tipsBodyEditorNoteId === id && this.isTipsBodyEditorDirty());
+        if (dirty || question) {
+            const warning = dirty ? '削除後10秒間は、最後に保存した内容だけを復元できます。未保存の変更は失われます。' : '削除直後は10秒間取り消せます。';
+            if (!confirm((question || '編集中のTIPSを削除しますか？') + '\n' + warning)) return false;
+        }
         const deletedNote = notes[index];
         const dataRef = store.data;
         const departmentId = dataRef.currentDepartmentId;
@@ -4037,8 +4253,11 @@
         try {
             await store.runAtomicSaveBatch(() => {
                 const current = this.ensureTipsState();
-                const currentIndex = current.findIndex(note => note.id === id);
-                if (currentIndex < 0) throw new Error('削除するTIPSが見つかりません。');
+                const currentIndex = current.indexOf(deletedNote);
+                if (store.data !== dataRef || dataRef.currentDepartmentId !== departmentId || currentIndex < 0
+                    || this.getTipsActionNote(id) !== deletedNote || current.filter(n => n.id === id).length !== 1) {
+                    throw new Error('削除するTIPSが変わりました。');
+                }
                 current.splice(currentIndex, 1);
             });
         } catch (error) {
@@ -4048,6 +4267,7 @@
         } finally {
             this._tipsDeleteInProgress = false;
         }
+        if (store.data !== dataRef || dataRef.currentDepartmentId !== departmentId) return true;
         if (this._tipsBodyEditorNoteId === id) this.closeTipsBodyEditor(null, true);
         if (this._editingTipsId === id) this.clearTipsForm();
         this.renderTips();
@@ -4057,6 +4277,7 @@
             }
             await store.runAtomicSaveBatch(() => {
                 const current = this.ensureTipsState();
+                if (store.data !== dataRef || dataRef.currentDepartmentId !== departmentId) throw new Error('部署が変わりました。');
                 if (current.some(note => note.id === id)) throw new Error('TIPSはすでに復元されています。');
                 current.splice(Math.min(index, current.length), 0, deletedNote);
             });
@@ -4066,8 +4287,17 @@
     };
 
     proto.showTipsDeleteUndoNotice = function (messageText, undo) {
+        this.showTipsUndoNotice(messageText, undo);
+    };
+
+    proto.showTipsUndoNotice = function (messageText, undo, move = false) {
+        if (move) this._tipsDismissMoveUndo?.();
         const notice = document.createElement('div');
         notice.className = 'shift-notebook-undo-toast history-delete-undo-toast tips-delete-undo-toast';
+        if (move) {
+            notice.id = 'tips-move-undo';
+            notice.classList.remove('tips-delete-undo-toast');
+        }
         notice.setAttribute('role', 'status');
         notice.style.bottom = `${22 + document.querySelectorAll('.history-delete-undo-toast').length * 64}px`;
         const message = document.createElement('span');
@@ -4075,44 +4305,56 @@
         const countdown = document.createElement('span');
         countdown.className = 'undo-countdown';
         countdown.setAttribute('aria-hidden', 'true');
-        countdown.textContent = '10秒';
+        let remaining = move ? 20 : 10;
+        countdown.textContent = remaining + '秒';
         const button = document.createElement('button');
         button.type = 'button';
         button.textContent = '取り消す';
         notice.append(message, countdown, button);
-        document.body.appendChild(notice);
+        (move ? document.getElementById('view-tips') : document.body).appendChild(notice);
         const returnFocus = document.activeElement;
         if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => notice.classList.add('show'));
         else notice.classList.add('show');
-        button.focus();
-        let remaining = 10;
+        if (!move) button.focus();
         const interval = setInterval(() => {
+            if (move && (notice.matches(':hover') || notice.contains(document.activeElement))) return;
             remaining -= 1;
             countdown.textContent = `${Math.max(0, remaining)}秒`;
+            if (remaining <= 0) finish();
         }, 1000);
         const finish = () => {
-            clearTimeout(timer);
             clearInterval(interval);
-            const restoreFocus = document.activeElement === button;
+            const restoreFocus = notice.contains(document.activeElement);
             notice.remove();
+            if (this._tipsDismissMoveUndo === finish) this._tipsDismissMoveUndo = null;
             if (restoreFocus) returnFocus?.focus?.();
         };
-        const timer = setTimeout(finish, 10000);
+        const close = document.createElement('button');
+        close.type = 'button';
+        close.className = 'tips-undo-dismiss';
+        close.setAttribute('aria-label', '通知を閉じる');
+        close.textContent = '×';
+        close.onclick = finish;
+        if (move) {
+            this._tipsDismissMoveUndo = finish;
+            notice.append(close);
+        }
         button.addEventListener('click', async () => {
-            clearTimeout(timer);
+            if (button.disabled) return;
             clearInterval(interval);
-            button.disabled = true;
+            button.disabled = close.disabled = true;
             countdown.textContent = '保存中';
             try {
                 await undo();
                 finish();
-                this.showToast?.('削除を取り消しました', 'success');
+                this.showToast?.(move ? '移動を取り消しました' : '削除を取り消しました', 'success');
             } catch (error) {
-                console.error('TIPS削除の取り消しに失敗しました。', error);
+                console.error('TIPSの取り消しに失敗しました。', error);
                 message.textContent = `取り消せませんでした。${error?.message || '保存先を確認してください。'}`;
                 countdown.textContent = '';
                 button.textContent = '再試行';
-                button.disabled = false;
+                button.disabled = close.disabled = false;
+                if (!move) notice.append(close);
                 button.focus();
             }
         });

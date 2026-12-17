@@ -29847,7 +29847,7 @@ test('TIPS owners: core roster, individual selection, shared legacy notes, map, 
         app.closeTipsFloatingViews();
         const prompt = window.prompt;
         window.prompt = () => '田中用';
-        try { app.renameTipsMapLabelV2('group', group, '保全'); } finally { window.prompt = prompt; }
+        try { await app.renameTipsMapLabelV2('group', group, '保全'); } finally { window.prompt = prompt; }
         const labels = store.activeData.tipsNotes.map(tip => tip.group);
         q('#tips-view-group').click();
         choose('owner:山本');
@@ -31186,4 +31186,510 @@ test('TIPS group transfer: quoted labels and reserved words stay distinct from c
         return [preview, q('#tips-owner-filter').value, store.activeData.tipsNotes.map(n => n.owner || '')];
     });
     assert.deepEqual(actual, [[group, '共通 ／ 確認 <br> と & をそのまま', true], 'owner:all', [member, 'owner:甲', '']]);
+});
+
+async function openTipsFilterFixture(t) {
+    const media = { name: '給油ＭＯＶ.mp4', type: 'video/mp4', dataUrl: 'data:video/mp4;base64,QQ==' };
+    const rows = [
+        { id: 'a1', group: 'Ａ ライン', owner: '甲', branch: '朝', body: 'ポンプの点検', attachments: [media] },
+        { id: 'a2', group: 'Aライン', owner: '甲', branch: '朝', body: 'ポンプの始動' },
+        { id: 'a3', group: 'Aライン', owner: '甲', branch: '朝', body: '清掃', attachments: [{ name: '手順.pdf', size: 120 }] },
+        { id: 'a4', group: 'Aライン', owner: '甲', branch: '夜', body: 'ポンプの停止' },
+        { id: 'b', group: 'Bライン', owner: '甲', branch: '朝', body: '圧力の点検' },
+        { id: 'z', group: '  ', owner: '甲', branch: '', body: '分類待ち' },
+        { id: 'other', group: 'Aライン', owner: '乙', branch: '朝', body: 'ポンプの停止' },
+        { id: 'common', group: 'Aライン', branch: '朝', body: 'ポンプの停止' }
+    ].map((n, i) => ({ createdAt: '2026-02-1' + i + 'T10:00:00Z', attachments: [], ...n }));
+    const fixture = await openTipsGroupTransferFixture(t, { tipsNotes: rows });
+    await fixture.run(() => {
+        const owner = document.getElementById('tips-owner-filter');
+        owner.value = 'owner:甲'; owner.onchange();
+    });
+    return { ...fixture, rows };
+}
+
+test('TIPS improvements: full-width words, attachment names, dates, video and clear preserve the owner, order and draft', async t => {
+    const { run } = await openTipsFilterFixture(t);
+    const state = await run(() => {
+        const q = id => document.getElementById('tips-' + id);
+        const ids = () => [...app._tipsVisibleIds].sort();
+        q('body-input').value = '書きかけ';
+        q('sort-select').value = 'createdAsc';
+        q('search-input').value = '給油mov　点検 甲 aライン　2026-02';
+        q('search-input').oninput();
+        const text = [ids(), q('storage-summary').textContent.includes('1件表示 / 全6件'),
+            q('storage-summary').textContent.includes('1添付'), q('reset-filters').hidden];
+        q('filter-attachment').value = 'pdf'; q('filter-attachment').onchange();
+        const empty = [ids(), !!q('list').querySelector('.tips-empty'), q('storage-summary').textContent.includes('0件表示')];
+        q('search-input').value = '動画';
+        q('filter-attachment').value = 'video'; q('filter-attachment').onchange();
+        const video = [q('filter-attachment').value, ids()];
+        q('reset-filters').click();
+        return [text, empty, video, q('reset-filters').hidden, q('owner-filter').value, q('body-input').value,
+            q('sort-select').value, ids(), q('filter-attachment').value, document.activeElement === q('search-input')];
+    });
+    assert.deepEqual(state, [[['a1'], true, true, false], [[], true, true], ['video', ['a1']], true, 'owner:甲',
+        '書きかけ', 'createdAsc', ['a1', 'a2', 'a3', 'a4', 'b', 'z'], 'all', true]);
+});
+
+test('TIPS improvements: dependent branch choices follow the group and keep uncategorized cards discoverable', async t => {
+    const { run } = await openTipsFilterFixture(t);
+    const result = await run(() => {
+        const q = k => document.getElementById('tips-filter-' + k);
+        const pick = (k, v) => { q(k).value = v; q(k).onchange(); };
+        const state = () => [q('branch').value, [...q('branch').options].map(o => o.value).sort(), [...app._tipsVisibleIds].sort()];
+        pick('group', 'aライン'); pick('branch', '夜');
+        const a = state();
+        pick('group', 'bライン');
+        const b = state();
+        pick('group', '未分類'); pick('branch', '分岐なし');
+        const missing = state();
+        app.setTipsDisplayMode('map');
+        app.openTipsMapNodeNotes('branch', '分岐なし', '分岐なし', '未分類');
+        return [a, b, missing, document.querySelector('.tips-map-node-note-item')?.dataset.tipsNodeId];
+    });
+    assert.deepEqual(result, [['夜', ['', '夜', '朝'], ['a4']], ['', ['', '朝'], ['b']], ['分岐なし', ['', '分岐なし'], ['z']], 'z']);
+});
+
+test('TIPS improvements: map counts, nested filtering and previous or next always refer to visible cards only', async t => {
+    const { run } = await openTipsFilterFixture(t);
+    const state = await run(() => {
+        const q = selector => document.querySelector(selector);
+        const visible = () => [...document.querySelectorAll('.tips-map-node-note-item:not([hidden])')].map(x => x.dataset.tipsNodeId);
+        q('#tips-search-input').value = 'ポンプ';
+        app.setTipsDisplayMode('map'); app.setTipsMapLayout('tree');
+        q('.tips-map-hub').click();
+        const group = visible();
+        const search = q('.tips-map-node-search input');
+        search.value = '甲　朝 Ａライン'; search.oninput();
+        const matches = [visible(), q('#tips-node-count').textContent];
+        q('.tips-map-node-note-item:not([hidden]) button').click();
+        const first = q('#tips-note-preview-body').textContent;
+        q('.tips-note-preview-nav > button:last-child').click();
+        const last = [q('#tips-note-preview-body').textContent, q('.tips-note-preview-nav > button:last-child').disabled];
+        app.closeTipsNotePreview(); app.setTipsMapNodeFilter('attachment');
+        const onlyFile = visible();
+        search.value = '甲 給油mov'; search.oninput();
+        q('.tips-map-node-note-item:not([hidden]) button').click();
+        const nav = [...document.querySelectorAll('.tips-note-preview-nav > button')].map(b => b.disabled);
+        app.closeTipsNotePreview();
+        search.value = '乙'; search.oninput();
+        const noMatch = [visible(), q('#tips-node-count').textContent];
+        app.closeTipsMapNodeNotes();
+        q('#tips-filter-attachment').value = 'video';
+        app.setTipsMapLayout('circle');
+        q('.tips-circle-node.branch').click();
+        return [group, matches, first, last, onlyFile, nav, noMatch, visible()];
+    });
+    assert.deepEqual(state, [['a4', 'a2', 'a1'], [['a2', 'a1'], '2件表示 / 全3件'], 'ポンプの始動', ['ポンプの点検', true],
+        ['a1'], [true, true], [[], '0件表示 / 全3件'], ['a1']]);
+});
+
+test('TIPS improvements: renaming a branch only changes the chosen group and owner, including hidden cards', async t => {
+    const { run, page } = await openTipsFilterFixture(t);
+    const result = await run(async () => {
+        const q = s => document.querySelector(s);
+        app.editTipsNote('a1'); q('#tips-body-input').value = '本文は編集中';
+        q('#tips-filter-group').value = 'aライン'; q('#tips-filter-branch').value = '朝';
+        q('#tips-search-input').value = '点検';
+        app.setTipsDisplayMode('map'); app.setTipsMapLayout('tree');
+        const prompt = window.prompt;
+        let message;
+        try {
+            window.prompt = s => { message = s; return '始業'; };
+            q('.tips-map-branch-label [title="分岐名を変更"]').click();
+            await store.waitForSaveQueueIdle();
+        } finally { window.prompt = prompt; }
+        return message;
+    });
+    assert.match(result, /甲・3件、非表示の2件/);
+    await page.waitFor("!app._tipsSaveInProgress", 'branch saved');
+    const labels = ['始業', '始業', '始業', '夜', '朝', '', '朝', '朝'];
+    assert.deepEqual(await run(() => [store.activeData.tipsNotes.map(n => n.branch), document.getElementById('tips-filter-branch').value,
+        document.getElementById('tips-branch-input').value, document.getElementById('tips-body-input').value,
+        app.hasUnsavedTipsDraft(), [...app._tipsVisibleIds]]), [labels, '始業', '始業', '本文は編集中', true, ['a1']]);
+    await run(() => { app.clearTipsForm(); });
+    await reloadApp(page, 'reload renamed branch');
+    assert.deepEqual(await run(() => store.activeData.tipsNotes.map(n => n.branch)), labels);
+});
+
+test('TIPS improvements: quoted group and branch names work in real map buttons; blank names can be assigned', async t => {
+    const group = '点検 "A" & B', branch = "朝 'A' & 5";
+    const { run, page } = await openTipsGroupTransferFixture(t, { tipsNotes: [
+        { id: 'one', group, branch, body: '確認' }, { id: 'two', group: '', branch: '', body: '旧メモ' }
+    ] });
+    const result = await run(async (group, branch) => {
+        app.setTipsDisplayMode('map'); app.setTipsMapLayout('tree');
+        const q = selector => document.querySelector(selector);
+        const label = value => [...document.querySelectorAll('.tips-map-branch-label')].find(el => el.querySelector('span').textContent === value);
+        label(branch).click();
+        const first = q('#tips-map-node-notes .tips-map-node-note-item').dataset.tipsNodeId;
+        app.closeTipsMapNodeNotes();
+        const prompt = window.prompt;
+        let previous = '';
+        try {
+            window.prompt = (s, old) => { previous = old; return '開店'; };
+            label(branch).querySelector('[title="分岐名を変更"]').click();
+            await store.waitForSaveQueueIdle();
+        } finally { window.prompt = prompt; }
+        return [first, previous, q('#tips-map-node-notes') === null];
+    }, group, branch);
+    assert.deepEqual(result, ['one', branch, true]);
+    await page.waitFor("!app._tipsSaveInProgress", 'quoted branch applied');
+    assert.deepEqual(await run(async () => {
+        const prompt = window.prompt;
+        try {
+            window.prompt = () => '宛先';
+            await app.renameTipsMapLabel('branch', '分岐なし', '分岐なし', '未分類');
+            window.prompt = () => '連絡';
+            await app.renameTipsMapLabel('group', '未分類', '未分類');
+        } finally { window.prompt = prompt; }
+        return store.activeData.tipsNotes.map(n => [n.group, n.branch]);
+    }), [[group, '開店'], ['連絡', '宛先']]);
+});
+
+test('TIPS improvements: rename and circle drag roll back on failed storage; a later retry preserves edited text', async t => {
+    const { run } = await openTipsFilterFixture(t);
+    const result = await run(async () => {
+        const q = s => document.querySelector(s);
+        const labels = () => store.activeData.tipsNotes.slice(0, 3).map(n => n.group);
+        app.editTipsNote('a1');
+        q('#tips-body-input').value = '変更中の本文';
+        await store.waitForSaveQueueIdle();
+        const write = store.writeSaveSnapshot, prompt = window.prompt;
+        let renamed, dragged;
+        try {
+            store.writeSaveSnapshot = async () => { throw new Error('test-write'); };
+            window.prompt = () => '新ライン';
+            await app.renameTipsMapLabel('group', 'aライン', 'Ａ ライン');
+            renamed = labels();
+            await app.moveTipsNoteToCircleGroup('a1', 'bライン');
+            dragged = labels();
+        } finally { store.writeSaveSnapshot = write; window.prompt = prompt; }
+        await app.moveTipsNoteToCircleGroup('a1', 'bライン');
+        return [renamed, dragged, labels(), q('#tips-group-input').value, q('#tips-body-input').value, app._tipsSaveInProgress];
+    });
+    const saved = ['Ａ ライン', 'Aライン', 'Aライン'];
+    assert.deepEqual(result, [saved, saved, ['Bライン', 'Aライン', 'Aライン'], 'Bライン', '変更中の本文', false]);
+});
+
+test('TIPS improvements: label manager normalizes all variants for one owner and does not change another draft', async t => {
+    const { run } = await openTipsFilterFixture(t);
+    const result = await run(async () => {
+        app.editTipsNote('a1');
+        const field = document.getElementById('tips-group-input');
+        field.value = '書きかけ';
+        app.openTipsLabelManager();
+        const input = document.querySelector('[data-tips-label-key="group"][data-tips-label-normalized="aライン"]');
+        input.value = 'ラインA';
+        await app.applyTipsLabelRename('group', 'aライン');
+        return [store.activeData.tipsNotes.map(n => n.group), field.value,
+            document.querySelector('#tips-label-manager header span').textContent.includes('甲の全グループ')];
+    });
+    assert.deepEqual(result, [['ラインA', 'ラインA', 'ラインA', 'ラインA', 'Bライン', '  ', 'Aライン', 'Aライン'], '書きかけ', true]);
+});
+
+async function performTipsTransfer(run, { scope = 'owner:', from = '', target = 'owner:甲', individual = false, follow = true } = {}) {
+    return run(async (scope, from, target, individual, follow) => {
+        const q = s => document.querySelector(s);
+        const set = (selector, value) => {
+            const el = q(selector);
+            el.value = value; el.onchange();
+        };
+        set('#tips-owner-filter', scope);
+        const selector = individual ? '.tips-owner-move-btn[data-note-id="s"]' : '.tips-group-move-btn[data-group="点検"]';
+        q('#tips-list ' + selector).click();
+        if (from) set('#tips-move-from', from);
+        set('#tips-move-to', target);
+        q('#tips-owner-move input').checked = follow;
+        await q('#tips-move-to').form.onsubmit(new Event('submit'));
+        await store.waitForSaveQueueIdle();
+        return !!q('#tips-move-undo');
+    }, scope, from, target, individual, follow);
+}
+
+test('TIPS improvements: undo a mixed group after merging with existing cards restores each owner and survives reload', async t => {
+    const { run, page, notes } = await openTipsGroupTransferFixture(t);
+    assert.equal(await performTipsTransfer(run, { scope: '', from: 'all', target: 'owner:乙' }), true);
+    const start = await run(() => {
+        const owners = store.activeData.tipsNotes.map(n => n.owner || '');
+        const button = document.querySelector('#tips-move-undo button');
+        button.click(); button.click();
+        return owners;
+    });
+    assert.deepEqual(start, ['乙', '乙', '乙', '乙', '乙', '']);
+    await page.waitFor("!document.getElementById('tips-move-undo')", 'undo group');
+    assert.deepEqual(await run(() => [document.getElementById('tips-owner-filter').value,
+        document.getElementById('tips-owner').value, store.activeData.tipsNotes]), ['', '', notes]);
+    await reloadApp(page, 'verify restored owners persisted');
+    assert.deepEqual(await run(() => store.activeData.tipsNotes), notes);
+});
+
+test('TIPS improvements: follow a moved group hidden by search, undo and recover the original filters', async t => {
+    const { run, page, notes } = await openTipsGroupTransferFixture(t);
+    await run(() => {
+        const owner = document.getElementById('tips-owner-filter');
+        owner.value = 'owner:'; owner.onchange();
+        document.getElementById('tips-search-input').value = '始業時 共通';
+        document.getElementById('tips-filter-group').value = '点検';
+        document.getElementById('tips-filter-branch').value = '朝';
+        app.renderTips();
+    });
+    assert.equal(await performTipsTransfer(run), true);
+    assert.deepEqual(await run(() => {
+        const info = [[...app._tipsVisibleIds].sort(), document.getElementById('tips-reset-filters').hidden,
+            document.getElementById('tips-move-undo').textContent.includes('絞り込みを解除')];
+        document.querySelector('#tips-move-undo button').click();
+        return info;
+    }), [['a', 's', 't', 'u'], true, true]);
+    await page.waitFor("!document.getElementById('tips-move-undo')", 'undo filtered group');
+    assert.deepEqual(await run(() => [document.getElementById('tips-owner-filter').value,
+        app.getTipsSearchQuery(), app.getTipsFilters().branch, [...app._tipsVisibleIds], store.activeData.tipsNotes]),
+    ['owner:', '始業時 共通', '朝', ['s'], notes]);
+});
+
+test('TIPS improvements: undo a transfer while typing keeps pending edits and original attachments', async t => {
+    const { run, page, notes } = await openTipsGroupTransferFixture(t);
+    await run(async () => {
+        const owner = document.getElementById('tips-owner-filter');
+        owner.value = 'owner:'; owner.onchange();
+        app.editTipsNote('s');
+        document.getElementById('tips-body-input').value = '編集中の下書き';
+        await store.waitForSaveQueueIdle();
+    });
+    assert.equal(await performTipsTransfer(run, { individual: true }), true);
+    await run(() => document.querySelector('#tips-move-undo button').click());
+    await page.waitFor("!document.getElementById('tips-move-undo')", 'undo single card');
+    assert.deepEqual(await run(() => [document.getElementById('tips-owner').value, app._tipsEditingOwner,
+        app._editingTipsId, document.getElementById('tips-body-input').value, app.hasUnsavedTipsDraft(),
+        store.activeData.tipsNotes[0].attachments]), ['', '', 's', '編集中の下書き', true, notes[0].attachments]);
+});
+
+test('TIPS improvements: undo failure leaves the whole group in the destination and retries only once', async t => {
+    const { run, page, notes } = await openTipsGroupTransferFixture(t);
+    assert.equal(await performTipsTransfer(run), true);
+    await run(() => {
+        const write = store.writeSaveSnapshot;
+        window.undoSaves = 0;
+        store.writeSaveSnapshot = async function (...args) {
+            if (++window.undoSaves === 1) throw new Error('simulated storage failure');
+            return write.apply(this, args);
+        };
+        document.querySelector('#tips-move-undo button').click();
+    });
+    await page.waitFor("document.querySelector('#tips-move-undo button')?.textContent === '再試行'", 'failed undo');
+    assert.deepEqual(await run(() => {
+        const owners = store.activeData.tipsNotes.map(n => n.owner || '');
+        const button = document.querySelector('#tips-move-undo button');
+        button.click(); button.click();
+        return owners;
+    }), ['甲', '甲', '甲', '甲', '乙', '']);
+    await page.waitFor("!document.getElementById('tips-move-undo')", 'undo retry');
+    assert.deepEqual(await run(() => [window.undoSaves, store.activeData.tipsNotes]), [2, notes]);
+});
+
+test('TIPS improvements: stale undo never changes another card with a reused ID and can be dismissed', async t => {
+    const { run, page } = await openTipsGroupTransferFixture(t);
+    assert.equal(await performTipsTransfer(run, { follow: false }), true);
+    await run(() => {
+        const list = store.activeData.tipsNotes;
+        list[1] = { ...list[1], body: '新しい内容' };
+        document.querySelector('#tips-move-undo button').click();
+    });
+    await page.waitFor("document.querySelector('#tips-move-undo button')?.textContent === '再試行'", 'stale card detected');
+    assert.deepEqual(await run(() => {
+        const q = s => document.querySelector(s);
+        q('#tips-move-undo .tips-undo-dismiss').click();
+        return [store.activeData.tipsNotes.map(n => n.owner || ''), store.activeData.tipsNotes[1].body,
+            !q('#tips-move-undo'), q('#tips-owner-filter').value];
+    }), [['甲', '甲', '甲', '甲', '乙', ''], '新しい内容', true, 'owner:']);
+});
+
+test('TIPS improvements: opening the enlarged editor respects a declined switch and reuses the current draft', async t => {
+    const { run, notes } = await openTipsGroupTransferFixture(t);
+    const result = await run(async () => {
+        const q = s => document.querySelector(s);
+        app.editTipsNote('s'); await store.waitForSaveQueueIdle();
+        q('#tips-body-input').value = '入力中の内容';
+        const confirm = window.confirm;
+        try {
+            window.confirm = () => false;
+            app.openTipsBodyEditor('a');
+            const cancelled = [!!q('#tips-body-editor-modal'), app._editingTipsId, q('#tips-body-input').value];
+            app.openTipsBodyEditor('s');
+            const editor = q('#tips-body-editor-textarea');
+            const original = editor.value;
+            editor.value = '大きな入力欄で編集';
+            app.closeTipsBodyEditor();
+            const kept = editor.isConnected;
+            app.closeTipsBodyEditor(null, true);
+            app.openTipsBodyEditor();
+            q('#tips-body-editor-textarea').value = 'フォームに反映';
+            await app.applyTipsBodyEditor();
+            return [cancelled, original, kept, q('#tips-body-input').value, store.activeData.tipsNotes[0].body];
+        } finally { window.confirm = confirm; }
+    });
+    assert.deepEqual(result, [[false, 's', '入力中の内容'], '入力中の内容', true, 'フォームに反映', notes[0].body]);
+});
+
+test('TIPS improvements: enlarged editor keeps unsaved text after a failed write, then saves exactly once on retry', async t => {
+    const { run, page } = await openTipsGroupTransferFixture(t);
+    const result = await run(async () => {
+        const q = s => document.querySelector(s);
+        app.openTipsBodyEditor('s');
+        await store.waitForSaveQueueIdle();
+        const editor = q('#tips-body-editor-textarea');
+        editor.value = '修正内容';
+        const write = store.writeSaveSnapshot;
+        let attempts = 0;
+        try {
+            store.writeSaveSnapshot = async function (...args) {
+                if (++attempts === 1) throw new Error('test-write');
+                return write.apply(this, args);
+            };
+            await app.applyTipsBodyEditor();
+            const first = [editor.isConnected, editor.value, editor.readOnly, store.activeData.tipsNotes[0].body,
+                q('#tips-body-input').value, app._tipsSaveInProgress];
+            await Promise.all([app.applyTipsBodyEditor(), app.applyTipsBodyEditor()]);
+            return [first, attempts, editor.isConnected, store.activeData.tipsNotes[0].body, q('#tips-body-input').value];
+        } finally { store.writeSaveSnapshot = write; }
+    });
+    assert.deepEqual(result, [[true, '修正内容', false, '始業時', '始業時', false], 2, false, '修正内容', '修正内容']);
+    await reloadApp(page, 'saved enlarged text');
+    assert.equal(await run(() => store.activeData.tipsNotes[0].body), '修正内容');
+});
+
+test('TIPS improvements: attachment replacement rolls back on a storage error and preserves other edits', async t => {
+    const { run, page, notes } = await openTipsGroupTransferFixture(t);
+    const result = await run(async () => {
+        app.editTipsNote('s'); await store.waitForSaveQueueIdle();
+        const field = document.getElementById('tips-body-input');
+        field.value = '本文の下書き';
+        const selectFile = async () => {
+            const click = HTMLInputElement.prototype.click;
+            let picker;
+            try {
+                HTMLInputElement.prototype.click = function () { picker = this; };
+                app.replaceTipsAttachment('s', 0);
+            } finally { HTMLInputElement.prototype.click = click; }
+            const files = new DataTransfer();
+            files.items.add(new File(['abc'], '新しい.txt', { type: 'text/plain' }));
+            picker.files = files.files;
+            await picker.onchange();
+        };
+        const write = store.writeSaveSnapshot;
+        try {
+            store.writeSaveSnapshot = async () => { throw new Error('test-write'); };
+            await selectFile();
+        } finally { store.writeSaveSnapshot = write; }
+        const original = store.activeData.tipsNotes[0].attachments[0];
+        await selectFile();
+        return [original, field.value, store.activeData.tipsNotes[0].body, store.activeData.tipsNotes[0].attachments[0].name];
+    });
+    assert.deepEqual(result, [notes[0].attachments[0], '本文の下書き', '始業時', '新しい.txt']);
+    await run(() => app.clearTipsForm());
+    await reloadApp(page, 'verify replacement persisted');
+    assert.equal(await run(() => store.activeData.tipsNotes[0].attachments[0].name), '新しい.txt');
+});
+
+test('TIPS improvements: queued deletion rejects an unrelated replacement even if the ID is the same', async t => {
+    const { run } = await openTipsGroupTransferFixture(t);
+    const result = await run(async () => {
+        const batch = store.runAtomicSaveBatch;
+        try {
+            store.runAtomicSaveBatch = function (fn) {
+                this.activeData.tipsNotes[0] = { ...this.activeData.tipsNotes[0], body:'差し替え後' };
+                return batch.call(this, fn);
+            };
+            const ok = await app.deleteTipsNote('s');
+            return [ok, store.activeData.tipsNotes.length, store.activeData.tipsNotes[0].body,
+                !!document.querySelector('.tips-delete-undo-toast'), app._tipsDeleteInProgress];
+        } finally { store.runAtomicSaveBatch = batch; }
+    });
+    assert.deepEqual(result, [false, 6, '差し替え後', false, false]);
+});
+
+test('TIPS improvements: accidental text drops cannot delete a card and an unsaved edit can cancel a genuine drop', async t => {
+    const { run } = await openTipsGroupTransferFixture(t);
+    const outcome = await run(async () => {
+        const trash = document.getElementById('tips-trash');
+        const drag = { currentTarget:document.querySelector('.tips-note-card'), dataTransfer:new DataTransfer() };
+        const drop = { currentTarget:trash, dataTransfer:drag.dataTransfer, preventDefault() {} };
+        drop.dataTransfer.setData('text/plain', 's');
+        await app.dropTipsNoteToTrash(drop);
+        const external = store.activeData.tipsNotes.length;
+        app.editTipsNote('s'); await store.waitForSaveQueueIdle();
+        const body = document.getElementById('tips-body-input');
+        body.value = '作業中の入力';
+        const confirm = window.confirm;
+        let question;
+        try {
+            window.confirm = text => { question = text; return false; };
+            app.startTipsNoteDrag(drag, 's');
+            await app.dropTipsNoteToTrash(drop);
+            app.endTipsNoteDrag(drag);
+        } finally { window.confirm = confirm; }
+        const cancelled = [store.activeData.tipsNotes.length, body.value, question.includes('未保存')];
+        app.clearTipsForm();
+        app.startTipsNoteDrag(drag, 's');
+        await app.dropTipsNoteToTrash(drop);
+        app.endTipsNoteDrag(drag);
+        return [external, cancelled, store.activeData.tipsNotes.length, !!document.querySelector('.tips-delete-undo-toast')];
+    });
+    assert.deepEqual(outcome, [6, [6, '作業中の入力', true], 5, true]);
+});
+
+test('TIPS improvements: related-card counts deduplicate matches, preserve badge scores and avoid pairwise label normalization', async t => {
+    const rows = Array.from({length:96}, (_, i) => ({
+        id:'memo' + i, owner: i % 4 === 1 ? '乙' : '甲', body:'保全 ' + i, createdAt:'2020-01-02',
+        group: i % 7 ? (i % 2 ? 'Ａ ' : 'a') + i % 17 : '',
+        branch: i % 5 ? '条件' + i % 14 : '',
+        attachments: i % 3 ? [] : [{name:'資料' + (i % 27),size:32}]
+    }));
+    const { run } = await openTipsGroupTransferFixture(t, { tipsNotes:rows });
+    const result = await run(() => {
+        const f = document.getElementById('tips-owner-filter');
+        f.value='owner:甲'; f.onchange();
+        const notes=app.getOwnerTips(), count=app.createTipsRelatedCounter(notes);
+        const expected = notes.map(n => {
+            const group = app.normalizeTipsLabel(n.group), branch = app.normalizeTipsLabel(n.branch);
+            const files = n.attachments.map(file => app.getTipsAttachmentKey(file));
+            const actual = notes.filter(x => x.id !== n.id && (
+                (group && app.normalizeTipsLabel(x.group) === group) || (branch && app.normalizeTipsLabel(x.branch) === branch)
+                || x.attachments.some(file => files.includes(app.getTipsAttachmentKey(file))))).length;
+            return [actual, Math.min(5,actual), Math.min(20,4*actual)+6*n.attachments.length];
+        });
+        let calls = 0;
+        const normalize = app.normalizeTipsLabel;
+        try {
+            app.normalizeTipsLabel = function (s) { calls++; return normalize.call(this,s); };
+            app.renderTips();
+        } finally { app.normalizeTipsLabel = normalize; }
+        const scores = new Map([...document.querySelectorAll('.tips-note-card')].map(el => [
+            el.querySelector('.tips-owner-move-btn').dataset.noteId, Number(el.querySelector('.tips-note-heat').textContent.trim().split(' ').pop())
+        ]));
+        return [calls<notes.length*36, notes.length, expected.every(([all,capped,score], i) => count(notes[i])===all
+            && count(notes[i],5)===capped && scores.get(notes[i].id)===score)];
+    });
+    assert.deepEqual(result, [true, 72, true]);
+});
+
+test('TIPS improvements: the enlarged editor cannot overwrite a newer body while a save is queued', async t => {
+    const { run } = await openTipsGroupTransferFixture(t);
+    const state = await run(async () => {
+        app.openTipsBodyEditor('s');
+        await store.waitForSaveQueueIdle();
+        const input = document.getElementById('tips-body-editor-textarea');
+        input.value = '手元で入力中';
+        const batch = store.runAtomicSaveBatch;
+        try {
+            store.runAtomicSaveBatch = function (mutate) {
+                this.activeData.tipsNotes[0].body = '別の編集が完了';
+                return batch.call(this, mutate);
+            };
+            await app.applyTipsBodyEditor();
+        } finally { store.runAtomicSaveBatch = batch; }
+        return [input.isConnected, input.readOnly, input.value, store.activeData.tipsNotes[0].body, app._tipsSaveInProgress];
+    });
+    assert.deepEqual(state, [true, false, '手元で入力中', '別の編集が完了', false]);
 });
