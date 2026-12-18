@@ -32195,15 +32195,17 @@ test('TIPS circle: hover, focus, sound and editing highlight just the path and k
         q('.tips-circle-audio-btn').click();
         const audio = [id, !!q('#tips-body-editor-modal'), marked()];
         note.click();
+        const preview = [q('#tips-note-preview-body')?.textContent, !!app._editingTipsId, !!q('#tips-body-editor-modal')];
+        q('#tips-note-preview footer button:last-child').click();
         const opened = [app._tipsBodyEditorNoteId, marked()];
         app.closeTipsBodyEditor();
         const back = [document.activeElement === q('.tips-circle-node.note'), marked()];
         q('#tips-search-input').value = '連絡先';
         app.renderTips();
-        return [hover, leave, branch, audio, opened, back, marked()];
+        return [hover, leave, branch, audio, preview, opened, back, marked()];
     });
     const single = [1, 1, 1, 2, 'ABCDE'], none = [0, 0, 0, 0, ''];
-    assert.deepEqual(result, [single, none, [1, 1, 2, 3, 'ABCDE'], ['c0-0', false, single], ['c0-0', single], [true, single], none]);
+    assert.deepEqual(result, [single, none, [1, 1, 2, 3, 'ABCDE'], ['c0-0', false, single], ['ABCDE', false, false], ['c0-0', single], [true, single], none]);
 });
 
 test('TIPS circle: more link opens all matching notes and the hub obeys the current branch and search filters', async t => {
@@ -32304,9 +32306,11 @@ test('TIPS circle: speech, attached audio and file-only notes have separate corr
         const fileOnly = by('点検手順.txt');
         const before = [!!fileOnly.querySelector('.tips-circle-audio-btn'), !!app._editingTipsId, !!document.querySelector('#tips-body-editor-modal')];
         fileOnly.querySelector('button').click();
-        return [clicked, before, app._editingTipsId, document.querySelectorAll('.tips-circle-node button').length];
+        const preview = [document.querySelector('#tips-note-preview .tips-note-preview-files span')?.textContent, !!app._editingTipsId];
+        document.querySelector('#tips-note-preview footer button:last-child').click();
+        return [clicked, before, preview, app._editingTipsId, document.querySelectorAll('.tips-circle-node button').length];
     });
-    assert.deepEqual(result, [[['c0-0','本文を合成音声で読み上げ'],['voice',1,'添付音声を再生']], [false,false,false], 'txt',0]);
+    assert.deepEqual(result, [[['c0-0','本文を合成音声で読み上げ'],['voice',1,'添付音声を再生']], [false,false,false], ['点検手順.txt',false], 'txt',0]);
 });
 
 test('TIPS circle: branches with identical names, quotes and markup stay scoped to the group and person', async t => {
@@ -32466,4 +32470,271 @@ test('TIPS default: explicit group and time choices persist separately from the 
     }
     await fixture.run(() => document.getElementById('tips-view-map').click());
     assert.deepEqual(await tipsViewAfterReload(fixture), ['tips-view-map', '階層', false, false, 'メモ']);
+});
+
+test('TIPS circle improvements: all five sorts agree on the cards, branch, hub and preview navigation', async t => {
+    const { run } = await openTipsCircleFixture(t, [3]);
+    const result = await run(() => {
+        const q = s => document.querySelector(s);
+        const text = s => Array.from(document.querySelectorAll(s), el => el.textContent).join('');
+        store.activeData.tipsNotes.forEach((n, i) => {
+            n.body = 'ABC'[i];
+            n.createdAt = '2026-02-0' + [2, 3, 1][i];
+            n.attachments = [{ name:'test.txt', size:[1, 2, 3][i], type:'text/plain', dataUrl:'data:text/plain;base64,QQ==' }];
+        });
+        return ['createdAsc','createdDesc','updatedDesc','sizeDesc','group'].map(mode => {
+            q('#tips-sort-select').value = mode;
+            app.renderTips();
+            const cards = text('.tips-circle-node.note span');
+            q('.tips-circle-node.note').click();
+            let route = q('#tips-note-preview-body').textContent;
+            for (let i = 1; i < 3; i++) {
+                q('.tips-note-preview-nav > button:last-child').click();
+                route += q('#tips-note-preview-body').textContent;
+            }
+            app.closeTipsNotePreview();
+            const popup = selector => {
+                q(selector).click();
+                const contents = text('.tips-map-node-note-open p');
+                app.closeTipsMapNodeNotes();
+                return contents;
+            };
+            return [cards, route, popup('.tips-circle-node.branch'), popup('.tips-circle-center')];
+        });
+    });
+    assert.deepEqual(result, ['CAB','BAC','ABC','CBA','BAC'].map(order => Array(4).fill(order)));
+});
+
+test('TIPS circle improvements: automatic orders keep tracking edits and additions and manual order survives reload', async t => {
+    const fixture = await openTipsCircleFixture(t, [3]);
+    const initial = await fixture.run(async () => {
+        const notes = store.activeData.tipsNotes;
+        notes.forEach((n,i) => { n.group = 'ABC'[i]; });
+        app.renderTips();
+        const order = () => Array.from(document.querySelectorAll('.tips-circle-center b'), b => b.textContent).join('');
+        app.moveTipsCircleGroup('c', -1);
+        const manual = order();
+        app.sortTipsCircleGroups('count');
+        const sorted = order();
+        notes.push({ id:'b2', group:'B', body:'二枚目', updatedAt:'2026-12-03' });
+        app.renderTips();
+        const afterAdd = order();
+        app.sortTipsCircleGroups('updated');
+        notes[2].updatedAt = '2026-12-04';
+        app.renderTips();
+        const afterEdit = order();
+        await store.waitForSaveQueueIdle();
+        return [manual, sorted, afterAdd, afterEdit, app.getTipsCircleGroupOrder()];
+    });
+    assert.deepEqual(initial, ['ACB','ABC','BAC','CBA',['a','c','b']]);
+    await tipsViewAfterReload(fixture);
+    const restored = await fixture.run(() => {
+        const mode = app.getTipsCircleSortMode();
+        app.sortTipsCircleGroups('custom');
+        return [mode, Array.from(document.querySelectorAll('.tips-circle-center b'), b => b.textContent).join('')];
+    });
+    assert.deepEqual(restored, ['updated','ACB']);
+});
+
+test('TIPS circle improvements: reordering after a filtered count sort keeps hidden slots and personal views independent', async t => {
+    const { run } = await openTipsCircleFixture(t, [7]);
+    const result = await run(() => {
+        const q = s => document.querySelector(s);
+        const order = () => Array.from(document.querySelectorAll('.tips-circle-center b'), el => el.textContent).join('');
+        store.activeData.tipsNotes.forEach((n, i) => {
+            n.group = 'AAABBCC'[i];
+            n.body = [0, 5, 6].includes(i) ? '検索対象' : '除外';
+            n.owner = '甲';
+        });
+        app.sortTipsCircleGroups('count');
+        const full = order();
+        q('#tips-search-input').value = '検索対象';
+        app.renderTips();
+        const filtered = order();
+        app.moveTipsCircleGroup('c', 1);
+        const moved = order();
+        q('#tips-search-input').value = '';
+        app.renderTips();
+        const final = order();
+        app.switchTipsOwner({ value:'owner:甲' });
+        app.sortTipsCircleGroups('name');
+        app.moveTipsCircleGroup('b', -1);
+        const personal = order();
+        app.switchTipsOwner({ value:'' });
+        return [full, filtered, moved, final, personal, order(), app.getTipsCircleSortMode()];
+    });
+    assert.deepEqual(result, ['ABC', 'CA', 'AC', 'ABC', 'BAC', 'ABC', 'custom']);
+});
+
+test('TIPS circle improvements: all people show shared and personal badges, narrow names fit, individual scopes omit badges', async t => {
+    const { run } = await openTipsCircleFixture(t, [3]);
+    const result = await run(() => {
+        const q = s => document.querySelector(s);
+        store.activeData.tipsNotes[1].owner = '甲';
+        store.activeData.tipsNotes[2].owner = '旧担当 <img src=x>'.repeat(8);
+        app.renderTips();
+        q('.tips-circle-group').style.width = '260px';
+        const badges = () => [...document.querySelectorAll('.tips-circle-owner')];
+        const labels = badges().map(el => [el.textContent.slice(0, 2), el.classList.contains('shared'), el.offsetWidth <= el.parentElement.offsetWidth]);
+        const safe = !q('.tips-circle-owner img') && q('.tips-circle-node.note').getAttribute('aria-label').includes('共通');
+        const view = value => {
+            app.switchTipsOwner({ value });
+            return [badges().length, q('.tips-circle-node.note span').textContent];
+        };
+        return [labels, safe, view('owner:甲'), view('owner:'), view('')];
+    });
+    assert.deepEqual(result, [[['共通',true,true],['甲',false,true],['旧担',false,true]], true, [0,'連絡先 01'], [0,'ABCDE'], [3,'ABCDE']]);
+});
+
+test('TIPS circle improvements: reading and navigating never overwrites a draft and edit targets the displayed card', async t => {
+    const { run } = await openTipsCircleFixture(t, [2]);
+    const result = await run(() => {
+        const q = s => document.querySelector(s);
+        const body = q('#tips-body-input');
+        body.value = '書きかけを保持';
+        const before = JSON.stringify(store.activeData.tipsNotes);
+        let prompts = 0;
+        window.confirm = () => ++prompts > 1;
+        const card = q('.tips-circle-node.note');
+        card.click();
+        q('.tips-note-preview-nav > button:last-child').click();
+        const read = [body.value, prompts, q('#tips-note-preview-body').textContent, JSON.stringify(store.activeData.tipsNotes) === before];
+        app.closeTipsNotePreview();
+        const back = document.activeElement === card;
+        card.click();
+        q('.tips-note-preview-nav > button:last-child').click();
+        q('#tips-note-preview footer button:last-child').click();
+        const cancelled = [!!q('#tips-note-preview'), body.value, !!app._editingTipsId, prompts];
+        q('#tips-note-preview footer button:last-child').click();
+        return [read, back, cancelled, app._tipsBodyEditorNoteId, body.value, prompts, !!q('#tips-note-preview')];
+    });
+    assert.deepEqual(result, [['書きかけを保持',0,'連絡先 01',true], true, [true,'書きかけを保持',false,1], 'c0-1','連絡先 01',2,false]);
+});
+
+test('TIPS circle improvements: one hidden note opens first and the full sorted branch remains one click away', async t => {
+    const { run } = await openTipsCircleFixture(t, [9, 1]);
+    const result = await run(() => {
+        const q = s => document.querySelector(s);
+        store.activeData.tipsNotes.forEach((n, i) => { n.createdAt = new Date(2025, 0, i + 1).toISOString(); });
+        q('#tips-sort-select').value = 'createdDesc';
+        app.renderTips();
+        const visible = () => Array.from(document.querySelectorAll('.tips-map-node-note-item:not([hidden])'), el => el.dataset.tipsNodeId);
+        q('.tips-circle-more').click();
+        const tail = [visible(), q('#tips-node-count').textContent, document.activeElement.closest('[data-tips-node-id]')?.dataset.tipsNodeId];
+        q('.tips-map-node-note-item:not([hidden]) .tips-map-node-note-open').click();
+        const nav = Array.from(document.querySelectorAll('.tips-note-preview-nav > button'), el => el.disabled);
+        app.closeTipsNotePreview();
+        q('[data-tips-node-filter="all"]').click();
+        const all = visible();
+        q('[data-tips-node-filter="remaining"]').click();
+        const remaining = visible();
+        const chip = q('[data-tips-node-filter="remaining"]');
+        chip.dispatchEvent(new KeyboardEvent('keydown', { key:'Escape', bubbles:true }));
+        return [tail, nav, all, remaining, chip.getAttribute('aria-pressed'), !q('#tips-map-node-notes') && document.activeElement === q('.tips-circle-more')];
+    });
+    assert.deepEqual(result, [[['c0-0'],'9件目 / 全9件', 'c0-0'], [true,true], Array.from({length:9}, (_, i) => 'c0-' + (8-i)), ['c0-0'], 'true', true]);
+});
+
+test('TIPS circle improvements: remaining items stay in order through search, filters and next/previous navigation', async t => {
+    const { run } = await openTipsCircleFixture(t, [12]);
+    const result = await run(() => {
+        const q = s => document.querySelector(s);
+        const visible = () => Array.from(document.querySelectorAll('.tips-map-node-note-item:not([hidden])'), el => el.dataset.tipsNodeId);
+        q('.tips-circle-more').click();
+        const tail = visible();
+        q('.tips-map-node-note-item:not([hidden]) .tips-map-node-note-open').click();
+        q('.tips-note-preview-nav > button:last-child').click();
+        const next = q('#tips-note-preview-body').textContent;
+        app.closeTipsNotePreview();
+        const search = q('.tips-map-node-search input');
+        search.value = '連絡先 ０１';
+        search.oninput();
+        const filteredTail = visible();
+        q('[data-tips-node-filter="all"]').click();
+        const all = visible();
+        q('[data-tips-node-filter="attachment"]').click();
+        return [tail, next, filteredTail, all, visible()];
+    });
+    assert.deepEqual(result, [['c0-8','c0-9','c0-10','c0-11'],'連絡先 09', ['c0-10','c0-11'], ['c0-1','c0-10','c0-11'], []]);
+});
+
+test('TIPS circle improvements: late search hits are visible on the card and in the scrolled preview without altering content', async t => {
+    const { run, page } = await openTipsCircleFixture(t);
+    for (const [width,height] of [[1366, 800], [390, 780], [760, 380]]) {
+        await page.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor:1, mobile:width < 500 });
+        const result = await run(() => {
+            const q = s => document.querySelector(s);
+            const n = store.activeData.tipsNotes[0];
+            n.owner = '甲';
+            n.body = '(2026/12/19 07:35)\n' + '長い点検記録と記号 & <img src=x>\n'.repeat(130) + '必ずＡＢ １２を確認　ｶﾞｽﾊﾞﾙﾌﾞ！\n' + '後続\n'.repeat(44);
+            const before = n.body;
+            q('#tips-search-input').value = '甲 連絡 帳 メンバー ab12 ガス';
+            app.renderTips();
+            const hits = selector => Array.from(document.querySelectorAll(selector + ' mark.tips-search-hit'), el => el.textContent);
+            const card = q('.tips-circle-node.note');
+            const onCard = [hits('.tips-circle-center'), hits('.tips-circle-node.branch'), hits('.tips-circle-owner'), hits('.tips-circle-node.note span')];
+            card.click();
+            const region = q('.tips-preview-scroll').scrollHeight > q('.tips-preview-scroll').clientHeight
+                ? q('.tips-preview-scroll') : q('.tips-note-preview-card');
+            const match = q('#tips-note-preview-body mark');
+            const box = region.getBoundingClientRect(), hit = match.getBoundingClientRect();
+            const preview = [hits('#tips-note-preview-body'), region.scrollTop > 0, hit.top >= box.top && hit.bottom <= box.bottom,
+                q('#tips-note-preview-body .tips-body-timestamp').textContent, !q('#tips-note-preview-body img'),
+                q('#tips-note-preview-body').textContent === before.replace(/\n/g, ''), n.body === before];
+            app.closeTipsNotePreview();
+            q('#tips-search-input').value = '';
+            app.renderTips();
+            return [onCard, preview, !q('.tips-circle-group mark')];
+        });
+        assert.deepEqual(result, [[['連絡','帳'], ['メンバー'], ['甲'], ['ＡＢ １２','ｶﾞｽ']], [['ＡＢ １２','ｶﾞｽ'], true,true,'(2026/12/19 07:35)',true,true,true], true]);
+    }
+});
+
+test('TIPS circle improvements: popup search finds late literal characters and file names, clearing removes old markup', async t => {
+    const { run } = await openTipsCircleFixture(t, [2]);
+    const result = await run(() => {
+        const q = s => document.querySelector(s);
+        const [one, two] = store.activeData.tipsNotes;
+        one.body = '点検'.repeat(90) + '<b>[a+b] 確認</b>';
+        two.attachments = [{ name:'作業手順Ａ６.txt', type:'text/plain', size:1, dataUrl:'data:text/plain;base64,QQ==' }];
+        app.renderTips();
+        q('.tips-circle-node.branch').click();
+        const search = q('.tips-map-node-search input');
+        const find = value => {
+            search.value = value;
+            search.oninput();
+            const el = q('.tips-map-node-note-item:not([hidden]) p');
+            return [el.querySelector('mark')?.textContent || '', !!el.querySelector('b'), el.textContent.startsWith('…')];
+        };
+        const body = find('[A+B]');
+        q('.tips-map-node-note-item:not([hidden]) .tips-map-node-note-open').click();
+        const preview = [q('#tips-note-preview-body mark')?.textContent, !q('#tips-note-preview-body b')];
+        app.closeTipsNotePreview();
+        const file = find('a6');
+        const reset = find('');
+        app.closeTipsMapNodeNotes();
+        q('#tips-search-input').value = 'a6';
+        app.renderTips();
+        q('.tips-circle-node.note').click();
+        return [body, preview, file, reset, q('.tips-circle-node.note mark')?.textContent, q('.tips-note-preview-files mark')?.textContent];
+    });
+    assert.deepEqual(result, [['[a+b]',false,true], ['[a+b]',true], ['Ａ６',false,false], ['',false,false], 'Ａ６', 'Ａ６']);
+});
+
+test('TIPS circle improvements: moving a note changes automatic rankings without modifying saved manual positions', async t => {
+    const { run } = await openTipsCircleFixture(t, [3]);
+    const result = await run(async () => {
+        const notes = store.activeData.tipsNotes;
+        notes.forEach((n,i) => { n.group = i === 2 ? 'B' : 'A'; });
+        app.renderTips();
+        app.moveTipsCircleGroup('b', -1);
+        app.sortTipsCircleGroups('count');
+        const order = () => Array.from(document.querySelectorAll('.tips-circle-center b'), el => el.textContent).join('');
+        const before = order();
+        window.confirm = () => true;
+        await app.moveTipsNoteToCircleGroup('c0-0', 'b');
+        await store.waitForSaveQueueIdle();
+        return [before, order(), app.getTipsCircleSortMode(), app.getTipsCircleGroupOrder(), notes[0].group];
+    });
+    assert.deepEqual(result, ['AB','BA','count',['b','a'],'B']);
 });

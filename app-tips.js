@@ -8,6 +8,7 @@
     // this version use these keys, so an older tab cannot reset the new view.
     const displayModeKey = 'tips_display_mode_v2';
     const mapLayoutKey = 'tips_map_layout_v2';
+    const circleCardLimit = 8;
     const displayMode = value => value === 'group' || value === 'time' ? value : 'map';
     const mapLayout = value => value === 'tree' ? 'tree' : 'circle';
 
@@ -41,9 +42,9 @@
         return this.escapeHtml(this.escapeJs(value));
     };
 
-    proto.getTipsOwnerBadge = function (note) {
+    proto.getTipsOwnerBadge = function (note, terms = []) {
         const name = tipOwner(note);
-        return `<span class="tips-owner-tag${name ? '' : ' shared'}"><i class="fa-solid fa-${name ? 'user' : 'users'}" aria-hidden="true"></i>${this.escapeHtml(name || '共通')}</span>`;
+        return `<span class="tips-owner-tag${name ? '' : ' shared'}"><i class="fa-solid fa-${name ? 'user' : 'users'}" aria-hidden="true"></i>${this.highlightTipsText(name || '共通', terms)}</span>`;
     };
 
     proto.renderTipsOwners = function (notes) {
@@ -322,6 +323,99 @@
                 this.formatTipsFileSize(Number(file.size) || this.estimateTipsDataUrlBytes(file.dataUrl || '')));
         }
         return fields.filter(Boolean).map(value => this.normalizeTipsLabel(value)).join(' ');
+    };
+
+    // Search ignores width, case and spaces. Locate matches on that same string, then
+    // map their offsets to the original text (including combined kana and surrogate pairs).
+    proto.getTipsMatchRanges = function (text, terms = [], firstOnly = false) {
+        if (!terms.length || !text) return [];
+        const folded = this.normalizeTipsLabel(text);
+        const hits = [];
+        for (const term of new Set(terms)) {
+            if (!term) continue;
+            for (let at = folded.indexOf(term); at >= 0; at = folded.indexOf(term, at + term.length)) {
+                hits.push({ start: at, end: at + term.length });
+                if (firstOnly) break;
+            }
+        }
+        if (!hits.length) return [];
+        hits.sort((a, b) => a.start - b.start);
+        if (firstOnly) hits.length = 1;
+        const ranges = [];
+        for (const hit of hits) {
+            const last = ranges.at(-1);
+            if (last && hit.start < last.end) last.end = Math.max(last.end, hit.end);
+            else ranges.push(hit);
+        }
+        if (folded === text) return ranges;
+
+        let offset = 0, current = 0;
+        const mapped = [];
+        for (const { 0: unit, index } of text.matchAll(/.[\p{M}\uFF9E\uFF9F]*/gsu)) {
+            const next = offset + unit.normalize('NFKC').replace(/\s+/g, '').toLowerCase().length;
+            while (current < ranges.length && ranges[current].start < next) {
+                const range = ranges[current];
+                if (range.start >= offset) {
+                    const last = mapped.at(-1);
+                    if (!last || last.end <= index) mapped.push({ start: index, end: index });
+                }
+                mapped.at(-1).end = index + unit.length;
+                if (range.end > next) break;
+                current++;
+            }
+            if (current === ranges.length) break;
+            offset = next;
+        }
+        return mapped;
+    };
+
+    // Consume plain text, never markup. The same writer also keeps matches across
+    // line breaks and timestamp spans when the preview is formatted in pieces.
+    proto.getTipsTextWriter = function (text, terms) {
+        const ranges = this.getTipsMatchRanges(text, terms);
+        if (!ranges.length) return part => this.escapeHtml(part);
+        let offset = 0, next = 0;
+        return part => {
+            const end = offset + part.length;
+            let result = '', cursor = offset;
+            while (next < ranges.length && ranges[next].start < end) {
+                const range = ranges[next];
+                const start = Math.max(offset, range.start);
+                result += this.escapeHtml(text.slice(cursor, start));
+                cursor = Math.min(end, range.end);
+                result += `<mark class="tips-search-hit">${this.escapeHtml(text.slice(start, cursor))}</mark>`;
+                if (range.end > end) break;
+                next++;
+            }
+            result += this.escapeHtml(text.slice(cursor, end));
+            offset = end;
+            return result;
+        };
+    };
+
+    proto.highlightTipsText = function (text, terms) {
+        return terms?.length ? this.getTipsTextWriter(text, terms)(text) : this.escapeHtml(text);
+    };
+
+    proto.getTipsMapExcerpt = function (note, terms, limit = 48) {
+        const body = String(note.body || '').trim();
+        let text = body || String(note.attachments?.[0]?.name || '本文なし');
+        let match = this.getTipsMatchRanges(text, terms, true)[0];
+        if (!match && terms.length) {
+            for (const [i, file] of (Array.isArray(note.attachments) ? note.attachments : []).entries()) {
+                const name = [this.getTipsAttachmentDisplayName(file, i), file.name, file.displayName]
+                    .find(value => value && terms.some(term => this.normalizeTipsLabel(value).includes(term)));
+                if (name) {
+                    text = String(name);
+                    match = this.getTipsMatchRanges(text, terms, true)[0];
+                    break;
+                }
+            }
+        }
+        const start = match ? Math.max(0, match.start - (limit > 48 ? 16 : 3)) : 0;
+        const prefix = start && /[\uDC00-\uDFFF]/.test(text[start]) ? start - 1 : start;
+        const excerpt = Array.from(text.slice(prefix, prefix + limit * 2)).slice(0, limit).join('');
+        return (prefix ? '…' : '') + excerpt + (prefix + excerpt.length < text.length ? '…' : '');
     };
 
     proto.resetTipsFilters = function (focus = true) {
@@ -1462,14 +1556,20 @@
     };
 
     proto.sortTipsMapGroupsBySavedOrder = function (groups = []) {
-        const order = this.getTipsCircleGroupOrder();
-        const rank = new Map(order.map((key, index) => [key, index]));
-        return [...groups].sort((a, b) => {
-            const left = rank.has(a.key) ? rank.get(a.key) : Number.MAX_SAFE_INTEGER;
-            const right = rank.has(b.key) ? rank.get(b.key) : Number.MAX_SAFE_INTEGER;
-            if (left !== right) return left - right;
-            return a.label.normalize('NFKC').localeCompare(b.label.normalize('NFKC'), 'ja');
-        });
+        // Recompute automatic rankings from the current result without writing over the manual order.
+        const mode = this.getTipsCircleSortMode();
+        const rank = new Map(this.getTipsCircleGroupOrder().map((key, i) => [key, i]));
+        const score = group => {
+            if (mode === 'name') return 0;
+            if (mode === 'count') return -group.notes.length;
+            if (mode === 'updated') return -group.notes.reduce((latest, note) =>
+                Math.max(latest, new Date(note.updatedAt || note.createdAt || 0).getTime() || 0), 0);
+            if (mode === 'color') return this.getTipsGroupColorSortValue(group);
+            return rank.get(group.key) ?? Number.MAX_SAFE_INTEGER;
+        };
+        const scores = new Map(groups.map(group => [group.key, score(group)]));
+        return [...groups].sort((a, b) => scores.get(a.key) - scores.get(b.key)
+            || a.label.normalize('NFKC').localeCompare(b.label.normalize('NFKC'), 'ja'));
     };
 
     proto.getTipsCircleSortMode = function () {
@@ -1484,17 +1584,26 @@
         store.save();
     };
 
-    proto.moveTipsCircleGroup = function (groupKey = '', direction = 0) {
+    // Only reorder visible slots. A filtered auto-sort can differ from the full board's order.
+    proto.reorderTipsCircleGroups = function (sourceKey, move) {
         const keys = this.collectTipsMapGroupsV4(this.getOwnerTips()).map(group => group.key);
-        // Move past the next visible group without changing the slots of hidden groups.
-        const shown = [...document.querySelectorAll('#tips-list .tips-circle-group')].map(el => el.dataset.tipsCircleGroupKey);
-        const visible = shown.includes(groupKey) ? shown : keys;
-        const from = keys.indexOf(groupKey);
-        const to = keys.indexOf(visible[visible.indexOf(groupKey) + (Number(direction) < 0 ? -1 : 1)]);
-        if (from < 0 || to < 0) return;
-        [keys[from], keys[to]] = [keys[to], keys[from]];
-        this.saveTipsCircleGroupOrder(keys, 'custom');
+        const shown = Array.from(document.querySelectorAll('#tips-list .tips-circle-group'), el => el.dataset.tipsCircleGroupKey);
+        const visible = shown.length ? shown : [...keys];
+        const from = visible.indexOf(sourceKey);
+        const slots = new Set(visible);
+        if (from < 0 || keys.filter(key => slots.has(key)).length !== visible.length || !move(visible, from)) return;
+        let index = 0;
+        this.saveTipsCircleGroupOrder(keys.map(key => slots.has(key) ? visible[index++] : key), 'custom');
         this.renderTips();
+    };
+
+    proto.moveTipsCircleGroup = function (groupKey = '', direction = 0) {
+        this.reorderTipsCircleGroups(groupKey, (keys, from) => {
+            const to = from + (Number(direction) < 0 ? -1 : 1);
+            if (to < 0 || to >= keys.length) return false;
+            [keys[from], keys[to]] = [keys[to], keys[from]];
+            return true;
+        });
     };
 
     proto.getTipsGroupColorSortValue = function (group = {}) {
@@ -1517,20 +1626,7 @@
 
     proto.sortTipsCircleGroups = function (mode = 'custom') {
         const safeMode = ['custom', 'name', 'count', 'updated', 'color'].includes(mode) ? mode : 'custom';
-        const groups = this.collectTipsMapGroupsV4(this.getOwnerTips());
-        if (safeMode !== 'custom') {
-            const labelCompare = (a, b) => a.label.normalize('NFKC').localeCompare(b.label.normalize('NFKC'), 'ja');
-            groups.sort((a, b) => {
-                if (safeMode === 'name') return labelCompare(a, b);
-                if (safeMode === 'count') return b.notes.length - a.notes.length || labelCompare(a, b);
-                if (safeMode === 'updated') {
-                    const latest = group => Math.max(0, ...group.notes.map(note => new Date(note.updatedAt || note.createdAt || 0).getTime() || 0));
-                    return latest(b) - latest(a) || labelCompare(a, b);
-                }
-                return this.getTipsGroupColorSortValue(a) - this.getTipsGroupColorSortValue(b) || labelCompare(a, b);
-            });
-        }
-        this.saveTipsCircleGroupOrder(groups.map(group => group.key), safeMode);
+        this.saveTipsCircleGroupOrder(this.getTipsCircleGroupOrder(), safeMode);
         this.renderTips();
         this.showToast(safeMode === 'custom' ? '手動の並び順に切り替えました' : 'サークルを自動整理しました', 'success');
     };
@@ -1578,14 +1674,14 @@
         if (this._tipsCircleNoteDragId) return this.moveTipsNoteToCircleGroup(this._tipsCircleNoteDragId, targetKey);
         const sourceKey = String(this._tipsCircleDragGroupKey || '');
         if (!sourceKey || !targetKey || sourceKey === targetKey) return this.endTipsCircleGroupDrag();
-        const allKeys = this.collectTipsMapGroupsV4(this.getOwnerTips()).map(group => group.key);
-        if (!allKeys.includes(sourceKey) || !allKeys.includes(targetKey)) return this.endTipsCircleGroupDrag();
-        const order = allKeys.filter(key => key !== sourceKey);
-        const targetIndex = order.indexOf(targetKey) + (this._tipsCircleDropBefore ? 0 : 1);
-        order.splice(targetIndex, 0, sourceKey);
-        this.saveTipsCircleGroupOrder(order, 'custom');
+        const before = this._tipsCircleDropBefore;
         this.endTipsCircleGroupDrag();
-        this.renderTips();
+        this.reorderTipsCircleGroups(sourceKey, (keys, from) => {
+            if (!keys.includes(targetKey)) return false;
+            keys.splice(from, 1);
+            keys.splice(keys.indexOf(targetKey) + (before ? 0 : 1), 0, sourceKey);
+            return true;
+        });
     };
 
     proto.endTipsCircleGroupDrag = function () {
@@ -1764,35 +1860,41 @@
         const label = group.label || '未分類';
         const key = this.escapeTipsAction(group.key);
         const name = this.escapeTipsAction(label);
+        const terms = this.getTipsSearchTerms(this.getTipsSearchQuery());
+        const showOwner = this._tipsOwnerScope == null;
         const pathKey = (...parts) => this.escapeHtml(JSON.stringify([group.key, ...parts]));
         const branchHtml = (branch, side) => {
-            const open = `app.openTipsMapNodeNotes('branch', '${this.escapeTipsAction(branch.key)}', '${this.escapeTipsAction(branch.label)}', '${key}')`;
-            const recent = [...branch.notes].sort((a, b) => this.compareTipsNotes(a, b, 'updatedDesc')).slice(0, 8);
-            const cards = recent.map(note => {
+            const open = remaining => `app.openTipsMapNodeNotes('branch', '${this.escapeTipsAction(branch.key)}', '${this.escapeTipsAction(branch.label)}', '${key}', ${remaining}, this)`;
+            const visible = branch.notes.slice(0, circleCardLimit);
+            const cards = visible.map(note => {
                 const body = String(note.body || '').trim();
-                const text = body || String(note.attachments?.[0]?.name || '本文なし');
-                const title = text.length > 96 ? Array.from(text.slice(0, 96)).slice(0, 48).join('') + '…' : text;
+                const title = this.getTipsMapExcerpt(note, terms);
+                const owner = tipOwner(note);
+                const caption = this.escapeHtml(showOwner ? `${owner || '共通'}　${title}` : title);
+                const badge = showOwner
+                    ? `<small class="tips-circle-owner${owner ? '' : ' shared'}"><i class="fa-solid fa-${owner ? 'user' : 'users'}" aria-hidden="true"></i>${this.highlightTipsText(owner || '共通', terms)}</small>`
+                    : '<i class="fa-regular fa-note-sticky" aria-hidden="true"></i>';
                 const id = this.escapeTipsAction(note.id);
                 const sound = body || this.getTipsPrimaryAudioIndex(note) >= 0 ? this.getTipsSoundButtonHtml(note, 'tips-circle-audio-btn') : '';
                 return `<div class="tips-circle-node-wrap note" data-circle-target="${pathKey(branch.key, note.id)}">
-                    <button type="button" class="tips-circle-node note" draggable="true"
+                    <button type="button" class="tips-circle-node note${showOwner ? ' with-owner' : ''}" draggable="true"
                         ondragstart="app.startTipsCircleNoteDrag(event, '${id}')" ondragend="app.endTipsCircleNoteDrag()"
-                        onclick="${body ? `app.openTipsBodyEditor('${id}', true)` : `app.editTipsNote('${id}')`}"
-                        title="${this.escapeHtml(title)}" aria-label="${this.escapeHtml(title)}を${body ? '拡大表示' : '編集'}">
-                        <i class="fa-regular fa-note-sticky" aria-hidden="true"></i><span>${this.escapeHtml(title)}</span>
+                        onclick="app.openTipsNotePreview('${id}', { trigger: this })"
+                        title="${caption}" aria-label="${caption}を読む">
+                        ${badge}<span>${this.highlightTipsText(title, terms)}</span>
                     </button>
                     ${sound}
                 </div>`;
             }).join('');
-            const remaining = branch.notes.length - recent.length;
+            const remaining = branch.notes.length - visible.length;
             return `<div class="tips-circle-arm ${side}">
                 <div class="tips-circle-node-wrap branch" data-circle-target="${pathKey(branch.key)}">
-                    <button type="button" class="tips-circle-node branch" onclick="${open}" title="${this.escapeHtml(branch.label)} のTIPSを表示">
-                        <i class="fa-solid fa-code-branch" aria-hidden="true"></i><span>${this.escapeHtml(branch.label)}</span><small>${branch.notes.length}</small>
+                    <button type="button" class="tips-circle-node branch" onclick="${open(false)}" title="${this.escapeHtml(branch.label)} のTIPSを表示">
+                        <i class="fa-solid fa-code-branch" aria-hidden="true"></i><span>${this.highlightTipsText(branch.label, terms)}</span><small>${branch.notes.length}</small>
                     </button>
                 </div>
                 <div class="tips-circle-leaves">${cards}
-                    ${remaining ? `<button type="button" class="tips-circle-more" onclick="${open}" data-circle-target="${pathKey(branch.key, null)}" title="この分岐の一覧を表示">ほか${remaining}件</button>` : ''}
+                    ${remaining ? `<button type="button" class="tips-circle-more" onclick="${open(true)}" data-circle-target="${pathKey(branch.key, null)}" title="${circleCardLimit + 1}件目から表示">ほか${remaining}件</button>` : ''}
                 </div>
             </div>`;
         };
@@ -1802,7 +1904,7 @@
             for (const branch of branches) {
                 const side = sizes[0] <= sizes[1] ? 0 : 1;
                 wings[side].push(branchHtml(branch, side ? 'east' : 'west'));
-                sizes[side] += Math.min(branch.notes.length, 9);
+                sizes[side] += Math.min(branch.notes.length, circleCardLimit + 1);
             }
             arms = wings.map((parts, i) => `<div class="tips-circle-wing ${i ? 'east' : 'west'}">${parts.join('')}</div>`).join('');
         } else {
@@ -1829,8 +1931,8 @@
             </div>
             <div class="tips-circle-ring">
                 <svg class="tips-circle-links" aria-hidden="true" preserveAspectRatio="none"></svg>
-                <button type="button" class="tips-circle-center" data-circle-target="${pathKey()}" onclick="app.openTipsMapNodeNotes('group', '${key}', '${name}')" title="${this.escapeHtml(label)} のTIPSを表示">
-                    <i class="fa-solid fa-layer-group" aria-hidden="true"></i><b>${this.escapeHtml(label)}</b><small>${group.notes.length}件</small>
+                <button type="button" class="tips-circle-center" data-circle-target="${pathKey()}" onclick="app.openTipsMapNodeNotes('group', '${key}', '${name}', '', false, this)" title="${this.escapeHtml(label)} のTIPSを表示">
+                    <i class="fa-solid fa-layer-group" aria-hidden="true"></i><b>${this.highlightTipsText(label, terms)}</b><small>${group.notes.length}件</small>
                 </button>
                 ${arms}
             </div>
@@ -1944,7 +2046,7 @@
         });
         grid.addEventListener('focusin', event => show(nodeAt(event.target) || selected));
         grid.addEventListener('focusout', event => show(nodeAt(event.relatedTarget) || selected));
-        // Capture the path before the editor re-renders, or the audio button stops propagation.
+        // Capture the path before opening the preview or playing audio.
         grid.addEventListener('click', event => {
             const target = nodeAt(event.target);
             if (target || event.target.closest('.tips-circle-ring')) select(target || null);
@@ -2157,49 +2259,74 @@
 
     proto.renameTipsMapLabelV2 = proto.renameTipsMapLabel;
 
-    proto.openTipsMapNodeNotes = function (key = 'branch', normalized = '', label = '', groupKey = '') {
+    proto.getTipsMapSearchTerms = function (local = document.querySelector('#tips-map-node-notes .tips-map-node-search input')?.value) {
+        return [...new Set([...this.getTipsSearchTerms(local), ...this.getTipsSearchTerms(this.getTipsSearchQuery())])];
+    };
+
+    proto.getTipsMapItemHeading = function (note, terms) {
+        const branch = note.branch ? ' / ' + this.highlightTipsText(note.branch, terms) : '';
+        return this.getTipsOwnerBadge(note, terms) + ' ' + this.highlightTipsText(tipGroup(note), terms) + branch;
+    };
+
+    proto.getTipsMapItemBody = function (note, terms) {
+        if (!String(note.body || '').trim() && !note.attachments?.length) return '本文なし';
+        if (terms.length || String(note.body || '').trim()) return this.highlightTipsText(this.getTipsMapExcerpt(note, terms, 90), terms);
+        return '<i class="fa-solid fa-paperclip"></i> 添付のみ';
+    };
+
+    proto.getTipsVisibleMapNotes = function () {
+        // renderTips inserts IDs in the selected sort order, including ties.
+        const byId = new Map(this.getOwnerTips().map(note => [note.id, note]));
+        const notes = Array.from(this._tipsVisibleIds, id => byId.get(id)).filter(Boolean);
+        return this.getTipsMapLayout() === 'circle' ? notes : notes.sort((a, b) => this.compareTipsNotes(a, b, 'updatedDesc'));
+    };
+
+    proto.openTipsMapNodeNotes = function (key = 'branch', normalized = '', label = '', groupKey = '', remainingOnly = false, trigger = null) {
         if (key !== 'group' && key !== 'branch') return;
-        const notes = this.getOwnerTips()
-            .filter(note => {
-                if (!this._tipsVisibleIds.has(note.id)) return false;
-                const group = this.normalizeTipsLabel(tipGroup(note));
-                if (groupKey && group !== groupKey) return false;
-                return (key === 'group' ? group : this.normalizeTipsLabel(tipBranch(note))) === normalized;
-            })
-            .sort((a, b) => this.compareTipsNotes(a, b, 'updatedDesc'));
+        const notes = this.getTipsVisibleMapNotes().filter(note => {
+            const group = this.normalizeTipsLabel(tipGroup(note));
+            if (groupKey && group !== groupKey) return false;
+            return (key === 'group' ? group : this.normalizeTipsLabel(tipBranch(note))) === normalized;
+        });
         const modalStyle = this.getTipsHierarchyStyle(key, label || normalized, notes[0] || {});
+        const terms = this.getTipsSearchTerms(this.getTipsSearchQuery());
+        const tail = remainingOnly && notes.length > circleCardLimit;
+        const first = circleCardLimit + 1;
+        const range = first === notes.length ? first : `${first}〜${notes.length}`;
+        const count = tail ? `${range}件目 / 全${notes.length}件` : `${notes.length}件のTIPS`;
         document.getElementById('tips-map-node-notes')?.remove();
         document.body.insertAdjacentHTML('beforeend', `
-            <div id="tips-map-node-notes" class="tips-map-node-notes" onclick="app.closeTipsMapNodeNotes(event)">
+            <div id="tips-map-node-notes" class="tips-map-node-notes" role="dialog" aria-label="${this.escapeHtml(label || 'TIPS一覧')}" onclick="app.closeTipsMapNodeNotes(event)">
                 <div class="tips-map-node-notes-card" style="${modalStyle}" onclick="event.stopPropagation()">
                     <header>
                         <div>
                             <b><i class="fa-solid fa-list"></i>${this.escapeHtml(label || 'TIPS一覧')}</b>
-                            <span id="tips-node-count" role="status">${notes.length}件のTIPS</span>
+                            <span id="tips-node-count" role="status">${count}</span>
                         </div>
-                        <button type="button" onclick="app.closeTipsMapNodeNotes()" title="閉じる"><i class="fa-solid fa-xmark"></i></button>
+                        <button type="button" onclick="app.closeTipsMapNodeNotes()" title="閉じる" aria-label="閉じる"><i class="fa-solid fa-xmark"></i></button>
                     </header>
                     <label class="tips-map-node-search">
                         <i class="fa-solid fa-magnifying-glass"></i>
                         <input type="search" aria-label="この一覧を検索（空白で複数語を指定）" placeholder="この一覧を検索" oninput="app.filterTipsMapNodeNotes(this.value)">
                     </label>
                     <div class="tips-map-node-filter" role="group" aria-label="本文・添付で絞り込み">
-                        <button type="button" class="active" data-tips-node-filter="all" onclick="app.setTipsMapNodeFilter('all')"><i class="fa-solid fa-border-all"></i> 全て</button>
+                        ${tail ? `<button type="button" class="active" data-tips-node-filter="remaining" onclick="app.setTipsMapNodeFilter('remaining')">${first === notes.length ? `${first}件目` : `${first}件目以降`}</button>` : ''}
+                        <button type="button" class="${tail ? '' : 'active'}" data-tips-node-filter="all" onclick="app.setTipsMapNodeFilter('all')"><i class="fa-solid fa-border-all"></i> ${tail ? `全${notes.length}件を表示` : '全て'}</button>
                         <button type="button" data-tips-node-filter="body" onclick="app.setTipsMapNodeFilter('body')"><i class="fa-regular fa-note-sticky"></i> 本文あり</button>
                         <button type="button" data-tips-node-filter="attachment" onclick="app.setTipsMapNodeFilter('attachment')"><i class="fa-solid fa-paperclip"></i> 添付あり</button>
                     </div>
                     <div class="tips-map-node-note-list">
-                        ${notes.length ? notes.map(note => `
-                            <div class="tips-map-node-note-item" style="${this.getTipsNoteHierarchyStyle(note)}"
+                        ${notes.length ? notes.map((note, index) => `
+                            <div class="tips-map-node-note-item" ${tail && index < circleCardLimit ? 'hidden' : ''} style="${this.getTipsNoteHierarchyStyle(note)}"
                                 data-tips-node-id="${this.escapeHtml(String(note.id))}"
                                 data-tips-node-note-kind="${String(note.body || '').trim() ? (note.attachments?.length ? 'both' : 'body') : (note.attachments?.length ? 'attachment' : 'empty')}"
                                 data-tips-node-note-search="${this.escapeHtml(this.getTipsSearchText(note))}">
-                                <button type="button" class="tips-map-node-note-open" onclick="app.openTipsNotePreview('${this.escapeTipsAction(note.id)}')">
+                                <button type="button" class="tips-map-node-note-open" onclick="app.openTipsNotePreview('${this.escapeTipsAction(note.id)}', { trigger: this })">
                                     <span>
-                                        <b>${this.getTipsOwnerBadge(note)} ${this.escapeHtml(note.group || '未分類')}${note.branch ? ` / ${this.escapeHtml(note.branch)}` : ''}</b>
+                                        <b>${this.getTipsMapItemHeading(note, terms)}</b>
                                         <small>${Array.isArray(note.attachments) && note.attachments.length ? `<i class="fa-solid fa-paperclip"></i> ${note.attachments.length} ` : ''}${this.escapeHtml(this.formatTipsDateTime(note.updatedAt || note.createdAt))}</small>
                                     </span>
-                                    <p class="${String(note.body || '').trim() ? '' : 'tips-map-node-note-empty-body'}">${String(note.body || '').trim() ? this.escapeHtml(String(note.body || '').slice(0, 90)) : (Array.isArray(note.attachments) && note.attachments.length ? '<i class="fa-solid fa-paperclip"></i> 添付のみ' : '本文なし')}</p>
+                                    <p class="${String(note.body || '').trim() ? '' : 'tips-map-node-note-empty-body'}">${this.getTipsMapItemBody(note, terms)}</p>
                                 </button>
                                 <div class="tips-map-note-tools">
                                     ${this.getTipsOwnerMoveButton(note)}
@@ -2211,6 +2338,20 @@
                 </div>
             </div>
         `);
+        const modal = document.getElementById('tips-map-node-notes');
+        modal.querySelectorAll('[data-tips-node-filter]').forEach(button => {
+            button.setAttribute('aria-pressed', String(button.classList.contains('active')));
+        });
+        if (trigger) {
+            modal.addEventListener('keydown', event => {
+                if (event.key !== 'Escape' || event.isComposing || (event.target.type === 'search' && event.target.value)) return;
+                event.preventDefault();
+                event.stopPropagation();
+                this.closeTipsMapNodeNotes();
+            });
+            this._tipsMapListTrigger = trigger;
+            modal.querySelector('.tips-map-node-note-item:not([hidden]) .tips-map-node-note-open')?.focus({ preventScroll: true });
+        }
     };
 
     proto.filterTipsMapNodeNotes = function (value = '') {
@@ -2219,16 +2360,25 @@
         if (!list) return;
         const activeFilter = document.querySelector('#tips-map-node-notes .tips-map-node-filter button.active')?.dataset?.tipsNodeFilter || 'all';
         const items = list.querySelectorAll('[data-tips-node-id]');
+        const highlight = this.getTipsMapSearchTerms(value);
+        const notes = new Map(this.getOwnerTips().map(note => [String(note.id), note]));
         let visible = 0;
-        items.forEach(button => {
+        items.forEach((button, index) => {
             const haystack = button.getAttribute('data-tips-node-note-search') || '';
             const kind = button.getAttribute('data-tips-node-note-kind') || 'empty';
             const matchesText = terms.every(term => haystack.includes(term));
             const matchesFilter = activeFilter === 'all'
+                || (activeFilter === 'remaining' && index >= circleCardLimit)
                 || (activeFilter === 'body' && (kind === 'body' || kind === 'both'))
                 || (activeFilter === 'attachment' && (kind === 'attachment' || kind === 'both'));
             button.hidden = !(matchesText && matchesFilter);
-            if (!button.hidden) visible++;
+            if (button.hidden) return;
+            visible++;
+            const note = notes.get(button.dataset.tipsNodeId);
+            if (note) {
+                button.querySelector('.tips-map-node-note-open b').innerHTML = this.getTipsMapItemHeading(note, highlight);
+                button.querySelector('.tips-map-node-note-open p').innerHTML = this.getTipsMapItemBody(note, highlight);
+            }
         });
         list.classList.toggle('is-empty-filtered', !!items.length && !visible);
         document.getElementById('tips-node-count').textContent = terms.length || activeFilter !== 'all'
@@ -2237,9 +2387,10 @@
     };
 
     proto.setTipsMapNodeFilter = function (filter = 'all') {
-        const safe = ['all', 'body', 'attachment'].includes(filter) ? filter : 'all';
+        const safe = ['all', 'body', 'attachment', 'remaining'].includes(filter) ? filter : 'all';
         document.querySelectorAll('#tips-map-node-notes .tips-map-node-filter button').forEach(button => {
             button.classList.toggle('active', button.dataset.tipsNodeFilter === safe);
+            button.setAttribute('aria-pressed', String(button.dataset.tipsNodeFilter === safe));
         });
         this.filterTipsMapNodeNotes(document.querySelector('#tips-map-node-notes .tips-map-node-search input')?.value || '');
     };
@@ -2257,7 +2408,9 @@
         const prevId = currentIndex > 0 ? contextIds[currentIndex - 1] : '';
         const nextId = currentIndex >= 0 && currentIndex < contextIds.length - 1 ? contextIds[currentIndex + 1] : '';
         const longBody = String(note.body || '').length > 180 || String(note.body || '').split(/\r?\n/).length > 5;
-        const expandBody = options.expandBody ?? (longBody && !!this._tipsPreviewTrigger?.matches('.tips-read-btn'));
+        const terms = this.getTipsMapSearchTerms();
+        const expandBody = options.expandBody ?? (longBody && (terms.length > 0
+            || !!this._tipsPreviewTrigger?.matches('.tips-read-btn, .tips-circle-node.note')));
         const fontSize = this.getTipsPreviewFontSize();
         previous?.remove();
         document.body.insertAdjacentHTML('beforeend', `
@@ -2265,8 +2418,8 @@
                 <div class="tips-note-preview-card tips-preview-font-${this.escapeHtml(fontSize)}${expandBody ? ' tips-note-preview-card-expanded' : ''}" style="${this.getTipsNoteHierarchyStyle(note)}" onclick="event.stopPropagation()">
                     <header>
                         <div>
-                            <b>${this.getTipsOwnerBadge(note)} ${this.escapeHtml(note.group || 'TIPS')}</b>
-                            <span>${this.escapeHtml(note.branch || '分類なし')} / ${this.escapeHtml(this.formatTipsDateTime(note.updatedAt || note.createdAt))}</span>
+                            <b>${this.getTipsOwnerBadge(note, terms)} ${this.highlightTipsText(note.group || 'TIPS', terms)}</b>
+                            <span>${this.highlightTipsText(note.branch || '分類なし', terms)} / ${this.escapeHtml(this.formatTipsDateTime(note.updatedAt || note.createdAt))}</span>
                         </div>
                         <button type="button" onclick="app.closeTipsNotePreview()" title="閉じる（Esc）" aria-label="閉じる"><i class="fa-solid fa-xmark"></i></button>
                     </header>
@@ -2281,7 +2434,7 @@
                         <button type="button" ${nextId ? '' : 'disabled'} title="次へ（→）" onclick="app.openTipsNotePreview('${this.escapeTipsAction(nextId)}', { direction: 'last' })">次へ <i class="fa-solid fa-chevron-right"></i></button>
                     </div>
                     <div class="tips-preview-scroll" tabindex="0" role="region" aria-label="本文と添付">
-                    <div class="tips-note-preview-body ${longBody && !expandBody ? 'collapsed' : ''}" id="tips-note-preview-body">${this.renderTipsBodyHtml(note.body || '本文なし')}</div>
+                    <div class="tips-note-preview-body ${longBody && !expandBody ? 'collapsed' : ''}" id="tips-note-preview-body">${this.renderTipsBodyHtml(note.body || '本文なし', terms)}</div>
                     ${longBody ? `<button type="button" class="tips-note-preview-expand" onclick="app.toggleTipsNotePreviewFull()"><i class="fa-solid ${expandBody ? 'fa-down-left-and-up-right-to-center' : 'fa-up-right-and-down-left-from-center'}"></i> ${expandBody ? '折りたたむ' : '全文表示'}</button>` : ''}
                     ${attachments.length ? `
                         ${attachments.some(hasImagePreview) ? `
@@ -2294,7 +2447,7 @@
                                     ${attachments.map((file, index) => hasImagePreview(file) ? `
                                         <button type="button" onclick="app.openTipsAttachment('${this.escapeTipsAction(note.id)}', ${index})" title="${this.escapeHtml(this.getTipsAttachmentDisplayName(file, index))}">
                                             <img src="${this.escapeHtml(file.dataUrl)}" alt="${this.escapeHtml(this.getTipsAttachmentDisplayName(file, index))}">
-                                            <span>${this.escapeHtml(this.getTipsAttachmentDisplayName(file, index))}</span>
+                                            <span>${this.highlightTipsText(this.getTipsAttachmentDisplayName(file, index), terms)}</span>
                                         </button>
                                     ` : '').join('')}
                                 </div>
@@ -2304,7 +2457,7 @@
                             ${attachments.map((file, index) => hasImagePreview(file) ? '' : `
                                 <button type="button" onclick="app.openTipsAttachment('${this.escapeTipsAction(note.id)}', ${index})" title="${this.escapeHtml(this.getTipsAttachmentDisplayName(file, index))}">
                                     <i class="fa-solid ${this.getTipsAttachmentIconClass(file)}"></i>
-                                    <span>${this.escapeHtml(this.getTipsAttachmentDisplayName(file, index))}</span>
+                                    <span>${this.highlightTipsText(this.getTipsAttachmentDisplayName(file, index), terms)}</span>
                                 </button>
                             `).join('')}
                         </div>
@@ -2341,6 +2494,15 @@
         };
         const target = options.direction && overlay.querySelector('.tips-note-preview-nav > button:' + options.direction + '-child:enabled');
         (target || overlay).focus({ preventScroll: true });
+        const content = overlay.querySelector('.tips-preview-scroll');
+        const match = content.querySelector('.tips-search-hit');
+        if (match) {
+            // Small screens scroll the whole dialog under a sticky header.
+            const viewport = content.scrollHeight > content.clientHeight ? content : content.closest('.tips-note-preview-card');
+            const header = viewport === content ? 0 : viewport.querySelector('header').offsetHeight;
+            const top = match.getBoundingClientRect().top - viewport.getBoundingClientRect().top;
+            if (top > viewport.clientHeight * .75) viewport.scrollTop = top - header - (viewport.clientHeight - header) * .3;
+        }
     };
 
     proto.getTipsPreviewContextIds = function (note = {}) {
@@ -2350,7 +2512,7 @@
             const ids = Array.from(document.querySelectorAll('#tips-list [data-tips-id]'), el => el.dataset.tipsId);
             return ids.includes(note.id) ? ids : [note.id];
         }
-        const notes = this.getOwnerTips().filter(item => this._tipsVisibleIds.has(item.id));
+        const notes = this.getTipsVisibleMapNotes();
         const list = document.querySelector('#tips-map-node-notes .tips-map-node-note-list');
         if (list) {
             const ids = new Map(notes.map(item => [String(item.id), item.id]));
@@ -2361,7 +2523,6 @@
         const group = this.normalizeTipsLabel(tipGroup(note)), branch = this.normalizeTipsLabel(tipBranch(note));
         const sameScope = notes
             .filter(item => this.normalizeTipsLabel(tipGroup(item)) === group && this.normalizeTipsLabel(tipBranch(item)) === branch)
-            .sort((a, b) => this.compareTipsNotes(a, b, 'updatedDesc'))
             .map(item => item.id);
         return sameScope.length ? sameScope : [note.id];
     };
@@ -2450,6 +2611,8 @@
     proto.closeTipsMapNodeNotes = function (event) {
         if (event && event.target?.id !== 'tips-map-node-notes') return;
         document.getElementById('tips-map-node-notes')?.remove();
+        if (this._tipsMapListTrigger?.isConnected) this._tipsMapListTrigger.focus({ preventScroll: true });
+        this._tipsMapListTrigger = null;
     };
 
     proto.closeTipsFloatingViews = function () {
@@ -2460,9 +2623,12 @@
     };
 
     proto.editTipsNoteFromPreview = function (noteId = '') {
-        if (!this.editTipsNote(noteId, true)) return;
+        const direct = this._tipsPreviewTrigger?.matches('.tips-circle-node.note')
+            && !!String(this.getTipsActionNote(noteId)?.body || '').trim();
+        if (!this.editTipsNote(noteId, !direct, !!direct)) return;
         this._tipsPreviewTrigger = null;
         this.closeTipsFloatingViews();
+        if (direct) this.openTipsBodyEditor(noteId, true);
     };
 
     proto.renderTipsSelectedFiles = function () {
@@ -3546,12 +3712,15 @@
         return /(\(\d{4}\/\d{1,2}\/\d{1,2}(?: \d{1,2}:\d{2})?\)|\(\d{1,2}\/\d{1,2} \d{1,2}:\d{2}\)|\(\d{1,2}:\d{2}\))/g;
     };
 
-    proto.renderTipsBodyHtml = function (body = '') {
-        const safeLines = this.escapeHtml(body).split(/\n/);
-        return safeLines.map(line => {
-            const hasTimestamp = this.getTipsTimestampPattern().test(line);
-            const highlighted = line.replace(this.getTipsTimestampPattern(), '<span class="tips-body-timestamp">$1</span>');
-            return hasTimestamp ? `<span class="tips-body-timestamp-line">${highlighted}</span>` : highlighted;
+    proto.renderTipsBodyHtml = function (body = '', terms = []) {
+        const text = String(body);
+        const render = this.getTipsTextWriter(text, terms);
+        return text.split('\n').map((line, i) => {
+            if (i) render('\n');
+            const parts = line.split(this.getTipsTimestampPattern());
+            const html = parts.map((part, j) => j % 2
+                ? `<span class="tips-body-timestamp">${render(part)}</span>` : render(part)).join('');
+            return parts.length > 1 ? `<span class="tips-body-timestamp-line">${html}</span>` : html;
         }).join('<br>');
     };
 
