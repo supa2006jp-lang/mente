@@ -3,7 +3,7 @@
 <head>
     <meta name="referrer" content="strict-origin-when-cross-origin">
     <meta charset="UTF-8">
-    <meta name="maintenance-build" content="20261219-maintenance152">
+    <meta name="maintenance-build" content="20261219-maintenance153">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
     <meta http-equiv="Pragma" content="no-cache">
@@ -14,7 +14,7 @@
     <link rel="stylesheet" href="assets/vendor/fontsource/noto-sans-jp/5.2.6/index.css">
     <!-- FontAwesome -->
     <link rel="stylesheet" href="all.min.css?v=6.5.1-embedded3">
-    <link rel="stylesheet" href="style.css?v=20261219-maintenance152">
+    <link rel="stylesheet" href="style.css?v=20261219-maintenance153">
     <link rel="stylesheet" href="workspace-improvements.css?v=20261217-maintenance147">
     <link rel="stylesheet" href="part-orders.css?v=20261217-maintenance140">
     <link rel="stylesheet" href="part-inventory.css?v=20261217-maintenance142">
@@ -655,6 +655,11 @@
                                     <span>グループ内分岐（任意）</span>
                                     <input type="text" id="tips-branch-input" list="tips-branch-list" placeholder="例: 電気 / 機械 / Aライン">
                                 </label>
+                                <div id="tips-draft-child" hidden>
+                                    <i class="fa-solid fa-folder-open" aria-hidden="true"></i>
+                                    <span>分岐先　<b></b></span>
+                                    <button type="button" onclick="app.detachTipsDraftChild()" title="親の分岐に戻す">分岐から外す</button>
+                                </div>
                                 <label class="tips-body-field">
                                     <div class="tips-body-label-row">
                                         <span>本文</span>
@@ -1230,7 +1235,7 @@
     <script src="app-history.js?v=20261216-maintenance126"></script>
     <script src="app-analysis-dashboard.js?v=20261217-maintenance140"></script>
     <script src="app-ranking-guides.js?v=20261206-maintenance67"></script>
-    <script src="app-tips.js?v=20261219-maintenance152"></script>
+    <script src="app-tips.js?v=20261219-maintenance153"></script>
     <script src="app-skills.js?v=20261211-maintenance72"></script>
     <script src="app-outlook-assist.js?v=20261114-fix123"></script>
     <script src="app-worktime.js?v=20261206-maintenance66"></script>

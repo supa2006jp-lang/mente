@@ -32738,3 +32738,354 @@ test('TIPS circle improvements: moving a note changes automatic rankings without
     });
     assert.deepEqual(result, ['AB','BA','count',['b','a'],'B']);
 });
+
+async function openTipsChildFixture(t, count = 2) {
+    const fixture = await openTipsCircleFixture(t, [count]);
+    await fixture.run(() => {
+        const q = selector => document.querySelector(selector);
+        const all = selector => [...document.querySelectorAll(selector)];
+        const action = name => q('[data-child-action="' + name + '"]').click();
+        const parent = () => q('.tips-circle-node.branch').click();
+        const child = name => all('.tips-circle-node.child').find(el => el.dataset.tipsChild === app.normalizeTipsLabel(name)).click();
+        const names = () => all('.tips-circle-node.child span').map(el => el.textContent);
+        const send = async (name, toggle = []) => {
+            const input = q('#tips-child-name');
+            input.value = name;
+            for (const index of toggle) all('.tips-child-choices input')[index].click();
+            await input.form.onsubmit(new Event('submit'));
+        };
+        const create = async (name, toggle) => { parent(); action('add'); await send(name, toggle); };
+        window.branchTest = { q, all, parent, child, names, action, send, create };
+    });
+    return fixture;
+}
+
+test('TIPS child branch: a name alone creates a clickable branch without phantom notes and survives a reload', async t => {
+    const fixture = await openTipsChildFixture(t);
+    const result = await fixture.run(async () => {
+        const { q, create, names, child } = branchTest;
+        const before = JSON.stringify(store.activeData.tipsNotes);
+        await create('  班長  ', []);
+        const count = q('.tips-circle-node.child small').textContent;
+        child('班長');
+        await store.waitForSaveQueueIdle();
+        return [names(), count, q('#tips-node-count').textContent, q('#tips-count-pill').textContent,
+            !!q('[data-child-action=compose]'), !q('[data-child-action=add]'), before === JSON.stringify(store.activeData.tipsNotes)];
+    });
+    assert.deepEqual(result, [['班長'],'0','0件のTIPS','2件',true,true,true]);
+    await tipsViewAfterReload(fixture);
+    assert.deepEqual(await fixture.run(() => [document.querySelector('.tips-circle-node.child span')?.textContent,
+        store.activeData.tipsNotes.length, document.querySelectorAll('.tips-circle-node.note').length]), ['班長',2,2]);
+});
+
+test('TIPS child branch: make two children from the parent, then move between the parent and child lists', async t => {
+    const { run } = await openTipsChildFixture(t);
+    const result = await run(async () => {
+        const { q, all, create, names, child, action } = branchTest;
+        await create('班長', [0]);
+        await create('担当者', [1]);
+        const ids = () => all('.tips-map-node-note-item').map(el => el.dataset.tipsNodeId);
+        const cards = all('.tips-circle-child').map(el => el.querySelector('.tips-circle-node.note span')?.textContent);
+        child('班長');
+        const direct = ids();
+        action('parent');
+        const full = ids();
+        all('[data-child-action=open]').find(b => b.textContent.includes('担当者')).click();
+        const branch = ids();
+        q('.tips-map-node-note-open').click();
+        return [names(), cards, direct, full, branch, q('#tips-note-preview-body').textContent,
+            app.getTipsCopyText(store.activeData.tipsNotes[1], 'full'), !!q('[data-child-action=add]')];
+    });
+    assert.deepEqual(result, [['班長','担当者'],['ABCDE','連絡先 01'],['c0-0'],['c0-0','c0-1'],['c0-1'],'連絡先 01',
+        '連絡帳 / メンバー / 担当者\n連絡先 01',false]);
+});
+
+test('TIPS child branch: adding a card respects an unsaved draft and fills the parent, child and correct employee', async t => {
+    const { run } = await openTipsChildFixture(t);
+    const result = await run(async () => {
+        const { q, create, child, action } = branchTest;
+        store.activeData.tipsNotes.forEach(n => { n.owner = '甲'; });
+        app.renderTips();
+        const body = q('#tips-body-input');
+        body.value = '下書き';
+        await create('担当者', []);
+        window.confirm = () => false;
+        child('担当者'); action('compose');
+        const kept = [!!q('#tips-map-node-notes'), body.value, app.hasUnsavedTipsDraft()];
+        window.confirm = () => true;
+        action('compose');
+        const destination = [q('#tips-owner').value,q('#tips-group-input').value,q('#tips-branch-input').value,q('#tips-draft-child b').textContent];
+        body.value = '新しいメモ';
+        await app.saveTipsNote();
+        const added = store.activeData.tipsNotes[0];
+        return [kept,destination,added.owner,added.circleChild,added.body,store.activeData.tipsEmptyBranches.length,
+            q('#tips-draft-child').hidden, q('.tips-circle-node.child small').textContent, app.hasUnsavedTipsDraft()];
+    });
+    assert.deepEqual(result, [[true,'下書き',true], ['甲','連絡帳','メンバー','担当者'],'甲','担当者','新しいメモ',0,true,'1',false]);
+});
+
+test('TIPS child branch: rename, reassign and dissolve leave note IDs, attachments, old labels and contents intact', async t => {
+    const { run } = await openTipsChildFixture(t);
+    const result = await run(async () => {
+        const { q, names, create, child, action, send } = branchTest;
+        const notes = store.activeData.tipsNotes;
+        notes[0].subBranch = '旧分類名';
+        notes[1].attachments = [{ name:'連絡.txt', type:'text/plain', size:1, dataUrl:'data:text/plain;base64,QQ==' }];
+        const source = () => notes.map(({ updatedAt, circleChild, ...other }) => other);
+        const before = JSON.stringify(source());
+        await create('班長',[0]);
+        child('班長'); action('edit');
+        await send('連絡係', [0,1]);
+        const after = [names(), notes.map(n=>n.circleChild || '')];
+        child('連絡係'); action('edit');
+        window.confirm = () => false;
+        await q('[data-child-remove]').onclick();
+        const cancelled = [!!q('#tips-child-dialog[open]'), names()];
+        window.confirm = () => true;
+        await q('[data-child-remove]').onclick();
+        return [after,cancelled,names(),notes.every(n=>!n.circleChild),before===JSON.stringify(source()),!document.body.innerText.includes('旧分類名')];
+    });
+    assert.deepEqual(result, [[['連絡係'],['','連絡係']],[true,['連絡係']],[],true,true,true]);
+});
+
+test('TIPS child branch: employee and parent scoping also apply to a same-named branch in another group', async t => {
+    const { run } = await openTipsChildFixture(t, 3);
+    const result = await run(async () => {
+        const { q, names, create, child, action, send, all } = branchTest;
+        const notes = store.activeData.tipsNotes;
+        notes[0].owner = '甲'; notes[1].owner = '乙'; notes[2].owner = '甲'; notes[2].group = '補足';
+        const view = owner => app.switchTipsOwner({value:owner ? 'owner:'+owner : ''});
+        view('甲');
+        const original = all('.tips-circle-group').find(el=>el.getAttribute('aria-label')==='連絡帳');
+        original.querySelector('.tips-circle-node.branch').click();
+        action('add');
+        const choices = all('.tips-child-choices input').length;
+        await send('担当者',[0]);
+        view('乙');
+        const other = names();
+        await create('担当者',[0]);
+        child('担当者'); action('edit'); await send('代理');
+        view('');
+        const combined = names().sort();
+        view('甲');
+        return [choices,other,combined,names(),notes.map(n=>[n.owner,n.circleChild || '']), !q('#tips-child-dialog[open]')];
+    });
+    assert.deepEqual(result, [1,[],['代理','担当者'],['担当者'],[['甲','担当者'],['乙','代理'],['甲','']],true]);
+});
+
+test('TIPS child branch: reject blank and normalized duplicate names and handle HTML, quotes and cancel safely', async t => {
+    const { run } = await openTipsChildFixture(t);
+    const result = await run(async () => {
+        const { q, child, parent, create, send, action, names } = branchTest;
+        await create('Ａ 班',[0]);
+        parent(); action('add');
+        await send('　 ');
+        const blank = q('.tips-child-error').textContent;
+        await send('a班',[1]);
+        const duplicate = q('.tips-child-error').textContent;
+        q('[data-child-cancel]').click();
+        const before = names();
+        const name = "担当's <b>連絡</b> & \"A\"";
+        await create(name,[1]);
+        child(name);
+        return [blank.includes('入力'),duplicate.includes('同じ'),before,names(),!q('.tips-circle-node.child b'),
+            q('#tips-map-node-notes header b').textContent.includes(name),!q('#tips-map-node-notes header b b')];
+    });
+    assert.deepEqual(result, [true,true,['Ａ 班'],['Ａ 班',"担当's <b>連絡</b> & \"A\""],true,true,true]);
+});
+
+test('TIPS child branch: a stale card in the save queue and a failed write both abort atomically and allow retry', async t => {
+    const { run } = await openTipsChildFixture(t);
+    const result = await run(async () => {
+        const { q, create, names } = branchTest;
+        const source = store.runAtomicSaveBatch;
+        const contents = () => store.activeData.tipsNotes.map(n => [n.body,n.circleChild || '']);
+        try {
+            store.runAtomicSaveBatch = function (fn) {
+                this.activeData.tipsNotes[0].body = '変更後';
+                return source.call(this, fn);
+            };
+            await create('班長', [0,1]);
+        } finally { store.runAtomicSaveBatch = source; }
+        const stale = [names(),contents(),app._tipsSaveInProgress];
+        const save = store.save;
+        try {
+            store.save = async () => { throw new Error('write failure'); };
+            await create('担当者', [0,1]);
+        } finally { store.save = save; }
+        const failed = [names(),contents(),app._tipsSaveInProgress];
+        await create('班長', [0,1]);
+        return [stale,failed,names(),q('.tips-circle-node.child small').textContent,contents()];
+    });
+    const unchanged = [[],[['変更後',''],['連絡先 01','']],false];
+    assert.deepEqual(result, [unchanged,unchanged,['班長'],'2',[['変更後','班長'],['連絡先 01','班長']]]);
+});
+
+test('TIPS child branch: department backup restores both populated and named empty branches without changing card counts', async t => {
+    const { run } = await openTipsChildFixture(t);
+    const result = await run(async () => {
+        const { create, names, all } = branchTest;
+        await create('班長',[0]);
+        await create('担当者',[]);
+        const json = store.exportCurrentDeptAsJSON();
+        await store.runAtomicSaveBatch(() => {
+            store.activeData.tipsNotes = [];
+            store.activeData.tipsEmptyBranches = [];
+        });
+        const restored = await store.importToCurrentDeptFromJSON(json);
+        app.renderTips();
+        return [restored.success, names(), all('.tips-circle-node.child small').map(el => el.textContent),
+            store.activeData.tipsNotes.map(n => n.circleChild || ''), store.activeData.tipsEmptyBranches.map(n => n.circleChild)];
+    });
+    assert.deepEqual(result, [true,['班長','担当者'],['1','0'],['班長',''],['担当者']]);
+});
+
+test('TIPS child branch: card edits and copies preserve the chosen branch and allow deliberate removal', async t => {
+    const { run } = await openTipsChildFixture(t);
+    const result = await run(async () => {
+        const { q, create } = branchTest;
+        await create('班長',[0]);
+        const body = q('#tips-body-input');
+        app.editTipsNote('c0-0');
+        const edited = [q('#tips-draft-child b').textContent, app.hasUnsavedTipsDraft()];
+        body.value = '変更後';
+        await app.saveTipsNote();
+        window.confirm = () => true;
+        app.duplicateTipsNoteForEdit('c0-0');
+        const cloned = q('#tips-draft-child b').textContent;
+        body.value = '複製';
+        await app.saveTipsNote();
+        const count = q('.tips-circle-node.child small').textContent;
+        app.editTipsNote('c0-0');
+        q('#tips-draft-child button').click();
+        const detached = [q('#tips-draft-child').hidden, app.hasUnsavedTipsDraft()];
+        await app.saveTipsNote();
+        return [edited,cloned,count,detached,store.activeData.tipsNotes.map(n=>[n.body,n.circleChild || '']),
+            q('.tips-circle-node.child small').textContent, app.hasUnsavedTipsDraft()];
+    });
+    assert.deepEqual(result, [['班長',false],'班長','2',[true,true],[['複製','班長'],['変更後',''],['連絡先 01','']],'1',false]);
+});
+
+test('TIPS child branch: search, nested previews and more keep the correct cards beyond the eight-card limit', async t => {
+    const { run } = await openTipsChildFixture(t, 12);
+    const result = await run(async () => {
+        const { q, create, child, all } = branchTest;
+        await create('Ａ班',[0,1,8,9]);
+        const visible = () => all('.tips-map-node-note-item:not([hidden])').map(el => el.dataset.tipsNodeId);
+        const tail = q('.tips-circle-more').textContent;
+        child('Ａ班');
+        const assigned = visible();
+        q('.tips-map-node-note-open').click();
+        q('.tips-note-preview-nav > button:last-child').click();
+        const next = q('#tips-note-preview-body').textContent;
+        app.closeTipsNotePreview();
+        app.closeTipsMapNodeNotes();
+        q('.tips-circle-more').click();
+        const remaining = visible();
+        app.closeTipsMapNodeNotes();
+        q('#tips-search-input').value = 'a班';
+        app.renderTips();
+        return [tail,assigned,next,remaining,all('.tips-circle-node.note').length,!!q('.tips-circle-node.child'),!q('.tips-circle-more')];
+    });
+    assert.deepEqual(result, ['ほか4件',['c0-0','c0-1','c0-8','c0-9'],'連絡先 01',['c0-8','c0-9','c0-10','c0-11'],4,true,true]);
+});
+
+test('TIPS child branch: moving and undoing an entire renamed parent follows its empty and populated children', async t => {
+    const { run, page } = await openTipsChildFixture(t);
+    const first = await run(async () => {
+        const { q, names, create } = branchTest;
+        app.switchTipsOwner({value:'owner:'});
+        await create('班長',[0]);
+        await create('担当者',[]);
+        await app.saveTipsLabelChange('branch', () => app.getOwnerTips(), '班員');
+        const before = [names(),store.activeData.tipsEmptyBranches[0].branch];
+        q('.tips-group-move-btn').click();
+        const to = q('#tips-move-to');
+        to.value = 'owner:甲'; to.onchange();
+        q('#tips-owner-move input').checked = true;
+        await to.form.onsubmit(new Event('submit'));
+        await store.waitForSaveQueueIdle();
+        const after = [names(),store.activeData.tipsEmptyBranches[0].owner,store.activeData.tipsNotes.map(n=>n.owner)];
+        q('#tips-move-undo button').click();
+        return [before,after];
+    });
+    assert.deepEqual(first, [[['班長','担当者'],'班員'],[['班長','担当者'],'甲',['甲','甲']]]);
+    await page.waitFor("!document.getElementById('tips-move-undo')",'undo branch move');
+    const last = await run(() => [branchTest.names(),store.activeData.tipsEmptyBranches[0].owner,store.activeData.tipsNotes.map(n=>n.owner || '')]);
+    assert.deepEqual(last, [['班長','担当者'],'',['','']]);
+});
+
+test('TIPS child branch: long names and multiple parents fit narrow and wide circle layouts after resizing', async t => {
+    const { run } = await openTipsChildFixture(t, 8);
+    const result = await run(async () => {
+        const { q, create } = branchTest;
+        await create('W'.repeat(120),[0,1,2]);
+        await create('担当者'.repeat(30),[3]);
+        await create('応援',[]);
+        const rows = [];
+        for (const layout of ['single','fan']) {
+            if (layout === 'fan') {
+                store.activeData.tipsNotes[7].branch = '別の親';
+                app.renderTips();
+            }
+            const panel = q('.tips-circle-group');
+            const board = q('.tips-circle-ring');
+            for (const width of [245, 360, 750, 960]) {
+                panel.style.width = width + 'px';
+                await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+                const frame = board.getBoundingClientRect();
+                const fit = [...board.querySelectorAll('[data-circle-target]')].every(el=>{
+                    const b = el.getBoundingClientRect();
+                    return b.width > 0 && b.height > 0 && b.left >= frame.left-1 && b.top >= frame.top-1
+                        && b.right <= frame.right+1 && b.bottom <= frame.bottom+1;
+                });
+                rows.push([panel.classList.contains(layout),panel.scrollWidth <= panel.clientWidth+1,fit,
+                    board.querySelectorAll('.tips-circle-node.note').length,board.querySelectorAll('.tips-circle-node.child').length]);
+            }
+        }
+        return rows;
+    });
+    assert.deepEqual(result, Array(8).fill([true,true,true,8,3]));
+});
+
+test('TIPS child branch: moving the last card and undoing a deletion keep intentional empty branches', async t => {
+    const { run, page } = await openTipsChildFixture(t);
+    const result = await run(async () => {
+        const { q, create, names, all } = branchTest;
+        await create('班長',[0]);
+        await create('担当者',[0]);
+        const moved = [names(),all('.tips-circle-node.child small').map(el=>el.textContent)];
+        const deleted = await app.deleteTipsNote('c0-0');
+        const after = [names().sort(),all('.tips-circle-node.child small').map(el=>el.textContent)];
+        q('.tips-delete-undo-toast button').click();
+        return [moved,deleted,after];
+    });
+    assert.deepEqual(result, [[['担当者','班長'],['1','0']],true,[['担当者','班長'],['0','0']]]);
+    await page.waitFor("!document.querySelector('.tips-delete-undo-toast')",'undo deletion');
+    const restored = await run(() => [branchTest.names(),store.activeData.tipsEmptyBranches.map(n=>n.circleChild),
+        store.activeData.tipsNotes.map(n=>n.circleChild || '')]);
+    assert.deepEqual(restored, [['担当者','班長'],['班長'],['担当者','']]);
+});
+
+test('TIPS child branch: a combined rename keeps empty and populated branches for their respective employees', async t => {
+    const { run } = await openTipsChildFixture(t);
+    const result = await run(async () => {
+        const { q, create, names, child, action, send } = branchTest;
+        store.activeData.tipsNotes.forEach((n,i)=>{ n.owner = i===0 ? '甲' : '乙'; });
+        const view = owner => app.switchTipsOwner({value:owner ? 'owner:'+owner : ''});
+        view('甲');
+        await create('班長',[]);
+        view('乙');
+        await create('班長',[0]);
+        view('');
+        child('班長'); action('edit');
+        const message = q('.tips-child-fields').textContent.includes('まとめて編集');
+        await send('代理');
+        const state = () => [names(),q('.tips-circle-node.child small')?.textContent];
+        view('甲');
+        const first = state();
+        view('乙');
+        return [message,first,state(),store.activeData.tipsEmptyBranches.map(n=>[n.owner,n.circleChild])];
+    });
+    assert.deepEqual(result, [true,[['代理'],'0'],[['代理'],'1'],[['甲','代理']]]);
+});
