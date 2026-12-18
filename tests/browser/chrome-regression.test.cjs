@@ -29823,6 +29823,7 @@ test('TIPS owners: core roster, individual selection, shared legacy notes, map, 
         app.switchView('tips');
         await app.renderTips();
         const q = selector => document.querySelector(selector);
+        q('#tips-view-group').click();
         const filter = q('#tips-owner-filter'), dest = q('#tips-owner');
         const choose = key => { filter.value = key; filter.onchange(); };
         const cards = () => [...document.querySelectorAll('#tips-list .tips-note-body')].map(el => el.textContent);
@@ -32395,4 +32396,74 @@ test('TIPS circle: long labels and dense groups stay inside at narrow, regular a
         return [out, !!app._tipsCircleObserver, !!document.querySelector('.tips-circle-group'),!!document.querySelector('.tips-map-bulk-actions')];
     });
     assert.deepEqual(result,[['rail','rail','fan','fan'].map(flow=>[flow,true,true,16,22,'ほか1件']),false,false,true]);
+});
+
+async function tipsViewAfterReload(fixture) {
+    await reloadApp(fixture.page, 'restore the selected TIPS view');
+    await fixture.run(() => document.querySelector('.nav-btn[data-view="tips"]').click());
+    await fixture.page.waitFor("!!document.querySelector('#view-tips.active .tips-view-toggle .active')", 'TIPS board ready');
+    return fixture.run(() => {
+        const q = selector => document.querySelector(selector);
+        return [q('.tips-view-toggle .active')?.id, q('.tips-map-layout-toggle .active')?.textContent.trim() || '',
+            !!q('.tips-circle-group'), !!q('.tips-note-card'), store.activeData.tipsNotes[0]?.body];
+    });
+}
+
+test('TIPS default: an empty board shows the map and the first note appears in a circle', async t => {
+    const { run, seed } = await openMaintenanceLedgerFixture(t);
+    await seed({ tipsNotes: [] });
+    const view = await run(async () => {
+        app.switchView('tips');
+        const q = selector => document.querySelector(selector);
+        const empty = [q('.tips-view-toggle .active').id, !!q('#tips-list .tips-empty')];
+        q('#tips-body-input').value = '最初のメモ';
+        await app.saveTipsNote();
+        return [...empty, q('.tips-map-layout-toggle .active')?.textContent.trim(), q('.tips-circle-node.note span')?.textContent];
+    });
+    assert.deepEqual(view, ['tips-view-map', true, 'サークル', '最初のメモ']);
+});
+
+test('TIPS default: previous group, time and tree preferences start in circle without changing notes', async t => {
+    const fixture = await openMaintenanceLedgerFixture(t);
+    await fixture.seed({ tipsNotes: [{ id: 'legacy', group: '保全', branch: '点検', body: 'メモ' }] });
+    for (const previous of ['group', 'time', 'map']) {
+        await fixture.run(mode => {
+            localStorage.setItem('tips_display_mode', mode);
+            localStorage.setItem('tips_map_layout', 'tree');
+        }, previous);
+        assert.deepEqual(await tipsViewAfterReload(fixture), ['tips-view-map', 'サークル', true, false, 'メモ']);
+    }
+});
+
+test('TIPS default: choosing a layout survives navigation, reload and later changes in an old tab', async t => {
+    const fixture = await openMaintenanceLedgerFixture(t);
+    await fixture.seed({ tipsNotes: [{ id: 'layout', group: '保全', body: 'メモ' }] });
+    const tree = await fixture.run(() => {
+        app.switchView('tips');
+        document.querySelector('.tips-map-layout-toggle button:not(.active)').click();
+        app.switchView('calendar');
+        app.switchView('tips');
+        localStorage.setItem('tips_map_layout', 'circle');
+        localStorage.setItem('tips_display_mode', 'time');
+        return !!document.querySelector('.tips-memory-map.tree');
+    });
+    assert.equal(tree, true);
+    assert.deepEqual(await tipsViewAfterReload(fixture), ['tips-view-map', '階層', false, false, 'メモ']);
+    await fixture.run(() => document.querySelector('.tips-map-layout-toggle button:not(.active)').click());
+    assert.deepEqual(await tipsViewAfterReload(fixture), ['tips-view-map', 'サークル', true, false, 'メモ']);
+});
+
+test('TIPS default: explicit group and time choices persist separately from the map layout', async t => {
+    const fixture = await openMaintenanceLedgerFixture(t);
+    await fixture.seed({ tipsNotes: [{ id: 'view', group: '保全', body: 'メモ' }] });
+    await fixture.run(() => {
+        app.switchView('tips');
+        document.querySelector('.tips-map-layout-toggle button:not(.active)').click();
+    });
+    for (const mode of ['group', 'time']) {
+        await fixture.run(mode => document.getElementById('tips-view-' + mode).click(), mode);
+        assert.deepEqual(await tipsViewAfterReload(fixture), ['tips-view-' + mode, '', false, true, 'メモ']);
+    }
+    await fixture.run(() => document.getElementById('tips-view-map').click());
+    assert.deepEqual(await tipsViewAfterReload(fixture), ['tips-view-map', '階層', false, false, 'メモ']);
 });

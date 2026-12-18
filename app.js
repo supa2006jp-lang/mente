@@ -34,7 +34,6 @@ class MaintenanceApp {
         this.kanbanOverdueOnly = localStorage.getItem('kanban_overdue_only') === 'true';
         this.kanbanTodoCompactCards = localStorage.getItem('kanban_todo_compact_cards') === 'true';
         this.kanbanTodoPriorityFilter = localStorage.getItem('kanban_todo_priority_filter') || 'all';
-        this.tipsDisplayMode = localStorage.getItem('tips_display_mode') || 'group';
         this._shiftNotebookImportantOnly = localStorage.getItem('shift_notebook_important_only') === 'true';
         this._shiftNotebookHideChecked = localStorage.getItem('shift_notebook_hide_checked') === 'true';
         this._shiftNotebookCompactRows = localStorage.getItem('shift_notebook_compact_rows') === 'true';

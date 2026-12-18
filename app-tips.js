@@ -4,6 +4,13 @@
 (function () {
     const proto = MaintenanceApp.prototype;
 
+    // Start existing and new browsers in circle view. Only explicit choices in
+    // this version use these keys, so an older tab cannot reset the new view.
+    const displayModeKey = 'tips_display_mode_v2';
+    const mapLayoutKey = 'tips_map_layout_v2';
+    const displayMode = value => value === 'group' || value === 'time' ? value : 'map';
+    const mapLayout = value => value === 'tree' ? 'tree' : 'circle';
+
     proto.ensureTipsState = function () {
         const d = store.activeData || {};
         if (!Array.isArray(d.tipsNotes)) d.tipsNotes = [];
@@ -417,7 +424,7 @@
         const notes = this.getOwnerTips(allNotes);
         this.applyTipsComposeBackground();
 
-        const mode = ['group', 'time', 'map'].includes(this.tipsDisplayMode) ? this.tipsDisplayMode : 'group';
+        const mode = displayMode(this.tipsDisplayMode ?? localStorage.getItem(displayModeKey));
         this.tipsDisplayMode = mode;
         if (typeof this.tipsCompactMode !== 'boolean') {
             this.tipsCompactMode = localStorage.getItem('tips_compact_mode') === 'true';
@@ -1429,11 +1436,11 @@
     };
 
     proto.getTipsMapLayout = function () {
-        return localStorage.getItem('tips_map_layout') === 'circle' ? 'circle' : 'tree';
+        return mapLayout(localStorage.getItem(mapLayoutKey));
     };
 
-    proto.setTipsMapLayout = function (layout = 'tree') {
-        localStorage.setItem('tips_map_layout', layout === 'circle' ? 'circle' : 'tree');
+    proto.setTipsMapLayout = function (layout) {
+        localStorage.setItem(mapLayoutKey, mapLayout(layout));
         this.renderTips();
     };
 
@@ -4206,8 +4213,8 @@
     };
 
     proto.setTipsDisplayMode = function (mode) {
-        this.tipsDisplayMode = ['group', 'time', 'map'].includes(mode) ? mode : 'group';
-        localStorage.setItem('tips_display_mode', this.tipsDisplayMode);
+        this.tipsDisplayMode = displayMode(mode);
+        localStorage.setItem(displayModeKey, this.tipsDisplayMode);
         this.renderTips();
     };
 
