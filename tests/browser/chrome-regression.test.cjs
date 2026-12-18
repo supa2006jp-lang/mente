@@ -32754,18 +32754,35 @@ async function openTipsChildFixture(t, count = 2) {
             for (const index of toggle) all('.tips-child-choices input')[index].click();
             await input.form.onsubmit(new Event('submit'));
         };
-        const create = async (name, toggle) => { parent(); action('add'); await send(name, toggle); };
-        window.branchTest = { q, all, parent, child, names, action, send, create };
+        // Seed the data shape saved by Ver.153, including explicitly empty folders.
+        const seedFolder = async (label, indices) => {
+            await store.runAtomicSaveBatch(() => {
+                const notes = app.getOwnerTips().filter(n => n.group === '連絡帳' && n.branch === 'メンバー');
+                const name = label.trim();
+                if (!indices.length) {
+                    const { group, branch, owner = '' } = notes[0];
+                    (store.activeData.tipsEmptyBranches ??= []).push({ group, branch, owner, circleChild: name });
+                }
+                for (const i of indices) notes[i].circleChild = name;
+            });
+            app.renderTips();
+        };
+        const addBody = async body => {
+            const field = q('#tips-card-body');
+            field.value = body;
+            await field.form.onsubmit(new Event('submit'));
+        };
+        window.branchTest = { q, all, parent, child, names, action, send, seedFolder, addBody };
     });
     return fixture;
 }
 
-test('TIPS child branch: a name alone creates a clickable branch without phantom notes and survives a reload', async t => {
+test('TIPS child branch: a saved empty branch remains clickable without phantom notes after a reload', async t => {
     const fixture = await openTipsChildFixture(t);
     const result = await fixture.run(async () => {
-        const { q, create, names, child } = branchTest;
+        const { q, seedFolder, names, child } = branchTest;
         const before = JSON.stringify(store.activeData.tipsNotes);
-        await create('  班長  ', []);
+        await seedFolder('  班長  ', []);
         const count = q('.tips-circle-node.child small').textContent;
         child('班長');
         await store.waitForSaveQueueIdle();
@@ -32778,12 +32795,12 @@ test('TIPS child branch: a name alone creates a clickable branch without phantom
         store.activeData.tipsNotes.length, document.querySelectorAll('.tips-circle-node.note').length]), ['班長',2,2]);
 });
 
-test('TIPS child branch: make two children from the parent, then move between the parent and child lists', async t => {
+test('TIPS child branch: move between the parent and two previously saved child lists', async t => {
     const { run } = await openTipsChildFixture(t);
     const result = await run(async () => {
-        const { q, all, create, names, child, action } = branchTest;
-        await create('班長', [0]);
-        await create('担当者', [1]);
+        const { q, all, seedFolder, names, child, action } = branchTest;
+        await seedFolder('班長', [0]);
+        await seedFolder('担当者', [1]);
         const ids = () => all('.tips-map-node-note-item').map(el => el.dataset.tipsNodeId);
         const cards = all('.tips-circle-child').map(el => el.querySelector('.tips-circle-node.note span')?.textContent);
         child('班長');
@@ -32800,40 +32817,36 @@ test('TIPS child branch: make two children from the parent, then move between th
         '連絡帳 / メンバー / 担当者\n連絡先 01',false]);
 });
 
-test('TIPS child branch: adding a card respects an unsaved draft and fills the parent, child and correct employee', async t => {
+test('TIPS child branch: adding a body to a saved child respects the unsaved draft and the original employee', async t => {
     const { run } = await openTipsChildFixture(t);
     const result = await run(async () => {
-        const { q, create, child, action } = branchTest;
+        const { q, seedFolder, child, action, addBody } = branchTest;
         store.activeData.tipsNotes.forEach(n => { n.owner = '甲'; });
         app.renderTips();
         const body = q('#tips-body-input');
         body.value = '下書き';
-        await create('担当者', []);
-        window.confirm = () => false;
+        await seedFolder('担当者', []);
+        window.confirm = () => { throw new Error('should not discard draft'); };
         child('担当者'); action('compose');
-        const kept = [!!q('#tips-map-node-notes'), body.value, app.hasUnsavedTipsDraft()];
-        window.confirm = () => true;
-        action('compose');
-        const destination = [q('#tips-owner').value,q('#tips-group-input').value,q('#tips-branch-input').value,q('#tips-draft-child b').textContent];
-        body.value = '新しいメモ';
-        await app.saveTipsNote();
+        const target = [q('#tips-child-dialog small').textContent, q('.tips-add-owner').textContent.trim()];
+        await addBody('新しいメモ');
         const added = store.activeData.tipsNotes[0];
-        return [kept,destination,added.owner,added.circleChild,added.body,store.activeData.tipsEmptyBranches.length,
-            q('#tips-draft-child').hidden, q('.tips-circle-node.child small').textContent, app.hasUnsavedTipsDraft()];
+        return [target,added.owner,added.circleChild,added.body,store.activeData.tipsEmptyBranches.length,
+            q('#tips-draft-child').hidden,q('.tips-circle-node.child small').textContent,body.value,app.hasUnsavedTipsDraft()];
     });
-    assert.deepEqual(result, [[true,'下書き',true], ['甲','連絡帳','メンバー','担当者'],'甲','担当者','新しいメモ',0,true,'1',false]);
+    assert.deepEqual(result, [['連絡帳　›　メンバー　›　担当者','保存先　甲'],'甲','担当者','新しいメモ',0,true,'1','下書き',true]);
 });
 
 test('TIPS child branch: rename, reassign and dissolve leave note IDs, attachments, old labels and contents intact', async t => {
     const { run } = await openTipsChildFixture(t);
     const result = await run(async () => {
-        const { q, names, create, child, action, send } = branchTest;
+        const { q, names, seedFolder, child, action, send } = branchTest;
         const notes = store.activeData.tipsNotes;
         notes[0].subBranch = '旧分類名';
         notes[1].attachments = [{ name:'連絡.txt', type:'text/plain', size:1, dataUrl:'data:text/plain;base64,QQ==' }];
         const source = () => notes.map(({ updatedAt, circleChild, ...other }) => other);
         const before = JSON.stringify(source());
-        await create('班長',[0]);
+        await seedFolder('班長',[0]);
         child('班長'); action('edit');
         await send('連絡係', [0,1]);
         const after = [names(), notes.map(n=>n.circleChild || '')];
@@ -32851,19 +32864,19 @@ test('TIPS child branch: rename, reassign and dissolve leave note IDs, attachmen
 test('TIPS child branch: employee and parent scoping also apply to a same-named branch in another group', async t => {
     const { run } = await openTipsChildFixture(t, 3);
     const result = await run(async () => {
-        const { q, names, create, child, action, send, all } = branchTest;
+        const { q, names, seedFolder, child, action, send, all } = branchTest;
         const notes = store.activeData.tipsNotes;
         notes[0].owner = '甲'; notes[1].owner = '乙'; notes[2].owner = '甲'; notes[2].group = '補足';
         const view = owner => app.switchTipsOwner({value:owner ? 'owner:'+owner : ''});
         view('甲');
-        const original = all('.tips-circle-group').find(el=>el.getAttribute('aria-label')==='連絡帳');
-        original.querySelector('.tips-circle-node.branch').click();
-        action('add');
+        await seedFolder('担当者',[0]);
+        child('担当者'); action('edit');
         const choices = all('.tips-child-choices input').length;
-        await send('担当者',[0]);
+        q('[data-child-cancel]').click();
+        app.closeTipsMapNodeNotes();
         view('乙');
         const other = names();
-        await create('担当者',[0]);
+        await seedFolder('担当者',[0]);
         child('担当者'); action('edit'); await send('代理');
         view('');
         const combined = names().sort();
@@ -32876,28 +32889,32 @@ test('TIPS child branch: employee and parent scoping also apply to a same-named 
 test('TIPS child branch: reject blank and normalized duplicate names and handle HTML, quotes and cancel safely', async t => {
     const { run } = await openTipsChildFixture(t);
     const result = await run(async () => {
-        const { q, child, parent, create, send, action, names } = branchTest;
-        await create('Ａ 班',[0]);
-        parent(); action('add');
+        const { q, child, parent, seedFolder, send, action, names } = branchTest;
+        await seedFolder('Ａ 班',[0]);
+        await seedFolder('変更前',[1]);
+        child('変更前'); action('edit');
         await send('　 ');
         const blank = q('.tips-child-error').textContent;
-        await send('a班',[1]);
+        await send('a班');
         const duplicate = q('.tips-child-error').textContent;
         q('[data-child-cancel]').click();
         const before = names();
         const name = "担当's <b>連絡</b> & \"A\"";
-        await create(name,[1]);
+        app.closeTipsMapNodeNotes();
+        child('変更前'); action('edit'); await send(name);
         child(name);
         return [blank.includes('入力'),duplicate.includes('同じ'),before,names(),!q('.tips-circle-node.child b'),
             q('#tips-map-node-notes header b').textContent.includes(name),!q('#tips-map-node-notes header b b')];
     });
-    assert.deepEqual(result, [true,true,['Ａ 班'],['Ａ 班',"担当's <b>連絡</b> & \"A\""],true,true,true]);
+    assert.deepEqual(result, [true,true,['Ａ 班','変更前'],['Ａ 班',"担当's <b>連絡</b> & \"A\""],true,true,true]);
 });
 
 test('TIPS child branch: a stale card in the save queue and a failed write both abort atomically and allow retry', async t => {
     const { run } = await openTipsChildFixture(t);
     const result = await run(async () => {
-        const { q, create, names } = branchTest;
+        const { q, seedFolder, names, send, child, action } = branchTest;
+        await seedFolder('変更前',[]);
+        const assign = async name => { child('変更前'); action('edit'); await send(name,[0,1]); };
         const source = store.runAtomicSaveBatch;
         const contents = () => store.activeData.tipsNotes.map(n => [n.body,n.circleChild || '']);
         try {
@@ -32905,28 +32922,28 @@ test('TIPS child branch: a stale card in the save queue and a failed write both 
                 this.activeData.tipsNotes[0].body = '変更後';
                 return source.call(this, fn);
             };
-            await create('班長', [0,1]);
+            await assign('班長');
         } finally { store.runAtomicSaveBatch = source; }
         const stale = [names(),contents(),app._tipsSaveInProgress];
         const save = store.save;
         try {
             store.save = async () => { throw new Error('write failure'); };
-            await create('担当者', [0,1]);
+            await assign('担当者');
         } finally { store.save = save; }
         const failed = [names(),contents(),app._tipsSaveInProgress];
-        await create('班長', [0,1]);
+        await assign('班長');
         return [stale,failed,names(),q('.tips-circle-node.child small').textContent,contents()];
     });
-    const unchanged = [[],[['変更後',''],['連絡先 01','']],false];
+    const unchanged = [['変更前'],[['変更後',''],['連絡先 01','']],false];
     assert.deepEqual(result, [unchanged,unchanged,['班長'],'2',[['変更後','班長'],['連絡先 01','班長']]]);
 });
 
 test('TIPS child branch: department backup restores both populated and named empty branches without changing card counts', async t => {
     const { run } = await openTipsChildFixture(t);
     const result = await run(async () => {
-        const { create, names, all } = branchTest;
-        await create('班長',[0]);
-        await create('担当者',[]);
+        const { seedFolder, names, all } = branchTest;
+        await seedFolder('班長',[0]);
+        await seedFolder('担当者',[]);
         const json = store.exportCurrentDeptAsJSON();
         await store.runAtomicSaveBatch(() => {
             store.activeData.tipsNotes = [];
@@ -32943,8 +32960,8 @@ test('TIPS child branch: department backup restores both populated and named emp
 test('TIPS child branch: card edits and copies preserve the chosen branch and allow deliberate removal', async t => {
     const { run } = await openTipsChildFixture(t);
     const result = await run(async () => {
-        const { q, create } = branchTest;
-        await create('班長',[0]);
+        const { q, seedFolder } = branchTest;
+        await seedFolder('班長',[0]);
         const body = q('#tips-body-input');
         app.editTipsNote('c0-0');
         const edited = [q('#tips-draft-child b').textContent, app.hasUnsavedTipsDraft()];
@@ -32969,8 +32986,8 @@ test('TIPS child branch: card edits and copies preserve the chosen branch and al
 test('TIPS child branch: search, nested previews and more keep the correct cards beyond the eight-card limit', async t => {
     const { run } = await openTipsChildFixture(t, 12);
     const result = await run(async () => {
-        const { q, create, child, all } = branchTest;
-        await create('Ａ班',[0,1,8,9]);
+        const { q, seedFolder, child, all } = branchTest;
+        await seedFolder('Ａ班',[0,1,8,9]);
         const visible = () => all('.tips-map-node-note-item:not([hidden])').map(el => el.dataset.tipsNodeId);
         const tail = q('.tips-circle-more').textContent;
         child('Ａ班');
@@ -32993,10 +33010,10 @@ test('TIPS child branch: search, nested previews and more keep the correct cards
 test('TIPS child branch: moving and undoing an entire renamed parent follows its empty and populated children', async t => {
     const { run, page } = await openTipsChildFixture(t);
     const first = await run(async () => {
-        const { q, names, create } = branchTest;
+        const { q, names, seedFolder } = branchTest;
         app.switchTipsOwner({value:'owner:'});
-        await create('班長',[0]);
-        await create('担当者',[]);
+        await seedFolder('班長',[0]);
+        await seedFolder('担当者',[]);
         await app.saveTipsLabelChange('branch', () => app.getOwnerTips(), '班員');
         const before = [names(),store.activeData.tipsEmptyBranches[0].branch];
         q('.tips-group-move-btn').click();
@@ -33018,10 +33035,10 @@ test('TIPS child branch: moving and undoing an entire renamed parent follows its
 test('TIPS child branch: long names and multiple parents fit narrow and wide circle layouts after resizing', async t => {
     const { run } = await openTipsChildFixture(t, 8);
     const result = await run(async () => {
-        const { q, create } = branchTest;
-        await create('W'.repeat(120),[0,1,2]);
-        await create('担当者'.repeat(30),[3]);
-        await create('応援',[]);
+        const { q, seedFolder } = branchTest;
+        await seedFolder('W'.repeat(120),[0,1,2]);
+        await seedFolder('担当者'.repeat(30),[3]);
+        await seedFolder('応援',[]);
         const rows = [];
         for (const layout of ['single','fan']) {
             if (layout === 'fan') {
@@ -33051,9 +33068,11 @@ test('TIPS child branch: long names and multiple parents fit narrow and wide cir
 test('TIPS child branch: moving the last card and undoing a deletion keep intentional empty branches', async t => {
     const { run, page } = await openTipsChildFixture(t);
     const result = await run(async () => {
-        const { q, create, names, all } = branchTest;
-        await create('班長',[0]);
-        await create('担当者',[0]);
+        const { q, seedFolder, names, all } = branchTest;
+        await seedFolder('班長',[0]);
+        await seedFolder('担当者',[]);
+        branchTest.child('担当者'); branchTest.action('edit');
+        await branchTest.send('担当者',[0]);
         const moved = [names(),all('.tips-circle-node.child small').map(el=>el.textContent)];
         const deleted = await app.deleteTipsNote('c0-0');
         const after = [names().sort(),all('.tips-circle-node.child small').map(el=>el.textContent)];
@@ -33070,13 +33089,13 @@ test('TIPS child branch: moving the last card and undoing a deletion keep intent
 test('TIPS child branch: a combined rename keeps empty and populated branches for their respective employees', async t => {
     const { run } = await openTipsChildFixture(t);
     const result = await run(async () => {
-        const { q, create, names, child, action, send } = branchTest;
+        const { q, seedFolder, names, child, action, send } = branchTest;
         store.activeData.tipsNotes.forEach((n,i)=>{ n.owner = i===0 ? '甲' : '乙'; });
         const view = owner => app.switchTipsOwner({value:owner ? 'owner:'+owner : ''});
         view('甲');
-        await create('班長',[]);
+        await seedFolder('班長',[]);
         view('乙');
-        await create('班長',[0]);
+        await seedFolder('班長',[0]);
         view('');
         child('班長'); action('edit');
         const message = q('.tips-child-fields').textContent.includes('まとめて編集');
@@ -33088,4 +33107,239 @@ test('TIPS child branch: a combined rename keeps empty and populated branches fo
         return [message,first,state(),store.activeData.tipsEmptyBranches.map(n=>[n.owner,n.circleChild])];
     });
     assert.deepEqual(result, [true,[['代理'],'0'],[['代理'],'1'],[['甲','代理']]]);
+});
+
+test('TIPS quick card: the parent offers only body input and adds an independent card without a title or a new group', async t => {
+    const { run } = await openTipsChildFixture(t);
+    const result = await run(async () => {
+        const { parent, action, q, all, addBody } = branchTest;
+        const before = JSON.stringify(store.activeData.tipsNotes);
+        parent();
+        const actions = all('.tips-child-tools button').map(b=>b.textContent.trim());
+        action('compose');
+        const form = q('#tips-child-dialog');
+        const fields = [...form.querySelectorAll('input,select,textarea')].map(el=>el.tagName);
+        const ready = [document.activeElement.id,form.querySelector('label').textContent,q('#tips-card-body').value];
+        await addBody('  夜勤への引き継ぎは17時まで  ');
+        const [card,...other] = store.activeData.tipsNotes;
+        const counts = ['.tips-circle-group','.tips-circle-node.branch','.tips-circle-node.child','.tips-circle-node.note']
+            .map(s=>all(s).length);
+        const display = [q('.tips-circle-node.branch small').textContent,q('.tips-circle-node.note span').textContent,
+            document.activeElement.matches('.tips-circle-node.note'),q('#tips-count-pill').textContent];
+        return [actions,fields,ready,counts,display,card.group,card.branch,card.body,card.attachments,
+            ['title','circleChild','subBranch','owner'].some(key=>key in card),!!store.activeData.tipsEmptyBranches,
+            JSON.stringify(other)===before,!!card.id && !other.some(n=>n.id===card.id),!!card.createdAt];
+    });
+    assert.deepEqual(result, [['カードを追加'],['TEXTAREA'],['tips-card-body','本文',''],[1,1,0,3],
+        ['3','夜勤への引き継ぎは17時まで',true,'3件'],'連絡帳','メンバー','夜勤への引き継ぎは17時まで',[],false,false,true,true,true]);
+});
+
+test('TIPS quick card: identical multiline bodies stay distinct and safe through preview, search, backup and reload', async t => {
+    const fixture = await openTipsChildFixture(t);
+    const body = '共有　Ａ班\n点検 <b>記録</b> & "連絡先"';
+    const result = await fixture.run(async text => {
+        const { parent, action, addBody, all, q } = branchTest;
+        for (let i=0;i<2;i++) {
+            parent(); action('compose');
+            await addBody(text);
+        }
+        const [first,second] = store.activeData.tipsNotes;
+        q('#tips-search-input').value = 'a班 連絡先';
+        app.renderTips();
+        const count = all('.tips-circle-node.note').length;
+        q('.tips-circle-node.note').click();
+        const preview = [q('#tips-note-preview-body').innerText, !q('#tips-note-preview-body b')];
+        app.closeTipsNotePreview();
+        app.resetTipsFilters(false);
+        const backup = store.exportCurrentDeptAsJSON();
+        await store.runAtomicSaveBatch(()=>{ store.activeData.tipsNotes = []; });
+        const restored = await store.importToCurrentDeptFromJSON(backup);
+        await store.waitForSaveQueueIdle();
+        return [first.id!==second.id,count,preview,restored.success,store.activeData.tipsNotes.map(n=>n.body)];
+    }, body);
+    assert.deepEqual(result, [true,2,[body,true],true,[body,body,'ABCDE','連絡先 01']]);
+    await tipsViewAfterReload(fixture);
+    assert.deepEqual(await fixture.run(()=>[document.querySelectorAll('.tips-circle-node.note').length,
+        document.querySelectorAll('.tips-circle-node.child').length,store.activeData.tipsNotes[0].body]),[4,0,body]);
+});
+
+test('TIPS quick card: an existing note being edited keeps its draft and pending file separate', async t => {
+    const { run } = await openTipsChildFixture(t);
+    const result = await run(async () => {
+        const { q, parent, action, addBody } = branchTest;
+        app.editTipsNote('c0-0');
+        await store.waitForSaveQueueIdle();
+        q('#tips-body-input').value = '未保存の変更';
+        app.addTipsFilesToInput([new File(['abc'],'元のカード.txt',{type:'text/plain'})]);
+        window.confirm = () => { throw new Error('must not discard the draft'); };
+        parent(); action('compose'); await addBody('別のメモ');
+        const draft = [app._editingTipsId, q('#tips-body-input').value, q('#tips-selected-files .tips-local-file b').textContent, app.hasUnsavedTipsDraft()];
+        await app.saveTipsNote();
+        return [draft,store.activeData.tipsNotes.map(n=>[n.body,n.attachments.map(f=>f.name)]),app.hasUnsavedTipsDraft()];
+    });
+    assert.deepEqual(result, [['c0-0','未保存の変更','元のカード.txt',true],
+        [['別のメモ',[]],['未保存の変更',['元のカード.txt']],['連絡先 01',[]]],false]);
+});
+
+test('TIPS quick card: active employee, shared and all views target the displayed owner without changing any original', async t => {
+    const { run } = await openTipsChildFixture(t);
+    const result = await run(async () => {
+        const { q, parent, action, addBody } = branchTest;
+        const notes = store.activeData.tipsNotes;
+        notes[0].owner='甲'; notes[1].owner='乙'; app.renderTips();
+        const out=[];
+        for (const [scope, text] of [['','複数'],['owner:甲','一人'],['owner:','共通分'],['owner:乙','引継']]) {
+            app.switchTipsOwner({value:scope});
+            parent(); action('compose');
+            const label = q('.tips-add-owner').textContent.trim();
+            await addBody(text);
+            out.push([label,notes[0].owner||'',q('#tips-owner-filter').value,q('.tips-circle-node.branch small').textContent]);
+        }
+        return [out,notes.map(n=>[n.body,n.owner||''])];
+    });
+    assert.deepEqual(result, [[['保存先　共通','','','3'],['保存先　甲','甲','owner:甲','2'],
+        ['保存先　共通','','owner:','2'],['保存先　乙','乙','owner:乙','2']],
+        [['引継','乙'],['共通分',''],['一人','甲'],['複数',''],['ABCDE','甲'],['連絡先 01','乙']]]);
+});
+
+test('TIPS quick card: a direct card remains a sibling of an existing folder and stays editable as an ordinary note', async t => {
+    const { run } = await openTipsChildFixture(t);
+    const result = await run(async () => {
+        const { parent, action, q, addBody, seedFolder, names } = branchTest;
+        await seedFolder('班長',[0,1]);
+        await seedFolder('予備',[]);
+        parent(); action('compose'); await addBody('班長');
+        const before = [names(),q('.tips-circle-node.branch small').textContent,
+            !!q('.tips-circle-leaves > .tips-circle-node-wrap.note'),q('.tips-circle-node.child small').textContent];
+        const first=store.activeData.tipsNotes[0];
+        app.editTipsNote(first.id);
+        q('#tips-body-input').value='報告は16時まで';
+        await app.saveTipsNote();
+        app.setTipsDisplayMode('time');
+        const time = q('#tips-list').innerText.includes('報告は16時まで');
+        app.setTipsDisplayMode('group');
+        return [before,first.body,!!first.circleChild,store.activeData.tipsNotes.length,
+            store.activeData.tipsEmptyBranches.map(n=>n.circleChild),time,q('#tips-list').innerText.includes('報告は16時まで')];
+    });
+    assert.deepEqual(result, [[['班長','予備'],'3',true,'2'],'報告は16時まで',false,3,['予備'],true,true]);
+});
+
+test('TIPS quick card: whitespace, cancel and IME conversion cannot submit and a shortcut adds one multiline note', async t => {
+    const { run, page } = await openTipsChildFixture(t);
+    const result = await run(async()=>{
+        const { parent, action, q, addBody } = branchTest;
+        parent(); action('compose');
+        await addBody('　\n   ');
+        const blank = [q('.tips-child-error').textContent,document.activeElement.id];
+        const body = q('#tips-card-body');
+        body.value='メモ'; body.dispatchEvent(new Event('input'));
+        window.confirm=()=>false;
+        q('[data-child-cancel]').click();
+        const kept = [q('#tips-child-dialog').open,body.value];
+        window.confirm=()=>true;
+        q('[data-child-cancel]').click();
+        const cancelled = [!q('#tips-child-dialog[open]'),!!q('#tips-map-node-notes')];
+        action('compose');
+        const field=q('#tips-card-body');
+        field.value='改行\nあり';
+        const press = composing => field.dispatchEvent(new KeyboardEvent('keydown',
+            {key:'Enter',ctrlKey:true,bubbles:true,isComposing:composing,cancelable:true}));
+        const ime=press(true);
+        const before=[ime,app._tipsSaveInProgress===true,store.activeData.tipsNotes.length];
+        press(false);
+        return [blank,kept,cancelled,before];
+    });
+    assert.deepEqual(result, [['本文を入力してください。','tips-card-body'],[true,'メモ'],[true,true],[true,false,2]]);
+    await page.waitFor("!document.querySelector('#tips-child-dialog[open]')",'shortcut saved');
+    assert.deepEqual(await run(()=>[store.activeData.tipsNotes.length,store.activeData.tipsNotes[0].body]),[3,'改行\nあり']);
+});
+
+test('TIPS quick card: a failed write keeps the body for retry and repeated saves create exactly one note', async t => {
+    const fixture = await openTipsChildFixture(t);
+    const result = await fixture.run(async()=>{
+        const { parent, action, q, addBody } = branchTest;
+        parent(); action('compose');
+        const save=store.save;
+        let during;
+        try {
+            store.save=async()=>{
+                during=[q('#tips-card-body').readOnly,q('#tips-child-dialog [type=submit]').disabled,q('[data-child-cancel]').disabled];
+                throw new Error('storage failed');
+            };
+            await addBody('残して再試行');
+        } finally { store.save=save; }
+        const field=q('#tips-card-body');
+        const after=[field.value,field.readOnly,q('#tips-child-dialog [type=submit]').disabled,store.activeData.tipsNotes.length,
+            q('.tips-child-error').textContent.includes('追加できませんでした')];
+        await Promise.all([field.form.onsubmit(new Event('submit')),field.form.onsubmit(new Event('submit'))]);
+        return [during,after,store.activeData.tipsNotes.length,store.activeData.tipsNotes[0].body];
+    });
+    assert.deepEqual(result,[[true,true,true],['残して再試行',false,false,2,true],3,'残して再試行']);
+    await tipsViewAfterReload(fixture);
+    assert.equal(await fixture.run(()=>store.activeData.tipsNotes.filter(n=>n.body==='残して再試行').length),1);
+});
+
+test('TIPS quick card: a renamed destination or changed employee during a queued save cannot redirect a note', async t => {
+    const { run } = await openTipsChildFixture(t);
+    const result = await run(async()=>{
+        const { parent, action, q, addBody } = branchTest;
+        store.activeData.tipsNotes.forEach(n=>{ n.owner='甲'; });
+        app.renderTips();
+        const output=[];
+        for(const key of ['owner','branch']) {
+            parent(); action('compose');
+            const batch=store.runAtomicSaveBatch;
+            try {
+                store.runAtomicSaveBatch=function(fn){
+                    this.activeData.tipsNotes.forEach(n=>{ n[key] = key==='owner' ? '乙' : '新しい分岐'; });
+                    return batch.call(this,fn);
+                };
+                await addBody('別の場所に書かない');
+            } finally { store.runAtomicSaveBatch=batch; }
+            output.push([q('#tips-child-dialog').open,q('#tips-card-body').value,q('.tips-child-error').textContent.includes('保存先が変わり'),
+                store.activeData.tipsNotes.length,app._tipsSaveInProgress]);
+            window.confirm=()=>true;
+            q('[data-child-cancel]').click();
+            app.closeTipsMapNodeNotes(); app.renderTips();
+        }
+        return output;
+    });
+    assert.deepEqual(result, Array(2).fill([true,'別の場所に書かない',true,2,false]));
+});
+
+test('TIPS quick card: reveal a ninth card or a filtered-out save without changing the sort or the filters', async t => {
+    const { run } = await openTipsChildFixture(t,8);
+    const result = await run(async()=>{
+        const { parent, action, q, addBody } = branchTest;
+        q('#tips-sort-select').value='createdAsc'; app.renderTips();
+        parent(); action('compose'); await addBody('9枚目');
+        const focus=document.activeElement.closest('[data-tips-node-id]');
+        const more=[q('.tips-circle-more').textContent,focus?.dataset.tipsNodeId===store.activeData.tipsNotes[0].id,!focus?.hidden];
+        app.closeTipsMapNodeNotes();
+        q('#tips-search-input').value='ABCDE'; app.renderTips();
+        parent(); action('compose'); await addBody('絞り込み対象外の本文');
+        const receipt=q('#tips-saved-outside');
+        const filters=[q('#tips-sort-select').value,q('#tips-search-input').value,q('.tips-circle-node.branch small').textContent,!receipt.hidden];
+        receipt.querySelector('button').click();
+        return [more,filters,q('#tips-note-preview-body')?.textContent,store.activeData.tipsNotes.length];
+    });
+    assert.deepEqual(result,[['ほか1件',true,true],['createdAsc','ABCDE','1',true],'絞り込み対象外の本文',10]);
+});
+
+test('TIPS quick card: the clicked parent is honored across groups, quoted labels and cards without a branch', async t => {
+    const { run } = await openTipsChildFixture(t);
+    const result = await run(async()=>{
+        const { q, all, action, addBody } = branchTest;
+        const group="保全's <b>手順</b>";
+        const notes=store.activeData.tipsNotes;
+        notes[1].group=group;notes[1].branch='';notes[1].owner='乙'; app.renderTips();
+        const panel=all('.tips-circle-group').find(el=>el.getAttribute('aria-label')===group);
+        panel.querySelector('.tips-circle-node.branch').click();
+        action('compose');
+        const header=[q('#tips-child-dialog small').textContent,!q('#tips-child-dialog small b'),q('.tips-add-owner').textContent.trim()];
+        await addBody('備品の確認');
+        return [header,notes[0].owner,notes[0].group,notes[0].branch,notes[0].body,
+            all('.tips-circle-node.branch').length,all('.tips-circle-group').length,!!q('.tips-circle-node.child')];
+    });
+    assert.deepEqual(result,[["保全's <b>手順</b>　›　分岐なし",true,'保存先　乙'],'乙',"保全's <b>手順</b>",'','備品の確認',2,2,false]);
 });
