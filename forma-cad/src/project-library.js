@@ -32,8 +32,8 @@ export function createProjectLibrary({parse,onChoose,getRevision,getModified,sto
   catch(error){if(current===revision&&dialog.open)status('読み込みできません：'+error.message);}
   finally{if(current===revision){busy=false;button.disabled=false;controls();}}
  }
- async function register({name,text,data,savedAt,relativePath,replaceId},keepMemory=false){
-  const entry=await projectLibraryEntry({name,text,preview:data.preview,featureCount:data.next.length,savedAt,relativePath});
+ async function register({name,text,blob,data,savedAt,relativePath,replaceId},keepMemory=false){
+  const entry=await projectLibraryEntry({name,text,blob,preview:data.preview,featureCount:data.next.length,savedAt,relativePath});
   try{await store.write(entry,text,{replaceId});memory.delete(entry.id);if(replaceId&&replaceId!==entry.id){entries.delete(replaceId);memory.delete(replaceId);}}catch(error){if(!keepMemory)throw error;memory.set(entry.id,text);entries.set(entry.id,entry);return {entry,persisted:false};}
   entries.set(entry.id,entry);return {entry,persisted:true};
  }
@@ -57,7 +57,7 @@ export function createProjectLibrary({parse,onChoose,getRevision,getModified,sto
  for(const id of ['files','directory'])$(id).onchange=()=>{const files=[...$(id).files];$(id).value='';if(files.length)importFiles(files);};
  return {
   async open(){if(dialog.open)return;const current=++revision;busy=false;controls();$('warning').hidden=!getModified();status('保存履歴を読み込み中…');render();dialog.showModal();try{const saved=await store.list();if(current!==revision||!dialog.open)return;entries=new Map([...entries].filter(([id])=>memory.has(id)));for(const entry of saved)entries.set(entry.id,entry);render();status(entries.size+' 件。画像をクリックすると内容を確認して開けます。');}catch{if(current===revision&&dialog.open)status('保存履歴を読み込めません。ファイルを追加すると画像を確認して開けます。');}},
-  async remember({name,text,data,replaceId}){const {entry}=await register({name,text,data,replaceId});if(dialog.open)render();return entry.id;},
+  async remember(item){const {entry}=await register(item);if(dialog.open)render();return entry.id;},
   cancel(){if(dialog.open)dialog.close();}
  };
 }

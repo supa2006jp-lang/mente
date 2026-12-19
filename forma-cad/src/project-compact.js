@@ -9,3 +9,55 @@ export function compactProjectFeatures(features,records){
   return feature.cadResult?{...feature,cadResult:result}:result;
  });
 }
+
+// Native V3 files written by the CAD kernel can already be free of cached
+// tessellation. Leave their exact surfaces alone. Other encodings go to OCCT.
+function alreadyCompact(brep){
+ return brep.startsWith('\nCASCADE Topology V3,')&&brep.includes('\nPolygon3D 0\n')&&
+  brep.includes('\nPolygonOnTriangulations 0\n')&&brep.includes('\nTriangulations 0\n');
+}
+
+export function createProjectCompactor(kernel,{maxCachedChars=4*1024*1024}={}){
+ let cache=new WeakMap();
+ return {
+  clear(){cache=new WeakMap();},
+  async compact(features){
+   // Preserve the worker's feature/output indices without cloning any meshes.
+   const current=cache,next=new WeakMap(),records=[];
+   let pending=false,remaining=maxCachedChars;
+   function include(output,original,featureIndex,outputIndex,brep){
+    if(output.brep!==original)return;
+    records.push({featureIndex,outputIndex,brep});
+    if(brep.length<=remaining){
+     next.set(output,{original,brep});
+     remaining-=brep.length;
+    }
+   }
+   const request=features.map((feature,featureIndex)=>{
+    const outputs=feature.cadResult?.outputs||(feature.kind==='cadop'?feature.outputs:null)||[];
+    return {kind:'cadop',outputs:outputs.map((output,outputIndex)=>{
+     const {brep}=output;
+     if(!brep)return {};
+     const hit=current.get(output);
+     if(hit?.original===brep){
+      include(output,brep,featureIndex,outputIndex,hit.brep);
+      return {};
+     }
+     if(alreadyCompact(brep))return {};
+     pending=true;
+     return {brep};
+    })};
+   });
+   if(pending){
+    const result=await kernel.run(request,{type:'compactProject'});
+    for(const {featureIndex,outputIndex,brep} of result.records){
+     const feature=features[featureIndex],output=(feature.cadResult||feature).outputs[outputIndex];
+     include(output,request[featureIndex].outputs[outputIndex].brep,featureIndex,outputIndex,brep);
+    }
+   }
+   // Keep just this save. Don't repopulate after an idle/hidden-tab cleanup.
+   if(cache===current)cache=next;
+   return compactProjectFeatures(features,records);
+  }
+ };
+}

@@ -26,8 +26,8 @@ export function createProjectLibraryStore({indexedDB=globalThis.indexedDB,databa
   remove:id=>transaction(['entries','projects'],'readwrite',tx=>{tx.objectStore('entries').delete(id);tx.objectStore('projects').delete(id);})
  };
 }
-export async function projectLibraryEntry({name,text,preview,featureCount,savedAt=Date.now(),relativePath=''}){
- const bytes=new TextEncoder().encode(name+'\0'+text),hash=await crypto.subtle.digest('SHA-256',bytes);
+export async function projectLibraryEntry({name,text,blob=new Blob([text]),preview,featureCount,savedAt=Date.now(),relativePath=''}){
+ const bytes=await new Blob([name+'\0',blob]).arrayBuffer(),hash=await crypto.subtle.digest('SHA-256',bytes);
  const id=Array.from(new Uint8Array(hash),n=>n.toString(16).padStart(2,'0')).join('');
- return {id,name,preview,featureCount,savedAt,relativePath,bytes:new Blob([text]).size};
+ return {id,name,preview,featureCount,savedAt,relativePath,bytes:blob.size};
 }

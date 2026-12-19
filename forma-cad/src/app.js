@@ -467,7 +467,7 @@ let threadDisplayTool=null;
 import {createProjectFileTarget} from './project-file-target.js';
 import {projectLibraryEntry} from './project-library-store.js';
 import {encodeProjectDocument,decodeProjectDocument} from './project-codec.js';
-import {compactProjectFeatures} from './project-compact.js';
+import {createProjectCompactor} from './project-compact.js';
 import {createProjectSaveName} from './project-save-name.js';
 const askProjectSaveName=createProjectSaveName();
 import {renderThreadDialog,threadDialogSpec} from './thread-dialog.js';
@@ -724,7 +724,9 @@ installViewportFrames({canvas:renderer.domElement,scene,render:renderViewport,re
 subscribeKernelActivity(({state})=>{
  if(state==='completed'||state==='error'||state==='cancelled')requestViewportRender();
 });
+const projectCompactor=createProjectCompactor(kernelClient);
 function releaseViewportCaches(){
+ projectCompactor.clear();
  // The scene, current edits, exact preview in use and undo/redo stay live.
  renderer.renderLists.dispose();
  // Incremental redraw stores exact copies of the vertex buffers. If dropped,
@@ -2003,7 +2005,7 @@ function showMeasurement(f,edgeIndex=0){if(f.profile==='point'){$('measurement')
  else{const edge=f.profile==='line'?0:edgeIndex%4,length=f.profile==='line'||edge%2===0?f.width:f.height,angle=((f.angle+(f.profile==='rect'?edge*90:0)+180)%360+360)%360-180;
  $('measurement-title').textContent=f.profile==='line'?'選択した線':'選択した長方形の辺';$('measurement-length').textContent=fmt(length)+' mm';$('measurement-angle').textContent='角度 '+fmt(angle)+'° · '+f.plane+' 平面';}
 }
-function download(data,name,type){const url=URL.createObjectURL(new Blob([data],{type}));const a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1500);}
+function download(data,name,type){const url=URL.createObjectURL(data instanceof Blob&&data.type===type?data:new Blob([data],{type}));const a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1500);}
 let projectFileName='design.forma.json',projectLibraryId=null,projectDocumentRevision=0,projectFileCompressed=false;
 const compressedSaveButton=document.createElement('button');compressedSaveButton.id='save-compressed';compressedSaveButton.type='button';compressedSaveButton.textContent='軽量保存';compressedSaveButton.title='履歴・寸法・再編集用の形状を保って圧縮保存。現在のFORMA CADで開けます。';$('save').after(compressedSaveButton);
 let projectSavedAt=null,projectLoaded=false,projectSaveError=null,projectSaving=false,projectDownloaded=false;
@@ -2089,26 +2091,31 @@ async function readProjectDocument(text){
 }
 const projectLibrary=createProjectLibrary({parse:readProjectDocument,onChoose:item=>projectLoadPreview.show(item),getRevision:()=>toolCancelRevision,getModified:()=>modified});
 $('load-images').onclick=()=>{projectLoadPreview.cancel();projectLibrary.open();};
-async function projectSaveSnapshot({compress=projectFileCompressed,documentOnly=false}={}){
+async function captureSavePreview(){
+ try{return await captureProjectPreview({renderer,camera,meshes:meshes.values(),sketches:sketchGroup.children,asyncRead:true});}
+ catch(error){console.warn('モデル画像を保存できませんでした',error);return null;}
+}
+async function projectSaveSnapshot({compress=projectFileCompressed,documentOnly=false,download=false}={}){
  setWorkflowHiddenBodies([...hiddenBodies],{silent:true});
  const sessionRevision=projectSessionRevision(),sculptSnapshot=publicSculpt?.capture();
  const source=features,dimensions=namedDimensions,drawing=drawingController?.getState()||null,measurements=dimensionMeasure?.getState()||null,documentRevision=projectDocumentRevision,drawingText=JSON.stringify(drawing),measurementsText=JSON.stringify(measurements);
- let previewImage=null;try{previewImage=captureProjectPreview({renderer,camera,meshes:meshes.values(),sketches:sketchGroup.children});}catch(e){console.warn('モデル画像を保存できませんでした',e);}
+ const preview=captureSavePreview();
  let savedFeatures=source;
  if(liveLinkedCopies(source).size){const snapshot=await kernelClient.run(source,{type:'snapshotLinkedCopies'});savedFeatures=withLinkedSnapshots(source,snapshot.outputs);}
- if(savedFeatures.some(f=>(f.cadResult?.outputs||f.outputs||[]).some(o=>o.brep)))try{const compact=await kernelClient.run(savedFeatures,{type:'compactProject'});savedFeatures=compactProjectFeatures(savedFeatures,compact.records);}catch(error){if(error.code==='cancelled')throw error;console.warn('保存データの最適化を省略し、元のデータを保存します',error);}
+ try{savedFeatures=await projectCompactor.compact(savedFeatures);}catch(error){if(error.code==='cancelled')throw error;console.warn('保存データの最適化を省略し、元のデータを保存します',error);}
  const sculptDraft=await portableSculptDraft(sculptSnapshot?.draft,{features:source,namedDimensions:dimensions},{features:savedFeatures,namedDimensions:dimensions});
- const encoded=await encodeProjectDocument({format:'forma-cad',version:1,units:'mm',features:savedFeatures,drawing,measurements,...await portableProjectSessionFields(sculptDraft,{features:source,namedDimensions:dimensions},{features:savedFeatures,namedDimensions:dimensions},{chat:!publicSculpt}),...(Object.keys(dimensions).length?{namedDimensions:dimensions}:{}),...(previewImage?{preview:previewImage}:{})},{compress,documentOnly});
+ const previewImage=await preview;
+ const encoded=await encodeProjectDocument({format:'forma-cad',version:1,units:'mm',features:savedFeatures,drawing,measurements,...await portableProjectSessionFields(sculptDraft,{features:source,namedDimensions:dimensions},{features:savedFeatures,namedDimensions:dimensions},{chat:!publicSculpt}),...(Object.keys(dimensions).length?{namedDimensions:dimensions}:{}),...(previewImage?{preview:previewImage}:{})},{compress,documentOnly,download});
  return {...encoded,data:{next:savedFeatures,preview:previewImage},source,dimensions,drawingText,measurementsText,documentRevision,sculptSnapshot,sessionRevision};
 }
 function markProjectSaved(snapshot,{downloaded=false}={}){
  if(snapshot.documentRevision!==projectDocumentRevision)return;
  projectSavedAt=new Date();projectLoaded=false;projectSaveError=null;projectSaving=false;projectDownloaded=downloaded;
  if(snapshot.sessionRevision===projectSessionRevision()&&(!publicSculpt||publicSculpt.isSnapshotCurrent(snapshot.sculptSnapshot))&&snapshot.source===features&&snapshot.dimensions===namedDimensions&&snapshot.drawingText===JSON.stringify(drawingController?.getState()||null)&&snapshot.measurementsText===JSON.stringify(dimensionMeasure?.getState()||null)){modified=false;projectDrafts?.saved();}
- renderTree();
+ $('dirty').textContent=modified?'•':'';renderProjectSaveStatus();
 }
 async function rememberProjectSave(snapshot,name,replaceId=null){
- try{const id=await projectLibrary.remember({name,text:snapshot.text,data:snapshot.data,replaceId});if(snapshot.documentRevision===projectDocumentRevision)projectLibraryId=id;}
+ try{const id=await projectLibrary.remember({name,text:snapshot.text,blob:snapshot.blob,data:snapshot.data,replaceId});if(snapshot.documentRevision===projectDocumentRevision)projectLibraryId=id;}
  catch{notify(name+' のファイル保存は完了しました。画像一覧への登録に失敗したため「ファイルを追加」で選んでください。');}
 }
 function projectSizeLabel(snapshot){const bytes=snapshot.bytes,size=bytes<1024*1024?fmt(bytes/1024)+' KB':fmt(bytes/1024/1024)+' MB',reduction=snapshot.compressed?Math.round((1-bytes/snapshot.originalBytes)*100):0;return '（'+size+(reduction?'・圧縮で'+reduction+'%削減':'')+'）';}
@@ -2118,8 +2125,8 @@ async function saveProjectAs(compress){
  let name=entered.trim().replace(/[<>:"/\\|?*\u0000-\u001f]/g,'_');if(!name){notify('ファイル名を入力してください');return;}if(!/\.forma\.json$/i.test(name))name=name.replace(/\.json$/i,'')+'.forma.json';
  projectFileControls(true);
  try{
-  const snapshot=await projectSaveSnapshot({compress});if(snapshot.documentRevision!==projectDocumentRevision)return;
-  download(snapshot.text,name,'application/json');attachProjectFile({name,compressed:compress});snapshot.documentRevision=projectDocumentRevision;markProjectSaved(snapshot,{downloaded:true});
+  const snapshot=await projectSaveSnapshot({compress,download:true});if(snapshot.documentRevision!==projectDocumentRevision)return;
+  download(snapshot.blob??snapshot.text,name,'application/json');attachProjectFile({name,compressed:compress});snapshot.documentRevision=projectDocumentRevision;markProjectSaved(snapshot,{downloaded:true});
   notify(name+' を保存しました'+projectSizeLabel(snapshot)+(!snapshot.data.preview&&meshes.size?'（プレビュー画像なし）':''));
   await rememberProjectSave(snapshot,name);
  }catch(error){projectSaveError=error.message;notify('保存できません: '+error.message);}

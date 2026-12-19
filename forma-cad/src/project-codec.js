@@ -16,9 +16,21 @@ async function readBytes(stream,maxBytes=PROJECT_MAX_BYTES){
 
 // Ordinary saves remain version-1 JSON. Lightweight saves retain the complete
 // document, including native BREP, all history and the thumbnail, losslessly.
-export async function encodeProjectDocument(document,{compress=false,documentOnly=false,maxBytes=PROJECT_MAX_BYTES}={}){
+export async function encodeProjectDocument(document,{compress=false,documentOnly=false,download=false,maxBytes=PROJECT_MAX_BYTES}={}){
  if(documentOnly)return {document};
- const limit=projectByteLimit(maxBytes),plain=JSON.stringify(document),size=utf8ByteLength(plain,limit);
+ const limit=projectByteLimit(maxBytes),plain=JSON.stringify(document);
+ // Use one UTF-8 encoding for size validation, download and the gallery hash.
+ // Keep the original text for compatibility with existing gallery databases.
+ if(download&&!compress){
+  // A UTF-16 code unit needs at most three UTF-8 bytes. Check near-limit
+  // projects in chunks before allocating a potentially oversized Blob.
+  if(plain.length*3>limit)assertProjectBytes(utf8ByteLength(plain,limit),'作業データ（展開後）',limit);
+  if(plain.length>=2_000_000)await new Promise(resolve=>setTimeout(resolve,0));
+  const blob=new Blob([plain],{type:'application/json'});
+  assertProjectBytes(blob.size,'作業データ（展開後）',limit);
+  return {text:plain,blob,compressed:false,bytes:blob.size,originalBytes:blob.size};
+ }
+ const size=utf8ByteLength(plain,limit);
  assertProjectBytes(size,'作業データ（展開後）',limit);
  let text=plain,compressed=false;
  if(compress&&typeof CompressionStream==='function'){

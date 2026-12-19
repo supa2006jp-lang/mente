@@ -5,7 +5,7 @@ import {syncBodyPaintRender} from './body-paint-render.js';
 
 // Use committed geometry and a separate render target: tool previews, hidden bodies,
 // selection colors and display clipping must not change the saved model's image.
-export function captureProjectPreview({renderer,camera,meshes,sketches,width=640,height=480}){
+export function captureProjectPreview({renderer,camera,meshes,sketches,width=640,height=480,asyncRead=false}){
  const scene=new THREE.Scene(),group=new THREE.Group(),materials=[];
  scene.background=new THREE.Color('#ffffff');scene.add(group);
  const solids=new Map(),edge=new THREE.LineBasicMaterial({color:0x33332f});materials.push(edge);
@@ -21,8 +21,28 @@ export function captureProjectPreview({renderer,camera,meshes,sketches,width=640
  scene.add(new THREE.HemisphereLight(0xffffff,0x77756e,1.2));const key=new THREE.DirectionalLight(0xffffff,2);key.position.set(-100,-180,240);scene.add(key);const fill=new THREE.DirectionalLight(0xffffff,.3);fill.position.set(-100,40,60);scene.add(fill);
  const target=new THREE.WebGLRenderTarget(width,height,{depthBuffer:true});target.texture.colorSpace=THREE.SRGBColorSpace;
  const previous=renderer.getRenderTarget(),viewport=renderer.getViewport(new THREE.Vector4()),scissor=renderer.getScissor(new THREE.Vector4()),scissorTest=renderer.getScissorTest();
- try{renderer.setRenderTarget(target);renderer.setScissorTest(false);renderer.render(scene,view);const pixels=new Uint8Array(width*height*4);renderer.readRenderTargetPixels(target,0,0,width,height,pixels);const canvas=document.createElement('canvas');canvas.width=width;canvas.height=height;const ctx=canvas.getContext('2d');if(!ctx)throw Error('画像を作成できません');const image=ctx.createImageData(width,height);for(let y=0;y<height;y++)image.data.set(pixels.subarray((height-1-y)*width*4,(height-y)*width*4),y*width*4);ctx.putImageData(image,0,0);return {version:1,dataUrl:canvas.toDataURL('image/jpeg',.85),width,height};}
+ try{
+  renderer.setRenderTarget(target);renderer.setScissorTest(false);renderer.render(scene,view);
+  const pixels=new Uint8Array(width*height*4);
+  if(asyncRead&&renderer.readRenderTargetPixelsAsync){
+   // Queue a copy to a separate GPU buffer, then restore the viewport now.
+   // The renderer must not point at this thumbnail while the user is editing.
+   return renderer.readRenderTargetPixelsAsync(target,0,0,width,height,pixels)
+    .then(()=>previewFromPixels(pixels,width,height));
+  }
+  renderer.readRenderTargetPixels(target,0,0,width,height,pixels);
+  return previewFromPixels(pixels,width,height);
+ }
  finally{renderer.setRenderTarget(previous);renderer.setViewport(viewport);renderer.setScissor(scissor);renderer.setScissorTest(scissorTest);target.dispose();for(const m of materials)m.dispose();}
+}
+
+function previewFromPixels(pixels,width,height){
+ const canvas=document.createElement('canvas');canvas.width=width;canvas.height=height;
+ const ctx=canvas.getContext('2d',{willReadFrequently:true});if(!ctx)throw Error('画像を作成できません');
+ const image=ctx.createImageData(width,height);
+ for(let y=0;y<height;y++)image.data.set(pixels.subarray((height-1-y)*width*4,(height-y)*width*4),y*width*4);
+ ctx.putImageData(image,0,0);
+ return {version:1,dataUrl:canvas.toDataURL('image/jpeg',.85),width,height};
 }
 
 export function previewImageSource(preview){

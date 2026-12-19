@@ -21,7 +21,19 @@ let profile=defaultPrintProfile(),metadata={},revision=0,cached=null;
 const announce=(restoring=false)=>{if(typeof window!=='undefined')window.dispatchEvent(new CustomEvent('forma-project-settings',{detail:{profile:getPrintProfile(),restoring}}));};
 export const getPrintProfile=()=>structuredClone(profile);
 export function setPrintProfile(value,{silent=false}={}){profile=readPrintProfile(value);revision++;if(!silent)announce();return getPrintProfile();}
-export function restoreProjectSession(data={}){restoreRibViewState(data.ribViewState);restoreProjectSearches(data.ribSearches);restoreEngineeringState(data.engineeringState);restoreUsabilityState(data.usabilityState);restoreWorkflowState(data.workflowState);restoreExportRepairHistory(data.exportRepairHistory);restoreCalibrations(data.fitCalibrations);restoreRibCalibrations(data.ribCalibrations);restoreRibPresets(data.ribPresets);restoreRibTrials(data.ribTrials);profile=readPrintProfile(data.printProfile||data.chatWorkspace?.printSettings);metadata={...(data.chatHistory?{chatHistory:structuredClone(data.chatHistory)}:{}),...(data.chatWorkspace?{chatWorkspace:structuredClone(data.chatWorkspace)}:{})};revision++;announce(true);}
+let restoringRibs=false;
+export function restoreProjectSession(data={}){
+ restoreRibViewState(data.ribViewState);restoreProjectSearches(data.ribSearches);restoreEngineeringState(data.engineeringState);restoreUsabilityState(data.usabilityState);restoreWorkflowState(data.workflowState);restoreExportRepairHistory(data.exportRepairHistory);restoreCalibrations(data.fitCalibrations);
+ // These setters also notify their own panels. Report the restore once, after
+ // all settings are ready, without scheduling a draft for an unedited file.
+ restoringRibs=true;
+ try{
+  restoreRibCalibrations(data.ribCalibrations);
+  restoreRibPresets(data.ribPresets);
+  restoreRibTrials(data.ribTrials);
+ }finally{restoringRibs=false;}
+ profile=readPrintProfile(data.printProfile||data.chatWorkspace?.printSettings);metadata={...(data.chatHistory?{chatHistory:structuredClone(data.chatHistory)}:{}),...(data.chatWorkspace?{chatWorkspace:structuredClone(data.chatWorkspace)}:{})};revision++;announce(true);
+}
 export function projectSessionFields(draft,{chat=false}={}){
  const result={ribViewState:ribViewState(),ribSearches:savedProjectSearches(),engineeringState:engineeringState(),usabilityState:usabilityState(),printProfile:getPrintProfile(),fitCalibrations:savedCalibrations(),ribCalibrations:savedRibCalibrations(),ribPresets:savedRibPresets(),ribTrials:savedRibTrials(),exportRepairHistory:exportRepairHistory(),workflowState:workflowState()};if(chat)return result;
  result.sculptDraft=draft||null;if(metadata.chatHistory)result.chatHistory=metadata.chatHistory;
@@ -32,11 +44,9 @@ export const projectSessionRevision=()=>revision+ribViewRevision()+projectSearch
 
 export async function portableProjectSessionFields(draft,before,after,options){await flushProjectSearches();const fields=projectSessionFields(draft,options);fields.ribSearches=await portableProjectSearches(before,after);if(fields.chatWorkspace)fields.chatWorkspace=await portableWorkshopCheckpoint(fields.chatWorkspace,before,after);return fields;}
 
-globalThis.addEventListener?.("forma-rib-calibration",()=>announce(false));
-
-globalThis.addEventListener?.('forma-rib-presets',()=>announce(false));
-
-globalThis.addEventListener?.('forma-rib-trials',()=>announce(false));
+for(const event of ['forma-rib-calibration','forma-rib-presets','forma-rib-trials']){
+ globalThis.addEventListener?.(event,()=>{if(!restoringRibs)announce(false);});
+}
 globalThis.addEventListener?.('forma-rib-search-changed',()=>announce(false));
 
 globalThis.addEventListener?.('forma-rib-view-changed',()=>announce(false));
