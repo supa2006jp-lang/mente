@@ -1,3 +1,4 @@
+import {requestOverlayFrame,cancelOverlayFrame} from './viewport-frames.js';
 import {footDragHandles} from './rib-foot-handles.js';
 import * as THREE from 'three';
 import {ribFreeRect,ribLabelPositions} from './rib-focus-data.js';
@@ -6,8 +7,8 @@ export function footLengthOverlay({dialog,canvas,camera,controls,onCount,onEdit,
  const handles=onMove&&controls?footDragHandles({dialog,host,canvas,camera,controls,onMove,onReject,maxLength}):null;
  let entries=[],preview=null,frame=0,last=0,disabled=false,selected=null,hovered=null;const vector=new THREE.Vector3();
  function select(index){selected=index;last=0;}
- function clear(){handles?.clear();cancelAnimationFrame(frame);frame=0;entries=[];preview=null;hovered=null;host.replaceChildren();onCount(0);}
- function tick(time){frame=requestAnimationFrame(tick);if(time-last<90)return;last=time;
+ function clear(){handles?.clear();cancelOverlayFrame(frame);frame=0;entries=[];preview=null;hovered=null;host.replaceChildren();onCount(0);}
+ function tick(time){frame=requestOverlayFrame(tick);if(time-last<90)return;last=time;
   host.hidden=!dialog.open||!preview?.visible||!preview.parent;if(host.hidden){handles?.clear();onCount(0);return;}if(handles?.active())return;
   const rect=canvas.getBoundingClientRect(),free=ribFreeRect(rect,dialog.getBoundingClientRect()),points=entries.map((e,id)=>{const v=vector.fromArray(e.point).project(camera);return {...e,id,x:rect.left+(v.x+1)*rect.width/2,y:rect.top+(1-v.y)*rect.height/2,clipped:v.z<-1||v.z>1};}).filter(e=>!e.clipped);
   for(const e of entries){e.label.hidden=e.line.hidden=true;if(e.handle)e.handle.hidden=true;}
@@ -23,5 +24,5 @@ export function footLengthOverlay({dialog,canvas,camera,controls,onCount,onEdit,
   const label=document.createElement(onEdit?'button':'span'),line=document.createElement('i');label.dataset.footLengthLabel='';label.dataset.footIndex=r.directionIndex;label.textContent=r.name.replace(/（.*）/,'')+' '+r.length.toFixed(1)+' mm';label.style.cssText='position:absolute;z-index:1;box-sizing:border-box;width:104px;height:27px;min-height:0;margin:0;padding:5px;background:#083748;color:#fff;border:1px solid #26c7ec;border-radius:4px;font:12px sans-serif;text-align:center;white-space:nowrap';
   if(onEdit){label.type='button';label.disabled=disabled;label.style.pointerEvents='auto';label.title=r.name+'の延長を調整';label.setAttribute('aria-label',label.title+'（'+r.length.toFixed(1)+' mm）');label.onpointerdown=e=>e.stopPropagation();label.onclick=e=>{e.stopPropagation();select(r.directionIndex);onEdit(r);};}line.style.cssText='position:absolute;height:1px;background:#26c7ec;transform-origin:0 0';label.hidden=line.hidden=true;host.append(line,label);
   const handle=handles?.create(r,root,label,line);if(handle){handle.disabled=disabled;handle.dataset.zero=String(r.length<1);handle.style.background=r.length<1?'#81969e':'#0785a5';handle.style.borderStyle=r.length<1?'dashed':'solid';handle.onpointerenter=()=>{hovered=r.directionIndex;last=0;};handle.onpointerleave=()=>{hovered=null;last=0;};handle.onfocus=()=>select(r.directionIndex);handle.addEventListener('pointerdown',()=>select(r.directionIndex));}
-  return {...r,label,line,handle};});if(entries.length)frame=requestAnimationFrame(tick);}};
+  return {...r,label,line,handle};});if(entries.length)frame=requestOverlayFrame(tick);}};
 }

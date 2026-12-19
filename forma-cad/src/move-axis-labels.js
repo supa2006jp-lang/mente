@@ -1,3 +1,4 @@
+import {requestOverlayFrame} from './viewport-frames.js';
 import * as THREE from 'three';
 
 export function installMoveAxisLabels(control,helper,camera,canvas,host){
@@ -17,7 +18,7 @@ export function installMoveAxisLabels(control,helper,camera,canvas,host){
     el.style.left=(r.left-h.left+(p.x+1)*r.width/2+dx/length*28)+'px';el.style.top=(r.top-h.top+(1-p.y)*r.height/2+dy/length*22)+'px';
    }
   }
-  requestAnimationFrame(update);
+  requestOverlayFrame(update);
  }
  update();
 }

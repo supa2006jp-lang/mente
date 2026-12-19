@@ -1,3 +1,4 @@
+import {requestOverlayFrame,cancelOverlayFrame} from './viewport-frames.js';
 import * as THREE from 'three';
 import {createMoveGhost,disposeMoveGhost} from './move-cursor.js';
 import {findPanelSpace,projectedBounds} from './panel-placement.js';
@@ -54,7 +55,7 @@ export function createMoveFaceAlignmentView({scene,camera,canvas,host,panel,getB
    label.style.left=x+rect.left-base.left+'px';label.style.top=y+rect.top-base.top+'px';
    placed.push({left:x,right:x+label.offsetWidth,top:y,bottom:y+label.offsetHeight});
   }
-  frame=requestAnimationFrame(update);
+  frame=requestOverlayFrame(update);
  }
  function setFace(role,face,{selected=true}={}){
   if(!face){removeRecord(role);syncState();return;}
@@ -109,7 +110,7 @@ export function createMoveFaceAlignmentView({scene,camera,canvas,host,panel,getB
  function clear(){
   clearPreview();
   for(const role of [...records.keys()])removeRecord(role);
-  if(frame!==null)cancelAnimationFrame(frame);frame=null;
+  if(frame!==null)cancelOverlayFrame(frame);frame=null;
   syncState();
  }
  return {setFace,setAngle,preview,clearPreview,clear};

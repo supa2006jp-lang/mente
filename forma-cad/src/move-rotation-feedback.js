@@ -1,3 +1,4 @@
+import {requestOverlayFrame,cancelOverlayFrame} from './viewport-frames.js';
 import * as THREE from 'three';
 import {rotationAngleText} from './rotation-snap.js';
 
@@ -40,11 +41,11 @@ export function createMoveRotationFeedback({scene,camera,canvas,host,onAngle}){
   const rect=canvas.getBoundingClientRect(),base=host.getBoundingClientRect(),p=projected.copy(anchor).project(camera);
   badge.style.left=Math.max(4,Math.min(rect.width-badge.offsetWidth-4,(p.x+1)*rect.width/2+22))+rect.left-base.left+'px';
   badge.style.top=Math.max(4,Math.min(rect.height-badge.offsetHeight-4,(1-p.y)*rect.height/2-37))+rect.top-base.top+'px';
-  frame=requestAnimationFrame(positionReadout);
+  frame=requestOverlayFrame(positionReadout);
  }
  function hideAngle(){
   finishEdit(false);anchor=null;badge.hidden=true;
-  if(frame!==null)cancelAnimationFrame(frame);frame=null;
+  if(frame!==null)cancelOverlayFrame(frame);frame=null;
  }
  function clear(){
   hideAngle();

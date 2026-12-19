@@ -1,3 +1,4 @@
+import {requestOverlayFrame,cancelOverlayFrame} from './viewport-frames.js';
 import * as THREE from 'three';
 import {fitSelectionBox} from './selection-view.js';
 
@@ -30,7 +31,7 @@ export function createMoveDistanceFeedback({camera,canvas,host}){
   const rect=canvas.getBoundingClientRect(),base=host.getBoundingClientRect(),p=point.copy(anchor).project(camera);
   badge.style.left=rect.left-base.left+Math.max(4,Math.min(rect.width-badge.offsetWidth-4,(p.x+1)*rect.width/2+24))+'px';
   badge.style.top=rect.top-base.top+Math.max(4,Math.min(rect.height-badge.offsetHeight-4,(1-p.y)*rect.height/2+24))+'px';
-  frame=requestAnimationFrame(position);
+  frame=requestOverlayFrame(position);
  }
  return {
   show(delta,axis,center,snapped=false){
@@ -40,6 +41,6 @@ export function createMoveDistanceFeedback({camera,canvas,host}){
    badge.style.backgroundColor=snapped?'#d8f9ec':'#f6fbff';badge.style.borderColor=snapped?'#008b60':'#1679bf';
    badge.hidden=false;anchor=center.clone();if(frame===null)position();
   },
-  hide(){anchor=null;badge.hidden=true;if(frame!==null)cancelAnimationFrame(frame);frame=null;}
+  hide(){anchor=null;badge.hidden=true;if(frame!==null)cancelOverlayFrame(frame);frame=null;}
  };
 }

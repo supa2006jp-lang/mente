@@ -69,8 +69,22 @@ export function kernelTimeout(features,spec){
  return support?180000:90000;
 }
 export class KernelClient {
- constructor(factory=()=>{const url=new URL('kernel-worker.js',import.meta.url);url.search=new URL(import.meta.url).search;return new Worker(url,{type:'module'});},{filletTrialTimeout=4000}={}){this.layoutCheckpoints=new LayoutCheckpoints();this.factory=factory;this.filletTrialTimeout=filletTrialTimeout;this.worker=null;this.pending=new Map();this.next=0;this.active=null;liveClients.add(new WeakRef(this));}
- reset(error=new Error('計算をキャンセルしました')){this.worker?.terminate();this.worker=null;this.active=null;for(const [id,p] of this.pending){clearTimeout(p.timer);p.filletGuard?.clear();const formatted=cadErrorAdvice(error,p.payload.spec);activity(this,id,p,formatted.code==='cancelled'?'cancelled':'error',{error:formatted});p.reject(formatted);}this.pending.clear();}
+ constructor(factory=()=>{const url=new URL('kernel-worker.js',import.meta.url);url.search=new URL(import.meta.url).search;return new Worker(url,{type:'module'});},{filletTrialTimeout=4000,idleTimeoutMs=30000}={}){this.idleTimeoutMs=idleTimeoutMs;this.idleTimer=null;this.layoutCheckpoints=new LayoutCheckpoints();this.factory=factory;this.filletTrialTimeout=filletTrialTimeout;this.worker=null;this.pending=new Map();this.next=0;this.active=null;liveClients.add(new WeakRef(this));}
+ // Worker heaps (including OpenCascade WASM) cannot shrink in place. A
+ // complete model is supplied with the next request, so restart on demand.
+ releaseIfIdle(){
+  if(!this.idleTimeoutMs||this.active!==null||this.pending.size||!this.worker)return false;
+  clearTimeout(this.idleTimer);this.idleTimer=null;
+  this.worker.terminate();this.worker=null;
+  this.layoutCheckpoints=new LayoutCheckpoints();
+  return true;
+ }
+ scheduleRelease(){
+  if(!this.worker||!this.idleTimeoutMs||this.idleTimer!==null)return;
+  this.idleTimer=setTimeout(()=>{this.idleTimer=null;this.releaseIfIdle();},this.idleTimeoutMs);
+  this.idleTimer.unref?.();
+ }
+ reset(error=new Error('計算をキャンセルしました')){clearTimeout(this.idleTimer);this.idleTimer=null;this.worker?.terminate();this.worker=null;this.active=null;for(const [id,p] of this.pending){clearTimeout(p.timer);p.filletGuard?.clear();const formatted=cadErrorAdvice(error,p.payload.spec);activity(this,id,p,formatted.code==='cancelled'?'cancelled':'error',{error:formatted});p.reject(formatted);}this.pending.clear();}
  cancel(id){const p=this.pending.get(id);if(!p)return;clearTimeout(p.timer);p.filletGuard?.clear();this.pending.delete(id);if(this.active===id){this.worker?.terminate();this.worker=null;this.active=null;}const error=cadErrorAdvice('計算をキャンセルしました',p.payload.spec);activity(this,id,p,'cancelled',{error});p.reject(error);this.dispatch();}
  finishFilletInspection(id,worker,reason='trial-time'){
   const p=this.pending.get(id);if(!p||this.active!==id||this.worker!==worker)return;
@@ -87,7 +101,10 @@ export class KernelClient {
  cancelExtrusionPreviews(){for(const [id,p] of [...this.pending])if(p.payload.spec?.type==='exactExtrusionPreview'||p.payload.spec?.type==='extrusionToolPreview'||p.payload.spec?.type==='extrusionJoinInspect'||p.payload.spec?.type==='barrierPreparedPreview'||p.payload.spec?.type==='preview'&&p.payload.spec.operation?.type==='extrusion')this.cancel(id);}
  cancelQueuedExtrusions(){for(const [id,p] of [...this.pending])if(id!==this.active&&(p.payload.spec?.type==='exactExtrusionPreview'||p.payload.spec?.type==='extrusionToolPreview'||p.payload.spec?.type==='extrusionJoinInspect'||p.payload.spec?.type==='barrierPreparedPreview'||p.payload.spec?.type==='preview'&&p.payload.spec.operation?.type==='extrusion'))this.cancel(id);}
  dispatch(){
-  if(this.active!==null)return;const entry=this.pending.entries().next().value;if(!entry)return;const [id,p]=entry;
+  if(this.active!==null)return;const entry=this.pending.entries().next().value;
+  if(!entry){this.scheduleRelease();return;}
+  clearTimeout(this.idleTimer);this.idleTimer=null;
+  const [id,p]=entry;
   if(freshSvgEngine(p.payload.features||[],p.payload.spec)&&this.worker){this.worker.terminate();this.worker=null;}
   if(!this.worker){
    let worker;

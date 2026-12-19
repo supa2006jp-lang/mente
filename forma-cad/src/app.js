@@ -402,7 +402,8 @@ import {symmetricSketchLines} from './sketch-line-symmetry.js';
 import {installSketchDrawingSettings} from './sketch-drawing-settings.js';
 import {createSketchBannerPlacement} from './sketch-banner-placement.js';
 import {installSketchDrawingHelp} from './sketch-drawing-help.js';
-import {kernelClient,KernelClient} from './kernel-client.js';
+import {kernelClient,KernelClient,subscribeKernelActivity} from './kernel-client.js';
+import {installViewportFrames,requestViewportRender} from './viewport-frames.js';
 import {patternSketch} from './patterns.js';
 import {sketchMirrorPlane} from './sketch-mirror.js';
 import {createMirrorGridAxis} from './mirror-grid-axis.js';
@@ -653,14 +654,14 @@ function pressWheelEnter(focus){
  target.dispatchEvent(new KeyboardEvent('keyup',{key:'Enter',code:'Enter',bubbles:true,cancelable:true}));
 }
 function confirmVisibleForm(){if(moveTool?.pickingReference)return false;const form=document.querySelector('dialog[open] form')||(sketchMoveTool?.active?$('sketch-move-panel'):moveTool?.active?$('move-panel'):holeActive?$('hole-panel'):stage==='extrusion'&&!pendingExtrude?$('extrude-distance'):stage==='sketch'&&!sketch?$('editor'):null);if(!form||!form.getClientRects().length)return false;const submit=[...form.querySelectorAll('button,input')].find(el=>el.type==='submit'&&!el.disabled);if(!submit)return false;form.requestSubmit(submit);return true;}
-let controls=new OrbitControls(camera,renderer.domElement);controls.zoomToCursor=true;controls.mouseButtons.LEFT=null;controls.mouseButtons.MIDDLE=THREE.MOUSE.PAN;controls.enableDamping=true;controls.dampingFactor=.12;controls.target.set(0,0,12);controls.minDistance=2;controls.maxDistance=50000;controls.minZoom=.002;controls.maxZoom=10000;
+let controls=new OrbitControls(camera,renderer.domElement);controls.zoomToCursor=true;controls.mouseButtons.LEFT=null;controls.mouseButtons.MIDDLE=THREE.MOUSE.PAN;controls.enableDamping=true;controls.dampingFactor=.12;controls.addEventListener('change',requestViewportRender);controls.target.set(0,0,12);controls.minDistance=2;controls.maxDistance=50000;controls.minZoom=.002;controls.maxZoom=10000;
 scene.add(new THREE.HemisphereLight(0xffffff,0x77756e,1.2));const key=new THREE.DirectionalLight(0xffffff,2.0);key.position.set(-100,-180,240);scene.add(key);const fill=new THREE.DirectionalLight(0xffffff,.3);fill.position.set(-100,40,60);scene.add(fill);
 let grid=cadGrid(10,100);grid.rotation.x=Math.PI/2;grid.position.z=-.05;scene.add(grid);
 const axisGroup=new THREE.Group();
 for(const [end,color] of [[[5000,0,0],0xe94b55],[[0,5000,0],0x42ba54],[[0,0,5000],0x367cdd]]){const g=new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(...end).negate(),new THREE.Vector3(...end)]);axisGroup.add(new THREE.Line(g,new THREE.LineBasicMaterial({color,transparent:true,opacity:.65})));}scene.add(axisGroup);
 const modelGroup=new THREE.Group();scene.add(modelGroup);
 const extrusionBoundaryFeedback=createExtrusionBoundaryFeedback(scene,host);
-const observer=new ResizeObserver(()=>{const w=host.clientWidth,h=host.clientHeight;if(w&&h){renderer.setSize(w,h);camera.left=-100*w/h;camera.right=100*w/h;camera.updateProjectionMatrix();}});observer.observe(host);
+const observer=new ResizeObserver(()=>{const w=host.clientWidth,h=host.clientHeight;if(w&&h){renderer.setSize(w,h);requestViewportRender();camera.left=-100*w/h;camera.right=100*w/h;camera.updateProjectionMatrix();}});observer.observe(host);
 const measurementNavigation=host.parentElement.querySelector('.navigation');
 const measurementPanel=$('measurement');
 const measurementHeader=document.createElement('div');
@@ -719,7 +720,29 @@ if(measurementNavigation){
  measurementLayout.observe(measurementNavigation);
 }
 let viewCube=null,extrusionJoinInspection=null;
-renderer.setAnimationLoop(()=>{imageReferences?.update();sketchNumberTabs?.update({active:stage==='sketch'?enteredSketchNumber:null,enabled:canSwitchSketchNumber()});printQuality?.syncVisibility();printDimensionsView?.sync();viewCube?.update();formTool?.update();updateSelectionUI();selectionLibrary?.update();faceSelectionFeedback?.sync();workspaceImprovements?.sync();historyReferenceRepair?.sync();layoutHistoryRepair?.sync();stlInspection?.sync();stlImport?.sync();printSupportController?.sync();assemblyController?.sync();sketchMoveTool?.update();sketchVertexRotation?.update();sketchConstraintsController?.update();textSketchController?.update();threadDisplayTool?.sync();historyOrganizer?.sync();if(moveTool?.active)controls.enabled=false;if(controls.enabled)controls.update();host.dataset.cameraTarget=JSON.stringify(controls.target.toArray());updateSketchGrid();updateCameraDepth();host.dataset.cameraState=JSON.stringify([...camera.position.toArray(),...camera.quaternion.toArray(),camera.zoom]);host.dataset.cameraClip=JSON.stringify([camera.near,camera.far]);sectionControl?.update();crosshair.update();splineEditor?.update();updateExtrusionOverlay();sketchOffsetDrag?.update();rectangularPatternTool?.update();circularPatternTool?.update();mirrorAxisDrag?.update();updateSplitPreview();offsetPlanePreview?.update();updateCoilFilletOverlay();updateCoilSplitOverlay();updateCoilStopFaceOverlay();updateCircleInput();updateSketchDimensions();updateSketchBannerPlacement();updateChannelVisual();sketchConnectionsView?.update();updateCenterMarkers();updateSelectedPoint();measurementPlacement.update();updateSketchNoticePosition();faceExtrudeShortcut?.update();offsetExtrusionDialog?.update();updateHingeAlignMarkers();updateEdgeOverlay();updateEnclosureTools();enclosureHingeView?.sync();if($('tools-dialog').open){updateBodyNames();if(loftMarkers.length)updateLoftMarkers();}else if(!bodyNames.hidden)bodyNames.hidden=true;if(bodyDisplay)bodyDisplay.withDisplay(()=>renderer.render(scene,camera));else renderer.render(scene,camera);});
+installViewportFrames({canvas:renderer.domElement,scene,render:renderViewport,release:releaseViewportCaches});
+subscribeKernelActivity(({state})=>{
+ if(state==='completed'||state==='error'||state==='cancelled')requestViewportRender();
+});
+function releaseViewportCaches(){
+ // The scene, current edits, exact preview in use and undo/redo stay live.
+ renderer.renderLists.dispose();
+ // Incremental redraw stores exact copies of the vertex buffers. If dropped,
+ // canReuseBodyRender safely rebuilds on the next edit, not on a view change.
+ for(const mesh of meshes.values())delete mesh.userData.renderSource;
+ fastExtrusionPreview.clear();
+ if(stage!=='extrusion'&&!pendingExtrude){
+  extrusionResultCache.clear();
+  unextrudedPreview.clear();
+ }
+ if(!$('tools-dialog').open&&!machiningBusy&&!editingRevolve){
+  machiningResultCache.clear();
+  revolveResultCache.clear();
+ }
+}
+function renderViewport(){
+ imageReferences?.update();sketchNumberTabs?.update({active:stage==='sketch'?enteredSketchNumber:null,enabled:canSwitchSketchNumber()});printQuality?.syncVisibility();printDimensionsView?.sync();viewCube?.update();formTool?.update();updateSelectionUI();selectionLibrary?.update();faceSelectionFeedback?.sync();workspaceImprovements?.sync();historyReferenceRepair?.sync();layoutHistoryRepair?.sync();stlInspection?.sync();stlImport?.sync();printSupportController?.sync();assemblyController?.sync();sketchMoveTool?.update();sketchVertexRotation?.update();sketchConstraintsController?.update();textSketchController?.update();threadDisplayTool?.sync();historyOrganizer?.sync();if(moveTool?.active)controls.enabled=false;if(controls.enabled)controls.update();host.dataset.cameraTarget=JSON.stringify(controls.target.toArray());updateSketchGrid();updateCameraDepth();host.dataset.cameraState=JSON.stringify([...camera.position.toArray(),...camera.quaternion.toArray(),camera.zoom]);host.dataset.cameraClip=JSON.stringify([camera.near,camera.far]);sectionControl?.update();crosshair.update();splineEditor?.update();updateExtrusionOverlay();sketchOffsetDrag?.update();rectangularPatternTool?.update();circularPatternTool?.update();mirrorAxisDrag?.update();updateSplitPreview();offsetPlanePreview?.update();updateCoilFilletOverlay();updateCoilSplitOverlay();updateCoilStopFaceOverlay();updateCircleInput();updateSketchDimensions();updateSketchBannerPlacement();updateChannelVisual();sketchConnectionsView?.update();updateCenterMarkers();updateSelectedPoint();measurementPlacement.update();updateSketchNoticePosition();faceExtrudeShortcut?.update();offsetExtrusionDialog?.update();updateHingeAlignMarkers();updateEdgeOverlay();updateEnclosureTools();enclosureHingeView?.sync();if($('tools-dialog').open){updateBodyNames();if(loftMarkers.length)updateLoftMarkers();}else if(!bodyNames.hidden)bodyNames.hidden=true;if(bodyDisplay)bodyDisplay.withDisplay(()=>renderer.render(scene,camera));else renderer.render(scene,camera);
+}
 let sketchNoticeTimer,enteredSketchNumber=null;
 const sketchNotice=$('sketch-notice'),noticeViewport=host.parentElement;
 noticeViewport.append(sketchNotice);
@@ -930,7 +953,9 @@ function refreshDrawingCoordinates(revision){
  for(const [,mesh] of meshes)mesh.userData.drawingCoordinatesReady=ready;
 }
 let projectDetailRevision=0;
-function renderBodies(next,{colorFeatures=features,progressive=false}={}){clearSketchSnapChoice();extrusionBoundaryFeedback.clear();extrusionResultCache.clear();fastExtrusionPreview.clear();unextrudedPreview.clear();sectionControl?.beforeModelChange();workspaceImprovements?.beforeModelChange();selectionPicker?.close();printQuality?.invalidate();bodyDisplay?.stopExploded(true);const materialVolumes=volumeColorRecords(colorFeatures),splitStyles=sectionBodyStyles(colorFeatures),appearance=bodyAppearances(colorFeatures),faceColors=faceColorsByBody(colorFeatures),qrDisplays=qrBodyDisplays(colorFeatures);fragmentSelection=null;clearBodySelection();clearFaceSelection();
+function renderBodies(next,{colorFeatures=features,progressive=false}={}){
+ requestViewportRender();
+ clearSketchSnapChoice();extrusionBoundaryFeedback.clear();extrusionResultCache.clear();fastExtrusionPreview.clear();unextrudedPreview.clear();sectionControl?.beforeModelChange();workspaceImprovements?.beforeModelChange();selectionPicker?.close();printQuality?.invalidate();bodyDisplay?.stopExploded(true);const materialVolumes=volumeColorRecords(colorFeatures),splitStyles=sectionBodyStyles(colorFeatures),appearance=bodyAppearances(colorFeatures),faceColors=faceColorsByBody(colorFeatures),qrDisplays=qrBodyDisplays(colorFeatures);fragmentSelection=null;clearBodySelection();clearFaceSelection();
  const detailRevision=++projectDetailRevision,detailQueue=[],bodyRecords=currentBodyMeshRecords(colorFeatures);delete host.dataset.projectDetail;
  const oldMeshes=new Map(meshes),oldChildren=[...modelGroup.children],retained=new Set();meshes.clear();let triangles=0,reused=0,created=0;
  for(const [id,brush] of next){
@@ -966,6 +991,7 @@ function renderBodies(next,{colorFeatures=features,progressive=false}={}){clearS
   let added=0;
   const advance=()=>{
    if(detailRevision!==projectDetailRevision)return;
+   requestViewportRender();
    const start=performance.now();
    do{detailQueue[added++]();}while(added<detailQueue.length&&performance.now()-start<8);
    if(added<detailQueue.length){host.dataset.projectDetail=added+'/'+detailQueue.length;requestAnimationFrame(advance);}
@@ -1160,7 +1186,7 @@ function bodyRenameButton(id){
  };
  return button;
 }
-function renderTree(){const splitStyles=sectionBodyStyles(editingSectionSplitId?features.slice(0,features.findIndex(f=>f.id===editingSectionSplitId)):features);
+function renderTree(){requestViewportRender();const splitStyles=sectionBodyStyles(editingSectionSplitId?features.slice(0,features.findIndex(f=>f.id===editingSectionSplitId)):features);
  updatePrintCopyActions();
  printSupportController?.syncSavedExport();
  const facePaintEntries=faceColorsByBody(features);
@@ -1398,6 +1424,7 @@ function updateRegionHover(event){
  const rect=host.getBoundingClientRect();regionHoverLabel.style.left=Math.max(8,Math.min(host.clientWidth-regionHoverLabel.offsetWidth-8,event.clientX-rect.left+14))+'px';regionHoverLabel.style.top=Math.max(8,Math.min(host.clientHeight-regionHoverLabel.offsetHeight-8,event.clientY-rect.top+14))+'px';
 }
 function renderRegions(){
+ requestViewportRender();
  const analysisRevision=++regionAnalysisRevision,input=visibleSketchFeatures(),visibleForAnalysis=[...meshes.values()].filter(m=>m.visible),heavy=needsBackgroundSketchAnalysis(input)||input.some(f=>f.kind==='sketch')&&visibleForAnalysis.reduce((n,m)=>n+(m.geometry.index?.count||m.geometry.attributes.position.count),0)>15000;
  const analyzed=heavy?backgroundRegions.read(input,meshes):null;
  clearRegionHover();
@@ -1626,7 +1653,7 @@ function fitSelection(){
  const box=bodyDisplay?bodyDisplay.withDisplay(collect):collect(),enabled=controls.enabled,target=fitSelectionBox(camera,box,host.clientWidth,host.clientHeight);if(target)resetViewControls(target,enabled);
 }
 $('fit-selection').onclick=fitSelection;
-function resetViewControls(target,enabled=true){controls.dispose();controls=new OrbitControls(camera,renderer.domElement);controls.zoomToCursor=true;controls.mouseButtons.LEFT=null;controls.mouseButtons.MIDDLE=THREE.MOUSE.PAN;controls.target.copy(target);controls.minDistance=2;controls.maxDistance=50000;controls.minZoom=.002;controls.maxZoom=10000;controls.update();controls.enableDamping=true;controls.dampingFactor=.12;controls.enabled=enabled&&!moveTool?.active;}
+function resetViewControls(target,enabled=true){controls.dispose();controls=new OrbitControls(camera,renderer.domElement);controls.addEventListener('change',requestViewportRender);controls.zoomToCursor=true;controls.mouseButtons.LEFT=null;controls.mouseButtons.MIDDLE=THREE.MOUSE.PAN;controls.target.copy(target);controls.minDistance=2;controls.maxDistance=50000;controls.minZoom=.002;controls.maxZoom=10000;controls.update();controls.enableDamping=true;controls.dampingFactor=.12;controls.enabled=enabled&&!moveTool?.active;}
 function setView(v){if(!(sketch&&$('profile').value==='point'))finishSketch(false);const dist=camera.position.distanceTo(controls.target);let direction;camera.up.set(0,0,1);if(v==='top'){direction=new THREE.Vector3(0,0,1);camera.up.set(0,1,0);}else if(v==='front')direction=new THREE.Vector3(0,-1,0);else if(v==='right')direction=new THREE.Vector3(1,0,0);else direction=new THREE.Vector3(1,-1.3,1).normalize();const target=controls.target.clone();camera.position.copy(target).addScaledVector(direction,dist);resetViewControls(target);$('view-label').textContent={top:'上面',front:'正面',right:'右側面',iso:'平行投影'}[v];}
 let cubeOrbit=null;
 function setCubeView(direction,label){if(!(sketch&&$('profile').value==='point'))finishSketch(false);const target=controls.target.clone(),distance=camera.position.distanceTo(target);camera.up.set(0,0,1);if(Math.abs(direction.z)>.999)camera.up.set(0,direction.z>0?1:-1,0);camera.position.copy(target).addScaledVector(direction,distance);camera.lookAt(target);resetViewControls(target);$('view-label').textContent=label+'の視点';viewCube.update();}

@@ -1,3 +1,4 @@
+import {requestViewportRender} from './viewport-frames.js';
 import {localTrialRecord,recordRibTrial} from './reinforcement-rib-trials.js';
 import {ribPresetKeys,savedRibPresets,saveRibPreset,removeRibPreset} from './reinforcement-rib-presets.js';
 export function installRibProductionUI({dialog,rawInput,writeInput,aux,notify,getProfile,showRegions,animate,getInput}){
@@ -19,7 +20,7 @@ export function installRibProductionUI({dialog,rawInput,writeInput,aux,notify,ge
  q('[data-restore-reduction]').onclick=()=>{if(!before||JSON.stringify(rawInput())!==expected){notify('条件が変わりました。候補を計算し直してください。');return;}writeInput(before);expected=JSON.stringify(rawInput());emit([]);};
  function pause(){playing=false;cancelAnimationFrame(frame);frame=0;}
  function show(){if(!data||!steps.length)return;const step=steps[index];q('[data-animation-step]').textContent=`${index+1} / ${steps.length}：${step.label}`;q('[data-animation-step]').dataset.step=String(index);animate({data,steps,index,progress,target:fields.target.value});}
- function tick(now){if(!playing)return;progress+=Math.min(100,now-lastTime)/1100;lastTime=now;if(progress>=1){if(index===steps.length-1||steps[index].blocked){progress=1;pause();show();return;}index++;progress=0;}show();frame=requestAnimationFrame(tick);}
+ function tick(now){if(!playing)return;requestViewportRender();progress+=Math.min(100,now-lastTime)/1100;lastTime=now;if(progress>=1){if(index===steps.length-1||steps[index].blocked){progress=1;pause();show();return;}index++;progress=0;}show();frame=requestAnimationFrame(tick);}
  q('[data-load-animation]').onclick=async()=>{pause();animate(null);try{const r=await aux({...getInput(),removalAnimation:true},{preservePreview:true});data=r.analysis;buildSteps(false);index=0;progress=0;show();sync();}catch(e){notify(e.message);}};
  function buildSteps(reorder){steps=[];const removed=new Set(),order=reorder?[...data.orderCheck.order,...data.orderCheck.unresolved]:data.groups.map((_,i)=>i);
   for(const group of order){const g=data.groups[group],row=data.orderCheck.rows[group],hits=row.collisions.filter(c=>c.index===undefined||!removed.has(c.index)),blocked=row.status==='unknown'||hits.length>0,travel=blocked?Math.max(0,(hits.length?Math.min(...hits.map(h=>h.distance)):.05)-.05):25;

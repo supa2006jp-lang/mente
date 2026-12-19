@@ -15,7 +15,20 @@ export function installKernelActivityView({host,onFailure,onSuccess,getBodyName,
  const history=document.createElement('dialog');history.className='workspace-hub';history.id='task-history-dialog';history.innerHTML='<h3>処理履歴</h3><p>直近20件。失敗した加工は問題箇所を確認して再試行できます。</p><div data-rows></div><button data-close>閉じる</button>';document.body.append(history);history.querySelector('[data-close]').onclick=()=>history.close();
  function renderHistory(){const list=history.querySelector('[data-rows]');list.replaceChildren();for(const row of records){const el=document.createElement('p');el.textContent=row.name+' ／ '+({completed:'完了',cancelled:'中止',error:'失敗'})[row.state]+' ／ '+row.seconds+'秒'+(row.target?' ／ '+row.target:'')+(row.error?'\n'+row.error:'');if(row.state==='error'&&row.spec&&row.features&&(!getFeatures||row.features===getFeatures())){const retry=document.createElement('button');retry.textContent='問題箇所・修正候補を見る';retry.onclick=()=>{history.close();onFailure?.(row.failure,row.spec,row.features);};el.append(retry);}list.append(el);}if(!records.length)list.textContent='処理履歴はまだありません。';}
  historyButton.onclick=()=>{renderHistory();history.showModal();};
- function remember(job){const op=job.spec?.type==='preview'?job.spec.operation:job.spec;const ids=op?.targets||op?.targetBodies||[op?.target].filter(Boolean);if(job.state==='error')for(const old of records)old.features=undefined;records.unshift({name:job.name||names[op?.type]||'形状計算',state:job.state,seconds:Math.max(0,Math.round((Date.now()-(job.started||job.created||Date.now()))/1000)),target:ids.map(id=>getBodyName?.(id)||id).join('、'),error:job.error?.message||'',spec:job.spec,failure:job.error,features:job.state==='error'?job.features:undefined});records.splice(20);if(history.open)renderHistory();}
+ function remember(job){
+  const op=job.spec?.type==='preview'?job.spec.operation:job.spec;
+  const ids=op?.targets||op?.targetBodies||[op?.target].filter(Boolean);
+  const row={name:job.name||names[op?.type]||'形状計算',state:job.state,
+   seconds:Math.max(0,Math.round((Date.now()-(job.started||job.created||Date.now()))/1000)),
+   target:ids.map(id=>getBodyName?.(id)||id).join('、'),error:job.error?.message||''};
+  // Request payloads can contain full meshes or imported files. Only the
+  // most recent failure offers a retry; completed items need just the text.
+  if(job.state==='error'){
+   for(const old of records){delete old.features;delete old.spec;delete old.failure;}
+   Object.assign(row,{features:job.features,spec:job.spec,failure:job.error});
+  }
+  records.unshift(row);records.splice(20);if(history.open)renderHistory();
+ }
  window.addEventListener('forma-task-progress',({detail:e})=>{const id='ai:'+e.id,job={...jobs.get(id),...e,name:'AIモデリング',progress:{stage:e.stage},client:aiClient,spec:{type:'ai'}};if(['completed','error','cancelled'].includes(e.state)){remember({...job,spec:null});jobs.delete(id);}else jobs.set(id,job);render();});
  const key=event=>{if(!clients.has(event.client))clients.set(event.client,++clientIndex);return clients.get(event.client)+':'+event.id;};
  function render(){

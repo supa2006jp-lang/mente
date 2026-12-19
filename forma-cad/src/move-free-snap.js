@@ -1,3 +1,4 @@
+import {requestOverlayFrame,cancelOverlayFrame} from './viewport-frames.js';
 import * as THREE from 'three';
 import {constrainMoveDelta} from './move-cursor.js';
 import {moveBodyPointReferences} from './move-reference-points.js';
@@ -83,7 +84,7 @@ export function createFreeMoveSnapMarker({host,canvas,camera}){
   create('rect',{x,y,width,height:26,rx:5,fill:'white',stroke:'#00885c','stroke-width':1.5},group);create('text',{x:x+width/2,y:y+17,'text-anchor':'middle',fill:'#006847','font-size':12,'font-family':'sans-serif'},group).textContent=label;
   layer.setAttribute('aria-label',current.source+' → '+label);
  }
- function tick(){if(!current)return;camera.updateMatrixWorld(true);const rect=canvas.getBoundingClientRect(),next=[rect.left,rect.top,rect.width,rect.height,...camera.matrixWorld.elements,...camera.projectionMatrix.elements,...current.point.toArray()].join(',');if(next!==signature){signature=next;draw();}frame=requestAnimationFrame(tick);}
- function close(){current=null;if(frame!==null)cancelAnimationFrame(frame);frame=null;layer.style.display='none';layer.replaceChildren();delete host.dataset.moveFreeSnap;}
+ function tick(){if(!current)return;camera.updateMatrixWorld(true);const rect=canvas.getBoundingClientRect(),next=[rect.left,rect.top,rect.width,rect.height,...camera.matrixWorld.elements,...camera.projectionMatrix.elements,...current.point.toArray()].join(',');if(next!==signature){signature=next;draw();}frame=requestOverlayFrame(tick);}
+ function close(){current=null;if(frame!==null)cancelOverlayFrame(frame);frame=null;layer.style.display='none';layer.replaceChildren();delete host.dataset.moveFreeSnap;}
  return {show(snap){close();current=snap;signature='';host.dataset.moveFreeSnap=JSON.stringify({type:snap.type,source:snap.source,target:snap.target,point:snap.point.toArray(),position:snap.position.toArray()});layer.style.display='block';tick();},close};
 }

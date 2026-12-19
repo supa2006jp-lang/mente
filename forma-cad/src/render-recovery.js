@@ -1,3 +1,5 @@
+import {requestViewportRender} from './viewport-frames.js';
+
 // Refresh GPU resources after an OS overlay or restored WebGL context.
 // Keep camera, model, selection and unfinished sketch data intact.
 export function installRenderRecovery({renderer,scene,host,cancelInput,refreshGrids,button}){
@@ -24,6 +26,7 @@ export function installRenderRecovery({renderer,scene,host,cancelInput,refreshGr
    if(width&&height){renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,2));renderer.setSize(width,height);renderer.setViewport(0,0,width,height);}
    renderer.setScissorTest(false);renderer.clear(true,true,true);
    host.dataset.renderStatus='ready';host.dataset.renderRecovery=String(++revision);
+   requestViewportRender();
   });
  }
  window.addEventListener('blur',cancelInput);

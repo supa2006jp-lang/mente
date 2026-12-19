@@ -154,7 +154,9 @@ export function createStlImportDialog({anchor,scene,fitPreview,getFeatures,canOp
  draggableDialog(dialog);
 
  const get = key => dialog.querySelector('[data-'+key+']');
- const kernel = new KernelClient();
+ // Inspection, simplification and conversion share a worker-local STL session.
+ // reset() below releases it when the user closes or replaces the import.
+ const kernel = new KernelClient(undefined,{idleTimeoutMs:0});
  const sourceGroup = new THREE.Group(), markGroup = new THREE.Group(), outputGroup = new THREE.Group(), heatGroup = new THREE.Group();
  scene.add(sourceGroup,markGroup,outputGroup,heatGroup);
  let token = 0, session = '', parts = [], active = null, marker = null, outputs = null, compare = false;

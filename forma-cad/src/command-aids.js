@@ -1,3 +1,4 @@
+import {requestOverlayFrame,cancelOverlayFrame} from './viewport-frames.js';
 import {categoryFor,categories,purposes,geometryIssue,legalValue} from './command-aid-settings.js';
 import {dimensionKind,dimensionUnit,illustration} from './command-aid-diagrams.js';
 import {liveRidgeFit} from './snap-lid-ridge-ui.js';
@@ -61,7 +62,7 @@ export function dimensionFocus(view){
  let current,frame,actionsKey;
  function close(root){
   if(!current||root&&current.root!==root)return;
-  cancelAnimationFrame(frame);
+  cancelOverlayFrame(frame);
   highlight.clear();current=null;actionsKey=null;
   if(card.hidePopover&&card.matches(':popover-open'))card.hidePopover();
   card.remove();
@@ -85,7 +86,7 @@ export function dimensionFocus(view){
    card.dataset.area=area;
    at('surface').textContent=area?'3D  •  '+area:'';
   }
-  frame=requestAnimationFrame(position);
+  frame=requestOverlayFrame(position);
  }
  function show(context){
   const {info,root,issue,reset,fix}=context;

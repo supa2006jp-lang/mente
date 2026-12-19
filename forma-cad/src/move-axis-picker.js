@@ -1,3 +1,4 @@
+import {requestOverlayFrame,cancelOverlayFrame} from './viewport-frames.js';
 import {cadPosition} from './cad-coordinates.js';
 import * as THREE from 'three';
 import {accelerateMeshPicking} from './mesh-picking.js';
@@ -88,8 +89,8 @@ export function createMoveAxisPicker({host,canvas,camera,getSources,getRevision=
   guideLayer=create('g',{'pointer-events':'none','aria-hidden':'true'},group);updateGuide();host.dataset[dataset+'CandidateCount']=String(candidates.length);onUpdate(candidates);
   if(focused)[...layer.querySelectorAll('[role=button]')].find(el=>(el.getAttribute('data-point')||el.getAttribute('aria-label'))===focused)?.focus({preventScroll:true});
  }
- function tick(){if(!active)return;camera.updateMatrixWorld(true);const r=canvas.getBoundingClientRect(),next=[r.left,r.top,r.width,r.height,...camera.matrixWorld.elements,...camera.projectionMatrix.elements,getRevision()].join(',');if(next!==signature){signature=next;render();}frame=requestAnimationFrame(tick);}
+ function tick(){if(!active)return;camera.updateMatrixWorld(true);const r=canvas.getBoundingClientRect(),next=[r.left,r.top,r.width,r.height,...camera.matrixWorld.elements,...camera.projectionMatrix.elements,getRevision()].join(',');if(next!==signature){signature=next;render();}frame=requestOverlayFrame(tick);}
  const pointer=e=>{if(active){const r=canvas.getBoundingClientRect();highlight(nearestMoveAxis(candidates,e.clientX-r.left,e.clientY-r.top));}};canvas.addEventListener('pointermove',pointer);canvas.addEventListener('pointerleave',()=>highlight(null));
- function close(){active=false;if(frame!==null)cancelAnimationFrame(frame);frame=null;layer.style.display='none';layer.replaceChildren();visuals.clear();candidates=[];hover=null;guideLayer=null;delete host.dataset[dataset+'CandidateCount'];delete host.dataset[dataset+'Hover'];}
+ function close(){active=false;if(frame!==null)cancelOverlayFrame(frame);frame=null;layer.style.display='none';layer.replaceChildren();visuals.clear();candidates=[];hover=null;guideLayer=null;delete host.dataset[dataset+'CandidateCount'];delete host.dataset[dataset+'Hover'];}
  return {open(){close();active=true;layer.style.display='block';signature='';tick();},close,pick(event){const r=canvas.getBoundingClientRect();return nearestMoveAxis(candidates,event.clientX-r.left,event.clientY-r.top);}};
 }
