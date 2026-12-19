@@ -9,6 +9,12 @@ export function serializeCadShape(shape){
 }
 export function compactBrep(brep){
  const copy=R.deserializeShape(brep).asShape3D();
- try{R.getOC().BRepTools.Clean(copy.wrapped,false);return copy.serialize();}
+ try{return serializeWithoutMesh(copy);}
  finally{copy.delete();}
+}
+
+// Only for independent shapes owned by the caller, after all mesh reads.
+export function serializeWithoutMesh(shape){
+ R.getOC().BRepTools.Clean(shape.wrapped,false);
+ return shape.serialize();
 }

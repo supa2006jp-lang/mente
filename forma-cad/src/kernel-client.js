@@ -130,6 +130,7 @@ export class KernelClient {
   if(data.layoutCheckpoint){this.layoutCheckpoints.add(data.layoutCheckpoint);return;}
   if(data.progress){
    if(pending.supportSuperseded)return;
+   if(data.progress.preparedSave){pending.onProgress?.(data.progress);return;}
    const progress=pending.filletGuard.progress(data.progress);
    activity(this,data.id,pending,'progress',{progress});pending.onProgress?.(progress);return;
   }

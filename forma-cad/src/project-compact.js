@@ -12,19 +12,35 @@ export function compactProjectFeatures(features,records){
 
 // Native V3 files written by the CAD kernel can already be free of cached
 // tessellation. Leave their exact surfaces alone. Other encodings go to OCCT.
-function alreadyCompact(brep){
+export function alreadyCompact(brep){
  return brep.startsWith('\nCASCADE Topology V3,')&&brep.includes('\nPolygon3D 0\n')&&
   brep.includes('\nPolygonOnTriangulations 0\n')&&brep.includes('\nTriangulations 0\n');
 }
 
 export function createProjectCompactor(kernel,{maxCachedChars=4*1024*1024}={}){
- let cache=new WeakMap();
+ let cache=new WeakMap(),prepared=new WeakMap(),byId=new Map();
  return {
   clear(){cache=new WeakMap();},
+  // Keep only reduced data for the first save, never the source mesh.
+  // Both indexes release their data when the original output is collected.
+  prepare(features,records,source=features){
+   prepared=new WeakMap();byId=new Map();
+   if(!records?.length)return;
+   let remaining=maxCachedChars;
+   for(const {featureIndex,outputIndex,brep} of records){
+    const feature=features[featureIndex],output=(feature?.cadResult||feature)?.outputs?.[outputIndex];
+    const before=source[featureIndex];
+    if(!output?.brep||output.brep!==(before?.cadResult||before)?.outputs?.[outputIndex]?.brep)continue;
+    if(!brep||brep.length>=output.brep.length||brep.length>remaining)continue;
+    prepared.set(output,{original:output.brep,brep});
+    if(output.id)byId.set(output.id,new WeakRef(output));
+    remaining-=brep.length;
+   }
+  },
   async compact(features){
    // Preserve the worker's feature/output indices without cloning any meshes.
-   const current=cache,next=new WeakMap(),records=[];
-   let pending=false,remaining=maxCachedChars;
+   const current=cache,opening=prepared,next=new WeakMap(),records=[];
+   let usedPrepared=false,pending=false,remaining=maxCachedChars;
    function include(output,original,featureIndex,outputIndex,brep){
     if(output.brep!==original)return;
     records.push({featureIndex,outputIndex,brep});
@@ -43,6 +59,12 @@ export function createProjectCompactor(kernel,{maxCachedChars=4*1024*1024}={}){
       include(output,brep,featureIndex,outputIndex,hit.brep);
       return {};
      }
+     const ready=opening.get(output)??opening.get(byId.get(output.id)?.deref());
+     if(ready?.original===brep){
+      include(output,brep,featureIndex,outputIndex,ready.brep);
+      usedPrepared=true;
+      return {};
+     }
      if(alreadyCompact(brep))return {};
      pending=true;
      return {brep};
@@ -57,6 +79,7 @@ export function createProjectCompactor(kernel,{maxCachedChars=4*1024*1024}={}){
    }
    // Keep just this save. Don't repopulate after an idle/hidden-tab cleanup.
    if(cache===current)cache=next;
+   if(prepared===opening&&usedPrepared){prepared=new WeakMap();byId.clear();}
    return compactProjectFeatures(features,records);
   }
  };

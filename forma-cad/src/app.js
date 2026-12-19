@@ -2057,6 +2057,7 @@ const projectLoadPreview=createProjectLoadPreview({
    future.length=0;
    renderTree();
    $('delete').hidden=true;$('apply').textContent='作成';$('editor-title').textContent='新しい工程';fit();
+   projectCompactor.prepare(features,item.preparedSave,item.next);
    if(item.progressive)verifyLoadedProjectDisplay(features);
    if(item.restoreSupport&&item.supportFailure){
     printSupportController.restoreFailure(item.supportFailure,{fromFile:true});
@@ -2070,7 +2071,11 @@ async function verifyLoadedProjectDisplay(original){
  projectDisplayVerifier.reset();
  const documentRevision=projectDocumentRevision;
  try{
-  const repair=await projectDisplayVerifier.run(original,{type:'repairProjectDisplay'},{foreground:true});
+  const repair=await projectDisplayVerifier.run(original,{type:'repairProjectDisplay',prepareSave:'early'},{
+   foreground:true,onProgress({preparedSave}){
+    if(preparedSave&&documentRevision===projectDocumentRevision&&features===original&&!document.hidden)projectCompactor.prepare(original,preparedSave);
+   }
+  });
   if(documentRevision!==projectDocumentRevision||features!==original)return;
   host.dataset.projectDisplayRepair=JSON.stringify({count:repair.records.length,warnings:repair.warnings});
   if(!repair.records.length)return;
@@ -2086,8 +2091,8 @@ async function readProjectDocument(text){
  const {document:documentData,compressed}=typeof text==='string'?await decodeProjectDocument(text):{document:text,compressed:false},validated=validateProject(documentData);let supportFailure=null,supportFailureWarning='';
  try{supportFailure=printSupportFailureFromDocument(documentData);}catch(error){supportFailureWarning=error.message;}
  const progressive=needsProgressiveProjectDisplay(validated);
- const repair=!progressive&&validated.some(f=>(f.cadResult?.outputs||f.outputs||[]).some(o=>o.brep))?await kernelClient.run(validated,{type:'repairProjectDisplay'}):{records:[],warnings:[]};
- const next=importBodyAppearance(applyProjectDisplayRepairs(validated,repair.records),documentData.modelInfo);await legacyRebuild.prepare(next);return {next,dimensions:resolveDimensionRules(documentData.namedDimensions,readEngineeringState(documentData.engineeringState).dimensionRules),drawingData:readDrawingState(documentData.drawing),measurementData:readMeasurementState(documentData.measurements),preview:repair.records.length?null:documentData.preview,compressed,progressive,displayRepair:{count:repair.records.length,warnings:repair.warnings},supportFailure,supportFailureWarning,sculptDraft:readPublicSculptDraft(documentData),projectSessionData:{ribViewState:documentData.ribViewState,ribSearches:documentData.ribSearches,engineeringState:readEngineeringState(documentData.engineeringState),usabilityState:readUsabilityState(documentData.usabilityState),workflowState:documentData.workflowState,exportRepairHistory:documentData.exportRepairHistory,fitCalibrations:documentData.fitCalibrations,ribCalibrations:readRibCalibrations(documentData.ribCalibrations),ribPresets:readRibPresets(documentData.ribPresets),ribTrials:readRibTrials(documentData.ribTrials),printProfile:readPrintProfile(documentData.printProfile||documentData.chatWorkspace?.printSettings),chatWorkspace:documentData.chatWorkspace,chatHistory:documentData.chatHistory}};
+ const repair=!progressive&&validated.some(f=>(f.cadResult?.outputs||f.outputs||[]).some(o=>o.brep))?await kernelClient.run(validated,{type:'repairProjectDisplay',prepareSave:'reuse'}):{records:[],warnings:[]};
+ const next=importBodyAppearance(applyProjectDisplayRepairs(validated,repair.records),documentData.modelInfo);await legacyRebuild.prepare(next);return {next,preparedSave:repair.compacted,dimensions:resolveDimensionRules(documentData.namedDimensions,readEngineeringState(documentData.engineeringState).dimensionRules),drawingData:readDrawingState(documentData.drawing),measurementData:readMeasurementState(documentData.measurements),preview:repair.records.length?null:documentData.preview,compressed,progressive,displayRepair:{count:repair.records.length,warnings:repair.warnings},supportFailure,supportFailureWarning,sculptDraft:readPublicSculptDraft(documentData),projectSessionData:{ribViewState:documentData.ribViewState,ribSearches:documentData.ribSearches,engineeringState:readEngineeringState(documentData.engineeringState),usabilityState:readUsabilityState(documentData.usabilityState),workflowState:documentData.workflowState,exportRepairHistory:documentData.exportRepairHistory,fitCalibrations:documentData.fitCalibrations,ribCalibrations:readRibCalibrations(documentData.ribCalibrations),ribPresets:readRibPresets(documentData.ribPresets),ribTrials:readRibTrials(documentData.ribTrials),printProfile:readPrintProfile(documentData.printProfile||documentData.chatWorkspace?.printSettings),chatWorkspace:documentData.chatWorkspace,chatHistory:documentData.chatHistory}};
 }
 const projectLibrary=createProjectLibrary({parse:readProjectDocument,onChoose:item=>projectLoadPreview.show(item),getRevision:()=>toolCancelRevision,getModified:()=>modified});
 $('load-images').onclick=()=>{projectLoadPreview.cancel();projectLibrary.open();};
@@ -2104,8 +2109,9 @@ async function projectSaveSnapshot({compress=projectFileCompressed,documentOnly=
  if(liveLinkedCopies(source).size){const snapshot=await kernelClient.run(source,{type:'snapshotLinkedCopies'});savedFeatures=withLinkedSnapshots(source,snapshot.outputs);}
  try{savedFeatures=await projectCompactor.compact(savedFeatures);}catch(error){if(error.code==='cancelled')throw error;console.warn('保存データの最適化を省略し、元のデータを保存します',error);}
  const sculptDraft=await portableSculptDraft(sculptSnapshot?.draft,{features:source,namedDimensions:dimensions},{features:savedFeatures,namedDimensions:dimensions});
+ const data={format:'forma-cad',version:1,units:'mm',features:savedFeatures,drawing,measurements,...await portableProjectSessionFields(sculptDraft,{features:source,namedDimensions:dimensions},{features:savedFeatures,namedDimensions:dimensions},{chat:!publicSculpt}),...(Object.keys(dimensions).length?{namedDimensions:dimensions}:{})};
+ const encoded=await encodeProjectDocument(data,{compress,documentOnly,download,pendingPreview:preview});
  const previewImage=await preview;
- const encoded=await encodeProjectDocument({format:'forma-cad',version:1,units:'mm',features:savedFeatures,drawing,measurements,...await portableProjectSessionFields(sculptDraft,{features:source,namedDimensions:dimensions},{features:savedFeatures,namedDimensions:dimensions},{chat:!publicSculpt}),...(Object.keys(dimensions).length?{namedDimensions:dimensions}:{}),...(previewImage?{preview:previewImage}:{})},{compress,documentOnly,download});
  return {...encoded,data:{next:savedFeatures,preview:previewImage},source,dimensions,drawingText,measurementsText,documentRevision,sculptSnapshot,sessionRevision};
 }
 function markProjectSaved(snapshot,{downloaded=false}={}){

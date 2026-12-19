@@ -14,21 +14,51 @@ async function readBytes(stream,maxBytes=PROJECT_MAX_BYTES){
  const bytes=new Uint8Array(size);let at=0;for(const chunk of chunks){bytes.set(chunk,at);at+=chunk.byteLength;}return bytes;
 }
 
+const yieldToUI=()=>globalThis.scheduler?.yield?.()??new Promise(resolve=>setTimeout(resolve,0));
+
+// Blob encodes strings synchronously. Give input and painting a turn between
+// large pieces and never split a UTF-16 surrogate pair at the boundary.
+async function downloadBlob(text,limit){
+ const parts=[];
+ let bytes=0;
+ for(let start=0;start<text.length;){
+  if(text.length>=2_000_000)await yieldToUI();
+  let end=Math.min(start+4*1024*1024,text.length);
+  const last=text.charCodeAt(end-1);
+  if(end<text.length&&last>=0xd800&&last<=0xdbff)end++;
+  const part=new Blob([text.slice(start,end)]);
+  bytes+=part.size;
+  assertProjectBytes(bytes,'作業データ（展開後）',limit);
+  parts.push(part);start=end;
+ }
+ return new Blob(parts,{type:'application/json'});
+}
+
 // Ordinary saves remain version-1 JSON. Lightweight saves retain the complete
 // document, including native BREP, all history and the thumbnail, losslessly.
-export async function encodeProjectDocument(document,{compress=false,documentOnly=false,download=false,maxBytes=PROJECT_MAX_BYTES}={}){
+export async function encodeProjectDocument(document,{compress=false,documentOnly=false,download=false,pendingPreview,maxBytes=PROJECT_MAX_BYTES}={}){
+ const streamPreview=download&&!documentOnly&&!compress&&pendingPreview&&!Object.hasOwn(document,'preview');
+ if(pendingPreview&&!streamPreview){
+  const preview=await pendingPreview;
+  if(preview)document={...document,preview};
+ }
  if(documentOnly)return {document};
+ if(streamPreview)await yieldToUI();
  const limit=projectByteLimit(maxBytes),plain=JSON.stringify(document);
- // Use one UTF-8 encoding for size validation, download and the gallery hash.
- // Keep the original text for compatibility with existing gallery databases.
  if(download&&!compress){
-  // A UTF-16 code unit needs at most three UTF-8 bytes. Check near-limit
-  // projects in chunks before allocating a potentially oversized Blob.
-  if(plain.length*3>limit)assertProjectBytes(utf8ByteLength(plain,limit),'作業データ（展開後）',limit);
-  if(plain.length>=2_000_000)await new Promise(resolve=>setTimeout(resolve,0));
-  const blob=new Blob([plain],{type:'application/json'});
+  // The preview is the last property. Prepare one UTF-8 Blob for the model
+  // while reading the GPU result, then append just the missing JSON suffix.
+  assertProjectBytes(plain.length,'作業データ（展開後）',limit);
+  const prefix=streamPreview?plain.slice(0,-1):plain;
+  let blob=await downloadBlob(prefix,limit),text=plain;
+  if(streamPreview){
+   const preview=await pendingPreview;
+   const suffix=preview?(plain==='{}'?'':',')+'"preview":'+JSON.stringify(preview)+'}':'}';
+   blob=new Blob([blob,suffix],{type:blob.type});
+   if(preview)text=prefix+suffix;
+  }
   assertProjectBytes(blob.size,'作業データ（展開後）',limit);
-  return {text:plain,blob,compressed:false,bytes:blob.size,originalBytes:blob.size};
+  return {text,blob,compressed:false,bytes:blob.size,originalBytes:blob.size};
  }
  const size=utf8ByteLength(plain,limit);
  assertProjectBytes(size,'作業データ（展開後）',limit);
