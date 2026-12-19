@@ -33,7 +33,7 @@ export function repairProjectDisplay(features,onProgress,{prepareSave=false}={})
    }
    remember(entry,reduced.get(brep));
   }
-  if(compacted.length)onProgress?.({preparedSave:compacted});
+  onProgress?.({preparedSave:compacted});
  }
 
  for(const [i,entry]of entries.entries()){

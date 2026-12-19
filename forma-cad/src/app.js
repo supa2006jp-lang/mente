@@ -2069,11 +2069,13 @@ const projectLoadPreview=createProjectLoadPreview({
 const projectDisplayVerifier=new KernelClient();
 async function verifyLoadedProjectDisplay(original){
  projectDisplayVerifier.reset();
- const documentRevision=projectDocumentRevision;
+ const documentRevision=projectDocumentRevision,finishPreparation=projectCompactor.beginPreparation(original);
  try{
   const repair=await projectDisplayVerifier.run(original,{type:'repairProjectDisplay',prepareSave:'early'},{
    foreground:true,onProgress({preparedSave}){
-    if(preparedSave&&documentRevision===projectDocumentRevision&&features===original&&!document.hidden)projectCompactor.prepare(original,preparedSave);
+    if(!preparedSave)return;
+    if(documentRevision===projectDocumentRevision&&features===original&&!document.hidden)projectCompactor.prepare(original,preparedSave);
+    finishPreparation();
    }
   });
   if(documentRevision!==projectDocumentRevision||features!==original)return;
@@ -2086,6 +2088,7 @@ async function verifyLoadedProjectDisplay(original){
   features=next;modified=true;renderBodies(generated,{progressive:true});renderTree();
   notify(repair.records.length+' ボディの面の表示を修復しました');
  }catch(error){if(error.code!=='cancelled'&&features===original&&documentRevision===projectDocumentRevision)notify('保存された面の表示確認を完了できませんでした。');}
+ finally{finishPreparation();}
 }
 async function readProjectDocument(text){
  const {document:documentData,compressed}=typeof text==='string'?await decodeProjectDocument(text):{document:text,compressed:false},validated=validateProject(documentData);let supportFailure=null,supportFailureWarning='';

@@ -68,9 +68,9 @@ test('stale, missing and over-budget preparations run the normal worker on the c
 
 test('healthy compact files need no preparation and broken displays are still repaired',()=>{
  for(const prepareSave of ['early','reuse']){
-  let early=false;
-  const clean=runOperation(expected,{type:'repairProjectDisplay',prepareSave},e=>{if(e.preparedSave)early=true;});
-  assert.equal(early,false);assert.equal(clean.compacted?.length??0,0);
+  let early;
+  const clean=runOperation(expected,{type:'repairProjectDisplay',prepareSave},e=>{if(e.preparedSave)early=e.preparedSave;});
+  assert.deepEqual(early,prepareSave==='early'?[]:undefined);assert.equal(clean.compacted?.length??0,0);
   const broken=structuredClone(features);
   broken[0].outputs[0].triangles.splice(-6);
   const updated=runOperation(broken,{type:'repairProjectDisplay',prepareSave});
@@ -109,4 +109,26 @@ test('multi-part download splits neither Japanese text nor a surrogate pair and 
  assert.ok(encoded.text===text);
  assert.ok(await encoded.blob.text()===text);
  await assert.rejects(encodeProjectDocument(document,{download:true,pendingPreview,maxBytes:size-1}),{code:'PROJECT_SIZE_LIMIT'});
+});
+
+test('an immediate save joins preparation only for that file and never waits for the full mesh check',async()=>{
+ const saver=createProjectCompactor(kernel);
+ const finishOld=saver.beginPreparation([]),finish=saver.beginPreparation(features);
+ const pending=saver.compact(features);
+ finishOld();
+ await Promise.resolve();
+ saver.prepare(features,[{featureIndex:0,outputIndex:0,brep:reduced}]);
+ finish();
+ assert.ok(JSON.stringify(await pending)===JSON.stringify(expected));
+});
+
+test('a cancelled load releases a waiting save to run the independent fallback',async()=>{
+ let calls=0;
+ const saver=createProjectCompactor({run(){calls++;return {records:[]};}});
+ const finish=saver.beginPreparation(features);
+ const pending=saver.compact(features);
+ assert.equal(calls,0);
+ finish();
+ assert.equal(await pending,features);
+ assert.equal(calls,1);
 });

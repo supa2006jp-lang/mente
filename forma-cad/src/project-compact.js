@@ -18,9 +18,17 @@ export function alreadyCompact(brep){
 }
 
 export function createProjectCompactor(kernel,{maxCachedChars=4*1024*1024}={}){
- let cache=new WeakMap(),prepared=new WeakMap(),byId=new Map();
+ let cache=new WeakMap(),prepared=new WeakMap(),byId=new Map(),preparation=null;
  return {
   clear(){cache=new WeakMap();},
+  // Resolve as soon as the preparation phase finishes, before mesh checking.
+  // Cancelling an older load must not resolve a newer document's preparation.
+  beginPreparation(features){
+   let finish;
+   const work={features,done:new Promise(resolve=>{finish=resolve;})};
+   preparation=work;
+   return ()=>{if(preparation===work)preparation=null;finish();};
+  },
   // Keep only reduced data for the first save, never the source mesh.
   // Both indexes release their data when the original output is collected.
   prepare(features,records,source=features){
@@ -38,6 +46,13 @@ export function createProjectCompactor(kernel,{maxCachedChars=4*1024*1024}={}){
    }
   },
   async compact(features){
+   if(preparation?.features===features&&features.some(f=>(f.cadResult?.outputs||f.outputs||[]).some(o=>o.brep&&!alreadyCompact(o.brep)))){
+    // Don't start another WASM instance for the same solids. A stalled loader
+    // must still allow the normal, independent save path to proceed.
+    let timer;
+    try{await Promise.race([preparation.done,new Promise(resolve=>{timer=setTimeout(resolve,1500);})]);}
+    finally{clearTimeout(timer);}
+   }
    // Preserve the worker's feature/output indices without cloning any meshes.
    const current=cache,opening=prepared,next=new WeakMap(),records=[];
    let usedPrepared=false,pending=false,remaining=maxCachedChars;
