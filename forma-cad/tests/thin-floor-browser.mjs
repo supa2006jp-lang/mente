@@ -12,6 +12,14 @@ page.on('pageerror',e=>errors.push(e.message));
 page.on('dialog',d=>d.accept(d.defaultValue()));
 const el=id=>page.locator('#'+id),panel=el('extrude-distance'),submit=panel.locator('[type=submit]');
 const enable=el('viewport-thin-floor'),amount=el('viewport-thin-floor-depth'),depth=el('viewport-depth');
+const linked=el('viewport-thin-floor-linked'),wall=el('viewport-wall');
+async function checkFloor(value,automatic){
+ for(const prefix of ['','viewport-']){
+  assert.equal(await el(prefix+'thin-floor-linked').isChecked(),automatic);
+  assert.equal(await el(prefix+'thin-floor-depth').isDisabled(),automatic);
+  assert.equal(await el(prefix+'thin-floor-depth').inputValue(),String(value));
+ }
+}
 async function load(features){
  await el('file').setInputFiles({name:'floor.forma.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify({format:'forma-cad',version:1,features}))});
  await el('project-preview-open').click();
@@ -34,7 +42,22 @@ try{
  await page.mouse.click(canvas.x+canvas.width/2,canvas.y+canvas.height/2);
  await panel.waitFor();await enable.waitFor({timeout:7000});
  assert.ok(!await enable.isChecked());assert.ok(!await amount.isVisible());
- await depth.fill('20');await enable.check();await amount.fill('3');
+ await depth.fill('20');await wall.fill('1.5');await enable.check();
+ await checkFloor(1.5,true);
+ await wall.fill('2.5');await checkFloor(2.5,true);
+ await depth.fill('2.5');assert.ok(await submit.isDisabled());await depth.fill('20');
+ let project=await commit(),f=project.features.at(-1);
+ assert.equal(f.thinFloorLinked,true);assert.equal(f.thinFloor,2.5);assert.equal(f.wall,2.5);
+ assert.ok(Math.abs(f.cadResult.outputs[0].shapeMetrics.volume-(40*30*20-35*25*17.5))<.001);
+ await load(project.features);await page.locator('#features .row-label').last().click();
+ await panel.waitFor();await amount.waitFor();await checkFloor(2.5,true);
+ await el('wall').fill('2');await checkFloor(2,true);
+ await linked.uncheck();await checkFloor(2,false);await amount.fill('3');
+ await wall.fill('1.5');await checkFloor(3,false);
+ await el('thin-floor-linked').check();await checkFloor(1.5,true);
+ await wall.fill('2');await checkFloor(2,true);
+ await linked.uncheck();await checkFloor(3,false);
+ console.log('Passed wall link, exact volume, reload, independent thickness and re-link');
  assert.equal(await el('thin-floor-depth').inputValue(),'3');
  assert.ok(await el('thin-floor').isChecked());
  await page.waitForFunction(()=>document.getElementById('viewport-thin-floor-depth').parentElement.parentElement.textContent.includes('17 mm'));
@@ -44,17 +67,20 @@ try{
   await page.waitForFunction(()=>document.querySelector('#extrude-distance [type=submit]').disabled);
  }
  await amount.fill('3');
- let project=await commit(),f=project.features.at(-1);
+ project=await commit();f=project.features.at(-1);
+ assert.equal(f.thinFloorLinked,undefined);
  assert.equal(f.thinFloor,3);assert.equal(f.mode,'thin');assert.equal(f.profile,'region');assert.ok(f.cadResult.outputs[0].brep);
  assert.equal(project.features[0].thinFloor,undefined);
  console.log('Saved 3 mm',f.cadResult.outputs[0].shapeMetrics?.volume);
  await load(project.features);await page.locator('#features .row-label').last().click();
- await panel.waitFor();await amount.waitFor();assert.equal(await amount.inputValue(),'3');
+ await panel.waitFor();await amount.waitFor();await checkFloor(3,false);
+ await wall.fill('2.5');await checkFloor(3,false);
  await amount.fill('1.25');await depth.fill('-12');
  project=await commit();f=project.features.at(-1);assert.equal(f.thinFloor,1.25);assert.equal(f.depth,-12);
  await page.locator('#features .row-label').last().click();await panel.waitFor();
  await enable.uncheck();assert.ok(!await amount.isVisible());project=await commit();
  assert.equal(project.features.at(-1).thinFloor,undefined);
+ assert.equal(project.features.at(-1).thinFloorLinked,undefined);
  await load([{...sketch,id:'line',kind:'extrusion',profile:'line',mode:'thin',depth:8}]);
  await page.locator('#features .row-label').last().click();await panel.waitFor();
  assert.ok(!await enable.isVisible());

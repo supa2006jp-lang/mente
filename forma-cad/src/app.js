@@ -925,7 +925,7 @@ const thinFloorControls=createThinFloorControls(()=>{draftTouched=true;syncField
 thinFloorControls.mount($('thin-hint'));
 function syncThinFloor(){
  const active=stage==='extrusion'&&!pendingExtrude&&mode==='thin';
- const enabled=thinFloorControls.sync({mode,profile:$('profile').value,region:regionPayload,operation:$('operation').value,
+ const enabled=thinFloorControls.sync({mode,wall:$('wall').valueAsNumber,profile:$('profile').value,region:regionPayload,operation:$('operation').value,
   symmetric:$('extrusion-direction').value==='symmetric',depth:depthValue()},active,extrusionBusy);
  if(enabled)$('thin-hint').textContent='底の厚さは壁の高さに含まれます。';
 }
