@@ -93,7 +93,12 @@ export function selectionAdvice(key,s,ui={}){
   return '辺も面も選んでいないので、対象の全ての辺にかかります。1か所だけなら先に辺を1本選んでください。';
  }
  if(key==='shell')return faces?'選んだ面が開口になります。残す壁の厚さを入力します。':'ふたを取り除くように、開けたい面をクリックします。';
- if(key==='hole')return ui.hasCenter?'中心を指定済みです。直径と貫通の有無を確認します。':'平らな面の上で穴の中心をクリックします。';
+ if(key==='hole'){
+  if(ui.pickingHole&&!ui.hasCenter)return '変更する穴の入口をクリックするか、履歴の一覧から選びます。';
+  if(ui.holeGroup)return '同じ組の全穴に寸法を反映します。番号を選ぶと、その穴だけ位置を調整できます。';
+  if(ui.byFloor&&ui.hasCenter)return '残したい底厚を入れて「断面」で穴の底を確認します。';
+  return ui.hasCenter?'中心マークをドラッグして位置を調整できます。直径と貫通の有無を確認します。':'平面をクリックして新しい穴を置きます。前の穴を直すときは「既存の穴を変更」を選びます。';
+ }
  if(key==='pull')return faces?'選択面をどちらに動かすか、距離の符号と矢印で確認します。':'動かしたい面をクリックします。';
  if(key==='choose'&&edges+faces+selected>0)return '選んだ範囲は色で確認できます。余分な選択は解除してください。';
  if(ui.stage)return 'いまは「'+ui.stage+'」です。'+(ui.next||'次の操作を確認します。');
@@ -114,6 +119,9 @@ export function currentHint(key){
   clearance:field('#thread-mate-clearance,#free-screw-nut-clearance')?.valueAsNumber,
   auto:field('#thread-auto-pull')?.checked,distance:distance?.value?Number(distance.value):null,
   pairReady:!!(first&&other&&first!==other),hasCenter:document.getElementById('hole-workflow')?.dataset.step>0,
+  pickingHole:field('#hole-pick-existing')?.getAttribute('aria-pressed')==='true',
+  holeGroup:field('#hole-edit-group')?.checked&&!field('#hole-edit-group-row')?.hidden,
+  byFloor:field('#hole-by-floor')?.checked&&!field('#hole-floor-box')?.hidden,
   stage:step,next:step==='形状確認'?'向きと仕上がりをプレビューで確認します。':step==='寸法設定'?'必要な寸法を入力します。':''};
  const next=selectionAdvice(key,s,ui);
  return next?{summary:selectionSummary(s),next}:null;

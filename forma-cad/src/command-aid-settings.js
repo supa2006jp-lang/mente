@@ -86,7 +86,7 @@ export function geometryIssue(command,v,fit){
   const prefix=v['cap-bolt']?'cap-bolt-':'counterbore-';
   const min=v.diameter+(v.compensate?(v['allow-shaft']??0)-(v['allow-seat']??0):0);
   if(v[prefix+'diameter']<=min)return fix(prefix+'diameter',min+2,'座ぐり径を穴径より大きくします');
-  if(!v.through&&Math.abs(v.depth)>.2&&v[prefix+'depth']>=Math.abs(v.depth)-1e-6)
+  if(!v.through&&!v['by-floor']&&Math.abs(v.depth)>.2&&v[prefix+'depth']>=Math.abs(v.depth)-1e-6)
    return fix(prefix+'depth',Math.abs(v.depth)/2,'座ぐりを穴の深さより浅くします','floor');
  }
  if(command==='coil'&&v.wire>0&&v.pitch<=v.wire*1.05)

@@ -1,3 +1,4 @@
+import {extraFitting,checkExtraFitting,otherBore,matingWarning} from './hole-fittings.js';
 import {Box3} from 'three';
 import {basisFor} from './frames.js';
 import {axisHits,entryDiameter,mm,seatDepth} from './hole-layout.js';
@@ -81,6 +82,11 @@ export function planPartner(placement,f,meshes,bolt,opts){
  if(!exits.length||mate.start<exits.at(-1).depth-.015)throw Error('2つの部品が重なっています。位置を確認してください');
  const {size,d,pitch}=bolt;
  if(f.diameter<d-1e-6)throw Error(size+'のボルトが通りません。軸穴径を広げてください');
+ if(opts.kind&&opts.kind!=='thread'){
+  const parts=extraFitting(f,bolt,opts,mate,insertDimensions);
+  checkExtraFitting(placement,meshes.get(mate.id),mate,parts);
+  return {...mate,...parts};
+ }
  const clearance=opts.clearance??Math.min(.1,mm(pitch*.14));
  if(!Number.isFinite(clearance)||clearance<.001||clearance>pitch*.4)
   throw Error('自動プルの逃がし量を0.001〜'+mm(pitch*.4)+' mmで指定してください');
@@ -100,12 +106,13 @@ export function planPartner(placement,f,meshes,bolt,opts){
  const under=bolt.flat?bolt.recess:bolt.base;
  const grip=mate.start-under;
  const suggested=mm(grip+length-Math.min(pitch,length*.2));
- return {...mate,clearance,length:through?h:length,through,grip,suggested};
+ return {...mate,kind:'thread',radius:d/2+clearance,clearance,length:through?h:length,through,grip,suggested};
 }
 
 // Use the same two native operations as drilling and then applying "ねじ".
 // The intermediate bore and thread can be inspected and replayed individually.
 export function partnerOperations(f,bolt,mate,uuid=()=>crypto.randomUUID()){
+ if(mate.kind&&mate.kind!=='thread')return {bore:otherBore(f,bolt,mate,uuid())};
  const {d,pitch,size}=bolt,{u,n}=basisFor(f);
  const p=mate.point,designation=size+' × '+pitch;
  const bore={id:uuid(),kind:'extrusion',hole:true,name:'相手穴 '+size,operation:'cut',target:mate.id,
@@ -158,11 +165,16 @@ export function boltFit(f,bolt,length,analysis,mate,placement,meshes){
  if(flat&&Math.abs(f.countersinkAngle-90)>.001)warnings.push('皿角度が参考の90°と異なります');
  if(head<=f.diameter)warnings.push('頭が穴を通り抜けます');
  if(recess<-.0001&&seatDepth(f)>0)warnings.push('頭が '+mm(-recess)+' mm 出ます');
- if(!f.throughAll&&end>Math.abs(f.depth)+.001)warnings.push('穴の底に当たります');
+ const through=f.throughAll||f.holeThrough;
+ if(!through&&end>Math.abs(f.depth)+.001)warnings.push('穴の底に当たります');
+ if(through&&!mate&&Number.isFinite(analysis.thickness)){
+  const protrusion=end-analysis.thickness;
+  if(protrusion<-.001)warnings.push('部品の裏面まで届きません');
+  if(protrusion>.001)warnings.push('裏面から '+mm(protrusion)+' mm 出ます');
+ }
  if(mate){
-  if(end<=mate.start)warnings.push('めねじに届きません');
-  else if(end>mate.start+mate.length+.001)
-   warnings.push(mate.through?'相手の裏から '+mm(end-mate.end)+' mm 出ます':'めねじの底に当たります');
+  const warning=matingWarning(mate,end);
+  if(warning)warnings.push(warning);
  }
  if(end<base+.001)warnings.push('頭より全長が短くなっています');
  if(placement&&meshes){

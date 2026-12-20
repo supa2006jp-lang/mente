@@ -19,6 +19,10 @@ function profile({shape,r,half:a,w}){
    .lineTo([-x,w]).threePointsArcTo([-x,-w],[-r,0]).close();
  }
  case 'square':return R.drawRectangle(2*r,2*r);
+ case 'hex':{
+  const h=r/Math.sqrt(3);
+  return R.draw([2*h,0]).lineTo([h,r]).lineTo([-h,r]).lineTo([-2*h,0]).lineTo([-h,-r]).lineTo([h,-r]).close();
+ }
  default:return R.drawCircle(r);
  }
 }
@@ -32,10 +36,17 @@ export function shapedHoleSolid(f,fuse){
   for(const p of holeSections(f)){
    // Overlap nested tools just inside the previous section. Never extend
    // the bottom of the recess or the end of a blind hole.
-   const origin=n.clone().multiplyScalar(sign*(p.start-.001)).toArray().map((x,i)=>x+[f.x,f.y,f.z][i]);
-   const plane=new R.Plane(origin,xDir,n.toArray());
-   try{tools.push(profile(p).sketchOnPlane(plane).extrude(sign*(p.end-p.start+.001)));}
-   finally{plane.delete?.();}
+   const sketch=(z,r)=>{
+    const origin=n.clone().multiplyScalar(sign*z).toArray().map((x,i)=>x+[f.x,f.y,f.z][i]);
+    const plane=new R.Plane(origin,xDir,n.toArray());
+    try{return profile({...p,r}).sketchOnPlane(plane);}
+    finally{plane.delete?.();}
+   };
+   const lead=.001,length=p.end-p.start;
+   if(p.endR!==undefined){
+    const first=p.r-(p.endR-p.r)*lead/length;
+    tools.push(sketch(p.start-lead,first).loftWith(sketch(p.end,p.endR),{ruled:true}));
+   }else tools.push(sketch(p.start-lead,p.r).extrude(sign*(length+lead)));
   }
   return tools.length===1?tools[0].clone():fuse(tools);
  }finally{tools.forEach(tool=>tool.delete());}

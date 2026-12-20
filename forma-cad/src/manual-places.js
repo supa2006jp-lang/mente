@@ -144,7 +144,7 @@ const places={
  diagnostics:'here preview =OFF案をプレビュー',
  extrude:'solid-tool viewport-depth|depth viewport-operation|operation submit|apply',
  thin:'thin-tool viewport-depth|depth submit|apply',
- hole:'scene|hole-edge-toggle hole-multi|hole-corners hole-cap-bolt|hole-countersink|hole-diameter hole-shape|hole-shape-tools hole-partner|hole-fastener-tools hole-print-mode|hole-printer-tools|hole-apply',
+ hole:'scene|hole-edge-toggle hole-pick-existing|hole-multi|hole-corners hole-cap-bolt|hole-countersink|hole-shape-tools|hole-diameter hole-by-floor|hole-chamfer-tools|hole-through hole-partner|hole-fastener-tools hole-section-toggle|hole-printer-tools|hole-apply',
  fillet:'cad-target|scene cad-radius cad-apply',
  chamfer:'cad-target|scene cad-distance cad-apply',
  shell:'scene cad-thickness cad-apply',

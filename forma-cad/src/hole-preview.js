@@ -19,20 +19,28 @@ function drawTool(group,plan,opacity,active){
  const {u,v,n}=basisFor(f),origin=plan.point,sign=Math.sign(f.depth);
  const at=(x,y,depth)=>origin.clone().addScaledVector(u,x).addScaledVector(v,y).addScaledVector(n,sign*depth);
  const color=active?0xffac38:0x169fcd;
- const sections=f.countersink?[
+ // Give the centre a constant screen-space hit target even on tiny holes.
+ const handle=new THREE.Points(new THREE.BufferGeometry().setFromPoints([origin]),
+  new THREE.PointsMaterial({size:active?12:9,sizeAttenuation:false,color:active?0xffffff:0x78daef,
+   depthWrite:false,depthTest:false,transparent:true}));
+ const dot=new THREE.Points(handle.geometry.clone(),new THREE.PointsMaterial({
+  size:active?8:5,sizeAttenuation:false,color:active?0x087c97:0x0d5266,depthWrite:false,depthTest:false,transparent:true}));
+ handle.renderOrder=20;dot.renderOrder=21;group.add(handle,dot);
+ const sections=f.countersink&&!f.holeChamfer?[
   {shape:'circle',r:f.countersinkDiameter/2,start:0,end:0},
   {shape:'circle',r:f.diameter/2,start:countersinkDepth(f),end:Math.abs(f.depth)}
  ]:holeSections(f);
  const rotation=holeProfileRotation(f);
  for(const section of sections){
-  const outline=sectionOutline(section,rotation);
+  const outline=sectionOutline(section,rotation),end=section.endR?sectionOutline({...section,r:section.endR},rotation):outline;
   for(const z of new Set([section.start,section.end])){
-   line(group,outline.map(([x,y])=>at(x,y,z)),color,z===0 ? .97 : z===Math.abs(f.depth) ? .45 : .73,true);
+   line(group,(z===section.start?outline:end).map(([x,y])=>at(x,y,z)),color,z===0 ? .97 : z===Math.abs(f.depth) ? .45 : .73,true);
   }
   if(section.end>section.start){
    for(let i=0;i<4;i++){
     const [x,y]=outline[Math.floor(i*outline.length/4)];
-    line(group,[at(x,y,section.start),at(x,y,section.end)],color,.38);
+    const [ex,ey]=end[Math.floor(i*end.length/4)];
+    line(group,[at(x,y,section.start),at(ex,ey,section.end)],color,.38);
    }
   }
  }
@@ -40,7 +48,30 @@ function drawTool(group,plan,opacity,active){
  for(const [a,b] of plan.guides||[])line(group,[a,b],0x02d9fb,1);
  if(!plan.bolt)return;
  const {bolt,fit,mate}=plan;
- if(mate){
+ if(plan.tool){
+  const t=plan.tool,ink=t.blocked?0xd53124:0x148a60,r=t.diameter/2;
+  const outline=sectionOutline({shape:'circle',r});
+  for(const z of [bolt.recess,bolt.recess-t.length])line(group,outline.map(([x,y])=>at(x,y,z)),ink,.88,true);
+  for(let i=0;i<4;i++){
+   const x=Math.cos(i*Math.PI/2)*r,y=Math.sin(i*Math.PI/2)*r;
+   line(group,[at(x,y,bolt.recess),at(x,y,bolt.recess-t.length)],ink,.7);
+  }
+  if(t.blocked)line(group,outline.map(([x,y])=>at(x,y,bolt.recess-t.at)),ink,1,true);
+ }
+ if(mate&&mate.kind!=='thread'){
+  const outline=sectionOutline({shape:'circle',r:mate.diameter/2});
+  for(const z of [mate.start,mate.start+mate.length])line(group,outline.map(([x,y])=>at(x,y,z)),0x019b76,.88,true);
+  for(let i=0;i<4;i++){
+   const [x,y]=outline[i*24];line(group,[at(x,y,mate.start),at(x,y,mate.start+mate.length)],0x019b76,.68);
+  }
+  if(mate.pocket){
+   const a=mate.pocket.angle*Math.PI/180,h=mate.end-mate.pocket.depth;
+   const poly=Array.from({length:6},(_,i)=>[Math.cos(a+i*Math.PI/3)*mate.radius,Math.sin(a+i*Math.PI/3)*mate.radius]);
+   for(const z of [h,mate.end])line(group,poly.map(([x,y])=>at(x,y,z)),0x009469,1,true);
+   for(const [x,y] of poly)line(group,[at(x,y,h),at(x,y,mate.end)],0x009469,.72);
+  }
+ }
+ if(mate?.kind==='thread'){
   const count=Math.min(2400,Math.max(40,Math.ceil(24*mate.length/bolt.pitch)));
   const thread=Array.from({length:count+1},(_,i)=>{
    const h=mate.length*i/count,a=2*Math.PI*h/bolt.pitch;

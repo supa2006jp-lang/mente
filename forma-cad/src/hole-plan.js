@@ -1,8 +1,11 @@
+import {mateLabels,engagement} from './hole-fittings.js';
+import {boltChoices,toolAccess} from './hole-bolt-check.js';
+import {prepareHoleEnds} from './hole-ends.js';
 import {defaults,validateFeature} from './geometry.js';
 import {basisFor} from './frames.js';
 import {countersinkDepth,countersinkSize} from './countersink.js';
 import {capBoltSize} from './cap-bolt.js';
-import {mm,entryDiameter,localPoint,containsPoint,wallAnalysis,spacing} from './hole-layout.js';
+import {mm,entryDiameter,localPoint,containsPoint,spacing} from './hole-layout.js';
 import {applyAllowances,insertDimensions,boltDimensions,matchedBolt,planPartner,boltFit} from './hole-fastener.js';
 
 export function drillName(f){
@@ -11,7 +14,7 @@ export function drillName(f){
  const shape=f.holeInsert?'インサート下穴':f.holeSlot?(f.counterbore?seat+'・長穴':'長穴'):f.holePrint?.type==='tear'?'涙滴形'+seat:f.holePrint?.type==='bridge'?seat+'・橋渡し':seat;
  return shape+(size?' '+size:'')+' Ø'+mm(f.diameter);
 }
-function span(p,mesh){
+export function holeSpan(p,mesh){
  if(p.extent===undefined){
   const pos=mesh.geometry.attributes.position,n=basisFor(p.face).n;
   let min=Infinity;
@@ -24,19 +27,22 @@ function planPoint(placement,opts,meshes){
  const {face,point,bodyId}=placement,mesh=meshes.get(bodyId);
  if(!mesh?.visible)throw Error('表示中のソリッドに穴の中心を指定し直してください');
  if(!containsPoint(face,localPoint(placement)))throw Error('穴の中心を平面の内側に置いてください');
+ const correction=opts.correction?.(placement);
+ if(correction)opts={...opts,...correction};
  const insert=opts.insert&&insertDimensions(opts.insert);
- const diameter=insert?insert.diameter:opts.diameter,through=!insert&&(opts.through||opts.partner);
- const depth=insert?insert.depth:opts.depth;
+ const diameter=insert?insert.diameter:opts.diameter,through=!insert&&!!(opts.through||opts.partner);
+ const floor=!insert&&!through?opts.floor:undefined;
+ const depth=insert?insert.depth:floor!==undefined?1:opts.depth;
  if(!Number.isFinite(diameter)||diameter<.1||diameter>10000)throw Error('直径は0.1〜10000 mmで指定してください');
  if(!through&&(!Number.isFinite(depth)||depth<.1||depth>10000))throw Error('深さは0.1〜10000 mmで指定してください');
  const seat=insert?{holeInsert:opts.insert}:opts.seat;
- const distance=through?span(placement,mesh)+.01:depth;
+ const distance=through?holeSpan(placement,mesh)+.01:depth;
  const basic={...defaults,id:crypto.randomUUID(),kind:'extrusion',profile:'circle',plane:'CUSTOM',frame:face.frame,
   x:point.x,y:point.y,z:point.z,diameter,depth:-distance,operation:'cut',target:bodyId,hole:true,...seat,...opts.modifiers};
- if(through&&(basic.countersink||basic.capBolt||basic.holeSlot||basic.holePrint||opts.partner||opts.shaft||opts.rim))basic.throughAll=true;
+ if(through&&(basic.countersink||basic.capBolt||basic.holeSlot||basic.holePrint||opts.partner||opts.shaft||opts.rim||opts.chamfer?.exit))basic.throughAll=true;
  const f=applyAllowances(basic,opts.shaft,opts.rim);
- const report=wallAnalysis(placement,f,mesh.geometry);
- const thickness=report.thickness??span(placement,mesh);
+ const report=prepareHoleEnds(placement,f,mesh.geometry,{floor,through,chamfer:opts.chamfer});
+ const thickness=report.thickness??holeSpan(placement,mesh);
  if(f.counterbore&&f.counterboreDepth>=thickness-1e-6)
   throw Error('座ぐりが裏面まで届きます。ボルトサイズか座ぐり深さを小さくしてください');
  if(f.countersink&&countersinkDepth(f)>=thickness-1e-6)
@@ -47,19 +53,28 @@ function planPoint(placement,opts,meshes){
  if(through)report.bottom=null;
  validateFeature(f);
  f.name=drillName(f);
+ if(through)f.holeThrough=true;
+ if(opts.preview||opts.tool||opts.chooseLength||opts.up&&opts.up!=='Z'){
+  f.holeSetup={up:opts.up||'Z',preview:!!opts.preview,size:opts.size||'',length:opts.length,
+   tool:opts.tool||null,stock:opts.stock||'',chooseLength:!!opts.chooseLength};
+ }
  const links=opts.links?.(f);
  if(links)f.dimensionLinks=links;
  const plan={...placement,feature:f,report,through};
- if(opts.preview||opts.partner){
+ if(opts.preview||opts.partner||opts.tool||opts.chooseLength){
   const size=opts.size||matchedBolt(basic);
   if(!size)throw Error('「相手部品・ボルト確認」で呼び径を選んでください');
   const bolt=boltDimensions(f,size);
-  const mate=opts.partner?planPartner(placement,f,meshes,bolt,opts.partner):null;
+  const mate=opts.partner?planPartner(placement,f,meshes,bolt,{...opts.partner,insertCorrection:opts.shaft}):null;
   if(mate&&opts.locked?.(mate.id))throw Error('相手部品の選択ロックを解除してください');
-  const limit=through?thickness:depth;
-  const length=opts.length??mate?.suggested??Math.max(bolt.height+.1,limit-(bolt.flat?bolt.recess:bolt.base));
+  const limit=through?thickness:Math.abs(f.depth);
+  const choices=boltChoices(bolt,mate,limit,through,opts.stock);
+  const recommended=opts.chooseLength?choices.candidates[0]:undefined;
+  const length=opts.length??recommended??mate?.suggested??Math.max(bolt.height+.1,limit-(bolt.flat?bolt.recess:bolt.base));
   const fit=boltFit(f,bolt,length,report,mate,placement,meshes);
-  Object.assign(plan,{bolt,fit,mate,previewBolt:opts.preview});
+  const tool=opts.tool?toolAccess(placement,meshes,f,bolt,opts.tool):null;
+  if(tool?.blocked)fit.warnings.push('工具が'+(opts.bodyName?.(tool.blocked)||'部品')+'に当たります（頭から '+tool.at+' mm）');
+  Object.assign(plan,{bolt,fit,mate,choices,tool,previewBolt:opts.preview});
  }
  return plan;
 }
@@ -71,6 +86,8 @@ export function planHoles(points,opts,meshes){
   try{
    const plan=planPoint(p,opts,meshes);
    for(const other of plans){
+    if(plan.mate&&plan.mate.id===other.mate?.id&&plan.mate.point.distanceTo(other.mate.point)<=plan.mate.radius+other.mate.radius+.001)
+     throw Error('相手部品の加工範囲が重なります。中心間隔を広げてください');
     const gap=spacing(plan,other);
     if(gap<=.0001)throw Error('ほかの穴と重なっています。中心位置か直径を変えてください');
     if(Number.isFinite(gap)){
@@ -104,6 +121,11 @@ export function wallText(plans,limit){
  }
  const actual=plans[0].feature;
  const caution=warnings.join('。');
+ if(actual.holeFloor!==undefined){
+  const depths=plans.map(p=>mm(Math.abs(p.feature.depth)));
+  const lo=Math.min(...depths),hi=Math.max(...depths);
+  parts.push('加工深さ '+lo+(lo===hi?'':'〜'+hi));
+ }
  if(actual.holePrint?.type==='bridge')parts.push('橋渡し '+mm(actual.holePrint.layer*2));
  return {text:'残り肉厚'+(plans.length>1?'・最小':'')+' (概算mm)　'+parts.join(' ／ ')+(caution?'\n注意　'+caution:''),warn:!!caution,caution};
 }
@@ -112,8 +134,18 @@ export function boltText(plan){
  if(!b)return '';
  const head=b.recess<-.0001?'頭が '+mm(-b.recess)+' mm 出ます':b.recess>.0001?'頭が '+mm(b.recess)+' mm 沈みます':'頭は面と同じ高さ';
  const rows=[b.size+' × '+b.pitch+'　'+head];
- if(m)rows.push('相手の厚み '+mm(m.thickness)+' mm ・ ねじ '+mm(m.length)+' mm','自動プル −'+m.clearance+' mm ・ '+(b.flat?'全長':'首下')+'目安 '+m.suggested+' mm');
- rows.push('仮の長さ '+mm(fit.length)+' mm'+(m?' ・ 掛かり '+mm(Math.max(0,Math.min(fit.end-m.start,m.length)))+' mm':''));
+ if(m){
+  const kind=mateLabels[m.kind],info=m.nut?' 厚さ '+mm(m.nut.height)+' mm':m.kind==='pass'?'':' 深さ '+mm(m.length)+' mm';
+  rows.push('相手の厚み '+mm(m.thickness)+' mm ・ '+kind+info);
+  if(m.pocket)rows.push('六角穴　裏面から '+m.pocket.depth+' mm ・ 二面幅 '+m.pocket.across+' mm');
+  if(m.insert||m.kind==='pass')rows.push('相手の穴 Ø'+mm(m.diameter)+' mm');
+  rows.push((m.kind==='thread'?'自動プル −'+m.clearance+' mm ・ ':'')+(b.flat?'全長':'首下')+'目安 '+m.suggested+' mm');
+ }
+ rows.push('仮の長さ '+mm(fit.length)+' mm'+(m&&m.kind!=='pass'?' ・ 掛かり '+mm(engagement(m,fit.end))+' mm':''));
+ if(plan.tool){
+  const t=plan.tool;
+  rows.push((t.type==='key'?'六角レンチ':'ドライバー')+' Ø'+t.diameter+' × '+t.length+' mm ・ '+(t.blocked?'干渉あり':'直線上の干渉なし'));
+ }
  if(fit.warnings.length)rows.push('注意　'+fit.warnings.join('。'));
  return rows.join('\n');
 }

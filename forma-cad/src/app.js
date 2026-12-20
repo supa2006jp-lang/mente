@@ -802,7 +802,13 @@ function scheduleExtrusionRemoval(batch,timingRun=null){
  const revision=extrusionRemovalRevision,group=preview,model=features,editingId=selected,ready=extrusionResultCache.getExact(model,batch,editingId),complex=batch.reduce((sum,f)=>sum+(f.region?.outer.length||f.points?.length||0)+(f.region?.holes.reduce((n,h)=>n+h.length,0)||0),0)>256;
  setExtrusionAssessment('pending','簡易表示中・正確なCAD形状を確認中…');
  const compute=async()=>{if(revision!==extrusionRemovalRevision||preview!==group)return;if(extrusionDrag?.dragged||(precisionPreviewMode()==='adaptive'&&autoCutPending)){extrusionRemovalTimer=setTimeout(compute,80);return;}try{
-  const prepared=extrusionResultCache.get(model,batch,editingId),result=ready||await (complex||batch.some(f=>f.unextrudedOnly)?extrusionExactClient.runLatestExactExtrusion.bind(extrusionExactClient):extrusionExactClient.run.bind(extrusionExactClient))(model,{type:'exactExtrusionPreview',features:batch,editingId,...(prepared&&!prepared.contactOnly?{prepared}: {})},barrierPreviewUI.timingOptions(timingRun));
+  // A history edit of a bore can reuse the CAD worker used to apply and
+  // save it. Avoid loading a second OpenCascade heap for the same hole.
+  const holeEdit=editingId&&batch.length>0&&batch.every(f=>f.hole&&f.operation==='cut');
+  const client=holeEdit?kernelClient:extrusionExactClient;
+  const prepared=extrusionResultCache.get(model,batch,editingId);
+  const method=holeEdit||complex||batch.some(f=>f.unextrudedOnly)?'runLatestExactExtrusion':'run';
+  const result=ready||await client[method](model,{type:'exactExtrusionPreview',features:batch,editingId,...(prepared&&!prepared.contactOnly?{prepared}: {})},barrierPreviewUI.timingOptions(timingRun));
   if(revision!==extrusionRemovalRevision||preview!==group||features!==model||selected!==editingId)return;
   if(!ready)extrusionResultCache.storeExact(model,batch,result,editingId);
   try{unextrudedPreview.storeExact(model,batch,result,editingId);}catch{}
@@ -878,7 +884,7 @@ import {installHoleSeats} from './countersink-controls.js';
 import {installHoleHistory} from './hole-menu.js';
 import {installHoleWorkshop} from './hole-workshop.js';
 import {drillName as holeName} from './hole-plan.js';
-import {machineHoles} from './hole-transaction.js';
+import {commitHolePlans} from './hole-transaction.js';
 import {previewHoles} from './hole-preview.js';
 const holeEditOptions=document.createElement('div');
 holeEditOptions.id='hole-edit-options';holeEditOptions.hidden=true;
@@ -4365,6 +4371,7 @@ function selectHolePoint(placement){
 }
 function pickHolePoint(event){
  try{
+  if(holeWorkshop.pickEdit(event))return;
   const candidate=holeSnapCandidate(event);
   if(!candidate){notify('ソリッドの平面上に中心点を指定してください');return;}
   placeHolePoint(candidate);
@@ -4376,7 +4383,7 @@ function updateHolePreview(){
   const plans=holeWorkshop.plans();
   preview=previewHoles(plans,holePlacement,cutPreviewOpacity);
   scene.add(preview);host.dataset.previewKind='hole';$('hole-apply').disabled=false;
-  $('hole-apply').textContent=plans.length>1?plans.length+'か所を穴あけ':'穴を開ける';
+  $('hole-apply').textContent=holeWorkshop.editing()?(plans.length>1?plans.length+'穴を変更':'穴を変更'):(plans.length>1?plans.length+'か所を穴あけ':'穴を開ける');
  }catch(e){$('hole-error').textContent=appErrorMessage(e);$('hole-apply').disabled=true;}
 }
 function holeInputsChanged(){
@@ -4391,6 +4398,8 @@ const holeSink=installHoleSeats({
 });
 const holeWorkshop=installHoleWorkshop({
  byId:$,meshes:()=>meshes,targets:availableTargets,bodyName:id=>bodyDisplayName(id),
+ history:()=>features,host,canvas:renderer.domElement,camera,getProfile:getPrintProfile,
+ snap:()=>$('snap-enabled').checked?gridStep:0,
  locked:id=>bodySelectionLocked(id),select:selectHolePoint,refresh:holeInputsChanged,
  seats:holeSink,links:f=>featureDimensionLinks(f,true)
 });
@@ -4402,7 +4411,8 @@ async function runHole({previewOnly=false}={}){
  try{
   const plans=holeWorkshop.plans();f=plans.find(p=>p.point===placement.point)?.feature;
   holeControls(true);$('hole-error').textContent='';$('status').textContent='CAD形状で穴あけを計算中…';
-  const added=await machineHoles(original,plans,
+  const edit=holeWorkshop.editing();
+  const next=await commitHolePlans(original,plans,edit,
    (history,spec)=>kernelClient.run(history,spec,{document:original}),
    ()=>holeJob===job&&holeActive&&holePlacement===placement&&features===original,
    message=>{$('status').textContent=message;});
@@ -4410,9 +4420,9 @@ async function runHole({previewOnly=false}={}){
   if(features!==original)throw Error('計算中にモデルが変更されました。中心点を指定し直してください');
   if(previewOnly){updateHolePreview();$('status').textContent='穴あけの形状を確認できました。「穴を開ける」で確定できます';workspaceImprovements?.failure.clear('hole');return;}
   const count=plans.length,paired=plans.some(p=>p.mate);
-  setProject([...original,...added]);cancelHole();selected=null;stage='model';syncFields();
+  setProject(next);cancelHole();selected=null;stage='model';syncFields();
   $('status').textContent='穴あけ加工を確定しました';
-  notify(count+'か所に穴を開けました'+(paired?'。相手部品のめねじも作成しました':''));
+  notify((edit?count+'か所の穴を変更しました':count+'か所に穴を開けました')+(paired?'。相手部品も加工しました':''));
  }catch(error){if(holeJob===job){
   const spec={type:'hole',target:placement.bodyId,point:placement.point.toArray(),feature:f};
   const failure=cadErrorAdvice(error,spec);

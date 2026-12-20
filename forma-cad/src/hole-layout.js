@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import {basisFor,worldPoint} from './frames.js';
+import {holeSurface} from './hole-clearance.js';
 import {countersinkDepth} from './countersink.js';
 import {holeProfileRotation} from './hole-profiles.js';
 
@@ -88,7 +89,7 @@ export function entryDiameter(f){
  return f.counterbore?f.counterboreDiameter:f.countersink?f.countersinkDiameter:f.diameter;
 }
 function footprint(f,center,rotation=0){
- const radius=entryDiameter(f)/2,a=holeProfileRotation(f)+rotation;
+ const radius=Math.max(entryDiameter(f)/2+(f.holeChamfer?.entry||0),f.diameter/2+(f.holeChamfer?.exit||0)),a=holeProfileRotation(f)+rotation;
  const d=f.holeSlot?f.holeSlot.travel/2:0;
  const along=[Math.cos(a),Math.sin(a)];
  const p=plus(center,along,-d),q=plus(center,along,d);
@@ -156,36 +157,22 @@ export function axisHits(geometry,point,normal){
 export function wallAnalysis(placement,f,geometry){
  const {point,face}=placement,basis=basisFor(face),center=localPoint(placement);
  const {p,q,radius,roof}=footprint(f,center);
- const key=[point.x,point.y,point.z,f.diameter,!!f.counterbore,radius,...p,...q,...(roof[0]?.[0]??[])].join('/');
+ const key=[point.x,point.y,point.z,f.diameter,!!f.counterbore,entryDiameter(f),radius,...p,...q,...(roof[0]?.[0]??[])].join('/');
  let data=placement.sample;
  if(!data||data.key!==key||data.geometry!==geometry){
-  const sample=uv=>{
-   const hits=axisHits(geometry,worldPoint(face,uv),basis.n);
-   const first=hits.find(hit=>hit.depth>.0001);
-   return first?.facing<0?first.depth:null;
+  const hits=axisHits(geometry,point,basis.n);
+  const first=hits.find(hit=>hit.depth>.0001);
+  const thickness=first?.facing<0?first.depth:null;
+  const minimum=r=>{
+   if(thickness===null)return null;
+   return Math.min(thickness,holeSurface(geometry,placement,f,r,{to:thickness}));
   };
-  const thickness=sample(center);
-  let below=thickness,belowSeat=thickness;
-  const near=(x,y)=>x===null?y:y===null?x:Math.min(x,y);
-  // Check both ends and the middle of slots, and the edge of a head
-  // recess. On complex or sloping bodies these are local estimates.
-  const stations=f.holeSlot?[p,center,q]:[center];
-  for(const c of stations){
-   for(let i=0;i<8;i++){
-    const a=i*Math.PI/4,v=[Math.cos(a),Math.sin(a)];
-    below=near(below,sample(plus(c,v,f.diameter*.499)));
-    if(f.counterbore)belowSeat=near(belowSeat,sample(plus(c,v,radius*.998)));
-   }
-  }
-  if(roof.length){
-   const peak=sub(roof[0][0],center);
-   below=near(below,sample(plus(center,peak,.499*f.diameter/radius)));
-   if(f.counterbore)belowSeat=near(belowSeat,sample(plus(center,peak,.998)));
-  }
+  const below=minimum(f.diameter/2);
+  const belowSeat=f.counterbore?minimum(entryDiameter(f)/2):thickness;
   data=placement.sample={key,geometry,thickness,below,belowSeat};
  }
  const {thickness,below,belowSeat}=data,h=seatDepth(f),wall=edgeWall(face,f,center);
  const seat=h&&belowSeat!==null?belowSeat-h:null;
  const bottom=!f.throughAll&&below!==null?below-Math.abs(f.depth):null;
- return {thickness,wall,seat,bottom};
+ return {thickness,wall,seat,bottom,below};
 }

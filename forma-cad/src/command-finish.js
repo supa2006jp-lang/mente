@@ -131,6 +131,9 @@ export function measureFinish(command,v,{analysis,fit,rimRadius,extent}={}){
  case 'assembly-dialog':add('面内の移動距離',Math.hypot(v.u,v.v));add('面の間隔',v.offset);angle('回転角度',v.angle);break;
  case 'hole-panel':{
   const shaft=v.compensate?(v['allow-shaft']??0):0,rim=v.compensate?(v['allow-seat']??0):0;
+  const end=v['chamfer-mode'];
+  if(end==='entry'||end==='both')positive('入口の面取り C',v['entry-c']);
+  if(v.through&&(end==='exit'||end==='both'))positive('出口の面取り C',v['exit-c']);
   if(v.shape==='insert'){
    positive('下穴径',v['insert-outer']-v['insert-fit']+shaft);
    positive('穴の深さ',v['insert-length']+v['insert-extra']);
@@ -139,16 +142,18 @@ export function measureFinish(command,v,{analysis,fit,rimRadius,extent}={}){
   const d=v.diameter+shaft;
   positive(v.shape==='slot'?'長穴の幅':'穴径',d);
   if(v.shape==='slot')positive('長穴の全長',d+v['slot-travel']);
-  if(!v.through)positive('穴の深さ',Math.abs(v.depth));
+  const direct=!v.through&&!v['by-floor'];
+  if(!v.through&&v['by-floor'])positive('残す底厚',v.floor);
+  if(direct)positive('穴の深さ',Math.abs(v.depth));
   if(v.countersink){
    const h=countersinkDepth({diameter:d,countersinkDiameter:v['countersink-diameter']+rim,countersinkAngle:v['countersink-angle']});
    positive('皿の深さ',h);
-   if(!v.through)positive('直線部分の深さ',Math.abs(v.depth)-h);
+   if(direct)positive('直線部分の深さ',Math.abs(v.depth)-h);
   }
   if(v.counterbore||v['cap-bolt']){
    const prefix=v['cap-bolt']?'cap-bolt-':'counterbore-';
    positive('座ぐりの段幅',(v[prefix+'diameter']+rim-d)/2);
-   if(!v.through)positive('座ぐり下の深さ',Math.abs(v.depth)-v[prefix+'depth']);
+   if(direct)positive('座ぐり下の深さ',Math.abs(v.depth)-v[prefix+'depth']);
    if(v['print-mode']==='bridge'&&v.shape==='round')positive('橋渡し2層分',v.layer*2);
   }break;
  }

@@ -27,10 +27,20 @@ function mount(tag,html){
 export function mountHoleMenu(form){
  const pos=mount('section',`
  <div class="hw-bar">
+  <button type="button" id="hole-pick-existing" aria-pressed="false" aria-controls="hole-existing-options">既存の穴を変更</button>
+  <button type="button" id="hole-section-toggle" aria-pressed="false" aria-controls="hole-section">◩ 断面</button>
+ </div>
+ <div id="hole-existing-options" hidden>
+  <label>画面の穴をクリック、または履歴から選択<select id="hole-existing"></select></label>
+  <label class="hw-check" id="hole-edit-group-row" hidden><input type="checkbox" id="hole-edit-group"><span id="hole-group-title"></span></label>
+  <small id="hole-edit-note-main" role="status"></small>
+ </div>
+ <div class="hw-bar">
   <button type="button" id="hole-edge-toggle" aria-controls="hole-edge-options" aria-expanded="false">端から指定</button>
   <label class="hw-check"><input type="checkbox" id="hole-multi">複数穴</label>
   <output id="hole-count" aria-live="polite">0点</output>
  </div>
+ <small id="hole-drag-hint" hidden>中心マークをドラッグして移動。ドラッグ中はAltで吸着を解除。</small>
  <div id="hole-edge-options" hidden>
   <div class="hw-grid">
    <label>基準 1<select id="hole-edge-u" aria-label="基準辺1"></select></label>
@@ -50,6 +60,19 @@ export function mountHoleMenu(form){
  `);
  form.querySelector('#hole-position').after(pos);
  const extra=mount('section',`
+ <div id="hole-floor-box" class="hw-grid">
+  <label class="hw-check hw-full"><input type="checkbox" id="hole-by-floor">底厚を指定して深さを決める</label>
+  <label class="hw-inline hw-full" id="hole-floor-row" hidden>残す底厚 (mm)<input type="number" id="hole-floor" value="2" min=".1" max="10000" step="any"></label>
+  <output class="hw-full" id="hole-floor-result"></output>
+ </div>
+ <details id="hole-chamfer-tools"><summary>入口・出口の面取り <span id="hole-chamfer-summary"></span></summary>
+  <label class="hw-inline">面取りする側<select id="hole-chamfer-mode"><option value="off">なし</option><option value="entry">入口</option><option value="exit">出口</option><option value="both">両側</option></select></label>
+  <div class="hw-grid" id="hole-chamfer-dims" hidden>
+   ${number('hole-entry-c','入口 C (mm)',.3,.01,1000)}
+   ${number('hole-exit-c','出口 C (mm)',.3,.01,1000)}
+   <small class="hw-full">45°で縁を落とします。出口には平らな裏面のある貫通穴が必要です。</small>
+  </div>
+ </details>
  <details id="hole-shape-tools"><summary>長穴・インサート <span id="hole-shape-summary"></span></summary>
   <label class="hw-inline">形状<select id="hole-shape"><option value="round">丸穴</option><option value="slot">長穴</option><option value="insert">熱圧入インサート</option></select></label>
   ${slot('hole')}
@@ -63,26 +86,62 @@ export function mountHoleMenu(form){
   <output id="hole-shape-result"></output>
  </details>
  <details id="hole-fastener-tools"><summary>相手部品・ボルト確認 <span id="hole-fastener-summary"></span></summary>
-  <label class="hw-check"><input type="checkbox" id="hole-partner" aria-describedby="hole-partner-note">相手部品にもめねじを作る</label>
-  <small id="hole-partner-note" hidden>相手めねじには丸穴を選び、涙滴形をオフにしてください。</small>
+  <label class="hw-check"><input type="checkbox" id="hole-partner" aria-describedby="hole-partner-note">相手部品も加工する</label>
+  <small id="hole-partner-note" hidden>相手部品の加工には丸穴を選び、涙滴形をオフにしてください。</small>
   <label class="hw-check"><input type="checkbox" id="hole-bolt-preview">ボルトを仮表示する</label>
   <div id="hole-fastener-options" hidden>
    <label class="hw-inline">呼び径<select id="hole-bolt-size"></select></label>
    <div id="hole-partner-options" hidden>
     <label>加工先<select id="hole-partner-body"><option value="">自動（奥の最初の部品）</option></select></label>
-    <div class="hw-grid">
+    <label class="hw-inline">固定方法<select id="hole-mate-kind"><option value="thread">めねじ</option><option value="nut">六角ナット埋め込み</option><option value="insert">インサートナット</option><option value="pass">通し穴</option></select></label>
+    <div id="hole-mate-thread" class="hw-grid">
      ${number('hole-thread-depth','ねじ深さ (mm)','',.1)}
      ${number('hole-thread-clearance','自動プルの逃がし (mm)','',.001,2)}
+     <small class="hw-full">空欄は自動。右ねじ・並目です。逃がし量は正の値で指定します。</small>
     </div>
-    <small>空欄は自動。右ねじ・並目で、上の部品は貫通します。逃がし量は正の値で指定します。</small>
+    <div id="hole-mate-nut" class="hw-grid" hidden>
+     ${number('hole-nut-across','二面幅 (mm)',5.5,.1)}
+     ${number('hole-nut-height','厚さ (mm)',2.4,.1)}
+     ${number('hole-nut-clearance','片側すき間 (mm)',.2,0)}
+     ${number('hole-nut-sink','沈み (mm)',0,0)}
+     ${number('hole-nut-angle','角度 (°)',0,-360,360)}
+     <button type="button" id="hole-nut-default">参考寸法に戻す</button>
+     <small class="hw-full">相手の裏側に六角形のくぼみを作ります。二面幅は平らな面同士の距離です。実物の寸法を確認してください。</small>
+    </div>
+    <div id="hole-mate-insert" class="hw-grid" hidden>
+     ${number('hole-mate-outer','外径 (mm)',4.6,.1)}
+     ${number('hole-mate-length','長さ (mm)',5,.1)}
+     ${number('hole-mate-fit','しめしろ・直径 (mm)',.3,-100)}
+     ${number('hole-mate-extra','底の余裕 (mm)',.5,0)}
+     <small class="hw-full">相手の手前側に止まり穴を作ります。初期値はM3の例です。製品指定の下穴寸法に合わせてください。</small>
+    </div>
+    <small id="hole-mate-pass" hidden>手前と同じ穴径で相手も貫通します。</small>
+    <small>手前の穴は自動で貫通します。</small>
    </div>
    <label class="hw-inline" id="hole-length-row">ボルト長 (mm)<input type="number" id="hole-bolt-length" min=".1" max="10000" step="any" placeholder="自動"></label>
-   <output id="hole-bolt-result"></output>
+   <output id="hole-bolt-result" aria-live="polite"></output>
+   <label class="hw-check"><input type="checkbox" id="hole-choose-length">市販ボルト長から自動提案</label>
+   <div id="hole-stock-box" hidden>
+    <div id="hole-length-choices"></div>
+    <label>手持ちの長さで絞る (mm)<input type="text" id="hole-stock" placeholder="例　8, 10, 12, 15, 20" maxlength="350"></label>
+    <small>空欄は代表的な長さからの候補です。流通状況や必要なねじの掛かりを確認してください。</small>
+   </div>
+   <label class="hw-check"><input type="checkbox" id="hole-check-tool">工具の干渉を確認</label>
+   <div id="hole-tool-options" class="hw-grid" hidden>
+    <label class="hw-inline hw-full">工具<select id="hole-tool-type"><option value="auto">自動</option><option value="key">六角レンチ</option><option value="driver">ドライバー</option></select></label>
+    ${number('hole-tool-diameter','外径 (mm)','',.1)}
+    ${number('hole-tool-length','差し込み長 (mm)',40,.1)}
+    <small class="hw-full">外径の空欄は概算。直線で差し込む空間を確認します。柄を回す範囲は含みません。</small>
+    <output class="hw-full" id="hole-tool-result"></output>
+   </div>
    <small>キャップは首下、皿ねじは全長です。頭と軸の外形による目安で、仮のボルトは出力されません。</small>
   </div>
  </details>
  <details id="hole-printer-tools"><summary>3D印刷補正・サポート軽減 <span id="hole-print-summary"></span></summary>
+  <strong id="hole-profile-label"></strong>
+  <label class="hw-inline">印刷時の上方向<select id="hole-build-up">${['Z','-Z','X','-X','Y','-Y'].map(v=>'<option value="'+v+'">'+(v.startsWith('-')?v:'+'+v)+'</option>').join('')}</select></label>
   <label class="hw-check"><input type="checkbox" id="hole-compensate">直径を補正して記憶</label>
+  <small id="hole-profile-note"></small>
   <div id="hole-allowances" class="hw-grid" hidden>
    ${number('hole-allow-shaft','軸穴径に加算 (mm)',0,-5,5)}
    ${number('hole-allow-seat','頭の径に加算 (mm)',0,-5,5)}
@@ -145,12 +204,23 @@ export function installHoleHistory(parent,byId,onChange){
    el('print-mode').value=f.holePrint?.type??'off';
    el('print-up').value=f.holePrint?.up??'Z';
    el('layer').value=f.holePrint?.layer??.2;
-   el('note').textContent=[f.holeInsert?'インサート下穴の直径と深さは実寸で調整します。':'',f.holeAllowance?'直径は印刷補正済みです。':''].join('');
-   block.querySelector('details').open=!!(f.holeSlot||f.holePrint||f.holeInsert||f.holeAllowance);
+   el('note').textContent=[f.holeInsert?'インサート下穴の直径と深さは実寸で調整します。':'',f.holeAllowance?'直径は印刷補正済みです。':'',
+    f.holeMate||f.holeNut||f.holeBatch?.role==='bore'?'相手部品も変更するには「穴あけ」で「既存の穴を変更」を選びます。':'',
+    f.holeFloor!==undefined?'底厚を指定し直すときは「穴あけ」で「既存の穴を変更」を選びます。':''].join('');
+   block.querySelector('details').open=!!(f.holeSlot||f.holePrint||f.holeInsert||f.holeAllowance||f.holeMate||f.holeNut||f.holeFloor!==undefined);
    sync();
   },
   apply(f,source){
    Object.assign(f,modifierValues('hole-edit',mode(),byId));
+   for(const key of ['holeBatch','holeMate','holeNut','holeChamfer','holeThrough','holeSetup'])if(source[key])f[key]=structuredClone(source[key]);
+   if(source.holeFloor!==undefined&&source.depth===f.depth&&!f.throughAll)f.holeFloor=source.holeFloor;
+   if(!f.throughAll&&(source.throughAll||source.depth!==f.depth)){
+    delete f.holeThrough;
+    if(f.holeChamfer?.exit){
+     if(f.holeChamfer.entry)f.holeChamfer={entry:f.holeChamfer.entry,exit:0};
+     else delete f.holeChamfer;
+    }
+   }
    if(source.holeAllowance&&f.diameter===source.diameter&&f.counterboreDiameter===source.counterboreDiameter&&f.countersinkDiameter===source.countersinkDiameter&&f.counterboreDepth===source.counterboreDepth&&f.countersinkAngle===source.countersinkAngle)f.holeAllowance={...source.holeAllowance};
    if(source.holeInsert&&!f.counterbore&&!f.countersink&&!f.holeSlot&&!f.holePrint&&!f.throughAll){
     f.holeInsert={...source.holeInsert,fit:source.holeInsert.outer-f.diameter+(f.holeAllowance?.shaft||0),extra:Math.abs(f.depth)-source.holeInsert.length};

@@ -6,22 +6,22 @@ import {mm,localPoint,edgeReferences,edgeDistance,locateFromEdges,cornerPoints,r
 import {planHoles,wallText,boltText,correctedText} from './hole-plan.js';
 import {boltSizes,matchedBolt,insertDimensions} from './hole-fastener.js';
 
-const key='forma-hole-allowance-v1';
-function preferences(){
- try{
-  const p=JSON.parse(localStorage.getItem(key));
-  if(typeof p?.enabled==='boolean'&&[p.shaft,p.rim].every(x=>Number.isFinite(x)&&Math.abs(x)<=5))return p;
- }catch{}
- return {enabled:false,shaft:0,rim:0};
-}
+import {editableHole,openHoleEdit} from './hole-edit.js';
+import {installHoleDrag,pickPrevious} from './hole-drag.js';
+import {holeOptions} from './hole-options.js';
+import {installHoleSection} from './hole-section.js';
 
-export function installHoleWorkshop({byId,meshes,targets,bodyName,locked,select,refresh,seats,links}){
+export function installHoleWorkshop({byId,meshes:visibleMeshes,targets,bodyName,locked,select,refresh,seats,links,
+ history,host,canvas,camera,snap,getProfile}){
  const el=id=>byId('hole-'+id),form=el('panel'),{pos,extra}=mountHoleMenu(form);
  const num=id=>el(id).valueAsNumber,optional=id=>el(id).value===''?undefined:num(id);
  const value=id=>el(id).value,checked=id=>el(id).checked;
  const setText=(id,text)=>{if(el(id).textContent!==text)el(id).textContent=text;};
- const allow=preferences();
- el('compensate').checked=allow.enabled;el('allow-shaft').value=allow.shaft;el('allow-seat').value=allow.rim;
+ const tools=holeOptions({el,seats,getProfile,refresh,setText});
+ const section=installHoleSection(host,el,refresh);
+ let edit=null,picking=false;
+ const meshes=()=>edit?.meshes||visibleMeshes();
+ const visible=id=>!!visibleMeshes().get(id)?.visible;
  const bolted=el('bolt-size');
  bolted.add(new Option('穴に合わせる',''));
  for(const size of Object.keys(boltSizes))bolted.add(new Option(size,size));
@@ -58,6 +58,7 @@ export function installHoleWorkshop({byId,meshes,targets,bodyName,locked,select,
   el('depth').disabled=busy||checked('through')||isInsert;
   el('diameter').disabled=busy||isInsert;
   el('counterbore').disabled=busy||isInsert;
+  el('counterbore-fields').hidden=isInsert||!checked('counterbore');
   el('counterbore-diameter').disabled=el('counterbore-depth').disabled=busy||isInsert||!checked('counterbore');
   seats.setBusy(busy||isInsert);
   el('points').hidden=!multi;
@@ -66,10 +67,21 @@ export function installHoleWorkshop({byId,meshes,targets,bodyName,locked,select,
   el('fastener-options').hidden=!paired&&!preview;
   el('partner-options').hidden=!paired;
   el('partner-note').hidden=canPair();
+  tools.sync(active(),paired,isInsert,busy);
   el('allowances').hidden=!checked('compensate');
+  el('existing-options').hidden=!picking;
+  el('edit-group-row').hidden=!(edit?.count>1);
+  el('pick-existing').setAttribute('aria-pressed',String(picking));
+  setText('pick-existing',picking?'新しい穴に戻る':'既存の穴を変更');
+  setText('group-title','同じ組の'+(edit?.count||1)+'穴を一括変更');
+  el('multi').closest('label').hidden=picking;
+  el('clear-points').hidden=el('corners').hidden=picking;
+  const hint=el('point-list').nextElementSibling;
+  const message=picking?'番号を押して位置を調整できます。':'クリックで追加。番号を選ぶと位置を調整できます。';
+  if(hint.textContent!==message)hint.textContent=message;
   el('allow-seat').closest('label').hidden=isInsert||!(checked('counterbore')||checked('countersink')||checked('cap-bolt'));
   setText('shape-summary',isInsert?'インサート':mode==='slot'?'長穴':'');
-  setText('fastener-summary',paired?'めねじ ON':preview?'仮表示中':'');
+  if(!paired)setText('fastener-summary',preview?'仮表示中':'');
   syncModifiers('hole',mode,byId);
   const relief=mode==='round'?value('print-mode'):'off';
   setText('print-summary',[checked('compensate')?'補正ON':'',relief==='tear'?'涙滴形':relief==='bridge'?'橋渡し':''].filter(Boolean).join(' ・ '));
@@ -90,6 +102,8 @@ export function installHoleWorkshop({byId,meshes,targets,bodyName,locked,select,
     item.disabled=busy||root.contains(item.closest('[hidden]'))||
      (item===el('print-mode')&&mode!=='round')||
      (item===el('partner')&&!canPair())||
+     (item===el('section-toggle')&&!active())||
+     (item===el('pick-existing')&&!picking&&!history().some(editableHole))||
      (item===el('edge-toggle')&&!active())||
      (!!item.closest('#hole-edge-options')&&!active());
    }
@@ -103,13 +117,23 @@ export function installHoleWorkshop({byId,meshes,targets,bodyName,locked,select,
   if(!Number.isFinite(num('wall-limit'))||num('wall-limit')<0||num('wall-limit')>100)throw Error('警告する肉厚を0〜100 mmで入れてください');
   return {seat,diameter:num('diameter'),depth:num('depth'),through:checked('through'),
    modifiers:modifierValues('hole',value('shape'),byId),insert:isInsert?insert():null,
+   ...tools.read(partner,isInsert),bodyName,
    partner,preview:!isInsert&&checked('bolt-preview'),size:value('bolt-size'),length:optional('bolt-length'),
    shaft:a.enabled?a.shaft:0,rim:a.enabled&&!el('allow-seat').disabled?a.rim:0,links,locked};
  }
  function plans(){
   setText('bolt-result','');setText('allow-result','');setText('alert','');
   el('wall-report').hidden=true;
-  const result=planHoles(points,options(),meshes()),plan=result[at];
+  tools.clear();section.clear();
+  const opts=options(),result=planHoles(points,opts,meshes()),plan=result[at];
+  tools.show(plan,result);
+  const mixed=new Set(result.map(p=>p.feature.diameter)).size>1;
+  for(const [i,p] of result.entries()){
+   const target=el('point-list').querySelector('[data-hole-point="'+i+'"]');
+   const label=(i+1)+'　'+p.point.toArray().map(mm).join(', ')+' mm'+(mixed?'　Ø'+mm(p.feature.diameter):'');
+   if(target&&target.textContent!==label)target.textContent=label;
+  }
+  if(plan)section.draw(plan,meshes());
   const {text,warn,caution}=wallText(result,num('wall-limit'));
   setText('wall-report',text);el('wall-report').dataset.warn=String(warn);el('wall-report').hidden=false;
   const alerts=warn?[caution]:[];
@@ -122,7 +146,7 @@ export function installHoleWorkshop({byId,meshes,targets,bodyName,locked,select,
    alerts.push(...plan.fit.warnings,...extraWarnings);
   }
   if(alerts.length)setText('alert','注意　'+alerts.slice(0,2).join('。')+(alerts.length>2?'　ほか'+(alerts.length-2)+'件':''));
-  if(checked('compensate'))setText('allow-result',correctedText(plan.feature));
+  if(!mixed&&checked('compensate'))setText('allow-result',correctedText(plan.feature));
   if(!el('edge-options').hidden&&active())plan.guides=referenceLines(active(),references());
   return result;
  }
@@ -141,6 +165,7 @@ export function installHoleWorkshop({byId,meshes,targets,bodyName,locked,select,
     points.splice(i,1);
     activate(Math.min(points.length-1,at-(i<at?1:0)));
    };
+   remove.hidden=picking;
    list.append(choose,remove);
   }
  }
@@ -166,7 +191,7 @@ export function installHoleWorkshop({byId,meshes,targets,bodyName,locked,select,
  function activate(i,reset=false){
   at=i;coordError='';
   if(!active()){
-   showEdges(false);el('wall-report').hidden=true;
+   tools.clear();section.clear();showEdges(false);el('wall-report').hidden=true;
    el('apply').textContent='穴を開ける';
    for(const id of ['alert','bolt-result','allow-result'])setText(id,'');
   }
@@ -225,6 +250,12 @@ export function installHoleWorkshop({byId,meshes,targets,bodyName,locked,select,
  el('clear-points').onclick=()=>{points=[];activate(-1);};
  pos.addEventListener('input',e=>{
   if(busy)return;
+  if(e.target===el('existing')){
+   if(value('existing'))beginEdit(value('existing'),false);
+   else{edit?.dispose();edit=null;points=[];activate(-1);setText('position','変更する穴の入口をクリック');}
+   return;
+  }
+  if(e.target===el('edit-group')){beginEdit(edit?.selected.id,checked('edit-group'));return;}
   if(e.target===el('multi')){
    if(!checked('multi'))points=active()?[active()]:[];
    activate(points.length-1);return;
@@ -239,10 +270,7 @@ export function installHoleWorkshop({byId,meshes,targets,bodyName,locked,select,
   if(!canPair())el('partner').checked=false;
   if(e.target===el('print-mode'))suggestUp();
   if(e.target===el('partner')&&checked('partner'))el('bolt-preview').checked=true;
-  if(['hole-compensate','hole-allow-shaft','hole-allow-seat'].includes(e.target.id)){
-   const a=adjustment();
-   if([a.shaft,a.rim].every(n=>Number.isFinite(n)&&Math.abs(n)<=5))try{localStorage.setItem(key,JSON.stringify(a));}catch{}
-  }
+  tools.changed(e.target);
   refresh();
  });
  for(const detail of extra.querySelectorAll('details'))detail.addEventListener('toggle',()=>{
@@ -251,7 +279,71 @@ export function installHoleWorkshop({byId,meshes,targets,bodyName,locked,select,
   const overlap=section.bottom-rect.bottom+62;
   if(overlap>0)form.scrollTop+=Math.min(overlap,section.top-rect.top-6);
  });
+ function beginEdit(id,all){
+  if(busy||!id)return;
+  try{
+   const available=openHoleEdit(history(),id,all,locked,visible);
+   // A scope change must keep the user's pending size and centre edits.
+   const switching=edit?.selected.id===id&&edit.history===available.history;
+   if(switching){
+    for(const p of available.points){
+     const old=points.find(q=>q.source?.id===p.source.id);
+     if(old){p.point=old.point.clone();p.kind=old.kind;}
+    }
+   }
+   edit?.dispose();edit=available;
+   el('existing').value=id;el('edit-group').checked=all;
+   points=edit.points;el('multi').checked=points.length>1;
+   showEdges(false);
+   at=edit.index;
+   if(!switching){
+    savedThrough=null;
+    tools.restore(edit.selected,active().legacyThrough);
+    partnerTargets();el('partner-body').value=edit.selected.holeMate?.body||'';
+   }
+   setText('edit-note-main',all?'選択した穴の設定を同じ組に適用します。':'選択中の1穴を変更します。');
+   activate(at,true);
+   form.scrollTop=0;
+  }catch(error){
+   el('existing').value=edit?.selected.id||'';
+   el('edit-group').checked=!!edit?.all;
+   setText('edit-note-main',error.message);
+   if(!edit)el('apply').disabled=true;
+  }
+ }
+ function pickEdit(e){
+  if(!picking)return false;
+  const f=pickPrevious(e,canvas,camera,history(),visible);
+  if(f)beginEdit(f.id,false);
+  else setText('edit-note-main','「穴あけ」で作った穴の入口か、履歴の一覧から選んでください。');
+  return true;
+ }
+ const cancelDrag=installHoleDrag({canvas,camera,points:()=>points,snap,
+  active:()=>!form.hidden&&!busy&&!!active(),
+  choose:index=>activate(index),
+  move:(point,kind)=>{
+   points[at]={...active(),point,kind,sample:undefined};
+   coordError='';updateEdges();updateList();select(active());
+  }
+ });
+ el('pick-existing').onclick=()=>{
+  if(busy)return;
+  const start=!picking;
+  reset();picking=start;
+  el('existing').replaceChildren(new Option('穴を選択…',''));
+  const items=history().filter(editableHole);
+  for(const [index,f] of items.entries()){
+   const pos=[f.x,f.y,f.z].map(mm).join(', ');
+   el('existing').add(new Option((index+1)+' ・ '+(f.name||'穴')+'　('+pos+')',f.id));
+  }
+  setText('edit-note-main','同じ組で作った穴はまとめて変更できます。');
+  activate(-1);
+  if(start)setText('position','変更する穴の入口をクリック');
+ };
+ window.addEventListener('forma-project-settings',()=>{if(!form.hidden&&!busy)refresh();});
  function reset(){
+  cancelDrag();section.close();tools.reset();
+  edit?.dispose();edit=null;picking=false;
   points=[];refs={};at=-1;busy=false;coordError='';
   for(const name of ['multi','partner','bolt-preview'])el(name).checked=false;
   el('shape').value='round';el('print-mode').value='off';
@@ -264,5 +356,5 @@ export function installHoleWorkshop({byId,meshes,targets,bodyName,locked,select,
   sync();form.scrollTop=0;
  }
  reset();
- return {pick,sync,reset,plans,setBusy(state){busy=state;sync();},count:()=>points.length};
+ return {pick,pickEdit,sync,reset,plans,editing:()=>edit,setBusy(state){busy=state;sync();},count:()=>points.length};
 }
