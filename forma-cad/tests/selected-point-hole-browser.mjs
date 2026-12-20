@@ -58,6 +58,13 @@ try{
  // Bottom face orientation also points inward; Escape cancels without changes.
  await page.mouse.click(...await screen([8,6,30]));await picker.waitFor();if(await picker.locator('[data-toggle]').getAttribute('aria-expanded')==='false')await picker.locator('[data-toggle]').click();const bottom=picker.locator('[data-kind=faceCenter][data-body-id=back]').filter({hasText:'底面'});await bottom.click();await picker.locator('[data-close]').click();await button.click();await panel.waitFor();await page.keyboard.press('Escape');await panel.waitFor({state:'hidden'});assert.deepEqual((await save()).features,baseline);
  // Vertices do not provide a unique drilling plane.
- await page.locator('#selection-mode').selectOption('auto');await page.mouse.click(...await screen([20,15,30]));await picker.waitFor();if(await picker.locator('[data-toggle]').getAttribute('aria-expanded')==='false')await picker.locator('[data-toggle]').click();await picker.locator('[data-kind=vertex][data-key="front:vertex:20,15,30"]').click();await picker.locator('[data-close]').click();assert.equal(await button.isDisabled(),true);
+ await page.locator('#selection-mode').selectOption('auto');
+ await page.mouse.click(...await screen([20,15,30]));await picker.waitFor();
+ if(await picker.locator('[data-toggle]').getAttribute('aria-expanded')==='false')await picker.locator('[data-toggle]').click();
+ const selector='[data-kind=vertex][data-key="front:vertex:20,15,30"]';
+ const more=picker.locator('details:not([open])').filter({has:page.locator(selector)});
+ if(await more.count())await more.locator('summary').click();
+ await picker.locator(selector).click();await picker.locator('[data-close]').click();
+ assert.equal(await button.isDisabled(),true);
  assert.deepEqual(errors,[]);console.log('PASS selected side/top/bottom centers to positioned holes, exact normals and target body, blind/through volumes, cancel/Esc/undo, unsupported vertex and no page errors');await context.close();
 }finally{await browser.close();await new Promise(resolve=>server.close(resolve));}

@@ -1,6 +1,7 @@
 import {validateSurfaceSketch} from './surface-sketch-data.js';
 import {liveLinkedCopies,resolveLinkedCopies,linkedCopyMatrix} from './linked-copies.js';
 import {validateCountersink,countersinkSection} from './countersink.js';
+import {validateHoleProfile,shapedHole,shapedHoleGeometry} from './hole-profiles.js';
 import {validateCounterbore} from './counterbore.js';
 import {validateFormProfile} from './form-profile.js';
 import {validateSolidBoundaryLink,validateSolidBoundaryLinks} from './solid-boundary-link-data.js';
@@ -34,7 +35,7 @@ evaluator.attributes=['position','normal'];
 const enums={profile:['point','rect','circle','ellipse','line','region','spline','polyline'],mode:['solid','thin'],side:['inside','outside','center'],plane:['XY','XZ','YZ','CUSTOM'],operation:['new','join','cut']};
 export function validateFeature(f){
  if(f?.surfaceProjection!==undefined)validateSurfaceSketch(f);
- validateConstraintData(f);validateSketchMirrorLinkData(f);validateCountersink(f);validateCounterbore(f);validateSolidBoundaryLink(f);
+ validateConstraintData(f);validateSketchMirrorLinkData(f);validateCountersink(f);validateCounterbore(f);validateHoleProfile(f);validateSolidBoundaryLink(f);
  validateTaperOptions(f);
  if(!f || typeof f!=='object') throw Error('形状データが不正です。');
  if(f.machiningSuppressed!==undefined){
@@ -111,6 +112,7 @@ function recessedHoleGeometry(f){
  return g.applyMatrix4(frameMatrix(f)).translate(f.x,f.y,f.z);
 }
 function directionalGeometry(input){
+ if(shapedHole(input))return shapedHoleGeometry(input);
  if(input.countersink||input.counterbore)return recessedHoleGeometry(input);
  let f=input;
  if(f.profileOffset){const regions=offsetExtrusionRegions(f.capHoles?{...f.region,holes:[]}:f.region,f.profileOffset),parts=regions.map(region=>directionalGeometry({...f,profileOffset:0,region}));if(parts.length===1)return parts[0];try{return mergeGeometries(parts);}finally{parts.forEach(part=>part.dispose());}}

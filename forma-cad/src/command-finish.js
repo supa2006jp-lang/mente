@@ -130,17 +130,26 @@ export function measureFinish(command,v,{analysis,fit,rimRadius,extent}={}){
  case 'sketch-move-panel':add('平行移動距離',Math.hypot(v.u,v.v));angle('回転角度',v.angle);break;
  case 'assembly-dialog':add('面内の移動距離',Math.hypot(v.u,v.v));add('面の間隔',v.offset);angle('回転角度',v.angle);break;
  case 'hole-panel':{
-  positive('穴径',v.diameter);
+  const shaft=v.compensate?(v['allow-shaft']??0):0,rim=v.compensate?(v['allow-seat']??0):0;
+  if(v.shape==='insert'){
+   positive('下穴径',v['insert-outer']-v['insert-fit']+shaft);
+   positive('穴の深さ',v['insert-length']+v['insert-extra']);
+   break;
+  }
+  const d=v.diameter+shaft;
+  positive(v.shape==='slot'?'長穴の幅':'穴径',d);
+  if(v.shape==='slot')positive('長穴の全長',d+v['slot-travel']);
   if(!v.through)positive('穴の深さ',Math.abs(v.depth));
   if(v.countersink){
-   const h=countersinkDepth({diameter:v.diameter,countersinkDiameter:v['countersink-diameter'],countersinkAngle:v['countersink-angle']});
+   const h=countersinkDepth({diameter:d,countersinkDiameter:v['countersink-diameter']+rim,countersinkAngle:v['countersink-angle']});
    positive('皿の深さ',h);
    if(!v.through)positive('直線部分の深さ',Math.abs(v.depth)-h);
   }
   if(v.counterbore||v['cap-bolt']){
    const prefix=v['cap-bolt']?'cap-bolt-':'counterbore-';
-   positive('座ぐりの段幅',(v[prefix+'diameter']-v.diameter)/2);
+   positive('座ぐりの段幅',(v[prefix+'diameter']+rim-d)/2);
    if(!v.through)positive('座ぐり下の深さ',Math.abs(v.depth)-v[prefix+'depth']);
+   if(v['print-mode']==='bridge'&&v.shape==='round')positive('橋渡し2層分',v.layer*2);
   }break;
  }
  case 'extrude-distance':case 'editor':{

@@ -874,14 +874,12 @@ function updateExtrusionTip(batch,vertices,meshes=[]){
  const combined=vertices.length===1&&batch.length>1,items=combined?[batch[0]]:batch;const lines=items.map((f,i)=>{const size=extrusionEndDimensions(f,vertices[i],{round:!combined});if(!size)return '先端寸法：取得できません';const label=f.untilSolid?'最遠端':combined?'先端（結合全体）':batch.length>1?'領域'+(i+1)+'の先端':'先端';if(f.mode==='thin'&&meshes[i]){const dimensions=thinEndDimensions(f,meshes[i],{round:!combined});if(dimensions)return label+'の寸法\n'+thinDimensionsText(dimensions,fmt);}return label+'：'+(size.diameter!==undefined?'外径 '+fmt(size.diameter)+' mm':'幅 '+fmt(size.width)+' × 奥行き '+fmt(size.height)+' mm');});
  $('extrusion-tip-size').textContent=lines.slice(0,3).join('\n')+(lines.length>3?'\nほか '+(lines.length-3)+' 領域':'');
 }
-import {capBoltSize} from './cap-bolt.js';
 import {installHoleSeats} from './countersink-controls.js';
-import {countersinkDepth,countersinkSize} from './countersink.js';
-function holeName(f){
- const size=f.capBolt?capBoltSize(f):countersinkSize(f);
- const label=f.capBolt?'キャップボルト穴':f.countersink?'皿ねじ穴':f.counterbore?'座ぐり穴':'穴';
- return label+(size?' '+size:'')+' Ø'+fmt(f.diameter);
-}
+import {installHoleHistory} from './hole-menu.js';
+import {installHoleWorkshop} from './hole-workshop.js';
+import {drillName as holeName} from './hole-plan.js';
+import {machineHoles} from './hole-transaction.js';
+import {previewHoles} from './hole-preview.js';
 const holeEditOptions=document.createElement('div');
 holeEditOptions.id='hole-edit-options';holeEditOptions.hidden=true;
 holeEditOptions.innerHTML='<label><input id="hole-edit-counterbore" type="checkbox">座ぐりを付ける</label><label>座ぐり径 (mm)<input id="hole-edit-diameter" type="number" min="0.1" max="10000" step="any" value="18"></label><label>座ぐり深さ (mm)<input id="hole-edit-depth" type="number" min="0.1" max="10000" step="any" value="5"></label>';
@@ -901,6 +899,7 @@ function resetHoleDiameters(scope){
  dimensionBindings.delete(scope+'.counterboreDiameter');
  dimensionBindings.delete(scope+'.counterboreDepth');
 }
+const editHoleShape=installHoleHistory(holeEditOptions,$,editHoleChanged);
 const editSink=installHoleSeats({
  prefix:'hole-edit',diameter:$('diameter'),before:$('hole-edit-counterbore').closest('label'),
  counterbore:$('hole-edit-counterbore'),clearLinks:()=>resetHoleDiameters('shape'),onChange:editHoleChanged
@@ -908,7 +907,10 @@ const editSink=installHoleSeats({
 for(const id of ['hole-edit-counterbore','hole-edit-diameter','hole-edit-depth'])$(id).addEventListener('input',editHoleChanged);
 const thinSourceFillLabel=document.createElement('label');thinSourceFillLabel.title='片側・外側の新規/結合で、元ソリッドの厚みが20 mm以下なら根元を裏面まで補完します';thinSourceFillLabel.innerHTML='<input id="thin-source-fill" type="checkbox" checked> 根元を補完（元厚20 mm以下）';$('thin-hint').before(thinSourceFillLabel);$('thin-source-fill').addEventListener('change',()=>{draftTouched=true;syncFields();});
 function current(){const f={...defaults,id:selected||crypto.randomUUID(),name:$('name').value.trim()||(stage==='sketch'?'スケッチ':'押し出し'),kind:stage,mode};for(const k of settings) f[k]=k==='depth'?depthValue():numeric.includes(k)?Number($(k).value):$(k).value;for(const k of numeric)if($(k).value.trim()==='')f[k]=NaN;if(stage==='extrusion'){try{f.taperAngle=taperStoredAngle(f.taperAngle,f.taperReference);}catch{f.taperAngle=NaN;}}if(activeFrame)f.frame=clone(activeFrame);const source=features.find(x=>x.id===selected);if(source?.textOutline)f.textOutline=clone(source.textOutline);if(source?.historyGroup)f.historyGroup=source.historyGroup;if(source?.hole){f.hole=true;Object.assign(f,editSink.value());if($('hole-edit-counterbore').checked)Object.assign(f,{counterbore:true,counterboreDiameter:Number($('hole-edit-diameter').value),counterboreDepth:Number($('hole-edit-depth').value)});}if(source?.kind==='sketch'){if(f.kind==='sketch'&&source.sketchConstraints)f.sketchConstraints=clone(source.sketchConstraints);if(f.kind==='sketch'&&source.sketchConstraintsEnabled!==undefined)f.sketchConstraintsEnabled=source.sketchConstraintsEnabled;f.groupId=source.groupId;f.groupNumber=source.groupNumber;f.groupHidden=source.groupHidden;}if(['spline','polyline'].includes(f.profile)){f.points=clone(splinePoints);f.closed=f.profile==='spline'?splineClosed:features.find(x=>x.id===selected)?.closed||false;if(f.profile==='spline'&&Object.keys(splineTangents).length)f.tangents=clone(splineTangents);if(f.profile==='spline'&&Object.keys(splineTangentLengths).length)f.tangentLengths=clone(splineTangentLengths);}if(stage==='extrusion'&&mode==='thin')f.thinSourceFill=$('thin-source-fill').checked;else delete f.thinSourceFill;if(f.profile==='region')f.region=clone(regionPayload);if(stage==='extrusion'&&mode==='solid'&&profileOffsetActive)f.profileOffset=profileOffsetDistance;if(stage==='extrusion'&&extrusionSourceSketchIds.length)f.sourceSketchIds=[...extrusionSourceSketchIds];if(channelMode&&stage==='sketch'&&f.profile==='rect')Object.assign(f,channelSketch(f,channelOpening.value,channelReverse));if(polygonMode&&stage==='sketch'){const count=Number($('polygon-sides').value),radius=f.diameter/2;if(!Number.isInteger(count)||count<3||count>64)throw Error('辺の数は3〜64で指定してください');const o=planeCoordinates(f),angle=f.angle*Math.PI/180;f.profile='polyline';f.closed=true;f.name=count+'角形';f.points=Array.from({length:count},(_,i)=>[o.u+radius*Math.cos(angle+i*Math.PI*2/count),o.v+radius*Math.sin(angle+i*Math.PI*2/count)]);}f.symmetric=stage==='extrusion'&&$('extrusion-direction').value==='symmetric';if(f.symmetric)f.depth=Math.abs(f.depth);f.holesOnly=f.operation==='newHoles';if(f.holesOnly)f.operation='new';f.throughAll=f.operation==='cut'&&$('through-all').checked;f.targetAllBodies=stage==='extrusion'&&f.operation!=='new'&&$('target').value===ALL_BODIES_TARGET;if($('target').value===ALL_BODIES_TARGET)f.target=(source?.kind==='extrusion'?source.target:null)||regionPayload?.cadFace?.bodyId||regionPayload?.bodyId||regionPayload?.gridSourceBodyId||availableTargets()[0]?.id||'';if(stage==='extrusion'&&f.operation!=='new'&&$('target').value===SELECTED_BODIES_TARGET){f.targetBodies=[...extrusionTargetBodies];f.target=f.targetBodies[0]||'';}else delete f.targetBodies;f.cutAllBodies=f.operation==='cut'&&f.targetAllBodies&&!$('until-solid').checked;f.gridExtentPlane=stage==='extrusion'&&$('grid-extent').checked?extrusionGridPlane:undefined;f.untilSolid=stage==='extrusion'&&$('until-solid').checked;f.contactOnly=f.untilSolid&&$('contact-only').checked;f.overlapOnly=stage==='extrusion'&&mode==='solid'&&!f.holesOnly&&$('overlap-only').checked;if(f.overlapOnly)f.overlapTargets=$('target').value===ALL_BODIES_TARGET?availableTargets().map(body=>body.id):$('target').value===SELECTED_BODIES_TARGET?[...extrusionTargetBodies]:[$('target').value];if(f.region?.overlapSource){f.overlapTargets=[...f.region.overlapTargets];f.overlapOnly=mode==='solid';}f.unextrudedOnly=stage==='extrusion'&&mode==='solid'&&!f.holesOnly&&['new','join'].includes(f.operation)&&!f.region?.overlapSource&&$('unextruded-only').checked;if(f.unextrudedOnly){f.overlapOnly=true;f.unextrudedTargetMode=unextrudedTargetMode;const ids=availableTargets().map(body=>body.id);f.overlapTargets=unextrudedTargetMode==='selected'?unextrudedTargetIds.filter(id=>ids.includes(id)):ids;}f.capHoles=stage==='extrusion'&&mode==='solid'&&f.profile==='region'&&$('cap-holes').checked;f.skipHoleWalls=stage==='extrusion'&&mode==='thin'&&f.profile==='region'&&$('skip-hole-walls').checked;if(f.holesOnly)f.capHoles=false;if(stage==='sketch'){if(sketchSectionSetting!==undefined)f.sketchSection=sketchSectionSetting;if(sketch&&f.profile==='line'?lineConstruction:source?.construction)f.construction=true;f.holesOnly=false;f.depth=defaults.depth;f.taperAngle=0;f.taperMode='all';f.wall=2;f.operation='new';f.mode=f.profile==='line'?'thin':'solid';}if(stage==='extrusion'){f.barrier=$('barrier').checked;if(f.barrier){f.barrierGap=Number($('barrier-gap').value.trim()||NaN);Object.assign(f,barrierSelectionUI.settings());}}if(stage==='extrusion'&&extrusionEndPlane){f.endPlane=clone(extrusionEndPlane);f.depth=depthToFacePlane(f,f.endPlane);}if(stage==='extrusion'&&f.operation==='join'&&f.targetAllBodies&&!f.barrier)f.joinSourceContacts=true;if(source?.joinSelectionExact&&f.operation==='join'&&f.targetBodies){f.joinSelectionExact=true;f.joinSourceContacts=source.joinSourceContacts===true;}
- if(source?.hole&&f.name===holeName(source))f.name=holeName(f);
+ if(source?.hole){
+  editHoleShape.apply(f,source);
+  if(f.name===holeName(source))f.name=holeName(f);
+ }
  const links=featureDimensionLinks(f);if(links)f.dimensionLinks=links;
  return f;}
 function availableTargets(){if(!selected)return [...meshes.keys()].map(id=>({id,name:customBodyName(features,id)||features.find(f=>f.id===id)?.name||'ボディ'}));const list=selected?features.slice(0,features.findIndex(f=>f.id===selected)):features;const bodies=new Map();for(const f of list){const result=f.cadResult||(f.kind==='cadop'?f:null);if(result){for(const id of result.remove)bodies.delete(id);for(const o of result.outputs)if(!bodies.has(o.id))bodies.set(o.id,{id:o.id,name:f.name});}else if(f.operation==='new'&&f.kind!=='sketch'&&f.kind!=='plane'&&f.kind!=='referenceImage')bodies.set(f.id,f);}return [...bodies.values()].map(body=>({...body,name:customBodyName(features,body.id)||body.name}));}
@@ -978,7 +980,7 @@ function updatePreview(forceBarrier=false){showSketchConstraintDiagnostic(null);
  }
  if(!f.barrier&&!f.untilSolid&&!f.overlapOnly&&!f.region?.overlapSource){try{const draft=fastExtrusionPreview.create(batch.map(item=>{if(!item.throughAll)return item;const targets=extrusionTargetEntries(item,meshes).map(([,mesh])=>mesh),bounds=new THREE.Box3();for(const target of targets)bounds.union(new THREE.Box3().setFromObject(target));return bounds.isEmpty()?item:{...item,depth:throughDepth(item,[bounds.min.toArray(),bounds.max.toArray()])};}));preview.add(draft);host.dataset.extrusionFastPreview=JSON.stringify({count:batch.length,operation:f.operation,depths:batch.map(f=>f.depth)});$('extrusion-tip-size').textContent=(f.operation==='cut'?'赤：切り取り範囲':'水色：押し出す範囲')+'（簡易表示・CAD確認中）';}catch{}}
 if(!f.barrier&&!f.untilSolid&&!f.overlapOnly&&!f.region?.overlapSource){scene.add(preview);scheduleExtrusionRemoval(batch);$('status').textContent='加工後のCAD形状を計算中…';return;}if(f.barrier){preview.add(barrierRangePreview(batch));host.dataset.barrierRangePreviewCount=String(batch.length);const action=barrierPreviewAction({barrier:true,manual:barrierPreviewUI.manual,force:forceBarrier,dragging:!!extrusionDrag?.dragged});if(action!=='calculate'){scene.add(preview);setExtrusionAssessment(action==='manual'?'manual':'range',action==='manual'?'範囲を表示中：形状を確認するには「プレビュー更新」を押してください':'指定範囲を表示中：ドラッグを離すと形状を確認します');$('extrusion-tip-size').textContent='水色の枠：指定した押し出し範囲';$('status').textContent=action==='manual'?'手動更新：水色の枠で範囲を調整して「プレビュー更新」を押してください':'水色の枠：指定した押し出し範囲';return;}}if(f.barrier||f.untilSolid||f.taperAngle||f.overlapOnly||f.region?.overlapSource){validateFeature(f);scene.add(preview);scheduleContactPreview(batch);$('status').textContent=f.barrier?'水色の枠：指定した押し出し範囲 ／ 障害物を避ける形状を計算中…':f.untilSolid?'ソリッドとの接触位置を計算中…':f.overlapOnly||f.region?.overlapSource?'ソリッドの輪郭で区切られた範囲を計算中…':'テーパー形状を計算中…';return;}}catch(e){if(stage==='sketch'&&selected)$('apply').disabled=true;if(stage==='extrusion')setExtrusionAssessment('invalid',e.message);const message=stage==='sketch'&&e.constraintDiagnostics?(showSketchConstraintDiagnostic(e),e.message):appErrorMessage(e);$('error').textContent=message;$('viewport-depth-error').textContent=message;$('extrusion-tip-size').textContent='先端寸法：形状を確認してください';}}
-function fillForm(f){profileOffsetActive=Object.prototype.hasOwnProperty.call(f,'profileOffset');profileOffsetDistance=f.profileOffset??0;restoreDimensionBinding('depth',f.dimensionLinks?.depth);for(const key of ['width','height','diameter','counterboreDiameter','counterboreDepth','countersinkDiameter'])restoreDimensionBinding('shape.'+key,f.dimensionLinks?.[key]);sketchSectionSetting=sketchSectionPreference(f,features);$('hole-edit-diameter').value=f.counterboreDiameter??18;$('hole-edit-depth').value=f.counterboreDepth??5;const channel=stage==='sketch'?channelParameters(f):null;channelMode=!!channel;channelReverse=channel?.reversed??false;if(channel){channelOpening.value=channel.opening;f={...f,...channel,profile:'rect'};}barrierSelectionUI.load(f);$('barrier').checked=!!f.barrier;$('barrier-gap').value=f.barrierGap??.2;extrusionEndPlane=f.endPlane?clone(f.endPlane):null;extrusionSourceSketchIds=[...(f.sourceSketchIds||[])];$('extrusion-direction').value=f.symmetric?'symmetric':'one';extrusionTargetBodies=[...(f.unextrudedOnly?f.targetBodies||[]:f.overlapTargets||f.targetBodies||[])];contactAutoDepth=false;contactDistanceLimit=null;$('through-all').checked=!!f.throughAll;$('cut-all-bodies').checked=!!f.cutAllBodies;$('grid-extent').checked=!!f.gridExtentPlane;$('until-solid').checked=!!f.untilSolid;$('contact-only').checked=!!f.contactOnly;$('overlap-only').checked=!!f.overlapOnly&&!f.unextrudedOnly;$('unextruded-only').checked=!!f.unextrudedOnly;unextrudedTargetMode=f.unextrudedTargetMode||'all';unextrudedTargetIds=unextrudedTargetMode==='selected'?[...f.overlapTargets||[]]:[];extrusionGridPlane=f.gridExtentPlane||gridPlane;extrusionDefaultOperation=f.operation;extrusionManualOperation=!!selected;$('cap-holes').checked=!!f.capHoles;$('skip-hole-walls').checked=!!f.skipHoleWalls;$('thin-source-fill').checked=f.thinSourceFill??!selected;activeFrame=f.frame?clone(f.frame):null;if(['spline','polyline'].includes(f.profile)){splinePoints=clone(f.points||[]);splineClosed=!!f.closed;splineTangents=clone(f.tangents||{});splineTangentLengths=clone(f.tangentLengths||{});}draftTouched=false;regionPayload=f.region?clone(f.region):null;mode=f.mode;for(const k of settings)if(k==='depth')displayDepth(f.depth);else if(k!=='target')$(k).value=k==='operation'&&f.holesOnly?'newHoles':k==='taperAngle'?taperDisplayAngle(f.taperAngle??0,f.taperReference??'normal'):f[k]??defaults[k];editSink.load(f);showEditCounterbore();$('name').value=f.name;updateTargets(f.unextrudedOnly?(f.targetBodies?SELECTED_BODIES_TARGET:allExtrusionTargets(f)||f.operation==='new'?ALL_BODIES_TARGET:f.target):f.overlapOnly?(f.overlapTargets?.length===1?f.overlapTargets[0]:SELECTED_BODIES_TARGET):f.targetBodies?SELECTED_BODIES_TARGET:allExtrusionTargets(f)||!selected?ALL_BODIES_TARGET:f.target);syncFields();}
+function fillForm(f){profileOffsetActive=Object.prototype.hasOwnProperty.call(f,'profileOffset');profileOffsetDistance=f.profileOffset??0;restoreDimensionBinding('depth',f.dimensionLinks?.depth);for(const key of ['width','height','diameter','counterboreDiameter','counterboreDepth','countersinkDiameter'])restoreDimensionBinding('shape.'+key,f.dimensionLinks?.[key]);sketchSectionSetting=sketchSectionPreference(f,features);$('hole-edit-diameter').value=f.counterboreDiameter??18;$('hole-edit-depth').value=f.counterboreDepth??5;const channel=stage==='sketch'?channelParameters(f):null;channelMode=!!channel;channelReverse=channel?.reversed??false;if(channel){channelOpening.value=channel.opening;f={...f,...channel,profile:'rect'};}barrierSelectionUI.load(f);$('barrier').checked=!!f.barrier;$('barrier-gap').value=f.barrierGap??.2;extrusionEndPlane=f.endPlane?clone(f.endPlane):null;extrusionSourceSketchIds=[...(f.sourceSketchIds||[])];$('extrusion-direction').value=f.symmetric?'symmetric':'one';extrusionTargetBodies=[...(f.unextrudedOnly?f.targetBodies||[]:f.overlapTargets||f.targetBodies||[])];contactAutoDepth=false;contactDistanceLimit=null;$('through-all').checked=!!f.throughAll;$('cut-all-bodies').checked=!!f.cutAllBodies;$('grid-extent').checked=!!f.gridExtentPlane;$('until-solid').checked=!!f.untilSolid;$('contact-only').checked=!!f.contactOnly;$('overlap-only').checked=!!f.overlapOnly&&!f.unextrudedOnly;$('unextruded-only').checked=!!f.unextrudedOnly;unextrudedTargetMode=f.unextrudedTargetMode||'all';unextrudedTargetIds=unextrudedTargetMode==='selected'?[...f.overlapTargets||[]]:[];extrusionGridPlane=f.gridExtentPlane||gridPlane;extrusionDefaultOperation=f.operation;extrusionManualOperation=!!selected;$('cap-holes').checked=!!f.capHoles;$('skip-hole-walls').checked=!!f.skipHoleWalls;$('thin-source-fill').checked=f.thinSourceFill??!selected;activeFrame=f.frame?clone(f.frame):null;if(['spline','polyline'].includes(f.profile)){splinePoints=clone(f.points||[]);splineClosed=!!f.closed;splineTangents=clone(f.tangents||{});splineTangentLengths=clone(f.tangentLengths||{});}draftTouched=false;regionPayload=f.region?clone(f.region):null;mode=f.mode;for(const k of settings)if(k==='depth')displayDepth(f.depth);else if(k!=='target')$(k).value=k==='operation'&&f.holesOnly?'newHoles':k==='taperAngle'?taperDisplayAngle(f.taperAngle??0,f.taperReference??'normal'):f[k]??defaults[k];editSink.load(f);editHoleShape.load(f);showEditCounterbore();$('name').value=f.name;updateTargets(f.unextrudedOnly?(f.targetBodies?SELECTED_BODIES_TARGET:allExtrusionTargets(f)||f.operation==='new'?ALL_BODIES_TARGET:f.target):f.overlapOnly?(f.overlapTargets?.length===1?f.overlapTargets[0]:SELECTED_BODIES_TARGET):f.targetBodies?SELECTED_BODIES_TARGET:allExtrusionTargets(f)||!selected?ALL_BODIES_TARGET:f.target);syncFields();}
 function startFeature(profile='rect',newMode='solid',operation='new'){bodyDisplay?.stopExploded();if(editingSectionSplitId)sectionControl.cancel();centerRectangle=false;const preserveView=stage==='sketch'&&!selectedFace&&(sketch||!!activeSketchGroup||!!editingSketchGroup);if(stage!=='sketch'){activeSketchGroup=null;editingSketchGroup=null;}
  const workingFace=selectedFace||(stage==='sketch'?(pendingDrawingFace||sketchWorkingFace||activeSketchSectionPlane()):null);
  const previous=workingFace?{...current(),plane:'CUSTOM',frame:workingFace.frame,...Object.fromEntries(['x','y','z'].map((k,i)=>[k,workingFace.frame.n[i]*workingFace.offset]))}:(stage==='sketch'?current():{...defaults,plane:gridPlane});const keepPlane=previous.plane,keepOffset=planeCoordinates(previous).offset;
@@ -4256,19 +4258,19 @@ function startHole(){
  finishSketch(false);clearEdgeSelection();selected=null;pendingExtrude=false;stage='model';dropPreview();$('measurement').hidden=true;
  holeActive=true;holePlacement=null;holeHoverFace=null;host.dataset.snapKind='free';
  $('snap-icon').hidden=true;$('snap-readout').hidden=true;
- syncFields();holeInputsChanged();$('hole-panel').hidden=false;$('hole-apply').disabled=true;$('hole-error').textContent='';
+ holeWorkshop.reset();syncFields();holeInputsChanged();$('hole-panel').hidden=false;$('hole-panel').scrollTop=0;$('hole-apply').disabled=true;$('hole-error').textContent='';
  $('hole-position').textContent='ソリッドの平面上で中心点をクリック';
  $('status').textContent='穴あけ：中心点を指定 → 直径・深さを入力 → 穴を開ける';
 }
 function holeControls(busy){
- for(const id of ['hole-diameter','hole-depth','hole-through','hole-counterbore','hole-counterbore-diameter','hole-counterbore-depth'])$(id).disabled=busy||(id==='hole-depth'&&$('hole-through').checked);
- holeSink.setBusy(busy);
- if(!busy&&!$('hole-counterbore').checked)$('hole-counterbore-diameter').disabled=$('hole-counterbore-depth').disabled=true;
- $('hole-apply').disabled=busy||!holePlacement;$('hole-apply').textContent=busy?'計算中…':'穴を開ける';
+ holeWorkshop.setBusy(busy);
+ const count=holeWorkshop.count();
+ $('hole-apply').disabled=busy||!holePlacement;
+ $('hole-apply').textContent=busy?'計算中…':count>1?count+'か所を穴あけ':'穴を開ける';
 }
 function cancelHole(){
  if(holeJob)$('status').textContent='穴あけを中止しました';
- holeJob=null;holeActive=false;holePlacement=null;holeHoverFace=null;holeControls(false);
+ holeJob=null;holeActive=false;holePlacement=null;holeHoverFace=null;holeWorkshop.reset();holeControls(false);
  $('snap-icon').hidden=true;$('snap-readout').hidden=true;
  $('hole-panel').hidden=true;dropPreview();
  highlightWorkflowCandidate(null);workspaceImprovements?.failure.clear('hole');
@@ -4343,10 +4345,20 @@ function holeFromSelectedPoint(reference){
  if(Math.abs(point.dot(basis.n)-face.offset)>1e-4||!regionContains(face,[point.dot(basis.u),point.dot(basis.v)]))throw Error('この点は穴あけできる平面上にありません');
  return {face,point,bodyId:reference.bodyId,kind:reference.kind};
 }
-function placeHolePoint({face,point,bodyId,kind}){
+function placeHolePoint(placement){
  if(holeJob)return;
  workspaceImprovements?.failure.clear('hole');
- holePlacement={face,point,bodyId};holeHoverFace=face;selectedFace={...face,bodyId};
+ holeWorkshop.pick(placement);
+}
+function selectHolePoint(placement){
+ holePlacement=placement;holeHoverFace=placement?.face||null;
+ if(!placement){
+  dropPreview();$('hole-apply').disabled=true;$('hole-error').textContent='';
+  $('hole-position').textContent='ソリッドの平面上で中心点をクリック';
+  $('snap-icon').hidden=true;$('snap-readout').hidden=true;return;
+ }
+ const {face,bodyId,point,kind}=placement;
+ selectedFace={...face,bodyId};
  host.dataset.snapKind=kind;showSnap(point,basisFor(face));
  $('hole-position').textContent='中心：'+point.toArray().map(fmt).join(', ')+' mm';
  updateHolePreview();
@@ -4358,73 +4370,29 @@ function pickHolePoint(event){
   placeHolePoint(candidate);
  }catch(e){$('hole-error').textContent=appErrorMessage(e);}
 }
-function holeFeature(){
- if(!holePlacement)throw Error('中心点を指定してください');
- const diameter=$('hole-diameter').valueAsNumber,depth=$('hole-depth').valueAsNumber,through=$('hole-through').checked;
- if(!Number.isFinite(diameter)||diameter<.1||diameter>10000)throw Error('直径は0.1〜10000 mmで指定してください');
- if(!through&&(!Number.isFinite(depth)||depth<.1||depth>10000))throw Error('深さは0.1〜10000 mmで指定してください');
- const {face,point,bodyId}=holePlacement,sink=holeSink.value();
- let distance=depth;
- if(through||sink.countersink||sink.capBolt){
-  if(holePlacement.extent===undefined){
-   const p=meshes.get(bodyId).geometry.attributes.position,n=basisFor(face).n,v=new THREE.Vector3();
-   let min=Infinity;
-   for(let i=0;i<p.count;i++)min=Math.min(min,v.fromBufferAttribute(p,i).dot(n));
-   holePlacement.extent=face.offset-min;
-  }
-  if(through)distance=holePlacement.extent+.01;
-  if(sink.capBolt&&sink.counterboreDepth>=holePlacement.extent-1e-6)
-   throw Error('座ぐりが裏面まで届きます。ボルトサイズか座ぐり深さを小さくしてください');
-  if(sink.countersink&&countersinkDepth({...sink,diameter})>=holePlacement.extent-1e-6)
-   throw Error('皿が裏面まで届きます。ねじサイズか皿径を小さくしてください');
- }
- const feature={...defaults,id:crypto.randomUUID(),kind:'extrusion',profile:'circle',plane:'CUSTOM',
-  frame:face.frame,x:point.x,y:point.y,z:point.z,diameter,depth:-distance,operation:'cut',target:bodyId,hole:true,
-  ...sink,...((sink.countersink||sink.capBolt)&&through?{throughAll:true}:{})};
- if($('hole-counterbore').checked)Object.assign(feature,{counterbore:true,
-  counterboreDiameter:$('hole-counterbore-diameter').valueAsNumber,counterboreDepth:$('hole-counterbore-depth').valueAsNumber});
- feature.name=holeName(feature);
- const links=featureDimensionLinks(feature,true);
- if(links)feature.dimensionLinks=links;
- return feature;
-}
-function addHoleRims(mesh,f){
- const {u,v,n}=basisFor(f);
- const entry=new THREE.Vector3(f.x,f.y,f.z);
- const depth=f.counterbore?f.counterboreDepth:countersinkDepth(f);
- const shoulder=entry.clone().addScaledVector(n,Math.sign(f.depth)*depth);
- const rings=[[entry,f.counterbore?f.counterboreDiameter:f.countersinkDiameter,.95],[shoulder,f.diameter,.75]];
- if(f.counterbore)rings.push([shoulder,f.counterboreDiameter,.55]);
- for(const [center,diameter,opacity] of rings){
-  const points=Array.from({length:96},(_,i)=>{
-   const a=i*Math.PI/48;
-   return center.clone().addScaledVector(u,diameter/2*Math.cos(a)).addScaledVector(v,diameter/2*Math.sin(a));
-  });
-  const rim=new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(points),
-   new THREE.LineBasicMaterial({color:0xffb846,transparent:true,opacity,depthTest:false,depthWrite:false}));
-  rim.renderOrder=6;
-  mesh.add(rim);
- }
-}
 function updateHolePreview(){
  dropPreview();$('hole-error').textContent='';
  try{
-  const f=holeFeature();validateFeature(f);
-  preview=new THREE.Mesh(makeGeometry(f),new THREE.MeshBasicMaterial({color:0xe78065,transparent:true,opacity:cutPreviewOpacity,depthWrite:false,side:THREE.DoubleSide}));
-  if(f.countersink||f.counterbore)addHoleRims(preview,f);
+  const plans=holeWorkshop.plans();
+  preview=previewHoles(plans,holePlacement,cutPreviewOpacity);
   scene.add(preview);host.dataset.previewKind='hole';$('hole-apply').disabled=false;
+  $('hole-apply').textContent=plans.length>1?plans.length+'か所を穴あけ':'穴を開ける';
  }catch(e){$('hole-error').textContent=appErrorMessage(e);$('hole-apply').disabled=true;}
 }
 function holeInputsChanged(){
- const stepped=$('hole-counterbore').checked;
- $('hole-counterbore-fields').hidden=!stepped;
- $('hole-counterbore-diameter').disabled=$('hole-counterbore-depth').disabled=!stepped;
- $('hole-depth').disabled=$('hole-through').checked;
+ if(holeJob)return;
+ $('hole-counterbore-fields').hidden=!$('hole-counterbore').checked;
+ holeWorkshop.sync();
  if(holePlacement)updateHolePreview();
 }
 const holeSink=installHoleSeats({
  prefix:'hole',diameter:$('hole-diameter'),before:$('hole-diameter').closest('label'),
  counterbore:$('hole-counterbore'),clearLinks:()=>resetHoleDiameters('hole'),onChange:holeInputsChanged
+});
+const holeWorkshop=installHoleWorkshop({
+ byId:$,meshes:()=>meshes,targets:availableTargets,bodyName:id=>bodyDisplayName(id),
+ locked:id=>bodySelectionLocked(id),select:selectHolePoint,refresh:holeInputsChanged,
+ seats:holeSink,links:f=>featureDimensionLinks(f,true)
 });
 for(const id of ['hole-diameter','hole-depth','hole-through','hole-counterbore','hole-counterbore-diameter','hole-counterbore-depth'])$(id).addEventListener('input',holeInputsChanged);
 $('hole-cancel').onclick=cancelHole;
@@ -4432,13 +4400,19 @@ async function runHole({previewOnly=false}={}){
  if(holeJob||!holeActive||!holePlacement)return;
  const original=features,placement=holePlacement,job={};holeJob=job;let f;
  try{
-  f=holeFeature();validateFeature(f);if(original.length>=150)throw Error('工程数は150までです。');
+  const plans=holeWorkshop.plans();f=plans.find(p=>p.point===placement.point)?.feature;
   holeControls(true);$('hole-error').textContent='';$('status').textContent='CAD形状で穴あけを計算中…';
-  const result=await kernelClient.run(original,{type:'extrusionBatch',features:[f]},{document:original});
+  const added=await machineHoles(original,plans,
+   (history,spec)=>kernelClient.run(history,spec,{document:original}),
+   ()=>holeJob===job&&holeActive&&holePlacement===placement&&features===original,
+   message=>{$('status').textContent=message;});
   if(holeJob!==job||!holeActive||holePlacement!==placement)return;
   if(features!==original)throw Error('計算中にモデルが変更されました。中心点を指定し直してください');
   if(previewOnly){updateHolePreview();$('status').textContent='穴あけの形状を確認できました。「穴を開ける」で確定できます';workspaceImprovements?.failure.clear('hole');return;}
-  setProject([...original,...result.features]);cancelHole();selected=null;stage='model';syncFields();$('status').textContent='穴あけ加工を確定しました';notify('指定した中心・直径で穴を開けました');
+  const count=plans.length,paired=plans.some(p=>p.mate);
+  setProject([...original,...added]);cancelHole();selected=null;stage='model';syncFields();
+  $('status').textContent='穴あけ加工を確定しました';
+  notify(count+'か所に穴を開けました'+(paired?'。相手部品のめねじも作成しました':''));
  }catch(error){if(holeJob===job){
   const spec={type:'hole',target:placement.bodyId,point:placement.point.toArray(),feature:f};
   const failure=cadErrorAdvice(error,spec);

@@ -4,8 +4,10 @@ import {basisFor,worldPoint} from './frames.js';
 import {circularRing} from './circular-ring.js';
 
 export function extrusionCircularWalls(f){
+ // A slot or a teardrop has no complete circular wall.
+ if(f.holeSlot||f.holePrint?.type==='tear')return [];
  if(f.kind==='sketch'||f.kind==='cadop'||f.kind==='plane'||f.kind==='referenceImage'||f.taperAngle||f.holesOnly)return [];
- const profile=f.region||f,axis=basisFor(profile).n,start=Math.sign(f.depth)*(f.countersink?countersinkDepth(f):f.counterbore?f.counterboreDepth:0),min=Math.min(start,f.depth),max=Math.max(start,f.depth);
+ const profile=f.region||f,axis=basisFor(profile).n,start=Math.sign(f.depth)*(f.countersink?countersinkDepth(f):f.counterbore?f.counterboreDepth+(f.holePrint?.type==='bridge'?2*f.holePrint.layer:0):0),min=Math.min(start,f.depth),max=Math.max(start,f.depth);
  let circles=[];
  if(f.profile==='circle')circles=[{origin:new THREE.Vector3(f.x,f.y,f.z),radius:f.diameter/2,hole:false}];
  else if(f.profile==='region')circles=[f.region.outer,...((f.mode==='solid'&&f.capHoles)||(f.mode==='thin'&&f.skipHoleWalls)?[]:f.region.holes)].flatMap((ring,i)=>{
@@ -15,7 +17,7 @@ export function extrusionCircularWalls(f){
   const radius=f.counterboreDiameter/2;
   return [
    {...circles[0],axis,min,max,tolerance:Math.max(.002,circles[0].radius*.003)},
-   {...circles[0],axis,radius,min:Math.min(0,start),max:Math.max(0,start),tolerance:Math.max(.002,radius*.003)}
+   {...circles[0],axis,radius,min:Math.min(0,Math.sign(start)*f.counterboreDepth),max:Math.max(0,Math.sign(start)*f.counterboreDepth),tolerance:Math.max(.002,radius*.003)}
   ];
  }
  return circles.flatMap(c=>{

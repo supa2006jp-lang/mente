@@ -7,6 +7,7 @@ const browser=await chromium.launch({channel:'msedge',headless:true});
 try{
  const page=await browser.newPage({viewport:{width:1500,height:1100},acceptDownloads:true}),errors=[];page.on('pageerror',e=>errors.push(e.message));page.setDefaultTimeout(15000);page.on('dialog',d=>{console.log('dialog',d.message());d.accept('hole-free-placement-test');});
  await page.goto(process.env.FORMA_TEST_URL||'http://127.0.0.1:5188');
+ await page.locator('#forma-manual-style').waitFor({state:'attached',timeout:70000});
  const features=[{...defaults,id:'box',name:'box',width:50,height:50,depth:20},...[[[-15,7],[-1,7]],[[-8,1],[-8,15]]].map((points,i)=>({...defaults,id:'line'+i,name:'line'+i,kind:'sketch',profile:'polyline',points,closed:false,z:20}))];
  await page.locator('#file').setInputFiles({name:'box.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify({format:'forma-cad',version:1,features}))});
  await page.locator('#project-preview-open').click();

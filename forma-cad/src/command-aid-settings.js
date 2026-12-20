@@ -82,9 +82,10 @@ export function geometryIssue(command,v,fit){
   return fix('hingeWidth',4.8+4*v.axialGap,'中央の軸受けの幅が不足しています');
  if(command==='ratchet'&&v.clearance>=v.toothDepth*.55)
   return fix('clearance',Math.min(.3,v.toothDepth*.4),'爪が歯に十分掛かりません','floor');
- if(command==='hole-panel'&&(v.counterbore||v['cap-bolt'])){
+ if(command==='hole-panel'&&v.shape!=='insert'&&(v.counterbore||v['cap-bolt'])){
   const prefix=v['cap-bolt']?'cap-bolt-':'counterbore-';
-  if(v[prefix+'diameter']<=v.diameter)return fix(prefix+'diameter',v.diameter+2,'座ぐり径を穴径より大きくします');
+  const min=v.diameter+(v.compensate?(v['allow-shaft']??0)-(v['allow-seat']??0):0);
+  if(v[prefix+'diameter']<=min)return fix(prefix+'diameter',min+2,'座ぐり径を穴径より大きくします');
   if(!v.through&&Math.abs(v.depth)>.2&&v[prefix+'depth']>=Math.abs(v.depth)-1e-6)
    return fix(prefix+'depth',Math.abs(v.depth)/2,'座ぐりを穴の深さより浅くします','floor');
  }

@@ -57,7 +57,7 @@ export function commandRows(doc,invoke){
 // The first term names a command. The other terms are ways a user might
 // describe it. Don't map every type of lid to a particular lid command.
 const aliases=[
- ['穴あけ','皿ねじ','皿ネジ','皿ビス','皿穴','皿もみ','皿ざぐり','皿座ぐり','さらねじ','countersink','キャップボルト','キャップボルト穴','キャップスクリュー','六角穴付きボルト','六角穴付ボルト','座ぐり','ザグリ','counterbore','cap screw'],
+ ['穴あけ','皿ねじ','皿ネジ','皿ビス','皿穴','皿もみ','皿ざぐり','皿座ぐり','さらねじ','countersink','キャップボルト','キャップボルト穴','キャップスクリュー','六角穴付きボルト','六角穴付ボルト','座ぐり','ザグリ','counterbore','cap screw','端から指定','端からの距離','複数穴','四隅','残り肉厚','長穴','長孔','スロット穴','インサートナット','熱圧入','相手部品','ボルト仮表示','ボルト長','穴径補正','サポートレス穴','涙滴形','橋渡し','slot','heat set insert','teardrop'],
  [hingeCommandName,legacyHingeName,'蝶番','ちょうつがい'],
  ['囲み形成','蓋付きの箱','箱','はこ','ボックス','BOX','容器','ケース','囲う','箱を作る','ヒンジ付き箱','分割平面','分割位置'],
  ['分離','分割','切断','切り分け','切り分ける','半分','分ける','ぶんかつ','ぶんり','ボディを分ける','分割平面'],

@@ -289,9 +289,12 @@ function countersinkSolid(f){
    .close().sketchOnPlane(plane).revolve(axis.toArray(),{origin});
  }finally{plane.delete?.();}
 }
+import {validateHoleProfile,shapedHole} from './hole-profiles.js';
+import {shapedHoleSolid} from './hole-profile-cad.js';
 export function featureSolid(f,bodies){
+ validateHoleProfile(f);
  if(f.countersink)validateCountersink(f);
- if(f.counterbore||f.capBolt){
+ if((f.counterbore||f.capBolt)&&!shapedHole(f)){
   validateCounterbore(f);
   const shaft={...f,counterbore:false,capBolt:false};
   let main,recess;
@@ -325,6 +328,7 @@ function untaperedFeatureSolid(f,bodies){
   for(const body of targets){const box=body.boundingBox;try{for(let i=0;i<3;i++){min[i]=Math.min(min[i],box.bounds[0][i]);max[i]=Math.max(max[i],box.bounds[1][i]);}}finally{box.delete();}}
   f={...f,depth:throughDepth(f,[min,max])};
  }
+ if(shapedHole(f))return shapedHoleSolid(f,fuseSolids);
  if(f.countersink)return countersinkSolid(f);
  if(f.overlapOnly)return overlappingProfileSolid(f,bodies,input=>untaperedFeatureSolid(input,bodies));
  if(f.profileOffset)return offsetExtrusionSolid(f,bodies,input=>untaperedFeatureSolid(input,bodies));
