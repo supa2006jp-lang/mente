@@ -13,6 +13,7 @@ import {sketchSectionReverse} from './sketch-section-side.js';
 import * as THREE from 'three';
 import {volumeDisplayMeshes} from './volume-color-view.js';
 import {colorChoiceRgb} from './color-choice.js';
+
 export function sectionSegments(geometry,plane){
  const p=cadPosition(geometry),ix=geometry.index,out=[];const count=ix?ix.count:p.count;
  for(let i=0;i<count;i+=3){const vs=[0,1,2].map(j=>new THREE.Vector3().fromBufferAttribute(p,ix?ix.getX(i+j):i+j)),ds=vs.map(v=>{const d=plane.distanceToPoint(v);return Math.abs(d)<1e-7?0:d;}),hits=[];
@@ -32,6 +33,13 @@ export function sectionView({renderer,scene,meshes,raycaster,host,camera,getCont
  const bodyLegend=document.createElement('div');bodyLegend.id='section-body-legend';bodyLegend.hidden=true;input('section-target').parentElement.after(identifyLabel,bodyLegend);
  const colorBodies=sectionBodyColors(),selectionVisibility=sectionSelectionVisibility(),bodyLabels=sectionBodyLabels({host,camera,legend:bodyLegend});
  let customFrame=null;const faceOption=new Option('選択した面に平行','CUSTOM');faceOption.hidden=true;input('section-plane').add(faceOption);
+ const inspection=document.createElement('details');inspection.className='solid-section-info';inspection.hidden=true;
+ input('section-target').parentElement.before(inspection);
+ let centerSection=null;
+ function dropInspection(){
+  if(!centerSection)return;
+  centerSection=null;inspection.hidden=true;inspection.replaceChildren();faceOption.textContent='選択した面に平行';
+ }
  function updateTargets(preferred){
   const target=input('section-target'),value=preferred||target.value,items=[...meshes].filter(([,mesh])=>mesh.visible).map(([id])=>[id,getBodyName(id)]);
   if(JSON.stringify(items)!==target.dataset.items){target.replaceChildren(...items.map(([id,name])=>new Option(name,id)));target.dataset.items=JSON.stringify(items);}
@@ -98,6 +106,9 @@ export function sectionView({renderer,scene,meshes,raycaster,host,camera,getCont
   for(const child of mesh.children)if(child.isLineSegments){const edges=new THREE.LineSegments(child.geometry,new THREE.LineBasicMaterial({color:discarded?0xa63a3a:0x33332f,clippingPlanes:[cutPlane],transparent:true,opacity:discarded ? .4 : .85}));edges.userData.sharedGeometry=true;edges.visible=child.visible;edges.matrixAutoUpdate=false;edges.matrix.copy(child.matrixWorld);group.add(edges);}
  }
  function refresh(){
+  if(centerSection&&(!active||centerSection.frame!==customFrame||input('section-plane').value!=='CUSTOM'||
+   centerSection.target!==input('section-target').value||centerSection.geometry!==meshes.get(centerSection.target)?.geometry||
+   Math.abs(Number(input('section-offset').value)-centerSection.offset)>1e-6||input('section-preview').checked))dropInspection();
   updateTargets();const axis={XY:'Z',XZ:'Y',YZ:'X'}[input('section-plane').value]||'法線';
   input('section-keep').options[1].textContent='＋'+axis+'側を残す';input('section-keep').options[2].textContent='−'+axis+'側を残す';
   const colorPreview=active&&input('section-preview').checked,target=meshes.get(input('section-target').value),keep=input('section-keep').value,identify=active&&input('section-body-identify').checked;
@@ -166,6 +177,16 @@ export function sectionView({renderer,scene,meshes,raycaster,host,camera,getCont
   panel.hidden=true;button.setAttribute('aria-pressed','false');setBusy(false);refresh();
  }
  return {refresh,update,reset,
+ inspectHole(mouth,data){
+  this.restoreView(data.view);
+  centerSection={target:mouth.target,frame:customFrame,geometry:meshes.get(mouth.target).geometry,offset:data.view.offset};
+  faceOption.textContent='穴の中心断面';
+  inspection.innerHTML='<summary>穴の中心断面</summary><div>'+data.html+'</div><button type="button">断面表示を終了</button>';
+  inspection.querySelector('summary').title=data.summary;
+  if(!data.report.bottom&&!mouth.holeThrough&&!mouth.throughAll)inspection.querySelector('small').textContent=data.summary;
+  inspection.querySelector('button').onclick=()=>setActive(false);
+  inspection.open=true;inspection.hidden=false;panel.scrollTop=0;
+ },
  captureView(){return {active,plane:input('section-plane').value,offset:Number(input('section-offset').value),frame:customFrame?structuredClone(customFrame):null,target:input('section-target').value,keep:input('section-keep').value,preview:input('section-preview').checked,reverse:input('section-reverse').checked,identify:input('section-body-identify').checked};},
  restoreView(state){if(splitBusy||editing||usingSketch)throw Error('断面の編集を終了してください。');reset();if(!state?.active)return;customFrame=state.plane==='CUSTOM'?structuredClone(state.frame):null;faceOption.hidden=!customFrame;input('section-plane').value=state.plane;input('section-offset').value=state.offset;updateTargets(state.target);input('section-keep').value=state.keep;input('section-preview').checked=state.preview;input('section-reverse').checked=state.reverse;input('section-body-identify').checked=state.identify;setActive(true);},
  get sketching(){return active&&usingSketch;},beforeModelChange(){for(const [material,visible] of suppressedMaterials)material.visible=visible;suppressedMaterials.clear();colorBodies(meshes,false);selectionVisibility([],false);bodyLabels.set([]);},edit(spec){automaticSketch=null;dismissedSketch=getSketchPlane();editing=true;usingSketch=false;splitError='';customFrame=spec.plane==='CUSTOM'?structuredClone(spec.splitFrame):null;faceOption.hidden=!customFrame;input('section-plane').value=spec.plane;input('section-offset').value=spec.offset;input('section-keep').value=spec.keep||'both';input('section-reverse').checked=spec.keep==='negative';updateTargets(spec.target);setActive(true);input('section-offset').focus();input('section-offset').select();},cancel(){if(drag)endDrag({pointerId:drag.id});if(active)setActive(false);}};

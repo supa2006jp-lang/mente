@@ -1,14 +1,17 @@
 import {actionGroups,solidHoles,holeAtPoint,solidCommands,matchSolidCommands,missingActionHint} from './solid-actions.js';
 import {selectionInfo} from './solid-selection-info.js';
-import {featureTools} from './solid-feature-tools.js';
+import {featureTools,copySettings} from './solid-feature-tools.js';
+import {machiningPresets,presetDescription,presetSettings} from './solid-presets.js';
 import {commandPreferences,recommend,commandHint} from './solid-suggestions.js';
 import {quickEditor,dimensionId} from './solid-quick-edit.js';
 import {createInlineEditor} from './solid-inline-editor.js';
 import {sourceAtPoint} from './solid-source.js';
 import {solidActionStyle} from './solid-action-style.js';
+import {mm} from './hole-layout.js';
+import {closedEdgeLoops} from './solid-edge-loop.js';
 
-export function createSolidActionMenu({container,header,getContext,bodyName,unavailable,run,preview,workflow,describeError,selectRelated,placement}){
- const doc=container.ownerDocument,prefs=commandPreferences();
+export function createSolidActionMenu({container,header,getContext,bodyName,unavailable,run,preview,workflow,describeError,selectRelated,placement,inspectHole}){
+ const doc=container.ownerDocument,prefs=commandPreferences(),presets=machiningPresets();
  const style=doc.createElement('style');
  style.textContent=solidActionStyle;doc.head.append(style);
  function make(tag,cls,text){
@@ -51,8 +54,9 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
    a.available.every((id,i)=>id===b.available[i]);
  }
  const isCurrent=c=>!!same(c,getContext());
- const inline=createInlineEditor({root,workflow,preview,isCurrent,back,detail:execute,repeat,describeError,placement,tools:featureButtons});
- const defaultHint=()=>category==='saved'?'★ で固定を解除できます。固定した操作は他の図面でも使えます。':category||search.value.trim()?'☆ で固定できます。加工名にカーソルを合わせると対象を表示します。':'操作にカーソルを合わせると、次の手順や加工の例を確認できます。';
+ const inline=createInlineEditor({root,workflow,preview,isCurrent,back,detail:execute,repeat,describeError,placement,tools:featureButtons,bodyName,presetForm});
+ let selectedPreset=null;
+ const defaultHint=()=>category==='saved'?'条件名を押すと連続加工が始まります。操作の固定は ★ で解除できます。':category||search.value.trim()?'☆ で固定できます。加工名にカーソルを合わせると対象を表示します。':'操作にカーソルを合わせると、次の手順や加工の例を確認できます。';
  function editor(item){
   const key=dimensionId(item);
   if(!key)return null;
@@ -67,10 +71,15 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
   else if(special?.remove)inline.remove(current,special.remove);
   else if(item)inline.open(current,item,special?.editor||editor(item));else inline.repeatForm(current);
   container.scrollTop=0;
-  root.querySelector('[data-key]:enabled')?.focus({preventScroll:true});
+  const field=special?.field?root.querySelector('[data-key="'+special.field+'"]:enabled'):root.querySelector('[data-key]:enabled');
+  if(field){
+   field.focus({preventScroll:true});
+   if(special?.field){field.scrollIntoView({block:'nearest'});if(field.type==='number')field.select();}
+  }
  }
  function back(){
   inline.clear();home.hidden=false;container.toggleAttribute('data-solid-submenu',!!category||!!search.value.trim());
+  if(category==='saved'||search.value.trim()){recommendations();drawList();}
   if(returnButton?.isConnected)returnButton.focus({preventScroll:true});
   returnButton=null;
  }
@@ -121,6 +130,22 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
   el.textContent+='（'+count+(kind==='parallel'?'本':'面')+'）';
   el.title=kind==='parallel'?'この部品内で平行な直線辺をすべて選択します。':'表示中で選択できる部品から、同じ平面上にあり向きが同じ面を選びます。';
   shortcuts.append(el);
+ }
+ function loopButtons(ctx){
+  const loops=closedEdgeLoops(ctx.meshes.get(ctx.ids[0]),ctx.edges[0]);
+  if(!loops.length)return;
+  const row=make('div','solid-loop-row');
+  for(const [i,loop] of loops.entries()){
+   const el=button(loop.label+'を一周（'+loop.hits.length+'本）',()=>{
+    if(!isCurrent(ctx))return;
+    preview.clear();selectRelated(ctx,'loop',false,loop.hits);
+   });
+   el.dataset.related='loop-'+i;el.title='つながった辺を一周選択　外周・内周のフィレットや面取り';
+   el.onpointerenter=el.onfocus=()=>{if(isCurrent(ctx))preview.loop(loop,ctx.margin);};
+   el.onpointerleave=el.onblur=()=>{if(isCurrent(ctx))preview.clear();};
+   row.append(el);
+  }
+  shortcuts.append(row);
  }
  function execute(item){
   if(item.reason||!isCurrent(current)||item.button?.disabled||item.button?.getAttribute?.('aria-disabled')==='true'){
@@ -192,12 +217,13 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
    if(prefs.pinned(item))el.dataset.pinned='';
    top.append(el);
   }
-  saved.textContent='★ 固定 '+prefs.favorites(actions).length;
+  saved.textContent='★ 固定 '+(prefs.favorites(actions).length+presets.list().length);
   recent.textContent='最近 '+prefs.recent(actions).length;
   recent.disabled=!prefs.recent(actions).length;
   recent.title=recent.disabled?'操作を使うと、ここからもう一度選べます。':'最近使った操作';
  }
  const saved=button('★ 固定',()=>toggle('saved')),recent=button('最近',()=>toggle('recent'));
+ saved.title='操作と加工条件のお気に入り。穴や辺の寸法を保存して別の図面でも使えます。';
  const start=button('連続加工',()=>openEditor(null,start));
  for(const [id,el] of [['saved',saved],['recent',recent]]){
   el.dataset.category=id;el.setAttribute('aria-controls',list.id);categoryButtons.set(id,el);
@@ -208,31 +234,88 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
   const el=button(label,()=>toggle(id));el.dataset.category=id;el.setAttribute('aria-controls',list.id);
   groups.append(el);categoryButtons.set(id,el);
  }
+ function presetForm(provider){
+  const form=make('details','solid-preset-form'),name=make('input'),info=make('small'),message=make('div');
+  name.type='text';name.maxLength=56;name.placeholder='名前（省略可）';name.setAttribute('aria-label','加工条件の名前');
+  message.setAttribute('role','status');
+  const save=button('登録',()=>{
+   if(!isCurrent(current)){update();return;}
+   try{
+    const input=provider(),result=presets.save(name.value,input);
+    if(result.duplicate){
+     if(!doc.defaultView.confirm('「'+result.label+'」の加工条件を上書きしますか？'))return;
+     presets.save(result.label,input,true);
+    }
+    message.removeAttribute('data-error');message.textContent='「'+result.label+'」を ★ 固定 に保存しました。';
+    recommendations();
+    if(!home.hidden){drawList();list.querySelector('[data-preset-start]')?.focus();}
+   }catch(err){message.setAttribute('data-error','');message.textContent=err.message;}
+  });
+  name.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();e.stopPropagation();save.click();}};
+  save.dataset.presetSave='';
+  const row=make('div','solid-preset-edit');row.append(name,save);
+  form.append(make('summary','','☆ この加工条件を保存'),info,row,message);
+  function describe(){
+   if(!form.open)return;
+   message.textContent='';
+   const settings=presetSettings(provider());
+   info.textContent=settings?presetDescription(settings):'寸法を確認してください。';
+  }
+  form.ontoggle=describe;
+  form.refresh=describe;
+  return form;
+ }
+ function showPresets(items,allowSave){
+  const block=make('div','solid-presets');
+  block.append(make('strong','','加工条件のお気に入り'));
+  if(allowSave&&selectedPreset)block.append(presetForm(()=>selectedPreset));
+  if(!items.length&&!selectedPreset)block.append(make('small','','穴や面取りを選ぶか「連続加工」で寸法を入れて登録できます。'));
+  for(const item of items){
+   const row=make('div','solid-preset-row');
+   const use=button(item.label,()=>{
+    if(!isCurrent(current)){update();return;}
+    repeat(item.settings);
+   });
+   use.dataset.presetStart=item.label;use.title='この条件で連続加工を開始　'+item.detail;
+   if(item.detail!==item.label)use.append(make('small','',item.detail));
+   const del=button('削除',()=>{
+    if(!doc.defaultView.confirm('お気に入りから「'+item.label+'」を削除しますか？ モデルは変わりません。'))return;
+    try{presets.remove(item.label);recommendations();drawList();}
+    catch(e){hint.hidden=false;hint.textContent=e.message;}
+   });
+   del.dataset.presetRemove=item.label;del.setAttribute('aria-label',item.label+' をお気に入りから削除');
+   row.append(use,del);block.append(row);
+  }
+  list.append(block);
+ }
  function drawList(){
   const query=search.value.trim(),active=query?'search':category;
   const local=[...shortcuts.querySelectorAll('button')].map(el=>({
    el,label:el.textContent,keywords:el.title+' '+({
-    copy:'スポイト 加工をコピー',position:'穴の位置を移動 位置変更',diameter:'同じ径 同径 穴 一括',
-    remove:'加工だけ削除 解除',parallel:'平行な辺 一括',coplanar:'同じ高さの面 同一平面 一括'
+    copy:'スポイト 加工をコピー'+(focus&&!el.textContent.includes('ねじ')?' 穴 配置 元穴 対称 四隅 直線 格子 円周 パターン':''),position:'穴の位置を移動 位置変更',diameter:'同じ径 同径 穴 一括',
+    remove:'加工だけ削除 解除',section:'穴を通る断面 断面表示 中心 底厚 肉厚 残り',parallel:'平行な辺 一括',coplanar:'同じ高さの面 同一平面 一括'
    }[el.dataset.feature||el.dataset.related]||'')
   }));
   const extras=query?matchSolidCommands(local,query):category==='all'||category==='select'?local:[];
+  const savedItems=query?matchSolidCommands(presets.list(),query):active==='saved'?presets.list():[];
   const visible=query?matchSolidCommands(actions,query):
    category==='saved'?prefs.favorites(actions):category==='recent'?prefs.recent(actions):
    category==='all'?actions:actions.filter(a=>a.group===category);
   list.replaceChildren();list.hidden=!active;top.hidden=!!active;
   quick.hidden=!!active||!quick.childElementCount;origin.hidden=!!active||!origin.childElementCount;
   shortcuts.hidden=!!active||!shortcuts.childElementCount;
-  groups.hidden=fast.hidden=!!query;
+  groups.hidden=!!query||active==='saved';
+  fast.hidden=!!query;
   container.toggleAttribute('data-solid-submenu',!!active);
-  counter.textContent=(active?visible.length+extras.length:actions.length+local.length)+'件';
+  counter.textContent=(active?visible.length+extras.length+savedItems.length:actions.length+local.length)+'件';
   for(const [key,el] of categoryButtons){
    el.hidden=!['saved','recent','all'].includes(key)&&!(key==='select'&&local.length)&&!actions.some(a=>a.group===key);
    el.setAttribute('aria-expanded',String(active===key));
   }
+  if(active==='saved'||savedItems.length)showPresets(savedItems,active==='saved');
   if(active==='saved'||active==='recent'){
    for(const item of visible)list.append(row(item));
-   if(!visible.length)list.append(make('span','','分類を開き、操作名の右にある☆を押すと固定できます。ここには今使える操作だけが並びます。'));
+   if(!visible.length&&!savedItems.length)list.append(make('span','','分類を開き、操作名の右にある☆を押すと固定できます。ここには今使える操作だけが並びます。'));
    if(active==='recent'&&visible.length){
     const clear=button('最近の履歴を消す',()=>{prefs.clearRecent();close();});
     clear.dataset.command='clear-recent';list.append(clear);
@@ -252,12 +335,12 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
     if(query||category==='all')list.append(make('strong','',label));
     for(const item of rows)list.append(row(item));
    }
-   if(!visible.length&&!extras.length){
+   if(!visible.length&&!extras.length&&!savedItems.length){
     const reason=query&&missingActionHint(current,query,actions);
     list.append(make('span','solid-no-match',reason||'該当する操作がありません。検索語を短くしてみてください。'));
    }
   }
-  hint.textContent=defaultHint();hint.hidden=!!query&&!visible.length&&!extras.length;container.scrollTop=0;
+  hint.textContent=defaultHint();hint.hidden=!!query&&!visible.length&&!extras.length&&!savedItems.length;container.scrollTop=0;
  }
  function toggle(id){
   if(!isCurrent(current)){update();return;}
@@ -295,6 +378,45 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
  function collect(c){
   const buttons=container.querySelectorAll(':scope > button, #selection-commands button, #selected-point-actions button, #select-interior-edges, #select-exterior-vertical-edges, #adjust-interior-edges, #toggle-face-photo, #remove-face-photo');
   actions=solidCommands({...c,holes,bodyName,buttons,lookup}).filter(appropriate);
+ }
+ function dimensionStrip(item,form,mouth){
+  if(!form||!item)return;
+  const add=(key,label)=>{
+   const spec=form.fields.find(f=>f.key===key);
+   if(!spec){size.append(label);return;}
+   const el=button(label,()=>{
+    if(home.hidden){
+     const field=root.querySelector('[data-key="'+key+'"]:enabled');
+     if(field){field.focus();if(field.type==='number')field.select();}
+     return;
+    }
+    openEditor(item,el,{field:key});
+   });
+   el.dataset.dimension=key;el.title=spec.label+'を変更';
+   el.setAttribute('aria-label',spec.label+'を変更　'+label);size.append(el);
+  };
+  const val=(key,label)=>add(key,label+mm(form.initial[key])+' mm');
+  if(form.kind==='hole'&&mouth?.id===form.id){
+   size.textContent=mouth.holeSlot?'長穴　':'穴　';
+   add('diameter',(mouth.holeSlot?'幅 ':'Ø')+mm(mouth.diameter)+' mm');size.append('　');
+   if(form.initial.through||mouth.holeThrough||mouth.throughAll)add('through','貫通');
+   else val('depth','深さ ');
+   if(mouth.countersink||mouth.counterbore){
+    size.append('　');add(mouth.counterbore?'counterboreDiameter':'countersinkDiameter',
+     (mouth.counterbore?'座ぐり Ø':'皿径 Ø')+mm(mouth.counterboreDiameter||mouth.countersinkDiameter)+' mm');
+    if(mouth.counterbore){size.append(' × ');val('counterboreDepth','');}
+   }
+  }else if(['fillet','chamfer','shell'].includes(form.kind)){
+   const {key}=form.fields[0];size.textContent='';add(key,form.title);
+  }else if(form.kind==='extrusion'){
+   size.append('　');val('depth','押し出し ');
+   if(form.initial.diameter){size.append('　');val('diameter','Ø');}
+  }else if(form.kind==='thread'){
+   size.append('　');
+   if(form.initial.nominal){add('nominal','M'+form.initial.nominal);size.append('　');}
+   val('pitch','ピッチ ');
+   if(!form.initial.fullLength){size.append('　');val('length','長さ ');}
+  }
  }
  function showQuick(c){
   quick.replaceChildren();origin.replaceChildren();shortcuts.replaceChildren();
@@ -340,7 +462,22 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
    if(editor(source)&&source.op!=='chamfer')origin.append(dimensions(source));
   }
   const tools=featureButtons(lead||source,false,lead?.thread?focus?.feature:null);
+  const presetId=(lead||source)&&dimensionId(lead||source);
+  selectedPreset=presetId?copySettings(c,c.history.find(f=>f.id===presetId)):null;
   if(tools)shortcuts.append(tools);
+  const mouth=focus?.mouths.find(m=>m.target===c.ids[0])||focus?.mouths[0];
+  const editable=target?lead:source||lead;
+  if(editable&&(target||source||lead?.thread))dimensionStrip(editable,editor(editable),mouth);
+  if(mouth&&inspectHole){
+   const section=button('穴の中心断面',()=>{
+    if(!isCurrent(c))return;
+    try{preview.clear();inspectHole(mouth);}
+    catch(error){hint.hidden=false;hint.textContent=describeError(error);}
+   });
+   section.dataset.feature='section';section.title='穴の中心を通る断面と底の厚みを確認します。';
+   (tools||shortcuts).append(section);
+  }
+  if(!target&&c.edges.length===1&&!c.edges[0].circle)loopButtons(c);
   if(!target&&c.edges.length===1&&!c.edges[0].circle&&!c.edges[0].curve&&!c.edges[0].arc)
    related('parallel','この部品の平行な辺を選択');
   if(!target&&c.plane)related('coplanar','同じ高さ・向きの面を選択');

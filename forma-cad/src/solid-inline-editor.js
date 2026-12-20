@@ -6,8 +6,9 @@ import {holeDepth} from './solid-selection-info.js';
 import {holeHandles} from './solid-hole-handles.js';
 import {worldPoint} from './frames.js';
 import {prepareHoleMove,removeFeature} from './solid-feature-tools.js';
+import {createImpactPanel} from './solid-impact.js';
 
-export function createInlineEditor({root,workflow,preview,isCurrent,back,detail,repeat,describeError,placement,tools}){
+export function createInlineEditor({root,workflow,preview,isCurrent,back,detail,repeat,describeError,placement,tools,bodyName,presetForm}){
  const doc=root.ownerDocument;
  function make(tag,text,cls){
   const el=doc.createElement(tag);
@@ -92,11 +93,12 @@ export function createInlineEditor({root,workflow,preview,isCurrent,back,detail,
  function open(ctx,item,editor){
   heading('変更前　'+editor.title);
   const opened=token,values={...editor.initial},controls=new Map(),chosen=new Set([editor.id]);
-  let version=0,cache=null,all,list,submit,inspect,compare;
+  let version=0,cache=null,all,list,submit,inspect,compare,preset;
   const valid=()=>opened===token&&isCurrent(ctx);
   const picked=()=>editor.matches.filter(f=>chosen.has(f.id));
   function reset(){
    version++;cache=null;workflow.cancel();
+   impact.set(ctx.history,[...chosen]);
    submit.disabled=inspect.disabled=!chosen.size;
    submit.textContent=chosen.size>1?chosen.size+'件に適用':'適用';
    compare.hidden=true;
@@ -118,7 +120,7 @@ export function createInlineEditor({root,workflow,preview,isCurrent,back,detail,
    input.addEventListener(field.type==='number'?'input':'change',()=>{
     values[field.key]=field.type==='checkbox'?input.checked:field.type==='number'?input.valueAsNumber:
      typeof field.value==='number'?Number(input.value):input.value;
-    sync(field.key);reset();
+    sync(field.key);reset();preset?.refresh();
    });
   }
   sync('');
@@ -160,18 +162,22 @@ export function createInlineEditor({root,workflow,preview,isCurrent,back,detail,
    const current=()=>valid()&&version===revision;
    try{
     submit.disabled=inspect.disabled=true;
+    impact.reset();
     if(!cache){
      const change=buildQuickChange(ctx,editor,values,[...chosen]);
      status('加工を再計算しています…');
      const next=await workflow.replay(change,current,status);
      if(!current()||!next)return;
-     cache={features:next,targets:change.targets};
+     cache={features:next,targets:change.targets,changed:change.changed};
     }
     if(!current())return;
     if(apply)workflow.apply(ctx.history,cache.features,chosen.size+'件の加工を変更しました');
-    else{showPreview();status(chosen.size+'件を再計算しました。形状を確認して適用してください。');}
+    else{
+     cache.targets=impact.set(cache.features,[...chosen],cache.changed,true);
+     showPreview();status(chosen.size+'件を再計算しました。形状を確認して適用してください。');
+    }
    }catch(error){
-    if(current()){preview.clear();cache=null;compare.hidden=true;status(describeError(error),true);}
+    if(current()){preview.clear();cache=null;compare.hidden=true;impact.set(ctx.history,[...chosen]);status(describeError(error),true);}
    }finally{
     if(current()){
      submit.disabled=inspect.disabled=!chosen.size;
@@ -181,18 +187,26 @@ export function createInlineEditor({root,workflow,preview,isCurrent,back,detail,
   inspect=button('形状を確認','preview',()=>process(false));
   submit=button('適用','apply',()=>process(true));footer.append(inspect,submit);root.append(footer);
   compare=comparison();
+  const impact=createImpactPanel({root,ctx,preview,compare,restore:showPreview,bodyName});
+  impact.set(ctx.history,[...chosen]);
   const more=make('div',null,'solid-inline-buttons');
   if(!editor.byDiameter&&editor.kind!=='chamfer')more.append(button('詳細設定','details',()=>{if(valid())detail(item);}));
   if(!editor.byDiameter&&['hole','fillet','chamfer'].includes(editor.kind)){
+   const settings=()=>{
+    if([...controls.values()].some(el=>!el.disabled&&!el.checkValidity()))return null;
+    return editor.kind==='hole'?{type:'hole',sourceId:editor.source.id,options:holeOptions(editor.source,values)}:
+     {type:editor.kind,value:values.radius??values.distance};
+   };
    more.append(button('同じ設定で連続加工','repeat',()=>{
     if(!valid())return;
-    const settings=editor.kind==='hole'?{type:'hole',sourceId:editor.source.id,options:holeOptions(editor.source,values)}:
-     {type:editor.kind,value:values.radius??values.distance};
-    if([...controls.values()].some(el=>!el.disabled&&!el.checkValidity())){status('寸法を確認してください。',true);return;}
-    repeat(settings);
+    const input=settings();
+    if(!input){status('寸法を確認してください。',true);return;}
+    repeat(input);
    }));
+   preset=presetForm(settings);
   }
   if(more.childElementCount)root.append(more);
+  if(preset)root.append(preset);
   if(editor.byDiameter){
    const check=all.querySelector('input');check.checked=true;check.onchange();
   }else{
@@ -235,6 +249,11 @@ export function createInlineEditor({root,workflow,preview,isCurrent,back,detail,
   const submit=button('適用','apply',()=>process(true));
   buttons.append(inspect,submit);root.append(buttons);
   const compare=comparison();
+  const impact=createImpactPanel({root,ctx,preview,compare,bodyName,restore:()=>{
+   if(!valid())return;
+   if(cache){preview.result(ctx,cache.features,cache.targets);compare.hidden=false;}
+   else redraw();
+  }});
   const reset=button('元の位置に戻す','reset-position',()=>set([...origin]));
   root.append(reset);
   const fields=()=>inputs.map(({ref})=>refs[ref.value]);
@@ -243,6 +262,7 @@ export function createInlineEditor({root,workflow,preview,isCurrent,back,detail,
   }
   function redraw(){
    version++;cache=null;workflow.cancel();compare.hidden=true;
+   impact.reset();
    handles.hide(false);handles.pause(false);
    inspect.disabled=submit.disabled=false;reset.disabled=false;
    const [x,y,z]=center.toArray(),moved={...f,x,y,z};
@@ -260,6 +280,7 @@ export function createInlineEditor({root,workflow,preview,isCurrent,back,detail,
     uv=localPoint({point:center,face});redraw();
    }catch(e){
     version++;cache=null;workflow.cancel();compare.hidden=true;
+    impact.reset();
     handles.hide(false);handles.pause(false);inspect.disabled=submit.disabled=true;
     status(describeError(e),true);
    }
@@ -283,16 +304,17 @@ export function createInlineEditor({root,workflow,preview,isCurrent,back,detail,
    if(!valid())return;
    const revision=++version,current=()=>valid()&&revision===version;
    try{
-    inspect.disabled=submit.disabled=true;handles.pause(true);
+    inspect.disabled=submit.disabled=true;handles.pause(true);impact.reset();
     if(!cache){
      const change=edit.change(center);
      status('移動した穴を再計算しています…');
      const next=await workflow.replay(change,current,status);
      if(!next||!current())return;
-     cache={features:next,targets:change.targets};
+     cache={features:next,targets:change.targets,changed:change.changed};
     }
     if(apply)workflow.apply(ctx.history,cache.features,'穴の位置を変更しました');
     else{
+     cache.targets=impact.set(cache.features,[f.id],cache.changed,true);
      preview.result(ctx,cache.features,cache.targets);compare.hidden=false;
      status('位置を確認して適用してください。矢印でさらに調整できます。');
     }
@@ -331,14 +353,21 @@ export function createInlineEditor({root,workflow,preview,isCurrent,back,detail,
    status('');hint.textContent='開始後、'+(hole?'平面上で穴の中心':'加工したい辺')+'を順にクリックします。1回ずつ元に戻せます。';
   }
   through.onchange=type.onchange=change;change();
+  function settings(){
+   if([diameter,depth,radius,distance].some(el=>!el.disabled&&!el.checkValidity()))return null;
+   return type.value==='hole'?{type:'hole',options:{diameter:diameter.valueAsNumber,through:through.checked,depth:depth.valueAsNumber,shaft:0,rim:0}}:
+    {type:type.value,value:(type.value==='fillet'?radius:distance).valueAsNumber};
+  }
   const start=button('連続加工を開始','start',()=>{
    if(!isCurrent(ctx))return;
-   if([diameter,depth,radius,distance].some(el=>!el.disabled&&!el.checkValidity())){status('0.1 ～ 10000 mm の範囲で指定してください。',true);return;}
-   if(type.value==='hole')repeat({type:'hole',options:{diameter:diameter.valueAsNumber,through:through.checked,depth:depth.valueAsNumber,shaft:0,rim:0}});
-   else repeat({type:type.value,value:(type.value==='fillet'?radius:distance).valueAsNumber});
+   const input=settings();
+   if(!input){status('0.1 ～ 10000 mm の範囲で指定してください。',true);return;}
+   repeat(input);
   });
   root.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing&&e.target.type==='number'){e.preventDefault();start.click();}};
-  root.append(start);
+  const preset=presetForm(settings);
+  for(const input of [type,through,diameter,depth,radius,distance])input.addEventListener(input.type==='number'?'input':'change',preset.refresh);
+  root.append(start,preset);
  }
  return {open,repeatForm,clear,position,remove,update:()=>handles?.update(),escape:()=>handles?.cancelDrag()};
 }

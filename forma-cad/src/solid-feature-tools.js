@@ -118,7 +118,8 @@ export function prepareHoleMove(ctx,f){
     ids.add(bore.id);
    }
    checkSpacing(next,ids);
-   return {features:next,before:ctx.history,start:edit.start,targets:[f.target,f.holeMate?.body].filter(Boolean)};
+  return {features:next,before:ctx.history,start:edit.start,targets:[f.target,f.holeMate?.body].filter(Boolean),
+   changed:next.filter((g,i)=>g!==records[i]).map(g=>g.id)};
   }
   return {face,origin,refs,axis,world,point:position(f),change,dispose:edit.dispose,includesThread:!!tap};
  }catch(error){edit.dispose();throw error;}

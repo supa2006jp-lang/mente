@@ -3,6 +3,7 @@ import {defaults,makeGeometry,rebuild} from './geometry.js';
 import {basisFor,worldPoint} from './frames.js';
 import {displayedHole,changedSurface} from './solid-source.js';
 import {dimensionId} from './solid-quick-edit.js';
+import {entryDiameter} from './hole-layout.js';
 
 const vec=p=>p?.isVector3?p.clone():new THREE.Vector3(...p);
 function bar(a,b,radius,segments=32){
@@ -183,7 +184,7 @@ export function createSolidPreview({scene,host,render,selectionLayers=()=>[]}){
   if(!group.parent)return;
   group.removeFromParent();
   for(const child of group.children){child.material.dispose();child.geometry.dispose();}
-  group.clear();caption.hidden=true;delete host.dataset.solidPreview;render();
+  group.clear();caption.hidden=true;delete host.dataset.solidPreview;delete host.dataset.solidPattern;render();
  }
  // Render the actual rebuilt stock for comparison. Leave model visibility,
  // selection and the undo history untouched while switching render layers.
@@ -248,6 +249,24 @@ export function createSolidPreview({scene,host,render,selectionLayers=()=>[]}){
   const label=result?'変更後の加工範囲（重ね表示）':'対象の加工位置';
   show(geometries,result?'result':'source',label+(records.length>36?'　先頭36件':''));
  }
+ function impact(ctx,rows){
+  clear();
+  const selected=[],later=[];
+  for(const row of rows){
+   const ids=row.bodies.filter(id=>ctx.available.includes(id));
+   if(!ids.length)continue;
+   try{
+    const f=row.feature;
+    const shapes=historyGeometry({...ctx,ids},f);
+    if(!shapes.length)continue;
+    (row.kind==='direct'?selected:later).push(...shapes);
+   }catch{ /* A suppressed or superseded body can lack its own render mesh. */ }
+  }
+  const label=selected.length+later.length?'橙　選択した加工　／　青　連動・後続の確認箇所':'表示中の部品に、この工程の形状は残っていません。';
+  show(later,'example',label);show(selected,'source',label);
+  if(!group.parent){scene.add(group);caption.textContent=label;caption.hidden=false;}
+  host.dataset.solidPreview='impact';render();
+ }
  function hover(ctx,item,holes){
   clear();
   timer=setTimeout(()=>{
@@ -260,6 +279,79 @@ export function createSolidPreview({scene,host,render,selectionLayers=()=>[]}){
    }else if(id)features(ctx,[ctx.history.find(f=>f.id===id)]);
    else try{show(exampleGeometry(ctx,item),'example','簡易プレビュー　'+item.label+'（寸法は例）');}catch{clear();}
   },125);
+ }
+ function pattern(source,entries,mode,params){
+  clear();
+  const {face,point}=source,{u,v,n}=basisFor(face);
+  function line(a,b,color){
+   const g=new THREE.BufferGeometry().setFromPoints([a,b]);
+   const obj=new THREE.Line(g,new THREE.LineBasicMaterial({color,depthTest:false,depthWrite:false,transparent:true}));
+   obj.raycast=()=>{};obj.renderOrder=1310;group.add(obj);
+  }
+  function cross(p,size,color){
+   for(const axis of [u,v])line(p.clone().addScaledVector(axis,-size),p.clone().addScaledVector(axis,size),color);
+  }
+  cross(point,Math.max(1,source.hole.diameter*.36),0xff941a);
+  const coords=face.outer;
+  if(['mirrorU','corners'].includes(mode)){
+   const ys=coords.map(q=>q[1]);
+   line(worldPoint(face,[params.cu,Math.min(...ys)]),worldPoint(face,[params.cu,Math.max(...ys)]),0xff9d19);
+  }
+  if(['mirrorV','corners'].includes(mode)){
+   const xs=coords.map(q=>q[0]);
+   line(worldPoint(face,[Math.min(...xs),params.cv]),worldPoint(face,[Math.max(...xs),params.cv]),0xff9d19);
+  }
+  if(mode==='circle'){
+   const center=worldPoint(face,[params.cu,params.cv]);
+   cross(center,Math.max(1,point.distanceTo(center)*.08),0xff9d19);
+   line(center,point,0xff9d19);
+  }
+  for(const entry of entries){
+   const f=entry.feature,r=entryDiameter(f)/2,err=!!entry.error;
+   const color=err?0xeb2632:0x009fc5;
+   let geometry;
+   if(entry.plan)try{geometry=makeGeometry(f);}catch{ /* show the footprint for a legacy shape */ }
+   if(!geometry)geometry=bar(entry.point,entry.point.clone().addScaledVector(n,-.18),r);
+   if(!geometry)continue;
+   const shape=new THREE.Mesh(geometry,new THREE.MeshBasicMaterial({color,transparent:true,opacity:err?.63:.31,
+    depthWrite:false,depthTest:false,side:THREE.DoubleSide,forceSinglePass:true}));
+   shape.renderOrder=1300;shape.raycast=()=>{};group.add(shape);
+   const edges=new THREE.LineSegments(new THREE.EdgesGeometry(geometry,28),new THREE.LineBasicMaterial({
+    color:err?0xb70013:0x00596d,transparent:true,opacity:.95,depthWrite:false,depthTest:false}));
+   edges.renderOrder=1301;edges.raycast=()=>{};group.add(edges);
+   if(err){
+    for(const sign of [-1,1]){
+     const d=u.clone().addScaledVector(v,sign).multiplyScalar(r*.94);
+     line(entry.point.clone().sub(d),entry.point.clone().add(d),0xec0014);
+    }
+   }
+  }
+  host.dataset.solidPreview='pattern';
+  host.dataset.solidPattern=JSON.stringify(entries.map(e=>({uv:e.uv,invalid:!!e.error})));
+  scene.add(group);render();
+ }
+ function loop({hits,label},margin){
+  clear();
+  const points=[];
+  for(const h of hits){
+   const path=(h.curve||h.arc)?.points?.map(vec)||[h.a,h.b];
+   for(let i=1;i<path.length;i++)points.push(path[i-1],path[i]);
+  }
+  const r=Math.max(.025,Math.min(.42,(margin||.3)*.57));
+  const material=()=>new THREE.MeshBasicMaterial({color:0xff8515,depthWrite:false,depthTest:false,transparent:true,opacity:.92});
+  if(points.length<=480){
+   for(let i=0;i<points.length;i+=2){
+    const g=bar(points[i],points[i+1],r,8);
+    if(!g)continue;
+    const stroke=new THREE.Mesh(g,material());stroke.renderOrder=1301;stroke.raycast=()=>{};group.add(stroke);
+   }
+  }else{
+   const lines=new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(points),new THREE.LineBasicMaterial({
+    color:0xff8515,depthWrite:false,depthTest:false,transparent:true}));
+   lines.raycast=()=>{};lines.renderOrder=1301;group.add(lines);
+  }
+  caption.textContent=label+'を一周　'+hits.length+' 本';caption.hidden=false;
+  host.dataset.solidPreview='loop';scene.add(group);render();
  }
  function target(settings,t){
   clear();
@@ -279,5 +371,5 @@ export function createSolidPreview({scene,host,render,selectionLayers=()=>[]}){
    show([bar(p,p.clone().addScaledVector(v,-Math.max(1,settings.options.depth||5)),settings.options.diameter/2)],'example',t.snapLabel||'穴の中心・向き');
   }else if(t.edge)show([edgeShape(t.edge,settings.value,settings.type==='chamfer',t.meshes.get(t.bodyId))].filter(Boolean),'example','加工する辺');
  }
- return {clear,features,hover,target,result,hold};
+ return {clear,features,hover,target,result,hold,pattern,impact,loop};
 }

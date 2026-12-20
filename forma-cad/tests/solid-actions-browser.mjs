@@ -109,6 +109,132 @@ async function verify(scenario){
     document.querySelector('.solid-action-guide').innerText.includes('1件'),null,{timeout:110000});
    assert.doesNotMatch(await guide.innerText(),/確認して|調整して/);assert.match(await guide.innerText(),/1件/);
   };
+  if(scenario==='preset-copy'){
+   const bore={...box,id:'a',profile:'circle',hole:true,target:'b',operation:'cut',diameter:3.4,depth:-10.01,x:-12,z:10,
+    holeThrough:true,counterbore:true,capBolt:true,counterboreDiameter:6.5,counterboreDepth:3.3};
+   await loadPlate(sample(box,bore));await topView();await q('#selection-mode').selectOption('body');
+   await click([-12,0,10]);await group('saved').click();
+   const preset=menu.locator('.solid-preset-form:visible');
+   const register=async label=>{
+    await preset.locator('summary').click();await preset.locator('input').fill(label);
+    await preset.locator('[data-preset-save]').click();
+   };
+   await register('M3取付用');
+   const use=label=>menu.locator('[data-preset-start="'+label+'"]');
+   await use('M3取付用').waitFor();assert.match(await use('M3取付用').innerText(),/6.5 × 3.3/);
+   await capture('preset-register');await escape();await escape();
+   await loadPlate(sample({...box,id:'new',name:'別の部品',depth:14}));
+   await topView();await click([5,2,14]);await search.fill('M3取付');
+   await use('M3取付用').click();
+   await click([10,0,14]);await copied();await escape();
+   const cut=(await save()).features.at(-1);
+   for(const k of ['diameter','counterboreDiameter','counterboreDepth','capBolt','holeThrough'])assert.equal(cut[k],bore[k]);
+   assert.equal(cut.target,'new');near(cut.x,10);assert.ok(-cut.depth>14);
+   await click([0,0,14]);await menu.locator('[data-repeat]').click();await fieldKey('type').selectOption('fillet');
+   await fieldKey('radius').fill('2');await register('角丸 2mm');
+   assert.match(await preset.innerText(),/保存しました/);await inlineBtn('back').click();
+   await group('saved').click();await use('角丸 2mm').waitFor();await capture('preset-use');
+   await use('角丸 2mm').click();await click([0,-20,14]);await copied();await escape();
+   assert.equal((await save()).features.at(-1).spec.radius,2);
+   await click([2,0,14]);await group('saved').click();
+   const remove=menu.locator('[data-preset-remove="角丸 2mm"]');await remove.click();assert.ok(await remove.isVisible());
+   approve=true;await remove.click();assert.equal(await remove.count(),0);assert.ok(await use('M3取付用').isVisible());
+   console.log('PASS register M3, transfer to thicker part, name search, save R2, reuse and delete');
+  }
+  if(scenario==='edge-loop'){
+   await loadPlate(sample(box));await q('#selection-mode').selectOption('edge');
+   const host=q('#canvas-host'),loops=menu.locator('.solid-loop-row button');
+   await click([10,-20,10]);await menu.waitFor();
+   assert.deepEqual(await loops.allTextContents(),['上面を一周（4本）','手前を一周（4本）']);
+   await loops.first().hover();assert.equal(await host.getAttribute('data-solid-preview'),'loop');
+   await capture('edge-loop');await loops.first().click();
+   assert.equal(await host.getAttribute('data-selected-edge-count'),'4');
+   assert.match(await size.innerText(),/合計 200/);assert.equal(await loops.count(),0);
+   await escape();await click([10,-20,10]);await loops.last().click();
+   assert.equal(await host.getAttribute('data-selected-edge-count'),'4');
+   assert.match(await size.innerText(),/合計 140/);
+   await group('select').click();await action('chamfer').click();await q('#tools-dialog').waitFor();
+   assert.equal(await q('#cad-command').inputValue(),'chamfer');
+   await q('#cad-apply').click();
+   await page.waitForFunction(()=>!document.getElementById('tools-dialog').open||
+    (!document.getElementById('cad-apply').disabled&&document.getElementById('cad-error').textContent),null,{timeout:120000});
+   assert.ok(!await q('#tools-dialog').isVisible(),await q('#cad-error').textContent());
+   const result=await save();
+   assert.equal(result.features.length,2);
+   assert.equal(result.features.at(-1).spec.edges.length,4);
+   console.log('PASS loop path preview, top and front perimeters, 4-edge chamfer');
+  }
+  if(scenario==='inspect-change'){
+   const bore={...box,id:'a',name:'取付穴',profile:'circle',hole:true,target:'b',operation:'cut',diameter:4,depth:-6,x:-12,z:10};
+   const initial=sample(box,bore,{...bore,id:'c',name:'右の貫通穴',x:12,depth:-10.01,holeThrough:true});
+   await loadPlate(initial);await topView();await q('#selection-mode').selectOption('body');
+   const host=q('#canvas-host'),strip=key=>size.locator('[data-dimension="'+key+'"]');
+   const cut=q('#section-panel .solid-section-info');
+   await click([-12,0,10]);await strip('diameter').waitFor();await capture('direct-size');
+   const pose=JSON.parse(await host.getAttribute('data-camera-state'));
+   await quick('section').click();await cut.waitFor();
+   assert.match(await cut.innerText(),/残り底厚 約 4 mm/);
+   assert.equal(await q('#section-plane').inputValue(),'CUSTOM');
+   assert.deepEqual(JSON.parse(await host.getAttribute('data-camera-state')),pose);
+   await capture('inspect-hole');
+   await cut.locator('button').click();await click([12,0,10]);await quick('section').click();
+   assert.match(await cut.innerText(),/貫通/);assert.doesNotMatch(await cut.innerText(),/底厚/);
+   await cut.locator('button').click();
+   await click([-12,0,10]);await strip('depth').click();
+   assert.equal(await q('input:focus').getAttribute('data-key'),'depth');
+   await page.keyboard.type('5');await inlineBtn('preview').click();await compare.waitFor({timeout:95000});
+   const impact=inlineEdit.locator('.solid-impact');
+   await impact.locator('summary').click();await page.waitForFunction(()=>document.querySelector('#canvas-host').dataset.solidPreview==='impact');
+   assert.equal(await impact.locator('[data-impact=direct]').count(),1);assert.equal(await impact.locator('[data-impact=later]').count(),1);
+   await capture('impact');await impact.locator('[data-impact=later]').click();
+   await impact.locator('summary').click();await compare.waitFor();await inlineBtn('apply').click();await applied();
+   const result=await save();assert.deepEqual(result.features.slice(1).map(f=>f.depth),[-5,-10.01]);
+   await loadPlate(result);await topView();await q('#selection-mode').selectOption('body');await click([-12,0,10]);
+   await strip('diameter').click();assert.equal(await q('input:focus').getAttribute('data-key'),'diameter');
+   await page.keyboard.type('5');await inlineBtn('apply').click();await applied();
+   assert.deepEqual((await save()).features.slice(1).map(f=>f.diameter),[5,4]);
+   console.log('PASS click dimensions, isolated changes, center section, measured floor, unchanged camera, downstream preview, save');
+  }
+  if(scenario==='layout-copy'){
+   const bore={...box,id:'a',profile:'circle',hole:true,target:'b',operation:'cut',diameter:4,depth:-6,x:-13,y:-8,z:10};
+   await loadPlate(sample(box,bore));await topView();await q('#selection-mode').selectOption('body');
+   await click([-13,-8,10]);await quick('copy').click();
+   const host=q('#canvas-host'),mode=guide.locator('[data-layout]'),relative=guide.locator('[data-grid-origin]');
+   const undo=guide.locator('[data-copy-undo]'),add=q('[data-layout-apply]'),param=key=>q('[data-param="'+key+'"]');
+   const points=async()=>JSON.parse(await host.getAttribute('data-solid-pattern'));
+   const expectCount=async n=>{
+    await page.waitForFunction(v=>{
+     const g=document.querySelector('.solid-action-guide');
+     return g.hasAttribute('data-error')||!g.hidden&&g.innerText.includes('・ '+v+'件');
+    },n,{timeout:65000});
+    assert.equal(await guide.getAttribute('data-error'),null,await guide.innerText());
+   };
+   await relative.check();await page.mouse.move(...await screen([.6,3.8,10]));
+   assert.deepEqual(JSON.parse(await host.getAttribute('data-solid-snap')).point,[-3,2,10]);
+   await capture('layout-relative');await click([.6,3.8,10]);await expectCount(1);
+   await undo.click();await expectCount(0);assert.ok(!await undo.isVisible()&&await relative.isChecked());
+   assert.deepEqual(JSON.parse(await host.getAttribute('data-solid-grid-origin')),[-13,-8]);
+   await mode.selectOption('mirrorU');assert.deepEqual(await points(),[{uv:[13,-8],invalid:false}]);
+   await mode.selectOption('mirrorV');assert.deepEqual(await points(),[{uv:[-13,8],invalid:false}]);
+   await mode.selectOption('corners');assert.equal((await points()).length,3);await capture('layout-corners');
+   await add.click();await expectCount(3);await capture('layout-undo');await undo.click();await expectCount(0);
+   await mode.selectOption('line');await param('count').fill('4');await param('pitch').fill('3');
+   assert.ok((await points()).every(p=>p.invalid));assert.ok(await add.isDisabled());
+   await param('pitch').fill('16');assert.deepEqual((await points()).map(p=>p.invalid),[false,false,true]);
+   await capture('layout-invalid');await param('pitch').fill('10');assert.ok(await add.isEnabled());
+   await add.click();await expectCount(3);await page.keyboard.press('Control+z');await expectCount(0);
+   await mode.selectOption('circle');assert.deepEqual((await points()).map(p=>p.uv),[[8,-13],[13,8],[-8,13]]);
+   await capture('layout-circle');await add.click();await expectCount(3);await undo.click();await expectCount(0);
+   await mode.selectOption('matrix');await param('cols').fill('3');await param('du').fill('13');await param('dv').fill('16');
+   assert.equal((await points()).length,5);await capture('layout-matrix');await add.click();await expectCount(5);
+   await escape();assert.equal(await host.getAttribute('data-solid-pattern'),null);
+   const saved=await save();
+   assert.deepEqual(saved.features.slice(1).map(f=>[f.x,f.y]),[[-13,-8],[0,-8],[13,-8],[-13,8],[0,8],[13,8]]);
+   assert.ok(saved.features.slice(1).every(f=>f.depth===-6&&f.diameter===4));
+   await tool('undo');await page.waitForTimeout(460);assert.equal((await save()).features.length,2);
+   await tool('redo');await page.waitForTimeout(460);assert.equal((await save()).features.length,7);
+   console.log('PASS origin, mirror U/V, corners, collisions, line, circle, grid, partial undo, Ctrl+Z, save and redo');
+  }
   if(scenario==='placement'){
    await loadPlate(sample(box));
    await openHole([-10,0,10]);await h('cap-bolt').check();await h('cap-bolt-size').selectOption('M3');
@@ -647,6 +773,6 @@ async function verify(scenario){
  }finally{await browser.close();}
 }
 try{
- const scenarios=['lids','selection','holes','thread','extras','edge-series','placement','related','copy-tap','copy-edge','manual','copy-grid'];
+ const scenarios=['lids','selection','holes','thread','extras','edge-series','placement','related','copy-tap','copy-edge','manual','copy-grid','layout-copy','inspect-change','edge-loop','preset-copy'];
  for(const scenario of only||scenarios){assert.ok(scenarios.includes(scenario),scenario);await verify(scenario);}
 }finally{if(!remote)await new Promise(r=>server.close(r));}

@@ -3,8 +3,10 @@ import {repeatFeature} from './solid-quick-edit.js';
 import {nextBody} from './solid-suggestions.js';
 import {solidActionTargets} from './solid-action-targets.js';
 import {blockedGridMessage} from './solid-hole-grid.js';
+import {createPatternControls} from './solid-pattern-controls.js';
+import {machineHoles} from './hole-transaction.js';
 
-export function createSolidWorkflow({host,canvas,preview,holeGrid,history,commit,resolve,allowed,unavailable,
+export function createSolidWorkflow({host,canvas,preview,holeGrid,meshes,history,commit,undoMarker,undoStep,resolve,allowed,unavailable,
     dismiss,runPair,bodyName,describeError,worker=new KernelClient()}){
  const doc=host.ownerDocument;
  const banner=doc.createElement('div');
@@ -12,8 +14,17 @@ export function createSolidWorkflow({host,canvas,preview,holeGrid,history,commit
  banner.setAttribute('aria-label','次の選択');
  banner.innerHTML='<div><strong></strong><div role="status"></div></div><button type="button">設定で選ぶ</button><button type="button">終了 (Esc)</button>';
  host.append(banner);
+ const resize=new ResizeObserver(()=>{
+  if(!banner.hidden)host.style.setProperty('--solid-readout',banner.offsetTop+banner.offsetHeight+6+'px');
+ });
+ resize.observe(banner);
  const title=banner.querySelector('strong'),message=banner.querySelector('[role=status]');
  const [settingsButton,end]=banner.querySelectorAll('button');
+ const undo=doc.createElement('button');undo.type='button';undo.dataset.copyUndo='';
+ undo.textContent='1つ戻す';undo.hidden=true;undo.onclick=rewind;end.before(undo);
+ const patterns=createPatternControls({host,banner,grid:holeGrid,history,meshes,preview,apply:batch,onChange(){
+  pointer=null;preview.clear();announce();
+ }});
  let active=null,revision=0,busy=false,moveAt=-Infinity,confirming=false;
  let pointer=null;
  const placingHole=()=>active?.settings.type==='hole';
@@ -25,7 +36,7 @@ export function createSolidWorkflow({host,canvas,preview,holeGrid,history,commit
  }
  function endMode(){
   if(!active)return false;
-  active=null;cancel();banner.hidden=true;
+  active=null;patterns.close();cancel();banner.hidden=true;
   delete host.dataset.solidMode;return true;
  }
  function trialCurrent(token,before){
@@ -51,7 +62,7 @@ export function createSolidWorkflow({host,canvas,preview,holeGrid,history,commit
   const {pair,settings:s}=active;
   if(pair)return nextBody(pair.item,pair.ctx)+'をクリックしてください。';
   if(s.type==='thread')return 'Ø'+s.diameter+' mm の'+(s.internal?'下穴の内側':'円柱の側面')+'をクリックしてください。';
-  if(s.type==='hole')return holeGrid.hint();
+  if(s.type==='hole')return patterns.multiple()?'青は追加する穴、赤は配置できない穴です。':holeGrid.hint();
   return '加工する辺をクリック。続けて別の場所も選べます。';
  }
  function announce(){
@@ -61,14 +72,65 @@ export function createSolidWorkflow({host,canvas,preview,holeGrid,history,commit
    (s.type==='fillet'?'フィレット　R':'面取り　')+s.value+' mm';
   title.textContent=pair?label+'　'+bodyName(pair.ctx.ids[0])+' の相手を選択':(s.copy?'加工をコピー　':'連続加工　')+label+' ・ '+count+'件';
   message.textContent=instruction();banner.removeAttribute('data-error');
+  const last=active.steps.at(-1);
+  undo.hidden=!last||last.marker!==undoMarker();
+  undo.textContent=last?.count>1?'直前の'+last.count+'個を戻す':'1つ戻す';
+  undo.title='今回の連続加工で最後に確定した分だけ取り消します。';
  }
  function start(settings,pair=null){
   cancel();
-  active={settings,pair,before:history(),count:0};
+  active={settings,pair,before:history(),count:0,steps:[]};
+  patterns.close();undo.disabled=false;
   settingsButton.hidden=!pair;banner.hidden=false;host.dataset.solidMode=settings.type;
   dismiss();
-  if(placingHole())holeGrid.prime(settings.sourceId,settings.options);
+  refreshSource();
   announce();
+ }
+ function refreshSource(){
+  if(!placingHole())return;
+  const {settings:s,steps}=active;
+  const origin=s.sourceId||steps[0]?.id;
+  holeGrid.prime(origin,s.options,steps.at(-1)?.id||origin);
+  patterns.connect(s);
+ }
+ function lock(value){
+  busy=value;undo.disabled=value;patterns.disable(value);
+ }
+ function installed(state,added){
+  state.before=history();state.count+=added.length;
+  state.steps.push({marker:undoMarker(),count:added.length,id:added[0].id});
+  pointer=null;refreshSource();announce();
+ }
+ async function rewind(){
+  update();
+  const state=active,last=state?.steps.at(-1);
+  if(!last||busy||last.marker!==undoMarker())return;
+  try{
+   lock(true);confirming=true;preview.clear();message.textContent='直前の配置を戻しています…';
+   await undoStep(last.marker);
+   if(state!==active)return;
+   state.before=history();state.steps.pop();state.count-=last.count;
+   pointer=null;refreshSource();announce();
+  }catch(e){
+   if(state===active){banner.dataset.error='';message.textContent=describeError(e);}
+  }finally{confirming=false;if(state===active)lock(false);}
+ }
+ async function batch(plans){
+  update();
+  if(!placingHole()||busy||!patterns.multiple()||!plans.length)return;
+  const state=active,{before}=state,token=revision;
+  const valid=()=>active===state&&trialCurrent(token,before)&&allowed()&&plans.every(p=>!unavailable(p.bodyId));
+  try{
+   if(!valid())throw Error('対象を表示し、選択ロックを解除してください。');
+   lock(true);banner.removeAttribute('data-error');message.textContent='穴をまとめて計算しています…';
+   const added=await machineHoles(before,plans,(h,s)=>worker.run(h,s),valid);
+   if(!valid())return;
+   confirming=true;
+   apply(before,[...before,...added],added.length+' 個の穴を追加しました');
+   installed(state,added);
+  }catch(e){
+   if(state===active){banner.dataset.error='';message.textContent=describeError(e);}
+  }finally{confirming=false;if(state===active)lock(false);}
  }
  function guide(ctx,item){
   if(!nextBody(item,ctx))return false;
@@ -101,14 +163,14 @@ export function createSolidWorkflow({host,canvas,preview,holeGrid,history,commit
  }
  async function pick(event){
   update();
-  if(!active||busy)return;
+  if(!active||busy||patterns.multiple())return;
   const state=active,{before,settings:s}=state;
   try{
    const target=candidate(event);
    if(state.pair){openPair(target.bodyId);return;}
    if(target.kind==='blocked')throw Error(blockedGridMessage);
-   busy=true;preview.clear();banner.removeAttribute('data-error');
-   const f=repeatFeature(s,target,target.meshes);
+   lock(true);preview.clear();banner.removeAttribute('data-error');
+   const f=repeatFeature(s.type==='hole'?{...s,options:target.options}:s,target,target.meshes);
    const spec=f.kind==='extrusion'?{type:'extrusion',target:f.target,feature:f}:f.spec;
    const token=revision;
    message.textContent='加工を計算しています…';
@@ -118,23 +180,21 @@ export function createSolidWorkflow({host,canvas,preview,holeGrid,history,commit
    const step=f.kind==='extrusion'?{...f,cadResult:result}:{...f,...result};
    confirming=true;
    apply(before,[...before,step],(f.name||'加工')+'を追加しました');
-   state.before=history();state.count++;
-   if(placingHole())holeGrid.prime(f.id);
-   announce();
+   installed(state,[step]);
   }catch(e){
    if(state!==active)return;
    banner.dataset.error='';message.textContent=describeError(e);
   }finally{
    confirming=false;
-   if(state===active)busy=false;
+   if(state===active)lock(false);
   }
  }
  function leave(){
   pointer=null;
-  if(active){holeGrid.unpoint();preview.clear();}
+  if(active&&!patterns.multiple()){holeGrid.unpoint();preview.clear();}
  }
  function move(e){
-  if(!active||busy||e.buttons)return;
+  if(!active||busy||e.buttons||patterns.multiple())return;
   if(placingHole())pointer={clientX:e.clientX,clientY:e.clientY,altKey:e.altKey};
   else if(performance.now()-moveAt<48)return;
   moveAt=performance.now();
@@ -150,6 +210,7 @@ export function createSolidWorkflow({host,canvas,preview,holeGrid,history,commit
  function changeGrid(){
   if(!placingHole()||busy)return;
   holeGrid.refresh();preview.clear();announce();
+  if(patterns.multiple()){patterns.refresh();return;}
   if(pointer)move(pointer);
  }
  for(const id of ['snap-enabled','snap-step'])doc.getElementById(id).addEventListener('change',changeGrid);
@@ -164,6 +225,12 @@ export function createSolidWorkflow({host,canvas,preview,holeGrid,history,commit
  doc.addEventListener('pointerdown',e=>{
   if(placingHole()&&e.target.closest?.('#snap-controls'))return;
   if(active&&e.target!==canvas&&!banner.contains(e.target)&&!host.contains(e.target))endMode();
+ },true);
+ doc.addEventListener('keydown',e=>{
+  if(!active||active.pair||!e.ctrlKey&&!e.metaKey||e.shiftKey||e.altKey||e.key.toLowerCase()!=='z')return;
+  if(e.target.closest?.('input,textarea,[contenteditable=true]'))return;
+  e.preventDefault();e.stopImmediatePropagation();
+  if(!e.repeat)rewind();
  },true);
  end.onclick=endMode;settingsButton.onclick=()=>{if(active?.pair)openPair();};
  return {get active(){return !!active;},cancel,replay,apply,guide,start,pick,update,escape:endMode};

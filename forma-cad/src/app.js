@@ -39,6 +39,7 @@ import {installAdvancedWorkspace} from './advanced-workspace.js';
 import {createSolidActionMenu} from './solid-action-menu.js';
 import {createSolidPreview} from './solid-action-preview.js';
 import {createSolidWorkflow} from './solid-action-workflow.js';
+import {holeInspection} from './solid-hole-section.js';
 import {createSolidHoleGrid} from './solid-hole-grid.js';
 import {parallelEdges,coplanarFaces} from './solid-selection-info.js';
 import {restoreThreadEdit,changedThreadSpec} from './thread-edit.js';
@@ -4332,9 +4333,9 @@ function runSolidAction(item,ids,holeIds){
  }
  item.button.click();
 }
-function selectRelated(ctx,kind,query=false){
- const edges=kind==='parallel';
- const choices=edges?parallelEdges(meshes.get(ctx.ids[0]),ctx.edges[0]):coplanarFaces(ctx);
+function selectRelated(ctx,kind,query=false,loop){
+ const edges=kind==='parallel'||kind==='loop';
+ const choices=kind==='loop'?loop:edges?parallelEdges(meshes.get(ctx.ids[0]),ctx.edges[0]):coplanarFaces(ctx);
  if(query)return choices.length;
  if(choices.length<2)throw Error(edges?'この部品にほかの平行な直線辺はありません。':'同じ高さ・向きの平面はほかにありません。');
  selectionPicker?.close({force:true});
@@ -4349,8 +4350,24 @@ const solidPreview=createSolidPreview({scene,host,render:requestViewportRender,
  selectionLayers:()=>[bodySelectionHighlight,edgeHighlight,regionGroup]});
 const repeatHoleGrid=createSolidHoleGrid({host,scene,render:requestViewportRender,history:()=>features,
  meshes,faceForHit:planarHoleFace,project:screenPoint,getStep:()=>gridStep,enabled:()=>$('snap-enabled').checked});
+// Copy mode remembers only the identity of the last undo step. Do not hold
+// snapshots after they have rolled out of the document's undo history.
+const solidUndoIds=new WeakMap();
+function solidUndoMarker(){
+ const item=past.at(-1);
+ if(!item)return;
+ if(!solidUndoIds.has(item))solidUndoIds.set(item,Symbol());
+ return solidUndoIds.get(item);
+}
 const solidWorkflow=createSolidWorkflow({
- holeGrid:repeatHoleGrid,
+ holeGrid:repeatHoleGrid,meshes,
+ undoMarker:solidUndoMarker,
+ async undoStep(marker){
+  if(!marker||solidUndoMarker()!==marker)throw Error('直前の配置を確認できません。');
+  await travel(false);
+  if(solidUndoMarker()===marker)throw Error('配置を取り消せませんでした。');
+  notify('直前の加工を取り消しました');
+ },
  host,canvas:renderer.domElement,preview:solidPreview,history:()=>features,unavailable:solidActionUnavailable,bodyName:bodyDisplayName,
  allowed:()=>stage==='model'&&!sketch&&!pendingExtrude&&!extrusionBusy&&!holeActive&&!machiningBusy&&
   !moveTool?.active&&!dimensionMeasure?.active&&!bodyDisplay?.exploded&&!document.querySelector('dialog[open]'),
@@ -4399,6 +4416,11 @@ const solidWorkflow=createSolidWorkflow({
  describeError:appErrorMessage
 });
 const solidActions=createSolidActionMenu({container:measurementPanel,header:measurementHeader,
+ inspectHole(mouth){
+  bodyDisplay?.stopExploded();
+  sectionControl.inspectHole(mouth,holeInspection(mouth,meshes,camera.getWorldDirection(new THREE.Vector3())));
+  selectionPicker?.close({force:true});measurementPanel.hidden=true;requestViewportRender();
+ },
  getContext:solidActionContext,bodyName:bodyDisplayName,unavailable:solidActionUnavailable,run:runSolidAction,
  selectRelated,placement:{host,project:screenPoint,getStep:()=>$('snap-enabled').checked?gridStep:0},
  workflow:solidWorkflow,preview:solidPreview,describeError:appErrorMessage});
