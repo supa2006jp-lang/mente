@@ -3,7 +3,7 @@ import {readFile} from 'node:fs/promises';
 import * as R from 'replicad';
 import init from '../node_modules/replicad-opencascadejs/dist/replicad_single.js';
 import {makeOffsetHinge} from '../src/offset-hinge.js';
-import {hingeDimensions,hingeSizes} from '../src/offset-hinge-section.js';
+import {hingeDimensions,hingeSizes,legacyHingeSize} from '../src/offset-hinge-section.js';
 import {hollowHingeBodies,trimHingeBacks} from '../src/offset-hinge-hollow.js';
 import {inspectHinge} from '../src/offset-hinge-sweep.js';
 import {defaults} from '../src/geometry.js';
@@ -60,12 +60,12 @@ const optimum=build(hex(),{autoRelief:true,autoEmbed:true,cover:true,printPose:f
 assert.equal(optimum.h.optimisation.percent,100);assert.equal(optimum.h.projection,0);
 assert.equal(optimum.h.swing.rigid.length,0);assert.ok(optimum.h.swing.relief.removed>0);
 const thin=()=>[R.makeBox([-32,-5,0],[32,5,33]),R.makeBox([-32,-5,33],[32,5,44])];
-const reduced=build(thin(),{...hingeSizes.compact,polygonMount:'auto',autoEmbed:true});
+const reduced=build(thin(),{...legacyHingeSize,polygonMount:'auto',autoEmbed:true});
 const {percent,step,rejected}=reduced.h.optimisation;
 assert.ok(percent<100&&percent>0);assert.equal(rejected.percent,percent+step);
 assert.equal(reduced.h.bodyWall,2);
-assert.throws(()=>build(thin(),{...hingeSizes.compact,polygonMount:'auto',embedPercent:rejected.percent}),/壁厚|埋め込み/);
-const manual=build(thin(),{...hingeSizes.compact,polygonMount:'auto',embedPercent:percent});
+assert.throws(()=>build(thin(),{...legacyHingeSize,polygonMount:'auto',embedPercent:rejected.percent}),/壁厚|埋め込み/);
+const manual=build(thin(),{...legacyHingeSize,polygonMount:'auto',embedPercent:percent});
 assert.deepEqual(manual.volume,reduced.volume);
 console.log('Depth constrained by the wall',percent);
 for(const opt of [{latch:true,lidGuide:true,latchMode:'symmetric'},{hingeDetent:true}]){

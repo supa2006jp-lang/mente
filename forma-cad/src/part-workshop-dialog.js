@@ -159,9 +159,8 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
     <small data-role="detent-help"></small>
    </div>
    <label>ヒンジのサイズ<select data-role="hinge-size">
-    <option value="standard">標準（約1.5倍・軸径 ${hingeSizes.standard.pinDiameter} mm）</option>
-    <option value="large">強化（約2倍・軸径 ${hingeSizes.large.pinDiameter} mm）</option>
-    <option value="compact">初期サイズ（軸径 ${hingeSizes.compact.pinDiameter} mm）</option>
+    <option value="standard">標準（軸径 ${hingeSizes.standard.pinDiameter} mm）</option>
+    <option value="large">強化（軸径 ${hingeSizes.large.pinDiameter} mm）</option>
     <option value="custom" disabled>個別指定（軸径・肉厚）</option>
    </select></label>
    <div class="workshop-fields">
@@ -366,7 +365,7 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
   const dims=hingeSizes[size];
   $('pinDiameter').value=dims.pinDiameter;
   $('wall').value=dims.wall;
-  if(size==='standard'||size==='large')$('reinforce').checked=true;
+  $('reinforce').checked=true;
  }
  function syncHingeFields(){
   const modeKey=$('polygonMount').value,place=role('polygon-place');

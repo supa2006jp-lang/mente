@@ -13,7 +13,7 @@ export const purposes={
  ],
  'slide-lid-dialog':fit(),
  'cylinder-hinge-dialog':[['軽く回す',{radialGap:.5,axialGap:.5}],['標準',{radialGap:.4,axialGap:.4}],['ガタを減らす',{radialGap:.3,axialGap:.3}]],
- offsetHinge:[['省スペース',hingeSizes.compact],['標準',hingeSizes.standard],['強度重視',hingeSizes.large]],
+ offsetHinge:[['標準',hingeSizes.standard],['強度重視',hingeSizes.large]],
  ratchet:choices('teeth',['大きく刻む','標準','細かく刻む'],[8,16,24]),
  dovetail:fit(),storageTray:[['省スペース',{gap:2,wall:1.6}],['標準',{gap:3,wall:2}],['丈夫に',{gap:4,wall:3}]],
  'ball-joint-dialog':fit('clearance',[.35,.25,.15]),

@@ -3,7 +3,7 @@ import {readFile} from 'node:fs/promises';
 import * as R from 'replicad';
 import init from '../node_modules/replicad-opencascadejs/dist/replicad_single.js';
 import {makeOffsetHinge} from '../src/offset-hinge.js';
-import {hingeDimensions,hingeSizes} from '../src/offset-hinge-section.js';
+import {hingeDimensions,hingeSizes,legacyHingeSize} from '../src/offset-hinge-section.js';
 import {defaults} from '../src/geometry.js';
 import {runOperation} from '../src/kernel.js';
 
@@ -106,16 +106,16 @@ build([R.makeCylinder(25,36),R.makeCylinder(25,12,[0,0,36])],{embedPercent:50});
 build(box(),{embedPercent:50,extensionMode:'symmetric',profile:'polygon',sides:6});
 build(box(),{embedPercent:50,mount:'flat',hingeCount:2});
 build(box(),{embedPercent:25,cover:true});
-build(box(),{embedPercent:50,bodyMode:'keep',...hingeSizes.compact});
+build(box(),{embedPercent:50,bodyMode:'keep',...legacyHingeSize});
 build([R.makeCylinder(18,8,[-18,0,0]),R.makeCylinder(24,8,[24,0,0])],
- {embedPercent:25,bodyMode:'keep',mount:'flat',...hingeSizes.compact});
+ {embedPercent:25,bodyMode:'keep',mount:'flat',...legacyHingeSize});
 build([poly(70,0),poly(13,70)],{embedPercent:100,hingeCount:2,hingeDetent:true,bedEnd:'positive'});
 build([poly(70,0),poly(13,70)],{embedPercent:100,latch:true,lidGuide:true,latchMode:'symmetric'});
 build([R.makeCylinder(25,36),R.makeCylinder(25,12,[0,0,36])],{embedPercent:100});
 build(box(),{embedPercent:100,extensionMode:'symmetric',profile:'polygon',sides:6});
 build(box(),{embedPercent:100,mount:'flat',hingeCount:2});
 build(box(),{embedPercent:100,cover:true});
-build(box(),{embedPercent:100,bodyMode:'keep',...hingeSizes.compact});
+build(box(),{embedPercent:100,bodyMode:'keep',...legacyHingeSize});
 build(box(),{embedPercent:87.5,openAngle:90});
 // The hexagon has unequal angles. Rotate and translate it so an
 // assumed half-pitch or world-axis alignment fails the test.

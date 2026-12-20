@@ -1,9 +1,13 @@
 import {coverDefaults} from './snap-lid-fields.js';
 
+// Saved hinges may predate explicit pin and wall dimensions. These are
+// replay values only, not a selectable size for new hinges.
+export const legacyHingeSize={pinDiameter:2.6,wall:1.2};
+
 // Local X is normal to the contact plane, Y points out of the side wall
 // and Z runs along the hinge. Dimensions in mm include the surface gap.
 export const hingeDefaults={
- profile:'round',sides:6,pinDiameter:2.6,wall:1.2,clearance:.35,axialClearance:.30,
+ profile:'round',sides:6,...legacyHingeSize,clearance:.35,axialClearance:.30,
  length:0,offset:0,position:0,azimuth:0,printPose:true,recess:true,rootFillet:0,embedPercent:0,polygonMount:'auto',
  autoEmbed:false,autoRelief:false,coverAutoFit:true,coverSupportless:true,
  hingeCount:1,hingePitch:0,hingeDetent:false,detentStep:45,detentStrength:'standard',
@@ -20,8 +24,7 @@ export const retentionSteps={standard:.32,firm:.48,strong:.64};
 // writes explicit sizes without scaling the fit or container walls.
 export const hingeSizes={
  standard:{pinDiameter:3.9,wall:2.5},
- large:{pinDiameter:5.2,wall:3.5},
- compact:{pinDiameter:hingeDefaults.pinDiameter,wall:hingeDefaults.wall}
+ large:{pinDiameter:5.2,wall:3.5}
 };
 
 export function hingeDimensions(input){

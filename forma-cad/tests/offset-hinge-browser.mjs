@@ -113,7 +113,16 @@ try{
  assert.equal(await page.locator('[data-task-command=offsetHinge-tool]').textContent(),'ヒンジ接合');
  assert.equal(await dialog.locator('[data-role=title]').textContent(),'ヒンジ接合');
  const size=dialog.locator('[data-role=hinge-size]');
+ const enterLegacyDimensions=async()=>{
+  // Keep regression coverage for old designs via the custom fields.
+  await key('pinDiameter').evaluate(el=>el.closest('details').open=true);
+  await key('pinDiameter').fill('2.6');await key('wall').fill('1.2');
+  const info=await ready();assert.equal(await size.inputValue(),'custom');return info;
+ };
  const standard=await ready();assert.equal(standard.pinDiameter,3.9);assert.equal(await size.inputValue(),'standard');
+ assert.deepEqual(await size.locator('option').evaluateAll(opts=>opts.map(o=>o.value)),['standard','large','custom']);
+ assert.deepEqual(await dialog.locator('.aid-choice').allTextContents(),['標準','強度重視']);
+ await dialog.locator('[data-guide-view=detail]').click();
  assert.ok(Math.abs(standard.outerDiameter-9.6)<.001&&standard.reinforced);
  assert.equal(await key('rootFillet').inputValue(),'2');
  assert.ok(standard.rootFillets.length>0);
@@ -125,8 +134,7 @@ try{
  assert.equal(await selectionPixels(),0);
  assert.ok(large.outerDiameter>12.8&&large.outerDiameter<13);
  assert.equal(large.clearance,.35);assert.equal(large.bodyWall,2);assert.ok(large.reinforced);
- await size.selectOption('compact');
- const first=await ready();assert.equal(first.type,'offsetHinge');assert.ok(first.thickness<6.5&&first.projection<7);
+ const first=await enterLegacyDimensions();assert.equal(first.type,'offsetHinge');assert.ok(first.thickness<6.5&&first.projection<7);
  assert.equal(first.pinDiameter,2.6);assert.ok(Math.abs(first.capacity-large.capacity)<.001);
  assert.equal(first.bodyMode,'container');assert.equal(first.bodyWall,2);
  assert.ok(Math.abs(first.capacity-7488)<.01);
@@ -170,7 +178,7 @@ try{
  assert.equal(await page.locator('#canvas-host').getAttribute('data-selected-body-count'),'2');
  await page.locator('[data-task-mode=all]').click();await page.locator('#advanced-tools').click();
  await page.locator('#cad-command').selectOption('offsetHinge');await ready();
- await size.selectOption('compact');await ready();
+ await enterLegacyDimensions();
  await key('length').fill('2');
  await dialog.locator('[data-role=error]').getByText(/長さ/).waitFor();
  assert.ok(await action('apply').isDisabled());
@@ -189,6 +197,7 @@ try{
  assert.match(await page.locator('[data-history-feature="'+f.id+'"] .row-label').textContent(),/ヒンジ接合/);
  await page.locator('[data-history-feature="'+f.id+'"] .row-label').click();
  await ready();assert.equal(await key('bodyWall').inputValue(),'2');
+ assert.equal(await size.inputValue(),'custom');assert.equal(await key('pinDiameter').inputValue(),'2.6');
  assert.equal(await key('rootFillet').inputValue(),'1.5');
  await key('bodyWall').fill('1.8');
  const opened=await ready();assert.equal(opened.bodyMode,'container');

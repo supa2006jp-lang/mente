@@ -3,7 +3,7 @@ import {readFile} from 'node:fs/promises';
 import * as R from 'replicad';
 import init from '../node_modules/replicad-opencascadejs/dist/replicad_single.js';
 import {makeOffsetHinge} from '../src/offset-hinge.js';
-import {hingeDimensions,hingeSizes} from '../src/offset-hinge-section.js';
+import {hingeDimensions,hingeSizes,legacyHingeSize} from '../src/offset-hinge-section.js';
 import {measureHingePrint} from '../src/offset-hinge-print.js';
 import {defaults} from '../src/geometry.js';
 import {runOperation} from '../src/kernel.js';
@@ -56,7 +56,7 @@ try{
  assert.deepEqual(indexed.hingeCentres,[-43,0,43]);
  assert.deepEqual(indexed.detent.angles,[0,45,90,135,180]);
  exercise({hingeCount:2,extensionMode:'symmetric',hingeDetent:true,detentStep:60,openAngle:60,bedEnd:'positive',detentStrength:'firm'});
- exercise({hingeCount:1,hingeDetent:true,detentStep:90,detentStrength:'light',profile:'polygon',...hingeSizes.compact});
+ exercise({hingeCount:1,hingeDetent:true,detentStep:90,detentStrength:'light',profile:'polygon',...legacyHingeSize});
  exercise({hingeCount:3,mount:'flat'});
  exercise({hingeCount:2});
  assert.throws(()=>makeOffsetHinge(box,{...options,hingeCount:3,hingePitch:10}),/中心間隔/);

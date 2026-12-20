@@ -3,7 +3,7 @@ import {readFile} from 'node:fs/promises';
 import * as R from 'replicad';
 import init from '../node_modules/replicad-opencascadejs/dist/replicad_single.js';
 import {makeOffsetHinge} from '../src/offset-hinge.js';
-import {hingeDimensions,hingeSizes} from '../src/offset-hinge-section.js';
+import {hingeDimensions,hingeSizes,legacyHingeSize} from '../src/offset-hinge-section.js';
 import {measureHingePrint,rankHingePrint} from '../src/offset-hinge-print.js';
 import {defaults} from '../src/geometry.js';
 import {runOperation} from '../src/kernel.js';
@@ -302,7 +302,7 @@ for(const [retention,overlap,extensionMode] of [['standard',.32,'single'],['firm
 for(const [extensionMode,retention,extra,diameter] of [['single','firm',.48,12.90],['symmetric','strong',.64,12.92]]){
  const [a,b]=sample(),inputs=new Map([['a',a],['b',b]]);
  const spec={target:'a',other:'b',extensionMode,retention,bodyMode:'container',reinforce:true,latch:true};
- const old=makeOffsetHinge(inputs,{...spec,...hingeSizes.compact});
+ const old=makeOffsetHinge(inputs,{...spec,...legacyHingeSize});
  const {items,info}=makeOffsetHinge(inputs,{...spec,...hingeSizes.large});
  const [x,y]=info.pivot;
  try{
