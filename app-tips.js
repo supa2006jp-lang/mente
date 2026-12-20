@@ -756,6 +756,7 @@
     };
 
     proto.renderTips = function () {
+        if (this._tipsNoteDrag) this.endTipsNoteDrag();
         this._tipsCircleObserver?.disconnect();
         this._tipsCircleObserver = null;
         this.stopTipsInlineAudio?.();
@@ -1609,7 +1610,7 @@
         const selecting = !!this._tipsSelection;
         const id = this.escapeHtml(String(note.id));
         return `
-            <article class="tips-note-card ${this._editingTipsId === note.id ? 'editing' : ''}" data-tips-id="${id}" style="${this.getTipsCardStyle(note)}" draggable="${!selecting}" onclick="app.onTipsCardClick(event, '${this.escapeTipsAction(note.id)}')" ondragstart="app.startTipsNoteDrag(event, '${this.escapeTipsAction(note.id)}')" ondragend="app.endTipsNoteDrag(event)">
+            <article class="tips-note-card ${this._editingTipsId === note.id ? 'editing' : ''}" data-tips-id="${id}" style="${this.getTipsCardStyle(note)}" draggable="${!selecting}" onclick="app.onTipsCardClick(event, '${this.escapeTipsAction(note.id)}')" ondragstart="app.startTipsNoteDrag(event, '${this.escapeTipsAction(note.id)}')" ondragend="app.endTipsNoteDrag()">
                 ${selecting ? `<label class="tips-card-choice"><input type="checkbox" data-id="${id}" ${this._tipsSelection.cards.has(String(note.id)) ? 'checked' : ''}
                     aria-label="${this.escapeHtml([tipOwner(note) || '共通', tipGroup(note), String(note.body || '').slice(0, 50)].join(' ／ '))} を選択"
                     onchange="app.selectTipsCard(this)">選択</label>` : ''}
@@ -1733,7 +1734,7 @@
         const body = String(note.body || '').trim();
         const summary = body.length > 58 ? `${body.slice(0, 58)}...` : body;
         return `
-            <article class="tips-map-note" onclick="app.editTipsNote('${this.escapeTipsAction(note.id)}')" title="クリックで編集">
+            <article class="tips-map-note" draggable="true" ondragstart="app.startTipsNoteDrag(event, '${this.escapeTipsAction(note.id)}')" ondragend="app.endTipsNoteDrag()" onclick="app.editTipsNote('${this.escapeTipsAction(note.id)}')" title="クリックで編集">
                 <div class="tips-map-note-head">
                     ${this.getTipsOwnerBadge(note)}
                     <span>${this.getTipsFavoriteButton(note)}<time>${this.escapeHtml(this.formatTipsDateTime(note.updatedAt || note.createdAt))}</time>${this.getTipsSoundButtonHtml(note, 'tips-sound-action-btn tips-map-note-sound-btn')}</span>
@@ -2000,6 +2001,7 @@
     };
     proto.startTipsCircleGroupDrag = function (event, groupKey = '') {
         if (!groupKey || !event?.dataTransfer) return;
+        if (this._tipsNoteDrag) this.endTipsNoteDrag();
         this._tipsCircleDragGroupKey = groupKey;
         this._tipsCircleDropBefore = true;
         const section = event.currentTarget?.closest?.('[data-tips-circle-group-key]');
@@ -2009,7 +2011,7 @@
     };
 
     proto.dragOverTipsCircleGroup = function (event, targetKey = '') {
-        if (this._tipsCircleNoteDragId) {
+        if (this._tipsNoteDrag?.circle) {
             event.preventDefault();
             event.dataTransfer.dropEffect = 'move';
             document.querySelectorAll('.tips-circle-group.tips-note-drop-target').forEach(section => section.classList.remove('tips-note-drop-target'));
@@ -2039,7 +2041,12 @@
     proto.dropTipsCircleGroup = function (event, targetKey = '') {
         event.preventDefault();
         event.stopPropagation();
-        if (this._tipsCircleNoteDragId) return this.moveTipsNoteToCircleGroup(this._tipsCircleNoteDragId, targetKey);
+        if (this._tipsNoteDrag?.circle) {
+            const note = droppedTipsNote(this, event.dataTransfer);
+            this.endTipsNoteDrag();
+            if (note) return this.moveTipsNoteToCircleGroup(note.id, targetKey);
+            return;
+        }
         const sourceKey = String(this._tipsCircleDragGroupKey || '');
         if (!sourceKey || !targetKey || sourceKey === targetKey) return this.endTipsCircleGroupDrag();
         const before = this._tipsCircleDropBefore;
@@ -2058,26 +2065,9 @@
         document.querySelectorAll('.tips-circle-group.dragging, .tips-circle-group.drag-before, .tips-circle-group.drag-after')
             .forEach(section => section.classList.remove('dragging', 'drag-before', 'drag-after'));
     };
-    proto.startTipsCircleNoteDrag = function (event, noteId = '') {
-        if (!noteId || !event?.dataTransfer) return;
-        event.stopPropagation();
-        this._tipsCircleNoteDragId = noteId;
-        event.currentTarget?.closest?.('.tips-circle-node-wrap')?.classList?.add('dragging-note');
-        event.dataTransfer.effectAllowed = 'move';
-        event.dataTransfer.setData('application/x-tips-circle-note-id', noteId);
-        event.dataTransfer.setData('text/plain', `tips-note:${noteId}`);
-    };
-
-    proto.endTipsCircleNoteDrag = function () {
-        this._tipsCircleNoteDragId = '';
-        document.querySelectorAll('.tips-circle-node-wrap.dragging-note, .tips-circle-group.tips-note-drop-target')
-            .forEach(element => element.classList.remove('dragging-note', 'tips-note-drop-target'));
-    };
-
     proto.moveTipsNoteToCircleGroup = function (noteId = '', targetKey = '') {
         const note = this.getOwnerTips().find(item => item.id === noteId);
         const target = this.getOwnerTips().find(n => this.normalizeTipsLabel(tipGroup(n)) === targetKey);
-        this.endTipsCircleNoteDrag();
         if (!note || !target) return;
         if (this.normalizeTipsLabel(tipGroup(note)) === targetKey) return this.showToast('同じサークルです', 'info');
         const name = tipGroup(target);
@@ -2249,7 +2239,7 @@
                 const sound = body || this.getTipsPrimaryAudioIndex(note) >= 0 ? this.getTipsSoundButtonHtml(note, 'tips-circle-audio-btn') : '';
                 return `<div class="tips-circle-node-wrap note" data-circle-target="${pathKey(branch.key, note.id)}">
                     <button type="button" class="tips-circle-node note${showOwner ? ' with-owner' : ''}" draggable="true"
-                        ondragstart="app.startTipsCircleNoteDrag(event, '${id}')" ondragend="app.endTipsCircleNoteDrag()"
+                        ondragstart="app.startTipsNoteDrag(event, '${id}', true)" ondragend="app.endTipsNoteDrag()"
                         onclick="app.openTipsNotePreview('${id}', { trigger: this })"
                         title="${caption}" aria-label="${caption}を読む">
                         ${badge}<span>${this.highlightTipsText(title, terms)}</span>
@@ -5611,40 +5601,71 @@
         this._tipsAudioRecordingSession = null;
     };
 
-    proto.startTipsNoteDrag = function (event, id) {
+    // A card can be dropped on the trash from any view. Only a circle card can
+    // also move between groups. Never resolve an external drop by text alone.
+    const tipsNoteType = 'application/x-tips-note-id';
+    const tipsCircleNoteType = 'application/x-tips-circle-note-id';
+
+    proto.startTipsNoteDrag = function (event, id, circle = false) {
         const note = this.getOwnerTips().find(n => n.id === id);
-        if (!note || this._tipsSaveInProgress || this._tipsDeleteInProgress) return event.preventDefault();
-        this._tipsDraggedNote = note;
+        if (!note || !id || !event.dataTransfer || this._tipsSelection || this._tipsSaveInProgress || this._tipsDeleteInProgress) {
+            return event.preventDefault();
+        }
+        if (this._tipsNoteDrag) this.endTipsNoteDrag();
+        const source = circle ? event.currentTarget?.closest('.tips-circle-node-wrap') : event.currentTarget;
+        this._tipsNoteDrag = { note, circle, source, owner: tipOwner(note), scope: this._tipsOwnerScope,
+            data: store.data, department: store.data.currentDepartmentId };
         this._tipsDragging = true;
-        event.dataTransfer?.setData('text/plain', id);
-        event.dataTransfer?.setData('application/x-tips-note-id', id);
-        event.currentTarget?.classList.add('dragging');
+        if (circle) {
+            event.stopPropagation();
+            event.dataTransfer.setData(tipsCircleNoteType, id);
+        }
+        event.dataTransfer.effectAllowed = 'move';
+        event.dataTransfer.setData(tipsNoteType, id);
+        event.dataTransfer.setData('text/plain', circle ? `tips-note:${id}` : id);
+        source?.classList.add(circle ? 'dragging-note' : 'dragging');
         document.getElementById('tips-trash')?.classList.add('ready');
     };
 
-    proto.endTipsNoteDrag = function (event) {
-        this._tipsDraggedNote = null;
-        event.currentTarget?.classList.remove('dragging');
+    function droppedTipsNote(app, transfer) {
+        const drag = app._tipsNoteDrag;
+        if (!drag || !transfer || app._tipsSelection || app._tipsSaveInProgress || app._tipsDeleteInProgress
+            || drag.data !== store.data || drag.department !== store.data.currentDepartmentId
+            || drag.scope !== app._tipsOwnerScope || drag.owner !== tipOwner(drag.note)
+            || !app.getOwnerTips().includes(drag.note)) return null;
+        const id = String(drag.note.id);
+        const cardId = transfer.getData(tipsNoteType) || (drag.circle && transfer.getData(tipsCircleNoteType));
+        const matches = cardId ? cardId === id : transfer.getData('text/plain') === (drag.circle ? `tips-note:${id}` : id);
+        return matches ? drag.note : null;
+    }
+
+    proto.endTipsNoteDrag = function () {
+        const drag = this._tipsNoteDrag;
+        if (!drag) return;
+        this._tipsNoteDrag = null;
+        drag.source?.classList.remove(drag.circle ? 'dragging-note' : 'dragging');
+        if (drag.circle) document.querySelectorAll('.tips-circle-group.tips-note-drop-target')
+            .forEach(section => section.classList.remove('tips-note-drop-target'));
         document.getElementById('tips-trash')?.classList.remove('ready', 'over');
-        window.setTimeout(() => { this._tipsDragging = false; }, 0);
+        window.setTimeout(() => { if (!this._tipsNoteDrag) this._tipsDragging = false; }, 0);
     };
 
     proto.onTipsTrashDragOver = function (event) {
         event.preventDefault();
-        event.currentTarget?.classList.add('over');
+        const active = !!this._tipsNoteDrag;
+        if (event.dataTransfer) event.dataTransfer.dropEffect = active ? 'move' : 'none';
+        event.currentTarget?.classList.toggle('over', active);
     };
 
     proto.onTipsTrashDragLeave = function (event) {
-        event.currentTarget?.classList.remove('over');
+        if (!event.currentTarget?.contains(event.relatedTarget)) event.currentTarget?.classList.remove('over');
     };
 
     proto.dropTipsNoteToTrash = function (event) {
         event.preventDefault();
-        const id = event.dataTransfer?.getData('application/x-tips-note-id') || event.dataTransfer?.getData('text/plain');
-        event.currentTarget?.classList.remove('ready', 'over');
-        const note = this._tipsDraggedNote;
-        this._tipsDraggedNote = null;
-        if (note && String(note.id) === id && this.getOwnerTips().includes(note)) return this.deleteTipsNote(note.id);
+        const note = droppedTipsNote(this, event.dataTransfer);
+        this.endTipsNoteDrag();
+        if (note) return this.deleteTipsNote(note.id);
     };
 
     proto.deleteEditingTipsNote = function () {

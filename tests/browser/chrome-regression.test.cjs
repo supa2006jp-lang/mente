@@ -33793,3 +33793,179 @@ test('TIPS five: a failed star, stale owner and repeated clicks do not corrupt n
         return [...out,!!store.activeData.tipsNotes[1].favorite,store.activeData.tipsNotes.length,app._tipsSaveInProgress];
     }),[false,false,'false',true,true,2,false]);
 });
+
+test('TIPS trash: dragging the circle card to the trash label deletes just that card and undo survives reload', async t => {
+    const { run, page } = await openTipsCircleFixture(t, [2]);
+    await page.send('Emulation.setDeviceMetricsOverride', {width:1536,height:994,deviceScaleFactor:1,mobile:false});
+    const before = await run(async () => {
+        document.getElementById('tips-board').scrollIntoView({behavior:'instant',block:'start'});
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const point = element => {
+            const b = element.getBoundingClientRect();
+            const x = Math.round(b.left + b.width / 2), y = Math.round(b.top + b.height / 2);
+            if (!element.contains(document.elementFromPoint(x,y))) throw Error('Drag target is covered');
+            return {x,y};
+        };
+        const card = document.querySelector('.tips-circle-node.note');
+        return {from:point(card), to:point(document.querySelector('#tips-trash span')),
+            id:card.parentElement.querySelector('.tips-favorite').dataset.cardId, notes:store.activeData.tipsNotes};
+    });
+    const {from,to} = before;
+    const drag = (type,x,y) => page.send('Input.dispatchMouseEvent', {
+        type, x, y, button:'left', buttons:type === 'mouseReleased' ? 0 : 1, clickCount:type === 'mouseMoved' ? 0 : 1
+    });
+    await page.send('Input.dispatchMouseEvent', {type:'mouseMoved', ...from});
+    await drag('mousePressed', from.x, from.y);
+    try {
+        for (const offset of [3,8,16]) await drag('mouseMoved',from.x+offset,from.y-1);
+        for (let i=1; i<=10; i++) {
+            await drag('mouseMoved',Math.round(from.x+16+(to.x-from.x-16)*i/10),Math.round(from.y+(to.y-from.y)*i/10));
+            await sleep(20);
+        }
+        await drag('mouseMoved',to.x-2,to.y);
+        await page.waitFor('!!document.querySelector("#tips-trash.ready.over")','trash accepting a real card',5000);
+    } finally {
+        await drag('mouseReleased',to.x-2,to.y);
+    }
+    await page.waitFor('!!document.querySelector(".tips-delete-undo-toast")','undo available');
+    const after = await run(() => {
+        const ids = store.activeData.tipsNotes.map(n=>n.id);
+        const highlight = !!document.querySelector('#tips-trash.ready,#tips-trash.over,.dragging-note,.tips-note-drop-target');
+        document.querySelector('.tips-delete-undo-toast button').click();
+        return [ids,highlight,!!document.querySelector('#tips-note-preview')];
+    });
+    assert.deepEqual(after,[before.notes.filter(n=>n.id!==before.id).map(n=>n.id),false,false]);
+    await page.waitFor('!document.querySelector(".tips-delete-undo-toast") && store.activeData.tipsNotes.length===2','restore the original card');
+    await reloadApp(page,'restored circle note');
+    assert.deepEqual(await run(()=>store.activeData.tipsNotes),before.notes);
+});
+
+test('TIPS trash: circle, tree, group and time cards share a single-use drop with attachments and stars intact on undo', async t => {
+    const { run } = await openTipsCircleFixture(t);
+    const result = await run(async () => {
+        const note = store.activeData.tipsNotes[0];
+        Object.assign(note,{owner:'甲',favorite:true,attachments:[{name:'確認.txt',type:'text/plain',dataUrl:'data:text/plain;base64,QQ==',size:1}]});
+        app.renderTips();
+        const original = JSON.stringify(note);
+        const trash=document.getElementById('tips-trash');
+        const results=[];
+        const drop=app.dropTipsNoteToTrash.bind(app);
+        let saved;
+        app.dropTipsNoteToTrash=event=>(saved=drop(event));
+        for (const [mode,selector] of [['circle','.tips-circle-node.note'],['tree','.tips-map-note'],['group','.tips-note-card'],['time','.tips-note-card']]) {
+            if (mode==='circle'||mode==='tree') app.setTipsMapLayout(mode);
+            else app.setTipsDisplayMode(mode);
+            const card=document.querySelector(selector), dataTransfer=new DataTransfer();
+            if (!card) throw Error('No card in '+mode);
+            const fire=(el,type)=>el.dispatchEvent(new DragEvent(type,{bubbles:true,cancelable:true,dataTransfer}));
+            fire(card,'dragstart');
+            const ready=trash.classList.contains('ready') && card.draggable;
+            if (mode==='circle'||mode==='time') dataTransfer.clearData('application/x-tips-note-id');
+            fire(trash.querySelector('i'),'dragover');
+            const over=trash.classList.contains('over');
+            fire(trash.querySelector('i'),'drop');
+            fire(card,'dragend');
+            await saved;
+            fire(trash,'drop');
+            await saved;
+            const empty=store.activeData.tipsNotes.length===0;
+            const buttons=document.querySelectorAll('.tips-delete-undo-toast button:first-of-type');
+            if (!buttons.length) throw Error('No undo in '+mode);
+            buttons[0].click();
+            await store.waitForSaveQueueIdle();
+            for (let n=0;n<60 && buttons[0].isConnected;n++) await new Promise(requestAnimationFrame);
+            results.push([ready,over,empty,buttons.length,JSON.stringify(store.activeData.tipsNotes[0])===original]);
+        }
+        return results;
+    });
+    assert.deepEqual(result,Array.from({length:4},()=>[true,true,true,1,true]));
+});
+
+test('TIPS trash: dropping groups, external text, cancelled, mismatched or stale drags never deletes a card', async t => {
+    const { run } = await openTipsCircleFixture(t);
+    const result = await run(async () => {
+        const notes=store.activeData.tipsNotes;
+        notes.push({id:'other',owner:'乙',group:'部品',body:'発注'});
+        app.renderTips();
+        const q=s=>document.querySelector(s), trash=q('#tips-trash');
+        const fire=(target,name,dataTransfer)=>target.dispatchEvent(new DragEvent(name,{bubbles:true,cancelable:true,dataTransfer}));
+        const source=()=>q('.tips-circle-group [data-card-id="c0-0"]').parentElement.querySelector('.tips-circle-node.note');
+        const begin=()=>{
+            const transfer=new DataTransfer();
+            fire(source(),'dragstart',transfer);
+            return transfer;
+        };
+        const drop=async transfer=>{
+            fire(trash,'dragover',transfer);
+            const over=trash.classList.contains('over');
+            fire(trash,'drop',transfer);
+            await store.waitForSaveQueueIdle();
+            return over;
+        };
+        const text=new DataTransfer();
+        text.setData('text/plain','tips-note:c0-0');
+        text.setData('application/x-tips-note-id','c0-0');
+        const external=await drop(text);
+        const group=new DataTransfer(), handle=q('.tips-circle-drag-handle');
+        fire(handle,'dragstart',group);
+        const entire=await drop(group);
+        fire(handle,'dragend',group);
+        const cancelled=begin();
+        fire(source(),'dragend',cancelled);
+        const afterCancel=await drop(cancelled);
+        const mismatch=begin();
+        mismatch.setData('application/x-tips-note-id','other');
+        await drop(mismatch);
+        const replaced=begin();
+        const first=notes[0];
+        notes[0]={...first,body:'差し替え'};
+        await drop(replaced);
+        const redrawn=begin();
+        app.renderTips();
+        const stale=await drop(redrawn);
+        const switched=begin();
+        app.switchTipsOwner({value:'owner:乙'});
+        const other=await drop(switched);
+        return [external,entire,afterCancel,stale,other,store.activeData.tipsNotes.map(n=>n.body),
+            !!q('.tips-delete-undo-toast,#tips-trash.ready,#tips-trash.over,.dragging-note,.tips-note-drop-target')];
+    });
+    assert.deepEqual(result,[false,false,false,false,false,['差し替え','発注'],false]);
+});
+
+test('TIPS trash: cancelling an unsaved circle edit or failing to save leaves the card available for retry', async t => {
+    const {run}=await openTipsCircleFixture(t);
+    const result=await run(async()=>{
+        const q=s=>document.querySelector(s);
+        const drop=async()=>{
+            const card=q('.tips-circle-node.note'),trash=q('#tips-trash'),dataTransfer=new DataTransfer();
+            const fire=(el,type)=>el.dispatchEvent(new DragEvent(type,{bubbles:true,cancelable:true,dataTransfer}));
+            fire(card,'dragstart');
+            fire(trash,'dragover');
+            const saved=app.dropTipsNoteToTrash({preventDefault(){},currentTarget:trash,dataTransfer});
+            fire(card,'dragend');
+            await saved;
+            return [store.activeData.tipsNotes.length,!!q('.tips-delete-undo-toast'),!!q('#tips-trash.ready,#tips-trash.over,.dragging-note')];
+        };
+        app.editTipsNote('c0-0');
+        await store.waitForSaveQueueIdle();
+        const body=q('#tips-body-input');
+        body.value='作業中';
+        body.dispatchEvent(new Event('input',{bubbles:true}));
+        const confirm=window.confirm, batch=store.runAtomicSaveBatch;
+        let asked=false;
+        try {
+            window.confirm=msg=>{asked=msg.includes('未保存');return false;};
+            const cancelled=await drop(), draft=body.value;
+            app.clearTipsForm();
+            store.runAtomicSaveBatch=async()=>{throw new Error('保存失敗のテスト');};
+            const failure=await drop();
+            store.runAtomicSaveBatch=batch;
+            const retry=await drop();
+            return [asked,cancelled,draft,failure,retry];
+        } finally {
+            window.confirm=confirm;
+            store.runAtomicSaveBatch=batch;
+        }
+    });
+    assert.deepEqual(result,[true,[1,false,false],'作業中',[1,false,false],[0,true,false]]);
+});
