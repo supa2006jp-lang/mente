@@ -25,7 +25,17 @@ export function extrusionCircularWalls(f){
  return circles.flatMap(c=>{
   const out=f.side==='outside'?f.wall:f.side==='center'?f.wall/2:0,inn=f.side==='inside'?f.wall:f.side==='center'?f.wall/2:0;
   const radii=f.mode==='thin'?(c.hole?[c.radius+inn,c.radius-out]:[c.radius+out,c.radius-inn]):[c.radius];
-  return radii.filter(radius=>radius>0).map(radius=>({...c,axis,min,max,radius,tolerance:Math.max(.002,radius*.003)}));
+  return radii.flatMap((radius,index)=>{
+   if(radius<=0)return [];
+   const wall={...c,axis,min,max,radius,tolerance:Math.max(.002,radius*.003)};
+   if(!f.thinFloor)return [wall];
+   const floor=c.hole||index?f.thinFloor:0;
+   if(f.symmetric){
+    const span=Math.abs(f.depth);
+    return floor?[{...wall,min:-span,max:-floor/2},{...wall,min:floor/2,max:span}]:[{...wall,min:-span,max:span}];
+   }
+   return [{...wall,...(end>0?{min:floor}:{max:-floor})}];
+  });
  });
 }
 export function matchingExtrusionWall(f,point,normal){

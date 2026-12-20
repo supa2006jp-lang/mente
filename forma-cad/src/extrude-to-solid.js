@@ -214,7 +214,7 @@ function cropAtPlane(shape,axes,bounds,start,stop){
  * ray. Unmatched rays stop at the farthest genuine first contact. A shorter
  * manual depth crops at that limit. contactOnly omits unmatched rays.
  */
-export function clipExtrusionAtSolids(tool,blockers,direction,maxDistance,{curveTolerance=.08,curveAngularTolerance=.25,maxDepth=maxDistance,contactInfo,contactOnly=false,sourceBody=null,onProgress}={}){
+export function clipExtrusionAtSolids(tool,blockers,direction,maxDistance,{curveTolerance=.08,curveAngularTolerance=.25,maxDepth=maxDistance,thinFloor,contactInfo,contactOnly=false,sourceBody=null,onProgress}={}){
  if(!tool||!blockers||!Number.isFinite(maxDistance)||maxDistance<.1||maxDistance>10000)throw Error('接触までの押し出し距離を 0.1〜10000 mm で指定してください');
  const d=normalize(Array.isArray(direction)?direction:direction.toArray());
  const guide=Math.abs(d[2])<.9?[0,0,1]:[0,1,0],u=normalize(cross(guide,d)),v=cross(d,u),axes=[d,u,v];
@@ -304,6 +304,7 @@ export function clipExtrusionAtSolids(tool,blockers,direction,maxDistance,{curve
    if(contactOnly){result.delete();result=contacted;contacted=null;}
   }finally{contacted?.delete();}
   const contactDepth=Math.max(0,lastContact-startPlane),distance=Math.min(maxDepth,contactDepth);
+  if(thinFloor!==undefined&&distance<=thinFloor+1e-7)throw Error('底の厚さはソリッドに接触するまでの距離より小さくしてください。');
   if(!Number.isFinite(distance)||distance<=1e-7)throw Error('接触までの押し出し距離を確認してください');
   if(contactInfo){contactInfo.contactDepth=contactDepth;contactInfo.depth=distance;}
   if(startPlane+distance<endPlane-1e-7){

@@ -77,6 +77,8 @@ import {circularRing} from './circular-ring.js';
 import {matchingExtrusionWall} from './extrusion-circular-walls.js';
 import {cutEntryTool} from './cut-entry.js';
 import {fillThinSource,thinSourceFillEnabled} from './thin-source-fill.js';
+import {validateThinFloor} from './thin-floor.js';
+import {draftWithThinFloor} from './thin-floor-cad.js';
 import {makeBossFitTest} from './boss-fit-test.js';
 import {makeBallJoint,ballJointInfo} from './ball-joint.js';
 import {makeCylinderHinge,cylinderHingeInfo,makeCylinderHolderTest} from './cylinder-hinge.js';
@@ -258,6 +260,18 @@ function extrudeCadFaceThin(face,region,depth,wall,side,skipHoleWalls=false){
     candidate=R.makeFace(outer,[hole]);
     check=new (R.getOC().BRepCheck_Analyzer)(candidate.wrapped,true,false);
     const tolerance=Math.max(1e-5,expected*1e-5);
+    // An inward ellipse offset can leave the planar wire without a
+    // consistent face parameterization. Repair only a matching annulus,
+    // then require the same validity and area checks as for any other band.
+    if(region.ellipses?.length&&!check.IsValid()&&Math.abs(R.measureArea(candidate)-expected)<=tolerance){
+     const fix=new (R.getOC().ShapeFix_Face)(candidate.wrapped);
+     try{
+      fix.Perform();
+      const repaired=new R.Face(fix.Face());
+      check.delete();check=null;candidate.delete();candidate=repaired;
+      check=new (R.getOC().BRepCheck_Analyzer)(candidate.wrapped,true,false);
+     }finally{fix.delete();}
+    }
     if(check.IsValid()&&Math.abs(R.measureArea(candidate)-expected)<=tolerance){hold(hole);band=hold(candidate);accepted=true;}
    }finally{check?.delete();if(!accepted){candidate?.delete();hole.delete();}}
    if(band)break;
@@ -292,6 +306,7 @@ function countersinkSolid(f){
 import {validateHoleProfile,shapedHole} from './hole-profiles.js';
 import {shapedHoleSolid} from './hole-profile-cad.js';
 export function featureSolid(f,bodies){
+ validateThinFloor(f);
  validateHoleProfile(f);
  if(f.countersink)validateCountersink(f);
  if((f.counterbore||f.capBolt)&&!shapedHole(f)){
@@ -307,7 +322,11 @@ export function featureSolid(f,bodies){
  }
 
  validateTaperOptions(f);validateExtrusionSymmetry(f);validateExtrusionOverlap(f);validateProfileOffset(f);validateExtrusionBarrier(f);
- if(!f.symmetric)return draftExtrusion(untaperedFeatureSolid({...f,taperAngle:0},bodies),f);
+ const directional=part=>{
+  const raw=untaperedFeatureSolid({...part,taperAngle:0,thinFloor:undefined},bodies);
+  return f.thinFloor?draftWithThinFloor(raw,part,f.thinFloor/(f.symmetric?2:1)):draftExtrusion(raw,part);
+ };
+ if(!f.symmetric)return directional(f);
  let depth=Math.abs(f.depth);
  if(f.operation==='cut'&&f.throughAll&&bodies){
   const targets=extrusionTargetEntries(f,bodies),min=[Infinity,Infinity,Infinity],max=[-Infinity,-Infinity,-Infinity];
@@ -315,8 +334,8 @@ export function featureSolid(f,bodies){
   if(targets.length)depth=Math.abs(throughDepth(f,[min,max]));
  }
  const oneSide={...f,symmetric:false,throughAll:false,depth};
- if(!f.taperAngle)return featureSolid({...oneSide,depth:depth*2},bodies).translate(basisFor(f.region||f).n.multiplyScalar(-depth).toArray());
- let positive,negative;try{positive=featureSolid(oneSide,bodies);negative=featureSolid({...oneSide,depth:-depth},bodies);return fuseSolids([positive,negative]);}finally{positive?.delete();negative?.delete();}
+ if(!f.taperAngle&&!f.thinFloor)return featureSolid({...oneSide,depth:depth*2},bodies).translate(basisFor(f.region||f).n.multiplyScalar(-depth).toArray());
+ let positive,negative;try{positive=directional(oneSide);negative=directional({...oneSide,depth:-depth});return fuseSolids([positive,negative]);}finally{positive?.delete();negative?.delete();}
 }
 function untaperedFeatureSolid(f,bodies){
  if(f.region?.id?.startsWith('grid-cell-'))f={...f,region:snapGridCellProfile(f.region,bodies)};
@@ -431,7 +450,7 @@ function extrusionToolNative(f,bodies,contactInfo,features=[],onProgress){
   const searchDepth=contactSearchDistance(tool,blockers,direction);
   const searchTool=featureSolid({...f,depth:Math.sign(f.depth)*searchDepth},bodies);
   try{const independent=R.deserializeShape(searchTool.serialize()).asShape3D();tool.delete();tool=independent;}finally{searchTool.delete();}
-  const clipped=clipExtrusionAtSolids(tool,blockers,direction,searchDepth,{maxDepth:Math.abs(f.depth),contactInfo,contactOnly:f.contactOnly===true,sourceBody,onProgress});
+  const clipped=clipExtrusionAtSolids(tool,blockers,direction,searchDepth,{maxDepth:Math.abs(f.depth),thinFloor:f.thinFloor,contactInfo,contactOnly:f.contactOnly===true,sourceBody,onProgress});
   return fillThinSource(cutEntryTool(clipped,f,extrusionTargetEntries(f,bodies).map(([,body])=>body)),f,bodies,input=>untaperedFeatureSolid(input,bodies));
  }finally{tool.delete();}
 }

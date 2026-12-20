@@ -1,4 +1,5 @@
 import {validateSurfaceSketch} from './surface-sketch-data.js';
+import {validateThinFloor} from './thin-floor.js';
 import {liveLinkedCopies,resolveLinkedCopies,linkedCopyMatrix} from './linked-copies.js';
 import {validateCountersink,countersinkSection} from './countersink.js';
 import {validateHoleProfile,shapedHole,shapedHoleGeometry} from './hole-profiles.js';
@@ -67,6 +68,7 @@ export function validateFeature(f){
  if(f.profile==='ellipse'&&(!(f.width>=f.height)||f.height<=0))throw Error('楕円の長径は短径以上、短径は0より大きくしてください。');
  for(const k of (f.profile==='ellipse'?['diameter','wall']:['width','height','diameter','wall'])) if(f[k]<0.1) throw Error('寸法・壁厚は0.1mm以上で入力してください。');
  if(Math.abs(f.depth)<0.1) throw Error('押し出し距離は絶対値0.1mm以上にしてください。');
+ validateThinFloor(f);
  if(f.holesOnly&&(f.operation!=='new'||f.mode!=='solid'||f.profile!=='region'||!f.region?.holes?.length))throw Error('新規（穴だけ）は穴のある平面を選択してください');
  if(f.profile==='line'&&f.mode!=='thin') throw Error('直線には薄い押し出しを使用してください。');
  if(f.profile==='point'&&f.kind!=='sketch')throw Error('点は押し出せません');
@@ -83,8 +85,8 @@ export function makeGeometry(input){return renderPreciseGeometry(preciseFeatureG
 function preciseFeatureGeometry(input){
  const f=validateFeature(input);if(!f.symmetric)return directionalGeometry(f);
  const depth=Math.abs(f.depth),normal=basisFor(f.region||f).n;
- if(!f.taperAngle)return directionalGeometry({...f,symmetric:false,depth:depth*2}).translate(...normal.multiplyScalar(-depth).toArray());
- const parts=[];try{for(const sign of [1,-1])parts.push(directionalGeometry({...f,symmetric:false,depth:sign*depth}));return symmetricSurface(parts,f);}finally{for(const part of parts)part.dispose();}
+ if(!f.taperAngle&&!f.thinFloor)return directionalGeometry({...f,symmetric:false,depth:depth*2}).translate(...normal.multiplyScalar(-depth).toArray());
+ const parts=[];try{for(const sign of [1,-1])parts.push(directionalGeometry({...f,symmetric:false,depth:sign*depth,thinFloor:f.thinFloor&&f.thinFloor/2}));return symmetricSurface(parts,f);}finally{for(const part of parts)part.dispose();}
 }
 function preciseRegionGeometry(...args){const g=extrudeRegion(...args);try{return preciseGeometry(g);}finally{g.dispose();}}
 // One closed mesh, with a shared ring at the transition to the straight bore.
@@ -137,7 +139,7 @@ if(f.holesOnly){const parts=f.region.holes.map(outer=>preciseRegionGeometry({...
   // The line runs along local X; inside/outside means left/right of its direction.
   shape.getPoints(); shape.userData={shift};
  }
- const g=preciseExtrusionGeometry(shape,{depth:Math.abs(f.depth),bevelEnabled:false,curveSegments:64,steps:1});
+ const g=preciseExtrusionGeometry(shape,{depth:Math.abs(f.depth),bevelEnabled:false,curveSegments:64,steps:1,floorDepth:Math.sign(f.depth)*(f.thinFloor??0)});
  taperGeometry(g,[shape],f.depth,f.taperAngle??0,f);
  if(f.profile==='line') g.translate(0,shape.userData.shift,0);
  if(f.depth<0) g.translate(0,0,f.depth);
