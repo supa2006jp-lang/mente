@@ -1,5 +1,8 @@
 import {build} from 'esbuild';
-await build({entryPoints:['src/rib-candidate-pack-worker.js','src/coil-motion-worker.js','src/drawing-pdf-engine.js'],bundle:true,format:'esm',minify:true,outdir:'dist',external:['node:module']});
+// Only jsPDF's unused HTML and rasterized SVG helpers import these optional packages.
+// CAD drawings use the vector renderer and jsPDF's built-in PNG support.
+const optionalPdfModules=['html2canvas','dompurify','canvg'];
+await build({entryPoints:['src/rib-candidate-pack-worker.js','src/coil-motion-worker.js','src/drawing-pdf-engine.js'],bundle:true,format:'esm',minify:true,outdir:'dist',external:['node:module',...optionalPdfModules]});
 import fs from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {TEXT_FONT_ASSETS} from '../src/text-fonts.js';

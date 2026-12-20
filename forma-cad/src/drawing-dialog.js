@@ -2208,18 +2208,29 @@ export function installDrawing({getFeatures,getVisible,getSelected,getFrontFace=
   }
  }
  async function drawingPDFData(pages,palette){
-  await Promise.all([...new Set(pages.flatMap(page=>(page.notes??[page.note]).filter(Boolean).map(note=>note.font)))].map(loadDrawingCommentFont));
-  // Keep the renderer and its SVG dependencies out of the startup bundle.
   const url=new URL('drawing-pdf-engine.js',import.meta.url);
   url.search=new URL(import.meta.url).search;
-  const {jsPDF}=await import(url.href);
-  const orientation=page=>page.width>=page.height?'landscape':'portrait';
-  const first=pages[0],pdf=new jsPDF({orientation:orientation(first),unit:'mm',format:[first.width,first.height]});
+  const first=pages[0],orientation=page=>page.width>=page.height?'landscape':'portrait';
+  const labels=new Map(),parser=new DOMParser();
+  function prepare(page){
+   const svg=parser.parseFromString(drawingPrintSVG(page.svg,palette),'image/svg+xml').documentElement;
+   prepareJapanesePDF(svg,labels);
+   return svg;
+  }
+  // Prepare only the first sheet while loading the PDF engine. Wait for
+  // its fonts before measuring text and release each SVG after rendering.
+  const fonts=new Set(pages.flatMap(page=>(page.notes??[page.note]).filter(Boolean).map(note=>note.font)));
+  let firstSheet;
+  const [{createDrawingPDF}]=await Promise.all([
+   import(url.href),
+   Promise.all([...fonts].map(loadDrawingCommentFont)).then(()=>{firstSheet=prepare(first);})
+  ]);
+  const {pdf,finishPage}=createDrawingPDF(first.width,first.height,orientation(first));
   for(const [index,page] of pages.entries()){
    if(index)pdf.addPage([page.width,page.height],orientation(page));
-   const svg=new DOMParser().parseFromString(drawingPrintSVG(page.svg,palette),'image/svg+xml').documentElement;
-   prepareJapanesePDF(svg);
-   await pdf.svg(svg,{x:0,y:0,width:page.width,height:page.height});
+   await pdf.svg(firstSheet??prepare(page),{x:0,y:0,width:page.width,height:page.height});
+   firstSheet=null;
+   await finishPage();
   }
   return pdf.output('arraybuffer');
  }
