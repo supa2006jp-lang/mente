@@ -29,10 +29,10 @@ try{
  page.on('pageerror',error=>errors.push(error.message));
  await page.goto('http://127.0.0.1:'+server.address().port+'/');
  const host=page.locator('#canvas-host'),canvas=host.locator('canvas');
- const commands=page.locator('#selection-commands');
- const action=id=>commands.locator('[data-selection-action="'+id+'"]');
- const more=commands.locator('details');
- async function openMore(){if(!await more.evaluate(element=>element.open))await more.locator('summary').click();}
+ const commands=page.locator('#solid-actions');
+ const action=id=>commands.locator('[data-command="'+id+'"]:visible').first();
+ const more=commands.locator('[data-category=assemble]');
+ async function openMore(){if(await more.getAttribute('aria-expanded')!=='true')await more.click();}
  const assembly=page.locator('#assembly-dialog');
  const field=id=>assembly.locator('[data-id="'+id+'"]');
  const boxes=[
@@ -124,18 +124,22 @@ try{
  assert.ok(await faceBody.isVisible());
  await action('extrude').waitFor({state:'hidden'});
  await menuToggle.click();
- assert.ok(await commands.getByRole('button',{name:'この面にスケッチ'}).isVisible());
+ assert.ok(await action('sketch-on-face-grid').isVisible());
+ assert.equal(await page.locator('#selection-commands').isVisible(),false);
  assert.ok(await action('hole').isVisible());
- await more.locator('summary').click();
+ await openMore();
  assert.equal(await action('hole').isVisible(),false);
  assert.equal(await page.locator('#sketch-on-face-grid').count(),1);
+ await more.click();
  await action('extrude').click();
  await page.locator('#extrude-distance').waitFor();
  await commands.waitFor({state:'hidden'});
  await page.keyboard.press('Escape');
  await pick(left);
  await action('hole').waitFor();
- assert.match(await commands.textContent(),/別のボディの平面をもう1つ/);
+ await openMore();await action('align').hover();
+ await commands.getByText('次に、移動先の別の部品の平面を選びます。').waitFor();
+ await more.click();
  await action('hole').click();
  await page.locator('#hole-panel').waitFor();
  assert.ok(await page.locator('#hole-apply').isDisabled());
@@ -159,7 +163,8 @@ try{
  await faceBody.filter({hasText:'所属ボディ　右の箱（2）'}).waitFor();
  await pick(left);await pick(right,{add:true});
  await openMore();
- await commands.getByText('最初に選んだ面のボディを動かします。').waitFor();
+ await action('align').hover();
+ await commands.getByText('最初の面を2番目の面に合わせます。').waitFor();
  await faceBody.waitFor({state:'hidden'});
  await action('hole').waitFor({state:'hidden'});
  await action('align').click();
@@ -189,7 +194,7 @@ try{
  await load([box,{kind:'cadop',id:fillet.id,name:'フィレット',spec:fillet,...runOperation([box],fillet)}]);
  await page.locator('#selection-mode').selectOption('face');
  await pick(left);
- await openMore();
+ await commands.locator('[data-category=select]').click();
  await action('shell').click();
  await page.locator('#tools-dialog').waitFor();
  assert.equal(await page.locator('#cad-command').inputValue(),'shell');

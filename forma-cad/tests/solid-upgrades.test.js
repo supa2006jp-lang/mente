@@ -11,6 +11,15 @@ import {applyAllowances} from '../src/hole-fastener.js';
 import {commandPreferences,recommend,nextBody} from '../src/solid-suggestions.js';
 import {exampleGeometry,historyGeometry} from '../src/solid-action-preview.js';
 import {findPanelSpace} from '../src/panel-placement.js';
+import {missingActionHint} from '../src/solid-actions.js';
+import {selectionInfo,parallelEdges,coplanarFaces} from '../src/solid-selection-info.js';
+import {featureTools,prepareHoleMove,removeFeature,copySettings} from '../src/solid-feature-tools.js';
+import {bodyEdges} from '../src/body-edges.js';
+import {LineSegments} from 'three';
+import {locateFromEdges} from '../src/hole-layout.js';
+import {followsTranslatedBore} from '../src/thread-cylinder.js';
+import {planHoles} from '../src/hole-plan.js';
+import {machineHoles} from '../src/hole-transaction.js';
 
 const part={...defaults,id:'body',name:'試験板',kind:'extrusion',width:60,height:40,depth:10};
 const face={plane:'CUSTOM',frame:{u:[1,0,0],v:[0,1,0],n:[0,0,1]},offset:10,
@@ -21,6 +30,153 @@ const context=(history,ids=[part.id])=>({history,ids,available:ids});
 const form=(ctx,id)=>quickEditor(ctx,{editId:id});
 const dispose=meshes=>{for(const m of meshes.values())m.geometry.dispose();};
 const mockStore=()=>{let data='';return {getItem:()=>data,setItem:(k,v)=>data=v};};
+
+test('selection dimensions describe the actual pick and search explains only a missing command',()=>{
+ assert.match(selectionInfo({face,ids:['body']}),/40 × 60 mm/);
+ assert.match(selectionInfo({surface:{radius:4,internal:true}}),/内径 8 mm/);
+ assert.match(selectionInfo({edges:[{a:[1,2,3],b:[4,6,3]}]}),/長さ 5 mm/);
+ assert.match(selectionInfo({},hole('x',0,5)),/Ø4 mm.*深さ 5/);
+ assert.doesNotMatch(selectionInfo({},{...hole('x',0,10.01),holeThrough:true}),/10.01/);
+ const ctx={count:1,ids:['body']};
+ assert.match(missingActionHint(ctx,'被せ蓋',[]),/2つ/);
+ assert.match(missingActionHint({...ctx,count:2},'被せ蓋',[]),/接触/);
+ assert.match(missingActionHint(ctx,'ヒンジ接合',[]),/2個/);
+ assert.equal(missingActionHint(ctx,'被せ蓋',[{id:'snap-lid-tool'}]),'');
+ assert.equal(missingActionHint(ctx,'',[]),'');assert.equal(missingActionHint(ctx,'xyzzy',[]),'');
+});
+
+test('parallel lines and coplanar patches include each eligible pick once, ignoring other elevations and hidden parts',()=>{
+ const history=[part,{...part,id:'b',x:80},{...part,id:'c',x:160,z:.1},{...part,id:'d',x:240}];
+ const meshes=rebuild(history),mesh=meshes.get('body'),outline=new LineSegments(bodyEdges(mesh.geometry));
+ mesh.add(outline);
+ try{
+  for(const [id,m] of meshes)m.userData.bodyId=id;
+  const ctx={meshes,available:['body','b','c'],face};
+  assert.deepEqual(coplanarFaces(ctx).map(h=>h.object.userData.bodyId),['body','b']);
+  meshes.get('b').visible=false;
+  assert.equal(coplanarFaces(ctx).length,1);
+  const edges=parallelEdges(mesh,{a:[-30,20,0],b:[30,20,0]});
+  assert.equal(edges.length,4);assert.ok(edges.every(e=>Math.abs(e.b.x-e.a.x)===60));
+  assert.deepEqual(parallelEdges(mesh,{circle:{}}),[]);
+ }finally{outline.geometry.dispose();outline.material.dispose();dispose(meshes);}
+});
+
+test('same finished diameter can be selected across depths, allowances and seat styles without copying them',async()=>{
+ const a={...hole('a',-12),diameter:3.4},b={...hole('b',10,10.01),...capBoltPreset('M3'),throughAll:true,holeThrough:true};
+ const c=applyAllowances({...hole('c',0,6),diameter:3.2},.2,0);
+ const run=await engine(),ctx=context([...append(run,append(run,[part],a),b),c,hole('other',21)]);
+ const editor=featureTools(ctx,ctx.history[1]).byDiameter;
+ assert.deepEqual(editor.matches.map(f=>f.id),['a','b','c']);
+ const result=buildQuickChange(ctx,editor,{diameter:3.6},['a','b','c']).features;
+ assert.deepEqual(result.slice(1).map(f=>[f.diameter,f.depth]),[[3.6,-4],[3.6,-10.01],[3.6,-6],[4,-4]]);
+ assert.equal(result[2].counterboreDiameter,b.counterboreDiameter);
+ assert.equal(result[3].holeAllowance.shaft,.2);assert.equal(result[2].holeThrough,true);
+});
+
+test('position by edge distances preserves identity, reports overlap, and copies a compensated cap bore only once',async()=>{
+ const run=await engine();
+ const original=append(run,[part],applyAllowances({...hole('a',-10,10.01),...capBoltPreset('M3'),throughAll:true,holeThrough:true},.2,.1));
+ const history=append(run,original,hole('b',10,5)),ctx=context(history),f=history[1];
+ const move=prepareHoleMove(ctx,f);
+ try{
+  assert.throws(()=>move.change(new Vector3(10,0,10)),/重な/);
+  assert.throws(()=>move.change(new Vector3(29,0,10)),/端|穴/);
+  assert.throws(()=>move.change(new Vector3(-10,0,10)),/動かし/);
+  const p=locateFromEdges(move.face,[move.refs.right,move.refs.top],[34,13]);
+  const next=replay(run,move.change(p));
+  assert.deepEqual(next.map(g=>g.id),history.map(g=>g.id));
+  assert.deepEqual([next[1].x,next[1].y,next[1].z],[-4,7,10]);assert.equal(history[1].x,-10);
+  assert.equal(next[2].x,10);assert.ok(Math.abs(bodyVolume(next)-bodyVolume(history))<.1);
+  const copies=rebuild(next);
+  try{
+   const target={bodyId:'body',point:new Vector3(-17,-8,10),face};
+   const copy=repeatFeature(copySettings(ctx,f),target,copies);
+   for(const k of ['diameter','counterboreDiameter','counterboreDepth','holeAllowance','holeThrough'])assert.deepEqual(copy[k],f[k]);
+   assert.notEqual(copy.id,f.id);assert.equal(copy.cadResult,undefined);
+   assert.ok(bodyVolume(append(run,next,copy))<bodyVolume(next));
+  }finally{dispose(copies);}
+  const removed=replay(run,removeFeature(ctx,f));
+  assert.deepEqual(removed.map(x=>x.id),['body','b']);assert.ok(bodyVolume(removed)>bodyVolume(history));
+ }finally{move.dispose();}
+});
+
+test('tap follows its own bore; copied tap requires matching gender and diameter and preserves the original pull',async()=>{
+ const run=await engine();
+ let history=append(run,[part],{...hole('bore',-10,10.01),diameter:8,holeThrough:true});
+ history=append(run,history,{...hole('spare',12,10.01),diameter:8,holeThrough:true});
+ const spec={type:'thread',id:'tap',target:'body',profile:'metric60',threadVersion:2,pitch:1.25,designation:'M8 × 1.25',
+  surfacePoint:[-6,0,6],fullLength:false,length:3.5,leftHand:true,offset:.5,threadCylinderOffset:-.08,threadFaceOffsets:[-.08,-.08,-.08,0]};
+ history=append(run,history,{id:spec.id,kind:'cadop',spec});
+ const ctx=context(history),move=prepareHoleMove(ctx,history[1]);
+ try{
+  assert.ok(move.includesThread);
+  const next=replay(run,move.change(new Vector3(-12,5,10)));
+  assert.deepEqual(next.at(-1).spec.surfacePoint,[-8,5,6]);
+  const data=copySettings(ctx,history.at(-1)),target={bodyId:'body',point:new Vector3(16,0,6),radius:4,internal:true};
+  assert.throws(()=>repeatFeature(data,{...target,radius:5}),/同じ径/);
+  assert.throws(()=>repeatFeature(data,{...target,internal:false}),/同じ径/);
+  const copy=repeatFeature(data,target);
+  assert.notEqual(copy.id,spec.id);
+  for(const k of ['length','leftHand','pitch','threadFaceOffsets','offset','threadCylinderOffset'])assert.deepEqual(copy.spec[k],spec[k]);
+  assert.equal(append(run,next,copy).length,5);
+  const untapped=replay(run,removeFeature(ctx,history.at(-1)));
+  assert.deepEqual(untapped.map(f=>f.id),['body','bore','spare']);
+  assert.deepEqual(replay(run,removeFeature(ctx,history[1])).map(f=>f.id),['body','spare']);
+  const old={origin:new Vector3(-10,0,0),normal:new Vector3(0,0,1),radius:4,internal:true};
+  assert.equal(followsTranslatedBore(history,history,spec,copy.spec,old,{...old,origin:new Vector3(12,0,0)}),false);
+ }finally{move.dispose();}
+});
+
+test('copy and remove a single native round or chamfer without removing the body or other edge',async()=>{
+ const run=await engine();
+ for(const type of ['fillet','chamfer']){
+  const edge=y=>({bodyId:'body',point:[0,y,10],a:[-30,y,10],b:[30,y,10]});
+  const f=repeatFeature({type,value:1.2},{bodyId:'body',edge:edge(-20)});
+  const history=append(run,[part],f);
+  const copy=repeatFeature(copySettings(context(history),history[1]),{bodyId:'body',edge:edge(20)});
+  const both=append(run,history,copy);
+  assert.notEqual(copy.id,f.id);
+  const plain=replay(run,removeFeature(context(both),both[1]));
+  assert.deepEqual(plain.map(f=>f.id),['body',copy.id]);assert.ok(bodyVolume(plain)>bodyVolume(both));
+ }
+});
+
+test('the axis handles map back to the entry plane after later moves and keep a slot angle',()=>{
+ const f={...hole('s',-7),holeSlot:{travel:6,angle:30}};
+ const pose={kind:'cadop',id:'m',spec:{type:'move',x:10,axis:'Z',angle:90},outputs:[{id:part.id}]};
+ const ctx=context([part,f,pose]),edit=prepareHoleMove(ctx,f);
+ try{
+  assert.ok(edit.axis[0].distanceTo(new Vector3(0,1,0))<.00001);
+  const point=locateFromEdges(edit.face,[edit.refs.left,edit.refs.bottom],[31.25,19]);
+  assert.ok(edit.world(point).distanceTo(new Vector3(11,1.25,10))<.00001);
+  const next=edit.change(point).features;
+  assert.equal(next[1].x,1.25);assert.equal(next[1].holeSlot.angle,30);
+  assert.equal(next[2],pose);assert.equal(next[1].depth,-4);
+ }finally{edit.dispose();}
+});
+
+test('paired clearance hole moves and clears exactly its own bore and thread on the mating part',async()=>{
+ const run=await engine(),under={...part,id:'under',z:-8,depth:8};
+ const before=[part,under],meshes=rebuild(before),available=['body','under'];
+ try{
+  const points=[-10,10].map(x=>({point:new Vector3(x,0,10),bodyId:'body',face}));
+  const plans=planHoles(points,{seat:capBoltPreset('M3'),diameter:3.4,through:true,shaft:0,rim:0,partner:{depth:3},preview:true},meshes);
+  const history=[...before,...await machineHoles(before,plans,run)];
+  const f=history[2],ctx={...context(history),available};
+  assert.ok(!featureTools(context(history),f).move);
+  const move=prepareHoleMove(ctx,f);
+  try{
+   const next=replay(run,move.change(new Vector3(-8,2,10)));
+   assert.deepEqual(next.map(a=>a.id),history.map(a=>a.id));
+   assert.deepEqual(next.slice(2,6).map(a=>a.x),[-8,-8,10,10]);
+   assert.equal(next[6].spec.surfacePoint[0],-6.5);assert.equal(next[6].spec.surfacePoint[1],2);
+   assert.equal(next[7].spec.surfacePoint[0],11.5);
+   const erased=replay(run,removeFeature(ctx,f));
+   assert.deepEqual(erased.map(a=>a.id),[...before,history[4],history[5],history[7]].map(a=>a.id));
+   assert.throws(()=>removeFeature(context(history),f));
+  }finally{move.dispose();}
+ }finally{dispose(meshes);}
+});
 
 test('recommendations, favorites and recent actions are limited to the current selection',()=>{
  const store=mockStore(),prefs=commandPreferences(store);

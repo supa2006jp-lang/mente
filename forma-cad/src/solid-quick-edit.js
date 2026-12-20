@@ -57,7 +57,7 @@ export function threadStock(history,feature){
  }
  return null;
 }
-function threadForStock(history,source){
+export function threadForStock(history,source){
  return history.find(f=>f.spec?.type==='thread'&&threadStock(history,f)?.source===source);
 }
 export function affectedBodies(f){
@@ -144,6 +144,18 @@ export function quickEditor(ctx,item){
  return {...form,id:source.id,source,kind:groupFor(source),matches,initial:Object.fromEntries(form.fields.map(f=>[f.key,f.value]))};
 }
 
+// Same diameter may include different seats, through holes and blind holes.
+// Only expose the shared parameter, leaving every other field independent.
+export function diameterEditor(ctx,source){
+ if(!source?.hole||source.holeSlot||!fieldsFor(source,ctx.history))return null;
+ const matches=[source,...ctx.history.filter(f=>f!==source&&f.hole&&!f.holeSlot&&f.target===source.target&&
+  close(f.diameter,source.diameter)&&fieldsFor(f,ctx.history))];
+ if(matches.length<2||!ctx.available.includes(source.target))return null;
+ return {kind:'hole',id:source.id,source,matches,byDiameter:true,title:'同径の穴　Ø'+mm(source.diameter)+' mm',
+  fields:[number('diameter','仕上がり径',source.diameter,.1)],initial:{diameter:source.diameter},
+  note:'同じ部品の穴を選択中です。深さ・貫通・座ぐりはそれぞれ維持します。'};
+}
+
 export function updatePreset(editor,values,key){
  if(key==='size'&&values.size){
   const params=(editor.source.capBolt?capBoltPreset:countersinkPreset)(values.size);
@@ -165,6 +177,15 @@ export function holeOptions(f,v){
   modifiers:{...(f.holeSlot?{holeSlot:f.holeSlot}:{}),...(f.holePrint?{holePrint:f.holePrint}:{})},
   shaft:f.holeAllowance?.shaft||0,rim:f.holeAllowance?.seat||0,chamfer:f.holeChamfer};
 }
+export function savedHoleOptions(f,legacyThrough=false){
+ const uncorrect=(d,correction)=>Number((d-(correction||0)).toFixed(9));
+ const options=holeOptions(f,{
+  diameter:uncorrect(f.diameter,f.holeAllowance?.shaft),depth:Math.abs(f.depth),through:through(f)||legacyThrough,
+  ...(f.counterbore?{counterboreDiameter:uncorrect(f.counterboreDiameter,f.holeAllowance?.seat)}:{}),
+  ...(f.countersink?{countersinkDiameter:uncorrect(f.countersinkDiameter,f.holeAllowance?.seat)}:{})
+ });
+ return structuredClone({...options,insert:f.holeInsert,floor:f.holeFloor,...f.holeSetup});
+}
 function modifyHole(ctx,f,v){
  const edit=openHoleEdit(ctx.history,f.id,false);
  try{
@@ -182,7 +203,7 @@ function modifyHole(ctx,f,v){
  }finally{edit.dispose();}
 }
 const place=f=>({feature:f,bodyId:f.target,point:new THREE.Vector3(f.x,f.y,f.z),face:f});
-function checkSpacing(history,changed){
+export function checkSpacing(history,changed){
  const bores=history.filter(f=>editableHole(f)&&!machiningSuppressed(f)).map(f=>displayedHole(history,f));
  for(let i=0;i<bores.length;i++)for(let j=i+1;j<bores.length;j++){
   const a=bores[i],b=bores[j];
@@ -226,6 +247,10 @@ export function buildQuickChange(ctx,editor,values,ids=[editor.id]){
   const current=fieldsFor(f,before);
   if(!current)throw Error('加工条件が変わりました');
   const v=Object.fromEntries(current.fields.map(field=>[field.key,keys.includes(field.key)?values[field.key]:field.value]));
+  if(editor.byDiameter){
+   v.diameter=Number((v.diameter-(f.holeAllowance?.shaft||0)).toFixed(9));
+   if('size' in v)v.size='';
+  }
   for(const field of current.fields){
    if(field.type!=='number'||field.key==='depth'&&v.through||['length','offset'].includes(field.key)&&v.fullLength||field.key==='pull'&&!v.autoPull)continue;
    if(!accepted(v[field.key],field.min,field.max))throw Error(field.label+'は '+field.min+' ～ '+field.max+' mm で入力してください');
@@ -256,6 +281,13 @@ export function treatmentFeature(type,value,bodyId,edge,face){
 
 // One click makes a single new history step, never a mutation of its source.
 export function repeatFeature(settings,target,meshes){
+ if(settings.type==='thread'){
+  const {radius,internal,point,bodyId}=target,s=settings.spec;
+  if(!point||!Number.isFinite(radius)||internal!==settings.internal||Math.abs(2*radius-settings.diameter)>.002)
+   throw Error('同じ径の'+(settings.internal?'穴の内側':'円柱の側面')+'を選んでください。');
+  const id=crypto.randomUUID(),spec={...structuredClone(s),id,target:bodyId,surfacePoint:point.toArray()};
+  return {kind:'cadop',id,name:(internal?'めねじ ':'おねじ ')+s.designation,spec};
+ }
  if(settings.type==='hole'){
   if(!target.face||!target.point)throw Error('平面上で穴の中心をクリックしてください');
   const [plan]=planHoles([target],settings.options,meshes);

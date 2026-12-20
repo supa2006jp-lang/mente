@@ -6,8 +6,9 @@ import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import {defaults} from '../src/geometry.js';
 
-const remote=process.argv[2];
-const root=path.resolve('dist'),out='.sites-runtime/solid-actions/live'+(remote?'-pages':'');
+const remote=process.argv.slice(2).find(a=>/^https?:/.test(a));
+const only=process.argv.find(a=>a.startsWith('--only='))?.slice(7).split(',');
+const root=path.resolve(process.argv.find(a=>a.startsWith('--dist='))?.slice(7)||'dist'),out='.sites-runtime/solid-actions/live'+(remote?'-pages':'');
 await fs.mkdir(out,{recursive:true});
 const server=http.createServer(async(req,res)=>{
  try{
@@ -28,11 +29,16 @@ async function verify(scenario){
   '--disable-accelerated-2d-canvas','--num-raster-threads=1','--disable-extensions','--disable-background-networking',
   '--js-flags=--max-old-space-size=160 --optimize-for-size --max-semi-space-size=4 --liftoff-only','--use-angle=d3d11','--enable-webgl','--in-process-gpu',
  ]});
- const page=await browser.newPage({viewport:{width:1440,height:920},deviceScaleFactor:.65});
+ const page=await browser.newPage({viewport:{width:1440,height:920},deviceScaleFactor:process.argv.includes('--full')?1:.65});
  page.setDefaultTimeout(25000);
  const errors=[],q=selector=>page.locator(selector);
  page.on('pageerror',e=>{errors.push(e.message);console.log('page',e.message);});
- page.on('dialog',d=>d.type()==='confirm'?d.dismiss():d.accept(d.defaultValue()));
+ let approve=false;
+ page.on('dialog',d=>{
+  if(d.type()!=='confirm')return d.accept(d.defaultValue());
+  if(!approve)return d.dismiss();
+  approve=false;return d.accept();
+ });
  const tool=id=>q('#'+id).evaluate(b=>b.click());
  async function screen(point){
   const host=q('#canvas-host'),canvas=q('#canvas-host canvas').first();
@@ -79,11 +85,161 @@ async function verify(scenario){
   const h=id=>q('#hole-'+id), sample=(...features)=>({format:'forma-cad',version:1,features});
   const near=(x,y)=>assert.ok(Math.abs(x-y)<1e-4,x+' != '+y);
   const capture=async name=>{await page.waitForTimeout(200);await page.screenshot({path:out+'/'+name+'.png'});};
-  const menu=q('#solid-actions'),search=menu.locator('input'),group=id=>menu.locator('[data-category="'+id+'"]');
+  const menu=q('#solid-actions'),search=menu.locator('input[type=search]'),group=id=>menu.locator('[data-category="'+id+'"]');
   const action=id=>menu.locator('.solid-command-list [data-command="'+id+'"]');
   const primary=menu.locator('.solid-hole-link button').first();
   const click=async (p,opts)=>{await page.mouse.click(...await screen(p),opts);await page.waitForTimeout(220);};
   const escape=async()=>{await page.keyboard.press('Escape');await page.waitForTimeout(130);};
+  const quick=id=>menu.locator('.solid-shortcuts [data-feature="'+id+'"]');
+  const inlineEdit=menu.locator('.solid-inline'),fieldKey=id=>inlineEdit.locator('[data-key="'+id+'"]');
+  const inlineBtn=id=>inlineEdit.locator('[data-inline="'+id+'"]');
+  const status=inlineEdit.locator('.solid-inline-status');
+  const compare=inlineBtn('compare');
+  const applied=async()=>{
+   await page.waitForFunction(()=>document.querySelector('.solid-inline').hidden||
+    !!document.querySelector('.solid-inline-status[data-error]'),null,{timeout:120000});
+   if(await inlineEdit.isVisible())assert.fail(await status.innerText());
+  };
+  const topView=async()=>{
+   await q('[data-view=top]').first().click();await page.waitForTimeout(560);
+  };
+  const size=menu.locator('.solid-size'),guide=q('.solid-action-guide');
+  const copied=async()=>{
+   await page.waitForFunction(()=>document.querySelector('.solid-action-guide').hasAttribute('data-error')||
+    document.querySelector('.solid-action-guide').innerText.includes('1件'),null,{timeout:110000});
+   assert.doesNotMatch(await guide.innerText(),/確認して|調整して/);assert.match(await guide.innerText(),/1件/);
+  };
+  if(scenario==='placement'){
+   await loadPlate(sample(box));
+   await openHole([-10,0,10]);await h('cap-bolt').check();await h('cap-bolt-size').selectOption('M3');
+   await h('through').check();await applyHole();
+   const before=await save(),hole=before.features[1];
+   await topView();await q('#selection-mode').selectOption('body');await click([-10,0,10]);await menu.waitFor();
+   assert.match(await size.innerText(),/Ø3.4.*貫通.*座ぐり/);
+   await capture('hole-tools');
+   await quick('position').click();
+   const u=fieldKey('distanceU'),v=fieldKey('distanceV'),arrow=q('[data-move-axis=U]');
+   near(Number(await u.inputValue()),20);near(Number(await v.inputValue()),20);
+   await arrow.waitFor();const a=await arrow.boundingBox(),from=await screen([-10,0,10]),to=await screen([-2,0,10]);
+   const mx=a.x+a.width/2,my=a.y+a.height/2;
+   await page.mouse.move(mx,my);await page.mouse.down();await page.mouse.move(mx+to[0]-from[0],my+to[1]-from[1],{steps:9});await page.mouse.up();
+   near(Number(await u.inputValue()),30);near(Number(await v.inputValue()),20);
+   await capture('hole-position');
+   await v.fill('24.25');
+   await inlineEdit.locator('[data-ref=U]').selectOption('right');
+   await u.fill('26.5');await inlineBtn('preview').click();
+   await page.waitForFunction(()=>!!document.querySelector('.solid-inline-status[data-error]')||
+    document.querySelector('#canvas-host').dataset.solidPreview==='result',null,{timeout:110000});
+   assert.ok(await compare.isVisible(),await status.innerText());
+   await compare.hover();await page.mouse.down();
+   assert.equal(await q('#canvas-host').getAttribute('data-solid-preview'),'before');
+   assert.ok(!await arrow.isVisible());
+   await capture('compare-before');await page.mouse.up();
+   assert.equal(await q('#canvas-host').getAttribute('data-solid-preview'),'result');
+   assert.ok(await arrow.isVisible());
+   await capture('compare-after');
+   await compare.focus();await page.keyboard.down('Space');
+   assert.equal(await q('#canvas-host').getAttribute('data-solid-preview'),'before');
+   await page.keyboard.up('Space');
+   assert.equal(await q('#canvas-host').getAttribute('data-solid-preview'),'result');
+   await inlineBtn('apply').click();await applied();
+   const moved=await save(),cut=moved.features[1];
+   near(cut.x,3.5);near(cut.y,4.25);near(cut.z,10);assert.equal(cut.id,hole.id);
+   assert.equal(cut.counterboreDepth,hole.counterboreDepth);assert.equal(await arrow.count(),0);
+   await tool('undo');await page.waitForTimeout(300);near((await save()).features[1].x,-10);
+   await loadPlate(moved);await topView();await q('#selection-mode').selectOption('body');
+   await click([3.5,4.25,10]);await quick('position').click();
+   await u.fill('91');assert.ok(await inlineBtn('apply').isDisabled());
+   await inlineBtn('reset-position').click();await u.fill('42');await escape();
+   assert.equal(await arrow.count(),0);near((await save()).features[1].x,3.5);
+   await search.fill('スポイト');await action('selection-copy').click();await guide.waitFor();await click([-12,-6,10]);await copied();
+   await capture('copied-seat');await escape();
+   const after=await save();assert.equal(after.features.length,3);
+   const copy=after.features.at(-1);assert.notEqual(copy.id,cut.id);
+   for(const k of ['diameter','counterboreDiameter','counterboreDepth','capBolt','holeThrough'])assert.equal(copy[k],cut[k]);
+   await click([copy.x,copy.y,10]);await quick('remove').click();
+   assert.ok(await menu.isVisible());approve=true;await quick('remove').click();await applied();
+   assert.deepEqual((await save()).features.map(f=>f.id),['b',cut.id]);
+   await tool('undo');await page.waitForTimeout(240);assert.equal((await save()).features.length,3);
+   console.log('PASS snapped U drag, edge distances, hold compare, stored position, Esc, cap copy, cancel/remove and undo');
+  }
+  if(scenario==='copy-tap'){
+   await loadPlate(sample(box));
+   for(const x of [-12,12]){
+    await openHole([x,0,10]);await h('through').check();await h('diameter').fill('8');await applyHole();
+   }
+   await q('#selection-mode').selectOption('face');await click([-12,0,10]);
+   await group('holes').click();await action('thread-selected-surface').click();
+   await q('#tools-dialog').waitFor();
+   await q('#thread-full').uncheck();await q('#thread-length').fill('4');
+   await q('#thread-auto-pull').check();await q('#thread-pull-distance').fill('-0.08');
+   await q('#cad-apply').click();await q('#tools-dialog').waitFor({state:'hidden',timeout:120000});
+   const tapped=await save(),source=tapped.features.at(-1);
+   assert.equal(source.spec.type,'thread');
+   await click([-12,0,10]);await menu.waitFor();
+   assert.match(await quick('copy').innerText(),/ねじをコピー/);
+   await quick('copy').click();await guide.waitFor();
+   await click([0,3,10]);assert.ok(await guide.evaluate(el=>el.hasAttribute('data-error')));
+   await click([12,0,10]);await copied();await capture('copy-tap');await escape();
+   const pair=await save(),newTap=pair.features.at(-1);
+   assert.equal(pair.features.length,5);assert.equal(newTap.spec.type,'thread');
+   assert.notEqual(newTap.id,source.id);assert.ok(newTap.spec.surfacePoint[0]>0);
+   for(const k of ['pitch','length','leftHand','threadFaceOffsets','threadCylinderOffset','designation'])
+    assert.deepEqual(newTap.spec[k],source.spec[k]);
+   await click([12,0,10]);assert.match(await quick('remove').innerText(),/ねじだけ解除/);
+   approve=true;await quick('remove').click();await applied();
+   const untap=await save();assert.deepEqual(untap.features.map(f=>f.id),tapped.features.map(f=>f.id));
+   console.log('PASS tap copied to matching bore, flat face refused, pull and thread settings retained, thread-only removal');
+  }
+  if(scenario==='copy-edge'){
+   for(const type of ['fillet','chamfer']){
+    await loadPlate(sample(box));await q('#selection-mode').selectOption('edge');
+    await click([0,-20,10]);await menu.waitFor();await menu.locator('[data-repeat]').click();
+    await fieldKey('type').selectOption(type);await fieldKey(type==='fillet'?'radius':'distance').fill('3');
+    await inlineBtn('start').click();await click([0,-20,10]);
+    await copied();await escape();
+    await q('#selection-mode').selectOption('face');
+    const pick=type==='fillet'?[0,-19.12,9.12]:[0,-18.5,8.5];
+    await click(pick);await menu.waitFor();
+    assert.match(await size.innerText(),type==='fillet'?/フィレット 3 mm/:/面取り 3 mm/);
+    await quick('copy').click();await guide.waitFor();await click([0,20,10]);await copied();await escape();
+    const pair=await save();
+    assert.deepEqual(pair.features.slice(1).map(f=>[f.spec.type,f.spec.radius||f.spec.distance]),[[type,3],[type,3]]);
+    await click(pick);await capture(type+'-tools');
+    approve=true;await quick('remove').click();await applied();
+    assert.deepEqual((await save()).features.map(f=>f.id),['b',pair.features[2].id]);
+   }
+   console.log('PASS direct copy and removal of one of two fillets or chamfers');
+  }
+  if(scenario==='related'){
+   await loadPlate(sample({...box,x:-75,id:'other'},box,{...box,id:'tall',x:75,depth:16}));
+   await q('#selection-mode').selectOption('face');
+   await click([0,4,10]);await menu.waitFor();assert.match(await size.innerText(),/40 × 60/);
+   assert.equal(await q('#selection-commands').isVisible(),false);
+   await menu.locator('[data-related=coplanar]').waitFor();
+   await search.fill('同じ高さ');await action('selection-coplanar').click();
+   assert.equal(await q('#canvas-host').getAttribute('data-selected-face-count'),'2');
+   await capture('same-height');await escape();
+   await q('#selection-mode').selectOption('edge');await click([10,-20,10]);
+   assert.match(await size.innerText(),/長さ 60/);
+   await menu.locator('[data-related=parallel]').click();
+   assert.equal(await q('#canvas-host').getAttribute('data-selected-edge-count'),'4');
+   assert.match(await size.innerText(),/合計 240/);await capture('parallel');
+   await loadPlate(sample(box));await q('#selection-mode').selectOption('face');
+   await click([0,4,10]);await search.fill('被せ蓋');
+   assert.equal(await action('snap-lid-tool').count(),0);
+   assert.match(await menu.locator('.solid-no-match').innerText(),/本体と蓋/);
+   await capture('explain');await escape();
+   const bore=(id,x,depth)=>({...box,id,profile:'circle',hole:true,target:'b',operation:'cut',diameter:4,depth,x,z:10});
+   await loadPlate(sample(box,bore('first',-12,-6),{...bore('other',12,-10.01),holeThrough:true}));
+   await topView();await q('#selection-mode').selectOption('body');await click([-12,0,10]);
+   await quick('diameter').click();
+   assert.equal(await inlineEdit.locator('.solid-batch-list input:checked').count(),2);
+   await fieldKey('diameter').fill('5.4');await capture('same-diameter');
+   await inlineBtn('apply').click();await applied();
+   assert.deepEqual((await save()).features.slice(1).map(f=>[f.diameter,f.depth]),[[5.4,-6],[5.4,-10.01]]);
+   console.log('PASS size strip, duplicate removal, same height faces, parallel edges, unavailable reason and same-diameter holes');
+  }
   if(scenario==='extras'){
    const host=q('#canvas-host'),row=id=>q('#bodies [data-body-id="'+id+'"] .row-label');
    const inline=menu.locator('.solid-inline'),field=id=>inline.locator('[data-key="'+id+'"]');
@@ -411,5 +567,6 @@ async function verify(scenario){
  }finally{await browser.close();}
 }
 try{
- for(const scenario of ['lids','selection','holes','thread','extras','edge-series'])await verify(scenario);
+ const scenarios=['lids','selection','holes','thread','extras','edge-series','placement','related','copy-tap','copy-edge'];
+ for(const scenario of only||scenarios){assert.ok(scenarios.includes(scenario),scenario);await verify(scenario);}
 }finally{if(!remote)await new Promise(r=>server.close(r));}

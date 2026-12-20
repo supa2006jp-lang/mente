@@ -9,6 +9,7 @@ import {editableThread} from './thread-edit.js';
 import {entryDiameter,mm} from './hole-layout.js';
 import {displayedHole,displayedPoint} from './solid-source.js';
 import {machiningSuppressed} from './machining-suppression.js';
+import {holeDepth} from './solid-selection-info.js';
 
 // A clearance hole and the bore/thread in its partner have one editor.
 // Keep both physical openings for picking but list the owning operation once.
@@ -92,7 +93,7 @@ export function holeCommand(h,i,bodyName,showBody){
  const f=h.feature,p=h.mouths[0],position=[p.x,p.y,p.z].map(mm).join(', ');
  const name=f.name&&f.name!==drillName(f)?f.name+' ・ ':'';
  return {id:'hole-'+h.id,group:'holes',holeId:h.id,label:(i+1)+'．'+name+h.label,
-  detail:(showBody?bodyName(p.target)+'　':'')+'中心 ('+position+') mm',
+  detail:(showBody?bodyName(p.target)+'　':'')+holeDepth(f)+'　中心 ('+position+') mm',
   keywords:'既存の穴を変更 ねじ穴を変更 ねじ穴の変更 穴の変更 穴あけ ねじ 径 寸法 種類 サイズ 編集 '+position,reason:h.reason};
 }
 
@@ -227,4 +228,51 @@ export function matchSolidCommands(items,query){
   const text=normalize([item.label,item.detail,item.keywords].filter(Boolean).join(' '));
   return words.every(w=>text.includes(w));
  });
+}
+
+// Explain a missing search result without putting disabled commands in the
+// list or allowing a favourite to bypass selection and visibility rules.
+export function missingActionHint(ctx,query,actions){
+ const text=normalize(query.trim());
+ if(!text)return '';
+ const extra=[
+  ['select','extrude','押し出し','','押出し'],['select','sketch-on-face-grid','スケッチ','','この面にスケッチ'],
+  ['holes','thread-selected-surface','ねじ','','ねじ山 めねじ おねじ'],
+  ['select','align','面を合わせる','','面合わせ']
+ ];
+ const entries=tools.concat(extra).map(([,id,label,mode,keywords])=>({id,label,mode,keywords}));
+ const hits=matchSolidCommands(entries,query);
+ const match=hits.find(i=>normalize(i.label)===text)||hits[0];
+ if(/位置変更|穴の位置|同径|同じ直径/.test(text))return '「穴あけ」で作った穴の入口を選んでください。同径の一括変更には同じ部品に編集できる同径の穴が2個以上必要です。';
+ if(/すぽいと|加工をこぴー|加工だけ削除/.test(text))return '元の加工を選びます。穴の入口、ねじ面、フィレットまたは面取りの面をクリックしてください。';
+ if(/平行な辺/.test(text))return '同じ部品に平行な辺が2本以上あるとき、直線の辺を1本選んでください。';
+ if(/同じ高さ|同一平面/.test(text))return '同じ高さ・向きの平面がほかにあるとき、平面を1枚選んでください。';
+ if(!match||actions.some(i=>i.id===match.id||normalize(i.label)===normalize(match.label)))return '';
+ const {id,label,mode}=match;
+ if(mode==='snapPair'){
+  if(ctx.count<2)return commandAvailability('snapLid',{bodies:ctx.count}).reason+' 相手が非表示・ロック中なら解除してください。';
+  if(ctx.ids.length>2)return '本体と蓋だけを選んでください。';
+  return '被せ蓋は、外形の合う本体と蓋を上下に接触させて選びます。';
+ }
+ if(mode==='pair'||mode==='pairSelect'){
+  if(ctx.count<2)return label+'には、表示中で選択できる部品が2個以上必要です。';
+  if(id==='offsetHinge-tool'||id==='dovetail-tool')return label+'には、接している2つの部品を選んでください。';
+ }
+ if((mode==='one'||mode==='single')&&ctx.ids.length!==1)return label+'の対象を1部品に絞ってください。';
+ const hints={
+  'extrude':'押し出す平面か閉じたスケッチ領域を選んでください。',
+  'sketch-on-face-grid':'スケッチを描く平面を1枚選んでください。',
+  'thread-selected-surface':'ねじを切る円柱の側面か穴の内側を選んでください。',
+  'direct-pull':'プレス／プルする平面か円筒面を選んでください。',
+  'offset-plane-tool':'基準にする平面を選んでください。',
+  'direct-coil':'コイルの基準にする円周を1本選んでください。',
+  'slide-lid-tool':'スライド蓋を作る直方体を1個選んでください。',
+  'ball-joint-tool':'ボール接合には中実の円柱を選んでください。',
+  'cylinder-hinge-tool':'円柱ヒンジ蓋の対象には円柱を選んでください。',
+  'honeycomb-tool':'ハニカム格子を付ける直方体か円柱を選んでください。',
+  'align':'別々の部品の平面を1枚ずつ選んでください。',
+  'body-quick-fillet':'フィレット加工の履歴がある部品を選んでください。',
+  'restore-isolation':'「選択だけ表示」のときに単独表示を解除できます。'
+ };
+ return hints[id]||label+'は今の選択では使えません。対象の形状と選択数を確認してください。';
 }

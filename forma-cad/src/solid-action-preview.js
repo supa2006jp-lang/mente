@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import {defaults,makeGeometry} from './geometry.js';
+import {defaults,makeGeometry,rebuild} from './geometry.js';
 import {basisFor,worldPoint} from './frames.js';
 import {displayedHole,changedSurface} from './solid-source.js';
 import {dimensionId} from './solid-quick-edit.js';
@@ -169,17 +169,61 @@ export function historyGeometry(ctx,feature){
  return ctx.ids.map(id=>changedSurface(ctx.history,feature,id)).filter(Boolean);
 }
 
-export function createSolidPreview({scene,host,render}){
+export function createSolidPreview({scene,host,render,selectionLayers=()=>[]}){
  const caption=host.ownerDocument.createElement('div');
  caption.className='solid-preview-caption';caption.hidden=true;host.append(caption);
  const group=new THREE.Group();group.name='solid-action-hint';
- let timer=null;
+ let timer=null,comparison=null;
  function clear(){
   clearTimeout(timer);timer=null;
+  if(comparison){
+   for(const [obj,mask] of comparison.masks)obj.layers.mask=mask;
+   comparison=null;group.visible=true;
+  }
   if(!group.parent)return;
   group.removeFromParent();
   for(const child of group.children){child.material.dispose();child.geometry.dispose();}
   group.clear();caption.hidden=true;delete host.dataset.solidPreview;render();
+ }
+ // Render the actual rebuilt stock for comparison. Leave model visibility,
+ // selection and the undo history untouched while switching render layers.
+ function result(ctx,next,ids){
+  clear();
+  const bodies=rebuild(next),masks=new Map(),originals=new Set();
+  const cover=(object,original)=>object?.traverse(obj=>{
+   if(!masks.has(obj))masks.set(obj,obj.layers.mask);
+   if(original)originals.add(obj);
+  });
+  try{
+   for(const id of new Set(ids)){
+    const current=ctx.meshes.get(id),body=bodies.get(id);
+    if(!current?.visible||!body)continue;
+    const geometry=body.geometry;
+    const material=new THREE.MeshStandardMaterial({color:current.material?.color||0xaac6cc,roughness:.77,
+     metalness:.09,side:THREE.DoubleSide});
+    const shape=new THREE.Mesh(geometry,material);
+    shape.raycast=()=>{};group.add(shape);bodies.delete(id);
+    if(current.children[0]?.visible&&(geometry.index?.count??geometry.attributes.position.count)<160000){
+     const lines=new THREE.LineSegments(new THREE.EdgesGeometry(geometry,28),
+      new THREE.LineBasicMaterial({color:0x25464c,transparent:true,opacity:.78}));
+     lines.raycast=()=>{};group.add(lines);
+    }
+    cover(current,true);
+   }
+   if(!group.children.length)throw Error('変更後の部品を表示できません。');
+   for(const object of selectionLayers())cover(object,false);
+   comparison={masks,originals};scene.add(group);caption.hidden=false;hold(false);
+  }catch(error){
+   for(const child of group.children){child.material.dispose();child.geometry.dispose();}
+   group.clear();throw error;
+  }finally{for(const body of bodies.values())body.geometry.dispose();}
+ }
+ function hold(before){
+  if(!comparison)return;
+  for(const [obj,mask] of comparison.masks)obj.layers.mask=before&&comparison.originals.has(obj)?mask:0;
+  group.visible=!before;
+  caption.textContent=before?'変更前　離すと変更後に戻ります':'変更後　まだ適用していません';
+  host.dataset.solidPreview=before?'before':'result';render();
  }
  function show(geometries,kind,label){
   if(!geometries.length)return;
@@ -223,10 +267,13 @@ export function createSolidPreview({scene,host,render}){
   if(settings.type==='pair'){
    const mesh=t.mesh;
    if(mesh)show([mesh.geometry.clone().applyMatrix4(mesh.matrixWorld)],'source','次に選ぶ部品');
+  }else if(settings.type==='thread'){
+   const g=new THREE.SphereGeometry(Math.max(.15,t.radius*.16),16,10).translate(...t.point.toArray());
+   show([g],'example',(t.internal?'めねじ':'おねじ')+'のコピー先　'+settings.spec.designation);
   }else if(settings.type==='hole'){
    const v=basisFor(t.face).n,p=t.point;
    show([bar(p,p.clone().addScaledVector(v,-Math.max(1,settings.options.depth||5)),settings.options.diameter/2)],'example','穴の中心・向き');
   }else if(t.edge)show([edgeShape(t.edge,settings.value,settings.type==='chamfer',t.meshes.get(t.bodyId))].filter(Boolean),'example','加工する辺');
  }
- return {clear,features,hover,target};
+ return {clear,features,hover,target,result,hold};
 }

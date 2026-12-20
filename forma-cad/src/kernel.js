@@ -64,7 +64,7 @@ import {selectedProfilePlanarFaces} from './cad-planar-face.js';
 import {extrusionJoinInfo,extrusionJoinContacts} from './extrusion-join-info.js';
 import {canInspectExtrusionJoins,assertExtrusionJoinContacts,extrusionJoinConnectionPath} from './extrusion-join-selection.js';
 import {circularPatternSpacing} from './circular-pattern-spacing.js';
-import {threadCylinderInfo} from './thread-cylinder.js';
+import {threadCylinderInfo,followsTranslatedBore} from './thread-cylinder.js';
 import {chamferScrewTip,freeScrewBlank,freeScrewThread} from './free-screw.js';
 import {freeHexNutSettings,freeScrewSettings,screwWorldZ} from './free-screw-settings.js';
 import {freeScrewFitSection} from './free-screw-fit.js';
@@ -1464,7 +1464,9 @@ function remapHistoryReferences(before,after,spec,suppression=false,originalSpec
     const resized=!suppression&&relocated&&original&&old&&next&&
      Math.abs(nominal(original)-2*old.radius)<.001&&Math.abs(nominal(spec)-2*next.radius)<.001;
     if(!old||!next||old.internal!==next.internal||!resized&&Math.abs(old.radius-next.radius)>1e-4||
-     Math.abs(old.normal.dot(next.normal))<1-1e-7||old.origin.clone().sub(next.origin).cross(next.normal).length()>1e-4){
+     Math.abs(old.normal.dot(next.normal))<1-1e-7||
+     old.origin.clone().sub(next.origin).cross(next.normal).length()>1e-4&&
+     (suppression||!relocated||!followsTranslatedBore(before,after,original,spec,old,next))){
      throw Error('ねじの基準となる円筒面がなくなりました');
     }
    }else spec.surfacePoint=point(spec.target,spec.surfacePoint);

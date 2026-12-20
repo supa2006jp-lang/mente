@@ -46,13 +46,15 @@ export function createSolidWorkflow({host,canvas,preview,history,commit,resolve,
  function instruction(){
   const {pair,settings:s}=active;
   if(pair)return nextBody(pair.item,pair.ctx)+'をクリックしてください。';
+  if(s.type==='thread')return 'Ø'+s.diameter+' mm の'+(s.internal?'下穴の内側':'円柱の側面')+'をクリックしてください。';
   return (s.type==='hole'?'平面上で穴の中心':'加工する辺')+'をクリック。続けて別の場所も選べます。';
  }
  function announce(){
   const {settings:s,pair,count}=active;
-  const label=pair?pair.item.label:s.type==='hole'?'穴あけ　Ø'+s.options.diameter+' mm'+(s.options.through?' 貫通':' 深さ '+s.options.depth+' mm'):
+  const label=pair?pair.item.label:s.type==='thread'?(s.internal?'めねじ ':'おねじ ')+s.spec.designation:
+   s.type==='hole'?(s.label||'穴あけ　Ø'+s.options.diameter+' mm')+(s.options.through?' 貫通':' 深さ '+s.options.depth+' mm'):
    (s.type==='fillet'?'フィレット　R':'面取り　')+s.value+' mm';
-  title.textContent=pair?label+'　'+bodyName(pair.ctx.ids[0])+' の相手を選択':'連続加工　'+label+' ・ '+count+'件';
+  title.textContent=pair?label+'　'+bodyName(pair.ctx.ids[0])+' の相手を選択':(s.copy?'加工をコピー　':'連続加工　')+label+' ・ '+count+'件';
   message.textContent=instruction();banner.removeAttribute('data-error');
  }
  function start(settings,pair=null){
@@ -74,6 +76,8 @@ export function createSolidWorkflow({host,canvas,preview,history,commit,resolve,
   if(!target)throw Error(instruction());
   const reason=unavailable(target.bodyId);
   if(reason)throw Error(reason);
+  if(settings.type==='thread'&&(target.internal!==settings.internal||Math.abs(2*target.radius-settings.diameter)>.002))
+   throw Error(instruction());
   if(pair){
    const {ctx,item}=pair;
    if(ctx.ids.includes(target.bodyId))throw Error('最初とは別の部品をクリックしてください。');

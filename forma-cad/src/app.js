@@ -39,6 +39,7 @@ import {installAdvancedWorkspace} from './advanced-workspace.js';
 import {createSolidActionMenu} from './solid-action-menu.js';
 import {createSolidPreview} from './solid-action-preview.js';
 import {createSolidWorkflow} from './solid-action-workflow.js';
+import {parallelEdges,coplanarFaces} from './solid-selection-info.js';
 import {restoreThreadEdit,changedThreadSpec} from './thread-edit.js';
 import {pickSolidOpening,solidHoles} from './solid-actions.js';
 import {captureBodyRenderSource,canReuseBodyRender} from './body-render-reuse.js';
@@ -4278,7 +4279,7 @@ function solidActionContext(){
   kind:patternCenter?'point':ids.length>1?'multi':edges?'edge':plane?'plane':faces?'surface':'body',
   point:solidFocusPoint(),normal:patternCenter?.normal||selectedFaces[0]?.normal||solidClickPoints.get(selectedBodies)?.normal,
   surfaceGeometry:faces===1?selectedFaces[0].geometry:null,
-  edges:selectedEdges,face:selectedFace,surface:selectedSurface,sketchReady:!sketchOnFaceGrid.hidden,
+  edges:selectedEdges,face:selectedFace,faceCount:faces,surface:selectedSurface,sketchReady:!sketchOnFaceGrid.hidden,
   margin:Math.min(.55,viewHeight()/Math.max(1,host.clientHeight)*4),
   pull:plane||faces===1&&Number.isFinite(selectedSurface?.radius)||faces>1&&selectedFaces.every(f=>f.plane?.outer||f.planeSeed),
   circle:edges===1&&!!selectedEdge?.circle};
@@ -4328,7 +4329,21 @@ function runSolidAction(item,ids,holeIds){
  }
  item.button.click();
 }
-const solidPreview=createSolidPreview({scene,host,render:requestViewportRender});
+function selectRelated(ctx,kind,query=false){
+ const edges=kind==='parallel';
+ const choices=edges?parallelEdges(meshes.get(ctx.ids[0]),ctx.edges[0]):coplanarFaces(ctx);
+ if(query)return choices.length;
+ if(choices.length<2)throw Error(edges?'この部品にほかの平行な直線辺はありません。':'同じ高さ・向きの平面はほかにありません。');
+ selectionPicker?.close({force:true});
+ patternCenter=null;$('center-pattern').hidden=true;
+ if(edges){
+  clearEdgeSelection();
+  choices.forEach((hit,i)=>chooseEdgeHit(hit,true,false,i<choices.length-1));
+ }else chooseFaceRange(choices,false);
+ updateSelectionUI();workspaceImprovements?.syncSelection();requestViewportRender();
+}
+const solidPreview=createSolidPreview({scene,host,render:requestViewportRender,
+ selectionLayers:()=>[bodySelectionHighlight,edgeHighlight,regionGroup]});
 const solidWorkflow=createSolidWorkflow({
  host,canvas:renderer.domElement,preview:solidPreview,history:()=>features,unavailable:solidActionUnavailable,bodyName:bodyDisplayName,
  allowed:()=>stage==='model'&&!sketch&&!pendingExtrude&&!extrusionBusy&&!holeActive&&!machiningBusy&&
@@ -4339,6 +4354,16 @@ const solidWorkflow=createSolidWorkflow({
   $('center-pattern').hidden=true;measurementPanel.hidden=true;requestViewportRender();
  },
  resolve(e,type){
+  if(type==='thread'){
+   const hit=commandBodyHit(e);
+   if(!hit)return null;
+   const mesh=hit.object,bodyId=mesh.userData.bodyId;
+   const surface=cylindricalSelection(features,bodyId,mesh.geometry,hit.faceIndex,hit.point);
+   if(!surface)return null;
+   const {radius,internal}=surface;
+   surface.geometry.dispose();
+   return radius>0?{bodyId,mesh,point:hit.point,radius,internal,normal:hit.face.normal}:null;
+  }
   if(type==='hole'){
    const candidate=holeSnapCandidate(e);
    return candidate?{...candidate,meshes}:null;
@@ -4372,6 +4397,7 @@ const solidWorkflow=createSolidWorkflow({
 });
 const solidActions=createSolidActionMenu({container:measurementPanel,header:measurementHeader,
  getContext:solidActionContext,bodyName:bodyDisplayName,unavailable:solidActionUnavailable,run:runSolidAction,
+ selectRelated,placement:{host,project:screenPoint,getStep:()=>$('snap-enabled').checked?gridStep:0},
  workflow:solidWorkflow,preview:solidPreview,describeError:appErrorMessage});
 
 // A ray through the middle of a through hole may never hit the solid.

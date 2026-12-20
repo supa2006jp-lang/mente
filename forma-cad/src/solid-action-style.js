@@ -8,6 +8,24 @@ export const solidActionStyle=`
 #measurement #solid-actions[hidden], #measurement #solid-actions [hidden],
 #measurement[data-collapsed] #solid-actions { display:none !important; }
 #measurement[data-solid-submenu] > :not(#measurement-header,#solid-actions) { display:none !important; }
+/* This panel mirrors the original selection buttons, including the controls
+   in "その他の操作". Keep those real controls intact for non-solid contexts. */
+#measurement:has(> #solid-actions:not([hidden])) > #selection-commands { display:none !important; }
+#measurement #solid-actions .solid-size {
+ position:sticky;top:var(--measurement-header-height,34px);z-index:3;
+ padding:5px 8px; background:#e0f2f4; color:#0b5365; border-radius:5px;
+ line-height:1.45; font-size:12px; font-weight:650; font-variant-numeric:tabular-nums;
+}
+#solid-actions .solid-shortcuts { display:grid; gap:4px; }
+#solid-actions .solid-feature-buttons { display:flex; flex-wrap:wrap; gap:4px; }
+#measurement #solid-actions .solid-feature-buttons button {
+ flex:1 0 auto; width:auto; min-height:27px; font-size:11.5px; padding:4px 6px;
+}
+#measurement #solid-actions .solid-feature-buttons [data-feature=diameter] { flex-basis:100%; }
+#measurement #solid-actions [data-feature=copy] { color:#0c624e; background:#e4f5ed; border-color:#91cbb6; }
+#measurement #solid-actions [data-feature=remove] { color:#96392e; background:#fff7f4; border-color:#e2bcb4; }
+#measurement #solid-actions [data-related] { min-height:25px; padding:3px; font-size:11.5px; color:#175872; }
+#measurement #solid-actions .solid-no-match { padding:8px; background:#fff6db; border-radius:5px; line-height:1.55; }
 #solid-actions .solid-command-title, #solid-actions .solid-hole-link {
  display:flex; align-items:center; gap:5px;
 }
@@ -94,9 +112,10 @@ export const solidActionStyle=`
  color:#405e6d; font-size:11.5px; line-height:1.5; margin:0; text-align:left; font-weight:400;
 }
 #solid-actions .solid-command-hint {
- color:#244a60; background:#f0f7fa; border-radius:5px; padding:4px 6px; position:sticky; bottom:0;
- height:3.8em; box-sizing:border-box; overflow:hidden; pointer-events:none;
+ color:#244a60; background:#f0f7fa; border-radius:5px; padding:4px 6px;
+ min-height:3.8em; box-sizing:border-box; pointer-events:none;
 }
+#measurement[data-solid-submenu] .solid-command-hint { position:sticky; bottom:0; }
 #solid-actions .solid-inline-status:empty { display:none; }
 #measurement #solid-actions .solid-inline { gap:7px; padding-top:2px; color-scheme:light; }
 #measurement #solid-actions .solid-inline label span { color:#21475b; font:inherit; line-height:1.4; }
@@ -126,6 +145,32 @@ export const solidActionStyle=`
 }
 #measurement #solid-actions .solid-inline button[data-inline=remove] { color:#9a381f; }
 #measurement #solid-actions .solid-inline button[data-inline=repeat] { flex:1.6 0 auto; width:56%; }
+#measurement #solid-actions [data-inline=compare] {
+ color:#134f6a; background:#e6f4fa; border-color:#79adbd; user-select:none; touch-action:none;
+}
+#measurement #solid-actions [data-inline=compare][aria-pressed=true] { background:#174c65; color:white; }
+#measurement #solid-actions .solid-inline .solid-distance { grid-template-columns:1.35fr 1fr 24px; }
+.solid-hole-handles { position:absolute; width:0; height:0; z-index:26; pointer-events:none; }
+.solid-hole-handles[hidden],.solid-hole-arm[hidden] { display:none !important; }
+.solid-hole-centre {
+ position:absolute; width:10px; height:10px; border-radius:50%; border:2px solid white;
+ background:#183c50; box-shadow:0 0 0 1px #173753; transform:translate(-50%,-50%); z-index:2;
+}
+.solid-hole-arm {
+ --axis:#006c96; color:var(--axis); position:absolute; transform-origin:0 50%; top:-1.5px;
+ height:3px; width:63px; background:var(--axis); box-shadow:0 0 0 1px white;
+}
+.solid-hole-arm[data-axis=V] { --axis:#8a490c; }
+.solid-hole-arm button[data-move-axis] {
+ display:flex; align-items:center; justify-content:center; gap:3px; pointer-events:auto;
+ position:absolute; top:50%; left:58px; transform:translate(-50%,-50%); height:32px; width:49px;
+ padding:0 4px; background:var(--axis); color:white; border:2px solid white; border-radius:8px;
+ box-shadow:0 2px 5px #142f4580; cursor:grab; touch-action:none; user-select:none;
+ font:600 13px/1 system-ui,sans-serif;
+}
+.solid-hole-arm button b { font-size:18px; }
+.solid-hole-arm button[data-dragging] { cursor:grabbing; filter:brightness(1.2); }
+.solid-hole-arm button:hover,.solid-hole-arm button:focus-visible { outline:2px solid var(--axis); }
 .solid-action-guide,.solid-preview-caption {
  position:absolute; z-index:29; left:50%; transform:translateX(-50%); width:max-content; max-width:calc(100% - 32px); overflow-wrap:anywhere;
  box-sizing:border-box; display:flex; gap:10px; align-items:center; padding:9px 12px; border-radius:8px;
