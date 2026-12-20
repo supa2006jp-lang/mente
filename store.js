@@ -1097,7 +1097,7 @@ class MaintenanceStore {
         dept.tipsTrash = retained;
         if (Array.isArray(dept.tipsCardOrder) && Array.isArray(dept.tipsNotes)) {
             const ids = new Set(dept.tipsNotes.map(note => note?.id));
-            for (const row of retained) ids.add(row?.note?.id);
+            for (const row of retained) if (!row?.photo) ids.add(row?.note?.id);
             dept.tipsCardOrder = dept.tipsCardOrder.filter(id => ids.has(id));
         }
     }
