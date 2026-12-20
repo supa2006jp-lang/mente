@@ -3,7 +3,7 @@
 <head>
     <meta name="referrer" content="strict-origin-when-cross-origin">
     <meta charset="UTF-8">
-    <meta name="maintenance-build" content="20261220-maintenance156">
+    <meta name="maintenance-build" content="20261220-maintenance157">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
     <meta http-equiv="Pragma" content="no-cache">
@@ -14,7 +14,7 @@
     <link rel="stylesheet" href="assets/vendor/fontsource/noto-sans-jp/5.2.6/index.css">
     <!-- FontAwesome -->
     <link rel="stylesheet" href="all.min.css?v=6.5.1-embedded3">
-    <link rel="stylesheet" href="style.css?v=20261220-maintenance155">
+    <link rel="stylesheet" href="style.css?v=20261220-maintenance157">
     <link rel="stylesheet" href="workspace-improvements.css?v=20261217-maintenance147">
     <link rel="stylesheet" href="part-orders.css?v=20261217-maintenance140">
     <link rel="stylesheet" href="part-inventory.css?v=20261217-maintenance142">
@@ -788,6 +788,7 @@
                                     <option value="updatedDesc">更新 新しい順</option>
                                     <option value="sizeDesc">容量 重い順</option>
                                     <option value="group">グループ順</option>
+                            <option value="manual">手動順（分岐内）</option>
                                 </select>
                                 </div>
                                 <div id="tips-trash" class="tips-trash" ondragover="app.onTipsTrashDragOver(event)" ondragleave="app.onTipsTrashDragLeave(event)" ondrop="app.dropTipsNoteToTrash(event)">
@@ -797,6 +798,8 @@
                             </div>
                             <div class="tips-results-bar">
                                 <div id="tips-storage-summary" class="tips-storage-summary" role="status" aria-atomic="true"></div>
+                        <button type="button" id="tips-favorites-only" aria-pressed="false" onclick="app.toggleTipsFavoritesOnly()" title="選んだ社員のお気に入りだけを表示"><i class="fa-solid fa-star" aria-hidden="true"></i> お気に入りのみ <span>0</span></button>
+                        <button type="button" id="tips-trash-open" onclick="app.openTipsTrash()" ondragover="app.onTipsTrashDragOver(event)" ondragleave="app.onTipsTrashDragLeave(event)" ondrop="app.dropTipsNoteToTrash(event)" aria-haspopup="dialog" title="7日以内に削除したカードを復元"><i class="fa-solid fa-trash-arrow-up" aria-hidden="true"></i> ごみ箱 <span>0</span></button>
                                 <button type="button" id="tips-reset-filters" onclick="app.resetTipsFilters()" hidden><i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i> 絞り込み解除</button>
                                 <button type="button" id="tips-select-start" onclick="app.setTipsSelectionMode(true)" hidden><i class="fa-solid fa-list-check" aria-hidden="true"></i> 選んで移動</button>
                             </div>
@@ -1221,7 +1224,7 @@
     <script src="assets/vendor/kuromoji/0.1.2/kuromoji.js"></script>
     <script src="assets/vendor/kuroshiro/1.2.0/kuroshiro.min.js"></script>
     <script src="assets/vendor/kuroshiro-analyzer-kuromoji/1.1.0/kuroshiro-analyzer-kuromoji.min.js"></script>
-    <script src="store.js?v=20261216-maintenance133"></script>
+    <script src="store.js?v=20261220-maintenance157"></script>
     <script src="app.js?v=20261219-maintenance151"></script>
     <script src="app-storage-protection.js?v=20261214-maintenance104"></script>
     <script src="app-settings.js?v=20261213-maintenance89"></script>
@@ -1237,7 +1240,7 @@
     <script src="app-history.js?v=20261216-maintenance126"></script>
     <script src="app-analysis-dashboard.js?v=20261217-maintenance140"></script>
     <script src="app-ranking-guides.js?v=20261206-maintenance67"></script>
-    <script src="app-tips.js?v=20261220-maintenance156"></script>
+    <script src="app-tips.js?v=20261220-maintenance157"></script>
     <script src="app-skills.js?v=20261211-maintenance72"></script>
     <script src="app-outlook-assist.js?v=20261114-fix123"></script>
     <script src="app-worktime.js?v=20261206-maintenance66"></script>

@@ -129,7 +129,7 @@ class MaintenanceStore {
         const fields = [
             'machines', 'tasks', 'history', 'manualGuideDrafts', 'partsMaster', 'partSuppliers', 'partOrders', 'partStockMovements',
             'workerCandidates', 'archivedWorkers', 'deletedWorkers', 'archivedTasks', 'deletedSkillKeys', 'archivedParts', 'deletedPartKeys', 'archivedMaintenanceTasks', 'archivedGuides',
-            'machineCategories', 'archivedMachineCategories', 'tipsNotes',
+            'machineCategories', 'archivedMachineCategories', 'tipsNotes', 'tipsTrash',
             'localTodos', 'localTodoLogs', 'historyImportLogs', 'shiftNotebookGroupPresets',
             'photoManagerLibrary', 'photoManagerVideos', 'photoManagerAudios', 'manualSkills', 'skillEvaluationHistory', 'tips',
             'photoManagerTrash'
@@ -907,7 +907,7 @@ class MaintenanceStore {
         const arrayFields = [
             'machines', 'tasks', 'history', 'manualGuideDrafts', 'partsMaster', 'partSuppliers', 'partOrders', 'partStockMovements',
             'workerCandidates', 'archivedWorkers', 'deletedWorkers', 'archivedTasks', 'deletedSkillKeys', 'archivedParts', 'deletedPartKeys', 'archivedMaintenanceTasks',
-            'archivedGuides', 'machineCategories', 'archivedMachineCategories', 'tipsNotes',
+            'archivedGuides', 'machineCategories', 'archivedMachineCategories', 'tipsNotes', 'tipsTrash', 'tipsCardOrder',
             'localTodos', 'localTodoWorkers', 'localTodoPastWorkers', 'localTodoLogs', 'historyImportLogs',
             'shiftNotebookGroupPresets', 'shiftNotebookMemberOrder', 'shiftNotebookTags',
             'shiftNotebookRowGroups', 'photoManagerLibrary', 'photoManagerVideos',
@@ -986,7 +986,7 @@ class MaintenanceStore {
         const arrays = [
             'machines', 'tasks', 'history', 'manualGuideDrafts', 'partsMaster', 'partSuppliers', 'partOrders', 'partStockMovements',
             'workerCandidates', 'archivedWorkers', 'deletedWorkers', 'archivedTasks', 'deletedSkillKeys', 'archivedParts', 'deletedPartKeys', 'archivedMaintenanceTasks',
-            'archivedGuides', 'machineCategories', 'archivedMachineCategories', 'tipsNotes',
+            'archivedGuides', 'machineCategories', 'archivedMachineCategories', 'tipsNotes', 'tipsTrash', 'tipsCardOrder',
             'localTodos', 'localTodoWorkers', 'localTodoPastWorkers', 'localTodoLogs', 'historyImportLogs',
             'shiftNotebookGroupPresets', 'shiftNotebookMemberOrder', 'shiftNotebookTags',
             'shiftNotebookRowGroups', 'photoManagerLibrary', 'photoManagerVideos',
@@ -1082,6 +1082,26 @@ class MaintenanceStore {
         this.lastSuccessfulSaveAt = this.data.settings?.lastSuccessfulSaveAt || null;
     }
 
+    static tipsTrashExpiry(entry) {
+        return entry.deletedAt + 7 * 24 * 60 * 60 * 1000;
+    }
+
+    // Prune only dated TIPS deletions, including inactive departments on save.
+    // Do not mutate the live state while preparing a backup or a save snapshot.
+    static pruneTipsTrash(dept) {
+        if (!Array.isArray(dept?.tipsTrash) || !dept.tipsTrash.length) return;
+        const now = Date.now();
+        const retained = dept.tipsTrash.filter(entry =>
+            !Number.isFinite(entry?.deletedAt) || MaintenanceStore.tipsTrashExpiry(entry) > now);
+        if (retained.length === dept.tipsTrash.length) return;
+        dept.tipsTrash = retained;
+        if (Array.isArray(dept.tipsCardOrder) && Array.isArray(dept.tipsNotes)) {
+            const ids = new Set(dept.tipsNotes.map(note => note?.id));
+            for (const row of retained) ids.add(row?.note?.id);
+            dept.tipsCardOrder = dept.tipsCardOrder.filter(id => ids.has(id));
+        }
+    }
+
     normalizeData() {
         // Integrity check for departments
         if (!this.data || typeof this.data !== 'object') this.data = {};
@@ -1151,6 +1171,7 @@ class MaintenanceStore {
             if (!d.archivedMachineCategories) d.archivedMachineCategories = [];
             if (!d.memos) d.memos = {};
             if (!Array.isArray(d.tipsNotes)) d.tipsNotes = [];
+            MaintenanceStore.pruneTipsTrash(d);
             if (!d.localTodos) d.localTodos = [];
             if (!d.localTodoWorkers) d.localTodoWorkers = [{ id: 'default', name: '共通・未設定' }];
             if (!d.localTodoLogs) d.localTodoLogs = [];
@@ -1998,6 +2019,7 @@ class MaintenanceStore {
         try {
             if (this._rejectedSaveDataRefs.has(dataRef)) throw new Error('失敗した取込データは保存できません。');
             snapshot = this.cloneSaveSnapshot();
+            for (const dept of Object.values(snapshot.deptData || {})) MaintenanceStore.pruneTipsTrash(dept);
             // Apply staged edits in queue order, so later snapshots include earlier committed edits first.
             if (stagedChange) stagedChange.validate(snapshot);
             else this.assertValidSaveSnapshot(snapshot);
@@ -4669,7 +4691,7 @@ class MaintenanceStore {
 
     getImageStorageCategory(path = [], key = '') {
         const joined = path.join('.');
-        if (joined.includes('photoManagerTrash')) return 'trash';
+        if (joined.includes('photoManagerTrash') || path.includes('tipsTrash')) return 'trash';
         if (joined.includes('imageSourceRecentUsed') || joined.includes('shiftPhotoRecentImageStamps')) return 'recent';
         if (/^original.*src$/i.test(key) || key === 'originalImageSrc') return 'originals';
         if (joined.includes('photoManagerLibrary')) return 'library';
@@ -4738,7 +4760,7 @@ class MaintenanceStore {
                     result[key] = [];
                     return;
                 }
-                if (mode === 'light' && key === 'photoManagerTrash') {
+                if (mode === 'light' && (key === 'photoManagerTrash' || key === 'tipsTrash')) {
                     excluded.trash += Array.isArray(child) ? child.length : 1;
                     result[key] = [];
                     return;
@@ -4994,6 +5016,7 @@ class MaintenanceStore {
 
     getDepartmentBackupData(id, dept) {
         const data = { ...dept };
+        MaintenanceStore.pruneTipsTrash(data);
         if (this.DB_NAME !== this.primaryDatabase || this.recoveryFile) return data;
         try {
             data.worktimeMemo = localStorage.getItem(`worktime_memo_${id}`) ?? dept.worktimeMemo ?? '';

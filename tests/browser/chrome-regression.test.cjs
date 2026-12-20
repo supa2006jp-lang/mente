@@ -33118,7 +33118,7 @@ test('TIPS quick card: the parent selects the destination and requires only body
         const actions = all('.tips-child-tools button').map(b=>b.textContent.trim());
         action('compose');
         const form = q('#tips-child-dialog');
-        const fields = [...form.querySelectorAll('input,select,textarea')].map(el=>el.tagName);
+        const fields = [...form.querySelectorAll('input,select,textarea')].map(el=>el.type === 'file' && el.hidden ? 'PHOTO' : el.tagName);
         const ready = [document.activeElement.id,form.querySelector('label[for=tips-card-body]').textContent,q('#tips-card-body').value];
         await addBody('  夜勤への引き継ぎは17時まで  ');
         const [card,...other] = store.activeData.tipsNotes;
@@ -33130,7 +33130,7 @@ test('TIPS quick card: the parent selects the destination and requires only body
             ['title','circleChild','subBranch','owner'].some(key=>key in card),!!store.activeData.tipsEmptyBranches,
             JSON.stringify(other)===before,!!card.id && !other.some(n=>n.id===card.id),!!card.createdAt];
     });
-    assert.deepEqual(result, [['カードを追加'],['SELECT','TEXTAREA'],['tips-card-body','本文',''],[1,1,0,3],
+    assert.deepEqual(result, [['カードを追加'],['SELECT','TEXTAREA','PHOTO'],['tips-card-body','本文',''],[1,1,0,3],
         ['3','夜勤への引き継ぎは17時まで',true,'3件'],'連絡帳','メンバー','夜勤への引き継ぎは17時まで',[],false,false,true,true,true]);
 });
 
@@ -33968,4 +33968,469 @@ test('TIPS trash: cancelling an unsaved circle edit or failing to save leaves th
         }
     });
     assert.deepEqual(result,[true,[1,false,false],'作業中',[1,false,false],[0,true,false]]);
+});
+
+test('TIPS six: favorites only combines with owner and search, updates on unpin, and resets in all views', async t => {
+    const {run} = await openTipsChildFixture(t,4);
+    const result = await run(async () => {
+        const {q} = branchTest, notes = store.activeData.tipsNotes;
+        notes[0].owner = notes[1].owner = '甲'; notes[2].owner = '乙';
+        notes[1].favorite = notes[2].favorite = true;
+        app.renderTips();
+        const star = q('#tips-favorites-only');
+        const view = () => [star.getAttribute('aria-pressed'),star.querySelector('span').textContent,[...app._tipsVisibleIds]];
+        star.click();
+        const out=[view()];
+        q('#tips-search-input').value='連絡先 乙';app.renderTips(); out.push(view());
+        q('#tips-search-input').value='';app.switchTipsOwner({value:'owner:甲'}); out.push(view());
+        for (const mode of ['time','group','map','tree']) {
+            if (mode==='tree') app.setTipsMapLayout('tree'); else app.setTipsDisplayMode(mode);
+            out.push([...document.querySelectorAll('#tips-list .tips-favorite')].map(b=>b.dataset.cardId));
+        }
+        await app.toggleTipsFavorite(q('#tips-list .tips-favorite'));
+        out.push(view(),!q('#tips-reset-filters').hidden);
+        q('#tips-reset-filters').click();out.push(view());
+        return out;
+    });
+    assert.deepEqual(result,[['true','2',['c0-1','c0-2']],['true','2',['c0-2']],['true','1',['c0-1']],
+        ['c0-1'],['c0-1'],['c0-1'],['c0-1'],['true','0',[]],true,['false','0',['c0-0','c0-1']]]);
+});
+
+test('TIPS six: a real drag reorders within a branch, survives a reload and still supports date sorting', async t => {
+    const fixture = await openTipsCircleFixture(t, [2]);
+    const { run, page } = fixture;
+    await page.send('Emulation.setDeviceMetricsOverride', {width:1536,height:994,deviceScaleFactor:1,mobile:false});
+    const before = await run(async () => {
+        document.getElementById('tips-board').scrollIntoView({behavior:'instant',block:'start'});
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const point = element => {
+            const b = element.getBoundingClientRect();
+            const x = Math.round(b.left + b.width / 2), y = Math.round(b.top + b.height / 2);
+            if (!element.contains(document.elementFromPoint(x,y))) throw Error('Drag target is covered');
+            return {x,y};
+        };
+        const card = document.querySelector('.tips-circle-node.note');
+        return {from:point(card), to:point(document.querySelectorAll('.tips-circle-node.note')[1]),
+            id:card.parentElement.querySelector('.tips-favorite').dataset.cardId, notes:store.activeData.tipsNotes};
+    });
+    const {from,to} = before;
+    const drag = (type,x,y) => page.send('Input.dispatchMouseEvent', {
+        type, x, y, button:'left', buttons:type === 'mouseReleased' ? 0 : 1, clickCount:type === 'mouseMoved' ? 0 : 1
+    });
+    await page.send('Input.dispatchMouseEvent', {type:'mouseMoved', ...from});
+    await drag('mousePressed', from.x, from.y);
+    try {
+        for (const offset of [3,8,16]) await drag('mouseMoved',from.x+offset,from.y-1);
+        for (let i=1; i<=10; i++) {
+            await drag('mouseMoved',Math.round(from.x+16+(to.x-from.x-16)*i/10),Math.round(from.y+(to.y-from.y)*i/10));
+            await sleep(20);
+        }
+        await drag('mouseMoved',to.x-2,to.y);
+        await page.waitFor('!!document.querySelector(".tips-order-after")','next card accepts a real drag',5000);
+    } finally {
+        await drag('mouseReleased',to.x-2,to.y);
+    }
+    await page.waitFor('!app._tipsSaveInProgress && document.querySelector("#tips-sort-select").value==="manual"', 'order saved');
+    assert.deepEqual(await run(() => [Array.from(app._tipsVisibleIds), !!document.querySelector('.tips-order-after,#tips-trash.ready,.dragging-note'),store.activeData.tipsNotes]),
+        [['c0-1','c0-0'],false,before.notes]);
+    await tipsViewAfterReload(fixture);
+    assert.deepEqual(await run(() => {
+        const sort=document.querySelector('#tips-sort-select');
+        const first=()=>document.querySelector('#tips-list .tips-favorite').dataset.cardId;
+        const result=[sort.value,first()];
+        for (const mode of ['time','group','map','tree']) {
+            if (mode==='tree') app.setTipsMapLayout('tree'); else app.setTipsDisplayMode(mode);
+            result.push(first());
+        }
+        app.setTipsMapLayout('circle');
+        sort.value='createdDesc'; app.renderTips(); result.push(first());
+        sort.value='manual'; app.renderTips(); result.push(first());
+        return result;
+    }),['manual','c0-1','c0-1','c0-1','c0-1','c0-1','c0-0','c0-1']);
+});
+
+test('TIPS six: branch arrows include the ninth card and keep the hidden and other employee slots intact', async t => {
+    const fixture = await openTipsChildFixture(t,11);
+    const out=await fixture.run(async()=>{
+        const {q,parent,all}=branchTest;
+        const notes=store.activeData.tipsNotes;
+        notes.forEach((note,i)=>{ note.owner=i===1?'乙':'甲'; if (i===0||i===10) note.body='対象'+i; });
+        app.switchTipsOwner({value:'owner:甲'});
+        const initial=JSON.stringify(notes);
+        parent();
+        const search=q('.tips-map-node-search input');
+        search.value='対象';app.filterTipsMapNodeNotes('対象');
+        q('[data-order-toggle]').click();
+        const row='[data-tips-node-id]:not([hidden])';
+        const ids=()=>all(row).map(el=>el.dataset.tipsNodeId);
+        const before=ids();
+        const down=q(row+' .tips-order-down');
+        await app.stepTipsCard(down,1);
+        const after=[ids(),q('.tips-map-node-search input').value,q('[data-order-toggle]').getAttribute('aria-pressed')];
+        app.closeTipsMapNodeNotes();
+        app.switchTipsOwner({value:''});
+        return [before,after,initial===JSON.stringify(store.activeData.tipsNotes),[...app._tipsVisibleIds]];
+    });
+    const ids=['c0-10',...Array.from({length:9},(_,i)=>'c0-'+(i+1)),'c0-0'];
+    assert.deepEqual(out,[['c0-0','c0-10'],[['c0-10','c0-0'],'対象','true'],true,ids]);
+    await tipsViewAfterReload(fixture);
+    assert.deepEqual(await fixture.run(()=>[...app._tipsVisibleIds]),ids);
+});
+
+test('TIPS six: different branches, stars, stale or failed drops never rewrite the order or card data', async t => {
+    const {run}=await openTipsCircleFixture(t,[3,1]);
+    assert.deepEqual(await run(async()=>{
+        const q=s=>document.querySelector(s);
+        const note=i=>q('.tips-circle-node-wrap:has([data-card-id="'+i+'"])');
+        const move=async (id,stale=false)=>{
+            const dataTransfer=new DataTransfer(),source=note('c0-1').querySelector('.tips-circle-node');
+            const target=note(id);
+            source.dispatchEvent(new DragEvent('dragstart',{bubbles:true,cancelable:true,dataTransfer}));
+            if(stale)dataTransfer.setData('application/x-tips-note-id','different');
+            await app.dropTipsOrder({currentTarget:target,dataTransfer,preventDefault(){},stopPropagation(){}});
+        };
+        store.activeData.tipsNotes[0].favorite=true;app.renderTips();
+        const before=JSON.stringify(store.activeData.tipsNotes),original=store.save;
+        await move('c0-0'); await move('c1-0'); await move('c0-2',true);
+        const rejected=!store.activeData.tipsCardOrder?.length;
+        try {store.save=async()=>{throw Error('test');}; await move('c0-2');} finally {store.save=original;}
+        const retryable=!app._tipsSaveInProgress&&!store.activeData.tipsCardOrder?.length;
+        await move('c0-2');
+        return [rejected,retryable,JSON.stringify(store.activeData.tipsNotes)===before,[...app._tipsVisibleIds]];
+    }),[true,true,true,['c0-0','c0-2','c0-1','c1-0']]);
+});
+
+async function openTipsPhotoFixture(t) {
+    const fixture = await openTipsChildFixture(t);
+    await fixture.run(() => {
+        const {parent,action,q}=branchTest;
+        parent(); action('compose');
+        branchTest.photo = (name, mode='select', dialog='#tips-child-dialog')=>{
+            const canvas = document.createElement('canvas');
+            canvas.width = 30; canvas.height = 25;
+            canvas.getContext('2d').fillRect(2,2,15,18);
+            const bytes=Uint8Array.from(atob(canvas.toDataURL().split(',')[1]), x=>x.charCodeAt(0));
+            const dt=new DataTransfer();
+            for (const n of name.split(',')) {
+                const type=n.endsWith('.txt')?'text/plain':'image/png';
+                dt.items.add(new File([n.startsWith('bad')?'broken':bytes],n,{type}));
+            }
+            const node=q(dialog);
+            if(mode==='paste')node.dispatchEvent(new ClipboardEvent('paste',{clipboardData:dt,bubbles:true,cancelable:true}));
+            else if(mode==='drop')node.dispatchEvent(new DragEvent('drop',{dataTransfer:dt,bubbles:true,cancelable:true}));
+            else {
+                const input=node.querySelector('input[type=file]');
+                input.files=dt.files; input.dispatchEvent(new Event('change'));
+            }
+        };
+    });
+    return fixture;
+}
+
+test('TIPS six: quick photos support multiple files, removal, paste, drop and a photo-only card without touching the main draft', async t=>{
+    const fixture=await openTipsPhotoFixture(t);
+    const result=await fixture.run(async()=>{
+        const {photo,q,all,addBody}=branchTest;
+        app.addTipsFilesToInput([new File(['keep'],'別の添付.txt')]);
+        photo('写<真>.png,外す.png,対象外.txt');
+        const accepted=[all('.tips-quick-thumbs img').map(n=>n.alt),q('.tips-quick-photos small').textContent.includes('画像ファイルのみ')];
+        all('.tips-quick-thumbs button')[1].click();
+        photo('貼付.png','paste');photo('ドロップ.png','drop');
+        const pending=all('.tips-quick-thumbs img').map(n=>n.alt);
+        const privateData=Object.keys(localStorage).filter(k=>k.startsWith('maintenance_tips_draft_v1:'))
+            .some(k=>/data:image|貼付.png/.test(localStorage.getItem(k)));
+        const body=q('#tips-card-body');body.value='保全箇所'; body.oninput();
+        await q('[data-card-again]').onclick();
+        const clean=[body.value,all('.tips-quick-thumbs img').length];
+        photo('確認.png'); await addBody('');
+        return [accepted,pending,privateData,clean,app._tipsLocalFiles[0].name,store.activeData.tipsNotes.slice(0,2)
+            .map(n=>[n.body,n.attachments.map(f=>f.name),n.attachments.every(f=>f.dataUrl.startsWith('data:image/png;base64,'))])];
+    });
+    const photos=['写<真>.png','貼付.png','ドロップ.png'];
+    assert.deepEqual(result,[[['写<真>.png','外す.png'],true],photos,false,['',0],'別の添付.txt',
+        [['',['確認.png'],true],['保全箇所',photos,true]]]);
+    await tipsViewAfterReload(fixture);
+    assert.deepEqual(await fixture.run(()=>store.activeData.tipsNotes.slice(0,2).map(n=>n.attachments.length)),[1,3]);
+});
+
+test('TIPS six: unreadable images and failed writes retain the draft and allow exactly one retry', async t=>{
+    const {run}=await openTipsPhotoFixture(t);
+    assert.deepEqual(await run(async()=>{
+        const {q,photo,addBody}=branchTest;
+        photo('bad.png');await addBody('原文');
+        const failed=q('#tips-child-error').textContent.includes('写真')&&q('#tips-child-dialog').open;
+        q('.tips-quick-thumbs button').click();photo('正しい画像.png');
+        const save=store.save,again=q('[data-card-again]');
+        try{store.save=async()=>{throw Error('test');};await again.onclick();}finally{store.save=save;}
+        const retry=[q('#tips-card-body').value,q('.tips-quick-thumbs img').alt,store.activeData.tipsNotes.length,again.disabled];
+        await Promise.all([again.onclick(),again.onclick()]);
+        return [failed,retry,store.activeData.tipsNotes.length,store.activeData.tipsNotes[0].attachments[0].name];
+    }),[true,['原文','正しい画像.png',2,false],3,'正しい画像.png']);
+});
+
+test('TIPS six: correcting the last card keeps its ID and owner plus the next body and pending photos', async t=>{
+    const fixture=await openTipsPhotoFixture(t);
+    assert.deepEqual(await fixture.run(async()=>{
+        const {q,photo}=branchTest,owner=q('#tips-card-owner'),body=q('#tips-card-body'),again=q('[data-card-again]');
+        owner.value='甲';owner.onchange();body.value='誤字';body.oninput();photo('最初.png');
+        await again.onclick();
+        const first={...store.activeData.tipsNotes[0]};
+        owner.value='乙';owner.onchange();body.value='次のメモ';body.oninput();photo('次.png');
+        q('[data-card-last]').click();
+        const text=q('#tips-last-body'), initial=text.value;
+        text.value='修正済';text.oninput();
+        q('#tips-last-edit .tips-quick-thumbs button').click(); photo('差替.png','select','#tips-last-edit');
+        const submit=()=>text.form.onsubmit(new Event('submit')),save=store.save;
+        try{store.save=async()=>{throw Error('test');}; await submit();}finally{store.save=save;}
+        const failure=[text.value,q('#tips-last-edit').open,store.activeData.tipsNotes[0].body];
+        await Promise.all([submit(),submit()]);
+        const fixed=store.activeData.tipsNotes[0];
+        const after=[fixed.id===first.id,fixed.createdAt===first.createdAt,fixed.body,fixed.owner,fixed.attachments[0].name,
+            owner.value,body.value,q('#tips-child-dialog .tips-quick-thumbs img').alt,store.activeData.tipsNotes.length];
+        await again.onclick();q('[data-card-last]').click();
+        return [initial,failure,after,q('#tips-last-body').value,store.activeData.tipsNotes.length];
+    }),['誤字',['修正済',true,'誤字'],[true,true,'修正済','甲','差替.png','乙','次のメモ','次.png',3],'次のメモ',4]);
+    await tipsViewAfterReload(fixture);
+    assert.deepEqual(await fixture.run(()=>store.activeData.tipsNotes.slice(0,2).map(n=>[n.body,n.owner,n.attachments[0].name])),
+        [['次のメモ','乙','次.png'],['修正済','甲','差替.png']]);
+});
+
+test('TIPS six: correction never replaces a changed card, and cancelling it leaves the next entry intact', async t=>{
+    const {run}=await openTipsChildFixture(t);
+    assert.deepEqual(await run(async()=>{
+        const {q,parent,action}=branchTest;
+        parent();action('compose');const body=q('#tips-card-body');
+        body.value='最初';body.oninput();await q('[data-card-again]').onclick();
+        body.value='次';body.oninput();q('[data-card-last]').click();
+        const field=q('#tips-last-body');field.value='訂正';field.oninput();
+        store.activeData.tipsNotes[0].body='変更済';
+        await field.form.onsubmit(new Event('submit'));
+        const failed=[q('#tips-last-edit').open,q('#tips-last-edit [role=alert]').textContent.includes('変わりました')];
+        window.confirm=()=>true;q('#tips-last-edit [data-back]').click();
+        return [failed,body.value,store.activeData.tipsNotes[0].body,store.activeData.tipsNotes.length];
+    }),[[true,true],'次','変更済',3]);
+});
+
+test('TIPS six: switching employees keeps independent body and file drafts, including edits and attachment-only entries', async t=>{
+    const fixture=await openTipsChildFixture(t);
+    assert.deepEqual(await fixture.run(async()=>{
+        const {q}=branchTest;
+        const view=name=>app.switchTipsOwner({value:'owner:'+name});
+        const type=text=>{const field=q('#tips-body-input');field.value=text;field.dispatchEvent(new Event('input',{bubbles:true}));};
+        const resume=()=>q('.tips-local-draft button').click();
+        const files=()=>app._tipsLocalFiles.map(f=>f.name);
+        const notes=store.activeData.tipsNotes;
+        notes[0].owner='甲';notes[1].owner='乙';
+        view('甲');app.editTipsNote('c0-0');await store.waitForSaveQueueIdle();
+        type('甲の訂正'); app.addTipsFilesToInput([new File(['a'],'甲.txt')]);
+        window.confirm=()=>false;view('乙');
+        const kept=[app._tipsOwnerScope,q('#tips-body-input').value,files()];
+        window.confirm=()=>true;view('乙');
+        const clean=[q('#tips-body-input').value,files(),q('#tips-local-drafts').hidden];
+        app.addTipsFilesToInput([new File(['b'],'乙.txt')]);
+        view('甲');resume();
+        const first=[app._editingTipsId,q('#tips-body-input').value,files()];
+        await app.saveTipsNote();
+        view('乙');resume();
+        const second=[q('#tips-body-input').value,files(),q('#tips-owner').value];
+        type('乙の下書き');view('甲');
+        return [kept,clean,first,second,q('#tips-local-drafts').hidden,store.activeData.tipsNotes.find(n=>n.id==='c0-0').attachments[0].name];
+    }),[['甲','甲の訂正',['甲.txt']],['',[],true],['c0-0','甲の訂正',['甲.txt']],['',['乙.txt'],'乙'],true,'甲.txt']);
+    await tipsViewAfterReload(fixture);
+    assert.deepEqual(await fixture.run(()=>{
+        const q=s=>document.querySelector(s);
+        app.switchTipsOwner({value:'owner:乙'});
+        const hint=q('.tips-local-draft small').textContent.includes('添付は対象外');
+        q('.tips-local-draft button').click();
+        return [hint,q('#tips-body-input').value,app._tipsLocalFiles.length,q('#tips-owner').value];
+    }),[true,'乙の下書き',0,'乙']);
+});
+
+test('TIPS six: blocked local storage cannot clear an employee draft or change either filter', async t=>{
+    const {run}=await openTipsChildFixture(t);
+    assert.deepEqual(await run(()=>{
+        const {q}=branchTest;
+        window.confirm=()=>true;
+        const change=name=>{
+            const element=q('#tips-board-owner-filter');element.value='owner:'+name;
+            element.dispatchEvent(new Event('change'));
+        };
+        change('甲');
+        const body=q('#tips-body-input');body.value='保留';body.dispatchEvent(new Event('input',{bubbles:true}));
+        const original=Storage.prototype.setItem;
+        try {
+            Storage.prototype.setItem=function(k,v){
+                if(k.startsWith('maintenance_tips_draft_v1:'))throw Error('quota');
+                return original.call(this,k,v);
+            };
+            body.value='保留中の変更';change('乙');
+            return [body.value,q('#tips-owner-filter').value,q('#tips-board-owner-filter').value,
+                !!q('#tips-compose-panel .tips-autosave.error'),app._tipsOwnerScope];
+        } finally {Storage.prototype.setItem=original;}
+    }),['保留中の変更','owner:甲','owner:甲',true,'甲']);
+});
+
+test('TIPS six: parked quick entries retain the image only in this tab and restore for the intended employee', async t=>{
+    const {run}=await openTipsPhotoFixture(t);
+    assert.deepEqual(await run(async()=>{
+        const {q,photo,parent,action}=branchTest;
+        const choose=()=>{const owner=q('#tips-card-owner');owner.value='乙';owner.onchange();};
+        choose();photo('添付.png');q('#tips-card-body').value='後で追加';q('#tips-card-body').oninput();
+        q('[data-card-keep]').click();
+        const original=store.exportCurrentDeptAsJSON();
+        app.switchTipsOwner({value:'owner:甲'});
+        const hidden=q('#tips-local-drafts').hidden;
+        app.switchTipsOwner({value:''});
+        parent();action('compose');choose();q('[data-card-restore]').click();
+        const input=q('#tips-card-body');
+        const restored=[input.value,q('#tips-child-dialog .tips-quick-thumbs img').alt];
+        await input.form.onsubmit(new Event('submit'));
+        const added=store.activeData.tipsNotes[0];
+        return [hidden,/添付.png|後で追加/.test(original),restored,added.owner,added.attachments[0].name,q('#tips-local-drafts').hidden];
+    }),[true,false,['後で追加','添付.png'],'乙','添付.png',true]);
+});
+
+test('TIPS six: deleted cards restore exactly once after a reload with the correct owner, branch, photos, order and star', async t=>{
+    const fixture=await openTipsPhotoFixture(t);
+    const saved=await fixture.run(async()=>{
+        const {q,photo,addBody}=branchTest;
+        const owner=q('#tips-card-owner'); owner.value='甲';owner.onchange();
+        photo('削除から復元.png'); await addBody('確認 <img src=x>');
+        const note=store.activeData.tipsNotes[0];
+        note.circleChild='担当';note.favorite=true;
+        store.activeData.tipsEmptyBranches=[{group:note.group,branch:note.branch,owner:'甲',circleChild:'別の場所'}];
+        store.activeData.tipsCardOrder=['c0-1',note.id,'c0-0'];
+        const original=JSON.stringify(note);
+        await app.deleteTipsNote(note.id);
+        if(!JSON.parse(store.exportCurrentDeptAsJSON()).data.tipsTrash?.length) throw Error('missing deletion in backup');
+        return original;
+    });
+    await tipsViewAfterReload(fixture);
+    assert.deepEqual(await fixture.run(async original=>{
+        const q=s=>document.querySelector(s);
+        app.switchTipsOwner({value:'owner:乙'});
+        const hidden=q('#tips-trash-open span').textContent;
+        app.switchTipsOwner({value:'owner:甲'});
+        q('#tips-trash-open').click();
+        const before=[q('#tips-trash-open span').textContent,!!q('#tips-recycle img'),q('#tips-recycle').textContent.includes('担当')];
+        const btn=q('.tips-recycle-list button');
+        await Promise.all([btn.onclick(),btn.onclick()]);
+        const data=store.activeData;
+        return [hidden,before,data.tipsTrash.length,JSON.stringify(data.tipsNotes[0])===original,
+            data.tipsEmptyBranches.map(item=>item.circleChild),data.tipsCardOrder[1]===data.tipsNotes[0].id,
+            q('#tips-trash-open span').textContent,!!q('.tips-recycle-list button'),data.tipsNotes.length];
+    },saved),['0',['1',false,true],0,true,['別の場所'],true,'0',false,3]);
+    await tipsViewAfterReload(fixture);
+    assert.deepEqual(await fixture.run(()=>[store.activeData.tipsTrash.length,store.activeData.tipsNotes[0].favorite,
+        store.activeData.tipsNotes[0].attachments[0].name]),[0,true,'削除から復元.png']);
+});
+
+test('TIPS six: seven-day expiry is enforced at restore, backup and reload even if the trash was left open', async t=>{
+    const fixture=await openTipsChildFixture(t);
+    assert.deepEqual(await fixture.run(async()=>{
+        const {q}=branchTest;
+        await app.deleteTipsNote('c0-0'); await app.deleteTipsNote('c0-1');
+        const week=7*86400000;
+        store.activeData.tipsTrash[1].deletedAt=Date.now()-week+60000;
+        q('#tips-trash-open').click();
+        const buttons=document.querySelectorAll('.tips-recycle-list button');
+        store.activeData.tipsTrash[1].deletedAt=Date.now()-week;
+        await buttons[1].onclick();
+        const failed=q('#tips-recycle [role=status]').textContent.includes('期限');
+        const saved=JSON.parse(store.exportCurrentDeptAsJSON()).data;
+        const light=store.packImageDataForExport(saved,{mode:'light'});
+        await store.save();
+        return [buttons.length,failed,store.activeData.tipsNotes.length,saved.tipsTrash.map(row=>row.note.id),
+            !JSON.stringify(light).includes('連絡先 01')];
+    }),[2,true,0,['c0-1'],true]);
+    await tipsViewAfterReload(fixture);
+    assert.deepEqual(await fixture.run(()=>[store.activeData.tipsTrash.map(r=>r.note.id),document.querySelector('#tips-trash-open span').textContent]),
+        [['c0-1'],'1']);
+});
+
+test('TIPS six: a failed restore retries safely, consumes immediate undo and rejects ID conflicts', async t=>{
+    const {run}=await openTipsChildFixture(t);
+    assert.deepEqual(await run(async()=>{
+        const {q}=branchTest;
+        await app.deleteTipsNote('c0-0'); q('#tips-trash-open').click();
+        const restore=q('.tips-recycle-list button'),save=store.save;
+        const counts=()=>[store.activeData.tipsNotes.length,store.activeData.tipsTrash.length,!!q('.tips-delete-undo-toast')];
+        const initial=counts();
+        try {store.save=async()=>{throw Error('write');};await restore.onclick();}finally{store.save=save;}
+        const retry=[...counts(),restore.disabled];
+        await restore.onclick();const restored=counts();
+        q('#tips-recycle [data-close]').click();
+        await app.deleteTipsNote('c0-0');
+        store.activeData.tipsNotes.push({id:'c0-0',body:'別カード'});
+        q('#tips-trash-open').click();
+        await q('#tips-recycle[open] .tips-recycle-list button').onclick();
+        return [initial,retry,restored,counts(),store.activeData.tipsNotes.find(n=>n.id==='c0-0').body];
+    }),[[1,1,true],[1,1,true,false],[2,0,false],[2,1,true],'別カード']);
+});
+
+test('TIPS six: undo restores a combined star and search filter after following a group move', async t=>{
+    const {run,page}=await openTipsGroupTransferFixture(t);
+    await run(()=>{
+        const q=s=>document.querySelector(s);
+        store.activeData.tipsNotes.find(n=>n.id==='s').favorite=true;
+        app.switchTipsOwner({value:'owner:'});
+        q('#tips-search-input').value='始業時 共通';
+        q('#tips-favorites-only').click();
+    });
+    assert.equal(await performTipsTransfer(run),true);
+    await run(()=>document.querySelector('#tips-move-undo button').click());
+    await page.waitFor("!document.getElementById('tips-move-undo')",'restore favorites');
+    assert.deepEqual(await run(()=>[app._tipsOwnerScope,app.getTipsSearchQuery(),app.getTipsFilters().favorites,[...app._tipsVisibleIds]]),
+        ['','始業時 共通',true,['s']]);
+});
+
+test('TIPS six: dropping onto the recycle button also permits immediate undo and removes the retained copy', async t=>{
+    const {run,page}=await openTipsChildFixture(t);
+    assert.deepEqual(await run(async()=>{
+        const {q}=branchTest,card=q('.tips-circle-node.note'),bin=q('#tips-trash-open');
+        const dt=new DataTransfer();
+        const fire=(el,type)=>el.dispatchEvent(new DragEvent(type,{bubbles:true,cancelable:true,dataTransfer:dt}));
+        fire(card,'dragstart');fire(bin.querySelector('span'),'dragover');
+        const ready=bin.matches('.ready.over');
+        fire(bin.querySelector('span'),'drop');fire(card,'dragend');
+        await store.waitForSaveQueueIdle();
+        for(let i=0;i<80&&!q('.tips-delete-undo-toast button');i++)await new Promise(requestAnimationFrame);
+        const result=[ready,!bin.matches('.ready,.over'),q('#tips-trash-open span').textContent,store.activeData.tipsNotes.length];
+        q('.tips-delete-undo-toast button').click();
+        return result;
+    }),[true,true,'1',1]);
+    await page.waitFor('!document.querySelector(".tips-delete-undo-toast")','consume deletion');
+    assert.deepEqual(await run(()=>[store.activeData.tipsNotes.length,store.activeData.tipsTrash.length]),[2,0]);
+});
+
+test('TIPS six: Escape in a correction protects the next card, and cancelling a discard keeps the active dialog', async t=>{
+    const {page,run}=await openTipsChildFixture(t);
+    await run(async()=>{
+        const {q,parent,action}=branchTest;
+        window.discardPrompts=[];
+        window.confirm=text=>{discardPrompts.push(text);return false;};
+        parent();action('compose');
+        const field=q('#tips-card-body');
+        field.value='登録したカード';field.oninput();await q('[data-card-again]').onclick();
+        field.value='入力中の次のカード';field.oninput();
+        q('[data-card-last]').click();
+    });
+    const escape=async()=>{
+        for(const type of ['keyDown','keyUp'])await page.send('Input.dispatchKeyEvent',{type,key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+    };
+    await escape();
+    await page.waitFor('!document.querySelector("#tips-last-edit[open]")','return to next card');
+    assert.deepEqual(await run(()=>[window.discardPrompts.length,!!document.querySelector('#tips-child-dialog[open]'),
+        document.querySelector('#tips-card-body')?.value]),[0,true,'入力中の次のカード']);
+    await escape();
+    assert.deepEqual(await run(()=>[window.discardPrompts.length,!!document.querySelector('#tips-child-dialog[open]'),
+        document.querySelector('#tips-card-body')?.value]),[1,true,'入力中の次のカード']);
+    await run(()=>{
+        document.querySelector('[data-card-last]').click();
+        const body=document.querySelector('#tips-last-body');
+        body.value='修正中';body.oninput();
+    });
+    await escape();
+    assert.deepEqual(await run(()=>[window.discardPrompts.length,!!document.querySelector('#tips-last-edit[open]'),
+        document.querySelector('#tips-last-body')?.value,store.activeData.tipsNotes[0].body]),[2,true,'修正中','登録したカード']);
 });
