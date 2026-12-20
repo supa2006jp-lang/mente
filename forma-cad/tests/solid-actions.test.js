@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {Vector3,Ray} from 'three';
 import {editableThread,changedThreadSpec} from '../src/thread-edit.js';
-import {defaults} from '../src/geometry.js';
+import {defaults,makeGeometry,rebuild} from '../src/geometry.js';
+import {commandAvailability} from '../src/command-selection.js';
 import {countersinkPreset} from '../src/countersink.js';
 import {capBoltPreset} from '../src/cap-bolt.js';
 import {solidHoles,holeAtPoint,pickSolidOpening,solidHistory,solidCommands,matchSolidCommands} from '../src/solid-actions.js';
@@ -72,6 +73,62 @@ test('Menu conditions preserve real controls, hide unavailable commands and avoi
  assert.ok(many.some(i=>i.id==='join-tool'));
  assert.ok(!many.some(i=>['rename','direct-fillet','split-tool'].includes(i.id)));
 });
+test('The selected solid has to be one half of a matching XY lid, in either selection order',()=>{
+ const base={...defaults,id:'base',kind:'extrusion',depth:20,angle:15};
+ const lid={...base,z:20,depth:9,id:'lid'};
+ const loose={...base,x:95,id:'loose'};
+ const wrong={...lid,width:base.width-1,id:'wrong'};
+ const round={...lid,profile:'circle',diameter:40,id:'round'};
+ const rod={...round,z:0,depth:20,id:'rod'};
+ const history=[loose,base,wrong,lid,round,rod];
+ const meshes=new Map(history.map(feature=>[feature.id,{geometry:makeGeometry(feature)}]));
+ const options=(ids,available=[...meshes.keys()])=>setup({ids,available,count:available.length,history,meshes,holes:[]});
+ const pair=(...args)=>options(...args).find(i=>i.id==='snap-lid-tool')?.pair;
+ try{
+  for(const ids of [['base'],['lid'],['base','lid'],['lid','base']])assert.deepEqual(pair(ids),['base','lid']);
+  assert.deepEqual(pair(['round']),['rod','round']);
+  assert.equal(pair(['loose']),undefined);
+  assert.equal(pair(['base','round']),undefined);
+  assert.equal(pair(['wrong']),undefined);
+  assert.equal(pair(['base'],['base','loose']),undefined);
+  assert.equal(pair(['base'],['base','wrong']),undefined);
+  assert.ok(!options(['base','loose']).some(i=>['offsetHinge-tool','dovetail-tool'].includes(i.id)));
+  assert.ok(options(['base','lid']).some(i=>i.id==='offsetHinge-tool'));
+  const onBox=options(['base']).map(i=>i.id),onRod=options(['rod']).map(i=>i.id);
+  assert.ok(onBox.includes('slide-lid-tool')&&!onRod.includes('slide-lid-tool'));
+  for(const id of ['cylinder-hinge-tool','ball-joint-tool'])assert.ok(!onBox.includes(id)&&onRod.includes(id),id);
+ }finally{for(const mesh of meshes.values())mesh.geometry.dispose();}
+});
+
+test('A new snap lid needs two available solids, unlike a slide lid or a split boss',()=>{
+ const single=setup({});
+ for(const id of ['snap-lid-tool','offsetHinge-tool','dovetail-tool','join-tool','body-quick-cut','assembly-tool','assembly-audit-tool','motionSetup-tool','body-quick-fillet'])
+  assert.ok(!single.some(item=>item.id===id),id);
+ assert.deepEqual(matchSolidCommands(single,'被せ蓋'),[]);
+ for(const id of ['slide-lid-tool','boss-joint-tool'])assert.ok(single.some(item=>item.id===id),id);
+ for(const ids of [['p'],['p','q'],['q','p']]){
+  const result=setup({count:2,ids});
+  assert.equal(result.filter(item=>item.id==='snap-lid-tool').length,1);
+ }
+ assert.ok(!setup({count:3,ids:['p','q','r']}).some(item=>item.id==='snap-lid-tool'));
+ assert.equal(commandAvailability('snapLid',{bodies:1}).enabled,false);
+ assert.equal(commandAvailability('snapLid',{bodies:2,selectableBodies:1}).enabled,false);
+ assert.equal(commandAvailability('snapLid',{bodies:2,selectableBodies:2}).enabled,true);
+ assert.equal(commandAvailability('slideLid',{bodies:1}).enabled,true);
+ const shared=[{kind:'cadop',id:'radius',spec:{type:'fillet',edges:[{bodyId:'p'},{bodyId:'q'}]}}];
+ assert.ok(setup({history:shared}).some(i=>i.id==='body-quick-fillet'));
+ assert.ok(!setup({history:shared,ids:['else']}).some(i=>i.id==='body-quick-fillet'));
+});
+
+test('An unavailable partner cannot leave a disabled hole or a duplicate selection shortcut',()=>{
+ const blocked=[{...screw,holeMate:{kind:'bore',body:'locked'}}];
+ const holes=solidHoles(blocked,['p'],id=>id==='locked'?'ロック':'');
+ const controls=['join','align'].map(selectionAction=>({dataset:{selectionAction},textContent:selectionAction,closest:()=>false}));
+ const items=setup({history:blocked,holes,buttons:controls});
+ assert.ok(!items.some(i=>i.holeId||['join','align'].includes(i.id)));
+ assert.deepEqual(matchSolidCommands(items,'M3'),[]);
+});
+
 test('Search accepts kana and full-width size designations and history is limited to the selected body',()=>{
  const items=setup({});
  assert.equal(matchSolidCommands(items,'ネジ Ｍ３')[0].holeId,'s');
@@ -99,12 +156,34 @@ test('A standalone thread keeps the source face, changes pitch and retains custo
  assert.equal(editableThread({...thread,suppressed:true}),null);
 });
 
-test('Replaying a thread never stores the feature itself in its input history',async()=>{
+async function initKernel(){
  const {readFile}=await import('node:fs/promises');
  const {setOC}=await import('replicad');
  const {default:init}=await import('../node_modules/replicad-opencascadejs/dist/replicad_single.js');
  const {runOperation}=await import('../src/kernel.js');
  setOC(await init({wasmBinary:await readFile('node_modules/replicad-opencascadejs/dist/replicad_single.wasm')}));
+ return runOperation;
+}
+
+test('Native XY splits retain both snap lid candidates and shape-specific commands',async()=>{
+ const runOperation=await initKernel();
+ for(const profile of ['rect','circle']){
+  const stock={...defaults,id:'body',kind:'extrusion',name:'本体',profile,depth:40,diameter:50,x:12,y:-7};
+  const spec={type:'split',id:'lid',target:'body',plane:'XY',offset:28};
+  const history=[stock,{kind:'cadop',id:'lid',name:'分離',spec,...runOperation([stock],spec)}];
+  const meshes=rebuild(history),available=[...meshes.keys()];
+  try{
+   const options=setup({ids:['lid'],history,meshes,available,count:2,holes:[]});
+   assert.deepEqual(options.find(i=>i.id==='snap-lid-tool')?.pair,['body','lid']);
+   for(const id of ['ball-joint-tool','cylinder-hinge-tool','slide-lid-tool']){
+    assert.equal(options.some(item=>item.id===id),id==='slide-lid-tool'?profile==='rect':profile==='circle',id+' '+profile);
+   }
+  }finally{for(const {geometry} of meshes.values())geometry.dispose();}
+ }
+});
+
+test('Replaying a thread never stores the feature itself in its input history',async()=>{
+ const runOperation=await initKernel();
  const stock={...defaults,id:'rod',kind:'extrusion',name:'円柱',profile:'circle',diameter:10,depth:8};
  const spec={type:'thread',id:'t',target:'rod',profile:'metric60',threadVersion:2,pitch:1.5,
   designation:'M10 × 1.5',surfacePoint:[5,0,5],fullLength:false,length:4,offset:0};

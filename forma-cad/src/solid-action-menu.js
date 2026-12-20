@@ -32,7 +32,8 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
  }
  function same(a,b){
   return a&&b&&a.key===b.key&&a.history===b.history&&a.size===b.size&&a.count===b.count&&
-   a.ids.length===b.ids.length&&a.ids.every((id,i)=>id===b.ids[i]);
+   a.ids.length===b.ids.length&&a.ids.every((id,i)=>id===b.ids[i])&&
+   a.available.every((id,i)=>id===b.available[i]);
  }
  function command(item,primary=false){
   const el=button(primary?(item.threaded?'ねじ穴を変更':'既存の穴を変更'):item.label);
@@ -153,7 +154,7 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
   if(same(current,ctx))return;
   if(aimed?.key!==ctx.key)aimed=null;
   current=ctx;close();
-  holes=solidHoles(ctx.history,ctx.ids,unavailable);
+  holes=solidHoles(ctx.history,ctx.ids,unavailable).filter(h=>!h.reason);
   collect(ctx);showQuick(ctx);panel.hidden=false;drawList();
  }
  function aim(key,id){

@@ -1,5 +1,8 @@
 import * as THREE from 'three';
 import {basisFor} from './frames.js';
+import {commandAvailability} from './command-selection.js';
+import {solidActionTargets} from './solid-action-targets.js';
+import {hasBodyFillet} from './body-selection-actions.js';
 import {editableHole,pickExistingHole} from './hole-edit.js';
 import {drillName} from './hole-plan.js';
 import {editableThread} from './thread-edit.js';
@@ -122,7 +125,7 @@ const tools=[
  ['assemble','direct-coil-joint','コイル接合','single'],
  ['assemble','motionSetup-tool','動作確認','pairSelect'],
  ['assemble','direct-enclose','囲み形成','single','ケース 箱 蓋'],
- ['assemble','snap-lid-tool','被せ蓋','one','ふた'],
+ ['assemble','snap-lid-tool','被せ蓋','snapPair','ふた'],
  ['assemble','slide-lid-tool','スライド蓋','one','ふた'],
  ['assemble','cylinder-hinge-tool','円柱ヒンジ蓋','one','ふた'],
  ['print','reinforcement-rib-tool','補強リブサポート'],
@@ -167,8 +170,9 @@ const controlGroup=id=>{
  return 'select';
 };
 
-export function solidCommands({ids,history,holes,bodyName,count,plane,pull,circle,buttons,lookup}){
- const items=holes.map((h,i)=>holeCommand(h,i,bodyName,ids.length>1));
+export function solidCommands({ids,history,holes,bodyName,count,plane,pull,circle,buttons,lookup,meshes,available}){
+ const {excluded,snapPair}=solidActionTargets({ids,history,meshes,available});
+ const items=holes.filter(h=>!h.reason).map((h,i)=>holeCommand(h,i,bodyName,ids.length>1));
  const used=new Set(),one=ids.length===1;
  for(const f of history){
   if(!ids.includes(f.spec?.target))continue;
@@ -187,7 +191,8 @@ export function solidCommands({ids,history,holes,bodyName,count,plane,pull,circl
   join:'join-tool',shell:'shell-tool',boss:'boss-joint-tool'};
  for(const button of buttons){
   const id=button.dataset.selectionAction||button.id;
-  if(!id||button.disabled||button.closest('[hidden]')||button.style?.display==='none')continue;
+  if(!id||button.disabled||button.getAttribute?.('aria-disabled')==='true'||button.closest('[hidden]')||button.style?.display==='none')continue;
+  if((id==='join'||id==='align')&&count<2)continue;
   const label=button.textContent.trim();
   if(!label)continue;
   used.add(aliases[id]||id);
@@ -195,15 +200,16 @@ export function solidCommands({ids,history,holes,bodyName,count,plane,pull,circl
  }
  const edits=solidHistory(history,ids);
  for(const [group,id,label,mode,keywords=''] of tools){
-  if(used.has(id))continue;
+  if(used.has(id)||excluded?.has(id))continue;
   if((mode==='one'||mode==='single')&&!one)continue;
   if((mode==='pair'||mode==='pairSelect')&&count<2)continue;
+  if(mode==='snapPair'&&(ids.length>2||!commandAvailability('snapLid',{bodies:count}).enabled))continue;
   if(mode==='pull'&&!pull||mode==='circle'&&!circle||mode==='plane'&&!plane)continue;
-  if(mode==='fillets'&&!edits.some(e=>e.op==='fillet'))continue;
+  if(mode==='fillets'&&!hasBodyFillet(history,ids))continue;
   const button=lookup(id);
   if(!button||button.disabled||button.getAttribute('aria-disabled')==='true'||mode==='restore'&&button.hidden)continue;
-  const whole=['whole','single','fillets','pair'].includes(mode);
-  items.push({id,group,label,button,whole,keywords});
+  const whole=['whole','single','fillets','pair','snapPair'].includes(mode);
+  items.push({id,group,label,button,whole,keywords,...(mode==='snapPair'&&snapPair?{pair:snapPair}:{})});
  }
  if(one)items.push({id:'rename',label:'名前を変更',group:'view'},{id:'hide',label:'非表示にする',group:'view'});
  items.push({id:'delete',label:'ボディを削除…',group:'view',keywords:'消去'});

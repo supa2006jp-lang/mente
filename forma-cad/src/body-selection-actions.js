@@ -1,4 +1,20 @@
-export function createBodySelectionActions({container,onMove,onCopy,onCut,onDimensions,onFillet,onMirror,onRibMinimum}){
+import {filletBodyTargets} from './fillet-state.js';
+
+const filletTargets=new WeakMap();
+export function hasBodyFillet(history,ids){
+ if(!filletTargets.has(history)){
+  const targets=new Set();
+  for(const f of history)if(f.kind==='cadop'&&f.spec?.type==='fillet'){
+   for(const id of filletBodyTargets(f.spec))targets.add(id);
+  }
+  filletTargets.set(history,targets);
+ }
+ const targets=filletTargets.get(history);
+ for(const id of ids)if(targets.has(id))return true;
+ return false;
+}
+
+export function createBodySelectionActions({container,canCut=()=>true,canEditFillet=()=>true,onMove,onCopy,onCut,onDimensions,onFillet,onMirror,onRibMinimum}){
  container.style.zIndex='2';
  const group=document.createElement('div');group.id='body-selection-actions';group.hidden=true;
  group.style.cssText='display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:7px;pointer-events:auto';
@@ -17,5 +33,16 @@ export function createBodySelectionActions({container,onMove,onCopy,onCut,onDime
   button.onclick=action;group.append(button);
  }
  container.append(group);
- return {update(visible,{mirrorVisible=visible,selectedCount=0}={}){const shown=visible||mirrorVisible;group.hidden=!shown;group.style.display=shown?'grid':'none';for(const button of group.children){const mirror=button.id==='body-quick-mirror',rib=button.id==='body-quick-rib-minimum';button.hidden=mirror?!mirrorVisible:rib?(!visible||selectedCount<1):!visible;if(mirror)button.style.gridColumn=visible?'auto':'1 / -1';}}};
+ return {update(visible,{mirrorVisible=visible,selectedCount=0}={}){
+  const shown=visible||mirrorVisible;
+  group.hidden=!shown;group.style.display=shown?'grid':'none';
+  for(const button of group.children){
+   const mirror=button.id==='body-quick-mirror';
+   button.hidden=mirror?!mirrorVisible:!visible||
+    button.id==='body-quick-rib-minimum'&&selectedCount<1||
+    button.id==='body-quick-cut'&&!canCut()||
+    button.id==='body-quick-fillet'&&!canEditFillet();
+   if(mirror)button.style.gridColumn=visible?'auto':'1 / -1';
+  }
+ }};
 }

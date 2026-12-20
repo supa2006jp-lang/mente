@@ -84,6 +84,57 @@ async function verify(scenario){
   const primary=menu.locator('.solid-hole-link button').first();
   const click=async (p,opts)=>{await page.mouse.click(...await screen(p),opts);await page.waitForTimeout(220);};
   const escape=async()=>{await page.keyboard.press('Escape');await page.waitForTimeout(130);};
+  if(scenario==='lids'){
+   const base={...box,name:'本体',width:80,height:50,depth:30};
+   const lid={...base,id:'lid',name:'蓋',z:30,depth:12};
+   const other={...base,id:'other',name:'別部品',x:-94};
+   const row=(id,selector='.row-label')=>q('#bodies [data-body-id="'+id+'"] '+selector);
+   const snap=action('snap-lid-tool'),toolbar=q('#snap-lid-tool');
+   const noSnap=async()=>{
+    await group('assemble').click();
+    assert.equal(await snap.count(),0);
+    await group('all').click();
+    assert.equal(await snap.count(),0);
+    await search.fill('被せ蓋');
+    assert.equal(await snap.count(),0);
+    await escape();
+   };
+   await loadPlate(sample(base));
+   await q('#selection-mode').selectOption('face');
+   await click([1,0,30]);await menu.waitFor();
+   await noSnap();await group('assemble').click();await capture('single');
+   assert.equal(await toolbar.getAttribute('aria-disabled'),'true');
+   assert.equal(await action('slide-lid-tool').count(),1);
+   for(const id of ['ball-joint-tool','cylinder-hinge-tool','assembly-tool','offsetHinge-tool','dovetail-tool'])
+    assert.equal(await action(id).count(),0,id);
+   await escape();await row('b').click();await noSnap();
+   assert.ok(!await q('#body-quick-cut').isVisible());
+   assert.ok(!await q('#body-quick-fillet').isVisible());
+   await loadPlate(sample(base,other));await row('b').click();await noSnap();
+   await loadPlate({...sample(base,lid),workflowState:{version:1,parts:{version:1,locked:['body:lid']}}});
+   await row('b').click();await noSnap();assert.equal(await toolbar.getAttribute('aria-disabled'),'true');
+   console.log('PASS single body, separate bodies and locked lid excluded from categories, all and search');
+   await loadPlate(sample(base,lid));
+   await row('lid','.eye').click();await row('b').click();await noSnap();
+   assert.equal(await toolbar.getAttribute('aria-disabled'),'true');
+   await row('lid','.eye').click();
+   await row('lid').click();await row('b').click({modifiers:['Control']});
+   await group('assemble').click();await snap.waitFor();await capture('paired');
+   await snap.click();await q('#snap-lid-dialog').waitFor();
+   const pair=async()=>{
+    assert.equal(await q('#snap-lid-target').inputValue(),'b');
+    assert.equal(await q('#snap-lid-lidTarget').inputValue(),'lid');
+   };
+   await pair();
+   await q('#snap-lid-cancel').click();await q('#snap-lid-dialog').waitFor({state:'hidden'});
+   await loadPlate(sample(other,base,lid));await row('lid').click();
+   await search.fill('被せ蓋');await snap.click();await q('#snap-lid-dialog').waitFor();
+   await pair();await q('#snap-lid-apply:enabled').waitFor({timeout:100000});
+   await q('#snap-lid-apply').click();await q('#snap-lid-dialog').waitFor({state:'hidden',timeout:120000});
+   const saved=await save(),spec=saved.features.at(-1).spec;
+   assert.equal(spec.type,'snapLid');assert.equal(spec.target,'b');assert.equal(spec.lidTarget,'lid');
+   console.log('PASS hide and reshow, reversed pair and correct single lid among three solids, apply and save');
+  }
   if(scenario==='holes'){
    await loadPlate(sample(box));
    await openHole([-10,0,10]);await h('countersink').check();
@@ -228,5 +279,5 @@ async function verify(scenario){
  }finally{await browser.close();}
 }
 try{
- for(const scenario of ['selection','holes','thread'])await verify(scenario);
+ for(const scenario of ['lids','selection','holes','thread'])await verify(scenario);
 }finally{if(!remote)await new Promise(r=>server.close(r));}

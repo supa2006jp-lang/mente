@@ -40,7 +40,7 @@ import {createSolidActionMenu} from './solid-action-menu.js';
 import {restoreThreadEdit,changedThreadSpec} from './thread-edit.js';
 import {pickSolidOpening,solidHoles} from './solid-actions.js';
 import {captureBodyRenderSource,canReuseBodyRender} from './body-render-reuse.js';
-import {bodySelectionLocked,sketchSelectionLocked,selectionHitLocked} from './selection-locks.js';
+import {bodySelectionLocked,sketchSelectionLocked,selectionHitLocked,selectableSolidIds} from './selection-locks.js';
 import {workflowState,setWorkflowHiddenBodies,getPartSettings,setPartSettings,exportIncluded,workflowHistoryState,restoreWorkflowHistory} from './workflow-state.js';
 import {attachNote,resolveNoteAttachment} from './note-attachment.js';
 import {installEngineeringTools} from './engineering-tools.js';
@@ -454,7 +454,7 @@ import {createMoveTool} from './move-tool.js';
 import {offsetPlanePlacement,offsetPlaneFeature,offsetPlaneGridFace,OFFSET_PLANE_SIZE,OFFSET_PLANE_OPACITY} from './offset-plane.js';
 import {createOffsetPlanePreview} from './offset-plane-preview.js';
 let offsetPlanePreview=null;
-import {createBodySelectionActions} from './body-selection-actions.js';
+import {createBodySelectionActions,hasBodyFillet} from './body-selection-actions.js';
 import {createBodyFilletList} from './body-fillet-list.js';
 import {createFilletRadiusTool} from './fillet-radius-tool.js';
 import {createFilletRadiusHighlight} from './fillet-radius-highlight.js';
@@ -2911,7 +2911,10 @@ function showEdgeSelectionPreview(edges,mode,omitted=[],faces=[]){
  if(omitted.length)host.dataset.interiorEdgeExcludedCount=String(omitted.length);
 }
 const wholeBodyButton=document.createElement('button');wholeBodyButton.id='select-whole-body';wholeBodyButton.type='button';wholeBodyButton.hidden=true;wholeBodyButton.textContent='このソリッド全体を選択';wholeBodyButton.title='選択した面・辺が属するソリッドを、裏側の面も含めて選択';wholeBodyButton.onclick=()=>{if(wholeBodyButton.hidden)return;$('selection-mode').value='body';setSelectionMode('body');};$('measurement').append(wholeBodyButton);
-bodySelectionActions=createBodySelectionActions({onRibMinimum:()=>openRibAutoLayout({mode:'minimum'}),container:$('measurement'),onMove:()=>startBodyQuickMove(false),onCopy:()=>startBodyQuickMove(true),onCut:openBodyQuickCut,onMirror:()=>openDirectCommand('mirror'),onDimensions:()=>printDimensionsView?.open(),onFillet:()=>{if(!selectedBodies.size||stage!=='model'||sketch||pendingExtrude||moveTool?.active||document.querySelector('dialog[open]'))return;selectionPicker?.close();bodyDisplay?.stopExploded();bodyFilletList.open([...selectedBodies],selectedBody);}});
+bodySelectionActions=createBodySelectionActions({
+ canCut:()=>selectableSolidIds(meshes,2).length===2,
+ canEditFillet:()=>hasBodyFillet(features,selectedBodies),
+ onRibMinimum:()=>openRibAutoLayout({mode:'minimum'}),container:$('measurement'),onMove:()=>startBodyQuickMove(false),onCopy:()=>startBodyQuickMove(true),onCut:openBodyQuickCut,onMirror:()=>openDirectCommand('mirror'),onDimensions:()=>printDimensionsView?.open(),onFillet:()=>{if(!selectedBodies.size||stage!=='model'||sketch||pendingExtrude||moveTool?.active||document.querySelector('dialog[open]'))return;selectionPicker?.close();bodyDisplay?.stopExploded();bodyFilletList.open([...selectedBodies],selectedBody);}});
 function startBodyQuickMove(copy){
  if(!selectedBodies.size)return;selectionPicker?.close();bodyDisplay?.stopExploded();if(editingSectionSplitId)sectionControl.cancel();moveTool.start({copy});
 }
@@ -4201,10 +4204,10 @@ const selectionCommands=createSelectionCommands({
   let hasOtherBody=false,bodies=0;
   if(planarFaces){
    for(const [id,mesh] of meshes){
-    if(id!==faceBody&&mesh.visible){hasOtherBody=true;break;}
+    if(id!==faceBody&&mesh.visible&&!bodySelectionLocked(id)){hasOtherBody=true;break;}
    }
   }
-  for(const id of selectedBodies)if(meshes.get(id)?.visible&&++bodies===2)break;
+  for(const id of selectedBodies)if(!solidActionUnavailable(id)&&++bodies===2)break;
   const edges=selectedEdges.some(edge=>meshes.get(edge.bodyId)?.visible);
   return {available:true,planarFaces,faceCount,faceBodies,edges,cylinder,bodies,hasOtherBody,canExtrude:faceCount>0&&planarFaces===faceCount&&!!selectedExtrudeShortcut()};
  },
@@ -4238,10 +4241,9 @@ function solidActionContext(){
  const faces=selectedFaces.length,edges=selectedEdges.length;
  const key=patternCenter||(selectedBodies.size?selectedBodies:edges?selectedEdge:faces?selectedFaces.at(-1):selectedFace||selectedSurface);
  if(!key)return null;
- let count=0;
- for(const [id,mesh] of meshes)if(mesh.visible&&!bodySelectionLocked(id)&&++count===2)break;
+ const available=selectableSolidIds(meshes);
  const plane=!!selectedFace?.outer&&faces<=1;
- return {key,history:features,ids,count,plane,size:selectedBodies.size||edges||faces,
+ return {key,history:features,ids,meshes,available,count:available.length,plane,size:selectedBodies.size||edges||faces,
   point:patternCenter?.point||!selectedBodies.size&&(edges===1?selectedEdge?.point:faces===1?selectedFaces[0].point:null),
   margin:Math.min(.55,viewHeight()/Math.max(1,host.clientHeight)*4),
   pull:plane||faces===1&&Number.isFinite(selectedSurface?.radius)||faces>1&&selectedFaces.every(f=>f.plane?.outer||f.planeSeed),
@@ -4254,7 +4256,7 @@ function solidActionUnavailable(id){
 }
 let editingThread=null;
 function runSolidAction(item,ids,holeIds){
- if(ids.some(id=>solidActionUnavailable(id)))return;
+ if((item.pair||ids).some(id=>solidActionUnavailable(id)))return;
  selectionPicker?.close({force:true});
  if(item.holeId){
   if(!holeIds.has(item.holeId))return;
@@ -4286,8 +4288,8 @@ function runSolidAction(item,ids,holeIds){
  }
  // Whole-body operations also work when the selection was a face or an
  // edge. Keep the user's selection filter for their next canvas click.
- if(item.whole&&!selectedBodies.size){
-  commitBodySelection(new Set(ids));
+ if(item.pair||item.whole&&!selectedBodies.size){
+  commitBodySelection(new Set(item.pair||ids));
   updateSelectionUI();
  }
  item.button.click();
@@ -6418,13 +6420,15 @@ $('image-relief-tool')?.addEventListener('click',()=>openSvgWrap('image'));
 $('image-relief-selected-cylinder')?.addEventListener('click',()=>openSvgWrap('image'));
 $('surface-pattern-tool').onclick=$('pattern-selected-cylinder').onclick=()=>openSvgWrap('generated');
 
-const snapLidController=onFirstOpen(()=>snapLidDialog({scene,meshes,camera,canvas:renderer.domElement,host,kernel:kernelClient,getFeatures:()=>features,getSelection:()=>[...selectedBodies],bodyName:bodyDisplayName,download,checkedGeneratedStl,fitPreview:box=>{const center=fitSelectionBox(camera,box,host.clientWidth,host.clientHeight);if(center)controls.target.copy(center);controls.update();},notify,apply:async(spec,result,editing,original,isCurrent)=>{
+const snapLidController=onFirstOpen(()=>snapLidDialog({scene,meshes,camera,canvas:renderer.domElement,host,kernel:kernelClient,getFeatures:()=>features,getSelection:selectionBodyIds,bodyName:bodyDisplayName,download,checkedGeneratedStl,fitPreview:box=>{const center=fitSelectionBox(camera,box,host.clientWidth,host.clientHeight);if(center)controls.target.copy(center);controls.update();},notify,apply:async(spec,result,editing,original,isCurrent)=>{
  if(features!==original||!isCurrent())throw Error('モデルが変更されました');
  if(editing){const index=features.findIndex(f=>f.id===editing.id);if(index<0)throw Error('工程が見つかりません');const next=clone(features);next[index]={...next[index],spec,...result};const updated=index+1<next.length?await kernelClient.run(next,{type:'replay',before:original,start:index+1}):{features:next};if(features!==original||!isCurrent())throw Error('計算をキャンセルしました');setProject(updated.features);}
  else setProject([...features,{kind:'cadop',id:spec.id,name:'被せ蓋',spec,...result}]);selected=null;stage='model';dropPreview();syncFields();renderTree();
 }}));
 const snapLidButton=document.createElement('button');snapLidButton.id='snap-lid-tool';snapLidButton.type='button';snapLidButton.title='上下に分割した2つのボディを、内側の山と溝で固定する本体・蓋に変換';snapLidButton.innerHTML='<svg class="cad-tool-icon" width="28" height="28" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 6 13-5 13 5-13 5Z" fill="currentColor" fill-opacity=".16"/><path d="M3 6v2l13 5 13-5V6M16 11v2"/><path d="m3 17 13-5 13 5-13 5Z"/><path d="M3 17v9l13 5 13-5v-9M16 22v9"/></svg>被せ蓋';$('shell-tool').after(snapLidButton);
-snapLidButton.onclick=()=>{if(stage!=='model'||$('tools-dialog').open){notify('編集中の操作を終了してから被せ蓋を作成してください');return;}bodyDisplay?.stopExploded();finishSketch(false);clearEdgeSelection();clearFaceSelection();$('measurement').hidden=true;snapLidController.open();};
+snapLidButton.onclick=()=>{if(stage!=='model'||$('tools-dialog').open){notify('編集中の操作を終了してから被せ蓋を作成してください');return;}bodyDisplay?.stopExploded();finishSketch(false);$('measurement').hidden=true;
+ // The edge reset also clears body selection. Let the editor read the pair first.
+ snapLidController.open();clearEdgeSelection();clearFaceSelection();};
 
 const slideLidController=onFirstOpen(()=>slideLidDialog({getControls:()=>controls,viewGrip:()=>setView('top'),getLidTransparent:()=>bodyDisplay?.lidTransparent??false,setLidTransparent:value=>bodyDisplay?.setLidTransparent(value),scene,meshes,camera,canvas:renderer.domElement,host,kernel:kernelClient,getFeatures:()=>features,getSelection:()=>[...selectedBodies,...selectedFaces.map(f=>f.bodyId),...selectedEdges.map(f=>f.bodyId),selectedBody].filter(Boolean),bodyName:bodyDisplayName,fitPreview:box=>{const center=fitSelectionBox(camera,box,host.clientWidth,host.clientHeight);if(center)controls.target.copy(center);controls.update();},notify,download,apply:async(spec,result,editing,original,isCurrent)=>{
  if(features!==original||!isCurrent())throw Error('モデルが変更されました');
@@ -6955,7 +6959,7 @@ workspaceImprovements=installWorkspaceImprovements({
  getSelectionState:()=>editingThread&&$('tools-dialog').open&&$('cad-command').value==='thread'
   ?{bodies:meshes.size,bodyIds:[editingThread.spec.target],faces:1,cylinder:true,threadSurface:true,
     names:{[editingThread.spec.target]:bodyDisplayName(editingThread.spec.target)}}
-  :({sketchMoveSelection:!!activeSketchMoveReference(),bodies:meshes.size,sketches:visibleSketchFeatures().length,sketchSelection:selectedSketchSegments.size||Number(features.some(f=>f.id===selected&&f.kind==='sketch')),bodyIds:selectionBodyIds(),edges:selectedEdges.length,faces:selectedFaces.length||(selectedFace?1:0),cylinder:!!selectedSurface&&!selectedFace,threadSurface:!!selectedThreadSurface(),names:Object.fromEntries(selectionBodyIds().map(id=>[id,bodyDisplayName(id)]))}),
+  :({sketchMoveSelection:!!activeSketchMoveReference(),bodies:meshes.size,selectableBodies:selectableSolidIds(meshes,2).length,sketches:visibleSketchFeatures().length,sketchSelection:selectedSketchSegments.size||Number(features.some(f=>f.id===selected&&f.kind==='sketch')),bodyIds:selectionBodyIds(),edges:selectedEdges.length,faces:selectedFaces.length||(selectedFace?1:0),cylinder:!!selectedSurface&&!selectedFace,threadSurface:!!selectedThreadSurface(),names:Object.fromEntries(selectionBodyIds().map(id=>[id,bodyDisplayName(id)]))}),
  notify,
  canOpen:()=>stage==='model'&&!pendingExtrude&&!extrusionBusy&&!sketch&&!document.querySelector('dialog[open]')&&!moveTool?.active&&$('section-panel')?.hidden!==false,
  canUse:()=>stage==='model'&&!pendingExtrude&&!sketch&&!moveTool?.active&&!bodyDisplay?.exploded&&!document.querySelector('dialog[open]')&&$('print-quality-panel')?.hidden!==false&&$('print-preflight-panel')?.hidden!==false&&$('print-dimensions-panel')?.hidden!==false,
