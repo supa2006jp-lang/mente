@@ -22,3 +22,18 @@ export function compactExtrusionRequest(features,spec){
  if(!['barrierPreparedPreview','extrusionToolPreview','extrusionJoinInspect','extrusionBatch','extrusion'].includes(operation?.type))return {features,spec};
  return compactKernelData({features,spec});
 }
+
+// Only the binary STL consumer can use these compact buffers. Keep native
+// doubles through validation and reuse, and round once in STLExporter.
+// Unresolved or repaired bodies retain their full mesh and comparison data.
+export function transferStlMeshes(result){
+ const report=result.inspection;
+ if(!report?.ok||!report.complete||report.repairedBodies||report.removedOverlapFaces||result.comparisons?.length)return [];
+ const buffers=[];
+ result.outputs=result.outputs.map(({id,vertices,triangles})=>{
+  const positions=new Float64Array(vertices),indices=new Uint32Array(triangles);
+  buffers.push(positions.buffer,indices.buffer);
+  return {id,vertices:positions,triangles:indices};
+ });
+ return buffers;
+}

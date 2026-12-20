@@ -4,16 +4,22 @@ import {repairComparison,requiresRepairReview} from './export-repair-comparison.
 import {exportGeometryKey,exportRepairCache} from './export-repair-cache.js';
 import {stlInspectionSummary} from './stl-mesh-health.js';
 
-export async function prepareCheckedExport(bodies,run,{isCurrent=()=>true,onProgress,onInspection,onPrepared,reviewRepair,autoRepair=featureEnabled('stlAutoRepair'),policy=repairPolicy(),format='stl',initial,cache=null}={}){
+export async function prepareCheckedExport(bodies,run,{isCurrent=()=>true,onProgress,onInspection,onPrepared,reviewRepair,autoRepair=featureEnabled('stlAutoRepair'),policy=repairPolicy(),format='stl',initial,cache=null,binaryStl=false}={}){
  const ensure=()=>{if(!isCurrent())throw Object.assign(Error('モデルが変更されたため出力を中止しました。もう一度保存してください'),{code:'cancelled'});};ensure();
- const keys=[],hits=[],missing=[];for(const body of bodies){const key=cache?await exportGeometryKey(body,{format,policy,autoRepair}):null;ensure();keys.push(key);const hit=cache?.get(key);hits.push(hit);if(!hit)missing.push(body);}
+ const keys=[],hits=[],missing=[];for(const body of bodies){const key=cache?await exportGeometryKey(body,{format,policy,autoRepair,binaryStl}):null;ensure();keys.push(key);const hit=cache?.get(key);hits.push(hit);if(!hit)missing.push(body);}
  let result;
  if(!missing.length)result={outputs:hits.flatMap(h=>h.outputs),inspection:stlInspectionSummary(hits.flatMap(h=>h.inspection.rows)),comparisons:hits.flatMap(h=>h.comparisons||[])};
  else{
-  result=initial||await run([],{type:'stlMeshes',bodies:missing,repairOverlaps:true},{onProgress});ensure();
+  result=initial||await run([],{type:'stlMeshes',bodies:missing,repairOverlaps:true,...(binaryStl?{binaryStl:true}:{})},{onProgress});ensure();
   if(!initial&&hits.some(Boolean))result={...result,outputs:[...result.outputs,...hits.filter(Boolean).flatMap(h=>h.outputs)],inspection:stlInspectionSummary([...result.inspection.rows,...hits.filter(Boolean).flatMap(h=>h.inspection.rows)]),comparisons:[...(result.comparisons||[]),...hits.filter(Boolean).flatMap(h=>h.comparisons||[])]};
   if(autoRepair&&result.inspection?.ok===false&&result.inspection.complete&&result.inspection.rows?.length&&result.outputs?.length){
    onProgress?.({stage:'出力用のコピーを自動修復しています…'});ensure();
+   // Mixed cache hits may include transferred STL buffers. Repair can merge
+   // bodies and needs its ordinary mutable arrays, including the checked ones.
+   if(binaryStl)for(const output of result.outputs){
+    if(output.vertices instanceof Float64Array)output.vertices=Array.from(output.vertices);
+    if(output.triangles instanceof Uint32Array)output.triangles=Array.from(output.triangles);
+   }
    try{result=await run([],{type:'stlAutoRepair',result,policy,format},{onProgress});}
    catch(error){ensure();result={...result,inspection:{...result.inspection,rows:result.inspection.rows.map(row=>row.ok?row:{...row,autoRepairFailure:'自動修復を完了できませんでした：'+error.message})}};}
    ensure();

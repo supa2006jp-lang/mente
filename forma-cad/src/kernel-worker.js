@@ -1,3 +1,4 @@
+import {transferStlMeshes} from './kernel-transfer.js';
 import {restoreLayoutGroupCache} from './rib-layout-cache.js';
 import {importStepBodies} from './step-import.js';
 import {inspectStlImport,simplifyStlImport,convertStlImport} from './stl-import.js';
@@ -73,7 +74,8 @@ self.onmessage=({data})=>{
   const result=job?await supportPreview(runOperationSteps(data.features,data.spec,progress),job,phases):
    (data.spec?.type==='coilJoint'||data.spec?.type==='replay'&&data.features.slice(data.spec.start||0).some(f=>f.spec?.type==='coilJoint'))?await coilOperation(runOperationSteps(data.features,data.spec,progress),phases,progress):
    data.spec?.type==='stepImport'?await importStepBodies(data.spec):withPhaseTimings(phases,compute);
-  self.postMessage({id:data.id,result,...(timing?{timings:timing.report()}:{})});
+  const transfer=data.spec?.type==='stlMeshes'&&data.spec.binaryStl===true?transferStlMeshes(result):[];
+  self.postMessage({id:data.id,result,...(timing?{timings:timing.report()}:{})},transfer);
  }catch(e){
   const details={};for(const key of ['code','diagnostics','featureId','featureIndex','failedOperation','supportClearanceRegions','supportCoverage','supportAdjustmentHints','referenceRepair','layoutRepair'])if(e?.[key]!==undefined)details[key]=e[key];
   self.postMessage({id:data.id,error:typeof e==='number'?'形状計算に失敗しました。寸法や選択を変更してください。':e.message||String(e),details,...(timing?{timings:timing.report()}:{})});

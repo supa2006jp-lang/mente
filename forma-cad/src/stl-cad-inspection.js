@@ -1,13 +1,38 @@
 import * as R from 'replicad';
 import {cadMesh} from './cad-mesh.js';
+import {batchedStlMesh} from './stl-cad-mesh.js';
 import {STL_MESH} from './mesh-quality.js';
 import {solidMeshComplete} from './solid-mesh.js';
 import {inspectStlMesh} from './stl-mesh-health.js';
 import {canonicalStlCadVertices} from './stl-cad-vertices.js';
 
+function checkedMesh(shape,options,meshShape,auditOptions,batch){
+ const oc=R.getOC();
+ oc.BRepTools.Clean(shape.wrapped,true);
+ if(batch){
+  let retry=true;
+  try{
+   const mesh=batchedStlMesh(shape,options);
+   if(mesh){
+    const audit=inspectStlMesh(mesh,auditOptions);
+    if(audit.ok&&!audit.removedDegenerate&&solidMeshComplete(shape,mesh)){
+     return {mesh,audit,surfaceComplete:true};
+    }
+   }else retry=false;
+  }catch{
+   // A face may require adjacent surfaces for its edge discretization.
+  }
+  // Always discard partial triangulations before remeshing at the same
+  // settings. Repair decisions belong to the original whole-solid pass.
+  if(retry)oc.BRepTools.Clean(shape.wrapped,true);
+ }
+ const mesh=meshShape(shape,options);
+ return {mesh,audit:inspectStlMesh(mesh,auditOptions),surfaceComplete:solidMeshComplete(shape,mesh)};
+}
+
 // Every attempt deserializes independently. Never alter the document BREP,
 // offset surfaces, fill a hole, fuse parts or modify the CAD topology to repair STL.
-export function inspectCadStl(body,{onProgress,meshShape=cadMesh,includeComponents=false,includeIssueSegments=false}={}){
+export function inspectCadStl(body,{onProgress,meshShape=cadMesh,binaryStl=false,includeComponents=false,includeIssueSegments=false}={}){
  let first=null,best=null,bestScore=Infinity,attempts=0;
  const auditOptions={includeComponents,includeIssueSegments};
  for(const [attempt,options]of [STL_MESH,{tolerance:.01,angularTolerance:.08},{tolerance:.03,angularTolerance:.1}].entries()){
@@ -17,7 +42,10 @@ export function inspectCadStl(body,{onProgress,meshShape=cadMesh,includeComponen
    const analyzer=new (R.getOC().BRepCheck_Analyzer)(shape.wrapped,true,false);let valid;try{valid=analyzer.IsValid();}finally{analyzer.delete();}
    if(!valid)return {output:null,report:{id:body.id,ok:false,complete:true,triangles:0,removedDegenerate:0,issues:[{code:'invalid-cad'}],segments:[],attempts:attempt+1,repaired:false}};
    onProgress?.({stage:attempt?'STLの面を作り直して再検査しています':'STLの隙間・面の欠落を検査しています',bodyId:body.id});
-   R.getOC().BRepTools.Clean(shape.wrapped,true);let mesh=meshShape(shape,options),audit=inspectStlMesh(mesh,auditOptions),adjustedVertices=0;const surfaceComplete=solidMeshComplete(shape,mesh),originalIssues=audit.issues;
+   const batch=binaryStl&&attempt===0&&meshShape===cadMesh;
+   let {mesh,audit,surfaceComplete}=checkedMesh(shape,options,meshShape,auditOptions,batch);
+   let adjustedVertices=0;
+   const originalIssues=audit.issues;
    if(surfaceComplete&&audit.counts.boundary){
     try{const canonical=canonicalStlCadVertices(shape,mesh);if(canonical.adjustedVertices&&solidMeshComplete(shape,canonical.mesh)){mesh=canonical.mesh;adjustedVertices=canonical.adjustedVertices;audit=inspectStlMesh(mesh,auditOptions);}}catch{}
    }

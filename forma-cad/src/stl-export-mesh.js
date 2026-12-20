@@ -16,10 +16,15 @@ export function stlMeshSnapshot(features,meshes,ids){
  if(!bodies.length)throw Error('表示中のソリッドがありません');return bodies;
 }
 export async function createPreciseStl(bodies,run,options={}){
- const result=await prepareCheckedExport(bodies,run,options);
+ const result=await prepareCheckedExport(bodies,run,{...options,binaryStl:true});
  const group=new THREE.Group();
  try{
-  for(const output of result.outputs){const geometry=new THREE.BufferGeometry();geometry.setAttribute('position',new THREE.Float32BufferAttribute(output.vertices,3));geometry.setIndex(output.triangles);group.add(new THREE.Mesh(geometry));}
+  for(const {vertices,triangles} of result.outputs){
+   const geometry=new THREE.BufferGeometry();
+   geometry.setAttribute('position',new THREE.Float32BufferAttribute(vertices,3));
+   geometry.setIndex(triangles instanceof Uint32Array?new THREE.BufferAttribute(triangles,1):triangles);
+   group.add(new THREE.Mesh(geometry));
+  }
   group.updateMatrixWorld(true);return new STLExporter().parse(group,{binary:true});
  }finally{group.traverse(object=>{object.geometry?.dispose();object.material?.dispose();});}
 }
