@@ -373,6 +373,7 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
   close();showQuick(ctx);drawList();
  }
  doc.addEventListener('pointerdown',event=>{
+  if(event.target.closest?.('#forma-manual,#manual-coach'))return;
   if((category||search.value)&&!panel.contains(event.target)&&!header.contains(event.target)&&root.hidden)close();
  },true);
  return {update,close,escape,aim,aimRim};

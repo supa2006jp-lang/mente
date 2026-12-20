@@ -211,6 +211,33 @@ async function verify(scenario){
    }
    console.log('PASS direct copy and removal of one of two fillets or chamfers');
   }
+  if(scenario==='manual'){
+   const bore=(id,x,depth)=>({...box,id,profile:'circle',hole:true,target:'b',operation:'cut',diameter:4,depth,x,z:10});
+   await loadPlate(sample(box,bore('first',-12,-6),{...bore('other',12,-10.01),holeThrough:true}));
+   await topView();await q('#selection-mode').selectOption('body');await click([-12,0,10]);
+   const book=q('#measurement button[data-manual=choose]'),reader=q('#forma-manual[open]');
+   const where=reader.locator('.manual-where');
+   const selectors=['.solid-dimensions','[data-feature=position]','[data-feature=copy]',
+    '[data-feature=diameter]','[data-feature=remove]','input[type=search]'];
+   for(const [i,selector] of selectors.entries()){
+    await book.click();await reader.waitFor();
+    assert.equal(await where.count(),selectors.length);
+    await where.nth(i).click();
+    await menu.locator(selector+'[data-manual-highlight]').waitFor({timeout:5000});
+    await q('#manual-coach .close').click();
+   }
+   await quick('position').click();
+   const u=fieldKey('distanceU');await u.fill('20.5');
+   await book.click();await reader.waitFor();await escape();
+   await reader.waitFor({state:'hidden'});near(Number(await u.inputValue()),20.5);
+   assert.ok(await q('[data-move-axis=U]').isVisible());
+   await inlineBtn('back').click();
+   await search.fill('スポイト');await action('selection-copy').waitFor();
+   await book.click();await reader.waitFor();await reader.locator('[data-manual-close]').click();
+   assert.equal(await search.inputValue(),'スポイト');await action('selection-copy').waitFor();
+   await escape();near((await save()).features[1].x,-12);
+   console.log('PASS six manual locations, selected hole, draft position and search survive opening help');
+  }
   if(scenario==='related'){
    await loadPlate(sample({...box,x:-75,id:'other'},box,{...box,id:'tall',x:75,depth:16}));
    await q('#selection-mode').selectOption('face');
@@ -567,6 +594,6 @@ async function verify(scenario){
  }finally{await browser.close();}
 }
 try{
- const scenarios=['lids','selection','holes','thread','extras','edge-series','placement','related','copy-tap','copy-edge'];
+ const scenarios=['lids','selection','holes','thread','extras','edge-series','placement','related','copy-tap','copy-edge','manual'];
  for(const scenario of only||scenarios){assert.ok(scenarios.includes(scenario),scenario);await verify(scenario);}
 }finally{if(!remote)await new Promise(r=>server.close(r));}

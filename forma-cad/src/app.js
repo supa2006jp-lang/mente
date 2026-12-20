@@ -4261,9 +4261,11 @@ function solidFocusPoint(){
  return selectedFaces.length===1?selectedFaces[0].point:selectedFaces.length?null:selectedSurface?.point;
 }
 function canOfferSolidActions(){
+ // Reading the manual makes the canvas inert but should keep the picked
+ // hole, the inline form and its controls available for "場所を表示".
  return !solidWorkflow.active&&!measurementPanel.hidden&&stage==='model'&&!sketch&&!holeActive&&!pendingExtrude&&!extrusionBusy&&
   !machiningBusy&&!deletingSketch&&!moveTool?.active&&!dimensionMeasure?.active&&!bodyDisplay?.exploded&&
-  !imageReferences?.picking&&!document.querySelector('dialog[open]');
+  !imageReferences?.picking&&!document.querySelector('dialog[open]:not(#forma-manual)');
 }
 function solidActionContext(){
  if(!canOfferSolidActions()||pointDistance.active||interiorEdgeTool?.busy||perpendicularSketchTool?.active||
