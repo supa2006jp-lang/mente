@@ -727,6 +727,7 @@ subscribeKernelActivity(({state})=>{
 const projectCompactor=createProjectCompactor(kernelClient);
 function releaseViewportCaches(){
  projectCompactor.clear();
+ exportRepairCache.clear();
  // The scene, current edits, exact preview in use and undo/redo stay live.
  renderer.renderLists.dispose();
  // Incremental redraw stores exact copies of the vertex buffers. If dropped,
@@ -2077,7 +2078,7 @@ async function verifyLoadedProjectDisplay(original){
     if(documentRevision===projectDocumentRevision&&features===original&&!document.hidden)projectCompactor.prepare(original,preparedSave);
     finishPreparation();
    }
-  });
+  }).finally(()=>projectDisplayVerifier.releaseIfIdle());
   if(documentRevision!==projectDocumentRevision||features!==original)return;
   host.dataset.projectDisplayRepair=JSON.stringify({count:repair.records.length,warnings:repair.warnings});
   if(!repair.records.length)return;
@@ -2460,7 +2461,7 @@ function openOutput(initial){
  const frameIndex=frames.findIndex(f=>selectedIds.includes(f.spec.target)||f.outputs.some(o=>selectedIds.includes(o.id)));
  const defaultFrame=frames.length&&(!selectedIds.length||frameIndex>=0);
  const format=initial??(defaultFrame?'frame3mf':'stl');
- outputDialog.open({scope:()=>[...meshes].map(([id,b])=>{const p=cadPosition(b.geometry);return {id,label:bodyDisplayName(id),hidden:hiddenBodies.has(id),excluded:!shown.has(id),vertices:Array.from(p.array),triangles:b.geometry.index?Array.from(b.geometry.index.array):Array.from({length:p.count},(_,i)=>i)};}),initial:format,initialTarget:format==='frame3mf'&&frames.length>1&&frameIndex>=0?frameIndex+1:0,isCurrent:valid,choices:[
+ outputDialog.open({scope:()=>[...meshes].map(([id,b])=>{const p=cadPosition(b.geometry);return {id,label:bodyDisplayName(id),hidden:hiddenBodies.has(id),excluded:!shown.has(id),vertices:p.array,triangles:b.geometry.index?.array??Array.from({length:p.count},(_,i)=>i)};}),initial:format,initialTarget:format==='frame3mf'&&frames.length>1&&frameIndex>=0?frameIndex+1:0,isCurrent:valid,choices:[
   {id:'frame3mf',label:'3MF（T溝フレーム・180 mmプレート）',entries:frameEntries},
   {id:'repairModel',label:'印刷用に修復（一体化）',entries:stage==='model'?groups.filter(g=>g.ids.length).map(g=>modelRepairOutput(g,original,valid)):[]},
   {id:'fourColors',label:'4色にまとめる',entries:stage==='model'?[

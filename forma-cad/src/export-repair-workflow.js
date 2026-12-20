@@ -31,7 +31,7 @@ export async function prepareCheckedExport(bodies,run,{isCurrent=()=>true,onProg
  ensure();onInspection?.(result.inspection,result);ensure();
  const sourceIds=(result.outputs??[]).flatMap(o=>o.sourceIds||[o.id]),covered=new Set(sourceIds),rows=result.inspection?.rows||[];
  if(!result.inspection?.ok||!result.inspection.complete||result.inspection.checkedBodies!==bodies.length||sourceIds.length!==bodies.length||covered.size!==bodies.length||!bodies.every(b=>covered.has(b.id))||rows.length!==bodies.length||new Set(rows.map(r=>r.id)).size!==bodies.length||!bodies.every(b=>rows.some(r=>r.id===b.id))){throw Object.assign(Error('出力検査で未解決の問題が見つかったため保存を中止しました。問題箇所を確認してください'),{code:'stl-inspection',inspection:result.inspection});}
- if(cache)for(let i=0;i<bodies.length;i++){const id=bodies[i].id,output=result.outputs.find(o=>o.id===id&&(!o.sourceIds||o.sourceIds.length===1)),row=rows.find(r=>r.id===id);if(output)cache.set(keys[i],{outputs:[output],inspection:stlInspectionSummary([row]),comparisons:result.comparisons.filter(c=>c.id===id)});}
+ if(cache)for(let i=0;i<bodies.length;i++){const id=bodies[i].id,output=result.outputs.find(o=>o.id===id&&(!o.sourceIds||o.sourceIds.length===1)),row=rows.find(r=>r.id===id);if(output&&hits[i]?.outputs?.[0]!==output)cache.set(keys[i],{outputs:[output],inspection:stlInspectionSummary([row]),comparisons:result.comparisons.filter(c=>c.id===id)});}
  if(requiresRepairReview(result.comparisons)){
   if(!reviewRepair)throw Object.assign(Error('修復で形状が大きく変わるため、比較画面で確認してから保存してください'),{code:'repair-review-required',inspection:result.inspection});
   const accepted=await reviewRepair(result,{isCurrent,format,policy});ensure();if(!accepted)throw Object.assign(Error('修復結果の保存を取り消しました。元のモデルは変更していません。'),{code:'cancelled'});

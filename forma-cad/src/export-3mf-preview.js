@@ -248,7 +248,12 @@ export function createExport3mfPreview(viewport,onPick=()=>{},onDirectionChange)
    removeAccent(mesh);mesh.removeFromParent();mesh.geometry.dispose();mesh.material.dispose();
   }
   if(grid){grid.removeFromParent();grid.geometry.dispose();grid.material.dispose();grid=null;}
-  renderer?.clear();
+  // Disposed geometries can still be retained by the last WebGL render list.
+  // The next show() will size the drawing buffer to the visible dialog.
+  if(renderer){
+   renderer.renderLists.dispose();
+   if(width||height){renderer.setSize(1,1,false);width=height=0;}
+  }
  }
  function focus(id){
   focusId=id;
@@ -358,7 +363,11 @@ export function createExport3mfPreview(viewport,onPick=()=>{},onDirectionChange)
    renderer.domElement.setAttribute('aria-label',paint?'部品をクリックして着色する3Dプレビュー':'保存する形状と除外する部品の3Dプレビュー');
    for(const {id,vertices,triangles,color,faceColors,paintIndex,overlay=false,autoFace=false,ghost=false} of parts){
     if(!vertices?.length||!triangles?.length)continue;
-    let geometry=new THREE.BufferGeometry().setAttribute('position',new THREE.Float32BufferAttribute(vertices,3)).setIndex(triangles);
+    // The scope preview only reads these attributes. Share typed display
+    // arrays without converting them to large temporary JS arrays first.
+    const position=vertices instanceof Float32Array?new THREE.BufferAttribute(vertices,3):new THREE.Float32BufferAttribute(vertices,3);
+    const index=ArrayBuffer.isView(triangles)?new THREE.BufferAttribute(triangles,1):triangles;
+    let geometry=new THREE.BufferGeometry().setAttribute('position',position).setIndex(index);
     geometry.computeVertexNormals();
     if(faceColors){
      const indexed=geometry;geometry=indexed.toNonIndexed();indexed.dispose();

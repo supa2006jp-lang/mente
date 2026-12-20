@@ -1,3 +1,4 @@
+import {indexMeshVertices,validMeshIndex,zeroArea,MeshEdges} from './mesh-audit-buffers.js';
 import {inspectStlMesh} from './stl-mesh-health.js';
 
 // 3MF edges share vertex indices, unlike STL's independent triangles. Merge
@@ -6,24 +7,28 @@ export function inspectIndexed3mfMesh(mesh){
  const v=mesh?.vertices,t=mesh?.triangles;
  if(!Array.isArray(v)||!Array.isArray(t)||!v.length||v.length%3||!t.length||t.length%3)throw Error('3MFの形状データが不完全です');
  if(t.length/3>400000)throw Error('3MFの三角形数が検査の上限を超えています');
- const vertices=[],triangles=[],colors=mesh.colors?[]:null,map=new Int32Array(v.length/3),ids=new Map(),edges=new Map();
- for(let i=0;i<v.length;i+=3){
-  const point=v.slice(i,i+3);if(!point.every(n=>Number.isFinite(n)&&Number.isFinite(Math.fround(n))))throw Error('3MFの頂点座標が不正です');
-  const key=point.join(',');let id=ids.get(key);if(id===undefined){id=vertices.length/3;ids.set(key,id);vertices.push(...point);}map[i/3]=id;
- }
+ const data=indexMeshVertices(v);
+ if(!data)throw Error('3MFの頂点座標が不正です');
+ const {points:vertices,map}=data,triangles=[],colors=mesh.colors?[]:null,edges=new MeshEdges(t.length);
  for(let i=0;i<t.length;i+=3){
-  const indices=t.slice(i,i+3);if(!indices.every(n=>Number.isInteger(n)&&n>=0&&n<map.length))throw Error('3MFの三角形の参照先が不正です');
-  const [a,b,c]=indices.map(n=>map[n]),p=[a,b,c].map(n=>vertices.slice(n*3,n*3+3)),u=p[1].map((n,k)=>n-p[0][k]),w=p[2].map((n,k)=>n-p[0][k]);
-  if(u[1]*w[2]-u[2]*w[1]===0&&u[2]*w[0]-u[0]*w[2]===0&&u[0]*w[1]-u[1]*w[0]===0)continue;
+  const x=t[i],y=t[i+1],z=t[i+2];
+  if(!validMeshIndex(x,map.length)||!validMeshIndex(y,map.length)||!validMeshIndex(z,map.length))throw Error('3MFの三角形の参照先が不正です');
+  const a=map[x],b=map[y],c=map[z];
+  if(zeroArea(vertices,a,b,c))continue;
   triangles.push(a,b,c);
   colors?.push(mesh.colors[i/3]);
-  for(const [x,y]of [[a,b],[b,c],[c,a]]){const key=Math.min(x,y)+','+Math.max(x,y);let edge=edges.get(key);if(!edge){edge={count:0,sign:0};edges.set(key,edge);}edge.count++;edge.sign+=x<y?1:-1;}
+  edges.add(a,b);edges.add(b,c);edges.add(c,a);
  }
  const indexed={vertices,triangles,...(colors?{colors}:{})};
- const irregular=[...edges.values()].filter(edge=>edge.count!==2||edge.sign!==0);
- if(!triangles.length||irregular.length){
+ let irregular=false,coincident=true;
+ for(let i=0;i<edges.size;i++){
+  if(edges.count[i]===2&&edges.sign[i]===0)continue;
+  irregular=true;
+  if(edges.count[i]<=2||edges.sign[i]!==0)coincident=false;
+ }
+ if(!triangles.length||irregular){
   const error=Error('3MFの面の接続に問題があるため出力を中止しました。形状を確認してください');
-  if(irregular.length&&irregular.every(edge=>edge.count>2&&edge.sign===0))error.code='coincident-support-edges';
+  if(irregular&&coincident)error.code='coincident-support-edges';
   return {mesh:indexed,error};
  }
  const audit=inspectStlMesh({vertices,triangles});

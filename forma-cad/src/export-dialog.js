@@ -144,7 +144,7 @@ export function createExportDialog({createPreview}={}){
   cameraEntry=nextEntry;
   find('alternate').hidden=true;
   loadController?.abort();loadController=null;
-  payload=undefined;view?.clear();preview.hidden=true;excluded.replaceChildren();find('compare').hidden=true;
+  payload=undefined;paintSpace=null;view?.clear();preview.hidden=true;excluded.replaceChildren();find('compare').hidden=true;find('compare').onclick=null;
   detailCheck?.dispose();detailCheck=null;layerView?.dispose();layerView=null;wipe.hidden=true;compareColors.hidden=true;compareColors.setAttribute('aria-pressed','false');split=50;
   painter=null;paintState=null;paintDetail='';paintTools.replaceChildren();paintTools.hidden=true;paintList.hidden=true;previewStatus.hidden=false;fitPart.hidden=true;fitPart.disabled=true;
   find('view-help').querySelector('.preview-mouse-help').textContent='左ドラッグで回転（Shift併用可）・右ドラッグで移動・ホイールでズーム';
@@ -268,7 +268,7 @@ export function createExportDialog({createPreview}={}){
  }
  confirm.onclick=()=>runEntry();
  find('alternate').onclick=()=>runEntry(true);
- dialog.addEventListener('close',()=>{if(!dialog.open){revision++;clearPreview();formats=[];contents.replaceChildren();find('options').replaceChildren();scopeSource=null;current=()=>true;}});
+ dialog.addEventListener('close',()=>{if(!dialog.open){revision++;clearPreview();formats=[];contents.replaceChildren();detail.replaceChildren();find('options').replaceChildren();scopeSource=null;current=()=>true;}});
  return {
   get active(){return dialog.open;},
   cancel(){if(dialog.open)dialog.close();},
