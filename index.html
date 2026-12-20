@@ -3,7 +3,7 @@
 <head>
     <meta name="referrer" content="strict-origin-when-cross-origin">
     <meta charset="UTF-8">
-    <meta name="maintenance-build" content="20261219-maintenance154">
+    <meta name="maintenance-build" content="20261220-maintenance155">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
     <meta http-equiv="Pragma" content="no-cache">
@@ -14,7 +14,7 @@
     <link rel="stylesheet" href="assets/vendor/fontsource/noto-sans-jp/5.2.6/index.css">
     <!-- FontAwesome -->
     <link rel="stylesheet" href="all.min.css?v=6.5.1-embedded3">
-    <link rel="stylesheet" href="style.css?v=20261219-maintenance154">
+    <link rel="stylesheet" href="style.css?v=20261220-maintenance155">
     <link rel="stylesheet" href="workspace-improvements.css?v=20261217-maintenance147">
     <link rel="stylesheet" href="part-orders.css?v=20261217-maintenance140">
     <link rel="stylesheet" href="part-inventory.css?v=20261217-maintenance142">
@@ -642,6 +642,7 @@
                                     <span class="tips-count-pill" id="tips-count-pill">0件</span>
                                 </div>
                             </div>
+                <details id="tips-local-drafts" hidden><summary>下書きから再開</summary><div></div></details>
                             <label class="tips-owner-field">
                                 <span><i class="fa-solid fa-user" aria-hidden="true"></i> 保存先</span>
                                 <select id="tips-owner"><option value="">共通</option></select>
@@ -708,6 +709,7 @@
                             <div id="tips-selected-files" class="tips-selected-files" aria-live="polite"></div>
                             <div id="tips-editing-hint" class="tips-editing-hint" hidden></div>
                             <div id="tips-editing-meta" class="tips-editing-meta" hidden></div>
+                <div class="tips-autosave" role="status"></div>
                             <div class="tips-compose-actions">
                                 <button type="button" id="tips-delete-edit-btn" class="tips-edit-delete-btn" onclick="app.deleteEditingTipsNote()" title="編集中のTIPSを削除" aria-label="編集中のTIPSを削除" hidden>
                                     <i class="fa-solid fa-trash-can"></i>
@@ -1235,7 +1237,7 @@
     <script src="app-history.js?v=20261216-maintenance126"></script>
     <script src="app-analysis-dashboard.js?v=20261217-maintenance140"></script>
     <script src="app-ranking-guides.js?v=20261206-maintenance67"></script>
-    <script src="app-tips.js?v=20261219-maintenance154"></script>
+    <script src="app-tips.js?v=20261220-maintenance155"></script>
     <script src="app-skills.js?v=20261211-maintenance72"></script>
     <script src="app-outlook-assist.js?v=20261114-fix123"></script>
     <script src="app-worktime.js?v=20261206-maintenance66"></script>

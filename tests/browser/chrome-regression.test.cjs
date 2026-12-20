@@ -32828,13 +32828,13 @@ test('TIPS child branch: adding a body to a saved child respects the unsaved dra
         await seedFolder('担当者', []);
         window.confirm = () => { throw new Error('should not discard draft'); };
         child('担当者'); action('compose');
-        const target = [q('#tips-child-dialog small').textContent, q('.tips-add-owner').textContent.trim()];
+        const target = [q('#tips-child-dialog small').textContent, q('#tips-card-owner').selectedOptions[0].textContent];
         await addBody('新しいメモ');
         const added = store.activeData.tipsNotes[0];
         return [target,added.owner,added.circleChild,added.body,store.activeData.tipsEmptyBranches.length,
             q('#tips-draft-child').hidden,q('.tips-circle-node.child small').textContent,body.value,app.hasUnsavedTipsDraft()];
     });
-    assert.deepEqual(result, [['連絡帳　›　メンバー　›　担当者','保存先　甲'],'甲','担当者','新しいメモ',0,true,'1','下書き',true]);
+    assert.deepEqual(result, [['連絡帳　›　メンバー　›　担当者','甲'],'甲','担当者','新しいメモ',0,true,'1','下書き',true]);
 });
 
 test('TIPS child branch: rename, reassign and dissolve leave note IDs, attachments, old labels and contents intact', async t => {
@@ -33109,7 +33109,7 @@ test('TIPS child branch: a combined rename keeps empty and populated branches fo
     assert.deepEqual(result, [true,[['代理'],'0'],[['代理'],'1'],[['甲','代理']]]);
 });
 
-test('TIPS quick card: the parent offers only body input and adds an independent card without a title or a new group', async t => {
+test('TIPS quick card: the parent selects the destination and requires only body text and adds an independent card without a title or a new group', async t => {
     const { run } = await openTipsChildFixture(t);
     const result = await run(async () => {
         const { parent, action, q, all, addBody } = branchTest;
@@ -33119,7 +33119,7 @@ test('TIPS quick card: the parent offers only body input and adds an independent
         action('compose');
         const form = q('#tips-child-dialog');
         const fields = [...form.querySelectorAll('input,select,textarea')].map(el=>el.tagName);
-        const ready = [document.activeElement.id,form.querySelector('label').textContent,q('#tips-card-body').value];
+        const ready = [document.activeElement.id,form.querySelector('label[for=tips-card-body]').textContent,q('#tips-card-body').value];
         await addBody('  夜勤への引き継ぎは17時まで  ');
         const [card,...other] = store.activeData.tipsNotes;
         const counts = ['.tips-circle-group','.tips-circle-node.branch','.tips-circle-node.child','.tips-circle-node.note']
@@ -33130,7 +33130,7 @@ test('TIPS quick card: the parent offers only body input and adds an independent
             ['title','circleChild','subBranch','owner'].some(key=>key in card),!!store.activeData.tipsEmptyBranches,
             JSON.stringify(other)===before,!!card.id && !other.some(n=>n.id===card.id),!!card.createdAt];
     });
-    assert.deepEqual(result, [['カードを追加'],['TEXTAREA'],['tips-card-body','本文',''],[1,1,0,3],
+    assert.deepEqual(result, [['カードを追加'],['SELECT','TEXTAREA'],['tips-card-body','本文',''],[1,1,0,3],
         ['3','夜勤への引き継ぎは17時まで',true,'3件'],'連絡帳','メンバー','夜勤への引き継ぎは17時まで',[],false,false,true,true,true]);
 });
 
@@ -33191,14 +33191,14 @@ test('TIPS quick card: active employee, shared and all views target the displaye
         for (const [scope, text] of [['','複数'],['owner:甲','一人'],['owner:','共通分'],['owner:乙','引継']]) {
             app.switchTipsOwner({value:scope});
             parent(); action('compose');
-            const label = q('.tips-add-owner').textContent.trim();
+            const label = q('#tips-card-owner').selectedOptions[0].textContent;
             await addBody(text);
             out.push([label,notes[0].owner||'',q('#tips-owner-filter').value,q('.tips-circle-node.branch small').textContent]);
         }
         return [out,notes.map(n=>[n.body,n.owner||''])];
     });
-    assert.deepEqual(result, [[['保存先　共通','','','3'],['保存先　甲','甲','owner:甲','2'],
-        ['保存先　共通','','owner:','2'],['保存先　乙','乙','owner:乙','2']],
+    assert.deepEqual(result, [[['共通','','','3'],['甲','甲','owner:甲','2'],
+        ['共通','','owner:','2'],['乙','乙','owner:乙','2']],
         [['引継','乙'],['共通分',''],['一人','甲'],['複数',''],['ABCDE','甲'],['連絡先 01','乙']]]);
 });
 
@@ -33336,10 +33336,460 @@ test('TIPS quick card: the clicked parent is honored across groups, quoted label
         const panel=all('.tips-circle-group').find(el=>el.getAttribute('aria-label')===group);
         panel.querySelector('.tips-circle-node.branch').click();
         action('compose');
-        const header=[q('#tips-child-dialog small').textContent,!q('#tips-child-dialog small b'),q('.tips-add-owner').textContent.trim()];
+        const header=[q('#tips-child-dialog small').textContent,!q('#tips-child-dialog small b'),q('#tips-card-owner').selectedOptions[0].textContent];
         await addBody('備品の確認');
         return [header,notes[0].owner,notes[0].group,notes[0].branch,notes[0].body,
             all('.tips-circle-node.branch').length,all('.tips-circle-group').length,!!q('.tips-circle-node.child')];
     });
-    assert.deepEqual(result,[["保全's <b>手順</b>　›　分岐なし",true,'保存先　乙'],'乙',"保全's <b>手順</b>",'','備品の確認',2,2,false]);
+    assert.deepEqual(result,[["保全's <b>手順</b>　›　分岐なし",true,'乙'],'乙',"保全's <b>手順</b>",'','備品の確認',2,2,false]);
+});
+
+test('TIPS five: consecutive entries keep the selected employee, clear only the body and close to an updated list', async t => {
+    const fixture = await openTipsChildFixture(t);
+    const result = await fixture.run(async () => {
+        const { parent, action, q, all } = branchTest;
+        parent(); action('compose');
+        const owner = q('#tips-card-owner'), body = q('#tips-card-body'), again = q('[data-card-again]');
+        const choices = [...owner.options].map(o => [o.textContent, o.value]);
+        owner.value = '甲'; owner.onchange();
+        const entries = [];
+        for (const text of ['申し送り', 'センサー\n要確認']) {
+            body.value = text; body.oninput();
+            await again.onclick();
+            entries.push([body.value, owner.value, document.activeElement === body, q('#tips-child-dialog').open,
+                q('.tips-card-result').textContent, q('#tips-count-pill').textContent, app.hasUnsavedTipsDraft()]);
+        }
+        q('[data-child-cancel]').click();
+        return [choices, entries, q('#tips-node-count').textContent, all('[data-tips-node-id]').length,
+            store.activeData.tipsNotes.slice(0, 2).map(n => [n.body,n.group,n.branch,n.owner,n.title || '',n.circleChild || '']),
+            q('#tips-local-drafts').hidden];
+    });
+    assert.deepEqual(result, [[['共通',''],['乙','乙'],['甲','甲']],
+        [['','甲',true,true,'1件追加しました（保存先　甲）','3件',false],['','甲',true,true,'2件追加しました（保存先　甲）','4件',false]],
+        '4件のTIPS',4,[['センサー\n要確認','連絡帳','メンバー','甲','',''],['申し送り','連絡帳','メンバー','甲','','']],true]);
+    await tipsViewAfterReload(fixture);
+    assert.equal(await fixture.run(() => store.activeData.tipsNotes.length), 4);
+});
+
+test('TIPS five: selecting another owner in a personal circle leaves its filter, pending files and main editor alone', async t => {
+    const { run } = await openTipsChildFixture(t);
+    assert.deepEqual(await run(async () => {
+        const { parent, action, q, addBody } = branchTest;
+        store.activeData.tipsNotes.forEach(n => { n.owner = '甲'; });
+        app.switchTipsOwner({ value:'owner:甲' });
+        q('#tips-body-input').value = '編集中';
+        q('#tips-body-input').dispatchEvent(new Event('input',{bubbles:true}));
+        app.addTipsFilesToInput([new File(['x'],'編集中.txt')]);
+        const original = JSON.stringify(store.activeData.tipsNotes);
+        parent(); action('compose');
+        const owner = q('#tips-card-owner'), field = q('#tips-card-body');
+        const initial = owner.value;
+        owner.value = '乙'; owner.onchange(); field.value = '乙のメモ'; field.oninput();
+        await q('[data-card-again]').onclick();
+        const carried = owner.value;
+        owner.value = ''; owner.onchange(); await addBody('全員の連絡先');
+        const [shared, personal, ...rest] = store.activeData.tipsNotes;
+        return [initial, carried, shared.owner || '', personal.owner, personal.body, JSON.stringify(rest) === original,
+            q('#tips-owner-filter').value, q('#tips-count-pill').textContent, q('#tips-owner').value,
+            q('#tips-body-input').value, q('.tips-local-file b').textContent, app.hasUnsavedTipsDraft()];
+    }), ['甲','乙','','乙','乙のメモ',true,'owner:甲','2件','甲','編集中','編集中.txt',true]);
+});
+
+test('TIPS five: repeat after a mixed-owner change works in a legacy folder and cannot be double-submitted', async t => {
+    const { run } = await openTipsChildFixture(t);
+    assert.deepEqual(await run(async () => {
+        const { seedFolder, child, action, q } = branchTest;
+        store.activeData.tipsNotes.forEach(n => { n.owner = '甲'; });
+        await seedFolder('担当', [0]); child('担当'); action('compose');
+        const owner = q('#tips-card-owner'), body = q('#tips-card-body'), again = q('[data-card-again]');
+        owner.value = '乙'; owner.onchange();
+        body.value = '1'; body.oninput();
+        const p = again.onclick();
+        const busy = [owner.disabled, body.readOnly, again.disabled, q('[data-child-cancel]').disabled];
+        await Promise.all([p, again.onclick(), body.form.onsubmit(new Event('submit'))]);
+        body.value = '2'; body.oninput(); await again.onclick();
+        body.value = '   '; await again.onclick();
+        const empty = q('.tips-child-error').textContent;
+        window.confirm = () => true;
+        q('[data-child-cancel]').click();
+        return [busy, empty, store.activeData.tipsNotes.length, store.activeData.tipsNotes.slice(0,2).map(n => [n.owner,n.circleChild,n.body]),
+            q('#tips-node-count').textContent];
+    }), [[true,true,true,true],'本文を入力してください。',4,[['乙','担当','2'],['乙','担当','1']],'3件のTIPS']);
+});
+
+test('TIPS five: a queued staff change or failed repeat retains the text and rejects an invalid owner', async t => {
+    const { run } = await openTipsChildFixture(t);
+    assert.deepEqual(await run(async () => {
+        const { parent, action, q } = branchTest;
+        parent(); action('compose');
+        const owner = q('#tips-card-owner'), body = q('#tips-card-body'), again = q('[data-card-again]');
+        body.value = '消えない本文'; body.oninput(); owner.value = '乙'; owner.onchange();
+        const batch = store.runAtomicSaveBatch;
+        try {
+            store.runAtomicSaveBatch = function(fn) {
+                this.activeData.archivedWorkers.push('乙');
+                return batch.call(this,fn);
+            };
+            await again.onclick();
+        } finally { store.runAtomicSaveBatch = batch; }
+        const output = [body.value, owner.disabled, store.activeData.tipsNotes.length, q('.tips-child-error').textContent.includes('保存先')];
+        owner.value = '甲'; owner.onchange();
+        const real = store.save;
+        try {
+            store.save = async () => { throw new Error('test: unavailable'); };
+            await again.onclick();
+        } finally { store.save = real; }
+        output.push(body.value, store.activeData.tipsNotes.length, !again.disabled, app.hasUnsavedTipsDraft());
+        await again.onclick();
+        return [...output, body.value, store.activeData.tipsNotes[0].owner, store.activeData.tipsNotes.length];
+    }), ['消えない本文',false,2,true,'消えない本文',2,true,true,'','甲',3]);
+});
+
+test('TIPS five: the pencil in a filtered branch updates just the body without taking over the main form', async t => {
+    const fixture = await openTipsChildFixture(t);
+    const result = await fixture.run(async () => {
+        const { parent, q, all } = branchTest;
+        const n = store.activeData.tipsNotes[1];
+        n.owner = '乙'; n.favorite = true; n.circleChild = '予備'; n.subBranch = '以前の分類';
+        n.attachments = [{name:'説明.txt',type:'text/plain',dataUrl:'data:text/plain;base64,QQ=='}];
+        const before = JSON.stringify(n);
+        app.renderTips();
+        const draft = q('#tips-body-input');
+        draft.value = '新規登録の途中'; draft.dispatchEvent(new Event('input',{bubbles:true}));
+        app.addTipsFilesToInput([new File(['1'],'追加前.txt')]);
+        parent();
+        const search = q('.tips-map-node-search input');
+        search.value = '連絡先'; search.oninput();
+        app.setTipsMapNodeFilter('attachment');
+        q('.tips-map-node-note-item:not([hidden]) .tips-list-edit').click();
+        const field = q('#tips-card-body');
+        const opened = [field.value, !q('#tips-card-owner'), !q('[data-card-again]'), document.activeElement === field];
+        field.value = '連絡先 <b>保全</b>\n夜間のみ'; field.oninput();
+        await field.form.onsubmit(new Event('submit'));
+        const updated = store.activeData.tipsNotes[1];
+        const original = JSON.parse(before);
+        return [opened, updated.body, updated.updatedAt !== original.updatedAt,
+            JSON.stringify({...updated, body:original.body, updatedAt:original.updatedAt}) === before,
+            q('.tips-map-node-search input').value, q('.tips-map-node-filter .active').dataset.tipsNodeFilter,
+            all('[data-tips-node-id]:not([hidden])').length, !q('.tips-map-node-note-open p b'),
+            document.activeElement.classList.contains('tips-list-edit'), draft.value,
+            q('.tips-local-file b').textContent, store.activeData.tipsNotes.length];
+    });
+    assert.deepEqual(result, [['連絡先 01',true,true,true],'連絡先 <b>保全</b>\n夜間のみ',true,true,
+        '連絡先','attachment',1,true,true,'新規登録の途中','追加前.txt',2]);
+    await tipsViewAfterReload(fixture);
+    assert.equal(await fixture.run(() => store.activeData.tipsNotes[1].body),'連絡先 <b>保全</b>\n夜間のみ');
+});
+
+test('TIPS five: an edit from more keeps search and the remaining filter, including an empty result', async t => {
+    const { run } = await openTipsChildFixture(t, 10);
+    assert.deepEqual(await run(async () => {
+        const { q, all } = branchTest;
+        q('.tips-circle-more').click();
+        const input = q('.tips-map-node-search input');
+        input.value = '連絡先 09'; input.oninput();
+        q('.tips-map-node-note-item:not([hidden]) .tips-list-edit').click();
+        const body = q('#tips-card-body');
+        body.value = '修正済み';
+        await body.form.onsubmit(new Event('submit'));
+        const out = [q('.tips-map-node-search input').value, q('.tips-map-node-filter .active').dataset.tipsNodeFilter,
+            q('#tips-node-count').textContent, all('[data-tips-node-id]:not([hidden])').length,
+            store.activeData.tipsNotes[9].body, document.activeElement.matches('.tips-map-node-search input')];
+        const current = q('.tips-map-node-search input');
+        current.value = ''; current.oninput();
+        return [...out, all('[data-tips-node-id]:not([hidden])').length];
+    }), ['連絡先 09','remaining','0件表示 / 全10件',0,'修正済み',true,2]);
+});
+
+test('TIPS five: simultaneous edits, changed source, failed writes and cancel cannot erase a different version', async t => {
+    const { run } = await openTipsChildFixture(t);
+    assert.deepEqual(await run(async () => {
+        const { parent, q } = branchTest;
+        const n = store.activeData.tipsNotes[0];
+        app.editTipsNote(n.id); await store.waitForSaveQueueIdle();
+        const main = q('#tips-body-input'); main.value='別の変更';
+        parent(); q('.tips-list-edit').click();
+        const field = q('#tips-card-body');
+        field.value='こちらの変更'; field.oninput();
+        const submit = () => field.form.onsubmit(new Event('submit'));
+        await submit();
+        const mainProtected = [main.value,n.body,q('#tips-child-dialog').open];
+        main.value = n.body;
+        const save = store.save;
+        try { store.save = async () => { throw new Error('write error'); }; await submit(); }
+        finally { store.save = save; }
+        const failed = [field.value,field.readOnly,store.activeData.tipsNotes[0].body];
+        const batch = store.runAtomicSaveBatch;
+        try {
+            store.runAtomicSaveBatch = function (fn) { this.activeData.tipsNotes[0].body='他の修正'; return batch.call(this,fn); };
+            await submit();
+        } finally { store.runAtomicSaveBatch = batch; }
+        const stopped = [q('#tips-child-dialog').open,field.value,store.activeData.tipsNotes[0].body];
+        window.confirm = () => true; q('[data-child-cancel]').click();
+        return [mainProtected, failed, stopped, main.value, !app._tipsSaveInProgress];
+    }), [['別の変更','ABCDE',true],['こちらの変更',false,'ABCDE'],[true,'こちらの変更','他の修正'],'ABCDE',true]);
+});
+
+test('TIPS five: editing the same clean card also refreshes its main input without dropping pending attachments', async t => {
+    const { run } = await openTipsChildFixture(t);
+    assert.deepEqual(await run(async () => {
+        const { q, parent, addBody } = branchTest;
+        app.editTipsNote('c0-0'); await store.waitForSaveQueueIdle();
+        app.addTipsFilesToInput([new File(['x'],'予定.txt')]);
+        parent(); q('.tips-list-edit').click(); await addBody('直接修正');
+        const out = [q('#tips-body-input').value,app._tipsEditSource.body,q('.tips-local-file b').textContent];
+        app.closeTipsMapNodeNotes(); await app.saveTipsNote();
+        return [...out,store.activeData.tipsNotes[0].attachments.map(file=>file.name),store.activeData.tipsNotes[0].body];
+    }), ['直接修正','直接修正','予定.txt',['予定.txt'],'直接修正']);
+});
+
+test('TIPS five: reload offers separate quick and main drafts, with no partial cards or files in the backup', async t => {
+    const fixture = await openTipsChildFixture(t);
+    const result = await fixture.run(() => {
+        const { q, parent, action } = branchTest;
+        const fill = (s, value) => { const el=q(s); el.value=value; el.dispatchEvent(new Event('input',{bubbles:true})); };
+        fill('#tips-group-input','新規作成グループ'); fill('#tips-branch-input','コード');
+        fill('#tips-body-input','登録フォームの続き');
+        app.addTipsFilesToInput([new File(['new'],'未登録ファイル.txt')]);
+        parent(); action('compose');
+        fill('#tips-card-body','一時保存\n<タグ> & 連絡先');
+        const backup = store.exportCurrentDeptAsJSON();
+        return [app.hasUnsavedTipsDraft(), q('#tips-child-dialog .tips-autosave').textContent.includes('下書き'),
+            /登録フォームの続き|一時保存|未登録ファイル/.test(backup),store.activeData.tipsNotes.length];
+    });
+    assert.deepEqual(result,[true,true,false,2]);
+    await tipsViewAfterReload(fixture);
+    const recovered = await fixture.run(async () => {
+        const q = s => document.querySelector(s);
+        const count = () => document.querySelectorAll('.tips-local-draft').length;
+        const before = [count(),q('#tips-body-input').value,store.activeData.tipsNotes.length];
+        q('.tips-circle-node.branch').click(); q('[data-child-action=compose]').click();
+        q('[data-card-restore]').click();
+        const field = q('#tips-card-body');
+        const restored = field.value;
+        await field.form.onsubmit(new Event('submit'));
+        const after = [count(),q('.tips-local-draft').textContent.includes('添付は対象外')];
+        q('.tips-local-draft button').click();
+        const main = [q('#tips-group-input').value,q('#tips-branch-input').value,q('#tips-body-input').value,
+            q('#tips-selected-files').childElementCount, q('#tips-local-drafts').hidden];
+        await app.saveTipsNote();
+        return [before,restored,after,main,store.activeData.tipsNotes.slice(0,2).map(n=>n.body)];
+    });
+    assert.deepEqual(recovered, [[2,'',2],'一時保存\n<タグ> & 連絡先',[1,true],
+        ['新規作成グループ','コード','登録フォームの続き',0,true],['登録フォームの続き','一時保存\n<タグ> & 連絡先']]);
+    await tipsViewAfterReload(fixture);
+    assert.deepEqual(await fixture.run(() => [document.querySelector('#tips-local-drafts').hidden,
+        store.activeData.tipsNotes.length]),[true,4]);
+});
+
+test('TIPS five: recovery is scoped to department and owner and never replaces a dirty main form', async t => {
+    const fixture = await openTipsChildFixture(t);
+    await fixture.run(() => {
+        const { parent, action, q } = branchTest;
+        parent(); action('compose');
+        q('#tips-card-owner').value = '乙'; q('#tips-card-owner').onchange();
+        q('#tips-card-body').value = '乙宛の下書き'; q('#tips-card-body').oninput();
+    });
+    await tipsViewAfterReload(fixture);
+    assert.deepEqual(await fixture.run(() => {
+        const q = s => document.querySelector(s), visible = () => !q('#tips-local-drafts').hidden;
+        const out = [visible()];
+        app.switchTipsOwner({value:'owner:甲'}); out.push(visible(),!q('#tips-local-drafts').textContent.includes('乙宛'));
+        app.switchTipsOwner({value:'owner:乙'}); out.push(visible());
+        const dep = store.data.currentDepartmentId;
+        store.data.currentDepartmentId='temporary'; app.renderTips(); out.push(visible());
+        store.data.currentDepartmentId=dep; app.renderTips(); app.switchTipsOwner({value:'owner:乙'});
+        const body=q('#tips-body-input'); body.value='編集中'; body.dispatchEvent(new Event('input',{bubbles:true}));
+        q('.tips-local-draft button').click(); out.push(body.value);
+        window.confirm=()=>true;
+        app.requestClearTipsForm();
+        q('.tips-local-draft button').click(); out.push(body.value,q('#tips-owner').value,visible());
+        app.requestClearTipsForm(); app.renderTips(); out.push(visible());
+        return out;
+    }),[true,false,true,true,false,'編集中','乙宛の下書き','乙',false,false]);
+});
+
+test('TIPS five: edit drafts recover in place and are removed only by successful saving or explicit discard', async t => {
+    const fixture = await openTipsChildFixture(t);
+    await fixture.run(() => {
+        const { q, parent } = branchTest;
+        parent(); q('.tips-list-edit').click();
+        q('#tips-card-body').value='修正途中の本文'; q('#tips-card-body').oninput();
+    });
+    await tipsViewAfterReload(fixture);
+    assert.deepEqual(await fixture.run(async () => {
+        const q=s=>document.querySelector(s);
+        q('.tips-circle-node.branch').click();
+        document.querySelectorAll('.tips-list-edit')[1].click();
+        const other = [q('#tips-card-body').value,q('[data-card-restore]').hidden];
+        q('[data-child-cancel]').click();
+        q('.tips-list-edit').click(); q('[data-card-restore]').click();
+        const el=q('#tips-card-body'), text=el.value;
+        await el.form.onsubmit(new Event('submit'));
+        const updated=store.activeData.tipsNotes[0];
+        q('[data-child-action=compose]').click();
+        const field = q('#tips-card-body');
+        field.value='破棄する'; field.oninput();
+        window.confirm=()=>false; q('[data-child-cancel]').click();
+        const retained = q('#tips-child-dialog').open;
+        window.confirm=()=>true; q('[data-child-cancel]').click();
+        return [other,text,updated.body,updated.id,retained,q('#tips-local-drafts').hidden,store.activeData.tipsNotes.length];
+    }),[['連絡先 01',true],'修正途中の本文','修正途中の本文','c0-0',true,true,2]);
+    await tipsViewAfterReload(fixture);
+    assert.equal(await fixture.run(()=>document.querySelector('#tips-local-drafts').hidden),true);
+});
+
+test('TIPS five: the expanded body recovers after reload and a changed original is never overwritten', async t => {
+    const fixture=await openTipsChildFixture(t);
+    await fixture.run(async()=>{
+        const {q}=branchTest;
+        app.editTipsNote('c0-0'); await store.waitForSaveQueueIdle();
+        app.openTipsBodyEditor('c0-0');
+        const field=q('#tips-body-editor-textarea');
+        field.value='大きい画面の下書き'; field.dispatchEvent(new Event('input',{bubbles:true}));
+        await store.runAtomicSaveBatch(()=>{store.activeData.tipsNotes[0].body='ほかの編集結果';});
+    });
+    await tipsViewAfterReload(fixture);
+    assert.deepEqual(await fixture.run(async()=>{
+        const q=s=>document.querySelector(s);
+        window.confirm=()=>false; q('.tips-local-draft button').click();
+        const before=q('#tips-body-input').value;
+        window.confirm=()=>true; q('.tips-local-draft button').click();
+        const draft = [q('#tips-body-input').value,!!app._editingTipsId];
+        await app.saveTipsNote();
+        return [before,draft,store.activeData.tipsNotes.map(n=>n.body),q('#tips-local-drafts').hidden];
+    }),['',['大きい画面の下書き',false],['大きい画面の下書き','ほかの編集結果','連絡先 01'],true]);
+});
+
+test('TIPS five: limited local draft space warns without blocking manual save or retaining a stale version', async t => {
+    const fixture=await openTipsChildFixture(t);
+    assert.deepEqual(await fixture.run(async()=>{
+        const {q,parent,action}=branchTest;
+        parent(); action('compose');
+        const body=q('#tips-card-body');
+        const original=Storage.prototype.setItem;
+        let error;
+        try {
+            body.value='最初';body.oninput();
+            Storage.prototype.setItem=function(k,v) {
+                if(k.startsWith('maintenance_tips_draft_v1:')) throw new DOMException('Full','QuotaExceededError');
+                return original.call(this,k,v);
+            };
+            body.value='手動保存できる';body.oninput();
+            error=q('#tips-child-dialog .tips-autosave.error')?.textContent.includes('保存できません');
+        } finally { Storage.prototype.setItem=original; }
+        await body.form.onsubmit(new Event('submit'));
+        return [error,store.activeData.tipsNotes[0].body,q('#tips-local-drafts').hidden];
+    }),[true,'手動保存できる',true]);
+});
+
+test('TIPS five: two editing sessions do not silently overwrite or remove newer browser drafts', async t => {
+    const fixture = await openTipsChildFixture(t);
+    const result = await fixture.run(() => {
+        const { q }=branchTest;
+        const field=q('#tips-body-input');
+        const enter = value => {field.value=value; field.dispatchEvent(new Event('input',{bubbles:true}));};
+        enter('最初の本文');
+        const key=Object.keys(localStorage).find(k=>k.startsWith('maintenance_tips_draft_v1:'));
+        const latest={...JSON.parse(localStorage.getItem(key)),body:'別タブの新しい本文'};
+        localStorage.setItem(key,JSON.stringify(latest));
+        enter('このタブ');
+        window.confirm=()=>true; app.requestClearTipsForm(); app.renderTips();
+        const out=[JSON.parse(localStorage.getItem(key)).body,document.querySelectorAll('.tips-local-draft').length];
+        q('.tips-local-draft button:last-child').click();
+        return [...out,q('#tips-local-drafts').hidden];
+    });
+    assert.deepEqual(result,['別タブの新しい本文',1,true]);
+});
+
+test('TIPS five: a favorite from the ninth position is pinned before the limit and unpin restores sorting after a backup', async t => {
+    const fixture = await openTipsChildFixture(t, 10);
+    const result = await fixture.run(async () => {
+        const { q } = branchTest;
+        const before = JSON.stringify(store.activeData.tipsNotes);
+        q('.tips-circle-more').click();
+        await app.toggleTipsFavorite(q('[data-tips-node-id="c0-8"] .tips-favorite'));
+        const first = q('.tips-circle-leaves .tips-favorite');
+        const pinned = [first.dataset.cardId,first.getAttribute('aria-pressed'),q('.tips-circle-more').textContent,
+            q('.tips-map-node-filter .active').dataset.tipsNodeFilter,
+            [...document.querySelectorAll('[data-tips-node-id]:not([hidden])')].map(n=>n.dataset.tipsNodeId)];
+        app.closeTipsMapNodeNotes();
+        const sorts=[];
+        for (const mode of ['createdAsc','updatedDesc','sizeDesc','group']) {
+            q('#tips-sort-select').value = mode; app.renderTips();
+            sorts.push(q('.tips-circle-leaves .tips-favorite').dataset.cardId);
+        }
+        const backup=store.exportCurrentDeptAsJSON();
+        await store.runAtomicSaveBatch(()=>{store.activeData.tipsNotes=[];});
+        const restored = await store.importToCurrentDeptFromJSON(backup);
+        await store.waitForSaveQueueIdle(); app.renderTips();
+        const restoredId=q('.tips-circle-leaves .tips-favorite').dataset.cardId;
+        await app.toggleTipsFavorite(q('.tips-circle-leaves .tips-favorite'));
+        return [pinned,sorts,restored.success,restoredId,JSON.stringify(store.activeData.tipsNotes)===before,
+            q('.tips-circle-leaves .tips-favorite').dataset.cardId];
+    });
+    assert.deepEqual(result,[['c0-8','true','ほか2件','remaining',['c0-7','c0-9']],
+        ['c0-8','c0-8','c0-8','c0-8'],true,'c0-8',true,'c0-0']);
+});
+
+test('TIPS five: a star persists across reload and all views, leaving personal scope and the card text unchanged', async t => {
+    const fixture=await openTipsChildFixture(t,3);
+    const result=await fixture.run(async()=>{
+        const {q}=branchTest;
+        const notes=store.activeData.tipsNotes;
+        notes[0].owner='乙'; notes[1].owner=notes[2].owner='甲';
+        app.switchTipsOwner({value:'owner:甲'});
+        const before=JSON.stringify(notes);
+        await app.toggleTipsFavorite(q('[data-card-id="c0-2"]'));
+        const onlyStar=JSON.stringify(notes.map(n=>{const {favorite,...rest}=n;return rest;}))===before;
+        const rows=[];
+        for (const mode of ['time','group','map','tree']) {
+            if(mode==='tree') app.setTipsMapLayout('tree'); else app.setTipsDisplayMode(mode);
+            const star=q('#tips-list .tips-favorite');
+            rows.push([star.dataset.cardId,star.getAttribute('aria-pressed'),q('#tips-owner-filter').value]);
+        }
+        app.setTipsMapLayout('circle');
+        return [onlyStar,rows];
+    });
+    assert.deepEqual(result,[true,Array(4).fill(['c0-2','true','owner:甲'])]);
+    await tipsViewAfterReload(fixture);
+    assert.deepEqual(await fixture.run(()=>[document.querySelector('#tips-list .tips-favorite').dataset.cardId,
+        store.activeData.tipsNotes.filter(n=>n.favorite).map(n=>n.id)]),['c0-2',['c0-2']]);
+});
+
+test('TIPS five: preview stars refresh position without losing local search or focus on return', async t => {
+    const {run}=await openTipsChildFixture(t,4);
+    assert.deepEqual(await run(async()=>{
+        const {q,parent}=branchTest;
+        parent();
+        const search=q('.tips-map-node-search input');
+        search.value='連絡先'; search.oninput();
+        q('[data-tips-node-id="c0-2"] .tips-map-node-note-open').click();
+        const position=()=>q('.tips-note-preview-nav > span').textContent;
+        const start=position();
+        await app.toggleTipsFavorite(q('#tips-note-preview .tips-favorite'));
+        const pinned=[position(),q('#tips-note-preview-body').textContent,document.activeElement.matches('.tips-favorite')];
+        app.closeTipsNotePreview();
+        return [start,pinned,q('.tips-map-node-search input').value,document.activeElement.closest('[data-tips-node-id]')?.dataset.tipsNodeId,
+            q('[data-tips-node-id]:not([hidden])').dataset.tipsNodeId];
+    }),['2 / 3',['1 / 3','連絡先 02',true],'連絡先','c0-2','c0-2']);
+});
+
+test('TIPS five: a failed star, stale owner and repeated clicks do not corrupt notes or pin twice', async t => {
+    const {run}=await openTipsChildFixture(t);
+    assert.deepEqual(await run(async()=>{
+        const {q}=branchTest;
+        const star=q('[data-card-id="c0-1"]');
+        const save=store.save;
+        try {
+            store.save=async()=>{throw new Error('test storage');};
+            await app.toggleTipsFavorite(star);
+        } finally {store.save=save;}
+        const out=[!!store.activeData.tipsNotes[1].favorite,star.disabled,star.getAttribute('aria-pressed')];
+        await Promise.all([app.toggleTipsFavorite(star),app.toggleTipsFavorite(star)]);
+        out.push(!!store.activeData.tipsNotes[1].favorite);
+        store.activeData.tipsNotes[1].owner='乙';
+        await app.toggleTipsFavorite(q('[data-card-id="c0-1"]'));
+        return [...out,!!store.activeData.tipsNotes[1].favorite,store.activeData.tipsNotes.length,app._tipsSaveInProgress];
+    }),[false,false,'false',true,true,2,false]);
 });
