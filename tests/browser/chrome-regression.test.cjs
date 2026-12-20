@@ -36222,3 +36222,531 @@ test('TIPS access: header and shift notebook search controls both advertise TIPS
         return [above,await enter('#shift-modal-unified-search')];
     }),[[true,'ポンプ側の印を確認',true],[true,'ポンプ側の印を確認',true]]);
 });
+
+test('TIPS field: searching resolves the current and original related names without editing the saved card', async t => {
+    const {run}=await openLinkedTips(t);
+    assert.deepEqual(await run(()=>{
+        const {first,data}=eight;
+        const note=first(), before=JSON.stringify(note);
+        const hits=word=>app.collectUnifiedSearchResults(word).filter(item=>item.type==='tips').map(item=>item.id);
+        const part=data().partsMaster[0];
+        part.seeds=[{name:part.name,model:part.model}];
+        part.name='食品用ベアリング';
+        data().machines[0].name='洗浄ポンプ';
+        data().history[0].guide.title='分解と取付け';
+        const terms=['洗浄ポンプ','食品用ベアリング','分解と取付け','原料ポンプ'];
+        const words=app.getTipsSearchText(note);
+        const results=terms.map(key=>[hits(key).includes(note.id),words.includes(app.normalizeTipsLabel(key))]);
+        data().machines[0].name='送液ポンプ';
+        return [results, hits('送液ポンプ').length, hits('洗浄ポンプ').length, JSON.stringify(note)===before];
+    }),[Array(4).fill([true,true]),1,0,true]);
+});
+
+test('TIPS field: personal plus shared is opt-in, synchronized, scoped in both searches and never changes the draft owner', async t => {
+    const {run}=await openLinkedTips(t);
+    assert.deepEqual(await run(async()=>{
+        const {first,data,select,q,all,input,reveal}=eight;
+        data().tipsNotes=['甲','','乙'].map((owner,i)=>({...first(),id:'task-'+i,body:'対象'+i,owner}));
+        app.renderTips();select('甲');
+        const get=()=>app.collectUnifiedSearchResults('対象').filter(r=>r.type==='tips').map(r=>r.owner).sort();
+        const own=get();
+        input('#tips-body-input','作成中');
+        q('#tips-include-shared').click();
+        const both=[get(),q('#tips-board-include-shared').checked,q('#tips-owner').value,q('#tips-body-input').value,
+            all('.tips-circle-owner.shared').length,app.tipsScopeLabel()];
+        app.openMachineModal('pump-8');
+        const count=q('.tips-related b').textContent;
+        (await reveal()).click();q('[data-lookup-back]').click();app.closeModal();
+        q('#tips-board-include-shared').click();
+        const off=[get(),q('#tips-include-shared').checked];
+        q('#tips-include-shared').click();select('乙');
+        const switched=[get(),q('#tips-include-shared').checked];
+        select('');
+        return [own,both,count,off,switched,get(),q('#tips-include-shared').closest('label').hidden];
+    }),[['甲'],[['','甲'],true,'甲','作成中',1,'（甲＋共通）'],'2件',[['甲'],false],[['乙'],false],[''],true]);
+});
+
+test('TIPS field: shared cards shown alongside a person stay separate when a group is renamed or a new card is added', async t => {
+    const {run}=await openTipsEight(t);
+    assert.deepEqual(await run(async()=>{
+        const {q,data,first,select,add,input}=eight;
+        first().owner='甲';app.renderTips();select('甲');q('#tips-include-shared').click();
+        const shared=data().tipsNotes[1], group=shared.group;
+        add();
+        const field=input('#tips-card-body','個人用のメモ');
+        await field.form.onsubmit(new Event('submit'));
+        const own=data().tipsNotes.find(n=>n.body==='個人用のメモ').owner;
+        window.prompt=()=> '担当装置';
+        await app.renameTipsMapLabel('group',app.normalizeTipsLabel(group),group);
+        await store.waitForSaveQueueIdle();
+        return [own,first().group,shared.group===group,app.getTipsActionNote(shared.id)===shared];
+    }),['甲','担当装置',true,true]);
+});
+
+test('TIPS field: circle focus, manual overrides and expand all return to the original saved folds', async t => {
+    const {run}=await openTipsEight(t,[2,1,1]);
+    assert.deepEqual(await run(()=>{
+        const {q,all}=eight;
+        const folded=()=>all('.tips-circle-arm.folded').length;
+        const arm=()=>q('[data-branch-label="メンバー"]');
+        arm().querySelector('.tips-fold-branch').click();
+        const snapshot=()=>localStorage.getItem(Object.keys(localStorage).find(k=>k.startsWith('tips_circle_folds_v1:')));
+        const old=snapshot();
+        arm().querySelector('button.branch').click();
+        q('[data-child-action=focus]').click();
+        const focused=[folded(),!!q('[data-thumb-note="c0-0"]'),!q('#tips-map-node-notes')];
+        q('.tips-circle-arm.folded .tips-fold-branch').click();
+        const change=folded();
+        q('[data-circle-expand]').click();
+        const expanded=folded();
+        q('[data-circle-restore]').click();
+        return [focused, change, expanded,folded(),!q('[data-thumb-note="c0-0"]'), old===snapshot(),!q('[data-circle-restore]')];
+    }),[[2,true,true],1,0,1,true,true,true]);
+});
+
+test('TIPS field: circle focus is local to one group, clears on filtering and keeps card data intact', async t => {
+    const {run}=await openTipsEight(t,[2,2]);
+    assert.deepEqual(await run(()=>{
+        const {q,all,data,input}=eight;
+        const notes=data().tipsNotes;
+        notes.push(...notes.map(n=>({...n,id:'z'+n.id,group:'第2グループ'})));
+        app.renderTips();
+        const before=JSON.stringify(notes);
+        const target=()=>q('[data-tips-circle-group-key="連絡帳"]');
+        const select=target().querySelector('[data-circle-focus]');
+        select.value='メンバー';select.dispatchEvent(new Event('change'));
+        const solo=[target().querySelectorAll('.tips-circle-arm.folded').length,all('.tips-circle-arm.folded').length];
+        input('#tips-search-input','グループ');
+        const other=all('.tips-circle-group').length;
+        input('#tips-search-input','');
+        return [solo,other,all('.tips-circle-arm.folded').length,JSON.stringify(notes)===before];
+    }),[[1,1],1,0,true]);
+});
+
+test('TIPS field: group transfer from the circle preserves ownership and links and undoes together', async t=>{
+    const f=await openLinkedTips(t);
+    assert.deepEqual(await f.run(async()=>{
+        const {q,all,data,first,input,branch}=eight;
+        first().owner='甲';first().circleChild='班長';
+        Object.assign(data().tipsNotes[2],{group:'設備',branch:'校正'});
+        app.renderTips();branch();q('[data-batch-group]').click();
+        q('.tips-batch-all input').click();
+        const choose=(selector,label)=>input(selector,all(selector+' option').find(o=>o.text===label).value);
+        choose('[data-to-group]','設備');choose('[data-to-branch]','校正');
+        const count=q('#tips-batch-branch [data-commit]').textContent;
+        await q('#tips-batch-branch [data-commit]').onclick();
+        const moved=data().tipsNotes.map(n=>[n.group,n.branch,n.owner||'']);
+        q('#tips-move-undo button').click();
+        return [count,moved];
+    }),['2件を移動',[['設備','校正','甲'],['設備','校正',''],['設備','校正','']]]);
+    await f.page.waitFor("!document.querySelector('#tips-move-undo')",'group transfer undo');
+    assert.deepEqual(await f.run(()=>[eight.first().circleChild,eight.first().tipsLinks.length,eight.data().tipsNotes.map(n=>n.group)]),
+        ['班長',3,['連絡帳','連絡帳','設備']]);
+});
+
+test('TIPS field: checked cards from different groups create a destination and branch that persist after restart', async t=>{
+    const f=await openTipsEight(t);
+    assert.deepEqual(await f.run(async()=>{
+        const {q,data,first,input,seed}=eight;
+        first().owner='乙';await seed('起動前の写真');
+        data().tipsNotes[2].group='点検';
+        app.setTipsDisplayMode('group');
+        q('#tips-select-start').click();
+        for(const id of ['c0-0','c1-0'])q('.tips-card-choice input[data-id="'+id+'"]').click();
+        q('#tips-selection-group').click();
+        input('[data-to-group]','new');input('[data-new-group]',' 連絡帳 ');
+        const duplicate=q('#tips-batch-branch [data-commit]').disabled;
+        input('[data-new-group]','洗浄');input('[data-to-branch]','new');input('[data-new-branch]','バルブ');
+        await q('#tips-batch-branch [data-commit]').onclick();
+        return [duplicate,first().attachments[0].name,!!app._tipsSelection];
+    }),[true,'点検.png',false]);
+    await tipsViewAfterReload(f);
+    assert.deepEqual(await f.run(()=>store.activeData.tipsNotes.map(n=>[n.group,n.branch,n.owner||''])),
+        [['洗浄','バルブ','乙'],['連絡帳','メンバー',''],['洗浄','バルブ','']]);
+});
+
+test('TIPS field: stale group destination rejects the entire transfer', async t=>{
+    const {run}=await openTipsEight(t);
+    assert.deepEqual(await run(async()=>{
+        const {q,all,data,input,branch}=eight;
+        data().tipsNotes[2].group='点検';app.renderTips();
+        branch();q('[data-batch-group]').click();q('.tips-batch-all input').click();
+        input('[data-to-group]',all('[data-to-group] option').find(o=>o.text==='点検').value);
+        input('[data-to-branch]','0');data().tipsNotes[2].group='変更';
+        await q('#tips-batch-branch [data-commit]').onclick();
+        return [data().tipsNotes.map(n=>n.group),q('#tips-batch-branch [role=alert]').textContent.includes('変わりました')];
+    }),[['連絡帳','連絡帳','変更'],true]);
+});
+
+test('TIPS field: add the first linked card from each saved editor without saving the parent or overwriting a TIPS draft', async t=>{
+    const f=await openTipsEight(t);
+    assert.deepEqual(await f.run(async()=>{
+        const {q,seedLinks,input,select,data}=eight;
+        await seedLinks();select('甲');input('#tips-body-input','別件の下書き');
+        const rows=[];
+        for(const [open,selector,value,type] of [
+            [()=>app.openPartMasterModal('攪拌軸受','AB-32'),'#pm-stock','12','part'],
+            [()=>app.openMachineModal('pump-8'),'#f-machine-name','未保存の名前','machine'],
+            [()=>app.openGuideModal('work-8'),'#g-title','仮の名前','guide']
+        ]) {
+            open();
+            const parent=q(selector);parent.value=value;
+            const before=!!q('.tips-related-empty');
+            q('.tips-related-add').click();
+            const form=q('#tips-related-new form');
+            form.elements.namedItem('body').value='新しいカード '+type;
+            await form.onsubmit(new Event('submit'));
+            const current=data().tipsNotes[0];
+            rows.push([before,current.tipsLinks[0].type,current.owner,parent.isConnected&&parent.value===value,
+                q('.tips-related summary b').textContent,q('#tips-body-input').value]);
+            app.closeModal();
+        }
+        return [rows,data().partsMaster[0].stock,data().machines[0].name,data().history[0].guide.title];
+    }),[['part','machine','guide'].map(type=>[true,type,'甲',true,'1件','別件の下書き']),5,'原料ポンプ','軸受の交換']);
+    await tipsViewAfterReload(f);
+    assert.deepEqual(await f.run(()=>store.activeData.tipsNotes.slice(0,3).map(n=>[n.body,n.tipsLinks[0].type])),
+        ['guide','machine','part'].map(type=>['新しいカード '+type,type]));
+});
+
+test('TIPS field: linked photo and caption retry after a failed write, even before the first TIPS visit', async t=>{
+    const {run,seed}=await openMaintenanceLedgerFixture(t);
+    await seed({machines:[{id:'tool',name:'冷却装置'}],tipsNotes:[]});
+    assert.deepEqual(await run(async()=>{
+        const q=s=>document.querySelector(s);
+        app.openMachineModal('tool');
+        q('.tips-related-add').click();
+        const form=q('#tips-related-new form'),photos=form.querySelector('input[type=file]');
+        const dt=new DataTransfer(),cv=document.createElement('canvas');
+        const blob=await new Promise(resolve=>cv.toBlob(resolve));
+        dt.items.add(new File([blob],'作業.png',{type:'image/png'}));photos.files=dt.files;
+        photos.dispatchEvent(new Event('change'));
+        const caption=form.querySelector('.tips-photo-layout input[type=text]');
+        caption.value='取付方向';caption.dispatchEvent(new Event('input'));
+        const submit=()=>form.onsubmit(new Event('submit'));
+        await store.waitForSaveQueueIdle();
+        const write=store.writeSaveSnapshot;
+        try { store.writeSaveSnapshot=async()=>{throw Error('failed in test')};await submit(); }
+        finally { store.writeSaveSnapshot=write; }
+        const before=[store.activeData.tipsNotes.length,form.closest('dialog').open,caption.value];
+        await submit();
+        const saved=store.activeData.tipsNotes[0];
+        return [before,saved.tipsLinks[0].id,saved.attachments[0].tipsCaption,q('#f-machine-name').value];
+    }),[[0,true,'取付方向'],'tool','取付方向','冷却装置']);
+});
+
+test('TIPS field: linked creation rejects an ambiguous or retired source and closes with its parent', async t=>{
+    const {run}=await openTipsEight(t);
+    assert.deepEqual(await run(async()=>{
+        const {q,data,seedLinks}=eight;
+        await seedLinks();
+        const n=data().tipsNotes.length;
+        app.openMachineModal('pump-8');q('.tips-related-add').click();
+        const form=q('#tips-related-new form');form.elements.namedItem('body').value='点検';
+        data().machines[0].deleted=true;
+        await form.onsubmit(new Event('submit'));
+        const rejected=[n===data().tipsNotes.length,q('#tips-related-new [role=alert]').textContent.includes('変わりました')];
+        app.closeModal();
+        data().history.push({...data().history[0]});
+        app.openGuideModal('work-8');
+        const noButton=!q('.tips-related-add');
+        app.openPartMasterModal('','');
+        return [rejected,!q('#tips-related-new[open]'),noButton,!q('.tips-related-add')];
+    }),[[true,true],true,true,true]);
+});
+
+test('TIPS field: global edit before first visit and return keep the search filter, sorting and opened mark',async t=>{
+    const {run,seed}=await openMaintenanceLedgerFixture(t);
+    await seed({tipsNotes:[{id:'early',group:'原料',branch:'受入',body:'台車 M-45 点検',createdAt:'2026-03-02'}]});
+    assert.deepEqual(await run(()=>{
+        const q=s=>document.querySelector(s);
+        app.openShiftNotebookSearchResults('台車 m-45','all');
+        q('.unified-search-classification .tips').click();
+        q('[data-sort-mode=date]').click();
+        q('[data-tips-edit]').click();
+        const edit=[app.currentView,app._editingTipsId,q('#tips-body-input').value,document.activeElement.id];
+        q('[data-tips-search-back]:not([hidden])').click();
+        return [edit,q('.notebook-search-tabs .active').dataset.searchTab,
+            q('.notebook-search-sort .active').dataset.sortMode,!!q('.notebook-search-result.tips.opened [data-tips-edit]')];
+    }),[['tips','early','台車 M-45 点検','tips-body-input'],'tips','date',true]);
+});
+
+test('TIPS field: global circle reveals the selected preview card, even outside the current filter',async t=>{
+    const {run}=await openTipsEight(t);
+    assert.deepEqual(await run(()=>{
+        const {data,q,input}=eight;
+        data().tipsNotes=['甲','乙'].map((key,i)=>({group:'工具',branch:'洗浄',id:key,body:'布'+key,updatedAt:'2026-05-0'+(i+1)}));
+        app.renderTips();
+        input('#tips-search-input','非表示');
+        app.renderTips();
+        app.openShiftNotebookSearchResults('布','all');
+        q('[data-tips-result]').click();
+        q('.tips-note-preview-nav > button:last-child').click();
+        const chosen=q('#tips-note-preview-body').textContent.trim();
+        q('[data-lookup-circle]').click();
+        const target=q('.tips-jump-highlight');
+        return [!!q('#tips-lookup-reader'),app.currentView,!!target?.closest('.tips-circle-node-wrap.note'),
+            JSON.parse(target.closest('[data-circle-target]').dataset.circleTarget)[2]===chosen.slice(-1),
+            document.activeElement===target,!!q('#tips-board [data-tips-search-back]:not([hidden])')];
+    }),[false,'tips',true,true,true,true]);
+});
+
+test('TIPS field: global actions protect a draft, respect cancellation and refuse changed cards',async t=>{
+    const {run}=await openLinkedTips(t);
+    assert.deepEqual(await run(async()=>{
+        const {first,q,input}=eight;
+        input('#tips-body-input','別件の下書き');
+        app.openShiftNotebookSearchResults('原料ポンプ','all');
+        const button=q('[data-tips-edit]');
+        const note=first(),time=note.updatedAt;
+        note.updatedAt='2099-01-01';button.click();
+        const stale=button.isConnected && !app._editingTipsId;
+        note.updatedAt=time;
+        window.confirm=()=>false;button.click();
+        const cancel=button.isConnected && q('#tips-body-input').value==='別件の下書き';
+        window.confirm=()=>true;
+        q('[data-tips-result]').click();
+        q('[data-lookup-edit]').click();
+        const opened=app._editingTipsId===note.id && !q('#tips-lookup-reader');
+        app.clearTipsForm();
+        app.renderTips();
+        await q('.tips-local-draft button').onclick();
+        return [stale,cancel,opened,q('#tips-body-input').value];
+    }),[true,true,true,'別件の下書き']);
+});
+
+test('TIPS field: link review repairs part, machine and guide from one list and persists the original body',async t=>{
+    const f=await openLinkedTips(t);
+    assert.deepEqual(await f.run(async()=>{
+        const {first,data,q,all,input}=eight;
+        const previous=first().body;
+        data().machines[0].deleted=true;
+        data().machines.push({id:'new-machine',name:'新しいポンプ'});
+        data().partsMaster=[{name:'新しい軸受',model:'AB-99'}];
+        data().history=[{...data().history[0],id:'new-guide',machineId:'new-machine',guide:{title:'新しい手順'}}];
+        input('#tips-search-input','該当なし');
+        app.renderTips();
+        q('#tips-link-review-open').click();
+        const result=[q('#tips-link-review-open span').textContent];
+        for(let i=0;i<3;i++) {
+            q('#tips-link-review [data-replace]').click();
+            input('#tips-link-picker input','新しい');
+            result.push([q('#tips-link-picker select').disabled,all('#tips-link-picker [data-link-id]:enabled').length]);
+            await q('#tips-link-picker [data-link-id]:enabled').onclick();
+        }
+        return [result,q('#tips-link-review-open').hidden,first().body===previous,
+            first().tipsLinks.map(x=>x.label.includes('新しい')),app.collectTipsSearchResults('新しいポンプ').length];
+    }),[['3件',[true,1],[true,1],[true,1]],true,true,[true,true,true],1]);
+    await tipsViewAfterReload(f);
+    assert.equal(await f.run(()=>store.activeData.tipsNotes.filter(n=>n.tipsLinks?.some(x=>x.id==='new-guide')).length),1);
+});
+
+test('TIPS field: link review excludes other owners and merged parts, refuses duplicates and handles failed writes',async t=>{
+    const {run}=await openLinkedTips(t);
+    assert.deepEqual(await run(async()=>{
+        const {first,data,select,q,all,failWrite}=eight;
+        const part=data().partsMaster[0];
+        part.seeds=[{name:part.name,model:part.model}];part.name='統合済み部品';
+        data().machines[0].deleted=true;
+        data().machines.push({id:'duplicate',name:'重複1'},{id:'duplicate',name:'重複2'},{id:'target',name:'登録済み'});
+        first().tipsLinks.push({type:'machine',id:'target',label:'登録済み'});
+        data().tipsNotes=['甲','乙',''].map((owner,i)=>({...first(),owner,id:'check-'+i}));
+        app.renderTips();select('甲');
+        q('#tips-link-review-open').click();
+        const n=all('.tips-link-issues article').length;
+        q('[data-replace]').click();
+        const choices=all('#tips-link-picker [data-link-id]').map(b=>[b.dataset.linkId,b.disabled]);
+        q('#tips-link-picker [data-back]').click();
+        const unlink=()=>q('#tips-link-review [data-unlink]').onclick();
+        await failWrite(unlink);
+        const rollback=[data().tipsNotes[0].tipsLinks.length,!!q('#tips-link-review [role=alert]').textContent];
+        await unlink();
+        return [n,choices,rollback,data().tipsNotes.map(n=>n.tipsLinks.length),q('#tips-link-review-open').hidden];
+    }),[1,[['target',true]],[4,true],[3,4,4],true]);
+});
+
+test('TIPS field: link review protects live edits, obsolete choices and changed sources',async t=>{
+    const {run}=await openLinkedTips(t);
+    assert.deepEqual(await run(async()=>{
+        const {first,data,q,edit}=eight;
+        data().machines[0].deleted=true;
+        data().machines.push({id:'replacement',name:'交換用設備'});
+        app.renderTips();
+        q('#tips-link-review-open').click();
+        q('[data-replace]').click();
+        const pick=q('#tips-link-picker [data-link-id]');
+        data().machines.at(-1).deleted=true;
+        await pick.onclick();
+        const rejected=!!q('#tips-link-picker[open] [role=alert]').textContent;
+        q('#tips-link-picker [data-back]').click();
+        first().body='更新済み';
+        await q('#tips-link-review [data-unlink]').onclick();
+        const stale=!!q('#tips-link-review [role=alert]').textContent;
+        q('#tips-link-review [data-back]').click();
+        await edit();
+        q('#tips-link-review-open').click();
+        return [rejected,stale,first().tipsLinks.length,first().body,!!q('#tips-link-review [data-replace]')];
+    }),[true,true,3,'更新済み',false]);
+});
+
+async function openTipsComparison(t) {
+    const f=await openTipsEight(t);
+    await f.run(async()=>{
+        const {first,photo}=eight;
+        const red=await app.readTipsFile(photo('点検.png','#ba4114'));
+        const green=await app.readTipsFile(photo());
+        const portrait=document.createElement('canvas');
+        portrait.width=36;portrait.height=74;
+        first().attachments=[{...red,tipsCaption:'分解前 <img>'},{name:'説明.pdf',type:'application/pdf'},
+            {...green,tipsCaption:'分解後'},{...green,dataUrl:portrait.toDataURL(),tipsCaption:'側面'}];
+        app.renderTips();
+        eight.images=async()=>{
+            const items=eight.all('#tips-compare .tips-compare-frame img');
+            await Promise.all(items.map(img=>img.decode()));
+            await new Promise(resolve=>requestAnimationFrame(resolve));
+            return items;
+        };
+    });
+    return f;
+}
+
+test('TIPS field: comparison synchronizes zoom and movement, swaps duplicate filenames and leaves original photos untouched',async t=>{
+    const {run}=await openTipsComparison(t);
+    assert.deepEqual(await run(async()=>{
+        const {q,first,all,images,input}=eight;
+        const before=JSON.stringify(first().attachments);
+        app.openTipsNotePreview(first().id);q('[data-compare-photos]').click();
+        const selectors=all('#tips-compare select');
+        const photos=await images();
+        const start=photos.map(img=>img.getBoundingClientRect());
+        q('#tips-compare [data-more]').click();
+        const zoom=photos.every((img,i)=>Math.abs(img.getBoundingClientRect().width/start[i].width-1.2)<.002);
+        input('#tips-compare input[type=range]',400);
+        q('.tips-compare-frame').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight'}));
+        const moved=photos.every((img,i)=>img.getBoundingClientRect().left+2*start[i].width<start[i].left+start[i].width/2-1);
+        const captions=all('.tips-compare-pair p').map(p=>p.textContent);
+        input('#tips-compare select','1');
+        const swapped=selectors.map(s=>s.selectedIndex);
+        q('#tips-compare [data-swap]').click();
+        input('#tips-compare select','2');
+        await images();
+        q('#tips-compare [data-reset]').click();
+        const fits=photos.every(img=>img.clientWidth<=img.parentElement.clientWidth+1 && img.clientHeight<=img.parentElement.clientHeight+1);
+        return [selectors.map(s=>s.options.length),zoom,moved,captions,swapped,selectors.map(s=>s.selectedIndex),
+            fits,q('#tips-compare output').textContent,!!q('.tips-compare-pair p img'),JSON.stringify(first().attachments)===before];
+    }),[[3,3],true,true,['分解前 <img>','分解後'],[1,0],[2,1],true,'100%',false,true]);
+});
+
+test('TIPS field: comparison on a narrow screen closes before the search preview and handles a broken image',async t=>{
+    const {run,page}=await openTipsComparison(t);
+    await page.send('Emulation.setDeviceMetricsOverride',{width:360,height:640,deviceScaleFactor:1,mobile:true});
+    assert.deepEqual(await run(async()=>{
+        const {q,first,all}=eight;
+        first().attachments[0].dataUrl='data:image/png;base64,XX';
+        app.openShiftNotebookSearchResults('分解後','all');q('[data-tips-result]').click();q('[data-compare-photos]').click();
+        const modal=q('#tips-compare');
+        await new Promise(resolve=>setTimeout(resolve,60));
+        const [left,right]=all('.tips-compare-frame').map(el=>el.getBoundingClientRect());
+        return [modal.scrollWidth<=modal.clientWidth+1,q('#tips-compare .tips-tool-content').scrollWidth<=modal.clientWidth+1,
+            left.right<=right.left,right.right<=innerWidth,!!q('#tips-compare .tips-compare-frame [role=status]:not([hidden])')];
+    }),[true,true,true,true,true]);
+    await page.send('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+    await page.waitFor("!document.querySelector('#tips-compare')",'comparison closes first');
+    assert.deepEqual(await run(()=>{
+        const {q}=eight;
+        const open=!!q('#tips-lookup-reader[open] #tips-note-preview');
+        q('[data-compare-photos]').click();
+        app.closeModal();
+        return [open,!q('#tips-compare[open]'),!q('#tips-note-preview')];
+    }),[true,true,true]);
+});
+
+test('TIPS field: comparison requires two images and does not reuse a stale preview',async t=>{
+    const {run}=await openTipsComparison(t);
+    assert.deepEqual(await run(()=>{
+        const {first,q}=eight;
+        app.openTipsNotePreview(first().id);
+        first().attachments.splice(2);
+        q('[data-compare-photos]').click();
+        const stale=!!q('#tips-compare[open]');
+        app.closeTipsNotePreview();
+        app.openTipsNotePreview(first().id);
+        return [stale,!!q('[data-compare-photos]'),!!q('.tips-note-preview-image-grid button')];
+    }),[false,false,true]);
+});
+
+test('TIPS field: shared-only groups explain the scope switch, and a single shared edit stays shared',async t=>{
+    const {run}=await openTipsEight(t);
+    assert.deepEqual(await run(async()=>{
+        const {data,first,select,input,q}=eight;
+        first().owner='甲';first().group='個人用';
+        data().tipsNotes[1].body='共通の点検票';
+        app.renderTips();select('甲');q('#tips-include-shared').click();
+        const messages=[],toast=app.showToast;
+        try{
+            app.showToast=msg=>messages.push(msg);
+            q('.tips-group-move-btn[data-group="連絡帳"]').click();
+            app.renameTipsMapLabel('group','連絡帳','連絡帳');
+        }finally{app.showToast=toast;}
+        app.openShiftNotebookSearchResults('共通の点検票','all');
+        q('[data-tips-edit]').click();
+        const editing=q('#tips-owner').value;
+        input('#tips-body-input','共通の点検票 改訂');
+        await app.saveTipsNote();
+        const saved=data().tipsNotes.find(n=>n.body==='共通の点検票 改訂');
+        return [messages.length,messages.every(msg=>msg.includes('「共通」')),editing,saved.owner||'',saved.group,
+            app._tipsOwnerScope,q('#tips-owner').value,q('#tips-include-shared').checked];
+    }),[2,true,'','','連絡帳','甲','甲',true]);
+});
+
+test('TIPS field: group move rolls back all cards on a write failure, then permits retry',async t=>{
+    const {run}=await openTipsEight(t);
+    assert.deepEqual(await run(async()=>{
+        const {q,all,input,branch,data,first,failWrite}=eight;
+        first().owner='甲';data().tipsNotes[2].group='保全';
+        app.renderTips();branch();q('[data-batch-group]').click();q('.tips-batch-all input').click();
+        input('[data-to-group]',all('[data-to-group] option').find(o=>o.text==='保全').value);
+        input('[data-to-branch]','new');input('[data-new-branch]','点検前');
+        const submit=()=>q('#tips-batch-branch [data-commit]').onclick();
+        const snapshot=()=>data().tipsNotes.map(n=>[n.group,n.branch,n.owner||'']);
+        const original=snapshot();
+        await failWrite(submit);
+        const failed=[JSON.stringify(snapshot())===JSON.stringify(original),!!q('#tips-batch-branch[open] [role=alert]').textContent];
+        await submit();
+        return [failed,snapshot().slice(0,2)];
+    }),[[true,true],[['保全','点検前','甲'],['保全','点検前','']]]);
+});
+
+test('TIPS field: global search does not jump to a card that changed department, is duplicated or left the owner scope',async t=>{
+    const {run}=await openTipsEight(t);
+    assert.deepEqual(await run(()=>{
+        const {q,select,first,data}=eight;
+        first().owner='甲';first().body='固有の作業手順';app.renderTips();select('甲');
+        app.openShiftNotebookSearchResults('固有の作業手順','all');
+        const hit=q('[data-tips-circle]'), visible=()=>hit.isConnected&&!q('.tips-jump-highlight');
+        const card=first(),dept=store.data.currentDepartmentId;
+        card.owner='乙';hit.click();const scoped=visible();
+        card.owner='甲';data().tipsNotes.push({...card});hit.click();const duplicated=visible();
+        data().tipsNotes.pop();
+        try{store.data.currentDepartmentId='other-test';hit.click();}
+        finally{store.data.currentDepartmentId=dept;}
+        return [scoped,duplicated,visible(),!app._editingTipsId];
+    }),[true,true,true,true]);
+});
+
+test('TIPS field: group move retry from the checked list cannot overwrite an intervening change',async t=>{
+    const {run}=await openTipsEight(t);
+    assert.deepEqual(await run(async()=>{
+        const {q,input,first,data,failWrite}=eight;
+        first().owner='乙';
+        app.setTipsDisplayMode('group');q('#tips-select-start').click();q('#tips-select-all').click();
+        q('#tips-selection-group').click();
+        input('[data-to-group]','new');input('[data-new-group]','再配置');
+        const submit=()=>q('#tips-batch-branch [data-commit]').onclick();
+        await failWrite(submit);
+        const bound=Array.from(app._tipsSelection.cards.values()).every(c=>data().tipsNotes.includes(c.note));
+        first().body='他の編集で保存';
+        await submit();
+        return [bound,data().tipsNotes.every(n=>n.group==='連絡帳'),first().body,
+            q('#tips-batch-branch [role=alert]').textContent.includes('変わりました')];
+    }),[true,true,'他の編集で保存',true]);
+});

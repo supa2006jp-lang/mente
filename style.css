@@ -52935,7 +52935,7 @@ button.shift-photo-compare-animation-photo-sync-destination:hover {
 .shift-photo-compare-image-ocr-status[data-state="error"] { color: #fca5a5; }
 
 /* TIPS card filters, reordering and recovery. */
-#tips-favorites-only, #tips-recent-open, #tips-trash-open, #tips-recycle button, #tips-last-edit button,
+#tips-favorites-only, #tips-recent-open, #tips-link-review-open, #tips-trash-open, #tips-recycle button, #tips-last-edit button,
 #tips-recent-panel button, .tips-pending-file button, #tips-branch-move button, .tips-branch-shift,
 #tips-child-dialog :is(.tips-quick-photos,.tips-quick-actions) button, .tips-order-tools button {
     display: inline-flex;
@@ -53068,7 +53068,7 @@ button.shift-photo-compare-animation-photo-sync-destination:hover {
 .tips-quick-thumbs:not(:empty) { padding: .55rem .18rem .2rem 0; }
 .tips-quick-thumbs div { position: relative; flex: none; }
 .tips-quick-thumbs img { display: block; width: 5rem; height: 4.25rem; object-fit: contain; border-radius: .5rem; background: #e1eaf5; }
-#tips-child-dialog .tips-quick-thumbs button, #tips-last-edit .tips-quick-thumbs button {
+#tips-child-dialog .tips-quick-thumbs button, #tips-last-edit .tips-quick-thumbs button, #tips-related-new .tips-quick-thumbs button {
     position: absolute; top: -.3rem; right: -.2rem; width: 1.85rem; height: 1.85rem; min-height: 0;
     font-size: 1.15rem; padding: 0; border-radius: 50%; border: 2px solid #fff; background: #a12a22; color: #fff;
 }
@@ -53230,8 +53230,8 @@ dialog.tips-tool-dialog[open] { display: grid; grid-template: auto minmax(0,1fr)
 .tips-link-results, .tips-batch-list { display: grid; gap: .38rem; grid-template-columns: minmax(0,1fr); }
 .tips-tool-dialog .tips-link-results button { padding: .57rem .74rem; min-width: 0; }
 .tips-tool-dialog output, .tips-recycle-filters output { font-weight: 750; font-size: .83rem; color: #365577; }
-#tips-selection-bar #tips-selection-branch, #tips-map-node-notes [data-batch-branch] { color: #144780; background: #e3f0ff; border-color: #89aed6; }
-#tips-selection-bar #tips-selection-branch:disabled { opacity: .62; }
+#tips-selection-bar :is(#tips-selection-branch,#tips-selection-group), #tips-map-node-notes :is([data-batch-branch],[data-batch-group]) { color: #144780; background: #e3f0ff; border-color: #89aed6; }
+#tips-selection-bar :is(#tips-selection-branch,#tips-selection-group):disabled { opacity: .62; }
 #tips-batch-branch label { font-weight: 720; font-size: .9rem; }
 #tips-batch-branch label :is(select,input[type=text]) { margin-top: .25rem; }
 #tips-batch-branch :is(.tips-batch-all,.tips-batch-list label) { display: flex; gap: .6rem; align-items: center; cursor: pointer; }
@@ -53396,4 +53396,123 @@ dialog.tips-tool-dialog[open] { display: grid; grid-template: auto minmax(0,1fr)
     .tips-circle-node-wrap.branch > button.branch { flex-basis: 5.7rem; padding-inline: .32rem; }
     .tips-circle-node-wrap.branch > button.branch i { display: none; }
     .tips-fold-branch { flex: 1 0 2.22rem; min-height: 2rem; border: none; border-radius: .9rem; }
+}
+
+/* Optional shared cards in a personal TIPS view. */
+#view-tips .tips-include-shared {
+    display: inline-flex; align-items: center; justify-content: center; flex: 0 1 auto;
+    min-height: 2.55rem; gap: .48rem; padding: .34rem .7rem; border-radius: .7rem;
+    border: 1px solid #8faaca; background: #fff; color: #1a426f;
+    font-size: .88rem; font-weight: 750; cursor: pointer;
+}
+#view-tips .tips-include-shared input { width: 1.15rem; height: 1.15rem; margin: 0; accent-color: #0b6a62; }
+#view-tips .tips-include-shared:has(:checked) { color: #075c52; background: #dafff1; border-color: #2b907b; }
+.tips-include-shared output { font-size: .78rem; font-variant-numeric: tabular-nums; }
+#view-tips .tips-include-shared[hidden] { display: none; }
+@media (min-width: 981px) { #view-tips .tips-board-shared { display: none; } }
+@media (max-width: 980px) { #view-tips .tips-board-shared { width: fit-content; margin-top: .3rem; } }
+
+.tips-circle-focus { display: flex; align-items: stretch; flex-wrap: wrap; gap: .35rem; min-width: 0; max-width: 100%; }
+.tips-circle-focus select {
+    font: inherit; font-size: .85rem; font-weight: 750; padding: .38rem .5rem;
+    color: var(--circle-ink); background: white; min-height: 2.55rem;
+    border: 1px solid var(--circle-line); border-radius: .6rem; text-overflow: ellipsis;
+    min-width: 0; max-width: min(14rem,100%);
+}
+.tips-circle-focus select:focus-visible { outline: 3px solid var(--circle-ink); outline-offset: 1px; }
+.tips-circle-tools [data-circle-restore] { background: var(--circle-ink); color: white; border-color: var(--circle-ink); }
+.tips-circle-tools [data-circle-restore]:enabled:hover { color: var(--circle-ink); background: white; }
+@media (max-width: 750px) {
+    .tips-circle-focus { order: 2; flex-basis: 100%; }
+    .tips-circle-focus select { flex: 1 1 6rem; max-width: 100%; }
+}
+
+.tips-related-area {
+    display: flex; flex-wrap: wrap; align-items: start; gap: .55rem;
+    grid-column: 1/-1; max-width: 100%; min-width: 0; margin: .65rem 0 1rem;
+}
+.tips-related-area .tips-related, .tips-related-empty { flex: 1 1 12rem; margin: 0; }
+.tips-related-empty {
+    font-size: .9rem; font-weight: 700; color: #594677; padding: .65rem .8rem;
+    background: #f3f0fd; border: 1px dashed #a394c5; border-radius: .72rem;
+    overflow-wrap: anywhere; min-width: 0;
+}
+.tips-related-area .tips-related-add, #tips-related-new [data-commit] {
+    min-height: 2.7rem; padding: .52rem .78rem; border-radius: .65rem; font: inherit;
+    font-size: .91rem; font-weight: 750; border: 1px solid #503198; background: #6040a4;
+    color: white; cursor: pointer; text-align: center;
+}
+.tips-related-area .tips-related-add:is(:hover,:focus-visible), #tips-related-new [data-commit]:enabled:hover {
+    background: #402377; color: white;
+}
+#tips-related-new form, .tips-linked-source, .tips-linked-path {
+    display: grid; grid-template-columns: minmax(0,1fr); gap: .75rem;
+}
+#tips-related-new form label { display: grid; gap: .25rem; min-width: 0; font-size: .9rem; font-weight: 700; }
+.tips-linked-source { background: #eae4ff; color: #4d317e; border-radius: .7rem; padding: .65rem .8rem; gap: .18rem; }
+.tips-linked-source small { font-weight: 700; }
+#tips-related-new textarea {
+    width: 100%; font: inherit; font-weight: 500; font-size: 1rem; line-height: 1.55; border-radius: .55rem;
+    border: 1px solid #7996bb; background: white; color: #122b46; padding: .6rem; resize: vertical; min-height: 5.5rem;
+}
+#tips-related-new .tips-quick-photos { min-width: 0; margin: 0; }
+#tips-related-new .tips-quick-thumbs button { text-align: center; }
+#tips-related-new [data-commit] { min-height: 2.8rem; font-size: 1rem; }
+@media (min-width: 500px) { .tips-linked-path { grid-template-columns: repeat(2,minmax(0,1fr)); } }
+
+/* Keep the three TIPS search actions accessible beside long group names. */
+.notebook-search-result.tips .notebook-search-meta,
+.notebook-search-result.tips .notebook-search-actions { flex-wrap: wrap; }
+.notebook-search-result.tips .notebook-search-actions { min-width: 0; max-width: 100%; flex-shrink: 1; }
+.notebook-search-result.tips .notebook-search-open {
+    display: inline-flex; align-items: center; justify-content: center; gap: .28rem;
+    height: auto; min-height: 2.4rem; padding: .46rem .7rem; line-height: 1.35; white-space: normal;
+}
+.notebook-search-result.tips .notebook-search-meta > div:not(.notebook-search-actions) { min-width: 0; overflow-wrap: anywhere; }
+.notebook-search-result.tips [data-tips-circle],
+#view-tips [data-tips-search-back] {
+    border: 1px solid #8caccd; border-radius: .65rem; background: #e8f3ff; color: #184777;
+    padding: .46rem .7rem; font-weight: 750; cursor: pointer;
+}
+#view-tips [data-tips-search-back][hidden] { display: none; }
+#view-tips [data-tips-search-back]:hover { background: #cce5ff; }
+
+#tips-link-review-open, #tips-link-review [data-unlink] { background: #fff4e5; color: #8b3609; border-color: #dc9854; }
+#tips-link-review-open[hidden] { display: none; }
+.tips-link-issues { display: grid; gap: .7rem; }
+.tips-link-issues article {
+    display: grid; gap: .45rem; overflow-wrap: anywhere; background: #fff;
+    border: 1px solid #cfdae8; border-left: .3rem solid #bd641d; border-radius: .65rem; padding: .75rem;
+}
+.tips-link-issues strong { font-size: .93rem; color: #8e3909; }
+.tips-link-issues article > div { display: flex; flex-wrap: wrap; gap: .5rem; font-size: .87rem; }
+
+.tips-note-preview-image-panel-head { flex-wrap: wrap; }
+#tips-note-preview [data-compare-photos] {
+    display: inline-flex; align-items: center; gap: .35rem; font: inherit; color: #fff;
+    background: #125a91; border: 1px solid #0b4777; border-radius: .65rem; padding: .54rem .82rem; cursor: pointer;
+}
+#tips-note-preview [data-compare-photos]:hover { background: #0b406e; }
+dialog#tips-compare { width: min(78rem, calc(100vw - 1rem)); }
+.tips-compare-toolbar { display: flex; flex-wrap: wrap; gap: .44rem; align-items: center; }
+#tips-compare input[type=range] { flex: 1 1 7rem; min-width: 4.25rem; max-width: 20rem; padding: 0; cursor: pointer; }
+#tips-compare output { min-width: 3.4em; font-variant-numeric: tabular-nums; font-size: .96rem; }
+.tips-compare-pair { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: .65rem; }
+.tips-compare-pair section, .tips-compare-pair label { display: grid; gap: .38rem; min-width: 0; align-content: start; }
+.tips-compare-pair label { font-size: .88rem; font-weight: 750; color: #174775; }
+.tips-compare-frame {
+    position: relative; background: #172639; border-radius: .52rem; height: clamp(9rem, 54dvh, 36rem);
+    color: #fff; user-select: none; overflow: hidden; display: grid; place-items: center;
+}
+.tips-compare-frame.magnified { cursor: grab; touch-action: none; }
+.tips-compare-frame.magnified:active { cursor: grabbing; }
+.tips-compare-frame img {
+    position: absolute; top: 50%; left: 50%; max-width: none; max-height: none; pointer-events: none;
+}
+@media (max-width: 620px) {
+    .tips-compare-pair { gap: .35rem; }
+    .tips-compare-frame { height: clamp(8rem, 38dvh, 65vw); }
+    #tips-compare select { font-size: .86rem; padding-left: .18rem; }
+    #tips-compare .tips-tool-content { padding: .5rem; }
+    .tips-compare-toolbar { gap: .3rem; }
 }

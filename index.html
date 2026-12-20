@@ -3,7 +3,7 @@
 <head>
     <meta name="referrer" content="strict-origin-when-cross-origin">
     <meta charset="UTF-8">
-    <meta name="maintenance-build" content="20261220-maintenance160">
+    <meta name="maintenance-build" content="20261221-maintenance161">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
     <meta http-equiv="Pragma" content="no-cache">
@@ -14,7 +14,7 @@
     <link rel="stylesheet" href="assets/vendor/fontsource/noto-sans-jp/5.2.6/index.css">
     <!-- FontAwesome -->
     <link rel="stylesheet" href="all.min.css?v=6.5.1-embedded3">
-    <link rel="stylesheet" href="style.css?v=20261220-maintenance160">
+    <link rel="stylesheet" href="style.css?v=20261221-maintenance161">
     <link rel="stylesheet" href="workspace-improvements.css?v=20261217-maintenance147">
     <link rel="stylesheet" href="part-orders.css?v=20261217-maintenance140">
     <link rel="stylesheet" href="part-inventory.css?v=20261217-maintenance142">
@@ -610,7 +610,9 @@
                         <div class="tips-owner-bar">
                             <label for="tips-owner-filter"><i class="fa-solid fa-users" aria-hidden="true"></i> 基幹社員別の表示</label>
                             <select id="tips-owner-filter" onchange="app.switchTipsOwner(this)"><option value="">全員</option></select>
-                            <span id="tips-owner-hint" role="status"></span>
+                            <label class="tips-include-shared" hidden><input id="tips-include-shared" type="checkbox" onchange="app.toggleTipsShared(this)">共通も表示 <output></output></label>
+                        <span id="tips-owner-hint" role="status"></span>
+                        <button type="button" data-tips-search-back hidden onclick="app.returnToTipsSearch()"><i class="fa-solid fa-arrow-left" aria-hidden="true"></i> 検索結果へ戻る</button>
                             <button type="button" onclick="document.getElementById('tips-board').scrollIntoView({block:'start'})">一覧へ <i class="fa-solid fa-arrow-down" aria-hidden="true"></i></button>
                         </div>
                         <section class="tips-compose-panel" id="tips-compose-panel" ondragover="app.onTipsFileDragOver(event)" ondragleave="app.onTipsFileDragLeave(event)" ondrop="app.dropTipsFilesToForm(event)">
@@ -743,6 +745,7 @@
                                 <span><i class="fa-solid fa-users" aria-hidden="true"></i> カード表示</span>
                                 <select id="tips-board-owner-filter" onchange="app.switchTipsOwner(this)"><option value="">全員</option></select>
                             </label>
+                            <label class="tips-include-shared tips-board-shared" hidden><input id="tips-board-include-shared" type="checkbox" onchange="app.toggleTipsShared(this)">共通も表示 <output></output></label>
                             <div class="tips-toolbar">
                                 <div class="tips-toolbar-actions">
                                 <div class="tips-view-toggle" role="group" aria-label="TIPS表示切替">
@@ -802,7 +805,9 @@
                             <div class="tips-results-bar">
                                 <div id="tips-storage-summary" class="tips-storage-summary" role="status" aria-atomic="true"></div>
                         <button type="button" id="tips-favorites-only" aria-pressed="false" onclick="app.toggleTipsFavoritesOnly()" title="選んだ社員のお気に入りだけを表示"><i class="fa-solid fa-star" aria-hidden="true"></i> お気に入りのみ <span>0</span></button>
+                        <button type="button" data-tips-search-back hidden onclick="app.returnToTipsSearch()"><i class="fa-solid fa-arrow-left" aria-hidden="true"></i> 検索結果へ戻る</button>
                         <button type="button" id="tips-recent-open" aria-controls="tips-recent-panel" aria-expanded="false" onclick="app.toggleTipsRecent()"><i class="fa-solid fa-clock-rotate-left" aria-hidden="true"></i> 最近見たカード</button>
+                        <button type="button" id="tips-link-review-open" onclick="app.openTipsLinkReview()" hidden><i class="fa-solid fa-link-slash" aria-hidden="true"></i> リンク切れ <span></span></button>
                         <button type="button" id="tips-trash-open" onclick="app.openTipsTrash()" ondragover="app.onTipsTrashDragOver(event)" ondragleave="app.onTipsTrashDragLeave(event)" ondrop="app.dropTipsNoteToTrash(event)" aria-haspopup="dialog" title="7日以内に削除したカードを復元"><i class="fa-solid fa-trash-arrow-up" aria-hidden="true"></i> ごみ箱 <span>0</span></button>
                                 <button type="button" id="tips-reset-filters" onclick="app.resetTipsFilters()" hidden><i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i> 絞り込み解除</button>
                                 <button type="button" id="tips-select-start" onclick="app.setTipsSelectionMode(true)" hidden><i class="fa-solid fa-list-check" aria-hidden="true"></i> 選んで移動</button>
@@ -813,6 +818,7 @@
                                 <span id="tips-selection-count" role="status" aria-atomic="true"></span>
                                 <button type="button" id="tips-selection-cancel" onclick="app.setTipsSelectionMode(false)">キャンセル</button>
                                 <button type="button" id="tips-selection-branch" onclick="app.openTipsBranchBatch()" disabled>分岐へ移動</button>
+                                <button type="button" id="tips-selection-group" onclick="app.openTipsBranchBatch(null, null, true)" disabled>グループ間移動</button>
                                 <button type="button" id="tips-selection-move" data-selection="true" onclick="app.openTipsOwnerMove(this)" disabled>移動先を選ぶ</button>
                             </div>
                             <div id="tips-list" class="tips-list"></div>
@@ -1230,7 +1236,7 @@
     <script src="assets/vendor/kuromoji/0.1.2/kuromoji.js"></script>
     <script src="assets/vendor/kuroshiro/1.2.0/kuroshiro.min.js"></script>
     <script src="assets/vendor/kuroshiro-analyzer-kuromoji/1.1.0/kuroshiro-analyzer-kuromoji.min.js"></script>
-    <script src="store.js?v=20261220-maintenance160"></script>
+    <script src="store.js?v=20261221-maintenance161"></script>
     <script src="app.js?v=20261219-maintenance151"></script>
     <script src="app-storage-protection.js?v=20261214-maintenance104"></script>
     <script src="app-settings.js?v=20261213-maintenance89"></script>
@@ -1242,11 +1248,11 @@
     <script src="app-calendar-support.js?v=20261216-maintenance126"></script>
     <script src="app-departments.js?v=20261205-maintenance59"></script>
     <script src="app-machines.js?v=20261215-maintenance113"></script>
-    <script src="app-maintenance-forms.js?v=20261220-maintenance160"></script>
+    <script src="app-maintenance-forms.js?v=20261221-maintenance161"></script>
     <script src="app-history.js?v=20261216-maintenance126"></script>
     <script src="app-analysis-dashboard.js?v=20261217-maintenance140"></script>
     <script src="app-ranking-guides.js?v=20261206-maintenance67"></script>
-    <script src="app-tips.js?v=20261220-maintenance160"></script>
+    <script src="app-tips.js?v=20261221-maintenance161"></script>
     <script src="app-skills.js?v=20261211-maintenance72"></script>
     <script src="app-outlook-assist.js?v=20261114-fix123"></script>
     <script src="app-worktime.js?v=20261206-maintenance66"></script>
@@ -1278,7 +1284,7 @@
     <script src="app-photo-drawing-plus.js?v=20261217-maintenance143"></script>
     <script src="app-photo-annotations.js?v=20261217-maintenance145"></script>
     <script src="app-photo-annotation-editor.js?v=20261217-maintenance145"></script>
-    <script src="app-boot.js?v=20261220-maintenance160"></script>
+    <script src="app-boot.js?v=20261221-maintenance161"></script>
 </body>
 </html>
 

@@ -792,7 +792,9 @@
                                 <span class="unified-search-opened-badge ${isOpened ? '' : 'hidden'}"><i class="fa-solid fa-check"></i> 確認済み</span>
                                 ${result.hasGuide ? `<span class="unified-search-guide-badge"><i class="fa-solid fa-file-invoice"></i> 手順書あり</span>` : ''}
                                 <div class="notebook-search-actions">
-                                    ${result.type === 'tips' ? `<button type="button" class="secondary-btn notebook-search-open" data-tips-result="${resultIndex}"><i class="fa-solid fa-book-open"></i> TIPSを開く</button>` : ''}
+                                    ${result.type === 'tips' ? `<button type="button" class="secondary-btn notebook-search-open" data-tips-result="${resultIndex}"><i class="fa-solid fa-book-open"></i> TIPSを開く</button>
+                                    <button type="button" class="secondary-btn notebook-search-open" data-tips-edit="${resultIndex}"><i class="fa-solid fa-pen"></i> 編集</button>
+                                    <button type="button" class="secondary-btn notebook-search-open" data-tips-circle="${resultIndex}"><i class="fa-solid fa-location-crosshairs"></i> サークルで表示</button>` : ''}
                                     ${result.type === 'part' ? `<button type="button" class="secondary-btn notebook-search-open" data-part-result="${resultIndex}"><i class="fa-solid fa-arrow-up-right-from-square"></i> 部品を開く</button>` : ''}
                                     ${result.secondaryAction ? `<button type="button" class="secondary-btn notebook-search-open" data-open-result="${resultIndex}" data-secondary><i class="fa-solid fa-clock-rotate-left"></i> ${this.escapeHtml(result.secondaryLabel || '関連')}</button>` : ''}
                                     ${result.openAction ? `<button type="button" class="secondary-btn notebook-search-open" data-open-result="${resultIndex}"><i class="fa-solid fa-arrow-up-right-from-square"></i> 開く</button>` : ''}
@@ -906,8 +908,13 @@
             for (const button of content.querySelectorAll('button[data-tips-result]')) {
                 button.onclick = () => {
                     const visible = [...content.querySelectorAll('article[data-search-type="tips"]:not([hidden]) [data-tips-result]')];
-                    this.openTipsLookup(button, visible.map(b => results[Number(b.dataset.tipsResult)]), visible.indexOf(button), { query });
+                    this.openTipsLookup(button, visible.map(b => results[Number(b.dataset.tipsResult)]), visible.indexOf(button), { query, period });
                 };
+            }
+            for (const button of content.querySelectorAll('button[data-tips-edit],button[data-tips-circle]')) {
+                const { tipsEdit, tipsCircle } = button.dataset;
+                const hit = results[Number(tipsEdit ?? tipsCircle)];
+                button.onclick = () => this.navigateTipsSearchResult(button, hit, query, period, tipsEdit != null);
             }
             for (const button of content.querySelectorAll('button[data-part-result]')) {
                 const part = results[Number(button.dataset.partResult)];

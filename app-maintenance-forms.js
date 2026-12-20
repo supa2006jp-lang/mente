@@ -2117,6 +2117,7 @@
 
     openModal(type, title, renderFn) {
         if (this._tipsLookup) this.closeTipsNotePreview();
+        document.getElementById('tips-related-new')?.close();
         document.getElementById('sudden-guide-reference')?.close();
         const overlay = document.getElementById('modal-overlay');
         const container = document.getElementById('modal-container');
@@ -4831,6 +4832,7 @@
 
     closeModal() {
         if (this._tipsLookup) this.closeTipsNotePreview();
+        document.getElementById('tips-related-new')?.close();
         document.getElementById('sudden-guide-reference')?.close();
         const closedType = document.getElementById('modal-container')?.dataset.modalType;
         this.endEditDraft?.(document.getElementById('modal-container'), { saved: !!this._modalSaveInProgress });

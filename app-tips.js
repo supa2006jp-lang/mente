@@ -24,16 +24,39 @@
         .filter(name => !store.isWorkerArchived(name));
     const ownerKey = name => name == null ? '' : 'owner:' + name;
 
+    // Including shared cards changes what is visible, never the default destination
+    // for a new card or the scope of an implicit group-wide operation.
+    const withShared = app => !!app._tipsOwnerScope && app._tipsSharedFor === app._tipsOwnerScope;
+    const visibleOwner = (app, name, scope = app._tipsOwnerScope) =>
+        scope == null || scope === name || (!name && withShared(app));
+    const displayOwner = app => app._tipsOwnerScope == null ? '全員'
+        : (app._tipsOwnerScope || '共通') + (withShared(app) ? '＋共通' : '');
+    const primaryTips = app => app.ensureTipsState().filter(note =>
+        app._tipsOwnerScope == null || tipOwner(note) === app._tipsOwnerScope);
+
+    proto.toggleTipsShared = function (input) {
+        const owner = this._tipsOwnerScope;
+        if (!owner || this._tipsSaveInProgress || this._tipsDeleteInProgress
+            || this._tipsOwnerDepartment !== store.data.currentDepartmentId) {
+            input.checked = withShared(this);
+            return;
+        }
+        this.closeTipsFloatingViews();
+        this._tipsSelection = null;
+        this._tipsSharedFor = input.checked ? owner : null;
+        this.renderTips();
+    };
+
     proto.getOwnerTips = function (notes = this.ensureTipsState()) {
         const name = this._tipsOwnerScope;
-        return name == null ? notes : notes.filter(note => tipOwner(note) === name);
+        return name == null ? notes : notes.filter(note => visibleOwner(this, tipOwner(note)));
     };
 
     // An open editor can still use its original attachments while a different destination is selected.
     proto.getTipsActionNote = function (id) {
         if (this._tipsLookup) return currentLookupNote(this, this._tipsLookup, id);
         const note = this.ensureTipsState().find(item => item.id === id);
-        if (!note || this._tipsOwnerScope == null || tipOwner(note) === this._tipsOwnerScope) return note;
+        if (!note || visibleOwner(this, tipOwner(note))) return note;
         if (this._editingTipsId === id && this._tipsOwnerDepartment === store.data?.currentDepartmentId
             && this._tipsEditingOwner === tipOwner(note)) return note;
     };
@@ -243,7 +266,7 @@
                 if (entry?.scope !== draftScope() || !['form', 'add', 'edit'].includes(entry.kind)
                     || !['owner','group','branch','child','body','at'].every(k => typeof entry[k] === 'string')
                     || (entry.source && !Array.isArray(entry.source))
-                    || (app._tipsOwnerScope != null && entry.owner !== app._tipsOwnerScope)) continue;
+                    || !visibleOwner(app, entry.owner)) continue;
                 drafts.push({ key, raw, entry });
             }
         } catch { return []; }
@@ -343,7 +366,7 @@
     function restoreTipsDraft(app, draft) {
         const { entry } = draft;
         if (app._tipsSaveInProgress || app._tipsDeleteInProgress || entry.scope !== draftScope()
-            || (app._tipsOwnerScope != null && app._tipsOwnerScope !== entry.owner)) return;
+            || !visibleOwner(app, entry.owner)) return;
         if (!readTipsDrafts(app).some(d => d.key === draft.key && d.raw === draft.raw)) {
             renderTipsDrafts(app);
             return app.showToast('下書きが別の画面で変更されました。', 'warning');
@@ -469,6 +492,7 @@
                 this.clearTipsForm(true);
             }
             this._tipsOwnerDepartment = departmentId;
+            this._tipsSharedFor = null;
             this._tipsOwnerScope = null;
             this._tipsDraftOwner = null;
         }
@@ -509,6 +533,12 @@
             boardFilter.replaceChildren(...Array.from(filter.children, option => option.cloneNode(true)));
             boardFilter.value = filter.value;
         }
+        if (!withShared(this)) this._tipsSharedFor = null;
+        for (const control of document.querySelectorAll('.tips-include-shared')) {
+            control.hidden = !this._tipsOwnerScope;
+            control.querySelector('input').checked = withShared(this);
+            control.querySelector('output').textContent = (counts.get('') || 0) + '件';
+        }
         const selected = this._tipsDraftOwner ?? (members.has(this._tipsOwnerScope) ? this._tipsOwnerScope : '');
         if (selected && !members.has(selected)) {
             const old = new Option(selected + '（名簿外）', selected);
@@ -533,8 +563,30 @@
         const hint = document.getElementById('tips-owner-hint');
         hint.textContent = !members.size ? '設定の「連絡帳 人名管理」で基幹社員を登録できます。'
             : this._tipsOwnerScope && !members.has(this._tipsOwnerScope) ? '名簿外のTIPSです。カードの「移動」で保存先を変更できます。'
+            : withShared(this) ? '共通のカードも表示中です。新規登録の保存先は変わりません。'
             : '個人のTIPSも「全員」から確認できます。';
     };
+
+    function parkTipsEditor(app, dirty) {
+        if (dirty) {
+            const panel = draftPanel();
+            const hasFiles = [app._tipsLocalFiles, app._tipsPhotoManagerAttachments,
+                app._tipsAudioDatabaseAttachments, app._tipsClonedAttachments, app._tipsAttachmentEdits].some(files => files?.length);
+            if (!confirm('未保存のTIPSを下書きに残して表示を切り替えますか？\n「下書きから再開」で戻せます。'
+                + (hasFiles ? '\n下書きの写真はこの端末に保存します。写真以外の添付はこのタブに残ります。' : ''))) return false;
+            saveTipsFormDraft(app);
+            if (!panel?._tipsDraft || panel._tipsDraftError || panel._tipsDraft.entry.scope !== draftScope()) {
+                app.showToast('下書きを保存できないため、切り替えを止めました。入力内容を確認してください。', 'warning');
+                return false;
+            }
+        }
+        if (document.getElementById('tips-body-editor-modal')) {
+            // Do not overwrite the saved expanded text with the older textarea.
+            app._tipsBodyEditorSource = null;
+            app.closeTipsBodyEditor(null, true);
+        }
+        return true;
+    }
 
     proto.switchTipsOwner = function (select) {
         const next = select.value ? select.value.slice('owner:'.length) : null;
@@ -542,23 +594,7 @@
         const cancel = () => { select.value = ownerKey(this._tipsOwnerScope); };
         if (this._tipsSaveInProgress || this._tipsDeleteInProgress || document.getElementById('tips-child-dialog')?.open) return cancel();
         const dirty = this.hasUnsavedTipsDraft() || this.isTipsBodyEditorDirty();
-        if (dirty) {
-            const panel = draftPanel();
-            const hasFiles = [this._tipsLocalFiles, this._tipsPhotoManagerAttachments,
-                this._tipsAudioDatabaseAttachments, this._tipsClonedAttachments, this._tipsAttachmentEdits].some(files => files?.length);
-            if (!confirm('未保存のTIPSを下書きに残して表示を切り替えますか？\n「下書きから再開」で戻せます。'
-                + (hasFiles ? '\n下書きの写真はこの端末に保存します。写真以外の添付はこのタブに残ります。' : ''))) return cancel();
-            saveTipsFormDraft(this);
-            if (!panel?._tipsDraft || panel._tipsDraftError || panel._tipsDraft.entry.scope !== draftScope()) {
-                cancel();
-                return this.showToast('下書きを保存できないため、切り替えを止めました。入力内容を確認してください。', 'warning');
-            }
-        }
-        if (document.getElementById('tips-body-editor-modal')) {
-            // Do not overwrite the saved expanded text with the older textarea.
-            this._tipsBodyEditorSource = null;
-            this.closeTipsBodyEditor(null, true);
-        }
+        if (!parkTipsEditor(this, dirty)) return cancel();
         this.closeTipsFloatingViews();
         this._tipsOwnerScope = next;
         this.clearTipsForm(true);
@@ -813,7 +849,7 @@
         };
         for (const note of notes) add(note, false);
         if (showEmpty) for (const item of emptyBranches()) {
-            if (item && (this._tipsOwnerScope == null || tipOwner(item) === this._tipsOwnerScope)
+            if (item && visibleOwner(this, tipOwner(item))
                 && sameParent(this, item, group, branch)) add(item, true);
         }
         return groups;
@@ -829,12 +865,18 @@
         const caption = photoCaption(file);
         return caption ? `<strong class="tips-photo-caption">${app.highlightTipsText(caption, terms)}</strong>` : '';
     }
-    function tipsTextFields(app, note) {
+    function tipsTextFields(app, note, targets = new Map()) {
         const fields = [
             ['保存先', tipOwner(note) || '共通'], ['グループ', tipGroup(note)], ['分岐', tipBranch(note)],
             ['分岐', tipChild(note)], ['本文', note.body], ['作成日', note.createdAt], ['更新日', note.updatedAt]
         ];
-        for (const ref of cleanLinks(note.tipsLinks)) fields.push(['関連先', linkKinds[ref.type]], ['関連先', ref.label]);
+        for (const ref of cleanLinks(note.tipsLinks)) {
+            // Resolve once per search, never cache across edits or departments.
+            const current = resolveTipLink(app, ref, targets)?.ref.label;
+            for (const label of new Set([linkKinds[ref.type], current, ref.label])) {
+                if (label) fields.push(['関連先', label]);
+            }
+        }
         for (const [i, file] of tipFiles(note).entries()) {
             const type = app.getTipsFileType(file);
             for (const name of new Set([file.name, file.displayName, app.getTipsAttachmentDisplayName(file, i)])) fields.push(['添付名', name]);
@@ -844,8 +886,8 @@
         }
         return fields.filter(([, value]) => value);
     }
-    proto.getTipsSearchText = function (note) {
-        return tipsTextFields(this, note).map(([, value]) => this.normalizeTipsLabel(value)).join(' ');
+    proto.getTipsSearchText = function (note, targets) {
+        return tipsTextFields(this, note, targets).map(([, value]) => this.normalizeTipsLabel(value)).join(' ');
     };
 
     // Lookups can run before the TIPS page has ever rendered. Never carry an
@@ -853,7 +895,7 @@
     const lookupOwner = app => app._tipsOwnerDepartment === store.data.currentDepartmentId ? app._tipsOwnerScope ?? null : null;
     proto.tipsScopeLabel = function () {
         const owner = lookupOwner(this);
-        return owner == null ? '' : '（' + (owner || '共通') + '）';
+        return owner == null ? '' : '（' + displayOwner(this) + '）';
     };
     function lookupCards(app) {
         const scope = lookupOwner(app);
@@ -863,7 +905,7 @@
             if (ids.has(note?.id)) ambiguous.add(note?.id);
             ids.add(note?.id);
         }
-        return cards.filter(note => note?.id && !ambiguous.has(note.id) && (scope == null || tipOwner(note) === scope));
+        return cards.filter(note => note?.id && !ambiguous.has(note.id) && visibleOwner(app, tipOwner(note), scope));
     }
     function lookupItem(note) {
         const owner = tipOwner(note), createdAt = note.createdAt || '';
@@ -878,10 +920,11 @@
         const terms = this.getTipsSearchTerms(query);
         if (!terms.length) return [];
         const results = [];
+        const targets = new Map();
         for (const note of lookupCards(this)) {
             const pending = new Set(terms), labels = new Set();
             let matchingLink;
-            for (const [label, value] of tipsTextFields(this, note)) {
+            for (const [label, value] of tipsTextFields(this, note, targets)) {
                 const text = this.normalizeTipsLabel(value);
                 for (const term of terms) {
                     if (!text.includes(term)) continue;
@@ -1105,8 +1148,10 @@
         }
         const allNotes = this.ensureTipsState();
         this.renderTipsOwners(allNotes);
+        renderTipsSearchReturn(this);
         renderTipsDrafts(this);
         const notes = this.getOwnerTips(allNotes);
+        updateLinkReview(this);
         renderTipsRecent(this);
         updateTipsShortcuts(this, notes);
         resetCardOrderOnLoad(this);
@@ -1144,6 +1189,7 @@
 
         const terms = this.getTipsSearchTerms(this.getTipsSearchQuery());
         const filters = this.getTipsFilters();
+        const searchTargets = new Map();
         const filtered = (filters.sort === 'manual' ? this.getOwnerTips(manualCardOrder(this, allNotes)) : notes)
             .filter(note => {
                 if (filters.favorites && note.favorite !== true) return false;
@@ -1151,7 +1197,7 @@
                 if (filters.branch && this.normalizeTipsLabel(tipBranch(note)) !== filters.branch) return false;
                 if (!this.matchesTipsAttachmentFilter(note, filters.attachment)) return false;
                 if (!terms.length) return true;
-                const text = this.getTipsSearchText(note);
+                const text = this.getTipsSearchText(note, searchTargets);
                 return terms.every(term => text.includes(term));
             });
         if (filters.sort !== 'manual') filtered.sort((a, b) => this.compareTipsNotes(a, b, filters.sort));
@@ -1236,6 +1282,7 @@
         if (!selection) {
             document.getElementById('tips-selection-move').disabled = true;
             document.getElementById('tips-selection-branch').disabled = true;
+            document.getElementById('tips-selection-group').disabled = true;
             return;
         }
         let removed = 0;
@@ -1257,6 +1304,7 @@
             + (removed ? '（対象外の' + removed + '件を解除）' : '');
         document.getElementById('tips-selection-move').disabled = cards.size === 0;
         document.getElementById('tips-selection-branch').disabled = cards.size === 0;
+        document.getElementById('tips-selection-group').disabled = cards.size === 0;
     };
 
     proto.selectAllVisibleTips = function (checked) {
@@ -1562,34 +1610,149 @@
     // ambiguous parts. Never match solely on a title or a piece of body text.
     proto.insertRelatedTips = function (anchor, type, id) {
         if (!anchor || id == null) return;
-        const cache = new Map();
         const target = { type, id: String(id) };
-        const cards = lookupCards(this).filter(note => refersTo(this, note, target, cache));
-        if (!cards.length) return;
-        cards.sort((a, b) => this.compareTipsNotes(a, b, 'updatedDesc'));
-        const items = cards.map(lookupItem);
-        const section = document.createElement('details');
-        section.className = 'tips-related';
-        section.innerHTML = `<summary><i class="fa-solid fa-note-sticky" aria-hidden="true"></i>
-            <span>関連TIPS${this.escapeHtml(this.tipsScopeLabel())}</span><b>${items.length}件</b>
-            <i class="fa-solid fa-chevron-down" aria-hidden="true"></i></summary><div></div>`;
-        const list = section.querySelector('div');
-        section.ontoggle = () => {
-            if (!section.open || list.childElementCount) return;
-            items.forEach((item, index) => {
-                const note = cards[index];
-                const button = document.createElement('button');
-                button.type = 'button';
-                button.innerHTML = '<span><small></small><b></b></span><i class="fa-solid fa-book-open" aria-hidden="true"></i>';
-                button.querySelector('small').textContent = item.sub + '　' + item.title;
-                button.querySelector('b').textContent = this.getTipsMapExcerpt(note, [], 84);
-                addTipThumbnail(this, button, tipFiles(note));
-                button.onclick = () => this.openTipsLookup(button, items, index, { target });
-                list.append(button);
-            });
+        const data = store.data, department = data.currentDepartmentId;
+        const area = document.createElement('div'), add = document.createElement('button');
+        area.className = 'tips-related-area';
+        add.type = 'button';
+        add.className = 'tips-related-add';
+        add.innerHTML = '<i class="fa-solid fa-plus" aria-hidden="true"></i> TIPSを追加';
+        const current = () => area.isConnected && !area.closest('#modal-overlay.hidden')
+            && store.data === data && department === data.currentDepartmentId;
+        const draw = () => {
+            const cache = new Map();
+            const link = resolveTipLink(this, target, cache);
+            if (!link || link.ref.id !== target.id) return false;
+            const cards = lookupCards(this).filter(note => refersTo(this, note, target, cache));
+            cards.sort((a, b) => this.compareTipsNotes(a, b, 'updatedDesc'));
+            const label = '関連TIPS' + this.tipsScopeLabel();
+            const details = document.createElement(cards.length ? 'details' : 'span');
+            if (cards.length) {
+                const items = cards.map(lookupItem);
+                details.className = 'tips-related';
+                details.innerHTML = `<summary><i class="fa-solid fa-note-sticky" aria-hidden="true"></i>
+                    <span>${this.escapeHtml(label)}</span><b>${items.length}件</b>
+                    <i class="fa-solid fa-chevron-down" aria-hidden="true"></i></summary><div></div>`;
+                const list = details.querySelector('div');
+                details.ontoggle = () => {
+                    if (!details.open || list.childElementCount) return;
+                    items.forEach((item, index) => {
+                        const button = document.createElement('button');
+                        button.type = 'button';
+                        button.innerHTML = '<span><small></small><b></b></span><i class="fa-solid fa-book-open" aria-hidden="true"></i>';
+                        button.querySelector('small').textContent = item.sub + '　' + item.title;
+                        button.querySelector('b').textContent = this.getTipsMapExcerpt(cards[index], [], 84);
+                        addTipThumbnail(this, button, tipFiles(cards[index]));
+                        button.onclick = () => this.openTipsLookup(button, items, index, { target });
+                        list.append(button);
+                    });
+                };
+                details.open = !!area.querySelector('details[open]');
+            } else {
+                details.className = 'tips-related-empty';
+                details.textContent = label + '　0件';
+            }
+            area.replaceChildren(details, add);
+            add.onclick = () => {
+                if (!current()) return;
+                const valid = () => {
+                    if (!current()) return false;
+                    const now = resolveTipLink(this, target)?.ref;
+                    return now?.id === target.id && now.label === link.ref.label;
+                };
+                openLinkedCardForm(this, link.ref, valid, saved => {
+                    if (!current()) return;
+                    draw();
+                    add.focus({ preventScroll: true });
+                    const outside = !visibleOwner(this, tipOwner(saved), lookupOwner(this));
+                    this.showToast('TIPSを追加しました（' + (tipOwner(saved) || '共通') + '）'
+                        + (outside ? '。現在の表示対象外です。' : ''), 'success');
+                    if (this.currentView === 'tips') this.renderTips();
+                });
+            };
+            return true;
         };
-        anchor.before(section);
+        if (draw()) anchor.before(area);
     };
+
+    // Keep the original editor, its draft and the main TIPS composer mounted.
+    function openLinkedCardForm(app, ref, valid, onSaved) {
+        if (app._tipsSaveInProgress || app._tipsDeleteInProgress || document.getElementById('tips-related-new')?.open) return;
+        const stale = '関連先が変わりました。元の画面を開き直してください。';
+        if (!valid()) return app.showToast(stale, 'warning');
+        const { dialog, box, error } = tipsDialog('tips-related-new', 'TIPSを追加');
+        box.innerHTML = `<form>
+            <div class="tips-linked-source"><small><i class="fa-solid fa-link" aria-hidden="true"></i> 関連付ける${linkKinds[ref.type]}</small><strong></strong></div>
+            <label>保存先<select name="owner"><option value="">共通</option></select></label>
+            <div class="tips-linked-path"><label>グループ<input type="text" name="group" maxlength="100" list="tips-link-groups" required></label>
+                <label>分岐（任意）<input type="text" name="branch" maxlength="100" list="tips-link-branches" placeholder="例　交換方法"></label></div>
+            <datalist id="tips-link-groups"></datalist><datalist id="tips-link-branches"></datalist>
+            <label>本文<textarea name="body" rows="4" placeholder="注意点や作業のコツを入力。写真だけでも登録できます"></textarea></label>
+            ${quickPhotoFields}
+            <p>元の画面の入力内容はそのまま残り、TIPSだけを保存します。</p>
+            <button type="submit" data-commit>TIPSを保存</button>
+        </form>`;
+        const form = box.querySelector('form');
+        const get = name => form.elements.namedItem(name);
+        const owner = get('owner'), group = get('group'), branch = get('branch'), body = get('body');
+        form.querySelector('strong').textContent = ref.label;
+        const members = tipMembers();
+        for (const name of members) owner.add(new Option(name, name));
+        if (members.includes(lookupOwner(app))) owner.value = lookupOwner(app);
+        const suggest = () => {
+            const cards = (store.activeData.tipsNotes || []).filter(n => tipOwner(n) === owner.value);
+            const fill = (field, values) => field.list.replaceChildren(...values.map(v => new Option(v, v)));
+            fill(group, app.collectTipsUniqueLabels(cards, 'group'));
+            fill(branch, app.collectTipsUniqueLabels(cards.filter(n =>
+                app.normalizeTipsLabel(tipGroup(n)) === app.normalizeTipsLabel(group.value)), 'branch'));
+        };
+        group.value = linkKinds[ref.type];
+        owner.onchange = group.oninput = suggest;
+        suggest();
+        const photos = quickPhotos(app, dialog, () => { error.textContent = ''; });
+        dialog.querySelector('[data-back]').onclick = () => {
+            if (dialog.hasAttribute('aria-busy')) return;
+            if ((!body.value.trim() && !photos.count) || confirm('入力中のTIPSを破棄して戻りますか？')) dialog.close();
+        };
+        form.onsubmit = async event => {
+            event.preventDefault();
+            if (!dialog.open || app._tipsSaveInProgress || app._tipsDeleteInProgress) return;
+            const entry = { group: group.value.trim(), branch: branch.value.trim(), body: body.value.trim(), owner: owner.value };
+            if (!entry.group) { group.focus(); error.textContent = 'グループを入力してください。'; return; }
+            if (!entry.body && !photos.count) { body.focus(); error.textContent = '本文を入力するか写真を追加してください。'; return; }
+            const validate = () => {
+                if (!dialog.open || !valid()) throw new Error(stale);
+                if (entry.owner && !tipMembers().includes(entry.owner)) throw new Error('保存先の社員を選び直してください。');
+            };
+            app._tipsSaveInProgress = true;
+            dialog.setAttribute('aria-busy', 'true');
+            form.inert = true;
+            error.textContent = '';
+            let saved;
+            try {
+                validate();
+                try { entry.attachments = await photos.read(); }
+                catch { throw new Error('写真を読み込めませんでした。写真を確認してください。'); }
+                saved = await store.runAtomicSaveBatch(() => {
+                    validate();
+                    const card = insertTipsCard(app.ensureTipsState(), entry);
+                    saveLinks(card, [ref]);
+                    return card;
+                });
+            } catch (err) {
+                error.textContent = '保存できませんでした。' + (err.message || '入力内容を確認してください。');
+                return;
+            } finally {
+                app._tipsSaveInProgress = false;
+                dialog.removeAttribute('aria-busy');
+                form.inert = false;
+            }
+            dialog.close();
+            onSaved(saved);
+        };
+        dialog.showModal();
+        body.focus();
+    }
 
     function currentLookupNote(app, lookup, id) {
         const item = lookup.items.find(row => row.id === id);
@@ -1600,12 +1763,57 @@
         return note;
     }
 
+    function renderTipsSearchReturn(app) {
+        const state = app._tipsSearchReturn;
+        if (state && (state.department !== store.data.currentDepartmentId
+            || state.scope !== lookupOwner(app) || state.shared !== withShared(app))) app._tipsSearchReturn = null;
+        for (const button of document.querySelectorAll('[data-tips-search-back]')) button.hidden = !app._tipsSearchReturn;
+    }
+
+    proto.returnToTipsSearch = function () {
+        renderTipsSearchReturn(this);
+        const state = this._tipsSearchReturn;
+        if (!state || this._tipsSaveInProgress || this._tipsDeleteInProgress) return;
+        this._tipsSearchReturn = null;
+        renderTipsSearchReturn(this);
+        this._restoreUnifiedSearchState = state.search;
+        this.openShiftNotebookSearchResults(state.search.query, state.search.period);
+    };
+
+    proto.navigateTipsSearchResult = function (trigger, item, query, period, edit) {
+        if (!item || this._tipsSaveInProgress || this._tipsDeleteInProgress) return;
+        const note = currentLookupNote(this, { trigger, items: [item] }, item.id);
+        if (!note || (note.updatedAt || '') !== item.updatedAt) {
+            return this.showToast('カードが変更されています。もう一度検索してください。', 'warning');
+        }
+        if (this._tipsSelection) return this.showToast('カードの選択を終了してからお試しください。', 'info');
+        const onBoard = this._tipsOwnerDepartment === store.data.currentDepartmentId;
+        const same = onBoard && note.id === this._editingTipsId && this.matchesTipsEditSource(note);
+        if (edit && onBoard && !same) {
+            const dirty = this.hasUnsavedTipsDraft() || this.isTipsBodyEditorDirty();
+            if (!parkTipsEditor(this, dirty)) return;
+            this.clearTipsForm(true);
+        }
+        this.markUnifiedSearchResultOpened(item.resultKey);
+        this.rememberUnifiedSearchReturn(query, period);
+        const search = this._unifiedSearchReturn;
+        this._unifiedSearchReturn = null;
+        if (this._tipsLookup) this.closeTipsNotePreview();
+        this.closeModal();
+        if (this.currentView !== 'tips') this.switchView('tips');
+        if (this.currentView !== 'tips' || !this.getOwnerTips().includes(note)) return;
+        this._tipsSearchReturn = { search, department: item.departmentId, scope: lookupOwner(this), shared: withShared(this) };
+        renderTipsSearchReturn(this);
+        if (edit) this.editTipsNote(note.id, true);
+        else showTipsInCircle(this, note);
+    };
+
     // Keep the underlying search results or unsaved form intact. The native
     // dialog restricts focus to the reader and any attachment opened over it.
-    proto.openTipsLookup = function (trigger, items, index, { query = '', target = null }) {
+    proto.openTipsLookup = function (trigger, items, index, { query = '', period = 'all', target = null }) {
         const item = items[index];
         if (!item || this._tipsLookup || document.getElementById('tips-note-preview')) return;
-        const lookup = { trigger, items, query, target };
+        const lookup = { trigger, items, query, period, target };
         if (!currentLookupNote(this, lookup, item.id)) {
             return this.showToast('カードまたは関連先が変わっています。元の画面を開き直してください。', 'warning');
         }
@@ -1632,6 +1840,169 @@
         }
     };
 
+    function openTipsLinkPicker(app, refs, valid, choose, replace = null) {
+        const { dialog, box, error } = tipsDialog('tips-link-picker', replace ? '関連先を付け替え' : '関連先を追加');
+        box.innerHTML = `<div class="tips-link-query">
+            <select aria-label="関連先の種類"><option value="part">部品</option><option value="machine">設備</option><option value="guide">手順書</option></select>
+            <input type="search" placeholder="名前・型番などで検索" aria-label="関連先を検索"></div>
+            <output></output><div class="tips-link-results"></div>`;
+        const type = box.querySelector('select'), query = box.querySelector('input');
+        if (replace) {
+            type.value = replace.type;
+            type.disabled = true;
+            const from = document.createElement('p');
+            from.textContent = '現在の関連先　' + (replace.label || '名称なし');
+            box.prepend(from);
+        }
+        const cache = new Map();
+        const registered = new Set(refs.map(value => linkKey(resolveTipLink(app, value, cache)?.ref || value)));
+        const results = box.querySelector('.tips-link-results');
+        let items = [];
+        const draw = () => {
+            const terms = app.getTipsSearchTerms(query.value);
+            const matches = items.filter(item => terms.every(term => item.search.includes(term)));
+            box.querySelector('output').textContent = matches.length + '件';
+            results.replaceChildren();
+            if (!matches.length) results.textContent = '一致する' + linkKinds[type.value] + 'がありません。';
+            let count = 0;
+            const more = document.createElement('button');
+            more.type = 'button';
+            more.textContent = 'さらに表示';
+            const next = () => {
+                more.remove();
+                for (const { ref } of matches.slice(count, count + 50)) {
+                    const choice = document.createElement('button');
+                    choice.type = 'button';
+                    choice.dataset.linkId = ref.id;
+                    choice.disabled = registered.has(linkKey(ref));
+                    choice.textContent = (choice.disabled ? '登録済み　' : replace ? '→ ' : '＋ ') + ref.label;
+                    choice.onclick = () => {
+                        const live = resolveTipLink(app, ref)?.ref;
+                        if (!dialog.open || !valid() || app._tipsSaveInProgress || app._tipsDeleteInProgress
+                            || !live || live.id !== ref.id || live.label !== ref.label || (replace && replace.type !== ref.type)) {
+                            error.textContent = '関連先が変わりました。開き直してください。';
+                            return;
+                        }
+                        if (replace && !confirm('「' + (replace.label || '名称なし') + '」を「' + ref.label + '」に付け替えますか？')) return;
+                        dialog.close();
+                        return choose(ref);
+                    };
+                    results.append(choice);
+                    count++;
+                }
+                if (count < matches.length) results.append(more);
+            };
+            more.onclick = next;
+            next();
+        };
+        const switchType = () => {
+            items = [...linkTargets(app, type.value).values()].filter(Boolean)
+                .sort((a, b) => a.ref.label.localeCompare(b.ref.label, 'ja', { numeric: true }));
+            query.value = '';
+            draw();
+        };
+        type.onchange = switchType;
+        query.oninput = draw;
+        switchType();
+        dialog.showModal();
+        query.focus();
+    }
+
+    // Check all cards in the current employee scope, independent of board filters.
+    function reviewLinks(app) {
+        const rows = [], cache = new Map();
+        for (const note of lookupCards(app)) {
+            const refs = cleanLinks(note.tipsLinks);
+            for (const ref of refs) {
+                if (!resolveTipLink(app, ref, cache)) rows.push({ note, ref, refs });
+            }
+        }
+        return rows;
+    }
+
+    function updateLinkReview(app) {
+        const button = document.getElementById('tips-link-review-open');
+        const count = reviewLinks(app).length;
+        button.hidden = !count;
+        button.querySelector('span').textContent = count + '件';
+    }
+
+    proto.openTipsLinkReview = function () {
+        if (this._tipsSaveInProgress || this._tipsDeleteInProgress || this.currentView !== 'tips') return;
+        const data = store.data, department = data.currentDepartmentId;
+        const scope = lookupOwner(this), shared = withShared(this);
+        const { dialog, box, error } = tipsDialog('tips-link-review', 'リンク切れの確認');
+        const valid = () => dialog.open && this.currentView === 'tips' && data === store.data
+            && department === data.currentDepartmentId && scope === lookupOwner(this) && shared === withShared(this);
+        const stale = 'カードまたは関連先が変わりました。最新の一覧を確認してください。';
+        box.innerHTML = `<p><b></b>のカードを、検索や絞り込みに関係なく確認できます。付け替えや解除をしても本文や写真は残ります。</p>
+            <output role="status"></output><div class="tips-link-issues"></div>`;
+        box.querySelector('p b').textContent = displayOwner(this);
+        const list = box.querySelector('.tips-link-issues');
+        const draw = (message = '') => {
+            const rows = reviewLinks(this);
+            box.querySelector('output').textContent = message + (rows.length ? 'リンク切れ ' + rows.length + '件' : 'リンク切れはありません。');
+            list.replaceChildren();
+            for (const { note, ref, refs } of rows) {
+                const id = note.id, source = draftSource(note), updated = note.updatedAt;
+                const row = document.createElement('article');
+                row.innerHTML = `<b></b><p></p><strong></strong><div>
+                    <button type="button" data-replace>付け替え</button><button type="button" data-unlink>関連付けを外す</button></div>`;
+                row.querySelector('b').textContent = (tipOwner(note) || '共通') + ' ｜ ' + lookupItem(note).title;
+                row.querySelector('p').textContent = this.getTipsMapExcerpt(note, [], 85);
+                row.querySelector('strong').textContent = linkKinds[ref.type] + '　' + (ref.label || '名称なし');
+                const check = () => {
+                    const card = lookupCards(this).find(item => item.id === id);
+                    if (!valid() || !row.isConnected || !sameDraftSource({ source }, card)
+                        || updated !== card.updatedAt || JSON.stringify(cleanLinks(card.tipsLinks)) !== JSON.stringify(refs)
+                        || resolveTipLink(this, ref) || this._editingTipsId === id) throw new Error(stale);
+                    return card;
+                };
+                const save = async replacement => {
+                    if (!valid() || this._tipsSaveInProgress || this._tipsDeleteInProgress) return;
+                    error.textContent = '';
+                    this._tipsSaveInProgress = true;
+                    dialog.setAttribute('aria-busy', 'true');
+                    box.inert = true;
+                    let result = '';
+                    try {
+                        await store.runAtomicSaveBatch(() => {
+                            const card = check();
+                            if (replacement) {
+                                const live = resolveTipLink(this, replacement)?.ref;
+                                if (replacement.type !== ref.type || !live || live.id !== replacement.id
+                                    || live.label !== replacement.label || refersTo(this, card, replacement, new Map())) throw new Error(stale);
+                            }
+                            saveLinks(card, refs.map(item => linkKey(item) === linkKey(ref) ? replacement : item));
+                            card.updatedAt = new Date().toISOString();
+                        });
+                        result = replacement ? '付け替えました。' : '関連付けを外しました。';
+                    } catch (e) {
+                        error.textContent = e.message === stale ? stale : '保存できませんでした。保存先を確認してもう一度お試しください。';
+                    } finally {
+                        this._tipsSaveInProgress = false;
+                        dialog.removeAttribute('aria-busy');
+                        box.inert = false;
+                    }
+                    if (!valid()) return;
+                    this.renderTips();
+                    draw(result);
+                    (list.querySelector('button:enabled') || dialog.querySelector('[data-back]')).focus({ preventScroll: true });
+                };
+                row.querySelector('[data-replace]').onclick = () => openTipsLinkPicker(this, refs, valid, save, ref);
+                row.querySelector('[data-unlink]').onclick = () => {
+                    if (confirm('「' + (ref.label || '名称なし') + '」との関連付けだけを外しますか？')) return save(null);
+                };
+                if (this._editingTipsId === id) {
+                    row.querySelector('div').textContent = 'このカードは編集中です。編集画面で関連付けを変更できます。';
+                }
+                list.append(row);
+            }
+        };
+        draw();
+        dialog.showModal();
+    };
+
     function renderTipLinks(app, host, values, change = null, note = null) {
         const refs = cleanLinks(values);
         const data = store.data, department = data.currentDepartmentId;
@@ -1645,60 +2016,10 @@
             add.innerHTML = '<i class="fa-solid fa-link" aria-hidden="true"></i> 部品・設備・手順書を関連付ける';
             add.onclick = () => {
                 if (!valid() || app._tipsSaveInProgress || app._tipsDeleteInProgress) return;
-                const { dialog, box, error } = tipsDialog('tips-link-picker', '関連先を追加');
-                box.innerHTML = `<div class="tips-link-query">
-                    <select aria-label="関連先の種類"><option value="part">部品</option><option value="machine">設備</option><option value="guide">手順書</option></select>
-                    <input type="search" placeholder="名前・型番などで検索" aria-label="関連先を検索"></div>
-                    <output></output><div class="tips-link-results"></div>`;
-                const type = box.querySelector('select'), query = box.querySelector('input');
-                const results = box.querySelector('.tips-link-results');
-                let items = [];
-                const draw = () => {
-                    const terms = app.getTipsSearchTerms(query.value);
-                    const matches = items.filter(item => terms.every(term => item.search.includes(term)));
-                    box.querySelector('output').textContent = matches.length + '件';
-                    results.replaceChildren();
-                    if (!matches.length) results.textContent = '一致する' + linkKinds[type.value] + 'がありません。';
-                    let count = 0;
-                    const more = document.createElement('button');
-                    more.type = 'button';
-                    more.textContent = 'さらに表示';
-                    const next = () => {
-                        more.remove();
-                        for (const { ref } of matches.slice(count, count + 50)) {
-                            const choice = document.createElement('button');
-                            choice.type = 'button';
-                            choice.dataset.linkId = ref.id;
-                            choice.disabled = refs.some(value => linkKey(value) === linkKey(ref));
-                            choice.textContent = (choice.disabled ? '登録済み　' : '＋ ') + ref.label;
-                            choice.onclick = () => {
-                                if (!dialog.open || !valid() || app._tipsSaveInProgress || !resolveTipLink(app, ref)) {
-                                    error.textContent = '関連先が変わりました。開き直してください。';
-                                    return;
-                                }
-                                dialog.close();
-                                change([...refs, ref]);
-                                host.querySelector('[data-add-link]')?.focus({ preventScroll: true });
-                            };
-                            results.append(choice);
-                            count++;
-                        }
-                        if (count < matches.length) results.append(more);
-                    };
-                    more.onclick = next;
-                    next();
-                };
-                const switchType = () => {
-                    items = [...linkTargets(app, type.value).values()].filter(Boolean)
-                        .sort((a, b) => a.ref.label.localeCompare(b.ref.label, 'ja', { numeric: true }));
-                    query.value = '';
-                    draw();
-                };
-                type.onchange = switchType;
-                query.oninput = draw;
-                switchType();
-                dialog.showModal();
-                query.focus();
+                openTipsLinkPicker(app, refs, valid, ref => {
+                    change([...refs, ref]);
+                    host.querySelector('[data-add-link]')?.focus({ preventScroll: true });
+                });
             };
             host.append(add);
         }
@@ -1828,6 +2149,26 @@
         dialog.showModal();
     };
 
+    function showTipsInCircle(app, note) {
+        app.toggleTipsRecent(false);
+        app.tipsDisplayMode = 'map';
+        try {
+            localStorage.setItem(displayModeKey, 'map');
+            localStorage.setItem(mapLayoutKey, 'circle');
+        } catch (_) { /* The current view can still be rendered. */ }
+        app.renderTips();
+        if (!app._tipsVisibleIds.has(note.id)) {
+            app.resetTipsFilters(false);
+            app.showToast('このカードを表示するため、検索と絞り込みを解除しました。', 'info');
+        }
+        const focus = app.revealTipsCircleCard(branchPlace(app, note), note);
+        if (!focus) return;
+        document.querySelectorAll('.tips-jump-highlight').forEach(el => el.classList.remove('tips-jump-highlight'));
+        focus.classList.add('tips-jump-highlight');
+        focus.scrollIntoView({ block: 'center', inline: 'nearest' });
+        setTimeout(() => focus.classList.remove('tips-jump-highlight'), 4500);
+    }
+
     function renderTipsRecent(app) {
         const panel = document.getElementById('tips-recent-panel');
         if (!panel || panel.hidden) return;
@@ -1841,7 +2182,7 @@
             return note && row.owner === tipOwner(note) && row.created === (note.createdAt || '') ? note : null;
         };
         const entries = readRecent().filter(find).slice(0, 10);
-        const label = owner == null ? '全員' : owner || '共通';
+        const label = displayOwner(app);
         panel.innerHTML = `<header><b>${app.escapeHtml(label)}　最近見たカード</b>
             <button type="button" data-clear>履歴を消去</button>
             <button type="button" data-close aria-label="最近見たカードを閉じる" title="閉じる"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button></header>
@@ -1854,7 +2195,7 @@
         clear.hidden = !entries.length;
         clear.onclick = () => {
             if (!valid() || !confirm(label + 'の閲覧履歴を消去しますか？ カードは残ります。')) return;
-            writeRecent(owner == null ? [] : readRecent().filter(row => row.owner !== owner));
+            writeRecent(owner == null ? [] : readRecent().filter(row => !visibleOwner(app, row.owner)));
             renderTipsRecent(app);
             panel.querySelector('[data-close]').focus();
         };
@@ -1882,23 +2223,7 @@
             jump.onclick = () => {
                 if (!valid() || !app.getOwnerTips().includes(note) || !find(row)) return renderTipsRecent(app);
                 if (app._tipsSelection) return app.showToast('選択を終了してからお試しください。', 'info');
-                app.toggleTipsRecent(false);
-                app.tipsDisplayMode = 'map';
-                try {
-                    localStorage.setItem(displayModeKey, 'map');
-                    localStorage.setItem(mapLayoutKey, 'circle');
-                } catch (_) { /* The current view can still be rendered. */ }
-                app.renderTips();
-                if (!app._tipsVisibleIds.has(note.id)) {
-                    app.resetTipsFilters(false);
-                    app.showToast('このカードを表示するため、検索と絞り込みを解除しました。', 'info');
-                }
-                const focus = app.revealTipsCircleCard(branchPlace(app, note), note);
-                if (!focus) return;
-                document.querySelectorAll('.tips-jump-highlight').forEach(el => el.classList.remove('tips-jump-highlight'));
-                focus.classList.add('tips-jump-highlight');
-                focus.scrollIntoView({ block: 'center', inline: 'nearest' });
-                setTimeout(() => focus.classList.remove('tips-jump-highlight'), 4500);
+                showTipsInCircle(app, note);
             };
             item.append(button, jump);
             list.append(item);
@@ -2307,7 +2632,7 @@
                 const chosen = notes.filter(note => {
                     const entry = selection.cards.get(String(note.id));
                     return entry?.note === note && entry.owner === tipOwner(note)
-                        && this._tipsVisibleIds.has(note.id) && (scope == null || entry.owner === scope);
+                        && this._tipsVisibleIds.has(note.id) && visibleOwner(this, entry.owner);
                 });
                 return chosen.length === selection.cards.size ? chosen : [];
             }
@@ -2315,7 +2640,7 @@
                 if (!groupKey || trigger.dataset.scope !== ownerKey(scope)) return [];
                 return notes.filter(matchesGroup);
             }
-            if (!noteId || (scope != null && scope !== previous)) return [];
+            if (!noteId || !visibleOwner(this, previous)) return [];
             return notes.filter(n => String(n.id) === noteId && tipOwner(n) === previous);
         };
         const cards = readCards().map(note => ({
@@ -2327,8 +2652,11 @@
             if (!ids.size || ids.has('') || ids.size !== cards.length) return false;
             return this.ensureTipsState().filter(note => ids.has(String(note.id))).length === cards.length;
         };
-        const candidates = cards.filter(c => scope == null || c.owner === scope);
+        const candidates = cards.filter(c => grouped ? scope == null || c.owner === scope : visibleOwner(this, c.owner));
         const changed = '部署またはカードが変わりました。一覧から選び直してください。';
+        if (grouped && withShared(this) && !candidates.length && cards.some(c => !c.owner)) {
+            return this.showToast('共通のグループは、表示を「共通」に切り替えてから移動してください。', 'info');
+        }
         if (!candidates.length || !unique() || (!batch && cards.length !== 1)) {
             this.showToast(changed, 'warning');
             this.renderTips();
@@ -3161,7 +3489,7 @@
 
     // Refile only the visible, explicitly checked cards. Validate the whole
     // batch before changing anything, including when undoing the move.
-    proto.openTipsBranchBatch = function (modal = null, candidates = null) {
+    proto.openTipsBranchBatch = function (modal = null, candidates = null, across = false) {
         if (this._tipsSaveInProgress || this._tipsDeleteInProgress) return;
         const selection = this._tipsSelection;
         const rows = modal ? [...modal.querySelectorAll('[data-tips-node-id]:not([hidden])')] : [];
@@ -3171,29 +3499,63 @@
         if (!notes.length || notes.some(note => !note)) return this.showToast('対象のカードがありません。', 'info');
         const context = moveContext(this, notes[0]);
         const group = context.place.groupKey;
-        const records = notes.map((note, i) => ({ note, source: draftSource(note), from: branchPlace(this, note), row: rows[i] }));
-        if (records.some(r => r.from.groupKey !== group)) {
+        const records = notes.map((note, i) => ({ note, updated: note.updatedAt, source: draftSource(note), from: { ...branchPlace(this, note), group: note.group }, row: rows[i] }));
+        if (!across && records.some(r => r.from.groupKey !== group)) {
             return this.showToast('分岐へ移動するときは、同じグループ内のカードを選んでください。', 'info');
         }
-        const options = branchDestinations(this, group);
-        const none = { groupKey: group, branch: '', branchKey: this.normalizeTipsLabel('分岐なし'), child: '', childKey: '' };
-        if (!options.some(p => samePlace(p, none))) options.push(none);
-        const { dialog, box, error } = tipsDialog('tips-batch-branch', '分岐へまとめて移動');
+        const destinations = () => this.collectTipsMapGroups(this.getOwnerTips());
+        const groups = across ? destinations() : [];
+        const { dialog, box, error } = tipsDialog('tips-batch-branch', across ? 'グループ間でまとめて移動' : '分岐へまとめて移動');
         box.innerHTML = `<p></p>
             <label class="tips-batch-all"><input type="checkbox"> 表示分を全選択 <output></output></label>
             <div class="tips-batch-list"></div>
-            <label>移動先の分岐<select><option value="">移動先を選択</option></select></label>
-            <label hidden>新しい分岐の名前<input type="text" maxlength="100" placeholder="例　引き継ぎ"></label>
+            ${across ? `<label>移動先のグループ<select data-to-group><option value="">グループを選択</option></select></label>
+                <label hidden>新しいグループの名前<input data-new-group type="text" maxlength="100" placeholder="例　設備ごとの注意点"></label>` : ''}
+            <label>移動先の分岐<select data-to-branch><option value="">移動先を選択</option></select></label>
+            <label hidden>新しい分岐の名前<input data-new-branch type="text" maxlength="100" placeholder="例　引き継ぎ"></label>
             <button type="button" data-commit>移動する</button>`;
-        box.querySelector('p').textContent = '「' + tipGroup(notes[0]) + '」内で移動します。保存先の社員は変わりません。';
+        box.querySelector('p').textContent = across
+            ? 'グループと分岐を指定します。保存先の社員・共通は変わりません。'
+            : '「' + tipGroup(notes[0]) + '」内で移動します。保存先の社員は変わりません。';
         const list = box.querySelector('.tips-batch-list'), all = box.querySelector('input');
-        const select = box.querySelector('select'), field = box.querySelector('[type=text]');
+        const select = box.querySelector('[data-to-branch]'), field = box.querySelector('[data-new-branch]');
+        const groupSelect = box.querySelector('[data-to-group]'), groupField = box.querySelector('[data-new-group]');
         const commit = box.querySelector('[data-commit]');
-        options.forEach((place, i) => select.add(new Option(placeName(place), String(i))));
-        select.add(new Option('＋ 新しい分岐を作る', 'new'));
-        const destination = () => select.value === 'new' && field.value.trim()
-            ? { ...none, branch: field.value.trim(), branchKey: this.normalizeTipsLabel(field.value) }
-            : options[select.value];
+        const selectedGroup = () => {
+            if (!across) return { key: group, label: tipGroup(notes[0]) };
+            if (groupSelect.value === 'new') {
+                const label = groupField.value.trim();
+                return { key: this.normalizeTipsLabel(label), label, fresh: true };
+            }
+            return groups[groupSelect.value];
+        };
+        let options = [];
+        const populate = () => {
+            const choice = selectedGroup();
+            select.replaceChildren(new Option('移動先を選択', ''));
+            select.disabled = !choice;
+            field.value = '';
+            if (across) groupField.closest('label').hidden = !choice?.fresh;
+            options = choice && !choice.fresh ? branchDestinations(this, choice.key) : [];
+            if (!choice) return;
+            const none = { groupKey: choice.key, branch: '', branchKey: this.normalizeTipsLabel('分岐なし'), child: '', childKey: '' };
+            if (!options.some(p => samePlace(p, none))) options.push(none);
+            options.forEach((place, i) => select.add(new Option(placeName(place), String(i))));
+            select.add(new Option('＋ 新しい分岐を作る', 'new'));
+            if (choice.fresh) select.value = '0';
+        };
+        if (across) {
+            groups.forEach((g, i) => groupSelect.add(new Option(g.label, String(i))));
+            groupSelect.add(new Option('＋ 新しいグループを作る', 'new'));
+        }
+        populate();
+        const destination = () => {
+            const choice = selectedGroup();
+            const next = select.value === 'new' && field.value.trim()
+                ? { branch: field.value.trim(), branchKey: this.normalizeTipsLabel(field.value), child: '', childKey: '' }
+                : options[select.value];
+            if (next && choice?.key) return { ...next, group: choice.label, groupKey: choice.key, newGroup: !!choice.fresh };
+        };
         const checked = () => records.filter(r => r.input.checked);
         const refresh = () => {
             const selected = checked(), to = destination();
@@ -3202,10 +3564,13 @@
             all.indeterminate = !!selected.length && !all.checked;
             const count = to ? selected.filter(r => !samePlace(r.from, to)).length : 0;
             box.querySelector('output').textContent = selected.length + ' / ' + records.length + '件を選択';
+            const choice = selectedGroup();
+            const conflict = choice?.fresh && groups.some(g => choice.key === g.key);
             const exists = select.value === 'new' && to && options.some(p => samePlace(p, to));
-            error.textContent = exists ? '同じ名前の分岐があります。一覧から選んでください。'
+            error.textContent = conflict ? '同じ名前のグループがあります。一覧から選んでください。'
+                : exists ? '同じ名前の分岐があります。一覧から選んでください。'
                 : selected.length && to && count < selected.length ? 'すでに移動先にあるカードはそのまま残ります。' : '';
-            commit.disabled = !count || !!exists;
+            commit.disabled = !count || !!exists || !!conflict;
             commit.textContent = count ? count + '件を移動' : '移動する';
         };
         for (const record of records) {
@@ -3214,32 +3579,63 @@
             record.input = label.querySelector('input');
             record.input.checked = !modal;
             record.input.onchange = refresh;
-            label.querySelector('small').textContent = (tipOwner(record.note) || '共通') + ' › ' + placeName(record.from);
+            label.querySelector('small').textContent = (tipOwner(record.note) || '共通') + ' › ' + (across ? tipGroup(record.note) + ' › ' : '') + placeName(record.from);
             label.querySelector('strong').textContent = this.getTipsMapExcerpt(record.note, [], 70);
             list.append(label);
         }
         all.onchange = () => { records.forEach(r => r.input.checked = all.checked); refresh(); };
         select.onchange = () => { refresh(); if (select.value === 'new') field.focus(); };
         field.oninput = refresh;
+        if (across) {
+            groupSelect.onchange = () => {
+                populate();
+                refresh();
+                if (groupSelect.value === 'new') groupField.focus();
+            };
+            groupField.oninput = refresh;
+        }
         refresh();
 
         const stale = 'カードまたは分岐が変わりました。開き直してください。';
+        const cardsById = () => {
+            const matches = new Map();
+            for (const note of this.ensureTipsState()) {
+                const id = String(note.id);
+                matches.set(id, matches.has(id) ? null : note);
+            }
+            return matches;
+        };
+        // Rolling back a failed write replaces every nested object with a copy.
+        // Rebind only unchanged cards from this exact selection, never stale rows.
+        const rebindAfterRollback = () => {
+            if (!isCurrentBranch(this, context) || !dialog.open || this._tipsSelection !== selection) return;
+            const matches = cardsById();
+            for (const row of records) {
+                const id = String(row.source[0]), note = matches.get(id);
+                if (!sameDraftSource(row, note) || note.updatedAt !== row.updated) continue;
+                const entry = selection?.cards.get(id);
+                if (entry?.note === row.note) entry.note = note;
+                if (selection?.visible.get(id) === row.note) selection.visible.set(id, note);
+                row.note = note;
+            }
+        };
         const apply = async (moving, to, undo, fresh) => {
             if (this._tipsSaveInProgress || this._tipsDeleteInProgress || (undo && this._tipsSelection)) {
                 throw new Error('ほかの操作が終わってからお試しください。');
             }
+            let applied = false;
             this._tipsSaveInProgress = true;
             try {
                 await store.runAtomicSaveBatch(() => {
                     if (!isCurrentBranch(this, context) || (!undo && (!dialog.open || this._tipsSelection !== selection))) throw new Error(stale);
-                    const matches = new Map();
-                    for (const note of this.ensureTipsState()) {
-                        const id = String(note.id);
-                        matches.set(id, matches.has(id) ? null : note);
+                    const matches = cardsById();
+                    if (!undo && across) {
+                        const current = destinations().find(g => g.key === to.groupKey);
+                        if (to.newGroup ? !!current : current?.label !== to.group) throw new Error(stale);
                     }
-                    const places = branchDestinations(this, group);
+                    const places = branchDestinations(this, to.groupKey);
                     if (!undo && (fresh ? places.some(p => samePlace(p, to))
-                        : !samePlace(to, none) && !places.some(p => samePlace(p, to) && p.branch === to.branch && p.child === to.child))) throw new Error(stale);
+                        : (to.branch || to.child) && !places.some(p => samePlace(p, to) && p.branch === to.branch && p.child === to.child))) throw new Error(stale);
                     const batch = moving.map(row => {
                         const id = String(row.source[0]), note = matches.get(id);
                         if (!note || !sameDraftSource({ source: undo ? row.moved : row.source }, note)) throw new Error(stale);
@@ -3248,8 +3644,13 @@
                         if (this._editingTipsId === note.id) throw new Error('編集中のカードがあります。先に更新か編集取消をしてください。');
                         return { row, note, target: undo ? row.from : to, old: { group: note.group, branch: note.branch, child: tipChild(note), owner: tipOwner(note) } };
                     });
+                    applied = true;
                     const at = new Date().toISOString();
                     for (const { row, note, target } of batch) {
+                        if (across) {
+                            if (target.group === undefined) delete note.group;
+                            else note.group = target.group;
+                        }
                         note.branch = target.branch;
                         if (target.child) note.circleChild = target.child;
                         else delete note.circleChild;
@@ -3265,6 +3666,9 @@
                     }
                     parents.forEach(({ old, names }) => keepEmptyChildren(this, old, names));
                 });
+            } catch (error) {
+                if (applied && !undo) rebindAfterRollback();
+                throw error;
             } finally { this._tipsSaveInProgress = false; }
             if (!isCurrentBranch(this, context)) return;
             if (!undo) {
@@ -3277,7 +3681,7 @@
                 const moved = moving[0].note;
                 if (!this._tipsVisibleIds.has(moved.id)) this.getTipsSavedOutsideButton(moved);
                 else if (this.tipsDisplayMode === 'map' && this.getTipsMapLayout() === 'circle') this.revealTipsCircleCard(to, moved);
-                this.showTipsUndoNotice(moving.length + '件を「' + placeName(to) + '」に移動しました。',
+                this.showTipsUndoNotice(moving.length + '件を「' + (across ? to.group + ' › ' : '') + placeName(to) + '」に移動しました。',
                     () => apply(moving, to, true, fresh), true);
             }
         };
@@ -3487,7 +3891,8 @@
     // Circle folds are personal display preferences, independent of tree
     // folds and of the shared ledger. Search results always start expanded.
     function circleFolds(app) {
-        const key = 'tips_circle_folds_v1:' + JSON.stringify([store.data.currentDepartmentId, app._tipsOwnerScope ?? null]);
+        const key = 'tips_circle_folds_v1:' + JSON.stringify([store.data.currentDepartmentId, app._tipsOwnerScope ?? null])
+            + (withShared(app) ? ':shared' : '');
         const { group, branch, attachment, favorites } = app.getTipsFilters();
         const query = app.getTipsSearchQuery();
         const filter = query || group || branch || attachment !== 'all' || favorites
@@ -3504,24 +3909,49 @@
         if (state.filter !== filter) {
             state.filter = filter;
             state.filtered = new Set();
+            state.views = new Map();
             state.revealed.clear();
         }
         return state;
     }
     function isCircleFolded(state, key) {
+        const [group, branch] = JSON.parse(key);
+        const view = state.views.get(group);
+        if (view) return view.changes.get(branch) ?? (view.only != null && view.only !== branch);
         return (state.filter ? state.filtered : state.saved).has(key) && !state.revealed.has(key);
     }
+    // A temporary view sits above the user's saved folds. Returning to the
+    // previous view works even after several focus changes and manual toggles.
+    function setCircleView(app, root, only, reset = false) {
+        if (!root?.isConnected || app.currentView !== 'tips') return;
+        const group = root.dataset.tipsCircleGroupKey;
+        const state = circleFolds(app);
+        if (reset) state.views.delete(group);
+        else state.views.set(group, { only, changes: new Map() });
+        app.renderTips();
+        const next = [...document.querySelectorAll('#tips-list [data-tips-circle-group-key]')]
+            .find(node => node.dataset.tipsCircleGroupKey === group);
+        const focus = next?.querySelector(reset ? '[data-circle-expand]' : '[data-circle-restore]');
+        focus?.focus({ preventScroll: true });
+        focus?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
+
     function toggleCircleFold(app, button) {
         if (!button.isConnected || app.currentView !== 'tips') return;
         const key = button.closest('[data-circle-target]').dataset.circleTarget;
         const state = circleFolds(app);
         const target = state.filter ? state.filtered : state.saved;
         const wasFolded = isCircleFolded(state, key);
-        state.revealed.delete(key);
-        if (wasFolded) target.delete(key);
-        else target.add(key);
-        if (!state.filter) {
-            try { localStorage.setItem(state.key, JSON.stringify([...target])); } catch (_) { /* memory only */ }
+        const [group, branch] = JSON.parse(key);
+        const view = state.views.get(group);
+        if (view) view.changes.set(branch, !wasFolded);
+        else {
+            state.revealed.delete(key);
+            if (wasFolded) target.delete(key);
+            else target.add(key);
+            if (!state.filter) {
+                try { localStorage.setItem(state.key, JSON.stringify([...target])); } catch (_) { /* memory only */ }
+            }
         }
         const top = button.getBoundingClientRect().top;
         app.renderTips();
@@ -3556,9 +3986,24 @@
         const key = this.escapeTipsAction(group.key);
         const name = this.escapeTipsAction(label);
         const terms = this.getTipsSearchTerms(this.getTipsSearchQuery());
-        const showOwner = this._tipsOwnerScope == null;
+        const showOwner = this._tipsOwnerScope == null || withShared(this);
         const pathKey = (...parts) => this.escapeHtml(JSON.stringify([group.key, ...parts]));
         const folds = circleFolds(this);
+        const active = folds.views.get(group.key);
+        if (active && (branches.length < 2 || (active.only != null && !group.branches.has(active.only)))) {
+            folds.views.delete(group.key);
+        }
+        const view = folds.views.get(group.key);
+        const focused = view && !view.changes.size ? view.only : null;
+        const focusLabel = view?.changes.size ? '一時表示' : view && focused == null ? 'すべて展開中' : '分岐に集中';
+        const focusControls = branches.length < 2 ? '' : `<div class="tips-circle-focus" role="group" aria-label="${this.escapeHtml(label)}の表示範囲">
+            <select data-circle-focus aria-label="この分岐だけ開く" title="この分岐だけ開く">
+                <option value="" disabled${focused == null ? ' selected' : ''}>${focusLabel}</option>
+                ${branches.map(b => `<option value="${this.escapeHtml(b.key)}"${focused === b.key ? ' selected' : ''}>${this.escapeHtml(b.label)}（${b.notes.length}件）</option>`).join('')}
+            </select>
+            <button type="button" data-circle-expand>すべて開く</button>
+            ${view ? '<button type="button" data-circle-restore><i class="fa-solid fa-rotate-left" aria-hidden="true"></i> 元に戻す</button>' : ''}
+        </div>`;
         let armIndex = 0;
         const branchHtml = (branch, side) => {
             const folded = isCircleFolded(folds, JSON.stringify([group.key, branch.key]));
@@ -3643,6 +4088,7 @@
             aria-label="${this.escapeHtml(label)}" ondragover="app.dragOverTipsCircleGroup(event, '${key}')" ondragleave="app.leaveTipsCircleGroupDrag(event)" ondrop="app.dropTipsCircleGroup(event, '${key}')" style="${this.getTipsCardStyle({group: label})}">
             <div class="tips-circle-tools">
                 ${reorder}
+                ${focusControls}
                 ${this.getTipsGroupMoveButton(label)}
                 <details class="tips-circle-editor">
                     <summary><i class="fa-solid fa-pen" aria-hidden="true"></i>グループ編集</summary>
@@ -3704,7 +4150,7 @@
     }
 
     function addTipThumbnail(app, button, files) {
-        const valid = f => photoFile(app, f) && /^data:image\/[a-z0-9.+-]+[;,]/i.test(f.dataUrl);
+        const valid = f => comparablePhoto(app, f);
         const file = files.find(f => f?.tipsCover === true && valid(f)) || files.find(valid);
         if (!file) return;
         const img = document.createElement('img');
@@ -3723,6 +4169,14 @@
         const notes = new Map(this.getOwnerTips().map(note => [String(note.id), note]));
         for (const button of grid.querySelectorAll('[data-thumb-note]')) {
             addTipThumbnail(this, button, tipFiles(notes.get(button.dataset.thumbNote)));
+        }
+        for (const tools of grid.querySelectorAll('.tips-circle-focus')) {
+            const root = tools.closest('.tips-circle-group');
+            const select = tools.querySelector('[data-circle-focus]');
+            select.onchange = () => setCircleView(this, root, select.value);
+            tools.querySelector('[data-circle-expand]').onclick = () => setCircleView(this, root, null);
+            const reset = tools.querySelector('[data-circle-restore]');
+            if (reset) reset.onclick = () => setCircleView(this, root, null, true);
         }
         const parents = new Map(), wires = new Map(), children = new Map();
         const observer = this._tipsCircleObserver = new ResizeObserver(entries => {
@@ -4001,12 +4455,15 @@
 
     proto.renameTipsMapLabel = function (key = 'group', normalized = '', currentLabel = '', groupKey = '') {
         if (key !== 'group' && key !== 'branch' || key === 'branch' && !groupKey) return;
-        const affected = () => this.getOwnerTips().filter(n => {
+        const affected = () => primaryTips(this).filter(n => {
             const g = this.normalizeTipsLabel(tipGroup(n));
             return key === 'group' ? g === normalized : g === groupKey && this.normalizeTipsLabel(tipBranch(n)) === normalized;
         });
         const notes = affected();
-        if (!notes.length) return;
+        if (!notes.length) {
+            if (withShared(this)) this.showToast('共通の名前を変更するには、表示を「共通」に切り替えてください。', 'info');
+            return;
+        }
         const name = key === 'branch' ? '「' + tipGroup(notes[0]) + '」の分岐名' : 'グループ名';
         const owner = this._tipsOwnerScope == null ? '全員' : this._tipsOwnerScope || '共通';
         const hidden = notes.filter(n => !this._tipsVisibleIds.has(n.id)).length;
@@ -4024,11 +4481,14 @@
             || document.getElementById('tips-child-dialog')?.open) return;
         const { groupKey, branchKey, group, label, scope } = context;
         const within = note => sameParent(this, note, groupKey, branchKey);
-        const read = () => this.getOwnerTips().filter(within);
+        const read = () => primaryTips(this).filter(within);
         const notes = read();
         const children = this.getTipsChildBranches(notes, groupKey, branchKey);
         const previous = children.get(previousKey);
-        if (!notes.length || !previous) return;
+        if (!notes.length || !previous) {
+            if (withShared(this)) this.showToast('共通の分岐を編集するには、表示を「共通」に切り替えてください。', 'info');
+            return;
+        }
         const previousOwners = new Set([...previous.notes, ...previous.empty].map(tipOwner));
         const rank = new Map(Array.from(this._tipsVisibleIds, (id, i) => [id, i]));
         notes.sort((a, b) => (rank.get(a.id) ?? Infinity) - (rank.get(b.id) ?? Infinity));
@@ -4927,7 +5387,7 @@
             this.closeTipsMapNodeNotes();
             this.renderTips();
             this.showToast('「' + (child || label) + '」にカードを追加しました（保存先　' + (target || '共通') + '）', 'success');
-            if (context.scope == null || context.scope === target) this.revealTipsCircleCard(context, saved);
+            if (visibleOwner(this, target, context.scope)) this.revealTipsCircleCard(context, saved);
         };
         if (again) again.onclick = () => submit(true);
         form.onsubmit = event => { event.preventDefault(); return submit(false); };
@@ -4941,7 +5401,10 @@
         let focus = this.getTipsSavedOutsideButton(saved);
         if (!focus && this.getTipsCircleBranchButton(context)?.closest('.tips-circle-arm.folded')) {
             // A jump or a newly placed card is visible without overwriting the saved fold.
-            circleFolds(this).revealed.add(JSON.stringify([context.groupKey, context.branchKey]));
+            const folds = circleFolds(this);
+            const view = folds.views.get(context.groupKey);
+            if (view) view.changes.set(context.branchKey, false);
+            else folds.revealed.add(JSON.stringify([context.groupKey, context.branchKey]));
             this.renderTips();
         }
         if (!focus) {
@@ -5012,6 +5475,7 @@
         const title = selected ? label + ' / ' + selected.label : label || 'TIPS一覧';
         const modalStyle = this.getTipsHierarchyStyle(key, label || normalized, parentNotes[0] || {});
         const terms = this.getTipsSearchTerms(this.getTipsSearchQuery());
+        const searchTargets = new Map();
         const tail = remainingOnly && notes.length > circleCardLimit;
         const first = circleCardLimit + 1;
         const range = first === notes.length ? first : `${first}〜${notes.length}`;
@@ -5045,7 +5509,7 @@
                                 draggable="true" ondragstart="app.startTipsNoteDrag(event, '${this.escapeTipsAction(note.id)}')" ondragend="app.endTipsNoteDrag()" ondragover="app.overTipsOrder(event)" ondragleave="app.leaveTipsOrder(event)" ondrop="app.dropTipsOrder(event)"
                                 data-tips-node-id="${this.escapeHtml(String(note.id))}"
                                 data-tips-node-note-kind="${String(note.body || '').trim() ? (note.attachments?.length ? 'both' : 'body') : (note.attachments?.length ? 'attachment' : 'empty')}"
-                                data-tips-node-note-search="${this.escapeHtml(this.getTipsSearchText(note))}">
+                                data-tips-node-note-search="${this.escapeHtml(this.getTipsSearchText(note, searchTargets))}">
                                 <button type="button" class="tips-map-node-note-open" onclick="app.openTipsNotePreview('${this.escapeTipsAction(note.id)}', { trigger: this })">
                                     <span>
                                         <b>${this.getTipsMapItemHeading(note, terms)}</b>
@@ -5081,6 +5545,12 @@
             batch.textContent = '選んで分岐移動';
             batch.onclick = () => this.openTipsBranchBatch(modal, notes);
             modal.querySelector('.tips-map-node-filter').append(batch);
+            const transfer = document.createElement('button');
+            transfer.type = 'button';
+            transfer.dataset.batchGroup = '';
+            transfer.textContent = 'グループ間移動';
+            transfer.onclick = () => this.openTipsBranchBatch(modal, notes, true);
+            modal.querySelector('.tips-map-node-filter').append(transfer);
         }
         if (trigger?.closest('.tips-circle-group') && branchDestinations(this, groupKey || normalized).length > 1) {
             modal.querySelectorAll('.tips-map-note-tools').forEach((tools, i) => {
@@ -5115,6 +5585,14 @@
             };
             if (selected) button('parent', label, 'arrow-left', () => open(''));
             button('compose', 'カードを追加', 'plus', () => this.composeTipsChildNote(context, selected));
+            const circle = trigger.closest('.tips-circle-group');
+            if (circle.querySelector('[data-circle-focus]')) {
+                button('focus', 'この分岐だけ開く', 'crosshairs', () => {
+                    if (!isCurrentBranch(this, context) || !circle.isConnected) return;
+                    this.closeTipsMapNodeNotes();
+                    setCircleView(this, circle, normalized);
+                });
+            }
             if (selected) {
                 button('edit', '分岐を編集', 'pen', () => this.editTipsChildBranch(context, selected.key));
             } else {
@@ -5184,6 +5662,126 @@
         this.filterTipsMapNodeNotes(document.querySelector('#tips-map-node-notes .tips-map-node-search input')?.value || '');
     };
 
+    // Pan by a fraction of the room on each side, including when the photos
+    // have different orientations. Never crop the originals or change the card.
+    const comparablePhoto = (app, file) => photoFile(app, file) && /^data:image\/[a-z0-9.+-]+[;,]/i.test(file.dataUrl);
+
+    function compareTipsPhotos(app, photos) {
+        const { dialog, box } = tipsDialog('tips-compare', '写真を比較');
+        box.innerHTML = `<div class="tips-compare-toolbar">
+            <button type="button" data-less aria-label="写真を縮小">−</button>
+            <input type="range" aria-label="左右の拡大率" min="100" max="400" step="10" value="100">
+            <button type="button" data-more aria-label="写真を拡大">＋</button>
+            <output aria-live="polite"></output>
+            <button type="button" data-reset>全体表示</button>
+            <button type="button" data-swap><i class="fa-solid fa-right-left" aria-hidden="true"></i> 左右入替</button>
+        </div>
+        <div class="tips-compare-pair">
+            ${['左', '右'].map(side => `<section>
+                <label>${side}の写真<select></select></label>
+                <div class="tips-compare-frame" tabindex="0" role="group" aria-label="${side}の写真。拡大中は矢印キーで移動">
+                    <img draggable="false" alt=""><span role="status" hidden>写真を読み込めません</span>
+                </div>
+                <p></p>
+            </section>`).join('')}
+        </div>
+        <p>左右を連動して拡大します。拡大後はドラッグか矢印キーで移動できます。</p>`;
+        const range = box.querySelector('input'), less = box.querySelector('[data-less]'), more = box.querySelector('[data-more]');
+        const clamp = value => Math.min(1, Math.max(-1, value));
+        const sides = [...box.querySelectorAll('section')].map(section => ({
+            select: section.querySelector('select'), frame: section.querySelector('.tips-compare-frame'),
+            image: section.querySelector('img'), error: section.querySelector('[role=status]'), caption: section.querySelector('p')
+        }));
+        let x = 0, y = 0, drag = null;
+        const paint = () => {
+            const scale = range.valueAsNumber / 100;
+            less.disabled = scale <= 1;
+            more.disabled = scale >= 4;
+            box.querySelector('output').textContent = range.value + '%';
+            if (scale === 1) { x = y = 0; drag = null; }
+            for (const side of sides) {
+                const { frame, image } = side;
+                frame.classList.toggle('magnified', scale > 1);
+                const w = image.naturalWidth, h = image.naturalHeight;
+                if (!w || !h) continue;
+                const ratio = Math.min(frame.clientWidth / w, frame.clientHeight / h) * scale;
+                side.dx = Math.max(0, w * ratio - frame.clientWidth) / 2;
+                side.dy = Math.max(0, h * ratio - frame.clientHeight) / 2;
+                image.style.width = w * ratio + 'px';
+                image.style.height = h * ratio + 'px';
+                image.style.transform = `translate(-50%,-50%) translate(${x * side.dx}px,${y * side.dy}px)`;
+            }
+        };
+        const zoom = delta => { range.value = String(range.valueAsNumber + delta); paint(); };
+        const show = (side, index) => {
+            const { image, caption, select, error } = side;
+            const file = photos[index];
+            const name = app.getTipsAttachmentDisplayName(file, index);
+            select.selectedIndex = index;
+            select.title = name;
+            image.alt = photoCaption(file) || name;
+            caption.textContent = photoCaption(file);
+            caption.hidden = !caption.textContent;
+            error.hidden = true;
+            image.hidden = true;
+            image.onload = () => { image.hidden = false; paint(); };
+            image.onerror = () => { error.hidden = false; image.hidden = true; };
+            image.src = file.dataUrl;
+            side.index = index;
+        };
+        const swap = () => {
+            const [left, right] = sides.map(side => side.index);
+            show(sides[0], right);
+            show(sides[1], left);
+        };
+        range.oninput = paint;
+        less.onclick = () => zoom(-20);
+        more.onclick = () => zoom(20);
+        box.querySelector('[data-swap]').onclick = swap;
+        box.querySelector('[data-reset]').onclick = () => { range.value = '100'; paint(); };
+        for (const [i, side] of sides.entries()) {
+            const { frame, select } = side;
+            photos.forEach((file, index) => select.add(new Option((index + 1) + '　' + app.getTipsAttachmentDisplayName(file, index), String(index))));
+            select.onchange = () => {
+                if (select.selectedIndex === sides[1 - i].index) swap();
+                else show(side, select.selectedIndex);
+            };
+            frame.onpointerdown = event => {
+                if (range.valueAsNumber <= 100 || !event.isPrimary || event.button || drag) return;
+                frame.setPointerCapture(event.pointerId);
+                drag = { id: event.pointerId, x, y, left: event.clientX, top: event.clientY };
+            };
+            frame.onpointermove = event => {
+                if (event.pointerId !== drag?.id) return;
+                const dx = side.dx || sides[1-i].dx, dy = side.dy || sides[1-i].dy;
+                if (dx) x = clamp(drag.x + (event.clientX - drag.left) / dx);
+                if (dy) y = clamp(drag.y + (event.clientY - drag.top) / dy);
+                paint();
+            };
+            frame.onlostpointercapture = () => { drag = null; };
+            frame.addEventListener('wheel', event => {
+                if (event.ctrlKey || event.metaKey || !event.deltaY) return;
+                event.preventDefault();
+                zoom(event.deltaY < 0 ? 10 : -10);
+            }, { passive: false });
+            frame.onkeydown = event => {
+                if (event.metaKey || event.ctrlKey || event.altKey) return;
+                const direction = { ArrowLeft: [1, 0], ArrowRight: [-1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] }[event.key];
+                if (!direction || range.valueAsNumber <= 100) return;
+                event.preventDefault();
+                x = clamp(x + direction[0] / 5);
+                y = clamp(y + direction[1] / 5);
+                paint();
+            };
+            show(side, i);
+        }
+        dialog.showModal();
+        paint();
+        const observer = new ResizeObserver(paint);
+        sides.forEach(side => observer.observe(side.frame));
+        dialog.addEventListener('close', () => observer.disconnect(), { once: true });
+    }
+
     proto.openTipsNotePreview = function (noteId = '', options = {}) {
         const lookup = this._tipsLookup;
         const note = lookup ? currentLookupNote(this, lookup, noteId) : this.getOwnerTips().find(item => item.id === noteId);
@@ -5194,12 +5792,14 @@
             }
             return;
         }
+        document.getElementById('tips-compare')?.close();
         const previous = document.getElementById('tips-note-preview');
         if (!options.refresh) rememberTipsRead(this, note);
         if (!previous) this._tipsPreviewTrigger = options.trigger || document.activeElement;
         else this.stopTipsPreviewSound(previous);
         const attachments = Array.isArray(note.attachments) ? note.attachments : [];
         const hasImagePreview = file => this.getTipsFileType(file) === 'image' && file.dataUrl;
+        const photos = attachments.filter(file => comparablePhoto(this, file));
         const contextIds = lookup ? lookup.items.map(item => item.id) : this.getTipsPreviewContextIds(note);
         const currentIndex = contextIds.indexOf(note.id);
         const prevId = currentIndex > 0 ? contextIds[currentIndex - 1] : '';
@@ -5244,6 +5844,7 @@
                                 <div class="tips-note-preview-image-panel-head">
                                     <b><i class="fa-solid fa-images"></i> 添付画像プレビュー</b>
                                     <span>画像を押すとさらに拡大</span>
+                                    ${photos.length >= 2 ? `<button type="button" data-compare-photos><i class="fa-solid fa-images" aria-hidden="true"></i> 写真を比較</button>` : ''}
                                 </div>
                                 <div class="tips-note-preview-image-grid">
                                     ${attachments.map((file, index) => hasImagePreview(file) ? `
@@ -5272,6 +5873,8 @@
                         ${lookup || this._tipsSelection ? '' : this.getTipsOwnerMoveButton(note)}
                         <button type="button" onclick="app.copyTipsNotePreview('${this.escapeTipsAction(note.id)}', 'body', this)"><i class="fa-regular fa-copy"></i> 本文コピー</button>
                         <button type="button" onclick="app.copyTipsNotePreview('${this.escapeTipsAction(note.id)}', 'full', this)"><i class="fa-solid fa-copy"></i> 階層ごとコピー</button>
+                        ${lookup && !lookup.target ? `<button type="button" data-lookup-edit><i class="fa-solid fa-pen"></i> 編集</button>
+                            <button type="button" data-lookup-circle><i class="fa-solid fa-location-crosshairs"></i> サークルで表示</button>` : ''}
                         ${lookup ? `<button type="button" data-lookup-back onclick="app.closeTipsNotePreview()"><i class="fa-solid fa-arrow-left"></i> ${lookup.target ? '元の画面へ戻る' : '検索結果へ戻る'}</button>`
                         : this._tipsSelection ? '' : `<button type="button" onclick="app.editTipsNoteFromPreview('${this.escapeTipsAction(note.id)}')"><i class="fa-solid fa-pen"></i> 編集</button>`}
                     </footer>
@@ -5279,9 +5882,24 @@
             </div>
         `);
         const overlay = document.getElementById('tips-note-preview');
+        const compare = overlay.querySelector('[data-compare-photos]');
+        if (compare) compare.onclick = () => {
+            const current = this.getTipsActionNote(noteId);
+            const latest = tipFiles(current).filter(file => comparablePhoto(this, file));
+            if (!overlay.isConnected || current !== note || latest.length !== photos.length || latest.some((file, i) => file !== photos[i])) {
+                return this.showToast('写真が変更されました。カードを開き直してください。', 'warning');
+            }
+            compareTipsPhotos(this, photos);
+        };
         if (lookup) {
             overlay.querySelector('[data-preview-links]').remove();
-            if (!lookup.target) this.markUnifiedSearchResultOpened(lookup.items[currentIndex].resultKey);
+            if (!lookup.target) {
+                const item = lookup.items[currentIndex];
+                this.markUnifiedSearchResultOpened(item.resultKey);
+                for (const button of overlay.querySelectorAll('[data-lookup-edit],[data-lookup-circle]')) {
+                    button.onclick = () => this.navigateTipsSearchResult(lookup.trigger, item, lookup.query, lookup.period, button.hasAttribute('data-lookup-edit'));
+                }
+            }
         } else renderTipLinks(this, overlay.querySelector('[data-preview-links]'), note.tipsLinks, null, note);
         overlay.onkeydown = event => {
             if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey
@@ -5416,6 +6034,7 @@
 
     proto.closeTipsNotePreview = function (event) {
         if (event && event.target?.id !== 'tips-note-preview') return;
+        document.getElementById('tips-compare')?.close();
         const panel = document.getElementById('tips-note-preview');
         if (!panel && !this._tipsLookup) return;
         if (panel) {
@@ -7252,7 +7871,7 @@
 
     proto.getTipsLabelGroups = function (key = 'group') {
         const groups = new Map();
-        this.getOwnerTips().forEach(note => {
+        primaryTips(this).forEach(note => {
             const label = (note?.[key] || '').trim();
             if (!label) return;
             const normalized = this.normalizeTipsLabel(label);
@@ -7324,7 +7943,7 @@
             this.showToast('統一後の表記を入力してください', 'warning');
             return;
         }
-        const affected = () => this.getOwnerTips().filter(n => this.normalizeTipsLabel(n[key]) === normalized);
+        const affected = () => primaryTips(this).filter(n => this.normalizeTipsLabel(n[key]) === normalized);
         if (await this.saveTipsLabelChange(key, affected, nextLabel) && input.isConnected) this.openTipsLabelManager();
     };
 
@@ -7823,7 +8442,7 @@
     }
 
     function visibleTipsTrash(app) {
-        return retainedTipsTrash().filter(row => app._tipsOwnerScope == null || tipOwner(row.note) === app._tipsOwnerScope);
+        return retainedTipsTrash().filter(row => visibleOwner(app, tipOwner(row.note)));
     }
 
     async function restoreDeletedTip(app, entryId, data, department, allowed = () => true, asNew = false) {
@@ -7884,7 +8503,7 @@
         dialog.setAttribute('aria-labelledby', 'tips-recycle-title');
         dialog.innerHTML = `<header><h2 id="tips-recycle-title"><i class="fa-solid fa-trash-arrow-up" aria-hidden="true"></i> ごみ箱</h2>
             <button type="button" data-close>閉じる</button></header>
-            <p><strong>${this.escapeHtml(scope == null ? '全員' : scope || '共通')}</strong>　削除から7日間、元の保存先に戻せます。</p>
+            <p><strong>${this.escapeHtml(displayOwner(this))}</strong>　削除から7日間、元の保存先に戻せます。</p>
             <div class="tips-recycle-filters">
                 <input type="search" aria-label="ごみ箱を検索" placeholder="本文・保存先・ファイル名で検索">
                 <select aria-label="削除した種類"><option value="all">すべて</option><option value="card">カード</option><option value="photo">写真</option></select>
@@ -7897,10 +8516,11 @@
         const draw = () => {
             const terms = this.getTipsSearchTerms(search.value);
             const all = visibleTipsTrash(this);
+            const searchTargets = new Map();
             const entries = all.filter(entry => {
                 if (kind.value !== 'all' && kind.value !== (entry.photo ? 'photo' : 'card')) return false;
                 if (!terms.length) return true;
-                const fields = this.getTipsSearchText(entry.photo ? { ...entry.note, attachments: [entry.photo] } : entry.note);
+                const fields = this.getTipsSearchText(entry.photo ? { ...entry.note, attachments: [entry.photo] } : entry.note, searchTargets);
                 return terms.every(term => fields.includes(term));
             });
             dialog.querySelector('output').textContent = entries.length + ' / ' + all.length + '件';
