@@ -1664,8 +1664,13 @@ const sketchProjection=installSketchProjection({
    if(selectedFace?.id===f.id)initial=id;
   }
   for(const plane of planes)plane.groupNumber??=nextOpeningSketchNumber();
+  const sourceSketches=new Map(features.filter(f=>f.kind==='sketch'&&!f.groupHidden&&!sketchSelectionLocked(f)).map(f=>[f.id,f]));
+  const preselected=[...selectedSketchSegments.keys()].filter(id=>sourceSketches.has(id));
+  const profiles=(selectedRegions.length?selectedRegions:[chosenRegion]).filter(r=>r?.sourceIds?.length&&r.sourceIds.every(id=>sourceSketches.has(id)));
+  if(!profiles.length&&!preselected.length&&!sketch&&sourceSketches.has(selected))preselected.push(selected);
   return {meshes,valid:()=>features===revision,planes,initial,capacity:150-features.length,
-   overlays:[edgeSelectionPreview,edgeHighlight,sketchMarker,snapMarker,...regionGroup.children.filter(o=>o.userData.multiFace)],
+   sourceSketches,preselected,profiles,regionObjects:()=>regionGroup.children.filter(m=>m.userData.region&&!m.userData.region.overlapSource),
+   overlays:[edgeSelectionPreview,edgeHighlight,sketchMarker,snapMarker,sketchSelectionHighlight,...regionGroup.children.filter(o=>o.userData.multiFace)],
    edges:selectedEdges.filter(e=>available(e.bodyId)),faces:selectedFaces.filter(f=>available(f.bodyId)&&Number.isInteger(f.paintSeed))};
  },
  commit(sketches){

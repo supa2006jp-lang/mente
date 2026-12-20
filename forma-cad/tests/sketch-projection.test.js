@@ -1,12 +1,12 @@
 import {sketchEndpoints} from '../src/sketch-endpoint.js';
 import {contactCurves} from '../src/sketch-contact-curves.js';
-import {validateFeature} from '../src/geometry.js';
+import {defaults,validateFeature} from '../src/geometry.js';
 import {wholeEllipse} from '../src/sketch-ellipse.js';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import {cadPosition,retainCadCoordinates} from '../src/cad-coordinates.js';
-import {projectionEdge,projectionFace,projectSketch} from '../src/sketch-projection.js';
+import {projectionEdge,projectionFace,projectSketch,projectionSketchEntity,projectionSketchRegion} from '../src/sketch-projection.js';
 import {findRegions,sketchPoints,planeCoordinates,validateRegion} from '../src/regions.js';
 import {worldPoint} from '../src/frames.js';
 
@@ -140,4 +140,70 @@ test('splitting an ellipse leaves two clipped regions, not two full ellipses',()
  assert.throws(()=>validateFeature({...ellipse,height:11}));
  const [region]=findRegions([ellipse]);
  assert.throws(()=>validateRegion({...region,ellipses:[{...region.ellipses[0],angle:NaN}]}));
+});
+
+const sourceSketch=(id,properties)=>({...defaults,kind:'sketch',id,name:id,groupId:'original',groupNumber:1,...properties});
+const sourceMap=features=>new Map(features.map(f=>[f.id,f]));
+
+test('projecting a selected rectangular sketch to a parallel face keeps its dimensions and original geometry',()=>{
+ const source=sourceSketch('rect',{x:30,y:-24,z:14,width:19,height:12,angle:18,plane:'XZ'});
+ const [region]=findRegions([source]);
+ const byArea=projectionSketchRegion(region,sourceMap([source])),byOutline=projectionSketchEntity(source);
+ assert.equal(byArea.key,byOutline.key);
+ const target={plane:'CUSTOM',frame:{u:[1,0,0],v:[0,0,1],n:[0,-1,0]},offset:-3};
+ const result=projectSketch([byArea,byOutline],target,{groupNumber:2});
+ assert.equal(result.length,1);
+ const [f]=result;assert.equal(f.profile,'rect');eq(f.y,3);eq(f.width,19);eq(f.height,12);eq(f.angle,-18);
+ eq(source.y,-24);assert.notEqual(f.id,source.id);assert.notEqual(f.groupId,source.groupId);
+ assert.equal(projectionSketchRegion(region,new Map()),null);
+});
+
+test('a closed profile built from separate lines projects with an accurate circular hole',()=>{
+ const vertices=[[-20,-10],[20,-10],[20,10],[-20,10]];
+ const features=vertices.map(([x,y],i)=>{
+  const [u,v]=vertices[(i+1)%4];
+  return sourceSketch('s'+i,{profile:'line',mode:'thin',width:Math.hypot(u-x,v-y),angle:Math.atan2(v-y,u-x)*180/Math.PI,x:(x+u)/2,y:(y+v)/2,z:8});
+ });
+ features.push(sourceSketch('hole',{profile:'circle',diameter:12,z:8}));
+ const ring=findRegions(features).find(r=>r.holes.length);
+ const source=projectionSketchRegion(ring,sourceMap(features));
+ assert.equal(source.paths.length,2);
+ const result=projectSketch([source],xy);
+ assert.equal(result.length,2);
+ const hole=result.find(f=>f.profile==='circle');eq(hole.diameter,12);eq(hole.z,0);
+ assert.equal(findRegions(result).filter(r=>r.holes.length).length,1);
+ assert.equal(projectionSketchRegion(ring,sourceMap(features.slice(1))),null);
+});
+
+test('sketch ellipses and circles project as conics including under a rotated tilt',()=>{
+ const c=.6,s=.8;
+ const target={plane:'CUSTOM',frame:{u:[c,0,-s],v:[0,1,0],n:[s,0,c]},offset:2};
+ for(const profile of ['circle','ellipse']){
+  const source=sourceSketch('conic',{profile,diameter:20,width:20,height:6,angle:37,x:12,y:-4,z:2});
+  const [region]=findRegions([source]);
+  const item=projectionSketchRegion(region,sourceMap([source]));
+  const [f]=projectSketch([item],target);
+  assert.equal(f.profile,'ellipse');assert.equal(f.points,undefined);
+  eq(f.width*f.height,c*20*(profile==='circle'?20:6));
+  eq(planeCoordinates(f).offset,2);
+  const angle=f.angle*Math.PI/180,center=planeCoordinates(f);
+  for(const [x,y,z] of item.paths[0].points){
+   const u=c*x-s*z-center.u,v=y-center.v;
+   eq(Math.hypot((u*Math.cos(angle)+v*Math.sin(angle))*2/f.width,(-u*Math.sin(angle)+v*Math.cos(angle))*2/f.height),1);
+  }
+  const [side]=projectSketch([item],{plane:'XZ',offset:7});
+  assert.equal(side.profile,'line');eq(side.y,7);
+ }
+});
+
+test('open sketches, points and oblique rectangles keep the correct projected shapes',()=>{
+ const plane={plane:'CUSTOM',frame:{u:[.6,0,-.8],v:[0,1,0],n:[.8,0,.6]},offset:4};
+ const rect=sourceSketch('r',{angle:30,width:20,height:12});
+ const [oblique]=projectSketch([projectionSketchEntity(rect)],plane);
+ assert.equal(oblique.profile,'polyline');assert.equal(oblique.closed,true);eq(findRegions([oblique])[0].area,144);
+ const f=sourceSketch('s',{profile:'spline',points:[[0,0],[1,2],[3,4]],closed:false,z:9});
+ const p=sourceSketch('p',{profile:'point',x:11,y:5,z:7});
+ const [curve,point]=projectSketch([f,p].map(projectionSketchEntity),xy);
+ assert.equal(curve.profile,'spline');assert.deepEqual(curve.points,f.points);
+ assert.equal(point.profile,'point');eq(point.x,11);eq(point.y,5);eq(point.z,0);
 });

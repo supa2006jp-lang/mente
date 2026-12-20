@@ -1,3 +1,4 @@
+import {sketchPoints,planeCoordinates} from './regions.js';
 import * as THREE from 'three';
 import {defaults,validateFeature} from './geometry.js';
 import {basisFor,planarFace,worldPoint} from './frames.js';
@@ -17,6 +18,44 @@ function pathKey(points,closed){
  const ordered=keys.slice(start).concat(keys.slice(0,start)),forward=ordered.join('|');
  const reverse=(closed?[ordered[0],...ordered.slice(1).reverse()]:ordered.reverse()).join('|');
  return (closed?'c':'o')+(forward<reverse?forward:reverse);
+}
+
+// Treat a sketch as world-space source geometry, never as a body face. Only
+// its shape is projected. Constraints, IDs and source-plane links stay behind.
+export function projectionSketchEntity(f){
+ const plane={...f,offset:planeCoordinates(f).offset};
+ const points=sketchPoints(f).map(p=>worldPoint(plane,p).toArray());
+ const closed=points.length>2&&vec(points[0]).distanceTo(vec(points.at(-1)))<EPS;
+ if(closed)points.pop();
+ const path={points,closed},center=[f.x,f.y,f.z];
+ if(f.profile==='circle')path.circle={points,center,radius:f.diameter/2,normal:basisFor(f).n.toArray()};
+ if(f.profile==='ellipse'){
+  const {u,v}=basisFor(f),t=f.angle*Math.PI/180,c=Math.cos(t),s=Math.sin(t);
+  path.ellipse={center,a:u.clone().multiplyScalar(c).addScaledVector(v,s).multiplyScalar(f.width/2).toArray(),
+   b:v.clone().multiplyScalar(c).addScaledVector(u,-s).multiplyScalar(f.height/2).toArray()};
+ }
+ if(f.profile==='rect')path.rectangle=true;
+ if(f.profile==='spline')path.spline=f;
+ return {kind:'sketch',key:'sketch:'+f.id,paths:[path]};
+}
+
+// A blue region may span several sketch strokes or include holes. Recover
+// analytic shapes for complete, uncut rings only, even in a different UV frame.
+export function projectionSketchRegion(region,available){
+ if(!region?.sourceIds?.length||!region.sourceIds.every(id=>available.has(id)))return null;
+ const originals=new Map();
+ for(const id of region.sourceIds){
+  const f=available.get(id);
+  if(!['rect','circle','ellipse','spline','polyline'].includes(f.profile))continue;
+  const source=projectionSketchEntity(f),path=source.paths[0];
+  if(path.closed)originals.set(pathKey(path.points,true),source);
+ }
+ const rings=[region.outer,...region.holes].map(ring=>{
+  const points=ring.map(p=>worldPoint(region,p).toArray());
+  return originals.get(pathKey(points,true))||{paths:[{points,closed:true}]};
+ });
+ if(rings.length===1&&rings[0].key)return rings[0];
+ return {kind:'sketch',key:'region:'+region.id,paths:rings.flatMap(r=>r.paths)};
 }
 
 export function projectionEdge(edge){
@@ -68,6 +107,7 @@ function faceLoops(g,group){
 }
 
 function circleNormal(circle){
+ if(circle.normal)return vec(circle.normal).normalize();
  const points=circle.points,c=vec(circle.center),a=vec(points[0]).sub(c);
  for(let i=Math.floor(points.length/4);i<points.length;i++){
   const n=a.clone().cross(vec(points[i]).sub(c));
@@ -100,7 +140,9 @@ export function projectionFace(mesh,index,asPlane=false){
     if(Math.abs(p.dot(n)-face.offset)>1e-5)throw Error('投影先には平らな面を選択してください。');
    }
   }
-  return {plane:'CUSTOM',frame:face.frame,offset:face.offset};
+  const bounds=new THREE.Box2();
+  for(const [u,v] of face.outer)bounds.expandByPoint(new THREE.Vector2(u,v));
+  return {plane:'CUSTOM',frame:face.frame,offset:face.offset,bounds};
  }
  let loops,id;
  if(group){loops=faceLoops(geometry,group);id=cadFaceKey(bodyId,group);}
@@ -139,6 +181,24 @@ export function projectSketch(sources,target,{groupId=crypto.randomUUID(),groupN
  }
  for(const {paths} of sources)for(const path of paths){
   let points=[],closed=path.closed;
+  if(path.ellipse){
+   // Principal axes of the two projected radius vectors. The determinant
+   // gives the small radius accurately even for a nearly edge-on ellipse.
+   const {center,a,b}=path.ellipse,[x,y]=uv(vec(center)),[ax,ay]=uv(vec(a)),[bx,by]=uv(vec(b));
+   const xx=ax*ax+bx*bx,yy=ay*ay+by*by,xy=ax*ay+bx*by;
+   const angle=Math.atan2(2*xy,xx-yy)/2,large=Math.sqrt((xx+yy+Math.hypot(xx-yy,2*xy))/2);
+   const small=Math.min(large,Math.abs(ax*by-ay*bx)/large);
+   if(small<large*1e-13){
+    const dx=large*Math.cos(angle),dy=large*Math.sin(angle);
+    line([x-dx,y-dy],[x+dx,y+dy]);
+   }else if(large-small<large*1e-12&&2*large>=.1){
+    add('circle'+key([x,y,large]),[x,y],{profile:'circle',diameter:2*large});
+   }else{
+    const id=key([x,y,large,small,Math.cos(2*angle),Math.sin(2*angle)]);
+    add('ellipse'+id,[x,y],{profile:'ellipse',width:2*large,height:2*small,angle:angle*180/Math.PI});
+   }
+   continue;
+  }
   if(path.circle){
    const circle=path.circle,c=vec(circle.center),center=uv(c),axis=circleNormal(circle);
    const major=n.clone().cross(axis),r=circle.radius;
@@ -180,6 +240,29 @@ export function projectSketch(sources,target,{groupId=crypto.randomUUID(),groupN
    line(start,end);continue;
   }
   const center=points.reduce(([x,y],p)=>[x+p[0]/points.length,y+p[1]/points.length],[0,0]);
+  if(path.rectangle&&points.length===4){
+   const ex=points[3][0]-a[0],ey=points[3][1]-a[1],height=Math.hypot(ex,ey);
+   if(Math.min(length,height)>=.1&&Math.max(length,height)<=10000&&Math.abs(dx*ex+dy*ey)<1e-11*length*height){
+    add(pathKey(points,true),center,{profile:'rect',width:length,height,angle:Math.atan2(dy,dx)*180/Math.PI});
+    continue;
+   }
+  }
+  if(path.spline){
+   const f=path.spline,b=basisFor(f);
+   if(b.n.clone().cross(n).length()<1e-10){
+    const plane={...f,offset:planeCoordinates(f).offset};
+    const shape={profile:'spline',closed:!!f.closed,points:f.points.map(p=>uv(worldPoint(plane,p)))};
+    if(f.tangents){
+     shape.tangents={};
+     for(const [end,value] of Object.entries(f.tangents)){
+      const t=value*Math.PI/180,[x,y]=uv(b.u.clone().multiplyScalar(Math.cos(t)).addScaledVector(b.v,Math.sin(t)));
+      shape.tangents[end]=Math.atan2(y,x)*180/Math.PI;
+     }
+    }
+    if(f.tangentLengths)shape.tangentLengths={...f.tangentLengths};
+    add(pathKey(points,closed),center,shape);continue;
+   }
+  }
   add(pathKey(points,closed),center,{profile:'polyline',closed,points});
  }
  return [...entries.values()];
