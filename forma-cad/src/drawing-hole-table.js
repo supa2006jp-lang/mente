@@ -11,6 +11,7 @@ export const drawingHoleFilters={
  thread:{label:'ねじ穴',matches:hole=>!!hole?.thread},
  through:{label:'貫通穴',matches:hole=>hole?.through===true},
  blind:{label:'止まり穴',matches:hole=>hole?.through!==true&&Number.isFinite(hole?.depth)&&hole.depth>0},
+ countersink:{label:'皿ねじ穴',matches:hole=>!!hole?.countersink},
  counterbore:{label:'座ぐり穴',matches:hole=>!!hole?.counterbore},
 };
 export function drawingHolesInFilter(holes,filter){
@@ -21,8 +22,12 @@ const rowsPerBlock=24,baseColumns=[7,11.5,11.5,9,10,11.5,13.5];
 function tableColumns(table){
  const thread=table.holes.some(hole=>hole.machining?.thread);
  const adjusted=table.holes.some(hole=>hole.machining?.thread?.adjustedDiameter!==undefined);
- const widths=thread?[...baseColumns,44]:baseColumns;
- return {thread,adjusted,widths,blockWidth:widths.reduce((a,b)=>a+b,0),rowHeight:adjusted?6.3:4.6};
+ const sink=table.holes.some(hole=>hole.machining?.countersink);
+ const step=!sink||table.holes.some(hole=>hole.machining?.counterbore);
+ const widths=step?[...baseColumns]:baseColumns.slice(0,5);
+ if(sink)widths.push(11.5,12,12);
+ if(thread)widths.push(44);
+ return {thread,adjusted,sink,step,widths,blockWidth:widths.reduce((a,b)=>a+b,0),rowHeight:adjusted?6.3:4.6};
 }
 const rounded=n=>Number(n.toFixed(3));
 const text=(s,x,y,anchor='start',size=2.8)=>'<text x="'+x+'" y="'+y+'" text-anchor="'+anchor+'" font-size="'+size+'">'+escapeDrawingText(s)+'</text>';
@@ -35,7 +40,7 @@ export function drawingHoleTableSize(table,views){
 export function drawingHoleTableSVG(table,box){
  if(!box)return '';
  const {x,y,width,height}=box;
- const {thread,adjusted,widths:columnWidths,blockWidth,rowHeight}=tableColumns(table);
+ const {thread,adjusted,sink,step,widths:columnWidths,blockWidth,rowHeight}=tableColumns(table);
  let grid='<rect x="'+x+'" y="'+y+'" width="'+width+'" height="'+height+'" fill="white"/>';
  let labels=text('穴位置表 / '+drawingProjections[table.view].label+' / mm',x+2,y+4);
  for(let start=0;start<table.holes.length;start+=rowsPerBlock){
@@ -52,16 +57,23 @@ export function drawingHoleTableSVG(table,box){
     return text(line,x,y+(index-(lines.length-1)/2)*2.9,'middle',size);
    }).join('');
   }).join('');
-  const headings=['ID','X','Y','穴径 Ø','穴深さ','座ぐり径','座ぐり深さ'];
+  const headings=['ID','X','Y','穴径 Ø','穴深さ'];
+  if(step)headings.push('座ぐり径','座ぐり深さ');
+  if(sink)headings.push('皿径 Ø','皿角度','皿深さ');
   if(thread)headings.push(adjusted?'ねじ（ピッチ / 深さ / 方向）':'ねじ（呼び径×ピッチ / 深さ / 方向）');
   labels+=print(headings,0);
   for(let index=start;index<end;index++){
    const {center,radius,machining,number,review}=table.holes[index],recess=machining?.counterbore;
    const id='H'+(number??index+1);
    const depth=machining?.through?'貫通':Number.isFinite(machining?.depth)?rounded(machining.depth):'—';
-   const values=review?[id,'—','—','—','要確認','—','—']:
+   const values=review?[id,'—','—','—','要確認']:
     [id,rounded(center[0]-table.origin[0]),rounded(table.origin[1]-center[1]),
-     rounded(machining?.thread?.adjustedDiameter??radius*2),depth,recess?rounded(recess.radius*2):'—',Number.isFinite(recess?.depth)?rounded(recess.depth):'—'];
+     rounded(machining?.thread?.adjustedDiameter??radius*2),depth];
+   if(step)values.push(...(!review&&recess?[rounded(recess.radius*2),Number.isFinite(recess.depth)?rounded(recess.depth):'—']:['—','—']));
+   if(sink){
+    const seat=machining?.countersink;
+    values.push(...(!review&&seat?[rounded(seat.radius*2),rounded(seat.angle)+'°',rounded(seat.depth)]:['—','—','—']));
+   }
    if(thread)values.push(machining?.thread&&!review?drawingThreadTableText(machining.thread):'—');
    const row=index-start+1;
    labels+='<g data-hole-row="'+id+'">'+print(values,row)+'</g>';
@@ -75,7 +87,7 @@ export function drawingHoleMarkers(table,view){
  if(!drawingPointOmitted(view,table.origin))marks.push({label:'O',point:drawingPaperPoint(view,table.origin),origin:true});
  table.holes.forEach((hole,index)=>{
   if(!hole.review&&drawingDimensionVisible(hole,view)){
-   const outer=hole.machining?.counterbore?.radius;
+   const outer=hole.machining?.counterbore?.radius??hole.machining?.countersink?.radius;
    const radius=(outer&&drawingDimensionVisible({center:hole.center,radius:outer},view)?outer:hole.radius)*view.scale;
    marks.push({label:'H'+(hole.number??index+1),point:drawingPaperPoint(view,hole.center),radius});
   }
@@ -121,7 +133,10 @@ function resolveHoles(circles,view){
  for(const {center,radius,number,review,threadRef} of circles){
   const circle={center,radius,...(number?{number}:{}),...(threadRef?{threadRef}:{})};
   if(review){holes.push({...circle,review:true});continue;}
-  const machining=view?.holeMachining?.find(bore=>sameCircle(circle,bore)||bore.counterbore&&sameCircle(circle,bore,bore.counterbore.radius));
+  const machining=view?.holeMachining?.find(bore=>{
+   const rim=bore.counterbore??bore.countersink;
+   return sameCircle(circle,bore)||rim&&sameCircle(circle,bore,rim.radius);
+  });
   if(!machining){holes.push(circle);continue;}
   if(seen.has(machining))continue;
   seen.add(machining);

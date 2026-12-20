@@ -33,6 +33,7 @@ export function linkedDimensionFields(feature){
   if(feature.profile==='circle')add('diameter');
   if(feature.profile==='line')add('width');
  }
+ if(feature.hole&&feature.countersink)add('countersinkDiameter');
  if(feature.hole&&feature.counterbore){add('counterboreDiameter');add('counterboreDepth');}
  if(feature.kind==='cadop'&&feature.spec?.type==='fillet')add('radius',feature.spec,.000001);
  if(feature.kind==='cadop'&&feature.spec?.type==='shell')add('thickness',feature.spec,.000001);

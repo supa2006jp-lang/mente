@@ -8,7 +8,7 @@ const epsilon=1e-4;
 const distance=(a,b)=>Math.hypot(a.center[0]-b.center[0],a.center[1]-b.center[1]);
 const sameRadius=(a,b)=>Math.abs(a-b)<epsilon;
 const sameRim=(old,hole)=>distance(old,hole)<epsilon&&(sameRadius(old.radius,hole.radius)||
- hole.machining?.counterbore&&sameRadius(old.radius,hole.machining.counterbore.radius));
+ sameRadius(old.radius,hole.machining?.counterbore?.radius??hole.machining?.countersink?.radius));
 const dot=(p,axis)=>p.reduce((value,n,i)=>value+n*axis[i],0);
 export function holeAnchor({center,radius,sourceId,threadRef,machining}){
  const thread=machining?.thread?drawingThreadReference(machining.thread):threadRef;
@@ -89,7 +89,7 @@ export function reconcileHoleTable(table,candidates,viewBox,{targetsChanged=fals
  if(!exactOnly&&!oldReferences&&rows.every(row=>row.number===undefined)){
   const seen=new Set();
   rows=rows.filter(row=>{
-   const bore=candidates.find(h=>h.machining?.counterbore&&sameRim(row,h));
+   const bore=candidates.find(h=>(h.machining?.counterbore||h.machining?.countersink)&&sameRim(row,h));
    if(!bore)return true;
    if(seen.has(bore))return false;
    seen.add(bore);return true;

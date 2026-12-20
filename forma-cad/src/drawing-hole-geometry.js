@@ -30,6 +30,22 @@ function indexWall(face,byEdge,owned){
  }finally{edges.forEach(edge=>edge.delete());}
 }
 
+// The small rim of a countersink must actually be the edge of a cylindrical
+// bore. Matching centers alone would also join stacked or unrelated parts.
+function indexCone(face,byEdge,owned){
+ const edges=face.edges;
+ try{
+  if(edges.length<2||edges.length>3)return;
+  const rings=edges.map(circularRim).filter(Boolean).sort((a,b)=>a.radius-b.radius);
+  if(rings.length!==2)return;
+  const [neck,mouth]=rings,pilot=byEdge.get(neck.edge.hashCode);
+  if(!pilot||!pilot.edge.isSame(neck.edge)||mouth.radius-neck.radius<=tolerance||byEdge.has(mouth.edge.hashCode))return;
+  mouth.edge=mouth.edge.clone();owned.push(mouth.edge);
+  mouth.pilot=pilot;
+  byEdge.set(mouth.edge.hashCode,mouth);
+ }finally{edges.forEach(edge=>edge.delete());}
+}
+
 function attachPlane(face,byEdge){
  const wires=face.wires,outer=face.clone().outerWire();
  try{
@@ -64,17 +80,29 @@ function boreSegment(entry){
 }
 
 export function drawingHoleRims(shape){
- const faces=shape.faces,planes=[],byEdge=new Map(),owned=[];
+ const faces=shape.faces,planes=[],cones=[],byEdge=new Map(),owned=[];
  try{
   for(const face of faces){
    const type=face.geomType;
    if(type==='CYLINDRE')indexWall(face,byEdge,owned);
+   else if(type==='CONE')cones.push(face);
    else if(type==='PLANE')planes.push(face);
   }
   if(!byEdge.size)return [];
+  for(const face of cones)indexCone(face,byEdge,owned);
   for(const face of planes)attachPlane(face,byEdge);
+  for(const rim of byEdge.values()){
+   if(!rim?.pilot||!rim.inner||rim.pilot.plane)continue;
+   const pilot=rim.pilot,delta=rim.center.clone().sub(pilot.center),depth=delta.length();
+   if(depth<=tolerance||!parallel(delta.normalize(),rim.plane.normal))continue;
+   const angle=2*Math.atan2(rim.radius-pilot.radius,depth)*180/Math.PI;
+   rim.seat={depth,pilot,countersink:{radius:rim.radius,depth,angle}};
+   // The cylinder starts on the circular transition, without a flat ledge.
+   pilot.plane={normal:rim.plane.normal};
+   pilot.inner=true;
+  }
   const rims=[...byEdge.values()].filter(rim=>rim?.plane);
-  const segments=new Map(rims.map(rim=>[rim,boreSegment(rim)]));
+  const segments=new Map(rims.map(rim=>[rim,rim.pilot?rim.seat:boreSegment(rim)]));
   const pilots=new Set([...segments.values()].map(segment=>segment?.pilot).filter(Boolean));
   for(const [rim,segment] of segments){
    if(!segment||pilots.has(rim))continue;
@@ -83,7 +111,7 @@ export function drawingHoleRims(shape){
    const lower=segments.get(pilot);
    if(!lower||lower.pilot)continue;
    rim.machining=pilot.machining={radius:pilot.radius,...(lower.through?{through:true}:{depth:segment.depth+lower.depth}),
-    counterbore:{radius:rim.radius,depth:segment.depth}};
+    ...(segment.countersink?{countersink:segment.countersink}:{counterbore:{radius:rim.radius,depth:segment.depth}})};
   }
   return rims.map(rim=>({center:rim.center,normal:rim.plane.normal,radius:rim.radius,opening:rim.inner,machining:rim.machining}));
  }catch{
@@ -112,7 +140,7 @@ export function projectDrawingHoles(rims,projection){
  }
  const holes=[];
  for(const [machining,{center,level,rims}] of found){
-  if(!machining.counterbore||rims===2)holes.push({center,entryLevel:level,...machining});
+  if(!(machining.counterbore||machining.countersink)||rims===2)holes.push({center,entryLevel:level,...machining});
  }
  return holes;
 }

@@ -1,3 +1,9 @@
+// Keep dots within the name, e.g. "取付板.v2.forma.json" → "取付板.v2".
+export function exportFileStem(fileName){
+ return String(fileName??'').trim().replace(/(?:\.forma)?\.json$|\.forma$/i,'')
+  .replace(/[<>:"/\\|?*\u0000-\u001f\u007f]/g,'_').replace(/[. ]+$/,'')||'design';
+}
+
 // Some embedded browsers cannot display prompt(). Keep the ordinary dialog
 // where supported, with an in-page equivalent for those browsers.
 export function createProjectSaveName({host=globalThis,document=globalThis.document}={}){

@@ -1,4 +1,5 @@
 import {liveLinkedCopies,resolveLinkedCopies,linkedCopyMatrix} from './linked-copies.js';
+import {validateCountersink,countersinkSection} from './countersink.js';
 import {validateCounterbore} from './counterbore.js';
 import {validateFormProfile} from './form-profile.js';
 import {validateSolidBoundaryLink,validateSolidBoundaryLinks} from './solid-boundary-link-data.js';
@@ -31,7 +32,7 @@ export const evaluator = new Evaluator(); evaluator.useGroups=false;
 evaluator.attributes=['position','normal'];
 const enums={profile:['point','rect','circle','line','region','spline','polyline'],mode:['solid','thin'],side:['inside','outside','center'],plane:['XY','XZ','YZ','CUSTOM'],operation:['new','join','cut']};
 export function validateFeature(f){
- validateConstraintData(f);validateSketchMirrorLinkData(f);validateCounterbore(f);validateSolidBoundaryLink(f);
+ validateConstraintData(f);validateSketchMirrorLinkData(f);validateCountersink(f);validateCounterbore(f);validateSolidBoundaryLink(f);
  validateTaperOptions(f);
  if(!f || typeof f!=='object') throw Error('形状データが不正です。');
  if(f.machiningSuppressed!==undefined){
@@ -82,7 +83,27 @@ function preciseFeatureGeometry(input){
  const parts=[];try{for(const sign of [1,-1])parts.push(directionalGeometry({...f,symmetric:false,depth:sign*depth}));return symmetricSurface(parts,f);}finally{for(const part of parts)part.dispose();}
 }
 function preciseRegionGeometry(...args){const g=extrudeRegion(...args);try{return preciseGeometry(g);}finally{g.dispose();}}
+// One closed mesh, with a shared ring at the transition to the straight bore.
+function countersinkGeometry(f){
+ const vertices=[],segments=128,section=countersinkSection(f),sign=Math.sign(f.depth);
+ if(sign<0)section.reverse();
+ const ring=([r,z])=>Array.from({length:segments},(_,i)=>{
+  const a=2*Math.PI*i/segments;
+  return [r*Math.cos(a),r*Math.sin(a),sign*z];
+ });
+ const [entry,join,end]=section.map(ring);
+ for(let i=0;i<segments;i++){
+  const j=(i+1)%segments;
+  vertices.push(0,0,entry[i][2],...entry[j],...entry[i],0,0,end[i][2],...end[i],...end[j]);
+  for(const [a,b] of [[entry,join],[join,end]])vertices.push(...a[i],...a[j],...b[j],...a[i],...b[j],...b[i]);
+ }
+ const g=new THREE.BufferGeometry();
+ g.setAttribute('position',new THREE.BufferAttribute(new Float64Array(vertices),3));
+ g.computeVertexNormals();
+ return g.applyMatrix4(frameMatrix(f)).translate(f.x,f.y,f.z);
+}
 function directionalGeometry(input){
+ if(input.countersink)return countersinkGeometry(input);
  let f=input;
  if(f.profileOffset){const regions=offsetExtrusionRegions(f.capHoles?{...f.region,holes:[]}:f.region,f.profileOffset),parts=regions.map(region=>directionalGeometry({...f,profileOffset:0,region}));if(parts.length===1)return parts[0];try{return mergeGeometries(parts);}finally{parts.forEach(part=>part.dispose());}}
 if(f.holesOnly){const parts=f.region.holes.map(outer=>preciseRegionGeometry({...f.region,outer,holes:[]},f.depth,'solid',2,'inside',false,f.taperAngle??0,f));const result=mergeGeometries(parts);for(const part of parts)part.dispose();return result;}if(f.capHoles&&f.mode==='solid'&&f.region)f={...f,region:{...f.region,holes:[]}};if(f.profile==='region')return preciseRegionGeometry(f.region,f.depth,f.mode,f.wall,f.side,f.skipHoleWalls===true,f.taperAngle??0,f); let shape=new THREE.Shape();

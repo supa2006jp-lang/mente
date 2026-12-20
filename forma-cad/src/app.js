@@ -173,11 +173,12 @@ const formulaHistory=new WeakMap();
 const dimensionHistory=new WeakMap(),workflowHistory=new WeakMap(),dimensionBindings=new Map();
 function dimensionInputKey(input){
  if(input.id==='fillet-history-radius')return 'fillet.radius';
- if(holeActive&&!$('hole-panel').hidden){const keys={'hole-diameter':'diameter','hole-depth':'depth','hole-counterbore-diameter':'counterboreDiameter','hole-counterbore-depth':'counterboreDepth'};if(keys[input.id])return 'hole.'+keys[input.id];}
+ if(holeActive&&!$('hole-panel').hidden){const keys={'hole-diameter':'diameter','hole-depth':'depth','hole-counterbore-diameter':'counterboreDiameter','hole-counterbore-depth':'counterboreDepth','hole-countersink-diameter':'countersinkDiameter'};if(keys[input.id])return 'hole.'+keys[input.id];}
  if(['sketch','extrusion'].includes(stage)){
   const profile=$('profile').value,keys=profile==='circle'?['diameter']:profile==='rect'?['width','height']:profile==='line'?['width']:[];
   if(!channelMode&&!polygonMode&&keys.includes(input.id))return 'shape.'+input.id;
   if(input.id==='hole-edit-diameter')return 'shape.counterboreDiameter';
+  if(input.id==='hole-edit-countersink-diameter')return 'shape.countersinkDiameter';
   if(input.id==='hole-edit-depth')return 'shape.counterboreDepth';
  }
  if(stage==='extrusion'&&['depth','viewport-depth'].includes(input.id))return 'depth';
@@ -468,7 +469,7 @@ import {createProjectFileTarget} from './project-file-target.js';
 import {projectLibraryEntry} from './project-library-store.js';
 import {encodeProjectDocument,decodeProjectDocument} from './project-codec.js';
 import {createProjectCompactor} from './project-compact.js';
-import {createProjectSaveName} from './project-save-name.js';
+import {createProjectSaveName,exportFileStem} from './project-save-name.js';
 const askProjectSaveName=createProjectSaveName();
 import {renderThreadDialog,threadDialogSpec} from './thread-dialog.js';
 import {createFreeScrewDialog} from './free-screw-dialog.js';
@@ -865,9 +866,37 @@ function updateExtrusionTip(batch,vertices,meshes=[]){
  const combined=vertices.length===1&&batch.length>1,items=combined?[batch[0]]:batch;const lines=items.map((f,i)=>{const size=extrusionEndDimensions(f,vertices[i],{round:!combined});if(!size)return '先端寸法：取得できません';const label=f.untilSolid?'最遠端':combined?'先端（結合全体）':batch.length>1?'領域'+(i+1)+'の先端':'先端';if(f.mode==='thin'&&meshes[i]){const dimensions=thinEndDimensions(f,meshes[i],{round:!combined});if(dimensions)return label+'の寸法\n'+thinDimensionsText(dimensions,fmt);}return label+'：'+(size.diameter!==undefined?'外径 '+fmt(size.diameter)+' mm':'幅 '+fmt(size.width)+' × 奥行き '+fmt(size.height)+' mm');});
  $('extrusion-tip-size').textContent=lines.slice(0,3).join('\n')+(lines.length>3?'\nほか '+(lines.length-3)+' 領域':'');
 }
-const holeEditOptions=document.createElement('div');holeEditOptions.id='hole-edit-options';holeEditOptions.hidden=true;holeEditOptions.innerHTML='<label><input id="hole-edit-counterbore" type="checkbox">座ぐりを付ける</label><label>座ぐり径 (mm)<input id="hole-edit-diameter" type="number" min="0.1" max="10000" step="any" value="18"></label><label>座ぐり深さ (mm)<input id="hole-edit-depth" type="number" min="0.1" max="10000" step="any" value="5"></label>';$('through-all').parentElement.after(holeEditOptions);for(const input of holeEditOptions.querySelectorAll('input'))input.addEventListener('input',()=>{draftTouched=true;updatePreview();});
+import {installCountersink} from './countersink-controls.js';
+import {countersinkDepth,countersinkSize} from './countersink.js';
+function holeName(f){
+ const size=countersinkSize(f);
+ return (f.countersink?'皿ねじ穴'+(size?' '+size:''):f.counterbore?'座ぐり穴':'穴')+' Ø'+fmt(f.diameter);
+}
+const holeEditOptions=document.createElement('div');
+holeEditOptions.id='hole-edit-options';holeEditOptions.hidden=true;
+holeEditOptions.innerHTML='<label><input id="hole-edit-counterbore" type="checkbox">座ぐりを付ける</label><label>座ぐり径 (mm)<input id="hole-edit-diameter" type="number" min="0.1" max="10000" step="any" value="18"></label><label>座ぐり深さ (mm)<input id="hole-edit-depth" type="number" min="0.1" max="10000" step="any" value="5"></label>';
+$('through-all').parentElement.after(holeEditOptions);
+function editHoleChanged(){
+ showEditCounterbore();
+ draftTouched=true;updatePreview();
+}
+function showEditCounterbore(){
+ for(const id of ['hole-edit-diameter','hole-edit-depth']){
+  $(id).closest('label').hidden=$(id).disabled=!$('hole-edit-counterbore').checked;
+ }
+}
+function resetHoleDiameters(scope){
+ dimensionBindings.delete(scope+'.diameter');
+ dimensionBindings.delete(scope+'.countersinkDiameter');
+}
+const editSink=installCountersink({
+ prefix:'hole-edit',diameter:$('diameter'),before:$('hole-edit-counterbore').closest('label'),
+ counterbore:$('hole-edit-counterbore'),clearLinks:()=>resetHoleDiameters('shape'),onChange:editHoleChanged
+});
+for(const id of ['hole-edit-counterbore','hole-edit-diameter','hole-edit-depth'])$(id).addEventListener('input',editHoleChanged);
 const thinSourceFillLabel=document.createElement('label');thinSourceFillLabel.title='片側・外側の新規/結合で、元ソリッドの厚みが20 mm以下なら根元を裏面まで補完します';thinSourceFillLabel.innerHTML='<input id="thin-source-fill" type="checkbox" checked> 根元を補完（元厚20 mm以下）';$('thin-hint').before(thinSourceFillLabel);$('thin-source-fill').addEventListener('change',()=>{draftTouched=true;syncFields();});
-function current(){const f={...defaults,id:selected||crypto.randomUUID(),name:$('name').value.trim()||(stage==='sketch'?'スケッチ':'押し出し'),kind:stage,mode};for(const k of settings) f[k]=k==='depth'?depthValue():numeric.includes(k)?Number($(k).value):$(k).value;for(const k of numeric)if($(k).value.trim()==='')f[k]=NaN;if(stage==='extrusion'){try{f.taperAngle=taperStoredAngle(f.taperAngle,f.taperReference);}catch{f.taperAngle=NaN;}}if(activeFrame)f.frame=clone(activeFrame);const source=features.find(x=>x.id===selected);if(source?.textOutline)f.textOutline=clone(source.textOutline);if(source?.historyGroup)f.historyGroup=source.historyGroup;if(source?.hole){f.hole=true;if($('hole-edit-counterbore').checked)Object.assign(f,{counterbore:true,counterboreDiameter:Number($('hole-edit-diameter').value),counterboreDepth:Number($('hole-edit-depth').value)});}if(source?.kind==='sketch'){if(f.kind==='sketch'&&source.sketchConstraints)f.sketchConstraints=clone(source.sketchConstraints);if(f.kind==='sketch'&&source.sketchConstraintsEnabled!==undefined)f.sketchConstraintsEnabled=source.sketchConstraintsEnabled;f.groupId=source.groupId;f.groupNumber=source.groupNumber;f.groupHidden=source.groupHidden;}if(['spline','polyline'].includes(f.profile)){f.points=clone(splinePoints);f.closed=f.profile==='spline'?splineClosed:features.find(x=>x.id===selected)?.closed||false;if(f.profile==='spline'&&Object.keys(splineTangents).length)f.tangents=clone(splineTangents);if(f.profile==='spline'&&Object.keys(splineTangentLengths).length)f.tangentLengths=clone(splineTangentLengths);}if(stage==='extrusion'&&mode==='thin')f.thinSourceFill=$('thin-source-fill').checked;else delete f.thinSourceFill;if(f.profile==='region')f.region=clone(regionPayload);if(stage==='extrusion'&&mode==='solid'&&profileOffsetActive)f.profileOffset=profileOffsetDistance;if(stage==='extrusion'&&extrusionSourceSketchIds.length)f.sourceSketchIds=[...extrusionSourceSketchIds];if(channelMode&&stage==='sketch'&&f.profile==='rect')Object.assign(f,channelSketch(f,channelOpening.value,channelReverse));if(polygonMode&&stage==='sketch'){const count=Number($('polygon-sides').value),radius=f.diameter/2;if(!Number.isInteger(count)||count<3||count>64)throw Error('辺の数は3〜64で指定してください');const o=planeCoordinates(f),angle=f.angle*Math.PI/180;f.profile='polyline';f.closed=true;f.name=count+'角形';f.points=Array.from({length:count},(_,i)=>[o.u+radius*Math.cos(angle+i*Math.PI*2/count),o.v+radius*Math.sin(angle+i*Math.PI*2/count)]);}f.symmetric=stage==='extrusion'&&$('extrusion-direction').value==='symmetric';if(f.symmetric)f.depth=Math.abs(f.depth);f.holesOnly=f.operation==='newHoles';if(f.holesOnly)f.operation='new';f.throughAll=f.operation==='cut'&&$('through-all').checked;f.targetAllBodies=stage==='extrusion'&&f.operation!=='new'&&$('target').value===ALL_BODIES_TARGET;if($('target').value===ALL_BODIES_TARGET)f.target=(source?.kind==='extrusion'?source.target:null)||regionPayload?.cadFace?.bodyId||regionPayload?.bodyId||regionPayload?.gridSourceBodyId||availableTargets()[0]?.id||'';if(stage==='extrusion'&&f.operation!=='new'&&$('target').value===SELECTED_BODIES_TARGET){f.targetBodies=[...extrusionTargetBodies];f.target=f.targetBodies[0]||'';}else delete f.targetBodies;f.cutAllBodies=f.operation==='cut'&&f.targetAllBodies&&!$('until-solid').checked;f.gridExtentPlane=stage==='extrusion'&&$('grid-extent').checked?extrusionGridPlane:undefined;f.untilSolid=stage==='extrusion'&&$('until-solid').checked;f.contactOnly=f.untilSolid&&$('contact-only').checked;f.overlapOnly=stage==='extrusion'&&mode==='solid'&&!f.holesOnly&&$('overlap-only').checked;if(f.overlapOnly)f.overlapTargets=$('target').value===ALL_BODIES_TARGET?availableTargets().map(body=>body.id):$('target').value===SELECTED_BODIES_TARGET?[...extrusionTargetBodies]:[$('target').value];if(f.region?.overlapSource){f.overlapTargets=[...f.region.overlapTargets];f.overlapOnly=mode==='solid';}f.unextrudedOnly=stage==='extrusion'&&mode==='solid'&&!f.holesOnly&&['new','join'].includes(f.operation)&&!f.region?.overlapSource&&$('unextruded-only').checked;if(f.unextrudedOnly){f.overlapOnly=true;f.unextrudedTargetMode=unextrudedTargetMode;const ids=availableTargets().map(body=>body.id);f.overlapTargets=unextrudedTargetMode==='selected'?unextrudedTargetIds.filter(id=>ids.includes(id)):ids;}f.capHoles=stage==='extrusion'&&mode==='solid'&&f.profile==='region'&&$('cap-holes').checked;f.skipHoleWalls=stage==='extrusion'&&mode==='thin'&&f.profile==='region'&&$('skip-hole-walls').checked;if(f.holesOnly)f.capHoles=false;if(stage==='sketch'){if(sketchSectionSetting!==undefined)f.sketchSection=sketchSectionSetting;if(sketch&&f.profile==='line'?lineConstruction:source?.construction)f.construction=true;f.holesOnly=false;f.depth=defaults.depth;f.taperAngle=0;f.taperMode='all';f.wall=2;f.operation='new';f.mode=f.profile==='line'?'thin':'solid';}if(stage==='extrusion'){f.barrier=$('barrier').checked;if(f.barrier){f.barrierGap=Number($('barrier-gap').value.trim()||NaN);Object.assign(f,barrierSelectionUI.settings());}}if(stage==='extrusion'&&extrusionEndPlane){f.endPlane=clone(extrusionEndPlane);f.depth=depthToFacePlane(f,f.endPlane);}if(stage==='extrusion'&&f.operation==='join'&&f.targetAllBodies&&!f.barrier)f.joinSourceContacts=true;if(source?.joinSelectionExact&&f.operation==='join'&&f.targetBodies){f.joinSelectionExact=true;f.joinSourceContacts=source.joinSourceContacts===true;}
+function current(){const f={...defaults,id:selected||crypto.randomUUID(),name:$('name').value.trim()||(stage==='sketch'?'スケッチ':'押し出し'),kind:stage,mode};for(const k of settings) f[k]=k==='depth'?depthValue():numeric.includes(k)?Number($(k).value):$(k).value;for(const k of numeric)if($(k).value.trim()==='')f[k]=NaN;if(stage==='extrusion'){try{f.taperAngle=taperStoredAngle(f.taperAngle,f.taperReference);}catch{f.taperAngle=NaN;}}if(activeFrame)f.frame=clone(activeFrame);const source=features.find(x=>x.id===selected);if(source?.textOutline)f.textOutline=clone(source.textOutline);if(source?.historyGroup)f.historyGroup=source.historyGroup;if(source?.hole){f.hole=true;Object.assign(f,editSink.value());if($('hole-edit-counterbore').checked)Object.assign(f,{counterbore:true,counterboreDiameter:Number($('hole-edit-diameter').value),counterboreDepth:Number($('hole-edit-depth').value)});}if(source?.kind==='sketch'){if(f.kind==='sketch'&&source.sketchConstraints)f.sketchConstraints=clone(source.sketchConstraints);if(f.kind==='sketch'&&source.sketchConstraintsEnabled!==undefined)f.sketchConstraintsEnabled=source.sketchConstraintsEnabled;f.groupId=source.groupId;f.groupNumber=source.groupNumber;f.groupHidden=source.groupHidden;}if(['spline','polyline'].includes(f.profile)){f.points=clone(splinePoints);f.closed=f.profile==='spline'?splineClosed:features.find(x=>x.id===selected)?.closed||false;if(f.profile==='spline'&&Object.keys(splineTangents).length)f.tangents=clone(splineTangents);if(f.profile==='spline'&&Object.keys(splineTangentLengths).length)f.tangentLengths=clone(splineTangentLengths);}if(stage==='extrusion'&&mode==='thin')f.thinSourceFill=$('thin-source-fill').checked;else delete f.thinSourceFill;if(f.profile==='region')f.region=clone(regionPayload);if(stage==='extrusion'&&mode==='solid'&&profileOffsetActive)f.profileOffset=profileOffsetDistance;if(stage==='extrusion'&&extrusionSourceSketchIds.length)f.sourceSketchIds=[...extrusionSourceSketchIds];if(channelMode&&stage==='sketch'&&f.profile==='rect')Object.assign(f,channelSketch(f,channelOpening.value,channelReverse));if(polygonMode&&stage==='sketch'){const count=Number($('polygon-sides').value),radius=f.diameter/2;if(!Number.isInteger(count)||count<3||count>64)throw Error('辺の数は3〜64で指定してください');const o=planeCoordinates(f),angle=f.angle*Math.PI/180;f.profile='polyline';f.closed=true;f.name=count+'角形';f.points=Array.from({length:count},(_,i)=>[o.u+radius*Math.cos(angle+i*Math.PI*2/count),o.v+radius*Math.sin(angle+i*Math.PI*2/count)]);}f.symmetric=stage==='extrusion'&&$('extrusion-direction').value==='symmetric';if(f.symmetric)f.depth=Math.abs(f.depth);f.holesOnly=f.operation==='newHoles';if(f.holesOnly)f.operation='new';f.throughAll=f.operation==='cut'&&$('through-all').checked;f.targetAllBodies=stage==='extrusion'&&f.operation!=='new'&&$('target').value===ALL_BODIES_TARGET;if($('target').value===ALL_BODIES_TARGET)f.target=(source?.kind==='extrusion'?source.target:null)||regionPayload?.cadFace?.bodyId||regionPayload?.bodyId||regionPayload?.gridSourceBodyId||availableTargets()[0]?.id||'';if(stage==='extrusion'&&f.operation!=='new'&&$('target').value===SELECTED_BODIES_TARGET){f.targetBodies=[...extrusionTargetBodies];f.target=f.targetBodies[0]||'';}else delete f.targetBodies;f.cutAllBodies=f.operation==='cut'&&f.targetAllBodies&&!$('until-solid').checked;f.gridExtentPlane=stage==='extrusion'&&$('grid-extent').checked?extrusionGridPlane:undefined;f.untilSolid=stage==='extrusion'&&$('until-solid').checked;f.contactOnly=f.untilSolid&&$('contact-only').checked;f.overlapOnly=stage==='extrusion'&&mode==='solid'&&!f.holesOnly&&$('overlap-only').checked;if(f.overlapOnly)f.overlapTargets=$('target').value===ALL_BODIES_TARGET?availableTargets().map(body=>body.id):$('target').value===SELECTED_BODIES_TARGET?[...extrusionTargetBodies]:[$('target').value];if(f.region?.overlapSource){f.overlapTargets=[...f.region.overlapTargets];f.overlapOnly=mode==='solid';}f.unextrudedOnly=stage==='extrusion'&&mode==='solid'&&!f.holesOnly&&['new','join'].includes(f.operation)&&!f.region?.overlapSource&&$('unextruded-only').checked;if(f.unextrudedOnly){f.overlapOnly=true;f.unextrudedTargetMode=unextrudedTargetMode;const ids=availableTargets().map(body=>body.id);f.overlapTargets=unextrudedTargetMode==='selected'?unextrudedTargetIds.filter(id=>ids.includes(id)):ids;}f.capHoles=stage==='extrusion'&&mode==='solid'&&f.profile==='region'&&$('cap-holes').checked;f.skipHoleWalls=stage==='extrusion'&&mode==='thin'&&f.profile==='region'&&$('skip-hole-walls').checked;if(f.holesOnly)f.capHoles=false;if(stage==='sketch'){if(sketchSectionSetting!==undefined)f.sketchSection=sketchSectionSetting;if(sketch&&f.profile==='line'?lineConstruction:source?.construction)f.construction=true;f.holesOnly=false;f.depth=defaults.depth;f.taperAngle=0;f.taperMode='all';f.wall=2;f.operation='new';f.mode=f.profile==='line'?'thin':'solid';}if(stage==='extrusion'){f.barrier=$('barrier').checked;if(f.barrier){f.barrierGap=Number($('barrier-gap').value.trim()||NaN);Object.assign(f,barrierSelectionUI.settings());}}if(stage==='extrusion'&&extrusionEndPlane){f.endPlane=clone(extrusionEndPlane);f.depth=depthToFacePlane(f,f.endPlane);}if(stage==='extrusion'&&f.operation==='join'&&f.targetAllBodies&&!f.barrier)f.joinSourceContacts=true;if(source?.joinSelectionExact&&f.operation==='join'&&f.targetBodies){f.joinSelectionExact=true;f.joinSourceContacts=source.joinSourceContacts===true;}
+ if(source?.hole&&f.name===holeName(source))f.name=holeName(f);
  const links=featureDimensionLinks(f);if(links)f.dimensionLinks=links;
  return f;}
 function availableTargets(){if(!selected)return [...meshes.keys()].map(id=>({id,name:customBodyName(features,id)||features.find(f=>f.id===id)?.name||'ボディ'}));const list=selected?features.slice(0,features.findIndex(f=>f.id===selected)):features;const bodies=new Map();for(const f of list){const result=f.cadResult||(f.kind==='cadop'?f:null);if(result){for(const id of result.remove)bodies.delete(id);for(const o of result.outputs)if(!bodies.has(o.id))bodies.set(o.id,{id:o.id,name:f.name});}else if(f.operation==='new'&&f.kind!=='sketch'&&f.kind!=='plane'&&f.kind!=='referenceImage')bodies.set(f.id,f);}return [...bodies.values()].map(body=>({...body,name:customBodyName(features,body.id)||body.name}));}
@@ -934,7 +963,7 @@ function updatePreview(forceBarrier=false){showSketchConstraintDiagnostic(null);
  }
  if(!f.barrier&&!f.untilSolid&&!f.overlapOnly&&!f.region?.overlapSource){try{const draft=fastExtrusionPreview.create(batch.map(item=>{if(!item.throughAll)return item;const targets=extrusionTargetEntries(item,meshes).map(([,mesh])=>mesh),bounds=new THREE.Box3();for(const target of targets)bounds.union(new THREE.Box3().setFromObject(target));return bounds.isEmpty()?item:{...item,depth:throughDepth(item,[bounds.min.toArray(),bounds.max.toArray()])};}));preview.add(draft);host.dataset.extrusionFastPreview=JSON.stringify({count:batch.length,operation:f.operation,depths:batch.map(f=>f.depth)});$('extrusion-tip-size').textContent=(f.operation==='cut'?'赤：切り取り範囲':'水色：押し出す範囲')+'（簡易表示・CAD確認中）';}catch{}}
 if(!f.barrier&&!f.untilSolid&&!f.overlapOnly&&!f.region?.overlapSource){scene.add(preview);scheduleExtrusionRemoval(batch);$('status').textContent='加工後のCAD形状を計算中…';return;}if(f.barrier){preview.add(barrierRangePreview(batch));host.dataset.barrierRangePreviewCount=String(batch.length);const action=barrierPreviewAction({barrier:true,manual:barrierPreviewUI.manual,force:forceBarrier,dragging:!!extrusionDrag?.dragged});if(action!=='calculate'){scene.add(preview);setExtrusionAssessment(action==='manual'?'manual':'range',action==='manual'?'範囲を表示中：形状を確認するには「プレビュー更新」を押してください':'指定範囲を表示中：ドラッグを離すと形状を確認します');$('extrusion-tip-size').textContent='水色の枠：指定した押し出し範囲';$('status').textContent=action==='manual'?'手動更新：水色の枠で範囲を調整して「プレビュー更新」を押してください':'水色の枠：指定した押し出し範囲';return;}}if(f.barrier||f.untilSolid||f.taperAngle||f.overlapOnly||f.region?.overlapSource){validateFeature(f);scene.add(preview);scheduleContactPreview(batch);$('status').textContent=f.barrier?'水色の枠：指定した押し出し範囲 ／ 障害物を避ける形状を計算中…':f.untilSolid?'ソリッドとの接触位置を計算中…':f.overlapOnly||f.region?.overlapSource?'ソリッドの輪郭で区切られた範囲を計算中…':'テーパー形状を計算中…';return;}}catch(e){if(stage==='sketch'&&selected)$('apply').disabled=true;if(stage==='extrusion')setExtrusionAssessment('invalid',e.message);const message=stage==='sketch'&&e.constraintDiagnostics?(showSketchConstraintDiagnostic(e),e.message):appErrorMessage(e);$('error').textContent=message;$('viewport-depth-error').textContent=message;$('extrusion-tip-size').textContent='先端寸法：形状を確認してください';}}
-function fillForm(f){profileOffsetActive=Object.prototype.hasOwnProperty.call(f,'profileOffset');profileOffsetDistance=f.profileOffset??0;restoreDimensionBinding('depth',f.dimensionLinks?.depth);for(const key of ['width','height','diameter','counterboreDiameter','counterboreDepth'])restoreDimensionBinding('shape.'+key,f.dimensionLinks?.[key]);sketchSectionSetting=sketchSectionPreference(f,features);$('hole-edit-counterbore').checked=!!f.counterbore;$('hole-edit-diameter').value=f.counterboreDiameter??18;$('hole-edit-depth').value=f.counterboreDepth??5;const channel=stage==='sketch'?channelParameters(f):null;channelMode=!!channel;channelReverse=channel?.reversed??false;if(channel){channelOpening.value=channel.opening;f={...f,...channel,profile:'rect'};}barrierSelectionUI.load(f);$('barrier').checked=!!f.barrier;$('barrier-gap').value=f.barrierGap??.2;extrusionEndPlane=f.endPlane?clone(f.endPlane):null;extrusionSourceSketchIds=[...(f.sourceSketchIds||[])];$('extrusion-direction').value=f.symmetric?'symmetric':'one';extrusionTargetBodies=[...(f.unextrudedOnly?f.targetBodies||[]:f.overlapTargets||f.targetBodies||[])];contactAutoDepth=false;contactDistanceLimit=null;$('through-all').checked=!!f.throughAll;$('cut-all-bodies').checked=!!f.cutAllBodies;$('grid-extent').checked=!!f.gridExtentPlane;$('until-solid').checked=!!f.untilSolid;$('contact-only').checked=!!f.contactOnly;$('overlap-only').checked=!!f.overlapOnly&&!f.unextrudedOnly;$('unextruded-only').checked=!!f.unextrudedOnly;unextrudedTargetMode=f.unextrudedTargetMode||'all';unextrudedTargetIds=unextrudedTargetMode==='selected'?[...f.overlapTargets||[]]:[];extrusionGridPlane=f.gridExtentPlane||gridPlane;extrusionDefaultOperation=f.operation;extrusionManualOperation=!!selected;$('cap-holes').checked=!!f.capHoles;$('skip-hole-walls').checked=!!f.skipHoleWalls;$('thin-source-fill').checked=f.thinSourceFill??!selected;activeFrame=f.frame?clone(f.frame):null;if(['spline','polyline'].includes(f.profile)){splinePoints=clone(f.points||[]);splineClosed=!!f.closed;splineTangents=clone(f.tangents||{});splineTangentLengths=clone(f.tangentLengths||{});}draftTouched=false;regionPayload=f.region?clone(f.region):null;mode=f.mode;for(const k of settings)if(k==='depth')displayDepth(f.depth);else if(k!=='target')$(k).value=k==='operation'&&f.holesOnly?'newHoles':k==='taperAngle'?taperDisplayAngle(f.taperAngle??0,f.taperReference??'normal'):f[k]??defaults[k];$('name').value=f.name;updateTargets(f.unextrudedOnly?(f.targetBodies?SELECTED_BODIES_TARGET:allExtrusionTargets(f)||f.operation==='new'?ALL_BODIES_TARGET:f.target):f.overlapOnly?(f.overlapTargets?.length===1?f.overlapTargets[0]:SELECTED_BODIES_TARGET):f.targetBodies?SELECTED_BODIES_TARGET:allExtrusionTargets(f)||!selected?ALL_BODIES_TARGET:f.target);syncFields();}
+function fillForm(f){profileOffsetActive=Object.prototype.hasOwnProperty.call(f,'profileOffset');profileOffsetDistance=f.profileOffset??0;restoreDimensionBinding('depth',f.dimensionLinks?.depth);for(const key of ['width','height','diameter','counterboreDiameter','counterboreDepth','countersinkDiameter'])restoreDimensionBinding('shape.'+key,f.dimensionLinks?.[key]);sketchSectionSetting=sketchSectionPreference(f,features);$('hole-edit-counterbore').checked=!!f.counterbore;$('hole-edit-diameter').value=f.counterboreDiameter??18;$('hole-edit-depth').value=f.counterboreDepth??5;const channel=stage==='sketch'?channelParameters(f):null;channelMode=!!channel;channelReverse=channel?.reversed??false;if(channel){channelOpening.value=channel.opening;f={...f,...channel,profile:'rect'};}barrierSelectionUI.load(f);$('barrier').checked=!!f.barrier;$('barrier-gap').value=f.barrierGap??.2;extrusionEndPlane=f.endPlane?clone(f.endPlane):null;extrusionSourceSketchIds=[...(f.sourceSketchIds||[])];$('extrusion-direction').value=f.symmetric?'symmetric':'one';extrusionTargetBodies=[...(f.unextrudedOnly?f.targetBodies||[]:f.overlapTargets||f.targetBodies||[])];contactAutoDepth=false;contactDistanceLimit=null;$('through-all').checked=!!f.throughAll;$('cut-all-bodies').checked=!!f.cutAllBodies;$('grid-extent').checked=!!f.gridExtentPlane;$('until-solid').checked=!!f.untilSolid;$('contact-only').checked=!!f.contactOnly;$('overlap-only').checked=!!f.overlapOnly&&!f.unextrudedOnly;$('unextruded-only').checked=!!f.unextrudedOnly;unextrudedTargetMode=f.unextrudedTargetMode||'all';unextrudedTargetIds=unextrudedTargetMode==='selected'?[...f.overlapTargets||[]]:[];extrusionGridPlane=f.gridExtentPlane||gridPlane;extrusionDefaultOperation=f.operation;extrusionManualOperation=!!selected;$('cap-holes').checked=!!f.capHoles;$('skip-hole-walls').checked=!!f.skipHoleWalls;$('thin-source-fill').checked=f.thinSourceFill??!selected;activeFrame=f.frame?clone(f.frame):null;if(['spline','polyline'].includes(f.profile)){splinePoints=clone(f.points||[]);splineClosed=!!f.closed;splineTangents=clone(f.tangents||{});splineTangentLengths=clone(f.tangentLengths||{});}draftTouched=false;regionPayload=f.region?clone(f.region):null;mode=f.mode;for(const k of settings)if(k==='depth')displayDepth(f.depth);else if(k!=='target')$(k).value=k==='operation'&&f.holesOnly?'newHoles':k==='taperAngle'?taperDisplayAngle(f.taperAngle??0,f.taperReference??'normal'):f[k]??defaults[k];editSink.load(f);showEditCounterbore();$('name').value=f.name;updateTargets(f.unextrudedOnly?(f.targetBodies?SELECTED_BODIES_TARGET:allExtrusionTargets(f)||f.operation==='new'?ALL_BODIES_TARGET:f.target):f.overlapOnly?(f.overlapTargets?.length===1?f.overlapTargets[0]:SELECTED_BODIES_TARGET):f.targetBodies?SELECTED_BODIES_TARGET:allExtrusionTargets(f)||!selected?ALL_BODIES_TARGET:f.target);syncFields();}
 function startFeature(profile='rect',newMode='solid',operation='new'){bodyDisplay?.stopExploded();if(editingSectionSplitId)sectionControl.cancel();centerRectangle=false;const preserveView=stage==='sketch'&&!selectedFace&&(sketch||!!activeSketchGroup||!!editingSketchGroup);if(stage!=='sketch'){activeSketchGroup=null;editingSketchGroup=null;}
  const workingFace=selectedFace||(stage==='sketch'?(pendingDrawingFace||sketchWorkingFace||activeSketchSectionPlane()):null);
  const previous=workingFace?{...current(),plane:'CUSTOM',frame:workingFace.frame,...Object.fromEntries(['x','y','z'].map((k,i)=>[k,workingFace.frame.n[i]*workingFace.offset]))}:(stage==='sketch'?current():{...defaults,plane:gridPlane});const keepPlane=previous.plane,keepOffset=planeCoordinates(previous).offset;
@@ -2016,6 +2045,9 @@ function showMeasurement(f,edgeIndex=0){if(f.profile==='point'){$('measurement')
  $('measurement-title').textContent=f.profile==='line'?'選択した線':'選択した長方形の辺';$('measurement-length').textContent=fmt(length)+' mm';$('measurement-angle').textContent='角度 '+fmt(angle)+'° · '+f.plane+' 平面';}
 }
 function download(data,name,type){const url=URL.createObjectURL(data instanceof Blob&&data.type===type?data:new Blob([data],{type}));const a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1500);}
+// Always derive export names from the current file, including after Save As.
+function projectExportStem(){return exportFileStem(projectFileName);}
+function supportExportName(){return projectExportStem()+'-support.3mf';}
 let projectFileName='design.forma.json',projectLibraryId=null,projectDocumentRevision=0,projectFileCompressed=false;
 const compressedSaveButton=document.createElement('button');compressedSaveButton.id='save-compressed';compressedSaveButton.type='button';compressedSaveButton.textContent='軽量保存';compressedSaveButton.title='履歴・寸法・再編集用の形状を保って圧縮保存。現在のFORMA CADで開けます。';$('save').after(compressedSaveButton);
 let projectSavedAt=null,projectLoaded=false,projectSaveError=null,projectSaving=false,projectDownloaded=false;
@@ -2252,7 +2284,7 @@ function bambuColorOutputEntry(ids,label,original){
 async function saveColor3mf(parts,original,{copies=false,bambuA1Mini=false,fit=false,filamentOrder}={}){
  if(color3mfBusy||features!==original||!canSwitchSketchNumber()||stage!=='model')return;
  const button=$('export-color-3mf');
- const fileName=projectFileName.replace(/(?:\.forma)?\.json$|\.forma$/i,'');
+ const fileName=projectExportStem();
  color3mfBusy=true;button.disabled=true;
  try{
   if(parts.some(p=>p.ribPlate)){const file=await packRibPlateFiles(parts,{name:fileName,printProfile:getPrintProfile(),isCurrent:()=>features===original,bambuA1Mini,filamentOrder});download(file.data,file.name,file.type);notify('プレートごとの3MFとブリム・サポート設定を保存しました。');return;}
@@ -2277,7 +2309,7 @@ async function exportCheckedStl(original,ids,{copies=false}={}){
     removedOverlapFaces=report?.removedOverlapFaces||0;autoRepairedBodies=report?.autoRepairedBodies||0;
     reportExportRepair(token,report,prepared);
    }});
-  },download,{isCurrent:current,...(copies?{suggestedName:projectFileName.replace(/(?:\.forma)?\.json$|\.forma$/i,'')+'-print-copies.stl'}:{})});
+  },download,{isCurrent:current,suggestedName:projectExportStem()+(copies?'-print-copies':'')+'.stl'});
   if(message)notify(message+(autoRepairedBodies?autoRepairedBodies+' 部品を自動修復して再検査しました。元のモデルは変更していません。':removedOverlapFaces?' 重なった面を'+removedOverlapFaces.toLocaleString()+'枚取り除き、再検査しました。':'（出力メッシュ検査済み）'));
  }catch(error){if(token!==null)stlInspection.error(token,error);throw error;}
 }
@@ -2356,7 +2388,7 @@ function openDrawingPrintSet(request){
  const {configurations}=supportOutputConfigurations(original,visible);
  if(!configurations.length){request.status('作成済みの連結リブサポートを確認してください');return;}
  const valid=()=>request.isCurrent()&&features===original&&JSON.stringify(bodyDisplay.visibleIds())===visibleKey;
- const fallback=projectFileName.replace(/(?:\.forma)?\.json$|\.forma$/i,'');
+ const fallback=projectExportStem();
  let fileName=drawingPrintSetName(request.name,fallback);
  const blocked=request.issues.some(issue=>issue.kind==='layout');
  const action=blocked?'PDFの配置を確認する':request.issues.length?'確認した内容でZIP保存':'ZIPでまとめて保存';
@@ -2455,7 +2487,7 @@ function openOutput(initial){
  const visibleSnapshot=JSON.stringify(allVisible);
  const valid=()=>features===original&&JSON.stringify(exportBodyIds())===visibleSnapshot;
  const supportEntries=configurations.map(({ids,label})=>supportOutputEntry({original,ids,label,async run(pkg){
-  try{if(await savePrintSupport3mf(pkg,download,valid))notify('現在の配置で3MFを出力しました');}
+  try{if(await savePrintSupport3mf(pkg,download,valid,supportExportName()))notify('現在の配置で3MFを出力しました');}
   catch(error){if(error.code!=='cancelled')notify('3MFを保存できませんでした。'+error.message);}
  }}));
  for(const {feature,index,later} of printSupportExportCandidates(original,visible)){
@@ -2464,7 +2496,7 @@ function openOutput(initial){
    action:'リブの出力画面を開く',run:()=>getPrintSupport().openForExport(feature)});
  }
  const frameEntries=frameOutputEntries(frames,{bodyName:bodyDisplayName,download,notify,isCurrent:valid,
-  name:projectFileName.replace(/(?:\.forma)?\.json$|\.forma$/i,'')});
+  name:projectExportStem()});
  const frameIndex=frames.findIndex(f=>selectedIds.includes(f.spec.target)||f.outputs.some(o=>selectedIds.includes(o.id)));
  const defaultFrame=frames.length&&(!selectedIds.length||frameIndex>=0);
  const format=initial??(defaultFrame?'frame3mf':'stl');
@@ -2682,7 +2714,7 @@ $('export-enclosure').onclick=async()=>{
    const pose=printEnclosurePose(feature),p=feature.spec;
    check=await kernelClient.run(original,{type:'enclosePrintValidate',bodyId:p.id,lidId:p.id+'-part2',hinge:pose.hinge,axis:pose.axis.toArray(),turnAngle:pose.turnAngle});
    if(features!==original)throw Error('モデルが変更されたためSTL保存を中止しました');return printEnclosureStl(feature);
-  },download,{isCurrent:()=>features===original});
+  },download,{isCurrent:()=>features===original,suggestedName:projectExportStem()+'.stl'});
   if(message)notify('蓋を90°開いた姿勢をCAD形状で検証しました。BOX本体との最小すき間 '+check.clearance.toFixed(2)+' mm。スライサーで張り出しとサポートを確認してください。'+message);
  }catch(error){notify('BOX印刷STLに失敗しました：'+error.message);}
  finally{button.disabled=false;}
@@ -4127,18 +4159,20 @@ function selectFaceGrid(){
 }
 
 function startHole(){
- for(const key of ['diameter','depth','counterboreDiameter','counterboreDepth'])dimensionBindings.delete('hole.'+key);
+ for(const key of ['diameter','depth','counterboreDiameter','counterboreDepth','countersinkDiameter'])dimensionBindings.delete('hole.'+key);
  if(!meshes.size){notify('先にボディを作成してください');return;}
  if(holeActive)cancelHole();
  finishSketch(false);clearEdgeSelection();selected=null;pendingExtrude=false;stage='model';dropPreview();$('measurement').hidden=true;
  holeActive=true;holePlacement=null;holeHoverFace=null;host.dataset.snapKind='free';
  $('snap-icon').hidden=true;$('snap-readout').hidden=true;
- syncFields();$('hole-panel').hidden=false;$('hole-apply').disabled=true;$('hole-error').textContent='';
+ syncFields();holeInputsChanged();$('hole-panel').hidden=false;$('hole-apply').disabled=true;$('hole-error').textContent='';
  $('hole-position').textContent='ソリッドの平面上で中心点をクリック';
  $('status').textContent='穴あけ：中心点を指定 → 直径・深さを入力 → 穴を開ける';
 }
 function holeControls(busy){
  for(const id of ['hole-diameter','hole-depth','hole-through','hole-counterbore','hole-counterbore-diameter','hole-counterbore-depth'])$(id).disabled=busy||(id==='hole-depth'&&$('hole-through').checked);
+ holeSink.setBusy(busy);
+ if(!busy&&!$('hole-counterbore').checked)$('hole-counterbore-diameter').disabled=$('hole-counterbore-depth').disabled=true;
  $('hole-apply').disabled=busy||!holePlacement;$('hole-apply').textContent=busy?'計算中…':'穴を開ける';
 }
 function cancelHole(){
@@ -4233,9 +4267,75 @@ function pickHolePoint(event){
   placeHolePoint(candidate);
  }catch(e){$('hole-error').textContent=appErrorMessage(e);}
 }
-function holeFeature(){if(!holePlacement)throw Error('中心点を指定してください');const diameter=Number($('hole-diameter').value),depth=Number($('hole-depth').value);if(!Number.isFinite(diameter)||diameter<.1||diameter>10000)throw Error('直径は0.1〜10000 mmで指定してください');if(!$('hole-through').checked&&(!Number.isFinite(depth)||depth<.1||depth>10000))throw Error('深さは0.1〜10000 mmで指定してください');const {face,point,bodyId}=holePlacement;let distance=depth;if($('hole-through').checked){const p=meshes.get(bodyId).geometry.attributes.position,n=basisFor(face).n;let min=Infinity;for(let i=0;i<p.count;i++)min=Math.min(min,new THREE.Vector3().fromBufferAttribute(p,i).dot(n));distance=face.offset-min+.01;}const feature={...defaults,id:crypto.randomUUID(),name:($('hole-counterbore').checked?'座ぐり穴 Ø':'穴 Ø')+fmt(diameter),kind:'extrusion',profile:'circle',plane:'CUSTOM',frame:face.frame,x:point.x,y:point.y,z:point.z,diameter,depth:-distance,operation:'cut',target:bodyId,hole:true,...($('hole-counterbore').checked?{counterbore:true,counterboreDiameter:Number($('hole-counterbore-diameter').value),counterboreDepth:Number($('hole-counterbore-depth').value)}:{})};const links=featureDimensionLinks(feature,true);if(links)feature.dimensionLinks=links;return feature;}
-function updateHolePreview(){dropPreview();$('hole-error').textContent='';try{const f=holeFeature();validateFeature(f);preview=new THREE.Mesh(makeGeometry(f),new THREE.MeshBasicMaterial({color:0xe78065,transparent:true,opacity:cutPreviewOpacity,depthWrite:false,side:THREE.DoubleSide}));if(f.counterbore){const recess=new THREE.Mesh(makeGeometry({...f,counterbore:false,diameter:f.counterboreDiameter,depth:Math.sign(f.depth)*f.counterboreDepth}),new THREE.MeshBasicMaterial({color:0xf2b44b,transparent:true,opacity:.5,depthWrite:false,side:THREE.DoubleSide}));preview.add(recess);}scene.add(preview);host.dataset.previewKind='hole';$('hole-apply').disabled=false;}catch(e){$('hole-error').textContent=appErrorMessage(e);$('hole-apply').disabled=true;}}
-for(const id of ['hole-diameter','hole-depth','hole-through','hole-counterbore','hole-counterbore-diameter','hole-counterbore-depth'])$(id).addEventListener('input',()=>{$('hole-counterbore-fields').hidden=!$('hole-counterbore').checked;$('hole-depth').disabled=$('hole-through').checked;if(holePlacement)updateHolePreview();});
+function holeFeature(){
+ if(!holePlacement)throw Error('中心点を指定してください');
+ const diameter=$('hole-diameter').valueAsNumber,depth=$('hole-depth').valueAsNumber,through=$('hole-through').checked;
+ if(!Number.isFinite(diameter)||diameter<.1||diameter>10000)throw Error('直径は0.1〜10000 mmで指定してください');
+ if(!through&&(!Number.isFinite(depth)||depth<.1||depth>10000))throw Error('深さは0.1〜10000 mmで指定してください');
+ const {face,point,bodyId}=holePlacement,sink=holeSink.value();
+ let distance=depth;
+ if(through||sink.countersink){
+  if(holePlacement.extent===undefined){
+   const p=meshes.get(bodyId).geometry.attributes.position,n=basisFor(face).n,v=new THREE.Vector3();
+   let min=Infinity;
+   for(let i=0;i<p.count;i++)min=Math.min(min,v.fromBufferAttribute(p,i).dot(n));
+   holePlacement.extent=face.offset-min;
+  }
+  if(through)distance=holePlacement.extent+.01;
+  if(sink.countersink&&countersinkDepth({...sink,diameter})>=holePlacement.extent-1e-6)
+   throw Error('皿が裏面まで届きます。ねじサイズか皿径を小さくしてください');
+ }
+ const feature={...defaults,id:crypto.randomUUID(),kind:'extrusion',profile:'circle',plane:'CUSTOM',
+  frame:face.frame,x:point.x,y:point.y,z:point.z,diameter,depth:-distance,operation:'cut',target:bodyId,hole:true,
+  ...sink,...(sink.countersink&&through?{throughAll:true}:{})};
+ if($('hole-counterbore').checked)Object.assign(feature,{counterbore:true,
+  counterboreDiameter:$('hole-counterbore-diameter').valueAsNumber,counterboreDepth:$('hole-counterbore-depth').valueAsNumber});
+ feature.name=holeName(feature);
+ const links=featureDimensionLinks(feature,true);
+ if(links)feature.dimensionLinks=links;
+ return feature;
+}
+function addCountersinkRims(mesh,f){
+ const {u,v,n}=basisFor(f);
+ const entry=new THREE.Vector3(f.x,f.y,f.z);
+ const shoulder=entry.clone().addScaledVector(n,Math.sign(f.depth)*countersinkDepth(f));
+ for(const [center,diameter,opacity] of [[entry,f.countersinkDiameter,.95],[shoulder,f.diameter,.65]]){
+  const points=Array.from({length:96},(_,i)=>{
+   const a=i*Math.PI/48;
+   return center.clone().addScaledVector(u,diameter/2*Math.cos(a)).addScaledVector(v,diameter/2*Math.sin(a));
+  });
+  const rim=new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(points),
+   new THREE.LineBasicMaterial({color:0xffb846,transparent:true,opacity,depthTest:false,depthWrite:false}));
+  rim.renderOrder=6;
+  mesh.add(rim);
+ }
+}
+function updateHolePreview(){
+ dropPreview();$('hole-error').textContent='';
+ try{
+  const f=holeFeature();validateFeature(f);
+  preview=new THREE.Mesh(makeGeometry(f),new THREE.MeshBasicMaterial({color:0xe78065,transparent:true,opacity:cutPreviewOpacity,depthWrite:false,side:THREE.DoubleSide}));
+  if(f.countersink)addCountersinkRims(preview,f);
+  if(f.counterbore){
+   const recess=new THREE.Mesh(makeGeometry({...f,counterbore:false,diameter:f.counterboreDiameter,depth:Math.sign(f.depth)*f.counterboreDepth}),
+    new THREE.MeshBasicMaterial({color:0xf2b44b,transparent:true,opacity:.5,depthWrite:false,side:THREE.DoubleSide}));
+   preview.add(recess);
+  }
+  scene.add(preview);host.dataset.previewKind='hole';$('hole-apply').disabled=false;
+ }catch(e){$('hole-error').textContent=appErrorMessage(e);$('hole-apply').disabled=true;}
+}
+function holeInputsChanged(){
+ const stepped=$('hole-counterbore').checked;
+ $('hole-counterbore-fields').hidden=!stepped;
+ $('hole-counterbore-diameter').disabled=$('hole-counterbore-depth').disabled=!stepped;
+ $('hole-depth').disabled=$('hole-through').checked;
+ if(holePlacement)updateHolePreview();
+}
+const holeSink=installCountersink({
+ prefix:'hole',diameter:$('hole-diameter'),before:$('hole-diameter').closest('label'),
+ counterbore:$('hole-counterbore'),clearLinks:()=>resetHoleDiameters('hole'),onChange:holeInputsChanged
+});
+for(const id of ['hole-diameter','hole-depth','hole-through','hole-counterbore','hole-counterbore-diameter','hole-counterbore-depth'])$(id).addEventListener('input',holeInputsChanged);
 $('hole-cancel').onclick=cancelHole;
 async function runHole({previewOnly=false}={}){
  if(holeJob||!holeActive||!holePlacement)return;
@@ -5942,7 +6042,7 @@ function loadDrawingState(value){
 }
 $('drawing-tool').onclick=()=>getDrawing().openForPDF();
 function getDrawing(){
- return drawingController??=installDrawing({onChange:()=>{modified=true;renderTree();},getFeatures:()=>features,getVisible:()=>bodyDisplay.visibleIds(),getSelected:()=>[...new Set([...selectedBodies,...selectedFaces.map(f=>f.bodyId),...selectedEdges.map(e=>e.bodyId)])],getFrontFace:()=>stage==='model'&&selectedFaces.length<=1&&selectedFace?.frame?.n&&meshes.get(selectedFace.bodyId)?.visible?selectedFace:null,download,
+ return drawingController??=installDrawing({getProjectName:projectExportStem,onChange:()=>{modified=true;renderTree();},getFeatures:()=>features,getVisible:()=>bodyDisplay.visibleIds(),getSelected:()=>[...new Set([...selectedBodies,...selectedFaces.map(f=>f.bodyId),...selectedEdges.map(e=>e.bodyId)])],getFrontFace:()=>stage==='model'&&selectedFaces.length<=1&&selectedFace?.frame?.n&&meshes.get(selectedFace.bodyId)?.visible?selectedFace:null,download,
  exportPrintSet:openDrawingPrintSet,canExportPrintSet:()=>savedSupportExportIds(features,meshes.keys()).length>0,
  exportPDF:entry=>outputDialog.open({initial:'pdf',choices:[{id:'pdf',label:'PDF（図面）',entries:[entry]}]})});
 }
@@ -6211,7 +6311,7 @@ function layoutColor3mfParts(plate,records,isCurrent){
 }
 const plate3mfFilename=(name,index)=>name.replace(/[\\/:*?"<>|\x00-\x1f]/g,'_')+'-plate-'+(index+1)+'.3mf';
 function reviewLayout3mf(entries,initialIndex,original,isCurrent){
- const name=projectFileName.replace(/(?:\.forma)?\.json$|\.forma$/i,''),records=currentBodyMeshRecords(original);
+ const name=projectExportStem(),records=currentBodyMeshRecords(original);
  outputDialog.open({initial:'color3mf',initialTarget:initialIndex,isCurrent,choices:[
   {id:'color3mf',label:'3MF（印刷プレート）',entries:entries.map(({plate,index})=>colorOutputEntry(
    plate.placements.map(part=>part.id),'プレート '+(index+1)+'（'+plate.placements.length+'部品）',
@@ -6225,7 +6325,7 @@ function reviewLayout3mf(entries,initialIndex,original,isCurrent){
  ]});
 }
 async function exportLayoutPlates(entries,original,isCurrent,onProgress,batch=false){
- const name=projectFileName.replace(/(?:\.forma)?\.json$|\.forma$/i,'');
+ const name=projectExportStem();
  const records=currentBodyMeshRecords(original),files=Object.create(null);
  for(const [i,{plate,index}] of entries.entries()){
   if(!isCurrent())return;
@@ -6277,7 +6377,7 @@ function syncPrintSupport(){
  printSupportController?.sync();
 }
 function getPrintSupport(){
- return printSupportController??=createPrintSupportDialog({getControls:()=>controls,scene,host,canvas:renderer.domElement,camera,meshes,kernel:new KernelClient(),getFeatures:()=>features,bodyName:bodyDisplayName,getFace:supportSelectedFace,notify,download,recordFailure:(context,error)=>failureRecovery?.capture(context,error),
+ return printSupportController??=createPrintSupportDialog({supportExportName,getControls:()=>controls,scene,host,canvas:renderer.domElement,camera,meshes,kernel:new KernelClient(),getFeatures:()=>features,bodyName:bodyDisplayName,getFace:supportSelectedFace,notify,download,recordFailure:(context,error)=>failureRecovery?.capture(context,error),
  getSavedExportIds:visibleOnly=>savedSupportExportIds(features,visibleOnly?bodyDisplay.visibleIds():meshes.keys()),
  getBodyVisibility:id=>bodyDisplay.isVisible(id),
  confirmOutput:({isCurrent,...entry})=>outputDialog.open({initial:'support3mf',isCurrent,choices:[
@@ -6296,9 +6396,9 @@ ribRemovalController=createRibRemovalDialog({viewState:newRibEditView(),onStart:
 let ribAutoLayoutController;
 function getRibAutoLayout(){
  return ribAutoLayoutController??=createRibAutoLayoutDialog({viewState:newRibEditView(),onStart:clearRibEditingSelection,scene,meshes,canvas:renderer.domElement,camera,controls:ribViewportControls,kernel:new KernelClient(),getFeatures:()=>features,getPrintProfile,bodyName:bodyDisplayName,notify,fitPreview:box=>{const center=fitSelectionBox(camera,box,host.clientWidth,host.clientHeight);if(center)controls.target.copy(center);controls.update();},
- async exportPacket(result,input,animation,reviews,isCurrent,client){const parts=await prepareRibLayoutExport(result,{getName:bodyDisplayName,getColor:id=>meshes.has(id)?colorMeshSnapshot(meshes.get(id),id).color:'#a3a197',run:client.run.bind(client),isCurrent});const file=await packLayoutProduction(parts,{analysis:result.analysis,input,animation,reviews,names:Object.fromEntries(input.targets.map(id=>[id,bodyDisplayName(id)])),printProfile:{...getPrintProfile(),material:input.rib.material,nozzleDiameter:input.rib.nozzleDiameter,layerHeight:input.rib.layerHeight},isCurrent,name:projectFileName.replace(/(?:\.forma)?\.json$|\.forma$/i,'')});if(isCurrent())download(file.data,file.name,file.type);},
- saveReprint(data){const document={format:'forma-cad',version:1,units:'mm',features:[...data.sources,{kind:'cadop',id:data.input.id,name:'再印刷用の補強リブ配置',spec:data.input,...data.result}],printProfile:{...getPrintProfile(),bed:data.input.bed,material:data.input.rib.material,nozzleDiameter:data.input.rib.nozzleDiameter,layerHeight:data.input.rib.layerHeight}};download(JSON.stringify(document),projectFileName.replace(/(?:\.forma)?\.json$|\.forma$/i,'')+'-再印刷.forma.json','application/json');},
- async exportResult(result,input,plateIndex,isCurrent,client,prepareOnly=false){const parts=await prepareRibLayoutExport(result,{getName:bodyDisplayName,getColor:id=>meshes.has(id)?colorMeshSnapshot(meshes.get(id),id).color:'#a3a197',run:client.run.bind(client),isCurrent,plateIndex});const file=await packRibPlateFiles(parts,{name:projectFileName.replace(/(?:\.forma)?\.json$|\.forma$/i,''),printProfile:{...getPrintProfile(),material:input.rib.material,nozzleDiameter:input.rib.nozzleDiameter,layerHeight:input.rib.layerHeight},isCurrent});if(prepareOnly)return file;if(isCurrent())download(file.data,file.name,file.type);},
+ async exportPacket(result,input,animation,reviews,isCurrent,client){const parts=await prepareRibLayoutExport(result,{getName:bodyDisplayName,getColor:id=>meshes.has(id)?colorMeshSnapshot(meshes.get(id),id).color:'#a3a197',run:client.run.bind(client),isCurrent});const file=await packLayoutProduction(parts,{analysis:result.analysis,input,animation,reviews,names:Object.fromEntries(input.targets.map(id=>[id,bodyDisplayName(id)])),printProfile:{...getPrintProfile(),material:input.rib.material,nozzleDiameter:input.rib.nozzleDiameter,layerHeight:input.rib.layerHeight},isCurrent,name:projectExportStem()});if(isCurrent())download(file.data,file.name,file.type);},
+ saveReprint(data){const document={format:'forma-cad',version:1,units:'mm',features:[...data.sources,{kind:'cadop',id:data.input.id,name:'再印刷用の補強リブ配置',spec:data.input,...data.result}],printProfile:{...getPrintProfile(),bed:data.input.bed,material:data.input.rib.material,nozzleDiameter:data.input.rib.nozzleDiameter,layerHeight:data.input.rib.layerHeight}};download(JSON.stringify(document),projectExportStem()+'-再印刷.forma.json','application/json');},
+ async exportResult(result,input,plateIndex,isCurrent,client,prepareOnly=false){const parts=await prepareRibLayoutExport(result,{getName:bodyDisplayName,getColor:id=>meshes.has(id)?colorMeshSnapshot(meshes.get(id),id).color:'#a3a197',run:client.run.bind(client),isCurrent,plateIndex});const file=await packRibPlateFiles(parts,{name:projectExportStem(),printProfile:{...getPrintProfile(),material:input.rib.material,nozzleDiameter:input.rib.nozzleDiameter,layerHeight:input.rib.layerHeight},isCurrent});if(prepareOnly)return file;if(isCurrent())download(file.data,file.name,file.type);},
  deliverExport:file=>download(file.data,file.name,file.type),
  async apply(spec,result,editing,original,current){if(!current())throw Error('モデルが変更されました。');let next;if(editing){const index=original.indexOf(editing);if(index<0)throw Error('配置の工程がありません。');next=original.slice();next[index]={...editing,spec,...result};const sameGeometry=JSON.stringify(layoutGeometrySpec(editing.spec))===JSON.stringify(layoutGeometrySpec(spec))&&editing.outputs?.length===result.outputs?.length&&result.outputs.every((o,i)=>o.id===editing.outputs[i].id&&o.brep===editing.outputs[i].brep);if(index+1<next.length&&!sameGeometry)next=(await kernelClient.run(next,{type:'replay',before:original,start:index+1})).features;}else next=[...original,{kind:'cadop',id:spec.id,name:'補強リブ向け自動配置',spec,...result}];if(!current())throw Error('計算をキャンセルしました。');setProject(next);selected=null;stage='model';dropPreview();syncFields();renderTree();}
 });
@@ -6310,7 +6410,7 @@ function getReinforcementRib(){
  viewState:newRibEditView(),onStart:clearRibEditingSelection,scene,meshes,kernel:new KernelClient(),getFeatures:()=>features,bodyName:bodyDisplayName,notify,canvas:renderer.domElement,camera,controls:ribViewportControls,getPrintProfile,openAutoLayout:openRibAutoLayout,
  fitPreview:box=>{const center=fitSelectionBox(camera,box,host.clientWidth,host.clientHeight);if(center)controls.target.copy(center);controls.update();},
  deliverExport:file=>download(file.data,file.name,file.type),
- async prepareExport(result,spec,current,client){if(result.analysis.checks?.errors)throw Error('要修正の項目を直してから3MFを保存してください。');const parts=await prepareRibLayoutExport(result,{getName:bodyDisplayName,getColor:id=>meshes.has(id)?colorMeshSnapshot(meshes.get(id),id).color:'#a3a197',run:client.run.bind(client),isCurrent:current});const file=packColor3mf(parts,{printProfile:{...getPrintProfile(),bed:spec.bed,material:spec.material,nozzleDiameter:spec.nozzleDiameter,layerHeight:spec.layerHeight}});return {data:file.data,name:projectFileName.replace(/(?:\.forma)?\.json$|\.forma$/i,'')+'-補強リブ.3mf',type:'model/3mf'};},
+ async prepareExport(result,spec,current,client){if(result.analysis.checks?.errors)throw Error('要修正の項目を直してから3MFを保存してください。');const parts=await prepareRibLayoutExport(result,{getName:bodyDisplayName,getColor:id=>meshes.has(id)?colorMeshSnapshot(meshes.get(id),id).color:'#a3a197',run:client.run.bind(client),isCurrent:current});const file=packColor3mf(parts,{printProfile:{...getPrintProfile(),bed:spec.bed,material:spec.material,nozzleDiameter:spec.nozzleDiameter,layerHeight:spec.layerHeight}});return {data:file.data,name:projectExportStem()+'-補強リブ.3mf',type:'model/3mf'};},
  async apply(spec,result,editing,original,current){
   if(!current())throw Error('モデルが変更されました。');
   let next;

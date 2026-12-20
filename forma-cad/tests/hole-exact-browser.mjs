@@ -36,6 +36,7 @@ try{
  const box={...defaults,id:'b',name:'body',kind:'extrusion',width:60,height:60,depth:20,x:30,y:30,taperAngle:-10};
  async function drill(point,{diameter=40,depth=8.86,through=false}={}){
   await page.locator('#cut-tool').click();
+  await page.locator('#hole-panel [data-guide-view=detail]').click();
   await page.locator('#hole-workflow[data-step="0"]').waitFor();
   const target=await screen(point);
   await page.mouse.move(...target);

@@ -16,7 +16,7 @@ import {drawingCurves,angleDimension} from './drawing-curves.js';
 import {drawingSignature,readDrawingState} from './drawing-state.js';
 import {KernelClient} from './kernel-client.js';
 import {installDrawingPresets} from './drawing-presets.js';
-import {drawingBackgroundColor,drawingSheet} from './drawing-sheet.js';
+import {drawingBackgroundColor,drawingFileStem,drawingSheet} from './drawing-sheet.js';
 import {defaultDrawingViews,drawingProjectionNames,drawingProjections,drawingScaleLabel,drawingViewScale,drawingViewScaleOverride,drawingViewVisible,linkedDrawingFollowers,linkedDrawingViews,projectionDragAxis,
  minDrawingScale,maxDrawingScale,drawingScaleStep,parseDrawingScale,snapDrawingResizeScale,stepDrawingScale,validDrawingDetailFactor} from './drawing-view-preferences.js';
 import {optimizeDrawingLayout,drawingViewFrames,rescaleDrawingAnnotations} from './drawing-auto-layout.js';
@@ -71,7 +71,9 @@ function rememberDrawingColors(changes){
 }
 const colorInputs=(scope)=>colorFields.map(([,id,label])=>'<label>'+label+
  '<input type="color" id="drawing-'+scope+'-'+id+'-color"></label>').join('');
-export function installDrawing({getFeatures,getVisible,getSelected,getFrontFace=()=>null,download,exportPDF,exportPrintSet,canExportPrintSet=()=>false,onChange=()=>{}}){
+export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,getSelected,getFrontFace=()=>null,download,exportPDF,exportPrintSet,canExportPrintSet=()=>false,onChange=()=>{}}){
+ // Preserve an explicit part title and revision. Otherwise inherit the latest Save As name.
+ const outputStem=page=>$('drawing-name').value.trim()?page.fileStem:drawingFileStem(getProjectName(),$('drawing-revision').value);
  const pdfPreview=installDrawingPDFPreview({download:exportDrawingPDF,onIssue:focusPDFIssue,onEdit:editPDFPage,
   onMove:movePDFPageItem,onPageOrder:changePDFPageOrder,onFit:fitPDFPreviewPage,viewLabel:pdfViewLabel});
  const worker=new KernelClient(),dialog=document.createElement('dialog');dialog.id='drawing-dialog';dialog.innerHTML=`<div class="drawing-heading"><h2>三面図</h2><button type="button" id="drawing-close" aria-label="閉じる">×</button></div>
@@ -1363,7 +1365,7 @@ export function installDrawing({getFeatures,getVisible,getSelected,getFrontFace=
   let nearest=null,best=10/Math.hypot(matrix.a,matrix.b),bestRank=0;
   for(const hole of candidates){
    const info=machining(hole),rank=info?.thread?2:info?1:0;
-   const q=map(view,hole.center),r=Math.hypot(p[0]-q[0],p[1]-q[1]),outer=info?.counterbore?.radius??hole.radius;
+   const q=map(view,hole.center),r=Math.hypot(p[0]-q[0],p[1]-q[1]),outer=info?.counterbore?.radius??info?.countersink?.radius??hole.radius;
    const distance=Math.min(r,Math.abs(r-hole.radius*scale),Math.abs(r-outer*scale));
    const sameCenterHit=nearest&&sameDrawingCenter(nearest.center,hole.center)&&Math.abs(distance-best)<1e-4;
    if(sameCenterHit&&rank!==bestRank?rank>bestRank:distance<best){best=distance;nearest=hole;bestRank=rank;}
@@ -1450,7 +1452,8 @@ export function installDrawing({getFeatures,getVisible,getSelected,getFrontFace=
   add('path',{d:'M '+(x-2)+' '+y+' h 4 M '+x+' '+(y-2)+' v 4',stroke:'#008a9e','stroke-width':.5});
   for(const {hole,index} of drawingHolesInFilter(action.candidates,action.filter)){
    const [cx,cy]=map(action.view,hole.center),selected=action.selected.has(index);
-   const radii=hole.machining?.counterbore?[hole.radius,hole.machining.counterbore.radius]:[hole.radius];
+   const rim=hole.machining?.counterbore??hole.machining?.countersink;
+   const radii=rim?[hole.radius,rim.radius]:[hole.radius];
    for(const radius of radii)add('circle',{cx,cy,r:radius*v.scale,'data-hole-candidate':index,'data-hole-candidate-selected':selected,
     fill:selected?'#008a9e25':'none',stroke:selected?'#008a9e':'#4384a0',
     'stroke-width':selected?.5:.3,'stroke-dasharray':selected?'none':'1 1'});
@@ -2092,15 +2095,15 @@ export function installDrawing({getFeatures,getVisible,getSelected,getFrontFace=
   if(!sheet||overflow||Object.keys(data.sectionErrors||{}).length)return;
   const pending=referenceReviewItems().filter(entry=>entry.kind==='dimension'?dimensions[entry.index].unplaced:entry.kind!=='hole');
   if(pending.length&&!window.confirm('参照先を要確認の項目が '+pending.length+' 件あります。現在の図面をSVGで保存しますか？'))return;
-  const snapshot=sheet;
+  const snapshot=sheet,filename=outputStem(snapshot)+'.svg';
   const fonts=[...new Set(snapshot.notes.map(note=>note.font))];
-  if(!fonts.some(Boolean)){download(snapshot.svg,snapshot.fileStem+'.svg','image/svg+xml');return;}
+  if(!fonts.some(Boolean)){download(snapshot.svg,filename,'image/svg+xml');return;}
   $('drawing-svg').disabled=true;
   try{
    await Promise.all(fonts.map(loadDrawingCommentFont));
    const svg=new DOMParser().parseFromString(snapshot.svg,'image/svg+xml').documentElement;
    prepareDrawingComment(svg);
-   download(new XMLSerializer().serializeToString(svg),snapshot.fileStem+'.svg','image/svg+xml');
+   download(new XMLSerializer().serializeToString(svg),filename,'image/svg+xml');
   }catch(error){status('SVG保存に失敗しました：'+error.message);}
   finally{$('drawing-svg').disabled=busy||!sheet||overflow||Object.keys(data?.sectionErrors||{}).length>0;}
  };
@@ -2235,7 +2238,8 @@ export function installDrawing({getFeatures,getVisible,getSelected,getFrontFace=
   return pdf.output('arraybuffer');
  }
  async function exportDrawingPDF(pages,palette){
-  download(await drawingPDFData(pages,palette),pages[0].fileStem+'.pdf','application/pdf');
+  const filename=outputStem(pages[0])+'.pdf';
+  download(await drawingPDFData(pages,palette),filename,'application/pdf');
  }
  function drawingPDFRows(pages){
   return pages.map((page,index)=>{

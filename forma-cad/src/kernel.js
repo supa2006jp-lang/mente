@@ -21,6 +21,7 @@ import {bodyAppearances} from './body-appearance.js';
 import {volumeColorTransfer} from './volume-color-kernel.js';
 import {nativeExtrusionProbe} from './native-extrusion-probe.js';
 import {ellipticalRing} from './elliptical-ring.js';
+import {validateCountersink,countersinkSection} from './countersink.js';
 import {validateCounterbore} from './counterbore.js';
 import {solidBoundaryInfo} from './solid-boundary-info.js';
 import {refreshSolidBoundaryBundle} from './solid-boundary-links.js';
@@ -276,7 +277,18 @@ function extrudeCadFaceThin(face,region,depth,wall,side,skipHoleWalls=false){
   return tool;
  }finally{for(const part of parts)part.delete();for(const shape of resources)shape.delete();face.delete();}
 }
+function countersinkSolid(f){
+ if(f.throughAll)validateCountersink(f);
+ const {u,n}=basisFor(f),axis=n.multiplyScalar(Math.sign(f.depth)),origin=[f.x,f.y,f.z];
+ const plane=new R.Plane(origin,u.toArray(),u.clone().cross(axis).toArray());
+ const [mouth,shoulder,end]=countersinkSection(f,.001);
+ try{
+  return R.draw([0,mouth[1]]).lineTo(mouth).lineTo(shoulder).lineTo(end).lineTo([0,end[1]])
+   .close().sketchOnPlane(plane).revolve(axis.toArray(),{origin});
+ }finally{plane.delete?.();}
+}
 export function featureSolid(f,bodies){
+ if(f.countersink)validateCountersink(f);
  if(f.counterbore){validateCounterbore(f);let main,recess;try{main=featureSolid({...f,counterbore:false},bodies);recess=featureSolid({...f,counterbore:false,diameter:f.counterboreDiameter,depth:Math.sign(f.depth)*f.counterboreDepth},bodies);return fuseSolids([main,recess]);}finally{main?.delete();recess?.delete();}}
 
  validateTaperOptions(f);validateExtrusionSymmetry(f);validateExtrusionOverlap(f);validateProfileOffset(f);validateExtrusionBarrier(f);
@@ -301,6 +313,7 @@ function untaperedFeatureSolid(f,bodies){
   for(const body of targets){const box=body.boundingBox;try{for(let i=0;i<3;i++){min[i]=Math.min(min[i],box.bounds[0][i]);max[i]=Math.max(max[i],box.bounds[1][i]);}}finally{box.delete();}}
   f={...f,depth:throughDepth(f,[min,max])};
  }
+ if(f.countersink)return countersinkSolid(f);
  if(f.overlapOnly)return overlappingProfileSolid(f,bodies,input=>untaperedFeatureSolid(input,bodies));
  if(f.profileOffset)return offsetExtrusionSolid(f,bodies,input=>untaperedFeatureSolid(input,bodies));
  if(f.mode==='thin'&&f.region?.overlapSource){

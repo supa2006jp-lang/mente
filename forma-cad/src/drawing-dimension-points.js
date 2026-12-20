@@ -41,11 +41,11 @@ export function drawingDimensionCenterGuides(view,hidden=false){
   const add=(point,label,machining)=>{
    if(!centers.some(center=>sameDrawingCenter(center.point,point)))centers.push({point,label,machining});
   };
-  // Prefer the exact machining center when a bore or counterbore rim is shown.
+  // Prefer the exact machining center when a bore or its enlarged entrance is shown.
   for(const hole of holeMachining??[]){
    if(arcs.some(arc=>sameDrawingCenter(arc.center,hole.center)&&
     (Math.abs(arc.radius-hole.radius)<centerTolerance||
-     hole.counterbore&&Math.abs(arc.radius-hole.counterbore.radius)<centerTolerance))){
+     Math.abs(arc.radius-(hole.counterbore??hole.countersink)?.radius)<centerTolerance))){
     const label=hole.thread?'ねじ穴中心 M'+hole.thread.diameter:'穴中心 Ø'+diameterText(hole.radius);
     add(hole.center,label,hole);
    }

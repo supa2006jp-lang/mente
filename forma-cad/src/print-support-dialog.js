@@ -37,7 +37,7 @@ import {compareBridgeWidths} from './print-support-bridges.js';
 import {adjustSupportPreview,sameSupportFace,supportAdjustmentFields} from './print-support-adjustments.js';
 import {cancelledCadJob} from './cad-steps.js';
 import {createSupportAdjustmentPermissions,createSupportAdjustmentReview} from './print-support-adjustment-view.js';
-export function createPrintSupportDialog({getControls=()=>null,scene,host,canvas,camera,meshes,kernel,getFeatures,bodyName,getFace,onStart,apply,applyBatch,notify,fitPreview,download,getSavedExportIds=()=>[],getBodyVisibility=()=>undefined,confirmOutput,recordFailure=(job,error)=>failureRecord({...job,error})}){
+export function createPrintSupportDialog({supportExportName=()=>undefined,getControls=()=>null,scene,host,canvas,camera,meshes,kernel,getFeatures,bodyName,getFace,onStart,apply,applyBatch,notify,fitPreview,download,getSavedExportIds=()=>[],getBodyVisibility=()=>undefined,confirmOutput,recordFailure=(job,error)=>failureRecord({...job,error})}){
  const dialog=document.createElement('dialog');dialog.id='print-support-dialog';dialog.style.cssText='position:fixed;inset:80px 12px auto auto;margin:0;width:355px;max-width:calc(100vw - 48px);max-height:calc(100vh - 135px);overflow:auto;padding:18px;z-index:120;background:#f5fbff;color:#193a50;border:1px solid #83a8b9;border-radius:12px;box-shadow:0 8px 28px #152c4940';
  const fields=[['interfaceLineWidth','上面の接触線の幅',.4,1.5],['interfaceSpacing','上面の線の隙間',.1,1.5],['topContactRimWidth','上面の輪郭の帯の幅',.4,2],['edgeMargin','外周からの余白',.1,2],['sideGap','側壁との横すき間',0,2],['lineWidth','印刷の線幅',.2,1],['wallLines','薄壁の線数',1,8],['roofLayers','薄皮の層数',1,6],['roofSectionLength','分割の間隔の目安',10,60],['roofSeamWidth','分割線の幅',.4,1.2],['tieInterval','横つなぎの高さ間隔',8,60],['wallPitch','薄壁の間隔',2,15],['wallThickness','薄壁の厚み',.4,2],['layerHeight','積層ピッチ',.06,.4],['spacing','支柱の間隔の目安',8,100],['footDiameter','足の直径',6,50],['footThickness','足の厚み',.4,3],['postDiameter','支柱の直径',2,12],['tipDiameter','先端の直径',.6,6],['topGap','上側のすき間',.05,1.5],['bottomGap','土台側のすき間',.05,1.5],['braceDiameter','斜め補強の直径',1,5],['bedZ','ベッド高さ',-10000,10000],['maxSupports','生成する本数の上限',1,36]];
  fields.push(['bottomSkinLayers','底面の薄皮の層数',1,6],['bottomSectionLength','底面の分割間隔',10,60],['bottomSeamWidth','底面の分割線の幅',.4,1.2]);
@@ -384,7 +384,7 @@ export function createPrintSupportDialog({getControls=()=>null,scene,host,canvas
   if(!current()||busy)return;
   busy=true;controls();savedExportStatus.textContent='一括3MFを準備しています…';
   try{
-   const saved=await savePrintSupport3mf(pkg,download,current);
+   const saved=await savePrintSupport3mf(pkg,download,current,supportExportName());
    if(current())savedExportStatus.textContent=saved?'現在の配置で一括3MFを出力しました。':'';
   }catch(error){
    if(current())savedExportStatus.textContent=error.code==='cancelled'?'':'一括3MFを保存できませんでした。'+error.message;
@@ -1149,7 +1149,7 @@ export function createPrintSupportDialog({getControls=()=>null,scene,host,canvas
   if(!pkg?.complete||!current()||busy)return;
   busy=true;controls();
   try{
-   if(await savePrintSupport3mf(pkg,download,current))notify('3MFを出力しました。Bambu Studioでプロジェクトとして開いてください');
+   if(await savePrintSupport3mf(pkg,download,current,supportExportName()))notify('3MFを出力しました。Bambu Studioでプロジェクトとして開いてください');
   }catch(error){
    if(current()){$('error').textContent=error.message;if(!batching())rememberFailure('export3mf',error,cached?.input,cached?.result);}
   }finally{if(current()){busy=false;controls();}}

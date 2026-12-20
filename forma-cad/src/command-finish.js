@@ -1,3 +1,4 @@
+import {countersinkDepth} from './countersink.js';
 import {ratchetDimensions} from './ratchet-settings.js';
 
 // The preview may supply measurements that depend on the selected solid.
@@ -131,6 +132,11 @@ export function measureFinish(command,v,{analysis,fit,rimRadius,extent}={}){
  case 'hole-panel':{
   positive('穴径',v.diameter);
   if(!v.through)positive('穴の深さ',Math.abs(v.depth));
+  if(v.countersink){
+   const h=countersinkDepth({diameter:v.diameter,countersinkDiameter:v['countersink-diameter'],countersinkAngle:v['countersink-angle']});
+   positive('皿の深さ',h);
+   if(!v.through)positive('直線部分の深さ',Math.abs(v.depth)-h);
+  }
   if(v.counterbore){
    positive('座ぐりの段幅',(v['counterbore-diameter']-v.diameter)/2);
    if(!v.through)positive('座ぐり下の深さ',Math.abs(v.depth)-v['counterbore-depth']);
@@ -174,6 +180,8 @@ const dependsOn={
  '左右の遊び合計':'axialClearance',
  '中央の軸受け幅':'axialGap hingeWidth',
  '受け穴径':'diameter clearance',
+ '皿の深さ':'diameter countersink-diameter countersink-angle',
+ '直線部分の深さ':'depth countersink-diameter countersink-angle',
  '座ぐりの段幅':'diameter counterbore-diameter',
  '座ぐり下の深さ':'depth counterbore-depth',
  '本体の高さ':'depth floor',

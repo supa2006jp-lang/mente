@@ -57,6 +57,7 @@ export function commandRows(doc,invoke){
 // The first term names a command. The other terms are ways a user might
 // describe it. Don't map every type of lid to a particular lid command.
 const aliases=[
+ ['穴あけ','皿ねじ','皿ネジ','皿ビス','皿穴','皿もみ','皿ざぐり','皿座ぐり','さらねじ','countersink'],
  [hingeCommandName,legacyHingeName,'蝶番','ちょうつがい'],
  ['囲み形成','蓋付きの箱','箱','はこ','ボックス','BOX','容器','ケース','囲う','箱を作る','ヒンジ付き箱','分割平面','分割位置'],
  ['分離','分割','切断','切り分け','切り分ける','半分','分ける','ぶんかつ','ぶんり','ボディを分ける','分割平面'],

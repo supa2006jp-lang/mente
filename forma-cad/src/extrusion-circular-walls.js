@@ -1,10 +1,11 @@
+import {countersinkDepth} from './countersink.js';
 import * as THREE from 'three';
 import {basisFor,worldPoint} from './frames.js';
 import {circularRing} from './circular-ring.js';
 
 export function extrusionCircularWalls(f){
  if(f.kind==='sketch'||f.kind==='cadop'||f.kind==='plane'||f.kind==='referenceImage'||f.taperAngle||f.holesOnly)return [];
- const profile=f.region||f,axis=basisFor(profile).n,min=Math.min(0,f.depth),max=Math.max(0,f.depth);
+ const profile=f.region||f,axis=basisFor(profile).n,start=f.countersink?Math.sign(f.depth)*countersinkDepth(f):0,min=Math.min(start,f.depth),max=Math.max(start,f.depth);
  let circles=[];
  if(f.profile==='circle')circles=[{origin:new THREE.Vector3(f.x,f.y,f.z),radius:f.diameter/2,hole:false}];
  else if(f.profile==='region')circles=[f.region.outer,...((f.mode==='solid'&&f.capHoles)||(f.mode==='thin'&&f.skipHoleWalls)?[]:f.region.holes)].flatMap((ring,i)=>{
