@@ -4,7 +4,7 @@ import {createSketchExtrudeProjection,placeSketchExtrudeShortcut} from './sketch
 
 // The shortcut only projects the selection; opening it uses the normal extrusion command.
 export function createFaceExtrudeShortcut(options){
- const {host,canvas,camera,getSelection,getSelections,onExtrude,onWholeSketch,onUnextruded,onOffset,onDragStart,onDragMove,onDragEnd,id='face-extrude-shortcut'}=options;
+ const {host,canvas,camera,getSelection,getSelections,onExtrude,onWholeSketch,onUnextruded,onOffset,onRim,onRimHover,onDragStart,onDragMove,onDragEnd,id='face-extrude-shortcut'}=options;
  const projectSketch=options.projectSketch??createSketchExtrudeProjection(camera,options.getSketchObjects);
  if(getSelections){
   let selections=[];const shortcuts=[];
@@ -29,7 +29,12 @@ export function createFaceExtrudeShortcut(options){
  const whole=companion('whole-sketch',onWholeSketch,'スケッチ全体','ソリッドと重なる部分も含めて元の輪郭全体を押し出します','スケッチ全体を押し出す');
  const remaining=companion('unextruded',onUnextruded,'未押出のみ','既存ソリッドと重なる部分を除き、スケッチの残りだけを押し出します','未押出のみ：スケッチの未押し出し部分だけを押し出す');
  const offset=companion('offset',onOffset,'OS押出','輪郭を指定したmmだけ狭く・広くして押し出す','OS押出：輪郭をオフセットして押し出す');
- const companions=[whole,remaining,offset].filter(Boolean);
+ const rim=companion('rim',onRim,'一辺押出','板厚ぶんの一辺だけを角から角まで押し出す','一辺押出');
+ if(rim){
+  for(const e of ['mouseenter','focus'])rim.addEventListener(e,()=>onRimHover?.(getSelection()?.rim));
+  for(const e of ['mouseleave','blur'])rim.addEventListener(e,()=>onRimHover?.(null));
+ }
+ const companions=[whole,remaining,offset,rim].filter(Boolean);
  button.innerHTML='<svg viewBox="0 0 24 24" width="23" height="23" aria-hidden="true"><path d="M4 16l8-4 8 4-8 4zM4 16v4l8 3 8-3v-4M12 13V2m-4 4 4-4 4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/></svg>';
  // Sketch constraint strokes use layer 105. The selection picker opens at 110.
  if(!document.getElementById('face-extrude-shortcut-style')){const style=document.createElement('style');style.id='face-extrude-shortcut-style';
@@ -40,10 +45,11 @@ export function createFaceExtrudeShortcut(options){
  .face-extrude-shortcut:hover{background:#056584}
  .face-whole-sketch-shortcut{width:88px;background:#265995}.face-whole-sketch-shortcut:hover{background:#1a4478}
  .face-unextruded-shortcut{width:78px;background:#226d58}.face-unextruded-shortcut:hover{background:#15513f}
+ .face-rim-shortcut{width:82px;background:#9b4a00}.face-rim-shortcut:hover{background:#773600}
  .face-offset-shortcut{width:64px;background:#68518f}.face-offset-shortcut:hover{background:#4d376e}
  .face-extrude-shortcut:focus-visible,.face-extrude-companion:focus-visible{outline:3px solid #f0ad36;outline-offset:2px}`;
  document.head.append(style);}host.parentElement.append(button,...companions);
- function hide(){button.hidden=true;for(const element of companions)element.hidden=true;}
+ function hide(){if(rim&&!rim.hidden)onRimHover?.(null);button.hidden=true;for(const element of companions)element.hidden=true;}
  let gesture=null,suppressClick=false;
  function finish(event){
   if(!gesture||event.pointerId!==gesture.id)return;
@@ -87,7 +93,8 @@ export function createFaceExtrudeShortcut(options){
    !regions.length&&(Math.abs(projected.x)>1||Math.abs(projected.y)>1)){hide();return;}
   const rect=canvas.getBoundingClientRect(),parent=host.parentElement.getBoundingClientRect();
   const x=(projected.x+1)*rect.width/2,y=(1-projected.y)*rect.height/2,size=34,gap=6;
-  const buttons=[[button,size],...(showWhole?[[whole,88]]:[]),...(paired?[[remaining,78]]:[]),...(offset?[[offset,64]]:[])];
+  const showRim=rim&&!!selection.rim;
+  const buttons=[[button,size],...(showRim?[[rim,82]]:[]),...(showWhole?[[whole,88]]:[]),...(paired?[[remaining,78]]:[]),...(offset?[[offset,64]]:[])];
   const rowWidth=buttons.reduce((sum,[,width])=>sum+width+gap,-gap);
   const stackWidth=Math.max(...buttons.map(([,width])=>width)),stackHeight=buttons.length*(size+gap)-gap;
   const controls=[...host.parentElement.querySelectorAll('#measurement,#selection-candidates,.view-cube,#reference-plane-control,#snap-controls')];
@@ -125,6 +132,10 @@ export function createFaceExtrudeShortcut(options){
    step+=(stacked?size:width)+gap;
   }
   if(whole)whole.hidden=!showWhole;if(remaining)remaining.hidden=!paired;if(offset)offset.hidden=false;
+  if(rim){
+   rim.hidden=!showRim;
+   if(showRim)rim.title='一辺だけを押し出す（長さ '+Number(selection.rim.rimLength.toFixed(3))+' × 板厚 '+Number(selection.rim.rimWidth.toFixed(3))+' mm）';
+  }
   const label=selection.label||(selection.count>1?'選択した'+selection.count+'面をまとめて押し出す':'選択した面を押し出す');
   button.title=label+' — クリックで開始／ドラッグで距離を調整';button.setAttribute('aria-label',label);button.dataset.count=String(selection.count);if(selection.sketchRegion)button.dataset.regionId=selection.sketchRegion.id;else delete button.dataset.regionId;button.hidden=false;
   occupied.push({left:rect.left+spot.x,top:rect.top+spot.y,

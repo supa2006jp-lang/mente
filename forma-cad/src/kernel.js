@@ -1,3 +1,4 @@
+import {surfaceRelief} from './surface-relief.js';
 import {ellipseInFrame,wholeEllipse} from './sketch-ellipse.js';
 import {minimumConnectedLayout} from './rib-layout-minimum.js';
 import {reprintLayoutInput} from './rib-layout-reprint.js';
@@ -334,7 +335,9 @@ function untaperedFeatureSolid(f,bodies){
  }
  const cap=f.capHoles&&f.mode==='solid';
 
- if(f.profile==='region'&&bodies&&(f.region.cadFace||f.region.bodyId)){
+ // A rim band keeps the body as a join target only. Resolving its native
+ // face would expand the four selected corners back into the whole rim.
+ if(f.profile==='region'&&bodies&&!f.region.rimWidth&&(f.region.cadFace||f.region.bodyId)){
   const r=f.region,ref=r.cadFace||{bodyId:r.bodyId,normal:basisFor(r).n.toArray()},source=bodies.get(ref.bodyId);
   if(source){let point=ref.point;if(!point){const g=regionFaceGeometry(r),pos=g.attributes.position,ix=g.index,v=new THREE.Vector3();for(let i=0;i<3;i++)v.add(new THREE.Vector3().fromBufferAttribute(pos,ix?ix.getX(i):i));point=v.multiplyScalar(1/3).toArray();g.dispose();}
    const faces=selectedProfilePlanarFaces(source,{...ref,point},r),direction=new R.Vector(basisFor(r).n.multiplyScalar(f.depth).toArray()),parts=[];
@@ -1016,6 +1019,10 @@ if(spec.type==='compactProject'){const records=[],cache=new Map(),entries=featur
  else if(p.type==='svgWrap'){if(!base)throw Error('対象ボディが見つかりません');const wrapped=wrapSvgSolid(base,p,onProgress);try{emit(p.target,wrapped.shape);analysis=wrapped.info;}finally{wrapped.shape.delete();}}
  else if(p.type==='trimSurface'){const selection=p.faces?.[0];const result=trimSurface(base,bodies.get(selection?.bodyId),selection,p.trimSide);try{emit(p.target,result);}finally{result.delete();}}
  else if(p.type==='trimInterior'){const selection=p.faces?.[0];const result=trimInterior(base,bodies.get(selection?.bodyId),selection);try{emit(p.target,result);}finally{result.delete();}}
+ else if(p.type==='surfaceRelief'){
+  const result=surfaceRelief(base,p,extrudeProfile);
+  try{emit(p.operation==='new'?p.id:p.target,result);}finally{result.delete();}
+ }
  else if(p.type==='pipe'){
  const tool=makePipe(p.pathFeature||features.find(f=>f.id===p.path),p.diameter,p.hollow==='中空'?p.wall:0);let result;
  try{if(p.operation==='新規ボディ'){result=tool.clone();}else{if(!base)throw Error('対象ボディを選択してください');result=p.operation==='切り取り'?base.cut(tool):fuseSolid(base,tool,{onProgress});if(p.operation==='切り取り')requireMaterialRemoval(base,result,{tools:[tool],bodyId:p.target});}const check=new (R.getOC().BRepCheck_Analyzer)(result.wrapped,true,false);try{if(!check.IsValid())throw Error('この経路と太さではパイプを作成できません。外径を小さくしてください');}finally{check.delete();}emit(p.operation==='新規ボディ'?p.id:p.target,result);}finally{result?.delete();tool.delete();}

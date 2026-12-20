@@ -84,7 +84,7 @@ export function curvedProjectionTarget(mesh,faceIndex){
  if(!group?.cylinder&&triangles.every(t=>t.every(q=>Math.abs(q.dot(normal)-offset)<1e-5)))return null;
  const cylinder=group?.projectionCylinder;
  const analytic=cylinder?{origin:vector(cylinder.origin),axis:vector(cylinder.axis).normalize(),radius:cylinder.radius}:sphereOf(triangles);
- return {curved:true,triangles,normal,analytic,label:cylinder?'円筒面':analytic?'球面':'曲面'};
+ return {curved:true,bodyId:mesh.userData.bodyId,triangles,normal,analytic,label:cylinder?'円筒面':analytic?'球面':'曲面'};
 }
 
 // Correct the mesh intersection along the projection line to the analytic
@@ -179,7 +179,7 @@ function projectionView(target,normal){
   triangles.push({p,dx,dy,ex,ey,area,z1:q.z-p.z,z2:r.z-p.z,left:Math.min(p.x,q.x,r.x),right:Math.max(p.x,q.x,r.x),bottom:Math.min(p.y,q.y,r.y),top:Math.max(p.y,q.y,r.y)});
  }
  const root=tree(triangles);
- return {local,world,correct:p=>onSurface(p,d,target.analytic),hits:(a,b)=>visibleSpans(spans(root,a,b))};
+ return {local,world,direction:d.toArray(),correct:p=>onSurface(p,d,target.analytic),hits:(a,b)=>visibleSpans(spans(root,a,b))};
 }
 
 function samples(path){
@@ -192,7 +192,7 @@ function samples(path){
 }
 
 export function projectSurfaceSketch(sources,target){
- const paths=[],views=new Map();
+ const paths=[],directions=[],views=new Map();
  let total=0,partial=false;
  for(const source of sources){
   if(source.kind!=='sketch'||!source.normal)throw Error('曲面には「スケッチ」を選んで投影してください。');
@@ -240,10 +240,10 @@ export function projectSurfaceSketch(sources,target){
    for(const piece of pieces){
     if(!single&&piece.length<2)continue;
     if(piece.length>2&&piece[0].distanceTo(piece.at(-1))<1e-5)piece[piece.length-1]=piece[0];
-    paths.push(piece.map(p=>p.toArray()));
+    paths.push(piece.map(p=>p.toArray()));directions.push(view.direction);
    }
   }
  }
  if(!paths.length)throw Error('曲面に当たる線がありません。スケッチの正面から見て、線と曲面が重なる位置にしてください。');
- return {paths,partial};
+ return {paths,partial,directions,bodyId:target.bodyId};
 }

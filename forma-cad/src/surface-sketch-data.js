@@ -1,7 +1,7 @@
 // A surface projection stores independent world-space curves. It is a history
 // operation with no solid replacements and is never passed to the planar solver.
-export function surfaceSketchRecord({paths,partial}){
- const feature={id:crypto.randomUUID(),kind:'cadop',name:'曲面投影',outputs:[],remove:[],surfaceProjection:{paths,partial}};
+export function surfaceSketchRecord({paths,partial,directions,bodyId}){
+ const feature={id:crypto.randomUUID(),kind:'cadop',name:'曲面投影',outputs:[],remove:[],surfaceProjection:{paths,partial,...(directions?{directions}:{}),...(bodyId?{bodyId}:{})}};
  validateSurfaceSketch(feature);
  return feature;
 }
@@ -11,6 +11,10 @@ export function validateSurfaceSketch(f){
     !Array.isArray(data?.paths)||!data.paths.length||data.paths.length>10000||
     typeof data.partial!=='boolean'||data.hidden!==undefined&&typeof data.hidden!=='boolean')
   throw Error('曲面投影の履歴が不正です。');
+ if(data.bodyId!==undefined&&typeof data.bodyId!=='string'||data.directions!==undefined&&
+   (!Array.isArray(data.directions)||data.directions.length!==data.paths.length||data.directions.some(v=>
+    !Array.isArray(v)||v.length!==3||v.some(x=>!Number.isFinite(x))||Math.abs(Math.hypot(...v)-1)>1e-5)))
+  throw Error('曲面投影の方向が不正です。');
  let count=0;
  for(const path of data.paths){
   if(!Array.isArray(path)||!path.length||(count+=path.length)>60000||
@@ -30,4 +34,8 @@ export function projectedPipePaths(features){
   });
  }
  return result;
+}
+
+export function closedSurfacePath(path){
+ return path?.length>=4&&path[0].every((x,i)=>Math.abs(x-path.at(-1)[i])<1e-6);
 }
