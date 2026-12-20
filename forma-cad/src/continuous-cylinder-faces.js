@@ -29,5 +29,5 @@ export function continuousCylinderGroup(geometry,group){
  const parts=[group],keys=new Set(seed.keys);let changed=true;
  while(changed){changed=false;for(const part of compatible){if(parts.includes(part))continue;let shared=0;for(const key of fit(part).keys)if(keys.has(key)&&++shared>=2)break;if(shared<2)continue;parts.push(part);for(const key of fit(part).keys)keys.add(key);changed=true;}}
  parts.sort((a,b)=>a.start-b.start);
- const result={...parts[0],parts,cylinder:{radius:Math.abs(seed.radius),internal:seed.radius<0}};for(const part of parts)entry.groups.set(part,result);return result;
+ const result={...parts[0],parts,projectionCylinder:{origin:seed.origin.toArray(),axis:seed.axis.toArray(),radius:Math.abs(seed.radius)},cylinder:{radius:Math.abs(seed.radius),internal:seed.radius<0}};for(const part of parts)entry.groups.set(part,result);return result;
 }

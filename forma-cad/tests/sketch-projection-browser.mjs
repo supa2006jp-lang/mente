@@ -252,6 +252,66 @@ try{
  assert.equal(cut.operation,'cut');
  assert.deepEqual(cut.region.sourceIds,[copy.id]);
  assert.ok(Math.abs(cut.region.area-128)<1e-7);
+ const tube={...defaults,id:'surface-test',kind:'extrusion',name:'円柱',profile:'circle',diameter:40,depth:30};
+ const drawing={...original,x:0,y:-33,z:15,width:22,height:12};
+ await loadFixture('draw.forma.json',[drawing],0);
+ await loadFixture('surface.forma.json',[tube,drawing],1);
+ await page.locator('[data-view=front]').first().dispatchEvent('keydown',{key:'Enter'});
+ await click('fit');await page.waitForTimeout(240);
+ const onCylinder=[5,-Math.sqrt(375),15];
+ await tool.click();await get('pick-plane').click();await pick(onCylinder);
+ await page.waitForFunction(()=>document.querySelector('#projection-sketch')?.getAttribute('aria-pressed')==='true',null,{timeout:4500})
+  .catch(async e=>{console.error(await panel.allInnerTexts(),await screen(onCylinder));throw e;});
+ assert.equal(await get('apply').isEnabled(),false);
+ await get('sketch-list').selectOption('source-sketch');await checkCount(1);
+ assert.match(await get('note').innerText(),/3D曲線/);
+ await get('edge').click();await checkCount(0);
+ assert.notEqual(await get('target').inputValue(),'picked');
+ await get('sketch').click();await pick([0,-33,15]);await checkCount(1);
+ await get('pick-plane').click();await pick(onCylinder);
+ await page.waitForFunction(()=>document.querySelector('#projection-apply')?.disabled===false,null,{timeout:4500})
+  .catch(async e=>{console.error(await panel.allInnerTexts());throw e;});
+ if(process.env.SURFACE_PREVIEW)await page.screenshot({path:process.env.SURFACE_PREVIEW});
+ await apply();
+ const row=page.locator('#sketches [data-surface-projection]');
+ await row.waitFor({state:'attached',timeout:4000});
+ await click('undo');await row.waitFor({state:'detached',timeout:4000});
+ await click('redo');await row.waitFor({state:'attached',timeout:4000});
+ const savedSurface=page.waitForEvent('download');await page.locator('#save').click();
+ const doc=(await decodeProjectDocument(await readFile(await(await savedSurface).path(),'utf8'))).document;
+ const projected=doc.features.find(f=>f.surfaceProjection);
+ assert.equal(doc.features.length,3);assert.equal(doc.features[0].id,tube.id);assert.equal(doc.features[1].id,drawing.id);
+ assert.equal(projected.surfaceProjection.paths.length,1);
+ const path3D=projected.surfaceProjection.paths[0];
+ assert.ok(path3D.length>32);assert.deepEqual(path3D[0],path3D.at(-1));
+ for(const [x,y,z] of path3D){assert.ok(y<0&&Math.abs(Math.hypot(x,y)-20)<1e-6);assert.ok(z>8.999&&z<21.001);}
+ await loadFixture('draw-again.forma.json',[drawing],0);
+ await loadFixture('restore.forma.json',doc.features,1);
+ await row.locator('.eye').evaluate(el=>el.click());
+ await page.waitForFunction(()=>document.querySelector('#sketches [data-surface-projection] .eye')?.textContent==='表示',null,{timeout:4000});
+ const historyCurve=page.locator('#features [data-history-feature="'+projected.id+'"] .row-label');
+ await historyCurve.evaluate(el=>el.click());
+ const details=page.locator('#surface-sketch-details');
+ await details.locator('[data-visible]').click({timeout:5000});
+ assert.equal(await row.locator('.eye').innerText(),'隠す');
+ if(process.env.SURFACE_RESULT)await page.screenshot({path:process.env.SURFACE_RESULT});
+ await historyCurve.evaluate(el=>el.click());await details.locator('[data-delete]').click({timeout:5000});
+ assert.equal(await row.count(),0);
+ await click('undo');await row.waitFor({state:'attached',timeout:4000});
+ await row.locator('.row-label').evaluate(el=>el.click());
+ await details.locator('[data-pipe]').click({timeout:5000});
+ assert.equal(await page.locator('#cad-path').inputValue({timeout:4000}),projected.id+'-0');
+ console.log('Curved target, 3D path on the selected side, save/reload, visibility, undo/redo, delete and pipe selection verified');
+ await page.locator('#cad-operation').selectOption('新規ボディ');
+ await page.locator('#cad-diameter').fill('1.5');
+ await page.locator('#cad-apply').click();
+ await page.waitForFunction(()=>Number(document.getElementById('body-count').textContent)===2,null,{timeout:22000})
+  .catch(async e=>{console.error('pipe',await page.evaluate(()=>['cad-error','status','toast','body-count'].map(id=>document.getElementById(id)?.textContent)));throw e;});
+ const pipeDownload=page.waitForEvent('download');await page.locator('#save').click();
+ const withPipe=(await decodeProjectDocument(await readFile(await(await pipeDownload).path(),'utf8'))).document;
+ assert.equal(withPipe.features.at(-1).spec.pathFeature.kind,'surfacePath');
+ assert.equal(withPipe.features.at(-1).spec.path,projected.id+'-0');
+ console.log('Pipe body created and saved from the projected 3D path');
  assert.deepEqual(errors,[]);
  console.log('Active sketch, closed outline, save and undo/redo verified',version);
 }finally{

@@ -51,5 +51,5 @@ export function facetedCylinderGroup(geometry,group,groups=geometry.userData.fac
  // One plane is insufficient evidence of a sampled cylindrical surface.
  if(parts.length<3){entry.groups.set(group,group);return group;}
  parts.sort((a,b)=>a.start-b.start);
- const result={...parts[0],parts,cylinder:{radius:seed.radius,internal}};for(const part of parts)entry.groups.set(part,result);return result;
+ const result={...parts[0],parts,projectionCylinder:{origin:seed.origin.toArray(),axis:seed.axis.toArray(),radius:Math.abs(seed.radius)},cylinder:{radius:seed.radius,internal}};for(const part of parts)entry.groups.set(part,result);return result;
 }

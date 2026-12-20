@@ -36,7 +36,7 @@ export function projectionSketchEntity(f){
  }
  if(f.profile==='rect')path.rectangle=true;
  if(f.profile==='spline')path.spline=f;
- return {kind:'sketch',key:'sketch:'+f.id,paths:[path]};
+ return {kind:'sketch',key:'sketch:'+f.id,normal:basisFor(f).n.toArray(),paths:[path]};
 }
 
 // A blue region may span several sketch strokes or include holes. Recover
@@ -55,7 +55,7 @@ export function projectionSketchRegion(region,available){
   return originals.get(pathKey(points,true))||{paths:[{points,closed:true}]};
  });
  if(rings.length===1&&rings[0].key)return rings[0];
- return {kind:'sketch',key:'region:'+region.id,paths:rings.flatMap(r=>r.paths)};
+ return {kind:'sketch',key:'region:'+region.id,normal:basisFor(region).n.toArray(),paths:rings.flatMap(r=>r.paths)};
 }
 
 export function projectionEdge(edge){

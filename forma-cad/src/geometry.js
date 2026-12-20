@@ -1,3 +1,4 @@
+import {validateSurfaceSketch} from './surface-sketch-data.js';
 import {liveLinkedCopies,resolveLinkedCopies,linkedCopyMatrix} from './linked-copies.js';
 import {validateCountersink,countersinkSection} from './countersink.js';
 import {validateCounterbore} from './counterbore.js';
@@ -32,6 +33,7 @@ export const evaluator = new Evaluator(); evaluator.useGroups=false;
 evaluator.attributes=['position','normal'];
 const enums={profile:['point','rect','circle','ellipse','line','region','spline','polyline'],mode:['solid','thin'],side:['inside','outside','center'],plane:['XY','XZ','YZ','CUSTOM'],operation:['new','join','cut']};
 export function validateFeature(f){
+ if(f?.surfaceProjection!==undefined)validateSurfaceSketch(f);
  validateConstraintData(f);validateSketchMirrorLinkData(f);validateCountersink(f);validateCounterbore(f);validateSolidBoundaryLink(f);
  validateTaperOptions(f);
  if(!f || typeof f!=='object') throw Error('形状データが不正です。');

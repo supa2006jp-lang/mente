@@ -1,3 +1,5 @@
+import {curvedProjectionTarget,projectSurfaceSketch} from './sketch-surface-projection.js';
+import {surfaceSketchRecord} from './surface-sketch-data.js';
 import * as THREE from 'three';
 import {worldPoint,basisFor} from './frames.js';
 import {sketchPoints,planeCoordinates} from './regions.js';
@@ -39,7 +41,7 @@ function panel(){
  <select id="projection-sketch-list" aria-label="スケッチ全体を選択" hidden></select>
  <p role="status" id="projection-note"></p>
  <div class="projection-row"><output id="projection-count"></output><button type="button" id="projection-clear">選択解除</button></div>
- <p>紫色が投影後の形状です。元の形状を残し、独立したスケッチを作成します。</p>
+ <p>紫色が投影後の形状です。元の形状を残し、平面にはスケッチ、曲面には3D曲線を作成します。</p>
  <div class="projection-row"><button type="button" id="projection-cancel">キャンセル</button><button type="button" id="projection-apply">投影する</button></div>`;
  document.body.append(dialog);
  return dialog;
@@ -72,7 +74,7 @@ function previewGroup(sources,sketches,target){
   }
  }
  layer(sources.flatMap(s=>s.paths),0x00e4e5,1000);
- layer(sketches.map(f=>({points:sketchPoints(f).map(p=>worldPoint(target,p).toArray())})),0xc064ff,1001);
+ layer(target?.curved?(sketches[0]?.surfaceProjection.paths||[]).map(points=>({points})):sketches.map(f=>({points:sketchPoints(f).map(p=>worldPoint(target,p).toArray())})),0xc064ff,1001);
  return group;
 }
 
@@ -109,7 +111,7 @@ function pickSketchSource(event,state,canvas,camera){
 export function installSketchProjection({after,scene,camera,canvas,getControls,context,findEdge,commit,notify,dispose,render}){
  const button=document.createElement('button');
  button.id='sketch-projection-tool';button.type='button';
- button.title='辺・面の輪郭・スケッチを平面に投影（P）';
+ button.title='辺・面の輪郭・スケッチを投影。スケッチは曲面にも投影できます（P）';
  button.innerHTML='<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="#62cbde" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M12 2v12m-4-4 4 4 4-4M7 12H5l-3 8h20l-3-8h-2"/><path d="M8 17h8" stroke-dasharray="1 3"/></svg>投影';
  after.after(button);
  let dialog,session,suppressEscape=false;
@@ -170,7 +172,17 @@ export function installSketchProjection({after,scene,camera,canvas,getControls,c
   function message(text,error=false){note.textContent=text;note.toggleAttribute('data-error',error);}
   function plane(id,label,value){
    if(!planes.has(id))target.add(new Option(label,id));
+   else Array.from(target.options).find(option=>option.value===id).text=label;
    planes.set(id,value);
+  }
+  function selectTarget(){
+   explicitTarget=true;pickingPlane=false;
+   if(planes.get(target.value)?.curved&&mode!=='sketch'){chosen.clear();mode='sketch';}
+  }
+  function setFace(mesh,index){
+   const value=curvedProjectionTarget(mesh,index)||projectionFace(mesh,index,true);
+   plane('picked',value.label||'指定した面',value);
+   target.value='picked';selectTarget();
   }
   function update(){
    if(preview){dispose(preview);preview=null;render();}
@@ -183,23 +195,29 @@ export function installSketchProjection({after,scene,camera,canvas,getControls,c
    if(busy){message('形状を取得しています…');return;}
    try{
     if(sources.length){
-     if(destination)sketches=projectSketch(sources,destination,destination);
+     if(destination?.curved)sketches=[surfaceSketchRecord(projectSurfaceSketch(sources,destination))];
+     else if(destination)sketches=projectSketch(sources,destination,destination);
      if(sketches.length>state.capacity)throw Error('工程数の上限を超えます。選択を減らしてください。');
      preview=previewGroup(sources,sketches,destination);scene.add(preview);render();
-     if(destination)get('count').textContent=chosen.size+' 件選択 → '+sketches.length+' 図形';
+     if(destination)get('count').textContent=chosen.size+' 件選択 → '+(destination.curved?sketches[0].surfaceProjection.paths.length+' 経路':sketches.length+' 図形');
     }
     apply.disabled=pickingPlane||!sketches.length;
     if(mode==='sketch'&&!pickingPlane){
      if(!state.sourceSketches.size)message('投影するスケッチを表示して、選択ロックを解除してください。');
      else if(!chosen.size)message('スケッチの線や青い領域をクリックするか、一覧からスケッチ全体を選択してください。');
-     else if(!destination)message('「面を指定」を押して、投影先の平らな面をクリックしてください。');
+     else if(!destination)message('「面を指定」を押して、投影先の平面または曲面をクリックしてください。');
+     else if(destination.curved)message((sketches[0].surfaceProjection.partial?'曲面に当たる部分だけを投影します。':'')+'スケッチに垂直な方向へ、クリックした側に投影します。紫色の3D曲線を確認してください。');
      else if(destination.bounds&&outsideFace(sketches,destination.bounds))message('紫色の投影位置が面の外にあります。面の上に重ねるにはスケッチの位置を調整してください。',true);
      else message('面に垂直に投影します。紫色の位置を確認してください。もう一度クリックすると選択を解除できます。');
      return;
     }
-    message(pickingPlane?'投影先にする平らな面をクリックしてください。':
+    message(pickingPlane?'投影先にする平面または曲面をクリックしてください。':
      (mode==='face'?'面をクリックして外周と穴を選択します。':'立体の辺をクリックして選択します。')+'もう一度クリックすると解除できます。');
-   }catch(error){message(error.message,true);}
+   }catch(error){
+    apply.disabled=true;sketches=[];
+    if(!preview&&sources.length){preview=previewGroup(sources,[],destination);scene.add(preview);render();}
+    message(pickingPlane?'投影先にする平面または曲面をクリックしてください。':error.message,!pickingPlane);
+   }
   }
   async function pick(event){
    if(busy)return;
@@ -231,8 +249,7 @@ export function installSketchProjection({after,scene,camera,canvas,getControls,c
      if(!faceMode)hit=findEdge(event)||hit;
     }
     if(planeMode){
-     plane('picked','指定した面',projectionFace(mesh,index,true));
-     target.value='picked';explicitTarget=true;pickingPlane=false;
+     setFace(mesh,index);
     }else{
      const source=faceMode?projectionFace(mesh,index):projectionEdge(hit);
      if(!chosen.delete(source.key))chosen.set(source.key,source);
@@ -248,7 +265,7 @@ export function installSketchProjection({after,scene,camera,canvas,getControls,c
   for(const id of ['XY','XZ','YZ'])plane(id,id+' 平面',{plane:id,offset:0});
   const pending=new Option('面を選択…','pending');pending.disabled=true;target.add(pending);
   target.value=hasSketch?'pending':state.initial;
-  target.onchange=()=>{explicitTarget=true;pickingPlane=false;update();};
+  target.onchange=()=>{selectTarget();update();};
   list.replaceChildren(new Option('スケッチ全体を追加…',''));
   for(const f of state.sourceSketches.values()){
    const id=f.groupId||f.id;
@@ -270,21 +287,21 @@ export function installSketchProjection({after,scene,camera,canvas,getControls,c
   pickPlane.onclick=()=>{pickingPlane=!pickingPlane;update();};
   for(const id of kinds)get(id).onclick=()=>{
    if(id==='sketch'&&mode!=='sketch'){
-    // A preselected planar face can become the destination instead of
+    // A preselected face can become the destination instead of
     // accidentally copying that face along with the selected sketch.
     const entry=state.faces.length===1?state.faces[0]:null;
     if(!explicitTarget){
      target.value='pending';
      if(entry&&chosen.has(faceKey)){
       try{
-       plane('picked','指定した面',projectionFace(state.meshes.get(entry.bodyId),entry.paintSeed,true));
-       target.value='picked';explicitTarget=true;
-      }catch{/* A curved face can be a source only. */}
+       setFace(state.meshes.get(entry.bodyId),entry.paintSeed);
+      }catch{/* Keep the destination pending for an unsupported face. */}
      }
     }
     chosen.clear();
    }else if(mode==='sketch'&&id!=='sketch'){
     chosen.clear();
+    if(planes.get(target.value)?.curved)explicitTarget=false;
     if(!explicitTarget)target.value=state.initial;
    }
    mode=id;pickingPlane=false;update();

@@ -14,8 +14,9 @@ export function installPartTree(api){
   queued=false;observer.disconnect();
   try{for(const [root,kind]of [[bodies,'body'],[sketches,'sketch']]){
    const rows=[...root.querySelectorAll(kind==='body'?'[data-body-id]':'[data-sketch-group]')].filter(r=>r.classList.contains('tree-row'));
-   if(!featureEnabled('partFolders')){root.replaceChildren(...rows);continue;}
-   const parts=getPartSettings(),entries=new Map(api.visibilityEntries().map(e=>[e.key,e]));root.replaceChildren();
+   const curves=kind==='sketch'?[...root.querySelectorAll('[data-surface-projection]')]:[];
+   if(!featureEnabled('partFolders')){root.replaceChildren(...curves,...rows);continue;}
+   const parts=getPartSettings(),entries=new Map(api.visibilityEntries().map(e=>[e.key,e]));root.replaceChildren(...curves);
    if(kind==='body'){
     const tools=document.createElement('div');tools.className='part-tree-tools';
     tools.append(button('＋フォルダー','左の一覧にフォルダーを作成',()=>guard(()=>{const name=prompt('フォルダー名');if(!name?.trim())return;const p=getPartSettings();if(p.folders.length>=100)throw Error('フォルダーは100個までです。');p.folders.push({id:crypto.randomUUID(),name:name.trim().slice(0,60),entries:[]});api.setParts(p);})),button('一括整理','選んでまとめて整理する',()=>document.querySelector('#batch-visibility-open')?.click()));root.append(tools);
