@@ -33473,17 +33473,22 @@ test('TIPS five: the pencil in a filtered branch updates just the body without t
         await field.form.onsubmit(new Event('submit'));
         const updated = store.activeData.tipsNotes[1];
         const original = JSON.parse(before);
+        const { tipsRevisions, ...other } = updated;
         return [opened, updated.body, updated.updatedAt !== original.updatedAt,
-            JSON.stringify({...updated, body:original.body, updatedAt:original.updatedAt}) === before,
+            tipsRevisions.map(row=>row.body), Number.isFinite(Date.parse(tipsRevisions[0].replacedAt)),
+            JSON.stringify({...other, body:original.body, updatedAt:original.updatedAt}) === before,
             q('.tips-map-node-search input').value, q('.tips-map-node-filter .active').dataset.tipsNodeFilter,
             all('[data-tips-node-id]:not([hidden])').length, !q('.tips-map-node-note-open p b'),
             document.activeElement.classList.contains('tips-list-edit'), draft.value,
             q('.tips-local-file b').textContent, store.activeData.tipsNotes.length];
     });
-    assert.deepEqual(result, [['連絡先 01',true,true,true],'連絡先 <b>保全</b>\n夜間のみ',true,true,
+    assert.deepEqual(result, [['連絡先 01',true,true,true],'連絡先 <b>保全</b>\n夜間のみ',true,['連絡先 01'],true,true,
         '連絡先','attachment',1,true,true,'新規登録の途中','追加前.txt',2]);
     await tipsViewAfterReload(fixture);
-    assert.equal(await fixture.run(() => store.activeData.tipsNotes[1].body),'連絡先 <b>保全</b>\n夜間のみ');
+    assert.deepEqual(await fixture.run(() => {
+        const note = store.activeData.tipsNotes[1];
+        return [note.body,note.tipsRevisions.map(row=>row.body)];
+    }),['連絡先 <b>保全</b>\n夜間のみ',['連絡先 01']]);
 });
 
 test('TIPS five: an edit from more keeps search and the remaining filter, including an empty result', async t => {
@@ -35038,4 +35043,679 @@ test('TIPS seven: restore a deleted photo without disturbing another edit or dup
         await q('.tips-photo-trash button').onclick();
         return [order, blocked, first().attachments.map(f=>f.name),data().tipsTrash.length];
     }),[['c0-1','c0-0'],[true,1],['点検.png','差替.png'],0]);
+});
+
+// TIPS eight — use the real board, native dialogs, IndexedDB and reloads.
+async function openTipsEight(t, sizes) {
+    const f = await openTipsSeven(t, sizes);
+    await f.run(() => {
+        const { q, all, first, edit, photo, data } = seven;
+        window.confirm = () => true;
+        const input = (selector, value) => {
+            const field = q(selector);
+            field.value = value;
+            field.dispatchEvent(new Event(field.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }));
+            return field;
+        };
+        const draft = () => JSON.parse(localStorage.getItem(Object.keys(localStorage).find(k => k.startsWith('maintenance_tips_draft_v1:'))));
+        const write = async body => {
+            await edit();
+            input('#tips-body-input', body);
+            await app.saveTipsNote();
+        };
+        const branch = (label = 'メンバー') => all('.tips-circle-node.branch').find(b => b.textContent.includes(label)).click();
+        const add = () => { branch(); q('[data-child-action=compose]').click(); };
+        const attach = (...files) => {
+            const dt = new DataTransfer();
+            files.forEach(file => dt.items.add(file));
+            const picker = q('#tips-child-dialog [type=file]');
+            picker.files = dt.files;
+            picker.onchange();
+        };
+        const choose = (name, selector = '#tips-batch-branch select') => {
+            const option = all(selector + ' option').find(o => o.textContent === name);
+            input(selector, option.value);
+        };
+        const link = (kind, query = '', host = '#tips-links') => {
+            q(host + ' [data-add-link]').click();
+            input('#tips-link-picker select', kind);
+            input('#tips-link-picker input', query);
+            const found = all('#tips-link-picker [data-link-id]:enabled');
+            if (found.length === 1) found[0].click();
+            return found.length;
+        };
+        const seedLinks = async () => {
+            await store.runAtomicSaveBatch(() => {
+                data().partsMaster = [{ name: '攪拌軸受', model: 'AB-32', unit: '個', stock: 5 }];
+                data().machines = [{ id: 'pump-8', name: '原料ポンプ', model: 'P-90', lineNo: '1号' },
+                    { id: 'retired', name: '旧ポンプ', deleted: true }];
+                data().history = [{ id: 'work-8', isManualGuide: true, machineId: 'pump-8', date: '2026-12-10',
+                    guide: { title: '軸受の交換', text: '添付資料を確認', photos: [] } }];
+            });
+        };
+        const large = (name = '確認.jpg') => {
+            const canvas = document.createElement('canvas');
+            canvas.width = 2021; canvas.height = 920;
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = '#004576'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+            ctx.fillStyle = '#efb800'; ctx.font = 'bold 80px sans-serif'; ctx.fillText('点検前の写真', 82, 117);
+            const url = canvas.toDataURL('image/jpeg', .98);
+            return new File([Uint8Array.from(atob(url.split(',')[1]), s => s.charCodeAt(0))], name, {type:'image/jpeg'});
+        };
+        const dimensions = async file => {
+            const image = new Image();
+            image.src = file.dataUrl;
+            await image.decode();
+            return [image.naturalWidth, image.naturalHeight];
+        };
+        const failWrite = async action => {
+            const save = store.writeSaveSnapshot;
+            await store.waitForSaveQueueIdle();
+            try {
+                store.writeSaveSnapshot = async () => { throw Error('rollback in test'); };
+                await action();
+            } finally { store.writeSaveSnapshot = save; }
+        };
+        window.eight = { ...seven, write, input, draft, branch, add, attach, choose, link, seedLinks, large, dimensions, failWrite };
+    });
+    return f;
+}
+
+test('TIPS eight: preserve the last durable photos and newest body when a later photo write fails', async t => {
+    const f = await openTipsEight(t);
+    await f.run(() => {
+        eight.input('#tips-body-input','前の本文');
+        app.addTipsFilesToInput([eight.photo('最初.png')]);
+    });
+    await f.page.waitFor("!!eight.draft()?.media && !eight.draft().photoPending", 'first complete photo set');
+    assert.deepEqual(await f.run(async () => {
+        const { draft, input, photo, q } = eight;
+        const previous = draft().media;
+        const put = IDBObjectStore.prototype.put;
+        IDBObjectStore.prototype.put = function(...args) {
+            if (this.transaction.db.name === 'maintenance_tips_draft_photos_v1') throw Error('quota');
+            return put.apply(this,args);
+        };
+        try {
+            app.addTipsFilesToInput([photo('差替.png')]);
+            app.removeTipsLocalFile(0);
+            input('#tips-body-input','最新の本文');
+            await new Promise(resolve => setTimeout(resolve,30));
+        } finally { IDBObjectStore.prototype.put = put; }
+        return [draft().media === previous, draft().photoPending, app._tipsLocalFiles[0].name,
+            q('#tips-compose-panel .tips-autosave').textContent.includes('前回')];
+    }), [true,true,'差替.png',true]);
+    await tipsViewAfterReload(f);
+    assert.deepEqual(await f.run(async () => {
+        await document.querySelector('.tips-local-draft button').onclick();
+        return [document.querySelector('#tips-body-input').value, app._tipsLocalFiles.map(file => file.name)];
+    }), ['最新の本文',['最初.png']]);
+});
+
+test('TIPS eight: superseded photo writes never orphan a new draft or roll it back', async t => {
+    const f = await openTipsEight(t);
+    await f.run(() => {
+        const { photo } = eight;
+        app.addTipsFilesToInput([photo('一.png')]);
+    });
+    await f.page.waitFor('!!eight.draft()?.media', 'durable draft');
+    await f.run(() => {
+        const { photo, input } = eight;
+        for (const name of ['二.png','三.png','四.png']) {
+            app.addTipsFilesToInput([photo(name)]);
+            app.removeTipsLocalFile(0);
+        }
+        input('#tips-body-input','最後');
+    });
+    await f.page.waitFor('!eight.draft().photoPending', 'final photo set');
+    await tipsViewAfterReload(f);
+    assert.deepEqual(await f.run(async () => {
+        await document.querySelector('.tips-local-draft button').onclick();
+        return [app._tipsLocalFiles.map(file => file.name),document.querySelector('#tips-body-input').value];
+    }), [['四.png'],'最後']);
+});
+
+test('TIPS eight: limit text history to three revisions and restore only the chosen body after reload', async t => {
+    const f = await openTipsEight(t);
+    assert.deepEqual(await f.run(async () => {
+        const { first, write, seed, edit, input } = eight;
+        first().owner = '甲'; first().favorite = true;
+        await seed('旧版');
+        for (const text of ['一','二','三','四']) await write(text);
+        await edit();
+        input('#tips-branch-input','引き継ぎ');
+        await app.saveTipsNote();
+        return first().tipsRevisions.map(row => row.body);
+    }), ['三','二','一']);
+    await tipsViewAfterReload(f);
+    assert.deepEqual(await f.run(async () => {
+        const q = s => document.querySelector(s);
+        window.confirm = () => true;
+        app.openTipsNotePreview('c0-0');
+        q('#tips-note-preview [data-history]').click();
+        await document.querySelectorAll('#tips-revisions article button')[1].onclick();
+        const note = store.activeData.tipsNotes.find(n=>n.id==='c0-0');
+        return [q('#tips-note-preview-body').textContent,note.body,note.owner,note.favorite,note.branch,
+            note.attachments[0].name,note.tipsRevisions.map(row=>row.body)];
+    }), ['二','二','甲',true,'引き継ぎ','点検.png',['四','三','二']]);
+});
+
+test('TIPS eight: refuse to restore over unsaved or changed text and roll back a failed restore', async t => {
+    const { run } = await openTipsEight(t);
+    assert.deepEqual(await run(async () => {
+        const { first, write, edit, input, q, failWrite } = eight;
+        await write('最新版');
+        await edit();
+        input('#tips-body-input','入力中');
+        q('#tips-form-history').click();
+        const restore = () => q('#tips-revisions article button').onclick();
+        const error = () => q('#tips-revisions [role=alert]').textContent;
+        await restore();
+        const blocked = [error().includes('編集中'),q('#tips-body-input').value];
+        input('#tips-body-input','最新版');
+        await failWrite(restore);
+        const rollback = [first().body,error().includes('復元できません')];
+        first().body = 'ほかの操作';
+        await restore();
+        return [blocked,rollback,error().includes('変わりました'),first().body];
+    }), [[true,'入力中'],['最新版',true],true,'ほかの操作']);
+});
+
+test('TIPS eight: capture circle edits, expanded edits and consecutive corrections without copying another card history', async t => {
+    const { run } = await openTipsEight(t);
+    assert.deepEqual(await run(async () => {
+        const { q, input, first, branch, add, data } = eight;
+        branch();
+        q('[data-tips-node-id="c0-0"] .tips-list-edit').click();
+        await input('#tips-card-body','一覧から').form.onsubmit(new Event('submit'));
+        app.closeTipsMapNodeNotes();
+        app.openTipsBodyEditor('c0-0',true);
+        input('#tips-body-editor-textarea','拡大から');
+        await app.applyTipsBodyEditor();
+        const original = first().tipsRevisions.map(row=>row.body);
+        app.duplicateTipsNoteForEdit('c0-0');
+        await app.saveTipsNote();
+        const copied = data().tipsNotes[0].tipsRevisions;
+        add();
+        input('#tips-card-body','直前のカード');
+        await q('[data-card-again]').onclick();
+        q('[data-card-last]').click();
+        await input('#tips-last-body','訂正版').form.onsubmit(new Event('submit'));
+        return [original,!!copied,data().tipsNotes[0].tipsRevisions.map(row=>row.body)];
+    }), [['一覧から','ABCDE'],false,['直前のカード']]);
+});
+
+test('TIPS eight: distinguish cover from order, keep non-image slots and show the same thumbnail on circle, list and recents', async t => {
+    const f = await openTipsEight(t);
+    assert.deepEqual(await f.run(async () => {
+        const { q, all, first, seed, edit, photo } = eight;
+        await seed();
+        await edit();
+        app.addTipsFilesToInput([new File(['1'],'取説.txt',{type:'text/plain'}),photo('交換中.png','#ce8000'),photo('交換後.png','#da0011')]);
+        all('#tips-photo-layout .tips-photo-strip button')[2].click();
+        q('#tips-photo-layout [data-cover]').click();
+        q('#tips-photo-layout [data-step="-1"]').click();
+        await app.saveTipsNote();
+        const saved = first().attachments;
+        return [saved.map(f=>f.name),saved.map(f=>!!f.tipsCover),saved[1].dataUrl.startsWith('data:text/plain'),!!first().tipsRevisions];
+    }), [['点検.png','取説.txt','交換後.png','交換中.png'],[false,false,true,false],true,false]);
+    await tipsViewAfterReload(f);
+    assert.deepEqual(await f.run(() => {
+        const q = s=>document.querySelector(s);
+        const cover = store.activeData.tipsNotes.find(n=>n.id==='c0-0').attachments[2].dataUrl;
+        const circle = q('[data-thumb-note="c0-0"] img').src;
+        q('.tips-circle-node.branch').click();
+        const list = q('[data-tips-node-id="c0-0"] img').src;
+        q('[data-tips-node-id="c0-0"] .tips-map-node-note-open').click();
+        app.closeTipsNotePreview();
+        app.closeTipsMapNodeNotes();
+        app.toggleTipsRecent(true);
+        return [circle,list,q('[data-recent-id="c0-0"] img').src].map(src=>src===cover);
+    }), [true,true,true]);
+});
+
+test('TIPS eight: quick-entry order and cover survive draft reload, and correction removes the visible photo', async t => {
+    const f = await openTipsEight(t);
+    await f.run(() => {
+        const { add, attach, photo, q, all } = eight;
+        add(); attach(photo('前.png'),photo('後.png','#de7700'));
+        all('.tips-quick-thumbs img')[1].click();
+        q('#tips-child-dialog [data-cover]').click();
+        q('#tips-child-dialog [data-step="-1"]').click();
+        q('[data-card-keep]').click();
+    });
+    await f.page.waitFor('!!eight.draft()?.media && !eight.draft().photoPending', 'parked draft complete');
+    assert.equal(await f.run(()=>/前\.png|後\.png|data:image/.test(JSON.stringify(eight.draft()))),false);
+    await tipsViewAfterReload(f);
+    assert.deepEqual(await f.run(async () => {
+        const q = s=>document.querySelector(s);
+        q('.tips-circle-node.branch').click();
+        q('[data-child-action=compose]').click();
+        await q('[data-card-restore]').onclick();
+        const shown = q('.tips-quick-thumbs img').alt;
+        await q('[data-card-again]').onclick();
+        const first = store.activeData.tipsNotes[0];
+        const saved = first.attachments.map(file=>[file.name,!!file.tipsCover]);
+        q('[data-card-last]').click();
+        q('#tips-last-edit .tips-quick-thumbs button').click();
+        await q('#tips-last-body').form.onsubmit(new Event('submit'));
+        return [shown,saved,first.attachments.map(f=>f.name),store.activeData.tipsTrash[0].photo.name];
+    }), ['後.png',[['後.png',true],['前.png',false]],['前.png'],'後.png']);
+});
+
+test('TIPS eight: batch refile only visible checked cards from a circle, with one undo including child branch', async t => {
+    const f = await openTipsEight(t,[4,1]);
+    assert.deepEqual(await f.run(async () => {
+        const { q,all,first,seed,input,branch,choose,data } = eight;
+        first().circleChild = '役職';
+        first().favorite = true;
+        first().owner = '甲';
+        await seed('対象一');
+        data().tipsNotes[1].body = '対象二';
+        data().tipsNotes[2].body = '対象三';
+        app.renderTips();
+        input('#tips-body-input','入力途中のカード');
+        branch();
+        input('.tips-map-node-search input','対象');
+        q('[data-batch-branch]').click();
+        const count = all('.tips-batch-list input').length;
+        all('.tips-batch-list input').slice(0,2).forEach(b=>b.click());
+        choose('仕入先');
+        await q('#tips-batch-branch [data-commit]').onclick();
+        const rows = data().tipsNotes.map(n => n.branch);
+        const kept = [first().owner, first().favorite, first().attachments[0].name,!!first().circleChild,q('#tips-body-input').value];
+        q('#tips-move-undo button').click();
+        return [count,rows,kept];
+    }), [3,['仕入先','仕入先','メンバー','メンバー','仕入先'],['甲',true,'点検.png',false,'入力途中のカード']]);
+    await f.page.waitFor("!document.querySelector('#tips-move-undo')",'batch undo');
+    assert.deepEqual(await f.run(()=>[eight.first().circleChild,eight.data().tipsNotes.map(n=>n.branch)]),
+        ['役職',['メンバー','メンバー','メンバー','メンバー','仕入先']]);
+});
+
+test('TIPS eight: board selection can create a branch and preserves employee and contents on reload', async t => {
+    const f = await openTipsEight(t);
+    assert.deepEqual(await f.run(async () => {
+        const { q, first, input, data } = eight;
+        first().owner = '乙';
+        app.setTipsDisplayMode('time');
+        q('#tips-select-start').click();
+        const disabled = q('#tips-selection-branch').disabled;
+        for (const id of ['c0-0','c1-0']) q('.tips-card-choice input[data-id="'+id+'"]').click();
+        q('#tips-selection-branch').click();
+        input('#tips-batch-branch select','new');
+        input('#tips-batch-branch input[type=text]','  メンバー ');
+        const duplicate = q('#tips-batch-branch [data-commit]').disabled;
+        input('#tips-batch-branch input[type=text]','朝の確認');
+        await q('#tips-batch-branch [data-commit]').onclick();
+        return [disabled,duplicate,data().tipsNotes.map(n=>n.branch),!!app._tipsSelection];
+    }), [true,true,['朝の確認','メンバー','朝の確認'],false]);
+    await tipsViewAfterReload(f);
+    assert.deepEqual(await f.run(()=>store.activeData.tipsNotes.map(n=>[n.branch,n.owner || '',n.body])),
+        [['朝の確認','乙','ABCDE'],['メンバー','','連絡先 01'],['朝の確認','','連絡先 10']]);
+});
+
+test('TIPS eight: failed or stale branch batch cannot move any of the other cards', async t => {
+    const {run} = await openTipsEight(t);
+    assert.deepEqual(await run(async () => {
+        const { q, branch, choose, first, data, failWrite } = eight;
+        const begin = () => {
+            branch(); q('[data-batch-branch]').click(); q('.tips-batch-all input').click(); choose('仕入先');
+        };
+        const submit = () => q('#tips-batch-branch [data-commit]').onclick();
+        begin();
+        await failWrite(submit);
+        const rollback = [data().tipsNotes.map(n=>n.branch),!!q('#tips-batch-branch[open]')];
+        q('#tips-batch-branch [data-back]').click();
+        app.closeTipsMapNodeNotes();
+        app.renderTips(); begin();
+        first().body = '他で更新';
+        await submit();
+        return [rollback,data().tipsNotes.map(n=>n.branch),first().body,!!q('#tips-move-undo'),
+            q('#tips-batch-branch [role=alert]').textContent.includes('変わりました')];
+    }), [[['メンバー','メンバー','仕入先'],true],['メンバー','メンバー','仕入先'],'他で更新',false,true]);
+});
+
+test('TIPS eight: branch batch cannot include another group or the actively edited card', async t => {
+    const {run} = await openTipsEight(t,[2,1,1]);
+    assert.deepEqual(await run(async () => {
+        const { q, data, edit, choose, input } = eight;
+        data().tipsNotes.at(-1).group = '別の組';
+        await edit();input('#tips-body-input','途中');
+        app.setTipsDisplayMode('group');
+        q('#tips-select-start').click();q('#tips-select-all').click();
+        q('#tips-selection-branch').click();
+        const blocked = !q('#tips-batch-branch');
+        q('.tips-card-choice input[data-id="c2-0"]').click();
+        q('#tips-selection-branch').click();
+        choose('仕入先');
+        await q('#tips-batch-branch [data-commit]').onclick();
+        return [blocked,q('#tips-batch-branch [role=alert]').textContent.includes('編集中'),q('#tips-body-input').value,
+            data().tipsNotes.map(n=>n.branch)];
+    }), [true,true,'途中',['メンバー','メンバー','仕入先','保全']]);
+});
+
+test('TIPS eight: jump from filtered recents to the ninth card without switching employees or losing the draft', async t => {
+    const {run} = await openTipsEight(t,[10,1]);
+    assert.deepEqual(await run(() => {
+        const { q, data, select, input } = eight;
+        data().tipsNotes.forEach(n => {n.owner='甲';});
+        select('甲');
+        app.openTipsNotePreview('c0-8'); app.closeTipsNotePreview();
+        app.setTipsMapLayout('tree'); app.setTipsDisplayMode('group');
+        input('#tips-body-input','続けて書く');
+        q('#tips-search-input').value='該当なし';app.renderTips();
+        app.toggleTipsRecent(true);
+        q('[data-jump="c0-8"]').click();
+        const hit = q('.tips-jump-highlight');
+        return [app.tipsDisplayMode,app.getTipsMapLayout(),app._tipsOwnerScope,
+            q('#tips-body-input').value,q('#tips-search-input').value,q('#tips-recent-panel').hidden,
+            hit.closest('[data-tips-node-id]').dataset.tipsNodeId,hit===document.activeElement];
+    }), ['map','circle','甲','続けて書く','',true,'c0-8',true]);
+});
+
+test('TIPS eight: preserve a matching search on jump and reject stale links to a reassigned card', async t => {
+    const {run} = await openTipsEight(t);
+    assert.deepEqual(await run(() => {
+        const { q, first, select } = eight;
+        select('');
+        q('#tips-search-input').value = 'abc';
+        app.renderTips();
+        app.openTipsNotePreview('c0-0');app.closeTipsNotePreview();
+        app.toggleTipsRecent(true);
+        q('[data-jump]').click();
+        const ok = [q('.tips-jump-highlight').dataset.thumbNote,q('#tips-search-input').value];
+        app.toggleTipsRecent(true);
+        first().owner='乙';
+        q('[data-jump]').click();
+        return [ok,!!q('[data-jump]'),app._tipsOwnerScope,q('#tips-search-input').value];
+    }), [['c0-0','abc'],false,'','abc']);
+});
+
+test('TIPS eight: trash search and type filter recompute after restore; only the last 24 hours are red', async t => {
+    const {run} = await openTipsEight(t);
+    assert.deepEqual(await run(async () => {
+        const { q, all, data, input, seed } = eight;
+        await seed();
+        await app.deleteTipsAttachmentFromCard('c0-0',0);
+        await app.deleteTipsNote('c0-1');
+        data().tipsTrash.find(row => row.photo).deletedAt = Date.now() - 6.5*86400000;
+        app.openTipsTrash();
+        const count = () => all('#tips-recycle article').length;
+        const expiring = q('#tips-recycle .tips-expiring');
+        const before = [count(),!!expiring.closest('.tips-photo-trash'),all('.tips-expiring').length,getComputedStyle(expiring).color];
+        input('#tips-recycle select','card');
+        input('#tips-recycle input','連絡先　０１');
+        const card = count();
+        input('#tips-recycle select','photo');
+        const empty = count();
+        input('#tips-recycle input','メンバー 点検.ＰＮＧ');
+        await q('.tips-photo-trash button').onclick();
+        return [before,card,empty,count(),q('#tips-recycle output').textContent,q('#tips-recycle input').value,data().tipsTrash.length];
+    }), [[2,true,1,'rgb(160, 25, 22)'],1,0,0,'0 / 1件','メンバー 点検.ＰＮＧ',1]);
+});
+
+test('TIPS eight: trash photo matches only the current owner and an expired result cannot be restored', async t=>{
+    const {run} = await openTipsEight(t);
+    assert.deepEqual(await run(async () => {
+        const { seed, first, q, data, select, input } = eight;
+        first().owner='甲';await seed();await app.deleteTipsAttachmentFromCard('c0-0',0);
+        await app.deleteTipsNote('c0-1');
+        select('甲'); app.openTipsTrash();
+        input('#tips-recycle input','点検');input('#tips-recycle select','photo');
+        const summary = q('#tips-recycle output').textContent;
+        data().tipsTrash.find(row=>row.photo).deletedAt = Date.now()-7*86400000;
+        await q('.tips-photo-trash button').onclick();
+        return [summary,first().attachments.length,q('#tips-recycle [role=status]').textContent.includes('期限')];
+    }), ['1 / 1件',0,true]);
+});
+
+test('TIPS eight: standard quality is opt-in and resizes only the new photo without changing the source', async t => {
+    const {run} = await openTipsEight(t);
+    assert.deepEqual(await run(async () => {
+        const { q, edit, first, large, dimensions, input } = eight;
+        const a = large('原本.jpg'), b = large('次.jpg');
+        await edit();
+        app.addTipsFilesToInput([a]);
+        const initial = q('#tips-photo-layout [data-quality]').value;
+        await app.saveTipsNote();
+        const original = first().attachments[0].dataUrl;
+        await edit();
+        app.addTipsFilesToInput([b, new File(['説明'],'資料.txt',{type:'text/plain'})]);
+        input('#tips-photo-layout [data-quality]','standard');
+        await app.saveTipsNote();
+        const files = first().attachments;
+        return [initial,files[0].dataUrl===original,await dimensions(files[0]),await dimensions(files[1]),
+            files[1].size<b.size,files[2].name,(await app.readTipsFile(b)).dataUrl===original];
+    }), ['original',true,[2021,920],[1600,728],true,'資料.txt',true]);
+});
+
+test('TIPS eight: light quick-entry photo survives retry and a new composer defaults to original', async t=>{
+    const {run} = await openTipsEight(t);
+    assert.deepEqual(await run(async () => {
+        const { add, attach, large, input, failWrite, q, data, dimensions } = eight;
+        add();attach(large());
+        input('#tips-child-dialog [data-quality]','light');
+        const save = () => q('[data-card-again]').onclick();
+        await failWrite(save);
+        const kept = [q('#tips-child-dialog [data-quality]').value,q('.tips-quick-thumbs img').alt,data().tipsNotes.length];
+        await save();
+        const photo = data().tipsNotes[0].attachments[0];
+        q('[data-child-cancel]').click();
+        add();attach(large('２.jpg'));
+        return [kept,await dimensions(photo),q('#tips-child-dialog [data-quality]').value,data().tipsNotes.length];
+    }), [['light','確認.jpg',3],[960,437],'original',4]);
+});
+
+test('TIPS eight: preserve a staged cover, arrangement, quality and related item across employee draft reload', async t => {
+    const f = await openTipsEight(t);
+    await f.run(async () => {
+        const { seedLinks, input, link, select, large, photo, q, all } = eight;
+        await seedLinks();
+        select('甲');
+        app.addTipsFilesToInput([large(),photo('表紙.png')]);
+        input('#tips-photo-layout [data-quality]','light');
+        all('#tips-photo-layout .tips-photo-strip button')[1].click();
+        q('#tips-photo-layout [data-cover]').click();
+        q('#tips-photo-layout [data-step="-1"]').click();
+        link('part','ＡＢ-32');
+        select('乙');
+    });
+    await f.page.waitFor("!!eight.draft()?.media && !eight.draft().photoPending", 'photo plan saved');
+    await tipsViewAfterReload(f);
+    assert.deepEqual(await f.run(async () => {
+        const q = s=>document.querySelector(s);
+        app.switchTipsOwner({value:'owner:甲'});
+        await q('.tips-local-draft button').onclick();
+        const quality = q('#tips-photo-layout [data-quality]').value;
+        await app.saveTipsNote();
+        const note = store.activeData.tipsNotes[0];
+        const img = new Image();img.src=note.attachments[1].dataUrl;await img.decode();
+        return [quality,note.owner,note.tipsLinks[0].type,note.attachments[0].name,note.attachments[0].tipsCover,img.naturalWidth];
+    }), ['light','甲','part','表紙.png',true,960]);
+});
+
+test('TIPS eight: replacement resizes without modifying the copy kept in the recycle bin or another attachment', async t => {
+    const {run} = await openTipsEight(t);
+    assert.deepEqual(await run(async () => {
+        const { edit, first, data, large, dimensions, replace, input } = eight;
+        first().attachments = [await app.readTipsFile(large('以前.jpg')), await app.readTipsFile(large('残す.jpg'))];
+        await edit();
+        await replace(large('変更.jpg'));
+        input('#tips-photo-layout [data-quality]','light');
+        await app.saveTipsNote();
+        return [await dimensions(first().attachments[0]),await dimensions(first().attachments[1]),
+            await dimensions(data().tipsTrash[0].photo),data().tipsTrash[0].photo.name];
+    }), [[960,437],[2021,920],[2021,920],'以前.jpg']);
+});
+
+test('TIPS eight: choose real part, machine and guide, persist them, then open each from the preview', async t => {
+    const f = await openTipsEight(t);
+    assert.deepEqual(await f.run(async () => {
+        const { first, seedLinks, edit, link } = eight;
+        await seedLinks(); await edit();
+        const counts = [link('part','ＡＢ ３２'),link('machine','ポンプ'),link('guide','軸受')];
+        await app.saveTipsNote();
+        return [counts,first().tipsLinks.map(x=>x.type),!!first().tipsRevisions];
+    }), [[1,1,1],['part','machine','guide'],false]);
+    await tipsViewAfterReload(f);
+    assert.deepEqual(await f.run(() => {
+        const q = s=>document.querySelector(s);
+        const open = kind => {
+            app.openTipsNotePreview('c0-0');
+            q('[data-preview-links] [data-link-kind='+kind+']').click();
+            return q('#modal-container').dataset.modalType;
+        };
+        const part = [open('part'),q('#part-master-form').dataset.registration,q('#part-master-form').textContent.includes('攪拌軸受')];
+        app.closeModal();
+        const machine = [open('machine'),q('#f-machine-id').value,q('#f-machine-name').value];
+        app.closeModal();
+        const guide = [open('guide'),q('#g-h-id').value,!!q('#tips-note-preview')];
+        app.closeModal();
+        return [part,machine,guide,app.currentView];
+    }), [['part-master','edit',true],['machine','pump-8','原料ポンプ'],['guide','work-8',false],'tips']);
+});
+
+test('TIPS eight: missing or ambiguous records cannot open another item; broken links can be removed safely', async t => {
+    const {run} = await openTipsEight(t);
+    assert.deepEqual(await run(async () => {
+        const { link, seedLinks, edit, first, data, q, all } = eight;
+        await seedLinks(); await edit();
+        link('part'); link('machine'); link('guide');
+        await app.saveTipsNote();
+        const saved = JSON.stringify(first().tipsLinks);
+        app.openTipsNotePreview('c0-0');
+        data().partsMaster = [];
+        q('[data-preview-links] [data-link-kind=part]').click();
+        const missing = !q('#modal-container form') && !!q('#tips-note-preview');
+        app.closeTipsNotePreview();
+        data().machines.push({id:'pump-8',name:'ID重複'});
+        data().history[0].guide = null;
+        app.openTipsNotePreview('c0-0');
+        const broken = all('[data-preview-links] button:disabled').length;
+        app.closeTipsNotePreview();
+        await edit();
+        q('#tips-links [data-link-kind=machine]').click();
+        const unsaved = app.hasUnsavedTipsDraft() && JSON.stringify(first().tipsLinks)===saved;
+        await app.saveTipsNote();
+        return [missing,broken,unsaved,first().tipsLinks.map(v=>v.type)];
+    }), [true,3,true,['part','guide']]);
+});
+
+test('TIPS eight: quick link goes only on its own card and remains searchable through a duplicate', async t => {
+    const {run} = await openTipsEight(t);
+    assert.deepEqual(await run(async () => {
+        const { seedLinks, add, link, q, input, data } = eight;
+        await seedLinks();add();
+        link('part','AB-32','[data-quick-links]');
+        input('#tips-card-body','確認');
+        await q('[data-card-again]').onclick();
+        const reset = !q('[data-quick-links] [data-link-kind]');
+        input('#tips-card-body','次');
+        await q('[data-card-again]').onclick();
+        q('[data-child-cancel]').click();
+        const prev = data().tipsNotes[1];
+        app.duplicateTipsNoteForEdit(prev.id);await app.saveTipsNote();
+        q('#tips-search-input').value='攪拌軸受';app.renderTips();
+        return [reset,!!data().tipsNotes[1].tipsLinks,data().tipsNotes[0].tipsLinks[0].id===prev.tipsLinks[0].id,
+            app._tipsVisibleIds.size,prev.body];
+    }), [true,false,true,2,'確認']);
+});
+
+test('TIPS eight: photo settings, history and link picker fit narrow screens without hiding actions', async t => {
+    const {run,page} = await openTipsEight(t);
+    await page.send('Emulation.setDeviceMetricsOverride',{width:360,height:568,deviceScaleFactor:1,mobile:true});
+    assert.deepEqual(await run(async () => {
+        const { write, edit, q, photo, seedLinks, first } = eight;
+        await seedLinks();
+        await write('長い本文'.repeat(180));
+        await edit();
+        app.addTipsFilesToInput([photo('長いファイル名'.repeat(24)+'.png'),photo('表紙.png')]);
+        const fits = selector => {
+            const el = q(selector);
+            return el.clientWidth>0 && el.scrollWidth<=el.clientWidth+2 && el.getBoundingClientRect().right<=innerWidth+2;
+        };
+        const photos = fits('#tips-photo-layout');
+        q('#tips-form-history').click();
+        const history = fits('#tips-revisions') && fits('#tips-revisions .tips-tool-content');
+        q('#tips-revisions [data-back]').click();
+        q('#tips-links [data-add-link]').click();
+        const picker = fits('#tips-link-picker') && fits('#tips-link-picker .tips-tool-content');
+        return [photos,history,picker,first().tipsRevisions.length];
+    }), [true,true,true,1]);
+});
+
+test('TIPS eight: circle opens full photo controls, a replacement keeps its cover and restoring the old image cannot displace it', async t => {
+    const {run} = await openTipsEight(t);
+    assert.deepEqual(await run(async () => {
+        const { q, first, seed, photo } = eight;
+        await seed();
+        first().attachments.unshift(await app.readTipsFile(photo('その他.png','#cf6300')));
+        first().attachments[1].tipsCover=true;
+        app.renderTips();
+        q('[data-thumb-note="c0-0"]').click();
+        q('#tips-note-preview [data-edit-extras]').click();
+        const controls = [app._editingTipsId,!q('#tips-body-editor-modal'),!q('#tips-photo-layout').hidden];
+        const click = HTMLInputElement.prototype.click;
+        let picker;
+        try {
+            HTMLInputElement.prototype.click=function(){picker=this;};
+            document.querySelectorAll('.tips-existing-file-replace')[1].click();
+        } finally { HTMLInputElement.prototype.click=click; }
+        const dt = new DataTransfer();
+        dt.items.add(photo('新しい表紙.png','#bb0033'));
+        picker.files=dt.files;
+        await picker.onchange();
+        await app.saveTipsNote();
+        app.openTipsTrash();
+        await q('.tips-photo-trash button').onclick();
+        return [controls,first().attachments.map(f=>[f.name,!!f.tipsCover])];
+    }), [['c0-0',true,true],[['その他.png',false],['点検.png',false],['新しい表紙.png',true]]]);
+});
+
+test('TIPS eight: archived, duplicate and cross-department link choices are unavailable and cancel leaves the stored links intact', async t => {
+    const {run} = await openTipsEight(t);
+    assert.deepEqual(await run(async()=>{
+        const { edit, link, first, seedLinks, q, input, all, data } = eight;
+        await seedLinks(); await edit();
+        link('machine');
+        await app.saveTipsNote();
+        await edit();
+        q('#tips-links [data-add-link]').click();
+        input('#tips-link-picker select','machine');
+        const options=all('#tips-link-picker [data-link-id]').map(b=>[b.dataset.linkId,b.disabled]);
+        input('#tips-link-picker select','part');
+        const picker = q('#tips-link-picker [data-link-id]');
+        const dept=store.data.currentDepartmentId;
+        try {
+            store.data.currentDepartmentId='test-other';
+            picker.click();
+        } finally { store.data.currentDepartmentId=dept; }
+        const stale = q('#tips-link-picker [role=alert]').textContent.includes('変わりました');
+        q('#tips-link-picker [data-back]').click();
+        q('#tips-links [data-link-kind=machine]').click();
+        app.cancelTipsEdit();
+        data().machines[0].name='変更後ポンプ';
+        app.openTipsNotePreview(first().id);
+        return [options,stale,first().tipsLinks.length,q('[data-preview-links] button').textContent.includes('変更後ポンプ')];
+    }), [[['pump-8',true]],true,1,true]);
+});
+
+test('TIPS eight: a full department backup restores text history, cover and live references together', async t => {
+    const {run} = await openTipsEight(t);
+    assert.deepEqual(await run(async () => {
+        const { seedLinks, first, data, edit, input, photo, link, q, all } = eight;
+        await seedLinks(); await edit();input('#tips-body-input','交換記録');
+        app.addTipsFilesToInput([photo('原本.png'),photo('表紙.png','#7055ba')]);
+        all('#tips-photo-layout .tips-photo-strip button')[1].click();
+        q('#tips-photo-layout [data-cover]').click();
+        link('guide','軸受');
+        await app.saveTipsNote();
+        const backup=store.exportCurrentDeptAsJSON();
+        await store.runAtomicSaveBatch(()=>{data().tipsNotes=[];});
+        const restored=await store.importToCurrentDeptFromJSON(backup);
+        await store.waitForSaveQueueIdle();
+        app.renderTips();app.openTipsNotePreview(first().id);
+        return [restored.success,first().tipsRevisions[0].body,first().attachments[1].tipsCover,
+            q('[data-preview-links] button').disabled,first().tipsLinks[0].id];
+    }), [true,'ABCDE',true,false,'work-8']);
 });

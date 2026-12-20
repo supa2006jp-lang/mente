@@ -53158,3 +53158,143 @@ button.shift-photo-compare-animation-photo-sync-destination:hover {
     #tips-recycle article.tips-photo-trash button { grid-column: 1 / -1; }
     #tips-recent-panel { padding: .5rem; }
 }
+
+/* TIPS — card history, related records and branch selection */
+dialog.tips-tool-dialog {
+    width: min(35rem, calc(100vw - 1rem)); max-width: none; max-height: calc(100dvh - 1rem);
+    margin: auto; border: 1px solid #9ab8d8; border-radius: 1rem; padding: 0;
+    color: #142f52; background: #f5f9ff; box-shadow: 0 1.25rem 4rem #0c223942;
+    overflow-wrap: anywhere; overscroll-behavior: contain;
+}
+dialog.tips-tool-dialog::backdrop { background: #0c203978; }
+dialog.tips-tool-dialog[open] { display: grid; grid-template: auto minmax(0,1fr) auto / minmax(0,1fr); }
+.tips-tool-dialog header {
+    display: flex; justify-content: space-between; align-items: center; gap: .4rem; padding: .72rem 1rem;
+    background: #e1efff; color: #143d70; border-bottom: 1px solid #9ab8d8;
+}
+.tips-tool-dialog h2 { margin: 0; font-size: 1.1rem; }
+.tips-tool-dialog [data-back] { flex: none; }
+.tips-tool-dialog .tips-tool-content {
+    padding: .85rem 1rem 1rem; display: flex; flex-direction: column; gap: .7rem;
+    overflow: auto; overscroll-behavior: contain; min-width: 0;
+}
+.tips-tool-content > * { min-width: 0; flex-shrink: 0; }
+.tips-tool-dialog p { margin: 0; font-size: .87rem; line-height: 1.58; }
+.tips-tool-dialog [role=alert]:not(:empty) { color: #922517; background: #ffede8; padding: .6rem 1rem; font-weight: 700; }
+.tips-tool-dialog [hidden], #tips-form-history[hidden], .tips-photo-layout[hidden], .tips-link-chips:empty,
+.tips-preview-tools:not(:has(button)) { display: none !important; }
+.tips-tool-dialog button, .tips-preview-tools button, #tips-form-history, .tips-link-chips button, .tips-photo-tools-actions button {
+    background: #fff; color: #174d86; border: 1px solid #89abcf; font: inherit; font-weight: 750;
+    font-size: .85rem; min-height: 2.25rem; border-radius: .55rem; padding: .38rem .65rem; cursor: pointer;
+    max-width: 100%; line-height: 1.45; white-space: normal; overflow-wrap: anywhere; text-align: left;
+}
+.tips-tool-dialog button:disabled, .tips-link-chips button:disabled, .tips-photo-tools-actions button:disabled {
+    color: #4c6179; background: #e8edf4; border-color: #b6c6d8; cursor: default;
+}
+.tips-tool-dialog :is(input:not([type=checkbox]),select), .tips-recycle-filters :is(input,select), .tips-photo-layout select {
+    width: 100%; min-width: 0; max-width: 100%; border: 1px solid #819fc2; font: inherit; font-size: .94rem;
+    padding: .55rem .5rem; border-radius: .48rem; color: #112f53; background: white; min-height: 2.4rem;
+}
+:is(.tips-tool-dialog,.tips-photo-layout,.tips-link-chips,.tips-recycle-filters,.tips-preview-tools,.tips-recent-entry) :focus-visible {
+    outline: 3px solid #2563eb; outline-offset: 1px;
+}
+.tips-tool-dialog button:enabled:hover, .tips-link-chips button:enabled:hover, .tips-photo-tools-actions button:enabled:hover,
+.tips-preview-tools button:hover { border-color: #32659e; background: #dcedff; color: #123e72; }
+#tips-revisions article {
+    background: white; border: 1px solid #bbcee6; border-left: 4px solid #5688bf;
+    border-radius: .65rem; padding: .7rem .85rem;
+}
+#tips-revisions h3 { font-size: .87rem; margin: 0 0 .35rem; color: #144f8e; }
+#tips-revisions article:first-of-type { background: #e2f7f1; border-color: #55aa9e; }
+#tips-revisions article:first-of-type h3 { color: #095e55; }
+#tips-revisions article p { white-space: pre-wrap; max-height: min(13rem,32dvh); overflow: auto; font-size: .97rem; }
+#tips-revisions article button { margin-top: .6rem; }
+.tips-preview-tools:has(button) { margin-bottom: .45rem; }
+.tips-link-chips:not(:empty) { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; margin-block: .55rem; min-width: 0; }
+.tips-link-chips [data-link-kind=part]:enabled { background: #ddf6ed; color: #07574d; border-color: #70b8a7; }
+.tips-link-chips [data-link-kind=guide]:enabled { background: #eee9ff; color: #503583; border-color: #ab95d5; }
+.tips-link-chips [data-link-kind=machine]:enabled { background: #e1efff; color: #134d88; border-color: #84a7d2; }
+.tips-link-chips [data-link-kind]:enabled:hover { box-shadow: inset 0 0 0 1px currentColor; }
+.tips-link-query, .tips-recycle-filters { display: grid; align-items: center; grid-template-columns: minmax(6rem,30%) minmax(0,1fr); gap: .45rem; }
+.tips-link-results, .tips-batch-list { display: grid; gap: .38rem; grid-template-columns: minmax(0,1fr); }
+.tips-tool-dialog .tips-link-results button { padding: .57rem .74rem; min-width: 0; }
+.tips-tool-dialog output, .tips-recycle-filters output { font-weight: 750; font-size: .83rem; color: #365577; }
+#tips-selection-bar #tips-selection-branch, #tips-map-node-notes [data-batch-branch] { color: #144780; background: #e3f0ff; border-color: #89aed6; }
+#tips-selection-bar #tips-selection-branch:disabled { opacity: .62; }
+#tips-batch-branch label { font-weight: 720; font-size: .9rem; }
+#tips-batch-branch label :is(select,input[type=text]) { margin-top: .25rem; }
+#tips-batch-branch :is(.tips-batch-all,.tips-batch-list label) { display: flex; gap: .6rem; align-items: center; cursor: pointer; }
+#tips-batch-branch input[type=checkbox] { flex: none; margin: 0; width: 1.18rem; height: 1.18rem; accent-color: #1458a9; }
+.tips-batch-list { max-height: min(32dvh, 17rem); overflow: auto; padding: .18rem; }
+.tips-batch-list label { background: #fff; border: 1px solid #a5bdd9; border-radius: .55rem; padding: .48rem .65rem; }
+.tips-batch-list label:has(:checked) { background: #e5f1ff; border-color: #4987cc; }
+.tips-batch-list small { display: block; color: #34608c; }
+#tips-batch-branch [data-commit] { text-align: center; }
+#tips-batch-branch [data-commit]:enabled { background: #086559; color: white; border-color: #075e52; }
+
+/* The photograph strip is navigable by keyboard and touch. */
+.tips-photo-layout:not([hidden]) {
+    margin-block: .5rem; display: grid; grid-template-columns: minmax(0,1fr); gap: .34rem; min-width: 0;
+    padding: .65rem; color: #143d70; border: 1px solid #a6c6e5; background: #edf6ff; border-radius: .7rem;
+}
+.tips-photo-layout > label { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; font-weight: 750; font-size: .86rem; }
+.tips-photo-layout select { flex: 1 1 10rem; padding: .32rem; font-size: .84rem; }
+.tips-photo-layout > small, .tips-quick-photos .tips-photo-layout small:not(:empty) {
+    color: #3d5b7b; font-size: .76rem; font-weight: 580;
+}
+.tips-photo-tools { font-size: .85rem; min-width: 0; }
+.tips-photo-tools output { font-size: .8rem; display: block; margin-top: .28rem; overflow-wrap: anywhere; color: #26476a; }
+.tips-photo-tools-actions { display: flex; gap: .38rem; flex-wrap: wrap; margin-top: .35rem; }
+.tips-photo-strip { display: flex; gap: .55rem; overflow: auto; padding: .4rem .2rem; }
+.tips-photo-strip button {
+    position: relative; flex: 0 0 auto; padding: .12rem; background: #fff; border: 1px solid #9eb2cd; cursor: pointer; border-radius: .45rem;
+}
+.tips-photo-strip img { width: 5rem; height: 4.25rem; object-fit: contain; display: block; }
+.tips-quick-thumbs img[role=button] { cursor: pointer; }
+.tips-quick-thumbs img[aria-pressed=true], .tips-photo-strip button[aria-pressed=true] {
+    outline: 3px solid #165dd3; outline-offset: -2px; background-color: #deebff;
+}
+.tips-photo-cover::after {
+    position: absolute; bottom: .12rem; left: .14rem; color: #fff; background: #07584e; font-size: .72rem; font-weight: 800;
+    border-radius: .28rem; content: '表紙'; padding: .05rem .36rem; pointer-events: none;
+}
+
+/* One recent card, two distinct actions. */
+.tips-recent-entry { min-width: 0; display: grid; grid-template-columns: minmax(0,1fr); }
+#tips-recent-panel .tips-recent-entry [data-recent-id] { border-radius: .6rem .6rem 0 0; }
+#tips-recent-panel .tips-recent-entry [data-jump] {
+    display: flex; align-items: center; justify-content: center; background: #e2f5ef; color: #06594e;
+    border-radius: 0 0 .6rem .6rem; border-top: 0; font-size: .8rem; min-height: 2.24rem; padding: .35rem;
+}
+#tips-recent-panel .tips-recent-entry [data-jump]:hover { background: #bceada; }
+:is(#tips-list,#tips-map-node-notes) .tips-jump-highlight {
+    background: #fff0a9 !important; color: #533608 !important; outline: 3px solid #b65c00 !important;
+    outline-offset: 1px; box-shadow: 0 0 0 6px #ffdb79b8 !important; scroll-margin: 4rem;
+}
+#tips-recycle[open] { grid-template-rows: auto auto auto minmax(3rem,1fr) auto; }
+#tips-recycle .tips-recycle-filters { grid-template-columns: minmax(0,1fr) 6.4rem auto; padding: .15rem 1rem .7rem; }
+#tips-recycle .tips-expiring { color: #a01916; background: #ffe4df; padding-inline: .25rem; font-weight: 800; border-radius: .2rem; }
+#tips-recycle article:has(.tips-expiring) { border-left-color: #ba241c; }
+@media (max-width: 540px) {
+    .tips-tool-dialog .tips-tool-content, .tips-tool-dialog header { padding: .6rem; }
+    #tips-recycle .tips-recycle-filters { grid-template-columns: minmax(0,1fr) 5.4rem; padding-inline: .6rem; }
+    .tips-recycle-filters output { grid-column: 1/-1; }
+    .tips-photo-layout:not([hidden]) { padding: .45rem; }
+    .tips-photo-tools-actions button { font-size: .78rem; padding-inline: .48rem; flex-grow: 1; text-align: center; }
+}
+@media (max-height: 430px) {
+    #tips-recycle[open], dialog.tips-tool-dialog[open] { display: block; overflow: auto; }
+    #tips-recycle .tips-recycle-list, .tips-tool-dialog .tips-tool-content { overflow: visible; }
+}
+
+#tips-note-preview .tips-preview-tools:has(button) {
+    display: flex; align-items: center; gap: .44rem; flex-wrap: wrap; padding: .7rem 1rem 0;
+}
+#tips-note-preview [data-preview-links] { padding-inline: 1rem; }
+.tips-delete-undo-toast {
+    width: max-content; max-width: calc(100vw - 1rem); padding: .45rem .65rem;
+    font-size: .85rem; border-radius: .8rem; gap: .5rem; line-height: 1.35;
+}
+.tips-delete-undo-toast > span:first-child { overflow-wrap: anywhere; min-width: 0; max-height: 5.4em; overflow: auto; }
+.tips-delete-undo-toast .undo-countdown, .tips-delete-undo-toast button { white-space: nowrap; flex: none; }
+.tips-delete-undo-toast button { border-radius: .55rem; min-height: 2rem; }
