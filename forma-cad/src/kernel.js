@@ -1313,14 +1313,16 @@ if(spec.type==='compactProject'){const records=[],cache=new Map(),entries=featur
    }
    onProgress?.({stage:'ねじの表示形状を作成しています'});emit(p.target,trimmed??threaded);
   }finally{trimmed?.delete();threaded.delete();}
-  outputs.at(-1).threadSource={features,spec:{...p,threadInternal:false}};return {outputs,remove};
+  // Replay appends this operation to the same array. Capture only its
+  // inputs, or threadSource would refer back to the thread being saved.
+  outputs.at(-1).threadSource={features:features.slice(),spec:{...p,threadInternal:false}};return {outputs,remove};
  }
  const radius=selected.radius,path=threadHelix(pitch,length,radius,!!p.leftHand),sign=nominal?-1:selected.internal?-1:1;
  let points=metric?[[ -sign*pitch*.02,-pitch*.45],[sign*pitch*.541266,-pitch*.125],[sign*pitch*.541266,pitch*.125],[-sign*pitch*.02,pitch*.45]]:[[-sign*wire/2,-wire/2],[sign*wire/2,0],[-sign*wire/2,wire/2]];
  if(p.threadFaceOffsets){const offsets=[...p.threadFaceOffsets];if(selected.internal)offsets[3]=Math.max(offsets[3]||0,-(p.threadCylinderOffset||0));points=offsetThreadProfile(points,offsets);} let profile=R.draw(points[0]);for(const pt of points.slice(1))profile=profile.lineTo(pt);
  const section=profile.close().sketchOnPlane(new R.Plane([radius,0,0],[1,0,0],[0,-1,0])).wire;let ridge=R.genericSweep(section,path,{frenet:true});if(metric)ridge=ridge.intersect(R.makeCylinder(radius+pitch*2,length-.0002,[0,0,.0001]));const z=new THREE.Vector3(0,0,1),angle=z.angleTo(selected.normal)*180/Math.PI,axis=z.clone().cross(selected.normal);if(angle>1e-6)ridge=ridge.rotate(angle,[0,0,0],axis.length()<1e-6?[1,0,0]:axis.normalize().toArray());ridge=ridge.translate(selected.origin.toArray());let threadBase=base;const wallOffset=p.threadCylinderOffset||0;
  if(selected.internal&&wallOffset){const r=radius-wallOffset;if(r<=0)throw Error('調整距離が大きすぎます');const outer=R.makeCylinder(Math.max(radius,r),length,selected.origin.toArray(),selected.normal.toArray()),inner=R.makeCylinder(Math.min(radius,r),length,selected.origin.toArray(),selected.normal.toArray());let sleeve;try{sleeve=outer.cut(inner);threadBase=wallOffset<0?base.cut(sleeve):fuseSolid(base,sleeve,{onProgress});}finally{sleeve?.delete();outer.delete();inner.delete();}}
- let threaded;try{threaded=fuseThread(threadBase,ridge);emit(p.target,threaded);}finally{threaded?.delete();if(threadBase!==base)threadBase.delete();}if(nominal)outputs.at(-1).threadSource={features,spec:{...p,threadInternal:selected.internal}};}
+ let threaded;try{threaded=fuseThread(threadBase,ridge);emit(p.target,threaded);}finally{threaded?.delete();if(threadBase!==base)threadBase.delete();}if(nominal)outputs.at(-1).threadSource={features:features.slice(),spec:{...p,threadInternal:selected.internal}};}
  else if(p.type==='coil'&&p.rim){emit(p.target,coilOnRim(base,p));}
  else if(p.type==='coil'||p.type==='thread'){if(p.pitch<=p.wire*1.05)throw Error('ピッチを断面の太さより大きくしてください');const path=R.makeHelix(p.pitch,p.pitch*p.turns,p.radius);const section=p.type==='coil'?R.drawCircle(p.wire/2).sketchOnPlane(new R.Plane([p.radius,0,0],[1,0,0],[0,-1,0])).wire:R.draw([-p.wire/2,-p.wire/2]).lineTo([p.wire/2,0]).lineTo([-p.wire/2,p.wire/2]).close().sketchOnPlane(new R.Plane([p.radius,0,0],[1,0,0],[0,-1,0])).wire;let shape=R.genericSweep(section,path,{frenet:true});if(p.type==='thread')shape=shape.fuse(R.makeCylinder(p.radius-p.wire*.25,p.pitch*p.turns));emit(p.id,shape.translate([p.x,p.y,p.z]));}
  else throw Error('未対応の形状操作です');return {outputs,remove,...(analysis?{analysis}:{}),...(removedPreview!==undefined?{removed:removedPreview}:{})};}finally{for(const body of bodies.values())body.delete();}}

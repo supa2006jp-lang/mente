@@ -66,10 +66,10 @@ export function openHoleEdit(history,id,all=false,locked=()=>false,visible=()=>t
 
 // Use the circular mouth or the long axis of a slot as the clickable
 // area. Prefer the nearest camera-facing rim when both faces project here.
-export function pickExistingHole(history,ray,pixels,visible=()=>true){
+export function pickExistingHole(history,ray,pixels,visible=()=>true,{accept=editableHole,maxDistance=Infinity}={}){
  let best;
  for(const f of history){
-  if(!editableHole(f)||!visible(f.target))continue;
+  if(!accept(f)||!visible(f.target))continue;
   const {u,v,n}=basisFor(f),entry=new THREE.Vector3(f.x,f.y,f.z);
   const angle=(f.holeSlot?.angle||0)*Math.PI/180,half=(f.holeSlot?.travel||0)/2;
   const along=u.clone().multiplyScalar(Math.cos(angle)).addScaledVector(v,Math.sin(angle));
@@ -84,6 +84,7 @@ export function pickExistingHole(history,ray,pixels,visible=()=>true){
    const r=depth?f.diameter/2+(f.holeChamfer?.exit||0):radius;
    if(d>r+pixels*5)continue;
    const distance=hit.distanceTo(ray.origin);
+   if(distance>maxDistance)continue;
    if(!best||distance<best.distance-.005||Math.abs(distance-best.distance)<.005&&d<best.d)best={f,d,distance};
   }
  }

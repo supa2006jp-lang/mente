@@ -314,7 +314,7 @@ export function installHoleWorkshop({byId,meshes:visibleMeshes,targets,bodyName,
  function pickEdit(e){
   if(!picking)return false;
   const f=pickPrevious(e,canvas,camera,history(),visible);
-  if(f)beginEdit(f.id,false);
+  if(f&&[...el('existing').options].some(o=>o.value===f.id))beginEdit(f.id,false);
   else setText('edit-note-main','「穴あけ」で作った穴の入口か、履歴の一覧から選んでください。');
   return true;
  }
@@ -326,12 +326,11 @@ export function installHoleWorkshop({byId,meshes:visibleMeshes,targets,bodyName,
    coordError='';updateEdges();updateList();select(active());
   }
  });
- el('pick-existing').onclick=()=>{
+ function showExisting(start,ids=null){
   if(busy)return;
-  const start=!picking;
   reset();picking=start;
   el('existing').replaceChildren(new Option('穴を選択…',''));
-  const items=history().filter(editableHole);
+  const items=history().filter(f=>editableHole(f)&&(!ids||ids.has(f.id)));
   for(const [index,f] of items.entries()){
    const pos=[f.x,f.y,f.z].map(mm).join(', ');
    el('existing').add(new Option((index+1)+' ・ '+(f.name||'穴')+'　('+pos+')',f.id));
@@ -339,7 +338,13 @@ export function installHoleWorkshop({byId,meshes:visibleMeshes,targets,bodyName,
   setText('edit-note-main','同じ組で作った穴はまとめて変更できます。');
   activate(-1);
   if(start)setText('position','変更する穴の入口をクリック');
- };
+ }
+ el('pick-existing').onclick=()=>showExisting(!picking);
+ function editExisting(id,ids){
+  if(busy||!ids.has(id))return;
+  showExisting(true,ids);
+  beginEdit(id,false);
+ }
  window.addEventListener('forma-project-settings',()=>{if(!form.hidden&&!busy)refresh();});
  function reset(){
   cancelDrag();section.close();tools.reset();
@@ -356,5 +361,5 @@ export function installHoleWorkshop({byId,meshes:visibleMeshes,targets,bodyName,
   sync();form.scrollTop=0;
  }
  reset();
- return {pick,pickEdit,sync,reset,plans,editing:()=>edit,setBusy(state){busy=state;sync();},count:()=>points.length};
+ return {pick,pickEdit,editExisting,sync,reset,plans,editing:()=>edit,setBusy(state){busy=state;sync();},count:()=>points.length};
 }

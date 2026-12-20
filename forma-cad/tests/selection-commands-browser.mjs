@@ -305,6 +305,7 @@ try{
  await page.locator('#viewport-operation').selectOption('new');
  await page.locator('#viewport-combine').selectOption('separate');
  await page.locator('#viewport-depth').fill('4');
+ await extrusion.locator('[data-guide-view="detail"]').click();
  await page.locator('#viewport-taper-angle').fill('85');
  await page.waitForFunction(()=>document.querySelector('#extrusion-target-status').dataset.state==='valid'&&
   document.querySelector('#canvas-host').dataset.extrusionPreviewCount==='2');

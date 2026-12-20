@@ -100,7 +100,7 @@ export function selectionAdvice(key,s,ui={}){
   return ui.hasCenter?'中心マークをドラッグして位置を調整できます。直径と貫通の有無を確認します。':'平面をクリックして新しい穴を置きます。前の穴を直すときは「既存の穴を変更」を選びます。';
  }
  if(key==='pull')return faces?'選択面をどちらに動かすか、距離の符号と矢印で確認します。':'動かしたい面をクリックします。';
- if(key==='choose'&&edges+faces+selected>0)return '選んだ範囲は色で確認できます。余分な選択は解除してください。';
+ if(key==='choose'&&edges+faces+selected>0)return '選んだ範囲を色で確認し、「次の操作」から加工を選びます。「すべて」で一覧を開けます。';
  if(ui.stage)return 'いまは「'+ui.stage+'」です。'+(ui.next||'次の操作を確認します。');
  if(requireBody.has(key)&&selected===0&&bodies>1&&!ui.open)return '立体が'+bodies+'個あります。対象にしたい部品を選んでから開くと確実です。';
  return '';
