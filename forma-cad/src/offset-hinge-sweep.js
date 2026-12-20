@@ -35,10 +35,13 @@ export function hingeRotation({axisX,height},angle){
 
 // Use intersecting triangle segments instead of colouring entire bodies.
 // Both the worker and the live slider use the same classification.
+const makeTree=g=>new MeshBVH(g,{strategy:SAH,targetLeafSize:4,indirect:true});
 export function hingeProbe(geometries,limits){
- const [fixed,moving]=geometries.map(g=>new MeshBVH(g,{strategy:SAH,targetLeafSize:4,indirect:true}));
+ return treeProbe(geometries.map(makeTree),limits);
+}
+function treeProbe([fixed,moving],limits){
  const one=new THREE.Box3(),two=new THREE.Box3(),line=new THREE.Line3(),mid=new THREE.Vector3();
- return (angle,onSegment)=>{
+ return (angle,onSegment,rejectOnRigid=false)=>{
   const matrix=hingeRotation(limits,angle),inverse=hingeRotation(limits,-angle);
   let rigid=0,flex=0;
   fixed.bvhcast(moving,matrix,{intersectsTriangles(a,b){
@@ -47,7 +50,7 @@ export function hingeProbe(geometries,limits){
    const yielding=flexible(line.getCenter(mid),limits,inverse);
    if(yielding)flex++;else rigid++;
    onSegment?.(line,yielding,inverse);
-   return false;
+   return rejectOnRigid&&!yielding;
   }});
   return {rigid,flex};
  };
@@ -65,25 +68,34 @@ function addRange(list,angle,score,previous){
  if(score>row.score){row.focus=angle;row.score=score;}
 }
 
-export function scanHinge(shapes,limits,onContact){
+export function scanHinge(shapes,limits,onContact,originals=null,trial=false){
  const geometry=[];
  try{
-  for(const shape of shapes){
+  const trees=shapes.map(shape=>{
+   const saved=originals?.get(shape);
+   if(saved)return saved;
    const {vertices,triangles}=shape.mesh({tolerance:.025,angularTolerance:.16});
    const g=new THREE.BufferGeometry();geometry.push(g);
    g.setAttribute('position',new THREE.Float32BufferAttribute(vertices,3));g.setIndex(triangles);
-  }
-  const probe=hingeProbe(geometry,limits),rigid=[],flex=[];
-  let previous;
+   const tree=makeTree(g);
+   if(originals&&!trial){originals.set(shape,tree);geometry.pop();}
+   return tree;
+  });
+  const probe=treeProbe(trees,limits),rigid=[],flex=[];
+  let previous,samples=0;
   for(const angle of angles){
+   samples++;
    const row=probe(angle,onContact?(line,yielding,inverse)=>{
     if(!yielding)onContact(line,inverse);
-   }:null);
+   }:null,trial);
    addRange(rigid,angle,row.rigid,previous);
    addRange(flex,angle,row.flex,previous);
+   // Only unsuccessful trial cuts can stop early. The initial report and
+   // every accepted shape retain the full range and contact counts.
+   if(trial&&rigid.length)break;
    previous=angle;
   }
-  return {step:1,samples:angles.length,rigid,flex,limits};
+  return {step:1,samples,rigid,flex,limits};
  }finally{geometry.forEach(g=>g.dispose());}
 }
 
@@ -113,6 +125,14 @@ export function optimiseHinge(build,onProgress){
 // Keep the inverse track in the moving part's coordinates: a contact
 // on the fixed collar sweeps through different places on the lid.
 export function inspectHinge(result,limits,s,onProgress,cutBacks){
+ // A lid-only cut leaves the original body exactly unchanged (and vice
+ // versa). Reuse those two BVHs only for the duration of this fit search.
+ const originals=new Map();
+ try{return inspectWithTrees(result,limits,s,onProgress,cutBacks,originals);}
+ finally{for(const tree of originals.values())tree.geometry.dispose();}
+}
+
+function inspectWithTrees(result,limits,s,onProgress,cutBacks,originals){
  const {shapes,relieve,cover}=result;
  const tracks=[new THREE.Box3(),new THREE.Box3()],point=new THREE.Vector3();
  const record=(line,inverse)=>{
@@ -123,10 +143,11 @@ export function inspectHinge(result,limits,s,onProgress,cutBacks){
  };
  onProgress?.({stage:'0～180° の開閉中の干渉を調べています'});
  const improve=!!(s.coverAutoFit&&cover&&result.bevel);
- const initial=scanHinge(shapes,limits,s.autoRelief||improve?record:null);
+ const initial=scanHinge(shapes,limits,s.autoRelief||improve?record:null,originals);
  if(!initial.rigid.length||!s.autoRelief&&!improve)return initial;
+ const test=pair=>scanHinge(pair,limits,null,originals,true);
  if(improve){
-  const match=fitSwing(result,tracks,limits,scanHinge,onProgress);
+  const match=fitSwing(result,tracks,limits,test,onProgress);
   if(!match)return initial;
   const {trial,after}=match,{removed,depth,surface,bevel}=trial;
   result.shapes=trial.shapes;
@@ -140,7 +161,7 @@ export function inspectHinge(result,limits,s,onProgress,cutBacks){
   try{
    const trial=cover?relieve(tracks[1],pass,limits.bead.keepTo):cutBacks(tracks);
    if(!trial)break;
-   const after=scanHinge(trial.shapes,limits);
+   const after=test(trial.shapes);
    if(after.rigid.length)continue;
    result.shapes=trial.shapes;
    if(trial.capacity!=null)result.capacity=trial.capacity;

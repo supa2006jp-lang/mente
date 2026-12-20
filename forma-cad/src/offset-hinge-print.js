@@ -132,15 +132,22 @@ export function rankHingePrint(rows){
 // the retaining head on the bed and would miss the opposite extension.
 export function hingePrintCheck(spec,current,outputs,generate){
  const key=current.foundation==='side'?current.bedEnd:'flat';
+ const pending=spec.diagnosePrint==='current';
  // Flat placement changes the joint itself and would remove centre-only mode.
  const keys=[...new Set([key,'negative','positive'])];
  if(current.extensionMode!=='center'&&!keys.includes('flat'))keys.push('flat');
- const rows=keys.map(k=>{
+ // The first preview already has meshes for the selected print pose.
+ // A comparison requested later only needs its small measurement record.
+ const rows=(pending?(spec.printPose===false?[]:[key]):keys).map(k=>{
   const mount=k==='flat'?'flat':'side';
   try{
    if(k===key&&spec.printPose!==false){
+    if(!outputs){
+     const existing=current.printCheck?.rows.find(row=>row.key===key);
+     if(existing)return existing;
+    }
     if(k==='flat'&&current.foundation!=='outline')throw Error('平置き用の取付面が不足しています');
-    return {key:k,...measureHingePrint(outputs)};
+    if(outputs)return {key:k,...measureHingePrint(outputs)};
    }
    // Compare print directions at the selected depth without launching
    // a new search for each orientation.
@@ -155,5 +162,5 @@ export function hingePrintCheck(spec,current,outputs,generate){
    return {key:k,error:error.message||'この向きでは作成できません'};
   }
  });
- return {current:key,recommended:rankHingePrint(rows),rows};
+ return pending?{current:key,pending:true,rows}:{current:key,recommended:rankHingePrint(rows),rows};
 }

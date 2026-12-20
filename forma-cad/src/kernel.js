@@ -533,6 +533,14 @@ export function runOperation(features,spec,onProgress,context={}){
  return finishCadSteps(runOperationSteps(features,spec,onProgress,context));
 }
 export function* runOperationSteps(features,spec,onProgress,context={}){
+ if(spec.type==='hingePrintComparison'){
+  const {hinge,current}=spec;
+  if(hinge?.type!=='offsetHinge'||!current?.printCheck?.pending)throw Error('ヒンジのプレビューを更新してください。');
+  const bodies=kernelBodies(features);
+  try{
+   return {printCheck:hingePrintCheck(hinge,current,null,candidate=>makeOffsetHinge(bodies,candidate))};
+  }finally{bodies.forEach(body=>body.delete());}
+ }
  if(['linkedCopy','snapshotLinkedCopies'].includes(spec.type))return linkedCopyOperation(features,spec,{bodies:kernelBodies,mesh:cadMesh,serialize:serializeCadShape});
  if(spec.type==='nutPocketOpenings'){
   const bodies=kernelBodies(features);
@@ -971,8 +979,8 @@ if(spec.type==='compactProject'){const records=[],cache=new Map(),entries=featur
   const made=make(bodies,p,onProgress);
   try{
    for(const item of made.items)emit(item.id,item.shape);
-   if(p.type==='offsetHinge'&&p.diagnosePrint===true){
-    onProgress?.({stage:'印刷方向ごとに接地面積・浮き・ブリッジを比較しています'});
+   if(p.type==='offsetHinge'&&(p.diagnosePrint===true||p.diagnosePrint==='current')){
+    onProgress?.({stage:p.diagnosePrint==='current'?'選択中の向きの接地と浮きを確認しています':'印刷方向ごとに接地面積・浮き・ブリッジを比較しています'});
     made.info.printCheck=hingePrintCheck(p,made.info,outputs,candidate=>makeOffsetHinge(bodies,candidate));
    }
    analysis={...analysis,[p.type]:made.info};

@@ -34,6 +34,17 @@ async function ready(){
  assert.ok(await action('apply').isEnabled());
  return JSON.parse(await page.locator('#canvas-host').getAttribute('data-workshop-preview'));
 }
+async function compareDirections(){
+ const summary=dialog.locator('[data-role=print-summary]');
+ await summary.click();
+ await page.waitForFunction(()=>{
+  const current=JSON.parse(document.querySelector('#canvas-host').dataset.workshopPreview||'{}');
+  return current.printCheck&&!current.printCheck.pending;
+ });
+ const {printCheck}=await ready();
+ await summary.click();
+ return printCheck;
+}
 async function download(click){
  const [file]=await Promise.all([page.waitForEvent('download'),click()]);
  return readFile(await file.path());
@@ -142,12 +153,17 @@ try{
  assert.equal(first.foundation,'side');assert.equal(first.printAngle,0);
  assert.equal(first.extensionMode,'single');assert.equal(await key('extensionMode').inputValue(),'single');
  assert.ok(first.reinforced);assert.equal(first.overlap,.32);assert.equal(first.latch,null);
- assert.equal(first.printCheck.rows.length,3);
- assert.ok(first.printCheck.rows.every(r=>r.bed>0&&r.floating===0));
- assert.equal(first.printCheck.recommended,'flat');
+ assert.equal(first.printCheck.rows.length,1);
+ assert.ok(first.printCheck.pending);
+ const compared=await compareDirections();
+ assert.equal(compared.rows.length,3);
+ assert.ok(compared.rows.every(r=>r.bed>0&&r.floating===0));
+ assert.equal(compared.recommended,'flat');
  assert.equal(await key('mount').inputValue(),'side');assert.ok(Math.abs(first.axis[2])>.999);
  await key('bedEnd').selectOption('positive');assert.equal((await ready()).bedEnd,'positive');
- await key('bedEnd').selectOption('nearest');await ready();
+ const priorHits=await page.locator('#canvas-host').evaluate(el=>JSON.parse(el.dataset.workshopPerformance).cacheHits);
+ await key('bedEnd').selectOption('nearest');assert.deepEqual((await ready()).printCheck,compared);
+ assert.ok(await page.locator('#canvas-host').evaluate(el=>JSON.parse(el.dataset.workshopPerformance).cacheHits)>priorHits);
  assert.equal(first.rampAngle,45);assert.ok(first.footWidth>1);
  const angle=dialog.locator('[data-role=hinge-angle]');
  assert.equal(await angle.textContent(),'0°');
@@ -240,7 +256,8 @@ try{
  const centre=await ready();
  assert.equal(centre.hingeCount,1);assert.equal(centre.totalLength,18);assert.equal(centre.extension,0);
  assert.ok(centre.onBed&&Math.abs(centre.supportHeight-9)<.001);
- assert.equal(centre.printCheck.rows.length,2);
+ assert.equal(centre.printCheck.rows.length,1);
+ assert.equal((await compareDirections()).rows.length,2);
  assert.ok(await key('hingeCount').isHidden());assert.ok(await key('position').isHidden());
  assert.match(await dialog.locator('[data-role=center-warning]').textContent(),/要サポート.*9 mm/);
  await key('extensionMode').selectOption('single');await ready();

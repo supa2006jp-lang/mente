@@ -58,7 +58,7 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
   while(resultCache.size>3||cacheBytes>24*1024*1024){const [key,value]=resultCache.entries().next().value;resultCache.delete(key);cacheBytes-=value.bytes;}
  }
  const $=key=>dialog.querySelector(`[data-key="${key}"]`),action=key=>dialog.querySelector(`[data-action="${key}"]`),role=key=>dialog.querySelector(`[data-role="${key}"]`);
- let supports=null,swingMarks=null;
+ let supports=null,swingMarks=null,comparison=null;
  let fitFirstRatchet=false,hingePoseKey='',hingeAngle=null,coverFocus=null,coverRidgeEditor;
  function syncRatchet(){
   const oneWay=$('mode').value==='ratchet';
@@ -535,7 +535,6 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
   if(info.extensionMode==='center'){
    role('center-warning').textContent='要サポート　横倒しで印刷面からヒンジ下端まで '+Number(info.supportHeight.toFixed(2))+' mm';
   }
-  const report=info.printCheck,panel=role('print-check');
   action('detent-view').hidden=!info.detent;
   action('embed-view').hidden=role('embed-result').hidden=!info.embedding;
   if(info.embedding){
@@ -573,6 +572,10 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
    `解除の目安は外へ ${info.latch.release.toFixed(2)} mm。`+
    (info.latch.gripLength?'指掛かり ＋2.4 mm。':'')+
    (info.latch.rootRadius?'腕の根元 R'+info.latch.rootRadius+' mm。':''):'';
+  showPrintRows(info);
+ }
+ function showPrintRows(info){
+  const report=info.printCheck,panel=role('print-check');
   panel.hidden=!report;
   if(!report)return;
   const names={negative:'横倒し −',positive:'横倒し ＋',flat:'平置き'};
@@ -597,15 +600,40 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
   }
   if(recommended==='flat'&&current!=='flat')notes.push('平置きは従来の軸と支柱に変更します。横延長と先端の抜け止めは使いません。');
   role('print-issues').textContent=notes.join(' ');
-  role('print-summary').textContent='印刷方向の診断　'+(recommended?'推奨 '+names[recommended]:'比較できません');
+  role('print-summary').textContent='印刷方向の診断　'+(report.pending?
+   (comparison?'他の向きと比較中…':'開いて向きを比較'):recommended?'推奨 '+names[recommended]:'比較できません');
   const use=action('use-pose');
   use.hidden=!recommended||recommended===current&&$('printPose').checked;
-  use.textContent=names[recommended]+' で再プレビュー';
+  use.textContent=recommended?names[recommended]+' で再プレビュー':'';
   use.onclick=()=>{
    $('mount').value=recommended==='flat'?'flat':'side';
    if(recommended!=='flat')$('bedEnd').value=recommended;
    $('printPose').checked=true;scheduleHinge();
   };
+ }
+ // The displayed pose is already measured. Do not block editing or saving
+ // on alternative solids that the user may never request.
+ async function comparePrintDirections(){
+  const panel=role('print-check'),entry=cached,info=entry?.result.analysis.offsetHinge;
+  if(!info?.printCheck?.pending||!panel.open||panel.hidden||comparison||busy)return;
+  const request={type:'hingePrintComparison',hinge:entry.spec,current:{
+   foundation:info.foundation,bedEnd:info.bedEnd,extensionMode:info.extensionMode,
+   embedding:info.embedding,printCheck:info.printCheck
+  }};
+  comparison=request;
+  role('print-summary').textContent='印刷方向の診断　他の向きと比較中…';
+  try{
+   const {printCheck}=await worker.run(requestHistory,request,{document:original,foreground:true});
+   if(comparison!==request||cached!==entry||!dialog.open||getFeatures()!==original||busy)return;
+   info.printCheck=printCheck;
+   showPrintRows(info);
+   if((entry.spec.openAngle??null)!==hingeAngle||!action('swing-return').hidden)panel.hidden=true;
+   host.dataset.workshopPreview=JSON.stringify({type,...info});
+  }catch(error){
+   if(comparison!==request||cached!==entry)return;
+   role('print-summary').textContent='印刷方向の診断　開き直して再試行';
+   role('print-issues').textContent=error.message;
+  }finally{if(comparison===request)comparison=null;}
  }
  function showHingeSection(info){
   // The axial cut follows the lid. For the guide, cut across the wall
@@ -657,8 +685,8 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
  }
  function stop(){playing=false;cancelAnimationFrame(playFrame);if(action('play'))action('play').textContent='▶ 再生';}
  function clear(){swingMarks?.dispose();swingMarks=null;supports?.clear();if(group){group.traverse(o=>{o.geometry?.dispose();if(Array.isArray(o.material))o.material.forEach(m=>m.dispose());else o.material?.dispose();});scene.remove(group);group=null;}for(const [mesh,visible]of hidden)mesh.visible=visible;hidden=[];delete host.dataset.workshopPreview;}
- function close(){leaveCoverDetail();version++;clearTimeout(timer);stop();worker.reset();clear();supports=null;handle.hidden=true;drag=null;cached=null;busy=false;resultCache.clear();patternCache.clear();cacheBytes=0;requestHistory=history=original=null;dialog.close();delete host.dataset.motionPose;}
- function invalidate(){version++;clearTimeout(timer);if(busy)worker.reset();busy=false;cached=null;action('preview').disabled=false;rangeRows=[];role('range').replaceChildren();
+ function close(){leaveCoverDetail();version++;clearTimeout(timer);stop();comparison=null;worker.reset();clear();supports=null;handle.hidden=true;drag=null;cached=null;busy=false;resultCache.clear();patternCache.clear();cacheBytes=0;requestHistory=history=original=null;dialog.close();delete host.dataset.motionPose;}
+ function invalidate(){version++;clearTimeout(timer);if(busy||comparison)worker.reset();comparison=null;busy=false;cached=null;action('preview').disabled=false;rangeRows=[];role('range').replaceChildren();
   supports?.clear();
   // Keep the last preview on screen while recalculating the same pair.
   // It cannot be applied until the new result is ready.
@@ -773,13 +801,25 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
  async function preview(){
   stop();invalidate();const token=version,started=performance.now();let spec;
   try{
-   if(getFeatures()!==original)throw Error('モデルが変更されました。開き直してください');spec=read();const signature=JSON.stringify(spec),previous=type==='storageTray'?resultCache.get(signature):null;let result;
+   if(getFeatures()!==original)throw Error('モデルが変更されました。開き直してください');
+   spec=read();
+   const signature=JSON.stringify(spec),reusable=type==='storageTray'||type==='offsetHinge';
+   const previous=reusable?resultCache.get(signature):null;
+   let result;
    if(previous){cacheHits++;resultCache.delete(signature);resultCache.set(signature,previous);result=previous.result;}
-   else{role('status').textContent='精密な形状を計算しています…';busy=true;computations++;stats();action('preview').disabled=true;result=await worker.run(requestHistory,type==='offsetHinge'?{...spec,diagnosePrint:true,checkSwing:true}:spec,{automaticPreview:true,document:original,onProgress:p=>{if(version===token)role('status').textContent=p.stage;}});}
-   if(version!==token||!dialog.open)return;if(getFeatures()!==original)throw Error('モデルが変更されました。開き直してください');if(type==='storageTray'&&!previous)remember(signature,spec,result);render(result);cached={spec,result};lastMs=performance.now()-started;role('status').textContent=previewStatus(result,previous);action('apply').disabled=false;
+   else{
+    role('status').textContent='精密な形状を計算しています…';busy=true;computations++;stats();action('preview').disabled=true;
+    const operation=type==='offsetHinge'?{...spec,diagnosePrint:'current',checkSwing:true}:spec;
+    result=await worker.run(requestHistory,operation,{automaticPreview:true,document:original,onProgress:p=>{if(version===token)role('status').textContent=p.stage;}});
+   }
+   if(version!==token||!dialog.open)return;
+   if(getFeatures()!==original)throw Error('モデルが変更されました。開き直してください');
+   if(reusable&&!previous)remember(signature,spec,result);
+   render(result);cached={spec,result};lastMs=performance.now()-started;
+   role('status').textContent=previewStatus(result,previous);action('apply').disabled=false;
   }
   catch(error){if(token===version&&dialog.open){if(type==='offsetHinge')clear();role('status').textContent='';role('error').textContent=error.message;}}
-  finally{if(token===version){busy=false;action('preview').disabled=false;stats();}}
+  finally{if(token===version){busy=false;action('preview').disabled=false;stats();if(type==='offsetHinge'&&cached)comparePrintDirections();}}
  }
  function pose(){
   if(type!=='motionSetup'||!dialog.open)return;version++;if(busy){worker.reset();busy=false;}delete host.dataset.motionCheck;role('error').textContent='';let p;try{p=read();config=p;const key=JSON.stringify({...p,value:0});if(rangeSignature!==key){rangeRows=[];role('range').replaceChildren();rangeSignature=null;}}catch(error){role('error').textContent=error.message;return;}
@@ -846,6 +886,7 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
    coverRidgeEditor=ridgeEditor($('coverRidge'),$('coverClearance'),true,()=>group?.children[0]);
    coverRidgeEditor.write(feature?.spec);
    supports=hingeSupportView(role('hinge-support'),role('support-report'));
+   role('print-check').ontoggle=comparePrintDirections;
    hingeAngle=feature?.spec.openAngle??null;
    role('hinge-degrees').value=hingeAngle??0;
    if(!feature){

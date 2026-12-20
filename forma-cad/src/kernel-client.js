@@ -50,6 +50,7 @@ export function kernelTimeout(features,spec){
  if(spec.type==='repairPrintModel')return 300000;
  if(spec.type==='snapLidSamples'||spec.type==='snapLidRim')return 240000;
  if(spec.type==='offsetHinge'&&spec.coverAutoFit)return spec.autoEmbed?600000:240000;
+ if(spec.type==='hingePrintComparison'&&spec.hinge?.coverAutoFit)return 240000;
  if(['geometryHistoryTrace','assemblyAudit','assemblyAuditPair'].includes(spec.type))return 32000;
  if(spec.type==='sketchRegionAnalysis')return 15000;
  if(spec.type==='meshCombinePreview')return 5000;
