@@ -4420,7 +4420,8 @@ for(const button of document.querySelectorAll('[data-direct-command]'))button.on
 fitCommandToolbar(document.querySelector('.command-toolbar'));
 
 // Preload after the initial screen has rendered, without blocking interaction.
-warmKernelOnInteraction(kernelClient);warmKernelOnInteraction(extrusionExactClient);
+// Start the separate exact extrusion worker only when its first preview is requested.
+warmKernelOnInteraction(kernelClient);
 
 const chooseExtrusionOperation=value=>{$('viewport-operation').value=value;$('viewport-operation').dispatchEvent(new Event('change',{bubbles:true}));};
 const extrusionWheel=createExtrusionWheel(host.parentElement,chooseExtrusionOperation),extrusionTipWheel=createExtrusionWheel(host.parentElement,chooseExtrusionOperation,{compact:true});
