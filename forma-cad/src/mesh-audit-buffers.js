@@ -55,6 +55,15 @@ export class MeshEdges{
    this.second=new Uint32Array(indexCount);
   }
  }
+ // The 3MF precision check visits at most the same number of indices
+ // as the native check. Rebuild the edges after rounding using its storage.
+ reset(){
+  this.slots.fill(0);
+  this.count.fill(0,0,this.size);
+  this.sign.fill(0,0,this.size);
+  this.size=0;
+  return this;
+ }
  add(x,y,face){
   const a=Math.min(x,y),b=Math.max(x,y),slots=this.slots;
   let slot=hash(a,b)&(slots.length-1);

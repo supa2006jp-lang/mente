@@ -5,20 +5,24 @@ import {inspectStlMesh} from './stl-mesh-health.js';
 // identical positions only, per part. Never bridge a gap with a distance tolerance.
 export function inspectIndexed3mfMesh(mesh){
  const v=mesh?.vertices,t=mesh?.triangles;
- if(!Array.isArray(v)||!Array.isArray(t)||!v.length||v.length%3||!t.length||t.length%3)throw Error('3MFの形状データが不完全です');
+ const positions=Array.isArray(v)||v instanceof Float64Array||v instanceof Float32Array;
+ const indices=Array.isArray(t)||t instanceof Uint32Array||t instanceof Uint16Array||t instanceof Uint8Array;
+ if(!positions||!indices||!v.length||v.length%3||!t.length||t.length%3)throw Error('3MFの形状データが不完全です');
  if(t.length/3>400000)throw Error('3MFの三角形数が検査の上限を超えています');
  const data=indexMeshVertices(v);
  if(!data)throw Error('3MFの頂点座標が不正です');
- const {points:vertices,map}=data,triangles=[],colors=mesh.colors?[]:null,edges=new MeshEdges(t.length);
+ const {points:vertices,map}=data,triangles=new Array(t.length),colors=mesh.colors?[]:null,edges=new MeshEdges(t.length);
+ let kept=0;
  for(let i=0;i<t.length;i+=3){
   const x=t[i],y=t[i+1],z=t[i+2];
   if(!validMeshIndex(x,map.length)||!validMeshIndex(y,map.length)||!validMeshIndex(z,map.length))throw Error('3MFの三角形の参照先が不正です');
   const a=map[x],b=map[y],c=map[z];
   if(zeroArea(vertices,a,b,c))continue;
-  triangles.push(a,b,c);
+  triangles[kept++]=a;triangles[kept++]=b;triangles[kept++]=c;
   colors?.push(mesh.colors[i/3]);
   edges.add(a,b);edges.add(b,c);edges.add(c,a);
  }
+ triangles.length=kept;
  const indexed={vertices,triangles,...(colors?{colors}:{})};
  let irregular=false,coincident=true;
  for(let i=0;i<edges.size;i++){
@@ -31,7 +35,7 @@ export function inspectIndexed3mfMesh(mesh){
   if(irregular&&coincident)error.code='coincident-support-edges';
   return {mesh:indexed,error};
  }
- const audit=inspectStlMesh({vertices,triangles});
+ const audit=inspectStlMesh({vertices,triangles},{edgeBuffer:edges});
  if(!audit.ok||audit.removedDegenerate)return {mesh:indexed,audit,error:Error('3MFの形状をスライサーの精度で確認できません。形状を確認してください')};
  return {mesh:indexed};
 }

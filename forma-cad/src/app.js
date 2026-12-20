@@ -68,7 +68,7 @@ import {createAutoColorDialog,createBodyColorDialog} from './body-color-dialog.j
 import {automaticColorPlan} from './automatic-body-colors.js';
 import {colorChoiceLabel,colorChoiceRgb,isClearColor} from './color-choice.js';
 import {setSlideLidTransparency} from './slide-lid-transparency.js';
-import {colorMeshSnapshot,color3mfPreviewParts,color3mfRepairMessage,packColor3mf,prepareColor3mfParts} from './color-3mf.js';
+import {colorMeshSnapshot,color3mfPreviewParts,color3mfRepairMessage,packColor3mf,packColor3mfAsync,prepareColor3mfParts} from './color-3mf.js';
 import {bambuModelPlacement,bambuOuterLineWidth} from './bambu-a1-mini-project.js';
 import {installProjectDrafts} from './project-drafts.js';
 import {readNamedDimensions,namedDimensionBinding,linkedDimensionFields,planNamedDimensionChange} from './named-dimensions.js';
@@ -2186,7 +2186,7 @@ async function color3mfBodyParts(original,ids,isCurrent){
   const mesh=meshes.get(id),record=records.get(id),volumes=volumeParts(record,id),name=bodyDisplayName(id);
   if(!mesh)throw Error('出力するボディが見つかりません。'+name);
   if(volumes?.length)for(const [i,part] of volumeSurfaceParts(mesh,volumes).entries())parts.push({...part,disableAutoSupport:record.disableAutoSupport,brimWidth:record.brimWidth,ribPlate:record.ribPlate,id:id+'-material-'+i,name:name+' · '+colorChoiceLabel(part.color),group:{id,name}});
-  else parts.push({...colorMeshSnapshot(mesh,name,styles.get(id)?.color),id,disableAutoSupport:record?.disableAutoSupport,brimWidth:record?.brimWidth,ribPlate:record?.ribPlate,brep:record?.output?.brep});
+  else parts.push({...colorMeshSnapshot(mesh,name,styles.get(id)?.color,{readOnly:true}),id,disableAutoSupport:record?.disableAutoSupport,brimWidth:record?.brimWidth,ribPlate:record?.ribPlate,brep:record?.output?.brep});
  }
  return prepareColor3mfParts(parts,{isCurrent,remesh:remesh3mfPart,repair:colorRepairHandler(original,isCurrent)});
 }
@@ -2250,8 +2250,9 @@ async function saveColor3mf(parts,original,{copies=false,bambuA1Mini=false,fit=f
  color3mfBusy=true;button.disabled=true;
  try{
   if(parts.some(p=>p.ribPlate)){const file=await packRibPlateFiles(parts,{name:fileName,printProfile:getPrintProfile(),isCurrent:()=>features===original,bambuA1Mini,filamentOrder});download(file.data,file.name,file.type);notify('プレートごとの3MFとブリム・サポート設定を保存しました。');return;}
-  const {data,colorCount}=packColor3mf(parts,{printProfile:getPrintProfile(),bambuA1Mini,filamentOrder,assemblyName:bambuA1Mini&&!copies?fileName:undefined,
+  const {data,colorCount}=await packColor3mfAsync(parts,{isCurrent:()=>features===original,printProfile:getPrintProfile(),bambuA1Mini,filamentOrder,assemblyName:bambuA1Mini&&!copies?fileName:undefined,
    placement:bambuA1Mini?bambuModelPlacement(parts,fit):undefined});
+  if(features!==original)throw Error('モデルが変更されたため3MF出力を中止しました。');
   download(data,fileName+(copies?'-print-copies':'')+(bambuA1Mini?'-A1-mini':'')+'.3mf','model/3mf');
   notify('色付き3MFを出力しました。'+colorCount+'色を含みます。'+color3mfRepairMessage(parts)+(parts.some(part=>part.group)?' 色ごとの立体は別パーツです。':''));
  }catch(error){notify(error.message);}

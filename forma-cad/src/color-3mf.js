@@ -6,15 +6,20 @@ import {colorChoiceRgb,isClearColor} from './color-choice.js';
 import {indexedPrintSupportMesh,inspectIndexed3mfMesh} from './print-support-3mf-mesh.js';
 import {inspectStlMesh} from './stl-mesh-health.js';
 import {repairMeshOverlaps} from './stl-overlap-repair.js';
-import {pack3mf,modelXmlWriter,xmlAttribute} from './pack-3mf.js';
+import {pack3mf,pack3mfAsync,xmlAttribute} from './pack-3mf.js';
 import {bambuA1MiniProject} from './bambu-a1-mini-project.js';
 
-export function colorMeshSnapshot(mesh,name,splitColor){
+export function colorMeshSnapshot(mesh,name,splitColor,{readOnly=false}={}){
  const geometry=mesh.geometry,position=cadPosition(geometry),index=geometry.index;
  const base=bodyColorHex(bodyColorValue(mesh.userData.bodyAppearance,splitColor));
- const vertices=[];
- for(let i=0;i<position.count;i++)vertices.push(position.getX(i),position.getY(i),position.getZ(i));
- const triangles=index?Array.from(index.array):Array.from({length:position.count},(_,i)=>i);
+ // The export dialog immediately indexes these positions into its own mesh.
+ // Other consumers keep an independent snapshot, as do decoded attributes.
+ const direct=readOnly&&!position.normalized&&!position.isInterleavedBufferAttribute&&position.itemSize===3&&
+  (position.array instanceof Float64Array||position.array instanceof Float32Array);
+ const vertices=direct?position.array:[];
+ if(!direct)for(let i=0;i<position.count;i++)vertices.push(position.getX(i),position.getY(i),position.getZ(i));
+ const shareIndex=readOnly&&index&&(index.array instanceof Uint32Array||index.array instanceof Uint16Array||index.array instanceof Uint8Array);
+ const triangles=index?(shareIndex?index.array:Array.from(index.array)):Array.from({length:position.count},(_,i)=>i);
  const colors=trianglePaintColors(geometry,base);
  const uniform=colors?.every(color=>color===colors[0]);
  return {name,vertices,triangles,color:uniform?colors[0]:base,colors:uniform?null:colors,
@@ -138,8 +143,8 @@ export function bambuPaintCode(filament){
  return (extra%15).toString(16).toUpperCase()+'F'.repeat(Math.floor(extra/15))+'C';
 }
 
-export function packColor3mf(parts,{assemblyName,bambuA1Mini=false,placement,printProfile,candidateMetadata,filamentOrder}={}){
- const objects=modelXmlWriter(),palette=new Map(),build=[],groups=new Map(),usedColors=new Set();
+function colorModel(parts,{assemblyName,bambuA1Mini=false,placement,printProfile,candidateMetadata,filamentOrder}={}){
+ const materials=[],palette=new Map(),build=[],groups=new Map(),usedColors=new Set();
  const ordered=bambuA1Mini&&filamentOrder?.length>0,paletteColors=ordered?filamentOrder.map(c=>c.toLowerCase()):[];
  paletteColors.forEach((c,i)=>{if(!palette.has(c))palette.set(c,i);});
  function colorIndex(color,slot){
@@ -158,20 +163,12 @@ export function packColor3mf(parts,{assemblyName,bambuA1Mini=false,placement,pri
  const assembly=assemblyName&&parts.length>1?{id:Symbol(),name:assemblyName}:null;
  for(const [index,part] of parts.entries()){
   const defaultIndex=colorIndex(part.colors?.[0]??part.color,part.filamentSlot);
-  objects.write('<object id="'+(index+2)+'" type="model" name="'+xmlAttribute(part.name)+'" pid="1" pindex="'+defaultIndex+'"><mesh><vertices>');
-  for(let i=0;i<part.vertices.length;i+=3){
-   const x=part.vertices[i],y=part.vertices[i+1],z=part.vertices[i+2];
-   objects.write('<vertex x="'+x+'" y="'+y+'" z="'+z+'"/>');
-  }
-  objects.write('</vertices><triangles>');
+  // The palette precedes the mesh in 3MF. Discover colors in original
+  // face order before streaming the XML, keeping only the paint indices.
   const painted=!!part.colors||(ordered&&!!part.faceFilamentSlots);
-  for(let i=0;i<part.triangles.length;i+=3){
-   const a=part.triangles[i],b=part.triangles[i+1],c=part.triangles[i+2];
-   const paint=painted?colorIndex(part.colors?.[i/3]??part.color,part.faceFilamentSlots?.[i/3]??part.filamentSlot):defaultIndex;
-   const assignment=bambuA1Mini&&painted?' paint_color="'+bambuPaintCode(paint+1)+'"':'';
-   objects.write('<triangle v1="'+a+'" v2="'+b+'" v3="'+c+'" pid="1" p1="'+paint+'" p2="'+paint+'" p3="'+paint+'"'+assignment+'/>');
-  }
-  objects.write('</triangles></mesh></object>');
+  const faces=painted?new Uint32Array(part.triangles.length/3):null;
+  if(faces)for(let i=0;i<faces.length;i++)faces[i]=colorIndex(part.colors?.[i]??part.color,part.faceFilamentSlots?.[i]??part.filamentSlot);
+  materials.push({defaultIndex,faces});
   if(part.brimWidth!==undefined&&(!Number.isFinite(part.brimWidth)||part.brimWidth<0||part.brimWidth>20))throw Error('3MFのブリム幅を確認してください。');
   const entry={id:index+2,name:part.name,filament:defaultIndex+1,brimWidth:part.brimWidth,disableAutoSupport:part.disableAutoSupport===true};
   // A slicer support override belongs to a build object, not a material volume.
@@ -198,20 +195,49 @@ export function packColor3mf(parts,{assemblyName,bambuA1Mini=false,placement,pri
   return rgb.toUpperCase();
  });
  const colors=swatches.map(rgb=>'<m:color color="'+rgb+'FF"/>').join('');
- for(const group of groups.values())objects.write('<object id="'+group.id+'" type="model" name="'+xmlAttribute(group.name)+'"><components>'+group.parts.map(part=>'<component objectid="'+part.id+'"/>').join('')+'</components></object>');
  const transform=placement?' transform="'+[placement.scale,0,0,0,placement.scale,0,0,0,placement.scale,...placement.offset].join(' ')+'"':'';
  const items=build.map(({id})=>'<item objectid="'+id+'"'+transform+'/>').join('');
  // Studio opens project settings only for its native Application signature.
  const header=bambuA1Mini?'<metadata name="Application">BambuStudio-02.04.00.70</metadata><metadata name="Designer">FORMA CAD</metadata><metadata name="BambuStudio:3mfVersion">1</metadata>':
   '<metadata name="Application">FormaCAD</metadata>'+(groups.size?'<metadata name="BambuStudio:3mfVersion">1</metadata>':'');
- const model=objects.finish('<?xml version="1.0" encoding="UTF-8"?><model unit="millimeter" xml:lang="ja" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:m="http://schemas.microsoft.com/3dmanufacturing/material/2015/02" xmlns:BambuStudio="http://schemas.bambulab.com/package/2021" xmlns:forma="urn:forma-cad:metadata" requiredextensions="m">'+header+(candidateMetadata?'<metadata name="forma:Candidate" preserve="1">'+xmlAttribute(JSON.stringify(candidateMetadata))+'</metadata>':'')+'<resources><m:colorgroup id="1">'+colors+'</m:colorgroup>','</resources><build>'+items+'</build></model>');
+ function* model(){
+  yield '<?xml version="1.0" encoding="UTF-8"?><model unit="millimeter" xml:lang="ja" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:m="http://schemas.microsoft.com/3dmanufacturing/material/2015/02" xmlns:BambuStudio="http://schemas.bambulab.com/package/2021" xmlns:forma="urn:forma-cad:metadata" requiredextensions="m">'+header+(candidateMetadata?'<metadata name="forma:Candidate" preserve="1">'+xmlAttribute(JSON.stringify(candidateMetadata))+'</metadata>':'')+'<resources><m:colorgroup id="1">'+colors+'</m:colorgroup>';
+  for(const [index,part] of parts.entries()){
+   const {defaultIndex,faces}=materials[index];
+   yield '<object id="'+(index+2)+'" type="model" name="'+xmlAttribute(part.name)+'" pid="1" pindex="'+defaultIndex+'"><mesh><vertices>';
+   for(let i=0;i<part.vertices.length;i+=3){
+    const x=part.vertices[i],y=part.vertices[i+1],z=part.vertices[i+2];
+    yield '<vertex x="'+x+'" y="'+y+'" z="'+z+'"/>';
+   }
+   yield '</vertices><triangles>';
+   for(let i=0;i<part.triangles.length;i+=3){
+    const a=part.triangles[i],b=part.triangles[i+1],c=part.triangles[i+2];
+    const paint=faces?faces[i/3]:defaultIndex;
+    const assignment=bambuA1Mini&&faces?' paint_color="'+bambuPaintCode(paint+1)+'"':'';
+    yield '<triangle v1="'+a+'" v2="'+b+'" v3="'+c+'" pid="1" p1="'+paint+'" p2="'+paint+'" p3="'+paint+'"'+assignment+'/>';
+   }
+   yield '</triangles></mesh></object>';
+  }
+  for(const group of groups.values())yield '<object id="'+group.id+'" type="model" name="'+xmlAttribute(group.name)+'"><components>'+group.parts.map(part=>'<component objectid="'+part.id+'"/>').join('')+'</components></object>';
+  yield '</resources><build>'+items+'</build></model>';
+ }
  const meta=(key,value)=>'<metadata key="'+key+'" value="'+xmlAttribute(String(value))+'"/>';
  const objectsConfig=build.map(item=>'<object id="'+item.id+'">'+meta('name',item.name)+meta('extruder',item.filament??1)+(item.disableAutoSupport?meta('enable_support','0'):'')+(item.brimWidth!==undefined||item.disableAutoSupport?meta('brim_type',(item.brimWidth??2.5)>0?'outer_only':'no_brim')+meta('brim_width',item.brimWidth??2.5):'')+(item.parts||[]).map(part=>'<part id="'+part.id+'" subtype="normal_part">'+meta('name',part.name)+meta('extruder',part.filament)+meta('matrix','1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1')+'</part>').join('')+'</object>').join('');
  const plate='<plate>'+meta('plater_id',1)+build.map((item,index)=>'<model_instance>'+meta('object_id',item.id)+meta('instance_id',0)+meta('identify_id',index+1)+'</model_instance>').join('')+'</plate>';
  const config={};if(printProfile)config['Metadata/forma_print_profile.json']=JSON.stringify(readPrintProfile(printProfile));
  if(bambuA1Mini||groups.size)config['Metadata/model_settings.config']='<?xml version="1.0" encoding="UTF-8"?><config>'+objectsConfig+plate+'</config>';
  if(bambuA1Mini)config['Metadata/project_settings.config']=JSON.stringify(bambuA1MiniProject(swatches,printProfile));
- return {data:pack3mf(model,config),colorCount:ordered?usedColors.size:palette.size};
+ return {model,config,colorCount:ordered?usedColors.size:palette.size};
+}
+
+export function packColor3mf(parts,options){
+ const {model,config,colorCount}=colorModel(parts,options);
+ return {data:pack3mf(model,config),colorCount};
+}
+
+export async function packColor3mfAsync(parts,options){
+ const {model,config,colorCount}=colorModel(parts,options);
+ return {data:await pack3mfAsync(model,config,options?.isCurrent),colorCount};
 }
 
 export async function createColor3mf(parts,options){

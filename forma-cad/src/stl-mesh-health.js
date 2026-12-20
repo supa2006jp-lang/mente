@@ -32,14 +32,16 @@ function stlComponents(points,vertexIds,indices,edges,parents){
 // Check the actual Float32 coordinates written to binary STL, per body.
 // Do not weld nearby points: a small intentional gap must remain a gap.
 export const STL_INSPECTION_MAX_TRIANGLES=400000;
-export function inspectStlMesh(mesh,{maxTriangles=STL_INSPECTION_MAX_TRIANGLES,maxSegments=300,includeComponents=false,includeIssueSegments=false}={}){
+export function inspectStlMesh(mesh,{maxTriangles=STL_INSPECTION_MAX_TRIANGLES,maxSegments=300,includeComponents=false,includeIssueSegments=false,edgeBuffer=null}={}){
  const v=mesh.vertices,t=mesh.triangles,issues=[],segments=[],counts={boundary:0,nonmanifold:0,orientation:0,duplicate:0};
  const failure=code=>({ok:false,complete:true,triangles:0,removedDegenerate:0,counts,issues:[{code}],segments,volume:0});
  if(!Array.isArray(v)||!Array.isArray(t)||!v.length||v.length%3||!t.length||t.length%3)return failure('invalid-mesh');
  if(t.length/3>maxTriangles)return {...failure('inspection-limit'),complete:false,triangles:t.length/3};
  const indexed=indexMeshVertices(v,true);
  if(!indexed)return failure('invalid-coordinate');
- const {points,map:vertexIds}=indexed,edges=new MeshEdges(t.length,includeComponents),duplicate=duplicateFaces(t,vertexIds);
+ const {points,map:vertexIds}=indexed,duplicate=duplicateFaces(t,vertexIds);
+ const edges=!includeComponents&&edgeBuffer instanceof MeshEdges&&edgeBuffer.a.length>=t.length
+  ?edgeBuffer.reset():new MeshEdges(t.length,includeComponents);
  const parents=includeComponents?new Int32Array(t.length/3):null;
  let clean=null,removedDegenerate=0,volume=0;
  for(let i=0;i<t.length;i+=3){
