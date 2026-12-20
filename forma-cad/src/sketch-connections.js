@@ -23,7 +23,7 @@ export function sketchConnections(features){
  const find=i=>{while(parent[i]!==i){parent[i]=parent[parent[i]];i=parent[i];}return i;};
  const cell=p=>p.toArray().map(v=>Math.floor(v/EPS));
  for(const feature of features){
-  if(feature.kind!=='sketch'||feature.groupHidden||feature.construction||feature.textOutline||['point','circle'].includes(feature.profile))continue;
+  if(feature.kind!=='sketch'||feature.groupHidden||feature.construction||feature.textOutline||['point','circle','ellipse'].includes(feature.profile))continue;
   const normal=basisFor(feature).n,group=feature.groupId??('legacy:'+(feature.groupNumber??'')),local=new Map();
   for(const corner of corners(feature)){
    const key=corner.point.toArray().join(',');if(local.has(key))local.get(key).degree+=corner.degree;else local.set(key,corner);

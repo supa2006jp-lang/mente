@@ -3,11 +3,18 @@ import {sketchPoints,planeCoordinates} from './regions.js';
 import {basisFor,worldPoint} from './frames.js';
 import {splineCurve} from './spline-curve.js';
 const TAU=Math.PI*2,EPS=1e-8,lerp=(a,b,t)=>a.map((v,i)=>v+(b[i]-v)*t);
-export const contactShape=f=>f?.kind==='sketch'&&['point','line','rect','circle','polyline','spline'].includes(f.profile);
-export const contactNative=f=>contactShape(f)&&(f.arc||f.textOutline||['point','circle','spline','region'].includes(f.profile));
+export const contactShape=f=>f?.kind==='sketch'&&['point','line','rect','circle','ellipse','polyline','spline'].includes(f.profile);
+export const contactNative=f=>contactShape(f)&&(f.arc||f.textOutline||['point','circle','ellipse','spline','region'].includes(f.profile));
 function arcCurve(f){const p=f.points;if(p.length<3)return null;const a=p[0],b=p[Math.floor(p.length/2)],c=p.at(-1),u=[b[0]-a[0],b[1]-a[1]],v=[c[0]-a[0],c[1]-a[1]],den=2*(u[0]*v[1]-u[1]*v[0]);if(Math.abs(den)<1e-12)return null;const uu=u[0]**2+u[1]**2,vv=v[0]**2+v[1]**2,center=[a[0]+(uu*v[1]-vv*u[1])/den,a[1]+(u[0]*vv-v[0]*uu)/den],radius=Math.hypot(a[0]-center[0],a[1]-center[1]);if(p.some(q=>Math.abs(Math.hypot(q[0]-center[0],q[1]-center[1])-radius)>1e-5))return null;const start=Math.atan2(a[1]-center[1],a[0]-center[0]);let previous=start,sweep=0;for(const q of p.slice(1)){const angle=Math.atan2(q[1]-center[1],q[0]-center[0]);sweep+=Math.atan2(Math.sin(angle-previous),Math.cos(angle-previous));previous=angle;}return {uv:t=>[center[0]+radius*Math.cos(start+sweep*t),center[1]+radius*Math.sin(start+sweep*t)],steps:Math.max(8,Math.ceil(Math.abs(sweep)*16))};}
 export function contactCurves(f,ref={whole:true}){
  const plane={...f,offset:planeCoordinates(f).offset},world=uv=>worldPoint(plane,uv),wrap=c=>({...c,point:t=>world(c.uv(t))});if(!contactShape(f))return [];
+ if(f.profile==='ellipse'){
+  const o=planeCoordinates(f),a=f.angle*Math.PI/180,c=Math.cos(a),s=Math.sin(a);
+  return [wrap({uv:t=>{
+   const x=f.width/2*Math.cos(TAU*t),y=f.height/2*Math.sin(TAU*t);
+   return [o.u+x*c-y*s,o.v+x*s+y*c];
+  },steps:64})];
+ }
  if(f.profile==='circle'){const o=planeCoordinates(f),radius=f.diameter/2;return [wrap({uv:t=>[o.u+radius*Math.cos(TAU*t+f.angle*Math.PI/180),o.v+radius*Math.sin(TAU*t+f.angle*Math.PI/180)],steps:64})];}
  if(f.profile==='spline'){const curve=splineCurve(f);return [wrap({uv:t=>{const p=curve.getPoint(t);return [p.x,p.y];},steps:Math.max(32,(f.points.length-1)*16)})];}
  if(f.arc){const arc=arcCurve(f);if(arc)return [wrap(arc)];}

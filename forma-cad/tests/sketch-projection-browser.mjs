@@ -159,6 +159,46 @@ try{
  assert.deepEqual(sketchPoints(standalone[0]),sketchPoints(a));
  assert.deepEqual(sketchPoints(standalone[1]),sketchPoints(b));
  console.log('Sketch geometry reopened without its source body');
+ // A 40 mm rim projected onto a plane inclined 60 degrees has axes 40 and 20 mm.
+ const s=Math.sqrt(3)/2;
+ const cylinder={...project,features:[
+  {...defaults,kind:'extrusion',id:'rim',name:'円柱',profile:'circle',diameter:40,depth:8},
+  {kind:'plane',id:'oblique',name:'傾斜面',plane:'CUSTOM',offset:5,frame:{u:[.5,0,-s],v:[0,1,0],n:[s,0,.5]}}
+ ]};
+ async function loadFixture(name,features,bodyCount){
+  await page.locator('#file').setInputFiles({name,mimeType:'application/json',buffer:Buffer.from(JSON.stringify({...project,features}))});
+  await page.locator('#project-preview-open').click();
+  await page.waitForFunction(n=>Number(document.getElementById('body-count').textContent)===n&&document.getElementById('project-save-state').dataset.state==='loaded',bodyCount);
+ }
+ await loadFixture('oblique.forma.json',cylinder.features,1);
+ await page.locator('[data-view=top]').first().dispatchEvent('keydown',{key:'Enter'});
+ await click('fit');await page.waitForTimeout(220);
+ await tool.click();
+ await get('target').selectOption('plane-oblique');
+ await pick([20,0,8]);await checkCount(1);
+ await apply();
+ const [ellipse]=await save();
+ assert.equal(ellipse.profile,'ellipse');
+ assert.equal(ellipse.points,undefined);
+ assert.ok(Math.abs(ellipse.width-40)<1e-8&&Math.abs(ellipse.height-20)<1e-8);
+ assert.ok(Math.abs(planeCoordinates(ellipse).offset-5)<1e-8);
+ assert.ok(Math.abs(Math.abs(ellipse.angle)-90)<1e-8);
+ await page.locator('[data-history-feature="'+ellipse.id+'"] .row-label').first().evaluate(el=>el.click(),null,{timeout:5000});
+ assert.equal(await page.locator('#profile').inputValue(),'ellipse');
+ assert.equal(await page.locator('#width-label').textContent(),'長径');
+ assert.equal(await page.locator('#height-label').textContent(),'短径');
+ await page.locator('#height').fill('18',{timeout:4500});
+ await click('finish-sketch-tool');
+ await page.waitForFunction(()=>document.getElementById('finish-sketch-tool').hidden,null,{timeout:8000});
+ const [edited]=await save();
+ assert.equal(edited.profile,'ellipse');assert.equal(edited.height,18);
+ assert.equal(edited.width,ellipse.width);
+ await loadFixture('ellipse.forma.json',[ellipse],0);
+ const [reopened]=await save();
+ assert.equal(reopened.profile,'ellipse');
+ for(const key of ['width','height','angle','x','y','z'])assert.equal(reopened[key],ellipse[key]);
+ assert.equal(reopened.points,undefined);
+ console.log('Analytic 40 × 20 mm ellipse, editable axis fields and source-free reload verified');
  assert.deepEqual(errors,[]);
  console.log('Active sketch, closed outline, save and undo/redo verified',version);
 }finally{

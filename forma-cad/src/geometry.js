@@ -30,7 +30,7 @@ export const evaluator = new Evaluator(); evaluator.useGroups=false;
 // Kernel meshes have positions and normals, but no texture UVs.
 // Boolean operations only need the attributes used by our solid materials.
 evaluator.attributes=['position','normal'];
-const enums={profile:['point','rect','circle','line','region','spline','polyline'],mode:['solid','thin'],side:['inside','outside','center'],plane:['XY','XZ','YZ','CUSTOM'],operation:['new','join','cut']};
+const enums={profile:['point','rect','circle','ellipse','line','region','spline','polyline'],mode:['solid','thin'],side:['inside','outside','center'],plane:['XY','XZ','YZ','CUSTOM'],operation:['new','join','cut']};
 export function validateFeature(f){
  validateConstraintData(f);validateSketchMirrorLinkData(f);validateCountersink(f);validateCounterbore(f);validateSolidBoundaryLink(f);
  validateTaperOptions(f);
@@ -61,7 +61,8 @@ export function validateFeature(f){
  if(f.profile==='spline'&&f.tangentLengths!==undefined&&(!f.tangentLengths||typeof f.tangentLengths!=='object'||Array.isArray(f.tangentLengths)||Object.entries(f.tangentLengths).some(([k,v])=>!['start','end'].includes(k)||!Number.isFinite(v)||v<.01||v>10000)))throw Error('接線ハンドルの長さは0.01〜10000 mmで指定してください');
  for(const [k,values] of Object.entries(enums)) if(!values.includes(f[k])) throw Error('設定が不正です: '+k);
  for(const k of ['width','height','diameter','depth','wall','x','y','z','angle']) if(typeof f[k]!=='number'||!Number.isFinite(f[k])||Math.abs(f[k])>10000) throw Error('寸法は有限の数値（±10000mm以内）で入力してください。');
- for(const k of ['width','height','diameter','wall']) if(f[k]<0.1) throw Error('寸法・壁厚は0.1mm以上で入力してください。');
+ if(f.profile==='ellipse'&&(!(f.width>=f.height)||f.height<=0))throw Error('楕円の長径は短径以上、短径は0より大きくしてください。');
+ for(const k of (f.profile==='ellipse'?['diameter','wall']:['width','height','diameter','wall'])) if(f[k]<0.1) throw Error('寸法・壁厚は0.1mm以上で入力してください。');
  if(Math.abs(f.depth)<0.1) throw Error('押し出し距離は絶対値0.1mm以上にしてください。');
  if(f.holesOnly&&(f.operation!=='new'||f.mode!=='solid'||f.profile!=='region'||!f.region?.holes?.length))throw Error('新規（穴だけ）は穴のある平面を選択してください');
  if(f.profile==='line'&&f.mode!=='thin') throw Error('直線には薄い押し出しを使用してください。');
@@ -114,7 +115,13 @@ function directionalGeometry(input){
 if(f.holesOnly){const parts=f.region.holes.map(outer=>preciseRegionGeometry({...f.region,outer,holes:[]},f.depth,'solid',2,'inside',false,f.taperAngle??0,f));const result=mergeGeometries(parts);for(const part of parts)part.dispose();return result;}if(f.capHoles&&f.mode==='solid'&&f.region)f={...f,region:{...f.region,holes:[]}};if(f.profile==='region')return preciseRegionGeometry(f.region,f.depth,f.mode,f.wall,f.side,f.skipHoleWalls===true,f.taperAngle??0,f); let shape=new THREE.Shape();
  const outer=f.mode==='thin'?(f.side==='outside'?f.wall:f.side==='center'?f.wall/2:0):0;
  const inner=f.side==='inside'?f.wall:f.side==='center'?f.wall/2:0;
- if(f.profile==='rect'){
+ if(f.profile==='ellipse'){
+  if(f.mode==='thin'){
+   const region={...f,offset:planeCoordinates(f).offset,outer:sketchPoints(f).slice(0,-1),holes:[]};
+   return preciseRegionGeometry(region,f.depth,f.mode,f.wall,f.side,false,f.taperAngle??0,f);
+  }
+  shape.absellipse(0,0,f.width/2,f.height/2,0,2*Math.PI,false);
+ }else if(f.profile==='rect'){
   rectPath(shape,f.width+2*outer,f.height+2*outer);
   if(f.mode==='thin') shape.holes.push(rectPath(new THREE.Path(),f.width-2*inner,f.height-2*inner));
  }else if(f.profile==='circle'){
@@ -177,7 +184,7 @@ export function validateProject(data){
  liveLinkedCopies(data.features);assertSketchConstraints(data.features);assertSketchMirrorLinks(data.features);validateSolidBoundaryLinks(data.features);return data.features;
 }
 
-export function makeSketchGeometry(f){if(f.profile==='point')return new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(f.x,f.y,f.z)]);if(f.frame||f.profile==='spline'||f.profile==='polyline'){return new THREE.BufferGeometry().setFromPoints(sketchPoints(f).map(p=>worldPoint({...f,offset:planeCoordinates(f).offset},p)));}
+export function makeSketchGeometry(f){if(f.profile==='point')return new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(f.x,f.y,f.z)]);if(f.frame||f.profile==='ellipse'||f.profile==='spline'||f.profile==='polyline'){return new THREE.BufferGeometry().setFromPoints(sketchPoints(f).map(p=>worldPoint({...f,offset:planeCoordinates(f).offset},p)));}
  const values=[f.width,f.height,f.diameter,f.x,f.y,f.z,f.angle];
  if(!values.every(Number.isFinite)||values.some(v=>Math.abs(v)>10000)||f.width<.1||f.height<.1||f.diameter<.1)throw Error('スケッチ寸法を正しく入力してください。');
  const points=[];

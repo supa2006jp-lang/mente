@@ -1,9 +1,13 @@
+import {sketchEndpoints} from '../src/sketch-endpoint.js';
+import {contactCurves} from '../src/sketch-contact-curves.js';
+import {validateFeature} from '../src/geometry.js';
+import {wholeEllipse} from '../src/sketch-ellipse.js';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import {cadPosition,retainCadCoordinates} from '../src/cad-coordinates.js';
 import {projectionEdge,projectionFace,projectSketch} from '../src/sketch-projection.js';
-import {findRegions,sketchPoints,planeCoordinates} from '../src/regions.js';
+import {findRegions,sketchPoints,planeCoordinates,validateRegion} from '../src/regions.js';
 import {worldPoint} from '../src/frames.js';
 
 const xy={plane:'XY',offset:0};
@@ -77,8 +81,9 @@ test('parallel circular boundaries keep analytic diameters, tilted circles and s
  assert.equal(side.profile,'line');eq(side.width,10);
  const d=Math.SQRT1_2;
  const [tilted]=projectSketch([source],{plane:'CUSTOM',frame:{u:[d,0,-d],v:[0,1,0],n:[d,0,d]},offset:0});
- assert.ok(tilted.closed);assert.equal(tilted.profile,'polyline');
- const xs=tilted.points.map(p=>p[0]);eq(Math.max(...xs)-Math.min(...xs),10*d);
+ assert.equal(tilted.profile,'ellipse');assert.equal(tilted.points,undefined);
+ eq(tilted.width,10);eq(tilted.height,10*d);
+ const xs=sketchPoints(tilted).map(p=>p[0]);eq(Math.max(...xs)-Math.min(...xs),10*d);
 });
 
 test('a cylinder wall yields both rims, merges coincident projections, and cannot be a target plane',()=>{
@@ -98,4 +103,41 @@ test('arcs use the complete path and never turn into a chord',()=>{
  const arc=projectionEdge({bodyId:'b',arc:{points:[[2,0,3],[1,1,3],[0,0,3]]}});
  const [f]=projectSketch([arc],xy);
  assert.deepEqual(f.points,[[2,0],[1,1],[0,0]]);assert.equal(f.closed,false);
+});
+
+test('rotated ellipse stores dimensions and remains independent after JSON round-trip',()=>{
+ const d=Math.sqrt(.5),c=.5,s=Math.sqrt(1-c*c);
+ const plane={plane:'CUSTOM',offset:13,frame:{u:[d*c,d,-d*s],v:[-d*c,d,d*s],n:[s,0,c]}};
+ const rim=circle(4,7.25);
+ const source=projectionEdge({bodyId:'b',circle:rim});
+ const reverse=projectionEdge({bodyId:'c',circle:{...rim,points:[...rim.points].reverse()}});
+ const all=projectSketch([source,reverse],plane);assert.equal(all.length,1);
+ const [f]=JSON.parse(JSON.stringify(all));rim.radius=3;plane.frame.u[0]=0;
+ assert.equal(f.profile,'ellipse');assert.equal(f.points,undefined);
+ eq(f.width,14.5);eq(f.height,7.25);eq(planeCoordinates(f).offset,13);
+ eq(Math.abs(Math.cos(f.angle*Math.PI/180)),d);
+ assert.deepEqual(sketchEndpoints(f),[]);
+ const curves=contactCurves(f);
+ assert.equal(curves.length,1);
+ const center=new THREE.Vector3(f.x,f.y,f.z);
+ eq(curves[0].point(0).distanceTo(center),7.25);
+ eq(curves[0].point(.25).distanceTo(center),7.25*c);
+ const [r]=findRegions([f]);eq(r.area,Math.PI*7.25**2*c);
+ assert.equal(r.ellipses.length,1);
+ const reversed=[...r.outer].reverse();
+ assert.equal(wholeEllipse(r.ellipses,reversed).sign,-1);
+ reversed[2]=[reversed[2][0]+.001,reversed[2][1]];
+ assert.equal(wholeEllipse(r.ellipses,reversed),null);
+});
+
+test('splitting an ellipse leaves two clipped regions, not two full ellipses',()=>{
+ const a=Math.SQRT1_2,plane={plane:'CUSTOM',frame:{u:[a,0,-a],v:[0,1,0],n:[a,0,a]},offset:0};
+ const [ellipse]=projectSketch([projectionEdge({bodyId:'b',circle:circle(0)})],plane);
+ const [line]=projectSketch([edge([0,-10,0],[0,10,0])],plane);
+ const regions=findRegions([ellipse,line]);
+ assert.equal(regions.length,2);assert.ok(regions.every(r=>!r.ellipses));
+ assert.throws(()=>validateFeature({...ellipse,height:0}));
+ assert.throws(()=>validateFeature({...ellipse,height:11}));
+ const [region]=findRegions([ellipse]);
+ assert.throws(()=>validateRegion({...region,ellipses:[{...region.ellipses[0],angle:NaN}]}));
 });

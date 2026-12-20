@@ -6,7 +6,7 @@ export function trimSketch(source,features,hit){
  if(n<1)return [];
  const closed=Math.hypot(...sub(ps[0],ps[n]))<eps,cuts=closed?[]:[0,n];
  // Shape corners are boundaries; tessellation vertices on curves are not.
- if(!['circle','spline'].includes(source.profile)&&!source.arc){for(let i=closed?0:1;i<n;i++){const a=sub(ps[i],ps[(i+n-1)%n]),b=sub(ps[i+1],ps[i]);if(Math.abs(Math.atan2(cross(a,b),a[0]*b[0]+a[1]*b[1]))>.2)cuts.push(i);}}
+ if(!['circle','ellipse','spline'].includes(source.profile)&&!source.arc){for(let i=closed?0:1;i<n;i++){const a=sub(ps[i],ps[(i+n-1)%n]),b=sub(ps[i+1],ps[i]);if(Math.abs(Math.atan2(cross(a,b),a[0]*b[0]+a[1]*b[1]))>.2)cuts.push(i);}}
  for(const f of features){if(f.id===source.id||f.kind!=='sketch'||f.groupHidden)continue;const fb=basisFor(f),fo=planeCoordinates(f).offset;if(Math.abs(Math.abs(fb.n.dot(basis.n))-1)>1e-6||Math.abs(fo*fb.n.dot(basis.n)-offset)>1e-5)continue;
  const qs=sketchPoints(f).map(p=>{const w=worldPoint({...f,offset:fo},p);return [w.dot(basis.u),w.dot(basis.v)];});
  for(let i=0;i<n;i++)for(let j=1;j<qs.length;j++){const a=ps[i],r=sub(ps[i+1],a),b=qs[j-1],s=sub(qs[j],b),q=sub(b,a),den=cross(r,s);

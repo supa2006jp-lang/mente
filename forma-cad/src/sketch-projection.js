@@ -142,22 +142,23 @@ export function projectSketch(sources,target,{groupId=crypto.randomUUID(),groupN
   if(path.circle){
    const circle=path.circle,c=vec(circle.center),center=uv(c),axis=circleNormal(circle);
    const major=n.clone().cross(axis),r=circle.radius;
-   if(major.length()<1e-9&&2*r>=.1&&2*r<=10000){
+   // Orthogonal projection preserves the radius along the intersection of
+   // the planes. The other radius is foreshortened by the normal dot product.
+   const scale=Math.min(1,Math.abs(axis.dot(n)));
+   if(major.length()<1e-12&&2*r>=.1&&2*r<=10000){
     add('circle'+key([...center,r]),center,{profile:'circle',diameter:2*r});
     continue;
    }
-   if(major.length()<1e-9)major.copy(u);
-   major.normalize().multiplyScalar(r);
-   if(Math.abs(axis.dot(n))<1e-10){line(uv(c.clone().sub(major)),uv(c.clone().add(major)));continue;}
-   // Tilted circles become ellipses. Include all four extrema and preserve
-   // at least the source sampling density, with a 0.005 mm chord tolerance.
-   const minor=axis.clone().cross(major);
-   const count=4*Math.ceil(Math.max(128,path.points.length,Math.PI/Math.acos(1-Math.min(.005/r,1)))/4);
-   if(count>20000)throw Error('投影する円の点数がスケッチの上限を超えています。');
-   for(let i=0;i<count;i++){
-    const angle=i*2*Math.PI/count;
-    points.push(uv(c.clone().addScaledVector(major,Math.cos(angle)).addScaledVector(minor,Math.sin(angle))));
+   if(major.length()<1e-12)major.copy(u);
+   major.normalize();
+   if(scale<1e-13){
+    line(uv(c.clone().addScaledVector(major,-r)),uv(c.clone().addScaledVector(major,r)));
+    continue;
    }
+   const angle=Math.atan2(major.dot(v),major.dot(u));
+   const id=key([...center,r,r*scale,Math.cos(2*angle),Math.sin(2*angle)]);
+   add('ellipse'+id,center,{profile:'ellipse',width:2*r,height:2*r*scale,angle:angle*180/Math.PI});
+   continue;
   }else{
    for(const p of path.points){
     const q=uv(vec(p));

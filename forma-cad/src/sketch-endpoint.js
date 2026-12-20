@@ -4,7 +4,7 @@ import {defaults} from './geometry.js';
 
 // Sampled curve vertices are not endpoints. Only keep true ends/corners.
 export function sketchEndpoints(feature){
- if(feature.kind!=='sketch'||feature.groupHidden||['point','circle'].includes(feature.profile))return [];
+ if(feature.kind!=='sketch'||feature.groupHidden||['point','circle','ellipse'].includes(feature.profile))return [];
  let points=sketchPoints(feature);
  if(feature.profile==='spline'||feature.arc){if(feature.closed)return [];points=[feature.points[0],feature.points.at(-1)];}
  const result=[],plane={...feature,offset:planeCoordinates(feature).offset};
