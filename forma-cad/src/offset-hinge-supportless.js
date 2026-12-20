@@ -1,5 +1,6 @@
 import * as R from 'replicad';
 import {fuseSolids} from './solid-fuse.js';
+import {coverCut} from './offset-hinge-cover-tools.js';
 
 // +X points into the lid. In snapLidTools the same bodies were turned
 // about Y, so a point on the collar has hinge Z = -contour X.
@@ -84,7 +85,7 @@ export function supportlessCover({body,lid,side,pos,gap,p,t,hold,verify}){
   const slots=channels.map(({lo,hi})=>wedge(lo,hi,true));
   const fixed=hold(fuseSolids([body,...ribs]));
   const cutter=slots.length===1?slots[0]:hold(R.makeCompound(slots.map(s=>s.clone())).asShape3D());
-  const moving=hold(lid.cut(cutter));
+  const moving=hold(coverCut(lid,cutter));
   if(R.measureVolume(fixed)<=R.measureVolume(body)||R.measureVolume(moving)>=R.measureVolume(lid))
    return skip('リブと逃げ溝を一緒に作れません。取付方向を確認してください。');
   const separation=verify(fixed,moving);

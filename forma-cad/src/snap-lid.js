@@ -31,7 +31,7 @@ export function snapLidInfo(lower,upper){if(!lower||!upper||lower===upper)throw 
 // Both lid commands use the same shoulder, neck, retaining bead and groove.
 // In the hinge frame the mating faces have already been separated. Bridge
 // that gap with the neck and measure insertion from the actual lid mouth.
-export function snapLidTools(lower,upper,p,hold,gap=0){
+export function snapLidTools(lower,upper,p,hold,gap=0,{cut=(a,b)=>a.cut(b),fuse=(a,b)=>a.fuse(b)}={}){
   p=resolveRidge(p);
   let info;
   try{info=snapLidInfo(lower,upper);}catch(error){
@@ -71,13 +71,13 @@ export function snapLidTools(lower,upper,p,hold,gap=0){
   const tip=mouth+p.insertion;
   const neckOuter=entry.body?taper([[seam-.02,neckOffset],[tip-entry.body,neckOffset],[tip,neckOffset+entry.body]]):
    prism(neckOffset,seam-.02,p.insertion+gap+.02);
-  const neckInner=prism(p.bodyWall,seam-.1,p.insertion+gap+.2,null,true,true),neckHollowTool=dividerTool?hold(neckInner.cut(dividerTool)):neckInner,neck=hold(neckOuter.cut(neckHollowTool));
-  const peak=mouth+p.insertion*.5,ridgeOuter=taper([[peak-fit.bottom,neckOffset],[peak,neckOffset-p.ridge],[peak+fit.top,neckOffset]]),ridgeInner=prism(p.bodyWall,peak-fit.bottom-.1,fit.width+.2,null,true,true),ridge=roundBead(hold(ridgeOuter.cut(ridgeInner)),peak,fit.tip,hold);
+  const neckInner=prism(p.bodyWall,seam-.1,p.insertion+gap+.2,null,true,true),neckHollowTool=dividerTool?hold(neckInner.cut(dividerTool)):neckInner,neck=hold(cut(neckOuter,neckHollowTool));
+  const peak=mouth+p.insertion*.5,ridgeOuter=taper([[peak-fit.bottom,neckOffset],[peak,neckOffset-p.ridge],[peak+fit.top,neckOffset]]),ridgeInner=prism(p.bodyWall,peak-fit.bottom-.1,fit.width+.2,null,true,true),ridge=roundBead(hold(cut(ridgeOuter,ridgeInner)),peak,fit.tip,hold);
   const contour=hold(inset(neckOffset));
   const placed=layoutRidge(ridge,contour,p,peak,fit,hold);
   if(placed.layout)entry.layout=placed.layout;
   const pads=entry.pad?addPlayPads(neck,contour,neckOffset,seam-.02,mouth,entry.pad,taper,hold):neck;
-  const neckRidge=hold(pads.fuse(placed.shape));
+  const neckRidge=hold(fuse(pads,placed.shape));
   const lidCavity=entry.lid?taper([[mouth-.1,p.lidWall-entry.lid-.1],[mouth+entry.lid,p.lidWall],[mouth+lidHeight-p.floor,p.lidWall]]):
    prism(p.lidWall,mouth-.1,lidHeight-p.floor+.1);
   const grooveOuter=taper([[peak-fit.grooveBottom,p.lidWall],[peak,p.lidWall-fit.grooveDepth],[peak+fit.grooveTop,p.lidWall]]);

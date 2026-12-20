@@ -1,4 +1,5 @@
 import {coverBevels} from './offset-hinge-cover-fit.js';
+import {coverCut,coverCommon,coverFuse,closestSupports} from './offset-hinge-cover-tools.js';
 import {supportlessCover} from './offset-hinge-supportless.js';
 import * as R from 'replicad';
 import {pocketRim,relievePocket} from './offset-hinge-pocket.js';
@@ -49,7 +50,7 @@ function coveredHingeBodies(local,pair,s,pos,axisX,side,hold,checkSolid){
  const rim=local.map(shape=>pocketRim(shape,pos.pocket,hold));
  // Only the selected layout determines which parts of the ridge remain.
  // Bed orientation affects the support check, never the collar or pads.
- const t=snapLidTools(upright(rim[0],0),upright(rim[1],-s.gap),p,hold,s.gap);
+ const t=snapLidTools(upright(rim[0],0),upright(rim[1],-s.gap),p,hold,s.gap,{cut:coverCut,fuse:coverFuse});
  const [low,high]=t.info.bounds;
  // A flat print can put the hinge axis far below the mouth of a shallow
  // lid. At the point the tip crosses the mouth, compare the swept radii.
@@ -61,17 +62,20 @@ function coveredHingeBodies(local,pair,s,pos,axisX,side,hold,checkSolid){
      Math.hypot(back,tip)<Math.hypot(back-p.ridge,mouth)-tol)
    throw Error('平置きの軸位置では開閉時に差し込み部が当たります。「横へ延長・横倒し」を選ぶか、差し込み高さを小さくしてください。');
  }
- const base=hold(pair[0].cut(tool(t.hollowTool)));
+ const base=hold(coverCut(pair[0],tool(t.hollowTool)));
  const neck=tool(t.neckRidge);
  let body=hold(fuseSolids([base,neck]));
- const empty=hold(pair[1].cut(tool(t.lidCavity)));
- let lid=hold(empty.cut(tool(t.grooveOuter)));
+ const empty=hold(coverCut(pair[1],tool(t.lidCavity)));
+ let lid=hold(coverCut(empty,tool(t.grooveOuter))),supports;
  function verify(fixed,moving){
   for(const shape of [fixed,moving]){
    checkSolid(shape);
    singleCavity(shape,hold);
   }
-  const {distance:gap,overlap}=solidContact(fixed,moving);
+  supports=undefined;
+  const {distance:gap,overlap}=solidContact(fixed,moving,query=>{
+   if(s.coverAutoFit||s.autoRelief)supports=closestSupports(query,hold);
+  });
   if(!(gap>tol)||overlap>tol)
    throw Error('被せ蓋と本体が干渉します。山と溝のすき間を増やしてください。');
   return gap;
@@ -97,16 +101,16 @@ function coveredHingeBodies(local,pair,s,pos,axisX,side,hold,checkSolid){
   const y0=Math.max(keepTo,min.y-margin);
   if(x0>=x1-tol||y0>=max.y+margin-tol)return null;
   const window=hold(R.makeBox([x0,y0,min.z-margin],[x1,max.y+margin,max.z+margin]));
-  const cutter=hold(tool(t.mouthTool(depth)).intersect(window));
-  const result=hold(lid.cut(cutter));
+  const cutter=hold(coverCommon(tool(t.mouthTool(depth)),window));
+  const result=hold(coverCut(lid,cutter));
   checkSolid(result);singleCavity(result,hold);
   const removed=R.measureVolume(lid)-R.measureVolume(result);
   if(!(removed>tol))throw Error('蓋の内側に削れる部分がありません。');
   return {shapes:[body,result],removed,depth,surface:'ふたの内側'};
  };
- const bevel=s.coverAutoFit?coverBevels({shapes,neck,mouth:s.gap/2,t,p,hold,tool,
+ const bevels=s.coverAutoFit?coverBevels({shapes,neck,mouth:s.gap/2,t,p,hold,tool,
   validate:shape=>{checkSolid(shape);singleCavity(shape,hold);}}):null;
- return {shapes,capacity,relieve,bevel,cover:{...p,entry:t.entry,ridgeFit:t.fit,neckWall:t.neckWall,retention:t.fit.retention,separation,point,
+ return {shapes,capacity,relieve,...bevels,supports,cover:{...p,entry:t.entry,ridgeFit:t.fit,neckWall:t.neckWall,retention:t.fit.retention,separation,point,
   ...(support?{supportless:support.report}:{})}};
 }
 

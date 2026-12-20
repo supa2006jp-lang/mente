@@ -22,7 +22,7 @@ const hasExteriorVertex=(a,b)=>a.vertices.some(({point,tolerance})=>point.some((
 // in BOTH directions for EVERY solid pair; otherwise run the exact Common.
 // Wrapping each solid avoids the costly redundant interior classification in
 // DistShapeShape. No mesh approximation or relaxed distance tolerance is used.
-export function coilMotionContact(a,b){
+export function coilMotionContact(a,b,onSeparated){
  const oc=R.getOC(),query=new oc.BRepExtrema_DistShapeShape(),left=a.solids,right=b.solids;
  const firstRecords=[],secondRecords=[];
  let distance=Infinity,separated=left.length>0&&right.length>0;
@@ -41,6 +41,8 @@ export function coilMotionContact(a,b){
    }
   }
   if(!Number.isFinite(distance))throw Error('開閉のすき間を測定できませんでした');
+  // The last native query represents the global minimum only for one pair.
+  if(separated&&left.length===1&&right.length===1)onSeparated?.(query);
   const overlap=separated?0:coilOverlapVolume(a,b);
   return {overlap,distance:overlap>0?0:distance};
  }finally{query.delete();firstRecords.concat(secondRecords).forEach(r=>r.shape.delete());left.forEach(s=>s.delete());right.forEach(s=>s.delete());}

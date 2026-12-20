@@ -149,13 +149,20 @@ export function inspectHinge(result,limits,s,onProgress,cutBacks){
 }
 
 function inspectWithTrees(result,limits,s,onProgress,cutBacks,originals){
- const {shapes,relieve,cover}=result;
+ const {shapes,relieve,cover,bevelRange}=result;
  const tracks=[new THREE.Box3(),new THREE.Box3()],point=new THREE.Vector3();
+ let tryBevel=true;
  const record=(line,inverse)=>{
+  let movingMin=Infinity;
   for(const p of [line.start,line.end]){
    tracks[0].expandByPoint(p);
    tracks[1].expandByPoint(point.copy(p).applyMatrix4(inverse));
+   movingMin=Math.min(movingMin,point.x);
   }
+  // One whole rigid segment beyond BOTH cutters survives every bevel,
+  // even a combined cut. Keep recording the full tracks for lid relief.
+  if(bevelRange&&Math.max(line.start.x,line.end.x)<bevelRange.fixedFrom&&
+     movingMin>bevelRange.movingTo)tryBevel=false;
  };
  onProgress?.({stage:'0～180° の開閉中の干渉を調べています'});
  const improve=!!(s.coverAutoFit&&cover&&result.bevel);
@@ -163,7 +170,7 @@ function inspectWithTrees(result,limits,s,onProgress,cutBacks,originals){
  if(!initial.rigid.length||!s.autoRelief&&!improve)return initial;
  const test=pair=>scanHinge(pair,limits,null,originals,true);
  if(improve){
-  const match=fitSwing(result,tracks,limits,test,onProgress);
+  const match=fitSwing(result,tracks,limits,test,onProgress,tryBevel);
   if(!match)return initial;
   const {trial,after}=match,{removed,depth,surface,bevel}=trial;
   result.shapes=trial.shapes;

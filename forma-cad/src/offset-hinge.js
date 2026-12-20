@@ -7,6 +7,7 @@ import {coilMotionContact as solidContact} from './coil-collision.js';
 import {hingePocket,relievePocket} from './offset-hinge-pocket.js';
 import {polygonMount} from './offset-hinge-polygon.js';
 import {hingeLimits,inspectHinge,optimiseHinge} from './offset-hinge-sweep.js';
+import {gapAfterCuts} from './offset-hinge-cover-tools.js';
 import {hingeDimensions} from './offset-hinge-section.js';
 import {flatFoundation,offsetFoot,flatKnuckle} from './offset-hinge-foot.js';
 import {sideFoundation,sidePair,sideMinimumLength} from './offset-hinge-side.js';
@@ -336,7 +337,7 @@ function buildHinge(a,b,s,onProgress){
    inspectHinge(result,hingeLimits(s,pos,side,localBoxes,flat?.axisX??0,latch,result.cover),s,onProgress,
     tracks=>trimHingeBacks(tracks,parents,local,pair,s,pos,hold,checkSolid)):null;
   const {shapes,capacity,cover}=result;
-  if(cover&&swing?.relief)cover.separation=R.measureDistanceBetween(...shapes);
+  if(cover&&swing?.relief)cover.separation=gapAfterCuts(shapes,cover.separation,result.supports);
   const base=n.clone().multiplyScalar(offset+s.gap/2).addScaledVector(d,pos.top).addScaledVector(k,center);
   const pose=q.clone(),sense=side?.reverse?-1:1,build=side?k.clone().multiplyScalar(sense):flat?n:d,axisX=flat?.axisX??0;
   // An explicit opening belongs to the solids and survives replay.
