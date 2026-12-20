@@ -1,23 +1,29 @@
 (function () {
     'use strict';
     const P = MaintenanceApp.prototype;
-    const targetKey = 'unified_search_target_types_v2';
+    const targetKey = 'unified_search_target_types_v3';
     P.unifiedSearchTargets = Object.freeze({
-        history: '履歴', guide: '手順書', notebook: '連絡帳', todo: 'ToDo', memo: 'メモ', task: '定期メンテ', part: '部品'
+        history: '履歴', guide: '手順書', notebook: '連絡帳', todo: 'ToDo', memo: 'メモ', task: '定期メンテ', part: '部品', tips: 'TIPS'
     });
     const allTargets = Object.keys(P.unifiedSearchTargets);
-    function readTargets(saved, legacy) {
+    function readTargets(saved, version = 1) {
         if (!Array.isArray(saved)) return allTargets.slice();
         const types = allTargets.filter(type => saved.includes(type));
-        if (legacy && (!types.length || allTargets.every(type => type === 'part' || types.includes(type)))) return allTargets.slice();
+        // Expand a previous "all", never an explicit subset or a saved empty v2/v3 selection.
+        if (version < 2 && !types.length) return allTargets.slice();
+        if (version < 3 && allTargets.every(type => type === 'tips' || (version < 2 && type === 'part') || types.includes(type))) {
+            return allTargets.slice();
+        }
         return types;
     }
     P.getSavedUnifiedSearchTargetTypes = function () {
         try {
-            const current = localStorage.getItem(targetKey);
-            const raw = current ?? localStorage.getItem('unified_search_target_types');
-            return readTargets(JSON.parse(raw), current === null);
-        } catch (_) { return allTargets.slice(); }
+            for (const [key, version] of [[targetKey, 3], ['unified_search_target_types_v2', 2], ['unified_search_target_types', 1]]) {
+                const raw = localStorage.getItem(key);
+                if (raw != null) return readTargets(JSON.parse(raw), version);
+            }
+        } catch (_) { /* use all types if this browser cannot read a saved selection */ }
+        return allTargets.slice();
     };
     P.saveUnifiedSearchTargetTypes = function (types = this.getUnifiedSearchTargetTypes()) {
         try { localStorage.setItem(targetKey, JSON.stringify(types)); } catch (_) {}
@@ -62,7 +68,7 @@
             ...(scope === 'view' && this.currentView === 'history' ? { historyMatch: historyMatch(this.historyReturnContext) } : {}),
             query: document.getElementById(scope === 'all' ? 'notebook-search' : 'global-search')?.value || '',
             period: document.getElementById('notebook-search-period')?.value || 'all',
-            targetVersion: 2, targets: this.getSavedUnifiedSearchTargetTypes(),
+            targetVersion: 3, targets: this.getSavedUnifiedSearchTargetTypes(),
             dates: this.getPeriodDateState(scope === 'all' ? 'all' : this.currentView),
             props: Object.fromEntries((scope === 'view' ? viewProps[this.currentView] || [] : []).map(p => [p, clone(this[p])])) };
     };
@@ -112,8 +118,8 @@
             const period = document.getElementById('notebook-search-period');
             if (preset.scope === 'all') {
                 period.value = preset.period || 'all';
-                if (Array.isArray(preset.targets) && (preset.targets.length || preset.targetVersion === 2)) {
-                    this.saveUnifiedSearchTargetTypes(readTargets(preset.targets, preset.targetVersion !== 2));
+                if (Array.isArray(preset.targets) && (preset.targets.length || preset.targetVersion >= 2)) {
+                    this.saveUnifiedSearchTargetTypes(readTargets(preset.targets, preset.targetVersion));
                 }
                 await this.openShiftNotebookSearchResults(input.value, period.value);
             } else {

@@ -13729,6 +13729,10 @@ button.compact-detail-card:focus-visible {
     border-color: #cbd5e1;
 }
 
+.notebook-search-result.unified.tips {
+    border-left-color: #7c3ec3;
+}
+
 .notebook-search-result.unified.memo {
     border-left-color: #f59e0b;
 }
@@ -14525,6 +14529,13 @@ button.compact-detail-card:focus-visible {
     color: #1e40af;
     font-weight: 950;
     cursor: pointer;
+}
+
+.unified-search-type.tips,
+.unified-search-classification button.tips {
+    border-color: #c4b5fd;
+    background: #f3edff;
+    color: #6133a6;
 }
 
 .unified-search-classification button.empty {
@@ -53298,3 +53309,91 @@ dialog.tips-tool-dialog[open] { display: grid; grid-template: auto minmax(0,1fr)
 .tips-delete-undo-toast > span:first-child { overflow-wrap: anywhere; min-width: 0; max-height: 5.4em; overflow: auto; }
 .tips-delete-undo-toast .undo-countdown, .tips-delete-undo-toast button { white-space: nowrap; flex: none; }
 .tips-delete-undo-toast button { border-radius: .55rem; min-height: 2rem; }
+
+/* TIPS in search and in a part, machine or guide. Preserve the source form
+   behind the standard preview, even while its photo viewer is open. */
+#tips-lookup-reader {
+    box-sizing: border-box; margin: 0; padding: 0; border: 0; max-width: none; max-height: none;
+    width: 100%; height: 100dvh; background: transparent; overflow: hidden; color: var(--text-main);
+}
+#tips-lookup-reader::backdrop { background: transparent; }
+#tips-lookup-reader [data-lookup-back] { color: #fff; background: #204eac; border-color: #204eac; font-weight: 750; }
+#tips-lookup-reader [data-lookup-back]:hover { background: #163882; }
+.tips-related {
+    color: #342553; border: 1px solid #b9abdf; border-radius: .72rem;
+    margin: .65rem 0 1rem; min-width: 0; max-width: 100%; background: #f4f1ff;
+}
+.tips-related > summary {
+    display: flex; gap: .55rem; align-items: center; padding: .6rem .8rem;
+    min-height: 2.6rem; font-size: .91rem; color: #4c2985; font-weight: 800; cursor: pointer;
+    list-style: none; border-radius: .7rem;
+}
+.tips-related > summary::-webkit-details-marker { display: none; }
+.tips-related > summary span { min-width: 0; overflow-wrap: anywhere; }
+.tips-related > summary b { white-space: nowrap; background: #6241ac; color: #fff; padding: .12rem .55rem; border-radius: 1rem; font-size: .83rem; }
+.tips-related > summary i:last-child { margin-left: auto; }
+.tips-related[open] > summary i:last-child { transform: rotate(180deg); }
+.tips-related > div {
+    display: grid; gap: .35rem; padding: 0 .5rem .5rem; grid-template-columns: minmax(0, 1fr);
+    max-height: min(40dvh, 19rem); overflow: auto; overscroll-behavior: contain;
+}
+.tips-related > div > button {
+    display: flex; align-items: center; gap: .6rem; padding: .56rem; background: white;
+    border: 1px solid #cfc6e5; border-radius: .55rem; text-align: left; font: inherit;
+    color: #1f2d4d; min-width: 0; cursor: pointer;
+}
+.tips-related button > span { min-width: 0; flex: 1; overflow-wrap: anywhere; }
+.tips-related button small { display: block; color: #5f4397; font-size: .76rem; font-weight: 750; }
+.tips-related button b { font-size: .91rem; }
+.tips-related .tips-photo-thumb { width: 3rem; height: 3rem; object-fit: contain; border-radius: .35rem; }
+.tips-related :is(button, summary):hover { background: #e7e0ff; }
+.tips-related :is(button, summary):focus-visible { outline: 3px solid #5a37ad; outline-offset: -3px; }
+
+.tips-photo-tools-actions[hidden] { display: none; }
+.tips-caption-label {
+    display: grid; gap: .25rem; min-width: 0; margin: .42rem 0 0;
+    color: #143d70; font-size: .84rem; font-weight: 750; text-align: left;
+}
+.tips-caption-label input[data-photo-caption] {
+    box-sizing: border-box; min-width: 0; width: 100%; padding: .48rem .56rem; margin: 0;
+    background: white; border: 1px solid #89a9d3; border-radius: .48rem;
+    color: #102b49; font-size: .95rem; font-weight: 500;
+}
+.tips-caption-label input:focus-visible { outline: 2px solid #145dbe; outline-offset: 1px; }
+.tips-note-preview-image-grid button { align-content: start; }
+.tips-photo-caption {
+    display: block; min-width: 0; padding: .34rem .56rem; text-align: left;
+    font-size: .96rem; font-weight: 750; line-height: 1.5; white-space: normal;
+    overflow-wrap: anywhere; background: #edf6ff; color: #113966; border-left: 3px solid #3074ba;
+}
+.tips-attachment-viewer-card footer:has(.tips-photo-caption) { flex-wrap: wrap; gap: .45rem; }
+.tips-attachment-viewer-card footer .tips-photo-caption {
+    flex: 1 1 14rem; margin-right: auto; max-height: 18dvh; overflow-y: auto;
+}
+@media (max-width: 520px) {
+    .tips-attachment-viewer-card footer .tips-photo-caption { flex-basis: 100%; }
+}
+
+/* Keep the label (open and add) and the fold control separately operable. */
+.tips-circle-group .tips-circle-leaves[hidden] { display: none !important; }
+.tips-circle-node-wrap.branch { align-items: stretch; }
+.tips-circle-node-wrap.branch > button.branch { flex: 1 1 auto; padding-inline-end: .45rem; }
+.tips-fold-branch {
+    display: grid; place-items: center; color: var(--circle-ink);
+    border: 0; border-inline-start: 1px solid var(--circle-line); background: transparent;
+    font-size: .82rem; cursor: pointer; padding: 0; min-width: 2.22rem; min-height: 2.35rem;
+    border-radius: 0 2rem 2rem 0; line-height: 1;
+}
+.tips-fold-branch:hover, .tips-fold-branch[aria-expanded=false] { background: color-mix(in srgb, var(--circle-line) 21%, white); }
+.tips-fold-branch:focus-visible { outline: 3px solid var(--circle-ink); outline-offset: -3px; }
+@container tipscircle (width > 46rem) {
+    .tips-circle-group.fan .tips-circle-wing.west .folded .tips-circle-node-wrap.branch { grid-column: 2; }
+}
+@container tipscircle (width < 26rem) or (46rem < width < 65rem) {
+    .tips-circle-group:is(.fan, .orbit, .single) .tips-circle-node-wrap.branch {
+        flex-wrap: wrap; border-radius: 1rem; justify-content: center;
+    }
+    .tips-circle-node-wrap.branch > button.branch { flex-basis: 5.7rem; padding-inline: .32rem; }
+    .tips-circle-node-wrap.branch > button.branch i { display: none; }
+    .tips-fold-branch { flex: 1 0 2.22rem; min-height: 2rem; border: none; border-radius: .9rem; }
+}

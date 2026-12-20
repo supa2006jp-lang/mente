@@ -168,6 +168,7 @@
             `;
 
             const form = document.getElementById('machine-form');
+            if (machine) this.insertRelatedTips?.(form, 'machine', machine.id);
             form.dataset.departmentId = store.data.currentDepartmentId;
             form.initialTaskIds = new Set(tasks.map(task => String(task.id)));
             // Add existing tasks or one empty row
@@ -2115,6 +2116,7 @@
     }
 
     openModal(type, title, renderFn) {
+        if (this._tipsLookup) this.closeTipsNotePreview();
         document.getElementById('sudden-guide-reference')?.close();
         const overlay = document.getElementById('modal-overlay');
         const container = document.getElementById('modal-container');
@@ -3764,6 +3766,8 @@
                 const section = event.target.closest('details');
                 if (section) section.open = true;
             }, true);
+            if (storedMaster) this.insertRelatedTips?.(content.querySelector('.pm-block .pm-fields'),
+                'part', MaintenanceStore.partIdentityKey(canonName, canonModel));
             this.setupPartSupplierSelect(master);
             const stockInput = document.getElementById('pm-stock');
             if (displayedStock != null) this.setupPartStockReceipt(storedMaster, stockInput);
@@ -4826,6 +4830,7 @@
     }
 
     closeModal() {
+        if (this._tipsLookup) this.closeTipsNotePreview();
         document.getElementById('sudden-guide-reference')?.close();
         const closedType = document.getElementById('modal-container')?.dataset.modalType;
         this.endEditDraft?.(document.getElementById('modal-container'), { saved: !!this._modalSaveInProgress });
@@ -5818,6 +5823,7 @@
                     </aside>
                 </div>
             `;
+            if (!draft && source?.guide) this.insertRelatedTips?.(content.querySelector('#g-title').closest('.form-group'), 'guide', source.id);
             this.updateGuideTextLayout();
             this.setupGuidePageBreakResizeObserver();
             this.updateGuidePhotoTokenHighlights();

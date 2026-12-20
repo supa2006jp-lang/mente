@@ -6315,6 +6315,7 @@ test('password-free startup defaults to global parts search and opens the matchi
     await reloadApp(page, 'saved search types');
     assert.equal(await run(() => app.getSavedUnifiedSearchTargetTypes().includes('part')), false);
     assert.deepEqual(await run(() => {
+        localStorage.removeItem('unified_search_target_types_v3');
         localStorage.removeItem('unified_search_target_types_v2');
         localStorage.setItem('unified_search_target_types', JSON.stringify(['guide', 'task']));
         return app.getSavedUnifiedSearchTargetTypes();
@@ -35718,4 +35719,506 @@ test('TIPS eight: a full department backup restores text history, cover and live
         return [restored.success,first().tipsRevisions[0].body,first().attachments[1].tipsCover,
             q('[data-preview-links] button').disabled,first().tipsLinks[0].id];
     }), [true,'ABCDE',true,false,'work-8']);
+});
+
+test('TIPS access: global results use the current department, Japanese dates, mixed-width terms and photo descriptions', async t => {
+    const {run} = await openTipsEight(t);
+    assert.deepEqual(await run(async () => {
+        const {first, photo, data, select} = eight;
+        const image = await app.readTipsFile(photo('ﾌｨﾙﾀＡＢ.png'));
+        image.tipsCaption = '交換完了';
+        Object.assign(first(), {owner:'甲',body:'動作を確認',attachments:[image],updatedAt:'2026-04-14T16:00:00Z'});
+        data().tipsNotes.push({...first(), id: 'other', owner: '乙', updatedAt:'2026-04-14T14:59:59Z'});
+        store.data.deptData.other = {tipsNotes:[{...first(),id:'foreign'}]};
+        data().tipsTrash = [{note:{...first(),id:'removed'}}];
+        const hits = (q,p) => app.collectUnifiedSearchResults(q,p).filter(r=>r.type === 'tips');
+        const mixed = hits('メンバー 連絡帳 フィルタab 動作 完了');
+        app.customStartDate = app.customEndDate = '2026-04-15';
+        const one = hits('動作','CUSTOM');
+        select('乙');
+        const mine = hits('動作').map(n => n.owner);
+        select('');
+        return [mixed.map(n=>n.id),mixed[0].matchLabels,one.map(n=>n.id),mine,hits('動作').length];
+    }), [['c0-0','other'],['グループ','分岐','本文','添付名','写真の説明'],['c0-0'],['乙'],0]);
+});
+
+test('TIPS access: v2 all gains TIPS while v2 subset, empty selections and new opt-outs round trip', async t=>{
+    const {run, page} = await openTipsEight(t);
+    assert.deepEqual(await run(async ()=>{
+        const key = 'unified_search_target_types_v2';
+        const old = Object.keys(app.unifiedSearchTargets).filter(id=>id!=='tips');
+        const load = list=>{
+            localStorage.setItem(key,JSON.stringify(list));return app.getSavedUnifiedSearchTargetTypes();
+        };
+        const values = [load(old).includes('tips'),load(['part']),load([])];
+        app.saveUnifiedSearchTargetTypes(old);
+        const preset = app.captureNamedSearch('確認');
+        return [...values,preset.targetVersion,preset.targets.includes('tips')];
+    }),[true,['part'],[],3,false]);
+    await reloadApp(page,'persist TIPS opt out');
+    assert.equal(await run(()=>app.getSavedUnifiedSearchTargetTypes().includes('tips')),false);
+});
+
+test('TIPS access: named searches migrate old targets and preserve intentionally empty or TIPS-only presets',async t=>{
+    const {run} = await openTipsEight(t);
+    assert.deepEqual(await run(async()=>{
+        const {q,all}=eight;
+        const old=Object.keys(app.unifiedSearchTargets).filter(id=>id!=='tips');
+        const values=[];
+        for(const [i,targets] of [old,[],['tips'],['guide']].entries()){
+            const preset = { ...app.captureNamedSearch('記録'+i), scope:'all', query:'ABCDE',
+                targets, targetVersion:i<2?2:3 };
+            app.writeNamedSearches([preset]);
+            await app.applyNamedSearch(preset.name);
+            values.push([q('.unified-search-target-check[value=tips]').checked, all('.unified-search-target-check:checked').length]);
+            app.closeModal();
+        }
+        return values;
+    }),[[true,8],[false,0],[true,1],[false,1]]);
+});
+
+test('TIPS access: open from global search before visiting TIPS, keep the result list, sort and viewed mark',async t=>{
+    const {run,seed,page}=await openMaintenanceLedgerFixture(t);
+    await seed({tipsNotes:[
+        {id:'early',group:'原料',branch:'受入',body:'台車 M-45 <img onerror=alert(1)>',createdAt:'2026-03-02'},
+        {id:'late',group:'原料',branch:'受入',body:'台車 M-45 増締め',updatedAt:'2026-04-02'}
+    ]});
+    assert.deepEqual(await run(()=>{
+        const q=s=>document.querySelector(s);
+        const view=app.currentView;
+        app.openShiftNotebookSearchResults('台車 m-45','all');
+        q('.unified-search-classification .tips').click();
+        q('[data-sort-mode=date]').click();
+        const item=q('[data-tips-result]');
+        item.click();
+        const preview=q('#tips-note-preview');
+        const state=[!!q('#tips-lookup-reader[open]'),preview.textContent.includes('増締め'),preview.querySelectorAll('mark').length,
+            !!preview.querySelector('[data-edit-extras],.tips-owner-move-btn,.tips-favorite')];
+        q('#tips-note-preview .tips-note-preview-nav > button:last-child').click();
+        return [view===app.currentView,...state,q('#tips-note-preview-body').textContent,
+            !!q('#tips-note-preview-body img'),document.querySelectorAll('[data-search-type=tips].opened').length];
+    }),[true,true,true,2,false,'台車 M-45 <img onerror=alert(1)>',false,2]);
+    await page.send('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+    await page.waitFor("!document.querySelector('#tips-lookup-reader')",'return to the current search');
+    assert.deepEqual(await run(()=>[document.querySelector('.notebook-search-tabs .active').dataset.searchTab,
+        document.querySelector('.notebook-search-sort .active').dataset.sortMode,
+        document.activeElement.hasAttribute('data-tips-result')]),['tips','date',true]);
+});
+
+test('TIPS access: stale global results cannot open an owner change, deleted card, ambiguous id or other department',async t=>{
+    const {run}=await openTipsEight(t);
+    assert.deepEqual(await run(()=>{
+        const {q,first,data} = eight;
+        app.openShiftNotebookSearchResults('ABCDE');
+        const open=q('[data-tips-result]');
+        const click=()=>{ open.click();return !!q('#tips-lookup-reader'); };
+        first().owner='乙';
+        const owner=click();
+        delete first().owner;
+        data().tipsNotes.push({...first()});
+        const duplicate=click();
+        data().tipsNotes.pop();
+        const id=store.data.currentDepartmentId, doc=structuredClone(data());
+        store.data.deptData.other=doc;store.data.currentDepartmentId='other';
+        const foreign=click();store.data.currentDepartmentId=id;
+        data().tipsNotes=data().tipsNotes.filter(n=>n!==first());
+        return [owner,duplicate,foreign,click(),!!q('.notebook-search-result.opened')];
+    }),[false,false,false,false,false]);
+});
+
+async function openLinkedTips(t) {
+    const fixture=await openTipsEight(t);
+    await fixture.run(async()=>{
+        const {seedLinks,edit,link} = eight;
+        await seedLinks(); await edit();
+        link('part','AB-32');link('machine','ポンプ');link('guide','軸受');
+        await app.saveTipsNote();
+        eight.reveal = async () => {
+            const el = document.querySelector('#modal-content .tips-related');
+            if(!el)throw Error('missing related cards');
+            el.querySelector('summary').click();
+            await new Promise(resolve=>setTimeout(resolve,40));
+            return el.querySelector('button');
+        };
+    });
+    return fixture;
+}
+
+test('TIPS access: reverse links from all three real editors preserve unsaved inputs and the source context', async t=>{
+    const {run}=await openLinkedTips(t);
+    assert.deepEqual(await run(async()=>{
+        const {q,reveal,first}=eight;
+        const read=[];
+        for(const [open,selector,value] of [
+            [()=>app.openPartMasterModal('攪拌軸受','AB-32'),'#pm-stock','7'],
+            [()=>app.openMachineModal('pump-8'),'#f-machine-name','研磨前'],
+            [()=>app.openGuideModal('work-8'),'#g-title','確認用']
+        ]) {
+            open();
+            const input=q(selector);
+            input.value=value;
+            const trigger=await reveal();
+            const modal=q('#modal-content'); modal.scrollTop=44;
+            const before=modal.scrollTop;
+            trigger.click();
+            const same=q('#tips-note-preview-body').textContent===first().body;
+            q('[data-lookup-back]').click();
+            read.push([same,input.isConnected && input.value===value,document.activeElement===trigger,
+                modal.scrollTop===before,!q('#tips-note-preview')]);
+            app.closeModal();
+        }
+        return read;
+    }),Array(3).fill([true,true,true,true,true]));
+});
+
+test('TIPS access: reverse lookup matches only the actual part including merged names, employees and stale links',async t=>{
+    const {run}=await openLinkedTips(t);
+    assert.deepEqual(await run(async()=>{
+        const {q,first,data,select,reveal}=eight;
+        const p=data().partsMaster[0];
+        p.seeds=[{name:p.name,model:p.model}];p.name='新軸受';
+        data().partsMaster.push({name:p.name,model:'別型番',unit:'個',stock:0});
+        data().tipsNotes.push({...first(),id:'other-tip',owner:'甲'});
+        const open=()=>app.openPartMasterModal(p.name,'AB-32');
+        app.openPartMasterModal(p.name,'別型番');
+        const wrong=!!q('.tips-related');app.closeModal();
+        open();
+        const count=q('.tips-related summary b').textContent;
+        app.closeModal();
+        select('乙');open();
+        const other=!!q('.tips-related');app.closeModal();
+        select('');open();
+        const button=await reveal();
+        first().tipsLinks=[];
+        button.click();
+        return [wrong,count,other,!!q('#tips-lookup-reader')];
+    }),[false,'2件',false,false]);
+});
+
+test('TIPS access: archived or ambiguous targets have no reverse links; closing a parent cleans up the reader', async t=>{
+    const {run}=await openLinkedTips(t);
+    assert.deepEqual(await run(async()=>{
+        const {q,data,reveal} = eight;
+        app.openMachineModal('pump-8');
+        (await reveal()).click();
+        app.closeModal();
+        const closed=!q('#tips-note-preview,#tips-lookup-reader');
+        data().machines[0].deleted=true;
+        app.openMachineModal('pump-8');
+        const retired=!!q('.tips-related');app.closeModal();
+        data().history.push({...data().history[0]});
+        app.openGuideModal('work-8');
+        const duplicate=!!q('.tips-related');app.closeModal();
+        app.openPartMasterModal('','');
+        return [closed,retired,duplicate,!!q('.tips-related')];
+    }),[true,false,false,false]);
+});
+
+test('TIPS access: one photo can be captioned, opened safely in search and enlarged without leaving search',async t=>{
+    const {run}=await openTipsEight(t);
+    assert.deepEqual(await run(async()=>{
+        const {photo,q,input,data}=eight;
+        app.addTipsFilesToInput([photo()]);
+        input('#tips-photo-layout [data-photo-caption]','右方向 <img src=x onerror=alert(1)>');
+        await app.saveTipsNote();
+        const note=data().tipsNotes[0];
+        app.openShiftNotebookSearchResults('右方向','all');
+        q('[data-tips-result]').click();
+        const cap=q('.tips-note-preview-image-grid .tips-photo-caption');
+        q('.tips-note-preview-image-grid button').click();
+        await new Promise(resolve=>setTimeout(resolve,60));
+        const viewed=q('#tips-lookup-reader #tips-attachment-viewer .tips-photo-caption').textContent;
+        q('#tips-attachment-viewer .tips-attachment-close').click();
+        return [note.body,cap.textContent,!!cap.querySelector('img'),cap.querySelector('mark').textContent,viewed===cap.textContent,
+            q('#tips-note-preview').isConnected,q('.unified-search-match-labels').textContent];
+    }),['','右方向 <img src=x onerror=alert(1)>',false,'右方向',true,true,'写真の説明に一致']);
+});
+
+test('TIPS access: mixed files, captions and cover survive reorder, compression and reload', async t=>{
+    const f=await openTipsEight(t);
+    await f.run(async()=>{
+        const {seed,edit,input,q,all,large}=eight;
+        await seed();await edit();
+        app.addTipsFilesToInput([new File(['1'],'添付.txt',{type:'text/plain'}),large()]);
+        input('#tips-photo-layout [data-photo-caption]','交換前');
+        all('.tips-photo-strip button')[1].click();
+        input('#tips-photo-layout [data-photo-caption]','交換後');
+        q('#tips-photo-layout [data-cover]').click();
+        q('#tips-photo-layout [data-step="-1"]').click();
+        input('#tips-photo-layout [data-quality]','light');
+        await app.saveTipsNote();
+    });
+    await tipsViewAfterReload(f);
+    assert.deepEqual(await f.run(async()=>{
+        const n=store.activeData.tipsNotes.find(n=>n.id==='c0-0');
+        const img=new Image();img.src=n.attachments[0].dataUrl;await img.decode();
+        const q=s=>document.querySelector(s);
+        q('#tips-search-input').value='交換前';app.renderTips();
+        const found=q('.tips-circle-node.note mark').textContent;
+        q('.tips-circle-node.note').click();
+        return [n.attachments.map(a=>[a.name,a.tipsCaption || '',!!a.tipsCover]),img.naturalWidth,found,
+            [...document.querySelectorAll('.tips-note-preview-image-grid .tips-photo-caption')].map(e=>e.textContent)];
+    }),[[['確認.jpg','交換後',true],['添付.txt','',false],['点検.png','交換前',false]],960,'交換前',['交換後','交換前']]);
+});
+
+test('TIPS access: repeated file names keep the right caption after removing a different photo',async t=>{
+    const {run}=await openTipsEight(t);
+    assert.deepEqual(await run(async()=>{
+        const {q,all,data,photo,input,attach,add}=eight;
+        const file=photo('同じ名前.png');
+        const clone=new File([file],file.name,{lastModified:file.lastModified,type:file.type});
+        add();attach(file,clone);
+        const selector='#tips-child-dialog [data-photo-caption]';
+        input(selector,'前側');all('.tips-quick-thumbs img')[1].click();
+        input(selector,'裏側');
+        q('#tips-child-dialog .tips-quick-thumbs button').click();
+        const value=q(selector).value;
+        await q('[data-card-again]').onclick();
+        const original=data().tipsNotes[0].attachments[0];
+        q('[data-card-last]').click();
+        input('#tips-last-edit [data-photo-caption]','本体裏側');
+        await q('#tips-last-body').form.onsubmit(new Event('submit'));
+        return [value,original.tipsCaption,data().tipsNotes[0].attachments[0].tipsCaption];
+    }),['裏側','裏側','本体裏側']);
+});
+
+test('TIPS access: quick captions and order survive a parked draft and do not leak into the next card',async t=>{
+    const f=await openTipsEight(t);
+    await f.run(()=>{
+        const {q,all,input,photo,add,attach}=eight;
+        add();attach(photo(),photo('増締め.png','#700'));
+        const selector='#tips-child-dialog [data-photo-caption]';
+        input(selector,'上部');all('.tips-quick-thumbs img')[1].click();
+        input(selector,'下部');q('#tips-child-dialog [data-step="-1"]').click();
+        q('[data-card-keep]').click();
+    });
+    await f.page.waitFor('!!eight.draft()?.media && !eight.draft().photoPending','two captions in draft');
+    await tipsViewAfterReload(f);
+    assert.deepEqual(await f.run(async()=>{
+        const q=s=>document.querySelector(s);
+        q('.tips-circle-node.branch').click();q('[data-child-action=compose]').click();
+        await q('[data-card-restore]').onclick();
+        const before=q('#tips-child-dialog [data-photo-caption]').value;
+        await q('[data-card-again]').onclick();
+        const dt=new DataTransfer();
+        dt.items.add(new File([new Uint8Array([1])],'次.png',{type:'image/png'}));
+        const field=q('#tips-child-dialog [type=file]');field.files=dt.files;field.onchange();
+        return [before,store.activeData.tipsNotes[0].attachments.map(f=>f.tipsCaption),q('#tips-child-dialog [data-photo-caption]').value];
+    }),['下部',['下部','上部'],'']);
+});
+
+test('TIPS access: caption-only edits resume after reload and clear without rewriting a different attachment',async t=>{
+    const f=await openTipsEight(t);
+    await f.run(async()=>{
+        const {seed,edit,input,select,first}=eight;
+        await seed();await edit();
+        input('#tips-photo-layout [data-photo-caption]','ギアの取付方向');select('甲');
+        if(first().attachments[0].tipsCaption)throw Error('draft touched saved file');
+    });
+    await tipsViewAfterReload(f);
+    assert.deepEqual(await f.run(async()=>{
+        const q=s=>document.querySelector(s);
+        await q('.tips-local-draft button').onclick();
+        const s='[data-photo-caption]';
+        const before=q(s).value;
+        await app.saveTipsNote();
+        const n=store.activeData.tipsNotes.find(c=>c.id==='c0-0');
+        const saved=[n.attachments[0].tipsCaption,Object.hasOwn(n.attachments[0],'tipsCover')];
+        app.editTipsNote(n.id);
+        q(s).value='';q(s).dispatchEvent(new Event('input',{bubbles:true}));
+        await store.waitForSaveQueueIdle();
+        await app.saveTipsNote();
+        return [before,saved,Object.hasOwn(n.attachments[0],'tipsCaption'),n.body,!!n.tipsRevisions];
+    }),['ギアの取付方向',['ギアの取付方向',false],false,'作業の写真',false]);
+});
+
+test('TIPS access: failed update and replacement keep old and new photo captions separate, including trash restoration',async t=>{
+    const {run}=await openTipsEight(t);
+    assert.deepEqual(await run(async()=>{
+        const {seed,edit,input,q,failWrite,first,replace}=eight;
+        await seed();await edit();
+        const field='#tips-photo-layout [data-photo-caption]';
+        input(field,'旧部品');
+        await failWrite(()=>app.saveTipsNote());
+        const before=[first().attachments[0].tipsCaption||'',q(field).value];
+        await app.saveTipsNote();await edit();await replace();
+        const clean=q(field).value;
+        input(field,'交換品');await app.saveTipsNote();
+        app.openTipsTrash();await q('.tips-photo-trash button').onclick();
+        return [before,clean,first().attachments.map(a=>[a.name,a.tipsCaption])];
+    }),[['','旧部品'],'',[['点検.png','旧部品'],['差替.png','交換品']]]);
+});
+
+test('TIPS access: stale caption edits cannot overwrite an external revision, cancelling keeps the revision',async t=>{
+    const {run}=await openTipsEight(t);
+    assert.deepEqual(await run(async()=>{
+        const {seed,edit,input,q,first}=eight;
+        await seed();await edit();
+        const field=input('#tips-photo-layout [data-photo-caption]','更新案');
+        first().attachments[0].tipsCaption='別の変更';
+        await app.saveTipsNote();
+        const before=[field.isConnected,field.value,first().attachments[0].tipsCaption];
+        app.cancelTipsEdit();
+        return [before,first().attachments[0].tipsCaption,!!q('#tips-photo-layout [data-photo-caption]')];
+    }),[[true,'更新案','別の変更'],'別の変更',false]);
+});
+
+test('TIPS access: each fold only hides its own leaves, keeps the count, redraws lines and returns focus', async t=>{
+    const {run}=await openTipsEight(t);
+    assert.deepEqual(await run(async()=>{
+        const {q,all}=eight;
+        const pose=()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done())));
+        const find=()=>q('[data-branch-label="メンバー"] .tips-fold-branch');
+        const leaves=()=>document.getElementById(find().getAttribute('aria-controls'));
+        const frame=()=>[find().getAttribute('aria-expanded'),leaves().hidden,
+            all('.tips-circle-node.note').length,all('.tips-circle-links path[d]').length,
+            q('[data-branch-label="メンバー"] small').textContent,document.activeElement===find()];
+        find().click();await pose();
+        const folded=frame();
+        const rest=q('[data-thumb-note="c1-0"]').textContent;
+        find().click();await pose();
+        return [folded,rest.includes('連絡先'),frame()];
+    }),[['false',true,1,3,'2',true],true,['true',false,3,5,'2',true]]);
+});
+
+test('TIPS access: fold preference survives reload, isolated by owner and group even when labels coincide', async t=>{
+    const f=await openTipsEight(t);
+    assert.deepEqual(await f.run(async()=>{
+        const {q,all,data,first,select}=eight;
+        await store.runAtomicSaveBatch(()=>{
+            first().owner='甲';
+            data().tipsNotes[1].group='作業';
+            data().tipsNotes[1].owner='甲';
+        });
+        app.renderTips();
+        const branch=()=>q('[data-thumb-note="c0-0"]').closest('.tips-circle-arm').querySelector('.tips-fold-branch');
+        branch().click();
+        const visible=()=>[!!q('[data-thumb-note="c0-0"]'),!!q('[data-thumb-note="c0-1"]')];
+        const before=visible();
+        select('甲');const own=visible();
+        select(null);
+        return [before,own,visible(),new Set(all('.tips-fold-branch').map(b=>b.getAttribute('aria-controls'))).size];
+    }),[[false,true],[true,true],[false,true],3]);
+    await tipsViewAfterReload(f);
+    assert.deepEqual(await f.run(()=>['c0-0','c0-1','c1-0'].map(id=>!!document.querySelector('[data-thumb-note="'+id+'"]'))),[false,true,true]);
+});
+
+test('TIPS access: search reveals matches and folding results does not change saved preferences', async t=>{
+    const {run}=await openTipsEight(t);
+    assert.deepEqual(await run(()=>{
+        const {q,all}=eight;
+        q('[data-branch-label="メンバー"] .tips-fold-branch').click();
+        const count=()=>all('.tips-circle-node.note').length;
+        const query=s=>{q('#tips-search-input').value=s;app.renderTips();return count();};
+        const before=count();const hits=query('ABC');
+        q('.tips-fold-branch').click();
+        const fewer=count();const both=query('連絡先');
+        q('[data-branch-label="仕入先"] .tips-fold-branch').click();
+        const filtered=count();
+        return [before,hits,fewer,both,filtered,query(''),!!q('[data-thumb-note="c1-0"]')];
+    }),[1,1,0,2,1,1,true]);
+});
+
+test('TIPS access: add a card from a folded branch without changing the stored preference', async t=>{
+    const {run}=await openTipsEight(t);
+    assert.deepEqual(await run(async()=>{
+        const {q,add,input,data}=eight;
+        q('[data-branch-label="メンバー"] .tips-fold-branch').click();
+        const snapshot=()=>localStorage.getItem(Object.keys(localStorage).find(k=>k.startsWith('tips_circle_folds_v1:')));
+        const saved=snapshot();
+        add();
+        const area=input('#tips-card-body','新しい本文');
+        await area.form.onsubmit(new Event('submit'));
+        const card=data().tipsNotes.find(c=>c.body==='新しい本文');
+        return [card.branch,q('[data-branch-label="メンバー"] .tips-fold-branch').getAttribute('aria-expanded'),
+            !!q('[data-thumb-note="'+card.id+'"]'),!!saved && saved===snapshot()];
+    }),['メンバー','true',true,true]);
+});
+
+test('TIPS access: recent jump reveals a folded branch and locates a ninth card in the overflow list',async t=>{
+    const {run}=await openTipsEight(t,[9,1]);
+    assert.deepEqual(await run(()=>{
+        const {q}=eight;
+        app.openTipsNotePreview('c0-8');app.closeTipsNotePreview();
+        q('[data-branch-label="メンバー"] .tips-fold-branch').click();
+        const was=!!q('.tips-circle-more');
+        app.toggleTipsRecent(true);
+        q('[data-jump="c0-8"]').click();
+        return [was,!!q('.tips-circle-more'),q('.tips-jump-highlight')?.closest('[data-tips-node-id]')?.dataset.tipsNodeId];
+    }),[false,true,'c0-8']);
+});
+
+test('TIPS access: dropping on a folded destination reveals the moved card and keeps undo',async t=>{
+    const f=await openTipsEight(t);
+    assert.equal(await f.run(()=>{
+        const {q,drag}=eight;
+        q('[data-branch-label="仕入先"] .tips-fold-branch').click();
+        return drag(q('[data-thumb-note="c0-0"]'),q('[data-branch-label="仕入先"] button.branch'));
+    }),true);
+    await f.page.waitFor('!!document.getElementById("tips-move-undo") && !app._tipsSaveInProgress','moved to folded branch');
+    assert.deepEqual(await f.run(async()=>{
+        const {q,first}=eight;
+        const after=[first().branch,!!q('[data-thumb-note="c0-0"]')];
+        q('#tips-move-undo button').click();
+        while(app._tipsSaveInProgress)await new Promise(resolve=>setTimeout(resolve,5));
+        return [...after,first().branch];
+    }),['仕入先',true,'メンバー']);
+});
+
+test('TIPS access: search results distinguish same-named cards and highlight text safely in the heading',async t=>{
+    const {run}=await openLinkedTips(t);
+    assert.deepEqual(await run(()=>{
+        const {q,first}=eight;
+        first().group='原料ポンプ <img src=x>';
+        first().owner='甲';
+        app.openShiftNotebookSearchResults('原料ポンプ','all');
+        const heading=q('[data-search-type="tips"] .notebook-search-date');
+        return [heading.querySelector('mark').textContent,!!heading.querySelector('img'),
+            q('[data-search-type="tips"] .notebook-search-text').textContent.trim(),
+            app.collectTipsSearchResults('AB-32')[0].snippet.includes('攪拌軸受')];
+    }),['原料ポンプ',false,'ABCDE',true]);
+});
+
+test('TIPS access: fold controls still work with unreadable storage and in nested branches',async t=>{
+    const {run}=await openTipsEight(t);
+    assert.deepEqual(await run(()=>{
+        const {q,all,first}=eight;
+        first().circleChild='班長';
+        app._tipsCircleFolds=null;
+        const get=Storage.prototype.getItem,set=Storage.prototype.setItem;
+        Storage.prototype.getItem=function(k){return k.startsWith('tips_circle_folds_v1:')?'[bad':get.call(this,k);};
+        Storage.prototype.setItem=function(k,v){if(k.startsWith('tips_circle_folds_v1:'))throw Error('unavailable');return set.call(this,k,v);};
+        try{
+            app.renderTips();
+            const fold=()=>q('[data-branch-label="メンバー"] .tips-fold-branch').click();
+            const count=()=>[all('.tips-circle-node.note').length,all('.tips-circle-node.child').length];
+            const before=count();fold();app.renderTips();const hidden=count();fold();
+            return [before,hidden,count(),first().circleChild];
+        }finally{Storage.prototype.getItem=get;Storage.prototype.setItem=set;}
+    }),[[3,1],[1,0],[3,1],'班長']);
+});
+
+test('TIPS access: header and shift notebook search controls both advertise TIPS and open the matching card',async t=>{
+    const {run,seed}=await openMaintenanceLedgerFixture(t);
+    await seed({tipsNotes:[{id:'from-header',group:'整備',branch:'洗浄',body:'ポンプ側の印を確認',createdAt:'2026-12-18'}]});
+    assert.deepEqual(await run(async()=>{
+        const q=s=>document.querySelector(s);
+        const enter=async selector=>{
+            const field=q(selector);
+            const button=field.closest('.notebook-search-bar').querySelector('button');
+            const label=field.placeholder.includes('TIPS')&&button.title.includes('TIPS');
+            field.value='ポンプ側';
+            button.click();
+            await new Promise(done=>requestAnimationFrame(done));
+            q('[data-tips-result]').click();
+            const result=q('#tips-note-preview-body').textContent;
+            q('[data-lookup-back]').click();
+            const back=!!q('article.opened[data-search-type=tips]');
+            app.closeModal();
+            return [label,result,back];
+        };
+        const above=await enter('#notebook-search');
+        await app.openShiftNotebookModal(app.getLocalDateString(),'early');
+        return [above,await enter('#shift-modal-unified-search')];
+    }),[[true,'ポンプ側の印を確認',true],[true,'ポンプ側の印を確認',true]]);
 });
