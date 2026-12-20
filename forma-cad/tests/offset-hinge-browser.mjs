@@ -474,6 +474,8 @@ try{
   const original=await ready();assert.equal(original.swing.rigid.length,0);
   await key('polygonMount').selectOption('edge');await ready();
   await key('cover').check();
+  assert.ok(await key('coverAutoFit').isChecked());
+  await key('coverAutoFit').uncheck();
   const raw=await ready();
   assert.ok(raw.swing.rigid.some(r=>r.from<=10&&r.to>=10));assert.ok(raw.swing.flex.length);
   console.log('before cut',raw.swing.rigid);

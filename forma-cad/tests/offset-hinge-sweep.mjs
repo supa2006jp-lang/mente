@@ -35,12 +35,12 @@ function build(parts,settings,check){
 }
 
 const hex=()=>[polygon(70,0),polygon(13,70)];
-const raw=build(hex(),{cover:true,checkSwing:true},(h,distance)=>{
+const raw=build(hex(),{cover:true,coverAutoFit:false,checkSwing:true},(h,distance)=>{
  assert.ok(h.swing.samples>=181);
  assert.ok(h.swing.rigid.some(r=>r.from<=10&&r.to>=10));
  assert.ok(distance(10)<1e-6);
 });
-const legacy=build(hex(),{cover:true});
+const legacy=build(hex(),{cover:true,coverAutoFit:false});
 assert.equal(legacy.h.swing,undefined);
 assert.deepEqual(legacy.volume,raw.volume);
 const tuned=build(hex(),{cover:true,autoRelief:true,openAngle:10},(h,distance)=>{
@@ -106,5 +106,6 @@ const lid={...base,id:'lid',depth:14,z:38};
 const op={...spec,polygonMount:'auto',id:'joint',type:'offsetHinge',autoEmbed:true,autoRelief:true,cover:true};
 const history=[base,lid,{id:'joint',kind:'cadop',name:'ヒンジ接合',spec:op,...runOperation([base,lid],op)}];
 const saved=runOperation(history,{type:'replay',before:history,start:2,forceFull:true}).features.at(-1);
+assert.equal(saved.spec.coverAutoFit,false);
 assert.deepEqual(saved.analysis.offsetHinge,history.at(-1).analysis.offsetHinge);
 console.log('Replay of automatic depth and machining passed');

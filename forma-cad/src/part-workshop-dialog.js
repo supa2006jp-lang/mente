@@ -232,12 +232,12 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
     <small>固定山を削らずに接地側をリブで支え、蓋の内側に逃げ溝を作ります。リブは印刷後も残ります。</small>
     <div data-role="supportless-result" role="status" style="font-size:13px;line-height:1.6;font-weight:600"></div>
    </div>
+   <div data-role="cover-repair-row" hidden>
+    ${check('coverAutoFit','面取りと逃げで開閉干渉を自動修正',s.coverAutoFit)}
+    <small data-role="cover-repair-help">本体の差し込み先端・蓋の入口や内側で、当たる範囲だけを加工します。固定山は残します。</small>
+    <div data-role="cover-repair-result" role="status" style="font-size:13px;line-height:1.6;font-weight:600"></div>
+   </div>
    <div data-role="cover-options" class="workshop-fields" hidden>
-    <div style="grid-column:1/-1">
-     ${check('coverAutoFit','面取りと逃げで開閉干渉を自動修正',false)}
-     <small data-role="cover-repair-help">本体の差し込み先端・蓋の入口や内側で、当たる範囲だけを加工します。固定山は残します。</small>
-     <div data-role="cover-repair-result" role="status" style="font-size:13px;line-height:1.6;font-weight:600"></div>
-    </div>
     ${Object.entries(snapLidFields).map(([key,[label,value]])=>{
      const small=key==='ridge'||key==='clearance';
      return field(coverKey(key),label,value,small ? .05 : key==='insertion'?2:1.2,key==='clearance'?1:1000,.05);
@@ -440,8 +440,8 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
   const fitCover=cover&&$('coverAutoFit').checked;
   role('supportless-row').hidden=$('coverSupportless').disabled=!cover||!side;
   role('supportless-result').textContent='';
-  $('coverAutoFit').disabled=!cover;
-  $('autoRelief').disabled=fitCover;
+  role('cover-repair-row').hidden=$('coverAutoFit').disabled=!cover;
+  $('autoRelief').parentElement.hidden=$('autoRelief').disabled=fitCover;
   role('cut-help').hidden=!$('autoRelief').checked||fitCover;
   role('cover-repair-result').textContent='';
   role('cut-help').textContent=cover?'ふたの内側に逃げを作ります。固定山は残します。':'干渉する背面だけを削り、軸と軸受けは残します。';
@@ -705,7 +705,7 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
    if(hingeAngle!==null)spec.openAngle=hingeAngle;
    if(role('hinge-embed').value==='auto'){spec.autoEmbed=true;delete spec.embedPercent;}
    else if(spec.embedPercent===0)delete spec.embedPercent;
-   if(!spec.coverAutoFit||!spec.cover||spec.bodyMode==='keep')delete spec.coverAutoFit;
+   if(!spec.cover||spec.bodyMode==='keep')delete spec.coverAutoFit;
    if(!spec.cover||spec.bodyMode==='keep'||spec.mount!=='side')delete spec.coverSupportless;
    if(!spec.autoRelief||spec.coverAutoFit)delete spec.autoRelief;
    if(spec.polygonMount==='auto')delete spec.polygonMount;
@@ -855,8 +855,12 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
    }else{
     // Keep the original finish and latch when reopening saved hinges.
     if(feature.spec.roundEdges===undefined)$('roundEdges').checked=false;
-    if(feature.spec.cover&&feature.spec.mount!=='flat'&&feature.spec.coverSupportless===undefined)
-     $('coverSupportless').checked=false;
+    if(feature.spec.cover){
+     const prior=feature.analysis?.offsetHinge;
+     if(feature.spec.coverAutoFit===undefined)$('coverAutoFit').checked=prior?.coverAutoFit===true;
+     if(feature.spec.mount!=='flat'&&feature.spec.coverSupportless===undefined)
+      $('coverSupportless').checked=!!prior?.cover?.supportless;
+    }
     if(feature.spec.latch){
      for(const k of ['latchGrip','latchReinforce'])if(feature.spec[k]===undefined)$(k).checked=false;
      const prior=feature.analysis?.offsetHinge?.latch;

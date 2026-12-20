@@ -8,6 +8,11 @@ import {measureHingePrint} from '../src/offset-hinge-print.js';
 
 R.setOC(await init({wasmBinary:await readFile('node_modules/replicad-opencascadejs/dist/replicad_single.wasm')}));
 assert.equal(hingeDimensions({cover:true}).coverSupportless,true);
+assert.equal(hingeDimensions({cover:true}).coverAutoFit,true);
+assert.equal(hingeDimensions({cover:true,coverAutoFit:false}).coverAutoFit,false);
+assert.equal(hingeDimensions({cover:true,autoRelief:true}).coverAutoFit,false);
+assert.equal(hingeDimensions({}).coverAutoFit,false);
+assert.throws(()=>hingeDimensions({coverAutoFit:true}),/被せ蓋/);
 assert.throws(()=>hingeDimensions({coverSupportless:'false'}),/サポートレス/);
 const vertices=[[-28,-14],[-14,-28],[14,-28],[28,-14],[28,14],[14,28],[-14,28],[-28,14]];
 const octagon=(z,h)=>vertices.slice(1).reduce((path,v)=>path.lineTo(v),R.draw(vertices[0])).close().sketchOnPlane('XY',z).extrude(h);
@@ -23,7 +28,8 @@ function contains(outer,inner){
 }
 try{
  for(const opt of [{},{bedEnd:'positive',coverRidge:.7,coverRidgeRadius:.15,coverInsertion:4.2}]){
-  const raw=make({...opt,coverSupportless:false}),machined=make(opt);
+  // Isolate the added ribs from any separate bevels on the insertion tip.
+  const raw=make({...opt,coverAutoFit:false,coverSupportless:false}),machined=make({...opt,coverAutoFit:false});
   try{
    const {supportless:ribs,retention,separation,entry}=machined.info.cover;
    assert.equal(raw.info.cover.supportless,undefined);
@@ -41,9 +47,9 @@ try{
    console.log(ribs.bedEnd,'full bead preserved, no floating start, gap',separation);
   }finally{dispose(raw);dispose(machined);}
  }
- const open=make({openAngle:90,coverAutoFit:true,checkSwing:true,coverSupportless:true});
+ const open=make({openAngle:90});
  try{
-  assert.ok(open.info.cover.supportless.applied);
+  assert.ok(open.info.cover.supportless.applied&&open.info.coverAutoFit);
   assert.deepEqual(open.info.swing.rigid,[]);assert.deepEqual(floating(open),[0,0]);
  }finally{dispose(open);}
  // If a channel would break the skin, keep BOTH original halves.

@@ -71,7 +71,8 @@ function mechanism(overrides){
  h.items.forEach(item=>item.shape.delete());
  return {...h.info,volume};
 }
-const raw=mechanism({}),fixed=mechanism({coverAutoFit:true});
+const raw=mechanism({coverAutoFit:false}),fixed=mechanism({});
+assert.equal(fixed.coverAutoFit,true);
 assert.ok(raw.swing.rigid.length);
 assert.deepEqual(fixed.swing.rigid,[]);assert.ok(fixed.swing.flex.length);
 assert.deepEqual(fixed.swing.relief.before,raw.swing.rigid);

@@ -5,7 +5,7 @@ import {coverDefaults} from './snap-lid-fields.js';
 export const hingeDefaults={
  profile:'round',sides:6,pinDiameter:2.6,wall:1.2,clearance:.35,axialClearance:.30,
  length:0,offset:0,position:0,azimuth:0,printPose:true,recess:true,rootFillet:0,embedPercent:0,polygonMount:'auto',
- autoEmbed:false,autoRelief:false,coverAutoFit:false,coverSupportless:true,
+ autoEmbed:false,autoRelief:false,coverAutoFit:true,coverSupportless:true,
  hingeCount:1,hingePitch:0,hingeDetent:false,detentStep:45,detentStrength:'standard',
  bodyMode:'container',bodyWall:2,mount:'side',bedEnd:'nearest',extensionMode:'single',
  cover:false,...coverDefaults,
@@ -26,6 +26,8 @@ export const hingeSizes={
 
 export function hingeDimensions(input){
  const s={...hingeDefaults,...input};
+ // Bevels and relief apply only to covers. Keep an explicit relief-only request.
+ if(input?.coverAutoFit===undefined&&(!s.cover||s.autoRelief))s.coverAutoFit=false;
  if(typeof s.autoEmbed!=='boolean'||typeof s.autoRelief!=='boolean')throw Error('埋め込みと干渉の自動設定を確認してください');
  if(typeof s.cover!=='boolean'||s.cover&&s.bodyMode!=='container')throw Error('被せ蓋を作るには「入れ物」を選んでください');
  if(typeof s.coverAutoFit!=='boolean'||s.coverAutoFit&&!s.cover)throw Error('開閉時の自動修正は被せ蓋で使用してください。');

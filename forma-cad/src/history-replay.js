@@ -111,9 +111,13 @@ export function* replayHistorySteps(before,proposed,start,run,remap,resolveParti
       !spec.autoEmbed&&!spec.autoRelief&&!spec.cover)spec.bodyMode='keep';
      // Older print layouts use the two backs as their common datum.
      if(spec.type==='offsetHinge'&&f.analysis?.offsetHinge&&spec.mount===undefined&&f.analysis.offsetHinge.foundation!=='side')spec.mount='flat';
-     // Preserve the original collar and lid when replaying a pre-rib design.
-     if(spec.type==='offsetHinge'&&spec.cover&&spec.coverSupportless===undefined&&f.analysis?.offsetHinge?.cover)
-      spec.coverSupportless=false;
+     // Old covers omitted disabled options. A programmatic operation may
+     // have used the new defaults, in which case its report records them.
+     if(spec.type==='offsetHinge'&&spec.cover){
+      const prior=f.analysis?.offsetHinge;
+      if(spec.coverAutoFit===undefined)spec.coverAutoFit=prior?.coverAutoFit===true;
+      if(spec.coverSupportless===undefined&&prior?.cover)spec.coverSupportless=!!prior.cover.supportless;
+     }
      if(spec.type==='offsetHinge'&&f.analysis?.offsetHinge&&spec.axialClearance===undefined&&f.analysis.offsetHinge.axialClearance==null)
       spec.legacyHingeFit=true;
      // Keep old profiles on automatic rebuilds. A workshop edit writes

@@ -138,9 +138,23 @@ try{
  await page.locator('[data-task-command=offsetHinge-tool]').click();
  await ready();
  const ribs=key('coverSupportless'),status=dialog.locator('[data-role=supportless-result]');
- assert.ok(await ribs.isHidden());
+ const fit=key('coverAutoFit'),repair=dialog.locator('[data-role=cover-repair-result]');
+ assert.ok(await ribs.isHidden()&&await fit.isHidden());
  await key('cover').check();
- const firstCover=(await ready()).cover;
+ const first=await ready(),firstCover=first.cover;
+ assert.ok(await fit.isVisible()&&await fit.isChecked()&&first.coverAutoFit);
+ assert.ok(await key('autoRelief').isHidden());
+ // On this shallow box the available bevel cannot clear the entire swing.
+ // The default must report the residual collision without a partial cut.
+ assert.ok(first.swing.rigid.length>0);
+ assert.equal(first.swing.relief,undefined);
+ assert.match(await repair.textContent(),/干渉が残るため未加工/);
+ await fit.uncheck();
+ const unfitted=await ready();
+ assert.equal(unfitted.coverAutoFit,undefined);
+ assert.deepEqual(unfitted.swing.rigid,first.swing.rigid);
+ assert.equal(await repair.textContent(),'');
+ assert.ok(await key('autoRelief').isEnabled()&&await ribs.isChecked());
  assert.ok(await ribs.isVisible()&&await ribs.isChecked()&&firstCover.supportless.applied);
  assert.ok((await status.textContent()).includes('リブ '+firstCover.supportless.count+' 本'));
  await ribs.uncheck();assert.equal((await ready()).cover.supportless,undefined);
@@ -148,6 +162,8 @@ try{
  await ribs.check();assert.ok((await ready()).cover.supportless.applied);
  await dialog.locator('[data-guide-view=detail]').click();
  assert.ok(await ribs.isVisible()&&await ribs.isChecked());
+ assert.ok(await fit.isVisible()&&!await fit.isChecked());
+ await fit.check();assert.equal((await ready()).coverAutoFit,true);
  const lock=dialog.locator('#hinge-cover-lockGroove'),width=dialog.locator('#hinge-cover-ridgeWidth');
  await lock.check();await key('coverRidge').fill('0.48');await width.fill('1.32');
  const option=k=>dialog.locator('#hinge-cover-'+k);
@@ -177,11 +193,15 @@ try{
  assert.equal(hinged.spec.coverEntryChamfer,.30);assert.equal(hinged.spec.coverPlayPadHeight,.12);
  assert.equal(hinged.spec.coverFrontRidge,undefined);
  assert.equal(hinged.spec.coverSupportless,true);
+ assert.equal(hinged.spec.coverAutoFit,true);
  assert.equal(hinged.spec.coverRidgeWidth,1.32);assert.equal(hinged.spec.coverGrooveDepth,.4);
  // Simulate a project written with the former default. Editing must use
  // the selected layout and shed the obsolete flag when saving.
  hinged.spec.coverFrontRidge=true;
  delete hinged.spec.coverSupportless;
+ delete hinged.spec.coverAutoFit;
+ delete hinged.analysis.offsetHinge.cover.supportless;
+ delete hinged.analysis.offsetHinge.coverAutoFit;
  await load(projectWithCover);
  await page.locator('[data-history-feature="'+hinged.id+'"] .row-label').click();
  const reopened=await ready();
@@ -190,6 +210,8 @@ try{
  assert.equal(reopened.cover.frontRidge,undefined);
  assert.equal(await ribs.isChecked(),false);
  assert.equal(reopened.cover.supportless,undefined);
+ assert.equal(await fit.isChecked(),false);
+ assert.equal(reopened.coverAutoFit,undefined);
  assert.ok(await lock.isChecked());assert.equal(await width.inputValue(),'1.32');
  assert.ok(await option('playPads').isChecked()&&await option('leadIn').isChecked());
  await key('cover').uncheck();assert.equal((await ready()).cover,undefined);
@@ -198,6 +220,7 @@ try{
  const savedCover=(await save()).features.at(-1).spec;
  assert.equal(savedCover.coverFrontRidge,undefined);
  assert.equal(savedCover.coverSupportless,false);
+ assert.equal(savedCover.coverAutoFit,false);
  assert.deepEqual(errors,[]);
  console.log('Hinged mode retained body-only fit in history',url);
 }catch(e){

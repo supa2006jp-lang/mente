@@ -67,7 +67,8 @@ for(const [name,shape,count] of [['rect',box,8],['round',circle,8],['polygon',he
   console.log(name,count,'pads, two 45 degree leads, radial clearance and section OK');
  }finally{all.forEach(s=>s.delete());}
 }
-const hingeOptions={target:'a',other:'b',...hingeSizes.standard,bodyMode:'container',cover:true,printPose:false};
+// Compare the original lid grooves across layouts, before swing-dependent relief.
+const hingeOptions={target:'a',other:'b',...hingeSizes.standard,bodyMode:'container',cover:true,coverAutoFit:false,printPose:false};
 for(const [shape,azimuth] of [[box,0],[box,180],[circle,0],[hex,0]]){
  if(process.argv[2]&&process.argv[2]!==shape.name+azimuth)continue;
  const a=shape(0,16),b=shape(16,8),parts=[a,b];
