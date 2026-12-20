@@ -5,9 +5,12 @@ import {solidActionTargets} from './solid-action-targets.js';
 import {blockedGridMessage} from './solid-hole-grid.js';
 import {createPatternControls} from './solid-pattern-controls.js';
 import {machineHoles} from './hole-transaction.js';
+import {checkedPartners,partnerCandidates,partnerKind} from './solid-partners.js';
+import {transferReady,transferChange} from './solid-hole-tools.js';
+import {drillName} from './hole-plan.js';
 
 export function createSolidWorkflow({host,canvas,preview,holeGrid,meshes,history,commit,undoMarker,undoStep,resolve,allowed,unavailable,
-    dismiss,runPair,bodyName,describeError,worker=new KernelClient()}){
+    dismiss,runPair,bodyName,describeError,continuation,partners,worker=new KernelClient()}){
  const doc=host.ownerDocument;
  const banner=doc.createElement('div');
  banner.className='solid-action-guide';banner.hidden=true;banner.setAttribute('role','region');
@@ -34,16 +37,19 @@ export function createSolidWorkflow({host,canvas,preview,holeGrid,meshes,history
   if(worker.pending?.size)worker.reset();
   preview.clear();
  }
- function endMode(){
+ function endMode(resume=false){
   if(!active)return false;
+  const last=active.steps.at(-1);
+  if(resume&&last?.bodyId&&active.before===history())continuation.resume([last.bodyId]);
+  partners.clear();
   active=null;patterns.close();cancel();banner.hidden=true;
   delete host.dataset.solidMode;return true;
  }
  function trialCurrent(token,before){
   return revision===token&&before===history();
  }
- async function replay(change,isCurrent,onProgress){
-  cancel();
+ async function replay(change,isCurrent,onProgress,keepBusy=false){
+  if(!keepBusy)cancel();
   const token=revision,{before,features,start}=change;
   if(!isCurrent()||before!==history())throw Error('選択していた加工が変わりました');
   const result=await worker.run(features,{type:'replay',before,start},{onProgress:info=>{
@@ -54,13 +60,15 @@ export function createSolidWorkflow({host,canvas,preview,holeGrid,meshes,history
     result.features.some((f,i)=>f.id!==features[i].id))throw Error('元の工程と再計算の結果が一致しません。');
   return result.features;
  }
- function apply(before,next,text){
+ function apply(before,next,text,ids){
   if(before!==history())throw Error('モデルが変更されました。再度選択してください');
+  if(ids)continuation.remember(ids);
   preview.clear();commit(next,text);
  }
  function instruction(){
   const {pair,settings:s}=active;
-  if(pair)return nextBody(pair.item,pair.ctx)+'をクリックしてください。';
+  if(pair)return pair.hint||nextBody(pair.item,pair.ctx)+'をクリックしてください。';
+  if(s.type==='transfer')return '転写先の穴をクリック。中心は動かさず、穴の種類と寸法を置き換えます。';
   if(s.type==='thread')return 'Ø'+s.diameter+' mm の'+(s.internal?'下穴の内側':'円柱の側面')+'をクリックしてください。';
   if(s.type==='hole')return patterns.multiple()?'青は追加する穴、赤は配置できない穴です。':holeGrid.hint();
   return '加工する辺をクリック。続けて別の場所も選べます。';
@@ -68,7 +76,7 @@ export function createSolidWorkflow({host,canvas,preview,holeGrid,meshes,history
  function announce(){
   const {settings:s,pair,count}=active;
   const label=pair?pair.item.label:s.type==='thread'?(s.internal?'めねじ ':'おねじ ')+s.spec.designation:
-   s.type==='hole'?(s.label||'穴あけ　Ø'+s.options.diameter+' mm')+(s.options.through?' 貫通':' 深さ '+s.options.depth+' mm'):
+   s.type==='hole'||s.type==='transfer'?(s.label||'穴あけ　Ø'+s.options.diameter+' mm')+(s.options.through?' 貫通':' 深さ '+s.options.depth+' mm'):
    (s.type==='fillet'?'フィレット　R':'面取り　')+s.value+' mm';
   title.textContent=pair?label+'　'+bodyName(pair.ctx.ids[0])+' の相手を選択':(s.copy?'加工をコピー　':'連続加工　')+label+' ・ '+count+'件';
   message.textContent=instruction();banner.removeAttribute('data-error');
@@ -98,7 +106,7 @@ export function createSolidWorkflow({host,canvas,preview,holeGrid,meshes,history
  }
  function installed(state,added){
   state.before=history();state.count+=added.length;
-  state.steps.push({marker:undoMarker(),count:added.length,id:added[0].id});
+  state.steps.push({marker:undoMarker(),count:added.length,id:added[0].id,bodyId:added[0].target||added[0].spec?.target});
   pointer=null;refreshSource();announce();
  }
  async function rewind(){
@@ -115,7 +123,7 @@ export function createSolidWorkflow({host,canvas,preview,holeGrid,meshes,history
    if(state===active){banner.dataset.error='';message.textContent=describeError(e);}
   }finally{confirming=false;if(state===active)lock(false);}
  }
- async function batch(plans){
+ async function batch(plans,layout){
   update();
   if(!placingHole()||busy||!patterns.multiple()||!plans.length)return;
   const state=active,{before}=state,token=revision;
@@ -125,6 +133,7 @@ export function createSolidWorkflow({host,canvas,preview,holeGrid,meshes,history
    lock(true);banner.removeAttribute('data-error');message.textContent='穴をまとめて計算しています…';
    const added=await machineHoles(before,plans,(h,s)=>worker.run(h,s),valid);
    if(!valid())return;
+   added.forEach((f,i)=>{f.solidLayout={...layout,index:i};});
    confirming=true;
    apply(before,[...before,...added],added.length+' 個の穴を追加しました');
    installed(state,added);
@@ -132,9 +141,40 @@ export function createSolidWorkflow({host,canvas,preview,holeGrid,meshes,history
    if(state===active){banner.dataset.error='';message.textContent=describeError(e);}
   }finally{confirming=false;if(state===active)lock(false);}
  }
+ async function lightPartners(state){
+  const pair=state.pair,{ctx,item}=pair;
+  const ids=partnerCandidates(ctx,item.id,unavailable),base=ctx.ids[0];
+  const current=()=>active===state&&ctx.history===history();
+  pair.candidates=new Set(ids);pair.checked=false;
+  message.textContent='接触・重なりを確認しています…';
+  try{
+   const valid=new Set();
+   let complete=true;
+   for(let i=0;i<ids.length;i+=249){
+    const part=ids.slice(i,i+249);
+    const report=await worker.run(ctx.history,{type:'assemblyAudit',targets:[base,...part],against:[base],gapLimit:0,partnerKind:partnerKind(item.id)});
+    if(!current())return;
+    if(!report.complete)complete=false;
+    for(const id of checkedPartners(part,base,item.id,report))if(!unavailable(id))valid.add(id);
+   }
+   if(!current())return;
+   partners.paint(ctx,valid);
+   pair.candidates=valid;
+   pair.checked=true;
+   pair.hint=valid.size?'水色の候補 '+valid.size+' 個から相手を選択します。'+(complete?'':'（確認できた部品のみ）'):
+    complete?'接合できる相手がありません。配置と接触を確認してください。':'接触を確認できません。設定画面で相手を確認してください。';
+   if(!banner.hasAttribute('data-error'))message.textContent=pair.hint;
+  }catch{
+   if(current()){
+    pair.candidates.clear();pair.checked=true;
+    pair.hint='接触を確認できません。設定画面で相手を確認してください。';
+    message.textContent=pair.hint;
+   }
+  }
+ }
  function guide(ctx,item){
   if(!nextBody(item,ctx))return false;
-  start({type:'pair'},{ctx,item});return true;
+  start({type:'pair'},{ctx,item});active.pair.ready=lightPartners(active);return true;
  }
  function update(){
   if(active&&!confirming&&(active.before!==history()||!allowed()||active.pair?.ctx.ids.some(unavailable)))endMode();
@@ -146,12 +186,19 @@ export function createSolidWorkflow({host,canvas,preview,holeGrid,meshes,history
   if(!target)throw Error(instruction());
   const reason=unavailable(target.bodyId);
   if(reason)throw Error(reason);
+  if(settings.type==='transfer'){
+   if(settings.sourceId===target.id)throw Error('元の穴とは別の穴を選んでください。');
+   const f=history().find(q=>q.id===target.id);
+   if(!transferReady(history(),f)||f.target!==target.bodyId)throw Error('ねじ・相手穴・連動寸法のある穴には転写できません。');
+   return {...target,feature:f};
+  }
   if(settings.type==='thread'&&(target.internal!==settings.internal||Math.abs(2*target.radius-settings.diameter)>.002))
    throw Error(instruction());
   if(pair){
    const {ctx,item}=pair;
    if(ctx.ids.includes(target.bodyId))throw Error('最初とは別の部品をクリックしてください。');
    if(!ctx.available.includes(target.bodyId))throw Error('表示中の別の部品を選んでください。');
+   if(!pair.candidates.has(target.bodyId))throw Error(item.id==='body-quick-cut'?'重なっている部品を選んでください。':'接している部品を選んでください。');
    const {excluded}=solidActionTargets({...ctx,ids:[...ctx.ids,target.bodyId]});
    if(excluded?.has(item.id))throw Error('接している部品を選んでください。');
   }
@@ -159,7 +206,7 @@ export function createSolidWorkflow({host,canvas,preview,holeGrid,meshes,history
  }
  function openPair(id){
   const {pair:{item,ctx}}=active;
-  endMode();runPair(item,id?[...ctx.ids,id]:ctx.ids);
+  endMode();continuation.remember(ctx.ids);runPair(item,id?[...ctx.ids,id]:ctx.ids);
  }
  async function pick(event){
   update();
@@ -167,9 +214,23 @@ export function createSolidWorkflow({host,canvas,preview,holeGrid,meshes,history
   const state=active,{before,settings:s}=state;
   try{
    const target=candidate(event);
-   if(state.pair){openPair(target.bodyId);return;}
+   if(state.pair){
+    await state.pair.ready;
+    if(state!==active||before!==history())return;
+    if(!state.pair.candidates.has(target.bodyId)||unavailable(target.bodyId))throw Error('接合できる別の部品を選んでください。');
+    openPair(target.bodyId);return;
+   }
    if(target.kind==='blocked')throw Error(blockedGridMessage);
    lock(true);preview.clear();banner.removeAttribute('data-error');
+   if(s.type==='transfer'){
+    const change=transferChange(before,s,target.feature);
+    const current=()=>active===state&&history()===before&&allowed()&&!unavailable(target.bodyId);
+    const next=await replay(change,current,text=>{message.textContent=text;},true);
+    if(!next||!current())return;
+    confirming=true;
+    apply(before,next,'選んだ穴に加工条件を転写しました');
+    installed(state,[next[change.start]]);return;
+   }
    const f=repeatFeature(s.type==='hole'?{...s,options:target.options}:s,target,target.meshes);
    const spec=f.kind==='extrusion'?{type:'extrusion',target:f.target,feature:f}:f.spec;
    const token=revision;
@@ -200,12 +261,20 @@ export function createSolidWorkflow({host,canvas,preview,holeGrid,meshes,history
   moveAt=performance.now();
   try{
    const target=candidate(e);
+   if(active.settings.type==='transfer'){
+    preview.features({history:history(),meshes,ids:[target.bodyId]},[target.feature]);
+    banner.removeAttribute('data-error');
+    message.textContent='転写先　'+bodyName(target.bodyId)+' の '+drillName(target.feature)+'　クリックで置き換え';
+    return;
+   }
    if(placingHole()){
     if(!holeGrid.show(target))return;
     if(banner.hasAttribute('data-error')||message.textContent!==instruction())announce();
    }
+   if(active.pair&&!active.pair.checked){preview.clear();return;}
+   if(active.pair&&banner.hasAttribute('data-error'))announce();
    preview.target(active.settings,target);
-  }catch{holeGrid.unpoint();preview.clear();}
+  }catch{holeGrid.unpoint();preview.clear();if(active?.settings.type==='transfer'&&!banner.hasAttribute('data-error'))message.textContent=instruction();}
  }
  function changeGrid(){
   if(!placingHole()||busy)return;
@@ -232,6 +301,6 @@ export function createSolidWorkflow({host,canvas,preview,holeGrid,meshes,history
   e.preventDefault();e.stopImmediatePropagation();
   if(!e.repeat)rewind();
  },true);
- end.onclick=endMode;settingsButton.onclick=()=>{if(active?.pair)openPair();};
- return {get active(){return !!active;},cancel,replay,apply,guide,start,pick,update,escape:endMode};
+ end.onclick=()=>endMode(true);settingsButton.onclick=()=>{if(active?.pair)openPair();};
+ return {get active(){return !!active;},cancel,replay,apply,guide,start,pick,update,escape:()=>endMode(true)};
 }

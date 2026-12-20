@@ -1,5 +1,27 @@
 import * as THREE from 'three';
 
+// A recessed shelf cannot be placed on the bed without burying the rim.
+// Verify that the picked plane itself supports the complete part, even when
+// its opposite side is rounded or slanted. Either face winding is accepted.
+export function printBedPlacement(geometry,face){
+ const raw=face?.frame?.n,p=geometry?.attributes?.position;
+ if(!p?.count||!Array.isArray(raw)||raw.length!==3||!raw.every(Number.isFinite)||!Number.isFinite(face.offset))return null;
+ const n=new THREE.Vector3(...raw).normalize(),v=new THREE.Vector3();
+ let lo=Infinity,hi=-Infinity;
+ for(let i=0;i<p.count;i++){
+  const d=v.fromBufferAttribute(p,i).dot(n);
+  lo=Math.min(lo,d);hi=Math.max(hi,d);
+ }
+ const tolerance=Math.max(1e-4,(hi-lo)*1e-6);
+ if(hi-lo<tolerance)return null;
+ if(Math.abs(hi-face.offset)<=tolerance)n.negate();
+ else if(Math.abs(lo-face.offset)>tolerance)return null;
+ try{
+  const {oppositeArea,selectedNormal,...transform}=oppositeFacePlacement(geometry,{frame:{n:n.toArray()}});
+  return {...transform,selectedNormal:n.negate().toArray(),printBedFace:true,groundPlane:'XY'};
+ }catch{return null;}
+}
+
 // Ground the supporting face opposite the chosen outward-facing plane.
 // Only a real parallel face on the outermost supporting plane is eligible.
 export function oppositeFacePlacement(geometry,face){

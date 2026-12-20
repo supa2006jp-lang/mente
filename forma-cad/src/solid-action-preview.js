@@ -280,7 +280,7 @@ export function createSolidPreview({scene,host,render,selectionLayers=()=>[]}){
    else try{show(exampleGeometry(ctx,item),'example','簡易プレビュー　'+item.label+'（寸法は例）');}catch{clear();}
   },125);
  }
- function pattern(source,entries,mode,params){
+ function pattern(source,entries,mode,params,pose){
   clear();
   const {face,point}=source,{u,v,n}=basisFor(face);
   function line(a,b,color){
@@ -326,6 +326,7 @@ export function createSolidPreview({scene,host,render,selectionLayers=()=>[]}){
     }
    }
   }
+  if(pose)for(const child of group.children)child.applyMatrix4(pose);
   host.dataset.solidPreview='pattern';
   host.dataset.solidPattern=JSON.stringify(entries.map(e=>({uv:e.uv,invalid:!!e.error})));
   scene.add(group);render();

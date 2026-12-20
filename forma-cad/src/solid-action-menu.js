@@ -9,8 +9,14 @@ import {sourceAtPoint} from './solid-source.js';
 import {solidActionStyle} from './solid-action-style.js';
 import {mm} from './hole-layout.js';
 import {closedEdgeLoops} from './solid-edge-loop.js';
+import {targetKind} from './solid-navigation.js';
+import {printBedPlacement} from './opposite-face-placement.js';
+import {fitTarget,fitTool} from './solid-fit.js';
+import {transferReady,samePlaneHoles} from './solid-hole-tools.js';
+import {alignmentTool} from './solid-hole-align.js';
+import {holeLayouts,layoutTool} from './solid-layout-edit.js';
 
-export function createSolidActionMenu({container,header,getContext,bodyName,unavailable,run,preview,workflow,describeError,selectRelated,placement,inspectHole}){
+export function createSolidActionMenu({container,header,getContext,bodyName,unavailable,run,preview,workflow,describeError,selectRelated,placement,inspectHole,selectionSwitch,continuation,dock}){
  const doc=container.ownerDocument,prefs=commandPreferences(),presets=machiningPresets();
  const style=doc.createElement('style');
  style.textContent=solidActionStyle;doc.head.append(style);
@@ -27,6 +33,7 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
  panel.innerHTML=`
   <div class="solid-size" aria-label="選択部分の寸法"></div>
   <div class="solid-overview">
+   <div class="solid-targets" aria-label="同じ位置の選択対象"></div>
    <div class="solid-hole-link" hidden></div>
    <div class="solid-origin" hidden></div>
    <div class="solid-shortcuts" hidden></div>
@@ -44,6 +51,7 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
  const q=cls=>panel.querySelector('.solid-'+cls),home=q('overview'),root=q('inline');
  const quick=q('hole-link'),groups=q('command-groups'),origin=q('origin');
  const size=q('size'),shortcuts=q('shortcuts');
+ const targets=q('targets');
  const counter=q('command-title').querySelector('span'),hint=q('command-hint');
  const search=panel.querySelector('input'),list=q('command-list'),fast=q('fast-tools'),top=q('recommend');
  let current=null,actions=[],holes=[],category='',aimed=null,source=null,focus=null,returnButton=null;
@@ -67,7 +75,8 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
   if(!isCurrent(current)){update();return;}
   preview.clear();if(!home.hidden)returnButton=trigger;
   home.hidden=true;container.setAttribute('data-solid-submenu','');
-  if(special?.move)inline.position(current,special.move);
+  if(special?.tool)inline.custom(current,special.tool);
+  else if(special?.move)inline.position(current,special.move);
   else if(special?.remove)inline.remove(current,special.remove);
   else if(item)inline.open(current,item,special?.editor||editor(item));else inline.repeatForm(current);
   container.scrollTop=0;
@@ -102,12 +111,24 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
    group.append(el);
   }
   const hole=bore||f;
+  if(!inside&&hole.hole){
+   const layouts=holeLayouts(current,hole);
+   if(layouts.length)add('layout','配置を変更',el=>openEditor(item,el,{tool:layoutTool(current,layouts)}),
+    '作成済みの穴の配置、個数、間隔、角度を変更します。');
+  }
+  if(ops.move&&f.hole&&!inside){
+   const rows=samePlaneHoles(current,f,{movable:true});
+   if(rows.length>=2&&rows.some(row=>row.f===f))add('align','穴を整列',
+    el=>openEditor(item,el,{tool:alignmentTool(current,f,rows)}),'同じ面の複数の穴を横・縦に整列。3個以上で等間隔に配置できます。');
+  }
   if(ops.move||bore&&featureTools(current,bore).move)
    add('position','位置変更',el=>openEditor(item,el,{move:hole}),'面上の矢印か、端からの距離で穴の位置を変更します。');
   if(ops.copy&&(!inside||f.spec?.type==='thread')){
    const hint=f.hole?(f.holeMate?'本体の穴のみをコピーします。':'')+'スポイトで平面のグリッドに穴をコピーします。Alt で自由配置、Esc で終了します。':
     'スポイトで元の加工条件を別の場所へコピーします。Esc で終了します。';
    add('copy',f.spec?.type==='thread'?'ねじをコピー':f.holeMate?'本体穴をコピー':'加工をコピー',()=>repeat(ops.copy),hint);
+   if(f.hole&&current.history.some(g=>g!==f&&current.available.includes(g.target)&&transferReady(current.history,g)))
+    add('transfer','既存の穴に転写',()=>repeat({...ops.copy,type:'transfer'}),'相手の穴の位置を保ち、種類・径・深さだけをコピーします。');
   }
   if(ops.remove)add('remove',ops.remove.label,el=>{
    if(doc.defaultView.confirm(ops.remove.message))openEditor(item,el,{remove:f});
@@ -155,6 +176,7 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
   prefs.used(item);
   close();
   if(workflow.guide(ctx,item))return;
+  if(['shape','assemble','holes','history','select'].includes(item.group)||item.id==='selection-print-bed')continuation.remember(item.pair||ids);
   run(item,ids,holeIds);
  }
  function annotate(el,item){
@@ -290,9 +312,10 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
  }
  function drawList(){
   const query=search.value.trim(),active=query?'search':category;
-  const local=[...shortcuts.querySelectorAll('button')].map(el=>({
+  const local=[...shortcuts.querySelectorAll('button:not([data-command])')].map(el=>({
    el,label:el.textContent,keywords:el.title+' '+({
     copy:'スポイト 加工をコピー'+(focus&&!el.textContent.includes('ねじ')?' 穴 配置 元穴 対称 四隅 直線 格子 円周 パターン':''),position:'穴の位置を移動 位置変更',diameter:'同じ径 同径 穴 一括',
+    fit:'はめあい 圧入 軸 すき間 ガタ 少し緩く 少しきつく',transfer:'スポイト 既存穴へ 転写',align:'水平 垂直 等間隔 整列',layout:'パターン 間隔 配置 対称 格子 四隅 円周 直線',
     remove:'加工だけ削除 解除',section:'穴を通る断面 断面表示 中心 底厚 肉厚 残り',parallel:'平行な辺 一括',coplanar:'同じ高さの面 同一平面 一括'
    }[el.dataset.feature||el.dataset.related]||'')
   }));
@@ -378,6 +401,31 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
  function collect(c){
   const buttons=container.querySelectorAll(':scope > button, #selection-commands button, #selected-point-actions button, #select-interior-edges, #select-exterior-vertical-edges, #adjust-interior-edges, #toggle-face-photo, #remove-face-photo');
   actions=solidCommands({...c,holes,bodyName,buttons,lookup}).filter(appropriate);
+  if(c.plane&&c.face?.bodyId&&c.ids.length===1){
+   const placement=c.bed??=printBedPlacement(c.meshes.get(c.ids[0])?.geometry,c.face)||false;
+   if(placement&&(Math.abs(placement.z)>1e-5||placement.rotation.some(r=>Math.abs(r)>1e-5)))
+    actions.push({id:'selection-print-bed',group:'print',label:'この面を印刷底面に',keywords:'下向き 接地 XY Z0 印刷配置 プレート 底'});
+  }
+ }
+ function showTargets(ctx){
+  targets.replaceChildren();
+  const options=selectionSwitch.options(ctx);
+  if(options){
+   const active=targetKind(ctx.kind);
+   for(const [kind,c] of options.choices){
+    const b=button(({body:'ボディ',face:'面',edge:'辺',point:'点'})[kind],()=>{
+     if(isCurrent(ctx)&&kind!==active)options.change(c).catch(e=>{hint.textContent=describeError(e);});
+    });
+    b.dataset.pick=kind;b.title=c.label;b.setAttribute('aria-pressed',String(active===kind));
+    b.onpointerenter=b.onfocus=()=>{if(isCurrent(ctx))options.highlight(c);};
+    b.onpointerleave=b.onblur=()=>options.highlight(null);
+    targets.append(b);
+   }
+  }
+  const toggle=make('label'),keep=make('input');keep.type='checkbox';keep.checked=continuation.enabled;
+  keep.dataset.keepBody='';keep.onchange=()=>{continuation.enabled=keep.checked;};
+  toggle.append(keep,'加工後も選択');toggle.title='加工した部品をもう一度選択し、次の操作を続けます';
+  targets.append(toggle);
  }
  function dimensionStrip(item,form,mouth){
   if(!form||!item)return;
@@ -420,6 +468,7 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
  }
  function showQuick(c){
   quick.replaceChildren();origin.replaceChildren();shortcuts.replaceChildren();
+  showTargets(c);
   const threads=actions.filter(a=>a.thread);
   const target=holes.find(h=>aimed?.key===c.key&&aimed.id===h.id)||holeAtPoint(holes,c.ids[0],c.point,c.margin);
   focus=target||(holes.length===1&&c.kind==='body'&&!c.point?holes[0]:null);
@@ -462,9 +511,17 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
    if(editor(source)&&source.op!=='chamfer')origin.append(dimensions(source));
   }
   const tools=featureButtons(lead||source,false,lead?.thread?focus?.feature:null);
+  const bed=actions.find(a=>a.id==='selection-print-bed');
+  if(bed&&!target)shortcuts.append(command(bed));
   const presetId=(lead||source)&&dimensionId(lead||source);
   selectedPreset=presetId?copySettings(c,c.history.find(f=>f.id===presetId)):null;
   if(tools)shortcuts.append(tools);
+  const fit=!lead?.thread&&fitTarget(c,focus?.feature);
+  if(fit){
+   const b=button('はめ合い調整',()=>openEditor(null,b,{tool:fitTool(c,fit)}));
+   b.dataset.feature='fit';b.title='緩く・きつくを選ぶと、直径を 0.05 / 0.1 / 0.2 mm ずつ調整できます。';
+   (tools||shortcuts).append(b);
+  }
   const mouth=focus?.mouths.find(m=>m.target===c.ids[0])||focus?.mouths[0];
   const editable=target?lead:source||lead;
   if(editable&&(target||source||lead?.thread))dimensionStrip(editable,editor(editable),mouth);
@@ -484,10 +541,11 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
  }
  function update(){
   const ctx=getContext();
+  if(!ctx||!panel.hidden)dock.update(ctx);
   if(!ctx){
    if(!panel.hidden){
     panel.hidden=true;close();current=null;aimed=null;holes=[];actions=[];source=focus=null;editors.clear();
-    quick.replaceChildren();origin.replaceChildren();shortcuts.replaceChildren();list.replaceChildren();top.replaceChildren();
+    quick.replaceChildren();origin.replaceChildren();shortcuts.replaceChildren();list.replaceChildren();top.replaceChildren();targets.replaceChildren();
    }
    return;
   }
@@ -499,7 +557,7 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
   if(aimed?.key!==ctx.key)aimed=null;
   panel.hidden=true;close();current=ctx;source=null;editors.clear();
   holes=solidHoles(ctx.history,ctx.ids,unavailable).filter(h=>!h.reason);
-  collect(ctx);showQuick(ctx);panel.hidden=false;recommendations();drawList();
+  collect(ctx);showQuick(ctx);panel.hidden=false;recommendations();drawList();dock.update(ctx);
  }
  function aim(key,id){
   aimed={key,id};current=null;

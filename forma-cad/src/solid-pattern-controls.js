@@ -1,11 +1,11 @@
 import {patternModes,patternDefaults,patternPlan} from './solid-hole-pattern.js';
 import {mm} from './hole-layout.js';
 
-const fields={
+export const fields={
  mirrorU:['cu'],mirrorV:['cv'],corners:['cu','cv'],line:['count','pitch','angle'],
  matrix:['cols','du','rows','dv'],circle:['units','cu','cv']
 };
-const names={cu:'中心 U',cv:'中心 V',cols:'列数',rows:'行数',du:'列の間隔',dv:'行の間隔',
+export const names={cu:'中心 U',cv:'中心 V',cols:'列数',rows:'行数',du:'列の間隔',dv:'行の間隔',
  count:'個数',units:'個数',pitch:'間隔',angle:'角度'};
 
 export function createPatternControls({host,banner,grid,history,meshes,preview,apply,onChange}){
@@ -87,7 +87,10 @@ export function createPatternControls({host,banner,grid,history,meshes,preview,a
  panel.querySelector('[data-layout-back]').onclick=()=>{select.value='single';build();};
  select.onchange=build;
  relative.onchange=()=>{grid.setRelative(relative.checked);onChange();};
- confirm.onclick=()=>{if(!busy&&plans?.length)apply(plans);};
+ confirm.onclick=()=>{
+  if(!busy&&plans?.length)apply(plans,{sourceId:source.hole.id,mode:select.value,
+   params:Object.fromEntries(fields[select.value].map(k=>[k,params[k]]))});
+ };
  panel.onkeydown=e=>{
   if(e.key==='Enter'&&e.target.type==='number'&&!e.isComposing){e.preventDefault();e.stopPropagation();confirm.click();}
  };

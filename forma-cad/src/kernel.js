@@ -31,9 +31,9 @@ import {modelSketchBoundaries} from './sketch-boundary-model.js';
 import {requireMaterialRemoval} from './cut-result.js';
 import {withFailureDiagnostics,invalidResultError} from './cad-failure-diagnostics.js';
 import {inspectInteriorEdges} from './interior-edge-selection.js';
-import {makeStorageTray,makeDovetail,checkMotion,motionSettings} from './part-workshop.js';
+import {makeStorageTray,makeDovetail,checkMotion,motionSettings,planarContact} from './part-workshop.js';
 import {makeRatchetMechanism} from './ratchet-mechanism.js';
-import {makeOffsetHinge} from './offset-hinge.js';
+import {makeOffsetHinge,supportsHingeContact} from './offset-hinge.js';
 import {hingePrintCheck} from './offset-hinge-print.js';
 import {makeHoneycomb,honeycombBodyInfo} from './honeycomb-solid.js';
 import {makeSupportContactTrials} from './print-support-contact-trials.js';
@@ -573,7 +573,17 @@ function auditAssembly(features,spec,onProgress){
     if(shape)shapes.set(id,shape);
    }catch(error){if(error instanceof WebAssembly.RuntimeError)throw error;}
   }
-  return inspectAssemblyClearances(targets,shapes,{against,gapLimit,preview,onProgress});
+  const report=inspectAssemblyClearances(targets,shapes,{against,gapLimit,preview,onProgress});
+  // Two parts may touch at a corner or along an edge with no usable area.
+  // Ask the command's own interface finder while its native shapes are alive.
+  if(spec.partnerKind==='hinge'||spec.partnerKind==='dovetail'||spec.partnerKind==='join'){
+   for(const row of report.rows)if(row.status==='contact'){
+    const a=shapes.get(row.source),b=shapes.get(row.target);
+    try{row.canAttach=spec.partnerKind==='hinge'?supportsHingeContact(a,b):!!planarContact(a,b);}
+    catch(e){if(e instanceof WebAssembly.RuntimeError)throw e;row.canAttach=false;}
+   }
+  }
+  return report;
  }finally{
   for(const shape of shapes.values())shape.delete();
   for(const shape of rebuilt?.values()??[])shape.delete();

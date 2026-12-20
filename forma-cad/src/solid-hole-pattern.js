@@ -79,8 +79,8 @@ export function orientSlot(options,source,face,transform={}){
 export function patternPlan(source,options,mode,params,meshes,historyLength){
  const {face,bodyId,uv}=source;
  const points=patternPoints(uv,mode,params);
- const entries=points.map(p=>{
-  const local=orientSlot(options,source.hole,face,p);
+ const entries=points.map((p,i)=>{
+  const local=typeof options==='function'?options(i,p):orientSlot(options,source.hole,face,p);
   const point=worldPoint(face,p.uv),placement={face,bodyId,point};
   const feature={...copyFootprint(local),plane:face.plane,frame:face.frame};
   const row={...placement,uv:p.uv,feature,error:''};

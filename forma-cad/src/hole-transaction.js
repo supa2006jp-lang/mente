@@ -11,6 +11,7 @@ export async function machineHoles(history,plans,run,valid=()=>true,progress=()=
   const owner=source?.id??feature.id;
   const link=role=>({group,owner,role});
   const primary={...feature,id:owner,holeBatch:link('main')};
+  if(source?.solidLayout)primary.solidLayout=source.solidLayout;
   if(source?.historyGroup)primary.historyGroup=source.historyGroup;
   if(source?.name&&plan.keepName)primary.name=source.name;
   if(mate){

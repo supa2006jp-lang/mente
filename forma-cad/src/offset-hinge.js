@@ -89,6 +89,9 @@ function tangency(a,b){
  }finally{faces.forEach(f=>f.delete());}
  return null;
 }
+export function supportsHingeContact(a,b){
+ return !!(planarContact(a,b)||tangency(a,b));
+}
 function interfaceFrame(a,b,s){
  const plane=planarContact(a,b);
  let n,d,offset,tangent,mount;

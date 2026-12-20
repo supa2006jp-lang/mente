@@ -1,4 +1,10 @@
 export const solidActionStyle=`
+#measurement[data-solid-dock="right"]:not([data-panel-position="manual"]) { left:auto!important;right:10px;z-index:20!important; }
+#solid-actions .solid-targets { display:flex;gap:3px;align-items:center;flex-wrap:wrap; }
+#measurement #solid-actions .solid-targets button { font-size:11.5px;width:auto;min-width:31px;min-height:25px;padding:3px 6px; }
+#measurement #solid-actions .solid-targets button[aria-pressed=true] { background:#086b7d;border-color:#086b7d;color:white; }
+#measurement #solid-actions .solid-targets label { color:#28546a;font:inherit;font-size:11.5px;display:flex;align-items:center;gap:4px;margin:0 0 0 auto;white-space:nowrap;cursor:pointer; }
+#measurement #solid-actions .solid-targets input { width:14px;height:14px;accent-color:#05758a;margin:0; }
 #measurement:has(> #solid-actions:not([hidden])):not([data-collapsed]) { width:min(342px,calc(100% - 32px)); z-index:8; }
 #measurement #solid-actions {
  order:-1; align-self:stretch; width:100%; box-sizing:border-box;
@@ -8,6 +14,12 @@ export const solidActionStyle=`
 #measurement #solid-actions[hidden], #measurement #solid-actions [hidden],
 #measurement[data-collapsed] #solid-actions { display:none !important; }
 #measurement[data-solid-submenu] > :not(#measurement-header,#solid-actions) { display:none !important; }
+#measurement[data-solid-submenu]:has(.solid-inline:not([hidden])) {
+ max-height:min(84%,calc(100% - var(--measurement-bottom,60px) - 14px));
+}
+#measurement #solid-actions .solid-inline-buttons:has([data-inline=apply]) {
+ position:sticky; bottom:-5px; padding:5px 0; z-index:2; background:#fffdf4;
+}
 /* This panel mirrors the original selection buttons, including the controls
    in "その他の操作". Keep those real controls intact for non-solid contexts. */
 #measurement:has(> #solid-actions:not([hidden])) > #selection-commands { display:none !important; }
@@ -35,6 +47,12 @@ export const solidActionStyle=`
 #section-panel .solid-section-info small { color:#903908; }
 #section-panel .solid-section-info button { margin-top:5px; background:#0b7585; color:#fff; }
 #solid-actions .solid-feature-buttons { display:flex; flex-wrap:wrap; gap:4px; }
+#solid-actions .solid-toggle-row { display:flex; flex-wrap:wrap; gap:4px; }
+#solid-actions .solid-layout-edit { display:grid; gap:6px; }
+#measurement #solid-actions .solid-toggle-row button { flex:1 0 30%; width:auto; font-size:12px; padding:6px 3px; }
+#measurement #solid-actions .solid-toggle-row:has([data-inline=horizontal]) button { flex-basis:46%; }
+#measurement #solid-actions .solid-toggle-row button[aria-pressed=true] { background:#08758a; color:white; border-color:#036378; }
+#solid-actions .solid-readout { text-align:center; color:#075569; background:#e2f3f8; padding:8px 4px; border-radius:6px; font-size:14px; }
 #measurement #solid-actions .solid-feature-buttons button {
  flex:1 0 auto; width:auto; min-height:27px; font-size:11.5px; padding:4px 6px;
 }
@@ -182,6 +200,32 @@ export const solidActionStyle=`
 #measurement #solid-actions [data-inline=compare][aria-pressed=true] { background:#174c65; color:white; }
 #measurement #solid-actions .solid-inline .solid-distance { grid-template-columns:1.35fr 1fr 24px; }
 .solid-hole-handles { position:absolute; width:0; height:0; z-index:26; pointer-events:none; }
+.solid-map-picks,.solid-dim-layer { position:absolute; inset:0; z-index:7; overflow:hidden; pointer-events:none; color-scheme:light; }
+.solid-dim-layer svg { width:100%; height:100%; overflow:visible; }
+.solid-dim-layer path { stroke:#006a90; fill:none; stroke-width:1.6px; filter:drop-shadow(0 0 1px white); }
+.solid-dim-layer path[data-line=center] { stroke:#9c4208; }
+.solid-dim-value {
+ position:absolute; display:flex; align-items:center; gap:2px; padding:2px 4px; border:1px solid #177198;
+ background:#f6fdff; border-radius:5px; transform:translate(-50%,-50%); pointer-events:auto;
+ font:bold 11px system-ui; box-shadow:0 2px 6px #12374d29; color:#005777; white-space:nowrap;
+}
+.solid-dim-value:has([data-dimension-line=center]) { color:#863300; border-color:#a84d00; background:#fff7e9; }
+.solid-dim-value:focus-within { z-index:2; outline:2px solid #10afcc; }
+#canvas-host .solid-dim-value input[type=number] {
+ box-sizing:border-box; padding:1px; width:54px; min-width:0; height:22px; text-align:center; font:bold 12px system-ui;
+ background:transparent; color:inherit; border:none; outline:none; appearance:textfield;
+}
+.solid-dim-value input::-webkit-inner-spin-button { appearance:none; }
+#measurement #solid-actions .solid-field.solid-centres { grid-template-columns:auto minmax(0,1fr); }
+.solid-map-picks[hidden],.solid-dim-layer[hidden],.solid-dim-layer [hidden] { display:none!important; }
+#canvas-host .solid-map-picks button {
+ position:absolute; transform:translate(-50%,-50%); background:#fff; color:#07536a; border:2px solid #17617d;
+ border-radius:18px; padding:1px 5px; min-width:27px; min-height:27px; width:auto; pointer-events:auto;
+ box-shadow:0 2px 5px #102a4240; font:bold 12px system-ui; cursor:pointer;
+}
+#canvas-host .solid-map-picks button[aria-pressed=true] { background:#067588; border-color:#fff; color:#fff; }
+#canvas-host .solid-map-picks button:is(:hover,[data-highlight],:focus-visible) { outline:3px solid #fd9f25; }
+#measurement #solid-actions .solid-batch-list label[data-highlight] { background:#ffefbc; }
 .solid-hole-handles[hidden],.solid-hole-arm[hidden] { display:none !important; }
 .solid-hole-centre {
  position:absolute; width:10px; height:10px; border-radius:50%; border:2px solid white;

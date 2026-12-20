@@ -109,6 +109,105 @@ async function verify(scenario){
     document.querySelector('.solid-action-guide').innerText.includes('1件'),null,{timeout:110000});
    assert.doesNotMatch(await guide.innerText(),/確認して|調整して/);assert.match(await guide.innerText(),/1件/);
   };
+  if(scenario==='dock-shaft'){
+   await page.setViewportSize({width:1366,height:820});
+   await loadPlate(sample(box));await topView();await q('#selection-mode').selectOption('body');
+   const tray=q('#viewport-navigation-toggle'),panel=q('#measurement');
+   const where=await screen([-26,0,10]);
+   await click([-26,0,10]);await menu.waitFor();
+   await page.waitForTimeout(250);
+   const rect=await panel.boundingBox();
+   assert.ok(rect.x>where[0]||rect.y+rect.height<where[1]||rect.y>where[1]);
+   assert.equal(await tray.getAttribute('aria-expanded'),'false');
+   await capture('auto-dock');
+   await tray.click();await page.waitForTimeout(250);
+   assert.equal(await tray.getAttribute('aria-expanded'),'true');
+   await escape();await click([8,0,10]);await menu.waitFor();await page.waitForTimeout(220);
+   assert.equal(await tray.getAttribute('aria-expanded'),'false');
+   await escape();await page.waitForTimeout(240);
+   assert.equal(await tray.getAttribute('aria-expanded'),'true');
+   await loadPlate(sample({...box,id:'shaft',name:'差し込み軸',profile:'circle',diameter:20,depth:22}));
+   await q('#selection-mode').selectOption('face');
+   await q('[data-view=front]').first().dispatchEvent('keydown',{key:'Enter'});await page.waitForTimeout(550);
+   await click([1,-9.95,12]);await quick('fit').click({timeout:5500});
+   await inlineBtn('step-0.2').click();assert.match(await inlineEdit.innerText(),/19\.8/);
+   await capture('shaft-fit');await inlineBtn('apply').click();await applied();
+   const after=await save();assert.equal(after.features.length,1);near(after.features[0].diameter,19.8);
+   console.log('PASS compact viewport dock, manual tray override, auto restoration and loose outer diameter');
+  }
+  if(scenario==='hole-align'){
+   const cut=(id,x,y)=>({...box,id,profile:'circle',operation:'cut',target:'b',diameter:4,x,y,z:10,hole:true,depth:-5});
+   await loadPlate(sample(box,cut('a',-16,0),cut('c',-4,-8),cut('d',16,6),cut('e',20,-9)));
+   await topView();await q('#selection-mode').selectOption('body');
+   await click([-16,0,10]);await quick('align').click();
+   const picker=id=>q('[data-align-id="'+id+'"]');
+   await picker('e').click();assert.equal(await picker('e').getAttribute('aria-pressed'),'false');
+   await capture('align-holes');await inlineBtn('apply').click();await applied();
+   let model=await save();
+   assert.deepEqual(model.features.slice(1).map(f=>[f.id,f.x,f.y]),[['a',-16,0],['c',-4,0],['d',16,0],['e',20,-9]]);
+   await click([-4,0,10]);await quick('align').click();await picker('e').click();await inlineBtn('evenU').click();
+   await inlineBtn('preview').click();await compare.waitFor({timeout:60000});await inlineBtn('apply').click();await applied();
+   model=await save();near(model.features[2].x,0);near(model.features[4].x,20);
+   await click([0,0,10]);await quick('position').click();
+   const lines=axis=>q('[data-dimension-line="'+axis+'"]');
+   await inlineEdit.locator('[data-distance-from]').selectOption('a');
+   near(+await lines('center').inputValue(),16);near(+await lines('U').inputValue(),30);
+   await lines('U').fill('32');near(+await fieldKey('distanceU').inputValue(),32);near(+await lines('center').inputValue(),18);
+   await lines('center').fill('20');near(+await fieldKey('distanceU').inputValue(),34);
+   await capture('edit-lines');await inlineBtn('apply').click();await applied();
+   assert.equal(await lines('U').count(),0);near((await save()).features[2].x,4);
+   console.log('PASS select bores on canvas, align, distribute, edit edge and centre dimensions directly');
+  }
+  if(scenario==='switch-bed'){
+   await loadPlate(sample({...box,z:7}));await q('#selection-mode').selectOption('edge');
+   await click([0,-20,17]);await menu.waitFor();
+   const kind=k=>menu.locator('[data-pick="'+k+'"]');
+   const host=q('#canvas-host');
+   for(const k of ['edge','point','body','face']){
+    if(k!=='edge')await kind(k).click();
+    await menu.locator('[data-pick="'+k+'"][aria-pressed=true]').waitFor({timeout:5000});
+   }
+   await capture('switch-selection');
+   await escape();await q('#selection-mode').selectOption('face');await click([4,3,17]);
+   const bed=menu.locator('.solid-shortcuts [data-command=selection-print-bed]');
+   await bed.waitFor({timeout:5000});
+   await capture('bed-ready');
+   const pose=await host.getAttribute('data-camera-state');await bed.click();
+   await q('#canvas-host[data-selected-body-count="1"]').waitFor({timeout:85000});
+   await menu.waitFor();assert.ok(await menu.locator('[data-keep-body]').isChecked());
+   await capture('continue-choice');
+   const step=(await save()).features.at(-1);
+   assert.ok(step.spec?.printBedFace);near(step.spec.z,-7);
+   assert.equal(step.spec.groundPlane,'XY');
+   const m=step.outputs[0].vertices;
+   near(Math.min(...m.filter((_,i)=>i%3===2)),0);
+   const after=JSON.parse(await host.getAttribute('data-camera-state'));
+   JSON.parse(pose).forEach((v,i)=>assert.ok(Math.abs(v-after[i])<1e-8));
+   console.log('PASS one-pick body face edge point, turn selected face downward, ground and continue');
+  }
+  if(scenario==='transfer-fit'){
+   const a={...box,id:'a',profile:'circle',hole:true,target:'b',operation:'cut',diameter:3.4,depth:-10.01,x:-12,z:10,
+    holeThrough:true,counterbore:true,capBolt:true,counterboreDiameter:6.5,counterboreDepth:3.3};
+   const b={...box,id:'c',profile:'circle',hole:true,target:'b',operation:'cut',diameter:5,depth:-4,x:12,z:10,name:'右の穴'};
+   await loadPlate(sample(box,a,b));await topView();await q('#selection-mode').selectOption('body');
+   await click([-12,0,10]);await quick('transfer').click();await guide.waitFor();
+   await click([-12,0,10]);assert.match(await guide.innerText(),/別の穴/);
+   await page.mouse.move(...await screen([12,0,10]));await capture('transfer-guide');
+   await click([12,0,10]);await copied();await escape();
+   const copiedPlate=await save();
+   assert.equal(copiedPlate.features.length,3);
+   const dest=copiedPlate.features[2];
+   for(const k of ['id','target','name','x','y','z'])assert.equal(dest[k],b[k]);
+   for(const k of ['holeThrough','counterboreDiameter','counterboreDepth','capBolt','diameter'])assert.equal(dest[k],a[k]);
+   await click([12,0,10]);await menu.locator('[data-keep-body]').uncheck();await quick('fit').click();
+   await inlineBtn('step-0.05').click();assert.match(await inlineEdit.innerText(),/3\.45/);
+   await inlineBtn('tight').click();assert.match(await inlineEdit.innerText(),/3\.35/);await capture('hole-fit');
+   await inlineBtn('preview').click();await compare.waitFor({timeout:90000});await inlineBtn('apply').click();await applied();
+   const adjusted=await save();near(adjusted.features[1].diameter,3.4);near(adjusted.features[2].diameter,3.35);
+   assert.equal(adjusted.features[2].counterboreDiameter,6.5);
+   assert.equal(await q('#canvas-host').getAttribute('data-selected-body-count'),'0');
+   console.log('PASS replace existing bore in place, keep ID and seat, tighten by diameter, disable continuation');
+  }
   if(scenario==='preset-copy'){
    const bore={...box,id:'a',profile:'circle',hole:true,target:'b',operation:'cut',diameter:3.4,depth:-10.01,x:-12,z:10,
     holeThrough:true,counterbore:true,capBolt:true,counterboreDiameter:6.5,counterboreDepth:3.3};
@@ -234,6 +333,20 @@ async function verify(scenario){
    await tool('undo');await page.waitForTimeout(460);assert.equal((await save()).features.length,2);
    await tool('redo');await page.waitForTimeout(460);assert.equal((await save()).features.length,7);
    console.log('PASS origin, mirror U/V, corners, collisions, line, circle, grid, partial undo, Ctrl+Z, save and redo');
+   assert.ok(saved.features.slice(2).every(f=>f.solidLayout?.mode==='matrix'&&f.solidLayout.sourceId==='a'));
+   await loadPlate(saved);await topView();await click([13,8,10]);await quick('layout').click({timeout:7000});
+   assert.equal(await fieldKey('layoutMode').inputValue(),'matrix');near(+await fieldKey('cols').inputValue(),3);
+   await fieldKey('du').fill('4');assert.ok(await inlineBtn('apply').isDisabled());
+   await fieldKey('du').fill('10');await fieldKey('cols').fill('4');await capture('layout-edit');
+   await inlineBtn('preview').click();await compare.waitFor({timeout:90000});await inlineBtn('apply').click();await applied();
+   const revised=await save();
+   assert.deepEqual(revised.features.slice(1).map(f=>[f.x,f.y]),[[-13,-8],[-3,-8],[7,-8],[17,-8],[-13,8],[-3,8],[7,8],[17,8]]);
+   assert.equal(revised.features[5].id,saved.features[4].id);
+   await click([-13,-8,10]);await quick('layout').click();
+   await fieldKey('layoutMode').selectOption('line');await fieldKey('count').fill('3');await fieldKey('pitch').fill('10');await fieldKey('angle').fill('90');
+   approve=true;await inlineBtn('apply').click();await applied();
+   assert.deepEqual((await save()).features.slice(1).map(f=>[f.x,f.y]),[[-13,-8],[-13,2],[-13,12]]);
+   console.log('PASS reopen saved grid via last hole, adjust spacing and count, preserve IDs and change to a vertical line via source');
   }
   if(scenario==='placement'){
    await loadPlate(sample(box));
@@ -553,6 +666,10 @@ async function verify(scenario){
    const other={...box,x:-57,id:'other',name:'隣の板'};
    await loadPlate(sample({...box,id:'third',x:140},other,box));await row('b').click();
    await group('shape').click();await action('join-tool').click();await guide.waitFor();
+   await q('#canvas-host[data-solid-partners]').waitFor({timeout:60000});
+   assert.deepEqual(JSON.parse(await q('#canvas-host').getAttribute('data-solid-partners')),['other']);
+   await capture('partner-choices');
+   await click([140,0,10]);assert.match(await guide.innerText(),/接して/);
    await click([0,0,10]);assert.match(await guide.innerText(),/別の部品/);
    await capture('second-body');await click([-57,0,10]);
    await q('#tools-dialog').waitFor();
@@ -560,6 +677,14 @@ async function verify(scenario){
    assert.equal(await q('#cad-other').inputValue(),'other');
    await q('#cad-cancel').click();
    console.log('PASS second-part guidance rejects same body and preselects the other');
+   await loadPlate(sample(box,{...box,x:-60,id:'touch'},{...box,x:60,y:40,id:'edge'},{...box,id:'overlap',y:-38}));
+   await row('b').click();
+   await search.fill('ヒンジ接合');await action('offsetHinge-tool').click();await guide.waitFor();
+   await q('#canvas-host[data-solid-partners]').waitFor({timeout:60000});
+   assert.deepEqual(JSON.parse(await q('#canvas-host').getAttribute('data-solid-partners')),['touch']);
+   await capture('hinge-choices');await escape();
+   assert.equal(await q('#canvas-host').getAttribute('data-solid-partners'),null);
+   console.log('PASS hinge highlights supporting contact only; corner contact and overlap excluded');
   }
   if(scenario==='lids'){
    const base={...box,name:'本体',width:80,height:50,depth:30};
@@ -773,6 +898,6 @@ async function verify(scenario){
  }finally{await browser.close();}
 }
 try{
- const scenarios=['lids','selection','holes','thread','extras','edge-series','placement','related','copy-tap','copy-edge','manual','copy-grid','layout-copy','inspect-change','edge-loop','preset-copy'];
+ const scenarios=['lids','selection','holes','thread','extras','edge-series','placement','related','copy-tap','copy-edge','manual','copy-grid','layout-copy','inspect-change','edge-loop','preset-copy','switch-bed','transfer-fit','hole-align','dock-shaft'];
  for(const scenario of only||scenarios){assert.ok(scenarios.includes(scenario),scenario);await verify(scenario);}
 }finally{if(!remote)await new Promise(r=>server.close(r));}
