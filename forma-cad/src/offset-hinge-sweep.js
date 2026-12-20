@@ -1,4 +1,5 @@
 import {fitSwing} from './offset-hinge-cover-fit.js';
+import {rotationTree,rotationCast} from './offset-hinge-bounds.js';
 import * as THREE from 'three';
 import {MeshBVH,SAH} from 'three-mesh-bvh';
 
@@ -39,19 +40,19 @@ const makeTree=g=>new MeshBVH(g,{strategy:SAH,targetLeafSize:4,indirect:true});
 export function hingeProbe(geometries,limits){
  return treeProbe(geometries.map(makeTree),limits);
 }
-function treeProbe([fixed,moving],limits){
+function treeProbe([fixed,moving],limits,cast=(matrix,intersectsTriangles)=>fixed.bvhcast(moving,matrix,{intersectsTriangles})){
  const one=new THREE.Box3(),two=new THREE.Box3(),line=new THREE.Line3(),mid=new THREE.Vector3();
  return (angle,onSegment,rejectOnRigid=false)=>{
   const matrix=hingeRotation(limits,angle),inverse=hingeRotation(limits,-angle);
   let rigid=0,flex=0;
-  fixed.bvhcast(moving,matrix,{intersectsTriangles(a,b){
+  cast(matrix,(a,b)=>{
    if(!one.setFromPoints(a.points).intersectsBox(two.setFromPoints(b.points))||
     !a.intersectsTriangle(b,line,true)||line.distanceSq()<1e-12)return false;
    const yielding=flexible(line.getCenter(mid),limits,inverse);
    if(yielding)flex++;else rigid++;
    onSegment?.(line,yielding,inverse);
    return rejectOnRigid&&!yielding;
-  }});
+  });
   return {rigid,flex};
  };
 }
@@ -68,6 +69,21 @@ function addRange(list,angle,score,previous){
  if(score>row.score){row.focus=angle;row.score=score;}
 }
 
+// Only build the extra bounds for repeated rotations of worker meshes.
+// Keep the original BVH traversal for very large parts to bound memory.
+function scanProbe(trees,limits){
+ if(trees.some(t=>!t.geometry.index||t.geometry.groups.length)||
+    trees.reduce((n,t)=>n+t.geometry.index.count/3,0)>60000)return treeProbe(trees,limits);
+ const bounds=trees.map(tree=>{
+  const saved=tree.rotationBounds;
+  if(saved&&saved.axisX===limits.axisX&&saved.height===limits.height)return saved.mesh;
+  const mesh=rotationTree(tree,limits);
+  tree.rotationBounds={axisX:limits.axisX,height:limits.height,mesh};
+  return mesh;
+ });
+ return treeProbe(trees,limits,rotationCast(...bounds));
+}
+
 export function scanHinge(shapes,limits,onContact,originals=null,trial=false){
  const geometry=[];
  try{
@@ -81,7 +97,7 @@ export function scanHinge(shapes,limits,onContact,originals=null,trial=false){
    if(originals&&!trial){originals.set(shape,tree);geometry.pop();}
    return tree;
   });
-  const probe=treeProbe(trees,limits),rigid=[],flex=[];
+  const probe=scanProbe(trees,limits),rigid=[],flex=[];
   let previous,samples=0;
   for(const angle of angles){
    samples++;

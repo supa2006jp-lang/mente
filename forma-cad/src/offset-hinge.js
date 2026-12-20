@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import {planarContact} from './part-workshop.js';
 import {cylinderHingeInfo} from './cylinder-hinge.js';
 import {fuseSolids} from './solid-fuse.js';
+import {coilMotionContact as solidContact} from './coil-collision.js';
 import {hingePocket,relievePocket} from './offset-hinge-pocket.js';
 import {polygonMount} from './offset-hinge-polygon.js';
 import {hingeLimits,inspectHinge,optimiseHinge} from './offset-hinge-sweep.js';
@@ -20,6 +21,11 @@ function bounds(shape){
  try{R.getOC().BRepBndLib.AddOptimal(shape.wrapped,box.wrapped,false,false);return box.bounds;}
  finally{box.delete();}
 }
+function interferes(pair,minGap){
+ const {distance,overlap}=solidContact(...pair);
+ return distance<minGap-.002||overlap>1e-6;
+}
+
 function volumeInside(a,b){
  const part=a.intersect(b);
  try{return Math.abs(R.measureVolume(part));}finally{part.delete();}
@@ -247,7 +253,7 @@ function buildPair(a,b,s,pos,hold,flat){
  }
  const pair=[hold(fuseSolids(outer)),hold(fuseSolids(inner))];
  pair.forEach(checkSolid);
- if(R.measureDistanceBetween(...pair)<Math.min(s.gap,s.axial)-.002||volumeInside(...pair)>1e-6)throw Error('ヒンジと本体のすき間を確保できません。位置を変更してください');
+ if(interferes(pair,Math.min(s.gap,s.axial)))throw Error('ヒンジと本体のすき間を確保できません。位置を変更してください');
  return pair;
 }
 
@@ -312,7 +318,7 @@ function buildHinge(a,b,s,onProgress){
   }
   if(side||latch){
    pair.forEach(checkSolid);
-   if(R.measureDistanceBetween(...pair)<minGap-.002||volumeInside(...pair)>1e-6)throw Error(latch?'ロックのすき間を確保できません。取付方向を変更してください。':'横に延ばした取付部のすき間が不足しています。取付方向を変更してください。');
+   if(interferes(pair,minGap))throw Error(latch?'ロックのすき間を確保できません。取付方向を変更してください。':'横に延ばした取付部のすき間が不足しています。取付方向を変更してください。');
   }
   let guide=null;
   const closedGap=s.lidGuide?Math.min(minGap,s.guideClearance):minGap;
@@ -321,7 +327,7 @@ function buildHinge(a,b,s,onProgress){
    const result=addLidGuide(pair,frame,localBoxes,pos,s,side?.reverse,flat?.axisX??0,latch,hold);
    pair=result.shapes;guide=result.info;
    pair.forEach(checkSolid);
-   if(R.measureDistanceBetween(...pair)<closedGap-.002||volumeInside(...pair)>1e-6)
+   if(interferes(pair,closedGap))
     throw Error('ふたの位置決めと周囲のすき間が不足します。爪の掛かりや取付方向を変更してください。');
   }
   if(s.bodyMode!=='keep')onProgress?.({stage:'2部品を合わせた外形から、壁厚 '+s.bodyWall+' mm の収納部を作っています'});

@@ -4,6 +4,7 @@ import * as R from 'replicad';
 import {pocketRim,relievePocket} from './offset-hinge-pocket.js';
 import {offsetSolid} from './enclose.js';
 import {fuseSolids} from './solid-fuse.js';
+import {coilMotionContact as solidContact} from './coil-collision.js';
 import {snapLidTools} from './snap-lid.js';
 import {coverSettings} from './snap-lid-fields.js';
 
@@ -70,8 +71,8 @@ function coveredHingeBodies(local,pair,s,pos,axisX,side,hold,checkSolid){
    checkSolid(shape);
    singleCavity(shape,hold);
   }
-  const gap=R.measureDistanceBetween(fixed,moving);
-  if(!(gap>tol)||R.measureVolume(hold(fixed.intersect(moving)))>tol)
+  const {distance:gap,overlap}=solidContact(fixed,moving);
+  if(!(gap>tol)||overlap>tol)
    throw Error('被せ蓋と本体が干渉します。山と溝のすき間を増やしてください。');
   return gap;
  }
