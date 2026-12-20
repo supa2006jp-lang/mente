@@ -145,17 +145,23 @@ export function installCommandGuides(view){
  for(const id of ['tools-dialog','part-workshop-dialog',...Object.keys(panelGuides)])attach(document.getElementById(id));
  // These panels already own a guided workflow. Share the number inspector
  // without replacing their step navigation, goals or category controls.
- for(const id of ['print-support-dialog','rib-auto-layout-dialog','reinforcement-rib-dialog']){
-  const root=document.getElementById(id);
-  if(!root)continue;
+ const localPanels=new Set(['print-support-dialog','rib-auto-layout-dialog','reinforcement-rib-dialog']);
+ function attachLocal(root){
+  if(!root||attached.has(root))return;
+  attached.add(root);
+  const id=root.id;
   root.dataset.aidLocal='';
   const aids=installCommandAids(root,null,'',focus);
   const toggle=()=>root.open?aids.open(id):aids.close();
   new MutationObserver(toggle).observe(root,{attributes:true,attributeFilter:['open']});
   toggle();
  }
- // The sculpt editor is constructed on demand and removed when closed.
+ for(const id of localPanels)attachLocal(document.getElementById(id));
+ // Some editors are built on first use, after the initial toolbar is ready.
  new MutationObserver(records=>{
-  for(const r of records)for(const node of r.addedNodes)if(node.id==='forma-sculpt')attach(node);
+  for(const r of records)for(const node of r.addedNodes){
+   if(localPanels.has(node.id))attachLocal(node);
+   else if(node.id==='forma-sculpt'||Object.hasOwn(panelGuides,node.id))attach(node);
+  }
  }).observe(document.body,{childList:true});
 }

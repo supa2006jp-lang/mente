@@ -2209,7 +2209,10 @@ export function installDrawing({getFeatures,getVisible,getSelected,getFrontFace=
  }
  async function drawingPDFData(pages,palette){
   await Promise.all([...new Set(pages.flatMap(page=>(page.notes??[page.note]).filter(Boolean).map(note=>note.font)))].map(loadDrawingCommentFont));
-  const {jsPDF}=await import('jspdf');await import('svg2pdf.js');
+  // Keep the renderer and its SVG dependencies out of the startup bundle.
+  const url=new URL('drawing-pdf-engine.js',import.meta.url);
+  url.search=new URL(import.meta.url).search;
+  const {jsPDF}=await import(url.href);
   const orientation=page=>page.width>=page.height?'landscape':'portrait';
   const first=pages[0],pdf=new jsPDF({orientation:orientation(first),unit:'mm',format:[first.width,first.height]});
   for(const [index,page] of pages.entries()){
@@ -3522,7 +3525,6 @@ export function installDrawing({getFeatures,getVisible,getSelected,getFrontFace=
   $('drawing-layout-mode').checked=true;workspace.open();dialog.showModal();reloadDrawingMaterials();viewport.reset();
   return generate({refresh,targetsChanged});
  }
- document.getElementById('drawing-tool').onclick=()=>openDrawing();
  function clearTransient(){
   const d=drag;drag=null;inspectedHole=null;
   inlineScales.sync(null,{});
