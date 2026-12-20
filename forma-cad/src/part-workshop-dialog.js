@@ -227,6 +227,11 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
     ${check('cover','被せ蓋（山と溝で固定）',false)}
     <button type="button" data-action="cover-view" hidden>はめ合い断面</button>
    </div>
+   <div data-role="supportless-row" hidden>
+    ${check('coverSupportless','横倒しサポートレス加工',s.coverSupportless)}
+    <small>固定山を削らずに接地側をリブで支え、蓋の内側に逃げ溝を作ります。リブは印刷後も残ります。</small>
+    <div data-role="supportless-result" role="status" style="font-size:13px;line-height:1.6;font-weight:600"></div>
+   </div>
    <div data-role="cover-options" class="workshop-fields" hidden>
     <div style="grid-column:1/-1">
      ${check('coverAutoFit','面取りと逃げで開閉干渉を自動修正',false)}
@@ -433,11 +438,13 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
   const mode=$('bodyMode').value;
   const cover=mode!=='keep'&&$('cover').checked;
   const fitCover=cover&&$('coverAutoFit').checked;
+  role('supportless-row').hidden=$('coverSupportless').disabled=!cover||!side;
+  role('supportless-result').textContent='';
   $('coverAutoFit').disabled=!cover;
   $('autoRelief').disabled=fitCover;
   role('cut-help').hidden=!$('autoRelief').checked||fitCover;
   role('cover-repair-result').textContent='';
-  role('cut-help').textContent=cover?'ふたの内側に逃げを作ります。正面の固定用の山は残します。':'干渉する背面だけを削り、軸と軸受けは残します。';
+  role('cut-help').textContent=cover?'ふたの内側に逃げを作ります。固定山は残します。':'干渉する背面だけを削り、軸と軸受けは残します。';
   role('cover-row').hidden=mode==='keep';
   role('cover-options').hidden=role('cover-help').hidden=!cover;
   for(const key of Object.keys(coverDefaults))$(key).disabled=!cover;
@@ -547,9 +554,13 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
    el.textContent=rigid.length?'干渉が残るため未加工です。開閉チェックで位置を確認してください。':
     relief?(cuts||'蓋の内側を '+relief.depth.toFixed(2)+' mm逃がしました')+'。再検査で干渉なし。':'干渉なし。追加の加工はありません。';
   }
+  const ribs=info.cover?.supportless,result=role('supportless-result');
+  result.textContent=!ribs?'':ribs.applied?
+   'リブ '+ribs.count+' 本・幅 '+ribs.width.toFixed(2)+' mm'+(ribs.span?'・リブ間 '+ribs.span.toFixed(2)+' mm':'')+'。ほかの張り出しやブリッジはスライサーで確認してください。':
+   '未加工　'+ribs.reason;
   role('cover-size').textContent=info.cover?` 差し込み部の肉厚 ${+info.cover.neckWall.toFixed(2)} mm。`+
    (info.cover.entry?.pad?' 横ガタ防止の突起 '+info.cover.entry.pad.sites.length+' か所。':'')+
-   (info.foundation==='side'?' 横倒し印刷では、接地側の差し込み部や固定山にサポートが必要な場合があります。':''):'';
+   (info.foundation==='side'&&!ribs?.applied?' 横倒し印刷では、接地側の差し込み部や固定山にサポートが必要な場合があります。':''):'';
   action('guide-view').hidden=!info.guide;
   if(info.guide){
    const g=info.guide;
@@ -695,6 +706,7 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
    if(role('hinge-embed').value==='auto'){spec.autoEmbed=true;delete spec.embedPercent;}
    else if(spec.embedPercent===0)delete spec.embedPercent;
    if(!spec.coverAutoFit||!spec.cover||spec.bodyMode==='keep')delete spec.coverAutoFit;
+   if(!spec.cover||spec.bodyMode==='keep'||spec.mount!=='side')delete spec.coverSupportless;
    if(!spec.autoRelief||spec.coverAutoFit)delete spec.autoRelief;
    if(spec.polygonMount==='auto')delete spec.polygonMount;
    if(spec.mount==='side'&&spec.extensionMode==='center'){
@@ -843,6 +855,8 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
    }else{
     // Keep the original finish and latch when reopening saved hinges.
     if(feature.spec.roundEdges===undefined)$('roundEdges').checked=false;
+    if(feature.spec.cover&&feature.spec.mount!=='flat'&&feature.spec.coverSupportless===undefined)
+     $('coverSupportless').checked=false;
     if(feature.spec.latch){
      for(const k of ['latchGrip','latchReinforce'])if(feature.spec[k]===undefined)$(k).checked=false;
      const prior=feature.analysis?.offsetHinge?.latch;

@@ -236,9 +236,10 @@ rejectPair([R.makeBox([-18,-13,0],[18,13,16]),R.makeBox([-17,-13,16],[17,13,23])
   assert.ok(at(lid,0,21)&&!at(lid,0,20.9));
  }finally{[a,b,body,lid].forEach(o=>o.delete());}
 }
-for(const bedEnd of ['positive','negative']){
+for(const bedEnd of ['positive','negative'])for(const full of [true,false]){
  const pair=tall().map(body=>body.scale(2,[0,0,0]));
- const {items,info}=makeOffsetHinge(new Map([['a',pair[0]],['b',pair[1]]]),{target:'a',other:'b',...covered,
+ const {items,info}=makeOffsetHinge(new Map([['a',pair[0]],['b',pair[1]]]),{target:'a',other:'b',...covered,coverSupportless:false,
+  ...(full?{coverRidgeLayout:'all'}:{coverRidgeLayout:'face',coverRidgeDirection:-90}),
   extensionMode:'symmetric',bedEnd,reinforce:true,latch:bedEnd==='positive',latchMode:'symmetric',openAngle:bedEnd==='positive'?90:0});
  try{
   assert.ok(info.onBed&&info.cover&&info.poseGap>.2);
@@ -246,13 +247,16 @@ for(const bedEnd of ['positive','negative']){
   const meshes=items.map(i=>i.shape.mesh({tolerance:.04,angularTolerance:.15}));
   const report=measureHingePrint(meshes);
   assert.equal(report.parts[1].floating,0);
-  assert.equal(report.parts[0].floating,info.latch?1:0,'only the unsupported latch may start off the bed at '+bedEnd);
+  // Without ribs a full bead retains the low edge. Flag this
+  // extra island separately from the latch, on either bed orientation.
+  assert.equal(report.parts[0].floating,Number(!!info.latch)+Number(full),'unsupported areas at '+bedEnd);
  }finally{items.forEach(i=>i.shape.delete());pair.forEach(o=>o.delete());}
 }
 testPair('circular snap-on lid',[R.makeCylinder(18,16),R.makeCylinder(18,7,[0,0,16])],{...covered,azimuth:35});
 const flatCover=testPair('flat snap-on lid',[R.makeBox([-18,-13,0],[18,13,9]),R.makeBox([-18,-13,9],[18,13,18])],
  {...covered,mount:'flat',coverRidge:.45,coverClearance:.35});
 assert.ok(Math.abs(flatCover.cover.retention-.1)<1e-6);
+assert.equal(flatCover.cover.supportless,undefined);
 for(const angle of [-1,181,NaN,Infinity,'45'])assert.throws(()=>hingeDimensions({openAngle:angle}),/ふたの角度/);
 rejectPair(sample(),{...hingeSizes.large,bodyMode:'container',latch:true,openAngle:3},/干渉/);
 // A saved opening must rotate the B-rep itself. Compare against an

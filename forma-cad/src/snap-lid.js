@@ -91,7 +91,7 @@ export function snapLidTools(lower,upper,p,hold,gap=0){
    const inside=taper([[tip-c,neckOffset],[tip+.05,neckOffset+c+.05]]);
    return hold(outer.cut(inside));
   }
-  return {info,face,fillet,opening,divider,neckWall,fit,entry,hollowTool,neckRidge,lidCavity,grooveOuter,mouthTool,bevel};
+  return {info,face,contour,fillet,opening,divider,neckWall,fit,entry,hollowTool,neckRidge,lidCavity,grooveOuter,mouthTool,bevel};
 }
 
 export function makeSnapLid(lower,upper,p){

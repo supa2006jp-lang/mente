@@ -1,4 +1,5 @@
 import {coverBevels} from './offset-hinge-cover-fit.js';
+import {supportlessCover} from './offset-hinge-supportless.js';
 import * as R from 'replicad';
 import {pocketRim,relievePocket} from './offset-hinge-pocket.js';
 import {offsetSolid} from './enclose.js';
@@ -38,7 +39,7 @@ export function checkContainerFit(frame,boxes,s){
  if(!s.cover&&s.bodyWall>depth+tol)throw Error('片側が壁厚より薄いため収納部が開きません。壁厚を '+Number(depth.toFixed(4))+' mm 以下にしてください。');
 }
 
-function coveredHingeBodies(local,pair,s,pos,axisX,hold,checkSolid){
+function coveredHingeBodies(local,pair,s,pos,axisX,side,hold,checkSolid){
  // Recover the two matching profiles BEFORE adding hinge or latch hardware.
  // Rotate X to Z for the shared snap-lid tools, then cut the finished parts.
  const upright=(part,dx)=>hold(part.clone().translate([dx,0,0]).rotate(-90,[0,0,0],[0,1,0]));
@@ -61,17 +62,23 @@ function coveredHingeBodies(local,pair,s,pos,axisX,hold,checkSolid){
  }
  const base=hold(pair[0].cut(tool(t.hollowTool)));
  const neck=tool(t.neckRidge);
- const body=hold(fuseSolids([base,neck]));
+ let body=hold(fuseSolids([base,neck]));
  const empty=hold(pair[1].cut(tool(t.lidCavity)));
- const lid=hold(empty.cut(tool(t.grooveOuter)));
- const shapes=[body,lid];
- for(const shape of shapes){
-  checkSolid(shape);
-  singleCavity(shape,hold);
+ let lid=hold(empty.cut(tool(t.grooveOuter)));
+ function verify(fixed,moving){
+  for(const shape of [fixed,moving]){
+   checkSolid(shape);
+   singleCavity(shape,hold);
+  }
+  const gap=R.measureDistanceBetween(fixed,moving);
+  if(!(gap>tol)||R.measureVolume(hold(fixed.intersect(moving)))>tol)
+   throw Error('被せ蓋と本体が干渉します。山と溝のすき間を増やしてください。');
+  return gap;
  }
- const separation=R.measureDistanceBetween(body,lid);
- if(!(separation>tol)||R.measureVolume(hold(body.intersect(lid)))>tol)
-  throw Error('被せ蓋と本体が干渉します。山と溝のすき間を増やしてください。');
+ const support=side&&s.coverSupportless?supportlessCover({body,lid,side,pos,gap:s.gap,p,t,hold,verify}):null;
+ if(support){body=support.body;lid=support.lid;}
+ const separation=support?.separation??verify(body,lid);
+ const shapes=[body,lid];
  // Count the usable bore up through the collar. Exclude the narrow
  // annular fit clearance and groove even though they contain air.
  const {bodyHeight,lidHeight}=t.info;
@@ -98,15 +105,16 @@ function coveredHingeBodies(local,pair,s,pos,axisX,hold,checkSolid){
  };
  const bevel=s.coverAutoFit?coverBevels({shapes,neck,mouth:s.gap/2,t,p,hold,tool,
   validate:shape=>{checkSolid(shape);singleCavity(shape,hold);}}):null;
- return {shapes,capacity,relieve,bevel,cover:{...p,entry:t.entry,ridgeFit:t.fit,neckWall:t.neckWall,retention:t.fit.retention,separation,point}};
+ return {shapes,capacity,relieve,bevel,cover:{...p,entry:t.entry,ridgeFit:t.fit,neckWall:t.neckWall,retention:t.fit.retention,separation,point,
+  ...(support?{supportless:support.report}:{})}};
 }
 
 // First reverse the print clearance. A single inward offset of the union
 // gives both parts the same opening even when their outer profiles differ.
 // Cutting each half with that same tool then restores the running clearance.
-export function hollowHingeBodies(local,pair,s,pos,hold,checkSolid,axisX=0){
+export function hollowHingeBodies(local,pair,s,pos,hold,checkSolid,axisX=0,side=null){
  if(s.bodyMode==='keep')return {shapes:pair,capacity:0};
- if(s.cover)return coveredHingeBodies(local,pair,s,pos,axisX,hold,checkSolid);
+ if(s.cover)return coveredHingeBodies(local,pair,s,pos,axisX,side,hold,checkSolid);
  const shift=i=>(i?1:-1)*s.gap/2;
  const stock=local.map((body,i)=>hold(body.clone().translate([-shift(i),0,0])));
  let core,volume;

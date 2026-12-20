@@ -62,6 +62,7 @@ try{
  await page.locator('[data-task-mode=all]').click();
  await field('tool').click();
  await snapReady();
+ await field('dialog').locator('[data-guide-view=detail]').click();
  assert.equal(await field('ridge').inputValue(),'0.4');
  assert.match(await field('ridgeWidth').getAttribute('placeholder'),/1.10/);
  assert.ok(!await field('leadIn').isChecked()&&!await field('playPads').isChecked());
@@ -135,7 +136,18 @@ try{
  await load({format:'forma-cad',version:1,features:[box,lid]});
  await page.locator('[data-task-mode=assembly]').click();
  await page.locator('[data-task-command=offsetHinge-tool]').click();
- await ready();await key('cover').check();await ready();
+ await ready();
+ const ribs=key('coverSupportless'),status=dialog.locator('[data-role=supportless-result]');
+ assert.ok(await ribs.isHidden());
+ await key('cover').check();
+ const firstCover=(await ready()).cover;
+ assert.ok(await ribs.isVisible()&&await ribs.isChecked()&&firstCover.supportless.applied);
+ assert.ok((await status.textContent()).includes('リブ '+firstCover.supportless.count+' 本'));
+ await ribs.uncheck();assert.equal((await ready()).cover.supportless,undefined);
+ assert.equal(await status.textContent(),'');
+ await ribs.check();assert.ok((await ready()).cover.supportless.applied);
+ await dialog.locator('[data-guide-view=detail]').click();
+ assert.ok(await ribs.isVisible()&&await ribs.isChecked());
  const lock=dialog.locator('#hinge-cover-lockGroove'),width=dialog.locator('#hinge-cover-ridgeWidth');
  await lock.check();await key('coverRidge').fill('0.48');await width.fill('1.32');
  const option=k=>dialog.locator('#hinge-cover-'+k);
@@ -164,22 +176,28 @@ try{
  const projectWithCover=await save(),hinged=projectWithCover.features.at(-1);
  assert.equal(hinged.spec.coverEntryChamfer,.30);assert.equal(hinged.spec.coverPlayPadHeight,.12);
  assert.equal(hinged.spec.coverFrontRidge,undefined);
+ assert.equal(hinged.spec.coverSupportless,true);
  assert.equal(hinged.spec.coverRidgeWidth,1.32);assert.equal(hinged.spec.coverGrooveDepth,.4);
  // Simulate a project written with the former default. Editing must use
  // the selected layout and shed the obsolete flag when saving.
  hinged.spec.coverFrontRidge=true;
+ delete hinged.spec.coverSupportless;
  await load(projectWithCover);
  await page.locator('[data-history-feature="'+hinged.id+'"] .row-label').click();
  const reopened=await ready();
  assert.equal(await layout.inputValue(),'all');
  assert.equal(reopened.cover.entry.ridgeEnd,undefined);
  assert.equal(reopened.cover.frontRidge,undefined);
+ assert.equal(await ribs.isChecked(),false);
+ assert.equal(reopened.cover.supportless,undefined);
  assert.ok(await lock.isChecked());assert.equal(await width.inputValue(),'1.32');
  assert.ok(await option('playPads').isChecked()&&await option('leadIn').isChecked());
  await key('cover').uncheck();assert.equal((await ready()).cover,undefined);
  await key('cover').check();assert.equal((await ready()).cover.entry.layout.mode,'all');
  await closeBy('apply');
- assert.equal((await save()).features.at(-1).spec.coverFrontRidge,undefined);
+ const savedCover=(await save()).features.at(-1).spec;
+ assert.equal(savedCover.coverFrontRidge,undefined);
+ assert.equal(savedCover.coverSupportless,false);
  assert.deepEqual(errors,[]);
  console.log('Hinged mode retained body-only fit in history',url);
 }catch(e){

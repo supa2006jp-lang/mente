@@ -325,7 +325,7 @@ function buildHinge(a,b,s,onProgress){
     throw Error('ふたの位置決めと周囲のすき間が不足します。爪の掛かりや取付方向を変更してください。');
   }
   if(s.bodyMode!=='keep')onProgress?.({stage:'2部品を合わせた外形から、壁厚 '+s.bodyWall+' mm の収納部を作っています'});
-  const result=hollowHingeBodies(local,pair,s,pos,hold,checkSolid,flat?.axisX);
+  const result=hollowHingeBodies(local,pair,s,pos,hold,checkSolid,flat?.axisX,side);
   const swing=s.autoEmbed||s.autoRelief||s.coverAutoFit||s.checkSwing?
    inspectHinge(result,hingeLimits(s,pos,side,localBoxes,flat?.axisX??0,latch,result.cover),s,onProgress,
     tracks=>trimHingeBacks(tracks,parents,local,pair,s,pos,hold,checkSolid)):null;
