@@ -37,6 +37,8 @@ import {repairPolicy} from './export-repair-state.js';
 import {installTaskWorkspaces} from './task-workspaces.js';
 import {installAdvancedWorkspace} from './advanced-workspace.js';
 import {createSolidActionMenu} from './solid-action-menu.js';
+import {createSolidPreview} from './solid-action-preview.js';
+import {createSolidWorkflow} from './solid-action-workflow.js';
 import {restoreThreadEdit,changedThreadSpec} from './thread-edit.js';
 import {pickSolidOpening,solidHoles} from './solid-actions.js';
 import {captureBodyRenderSource,canReuseBodyRender} from './body-render-reuse.js';
@@ -1724,7 +1726,7 @@ function handleToolEscape(e){
  performToolEscape();
 }
 function performToolEscape(){
- if(closeTopMenu()||solidActions?.escape())return;
+ if(closeTopMenu()||solidWorkflow.escape()||solidActions?.escape())return;
  if(splitDrag){endSplitDrag({pointerId:splitDrag.id,type:'pointercancel'});return;}
 if(usabilityTools?.escapePick())return;if(enclosureAnglePreview?.escape())return;
  if($('free-screw-dialog')?.open){$('free-screw-dialog').close();return;}
@@ -2099,6 +2101,7 @@ renderer.domElement.addEventListener('pointerup',e=>{
  if(printSupportController?.active){if(e.button===0&&down&&Math.hypot(e.clientX-down.x,e.clientY-down.y)<=5)printSupportController.pick(e);return;}
  if(assemblyController?.active){if(e.button===0&&down&&Math.hypot(e.clientX-down.x,e.clientY-down.y)<=5)assemblyController.pick(e);return;}
  if(arcDrag){const dragged=arcDrag.moved;if(dragged){commitArcDrag(e);return;}clearArcDrag();}if(deletingSketch){if(e.button===0)eraseSketchAt(e);return;}if(moveTool?.active||sketchMoveTool?.active||sketchVertexRotation?.active)return;if(e.button!==0||!down||Math.hypot(e.clientX-down.x,e.clientY-down.y)>5)return;fragmentSelection=null;
+ if(solidWorkflow.active){solidWorkflow.pick(e);return;}
  if(interiorEdgeTool?.pickAdjustment(camera,renderer.domElement.getBoundingClientRect(),e.clientX,e.clientY))return;
  if(threadMateController?.active){threadMateController.pick(e);return;}if($('tools-dialog').open){if(!offsetPlanePreview?.interacting)pickCommandReference(e).catch(error=>{if($('tools-dialog').open)$('cad-error').textContent=appErrorMessage(error);});return;}if(holeActive){pickHolePoint(e);return;}if(!sketch&&['model','sketch'].includes(stage)&&!pendingExtrude&&!extrusionBusy&&sketchConstraintsController?.pickPoint(e))return;if(!sketch&&['model','sketch'].includes(stage)&&!pendingExtrude&&!extrusionBusy&&!e.ctrlKey&&!e.metaKey&&(stage==='sketch'||selectionMode==='auto')&&pickSketchVertex(e))return;if(!sketch&&stage==='sketch'&&pickSketchEdge(e))return;if(sketch){const hit=planePoint(e);if(!hit)return;if($('profile').value==='point'){placeSketchPoint(hit);return;}if($('profile').value==='spline'){if(closeConnectedSpline(hit))return;if(splineEditor?.nearStart(e)){closeSpline();return;}if(splinePoints.length>=200){notify('フィット点は200点までです');return;}const next=[hit.dot(sketchBasis.u),hit.dot(sketchBasis.v)];if(splinePoints.some(p=>Math.hypot(p[0]-next[0],p[1]-next[1])<1e-7)){notify('同じ位置には点を追加できません');return;}splinePoints.push(next);if(connectedSketch&&!connectedSketch.root)connectedSketch.root=hit.clone();updateSplinePreview();draftTouched=false;$('status').textContent=splinePoints.length+' 点を配置 · 右クリックで曲線・直線切替 / Enterで確定 / Escで中止';return;}if(!firstPoint){firstPoint=hit;lineVerticalIsV=Math.abs(sketchViewUp(camera,sketchBasis).dot(sketchBasis.v))>.5;if(connectedSketch&&!connectedSketch.root)connectedSketch.root=hit.clone();chainStart=hit.clone();chainCount=0;lastDrawPoint=null;sketchMarker=new THREE.Points(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3()]),roundPointMaterial({color:0x087ba0,size:8,sizeAttenuation:false,depthTest:false}));sketchMarker.position.copy(hit);sketchMarker.renderOrder=10;scene.add(sketchMarker);$('place-line').disabled=false;$('line-dimensions-hint').textContent='終点をクリック、または長さ・角度を入力';showSnap(hit);}else placeEndpoint(hit);return;}
  const r=renderer.domElement.getBoundingClientRect();pointer.set((e.clientX-r.left)/r.width*2-1,-(e.clientY-r.top)/r.height*2+1);raycaster.setFromCamera(pointer,camera);
@@ -2122,7 +2125,13 @@ renderer.domElement.addEventListener('pointerup',e=>{
   if(mouth){chooseOpenBore(mouth);return;}
  }
  if(!pendingExtrude&&selectionMode!=='auto'){
- if(selectionMode==='body'){if(bodyHit)chooseBody(bodyHit.object.userData.bodyId,e.ctrlKey||e.metaKey);else if(!e.ctrlKey&&!e.metaKey)clearBodySelection();return;}
+ if(selectionMode==='body'){
+  if(bodyHit){
+   chooseBody(bodyHit.object.userData.bodyId,e.ctrlKey||e.metaKey);
+   if(selectedBodies.size===1&&selectedBodies.has(bodyHit.object.userData.bodyId))solidClickPoints.set(selectedBodies,{point:bodyHit.point.toArray(),normal:bodyHit.face?.normal?.toArray()});
+  }else if(!e.ctrlKey&&!e.metaKey)clearBodySelection();
+  return;
+ }
  if(selectionMode==='edge'){pickBodyEdge(e);return;}
  if(bodyHit){chooseFace(bodyHit,e.ctrlKey||e.metaKey);return;}
  }
@@ -4134,7 +4143,7 @@ $('lock-diameter').onchange=()=>{circleDiameterLocked=$('lock-diameter').checked
 $('circle-dimensions').onsubmit=e=>{e.preventDefault();if(!firstPoint)return;circleDiameterLocked=true;$('lock-diameter').checked=true;placeEndpoint(lastDrawPoint||firstPoint.clone().addScaledVector(sketchBasis.u,15));};
 window.addEventListener('keydown',e=>{if(e.key!=='Tab'||e.ctrlKey||e.altKey||e.metaKey||!sketch||!firstPoint)return;const profile=$('profile').value,ids=polygonMode?['polygon-radius','polygon-sides']:profile==='circle'?['live-diameter']:['line','rect'].includes(profile)?['sketch-dim-0','sketch-dim-1']:[];if(!ids.length)return;e.preventDefault();e.stopPropagation();updateCircleInput();updateSketchDimensions();const i=ids.indexOf(document.activeElement.id),next=i<0?(e.shiftKey?ids.length-1:0):(i+(e.shiftKey?-1:1)+ids.length)%ids.length,input=$(ids[next]);input.focus();input.select();},{capture:true});
 
-function updateCenterMarkers(){if(filletInspectionOpen()||nutPocketController?.active||printSupportController?.active||bodyDisplay?.exploded){for(const c of centerCandidates)c.button.hidden=true;centerHoverRevision=null;return;}const group=$('center-markers');group.hidden=perpendicularSketchTool?.active||deletingSketch||threadMateController?.active||(!sketch&&selectionMode!=='auto')||($('tools-dialog').open&&['loft','revolve','offset'].includes($('cad-command').value))||moveTool?.active||pendingExtrude||stage==='extrusion'||edgeSelectionMode||selectedEdges.length>0;group.classList.toggle('sketching',sketch||holeActive);if(group.hidden)return;const centerPlane=sketch?[...sketchBasis.n.toArray(),sketchOrigin.dot(sketchBasis.n)].join(','):'';const centerMode=sketch?$('profile').value+':'+String(!!firstPoint):'';const centerVisible=[...meshes].filter(([,mesh])=>mesh.visible).map(([id])=>id).join(',');if(centerRevision?.features!==features||centerRevision?.sketch!==sketch||centerRevision?.plane!==centerPlane||centerRevision?.visible!==centerVisible||centerRevision?.mode!==centerMode){centerRevision={features,sketch,plane:centerPlane,visible:centerVisible,mode:centerMode};group.replaceChildren();centerCandidates=[];centerHoverRevision=null;const candidatePoints=referencePointIndex(),buttons=document.createDocumentFragment();const add=(point,normal,name,kind="center",bodyId=null)=>{if(!candidatePoints.add(point))return;const c={point,normal,name,kind,bodyId},button=document.createElement('button');button.type='button';button.hidden=true;button.className='center-marker';button.textContent=kind==='intersection'?'×':kind==='midpoint'?'△':'⊙';button.title=kind==='intersection'?'スケッチの交点を選択':name==='ヒンジ軸中心'?'ヒンジ軸中心を選択':name+(kind==='midpoint'?'の中点を選択':'の中心を選択');button.setAttribute('aria-label',button.title);button.onclick=e=>{if(rectangularPatternTool?.picking){rectangularPatternTool.acceptPoint(c.point);return;}const offer=stage==='model'&&!sketch&&(c.kind==='midpoint'||c.kind==='center'&&c.bodyId);selectPatternCenter(c);if(offer){const world=new THREE.Vector3(...c.point),screen=screenPoint(world),rect=renderer.domElement.getBoundingClientRect(),event={clientX:rect.left+screen.x,clientY:rect.top+screen.y};pointer.set(screen.x/rect.width*2-1,1-screen.y/rect.height*2);raycaster.setFromCamera(pointer,camera);const hits=allMeshHits(raycaster,[...meshes.values()].filter(m=>m.visible)),edges=screenEdgeCandidates([...meshes.values()],camera,rect.width,rect.height,screen.x,screen.y),midpoints=screenMidpointCandidates([...meshes.values()],camera,rect.width,rect.height,screen.x,screen.y,edges);selectionPicker?.open(selectionCandidates(hits,edges,{mode:selectionMode,name:bodyDisplayName,features,midpoints,vertices:screenVertexCandidates([...meshes.values()],camera,rect.width,rect.height,screen.x,screen.y),pointMode:pointDistance.active}),event,features);}};buttons.append(button);centerCandidates.push({...c,button});};for(const point of getIntersectionPoints())add(point.toArray(),[0,0,1],'スケッチ交点','intersection');for(const ref of hingeReferences()){if(sketch){if(hingeSketchUsesVisibleRim())for(const point of hingeSketchRimPoints(ref))add(point.toArray(),ref.direction,ref.name,'hinge-rim');else{const point=hingeSketchPoint(ref);if(point)add(point.toArray(),ref.direction,ref.name);}}else for(const rim of ref.rimPoints)if(meshes.get(rim.bodyId)?.visible)add(rim.point,ref.direction,ref.name);}for(const [bodyId,mesh] of meshes)for(const r of mesh.userData.references||[])add(r.point,r.normal,r.name,r.kind,bodyId);for(const f of features)if(f.kind==='sketch'&&!f.groupHidden&&['point','circle','ellipse','rect'].includes(f.profile))add([f.x,f.y,f.z],basisFor(f).n.toArray(),f.profile==='point'?'スケッチ点':f.profile==='circle'?'円':f.profile==='ellipse'?'楕円':'長方形');for(const f of features.filter(f=>f.kind==='sketch'&&!f.groupHidden)){const r={...f,offset:planeCoordinates(f).offset};for(const p of sketchMidpoints(f))add(worldPoint(r,p).toArray(),basisFor(f).n.toArray(),'スケッチ辺','midpoint');}for(const r of regionList){if(r.outer.length!==4||r.holes.length)continue;const p=r.outer,rect=p.every((a,i)=>{const b=p[(i+1)%4],c=p[(i+2)%4];return Math.abs((b[0]-a[0])*(c[0]-b[0])+(b[1]-a[1])*(c[1]-b[1]))<1e-5;});if(rect){const center=[p.reduce((s,q)=>s+q[0]/4,0),p.reduce((s,q)=>s+q[1]/4,0)];add(worldPoint(r,center).toArray(),basisFor(r).n.toArray(),'長方形領域');}}group.append(buttons);}if(!referencePointer){for(const c of centerCandidates)if(!c.button.hidden)c.button.hidden=true;centerHoverRevision=null;return;}const hoverKey=JSON.stringify([referencePointer.x,referencePointer.y,camera.matrixWorld.elements,camera.projectionMatrix.elements,host.clientWidth,host.clientHeight,patternCenter?.point,host.dataset.sectionActive,$('section-offset')?.value]);if(centerHoverRevision===hoverKey)return;centerHoverRevision=hoverKey;const markerRect=host.getBoundingClientRect();for(const c of centerCandidates){const world=new THREE.Vector3(...c.point),p=screenPoint(world),rect=markerRect;const nearby=referencePointer&&Math.hypot(referencePointer.x-rect.left-p.x,referencePointer.y-rect.top-p.y)<=28;const onPlane=!sketch||c.kind==='hinge-rim'||Math.abs(world.dot(sketchBasis.n)-sketchOrigin.dot(sketchBasis.n))<1e-4;if(!nearby||!onPlane){if(!c.button.hidden)c.button.hidden=true;continue;}let occluded=false;if(c.bodyId){const ray=visibilityRay(world);ray.far=ray.ray.origin.distanceTo(world)-.001;occluded=ray.intersectObjects([...meshes.values()].filter(m=>m.visible),false).length>0;}c.button.hidden=occluded||(c.bodyId&&!meshes.get(c.bodyId)?.visible)||p.z<-1||p.z>1||p.x<0||p.x>host.clientWidth||p.y<0||p.y>host.clientHeight;c.button.style.left=p.x+'px';c.button.style.top=p.y+'px';c.button.classList.toggle('selected',!!patternCenter&&patternCenter.point.every((v,i)=>Math.abs(v-c.point[i])<1e-5));}const visible=centerCandidates.filter(c=>!c.button.hidden),hingeOutputs=new Set(features.filter(f=>f.kind==='cadop'&&f.spec?.type==='enclose'&&f.spec.hinge).flatMap(f=>[f.spec.id,f.spec.id+'-part2'])),hingeMarkers=visible.filter(c=>c.name==='ヒンジ軸中心');for(const c of visible)if(c.bodyId&&hingeOutputs.has(c.bodyId)&&hingeMarkers.some(h=>Math.hypot(parseFloat(c.button.style.left)-parseFloat(h.button.style.left),parseFloat(c.button.style.top)-parseFloat(h.button.style.top))<16))c.button.hidden=true;const nearest=visible.filter(c=>!c.button.hidden);nearest.sort((a,b)=>{const rect=markerRect,distance=c=>Math.hypot(referencePointer.x-rect.left-parseFloat(c.button.style.left),referencePointer.y-rect.top-parseFloat(c.button.style.top));const delta=distance(a)-distance(b);return Math.abs(delta)>.5?delta:new THREE.Vector3(...a.point).project(camera).z-new THREE.Vector3(...b.point).project(camera).z;});for(const c of nearest.slice(1))c.button.hidden=true;}
+function updateCenterMarkers(){if(host.dataset.solidMode||filletInspectionOpen()||nutPocketController?.active||printSupportController?.active||bodyDisplay?.exploded){for(const c of centerCandidates)c.button.hidden=true;centerHoverRevision=null;return;}const group=$('center-markers');group.hidden=perpendicularSketchTool?.active||deletingSketch||threadMateController?.active||(!sketch&&selectionMode!=='auto')||($('tools-dialog').open&&['loft','revolve','offset'].includes($('cad-command').value))||moveTool?.active||pendingExtrude||stage==='extrusion'||edgeSelectionMode||selectedEdges.length>0;group.classList.toggle('sketching',sketch||holeActive);if(group.hidden)return;const centerPlane=sketch?[...sketchBasis.n.toArray(),sketchOrigin.dot(sketchBasis.n)].join(','):'';const centerMode=sketch?$('profile').value+':'+String(!!firstPoint):'';const centerVisible=[...meshes].filter(([,mesh])=>mesh.visible).map(([id])=>id).join(',');if(centerRevision?.features!==features||centerRevision?.sketch!==sketch||centerRevision?.plane!==centerPlane||centerRevision?.visible!==centerVisible||centerRevision?.mode!==centerMode){centerRevision={features,sketch,plane:centerPlane,visible:centerVisible,mode:centerMode};group.replaceChildren();centerCandidates=[];centerHoverRevision=null;const candidatePoints=referencePointIndex(),buttons=document.createDocumentFragment();const add=(point,normal,name,kind="center",bodyId=null)=>{if(!candidatePoints.add(point))return;const c={point,normal,name,kind,bodyId},button=document.createElement('button');button.type='button';button.hidden=true;button.className='center-marker';button.textContent=kind==='intersection'?'×':kind==='midpoint'?'△':'⊙';button.title=kind==='intersection'?'スケッチの交点を選択':name==='ヒンジ軸中心'?'ヒンジ軸中心を選択':name+(kind==='midpoint'?'の中点を選択':'の中心を選択');button.setAttribute('aria-label',button.title);button.onclick=e=>{if(rectangularPatternTool?.picking){rectangularPatternTool.acceptPoint(c.point);return;}const offer=stage==='model'&&!sketch&&(c.kind==='midpoint'||c.kind==='center'&&c.bodyId);selectPatternCenter(c);if(offer){const world=new THREE.Vector3(...c.point),screen=screenPoint(world),rect=renderer.domElement.getBoundingClientRect(),event={clientX:rect.left+screen.x,clientY:rect.top+screen.y};pointer.set(screen.x/rect.width*2-1,1-screen.y/rect.height*2);raycaster.setFromCamera(pointer,camera);const hits=allMeshHits(raycaster,[...meshes.values()].filter(m=>m.visible)),edges=screenEdgeCandidates([...meshes.values()],camera,rect.width,rect.height,screen.x,screen.y),midpoints=screenMidpointCandidates([...meshes.values()],camera,rect.width,rect.height,screen.x,screen.y,edges);selectionPicker?.open(selectionCandidates(hits,edges,{mode:selectionMode,name:bodyDisplayName,features,midpoints,vertices:screenVertexCandidates([...meshes.values()],camera,rect.width,rect.height,screen.x,screen.y),pointMode:pointDistance.active}),event,features);}};buttons.append(button);centerCandidates.push({...c,button});};for(const point of getIntersectionPoints())add(point.toArray(),[0,0,1],'スケッチ交点','intersection');for(const ref of hingeReferences()){if(sketch){if(hingeSketchUsesVisibleRim())for(const point of hingeSketchRimPoints(ref))add(point.toArray(),ref.direction,ref.name,'hinge-rim');else{const point=hingeSketchPoint(ref);if(point)add(point.toArray(),ref.direction,ref.name);}}else for(const rim of ref.rimPoints)if(meshes.get(rim.bodyId)?.visible)add(rim.point,ref.direction,ref.name);}for(const [bodyId,mesh] of meshes)for(const r of mesh.userData.references||[])add(r.point,r.normal,r.name,r.kind,bodyId);for(const f of features)if(f.kind==='sketch'&&!f.groupHidden&&['point','circle','ellipse','rect'].includes(f.profile))add([f.x,f.y,f.z],basisFor(f).n.toArray(),f.profile==='point'?'スケッチ点':f.profile==='circle'?'円':f.profile==='ellipse'?'楕円':'長方形');for(const f of features.filter(f=>f.kind==='sketch'&&!f.groupHidden)){const r={...f,offset:planeCoordinates(f).offset};for(const p of sketchMidpoints(f))add(worldPoint(r,p).toArray(),basisFor(f).n.toArray(),'スケッチ辺','midpoint');}for(const r of regionList){if(r.outer.length!==4||r.holes.length)continue;const p=r.outer,rect=p.every((a,i)=>{const b=p[(i+1)%4],c=p[(i+2)%4];return Math.abs((b[0]-a[0])*(c[0]-b[0])+(b[1]-a[1])*(c[1]-b[1]))<1e-5;});if(rect){const center=[p.reduce((s,q)=>s+q[0]/4,0),p.reduce((s,q)=>s+q[1]/4,0)];add(worldPoint(r,center).toArray(),basisFor(r).n.toArray(),'長方形領域');}}group.append(buttons);}if(!referencePointer){for(const c of centerCandidates)if(!c.button.hidden)c.button.hidden=true;centerHoverRevision=null;return;}const hoverKey=JSON.stringify([referencePointer.x,referencePointer.y,camera.matrixWorld.elements,camera.projectionMatrix.elements,host.clientWidth,host.clientHeight,patternCenter?.point,host.dataset.sectionActive,$('section-offset')?.value]);if(centerHoverRevision===hoverKey)return;centerHoverRevision=hoverKey;const markerRect=host.getBoundingClientRect();for(const c of centerCandidates){const world=new THREE.Vector3(...c.point),p=screenPoint(world),rect=markerRect;const nearby=referencePointer&&Math.hypot(referencePointer.x-rect.left-p.x,referencePointer.y-rect.top-p.y)<=28;const onPlane=!sketch||c.kind==='hinge-rim'||Math.abs(world.dot(sketchBasis.n)-sketchOrigin.dot(sketchBasis.n))<1e-4;if(!nearby||!onPlane){if(!c.button.hidden)c.button.hidden=true;continue;}let occluded=false;if(c.bodyId){const ray=visibilityRay(world);ray.far=ray.ray.origin.distanceTo(world)-.001;occluded=ray.intersectObjects([...meshes.values()].filter(m=>m.visible),false).length>0;}c.button.hidden=occluded||(c.bodyId&&!meshes.get(c.bodyId)?.visible)||p.z<-1||p.z>1||p.x<0||p.x>host.clientWidth||p.y<0||p.y>host.clientHeight;c.button.style.left=p.x+'px';c.button.style.top=p.y+'px';c.button.classList.toggle('selected',!!patternCenter&&patternCenter.point.every((v,i)=>Math.abs(v-c.point[i])<1e-5));}const visible=centerCandidates.filter(c=>!c.button.hidden),hingeOutputs=new Set(features.filter(f=>f.kind==='cadop'&&f.spec?.type==='enclose'&&f.spec.hinge).flatMap(f=>[f.spec.id,f.spec.id+'-part2'])),hingeMarkers=visible.filter(c=>c.name==='ヒンジ軸中心');for(const c of visible)if(c.bodyId&&hingeOutputs.has(c.bodyId)&&hingeMarkers.some(h=>Math.hypot(parseFloat(c.button.style.left)-parseFloat(h.button.style.left),parseFloat(c.button.style.top)-parseFloat(h.button.style.top))<16))c.button.hidden=true;const nearest=visible.filter(c=>!c.button.hidden);nearest.sort((a,b)=>{const rect=markerRect,distance=c=>Math.hypot(referencePointer.x-rect.left-parseFloat(c.button.style.left),referencePointer.y-rect.top-parseFloat(c.button.style.top));const delta=distance(a)-distance(b);return Math.abs(delta)>.5?delta:new THREE.Vector3(...a.point).project(camera).z-new THREE.Vector3(...b.point).project(camera).z;});for(const c of nearest.slice(1))c.button.hidden=true;}
 function selectPatternCenter(center){if(deletingSketch)return;clearFaceSelection();clearBodySelection();clearEdgeSelection();finishSketch(false);selected=null;selectedFace=null;selectedSurface=null;chosenRegion=null;patternCenter={point:[...center.point],normal:[...center.normal],name:center.name,kind:center.kind,faceName:center.faceName,bodyId:center.bodyId||null};selectedBody=center.bodyId||null;const point=new THREE.Vector3(...center.point);chosenRegion=regionList.find(r=>{const b=basisFor(r);return Math.abs(point.dot(b.n)-r.offset)<1e-5&&regionContains(r,[point.dot(b.u),point.dot(b.v)]);})||null;stage='model';dropPreview();syncFields();showSelectedPointInfo();pointDistance.accept(patternCenter);patternPreview?.update();notify(pointDistance.active?'測定点Bを選択しました。距離と各軸の差を表示します':'点を選択しました。穴あけ・回転中心・原点への移動・円形状パターンに使えます');}
 $('center-pattern').onclick=()=>{if(!patternCenter)return;$('cad-command').value='circular';renderCommand();openToolsDialog();};
 const pointActions=document.createElement('div');pointActions.id='selected-point-actions';pointActions.hidden=true;
@@ -4228,8 +4237,15 @@ const selectionCommands=createSelectionCommands({
   assemblyController?.open(null,{source,destination});
  }
 });
+const solidClickPoints=new WeakMap();
+function solidFocusPoint(){
+ if(patternCenter)return patternCenter.point;
+ if(selectedBodies.size)return solidClickPoints.get(selectedBodies)?.point;
+ if(selectedEdges.length)return selectedEdges.length===1?selectedEdge?.point:null;
+ return selectedFaces.length===1?selectedFaces[0].point:selectedFaces.length?null:selectedSurface?.point;
+}
 function canOfferSolidActions(){
- return !measurementPanel.hidden&&stage==='model'&&!sketch&&!holeActive&&!pendingExtrude&&!extrusionBusy&&
+ return !solidWorkflow.active&&!measurementPanel.hidden&&stage==='model'&&!sketch&&!holeActive&&!pendingExtrude&&!extrusionBusy&&
   !machiningBusy&&!deletingSketch&&!moveTool?.active&&!dimensionMeasure?.active&&!bodyDisplay?.exploded&&
   !imageReferences?.picking&&!document.querySelector('dialog[open]');
 }
@@ -4244,7 +4260,10 @@ function solidActionContext(){
  const available=selectableSolidIds(meshes);
  const plane=!!selectedFace?.outer&&faces<=1;
  return {key,history:features,ids,meshes,available,count:available.length,plane,size:selectedBodies.size||edges||faces,
-  point:patternCenter?.point||!selectedBodies.size&&(edges===1?selectedEdge?.point:faces===1?selectedFaces[0].point:null),
+  kind:patternCenter?'point':ids.length>1?'multi':edges?'edge':plane?'plane':faces?'surface':'body',
+  point:solidFocusPoint(),normal:patternCenter?.normal||selectedFaces[0]?.normal||solidClickPoints.get(selectedBodies)?.normal,
+  surfaceGeometry:faces===1?selectedFaces[0].geometry:null,
+  edges:selectedEdges,face:selectedFace,surface:selectedSurface,sketchReady:!sketchOnFaceGrid.hidden,
   margin:Math.min(.55,viewHeight()/Math.max(1,host.clientHeight)*4),
   pull:plane||faces===1&&Number.isFinite(selectedSurface?.radius)||faces>1&&selectedFaces.every(f=>f.plane?.outer||f.planeSeed),
   circle:edges===1&&!!selectedEdge?.circle};
@@ -4272,7 +4291,7 @@ function runSolidAction(item,ids,holeIds){
   clearFaceSelection();clearBodySelection();clearEdgeSelection();patternCenter=null;measurementPanel.hidden=true;
   selectedFace=null;selectedSurface=null;chosenRegion=null;
   $('cad-command').value='thread';$('cad-command').disabled=true;
-  renderCommand();openToolsDialog();return;
+  renderCommand();openToolsDialog();workspaceImprovements?.syncSelection();return;
  }
  if(item.editId){
   clearFaceSelection();clearBodySelection();measurementPanel.hidden=true;
@@ -4294,8 +4313,51 @@ function runSolidAction(item,ids,holeIds){
  }
  item.button.click();
 }
+const solidPreview=createSolidPreview({scene,host,render:requestViewportRender});
+const solidWorkflow=createSolidWorkflow({
+ host,canvas:renderer.domElement,preview:solidPreview,history:()=>features,unavailable:solidActionUnavailable,bodyName:bodyDisplayName,
+ allowed:()=>stage==='model'&&!sketch&&!pendingExtrude&&!extrusionBusy&&!holeActive&&!machiningBusy&&
+  !moveTool?.active&&!dimensionMeasure?.active&&!bodyDisplay?.exploded&&!document.querySelector('dialog[open]'),
+ dismiss(){
+  selectionPicker?.close({force:true});clearEdgeSelection();clearFaceSelection();patternCenter=null;
+  selectedFace=null;selectedSurface=null;chosenRegion=null;selectedBody=null;selected=null;
+  $('center-pattern').hidden=true;measurementPanel.hidden=true;requestViewportRender();
+ },
+ resolve(e,type){
+  if(type==='hole'){
+   const candidate=holeSnapCandidate(e);
+   return candidate?{...candidate,meshes}:null;
+  }
+  if(type==='pair'){
+   const mesh=commandBodyHit(e)?.object;
+   return mesh?{bodyId:mesh.userData.bodyId,mesh}:null;
+  }
+  const hit=findScreenEdge(e);
+  if(!hit)return null;
+  const {mesh,a,b,point,circle,arc,curve,nativeReference}=hit,path=curve||arc,bodyId=mesh.userData.bodyId;
+  return {bodyId,edge:{bodyId,point:point.toArray(),a:path?path.points[0]:a.toArray(),b:path?path.points.at(-1):b.toArray(),
+   circle,arc,curve,nativeReference},meshes};
+ },
+ runPair(item,ids){
+  commitBodySelection(new Set(ids));
+  selectedBody=ids[0];
+  updateSelectionUI();workspaceImprovements?.syncSelection();
+  runSolidAction(item,ids,new Set());
+  if(ids.length===2&&$('tools-dialog').open&&$('cad-command').value==='join'){
+   const other=$('cad-other');
+   if(other&&other.value!==ids[1]){
+    other.value=ids[1];other.dispatchEvent(new Event('input',{bubbles:true}));
+   }
+  }
+ },
+ commit(next,message){
+  setProject(next);selected=null;stage='model';dropPreview();syncFields();notify(message);
+ },
+ describeError:appErrorMessage
+});
 const solidActions=createSolidActionMenu({container:measurementPanel,header:measurementHeader,
- getContext:solidActionContext,bodyName:bodyDisplayName,unavailable:solidActionUnavailable,run:runSolidAction});
+ getContext:solidActionContext,bodyName:bodyDisplayName,unavailable:solidActionUnavailable,run:runSolidAction,
+ workflow:solidWorkflow,preview:solidPreview,describeError:appErrorMessage});
 
 // A ray through the middle of a through hole may never hit the solid.
 function pickOpenBore(rect,hit){
@@ -4309,10 +4371,14 @@ function chooseOpenBore(mouth){
 }
 const measurementPlacement=createMeasurementPlacement({
  panel:$('measurement'),host,camera,
- getTargets:()=>selectedEdges.length?edgeHighlight?.children||[]:
-  selectedFaces.length||selectedFace?.bodyId||selectedSurface?.bodyId
-   ?regionGroup.children.filter(child=>child.isMesh&&!child.userData.planeId&&(!selectedFaces.length||child.userData.multiFace))
-   :[...selectedBodies].map(id=>meshes.get(id)).filter(Boolean),
+ getTargets:()=>{
+  const parts=(patternCenter?.bodyId?[patternCenter.bodyId]:selectionBodyIds()).map(id=>meshes.get(id)).filter(Boolean);
+  const picked=selectedEdges.length?edgeHighlight?.children||[]:
+   selectedFaces.length||selectedFace?.bodyId||selectedSurface?.bodyId
+    ?regionGroup.children.filter(child=>child.isMesh&&!child.userData.planeId&&(!selectedFaces.length||child.userData.multiFace)):[];
+  return [...picked,...parts];
+ },
+ getPoint:solidFocusPoint,
  canMove:()=>stage==='model'&&!sketch&&!pendingExtrude,
 });
 let sketchGridPatchCache=null;
@@ -6305,10 +6371,10 @@ function updateSelectionUI(){syncCadWorkflows();updateOpeningHighlight();updateM
  const text=parts.join(' / ')||'選択なし',label=$('selection-summary');if(label.textContent!==text)label.textContent=text;
  const active=sketch?(channelMode?'new-channel':polygonMode?'new-polygon':({'point':'new-point','rect':centerRectangle?'new-center-rect':'new-rect','circle':'new-circle','line':'new-line','spline':'new-spline'}[$('profile').value])):!deletingSketch&&stage==='sketch'?'select-sketch-edge':null;
  for(const id of ['new-point','new-rect','new-center-rect','new-circle','new-line','new-spline','new-polygon','new-channel','select-sketch-edge']){const b=$(id),pressed=String(id===active);if(b.getAttribute('aria-pressed')!==pressed){b.setAttribute('aria-pressed',pressed);b.classList.toggle('active',id===active);}}
- solidActions.update();
+ solidWorkflow.update();solidActions.update();
 }
 renderer.domElement.addEventListener('dblclick',e=>{
- if(e.button!==0||e.shiftKey||e.ctrlKey||e.metaKey||sketch||deletingSketch||holeActive||moveTool?.active||pendingExtrude||stage==='extrusion'||document.querySelector('dialog[open]'))return;
+ if(solidWorkflow.active||e.button!==0||e.shiftKey||e.ctrlKey||e.metaKey||sketch||deletingSketch||holeActive||moveTool?.active||pendingExtrude||stage==='extrusion'||document.querySelector('dialog[open]'))return;
  const r=renderer.domElement.getBoundingClientRect();pointer.set((e.clientX-r.left)/r.width*2-1,1-(e.clientY-r.top)/r.height*2);raycaster.setFromCamera(pointer,camera);const hit=raycaster.intersectObjects([...meshes.values()].filter(m=>m.visible),false)[0];if(!hit)return;e.preventDefault();chooseBody(hit.object.userData.bodyId,false,false);
 });
 renderer.domElement.addEventListener('dblclick',e=>{

@@ -1,5 +1,5 @@
 export const solidActionStyle=`
-#measurement:has(> #solid-actions:not([hidden])):not([data-collapsed]) { width:min(312px,calc(100% - 32px)); }
+#measurement:has(> #solid-actions:not([hidden])):not([data-collapsed]) { width:min(342px,calc(100% - 32px)); }
 #measurement #solid-actions {
  order:-1; align-self:stretch; width:100%; box-sizing:border-box;
  display:grid; gap:5px; border-bottom:1px solid #d8cfae; padding:1px 0 7px;
@@ -49,4 +49,93 @@ export const solidActionStyle=`
 #solid-actions .solid-command-list small { color:#486674; font-size:11px; }
 #measurement #solid-actions [data-command=delete] { color:#932e2a; }
 #measurement #solid-actions button:disabled { background:#f2f2ed; color:#586163; border-color:#c3c9ca; cursor:default; }
+
+#solid-actions .solid-overview,#solid-actions .solid-inline {
+ display:grid; grid-template-columns:minmax(0,1fr); gap:5px; overflow-wrap:anywhere; min-width:0;
+}
+#solid-actions .solid-fast-tools,#solid-actions .solid-recommend {
+ display:grid; gap:4px; grid-template-columns:repeat(3,minmax(0,1fr)); align-items:center;
+}
+#measurement #solid-actions .solid-fast-tools button {
+ min-height:25px; padding:3px; background:#fff; font-size:11.5px;
+}
+#measurement #solid-actions .solid-fast-tools button[aria-expanded=true] {
+ background:#0c6579; color:#fff;
+}
+#measurement #solid-actions .solid-fast-tools button[data-repeat] {
+ background:#dfefeb; border-color:#83b9aa; color:#185944; font-weight:600;
+}
+#solid-actions .solid-recommend strong { padding-left:4px; font-size:11px; color:#66532d; }
+#measurement #solid-actions .solid-recommend button {
+ font-weight:600; background:#fff8e7; border-color:#decca6; padding:4px 2px; font-size:11.5px;
+}
+#solid-actions .solid-recommend button[data-pinned]::before { content:'★'; color:#915400; font-size:10px; }
+#measurement #solid-actions .solid-recommend button:hover,#measurement #solid-actions .solid-fast-tools button:hover:enabled {
+ background:#d9f2f6; color:#174552; border-color:#4491a4;
+}
+#solid-actions .solid-row,#solid-actions .solid-origin,#solid-actions .solid-inline-head,#solid-actions .solid-inline-buttons {
+ display:flex; gap:4px; align-items:stretch; min-width:0;
+}
+#solid-actions .solid-row[data-wide] { grid-column:1/-1; }
+#solid-actions .solid-origin { align-items:center; padding:2px 0; }
+#solid-actions .solid-origin strong { flex:none; font-size:11px; }
+#measurement #solid-actions button.solid-pin {
+ width:25px; min-width:25px; padding:0; color:#705727; background:#fff; border-color:#d5cbb4; font-size:16px;
+}
+#measurement #solid-actions button.solid-pin[aria-pressed=true] { background:#fff4cd; color:#985700; }
+#measurement #solid-actions button.solid-dimensions {
+ width:auto; padding:4px 6px; white-space:nowrap; background:#e2f4f2; color:#095964; border-color:#8fc1be; flex:none; font-weight:600;
+}
+#measurement #solid-actions button:is(.solid-dimensions,.solid-pin):hover { background:#c9edf2; border-color:#4696a6; }
+#measurement #solid-actions .solid-hole-link { flex-wrap:wrap; }
+#measurement #solid-actions .solid-hole-link button:first-child { min-width:92px; flex-wrap:wrap; }
+#measurement #solid-actions .solid-hole-link button:not(:first-child) { font-size:11px; }
+#solid-actions .solid-command-hint,#solid-actions .solid-inline-status,#solid-actions .solid-inline p {
+ color:#405e6d; font-size:11.5px; line-height:1.5; margin:0; text-align:left; font-weight:400;
+}
+#solid-actions .solid-command-hint {
+ color:#244a60; background:#f0f7fa; border-radius:5px; padding:4px 6px; position:sticky; bottom:0;
+ height:3.8em; box-sizing:border-box; overflow:hidden; pointer-events:none;
+}
+#solid-actions .solid-inline-status:empty { display:none; }
+#measurement #solid-actions .solid-inline { gap:7px; padding-top:2px; color-scheme:light; }
+#measurement #solid-actions .solid-inline label span { color:#21475b; font:inherit; line-height:1.4; }
+#measurement #solid-actions .solid-inline .solid-batch-toggle span { color:#0b5360; font-weight:600; }
+#measurement #solid-actions .solid-inline-head { border-bottom:1px solid #d8e3e8; padding-bottom:5px; align-items:center; gap:10px; }
+#measurement #solid-actions .solid-inline-head button { width:58px; flex:none; }
+#measurement #solid-actions .solid-inline-head strong { font-size:13px; }
+#measurement #solid-actions .solid-inline label {
+ color:#204759; display:flex; width:auto; gap:6px; margin:0; align-items:center; font:inherit; text-align:left; background:transparent; padding:1px 2px;
+}
+#measurement #solid-actions .solid-inline .solid-field {
+ display:grid; grid-template-columns:minmax(74px,1fr) minmax(70px,1.2fr) 24px; gap:5px;
+}
+#measurement #solid-actions .solid-inline :is(input[type=number],select) {
+ font:inherit; font-size:13px; height:30px; min-width:0; width:100%; padding:3px 5px; background:#fff; border:1px solid #92b2c2;
+ border-radius:5px; color:#123b4c; margin:0;
+}
+#measurement #solid-actions .solid-inline :is(input,select):focus-visible { outline:2px solid #006383; outline-offset:1px; }
+#measurement #solid-actions .solid-inline input[type=checkbox] { width:16px; height:16px; margin:1px; accent-color:#05758a; flex-shrink:0; }
+#measurement #solid-actions .solid-inline .solid-batch-toggle { padding:7px; font-weight:600; background:#d9efee; border-radius:5px; }
+#measurement #solid-actions .solid-batch-list { max-height:118px; overflow:auto; background:#fff; border:1px solid #b7cbd4; border-radius:5px; }
+#measurement #solid-actions .solid-batch-list label { font-size:11.5px; padding:4px 5px; }
+#measurement #solid-actions .solid-batch-list label:hover { background:#fff2d5; }
+#measurement #solid-actions .solid-inline-status[data-error] { color:#a3321f; }
+#measurement #solid-actions .solid-inline button:is([data-inline=apply],[data-inline=start]):enabled {
+ color:#fff; background:#076b7e; font-weight:bold; border-color:#056072; min-height:33px;
+}
+#measurement #solid-actions .solid-inline button[data-inline=remove] { color:#9a381f; }
+#measurement #solid-actions .solid-inline button[data-inline=repeat] { flex:1.6 0 auto; width:56%; }
+.solid-action-guide,.solid-preview-caption {
+ position:absolute; z-index:29; left:50%; transform:translateX(-50%); width:max-content; max-width:calc(100% - 32px); overflow-wrap:anywhere;
+ box-sizing:border-box; display:flex; gap:10px; align-items:center; padding:9px 12px; border-radius:8px;
+ background:#123e50; color:white; box-shadow:0 2px 9px #092d3b38; font-size:12px; line-height:1.5;
+}
+.solid-preview-caption { bottom:61px; pointer-events:none; padding:5px 10px; font-size:11.5px; }
+.solid-action-guide { top:54px; pointer-events:auto; }
+.solid-action-guide strong { color:#b1f1fa; font-size:13px; }
+.solid-action-guide[data-error] [role=status] { color:#ffdbad; }
+.solid-action-guide button { border:1px solid #98ccd2; background:#f0fbff; color:#194858; font:inherit; padding:5px 8px; white-space:nowrap; cursor:pointer; border-radius:5px; }
+.solid-action-guide[hidden],.solid-action-guide button[hidden],.solid-preview-caption[hidden] { display:none !important; }
+@media (max-width:780px) { .solid-action-guide { flex-wrap:wrap; top:10px; } }
 `;

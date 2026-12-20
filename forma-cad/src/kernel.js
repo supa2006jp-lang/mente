@@ -1352,7 +1352,7 @@ function remapUnchangedShellFace(before,after,reference,allowTrimChanges=false){
  }finally{point.delete();for(const face of [...oldFaces,...newFaces])face.delete();}
 }
 
-function remapHistoryReferences(before,after,spec,suppression=false){
+function remapHistoryReferences(before,after,spec,suppression=false,originalSpec){
  if(spec.type==='reinforcementRibLayout'){const old=kernelBodies(layoutSourceFeatures(before,spec.sourceRibs||[])),next=kernelBodies(layoutSourceFeatures(after,spec.sourceRibs||[]));try{return followLayoutReferences(old,next,spec);}finally{old.forEach(s=>s.delete());next.forEach(s=>s.delete());}}
  const oldBodies=kernelBodies(before),newBodies=kernelBodies(after);
  try{
@@ -1433,10 +1433,18 @@ function remapHistoryReferences(before,after,spec,suppression=false){
   if(spec.type==='assemblyMate')for(const key of ['source','destination'])spec[key]={...spec[key],point:point(spec[key].bodyId,spec[key].point)};
   if(spec.edgePoint){const {a,b,topology}=comparison(spec.target);if(spec.type==='fillet'&&topology){spec.edges=remapFilletEdges(a,b,[{bodyId:spec.target,point:spec.edgePoint}]);delete spec.edgePoint;}else spec.edgePoint=point(spec.target,spec.edgePoint);}
   if(spec.surfacePoint){
-   const {a,b,same}=comparison(spec.target);
-   if(!same&&suppression&&spec.type==='thread'){
-    const old=threadCylinderInfo(a,spec.surfacePoint),next=threadCylinderInfo(b,spec.surfacePoint);
-    if(!old||!next||old.internal!==next.internal||Math.abs(old.radius-next.radius)>1e-4||
+   const {a,b,same,topology}=comparison(spec.target);
+   const original=originalSpec?.type==='thread'&&originalSpec.target===spec.target?originalSpec:null;
+   const oldPoint=original?.surfacePoint||spec.surfacePoint;
+   const relocated=oldPoint.some((x,i)=>Math.abs(x-spec.surfacePoint[i])>1e-7);
+   if(!same&&spec.type==='thread'&&(suppression||topology||relocated)){
+    // Changing a different thread can change the total face count. Only
+    // keep this pick if the old and new cylinders really share the axis.
+    const old=threadCylinderInfo(a,oldPoint),next=threadCylinderInfo(b,spec.surfacePoint);
+    const nominal=s=>Number(/^M([\d.]+)/.exec(s?.designation||'')?.[1]);
+    const resized=!suppression&&relocated&&original&&old&&next&&
+     Math.abs(nominal(original)-2*old.radius)<.001&&Math.abs(nominal(spec)-2*next.radius)<.001;
+    if(!old||!next||old.internal!==next.internal||!resized&&Math.abs(old.radius-next.radius)>1e-4||
      Math.abs(old.normal.dot(next.normal))<1-1e-7||old.origin.clone().sub(next.origin).cross(next.normal).length()>1e-4){
      throw Error('ねじの基準となる円筒面がなくなりました');
     }

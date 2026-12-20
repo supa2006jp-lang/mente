@@ -7,18 +7,20 @@ import {editableHole,pickExistingHole} from './hole-edit.js';
 import {drillName} from './hole-plan.js';
 import {editableThread} from './thread-edit.js';
 import {entryDiameter,mm} from './hole-layout.js';
+import {displayedHole,displayedPoint} from './solid-source.js';
+import {machiningSuppressed} from './machining-suppression.js';
 
 // A clearance hole and the bore/thread in its partner have one editor.
 // Keep both physical openings for picking but list the owning operation once.
 export function solidHoles(history,bodyIds,unavailable=()=>''){
  const bodies=new Set(bodyIds),bores=new Map(),choices=[];
  for(const f of history){
-  if(f.holeBatch?.role==='bore'&&!f.suppressed&&f.hole)bores.set(f.holeBatch.owner,f);
+  if(f.holeBatch?.role==='bore'&&!f.suppressed&&!machiningSuppressed(f)&&f.hole)bores.set(f.holeBatch.owner,f);
  }
  for(const f of history){
-  if(!editableHole(f))continue;
+  if(!editableHole(f)||machiningSuppressed(f))continue;
   const other=bores.get(f.id),mate=other?.holeBatch.group===f.holeBatch?.group?other:null;
-  const mouths=[f,mate].filter(p=>p&&bodies.has(p.target));
+  const mouths=[f,mate].filter(p=>p&&bodies.has(p.target)).map(p=>displayedHole(history,p));
   if(!mouths.length)continue;
   const reason=unavailable(f.target)||unavailable(f.holeMate?.body||mate?.target||f.target);
   const threaded=f.capBolt||f.countersink||f.holeMate?.kind==='thread';
@@ -62,7 +64,7 @@ export function holeAtPoint(choices,id,point,margin=.15){
 }
 
 const editTypes=new Set([
- 'shell','fillet','circular','revolve','pipe','enclose','linkedCopy','form','surfaceRelief','tSlotFrame',
+ 'shell','fillet','chamfer','circular','revolve','pipe','enclose','linkedCopy','form','surfaceRelief','tSlotFrame',
  'storageTray','dovetail','offsetHinge','motionSetup','ratchet','assemblyMate','reinforcementRibLayout',
  'reinforcementRibSupport','printSupport','printLayout','printLayoutPlan','snapLid','slideLid','cylinderHinge',
  'coilJoint','freeScrew','nutPocket','threadMate','ballJoint','qrCode','simpleBoss','bossJoint','honeycomb','svgWrap'
@@ -71,14 +73,15 @@ const editTypes=new Set([
 export function solidHistory(history,ids){
  const selected=new Set(ids),items=[];
  for(const [index,f] of history.entries()){
-  if(f.suppressed||f.hole||f.holeBatch)continue;
+  if(f.suppressed||machiningSuppressed(f)||f.hole||f.holeBatch)continue;
   const op=f.spec?.type;
   if(f.kind==='extrusion'){
    if(!selected.has(f.id)&&!selected.has(f.target))continue;
   }else if(f.kind==='cadop'&&editTypes.has(op)){
    if(!selected.has(f.spec.target)&&!f.outputs?.some(o=>selected.has(o.id)))continue;
   }else continue;
-  const label=f.name||(op==='freeScrew'?'ねじ':f.operation==='cut'?'切り取り':'押し出し');
+  const label=f.name||({freeScrew:'ねじ',fillet:'フィレット',chamfer:'面取り',offsetHinge:'ヒンジ接合',shell:'シェル'})[op]||
+   (f.operation==='cut'?'切り取り':'押し出し');
   const title=(index+1)+'．'+label+'を変更';
   items.push({id:'edit-'+f.id,label:title,group:'history',editId:f.id,op,keywords:'履歴 寸法 再編集 '+(op||'')});
  }
@@ -181,8 +184,9 @@ export function solidCommands({ids,history,holes,bodyName,count,plane,pull,circl
   const {spec,surface}=thread;
   const name=surface.internal?'めねじ':surface.internal===false?'おねじ':'ねじ';
   const pitch=spec.designation||('ピッチ '+mm(spec.pitch)+' mm');
-  const detail=(one?'':bodyName(spec.target)+'　')+'選択位置 ('+surface.point.map(mm).join(', ')+') mm';
-  items.push({id:'thread-'+f.id,thread,group:'holes',label:(items.length+1)+'．'+name+'を変更　'+pitch,
+  const displayPoint=displayedPoint(history,f,spec.target,surface.point);
+  const detail=(one?'':bodyName(spec.target)+'　')+'選択位置 ('+displayPoint.map(mm).join(', ')+') mm';
+  items.push({id:'thread-'+f.id,thread,displayPoint,group:'holes',label:(items.length+1)+'．'+name+'を変更　'+pitch,
    detail,keywords:'ねじ山 ねじ穴を変更 ねじ穴の変更 長さ ピッチ 方向 自動プル 履歴 編集'});
  }
  // Reuse active face, edge and cylindrical controls, including specialised
@@ -209,7 +213,7 @@ export function solidCommands({ids,history,holes,bodyName,count,plane,pull,circl
   const button=lookup(id);
   if(!button||button.disabled||button.getAttribute('aria-disabled')==='true'||mode==='restore'&&button.hidden)continue;
   const whole=['whole','single','fillets','pair','snapPair'].includes(mode);
-  items.push({id,group,label,button,whole,keywords,...(mode==='snapPair'&&snapPair?{pair:snapPair}:{})});
+  items.push({id,group,label,button,whole,mode,keywords,...(mode==='snapPair'&&snapPair?{pair:snapPair}:{})});
  }
  if(one)items.push({id:'rename',label:'名前を変更',group:'view'},{id:'hide',label:'非表示にする',group:'view'});
  items.push({id:'delete',label:'ボディを削除…',group:'view',keywords:'消去'});

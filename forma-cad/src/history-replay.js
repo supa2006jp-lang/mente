@@ -140,7 +140,7 @@ export function* replayHistorySteps(before,proposed,start,run,remap,resolveParti
       spec.legacyHinge=true;
       spec.printPose??=false;
      }
-     if(spec.type==='pipe'){const path=refreshPipePath(prefix,spec);if(path)spec.pathFeature=path;}if(spec.region)spec.region=refresh(spec.region);if(spec.sections)spec.sections=spec.sections.map(refresh);if(remap&&!replacement&&!(spec.type==='fillet'&&filletSuppressionState(spec)==='suppressed')){try{spec=spec.type==='fillet'?remapFillet(referencePrefix,prefix,spec,before.find(old=>old.id===f.id)?.spec,remap):remap(referencePrefix,prefix,spec,verifySuppressionReferences);}catch(error){referenceFailed=true;throw error;}}const result=yield* run(prefix,{...spec,id:spec.id||f.id});f={...f,spec,...result};}
+     if(spec.type==='pipe'){const path=refreshPipePath(prefix,spec);if(path)spec.pathFeature=path;}if(spec.region)spec.region=refresh(spec.region);if(spec.sections)spec.sections=spec.sections.map(refresh);if(remap&&!replacement&&!(spec.type==='fillet'&&filletSuppressionState(spec)==='suppressed')){try{spec=spec.type==='fillet'?remapFillet(referencePrefix,prefix,spec,before.find(old=>old.id===f.id)?.spec,remap):remap(referencePrefix,prefix,spec,verifySuppressionReferences,before[referenceIndex]?.spec);}catch(error){referenceFailed=true;throw error;}}const result=yield* run(prefix,{...spec,id:spec.id||f.id});f={...f,spec,...result};}
    }
    if(i>start&&verifySuppressionReferences&&f.kind==='extrusion'&&remap&&[...featureReads(f)].some(id=>changed.has(id))){
     remap(referencePrefix,prefix,{type:'extrusionReferences',feature:f});

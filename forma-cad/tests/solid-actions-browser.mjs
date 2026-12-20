@@ -84,6 +84,121 @@ async function verify(scenario){
   const primary=menu.locator('.solid-hole-link button').first();
   const click=async (p,opts)=>{await page.mouse.click(...await screen(p),opts);await page.waitForTimeout(220);};
   const escape=async()=>{await page.keyboard.press('Escape');await page.waitForTimeout(130);};
+  if(scenario==='extras'){
+   const host=q('#canvas-host'),row=id=>q('#bodies [data-body-id="'+id+'"] .row-label');
+   const inline=menu.locator('.solid-inline'),field=id=>inline.locator('[data-key="'+id+'"]');
+   const btn=id=>inline.locator('[data-inline="'+id+'"]');
+   const hover=async(el,kind)=>{
+    await el.hover();
+    await q('#canvas-host[data-solid-preview="'+kind+'"]').waitFor({timeout:6000});
+   };
+   const apply=async()=>{
+    await btn('apply').click();
+    await page.waitForFunction(()=>document.querySelector('.solid-inline').hidden||
+     !!document.querySelector('.solid-inline-status[data-error]'),null,{timeout:120000});
+    if(await inline.isVisible())assert.fail(await inline.locator('.solid-inline-status').innerText());
+   };
+   await loadPlate(sample(box));await q('#selection-mode').selectOption('face');
+   await click([0,4,10]);await menu.waitFor();
+   const recommended=menu.locator('.solid-recommend [data-command]');
+   assert.ok((await recommended.count())>=3&&(await recommended.count())<=5);
+   await hover(menu.locator('.solid-recommend [data-command=extrude]'),'example');
+   await capture('recommended');
+   await group('shape').click();
+   const pin=menu.locator('[data-pin=split-tool]');
+   await pin.click();assert.equal(await pin.getAttribute('aria-pressed'),'true');
+   await group('saved').click();await action('split-tool').waitFor();
+   await action('split-tool').click();await q('#tools-dialog').waitFor();
+   await q('#cad-cancel').click();await escape();await row('b').click();await group('recent').click();
+   assert.ok(await action('split-tool').isVisible());
+   await escape();await escape();
+   console.log('PASS relevant favorites, recent commands, hover and top actions');
+   for(const [x,d] of [[-13,4],[13,6]]){
+    await openHole([x,0,10]);await h('through').uncheck();await h('diameter').fill('4');await h('depth').fill(String(d));
+    await applyHole();
+   }
+   const before=await save(),first=before.features[1],second=before.features[2];
+   await row('b').click();await group('holes').click();
+   await hover(action('hole-'+first.id),'source');await capture('hole-focus');
+   await menu.locator('.solid-command-list [data-edit="'+first.id+'"]').click();
+   near(Number(await field('diameter').inputValue()),4);
+   await field('diameter').fill('6');
+   await inline.locator('.solid-batch-toggle input').check();
+   assert.equal(await inline.locator('.solid-batch-list input:checked').count(),2);
+   await inline.locator('.solid-batch-list input').last().uncheck();
+   assert.equal(await inline.locator('.solid-batch-list input:checked').count(),1);
+   await inline.locator('.solid-batch-list input').last().check();
+   await btn('preview').click();
+   await page.waitForFunction(()=>!!document.querySelector('.solid-inline-status[data-error]')||
+    document.querySelector('#canvas-host').dataset.solidPreview==='result',null,{timeout:120000});
+   assert.equal(await host.getAttribute('data-solid-preview'),'result',await inline.locator('.solid-inline-status').innerText());
+   await capture('batch-edit');
+   await apply();
+   const changes=await save();
+   assert.deepEqual(changes.features.map(f=>f.id),before.features.map(f=>f.id));
+   assert.deepEqual(changes.features.slice(1).map(f=>[f.diameter,f.depth]),[[6,-4],[6,-6]]);
+   await tool('undo');await page.waitForTimeout(240);
+   assert.deepEqual((await save()).features.slice(1).map(f=>f.diameter),[4,4]);
+   await tool('redo');await page.waitForTimeout(240);
+   await loadPlate(changes);await row('b').click();await group('holes').click();
+   await menu.locator('.solid-command-list [data-edit="'+second.id+'"]').click();
+   near(Number(await field('depth').inputValue()),6);near(Number(await field('diameter').inputValue()),6);
+   await field('diameter').fill('100');await btn('apply').click();await inline.locator('[data-error]').waitFor();
+   await escape();await escape();await escape();
+   assert.deepEqual((await save()).features.slice(1).map(f=>f.diameter),[6,6]);
+   console.log('PASS hover on bore, two separate holes, subset checkboxes, dry run, apply, undo, reload and invalid diameter');
+   await row('b').click();await menu.locator('[data-repeat]').click();
+   await field('diameter').fill('3');await btn('start').click();
+   const guide=q('.solid-action-guide');
+   await guide.waitFor();assert.equal(await host.getAttribute('data-solid-mode'),'hole');
+   for(const [i,x] of [-7,7].entries()){
+    await click([x,9,10]);
+    await page.waitForFunction(n=>{
+     const panel=document.querySelector('.solid-action-guide');
+     return panel.hasAttribute('data-error')||panel.innerText.includes(n+'件');
+    },i+1,{timeout:90000});
+    assert.match(await guide.innerText(),new RegExp((i+1)+'件'));
+   }
+   await capture('repeat-holes');await escape();assert.ok(!await guide.isVisible());
+   const repeated=await save();assert.equal(repeated.features.length,5);
+   assert.deepEqual(repeated.features.slice(-2).map(f=>f.diameter),[3,3]);
+   await tool('undo');await page.waitForTimeout(200);assert.equal((await save()).features.length,4);
+   console.log('PASS placing a series of holes, Esc, undo just one');
+  }
+  if(scenario==='edge-series'){
+   const row=id=>q('#bodies [data-body-id="'+id+'"] .row-label'),guide=q('.solid-action-guide');
+   const inline=menu.locator('.solid-inline'),field=id=>inline.locator('[data-key="'+id+'"]');
+   await loadPlate(sample(box));await q('#selection-mode').selectOption('edge');
+   await click([0,-20,10]);await menu.waitFor();await menu.locator('[data-repeat]').click();
+   assert.equal(await field('type').inputValue(),'fillet');
+   await field('radius').fill('3');await inline.locator('[data-inline=start]').click();
+   await click([0,-20,10]);
+   await page.waitForFunction(()=>document.querySelector('.solid-action-guide').hasAttribute('data-error')||
+    document.querySelector('.solid-action-guide').innerText.includes('1件'),null,{timeout:90000});
+   assert.match(await guide.innerText(),/1件/);await escape();
+   const after=await save(),fillet=after.features.at(-1);assert.equal(fillet.spec.type,'fillet');
+   await q('#selection-mode').selectOption('face');
+   await click([0,-19.12,9.12]);await menu.waitFor();
+   assert.equal(await menu.locator('.solid-origin [data-source]').getAttribute('data-source'),fillet.id);
+   await menu.locator('.solid-origin [data-source]').hover();await capture('feature-origin');
+   await menu.locator('.solid-origin [data-edit]').click();
+   await field('radius').fill('2');await inline.locator('[data-inline=apply]').click();
+   await inline.waitFor({state:'hidden',timeout:95000});
+   const rounded=await save();
+   assert.equal(rounded.features.at(-1).spec.radius,2);
+   assert.equal(rounded.features.at(-1).id,fillet.id);
+   console.log('PASS continuous edge fillet, native face recognition and inline R change');
+   const other={...box,x:-57,id:'other',name:'隣の板'};
+   await loadPlate(sample({...box,id:'third',x:140},other,box));await row('b').click();
+   await group('shape').click();await action('join-tool').click();await guide.waitFor();
+   await click([0,0,10]);assert.match(await guide.innerText(),/別の部品/);
+   await capture('second-body');await click([-57,0,10]);
+   await q('#tools-dialog').waitFor();
+   assert.equal(await q('#cad-command').inputValue(),'join');assert.equal(await q('#cad-target').inputValue(),'b');
+   assert.equal(await q('#cad-other').inputValue(),'other');
+   await q('#cad-cancel').click();
+   console.log('PASS second-part guidance rejects same body and preselects the other');
+  }
   if(scenario==='lids'){
    const base={...box,name:'本体',width:80,height:50,depth:30};
    const lid={...base,id:'lid',name:'蓋',z:30,depth:12};
@@ -267,7 +382,24 @@ async function verify(scenario){
    await group('holes').click();await action('thread-'+thread.id).click();
    await q('#tools-dialog').waitFor();near(Number(await field('length').inputValue()),5);
    assert.doesNotMatch(await q('#command-selection-context').innerText(),/単独のねじ/);
-   await q('#cad-cancel').click();
+   await q('#cad-cancel').click();await q('#tools-dialog').waitFor({state:'hidden'});
+   await q('#bodies [data-body-id="b"] .row-label').click();
+   const inline=menu.locator('.solid-inline'),quickField=id=>inline.locator('[data-key="'+id+'"]');
+   await menu.locator('.solid-hole-link [data-edit="'+thread.id+'"]').click();
+   near(Number(await quickField('nominal').inputValue()),10);
+   await quickField('nominal').selectOption('8');await quickField('pitch').selectOption('1.25');
+   await quickField('length').fill('4.5');await quickField('autoPull').uncheck();
+   assert.ok(!await quickField('pull').isVisible());
+   await quickField('autoPull').check();await quickField('pull').fill('-0.08');await capture('quick-thread');
+   await inline.locator('[data-inline=apply]').click();
+   await page.waitForFunction(()=>document.querySelector('.solid-inline').hidden||
+    !!document.querySelector('.solid-inline-status[data-error]'),null,{timeout:120000});
+   if(await inline.isVisible())assert.fail(await inline.locator('.solid-inline-status').innerText());
+   const adjusted=await save(),tap=adjusted.features.at(-1);
+   assert.deepEqual(adjusted.features.map(f=>f.id),before.features.map(f=>f.id));
+   assert.equal(adjusted.features[1].diameter,8);
+   near(tap.spec.pitch,1.25);near(tap.spec.length,4.5);near(tap.spec.threadCylinderOffset,-.08);
+   console.log('PASS inline nominal size and corresponding bore, pitch, length and auto pull');
    console.log('PASS edit standalone tapped thread, preserve offsets, undo, reload and reopen');
   }
   assert.deepEqual(errors,[]);
@@ -279,5 +411,5 @@ async function verify(scenario){
  }finally{await browser.close();}
 }
 try{
- for(const scenario of ['lids','selection','holes','thread'])await verify(scenario);
+ for(const scenario of ['lids','selection','holes','thread','extras','edge-series'])await verify(scenario);
 }finally{if(!remote)await new Promise(r=>server.close(r));}

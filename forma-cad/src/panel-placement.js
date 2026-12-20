@@ -19,7 +19,7 @@ export function projectedBounds(object,camera,width,height){
  return {left:Math.max(0,left),top:Math.max(0,top),right:Math.min(width,right),bottom:Math.min(height,bottom)};
 }
 
-export function findPanelSpace({width,height,panelWidth,panelHeight,obstacles=[],anchor={x:width/2,y:height/2},previous=null,margin=8,gap=14}){
+export function findPanelSpace({width,height,panelWidth,panelHeight,obstacles=[],anchor={x:width/2,y:height/2},previous=null,margin=8,gap=14,allowOverlap=false}){
  const maxX=width-panelWidth-margin,maxY=height-panelHeight-margin;
  if(maxX<margin||maxY<margin)return null;
  const inside=p=>p.x>=margin&&p.x<=maxX&&p.y>=margin&&p.y<=maxY;
@@ -32,5 +32,18 @@ export function findPanelSpace({width,height,panelWidth,panelHeight,obstacles=[]
  for(const r of obstacles){for(const x of [r.left-panelWidth-gap,r.right+gap])if(x>=margin&&x<=maxX)xs.add(x);for(const y of [r.top-panelHeight-gap,r.bottom+gap])if(y>=margin&&y<=maxY)ys.add(y);}
  let best=null,score=Infinity;
  for(const x of xs)for(const y of ys){const p={x,y};if(!free(p))continue;const distance=Math.hypot(x+panelWidth/2-anchor.x,y+panelHeight/2-anchor.y);if(distance<score){best=p;score=distance;}}
+ if(best||!allowOverlap)return best;
+ // If no empty rectangle fits, keep the picked point and viewport tools
+ // clear first. Prefer covering a small corner of the selected part.
+ for(const x of xs)for(const y of ys){
+  const overlap=obstacles.reduce((total,r)=>{
+   const w=Math.max(0,Math.min(x+panelWidth,r.right)-Math.max(x,r.left));
+   const h=Math.max(0,Math.min(y+panelHeight,r.bottom)-Math.max(y,r.top));
+   return total+w*h*(r.weight??1);
+  },0);
+  const travel=previous?Math.hypot(x-previous.x,y-previous.y):Math.hypot(x+panelWidth/2-anchor.x,y+panelHeight/2-anchor.y);
+  const cost=overlap+travel*.02;
+  if(cost<score){best={x,y};score=cost;}
+ }
  return best;
 }
