@@ -550,7 +550,8 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
    return;
   }
   if(same(current,ctx)){
-   if(container.hasAttribute('data-collapsed')&&!root.hidden)back();
+   // Folding only hides the panel. Keep the draft and its on-canvas controls
+   // usable until the user goes back, cancels, or changes the selection.
    if(!root.hidden)inline.update();
    return;
   }

@@ -141,7 +141,12 @@ async function verify(scenario){
    await topView();await q('#selection-mode').selectOption('body');
    await click([-16,0,10]);await quick('align').click();
    const picker=id=>q('[data-align-id="'+id+'"]');
+   const fold=q('#measurement-toggle');
+   await fold.click();await menu.waitFor({state:'hidden'});
    await picker('e').click();assert.equal(await picker('e').getAttribute('aria-pressed'),'false');
+   await fold.click();await inlineEdit.waitFor();
+   assert.equal(await picker('e').getAttribute('aria-pressed'),'false');
+   assert.equal(await inlineEdit.locator('.solid-batch-list input:checked').count(),3);
    await capture('align-holes');await inlineBtn('apply').click();await applied();
    let model=await save();
    assert.deepEqual(model.features.slice(1).map(f=>[f.id,f.x,f.y]),[['a',-16,0],['c',-4,0],['d',16,0],['e',20,-9]]);
@@ -152,7 +157,10 @@ async function verify(scenario){
    const lines=axis=>q('[data-dimension-line="'+axis+'"]');
    await inlineEdit.locator('[data-distance-from]').selectOption('a');
    near(+await lines('center').inputValue(),16);near(+await lines('U').inputValue(),30);
-   await lines('U').fill('32');near(+await fieldKey('distanceU').inputValue(),32);near(+await lines('center').inputValue(),18);
+   await fold.click();await menu.waitFor({state:'hidden'});
+   await lines('U').fill('32');near(+await lines('center').inputValue(),18);
+   await fold.click();await inlineEdit.waitFor();
+   near(+await fieldKey('distanceU').inputValue(),32);near(+await lines('center').inputValue(),18);
    await lines('center').fill('20');near(+await fieldKey('distanceU').inputValue(),34);
    await capture('edit-lines');await inlineBtn('apply').click();await applied();
    assert.equal(await lines('U').count(),0);near((await save()).features[2].x,4);
