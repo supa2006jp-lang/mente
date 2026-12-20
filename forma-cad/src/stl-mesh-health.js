@@ -1,4 +1,4 @@
-import {indexMeshVertices,validMeshIndex,zeroArea,MeshEdges,duplicateFaces} from './mesh-audit-buffers.js';
+import {indexMeshVertices,validMeshIndex,zeroArea,MeshEdges,duplicateFaces,pairedMeshEdges} from './mesh-audit-buffers.js';
 
 function point(p,id){const i=3*id;return [p[i],p[i+1],p[i+2]];}
 function localVolume(p,a,b,c){
@@ -7,6 +7,21 @@ function localVolume(p,a,b,c){
  const bx=p[b]-p[0],by=p[b+1]-p[1],bz=p[b+2]-p[2];
  const cx=p[c]-p[0],cy=p[c+1]-p[1],cz=p[c+2]-p[2];
  return (ax*(by*cz-bz*cy)+ay*(bz*cx-bx*cz)+az*(bx*cy-by*cx))/6;
+}
+
+// The 3MF indexer has already checked indices and exact triangle areas.
+// If rounding merges no vertices, one edge audit covers both precisions.
+// Return false for anything requiring the full diagnostics or repair path.
+export function closedIndexedMeshAtStlPrecision(vertices,triangles){
+ const rounded=indexMeshVertices(vertices,true);
+ if(!rounded||rounded.map.some((id,i)=>id!==i)||!pairedMeshEdges(triangles))return false;
+ let volume=0;
+ for(let i=0;i<triangles.length;i+=3){
+  const a=triangles[i],b=triangles[i+1],c=triangles[i+2];
+  if(zeroArea(rounded.points,a,b,c))return false;
+  volume+=localVolume(rounded.points,a,b,c);
+ }
+ return volume>0;
 }
 
 function stlComponents(points,vertexIds,indices,edges,parents){

@@ -41,6 +41,37 @@ export function zeroArea(p,a,b,c){
  return uy*vz-uz*vy===0&&uz*vx-ux*vz===0&&ux*vy-uy*vx===0;
 }
 
+// For an already indexed mesh, keep just the offset of the first directed
+// edge in each bucket. A negative offset marks an opposite pair. Matching
+// third vertices would mean the two faces are duplicates with reversed winding.
+const nextEdge=i=>i%3===2?i-2:i+1;
+export function pairedMeshEdges(indices){
+ const pairs=indices.length/2;
+ if(!Number.isInteger(pairs)||!pairs)return false;
+ const slots=new Int32Array(buckets(pairs).buffer),mask=slots.length-1;
+ let size=0;
+ for(let i=0;i<indices.length;i++){
+  const a=indices[i],b=indices[nextEdge(i)];
+  let slot=hash(Math.min(a,b),Math.max(a,b))&mask;
+  while(slots[slot]){
+   const j=Math.abs(slots[slot])-1,x=indices[j],y=indices[nextEdge(j)];
+   if(a===x&&b===y)return false;
+   if(a===y&&b===x){
+    if(slots[slot]<0||indices[nextEdge(nextEdge(i))]===indices[nextEdge(nextEdge(j))])return false;
+    slots[slot]=-slots[slot];
+    break;
+   }
+   slot=(slot+1)&mask;
+  }
+  if(!slots[slot]){
+   if(++size>pairs)return false;
+   slots[slot]=i+1;
+  }
+ }
+ // With at most two visits per edge, this also rules out any open edges.
+ return size===pairs;
+}
+
 // Preserve first-seen order for the highlighted edges and component walk.
 export class MeshEdges{
  constructor(indexCount,components=false){

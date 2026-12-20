@@ -1,5 +1,5 @@
 import {indexMeshVertices,validMeshIndex,zeroArea,MeshEdges} from './mesh-audit-buffers.js';
-import {inspectStlMesh} from './stl-mesh-health.js';
+import {inspectStlMesh,closedIndexedMeshAtStlPrecision} from './stl-mesh-health.js';
 
 // 3MF edges share vertex indices, unlike STL's independent triangles. Merge
 // identical positions only, per part. Never bridge a gap with a distance tolerance.
@@ -11,7 +11,7 @@ export function inspectIndexed3mfMesh(mesh){
  if(t.length/3>400000)throw Error('3MFの三角形数が検査の上限を超えています');
  const data=indexMeshVertices(v);
  if(!data)throw Error('3MFの頂点座標が不正です');
- const {points:vertices,map}=data,triangles=new Array(t.length),colors=mesh.colors?[]:null,edges=new MeshEdges(t.length);
+ const {points:vertices,map}=data,triangles=new Array(t.length),colors=mesh.colors?[]:null;
  let kept=0;
  for(let i=0;i<t.length;i+=3){
   const x=t[i],y=t[i+1],z=t[i+2];
@@ -20,10 +20,15 @@ export function inspectIndexed3mfMesh(mesh){
   if(zeroArea(vertices,a,b,c))continue;
   triangles[kept++]=a;triangles[kept++]=b;triangles[kept++]=c;
   colors?.push(mesh.colors[i/3]);
-  edges.add(a,b);edges.add(b,c);edges.add(c,a);
  }
  triangles.length=kept;
  const indexed={vertices,triangles,...(colors?{colors}:{})};
+ if(closedIndexedMeshAtStlPrecision(vertices,triangles))return {mesh:indexed};
+ const edges=new MeshEdges(triangles.length);
+ for(let i=0;i<triangles.length;i+=3){
+  const a=triangles[i],b=triangles[i+1],c=triangles[i+2];
+  edges.add(a,b);edges.add(b,c);edges.add(c,a);
+ }
  let irregular=false,coincident=true;
  for(let i=0;i<edges.size;i++){
   if(edges.count[i]===2&&edges.sign[i]===0)continue;

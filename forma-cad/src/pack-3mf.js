@@ -12,6 +12,12 @@ function* xmlChunks(tags){
  const encoder=new TextEncoder(),buffer=new Uint8Array(256*1024);
  let used=0,pending='';
  for(const tag of tags){
+  if(tag instanceof Uint8Array){
+   if(used){yield buffer.subarray(0,used);used=0;}
+   if(pending){yield encoder.encode(pending);pending='';}
+   yield tag;
+   continue;
+  }
   pending+=tag;
   if(pending.length<32768)continue;
   while(pending.length){
@@ -43,9 +49,11 @@ function startArchive(entry){
  add('[Content_Types].xml',contentTypes);
  add('_rels/.rels',relationships);
  zip.add(entry);
- return metadata=>{
+ return (metadata,asBlob=false)=>{
   for(const [name,source] of Object.entries(metadata))add(name,source);
   zip.end();
+  // The browser can consume ZIP chunks directly without a second full copy.
+  if(asBlob)return new Blob(chunks,{type:'model/3mf'});
   const archive=new Uint8Array(size);
   let offset=0;
   for(const chunk of chunks){archive.set(chunk,offset);offset+=chunk.length;}
@@ -66,7 +74,7 @@ export function pack3mf(model,metadata={}){
 
 // ZipPassThrough computes CRC and uncompressed size. Supply the compressed
 // stream through its custom process hook, draining it while feeding input.
-export async function pack3mfAsync(model,metadata={},isCurrent=()=>true){
+export async function pack3mfAsync(model,metadata={},isCurrent=()=>true,asBlob=false){
  const check=()=>{if(!isCurrent())throw Error('モデルが変更されたため3MF出力を中止しました。');};
  check();
  let stream;
@@ -107,7 +115,7 @@ export async function pack3mfAsync(model,metadata={},isCurrent=()=>true){
  }));
  await Promise.all([feed(),drain]);
  check();
- return finish(metadata);
+ return finish(metadata,asBlob);
 }
 
 export const xmlAttribute=value=>String(value).replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&apos;'}[char]));

@@ -69,7 +69,7 @@ import {automaticColorPlan} from './automatic-body-colors.js';
 import {colorChoiceLabel,colorChoiceRgb,isClearColor} from './color-choice.js';
 import {setSlideLidTransparency} from './slide-lid-transparency.js';
 import {colorMeshSnapshot,color3mfPreviewParts,color3mfRepairMessage,packColor3mf,packColor3mfAsync,prepareColor3mfParts} from './color-3mf.js';
-import {bambuModelPlacement,bambuOuterLineWidth} from './bambu-a1-mini-project.js';
+import {bambuModelPlacement,bambuPreviewParts,bambuOuterLineWidth} from './bambu-a1-mini-project.js';
 import {installProjectDrafts} from './project-drafts.js';
 import {readNamedDimensions,namedDimensionBinding,linkedDimensionFields,planNamedDimensionChange} from './named-dimensions.js';
 import {installFavoriteCommands} from './favorite-commands.js';
@@ -2209,11 +2209,8 @@ function colorOutputEntry(ids,label,loadParts,run,{plateSize,getPlacement,getPai
   const painter=getPainter?.(parts,rows);
   let display=parts,profileLabel=ribPlates?'補強リブの配置どおり、拡大縮小せずプレートごとの3MFに保存します。ブリム幅と自動サポート設定を引き継ぎます。':'';
   if(placement){
-   const {scale,offset,size}=placement,transformed=new Map();
-   display=parts.map(part=>{
-    if(!transformed.has(part.vertices))transformed.set(part.vertices,part.vertices.map((v,i)=>v*scale+offset[i%3]));
-    return {...part,vertices:transformed.get(part.vertices)};
-   });
+   const {scale,size}=placement;
+   display=bambuPreviewParts(parts,placement);
    const profile=getPrintProfile();profileLabel='A1 mini・'+profile.nozzleDiameter+' mm・'+profile.material+'。印刷寸法 '+size.map(n=>n.toFixed(1)).join(' × ')+' mm（'+(scale*100).toFixed(2)+'%）。';
   }
   for(const {id,color} of parts)if(!colors.has(id))colors.set(id,colorChoiceRgb(color));
@@ -2250,7 +2247,7 @@ async function saveColor3mf(parts,original,{copies=false,bambuA1Mini=false,fit=f
  color3mfBusy=true;button.disabled=true;
  try{
   if(parts.some(p=>p.ribPlate)){const file=await packRibPlateFiles(parts,{name:fileName,printProfile:getPrintProfile(),isCurrent:()=>features===original,bambuA1Mini,filamentOrder});download(file.data,file.name,file.type);notify('プレートごとの3MFとブリム・サポート設定を保存しました。');return;}
-  const {data,colorCount}=await packColor3mfAsync(parts,{isCurrent:()=>features===original,printProfile:getPrintProfile(),bambuA1Mini,filamentOrder,assemblyName:bambuA1Mini&&!copies?fileName:undefined,
+  const {data,colorCount}=await packColor3mfAsync(parts,{asBlob:bambuA1Mini,isCurrent:()=>features===original,printProfile:getPrintProfile(),bambuA1Mini,filamentOrder,assemblyName:bambuA1Mini&&!copies?fileName:undefined,
    placement:bambuA1Mini?bambuModelPlacement(parts,fit):undefined});
   if(features!==original)throw Error('モデルが変更されたため3MF出力を中止しました。');
   download(data,fileName+(copies?'-print-copies':'')+(bambuA1Mini?'-A1-mini':'')+'.3mf','model/3mf');

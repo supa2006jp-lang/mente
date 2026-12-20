@@ -143,6 +143,46 @@ export function bambuPaintCode(filament){
  return (extra%15).toString(16).toUpperCase()+'F'.repeat(Math.floor(extra/15))+'C';
 }
 
+// Vertex references are non-negative integer indices. Write just these as
+// ASCII digits. Vertex coordinates still use the original JS number strings.
+function writeIndex(buffer,offset,n){
+ if(!Number.isSafeInteger(n)||n<0)throw Error('3MFの三角形の参照先が不正です');
+ let start=offset;
+ do{
+  buffer[offset++]=48+n%10;
+  n=Math.floor(n/10);
+ }while(n);
+ for(let end=offset-1;start<end;start++,end--){
+  const byte=buffer[start];buffer[start]=buffer[end];buffer[end]=byte;
+ }
+ return offset;
+}
+
+// Bambu repeats the material and paint attributes on every face. Encode
+// them once per slot and reuse a bounded block across parts and ZIP writes.
+function* bambuTriangles(buffer,triangles,{defaultIndex,faces}){
+ const encoder=new TextEncoder(),suffixes=[];
+ const first=encoder.encode('<triangle v1="'),second=encoder.encode('" v2="'),third=encoder.encode('" v3="');
+ let used=0;
+ for(let i=0;i<triangles.length;i+=3){
+  const paint=faces?faces[i/3]:defaultIndex;
+  if(!suffixes[paint]){
+   const assignment=faces?' paint_color="'+bambuPaintCode(paint+1)+'"':'';
+   suffixes[paint]=encoder.encode('" pid="1" p1="'+paint+'" p2="'+paint+'" p3="'+paint+'"'+assignment+'/>');
+  }
+  const suffix=suffixes[paint];
+  // A safe integer has at most 16 decimal digits.
+  if(used+first.length+second.length+third.length+3*16+suffix.length>buffer.length){
+   yield buffer.subarray(0,used);used=0;
+  }
+  buffer.set(first,used);used=writeIndex(buffer,used+first.length,triangles[i]);
+  buffer.set(second,used);used=writeIndex(buffer,used+second.length,triangles[i+1]);
+  buffer.set(third,used);used=writeIndex(buffer,used+third.length,triangles[i+2]);
+  buffer.set(suffix,used);used+=suffix.length;
+ }
+ if(used)yield buffer.subarray(0,used);
+}
+
 function colorModel(parts,{assemblyName,bambuA1Mini=false,placement,printProfile,candidateMetadata,filamentOrder}={}){
  const materials=[],palette=new Map(),build=[],groups=new Map(),usedColors=new Set();
  const ordered=bambuA1Mini&&filamentOrder?.length>0,paletteColors=ordered?filamentOrder.map(c=>c.toLowerCase()):[];
@@ -166,7 +206,9 @@ function colorModel(parts,{assemblyName,bambuA1Mini=false,placement,printProfile
   // The palette precedes the mesh in 3MF. Discover colors in original
   // face order before streaming the XML, keeping only the paint indices.
   const painted=!!part.colors||(ordered&&!!part.faceFilamentSlots);
-  const faces=painted?new Uint32Array(part.triangles.length/3):null;
+  // Studio supports at most 32 slots. General 3MF has a larger palette.
+  const FaceIndex=bambuA1Mini?Uint8Array:Uint32Array;
+  const faces=painted?new FaceIndex(part.triangles.length/3):null;
   if(faces)for(let i=0;i<faces.length;i++)faces[i]=colorIndex(part.colors?.[i]??part.color,part.faceFilamentSlots?.[i]??part.filamentSlot);
   materials.push({defaultIndex,faces});
   if(part.brimWidth!==undefined&&(!Number.isFinite(part.brimWidth)||part.brimWidth<0||part.brimWidth>20))throw Error('3MFのブリム幅を確認してください。');
@@ -201,6 +243,7 @@ function colorModel(parts,{assemblyName,bambuA1Mini=false,placement,printProfile
  const header=bambuA1Mini?'<metadata name="Application">BambuStudio-02.04.00.70</metadata><metadata name="Designer">FORMA CAD</metadata><metadata name="BambuStudio:3mfVersion">1</metadata>':
   '<metadata name="Application">FormaCAD</metadata>'+(groups.size?'<metadata name="BambuStudio:3mfVersion">1</metadata>':'');
  function* model(){
+  const triangleBuffer=bambuA1Mini?new Uint8Array(128*1024):null;
   yield '<?xml version="1.0" encoding="UTF-8"?><model unit="millimeter" xml:lang="ja" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:m="http://schemas.microsoft.com/3dmanufacturing/material/2015/02" xmlns:BambuStudio="http://schemas.bambulab.com/package/2021" xmlns:forma="urn:forma-cad:metadata" requiredextensions="m">'+header+(candidateMetadata?'<metadata name="forma:Candidate" preserve="1">'+xmlAttribute(JSON.stringify(candidateMetadata))+'</metadata>':'')+'<resources><m:colorgroup id="1">'+colors+'</m:colorgroup>';
   for(const [index,part] of parts.entries()){
    const {defaultIndex,faces}=materials[index];
@@ -210,11 +253,11 @@ function colorModel(parts,{assemblyName,bambuA1Mini=false,placement,printProfile
     yield '<vertex x="'+x+'" y="'+y+'" z="'+z+'"/>';
    }
    yield '</vertices><triangles>';
-   for(let i=0;i<part.triangles.length;i+=3){
+   if(bambuA1Mini)yield* bambuTriangles(triangleBuffer,part.triangles,materials[index]);
+   else for(let i=0;i<part.triangles.length;i+=3){
     const a=part.triangles[i],b=part.triangles[i+1],c=part.triangles[i+2];
     const paint=faces?faces[i/3]:defaultIndex;
-    const assignment=bambuA1Mini&&faces?' paint_color="'+bambuPaintCode(paint+1)+'"':'';
-    yield '<triangle v1="'+a+'" v2="'+b+'" v3="'+c+'" pid="1" p1="'+paint+'" p2="'+paint+'" p3="'+paint+'"'+assignment+'/>';
+    yield '<triangle v1="'+a+'" v2="'+b+'" v3="'+c+'" pid="1" p1="'+paint+'" p2="'+paint+'" p3="'+paint+'"/>';
    }
    yield '</triangles></mesh></object>';
   }
@@ -237,7 +280,7 @@ export function packColor3mf(parts,options){
 
 export async function packColor3mfAsync(parts,options){
  const {model,config,colorCount}=colorModel(parts,options);
- return {data:await pack3mfAsync(model,config,options?.isCurrent),colorCount};
+ return {data:await pack3mfAsync(model,config,options?.isCurrent,options?.asBlob),colorCount};
 }
 
 export async function createColor3mf(parts,options){

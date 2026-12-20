@@ -25,6 +25,26 @@ export function bambuModelPlacement(parts,fit){
  return {scale,offset,size:span.map(n=>n*scale)};
 }
 
+// Apply the build transform once, directly into the preview's GPU format.
+// Keep the original coordinates for export, paint tools and print checks.
+export function bambuPreviewParts(parts,{scale,offset}){
+ const transformed=new Map();
+ return parts.map(part=>{
+  const source=part.vertices;
+  let vertices=transformed.get(source);
+  if(!vertices){
+   vertices=new Float32Array(source.length);
+   for(let i=0;i<source.length;i+=3){
+    vertices[i]=source[i]*scale+offset[0];
+    vertices[i+1]=source[i+1]*scale+offset[1];
+    vertices[i+2]=source[i+2]*scale+offset[2];
+   }
+   transformed.set(source,vertices);
+  }
+  return {...part,vertices};
+ });
+}
+
 // Factory A1 mini 0.4 mm, 0.16 mm Optimal and Generic PLA, as saved by Studio
 // 02.04.00.70. Its per-filament options have one entry per logical colour;
 // machine arrays (nozzles, axes, build area) keep their original lengths.
