@@ -5,12 +5,19 @@ import {circularRing} from './circular-ring.js';
 
 export function extrusionCircularWalls(f){
  if(f.kind==='sketch'||f.kind==='cadop'||f.kind==='plane'||f.kind==='referenceImage'||f.taperAngle||f.holesOnly)return [];
- const profile=f.region||f,axis=basisFor(profile).n,start=f.countersink?Math.sign(f.depth)*countersinkDepth(f):0,min=Math.min(start,f.depth),max=Math.max(start,f.depth);
+ const profile=f.region||f,axis=basisFor(profile).n,start=Math.sign(f.depth)*(f.countersink?countersinkDepth(f):f.counterbore?f.counterboreDepth:0),min=Math.min(start,f.depth),max=Math.max(start,f.depth);
  let circles=[];
  if(f.profile==='circle')circles=[{origin:new THREE.Vector3(f.x,f.y,f.z),radius:f.diameter/2,hole:false}];
  else if(f.profile==='region')circles=[f.region.outer,...((f.mode==='solid'&&f.capHoles)||(f.mode==='thin'&&f.skipHoleWalls)?[]:f.region.holes)].flatMap((ring,i)=>{
   const circle=circularRing(ring);return circle?[{origin:worldPoint(profile,circle.center),radius:circle.radius,hole:i>0}]:[];
  });
+ if(f.counterbore&&f.profile==='circle'){
+  const radius=f.counterboreDiameter/2;
+  return [
+   {...circles[0],axis,min,max,tolerance:Math.max(.002,circles[0].radius*.003)},
+   {...circles[0],axis,radius,min:Math.min(0,start),max:Math.max(0,start),tolerance:Math.max(.002,radius*.003)}
+  ];
+ }
  return circles.flatMap(c=>{
   const out=f.side==='outside'?f.wall:f.side==='center'?f.wall/2:0,inn=f.side==='inside'?f.wall:f.side==='center'?f.wall/2:0;
   const radii=f.mode==='thin'?(c.hole?[c.radius+inn,c.radius-out]:[c.radius+out,c.radius-inn]):[c.radius];

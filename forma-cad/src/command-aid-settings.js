@@ -82,10 +82,11 @@ export function geometryIssue(command,v,fit){
   return fix('hingeWidth',4.8+4*v.axialGap,'中央の軸受けの幅が不足しています');
  if(command==='ratchet'&&v.clearance>=v.toothDepth*.55)
   return fix('clearance',Math.min(.3,v.toothDepth*.4),'爪が歯に十分掛かりません','floor');
- if(command==='hole-panel'&&v.counterbore){
-  if(v['counterbore-diameter']<=v.diameter)return fix('counterbore-diameter',v.diameter+2,'座ぐり径を穴径より大きくします');
-  if(!v.through&&Math.abs(v.depth)>.2&&v['counterbore-depth']>=Math.abs(v.depth)-1e-6)
-   return fix('counterbore-depth',Math.abs(v.depth)/2,'座ぐりを穴の深さより浅くします','floor');
+ if(command==='hole-panel'&&(v.counterbore||v['cap-bolt'])){
+  const prefix=v['cap-bolt']?'cap-bolt-':'counterbore-';
+  if(v[prefix+'diameter']<=v.diameter)return fix(prefix+'diameter',v.diameter+2,'座ぐり径を穴径より大きくします');
+  if(!v.through&&Math.abs(v.depth)>.2&&v[prefix+'depth']>=Math.abs(v.depth)-1e-6)
+   return fix(prefix+'depth',Math.abs(v.depth)/2,'座ぐりを穴の深さより浅くします','floor');
  }
  if(command==='coil'&&v.wire>0&&v.pitch<=v.wire*1.05)
   return fix('pitch',Math.ceil((v.wire*1.05+.05)*10)/10,'隣り合う線が重ならないようピッチを広げます');

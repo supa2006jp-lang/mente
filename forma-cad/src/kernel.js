@@ -289,7 +289,17 @@ function countersinkSolid(f){
 }
 export function featureSolid(f,bodies){
  if(f.countersink)validateCountersink(f);
- if(f.counterbore){validateCounterbore(f);let main,recess;try{main=featureSolid({...f,counterbore:false},bodies);recess=featureSolid({...f,counterbore:false,diameter:f.counterboreDiameter,depth:Math.sign(f.depth)*f.counterboreDepth},bodies);return fuseSolids([main,recess]);}finally{main?.delete();recess?.delete();}}
+ if(f.counterbore||f.capBolt){
+  validateCounterbore(f);
+  const shaft={...f,counterbore:false,capBolt:false};
+  let main,recess;
+  try{
+   main=featureSolid(shaft,bodies);
+   // Only the shank can go through. The head always stops at the shoulder.
+   recess=featureSolid({...shaft,throughAll:false,diameter:f.counterboreDiameter,depth:Math.sign(f.depth)*f.counterboreDepth},bodies);
+   return fuseSolids([main,recess]);
+  }finally{main?.delete();recess?.delete();}
+ }
 
  validateTaperOptions(f);validateExtrusionSymmetry(f);validateExtrusionOverlap(f);validateProfileOffset(f);validateExtrusionBarrier(f);
  if(!f.symmetric)return draftExtrusion(untaperedFeatureSolid({...f,taperAngle:0},bodies),f);

@@ -137,9 +137,10 @@ export function measureFinish(command,v,{analysis,fit,rimRadius,extent}={}){
    positive('皿の深さ',h);
    if(!v.through)positive('直線部分の深さ',Math.abs(v.depth)-h);
   }
-  if(v.counterbore){
-   positive('座ぐりの段幅',(v['counterbore-diameter']-v.diameter)/2);
-   if(!v.through)positive('座ぐり下の深さ',Math.abs(v.depth)-v['counterbore-depth']);
+  if(v.counterbore||v['cap-bolt']){
+   const prefix=v['cap-bolt']?'cap-bolt-':'counterbore-';
+   positive('座ぐりの段幅',(v[prefix+'diameter']-v.diameter)/2);
+   if(!v.through)positive('座ぐり下の深さ',Math.abs(v.depth)-v[prefix+'depth']);
   }break;
  }
  case 'extrude-distance':case 'editor':{
@@ -182,8 +183,8 @@ const dependsOn={
  '受け穴径':'diameter clearance',
  '皿の深さ':'diameter countersink-diameter countersink-angle',
  '直線部分の深さ':'depth countersink-diameter countersink-angle',
- '座ぐりの段幅':'diameter counterbore-diameter',
- '座ぐり下の深さ':'depth counterbore-depth',
+ '座ぐりの段幅':'diameter counterbore-diameter cap-bolt-diameter',
+ '座ぐり下の深さ':'depth counterbore-depth cap-bolt-depth',
  '本体の高さ':'depth floor',
  '凸部の先端幅':'angle depth width',
  '1クリックの角度':'teeth',

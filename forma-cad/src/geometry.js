@@ -84,18 +84,23 @@ function preciseFeatureGeometry(input){
 }
 function preciseRegionGeometry(...args){const g=extrudeRegion(...args);try{return preciseGeometry(g);}finally{g.dispose();}}
 // One closed mesh, with a shared ring at the transition to the straight bore.
-function countersinkGeometry(f){
- const vertices=[],segments=128,section=countersinkSection(f),sign=Math.sign(f.depth);
+function recessedHoleGeometry(f){
+ const vertices=[],segments=128,sign=Math.sign(f.depth);
+ const r=f.diameter/2,R=f.counterboreDiameter/2,h=f.counterboreDepth;
+ const section=f.countersink?countersinkSection(f):[[R,0],[R,h],[r,h],[r,Math.abs(f.depth)]];
  if(sign<0)section.reverse();
  const ring=([r,z])=>Array.from({length:segments},(_,i)=>{
   const a=2*Math.PI*i/segments;
   return [r*Math.cos(a),r*Math.sin(a),sign*z];
  });
- const [entry,join,end]=section.map(ring);
+ const rings=section.map(ring),entry=rings[0],end=rings.at(-1);
  for(let i=0;i<segments;i++){
   const j=(i+1)%segments;
   vertices.push(0,0,entry[i][2],...entry[j],...entry[i],0,0,end[i][2],...end[i],...end[j]);
-  for(const [a,b] of [[entry,join],[join,end]])vertices.push(...a[i],...a[j],...b[j],...a[i],...b[j],...b[i]);
+  for(let k=1;k<rings.length;k++){
+   const a=rings[k-1],b=rings[k];
+   vertices.push(...a[i],...a[j],...b[j],...a[i],...b[j],...b[i]);
+  }
  }
  const g=new THREE.BufferGeometry();
  g.setAttribute('position',new THREE.BufferAttribute(new Float64Array(vertices),3));
@@ -103,7 +108,7 @@ function countersinkGeometry(f){
  return g.applyMatrix4(frameMatrix(f)).translate(f.x,f.y,f.z);
 }
 function directionalGeometry(input){
- if(input.countersink)return countersinkGeometry(input);
+ if(input.countersink||input.counterbore)return recessedHoleGeometry(input);
  let f=input;
  if(f.profileOffset){const regions=offsetExtrusionRegions(f.capHoles?{...f.region,holes:[]}:f.region,f.profileOffset),parts=regions.map(region=>directionalGeometry({...f,profileOffset:0,region}));if(parts.length===1)return parts[0];try{return mergeGeometries(parts);}finally{parts.forEach(part=>part.dispose());}}
 if(f.holesOnly){const parts=f.region.holes.map(outer=>preciseRegionGeometry({...f.region,outer,holes:[]},f.depth,'solid',2,'inside',false,f.taperAngle??0,f));const result=mergeGeometries(parts);for(const part of parts)part.dispose();return result;}if(f.capHoles&&f.mode==='solid'&&f.region)f={...f,region:{...f.region,holes:[]}};if(f.profile==='region')return preciseRegionGeometry(f.region,f.depth,f.mode,f.wall,f.side,f.skipHoleWalls===true,f.taperAngle??0,f); let shape=new THREE.Shape();

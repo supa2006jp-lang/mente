@@ -144,7 +144,7 @@ const places={
  diagnostics:'here preview =OFF案をプレビュー',
  extrude:'solid-tool viewport-depth|depth viewport-operation|operation submit|apply',
  thin:'thin-tool viewport-depth|depth submit|apply',
- hole:'scene hole-countersink hole-countersink-diameter|hole-diameter hole-through hole-counterbore hole-apply',
+ hole:'scene hole-countersink|hole-countersink-diameter hole-cap-bolt|hole-cap-bolt-size hole-through|hole-diameter hole-counterbore hole-apply',
  fillet:'cad-target|scene cad-radius cad-apply',
  chamfer:'cad-target|scene cad-distance cad-apply',
  shell:'scene cad-thickness cad-apply',

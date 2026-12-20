@@ -163,11 +163,11 @@ const diagrams={
  split:['平面を境にして、上の部品と下の部品に分けます。',()=>step(
   block(49,26,70,51)+line('M32 56 69 33H164L127 56Z','plane')+label(96,99,'分割平面'),
   block(249,66,70,19)+block(249,24,70,19)+label(298,103,'別の部品に分かれる'))],
- hole:['穴の断面。皿ねじ穴は入口に傾斜があり、座ぐり穴は段の底が平らです。',()=>
+ hole:['穴の断面。皿ねじ穴は入口に傾斜があり、キャップボルト穴は段の底が平らです。',()=>
   shape('M12 13H53V71H12ZM75 13H116V71H75Z')+mark('M53 13V71M75 13V71')+
   shape('M148 13H171L189 31V71H148ZM211 71V31L229 13H252V71Z')+mark('M171 13L189 31V71M211 71V31L229 13')+
   shape('M284 13H307V31H325V55H347V31H365V13H388V71H284Z')+mark('M307 13V31H325V55H347V31H365V13')+
-  label(64,98,'貫通穴')+label(200,98,'皿ねじ穴')+label(336,98,'座ぐり穴')],
+  label(64,98,'貫通穴')+label(200,98,'皿ねじ穴')+label(336,98,'キャップボルト穴')],
  circular:['円の周りに並べた6個と、縦横に並べた8個。',()=>disk(96,42,33,'dash')+disk(96,42,3)+
   Array.from({length:6},(_,i)=>disk(96+33*Math.cos(i*Math.PI/3),42+33*Math.sin(i*Math.PI/3),9,i?'shape':'hot')).join('')+
   Array.from({length:8},(_,i)=>disk(247+33*(i%4),27+31*Math.floor(i/4),9,i?'shape':'hot')).join('')+
