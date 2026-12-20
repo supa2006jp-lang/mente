@@ -10,3 +10,10 @@ test('body-only ridge settings survive presets while old presets stay automatic'
  for(const bad of [{grooveDepth:.4},{ridgeWidth:NaN},{grooveWidth:-1},{grooveDepth:'0.4',grooveWidth:2}])
   assert.throws(()=>validateSnapLidPreset({...p,...bad}));
 });
+test('rounding compensation survives presets, including zero, without a display setting',()=>{
+ for(const roundingExtra of [0,.17,.30]){
+  const value={...p,ridge:Number((.4+roundingExtra).toFixed(2)),ridgeRadius:.15,ridgeBeforeRounding:.4,roundingExtra};
+  assert.deepEqual(validateSnapLidPreset({...value,ridgeColor:true}),value);
+ }
+ for(const roundingExtra of [-.01,NaN,.005])assert.throws(()=>validateSnapLidPreset({...p,ridgeRadius:.15,roundingExtra}),/補正量/);
+});

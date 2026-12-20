@@ -549,7 +549,7 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
   }
   role('cover-size').textContent=info.cover?` 差し込み部の肉厚 ${+info.cover.neckWall.toFixed(2)} mm。`+
    (info.cover.entry?.pad?' 横ガタ防止の突起 '+info.cover.entry.pad.sites.length+' か所。':'')+
-   (info.foundation==='side'?' 接地側の差し込み部は45°で立ち上げます。':''):'';
+   (info.foundation==='side'?' 横倒し印刷では、接地側の差し込み部や固定山にサポートが必要な場合があります。':''):'';
   action('guide-view').hidden=!info.guide;
   if(info.guide){
    const g=info.guide;
@@ -673,6 +673,7 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
    const changed=key!==hingePoseKey;
    hingePoseKey=key;
    if(role('hinge-section').checked)showHingeSection(info);
+   if(info.cover)coverRidgeEditor.paint(result.outputs[0],info);
    showPrintCheck(info);
    showHingePose(info);
    if(changed)fitWorkshop();
@@ -831,7 +832,7 @@ export function createPartWorkshop({scene,meshes,host,camera,bodyName,getFeature
   }
   if(feature){for(const [key,value]of Object.entries(feature.spec)){const input=$(key);if(!input)continue;if(input.type==='checkbox')input.checked=value;else input.value=value;}if(kind==='storageTray')feature.spec.targets.forEach((id,i)=>{const input=dialog.querySelector('[data-label-body="'+CSS.escape(id)+'"]');if(input)input.value=feature.spec.labelTexts?.[i]||'';});if(kind==='motionSetup'){pickedAxis=feature.spec.axisVector;$('axis').add(new Option('保存した軸','picked'));$('axis').value='picked';['X','Y','Z'].forEach((a,i)=>$('pivot'+a).value=feature.spec.pivot[i]);}}
   if(kind==='offsetHinge'){
-   coverRidgeEditor=ridgeEditor($('coverRidge'),$('coverClearance'),true);
+   coverRidgeEditor=ridgeEditor($('coverRidge'),$('coverClearance'),true,()=>group?.children[0]);
    coverRidgeEditor.write(feature?.spec);
    supports=hingeSupportView(role('hinge-support'),role('support-report'));
    hingeAngle=feature?.spec.openAngle??null;

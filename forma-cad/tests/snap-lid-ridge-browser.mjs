@@ -139,28 +139,47 @@ try{
  const lock=dialog.locator('#hinge-cover-lockGroove'),width=dialog.locator('#hinge-cover-ridgeWidth');
  await lock.check();await key('coverRidge').fill('0.48');await width.fill('1.32');
  const option=k=>dialog.locator('#hinge-cover-'+k);
- assert.ok(await option('frontRidge').isChecked());
+ assert.equal(await option('frontRidge').count(),0);
+ const layout=option('ridgeLayout');
+ assert.equal(await layout.inputValue(),'all');
+ assert.match(await dialog.locator('[data-layout-help]').textContent(),/ヒンジ側を含む全周/);
  await option('leadIn').check();await option('playPads').check();
  const paired=await ready();
- assert.ok(paired.cover.frontRidge&&Number.isFinite(paired.cover.entry.ridgeEnd));
+ assert.equal(paired.cover.entry.layout.mode,'all');
+ assert.equal(paired.cover.entry.ridgeEnd,undefined);
  close(paired.cover.entry.pad.gap,.13);
  if(!remote){
-  await option('frontRidge').uncheck();assert.equal((await ready()).cover.entry.ridgeEnd,undefined);
-  await option('frontRidge').check();await ready();
+  await layout.selectOption('face');
+  assert.equal((await ready()).cover.entry.layout.mode,'face');
+  await layout.selectOption('all');
+  const restored=(await ready()).cover;
+  assert.equal(restored.entry.layout.mode,'all');
+  assert.equal(restored.ridgeDirection,undefined);
+  assert.equal(restored.entry.ridgeEnd,undefined);
  }
  close(paired.cover.ridgeFit.width,1.32);close(paired.cover.ridgeFit.tipGap,.17);
  await option('leadIn').evaluate(el=>el.scrollIntoView({block:'center'}));
  await page.screenshot({path:out+'/hinge.png'});
  await closeBy('apply');
- const hinged=(await save()).features.at(-1);
+ const projectWithCover=await save(),hinged=projectWithCover.features.at(-1);
  assert.equal(hinged.spec.coverEntryChamfer,.30);assert.equal(hinged.spec.coverPlayPadHeight,.12);
- assert.equal(hinged.spec.coverFrontRidge,true);
+ assert.equal(hinged.spec.coverFrontRidge,undefined);
  assert.equal(hinged.spec.coverRidgeWidth,1.32);assert.equal(hinged.spec.coverGrooveDepth,.4);
- await page.locator('[data-history-feature="'+hinged.id+'"] .row-label').click();await ready();
+ // Simulate a project written with the former default. Editing must use
+ // the selected layout and shed the obsolete flag when saving.
+ hinged.spec.coverFrontRidge=true;
+ await load(projectWithCover);
+ await page.locator('[data-history-feature="'+hinged.id+'"] .row-label').click();
+ const reopened=await ready();
+ assert.equal(await layout.inputValue(),'all');
+ assert.equal(reopened.cover.entry.ridgeEnd,undefined);
+ assert.equal(reopened.cover.frontRidge,undefined);
  assert.ok(await lock.isChecked());assert.equal(await width.inputValue(),'1.32');
- assert.ok(await option('frontRidge').isChecked()&&await option('playPads').isChecked()&&await option('leadIn').isChecked());
+ assert.ok(await option('playPads').isChecked()&&await option('leadIn').isChecked());
  await key('cover').uncheck();assert.equal((await ready()).cover,undefined);
- await closeBy('cancel');
+ await key('cover').check();assert.equal((await ready()).cover.entry.layout.mode,'all');
+ await closeBy('apply');
+ assert.equal((await save()).features.at(-1).spec.coverFrontRidge,undefined);
  assert.deepEqual(errors,[]);
  console.log('Hinged mode retained body-only fit in history',url);
 }catch(e){

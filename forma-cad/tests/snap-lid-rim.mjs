@@ -81,7 +81,7 @@ assert.throws(()=>rim(box,{...base,rimPart:'x'}),/対象/);
 
 const a=R.makeBox([-18,-13,0],[18,13,16]),b=R.makeBox([-18,-13,16],[18,13,24]);
 const spec={target:'a',other:'b',...hingeSizes.standard,bodyMode:'container',cover:true,printPose:false,
- coverFrontRidge:true,coverRidgeRadius:.15,coverCloseAngle:30,coverOpenAngle:55,coverTargetRetention:.15};
+ coverRidgeRadius:.15,coverCloseAngle:30,coverOpenAngle:55,coverTargetRetention:.15};
 const h=makeOffsetHinge(new Map([['a',a],['b',b]]),spec);
 close(h.info.cover.retention,.15);
 h.items.forEach(i=>i.shape.delete());a.delete();b.delete();

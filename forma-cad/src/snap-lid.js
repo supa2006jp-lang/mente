@@ -1,6 +1,6 @@
 import {layoutRidge} from './snap-lid-layout.js';
 import {entrySettings} from './snap-lid-entry.js';
-import {addPlayPads,keepFrontRidge} from './snap-lid-pads.js';
+import {addPlayPads} from './snap-lid-pads.js';
 import {checkRidgeFit,resolveRidge} from './snap-lid-ridge.js';
 import {snapLidOpeningSettings,cutSnapLidOpenings,snapLidSides} from './snap-lid-opening.js';
 import {snapLidFilletSettings,roundSnapProfile,filletSnapEnd,filletSnapOutside} from './snap-lid-fillet.js';
@@ -31,7 +31,7 @@ export function snapLidInfo(lower,upper){if(!lower||!upper||lower===upper)throw 
 // Both lid commands use the same shoulder, neck, retaining bead and groove.
 // In the hinge frame the mating faces have already been separated. Bridge
 // that gap with the neck and measure insertion from the actual lid mouth.
-export function snapLidTools(lower,upper,p,hold,gap=0,bedLimit=null){
+export function snapLidTools(lower,upper,p,hold,gap=0){
   p=resolveRidge(p);
   let info;
   try{info=snapLidInfo(lower,upper);}catch(error){
@@ -45,7 +45,7 @@ export function snapLidTools(lower,upper,p,hold,gap=0,bedLimit=null){
   const neckOffset=p.lidWall+p.clearance,neckWall=p.bodyWall-neckOffset;
   if(neckWall<1.2-1e-6)throw Error('差し込み部分の肉厚が不足します。本体壁厚を「蓋壁厚＋すき間＋1.2 mm」以上にしてください');
   if(bodyHeight<=p.floor+1||lidHeight<=p.floor+p.insertion+p.clearance)throw Error('本体や蓋の高さが足りません。底厚・差し込み高さを小さくしてください');
-  const entry=entrySettings(p,fit,gap>0);
+  const entry=entrySettings(p,fit);
   const face=hold(cap(lower,seam)),area=R.measureArea(face),fillet=snapLidFilletSettings(p,info,face);
   const opening=snapLidOpeningSettings(face,p,fillet,info),divider=snapLidDividerSettings(face,p,info);
   if(divider&&fillet.innerRadius){fillet.innerRadius=Math.min(fillet.innerRadius,divider.compartmentWidth/4,divider.span/4);fillet.innerEndRadius=Math.min(fillet.innerEndRadius,fillet.innerRadius);}
@@ -72,14 +72,12 @@ export function snapLidTools(lower,upper,p,hold,gap=0,bedLimit=null){
   const neckOuter=entry.body?taper([[seam-.02,neckOffset],[tip-entry.body,neckOffset],[tip,neckOffset+entry.body]]):
    prism(neckOffset,seam-.02,p.insertion+gap+.02);
   const neckInner=prism(p.bodyWall,seam-.1,p.insertion+gap+.2,null,true,true),neckHollowTool=dividerTool?hold(neckInner.cut(dividerTool)):neckInner,neck=hold(neckOuter.cut(neckHollowTool));
-  const peak=mouth+p.insertion*.5,half=Math.max(fit.top,fit.bottom),ridgeOuter=taper([[peak-fit.bottom,neckOffset],[peak,neckOffset-p.ridge],[peak+fit.top,neckOffset]]),ridgeInner=prism(p.bodyWall,peak-fit.bottom-.1,fit.width+.2,null,true,true),ridge=roundBead(hold(ridgeOuter.cut(ridgeInner)),peak,fit.tip,hold);
+  const peak=mouth+p.insertion*.5,ridgeOuter=taper([[peak-fit.bottom,neckOffset],[peak,neckOffset-p.ridge],[peak+fit.top,neckOffset]]),ridgeInner=prism(p.bodyWall,peak-fit.bottom-.1,fit.width+.2,null,true,true),ridge=roundBead(hold(ridgeOuter.cut(ridgeInner)),peak,fit.tip,hold);
   const contour=hold(inset(neckOffset));
   const placed=layoutRidge(ridge,contour,p,peak,fit,hold);
   if(placed.layout)entry.layout=placed.layout;
-  const pads=entry.pad?addPlayPads(neck,contour,neckOffset,seam-.02,mouth,entry.pad,bedLimit,taper,hold):neck;
-  const front=p.frontRidge?keepFrontRidge(ridge,neckOuter,peak,half,hold):null;
-  if(front)entry.ridgeEnd=front.until;
-  const neckRidge=hold(pads.fuse(front?.trimmed??placed.shape));
+  const pads=entry.pad?addPlayPads(neck,contour,neckOffset,seam-.02,mouth,entry.pad,taper,hold):neck;
+  const neckRidge=hold(pads.fuse(placed.shape));
   const lidCavity=entry.lid?taper([[mouth-.1,p.lidWall-entry.lid-.1],[mouth+entry.lid,p.lidWall],[mouth+lidHeight-p.floor,p.lidWall]]):
    prism(p.lidWall,mouth-.1,lidHeight-p.floor+.1);
   const grooveOuter=taper([[peak-fit.grooveBottom,p.lidWall],[peak,p.lidWall-fit.grooveDepth],[peak+fit.grooveTop,p.lidWall]]);

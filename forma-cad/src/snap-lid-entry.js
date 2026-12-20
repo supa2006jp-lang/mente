@@ -1,6 +1,6 @@
 // All dimensions are per side. An omitted option leaves the old profile intact.
-export const fitKeys=['entryChamfer','entrySide','playPadHeight','frontRidge'];
-export function entrySettings(p,fit,hinged=false){
+export const fitKeys=['entryChamfer','entrySide','playPadHeight'];
+export function entrySettings(p,fit){
  const c=p.entryChamfer===undefined?0:p.entryChamfer;
  const h=p.playPadHeight===undefined?0:p.playPadHeight;
  const side=p.entrySide===undefined?'both':p.entrySide;
@@ -8,8 +8,6 @@ export function entrySettings(p,fit,hinged=false){
  if(!Number.isFinite(c)||c<0)throw Error('面取り量を正の数値で指定してください。');
  if(!Number.isFinite(h)||h<0||h>=p.clearance-1e-6)
   throw Error('突起の出幅は差し込みのすき間（'+p.clearance+' mm）より小さくしてください。');
- if(p.frontRidge!==undefined&&(typeof p.frontRidge!=='boolean'||p.frontRidge&&!hinged))
-  throw Error('ヒンジ側の山を省く設定はヒンジ接合の被せ蓋で使えます。');
  const body=c&&side!=='lid'?c:0,lid=c&&side!=='body'?c:0;
  const neck=p.bodyWall-p.lidWall-p.clearance;
  const limit=(name,value,wall,span)=>{

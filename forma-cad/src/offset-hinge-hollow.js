@@ -38,29 +38,16 @@ export function checkContainerFit(frame,boxes,s){
  if(!s.cover&&s.bodyWall>depth+tol)throw Error('片側が壁厚より薄いため収納部が開きません。壁厚を '+Number(depth.toFixed(4))+' mm 以下にしてください。');
 }
 
-// Across the bed-facing edge the bead would start in mid-air before the
-// neck. Ease just this end into the existing shoulder at 45 degrees.
-function supportNeck(neck,side,s,p,bounds,hold){
- if(!side)return neck;
- const [low,high]=bounds,sign=side.reverse?-1:1;
- const seam=-s.gap/2,x0=seam-.5,x1=s.gap/2+p.insertion+1;
- const start=side.bed+p.lidWall+p.clearance;
- const line=x=>sign*(start+x-seam);
- const floor=sign*(side.bed-1);
- const trim=hold(R.draw([x0,floor]).lineTo([x1,floor]).lineTo([x1,line(x1)]).lineTo([x0,line(x0)])
-  .close().sketchOnPlane('XZ',-high[1]-1).extrude(high[1]-low[1]+2));
- return hold(neck.cut(trim));
-}
-
-function coveredHingeBodies(local,pair,s,pos,side,axisX,hold,checkSolid){
+function coveredHingeBodies(local,pair,s,pos,axisX,hold,checkSolid){
  // Recover the two matching profiles BEFORE adding hinge or latch hardware.
  // Rotate X to Z for the shared snap-lid tools, then cut the finished parts.
  const upright=(part,dx)=>hold(part.clone().translate([dx,0,0]).rotate(-90,[0,0,0],[0,1,0]));
  const tool=part=>hold(part.clone().rotate(90,[0,0,0],[0,1,0]));
  const p=coverSettings(s);
  const rim=local.map(shape=>pocketRim(shape,pos.pocket,hold));
- const bedLimit=side?{sign:side.reverse?-1:1,edge:side.bed+p.lidWall+p.clearance+s.gap}:null;
- const t=snapLidTools(upright(rim[0],0),upright(rim[1],-s.gap),p,hold,s.gap,bedLimit);
+ // Only the selected layout determines which parts of the ridge remain.
+ // Bed orientation affects the support check, never the collar or pads.
+ const t=snapLidTools(upright(rim[0],0),upright(rim[1],-s.gap),p,hold,s.gap);
  const [low,high]=t.info.bounds;
  // A flat print can put the hinge axis far below the mouth of a shallow
  // lid. At the point the tip crosses the mouth, compare the swept radii.
@@ -73,7 +60,7 @@ function coveredHingeBodies(local,pair,s,pos,side,axisX,hold,checkSolid){
    throw Error('平置きの軸位置では開閉時に差し込み部が当たります。「横へ延長・横倒し」を選ぶか、差し込み高さを小さくしてください。');
  }
  const base=hold(pair[0].cut(tool(t.hollowTool)));
- const neck=supportNeck(tool(t.neckRidge),side,s,p,t.info.bounds,hold);
+ const neck=tool(t.neckRidge);
  const body=hold(fuseSolids([base,neck]));
  const empty=hold(pair[1].cut(tool(t.lidCavity)));
  const lid=hold(empty.cut(tool(t.grooveOuter)));
@@ -117,9 +104,9 @@ function coveredHingeBodies(local,pair,s,pos,side,axisX,hold,checkSolid){
 // First reverse the print clearance. A single inward offset of the union
 // gives both parts the same opening even when their outer profiles differ.
 // Cutting each half with that same tool then restores the running clearance.
-export function hollowHingeBodies(local,pair,s,pos,hold,checkSolid,side,axisX=0){
+export function hollowHingeBodies(local,pair,s,pos,hold,checkSolid,axisX=0){
  if(s.bodyMode==='keep')return {shapes:pair,capacity:0};
- if(s.cover)return coveredHingeBodies(local,pair,s,pos,side,axisX,hold,checkSolid);
+ if(s.cover)return coveredHingeBodies(local,pair,s,pos,axisX,hold,checkSolid);
  const shift=i=>(i?1:-1)*s.gap/2;
  const stock=local.map((body,i)=>hold(body.clone().translate([-shift(i),0,0])));
  let core,volume;

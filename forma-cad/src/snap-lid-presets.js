@@ -16,6 +16,14 @@ export function validateSnapLidPreset(values){
   out[key]=values[key];
  }
  if((out.grooveDepth===undefined)!==(out.grooveWidth===undefined))throw Error('固定する溝の深さと幅を確認してください。');
+ if(out.ridgeRadius!==undefined&&out.targetRetention===undefined){
+  if(Number.isFinite(values.ridgeBeforeRounding))out.ridgeBeforeRounding=values.ridgeBeforeRounding;
+  if(values.roundingExtra!==undefined){
+   const extra=values.roundingExtra;
+   if(!Number.isFinite(extra)||extra<0||Number(extra.toFixed(2))!==extra)throw Error('補正量は0以上、0.01 mm刻みで入力してください。');
+   out.roundingExtra=extra;
+  }
+ }
  for(const k of placementOptions)if(values[k]!==undefined)out[k]=values[k];
  checkPlacement(out);
  if(out.targetRetention!==undefined||out.ridgeRadius!==undefined||out.closeAngle!==undefined||out.openAngle!==undefined||out.grooveTop!==undefined)checkRidgeFit(out);

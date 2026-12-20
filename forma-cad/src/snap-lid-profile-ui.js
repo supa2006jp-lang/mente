@@ -1,4 +1,6 @@
 import {coverKey} from './snap-lid-fields.js';
+import {ridgeColor} from './snap-lid-ridge-view.js';
+export const defaultRoundingExtra=.3;
 
 // Extra controls use the same spec in the standalone and hinge dialogs.
 export function profileEditor(anchor,hinged){
@@ -18,12 +20,13 @@ export function profileEditor(anchor,hinged){
    <small data-angle-info style="line-height:1.6"></small>
   </div>
  </div>
- <label class="${hinged?'workshop-check':'snap-lid-check'}"><input type="checkbox" id="${prefix}roundRidge">山先を丸める</label>
+ <label class="${hinged?'workshop-check':'snap-lid-check'}"><input type="checkbox" id="${prefix}roundRidge">山先を丸める<small data-round-extra></small></label>
  <div data-round hidden>
   <div style="${pair}">
    <label>山先のR (mm)<input type="number" id="${prefix}ridgeRadius" min="0.01" step="0.01" required></label>
-   <small data-radius-info style="line-height:1.6"></small>
+   <label data-extra-field>高さの補正量 (mm)<input type="number" id="${prefix}roundingExtra" min="0" step="0.01" value="${defaultRoundingExtra.toFixed(2)}" required></label>
   </div>
+  <small data-radius-info style="display:block;line-height:1.6;margin-bottom:6px" aria-live="polite"></small>
  </div>
  <label>固定山の配置<select id="${prefix}ridgeLayout">
   <option value="all">全周</option><option value="corners">四隅・各頂点（円は4か所）</option>
@@ -38,6 +41,10 @@ export function profileEditor(anchor,hinged){
   <small data-direction-help></small>
  </div>
  <small data-layout-help style="display:block;line-height:1.55;margin:5px 0 8px"></small>
+ <div data-skip-draft style="margin-bottom:8px">
+  <label class="${hinged?'workshop-check':'snap-lid-check'}"><input type="checkbox" id="${prefix}ridgeColor" checked><span aria-hidden="true" style="width:12px;height:12px;border-radius:3px;background:${ridgeColor};box-shadow:inset 0 0 0 1px #0002"></span>固定山を色分け表示</label>
+  <small style="line-height:1.5">本体の固定山をピンクで表示します。色はプレビュー専用です。</small>
+ </div>
  <div data-replace-fit hidden>
   <div style="${pair}">
    <label>蓋の溝の深さ (mm)<input type="number" id="${prefix}grooveDepth" min=".05" step="any" required></label>
@@ -66,12 +73,20 @@ export function profileEditor(anchor,hinged){
   mode.value=p[key('ridgeLayout')]??'all';
   for(const [i,k]of numbers.entries())el(k).value=p[key(k)]??[30,55,6,hinged?-90:0][i];
  }
- function sync(disabled,replacing,d,automatic){
+ function sync(disabled,replacing,d,automatic,beforeRounding){
   const corners=mode.value==='corners',pickable=['opposite','face'].includes(mode.value);
   angled.disabled=mode.disabled=el('roundRidge').disabled=disabled;
   row('round').hidden=!el('roundRidge').checked;
   el('ridgeRadius').disabled=disabled||row('round').hidden;
-  row('radius-info').textContent=d.tip&&d.height>0?'丸め後の高さ '+d.height.toFixed(2)+(automatic?' mm。掛かり量を維持します。':' mm。蓋の溝と山の根元は維持します。'):'Rを小さくすると山の掛かりが増えます。';
+  const extra=el('roundingExtra'),amount=extra.valueAsNumber;
+  extra.disabled=disabled||row('round').hidden||automatic;
+  row('extra-field').style.display=automatic||replacing?'none':'';
+  row('round-extra').hidden=automatic||replacing||!row('round').hidden;
+  row('round-extra').textContent=extra.validity.valid&&Number.isFinite(amount)?'（オンで高さ＋'+amount.toFixed(2)+' mm）':'';
+  const adjustment=replacing?'本体の山は変更しません。':automatic?'掛かり量を優先し、山の高さを自動調整します。':
+   !extra.validity.valid?'補正量は0以上、0.01 mm刻みで入力してください。':
+   beforeRounding!==null&&amount>0?'元の高さ '+beforeRounding.toFixed(2)+' mm に '+amount.toFixed(2)+' mm を加算済みです。':'指定した高さで丸めます。';
+  row('radius-info').textContent=adjustment+(d.tip&&d.height>0?'丸め後の高さ '+d.height.toFixed(2)+' mm。':'山先のRを確認してください。');
   row('angles').hidden=!angled.checked;
   row('corner').hidden=!corners;row('corner').style.display=corners?'block':'none';
   row('direction').hidden=!pickable;
@@ -82,7 +97,8 @@ export function profileEditor(anchor,hinged){
    el('pick-ridge').disabled=disabled||!pickable;
    row('direction-help').textContent='上から見て右が0°、奥が90°。円柱は指定方向を中心に90°分です。';
   }
-  row('layout-help').textContent=mode.value==='all'?'':(corners?'長さは短い辺に合わせて自動で制限します。':'最も近い向きの面に山を残します。')+'蓋の溝は全周です。';
+  row('layout-help').textContent=mode.value==='all'?(hinged?'ヒンジ側を含む全周に、本体の固定山と蓋の溝を作ります。印刷の向きを変えても山は残ります。':''):
+   (corners?'長さは短い辺に合わせて自動で制限します。':'最も近い向きの面に山を残します。')+'蓋の溝は全周です。';
   row('replace-fit').hidden=!replacing;
   el('grooveDepth').disabled=el('grooveWidth').disabled=!replacing;
   if(angled.checked&&Number.isFinite(d.width)&&d.width>0&&d.height>0){
@@ -97,5 +113,5 @@ export function profileEditor(anchor,hinged){
    row('angle-info').textContent='差し込み方向を0°として、小さい角度ほど緩い斜面になります。根元幅 '+d.width.toFixed(2)+' mm';
   }
  }
- return {read,write,sync,el,mode,angled};
+ return {read,write,sync,el,angled};
 }

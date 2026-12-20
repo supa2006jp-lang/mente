@@ -13,7 +13,7 @@ export function hingeLimits(s,pos,side,boxes,axisX,latch,cover){
  // Retain the front section of the snap bead. Only its actual width
  // counts as a snap contact, not the straight wall of the collar.
  if(cover)limits.bead={peak:s.gap/2+cover.insertion/2+((cover.ridgeFit?.top??0)-(cover.ridgeFit?.bottom??0))/2,half:cover.ridgeFit?cover.ridgeFit.width/2:cover.ridge+.15,
-  keepTo:cover.entry?.ridgeEnd??front*.75};
+  keepTo:front*.75};
  return limits;
 }
 

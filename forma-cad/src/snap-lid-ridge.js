@@ -95,6 +95,5 @@ export function checkPlacement(p){
   throw Error('固定する面の方向を−360〜360°で指定してください。');
  if(p.ridgeReach!==undefined&&(!Number.isFinite(p.ridgeReach)||p.ridgeReach<1||p.ridgeReach>1000))
   throw Error('角から伸ばす長さは1〜1000 mmで指定してください。');
- if(mode!=='all'&&p.frontRidge)throw Error('ヒンジ側の山を省く設定と部分配置は同時に使えません。');
  return mode;
 }

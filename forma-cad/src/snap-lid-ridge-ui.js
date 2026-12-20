@@ -1,4 +1,5 @@
-import {profileEditor} from './snap-lid-profile-ui.js';
+import {profileEditor,defaultRoundingExtra} from './snap-lid-profile-ui.js';
+import {ridgePreview} from './snap-lid-ridge-view.js';
 import {fixedGroove} from './snap-lid-replacement.js';
 import {entryEditor} from './snap-lid-entry-ui.js';
 import {checkRidgeFit,ridgeDimensions,resolveRidge} from './snap-lid-ridge.js';
@@ -11,7 +12,7 @@ export function liveRidgeFit(root){return currentFit.get(root.querySelector('[da
 
 // Both commands keep the same optional dimensions. An empty width deliberately
 // stays empty in the saved spec so that it continues to follow the height.
-export function ridgeEditor(height,clearance,hinged=false){
+export function ridgeEditor(height,clearance,hinged,previewBody){
  const key=k=>hinged?coverKey(k):k;
  const row=height.closest('label');
  const dimension=k=>height.form.querySelector(hinged?'[data-key="'+key(k)+'"]':'#snap-lid-'+k).valueAsNumber;
@@ -35,6 +36,7 @@ export function ridgeEditor(height,clearance,hinged=false){
  row.before(label);row.after(widthRow,info,hint);
  const entry=entryEditor(hint,hinged);
  const profile=profileEditor(widthRow,hinged);
+ const paint=ridgePreview(profile.el('ridgeColor'),previewBody);
  const prefix=hinged?'hinge-cover-':'snap-lid-';
  const targetRow=document.createElement('div');
  targetRow.style.cssText='grid-column:1/-1;min-width:0;margin:4px 0 8px';
@@ -47,15 +49,40 @@ export function ridgeEditor(height,clearance,hinged=false){
  const keep=targetRow.querySelector('input'),target=targetRow.querySelector('input[type=number]');
  const automatic=()=>keep.checked&&!replacing;
  const goal=()=>automatic()?{targetRetention:target.valueAsNumber}:{};
- const front=hinged?height.form.querySelector('#hinge-cover-frontRidge'):null;
- let fixed=null,replacing=false,corrected=null;
+ let fixed=null,replacing=false,corrected=null,beforeRounding=null;
+ const round=profile.el('roundRidge'),extra=profile.el('roundingExtra');
+ const raised=h=>Number((h+extra.valueAsNumber).toFixed(10));
+ // Always adjust the original height. Changing the radius, reloading a
+ // preset or refreshing the preview must not accumulate compensation.
+ function updateHeight(){
+  if(replacing||automatic()||!round.checked)return;
+  const h=beforeRounding??height.valueAsNumber;
+  if(!Number.isFinite(h)||h<Number(height.min)||!Number.isFinite(extra.valueAsNumber)||extra.valueAsNumber<0)return;
+  beforeRounding=h;
+  height.value=raised(h);
+ }
+ extra.addEventListener('input',updateHeight);
+ round.addEventListener('input',()=>{
+  if(replacing||automatic())return;
+  if(round.checked)updateHeight();
+  else if(beforeRounding!==null){
+   height.value=beforeRounding;
+   beforeRounding=null;
+  }
+ });
+ function manualHeight(){
+  beforeRounding=null;
+  if(round.checked)extra.value='0.00';
+ }
+ height.addEventListener('input',manualHeight);
  const withPrefix=options=>Object.fromEntries(Object.entries(options).map(([k,n])=>[key(k),n]));
  function values(){
   return {ridge:height.valueAsNumber,clearance:clearance.valueAsNumber,...profile.read(),...goal(),
    ...(!profile.angled.checked&&width.value!==''?{ridgeWidth:width.valueAsNumber}:{})};
  }
  keep.addEventListener('input',()=>{
-  if(!keep.checked){if(corrected!==null)height.value=corrected;return;}
+  beforeRounding=null;
+  if(!keep.checked){if(corrected!==null)height.value=corrected;manualHeight();return;}
   const fit=ridgeDimensions({...values(),targetRetention:undefined});
   target.value=fit.retention>=.01?Number(fit.retention.toFixed(6)):.15;
  });
@@ -72,9 +99,12 @@ export function ridgeEditor(height,clearance,hinged=false){
  }
  function read(){
   const options={...entry.read(),...withPrefix(profile.read()),...withPrefix(goal()),...withPrefix(groove()??{})};
+  if(round.checked&&!automatic()&&!replacing){
+   options[key('roundingExtra')]=extra.valueAsNumber;
+   if(beforeRounding!==null)options[key('ridgeBeforeRounding')]=beforeRounding;
+  }
   if(automatic()&&corrected!==null)options[key('ridge')]=corrected;
   if(!profile.angled.checked&&width.value!=='')options[key('ridgeWidth')]=width.valueAsNumber;
-  if(front&&profile.mode.value!=='all')delete options[key('frontRidge')];
   return options;
  }
  function sync(){
@@ -92,7 +122,7 @@ export function ridgeEditor(height,clearance,hinged=false){
   if(corrected!==null)height.value=Number(corrected.toFixed(4));
   const d=ridgeDimensions(params);
   currentFit.set(info,d);
-  profile.sync(disabled,replacing,d,automatic());
+  profile.sync(disabled,replacing,d,automatic(),beforeRounding);
   entry.sync(disabled,params,d);
   const fmt=n=>Number.isFinite(n)?n.toFixed(2):'—';
   width.placeholder=fmt(profile.angled.checked?d.width:2*(params.ridge+.15))+'（自動）';
@@ -115,6 +145,12 @@ export function ridgeEditor(height,clearance,hinged=false){
   target.value=p[key('targetRetention')]??.15;
   if(!hinged&&p.ridge!==undefined)height.value=resolveRidge(p).ridge;
   entry.write(p);profile.write(p);
+  const prior=p[key('ridgeBeforeRounding')];
+  extra.value=Number(p[key('roundingExtra')]??defaultRoundingExtra).toFixed(2);
+  beforeRounding=round.checked&&!automatic()&&Number.isFinite(prior)&&prior>=Number(height.min)&&
+   raised(prior)===height.valueAsNumber?prior:null;
+  // Older manual profiles already contain their final height.
+  if(round.checked&&beforeRounding===null&&!automatic())extra.value='0.00';
   width.value=p[key('ridgeWidth')]??'';width.dataset.manualWidth=width.value;
   const grooveDepth=p[key('grooveDepth')],grooveWidth=p[key('grooveWidth')],grooveTop=p[key('grooveTop')];
   fixed=only?fixedGroove(p):grooveDepth===undefined?null:{grooveDepth,grooveWidth,...(grooveTop===undefined?{}:{grooveTop})};
@@ -125,5 +161,5 @@ export function ridgeEditor(height,clearance,hinged=false){
   }
   sync();
  }
- return {read,write,sync};
+ return {read,write,sync,paint};
 }
