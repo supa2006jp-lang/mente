@@ -2,8 +2,9 @@ import {KernelClient} from './kernel-client.js';
 import {repeatFeature} from './solid-quick-edit.js';
 import {nextBody} from './solid-suggestions.js';
 import {solidActionTargets} from './solid-action-targets.js';
+import {blockedGridMessage} from './solid-hole-grid.js';
 
-export function createSolidWorkflow({host,canvas,preview,history,commit,resolve,allowed,unavailable,
+export function createSolidWorkflow({host,canvas,preview,holeGrid,history,commit,resolve,allowed,unavailable,
     dismiss,runPair,bodyName,describeError,worker=new KernelClient()}){
  const doc=host.ownerDocument;
  const banner=doc.createElement('div');
@@ -14,8 +15,11 @@ export function createSolidWorkflow({host,canvas,preview,history,commit,resolve,
  const title=banner.querySelector('strong'),message=banner.querySelector('[role=status]');
  const [settingsButton,end]=banner.querySelectorAll('button');
  let active=null,revision=0,busy=false,moveAt=-Infinity,confirming=false;
+ let pointer=null;
+ const placingHole=()=>active?.settings.type==='hole';
  function cancel(){
   ++revision;busy=false;
+  pointer=null;holeGrid.clear();
   if(worker.pending?.size)worker.reset();
   preview.clear();
  }
@@ -47,7 +51,8 @@ export function createSolidWorkflow({host,canvas,preview,history,commit,resolve,
   const {pair,settings:s}=active;
   if(pair)return nextBody(pair.item,pair.ctx)+'をクリックしてください。';
   if(s.type==='thread')return 'Ø'+s.diameter+' mm の'+(s.internal?'下穴の内側':'円柱の側面')+'をクリックしてください。';
-  return (s.type==='hole'?'平面上で穴の中心':'加工する辺')+'をクリック。続けて別の場所も選べます。';
+  if(s.type==='hole')return holeGrid.hint();
+  return '加工する辺をクリック。続けて別の場所も選べます。';
  }
  function announce(){
   const {settings:s,pair,count}=active;
@@ -61,7 +66,9 @@ export function createSolidWorkflow({host,canvas,preview,history,commit,resolve,
   cancel();
   active={settings,pair,before:history(),count:0};
   settingsButton.hidden=!pair;banner.hidden=false;host.dataset.solidMode=settings.type;
-  announce();dismiss();
+  dismiss();
+  if(placingHole())holeGrid.prime(settings.sourceId,settings.options);
+  announce();
  }
  function guide(ctx,item){
   if(!nextBody(item,ctx))return false;
@@ -69,6 +76,7 @@ export function createSolidWorkflow({host,canvas,preview,history,commit,resolve,
  }
  function update(){
   if(active&&!confirming&&(active.before!==history()||!allowed()||active.pair?.ctx.ids.some(unavailable)))endMode();
+  if(placingHole())holeGrid.position();
  }
  function candidate(event){
   const {settings,pair}=active;
@@ -98,6 +106,7 @@ export function createSolidWorkflow({host,canvas,preview,history,commit,resolve,
   try{
    const target=candidate(event);
    if(state.pair){openPair(target.bodyId);return;}
+   if(target.kind==='blocked')throw Error(blockedGridMessage);
    busy=true;preview.clear();banner.removeAttribute('data-error');
    const f=repeatFeature(s,target,target.meshes);
    const spec=f.kind==='extrusion'?{type:'extrusion',target:f.target,feature:f}:f.spec;
@@ -109,7 +118,9 @@ export function createSolidWorkflow({host,canvas,preview,history,commit,resolve,
    const step=f.kind==='extrusion'?{...f,cadResult:result}:{...f,...result};
    confirming=true;
    apply(before,[...before,step],(f.name||'加工')+'を追加しました');
-   state.before=history();state.count++;announce();
+   state.before=history();state.count++;
+   if(placingHole())holeGrid.prime(f.id);
+   announce();
   }catch(e){
    if(state!==active)return;
    banner.dataset.error='';message.textContent=describeError(e);
@@ -118,15 +129,40 @@ export function createSolidWorkflow({host,canvas,preview,history,commit,resolve,
    if(state===active)busy=false;
   }
  }
- function move(e){
-  if(!active||busy||e.buttons||performance.now()-moveAt<48)return;
-  moveAt=performance.now();
-  try{preview.target(active.settings,candidate(e));}catch{preview.clear();}
+ function leave(){
+  pointer=null;
+  if(active){holeGrid.unpoint();preview.clear();}
  }
+ function move(e){
+  if(!active||busy||e.buttons)return;
+  if(placingHole())pointer={clientX:e.clientX,clientY:e.clientY,altKey:e.altKey};
+  else if(performance.now()-moveAt<48)return;
+  moveAt=performance.now();
+  try{
+   const target=candidate(e);
+   if(placingHole()){
+    if(!holeGrid.show(target))return;
+    if(banner.hasAttribute('data-error')||message.textContent!==instruction())announce();
+   }
+   preview.target(active.settings,target);
+  }catch{holeGrid.unpoint();preview.clear();}
+ }
+ function changeGrid(){
+  if(!placingHole()||busy)return;
+  holeGrid.refresh();preview.clear();announce();
+  if(pointer)move(pointer);
+ }
+ for(const id of ['snap-enabled','snap-step'])doc.getElementById(id).addEventListener('change',changeGrid);
+ for(const type of ['keydown','keyup'])doc.addEventListener(type,e=>{
+  if(e.key==='Alt'&&placingHole()&&pointer&&!e.repeat)move({...pointer,altKey:e.type==='keydown'});
+ });
  canvas.addEventListener('pointermove',move);
- canvas.addEventListener('pointerleave',()=>{if(active)preview.clear();});
- canvas.addEventListener('pointerdown',()=>{if(active)preview.clear();});
+ canvas.addEventListener('pointerleave',leave);
+ canvas.addEventListener('pointerdown',leave);
+ canvas.addEventListener('wheel',()=>{if(placingHole())leave();},{passive:true});
+ doc.defaultView.addEventListener('blur',()=>{if(placingHole())leave();});
  doc.addEventListener('pointerdown',e=>{
+  if(placingHole()&&e.target.closest?.('#snap-controls'))return;
   if(active&&e.target!==canvas&&!banner.contains(e.target)&&!host.contains(e.target))endMode();
  },true);
  end.onclick=endMode;settingsButton.onclick=()=>{if(active?.pair)openPair();};

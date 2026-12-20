@@ -20,6 +20,8 @@ import {locateFromEdges} from '../src/hole-layout.js';
 import {followsTranslatedBore} from '../src/thread-cylinder.js';
 import {planHoles} from '../src/hole-plan.js';
 import {machineHoles} from '../src/hole-transaction.js';
+import {faceAroundHole,repeatHolePoint} from '../src/solid-hole-grid.js';
+import {planarFace,worldPoint} from '../src/frames.js';
 
 const part={...defaults,id:'body',name:'試験板',kind:'extrusion',width:60,height:40,depth:10};
 const face={plane:'CUSTOM',frame:{u:[1,0,0],v:[0,1,0],n:[0,0,1]},offset:10,
@@ -30,6 +32,50 @@ const context=(history,ids=[part.id])=>({history,ids,available:ids});
 const form=(ctx,id)=>quickEditor(ctx,{editId:id});
 const dispose=meshes=>{for(const m of meshes.values())m.geometry.dispose();};
 const mockStore=()=>{let data='';return {getItem:()=>data,setItem:(k,v)=>data=v};};
+
+test('copy grid follows the destination plane, even on vertical and inclined faces',()=>{
+ const c=Math.SQRT1_2;
+ for(const target of [
+  face,{...face,plane:'YZ',frame:undefined,offset:12},
+  {...face,frame:{u:[1,0,0],v:[0,c,c],n:[0,-c,c]},offset:-7.8}
+ ]){
+  const hit=worldPoint(target,[3.8,-7.2]);
+  for(const [step,expected] of [[10,[0,-10]],[5,[5,-5]],[.5,[4,-7]],[0,[3.8,-7.2]]]){
+   const placement=repeatHolePoint(target,hit,step,{diameter:4});
+   assert.equal(placement.kind,step?'grid':'free');
+   assert.ok(placement.point.distanceTo(worldPoint(target,expected))<1e-9);
+   assert.ok(placement.uv.every((d,i)=>Math.abs(d-expected[i])<1e-9));
+  }
+ }
+});
+
+test('copy grid excludes existing openings and checks the full seat and slot, even in free placement',()=>{
+ const plane={...face,holes:[[[-2,-2],[2,-2],[2,2],[-2,2]]]};
+ const place=(x,step,options={})=>repeatHolePoint(plane,new Vector3(x,0,10),step,{diameter:4,...options}).kind;
+ assert.equal(place(3,10),'blocked');
+ assert.equal(place(3,0),'blocked');
+ assert.equal(place(8,10),'grid');
+ assert.equal(place(27,10),'blocked');
+ assert.equal(place(27,0),'free');
+ assert.equal(place(27,0,{counterbore:true,counterboreDiameter:8}),'blocked');
+ assert.equal(place(27,0,{holeSlot:{travel:6,angle:0}}),'blocked');
+});
+
+test('copy grid starts on the source rim, not the floor of a blind hole or a recessed seat',async()=>{
+ const run=await engine();
+ for(const options of [{},capBoltPreset('M3'),countersinkPreset('M3')]){
+  const history=append(run,[part],{...hole('a',-12,6),...options});
+  const meshes=rebuild(history),mesh=meshes.get(part.id);
+  try{
+   const find=()=>faceAroundHole(mesh,history[1],hit=>planarFace(hit.object.geometry,hit.faceIndex));
+   const source=find();
+   assert.ok(Math.abs(source.offset-10)<1e-6);
+   assert.equal(source.holes.length,1);
+   assert.equal(repeatHolePoint(source,new Vector3(-12,0,10),0).kind,'blocked');
+   mesh.visible=false;assert.equal(find(),null);
+  }finally{dispose(meshes);}
+ }
+});
 
 test('selection dimensions describe the actual pick and search explains only a missing command',()=>{
  assert.match(selectionInfo({face,ids:['body']}),/40 × 60 mm/);

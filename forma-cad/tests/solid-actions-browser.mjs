@@ -211,6 +211,59 @@ async function verify(scenario){
    }
    console.log('PASS direct copy and removal of one of two fillets or chamfers');
   }
+  if(scenario==='copy-grid'){
+   const plate=q('#canvas-host'),marker=q('.solid-grid-marker'),caption=q('.solid-preview-caption');
+   const snap=q('#snap-enabled'),step=q('#snap-step');
+   const bore=(id,x,depth)=>({...box,id,profile:'circle',hole:true,target:'b',operation:'cut',diameter:4,depth,x,z:10});
+   const source=bore('left',-12,-6);
+   await loadPlate(sample(box,source,{...bore('right',12,-10.01),holeThrough:true}));
+   await topView();await q('#selection-mode').selectOption('body');
+   await click([-12,0,10]);await quick('copy').click();await guide.waitFor();
+   const read=async()=>JSON.parse(await plate.getAttribute('data-solid-snap'));
+   const aim=async p=>{
+    await page.mouse.move(...await screen(p));await marker.waitFor({timeout:5000});
+    await page.waitForTimeout(100);return read();
+   };
+   assert.equal(await plate.getAttribute('data-solid-grid-body'),'b');
+   assert.equal(await plate.getAttribute('data-solid-grid-step'),'10');
+   const p=[3.8,7.2,10];
+   assert.deepEqual((await aim(p)).point,[0,10,10]);
+   assert.match(await caption.innerText(),/グリッド吸着 10 mm.*V 10 mm/);
+   await capture('copy-grid');
+   await page.keyboard.down('Alt');assert.equal((await read()).kind,'free');
+   assert.ok(Math.abs((await read()).point[0]-p[0])<.2);
+   await page.keyboard.up('Alt');assert.deepEqual((await read()).point,[0,10,10]);
+   const invalid=[27.2,2,10];assert.equal((await aim(invalid)).kind,'blocked');
+   await click(invalid);assert.match(await guide.innerText(),/端/);
+   await aim(p);await click(p);await copied();
+   assert.equal((await aim([1,12,10])).kind,'blocked');
+   await step.selectOption('5');assert.equal(await plate.getAttribute('data-solid-grid-step'),'5');
+   const p2=[6.4,-8.6,10];assert.deepEqual((await aim(p2)).point,[5,-10,10]);
+   await click(p2);await page.waitForFunction(()=>document.querySelector('.solid-action-guide').innerText.includes('2件'));
+   await snap.uncheck();
+   const p3=[17.8,11.6,10];const free=await aim(p3);assert.equal(free.kind,'free');
+   assert.ok(Math.abs(free.point[0]-p3[0])<.2);
+   await click(p3);await page.waitForFunction(()=>document.querySelector('.solid-action-guide').innerText.includes('3件'));
+   await snap.check();await step.selectOption('10');
+   assert.deepEqual((await aim([-17.4,8.6,10])).point,[-20,10,10]);
+   await escape();assert.ok(!await guide.isVisible()&&!await marker.isVisible()&&!await caption.isVisible());
+   for(const key of ['solid-grid-step','solid-grid-body','solid-snap','solid-mode'])assert.equal(await plate.getAttribute('data-'+key),null);
+   const result=await save();assert.equal(result.features.length,6);
+   assert.deepEqual(result.features.slice(3,5).map(f=>[f.x,f.y,f.depth,f.diameter]),[[0,10,-6,4],[5,-10,-6,4]]);
+   assert.ok(Math.abs(result.features.at(-1).x-p3[0])<.2);
+   console.log('PASS copy grid appears at source, 10 and 5 mm snap, blocked edge and bore, Alt, free placement, saved centers, Esc cleanup');
+   await loadPlate(sample(box,source,{...box,id:'other',x:75,depth:16}));
+   await topView();await q('#selection-mode').selectOption('body');
+   await click([-12,0,10]);await quick('copy').click();
+   const target=[73.9,-8.4,16],other=await aim(target);
+   assert.deepEqual(other.point,[70,-10,16]);assert.equal(other.body,'other');
+   assert.equal(await plate.getAttribute('data-solid-grid-body'),'other');
+   await click(target);await copied();await guide.getByText(/終了/).click();
+   assert.equal(await plate.getAttribute('data-solid-grid-step'),null);
+   const copy=(await save()).features.at(-1);
+   assert.deepEqual([copy.target,copy.x,copy.y,copy.z,copy.depth],['other',70,-10,16,-6]);
+   console.log('PASS grid follows a second part at a different height and is cleared by the End button');
+  }
   if(scenario==='manual'){
    const bore=(id,x,depth)=>({...box,id,profile:'circle',hole:true,target:'b',operation:'cut',diameter:4,depth,x,z:10});
    await loadPlate(sample(box,bore('first',-12,-6),{...bore('other',12,-10.01),holeThrough:true}));
@@ -594,6 +647,6 @@ async function verify(scenario){
  }finally{await browser.close();}
 }
 try{
- const scenarios=['lids','selection','holes','thread','extras','edge-series','placement','related','copy-tap','copy-edge','manual'];
+ const scenarios=['lids','selection','holes','thread','extras','edge-series','placement','related','copy-tap','copy-edge','manual','copy-grid'];
  for(const scenario of only||scenarios){assert.ok(scenarios.includes(scenario),scenario);await verify(scenario);}
 }finally{if(!remote)await new Promise(r=>server.close(r));}

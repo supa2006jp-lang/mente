@@ -39,6 +39,7 @@ import {installAdvancedWorkspace} from './advanced-workspace.js';
 import {createSolidActionMenu} from './solid-action-menu.js';
 import {createSolidPreview} from './solid-action-preview.js';
 import {createSolidWorkflow} from './solid-action-workflow.js';
+import {createSolidHoleGrid} from './solid-hole-grid.js';
 import {parallelEdges,coplanarFaces} from './solid-selection-info.js';
 import {restoreThreadEdit,changedThreadSpec} from './thread-edit.js';
 import {pickSolidOpening,solidHoles} from './solid-actions.js';
@@ -4346,7 +4347,10 @@ function selectRelated(ctx,kind,query=false){
 }
 const solidPreview=createSolidPreview({scene,host,render:requestViewportRender,
  selectionLayers:()=>[bodySelectionHighlight,edgeHighlight,regionGroup]});
+const repeatHoleGrid=createSolidHoleGrid({host,scene,render:requestViewportRender,history:()=>features,
+ meshes,faceForHit:planarHoleFace,project:screenPoint,getStep:()=>gridStep,enabled:()=>$('snap-enabled').checked});
 const solidWorkflow=createSolidWorkflow({
+ holeGrid:repeatHoleGrid,
  host,canvas:renderer.domElement,preview:solidPreview,history:()=>features,unavailable:solidActionUnavailable,bodyName:bodyDisplayName,
  allowed:()=>stage==='model'&&!sketch&&!pendingExtrude&&!extrusionBusy&&!holeActive&&!machiningBusy&&
   !moveTool?.active&&!dimensionMeasure?.active&&!bodyDisplay?.exploded&&!document.querySelector('dialog[open]'),
@@ -4366,10 +4370,7 @@ const solidWorkflow=createSolidWorkflow({
    surface.geometry.dispose();
    return radius>0?{bodyId,mesh,point:hit.point,radius,internal,normal:hit.face.normal}:null;
   }
-  if(type==='hole'){
-   const candidate=holeSnapCandidate(e);
-   return candidate?{...candidate,meshes}:null;
-  }
+  if(type==='hole')return repeatHoleGrid.resolve(commandBodyHit(e),e.altKey);
   if(type==='pair'){
    const mesh=commandBodyHit(e)?.object;
    return mesh?{bodyId:mesh.userData.bodyId,mesh}:null;

@@ -95,8 +95,11 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
   const hole=bore||f;
   if(ops.move||bore&&featureTools(current,bore).move)
    add('position','位置変更',el=>openEditor(item,el,{move:hole}),'面上の矢印か、端からの距離で穴の位置を変更します。');
-  if(ops.copy&&(!inside||f.spec?.type==='thread'))add('copy',f.spec?.type==='thread'?'ねじをコピー':f.holeMate?'本体穴をコピー':'加工をコピー',
-   ()=>repeat(ops.copy),f.holeMate?'本体の穴のみをコピーします。':'スポイトで元の加工条件を別の場所へコピーします。Esc で終了します。');
+  if(ops.copy&&(!inside||f.spec?.type==='thread')){
+   const hint=f.hole?(f.holeMate?'本体の穴のみをコピーします。':'')+'スポイトで平面のグリッドに穴をコピーします。Alt で自由配置、Esc で終了します。':
+    'スポイトで元の加工条件を別の場所へコピーします。Esc で終了します。';
+   add('copy',f.spec?.type==='thread'?'ねじをコピー':f.holeMate?'本体穴をコピー':'加工をコピー',()=>repeat(ops.copy),hint);
+  }
   if(ops.remove)add('remove',ops.remove.label,el=>{
    if(doc.defaultView.confirm(ops.remove.message))openEditor(item,el,{remove:f});
   });

@@ -186,7 +186,7 @@ export function createInlineEditor({root,workflow,preview,isCurrent,back,detail,
   if(!editor.byDiameter&&['hole','fillet','chamfer'].includes(editor.kind)){
    more.append(button('同じ設定で連続加工','repeat',()=>{
     if(!valid())return;
-    const settings=editor.kind==='hole'?{type:'hole',options:holeOptions(editor.source,values)}:
+    const settings=editor.kind==='hole'?{type:'hole',sourceId:editor.source.id,options:holeOptions(editor.source,values)}:
      {type:editor.kind,value:values.radius??values.distance};
     if([...controls.values()].some(el=>!el.disabled&&!el.checkValidity())){status('寸法を確認してください。',true);return;}
     repeat(settings);

@@ -271,8 +271,12 @@ export function createSolidPreview({scene,host,render,selectionLayers=()=>[]}){
    const g=new THREE.SphereGeometry(Math.max(.15,t.radius*.16),16,10).translate(...t.point.toArray());
    show([g],'example',(t.internal?'めねじ':'おねじ')+'のコピー先　'+settings.spec.designation);
   }else if(settings.type==='hole'){
+   if(t.kind==='blocked'){
+    caption.textContent=t.snapLabel;
+    caption.hidden=false;host.dataset.solidPreview='blocked';scene.add(group);render();return;
+   }
    const v=basisFor(t.face).n,p=t.point;
-   show([bar(p,p.clone().addScaledVector(v,-Math.max(1,settings.options.depth||5)),settings.options.diameter/2)],'example','穴の中心・向き');
+   show([bar(p,p.clone().addScaledVector(v,-Math.max(1,settings.options.depth||5)),settings.options.diameter/2)],'example',t.snapLabel||'穴の中心・向き');
   }else if(t.edge)show([edgeShape(t.edge,settings.value,settings.type==='chamfer',t.meshes.get(t.bodyId))].filter(Boolean),'example','加工する辺');
  }
  return {clear,features,hover,target,result,hold};

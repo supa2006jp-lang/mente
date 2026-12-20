@@ -180,7 +180,20 @@ export const solidActionStyle=`
 .solid-action-guide { top:54px; pointer-events:auto; }
 .solid-action-guide strong { color:#b1f1fa; font-size:13px; }
 .solid-action-guide[data-error] [role=status] { color:#ffdbad; }
+.solid-grid-marker {
+ position:absolute; z-index:21; transform:translate(-50%,-50%); pointer-events:none;
+ color:#ff8b00; font:bold 24px/1 Arial,sans-serif;
+ text-shadow:0 1px 1px white,0 -1px 1px white,1px 0 1px white,-1px 0 1px white;
+}
+.solid-grid-marker[data-kind=blocked] { color:#d12536; }
+.solid-grid-marker[data-kind=free] { color:#057c99; font-size:16px; }
+.solid-grid-marker[hidden] { display:none !important; }
+#canvas-host[data-solid-mode=hole] .solid-preview-caption { bottom:auto; top:120px; }
 .solid-action-guide button { border:1px solid #98ccd2; background:#f0fbff; color:#194858; font:inherit; padding:5px 8px; white-space:nowrap; cursor:pointer; border-radius:5px; }
 .solid-action-guide[hidden],.solid-action-guide button[hidden],.solid-preview-caption[hidden] { display:none !important; }
-@media (max-width:780px) { .solid-action-guide { flex-wrap:wrap; top:10px; } }
+@media (max-width:780px) {
+ .solid-action-guide { flex-wrap:wrap; top:10px; }
+ #canvas-host[data-solid-mode=hole] .solid-action-guide { top:66px; }
+ #canvas-host[data-solid-mode=hole] .solid-preview-caption { top:auto; bottom:65px; }
+}
 `;
