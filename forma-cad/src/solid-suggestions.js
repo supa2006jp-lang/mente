@@ -48,7 +48,7 @@ export function commandPreferences(storage){
 const priorities={
  plane:['extrude','hole','sketch-on-face-grid','shell','direct-pull','offset-plane-tool'],
  surface:['thread-selected-surface','pull','direct-pull','body-quick-dimensions','section-toggle','fit-selection'],
- edge:['fillet','chamfer','direct-coil','dimension-measure-open','body-quick-dimensions','fit-selection'],
+ edge:['fillet','chamfer','dovetail-tool','direct-coil','dimension-measure-open','body-quick-dimensions','fit-selection'],
  point:['point-hole','body-quick-move','dimension-measure-open','fit-selection'],
  multi:['join','join-tool','align','body-quick-cut','assembly-tool','assembly-audit-tool','body-quick-move','print-layout-tool'],
  body:['body-quick-move','cut-tool','shell-tool','split-tool','body-quick-dimensions','print-layout-tool']
@@ -99,6 +99,7 @@ const help={
  'body-quick-dimensions':'選択した部品全体の幅・奥行き・高さを確認します。'
 };
 export function commandHint(item,ctx){
+ if(item.entryEdge)return '選んだ辺の中央に台形の入口を作り、接合面に沿って差し込みます。';
  const second=nextBody(item,ctx);
  if(second)return '次に、'+second+'をクリックします。';
  if(item.holeId)return 'この穴の種類・位置・寸法を変更します。';

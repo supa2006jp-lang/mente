@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import {basisFor} from './frames.js';
 import {commandAvailability} from './command-selection.js';
 import {solidActionTargets} from './solid-action-targets.js';
+import {pickedDovetailEdge,dovetailPartners} from './dovetail-edge.js';
 import {hasBodyFillet} from './body-selection-actions.js';
 import {editableHole,pickExistingHole} from './hole-edit.js';
 import {drillName} from './hole-plan.js';
@@ -174,7 +175,7 @@ const controlGroup=id=>{
  return 'select';
 };
 
-export function solidCommands({ids,history,holes,bodyName,count,plane,pull,circle,buttons,lookup,meshes,available}){
+export function solidCommands({ids,history,holes,bodyName,count,plane,pull,circle,buttons,lookup,meshes,available,edges}){
  const {excluded,snapPair}=solidActionTargets({ids,history,meshes,available});
  const items=holes.filter(h=>!h.reason).map((h,i)=>holeCommand(h,i,bodyName,ids.length>1));
  const used=new Set(),one=ids.length===1;
@@ -213,6 +214,14 @@ export function solidCommands({ids,history,holes,bodyName,count,plane,pull,circl
   if(mode==='fillets'&&!hasBodyFillet(history,ids))continue;
   const button=lookup(id);
   if(!button||button.disabled||button.getAttribute('aria-disabled')==='true'||mode==='restore'&&button.hidden)continue;
+  if(id==='dovetail-tool'&&edges?.length){
+   const entryEdge=pickedDovetailEdge(edges);
+   if(!entryEdge||!one||!meshes||!available)continue;
+   const [other]=dovetailPartners(entryEdge,meshes,available);
+   if(!other)continue;
+   items.push({id,group,label,button,mode,entryEdge,pair:[entryEdge.bodyId,other],keywords:'ありつぎ アリ継ぎ 辺の中央 台形 差し込み'});
+   continue;
+  }
   const whole=['whole','single','fillets','pair','snapPair'].includes(mode);
   items.push({id,group,label,button,whole,mode,keywords,...(mode==='snapPair'&&snapPair?{pair:snapPair}:{})});
  }
@@ -256,6 +265,7 @@ export function missingActionHint(ctx,query,actions){
  }
  if(mode==='pair'||mode==='pairSelect'){
   if(ctx.count<2)return label+'には、表示中で選択できる部品が2個以上必要です。';
+  if(id==='dovetail-tool'&&ctx.edges?.length)return '2部品が面どうしで接する境目の直線辺を1本選んでください。辺の中央が入口になります。';
   if(id==='offsetHinge-tool'||id==='dovetail-tool')return label+'には、接している2つの部品を選んでください。';
  }
  if((mode==='one'||mode==='single')&&ctx.ids.length!==1)return label+'の対象を1部品に絞ってください。';

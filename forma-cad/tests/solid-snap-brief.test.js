@@ -127,13 +127,16 @@ function storage(){
  const data=new Map();
  return {getItem:k=>data.get(k),setItem:(k,v)=>data.set(k,v)};
 }
-test('compact menu is the initial preference and remains usable without browser storage',()=>{
- const s=storage(),view=menuView(s);assert.equal(view.simple,true);
- view.simple=false;assert.equal(menuView(s).simple,false);
- view.simple=true;assert.equal(menuView(s).simple,true);
+test('full list opens by default and all three menu views work with or without storage',()=>{
+ const s=storage();s.setItem('forma.solid.menu-view.v1','simple');
+ const view=menuView(s);assert.equal(view.mode,'all');assert.equal(view.simple,false);
+ for(const mode of ['simple','standard','all']){
+  view.mode=mode;assert.equal(menuView(s).mode,mode);assert.equal(view.simple,mode==='simple');
+ }
  const fail=()=>{throw Error('storage unavailable');};
- const temp=menuView({getItem:fail,setItem:fail});temp.simple=false;
- assert.equal(temp.simple,false);
+ const temp=menuView({getItem:fail,setItem:fail});assert.equal(temp.mode,'all');
+ temp.mode='simple';assert.equal(temp.simple,true);
+ temp.mode='bad';assert.equal(temp.mode,'simple');
 });
 
 test('compact menu preserves direct edits, prioritises context and caps unique actions at six',()=>{

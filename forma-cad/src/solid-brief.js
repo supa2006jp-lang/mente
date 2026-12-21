@@ -1,13 +1,18 @@
 import {recommend} from './solid-suggestions.js';
 
-// Rank only commands already available for this selection. The same buttons
-// handle focus, previews and clicks in both views.
-const key='forma.solid.menu-view.v1';
+// Start every selection with the full list until the user chooses a view.
+// The old two-mode preference did not include an ungrouped view.
+const key='forma.solid.menu-view.v2';
+const views=['all','simple','standard'];
 export function menuView(storage){
- let simple=true;
- try{storage??=globalThis.localStorage;simple=storage?.getItem(key)!=='standard';}catch{}
- return {get simple(){return simple;},set simple(on){
-  simple=!!on;try{storage?.setItem(key,simple?'simple':'standard');}catch{}
+ let mode='all';
+ try{
+  storage??=globalThis.localStorage;
+  const saved=storage?.getItem(key);if(views.includes(saved))mode=saved;
+ }catch{}
+ return {get simple(){return mode==='simple';},get mode(){return mode;},set mode(value){
+  if(!views.includes(value))return;
+  mode=value;try{storage?.setItem(key,value);}catch{}
  }};
 }
 

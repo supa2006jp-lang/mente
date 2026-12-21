@@ -107,6 +107,7 @@ import {createInteriorEdgeTool,matchesInteriorEdge,pickedInteriorEdge} from './i
 let interiorEdgeTool=null;
 import {hingeCommandName} from './tool-catalog.js';
 import {createPartWorkshop} from './part-workshop-dialog.js';
+import {pickedDovetailEdge,dovetailPartners} from './dovetail-edge.js';
 import {ratchetBodyNames} from './ratchet-settings.js';
 import {createFormTool} from './form-tool.js';
 let formTool=null;
@@ -4312,6 +4313,7 @@ let editingThread=null;
 function runSolidAction(item,ids,holeIds){
  if((item.pair||ids).some(id=>solidActionUnavailable(id)))return;
  selectionPicker?.close({force:true});
+ if(item.id==='dovetail-tool'&&item.entryEdge){openPartWorkshop('dovetail',item.entryEdge);return;}
  if(item.id==='selection-print-bed'){groundOppositeFace({useSelected:true});return;}
  if(item.holeId){
   if(!holeIds.has(item.holeId))return;
@@ -6602,7 +6604,23 @@ document.addEventListener('click',event=>{
  if(formTool.active&&event.target.closest('.toolbar button,.command-toolbar button')&&!event.target.closest('#form-tool'))formTool.close();
 },{capture:true});
 
-partWorkshop=createPartWorkshop({scene,meshes,host,camera,getFeatures:()=>features,bodyName:bodyDisplayName,notify,fitPreview:box=>{const center=fitSelectionBox(camera,box,host.clientWidth,host.clientHeight);if(center)controls.target.copy(center);controls.update();},apply:async(spec,result,editing,original,isCurrent)=>{
+function showDovetailAssembly(info){
+ const saved=captureSelectionView(camera,controls.target,$('view-label').textContent);
+ const axis=new THREE.Vector3(...info.insertionAxis);
+ // Looking straight into the slot makes the separated halves overlap on
+ // screen. Show their actual displacement, then return to the picked view.
+ if(Math.abs(camera.getWorldDirection(new THREE.Vector3()).dot(axis))>.9){
+  const target=controls.target.clone(),distance=camera.position.distanceTo(target);
+  const direction=new THREE.Vector3(...info.entry.along).negate()
+   .addScaledVector(axis,-.62).addScaledVector(new THREE.Vector3(...info.normal),-.3).normalize();
+  camera.up.copy(axis).negate();
+  camera.position.copy(target).addScaledVector(direction,distance);
+  resetViewControls(target,controls.enabled);
+  $('view-label').textContent='蟻継ぎの分解表示';
+ }
+ return ()=>restoreSelectionCandidateView(saved);
+}
+partWorkshop=createPartWorkshop({showDovetailAssembly,scene,meshes,host,camera,getFeatures:()=>features,bodyName:bodyDisplayName,notify,fitPreview:box=>{const center=fitSelectionBox(camera,box,host.clientWidth,host.clientHeight);if(center)controls.target.copy(center);controls.update();},apply:async(spec,result,editing,original,isCurrent)=>{
  if(features!==original||!isCurrent())throw Error('モデルが変更されました');
  const names={storageTray:'専用収納トレー',dovetail:'蟻継ぎ',offsetHinge:hingeCommandName,motionSetup:'動作確認の設定',ratchet:'ラチェット／クリック機構'};
  if(spec.type==='ratchet')result={...result,bodyNames:ratchetBodyNames(spec,editing)};
@@ -6610,10 +6628,20 @@ partWorkshop=createPartWorkshop({scene,meshes,host,camera,getFeatures:()=>featur
  else{if(features.length>=150)throw Error('工程数は150までです');setProject([...features,{kind:'cadop',id:spec.id,name:names[spec.type],spec,...result}]);}
  selected=null;stage='model';dropPreview();clearEdgeSelection();clearFaceSelection();syncFields();renderTree();
 }});
-function openPartWorkshop(type){
+function openPartWorkshop(type,edge=null){
  if(stage!=='model'||pendingExtrude||document.querySelector('dialog[open]')||moveTool?.active){notify('編集中の操作を終了してから開いてください');return;}
  const targets=type==='offsetHinge'?selectionBodyIds():[...selectedBodies];for(const id of [selectedFace?.bodyId,selectedSurface?.bodyId,selectedBody])if(id&&!targets.includes(id))targets.push(id);
  const picked={face:selectedFace?{bodyId:selectedFace.bodyId,normal:basisFor(selectedFace).n.toArray(),point:worldPoint(selectedFace,selectedFace.outer?.[0]||[0,0]).toArray()}:null,edge:selectedEdge&&!selectedEdge.circle&&!selectedEdge.arc&&!selectedEdge.curve?{point:[...selectedEdge.a],direction:new THREE.Vector3(...selectedEdge.b).sub(new THREE.Vector3(...selectedEdge.a)).normalize().toArray()}:null};
+ if(type==='dovetail'&&(edge||selectedEdges.length)){
+  const entryEdge=edge||pickedDovetailEdge(selectedEdges);
+  if(!entryEdge){notify('蟻継ぎの入口にする直線の辺を1本選んでください');return;}
+  const available=selectableSolidIds(meshes);
+  if(!available.includes(entryEdge.bodyId)||available.length<2){notify('蟻継ぎには選択できるソリッドが2個必要です');return;}
+  const partners=dovetailPartners(entryEdge,meshes,available);
+  if(!partners.length){notify('選んだ辺の中央に接する相手がありません。2部品の境目にある直線の辺を選んでください');return;}
+  picked.entryEdge=entryEdge;picked.available=available;picked.face=null;
+  targets.splice(0,targets.length,entryEdge.bodyId,partners[0]);
+ }
  bodyDisplay?.stopExploded();selectionPicker?.close();$('measurement').hidden=true;partWorkshop.open(type,targets,null,picked);
 }
 for(const [type,label]of [['motionSetup','動作確認'],['storageTray','収納トレー'],['dovetail','蟻継ぎ'],['offsetHinge',hingeCommandName],['ratchet','ラチェット／クリック機構']]){const button=document.createElement('button');button.type='button';button.id=type+'-tool';button.textContent=label;button.dataset.overflowPriority='3';button.onclick=()=>openPartWorkshop(type);$('move-tool').after(button);$('cad-command').add(new Option(label,type));}

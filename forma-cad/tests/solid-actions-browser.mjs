@@ -77,9 +77,8 @@ async function verify(scenario){
  };
  try{
   await page.addInitScript(()=>window.showSaveFilePicker=undefined);
-  // Exercise the original full controls in standard mode. The compact-view
-  // scenarios below start with a fresh profile and use the visible switch.
-  if(!scenario.startsWith('brief-'))await page.addInitScript(()=>localStorage.setItem('forma.solid.menu-view.v1','standard'));
+  // Preserve coverage of the grouped navigation alongside the default list.
+  if(!/^(brief|flat)-/.test(scenario))await page.addInitScript(()=>localStorage.setItem('forma.solid.menu-view.v2','standard'));
   if(remote)await page.route('https://**',route=>['GET','HEAD'].includes(route.request().method())&&new URL(route.request().url()).origin===new URL(remote).origin?route.continue():route.abort());
   await page.goto(remote||'http://127.0.0.1:'+server.address().port+'/');
   await q('#forma-manual-style').waitFor({state:'attached',timeout:70000});
@@ -114,6 +113,112 @@ async function verify(scenario){
   };
   const testBore=(id,x,y)=>({...box,id,name:'丸穴 '+id,profile:'circle',hole:true,target:'b',operation:'cut',diameter:4,depth:-6,x,y,z:10});
   const snapPlate=()=>sample(box,testBore('first',-14,-7),testBore('second',8,11));
+  if(scenario==='flat-menu'){
+   const view=name=>menu.locator('[data-menu-view="'+name+'"]');
+   const ids=()=>menu.locator('.solid-overview button[data-command]:visible:not([data-pin])').evaluateAll(buttons=>buttons.map(b=>b.dataset.command));
+   const checkList=async()=>{
+    await menu.waitFor();assert.equal(await view('all').getAttribute('aria-pressed'),'true');
+    assert.equal(await menu.locator('.solid-command-groups').isVisible(),false);
+    const commands=await ids();
+    assert.equal(new Set(commands).size,commands.length,commands.join(','));
+    assert.ok(commands.length>=16,commands.join(','));
+    const shortcuts=await menu.locator('.solid-shortcuts button:visible:not([data-command])').count();
+    assert.equal(await menu.locator('.solid-command-title span').textContent(),(commands.length+shortcuts)+'件');
+    assert.ok(!commands.includes('snap-lid-tool')&&!commands.includes('dovetail-tool'));
+    assert.ok(await menu.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+    return commands;
+   };
+   await loadPlate(sample(box));await topView();await q('#selection-mode').selectOption('body');
+   await click([7,4,10]);const commands=await checkList();
+   console.log('available body commands',commands.length);await capture('flat-body');
+   await view('standard').click();await group('all').click();
+   const grouped=await ids();
+   assert.ok(grouped.every(id=>commands.includes(id)||id.startsWith('selection-')),grouped.join(' '));
+   await view('all').click();await action('pin-split-tool').click();
+   await group('saved').click();assert.ok(await action('split-tool').isVisible());await escape();
+   await checkList();await search.fill('被せ蓋');await menu.locator('.solid-no-match').waitFor();
+   await search.fill('分離');assert.ok(await action('split-tool').isVisible());
+   await escape();await checkList();await escape();await q('#selection-mode').selectOption('face');
+   await click([9,4,10]);await checkList();assert.ok(await action('extrude').isVisible());await capture('flat-face');
+   await escape();await q('#selection-mode').selectOption('edge');await click([4,-20,10]);
+   await checkList();await capture('flat-edge');
+   await page.setViewportSize({width:990,height:700});await page.waitForTimeout(350);
+   await checkList();await capture('flat-narrow');
+   await action('delete').scrollIntoViewIfNeeded();assert.ok(await action('delete').isVisible());
+   await page.setViewportSize({width:1680,height:1030});await escape();
+   await loadPlate(snapPlate());await topView();await q('#selection-mode').selectOption('body');
+   await click([8,11,10]);await checkList();await capture('flat-hole');
+   assert.equal(await menu.locator('.solid-overview button[data-hole-id]:visible').count(),2);
+   await quick('position').click();await inlineEdit.waitFor();await escape();await checkList();
+   await search.fill('転写');assert.ok(await action('selection-transfer').isVisible());
+   await escape();await checkList();
+   console.log('PASS direct list, grouped parity, no duplicates, favourites, search, narrow viewport and both holes');
+  }
+  if(scenario==='flat-dovetail'){
+   const left={...box,id:'left',name:'左の箱',x:-15,width:30,depth:26};
+   const right={...left,id:'right',name:'右の箱',x:15};
+   const extra={...left,id:'extra',name:'反対側の箱',x:-45};
+   const host=q('#canvas-host'),dialog=q('#part-workshop-dialog'),field=k=>dialog.locator('[data-key="'+k+'"]');
+   const btn=k=>dialog.locator('[data-action="'+k+'"]');
+   const preview=async()=>{
+    await dialog.waitFor();
+    await page.waitForFunction(()=>document.querySelector('#canvas-host').dataset.workshopPreview||
+     !!document.querySelector('#part-workshop-dialog [data-role=error]').textContent,null,{timeout:95000});
+    assert.equal(await dialog.locator('[data-role=error]').textContent(),'');
+    return JSON.parse(await host.getAttribute('data-workshop-preview'));
+   };
+   await loadPlate(sample(extra,left,right));await topView();await q('#selection-mode').selectOption('edge');
+   await click([0,9,26]);await menu.waitFor();await capture('flat-seam');
+   assert.equal(await menu.locator('.solid-command-list .solid-row button').first().getAttribute('data-command'),'dovetail-tool');
+   await action('dovetail-tool').click();const info=await preview();
+   const point=(p,x,y,z)=>[x,y,z].forEach((v,i)=>near(p[i],v));
+   point(info.entryPoint,0,0,26);point(info.insertionAxis,0,0,-1);near(info.length,26);
+   const first=await field('target').inputValue();
+   assert.deepEqual([first,await field('other').inputValue()].sort(),['left','right']);
+   assert.ok(!await field('twist').isVisible());
+   assert.equal(await q('#edge-overlay').isVisible(),false);
+   const shownWidth=await dialog.locator('.finish-values').innerText();
+   console.log('dovetail dimensions',shownWidth);assert.match(shownWidth,/11\.70/);
+   await capture('flat-dovetail-top');
+   await btn('swap').click();const swapped=await preview();
+   point(swapped.entryPoint,0,0,26);point(swapped.insertionAxis,0,0,-1);
+   assert.equal(await field('other').inputValue(),first);
+   const pose=async()=>JSON.parse(await host.getAttribute('data-camera-state'));
+   const before=await pose();await field('showExploded').check();await capture('flat-dovetail-separated');
+   assert.notEqual(await host.getAttribute('data-machining-preview-phase'),'draft');
+   assert.notDeepEqual(await pose(),before);await field('showExploded').uncheck();await page.waitForTimeout(200);
+   const restored=await pose();before.forEach((v,i)=>near(v,restored[i]));
+   await btn('apply').click();await dialog.waitFor({state:'hidden',timeout:95000});
+   const saved=await save(),joint=saved.features.at(-1);
+   assert.equal(joint.spec.type,'dovetail');assert.equal(joint.spec.entryEdge.bodyId,first);
+   assert.equal(joint.outputs.length,2);
+   await fs.writeFile(out+'/dovetail.forma.json',JSON.stringify(saved));
+   await capture('flat-dovetail-made');
+   await tool('undo');await page.waitForTimeout(450);assert.equal((await save()).features.length,3);
+   await escape();await topView();await q('#selection-mode').selectOption('edge');
+   await click([0,-12,26]);await menu.waitFor();await tool('dovetail-tool');
+   point((await preview()).entryPoint,0,0,26);
+   const basis=dialog.locator('[data-role=entry-mode]');
+   await basis.selectOption('face');assert.equal((await preview()).entryPoint,undefined);
+   await basis.selectOption('edge');point((await preview()).insertionAxis,0,0,-1);
+   await btn('cancel').click();await escape();
+   await click([30,5,26]);await menu.waitFor();assert.equal(await action('dovetail-tool').count(),0);
+   await search.fill('蟻継ぎ');assert.match(await menu.locator('.solid-no-match').innerText(),/境目/);
+   await escape();await escape();await loadPlate(saved);
+   assert.deepEqual((await save()).features.at(-1).spec.entryEdge,joint.spec.entryEdge);
+   await q('#features .row-label').last().click();point((await preview()).entryPoint,0,0,26);
+   await dialog.locator('[data-guide-view=detail]').click();assert.ok(!await field('twist').isVisible());
+   await field('offset').fill('3');point((await preview()).entryPoint,0,3,26);
+   await field('width').fill('45');
+   await dialog.locator('.command-guard').filter({hasText:'接触範囲'}).waitFor();
+   assert.ok(await btn('apply').isDisabled());assert.equal(await host.getAttribute('data-workshop-preview'),null);
+   await field('width').fill('8');near((await preview()).width,8);
+   await btn('apply').click();await dialog.waitFor({state:'hidden',timeout:95000});
+   const edited=await save();assert.equal(edited.features.length,4);
+   const refreshed=edited.features.at(-1);assert.deepEqual(refreshed.spec.entryEdge,joint.spec.entryEdge);
+   near(refreshed.spec.offset,3);near(refreshed.spec.width,8);
+   console.log('PASS selected seam and toolbar, pair, swap, exploded view, undo, wrong edge, reload, offset, invalid width and edit');
+  }
   if(scenario==='brief-menu'){
    const simple=menu.locator('[data-menu-view=simple]'),standard=menu.locator('[data-menu-view=standard]');
    const more=menu.locator('.solid-more'),short=menu.locator('.solid-overview [data-brief-action]:visible');
@@ -126,7 +231,7 @@ async function verify(scenario){
     return names;
    };
    await loadPlate(snapPlate());await topView();await q('#selection-mode').selectOption('body');
-   await click([8,11,10]);console.log('hole actions',await selected());await capture('brief-hole');
+   await click([8,11,10]);await simple.click();console.log('hole actions',await selected());await capture('brief-hole');
    assert.ok(await primary.isVisible()&&await quick('copy').isVisible()&&await quick('position').isVisible());
    await quick('position').click();await inlineEdit.waitFor();await escape();await selected();
    await more.click();await search.waitFor();await search.fill('転写');
@@ -150,7 +255,7 @@ async function verify(scenario){
    await page.setViewportSize({width:990,height:700});await page.waitForTimeout(260);
    assert.ok(await menu.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
    await capture('brief-narrow');
-   console.log('PASS default compact actions for hole, face, edge, search expansion, pin, standard persisted, narrow viewport');
+   console.log('PASS optional compact actions for hole, face, edge, search expansion, pin, standard persisted, narrow viewport');
   }
   if(scenario==='brief-snap'){
    await loadPlate(snapPlate());await topView();
@@ -1033,5 +1138,6 @@ async function verify(scenario){
 try{
  const scenarios=['lids','selection','holes','thread','extras','edge-series','placement','related','copy-tap','copy-edge','manual','copy-grid','layout-copy','inspect-change','edge-loop','preset-copy','switch-bed','transfer-fit','hole-align','dock-shaft'];
  scenarios.push('brief-menu','brief-snap','brief-move','brief-drag');
+  scenarios.push('flat-menu','flat-dovetail');
  for(const scenario of only||scenarios){assert.ok(scenarios.includes(scenario),scenario);await verify(scenario);}
 }finally{if(!remote)await new Promise(r=>server.close(r));}

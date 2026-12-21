@@ -91,27 +91,109 @@ export function makeStorageTray(bodies,p,onProgress,{bodyKey=shape=>shape}={}){
  }finally{shape?.delete();tools.forEach(s=>s.delete());}
 }
 
+// The entry is the full picked segment, never the mouse hit point. The
+// direction of an edge may be reversed by either solid's topology.
+function dovetailEdge(p){
+ const edge=p.entryEdge;
+ if(edge==null)return null;
+ if(!edge.bodyId||![p.target,p.other].includes(edge.bodyId))throw Error('選んだ辺を含む部品を凸側か凹側に指定してください');
+ const a=vec(edge.a,'辺の始点'),b=vec(edge.b,'辺の終点'),direction=b.clone().sub(a),length=direction.length();
+ if(length<.001)throw Error('蟻継ぎの入口にする直線の辺を1本選んでください');
+ direction.normalize();
+ // Use a stable positive axis for lateral offsets, also after swapping sides.
+ const major=['x','y','z'].reduce((i,j)=>Math.abs(direction[i])>=Math.abs(direction[j])?i:j);
+ if(direction[major]<0)direction.negate();
+ return {a,b,mid:a.clone().lerp(b,.5),direction,length};
+}
+
+// Clipper's positive outer rings run counter-clockwise in the contact
+// basis. Following the matching boundary puts material on the left, even
+// for a side edge, a concave outline or a rotated pair of solids.
+function entryOnBoundary(edge,polygon,n,u,v){
+ const eps=.0002;
+ const along=edge.direction.clone().projectOnPlane(n).normalize();
+ const into=n.clone().cross(along);
+ const points=ring(polygon).map(([x,y])=>{
+  const relative=u.clone().multiplyScalar(x).addScaledVector(v,y).sub(edge.mid);
+  return {x:relative.dot(along),y:relative.dot(into)};
+ });
+ for(let i=0;i<points.length;i++){
+  const a=points[i],b=points[(i+1)%points.length];
+  if(Math.abs(a.y)>eps||Math.abs(b.y)>eps)continue;
+  const min=Math.max(-edge.length/2,Math.min(a.x,b.x)),max=Math.min(edge.length/2,Math.max(a.x,b.x));
+  if(min>=-eps||max<=eps)continue;
+  const sign=b.x>a.x?1:-1;
+  return {midpoint:edge.mid.toArray(),along:along.toArray(),sign,min,max};
+ }
+ return null;
+}
+
 // Only genuine, coplanar opposite faces are candidates; nearby bounding boxes
 // alone must never select a joint plane.
 export function planarContact(a,b,p={}){
- const af=a.faces,bf=b.faces,candidates=[];
- try{for(const f of af){if(f.geomType!=='PLANE')continue;const normal=xyz(f.normalAt()),n=new THREE.Vector3(...normal).normalize(),center=new THREE.Vector3(...xyz(f.center));if(p.faceNormal&&n.dot(vec(p.faceNormal,'選択面').normalize())<.9999)continue;if(p.facePoint&&Math.abs(center.clone().sub(vec(p.facePoint,'選択面')).dot(n))>.0001)continue;const {u,v}=assemblyBasis(normal);let first;
-  for(const g of bf){if(g.geomType!=='PLANE')continue;const gn=new THREE.Vector3(...xyz(g.normalAt())).normalize();if(n.dot(gn)>-.99999)continue;const gc=new THREE.Vector3(...xyz(g.center));if(Math.abs(gc.clone().sub(center).dot(n))>.0001)continue;first??=paths(f.mesh(),u,v);const common=booleanPaths(first,paths(g.mesh(),u,v),ClipperLib.ClipType.ctIntersection).filter(path=>ClipperLib.Clipper.Orientation(path));for(const polygon of common){const area=Math.abs(ClipperLib.Clipper.Area(polygon))/SCALE**2;if(area>1)candidates.push({normal:n.toArray(),u:u.toArray(),v:v.toArray(),offset:center.dot(n),polygon,area});}
-  }}
-  candidates.sort((a,b)=>b.area-a.area);if(!candidates.length)return null;const chosen=candidates[0],box=limits(chosen.polygon);return {...chosen,box,outline:ring(chosen.polygon)};
+ const edge=dovetailEdge(p),af=a.faces,bf=b.faces,candidates=[];
+ try{
+  for(const f of af){
+   if(f.geomType!=='PLANE')continue;
+   const normal=xyz(f.normalAt()),n=new THREE.Vector3(...normal).normalize(),center=new THREE.Vector3(...xyz(f.center));
+   const offset=center.dot(n);
+   if(edge&&(Math.abs(edge.a.dot(n)-offset)>.0002||Math.abs(edge.b.dot(n)-offset)>.0002))continue;
+   if(p.faceNormal&&n.dot(vec(p.faceNormal,'選択面').normalize())<.9999)continue;
+   if(p.facePoint&&Math.abs(center.clone().sub(vec(p.facePoint,'選択面')).dot(n))>.0001)continue;
+   const {u,v}=assemblyBasis(normal);
+   let first;
+   for(const g of bf){
+    if(g.geomType!=='PLANE')continue;
+    const gn=new THREE.Vector3(...xyz(g.normalAt())).normalize();
+    if(n.dot(gn)>-.99999)continue;
+    const gc=new THREE.Vector3(...xyz(g.center));
+    if(Math.abs(gc.clone().sub(center).dot(n))>.0001)continue;
+    first??=paths(f.mesh(),u,v);
+    const common=booleanPaths(first,paths(g.mesh(),u,v),ClipperLib.ClipType.ctIntersection);
+    for(const polygon of common){
+     if(!ClipperLib.Clipper.Orientation(polygon))continue;
+     const area=Math.abs(ClipperLib.Clipper.Area(polygon))/SCALE**2;
+     if(area<=1)continue;
+     const entry=edge&&entryOnBoundary(edge,polygon,n,u,v);
+     if(edge&&!entry)continue;
+     candidates.push({normal:n.toArray(),u:u.toArray(),v:v.toArray(),offset,polygon,area,...(entry?{entry}:{})});
+    }
+   }
+  }
+  candidates.sort((a,b)=>b.area-a.area);
+  if(!candidates.length)return null;
+  const chosen=candidates[0];
+  return {...chosen,box:limits(chosen.polygon),outline:ring(chosen.polygon)};
  }finally{af.forEach(f=>f.delete());bf.forEach(f=>f.delete());}
 }
 export function dovetailInterface(bodies,p){
  const a=bodies.get(p.target),b=bodies.get(p.other);if(!a||!b||p.target===p.other)throw Error('凸側と凹側に別々のボディを選択してください');
  const chosen=planarContact(a,b,p);
+ if(!chosen&&p.entryEdge)throw Error('選んだ辺の中央に接合面がありません。2部品の境目にある直線の辺を選び直してください');
  if(!chosen)throw Error('接している平面の境界がありません。面同士を合わせてから実行してください');
  return chosen;
 }
 export function makeDovetail(bodies,p,onProgress){
- const info=dovetailInterface(bodies,p),width=finite(p.width,1,500,'根元の幅'),depth=finite(p.depth,.5,100,'蟻の深さ'),angle=finite(p.angle,5,45,'開き角度'),clearance=finite(p.clearance,.02,2,'片側のすき間'),offset=finite(p.offset??0,-1000,1000,'横位置'),twist=finite(p.twist??0,-180,180,'差し込み方向');
- const n=new THREE.Vector3(...info.normal),u=new THREE.Vector3(...info.u).applyAxisAngle(n,twist*Math.PI/180),v=n.clone().cross(u),world=ring(info.polygon).map(([x,y])=>new THREE.Vector3(...info.u).multiplyScalar(x).addScaledVector(new THREE.Vector3(...info.v),y).addScaledVector(n,info.offset)),us=world.map(p=>p.dot(u)),vs=world.map(p=>p.dot(v)),cx=(Math.min(...us)+Math.max(...us))/2+offset,start=Math.min(...vs),length=Math.max(...vs)-start,flare=depth*Math.tan(angle*Math.PI/180),a=bodies.get(p.target),b=bodies.get(p.other);
- if(width+2*flare+2*clearance>Math.max(...us)-Math.min(...us)-.4)throw Error('接合面に対して蟻の幅が大きすぎます');
- const base=n.clone().multiplyScalar(info.offset).addScaledVector(v,start).addScaledVector(u,cx),profile=[[-width/2,-.2],[width/2,-.2],[width/2+flare,depth],[-width/2-flare,depth]],path=profile.map(([X,Y])=>({X:Math.round(X*SCALE),Y:Math.round(Y*SCALE)}));if(!ClipperLib.Clipper.Orientation(path))path.reverse();
+ const info=dovetailInterface(bodies,p),width=finite(p.width,1,500,'根元の幅'),depth=finite(p.depth,.5,100,'蟻の深さ'),angle=finite(p.angle,5,45,'開き角度'),clearance=finite(p.clearance,.02,2,'片側のすき間'),offset=finite(p.offset??0,-1000,1000,'横位置'),twist=info.entry?0:finite(p.twist??0,-180,180,'差し込み方向');
+ const n=new THREE.Vector3(...info.normal),entry=info.entry;
+ const u=entry?new THREE.Vector3(...entry.along).multiplyScalar(entry.sign):new THREE.Vector3(...info.u).applyAxisAngle(n,twist*Math.PI/180);
+ const v=n.clone().cross(u),world=ring(info.polygon).map(([x,y])=>new THREE.Vector3(...info.u).multiplyScalar(x).addScaledVector(new THREE.Vector3(...info.v),y).addScaledVector(n,info.offset));
+ const us=world.map(p=>p.dot(u)),vs=world.map(p=>p.dot(v)),mid=entry&&new THREE.Vector3(...entry.midpoint);
+ const cx=mid?mid.dot(u)+offset*entry.sign:(Math.min(...us)+Math.max(...us))/2+offset;
+ const start=mid?mid.dot(v):Math.min(...vs),length=Math.max(...vs)-start,flare=depth*Math.tan(angle*Math.PI/180),a=bodies.get(p.target),b=bodies.get(p.other);
+ if(entry){
+  const half=width/2+flare+clearance+.2;
+  if(offset-half<entry.min||offset+half>entry.max)throw Error('選んだ辺の接触範囲に蟻継ぎが収まりません。幅や深さを小さくするか、辺の中央からのずれを減らしてください');
+  if(length<.1)throw Error('選んだ辺から差し込める長さが足りません');
+ }else if(width+2*flare+2*clearance>Math.max(...us)-Math.min(...us)-.4)throw Error('接合面に対して蟻の幅が大きすぎます');
+ const base=n.clone().multiplyScalar(info.offset).addScaledVector(v,start).addScaledVector(u,cx);
+ // Keep the specified neck width at the visible seam. The .2 mm used
+ // internally to fuse the root continues the taper behind that plane.
+ // Non-edge operations keep their original profile on project replay.
+ const rootHalf=width/2-(entry ? .2*flare/depth:0);
+ const profile=[[-rootHalf,-.2],[rootHalf,-.2],[width/2+flare,depth],[-width/2-flare,depth]];
+ const path=profile.map(([X,Y])=>({X:Math.round(X*SCALE),Y:Math.round(Y*SCALE)}));
+ if(!ClipperLib.Clipper.Orientation(path))path.reverse();
  let male,groove,clipped,joined,cut,shared;
  try{onProgress?.({stage:'蟻継ぎの凸と溝を加工しています'});male=prism(profile,base.toArray(),u.toArray(),v.clone().negate().toArray(),-length);const expanded=expand([path],clearance)[0];groove=prism(ring(expanded),base.clone().addScaledVector(v,-clearance).toArray(),u.toArray(),v.clone().negate().toArray(),-(length+2*clearance));
   // Limit the projection to material in the receiver, but retain a short root
@@ -120,6 +202,6 @@ export function makeDovetail(bodies,p,onProgress){
   if(R.measureVolume(clipped)<length*depth*(width+flare)*.98)throw Error('蟻の深さや幅が接合面の材料からはみ出します。寸法・位置を変更してください');
   joined=fuseSolid(a,clipped);cut=b.cut(groove);solid(joined,'凸側');solid(cut,'凹側');
   if(R.measureVolume(cut)>=R.measureVolume(b)-.001)throw Error('凹側に溝を作れません');shared=joined.intersect(cut);if(Math.abs(R.measureVolume(shared))>1e-6)throw Error('接合部以外でボディが重なっています。位置合わせを確認してください');
-  const result={items:[{id:p.target,shape:joined},{id:p.other,shape:cut}],info:{...info,width,depth,angle,clearance,twist,insertionAxis:v.toArray(),length}};joined=cut=null;return result;
+  const result={items:[{id:p.target,shape:joined},{id:p.other,shape:cut}],info:{...info,width,depth,angle,clearance,twist,insertionAxis:v.toArray(),length,...(entry?{entryPoint:base.toArray()}:{})}};joined=cut=null;return result;
  }finally{[male,groove,clipped,joined,cut,shared].forEach(s=>s?.delete());}
 }
