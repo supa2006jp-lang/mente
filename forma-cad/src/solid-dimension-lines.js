@@ -89,7 +89,7 @@ export function dimensionLines({ctx,f,edit,placement,inputs,root,hint,readUV,set
   signature=key;
   const taken=[],bounds=host.getBoundingClientRect();
   const blocked=menu?[menu]:[];
-  for(const element of host.parentElement.querySelectorAll('#snap-controls,.view-cube,#reference-plane-control,.navigation')){
+  for(const element of host.parentElement.querySelectorAll('#snap-controls,.view-cube,#reference-plane-control,.navigation,.solid-hole-handles button')){
    if(!element.hidden&&element.getClientRects().length)blocked.push(element.getBoundingClientRect());
   }
   const behind=(x,y)=>blocked.some(r=>x+bounds.x+56>=r.left&&x+bounds.x-56<=r.right&&y+bounds.y+19>=r.top&&y+bounds.y-19<=r.bottom);

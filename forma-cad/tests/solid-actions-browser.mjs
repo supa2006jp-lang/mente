@@ -77,6 +77,9 @@ async function verify(scenario){
  };
  try{
   await page.addInitScript(()=>window.showSaveFilePicker=undefined);
+  // Exercise the original full controls in standard mode. The compact-view
+  // scenarios below start with a fresh profile and use the visible switch.
+  if(!scenario.startsWith('brief-'))await page.addInitScript(()=>localStorage.setItem('forma.solid.menu-view.v1','standard'));
   if(remote)await page.route('https://**',route=>['GET','HEAD'].includes(route.request().method())&&new URL(route.request().url()).origin===new URL(remote).origin?route.continue():route.abort());
   await page.goto(remote||'http://127.0.0.1:'+server.address().port+'/');
   await q('#forma-manual-style').waitFor({state:'attached',timeout:70000});
@@ -109,6 +112,124 @@ async function verify(scenario){
     document.querySelector('.solid-action-guide').innerText.includes('1件'),null,{timeout:110000});
    assert.doesNotMatch(await guide.innerText(),/確認して|調整して/);assert.match(await guide.innerText(),/1件/);
   };
+  const testBore=(id,x,y)=>({...box,id,name:'丸穴 '+id,profile:'circle',hole:true,target:'b',operation:'cut',diameter:4,depth:-6,x,y,z:10});
+  const snapPlate=()=>sample(box,testBore('first',-14,-7),testBore('second',8,11));
+  if(scenario==='brief-menu'){
+   const simple=menu.locator('[data-menu-view=simple]'),standard=menu.locator('[data-menu-view=standard]');
+   const more=menu.locator('.solid-more'),short=menu.locator('.solid-overview [data-brief-action]:visible');
+   const selected=async()=>{
+    await menu.waitFor();assert.equal(await simple.getAttribute('aria-pressed'),'true');
+    const names=await short.allTextContents();
+    assert.ok(names.length>=5&&names.length<=6,JSON.stringify(names));
+    assert.ok(!await search.isVisible()&&await more.isVisible());
+    assert.equal(await menu.locator('.solid-command-groups').isVisible(),false);
+    return names;
+   };
+   await loadPlate(snapPlate());await topView();await q('#selection-mode').selectOption('body');
+   await click([8,11,10]);console.log('hole actions',await selected());await capture('brief-hole');
+   assert.ok(await primary.isVisible()&&await quick('copy').isVisible()&&await quick('position').isVisible());
+   await quick('position').click();await inlineEdit.waitFor();await escape();await selected();
+   await more.click();await search.waitFor();await search.fill('転写');
+   assert.ok(await action('selection-transfer').isVisible());await search.fill('');
+   await more.click();await selected();await more.click();await escape();await selected();
+   await standard.click();await search.waitFor();await group('shape').click();
+   await action('pin-split-tool').click();await simple.click();await selected();
+   await escape();await q('#selection-mode').selectOption('face');await click([6,1,10]);
+   console.log('plane actions',await selected());await capture('brief-face');
+   assert.match(await menu.locator('[data-brief-action="1"]').innerText(),/押し出し/);
+   assert.ok(await menu.locator('[data-brief-action][data-command=split-tool]').isVisible());
+   await escape();await q('#selection-mode').selectOption('edge');await click([1,-20,10]);
+   console.log('edge actions',await selected());await capture('brief-edge');
+   assert.match(await menu.locator('[data-brief-action="1"]').innerText(),/フィレット/);
+   assert.match(await menu.locator('[data-brief-action="2"]').innerText(),/面取り/);
+   await standard.click();await search.waitFor();
+   await page.reload();await q('#forma-manual-style').waitFor({state:'attached',timeout:70000});
+   await loadPlate(sample(box));await q('#bodies [data-body-id=b] .row-label').click();
+   await search.waitFor();assert.equal(await standard.getAttribute('aria-pressed'),'true');
+   await simple.click();await selected();
+   await page.setViewportSize({width:990,height:700});await page.waitForTimeout(260);
+   assert.ok(await menu.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+   await capture('brief-narrow');
+   console.log('PASS default compact actions for hole, face, edge, search expansion, pin, standard persisted, narrow viewport');
+  }
+  if(scenario==='brief-snap'){
+   await loadPlate(snapPlate());await topView();
+   const host=q('#canvas-host'),snap=q('.hole-snap-guide');
+   const move=async(x,y)=>{await page.mouse.move(...await screen([x,y,10]));await page.waitForTimeout(110);};
+   await tool('cut-tool');await h('panel').waitFor();await h('diameter').fill('3');await h('depth').fill('4');
+   for(const [x,y,kind] of [[.45,.4,'face-center'],[.46,-12,'edge-mid'],[8.4,-12,'hole-line'],[-2.6,1.55,'holes-mid']]){
+    await move(x,y);
+    assert.equal(await host.getAttribute('data-snap-kind'),kind);
+    assert.ok(await snap.isVisible());
+    assert.ok(!await q('.dimension-aid').isVisible());
+    await capture('snap-'+kind);
+   }
+   await page.keyboard.down('Alt');assert.equal(await host.getAttribute('data-snap-kind'),'free');
+   assert.ok(!await snap.isVisible());await page.keyboard.up('Alt');
+   assert.equal(await host.getAttribute('data-snap-kind'),'holes-mid');
+   await click([-2.6,1.55,10]);assert.match(await h('position').textContent(),/-3, 2, 10/);await applyHole();
+   assert.equal(await snap.count(),0);
+   const made=(await save()).features.at(-1);
+   near(made.x,-3);near(made.y,2);
+   await q('#selection-mode').selectOption('body');await click([8,11,10]);await quick('copy').click();
+   await move(-13.55,8.2);
+   const read=async()=>JSON.parse(await host.getAttribute('data-solid-snap'));
+   assert.deepEqual((await read()).uv,[-14,10]);assert.equal((await read()).kind,'hole-line');
+   await capture('snap-copy');
+   await page.keyboard.down('Alt');assert.equal((await read()).kind,'free');
+   await page.keyboard.up('Alt');
+   await click([-13.55,8.2,10]);await copied();await escape();
+   const last=(await save()).features.at(-1);near(last.x,-14);near(last.y,10);
+   assert.equal(await snap.count(),0);
+   console.log('PASS new hole at exact non-grid midpoint, edge, centre, hole extension, Alt and copy save');
+  }
+  if(scenario==='brief-move'){
+   await loadPlate(sample(box,testBore('first',-14,-7),testBore('second',8,11),testBore('moving',12,-9)));
+   await topView();await q('#selection-mode').selectOption('body');await click([12,-9,10]);await quick('position').click();
+   const u=fieldKey('distanceU'),v=fieldKey('distanceV'),center=q('.solid-hole-centre'),arrow=q('[data-move-axis=U]');
+   const snap=q('.hole-snap-guide');
+   const from=await screen([12,-9,10]);
+   const drag=async(el,to)=>{
+    const a=await el.boundingBox(),[x,y]=await screen([...to,10]);
+    const px=a.x+a.width/2,py=a.y+a.height/2;
+    await page.mouse.move(px,py);await page.mouse.down();
+    await page.mouse.move(px+x-from[0],py+y-from[1],{steps:8});await page.waitForTimeout(130);
+   };
+   await center.waitFor();
+   await drag(arrow,[8.38,3]);
+   near(Number(await u.inputValue()),38);near(Number(await v.inputValue()),11);
+   assert.equal(await snap.getAttribute('data-kind'),'hole-line');
+   await escape();await page.mouse.up();
+   near(Number(await u.inputValue()),42);near(Number(await v.inputValue()),11);
+   await drag(center,[-2.6,2.4]);
+   assert.equal(await snap.getAttribute('data-kind'),'holes-mid');
+   near(Number(await u.inputValue()),27);near(Number(await v.inputValue()),22);
+   await capture('snap-move');await page.mouse.up();assert.equal(await snap.count(),0);
+   await inlineBtn('apply').click();await applied();
+   const saved=await save(),moved=saved.features.find(f=>f.id==='moving');
+   near(moved.x,-3);near(moved.y,2);near(moved.z,10);
+   assert.deepEqual(saved.features.slice(1,3).map(f=>[f.x,f.y]),[[-14,-7],[8,11]]);
+   assert.equal(await center.count(),0);
+   console.log('PASS hole move with one-axis line lock, Esc reset, centre handle on diagonal midpoint, saved coordinates');
+  }
+  if(scenario==='brief-drag'){
+   await loadPlate(snapPlate());await topView();
+   const host=q('#canvas-host'),snap=q('.hole-snap-guide'),grid=q('#snap-enabled');
+   await tool('cut-tool');await h('panel').waitFor();await h('diameter').fill('3');await h('depth').fill('4');
+   await grid.uncheck();
+   await page.mouse.move(...await screen([-2.6,2.45,10]));await page.waitForTimeout(100);
+   assert.equal(await host.getAttribute('data-snap-kind'),'free');
+   assert.equal(await snap.count(),0);
+   await grid.check();await click([-10,-10,10]);
+   assert.match(await h('position').textContent(),/-10, -10, 10/);
+   await page.mouse.move(...await screen([-10,-10,10]));await page.mouse.down();
+   await page.mouse.move(...await screen([-2.6,2.45,10]),{steps:8});
+   assert.equal(await host.getAttribute('data-snap-kind'),'holes-mid');
+   await page.mouse.up();assert.match(await h('position').textContent(),/-3, 2, 10/);
+   await applyHole();assert.equal(await snap.count(),0);
+   const cut=(await save()).features.at(-1);near(cut.x,-3);near(cut.y,2);
+   console.log('PASS grid off, dragged hole centre snaps on a diagonal midpoint and saves the same position');
+  }
   if(scenario==='dock-shaft'){
    await page.setViewportSize({width:1366,height:820});
    await loadPlate(sample(box));await topView();await q('#selection-mode').selectOption('body');
@@ -317,8 +438,10 @@ async function verify(scenario){
     assert.equal(await guide.getAttribute('data-error'),null,await guide.innerText());
    };
    await relative.check();await page.mouse.move(...await screen([.6,3.8,10]));
+   assert.deepEqual(JSON.parse(await host.getAttribute('data-solid-snap')).point,[0,2,10]);
+   await page.mouse.move(...await screen([-2.1,3.8,10]));
    assert.deepEqual(JSON.parse(await host.getAttribute('data-solid-snap')).point,[-3,2,10]);
-   await capture('layout-relative');await click([.6,3.8,10]);await expectCount(1);
+   await capture('layout-relative');await click([-2.1,3.8,10]);await expectCount(1);
    await undo.click();await expectCount(0);assert.ok(!await undo.isVisible()&&await relative.isChecked());
    assert.deepEqual(JSON.parse(await host.getAttribute('data-solid-grid-origin')),[-13,-8]);
    await mode.selectOption('mirrorU');assert.deepEqual(await points(),[{uv:[13,-8],invalid:false}]);
@@ -502,7 +625,9 @@ async function verify(scenario){
    await loadPlate(sample(box,source,{...box,id:'other',x:75,depth:16}));
    await topView();await q('#selection-mode').selectOption('body');
    await click([-12,0,10]);await quick('copy').click();
-   const target=[73.9,-8.4,16],other=await aim(target);
+   const atMid=await aim([73.9,-8.4,16]);
+   assert.equal(atMid.kind,'edge-mid');assert.deepEqual(atMid.point,[75,-10,16]);
+   const target=[71,-8.4,16],other=await aim(target);
    assert.deepEqual(other.point,[70,-10,16]);assert.equal(other.body,'other');
    assert.equal(await plate.getAttribute('data-solid-grid-body'),'other');
    await click(target);await copied();await guide.getByText(/終了/).click();
@@ -907,5 +1032,6 @@ async function verify(scenario){
 }
 try{
  const scenarios=['lids','selection','holes','thread','extras','edge-series','placement','related','copy-tap','copy-edge','manual','copy-grid','layout-copy','inspect-change','edge-loop','preset-copy','switch-bed','transfer-fit','hole-align','dock-shaft'];
+ scenarios.push('brief-menu','brief-snap','brief-move','brief-drag');
  for(const scenario of only||scenarios){assert.ok(scenarios.includes(scenario),scenario);await verify(scenario);}
 }finally{if(!remote)await new Promise(r=>server.close(r));}

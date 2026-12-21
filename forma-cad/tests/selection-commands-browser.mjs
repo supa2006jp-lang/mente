@@ -89,6 +89,7 @@ try{
  await page.mouse.up({button:'middle'});
  await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
  await pick(left);
+ await commands.locator('[data-menu-view=standard]').click();
  await action('extrude').waitFor();
  const selectedPoint=await screenPoint(left),measurement=page.locator('#measurement');
  const faceBody=measurement.locator('#measurement-face-body');
@@ -114,6 +115,8 @@ try{
  assert.ok(manualBounds.x>=view.x-.5&&manualBounds.y>=view.y-.5);
  assert.ok(manualBounds.x+manualBounds.width<=view.x+view.width+.5&&manualBounds.y+manualBounds.height<=view.y+view.height+.5);
  assert.equal(await host.getAttribute('data-selected-face-count'),'1');
+ // While the selection menu is open the view tools can fold to leave room.
+ if(!await page.locator('#fit').isVisible())await navigationToggle.click();
  await page.locator('#fit').click();
  const afterFit=await measurement.boundingBox();
  assert.ok(Math.abs(afterFit.x-manualBounds.x)<1&&Math.abs(afterFit.y-manualBounds.y)<1);
@@ -135,6 +138,12 @@ try{
  await page.locator('#extrude-distance').waitFor();
  await commands.waitFor({state:'hidden'});
  await page.keyboard.press('Escape');
+ await page.locator('#extrude-distance').waitFor({state:'hidden'});
+ await page.locator('#canvas-host[data-selected-face-count="0"]').waitFor();
+ // Escape leaves the command in automatic picking mode. Request a face for
+ // the following face commands, after the camera and cursor hints update.
+ await page.locator('#selection-mode').selectOption('face');
+ await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
  await pick(left);
  await action('hole').waitFor();
  await openMore();await action('align').hover();

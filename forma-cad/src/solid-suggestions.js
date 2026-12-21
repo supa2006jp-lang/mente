@@ -10,7 +10,9 @@ export function commandPreferences(storage){
  let data={};
  try{storage??=globalThis.localStorage;data=JSON.parse(storage?.getItem(storageKey)||'{}')||{};}catch{}
  let pins=list(data.pins),recent=list(data.recent);
- function save(){try{storage?.setItem(storageKey,JSON.stringify({pins,recent}));}catch{}}
+ // Keep a short rolling history of command families, never body or feature IDs.
+ const usage=Array.isArray(data.usage)?data.usage.filter(v=>typeof v==='string').slice(0,60):[];
+ function save(){try{storage?.setItem(storageKey,JSON.stringify({pins,recent,usage}));}catch{}}
  function resolve(ids,actions){
   const current=new Map(actions.filter(x=>!x.reason).map(a=>[family(a),a]));
   return ids.map(id=>current.get(id)).filter(Boolean);
@@ -20,7 +22,12 @@ export function commandPreferences(storage){
   pinned:item=>pins.includes(family(item)),
   favorites:actions=>resolve(pins,actions),
   recent:actions=>resolve(recent,actions),
-  clearRecent(){recent=[];save();},
+  frequent(actions){
+   const counts=new Map();
+   for(const id of usage)counts.set(id,(counts.get(id)||0)+1);
+   return resolve([...counts.keys()].filter(id=>counts.get(id)>1).sort((a,b)=>counts.get(b)-counts.get(a)),actions);
+  },
+  clearRecent(){recent=[];usage.length=0;save();},
   toggle(item){
    const id=family(item);
    if(!id)return;
@@ -32,6 +39,7 @@ export function commandPreferences(storage){
   used(item){
    const id=family(item);
    if(!id)return;
+   usage.unshift(id);if(usage.length>60)usage.pop();
    recent=[id,...recent.filter(v=>v!==id)].slice(0,6);save();
   }
  };
@@ -45,18 +53,18 @@ const priorities={
  multi:['join','join-tool','align','body-quick-cut','assembly-tool','assembly-audit-tool','body-quick-move','print-layout-tool'],
  body:['body-quick-move','cut-tool','shell-tool','split-tool','body-quick-dimensions','print-layout-tool']
 };
-export function recommend(actions,ctx,prefs){
+export function recommend(actions,ctx,prefs,limit=5){
  const chosen=[],used=new Set();
  function add(item){
-  if(!item||item.reason||used.has(family(item))||chosen.length>=5)return;
+  if(!item||item.reason||used.has(family(item))||chosen.length>=limit)return;
   chosen.push(item);used.add(family(item));
  }
  const byId=new Map(actions.map(a=>[a.id,a]));
  const order=priorities[ctx.kind]||priorities.body;
  // Reserve two positions for the most relevant tools for this selection.
- for(const pinned of prefs.favorites(actions).slice(0,2))add(pinned);
+ for(const pinned of prefs?.favorites(actions).slice(0,2)||[])add(pinned);
  for(const id of order)if(chosen.length<4)add(byId.get(id));
- for(const recent of prefs.recent(actions))add(recent);
+ for(const recent of prefs?.recent(actions)||[])add(recent);
  for(const id of [...order,'body-quick-move','fit-selection','body-quick-dimensions'])add(byId.get(id));
  return chosen;
 }

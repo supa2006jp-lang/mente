@@ -40,7 +40,7 @@ export function mountHoleMenu(form){
   <label class="hw-check"><input type="checkbox" id="hole-multi">複数穴</label>
   <output id="hole-count" aria-live="polite">0点</output>
  </div>
- <small id="hole-drag-hint" hidden>中心マークをドラッグして移動。ドラッグ中はAltで吸着を解除。</small>
+ <small id="hole-drag-hint" hidden>中心マークをドラッグして移動。緑の目印で中央・中点・穴の中心線に吸着。Alt で一時解除。</small>
  <div id="hole-edge-options" hidden>
   <div class="hw-grid">
    <label>基準 1<select id="hole-edge-u" aria-label="基準辺1"></select></label>

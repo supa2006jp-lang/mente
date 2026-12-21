@@ -1,12 +1,17 @@
 import {dragPosition,nudgePosition} from './split-position.js';
 import {worldPoint} from './frames.js';
+import {holeReferences,snapHolePosition} from './hole-position-snap.js';
+import {holeSnapGuide} from './hole-snap-guide.js';
 
 // Orthographic projection gives a screen vector per mm on each local axis.
 // Keep pointer capture on a real button even when the handle crosses a panel.
-export function holeHandles({host,project,getStep},placement,onMove){
+export function holeHandles({host,project,getStep},placement,onMove,ctx,f){
  const doc=host.ownerDocument,layer=doc.createElement('div');
  layer.className='solid-hole-handles';
- layer.innerHTML='<span class="solid-hole-centre"></span>';
+ layer.innerHTML='<button type="button" class="solid-hole-centre" title="中心をドラッグして移動　Alt で吸着を解除" aria-label="穴の中心を面上で移動">✛</button>';
+ const center=layer.firstElementChild,guide=holeSnapGuide(host,project);
+ const refs=holeReferences({face:placement.face,bodyId:f.target,history:ctx.history,source:f});
+ const screen=pos=>project(placement.world(worldPoint(placement.face,pos)));
  host.append(layer);
  let uv=[...placement.origin],drag=null,signature='',paused=false;
  const handles=placement.axis.map((axis,i)=>{
@@ -18,23 +23,37 @@ export function holeHandles({host,project,getStep},placement,onMove){
   knob.setAttribute('aria-label','穴を'+label+'方向に移動');
   arm.append(knob);layer.append(arm);
   const entry={axis,arm,knob};
+  return entry;
+ });
+ for(const [i,knob] of [...handles.map(h=>h.knob),center].entries()){
   knob.onpointerdown=e=>{
    if(paused||drag||knob.disabled||e.button!==0)return;
    e.preventDefault();e.stopPropagation();
-   drag={i,id:e.pointerId,x:e.clientX,y:e.clientY,start:[...uv],dx:entry.dx,dy:entry.dy};
+   drag={knob,id:e.pointerId,x:e.clientX,y:e.clientY,start:[...uv],vectors:handles.map(({dx,dy})=>[dx,dy])};
    knob.setPointerCapture(e.pointerId);knob.dataset.dragging='';
   };
   knob.onpointermove=e=>{
-   if(!drag||drag.i!==i||e.pointerId!==drag.id)return;
-   const {x,y,dx,dy,start}=drag;
-   const delta=((e.clientX-x)*dx+(e.clientY-y)*dy)/(dx*dx+dy*dy);
-   const next=[...start];next[i]=dragPosition(start[i]+delta,getStep(),e);
-   if(uv[i]!==next[i])onMove(next);
+   if(!drag||drag.knob!==knob||e.pointerId!==drag.id)return;
+   const {x,y,vectors,start}=drag,raw=[...start],step=getStep();
+   const mx=e.clientX-x,my=e.clientY-y;
+   if(i===2){
+    const [[a,b],[c,d]]=vectors,det=a*d-b*c;
+    if(Math.abs(det)<1e-6)return;
+    raw[0]+=(d*mx-c*my)/det;raw[1]+=(a*my-b*mx)/det;
+   }else{
+    const [dx,dy]=vectors[i];
+    raw[i]+=(mx*dx+my*dy)/(dx*dx+dy*dy);
+   }
+   const base=raw.map((x,k)=>i===2||k===i?dragPosition(x,step,e):x);
+   const target=step&&!e.altKey&&!e.shiftKey?snapHolePosition(refs,raw,base,screen,{axis:i===2?null:i,shape:f}):null;
+   const next=target?.uv||base;
+   if(uv[0]!==next[0]||uv[1]!==next[1])onMove(next);
+   guide.show(target,placement.face,placement.world,i!==2&&vectors[i][1]<0);
   };
   function finish(e,revert=false){
-   if(!drag||drag.i!==i||e.pointerId!==drag.id)return;
+   if(!drag||drag.knob!==knob||e.pointerId!==drag.id)return;
    const {start}=drag;
-   drag=null;delete knob.dataset.dragging;
+   drag=null;guide.clear();delete knob.dataset.dragging;
    if(knob.hasPointerCapture(e.pointerId))knob.releasePointerCapture(e.pointerId);
    if(revert)onMove(start);
   }
@@ -44,14 +63,14 @@ export function holeHandles({host,project,getStep},placement,onMove){
    const k=e.key;
    if(!['ArrowLeft','ArrowDown','ArrowRight','ArrowUp'].includes(k)||drag)return;
    e.preventDefault();e.stopPropagation();
-   const next=[...uv];
-   next[i]=nudgePosition(uv[i],k==='ArrowLeft'||k==='ArrowDown'?-1:1,e.altKey?0:getStep(),e.shiftKey);
+   const next=[...uv],axis=i===2?Number(k==='ArrowUp'||k==='ArrowDown'):i;
+   next[axis]=nudgePosition(uv[axis],k==='ArrowLeft'||k==='ArrowDown'?-1:1,e.altKey?0:getStep(),e.shiftKey);
    onMove(next);
   };
-  return entry;
- });
+ }
  function update(){
   if(layer.hidden)return;
+  guide.update();
   const world=placement.world(worldPoint(placement.face,uv)),p=project(world);
   const v=handles.map(({axis})=>project(world.clone().add(axis)));
   const step=getStep();
@@ -61,6 +80,7 @@ export function holeHandles({host,project,getStep},placement,onMove){
   layer.style.left=p.x+'px';layer.style.top=p.y+'px';
   layer.style.visibility=p.z< -1||p.z>1?'hidden':'';
   const angles=[];
+  center.disabled=paused||Math.abs((v[0].x-p.x)*(v[1].y-p.y)-(v[1].x-p.x)*(v[0].y-p.y))<1e-6;
   for(const [i,h] of handles.entries()){
    const dx=v[i].x-p.x,dy=v[i].y-p.y,d=Math.hypot(dx,dy);
    h.dx=dx;h.dy=dy;h.knob.disabled=paused||d<.02;
@@ -74,15 +94,15 @@ export function holeHandles({host,project,getStep},placement,onMove){
  }
  function cancelDrag(){
   if(!drag)return false;
-  const {i,id,start}=drag;drag=null;
-  const h=handles[i].knob;delete h.dataset.dragging;
+  const {knob:h,id,start}=drag;drag=null;guide.clear();
+  delete h.dataset.dragging;
   if(h.hasPointerCapture(id))h.releasePointerCapture(id);
   onMove(start);return true;
  }
  return {update,cancelDrag,
   set(next){uv=[...next];update();},
   pause(value){paused=value;update();},
-  hide(value){layer.hidden=value;if(!value)update();},
-  dispose(){drag=null;layer.remove();}
+  hide(value){layer.hidden=value;if(!value)update();else guide.clear();},
+  dispose(){drag=null;guide.clear();layer.remove();}
  };
 }

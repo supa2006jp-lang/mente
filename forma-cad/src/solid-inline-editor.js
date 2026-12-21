@@ -344,7 +344,7 @@ export function createInlineEditor({root,workflow,preview,isCurrent,back,detail,
    ref.onchange=()=>{syncDistances();read();};
    input.oninput=read;
   }
-  handles=holeHandles(placement,edit,set);
+  handles=holeHandles(placement,edit,set,ctx,f);
   extra=dimensionLines({ctx,f,edit,placement,inputs,root,hint,readUV:()=>uv,set,fail,inspect:()=>inspect.click()});
   let lastStep;
   const draw=handles.update;
@@ -353,7 +353,7 @@ export function createInlineEditor({root,workflow,preview,isCurrent,back,detail,
    const step=placement.getStep();
    if(lastStep!==step){
     lastStep=step;
-    hint.textContent='矢印をドラッグ'+(step?'（吸着 '+step+' mm、Alt で解除）':'（吸着なし）')+'。図の数値を直接編集できます。'+(root.querySelector('[data-distance-from]')?'芯々は基準穴からの距離です。':'');
+    hint.textContent='中央の＋で面上を移動、矢印で一方向に移動。'+(step?'中央・中点・穴の中心線と '+step+' mm 刻みに吸着。Alt で解除。':'吸着なし。')+'図の数値も編集できます。'+(root.querySelector('[data-distance-from]')?'芯々は基準穴からの距離です。':'');
    }
   };
   async function process(apply){

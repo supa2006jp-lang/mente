@@ -3,6 +3,7 @@ import {selectionInfo} from './solid-selection-info.js';
 import {featureTools,copySettings} from './solid-feature-tools.js';
 import {machiningPresets,presetDescription,presetSettings} from './solid-presets.js';
 import {commandPreferences,recommend,commandHint} from './solid-suggestions.js';
+import {menuView,markBriefActions} from './solid-brief.js';
 import {quickEditor,dimensionId} from './solid-quick-edit.js';
 import {createInlineEditor} from './solid-inline-editor.js';
 import {sourceAtPoint} from './solid-source.js';
@@ -18,6 +19,8 @@ import {holeLayouts,layoutTool} from './solid-layout-edit.js';
 
 export function createSolidActionMenu({container,header,getContext,bodyName,unavailable,run,preview,workflow,describeError,selectRelated,placement,inspectHole,selectionSwitch,continuation,dock}){
  const doc=container.ownerDocument,prefs=commandPreferences(),presets=machiningPresets();
+ const view=menuView();
+ let expanded=false;
  const style=doc.createElement('style');
  style.textContent=solidActionStyle;doc.head.append(style);
  function make(tag,cls,text){
@@ -33,7 +36,14 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
  panel.innerHTML=`
   <div class="solid-size" aria-label="選択部分の寸法"></div>
   <div class="solid-overview">
+   <div class="solid-mode-row">
+    <div class="solid-menu-mode" role="group" aria-label="選択メニューの表示">
+     <button type="button" data-menu-view="simple" title="よく使う操作を最大6つ表示">簡易</button>
+     <button type="button" data-menu-view="standard" title="検索とすべての分類を常に表示">標準</button>
+    </div>
+   </div>
    <div class="solid-targets" aria-label="同じ位置の選択対象"></div>
+   <button type="button" class="solid-more" aria-expanded="false">その他の操作</button>
    <div class="solid-hole-link" hidden></div>
    <div class="solid-origin" hidden></div>
    <div class="solid-shortcuts" hidden></div>
@@ -52,6 +62,7 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
  const quick=q('hole-link'),groups=q('command-groups'),origin=q('origin');
  const size=q('size'),shortcuts=q('shortcuts');
  const targets=q('targets');
+ const modeRow=q('mode-row'),more=q('more'),mode=q('menu-mode');
  const counter=q('command-title').querySelector('span'),hint=q('command-hint');
  const search=panel.querySelector('input'),list=q('command-list'),fast=q('fast-tools'),top=q('recommend');
  let current=null,actions=[],holes=[],category='',aimed=null,source=null,focus=null,returnButton=null;
@@ -62,6 +73,22 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
    a.available.every((id,i)=>id===b.available[i]);
  }
  const isCurrent=c=>!!same(c,getContext());
+ function syncView(){
+  const brief=view.simple&&!expanded&&!category&&!search.value.trim();
+  panel.toggleAttribute('data-brief',brief);
+  for(const b of mode.children)b.setAttribute('aria-pressed',String((b.dataset.menuView==='simple')===view.simple));
+  more.hidden=!view.simple;
+  more.setAttribute('aria-expanded',String(!brief));
+  more.textContent=brief?'その他の操作　⌄':'簡易表示に戻る　⌃';
+  if(brief&&current)markBriefActions({quick,origin,shortcuts,top,actions,prefs,command,current});
+ }
+ function changeView(simple,open){
+  preview.clear();expanded=open;
+  if(view.simple!==simple)view.simple=simple;
+  category='';search.value='';collect(current);recommendations();drawList();
+ }
+ for(const b of mode.children)b.onclick=()=>changeView(b.dataset.menuView==='simple',false);
+ more.onclick=()=>changeView(true,panel.hasAttribute('data-brief'));
  const inline=createInlineEditor({root,workflow,preview,isCurrent,back,detail:execute,repeat,describeError,placement,tools:featureButtons,bodyName,presetForm});
  let selectedPreset=null;
  const defaultHint=()=>category==='saved'?'条件名を押すと連続加工が始まります。操作の固定は ★ で解除できます。':category||search.value.trim()?'☆ で固定できます。加工名にカーソルを合わせると対象を表示します。':'操作にカーソルを合わせると、次の手順や加工の例を確認できます。';
@@ -122,9 +149,9 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
     el=>openEditor(item,el,{tool:alignmentTool(current,f,rows)}),'同じ面の複数の穴を横・縦に整列。3個以上で等間隔に配置できます。');
   }
   if(ops.move||bore&&featureTools(current,bore).move)
-   add('position','位置変更',el=>openEditor(item,el,{move:hole}),'面上の矢印か、端からの距離で穴の位置を変更します。');
+   add('position','位置変更',el=>openEditor(item,el,{move:hole}),'中央の＋をドラッグして位置を変更します。矢印は一方向に移動します。');
   if(ops.copy&&(!inside||f.spec?.type==='thread')){
-   const hint=f.hole?(f.holeMate?'本体の穴のみをコピーします。':'')+'スポイトで平面のグリッドに穴をコピーします。Alt で自由配置、Esc で終了します。':
+   const hint=f.hole?(f.holeMate?'本体の穴のみをコピーします。':'')+'面の中央・辺の中点からの垂線・穴の中心線・2穴の中間やグリッドに吸着します。Alt で自由配置、Esc で終了します。':
     'スポイトで元の加工条件を別の場所へコピーします。Esc で終了します。';
    add('copy',f.spec?.type==='thread'?'ねじをコピー':f.holeMate?'本体穴をコピー':'加工をコピー',()=>repeat(ops.copy),hint);
    if(f.hole&&current.history.some(g=>g!==f&&current.available.includes(g.target)&&transferReady(current.history,g)))
@@ -364,6 +391,7 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
    }
   }
   hint.textContent=defaultHint();hint.hidden=!!query&&!visible.length&&!extras.length&&!savedItems.length;container.scrollTop=0;
+  syncView();
  }
  function toggle(id){
   if(!isCurrent(current)){update();return;}
@@ -373,6 +401,7 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
  }
  function close(){
   inline.clear();preview.clear();home.hidden=false;returnButton=null;
+  expanded=false;
   category='';search.value='';list.replaceChildren();list.hidden=true;groups.hidden=false;
   container.removeAttribute('data-solid-submenu');
   for(const el of categoryButtons.values())el.setAttribute('aria-expanded','false');
@@ -381,6 +410,7 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
  function escape(){
   if(panel.hidden||container.hidden)return false;
   if(!root.hidden){if(!inline.escape())back();return true;}
+  if(expanded&&!category&&!search.value.trim()){changeView(true,false);more.focus({preventScroll:true});return true;}
   if(!category&&!search.value&&doc.activeElement!==search)return false;
   const el=categoryButtons.get(category)||categoryButtons.get('all');
   close();container.scrollTop=0;el.focus({preventScroll:true});return true;
@@ -422,10 +452,11 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
     targets.append(b);
    }
   }
+  modeRow.querySelector('label')?.remove();
   const toggle=make('label'),keep=make('input');keep.type='checkbox';keep.checked=continuation.enabled;
   keep.dataset.keepBody='';keep.onchange=()=>{continuation.enabled=keep.checked;};
   toggle.append(keep,'加工後も選択');toggle.title='加工した部品をもう一度選択し、次の操作を続けます';
-  targets.append(toggle);
+  modeRow.append(toggle);
  }
  function dimensionStrip(item,form,mouth){
   if(!form||!item)return;

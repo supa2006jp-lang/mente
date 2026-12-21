@@ -1,4 +1,6 @@
-import {basisFor} from './frames.js';
+import {basisFor,worldPoint} from './frames.js';
+import {holeReferences,snapHolePosition} from './hole-position-snap.js';
+import {copyFootprint} from './solid-hole-pattern.js';
 import {buildAxes} from './hole-profiles.js';
 import {mountHoleMenu,syncModifiers,modifierValues} from './hole-menu.js';
 import './hole-menu-style.js';
@@ -12,7 +14,7 @@ import {holeOptions} from './hole-options.js';
 import {installHoleSection} from './hole-section.js';
 
 export function installHoleWorkshop({byId,meshes:visibleMeshes,targets,bodyName,locked,select,refresh,seats,links,
- history,host,canvas,camera,snap,getProfile}){
+ history,host,canvas,camera,snap,project,getProfile}){
  const el=id=>byId('hole-'+id),form=el('panel'),{pos,extra}=mountHoleMenu(form);
  const num=id=>el(id).valueAsNumber,optional=id=>el(id).value===''?undefined:num(id);
  const value=id=>el(id).value,checked=id=>el(id).checked;
@@ -217,7 +219,7 @@ export function installHoleWorkshop({byId,meshes:visibleMeshes,targets,bodyName,
   if(!active())return;
   try{
    const point=locateFromEdges(active().face,references(),distances());
-   points[at]={...active(),point,kind:'offset',sample:undefined};
+   points[at]={...active(),point,kind:'offset',sample:undefined,snap:undefined};
    coordError='';updateList();select(active());
   }catch(e){coordError=e.message;refresh();}
  }
@@ -242,7 +244,7 @@ export function installHoleWorkshop({byId,meshes:visibleMeshes,targets,bodyName,
    const corners=cornerPoints(p.face,distances());
    if(corners.some((a,i)=>corners.some((b,j)=>j<i&&a.distanceTo(b)<.0001)))throw Error('四隅が重なります。中央から位置をずらしてください');
    const other=points.filter((_,i)=>i!==at);
-   points=[...other,...corners.filter(a=>!other.some(b=>b.bodyId===p.bodyId&&b.point.distanceTo(a)<.0001)).map(point=>({...p,point,sample:undefined,kind:'offset'}))];
+   points=[...other,...corners.filter(a=>!other.some(b=>b.bodyId===p.bodyId&&b.point.distanceTo(a)<.0001)).map(point=>({...p,point,sample:undefined,kind:'offset',snap:undefined}))];
    el('multi').checked=true;
    activate(Math.min(other.length,points.length-1),true);
   }catch(error){coordError=error.message;refresh();}
@@ -318,11 +320,20 @@ export function installHoleWorkshop({byId,meshes:visibleMeshes,targets,bodyName,
   else setText('edit-note-main','「穴あけ」で作った穴の入口か、履歴の一覧から選んでください。');
   return true;
  }
+ function snapAt(face,bodyId,raw,base,moving=false){
+  if(!project||busy||!snap()||!moving&&picking)return null;
+  let shape;
+  try{shape=copyFootprint(options());}catch{return null;}
+  const others=moving?points.filter((_,i)=>i!==at):checked('multi')?points:[];
+  const refs=holeReferences({face,bodyId,history:history(),source:moving?active()?.source:null,others});
+  return snapHolePosition(refs,raw,base,uv=>project(worldPoint(face,uv)),{shape});
+ }
  const cancelDrag=installHoleDrag({canvas,camera,points:()=>points,snap,
   active:()=>!form.hidden&&!busy&&!!active(),
   choose:index=>activate(index),
-  move:(point,kind)=>{
-   points[at]={...active(),point,kind,sample:undefined};
+  adjust:(raw,base)=>snapAt(active().face,active().bodyId,raw,base,true),
+  move:(point,kind,snap)=>{
+   points[at]={...active(),point,kind,snap,sample:undefined};
    coordError='';updateEdges();updateList();select(active());
   }
  });
@@ -361,5 +372,5 @@ export function installHoleWorkshop({byId,meshes:visibleMeshes,targets,bodyName,
   sync();form.scrollTop=0;
  }
  reset();
- return {pick,pickEdit,editExisting,sync,reset,plans,editing:()=>edit,setBusy(state){busy=state;sync();},count:()=>points.length};
+ return {pick,pickEdit,editExisting,sync,reset,plans,snapAt,editing:()=>edit,setBusy(state){busy=state;sync();},count:()=>points.length};
 }

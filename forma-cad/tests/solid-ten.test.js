@@ -37,12 +37,17 @@ test('switch targets from the same picked part, prioritizing the actual corner',
  assert.equal(dockRight(85,900,310),true);assert.equal(dockRight(350,900,310),false);
  assert.equal(dockRight(250,520,310),false);
 });
-test('continuation never highlights a deleted, undone or foreign body and respects the off switch',()=>{
+test('continuation never highlights a deleted, undone or foreign body and respects the off switch',t=>{
  const before=globalThis.requestAnimationFrame;
  globalThis.requestAnimationFrame=()=>0;
  try{
   let doc=[],ready=false;const seen=[];
   const c=createSolidContinuation({history:()=>doc,restore:ids=>seen.push(ids),ready:()=>ready,available:id=>id!=='gone'});
+  // Reusing a Web Storage profile must not let a previous test's unchecked
+  // "加工後も選択" change the starting state of this selection-menu test.
+  const previous=c.enabled;
+  t.after(()=>{c.enabled=previous;});
+  c.enabled=true;
   const save=record=>{const old=doc;doc=[...doc,{}];c.committed(old,record);c.update();};
   c.remember(['b','gone']);save(true);assert.equal(seen.length,0);ready=true;c.update();assert.deepEqual(seen,[['b']]);
   c.remember(['b']);save(false);c.resume(['b']);doc=[];c.update();c.enabled=false;c.remember(['b']);save(true);

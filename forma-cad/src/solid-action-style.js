@@ -1,10 +1,47 @@
 export const solidActionStyle=`
+.hole-snap-guide { position:absolute;inset:0;z-index:13;pointer-events:none;overflow:hidden; }
+.hole-snap-guide[hidden] { display:none!important; }
+#canvas-host:has(> .hole-snap-guide:not([hidden])) #center-markers.sketching { visibility:hidden; }
+/* The manual dimension popover lives above the canvas. Keep the snap
+   target and its label visible while the pointer is positioning a hole. */
+body:has(#canvas-host > .hole-snap-guide:not([hidden])):has(#canvas-host canvas:hover) > .dimension-aid { visibility:hidden; }
+.hole-snap-guide svg { position:absolute;inset:0;width:100%;height:100%; }
+.hole-snap-guide path { fill:none;stroke:white;stroke-width:3.5;stroke-opacity:.94; }
+.hole-snap-guide path+path { stroke:#057260;stroke-width:2;stroke-dasharray:6 4; }
+.hole-snap-guide circle { fill:#fff;stroke:#067563;stroke-width:2; }
+.hole-snap-guide circle:first-of-type { fill:none;stroke-width:2.5;filter:drop-shadow(0 0 1px white); }
+.hole-snap-guide span { position:absolute;transform:translateX(-50%);white-space:nowrap;
+ color:white;background:#006453;border:1px solid white;border-radius:5px;padding:4px 7px;
+ font:600 12px/1.25 system-ui,sans-serif;box-shadow:0 1px 4px #1235; }
 #measurement[data-solid-dock="right"]:not([data-panel-position="manual"]) { left:auto!important;right:10px;z-index:20!important; }
 #solid-actions .solid-targets { display:flex;gap:3px;align-items:center;flex-wrap:wrap; }
 #measurement #solid-actions .solid-targets button { font-size:11.5px;width:auto;min-width:31px;min-height:25px;padding:3px 6px; }
 #measurement #solid-actions .solid-targets button[aria-pressed=true] { background:#086b7d;border-color:#086b7d;color:white; }
-#measurement #solid-actions .solid-targets label { color:#28546a;font:inherit;font-size:11.5px;display:flex;align-items:center;gap:4px;margin:0 0 0 auto;white-space:nowrap;cursor:pointer; }
-#measurement #solid-actions .solid-targets input { width:14px;height:14px;accent-color:#05758a;margin:0; }
+#measurement #solid-actions .solid-mode-row label { color:#28546a;font:inherit;font-size:11.5px;display:flex;align-items:center;gap:4px;margin:0 0 0 auto;white-space:nowrap;cursor:pointer; }
+#measurement #solid-actions .solid-mode-row input { width:14px;height:14px;accent-color:#05758a;margin:0; }
+#solid-actions .solid-mode-row { display:flex;align-items:center;gap:4px;flex-wrap:wrap; }
+#measurement #solid-actions .solid-targets:empty { display:none; }
+#solid-actions .solid-menu-mode { display:grid;grid-template-columns:repeat(2,1fr);padding:2px;background:#e6eef1;border-radius:7px; }
+#measurement #solid-actions .solid-menu-mode button { background:transparent;width:auto;min-height:24px;padding:3px 11px;color:#355567;border-color:transparent; }
+#measurement #solid-actions .solid-menu-mode button[aria-pressed=true] { background:#076b7c;color:white;font-weight:600; }
+#measurement #solid-actions .solid-menu-mode button:hover { border-color:#498a97; }
+#measurement #solid-actions button.solid-more { background:#eef7fa;color:#07566e;border:1px solid #9fbdc7; }
+#measurement #solid-actions button.solid-more:hover { background:#daf0f4; }
+#measurement #solid-actions:not([data-brief]) [data-brief-only] { display:none; }
+#measurement:has(> #solid-actions[data-brief]:not([hidden])) > :not(#measurement-header,#solid-actions) { display:none!important; }
+#measurement #solid-actions[data-brief] .solid-overview { grid-template-columns:repeat(2,minmax(0,1fr));gap:5px;reading-flow:grid-rows; }
+#measurement #solid-actions[data-brief] :is(.solid-mode-row,.solid-targets,.solid-more,.solid-command-hint) { grid-column:1/-1; }
+#measurement #solid-actions[data-brief] .solid-overview :is(.solid-hole-link,.solid-origin,.solid-shortcuts,.solid-recommend,.solid-feature-buttons,.solid-loop-row) { display:contents; }
+#measurement #solid-actions[data-brief] .solid-overview :is(.solid-hole-link,.solid-origin,.solid-shortcuts,.solid-recommend) :is(strong,button:not([data-brief-action]),small),
+#measurement #solid-actions[data-brief] :is(.solid-command-title,.solid-fast-tools,.solid-command-groups,.solid-command-list,.solid-command-hint) { display:none; }
+#measurement #solid-actions[data-brief] .solid-overview button[data-brief-action] {
+ order:var(--brief-order);width:100%;padding:5px 4px;min-height:33px;font:inherit;font-weight:600;line-height:1.4;
+ background:#f4f9fb;color:#17465b;border:1px solid #b4cbd4;
+}
+#measurement #solid-actions[data-brief] .solid-overview button[data-brief-action]:is(:hover,:focus-visible) { background:#d5eff4;border-color:#22899a; }
+#measurement #solid-actions[data-brief] .solid-overview button[data-brief-action="1"] { background:#096879;color:white; }
+#measurement #solid-actions[data-brief] .solid-overview button[data-brief-action="1"]:is(:hover,:focus-visible) { background:#004f61;color:white; }
+#measurement #solid-actions[data-brief] .solid-more { order:7; }
 #measurement:has(> #solid-actions:not([hidden])):not([data-collapsed]) { width:min(342px,calc(100% - 32px)); z-index:8; }
 #measurement #solid-actions {
  order:-1; align-self:stretch; width:100%; box-sizing:border-box;
@@ -200,6 +237,8 @@ export const solidActionStyle=`
 #measurement #solid-actions [data-inline=compare][aria-pressed=true] { background:#174c65; color:white; }
 #measurement #solid-actions .solid-inline .solid-distance { grid-template-columns:1.35fr 1fr 24px; }
 .solid-hole-handles { position:absolute; width:0; height:0; z-index:26; pointer-events:none; }
+.solid-hole-handles:has([data-dragging]) .solid-hole-arm:not(:has([data-dragging])) { visibility:hidden; }
+.solid-hole-handles:has([data-dragging]) ~ .solid-dim-layer { opacity:.24; }
 .solid-map-picks,.solid-dim-layer { position:absolute; inset:0; z-index:7; overflow:hidden; pointer-events:none; color-scheme:light; }
 .solid-dim-layer svg { width:100%; height:100%; overflow:visible; }
 .solid-dim-layer path { stroke:#006a90; fill:none; stroke-width:1.6px; filter:drop-shadow(0 0 1px white); }
@@ -227,10 +266,12 @@ export const solidActionStyle=`
 #canvas-host .solid-map-picks button:is(:hover,[data-highlight],:focus-visible) { outline:3px solid #fd9f25; }
 #measurement #solid-actions .solid-batch-list label[data-highlight] { background:#ffefbc; }
 .solid-hole-handles[hidden],.solid-hole-arm[hidden] { display:none !important; }
-.solid-hole-centre {
- position:absolute; width:10px; height:10px; border-radius:50%; border:2px solid white;
- background:#183c50; box-shadow:0 0 0 1px #173753; transform:translate(-50%,-50%); z-index:2;
+.solid-hole-handles .solid-hole-centre {
+ position:absolute;left:0;top:0;width:23px;min-height:0;height:23px;padding:0;border-radius:50%;border:2px solid white;
+ background:#076453;color:white;box-shadow:0 0 0 1px #0d423b;transform:translate(-50%,-50%);z-index:2;
+ display:grid;place-items:center;font:600 14px/1 system-ui,sans-serif;touch-action:none;cursor:move;pointer-events:auto;
 }
+.solid-hole-handles .solid-hole-centre:hover,.solid-hole-handles .solid-hole-centre:focus-visible { outline:2px solid #078972; }
 .solid-hole-arm {
  --axis:#006c96; color:var(--axis); position:absolute; transform-origin:0 50%; top:-1.5px;
  height:3px; width:63px; background:var(--axis); box-shadow:0 0 0 1px white;

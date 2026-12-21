@@ -41,6 +41,8 @@ import {createSolidPreview} from './solid-action-preview.js';
 import {createSolidWorkflow} from './solid-action-workflow.js';
 import {holeInspection} from './solid-hole-section.js';
 import {createSolidHoleGrid} from './solid-hole-grid.js';
+import {holeSnapGuide} from './hole-snap-guide.js';
+import {holeSnapLabels} from './hole-position-snap.js';
 import {parallelEdges,coplanarFaces} from './solid-selection-info.js';
 import {restoreThreadEdit,changedThreadSpec} from './thread-edit.js';
 import {pickSolidOpening,solidHoles,holeAtPoint} from './solid-actions.js';
@@ -4566,6 +4568,7 @@ function holeControls(busy){
  $('hole-apply').textContent=busy?'計算中…':count>1?count+'か所を穴あけ':'穴を開ける';
 }
 function cancelHole(){
+ clearHoleGuide();
  if(holeJob)$('status').textContent='穴あけを中止しました';
  holeJob=null;holeActive=false;holePlacement=null;holeHoverFace=null;holeWorkshop.reset();holeControls(false);
  $('snap-icon').hidden=true;$('snap-readout').hidden=true;
@@ -4594,10 +4597,13 @@ function planarHoleFace(hit){
  if(group&&geometry.userData.planarFaces&&!geometry.userData.planarFaces.includes(group.faceId))throw Error('平面を選択してください');
  return cachedHoleFace(hit);
 }
+const holeGuide=holeSnapGuide(host,screenPoint);
+let holePointer=null;
 function holeSnapCandidate(event){
  const hit=commandBodyHit(event);
  if(!hit)return null;
  const face=planarHoleFace(hit),basis=basisFor(face),bodyId=hit.object.userData.bodyId,screen=screenPoint(hit.point);
+ if(holeActive&&event.altKey)return {face,point:hit.point.clone(),bodyId,kind:'free'};
  const screenDistance=point=>{const p=screenPoint(point);return Math.hypot(p.x-screen.x,p.y-screen.y);};
  const sketchPoint=nearestHolePoint(sketchPointsOnFace(features,face,basis),screenDistance);
  if(sketchPoint)return {face,point:sketchPoint,bodyId,kind:'point'};
@@ -4615,20 +4621,46 @@ function holeSnapCandidate(event){
   const candidate=nearestFaceGridPoint(face,basis,point,step,screenDistance,6);
   if(candidate){point=candidate;kind='grid';}
  }
+ if(holeActive&&$('snap-enabled').checked&&kind!=='intersection'){
+  const local=p=>[p.dot(basis.u),p.dot(basis.v)];
+  const snap=holeWorkshop.snapAt(face,bodyId,local(hit.point),local(kind==='grid'?point:hit.point));
+  if(snap)return {face,point:worldPoint(face,snap.uv),bodyId,kind:'center',snap};
+ }
  return {face,point,bodyId,kind};
 }
+function showHoleSnap({point,face,kind,snap}){
+ host.dataset.snapKind=snap?.kind||kind;
+ if(snap){
+  $('snap-icon').hidden=true;$('snap-readout').hidden=false;
+  const b=basisFor(face);
+  $('snap-readout').textContent=holeSnapLabels[snap.kind]+'　U '+fmt(point.dot(b.u))+'　V '+fmt(point.dot(b.v))+' mm　Alt で解除';
+ }else showSnap(point,basisFor(face));
+ holeGuide.show(snap,face);
+}
 function hoverHolePoint(event){
+ holePointer={clientX:event.clientX,clientY:event.clientY,altKey:event.altKey};
  try{
   const candidate=holeSnapCandidate(event);
   holeHoverFace=candidate?.face||null;
   highlightWorkflowCandidate(candidate?{face:candidate.face,bodyId:candidate.bodyId,kind:'face'}:null);
-  if(!candidate){$('snap-icon').hidden=true;$('snap-readout').hidden=true;host.dataset.snapKind='free';return;}
-  host.dataset.snapKind=candidate.kind;
-  showSnap(candidate.point,basisFor(candidate.face));
+  if(!candidate){holeGuide.clear();$('snap-icon').hidden=true;$('snap-readout').hidden=true;host.dataset.snapKind='free';return;}
+  showHoleSnap(candidate);
  }catch{
-  highlightWorkflowCandidate(null);holeHoverFace=null;$('snap-icon').hidden=true;$('snap-readout').hidden=true;host.dataset.snapKind='free';
+  holeGuide.clear();highlightWorkflowCandidate(null);holeHoverFace=null;$('snap-icon').hidden=true;$('snap-readout').hidden=true;host.dataset.snapKind='free';
  }
 }
+for(const type of ['keyup','keydown'])document.addEventListener(type,e=>{
+ if(holeActive&&!holeJob&&holePointer&&e.key==='Alt'&&!e.repeat)hoverHolePoint({...holePointer,altKey:e.type==='keydown'});
+});
+function clearHoleGuide(){
+ holePointer=null;holeGuide.clear();
+ if(holeActive&&holeSnapLabels[host.dataset.snapKind]){
+  $('snap-readout').hidden=true;host.dataset.snapKind='free';
+ }
+}
+for(const type of ['pointerleave','pointerdown','wheel'])renderer.domElement.addEventListener(type,clearHoleGuide,{passive:true});
+window.addEventListener('blur',clearHoleGuide);
+$('snap-enabled').addEventListener('change',clearHoleGuide);
 function holeFromSelectedPoint(reference){
  const mesh=meshes.get(reference.bodyId);
  if(!mesh?.visible||reference.kind!=='center')throw Error('ソリッドの平面の中心を選択してください');
@@ -4648,15 +4680,17 @@ function placeHolePoint(placement){
  holeWorkshop.pick(placement);
 }
 function selectHolePoint(placement){
+ holePointer=null;
  holePlacement=placement;holeHoverFace=placement?.face||null;
  if(!placement){
+  clearHoleGuide();
   dropPreview();$('hole-apply').disabled=true;$('hole-error').textContent='';
   $('hole-position').textContent='ソリッドの平面上で中心点をクリック';
   $('snap-icon').hidden=true;$('snap-readout').hidden=true;return;
  }
- const {face,bodyId,point,kind}=placement;
+ const {face,bodyId,point}=placement;
  selectedFace={...face,bodyId};
- host.dataset.snapKind=kind;showSnap(point,basisFor(face));
+ showHoleSnap(placement);
  $('hole-position').textContent='中心：'+point.toArray().map(fmt).join(', ')+' mm';
  updateHolePreview();
 }
@@ -4689,7 +4723,7 @@ const holeSink=installHoleSeats({
 });
 const holeWorkshop=installHoleWorkshop({
  byId:$,meshes:()=>meshes,targets:availableTargets,bodyName:id=>bodyDisplayName(id),
- history:()=>features,host,canvas:renderer.domElement,camera,getProfile:getPrintProfile,
+ history:()=>features,host,canvas:renderer.domElement,camera,project:screenPoint,getProfile:getPrintProfile,
  snap:()=>$('snap-enabled').checked?gridStep:0,
  locked:id=>bodySelectionLocked(id),select:selectHolePoint,refresh:holeInputsChanged,
  seats:holeSink,links:f=>featureDimensionLinks(f,true)
