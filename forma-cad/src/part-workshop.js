@@ -173,19 +173,88 @@ export function dovetailInterface(bodies,p){
  if(!chosen)throw Error('接している平面の境界がありません。面同士を合わせてから実行してください');
  return chosen;
 }
+// A stopped groove must not break through a short corner on a sloping
+// end. Find the first exit across the whole width, not the farthest vertex.
+function stoppedSpan(us,vs,cx,start,half){
+ const eps=.0002;
+ let span=Infinity,mouth=false;
+ for(let i=0;i<us.length;i++){
+  const j=(i+1)%us.length,x=us[i]-cx,dx=us[j]-us[i],y=vs[i]-start,dy=vs[j]-vs[i];
+  let lo=0,hi=1;
+  if(Math.abs(dx)<1e-9){
+   if(Math.abs(x)>=half-eps)continue;
+  }else{
+   const a=(-half-x)/dx,b=(half-x)/dx;
+   lo=Math.max(0,Math.min(a,b));hi=Math.min(1,Math.max(a,b));
+   if(hi<=lo)continue;
+  }
+  const a=y+dy*lo,b=y+dy*hi;
+  if(Math.max(Math.abs(a),Math.abs(b))<=eps){mouth=true;continue;}
+  if(Math.max(a,b)<=eps)continue;
+  span=Math.min(span,a,b);
+ }
+ if(!mouth||!Number.isFinite(span)||span<=eps)throw Error('途中で止めるには、溝の幅が収まる直線の辺を入口にしてください');
+ return span;
+}
+
+// Check the end wall inside the receiver as well as the contact outline.
+// A pocket or bevel behind an apparently flat face can otherwise open the end.
+function verifyDovetailEnd(receiver,expanded,base,axis,along,run,wall,clearance){
+ const {left,right,bottom}=ClipperLib.Clipper.GetBounds([expanded]);
+ const box=[{X:left,Y:0},{X:right,Y:0},{X:right,Y:bottom},{X:left,Y:bottom}];
+ const section=booleanPaths([expanded],[box],ClipperLib.ClipType.ctIntersection)[0];
+ if(!section)throw Error('溝の終端を確認できません');
+ const profile=ring(section),frame=along.toArray(),out=axis.clone().negate();
+ // The contact may start in the middle of a taller receiver. There must
+ // be an open path for the tongue beyond the entrance overcut.
+ const [low,high]=bounds(receiver);
+ const corner=out.toArray().map((x,i)=>x>0?high[i]:low[i]);
+ const ahead=new THREE.Vector3(...corner).sub(base).dot(out)-clearance;
+ if(ahead>.0002){
+  const approach=prism(profile,base.clone().addScaledVector(out,clearance).toArray(),frame,out.toArray(),ahead);
+  let obstruction;
+  try{
+   obstruction=approach.intersect(receiver);
+   if(Math.abs(R.measureVolume(obstruction))>.00001)throw Error('凹側の材料が差し込み口を塞いでいます。入口を反対側の辺に変更してください');
+  }finally{obstruction?.delete();approach.delete();}
+ }
+ const cap=prism(profile,base.clone().addScaledVector(axis,run).toArray(),frame,out.toArray(),-wall);
+ let missing;
+ try{
+  missing=cap.cut(receiver);
+  if(Math.abs(R.measureVolume(missing))>Math.max(.00001,R.measureVolume(cap)*1e-6))
+   throw Error('溝の奥に材料が足りません。深さや幅を小さくするか、穴や面取りを避けてください');
+ }finally{missing?.delete();cap.delete();}
+ return profile;
+}
 export function makeDovetail(bodies,p,onProgress){
  const info=dovetailInterface(bodies,p),width=finite(p.width,1,500,'根元の幅'),depth=finite(p.depth,.5,100,'蟻の深さ'),angle=finite(p.angle,5,45,'開き角度'),clearance=finite(p.clearance,.02,2,'片側のすき間'),offset=finite(p.offset??0,-1000,1000,'横位置'),twist=info.entry?0:finite(p.twist??0,-180,180,'差し込み方向');
  const n=new THREE.Vector3(...info.normal),entry=info.entry;
  const u=entry?new THREE.Vector3(...entry.along).multiplyScalar(entry.sign):new THREE.Vector3(...info.u).applyAxisAngle(n,twist*Math.PI/180);
- const v=n.clone().cross(u),world=ring(info.polygon).map(([x,y])=>new THREE.Vector3(...info.u).multiplyScalar(x).addScaledVector(new THREE.Vector3(...info.v),y).addScaledVector(n,info.offset));
+ const mode=p.lengthMode??'through',stopped=mode!=='through';
+ if(!['through','length','wall'].includes(mode))throw Error('蟻継ぎの加工範囲を選び直してください');
+ const v=n.clone().cross(u),along=u.clone();
+ // Without an explicit edge, start at the top (or front/left for horizontal
+ // runs). Changing the entry must not move the lateral offset.
+ if(stopped&&!entry){
+  const reverse=Math.abs(v.z)>1e-6?v.z>0:Math.abs(v.y)>1e-6?v.y<0:v.x<0;
+  if(reverse!==!!p.reverseEntry){v.negate();along.negate();}
+ }
+ const world=ring(info.polygon).map(([x,y])=>new THREE.Vector3(...info.u).multiplyScalar(x).addScaledVector(new THREE.Vector3(...info.v),y).addScaledVector(n,info.offset));
  const us=world.map(p=>p.dot(u)),vs=world.map(p=>p.dot(v)),mid=entry&&new THREE.Vector3(...entry.midpoint);
  const cx=mid?mid.dot(u)+offset*entry.sign:(Math.min(...us)+Math.max(...us))/2+offset;
- const start=mid?mid.dot(v):Math.min(...vs),length=Math.max(...vs)-start,flare=depth*Math.tan(angle*Math.PI/180),a=bodies.get(p.target),b=bodies.get(p.other);
+ const start=mid?mid.dot(v):Math.min(...vs),flare=depth*Math.tan(angle*Math.PI/180),a=bodies.get(p.target),b=bodies.get(p.other);
  if(entry){
   const half=width/2+flare+clearance+.2;
   if(offset-half<entry.min||offset+half>entry.max)throw Error('選んだ辺の接触範囲に蟻継ぎが収まりません。幅や深さを小さくするか、辺の中央からのずれを減らしてください');
-  if(length<.1)throw Error('選んだ辺から差し込める長さが足りません');
  }else if(width+2*flare+2*clearance>Math.max(...us)-Math.min(...us)-.4)throw Error('接合面に対して蟻の幅が大きすぎます');
+ const fullLength=stopped?stoppedSpan(us,vs,cx,start,width/2+flare+clearance):Math.max(...vs)-start;
+ if(fullLength<.1)throw Error('選んだ辺から差し込める長さが足りません');
+ const endGap=stopped?finite(p.endGap??0,0,2,'奥のすき間'):0;
+ const grooveLength=mode==='length'?p.grooveLength:mode==='wall'?fullLength-finite(p.endWall,.1,100000,'反対端に残す厚さ'):fullLength;
+ const endWall=fullLength-grooveLength,length=grooveLength-endGap;
+ if(stopped&&(!Number.isFinite(grooveLength)||length<.1-1e-7||endWall<.1-1e-7))
+  throw Error('接合面の長さは '+Number(fullLength.toFixed(3))+' mm です。凸部と反対端にそれぞれ 0.1 mm 以上残してください');
  const base=n.clone().multiplyScalar(info.offset).addScaledVector(v,start).addScaledVector(u,cx);
  // Keep the specified neck width at the visible seam. The .2 mm used
  // internally to fuse the root continues the taper behind that plane.
@@ -195,13 +264,28 @@ export function makeDovetail(bodies,p,onProgress){
  const path=profile.map(([X,Y])=>({X:Math.round(X*SCALE),Y:Math.round(Y*SCALE)}));
  if(!ClipperLib.Clipper.Orientation(path))path.reverse();
  let male,groove,clipped,joined,cut,shared;
- try{onProgress?.({stage:'蟻継ぎの凸と溝を加工しています'});male=prism(profile,base.toArray(),u.toArray(),v.clone().negate().toArray(),-length);const expanded=expand([path],clearance)[0];groove=prism(ring(expanded),base.clone().addScaledVector(v,-clearance).toArray(),u.toArray(),v.clone().negate().toArray(),-(length+2*clearance));
+ try{
+  onProgress?.({stage:'蟻継ぎの凸と溝を加工しています'});
+  const frame=along.toArray(),axis=v.clone().negate().toArray();
+  male=prism(profile,base.toArray(),frame,axis,-length);
+  const expanded=expand([path],clearance)[0];
+  const endProfile=stopped&&verifyDovetailEnd(b,expanded,base,v,along,grooveLength,endWall,clearance);
+  // Only the entrance overcuts on a stopped groove. Its floor is at the
+  // specified station; optional axial play shortens just the tongue.
+  groove=prism(ring(expanded),base.clone().addScaledVector(v,-clearance).toArray(),frame,axis,-(grooveLength+(stopped?1:2)*clearance));
   // Limit the projection to material in the receiver, but retain a short root
   // inside the male body so the result is one solid.
   const receiver=b.clone(),root=male.intersect(a);try{const tongue=male.intersect(receiver);try{if(R.measureVolume(tongue)<width*depth*.1)throw Error('凹側に十分な厚みがありません');clipped=fuseSolids([tongue,root]);}finally{tongue.delete();}}finally{root.delete();receiver.delete();}
   if(R.measureVolume(clipped)<length*depth*(width+flare)*.98)throw Error('蟻の深さや幅が接合面の材料からはみ出します。寸法・位置を変更してください');
   joined=fuseSolid(a,clipped);cut=b.cut(groove);solid(joined,'凸側');solid(cut,'凹側');
   if(R.measureVolume(cut)>=R.measureVolume(b)-.001)throw Error('凹側に溝を作れません');shared=joined.intersect(cut);if(Math.abs(R.measureVolume(shared))>1e-6)throw Error('接合部以外でボディが重なっています。位置合わせを確認してください');
-  const result={items:[{id:p.target,shape:joined},{id:p.other,shape:cut}],info:{...info,width,depth,angle,clearance,twist,insertionAxis:v.toArray(),length,...(entry?{entryPoint:base.toArray()}:{})}};joined=cut=null;return result;
+  const infoOut={...info,width,depth,angle,clearance,twist,insertionAxis:v.toArray(),length,fullLength,grooveLength,endWall,endGap,lengthMode:mode};
+  if(entry||stopped)infoOut.entryPoint=base.toArray();
+  if(stopped){
+   infoOut.endPoint=base.clone().addScaledVector(v,grooveLength).toArray();
+   infoOut.across=along.toArray();
+   infoOut.endProfile=endProfile;
+  }
+  const result={items:[{id:p.target,shape:joined},{id:p.other,shape:cut}],info:infoOut};joined=cut=null;return result;
  }finally{[male,groove,clipped,joined,cut,shared].forEach(s=>s?.delete());}
 }

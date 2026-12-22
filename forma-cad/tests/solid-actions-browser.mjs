@@ -131,6 +131,7 @@ async function verify(scenario){
    await loadPlate(sample(box));await topView();await q('#selection-mode').selectOption('body');
    await click([7,4,10]);const commands=await checkList();
    console.log('available body commands',commands.length);await capture('flat-body');
+   assert.deepEqual(commands.slice(0,4),['body-quick-move','body-quick-copy','direct-mirror','model-resize-tool']);
    await view('standard').click();await group('all').click();
    const grouped=await ids();
    assert.ok(grouped.every(id=>commands.includes(id)||id.startsWith('selection-')),grouped.join(' '));
@@ -139,7 +140,9 @@ async function verify(scenario){
    await checkList();await search.fill('被せ蓋');await menu.locator('.solid-no-match').waitFor();
    await search.fill('分離');assert.ok(await action('split-tool').isVisible());
    await escape();await checkList();await escape();await q('#selection-mode').selectOption('face');
-   await click([9,4,10]);await checkList();assert.ok(await action('extrude').isVisible());await capture('flat-face');
+   await click([9,4,10]);const faceCommands=await checkList();assert.ok(await action('extrude').isVisible());await capture('flat-face');
+   assert.deepEqual(faceCommands.slice(0,3),['extrude','hole','sketch-on-face-grid']);
+   assert.ok(faceCommands.indexOf('mirror-selected-face')<faceCommands.indexOf('split-tool'));
    await escape();await q('#selection-mode').selectOption('edge');await click([4,-20,10]);
    await checkList();await capture('flat-edge');
    await page.setViewportSize({width:990,height:700});await page.waitForTimeout(350);
@@ -154,7 +157,69 @@ async function verify(scenario){
    await escape();await checkList();
    console.log('PASS direct list, grouped parity, no duplicates, favourites, search, narrow viewport and both holes');
   }
-  if(scenario==='flat-dovetail'){
+  if(scenario==='flat-priority'){
+   const group=menu.locator('.solid-priority');
+   const check=async(label,...ids)=>{
+    await group.waitFor({timeout:6000});
+    assert.equal(await group.getAttribute('aria-label'),label);
+    const ordered=await menu.locator('.solid-overview button[data-command]:visible:not([data-pin])').evaluateAll(items=>
+     items.map(el=>el.dataset.command));
+    assert.equal(new Set(ordered).size,ordered.length);
+    assert.deepEqual(ordered.slice(0,ids.length),ids);
+    const bounds=await group.boundingBox(),frame=await q('#measurement').boundingBox();
+    assert.ok(bounds.y>=frame.y&&bounds.y+30<frame.y+frame.height);
+    assert.ok(await menu.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+   };
+   const change=async name=>{
+    await menu.locator('[data-pick="'+name+'"]').click();
+    await menu.locator('[data-pick="'+name+'"][aria-pressed=true]').waitFor({timeout:6000});
+   };
+   const face=()=>check('面の操作','extrude','hole','sketch-on-face-grid');
+   const body=()=>check('ボディの操作','body-quick-move','body-quick-copy','direct-mirror','model-resize-tool');
+   await loadPlate(snapPlate());await topView();await q('#selection-mode').selectOption('face');
+   await click([4,3,10]);await face();
+   assert.equal(await group.locator('[data-hole-id]').count(),0);
+   await capture('priority-face');
+   await search.fill('ミラー');
+   assert.equal(await menu.locator('.solid-command-list .solid-row button').first().getAttribute('data-command'),'mirror-selected-face');
+   await escape();await face();
+   await change('body');await body();await capture('priority-body');
+   await action('pin-body-quick-move').click();await change('face');await face();
+   assert.ok(await action('body-quick-move').isVisible());
+   await menu.locator('[data-menu-view=standard]').click();
+   assert.equal(await menu.locator('.solid-recommend button').first().getAttribute('data-command'),'extrude');
+   await menu.locator('[data-menu-view=simple]').click();
+   assert.equal(await menu.locator('[data-brief-action="1"]').getAttribute('data-command'),'extrude');
+   await menu.locator('.solid-more').click();await face();
+   await menu.locator('[data-menu-view=all]').click();await action('extrude').click();
+   await q('#extrude-distance').waitFor();await escape();await q('#extrude-distance').waitFor({state:'hidden'});
+   await q('#selection-mode').selectOption('body');await click([2,6,10]);await body();
+   await action('body-quick-move').click();await q('#move-panel').waitFor();await q('#move-cancel').click();await escape();
+   await q('#bodies [data-body-id=b] .row-label').click();await body();
+   await page.setViewportSize({width:990,height:700});await page.waitForTimeout(400);
+   await body();await capture('priority-narrow');
+   await page.setViewportSize({width:1580,height:1000});await escape();
+   const row=id=>q('#bodies [data-body-id="'+id+'"] .row-label');
+   await loadPlate(sample({...box,y:-20},{...box,id:'other',y:20}));await topView();
+   await q('#selection-mode').selectOption('face');await click([6,-13,10]);await face();
+   await page.keyboard.down('Control');
+   try{await click([8,15,10]);}finally{await page.keyboard.up('Control');}
+   await q('#canvas-host[data-selected-face-count="2"]').waitFor({timeout:6000});
+   assert.equal(await group.getAttribute('aria-label'),'面の操作');
+   assert.equal(await group.locator('[data-command=align]').count(),1);
+   await escape();await row('b').click();await row('other').click({modifiers:['Control']});
+   await check('複数ボディの操作','body-quick-move','join');
+   assert.equal(await action('split-tool').count(),0);
+   await escape();
+   await loadPlate(sample({...box,profile:'circle',diameter:30,depth:36}));
+   await q('[data-view=front]').first().dispatchEvent('keydown',{key:'Enter'});await page.waitForTimeout(600);
+   await q('#selection-mode').selectOption('face');await click([0,-15,14]);
+   await check('面の操作','thread-selected-surface','pull','color-selected-faces');
+   assert.equal(await group.locator('[data-command=pattern-selected-cylinder]').count(),1);
+   await capture('priority-cylinder');await escape();
+   console.log('PASS face/body priority, pin boundaries, mirror search, inline pick switch, extrusion, move, cylinder and multi-select');
+  }
+  if(scenario==='flat-dovetail'||scenario==='flat-stop'){
    const left={...box,id:'left',name:'左の箱',x:-15,width:30,depth:26};
    const right={...left,id:'right',name:'右の箱',x:15};
    const extra={...left,id:'extra',name:'反対側の箱',x:-45};
@@ -168,11 +233,49 @@ async function verify(scenario){
     return JSON.parse(await host.getAttribute('data-workshop-preview'));
    };
    await loadPlate(sample(extra,left,right));await topView();await q('#selection-mode').selectOption('edge');
-   await click([0,9,26]);await menu.waitFor();await capture('flat-seam');
+   await click([0,9,26]);await menu.waitFor();if(scenario==='flat-dovetail')await capture('flat-seam');
    assert.equal(await menu.locator('.solid-command-list .solid-row button').first().getAttribute('data-command'),'dovetail-tool');
    await action('dovetail-tool').click();const info=await preview();
    const point=(p,x,y,z)=>[x,y,z].forEach((v,i)=>near(p[i],v));
    point(info.entryPoint,0,0,26);point(info.insertionAxis,0,0,-1);near(info.length,26);
+   const mode=field('lengthMode'),run=dialog.locator('[data-role=run-info]');
+   assert.equal(await mode.inputValue(),'through');
+   for(const key of ['grooveLength','endWall','endGap','reverseEntry'])assert.ok(await field(key).isHidden());
+   if(scenario==='flat-stop'){
+    await mode.selectOption('length');
+    assert.ok(await field('grooveLength').isVisible());assert.ok(await field('endGap').isHidden());
+    await field('grooveLength').fill('16');const stopped=await preview();
+    near(stopped.grooveLength,16);near(stopped.endWall,10);near(stopped.length,16);
+    point(stopped.endPoint,0,0,10);assert.match(await run.innerText(),/溝 16 mm.*残り 10 mm/);
+    await field('showExploded').check();await capture('flat-stop-exploded');
+    assert.ok(!await field('reverseEntry').isVisible());
+    await mode.selectOption('wall');near((await preview()).endWall,10);
+    assert.ok(await field('grooveLength').isHidden());assert.ok(await field('endWall').isVisible());
+    await field('endWall').fill('26');
+    await dialog.locator('.command-guard').filter({hasText:'接合面の長さ'}).waitFor();
+    assert.ok(await btn('apply').isDisabled());assert.equal(await run.textContent(),'');
+    await field('endWall').fill('4');near((await preview()).grooveLength,22);
+    await dialog.locator('[data-guide-view=detail]').click();
+    await field('endGap').fill('0.25');near((await preview()).length,21.75);
+    await field('showExploded').uncheck();await btn('apply').click();await dialog.waitFor({state:'hidden',timeout:95000});
+    const saved=await save(),spec=saved.features.at(-1).spec;
+    assert.equal(spec.lengthMode,'wall');near(spec.endWall,4);near(spec.endGap,.25);
+    assert.equal(spec.grooveLength,undefined);assert.equal(spec.reverseEntry,undefined);
+    await loadPlate(saved);await q('#features .row-label').last().click();
+    point((await preview()).endPoint,0,0,4);assert.equal(await mode.inputValue(),'wall');
+    assert.ok(await field('endWall').isVisible());assert.ok(await field('grooveLength').isHidden());
+    await dialog.locator('[data-role=entry-mode]').selectOption('face');
+    near((await preview()).insertionAxis[2],-1);
+    await field('reverseEntry').check();point((await preview()).endPoint,0,0,22);
+    await field('showExploded').check();await capture('flat-stop-reversed');await field('showExploded').uncheck();
+    await mode.selectOption('through');near((await preview()).length,26);
+    await btn('apply').click();await dialog.waitFor({state:'hidden',timeout:95000});
+    const edited=await save();assert.equal(edited.features.length,saved.features.length);
+    for(const k of ['entryEdge','lengthMode','grooveLength','endWall','endGap','reverseEntry'])
+     assert.equal(edited.features.at(-1).spec[k],undefined,k);
+    console.log('PASS stopped dovetail, two length modes, end gap, invalid depth, exploded preview, reload, reverse and return to through');
+    assert.deepEqual(errors,[]);return;
+   }
    const first=await field('target').inputValue();
    assert.deepEqual([first,await field('other').inputValue()].sort(),['left','right']);
    assert.ok(!await field('twist').isVisible());
@@ -1138,6 +1241,6 @@ async function verify(scenario){
 try{
  const scenarios=['lids','selection','holes','thread','extras','edge-series','placement','related','copy-tap','copy-edge','manual','copy-grid','layout-copy','inspect-change','edge-loop','preset-copy','switch-bed','transfer-fit','hole-align','dock-shaft'];
  scenarios.push('brief-menu','brief-snap','brief-move','brief-drag');
-  scenarios.push('flat-menu','flat-dovetail');
+  scenarios.push('flat-menu','flat-priority','flat-dovetail','flat-stop');
  for(const scenario of only||scenarios){assert.ok(scenarios.includes(scenario),scenario);await verify(scenario);}
 }finally{if(!remote)await new Promise(r=>server.close(r));}

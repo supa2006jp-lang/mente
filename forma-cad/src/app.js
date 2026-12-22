@@ -6609,10 +6609,13 @@ function showDovetailAssembly(info){
  const axis=new THREE.Vector3(...info.insertionAxis);
  // Looking straight into the slot makes the separated halves overlap on
  // screen. Show their actual displacement, then return to the picked view.
- if(Math.abs(camera.getWorldDirection(new THREE.Vector3()).dot(axis))>.9){
+ // With a stop, show the open side of the receiver and its end face.
+ const stopped=!!info.endPoint;
+ if(stopped||Math.abs(camera.getWorldDirection(new THREE.Vector3()).dot(axis))>.9){
   const target=controls.target.clone(),distance=camera.position.distanceTo(target);
-  const direction=new THREE.Vector3(...info.entry.along).negate()
-   .addScaledVector(axis,-.62).addScaledVector(new THREE.Vector3(...info.normal),-.3).normalize();
+  const direction=new THREE.Vector3(...(info.entry?.along||info.across)).negate()
+   .addScaledVector(axis,stopped?-.46:-.62)
+   .addScaledVector(new THREE.Vector3(...info.normal),stopped?-1.15:-.3).normalize();
   camera.up.copy(axis).negate();
   camera.position.copy(target).addScaledVector(direction,distance);
   resetViewControls(target,controls.enabled);

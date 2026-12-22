@@ -89,7 +89,11 @@ export function measureFinish(command,v,{analysis,fit,rimRadius,extent}={}){
  }
  case 'dovetail':
   add('凸部の先端幅',v.width+2*v.depth*Math.tan(v.angle*Math.PI/180));
-  add('左右のすき間合計',2*v.clearance);add('差し込み長さ',a.length);break;
+  add('左右のすき間合計',2*v.clearance);add('差し込み長さ',a.length);
+  if(a.lengthMode==='length'||a.lengthMode==='wall'){
+   add('溝の長さ',a.grooveLength);add('反対端に残す厚さ',a.endWall);
+  }
+  break;
  case 'storageTray':
   add('外幅',a.width);add('奥行き',a.height);add('本体の高さ',a.top??v.floor+v.depth);
   add('ポケットの深さ',v.depth);count('ポケット数',a.pockets?.length);break;

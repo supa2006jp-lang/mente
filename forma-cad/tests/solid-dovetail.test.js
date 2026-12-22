@@ -55,6 +55,86 @@ test('a selected upper seam produces a centred trapezoid and permits insertion f
  }finally{bodies.forEach(s=>s.delete());}
 });
 
+function overlapAt(male,female,dz){
+ const copy=male.clone().translate([0,0,dz]),common=copy.intersect(female);
+ try{return R.measureVolume(common);}finally{common.delete();copy.delete();}
+}
+
+test('stopped dovetail leaves material at the requested station and stops the real tongue there',async()=>{
+ const bodies=pair();
+ try{
+  await check(bodies,top,{lengthMode:'length',grooveLength:16},async(info,male,female)=>{
+   near(info.fullLength,30);near(info.endWall,14);near(info.length,16);near(info.endGap,0);
+   xyz(info.entryPoint,[0,0,30]);xyz(info.endPoint,[0,0,14]);
+   const area=4*(10+4*Math.tan(12*Math.PI/180));
+   near(R.measureVolume(male),24000+16*area);
+   const probe=R.makeBox([1,-1,0],[3,1,30]),material=probe.intersect(female);
+   try{near(R.measureVolume(material),4*14);}finally{material.delete();probe.delete();}
+   for(const dz of [32,16,8,.1,0])near(overlapAt(male,female,dz),0);
+   near(overlapAt(male,female,-.1),.1*area);
+   await closed(male);await closed(female);
+  });
+  await check(bodies,top,{lengthMode:'wall',endWall:4,endGap:.25},async(info,male,female)=>{
+   near(info.grooveLength,26);near(info.length,25.75);xyz(info.endPoint,[0,0,4]);
+   near(overlapAt(male,female,-.25),0);assert.ok(overlapAt(male,female,-.3)>2);
+   await closed(male);await closed(female);
+  });
+  // Default / legacy projects keep the far end open.
+  await check(bodies,top,{},(info,male,female)=>{
+   near(info.length,30);near(info.endWall,0);near(overlapAt(male,female,-1),0);
+  });
+ }finally{bodies.forEach(s=>s.delete());}
+});
+
+test('stopped length is measured from the chosen edge, including the bottom, side and reversed contact',async()=>{
+ const bodies=pair(),options={lengthMode:'length',grooveLength:12};
+ try{
+  await check(bodies,makeEdge([0,-20,0],[0,20,0]),options,info=>xyz(info.endPoint,[0,0,12]));
+  await check(bodies,makeEdge([0,20,0],[0,20,30]),options,info=>{
+   xyz(info.endPoint,[0,8,15]);near(info.fullLength,40);near(info.endWall,28);
+  });
+  await check(bodies,makeEdge(top.b,top.a),{...options,target:'b',other:'a',offset:2},info=>xyz(info.endPoint,[0,2,18]));
+  for(const reverseEntry of [false,true]){
+   await check(bodies,undefined,{...options,reverseEntry,offset:2},info=>{
+    near(info.entryPoint[2],reverseEntry?0:30);near(info.endPoint[2],reverseEntry?12:18);
+    near(Math.abs(info.endPoint[1]),2);near(info.endWall,18);
+   });
+  }
+ }finally{bodies.forEach(s=>s.delete());}
+});
+
+test('on a sloping far end the remaining thickness is measured at the shortest side across the slot',async()=>{
+ const profile=length=>R.draw([-20,0]).lineTo([20,10]).lineTo([20,30]).lineTo([-20,30]).close()
+  .sketchOnPlane(new R.Plane([0,0,0],[0,1,0],[1,0,0])).extrude(length);
+ const bodies=new Map([['a',profile(-20)],['b',profile(20)]]);
+ try{
+  await check(bodies,top,{lengthMode:'wall',endWall:5},async(info,male,female)=>{
+   const expected=25-(joint.width/2+joint.depth*Math.tan(12*Math.PI/180)+joint.clearance)/4;
+   near(info.fullLength,expected);near(info.grooveLength,expected-5);
+   near(info.endPoint[2],30-expected+5);
+   await closed(male);await closed(female);
+  });
+  assert.throws(()=>makeDovetail(bodies,{...joint,entryEdge:top,lengthMode:'length',grooveLength:24}),/接合面の長さ/);
+ }finally{bodies.forEach(s=>s.delete());}
+});
+
+test('stopped joints reject unbuildable limits, an obstructed entrance and a missing back wall',()=>{
+ const bodies=pair(),spec={...joint,entryEdge:top,lengthMode:'length',grooveLength:16};
+ const bad=(change,reason)=>assert.throws(()=>makeDovetail(bodies,{...spec,...change}),reason);
+ try{
+  for(const grooveLength of [0,-1,NaN,30,31])bad({grooveLength},/接合面の長さ/);
+  for(const endWall of [0,30,'5'])bad({lengthMode:'wall',endWall},/反対端/);
+  bad({lengthMode:'bad'},/加工範囲/);bad({endGap:3},/奥のすき間/);
+  bad({grooveLength:1,endGap:1},/凸部/);
+  const probe=R.makeBox([1,-1,0],[3,1,14]),receiver=bodies.get('b');
+  try{bodies.set('b',receiver.cut(probe));}finally{receiver.delete();probe.delete();}
+  bad({},/溝の奥/);
+  bodies.get('b').delete();bodies.set('b',R.makeBox([0,-20,0],[20,20,35]));
+  bad({},/差し込み口/);
+  near(R.measureVolume(bodies.get('a')),24000);near(R.measureVolume(bodies.get('b')),28000);
+ }finally{bodies.forEach(s=>s.delete());}
+});
+
 test('uses the selected midpoint even on a partial contact and never silently moves to another edge',async()=>{
  const bodies=pair(12);
  try{
@@ -78,6 +158,9 @@ test('entry follows the model in three dimensions, independently of camera and p
    xyz(info.entryPoint,pos([0,0,30]));xyz(info.insertionAxis,dir([0,0,-1]).toArray());near(info.length,30);
    await closed(a);await closed(b);
   });
+  await check(bodies,makeEdge(pos(top.a),pos(top.b)),{lengthMode:'wall',endWall:5},async(info,a,b)=>{
+   xyz(info.endPoint,pos([0,0,5]));near(info.length,25);await closed(a);await closed(b);
+  });
  }finally{bodies.forEach(s=>s.delete());}
 });
 
@@ -92,6 +175,22 @@ test('the saved operation replays both solids at the selected edge',()=>{
  const replay=runOperation(saved.features,{type:'replay',before:saved.features,start:2,forceFull:true}).features[2];
  assert.deepEqual(replay.spec.entryEdge,top);assert.equal(replay.outputs.length,2);
  xyz(replay.analysis.dovetail.entryPoint,[0,0,30]);
+});
+
+test('native saved stopped joints rebuild both outputs and retain the specified dimension after upstream changes',()=>{
+ for(const setting of [{lengthMode:'wall',endWall:5},{lengthMode:'length',grooveLength:16}]){
+  const a={...defaults,kind:'extrusion',id:'a',name:'左',width:20,height:40,depth:30,x:-10};
+  const b={...a,id:'b',name:'右',x:10},spec={...joint,...setting,endGap:.15};
+  const features=[a,b,{kind:'cadop',id:'joint',name:'蟻継ぎ',spec,...runOperation([a,b],spec)}];
+  const saved=JSON.parse(JSON.stringify({format:'forma-cad',version:1,features}));
+  validateProject(saved);
+  saved.features[0].depth=saved.features[1].depth=32;
+  const replay=runOperation(saved.features,{type:'replay',before:features,start:0,forceFull:true}).features[2];
+  assert.equal(replay.outputs.length,2);assert.deepEqual(replay.spec,spec);
+  const info=replay.analysis.dovetail;
+  near(info.fullLength,32);near(info.grooveLength,setting.grooveLength??27);
+  near(info.endWall,setting.endWall??16);near(info.length,info.grooveLength-.15);
+ }
 });
 
 test('only a single straight seam gets a partner, excluding line-only contacts and unavailable bodies',()=>{

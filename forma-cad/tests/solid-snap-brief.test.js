@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {worldPoint} from '../src/frames.js';
 import {holeReferences,snapHolePosition} from '../src/hole-position-snap.js';
 import {menuView,briefActions} from '../src/solid-brief.js';
-import {commandPreferences,recommend} from '../src/solid-suggestions.js';
+import {commandPreferences,recommend,selectionPriority} from '../src/solid-suggestions.js';
 
 const project=([x,y])=>({x:320+10*x,y:260-10*y});
 const plate=(holes=[])=>({plane:'XY',outer:[[-30,-20],[30,-20],[30,20],[-30,20]],holes,offset:10});
@@ -148,6 +148,41 @@ test('compact menu preserves direct edits, prioritises context and caps unique a
  assert.deepEqual(briefActions({suggested:['only','only']}),['only']);
  const order=recommend(['shell','hole','extrude','sketch-on-face-grid','offset-plane-tool','direct-pull'].map(id=>({id})),{kind:'plane'},null,6);
  assert.equal(order.length,6);assert.deepEqual(order.slice(0,2).map(a=>a.id),['extrude','hole']);
+});
+
+test('face and body priority use the actual commands without losing an action or elevating unrelated holes',()=>{
+ const actions=['body-quick-move','hole-a','sketch-on-face-grid','direct-mirror','model-resize-tool','mirror-selected-face',
+  'split-tool','color-selected-faces','body-quick-copy','direct-pull','extrude','hole','offset-plane-tool','shell','delete']
+  .map(id=>({id,...(id==='hole-a'?{holeId:'a'}:{})}));
+ const ids=items=>items.map(a=>a.id);
+ const prefs=commandPreferences(storage());
+ prefs.toggle({id:'split-tool'});prefs.used({id:'body-quick-move'});
+ const face=selectionPriority(actions,{kind:'plane'},prefs);
+ assert.deepEqual(ids(face.primary),['extrude','hole','sketch-on-face-grid','direct-pull','shell','offset-plane-tool','mirror-selected-face','color-selected-faces']);
+ assert.deepEqual(ids(face.rest).slice(0,2),['split-tool','body-quick-move']);
+ assert.deepEqual(ids(recommend(actions,{kind:'plane'},prefs)),ids(face.primary).slice(0,5));
+ const body=selectionPriority(actions,{kind:'body'},prefs);
+ assert.deepEqual(ids(body.primary),['split-tool','body-quick-move','body-quick-copy','direct-mirror','model-resize-tool']);
+ assert.deepEqual(ids(recommend(actions,{kind:'body'},prefs)),ids(body.primary));
+ for(const {primary,rest} of [body,face]){
+  assert.equal(primary.length+rest.length,actions.length);
+  assert.deepEqual(new Set([...primary,...rest]),new Set(actions));
+  assert.ok(rest.some(a=>a.holeId==='a'));
+ }
+ assert.deepEqual(ids(actions.slice(0,2)),['body-quick-move','hole-a']);
+ assert.equal(selectionPriority(actions,{kind:'edge'},prefs),null);
+ assert.equal(selectionPriority(actions,{kind:'point'},prefs),null);
+});
+
+test('selected cylinder walls, two faces and a multi-body selection have independent priorities',()=>{
+ const actions=['join','body-quick-copy','assembly-tool','color-selected-faces','pull','align','thread-selected-surface',
+  'pattern-selected-cylinder','shell','extrude','body-quick-cut','body-quick-move'].map(id=>({id}));
+ const first=ctx=>selectionPriority(actions,ctx).primary.map(a=>a.id);
+ assert.deepEqual(first({kind:'surface',faceCount:1}),['thread-selected-surface','pull','color-selected-faces','pattern-selected-cylinder']);
+ for(const kind of ['multi','surface'])assert.deepEqual(first({kind,faceCount:2}),['extrude','shell','align','color-selected-faces']);
+ assert.deepEqual(first({kind:'multi',faceCount:0}),['join','body-quick-cut','assembly-tool','body-quick-move','body-quick-copy']);
+ assert.equal(selectionPriority([{id:'hole',reason:'選択ロック'}],{kind:'plane'}),null);
+ assert.equal(selectionPriority(actions,{kind:'multi',edges:[{}]}),null);
 });
 
 test('usage ranking stores only recent command families and keeps unavailable operations out',()=>{

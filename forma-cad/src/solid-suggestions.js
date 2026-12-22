@@ -45,14 +45,49 @@ export function commandPreferences(storage){
  };
 }
 
+// Rank the actual selection buttons, not the category they belong to.
+// For example, a mirror through the selected face is different from
+// opening the mirror tool for a whole body.
+const faceTools=[
+ 'extrude','hole','sketch-on-face-grid','direct-pull','shell','offset-plane-tool','align','boss',
+ 'mirror-selected-face','mirror-join-selected-face','sketch-perpendicular-face','color-selected-faces',
+ 'photo-selected-face','toggle-face-photo','remove-face-photo','opposite-face-ground','selection-print-bed'
+];
+const surfaceTools=[
+ 'thread-selected-surface','pull','direct-pull','color-selected-faces',
+ 'pattern-selected-cylinder','wrap-selected-cylinder','image-relief-selected-cylinder'
+];
+const bodyTools=[
+ 'body-quick-move','body-quick-copy','direct-mirror','model-resize-tool','split-tool',
+ 'join-tool','body-quick-cut','body-quick-dimensions','direct-circular','direct-rectangular',
+ 'linked-copies-open','body-selection-color','isolate-selection','selection-library-save-selected','print-layout-tool'
+];
 const priorities={
- plane:['extrude','hole','sketch-on-face-grid','shell','direct-pull','offset-plane-tool'],
- surface:['thread-selected-surface','pull','direct-pull','body-quick-dimensions','section-toggle','fit-selection'],
+ plane:faceTools,surface:surfaceTools,body:bodyTools,
  edge:['fillet','chamfer','dovetail-tool','direct-coil','dimension-measure-open','body-quick-dimensions','fit-selection'],
  point:['point-hole','body-quick-move','dimension-measure-open','fit-selection'],
- multi:['join','join-tool','align','body-quick-cut','assembly-tool','assembly-audit-tool','body-quick-move','print-layout-tool'],
- body:['body-quick-move','cut-tool','shell-tool','split-tool','body-quick-dimensions','print-layout-tool']
+ multi:['join','join-tool','body-quick-cut','assembly-tool','assembly-audit-tool',...bodyTools]
 };
+
+function selectionKind(ctx){
+ // The app reports "multi" for two selected faces on different solids.
+ if(ctx.faceCount>1&&(ctx.kind==='multi'||ctx.kind==='surface'))return 'plane';
+ return ctx.kind;
+}
+const headings={plane:'面の操作',surface:'面の操作',body:'ボディの操作',multi:'複数ボディの操作'};
+
+export function selectionPriority(actions,ctx,prefs){
+ const kind=selectionKind(ctx),label=headings[kind];
+ if(!label||kind==='multi'&&ctx.edges?.length)return null;
+ const available=new Map(actions.filter(a=>!a.reason).map(a=>[a.id,a]));
+ const direct=new Set(priorities[kind].map(id=>available.get(id)).filter(Boolean));
+ if(!direct.size)return null;
+ // A star or a recent command can move up within its own section only.
+ const pinned=prefs?.favorites(actions)||[],recent=prefs?.recent(actions)||[];
+ const primary=[...new Set([...pinned.filter(a=>direct.has(a)),...direct])];
+ const rest=[...new Set([...pinned,...recent,...actions])].filter(a=>!direct.has(a));
+ return {label,faces:kind==='plane'||kind==='surface',primary,rest};
+}
 export function recommend(actions,ctx,prefs,limit=5){
  const chosen=[],used=new Set();
  function add(item){
@@ -60,8 +95,12 @@ export function recommend(actions,ctx,prefs,limit=5){
   chosen.push(item);used.add(family(item));
  }
  const byId=new Map(actions.map(a=>[a.id,a]));
- const order=priorities[ctx.kind]||priorities.body;
- // Reserve two positions for the most relevant tools for this selection.
+ const order=priorities[selectionKind(ctx)]||priorities.body;
+ const context=selectionPriority(actions,ctx,prefs);
+ if(context){
+  for(const item of context.primary)add(item);
+  if(chosen.length===limit)return chosen;
+ }
  for(const pinned of prefs?.favorites(actions).slice(0,2)||[])add(pinned);
  for(const id of order)if(chosen.length<4)add(byId.get(id));
  for(const recent of prefs?.recent(actions)||[])add(recent);

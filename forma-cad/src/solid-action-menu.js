@@ -2,7 +2,7 @@ import {actionGroups,solidHoles,holeAtPoint,solidCommands,matchSolidCommands,mis
 import {selectionInfo} from './solid-selection-info.js';
 import {featureTools,copySettings} from './solid-feature-tools.js';
 import {machiningPresets,presetDescription,presetSettings} from './solid-presets.js';
-import {commandPreferences,recommend,commandHint} from './solid-suggestions.js';
+import {commandPreferences,recommend,selectionPriority,commandHint} from './solid-suggestions.js';
 import {menuView,markBriefActions} from './solid-brief.js';
 import {quickEditor,dimensionId} from './solid-quick-edit.js';
 import {createInlineEditor} from './solid-inline-editor.js';
@@ -64,9 +64,10 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
  const size=q('size'),shortcuts=q('shortcuts');
  const targets=q('targets');
  const modeRow=q('mode-row'),more=q('more'),mode=q('menu-mode');
- const counter=q('command-title').querySelector('span'),hint=q('command-hint');
+ const title=q('command-title'),counter=title.querySelector('span'),hint=q('command-hint');
  const search=panel.querySelector('input'),list=q('command-list'),fast=q('fast-tools'),top=q('recommend');
  let current=null,actions=[],holes=[],category='',aimed=null,source=null,focus=null,returnButton=null;
+ let pickedFeature=false;
  const lookup=id=>doc.getElementById(id),categoryButtons=new Map(),editors=new Map();
  function same(a,b){
   return a&&b&&a.key===b.key&&a.history===b.history&&a.size===b.size&&a.count===b.count&&a.sketchReady===b.sketchReady&&
@@ -82,7 +83,7 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
   more.hidden=!view.simple;
   more.setAttribute('aria-expanded',String(!brief));
   more.textContent=brief?'その他の操作　⌄':'簡易表示に戻る　⌃';
-  if(brief&&current)markBriefActions({quick,origin,shortcuts,top,actions,prefs,command,current});
+  if(brief&&current)markBriefActions({quick,origin,shortcuts,top,actions,prefs,command,current,pickedFeature});
  }
  function changeView(name,open=false){
   preview.clear();expanded=open;
@@ -358,6 +359,9 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
   const visible=query?matchSolidCommands(actions,query):
    category==='saved'?prefs.favorites(actions):category==='recent'?prefs.recent(actions):
    front||category==='all'?actions:actions.filter(a=>a.group===category);
+  // Restore the live controls before redrawing or switching views. They
+  // retain their own listeners, keyboard focus targets and inline editors.
+  if(origin.parentElement!==home)title.before(quick,origin,shortcuts);
   list.replaceChildren();list.hidden=!active&&!front;top.hidden=!!active||front;
   quick.hidden=!!active||!quick.childElementCount;origin.hidden=!!active||!origin.childElementCount;
   shortcuts.hidden=!!active||!shortcuts.childElementCount;
@@ -375,15 +379,32 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
    // render the remaining commands once, with the most relevant first.
    const shown=new Set([quick,origin,shortcuts].flatMap(box=>
     [...box.querySelectorAll('[data-command]')].map(el=>el.dataset.command)));
-   const leading=[...visible.filter(item=>item.entryEdge),...recommend(visible,current,prefs)];
-   for(const item of [...leading,...visible]){
+   const remaining=visible.filter(item=>!shown.has(item.id));
+   const context=selectionPriority(remaining,current,prefs);
+   const leading=context?.primary||[...remaining.filter(item=>item.entryEdge),...recommend(remaining,current,prefs)];
+   const first=context?make('div','solid-priority'):list;
+   if(context){
+    first.setAttribute('role','group');first.setAttribute('aria-label',context.label);
+    first.append(make('strong','',context.label));list.append(first);
+   }
+   for(const item of leading){
     if(shown.has(item.id))continue;
-    const el=row(item);
-    if(leading.includes(item))el.dataset.priority='';
-    list.append(el);shown.add(item.id);
+    const el=row(item);el.dataset.priority='';first.append(el);shown.add(item.id);
+   }
+   // Directly picked machining stays at the top. The original extrusion
+   // and unrelated holes must not push the selected face/body tools down.
+   if(context&&!pickedFeature){
+    if(!quick.querySelector('[data-command=thread-selected-surface]'))list.append(quick);
+    // Print-bed, coplanar-face and fit tools use the selected face too.
+    (context.faces?first:list).append(shortcuts);
+    list.append(origin);
+   }
+   for(const item of context?.rest||remaining){
+    if(shown.has(item.id))continue;
+    list.append(row(item));shown.add(item.id);
    }
    shown.delete('existing-holes');
-   counter.textContent=(shown.size+local.length+list.querySelectorAll('[data-edit]').length)+'件';
+   counter.textContent=(shown.size+local.length+list.querySelectorAll('.solid-row [data-edit]').length)+'件';
   }else if(active==='saved'||active==='recent'){
    for(const item of visible)list.append(row(item));
    if(!visible.length&&!savedItems.length)list.append(make('span','','操作名の右にある☆を押すと固定できます。ここには今使える操作だけが並びます。'));
@@ -400,7 +421,10 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
      list.append(action);
     }
    }
-   for(const [key,label] of actionGroups){
+   const matches=flat&&query&&selectionPriority(visible,current,prefs);
+   if(matches){
+    for(const item of [...matches.primary,...matches.rest])list.append(row(item));
+   }else for(const [key,label] of actionGroups){
     const rows=visible.filter(a=>a.group===key);
     if(!rows.length)continue;
     if(!flat&&(query||category==='all'))list.append(make('strong','',label));
@@ -526,6 +550,7 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
   focus=target||(holes.length===1&&c.kind==='body'&&!c.point?holes[0]:null);
   source=target?null:sourceAtPoint(c,actions);
   const edgeTool=source&&['fillet','chamfer'].includes(source.op)?editor(source):null;
+  pickedFeature=!!(target||source?.thread||edgeTool);
   size.textContent=edgeTool?.title||selectionInfo(c,target?.mouths.find(f=>f.target===c.ids[0])||target?.mouths[0]);
   size.hidden=!size.textContent;
   if(source?.op==='fillet')actions=actions.filter(appropriate);

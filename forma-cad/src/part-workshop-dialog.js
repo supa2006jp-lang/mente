@@ -31,6 +31,7 @@ export function createPartWorkshop({showDovetailAssembly,scene,meshes,host,camer
  compact.textContent=`
   body:has(#part-workshop-dialog[open][data-workshop=dovetail]) #edge-overlay {display:none!important}
   #part-workshop-dialog[data-workshop=dovetail] [data-role=entry-note] {font-size:12px;line-height:1.5;color:#315466;margin:5px 0}
+  #part-workshop-dialog[data-workshop=dovetail] [data-role=run-info]:not(:empty) {font-size:12px;line-height:1.6;font-variant-numeric:tabular-nums;margin:5px 0 8px;color:#20546b;font-weight:600}
   #part-workshop-dialog[data-workshop=dovetail] label[hidden] {display:none!important}
   #part-workshop-dialog[data-workshop=offsetHinge] {padding:12px 16px;font-size:13px}
   #part-workshop-dialog[data-workshop=offsetHinge] label{margin:4px 0}
@@ -690,7 +691,33 @@ export function createPartWorkshop({showDovetailAssembly,scene,meshes,host,camer
  }
  function stop(){playing=false;cancelAnimationFrame(playFrame);if(action('play'))action('play').textContent='▶ 再生';}
  function clear(){swingMarks?.dispose();swingMarks=null;supports?.clear();if(group){group.traverse(o=>{o.geometry?.dispose();if(Array.isArray(o.material))o.material.forEach(m=>m.dispose());else o.material?.dispose();});scene.remove(group);group=null;}for(const [mesh,visible]of hidden)mesh.visible=visible;hidden=[];delete host.dataset.workshopPreview;}
+ let assemblyViewKey,assemblyLift;
+ function separatedLift(info){
+  // Fit a visible gap between the projected silhouettes, even when a
+  // short joint sits on a much larger body. Only the preview is moved.
+  const axis=new THREE.Vector3(...info.insertionAxis).negate();
+  const up=axis.clone().projectOnPlane(camera.getWorldDirection(new THREE.Vector3())).normalize();
+  const p=new THREE.Vector3();
+  function extent(mesh,sign){
+   const attr=mesh.geometry.getAttribute('position');
+   let max=-Infinity;
+   for(let i=0;i<attr.count;i++)max=Math.max(max,sign*p.fromBufferAttribute(attr,i).dot(up));
+   return max;
+  }
+  const gap=Math.max(3,Math.min(info.fullLength*.2,10));
+  const distance=(extent(group.children[0],-1)+extent(group.children[1],1)+gap)/Math.max(.1,axis.dot(up));
+  return axis.multiplyScalar(Math.max(info.fullLength+10,distance));
+ }
  function endAssemblyView(){restoreAssemblyView?.();restoreAssemblyView=null;}
+ function markDovetailStop(info){
+  // The marker follows the actual clearance profile. It only exists in
+  // the separated preview, never in the solids or their export.
+  const points=info.endProfile.map(([x,y])=>new THREE.Vector2(x,y));
+  const floor=new THREE.ShapeGeometry(new THREE.Shape(points));
+  const pose=new THREE.Matrix4().makeBasis(new THREE.Vector3(...info.across),new THREE.Vector3(...info.normal),new THREE.Vector3(...info.insertionAxis).negate());
+  floor.applyMatrix4(pose.setPosition(...info.endPoint));
+  group.add(new THREE.Mesh(floor,new THREE.MeshBasicMaterial({color:0x5deed1,side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1})));
+ }
  function close(){endAssemblyView();leaveCoverDetail();version++;clearTimeout(timer);stop();comparison=null;worker.reset();clear();supports=null;handle.hidden=true;drag=null;cached=null;busy=false;resultCache.clear();patternCache.clear();cacheBytes=0;requestHistory=history=original=null;dialog.close();delete host.dataset.motionPose;}
  function invalidate(){version++;clearTimeout(timer);if(busy||comparison)worker.reset();comparison=null;busy=false;cached=null;action('preview').disabled=false;rangeRows=[];role('range').replaceChildren();
   supports?.clear();
@@ -702,15 +729,29 @@ export function createPartWorkshop({showDovetailAssembly,scene,meshes,host,camer
   role('error').textContent='';action('apply').disabled=type!=='motionSetup';role('status').textContent='設定を変更しました。プレビューで形状を確認してください';stats();}
  function addMesh(output,color,opacity=1){const mesh=new THREE.Mesh(geometry(output),new THREE.MeshStandardMaterial({color,transparent:opacity<1,opacity,roughness:.65,side:THREE.DoubleSide,depthWrite:opacity===1}));group.add(mesh);return mesh;}
  function render(result){clear();group=new THREE.Group();group.userData.commandAid={command:type,analysis:result.analysis[type]};scene.add(group);
-  for(const [i,o]of result.outputs.entries()){const shown=addMesh(o,(type==='dovetail'||type==='ratchet'||type==='offsetHinge')?(i?0x4599c6:0xe6ad45):0xe0b96c);if(type==='dovetail'&&$('showExploded').checked&&i===0)shown.position.fromArray(result.analysis.dovetail.insertionAxis).multiplyScalar((result.analysis.dovetail.entryPoint?-1:1)*(result.analysis.dovetail.length+10));const mesh=meshes.get(o.id);if(mesh){hidden.push([mesh,mesh.visible]);mesh.visible=false;}}
+  for(const [i,o]of result.outputs.entries()){
+   addMesh(o,(type==='dovetail'||type==='ratchet'||type==='offsetHinge')?(i?0x4599c6:0xe6ad45):0xe0b96c);
+   const mesh=meshes.get(o.id);if(mesh){hidden.push([mesh,mesh.visible]);mesh.visible=false;}
+  }
   if(type==='dovetail'){
    const info=result.analysis.dovetail;
-   if(info.entryPoint&&$('showExploded').checked){
-    if(!restoreAssemblyView){
+   showDovetailRun(info);
+   if($('showExploded').checked&&info.entryPoint){
+    const viewKey=[!!info.endPoint,...info.insertionAxis,...info.normal,...result.outputs.map(o=>o.id)].join(',');
+    if(viewKey!==assemblyViewKey)endAssemblyView();
+    assemblyViewKey=viewKey;
+    const first=!restoreAssemblyView;
+    if(first){
      restoreAssemblyView=showDovetailAssembly(info);
-     fitWorkshop();
+     assemblyLift=info.endPoint?separatedLift(info):new THREE.Vector3(...info.insertionAxis).multiplyScalar(-info.fullLength-10);
     }
-   }else endAssemblyView();
+    group.children[0].position.copy(assemblyLift);
+    if(info.endProfile)markDovetailStop(info);
+    if(first)fitWorkshop();
+   }else{
+    endAssemblyView();
+    if($('showExploded').checked)group.children[0].position.fromArray(info.insertionAxis).multiplyScalar(info.fullLength+10);
+   }
    requestViewportRender();
   }
   if(type==='storageTray'&&$('showParts').checked){for(const pocket of result.analysis.storageTray.pockets){const source=meshes.get(pocket.id);if(!source)continue;const ghost=new THREE.Mesh(source.geometry.clone(),new THREE.MeshStandardMaterial({color:0x37a5bd,transparent:true,opacity:.3,depthWrite:false}));ghost.position.fromArray(pocket.translation);group.add(ghost);}}
@@ -780,6 +821,12 @@ export function createPartWorkshop({showDovetailAssembly,scene,meshes,host,camer
   if(type==='dovetail'){
    if(useEntryEdge()){spec.entryEdge=entryEdge;spec.twist=0;}
    else if(face?.bodyId===spec.target){spec.faceNormal=face.normal;if(face.point)spec.facePoint=face.point;}
+   if(spec.lengthMode==='through'){
+    for(const k of ['lengthMode','grooveLength','endWall','endGap','reverseEntry'])delete spec[k];
+   }else{
+    delete spec[spec.lengthMode==='length'?'endWall':'grooveLength'];
+    if(spec.entryEdge||!spec.reverseEntry)delete spec.reverseEntry;
+   }
    return spec;
   }
   spec.targets=selected();if(!spec.targets.length)throw Error('対象ボディを選択してください');
@@ -817,9 +864,10 @@ export function createPartWorkshop({showDovetailAssembly,scene,meshes,host,camer
    return hollow+text+'\n'+foot+'\n'+pose;
   }
   if(type==='dovetail'&&result.analysis.dovetail.entryPoint){
-   const {insertionAxis, length}=result.analysis.dovetail;
-   const how=insertionAxis[2]<-.99999?'上から下へ':insertionAxis[2]>.99999?'下から上へ':'選んだ辺から内側へ';
-   return '金色の凸部を青い溝に、'+how+' '+Number(length.toFixed(2))+' mm 差し込みます。';
+   const {insertionAxis:v,length,entry,endGap,lengthMode}=result.analysis.dovetail;
+   const how=v[2]<-.99999?'上から下へ':v[2]>.99999?'下から上へ':v[0]>.99999?'左から右へ':v[0]<-.99999?'右から左へ':v[1]>.99999?'手前から奥へ':v[1]<-.99999?'奥から手前へ':entry?'選んだ辺から内側へ':'入口から内側へ';
+   const stop=lengthMode==='through'?'':endGap?' 奥に '+Number(endGap.toFixed(3))+' mm のすき間が残ります。':' 凸部が溝の奥で止まります。';
+   return '金色の凸部を青い溝に、'+how+' '+Number(length.toFixed(3))+' mm 差し込みます。'+stop;
   }
   if(type==='dovetail')return '金色：凸側 ／ 青：凹側。差し込み方向の両端に溝を開きます。';
   const tray=result.analysis.storageTray;
@@ -830,7 +878,7 @@ export function createPartWorkshop({showDovetailAssembly,scene,meshes,host,camer
   try{
    if(getFeatures()!==original)throw Error('モデルが変更されました。開き直してください');
    spec=read();
-   const signature=JSON.stringify(spec),reusable=type==='storageTray'||type==='offsetHinge';
+   const signature=JSON.stringify(spec),reusable=type==='dovetail'||type==='storageTray'||type==='offsetHinge';
    const previous=reusable?resultCache.get(signature):null;
    let result;
    if(previous){cacheHits++;resultCache.delete(signature);resultCache.set(signature,previous);result=previous.result;}
@@ -883,8 +931,27 @@ export function createPartWorkshop({showDovetailAssembly,scene,meshes,host,camer
   catch(error){if(dialog.open){role('error').textContent=error.message;busy=false;action('apply').disabled=false;}}
  }
  function useEntryEdge(){return !!entryEdge&&role('entry-mode')?.value==='edge';}
+ function showDovetailRun({fullLength,grooveLength,endWall,lengthMode}){
+  const mm=n=>Number(n.toFixed(3));
+  const through=lengthMode==='through';
+  // Initialise from the measured contact and keep the stop in place when
+  // changing between length measured from the entry and thickness left over.
+  const summary=role('run-info');
+  if(!through||!summary.dataset.stopped){
+   if(lengthMode!=='length')$('grooveLength').value=mm(through?fullLength/2:grooveLength);
+   if(lengthMode!=='wall')$('endWall').value=mm(through?Math.min(3,fullLength/2):endWall);
+  }
+  if(!through)summary.dataset.stopped='1';
+  summary.textContent='全長 '+mm(fullLength)+' mm'+(through?'　両端に開口':'　溝 '+mm(grooveLength)+' mm　残り '+mm(endWall)+' mm');
+  if(!through&&$('showExploded').checked)summary.append(document.createElement('br'),'青緑の面が溝の突き当たりです。');
+ }
  function syncDovetail(){
   const active=useEntryEdge();
+  const mode=$('lengthMode').value,stopped=mode!=='through';
+  for(const [key,enabled]of Object.entries({grooveLength:mode==='length',endWall:mode==='wall',endGap:stopped,reverseEntry:stopped&&!active})){
+   const input=$(key);input.parentElement.hidden=input.disabled=!enabled;
+  }
+  role('run-info').textContent='';
   $('twist').parentElement.hidden=$('twist').disabled=active;
   $('offset').parentElement.firstChild.nodeValue=active?'辺の中央からのずれ (mm)':'横位置 (mm)';
   role('entry-note').textContent=active
@@ -893,7 +960,7 @@ export function createPartWorkshop({showDovetailAssembly,scene,meshes,host,camer
  }
  function scheduleDovetail(){
   syncDovetail();invalidate();
-  if(entryEdge)timer=setTimeout(preview,250);
+  timer=setTimeout(preview,250);
  }
  function open(kind,selection=[],feature=null,picked={}){
   close();type=kind;original=getFeatures();editing=feature;history=feature?original.slice(0,original.findIndex(f=>f.id===feature.id)):original;requestHistory=kind==='storageTray'?storageTrayHistory(history):history;computations=cacheHits=lastMs=0;stats();id=feature?.spec.id||feature?.id||crypto.randomUUID();face=picked.face||(feature?.spec.faceNormal?{bodyId:feature.spec.target,normal:feature.spec.faceNormal,point:feature.spec.facePoint}:null);pickedAxis=picked.edge?.direction||null;
@@ -914,16 +981,25 @@ export function createPartWorkshop({showDovetailAssembly,scene,meshes,host,camer
      <div data-role="entry-note"></div>
      <label>凸側<select data-key="target"></select></label><label>凹側<select data-key="other"></select></label>
      <button type="button" data-action="swap">凸・凹を入れ替える</button>
+     <label>加工範囲<select data-key="lengthMode">
+      <option value="through">端から端まで（貫通）</option>
+      <option value="length">途中で止める（長さを指定）</option>
+      <option value="wall">途中で止める（残す厚さを指定）</option>
+     </select></label>
+     ${field('grooveLength','入口からの溝の長さ (mm)',10,.1,100000)}
+     ${field('endWall','反対端に残す厚さ (mm)',3,.1,100000)}
+     ${check('reverseEntry','反対側から差し込む',false)}
+     <div data-role="run-info" role="status"></div>
      <div class="workshop-fields">
       ${field('width','根元の幅 (mm)',initialDovetailWidth(entryEdge,clearance),1,500)}
       ${field('depth','蟻の深さ (mm)',4,.5,100)}${field('angle','開き角度 (°)',12,5,45)}
       ${field('clearance','片側のすき間 (mm)',clearance,.02,2)}
       ${field('twist','差し込み方向 (°)',0,-180,180)}${field('offset','横位置 (mm)',0,-1000,1000)}
+      ${field('endGap','奥のすき間 (mm)',0,0,2)}
      </div>${check('showExploded','分解して形状を確認する（表示のみ）',false)}`;
     // Display-only switches reuse the finished CAD result, so no worker
     // completion event would remove a draft bounding box here.
     $('showExploded').dataset.skipDraft='';
-    syncDovetail();
    }
    $('target').replaceChildren(...options());$('other').replaceChildren(...options());$('target').value=selection[0]||ids[0];$('other').value=selection.find(id=>id!==$('target').value)||ids.find(id=>id!==$('target').value);action('swap').onclick=()=>{const a=$('target').value;$('target').value=$('other').value;$('other').value=a;face=null;if(kind==='offsetHinge')scheduleHinge();else scheduleDovetail();};
   }else{
@@ -939,6 +1015,7 @@ export function createPartWorkshop({showDovetailAssembly,scene,meshes,host,camer
    }
   }
   if(feature){for(const [key,value]of Object.entries(feature.spec)){const input=$(key);if(!input)continue;if(input.type==='checkbox')input.checked=value;else input.value=value;}if(kind==='storageTray')feature.spec.targets.forEach((id,i)=>{const input=dialog.querySelector('[data-label-body="'+CSS.escape(id)+'"]');if(input)input.value=feature.spec.labelTexts?.[i]||'';});if(kind==='motionSetup'){pickedAxis=feature.spec.axisVector;$('axis').add(new Option('保存した軸','picked'));$('axis').value='picked';['X','Y','Z'].forEach((a,i)=>$('pivot'+a).value=feature.spec.pivot[i]);}}
+  if(kind==='dovetail')syncDovetail();
   if(kind==='offsetHinge'){
    coverRidgeEditor=ridgeEditor($('coverRidge'),$('coverClearance'),true,()=>group?.children[0]);
    coverRidgeEditor.write(feature?.spec);
@@ -1097,7 +1174,7 @@ export function createPartWorkshop({showDovetailAssembly,scene,meshes,host,camer
     }
     scheduleHinge();return;
    }
-   if(e.target===role('slider'))return;if((e.target===$('showParts')||e.target===$('showExploded'))&&cached){render(cached.result);return;}stop();if(kind==='motionSetup'){syncRange();pose();queueCheck();}else if(kind==='ratchet'){if(['layout','pawlSide','capSide','postSide','postLength'].includes(e.target.dataset.key))fitFirstRatchet=true;syncRatchet();invalidate();action('fit').disabled=true;timer=setTimeout(preview,350);}else if(kind==='dovetail')scheduleDovetail();else invalidate();};dialog.oncancel=e=>{e.preventDefault();close();};dialog.show();if(kind==='ratchet'||kind==='offsetHinge'||entryEdge){void preview();}else if(kind==='motionSetup'){syncRange();pose();}else role('status').textContent='寸法を確認して精密プレビューを押してください';
+   if(e.target===role('slider'))return;if((e.target===$('showParts')||e.target===$('showExploded'))&&cached){render(cached.result);return;}stop();if(kind==='motionSetup'){syncRange();pose();queueCheck();}else if(kind==='ratchet'){if(['layout','pawlSide','capSide','postSide','postLength'].includes(e.target.dataset.key))fitFirstRatchet=true;syncRatchet();invalidate();action('fit').disabled=true;timer=setTimeout(preview,350);}else if(kind==='dovetail')scheduleDovetail();else invalidate();};dialog.oncancel=e=>{e.preventDefault();close();};dialog.show();if(kind==='ratchet'||kind==='offsetHinge'||entryEdge||(kind==='dovetail'&&$('lengthMode').value!=='through')){void preview();}else if(kind==='motionSetup'){syncRange();pose();}else role('status').textContent='寸法を確認して精密プレビューを押してください';
  }
  function trackHandle(){if(dialog.open&&type==='motionSetup'&&group){positionHandle(new THREE.Box3().setFromObject(group).getCenter(new THREE.Vector3()));}requestOverlayFrame(trackHandle);}requestOverlayFrame(trackHandle);
  return {open,close,get active(){return dialog.open;},get kind(){return type;}};

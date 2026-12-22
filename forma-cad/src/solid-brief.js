@@ -1,4 +1,4 @@
-import {recommend} from './solid-suggestions.js';
+import {recommend,selectionPriority} from './solid-suggestions.js';
 
 // Start every selection with the full list until the user chooses a view.
 // The old two-mode preference did not include an ungrouped view.
@@ -38,7 +38,7 @@ export function briefActions({primary=[],tools=[],source=[],suggested=[],pinned=
  return order;
 }
 
-export function markBriefActions({quick,origin,shortcuts,top,actions,prefs,command,current}){
+export function markBriefActions({quick,origin,shortcuts,top,actions,prefs,command,current,pickedFeature}){
  const buttons=box=>[...box.querySelectorAll('button:enabled')];
  const quickButtons=buttons(quick),sourceButtons=buttons(origin),tools=buttons(shortcuts);
  // A hole elsewhere on the part must not displace the face or edge tools.
@@ -50,7 +50,8 @@ export function markBriefActions({quick,origin,shortcuts,top,actions,prefs,comma
  const preferred=tools.filter(el=>features.includes(el.dataset.feature))
   .sort((a,b)=>features.indexOf(a.dataset.feature)-features.indexOf(b.dataset.feature));
  const contextual=tools.filter(el=>el.dataset.related||el.dataset.command==='selection-print-bed');
- if(current.kind==='body'&&!primary.length)contextual.unshift(...quickButtons);
+ const context=selectionPriority(actions,current,prefs);
+ if(current.kind==='body'&&!primary.length&&!context)contextual.unshift(...quickButtons);
  const recommended=buttons(top);
  const byId=new Map([...quickButtons,...sourceButtons,...tools,...recommended].map(el=>[el.dataset.command,el]));
  const common=items=>items.filter(a=>!a.reason&&!a.button?.disabled&&
@@ -66,8 +67,14 @@ export function markBriefActions({quick,origin,shortcuts,top,actions,prefs,comma
  const frequent=common(prefs.frequent(actions));
  const recent=common(prefs.recent(actions));
  const suggested=common(recommend(actions,current,null,6));
- const ordered=briefActions({primary,source,tools:primary.length?preferred:[],pinned,frequent,recent,
+ const direct=context&&!pickedFeature;
+ const ordered=briefActions({primary:direct?[]:primary,source,tools:!direct&&primary.length?preferred:[],pinned,frequent,recent,
   suggested:[...suggested.slice(0,3),...contextual,...preferred,...suggested,...recommended]});
+ if(direct){
+  const ids=new Set(context.primary.map(a=>a.id));
+  const relevant=el=>ids.has(el.dataset.command)||el.dataset.related==='coplanar'||el.dataset.feature==='fit';
+  ordered.sort((a,b)=>Number(relevant(b))-Number(relevant(a)));
+ }
  for(const el of [...quickButtons,...sourceButtons,...tools,...recommended]){
   el.removeAttribute('data-brief-action');el.style.removeProperty('--brief-order');
  }

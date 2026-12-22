@@ -54,9 +54,20 @@ body:has(#canvas-host > .hole-snap-guide:not([hidden])):has(#canvas-host canvas:
 #measurement #solid-actions[data-flat] .solid-command-list {
  display:flex;flex-wrap:wrap;gap:4px;align-items:stretch;
 }
+#measurement #solid-actions[data-overview] .solid-priority {
+ display:flex; flex-wrap:wrap; align-items:stretch; gap:4px;
+ padding-bottom:6px; border-bottom:1px solid #a7ccd0;
+}
+#measurement #solid-actions[data-overview] .solid-priority strong {
+ display:flex;align-items:center;padding:0 4px;color:#07566e;
+ font-size:11.5px;line-height:1.4;white-space:nowrap;
+}
+#measurement #solid-actions[data-overview] .solid-priority strong::before {
+ content:"";background:#138493;width:3px;height:14px;margin-right:5px;border-radius:2px;
+}
 #measurement #solid-actions[data-flat] .solid-row { gap:0;min-width:0;flex:1 0 auto;max-width:100%; }
 #measurement #solid-actions[data-flat] .solid-row > button:first-child { width:auto;flex:1 1 auto; }
-#measurement #solid-actions[data-flat] .solid-row > button {
+#measurement #solid-actions[data-flat] :is(.solid-row > button,.solid-priority .solid-shortcuts button) {
  padding:4px 3px;min-height:29px;line-height:1.35;font-size:11.5px;
 }
 #measurement #solid-actions[data-flat] .solid-row > button:has(+ .solid-pin) {
@@ -67,16 +78,17 @@ body:has(#canvas-host > .hole-snap-guide:not([hidden])):has(#canvas-host canvas:
  border-color:#b4cbd4; font-size:14px; color:#6b8491;
 }
 #measurement #solid-actions[data-flat] .solid-row > button.solid-pin[aria-pressed=true] { color:#976316; }
-#measurement #solid-actions[data-flat] :is(.solid-row[data-priority] > button:first-child,.solid-row:has(.solid-pin[aria-pressed=true]) > button:first-child) {
+#measurement #solid-actions[data-flat] :is(.solid-priority .solid-shortcuts button,.solid-row[data-priority] > button:first-child,.solid-row:has(.solid-pin[aria-pressed=true]) > button:first-child) {
  background:#dff4f5;border-color:#86bac2;color:#095667;font-weight:600;
 }
 #measurement #solid-actions[data-flat] .solid-row > button[data-command=delete] { color:#983527; }
-#measurement #solid-actions[data-flat] .solid-row > button:is(:hover,:focus-visible) { background:#c5ecf3;border-color:#398b9f; }
+#measurement #solid-actions[data-flat] :is(.solid-row > button,.solid-priority .solid-shortcuts button):is(:hover,:focus-visible) { background:#c5ecf3;border-color:#398b9f; }
 #measurement #solid-actions[data-flat] .solid-row:has(:is([data-detail],.solid-dimensions)) { flex:1 1 232px;gap:4px; }
 #measurement #solid-actions[data-flat] .solid-command-list > :not(.solid-row) { flex:1 1 100%; }
 #measurement #solid-actions[data-overview] .solid-hole-link [data-command=existing-holes],
 #measurement #solid-actions[data-overview] .solid-hole-link:not(:has(button:not([data-command=existing-holes]))) { display:none; }
 #measurement #solid-actions[data-overview] .solid-shortcuts { display:flex;gap:4px;flex-wrap:wrap; }
+#measurement #solid-actions[data-overview] .solid-priority .solid-shortcuts,
 #measurement #solid-actions[data-overview] .solid-shortcuts :is(.solid-feature-buttons,.solid-loop-row) { display:contents; }
 #measurement #solid-actions[data-overview] .solid-shortcuts button { width:auto;flex:1 1 auto; }
 #measurement #solid-actions[data-flat] .solid-command-hint { min-height:0; }

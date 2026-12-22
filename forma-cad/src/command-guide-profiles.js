@@ -35,7 +35,7 @@ export const solidGuides={
 
 export const workshopGuides={
  storageTray:guide('底厚・間隔・文字','収納する部品にチェックし、列数とポケットの深さを指定します。','floor gap fingerRadius labels','[data-role=labels],[data-role=fields]>small'),
- dovetail:guide('開き角度・位置','2部品の境目の辺を1本選んで開くと、その中央が差し込み口になります。分解表示で向きを確認できます。','angle twist offset','[data-role=fields]>p,[data-role=fields]>small'),
+ dovetail:guide('開き角度・位置・奥のすき間','2部品の境目の辺が差し込み口です。「加工範囲」で端まで通すか、途中で止めるかを選びます。','angle twist offset endGap','[data-role=fields]>p,[data-role=fields]>small'),
  ratchet:guide('歯・ばね・蓋・軸','ばね爪の位置と回せる方向を選びます。歯数を増やすと、1クリックの角度が小さくなります。','capSide postSide capThickness postDiameter postLength',
   '[data-role=fields]>details,[data-role=ratchet-help],.workshop-fields:has([data-key=capSide],[data-key=postLength])'),
  motionSetup:guide('干渉検査の精度','動く部品と軸、動かす範囲を指定します。スライダーを動かして他の部品とぶつかる位置を確認します。','samples tolerance refineBudget refine'),
