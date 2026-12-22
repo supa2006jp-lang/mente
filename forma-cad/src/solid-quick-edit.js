@@ -1,3 +1,4 @@
+import {pipeProfile,pipeThreadSizes,pipeThreadFields} from './pipe-thread.js';
 import * as THREE from 'three';
 import {basisFor} from './frames.js';
 import {validateFeature} from './geometry.js';
@@ -101,15 +102,20 @@ function fieldsFor(f,history){
   const t=editableThread(f);
   if(!t||linked(f,['pitch','length','offset']))return;
   const stock=threadStock(history,f),diam=stock?.source.diameter||t.surface.radius*2;
-  const options=[...new Set([s.pitch,...metricThreadPitchOptions(diam)])].sort((a,b)=>a-b);
-  const fields=[];
-  if(stock&&!linked(stock.source,['diameter'])&&!stock.source.holeSetup)
-   fields.push(choose('nominal','呼び径',diam,[...new Set([diam,1.6,2,2.5,3,3.5,4,5,6,8,10,12,14,16,18,20,22,24,27,30])].sort((a,b)=>a-b).map(d=>[d,'M'+d])));
-  fields.push(choose('pitch','ピッチ',s.pitch,options),check('fullLength','全長',s.fullLength),
+  const fields=[],pipe=s.profile===pipeProfile;
+  if(pipe){
+   fields.push(choose('pipeSize','管の呼び',s.pipeSize,pipeThreadSizes.map(q=>[q.size,q.designation+'　Ø'+q.diameter.toFixed(3)+' mm'])));
+  }else{
+   if(stock&&!linked(stock.source,['diameter'])&&!stock.source.holeSetup)
+    fields.push(choose('nominal','呼び径',diam,[...new Set([diam,1.6,2,2.5,3,3.5,4,5,6,8,10,12,14,16,18,20,22,24,27,30])].sort((a,b)=>a-b).map(d=>[d,'M'+d])));
+   const options=[...new Set([s.pitch,...metricThreadPitchOptions(diam)])].sort((a,b)=>a-b);
+   fields.push(choose('pitch','ピッチ',s.pitch,options));
+  }
+  fields.push(check('fullLength','全長',s.fullLength),
     number('length','長さ',s.length||10),number('offset','オフセット',s.offset||0,0),check('leftHand','左ねじ',s.leftHand));
   if(!t.custom)fields.push(check('autoPull','自動プル',!!t.distance),number('pull','プル距離',t.distance||-.1,-1000,1000));
   return {title:(t.surface.internal?'めねじ':t.surface.internal===false?'おねじ':'ねじ')+' '+(s.designation||''),
-   fields,note:t.custom?'個別に設定したプル距離は保持します。':fields[0].key==='nominal'?'呼び径を変えると元の円柱・下穴も変わります。':'元の円筒径を保ちます。'};
+   fields,note:pipe?'管用平行ねじの外径とピッチは呼びで決まります。':t.custom?'個別に設定したプル距離は保持します。':fields[0].key==='nominal'?'呼び径を変えると元の円柱・下穴も変わります。':'元の円筒径を保ちます。'};
  }
 }
 
@@ -120,6 +126,7 @@ export function sameDimensions(a,b){
  if(kind==='thread'){
   const one=editableThread(a),two=editableThread(b);
   return !!one&&!!two&&one.surface.internal===true&&two.surface.internal===true&&
+   one.spec.profile===two.spec.profile&&one.spec.pipeSize===two.spec.pipeSize&&
    one.surface.radius>0&&close(one.surface.radius,two.surface.radius)&&close(one.spec.pitch,two.spec.pitch)&&
    !!one.spec.leftHand===!!two.spec.leftHand&&one.custom===two.custom;
  }
@@ -216,7 +223,8 @@ function updateThread(ctx,f,v,replace){
  const diameter=v.nominal??(t.surface.radius*2);
  const p={pitch:v.pitch,fullLength:v.fullLength,length:v.length,offset:v.fullLength?0:v.offset,leftHand:v.leftHand,
   designation:diameter?'M'+diameter+' × '+v.pitch:f.spec.designation};
- if(!accepted(v.pitch,.001)||!v.fullLength&&(!accepted(v.length)||!accepted(v.offset,0)))throw Error('ねじの長さとピッチを確認してください');
+ if(t.spec.profile===pipeProfile)Object.assign(p,pipeThreadFields(v.pipeSize));
+ if(!accepted(p.pitch,.001)||!v.fullLength&&(!accepted(v.length)||!accepted(v.offset,0)))throw Error('ねじの長さとピッチを確認してください');
  const spec=changedThreadSpec(t,v.autoPull?allThreadPullSpec(p,v.pull):p);
  if(v.nominal&&stock&&!close(stock.source.diameter,v.nominal)){
   const source=stock.source,changed={...source,diameter:v.nominal};

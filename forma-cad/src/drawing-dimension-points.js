@@ -46,7 +46,7 @@ export function drawingDimensionCenterGuides(view,hidden=false){
    if(arcs.some(arc=>sameDrawingCenter(arc.center,hole.center)&&
     (Math.abs(arc.radius-hole.radius)<centerTolerance||
      Math.abs(arc.radius-(hole.counterbore??hole.countersink)?.radius)<centerTolerance))){
-    const label=hole.thread?'ねじ穴中心 M'+hole.thread.diameter:'穴中心 Ø'+diameterText(hole.radius);
+    const label=hole.thread?'ねじ穴中心 '+(hole.thread.pipeSize?'G '+hole.thread.pipeSize:'M'+hole.thread.diameter):'穴中心 Ø'+diameterText(hole.radius);
     add(hole.center,label,hole);
    }
   }

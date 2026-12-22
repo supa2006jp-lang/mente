@@ -1,3 +1,4 @@
+import {pipeProfile,pipeThreadSizes} from './pipe-thread.js';
 import {countersinkDepth} from './countersink.js';
 import {ratchetDimensions} from './ratchet-settings.js';
 
@@ -111,10 +112,13 @@ export function measureFinish(command,v,{analysis,fit,rimRadius,extent}={}){
  }
  case 'coilJoint':if(!v.autoAdjust){add('巻き上がり量',v.pitch*v.turns);add('線と線のすき間',v.pitch-v.wire);}break;
  case 'thread':
-  add('1回転の送り',Number(v['thread-designation']));
+  if(v['thread-type']===pipeProfile){
+   const item=pipeThreadSizes.find(s=>s.size===String(v['thread-designation']));
+   if(item){add('基準外径',item.diameter);add('谷径・めねじ内径',item.minor);add('1回転の送り',item.pitch);}
+  }else add('1回転の送り',Number(v['thread-designation']));
   if(!v['thread-full'])add('ねじの長さ',v['thread-length']);break;
  case 'free-screw-dialog':
-  add('軸の長さ',v.length);add('1回転の送り',v.pitch);add('軸の直径',v.diameter);
+  add('軸の長さ',v.length);add('1回転の送り',v.pitch);add('軸の直径',Number(v.diameter)||undefined);
   if(v['nut-enabled'])add('ナットの厚さ',v['nut-height']);break;
  case 'thread-mate-dialog':add('ねじの長さ',v.length);add('片側のすき間',v.clearance);break;
  case 'circular':angle('1区間の角度',v.angle/v.count);count('配置数（原型含む）',v.count);break;
@@ -186,6 +190,12 @@ export function measureFinish(command,v,{analysis,fit,rimRadius,extent}={}){
  }
  // A tessellated preview is approximate. Keep analytical dimensions first.
  if(extent)for(const axis of ['x','y','z'])add('外形 '+axis.toUpperCase()+'（約）',extent[axis]);
+ if(command==='thread'&&v['thread-type']===pipeProfile||command==='free-screw-dialog'&&v.type===pipeProfile){
+  for(const row of rows){
+   if(row.label==='1回転の送り')row.precision=4;
+   if(['基準外径','谷径・めねじ内径','軸の直径'].includes(row.label))row.precision=3;
+  }
+ }
  return rows;
 }
 
@@ -218,9 +228,9 @@ export function relatedReading(key,rows){
  return rows.find(row=>dependsOn[row.label]?.split(' ').includes(key));
 }
 
-export function dimensionText({value,unit}){
+export function dimensionText({value,unit,precision}){
  const n=Math.abs(value)<1e-9?0:value;
- const digits=Math.abs(n)<.01&&n!==0?4:2;
+ const digits=precision??(Math.abs(n)<.01&&n!==0?4:2);
  const text=['個','枚'].includes(unit)?String(n):n.toFixed(digits);
  return text+(unit==='個'||unit==='枚'||unit==='°'?'':' ')+unit;
 }

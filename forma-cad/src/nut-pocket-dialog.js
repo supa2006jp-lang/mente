@@ -358,7 +358,7 @@ export function createNutPocketDialog({scene,meshes,canvas,camera,kernel,getFeat
    $('mode').value=savedSnap==='point'?'grid':savedSnap??'rim';manualMode=!!saved;
    $('clearance').value=saved?.clearance??.2;
    $('bore-diameter').value=saved?.boreDiameter??number(nut.diameter+Math.min(.4,(nut.across-nut.diameter)/2));
-   const name=inlineNut?'六角ナット M'+nut.diameter:bodyName(nut.bodyId);
+   const name=inlineNut?'六角ナット '+(nut.designation??'M'+nut.diameter):bodyName(nut.bodyId);
    $('source').textContent=name+' ／ 対辺 '+number(nut.across)+' mm ／ 高さ '+number(nut.depth)+' mm';
    $('apply').textContent=editing?'変更を適用':'加工する';
    setSize();controls();dialog.show();void loadTarget(saved);

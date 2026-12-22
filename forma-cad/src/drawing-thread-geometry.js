@@ -1,3 +1,4 @@
+import {pipeProfile} from './pipe-thread.js';
 import * as R from 'replicad';
 import {Vector3} from 'three';
 import {threadCylinderInfo} from './thread-cylinder.js';
@@ -8,7 +9,7 @@ import {threadMateSource} from './thread-source.js';
 
 const tolerance=1e-4,matchRadius=(a,b)=>Math.abs(a-b)<tolerance;
 const coordinateAxes=[[1,0,0],[0,1,0],[0,0,1]].map(p=>new Vector3(...p));
-const isModeledThread=spec=>spec?.type==='thread'&&spec.target&&spec.surfacePoint&&spec.profile==='metric60';
+const isModeledThread=spec=>spec?.type==='thread'&&spec.target&&spec.surfacePoint&&['metric60',pipeProfile].includes(spec.profile);
 
 function sourceOpenings(base,selected){
  const {origin,normal,height,radius}=selected,other=origin.clone().addScaledVector(normal,height);
@@ -38,8 +39,9 @@ function readThread(history,spec,id,bodiesAt){
    const gap=Math.abs(level-(end==='high'?low+length:low));
    return {...mouth,end,offset:gap>tolerance?gap:0};
   });
-  const diameter=selected.radius*2,adjustedDiameter=diameter-2*(spec.threadCylinderOffset||0);
+  const pipe=spec.profile===pipeProfile,diameter=pipe?spec.diameter:selected.radius*2,adjustedDiameter=diameter-2*(spec.threadCylinderOffset||0);
   return openings.length?{selected,openings,thread:{id,diameter,pitch:spec.pitch,length,leftHand:!!spec.leftHand,
+   ...(pipe?{pipeSize:spec.pipeSize}:{}),
    ...(adjustedDiameter>0&&Math.abs(adjustedDiameter-diameter)>tolerance?{adjustedDiameter}:{})}}:null;
  }finally{for(const body of bodies.values())body.delete();}
 }
@@ -135,6 +137,7 @@ export function drawingThreadEntries(features,bodies,targets,bodiesAt){
      const atStep=(point,direction)=> (saved?.transforms??[]).reduce((value,move)=>movedPoint(move,value,direction),point);
      if(verify&&!source.samples){
       const cylinder={...source.selected,origin:atStep(source.selected.origin,false),normal:atStep(source.selected.normal,true)};
+      if(source.thread.pipeSize)cylinder.radius=(source.thread.adjustedDiameter??source.thread.diameter)/2;
       source.samples=output.brep?ridgeSamples(output.brep,cylinder,source.thread.pitch):[];
      }
      const survives=!verify||source.samples.length>0&&source.samples.every(point=>{
@@ -168,10 +171,11 @@ export function drawingThreadShaftEntries(features,targets,bodiesAt){
    if(!cylinder||cylinder.internal)continue;
    const position=(point,direction)=> (source.transforms??[]).reduce((value,move)=>movedPoint(move,value,direction),point);
    const {origin,normal,radius,height}=cylinder;
+   const pipe=spec.profile===pipeProfile,diameter=pipe?spec.diameter:radius*2;
    for(const end of ['low','high']){
     const high=end==='high',center=origin.clone().addScaledVector(normal,high?height:0);
-    entries.push({center:position(center,false),normal:position(normal.clone().multiplyScalar(high?1:-1),true),radius,
-     thread:{id:spec.id??spec.target,bodyId,end,diameter:radius*2,pitch:spec.pitch},tipChamfer:spec.tipChamfer??0});
+    entries.push({center:position(center,false),normal:position(normal.clone().multiplyScalar(high?1:-1),true),radius:pipe?diameter/2+(spec.threadCylinderOffset||0):radius,
+     thread:{id:spec.id??spec.target,bodyId,end,diameter,...(pipe?{pipeSize:spec.pipeSize}:{}),pitch:spec.pitch},tipChamfer:spec.tipChamfer??0});
    }
   }finally{for(const body of original.values())body.delete();}
  }
@@ -205,9 +209,12 @@ export function projectDrawingThreads(entries,view,projection,compound,bounds,fr
   Math.hypot(circle.center[0]-center[0],circle.center[1]-center[1])<tolerance&&matchRadius(circle.radius,radius));
  const boreRadius=(entry,center)=>{
   const adjusted=entry.thread.adjustedDiameter/2;
+  if(entry.thread.pipeSize&&!entry.thread.offset)return (entry.thread.adjustedDiameter??entry.thread.diameter)/2;
   return Number.isFinite(adjusted)&&hasCircle(center,adjusted)?adjusted:entry.radius;
  };
- const shown=(entry,center)=>hasCircle(center,entry.machining.counterbore?.radius??boreRadius(entry,center));
+ // The open end of a G thread is a rounded spiral, not a circular edge.
+ const shown=(entry,center)=>!!entry.thread.pipeSize&&!entry.thread.offset&&!entry.machining.counterbore||
+  hasCircle(center,entry.machining.counterbore?.radius??boreRadius(entry,center));
  return projectThreadEntries(entries,projection,compound,bounds,frontFrame,shown)
   .map(({entry,center,entryLevel})=>({...entry.machining,radius:boreRadius(entry,center),center,entryLevel,thread:entry.thread}));
 }

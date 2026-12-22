@@ -2,7 +2,9 @@ import * as R from 'replicad';
 import * as THREE from 'three';
 import {defaults} from './geometry.js';
 import {threadCylinderInfo} from './thread-cylinder.js';
-import {threadClearanceProfile} from './thread-clearance-profile.js';
+import {threadClearanceProfile,pipeClearanceProfile} from './thread-clearance-profile.js';
+import {pipeProfile,checkedPipeThread} from './pipe-thread.js';
+import {pipeThreadTool} from './pipe-thread-shape.js';
 import {enlargeForClearance} from './cut-clearance.js';
 import {fuseSolids} from './solid-fuse.js';
 import {cachedBody} from './body-cache.js';
@@ -21,7 +23,8 @@ function move(shape,spec){
 // This retains helical grooves rather than replacing them with a cylinder.
 export function threadClearanceShape(solid,distance,source,{bodies,runShape,onProgress,cacheKey,onAssessment}={}){
  const spec=source?.spec;
- if(spec?.type!=='thread'||spec.profile!=='metric60'||spec.threadVersion!==2||spec.threadInternal===true)return null;
+ if(spec?.type!=='thread'||!['metric60',pipeProfile].includes(spec.profile)||spec.threadVersion!==2||spec.threadInternal===true)return null;
+ const pipe=spec.profile===pipeProfile?checkedPipeThread(spec):null;
  const key='thread-clearance:'+distance+':'+JSON.stringify(spec)+':'+(cacheKey||solid.serialize());
  let report;
  const entry=cachedBody(key,()=>{
@@ -33,29 +36,36 @@ export function threadClearanceShape(solid,distance,source,{bodies,runShape,onPr
    if(a[dominant]<0){selected.origin.addScaledVector(selected.normal,selected.height);selected.normal.negate();selected.fromTop=!selected.fromTop;}
    const length=spec.fullLength?selected.height:spec.length,offset=spec.fullLength?0:spec.offset||0;
    selected.origin.addScaledVector(selected.normal,selected.fromTop?selected.height-offset-length:offset);
-   const radius=selected.radius,pitch=spec.pitch,root=radius-pitch*.561266+Math.min(0,spec.threadCylinderOffset||0,...(spec.threadFaceOffsets||[]));
+   const radius=pipe?pipe.diameter/2:selected.radius,pitch=spec.pitch;
+   const root=radius-(pipe?pipe.height:pitch*.561266)+Math.min(0,spec.threadCylinderOffset||0,...(spec.threadFaceOffsets||[]));
    if(!(root>0&&length>0))throw Error('すき間用のねじ寸法が不正です');
    // Correct the planar flank distance for the helical lead angle. The final
    // extrusion is also checked against the actual, unchanged male body.
    const previous=Math.max(...(spec.threadFaceOffsets||[0,0,0]).slice(0,3),spec.threadCylinderOffset||0);
-   report=threadClearanceProfile(pitch,root,previous,distance);
+   report=pipe?pipeClearanceProfile(pipe,root,previous,distance):threadClearanceProfile(pitch,root,previous,distance);
    const {clearance}=report,safe=clearance-previous;
-   const side=(radius+Math.abs(clearance)+Math.max(2,pitch))*2,id='thread-clearance-support';
-   const support=hold(R.makeBox([-side/2,-side/2,0],[side/2,side/2,length]));
-   const block={...defaults,id,profile:'rect',width:side,height:side,depth:length};
-   const hole={...defaults,id:'thread-clearance-bore',profile:'circle',diameter:radius*2,operation:'cut',target:id,depth:-length,z:length,hole:true};
-   let thread={type:'thread',target:id,profile:'metric60',threadVersion:2,pitch,fullLength:true,leftHand:!!spec.leftHand,surfacePoint:[radius,0,length/2]};
-   // This complementary female ridge is checked geometrically above. The
-   // ordinary manual-pull 40%-of-pitch guard does not apply to this cutter.
-   if(Math.abs(clearance)>=.001)thread={...thread,threadFaceOffsets:[-clearance,-clearance,-clearance,0],threadCylinderOffset:-clearance};
    onProgress?.({stage:'ねじ山に沿うすき間形状を作成しています'});
-   const female=hold(runShape([block,hole],thread));
-   const central=hold(place(support.cut(female),selected.origin,selected.normal));
-   const expanded=hold(enlargeForClearance(base,safe)),shaft=hold(R.makeCylinder(radius+safe+.001,length,selected.origin.toArray(),selected.normal.toArray()));
+   let central;
+   if(pipe){
+    central=hold(place(pipeThreadTool(pipe,length,!!spec.leftHand,clearance),selected.origin,selected.normal));
+   }else{
+    const side=(radius+Math.abs(clearance)+Math.max(2,pitch))*2,id='thread-clearance-support';
+    const support=hold(R.makeBox([-side/2,-side/2,0],[side/2,side/2,length]));
+    const block={...defaults,id,profile:'rect',width:side,height:side,depth:length};
+    const hole={...defaults,id:'thread-clearance-bore',profile:'circle',diameter:radius*2,operation:'cut',target:id,depth:-length,z:length,hole:true};
+    let thread={type:'thread',target:id,profile:'metric60',threadVersion:2,pitch,fullLength:true,leftHand:!!spec.leftHand,surfacePoint:[radius,0,length/2]};
+    // This complementary female ridge is checked geometrically above. The
+    // ordinary manual-pull 40%-of-pitch guard does not apply to this cutter.
+    if(Math.abs(clearance)>=.001)thread={...thread,threadFaceOffsets:[-clearance,-clearance,-clearance,0],threadCylinderOffset:-clearance};
+    const female=hold(runShape([block,hole],thread));
+    central=hold(place(support.cut(female),selected.origin,selected.normal));
+   }
+   const stock=Math.max(selected.radius,radius);
+   const expanded=hold(enlargeForClearance(base,safe)),shaft=hold(R.makeCylinder(stock+safe+.001,length,selected.origin.toArray(),selected.normal.toArray()));
    const outside=hold(expanded.cut(shaft)),parts=[central];if(R.measureVolume(outside)>1e-9)parts.push(outside);
    // Relieve both thread entrances so a flat end cap cannot touch the new body.
    // Overlap the shaft subtraction by 0.004 mm to close the shoulder seam.
-   for(const start of [-safe,length-safe])parts.push(hold(R.makeCylinder(radius+safe+Math.max(0,previous)+.005,2*safe,selected.origin.clone().addScaledVector(selected.normal,start).toArray(),selected.normal.toArray())));
+   for(const start of [-safe,length-safe])parts.push(hold(R.makeCylinder(stock+safe+Math.max(0,previous)+.005,2*safe,selected.origin.clone().addScaledVector(selected.normal,start).toArray(),selected.normal.toArray())));
    result=fuseSolids(parts,{onProgress});
    for(const transform of source.transforms||[])result=move(result,transform);
    // The caller checks the finished extrusion against the unchanged male body.

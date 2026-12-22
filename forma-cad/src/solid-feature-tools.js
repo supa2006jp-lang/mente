@@ -38,7 +38,7 @@ export function copySettings(ctx,f){
  if(t?.surface.radius>0&&typeof t.surface.internal==='boolean'){
   // Copy thread parameters only, never body, location or previous results.
   const keys=['type','profile','threadVersion','modeled','pitch','designation','length','offset','leftHand','fullLength',
-   'threadCylinderOffset','threadFaceOffsets','tipChamfer'];
+   'pipeSize','diameter','stockDiameter','threadCylinderOffset','threadFaceOffsets','tipChamfer'];
   const spec=structuredClone(Object.fromEntries(keys.filter(k=>k in s).map(k=>[k,s[k]])));
   return {type:'thread',copy:true,sourceId:f.id,spec,internal:t.surface.internal,diameter:2*t.surface.radius};
  }

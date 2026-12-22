@@ -1,9 +1,10 @@
+import {pipeProfile,pipeThreadFields} from './pipe-thread.js';
 import {freeHexNutSettings} from './free-screw-settings.js';
 
-function nutPocketDimensions(bodyId,diameter,pitch,leftHand,nut,screwId){
+function nutPocketDimensions(bodyId,diameter,pitch,leftHand,nut,screwId,source=nut){
  const across=diameter+2*nut.wall,depth=nut.height;
  if(![diameter,pitch,across,depth].every(Number.isFinite)||diameter<=0||pitch<=0||across<=diameter||depth<=0)return null;
- return {bodyId,screwId,diameter,pitch,leftHand:!!leftHand,across,depth};
+ return {...(source.profile===pipeProfile?pipeThreadFields(source.pipeSize):{}),bodyId,screwId,diameter,pitch,leftHand:!!leftHand,across,depth};
 }
 
 export function nutPocketSource(features,bodyId){
@@ -13,7 +14,7 @@ export function nutPocketSource(features,bodyId){
   if(result.remove?.includes(bodyId))return null;
   if(spec?.nut?.shape!=='hex'||!result.outputs?.some(output=>output.id===bodyId))continue;
   const nut=spec.nut;
-  if(spec.type==='freeScrew'&&(nut.id??spec.id+'-nut')===bodyId)return nutPocketDimensions(bodyId,spec.diameter,spec.pitch,spec.leftHand,nut,spec.id);
+  if(spec.type==='freeScrew'&&(nut.id??spec.id+'-nut')===bodyId)return nutPocketDimensions(bodyId,spec.diameter,spec.pitch,spec.leftHand,nut,spec.id,spec);
   if(spec.type==='nutPocket'&&nut.id===bodyId)return nutPocketDimensions(bodyId,nut.diameter,nut.pitch,nut.leftHand,nut);
  }
  return null;

@@ -9,12 +9,12 @@ function numberLabel(d){
  return d.displayValue===undefined?String(Number(value.toFixed(3))):String(value);
 }
 export const escapeDrawingText=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&apos;'}[c]));
-export const adjustedDrawingThreadLabel=(diameter,nominal)=>'Ø'+diameter+'（使用ボルトはM'+Number(nominal.toFixed(3))+'）';
+export const adjustedDrawingThreadLabel=(diameter,nominal,pipeSize)=>pipeSize?'G '+pipeSize+'（調整後 Ø'+diameter+'）':'Ø'+diameter+'（使用ボルトはM'+Number(nominal.toFixed(3))+'）';
 export function dimensionLabel(d){
  if(d.review)return '要確認';
  const value=numberLabel(d);
  const quantity=d.count>1?d.count+'×':'';
- const nominal=d.kind==='thread'?(d.adjustedDiameter===undefined?'M'+value:adjustedDrawingThreadLabel(value,d.nominalDiameter)):d.repeat?d.repeat.count+'×'+(d.precision==null?Number(d.repeat.pitch.toFixed(3)):d.repeat.pitch.toFixed(d.precision))+' = '+value:
+ const nominal=d.kind==='thread'?(d.adjustedDiameter===undefined?(d.pipeSize?'G '+d.pipeSize:'M'+value):adjustedDrawingThreadLabel(value,d.nominalDiameter,d.pipeSize)):d.repeat?d.repeat.count+'×'+(d.precision==null?Number(d.repeat.pitch.toFixed(3)):d.repeat.pitch.toFixed(d.precision))+' = '+value:
   (['diameter','radius'].includes(d.kind)?(d.kind==='diameter'?'Ø':'R'):'')+value+(d.kind==='angle'?'°':'');
  const tolerance=d.tolerance===undefined?'':' ±'+d.tolerance+(d.kind==='angle'?'°':'');
  return quantity+nominal+tolerance+(d.note?' '+d.note:'');

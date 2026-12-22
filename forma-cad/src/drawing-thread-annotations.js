@@ -1,11 +1,11 @@
 import {adjustedDrawingThreadLabel} from './drawing-dimensions.js';
 
 const mm=value=>Number(value.toFixed(4));
-const designation=thread=>'M'+mm(thread.diameter)+'×'+mm(thread.pitch);
+const designation=thread=>thread.pipeSize?'G '+thread.pipeSize:'M'+mm(thread.diameter)+'×'+mm(thread.pitch);
 const hand=thread=>thread.leftHand?'左ねじ':'右ねじ';
 const pitch=thread=>'ピッチ '+mm(thread.pitch)+' mm';
 const adjustedBore=thread=>thread.adjustedDiameter===undefined?'':adjustedDrawingThreadLabel(
- Number(thread.adjustedDiameter.toFixed(3)),thread.diameter);
+ Number(thread.adjustedDiameter.toFixed(3)),thread.diameter,thread.pipeSize);
 
 export function drawingThreadTableText(thread){
  const bore=adjustedBore(thread);

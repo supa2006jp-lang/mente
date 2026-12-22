@@ -3,6 +3,19 @@ import {offsetThreadProfile} from './thread-pull.js';
 // A geometric tolerance, not a printer/nozzle limit. Keep a nonzero ridge
 // protruding into the bore and a nonzero attachment to its cylindrical wall.
 const minimumRidge=.001;
+
+// Radially shifting a G entry keeps the root and crest arcs intact. The
+// tightest normal clearance is on a flank, including the helix lead angle.
+export function pipeClearanceProfile({pitch,height},root,previous,distance){
+ if(![root,previous,distance].every(Number.isFinite)||root<=0||distance<0)throw Error('すき間用のねじ寸法が不正です');
+ const beta=27.5*Math.PI/180;
+ const scale=Math.sqrt(1+(pitch/(2*Math.PI*root))**2)/Math.sin(beta);
+ const gap=distance*scale+.0001,clearance=previous+gap;
+ const maxGap=Math.max(0,Math.floor((height-minimumRidge-.0001)/scale*100)/100);
+ if(height-gap<minimumRidge)throw Error('管用平行ねじの山がかみ合いません。すき間を約 '+maxGap+' mm 以下にしてください');
+ return {pitch,clearance,height:height-gap,width:pitch/2-gap*Math.tan(beta),maxGap,minimumRidge};
+}
+
 export function threadClearanceProfile(pitch,root,previous,distance){
  if(![pitch,root,previous,distance].every(Number.isFinite)||pitch<=0||root<=0||distance<0)throw Error('すき間用のねじ寸法が不正です');
  const points=[[pitch*.02,-pitch*.45],[-pitch*.541266,-pitch*.125],[-pitch*.541266,pitch*.125],[pitch*.02,pitch*.45]];

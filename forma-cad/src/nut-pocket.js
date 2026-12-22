@@ -1,3 +1,4 @@
+import {pipeProfile,pipeThreadFields} from './pipe-thread.js';
 import * as R from 'replicad';
 import {Vector3} from 'three';
 import {hexPrism} from './free-screw.js';
@@ -66,7 +67,7 @@ function matchedBolt(shape,opening,nut){
  }finally{obstruction?.delete();probe.delete();}
  const length=roundUpMm(span),headSize=Math.max(screwHeadDefaults(diameter,'hex').headSize,roundUpMm(seat.radius*2+.2));
  if(length>10000||headSize>1000)return null;
- return {diameter,pitch,leftHand,length,headSize,grip,nutHeight:depth,threadLength:Math.min(length,pitch*100,roundUpMm(depth+pitch))};
+ return {...(nut.profile===pipeProfile?pipeThreadFields(nut.pipeSize):{}),diameter,pitch,leftHand,length,headSize,grip,nutHeight:depth,threadLength:Math.min(length,pitch*100,roundUpMm(depth+pitch))};
 }
 
 export function findNutPocketOpening(openings,reference,checkRadius=true){

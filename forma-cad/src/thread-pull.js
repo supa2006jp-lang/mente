@@ -1,3 +1,4 @@
+import {pipeProfile} from './pipe-thread.js';
 import * as THREE from 'three';
 import {selectedCadFaces} from './face-pull.js';
 
@@ -28,6 +29,7 @@ export function offsetThreadProfile(points,offsets){
 export function threadPullSpec(original,current,selections,spec,distance){
  const chosen=selectedCadFaces(current,selections);
  if(chosen.some(f=>f.geomType!=='BSPLINE_SURFACE'))return null;
+ if(spec.profile===pipeProfile)throw Error('管用平行ねじは山の丸みを保つため、ねじ全体を選んでプルしてください');
  const point=new THREE.Vector3(...spec.surfacePoint);
  let axis=null;
  for(const f of original.faces){

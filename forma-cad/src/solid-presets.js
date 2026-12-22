@@ -1,3 +1,4 @@
+import {pipeProfile,checkedPipeThread} from './pipe-thread.js';
 import {mm} from './hole-layout.js';
 import {drillName} from './hole-plan.js';
 
@@ -18,8 +19,11 @@ export function presetSettings(input){
  if(type==='fillet'||type==='chamfer')return size(value)?{type,value}:null;
  if(type==='thread'&&s?.type==='thread'&&typeof input.internal==='boolean'&&size(input.diameter)&&size(s.pitch)){
   const spec={type:'thread',...fields(s,
-   ['threadVersion','pitch','length','offset','threadCylinderOffset','tipChamfer'],
-   ['modeled','fullLength','leftHand'],['profile','designation'])};
+   ['threadVersion','pitch','length','offset','threadCylinderOffset','tipChamfer','diameter','stockDiameter'],
+   ['modeled','fullLength','leftHand'],['profile','designation','pipeSize'])};
+  if(spec.profile===pipeProfile){
+   try{spec.designation=checkedPipeThread(spec).designation;}catch{return null;}
+  }
   if(s.threadFaceOffsets!=null){
    if(!Array.isArray(s.threadFaceOffsets)||s.threadFaceOffsets.length!==4||!s.threadFaceOffsets.every(Number.isFinite))return null;
    spec.threadFaceOffsets=s.threadFaceOffsets.slice();

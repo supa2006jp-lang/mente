@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import {pipeProfile,pipeThreadFields,pipeThreadSize} from './pipe-thread.js';
+import {threadTypeOptions,pipeThreadOptions,pipeSummary} from './pipe-thread-ui.js';
 import {draggableDialog} from './draggable-dialog.js';
 import {createFreeScrewFitView} from './free-screw-fit-view.js';
 import {installFreeScrewPresets} from './free-screw-presets.js';
@@ -16,8 +18,10 @@ export function createFreeScrewDialog({kernel,scene,host,getFeatures,getBody,pla
  <button type="button" id="free-screw-close" aria-label="閉じる">×</button></div>
  <p id="free-screw-pocket-fit" hidden></p>
  <fieldset><legend>首下</legend><div class="screw-fields">
- <label>Mサイズ<select id="free-screw-diameter">${[...screwCoarsePitches.keys()].map(d=>'<option value="'+d+'">M'+d+'</option>').join('')}</select></label>
+ <label style="grid-column:1 / -1">ねじの規格<select id="free-screw-type">${threadTypeOptions}</select></label>
+ <label><span id="free-screw-size-label">Mサイズ</span><select id="free-screw-diameter"></select></label>
  <label>ピッチ (mm)<input id="free-screw-pitch" type="number" min="0.001" step="any" required></label>
+ <p id="free-screw-pipe-info" role="status" style="white-space:pre-line;grid-column:1 / -1" hidden></p>
  <label>首下の長さ (mm)<input id="free-screw-length" type="number" min="0.1" step="any" required></label>
  <label>方向<select id="free-screw-hand"><option value="right">右ねじ</option><option value="left">左ねじ</option></select></label>
  <label>ねじ山の範囲<select id="free-screw-thread-mode"><option value="full">首下全体</option><option value="partial">先端側だけ</option></select></label>
@@ -75,8 +79,28 @@ export function createFreeScrewDialog({kernel,scene,host,getFeatures,getBody,pla
   for(const body of hiddenBodies.splice(0))body.visible=true;
   $('fit').disabled=true;
  }
+ const lastDiameters=new Map();
+ function sizes(profile,diameter){
+  const pipe=profile===pipeProfile,input=$('diameter');
+  $('type').value=pipe?pipeProfile:'metric60';
+  $('size-label').textContent=pipe?'管の呼び':'Mサイズ';
+  input.replaceChildren(...(pipe?pipeThreadOptions(true):[...screwCoarsePitches.keys()].map(d=>new Option('M'+d,d))));
+  input.value=String(diameter??lastDiameters.get($('type').value));
+  if(input.selectedIndex<0)input.value=String(pipe?pipeThreadSize('1/2').diameter:6);
+ }
+ function standard(){
+  return $('type').value===pipeProfile?pipeThreadFields($('diameter').selectedOptions[0].dataset.pipeSize):{};
+ }
+ function setPitch(){
+  const {pipeSize}=standard(),item=pipeSize&&pipeThreadSize(pipeSize);
+  lastDiameters.set($('type').value,$('diameter').value);
+  $('pitch').readOnly=!!item;
+  $('pitch').value=item?item.pitch.toFixed(4):screwCoarsePitches.get(Number($('diameter').value));
+  $('pipe-info').hidden=!item;
+  $('pipe-info').textContent=item?pipeSummary(item):'';
+ }
  function draft(){
-  return {id,diameter:Number($('diameter').value),pitch:$('pitch').valueAsNumber,length:$('length').valueAsNumber,
+  return {id,diameter:Number($('diameter').value),pitch:$('pitch').valueAsNumber,...standard(),length:$('length').valueAsNumber,
    threadLength:$('thread-mode').value==='full'?$('length').valueAsNumber:$('thread-length').valueAsNumber,
    tipChamfer:$('chamfer').valueAsNumber,
    head:$('head').value,headSize:$('head-size').valueAsNumber,headHeight:$('head-height').valueAsNumber,
@@ -133,7 +157,7 @@ export function createFreeScrewDialog({kernel,scene,host,getFeatures,getBody,pla
   $('nut-clearance').closest('label').hidden=!$('nut-auto').checked;
   $('pocket').hidden=!!editing||!nut||$('nut-shape').value!=='hex'||!canMakePocket();
   $('nut-first').hidden=$('pocket').hidden;
-  const limit=$('pitch').valueAsNumber*.4;
+  const limit=(standard().pitch??$('pitch').valueAsNumber)*.4;
   $('nut-clearance').max=Number.isFinite(limit)?String(limit):'';
  }
  function fitPreview(){
@@ -190,8 +214,9 @@ export function createFreeScrewDialog({kernel,scene,host,getFeatures,getBody,pla
  }
  form.oninput=event=>{
   if(busy)return;
-  if(event.target===$('diameter')){
-   $('pitch').value=screwCoarsePitches.get(Number($('diameter').value));resetHead();resetDrive();
+  if(event.target===$('type'))sizes($('type').value);
+  if(event.target===$('type')||event.target===$('diameter')){
+   setPitch();resetHead();resetDrive();
    if(nutInitialized)resetNut();
   }else if(event.target===$('head')){
    if(['knob','bar'].includes($('head').value))$('drive').value='none';
@@ -261,7 +286,7 @@ export function createFreeScrewDialog({kernel,scene,host,getFeatures,getBody,pla
    await apply(spec,result,feature,before,current,kernel,progress);
    if(!dialog.open||revision!==token)return;
    dialog.close();
-   notify(feature?'ねじと後続工程を更新しました':spec.nut?'ねじとナットを作成しました':'M'+spec.diameter+'のねじを作成しました');
+   notify(feature?'ねじと後続工程を更新しました':spec.nut?'ねじとナットを作成しました':(spec.designation??'M'+spec.diameter)+'のねじを作成しました');
    if(makePocket)openPocket(spec.nut.id);
   }catch(error){if(current())$('error').textContent=error.message;}
   finally{
@@ -273,7 +298,7 @@ export function createFreeScrewDialog({kernel,scene,host,getFeatures,getBody,pla
  $('nut-first').onclick=()=>{
   if(busy||$('nut-first').hidden)return;
   try{
-   const {diameter,pitch,leftHand,nut}=draft(),input={...nut,diameter,pitch,leftHand};
+   const {diameter,pitch,leftHand,nut}=draft(),input={...nut,diameter,pitch,leftHand,...standard()};
    // Only the nut parameters are needed before the stock and pocket are selected.
    const settings=freeHexNutSettings({...input,origin:placeNut(input)});
    clearPreview();dialog.close();openPocket(settings);
@@ -288,7 +313,8 @@ export function createFreeScrewDialog({kernel,scene,host,getFeatures,getBody,pla
  });
  function fillSettings(spec){
   const length=spec?.length??12,threadLength=spec?.threadLength??length;
-  $('diameter').value=spec?.diameter??6;$('pitch').value=spec?.pitch??screwCoarsePitches.get(6);
+  lastDiameters.clear();sizes(spec?.profile,spec?.diameter);setPitch();
+  if(spec?.profile!==pipeProfile&&spec?.pitch!=null)$('pitch').value=spec.pitch;
   $('length').value=length;$('hand').value=spec?.leftHand?'left':'right';
   $('thread-length').value=threadLength;$('thread-mode').value=threadLength===length?'full':'partial';
   $('chamfer').value=spec?.tipChamfer??0;

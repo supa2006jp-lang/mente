@@ -2647,7 +2647,7 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
   }
   action=null;selection=null;picking={kind,...reference};render();
   if(reference.endpoint){status(dimensionHint.textContent);return;}
-  status(kind==='thread'?'ねじの外周をクリックし、M表記を置く位置をクリックしてください':
+  status(kind==='thread'?'ねじの外周をクリックし、ねじの呼びを置く位置をクリックしてください':
    isCircularDimensionKind(kind)?'円または円弧をクリックし、寸法を置く位置をクリックしてください':
    kind==='angle'?'同じ図の直線を２本選び、角度寸法を置く位置をクリックしてください':
    '同じ図の寸法点を２点選び、寸法線を置く位置をクリックしてください');

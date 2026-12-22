@@ -1,3 +1,4 @@
+import {pipeProfile,pipeThreadFields} from './pipe-thread.js';
 import * as R from 'replicad';
 import * as THREE from 'three';
 import {allThreadPullSpec} from './thread-pull-spec.js';
@@ -37,6 +38,7 @@ export function machineThreadMate(features,spec,info,{bodies,run}){
   const start=Math.min(point.clone().sub(selected.origin).dot(selected.normal),point.clone().addScaledVector(direction,info.length).sub(selected.origin).dot(selected.normal));
   const offset=Math.max(0,selected.fromTop?selected.height-start-info.length:start);
   let thread={type:'thread',target:placement.bodyId,surfacePoint,pitch:info.pitch,fullLength:false,length:info.length,offset,leftHand:info.leftHand,profile:'metric60',threadVersion:2,modeled:true,designation:info.designation};
+  if(info.profile===pipeProfile)Object.assign(thread,pipeThreadFields(info.pipeSize),{stockDiameter:info.diameter});
   if(info.clearance)thread=allThreadPullSpec(thread,-info.clearance);
   const result=run([...features,intermediate],thread),shape=hold(R.deserializeShape(result.outputs[0].brep).asShape3D()),check=new (R.getOC().BRepCheck_Analyzer)(shape.wrapped,true,false);
   try{if(!check.IsValid())throw Error('相手ねじの加工後の形状が不正です。位置や寸法を変更してください');}finally{check.delete();}

@@ -100,9 +100,10 @@ function followThreadDimension(d,view){
  if(d.threadRefs&&rims.some(rim=>!sameDrawingThreadHoleSpec(primary,rim)))return null;
  const followed=followCircleDimension(d,rims);
  if(!followed)return null;
- const {review,adjustedDiameter,...updated}=followed;
+ const {review,adjustedDiameter,pipeSize,...updated}=followed;
  const {diameter,adjustedDiameter:actual}=primary.thread;
  updated.nominalDiameter=diameter;
+ if(primary.thread.pipeSize)updated.pipeSize=primary.thread.pipeSize;
  if(actual!==undefined)updated.adjustedDiameter=actual;
  if(d.pdfPlacement)updated.pdfPlacement={...d.pdfPlacement,at:translate(d.pdfPlacement.at,d.at,updated.at)};
  return updated;

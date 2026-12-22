@@ -159,6 +159,8 @@ import {makeCoilJointSteps,makeCoilTestPiece,coilJointInfo} from './coil-joint.j
 import {coilOnRim} from './coil-on-rim.js';
 import {fuseThread} from './thread-fuse.js';
 import {nominalMaleThread} from './nominal-male-thread.js';
+import {pipeProfile} from './pipe-thread.js';
+import {pipeThreadShape} from './pipe-thread-shape.js';
 import {threadClearanceShape} from './thread-clearance.js';
 import {threadSource,threadPullSpec,offsetThreadProfile,allThreadPullSpec} from './thread-pull.js';
 import {shellBody,shellDecoratedBody} from './shell.js';
@@ -811,7 +813,8 @@ function* computeOperation(features,spec,onProgress,context={}){
   const bodies=kernelBodies(features);
   try{
    return orthographicProjection(bodies,spec.targets,spec.sections,spec.views,spec.frontFrame,spec.silhouettes,
-    includeHoles=>({holes:includeHoles?drawingThreadEntries(features,bodies,spec.targets,kernelBodies):[],
+    includeHoles=>({holes:includeHoles||features.some(f=>f.spec?.profile===pipeProfile||f.outputs?.some(o=>o.threadSource?.spec.profile===pipeProfile))?
+     drawingThreadEntries(features,bodies,spec.targets,kernelBodies):[],
      shafts:drawingThreadShaftEntries(features,spec.targets,kernelBodies)}));
   }finally{for(const body of bodies.values())body.delete();}
  }
@@ -1321,30 +1324,31 @@ if(spec.type==='compactProject'){const records=[],cache=new Map(),entries=featur
  // Replay their original sketches so existing files also gain true cylinders.
  const start=features.findIndex(f=>f.kind==='extrusion'&&f.cadResult&&f.profile==='region'&&(f.operation==='new'?f.id===p.target:f.target===p.target)&&matchingExtrusionWall(f,point));
  if(start>=0){const repaired=replayHistory(features,features,start,(history,operation)=>runOperation(history,operation,onProgress));return runOperation(repaired,p,onProgress,{...context,circularWallRecovered:true});}
- }if(!selected)throw Error('選択位置に円柱の側面がありません');const metric=p.profile==='metric60',pitch=p.pitch,wire=metric?pitch*.875:p.wire;
+ }if(!selected)throw Error('選択位置に円柱の側面がありません');const pipe=p.profile===pipeProfile,metric=p.profile==='metric60'||pipe,pitch=p.pitch,wire=metric?pitch*.875:p.wire;
  if(!Number.isFinite(pitch)||pitch<=0||(!metric&&pitch<=wire*1.05))throw Error('ピッチと断面寸法を確認してください');
  const offset=p.fullLength?0:Number(p.offset||0),length=p.fullLength?selected.height:(metric?p.length:pitch*p.turns);
  if(!Number.isFinite(length+offset)||length<=0||offset<0||length+offset>selected.height+.001)throw Error('ねじの長さとオフセットが円筒面の範囲を超えています');
- if(length/pitch>100)throw Error('ねじは100巻き以内になるように長さまたはピッチを調整してください');
+ if(length/pitch>100+1e-8)throw Error('ねじは100巻き以内になるように長さまたはピッチを調整してください');
  const nominal=metric&&p.threadVersion===2;
+ if(pipe&&!nominal)throw Error('管用平行ねじの設定が不正です');
  if(nominal){const a=selected.normal.toArray(),dominant=a.reduce((best,v,i)=>Math.abs(v)>Math.abs(a[best])?i:best,0);if(a[dominant]<0){selected.origin.addScaledVector(selected.normal,selected.height);selected.normal.negate();selected.fromTop=!selected.fromTop;}}
  const start=selected.fromTop?selected.height-offset-length:offset;
  selected.origin.addScaledVector(selected.normal,start);
  const externalCut=nominal&&!selected.internal;
- if(externalCut){
-  const amount=p.tipChamfer??0;
-  if(amount&&(!Number.isFinite(amount)||amount<0||amount>=Math.min(selected.radius,length)||Math.abs(selected.normal.z)<1-1e-8))throw Error('ねじ先端の面取り寸法が不正です');
-  const threaded=nominalMaleThread(base,selected,p,length,onProgress);let trimmed;
+ if(externalCut||pipe){
+  const amount=externalCut?p.tipChamfer??0:0,nominalRadius=pipe?p.diameter/2+(p.threadCylinderOffset||0):selected.radius;
+  if(amount&&(!Number.isFinite(amount)||amount<0||amount>=Math.min(nominalRadius,length)||Math.abs(selected.normal.z)<1-1e-8))throw Error('ねじ先端の面取り寸法が不正です');
+  const threaded=(pipe?pipeThreadShape:nominalMaleThread)(base,selected,p,length,onProgress);let trimmed;
   try{
    if(amount){
     const tip=selected.origin.clone().addScaledVector(selected.normal,selected.fromTop?length:0);
-    trimmed=chamferScrewTip(threaded,selected.radius,tip.toArray(),selected.fromTop,amount);
+    trimmed=chamferScrewTip(threaded,nominalRadius,tip.toArray(),selected.fromTop,amount);
    }
    onProgress?.({stage:'ねじの表示形状を作成しています'});emit(p.target,trimmed??threaded);
   }finally{trimmed?.delete();threaded.delete();}
   // Replay appends this operation to the same array. Capture only its
   // inputs, or threadSource would refer back to the thread being saved.
-  outputs.at(-1).threadSource={features:features.slice(),spec:{...p,threadInternal:false}};return {outputs,remove};
+  outputs.at(-1).threadSource={features:features.slice(),spec:{...p,threadInternal:selected.internal}};return {outputs,remove};
  }
  const radius=selected.radius,path=threadHelix(pitch,length,radius,!!p.leftHand),sign=nominal?-1:selected.internal?-1:1;
  let points=metric?[[ -sign*pitch*.02,-pitch*.45],[sign*pitch*.541266,-pitch*.125],[sign*pitch*.541266,pitch*.125],[-sign*pitch*.02,pitch*.45]]:[[-sign*wire/2,-wire/2],[sign*wire/2,0],[-sign*wire/2,wire/2]];

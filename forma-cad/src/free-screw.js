@@ -1,3 +1,4 @@
+import {pipeProfile,pipeThreadFields} from './pipe-thread.js';
 import * as R from 'replicad';
 import {fuseSolid} from './solid-fuse.js';
 import {screwBarStemRadius,screwCountersinkRatio,screwKnobValley,screwPanRounding,screwWorldZ} from './free-screw-settings.js';
@@ -97,5 +98,7 @@ export function freeScrewThread(settings){
  const fromTip=Math.min(length/4,threadLength/2);
  return {type:'thread',target:id,profile:'metric60',threadVersion:2,modeled:true,pitch,leftHand,
   fullLength:threadLength===length,length:threadLength,offset:0,...(tipChamfer?{tipChamfer}:{}),
-  designation:'M'+diameter+' × '+pitch,surfacePoint:[x+diameter/2,y,screwWorldZ(settings,fromTip)]};
+  designation:'M'+diameter+' × '+pitch,
+  ...(settings.profile===pipeProfile?pipeThreadFields(settings.pipeSize):{}),
+  surfacePoint:[x+diameter/2,y,screwWorldZ(settings,fromTip)]};
 }

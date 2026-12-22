@@ -46,7 +46,7 @@ export function threadMateDialog({scene,meshes,host,kernel,getFeatures,bodyName,
    for(const body of hide){const mesh=meshes.get(body);if(mesh){hidden.push([mesh,mesh.visible]);mesh.visible=false;}}
    preview.userData.commandAid={command:'thread-mate-dialog'};scene.add(preview);host.dataset.threadMate=JSON.stringify(result.analysis);cached={key:JSON.stringify(spec),result};
    if(!fitted&&!existing()){const box=new THREE.Box3().setFromObject(preview);for(const mesh of meshes.values())if(mesh.visible)box.expandByObject(mesh);fitPreview(box);fitted=true;}
-   $('info').textContent=(info.internal?(existing()?'ねじ穴':'円筒ナット'):(existing()?'突出した雄ねじ':'ねじ付き円柱'))+' ／ Ø'+Number(info.diameter.toFixed(4))+' × '+info.pitch+' mm ／ '+(info.leftHand?'左ねじ':'右ねじ')+' ／ 長さ '+spec.length+' mm ／ 逃がし量 '+spec.clearance+' mm';
+   $('info').textContent=(info.internal?(existing()?'ねじ穴':'円筒ナット'):(existing()?'突出した雄ねじ':'ねじ付き円柱'))+' ／ '+info.designation+' ／ Ø'+Number(info.diameter.toFixed(4))+' × '+Number(info.pitch.toFixed(4))+' mm ／ '+(info.leftHand?'左ねじ':'右ねじ')+' ／ 長さ '+spec.length+' mm ／ 逃がし量 '+spec.clearance+' mm';
    $('error').textContent=existing()?'緑色：加工後のボディ（元のねじは変更しません）':'緑色：新しく作成する相手ねじ';$('apply').disabled=false;
   }catch(e){if(request===revision&&dialog.open)$('error').textContent=e.message;}finally{if(request===revision)inflight=false;}},250);
  }

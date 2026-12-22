@@ -1,3 +1,4 @@
+import {pipeProfile} from './pipe-thread.js';
 export function copiedThreadSource(features,feature){
  if(!feature.holesOnly||feature.operation!=='new')return null;
  const id=feature.region?.cadFace?.bodyId||feature.region?.bodyId;
@@ -14,7 +15,7 @@ export function threadSource(features,id){
    const output=result.outputs?.find(o=>o.id===id);
    if(output){
     if(output.threadSource)return output.threadSource;
-    if(f.spec?.type==='thread'&&f.spec.profile==='metric60')return {features:features.slice(0,i),spec:f.spec};
+    if(f.spec?.type==='thread'&&['metric60',pipeProfile].includes(f.spec.profile))return {features:features.slice(0,i),spec:f.spec};
     if(f.spec?.type==='move'&&f.spec.target===id){const source=threadSource(features.slice(0,i),id);return source?{...source,transforms:[...(source.transforms||[]),f.spec]}:null;}
     return copiedThreadSource(features.slice(0,i),f);
    }
@@ -29,5 +30,5 @@ export function threadSource(features,id){
 
 export function threadMateSource(features,id){
  const source=id&&threadSource(features,id),spec=source?.spec;
- return spec?.type==='thread'&&spec.profile==='metric60'&&spec.threadVersion===2?source:null;
+ return spec?.type==='thread'&&['metric60',pipeProfile].includes(spec.profile)&&spec.threadVersion===2?source:null;
 }

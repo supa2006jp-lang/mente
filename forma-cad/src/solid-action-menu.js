@@ -538,7 +538,8 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
   }else if(form.kind==='thread'){
    size.append('　');
    if(form.initial.nominal){add('nominal','M'+form.initial.nominal);size.append('　');}
-   val('pitch','ピッチ ');
+   if(form.initial.pipeSize)add('pipeSize','G '+form.initial.pipeSize);
+   else val('pitch','ピッチ ');
    if(!form.initial.fullLength){size.append('　');val('length','長さ ');}
   }
  }

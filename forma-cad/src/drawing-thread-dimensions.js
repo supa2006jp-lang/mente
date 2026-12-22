@@ -20,7 +20,7 @@ function rimMatchesArc(rim,arc){
   rim.kind==='bore'&&rim.thread.adjustedDiameter!==undefined&&Math.abs(rim.thread.diameter/2-arc.radius)<tolerance);
  // Chords rounded at a half-circle can shift the recovered arc center a little.
  const centerTolerance=Math.max(tolerance,Math.sqrt(2e-5*rim.radius));
- const depth=Math.max(rim.tipChamfer,rim.thread.pitch*.62);
+ const depth=Math.max(rim.tipChamfer,rim.thread.pitch*(rim.thread.pipeSize ? .641 : .62));
  return distance<centerTolerance&&arc.radius>=rim.radius-depth-tolerance&&arc.radius<=rim.radius+tolerance;
 }
 
@@ -31,7 +31,7 @@ function matchedRim(view,arc){
 
 function threadDimensionSize(rim){
  const {diameter,adjustedDiameter}=rim.thread,ref=drawingThreadReference(rim.thread);
- return {nominalDiameter:diameter,...(adjustedDiameter===undefined?{}:{adjustedDiameter}),
+ return {nominalDiameter:diameter,...(rim.thread.pipeSize?{pipeSize:rim.thread.pipeSize}:{}),...(adjustedDiameter===undefined?{}:{adjustedDiameter}),
   ...(validDrawingThreadReference(ref)?{threadRef:ref,threadRim:rim.kind}:{})};
 }
 
@@ -74,7 +74,7 @@ export function sameDrawingThreadHoleSpec(a,b){
  if(!a?.hole||!b?.hole)return false;
  const first=a.thread,second=b.thread;
  if(![first.diameter,first.pitch,first.length,second.diameter,second.pitch,second.length].every(value=>Number.isFinite(value)&&value>0))return false;
- return ['diameter','pitch','length','adjustedDiameter'].every(key=>equalMeasure(first[key],second[key]))&&
+ return first.pipeSize===second.pipeSize&&['diameter','pitch','length','adjustedDiameter'].every(key=>equalMeasure(first[key],second[key]))&&
   equalMeasure(first.offset??0,second.offset??0)&&!!first.leftHand===!!second.leftHand&&
   !!a.hole.through===!!b.hole.through&&equalMeasure(a.hole.depth,b.hole.depth)&&equalMeasure(a.hole.radius,b.hole.radius);
 }

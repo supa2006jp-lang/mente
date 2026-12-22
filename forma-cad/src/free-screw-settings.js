@@ -1,3 +1,4 @@
+import {pipeProfile,pipeThreadFields,checkedPipeThread} from './pipe-thread.js';
 // Coarse-pitch defaults from the metric thread selection series.
 // https://www.bossard.com/-/media/bossard-group/website/documents/technical-resources/en/f-079-en.pdf
 export const screwCoarsePitches=new Map([
@@ -86,25 +87,31 @@ function screwNutSettings(nut,id,pitch){
  return {id:nutId,shape,height,wall:thickness,autoPull,...(autoPull?{clearance}:{})};
 }
 
-function validateScrewPitch(diameter,pitch,leftHand){
+function validateScrewPitch(diameter,pitch,leftHand,spec){
+ if(spec.profile===pipeProfile){
+  const size=checkedPipeThread(spec);
+  if(typeof leftHand!=='boolean')throw Error('ねじの方向を確認してください');
+  return pipeThreadFields(size.size);
+ }
  if(!screwCoarsePitches.has(diameter)||!Number.isFinite(pitch)||pitch<=0||pitch>=diameter/2||typeof leftHand!=='boolean'){
   throw Error('Mサイズを選び、呼び径の半分より小さいピッチを入力してください');
  }
+ return {};
 }
 
 const validOrigin=origin=>Array.isArray(origin)&&origin.length===3&&origin.every(value=>Number.isFinite(value)&&Math.abs(value)<=100000);
 
 export function freeHexNutSettings(spec){
  const {id,diameter,pitch,leftHand=false,origin}=spec;
- validateScrewPitch(diameter,pitch,leftHand);
+ const standard=validateScrewPitch(diameter,pitch,leftHand,spec);
  if(typeof id!=='string'||!id||!validOrigin(origin)||spec.shape!=='hex')throw Error('六角ナットの配置と形状を確認してください');
- return {...screwNutSettings(spec,'',pitch),diameter,pitch,leftHand,origin};
+ return {...standard,...screwNutSettings(spec,'',pitch),diameter,pitch,leftHand,origin};
 }
 
 export function freeScrewSettings(spec){
  const {id,diameter,pitch,length,threadLength=length,head,headSize,headHeight,barThickness,
   drive,driveSize,driveDepth,leftHand=false,headDown=false,tipChamfer=0,origin}=spec;
- validateScrewPitch(diameter,pitch,leftHand);
+ const standard=validateScrewPitch(diameter,pitch,leftHand,spec);
  if(!Number.isFinite(length)||length<.1||length>10000)throw Error('首下の長さは0.1〜10000 mmで指定してください');
  if(!Number.isFinite(threadLength)||threadLength<.1||threadLength>length)throw Error('ねじ山の長さは0.1 mm以上、首下の長さ以下にしてください');
  if(threadLength/pitch>100+1e-8)throw Error('ねじ山が100巻き以内になるように長さかピッチを指定してください');
@@ -121,7 +128,7 @@ export function freeScrewSettings(spec){
  }
  if(typeof id!=='string'||!id||typeof headDown!=='boolean'||!validOrigin(origin))throw Error('ねじの配置位置が不正です');
  const nut=screwNutSettings(spec.nut,id,pitch);
- const settings={id,diameter,pitch,length,threadLength,head,headSize,headHeight,drive,leftHand,headDown,tipChamfer,origin,
+ const settings={...standard,id,diameter,pitch,length,threadLength,head,headSize,headHeight,drive,leftHand,headDown,tipChamfer,origin,
   ...(head==='bar'?{barThickness}:{}),...(nut?{nut}:{})};
  if(drive==='none')return settings;
  if(!Number.isFinite(driveDepth)||driveDepth<.05||driveDepth>headHeight-wall+1e-8){

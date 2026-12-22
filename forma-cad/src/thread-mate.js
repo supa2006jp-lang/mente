@@ -1,3 +1,4 @@
+import {pipeProfile,pipeThreadFields,pipeThreadSize} from './pipe-thread.js';
 import * as R from 'replicad';
 import {defaults} from './geometry.js';
 import {hexPrism} from './free-screw.js';
@@ -16,15 +17,16 @@ function hexNutSeed(id,diameter,wall,height,origin){
  }finally{placed?.delete();nut?.delete();bore.delete();hex.delete();}
 }
 
-function mateThread(id,{diameter,length,pitch,leftHand,clearance,designation},[x,y,z]){
+function mateThread(id,{diameter,length,pitch,leftHand,clearance,designation,profile,pipeSize},[x,y,z]){
  const thread={type:'thread',target:id,surfacePoint:[x+diameter/2,y,z+length/2],pitch,fullLength:true,leftHand,
   profile:'metric60',threadVersion:2,modeled:true,designation};
+ if(profile===pipeProfile)Object.assign(thread,pipeThreadFields(pipeSize),{stockDiameter:diameter});
  return clearance?allThreadPullSpec(thread,-clearance):thread;
 }
 
-export function makeHexNut({id,diameter,wall,height,pitch,leftHand,clearance,origin,designation='M'+diameter+' × '+pitch},run){
+export function makeHexNut({id,diameter,wall,height,pitch,leftHand,clearance,origin,profile,pipeSize,designation='M'+diameter+' × '+pitch},run){
  const seed=hexNutSeed(id,diameter,wall,height,origin);
- return run([seed],mateThread(id,{diameter,length:height,pitch,leftHand,clearance,designation},origin));
+ return run([seed],mateThread(id,{diameter,length:height,pitch,leftHand,clearance,designation,profile,pipeSize},origin));
 }
 
 export function makeThreadMate(features,spec,{bodies,run}){
@@ -35,6 +37,7 @@ export function makeThreadMate(features,spec,{bodies,run}){
  if(!cylinder)throw Error('元のねじの円筒面が見つかりません');
  const s=source.spec,pitch=s.pitch,length=s.fullLength?cylinder.height:s.length;
  const info={diameter:cylinder.radius*2,pitch,leftHand:!!s.leftHand,sourceInternal:cylinder.internal,internal:!cylinder.internal,length,wall:Math.max(2,pitch*1.5),clearance:Math.min(.2,pitch*.15),designation:s.designation||'M'+Number((cylinder.radius*2).toFixed(4))+' × '+pitch};
+ if(s.profile===pipeProfile)Object.assign(info,pipeThreadFields(s.pipeSize));
  const current=bodies(features);let maxX=-Infinity,minY=Infinity,maxY=-Infinity;
  try{
   if(!current.has(spec.target))throw Error('元のねじボディがありません');
@@ -45,7 +48,7 @@ export function makeThreadMate(features,spec,{bodies,run}){
  if(!spec.id||features.some(f=>f.id===spec.id||(f.outputs||f.cadResult?.outputs)?.some(o=>o.id===spec.id)))throw Error('相手ねじの工程IDが重複しています');
  if(![q.length,q.wall,q.clearance].every(Number.isFinite)||q.length<.1||q.length>10000||q.length/q.pitch>100||q.wall<.1||q.wall>1000||q.clearance<0||q.clearance>q.pitch*.4)throw Error('長さ・肉厚・逃がし量を確認してください。逃がし量はピッチの40%以内です');
  if(q.internal&&q.wall-q.clearance<.1)throw Error('逃がし量を引いた後の肉厚を0.1 mm以上残してください');
- if(!q.internal&&q.diameter/2-q.pitch*.561266-q.clearance<=.1)throw Error('この径・ピッチ・逃がし量では雄ねじの芯が細くなりすぎます');
+ if(!q.internal&&q.diameter/2-(q.profile===pipeProfile?pipeThreadSize(q.pipeSize).height:q.pitch*.561266)-q.clearance<=.1)throw Error('この径・ピッチ・逃がし量では雄ねじの芯が細くなりすぎます');
  if(spec.destination==='existing')return machineThreadMate(features,spec,q,{bodies,run});
  if(spec.destination!==undefined&&spec.destination!=='new')throw Error('相手ねじの作成先が不正です');
  if(spec.shape!==undefined&&(!q.internal||!['hex','round'].includes(spec.shape)))throw Error('ナットの形状が不正です');

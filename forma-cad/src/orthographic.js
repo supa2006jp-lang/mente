@@ -67,9 +67,11 @@ export function orthographicProjection(bodies,ids,sections=[],requested=[...defa
  const flatViews=Object.keys(views).filter(name=>drawingProjections[name]);
  const roundViews=flatViews.filter(name=>views[name].visible.some(path=>path.includes('A')));
  const {holes:threads=[],shafts=[]}=flatViews.length?getThreads(roundViews.length>0):{};
- if(roundViews.length){
+ // A G bore can have a spiral rim without any circular arc in the view.
+ const holeViews=threads.some(t=>t.thread.pipeSize)?flatViews:roundViews;
+ if(holeViews.length){
   const rims=drawingHoleRims(compound);
-  for(const name of roundViews){
+  for(const name of holeViews){
    const view=views[name],projection=drawingProjections[name],bores=projectDrawingHoles(rims,projection);
    const threaded=projectDrawingThreads(threads,view,projection,compound,bounds,frontFrame);
    view.holeMachining=[...threaded,...bores.filter(bore=>!threaded.some(t=>

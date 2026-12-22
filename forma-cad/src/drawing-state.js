@@ -1,3 +1,4 @@
+import {pipeThreadSizes} from './pipe-thread.js';
 import {canOverrideDrawingDimensionValue,dimensionValue,isCircularDimensionKind,validDimensionColor,validDrawingDimensionDisplayValue} from './drawing-dimensions.js';
 import {drawingProjectionNames,validDrawingDetailFactor,validDrawingScale} from './drawing-view-preferences.js';
 import {autoDimensionKeys,autoDimensionViewTypes} from './drawing-auto-dimensions.js';
@@ -200,6 +201,7 @@ export function readDrawingState(value){if(value==null)return null;const fail=()
    !Number.isFinite(d.alongOffset)||Math.abs(d.alongOffset)>1e6))fail();
   if(d.arcPoint!==undefined&&(!['radius','thread'].includes(d.kind)||!point(d.arcPoint)))fail();
   if(d.nominalDiameter!==undefined&&(d.kind!=='thread'||!Number.isFinite(d.nominalDiameter)||d.nominalDiameter<=0||d.nominalDiameter>2e6))fail();
+  if(d.pipeSize!==undefined&&(d.kind!=='thread'||!pipeThreadSizes.some(q=>q.size===d.pipeSize&&q.diameter===d.nominalDiameter)))fail();
   if(d.adjustedDiameter!==undefined&&(d.kind!=='thread'||d.nominalDiameter===undefined||
    !Number.isFinite(d.adjustedDiameter)||d.adjustedDiameter<=0||d.adjustedDiameter>2e6))fail();
   if(d.threadRef!==undefined&&(d.kind!=='thread'||!validDrawingThreadReference(d.threadRef)||

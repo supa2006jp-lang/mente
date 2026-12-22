@@ -1386,7 +1386,7 @@ const freeScrewController=onFirstOpen(()=>createFreeScrewDialog({
   if(center)resetViewControls(center,controls.enabled);
  },
  async apply(spec,result,editing,original,isCurrent,kernel,onProgress){
-  const name='ねじ M'+spec.diameter+' × '+spec.length;
+  const name='ねじ '+(spec.designation??'M'+spec.diameter)+' × '+spec.length;
   const part={...editing,kind:'cadop',id:spec.id,name,spec,...result};
   if(spec.nut)part.bodyNames={[spec.nut.id]:'ナット',...part.bodyNames};
   else if(editing?.spec.nut){
