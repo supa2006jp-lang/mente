@@ -65,6 +65,14 @@ try{
   await $('project-preview-open').click();
   await $('project-load-preview').waitFor({state:'hidden'});
   await field('tool').click();
+  // Older drawings keep their original display. Switching to the faster
+  // projection must work even while the first calculation is running.
+  const fast=field('metric-fast');
+  await fast.waitFor();
+  if(doc.drawing.options.simplifyMetricThreads===undefined){
+   assert.equal(await fast.isChecked(),false);
+   await fast.check();
+  }
   try{
    await page.waitForFunction(()=>document.getElementById('drawing-dialog').open&&!document.getElementById('drawing-generate').disabled);
   }catch(error){
@@ -73,6 +81,9 @@ try{
   }
   assert.equal(await view.count(),1,await field('status').textContent());
   await view.waitFor();
+  assert.ok(await fast.isChecked());
+  assert.equal(await preview.locator('[data-simplified-threads]').count(),1);
+  await page.locator('#drawing-dialog [data-guide-view="detail"]').click();
  }
  async function screen(point){
   return view.evaluate((group,coordinates)=>{
@@ -192,6 +203,13 @@ try{
   }
  }
  await assertThreadNotes(preview);
+ for(const checked of [false,true]){
+  await field('metric-fast').setChecked(checked);
+  await page.waitForFunction(()=>!document.getElementById('drawing-generate').disabled);
+  assert.equal(await preview.locator('[data-simplified-threads]').count(),Number(checked));
+  assert.deepEqual(await labels(),merged);
+  await assertThreadNotes(preview);
+ }
  await field('pdf-preview-open').click();
  assert.deepEqual(await field('pdf-preview-host').locator('[data-dimension] text').allTextContents(),merged);
  await assertThreadNotes(field('pdf-preview-host'));
@@ -201,6 +219,7 @@ try{
  const [download]=await Promise.all([page.waitForEvent('download'),$('save').evaluate(button=>button.click())]);
  const saved=JSON.parse(await readFile(await download.path(),'utf8'));
  const drawing=readDrawingState(saved.drawing);
+ assert.equal(drawing.options.simplifyMetricThreads,true);
  assert.equal(drawing.options.linkedProjectionScales,true);
  assert.deepEqual(drawing.dimensions.map(d=>[d.kind,d.nominalDiameter,d.threadRim]),
   [['thread',6,'bore'],['thread',10,'shaft'],['thread',10,'bore']]);

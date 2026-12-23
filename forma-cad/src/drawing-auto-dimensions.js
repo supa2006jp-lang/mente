@@ -6,7 +6,7 @@ import {drawingProjectionNames,drawingProjections,defaultDrawingViewOrder,drawin
 import {drawingDimensionVisible,fullDrawingSpan} from './drawing-break.js';
 import {insideView,withDetails} from './drawing-annotations.js';
 import {groupDrawingDimensions} from './drawing-dimension-groups.js';
-import {drawingThreadBoreDimension,drawingThreadDimensionRefs} from './drawing-thread-dimensions.js';
+import {drawingThreadBoreDimension,drawingThreadDimensionRefs,simplifiedThreadRim} from './drawing-thread-dimensions.js';
 
 export const autoDimensionTypes={horizontal:'横寸法',vertical:'縦寸法',diameter:'円・穴径',spacing:'中心位置・間隔',radius:'角の半径 R'};
 export const autoDimensionKeys=Object.keys(autoDimensionTypes);
@@ -284,7 +284,7 @@ export function reconcileAutomaticOverallDimensions(data,dimensions,viewScale){
 
 // Only complete visible circles get diameter dimensions. Partial fillets and
 // hidden arcs are deliberately excluded; they cannot identify a complete hole.
-export function completeDrawingCircles(view,arcs=drawingCurves(view.visible).arcs){const groups=new Map();for(const a of arcs){const id=circleKey(a);if(!groups.has(id))groups.set(id,{center:a.center,radius:a.radius,intervals:[]});let start=Math.atan2(a.a[1]-a.center[1],a.a[0]-a.center[0]),end=Math.atan2(a.b[1]-a.center[1],a.b[0]-a.center[0]);if(!a.sweep)[start,end]=[end,start];while(start<0)start+=Math.PI*2;while(start>=Math.PI*2)start-=Math.PI*2;while(end<=start)end+=Math.PI*2;const list=groups.get(id).intervals;list.push([start,Math.min(end,Math.PI*2)]);if(end>Math.PI*2)list.push([0,end-Math.PI*2]);}return [...groups.values()].filter(c=>{let covered=0,end=0;for(const [a,b]of c.intervals.sort((a,b)=>a[0]-b[0])){if(b>end){covered+=b-Math.max(a,end);end=b;}}return covered>=Math.PI*2-1e-4;}).map(({center,radius})=>({center,radius}));}
+export function completeDrawingCircles(view,arcs=drawingCurves(view.visible).arcs){const groups=new Map();for(const a of arcs){const id=circleKey(a);if(!groups.has(id))groups.set(id,{center:a.center,radius:a.radius,intervals:[]});let start=Math.atan2(a.a[1]-a.center[1],a.a[0]-a.center[0]),end=Math.atan2(a.b[1]-a.center[1],a.b[0]-a.center[0]);if(!a.sweep)[start,end]=[end,start];while(start<0)start+=Math.PI*2;while(start>=Math.PI*2)start-=Math.PI*2;while(end<=start)end+=Math.PI*2;const list=groups.get(id).intervals;list.push([start,Math.min(end,Math.PI*2)]);if(end>Math.PI*2)list.push([0,end-Math.PI*2]);}return [...groups.values()].filter(c=>{let covered=0,end=0;for(const [a,b]of c.intervals.sort((a,b)=>a[0]-b[0])){if(b>end){covered+=b-Math.max(a,end);end=b;}}return covered>=Math.PI*2-1e-4&&!simplifiedThreadRim(view,c);}).map(({center,radius})=>({center,radius}));}
 
 export function autoDrawingDimensions(data,scale,existing=[],sheet,{views={},types=autoDimensionKeys,groupRepeated=true,uniqueAxes=false,fontSize,details=[],placed=existing,hitsLinework}={}){
  const enabled=(view,type)=>types.includes(type)&&(views[view]?.includes(type)??true);

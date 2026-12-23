@@ -140,7 +140,7 @@ import {selectedProfileFaces} from './sketch-solid-profile.js';
 import {refreshPartitionRegion} from './partition-history.js';
 import {snapGridCellProfile} from './grid-cell-profile.js';
 import {orthographicProjection} from './orthographic.js';
-import {drawingPipeBodies} from './drawing-pipe-threads.js';
+import {drawingThreadBodies} from './drawing-pipe-threads.js';
 import {trimSurface,surfaceTrimTool} from './trim-surface.js';
 import {trimInterior} from './trim-interior.js';
 import {makePipe} from './pipe.js';
@@ -163,7 +163,8 @@ import {nominalMaleThread} from './nominal-male-thread.js';
 import {pipeProfile} from './pipe-thread.js';
 import {pipeThreadShape} from './pipe-thread-shape.js';
 import {threadClearanceShape} from './thread-clearance.js';
-import {threadSource,threadPullSpec,offsetThreadProfile,allThreadPullSpec} from './thread-pull.js';
+import {threadSource,threadPullSpec,allThreadPullSpec} from './thread-pull.js';
+import {threadRidgeProfile} from './metric-thread-profile.js';
 import {shellBody,shellDecoratedBody} from './shell.js';
 import {nativeSketchFeature,nativeRingSegments} from './native-sketch-arcs.js';
 import {legacyArcBody} from './legacy-arc-body.js';
@@ -818,18 +819,25 @@ function* computeOperation(features,spec,onProgress,context={}){
     includeHoles=>({holes:includeHoles||features.some(f=>f.spec?.profile===pipeProfile||f.outputs?.some(o=>o.threadSource?.spec.profile===pipeProfile))?
      drawingThreadEntries(features,bodies,spec.targets,kernelBodies):[],
      shafts:drawingThreadShaftEntries(features,spec.targets,kernelBodies)}),onProgress);
-   if(spec.simplifyPipeThreads===true&&spec.targets?.length){
-    onProgress?.({stage:'図面用に管用ねじの山を簡略化しています'});
-    simplified=drawingPipeBodies(features,spec.targets,kernelBodies);
-    if(simplified.size){
+   if((spec.simplifyPipeThreads===true||spec.simplifyMetricThreads===true)&&spec.targets?.length){
+    onProgress?.({stage:'図面用にねじ山を簡略化しています'});
+    simplified=drawingThreadBodies(features,spec.targets,kernelBodies,spec,runOperation);
+    if(simplified.bodies.size){
      try{
-      const projection=project(new Map([...bodies,...simplified]));
-      return {...projection,simplifiedPipeThreads:[...simplified.keys()]};
+      const projection=project(new Map([...bodies,...simplified.bodies]));
+      if(simplified.pipe.length)projection.simplifiedPipeThreads=simplified.pipe;
+      if(simplified.metric.length){
+       projection.simplifiedMetricThreads=simplified.metric;
+       for(const view of Object.values(projection.views)){
+        if(view.threadShafts?.length||view.holeMachining?.some(h=>h.thread))view.simplifiedThreadRings=simplified.rings;
+       }
+      }
+      return projection;
      }catch{onProgress?.({stage:'元のねじ形状で投影を再試行しています'});}
     }
    }
    return project(bodies);
-  }finally{simplified?.forEach(body=>body.delete());for(const body of bodies.values())body.delete();}
+  }finally{simplified?.bodies.forEach(body=>body.delete());for(const body of bodies.values())body.delete();}
  }
  if(spec.type==='snapLidInfo'){const bodies=kernelBodies(features);try{return snapLidInfo(bodies.get(spec.target),bodies.get(spec.lidTarget));}finally{for(const body of bodies.values())body.delete();}}
  if(spec.type==='snapLidSamples'||spec.type==='snapLidRim'){
@@ -1363,9 +1371,9 @@ if(spec.type==='compactProject'){const records=[],cache=new Map(),entries=featur
   // inputs, or threadSource would refer back to the thread being saved.
   outputs.at(-1).threadSource={features:features.slice(),spec:{...p,threadInternal:selected.internal}};return {outputs,remove};
  }
- const radius=selected.radius,path=threadHelix(pitch,length,radius,!!p.leftHand),sign=nominal?-1:selected.internal?-1:1;
- let points=metric?[[ -sign*pitch*.02,-pitch*.45],[sign*pitch*.541266,-pitch*.125],[sign*pitch*.541266,pitch*.125],[-sign*pitch*.02,pitch*.45]]:[[-sign*wire/2,-wire/2],[sign*wire/2,0],[-sign*wire/2,wire/2]];
- if(p.threadFaceOffsets){const offsets=[...p.threadFaceOffsets];if(selected.internal)offsets[3]=Math.max(offsets[3]||0,-(p.threadCylinderOffset||0));points=offsetThreadProfile(points,offsets);} let profile=R.draw(points[0]);for(const pt of points.slice(1))profile=profile.lineTo(pt);
+ const radius=selected.radius,path=threadHelix(pitch,length,radius,!!p.leftHand);
+ const points=threadRidgeProfile(p,selected.internal);
+ let profile=R.draw(points[0]);for(const pt of points.slice(1))profile=profile.lineTo(pt);
  const section=profile.close().sketchOnPlane(new R.Plane([radius,0,0],[1,0,0],[0,-1,0])).wire;let ridge=R.genericSweep(section,path,{frenet:true});if(metric)ridge=ridge.intersect(R.makeCylinder(radius+pitch*2,length-.0002,[0,0,.0001]));const z=new THREE.Vector3(0,0,1),angle=z.angleTo(selected.normal)*180/Math.PI,axis=z.clone().cross(selected.normal);if(angle>1e-6)ridge=ridge.rotate(angle,[0,0,0],axis.length()<1e-6?[1,0,0]:axis.normalize().toArray());ridge=ridge.translate(selected.origin.toArray());let threadBase=base;const wallOffset=p.threadCylinderOffset||0;
  if(selected.internal&&wallOffset){const r=radius-wallOffset;if(r<=0)throw Error('調整距離が大きすぎます');const outer=R.makeCylinder(Math.max(radius,r),length,selected.origin.toArray(),selected.normal.toArray()),inner=R.makeCylinder(Math.min(radius,r),length,selected.origin.toArray(),selected.normal.toArray());let sleeve;try{sleeve=outer.cut(inner);threadBase=wallOffset<0?base.cut(sleeve):fuseSolid(base,sleeve,{onProgress});}finally{sleeve?.delete();outer.delete();inner.delete();}}
  let threaded;try{threaded=fuseThread(threadBase,ridge);emit(p.target,threaded);}finally{threaded?.delete();if(threadBase!==base)threadBase.delete();}if(nominal)outputs.at(-1).threadSource={features:features.slice(),spec:{...p,threadInternal:selected.internal}};}

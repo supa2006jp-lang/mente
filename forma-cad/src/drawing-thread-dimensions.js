@@ -14,19 +14,37 @@ function threadRims(view){
  return [...bores,...shafts];
 }
 
+// Chords rounded at a half-circle can shift the recovered arc center a little.
+const arcCenterTolerance=radius=>Math.max(tolerance,Math.sqrt(2e-5*radius));
+
 function rimMatchesArc(rim,arc){
  const distance=Math.hypot(rim.center[0]-arc.center[0],rim.center[1]-arc.center[1]);
  if(rim.kind!=='shaft')return distance<tolerance&&(Math.abs(rim.radius-arc.radius)<tolerance||
   rim.kind==='bore'&&rim.thread.adjustedDiameter!==undefined&&Math.abs(rim.thread.diameter/2-arc.radius)<tolerance);
- // Chords rounded at a half-circle can shift the recovered arc center a little.
- const centerTolerance=Math.max(tolerance,Math.sqrt(2e-5*rim.radius));
  const depth=Math.max(rim.tipChamfer,rim.thread.pitch*(rim.thread.pipeSize ? .641 : .62));
- return distance<centerTolerance&&arc.radius>=rim.radius-depth-tolerance&&arc.radius<=rim.radius+tolerance;
+ return distance<arcCenterTolerance(rim.radius)&&arc.radius>=rim.radius-depth-tolerance&&arc.radius<=rim.radius+tolerance;
 }
 
 function matchedRim(view,arc){
  const matches=threadRims(view).filter(rim=>rimMatchesArc(rim,arc));
  return matches.length===1?matches[0]:undefined;
+}
+
+// Rings introduced by the drawing profile are not additional diameters.
+// Match only generated radii on the corresponding thread. Leave real
+// concentric features (e.g. a counterbore) available for dimensioning.
+export function simplifiedThreadRim(view,arc){
+ if(!view.simplifiedThreadRings?.length||!arc)return;
+ const rims=threadRims(view).filter(rim=>Math.hypot(rim.center[0]-arc.center[0],rim.center[1]-arc.center[1])<arcCenterTolerance(rim.radius));
+ if(rims.some(rim=>Math.abs(rim.radius-arc.radius)<tolerance))return;
+ const matches=rims.filter(rim=>{
+  const {kind,thread}=rim;
+  if(kind==='counterbore'||thread.pipeSize)return false;
+  return view.simplifiedThreadRings.some(p=>p.bodyId===thread.bodyId&&p.internal===(kind==='bore')&&
+   Math.abs(p.diameter-thread.diameter)<tolerance&&Math.abs(p.pitch-thread.pitch)<tolerance&&
+   (p.internal?p.radii.some(r=>Math.abs(r-arc.radius)<tolerance):rimMatchesArc(rim,arc)));
+ });
+ if(matches.length===1)return matches[0];
 }
 
 function threadDimensionSize(rim){
@@ -45,9 +63,10 @@ export function drawingThreadBoreDimension(view,circle){
 }
 
 export function drawingThreadDimensionTarget(view,{arc,threadShaft,point}){
- const rim=threadShaft?{...threadShaft,kind:'shaft'}:matchedRim(view,arc);
+ const direct=threadShaft?{...threadShaft,kind:'shaft'}:matchedRim(view,arc);
+ const rim=direct??simplifiedThreadRim(view,arc);
  const {center}=rim??arc;
- const radius=rim?.kind==='bore'&&rim.thread.adjustedDiameter!==undefined?arc.radius:(rim??arc).radius;
+ const radius=direct?.kind==='bore'&&direct.thread.adjustedDiameter!==undefined?arc.radius:(rim??arc).radius;
  const offset=point.map((value,i)=>value-center[i]),length=Math.hypot(...offset);
  return {center,radius,arcPoint:length?center.map((value,i)=>value+radius*offset[i]/length):[center[0]+radius,center[1]],
   ...(rim?threadDimensionSize(rim):{})};

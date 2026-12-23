@@ -2,7 +2,9 @@ import * as R from 'replicad';
 import {threadCylinderInfo} from './thread-cylinder.js';
 import {pipeThreadShape} from './pipe-thread-shape.js';
 import {chamferScrewTip} from './free-screw.js';
-import {drawingPipeGroups} from './drawing-thread-mode.js';
+import {drawingThreadGroups} from './drawing-thread-mode.js';
+import {drawingMetricShape} from './drawing-metric-threads.js';
+import {pipeProfile} from './pipe-thread.js';
 
 // The drawing alone can use a revolved profile instead of resolving hundreds
 // of occlusions on a swept B-spline. Keep pitch, 55° flanks, runout, nominal
@@ -33,7 +35,7 @@ function ringTool({fromTop,internal}){
  };
 }
 
-function simplifiedStep(shape,{spec,output}){
+function simplifiedStep(shape,{spec,output},rings){
  const face=threadCylinderInfo(shape,spec.surfacePoint);
  if(!face||typeof output.threadSource?.spec?.threadInternal==='boolean'&&
     face.internal!==output.threadSource.spec.threadInternal)return;
@@ -44,24 +46,45 @@ function simplifiedStep(shape,{spec,output}){
  if(!Number.isFinite(length+offset)||offset<0||length<=0||length+offset>height+.001||
     !(spec.pitch>0)||length/spec.pitch>100.00001)return;
  origin.addScaledVector(normal,face.fromTop?height-offset-length:offset);
- const result=pipeThreadShape(shape,face,spec,length,null,ringTool(face));
+ const pipe=spec.profile===pipeProfile;
+ const radii=new Set();
+ const result=pipe?pipeThreadShape(shape,face,spec,length,null,ringTool(face)):drawingMetricShape(shape,face,spec,length,radii);
+ if(!result)return;
+ if(radii.size)rings.push({internal:face.internal,diameter:2*face.radius,pitch:spec.pitch,radii:[...radii]});
  if(face.internal||!spec.tipChamfer)return result;
  try{
   const tip=origin.clone().addScaledVector(normal,face.fromTop?length:0);
-  return chamferScrewTip(result,spec.diameter/2+(spec.threadCylinderOffset||0),tip.toArray(),face.fromTop,spec.tipChamfer);
+  const radius=pipe?spec.diameter/2+(spec.threadCylinderOffset||0):face.radius;
+  return chamferScrewTip(result,radius,tip.toArray(),face.fromTop,spec.tipChamfer);
  }finally{result.delete();}
 }
 
-function drawingBody(features,id,steps,bodiesAt){
- const before=bodiesAt(features.slice(0,steps[0].index));
- let shape=before.get(id);
- before.delete(id);
+// If two thread families share one solid, an unchecked thread applied
+// after a simplified one still needs to be present in the drawing.
+function exactStep(shape,spec,run){
+ const history=[{kind:'cadop',remove:[],outputs:[{id:spec.target,brep:shape.serialize()}]}];
+ const output=run(history,spec).outputs.find(o=>o.id===spec.target);
+ if(output?.brep)return R.deserializeShape(output.brep).asShape3D();
+}
+
+function drawingBody(features,steps,bodiesAt,rings,run){
+ const first=steps[0],target=first.spec.target;
+ const before=bodiesAt(first.source?.features??features.slice(0,first.index));
+ let shape=before.get(target);
+ before.delete(target);
  try{
   if(!shape)return;
   for(const step of steps){
-   const next=simplifiedStep(shape,step);
+   const next=step.exact?exactStep(shape,step.spec,run):simplifiedStep(shape,step,rings);
    if(!next)return;
    shape.delete();shape=next;
+   for(const move of step.source?.transforms??[]){
+    const angles=move.rotation??['X','Y','Z'].map(axis=>axis===(move.axis||'Z')?move.angle||0:0);
+    for(const [i,angle] of angles.entries())if(angle){
+     shape=shape.rotate(angle,move.rotation&&move.pivot||[0,0,0],[[1,0,0],[0,1,0],[0,0,1]][i]);
+    }
+    shape=shape.translate([move.x??0,move.y??0,move.z??0]);
+   }
   }
   const bounds=steps.at(-1).output.shapeMetrics?.bounds;
   if(bounds){
@@ -75,13 +98,26 @@ function drawingBody(features,id,steps,bodiesAt){
 
 // The caller owns the temporary shapes. Thread annotation and feature
 // survival checks always use the original, unmodified solid.
-export function drawingPipeBodies(features,targets,bodiesAt){
- const replacements=new Map();
- for(const [id,steps] of drawingPipeGroups(features,targets)){
+export function drawingThreadBodies(features,targets,bodiesAt,options,run){
+ const bodies=new Map(),pipe=[],metric=[],rings=[];
+ const enabled=profile=>profile===pipeProfile?options.simplifyPipeThreads===true:options.simplifyMetricThreads===true;
+ for(const [id,group] of drawingThreadGroups(features,targets)){
+  const start=group.findIndex(s=>enabled(s.spec.profile));
+  if(start<0)continue;
+  const steps=group.slice(start).map(s=>({...s,exact:!enabled(s.spec.profile)}));
+  if(!run&&steps.some(s=>s.exact))continue;
   try{
-   const shape=drawingBody(features,id,steps,bodiesAt);
-   if(shape)replacements.set(id,shape);
+   const profiles=[],shape=drawingBody(features,steps,bodiesAt,profiles,run);
+   if(!shape)continue;
+   bodies.set(id,shape);
+   for(const profile of profiles)rings.push({...profile,bodyId:id});
+   if(steps.some(s=>!s.exact&&s.spec.profile===pipeProfile))pipe.push(id);
+   if(steps.some(s=>!s.exact&&s.spec.profile==='metric60'))metric.push(id);
   }catch{ /* A partial or legacy history can still use the original B-rep. */ }
  }
- return replacements;
+ return {bodies,pipe,metric,rings};
+}
+
+export function drawingPipeBodies(features,targets,bodiesAt){
+ return drawingThreadBodies(features,targets,bodiesAt,{simplifyPipeThreads:true}).bodies;
 }

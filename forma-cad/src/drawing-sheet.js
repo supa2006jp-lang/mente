@@ -175,7 +175,8 @@ export function drawingSheet(data,scale=1,hidden=true,dimensions=[],comment='',o
  const scaleSummary=drawingScaleSummary(Object.values(layout).map(view=>view.scale));
  const thirdAngle=drawingProjectionNames.some(name=>layout[name])&&isThirdAngleLayout(layout)&&(!layout.front||drawingViewFactor('front',options)===1);
  const sheetTitle='FORMA CAD / '+(options.layout==='compact'?'AUTO LAYOUT':thirdAngle?'THIRD ANGLE':'VIEW LAYOUT');
- const threadNote=data.simplifiedPipeThreads?.length?'管用ねじ簡略表示    ':'';
+ const threadTypes=[data.simplifiedMetricThreads?.length&&'メートル',data.simplifiedPipeThreads?.length&&'管用'].filter(Boolean);
+ const threadNote=threadTypes.length?threadTypes.join('・')+'ねじ簡略表示    ':'';
  const headerText=(options.showLayoutLabel===false?'':sheetTitle+'    ')+threadNote+scaleSummary.header;
  const headerWidth=dimensionLabelWidth(headerText,3.5);
  const headerBox={x:width-15-headerWidth,y:8.5,width:headerWidth,height:4.5};
