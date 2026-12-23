@@ -57,7 +57,7 @@ function countSolids(shape){
  try{return parts.length;}finally{parts.forEach(p=>p.delete());}
 }
 
-export function pipeThreadShape(base,selected,spec,length,onProgress){
+export function pipeThreadShape(base,selected,spec,length,onProgress,makeTool=pipeThreadTool){
  const size=checkedPipeThread(spec),{origin,normal,internal,radius}=selected;
  const distance=spec.threadCylinderOffset??0;
  if(!Number.isFinite(distance)||Math.abs(distance)>size.pitch*.4+1e-8||
@@ -98,7 +98,7 @@ export function pipeThreadShape(base,selected,spec,length,onProgress){
   const touches=radius>=low-.005&&radius<=high+.005;
   const lead=touches&&start>1e-6?runout:0;
   const tail=touches&&start+length<selected.height-1e-6?runout:0;
-  let tool=hold(pipeThreadTool(size,length-lead-tail,!!spec.leftHand,shift));
+  let tool=hold(makeTool(size,length-lead-tail,!!spec.leftHand,shift));
   if(lead)tool=hold(tool.rotate((spec.leftHand?-360:360)*lead/size.pitch,[0,0,0],[0,0,1]).translate([0,0,lead]));
   const sleeve=hold(R.makeCylinder(internal?seam+.02:seam-.02,length-lead-tail,[0,0,lead]));
   const shell=hold(internal?sleeve.cut(tool):tool.cut(sleeve));

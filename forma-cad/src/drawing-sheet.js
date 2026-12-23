@@ -175,7 +175,8 @@ export function drawingSheet(data,scale=1,hidden=true,dimensions=[],comment='',o
  const scaleSummary=drawingScaleSummary(Object.values(layout).map(view=>view.scale));
  const thirdAngle=drawingProjectionNames.some(name=>layout[name])&&isThirdAngleLayout(layout)&&(!layout.front||drawingViewFactor('front',options)===1);
  const sheetTitle='FORMA CAD / '+(options.layout==='compact'?'AUTO LAYOUT':thirdAngle?'THIRD ANGLE':'VIEW LAYOUT');
- const headerText=(options.showLayoutLabel===false?'':sheetTitle+'    ')+scaleSummary.header;
+ const threadNote=data.simplifiedPipeThreads?.length?'管用ねじ簡略表示    ':'';
+ const headerText=(options.showLayoutLabel===false?'':sheetTitle+'    ')+threadNote+scaleSummary.header;
  const headerWidth=dimensionLabelWidth(headerText,3.5);
  const headerBox={x:width-15-headerWidth,y:8.5,width:headerWidth,height:4.5};
  const contentBottom=height-(options.frame?35:12);
@@ -232,6 +233,7 @@ export function drawingSheet(data,scale=1,hidden=true,dimensions=[],comment='',o
  const backgrounds=viewColor?Object.entries(viewBoxes).map(([name,boxes])=>viewBackgroundSVG(name,boxes,viewColor,paper)).join(''):'';
  const header='<text data-sheet-header="true" x="'+(width-15)+'" y="12" font-size="3.5" text-anchor="end" xml:space="preserve">'+
   (options.showLayoutLabel===false?'':'<tspan data-sheet-title="true">'+esc(sheetTitle)+'</tspan>    ')+
+  (threadNote?'<tspan data-simplified-threads="true">'+threadNote+'</tspan>':'')+
   '<tspan data-sheet-scale="true">'+esc(scaleSummary.header)+'</tspan></text>';
  const renderDimension=(d,index,inherited=false)=>{
   const view=layout[d.view];

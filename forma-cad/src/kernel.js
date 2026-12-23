@@ -140,6 +140,7 @@ import {selectedProfileFaces} from './sketch-solid-profile.js';
 import {refreshPartitionRegion} from './partition-history.js';
 import {snapGridCellProfile} from './grid-cell-profile.js';
 import {orthographicProjection} from './orthographic.js';
+import {drawingPipeBodies} from './drawing-pipe-threads.js';
 import {trimSurface,surfaceTrimTool} from './trim-surface.js';
 import {trimInterior} from './trim-interior.js';
 import {makePipe} from './pipe.js';
@@ -811,12 +812,24 @@ function* computeOperation(features,spec,onProgress,context={}){
  if(spec.type==='encloseHingeInspect'){const bodies=kernelBodies(features);try{return inspectEnclosureHinge(bodies,spec.pair);}finally{bodies.forEach(shape=>shape.delete());}}
  if(spec.type==='orthographic'){
   const bodies=kernelBodies(features);
+  let simplified;
   try{
-   return orthographicProjection(bodies,spec.targets,spec.sections,spec.views,spec.frontFrame,spec.silhouettes,
+   const project=shapes=>orthographicProjection(shapes,spec.targets,spec.sections,spec.views,spec.frontFrame,spec.silhouettes,
     includeHoles=>({holes:includeHoles||features.some(f=>f.spec?.profile===pipeProfile||f.outputs?.some(o=>o.threadSource?.spec.profile===pipeProfile))?
      drawingThreadEntries(features,bodies,spec.targets,kernelBodies):[],
-     shafts:drawingThreadShaftEntries(features,spec.targets,kernelBodies)}));
-  }finally{for(const body of bodies.values())body.delete();}
+     shafts:drawingThreadShaftEntries(features,spec.targets,kernelBodies)}),onProgress);
+   if(spec.simplifyPipeThreads===true&&spec.targets?.length){
+    onProgress?.({stage:'図面用に管用ねじの山を簡略化しています'});
+    simplified=drawingPipeBodies(features,spec.targets,kernelBodies);
+    if(simplified.size){
+     try{
+      const projection=project(new Map([...bodies,...simplified]));
+      return {...projection,simplifiedPipeThreads:[...simplified.keys()]};
+     }catch{onProgress?.({stage:'元のねじ形状で投影を再試行しています'});}
+    }
+   }
+   return project(bodies);
+  }finally{simplified?.forEach(body=>body.delete());for(const body of bodies.values())body.delete();}
  }
  if(spec.type==='snapLidInfo'){const bodies=kernelBodies(features);try{return snapLidInfo(bodies.get(spec.target),bodies.get(spec.lidTarget));}finally{for(const body of bodies.values())body.delete();}}
  if(spec.type==='snapLidSamples'||spec.type==='snapLidRim'){

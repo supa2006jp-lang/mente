@@ -1,3 +1,4 @@
+import {drawingPipeGroups} from './drawing-thread-mode.js';
 import {circles,viewPoints,insideView,withDetails,snapDimension} from './drawing-annotations.js';
 import {assignDrawingPDFPageItem,drawingPDFHasMultiplePages,drawingPDFPageAssignments,drawingPDFPageItems,drawingPDFPagePositions,drawingPDFPages,
  fitDrawingPDFPage,maxDrawingPDFPages,remapDrawingPDFPages} from './drawing-pdf-pages.js';
@@ -77,7 +78,7 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
  const pdfPreview=installDrawingPDFPreview({download:exportDrawingPDF,onIssue:focusPDFIssue,onEdit:editPDFPage,
   onMove:movePDFPageItem,onPageOrder:changePDFPageOrder,onFit:fitPDFPreviewPage,viewLabel:pdfViewLabel});
  const worker=new KernelClient(),dialog=document.createElement('dialog');dialog.id='drawing-dialog';dialog.innerHTML=`<div class="drawing-heading"><h2>三面図</h2><button type="button" id="drawing-close" aria-label="閉じる">×</button></div>
- <div class="drawing-controls"><label>対象<select id="drawing-target"><option value="visible">表示中の全ボディ</option><option value="selected">選択したボディ</option></select></label><label>縮尺<select id="drawing-scale">${scales.map(s=>'<option value="'+s+'"'+(s===1?' selected':'')+'>'+(s>=1?s+':1':'1:'+1/s)+'</option>').join('')}</select></label><label><input type="checkbox" id="drawing-hidden" checked>隠れ線（共通）</label><button id="drawing-generate">三面図を再計算</button></div>
+ <div class="drawing-controls"><label>対象<select id="drawing-target"><option value="visible">表示中の全ボディ</option><option value="selected">選択したボディ</option></select></label><label>縮尺<select id="drawing-scale">${scales.map(s=>'<option value="'+s+'"'+(s===1?' selected':'')+'>'+(s>=1?s+':1':'1:'+1/s)+'</option>').join('')}</select></label><label><input type="checkbox" id="drawing-hidden" checked>隠れ線（共通）</label><label hidden title="図面上だけで管用平行ねじを同じピッチの環状の山で示します。チェックを外すと実際のらせんを計算します"><input type="checkbox" id="drawing-pipe-fast" checked>管用ねじを簡略表示（高速）</label><button id="drawing-generate">三面図を再計算</button></div>
  <div class="drawing-controls drawing-paper-controls"><label>用紙<select id="drawing-paper-size"><option value="auto">自動サイズ</option><option value="A4" selected>A4</option><option value="A3">A3</option></select></label><label>向き<select id="drawing-orientation"><option value="landscape">横</option><option value="portrait">縦</option></select></label><label><input id="drawing-frame" type="checkbox" checked>図枠</label>
  <label><input id="drawing-layout-label" type="checkbox" checked>FORMA CAD 表記</label>
  <button id="drawing-fit">用紙に収める</button><button id="drawing-auto-layout" title="用紙内で図を大きく配置し、残った余白で図の間隔を広げます">大きく自動配置</button><button id="drawing-arrange">配置をリセット</button><label><input id="drawing-projection-lock" type="checkbox">第三角法の配置をロック</label><label title="TOPとFRONTは左右、FRONTとRIGHTは上下の移動が連動します"><input id="drawing-link-projections" type="checkbox">TOP・FRONT・RIGHTを連動</label><label title="TOP・FRONT・RIGHTのどれかを拡縮すると、3面が同じ縮尺になります"><input id="drawing-link-scales" type="checkbox">縮尺も連動</label><label><input id="drawing-layout-mode" type="checkbox" checked title="寸法は斜めにもドラッグできます。Shiftを押すと寸法線に沿ったずれを抑えます。">配置をドラッグ</label></div>
@@ -306,6 +307,7 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
   return views;
  }
  const status=t=>{if(!drag?.moved)$('drawing-status').textContent=t;},options=()=>({viewSelection,viewPriority:$('drawing-view-priority').value,isoMode:$('drawing-iso-mode').value,layout:layoutKind,paper:$('drawing-paper-size').value,orientation:$('drawing-orientation').value,frame:$('drawing-frame').checked,name:$('drawing-name').value,...($('drawing-revision').value?{revision:$('drawing-revision').value}:{}),material:$('drawing-material').value,date:$('drawing-date').value,commentSize,positions,sections,details,markers,
+  ...(pipeTargets.size?{simplifyPipeThreads:pipeSwitch.checked}:{}),
   ...($('drawing-layout-label').checked?{}:{showLayoutLabel:false}),
   ...(layoutKind==='projection'?{projectionLocked}:{}),
   ...(linkedProjections?{linkedProjections}:{}),
@@ -354,6 +356,32 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
  function requireVisibleView(o){
   if(!o.viewSelection.length&&!drawingViewVisible('iso',o))throw Error('図面に載せるビューを1つ以上選んでください');
  }
+ const pipeSwitch=$('drawing-pipe-fast');
+ let pipeTargets=new Set(),lastProjection=null;
+ const hasPipe=ids=>ids.some(id=>pipeTargets.has(id));
+ async function projectViews(token,parameters,{remember=false,force=false}={}){
+  const pipe=hasPipe(targets);
+  const spec={type:'orthographic',targets,...parameters,...(pipe&&pipeSwitch.checked?{simplifyPipeThreads:true}:{})};
+  const key=remember&&pipe?JSON.stringify([source,spec]):null;
+  if(!force&&key&&key===lastProjection?.key)return structuredClone(lastProjection.result);
+  const start=Date.now();
+  let stage='図面を準備しています';
+  const showProgress=()=>{
+   if(token!==revision||!dialog.open)return;
+   const seconds=Math.floor((Date.now()-start)/1000);
+   status(stage+(seconds?'　'+seconds+'秒':''));
+  };
+  const timer=setInterval(showProgress,1000);
+  try{
+   const result=await worker.request({features,spec},300000,progress=>{
+    if(progress.stage){stage=progress.stage;showProgress();}
+   });
+   if(token===revision&&dialog.open&&key&&!Object.keys(result.sectionErrors||{}).length){
+    lastProjection={source,key,result:structuredClone(result)};
+   }
+   return result;
+  }finally{clearInterval(timer);}
+ }
  async function loadMissingViews(next){
   const silhouettes=!!drawingBackgroundColor(next);
   const missing=requestedViews(next).filter(view=>!data.views[view]||(silhouettes&&data.views[view].silhouette===undefined));
@@ -363,7 +391,7 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
   busy=true;controls();$('drawing-generate').disabled=$('drawing-svg').disabled=$('drawing-pdf').disabled=true;
   status(silhouettes?'図面の輪郭と背景を計算しています…':'追加するビューを計算しています…');
   try{
-   const result=await worker.request({features,spec:{type:'orthographic',targets,views:missing,sections:missingSections,frontFrame:next.frontFrame,silhouettes}},300000);
+   const result=await projectViews(token,{views:missing,sections:missingSections,frontFrame:next.frontFrame,silhouettes});
    if(token!==revision||!dialog.open||data!==previous)return false;
    if(missingSections.some(({id})=>!result.views[id]))throw Error('断面図の背景を計算できませんでした');
    data={...previous,views:{...previous.views,...result.views}};
@@ -959,6 +987,7 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
   restore(next);$('drawing-target').value=next.targetMode;
   if(next.targetMode==='selected')selected=next.targets.slice();
   const changed=!sameTargets(targets,next.targets)||
+   !!previous.options.simplifyPipeThreads!==!!next.options.simplifyPipeThreads||
    JSON.stringify(previous.options.sections)!==JSON.stringify(sections)||
    !sameDrawingFront(previous.options.frontFrame,frontFrame)||requestedViews(options()).some(key=>!data.views[key])||
    !!drawingBackgroundColor(backgrounds)&&Object.values(data.views).some(view=>view.silhouette===undefined);
@@ -1172,6 +1201,8 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
  });
  function controls(){
   const ready=!!sheet&&!busy,editable=ready&&names().length>0;
+  pipeSwitch.disabled=busy;
+  pipeSwitch.parentElement.hidden=!hasPipe($('drawing-target').value==='selected'?selected:visible);
   syncDimensionHint();
   syncPreviewBackground();syncCommentTargets();syncViewScales();syncPageAssignments();syncPageEditor();syncPageScales();
   syncScaleInput(scaleText,Number($('drawing-scale').value));
@@ -1768,7 +1799,7 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
   $('drawing-svg').disabled=$('drawing-pdf').disabled=$('drawing-pdf-preview-open').disabled=true;
   overflowList.hidden=reviewList.hidden=conflictList.hidden=true;status(error.message);
  }}
- async function generate({refresh=false,targetsChanged=false,recordEdit=false}={}){
+ async function generate({refresh=false,targetsChanged=false,recordEdit=false,force=false}={}){
   busy=true;const token=++revision;worker.reset();data=null;sheet=null;overviewSheet=null;picking=null;action=null;selection=null;
   $('drawing-preview').replaceChildren();overflowList.hidden=reviewList.hidden=conflictList.hidden=true;$('drawing-svg').disabled=$('drawing-pdf').disabled=true;controls();
   targets=($('drawing-target').value==='selected'?selected:visible).slice();
@@ -1783,7 +1814,7 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
     const view=holeSourceView(item.view);
     if(item.holeRef&&drawingProjectionNames.includes(view)&&!views.includes(view))views.push(view);
    }
-   const result=await worker.request({features,spec:{type:'orthographic',targets,sections,views,frontFrame,silhouettes:!!drawingBackgroundColor(backgrounds)}},300000);
+   const result=await projectViews(token,{sections,views,frontFrame,silhouettes:!!drawingBackgroundColor(backgrounds)},{remember:true,force});
    if(token!==revision)return;
    data=result;
    if(holeTable&&!holeTable.originReview){
@@ -1815,6 +1846,8 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
    }
    const failures=Object.values(result.sectionErrors||{}).filter(Boolean);
    if(failures.length)status('断面図：'+failures.join(' / '));
+   else if(sheet&&!overflow&&hasPipe(targets)&&pipeSwitch.checked&&!result.simplifiedPipeThreads?.length)
+    status('簡略化できなかったため、元のねじ形状で図面を作成しました。');
    return !!sheet;
   }catch(e){if(token===revision)status(e.message);}
   finally{if(token===revision){worker.reset();$('drawing-generate').disabled=false;busy=false;controls();}}
@@ -1833,8 +1866,7 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
   $('drawing-generate').disabled=$('drawing-svg').disabled=$('drawing-pdf').disabled=true;
   status('正面を変更し、寸法と注記の参照先を確認しています…');
   try{
-   const result=await worker.request({features,spec:{type:'orthographic',targets,views,sections:plan.sections,
-    frontFrame:next,silhouettes:!!drawingBackgroundColor(backgrounds)}},300000);
+   const result=await projectViews(token,{views,sections:plan.sections,frontFrame:next,silhouettes:!!drawingBackgroundColor(backgrounds)});
    if(token!==revision||!dialog.open)return;
    ({dimensions,dimensionPoints,sections,details,markers,leaders,holeTable}=followDrawingFrontChange(state,plan,result,
     view=>drawingHoleCandidates(result.views[view],view,features,targets,next)));
@@ -2004,7 +2036,16 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
   $('drawing-material-status').textContent='';
   picking=null;render();
  };
- $('drawing-generate').onclick=()=>generate();
+ $('drawing-generate').onclick=()=>generate({force:true});
+ pipeSwitch.onchange=async()=>{
+  if(busy)return;
+  const previous=saved,oldData=data;
+  const pending=generate({refresh:!!data,recordEdit:true}),token=revision;
+  if(!await pending&&token===revision&&dialog.open&&previous&&oldData){
+   const message=$('drawing-status').textContent;
+   restore(previous);saved=previous;data=oldData;render(false);status(message);
+  }
+ };
  $('drawing-target').onchange=async()=>{
   const input=$('drawing-target'),nextTargets=input.value==='selected'?selected:visible;
   if(!nextTargets.length||busy){
@@ -2335,8 +2376,7 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
   $('drawing-svg').disabled=$('drawing-generate').disabled=true;
   status('断面と寸法の参照先を更新しています…');
   try{
-   const result=await worker.request({features,spec:{type:'orthographic',targets,views:[],sections:[next],frontFrame,
-    silhouettes:!!drawingBackgroundColor(backgrounds)}},300000);
+   const result=await projectViews(token,{views:[],sections:[next],frontFrame,silhouettes:!!drawingBackgroundColor(backgrounds)});
    if(token!==revision||!dialog.open)return;
    if(!result.views[next.id])throw Error(result.sectionErrors?.[next.id]||'断面を計算できません');
    const updated={...oldData,views:{...oldData.views,[next.id]:result.views[next.id]},sectionErrors:{...oldData.sectionErrors}};
@@ -3483,6 +3523,8 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
   finishPaperDrag(type==='pointerup');
  });
  function restore(s){
+  // A pre-existing dimension may reference an actual helical edge.
+  pipeSwitch.checked=s?.options.simplifyPipeThreads??!s;
   $('drawing-layout-label').checked=s?.options.showLayoutLabel??true;
   pdfPositions=structuredClone(s?.options.pdfPositions??{});
   pdfRepeatComments=new Set(s?.options.pdfRepeatComments);
@@ -3530,6 +3572,8 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
   presets.reload();selection=null;frontFace=getFrontFace();
   features=structuredClone(getFeatures());visible=getVisible();selected=getSelected().filter(id=>visible.includes(id));
   source=drawingSignature(features);
+  if(lastProjection&&lastProjection.source!==source)lastProjection=null;
+  pipeTargets=new Set(drawingPipeGroups(features,visible).keys());
   restore(saved);
   if(saved?.targetMode==='selected'&&saved.targets.every(id=>visible.includes(id)))selected=saved.targets.slice();
   $('drawing-target').value=saved?.targetMode==='visible'||!selected.length?'visible':'selected';
