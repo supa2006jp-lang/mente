@@ -91,9 +91,8 @@ async function motion(kind,mode,frames=36){
 // picker run normally, even when the document would otherwise load instantly.
 async function verifyLoad(){
  const keep={...timing};
- if(await q('#project-file-name').textContent()!=='sample-one.forma.json')await load('one');
  const filename=()=>q('#project-file-name').textContent();
- const first=await filename();
+ if(!keep.holesOpen&&await filename()!=='sample-one.forma.json')await load('one');
  await page.evaluate(()=>{
   const post=Worker.prototype.postMessage,stop=Worker.prototype.terminate;
   window.loads=[];
@@ -109,11 +108,29 @@ async function verifyLoad(){
   window.restorePost=()=>{Worker.prototype.postMessage=post;Worker.prototype.terminate=stop;};
  });
  const confirm=q('#project-preview-open'),dialog=q('#project-load-preview');
- async function pick(i){
-  const features=fixture('holes').slice(0,2);features[0].width+=i;
-  await q('#file').setInputFiles({name:'pending-'+i+'.forma.json',mimeType:'application/json',
+ async function plate(name,extraWidth){
+  const features=fixture('holes').slice(0,2);
+  features[0].width+=extraWidth;
+  await q('#file').setInputFiles({name,mimeType:'application/json',
     buffer:Buffer.from(JSON.stringify({format:'forma-cad',version:1,features}))});
-  await page.waitForFunction(n=>window.loads.length===n,i+1);
+ }
+ // The first cut of the 8-hole benchmark is already in the display cache.
+ // Check this warm prefix separately, then force new geometry for cancellation.
+ if(keep.holesOpen){
+  const name='cached-first-hole.forma.json';
+  await plate(name,0);
+  await confirm.click();
+  await page.waitForFunction(file=>window.loads.length>0||
+   (document.getElementById('project-file-name').textContent===file&&!document.getElementById('canvas-host').dataset.projectDetail),name);
+  assert.equal(await page.evaluate(()=>window.loads.length),0,'Expected a cached first cut');
+  await dialog.waitFor({state:'hidden'});
+  assert.equal(await q('#body-count').textContent(),'1');
+  keep.cachedFirstCut={opened:true,workerJobs:0};
+ }
+ const first=await filename();
+ async function pick(i){
+  await plate('pending-'+i+'.forma.json',1+i);
+  await page.waitForFunction(n=>window.loads.length===n,i+1,{timeout:10000});
   await confirm.waitFor({state:'visible',timeout:4000});
   assert.equal(await filename(),first);
  }
