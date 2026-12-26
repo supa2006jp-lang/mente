@@ -1,3 +1,4 @@
+import {projectThreadDetail} from './drawing-thread-projection.js';
 import {sectionProjection} from './drawing-section.js';
 import {defaultDrawingViewOrder,defaultDrawingViews,drawingIsometricProjection,drawingProjections,projectDrawingIsometric} from './drawing-view-preferences.js';
 import * as R from 'replicad';
@@ -5,7 +6,7 @@ import {Quaternion} from 'three';
 import {validateFrame,frameMatrix} from './frames.js';
 import {drawingSilhouette} from './drawing-silhouette.js';
 import {drawingHoleRims,projectDrawingHoles} from './drawing-hole-geometry.js';
-import {projectDrawingThreadShafts,projectDrawingThreads} from './drawing-thread-geometry.js';
+import {verifiedDrawingThreads,projectDrawingThreadShafts,projectDrawingThreads} from './drawing-thread-geometry.js';
 import {pathEndpoints} from './drawing-dimensions.js';
 
 function visibleDimensionVertices(shape,visible){
@@ -44,7 +45,7 @@ function visibleDimensionVertices(shape,visible){
 }
 
 // Project the complete assembly so bodies also hide edges of other bodies.
-export function orthographicProjection(bodies,ids,sections=[],requested=[...defaultDrawingViews,'iso'],frontFrame,silhouettes=false,getThreads=()=>({}),onProgress){
+export function orthographicProjection(bodies,ids,sections=[],requested=[...defaultDrawingViews,'iso'],frontFrame,silhouettes=false,getThreads=()=>({}),onProgress,threadPlan){
  if(!ids?.length)throw Error('図面にするボディがありません');
  if(ids.some(id=>!bodies.has(id)))throw Error('対象ボディが見つかりません');
  let compound=R.makeCompound(ids.map(id=>bodies.get(id).clone()));
@@ -57,14 +58,14 @@ export function orthographicProjection(bodies,ids,sections=[],requested=[...defa
  }
  onProgress?.({stage:'図面の外形寸法を調べています'});
  const box=compound.boundingBox;let bounds;try{bounds=box.bounds;}finally{box.delete();}
- const mesh=silhouettes&&requested.length?compound.mesh({tolerance:.01,angularTolerance:.08}):null;
+ const mesh=(silhouettes||threadPlan?.threads.length)&&requested.length?compound.mesh({tolerance:.01,angularTolerance:.08}):null;
  const names=[...defaultDrawingViewOrder,'iso'].filter(name=>requested.includes(name));
  const views={};for(const [index,name] of names.entries()){
  onProgress?.({stage:(name==='iso'?'斜め図':drawingProjections[name].title+'図')+'の輪郭と隠れ線を計算しています（'+(index+1)+' / '+names.length+'）'});
  const {normal,horizontal}=name==='iso'?drawingIsometricProjection:drawingProjections[name];
  const camera=new R.ProjectionCamera([0,0,0],normal,horizontal);try{const p=R.drawProjection(compound,camera);views[name]={visible:p.visible.toSVGPaths().flat(Infinity),hidden:p.hidden.toSVGPaths().flat(Infinity),viewBox:p.visible.toSVGViewBox(0).trim().split(/\s+/).map(Number)};}finally{camera.delete();}
  if(name==='iso')views[name].dimensionVertices=visibleDimensionVertices(compound,views[name].visible);
- if(mesh){
+ if(mesh&&silhouettes){
   onProgress?.({stage:(name==='iso'?'斜め図':drawingProjections[name].title+'図')+'の背景を計算しています'});
   views[name].silhouette=drawingSilhouette(mesh,normal,horizontal);
  }
@@ -72,7 +73,8 @@ export function orthographicProjection(bodies,ids,sections=[],requested=[...defa
  if(names.length)onProgress?.({stage:'図面の穴径とねじ注記を確認しています'});
  const flatViews=Object.keys(views).filter(name=>drawingProjections[name]);
  const roundViews=flatViews.filter(name=>views[name].visible.some(path=>path.includes('A')));
- const {holes:threads=[],shafts=[]}=flatViews.length?getThreads(roundViews.length>0):{};
+ const verify=threadPlan?.parts.some(p=>p.incomplete);
+ const {holes:threads=[],shafts=[]}=flatViews.length||verify?getThreads(verify||roundViews.length>0):{};
  // A G bore can have a spiral rim without any circular arc in the view.
  const holeViews=threads.some(t=>t.thread.pipeSize)?flatViews:roundViews;
  if(holeViews.length){
@@ -88,7 +90,9 @@ export function orthographicProjection(bodies,ids,sections=[],requested=[...defa
   const projected=projectDrawingThreadShafts(shafts,drawingProjections[name],compound,bounds,frontFrame);
   if(projected.length)views[name].threadShafts=projected;
  }
- const sectionErrors={};for(const section of sections){if(section.review)continue;try{onProgress?.({stage:'断面図を計算しています'});views[section.id]=sectionProjection(compound,bounds,section,silhouettes);}catch(e){sectionErrors[section.id]=typeof e==='number'?'断面の計算に失敗しました':e.message;}}
- return {bounds,views,bodyCount:ids.length,sectionErrors};
+ for(const name of names)projectThreadDetail(views[name],threadPlan,name==='iso'?drawingIsometricProjection:drawingProjections[name],frontFrame,mesh);
+ const sectionErrors={};for(const section of sections){if(section.review)continue;try{onProgress?.({stage:'断面図を計算しています'});views[section.id]=sectionProjection(compound,bounds,section,silhouettes,threadPlan,frontFrame);}catch(e){sectionErrors[section.id]=typeof e==='number'?'断面の計算に失敗しました':e.message;}}
+ const threadData=threadPlan?.parts.length?{threads:verifiedDrawingThreads(threadPlan,threads),threadParts:threadPlan.parts}:{};
+ return {bounds,views,bodyCount:ids.length,sectionErrors,...threadData};
  }finally{compound.delete();}
 }

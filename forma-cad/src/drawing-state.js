@@ -1,3 +1,4 @@
+import {validThreadDisplay} from './drawing-thread-settings.js';
 import {pipeThreadSizes} from './pipe-thread.js';
 import {canOverrideDrawingDimensionValue,dimensionValue,isCircularDimensionKind,validDimensionColor,validDrawingDimensionDisplayValue} from './drawing-dimensions.js';
 import {drawingProjectionNames,validDrawingDetailFactor,validDrawingScale} from './drawing-view-preferences.js';
@@ -24,6 +25,7 @@ export function readDrawingState(value){if(value==null)return null;const fail=()
  const s=structuredClone(value);if(!validDrawingScale(s.scale)||typeof s.hidden!=='boolean'||typeof s.comment!=='string'||s.comment.length>2000||!Array.isArray(s.targets)||s.targets.some(id=>typeof id!=='string')||!['visible','selected'].includes(s.targetMode))fail();
  const o=s.options;if(!o||!['auto','A4','A3'].includes(o.paper)||!['landscape','portrait'].includes(o.orientation)||typeof o.frame!=='boolean')fail();if(o.viewPriority!==undefined&&!['balanced','front'].includes(o.viewPriority)||o.isoMode!==undefined&&!['full','small','hidden'].includes(o.isoMode))fail();if(o.layout!==undefined&&!['projection','compact'].includes(o.layout))fail();for(const key of ['name','material','date'])if(typeof o[key]!=='string'||o[key].length>100)fail();
  for(const key of ['simplifyPipeThreads','simplifyMetricThreads'])if(o[key]!==undefined&&typeof o[key]!=='boolean')fail();
+ if(o.threadDisplay!==undefined&&!validThreadDisplay(o.threadDisplay))fail();
  if(o.revision!==undefined&&(typeof o.revision!=='string'||o.revision.length>20))fail();
  if(o.showLayoutLabel!==undefined&&typeof o.showLayoutLabel!=='boolean')fail();
  if(o.projectionLocked!==undefined&&typeof o.projectionLocked!=='boolean')fail();
@@ -156,7 +158,8 @@ export function readDrawingState(value){if(value==null)return null;const fail=()
   for(const note of o.leaders){
    if(!note||typeof note.id!=='string'||!/^leader-[a-zA-Z0-9-]{1,60}$/.test(note.id)||leaderIds.has(note.id)||
     !viewNames.has(note.view)||!point(note.anchor)||!point(note.at)||typeof note.text!=='string'||!note.text.trim()||
-    note.text.length>maxDrawingLeaderText||!validReview(note)||!validDrawingThreadReference(note.threadRef))fail();
+    note.text.length>maxDrawingLeaderText||!validReview(note)||!validDrawingThreadReference(note.threadRef,true))fail();
+   if(note.threadRef?.end==='side'&&!(Number.isFinite(note.threadAt)&&note.threadAt>=0&&note.threadAt<=1))fail();
    leaderIds.add(note.id);
   }
  }

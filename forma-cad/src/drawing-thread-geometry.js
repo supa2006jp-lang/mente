@@ -66,7 +66,7 @@ function ridgeSamples(brep,cylinder,pitch){
  }finally{edges.forEach(edge=>edge.delete());shape.delete();}
 }
 
-function movedPoint(spec,point,direction=false){
+export function movedPoint(spec,point,direction=false){
  const pivot=new Vector3(...(spec.rotation?(spec.pivot??[0,0,0]):[0,0,0]));
  const result=point.clone();
  if(!direction)result.sub(pivot);
@@ -160,6 +160,28 @@ export function drawingThreadEntries(features,bodies,targets,bodiesAt){
  return entries;
 }
 
+// A cut performed after tapping prevents replacement with the blank. Carry
+// over only bores whose original thread ridges still exist on the final part.
+// One bore can be visible from both ends, or have a new ID after a copy.
+export function verifiedDrawingThreads(plan,openings){
+ const result=plan.threads.slice();
+ const pending=new Set(plan.parts.filter(part=>part.incomplete).map(p=>p.id));
+ if(!pending.size)return result;
+ for(const {center,normal,thread:t} of openings){
+  if(!pending.has(t.bodyId))continue;
+  const same=result.some(row=>{
+   if(!row.internal||row.bodyId!==t.bodyId)return false;
+   if(row.id===t.id)return true;
+   if(!row.axis||Math.abs(row.pitch-t.pitch)>tolerance||Math.abs(row.length-t.length)>tolerance)return false;
+   const axis=new Vector3(...row.axis),high=axis.dot(normal)>0;
+   const end=new Vector3(...row.origin).addScaledVector(axis,high?row.length:0);
+   return end.distanceTo(center.clone().addScaledVector(normal,-(t.offset||0)))<tolerance;
+  });
+  if(!same)result.push({...t,internal:true,mode:'exact'});
+ }
+ return result;
+}
+
 export function drawingThreadShaftEntries(features,targets,bodiesAt){
  const entries=[];
  for(const bodyId of targets){
@@ -194,8 +216,15 @@ function projectThreadEntries(entries,projection,compound,bounds,frontFrame,show
   const p=mapped(entry.center),center=[p.dot(horizontal),p.dot(vertical)],level=p.dot(normal);
   if(shown&&!shown(entry,center))continue;
   if(near-level>tolerance){
-   const ray=R.makeLine(p.clone().addScaledVector(normal,tolerance).toArray(),p.clone().addScaledVector(normal,near-level+1).toArray());
-   try{if(R.measureDistanceBetween(ray,compound)<tolerance*.5)continue;}finally{ray.delete();}
+   // A small through bore can leave the centre ray open even when the
+   // shoulder hides the entire threaded rim at the other end of the part.
+   const blocked=point=>{
+    const ray=R.makeLine(point.clone().addScaledVector(normal,tolerance).toArray(),
+     point.clone().addScaledVector(normal,near-level+1).toArray());
+    try{return R.measureDistanceBetween(ray,compound)<tolerance*.5;}finally{ray.delete();}
+   };
+   if(blocked(p)||[horizontal,vertical].every(axis=>[-1,1].every(side=>
+    blocked(p.clone().addScaledVector(axis,side*.7*entry.radius)))))continue;
   }
   matches.push({entry,center,entryLevel:level});
  }

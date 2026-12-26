@@ -53,6 +53,7 @@ const places={
  hingeCheck:'enclosure-hinge-toggle scene section-toggle enclosure-hinge-toggle',
  drawing:'drawing-target drawing-paper-size|drawing-fit preview drawing-dimension-add drawing-pdf-preview-open',
  drawingSize:'drawing-dimension-add drawing-dimension-overall drawing-comment-add preview',
+ drawingThreads:'drawing-metric-mode|drawing-pipe-mode drawing-metric-mode|drawing-pipe-mode drawing-thread-detail drawing-thread-side drawing-thread-list-open',
  drawingHoles:'drawing-hole-start preview drawing-hole-all|preview drawing-hole-add',
  pdf:'drawing-pdf-preview-fit drawing-pdf-preview-fit-page drawing-pdf-preview-page-earlier drawing-pdf-preview-save',
  move:'move-x|cad-x move-rz|cad-rz move-x|cad-x move-apply|cad-apply',

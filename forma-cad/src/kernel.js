@@ -818,10 +818,14 @@ function* computeOperation(features,spec,onProgress,context={}){
    const project=shapes=>orthographicProjection(shapes,spec.targets,spec.sections,spec.views,spec.frontFrame,spec.silhouettes,
     includeHoles=>({holes:includeHoles||features.some(f=>f.spec?.profile===pipeProfile||f.outputs?.some(o=>o.threadSource?.spec.profile===pipeProfile))?
      drawingThreadEntries(features,bodies,spec.targets,kernelBodies):[],
-     shafts:drawingThreadShaftEntries(features,spec.targets,kernelBodies)}),onProgress);
-   if((spec.simplifyPipeThreads===true||spec.simplifyMetricThreads===true)&&spec.targets?.length){
-    onProgress?.({stage:'図面用にねじ山を簡略化しています'});
-    simplified=drawingThreadBodies(features,spec.targets,kernelBodies,spec,runOperation);
+     shafts:drawingThreadShaftEntries(features,spec.targets,kernelBodies)}),onProgress,simplified);
+   if((spec.threadDisplay||spec.simplifyPipeThreads===true||spec.simplifyMetricThreads===true)&&spec.targets?.length){
+    onProgress?.({stage:'図面用にねじの位置と寸法を調べています'});
+    simplified=drawingThreadBodies(features,spec.targets,kernelBodies,spec,runOperation,onProgress);
+    for(const part of simplified.parts)if(part.reason&&bodies.has(part.id)){
+     const box=bodies.get(part.id).boundingBox;
+     try{part.bounds=box.bounds;}finally{box.delete();}
+    }
     if(simplified.bodies.size){
      try{
       const projection=project(new Map([...bodies,...simplified.bodies]));
@@ -833,7 +837,11 @@ function* computeOperation(features,spec,onProgress,context={}){
        }
       }
       return projection;
-     }catch{onProgress?.({stage:'元のねじ形状で投影を再試行しています'});}
+     }catch{
+      for(const part of simplified.parts)if(simplified.bodies.has(part.id))part.reason='投影できなかったため、元の形状を使用します。';
+      for(const t of simplified.threads)t.mode='exact';
+      onProgress?.({stage:'元のねじ形状で投影を再試行しています',threadParts:simplified.parts});
+     }
     }
    }
    return project(bodies);

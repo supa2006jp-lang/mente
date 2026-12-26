@@ -67,11 +67,11 @@ try{
   await field('tool').click();
   // Older drawings keep their original display. Switching to the faster
   // projection must work even while the first calculation is running.
-  const fast=field('metric-fast');
+  const fast=field('metric-mode');
   await fast.waitFor();
   if(doc.drawing.options.simplifyMetricThreads===undefined){
-   assert.equal(await fast.isChecked(),false);
-   await fast.check();
+   assert.equal(await fast.inputValue(),'exact');
+   await fast.selectOption('parallel');
   }
   try{
    await page.waitForFunction(()=>document.getElementById('drawing-dialog').open&&!document.getElementById('drawing-generate').disabled);
@@ -81,12 +81,12 @@ try{
   }
   assert.equal(await view.count(),1,await field('status').textContent());
   await view.waitFor();
-  assert.ok(await fast.isChecked());
+  assert.equal(await fast.inputValue(),'parallel');
   assert.equal(await preview.locator('[data-simplified-threads]').count(),1);
   await page.locator('#drawing-dialog [data-guide-view="detail"]').click();
  }
- async function screen(point){
-  return view.evaluate((group,coordinates)=>{
+ async function screen(point,group=view){
+  return group.evaluate((group,coordinates)=>{
    const p=new DOMPoint(...coordinates).matrixTransform(group.getScreenCTM());
    return [p.x,p.y];
   },point);
@@ -195,18 +195,30 @@ try{
  await filter.selectOption('through');
  await field('hole-all').click();
  await field('hole-add').click();
- async function assertThreadNotes(host){
+  // The side of an exposed bolt accepts a single click. The nut still
+  // uses two clicks for its opening and leader position.
+  await field('thread-list-open').click();
+  const rows=await field('thread-table').locator('tbody tr').allInnerTexts();
+  assert.equal(rows.length,3);
+  assert.ok(rows.some(row=>row.includes('M10')&&row.includes('めねじ')&&row.endsWith('2')));
+  await field('thread-list-open').click();
+  await field('thread-side').click();
+  const front=preview.locator('[data-view="front"] > g[transform]');
+  await page.mouse.click(...await screen([44,-6.5],front));
+  async function assertThreadNotes(host){
   assert.equal(await host.locator('[data-hole-row]').count(),2);
+   const side=(await host.locator('[data-leader] text').allTextContents()).join(' ');
+   assert.match(side,/M10×1.5.*ねじ長さ 5 mm.*右ねじ/);
   for(const selector of ['[data-leader] text','[data-hole-row="H1"] text','[data-hole-row="H2"] text']){
    const lines=await host.locator(selector).allTextContents();
    assert.ok(lines.includes(adjustedLabel),lines.join(' / '));
   }
  }
  await assertThreadNotes(preview);
- for(const checked of [false,true]){
-  await field('metric-fast').setChecked(checked);
+ for(const mode of ['exact','slanted','draft','parallel']){
+  await field('metric-mode').selectOption(mode);
   await page.waitForFunction(()=>!document.getElementById('drawing-generate').disabled);
-  assert.equal(await preview.locator('[data-simplified-threads]').count(),Number(checked));
+  assert.equal(await preview.locator('[data-simplified-threads]').count(),Number(mode!=='exact'));
   assert.deepEqual(await labels(),merged);
   await assertThreadNotes(preview);
  }
@@ -220,7 +232,10 @@ try{
  const saved=JSON.parse(await readFile(await download.path(),'utf8'));
  const drawing=readDrawingState(saved.drawing);
  assert.equal(drawing.options.simplifyMetricThreads,true);
+ assert.equal(drawing.options.threadDisplay.metric,'parallel');
  assert.equal(drawing.options.linkedProjectionScales,true);
+  assert.equal(drawing.options.leaders[1].threadRef.end,'side');
+  assert.equal(drawing.options.leaders[1].threadRef.bodyId,'bolt');
  assert.deepEqual(drawing.dimensions.map(d=>[d.kind,d.nominalDiameter,d.threadRim]),
   [['thread',6,'bore'],['thread',10,'shaft'],['thread',10,'bore']]);
  assert.equal(drawing.dimensions[2].adjustedDiameter,10.4);
@@ -231,7 +246,7 @@ try{
  await assertThreadNotes(preview);
  assert(await link.isChecked());
  assert.deepEqual(errors,[]);
- console.log('PASS grouped thread dimensions, filtered hole table, PDF preview, linked scales and reopening');
+ console.log('PASS side leaders, four thread modes, schedules, grouped dimensions, filtered hole table, PDF preview, linked scales and reopening');
 }finally{
  await browser?.close();
  await new Promise(resolve=>server.close(resolve));

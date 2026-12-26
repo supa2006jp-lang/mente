@@ -1,5 +1,5 @@
-import {drawingThreadGroups} from './drawing-thread-mode.js';
-import {pipeProfile} from './pipe-thread.js';
+import {installThreadPanel,threadPanelHTML} from './drawing-thread-panel.js';
+import {threadDisplayKey} from './drawing-thread-settings.js';
 import {circles,viewPoints,insideView,withDetails,snapDimension} from './drawing-annotations.js';
 import {assignDrawingPDFPageItem,drawingPDFHasMultiplePages,drawingPDFPageAssignments,drawingPDFPageItems,drawingPDFPagePositions,drawingPDFPages,
  fitDrawingPDFPage,maxDrawingPDFPages,remapDrawingPDFPages} from './drawing-pdf-pages.js';
@@ -31,7 +31,7 @@ import {alignDrawingItems,drawingAlignmentActions} from './drawing-alignment.js'
 import {drawingDimensionVisible,drawingModelPoint,drawingPaperPoint,drawingPointOmitted,moveDrawingBreakEdge} from './drawing-break.js';
 import {addDrawingHoleHitAreas,drawingHoleFilters,drawingHolesInFilter,maxDrawingTableHoles} from './drawing-hole-table.js';
 import {associateDrawingHoleSources,drawingHoleCandidates,drawingHoleCenterReference,holeAnchor,holeReferenceInventory,lastHoleNumber,reconcileHoleTable,resolveDrawingHoleCenter,unlistedDrawingHoles} from './drawing-hole-references.js';
-import {drawingThreadLeader,reconcileDrawingThreadLeaders} from './drawing-thread-annotations.js';
+import {drawingThreadLeader,automaticShaftLeader,threadSideAt,reconcileDrawingThreadLeaders} from './drawing-thread-annotations.js';
 import {drawingThreadDimensionTarget,restoreAdjustedThreadDimensions} from './drawing-thread-dimensions.js';
 import {followSectionEdit} from './drawing-section-references.js';
 import {autoDimensionKeys,autoDimensionViewTypes,autoDrawingDimensions,drawingDiameterCandidateVisible,drawingDiameterDraftPosition,drawingIsometricOverallAnchors,hideDuplicateOverallDimensions,overallDrawingDimensions,reconcileAutomaticOverallDimensions,unmeasuredDrawingHoles} from './drawing-auto-dimensions.js';
@@ -79,7 +79,7 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
  const pdfPreview=installDrawingPDFPreview({download:exportDrawingPDF,onIssue:focusPDFIssue,onEdit:editPDFPage,
   onMove:movePDFPageItem,onPageOrder:changePDFPageOrder,onFit:fitPDFPreviewPage,viewLabel:pdfViewLabel});
  const worker=new KernelClient(),dialog=document.createElement('dialog');dialog.id='drawing-dialog';dialog.innerHTML=`<div class="drawing-heading"><h2>三面図</h2><button type="button" id="drawing-close" aria-label="閉じる">×</button></div>
- <div class="drawing-controls"><label>対象<select id="drawing-target"><option value="visible">表示中の全ボディ</option><option value="selected">選択したボディ</option></select></label><label>縮尺<select id="drawing-scale">${scales.map(s=>'<option value="'+s+'"'+(s===1?' selected':'')+'>'+(s>=1?s+':1':'1:'+1/s)+'</option>').join('')}</select></label><label><input type="checkbox" id="drawing-hidden" checked>隠れ線（共通）</label><label hidden title="M6やM10などのねじ山を図面上だけ同じ間隔の輪で描きます。チェックを外すと実際のらせんを計算します"><input type="checkbox" id="drawing-metric-fast" checked>メートルねじを簡略表示（高速）</label><label hidden title="G1/2などの管用平行ねじの山を図面上だけ同じ間隔の輪で描きます。チェックを外すと実際のらせんを計算します"><input type="checkbox" id="drawing-pipe-fast" checked>管用ねじを簡略表示（高速）</label><button id="drawing-generate">三面図を再計算</button></div>
+ <div class="drawing-controls"><label>対象<select id="drawing-target"><option value="visible">表示中の全ボディ</option><option value="selected">選択したボディ</option></select></label><label>縮尺<select id="drawing-scale">${scales.map(s=>'<option value="'+s+'"'+(s===1?' selected':'')+'>'+(s>=1?s+':1':'1:'+1/s)+'</option>').join('')}</select></label><label><input type="checkbox" id="drawing-hidden" checked>隠れ線（共通）</label>${threadPanelHTML}<button id="drawing-generate">三面図を再計算</button></div>
  <div class="drawing-controls drawing-paper-controls"><label>用紙<select id="drawing-paper-size"><option value="auto">自動サイズ</option><option value="A4" selected>A4</option><option value="A3">A3</option></select></label><label>向き<select id="drawing-orientation"><option value="landscape">横</option><option value="portrait">縦</option></select></label><label><input id="drawing-frame" type="checkbox" checked>図枠</label>
  <label><input id="drawing-layout-label" type="checkbox" checked>FORMA CAD 表記</label>
  <button id="drawing-fit">用紙に収める</button><button id="drawing-auto-layout" title="用紙内で図を大きく配置し、残った余白で図の間隔を広げます">大きく自動配置</button><button id="drawing-arrange">配置をリセット</button><label><input id="drawing-projection-lock" type="checkbox">第三角法の配置をロック</label><label title="TOPとFRONTは左右、FRONTとRIGHTは上下の移動が連動します"><input id="drawing-link-projections" type="checkbox">TOP・FRONT・RIGHTを連動</label><label title="TOP・FRONT・RIGHTのどれかを拡縮すると、3面が同じ縮尺になります"><input id="drawing-link-scales" type="checkbox">縮尺も連動</label><label><input id="drawing-layout-mode" type="checkbox" checked title="寸法は斜めにもドラッグできます。Shiftを押すと寸法線に沿ったずれを抑えます。">配置をドラッグ</label></div>
@@ -200,7 +200,7 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
   '<label>要確認の穴<select id="drawing-hole-row"></select></label> <button type="button" id="drawing-hole-relink">図上で穴を再指定</button> '+
   '<button type="button" id="drawing-hole-remove-row">この行を削除</button></span>');
  $('drawing-hole-review').insertAdjacentHTML('afterend','<button id="drawing-leader-start">矢印付き注記を追加</button>'+
-  '<button id="drawing-thread-leader-start" title="ねじ穴の入口が見える図で、ねじ設定を引用します">ねじ注記を追加</button>'+
+  '<button id="drawing-thread-leader-start" title="おねじの側面をクリックすると自動配置します。ねじ穴は入口と注記の位置を選択します">ねじ注記を追加</button>'+
   '<label id="drawing-leader-input-label" hidden>注記本文<textarea id="drawing-leader-input" rows="2" maxlength="'+maxDrawingLeaderText+'" placeholder="例 この面を下にして印刷"></textarea></label>');
  $('drawing-dimension-add').closest('.drawing-controls').insertAdjacentHTML('afterend',
   '<div class="drawing-controls drawing-dimension-controls"><label>寸法の文字サイズ (mm)<input id="drawing-dimension-font" type="number" min="1.5" max="10" step="0.1" title="図面上の現在の寸法と、これから追加する寸法に適用します"></label>'+
@@ -308,7 +308,7 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
   return views;
  }
  const status=t=>{if(!drag?.moved)$('drawing-status').textContent=t;},options=()=>({viewSelection,viewPriority:$('drawing-view-priority').value,isoMode:$('drawing-iso-mode').value,layout:layoutKind,paper:$('drawing-paper-size').value,orientation:$('drawing-orientation').value,frame:$('drawing-frame').checked,name:$('drawing-name').value,...($('drawing-revision').value?{revision:$('drawing-revision').value}:{}),material:$('drawing-material').value,date:$('drawing-date').value,commentSize,positions,sections,details,markers,
-  ...Object.fromEntries(threadModes.filter(m=>m.ids.size).map(m=>[m.option,m.input.checked])),
+  ...threadPanel.options(),
   ...($('drawing-layout-label').checked?{}:{showLayoutLabel:false}),
   ...(layoutKind==='projection'?{projectionLocked}:{}),
   ...(linkedProjections?{linkedProjections}:{}),
@@ -357,29 +357,35 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
  function requireVisibleView(o){
   if(!o.viewSelection.length&&!drawingViewVisible('iso',o))throw Error('図面に載せるビューを1つ以上選んでください');
  }
- const threadModes=[
-  {profile:'metric60',option:'simplifyMetricThreads',result:'simplifiedMetricThreads',input:$('drawing-metric-fast'),ids:new Set()},
-  {profile:pipeProfile,option:'simplifyPipeThreads',result:'simplifiedPipeThreads',input:$('drawing-pipe-fast'),ids:new Set()},
- ];
+ const threadPanel=installThreadPanel(dialog,{
+  change:changeThreadDisplay,annotate:()=>beginAction('leader',{thread:true}),download,
+  pdf:pages=>drawingPDFData(pages,printPalette),stem:()=>outputStem(sheet),
+  name:()=>$('drawing-name').value.trim(),status
+ });
  let lastProjection=null;
- const threadModesFor=ids=>threadModes.filter(mode=>ids.some(id=>mode.ids.has(id)));
  async function projectViews(token,parameters,{remember=false,force=false}={}){
-  const modes=threadModesFor(targets);
+  const parts=threadPanel.current(targets);
   const spec={type:'orthographic',targets,...parameters};
-  for(const {option,input} of modes)if(input.checked)spec[option]=true;
-  const key=remember&&modes.length?JSON.stringify([source,spec]):null;
+  if(parts.length)spec.threadDisplay={...threadPanel.forWorker(),timeout:0};
+  const key=remember&&parts.length?JSON.stringify([source,spec]):null;
   if(!force&&key&&key===lastProjection?.key)return structuredClone(lastProjection.result);
   const start=Date.now();
   let stage='図面を準備しています';
   const showProgress=()=>{
    if(token!==revision||!dialog.open)return;
    const seconds=Math.floor((Date.now()-start)/1000);
-   const hint=seconds>=4&&remember&&modes.some(m=>!m.input.checked)?'　「簡略表示（高速）」に切り替えられます。':'';
+   const hint=seconds>=4&&remember&&threadPanel.canSwitch(targets)?'　実形状から簡略表示に変更できます。':'';
    status(stage+(seconds?'　'+seconds+'秒':'')+hint);
   };
   const timer=setInterval(showProgress,1000);
+  const delay=remember&&parts.length&&threadPanel.canSwitch(targets)&&threadPanel.forWorker().timeout;
+  const timeout=delay?setTimeout(()=>{
+   if(token===revision&&dialog.open&&threadPanel.switchSlow(targets))worker.reset();
+  },delay*1000):null;
   try{
    const result=await worker.request({features,spec},300000,progress=>{
+    if(token!==revision||!dialog.open)return;
+    if(progress.threadParts)threadPanel.report(progress);
     if(progress.stage){stage=progress.stage;showProgress();}
    });
    if(token===revision&&dialog.open&&key&&!Object.keys(result.sectionErrors||{}).length){
@@ -389,11 +395,11 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
   }catch(error){
    // A slow detailed projection can be replaced even on first open,
    // before the drawing has rendered or its dimensions have been restored.
-   if(remember&&token===revision&&dialog.open&&modes.some(m=>m.input.checked&&!spec[m.option])){
+   if(remember&&token===revision&&dialog.open&&spec.threadDisplay&&threadDisplayKey(spec)!==threadDisplayKey(threadPanel.options())){
     return projectViews(token,parameters,{remember,force});
    }
    throw error;
-  }finally{clearInterval(timer);}
+  }finally{clearInterval(timer);clearTimeout(timeout);}
  }
  async function loadMissingViews(next){
   const silhouettes=!!drawingBackgroundColor(next);
@@ -1000,7 +1006,7 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
   restore(next);$('drawing-target').value=next.targetMode;
   if(next.targetMode==='selected')selected=next.targets.slice();
   const changed=!sameTargets(targets,next.targets)||
-   threadModes.some(({option})=>!!previous.options[option]!==!!next.options[option])||
+   threadDisplayKey(previous.options)!==threadDisplayKey(next.options)||
    JSON.stringify(previous.options.sections)!==JSON.stringify(sections)||
    !sameDrawingFront(previous.options.frontFrame,frontFrame)||requestedViews(options()).some(key=>!data.views[key])||
    !!drawingBackgroundColor(backgrounds)&&Object.values(data.views).some(view=>view.silhouette===undefined);
@@ -1214,11 +1220,9 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
  });
  function controls(){
   const ready=!!sheet&&!busy,editable=ready&&names().length>0;
-  const activeModes=threadModesFor($('drawing-target').value==='selected'?selected:visible);
-  for(const mode of threadModes){
-   mode.input.disabled=busy&&(!!data||mode.input.checked);
-   mode.input.parentElement.hidden=!activeModes.includes(mode);
-  }
+  const canAnnotate=editable&&leaders.length<maxDrawingLeaders&&drawingProjectionNames.some(view=>
+   threadHoles(view).length||sheet?.layout[view]&&data?.views[view]?.threadSpans?.length);
+  threadPanel.sync($('drawing-target').value==='selected'?selected:visible,data,sheet,busy,canAnnotate);
   syncDimensionHint();
   syncPreviewBackground();syncCommentTargets();syncViewScales();syncPageAssignments();syncPageEditor();syncPageScales();
   syncScaleInput(scaleText,Number($('drawing-scale').value));
@@ -1228,7 +1232,7 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
    button.disabled=busy||button.hasAttribute('data-conflict-locked');
   }
   $('drawing-leader-start').disabled=!editable||leaders.length>=maxDrawingLeaders;
-  $('drawing-thread-leader-start').disabled=!editable||leaders.length>=maxDrawingLeaders||!drawingProjectionNames.some(view=>threadHoles(view).length);
+  $('drawing-thread-leader-start').disabled=!canAnnotate;
   $('drawing-leader-input-label').hidden=action?.kind!=='leader'||!!action.thread;
   $('drawing-pdf-layout').disabled=!ready;
   $('drawing-pdf-layout').value=pdfLayout;
@@ -1336,7 +1340,16 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
   if(action.thread){
    if(!action.hole){
     const view=hitView(e,true),hole=nearestHole(e,view,threadHoles(view),entry=>entry);
-    if(!hole)throw Error('ねじを設定した穴の輪郭または中心付近をクリックしてください');
+    if(!hole){
+     const layout=sheet.layout[view],point=layout&&local(view,paperPoint(e));
+     const side=point&&threadSideAt(data.views[view],point,1.4/layout.scale);
+     if(!side||drawingPointOmitted(layout,point))throw Error('おねじの側面またはねじ穴の入口を選択してください');
+     const note=automaticShaftLeader(sheet,view,side);
+     if(!note)throw Error('注記を置けるねじの側面を選択してください');
+     leaders=placeAnnotation(leaders,'leader',note);
+     cancelPick();status('おねじの注記を配置しました。文字をドラッグして移動できます。');
+     return;
+    }
     const {anchor}=drawingThreadLeader(view,hole,local(view,paperPoint(e)));
     Object.assign(action,{view,hole,anchor});
     status('ねじ注記の文字を置く位置をクリックしてください');
@@ -1816,7 +1829,7 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
   overflowList.hidden=reviewList.hidden=conflictList.hidden=true;status(error.message);
  }}
  async function generate({refresh=false,targetsChanged=false,recordEdit=false,force=false}={}){
-  busy=true;const token=++revision;worker.reset();data=null;sheet=null;overviewSheet=null;picking=null;action=null;selection=null;
+  busy=true;const token=++revision;worker.reset();threadPanel.start();data=null;sheet=null;overviewSheet=null;picking=null;action=null;selection=null;
   $('drawing-preview').replaceChildren();overflowList.hidden=reviewList.hidden=conflictList.hidden=true;$('drawing-svg').disabled=$('drawing-pdf').disabled=true;controls();
   targets=($('drawing-target').value==='selected'?selected:visible).slice();
   if(!targets.length){busy=false;controls();status('対象ボディがありません。閉じてボディを選択してください');return;}
@@ -1862,9 +1875,8 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
    }
    const failures=Object.values(result.sectionErrors||{}).filter(Boolean);
    if(failures.length)status('断面図：'+failures.join(' / '));
-   else if(sheet&&!overflow&&threadModesFor(targets).some(m=>m.input.checked&&
-    targets.some(id=>m.ids.has(id)&&!result[m.result]?.includes(id))))
-    status('簡略化できなかった部分は元のねじ形状で表示しています。');
+   else if(sheet&&!overflow&&result.threadParts?.some(p=>p.reason))
+    status('簡略化できなかった部品があります。「要確認」から理由と位置を確認できます。');
    return !!sheet;
   }catch(e){if(token===revision)status(e.message);}
   finally{if(token===revision){worker.reset();$('drawing-generate').disabled=false;busy=false;controls();}}
@@ -2054,18 +2066,19 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
   picking=null;render();
  };
  $('drawing-generate').onclick=()=>generate({force:true});
- for(const {input} of threadModes)input.onchange=async()=>{
+ async function changeThreadDisplay(timeoutOnly=false){
   if(busy){
-   if(!data&&input.checked){input.disabled=true;worker.reset();}
+   if(!data){controls();worker.reset();}
    return;
   }
+  if(timeoutOnly){persist();return;}
   const previous=saved,oldData=data;
   const pending=generate({refresh:!!data,recordEdit:true}),token=revision;
   if(!await pending&&token===revision&&dialog.open&&previous&&oldData){
    const message=$('drawing-status').textContent;
    restore(previous);saved=previous;data=oldData;render(false);status(message);
   }
- };
+ }
  $('drawing-target').onchange=async()=>{
   const input=$('drawing-target'),nextTargets=input.value==='selected'?selected:visible;
   if(!nextTargets.length||busy){
@@ -2453,7 +2466,7 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
   section:'正投影図に切断線を置いてください。円の中心・端点に吸着します',
   detail:'拡大したい部分の中心をクリックし、次に範囲の半径を指定してください',
   holes:'正投影図で穴位置表の基準点をクリックしてください。右が＋X、上が＋Yです',
-  leader:parameters.thread?'ねじを設定した穴の円または中心をクリックしてください':'図の中で矢印が指す箇所をクリックしてください',
+  leader:parameters.thread?'おねじは側面をクリックすると自動配置します。ねじ穴は入口、次に文字の位置をクリックします':'図の中で矢印が指す箇所をクリックしてください',
   dimensionPoint:'図をクリックして寸法点を追加します。紫の十字は穴・ねじ穴・長穴の中心です。Altを押すと吸着を解除できます'
  }[kind]);};
  function beginReviewAction(kind,item){
@@ -3544,7 +3557,7 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
  });
  function restore(s){
   // A pre-existing dimension may reference an actual helical edge.
-  for(const {input,option} of threadModes)input.checked=s?.options[option]??!s;
+  threadPanel.restore(s?.options);
   $('drawing-layout-label').checked=s?.options.showLayoutLabel??true;
   pdfPositions=structuredClone(s?.options.pdfPositions??{});
   pdfRepeatComments=new Set(s?.options.pdfRepeatComments);
@@ -3593,11 +3606,7 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
   features=structuredClone(getFeatures());visible=getVisible();selected=getSelected().filter(id=>visible.includes(id));
   source=drawingSignature(features);
   if(lastProjection&&lastProjection.source!==source)lastProjection=null;
-  const groups=drawingThreadGroups(features,visible);
-  for(const {profile,ids} of threadModes){
-   ids.clear();
-   for(const [id,steps] of groups)if(steps.some(s=>s.spec.profile===profile))ids.add(id);
-  }
+  threadPanel.setup(features,visible);
   restore(saved);
   if(saved?.targetMode==='selected'&&saved.targets.every(id=>visible.includes(id)))selected=saved.targets.slice();
   $('drawing-target').value=saved?.targetMode==='visible'||!selected.length?'visible':'selected';

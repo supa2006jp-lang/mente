@@ -1,5 +1,6 @@
 import * as R from 'replicad';
-import {threadCylinderInfo} from './thread-cylinder.js';
+import {threadFace,threadEnvelope,describeThread} from './drawing-thread-model.js';
+import {drawingThreadParts,threadDisplaySettings,threadModeFor} from './drawing-thread-settings.js';
 import {pipeThreadShape} from './pipe-thread-shape.js';
 import {chamferScrewTip} from './free-screw.js';
 import {drawingThreadGroups} from './drawing-thread-mode.js';
@@ -35,26 +36,20 @@ function ringTool({fromTop,internal}){
  };
 }
 
-function simplifiedStep(shape,{spec,output},rings){
- const face=threadCylinderInfo(shape,spec.surfacePoint);
- if(!face||typeof output.threadSource?.spec?.threadInternal==='boolean'&&
-    face.internal!==output.threadSource.spec.threadInternal)return;
- const {origin,normal,height}=face;
- const a=normal.toArray(),axis=a.reduce((i,v,j)=>Math.abs(v)>Math.abs(a[i])?j:i,0);
- if(a[axis]<0){origin.addScaledVector(normal,height);normal.negate();face.fromTop=!face.fromTop;}
- const length=spec.fullLength?height:spec.length,offset=spec.fullLength?0:Number(spec.offset||0);
- if(!Number.isFinite(length+offset)||offset<0||length<=0||length+offset>height+.001||
-    !(spec.pitch>0)||length/spec.pitch>100.00001)return;
- origin.addScaledVector(normal,face.fromTop?height-offset-length:offset);
+function simplifiedStep(shape,step,rings){
+ const {spec,description,mode}=step,info=threadFace(shape,step);
+ if(!info)return;
+ const {face,length}=info,{origin,normal}=face;
  const pipe=spec.profile===pipeProfile;
  const radii=new Set();
- const result=pipe?pipeThreadShape(shape,face,spec,length,null,ringTool(face)):drawingMetricShape(shape,face,spec,length,radii);
+ const result=mode!=='parallel'?threadEnvelope(shape,face,length,description):
+  pipe?pipeThreadShape(shape,face,spec,length,null,ringTool(face)):drawingMetricShape(shape,face,spec,length,radii);
  if(!result)return;
  if(radii.size)rings.push({internal:face.internal,diameter:2*face.radius,pitch:spec.pitch,radii:[...radii]});
  if(face.internal||!spec.tipChamfer)return result;
  try{
   const tip=origin.clone().addScaledVector(normal,face.fromTop?length:0);
-  const radius=pipe?spec.diameter/2+(spec.threadCylinderOffset||0):face.radius;
+  const radius=pipe ? spec.diameter/2+(spec.threadCylinderOffset||0):face.radius;
   return chamferScrewTip(result,radius,tip.toArray(),face.fromTop,spec.tipChamfer);
  }finally{result.delete();}
 }
@@ -98,24 +93,43 @@ function drawingBody(features,steps,bodiesAt,rings,run){
 
 // The caller owns the temporary shapes. Thread annotation and feature
 // survival checks always use the original, unmodified solid.
-export function drawingThreadBodies(features,targets,bodiesAt,options,run){
- const bodies=new Map(),pipe=[],metric=[],rings=[];
- const enabled=profile=>profile===pipeProfile?options.simplifyPipeThreads===true:options.simplifyMetricThreads===true;
- for(const [id,group] of drawingThreadGroups(features,targets)){
-  const start=group.findIndex(s=>enabled(s.spec.profile));
-  if(start<0)continue;
-  const steps=group.slice(start).map(s=>({...s,exact:!enabled(s.spec.profile)}));
-  if(!run&&steps.some(s=>s.exact))continue;
-  try{
-   const profiles=[],shape=drawingBody(features,steps,bodiesAt,profiles,run);
-   if(!shape)continue;
-   bodies.set(id,shape);
-   for(const profile of profiles)rings.push({...profile,bodyId:id});
-   if(steps.some(s=>!s.exact&&s.spec.profile===pipeProfile))pipe.push(id);
-   if(steps.some(s=>!s.exact&&s.spec.profile==='metric60'))metric.push(id);
-  }catch{ /* A partial or legacy history can still use the original B-rep. */ }
+export function drawingThreadBodies(features,targets,bodiesAt,options,run,onProgress){
+ const bodies=new Map(),pipe=[],metric=[],rings=[],threads=[],settings=threadDisplaySettings(options);
+ const groups=drawingThreadGroups(features,targets),parts=drawingThreadParts(features,targets,groups);
+ for(const part of parts){
+  const {id}=part,group=groups.get(id);
+  if(!group)continue;
+  const steps=group.map(step=>{
+   const mode=threadModeFor(settings,id,step.spec.profile);
+   let description;
+   try{description=describeThread(features,step,bodiesAt);}catch{ /* incomplete blank */ }
+   if(description)threads.push(description);
+   return {...step,mode,exact:mode==='exact',description};
+  });
+  const start=steps.findIndex(s=>!s.exact);
+  const fail=message=>{part.reason=message;};
+  const missing=steps.some(s=>!s.description);
+  if(missing){
+   part.incomplete=true;
+   fail('ねじの位置を復元できません。一覧は確認できたねじだけを集計します。');
+  }
+  const active=steps.slice(start);
+  if(start>=0&&!missing){
+   try{
+    if(!run&&active.some(s=>s.exact))throw Error();
+    const profiles=[],shape=drawingBody(features,active,bodiesAt,profiles,run);
+    if(!shape)throw Error();
+    bodies.set(id,shape);
+    for(const profile of profiles)rings.push({...profile,bodyId:id});
+    if(active.some(s=>!s.exact&&s.spec.profile===pipeProfile))pipe.push(id);
+    if(active.some(s=>!s.exact&&s.spec.profile==='metric60'))metric.push(id);
+   }catch{fail('簡略化後の形状を確認できないため、元の形状で計算します。');}
+  }
+  for(const step of steps)if(step.description)step.description.mode=bodies.has(id)?step.mode:'exact';
  }
- return {bodies,pipe,metric,rings};
+ if(parts.length)onProgress?.({stage:'ねじの表示方法と加工位置を確認しました',threadParts:parts,
+  threadSummary:threads.map(({bodyId,mode,pitch,length})=>({bodyId,mode,pitch,length}))});
+ return {bodies,pipe,metric,rings,threads,parts};
 }
 
 export function drawingPipeBodies(features,targets,bodiesAt){

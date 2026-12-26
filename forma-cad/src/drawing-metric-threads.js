@@ -3,7 +3,7 @@ import {metricShaftProfile,threadRidgeProfile} from './metric-thread-profile.js'
 
 // Clip one section to its supporting cylinder. Pulling the flanks can
 // narrow the crest to a triangle, so use the actual offset polygon.
-function exposedProfile(face,spec){
+export function exposedProfile(face,spec){
  const {internal,radius}=face,sign=internal?-1:1;
  const {root,points}=internal?{root:radius,points:threadRidgeProfile(spec,true)}:metricShaftProfile(radius,spec);
  const wall=root+sign*(spec.threadCylinderOffset||0);

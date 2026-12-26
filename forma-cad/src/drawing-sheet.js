@@ -198,12 +198,18 @@ export function drawingSheet(data,scale=1,hidden=true,dimensions=[],comment='',o
   const layoutView=layout[name],{x,y,bx,by,scale:s}=layoutView,v=data.views[name],clip=v.clip;
   if(underlay&&!(color&&v.silhouette))return '';
   const layerName=underlay?'underlay-'+name:name,clipId='clip-'+layerName;
-  const paths=kind=>v[kind].map((p,i)=>'<path data-curve="'+i+'" d="'+esc(p)+'"/>').join('');
+  const paths=kind=>v[kind].map((p,i)=>v.threadReplaced?.[kind].includes(i)?'':'<path data-curve="'+i+'" d="'+esc(kind==='visible'?v.threadContours?.[i]??p:p)+'"/>').join('');
+  const threadStrokes=(v.threadInk??[]).map(layer=>{
+   const stroke=(d,width,dashed=false)=>!d?'':'<path d="'+esc(d)+'" stroke="'+(dashed?'#666':'#111')+'" stroke-width="'+(width/s)+'"'+
+    (dashed?' stroke-dasharray="'+(1.5/s)+' '+(.85/s)+'"':'')+'/>';
+   return '<g data-thread-mode="'+layer.mode+'" pointer-events="none">'+(showsHidden(name)?stroke(layer.hidden,.15,true):'')+
+    stroke(layer.thin,.16)+stroke(layer.bold,.3)+'</g>';
+  }).join('');
   const geometry=underlay?
    '<path data-drawing-silhouette="'+name+'" d="'+esc(v.silhouette)+'" fill="white" fill-rule="evenodd" pointer-events="none"/>':
    (v.triangles?'<path data-hatch="true" d="'+hatchPaths(v.triangles,s)+'" stroke="#777" stroke-width="'+(.15/s)+'"/>':'')+
    (showsHidden(name)?'<g data-hidden="true" stroke="#666666" stroke-width="'+(.18/s)+'" stroke-dasharray="'+(2/s)+' '+(1/s)+'">'+paths('hidden')+'</g>':'')+
-   '<g stroke="#111111" stroke-width="'+(.3/s)+'">'+paths('visible')+'</g>';
+   '<g stroke="#111111" stroke-width="'+(.3/s)+'">'+paths('visible')+'</g>'+threadStrokes;
   const outline=clip&&!underlay?'<circle cx="'+clip.center[0]+'" cy="'+clip.center[1]+'" r="'+clip.radius+'" stroke="#777" stroke-width="'+(.15/s)+'"/>':'';
   const body=layoutView.break?splitViewGeometry(layerName,layoutView,geometry):
    clip?'<defs><clipPath id="'+clipId+'"><circle cx="'+clip.center[0]+'" cy="'+clip.center[1]+'" r="'+clip.radius+'"/></clipPath></defs><g clip-path="url(#'+clipId+')">'+geometry+'</g>'+outline:

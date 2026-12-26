@@ -12,7 +12,7 @@ export function visible(element){
  return css.visibility!=='hidden'&&css.display!=='none';
 }
 export const commandOwners={
- ribFoot:['reinforcementRibSupport','ribAuto'],hingeLock:['offsetHinge'],drawingSize:['drawing'],drawingHoles:['drawing'],
+ ribFoot:['reinforcementRibSupport','ribAuto'],hingeLock:['offsetHinge'],drawingSize:['drawing'],drawingThreads:['drawing'],drawingHoles:['drawing'],
  paint:['fourColors'],freeScrew:['thread'],thread:['freeScrew'],sketchMirror:['mirror'],ribMove:['ribAuto'],
  ribCompare:['ribAuto'],repairHistory:['repair'],finishSketch:['sketch'],
 };

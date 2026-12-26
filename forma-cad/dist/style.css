@@ -1068,3 +1068,25 @@ button.form-control-point.invalid { background:#bc2634; }
 .four-color-assignments{display:grid;gap:.25rem;max-height:10rem;overflow:auto;margin:.4rem 0}
 #export-paint-tools .four-color-assignments label{display:flex;align-items:center;gap:.3rem;margin:0}
 .four-color-swatch{width:.9rem;height:.9rem;flex:none;border:1px solid #8295a5;border-radius:3px}
+#drawing-threads {flex:0 0 100%;box-sizing:border-box;min-width:0;border-block:1px solid #497186;padding:7px 0;line-height:1.5}
+#drawing-threads [hidden],#drawing-threads[hidden]{display:none!important}
+#drawing-threads .thread-choice {display:grid;grid-template-columns:minmax(78px,auto) minmax(0,1fr);align-items:center;font-size:13px;margin:0 0 6px}
+#drawing-threads select {width:100%;max-width:100%;font-size:13px;text-overflow:ellipsis}
+#drawing-threads button {min-width:0;min-height:27px;line-height:1.4;font-size:13px;padding:4px 7px}
+#drawing-threads button[aria-pressed=true],#drawing-threads button[aria-expanded=true]{background:#126b80;color:#fff;border-color:#6ec7d7}
+#drawing-threads .thread-tools {display:flex;gap:6px;margin:4px 0 0}
+#drawing-threads .thread-tools button {flex:1}
+#drawing-threads details {margin-top:4px;padding:0;border:0;background:none}
+#drawing-threads summary {font-size:13px;font-weight:600}
+#drawing-threads small {display:block;line-height:1.5;font-size:12px}
+#drawing-thread-parts {max-height:32vh;overflow:auto;overscroll-behavior:contain}
+#drawing-threads .thread-part {display:grid;gap:4px;border-top:1px solid #446273;padding:6px 0;margin-top:5px}
+#drawing-threads .thread-part>div {display:flex;align-items:center;justify-content:space-between;gap:8px}
+#drawing-threads .thread-part strong {font-size:13px;overflow-wrap:anywhere}
+#drawing-threads .thread-part button {flex-shrink:0}
+#drawing-thread-warning,#drawing-thread-message,#drawing-threads .thread-problem {margin-top:4px;background:#4a361d;color:#ffe4ad;border-radius:4px;font-size:12px;padding:4px 7px}
+#drawing-thread-list {margin:8px 0}
+#drawing-thread-table .thread-rows {max-height:28vh;overflow:auto}
+#drawing-thread-table table {width:100%;border-collapse:collapse;font-size:12px;font-variant-numeric:tabular-nums;text-align:center;white-space:nowrap}
+#drawing-thread-table :is(td,th) {border-bottom:1px solid #476175;padding:4px 2px}
+#drawing-thread-table th {background:#203b4d;color:#e4f4ff;position:sticky;top:0;font-weight:600}
