@@ -2649,3 +2649,103 @@
 /* Keep a scaled legend and its text together. Independent caption boxes retain their usual font size. */
 .shift-photo-compare-mark.boxedText[data-number-legend="1"] > .shift-photo-boxed-text-content { transform: none !important; }
 .shift-photo-compare-mark.boxedText[data-number-legend="1"] .shift-photo-boxed-text-editor { pointer-events: none; }
+
+/* Photo comparison and annotation review */
+.photo-annotations { width: min(960px, calc(100vw - 26px)); }
+.photo-annotations .pa-tabs { grid-template-columns: repeat(8,minmax(0,1fr)); }
+.photo-annotations:is([data-panel="align"],[data-panel="ink"],[data-panel="vertices"],[data-panel="layout"]) .pa-body { gap: 11px; }
+.photo-annotations .pa-view-modes { display: flex; flex-wrap: wrap; gap: 5px; }
+.photo-annotations .pa-view-modes button { padding-inline: 10px; }
+.photo-annotations .pa-viewer { display: grid; place-items: center; background: #081225; min-width: 0; border-radius: 10px; overflow: hidden; }
+.photo-annotations .pa-viewer canvas { display: block; width: min(100%, 47dvh * var(--pad-ratio)); max-height: 47dvh; height: auto; }
+.photo-annotations .pa-viewer.pa-wipe canvas { cursor: ew-resize; touch-action: none; }
+.photo-annotations .pa-view-range { flex: 1; min-width: min(100%,210px); }
+.photo-annotations .pa-view-range input { flex: 1; min-width: 90px; width: 120px; }
+.photo-annotations .pa-view-range output { min-width: 3.2em; text-align: end; }
+.photo-annotations .pa-diff-stats { font-size: 13px; font-weight: 700; color: #a7f3d0; }
+.photo-annotations .pa-loupe { position: fixed; z-index: 2; width: 116px; height: 116px; pointer-events: none; border: 3px solid #5eead4; border-radius: 50%; box-shadow: 0 3px 20px #0009; }
+.photo-annotations :is(.pa-layout,.pa-vertices) canvas { border-radius: 4px; box-shadow: none; }
+.photo-annotations .pa-layout canvas { cursor: default; touch-action: auto; }
+.photo-annotations .pa-field { max-width: 100%; min-width: 0; }
+.photo-annotations .pa-field select { max-width: min(240px,65vw); text-overflow: ellipsis; }
+.photo-annotations .pa-compare > div { min-width: 0; }
+.photo-annotations .pa-pad { min-width: 0; }
+.photo-annotations .pa-pad canvas:focus-visible, .photo-annotations .pa-compare canvas:focus-visible { outline-offset: 3px; }
+.photo-annotations .pa-body button[data-anno-action="ink-delete"]:enabled { border-color: #fb7185; color: #fecdd3; }
+@media (max-width: 820px) {
+    .photo-annotations { width: calc(100vw - 14px); }
+    .photo-annotations .pa-tabs { grid-template-columns: repeat(4,minmax(0,1fr)); }
+    .photo-annotations .pa-tabs button { min-height: 32px; font-size: 12px; padding-inline: 1px; }
+    .photo-annotations .pa-view-modes { flex: 1 0 100%; display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); }
+    .photo-annotations .pa-view-modes button { padding: 6px 1px; font-size: 12px; }
+    .photo-annotations .pa-loupe { width: 96px; height: 96px; }
+    .photo-annotations .pa-compare { gap: 6px; }
+    .photo-annotations .pa-compare > div { padding: 4px; }
+}
+@media (max-width: 540px) {
+    .photo-annotations .pa-tabs button, .photo-annotations .pa-view-modes button { font-size: clamp(10px,3vw,12px); }
+    .photo-annotations .pa-body :is(.pa-hint,.pa-field,.pa-check), .photo-annotations footer > span { font-size: 12px; }
+    .photo-annotations .pa-body > .pa-row button { min-height: 34px; }
+    .photo-annotations .pa-compare strong { font-size: 11px; }
+    .photo-annotations:is([data-panel="align"],[data-panel="ink"],[data-panel="vertices"],[data-panel="layout"]) .pa-body { gap: 8px; }
+    .photo-annotations .pa-field select { max-width: 52vw; }
+}
+@media (max-height: 510px) and (min-width: 690px) {
+    .photo-annotations .pa-tabs { grid-template-columns: repeat(8,minmax(0,1fr)); }
+    .photo-annotations .pa-tabs button { font-size: 11px; min-height: 28px; }
+    .photo-annotations .pa-view-modes { flex: 1; min-width: 325px; }
+}
+
+.photo-annotations .pa-field.pa-view-range { min-width: min(100%,220px); flex-wrap: nowrap; }
+.photo-annotations .pa-field.pa-view-range input { min-width: 54px; }
+@media (max-width: 600px) {
+    .photo-annotations .pa-field.pa-view-range { flex-basis: 100%; }
+}
+@media (max-height: 530px) and (min-width: 540px) {
+    .photo-annotations:is([data-panel="align"],[data-panel="ink"],[data-panel="vertices"],[data-panel="layout"]) .pa-body {
+        display: grid; grid-template-columns: minmax(0, 1fr) minmax(294px,43%); grid-auto-rows: max-content;
+        align-content: start; align-items: start; gap: 7px 12px;
+    }
+    .photo-annotations:is([data-panel="align"],[data-panel="ink"],[data-panel="vertices"],[data-panel="layout"]) .pa-body > :is(.pa-hint,.pa-row) { grid-column: 2; }
+    .photo-annotations .pa-body > :is(.pa-pad,.pa-compare,.pa-viewer) { grid-column: 1; grid-row: 1 / span 6; position: sticky; top: 0; }
+    .photo-annotations .pa-body > .pa-pad { padding: 4px; }
+    .photo-annotations .pa-body > .pa-compare { gap: 4px; }
+    .photo-annotations .pa-compare > div { padding: 3px; }
+    .photo-annotations .pa-view-modes { flex: 1 0 100%; display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); min-width: 0; }
+    .photo-annotations .pa-view-modes button { padding-inline: 1px; }
+    .photo-annotations :is(.pa-body button,.pa-body select,.pa-body input:not([type=checkbox])) { min-height: 31px; padding-block: 3px; font-size: 12px; }
+    .photo-annotations .pa-body :is(.pa-hint,.pa-field,.pa-check) { font-size: 12px; }
+    .photo-annotations .pa-field select { max-width: 26vw; }
+    .photo-annotations .pa-field.pa-view-range { flex-basis: 100%; }
+}
+
+.photo-shape-panel .photo-shape-options:has([data-op="vertices"]) button {
+    flex-basis: auto; padding-inline: 4px; gap: 4px; white-space: nowrap;
+}
+.photo-shape-panel [data-op="vertices"][hidden] { display: none; }
+@media (max-width: 340px) {
+    .photo-shape-panel .photo-shape-options:has([data-op="vertices"]) button { font-size: 12px; }
+    .photo-shape-panel .photo-shape-options:has([data-op="vertices"]) i { display: none; }
+}
+
+@media (max-height: 530px) and (min-width: 540px) and (max-width: 689px) {
+    .photo-annotations .pa-tabs { grid-template-columns: repeat(8,minmax(0,1fr)); gap: 3px; padding: 0 6px 5px; }
+    .photo-annotations .pa-tabs button { font-size: 10px; min-height: 28px; padding: 3px 0; }
+    .photo-annotations:is([data-panel="align"],[data-panel="ink"],[data-panel="vertices"],[data-panel="layout"]) .pa-body {
+        grid-template-columns: minmax(0, 1fr) minmax(244px,48%); gap: 6px 9px;
+    }
+    .photo-annotations .pa-body > .pa-row { gap: 5px; }
+    .photo-annotations .pa-body .pa-view-modes { gap: 3px; }
+    .photo-annotations .pa-body .pa-view-modes button { font-size: 10px; padding-inline: 0; }
+    .photo-annotations .pa-compare strong { font-size: 10px; }
+    .photo-annotations .pa-body .pa-field select { max-width: 24vw; }
+    .photo-annotations .pa-body > .pa-pad canvas { width: min(100%, 42dvh * var(--pad-ratio)); max-height: 42dvh; }
+    .photo-annotations .pa-viewer canvas { width: min(100%, 42dvh * var(--pad-ratio)); max-height: 42dvh; }
+    .photo-annotations footer > span { font-size: 11px; }
+}
+
+.photo-annotation-trigger.pa-has-overlaps, .photo-annotations .pa-tabs button.pa-has-overlaps { position: relative; }
+.photo-annotation-trigger.pa-has-overlaps::after, .photo-annotations .pa-tabs button.pa-has-overlaps::after {
+    content: ""; position: absolute; top: 2px; right: 2px; width: 6px; height: 6px;
+    border-radius: 50%; background: #fbbf24; box-shadow: 0 0 0 1px #172033; pointer-events: none;
+}

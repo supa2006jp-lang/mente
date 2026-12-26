@@ -34576,6 +34576,10 @@
     getShiftPhotoCompareDirectMarkAtEvent(event, container) {
         const mark = event?.target?.closest?.('.shift-photo-compare-mark');
         if (!mark || !container?.contains?.(mark)) return null;
+        if (mark.dataset.shapeVertices && !event.target.closest('button,[data-corner]')) {
+            const hit = this.findPhotoDrawingAt(event, container, false);
+            return hit === mark ? mark : null;
+        }
         if (mark.dataset.mode !== 'polyline') return mark;
         const directControl = event.target?.closest?.(
             '.shift-photo-polyline-endpoint, .shift-photo-polyline-vertex, .shift-photo-polyline-region-label'
@@ -44145,6 +44149,7 @@
         const solidSymbol = mark.dataset.fillWithBorder === '1'
             && (!mark.dataset.fillPattern || mark.dataset.fillPattern === 'solid')
             && ['circle', 'triangle', 'rect'].includes(mode);
+        const shapeVertices = this.photoVertices?.(mark.dataset);
         const drawOutlinedStroke = (drawPath, width = ctx.lineWidth, customDashPattern = null, customLineCap = '') => {
             if (pass === 'fill') return;
             const dashPattern = dashed
@@ -44207,9 +44212,14 @@
                 }
             }
             drawOutlinedStroke(drawCircle);
-        } else if (mode === 'triangle') {
+        } else if (mode === 'triangle' || shapeVertices) {
             const drawTriangle = () => {
                 ctx.beginPath();
+                if (shapeVertices) {
+                    shapeVertices.forEach(([x, y], i) => i ? ctx.lineTo(x * size, y * size) : ctx.moveTo(x * size, y * size));
+                    ctx.closePath();
+                    return;
+                }
                 // Solid triangles use the same proportions as the SVG preview.
                 const half = size * (solidSymbol ? 0.38 : 0.44);
                 const bottom = size * (solidSymbol ? 0.32 : 0.38);

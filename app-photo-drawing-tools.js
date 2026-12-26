@@ -213,7 +213,7 @@
     // Geometry is in output pixels for exports and CSS pixels for the editor.
     function geometry(mark, { rect, sizeScale = 1 }) {
         const d = mark.dataset, size = num(d.size, 56) * sizeScale;
-        return { mode: d.mode, x: rect.x + num(mark.style.left) * rect.width / 100,
+        return { mode: d.mode, corners: P.photoVertices?.(d), x: rect.x + num(mark.style.left) * rect.width / 100,
             y: rect.y + num(mark.style.top) * rect.height / 100,
             w: size * num(d.stretch, 1), h: size * num(d.stretchY, 1),
             angle: num(d.angle) * Math.PI / 180, sizeScale, color: d.color || '#dc2626' };
@@ -223,7 +223,7 @@
     const rectangle = [[-.5, -.5], [.5, -.5], [.5, .5], [-.5, .5]];
     function vertices(box) {
         const c = Math.cos(box.angle), s = Math.sin(box.angle);
-        return (box.mode === 'triangle' ? triangle : rectangle).map(([a, b]) => ({
+        return (box.corners || (box.mode === 'triangle' ? triangle : rectangle)).map(([a, b]) => ({
             x: box.x + c * a * box.w - s * b * box.h, y: box.y + s * a * box.w + c * b * box.h
         }));
     }
@@ -298,7 +298,7 @@
         const x = photo.x + clamp(num(d.lensX, 75) * photo.width / 100, edgeX, photo.width - edgeX);
         const y = photo.y + clamp(num(d.lensY, 25) * photo.height / 100, edgeY, photo.height - edgeY);
         const style = lensStyle(d);
-        return { ...source, mode: source.mode === 'circle' ? 'circle' : 'rect', x, y, zoom, w, h, edgeX, edgeY, margin,
+        return { ...source, corners: null, mode: source.mode === 'circle' ? 'circle' : 'rect', x, y, zoom, w, h, edgeX, edgeY, margin,
             color: style.lensColor || source.color, stroke: style.lensStroke || 2.5,
             round: Math.min(w, h) * (style.lensRound || 0) / 100, shadow: !!style.lensShadow,
             leader: style.lensLeader || 'straight', caption: style.lensCaption, side: style.lensCaptionSide };
@@ -427,6 +427,7 @@
         const center = avoid ? findLensSpace(avoid, source, photo, d, ideal) : ideal;
         setLensCenter(d, center.x, center.y, photo, { edgeX, edgeY });
     }
+    P.photoLensBox = lensBox;
     function paintMagnified(app, ctx, source, lens, image, photo, masked, stamps) {
         const { x, y, zoom, sizeScale } = lens;
         ctx.translate(x, y);
@@ -499,6 +500,7 @@
         const y = clamp(lens.y + (lens.side === 'top' ? -offset - h : offset), photo.y + gap, photo.y + photo.height - gap - h);
         return { x, y, w, h, lines, font };
     }
+    P.photoLensLabel = labelLayout;
     function drawCaption(ctx, lens, photo) {
         const label = labelLayout(lens, photo, ctx);
         if (!label) return;
@@ -714,7 +716,7 @@
     });
     const linked = new WeakMap();
     const linkKey = (arrow, target, rect) => [rect.width, rect.height, arrow.dataset.arrowTarget, ...[arrow, target].flatMap(m =>
-        [m.style.left, m.style.top, m.dataset.mode, m.dataset.size, m.dataset.angle, m.dataset.stretch, m.dataset.stretchY])].join('/');
+        [m.style.left, m.style.top, m.dataset.mode, m.dataset.size, m.dataset.angle, m.dataset.stretch, m.dataset.stretchY, m.dataset.shapeVertices])].join('/');
     P.refreshPhotoArrows = function (wrap, removeOrphans = false) {
         const layer = layerOf(wrap);
         if (!layer?.querySelector?.('[data-arrow-target]')) return;
@@ -787,6 +789,70 @@
         const project = projection(shared.getBoundingClientRect());
         return Array.from(masks, m => geometry(m, project));
     }
+    // Detached preview for the layout and vertex editors. Keep masks opaque
+    // even when the selected element or another annotation is left out.
+    P.photoReviewScene = function (wrap) {
+        const layer = layerOf(wrap), bounds = layer.getBoundingClientRect(), projection = projected(bounds, bounds);
+        if (!bounds.width || !bounds.height) return null;
+        const { image, photo } = localLayer(layer) ? localPhoto(this, layer, bounds) : {};
+        const marks = Array.from(layer.querySelectorAll(markSelector)).filter(m => !m.dataset.drawingPreview);
+        const masks = sharedMasks(layer, r => projected(r, bounds));
+        for (const m of marks) if (m.dataset.mode === 'mosaic') masks.push(geometry(m, projection));
+        const render = async (region, changes = new Map(), includeShared = true) => {
+            const pad = document.createElement('canvas');
+            const scale = 1540 / Math.max(region.width, region.height);
+            pad.width = Math.max(1, Math.round(region.width * scale));
+            pad.height = Math.max(1, Math.round(region.height * scale));
+            const ctx = pad.getContext('2d');
+            ctx.scale(pad.width / region.width, pad.height / region.height);
+            ctx.translate(-region.x, -region.y);
+            ctx.fillStyle = '#334155';
+            ctx.fillRect(region.x, region.y, region.width, region.height);
+            if (image) ctx.drawImage(image, photo.x, photo.y, photo.width, photo.height);
+            const grid = layer.closest('.shift-photo-compare-grid');
+            if (!localLayer(layer)) {
+                for (const w of grid?.querySelectorAll('.shift-photo-compare-image-wrap') || []) {
+                    const local = this.photoReviewScene(w);
+                    if (!local?.image) continue;
+                    const frame = local.photo, x = local.bounds.left - bounds.left + frame.x, y = local.bounds.top - bounds.top + frame.y;
+                    if (x >= region.x + region.width || y >= region.y + region.height ||
+                        x + frame.width <= region.x || y + frame.height <= region.y) continue;
+                    const panel = await local.render(frame, new Map(), false);
+                    ctx.drawImage(panel, x, y, frame.width, frame.height);
+                    panel.width = panel.height = 1;
+                }
+            }
+            const list = marks.map(m => {
+                if (!changes.has(m)) return m;
+                const patch = changes.get(m);
+                if (!patch) return null;
+                const clone = m.cloneNode(true);
+                this.setShiftPhotoCompareExportTextLines(m, clone);
+                Object.assign(clone.dataset, patch.data || {});
+                Object.assign(clone.style, patch.style || {});
+                return clone;
+            }).filter(m => m && m.dataset.mode !== 'mosaic');
+            const options = { videoFrameMode: 'placeholder' };
+            const rest = image ? await this.photoEffectMarks(ctx, list, projection, image, photo, masks, options) : list;
+            for (const m of rest) await this.drawShiftPhotoCompareLayerMark(ctx, m, projection, options);
+            const shared = includeShared && localLayer(layer) && grid?.querySelector('.shift-photo-compare-global-layer');
+            if (shared) {
+                const view = projected(shared.getBoundingClientRect(), bounds);
+                for (const m of shared.querySelectorAll(markSelector)) {
+                    if (m.dataset.drawingPreview || m.dataset.mode === 'mosaic') continue;
+                    await this.drawShiftPhotoCompareLayerMark(ctx, m, view, options);
+                }
+            }
+            ctx.fillStyle = ctx.strokeStyle = '#334155';
+            ctx.lineWidth = 4;
+            for (const box of masks) {
+                const path = trace(new Path2D(), box);
+                ctx.fill(path); ctx.stroke(path);
+            }
+            return pad;
+        };
+        return { layer, bounds, projection, photo: photo || projection.rect, image, marks, masks, render };
+    };
     const hasEffect = mark => !!(mark.dataset.spotlight || mark.dataset.lensZoom || mark.dataset.highlighter);
     P.photoEffectMarks = async function (ctx, marks, projection, image, photo, masks, options = {}) {
         const first = marks.findIndex(hasEffect);
@@ -884,6 +950,7 @@
         if (d.mode === mode || !isShape(mode)) return;
         if (d.mode === 'triangle') mark.querySelector('.shift-photo-triangle-main')?.closest('svg')?.remove();
         if (d.mode === 'rect') mark.querySelector('.shift-photo-rect-dashes')?.remove();
+        delete d.shapeVertices;
         mark.classList.replace(d.mode, mode);
         d.mode = mode;
         if (mode === 'triangle') {
@@ -926,7 +993,7 @@
             size, angle: num(data.angle), stretch: source.w * factor / size, stretchY: source.h * factor / size
         });
         target.dataset.fitPhoto = '1';
-        for (const key of lensGeometry) {
+        for (const key of [...lensGeometry, 'shapeVertices']) {
             if (data[key]) target.dataset[key] = data[key];
             else delete target.dataset[key];
         }
@@ -1082,6 +1149,7 @@
             <div class="photo-shape-options" role="group" aria-label="塗りつぶしを変更">
                 <button type="button" data-fill="0"><i class="fa-regular fa-square"></i>枠線のみ</button>
                 <button type="button" data-fill="1"><i class="fa-solid fa-square"></i>塗りつぶし</button>
+                <button type="button" data-op="vertices"><i class="fa-solid fa-draw-polygon"></i>頂点編集</button>
             </div>
             <section>
                 <button type="button" data-op="lens"><i class="fa-solid fa-magnifying-glass-plus"></i>拡大吹き出し</button>
@@ -1242,6 +1310,7 @@
             for (const btn of panel.querySelectorAll('[data-fill]')) {
                 btn.setAttribute('aria-pressed', String(selection.every(m => (m.dataset.fillWithBorder || '0') === btn.dataset.fill)));
             }
+            op('vertices').hidden = !single || !['rect','triangle'].includes(d.mode);
             panel.querySelector('section').hidden = !local;
             op('lens').setAttribute('aria-pressed', String(!!d.lensZoom));
             op('spotlight').setAttribute('aria-pressed', String(!!d.spotlight));
@@ -1327,6 +1396,7 @@
             const mark = selection[0], d = mark.dataset, layer = mark.closest(layerSelector);
             const bounds = layer.getBoundingClientRect();
             const { photo } = localPhoto(app, layer, bounds);
+            if (op === 'vertices') { close(); context.openAnnotation('vertices'); return; }
             if (op && !photo) return;
             if (op === 'place' || op === 'size') return beginPosition(mark);
             if (op === 'style') return startStyle(mark);
@@ -1871,7 +1941,7 @@
                 if (!localLayer(layer) && (type === 'childList' || target.dataset.mode === 'mosaic')) {
                     grid.querySelectorAll('.shift-photo-compare-mark-layer:has([data-lens-zoom])').forEach(queue);
                 }
-                if (layer.querySelector('[data-lens-zoom],[data-spotlight],[data-highlighter],[data-arrow-target],.photo-drawing-effects,.photo-registration,[data-line-alpha],[data-fill-alpha],[data-curve],.photo-custom-ink,[data-mode="arrow"],[data-copy-group]') ||
+                if (layer.querySelector('[data-lens-zoom],[data-spotlight],[data-highlighter],[data-arrow-target],.photo-drawing-effects,.photo-registration,[data-line-alpha],[data-fill-alpha],[data-curve],[data-shape-vertices],.photo-custom-ink,[data-mode="arrow"],[data-copy-group]') ||
                     layer.parentElement?.querySelector(':scope > .photo-aligned-base')) queue(layer);
             }
         });
@@ -1880,7 +1950,7 @@
                 'class', 'style', 'data-points', 'data-lens-zoom', 'data-lens-x', 'data-lens-y', 'data-lens-width', 'data-lens-height', 'data-spotlight',
                 'data-lens-color', 'data-lens-stroke', 'data-lens-round', 'data-lens-shadow', 'data-lens-leader',
                 'data-lens-caption', 'data-lens-caption-side', 'data-highlighter', 'data-arrow-target', 'data-mode', 'data-color', 'data-size', 'data-angle', 'data-stroke',
-                'data-stretch', 'data-stretch-y', 'data-lens-ink', 'data-line-alpha', 'data-fill-alpha', 'data-curve', 'data-dashed',
+                'data-stretch', 'data-stretch-y', 'data-shape-vertices', 'data-lens-ink', 'data-line-alpha', 'data-fill-alpha', 'data-curve', 'data-dashed',
                 'data-inner-outline', 'data-outline', 'data-fill-pattern', 'data-fill-with-border', 'data-arrow-head-hidden', 'data-copy-group'
             ] });
             grid.addEventListener('load', e => {

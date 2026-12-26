@@ -20164,6 +20164,308 @@ test('photo annotations: registration, lenses, links, sets, curves, opacity and 
     await run(() => app.closeShiftPhotoCompare());
 });
 
+test('photo precision: review, reposition and edit annotations non-destructively', { timeout: 180000 }, async t => {
+    const { run, page, press, drag, mouse, resize, screenshot, layer, bounds, reset, history, settle, near, base, rect, key } =
+        await startPhotoSelectionHarness(t);
+    const dialog = '.photo-annotations', act = name => dialog+' [data-anno-action="'+name+'"]';
+    const tab = name => '[data-anno-tab="'+name+'"]';
+    const input = name => dialog+' [aria-label="'+name+'"]';
+    const marks = () => run(() => drawing.marks());
+    const show = async name => {
+        await press('.photo-annotation-trigger'); await settle();
+        await press(tab(name)); await settle();
+        assert.equal(await run(() => document.querySelector('.photo-annotations').dataset.panel),name);
+    };
+    const set = async (s,v) => {
+        await run((s,v) => {
+            const el = document.querySelector(s);
+            if (el.type === 'checkbox') el.checked = v;
+            else el.value = v;
+            for (const type of ['input','change']) el.dispatchEvent(new Event(type,{bubbles:true}));
+        },s,v);
+        await settle();
+    };
+    const actOn = async name => { await press(act(name)); await settle(); };
+    const apply = async () => {
+        await actOn('apply');
+        assert.equal(await run(() => document.querySelector('.photo-annotations').open),false,
+            await run(() => document.querySelector('.photo-annotations footer').innerText));
+    };
+    const at = async (selector,x,y,dx=0,dy=0) => {
+        const b = await bounds(selector);
+        await drag(b.x + b.w*x, b.y + b.h*y, dx*b.w, dy*b.h); await settle();
+    };
+    const enabled = name => run(s => !document.querySelector(s).disabled,act(name));
+    const capture = photoOutputSampler(run);
+    const lens = { ...base,x:28,y:50,stretch:1.25,lensZoom:2,lensX:74,lensY:46,lensWidth:23,lensHeight:21,outline:false,lensLeader:'none' };
+    const line = { tool:'line',xy:[.2,.4,.8,.4],width:.019,color:'#ef2929',both:false };
+    const ink = { ...lens, lensInk:JSON.stringify([line,{...line,color:'#2463eb'}]) };
+    const pair = async (m=[]) => {
+        await run(async m => { await drawing.open(2,m); app.setShiftPhotoCompareMarkModeDirect('move'); await drawing.settle(); },m);
+    };
+    const close = () => actOn('close');
+    const undo = async () => { await key('z',2); await settle(); };
+    const screen = name => screenshot('precision-'+name);
+    const a = '[data-anno-image="base"]', b = '[data-anno-image="target"]', view = '[data-anno-image="comparison"]';
+    await t.test('refine the first and fourth points after placing all four, keep the draft across every view', async () => {
+        await pair(); await show('align');
+        await at(a,.2,.32); await at(a,.7,.32); await at(b,.2,.32); await at(b,.7,.32);
+        await at(a,.2,.32,.05,0);
+        await actOn('pin-0'); await key('ArrowRight',8); await settle();
+        assert.equal(await run(() => document.querySelector('.pa-loupe').hidden),false);
+        await actOn('pin-3'); await key('ArrowDown',8); await settle();
+        await actOn('view-blend'); await set(input('基準の濃さ'),28);
+        await actOn('view-wipe'); await at(view,.5,.5,.25,0);
+        near(await run(() => +document.querySelector('[aria-label="境界の位置"]').value),75,'boundary',1);
+        const colors = await run(() => {
+            const c = document.querySelector('.pa-viewer canvas');
+            return [.55,.86].map(x => c.getContext('2d').getImageData(c.width*x,c.height*.5,1,1).data[0]);
+        });
+        assert.deepEqual(colors,[248,219]);
+        await screen('wipe');
+        await actOn('view-diff'); await set(input('感度'),90);
+        const summary = () => run(() => document.querySelector('.pa-diff-stats').textContent);
+        assert.match(await summary(),/100\.0%/);
+        await set(input('強調色'),1); await screen('diff');
+        await set(input('感度'),15); assert.match(await summary(),/約 0\.0%/);
+        await actOn('view-points');
+        assert.equal(await enabled('pin-3'),true);
+        await apply();
+        const get = () => run(() => app.captureImageEditSnapshot().wraps[1].marks);
+        const [m] = await get();
+        assert.equal(m.mode,'registration');
+        near(m.matrix[0],.8833,'nudge and drag',.01);
+        near(m.matrix[1],-.0147,'last pin',.005);
+        await undo(); assert.deepEqual(await get(),[]);
+        await pair([{...base,mode:'mosaic'}]); await show('align');
+        assert.equal(await enabled('view-wipe'),false);
+        assert.equal(await enabled('view-diff'),false); await close();
+    });
+    await t.test('discarding a pin or restarting immediately clears the previous comparison raster',async () => {
+        await pair(); await show('align');
+        const position = async () => {
+            await at(a,.3,.34); await at(a,.7,.34); await at(b,.2,.34); await at(b,.6,.34);
+        };
+        const leftPixel = async () => {
+            await actOn('view-wipe'); await set(input('境界の位置'),0);
+            return run(() => {
+                const c = document.querySelector('.pa-viewer canvas');
+                return c.getContext('2d').getImageData(c.width*.04,c.height*.5,1,1).data[0];
+            });
+        };
+        await position(); assert.equal(await leftPixel(),23);
+        await actOn('view-points'); await actOn('back'); assert.equal(await leftPixel(),219);
+        await actOn('view-points'); await at(b,.6,.34); assert.equal(await leftPixel(),23);
+        await actOn('view-points'); await actOn('restart'); assert.equal(await leftPixel(),219);
+        await close();
+    });
+    await t.test('wipe and difference without a pending registration never modify the sources',async () => {
+        await pair(); const before = await history();
+        await show('align'); await actOn('view-wipe'); await set(input('境界の位置'),0);
+        await actOn('view-diff'); assert.equal(await enabled('apply'),false);
+        await close(); assert.deepEqual(await history(),before);
+    });
+    await t.test('cycle overlapped strokes, move one, resize an endpoint and change only its style', async () => {
+        await reset([ink]); await show('ink');
+        const c = '.pa-pad canvas';
+        await at(c,.5,.4);
+        const idx = () => run(() => +document.querySelector('[aria-label="線を選択"]').value);
+        assert.equal(await idx(),2);
+        await key('Tab'); await settle(); assert.equal(await idx(),1);
+        await key('Tab',8); await settle(); assert.equal(await idx(),2);
+        await at(c,.5,.4,0,.15); await at(c,.8,.55,.07,.1);
+        await set(input('線の色'),'#16a34a');
+        await set(input('太さ'),2);
+        await press('.photo-annotations .pa-check'); await settle(); await screen('line');
+        await actOn('ink-delete'); await actOn('undo'); await apply();
+        const [one,two] = JSON.parse((await marks())[0].lensInk);
+        assert.deepEqual(one,line);
+        assert.equal(two.color,'#16a34a'); assert.equal(two.width,.037); assert.equal(two.both,true);
+        [.2,.55,.87,.65].forEach((v,i) => near(two.xy[i],v,'coordinate '+i,.01));
+        await undo(); assert.equal(JSON.parse((await marks())[0].lensInk)[1].color,'#2463eb');
+        await show('ink'); await at(c,.5,.4); await key('Delete'); await settle(); await apply();
+        assert.deepEqual(JSON.parse((await marks())[0].lensInk),[line]);
+        await show('ink'); await at(c,.5,.4,0,.1); await close();
+        assert.deepEqual(JSON.parse((await marks())[0].lensInk),[line]);
+    });
+    await t.test('drag a rectangle corner, preserve fill, hit testing, history and all output paths', async () => {
+        await reset([{...base,fillWithBorder:true,fillPattern:'solid',outline:false}]);
+        await run(() => app.selectShiftPhotoCompareMark(drawing.layer().querySelector('.rect'))); await settle();
+        await press('.photo-shape-tool'); await settle(); await screen('shape-menu');
+        await press('#photo-shape-panel [data-op="vertices"]'); await settle();
+        const c = '.pa-vertices canvas';
+        const start = await bounds(rect);
+        const margin = .43*120;
+        await at(c,margin/(120+margin*2),margin/(80+margin*2),48/(120+margin*2),0);
+        await screen('trapezoid'); await apply();
+        const [m] = await marks();
+        assert.ok(m.shapeVertices);
+        const v = JSON.parse(m.shapeVertices);
+        near(v[0][0],-.1,'trapezoid',.01);
+        assert.equal(await run(() => !!drawing.layer().querySelector('.photo-custom-ink')),true);
+        const points = [[start.x+12,start.y+13],[start.cx,start.cy]];
+        assert.deepEqual(await run(p => p.map(([clientX,clientY]) => !!app.findPhotoDrawingAt({clientX,clientY},drawing.wrap())),points),[false,true]);
+        for (const mode of ['photo','saved','all','animation','manager']) {
+            const [corner,inside] = await capture(mode,points);
+            assert.ok(corner[1] > 180 && inside[0]-inside[1]>100,mode+' '+JSON.stringify([corner,inside]));
+        }
+        await undo(); assert.equal((await marks())[0].shapeVertices,undefined);
+        await key('y',2); await settle(); assert.equal((await marks())[0].shapeVertices,m.shapeVertices);
+        await reset([m]); await show('vertices'); await actOn('vertex-reset'); await apply();
+        assert.equal((await marks())[0].shapeVertices,undefined);
+    });
+    await t.test('rotated triangles can be edited with the keyboard and a locked item cannot be edited',async () => {
+        const triangle = {...base,mode:'triangle',angle:35,outline:false};
+        await reset([triangle]); await show('vertices'); await actOn('vertex-1');
+        await key('ArrowRight',8); await settle(); await actOn('undo');
+        assert.equal(await enabled('apply'),false);
+        await actOn('redo'); await apply();
+        const [m] = await marks();
+        assert.equal(JSON.parse(m.shapeVertices).length,3); assert.equal(m.angle,35);
+        await reset([{...m,locked:true}]); await show('vertices');
+        assert.equal(await enabled('vertex-reset'),false); assert.equal(await enabled('apply'),false); await close();
+    });
+    const note = { ...base,mode:'text',size:32,stretch:1,x:55,y:50,text:'点検済',outline:false };
+    const pin = { ...note,mode:'number',text:'1',locked:true };
+    const ready = () => run(async () => {
+        const c = document.querySelector('.pa-layout canvas');
+        for (let i=0; i<50 && c.hidden; i++) await drawing.settle();
+        return !c.hidden;
+    });
+    await t.test('propose an annotation layout, leave locked numbers alone, compare and undo as one edit', async () => {
+        await reset([pin,note,{...note,text:'要確認'}]);
+        const initial = await marks();
+        await show('layout'); assert.equal(await ready(),true); await screen('layout');
+        await actOn('layout-before'); assert.equal(await enabled('apply'),false);
+        await actOn('layout-after'); assert.equal(await enabled('apply'),true);
+        await apply();
+        const after = await marks();
+        assert.deepEqual(after[0],initial[0]);
+        assert.equal(new Set(after.map(m => [m.x,m.y].join('/'))).size,3);
+        await undo(); assert.deepEqual(await marks(),initial);
+        await show('layout'); await ready(); await close(); assert.deepEqual(await marks(),initial);
+    });
+    await t.test('flag overlaps automatically and open the affected photograph when there are several',async () => {
+        await pair([note]);
+        await run(async (a,b) => {
+            const wrap = document.querySelectorAll('.shift-photo-compare-image-wrap')[1];
+            const layer = wrap.querySelector('.shift-photo-compare-mark-layer');
+            for (const m of [a,b]) layer.insertAdjacentHTML('beforeend',app.getShiftPhotoCompareMarkHtml(m));
+            app.syncShiftPhotoCompareMarks(wrap);
+            app.refreshShiftPhotoCompareMarkList();
+            await drawing.settle();
+        },note,pin);
+        await page.waitFor("Boolean(document.querySelector('.photo-annotation-trigger.pa-has-overlaps'))",'automatic layout hint',5000);
+        await show('layout'); assert.equal(await ready(),true);
+        const target = () => run(() => document.querySelector('.photo-annotations select[aria-label="対象"]').selectedOptions[0].textContent);
+        assert.match(await target(),/写真 2.*重なり 1組/);
+        await set(input('間隔'),2); await ready(); assert.match(await target(),/写真 2/);
+        await apply();
+        await page.waitFor("!document.querySelector('.photo-annotation-trigger.pa-has-overlaps')",'layout hint clears after apply',5000);
+        assert.equal((await marks()).length,1);
+    });
+    await t.test('move a lens window without shifting its source or losing ink', async () => {
+        // Magnifier coordinates are photo-relative. Text is layer-relative,
+        // including any letterboxing around the photograph.
+        await reset([ink,{...note,locked:true}]);
+        await run(async () => {
+            const frame = app.getShiftPhotoCompareMarkLayerRect(drawing.wrap());
+            const photo = app.getShiftPhotoCompareDisplayImageRect(drawing.wrap());
+            const text = drawing.layer().querySelector('.text');
+            text.style.left = 100*(photo.left-frame.left+photo.width*.74)/frame.width+'%';
+            text.style.top = 100*(photo.top-frame.top+photo.height*.46)/frame.height+'%';
+            app.syncShiftPhotoCompareMarks(drawing.wrap());
+            await drawing.settle();
+        });
+        const [before] = await marks();
+        await show('layout'); assert.equal(await ready(),true); await screen('lens-layout'); await apply();
+        const [after] = await marks();
+        assert.notDeepEqual([after.lensX,after.lensY],[before.lensX,before.lensY]);
+        assert.deepEqual([after.x,after.y,after.lensInk],[before.x,before.y,before.lensInk]);
+    });
+    await t.test('saved editable vertices and magnifier strokes survive reopening and linked changes',async () => {
+        const custom = { ...base, mode:'triangle', angle:19, shapeVertices:'[[0.1,-0.5],[0.45,0.4],[-0.5,0.5]]', fillWithBorder:true };
+        await pair([ink,custom]);
+        await run(() => app.selectShiftPhotoCompareMark(drawing.layer().querySelector('.triangle'))); await settle();
+        await show('copy'); await press('.pa-body .pa-check'); await apply();
+        await show('vertices');
+        await set(input('図形'),1); await actOn('vertex-1'); await key('ArrowUp',8); await settle();
+        await apply();
+        const state = () => run(() => app.captureImageEditSnapshot().wraps.map(w =>
+            w.marks.map(m => [m.mode,m.shapeVertices||null,m.lensInk||null,m.copyGroup||null])));
+        const edited = await state();
+        assert.notEqual(edited[0][1][1],custom.shapeVertices);
+        assert.ok(edited[0][1][3]);
+        assert.deepEqual(edited[1][0],edited[0][1]);
+        assert.equal(await run(async () => await app.saveShiftPhotoCompare()),true);
+        await pair();
+        await run(async () => {
+            const saved = app.getImageEditVersions().filter(v=>v.kind==='saved').at(-1);
+            app.applyImageEditSnapshot(saved.snapshot,false,true);
+            await drawing.settle();
+        });
+        assert.deepEqual(await state(),edited);
+        assert.equal(await run(() => document.querySelectorAll('.triangle > .photo-custom-ink').length),2);
+        await show('ink'); await set(input('線を選択'),1);
+        assert.equal(await enabled('ink-delete'),true); await close();
+    });
+    await t.test('a portrait reference stays proportional and the empty margins are excluded from differences', async () => {
+        await pair();
+        await run(async () => {
+            const canvas = document.createElement('canvas');
+            canvas.width = 400; canvas.height = 800;
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = '#dbeafe'; ctx.fillRect(0,0,400,800);
+            ctx.fillStyle = '#0f2942'; ctx.fillRect(100,200,200,400);
+            const img = drawing.wrap().querySelector(':scope > img');
+            img.src = canvas.toDataURL(); await img.decode(); await drawing.settle();
+        });
+        await show('align'); await actOn('view-wipe'); await set(input('境界の位置'),100);
+        const samples = await run(() => {
+            const c = document.querySelector('.pa-viewer canvas'), g = c.getContext('2d');
+            return [.2,.36,.5].map(x => g.getImageData(c.width*x,c.height/2,1,1).data[0]);
+        });
+        assert.deepEqual(samples,[23,219,15]);
+        await actOn('view-diff');
+        const ratio = await run(() => +document.querySelector('.pa-diff-stats').textContent.match(/[\d.]+/)[0]);
+        near(ratio,25,'only quarter of the common area changed',1.5);
+        await close();
+    });
+
+    await t.test('masked pixels remain hidden in the layout and vertex previews', async () => {
+        await reset([note,{...base,mode:'mosaic',x:50,y:50,size:100},{...base,x:50,y:50}]);
+        for (const name of ['vertices','layout']) {
+            await show(name);
+            if (name === 'layout') assert.equal(await ready(),true);
+            const color = await run(() => {
+                const c = document.querySelector('.pa-pad canvas');
+                return Array.from(c.getContext('2d').getImageData(c.width/2,c.height/2,1,1).data).slice(0,3);
+            });
+            assert.deepEqual(color,[51,65,85],name);
+            await close();
+        }
+    });
+
+    await t.test('the new panels remain reachable on a narrow screen in both orientations', async () => {
+        await pair([ink,note,pin]);
+        for (const [w,h] of [[375,812],[812,375],[568,320]]) {
+            await resize(w,h); await show('align');
+            for (const name of ['points','wipe','diff','ink','vertices','layout']) {
+                if (['points','wipe','diff'].includes(name)) await actOn('view-'+name);
+                else { await press(tab(name)); await settle(); }
+                if (name === 'layout') await ready();
+                await screen(w+'-'+name);
+                const bad = await run(() => Array.from(document.querySelectorAll('.photo-annotations, .pa-body, .pa-tabs, .pa-row, .pa-view-modes, .photo-annotations footer'))
+                    .filter(e => e.scrollWidth > e.clientWidth+2).map(e => [e.className,e.clientWidth,e.scrollWidth]));
+                assert.deepEqual(bad,[],w+' '+name+' '+JSON.stringify(bad));
+            }
+            await close();
+        }
+        await resize(1366,900);
+    });
+    await run(() => app.closeShiftPhotoCompare());
+});
+
 test('photo drawing effects: edit shapes, focus, link, hold and highlight', { timeout: 200000 }, async t => {
     const { run, page, key, press, drag, mouse, resize, screenshot, layer, action, bounds, center, reset, history, settle, near, base, rect } =
         await startPhotoSelectionHarness(t);

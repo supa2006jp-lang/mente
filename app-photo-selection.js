@@ -546,7 +546,15 @@
             const size = Number(mark.dataset.size) || 56;
             const stroke = Math.max(1, size * (mark.dataset.highlighter ? .16 : .04) * (Number(mark.dataset.stroke) || 1));
             let d = Infinity;
-            if (this.isShiftPhotoComparePointPathMode(mode)) {
+            const corners = this.photoVertices?.(mark.dataset);
+            if (corners) {
+                const theta = (Number(mark.dataset.angle) || 0) * Math.PI / 180;
+                const dx = px - box.left - box.width / 2, dy = py - box.top - box.height / 2;
+                const hit = this.photoPolygonHit(corners, dx * Math.cos(theta) + dy * Math.sin(theta),
+                    dy * Math.cos(theta) - dx * Math.sin(theta), size * (Number(mark.dataset.stretch) || 1), size * (Number(mark.dataset.stretchY) || 1));
+                if (hit.inside && mark.dataset.fillWithBorder === '1' && mark.dataset.fillAlpha !== '0') return mark;
+                d = hit.distance;
+            } else if (this.isShiftPhotoComparePointPathMode(mode)) {
                 const pts = this.parseShiftPhotoCompareFreehandPoints(mark.dataset.points);
                 const x = px - layer.left, y = py - layer.top;
                 for (let i = 1; i < pts.length; i++) {

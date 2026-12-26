@@ -298,7 +298,22 @@
             ? target('fillColor', '塗り') : target('color', '枠線');
     }
 
+    function polygonHit(mark, x, y) {
+        const d = mark.dataset, p = localPoint(mark, x, y), size = Number(d.size) || 56;
+        const corners = P.photoVertices(d);
+        if (!corners) return null;
+        const hit = P.photoPolygonHit(corners, p.x, p.y, size, size);
+        const distance = hit.distance - Math.max(1, size * .04 * (Number(d.stroke) || 1));
+        if (hit.inside && solidShape(d) && d.fillAlpha !== '0') return solidInk();
+        if (d.lineAlpha === '0') return null;
+        if (distance <= 0) return solidShape(d) ? solidInk() : line();
+        const inner = d.innerOutline === '1' ? Number(d.innerOutlineWidth) : 0;
+        if (distance <= inner) return outline(true);
+        if (d.outline === '1' && distance <= inner + Number(d.outerOutlineWidth)) return outline(false);
+        return null;
+    }
     function markHit(ctx, mark, x, y, fragment) {
+        if (mark.dataset.shapeVertices) return polygonHit(mark, x, y);
         switch (mark.dataset.mode) {
             case 'text': case 'number': return textHit(ctx, mark, x, y);
             case 'boxedText': case 'callout':
@@ -360,6 +375,12 @@
             + (mark.dataset.innerOutline === '1' ? Number(mark.dataset.innerOutlineWidth) || 0 : 0);
         if (mark.dataset.curve) return bendDistance(mark, x, y) <= edge + 10 + Number(mark.dataset.size) * .04 * Number(mark.dataset.stroke);
         const pad = edge + 10 / Math.max(0.05, Math.min(Number(mark.dataset.stretch) || 1, Number(mark.dataset.stretchY) || 1));
+        if (mark.dataset.shapeVertices) {
+            const v = P.photoVertices(mark.dataset), size = Number(mark.dataset.size) || 56;
+            if (!v) return false;
+            const hit = P.photoPolygonHit(v, p.x, p.y, size, size);
+            return hit.inside || hit.distance <= pad;
+        }
         if (mode === 'circle') return Math.hypot(p.x, p.y) <= p.w + pad;
         return Math.abs(p.x) <= p.w + pad && Math.abs(p.y) <= p.h + pad;
     }
@@ -444,7 +465,7 @@
         const svg = ['xmark', 'triangle', 'freehand', 'polyline'].includes(d.mode);
         const arrow = d.mode === 'arrow' || d.mode === 'dimension';
         if (!svg && !arrow && !['rect', 'circle', 'boxedText', 'callout'].includes(d.mode)) return null;
-        const sample = svg ? svgHit : arrow ? arrowHit : (el, u, v) => boxHit(null, el, u, v);
+        const sample = d.shapeVertices ? polygonHit : svg ? svgHit : arrow ? arrowHit : (el, u, v) => boxHit(null, el, u, v);
         // Probe in screen pixels. This honours dashes, rotation, zoom and
         // non-uniform stretches without expanding an entire object's bounds.
         for (let step = 1; step <= radius; step++) {
