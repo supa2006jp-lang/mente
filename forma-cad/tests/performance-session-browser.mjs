@@ -87,6 +87,40 @@ async function checkExportWorker(){
  console.log('STL bytes and A1 mini four-colour 3MF files equivalent, validation hits',result.hits);
  results.exportChecks=result.hits;
 }
+// Hold only the related-face request, leaving the actual menu and the rest of
+// the worker traffic live. Late replies must not repopulate a new document.
+async function checkPendingMenu(){
+ await q('#fit').click();await q('[data-view=top]').first().click();await wait(650);
+ await q('#selection-mode').selectOption('face');
+ await page.evaluate(()=>{
+  const post=Worker.prototype.postMessage,held=[];
+  Worker.prototype.postMessage=function(data,...args){
+   if(data?.payload?.related){held.push(()=>post.call(this,data,...args));return;}
+   return post.call(this,data,...args);
+  };
+  window.hasPendingSelection=()=>held.length>0;
+  window.resumeSelection=()=>{
+   Worker.prototype.postMessage=post;
+   for(const send of held)send();
+  };
+ });
+ const rect=await q('#canvas-host canvas').first().boundingBox();
+ const pose=JSON.parse(await q('#canvas-host').getAttribute('data-camera-state'));
+ const step=rect.height/200*pose[7];
+ await page.mouse.click(rect.x+rect.width/2+5.5*step,rect.y+rect.height/2-5.5*step);
+ await page.waitForFunction(()=>window.hasPendingSelection());
+ assert.ok(await q('#solid-actions .solid-command-list [data-command=extrude]').isVisible());
+ await page.keyboard.press('Escape');
+ await load('other.forma.json',fixture('one'));
+ await page.evaluate(()=>window.resumeSelection());
+ await wait(700);
+ assert.ok(!await q('#solid-actions').isVisible());
+ assert.equal(await q('#canvas-host').getAttribute('data-selected-face-count'),'0');
+ assert.equal(await q('#project-file-name').textContent(),'other.forma.json');
+ assert.equal(await q('#triangles').textContent(),'12 面');
+ console.log('Commands available while analysing, no stale selection after switching files');
+}
+
 async function boot(){
  if(ctx)await ctx.close();
  ctx=await chromium.launchPersistentContext(profile,{channel:process.env.FORMA_BROWSER||'chrome',
@@ -110,6 +144,7 @@ async function boot(){
   };
   document.addEventListener('DOMContentLoaded',()=>{
    const el=document.querySelector('#canvas-host');
+   if(!el)return; // GitHub Pages redirects the project root to dist/ before mounting the app.
    new MutationObserver(()=>window.detailLog.push({at:performance.now(),pending:el.dataset.projectDetail||'',count:document.querySelector('#body-count').textContent})).observe(el,{attributes:true,attributeFilter:['data-project-detail']});
   });
  });
@@ -162,6 +197,7 @@ try{
  if(output)await q('#workspace-speed').screenshot({path:path.join(output,'times.png')});
  await finishPanel();
  await checkExportWorker();
+ await checkPendingMenu();
  await boot(); // New Chrome process, same project with a different filename.
  results.reopen=await load('again.forma.json');
  assert.equal(results.reopen.reuse,'reused');
