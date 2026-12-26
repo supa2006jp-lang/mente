@@ -151,7 +151,7 @@
         function open(e,m){
             if(!m||!m.isConnected||app.isShiftPhotoCompareMarkLocked(m))return;
             const d=m.dataset;
-            const key=app.isPhotoCurve?.(d.measureKind)?'lengths':d.lensZoom?'ink':d.arcSweep?'shape':d.leaderId||d.leaderFor?'leaders':d.mode==='dimension'||d.measureKind?'measure':d.extraContours||d.cornerRound?'contour':['rect','triangle'].includes(d.mode)?'vertices':'';
+            const key=d.measureKind==='chain'?'chain':d.sector?'sector':app.isPhotoCurve?.(d.measureKind)?'lengths':d.lensZoom?'ink':d.arcSweep?'shape':d.leaderId||d.leaderFor?'leaders':d.mode==='dimension'||d.measureKind?'measure':d.extraContours||d.cornerRound?'contour':['rect','triangle'].includes(d.mode)?'vertices':'';
             if(!key||d.fillPattern==='svg'&&!d.lensZoom)return;
             e.stopImmediatePropagation();e.preventDefault();
             app.selectShiftPhotoCompareMark(m);

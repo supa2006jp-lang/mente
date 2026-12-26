@@ -26401,6 +26401,7 @@
 
     selectShiftPhotoCompareMark(mark, additive = false, { followToolbar = true } = {}) {
         if(mark?.classList?.contains('photo-focus-muted'))return;
+        this._shiftPhotoCompareContext?.rememberPhotoSelection?.(mark, additive);
         this._shiftPhotoCompareStyleEditingActive = null;
         this.finishShiftPhotoCompareInlineTextEditing(mark);
         if (!additive) {
@@ -43084,7 +43085,8 @@
             const uy = (tipY - neighbourY) / distance;
             const px = -uy;
             const py = ux;
-            const baseStrokeWidth = Math.max(1, Number(style.lineWidth) || Math.max(1, style.size * 0.08));
+            const section = style.sectionAt?.(points.indexOf(point));
+            const baseStrokeWidth = Math.max(1, (Number(style.lineWidth) || Math.max(1, style.size * 0.08)) * (section?.k || 1));
             const armStrokeWidth = Math.max(2 * style.scale, baseStrokeWidth * 0.78);
             const baseLength = Math.max(28 * style.scale, style.size * 0.48, baseStrokeWidth * 3.6);
             const arrowHeight = Math.max(38 * style.scale, style.size * 0.72, baseStrokeWidth * 5.4);
@@ -43113,7 +43115,7 @@
                 drawLayer(style.innerColor, armStrokeWidth + style.innerWidth * 2);
             }
             if (requestedLayer === 'all' || requestedLayer === 'main') {
-                drawLayer(style.color, armStrokeWidth);
+                drawLayer(section?.color || style.color, armStrokeWidth);
             }
             ctx.restore();
         };
@@ -43399,6 +43401,10 @@
                     outerColor: outerOutlineColor,
                     innerColor: innerOutlineColor
                 };
+                if ((mark.dataset.lineSections || mark.dataset.wirePaint) && this.paintPhotoStyledLine?.(ctx,mark,rect,Number(sizeScale)||1,null,arrowStyle)) {
+                    ctx.restore();
+                    return;
+                }
                 const closedPolyline = this.hasShiftPhotoComparePolylineClosedRegion(points);
                 const drawOpenEndpointCaps = (lineWidth, capColor) => {
                     if (closedPolyline) return;
@@ -43441,6 +43447,10 @@
                 return;
             }
             const scale = Number(sizeScale) || 1;
+            if ((mark.dataset.lineSections || mark.dataset.wirePaint) && this.paintPhotoStyledLine?.(ctx,mark,rect,scale)) {
+                ctx.restore();
+                return;
+            }
             const width = Math.max(0.5 * scale, size * 0.08 * stroke);
             const inner = innerOutlineEnabled ? (Number(mark.dataset.innerOutlineWidth) || 3) * scale : 0;
             const outer = outlineEnabled ? (Number(mark.dataset.outerOutlineWidth) || 6) * scale : 0;
@@ -44363,6 +44373,17 @@
             const arrowHeadHidden = mark.dataset.arrowHeadHidden === '1';
             const bend = Number(mark.dataset.curve) || 0;
             const theta = Math.atan(-4 * bend);
+            if (mark.dataset.lineSections && this.paintPhotoStyledLine) {
+                const steps = bend ? 96 : 1;
+                const curve = Array.from({length:steps+1},(_,i)=>{
+                    const t=i/steps;
+                    return [length*(t-.5),4*t*(1-t)*length*bend];
+                });
+                if (this.paintPhotoStyledLine(ctx,mark,rect,Number(sizeScale)||1,curve)) {
+                    ctx.restore();
+                    return;
+                }
+            }
             drawOutlinedStroke(() => {
                 ctx.beginPath();
                 ctx.moveTo(-length / 2, 0);

@@ -13,7 +13,8 @@
         freehand: 'ペン', polyline: '折れ線', text: '文字', boxedText: '枠付き文字', callout: '吹き出し', number: '番号' };
     const tabs = { align: '位置合わせ', ink: '窓に描画', vertices: '頂点編集', layout: '配置調整', shape: '図形追加', contour: '輪郭・角丸', leaders: '引き出し矢印', repeat: '連続複製', measure: '寸法測定', copy: '写真間コピー', sets: '描画セット', style: '線・透明度', notes: '番号一覧', favorites: 'お気に入り',
         unify:'サイズ統一', combine:'合体・型抜き', redraw:'線の修正', crop:'自由切抜き', sync:'同期拡大', metrics:'寸法比較', sheet:'部位比較',
-        region:'範囲ペン', cut:'ハサミ', cross:'交差線', pivot:'支点回転', focus:'集中編集', lengths:'曲線・外周', checks:'点検記録' };
+        region:'範囲ペン', cut:'ハサミ', cross:'交差線', pivot:'支点回転', focus:'集中編集', lengths:'曲線・外周', checks:'点検記録',
+        section:'区間の色・太さ', edge:'自動縁取り', parallel:'平行コピー', mirror:'対称描画', sector:'扇形・ドーナツ', chain:'連続寸法' };
     function node(parent, tag, text, cls) {
         const el = document.createElement(tag);
         if (cls) el.className = cls;
@@ -126,12 +127,23 @@
         const dialog = node(overlay, 'dialog', null, 'photo-annotations');
         dialog.setAttribute('aria-label', '比較・注釈');
         const header = node(dialog, 'header');
-        node(header, 'strong', '比較・注釈');
+        const heading = node(header, 'strong', '比較・注釈');
         const contextText = node(header, 'span');
         const close = () => { if (dialog.open) dialog.close(); };
         const exit = button(header, '×', close, 'close', 'pa-close');
         exit.setAttribute('aria-label', '閉じる');
         const nav = node(dialog, 'nav', null, 'pa-tabs');
+        const roomy = button(header,'広く',()=>setRoomy(!nav.hidden),'roomy','pa-roomy-toggle');
+        exit.before(roomy);
+        function setRoomy(on) {
+            nav.hidden = on;
+            dialog.classList.toggle('pa-roomy', on);
+            heading.textContent = on ? tabs[current] : '比較・注釈';
+            roomy.textContent = on ? '一覧' : '広く';
+            roomy.title = on ? '機能の一覧を表示' : '機能の一覧を隠して作業場所を広げる';
+            roomy.setAttribute('aria-expanded', String(!on));
+            if (!on && dialog.open && buttons[current]) buttons[current].scrollIntoView({block:'nearest'});
+        }
         const body = node(dialog, 'section', null, 'pa-body');
         const footer = node(dialog, 'footer'), status = node(footer, 'span');
         status.setAttribute('role','status');
@@ -182,8 +194,8 @@
             cleanup?.();
             cleanup = handleKey = null;
             current = key;
+            setRoomy(false);
             for (const [name, b] of Object.entries(buttons)) b.setAttribute('aria-pressed', String(name === key));
-            if (nav.scrollHeight>nav.clientHeight) buttons[key].scrollIntoView({block:'nearest',inline:'nearest'});
             body.replaceChildren();
             body.scrollTop = 0;
             actions.replaceChildren();
@@ -191,14 +203,16 @@
             dialog.dataset.panel = key;
             const primary = (label, click, name = 'apply') => button(actions, label, click, name, 'pa-primary');
             const ui = { app, overlay, context, dialog, selected, wraps, global, body, actions, say, primary, close, commit, render,
-                node, row, button, select, check, hint, photoName, wrapOf, stateOf, markSelector, minmax, names,
+                node, row, button, select, check, hint, photoName, wrapOf, stateOf, markSelector, minmax, names, setRoomy,
                 keyboard(fn) { handleKey = fn; } };
             cleanup = ({ align: app.photoPrecisionEditor, ink: app.photoInkEditor, vertices: app.photoVertexEditor,
                 layout: app.photoLayoutEditor, shape: app.photoShapeStudio, contour: app.photoContourEditor, leaders: app.photoLeaderEditor, repeat: app.photoRepeatEditor,
                 measure: app.photoMeasureEditor, copy: copyTools, sets: setTools, style: appearance, notes: numbers, favorites: app.photoFavoriteEditor,
                 unify:app.photoUnifyEditor, combine:app.photoBooleanEditor, redraw:app.photoRedrawEditor, crop:app.photoClipEditor,
                 sync:app.photoSyncEditor, metrics:app.photoMetricEditor, sheet:app.photoSheetEditor,
-                region:app.photoRegionPenEditor,cut:app.photoCutEditor,cross:app.photoCrossEditor,pivot:app.photoPivotEditor,focus:app.photoFocusEditor,lengths:app.photoLengthEditor,checks:app.photoCheckEditor })[key](ui);
+                region:app.photoRegionPenEditor,cut:app.photoCutEditor,cross:app.photoCrossEditor,pivot:app.photoPivotEditor,focus:app.photoFocusEditor,lengths:app.photoLengthEditor,checks:app.photoCheckEditor,
+                section:app.photoSectionEditor,edge:app.photoOutlineEditor,parallel:app.photoParallelEditor,
+                mirror:app.photoMirrorEditor,sector:app.photoSectorEditor,chain:app.photoChainEditor })[key](ui);
         };
         for (const [key, label] of Object.entries(tabs)) {
             buttons[key] = button(nav, label, () => { if (current !== key) render(key); });
@@ -213,6 +227,8 @@
             selected = app.getShiftPhotoCompareSelectedMarks().filter(m => grid.contains(m) && m.matches(markSelector));
             const first = selected[0]?.dataset;
             contextText.textContent = selected.length ? photoName(wrapOf(selected[0])) + ' ・ ' + selected.length + '件選択中' : wraps.length + '枚';
+            if (!key && first?.sector) key='sector';
+            if (!key && first?.measureKind==='chain') key='chain';
             if (!key && first?.mode === 'image') key='crop';
             if (!key && app.isPhotoCurve?.(first?.measureKind)) key='lengths';
             if (!key && first?.mode === 'freehand') key='redraw';
@@ -222,7 +238,7 @@
             checkLayout();
             dialog.showModal();
             render(key);
-            buttons[key].focus({ preventScroll: true });
+            (nav.hidden ? roomy : buttons[key]).focus({ preventScroll: true });
         };
         dialog.addEventListener('close', () => { if (dialog.open) return; cleanup?.(); cleanup = handleKey = null; body.replaceChildren(); actions.replaceChildren(); });
         dialog.addEventListener('click', e => { e.stopPropagation(); if (e.target === dialog && e.clientY < dialog.getBoundingClientRect().top) close(); });

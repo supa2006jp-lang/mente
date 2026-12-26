@@ -175,17 +175,42 @@
             return [b.x+u*c-v*s,b.y+u*s+v*c];
         })];
     }
+    P.photoFrameRings=function(m,scene){return ringsFor(this,m,scene);};
     P.photoRegionPenEditor=function(ui){
         const {app,body,row,node,wraps,global,selected,markSelector,select,check,photoName,wrapOf,button,primary,commit,say,stateOf,hint}=ui;
         const list=[...wraps,global].filter(Boolean).flatMap(w=>[...w.querySelectorAll(markSelector)].filter(shapes));
         if(!list.length){hint(body,'先に丸・四角・三角・多角形で描ける範囲を囲みます。');button(row(body),'図形を追加',()=>ui.render('shape'));return;}
         const top=row(body),pick=select(top,'基準の図形',list.map((m,i)=>photoName(wrapOf(m))+' ・ '+(i+1)+' '+(m.dataset.polygon?'多角形':ui.names[m.dataset.mode])),Math.max(0,list.findIndex(m=>selected.includes(m))));
+        const selectedPens=selected.filter(m=>m.dataset.penFrame&&!app.isShiftPhotoCompareMarkLocked(m));
+        const owner=list.findIndex(m=>m.dataset.shapeId&&selectedPens.some(p=>p.dataset.penParent===m.dataset.shapeId&&wrapOf(p)===wrapOf(m)));
+        if(owner>=0)pick.value=String(owner);
         const side=select(top,'描ける範囲',['図形の内側','図形の外側']);
         const color=node(top,'input');color.type='color';color.value=app._shiftPhotoCompareMarkColor||'#dc2626';color.setAttribute('aria-label','範囲ペンの色');
         const width=app.photoNumericField(ui,top,'線幅 px',5,1,50);
+        const link=check(top,'枠と連動',true);
         const history=[];let active,wrap,mark,rings,notice;
+        const manage=row(body);
+        const attach=button(manage,'選んだ線を枠に連動',()=>modify(true),'region-link');
+        const detach=button(manage,'連動を解除',()=>modify(false),'region-unlink');
+        const children=()=>mark.dataset.shapeId?Array.from(wrap.querySelectorAll(markSelector+'[data-pen-parent]')).filter(m=>
+            m.dataset.penParent===mark.dataset.shapeId&&!app.isShiftPhotoCompareMarkLocked(m)):[];
+        const targetPens=()=>selectedPens.length?selectedPens.filter(m=>wrapOf(m)===wrap):children();
+        function modify(enabled){
+            if(!view.ready||active||history.length||enabled&&app.isShiftPhotoCompareMarkLocked(mark))return;
+            const list=targetPens();
+            if(enabled&&list.some(m=>!app.readPhotoPenFrame(m.dataset.penFrame)))return;
+            commit(()=>{
+                const states=[];
+                for(const m of list){
+                    if(enabled){if(!app.bindPhotoPen(m,mark,view.scene.bounds))continue;}
+                    else {if(!m.dataset.penParent)continue;app.releasePhotoPen(m);}
+                    states.push(stateOf(m));
+                }
+                return states;
+            },enabled?'選んだペン線を枠に連動しました':'線を残して枠との連動を解除しました',true);
+        }
         const back=button(top,'1つ戻す',()=>{history.pop();notice='';view.draw();},'region-back');
-        hint(body,'水色の枠を目印になぞります。線の太い部分も境界で切り、範囲内に残った線は後で選択できます。');
+        hint(body,'水色の枠を目印になぞります。「枠と連動」で移動・拡縮・回転に追従します。解除するには枠または線を選んでここを開きます。');
         const view=app.photoStudioCanvas(ui,'選んだ図形の内側または外側に描画',paint);
         const apply=primary('ペン線を反映',()=>{
             if(!view.ready||active||!history.length||!mark.isConnected)return;
@@ -196,10 +221,18 @@
                 const pts=app.photoPathPercent(p,view.scene.bounds),size=Math.max(24,s.w/.08);
                 entries.push({mode:'freehand',...pts[0],fitPhoto:true,points:pts,outline:false,size,stroke:s.w/(size*.08),color:s.color,penFrame:JSON.stringify(frame)});
             }
-            commit(()=>entries.map(d=>app.newPhotoAnnotation(wrap,d)).filter(Boolean).map(stateOf),entries.length+'本のペン線を追加しました',true);
+            commit(()=>{
+                const states=app.photoCreateMany(wrap,entries);
+                if(link.checked&&!link.disabled)for(const s of states)app.bindPhotoPen(s.mark,mark,view.scene.bounds);
+                return states;
+            },entries.length+'本のペン線を追加しました'+(link.checked&&!link.disabled?'（枠と連動）':''),true);
         });
         function paint({ctx:g,unit,scene}){
             rings=ringsFor(app,mark,scene);
+            attach.hidden=link.disabled||!selectedPens.length||!targetPens().length;
+            detach.hidden=!targetPens().some(m=>m.dataset.penParent);
+            attach.disabled=detach.disabled=!!active||!!history.length;
+            manage.hidden=attach.hidden&&detach.hidden;
             const outside=side.value==='1';
             for(const s of active?[...history,active]:history){
                 g.save();g.beginPath();
@@ -226,7 +259,7 @@
                 active=null;
             },cancel(){active=null;}
         });
-        function load(){cancel();mark=list[+pick.value];wrap=wrapOf(mark);apply.disabled=true;view.load(wrap);}
+        function load(){cancel();mark=list[+pick.value];wrap=wrapOf(mark);apply.disabled=true;link.disabled=app.isShiftPhotoCompareMarkLocked(mark);link.checked=!link.disabled;view.load(wrap);}
         side.onchange=()=>{notice='';view.draw();};pick.onchange=load;load();
         return view.dispose;
     };
@@ -272,7 +305,7 @@
     };
     // The passing conductor is one editable path. Trim a small gap in
     // the lower path at the arch so it cannot look like a junction.
-    P.photoWireBridge=function(a,b,site,radius,flip=false,clearance=2){
+    P.photoWireBridge=function(a,b,site,radius,flip=false,clearance=2,live=false){
         if(!site||!(radius>0))return null;
         const distA=site.first,distB=site.second;
         const cut=(line,at,r)=>{
@@ -292,18 +325,25 @@
         if(!hits.length)return null;
         const meeting=hits.sort((l,r)=>Math.abs(l.second-distB)-Math.abs(r.second-distB))[0];
         const gap=cut(b,meeting.second,Math.max(2,clearance));
-        if(!gap||left.length+right.length+arc.length>500)return null;
+        if(!gap||!live&&left.length+right.length+arc.length>500)return null;
         return {passing:left.concat(arc,right),lower:gap,arc:bridges};
     };
     function replaceLine(app,m,wrap,scene,paths,flags){
         const saved=app.readShiftPhotoCompareMarksFromWrap(wrap)[scene.marks.indexOf(m)];
         if(!saved)return [];
         const marks=[];
+        const source=saved.lineSections&&app.photoPathLength(app.photoPathPixels(m.dataset,scene.bounds));
         for(const [i,p] of paths.entries()){
             const points=app.photoPathPercent(p,scene.bounds);
-            const data={...saved,...points[0],points,fitPhoto:true,freehandSourcePoints:[],polylineArrowPoints:[],
+            const data={...saved,...points[0],points,fitPhoto:true,freehandSourcePoints:[],polylineArrowPoints:[],wireId:'',wireLinks:'',wirePaint:'',
                 polylineStartArrow:!i&&(flags?.start??saved.polylineStartArrow),
                 polylineEndArrow:i===paths.length-1&&(flags?.end??saved.polylineEndArrow)};
+            if(flags?.sections)data.lineSections=JSON.stringify(flags.sections);
+            else if(source&&paths.length===2){
+                const part=app.photoPathLength(p)/source;
+                const spans=app.photoMapLineSections(saved.lineSections,t=>i?1-(1-t)/part:t/part);
+                data.lineSections=spans.length?JSON.stringify(spans):'';
+            }
             for(const key of ['imageX','imageY','imageDisplayWidth','imageDisplayHeight','wrapWidth','wrapHeight'])delete data[key];
             const next=app.newPhotoAnnotation(wrap,data);
             if(!next){marks.forEach(x=>x.remove());return [];}
@@ -330,11 +370,25 @@
         const flip=check(controls,'半円の向きを反転',false);
         const cycle=button(controls,'次の交点',()=>{idx++;refresh();},'wire-next');
         const tips=hint(body,'');
+        const unlink=wire&&button(controls,'追従を解除',()=>follow(false),'wire-unlink');
+        const live=wire&&primary('移動に追従',()=>follow(true),'wire-follow');
+        function follow(enabled){
+            if(!wire||!itemOK()||enabled&&(!plan||live.disabled))return;
+            const ma=items[+first.value],mb=items[+second.value],site=sites[idx];
+            if(!mb||ma===mb)return;
+            const entry=enabled?{at:site.first/app.photoPathLength(pathA),radius:radius(),dot:!!mode,flip:flip.checked}:null;
+            commit(()=>{
+                if(!app.setPhotoWirePair(ma,mb,entry))return [];
+                app.renderPhotoAnnotationMarks(scene.layer);
+                return [stateOf(ma),stateOf(mb)];
+            },enabled?(mode?'黒丸':'半円')+'が交点に追従します':'交点の追従を解除しました',true);
+        }
         const view=app.photoStudioCanvas(ui,wire?'交点を選んで半円または黒丸を付ける':'写真上の線を押して切断・結合',paint);
         const apply=primary('反映',()=>{
             if(!plan||apply.disabled||!itemOK())return;
             const {a,b,point,flags}=plan;
             commit(()=>{
+                if(wire&&app.photoWirePair(items[+first.value],items[+second.value]))app.setPhotoWirePair(items[+first.value],items[+second.value],null);
                 if(point){
                     const mark=app.newPhotoAnnotation(wrap,{mode:'circle',size:2*radius(),x:point[0]*100/scene.bounds.width,
                         y:point[1]*100/scene.bounds.height,fitPhoto:true,fillWithBorder:true,outline:false,fillColor:'#000000',color:'#000000',stroke:.35});
@@ -351,6 +405,7 @@
                 return created.map(stateOf);
             },wire?(point?'接続点に黒丸を追加しました':'交差部分を半円にして下の線に隙間を作りました'):mode?'2本の線をつなぎました':'選んだ位置で切り分けました',true);
         });
+        if(wire)apply.classList.remove('pa-primary');
         const radius=()=>Math.min(48,Math.max(6,+size.value||9));
         const color=i=>items[+i.value]?.dataset.color||'#dc2626';
         const lineSize=i=>Math.max(.5,+items[+i.value].dataset.size*.08*(+items[+i.value].dataset.stroke||1));
@@ -381,6 +436,20 @@
                 }
             }
         }
+        function recallCrossing(restoreOrder=false){
+            idx=0;
+            if(!wire||!scene)return;
+            const a=items[+first.value],b=items[+second.value],info=app.photoWirePair(a,b);
+            if(!info)return;
+            if(info.reversed&&restoreOrder){const t=second.value;second.value=first.value;first.value=t;}
+            mode=info.dot?1:0;size.value=info.radius;flip.checked=info.flip;
+            const path=app.photoPathPixels(items[+first.value].dataset,scene.bounds);
+            const other=app.photoPathPixels(items[+second.value].dataset,scene.bounds);
+            const axis=info.reversed&&!restoreOrder?'second':'first';
+            const pos=info.at*app.photoPathLength(axis==='first'?path:other);
+            const hits=app.photoWireCrossings(path,other);
+            for(let i=1;i<hits.length;i++)if(Math.abs(hits[i][axis]-pos)<Math.abs(hits[idx][axis]-pos))idx=i;
+        }
         function compute(){
             if(!pathA?.length)return '線を選んでください。';
             if((wire||mode)&&(!pathB||first.value===second.value))return '同じ写真で別の線を2本選んでください。';
@@ -396,9 +465,15 @@
                     if(!result)return '端や曲がり角に近いため、半径や向きを変えてください。';
                     const {width:w,height:h}=scene.bounds;
                     if(result.passing.some(([x,y])=>x<0||x>w||y<0||y>h))return '半円が枠の外です。向きを反転してください。';
-                    plan={a:[result.passing],b:result.lower};
+                    const len=app.photoPathLength(pathA),out=app.photoPathLength(result.passing);
+                    const k=site.first-radius(),end=site.first+radius(),arc=app.photoPathLength(result.arc);
+                    const sections=app.photoMapLineSections(items[+first.value].dataset.lineSections,t=>{
+                        const p=t*len;
+                        return (p<=k?p:p>=end?p+out-len:k+(p-k)*arc/(end-k))/out;
+                    });
+                    plan={a:[result.passing],b:result.lower,flags:{sections}};
                 }
-                return '交点 '+(idx+1)+' / '+sites.length+(mode?' ・ 黒丸を別の図形として追加します。':' ・ 下の線は半円の位置で分かれます。');
+                return '交点 '+(idx+1)+' / '+sites.length+'　「移動に追従」で元の2本を保ちます。';
             }
             if(!mode){
                 if(!hit)return '線の途中を押して、切る位置を決めます。';
@@ -409,18 +484,25 @@
             const a=app.photoJoinStrokes(pathA,pathB,+aSide.value,+bSide.value);
             if(!a)return '500点を超えます。区間を短くしてください。';
             const ma=items[+first.value].dataset,mb=items[+second.value].dataset;
-            plan={a:[a],b:[],flags:{start:ma[+aSide.value?'polylineEndArrow':'polylineStartArrow']==='1',
+            const out=app.photoPathLength(a),k=app.photoPathLength(pathA)/out,j=app.photoPathLength(pathB)/out;
+            const joint=1-j<k?(k+1-j)/2:k;
+            const sections=[
+                ...app.photoMapLineSections(ma.lineSections,t=>joint*(+aSide.value?1-t:t)),
+                ...app.photoMapLineSections(mb.lineSections,t=>1-Math.min(j,1-joint)*(+bSide.value?t:1-t))
+            ];
+            if(sections.length>100)return '合わせて100区間を超えます。「区間の色・太さ」で区間を減らしてください。';
+            plan={a:[a],b:[],flags:{sections,start:ma[+aSide.value?'polylineEndArrow':'polylineStartArrow']==='1',
                 end:mb[+bSide.value?'polylineStartArrow':'polylineEndArrow']==='1'}};
             return anchor?'もう一方の線の端を押してください。':'黄色と緑の点をつなぎます。1本目の種類と色を使います。';
         }
         let seq=0;
         async function refresh(){
-            const n=++seq;plan=null;apply.disabled=true;sites=[];
+            const n=++seq;plan=null;apply.disabled=true;sites=[];if(wire){live.disabled=true;unlink.hidden=true;}
             choices.forEach((b,i)=>b.setAttribute('aria-pressed',String(i===mode)));
             for(const el of [aSide,bSide])el.parentElement.hidden=wire||!mode;
             second.parentElement.hidden=!wire&&!mode;size.parentElement.hidden=!wire;flip.parentElement.hidden=!wire||!!mode;cycle.hidden=!wire;
-            apply.textContent=wire?(mode?'黒丸を置く':'半円にする'):mode?'2本をつなぐ':'ここで切る';
-            tips.textContent=wire?'線を2本選び、交差点を押します。複数あるときは「次の交点」で切り替えます。':
+            apply.textContent=wire?(mode?'黒丸を固定':'半円を固定'):mode?'2本をつなぐ':'ここで切る';
+            tips.textContent=wire?'線を2本選び、交点を押します。「移動に追従」なら線を動かすと交点も移ります。固定すると下の線を分けるか、別の黒丸を置きます。':
                 mode?'2本の端点を順に押すか、上の一覧で接続する端を選びます。':'手描き線・折れ線を押して切ります。位置は何度でも指定し直せます。';
             const ma=items[+first.value],mb=(wire||mode)&&items[+second.value];
             if(!scene||!ma)return;
@@ -430,6 +512,12 @@
             await view.load(wrap,[ma,...(pathB?[mb]:[])]);
             if(n!==seq||!view.ready)return;
             say(message);apply.disabled=!plan||!!anchor;
+            if(wire){
+                const paired=app.photoWirePair(ma,mb);
+                unlink.hidden=!paired;live.disabled=!plan;
+                live.textContent=paired?'追従を更新':'移動に追従';
+                if(paired&&!sites.length)say('追従中です。2本が交差すると印が戻ります。');
+            }
         }
         function load(){
             ({w:wrap,list:items}=layers[+photo.value]);scene=app.photoReviewScene(wrap);
@@ -441,10 +529,16 @@
                 field.selectedIndex=next>=0?next:items.findIndex((_,i)=>!selectedIds.includes(i));
                 selectedIds.push(field.selectedIndex);
             }
+            if(wire){
+                const ma=items[+first.value];
+                const paired=items.findIndex(m=>app.photoWirePair(ma,m));
+                if(paired>=0&&!selected.includes(items[+second.value]))second.value=String(paired);
+                recallCrossing(true);
+            }
             if(items.length===1)choices[1].disabled=true;
             else choices[1].disabled=false;
             if(items.length===1)mode=0;
-            hit=anchor=null;idx=0;refresh();
+            hit=anchor=null;refresh();
         }
         view.canvas.onpointerdown=e=>{
             if(!view.ready||e.button)return;e.preventDefault();
@@ -475,7 +569,8 @@
             refresh();
         };
         photo.onchange=load;
-        for(const ctrl of [first,second,aSide,bSide,size,flip])ctrl.onchange=()=>{hit=anchor=null;idx=0;refresh();};
+        for(const ctrl of [first,second,aSide,bSide])ctrl.onchange=()=>{hit=anchor=null;recallCrossing();refresh();};
+        size.onchange=flip.onchange=()=>refresh();
         load();return ()=>{seq++;view.dispose();};
     }
     P.photoCutEditor=ui=>lineEditor(ui,false);

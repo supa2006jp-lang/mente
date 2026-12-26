@@ -735,7 +735,10 @@
         [m.style.left, m.style.top, m.dataset.mode, m.dataset.size, m.dataset.angle, m.dataset.stretch, m.dataset.stretchY, m.dataset.shapeVertices, m.dataset.cornerRound, m.dataset.extraContours])].join('/');
     P.refreshPhotoArrows = function (wrap, removeOrphans = false) {
         const layer = layerOf(wrap);
+        this.refreshPhotoPens?.(layer,removeOrphans);
         this.refreshPhotoLeaders?.(layer, removeOrphans);
+        this.refreshPhotoWires?.(layer,removeOrphans);
+        this.refreshPhotoAutoEdges?.(layer);
         if (!layer?.querySelector?.('[data-arrow-target]')) return;
         const rect = layer.getBoundingClientRect();
         if (!rect.width || !rect.height) return;
@@ -858,6 +861,7 @@
                 Object.assign(clone.style, patch.style || {});
                 return clone;
             }).filter(m => m && m.dataset.mode !== 'mosaic');
+            if(renderOptions.extra)list.push(...renderOptions.extra);
             const options = { videoFrameMode: 'placeholder' };
             const rest = image ? await this.photoEffectMarks(ctx, list, projection, renderOptions.image || image, photo, masks, options) : list;
             for (const m of rest) await this.drawShiftPhotoCompareLayerMark(ctx, m, projection, options);
@@ -1995,9 +1999,9 @@
                 const layer = target.closest(layerSelector) || layerOf(wrapOf(target));
                 if (!layer) continue;
                 if (!localLayer(layer) && (type === 'childList' || target.dataset.mode === 'mosaic')) {
-                    grid.querySelectorAll('.shift-photo-compare-mark-layer:has([data-lens-zoom])').forEach(queue);
+                    grid.querySelectorAll('.shift-photo-compare-mark-layer:has([data-lens-zoom],[data-auto-route])').forEach(queue);
                 }
-                if (layer.querySelector('[data-lens-zoom],[data-spotlight],[data-highlighter],[data-arrow-target],[data-leader-for],[data-corner-round],[data-measure-kind],[data-pen-frame],.photo-measure-readings,.photo-drawing-effects,.photo-registration,[data-line-alpha],[data-fill-alpha],[data-curve],[data-shape-vertices],[data-arc-sweep],.photo-custom-ink,[data-mode="arrow"],[data-copy-group]') ||
+                if (layer.querySelector('[data-lens-zoom],[data-spotlight],[data-highlighter],[data-arrow-target],[data-leader-for],[data-corner-round],[data-measure-kind],[data-pen-frame],[data-line-sections],[data-auto-edge],[data-wire-id],.photo-line-paint,.photo-measure-readings,.photo-drawing-effects,.photo-registration,[data-line-alpha],[data-fill-alpha],[data-curve],[data-shape-vertices],[data-arc-sweep],.photo-custom-ink,[data-mode="arrow"],[data-copy-group]') ||
                     layer.parentElement?.querySelector(':scope > .photo-aligned-base')) queue(layer);
             }
         });
@@ -2007,7 +2011,7 @@
                 'data-lens-color', 'data-lens-stroke', 'data-lens-round', 'data-lens-shadow', 'data-lens-leader',
                 'data-lens-caption', 'data-lens-caption-side', 'data-highlighter', 'data-arrow-target', 'data-mode', 'data-color', 'data-size', 'data-angle', 'data-stroke',
                 'data-stretch', 'data-stretch-y', 'data-shape-vertices', 'data-corner-round', 'data-extra-contours', 'data-leader-for', 'data-leader-id', 'data-measure-kind', 'data-measure-text', 'data-text', 'data-arc-sweep', 'data-lens-ink', 'data-line-alpha', 'data-fill-alpha', 'data-curve', 'data-dashed',
-                'data-inner-outline', 'data-outline', 'data-fill-pattern', 'data-fill-with-border', 'data-arrow-head-hidden', 'data-copy-group'
+                'data-inner-outline', 'data-outline', 'data-fill-pattern', 'data-fill-with-border', 'data-arrow-head-hidden', 'data-copy-group', 'data-auto-edge', 'data-line-sections', 'data-wire-paint', 'data-wire-id', 'data-chain-dims', 'data-chain-axes', 'data-pen-parent', 'data-auto-route', 'data-route-pins'
             ] });
             grid.addEventListener('load', e => {
                 if (e.target.matches('.shift-photo-compare-image-wrap > img, .shift-photo-compare-mark.image > img')) queue(layerOf(wrapOf(e.target)));

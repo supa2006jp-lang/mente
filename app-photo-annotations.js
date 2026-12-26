@@ -55,9 +55,34 @@
     P.photoLensStrokes = strokesOf;
     P.photoAnnotationFields = function (d) {
         const out = {};
+        if(['freehand','polyline','arrow'].includes(d.mode)&&!d.highlighter){
+            if(d.mode!=='arrow'&&id(d.wireId)){
+                out.wireId=d.wireId;
+                const links=this.photoWireLinks?.(d.wireLinks),effects=this.photoWireDecorations?.(d.wirePaint);
+                if(links?.length)out.wireLinks=JSON.stringify(links);
+                if(effects?.length)out.wirePaint=JSON.stringify(effects);
+            }
+            if(d.lineSections){
+                const sections=this.photoLineSections?.(d.lineSections);
+                if(sections?.length)out.lineSections=JSON.stringify(sections);
+            }
+            if(['#000000','#ffffff'].includes(d.autoEdge)&&d.outline!==false&&d.outline!=='0')out.autoEdge=d.autoEdge;
+        }
+        if(d.sector){
+            const settings=this.photoSectorSettings?.(d);
+            if(settings)out.sector=JSON.stringify(settings);
+        }
+        if(d.mode==='polyline'&&d.measureKind==='chain'){
+            const record=this.photoChainRecord?.(d.chainDims);
+            if(record)Object.assign(out,{measureKind:'chain',chainDims:JSON.stringify(record),chainAxes:d.chainAxes==='1'?'1':'0',measureText:this.photoChainText(record)});
+        }
         if(d.mode==='freehand'&&d.penFrame){
             const frame=this.readPhotoPenFrame?.(d.penFrame);
             if(frame)out.penFrame=JSON.stringify(frame);
+            if(frame&&id(d.penParent)){
+                const binding=this.photoPenBinding?.(d.penCoords);
+                if(binding){out.penParent=d.penParent;out.penCoords=JSON.stringify(binding);}
+            }
         }
         if(d.mode==='image'&&d.clipEdit){
             const clip=this.photoClipState?.(d.clipEdit);
@@ -84,7 +109,14 @@
             }
         }
         if (['text','boxedText','callout'].includes(d.mode) && id(d.leaderId)) out.leaderId = d.leaderId;
-        if (['arrow','polyline'].includes(d.mode) && id(d.leaderFor) && !id(d.arrowTarget)) out.leaderFor = d.leaderFor;
+        if (['arrow','polyline'].includes(d.mode) && id(d.leaderFor) && !id(d.arrowTarget)) {
+            out.leaderFor=d.leaderFor;
+            if(d.mode==='polyline'){
+                const pins=this.photoRoutePins?.(d.routePins);
+                if(pins?.length)out.routePins=JSON.stringify(pins);
+                if(num(d.autoRoute)>0)out.autoRoute=clamp(num(d.autoRoute),1,48);
+            }
+        }
         if ((d.measureKind==='path'&&['polyline','freehand'].includes(d.mode))||
             (['perimeter','boundary'].includes(d.measureKind)&&solid.includes(d.mode))||
             ['area','angle','diameter'].includes(d.measureKind) &&
@@ -305,7 +337,7 @@
         const alpha = d.lineAlpha != null || d.fillAlpha != null;
         const simple = !arrow && !solid.includes(d.mode);
         let old = mark.querySelector(':scope > .photo-custom-ink');
-        if (simple || (!alpha && !curve && !d.arcSweep && !d.cornerRound && !app.photoVertices?.(d))) {
+        if (simple || (!alpha && !curve && !d.lineSections && !d.arcSweep && !d.cornerRound && !app.photoVertices?.(d))) {
             old?.remove();
             paints.delete(mark);
             if (simple && d.lineAlpha != null && !d.highlighter) {
@@ -318,12 +350,12 @@
             'innerOutlineWidth','outerOutlineColor','innerOutlineColor','fillWithBorder','fillPattern','fillPatternScale',
             'fillPatternLineWidth','fillPatternOpacity','fillPatternBackground','fillSvgSrc','fillSvgZoom','fillSvgOffsetX',
             'fillSvgOffsetY','fillSvgRotation','fillSvgOpacity','fillSvgFlipX','fillSvgFlipY','fillSvgFit','fillSvgMaskMode',
-            'fillSvgInverted','dashed','arrowHeadHidden','lineAlpha','fillAlpha','curve','shapeVertices','extraContours','cornerRound','arcSweep'].map(k => d[k]).join('|');
+            'fillSvgInverted','dashed','arrowHeadHidden','lineSections','lineAlpha','fillAlpha','curve','shapeVertices','extraContours','cornerRound','arcSweep'].map(k => d[k]).join('|');
         if (old && paints.get(mark) === key) return;
         paints.set(mark, key);
         const size = num(d.size, 56), sx = num(d.stretch, 1), sy = num(d.stretchY, 1);
         const length = size * Math.max(.7, .86 * sx);
-        const bleed = Math.max(6, .06 * size * num(d.stroke, 1)) + 6 +
+        const bleed = Math.max(6, .06 * size * num(d.stroke, 1) * Math.max(1,...(app.photoLineSections?.(d.lineSections)||[]).map(v=>v.k))) + 6 +
             (d.outline !== '0' ? num(d.outerOutlineWidth, 8) : 0) + (d.innerOutline === '1' ? num(d.innerOutlineWidth, 4) : 0);
         const w = arrow ? length + 2 * (bleed + size * .30 * sy) : (size + 2 * bleed) * sx;
         const h = arrow ? 2 * (Math.max(size * .36, size * .24 * sy, Math.abs(length * curve)) + bleed) : (size + 2 * bleed) * sy;
@@ -364,6 +396,7 @@
     }
     P.renderPhotoAnnotationMarks = function (layer) {
         this.clipPhotoPensInLayer?.(layer);
+        this.renderPhotoStyledLines?.(layer);
         for (const m of layer.querySelectorAll('.shift-photo-compare-mark:is([data-line-alpha],[data-fill-alpha],[data-corner-round],[data-shape-vertices],[data-arc-sweep],[data-curve],[data-mode="arrow"],[data-copy-group]),.shift-photo-compare-mark:has(> .photo-custom-ink),.photo-appearance-ghost')) {
             paintCustom(this, m);
             curveHandle(this, m);
@@ -460,7 +493,7 @@
         if (!to || !(bundle?.unit > 0) || !Array.isArray(bundle.marks) || !bundle.marks.length) return [];
         const normalized = this.parseShiftPhotoCompareMarks(JSON.stringify(bundle.marks));
         if (normalized.length !== bundle.marks.length || !normalized.every(canCopy)) return [];
-        const shape = new Map(), pair = new Map(), group = new Map(), leaders = new Map();
+        const shape = new Map(), pair = new Map(), group = new Map(), leaders = new Map(), wires = new Map();
         const groupId = set && normalized.length > 1 ? store.generateId() : '';
         let factor = to.unit / bundle.unit;
         let cx = .5, cy = .5;
@@ -481,12 +514,15 @@
         for (const d of normalized) {
             if (d.shapeId) rebasedId(shape, d.shapeId);
             if (d.leaderId) rebasedId(leaders, d.leaderId);
+            if (d.wireId) rebasedId(wires,d.wireId);
         }
         return normalized.map((d, i) => {
             const raw = bundle.marks[i];
+            const peers=(this.photoWireLinks?.(d.wireLinks)||[]).filter(v=>wires.has(v.to)).map(v=>({...v,to:wires.get(v.to)}));
             const item = { ...d, ...convert(raw), ...scaled(this, d, factor),
-                shapeId: shape.get(d.shapeId) || '', arrowTarget: shape.get(d.arrowTarget) || '',
+                shapeId: shape.get(d.shapeId) || '', arrowTarget: shape.get(d.arrowTarget) || '', penParent:shape.get(d.penParent)||'',
                 leaderId: leaders.get(d.leaderId) || '', leaderFor: leaders.get(d.leaderFor) || '',
+                wireId:wires.get(d.wireId)||'',wireLinks:peers.length?JSON.stringify(peers):'',wirePaint:'',
                 pairId: rebasedId(pair, d.pairId), groupId: groupId || rebasedId(group, d.groupId), fitPhoto: true,
                 copyGroup: '', lensGroup: '', lensPair: '', lensRecord: '', locked: false, animationId: '', animationOrder: 0, animationMotion: false };
             if (this.isShiftPhotoComparePointPathMode(d.mode)) {

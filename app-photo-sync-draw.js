@@ -28,14 +28,16 @@
         q.x=(a.x+z.x)/2;q.y=(a.y+z.y)/2;
         return {...common,...q,...pct(q),stroke:clamp(d.width/(q.size*.08),.35,3)};
     };
-    P.photoSyncSketch=function(ui,pair,panes,paint,getView){
+    P.photoSyncSketch=function(ui,pair,panes,paint,getView,ink){
         const {app,body,node,row,select,button,primary,commit,stateOf,say,context}=ui;
-        const actions=row(body),mode=select(actions,'拡大中の操作',['移動','ペン','丸','四角','矢印','文字'],context._startSyncDraw?1:0);
+        const actions=row(body),mode=select(actions,'拡大中の操作',['移動','ペン','丸','四角','矢印','文字','図形を編集'],context._startSyncEdit?6:context._startSyncDraw?1:0);
         const target=select(actions,'描画先',['触れた写真','両方の写真','変更前のみ','変更後のみ']);
         const color=node(actions,'input');color.type='color';color.setAttribute('aria-label','同期描画の色');color.value=app._shiftPhotoCompareMarkColor||'#dc2626';
         const width=app.photoNumericField(ui,actions,'太さ',3,1,12);
         const text=node(actions,'input');text.type='text';text.maxLength=80;text.placeholder='写真に置く文字';text.setAttribute('aria-label','同期描画の文字');
         panes[0].pad?.closest('.pa-pair-grid')?.before(actions);
+        const edit=app.photoSyncEditing(ui,pair,panes,paint,getView,mode,actions,ink);
+        const direct=button(actions,'図形を編集',()=>{mode.value='6';mode.onchange();},'sync-edit');
         const history=[];let active;
         const back=button(actions,'1つ戻す',()=>{if(active)active=null;else history.pop();refresh();},'sync-undo');
         const save=primary('描画を反映',()=>{
@@ -63,9 +65,13 @@
             save.disabled=!history.length||!!active;
             back.disabled=!active&&!history.length;
             text.hidden=tool!=='text';
-            for(const el of [target.parentElement,color,width.parentElement])el.hidden=tool==='move';
+            for(const el of [target.parentElement,color,width.parentElement])el.hidden=tool==='move'||edit.enabled;
             for(const p of panes)p.canvas.classList.toggle('pa-drawing',tool!=='move');
             for(const el of pair.bar.querySelectorAll('select,button'))el.disabled=!!active||!!history.length;
+            direct.hidden=tool!=='move'||!!history.length;
+            mode.options[6].disabled=!!history.length||!!active;
+            edit.setMode(edit.enabled);
+            if(edit.enabled)return;
             if(history.length)save.textContent='描画を反映（'+history.length+'）';
             if(!active)say((history.length?'未反映 '+history.length+'件。':'')+
                 (tool==='move'?'移動はドラッグ、描画は「拡大中の操作」で選べます。':
@@ -74,6 +80,7 @@
         function refresh(){update();paint();}
         mode.onchange=()=>{active=null;refresh();if(keys[+mode.value]==='text')text.focus();};
         function start(pointer,canvas,p){
+            if(edit.enabled)return edit.start(pointer,canvas,p);
             if(mode.value==='0')return false;
             const wraps=pair.wraps,tool=keys[+mode.value],which=+target.value;
             if(tool==='text'&&!text.value.trim()){say('先に文字を入力してください。');return true;}
@@ -83,6 +90,7 @@
             refresh();return true;
         }
         function move(id,p){
+            if(edit.enabled)return edit.move(id,p);
             if(active?.pointer!==id)return;
             const q=app.photoSyncDocumentPoint(getView(),p),list=active.pts;
             if(active.mode==='text')list[0]=q;
@@ -94,6 +102,7 @@
             paint();
         }
         function end(id,p,ok){
+            if(edit.enabled)return edit.end(id,p,ok);
             if(!active||active.pointer!==id)return;
             if(ok){
                 move(id,p);const a=active.pts;
@@ -102,6 +111,7 @@
             active=null;refresh();
         }
         function draw(i,c,g){
+            if(edit.enabled)return edit.draw(i,c,g);
             if(!history.length&&!active)return;
             const wrap=pair.wraps[i],r=app.getShiftPhotoCompareDisplayImageRect(wrap);
             const b=app.getShiftPhotoCompareMarkLayerRect(wrap);
@@ -132,7 +142,7 @@
             g.restore();
         }
         update();
-        return {start,move,end,draw,get enabled(){return mode.value!=='0';},cancel(){if(active){active=null;refresh();}},
-            undo(){if(!active&&!history.length)return false;back.click();return true;}};
+        return {start,move,end,draw,edit,get enabled(){return mode.value!=='0';},cancel(){if(edit.enabled)edit.cancel();if(active){active=null;refresh();}},
+            undo(){if(edit.enabled)return edit.undo();if(!active&&!history.length)return false;back.click();return true;}};
     };
 })();

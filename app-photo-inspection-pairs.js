@@ -63,6 +63,8 @@
         if(wraps.length<2){hint(body,'同期拡大には写真を2枚以上開いてください。');return;}
         const set=pair(ui,load),ink=check(set.bar,'描画も表示',true);
         const tools=row(body);
+        set.bar.classList.add('pa-pair-selection');
+        tools.classList.add('pa-sync-zoom');
         const minus=button(tools,'−',()=>zoomAt(view.zoom/1.4),'sync-minus');
         minus.setAttribute('aria-label','縮小');
         const zoom=node(tools,'input');zoom.type='range';zoom.min=1;zoom.max=12;zoom.step=.01;
@@ -75,14 +77,14 @@
         const panes=panels(ui);
         hint(body,'片方をホイール・ピンチで拡大し、ドラッグで2枚を同時に動かします。ダブルクリックでその場所を拡大します。');
         let sources=[],view={x:.5,y:.5,zoom:1},seq=0,gesture,ready=false,origin;
-        const sketch=app.photoSyncSketch(ui,set,panes,paint,()=>view);
+        const sketch=app.photoSyncSketch(ui,set,panes,paint,()=>view,ink);
         function zoomAt(z,p){if(!ready||gesture?.drawing)return;view=app.photoSyncViewport(view,z,p);paint();}
         function paint(){
             zoom.value=view.zoom;level.textContent=+view.zoom.toFixed(2)+'倍';
             minus.disabled=!ready||view.zoom<=1;plus.disabled=!ready||view.zoom>=12;zoom.disabled=!ready;
             if(!ready)return;
             panes.forEach(({canvas},i)=>{
-                const ctx=canvas.getContext('2d'),img=sources[i],[w,h]=size(img);
+                const ctx=canvas.getContext('2d'),img=sketch.edit.surface(i)||sources[i],[w,h]=size(img);
                 const sx=(view.x-.5/view.zoom)*w,sy=(view.y-.5/view.zoom)*h;
                 ctx.clearRect(0,0,canvas.width,canvas.height);
                 ctx.drawImage(img,sx,sy,w/view.zoom,h/view.zoom,0,0,canvas.width,canvas.height);
@@ -118,12 +120,14 @@
                     canvas.width=Math.max(1,Math.round(w*k));canvas.height=Math.max(1,Math.round(h*k));
                     canvas.style.setProperty('--pair-ratio',String(w/h));
                 });
-                paint();say('同じ倍率・相対位置で表示中。撮影位置が違うときは「位置合わせ」で補正できます。');
+                sketch.edit.load();paint();if(!sketch.edit.enabled)say('同じ倍率・相対位置で表示中。撮影位置が違うときは「位置合わせ」で補正できます。');
             }catch{if(id===seq)say('写真を読み込めませんでした。2枚とも表示されてからお試しください。');}
         }
         for(const {canvas:c} of panes){
             c.tabIndex=0;
-            const point=e=>{const r=c.getBoundingClientRect();return [(e.clientX-r.left)/r.width,(e.clientY-r.top)/r.height];};
+            // A selection change can reveal a second-photo field or hide the
+            // stroke control. Keep a tap stationary even if the pane reflows.
+            const point=e=>{const r=gesture?.drawing?gesture.frame:c.getBoundingClientRect();return [(e.clientX-r.left)/r.width,(e.clientY-r.top)/r.height];};
             const measure=()=>{
                 const [a,b=a]=[...gesture.values()];
                 return {mid:a.map((x,i)=>(x+b[i])/2),
@@ -139,7 +143,7 @@
             c.onpointerdown=e=>{
                 if(!ready||e.button||gesture&&(gesture.target!==c||gesture.size>=2))return;
                 e.preventDefault();c.focus({preventScroll:true});c.setPointerCapture(e.pointerId);
-                if(!gesture){gesture=new Map();gesture.target=c;}
+                if(!gesture){gesture=new Map();gesture.target=c;gesture.frame=c.getBoundingClientRect();}
                 gesture.set(e.pointerId,point(e));origin={...measure(),view};
                 if(gesture.size===1)gesture.drawing=sketch.start(e.pointerId,c,point(e));
                 else{sketch.cancel();gesture.drawing=false;}
@@ -162,6 +166,7 @@
             if(!ready||!panes.some(p=>p.canvas===e.target))return false;
             if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='z')return sketch.undo();
             if(gesture?.drawing)return true;
+            if(sketch.edit.key(e))return true;
             if(['+','=','-','0'].includes(e.key)){zoomAt(e.key==='0'?1:view.zoom*(e.key==='-' ? .8 : 1.25));return true;}
             if(!e.key.startsWith('Arrow'))return false;
             const shift=e.shiftKey ? .2 : .05;
@@ -180,7 +185,9 @@
         };
         window.addEventListener('wheel',wheel,{passive:true,capture:true});
         zoom.oninput=()=>zoomAt(+zoom.value);ink.onchange=()=>load(false);lines.onchange=paint;
-        load();return ()=>{window.removeEventListener('wheel',wheel,true);seq++;sources=[];for(const p of panes)p.canvas.width=p.canvas.height=1;};
+        const observer=new ResizeObserver(()=>{if(ready&&!gesture)paint();});
+        for(const {canvas} of panes)observer.observe(canvas);
+        load();return ()=>{observer.disconnect();window.removeEventListener('wheel',wheel,true);sketch.edit.dispose();seq++;sources=[];for(const p of panes)p.canvas.width=p.canvas.height=1;};
     };
 
     P.photoMetricDelta=function(before,after,kind='length'){
@@ -198,6 +205,10 @@
         const {width,height}=scene.photo,b=scene.bounds;
         return scene.marks.flatMap((m,i)=>{
             const d=m.dataset;
+            if(d.measureKind==='chain'){
+                const pts=this.photoPathPixels(d,b);
+                return pts.length>1?[{i,mark:m,kind:'length',value:this.photoEstimateLength(scale,width,height,this.photoPathLength(pts)),unit:scale?.unit,g:{pts},auto:true}]:[];
+            }
             if(this.isPhotoCurve?.(d.measureKind)){
                 const g=this.photoTraceGeometry(m,scene.projection);
                 return g?[{i,mark:m,kind:'length',value:this.photoEstimateLength(scale,width,height,g.pixels),unit:scale?.unit,g,auto:true}]:[];

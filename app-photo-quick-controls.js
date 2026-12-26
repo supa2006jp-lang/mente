@@ -12,7 +12,9 @@
         lasso:'投げ縄',inkCut:'部分消し',loupe:'精密ルーペ',precision:'精密カーソル',snap:'図形に吸着',
         align:'位置合わせ',wipe:'左右比較',diff:'変化を強調',copy:'写真間コピー',sets:'描画セット',style:'線・透明度',notes:'番号一覧',
         unify:'サイズ統一',combine:'合体・型抜き',redraw:'線の修正',crop:'自由切抜き',sync:'同期拡大',metrics:'寸法比較',sheet:'部位比較',edgePen:'輪郭ペン',finder:'機能検索',
-        region:'範囲ペン', cut:'ハサミ', cross:'交差線', pivot:'支点回転', focus:'集中編集', lengths:'曲線・外周',checks:'点検記録',syncInk:'同期描画',joinPen:'線の結合'
+        region:'範囲ペン', cut:'ハサミ', cross:'交差線', pivot:'支点回転', focus:'集中編集', lengths:'曲線・外周',checks:'点検記録',syncInk:'同期描画',joinPen:'線の結合',
+        reselect:'再選択', syncEdit:'同期編集', section:'区間の色・太さ', edge:'自動縁取り', parallel:'平行コピー',
+        mirror:'対称描画', sector:'扇形・ドーナツ', chain:'連続寸法'
     };
     const defaults=['move','arrow','solidCircle','freeFill','lensDraw','measure','palette','precision'];
     const controls={
@@ -20,7 +22,7 @@
         solidCircle:'[data-solid-shape="circle"]',solidRect:'[data-solid-shape="rect"]',solidTriangle:'[data-solid-shape="triangle"]',
         highlight:'[data-highlighter="1"][data-mark-mode]',loupe:'[data-loupe]'
     };
-    const tabs=['ink','contour','vertices','leaders','repeat','measure','layout','align','copy','sets','style','notes','unify','combine','redraw','crop','sync','metrics','sheet','region','cut','cross','pivot','focus','lengths','checks'];
+    const tabs=['ink','contour','vertices','leaders','repeat','measure','layout','align','copy','sets','style','notes','unify','combine','redraw','crop','sync','metrics','sheet','region','cut','cross','pivot','focus','lengths','checks','section','edge','parallel','mirror','sector','chain'];
     const offsetKey='photo-drawing-touch-offset';
     const storeGet=k=>{try{return localStorage.getItem(k);}catch{return null;}};
     const storeSet=(k,s)=>{try{localStorage.setItem(k,s);return true;}catch{return false;}};
@@ -118,6 +120,8 @@
         };
         const run=id=>{
             if(context.cancelDrawing||context._imageComparison||context._saving||context._closing)return;
+            if(id==='reselect')return context.restorePhotoSelection?.();
+            if(id==='syncEdit'){context._startSyncEdit=true;context.openAnnotation('sync');delete context._startSyncEdit;return;}
             if(id==='syncInk'){context._startSyncDraw=true;context.openAnnotation('sync');delete context._startSyncDraw;return;}
             if(id==='joinPen'){context._startJoin=true;context.openAnnotation('cut');delete context._startJoin;return;}
             if(id==='edgePen'){context._startEdge=true;context.openAnnotation('redraw');delete context._startEdge;return;}
@@ -132,6 +136,7 @@
             if(!el||el.disabled)return app.showShiftPhotoCompareActionMessage('この画面では利用できません。');
             el.click();update();
         };
+        app.installPhotoReselect?.(overlay,context,signal);
         context.runPhotoTool=run;
         context.availablePhotoTools=favorites;
         signal.addEventListener('abort',()=>{delete context.runPhotoTool;delete context.availablePhotoTools;});
