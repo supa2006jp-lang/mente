@@ -30,7 +30,7 @@
             const d=m.dataset,source=this.photoMaskGeometry(m,scene.projection);
             const box=this.photoLensBox(source,r,d);
             return {x:(source.x-r.x)/r.width,y:(source.y-r.y)/r.height,w:box.w/box.zoom/r.width,h:box.h/box.zoom/r.height,
-                angle:box.angle,mode:box.mode,zoom:box.zoom,group:d.lensGroup,caption:shorten(box.caption,60),ink:this.photoLensStrokes(d.lensInk)};
+                angle:box.angle,mode:box.mode,zoom:box.zoom,group:d.lensGroup||d.lensPair,pair:d.lensPair,mark:m,window:{x:(box.x-r.x)/r.width,y:(box.y-r.y)/r.height,w:box.w/r.width,h:box.h/r.height},caption:shorten(box.caption,60),ink:this.photoLensStrokes(d.lensInk)};
         }).filter(l=>l.w>0&&l.h>0&&[l.x,l.y,l.angle,l.w,l.h].every(Number.isFinite));
     };
     function detail(app,g,img,frame,x,y,w,h,ink) {
@@ -51,7 +51,7 @@
         g.fillStyle=color;g.font='600 '+font+'px "Yu Gothic UI","Meiryo",sans-serif';g.textAlign=align;g.textBaseline='middle';
         g.fillText(text,x,y,width);
     }
-    P.photoDetailSheet=function(sources,lenses,rows,names,heading,withInk=true){
+    P.photoDetailSheet=function(sources,lenses,rows,names,heading,withInk=true,report=false){
         if(!rows.length||rows.length>limit||!sources?.every(x=>x?.width||x?.naturalWidth))return null;
         const out=document.createElement('canvas'),g=out.getContext('2d');
         const line=Math.min(428,Math.floor(7750/rows.length));
@@ -61,8 +61,10 @@
         label(g,shorten(heading,55)||title,55,66,1260,48,'#fff');
         label(g,rows.length+' 部位',1540,66,210,30,'#99f6e4','right');
         const headers=['部位','変更前  '+names[0],'変更後  '+names[1]];
-        for(const [i,left]of [40,344,960].entries()){
-            g.fillStyle=['#334155','#115e59','#854d0e'][i];const w=i?600:288;
+        if(report)headers.push('点検結果');
+        const pane=report?392:600;
+        for(const [i,left]of (report?[40,344,752,1160]:[40,344,960]).entries()){
+            g.fillStyle=['#334155','#115e59','#854d0e','#24455f'][i];const w=i===3?400:i?pane:288;
             g.fillRect(left,142,w,62);label(g,headers[i],left+w/2,173,w-16,28,'white','center');
         }
         rows.forEach(({ids,caption},i)=>{
@@ -76,10 +78,11 @@
             if(!frames[0]&&!frames[1])throw Error('比較する拡大窓を選択してください。');
             for(let s=0;s<2;s++){
                 const frame=frames[s]||frames[1-s];
-                detail(this,g,sources[s],frame,344+s*616,y,600,line-14,withInk&&!!frames[s]);
+                detail(this,g,sources[s],frame,344+s*(pane+16),y,pane,line-14,withInk&&!!frames[s]);
             }
+            if(report)this.paintSheetNotes(g,rows[i],y,line-14,label);
         });
-        label(g,'各部位の表示倍率は枠に合わせて調整しています。寸法の比較には「寸法比較」を使ってください。',42,out.height-33,1500,22,'#405467');
+        label(g,report?'撮影条件や基準の指定により測定値には誤差があります。変化率は変更前が 0 の場合「—」です。':'各部位の表示倍率は枠に合わせて調整しています。寸法の比較には「寸法比較」を使ってください。',42,out.height-33,1500,22,'#405467');
         return out;
     };
 
@@ -90,14 +93,18 @@
         const top=row(body),field=node(top,'label','表題','pa-field'),heading=node(field,'input');
         heading.type='text';heading.maxLength=55;heading.value=title;heading.setAttribute('aria-label','表題');
         const withInk=check(top,'窓に描いた線や文字を含める',true);
-        const note=hint(body,'');
+        const report=check(top,'点検欄を付ける',false),note=hint(body,'');
+        const reportHint=hint(body,'窓内の測定値は、両方で基準を設定した同じ種類の寸法から選びます。値を確認し、手入力する場合はチェックを外してください。判定はご自身で選びます。');
+        reportHint.hidden=true;
         const tools=row(body);
         button(tools,'すべて選択',()=>{rows.forEach((r,i)=>r.checked=i<limit);edit();},'sheet-all');
         button(tools,'選択解除',()=>{rows.forEach(r=>r.checked=false);edit();},'sheet-none');
         const list=node(body,'div',null,'pa-sheet-list');
         const pane=node(body,'div',null,'pa-sheet-preview'),preview=node(pane,'canvas');
         preview.setAttribute('aria-label','部位別比較シートのプレビュー');
-        let rows=[],lenses=[],sources,seq=0,frame=0,revision=0,busy=false;
+        let rows=[],lenses=[],sources,records,seq=0,frame=0,revision=0,busy=false;
+        const save=button(ui.actions,'点検欄を記録',()=>app.saveSheetRecords(ui,pair.wraps,lenses,rows,heading.value),'sheet-record');
+        save.hidden=true;
         const download=primary('PNG画像を保存',async()=>{
             if(!sources||download.disabled||busy)return;
             const id=revision;busy=true;download.disabled=true;
@@ -106,9 +113,9 @@
                 if(id!==revision||!preview.isConnected)return;
                 if(!blob)throw Error('PNG');
                 const a=node(body,'a');a.href=URL.createObjectURL(blob);
-                a.download='部位別比較_'+new Date().toISOString().slice(0,10)+'.png';a.click();a.remove();
+                a.download=(report.checked?'点検報告書_':'部位別比較_')+new Date().toISOString().slice(0,10)+'.png';a.click();a.remove();
                 setTimeout(()=>URL.revokeObjectURL(a.href),30000);
-                say('部位別比較シートをPNGで書き出しました。');
+                say((report.checked?'点検報告書':'部位別比較シート')+'をPNGで書き出しました。');
             }catch{say('保存できません。部位の数を減らしてもう一度お試しください。');}
             finally{busy=false;if(id===revision)download.disabled=false;else if(preview.isConnected)draw();}
         },'sheet-export');
@@ -117,13 +124,17 @@
             const chosen=rows.filter(r=>r.checked);
             pane.hidden=true;
             if(!sources)return;
+            if(report.checked&&chosen.some(r=>{
+                const v=r.record;
+                return (v.before||v.after)&&!app.photoSheetValues(v);
+            }))return say('前後の寸法は両方に0以上の数値を入れるか、両方を空にしてください。');
             if(!chosen.length)return say('表に載せる部位を選んでください。');
             if(chosen.some(r=>r.ids.every(id=>id<0)))return say('各行で少なくとも片方の拡大窓を選択してください。');
             if(chosen.length>limit)return say('1枚につき24部位まで選べます。');
             frame=requestAnimationFrame(()=>{
                 let out;
                 try{
-                    out=app.photoDetailSheet(sources,lenses,chosen,pair.wraps.map(photoName),heading.value,withInk.checked);
+                    out=app.photoDetailSheet(sources,lenses,chosen,pair.wraps.map(photoName),heading.value,withInk.checked,report.checked);
                     preview.width=out.width;preview.height=out.height;preview.getContext('2d').drawImage(out,0,0);
                     pane.hidden=false;download.disabled=busy;
                     say(chosen.length+' 部位 ・ '+out.width+' × '+out.height+' px ・ 並び順と対応を確認して保存してください。');
@@ -132,6 +143,8 @@
             });
         }
         function edit(){
+            save.hidden=reportHint.hidden=!report.checked||!rows.length;
+            list.classList.toggle('pa-report',report.checked);
             list.replaceChildren();
             for(const [i,r] of rows.entries()){
                 const bar=row(list);
@@ -144,7 +157,9 @@
                 for(const [side,items]of lenses.entries()){
                     const target=select(bar,side?'後':'前',['同じ位置',...items.map((v,i)=>(i+1)+' '+shorten(v.caption,8))],r.ids[side]+1);
                     target.setAttribute('aria-label','部位 '+(i+1)+(side?' 変更後':' 変更前'));
-                    target.onchange=()=>{r.ids[side]=+target.value-1;draw();};
+                    target.onchange=()=>{
+                        r.ids[side]=+target.value-1;records.refresh(r);edit();
+                    };
                 }
                 for(const dir of [-1,1]){
                     const up=button(bar,dir<0?'↑':'↓',()=>{
@@ -153,6 +168,7 @@
                     },'sheet-'+(dir<0?'up-':'down-')+i);
                     up.disabled=!rows[i+dir];up.setAttribute('aria-label','部位 '+(i+1)+(dir<0?' を上へ':' を下へ'));
                 }
+                if(report.checked)app.photoSheetFields(ui,bar,r,i,draw);
             }
             draw();
         }
@@ -161,6 +177,11 @@
             sources=null;rows=[];pane.hidden=true;download.disabled=true;list.replaceChildren();
             const scenes=pair.wraps.map(w=>app.photoReviewScene(w));
             lenses=scenes.map(s=>app.photoDetailLenses(s));rows=app.photoDetailRows(...lenses);
+            records=app.photoSheetRecords(pair.wraps,lenses,scenes,rows);
+            report.checked=!!(records.saved||ui.context._sheetPair);
+            heading.value=records.saved?.title||(report.checked?'点検報告書':title);
+            report.disabled=!rows.length;
+            save.hidden=reportHint.hidden=true;
             tools.hidden=!rows.length;
             if(!rows.length){
                 note.textContent='先に「拡大窓」で比べたい部位を囲んでください。片方の写真だけでも、もう片方の同じ位置を並べられます。';
@@ -176,6 +197,10 @@
                 sources=imgs;draw();
             }catch{if(id===seq)say('写真を読み込んでから開いてください。');}
         }
+        report.onchange=()=>{
+            if(heading.value===title||heading.value==='点検報告書')heading.value=report.checked?'点検報告書':title;
+            edit();
+        };
         heading.oninput=draw;withInk.onchange=draw;load();
         return ()=>{cancelAnimationFrame(frame);revision++;seq++;sources=null;preview.width=preview.height=1;};
     };

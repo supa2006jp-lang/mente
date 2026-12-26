@@ -17,6 +17,10 @@
         const bar=row(body),names=wraps.map(photoName);
         const index=wraps.indexOf(selected[0]&&wrapOf(selected[0]));
         const left=select(bar,'変更前',names,0),right=select(bar,'変更後',names,index>0?index:1);
+        if(ui.context._sheetPair){
+            const [a,b]=ui.context._sheetPair.map(w=>wraps.indexOf(w));
+            if(a>=0&&b>=0&&a!==b){left.value=a;right.value=b;}
+        }
         function swap(){
             [left.value,right.value]=[right.value,left.value];refresh();
         }
@@ -71,7 +75,8 @@
         const panes=panels(ui);
         hint(body,'片方をホイール・ピンチで拡大し、ドラッグで2枚を同時に動かします。ダブルクリックでその場所を拡大します。');
         let sources=[],view={x:.5,y:.5,zoom:1},seq=0,gesture,ready=false,origin;
-        function zoomAt(z,p){if(!ready)return;view=app.photoSyncViewport(view,z,p);paint();}
+        const sketch=app.photoSyncSketch(ui,set,panes,paint,()=>view);
+        function zoomAt(z,p){if(!ready||gesture?.drawing)return;view=app.photoSyncViewport(view,z,p);paint();}
         function paint(){
             zoom.value=view.zoom;level.textContent=+view.zoom.toFixed(2)+'倍';
             minus.disabled=!ready||view.zoom<=1;plus.disabled=!ready||view.zoom>=12;zoom.disabled=!ready;
@@ -82,6 +87,7 @@
                 ctx.clearRect(0,0,canvas.width,canvas.height);
                 ctx.drawImage(img,sx,sy,w/view.zoom,h/view.zoom,0,0,canvas.width,canvas.height);
                 canvas.dataset.viewport=[view.zoom,view.x,view.y].map(x=>x.toFixed(6)).join(',');
+                sketch.draw(i,canvas,ctx);
                 if(lines.checked){
                     const x=canvas.width/2,y=canvas.height/2,k=canvas.width/Math.max(1,canvas.clientWidth);
                     ctx.beginPath();
@@ -95,7 +101,7 @@
             });
         }
         async function load(reset=true){
-            const id=++seq;ready=false;gesture=null;sources=[];origin=null;
+            const id=++seq;ready=false;sketch.cancel();gesture=null;sources=[];origin=null;
             if(reset)view={x:.5,y:.5,zoom:1};
             const pair=set.wraps;
             panes.forEach(({canvas,title},i)=>{
@@ -126,6 +132,7 @@
             // Prevent page scrolling only over a comparison image.
             c.addEventListener('wheel',e=>e.preventDefault(),{passive:false});
             c.ondblclick=e=>{
+                if(sketch.enabled)return;
                 if(!ready)return;
                 view=app.photoSyncViewport(view,view.zoom>=11.99?1:view.zoom*2,point(e),[.5,.5]);paint();
             };
@@ -133,21 +140,28 @@
                 if(!ready||e.button||gesture&&(gesture.target!==c||gesture.size>=2))return;
                 e.preventDefault();c.focus({preventScroll:true});c.setPointerCapture(e.pointerId);
                 if(!gesture){gesture=new Map();gesture.target=c;}
-                gesture.set(e.pointerId,point(e));origin={...measure(),view};c.classList.add('is-dragging');
+                gesture.set(e.pointerId,point(e));origin={...measure(),view};
+                if(gesture.size===1)gesture.drawing=sketch.start(e.pointerId,c,point(e));
+                else{sketch.cancel();gesture.drawing=false;}
+                if(!gesture.drawing)c.classList.add('is-dragging');
             };
             c.onpointermove=e=>{
                 if(!gesture?.has(e.pointerId))return;
+                if(gesture.drawing){gesture.set(e.pointerId,point(e));sketch.move(e.pointerId,point(e));return;}
                 gesture.set(e.pointerId,point(e));const {mid,length}=measure();
                 view=app.photoSyncViewport(origin.view,origin.view.zoom*length/origin.length,origin.mid,mid);paint();
             };
             c.onlostpointercapture=c.onpointercancel=c.onpointerup=e=>{
                 if(!gesture?.delete(e.pointerId))return;
+                if(gesture.drawing)sketch.end(e.pointerId,point(e),e.type==='pointerup');
                 if(!gesture.size){gesture=null;c.classList.remove('is-dragging');}
                 else origin={...measure(),view};
             };
         }
         keyboard(e=>{
             if(!ready||!panes.some(p=>p.canvas===e.target))return false;
+            if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='z')return sketch.undo();
+            if(gesture?.drawing)return true;
             if(['+','=','-','0'].includes(e.key)){zoomAt(e.key==='0'?1:view.zoom*(e.key==='-' ? .8 : 1.25));return true;}
             if(!e.key.startsWith('Arrow'))return false;
             const shift=e.shiftKey ? .2 : .05;
@@ -184,6 +198,10 @@
         const {width,height}=scene.photo,b=scene.bounds;
         return scene.marks.flatMap((m,i)=>{
             const d=m.dataset;
+            if(this.isPhotoCurve?.(d.measureKind)){
+                const g=this.photoTraceGeometry(m,scene.projection);
+                return g?[{i,mark:m,kind:'length',value:this.photoEstimateLength(scale,width,height,g.pixels),unit:scale?.unit,g,auto:true}]:[];
+            }
             const kind=d.measureKind||(d.mode==='dimension'?'length':d.mode==='circle'&&!d.arcSweep?'diameter':
                 ['rect','triangle'].includes(d.mode)?'area':null);
             if(!kind||kind==='angle'||d.lensZoom||d.spotlight)return [];
@@ -269,7 +287,7 @@
                 if(r.kind==='area'){ctx.fillStyle='rgba(94,234,212,.24)';ctx.fill('evenodd');}
                 const color=i?'#facc15':'#5eead4';
                 ctx.strokeStyle='#0b1325';ctx.lineWidth=6*u;ctx.stroke();ctx.strokeStyle=color;ctx.lineWidth=3*u;ctx.stroke();
-                if(r.kind!=='area')for(const [x,y] of r.g.pts){
+                if(r.kind!=='area'&&r.g.pts.length<=3)for(const [x,y] of r.g.pts){
                     ctx.beginPath();ctx.arc(x,y,4.5*u,0,2*Math.PI);ctx.fillStyle=color;ctx.fill();
                     ctx.lineWidth=u*1.5;ctx.strokeStyle='#081126';ctx.stroke();
                 }

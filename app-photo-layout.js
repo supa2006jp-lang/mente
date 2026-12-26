@@ -57,6 +57,16 @@
         }
         return items;
     }
+    P.photoLeaderObstacles=function(ui,wrap,scene,mark,ctx){
+        const boxes=entries(ui,wrap,scene,ctx).filter(i=>i.mark!==mark)
+            .flatMap(i=>i.boxes.map(r=>({...r,protected:!!i.protected})));
+        for(const m of scene.marks){
+            if(!['image','video','xmark'].includes(m.dataset.mode))continue;
+            const b=ui.app.getShiftPhotoCompareMarkVisualRect(m);
+            if(b.width*b.height<scene.photo.width*scene.photo.height*.55)boxes.push({x:b.left-scene.bounds.left,y:b.top-scene.bounds.top,w:b.width,h:b.height});
+        }
+        return boxes;
+    };
     function collisionCount(plan, gap) {
         let n = 0;
         for (let i = 0; i < plan.length; i++) for (let j = i + 1; j < plan.length; j++) {

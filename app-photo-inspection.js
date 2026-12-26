@@ -90,6 +90,17 @@
             via.push([clamp(next[0],r.x,r.x+r.width),clamp(next[1],r.y,r.y+r.height)]);
             points[active]={...entry,via};view.draw();c.focus({preventScroll:true});
         },'leader-bend');
+        const auto=button(bar,'自動迂回',()=>{
+            if(!view.ready||active<0||drag||locked)return;
+            const list=app.photoLeaderObstacles(ui,wrap,view.scene,mark,view.ctx);
+            const target=points[active],start=[box.x,box.y],end=target.point;
+            const size=+target.mark?.dataset.size||24;
+            const gap=Math.min(48,Math.max(1,+clearance.value||6))+.5*weight()*size*.08;
+            const via=app.photoLeaderRoute(start,end,view.scene.photo,list,gap,size*.7,6*view.unit);
+            if(!via)return say('通り道がありません。保護範囲・矢先・間隔を調整してください。');
+            points[active]={...target,via};corner=-1;view.draw();
+            say(via.length?'折れ点 '+via.length+'個で迂回。四角い点をドラッグして調整できます。':'間に障害物がないため直線にしました。');
+        },'leader-auto');
         const straight=button(bar,'直線に戻す',()=>{
             points[active]={...points[active],via:[]};corner=-1;view.draw();
         },'leader-straight');
@@ -99,8 +110,9 @@
         const ink=node(node(options,'label','色','pa-field'),'input');
         ink.type='color';ink.setAttribute('aria-label','矢印の色');
         const width=app.photoNumericField(ui,options,'線の太さ',1,.35,3,.05);
+        const clearance=app.photoNumericField(ui,options,'迂回の間隔 px',6,1,48);
         const style=ui.check(options,'既存の矢印にも色と太さを適用',false);
-        hint(body,'指したい場所を押して矢印を追加します。「折れ点を追加」で曲げ、四角い点をドラッグして文字や部品を避けます。矢先は丸い点で調整できます。');
+        hint(body,'指したい場所を押して矢印を追加します。「自動迂回」で文字や保護範囲を避けます。折れ点は追加・ドラッグで調整できます。矢先は丸い点で調整できます。');
         let mark,wrap,box,linked,points,initial,active,drag,locked;
         const view=app.photoStudioCanvas(ui,'説明から矢印を伸ばす先を指定',paint);
         const c=view.canvas;
@@ -148,6 +160,7 @@
             const dirty=!!(style.checked&&linked.length)||points.length!==initial.length||points.some((p,i)=>p!==initial[i]);
             const ok=points.every(p=>[...(p.via||[]),p.point].every((v,i)=>
                 distance(v,i?p.via[i-1]:[box.x,box.y])>=(i?6*unit:(+p.mark?.dataset.size||24)*.7)));
+            auto.disabled=locked||!!drag||active<0;
             bend.disabled=locked||!!drag||active<0||(points[active]?.via?.length||0)>=6;
             straight.disabled=locked||!!drag||!points[active]?.via?.length;
             apply.disabled=locked||!!drag||!dirty||!ok;
@@ -273,10 +286,11 @@
         if(v==null||!Number.isFinite(v))return '';
         if(kind==='angle')return '角度 約 '+(+v.toFixed(2))+'°';
         const n=+v.toFixed(v>=100?1:v>=1?2:4)||v.toPrecision(2);
-        return (kind==='diameter'?'直径 ':kind==='width'?'幅 ':kind==='area'?'面積 ':'')+'約 '+n+' '+unit+(kind==='area'?'²':'');
+        return (kind==='path'?'曲線長 ':kind==='perimeter'?'外周 ':kind==='boundary'?'周囲計 ':kind==='diameter'?'直径 ':kind==='width'?'幅 ':kind==='area'?'面積 ':'')+'約 '+n+' '+unit+(kind==='area'?'²':'');
     };
     P.photoMeasureGeometry=function (m,projection){
         const d=m.dataset,k=d.measureKind,b=projection.rect;
+        if(this.isPhotoCurve?.(k))return this.photoTraceGeometry(m,projection);
         if(k==='angle'){
             const pts=this.parseShiftPhotoCompareFreehandPoints(d.points).map(p=>[b.x+p.x*b.width/100,b.y+p.y*b.height/100]);
             return pts.length===3?{pts,anchor:pts[1]}:null;
@@ -300,7 +314,7 @@
             if(this.isShiftPhotoCompareMarkLocked(m)||(!scale&&k!=='angle'))continue;
             const geo=this.photoMeasureGeometry(m,projection);
             if(!geo){delete d.measureKind;delete d.measureText;continue;}
-            let value=this.photoMeasureValue(k,geo.pts,scale,r.width,r.height);
+            let value=this.isPhotoCurve?.(k)?this.photoEstimateLength(scale,r.width,r.height,geo.pixels):this.photoMeasureValue(k,geo.pts,scale,r.width,r.height);
             if(k==='area'&&geo.rings.length>1){
                 const ratio=this.photoEstimateLength(scale,r.width,r.height,1);
                 let sum=0;

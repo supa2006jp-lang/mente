@@ -446,7 +446,7 @@
                 this.updateShiftPhotoCompareFreehandMark(mark, points.map(turn));
                 if (source) mark.dataset.freehandSourcePoints = JSON.stringify(this.parseShiftPhotoCompareFreehandPoints(source).map(turn));
             } else {
-                if (model.states.length > 1) {
+                if (model.orbit || model.states.length > 1) {
                     const point = turn(state);
                     mark.style.left = point.x + '%';
                     mark.style.top = point.y + '%';
@@ -538,7 +538,7 @@
         let best = null, nearest = Infinity;
         for (const mark of only ? [only] : Array.from(wrap.querySelectorAll('.shift-photo-compare-mark')).reverse()) {
             const { mode, drawingPreview, animationGhost } = mark.dataset;
-            if (!modes.has(mode) || drawingPreview || animationGhost === '1' || mark.hidden ||
+            if (mark.classList.contains('photo-focus-muted') || !modes.has(mode) || drawingPreview || animationGhost === '1' || mark.hidden ||
                 mark.classList.contains('shift-photo-compare-animation-hidden')) continue;
             const box = mark.getBoundingClientRect();
             const bent = mode === 'arrow' && Number(mark.dataset.curve);

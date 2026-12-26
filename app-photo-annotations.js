@@ -55,6 +55,17 @@
     P.photoLensStrokes = strokesOf;
     P.photoAnnotationFields = function (d) {
         const out = {};
+        if(d.mode==='freehand'&&d.penFrame){
+            const frame=this.readPhotoPenFrame?.(d.penFrame);
+            if(frame)out.penFrame=JSON.stringify(frame);
+        }
+        if(d.mode==='image'&&d.clipEdit){
+            const clip=this.photoClipState?.(d.clipEdit);
+            if(clip){
+                out.clipEdit=JSON.stringify(clip);
+                if(/^data:image\//i.test(d.clipBaseSrc||''))out.clipBaseSrc=d.clipBaseSrc;
+            }
+        }
         if (lines.includes(d.mode) && num(d.lineAlpha, 100) < 100) out.lineAlpha = clamp(Math.round(num(d.lineAlpha)), 0, 100);
         if (solid.includes(d.mode)) {
             const vertices = this.photoVertices?.(d);
@@ -74,7 +85,9 @@
         }
         if (['text','boxedText','callout'].includes(d.mode) && id(d.leaderId)) out.leaderId = d.leaderId;
         if (['arrow','polyline'].includes(d.mode) && id(d.leaderFor) && !id(d.arrowTarget)) out.leaderFor = d.leaderFor;
-        if (['area','angle','diameter'].includes(d.measureKind) &&
+        if ((d.measureKind==='path'&&['polyline','freehand'].includes(d.mode))||
+            (['perimeter','boundary'].includes(d.measureKind)&&solid.includes(d.mode))||
+            ['area','angle','diameter'].includes(d.measureKind) &&
             ({ area:'rect', angle:'polyline', diameter:'circle' })[d.measureKind] === d.mode) {
             out.measureKind = d.measureKind;
             if (typeof d.measureText === 'string' && d.measureText.length <= 60) out.measureText = d.measureText;
@@ -350,6 +363,7 @@
         grip.style.transform = 'translate(-50%,-50%) scaleY(' + (1 / sy) + ') rotate(' + (-num(d.angle)) + 'deg)';
     }
     P.renderPhotoAnnotationMarks = function (layer) {
+        this.clipPhotoPensInLayer?.(layer);
         for (const m of layer.querySelectorAll('.shift-photo-compare-mark:is([data-line-alpha],[data-fill-alpha],[data-corner-round],[data-shape-vertices],[data-arc-sweep],[data-curve],[data-mode="arrow"],[data-copy-group]),.shift-photo-compare-mark:has(> .photo-custom-ink),.photo-appearance-ghost')) {
             paintCustom(this, m);
             curveHandle(this, m);
@@ -429,7 +443,7 @@
             const p = from.relative(item);
             if (this.isShiftPhotoComparePointPathMode(item.mode)) item.points = item.points.map(from.relative);
             for (const key of Object.keys(item)) {
-                if (/^(?:animation|image|wrap|mosaic)/.test(key) || ['copyGroup','lensGroup','locked','groupIconHidden',
+                if (/^(?:animation|image|wrap|mosaic)/.test(key) || ['copyGroup','lensGroup','lensPair','lensRecord','locked','groupIconHidden',
                     'freehandSourcePoints','speechEnabled','videoId','videoSrc','originalImageSrc','circleLibraryId'].includes(key)) delete item[key];
             }
             return { ...item, ...p, fitPhoto: true };
@@ -474,7 +488,7 @@
                 shapeId: shape.get(d.shapeId) || '', arrowTarget: shape.get(d.arrowTarget) || '',
                 leaderId: leaders.get(d.leaderId) || '', leaderFor: leaders.get(d.leaderFor) || '',
                 pairId: rebasedId(pair, d.pairId), groupId: groupId || rebasedId(group, d.groupId), fitPhoto: true,
-                copyGroup: '', lensGroup: '', locked: false, animationId: '', animationOrder: 0, animationMotion: false };
+                copyGroup: '', lensGroup: '', lensPair: '', lensRecord: '', locked: false, animationId: '', animationOrder: 0, animationMotion: false };
             if (this.isShiftPhotoComparePointPathMode(d.mode)) {
                 item.points = raw.points.map(convert);
                 item.freehandSourcePoints = [];

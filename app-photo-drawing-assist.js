@@ -151,7 +151,7 @@
         function open(e,m){
             if(!m||!m.isConnected||app.isShiftPhotoCompareMarkLocked(m))return;
             const d=m.dataset;
-            const key=d.lensZoom?'ink':d.arcSweep?'shape':d.leaderId||d.leaderFor?'leaders':d.mode==='dimension'||d.measureKind?'measure':d.extraContours||d.cornerRound?'contour':['rect','triangle'].includes(d.mode)?'vertices':'';
+            const key=app.isPhotoCurve?.(d.measureKind)?'lengths':d.lensZoom?'ink':d.arcSweep?'shape':d.leaderId||d.leaderFor?'leaders':d.mode==='dimension'||d.measureKind?'measure':d.extraContours||d.cornerRound?'contour':['rect','triangle'].includes(d.mode)?'vertices':'';
             if(!key||d.fillPattern==='svg'&&!d.lensZoom)return;
             e.stopImmediatePropagation();e.preventDefault();
             app.selectShiftPhotoCompareMark(m);
@@ -196,16 +196,19 @@
         if(c&&validPair(c.a)&&validPair(c.b)&&dist(c.a,c.b)>.0001&&unitNames.includes(c.unit)&&
             Number.isFinite(c.length)&&c.length>0&&c.length<=1e7)
             out.scale={a:c.a.slice(),b:c.b.slice(),unit:c.unit,length:c.length};
-        return out.zones||out.scale?out:null;
+        const checks=this.photoSavedChecks?.(raw.checks),reports=this.photoSavedReports?.(raw.reports);
+        if(checks?.length)out.checks=checks;
+        if(reports?.length)out.reports=reports;
+        return out.zones||out.scale||out.checks||out.reports?out:null;
     };
     P.photoGuideState=function (wrap) {
         const raw=wrap?.querySelector('.photo-work-guides')?.dataset.guide;
-        if(!raw||raw.length>6000)return null;
+        if(!raw||raw.length>1800000)return null;
         try{return this.normalizePhotoGuide(JSON.parse(raw));}catch{return null;}
     };
     P.photoGuideHTML=function (data) {
         const guide=this.normalizePhotoGuide(data);
-        return guide?'<i class="photo-work-guides" hidden data-guide="'+JSON.stringify(guide).replaceAll('"','&quot;')+'"></i>':'';
+        return guide?'<i class="photo-work-guides" hidden data-guide="'+JSON.stringify(guide).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')+'"></i>':'';
     };
     P.savePhotoGuide=function (wrap,changes) {
         const layer=wrap.querySelector('.shift-photo-compare-mark-layer')||wrap;

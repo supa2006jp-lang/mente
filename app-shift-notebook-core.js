@@ -25764,7 +25764,7 @@
     }
 
     getShiftPhotoCompareSelectedMarks() {
-        const selected = Array.from(document.querySelectorAll('.shift-photo-compare-mark.selected'));
+        const selected = Array.from(document.querySelectorAll('.shift-photo-compare-mark.selected:not(.photo-focus-muted)'));
         const ghostSourceIds = new Set(
             selected
                 .filter(mark => mark.dataset.animationGhost === '1')
@@ -25776,7 +25776,7 @@
     }
 
     isShiftPhotoCompareMarkLocked(mark) {
-        return mark?.dataset?.locked === '1';
+        return mark?.dataset?.locked === '1' || !!mark?.classList?.contains('photo-focus-muted');
     }
 
     getShiftPhotoCompareUnlockedMarks(marks = []) {
@@ -26400,6 +26400,7 @@
     }
 
     selectShiftPhotoCompareMark(mark, additive = false, { followToolbar = true } = {}) {
+        if(mark?.classList?.contains('photo-focus-muted'))return;
         this._shiftPhotoCompareStyleEditingActive = null;
         this.finishShiftPhotoCompareInlineTextEditing(mark);
         if (!additive) {
@@ -27984,6 +27985,7 @@
     setShiftPhotoImageMarkSource(mark, src, keepOriginal = true) {
         if (!mark || !/^data:image\//i.test(src || '')) return false;
         if (keepOriginal && !mark.dataset.originalImageSrc) mark.dataset.originalImageSrc = mark.dataset.imageSrc || src;
+        if(mark.dataset.imageSrc!==src){delete mark.dataset.clipEdit;delete mark.dataset.clipBaseSrc;}
         mark.dataset.imageSrc = src;
         const img = mark.querySelector('img');
         if (img) img.src = src;
@@ -43223,6 +43225,7 @@
             const innerOutlineEnabled = mark.dataset.innerOutline === '1';
             const dashed = mark.dataset.dashed === '1';
             ctx.save();
+            if(mark.dataset.penFrame)this.clipPhotoPenCanvas?.(ctx,mark.dataset,rect);
             ctx.strokeStyle = color;
             ctx.lineWidth = Math.max(0.5, size * 0.08 * stroke);
             ctx.lineJoin = 'round';

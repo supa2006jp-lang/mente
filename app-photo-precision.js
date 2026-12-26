@@ -98,6 +98,10 @@
         let mode = ['wipe','diff'].includes(ui.context._comparisonView) ? ui.context._comparisonView : 'points';
         let points = [], focus = -1, pair, images, blocked, solved, solvedBase, drag, count = 2;
         const order=['左上','右上','右下','左下'];
+        const resume=ui.context._resumeCheck;
+        if(resume){
+            base.value=wraps.indexOf(resume.pair[0]);target.value=wraps.indexOf(resume.pair[1]);
+        }
         let shortcut=ui.context._comparisonShortcut;
         let frame = 0, hideTimer = 0, comparison, difference;
         for (const [key, label] of Object.entries({ points: '目印を指定', blend: '重ねる', wipe: '左右比較', diff: '変化を強調' })) {
@@ -166,6 +170,7 @@
         }
         const tint = select(settings, '強調色', ['赤','水色','黄']);
         const light = check(settings, '明るさの差を抑える', false);
+        if(resume){ranges.diff.el.value=resume.book.sensitivity;light.checked=resume.book.light;}
         tint.onchange = schedule;
         light.onchange = () => { difference = null; schedule(); };
         const stats = node(settings, 'span', '', 'pa-diff-stats');
@@ -199,7 +204,7 @@
         const apply = primary('この位置で適用', () => { if (solved) save(solved); });
         const hasMasks = () => [...pair, global].some(w => w?.querySelector(markSelector + '[data-mode="mosaic"]'));
         const output = app.installPhotoComparisonOutput(ui,{
-            viewer,canvas,settings,schedule,updateRegistration,applyPosition,hasMasks,projected,
+            viewer,canvas,settings,schedule,updateRegistration,applyPosition,hasMasks,projected,resume,
             invalidate(){difference=null;},ensureDifference,guide,
             state:()=>({pair,images,solved,solvedBase,mode,blocked,comparison,difference,value:+ranges[mode]?.el.value,
                 tint:+tint.value,brightness:light.checked,stats:stats.textContent,sensitivity:+ranges.diff.el.value,

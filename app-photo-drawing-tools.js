@@ -32,7 +32,7 @@
         return result;
     }
     function clearLens(d) {
-        for (const key of [...lensGeometry, ...styleKeys, 'lensGroup', 'lensInk']) delete d[key];
+        for (const key of [...lensGeometry, ...styleKeys, 'lensGroup', 'lensPair', 'lensRecord', 'lensInk']) delete d[key];
     }
     const attribute = value => String(value === true ? 1 : value).replace(/&/g, '&amp;').replace(/"/g, '&quot;')
         .replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -47,6 +47,8 @@
                 fields.lensZoom = clamp(num(data.lensZoom), 1.5, 5);
                 Object.assign(fields, lensStyle(data));
                 if (validId(data.lensGroup)) fields.lensGroup = data.lensGroup;
+                if (validId(data.lensPair)) fields.lensPair = data.lensPair;
+                if (validId(data.lensRecord)) fields.lensRecord = data.lensRecord;
                 fields.lensX = clamp(num(data.lensX, 75), 0, 100);
                 fields.lensY = clamp(num(data.lensY, 25), 0, 100);
                 // Use percentages of the same diagonal for both axes, even on rotated photos.
@@ -653,7 +655,13 @@
         ctx.stroke();
         ctx.restore();
     }
-    P.drawPhotoEffects = function (ctx, marks, projection, image, photo, masks = [], stamps = [], preview = null) {
+    P.drawPhotoEffects = function (ctx, marks, projection, image, photo, masks = [], stamps = [], preview = null, live = false) {
+        const dim = m => live && m.classList?.contains('photo-focus-muted') ? .19 : 1;
+        const paintInk = (g, m) => {
+            g.save(); g.globalAlpha *= dim(m);
+            strokeInk(this, g, m, project(m));
+            g.restore();
+        };
         const project = mark => typeof projection === 'function' ? projection(mark) : projection;
         const spots = [], lenses = [], strokes = [];
         const masked = [...masks];
@@ -669,7 +677,7 @@
                 source.x = photo.x + edit.focus.x * photo.width;
                 source.y = photo.y + edit.focus.y * photo.height;
             }
-            if (d.spotlight) spots.push({ source, shade: num(d.spotlight) / 100 });
+            if (d.spotlight) spots.push({ source, shade: num(d.spotlight) / 100 * dim(mark), active: dim(mark) === 1 });
             if (d.lensZoom) lenses.push({ mark, source, lens: lensBox(source, photo, edit || d) });
         }
         if (spots.length || lenses.length) {
@@ -680,26 +688,29 @@
             if (spots.length) {
                 ctx.save();
                 for (const { source } of spots) ctx.clip(trace(new Path2D(frame), source), 'evenodd');
-                ctx.fillStyle = 'rgba(0,0,0,' + spots[0].shade + ')';
+                ctx.fillStyle = 'rgba(0,0,0,' + (spots.find(s => s.active) || spots[0]).shade + ')';
                 ctx.fill(frame);
                 ctx.restore();
             }
-            for (const { mark, source, lens } of lenses) drawLens(this, ctx, source, lens, image, photo, masked, stamps,
-                this.photoLensStrokes(mark.dataset.lensInk));
+            for (const { mark, source, lens } of lenses) {
+                ctx.save(); ctx.globalAlpha *= dim(mark);
+                drawLens(this, ctx, source, lens, image, photo, masked, stamps, this.photoLensStrokes(mark.dataset.lensInk));
+                ctx.restore();
+            }
             ctx.restore();
         }
         if (strokes.length) {
             ctx.save();
             ctx.globalAlpha *= .42;
             if (strokes.length === 1) {
-                strokeInk(this, ctx, strokes[0], project(strokes[0]));
+                paintInk(ctx, strokes[0]);
             } else {
                 const buffer = document.createElement('canvas');
                 buffer.width = ctx.canvas.width;
                 buffer.height = ctx.canvas.height;
                 const ink = buffer.getContext('2d');
                 ink.setTransform(ctx.getTransform());
-                for (const mark of strokes) strokeInk(this, ink, mark, project(mark));
+                for (const mark of strokes) paintInk(ink, mark);
                 ctx.resetTransform();
                 ctx.drawImage(buffer, 0, 0);
                 buffer.width = 0;
@@ -946,7 +957,7 @@
             ({ mark, img: mark.querySelector('img'), projection })).filter(s => s.img?.naturalWidth);
         const preview = pendingLenses.get(layer);
         const lenses = this.drawPhotoEffects(ctx, marks, projection, image, photo,
-            sharedMasks(layer, rect => projected(rect, bounds)), stamps, preview);
+            sharedMasks(layer, rect => projected(rect, bounds)), stamps, preview, true);
         if (preview?.updateFrame) preview.updateFrame(lenses.find(item => item.mark === preview.mark)?.lens);
         // Include only the photo, never the letterbox margins. Keep this guide out of exports.
         if (preview?.updateFrame && photo) {
@@ -1986,7 +1997,7 @@
                 if (!localLayer(layer) && (type === 'childList' || target.dataset.mode === 'mosaic')) {
                     grid.querySelectorAll('.shift-photo-compare-mark-layer:has([data-lens-zoom])').forEach(queue);
                 }
-                if (layer.querySelector('[data-lens-zoom],[data-spotlight],[data-highlighter],[data-arrow-target],[data-leader-for],[data-corner-round],[data-measure-kind],.photo-measure-readings,.photo-drawing-effects,.photo-registration,[data-line-alpha],[data-fill-alpha],[data-curve],[data-shape-vertices],[data-arc-sweep],.photo-custom-ink,[data-mode="arrow"],[data-copy-group]') ||
+                if (layer.querySelector('[data-lens-zoom],[data-spotlight],[data-highlighter],[data-arrow-target],[data-leader-for],[data-corner-round],[data-measure-kind],[data-pen-frame],.photo-measure-readings,.photo-drawing-effects,.photo-registration,[data-line-alpha],[data-fill-alpha],[data-curve],[data-shape-vertices],[data-arc-sweep],.photo-custom-ink,[data-mode="arrow"],[data-copy-group]') ||
                     layer.parentElement?.querySelector(':scope > .photo-aligned-base')) queue(layer);
             }
         });

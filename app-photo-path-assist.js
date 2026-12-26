@@ -310,6 +310,41 @@
         points.forEach(([x,y],i)=>i?ctx.lineTo(x*w,y*h):ctx.moveTo(x*w,y*h));
         ctx.closePath();return true;
     };
+    // Keep just the editable mask and corrections next to the normal PNG.
+    // The untouched source remains available to old viewers and the undo stack.
+    P.photoClipState=function(raw){
+        if(typeof raw==='string'){
+            if(raw.length>300000)return null;
+            try{raw=JSON.parse(raw);}catch{return null;}
+        }
+        const ok=p=>Array.isArray(p)&&p.length===2&&p.every(v=>Number.isFinite(v)&&v>=0&&v<=1);
+        if(!raw||!Array.isArray(raw.points)||raw.points.length<3||raw.points.length>512||
+            !raw.points.every(ok)||!Array.isArray(raw.strokes)||raw.strokes.length>100)return null;
+        const round=v=>+v.toFixed(6),copy=p=>p.map(round);
+        const strokes=[];let total=0;
+        for(const s of raw.strokes){
+            if(!s||!Array.isArray(s.pts)||!s.pts.length||(total+=s.pts.length)>12000||!s.pts.every(ok)||
+                !Number.isFinite(s.w)||s.w<.001||s.w>.6)return null;
+            strokes.push({erase:!!s.erase,w:round(s.w),pts:s.pts.map(copy)});
+        }
+        return {points:raw.points.map(copy),inverse:!!raw.inverse,strokes};
+    };
+    P.paintPhotoClipState=function(ctx,img,points,inverse,strokes){
+        const {width:w,height:h}=ctx.canvas;
+        ctx.save();ctx.clearRect(0,0,w,h);
+        if(!this.photoClipPath(ctx,points,w,h,inverse)){ctx.restore();return false;}
+        ctx.fillStyle='#fff';ctx.fill('evenodd');ctx.strokeStyle='#fff';ctx.lineCap=ctx.lineJoin='round';
+        for(const s of strokes){
+            ctx.globalCompositeOperation=s.erase?'destination-out':'source-over';
+            const pts=s.pts.map(([x,y])=>[x*w,y*h]);
+            ctx.lineWidth=s.w*Math.min(w,h);ctx.beginPath();
+            if(pts.length===1){
+                ctx.arc(...pts[0],ctx.lineWidth/2,0,Math.PI*2);ctx.fill();
+            }else{pathOf(ctx,pts);ctx.stroke();}
+        }
+        ctx.globalCompositeOperation='source-in';ctx.drawImage(img,0,0,w,h);
+        ctx.restore();return true;
+    };
     P.photoClipEditor=function(ui){
         const {app,body,wraps,global,selected,markSelector,wrapOf,stateOf,photoName,node,row,select,button,check,hint,say,primary,commit}=ui;
         const list=[...wraps,global].filter(Boolean).flatMap(w=>[...w.querySelectorAll(markSelector+'[data-mode="image"]')])
@@ -324,8 +359,18 @@
         const free=button(top,'なぞる',()=>setMode(0),'clip-draw');
         const polygon=button(top,'点をつなぐ',()=>setMode(1),'clip-points');
         const options=row(body),inverse=check(options,'内側をくり抜く',false),preview=check(options,'仕上がりを見る',false);
-        const back=button(options,'1つ戻す',()=>{if(prior.length)points=prior.pop();paint();},'clip-back');
-        const clear=button(options,'囲みを消す',()=>{save();points=[];paint();},'clip-clear');
+        let strokes=[],buffer=document.createElement('canvas');
+        const del=button(top,'頂点を削除',()=>setMode(2),'clip-delete');
+        const brush=button(top,'復元ブラシ',()=>setMode(3),'clip-brush');
+        const erase=button(top,'消すブラシ',()=>setMode(4),'clip-erase');
+        const brushSize=app.photoNumericField(ui,options,'ブラシ径 %',9,1,45);
+        const back=button(options,'1つ戻す',()=>{
+            if(prior.length){
+                const prev=prior.pop();points=prev.points;strokes=prev.strokes;inverse.checked=prev.inverse;preview.checked=false;
+            }
+            paint();
+        },'clip-back');
+        const clear=button(options,'囲みを消す',()=>{save();points=[];strokes=[];setMode(0);},'clip-clear');
         const restore=button(options,'元の画像に戻す',()=>change(mark.dataset.originalImageSrc,true),'clip-restore');
         const help=hint(body,''),stage=node(body,'div',null,'pa-pad pa-studio pa-clip');
         const canvas=node(stage,'canvas'),ctx=canvas.getContext('2d');
@@ -336,53 +381,77 @@
             const k=Math.min(1,4096/Math.max(img.naturalWidth,img.naturalHeight));
             out.width=Math.max(1,Math.round(img.naturalWidth*k));out.height=Math.max(1,Math.round(img.naturalHeight*k));
             try{
-                const pen=out.getContext('2d');
-                if(!app.photoClipPath(pen,points,out.width,out.height,inverse.checked))return;
-                pen.clip('evenodd');pen.drawImage(img,0,0,out.width,out.height);
+                if(!app.paintPhotoClipState(out.getContext('2d'),img,points,inverse.checked,strokes))return;
                 change(out.toDataURL('image/png'),false);
             }catch{say('切り抜きを作成できません。画像サイズを小さくしてお試しください。');}
             finally{out.width=out.height=1;}
         });
         function change(url,reset){
             if(!img||drag||locked||!mark.isConnected||app.isShiftPhotoCompareMarkLocked(mark)||mark.dataset.imageSrc!==src)return;
-            commit(()=>app.setShiftPhotoImageMarkSource(mark,url,!reset)?[stateOf(mark)]:[],
-                reset?'元の画像に戻しました':'囲んだ形で画像を切り抜きました',true);
+            const record=!reset&&app.photoClipState({points,inverse:inverse.checked,strokes});
+            if(!reset&&!record)return say('ブラシ線が多すぎます。1つ戻してから反映してください。');
+            commit(()=>{
+                const original=mark.dataset.originalImageSrc;
+                const background=mark.dataset.clipBaseSrc||(mark.dataset.clipEdit?original:src);
+                if(!app.setShiftPhotoImageMarkSource(mark,url,!reset))return [];
+                delete mark.dataset.clipEdit;delete mark.dataset.clipBaseSrc;
+                if(!reset){
+                    mark.dataset.clipEdit=JSON.stringify(record);
+                    if(background&&background!==mark.dataset.originalImageSrc)mark.dataset.clipBaseSrc=background;
+                }
+                return [stateOf(mark)];
+            },reset?'元の画像に戻しました':'切り抜きました。自由切抜きで輪郭を再編集できます',true);
         }
-        function save(p=points){prior.push(p);if(prior.length>64)prior.shift();}
+        function save(p=points,s=strokes,inv=inverse.checked){
+            prior.push({points:p,strokes:s,inverse:inv});if(prior.length>64)prior.shift();
+        }
+        const modes=[free,polygon,del,brush,erase];
         function setMode(m){
-            mode=m;free.setAttribute('aria-pressed',String(!mode));polygon.setAttribute('aria-pressed',String(!!mode));
-            help.textContent=(mode?'押した順に点をつなぎます。点はドラッグして調整できます。':'残したい部分を一周なぞります。離すと始点と終点を結びます。')+
-                ' 市松模様の部分は透明になります。';
+            if(drag)return;
+            mode=m;modes.forEach((b,i)=>b.setAttribute('aria-pressed',String(i===mode)));
+            if(m<3)preview.checked=false;
+            brushSize.parentElement.hidden=m<3;
+            help.textContent=[
+                '新しい輪郭をなぞります。離すと始点と終点を結びます。',
+                '頂点をドラッグして調整。辺を押すと途中に点を追加できます。',
+                '削除したい頂点を押してください。輪郭には3点以上必要です。',
+                '消しすぎたところをなぞると、元画像からその部分だけ復元できます。',
+                '不要な部分をなぞって透明にします。'
+            ][m]+' 市松模様の部分は透明です。';
             paint();
         }
         function paint(){
             const w=canvas.width,h=canvas.height,k=w/Math.max(1,canvas.clientWidth);
-            ctx.clearRect(0,0,w,h);
-            const valid=!!img&&app.photoClipPath(ctx,points,w,h,inverse.checked);
-            const busy=!!drag;
-            pick.disabled=busy;
-            for(const el of [free,polygon,restore,inverse])el.disabled=busy||!img||locked;
+            if(buffer.width!==w||buffer.height!==h){buffer.width=w;buffer.height=h;}
+            const busy=!!drag,valid=!!img&&app.paintPhotoClipState(buffer.getContext('2d'),img,points,inverse.checked,strokes);
+            ctx.clearRect(0,0,w,h);pick.disabled=busy;
+            for(const el of [...modes,restore,inverse,brushSize])el.disabled=busy||!img||locked;
+            if(!valid||!points.length)brush.disabled=erase.disabled=true;
+            if(points.length<=3)del.disabled=true;
             back.disabled=busy||!prior.length||locked;clear.disabled=busy||!points.length||locked;
             preview.disabled=!valid||busy;
             if(!valid)preview.checked=false;
             apply.disabled=busy||!valid||locked;
             restore.hidden=!mark?.dataset.originalImageSrc||mark.dataset.originalImageSrc===src;
             if(!img)return;
-            ctx.save();
-            if(valid){
-                if(!preview.checked){ctx.globalAlpha=.2;ctx.drawImage(img,0,0,w,h);ctx.globalAlpha=1;}
-                ctx.clip('evenodd');
+            if(!valid||!preview.checked){
+                ctx.save();if(valid)ctx.globalAlpha=.18;ctx.drawImage(img,0,0,w,h);ctx.restore();
             }
-            ctx.drawImage(img,0,0,w,h);ctx.restore();
-            if(!preview.checked&&points.length){
+            if(valid)ctx.drawImage(buffer,0,0);
+            if(!preview.checked&&points.length&&mode<3){
                 const pixels=points.map(([x,y])=>[x*w,y*h]);
                 ctx.save();ctx.lineJoin='round';
                 pathOf(ctx,pixels,valid);ctx.strokeStyle='#082f49';ctx.lineWidth=3.6*k;ctx.stroke();
                 ctx.strokeStyle='#5eead4';ctx.lineWidth=1.7*k;ctx.stroke();
-                if(mode||!busy)for(const p of mode?pixels:[pixels[0]])handle(ctx,p,k);
+                if(mode||!busy)for(const p of mode?pixels:[pixels[0]])handle(ctx,p,k,mode===2?'#f97316':'#2dd4bf');
                 ctx.restore();
             }
-            say(locked?'画像のロックを解除してください。':valid?'位置と大きさはそのままです。切り抜き後も元の画像に戻せます。':
+            if(drag&&mode>=3){
+                const p=strokes.at(-1).pts.at(-1);
+                ctx.beginPath();ctx.arc(p[0]*w,p[1]*h,strokes.at(-1).w*Math.min(w,h)/2,0,Math.PI*2);
+                ctx.strokeStyle=mode===3?'#14b8a6':'#e11d48';ctx.lineWidth=2*k;ctx.stroke();
+            }
+            say(locked?'画像のロックを解除してください。':valid?'輪郭 '+points.length+'点 ・ ブラシ '+strokes.length+'本。再度開いて調整できます。':
                 mode?'3点以上で囲んでください。':'囲んだ範囲の外側が透明になります。');
         }
         const view={
@@ -392,36 +461,62 @@
                 return [limit((pt.clientX-r.left)/r.width,0,1),limit((pt.clientY-r.top)/r.height,0,1)];
             }
         };
+        function edit(path,p){
+            if(mode>=3){
+                const pts=path.length>360?sample(path,360):path.slice();
+                strokes=[...drag.was,{w:limit(+brushSize.value||9,1,45)/100,pts,erase:mode===4}];
+            }else if(mode===2)points=drag.old.filter((q,i)=>i!==drag.index);
+            else if(mode===1){
+                points=drag.old.slice();
+                if(drag.add)points.splice(drag.index,0,p);else points[drag.index]=p;
+            }else{points=path;strokes=[];}
+        }
         const cancel=inputStroke(ui,view,{
             start(p,e){
                 if(locked)return false;
-                const d=points.map(([x,y])=>Math.hypot((p[0]-x)*canvas.clientWidth,(p[1]-y)*canvas.clientHeight));
-                const index=mode&&Math.min(...d)<(e.pointerType==='touch'?17:10)?d.indexOf(Math.min(...d)):-1;
-                if(mode&&index<0&&points.length>=512)return false;
-                preview.checked=false;drag={old:points,index:index<0?points.length:index};
+                const pixel=([x,y])=>[x*canvas.clientWidth,y*canvas.clientHeight],pt=pixel(p);
+                const d=points.map(q=>dist(pt,pixel(q))),limitPx=e.pointerType==='touch'?17:10;
+                let index=Math.min(...d)<limitPx?d.indexOf(Math.min(...d)):-1;
+                if(mode===2&&(index<0||points.length<=3))return false;
+                if(mode>=3&&(points.length<3||strokes.length>=100||strokes.reduce((n,s)=>n+s.pts.length,0)>11640)){
+                    say('ブラシはここまでです。1つ戻すか、切り抜きを反映してください。');return false;
+                }
+                const add=index<0;
+                if(add&&mode===1){
+                    if(points.length>=512)return false;
+                    index=points.length;
+                    if(points.length>=3){
+                        let closest=limitPx;
+                        points.forEach((q,i)=>{
+                            const [x,y]=pixel(q),[u,v]=pixel(points[(i+1)%points.length]),dx=u-x,dy=v-y;
+                            const t=limit(((pt[0]-x)*dx+(pt[1]-y)*dy)/(dx*dx+dy*dy||1),0,1);
+                            const delta=dist(pt,[x+t*dx,y+t*dy]);
+                            if(delta<closest){closest=delta;index=i+1;}
+                        });
+                    }
+                }
+                preview.checked=false;drag={old:points,was:strokes,index,add};
             },
-            move(path,p){
-                if(mode){points=drag.old.slice();points[drag.index]=p;}
-                else points=path;
-                paint();
-            },
+            move(path,p){edit(path,p);paint();},
             end(path,p){
-                if(mode){points=drag.old.slice();points[drag.index]=p;}
-                else{
+                edit(path,p);
+                if(!mode){
                     const pix=path.map(([x,y])=>[x*canvas.width,y*canvas.height]);
                     if(dist(path.at(-1),p)>.00001)pix.push([p[0]*canvas.width,p[1]*canvas.height]);
                     points=app.simplifyPhotoContour(pix,view.unit*canvas.width*.65).map(([x,y])=>[x/canvas.width,y/canvas.height]);
                 }
-                if(!mode&&!app.photoClipPath(ctx,points,1,1,false))points=drag.old;
-                else save(drag.old);
+                if(!mode&&!app.photoClipPath(ctx,points,1,1,false)){points=drag.old;strokes=drag.was;}
+                else save(drag.old,drag.was);
                 drag=null;paint();
             },
-            cancel(){points=drag.old;drag=null;paint();}
+            cancel(){points=drag.old;strokes=drag.was;drag=null;paint();}
         });
         async function load(){
             cancel();const id=++seq;
             mark=list[+pick.value];src=mark.dataset.imageSrc;img=null;points=[];prior=[];
-            locked=app.isShiftPhotoCompareMarkLocked(mark);inverse.checked=preview.checked=false;
+            locked=app.isShiftPhotoCompareMarkLocked(mark);inverse.checked=preview.checked=false;strokes=[];
+            const saved=app.photoClipState(mark.dataset.clipEdit);
+            if(saved){points=saved.points;strokes=saved.strokes;inverse.checked=saved.inverse;mode=1;}else mode=0;
             canvas.hidden=true;setMode(mode);
             const scene=app.photoReviewScene(wrapOf(mark));
             if(scene?.masks.length){
@@ -431,14 +526,14 @@
             }
             say('画像を読み込んでいます…');
             try{
-                const next=await app.loadShiftPhotoCompareImage(src);
+                const next=await app.loadShiftPhotoCompareImage(saved?(mark.dataset.clipBaseSrc||mark.dataset.originalImageSrc||src):src);
                 if(id!==seq||!canvas.isConnected)return;
                 img=next;const k=Math.min(3,1600/Math.max(img.naturalWidth,img.naturalHeight));
                 canvas.width=Math.max(1,Math.round(img.naturalWidth*k));canvas.height=Math.max(1,Math.round(img.naturalHeight*k));
                 canvas.style.setProperty('--pad-ratio',String(canvas.width/canvas.height));canvas.hidden=false;paint();
             }catch{if(id===seq)say('切り抜き用の画像を読み込めませんでした。');}
         }
-        pick.onchange=load;inverse.onchange=preview.onchange=paint;
-        load();return ()=>{seq++;img=null;canvas.width=canvas.height=1;};
+        pick.onchange=load;inverse.onchange=()=>{save(points,strokes,!inverse.checked);paint();};preview.onchange=paint;
+        load();return ()=>{seq++;img=null;buffer.width=buffer.height=canvas.width=canvas.height=1;};
     };
 })();

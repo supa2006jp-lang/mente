@@ -12,7 +12,8 @@
     const names = { circle: '丸', rect: '四角', triangle: '三角', arrow: '矢印', dimension: '寸法', xmark: 'バツ',
         freehand: 'ペン', polyline: '折れ線', text: '文字', boxedText: '枠付き文字', callout: '吹き出し', number: '番号' };
     const tabs = { align: '位置合わせ', ink: '窓に描画', vertices: '頂点編集', layout: '配置調整', shape: '図形追加', contour: '輪郭・角丸', leaders: '引き出し矢印', repeat: '連続複製', measure: '寸法測定', copy: '写真間コピー', sets: '描画セット', style: '線・透明度', notes: '番号一覧', favorites: 'お気に入り',
-        unify:'サイズ統一', combine:'合体・型抜き', redraw:'線の修正', crop:'自由切抜き', sync:'同期拡大', metrics:'寸法比較', sheet:'部位比較' };
+        unify:'サイズ統一', combine:'合体・型抜き', redraw:'線の修正', crop:'自由切抜き', sync:'同期拡大', metrics:'寸法比較', sheet:'部位比較',
+        region:'範囲ペン', cut:'ハサミ', cross:'交差線', pivot:'支点回転', focus:'集中編集', lengths:'曲線・外周', checks:'点検記録' };
     function node(parent, tag, text, cls) {
         const el = document.createElement(tag);
         if (cls) el.className = cls;
@@ -196,7 +197,8 @@
                 layout: app.photoLayoutEditor, shape: app.photoShapeStudio, contour: app.photoContourEditor, leaders: app.photoLeaderEditor, repeat: app.photoRepeatEditor,
                 measure: app.photoMeasureEditor, copy: copyTools, sets: setTools, style: appearance, notes: numbers, favorites: app.photoFavoriteEditor,
                 unify:app.photoUnifyEditor, combine:app.photoBooleanEditor, redraw:app.photoRedrawEditor, crop:app.photoClipEditor,
-                sync:app.photoSyncEditor, metrics:app.photoMetricEditor, sheet:app.photoSheetEditor })[key](ui);
+                sync:app.photoSyncEditor, metrics:app.photoMetricEditor, sheet:app.photoSheetEditor,
+                region:app.photoRegionPenEditor,cut:app.photoCutEditor,cross:app.photoCrossEditor,pivot:app.photoPivotEditor,focus:app.photoFocusEditor,lengths:app.photoLengthEditor,checks:app.photoCheckEditor })[key](ui);
         };
         for (const [key, label] of Object.entries(tabs)) {
             buttons[key] = button(nav, label, () => { if (current !== key) render(key); });
@@ -212,6 +214,7 @@
             const first = selected[0]?.dataset;
             contextText.textContent = selected.length ? photoName(wrapOf(selected[0])) + ' ・ ' + selected.length + '件選択中' : wraps.length + '枚';
             if (!key && first?.mode === 'image') key='crop';
+            if (!key && app.isPhotoCurve?.(first?.measureKind)) key='lengths';
             if (!key && first?.mode === 'freehand') key='redraw';
             if (!key) key = first?.lensZoom ? 'ink' : first?.arcSweep ? 'shape' : first?.leaderId || first?.leaderFor ? 'leaders' : first?.mode === 'dimension' || first?.measureKind ? 'measure' : first?.extraContours || first?.cornerRound ? 'contour' : first?.polygon ? 'vertices' : first?.mode === 'number' || first?.numberLegend ? 'notes' :
                 first && !['text','boxedText','callout'].includes(first.mode) ? 'style' :
@@ -242,6 +245,7 @@
         signal.addEventListener('abort', () => { cleanup?.(); cleanup = null; close(); dialog.remove(); trigger.remove(); delete context.openAnnotation; });
         bendControls(app, overlay, context, signal);
         app.initializePhotoAssist164(overlay, context, signal);
+        app.installPhotoFocus(overlay,context,signal);
         app.installPhotoFinder(overlay,context,signal,header,tabs);
     };
 

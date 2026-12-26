@@ -373,6 +373,7 @@
         }
         reset();
         return {show,reset,update,paint,down,move,up,drawLens,mask:(w,h)=>app.photoDetectionMask(w,h,zones),
+            get areas(){return zones;},restore(saved){zones=structuredClone(saved);},
             get hasAreas(){return !!zones.length;},get lens(){return mode==='wipe'?lens:null;},get drawing(){return !!drag;},
             key(e){if(e.key==='Escape'&&drag){cancel();return true;}return false;}};
     };

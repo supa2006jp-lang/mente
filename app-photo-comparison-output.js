@@ -111,7 +111,7 @@
         return {x:clamp((box.x+box.right)*w/2-a/2,0,w-a),y:clamp((box.y+box.bottom)*h/2-b/2,0,h-b),w:a,h:b};
     };
     function reviewPanel(ui,api,parent,regionList,toggle,schedule){
-        const {app,button,row,node}=ui;
+        const {app,button,row,node,say}=ui;
         const box=node(parent,'section',null,'pa-review');
         box.hidden=true;
         const top=row(box),views=node(box,'div',null,'pa-review-pair'),bottom=row(box);
@@ -120,49 +120,138 @@
         const fold=button(top,'拡大を閉じる',()=>{expanded=!expanded;update();schedule();},'review-fold');
         const previous=button(bottom,'前へ',()=>step(-1),'review-back');
         const following=button(bottom,'次へ',()=>step(1),'review-next');
-        const done=button(bottom,'確認済み',()=>{if(checked.has(index))checked.delete(index);else checked.add(index);update();},'review-done');
+        const done=button(bottom,'確認済み',()=>setState(1),'review-done');
+        const action=button(bottom,'要対応',()=>setState(2),'review-action');
         const pending=button(bottom,'未確認へ',()=>step(1,true),'review-open');
         const include=button(bottom,'出力に含める',()=>toggle(index),'review-include');
-        const tips=node(box,'small','確認済みはこの検出結果の進捗です。印を残すかどうかは「出力に含める」で選びます。');
+        const detail=row(box),note=node(detail,'input');
+        note.type='text';note.placeholder='この箇所のコメント';note.maxLength=120;note.setAttribute('aria-label','確認コメント');
+        const save=button(detail,'記録を保存',()=>saveNow(),'review-save');
+        const batch=row(box),lenses=button(batch,'選択分の拡大窓を作成',()=>make(),'review-lenses','pa-primary');
+        const sheet=button(batch,'部位比較へ',()=>{flush();ui.context._sheetPair=pair;try{ui.render('sheet');}finally{delete ui.context._sheetPair;}},'review-sheet');
+        const tips=node(box,'small');
         const panes=['変更前','変更後'].map(text=>{
             const item=node(views,'div');node(item,'span',text);
             const c=node(item,'canvas');c.width=600;c.height=400;c.setAttribute('aria-label',text+'の変化箇所');return c;
         });
-        let index=0,expanded=true;
-        const checked=new Set();
-        function step(direction,skip=false){
-            const {regions}=regionList();if(!regions.length)return;
-            for(let i=1;i<=regions.length;i++){
-                index=(index+direction+regions.length)%regions.length;
-                if(!skip||!checked.has(index))break;
+        let index=0,expanded=true,book,pair,saved=false,dirty=false,edited=false,solved=false,timer;
+        function setState(value){
+            const v=book.items[index];v.state=v.state===value?0:value;
+            change();update();
+        }
+        function capture(){
+            if(!book)return;
+            const {excluded}=regionList();
+            book.at=index;
+            for(const [i,z]of book.items.entries())z.skip=excluded.has(i);
+        }
+        function flush(){
+            clearTimeout(timer);
+            if(!book||!dirty||solved||!pair.every(w=>w.isConnected)||app._shiftPhotoCompareContext!==ui.context)return;
+            const before=edited?null:app.getShiftPhotoCompareSnapshot();
+            app.putPhotoCheckBook(pair,book);
+            app.commitPhotoSelectionEdit({states:[{wrap:pair[1]}]},before);
+            saved=edited=true;dirty=false;
+        }
+        function change(delay=false){
+            if(!book)return;
+            capture();dirty=true;
+            clearTimeout(timer);
+            if(delay)timer=setTimeout(flush,400);else flush();
+        }
+        note.oninput=()=>{if(book){book.items[index].comment=note.value;change(true);}};
+        note.onblur=flush;
+        function store(states){
+            if(!book)return;
+            clearTimeout(timer);capture();
+            app.putPhotoCheckBook(pair,book);
+            states.push({wrap:pair[1]});dirty=false;saved=true;
+        }
+        function saveNow(){
+            if(!book||regionList().saving||api.hasMasks())return;
+            if(solved){
+                ui.commit(()=>{const states=api.applyPosition();store(states);return states;},'位置補正と点検記録を保存しました。');
+                return;
             }
+            change();update();say('点検記録を保存しました。「点検記録」で確認を再開できます。');
+        }
+        function make(){
+            if(!book||regionList().saving||api.hasMasks())return;
+            capture();
+            const s=api.state(),plans=app.planCheckLenses(s,book,regionList().color);
+            if(!plans)return say('写真の読み込み後にもう一度お試しください。');
+            if(!plans.length)return say('選んだ箇所にはすでに前後の窓があります。「部位比較」で確認できます。');
+            ui.commit(()=>{
+                const states=solved?api.applyPosition():[];
+                for(const {i,group,pending}of plans){
+                    for(const {wrap,data}of pending){
+                        app.newPhotoAnnotation(wrap,data);
+                        // Keep per-photo letterbox corrections and clear space during this initial layout.
+                        if(!states.some(x=>x.wrap===wrap))states.push({wrap});
+                    }
+                    book.items[i].group=group;
+                }
+                store(states);
+                return states;
+            },plans.length+'箇所の拡大窓を追加しました。「部位比較」で前後を並べられます。');
+        }
+        function step(direction,skip=false){
+            const n=book.items.length;
+            for(let i=1;i<=n;i++){
+                index=(index+direction+n)%n;
+                if(!skip||!book.items[index].state)break;
+            }
+            if(saved||dirty)change();
             expanded=true;update();schedule();
         }
         function reset(){
-            index=0;checked.clear();box.hidden=true;expanded=true;
+            flush();book=pair=null;
+            dirty=edited=saved=solved=false;index=0;box.hidden=true;expanded=true;
             for(const c of panes)c.getContext('2d').clearRect(0,0,c.width,c.height);
+        }
+        function start(s,detail,areas,resume){
+            if(!regionList().regions.length)return;
+            const {regions,excluded}=regionList();
+            pair=s.pair.slice();solved=!!s.solved;
+            const initial=app.photoCheckBook(pair,regions,s,detail,areas);
+            book=initial.book;saved=initial.saved&&!solved;
+            if(solved){
+                book.at=0;
+                book.items=regions.map(r=>({box:[r.x,r.y,r.right,r.bottom],state:0,comment:'',skip:false,group:''}));
+            }
+            index=saved?(resume?.at??book.at):0;
+            book.items.forEach((v,i)=>{if(v.skip)excluded.add(i);});
         }
         function update(){
             const {regions,enabled,excluded,saving}=regionList(),s=api.state(),n=regions.length;
-            box.hidden=!enabled||s.mode!=='diff'||!s.comparison||!n;
+            box.hidden=!enabled||s.mode!=='diff'||!s.comparison||!n||!book;
             if(box.hidden)return;
             if(index>=n)index=0;
             box.dataset.current=String(index);
-            status.textContent='候補 '+(index+1)+' / '+n+'　確認済み '+checked.size+' / '+n;
+            const count=k=>book.items.filter(v=>v.state===k).length;
+            status.textContent='候補 '+(index+1)+' / '+n+'　確認済み '+count(1)+' / '+n+'　要対応 '+count(2)+'　未確認 '+count(0);
             for(const control of parent.querySelectorAll('button[data-region]')){
-                const i=+control.dataset.region;
+                const i=+control.dataset.region,k=book.items[i].state;
                 control.setAttribute('aria-current',String(expanded&&i===index));
-                control.dataset.reviewed=String(checked.has(i));
-                control.setAttribute('aria-label','候補 '+(i+1)+(checked.has(i)?' 確認済み':' 未確認')+
+                control.dataset.reviewed=String(k===1);control.dataset.checkState=k;
+                control.setAttribute('aria-label','候補 '+(i+1)+' '+['未確認','確認済み','要対応'][k]+
                     (excluded.has(i)?' 出力しない':' 出力に含める'));
             }
-            const yes=checked.has(index),keep=!excluded.has(index);
-            done.setAttribute('aria-pressed',String(yes));done.textContent=(yes?'✓ ':'')+'確認済み';
+            const v=book.items[index],keep=!excluded.has(index);
+            if(note.value!==v.comment)note.value=v.comment;
+            done.setAttribute('aria-pressed',String(v.state===1));done.textContent=(v.state===1?'✓ ':'')+'確認済み';
+            action.setAttribute('aria-pressed',String(v.state===2));action.textContent=(v.state===2?'✓ ':'')+'要対応';
             include.setAttribute('aria-pressed',String(keep));include.textContent=(keep?'✓ ':'')+'出力に含める';
-            pending.disabled=saving||checked.size===n;
-            previous.disabled=following.disabled=saving||n<2;done.disabled=include.disabled=saving;
+            pending.disabled=saving||!count(0);
+            previous.disabled=following.disabled=saving||n<2;done.disabled=include.disabled=action.disabled=note.disabled=save.disabled=saving;
+            lenses.disabled=saving||excluded.size===n;
+            lenses.textContent=(solved?'補正と':'')+'前後の拡大窓を作成（'+(n-excluded.size)+'件）';
+            sheet.hidden=!book.items.some(z=>z.group)||solved;sheet.disabled=saving;
+            save.textContent=solved?'補正と記録を保存':'記録を保存';
+            tips.textContent=(solved?'補正案の確認中です。「補正と記録を保存」で確定してください。':'確認状態とコメントは自動記録。「点検記録」で再開できます。')+
+                ' 状態をもう一度押すと未確認に戻ります。印や窓を残す箇所は「出力に含める」で選びます。';
             fold.textContent=expanded?'拡大を閉じる':'1件ずつ拡大';fold.setAttribute('aria-expanded',String(expanded));
-            views.hidden=bottom.hidden=tips.hidden=!expanded;
+            views.hidden=bottom.hidden=detail.hidden=tips.hidden=!expanded;
             if(!expanded)return;
             const region=regions[index],{width:w,height:h}=s.comparison[1],r=app.photoReviewArea(region,w,h);
             for(const [i,c]of panes.entries()){
@@ -175,10 +264,13 @@
                 ctx.strokeStyle=i?'#fde047':'#5eead4';ctx.lineWidth=2.5;ctx.strokeRect(...dims);
             }
         }
-        return {box,reset,update,get active(){return expanded&&!box.hidden?index:-1;},
+        return {box,reset,start,update,
+            updateOutput(){if(saved||dirty)change();},
+            saveEdits(states){if(saved||dirty)store(states);},
+            get active(){return expanded&&!box.hidden?index:-1;},
             select(i){if(i>=0&&i<regionList().regions.length)index=i;},
             key(e){
-                if(box.hidden||!expanded||!box.contains(e.target)||regionList().saving)return false;
+                if(box.hidden||!expanded||e.target===note||!box.contains(e.target)||regionList().saving)return false;
                 if(['ArrowLeft','ArrowRight'].includes(e.key)){step(e.key==='ArrowLeft'?-1:1);return true;}
                 return false;
             }};
@@ -238,7 +330,8 @@
         const tools=['circle','rect','arrow','line','pen','triangle'];
         let mode,enabled=false,armed=false,strokes=[],future=[],drag,regions=[],map,threshold,filter;
         let excluded=new Set(),history=[],saving=false,closed=false;
-        const review=reviewPanel(ui,api,group,()=>({regions,enabled,excluded,saving}),toggle,schedule);
+        let resume=api.resume;
+        const review=reviewPanel(ui,api,group,()=>({regions,enabled,excluded,saving,color:color.value}),toggle,schedule);
         stamps.before(review.box);
         const inspection=app.installPhotoDetailControls(ui,{...api,group,bar,refresh});
         for(const type of ['input','change'])settings.addEventListener(type,()=>{preview.hidden=true;});
@@ -257,6 +350,9 @@
         function modeChanged(key,blocked){
             if(mode!==key){clear();mode=key;}
             inspection.show(mode);
+            if(resume&&mode==='diff'&&!blocked){
+                detail.value=resume.book.detail;inspection.restore(resume.book.areas);
+            }
             group.hidden=blocked||!['wipe','diff'].includes(mode);
             if(!group.hidden) {
                 main.textContent=mode==='wipe'?'比較に描画':'自動囲み';
@@ -323,9 +419,11 @@
             const level=3+Math.round(140*((100-s.value)/100)**1.5);
             if(!s.difference||map===s.difference&&level===threshold&&filter===detail.value)return;
             map=s.difference;threshold=level;filter=detail.value;
-            regions=app.photoChangeRegions(map,canvas.width,canvas.height,level,+filter);
+            regions=resume?resume.book.items.map(({box:[x,y,right,bottom]})=>({x,y,right,bottom,area:(right-x)*(bottom-y)*map.shared})):
+                app.photoChangeRegions(map,canvas.width,canvas.height,level,+filter);
             excluded=new Set();history=[];future=[];
             review.reset();stamps.replaceChildren();
+            review.start(s,+filter,inspection.areas,resume);resume=null;
             if(regions.length) {
                 button(stamps,'すべて',()=>toggle(-1),'region-all');
                 button(stamps,'全解除',()=>toggle(-2),'region-none');
@@ -342,13 +440,14 @@
             if(i===-1)excluded.clear();
             else if(i===-2)excluded=new Set(regions.map((_,k)=>k));
             else if(excluded.has(i))excluded.delete(i);else excluded.add(i);
+            review.updateOutput();
             refresh();schedule();
         }
         function step(forward){
             if(drag||!enabled)return;
             const diff=mode==='diff', list=diff?history:strokes, from=forward?future:list,to=forward?list:future;
             if(!from.length)return;
-            if(diff){to.push(excluded);excluded=from.pop();}
+            if(diff){to.push(excluded);excluded=from.pop();review.updateOutput();}
             else to.push(from.pop());
             refresh();schedule();
         }
@@ -465,6 +564,7 @@
             if(!entries.length)return say('もう少し大きく描いてください。');
             commit(()=>{
                 const states=s.solved?api.applyPosition():[];
+                if(s.mode==='diff')review.saveEdits(states);
                 for(const {w,data}of entries){
                     const m=app.newPhotoAnnotation(w,data);
                     if(!m)continue;
