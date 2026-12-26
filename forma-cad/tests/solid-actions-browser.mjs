@@ -113,6 +113,66 @@ async function verify(scenario){
   };
   const testBore=(id,x,y)=>({...box,id,name:'丸穴 '+id,profile:'circle',hole:true,target:'b',operation:'cut',diameter:4,depth:-6,x,y,z:10});
   const snapPlate=()=>sample(box,testBore('first',-14,-7),testBore('second',8,11));
+  if(scenario==='face-hit'){
+   const host=q('#canvas-host'),mode=q('#selection-mode');
+   const pick=async(tag,[x,y],expected,selection='auto')=>{
+    await mode.selectOption(selection);
+    await page.mouse.move(x,y);
+    await page.waitForTimeout(130);
+    const hover=await host.getAttribute('data-hover-edge')==='true';
+    await page.mouse.click(x,y);
+    await page.waitForTimeout(250);
+    const state=await host.evaluate(n=>({faces:n.dataset.selectedFaceCount,edges:n.dataset.selectedEdgeCount}));
+    console.log(tag,selection,{hover,...state});
+    assert.equal(state[expected==='edge'?'edges':'faces'],'1',tag+' selection');
+    assert.equal(hover,expected==='edge',tag+' hover');
+    if(tag==='inside'){
+     const choices=q('#selection-candidates');
+     await choices.locator('[data-toggle]').click();
+     await choices.locator('[data-type-filter]').selectOption('edge');
+     assert.ok(await choices.locator('[data-candidate-index]').count()>0,'nearby edges retained as alternatives');
+    }
+    await escape();await page.waitForTimeout(120);
+   };
+   await loadPlate(sample(box));await topView();
+   const [x,y]=await screen([30,8,10]);
+   await pick('inside',[x-6,y],'face');
+   await pick('near boundary',[x-3,y],'face');
+   await pick('on line',[x-1,y],'edge');
+   await pick('outside silhouette',[x+6,y],'edge');
+   await pick('explicit edge',[x-7,y],'edge','edge');
+   await pick('explicit face',[x-1,y],'face','face');
+   await pick('near midpoint',[x-6,(await screen([30,0,10]))[1]],'face');
+   await page.mouse.move(x-1,y);await page.mouse.move(x-6,y);
+   await page.waitForTimeout(110);
+   assert.equal(await host.getAttribute('data-hover-edge'),'false','last move leaves the edge');
+   for(const [toolId,selection,expected] of [['direct-chamfer','auto','face'],['direct-fillet','edge','edge']]){
+    await mode.selectOption(selection);
+    await tool(toolId);
+    await q('#tools-dialog').waitFor();
+    await page.waitForFunction(()=>!document.getElementById('cad-apply').disabled);
+    const [cx,cy]=await screen([-30,-8,10]);
+    await page.mouse.move(cx+6,cy);await page.waitForTimeout(160);
+    assert.equal(await host.getAttribute('data-workflow-hover'),expected,toolId+' hover');
+    await page.mouse.click(cx+6,cy);
+    await page.waitForFunction(kind=>document.getElementById('canvas-host').dataset[kind]==='1',
+     expected==='edge'?'selectedEdgeCount':'selectedFaceCount', {timeout:4500});
+    console.log(toolId,selection,expected);
+    await escape();await q('#tools-dialog').waitFor({state:'hidden'});
+    await escape();
+   }
+   await loadPlate(sample(box,testBore('hole',5,7)));await topView();
+   const rim=await screen([7,7,10]);
+   await pick('next to hole',[rim[0]+5,rim[1]],'face');
+   await pick('hole rim',[rim[0]+1,rim[1]],'edge');
+   await loadPlate(sample({...box,mode:'thin',wall:.45,side:'inside'}));await topView();
+   const outer=await screen([30,8,10]),inner=await screen([29.55,8,10]);
+   const width=outer[0]-inner[0];console.log('thin wall projected width',width);
+   assert.ok(width>1&&width<4,'exercise a face narrower than two edge tolerances');
+   await pick('thin wall centre',[(outer[0]+inner[0])/2,outer[1]],'face');
+   await pick('thin wall at midpoint',[(outer[0]+inner[0])/2,(await screen([30,0,10]))[1]],'face');
+   console.log('PASS automatic face and edge selection on a plate, hole and thin wall');
+  }
   if(scenario==='flat-menu'){
    const view=name=>menu.locator('[data-menu-view="'+name+'"]');
    const ids=()=>menu.locator('.solid-overview button[data-command]:visible:not([data-pin])').evaluateAll(buttons=>buttons.map(b=>b.dataset.command));
@@ -1241,6 +1301,6 @@ async function verify(scenario){
 try{
  const scenarios=['lids','selection','holes','thread','extras','edge-series','placement','related','copy-tap','copy-edge','manual','copy-grid','layout-copy','inspect-change','edge-loop','preset-copy','switch-bed','transfer-fit','hole-align','dock-shaft'];
  scenarios.push('brief-menu','brief-snap','brief-move','brief-drag');
-  scenarios.push('flat-menu','flat-priority','flat-dovetail','flat-stop');
+  scenarios.push('flat-menu','flat-priority','flat-dovetail','flat-stop','face-hit');
  for(const scenario of only||scenarios){assert.ok(scenarios.includes(scenario),scenario);await verify(scenario);}
 }finally{if(!remote)await new Promise(r=>server.close(r));}
