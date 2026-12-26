@@ -37,6 +37,7 @@ export const manualGroups=[
 ];
 export const manuals=Object.assign(Object.create(null),...manualGroups.map(([,pages])=>pages));
 const aliases={
+ selectionScope:'selection-box-mode selection-lasso selection-scope-lock selection-scope-badge selection-thin selection-more selection-run selection-step selection-region selection-thin-marks',
  start:'editor',
  choose:'measurement',
  selectionAssist:'selection-assist-panel selection-assist-open',
@@ -201,6 +202,7 @@ export function manualKey(id){
 // A new user may know the result they want but not its CAD name.
 // Exact everyday phrases take priority over a partial title such as 保存した視点.
 const intentions={
+ selectionScope:'投げ縄 投げ縄で選択 四角で選択 この部品だけ選ぶ 部品固定 細い面に目印 薄い面 形でまとめて選ぶ 凸辺 凹辺 出っ張った角 へこんだ角 穴の入口 貫通穴の出口 座ぐりの段 止まり穴の底 隣の面 選択を広げる 選択を縮める 同じ形の面 等間隔 等間隔で選択 円周上の選択 1つおき ひとつおき 選択グループの修復',
  selectionAssist:'選択補助 ルーペ 5倍ルーペ 長押し 奥を選択 透過選択 裏面を選択 外周だけ 内周だけ 同じ長さの辺 区間の終点を選ぶ 同じ半径の円弧 選択を戻す 選択感度',
  selectionTools:'連続選択 なぞって選択 なぞり選択 選択グループ 選択中の一覧 対称位置も選択 接線でつながる辺 平行な面 垂直な面 反対向きの面 同じ寸法の辺 範囲選択 見える部分だけ 裏側も含む 手ぶれ防止',
  thread:'管用平行ねじ 管用平行ネジ 管用ねじ Gねじ Gネジ BSPP JISB0202 ISO228-1 メネジ めねじ 雌ねじ オネジ 雄ねじ 自動プル ボルトが入らない ボルトがはまらない ねじが入らない ねじがきつい',

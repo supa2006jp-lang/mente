@@ -2,6 +2,7 @@
 // | for UI variants. @ = workshop field, : = action, ~ = local data-id.
 // "entry" goes to a command without invoking it; "scene" is a viewport pick.
 const places={
+ selectionScope:'selection-thin|selection-scope-lock|selection-assist-open selection-lasso|selection-box-mode|selection-assist-open selection-more|selection-assist-open selection-more|selection-assist-open selection-run|selection-step|selection-more|selection-assist-open selection-groups|selection-assist-open',
  selectionAssist:'scene scene selection-through|selection-assist-open|scene [data-related=outer]|[data-related=equal-size]|solid-actions|scene [data-related=start-path]|solid-actions|scene undo-selection|selection-assist-open|scene',
  selectionTools:'selection-continuous|selection-brush|selection-assist-open selection-session|selection-assist-open selection-mirror|selection-assist-open selection-related|selection-same|selection-assist-open selection-list|selection-groups|selection-assist-open selection-preferences|selection-assist-open',
  start:'new-rect sketch-dim-0|scene finish-sketch-tool viewport-depth|solid-tool save',

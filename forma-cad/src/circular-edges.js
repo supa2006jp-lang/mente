@@ -32,6 +32,48 @@ export function circularEdges(geometry){
  return result;
 }
 
+// A drill can travel farther than the stock. Locate complete rings on the
+// actual edge planes, including counterbore shoulders and chamfered mouths.
+// Merge angular intervals instead of counting overlapping CSG fragments.
+function holeCircles(result,attr,f,origin,radius){
+ const {u,v,n}=basisFor(f),tau=2*Math.PI;
+ const mouth=(f.counterbore?f.counterboreDiameter:f.countersink?f.countersinkDiameter:f.diameter)/2;
+ const radii=[...new Set([radius,mouth,mouth+(f.holeChamfer?.entry||0),radius+(f.holeChamfer?.exit||0)])];
+ const rings=new Map(),a=new THREE.Vector3(),b=new THREE.Vector3();
+ for(let i=0;i<attr.count;i+=2){
+  a.fromBufferAttribute(attr,i).sub(origin);b.fromBufferAttribute(attr,i+1).sub(origin);
+  const z=a.dot(n),end=b.dot(n);
+  if(Math.abs(z-end)>.0001||z*Math.sign(f.depth)<-.0001||Math.abs(z)>Math.abs(f.depth)+.0001)continue;
+  a.addScaledVector(n,-z);b.addScaledVector(n,-end);
+  const p=a.length(),q=b.length();
+  let r,diff=Infinity;
+  for(const x of radii){
+   const d=Math.max(Math.abs(p-x),Math.abs(q-x));
+   if(d<diff&&d<=Math.max(.002,x*.001)){diff=d;r=x;}
+  }
+  if(!r)continue;
+  let lo=Math.atan2(a.dot(v),a.dot(u)),hi=Math.atan2(b.dot(v),b.dot(u));
+  if(hi<lo)[lo,hi]=[hi,lo];
+  if(hi-lo>Math.PI)[lo,hi]=[hi,lo+tau];
+  if(hi-lo>.2||hi-lo<1e-10)continue;
+  const key=r+'@'+Math.round(z*1e4);
+  if(!rings.has(key))rings.set(key,{z,r,spans:[]});
+  rings.get(key).spans.push({i,lo,hi});
+ }
+ for(const {z,r,spans} of rings.values()){
+  if(spans.length<24)continue;
+  spans.sort((a,b)=>a.lo-b.lo);
+  let end=spans[0].lo,missing=0;
+  for(const s of spans){missing+=Math.max(0,s.lo-end);end=Math.max(end,s.hi);}
+  if(missing+Math.max(0,tau+spans[0].lo-end)>.001)continue;
+  const center=origin.clone().addScaledVector(n,z),points=[];
+  for(let j=0;j<128;j++)points.push(center.clone().addScaledVector(u,r*Math.cos(j*tau/128)).addScaledVector(v,r*Math.sin(j*tau/128)).toArray());
+  points.push([...points[0]]);
+  const circle={radius:r,length:tau*r,center:center.toArray(),points};
+  for(const s of spans)result.set(s.i,circle);
+ }
+}
+
 // CSG can split circular rims at T junctions. Verify a complete rim against
 // the original circular feature before restoring its analytic measurement.
 export function featureCircularEdges(features,bodyId,geometry){
@@ -41,6 +83,10 @@ export function featureCircularEdges(features,bodyId,geometry){
   let origin,radius;
   if(f.profile==='circle'){origin=new THREE.Vector3(f.x,f.y,f.z);radius=f.diameter/2;}
   else if(f.profile==='region'&&!f.region.holes.length&&f.region.outer.length>=32){const ps=f.region.outer,center=ps.reduce((sum,p)=>[sum[0]+p[0]/ps.length,sum[1]+p[1]/ps.length],[0,0]);radius=Math.hypot(ps[0][0]-center[0],ps[0][1]-center[1]);if(ps.some(p=>Math.abs(Math.hypot(p[0]-center[0],p[1]-center[1])-radius)>1e-4))continue;origin=worldPoint(f.region,center);}else continue;
+  if(f.hole&&f.profile==='circle'&&!f.holeSlot&&!f.holeNut&&!f.holePrint&&f.depth){
+   if(!f.suppressed)holeCircles(result,attr,f,origin,radius);
+   continue;
+  }
   const basis=basisFor(f),radii=f.mode==='thin'?[radius+(f.side==='outside'?f.wall:f.side==='center'?f.wall/2:0),radius-(f.side==='inside'?f.wall:f.side==='center'?f.wall/2:0)]:[radius];
   for(const height of [0,f.depth])for(const r of radii){
    const center=origin.clone().addScaledVector(basis.n,height),indices=[],angles=[],tolerance=Math.max(.002,r*.001);

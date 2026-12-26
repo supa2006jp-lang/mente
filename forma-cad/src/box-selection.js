@@ -113,12 +113,15 @@ function scopedFaceHits(meshes,camera,width,height,rect){
      continue;
     }
     if(!rect.crossing&&!points.every(inside))continue face;
-    if(hit)continue;
-    const polygon=rect.crossing?clipTriangle(points,rect):points;
-    if(!polygon.length)continue;
-    if(through){
-     hit=faceHit(mesh,f);hit.point.applyMatrix4(mesh.matrixWorld);
-    }else{
+    if(hit&&!rect.region)continue;
+    const pieces=rect.region?rect.region.triangles(points,rect.crossing):[rect.crossing?clipTriangle(points,rect):points];
+    if(!rect.crossing&&!pieces.length)continue face;
+    for(const polygon of pieces){
+     if(hit)break;
+     if(!polygon.length)continue;
+     if(through){
+      hit=faceHit(mesh,f);hit.point.applyMatrix4(mesh.matrixWorld);break;
+     }
      const area=polygon.reduce((s,a,j)=>{const b=polygon[(j+1)%polygon.length];return s+a.x*b.y-a.y*b.x;},0);
      if(Math.abs(area)<1e-7)continue;
      const mid=polygon.reduce((v,p)=>v.add(p),new THREE.Vector2()).divideScalar(polygon.length);

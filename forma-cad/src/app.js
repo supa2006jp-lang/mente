@@ -717,8 +717,9 @@ measurementToggle.id='measurement-toggle';
 measurementToggle.type='button';
 measurementToggle.textContent='▾ メニューを畳む';
 measurementToggle.setAttribute('aria-expanded','true');
-let measurementScroll=0;
+let measurementScroll=0,foldedForSelection=false;
 measurementToggle.onclick=()=>{
+ foldedForSelection=false;
  const collapsed=!measurementPanel.hasAttribute('data-collapsed');
  if(collapsed)measurementScroll=measurementPanel.scrollTop;
  measurementPanel.toggleAttribute('data-collapsed',collapsed);
@@ -3121,7 +3122,7 @@ function commitBodySelection(previous){previous=new Set([...previous].filter(id=
  host.dataset.selectedBodyCount=String(previous.size);$('measurement').hidden=!previous.size;$('measurement-title').textContent=previous.size+' ボディを選択';$('measurement-length').textContent=previous.size===1?bodyDisplayName(selectedBody):'ボディ全体';$('measurement-angle').textContent='Ctrl＋クリックで追加・解除 / Deleteで削除';$('status').textContent=previous.size+' ボディを選択';
 }
 function selectionBodyIds(){return [...new Set([...selectedBodies,...selectedFaces.map(f=>f.bodyId),...selectedEdges.map(e=>e.bodyId),selectedFace?.bodyId,selectedSurface?.bodyId])].filter(id=>meshes.get(id)?.visible&&!bodySelectionLocked(id));}
-function setSelectionMode(value){selectionAssist?.reset({keepMirror:['edge','face','auto'].includes(value)});const bodyIds=value==='body'&&stage==='model'&&!sketch&&!pendingExtrude?selectionBodyIds():[];patternCenter=null;selectionPicker?.close();if(value==='edge')bodyDisplay?.stopExploded();selectionMode=value;clearEdgeSelection();clearFaceSelection();selectedFace=null;selectedSurface=null;selectedBody=null;chosenRegion=null;fragmentSelection=null;hoverEdge=null;edgeSelectionMode=value==='edge';$('measurement').hidden=true;host.dataset.selectionMode=value;updateCenterMarkers();if(bodyIds.length)commitBodySelection(new Set(bodyIds));}
+function setSelectionMode(value){selectionAssist?.reset({keepScope:true,keepMirror:['edge','face','auto'].includes(value)});const bodyIds=value==='body'&&stage==='model'&&!sketch&&!pendingExtrude?selectionBodyIds():[];patternCenter=null;selectionPicker?.close();if(value==='edge')bodyDisplay?.stopExploded();selectionMode=value;clearEdgeSelection();clearFaceSelection();selectedFace=null;selectedSurface=null;selectedBody=null;chosenRegion=null;fragmentSelection=null;hoverEdge=null;edgeSelectionMode=value==='edge';$('measurement').hidden=true;host.dataset.selectionMode=value;updateCenterMarkers();if(bodyIds.length)commitBodySelection(new Set(bodyIds));}
 $('selection-mode').onchange=e=>setSelectionMode(e.target.value);
 let edgeSelectionPreview=null,compartmentPreview=null,shownCompartmentFaces=[];
 interiorEdgeTool=createInteriorEdgeTool({onPreview:showEdgeSelectionPreview,onFillet:openSelectedEdgeFillet,container:$('measurement'),getFeatures:()=>features,getSelectedEdge:()=>selectedEdges.length===1?selectedEdges[0]:null,getSelectedFaces:()=>selectedFaces.map(({bodyId,point,normal})=>({bodyId,point,normal})),isBodyVisible:id=>meshes.get(id)?.visible,getSelectionKey:()=>JSON.stringify([[...selectedBodies],selectedFaces.map(f=>[f.bodyId,f.key,f.geometry?.uuid,f.point]),selectedFace?.id,selectedSurface?.faceId,selectedEdges.map(e=>[e.bodyId,e.point])]),notify,onSelect:(edges,analysis,mode)=>{
@@ -7928,6 +7929,14 @@ function setupSelectionAssist(){
   getFeatures:()=>features,getMode:()=>selectionMode,preferPlane:()=>faceSelectionFeedback?.preferPlane,
   getState:()=>({point:patternCenter,faces:selectedFaces,edges:selectedEdges,bodies:selectedBodies}),
   ready,notify,bodyName:bodyDisplayName,choose,markEdge,restore,closeCandidates,allowed:id=>!solidActionUnavailable(id),
+ scopeMenu:active=>{
+  if(active&&!measurementPanel.hasAttribute('data-collapsed')){
+   measurementToggle.click();foldedForSelection=true;
+  }else if(!active&&foldedForSelection){
+   if(measurementPanel.hasAttribute('data-collapsed'))measurementToggle.click();
+   foldedForSelection=false;
+  }
+ },
   overSketch:event=>selectionMode==='auto'&&regionList.length>0&&!!pickProfileRegion(event),
   cancelBox:()=>{boxSelection?.cancel();down=null;clearTimeout(pendingEdgeHover);},
   pathPreview:route=>{

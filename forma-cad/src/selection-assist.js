@@ -1,3 +1,5 @@
+import {selectionScope,setSelectionScope} from './selection-locks.js';
+import {thinMarkers} from './selection-thin-markers.js';
 import {createSelectionProbe,pickRadii,steadyRadii} from './selection-probe.js';
 import {selectionSession,currentSelection,strokeResult} from './selection-session.js';
 import {installSelectionPanel} from './selection-tool-panel.js';
@@ -35,7 +37,17 @@ export function installSelectionAssist(api){
  const overlay=createGroupOverlay(api);
  const session=selectionSession(api,{probe,overlay,view,radii,reset,
   automatic:()=>tools.automatic,mirror:(kind,hits)=>tools.mirror(kind,hits)});
- tools=installSelectionPanel(api,ui,{session,overlay,updateMode:status});
+ const markers=thinMarkers(api,overlay,commit);
+ const badge=document.createElement('button');
+ badge.type='button';badge.hidden=true;badge.id='selection-scope-badge';host.append(badge);
+ badge.onclick=()=>setScope(null);
+ function setScope(id){
+  setSelectionScope(id);badge.hidden=!id;api.scopeMenu(!!id);
+  badge.textContent=id?api.bodyName(id)+' だけ選択　× 解除':'';
+  badge.title='選択対象の固定を解除（Esc）';
+  api.closeCandidates();clear();tools?.sync(true);render();
+ }
+ tools=installSelectionPanel(api,ui,{session,overlay,updateMode:status,setScope});
  function status(){
   const type=temporary(),deep=depth();
   const text=lens?'5倍ルーペ　左ボタンを離して選択　Esc で中止':
@@ -61,8 +73,9 @@ export function installSelectionAssist(api){
   if(lens){lens=false;view.closeLens();}
   if(frame!==null){cancelAnimationFrame(frame);frame=null;}
  }
- function reset({keepMirror=false}={}){
+ function reset({keepMirror=false,keepScope=keepMirror}={}){
   session.close();tools?.hidePreview();
+  if(!keepScope&&selectionScope())setScope(null);
   if(!keepMirror&&tools?.automatic)tools.mirrorFlag(false);
   const active=held||pin||deepKey||lens||path;
   stopPress();endPath();held='';pin=deepKey=false;index=0;
@@ -72,12 +85,14 @@ export function installSelectionAssist(api){
  function escape(){
   if(ui.panel.matches(':popover-open')){ui.panel.hidePopover();return true;}
   if(session.active){session.cancel();return true;}
-  if(tools.automatic){reset();return true;}
+  if(tools.automatic){tools.mirrorFlag(false);return true;}
+  if(selectionScope()){setScope(null);return true;}
+  if(tools.thin&&ready()){tools.clearThin();markers.clear();render();return true;}
   return false;
  }
  async function back(){
   if(!ready())return;
-  reset();api.closeCandidates();
+  reset({keepScope:true});api.closeCandidates();
   try{
    if(await history.back())notify('選択を1つ戻しました');
    else notify('戻せる選択はありません');
@@ -126,7 +141,7 @@ export function installSelectionAssist(api){
  }
  function startPath(ctx){
   if(!ready()||ctx.history!==getFeatures()||ctx.edges.length!==1)return;
-  reset();api.closeCandidates();
+  reset({keepScope:true});api.closeCandidates();
   const id=ctx.ids[0],mesh=meshes.get(id);
   if(!mesh?.visible)return;
   path={id,mesh,ctx,start:ctx.edges[0],graph:edgeWire(mesh),routes:[],key:null};
@@ -163,7 +178,13 @@ export function installSelectionAssist(api){
   Promise.resolve(choose(current,add)).catch(error=>notify(error.message));
  }
  function click(e){
-  if(!ready()||session.active||(!path&&!depth()&&!held&&getMode()!=='point'&&!tools.automatic))return false;
+  if(!ready()||session.active)return false;
+  if(selectionScope()&&!path&&!depth()&&!held){
+   const candidate=update(e,true);
+   if(!candidate){notify('「'+api.bodyName(selectionScope())+'」だけを選択中です。Esc で固定を解除できます。');return true;}
+   commit(candidate,e);return true;
+  }
+  if(!path&&!depth()&&!held&&getMode()!=='point'&&!tools.automatic)return false;
   if(tools.automatic&&!held&&!depth()&&(e.altKey||getMode()==='body'||api.overSketch(e)))return false;
   const candidate=update(e,true);
   commit(candidate,e);
@@ -255,15 +276,18 @@ export function installSelectionAssist(api){
  function sync(){
   const model=getFeatures();
   if(revision!==model){
-   revision=model;pointer=null;reset();
+   revision=model;pointer=null;markers.clear();reset();
   }
+  if(selectionScope()&&!api.allowed(selectionScope()))setScope(null);
   if(!ready()){
-   if(press||held||depth()||path||host.dataset.pickPreview||session.active||tools.automatic)reset();
+   markers.sync(false);
+   if(press||held||depth()||path||host.dataset.pickPreview||session.active||tools.automatic||selectionScope())reset();
    return;
   }
   if(path&&(!path.mesh.visible||api.getState().edges[0]!==path.start||!api.allowed(path.id)))reset();
   if(!session.active)history.sync();
   tools.sync();
+  markers.sync(tools.thin&&!session.active&&!lens&&!path&&!depth()&&['auto','face'].includes(mode()));
   const pose=api.camera.matrixWorld.elements;
   if(originalPose&&pose.some((v,i)=>v!==originalPose[i])&&!lens){
    if(host.dataset.pickPreview)clear();

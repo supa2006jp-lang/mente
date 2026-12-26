@@ -44,3 +44,10 @@ export function deleteSelectionGroup(id){
  const i=groups.findIndex(g=>g.id===id);
  if(i>=0){groups.splice(i,1);changed();}
 }
+export function replaceSelectionGroup(id,items,expectedRevision){
+ const i=groups.findIndex(g=>g.id===id);
+ if(i<0||revision!==expectedRevision)throw Error('グループが変わりました。もう一度候補を確認してください。');
+ const next=readGroup({...groups[i],items});
+ if(!next||next.items.length!==groups[i].items.length)throw Error('すべての箇所を確認してください。');
+ groups[i]=next;changed();
+}
