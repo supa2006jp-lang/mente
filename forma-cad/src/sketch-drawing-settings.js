@@ -42,4 +42,5 @@ export function installSketchDrawingSettings(banner,options){
  banner.append(toggle,pins,panel);
  setExpanded(false);
  render();
+ return panel;
 }

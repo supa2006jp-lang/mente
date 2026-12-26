@@ -124,7 +124,12 @@ import {snapSketchLineAxis} from './sketch-axis-snap.js';
 import {snapSketchLinePerpendicular} from './sketch-perpendicular-snap.js';
 import {snapSketchLineToGrid} from './sketch-grid-line-snap.js';
 import {rectangleSizeSnap} from './rectangle-size-snap.js';
-import {radialSizeSnap} from './sketch-size-snap.js';
+import {radialSizeResult,arcRadiusSnap} from './sketch-size-snap.js';
+import {createSketchSnapSettings,installPolygonSize} from './sketch-snap-settings.js';
+import {snapThresholds} from './sketch-snap-options.js';
+import {createSnapReferenceCache} from './sketch-snap-references.js';
+import {inferenceCandidates} from './sketch-inference.js';
+import {createInferenceView,inferenceSymbol} from './sketch-inference-view.js';
 import {snappedBoundaryEdge} from './sketch-boundary-snap.js';
 import {createSketchNumberTabs} from './sketch-number-tabs.js';
 import {edgeBodyRevolveOptions} from './edge-body-revolve.js';
@@ -274,7 +279,7 @@ import {createOffsetExtrusionDialog} from './offset-extrusion-dialog.js';
 import {loadUnextrudedPreferences,saveUnextrudedPreferences} from './unextruded-preferences.js';
 import {sketchExtrudeRegions} from './sketch-extrude-shortcut.js';
 let faceExtrudeShortcut=null,regionExtrudeAnchor=null,offsetExtrusionDialog=null;
-import {screenVertexCandidates,solidVertexPoints} from './vertex-points.js';
+import {screenVertexCandidates} from './vertex-points.js';
 import {createPointDistance} from './point-distance.js';
 import {allMeshHits,screenEdgeCandidates,screenMidpointCandidates,selectionCandidates,edgeCandidateKey} from './selection-candidates.js';
 import {createSelectionPicker} from './selection-picker.js';
@@ -735,12 +740,26 @@ if(measurementNavigation){
   navigationToggle.title=label;
   navigationToggle.textContent=collapsed?'▴ 表示ツールを開く':'▾';
  }
+ // On smaller sketch canvases the multi-row toolbar can completely cover
+ // drawing settings. Respect manual toggles and restore the previous layout.
+ let compactSketch=false,normalCollapsed=false,compactCollapsed=true;
  setNavigationCollapsed(false);
- navigationToggle.onclick=()=>setNavigationCollapsed(!measurementNavigation.hasAttribute('data-collapsed'));
+ navigationToggle.onclick=()=>{
+  const next=!measurementNavigation.hasAttribute('data-collapsed');
+  if(compactSketch)compactCollapsed=next;else normalCollapsed=next;
+  setNavigationCollapsed(next);
+ };
  measurementNavigation.prepend(navigationToggle);
+ const sketchLayout=new ResizeObserver(()=>{
+  const next=!$('sketch-banner').hidden&&(host.clientWidth<650||host.clientHeight<440);
+  if(next===compactSketch)return;
+  compactSketch=next;setNavigationCollapsed(next?compactCollapsed:normalCollapsed);
+ });
+ sketchLayout.observe(host);sketchLayout.observe($('sketch-banner'));
  const measurementLayout=new ResizeObserver(()=>{
   const bottom=parseFloat(getComputedStyle(measurementNavigation).bottom)||0;
   measurementPanel.style.setProperty('--measurement-nav-clearance',measurementNavigation.offsetHeight+bottom+8+'px');
+  $('snap-readout').style.setProperty('--snap-clearance',measurementNavigation.offsetHeight+bottom+8+'px');
  });
  measurementLayout.observe(measurementNavigation);
 }
@@ -1756,6 +1775,7 @@ function handleToolEscape(e){
  performToolEscape();
 }
 function performToolEscape(){
+ const snapDialog=$('sketch-snap-options');if(snapDialog?.open){snapDialog.close();return;}
  if(closeTopMenu()||solidWorkflow.escape()||solidActions?.escape())return;
  if(splitDrag){endSplitDrag({pointerId:splitDrag.id,type:'pointercancel'});return;}
 if(usabilityTools?.escapePick())return;if(enclosureAnglePreview?.escape())return;
@@ -1833,9 +1853,13 @@ let sketchBasis,sketchOrigin,lastDrawPoint=null,snapMarker=null,sketchGrid=null,
 const solidBoundaryFillLabel=document.createElement('label');solidBoundaryFillLabel.hidden=true;solidBoundaryFillLabel.className='line-angle-snap-option';solidBoundaryFillLabel.title='描いた線と同じ平面のソリッド境界を利用し、小さい閉領域の不足部分だけを通常のスケッチ線として取り込みます。取り込んだ線は元ソリッドの変更には追従しません';solidBoundaryFillLabel.innerHTML='<input id="solid-boundary-fill-toggle" type="checkbox" checked> ソリッド境界で自動的に囲む';$('sketch-banner').append(solidBoundaryFillLabel);solidBoundaryFillLabel.querySelector('input').onchange=()=>{solidBoundaryFill?.clear();if(sketch&&firstPoint&&lastDrawPoint)previewEndpoint(lastDrawPoint);};
 const lineAngleSnapLabel=document.createElement('label');lineAngleSnapLabel.className='line-angle-snap-option';lineAngleSnapLabel.hidden=true;lineAngleSnapLabel.innerHTML='<input id="line-angle-snap" type="checkbox" checked>角度吸着 <select id="line-angle-step" aria-label="線分の吸着刻み"><option value="5">5°</option><option value="15" selected>15°</option><option value="30">30°</option><option value="45">45°</option></select>（Altで一時解除）';$('sketch-banner').append(lineAngleSnapLabel);
 function refreshSketchSnap(altKey=lastSketchPointer?.altKey||false){
- if(!sketch||!firstPoint||!['line','rect','circle'].includes($('profile').value)||arcDrag||polygonMode||!lastSketchPointer)return;
- const hit=planePoint({...lastSketchPointer,altKey});
- if(hit)previewEndpoint(hit);
+ if(!sketch||!lastSketchPointer||$('sketch-snap-options')?.open)return;
+ const event={...lastSketchPointer,altKey};
+ if(arcDrag){updateArcDrag(event);return;}
+ const hit=planePoint(event);
+ if(!hit)return;
+ if(firstPoint&&['line','rect','circle'].includes($('profile').value))previewEndpoint(hit);
+ else showSnap(hit);
 }
 $('line-angle-snap').onchange=()=>refreshSketchSnap();$('line-angle-step').onchange=()=>refreshSketchSnap();for(const type of ['keydown','keyup'])window.addEventListener(type,e=>{if(e.key==='Alt')refreshSketchSnap(e.altKey);});
 const lineSymmetryControls=document.createElement('span');
@@ -1905,7 +1929,15 @@ $('snap-enabled').onchange=()=>{if(snapMarker)snapMarker.visible=$('snap-enabled
 $('plane').addEventListener('change',()=>{if($('plane').value!=='CUSTOM'){activeFrame=null;gridPlane=$('plane').value;}refreshGrid();});
 
 const sketchSnapCycle=createSketchSnapCycle(),sketchSnapFeedback=createSketchSnapFeedback(scene,host);let sketchGridSegmentsCache=null;
-function clearSketchSnapChoice(){sketchSnapCycle.clear();sketchSnapFeedback.clear();delete host.dataset.snapCandidates;delete host.dataset.snapCandidateIndex;}
+const snapReferences=createSnapReferenceCache(),inferenceView=createInferenceView(host,screenPoint);
+const snapSettings=createSketchSnapSettings(()=>{clearSketchSnapChoice();refreshSketchSnap();});
+const polygonSize=installPolygonSize(()=>{clearSketchSnapChoice();if(circleDiameterLocked||!lastSketchPointer)previewCircleInput();else refreshSketchSnap();});
+let snapHistory={},activeInference=null,activeSizes=[];
+const sketchUV=p=>[p.dot(sketchBasis.u),p.dot(sketchBasis.v)];
+const sketchWorld=p=>sketchBasis.u.clone().multiplyScalar(p[0]).addScaledVector(sketchBasis.v,p[1]).addScaledVector(sketchBasis.n,sketchOrigin.dot(sketchBasis.n));
+const sketchGridEnabled=()=>$('snap-enabled').checked&&snapSettings.value.targets.grid;
+function clearSketchSnapChoice(){
+ snapHistory={};activeInference=null;activeSizes=[];inferenceView.clear();sketchSnapCycle.clear();sketchSnapFeedback.clear();delete host.dataset.snapCandidates;delete host.dataset.snapCandidateIndex;}
 function currentGridSketchSegments(offset){
  const visible=features.filter(f=>f.kind==='sketch'&&!f.groupHidden),key=[...sketchBasis.n.toArray(),offset,visible.map(f=>f.id).join(':')].join(',');
  if(sketchGridSegmentsCache?.revision===features&&sketchGridSegmentsCache.key===key)return sketchGridSegmentsCache.segments;
@@ -1917,92 +1949,174 @@ function solidGridCrossings(displayGrid,offset,hit,options){
  const boundaries=sketchBoundarySnap.segments(meshes.values(),sketchBasis,offset);
  return gridBoundarySnap.candidates(displayGrid,boundaries,sketchBasis,offset,hit,screenPoint,options);
 }
-function sketchEdgeExtension(hit,offset,origin=null,direction=null){
+function sketchEdgeExtension(hit,offset,origin=null,direction=null,tolerance=8){
  const bodies=[...meshes.values()];
  const boundaries=sketchBoundarySnap.segments(bodies,sketchBasis,offset);
  const viewDirection=camera.getWorldDirection(new THREE.Vector3());
- return sketchBoundarySnap.extension(bodies,sketchBasis,offset,hit,screenPoint,{boundaries,origin,direction,viewDirection,sourceVisible:p=>gridBoundaryPointVisible(p,camera,bodies)});
+ return sketchBoundarySnap.extension(bodies,sketchBasis,offset,hit,screenPoint,{boundaries,origin,direction,viewDirection,tolerance,sourceVisible:p=>gridBoundaryPointVisible(p,camera,bodies)});
 }
-function snapSketchSize(point,event){
- delete host.dataset.rectSnap;
- delete host.dataset.sizeSnap;
+function sizeOptions(event){
+ const {step,strength,targets}=snapSettings.value;
+ const increment=targets.size&&$('snap-enabled').checked;
+ return {step,strength,increment,altKey:event.altKey,enabled:increment||targets.equal};
+}
+function sizeSnapText(name,index=0){
+ const ref=activeSizes[index]?.match;
+ return (ref?ref.label+' '+Number(ref.size.toFixed(5))+' mm':name+'を'+snapSettings.value.step+' mm単位で吸着')+'（Altで解除）';
+}
+function snapSketchSize(point,event,refs){
+ delete host.dataset.rectSnap;delete host.dataset.sizeSnap;
+ activeSizes=[];
  if(!sketch||!firstPoint||arcDrag)return point;
- const profile=$('profile').value;
- if(!['rect','line','circle'].includes(profile)||polygonMode)return point;
- const options={start:firstPoint,point,project:screenPoint,kind:host.dataset.snapKind,edge:snappedBoundaryEdge(point),
-  enabled:$('snap-enabled').checked,altKey:event.altKey};
+ const profile=$('profile').value,kind=host.dataset.snapKind,previous=snapHistory.sizes||[];
+ snapHistory.sizes=[];
+ if(!['rect','line','circle'].includes(profile))return point;
+ const options={...sizeOptions(event),start:firstPoint,point,project:screenPoint,kind,edge:snappedBoundaryEdge(point)};
+ const matches=snapSettings.value.targets.equal?refs.matches:{};
  if(profile==='rect'){
-  const result=rectangleSizeSnap({...options,basis:sketchBasis,locked:rectDimensionLocks,centered:centerRectangle});
-  if(result.axes.length)host.dataset.rectSnap=result.axes.join(',');
+  const locked=rectDimensionLocks.map((value,i)=>value||activeInference?.axes?.includes(i));
+  const result=rectangleSizeSnap({...options,kind:kind==='align'?'free':kind,basis:sketchBasis,locked,centered:centerRectangle,
+   previous,matches:[matches.width,matches.height]});
+  if(result.axes.length){
+   host.dataset.rectSnap=result.axes.join(',');
+   snapHistory.sizes=activeSizes=result.targets;
+  }
   return result.point;
  }
  const diameter=profile==='circle',angleLocked=!diameter&&$('lock-angle').checked;
  const locked=diameter?circleDiameterLocked:$('lock-length').checked;
- // Compare projected distances along the actual line when its angle is fixed.
- if(angleLocked&&!locked&&options.kind==='free'&&$('live-angle').value&&Math.abs(Number($('live-angle').value))<=360){
-  options.point=constrainedPoint(point);
+ if(angleLocked&&!locked&&kind==='free'&&$('live-angle').value&&Math.abs(Number($('live-angle').value))<=360)options.point=constrainedPoint(point);
+ if(kind==='align'&&activeInference?.axes?.length===1){
+  // Preserve the reference coordinate when an independent size can also fit.
+  const direction=activeInference.axes[0]===0?sketchBasis.v:sketchBasis.u;
+  options.kind='boundary';
+  options.edge=[point.clone().addScaledVector(direction,-20000),point.clone().addScaledVector(direction,20000)];
  }
- const snapped=radialSizeSnap({...options,diameter,angleLocked,locked});
- if(snapped)host.dataset.sizeSnap=diameter?'diameter':'length';
- return snapped??point;
+ const result=radialSizeResult({...options,factor:polygonMode?polygonSize.factor:diameter?2:1,polygon:polygonMode,angleLocked,locked,
+  previous:previous[0],matches:polygonMode?[]:matches[diameter?'diameter':'length']});
+ if(result){
+  host.dataset.sizeSnap=polygonMode?'polygon':diameter?'diameter':'length';
+  snapHistory.sizes=activeSizes=[result.target];
+ }
+ return result?.point??point;
 }
 function currentSizeSnap(){
- if(!sketch||!firstPoint||!lastDrawPoint||arcDrag||polygonMode)return '';
+ if(!sketch||!firstPoint||!lastDrawPoint||arcDrag)return '';
+ if(polygonMode)return host.dataset.sizeSnap==='polygon'&&!circleDiameterLocked?polygonSize.name:'';
  if(host.dataset.sizeSnap==='diameter'&&$('profile').value==='circle'&&!circleDiameterLocked)return '直径';
  if(host.dataset.sizeSnap==='length'&&$('profile').value==='line'&&!$('lock-length').checked)return '長さ';
  return '';
 }
+
+// Infer directions and distances on the sketch plane. Orthographic camera
+// projection is affine, so three samples suffice for all screen tolerances.
+function smartCandidates(hit,event,context,angle){
+ if(event.altKey||arcDrag||context.rim)return [];
+ const profile=$('profile').value;
+ if(firstPoint&&(profile==='circle'&&circleDiameterLocked||profile==='line'&&$('lock-length').checked))return [];
+ const zero=screenPoint(hit),u=screenPoint(hit.clone().add(sketchBasis.u)),v=screenPoint(hit.clone().add(sketchBasis.v));
+ const distance=(a,b)=>Math.hypot((a[0]-b[0])*(u.x-zero.x)+(a[1]-b[1])*(v.x-zero.x),
+  (a[0]-b[0])*(u.y-zero.y)+(a[1]-b[1])*(v.y-zero.y));
+ const locked=profile==='rect'&&firstPoint?rectDimensionLocks:[];
+ const items=inferenceCandidates({refs:context.refs,hit:sketchUV(hit),start:firstPoint?sketchUV(firstPoint):null,
+  profile,options:snapSettings.value,distance,locked,angle,previous:snapHistory.smart});
+ return items.filter(c=>!locked.some(Boolean)||c.kind==='align').map(c=>({...c,point:sketchWorld(c.uv)}));
+}
+
 function snapToGrid(hit,event={}){
- const pointer=screenPoint(hit),offset=sketchOrigin.dot(sketchBasis.n),context={points:[],crossings:[]},lockedAngle=$('profile').value==='line'&&firstPoint&&$('lock-angle').checked&&!$('lock-length').checked?Number($('live-angle').value):null,direction=lockedAngle!==null&&Number.isFinite(lockedAngle)?sketchBasis.u.clone().multiplyScalar(Math.cos(lockedAngle*Math.PI/180)).addScaledVector(sketchBasis.v,Math.sin(lockedAngle*Math.PI/180)):null,options={origin:direction?firstPoint:null,direction,accept:p=>gridBoundaryPointVisible(p,camera,[...meshes.values()])};
- if($('snap-enabled').checked&&!(firstPoint&&$('profile').value==='line'&&$('lock-length').checked)){
-  const displayGrid=sketchGrid?.visible?sketchGrid:grid;
-  const solid=solidGridCrossings(displayGrid,offset,hit,options);
-  const drawn=gridBoundarySnap.candidates(displayGrid,currentGridSketchSegments(offset),sketchBasis,offset,hit,screenPoint,options);
-  for(const [kind,crossings] of [['gridBoundary',solid],['gridSketch',drawn]])for(const c of crossings)context.crossings.push({...c,kind,segments:[c.boundary,c.gridLine]});
-  context.crossings.sort((a,b)=>a.distance-b.distance);
-  if(!arcDrag)context.extension=sketchEdgeExtension(hit,offset,options.origin,direction);
+ const profile=$('profile').value,pointer=screenPoint(hit),offset=sketchOrigin.dot(sketchBasis.n);
+ const {targets,strength}=snapSettings.value,threshold=snapThresholds(strength);
+ const refs=snapReferences(features,meshes.values(),sketchBasis,offset,sketchBoundarySnap);
+ const context={points:[],crossings:[],threshold,refs,targets};
+ const lockedAngle=profile==='line'&&firstPoint&&$('lock-angle').checked&&!$('lock-length').checked?Number($('live-angle').value):null;
+ const direction=lockedAngle!==null&&Number.isFinite(lockedAngle)?sketchBasis.u.clone().multiplyScalar(Math.cos(lockedAngle*Math.PI/180)).addScaledVector(sketchBasis.v,Math.sin(lockedAngle*Math.PI/180)):null;
+ const bodies=[...meshes.values()],options={origin:direction?firstPoint:null,direction,tolerance:threshold.scale*8,accept:p=>gridBoundaryPointVisible(p,camera,bodies)};
+ const key=JSON.stringify([sketchBasis.u.toArray(),sketchBasis.v.toArray(),offset,firstPoint?.toArray(),profile,polygonMode,centerRectangle,
+  numericSketchSnapLocked(),lockedAngle,!!arcDrag,!!event.altKey,$('snap-enabled').checked,gridStep,camera.quaternion.toArray(),camera.zoom]);
+ if(snapHistory.refs!==refs||snapHistory.key!==key)snapHistory={refs,key};
+ if(!(firstPoint&&profile==='line'&&$('lock-length').checked)){
+  if(sketchGridEnabled()&&targets.intersection){
+   const displayGrid=sketchGrid?.visible?sketchGrid:grid;
+   const solid=targets.boundary?solidGridCrossings(displayGrid,offset,hit,options):[];
+   const drawn=gridBoundarySnap.candidates(displayGrid,currentGridSketchSegments(offset),sketchBasis,offset,hit,screenPoint,options);
+   for(const [kind,crossings] of [['gridBoundary',solid],['gridSketch',drawn]])for(const c of crossings)context.crossings.push({...c,kind,segments:[c.boundary,c.gridLine]});
+   context.crossings.sort((a,b)=>a.distance-b.distance);
+  }
+  if(!arcDrag&&targets.extension&&$('snap-enabled').checked)context.extension=sketchEdgeExtension(hit,offset,options.origin,direction,options.tolerance);
  }
  const automatic=automaticSketchSnap(hit,event,context),kind=host.dataset.snapKind;
- if(numericSketchSnapLocked()||arcDrag||hingeSketchUsesVisibleRim()){
-  clearSketchSnapChoice();
-  const feedback=kind==='edgeExtension'?context.extension:context.gridLine;
-  if(feedback)sketchSnapFeedback.show(feedback,sketchBasis.n);
-  return snapSketchSize(automatic,event);
- }
- const distance=p=>{const q=screenPoint(p);return Math.hypot(q.x-pointer.x,q.y-pointer.y);},extras=[...context.points.filter(c=>options.accept(c.point)),...context.crossings];
+ const distance=p=>{const q=screenPoint(p);return Math.hypot(q.x-pointer.x,q.y-pointer.y);};
+ const locked=numericSketchSnapLocked()||arcDrag||context.rim;
+ const extras=locked?[]:[...context.points.filter(c=>options.accept(c.point)),...context.crossings];
  if(context.extension)extras.push(context.extension);
- const boundary=sketchBoundarySnap.snap(meshes.values(),sketchBasis,offset,hit,screenPoint,options);if(boundary&&options.accept(boundary))extras.push({point:boundary,kind:'boundary',distance:distance(boundary)});
- if($('snap-enabled').checked){const p=sketchBasis.u.clone().multiplyScalar(Math.round(hit.dot(sketchBasis.u)/gridStep)*gridStep).addScaledVector(sketchBasis.v,Math.round(hit.dot(sketchBasis.v)/gridStep)*gridStep).addScaledVector(sketchBasis.n,offset);if(distance(p)<6&&options.accept(p))extras.push({point:p,kind:'grid',distance:distance(p)});}
- const preferred=extras.find(c=>c.kind===kind&&c.point.distanceToSquared(automatic)<1e-12)||{point:automatic,kind,distance:distance(automatic)},key=JSON.stringify([sketchBasis.u.toArray(),sketchBasis.v.toArray(),offset,firstPoint?.toArray(),$('profile').value,$('snap-enabled').checked,gridStep,camera.quaternion.toArray(),camera.zoom]);
- const chosen=sketchSnapCycle.resolve(kind==='free'?extras:[preferred,...extras.sort((a,b)=>a.distance-b.distance)],pointer,features,key);
- host.dataset.snapCandidates=JSON.stringify(sketchSnapCycle.items.map(c=>({kind:c.kind,point:c.point.toArray()})));host.dataset.snapCandidateIndex=String(sketchSnapCycle.index);sketchSnapFeedback.show(chosen,sketchBasis.n);
- if(chosen){host.dataset.snapKind=chosen.kind;return snapSketchSize(chosen.point,event).clone();}
- return snapSketchSize(automatic,event);
+ if(!locked){
+  const boundary=targets.boundary&&sketchBoundarySnap.snap(meshes.values(),sketchBasis,offset,hit,screenPoint,options);
+  if(boundary&&options.accept(boundary))extras.push({point:boundary,kind:'boundary',distance:distance(boundary)});
+  const gridPoint=sketchGridIntersection(hit);
+  if(gridPoint&&options.accept(gridPoint))extras.push({point:gridPoint,kind:'grid',distance:distance(gridPoint)});
+ }
+ const smart=smartCandidates(hit,event,context,lockedAngle);
+ const old=snapHistory.fixed;
+ const exact=['center','endpoint','intersection','midpoint','circumference'].includes(kind);
+ const releasePixels=(old?.kind==='midpoint'?2*threshold.scale:threshold.pixels)*threshold.release;
+ if(old&&!exact&&distance(old.point)<releasePixels){
+  extras.unshift(old);
+ }
+ const base=extras.find(c=>c.kind===kind&&c.point.distanceToSquared(automatic)<1e-12)||
+  (kind==='gridLine'&&context.gridLine)||{point:automatic,kind,distance:distance(automatic)};
+ const suggested=smart[0];
+ // Fixed contacts outrank suggestions. On a circular rim prefer the exact
+ // tangent or quadrant over a point on its display tessellation.
+ let preferred=base;
+ if(!exact&&suggested){
+  const rim=['quadrant','tangent'].includes(suggested.kind);
+  if(kind==='free'||kind==='angle'&&(suggested.priority<1.5||suggested.distance+.25<base.distance)||
+    rim&&(['boundary','referenceBoundary'].includes(kind)||
+      ['grid','gridLine','gridSketch','gridBoundary'].includes(kind)&&suggested.point.distanceToSquared(base.point)<1e-10))preferred=suggested;
+ }
+ if(old&&!exact&&extras.includes(old)&&(kind==='free'||kind==='angle'||base.distance>threshold.pixels*.5))preferred=old;
+ let chosen=preferred;
+ if(locked){
+  sketchSnapCycle.clear();delete host.dataset.snapCandidates;delete host.dataset.snapCandidateIndex;
+ }else{
+  const items=[...extras,...smart];
+  if(kind!=='free')items.push(base);
+  items.sort((a,b)=>a.distance-b.distance);
+  if(preferred.kind!=='free')items.unshift(preferred);
+  chosen=sketchSnapCycle.resolve(items,pointer,refs,key)||base;
+  host.dataset.snapCandidates=JSON.stringify(sketchSnapCycle.items.map(c=>({kind:c.kind,point:c.point.toArray()})));
+  host.dataset.snapCandidateIndex=String(sketchSnapCycle.index);
+ }
+ snapHistory.fixed=!chosen.sliding&&['center','endpoint','midpoint','intersection','grid','gridSketch','gridBoundary','quadrant','tangent','spacing'].includes(chosen.kind)?chosen:null;
+ activeInference=chosen.label?chosen:null;snapHistory.smart=activeInference?.id;
+ host.dataset.snapKind=chosen.kind;sketchSnapFeedback.show(chosen,sketchBasis.n);
+ return snapSketchSize(chosen.point,event,refs).clone();
 }
 
 
 window.addEventListener('keydown',e=>{
- if(e.key!=='Tab'||e.ctrlKey||e.altKey||e.metaKey||!sketch||arcDrag||!lastSketchPointer||numericSketchSnapLocked()||document.activeElement?.matches('input:not([type=checkbox]):not([type=radio]),textarea,select,[contenteditable=true]'))return;
+ if(e.key!=='Tab'||e.ctrlKey||e.altKey||e.metaKey||!sketch||arcDrag||!lastSketchPointer||numericSketchSnapLocked()||document.querySelector('dialog[open]')||document.activeElement?.matches('input:not([type=checkbox]):not([type=radio]),textarea,select,[contenteditable=true]'))return;
  const r=renderer.domElement.getBoundingClientRect(),p=referencePointer;if(!p||p.x<r.left||p.x>r.right||p.y<r.top||p.y>r.bottom||sketchSnapCycle.items.length<2)return;
  e.preventDefault();e.stopImmediatePropagation();sketchSnapCycle.cycle(e.shiftKey?-1:1);const hit=planePoint(lastSketchPointer);if(hit){if(firstPoint&&$('profile').value==='spline'){lastDrawPoint=hit.clone();updateSplinePreview(hit);showSnap(hit);}else if(firstPoint)previewEndpoint(hit);else showSnap(hit);}
 },{capture:true});
 renderer.domElement.addEventListener('pointerleave',e=>{if(!e.buttons)clearSketchSnapChoice();});
 
 function sketchGridIntersection(hit){
- if(!$('snap-enabled').checked)return null;
+ if(!sketchGridEnabled())return null;
  const point=sketchBasis.u.clone().multiplyScalar(Math.round(hit.dot(sketchBasis.u)/gridStep)*gridStep)
   .addScaledVector(sketchBasis.v,Math.round(hit.dot(sketchBasis.v)/gridStep)*gridStep)
   .addScaledVector(sketchBasis.n,sketchOrigin.dot(sketchBasis.n));
  const from=screenPoint(hit),to=screenPoint(point);
- return Math.hypot(to.x-from.x,to.y-from.y)<=6?point:null;
+ return Math.hypot(to.x-from.x,to.y-from.y)<=snapThresholds(snapSettings.value.strength).pixels?point:null;
 }
 function automaticSketchSnap(hit,event={},context=null){
  delete host.dataset.sketchSnapAngle;
  delete host.dataset.sketchSnapAxis;
  
+ const {targets,threshold,refs}=context,scale=threshold.scale;
  const pointer=screenPoint(hit),references=hingeReferences();
  const perimeterSnap=hingeCirclePerimeterPoint(pointer,references);
- if(perimeterSnap){host.dataset.snapKind='circumference';return perimeterSnap;}
+ if(targets.circle&&perimeterSnap){context.rim=true;host.dataset.snapKind='circumference';return perimeterSnap;}
  const directRim=hingeSketchUsesVisibleRim();
  let hingeSnap=null,hingeDistance=10,hingeDepth=Infinity;
  for(const ref of references){
@@ -2012,64 +2126,69 @@ function automaticSketchSnap(hit,event={},context=null){
    if(distance<hingeDistance-.5||Math.abs(distance-hingeDistance)<=.5&&depth<hingeDepth){hingeSnap=p;hingeDistance=distance;hingeDepth=depth;}
   }
  }
- if(hingeSnap){host.dataset.snapKind='center';return hingeSnap;}
- const tolerance=6;let best=null,dist=tolerance,kind='grid';
- const consider=(p,k)=>{const a=screenPoint(p),b=screenPoint(hit),d=Math.hypot(a.x-b.x,a.y-b.y);if(d<(k==='midpoint'?2:tolerance))context?.points.push({point:p.clone(),kind:k,distance:d});if(d<Math.min(dist,k==='midpoint'?2:tolerance)){dist=d;best=p.clone();kind=k;}};
- for(const f of features.filter(f=>f.kind==='sketch'&&!f.groupHidden)){const basis=basisFor(f),o=planeCoordinates(f);if(basis.n.distanceTo(sketchBasis.n)>1e-5||Math.abs(o.offset-sketchOrigin.dot(sketchBasis.n))>1e-5)continue;const r={...f,offset:o.offset},points=sketchPoints(f);if(f.profile==='ellipse'){
-  for(let i=0;i<4;i++)consider(worldPoint(r,points[i*(points.length-1)/4]),'endpoint');
- }else if(f.profile!=='circle')for(const p of (f.profile==='spline'?[points[0],points.at(-1)]:points))consider(worldPoint(r,p),'endpoint');if(['line','rect','polyline'].includes(f.profile)&&!f.arc)for(let i=1;i<points.length;i++)consider(worldPoint(r,[(points[i][0]+points[i-1][0])/2,(points[i][1]+points[i-1][1])/2]),'midpoint');if(['circle','ellipse','rect'].includes(f.profile))consider(new THREE.Vector3(f.x,f.y,f.z),'center');}
- for(const mesh of meshes.values()){
-  if(!mesh.visible)continue;mesh.updateWorldMatrix(true,false);const onPlane=p=>Math.abs(p.dot(sketchBasis.n)-sketchOrigin.dot(sketchBasis.n))<1e-4;
-  for(const ref of mesh.userData.references||[]){const p=new THREE.Vector3(...ref.point).applyMatrix4(mesh.matrixWorld);if(onPlane(p))consider(p,ref.kind==='midpoint'?'midpoint':'center');}
-  const geometry=mesh.children[0]?.geometry,edge=cadPosition(geometry);if(!edge)continue;
-  for(const point of solidVertexPoints(geometry)){const p=new THREE.Vector3(...point).applyMatrix4(mesh.matrixWorld);if(onPlane(p))consider(p,'endpoint');}
-  for(let i=0;i<edge.count;i+=2){if(geometry.userData.circularEdges?.has(i)||geometry.userData.arcEdges?.has(i))continue;const p=new THREE.Vector3().fromBufferAttribute(edge,i).applyMatrix4(mesh.matrixWorld),q=new THREE.Vector3().fromBufferAttribute(edge,i+1).applyMatrix4(mesh.matrixWorld);if(onPlane(p)&&onPlane(q))consider(p.clone().add(q).multiplyScalar(.5),'midpoint');}
- }
- for(const p of getIntersectionPoints())if(Math.abs(p.dot(sketchBasis.n)-sketchOrigin.dot(sketchBasis.n))<1e-4)consider(p,'intersection');const spline=$('profile').value==='spline';if(spline)for(const p of splinePoints)consider(sketchBasis.u.clone().multiplyScalar(p[0]).addScaledVector(sketchBasis.v,p[1]).addScaledVector(sketchBasis.n,sketchOrigin.dot(sketchBasis.n)),'endpoint');host.dataset.snapKind=kind;if(best)return best;
+ if(targets.center&&hingeSnap){context.rim=true;host.dataset.snapKind='center';return hingeSnap;}
+ const tolerance=threshold.pixels;let best=null,dist=tolerance,kind='grid';
+ const consider=(p,k)=>{
+  if(!targets[k])return;
+  const a=screenPoint(p),d=Math.hypot(a.x-pointer.x,a.y-pointer.y);
+  if(d>=(k==='midpoint'?2*scale:tolerance))return;
+  context.points.push({point:p,kind:k,distance:d});
+  if(d<dist){dist=d;best=p;kind=k;}
+ };
+ for(const {point,kind} of refs.points)consider(point,kind);
+ if(targets.intersection)for(const p of getIntersectionPoints())if(Math.abs(p.dot(sketchBasis.n)-sketchOrigin.dot(sketchBasis.n))<1e-4)consider(p,'intersection');
+ if($('profile').value==='spline')for(const p of splinePoints)consider(sketchWorld(p),'endpoint');
+ if(best){host.dataset.snapKind=kind;return best;}
  const lockedAngle=$('profile').value==='line'&&firstPoint&&$('lock-angle').checked&&!$('lock-length').checked?Number($('live-angle').value):null;
  const direction=lockedAngle!==null&&Number.isFinite(lockedAngle)?sketchBasis.u.clone().multiplyScalar(Math.cos(lockedAngle*Math.PI/180)).addScaledVector(sketchBasis.v,Math.sin(lockedAngle*Math.PI/180)):null;
- const offset=sketchOrigin.dot(sketchBasis.n),options={origin:direction?firstPoint:null,direction};
+ const offset=sketchOrigin.dot(sketchBasis.n),options={origin:direction?firstPoint:null,direction,tolerance:scale*8};
  const boundaryExtension=context?.extension?.projected||context?.extension?.boundaryCrossing?context.extension:null;
- if($('snap-enabled').checked&&!(firstPoint&&$('profile').value==='line'&&$('lock-length').checked)){
+ if(sketchGridEnabled()&&!(firstPoint&&$('profile').value==='line'&&$('lock-length').checked)){
   const crossing=context?.crossings[0];
   if(crossing&&(!boundaryExtension||crossing.distance<=boundaryExtension.distance)){host.dataset.snapKind=crossing.kind;return crossing.point;}
  }
- if(sketch&&firstPoint&&$('profile').value==='line'&&!arcDrag&&!$('lock-length').checked&&!event.altKey){
-  const uv=p=>[p.dot(sketchBasis.u),p.dot(sketchBasis.v)],world=p=>sketchBasis.u.clone().multiplyScalar(p[0]).addScaledVector(sketchBasis.v,p[1]).addScaledVector(sketchBasis.n,offset),segments=[];
-  for(const f of features)if(f.kind==='sketch'&&!f.groupHidden&&!f.arc&&['line','rect','polyline'].includes(f.profile))for(const {a,b}of sketchSegments(f))if(Math.abs(a.dot(sketchBasis.n)-offset)<1e-5&&Math.abs(b.dot(sketchBasis.n)-offset)<1e-5)segments.push({a:uv(a),b:uv(b),kind:'sketch'});
-  for(const [a,b]of sketchBoundarySnap.segments(meshes.values(),sketchBasis,offset))segments.push({a:uv(a),b:uv(b),kind:'solid'});
-  const result=snapSketchLinePerpendicular(uv(hit),uv(firstPoint),segments,{project:p=>screenPoint(world(p)),angle:lockedAngle});
-  if(result.snapped){host.dataset.snapKind=result.kind==='solid'?'perpendicularBoundary':'perpendicularSketch';return world(result.point);}
+ if(targets.direction&&sketch&&firstPoint&&$('profile').value==='line'&&!arcDrag&&!$('lock-length').checked&&!event.altKey){
+  const result=snapSketchLinePerpendicular(sketchUV(hit),sketchUV(firstPoint),refs.lines,{project:p=>screenPoint(sketchWorld(p)),angle:lockedAngle,scale});
+  if(result.snapped){host.dataset.snapKind=result.kind==='solid'?'perpendicularBoundary':'perpendicularSketch';return sketchWorld(result.point);}
  }
  if(boundaryExtension){host.dataset.snapKind=boundaryExtension.kind;return boundaryExtension.point;}
- const boundary=sketchBoundarySnap.snap(meshes.values(),sketchBasis,offset,hit,screenPoint,options);
- const reference=sketchWorkingFace&&meshes.get(sketchWorkingFace.bodyId)?.visible?sketchBoundarySnap.reference(referenceFaceGrid(sketchWorkingFace),sketchBasis,offset,hit,screenPoint,options):null;
+ const boundary=targets.boundary&&sketchBoundarySnap.snap(meshes.values(),sketchBasis,offset,hit,screenPoint,options);
+ const reference=targets.boundary&&sketchWorkingFace&&meshes.get(sketchWorkingFace.bodyId)?.visible?sketchBoundarySnap.reference(referenceFaceGrid(sketchWorkingFace),sketchBasis,offset,hit,screenPoint,options):null;
  const distance=p=>{const q=screenPoint(p);return Math.hypot(q.x-pointer.x,q.y-pointer.y);};
  if(reference&&(!boundary||distance(reference)<distance(boundary))){host.dataset.snapKind='referenceBoundary';return reference;}
  if(boundary&&(!context?.extension||distance(boundary)<=context.extension.distance)){host.dataset.snapKind='boundary';return boundary;}
  if(context?.extension){host.dataset.snapKind='edgeExtension';return context.extension.point;}
- if(sketch&&firstPoint&&$('profile').value==='line'&&!arcDrag&&!$('lock-length').checked&&!event.altKey){const world=p=>sketchBasis.u.clone().multiplyScalar(p[0]).addScaledVector(sketchBasis.v,p[1]).addScaledVector(sketchBasis.n,offset),result=snapSketchLineAxis([hit.dot(sketchBasis.u),hit.dot(sketchBasis.v)],[firstPoint.dot(sketchBasis.u),firstPoint.dot(sketchBasis.v)],{project:p=>screenPoint(world(p)),angle:lockedAngle});if(result.snapped){host.dataset.snapKind='axis';const labels={XY:['X','Y'],XZ:['X','Z'],YZ:['Z','Y'],CUSTOM:['作図X','作図Y']};host.dataset.sketchSnapAxis=(labels[$('plane').value]||labels.CUSTOM)[result.axis==='x'?0:1];return world(result.point);}}
- if(sketch&&firstPoint&&$('profile').value==='line'&&!arcDrag&&!$('lock-length').checked&&!event.altKey&&$('snap-enabled').checked){
-  const uv=p=>[p.dot(sketchBasis.u),p.dot(sketchBasis.v)],world=p=>sketchBasis.u.clone().multiplyScalar(p[0]).addScaledVector(sketchBasis.v,p[1]).addScaledVector(sketchBasis.n,offset),origin=uv(firstPoint),point=uv(hit),delta=[point[0]-origin[0],point[1]-origin[1]],angled=lockedAngle===null&&$('line-angle-snap').checked?snapSketchLineAngle(delta,{project:p=>screenPoint(world([origin[0]+p[0],origin[1]+p[1]])),step:sketchAngleStep($('line-angle-step').value)}):null,angle=lockedAngle??(angled?.snapped&&Math.abs(angled.angle/90-Math.round(angled.angle/90))<1e-9?angled.angle:null);
-  if(angle!==null){const displayGrid=sketchGrid?.visible?sketchGrid:grid,segments=gridBoundarySnap.segments(displayGrid,sketchBasis,offset).map(segment=>({a:uv(segment[0]),b:uv(segment[1]),world:segment})),result=snapSketchLineToGrid(point,origin,segments,{angle,project:p=>screenPoint(world(p))});if(result.snapped){const target=world(result.point);if(gridBoundaryPointVisible(target,camera,[...meshes.values()])){host.dataset.snapKind='gridLine';host.dataset.sketchSnapAngle=String(angle);const candidate={point:target,kind:'gridLine',distance:result.distance,segments:[result.segment.world]};if(context){context.gridLine=candidate;context.points.push(candidate);}return target;}}}
+ if(sketch&&firstPoint&&$('profile').value==='line'&&!arcDrag&&!$('lock-length').checked&&!event.altKey&&targets.direction){const world=p=>sketchBasis.u.clone().multiplyScalar(p[0]).addScaledVector(sketchBasis.v,p[1]).addScaledVector(sketchBasis.n,offset),result=snapSketchLineAxis([hit.dot(sketchBasis.u),hit.dot(sketchBasis.v)],[firstPoint.dot(sketchBasis.u),firstPoint.dot(sketchBasis.v)],{project:p=>screenPoint(world(p)),angle:lockedAngle,scale});if(result.snapped){host.dataset.snapKind='axis';const labels={XY:['X','Y'],XZ:['X','Z'],YZ:['Z','Y'],CUSTOM:['作図X','作図Y']};host.dataset.sketchSnapAxis=(labels[$('plane').value]||labels.CUSTOM)[result.axis==='x'?0:1];return world(result.point);}}
+ if(sketch&&firstPoint&&$('profile').value==='line'&&!arcDrag&&!$('lock-length').checked&&!event.altKey&&sketchGridEnabled()){
+  const uv=p=>[p.dot(sketchBasis.u),p.dot(sketchBasis.v)],world=p=>sketchBasis.u.clone().multiplyScalar(p[0]).addScaledVector(sketchBasis.v,p[1]).addScaledVector(sketchBasis.n,offset),origin=uv(firstPoint),point=uv(hit),delta=[point[0]-origin[0],point[1]-origin[1]],angled=lockedAngle===null&&$('line-angle-snap').checked?snapSketchLineAngle(delta,{project:p=>screenPoint(world([origin[0]+p[0],origin[1]+p[1]])),step:sketchAngleStep($('line-angle-step').value),scale}):null,angle=lockedAngle??(angled?.snapped&&Math.abs(angled.angle/90-Math.round(angled.angle/90))<1e-9?angled.angle:null);
+  if(angle!==null){const displayGrid=sketchGrid?.visible?sketchGrid:grid,segments=gridBoundarySnap.segments(displayGrid,sketchBasis,offset).map(segment=>({a:uv(segment[0]),b:uv(segment[1]),world:segment})),result=snapSketchLineToGrid(point,origin,segments,{angle,tolerance:8*scale,project:p=>screenPoint(world(p))});if(result.snapped){const target=world(result.point);if(gridBoundaryPointVisible(target,camera,[...meshes.values()])){host.dataset.snapKind='gridLine';host.dataset.sketchSnapAngle=String(angle);const candidate={point:target,kind:'gridLine',distance:result.distance,segments:[result.segment.world]};if(context){context.gridLine=candidate;context.points.push(candidate);}return target;}}}
  }
  const gridPoint=sketchGridIntersection(hit);
  if(gridPoint){host.dataset.snapKind='grid';return gridPoint;}
- if(sketch&&firstPoint&&$('profile').value==='line'&&!arcDrag&&!$('lock-angle').checked&&$('line-angle-snap').checked&&!event.altKey){const delta=hit.clone().sub(firstPoint),world=p=>firstPoint.clone().addScaledVector(sketchBasis.u,p[0]).addScaledVector(sketchBasis.v,p[1]),result=snapSketchLineAngle([delta.dot(sketchBasis.u),delta.dot(sketchBasis.v)],{project:p=>screenPoint(world(p)),step:sketchAngleStep($('line-angle-step').value)});if(result.snapped){host.dataset.snapKind='angle';host.dataset.sketchSnapAngle=String(result.angle);return world(result.point);}}
+ if(sketch&&firstPoint&&$('profile').value==='line'&&!arcDrag&&!$('lock-angle').checked&&$('line-angle-snap').checked&&!event.altKey){const delta=hit.clone().sub(firstPoint),world=p=>firstPoint.clone().addScaledVector(sketchBasis.u,p[0]).addScaledVector(sketchBasis.v,p[1]),result=snapSketchLineAngle([delta.dot(sketchBasis.u),delta.dot(sketchBasis.v)],{project:p=>screenPoint(world(p)),step:sketchAngleStep($('line-angle-step').value),scale});if(result.snapped){host.dataset.snapKind='angle';host.dataset.sketchSnapAngle=String(result.angle);return world(result.point);}}
  host.dataset.snapKind='free';return hit.clone();
 }
 function showSnap(hit,basis=sketchBasis){
  if(sketch)sketchBannerPoint=hit;
- const kind=host.dataset.snapKind||'grid',labels={gridLine:'＋ グリッド線',gridSketch:'× グリッドとスケッチ線の交点',gridBoundary:'× グリッドとソリッドの交点',edgeExtension:'× ソリッドの辺を延長した交点',perpendicularBoundary:'⊥ ソリッド境界へ垂直',perpendicularSketch:'⊥ スケッチ線へ垂直',axis:'⊥ '+(host.dataset.sketchSnapAxis||'作図')+'軸へ垂直',angle:'∠ '+(host.dataset.sketchSnapAngle||'0')+'°（'+sketchAngleStep($('line-angle-step').value)+'°吸着）',endpoint:'□ 端点',midpoint:'△ 中点',center:'⊙ 中心',point:'● スケッチ点',circumference:'◯ 円周',boundary:'◇ ソリッド境界',referenceBoundary:'◇ フィレット前の境界',grid:'＋ 交点',free:'自由位置',intersection:'× 交点'},icons={gridLine:'+',gridSketch:'×',gridBoundary:'×',edgeExtension:'×',perpendicularBoundary:'⊥',perpendicularSketch:'⊥',axis:'⊥',angle:'∠',endpoint:'□',midpoint:'△',center:'⊙',point:'●',circumference:'◯',boundary:'◇',referenceBoundary:'◇',grid:'+',free:'○',intersection:'×'};const p=hit.clone().project(camera);$('snap-icon').hidden=kind==='free'||kind==='grid'&&!$('snap-enabled').checked;$('snap-icon').textContent=icons[kind];$('snap-icon').style.color=['gridLine','gridSketch','gridBoundary','edgeExtension','angle','axis','perpendicularBoundary','perpendicularSketch'].includes(kind)?'#087f5b':'';$('snap-icon').style.left=((p.x+1)/2*host.clientWidth)+'px';$('snap-icon').style.top=((-p.y+1)/2*host.clientHeight)+'px';$('snap-readout').hidden=false;$('snap-readout').textContent=labels[kind]+' '+fmt(hit.dot(basis.u))+' , '+fmt(hit.dot(basis.v))+' mm · グリッド '+gridStep+' mm'+(sketchSnapCycle.items.length>1?' ／ 候補 '+(sketchSnapCycle.index+1)+'/'+sketchSnapCycle.items.length+' · Tabで切替（Shiftで逆順）':'');
- const size=currentSizeSnap();
+ const kind=host.dataset.snapKind||'grid',labels={gridLine:'＋ グリッド線',gridSketch:'× グリッドとスケッチ線の交点',gridBoundary:'× グリッドとソリッドの交点',edgeExtension:'× ソリッドの辺を延長した交点',perpendicularBoundary:'⊥ ソリッド境界へ垂直',perpendicularSketch:'⊥ スケッチ線へ垂直',axis:'⊥ '+(host.dataset.sketchSnapAxis||'作図')+'軸へ垂直',angle:'∠ '+(host.dataset.sketchSnapAngle||'0')+'°（'+sketchAngleStep($('line-angle-step').value)+'°吸着）',endpoint:'□ 端点',midpoint:'△ 中点',center:'⊙ 中心',point:'● スケッチ点',circumference:'◯ 円周',boundary:'◇ ソリッド境界',referenceBoundary:'◇ フィレット前の境界',grid:'＋ 交点',free:'自由位置',intersection:'× 交点'},icons={gridLine:'+',gridSketch:'×',gridBoundary:'×',edgeExtension:'×',perpendicularBoundary:'⊥',perpendicularSketch:'⊥',axis:'⊥',angle:'∠',endpoint:'□',midpoint:'△',center:'⊙',point:'●',circumference:'◯',boundary:'◇',referenceBoundary:'◇',grid:'+',free:'○',intersection:'×'};if(activeInference?.kind===kind){labels[kind]=activeInference.label;icons[kind]=inferenceSymbol(kind);}
+ const p=hit.clone().project(camera);$('snap-icon').hidden=kind==='free'||kind==='grid'&&!$('snap-enabled').checked;$('snap-icon').textContent=icons[kind];$('snap-icon').style.color=inferenceSymbol(kind)||['gridLine','gridSketch','gridBoundary','edgeExtension','angle','axis','perpendicularBoundary','perpendicularSketch'].includes(kind)?'#087f5b':'';$('snap-icon').style.left=((p.x+1)/2*host.clientWidth)+'px';$('snap-icon').style.top=((-p.y+1)/2*host.clientHeight)+'px';$('snap-readout').hidden=false;$('snap-readout').textContent=labels[kind]+' '+fmt(hit.dot(basis.u))+' , '+fmt(hit.dot(basis.v))+' mm · '+(sketchGridEnabled()?'グリッド '+gridStep+' mm':'グリッド吸着 OFF')+(sketchSnapCycle.items.length>1?' ／ 候補 '+(sketchSnapCycle.index+1)+'/'+sketchSnapCycle.items.length+' · Tabで切替（Shiftで逆順）':'');
+ const size=currentSizeSnap(),matching=[];
  if(size){
   const fixed=size==='長さ'&&$('lock-angle').checked;
-   const detail=fixed?'角度を固定':$('snap-readout').textContent.replace(/^自由位置 /,'');
-   $('snap-readout').textContent=size+'を1 mm単位で吸着（Altで解除）　'+detail;
+  const detail=fixed?'角度を固定':$('snap-readout').textContent.replace(/^自由位置 /,'');
+  $('snap-readout').textContent=sizeSnapText(size)+'　'+detail;
+  if(activeSizes[0]?.match)matching.push(activeSizes[0].match);
  }else if(sketch&&firstPoint&&$('profile').value==='rect'&&host.dataset.rectSnap){
-  const snapped=host.dataset.rectSnap.split(',').filter(i=>!rectDimensionLocks[i]).map(i=>i==='0'?'幅':'高さ');
-  if(snapped.length)$('snap-readout').textContent=snapped.join('・')+'を1 mm単位で吸着（Altで解除）　'+$('snap-readout').textContent;
+  const snapped=host.dataset.rectSnap.split(',').filter(i=>!rectDimensionLocks[i]);
+  const summary=snapped.map(i=>{
+   if(activeSizes[i]?.match)matching.push(activeSizes[i].match);
+   return i==='0'?'幅':'高さ';
+  });
+  if(snapped.length)$('snap-readout').textContent=(matching.length?snapped.map((axis,i)=>sizeSnapText(summary[i],axis)).join(' ／ '):sizeSnapText(summary.join('・')))+'　'+$('snap-readout').textContent;
+ }else if(arcDrag?.result&&host.dataset.sizeSnap==='arc'){
+  $('snap-readout').textContent='半径 '+Number(arcDrag.result.radius.toFixed(5))+' mm ／ '+sizeSnapText('半径');
  }
+ inferenceView.show(activeInference,matching,hit,sketchWorld);
 }
 function finishSketch(message=true){if(sketch&&$('profile').value==='point')boxSelection?.cancel();splineDisplayFeature=null;splineEditor?.closeSimplify();clearSketchSnapChoice();lineConstruction=false;constructionToggle.hidden=true;solidBoundaryFillLabel.hidden=true;solidBoundaryFill?.clear({forget:true});delete host.dataset.drawingConstruction;lastSketchPointer=null;delete host.dataset.sizeSnap;sketchBannerPoint=null;delete host.dataset.sketchSnapAngle;delete host.dataset.sketchSnapAxis;connectedSketch=null;updateConnectedSketchUI();splineEditor?.cancelDrag();splineEditor?.closeMenu();pendingDrawingFace=sketchWorkingFace=null;$('sketch-dimensions').hidden=true;$('center-rectangle-guides').setAttribute('hidden','');$('center-rectangle-origin').setAttribute('hidden','');polygonMode=false;channelMode=false;channelReverse=false;channelDirection.hidden=true;channelEditDirection.hidden=true;channelResize?.hide();channelArrow?.hide();restoreChannelSource();$('profile').querySelector('[value=rect]').textContent='長方形';$('polygon-dimensions').hidden=true;clearArcDrag();$('circle-dimensions').hidden=true;if(!sketch)return;if(sketchPan){const id=sketchPan.id;sketchPan=null;if(renderer.domElement.hasPointerCapture(id))renderer.domElement.releasePointerCapture(id);}$('snap-icon').hidden=true;if(splinePreview){disposeObject(splinePreview);splinePreview=null;}delete host.dataset.splinePreviewPoints;sketch=false;firstPoint=null;lastDrawPoint=null;chainStart=null;chainCount=0;controls.enabled=true;$('sketch-banner').hidden=true;$('line-dimensions').hidden=true;$('snap-readout').hidden=true;host.style.cursor='';for(const marker of [sketchMarker,snapMarker])if(marker)disposeObject(marker);sketchMarker=null;snapMarker=null;if(message)notifySketchFinished(sketchSession());}
 function stopLineDrawing(){if(stage!=='sketch'||$('profile').value!=='line')return false;$('cancel').click();$('status').textContent='線分の作図を終了しました。確定済みの線は残ります';return true;}
@@ -2086,7 +2205,7 @@ $('draw').onclick=()=>{dimensionMeasure?.close();const wasSketchStage=stage==='s
  notify(f.profile==='point'?'クリックで点を配置 · 左ドラッグで範囲の中心に点を配置 · Escで終了':f.profile==='spline'?'フィット点をクリック · Backspaceで1点戻す · 始点で閉じる / Enterで確定':f.profile==='circle'?'中心、円周の順にクリック':f.profile==='rect'&&centerRectangle?'中心、角の順にクリック。幅・高さで全体の寸法を指定できます':'始点、終点の順にクリック。Enterで確定、Escで中止できます');
 };
 function planePoint(event,{snap=true}={}){if(sketch&&snap)lastSketchPointer={clientX:event.clientX,clientY:event.clientY,altKey:!!event.altKey};const rect=renderer.domElement.getBoundingClientRect();pointer.set((event.clientX-rect.left)/rect.width*2-1,-(event.clientY-rect.top)/rect.height*2+1);raycaster.setFromCamera(pointer,camera);const hit=new THREE.Vector3();return raycaster.ray.intersectPlane(new THREE.Plane().setFromNormalAndCoplanarPoint(sketchBasis.n,sketchOrigin),hit)?(snap?snapToGrid(hit,event):hit):null;}
-function constrainedPoint(hit){if($('profile').value==='circle'&&firstPoint&&circleDiameterLocked){const diameter=polygonMode?Number($('polygon-radius').value)*2:Number($('live-diameter').value);if(!$('live-diameter').value||!Number.isFinite(diameter)||diameter<.1||diameter>10000)throw Error('直径は0.1〜10000 mmで入力してください');const direction=hit.clone().sub(firstPoint);direction.addScaledVector(sketchBasis.n,-direction.dot(sketchBasis.n));if(direction.length()<1e-8)direction.copy(sketchBasis.u);return firstPoint.clone().addScaledVector(direction.normalize(),diameter/2);}
+function constrainedPoint(hit){if($('profile').value==='circle'&&firstPoint&&circleDiameterLocked){const diameter=polygonMode?polygonSize.radius()*2:Number($('live-diameter').value);if(!Number.isFinite(diameter)||diameter<.1||diameter>10000)throw Error('直径は0.1〜10000 mmで入力してください');const direction=hit.clone().sub(firstPoint);direction.addScaledVector(sketchBasis.n,-direction.dot(sketchBasis.n));if(direction.length()<1e-8)direction.copy(sketchBasis.u);return firstPoint.clone().addScaledVector(direction.normalize(),diameter/2);}
  if($('profile').value==='rect'&&firstPoint){const d=hit.clone().sub(firstPoint),values=[d.dot(sketchBasis.u),d.dot(sketchBasis.v)];for(let i=0;i<2;i++)if(rectDimensionLocks[i]){const input=$('sketch-dim-'+i),value=Number(input.value);if(!input.value||!Number.isFinite(value)||value<.1||value>10000)throw Error('幅・高さは0.1〜10000 mmで入力してください');values[i]=(values[i]<0?-1:1)*value/(centerRectangle?2:1);}return firstPoint.clone().addScaledVector(sketchBasis.u,values[0]).addScaledVector(sketchBasis.v,values[1]);}
  if($('profile').value!=='line'||!firstPoint)return hit;
  const delta=hit.clone().sub(firstPoint);let length=delta.length(),angle=Math.atan2(delta.dot(sketchBasis.v),delta.dot(sketchBasis.u))*180/Math.PI;
@@ -2097,14 +2216,14 @@ function constrainedPoint(hit){if($('profile').value==='circle'&&firstPoint&&cir
 function updateDraw(point){
  draftTouched=true;
  const delta=point.clone().sub(firstPoint),du=delta.dot(sketchBasis.u),dv=delta.dot(sketchBasis.v);let center;
- if($('profile').value==='circle'){center=firstPoint;$('diameter').value=precise(Math.max(.1,Math.hypot(du,dv)*2));$('angle').value=polygonMode?precise(Math.atan2(dv,du)*180/Math.PI):0;if(polygonMode&&!circleDiameterLocked&&document.activeElement!==$('polygon-radius'))$('polygon-radius').value=Number((Math.hypot(du,dv)).toFixed(2));if(!circleDiameterLocked&&document.activeElement!==$('live-diameter'))$('live-diameter').value=Number(Number($('diameter').value).toFixed(2));}
+ if($('profile').value==='circle'){center=firstPoint;$('diameter').value=precise(Math.max(.1,Math.hypot(du,dv)*2));$('angle').value=polygonMode?precise(Math.atan2(dv,du)*180/Math.PI):0;if(polygonMode&&!circleDiameterLocked)$('polygon-radius').value=Number((Math.hypot(du,dv)*polygonSize.factor).toFixed(5));if(!circleDiameterLocked&&document.activeElement!==$('live-diameter'))$('live-diameter').value=Number(Number($('diameter').value).toFixed(activeSizes[0]?.match?5:2));}
  else{center=$('profile').value==='rect'&&centerRectangle?firstPoint.clone():firstPoint.clone().add(point).multiplyScalar(.5);if($('profile').value==='line'){
   const length=Math.hypot(du,dv),angle=Math.atan2(dv,du)*180/Math.PI;$('width').value=precise(Math.max(.1,length));$('angle').value=precise(angle);
-  if(!$('lock-length').checked)$('live-length').value=Number(length.toFixed(2));if(!$('lock-angle').checked)$('live-angle').value=Number(angle.toFixed(2));
+  if(!$('lock-length').checked)$('live-length').value=Number(length.toFixed(activeSizes[0]?.match?5:2));if(!$('lock-angle').checked)$('live-angle').value=Number(angle.toFixed(2));
  }else{$('width').value=precise(Math.max(.1,Math.abs(du)*(centerRectangle?2:1)));$('height').value=precise(Math.max(.1,Math.abs(dv)*(centerRectangle?2:1)));$('angle').value=0;}}
  for(const k of ['x','y','z'])$(k).value=precise(center[k]);syncFields();
 }
-function previewEndpoint(hit){try{lastDrawPoint=hit.clone();const p=constrainedPoint(hit);if(firstPoint)updateDraw(p);showSnap(p);if(firstPoint&&$('profile').value==='line'&&($('lock-length').checked||$('lock-angle').checked)&&host.dataset.snapKind!=='gridLine'){if(!currentSizeSnap())$('snap-readout').textContent='寸法を固定（交点吸着より優先）';if(snapMarker)snapMarker.visible=false;}$('dimension-error').textContent='';$('circle-dimension-error').textContent='';return p;}catch(e){$('dimension-error').textContent=appErrorMessage(e);$('circle-dimension-error').textContent=appErrorMessage(e);return null;}}
+function previewEndpoint(hit){try{lastDrawPoint=hit.clone();const p=constrainedPoint(hit);if(firstPoint)updateDraw(p);showSnap(p);if(firstPoint&&$('profile').value==='line'&&($('lock-length').checked||$('lock-angle').checked)&&host.dataset.snapKind!=='gridLine'){if(!currentSizeSnap()&&!activeInference)$('snap-readout').textContent='寸法を固定（交点吸着より優先）';if(snapMarker)snapMarker.visible=false;}$('dimension-error').textContent='';$('circle-dimension-error').textContent='';return p;}catch(e){$('dimension-error').textContent=appErrorMessage(e);$('circle-dimension-error').textContent=appErrorMessage(e);return null;}}
 function placeEndpoint(hit){
  const p=previewEndpoint(hit);if(!p)return;const delta=p.clone().sub(firstPoint);if(delta.length()<($('profile').value==='circle'?.049999:$('profile').value==='rect'&&centerRectangle?.049999:.1)||($('profile').value==='rect'&&(Math.abs(delta.dot(sketchBasis.u))<(centerRectangle?.05:.1)||Math.abs(delta.dot(sketchBasis.v))<(centerRectangle?.05:.1)))){notify('始点から離れた終点を指定してください');return;}
  const repeatRectangle=$('profile').value==='rect',repeatChannel=channelMode,continuous=$('profile').value==='line'&&$('continuous-line').checked;
@@ -4216,9 +4335,20 @@ $('edge-chamfer').after(edgeRadiusSearch);
 function updateCircleInput(){const panel=polygonMode?$('polygon-dimensions'):$('circle-dimensions');$('polygon-dimensions').hidden=!polygonMode||!sketch||!firstPoint;$('circle-dimensions').hidden=polygonMode||!sketch||!firstPoint||$('profile').value!=='circle';panel.hidden=!(sketch&&firstPoint&&$('profile').value==='circle');const snapped=currentSizeSnap()==='直径';
  $('circle-dimensions').classList.toggle('size-snapped',snapped);
  if(panel.hidden)return;
- const hint=snapped?'直径を1 mm単位で吸着中。Altで解除できます。':'';
+ $('polygon-dimensions').classList.toggle('size-snapped',polygonMode&&!!currentSizeSnap());
+ const hint=snapped?sizeSnapText('直径'):'';
  if(!polygonMode&&$('live-diameter').title!==hint)$('live-diameter').title=hint;
- const point=screenPoint(firstPoint);panel.style.left=Math.max(8,Math.min(host.clientWidth-panel.offsetWidth-8,point.x+28))+'px';panel.style.top=Math.max(8,Math.min(host.clientHeight-panel.offsetHeight-8,point.y+24))+'px';}
+ const point=screenPoint(firstPoint),width=panel.offsetWidth,height=panel.offsetHeight;
+ // Reserve enough room to draw around the centre. The field stays in
+ // place as the pointer moves, so it remains easy to click or type into.
+ const right=host.clientWidth-point.x-width-10,left=point.x-width-10;
+ const onRight=right>=135||right>=left;
+ const gap=Math.min(135,Math.max(28,onRight?right:left));
+ const x=onRight?point.x+gap:point.x-width-gap;
+ const bottom=Math.max(8,measurementNavigation.offsetTop-height-45);
+ panel.style.left=Math.max(8,Math.min(host.clientWidth-width-8,x))+'px';
+ panel.style.top=Math.max(8,Math.min(Math.max(point.y-height*.35,8),bottom))+'px';
+}
 function previewCircleInput(){if(!firstPoint)return;previewEndpoint(lastDrawPoint||firstPoint.clone().addScaledVector(sketchBasis.u,Number($('live-diameter').value)/2||15));}
 installDirectDimensionInput(()=>{
  if($('tools-dialog').open)return $('cad-fields').querySelector('input[type="number"]:not(:disabled)');
@@ -5050,16 +5180,16 @@ function updateSketchDimensions(){
  const start=screenPoint(drawingStart),finish=screenPoint(end),delta=end.clone().sub(firstPoint),du=delta.dot(sketchBasis.u),dv=delta.dot(sketchBasis.v);
  const rect=profile==='rect',values=rect?[Math.abs(du)*(centerRectangle?2:1),Math.abs(dv)*(centerRectangle?2:1)]:[delta.length(),Math.atan2(dv,du)*180/Math.PI];
  const corner=screenPoint(drawingStart.clone().addScaledVector(sketchBasis.u,du*(rect&&centerRectangle?2:1)));
- const points=rect?[start,corner,finish,screenPoint(drawingStart.clone().addScaledVector(sketchBasis.v,dv*(centerRectangle?2:1))),start]:[start,finish];const sizes=[0,1].map(i=>{const f=$('sketch-dim-'+i).parentElement;return {width:f.offsetWidth,height:f.offsetHeight};});const positions=dimensionPositions(points,sizes,host.clientWidth,host.clientHeight);
+ const points=rect?[start,corner,finish,screenPoint(drawingStart.clone().addScaledVector(sketchBasis.v,dv*(centerRectangle?2:1))),start]:[start,finish];const sizes=[0,1].map(i=>{const f=$('sketch-dim-'+i).parentElement;return {width:f.offsetWidth,height:f.offsetHeight};});const positions=dimensionPositions(!rect&&!lastDrawPoint?[start]:points,sizes,host.clientWidth,host.clientHeight);
  for(let i=0;i<2;i++){const input=$('sketch-dim-'+i),locked=rect?rectDimensionLocks[i]:$(i?'lock-angle':'lock-length').checked;
  $('sketch-dim-label-'+i).textContent=rect?(i?'高さ mm':'幅 mm'):(i?'角度 °':'長さ mm');
  const snapped=!locked&&(rect?host.dataset.rectSnap?.split(',').includes(String(i)):i===0&&currentSizeSnap()==='長さ');
  input.parentElement.classList.toggle('size-snapped',!!snapped);
- input.title=snapped?'1 mm単位に吸着中。Altで解除できます。':'';
+ input.title=snapped?sizeSnapText(rect?(i?'高さ':'幅'):'長さ',i):'';
  // Typing locks the dimension. After unlocking, reflect the snapped
  // length even if the floating input still has keyboard focus.
  if(!locked&&(document.activeElement!==input||snapped)){
-  const value=String(Number(values[i].toFixed(2)));
+  const value=String(Number(values[i].toFixed(snapped&&activeSizes[i]?.match?5:2)));
   if(input.value!==value)input.value=value;
  }
  const field=input.parentElement;const active=document.activeElement;const waiting=active===input||(i===0&&!active?.matches('input,textarea,select'));field.classList.toggle('input-ready',waiting);field.classList.toggle('locked',locked);field.style.left=positions[i][0]+'px';field.style.top=positions[i][1]+'px';}
@@ -5209,10 +5339,19 @@ window.addEventListener('blur',()=>{sketchRightDown=null;});
 $('select-sketch-edge').onclick=()=>{finishSketch(false);stage='sketch';selected=null;dropPreview();syncFields();$('status').textContent='スケッチの線や点をクリック · Ctrl＋クリックで複数選択';};
 
 let arcDrag=null,arcPreview=null;
-function clearArcDrag(){if(arcPreview){disposeObject(arcPreview);arcPreview=null;}arcDrag=null;delete host.dataset.arcPreview;}
+function clearArcDrag(){if(arcDrag){clearSketchSnapChoice();delete host.dataset.sizeSnap;}if(arcPreview){disposeObject(arcPreview);arcPreview=null;}arcDrag=null;delete host.dataset.arcPreview;}
 function startArcDrag(e){if(e.button!==0||!sketch||!firstPoint||$('profile').value!=='line')return;const rect=host.getBoundingClientRect(),p=screenPoint(firstPoint);if(Math.hypot(e.clientX-rect.left-p.x,e.clientY-rect.top-p.y)>12)return;let tangent=[1,0];for(const f of [...features].reverse()){if(f.kind!=='sketch'||f.groupHidden)continue;const edges=sketchSegments(f),last=edges.at(-1),first=edges[0];if(last&&last.b.distanceTo(firstPoint)<1e-5){const d=last.b.clone().sub(last.a);tangent=f.arc?.endTangent||[d.dot(sketchBasis.u),d.dot(sketchBasis.v)];break;}if(first&&first.a.distanceTo(firstPoint)<1e-5){const d=first.a.clone().sub(first.b);tangent=[d.dot(sketchBasis.u),d.dot(sketchBasis.v)];break;}}const candidates=[];for(const f of features.filter(f=>f.kind==='sketch'&&!f.groupHidden))for(const edge of sketchSegments(f)){let d;if(edge.a.distanceTo(firstPoint)<1e-5)d=edge.a.clone().sub(edge.b);else if(edge.b.distanceTo(firstPoint)<1e-5)d=edge.b.clone().sub(edge.a);if(d){const t=[d.dot(sketchBasis.u),d.dot(sketchBasis.v)],length=Math.hypot(...t);if(length>1e-7)candidates.push(t.map(v=>v/length));}}arcDrag={start:firstPoint.clone(),tangent,candidates,x:e.clientX,y:e.clientY,moved:false,result:null};renderer.domElement.setPointerCapture(e.pointerId);}
-function updateArcDrag(e){if(!arcDrag)return;if(Math.hypot(e.clientX-arcDrag.x,e.clientY-arcDrag.y)<5&&!arcDrag.moved)return;arcDrag.moved=true;const hit=planePoint(e);if(!hit)return;const uv=p=>[p.dot(sketchBasis.u),p.dot(sketchBasis.v)];if(!arcDrag.sideChosen){const d=hit.clone().sub(arcDrag.start);if(arcDrag.candidates.length){const uv=[d.dot(sketchBasis.u),d.dot(sketchBasis.v)];arcDrag.tangent=arcDrag.candidates.reduce((best,t)=>Math.abs(t[0]*uv[0]+t[1]*uv[1])>Math.abs(best[0]*uv[0]+best[1]*uv[1])?t:best,arcDrag.candidates[0]);}const t=sketchBasis.u.clone().multiplyScalar(arcDrag.tangent[0]).addScaledVector(sketchBasis.v,arcDrag.tangent[1]).normalize(),along=d.dot(t);if(Math.abs(along)>viewHeight()/host.clientHeight*5){if(along<0)arcDrag.tangent=arcDrag.tangent.map(v=>-v);arcDrag.sideChosen=true;}}const arc=tangentArc(uv(arcDrag.start),uv(hit),arcDrag.tangent);arcDrag.result=arc;arcDrag.end=hit.clone();dropPreview();if(arcPreview){disposeObject(arcPreview);arcPreview=null;}if(!arc){$('status').textContent='円弧になる方向へドラッグしてください';return;}const offset=sketchOrigin.dot(sketchBasis.n),points=arc.points.map(p=>sketchBasis.u.clone().multiplyScalar(p[0]).addScaledVector(sketchBasis.v,p[1]).addScaledVector(sketchBasis.n,offset));arcPreview=sketchLine(new THREE.BufferGeometry().setFromPoints(points),{color:0x087ca5,depthTest:false,order:10});arcPreview.renderOrder=10;scene.add(arcPreview);host.dataset.arcPreview='true';showSnap(hit);$('status').textContent='接線円弧 · 半径 '+fmt(arc.radius)+' mm · 離して確定 / Escで中止';}
-function commitArcDrag(e){updateArcDrag(e);const drag=arcDrag;if(!drag?.result){clearArcDrag();return;}const arc=drag.result,end=drag.end.clone(),f={...current(),id:crypto.randomUUID(),name:'接線円弧',kind:'sketch',profile:'polyline',points:arc.points,closed:false,arc:{endTangent:arc.endTangent},x:sketchOrigin.x,y:sketchOrigin.y,z:sketchOrigin.z};try{setProject([...features,f]);clearArcDrag();firstPoint=end;lastDrawPoint=null;chainCount++;draftTouched=false;dropPreview();$('lock-length').checked=false;$('lock-angle').checked=false;sketchMarker?.position.copy(end);if(!$('continuous-line').checked||(chainCount>=3&&chainStart?.distanceTo(end)<1e-5))finishSketch(false);$('status').textContent='円弧を追加しました · 続けてクリックで線分 / 終点からドラッグで円弧';}catch(error){clearArcDrag();notify(appErrorMessage(error));}}
+function updateArcDrag(e){if(!arcDrag)return;if(Math.hypot(e.clientX-arcDrag.x,e.clientY-arcDrag.y)<5&&!arcDrag.moved)return;arcDrag.moved=true;let hit=planePoint(e);if(!hit)return;const uv=p=>[p.dot(sketchBasis.u),p.dot(sketchBasis.v)];if(!arcDrag.sideChosen){const d=hit.clone().sub(arcDrag.start);if(arcDrag.candidates.length){const uv=[d.dot(sketchBasis.u),d.dot(sketchBasis.v)];arcDrag.tangent=arcDrag.candidates.reduce((best,t)=>Math.abs(t[0]*uv[0]+t[1]*uv[1])>Math.abs(best[0]*uv[0]+best[1]*uv[1])?t:best,arcDrag.candidates[0]);}const t=sketchBasis.u.clone().multiplyScalar(arcDrag.tangent[0]).addScaledVector(sketchBasis.v,arcDrag.tangent[1]).normalize(),along=d.dot(t);if(Math.abs(along)>viewHeight()/host.clientHeight*5){if(along<0)arcDrag.tangent=arcDrag.tangent.map(v=>-v);arcDrag.sideChosen=true;}}
+ let arc=tangentArc(uv(arcDrag.start),uv(hit),arcDrag.tangent);
+ const result=arc&&arcRadiusSnap({...sizeOptions(e),enabled:$('snap-enabled').checked&&snapSettings.value.targets.size,
+  start:arcDrag.start,point:hit,project:screenPoint,kind:host.dataset.snapKind,radius:arc.radius,previous:snapHistory.arc});
+ snapHistory.arc=result?.target;
+ if(result){
+  hit=result.point;arc=tangentArc(uv(arcDrag.start),uv(hit),arcDrag.tangent);
+  host.dataset.sizeSnap='arc';
+ }
+ arcDrag.result=arc;arcDrag.end=hit.clone();dropPreview();if(arcPreview){disposeObject(arcPreview);arcPreview=null;}if(!arc){$('status').textContent='円弧になる方向へドラッグしてください';return;}const offset=sketchOrigin.dot(sketchBasis.n),points=arc.points.map(p=>sketchBasis.u.clone().multiplyScalar(p[0]).addScaledVector(sketchBasis.v,p[1]).addScaledVector(sketchBasis.n,offset));arcPreview=sketchLine(new THREE.BufferGeometry().setFromPoints(points),{color:0x087ca5,depthTest:false,order:10});arcPreview.renderOrder=10;scene.add(arcPreview);host.dataset.arcPreview='true';showSnap(hit);$('status').textContent='接線円弧 · 半径 '+fmt(arc.radius)+' mm · 離して確定 / Escで中止';}
+function commitArcDrag(e){updateArcDrag(e);const drag=arcDrag;if(!drag?.result){clearArcDrag();return;}const arc=drag.result,end=drag.end.clone(),f={...current(),id:crypto.randomUUID(),name:'接線円弧',kind:'sketch',mode:'solid',profile:'polyline',points:arc.points,closed:false,arc:{endTangent:arc.endTangent},x:sketchOrigin.x,y:sketchOrigin.y,z:sketchOrigin.z};try{setProject([...features,f]);clearArcDrag();firstPoint=end;lastDrawPoint=null;chainCount++;draftTouched=false;dropPreview();$('lock-length').checked=false;$('lock-angle').checked=false;sketchMarker?.position.copy(end);if(!$('continuous-line').checked||(chainCount>=3&&chainStart?.distanceTo(end)<1e-5))finishSketch(false);$('status').textContent='円弧を追加しました · 続けてクリックで線分 / 終点からドラッグで円弧';}catch(error){clearArcDrag();notify(appErrorMessage(error));}}
 renderer.domElement.addEventListener('pointercancel',()=>clearArcDrag());
 
 let mirrorSketchSelection=[],mirrorSourceSelection=new Map(),solidMirrorFaceReference=null,mirrorDistanceState=null;
@@ -5348,10 +5487,10 @@ function selectedMirrorPlane(kind){if(['GRID','POINTS'].includes(kind))return mi
  let a,b,n;if(selectedEdge){if(selectedEdge.circle||selectedEdge.arc||selectedEdge.curve)throw Error('円周・円弧ではなく直線の辺を選択してください');a=new THREE.Vector3(...selectedEdge.a);b=new THREE.Vector3(...selectedEdge.b);n=basisFor({plane:gridPlane}).n;}else{const entries=[...selectedSketchSegments];if(entries.length!==1||entries[0][1].size!==1)throw Error('基準にする直線を1本選択してください');const f=features.find(f=>f.id===entries[0][0]);if(!f||f.arc||['circle','ellipse','spline'].includes(f.profile))throw Error('基準にする直線を選択してください');const edge=sketchSegments(f).find(e=>entries[0][1].has(e.index));a=edge.a;b=edge.b;n=basisFor(f).n;}
  const normal=b.clone().sub(a).cross(n);if(normal.length()<1e-7)throw Error('辺が基準平面に垂直です。右上の基準平面を切り替えてください');return {mirrorNormal:normal.normalize().toArray(),mirrorOrigin:a.toArray()};}
 
-$('new-polygon').onclick=()=>{startFeature('circle','solid');$('draw').click();polygonMode=true;circleDiameterLocked=false;$('polygon-radius').value=15;notify('中心、頂点の順にクリック · 半径と辺の数を入力 / Tabで切替 / Enterで確定');};
+$('new-polygon').onclick=()=>{startFeature('circle','solid');$('draw').click();polygonMode=true;circleDiameterLocked=false;polygonSize.update();$('polygon-radius').value=Number((15*polygonSize.factor).toFixed(6));notify('中心、頂点の順にクリック · 半径または対辺寸法を選べます');};
 $('polygon-radius').addEventListener('input',()=>{circleDiameterLocked=true;previewCircleInput();});
-$('polygon-sides').addEventListener('input',()=>{if(firstPoint)previewCircleInput();});
-$('polygon-dimensions').onsubmit=e=>{e.preventDefault();if(firstPoint)placeEndpoint(lastDrawPoint||firstPoint.clone().addScaledVector(sketchBasis.u,Number($('polygon-radius').value)));};
+$('polygon-sides').addEventListener('input',()=>{polygonSize.update();clearSketchSnapChoice();if(!firstPoint)return;if(circleDiameterLocked||!lastSketchPointer)previewCircleInput();else refreshSketchSnap();});
+$('polygon-dimensions').onsubmit=e=>{e.preventDefault();if(firstPoint)placeEndpoint(lastDrawPoint||firstPoint.clone().addScaledVector(sketchBasis.u,polygonSize.radius()));};
 
 function visibleSketchFeatures(){return features.filter(f=>f.kind!=='sketch'||!f.groupHidden);}
 function assignSketchGroups(next){
@@ -7435,13 +7574,15 @@ sketchNumberTabs=createSketchNumberTabs({anchor:document.querySelector('.viewpor
 
 const sketchBanner=$('sketch-banner'),sketchViewport=host.parentElement;
 const sketchBannerHelp=installSketchDrawingHelp(sketchBanner,$('sketch-draw-instruction'));
-installSketchDrawingSettings(sketchBanner,[
+const sketchSettingsPanel=installSketchDrawingSettings(sketchBanner,[
+ ...snapSettings.controls,
  [solidBoundaryFillLabel,'ソリッド境界で自動的に囲む'],
  [lineAngleSnapLabel,'角度吸着'],
  [sketchBanner.querySelector('.continuous-label'),'連続線'],
  [autoTangentLabel,'接線の引き継ぎ'],
  [channelDirection,'コの字の開く向き'],
 ]);
+sketchSettingsPanel.append(snapSettings.open);
 sketchBannerPlacement=createSketchBannerPlacement({
  banner:sketchBanner,host,camera,
  header:[sketchViewport.querySelector('.viewport-title'),$('sketch-number-tabs'),$('snap-controls')],
@@ -7454,6 +7595,7 @@ sketchBannerPlacement=createSketchBannerPlacement({
 });
 function updateSketchBannerPlacement(){
  if(sketch){
+  inferenceView.paint();
   const profile=$('profile').value;
   const tool=channelMode?'channel':polygonMode?'polygon':profile==='rect'&&centerRectangle?'centerRect':profile;
   sketchBannerHelp.update({tool,started:profile==='spline'?splinePoints.length>0:!!firstPoint,connected:!!connectedSketch,arc:!!arcDrag?.moved});

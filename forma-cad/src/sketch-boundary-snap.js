@@ -32,9 +32,7 @@ export function closestBoundaryPoint(segments,hit,project,{tolerance=8,origin=nu
  return best;
 }
 
-const extensionTolerance=8;
-
-function nearProjectedLine(a,b,cursor,project,finite){
+function nearProjectedLine(a,b,cursor,project,finite,extensionTolerance){
  const p=project(a),q=project(b),dx=q.x-p.x,dy=q.y-p.y,length2=dx*dx+dy*dy;
  if(length2<1e-12)return false;
  const fraction=((cursor.x-p.x)*dx+(cursor.y-p.y)*dy)/length2;
@@ -86,7 +84,7 @@ export function createSketchBoundarySnap(){
  let cache=new WeakMap(),extensionCache=new WeakMap();
  return {
   clear(){cache=new WeakMap();extensionCache=new WeakMap();},
-  extension(meshes,basis,offset,hit,project,{boundaries=[],origin=null,direction=null,viewDirection=null,sourceVisible=()=>true}={}){
+  extension(meshes,basis,offset,hit,project,{boundaries=[],origin=null,direction=null,viewDirection=null,sourceVisible=()=>true,tolerance:extensionTolerance=8}={}){
    const cursor=project(hit),nearby=[],sources=[],viewSources=[],scratch=new THREE.Vector3(),line=new THREE.Line3();
    const alignment=viewDirection?.dot(basis.n);
    const oblique=Math.abs(alignment)>1e-4&&Math.abs(alignment)<1-1e-8;
@@ -152,13 +150,13 @@ export function createSketchBoundarySnap(){
    const collectProjected=edges=>{
     const targets=[];
     const addTarget=(a,b,source=null)=>{
-     if(nearProjectedLine(a,b,cursor,project,true))targets.push({points:[a,b],edge:b.clone().sub(a),source});
+     if(nearProjectedLine(a,b,cursor,project,true,extensionTolerance))targets.push({points:[a,b],edge:b.clone().sub(a),source});
     };
     for(const [a,b] of boundaries)addTarget(a,b);
     for(const source of edges)if(source.offPlane)addTarget(source.start,source.end,source);
     if(!targets.length)return;
     for(const source of edges){
-     if(!nearProjectedLine(source.start,source.end,cursor,project,false))continue;
+     if(!nearProjectedLine(source.start,source.end,cursor,project,false,extensionTolerance))continue;
      for(const target of targets){
       const crossing=projectedExtension(source,target,basis.n,scratch);
       if(crossing)consider(crossing);

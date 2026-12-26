@@ -298,6 +298,10 @@ async function verify(){
    console.log('PASS sensor drawing');
   }
 
+  if(['all','inference'].includes(scenario)){
+   const {verifySketchInference}=await import('./sketch-inference-browser.mjs');
+   await verifySketchInference({page,out,project,tool,wait,design,block,capture,save,readFile:fs.readFile});
+  }
   if(remote){
    const results=await Promise.all(comparisons);
    console.log('assets',results);

@@ -1,4 +1,4 @@
-const key=c=>c.kind+':'+c.point.toArray().map(v=>Math.round(v*1e6)).join(',');
+const key=c=>c.id??c.kind+':'+c.point.toArray().map(v=>Math.round(v*1e6)).join(',');
 
 // Keep the automatically preferred snap first. A manual choice survives the
 // mouse-up re-evaluation, small pointer motion and changes in candidate order.

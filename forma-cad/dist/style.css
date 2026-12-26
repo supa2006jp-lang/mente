@@ -1145,3 +1145,40 @@ button.form-control-point.invalid { background:#bc2634; }
 #sketch-dimensions .size-snapped,#circle-dimensions.size-snapped{box-shadow:0 0 0 2px #087d60,0 2px 6px #1f3f4830}
 #sketch-dimensions .size-snapped [id^=sketch-dim-label],#circle-dimensions.size-snapped label[for=live-diameter]{color:#006c53}
 #sketch-dimensions .size-snapped [id^=sketch-dim-label]::before,#circle-dimensions.size-snapped label[for=live-diameter]::before{content:'✓ ';font-weight:bold}
+/* Sketch inference, in canvas space only. Never exported as model geometry. */
+#sketch-smart-guides,#sketch-smart-note{position:absolute;pointer-events:none;left:0;top:0;z-index:8}
+.viewport:has(#sketch-banner:not([hidden])) #snap-readout{bottom:var(--snap-clearance,111px);max-width:calc(100% - 32px);border-radius:5px;z-index:7;font-variant-numeric:tabular-nums}
+#sketch-smart-guides{width:100%;height:100%;overflow:hidden;fill:none;stroke-linecap:round}
+#sketch-smart-guides .halo{stroke:#fff;stroke-width:3.6;opacity:.86}
+#sketch-smart-guides .guides{stroke:#047e70;stroke-width:1.7;stroke-dasharray:6 5}
+#sketch-smart-guides .marks{stroke:#047e70;stroke-width:1.7;fill:#fff}
+#sketch-smart-note{border:1px solid #51b8aa;border-radius:5px;background:#054c48;color:white;font-size:12px;line-height:18px;padding:2px 7px;white-space:nowrap;box-shadow:0 1px 4px #112a3840}
+#sketch-snap-options{color-scheme:light;box-sizing:border-box;width:min(504px,96vw);max-height:93dvh;overflow:auto;padding:0;color:#183b50;background:#f8fbfd;border:1px solid #acc7d7;border-radius:12px;font-size:14px;line-height:1.5;box-shadow:0 14px 54px #0a1d3340}
+#sketch-snap-options::backdrop{background:#10203663}
+#sketch-snap-options form{margin:0;display:flex;flex-direction:column;padding:18px;box-sizing:border-box;max-height:calc(93dvh - 2px)}
+#sketch-snap-options .snap-groups{overflow:auto;overscroll-behavior:contain;min-height:100px}
+#sketch-snap-options header,#sketch-snap-options footer{position:static;display:flex;justify-content:space-between;align-items:center;gap:8px;background:none;padding:0;border:0;min-height:0;height:auto;flex-wrap:wrap;flex:none}
+#sketch-snap-options footer{margin-top:10px}
+#sketch-snap-options h2{font-size:18px;letter-spacing:.02em;margin:0}
+#sketch-snap-options button,#sketch-snap-options input[type=number]{border:1px solid #aec7d6;background:white;color:#164059;border-radius:6px;font-size:14px;min-height:33px;padding:5px 12px;margin:0;width:auto}
+#sketch-snap-options button[type=submit]{background:#056e86;color:white;border-color:#056e86;min-width:82px}
+#sketch-snap-options [data-defaults]{margin-right:auto}
+#sketch-snap-options p{font-size:13px;color:#415d71;margin:9px 0}
+#sketch-snap-options fieldset,#sketch-snap-options section{min-width:0;margin:8px 0;padding:6px 12px 10px;background:#fff;border:1px solid #cbdce6;border-radius:7px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:2px 10px}
+#sketch-snap-options legend{padding:0 4px;color:#076278;font-weight:bold;font-size:13px}
+#sketch-snap-options label{display:flex;align-items:center;gap:8px;line-height:1.35;min-height:32px;color:#183b50;font-size:14px;cursor:pointer;margin:0}
+#sketch-snap-options input[type=checkbox]{width:17px;height:17px;accent-color:#047589;flex:none;margin:0}
+#sketch-snap-options section{align-items:center;padding-top:10px}
+#sketch-snap-options small{grid-column:1/-1;color:#415d71}
+#sketch-snap-options .snap-note{margin:12px 0 6px}
+#sketch-snap-options :focus-visible{outline:2px solid #0083bb;outline-offset:2px}
+#sketch-snap-options button:hover{border-color:#0083bb;box-shadow:0 0 0 1px #0083bb}
+#sketch-snap-options input:disabled{opacity:.6}
+#sketch-banner #sketch-snap-targets{border-color:#5792a9;color:#f1fbff;background:#24546b}
+#sketch-banner #sketch-drawing-settings:has(#sketch-snap-targets):not([hidden]){display:flex}
+#sketch-banner:has(#sketch-settings-toggle[aria-expanded=true]){z-index:10;max-height:max(98px,calc(100% - var(--sketch-banner-top,92px) - 10px));overflow:auto;overscroll-behavior:contain}
+#polygon-dimensions select{display:block;width:100%;color:#173a4f;font-size:13px;border:1px solid #84aabd;background:white;padding:4px;margin:8px 0 0}
+#polygon-dimensions.size-snapped{box-shadow:0 0 0 2px #087d60,0 2px 6px #1f3f4830}
+#polygon-dimensions.size-snapped strong::after{content:' ✓';color:#006c53}
+#polygon-dimensions label{color:#173a4f}
+@media(max-width:400px){#sketch-snap-options form{padding:13px}#sketch-snap-options label{font-size:13px}#sketch-snap-options section{grid-template-columns:1fr}}
