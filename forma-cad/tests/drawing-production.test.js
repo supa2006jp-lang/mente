@@ -119,6 +119,16 @@ test('a stepped bore distinguishes thread length, machining depth, wall, final b
  const combined=sectionMeasurements(data,s);
  assert.equal(combined.filter(d=>d.title==='おねじ長さ'&&dimensionValue(d)===12).length,1);
  assert.ok(!combined.some(d=>d.title==='外側の段差'&&dimensionValue(d)===12));
+ // The two shoulders are dimensioned on FRONT, where projected
+ // fillets may remove the nominal end points from the edge list.
+ section.plane={horizontal:[1,0,0],vertical:[0,0,-1]};
+ data.views.front={viewBox:section.viewBox,visible:[]};
+ const projected=combined.filter(m=>m.shoulder).map(m=>({...m,view:'front',feature:'production-section',
+  measurement:m.title,review:true,at:[-23,m.a[1]]}));
+ const checked=followProductionDimensions(data,projected,[s]);
+ assert.deepEqual(checked.map(d=>dimensionValue(d)),[10,9]);
+ assert.ok(checked.every(d=>!d.review));
+ assert.ok(followProductionDimensions(data,projected,[]).every(d=>d.review));
  const d={...measurements[0],feature:'production-section',measurement:'ねじ加工深さ',view:s.id,at:[22,-23.75],review:true};
  data.threads[0].length=13;
  const [updated]=followProductionDimensions(data,[d],[s]);
@@ -137,6 +147,9 @@ test('an edited bore keeps its own depth reference when two equal holes diverge'
  const refs={[cut]:{box:data.views[cut].viewBox}};
  const [next]=followProductionDimensions(revised,[d],[step],undefined,undefined,refs);
  near(dimensionValue(next),10);near(next.at[0],38);
+ const box=data.views[cut].viewBox.slice();box[2]+=1e-6;
+ const [stable]=followProductionDimensions(data,[d],[step],undefined,undefined,{[cut]:{box}});
+ assert.deepEqual(stable.at,d.at);
  const other=productionCandidates(revised,sheet,{...opts,dimensions:[next]});
  assert.ok(other.some(i=>i.title==='穴深さ'&&dimensionValue(i.dimension)===8));
  assert.ok(!other.some(i=>i.title==='穴深さ'&&dimensionValue(i.dimension)===10));
