@@ -10,7 +10,8 @@ export function installMoveAxisLabels(control,helper,camera,canvas,host){
   const tip=new THREE.Vector3();tip[axis]=sign*.6;return {arrow,el,tip};
  });
  function update(){
-  layer.hidden=!control.object||control.mode!=='translate'||!helper.visible;
+  const hidden=!control.object||control.mode!=='translate'||!helper.visible;
+  if(layer.hidden!==hidden)layer.hidden=hidden;
   if(!layer.hidden){
    helper.updateMatrixWorld(true);const r=canvas.getBoundingClientRect(),h=host.getBoundingClientRect(),center=control.object.getWorldPosition(new THREE.Vector3()).project(camera);
    for(const {arrow,el,tip} of labels){const p=tip.clone().applyMatrix4(arrow.matrixWorld).project(camera);el.hidden=!arrow.visible||p.z< -1||p.z>1;

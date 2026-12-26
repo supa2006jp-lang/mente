@@ -8,7 +8,10 @@ export function fitCommandToolbar(bar,{singleRowWhenFits=false}={}){
   pending=false;mutations.disconnect();
   // Re-read commands so tools installed after startup also participate.
   const items=[...bar.children].flatMap(el=>rows.includes(el)?[...el.children]:[el]);
-  for(const item of items)if(item.hasAttribute('data-overflow-priority'))item.hidden=item.hasAttribute('data-user-hidden');
+  for(const item of items)if(item.hasAttribute('data-overflow-priority')){
+   const hidden=item.hasAttribute('data-user-hidden');
+   if(item.hidden!==hidden)item.hidden=hidden;
+  }
   // Measure existing rows in place; rebuilding them on every resize can cause
   // toolbar observers to trigger each other and continuously resize the view.
   for(const row of rows)if(row.parentElement!==bar)bar.append(row);
@@ -42,12 +45,14 @@ export function fitCommandToolbar(bar,{singleRowWhenFits=false}={}){
   for(let i=0;i<rows.length;i++)for(let j=0;j<planned[i].length;j++){
    if(rows[i].children[j]!==planned[i][j])rows[i].insertBefore(planned[i][j],rows[i].children[j]||null);
   }
-  rows[1].hidden=!planned[1].some(item=>!item.hidden);
+  const hideSecond=!planned[1].some(item=>!item.hidden);
+  if(rows[1].hidden!==hideSecond)rows[1].hidden=hideSecond;
   const count=optional.filter(button=>button.hidden).length;
   const advanced=bar.querySelector('#advanced-tools');
   const title=count?'全コマンド（入りきらない '+count+' コマンドを含む）':'全コマンド';
   if(advanced&&advanced.title!==title)advanced.title=title;
-  bar.dataset.overflowCount=String(count);observe();
+  if(bar.dataset.overflowCount!==String(count))bar.dataset.overflowCount=String(count);
+  observe();
  }
  function schedule(){if(!pending){pending=true;requestAnimationFrame(fit);}}
  new ResizeObserver(schedule).observe(bar);observe();

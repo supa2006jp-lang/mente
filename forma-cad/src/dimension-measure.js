@@ -64,7 +64,11 @@ export function createDimensionMeasure({camera,canvas,host,getFeatures,getMeshes
  document.addEventListener('pointercancel',e=>{if(drag&&e.pointerId===drag.id)endDrag(true);},true);
  document.addEventListener('click',e=>{const item=annotation(e);if(item){e.preventDefault();e.stopImmediatePropagation();if(item.hasAttribute('data-dimension-delete'))removeDimension(Number(item.dataset.dimensionDelete));return;}if(active&&surface(e)&&!e.shiftKey){e.preventDefault();e.stopImmediatePropagation();}},true);
  document.addEventListener('keydown',e=>{if(drag&&e.key==='Escape'){e.preventDefault();e.stopImmediatePropagation();endDrag(true);return;}const label=e.target.closest?.('#dimension-measure-labels [data-dimension-label]');if(label&&['Delete','Backspace'].includes(e.key)){e.preventDefault();e.stopImmediatePropagation();removeDimension(Number(label.dataset.dimensionLabel));return;}if(active&&e.key==='Escape'){e.preventDefault();e.stopImmediatePropagation();close();}},true);
-
+  if(!active&&!records.length){
+   if(signature==='empty')return;
+   signature='empty';svg.replaceChildren();labels.replaceChildren();svg.style.display='none';
+   svg.dataset.measurements='[]';host.dataset.dimensionMeasurements='[]';return;
+  }
  function render(){
   const r=canvas.getBoundingClientRect();if(active){panel.style.left=Math.max(8,Math.min(innerWidth-290,r.right+8))+'px';panel.style.top=Math.max(12,Math.min(innerHeight-panel.offsetHeight-12,r.top+12))+'px';}
   const data=records.map(v=>({...v}));if(active&&origin&&hover&&phase==='b'&&q('[data-mode]').value==='two')data.push({...measurePointComponent(origin.point,hover.point,q('[data-component]').value),preview:true});

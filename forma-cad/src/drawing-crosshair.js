@@ -5,7 +5,9 @@ export function drawingCrosshair(host,canvas,isActive){
  canvas.addEventListener('pointerleave',()=>{pointer=null;update();});
  function update(){
   const active=isActive()&&!document.querySelector('dialog[open]');host.classList.toggle('drawing-crosshair-active',active);
-  marker.hidden=!active||!pointer;if(marker.hidden)return;
+  const hidden=!active||!pointer;
+  if(marker.hidden!==hidden)marker.hidden=hidden;
+  if(hidden)return;
   const rect=host.getBoundingClientRect();marker.style.left=(pointer.x-rect.left)+'px';marker.style.top=(pointer.y-rect.top)+'px';
  }
  return {update};

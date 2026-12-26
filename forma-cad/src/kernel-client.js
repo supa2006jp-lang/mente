@@ -208,7 +208,8 @@ export class KernelClient {
   const timer=setTimeout(()=>{const current=this.pending.get(this.active);if(this.pending.has(id)&&this.active!==id&&current?.payload.spec?.type==='exactExtrusionPreview')this.cancel(this.active);},replaceWaitMs);
   return result.finally(()=>clearTimeout(timer));
  }
- run(features,spec,{onProgress,onTiming,onCalculation,timeout,retry=false,document=features,automaticPreview=false,foreground=false}={}){
+ run(features,spec,{onProgress,onTiming,onCalculation,timeout,retry=false,document=features,automaticPreview=false,foreground=false,signal}={}){
+  if(signal?.aborted)return Promise.reject(cancelledCadJob());
   const precisionPreview=!foreground&&isPrecisionPreview(spec,automaticPreview);
   const descriptor=automaticPreview&&!isAutomaticPreview(spec)?{type:'preview',operation:spec}:spec;
   const key=foreground?null:previewTimeoutKey(descriptor);
@@ -228,9 +229,15 @@ export class KernelClient {
   }
   const maximum=kernelTimeout(features,spec);
   const limit=(spec.type==='machiningValueTrial'||isAutomaticPreview(descriptor))&&Number.isFinite(timeout)&&timeout>0?Math.min(timeout,maximum):maximum;
-  return this.request(compactExtrusionRequest(features,spec),limit,onProgress,onTiming,features,{
+  const job=this.request(compactExtrusionRequest(features,spec),limit,onProgress,onTiming,features,{
    features,spec:descriptor,automaticPreview,precisionPreview,timeoutKey:key,timeoutDocument:document
   },onCalculation);
+  if(!signal)return job;
+  // Closing a file preview must not cancel other work queued on this client.
+  const cancel=()=>this.cancel(job[requestId]);
+  if(signal.aborted)cancel();
+  else signal.addEventListener('abort',cancel,{once:true});
+  return job.finally(()=>signal.removeEventListener('abort',cancel));
  }
 }
 export const kernelClient=new KernelClient();

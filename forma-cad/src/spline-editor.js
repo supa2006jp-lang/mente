@@ -124,7 +124,12 @@ export function installSplineEditor({host,banner,sidebar,getState,project,getCon
    button.hidden=line.hidden=origin.z<-1||origin.z>1||pixels<1e-5;button.disabled=state.busy;button.style.left=x+'px';button.style.top=y+'px';line.setAttribute('x1',origin.x);line.setAttribute('y1',origin.y);line.setAttribute('x2',x);line.setAttribute('y2',y);
   }
  }
- function update(){simplify.update();const state=getState();if(menu&&(state?.busy||version(state)!==menuVersion))closeMenu();panel.hidden=layer.hidden=!state;if(!state){tangentPanel.hidden=true;clearSnap();}updateEffects(state);if(!state){if(drag){const d=drag;drag=null;release(d);}key=null;layer.replaceChildren();buttons=[];return;}
+ let inactive=false;
+ function update(){
+  simplify.update();const state=getState();
+  if(!state&&inactive&&!menu&&!drag&&!candidate&&!snapResult&&!simplifyFeature)return;
+  inactive=!state;
+  if(menu&&(state?.busy||version(state)!==menuVersion))closeMenu();panel.hidden=layer.hidden=!state;if(!state){tangentPanel.hidden=true;clearSnap();}updateEffects(state);if(!state){if(drag){const d=drag;drag=null;release(d);}key=null;layer.replaceChildren();buttons=[];return;}
   const parent=state.drawing?banner:sidebar;if(panel.parentElement!==parent)parent.append(panel);
   if(key!==state.key||buttons.length!==state.points.length){key=state.key;layer.replaceChildren();buttons=state.points.map((_,index)=>{const button=document.createElement('button');button.type='button';button.className='spline-fit-point';button.dataset.index=String(index);button.dataset.start=String(index===0);button.setAttribute('aria-label','フィット点 '+(index+1));button.title='フィット点 '+(index+1)+'：ドラッグで移動 / 右クリックで削除'+(index===0?' / 作図中はクリックで閉じる':'');button.onpointerdown=event=>start(event,index);layer.append(button);return button;});}
   buttons.forEach((button,index)=>{const p=project(state.points[index],state);button.hidden=p.z<-1||p.z>1||p.x<0||p.x>host.clientWidth||p.y<0||p.y>host.clientHeight;button.style.left=p.x+'px';button.style.top=p.y+'px';button.disabled=state.busy;button.title='フィット点 '+(index+1)+'：ドラッグで移動 / '+(state.drawing?'右クリックで曲線・直線切替':'右クリックで削除')+(index===0?' / クリックで閉じる':'');button.dataset.closing=String(index===0&&state.closing);});

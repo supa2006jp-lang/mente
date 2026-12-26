@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import {nearbyBounds} from './nearby-bounds.js';
 
 // GPU positions stay Float32. Drawing references retain the kernel's doubles;
 // reading the rendered buffer back would turn a shared boundary into a sliver.
@@ -26,7 +27,23 @@ export function restoreMeshCoordinates(displayed,native){
 
 // Polygon unions use an integer grid only to determine topology. Recover their
 // contour from the original segments instead of using quantized CAD coordinates.
-export function restoreContourPoint(point,segments,tolerance=Math.SQRT2*5e-6+1e-9){
+const contourTolerance=()=>Math.SQRT2*5e-6+1e-9;
+export function contourRestorer(segments,tolerance=contourTolerance()){
+ if(segments.length<=32)return point=>restoreContourPoint(point,segments,tolerance);
+ const near=nearbyBounds(segments.length,i=>{
+  const [[ax,ay],[bx,by]]=segments[i];
+  return [Math.min(ax,bx),Math.min(ay,by),0,Math.max(ax,bx),Math.max(ay,by),0];
+ });
+ return point=>{
+  const hits=[];
+  near(point[0],point[1],0,tolerance,i=>{hits.push(i);});
+  // Original order breaks exact distance ties. A vertex always wins over a
+  // segment projection, including where several triangles share an edge.
+  hits.sort((a,b)=>a-b);
+  return restoreContourPoint(point,hits.map(i=>segments[i]),tolerance);
+ };
+}
+export function restoreContourPoint(point,segments,tolerance=contourTolerance()){
  let vertex=null,vertexDistance=tolerance,nearest=point,distance=tolerance;
  for(const [a,b] of segments){
   for(const end of [a,b]){const d=Math.hypot(end[0]-point[0],end[1]-point[1]);if(d<vertexDistance){vertex=end;vertexDistance=d;}}

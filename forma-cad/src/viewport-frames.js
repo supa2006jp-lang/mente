@@ -3,6 +3,8 @@
 const overlays=new Set();
 let wake,painting=false;
 export function requestViewportRender(){wake?.();}
+export function requestCameraRender(){wake?.('camera');}
+export function requestHoverRender(){wake?.('hover');}
 export function requestOverlayFrame(callback){
  overlays.add(callback);
  if(!painting)requestViewportRender();
@@ -11,34 +13,44 @@ export function requestOverlayFrame(callback){
 export function cancelOverlayFrame(callback){overlays.delete(callback);}
 
 export function installViewportFrames({canvas,scene,render,release}){
- let frame=null,deadline=0,idleTimer=null,lost=false,suspended=false;
+ let frame=null,settleTimer=null,idleTimer=null,lost=false,suspended=false,full=false,cameraMoved=false,needsSettle=false;
  const visible=()=>!document.hidden&&!lost&&!suspended;
- function schedule(){
-  if(frame===null&&visible())frame=requestAnimationFrame(paint);
- }
- function invalidate(){
+ function invalidate(motion=false,settled=false){
   if(!visible())return;
   if(idleTimer!==null){clearTimeout(idleTimer);idleTimer=null;}
-  // Let layout settle and include the final update of labels throttled to 90 ms.
-  deadline=performance.now()+120;
-  schedule();
+  if(settleTimer!==null){clearTimeout(settleTimer);settleTimer=null;}
+  // A click, new geometry or other state change must never be downgraded to a
+  // camera-only frame by a later pointer event in the same animation frame.
+  full||=!motion;
+  cameraMoved||=motion==='camera';
+  needsSettle||=!settled;
+  if(frame===null)frame=requestAnimationFrame(paint);
  }
  function paint(time){
   frame=null;
   if(!visible())return;
+  const motion=full?'full':cameraMoved?'camera':'hover';
+  full=false;cameraMoved=false;
   painting=true;
   try{
    for(const update of [...overlays]){
     if(overlays.delete(update))update(time);
    }
-   render();
+   render(motion);
   }finally{painting=false;}
-  if(time<deadline)schedule();
-  if(frame===null)idleTimer=setTimeout(()=>{idleTimer=null;release();},30000);
+  // Camera damping and explicit scene updates schedule their own frames.
+  // Only one trailing refresh is needed for overlays throttled to 90 ms.
+  if(frame!==null)return;
+  if(needsSettle){
+   needsSettle=false;
+   settleTimer=setTimeout(()=>{settleTimer=null;invalidate(false,true);},120);
+  }
+  else idleTimer=setTimeout(()=>{idleTimer=null;release();},30000);
  }
  function pause(){
   if(frame!==null)cancelAnimationFrame(frame);
-  frame=null;
+  frame=null;full=false;cameraMoved=false;needsSettle=false;
+  clearTimeout(settleTimer);settleTimer=null;
   clearTimeout(idleTimer);idleTimer=null;
   release();
  }
@@ -46,10 +58,19 @@ export function installViewportFrames({canvas,scene,render,release}){
  const input=['pointerdown','pointermove','pointerup','pointercancel','pointerout','wheel',
   'keydown','keyup','click','dblclick','contextmenu','input','change','submit','reset',
   'focus','blur','scroll','resize','load','drop','close','toggle','transitionend'];
- for(const name of input)window.addEventListener(name,invalidate,{capture:true,passive:true});
+ function onInput(event){
+  const move=event.type==='pointermove';
+  // Moving across toolbar labels changes only CSS hover. Still capture drags,
+  // exits, clicks and commands that explicitly request a viewport update.
+  if(move&&!event.buttons&&event.target?.closest?.('.workspace-tabs,.top-menu-rail,nav.toolbar'))return;
+  if(event.target===canvas&&(event.type==='wheel'||move&&!(event.buttons&1))){
+   invalidate(move&&!event.buttons?'hover':'camera');
+  }else invalidate();
+ }
+ for(const name of input)window.addEventListener(name,onInput,{capture:true,passive:true});
  // Async tools may replace a preview without another input event. Ignore scene
  // edits made by the render pass itself (grids, highlights, selection helpers).
- const sceneChanged=()=>{if(!painting)invalidate();};
+ const sceneChanged=event=>{if(!painting)invalidate(event.child?.userData?.viewportHighlight?'hover':false);};
  scene.addEventListener('childadded',sceneChanged);
  scene.addEventListener('childremoved',sceneChanged);
  document.addEventListener('visibilitychange',()=>document.hidden?pause():invalidate());

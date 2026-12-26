@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import {retainEdgeCoordinates} from './cad-coordinates.js';
+import {nearbyBounds} from './nearby-bounds.js';
 import {arcEdges} from './arc-edges.js';
 import {circularEdges} from './circular-edges.js';
 // Boolean meshes can contain T junctions. EdgesGeometry treats their unmatched
@@ -19,10 +20,29 @@ export function bodyEdges(geometry, angle=28){
  // A rounded face outline and CSG can split adjacent curved facets differently.
  // Test nearby surface coverage, allowing smooth normals, not only coplanarity.
  const smooth=Math.cos(angle*Math.PI/180),nearest=new THREE.Vector3();
- const covered=(point,n)=>triangles.some(q=>q.n.dot(n)>smooth&&q.t.closestPointToPoint(point,nearest).distanceToSquared(point)<(epsilon*.4)**2);
- for(let i=0;i<ep.count;i+=2){const a=new THREE.Vector3().fromBufferAttribute(ep,i),b=new THREE.Vector3().fromBufferAttribute(ep,i+1),dir=b.clone().sub(a).normalize(),mid=a.clone().lerp(b,.5);
- const internal=triangles.some(({t,n})=>{if(Math.abs(n.dot(mid.clone().sub(t.a)))>epsilon*.1||t.closestPointToPoint(mid,new THREE.Vector3()).distanceTo(mid)>epsilon)return false;const side=n.clone().cross(dir).normalize().multiplyScalar(epsilon);return [.25,.5,.75].every(f=>{const p=a.clone().lerp(b,f);return covered(p.clone().add(side),n)&&covered(p.clone().sub(side),n);});});
- if(!internal)out.push(...a.toArray(),...b.toArray());
+ const near=nearbyBounds(triangles.length,i=>{
+  const {a,b,c}=triangles[i].t;
+  return [Math.min(a.x,b.x,c.x),Math.min(a.y,b.y,c.y),Math.min(a.z,b.z,c.z),
+   Math.max(a.x,b.x,c.x),Math.max(a.y,b.y,c.y),Math.max(a.z,b.z,c.z)];
+ });
+ const covered=(point,n)=>near(point.x,point.y,point.z,epsilon*.4,i=>{
+  const q=triangles[i];
+  return q.n.dot(n)>smooth&&q.t.closestPointToPoint(point,nearest).distanceToSquared(point)<(epsilon*.4)**2;
+ });
+ const delta=new THREE.Vector3(),side=new THREE.Vector3(),sample=new THREE.Vector3();
+ for(let i=0;i<ep.count;i+=2){
+  const a=new THREE.Vector3().fromBufferAttribute(ep,i),b=new THREE.Vector3().fromBufferAttribute(ep,i+1);
+  const dir=b.clone().sub(a).normalize(),mid=a.clone().lerp(b,.5);
+  const internal=near(mid.x,mid.y,mid.z,epsilon,j=>{
+   const {t,n}=triangles[j];
+   if(Math.abs(n.dot(delta.subVectors(mid,t.a)))>epsilon*.1||t.closestPointToPoint(mid,nearest).distanceTo(mid)>epsilon)return false;
+   side.crossVectors(n,dir).normalize().multiplyScalar(epsilon);
+   for(const f of [.25,.5,.75]){
+    if(!covered(sample.copy(a).lerp(b,f).add(side),n)||!covered(sample.copy(a).lerp(b,f).sub(side),n))return false;
+   }
+   return true;
+  });
+  if(!internal)out.push(...a.toArray(),...b.toArray());
  }
  raw.dispose();const result=new THREE.BufferGeometry();result.setAttribute('position',new THREE.Float32BufferAttribute(out,3));retainEdgeCoordinates(result,geometry);result.userData.circularEdges=circularEdges(result);result.userData.arcEdges=arcEdges(result);return result;
 }

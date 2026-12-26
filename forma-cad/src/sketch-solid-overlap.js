@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import Clipper from 'clipper-lib';
-import {basisFor} from './frames.js';
-import {preciseGeometry,restoreContourPoint} from './cad-coordinates.js';
+import {basisFor,orderTrianglePaths} from './frames.js';
+import {preciseGeometry,contourRestorer} from './cad-coordinates.js';
 import {sectionSegments,sectionCap} from './section-view.js';
 const SCALE=100000;
 function path(ring,outer=true){const p=ring.map(([x,y])=>({X:Math.round(x*SCALE),Y:Math.round(y*SCALE)}));if(Clipper.Clipper.Orientation(p)!==outer)p.reverse();return p;}
@@ -25,7 +25,7 @@ export function solidSketchSection(meshes,b,offset,{nativeSegments=null,heal=tru
    }
   }}finally{cap.dispose();g.dispose();}
  }
- const union=new Clipper.Clipper();union.AddPaths(coverage,Clipper.PolyType.ptSubject,true);let merged=[];
+ const union=new Clipper.Clipper();union.AddPaths(orderTrianglePaths(coverage),Clipper.PolyType.ptSubject,true);let merged=[];
  union.Execute(Clipper.ClipType.ctUnion,merged,Clipper.PolyFillType.pftNonZero,Clipper.PolyFillType.pftNonZero);
  if(heal)for(const delta of [20,-20]){const expand=new Clipper.ClipperOffset(2),next=[];expand.AddPaths(merged,Clipper.JoinType.jtMiter,Clipper.EndType.etClosedPolygon);expand.Execute(next,delta);merged=next;}
  return merged;
@@ -37,7 +37,8 @@ export function solidSketchBoundarySegments(meshes,b,offset){
  // filled display partitions but would move concave sketch endpoints.
  const nativeSegments=[],rings=solidSketchSection(meshes,b,offset,{nativeSegments,heal:false}),edges=[];
  const world=point=>b.u.clone().multiplyScalar(point[0]).addScaledVector(b.v,point[1]).addScaledVector(b.n,offset);
- for(const ring of rings){const points=ring.map(p=>world(restoreContourPoint([p.X/SCALE,p.Y/SCALE],nativeSegments)));for(let i=0;i<points.length;i++)edges.push([points[i],points[(i+1)%points.length]]);}
+ const restore=contourRestorer(nativeSegments);
+ for(const ring of rings){const points=ring.map(p=>world(restore([p.X/SCALE,p.Y/SCALE])));for(let i=0;i<points.length;i++)edges.push([points[i],points[(i+1)%points.length]]);}
  return edges;
 }
 

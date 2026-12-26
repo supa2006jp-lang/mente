@@ -11,9 +11,9 @@ export function circularEdges(geometry){
  const visited=new Set();
  for(const first of segments){
   if(visited.has(first))continue;
-  const chain=[],points=[],start=first.a;let current=start,edge=first,closed=false;
-  while(edge&&!chain.includes(edge)){
-   chain.push(edge);points.push(current.point);visited.add(edge);
+  const chain=new Set(),points=[],start=first.a;let current=start,edge=first,closed=false;
+  while(edge&&!chain.has(edge)){
+   chain.add(edge);points.push(current.point);visited.add(edge);
    const next=edge.a===current?edge.b:edge.a;
    if(next===start){closed=true;break;}
    if(next.edges.length!==2)break;

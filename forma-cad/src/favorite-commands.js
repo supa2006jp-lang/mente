@@ -139,23 +139,30 @@ export function installFavoriteCommands({bar,notify=()=>{}}){
   const available=catalogButtons(document),nextSignature=available.map(button=>button.id).sort().join('|');
   catalog=available;
   if(nextSignature!==signature){signature=nextSignature;if(dialog.open)renderRows();}
-  for(const button of catalog){const hidden=settings.hidden.includes(button.id);button.toggleAttribute('data-user-hidden',hidden);if(hidden)button.hidden=true;}
-  bar.hidden=settings.collapsed;
+  for(const button of catalog){const hidden=settings.hidden.includes(button.id);button.toggleAttribute('data-user-hidden',hidden);if(hidden&&!button.hidden)button.hidden=true;}
+  if(bar.hidden!==!!settings.collapsed)bar.hidden=!!settings.collapsed;
   const ordered=registeredOrder(settings).map(id=>catalog.find(button=>button.id===id));
   for(const [id,proxy] of proxies)if(!ordered.some(button=>button.id===id)){proxy.remove();proxies.delete(id);}
   for(const original of ordered){
    let proxy=proxies.get(original.id);if(!proxy){proxy=document.createElement('button');proxy.type='button';proxy.dataset.favoriteCommand=original.id;proxy.onclick=()=>{invokingFavorite=original.id;try{original.click();}finally{invokingFavorite=null;}};proxies.set(original.id,proxy);}
    if(proxy.innerHTML!==original.innerHTML){proxy.innerHTML=original.innerHTML;for(const el of proxy.querySelectorAll('[id]'))el.removeAttribute('id');}
-   proxy.title=(original.title||label(original))+(settings.shortcuts[original.id]?' ['+settings.shortcuts[original.id]+']':'')+'\n'+favoriteBarEditHint;proxy.disabled=original.disabled;proxy.setAttribute('aria-disabled',original.getAttribute('aria-disabled')||'false');
+   const title=(original.title||label(original))+(settings.shortcuts[original.id]?' ['+settings.shortcuts[original.id]+']':'')+'\n'+favoriteBarEditHint;
+   const disabled=original.getAttribute('aria-disabled')||'false';
+   if(proxy.title!==title)proxy.title=title;
+   if(proxy.disabled!==original.disabled)proxy.disabled=original.disabled;
+   if(proxy.getAttribute('aria-disabled')!==disabled)proxy.setAttribute('aria-disabled',disabled);
    proxy.classList.toggle('active',original.classList.contains('active'));
-   if(original.hasAttribute('aria-pressed'))proxy.setAttribute('aria-pressed',original.getAttribute('aria-pressed'));else proxy.removeAttribute('aria-pressed');
+   const pressed=original.getAttribute('aria-pressed');
+   if(proxy.getAttribute('aria-pressed')!==pressed){
+    if(pressed===null)proxy.removeAttribute('aria-pressed');else proxy.setAttribute('aria-pressed',pressed);
+   }
    applyCommandColor(proxy,settings.colors[original.id]);
   }
   // Keep the two-row layout intact when only command state has changed.
   const desired=ordered.map(original=>proxies.get(original.id));
   const current=[...favorites.querySelectorAll('[data-favorite-command]')];
   if(current.length!==desired.length||desired.some((proxy,index)=>proxy!==current[index]))favorites.append(...desired);
-  favorites.hidden=!ordered.length;
+  if(favorites.hidden!==!ordered.length)favorites.hidden=!ordered.length;
   barEditor?.refresh();
  }
  function renderRows(movedId=null){

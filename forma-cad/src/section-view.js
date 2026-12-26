@@ -94,7 +94,20 @@ export function sectionView({renderer,scene,meshes,raycaster,host,camera,getCont
   const previous=automaticSketch?.previous||sketchSnapshot();automaticSketch={previous,key};customFrame=structuredClone(face.frame);faceOption.hidden=false;input('section-plane').value='CUSTOM';input('section-offset').value=face.offset;input('section-preview').checked=false;input('section-reverse').checked=reverse;input('section-keep').value=reverse?'negative':'positive';input('section-body-identify').checked=false;active=true;usingSketch=true;editing=false;splitError='';panel.hidden=true;button.setAttribute('aria-pressed','true');refresh();return true;
  }
 
- function update(){if(syncSketchSection())return;button.textContent=automaticSketch?'◩ 作図断面':'◩ 断面表示';button.title=automaticSketch?'作図面の手前側を非表示中。クリックで通常表示に戻す':'断面表示';host.dataset.sectionAutoSketch=String(!!automaticSketch);clipOverlays(getOverlays(),active?plane:null);selectionVisibility(getSelectionOverlays(),active&&input('section-body-identify').checked);bodyLabels.update();if(active)updateSplitState();host.dataset.sectionSketch=String(active&&usingSketch);handle.hidden=!active||usingSketch;guide.visible=active&&!automaticSketch;if(!active)return;const r=renderer.domElement.getBoundingClientRect(),parent=host.parentElement.getBoundingClientRect(),p=anchor.clone().project(camera);handle.hidden=usingSketch||p.z< -1||p.z>1;handle.style.left=(r.left-parent.left+Math.max(25,Math.min(r.width-25,(p.x+1)*r.width/2)))+'px';handle.style.top=(r.top-parent.top+Math.max(25,Math.min(r.height-25,(1-p.y)*r.height/2)))+'px';}
+ function update(){
+  if(syncSketchSection())return;
+  const label=automaticSketch?'◩ 作図断面':'◩ 断面表示';
+  const title=automaticSketch?'作図面の手前側を非表示中。クリックで通常表示に戻す':'断面表示';
+  if(button.textContent!==label)button.textContent=label;
+  if(button.title!==title)button.title=title;
+  if(host.dataset.sectionAutoSketch!==String(!!automaticSketch))host.dataset.sectionAutoSketch=String(!!automaticSketch);
+  clipOverlays(getOverlays(),active?plane:null);selectionVisibility(getSelectionOverlays(),active&&input('section-body-identify').checked);bodyLabels.update();if(active)updateSplitState();const sketch=String(active&&usingSketch);
+  if(host.dataset.sectionSketch!==sketch)host.dataset.sectionSketch=sketch;
+  guide.visible=active&&!automaticSketch;
+  if(!active){if(!handle.hidden)handle.hidden=true;return;}
+  const r=renderer.domElement.getBoundingClientRect(),parent=host.parentElement.getBoundingClientRect(),p=anchor.clone().project(camera);const hidden=!!usingSketch||p.z< -1||p.z>1;
+  if(handle.hidden!==hidden)handle.hidden=hidden;
+  handle.style.left=(r.left-parent.left+Math.max(25,Math.min(r.width-25,(p.x+1)*r.width/2)))+'px';handle.style.top=(r.top-parent.top+Math.max(25,Math.min(r.height-25,(1-p.y)*r.height/2)))+'px';}
  handle.onpointerdown=e=>{if(e.button!==0||splitBusy||usingSketch)return;e.preventDefault();e.stopPropagation();const r=renderer.domElement.getBoundingClientRect(),a=anchor.clone().project(camera),b=anchor.clone().add(normal()).project(camera);let dx=(b.x-a.x)*r.width/2,dy=-(b.y-a.y)*r.height/2;if(Math.hypot(dx,dy)<.2){dx=0;dy=-r.height*camera.zoom/(camera.top-camera.bottom);}drag={id:e.pointerId,x:e.clientX,y:e.clientY,offset:Number(input('section-offset').value),dx,dy,enabled:getControls().enabled};getControls().enabled=false;handle.setPointerCapture(e.pointerId);};
  handle.onpointermove=e=>{if(!drag||e.pointerId!==drag.id)return;e.preventDefault();const d=((e.clientX-drag.x)*drag.dx+(e.clientY-drag.y)*drag.dy)/(drag.dx*drag.dx+drag.dy*drag.dy);input('section-offset').value=Number((drag.offset+d).toFixed(2));refresh();};
  function endDrag(e){if(!drag||e.pointerId!==drag.id)return;const enabled=drag.enabled;drag=null;getControls().enabled=enabled;if(handle.hasPointerCapture(e.pointerId))handle.releasePointerCapture(e.pointerId);}

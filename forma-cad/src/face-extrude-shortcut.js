@@ -49,7 +49,11 @@ export function createFaceExtrudeShortcut(options){
  .face-offset-shortcut{width:64px;background:#68518f}.face-offset-shortcut:hover{background:#4d376e}
  .face-extrude-shortcut:focus-visible,.face-extrude-companion:focus-visible{outline:3px solid #f0ad36;outline-offset:2px}`;
  document.head.append(style);}host.parentElement.append(button,...companions);
- function hide(){if(rim&&!rim.hidden)onRimHover?.(null);button.hidden=true;for(const element of companions)element.hidden=true;}
+ function hide(){
+  if(rim&&!rim.hidden)onRimHover?.(null);
+  if(!button.hidden)button.hidden=true;
+  for(const element of companions)if(!element.hidden)element.hidden=true;
+ }
  let gesture=null,suppressClick=false;
  function finish(event){
   if(!gesture||event.pointerId!==gesture.id)return;

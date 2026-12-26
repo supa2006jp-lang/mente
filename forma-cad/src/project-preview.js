@@ -56,7 +56,74 @@ export function createProjectLoadPreview({onOpen,onChoose}){
  dialog.innerHTML='<div class="dialog-heading"><h2 id="project-preview-title">ファイルを確認</h2><button type="button" id="project-preview-close" aria-label="キャンセル">×</button></div><p id="project-preview-name"></p><div class="project-preview-image"><img id="project-preview-image" alt="保存したモデルのプレビュー" hidden><p id="project-preview-empty">このファイルにはプレビュー画像がありません。新しい版で保存すると画像が付きます。</p></div><p id="project-preview-details"></p><p id="project-preview-warning" hidden>現在の未保存の変更は、ファイルを開くと置き換わります。</p><div class="project-preview-actions"><button type="button" id="project-preview-choose">別のファイルを選ぶ</button><button type="button" id="project-preview-cancel">キャンセル</button><button type="button" id="project-preview-open" class="primary">このファイルを開く</button></div>';
  const recovery=document.createElement('div');recovery.innerHTML='<label id="project-preview-support-row" hidden><input type="checkbox" id="project-preview-support-restore">失敗時のサポート設定も復元する</label><p id="project-preview-support-note" hidden>復元後も計算・確定・出力は自動実行しません。</p><p id="project-preview-support-error" hidden></p>';dialog.querySelector('#project-preview-details').after(recovery);
  document.body.append(dialog);const q=id=>dialog.querySelector('#'+id),image=q('project-preview-image'),empty=q('project-preview-empty');let pending=null;
- function clear(){pending=null;image.hidden=true;image.removeAttribute('src');image.onerror=null;}
- dialog.addEventListener('close',()=>{if(!dialog.open)clear();});q('project-preview-close').onclick=q('project-preview-cancel').onclick=()=>{clear();dialog.close();};q('project-preview-choose').onclick=()=>{clear();dialog.close();onChoose();};q('project-preview-open').onclick=()=>{const item=pending;if(!item)return;const restoreSupport=!!item.supportFailure&&q('project-preview-support-restore').checked;clear();dialog.close();onOpen({...item,restoreSupport});};
- return {show(item){clear();pending=item;q('project-preview-support-row').hidden=q('project-preview-support-note').hidden=!item.supportFailure;q('project-preview-support-restore').checked=!!item.supportFailure;q('project-preview-support-error').hidden=!item.supportFailureWarning;q('project-preview-support-error').textContent=item.supportFailureWarning?'失敗時の設定は復元できません。モデルだけ読み込めます。'+item.supportFailureWarning:'';q('project-preview-name').textContent=item.file.name;q('project-preview-details').textContent='工程 '+item.next.length+' 件 · '+(item.file.size/1024/1024<1?Math.ceil(item.file.size/1024)+' KB':(item.file.size/1024/1024).toFixed(1)+' MB');q('project-preview-warning').hidden=!item.modified;empty.textContent='このファイルにはプレビュー画像がありません。新しい版で保存すると画像が付きます。';const src=previewImageSource(item.preview);empty.hidden=!!src;if(src){image.onerror=()=>{if(pending!==item)return;image.hidden=true;empty.hidden=false;empty.textContent='プレビュー画像を表示できません。作業データは読み込めます。';};image.src=src;image.hidden=false;}if(!dialog.open)dialog.showModal();},cancel(){clear();if(dialog.open)dialog.close();}};
+ const status=document.createElement('p'),open=q('project-preview-open');
+ status.id='project-preview-status';status.setAttribute('role','status');status.hidden=true;
+ q('project-preview-details').after(status);
+ function clear(){
+  const previous=pending;pending=null;
+  previous?.controller?.abort();
+  image.hidden=true;image.onerror=null;image.removeAttribute('src');
+  status.hidden=true;status.textContent='';open.disabled=false;
+ }
+ function cancel(){clear();if(dialog.open)dialog.close();}
+ function commit(){
+  if(!pending?.ready||!dialog.open)return;
+  const {item}=pending,restoreSupport=!!item.supportFailure&&q('project-preview-support-restore').checked;
+  clear();dialog.close();onOpen({...item,restoreSupport});
+ }
+ async function prepare(entry,prepareDisplay){
+  const controller=entry.controller=new AbortController();
+  status.textContent='形状を確認しています。先に「このファイルを開く」を押せます。';status.hidden=false;
+  try{
+   const data=await prepareDisplay(controller.signal);
+   if(pending!==entry||!dialog.open)return;
+   entry.controller=null;
+   Object.assign(entry.item,data);entry.ready=true;
+   status.hidden=true;
+   if(data.displayRepair?.count){
+    image.hidden=true;empty.hidden=false;
+    empty.textContent='面の表示を修復したため、保存時の画像は表示していません。';
+   }
+   if(entry.opening)commit();
+  }catch(error){
+   if(pending!==entry||!dialog.open)return;
+   entry.controller=null;open.disabled=true;
+   status.textContent='読み込みできません。'+error.message;
+  }
+ }
+ dialog.addEventListener('close',()=>{if(!dialog.open)clear();});
+ dialog.addEventListener('cancel',clear);
+ q('project-preview-close').onclick=q('project-preview-cancel').onclick=cancel;
+ q('project-preview-choose').onclick=()=>{cancel();onChoose();};
+ open.onclick=()=>{
+  if(!pending||open.disabled)return;
+  if(pending.ready){commit();return;}
+  pending.opening=true;open.disabled=true;
+  status.textContent='確認が終わり次第開きます。キャンセルすると現在の作業を続けられます。';
+ };
+ function show({prepareDisplay,...item}){
+  clear();
+  const entry=pending={item,ready:!prepareDisplay};
+  q('project-preview-support-row').hidden=q('project-preview-support-note').hidden=!item.supportFailure;
+  q('project-preview-support-restore').checked=!!item.supportFailure;
+  q('project-preview-support-error').hidden=!item.supportFailureWarning;
+  q('project-preview-support-error').textContent=item.supportFailureWarning?'失敗時の設定は復元できません。モデルだけ読み込めます。'+item.supportFailureWarning:'';
+  q('project-preview-name').textContent=item.file.name;
+  const mb=item.file.size/1024/1024;
+  q('project-preview-details').textContent='工程 '+item.next.length+' 件 · '+(mb<1?Math.ceil(item.file.size/1024)+' KB':mb.toFixed(1)+' MB');
+  q('project-preview-warning').hidden=!item.modified;
+  empty.textContent='このファイルにはプレビュー画像がありません。新しい版で保存すると画像が付きます。';
+  const src=previewImageSource(item.preview);
+  empty.hidden=!!src;
+  if(src){
+   image.onerror=()=>{
+    if(pending!==entry)return;
+    image.hidden=true;empty.hidden=false;empty.textContent='プレビュー画像を表示できません。作業データは読み込めます。';
+   };
+   image.src=src;image.hidden=false;
+  }
+  if(!dialog.open)dialog.showModal();
+  if(prepareDisplay)void prepare(entry,prepareDisplay);
+ }
+ return {show,cancel};
 }

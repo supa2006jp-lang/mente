@@ -140,7 +140,9 @@ function toolRail(bar,key,name){
   const available=finish?scroller.clientWidth+pages.offsetWidth:rail.clientWidth;
   const overflow=scroller.scrollWidth>available+1;
   if(pages.hidden===overflow)pages.hidden=!overflow;
-  arrows[0].disabled=scroller.scrollLeft<=1;arrows[1].disabled=scroller.scrollLeft+scroller.clientWidth>=scroller.scrollWidth-1;
+  const left=scroller.scrollLeft,first=left<=1,last=left+scroller.clientWidth>=scroller.scrollWidth-1;
+  if(arrows[0].disabled!==first)arrows[0].disabled=first;
+  if(arrows[1].disabled!==last)arrows[1].disabled=last;
  }
  function schedule(){if(!frame)frame=requestAnimationFrame(sync);}
  const size=new ResizeObserver(schedule);size.observe(rail);size.observe(scroller);

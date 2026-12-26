@@ -24,11 +24,11 @@ export function lensPoint(anchor,pointer,rect,diameter){
   clientX:anchor.clientX+(u-ox)/lensZoom,clientY:anchor.clientY+(v-oy)/lensZoom};
 }
 
-export function createSelectionView({scene,host,canvas,renderer,camera,meshes,getFeatures,render}){
+export function createSelectionView({scene,host,canvas,renderer,camera,meshes,getFeatures,render,renderHighlight=render}){
  let mark=null,ref=null,ghost=false,lens=null;
  const ghosts=new Map();
  function remove(){
-  if(mark){scene.remove(mark);mark.geometry.dispose();mark.material.dispose();mark=null;render();}
+  if(mark){scene.remove(mark);mark.geometry.dispose();mark.material.dispose();mark=null;renderHighlight();}
   ref=null;delete host.dataset.pickPreview;
  }
  function show(c,behind=false){
@@ -73,10 +73,11 @@ export function createSelectionView({scene,host,canvas,renderer,camera,meshes,ge
    }
   }catch{return;}
   mark.renderOrder=115;mark.raycast=()=>{};
+  mark.userData.viewportHighlight=true;
   scene.add(mark);
   host.dataset.pickPreview=c.kind;
   ref={kind:c.kind,mesh,geometry:mesh.geometry,behind,faceIndex:hit.faceIndex,ranges,a:hit.a,b:hit.b,point:hit.point};
-  render();
+  renderHighlight();
  }
  function transparent(material){
   if(!ghosts.has(material)){

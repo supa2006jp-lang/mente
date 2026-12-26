@@ -165,7 +165,13 @@ export function rebuild(features,{onLegacyStep}={}){
     target.geometry.dispose();bodies.set(f.target,result);onLegacyStep?.(i,f.target,result);
    }
   }
-  for(const [id,body] of bodies)body.geometry.userData.circularWalls=features.filter(f=>!machiningSuppressed(f)&&(f.operation==='new'?f.id===id:f.target===id)).flatMap(extrusionCircularWalls);
+  // A feature contributes to exactly one body. Preserve feature order without
+  // filtering the entire history once per body.
+  for(const body of bodies.values())body.geometry.userData.circularWalls=[];
+  for(const f of features){
+   const body=bodies.get(f.operation==='new'?f.id:f.target);
+   if(body&&!machiningSuppressed(f))for(const wall of extrusionCircularWalls(f))body.geometry.userData.circularWalls.push(wall);
+  }
   resolveLinkedCopies(liveLinkedCopies(features),id=>bodies.get(id),(id,source,spec)=>{
    const g=source.geometry.clone(),p=cadPosition(source.geometry),m=linkedCopyMatrix(spec).multiply(source.matrixWorld),point=new THREE.Vector3(),vertices=new Array(p.count*3);
    for(let i=0;i<p.count;i++)point.fromBufferAttribute(p,i).applyMatrix4(m).toArray(vertices,i*3);

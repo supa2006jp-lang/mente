@@ -9,17 +9,22 @@ const rounded=v=>Math.round(v*1e4)/1e4;
 export function edgeCandidateKey(hit){const curve=hit.arc||hit.circle,body=hit.mesh.userData.bodyId;if(hit.curve)return body+':curve:'+hit.curve.key;if(hit.arc)return body+':arc:'+hit.arc.key;if(hit.circle)return body+':circle:'+curve.center.map(rounded).join(',')+':'+rounded(curve.radius);return body+':edge:'+ [hit.a.toArray().map(rounded).join(','),hit.b.toArray().map(rounded).join(',')].sort().join('|');}
 export function faceCandidateKey(hit,features=[]){const g=hit.object.geometry,body=hit.object.userData.bodyId,group=cadFaceGroup(g,hit.faceIndex);if(group)return cadFaceKey(body,group);const n=hit.face.normal;for(const f of [...features].reverse()){if(f.kind==='extrusion'&&f.id===body&&f.profile==='circle'){const axis=basisFor(f).n;if(Math.abs(n.dot(axis))<.05){const delta=hit.point.clone().sub(new THREE.Vector3(f.x,f.y,f.z)),radius=delta.addScaledVector(axis,-delta.dot(axis)).length(),r=f.diameter/2;for(const expected of f.mode==='thin'?[r+(f.side==='outside'?f.wall:f.side==='center'?f.wall/2:0),r-(f.side==='inside'?f.wall:f.side==='center'?f.wall/2:0)]:[r])if(Math.abs(radius-expected)<Math.max(.002,expected*.003))return body+':cylinder:'+rounded(expected);}}}return body+':plane:'+n.toArray().map(rounded).join(',')+':'+rounded(n.dot(hit.point));}
 export function allMeshHits(raycaster,meshes){const sides=new Map(),first=raycaster.firstHitOnly;try{raycaster.firstHitOnly=false;for(const mesh of meshes)for(const material of [].concat(mesh.material)){if(!sides.has(material))sides.set(material,material.side);material.side=THREE.DoubleSide;}return raycaster.intersectObjects(meshes,false);}finally{for(const [material,side]of sides)material.side=side;raycaster.firstHitOnly=first;}}
-// Build this coarse screen index only for the duration of a paint stroke.
+// Camera, mesh and buffer revisions invalidate the screen index. Ordinary
+// hover and clicks can share it while the view is still; strokes may supply
+// their own shorter-lived cache.
+const screenSegments=new WeakMap();
 // Each exact hit still goes through the normal visibility and distance test.
 function nearbySegments(cache,mesh,attr,camera,width,height,x,y,tolerance){
  const cell=48,cols=Math.floor(width/cell)+1,rows=Math.floor(height/cell)+1;
  const matrix=camera.projectionMatrix.clone().multiply(camera.matrixWorldInverse).multiply(mesh.matrixWorld);
  let entry=cache.get(mesh);
- if(!entry||entry.attr!==attr||entry.version!==attr.version||!matrix.equals(entry.matrix)||
+ const version=attr.version??attr.data?.version;
+ if(!entry||entry.attr!==attr||entry.version!==version||entry.array!==attr.array||entry.count!==attr.count||
+    !matrix.equals(entry.matrix)||
     entry.width!==width||entry.height!==height||entry.pad<tolerance){
   const bins=new Map(),large=[],a=new THREE.Vector3(),b=new THREE.Vector3();
   const project=(v,i)=>{
-   v.fromBufferAttribute(attr,i).applyMatrix4(matrix);
+   v.fromBufferAttribute(attr,i).applyMatrix4(mesh.matrixWorld).project(camera);
    v.x=(v.x+1)*width/2;v.y=(1-v.y)*height/2;
   };
   const pad=tolerance+.001;
@@ -38,21 +43,24 @@ function nearbySegments(cache,mesh,attr,camera,width,height,x,y,tolerance){
     bins.get(k).push(i);
    }
   }
-  entry={attr,version:attr.version,matrix,width,height,pad,bins,large};cache.set(mesh,entry);
+  entry={attr,version,array:attr.array,count:attr.count,matrix,width,height,pad,bins,large};cache.set(mesh,entry);
  }
  const ids=entry.bins.get(Math.floor(y/cell)*cols+Math.floor(x/cell))||[];
  return entry.large.length?[...ids,...entry.large].sort((a,b)=>a-b):ids;
 }
 export function screenEdgeCandidates(meshes,camera,width,height,x,y,tolerance=10,strokeCache){
  const candidates=[];camera.updateMatrixWorld(true);
+ const inView=x>=0&&x<=width&&y>=0&&y<=height&&width>0&&height>0;
  const project=p=>{const q=p.clone().project(camera);return {x:(q.x+1)*width/2,y:(1-q.y)*height/2,z:q.z};};
  for(const mesh of meshes){
   if(!mesh.visible)continue;
   mesh.updateMatrixWorld(true);
   const geometry=mesh.children[0]?.geometry,attr=cadPosition(geometry);
   if(!attr)continue;
+  const ids=inView&&(attr.count>128||meshes.length>=16)
+   ?nearbySegments(strokeCache||screenSegments,mesh,attr,camera,width,height,x,y,tolerance):null;
+  if(ids&&!ids.length)continue;
   const chains=smoothEdgeChains(geometry);
-  const ids=strokeCache&&attr.count>128?nearbySegments(strokeCache,mesh,attr,camera,width,height,x,y,tolerance):null;
   const at=i=>new THREE.Vector3().fromBufferAttribute(attr,i).applyMatrix4(mesh.matrixWorld);
   for(let j=0;j<(ids?ids.length:attr.count/2);j++){
    const i=ids?ids[j]:j*2;
@@ -87,8 +95,28 @@ export function directEdgeHit(candidates,faceHit,visible,radius=2){
  return between?null:edge;
 }
 export function screenMidpointCandidates(meshes,camera,width,height,x,y,edges=[],tolerance=28){
- const nearEdges=new Set(edges.filter(e=>!e.curve&&!e.arc&&!e.circle).map(e=>e.mesh.userData.bodyId+':'+e.a.clone().add(e.b).multiplyScalar(.5).toArray().map(rounded).join(','))),out=[];
- for(const mesh of meshes){if(!mesh.visible)continue;mesh.updateMatrixWorld(true);for(const ref of mesh.userData.references||[]){if(ref.kind!=='midpoint')continue;const point=new THREE.Vector3(...ref.point).applyMatrix4(mesh.matrixWorld),p=point.clone().project(camera);if(p.z<-1||p.z>1||Math.abs(p.x)>1||Math.abs(p.y)>1)continue;const distance=Math.hypot((p.x+1)*width/2-x,(1-p.y)*height/2-y),key=mesh.userData.bodyId+':'+point.toArray().map(rounded).join(',');if(distance>tolerance&&!nearEdges.has(key))continue;const normal=new THREE.Vector3(...ref.normal).applyNormalMatrix(new THREE.Matrix3().getNormalMatrix(mesh.matrixWorld)).toArray();out.push({mesh,point,reference:{...ref,bodyId:mesh.userData.bodyId,point:point.toArray(),normal},distance,depth:p.z});}}
+ const nearEdges=new Map(),out=[];
+ for(const edge of edges){
+  if(edge.curve||edge.arc||edge.circle)continue;
+  const id=edge.mesh.userData.bodyId;
+  if(!nearEdges.has(id))nearEdges.set(id,new Set());
+  nearEdges.get(id).add(edge.a.clone().add(edge.b).multiplyScalar(.5).toArray().map(rounded).join(','));
+ }
+ const world=new THREE.Vector3(),p=new THREE.Vector3();
+ for(const mesh of meshes){
+  if(!mesh.visible)continue;
+  mesh.updateMatrixWorld(true);
+  const id=mesh.userData.bodyId,near=nearEdges.get(id);
+  for(const ref of mesh.userData.references||[]){
+   if(ref.kind!=='midpoint')continue;
+   world.fromArray(ref.point).applyMatrix4(mesh.matrixWorld);p.copy(world).project(camera);
+   if(p.z<-1||p.z>1||Math.abs(p.x)>1||Math.abs(p.y)>1)continue;
+   const distance=Math.hypot((p.x+1)*width/2-x,(1-p.y)*height/2-y);
+   if(distance>tolerance&&(!near||!near.has(world.toArray().map(rounded).join(','))))continue;
+   const normal=new THREE.Vector3(...ref.normal).applyNormalMatrix(new THREE.Matrix3().getNormalMatrix(mesh.matrixWorld)).toArray();
+   out.push({mesh,point:world.clone(),reference:{...ref,bodyId:id,point:world.toArray(),normal},distance,depth:p.z});
+  }
+ }
  return out.sort((a,b)=>a.distance-b.distance||a.depth-b.depth);
 }
 export function midpointCandidateKey(hit){return hit.mesh.userData.bodyId+':midpoint:'+hit.point.toArray().map(rounded).join(',');}
