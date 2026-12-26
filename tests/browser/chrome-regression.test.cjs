@@ -31290,7 +31290,7 @@ test('TIPS card transfer: shared to core member keeps one complete card and surv
             q('#tips-count-pill').textContent, [...document.querySelectorAll('#tips-list .tips-owner-move-btn')].map(b => b.dataset.noteId).sort(),
             store.activeData.tipsNotes.length, store.activeData.tipsNotes.find(n => n.id === 's')];
     });
-    assert.deepEqual(result, [['個人へ移動', false, true, ['', 'owner:乙', 'owner:甲'], true],
+    assert.deepEqual(result, [['社員へ移動', false, true, ['', 'owner:乙', 'owner:甲'], true],
         'owner:甲', 'owner:甲', '甲', '2件', ['a', 's'], 3, { ...shared, owner: '甲' }]);
     await reloadApp(page, 'reload after TIPS transfer');
     const saved = await run(() => store.activeData.tipsNotes.filter(n => n.id === 's'));
@@ -34603,6 +34603,8 @@ test('TIPS six: favorites only combines with owner and search, updates on unpin,
         const out=[view()];
         q('#tips-search-input').value='連絡先 乙';app.renderTips(); out.push(view());
         q('#tips-search-input').value='';app.switchTipsOwner({value:'owner:甲'}); out.push(view());
+        // Employee changes clear the previous filters. Reapply favorites in the new scope.
+        star.click(); out.push(view());
         for (const mode of ['time','group','map','tree']) {
             if (mode==='tree') app.setTipsMapLayout('tree'); else app.setTipsDisplayMode(mode);
             out.push([...document.querySelectorAll('#tips-list .tips-favorite')].map(b=>b.dataset.cardId));
@@ -34612,7 +34614,8 @@ test('TIPS six: favorites only combines with owner and search, updates on unpin,
         q('#tips-reset-filters').click();out.push(view());
         return out;
     });
-    assert.deepEqual(result,[['true','2',['c0-1','c0-2']],['true','2',['c0-2']],['true','1',['c0-1']],
+    assert.deepEqual(result,[['true','2',['c0-1','c0-2']],['true','2',['c0-2']],
+        ['false','1',['c0-1','c0-0']],['true','1',['c0-1']],
         ['c0-1'],['c0-1'],['c0-1'],['c0-1'],['true','0',[]],true,['false','0',['c0-0','c0-1']]]);
 });
 
@@ -38649,4 +38652,583 @@ test('TIPS ten: the complete status is readable beside a photo with narrow deskt
             }).sort();
         }),['ToDo 未着手','ToDo 進行中'].sort());
     }
+});
+
+// Ver.167: exercise the same public entry points a user sees, including
+// the existing card, branch, attachment viewer and linked task dialogs.
+async function openTipsNext(t) {
+    const fixture = await openTipsTen(t);
+    await fixture.run(() => {
+        const { q, all, data, first, other, input, file } = ten;
+        const task = (id, title, status = 'todo', card = first(), extra = {}) => ({
+            id, title, status, tipsSource: { id: card.id, createdAt: card.createdAt || '' }, ...extra
+        });
+        const find = text => { input('#tips-search-input', text); return visible(); };
+        const visible = () => [...app._tipsVisibleIds].sort();
+        const filter = value => { input('#tips-filter-todo', value); return visible(); };
+        const details = () => q('#tips-note-preview .tips-task-details');
+        const open = () => app.openTipsNotePreview(first().id);
+        const editTask = (id = 'a') => all('.tips-task-details [data-edit-tip-task]').find(x => x.dataset.editTipTask === id).click();
+        const saveTask = () => app.saveKanbanTodoFromModal();
+        const doc = (title = '手順書.pdf', bytes = 'spec') => app.readTipsFile(file(bytes, title));
+        const docOnly = async () => {
+            first().attachments = [await doc()];
+            first().body = '';
+            app.renderTips();
+        };
+        const addButton = () => q('[data-branch-label="メンバー"] .tips-circle-add');
+        const submit = () => q('#tips-child-dialog form').onsubmit(new Event('submit'));
+        const setCsv = async text => {
+            const csv = await app.readTipsFile(new File([text], '記録.csv', { type: 'text/csv' }));
+            first().attachments = [csv, await doc()];
+            app.renderTips();
+            await app.openTipsAttachment(first().id, 0);
+        };
+        const trashQuery = text => { input('#tips-recycle input', text); return q('#tips-recycle output').textContent; };
+        window.nextTips = { ...ten, task, find, filter, visible, details, open, editTask, saveTask, doc, docOnly, addButton, submit, setCsv, trashQuery };
+    });
+    return fixture;
+}
+
+test('TIPS next: both owner selectors drop the old query and all content filters while retaining the sort', async t => {
+    const { run } = await openTipsNext(t);
+    assert.deepEqual(await run(async () => {
+        const { q, first, other, doc, input, task, data, select, visible } = nextTips;
+        first().owner = '甲'; first().favorite = true; first().attachments = [await doc()];
+        other().owner = '乙'; data().localTodos = [task('a','清掃')];
+        select('甲');
+        input('#tips-sort-select','updatedDesc');
+        input('#tips-filter-group',app.normalizeTipsLabel('連絡帳'));
+        input('#tips-filter-branch',app.normalizeTipsLabel('メンバー'));
+        input('#tips-filter-attachment','pdf'); input('#tips-filter-todo','todo');
+        q('#tips-favorites-only').click(); input('#tips-search-input','始業');
+        const before = visible();
+        app._viewSearchQueries.tips = q('#global-search').value = '前の社員';
+        input('#tips-board-owner-filter','owner:乙');
+        const after = [visible(), app.getTipsSearchQuery(), app._viewSearchQueries.tips, app.getTipsFilters(), q('#tips-reset-filters').hidden];
+        input('#tips-search-input','存在しない'); input('#tips-owner-filter','owner:甲');
+        return [before, after, visible(), app.getTipsSearchQuery()];
+    }), [['c0-0'], [['c1-0'], '', '', { group:'', branch:'', attachment:'all', todo:'all', favorites:false, sort:'updatedDesc' }, true], ['c0-0'], '']);
+});
+
+test('TIPS next: canceling a switch leaves the query, board and unsaved text with the original employee', async t => {
+    const { run } = await openTipsNext(t);
+    assert.deepEqual(await run(() => {
+        const { first, input, find, q, select, visible } = nextTips;
+        first().owner = '甲'; select('甲'); find('始業'); input('#tips-body-input','草稿');
+        window.confirm = () => false; input('#tips-board-owner-filter','owner:乙');
+        return [q('#tips-board-owner-filter').value, app.getTipsSearchQuery(), visible(), q('#tips-body-input').value];
+    }), ['owner:甲','始業',['c0-0'],'草稿']);
+});
+
+test('TIPS next: following the form destination clears stale filters without wiping its draft', async t => {
+    const { run } = await openTipsNext(t);
+    assert.deepEqual(await run(() => {
+        const { first, other, input, find, q, select, visible } = nextTips;
+        first().owner='甲'; other().owner='乙'; select('甲'); find('始業');
+        input('#tips-body-input','宛先を確認'); input('#tips-owner','乙');
+        return [q('#tips-board-owner-filter').value, app.getTipsSearchQuery(), visible(), q('#tips-body-input').value];
+    }), ['owner:乙','',['c1-0'],'宛先を確認']);
+});
+
+test('TIPS next: both reset buttons release ToDo and favorite conditions', async t => {
+    const { run } = await openTipsNext(t);
+    assert.deepEqual(await run(() => {
+        const { q, filter, visible } = nextTips;
+        const check = () => [q('#tips-filter-todo').value, q('#tips-favorites-only').getAttribute('aria-pressed'), visible()];
+        const apply = () => { q('#tips-favorites-only').click(); filter('progress'); };
+        apply(); const zero = visible(); q('#tips-reset-filters').click(); const local = check();
+        apply(); app.clearCurrentViewSearchAndFilters(); app.renderTips();
+        return [zero, local, check()];
+    }), [[], ['all','false',['c0-0','c1-0']], ['all','false',['c0-0','c1-0']]]);
+});
+
+test('TIPS next: PDF and Excel files can each be the whole card, survive a reload and keep their original name', async t => {
+    const f = await openTipsNext(t);
+    assert.deepEqual(await f.run(async () => {
+        const { data, file, input } = nextTips;
+        for (const doc of [file('abc','記録.pdf'), new File(['worksheet'],'在庫表.xlsx',{ type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })]) {
+            input('#tips-group-input','台帳');
+            app.addTipsFilesToInput([doc]);
+            await app.saveTipsNote();
+        }
+        return data().tipsNotes.slice(0,2).map(n => [n.group,n.body,n.attachments[0].name]);
+    }), [['台帳','','在庫表.xlsx'],['台帳','','記録.pdf']]);
+    await tipsViewAfterReload(f);
+    assert.deepEqual(await f.run(() => store.activeData.tipsNotes.filter(n => n.group === '台帳').map(n => n.attachments[0].name)), ['在庫表.xlsx','記録.pdf']);
+});
+
+test('TIPS next: only the last file is protected; removing the last photo is safe when a PDF remains', async t => {
+    const { run } = await openTipsNext(t);
+    assert.deepEqual(await run(async () => {
+        const { data, first, docOnly, photo } = nextTips;
+        await docOnly();
+        first().attachments.push(await app.readTipsFile(photo()));
+        const removed = await app.deleteTipsAttachment(first().id,1);
+        const last = await app.deleteTipsAttachment(first().id,0);
+        return [removed,last,first().attachments.map(f => f.name),data().tipsTrash.map(row => row.photo?.name)];
+    }), [true,false,['手順書.pdf'],['点検.png']]);
+});
+
+test('TIPS next: a staged removal cannot save an empty card, but a replacement permits the update', async t => {
+    const { run } = await openTipsNext(t);
+    assert.deepEqual(await run(async () => {
+        const { first, docOnly, edit, file } = nextTips;
+        await docOnly(); await edit();
+        await app.deleteTipsAttachment(first().id,0); await app.saveTipsNote();
+        const retained = [first().attachments[0]?.name, app._editingTipsId, app._tipsAttachmentEdits.length];
+        app.addTipsFilesToInput([file('new','差替.pdf')]); await app.saveTipsNote();
+        return [retained,first().body,first().attachments.map(f => f.name)];
+    }), [['手順書.pdf','c0-0',1],'',['差替.pdf']]);
+});
+
+test('TIPS next: a file-only note can be cloned and an empty note still cannot be created', async t => {
+    const { run } = await openTipsNext(t);
+    assert.deepEqual(await run(async () => {
+        const { first,data,docOnly } = nextTips;
+        await docOnly();
+        await app.saveTipsNote(); const total=data().tipsNotes.length;
+        app.duplicateTipsNoteForEdit(first().id); await app.saveTipsNote();
+        const copy=data().tipsNotes[0];
+        return [total,data().tipsNotes.length,copy.id!==first().id,copy.body,copy.attachments[0]?.name];
+    }), [2,3,true,'','手順書.pdf']);
+});
+
+test('TIPS next: branch and expanded body editors both accept an empty body with a document attached', async t => {
+    const {run} = await openTipsNext(t);
+    assert.deepEqual(await run(async () => {
+        const {q, first, doc, branch, input, submit} = nextTips;
+        first().attachments = [await doc()]; app.renderTips(); branch();
+        q('.tips-list-edit').click();
+        const required = q('#tips-card-body').getAttribute('aria-required');
+        input('#tips-card-body',''); await submit();
+        const fromList = first().body;
+        app.closeTipsMapNodeNotes();
+        app.openTipsBodyEditor('c0-0',true);
+        input('#tips-body-editor-textarea','記録'); await app.applyTipsBodyEditor();
+        const changed = first().body;
+        app.openTipsBodyEditor('c0-0',true);
+        input('#tips-body-editor-textarea',''); await app.applyTipsBodyEditor();
+        return [required, fromList, changed, first().body, first().attachments[0].name];
+    }), ['false','','記録','','手順書.pdf']);
+});
+
+test('TIPS next: attachment identity is independent of MIME type, name and encoded header before and after saving', async t => {
+    const {run} = await openTipsNext(t);
+    assert.deepEqual(await run(async () => {
+        const {first,other,doc,checkDuplicate} = nextTips;
+        first().attachments=[await doc('帳票.pdf','1234')];
+        const item=new File(['1234'],'内容.txt',{type:'text/plain'});
+        app.renderTips();
+        const warned = await checkDuplicate([item]);
+        other().attachments=[await app.readTipsFile(item)];
+        const counts = () => [first(),other()].map(note => app.getTipsNoteDuplicateAttachmentCount(note));
+        const same = counts();
+        other().attachments[0].dataUrl='data:text/plain;charset=UTF-8,%31%32%33%34';
+        const escaped = counts();
+        other().attachments=[await doc('帳票.pdf','5678')];
+        return [warned,same,escaped,counts()];
+    }), ['同じ添付がすでにあります（1件）',[1,1],[1,1],[0,0]]);
+});
+
+test('TIPS next: count a file once across matching library IDs and bytes, never on legacy names alone', async t => {
+    const {run} = await openTipsNext(t);
+    assert.deepEqual(await run(async () => {
+        const {first,other,doc,select} = nextTips;
+        first().owner='甲'; other().owner='乙';
+        const image={...await doc(),photoManagerId:'photo-1'};
+        const media={name:'音声.mp3',mediaKey:'sound-1'};
+        const legacy={name:'点検.pdf',size:40};
+        first().attachments=[image,media,legacy]; other().attachments=[{...image},{...media},{...legacy}];
+        const count=()=>app.getTipsNoteDuplicateAttachmentCount(first());
+        const both=count();
+        other().attachments[0]={...await doc('別名.pdf','changed'),photoManagerId:'photo-1'};
+        const library=count(); delete other().attachments[0].photoManagerId;
+        const sound=count(); select('甲');
+        return [both,library,sound,count()];
+    }), [2,2,1,0]);
+});
+
+test('TIPS next: repeated files on a single card have the same count as the pending warning',async t=>{
+    const {run}=await openTipsNext(t);
+    assert.deepEqual(await run(async()=>{
+        const {file,checkDuplicate,data}=nextTips;
+        const warning=await checkDuplicate([file('same'),file('same','別名.pdf'),file('xxx')]);
+        await app.saveTipsNote();
+        return [warning,app.getTipsNoteDuplicateAttachmentCount(data().tipsNotes[0])];
+    }), ['同じ添付がすでにあります（1件）',1]);
+});
+
+test('TIPS next: the circle, preview and combined search skip misleading partial calendar hits',async t=>{
+    const {run}=await openTipsNext(t);
+    assert.deepEqual(await run(()=>{
+        const {q,all,first,other,find}=nextTips;
+        first().body='装置５ 12/10 予定、装置3　１２／１ 10時開始、12/11 予備日';
+        other().body='12/10 作業日'; other().updatedAt='2026-11-09';
+        const ids=find('12/1');
+        const marks=selector=>all(selector+' mark').map(el=>el.textContent);
+        const circle=marks('.tips-circle-node.note');
+        q('.tips-circle-node.note').click();
+        const unified=app.collectTipsSearchResults('12/1').map(item=>item.id);
+        return [ids,circle,marks('#tips-note-preview-body'),unified];
+    }), [['c0-0'],['１２／１'],['１２／１'],['c0-0']]);
+});
+
+test('TIPS next: date ranges respect both numeric boundaries in Japanese, slash and ISO-style text',async t=>{
+    const {run}=await openTipsNext(t);
+    assert.deepEqual(await run(()=>{
+        const hits=(body,term)=>app.getTipsMatchRanges(body,[term]).map(r=>body.slice(r.start,r.end));
+        return [hits('11月1日　1月1日','1月1日'),hits('12/10と2/1、2/11と12/1','2/1'),
+            hits('2026-12-10 の翌週、2026-12-1','2026-12-1'),hits('部品 1210','12'),
+            hits('装置3 12/1 10時\n装置6 12/10 9時\n装置7　１２／１ 13時','12/1'),
+            hits('型番12 345','12345'), hits('1 2/1 10時','12/1')];
+    }), [['1月1日'],['2/1'],['2026-12-1'],['12'],['12/1','１２／１'],['12 345'],[]]);
+});
+
+test('TIPS next: trash combines Japanese deletion day and free text and still finds the original dates',async t=>{
+    const {run}=await openTipsNext(t);
+    assert.deepEqual(await run(()=>{
+        const {first,other,trashQuery,q,data}=nextTips;
+        const date=new Date(Date.now()-120000), removed=app.formatTipsDateTime(date).split(' ')[0];
+        const [year,month,day]=removed.split('/');
+        const main={...first(),createdAt:'2019-02-03',updatedAt:'2019-03-04'};
+        data().tipsTrash=[{note:main,id:'old1',deletedAt:+date},{note:other(),id:'old2',deletedAt:+date}];
+        app.renderTips(); app.openTipsTrash();
+        return [q('#tips-recycle input').placeholder.includes('削除日'),trashQuery(removed+' 始業'),
+            trashQuery(year+'年'+Number(month)+'月'+Number(day)+'日'),trashQuery('2019/2/3'),trashQuery('2019-03-04'),trashQuery('2019/2/30')];
+    }), [true,'1 / 2件','2 / 2件','1 / 2件','1 / 2件','0 / 2件']);
+});
+
+test('TIPS next: deleted attachments can be found by deletion day, name and kind within the selected owner',async t=>{
+    const {run}=await openTipsNext(t);
+    assert.deepEqual(await run(async()=>{
+        const {first,other,doc,select,trashQuery,input,data}=nextTips;
+        first().owner='甲'; first().attachments=[await doc()]; other().owner='乙';
+        app.renderTips();
+        await app.deleteTipsAttachment(first().id,0);
+        const entry=data().tipsTrash[0], when=app.formatTipsDateTime(entry.deletedAt).split(' ')[0];
+        data().tipsTrash.push({...entry,id:'other',note:{...entry.note,owner:'乙'}});
+        select('甲'); app.openTipsTrash(); input('#tips-recycle select','pdf');
+        const found=trashQuery(when+' 手順書');
+        input('#tips-recycle select','card');
+        return [found,trashQuery(when)];
+    }), ['1 / 1件','0 / 1件']);
+});
+
+test('TIPS next: the branch plus skips the list and creates one ordinary titleless note in the current branch', async t => {
+    const f=await openTipsNext(t);
+    assert.deepEqual(await f.run(async()=>{
+        const {q,first,select,addButton,submit,input,data}=nextTips;
+        first().owner='甲';select('甲');
+        input('#tips-body-input','下書きを保持');addButton().click();
+        const initial=[!!q('#tips-map-node-notes'),q('#tips-card-owner').value,document.activeElement.id];
+        input('#tips-card-body','電話で確認');await submit();
+        const a=data().tipsNotes[0];
+        return [initial,a.group,a.branch,a.body,a.owner,!!a.circleChild,!!a.title,q('#tips-body-input').value,
+            document.activeElement.dataset.thumbNote===a.id];
+    }),[[false,'甲','tips-card-body'],'連絡帳','メンバー','電話で確認','甲',false,false,'下書きを保持',true]);
+    await tipsViewAfterReload(f);
+    assert.equal(await f.run(()=>store.activeData.tipsNotes.filter(n=>n.body==='電話で確認' && n.owner==='甲').length),1);
+});
+
+test('TIPS next: an addition to a folded branch is revealed and a separate list button still opens its cards',async t=>{
+    const {run}=await openTipsNext(t);
+    assert.deepEqual(await run(async()=>{
+        const {q,addButton,input,submit,branch,data}=nextTips;
+        const folded=()=>addButton().closest('.tips-circle-arm').classList.contains('folded');
+        addButton().closest('.tips-circle-arm').querySelector('.tips-fold-branch').click();
+        const before=folded();addButton().click();input('#tips-card-body','折りたたみから');await submit();
+        const after=folded(); branch();
+        return [before,after,!!q('#tips-map-node-notes'),q('#tips-map-node-notes').textContent.includes('折りたたみから'),
+            data().tipsNotes[0].branch];
+    }),[true,false,true,true,'メンバー']);
+});
+
+test('TIPS next: repeat, retry and cancel work without a list, with safely escaped destination names',async t=>{
+    const {run}=await openTipsNext(t);
+    assert.deepEqual(await run(async()=>{
+        const {q,first,input,failWrite,data}=nextTips;
+        const before=data().tipsNotes.length;
+        first().group='試験 <b>原料</b>'; first().branch='配管 "A"';app.renderTips();
+        const plus=()=>q('[data-thumb-note="c0-0"]').closest('.tips-circle-arm').querySelector('.tips-circle-add');
+        plus().click();
+        const heading=q('#tips-child-dialog small').textContent;
+        input('#tips-card-body','試験記録');
+        await failWrite(()=>q('[data-card-again]').onclick());
+        const retained=q('#tips-card-body').value;
+        await q('[data-card-again]').onclick();
+        q('[data-child-cancel]').click();
+        const note=data().tipsNotes[0];
+        return [heading.includes('<b>原料</b>'),retained,note.group,note.branch,data().tipsNotes.length-before,
+            document.activeElement===plus(),!!q('#tips-map-node-notes')];
+    }),[true,'試験記録','試験 <b>原料</b>','配管 "A"',1,true,false]);
+});
+
+test('TIPS next: the plus refuses a detached branch or a destination that no longer exists',async t=>{
+    const {run}=await openTipsNext(t);
+    assert.deepEqual(await run(async()=>{
+        const {q,first,addButton,input,submit,data}=nextTips;
+        const old=addButton();app.renderTips();old.click();
+        const ignored=!q('#tips-child-dialog');
+        addButton().click();input('#tips-card-body','残す本文');
+        first().branch='変更後';await submit();
+        return [ignored,q('#tips-child-dialog').open,q('#tips-card-body').value,data().tipsNotes.length];
+    }),[true,true,'残す本文',2]);
+});
+
+test('TIPS next: distinguish the employee, whole group, classification and branch transfers by name',async t=>{
+    const {run}=await openTipsNext(t);
+    assert.deepEqual(await run(()=>{
+        const {q,first,other,branch}=nextTips;
+        other().group=first().group; first().owner='甲'; app.renderTips();
+        const label=s=>q(s).textContent.trim();
+        const all=label('.tips-group-move-btn');branch();
+        const buttons=[label('.tips-owner-move-btn'),label('[data-batch-group]'),label('.tips-branch-shift')];
+        q('[data-batch-group]').click();
+        return [all,buttons,!!q('[data-to-group]'),!!q('#tips-move-to'),label('#tips-selection-move'),label('#tips-selection-group')];
+    }),['グループの保存先を変更',['社員・共通へ移動','別グループへ移動','別の分岐へ移動'],true,false,'社員・共通へ移動','別グループへ移動']);
+});
+
+test('TIPS next: plus, fold, branch and status filters remain separate at desktop and mobile widths',async t=>{
+    const {page,run}=await openTipsNext(t);
+    await run(()=>{
+        const {first,data}=nextTips;
+        for(let i=1;i<7;i++)data().tipsNotes.push({...first(),id:'branch-'+i,branch:('工程のとても長い名前'+i).repeat(4)});
+        app.renderTips();
+    });
+    for(const width of [340,390,768,1024,1440]){
+        await page.send('Emulation.setDeviceMetricsOverride',{width,height:740,deviceScaleFactor:1,mobile:width<500});
+        assert.deepEqual(await run(async()=>{
+            await document.fonts.ready;await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+            const {q,all}=nextTips;
+            const fits=(el,p)=>{const a=el.getBoundingClientRect(),b=p.getBoundingClientRect();
+                return a.width>=24 && a.height>=24 && a.left>=b.left-1 && a.right<=b.right+1 && a.top>=b.top-1 && a.bottom<=b.bottom+1;};
+            const buttons=all('.tips-circle-node-wrap.branch');
+            return [buttons.length,buttons.every(el=>{
+                const [label,add,fold]=el.querySelectorAll('button');
+                const a=label.getBoundingClientRect(),b=add.getBoundingClientRect(),c=fold.getBoundingClientRect();
+                return [label,add,fold].every(b=>fits(b,el)) && b.right<=c.left+1 && (a.right<=b.left+1||a.bottom<=b.top+1);
+            }),fits(q('#tips-filter-todo'),q('.tips-toolbar-query'))];
+        }),[8,true,true],String(width));
+    }
+});
+
+test('TIPS next: match any linked task in a state and omit archived tasks, completed deadlines and old sources',async t=>{
+    const {run}=await openTipsNext(t);
+    assert.deepEqual(await run(()=>{
+        const {first,other,task,data,filter}=nextTips;
+        data().localTodos=[task('a','作業前'),task('b','処理中','progress',first(),{deadlineDate:'2020-01-01'}),
+            task('c','記録済み','done',other(),{deadlineDate:'2020-01-01'}),
+            task('d','履歴','progress',other(),{archived:true}),task('e','旧版','todo',other(),{tipsSource:{id:other().id,createdAt:'old'}})];
+        data().tipsNotes.push({...other(),id:'without-tasks'});
+        return ['todo','progress','done','overdue','all'].map(filter);
+    }),[['c0-0'],['c0-0'],['c1-0'],['c0-0'],['c0-0','c1-0','without-tasks']]);
+});
+
+test('TIPS next: overdue uses the kanban deadline, including date-only, legacy and timed tasks',async t=>{
+    const {run}=await openTipsNext(t);
+    assert.deepEqual(await run(()=>{
+        const {data,task,filter,first,other,open,details}=nextTips;
+        const today=app.getLocalDateString(new Date());
+        data().localTodos=[task('time','予定','todo',other(),{deadlineDate:today}),task('past','過去','progress',first(),{deadline:'2019-01-01T12:13'})];
+        const result=filter('overdue'); open();
+        const before=[result,details().querySelector('small').textContent.trim(),!!details().querySelector('.overdue')];
+        app.closeTipsNotePreview();
+        data().localTodos[1].status='';data().localTodos[1].done=true;
+        return [before,filter('overdue'),filter('done')];
+    }),[[['c0-0'],'期限超過　2019-01-01 12:13',true],[],['c0-0']]);
+});
+
+test('TIPS next: task title search keeps owner boundaries and highlights the exact matched title in the reader',async t=>{
+    const {run}=await openTipsNext(t);
+    assert.deepEqual(await run(()=>{
+        const {data,task,first,other,select,find,open,details}=nextTips;
+        first().owner='甲';other().owner='乙';
+        data().localTodos=[task('a','試験 <img> 軸受ＡＢＣ'),task('b','軸受abc','progress',other()),task('c','除外','todo',first(),{archived:true})];
+        select('甲');const hits=find('始業 軸受abc');
+        const unified=app.collectTipsSearchResults('軸受abc');
+        const hidden=app.collectTipsSearchResults('除外').length;
+        open();
+        return [hits,unified.map(x=>[x.id,x.matchLabels,x.snippet.includes('軸受ＡＢＣ')]),hidden,!!details().querySelector('img'),
+            details().querySelector('mark').textContent];
+    }),[['c0-0'],[['c0-0',['関連ToDo'],true]],0,false,'軸受ＡＢＣ']);
+});
+
+test('TIPS next: change exactly the selected task from a card, save title and progress, preserve a note draft and reload',async t=>{
+    const f=await openTipsNext(t);
+    assert.deepEqual(await f.run(async()=>{
+        const {data,task,first,open,q,input,editTask,saveTask,details}=nextTips;
+        const card=JSON.stringify(first());
+        data().localTodos=[task('a','別の作業'),task('b','確認作業')];app.renderTips();
+        input('#tips-body-input','入力中の文章');open(); editTask('b');
+        const before=[q('#kt-task-id').value,q('#kt-task-title').value,q('#kt-tip-task-warning').hidden];
+        input('#kt-task-status','progress');input('#kt-task-title','見積確認');input('#kt-task-deadline-date','2030-01-09');
+        await saveTask();
+        return [before,data().localTodos.map(x=>[x.id,x.title,x.status,x.tipsSource.id]),data().localTodos[1].changeLog[0].fields,
+            q('#tips-body-input').value,JSON.stringify(first())===card,details().textContent.includes('見積確認'),
+            q('[data-tip-tasks="c0-0"]').textContent,document.activeElement.dataset.editTipTask];
+    }),[['b','確認作業',true],[['a','別の作業','todo','c0-0'],['b','見積確認','progress','c0-0']],['タイトル','状態','期限'],
+        '入力中の文章',true,true,'ToDo 進行中 他1件','b']);
+    await tipsViewAfterReload(f);
+    assert.deepEqual(await f.run(()=>store.activeData.localTodos.map(x=>[x.title,x.status])),[['別の作業','todo'],['見積確認','progress']]);
+});
+
+test('TIPS next: canceling completion makes no changes; confirming records a comment and updates the filtered list immediately',async t=>{
+    const {run}=await openTipsNext(t);
+    assert.deepEqual(await run(async()=>{
+        const {data,task,first,filter,input,q,open,editTask,saveTask,details,visible}=nextTips;
+        data().localTodos=[task('a','確認','progress',first(),{deadlineDate:'2021-01-01'})];
+        filter('overdue');open();editTask();input('#kt-task-status','done');window.prompt=()=>null;
+        await saveTask();
+        const cancel=[q('#kt-task-status').value,data().localTodos[0].status,visible()];
+        window.prompt=()=> '確認済み';input('#kt-task-status','done');await saveTask();
+        const saved=data().localTodos[0];
+        const finished=[saved.status,saved.done,!!saved.completedAt,saved.completionComment,visible(),!!details().querySelector('.done'),
+            q('[data-tips-todo-status]').textContent.includes('対象外')];
+        editTask();input('#kt-task-status','progress');await saveTask();
+        return [cancel,finished,visible(),data().localTodos[0].done,!!data().localTodos[0].completedAt];
+    }),[['progress','progress',['c0-0']],['done',true,true,'確認済み',[],true,true],['c0-0'],false,false]);
+});
+
+test('TIPS next: the saved title immediately updates the branch list, its search and the underlying board',async t=>{
+    const {run}=await openTipsNext(t);
+    assert.deepEqual(await run(async()=>{
+        const {data,task,input,q,branch,find,editTask,saveTask,visible}=nextTips;
+        data().localTodos=[task('a','グリス交換')];
+        find('グリス');branch();
+        q('.tips-map-node-note-open').click();editTask();input('#kt-task-title','巡回');await saveTask();
+        const result=[!!q('#tips-note-preview'),!!q('#tips-map-node-notes'),visible(),app.getTipsSearchQuery()];
+        app.closeTipsNotePreview();
+        return [result,find('巡回'),app.collectTipsSearchResults('グリス').length];
+    }),[[true,false,[],'グリス'],['c0-0'],0]);
+});
+
+test('TIPS next: duplicate detection ignores the edited task but refuses a second active task with the same title',async t=>{
+    const {run}=await openTipsNext(t);
+    assert.deepEqual(await run(async()=>{
+        const {data,task,input,q,open,editTask,saveTask}=nextTips;
+        data().localTodos=[task('a','先行'),task('b','作業B')];app.renderTips();open();editTask();
+        const button=q('#kt-todo-modal-overlay .primary-btn');
+        const before=button.disabled;
+        input('#kt-task-title','作業Ｂ');const conflict=[button.disabled,q('#kt-tip-task-warning').hidden];
+        await saveTask();const still=data().localTodos[0].title;
+        input('#kt-task-title','作業Ｃ');await saveTask();
+        return [before,conflict,still,data().localTodos.map(x=>x.title)];
+    }),[false,[true,false],'先行',['作業Ｃ','作業B']]);
+});
+
+test('TIPS next: a stale ToDo, changed source or duplicate task ID never updates a different task',async t=>{
+    const {run}=await openTipsNext(t);
+    assert.deepEqual(await run(async()=>{
+        const {data,first,other,task,input,q,open,editTask,saveTask}=nextTips;
+        data().localTodos=[task('a','対象')];app.renderTips();open();
+        data().localTodos[0].title='差し替え';editTask();const stale=!q('#kt-todo-modal-overlay');
+        open();editTask();input('#kt-task-title','保存しない');
+        data().localTodos[0].tipsSource={id:other().id,createdAt:other().createdAt};
+        await saveTask();const blocked=[!!q('.edit-save-error'),data().localTodos[0].title,first().body];
+        app.closeKanbanTodoModal();
+        data().localTodos=[task('d','旧'), task('d','新')];app.renderTips();open();
+        return [stale,blocked,q('[data-edit-tip-task]').disabled];
+    }),[true,[true,'差し替え','始業点検'],true]);
+});
+
+test('TIPS next: an edited task can be retried after rollback without duplicating the task or its change log',async t=>{
+    const {run}=await openTipsNext(t);
+    assert.deepEqual(await run(async()=>{
+        const {data,task,input,q,open,editTask,saveTask,failWrite}=nextTips;
+        data().localTodos=[task('a','確認')];app.renderTips();open();editTask();
+        input('#kt-task-status','progress');await failWrite(saveTask);
+        const failure=[data().localTodos[0].status,q('#kt-task-status').value,!!q('.edit-save-error')];
+        await saveTask();
+        return [failure,data().localTodos.length,data().localTodos[0].status,data().localTodos[0].changeLog?.length,
+            !!q('#kt-todo-modal-overlay'),q('[data-tip-tasks="c0-0"]').textContent];
+    }),[['todo','progress',true],1,'progress',1,false,'ToDo 進行中']);
+});
+
+test('TIPS next: a linked task can be edited inside the native global search reader without leaving the source screen',async t=>{
+    const {run}=await openTipsNext(t);
+    assert.deepEqual(await run(async()=>{
+        const {data,task,input,q,editTask,saveTask}=nextTips;
+        data().localTodos=[task('a','軸受の確認')];app.renderTips();
+        app.openShiftNotebookSearchResults('軸受の確認','all');q('[data-tips-result]').click();editTask();
+        const top=q('dialog#kt-todo-modal-overlay').open;
+        input('#kt-task-status','progress');await saveTask();
+        return [top,!!q('#tips-note-preview'),!!q('.tips-task-details .progress'),data().localTodos[0].status,app.currentView];
+    }),[true,true,true,'progress','tips']);
+});
+
+test('TIPS next: PDF-only branch and preview labels expose escaped filenames instead of identical placeholders',async t=>{
+    const {run}=await openTipsNext(t);
+    assert.deepEqual(await run(async()=>{
+        const {first,other,doc,branch,q,all}=nextTips;
+        first().body=other().body='';
+        other().group=first().group; other().branch=first().branch;
+        first().attachments=[await doc('<b>標準</b>.pdf'),await doc('工程.pdf')];
+        other().attachments=[await doc('資料.pdf')];app.renderTips();branch();
+        const names=all('.tips-map-node-note-open').map(el=>el.textContent.replace(/\s+/g,''));
+        q('[data-tips-node-id="c0-0"] .tips-map-node-note-open').click();
+        return [names.some(v=>v.includes('<b>標準</b>.pdfほか1件')),names.some(v=>v.includes('資料.pdf')),
+            q('#tips-note-preview-body').textContent,!!q('#tips-note-preview-body b')];
+    }),[true,true,'<b>標準</b>.pdf',false]);
+});
+
+test('TIPS next: CSV page boundaries show each record once, keep column names and never change the original file',async t=>{
+    const {run}=await openTipsNext(t);
+    assert.deepEqual(await run(async()=>{
+        const {q,all,setCsv,first}=nextTips;
+        const rows=['行,値',...Array.from({length:160},(_,i)=>String(i+2)+',値')];
+        await setCsv(rows.join('\r\n'));
+        const before=JSON.stringify(first());
+        const sample=()=>[q('.tips-csv-pages output').textContent,q('[data-csv-table] th').textContent,
+            q('[data-csv-table] td').textContent,all('[data-csv-table] tr').at(-1).cells[0].textContent,
+            q('[data-csv-prev]').disabled,q('[data-csv-next]').disabled];
+        const start=sample();q('[data-csv-next]').click();const middle=sample();
+        q('[data-csv-next]').click();const end=sample();q('[data-csv-prev]').click();
+        return [start,middle,end,JSON.stringify(sample())===JSON.stringify(middle),before===JSON.stringify(first())];
+    }),[['1〜80 / 161 行','行','2','80',true,false],['81〜160 / 161 行','行','81','160',false,false],
+        ['161〜161 / 161 行','行','161','161',false,true],true,true]);
+});
+
+test('TIPS next: quoted multiline rows after record 80 and markup are rendered as literal CSV cells',async t=>{
+    const {run}=await openTipsNext(t);
+    assert.deepEqual(await run(async()=>{
+        const {q,all,setCsv}=nextTips;
+        await setCsv('列,値\n'+'作業,x\n'.repeat(79)+'"A,\nB","<img> ""test"""\r\n""');
+        q('[data-csv-next]').click();
+        return [all('[data-csv-table] td').map(cell=>cell.textContent),!!q('[data-csv-table] img'),q('.tips-csv-pages output').textContent];
+    }),[['A,\nB','<img> "test"','',''],false,'81〜82 / 82 行']);
+});
+
+test('TIPS next: switching the CSV encoding or zoom keeps the page and arrow keys do not switch attachments',async t=>{
+    const {run}=await openTipsNext(t);
+    assert.deepEqual(await run(async()=>{
+        const {q,input,setCsv}=nextTips;
+        await setCsv('品名\n'+'点検\n'.repeat(79)+'最終行');
+        q('[data-csv-next]').click();
+        app._tipsAttachmentZoom=1.5;app.applyTipsAttachmentZoom();input('.tips-csv-encoding select','shift_jis');
+        const alternate=q('[data-csv-table] td').textContent;
+        input('.tips-csv-encoding select','utf-8');
+        const keys=q('[data-csv-prev]');
+        keys.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true,cancelable:true}));
+        await new Promise(r=>setTimeout(r,50));
+        return [alternate!=='最終行',q('[data-csv-table] td').textContent,q('.tips-csv-pages output').textContent,
+            q('[data-csv-table] table').style.zoom,q('#tips-attachment-viewer')._tipsFile.name];
+    }),[true,'最終行','81〜81 / 81 行','1.5','記録.csv']);
+});
+
+test('TIPS next: short CSV files hide navigation, long files keep navigation visible and use a bounded table',async t=>{
+    const {run,page}=await openTipsNext(t);
+    await page.send('Emulation.setDeviceMetricsOverride',{width:360,height:640,mobile:true,deviceScaleFactor:1});
+    assert.deepEqual(await run(async()=>{
+        const {q,all,setCsv}=nextTips;
+        await setCsv('番号\n'+'行\n'.repeat(79));
+        const short=q('.tips-csv-pages').hidden;
+        app.closeTipsAttachmentViewer();
+        await setCsv('番号\n'+'長い行\n'.repeat(2000));
+        const wrap=q('[data-csv-table]'), next=q('[data-csv-next]'), rect=next.getBoundingClientRect();
+        wrap.scrollTop=wrap.scrollHeight;
+        const visible=next.getBoundingClientRect().top===rect.top && rect.right<=innerWidth+1 && rect.width>20;
+        next.click();
+        return [short,visible,wrap.scrollTop,all('[data-csv-table] tr').length,q('.tips-csv-pages output').textContent];
+    }),[true,true,0,81,'81〜160 / 2001 行']);
 });

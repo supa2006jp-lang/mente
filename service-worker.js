@@ -1,5 +1,5 @@
 // The app shell is safe to cache. User records stay in IndexedDB/localStorage.
-const APP_BUILD = '20261226-maintenance166';
+const APP_BUILD = '20261226-maintenance167';
 const CACHE_NAME = 'maintenance-next-static-' + APP_BUILD;
 const CACHE_PREFIX = 'maintenance-next-static-';
 const SHELL_FILES = [
@@ -16,7 +16,7 @@ const SHELL_FILES = [
     './assets/vendor/fontsource/inter/5.2.6/index.css',
     './assets/vendor/fontsource/noto-sans-jp/5.2.6/index.css',
     './all.min.css?v=6.5.1-embedded3',
-    './style.css?v=20261226-maintenance165',
+    './style.css?v=20261226-maintenance167',
     './part-orders.css?v=20261217-maintenance140',
     './part-inventory.css?v=20261217-maintenance142',
     './docs/parts-inventory.html',
@@ -27,10 +27,10 @@ const SHELL_FILES = [
     './assets/vendor/kuroshiro/1.2.0/kuroshiro.min.js',
     './assets/vendor/kuroshiro-analyzer-kuromoji/1.1.0/kuroshiro-analyzer-kuromoji.min.js',
     './store.js?v=20261226-maintenance162',
-    './app.js?v=20261219-maintenance151',
+    './app.js?v=20261226-maintenance167',
     './app-storage-protection.js?v=20261214-maintenance104',
     './app-settings.js?v=20261213-maintenance89',
-    './app-todos.js?v=20261226-maintenance165',
+    './app-todos.js?v=20261226-maintenance167',
     './app-shift-notebook-settings.js',
     './app-calendar.js?v=20261216-maintenance126',
     './app-calendar-details.js?v=20261216-maintenance133',
@@ -42,7 +42,7 @@ const SHELL_FILES = [
     './app-history.js?v=20261216-maintenance126',
     './app-analysis-dashboard.js?v=20261217-maintenance140',
     './app-ranking-guides.js?v=20261206-maintenance67',
-    './app-tips.js?v=20261226-maintenance165',
+    './app-tips.js?v=20261226-maintenance167',
     './app-skills.js?v=20261211-maintenance72',
     './app-outlook-assist.js?v=20261114-fix123',
     './app-worktime.js?v=20261206-maintenance66',

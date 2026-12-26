@@ -1268,12 +1268,13 @@ class MaintenanceApp {
             ranking: { 'ranking-filter-period': 'last_this_month', 'ranking-filter-line': 'all' },
             worktime: { 'worktime-filter-period': 'last_this_month', 'worktime-filter-line': 'all', 'worktime-search': '' },
             guides: { 'guides-filter-line': 'all' },
-            tips: { 'tips-search-input': '', 'tips-filter-group': '', 'tips-filter-branch': '', 'tips-filter-attachment': 'all', 'tips-sort-select': 'createdDesc' }
+            tips: { 'tips-search-input': '', 'tips-filter-group': '', 'tips-filter-branch': '', 'tips-filter-attachment': 'all', 'tips-filter-todo': 'all', 'tips-sort-select': 'createdDesc' }
         }[viewName] || {};
         for (const [id, value] of Object.entries(defaults)) {
             const control = document.getElementById(id);
             if (control) control.value = value;
         }
+        if (viewName === 'tips') document.getElementById('tips-favorites-only')?.setAttribute('aria-pressed', 'false');
         if (viewName === 'fiveS') {
             for (const id of ['fiveS-filter-photos', 'fiveS-filter-pending']) {
                 const control = document.getElementById(id);

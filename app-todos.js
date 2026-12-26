@@ -58,10 +58,12 @@
     function duplicateTipTask(modal, title) {
         const source = modal?._tipsSource;
         if (!source || modal._tipsDepartment !== store.data.currentDepartmentId) return false;
+        const edit = modal._tipsEdit;
+        if (edit && modal.querySelector('#kt-task-status').value === 'done') return false;
         const normalize = value => String(value || '').normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase();
         const key = normalize(title);
         return !!key && (store.activeData?.localTodos || []).some(task => task?.tipsSource?.id === source.id
-            && task.tipsSource.createdAt === source.createdAt && !task.archived
+            && task.tipsSource.createdAt === source.createdAt && !task.archived && (!edit || String(task.id) !== edit.id)
             && (task.status || (task.done ? 'done' : 'todo')) !== 'done' && normalize(task.title) === key);
     }
 
@@ -1255,6 +1257,10 @@
     openKanbanTodoModal(status = 'todo', id = '', isRecurring = false, isRequest = false, tip = null) {
         const d = this.ensureKanbanTodoState();
         const todo = id != null && id !== '' ? d.localTodos.find(item => String(item.id) === String(id)) : null;
+        if (tip && hasTodoId(id) && (!todo || todo.archived || todo.tipsSource?.id !== tip.source.id
+            || todo.tipsSource.createdAt !== tip.source.createdAt || d.localTodos.filter(t => sameTodoId(t.id, id)).length !== 1)) {
+            return this.showToast('対象のToDoが変わりました。カードを開き直してください。', 'warning');
+        }
         const originWorker = tip?.owner && d.localTodoWorkers.find(worker => worker.name === tip.owner);
         const defaultAssignedTo = this.kanbanTodoWorkerId && this.kanbanTodoWorkerId !== '__all__'
             ? [this.kanbanTodoWorkerId]
@@ -1298,9 +1304,15 @@
                         </div>
                     </div>
                     ${tip ? `<div class="kt-tips-origin"><b><i class="fa-solid fa-link" aria-hidden="true"></i> ${this.escapeHtml(tip.label || '元のTIPSと関連付けます')}</b>
-                        <span>タイトルと詳細は変更できます。写真は登録後に「元のTIPS」から確認できます。</span></div>` : todoTipButton(this, todo)}
+                        <span>${todo ? '状態や期限を変更して保存すると、このカードの関連ToDoが更新されます。' : 'タイトルと詳細は変更できます。写真は登録後に「元のTIPS」から確認できます。'}</span></div>` : todoTipButton(this, todo)}
                     <input type="hidden" id="kt-task-id" value="${this.escapeHtml(current.id)}">
-                    <input type="hidden" id="kt-task-status" value="${this.escapeHtml(current.status || status)}">
+                    ${tip && todo ? `<label class="kt-field kt-tip-progress">状態
+                        <select id="kt-task-status">
+                            <option value="todo" ${current.status === 'todo' ? 'selected' : ''}>未着手</option>
+                            <option value="progress" ${current.status === 'progress' ? 'selected' : ''}>進行中</option>
+                            <option value="done" ${current.status === 'done' ? 'selected' : ''}>完了</option>
+                        </select>
+                    </label>` : `<input type="hidden" id="kt-task-status" value="${this.escapeHtml(current.status || status)}">`}
                     <label class="kt-field">タイトル
                         <input type="text" id="kt-task-title" value="${this.escapeHtml(current.title || '')}" placeholder="タスク名">
                         ${tip ? '<span id="kt-tip-task-warning" role="alert" hidden></span>' : ''}
@@ -1346,8 +1358,8 @@
                         ${canReissue && recipients.rejected.length ? `<div class="kt-check-row">${recipients.rejected.map(id => `<label><input type="checkbox" name="kt-reissue" value="${this.escapeHtml(id)}"> ${this.escapeHtml(this.getKanbanTodoWorkerName(id))}に再依頼</label>`).join('')}</div>` : ''}
                     </div>
                     <div class="kt-modal-actions">
-                        ${canReject ? `<button type="button" class="danger-btn" onclick="app.rejectKanbanTodo('${this.escapeJs(current.id)}')">拒否</button>` : ''}
-                        ${todo ? '<button type="button" class="danger-btn" onclick="app.deleteKanbanTodoFromModal()">削除</button>' : ''}
+                        ${canReject && !tip ? `<button type="button" class="danger-btn" onclick="app.rejectKanbanTodo('${this.escapeJs(current.id)}')">拒否</button>` : ''}
+                        ${todo && !tip ? '<button type="button" class="danger-btn" onclick="app.deleteKanbanTodoFromModal()">削除</button>' : ''}
                         <span></span>
                         <button type="button" class="secondary-btn" onclick="app.closeKanbanTodoModal()">閉じる</button>
                         <button type="button" class="primary-btn" onclick="app.saveKanbanTodoFromModal()">保存</button>
@@ -1360,6 +1372,7 @@
             modal._tipsSource = tip.source;
             modal._tipsCreated = tip.onSaved;
             modal._tipsDepartment = store.data.currentDepartmentId;
+            if (todo) modal._tipsEdit = { id: String(todo.id), snapshot: JSON.stringify(todo) };
             const title = modal.querySelector('#kt-task-title');
             const warning = modal.querySelector('#kt-tip-task-warning');
             const save = modal.querySelector('button[onclick*="saveKanbanTodoFromModal"]');
@@ -1373,12 +1386,13 @@
                 return duplicate;
             };
             title.addEventListener('input', modal._checkTipTask);
+            if (todo) modal.querySelector('#kt-task-status').addEventListener('change', modal._checkTipTask);
             // A restored draft sets input values directly without firing input.
             modal.addEventListener('click', event => {
                 if (event.composedPath().some(el => el.classList?.contains('edit-safety-note'))) modal._checkTipTask();
             });
             modal._checkTipTask();
-            modal.setAttribute('aria-label', 'TIPSからToDoに登録');
+            modal.setAttribute('aria-label', todo ? '関連ToDoを編集' : 'TIPSからToDoに登録');
             // Keep Escape inside the top dialog; a native close request can
             // otherwise close both this task and the underlying TIPS reader.
             modal.addEventListener('keydown', event => {
@@ -1455,9 +1469,19 @@
         const d = this.ensureKanbanTodoState();
         const overlay = document.getElementById('kt-todo-modal-overlay');
         const source = modal?._tipsSource;
-        if (source && (overlay !== modal || id || modal._tipsDepartment !== store.data.currentDepartmentId
+        const tipEdit = modal?._tipsEdit;
+        if (source && (overlay !== modal || id !== (tipEdit?.id ?? '') || modal._tipsDepartment !== store.data.currentDepartmentId
             || !this.resolveTodoTip(source))) {
             throw new Error('元のTIPSが削除されたか、表示対象外です。部署とTIPSの表示対象を確認してください。');
+        }
+        if (tipEdit) {
+            // Validate again inside the atomic write. A failed save can replace the
+            // objects with a snapshot, so compare values rather than references.
+            const matches = d.localTodos.filter(task => sameTodoId(task.id, tipEdit.id));
+            if (matches.length !== 1 || matches[0].archived || JSON.stringify(matches[0]) !== tipEdit.snapshot
+                || !['todo', 'progress', 'done'].includes(nextStatus)) {
+                throw new Error('関連ToDoが変更されました。カードを開き直して現在の内容を確認してください。');
+            }
         }
         if (source && duplicateTipTask(modal, title)) throw new Error(tipTaskWarning);
         const checked = Array.from(overlay.querySelectorAll('.kt-worker-check input:checked'), el => el.value);
@@ -1537,7 +1561,7 @@
         this.closeKanbanTodoModal();
         if (modal?._tipsSource) {
             modal._tipsCreated?.();
-            this.showToast?.('ToDoに登録しました。', 'success');
+            this.showToast?.(modal._tipsEdit ? '関連ToDoを更新しました。' : 'ToDoに登録しました。', 'success');
             this.updateTodoRequestCountBadge();
             if (this.currentView !== 'todos') return;
         }
