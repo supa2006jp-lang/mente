@@ -61,8 +61,15 @@
         localStorage.removeItem(legacyOpenedKey);
     }
 
+    const extraKinds = {
+        order: ['発注', 'fa-cart-shopping', '発注リスト'],
+        supplier: ['業者一覧', 'fa-address-book', '業者を確認'],
+        machine: ['機械台帳', 'fa-gears', '機械カルテ'],
+        fiveS: ['5S管理', 'fa-broom', '5S記録を開く']
+    };
+
     class MaintenanceUnifiedSearchMethods extends MaintenanceApp {
-    collectShiftNotebookSearchResults(query, period = 'all') {
+    collectShiftNotebookSearchResults(query, period = 'all', onFiveS = null) {
         const terms = this.getSearchTerms(query);
         const range = this.getNotebookSearchDateRange(period);
         const notebooks = store.activeData.shiftNotebooks || {};
@@ -85,11 +92,17 @@
                     const group = row?.group || '未設定';
                     const photos = Array.isArray(row?.photos) ? row.photos : [];
                     const photoText = photos.map(photo => this.normalizeShiftNotebookPhoto(photo).caption).filter(Boolean).join(' ');
+                    // A shared 5S row belongs to the day, even though the notebook shows it on all three shifts.
+                    const shared = index < (dayData.sharedRows?.length || 0);
+                    if (onFiveS && row?.fiveS && (!shared || shift === 'early')) {
+                        onFiveS({ row, shared, index, dateStr, shift, group, tag, photoText, members: shared ? [] : members,
+                            text: text || this.stripShiftNoteHtml(html), shiftName: shared ? '共通' : label.name });
+                    }
                     const searchable = `${dateStr} ${label.name} ${label.stamp} ${members.join(' ')} ${tag} ${group} ${text} ${photoText}`;
                     if (!this.matchesSearchTerms(searchable, terms)) return;
                     results.push({
                         row,
-                        shared: index < (dayData.sharedRows?.length || 0),
+                        shared,
                         dateStr,
                         shift,
                         label,
@@ -154,6 +167,7 @@
             const { rows } = this.getShiftNotebookRowsForShift(day, shift);
             const sharedCount = day?.sharedRows?.length || 0;
             return rows.findIndex((item, index) => (index < sharedCount) === result.shared
+                && (result.type !== 'fiveS' || item?.fiveS)
                 && (item === row || (row?.id && String(item?.id) === String(row.id))));
         };
         if (row && !row.id) {
@@ -388,6 +402,87 @@
         return results;
     }
 
+    collectWorkspaceResults(query, period, range, results) {
+        const departmentId = store.data.currentDepartmentId;
+        const normalize = MaintenanceStore.normalizePartText;
+        const terms = normalize(query).split(/\s+/).filter(Boolean);
+        if (!terms.length) return null;
+        const match = (type, fields, data) => {
+            const entries = Object.entries(fields).filter(([, value]) => value != null && value !== '')
+                .map(([key, value]) => [key, value, normalize(value)]);
+            const contains = ([key, , value], term) => value.includes(term)
+                || (key === 'システム発注番号' && ('システム発注番号' + value).includes(term))
+                || (['電話', '携帯', 'FAX'].includes(key) && /^\d{3,}$/.test(term) && value.replace(/\D/g, '').includes(term));
+            if (!terms.every(term => entries.some(entry => contains(entry, term)))) return;
+            const hits = entries.filter(entry => terms.some(term => contains(entry, term)));
+            const snippet = (hits.length ? hits : entries).map(([key, value]) => key + '：' + value).join(' / ');
+            results.push({ type, typeLabel: extraKinds[type][0], departmentId, ...data,
+                snippet: this.getUnifiedSearchSnippet(snippet, query), matchLabels: hits.slice(0, 6).map(([key]) => key) });
+        };
+        for (const order of store.activeData.partOrders || []) {
+            if (!order?.id || !this.matchesNotebookSearchPeriod(order.date, period, range)) continue;
+            const { label, remaining, overdue } = MaintenanceStore.partOrderStatus(order);
+            const number = '#' + String(order.id).replace(/^po-/, '');
+            const system = order.systemOrderNumber ? 'システム発注番号 ' + order.systemOrderNumber : '';
+            const status = label + (overdue ? '・納期超過' : '');
+            const dates = (order.deliveryPlan ? MaintenanceStore.partDeliveryPlan(order).map(entry => entry.dueDate)
+                : [order.dueDate]).filter(Boolean).join(' ');
+            match('order', {
+                'システム発注番号': order.systemOrderNumber, '注文番号': number + ' ' + order.id, '部品名': order.name, '型番': order.model,
+                '発注者': order.orderedBy, '仕入先': order.supplier, '連絡先': order.contact, '発注日': order.date, '入荷予定': dates, '状態': status
+            }, { id: order.id, source: order, resultKey: 'order:' + order.id, date: order.date,
+                title: [system || number, order.name, order.model].filter(Boolean).join('　'),
+                sub: [system && number, status, remaining ? '未入荷 ' + remaining + (order.unit || '') : '',
+                    order.supplier, order.orderedBy && '発注者 ' + order.orderedBy].filter(Boolean).join(' / ') });
+        }
+        // Directories are current reference data and have no transaction date, just like the parts master.
+        for (const record of store.activeData.partSuppliers || []) {
+            if (!record?.name) continue;
+            match('supplier', { '業者名': record.name, '担当者': record.contact, '現担当': record.current, '電話': record.phone,
+                '携帯': record.mobile, 'メール': record.email, 'FAX': record.fax, '要件': record.purpose, '補足': record.extra },
+                { id: record.id, source: record, resultKey: 'supplier:' + JSON.stringify([record.id, record.name, record.contact]),
+                    title: [record.name, record.contact].filter(Boolean).join('　'), sub: [record.purpose, record.phone, record.mobile].filter(Boolean).join(' / ') });
+        }
+        for (const machine of store.getMachines()) {
+            if (machine?.id == null) continue;
+            const line = machine.lineNo ? this.getLineLabel(machine.lineNo) : '';
+            match('machine', { '機械名': machine.name, '設備ID': machine.id, '型式': machine.model, 'ライン': line,
+                '装置区分': machine.category, 'メーカー': machine.manufacturer, '設置場所': machine.location, '備考': machine.memo },
+                { id: machine.id, source: machine, resultKey: 'machine:' + machine.id, title: machine.name || '名称未設定',
+                    sub: [line, machine.model, machine.category].filter(Boolean).join(' / ') });
+        }
+        return item => {
+            const { row, text, dateStr, shiftName, group, tag, members, photoText } = item;
+            const name = row.fiveSAssigneeId ? this.getKanbanTodoWorkerName(row.fiveSAssigneeId) : '';
+            match('fiveS', { '種別': '5S管理', '日付': dateStr, '勤務': shiftName, 'グループ': group, 'タグ': tag, '本文': text,
+                '担当': name, 'メンバー': members.join(' '), '写真': photoText },
+                { ...item, date: dateStr, title: [shiftName, group, tag].join(' / '),
+                    sub: [name && '担当 ' + name, this.getUnifiedSearchSnippet(text, query, 90)].filter(Boolean).join('　'),
+                    resultKey: this.getNotebookSearchResultKey({ ...item, departmentId }) });
+        };
+    }
+
+    openWorkspaceSearchResult(hit, query, period, button) {
+        if (!button.isConnected || store.data.currentDepartmentId !== hit.departmentId) return;
+        if (hit.type === 'fiveS') return this.openNotebookSearchResult(hit, query, period, button);
+        const data = store.activeData;
+        const records = { supplier: data.partSuppliers, order: data.partOrders, machine: store.getMachines() }[hit.type] || [];
+        if (!records.includes(hit.source) || hit.id !== hit.source.id) {
+            this.openShiftNotebookSearchResults(query, period);
+            return this.showToast('対象が変わったため検索結果を更新しました。', 'warning');
+        }
+        this.markUnifiedSearchResultOpened(hit.resultKey);
+        if (hit.type === 'supplier') {
+            // This is a native dialog. Keep the result list beneath it, including its scroll position.
+            const unique = hit.id && records.filter(r => String(r.id) === String(hit.id)).length === 1;
+            return this.openPartSupplierDirectory(unique ? { selectedId: hit.id } : { query: hit.source.name });
+        }
+        this.rememberUnifiedSearchReturn(query, period);
+        this.closeModal();
+        if (hit.type === 'order') return this.openLowStockParts(null, '', { query: String(hit.id), orderId: hit.id });
+        this.openEquipmentWorkspace(hit.id);
+    }
+
     collectUnifiedSearchResults(query, period = 'all') {
         const terms = this.getSearchTerms(query);
         const historyTerms = this.getHistorySearchTerms(query);
@@ -404,7 +499,8 @@
         const historyMachine = h => this.getHistoryMachine(h, machineById.get(this.getHistoryMachineId(h, owners)) || null, owners);
         const latestGuides = this.getCurrentHistoryGuideIndex(owners);
 
-        this.collectShiftNotebookSearchResults(query, period).forEach(result => {
+        const onFiveS = this.collectWorkspaceResults(query, period, range, results);
+        this.collectShiftNotebookSearchResults(query, period, onFiveS).forEach(result => {
             const item = { ...result, departmentId: store.data.currentDepartmentId, type: 'notebook', typeLabel: '連絡帳', date: result.dateStr };
             item.resultKey = this.getNotebookSearchResultKey(item);
             results.push(item);
@@ -538,16 +634,23 @@
 
         const japanToday = japanSearchDate(Date.now());
         const todoRange = this.getNotebookSearchDateRange(period, new Date(japanToday + 'T12:00:00'));
+        const now = new Date();
         (store.activeData.localTodos || []).forEach(todo => {
             const deadline = this.getKanbanDeadline(todo);
             const date = deadline.date || japanSearchDate(todo.completedAt) || japanSearchDate(todo.updatedAt) || japanSearchDate(todo.createdAt);
             if (!this.matchesNotebookSearchPeriod(date, period, todoRange)) return;
             const assigned = (todo.assignedTo || []).map(id => this.getKanbanTodoWorkerName(id)).join(' ');
-            const requester = todo.requestedBy ? this.getKanbanTodoWorkerName(todo.requestedBy) : '';
-            const statusLabel = { todo: '未処理', progress: '処理中', done: '完了' }[todo.status || 'todo'] || '';
+            const requester = todo.isRequest && todo.requestedBy ? this.getKanbanTodoWorkerName(todo.requestedBy) : '';
+            const status = todo.status || (todo.done ? 'done' : 'todo');
+            const overdue = this.getKanbanDeadlineStatus(todo, now) === 'overdue';
+            const statusLabel = [todo.archived ? '履歴' : '', { todo: '未処理', progress: '処理中', done: '完了' }[status], overdue ? '期限切れ' : '']
+                .filter(Boolean).join('・');
+            const stateWords = [statusLabel, { todo: '未着手 TO DO', progress: '進行中 対応中', done: '処理済' }[status],
+                overdue ? '期限超過' : '', todo.archived ? 'アーカイブ' : ''].join(' ');
+            const typeWords = todo.isRequest ? 'ToDo タスク 依頼 依頼事項' : 'ToDo タスク';
             const comment = String(todo.completionComment || '').trim();
-            const searchable = `${date} ToDo タスク 依頼 ${statusLabel} ${todo.title || ''} ${todo.description || ''} ${assigned} ${requester} ${deadline.date} ${deadline.time} ${comment}`;
-            if (!this.matchesSearchTerms(searchable, terms)) return;
+            const searchable = `${date} ${typeWords} ${stateWords} ${todo.title || ''} ${todo.description || ''} ${assigned} ${requester} ${deadline.date} ${deadline.time} ${comment}`;
+            if (!this.matchesSearchTerms(searchable, terms.filter(term => !(term === '未完了' && this.isPendingKanbanTodo(todo))))) return;
             const hasCommentHit = value => {
                 const normalized = MaintenanceStore.toHalfWidthLower(value);
                 return terms.some(term => normalized.includes(term));
@@ -562,7 +665,8 @@
                 '内容': todo.description,
                 '担当': assigned,
                 '依頼者': requester,
-                '状態': statusLabel
+                '種別': typeWords,
+                '状態': stateWords
             }, terms);
             if (commentMatches) matchLabels.unshift('完了コメント');
             results.push({
@@ -573,7 +677,7 @@
                 title: todo.title || '無題のToDo',
                 text: todo.description || statusLabel || '詳細なし',
                 snippet: this.getUnifiedSearchSnippet(excerpt, query),
-                sub: `${statusLabel}${assigned ? ` / 依頼先: ${assigned}` : ''}${requester ? ` / 依頼者: ${requester}` : ''}`,
+                sub: `${statusLabel}${assigned ? ` / ${todo.isRequest ? '依頼先' : '担当'}: ${assigned}` : ''}${requester ? ` / 依頼者: ${requester}` : ''}`,
                 matchLabels,
                 openAction: `app.closeModal(); app.openKanbanTodoFromSearch('${this.escapeJs(todo.id)}')`
             });
@@ -729,17 +833,6 @@
             acc[result.type] = (acc[result.type] || 0) + 1;
             return acc;
         }, {});
-        const searchTabs = [
-            ['all', 'すべて', results.length],
-            ['notebook', '連絡帳', typeCounts.notebook || 0],
-            ['todo', 'ToDo', typeCounts.todo || 0],
-            ['memo', 'メモ', typeCounts.memo || 0],
-            ['history', '履歴', typeCounts.history || 0],
-            ['guide', '手順書', typeCounts.guide || 0],
-            ['task', '定期メンテ', typeCounts.task || 0],
-            ['part', '部品', typeCounts.part || 0],
-            ['tips', 'TIPS', typeCounts.tips || 0]
-        ];
         const targetTypes = Object.entries(this.unifiedSearchTargets);
         const restoreState = this._restoreUnifiedSearchState;
         const restoredTypes = restoreState?.query === query && restoreState?.period === period && Array.isArray(restoreState.types)
@@ -747,15 +840,15 @@
             : this.getSavedUnifiedSearchTargetTypes();
         const guideGapCount = this.collectGuideGapResults(period).length;
         const openedKeys = this.getOpenedUnifiedSearchKeys();
+        const icons = {
+            history: 'fa-clock-rotate-left', guide: 'fa-book-open', notebook: 'fa-address-book', todo: 'fa-list-check',
+            memo: 'fa-note-sticky', task: 'fa-wrench', part: 'fa-box-open', tips: 'fa-note-sticky'
+        };
         const classificationCards = [
-            { type: 'history', label: '履歴', icon: 'fa-clock-rotate-left', count: typeCounts.history || 0 },
-            { type: 'guide', label: '手順書', icon: 'fa-book-open', count: typeCounts.guide || 0 },
-            { type: 'notebook', label: '連絡帳', icon: 'fa-address-book', count: typeCounts.notebook || 0 },
-            { type: 'todo', label: 'ToDo', icon: 'fa-list-check', count: typeCounts.todo || 0 },
-            { type: 'memo', label: 'メモ', icon: 'fa-note-sticky', count: typeCounts.memo || 0 },
-            { type: 'task', label: '定期', icon: 'fa-wrench', count: typeCounts.task || 0 },
-            { type: 'part', label: '部品', icon: 'fa-box-open', count: typeCounts.part || 0 },
-            { type: 'tips', label: 'TIPS', icon: 'fa-note-sticky', count: typeCounts.tips || 0 }
+            { type: 'all', label: 'すべて', icon: 'fa-layer-group', count: results.length },
+            ...targetTypes.map(([type, label]) => ({
+                type, label, icon: icons[type] || extraKinds[type]?.[1] || 'fa-circle-info', count: typeCounts[type] || 0
+            }))
         ];
         this.openModal('shift-notebook-search', `横断検索: ${query} / ${range.label} (${results.length}件)`, () => {
             const modalContainer = document.getElementById('modal-container');
@@ -783,9 +876,9 @@
                     return `
                         <article class="notebook-search-result unified ${this.escapeHtml(result.type)} ${isOpened ? 'opened' : ''}" data-search-type="${this.escapeHtml(result.type)}" data-result-key="${this.escapeHtml(resultKey)}" data-search-date="${this.escapeHtml(result.date || '')}" data-search-title="${this.escapeHtml(result.title || '')}">
                             <div class="notebook-search-meta">
-                                <span class="unified-search-type ${this.escapeHtml(result.type)}"><i class="fa-solid ${iconMap[result.type] || 'fa-circle-info'}"></i> ${this.escapeHtml(result.typeLabel)}</span>
+                                <span class="unified-search-type ${this.escapeHtml(result.type)}"><i class="fa-solid ${iconMap[result.type] || extraKinds[result.type]?.[1] || 'fa-circle-info'}"></i> ${this.escapeHtml(result.typeLabel)}</span>
                                 <div>
-                                    <div class="notebook-search-date">${result.type === 'part' ? '' : this.escapeHtml(result.date || '日付なし') + ' '}${result.type === 'tips' ? this.highlightTipsText(result.title, tipsTerms) : this.escapeHtml(result.title || '')}</div>
+                                    <div class="notebook-search-date">${['part','supplier','machine'].includes(result.type) ? '' : this.escapeHtml(result.date || '日付なし') + ' '}${result.type === 'tips' ? this.highlightTipsText(result.title, tipsTerms) : this.escapeHtml(result.title || '')}</div>
                                     ${result.sub ? `<div class="notebook-search-members">${result.type === 'tips' ? this.highlightTipsText(result.sub, tipsTerms) : this.escapeHtml(result.sub)}</div>` : ''}
                                     ${Array.isArray(result.tags) && result.tags.length ? `<div class="unified-search-tags">${result.tags.map(tag => `<span><i class="fa-solid fa-tag"></i> ${this.escapeHtml(tag)}</span>`).join('')}</div>` : ''}
                                 </div>
@@ -795,6 +888,7 @@
                                     ${result.type === 'tips' ? `<button type="button" class="secondary-btn notebook-search-open" data-tips-result="${resultIndex}"><i class="fa-solid fa-book-open"></i> TIPSを開く</button>
                                     <button type="button" class="secondary-btn notebook-search-open" data-tips-edit="${resultIndex}"><i class="fa-solid fa-pen"></i> 編集</button>
                                     <button type="button" class="secondary-btn notebook-search-open" data-tips-circle="${resultIndex}"><i class="fa-solid fa-location-crosshairs"></i> サークルで表示</button>` : ''}
+                                    ${extraKinds[result.type] ? `<button type="button" class="secondary-btn notebook-search-open" data-workspace-result="${resultIndex}">${extraKinds[result.type][2]}</button>` : ''}
                                     ${result.type === 'part' ? `<button type="button" class="secondary-btn notebook-search-open" data-part-result="${resultIndex}"><i class="fa-solid fa-arrow-up-right-from-square"></i> 部品を開く</button>` : ''}
                                     ${result.secondaryAction ? `<button type="button" class="secondary-btn notebook-search-open" data-open-result="${resultIndex}" data-secondary><i class="fa-solid fa-clock-rotate-left"></i> ${this.escapeHtml(result.secondaryLabel || '関連')}</button>` : ''}
                                     ${result.openAction ? `<button type="button" class="secondary-btn notebook-search-open" data-open-result="${resultIndex}"><i class="fa-solid fa-arrow-up-right-from-square"></i> 開く</button>` : ''}
@@ -854,42 +948,42 @@
                 <div class="notebook-search-summary">
                     <span><i class="fa-solid fa-magnifying-glass"></i> 検索語: <b>${this.escapeHtml(query)}</b></span>
                     <span><i class="fa-solid fa-calendar-days"></i> 期間: <b>${range.label}</b></span>
-                    <span>${results.length}件</span>
-                    <div class="notebook-search-sort">
+                    <span data-hit-count role="status">${results.length}件</span>
+                    <div class="notebook-search-sort" role="group" aria-label="検索結果の並び替え">
                         <span>並び替え</span>
                         <button type="button" data-sort-mode="date" onclick="app.sortUnifiedSearchResults('date', this)">日付順</button>
                         <button type="button" data-sort-mode="type" class="active" onclick="app.sortUnifiedSearchResults('type', this)">種類順</button>
                         <button type="button" class="unified-search-reset-opened-btn" onclick="app.resetUnifiedSearchOpenedMarks()"><i class="fa-solid fa-rotate-left"></i> 確認済みリセット</button>
                     </div>
                 </div>
-                <div class="unified-search-classification">
+                <div class="unified-search-options">
+                    <details class="unified-search-target-picker">
+                        <summary>検索対象 <b data-target-caption></b></summary>
+                        <div class="unified-search-targets">
+                            ${targetTypes.map(([type, label]) => `
+                                <label class="${restoredTypes.includes(type) ? 'active' : ''}">
+                                    <input type="checkbox" class="unified-search-target-check" value="${type}" ${restoredTypes.includes(type) ? 'checked' : ''} onchange="app.applyUnifiedSearchFilters()">
+                                    ${label}${type === 'tips' ? this.escapeHtml(this.tipsScopeLabel()) : ''}<b>${typeCounts[type] || 0}</b>
+                                </label>
+                            `).join('')}
+                            <small>発注は発注日で絞り込みます。部品マスター・業者一覧・機械台帳は期間にかかわらず検索します。</small>
+                        </div>
+                    </details>
+                    <button type="button" class="secondary-btn unified-search-gap-btn">
+                        <i class="fa-solid fa-clipboard-question"></i> 手順書未整備 <b>${guideGapCount}</b>
+                    </button>
+                </div>
+                <div class="unified-search-classification notebook-search-tabs" role="group" aria-label="種類で絞り込む">
                     ${classificationCards.map(card => `
-                        <button type="button" class="${this.escapeHtml(card.type)} ${card.count ? '' : 'empty'}" onclick="app.filterUnifiedSearchTab('${card.type}', document.querySelector('.notebook-search-tabs button[data-search-tab=&quot;${card.type}&quot;]'))">
-                            <i class="fa-solid ${card.icon}"></i>
+                        <button type="button" class="${card.type} ${card.count ? '' : 'empty'} ${card.type === 'all' ? 'active' : ''}"
+                                data-search-tab="${card.type}" aria-pressed="${card.type === 'all'}" onclick="app.filterUnifiedSearchTab('${card.type}', this)">
+                            <i class="fa-solid ${card.icon}" aria-hidden="true"></i>
                             <span>${this.escapeHtml(card.label)}</span>
                             <b>${card.count}</b>
                         </button>
                     `).join('')}
                 </div>
-                <div class="unified-search-targets">
-                    <span><i class="fa-solid fa-sliders"></i> 検索対象</span>
-                    ${targetTypes.map(([type, label]) => `
-                        <label class="${restoredTypes.includes(type) ? 'active' : ''}">
-                            <input type="checkbox" class="unified-search-target-check" value="${type}" ${restoredTypes.includes(type) ? 'checked' : ''} onchange="app.applyUnifiedSearchFilters()">
-                            ${label}${type === 'tips' ? this.escapeHtml(this.tipsScopeLabel()) : ''}<b>${typeCounts[type] || 0}</b>
-                        </label>
-                    `).join('')}
-                    <button type="button" class="secondary-btn unified-search-gap-btn">
-                        <i class="fa-solid fa-clipboard-question"></i> 手順書未整備 <b>${guideGapCount}</b>
-                    </button>
-                </div>
-                <div class="notebook-search-tabs">
-                    ${searchTabs.map(([type, label, count], index) => `
-                        <button type="button" data-search-tab="${type}" class="${index === 0 ? 'active' : ''}" onclick="app.filterUnifiedSearchTab('${type}', this)">
-                            ${label}<b>${count}</b>
-                        </button>
-                    `).join('')}
-                </div>
+                <p class="unified-search-excluded" hidden>表示できる結果がありません。「検索対象」を開いて種類を選んでください。</p>
                 <div class="notebook-search-results">${resultHtml}</div>
             `;
             for (const button of content.querySelectorAll('button[data-notebook-result]')) {
@@ -915,6 +1009,10 @@
                 const { tipsEdit, tipsCircle } = button.dataset;
                 const hit = results[Number(tipsEdit ?? tipsCircle)];
                 button.onclick = () => this.navigateTipsSearchResult(button, hit, query, period, tipsEdit != null);
+            }
+            for (const button of content.querySelectorAll('button[data-workspace-result]')) {
+                const hit = results[Number(button.dataset.workspaceResult)];
+                button.onclick = () => this.openWorkspaceSearchResult(hit, query, period, button);
             }
             for (const button of content.querySelectorAll('button[data-part-result]')) {
                 const part = results[Number(button.dataset.partResult)];
@@ -944,24 +1042,50 @@
     }
 
     filterUnifiedSearchTab(type = 'all', button = null) {
-        document.querySelectorAll('.notebook-search-tabs button').forEach(btn => btn.classList.toggle('active', btn === button));
+        document.querySelectorAll('.notebook-search-tabs button').forEach(btn => {
+            const active = button ? btn === button : btn.dataset.searchTab === type;
+            btn.classList.toggle('active', active);
+            btn.setAttribute('aria-pressed', String(active));
+        });
         this.applyUnifiedSearchFilters();
+        const list = document.querySelector('.notebook-search-results');
+        if (list) list.scrollTop = 0;
     }
 
     applyUnifiedSearchFilters() {
         this.saveUnifiedSearchTargetTypes();
         const selectedTypes = new Set(this.getUnifiedSearchTargetTypes());
         const activeTab = document.querySelector('.notebook-search-tabs button.active')?.dataset.searchTab || 'all';
+        if (activeTab !== 'all' && !selectedTypes.has(activeTab)) {
+            this.filterUnifiedSearchTab('all');
+            return;
+        }
+        const totalTypes = Object.keys(this.unifiedSearchTargets).length;
+        const caption = document.querySelector('.unified-search-target-picker [data-target-caption]');
+        if (caption) caption.textContent = selectedTypes.size === totalTypes ? `全${totalTypes}種類` : `${selectedTypes.size}/${totalTypes}種類`;
+        document.querySelectorAll('.notebook-search-tabs button[data-search-tab]').forEach(btn => {
+            btn.hidden = btn.dataset.searchTab !== 'all' && !selectedTypes.has(btn.dataset.searchTab);
+        });
         document.querySelectorAll('.unified-search-targets label').forEach(label => {
             const input = label.querySelector('input');
             label.classList.toggle('active', !!input?.checked);
         });
-        document.querySelectorAll('.notebook-search-result[data-search-type]').forEach(item => {
+        let matching = 0, visible = 0;
+        const items = document.querySelectorAll('.notebook-search-result[data-search-type]');
+        items.forEach(item => {
             const type = item.dataset.searchType || '';
             const typeAllowed = selectedTypes.has(type);
             const tabAllowed = activeTab === 'all' || activeTab === type;
             item.hidden = !typeAllowed || !tabAllowed;
+            if (typeAllowed) matching++;
+            if (!item.hidden) visible++;
         });
+        const allCount = document.querySelector('.notebook-search-tabs [data-search-tab="all"] b');
+        if (allCount) allCount.textContent = matching;
+        const count = document.querySelector('.notebook-search-summary [data-hit-count]');
+        if (count) count.textContent = visible === items.length ? `${visible}件` : `${visible}件 / 全${items.length}件`;
+        const hint = document.querySelector('.unified-search-excluded');
+        if (hint) hint.hidden = !items.length || visible > 0;
         this.updateUnifiedSearchResultGroupHeaders();
     }
 
@@ -971,7 +1095,7 @@
         }
         const list = document.querySelector('.notebook-search-results');
         if (!list) return;
-        const priority = { history: 1, guide: 2, task: 3, todo: 4, notebook: 5, memo: 6, part: 7, tips: 8 };
+        const priority = { history: 1, guide: 2, task: 3, todo: 4, notebook: 5, memo: 6, part: 7, tips: 8, order: 9, supplier: 10, machine: 11, fiveS: 12 };
         const items = Array.from(list.querySelectorAll('.notebook-search-result[data-search-type]'));
         items.sort((a, b) => {
             if (mode === 'type') {
@@ -1009,7 +1133,7 @@
                 const type = item.dataset.searchType || '';
                 if (type === previousType) return;
                 previousType = type;
-                const [label, icon] = labels[type] || [type || 'その他', 'fa-circle-info'];
+                const [label, icon] = labels[type] || extraKinds[type] || [type || 'その他', 'fa-circle-info'];
                 const count = Array.from(list.querySelectorAll('.notebook-search-result[data-search-type]'))
                     .filter(row => !row.hidden && row.dataset.searchType === type).length;
                 item.insertAdjacentHTML('beforebegin', `

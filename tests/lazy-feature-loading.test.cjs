@@ -10,6 +10,8 @@ const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
 function createRuntime() {
     const injected = [];
     const children = [];
+    const extensions = [];
+    let failEdit = false;
     const invoked = [];
     const delayed = [];
     const documentListeners = new Map();
@@ -36,6 +38,13 @@ function createRuntime() {
                 if (/app-(five-s-management|unified-search|photo-export)\.js/.test(script.src)) {
                     children.push(script.src);
                     if (failChild && script.src.startsWith('app-unified-search.js')) { failChild = false; script.onerror(); }
+                    else script.onload();
+                    return;
+                }
+                if (/^app-(?:photo-(?!manager\.js)|image-edit-workspace)/.test(script.src)) {
+                    extensions.push(script.src);
+                    assert.equal(script.async, false);
+                    if (failEdit && script.src.startsWith('app-photo-selection.js')) { failEdit = false; script.onerror(); }
                     else script.onload();
                     return;
                 }
@@ -91,7 +100,7 @@ function createRuntime() {
     const context = vm.createContext({ MaintenanceApp, document, window, store, localStorage: { getItem() { return null; } }, URL, console: { error() {}, warn() {} }, alert() {} });
     vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'app-recovery.js'), 'utf8'), context, {filename: 'app-recovery.js'});
     vm.runInContext(boot, context, { filename: 'app-boot.js' });
-    return { window, injected, children, invoked, delayed, documentListeners, onReady: () => onReady(),
+    return { window, injected, children, extensions, failEditOnce() { failEdit = true; }, invoked, delayed, documentListeners, onReady: () => onReady(),
         failOnce() { failNotebook = true; }, failRevealOnce() { failReveal = true; }, failChildOnce() { failChild = true; } };
 }
 
@@ -240,4 +249,32 @@ test('photo effect failure does not block basic views and can be retried', async
     assert.deepEqual(runtime.injected.map(src => src.split('?')[0]).slice(-2),
         ['app-shift-photo-reveal.js', 'app-shift-avatar-conversation.js']);
     assert.deepEqual(runtime.invoked.at(-1), ['compare']);
+});
+
+test('editor extensions stay off the calendar, read saved marks safely and retry only the failed file', async () => {
+    const runtime = createRuntime();
+    await runtime.onReady();
+    const features = runtime.window.maintenanceLazyFeatures;
+    assert.doesNotMatch(html, /<script\s+src="app-(?:photo-|image-edit-workspace)/);
+    assert.equal(runtime.extensions.length, 0);
+    await features.loadPhotos();
+    assert.equal(runtime.extensions.length, 0);
+    await features.loadNotebook();
+    assert.ok(runtime.extensions.some(src => src.startsWith('app-photo-annotations.js')));
+    assert.ok(runtime.extensions.some(src => src.startsWith('app-photo-comparison-tools.js')));
+    assert.equal(features.loadPhotoEditing.ready(), false);
+    runtime.failEditOnce();
+    await Promise.all([runtime.window.app.openShiftPhotoCompare(), runtime.window.app.openShiftPhotoCompare()]);
+    assert.equal(features.loadPhotoEditing.ready(), false);
+    assert.equal(runtime.invoked.some(([name]) => name === 'compare'), false);
+    assert.equal(new Set(runtime.extensions).size, runtime.extensions.length);
+    assert.ok(runtime.extensions.length >= 31);
+    const count = runtime.extensions.length;
+    await runtime.window.app.openShiftPhotoCompare();
+    assert.equal(runtime.extensions.length, count + 1);
+    assert.match(runtime.extensions.at(-1), /^app-photo-selection\.js/);
+    assert.equal(features.loadPhotoEffects.ready(), true);
+    assert.deepEqual(runtime.invoked.at(-1), ['compare']);
+    await features.loadPhotoEditing();
+    assert.equal(runtime.extensions.length, count + 1);
 });

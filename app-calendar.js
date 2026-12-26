@@ -6,9 +6,15 @@
         const days = document.getElementById('calendar-days');
         if (!days || days.dataset.calendarControls) return;
         days.dataset.calendarControls = 'true';
-        const moveMonth = step => this.showCalendarMonth(this.currentDate.getFullYear(), this.currentDate.getMonth() + step);
-        document.getElementById('cal-prev').onclick = () => moveMonth(-1);
-        document.getElementById('cal-next').onclick = () => moveMonth(1);
+        let preference;
+        try { preference = localStorage.getItem('maintenance_calendar_span_v1'); } catch { /* This tab only. */ }
+        this.calendarSpan = ['month', 'week', 'day'].includes(preference) ? preference
+            : window.matchMedia?.('(max-width: 620px)').matches ? 'week' : 'month';
+        for (const button of document.getElementById('view-calendar')?.querySelectorAll('[data-cal-span]') || []) {
+            button.onclick = () => this.selectCalendarSpan(button.dataset.calSpan);
+        }
+        document.getElementById('cal-prev').onclick = () => this.moveCalendarSpan(-1);
+        document.getElementById('cal-next').onclick = () => this.moveCalendarSpan(1);
         document.getElementById('cal-today').onclick = () => this.focusCalendarDate(new Date());
         document.getElementById('cal-background').onclick = () => this.toggleCalendarBackgroundMode();
         document.getElementById('cal-agenda').onclick = () => this.openCalendarAgenda();
@@ -16,7 +22,8 @@
         days.addEventListener('keydown', event => {
             if (!event.target.matches('.day-number') || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
             const date = new Date(event.target.dataset.date + 'T12:00:00');
-            const steps = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7, Home: -date.getDay(), End: 6 - date.getDay() };
+            const stride = this.calendarSpan === 'month' ? 7 : 1;
+            const steps = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -stride, ArrowDown: stride, Home: -date.getDay(), End: 6 - date.getDay() };
             if (Object.hasOwn(steps, event.key)) date.setDate(date.getDate() + steps[event.key]);
             else if (event.key === 'PageUp' || event.key === 'PageDown') {
                 const day = date.getDate();
@@ -26,6 +33,18 @@
             event.preventDefault();
             this.focusCalendarDate(date);
         });
+
+        // The header may wrap one frame after a change in zoom or monitor size.
+        // Keep the selected date visible without moving focus away from other controls.
+        const viewport = document.getElementById('content-viewport');
+        if (viewport && typeof ResizeObserver === 'function') {
+            const observer = new ResizeObserver(() => {
+                const focused = document.activeElement;
+                if (days.contains(focused) && focused.matches('.day-number')) this.revealCalendarCell(focused);
+            });
+            observer.observe(viewport);
+            observer.observe(days);
+        }
 
         const compactBtn = document.getElementById('calendar-compact-toggle');
         if (compactBtn) {
@@ -86,7 +105,10 @@
             button.onclick = () => {
                 if (!field.reportValidity()) return;
                 picker.close();
-                this.showCalendarMonth(field.valueAsNumber, month);
+                const year = field.valueAsNumber;
+                if (this.calendarSpan === 'month') return this.showCalendarMonth(year, month);
+                const day = Math.min(this.currentDate.getDate(), new Date(year, month + 1, 0).getDate());
+                this.showCalendarDate(new Date(year, month, day));
             };
             months.appendChild(button);
         }
@@ -112,10 +134,42 @@
         };
     }
 
+    selectCalendarSpan(span) {
+        if (!['day', 'week', 'month'].includes(span)) return;
+        try { localStorage.setItem('maintenance_calendar_span_v1', span); } catch { /* Keep the current choice. */ }
+        if (span === this.calendarSpan) return;
+        this.calendarSpan = span;
+        this.showCalendarDate(this.currentDate);
+    }
+
+    calendarSpanDates() {
+        const anchor = this.currentDate;
+        const y = anchor.getFullYear(), m = anchor.getMonth(), d = anchor.getDate();
+        const day = this.calendarSpan === 'day', week = this.calendarSpan === 'week';
+        const count = day ? 1 : week ? 7 : new Date(y, m + 1, 0).getDate();
+        const start = day ? d : week ? d - anchor.getDay() : 1;
+        // Use local dates, including weeks that span two months or years.
+        return Array.from({ length: count }, (_, i) => new Date(y, m, start + i))
+            .filter(date => date.getFullYear() >= 1000 && date.getFullYear() <= 9999);
+    }
+
+    moveCalendarSpan(step) {
+        const date = new Date(this.currentDate);
+        if (this.calendarSpan === 'day' || this.calendarSpan === 'week') {
+            date.setDate(date.getDate() + (this.calendarSpan === 'day' ? 1 : 7) * step);
+            if (date.getFullYear() < 1000) date.setFullYear(1000, 0, 1);
+            if (date.getFullYear() > 9999) date.setFullYear(9999, 11, 31);
+            this.showCalendarDate(date);
+        } else this.showCalendarMonth(date.getFullYear(), date.getMonth() + step);
+    }
+
     showCalendarMonth(year, month) {
-        const first = new Date(year, month, 1);
-        if (!(first.getFullYear() >= 1000 && first.getFullYear() <= 9999)) return;
-        this.currentDate = first;
+        this.showCalendarDate(new Date(year, month, 1));
+    }
+
+    showCalendarDate(date) {
+        if (!(date.getFullYear() >= 1000 && date.getFullYear() <= 9999)) return;
+        this.currentDate = new Date(date.getFullYear(), date.getMonth(), date.getDate());
         this.renderCalendar();
         const view = document.getElementById('content-viewport');
         view.scrollTop = 0;
@@ -125,10 +179,18 @@
     focusCalendarDate(date) {
         const year = date.getFullYear();
         const month = date.getMonth();
-        if (year !== this.currentDate.getFullYear() || month !== this.currentDate.getMonth()) this.showCalendarMonth(year, month);
+        if (!(year >= 1000 && year <= 9999)) return;
+        if (year !== this.currentDate.getFullYear() || month !== this.currentDate.getMonth()
+            || !document.querySelector('#calendar-days .day-number[data-date="' + this.getLocalDateString(date) + '"]')) {
+            this.showCalendarDate(date);
+        } else this.currentDate = new Date(year, month, date.getDate());
         const button = document.querySelector('#calendar-days .day-number[data-date="' + this.getLocalDateString(date) + '"]');
         if (!button) return;
         button.focus({ preventScroll: true });
+        this.revealCalendarCell(button);
+    }
+
+    revealCalendarCell(button) {
         // Reveal the whole cell when possible. In a tall week, keep the date and the
         // first entries below the weekday heading, even on a low-height display.
         const view = document.getElementById('content-viewport');
@@ -305,19 +367,41 @@
         this.renderCalendarMoveFeedback();
         const year = this.currentDate.getFullYear();
         const month = this.currentDate.getMonth();
+        const mode = this.calendarSpan || 'month';
+        const narrow = mode !== 'month';
+        const days = this.calendarSpanDates();
+        const start = days[0], end = days[days.length - 1];
+        const stamp = (date, withYear) => (withYear ? date.getFullYear() + '年' : '') + (date.getMonth() + 1) + '月' + date.getDate() + '日';
+        const caption = mode === 'week' ? stamp(start, true) + '〜' + stamp(end, start.getFullYear() !== end.getFullYear())
+            : mode === 'day' ? stamp(start, true) + '（' + '日月火水木金土'[start.getDay()] + '）' : '';
+        const periodLabel = document.getElementById('calendar-span-label');
+        if (periodLabel) {
+            periodLabel.hidden = !narrow;
+            periodLabel.textContent = caption;
+        }
+        for (const button of document.getElementById('view-calendar')?.querySelectorAll('[data-cal-span]') || []) {
+            button.setAttribute('aria-pressed', String(button.dataset.calSpan === mode));
+        }
         
         const monthDisplay = document.getElementById('current-month-display');
         if (monthDisplay) {
             monthDisplay.textContent = `${year}年 ${month + 1}月`;
             monthDisplay.setAttribute('aria-label', monthDisplay.textContent + '、年月を選択');
-            document.getElementById('cal-prev').disabled = year === 1000 && month === 0;
-            document.getElementById('cal-next').disabled = year === 9999 && month === 11;
+            const unit = { month: '月', week: '週', day: '日' }[mode];
+            for (const [id, name, date, limit] of [['cal-prev', '前の', start, '1000-01-01'], ['cal-next', '次の', end, '9999-12-31']]) {
+                const control = document.getElementById(id);
+                control.title = name + unit;
+                control.setAttribute('aria-label', control.title);
+                control.disabled = this.getLocalDateString(date) === limit;
+            }
             const background = document.getElementById('cal-background');
             background.title = this.getCalendarBackgroundMode() === 'anime' ? '季節背景に切り替え' : 'アニメ調背景に切り替え';
             background.setAttribute('aria-label', background.title);
         }
         const calendarView = document.getElementById('view-calendar');
         if (calendarView) {
+            calendarView.dataset.calendarSpan = mode;
+            calendarView.classList.toggle('calendar-vertical', narrow);
             Array.from(calendarView.classList)
                 .filter(name => name.startsWith('calendar-season-') || name.startsWith('calendar-bg-mode-'))
                 .forEach(name => calendarView.classList.remove(name));
@@ -338,12 +422,12 @@
         calContainer.innerHTML = '';
 
         // Get first day of month (0 = Sunday)
-        const firstDay = new Date(year, month, 1).getDay();
-        const lastDate = new Date(year, month + 1, 0).getDate();
+        const firstDay = narrow ? 0 : start.getDay();
         const previousCache = this._calendarRenderCache;
         this._calendarRenderCache = this.buildCalendarRenderCache();
         try {
-        this.indexCalendarScheduledTasks(year, month);
+            this.indexCalendarScheduledTasks(start.getFullYear(), start.getMonth());
+            if (end.getMonth() !== start.getMonth()) this.indexCalendarScheduledTasks(end.getFullYear(), end.getMonth());
             // Reuse the same pass over split orders for the grid and the all-month alerts.
             const deliveries = this.indexCalendarDeliveries();
         
@@ -358,34 +442,46 @@
         today.setHours(0, 0, 0, 0);
         this._calendarRenderedDay = this.getLocalDateString(today);
         // Fill days
-        for (let d = 1; d <= lastDate; d++) {
+        const visibleDates = [];
+        for (const targetDate of days) {
             const cell = document.createElement('div');
             cell.className = 'day-cell';
-            const dateStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-            const targetDate = new Date(year, month, d);
+            const d = targetDate.getDate(), dayMonth = targetDate.getMonth() + 1;
+            const dateStr = `${targetDate.getFullYear()}-${String(dayMonth).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+            visibleDates.push(dateStr);
             const isToday = dateStr === this._calendarRenderedDay;
             if (isToday) cell.classList.add('today');
 
             // Detect Weekend
-            const dayOfWeek = (firstDay + d - 1) % 7;
+            const dayOfWeek = targetDate.getDay();
+            const dayLabel = narrow ? `${dayMonth}/${d}（${'日月火水木金土'[dayOfWeek]}）${isToday ? '今日' : ''}` : d;
             if (dayOfWeek === 0) cell.classList.add('sun');
             if (dayOfWeek === 6) cell.classList.add('sat');
 
             cell.innerHTML = `
                 <div class="day-top-row">
                     <button type="button" class="day-number" data-date="${dateStr}"${isToday ? ' aria-current="date"' : ''}
-                          aria-label="${month + 1}月${d}日${isToday ? ' 今日' : ''}の予定" title="この日の予定を開く">${d}</button>
+                          aria-label="${dayMonth}月${d}日${isToday ? ' 今日' : ''}の予定" title="この日の予定を開く">${dayLabel}</button>
                     <div class="shift-note-stamps" aria-label="連絡帳">
                         <button type="button" class="shift-note-stamp early" title="早番の連絡帳" data-shift="early">早</button>
                         <button type="button" class="shift-note-stamp late" title="遅番の連絡帳" data-shift="late">遅</button>
                         <button type="button" class="shift-note-stamp night" title="深夜の連絡帳" data-shift="night">深</button>
                     </div>
                 </div>
-                <button type="button" class="add-sudden-btn" title="突発を登録" aria-label="${month + 1}月${d}日の突発を登録">+登録</button>
+                <button type="button" class="add-sudden-btn" title="突発を登録" aria-label="${dayMonth}月${d}日の突発を登録">+登録</button>
                 <div class="events-container"></div>
             `;
             
-            cell.onclick = () => this.openDayQuickMenu(dateStr);
+            cell.onclick = () => {
+                if (targetDate.getMonth() !== month) this.focusCalendarDate(targetDate);
+                else this.currentDate = new Date(targetDate);
+                this.openDayQuickMenu(dateStr);
+            };
+            if (narrow) {
+                const top = cell.querySelector('.day-top-row');
+                top.append(cell.querySelector('.add-sudden-btn'));
+                top.querySelectorAll('.shift-note-stamp').forEach(btn => btn.setAttribute('aria-label', dayLabel + ' ' + btn.title));
+            }
 
             const addBtn = cell.querySelector('.add-sudden-btn');
             addBtn.addEventListener('click', (e) => {
@@ -525,12 +621,16 @@
                 this.openCalendarMemoEditor(dateStr, memoBox);
             };
             eventsContainer.appendChild(memoBox);
-            this.applyCalendarDayOverflow(eventsContainer, dateStr);
+            if (narrow) {
+                const preview = document.createElement('span');
+                preview.textContent = hasMemo ? String(memoValue).trim() : 'メモを追加';
+                memoBox.append(preview);
+            } else this.applyCalendarDayOverflow(eventsContainer, dateStr);
             
             calContainer.appendChild(cell);
         }
 
-        this.updateCalendarStats();
+        this.updateCalendarStats(visibleDates, caption);
         this.updateTelop(deliveries);
         } finally {
             this._calendarRenderCache = previousCache || null;
@@ -545,7 +645,9 @@
             legend = document.createElement('div');
             legend.id = 'calendar-legend';
             legend.className = 'calendar-legend';
-            header.insertAdjacentElement('afterend', legend);
+            const toolbar = document.querySelector('#view-calendar .calendar-span-toolbar');
+            if (toolbar) toolbar.append(legend);
+            else header.insertAdjacentElement('afterend', legend);
         }
         const collapsed = localStorage.getItem('calendar_legend_collapsed') === 'true';
         legend.classList.toggle('collapsed', collapsed);

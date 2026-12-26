@@ -2542,10 +2542,12 @@
         const targetPart = orderActionTarget();
         const suppliers = this.getPartSupplierIndex();
         const reorder = this.getPartReplenishment(suppliers);
-        const choices = { reorder: '要発注（未発注・追加）', ...filters };
-        const scope = filter === 'short' || filter === 'reorder' ? summary.pending.filter(o => summary.gaps.has(partKey(o)))
-            : filter === 'needed' ? [] : filter ? summary[filter] : summary.pending;
+        const choices = { low: '在庫不足', reorder: '要発注（未発注・追加）', ...filters };
+        summary.low = low;
         const shortage = new Set(low);
+        const scope = filter === 'low' ? summary.pending.filter(o => shortage.has(targetPart(o)))
+            : filter === 'short' || filter === 'reorder' ? summary.pending.filter(o => summary.gaps.has(partKey(o)))
+            : filter === 'needed' ? [] : filter ? summary[filter] : summary.pending;
         const historyOrders = filter ? [] : (store.activeData.partOrders || []).filter(o => !MaintenanceStore.partOrderStatus(o).remaining).reverse();
         const addCorrection = (parent, order, part) => {
             if (!part || targetPart(order) !== part) return;
@@ -2631,9 +2633,11 @@
         const render = () => {
             content.replaceChildren();
             const terms = MaintenanceStore.normalizePartText(query.value).split(/\s+/).filter(Boolean);
+            const exact = state.orderId != null && query.value === String(state.orderId);
             const searching = terms.length || unassigned.checked;
             const matches = order => {
                 if (unassigned.checked && order.orderedBy) return false;
+                if (exact) return order.id === state.orderId;
                 const text = searchOrders.get(order);
                 return terms.every(term => text.includes(term)
                     || MaintenanceStore.partCompanyKey(order.supplier).includes(MaintenanceStore.partCompanyKey(term)));
@@ -2642,7 +2646,8 @@
             const closed = searching ? historyOrders.filter(matches) : historyOrders;
             const actionable = orders.filter(o => targets.has(o));
             const waiting = actionable.map(o => targets.get(o));
-            const selected = (!filter || filter === 'needed' || filter === 'reorder') && !unassigned.checked ? summary.needed.filter(master => !terms.length
+            const selected = !exact && (!filter || filter === 'needed' || filter === 'reorder' || filter === 'low') && !unassigned.checked
+                ? (filter === 'low' && !terms.length ? low : summary.needed).filter(master => !terms.length
                     || MaintenanceStore.matchPartSearchFields({ name: master.name, model: master.model, master },
                         terms, suppliers.link(master).search)) : [];
             const parts = [...new Set([...selected, ...waiting])];

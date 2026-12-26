@@ -1,24 +1,24 @@
 (function () {
     'use strict';
     const P = MaintenanceApp.prototype;
-    const targetKey = 'unified_search_target_types_v3';
+    const targetKey = 'unified_search_target_types_v4';
+    const additions = { order: '発注', supplier: '業者一覧', machine: '機械台帳', fiveS: '5S管理' };
     P.unifiedSearchTargets = Object.freeze({
-        history: '履歴', guide: '手順書', notebook: '連絡帳', todo: 'ToDo', memo: 'メモ', task: '定期メンテ', part: '部品', tips: 'TIPS'
+        history: '履歴', guide: '手順書', notebook: '連絡帳', todo: 'ToDo', memo: 'メモ', task: '定期メンテ', part: '部品', tips: 'TIPS', ...additions
     });
     const allTargets = Object.keys(P.unifiedSearchTargets);
     function readTargets(saved, version = 1) {
         if (!Array.isArray(saved)) return allTargets.slice();
         const types = allTargets.filter(type => saved.includes(type));
-        // Expand a previous "all", never an explicit subset or a saved empty v2/v3 selection.
+        // Only a previous "all" gains new types. Preserve individual choices and intentional empty selections.
         if (version < 2 && !types.length) return allTargets.slice();
-        if (version < 3 && allTargets.every(type => type === 'tips' || (version < 2 && type === 'part') || types.includes(type))) {
-            return allTargets.slice();
-        }
+        if (version < 4 && allTargets.every(type => type in additions || (version < 3 && type === 'tips')
+            || (version < 2 && type === 'part') || types.includes(type))) return allTargets.slice();
         return types;
     }
     P.getSavedUnifiedSearchTargetTypes = function () {
         try {
-            for (const [key, version] of [[targetKey, 3], ['unified_search_target_types_v2', 2], ['unified_search_target_types', 1]]) {
+            for (const [key, version] of [[targetKey, 4], ['unified_search_target_types_v3', 3], ['unified_search_target_types_v2', 2], ['unified_search_target_types', 1]]) {
                 const raw = localStorage.getItem(key);
                 if (raw != null) return readTargets(JSON.parse(raw), version);
             }
@@ -63,12 +63,13 @@
     P.captureNamedSearch = function (name) {
         const scope = document.getElementById('search-scope')?.value || 'all';
         const fields = {};
-        if (scope === 'view') for (const field of filterControls(this.currentView)) fields[field.id] = field.type === 'checkbox' ? field.checked : field.value;
-        return { name: String(name || '').trim().slice(0, 80), view: this.currentView, scope, fields,
+        const tips = scope === 'view' && this.currentView === 'tips' ? this.captureTipsSearch() : null;
+        if (scope === 'view' && !tips) for (const field of filterControls(this.currentView)) fields[field.id] = field.type === 'checkbox' ? field.checked : field.value;
+        return { name: String(name || '').trim().slice(0, 80), view: this.currentView, scope, fields, ...(tips ? { tips } : {}),
             ...(scope === 'view' && this.currentView === 'history' ? { historyMatch: historyMatch(this.historyReturnContext) } : {}),
             query: document.getElementById(scope === 'all' ? 'notebook-search' : 'global-search')?.value || '',
             period: document.getElementById('notebook-search-period')?.value || 'all',
-            targetVersion: 3, targets: this.getSavedUnifiedSearchTargetTypes(),
+            targetVersion: 4, targets: this.getSavedUnifiedSearchTargetTypes(),
             dates: this.getPeriodDateState(scope === 'all' ? 'all' : this.currentView),
             props: Object.fromEntries((scope === 'view' ? viewProps[this.currentView] || [] : []).map(p => [p, clone(this[p])])) };
     };
@@ -92,6 +93,7 @@
             const scope = preset.scope === 'all' ? 'all' : 'view';
             if (scope === 'view') {
                 this.switchView(preset.view);
+                if (this.currentView !== preset.view || (preset.view === 'tips' && !this.restoreTipsSearch(preset))) return;
                 if (preset.view === 'analysis') this.partQuickState = 'all';
                 if (preset.view === 'history') this.historyReturnContext = historyMatch(preset.historyMatch);
                 if (preset.view === 'analysis' && !preset.props?.analysisMode && preset.props?.costDrillDownCategory) {
@@ -105,7 +107,7 @@
                 this.setPeriodDateState(preset.dates, scope === 'all' ? 'all' : preset.view);
                 this.updateHistoryPeriodOptions();
             }
-            for (const field of scope === 'view' ? filterControls(preset.view) : []) {
+            for (const field of scope === 'view' && preset.view !== 'tips' ? filterControls(preset.view) : []) {
                 if (!Object.prototype.hasOwnProperty.call(preset.fields || {}, field.id)) continue;
                 const value = preset.fields[field.id];
                 if (field.type === 'checkbox') field.checked = !!value;
@@ -122,7 +124,7 @@
                     this.saveUnifiedSearchTargetTypes(readTargets(preset.targets, preset.targetVersion));
                 }
                 await this.openShiftNotebookSearchResults(input.value, period.value);
-            } else {
+            } else if (preset.view !== 'tips') {
                 this._viewSearchQueries ||= Object.create(null); this._viewSearchQueries[preset.view] = input.value;
                 this.renderView(preset.view);
             }
@@ -203,9 +205,17 @@
         const conditions = [];
         const query = document.getElementById(all ? 'notebook-search' : 'global-search');
         if (query && !query.disabled && query.value.trim()) conditions.push(`検索：${query.value.trim()}`);
+        if (!all && this.currentView === 'tips') {
+            const tips = this.captureTipsSearch();
+            if (tips.owner) conditions.push('表示：' + (tips.owner.slice(6) || '共通') + (tips.shared ? '＋共通' : ''));
+            if (tips.query) conditions.push('検索：' + tips.query);
+            if (tips.favorites) conditions.push('お気に入りのみ');
+            if (tips.sort !== 'createdDesc') conditions.push('並び順：' + document.getElementById('tips-sort-select').selectedOptions[0].textContent);
+        }
         const controls = all ? [document.getElementById('notebook-search-period')] : filterControls(this.currentView);
         for (const field of controls) {
-            if (!field || field.disabled || /group-by/.test(field.id)) continue;
+            if (!field || field.disabled || /group-by/.test(field.id)
+                || (!all && this.currentView === 'tips' && !field.id.startsWith('tips-filter-'))) continue;
             if (field.type === 'checkbox') { if (field.checked) conditions.push(field.closest('label')?.textContent.trim() || field.id); }
             else if (field.value && field.value !== 'all') {
                 conditions.push(field.tagName === 'SELECT' ? field.selectedOptions[0]?.textContent || field.value : field.value);

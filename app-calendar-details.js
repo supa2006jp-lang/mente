@@ -702,9 +702,10 @@
             }
             let redraw = changed;
             if (next?.options.moved) {
-                const [year, month] = next.dateStr.split('-').map(Number);
-                if (this.currentDate?.getFullYear() !== year || this.currentDate.getMonth() !== month - 1) {
-                    this.currentDate = new Date(year, month - 1, 1);
+                const [year, month, day] = next.dateStr.split('-').map(Number);
+                if (this.currentDate?.getFullYear() !== year || this.currentDate.getMonth() !== month - 1
+                    || (this.calendarSpan !== 'month' && this.currentDate.getDate() !== day)) {
+                    this.currentDate = new Date(year, month - 1, day);
                     redraw = true;
                 }
             }

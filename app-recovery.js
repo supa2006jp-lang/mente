@@ -74,7 +74,7 @@
         const media = app.inspectEmbeddedMedia(parsed.embeddedMedia);
         checkMediaKeys(media.entries);
         const partial = preview.backupMode === 'light' || (!media.present && preview.incomingMediaReferenceKeys.length);
-        return { name, data, summary, partial: !!partial, manifest: parsed.embeddedMedia, mediaCount: media.count };
+        return { name, data, summary, partial: !!partial, manifest: parsed.embeddedMedia, mediaCount: media.count, tipsDrafts: parsed.tipsDrafts };
     }
 
     function prepareCopy(backup) {
@@ -128,7 +128,9 @@
             // Only the checkpoint needs the ID lists, not the ledger selector.
             const display = MaintenanceStore.countsOnlySummary(summary);
             const entry = { name: next.DB_NAME, time: new Date().toISOString(), summary: display, empty };
-            changeDatabase(next.DB_NAME, entry);
+            const additions = backup.tipsDrafts && await app.restoreTipsDraftBackup(backup.tipsDrafts, next);
+            try { changeDatabase(next.DB_NAME, entry); }
+            catch (error) { await additions?.rollback(); throw error; }
             next.rememberGoodState(summary);
             store.recordStorageEvent(empty ? '別の管理帳を新規作成' : '別の保存領域に復元・再照合済み', null, { current: summary.total });
             return entry;
@@ -148,6 +150,8 @@
                 const payload = next.createOptimizedExport({ mainData: snapshot }, { mode: 'complete' });
                 const packed = JSON.parse(payload);
                 if (backup.manifest) packed.embeddedMedia = backup.manifest;
+                const drafts = await app.collectTipsDraftBackup?.(next);
+                if (drafts) packed.tipsDrafts = drafts;
                 const text = JSON.stringify(packed);
                 const result = await saveBackupPair(app, target, text, { working: true });
                 target = result.target;
@@ -155,7 +159,9 @@
                 if (result.warning) app.showToast?.(result.warning, 'warning');
             }
         };
-        await file.save(next.data);
+        const additions = backup.tipsDrafts && await app.restoreTipsDraftBackup(backup.tipsDrafts, next);
+        try { await file.save(next.data); }
+        catch (error) { await additions?.rollback(); throw error; }
         return { next, file };
     }
 
@@ -998,6 +1004,7 @@
             for (const { name, counts } of backup.summary.byDepartment) {
                 node(preview, 'div', `${name}　機械 ${counts.machines}件　履歴 ${counts.history}件　発注 ${counts.partOrders}件　入荷 ${counts.partReceipts}件　ToDo ${counts.localTodos}件`);
             }
+            if (backup.tipsDrafts?.drafts.length) node(preview, 'p', `TIPSの下書き ${backup.tipsDrafts.drafts.length}件を、登録済みカードとは別に復元します。`);
             if (backup.partial) node(preview, 'p', '軽量版または旧形式です。省略された画像・音声・動画は復元できません。', 'recovery-error');
             node(preview, 'p', 'ファイルにある時点まで戻します。それ以降の入力や、外部リンク先の動画本体は含まれません。');
             const actions = node(preview, 'div', null, 'recovery-actions');

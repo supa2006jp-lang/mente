@@ -870,7 +870,7 @@
         return this.isTroubleHistoryForDetail(h);
     }
 
-    updateCalendarStats() {
+    updateCalendarStats(visibleDates, caption = '') {
         const year = this.currentDate.getFullYear();
         const month = this.currentDate.getMonth();
         const lastDate = new Date(year, month + 1, 0).getDate();
@@ -886,12 +886,12 @@
         const summaryPeriod = document.getElementById('calendar-summary-period');
         if (summaryPeriod) {
             const label = line === 'all' ? '全ライン' : this.getLineLabel(line);
-            summaryPeriod.textContent = year + '年' + (month + 1) + '月・' + label;
+            summaryPeriod.textContent = (caption || year + '年' + (month + 1) + '月') + '・' + label;
             summaryPeriod.title = summaryPeriod.textContent;
         }
 
-        for (let d = 1; d <= lastDate; d++) {
-            const dateStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+        const dates = visibleDates || Array.from({ length: lastDate }, (_, i) => `${year}-${String(month + 1).padStart(2, '0')}-${String(i + 1).padStart(2, '0')}`);
+        for (const dateStr of dates) {
             const history = (indexedHistory ? (indexedHistory.get(dateStr) || []) : (store.activeData.history || []).filter(h => h.date === dateStr)).filter(h => !h.isManualGuide && matchesLine(h));
             scheduledDoneCount += history.filter(h => this.isPlannedHistory(h)).length;
             suddenCount += history.filter(h => this.isCalendarSuddenResponseHistory(h)).length;

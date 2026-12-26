@@ -87,6 +87,8 @@
 .header-search-workspace .search-scope-controls label { width: auto; flex-wrap: nowrap; gap: 5px; margin: 0; font-size: .75rem; white-space: nowrap; }
 .header-search-workspace #search-scope { width: 92px; min-width: 0; height: 30px; padding: 3px 6px; font-size: .75rem; border: 1px solid var(--border); border-radius: 5px; }
 .header-search-workspace .search-bar, .header-search-workspace .notebook-search-bar { flex: 1 1 220px; width: auto; min-width: 0; max-width: 720px; height: 32px; padding: 2px 6px 2px 10px; gap: 6px; flex-wrap: nowrap; }
+/* 検索欄の折り返しを即時に確定し、拡大率を変えた直後の「今日」の位置ずれを防ぐ。 */
+.header-search-workspace :is(.search-bar, .notebook-search-bar) { transition-property:background-color,border-color,box-shadow; }
 .header-search-workspace .search-bar input, .header-search-workspace .notebook-search-bar input { flex: 1; min-width: 0 !important; height: 26px; padding: 0; font-size: .8rem; }
 .header-search-workspace .notebook-search-bar select { flex: 0 0 82px; width: 82px; min-width: 0; height: 25px; padding: 2px 5px; }
 .header-search-workspace #notebook-search-btn { width: 26px; height: 26px; }
@@ -3044,4 +3046,213 @@
     .photo-annotations .pa-report-fields select { min-width:0; }
     .photo-annotations .pa-review .pa-row { gap:6px; }
     .photo-annotations .pa-review button { padding:6px 10px; }
+}
+
+/* ダッシュボードの件数から開いた一覧 */
+.dashboard-alert-items button {
+    display:inline-flex; align-items:center; gap:6px; min-height:34px; padding:5px 10px;
+    border-radius:18px; border:1px solid currentColor; font:inherit; font-size:.82rem;
+    font-weight:800; cursor:pointer;
+}
+.dashboard-alert-items button:hover { text-decoration:underline; box-shadow:0 1px 4px #0f172a30; }
+.dashboard-alert-items button:focus-visible, .dashboard-action-results button:focus-visible { outline:3px solid #2563eb; outline-offset:2px; }
+.dashboard-alert-items .fa-chevron-right { font-size:.75em; }
+.dashboard-shell .dashboard-alert-strip { flex-direction:column; align-items:stretch; justify-content:flex-start; }
+.dashboard-alert-strip > * { flex-shrink:0; }
+.dashboard-alert-strip .dashboard-alert-items { justify-content:flex-start; }
+.dashboard-shell .dashboard-flow-panel { container-type:inline-size; grid-auto-rows:max-content; }
+.dashboard-flow-panel .dashboard-flow-head { flex-wrap:wrap; }
+.dashboard-shell :is(.dashboard-alert-strip,.dashboard-flow-panel)[data-dashboard-height="low"] { overflow-y:auto; }
+@container (max-width:500px) {
+    .dashboard-flow-steps { grid-template-columns:repeat(2,minmax(0,1fr)); }
+    .dashboard-flow-steps > i { display:none; }
+    .dashboard-flow-step :is(small,span) { white-space:normal; overflow-wrap:anywhere; }
+}
+.dashboard-action-panel .dashboard-action-results { min-width:0; padding:0 14px 14px; overflow:auto; max-height:65dvh; }
+.dashboard-action-results > p { margin:4px 0 10px; font-weight:700; }
+.dashboard-action-results .today-action-item { width:100%; overflow-wrap:anywhere; text-align:left; flex-wrap:wrap; }
+.dashboard-action-results .today-action-item > small { flex-basis:100%; grid-column:1 / -1; }
+.dashboard-action-results .today-action-list { max-height:none; margin-bottom:8px; }
+.dashboard-action-results button[hidden] { display:none; }
+
+.unified-search-classification :is(.machine,.supplier,.order,.fiveS):not(.empty),
+.unified-search-type:is(.machine,.supplier,.order,.fiveS) { background:var(--hit-bg); color:var(--hit-ink); border-color:var(--hit-ink); }
+:is(.unified-search-classification,.notebook-search-results) .order { --hit-bg:#fff1de; --hit-ink:#974400; }
+:is(.unified-search-classification,.notebook-search-results) .machine { --hit-bg:#dfebff; --hit-ink:#16478b; }
+:is(.unified-search-classification,.notebook-search-results) .supplier { --hit-bg:#eceaff; --hit-ink:#5742a0; }
+:is(.unified-search-classification,.notebook-search-results) .fiveS { --hit-bg:#def7ee; --hit-ink:#066451; }
+.notebook-search-result:is(.machine,.supplier,.order,.fiveS) { border-left:4px solid var(--hit-ink); overflow-wrap:anywhere; }
+/* 全体検索では種類の件数と絞り込みを1列にまとめ、設定は必要なときに展開する */
+.shift-notebook-search-modal .notebook-search-summary { gap:8px; padding:8px 10px; margin-bottom:8px; overflow-wrap:anywhere; }
+.shift-notebook-search-modal .notebook-search-sort { flex-wrap:wrap; max-width:100%; }
+.shift-notebook-search-modal .notebook-search-sort button { min-height:30px; height:auto; white-space:nowrap; }
+.unified-search-options { display:flex; align-items:flex-start; flex-wrap:wrap; justify-content:space-between; gap:6px; }
+.unified-search-target-picker { max-width:100%; }
+.unified-search-target-picker summary {
+    width:fit-content; padding:6px 10px; border-radius:8px; border:1px solid #97b7e2;
+    background:#f0f6ff; color:#1e40af; font-weight:800; font-size:.83rem; cursor:pointer;
+}
+.unified-search-target-picker[open] { flex-basis:100%; }
+.unified-search-target-picker[open] summary { margin-bottom:6px; }
+.unified-search-target-picker .unified-search-targets { margin:0; }
+.unified-search-targets small { flex-basis:100%; color:#46566d; font-size:.78rem; }
+.unified-search-options .unified-search-gap-btn { height:auto; min-height:33px; margin-left:0; padding:5px 8px; }
+.notebook-search-tabs.unified-search-classification { display:flex; flex-wrap:wrap; gap:6px; margin:8px 0 10px; }
+.notebook-search-tabs.unified-search-classification button { gap:5px; min-height:34px; padding:4px 8px; border-radius:8px; }
+.notebook-search-tabs.unified-search-classification button.active { color:white; border-color:#194b90; background:#194b90; opacity:1; }
+.notebook-search-tabs.unified-search-classification button:hover { text-decoration:underline; }
+.notebook-search-tabs.unified-search-classification button:is(.empty:not(.active),[hidden]),
+.shift-notebook-search-modal .notebook-search-result[hidden], .unified-search-excluded[hidden] { display:none; }
+.unified-search-excluded { padding:12px; background:#fffbeb; color:#85450f; border-radius:8px; }
+@media (max-width:620px) {
+    .shift-notebook-search-modal .notebook-search-sort { margin-left:0; gap:4px; }
+    .shift-notebook-search-modal .notebook-search-sort > span, .notebook-search-tabs.unified-search-classification button i { display:none; }
+    .shift-notebook-search-modal .notebook-search-sort button { padding:4px 7px; }
+    .notebook-search-tabs.unified-search-classification button { padding:4px 7px; }
+    .notebook-search-tabs.unified-search-classification b { min-width:20px; padding:2px 4px; }
+}
+
+/* 月・週・日の切替。週と日は、同じ日付ごとの操作を縦に配置する。 */
+.calendar-span-toolbar {
+    display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px;
+    margin:-5px 0 9px; min-width:0; max-width:100%;
+}
+.calendar-span-toolbar .calendar-legend { margin:0; flex:none; }
+.calendar-spans {
+    display:inline-flex; border:1px solid #86a8d4; border-radius:10px; padding:2px;
+    background:#f0f6ff; gap:2px; flex:none;
+}
+.calendar-spans button {
+    font:inherit; font-weight:800; font-size:.84rem; min-width:44px; min-height:30px;
+    border:0; background:transparent; color:#214878; border-radius:7px; cursor:pointer;
+}
+.calendar-spans button:hover { background:#d5e6fe; }
+.calendar-spans [aria-pressed="true"], .calendar-spans [aria-pressed="true"]:hover {
+    background:#1d58a7; color:white; box-shadow:0 1px 3px #1d40712e;
+}
+.calendar-spans button:focus-visible { outline:3px solid #ea8a12; outline-offset:1px; }
+#calendar-span-label { font-size:.85rem; font-weight:800; color:#12345d; background:#f4f8ffed; border-radius:6px; padding:4px 8px; }
+@container calendar-screen (max-width:603px) {
+    #view-calendar.calendar-season-bg > .calendar-span-toolbar { position:sticky; left:0; width:100cqw; }
+    .calendar-span-toolbar { gap:5px; margin-top:-6px; }
+    .calendar-spans button { min-width:39px; min-height:32px; }
+    #calendar-span-label { flex:1; text-align:center; text-wrap:balance; font-size:.81rem; min-width:115px; }
+    #view-calendar:not(.calendar-vertical) .calendar-span-toolbar .calendar-legend { max-width:604px; }
+}
+#view-calendar.calendar-vertical { min-width:0; width:100%; }
+#view-calendar.calendar-vertical .calendar-weekdays { display:none; }
+#view-calendar.calendar-vertical .calendar-grid-container { border:none; box-shadow:none; background:none; flex:0 0 auto; }
+#view-calendar.calendar-vertical .calendar-days {
+    display:grid; grid-template-columns:minmax(0,1fr); grid-auto-rows:auto; gap:9px; flex:0 0 auto;
+}
+.calendar-vertical .day-cell {
+    min-width:0; padding:9px 12px; min-height:0; border:1px solid #bfcee3; border-radius:12px;
+    background:#ffffffec; box-shadow:0 1px 4px #16345712;
+}
+.calendar-vertical .day-cell.today { background:#e6f2fffa !important; }
+.calendar-vertical .day-top-row {
+    display:flex; flex-direction:row; flex-wrap:wrap; align-items:center; gap:5px; width:100%; min-height:0; padding:0;
+}
+.calendar-vertical .day-number {
+    display:inline-flex; align-items:center; justify-content:flex-start; font-size:1rem; line-height:1.45;
+    padding:2px 3px; width:auto; min-width:0; min-height:34px; color:#17365c; font-weight:900;
+}
+.calendar-vertical .shift-note-stamps { margin:0 0 0 auto; width:auto; flex-wrap:nowrap; gap:4px; }
+.calendar-vertical .shift-note-stamp { width:32px; height:32px; font-size:.81rem; }
+.calendar-vertical .day-top-row .add-sudden-btn {
+    position:static; height:32px; padding:2px 6px; width:auto; font-size:.79rem; border-radius:7px; white-space:nowrap;
+}
+.calendar-vertical .events-container { min-width:0; gap:6px; margin-top:5px; flex:0 0 auto; }
+.calendar-vertical .events-container:not(.compact-events) { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(330px,100%),1fr)); }
+.calendar-vertical .events-container .event-badge {
+    display:flex; flex-direction:row; align-items:center; gap:5px; flex-wrap:wrap; padding:7px 9px;
+    min-width:0; min-height:38px; font-size:.9rem; height:auto; max-height:none;
+}
+.calendar-vertical .events-container .calendar-event-body { flex:1 1 160px; gap:6px; flex-wrap:wrap; flex-direction:row; align-items:center; }
+.calendar-vertical .calendar-delivery-card { align-content:center; gap:4px; }
+.calendar-vertical .calendar-event-text { display:block; max-height:none; white-space:normal; flex:1 1 135px; }
+.calendar-vertical .calendar-event-line { font-size:.78rem; }
+.calendar-vertical .event-badge :is(.stamp-done,.stamp-one-off,.stamp-unfinished,.stamp-dokatei) {
+    position:static; transform:none; flex:none; padding:3px 5px; height:auto; width:auto; font-size:.75rem;
+}
+.calendar-vertical .calendar-memo-icon-wrap.calendar-day-memo {
+    height:auto; min-height:34px; width:100%; min-width:0; margin:0; padding:6px 14px 6px 9px;
+    justify-content:flex-start; gap:7px; text-align:left; font-size:.82rem; overflow-wrap:anywhere;
+}
+.calendar-vertical .calendar-memo-icon-wrap > span { display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; white-space:pre-wrap; overflow:hidden; }
+.calendar-vertical .calendar-delivery-line { display:flex; flex-direction:row; align-items:center; justify-content:space-between; gap:5px; }
+.calendar-vertical .calendar-delivery-card .calendar-delivery-name { white-space:normal; overflow-wrap:anywhere; max-height:none; }
+.calendar-vertical .compact-events .compact-event-chip { min-height:32px; }
+@container (max-width:360px) {
+    .calendar-vertical .day-cell { padding:7px 8px; }
+    .calendar-vertical .day-top-row { gap:3px; }
+    .calendar-vertical .day-number { font-size:.84rem; letter-spacing:-.02em; }
+    .calendar-vertical .shift-note-stamps { gap:2px; }
+    .calendar-vertical .shift-note-stamp { width:28px; height:30px; }
+    .calendar-vertical .day-top-row .add-sudden-btn { padding:2px 4px; }
+}
+
+/* 拡大率やモニターが変わっても、ドラッグ中にカードやごみ箱が移動しないようにする。 */
+.top-header { transition-property:background-color,border-color,box-shadow,color; }
+
+/* 主要14画面の操作ガイド */
+.top-header #view-title { flex-shrink:0; max-width:clamp(110px, 15vw, 232px); }
+.top-header #view-title img { display:block; max-width:100%; object-fit:contain; }
+@media (max-width:940px) {
+    .top-header #view-title { flex:0 0 clamp(90px, 29vw, 160px); max-width:160px; }
+    .top-header #view-title img { width:100%; height:auto; max-height:44px; }
+    .top-header #contextual-help-slot { min-width:0; }
+}
+@media (min-width:941px) and (max-width:1100px) {
+    .top-header #view-title { max-width:106px; }
+    .top-header #contextual-help-slot { min-width:0; }
+}
+#view-guide-slot { display:inline-flex; flex:none; }
+.view-guide-button {
+    display:inline-flex; gap:5px; align-items:center; justify-content:center;
+    padding:5px 9px 5px 6px; color:#153c78; background:#f4f9ff; border:1px solid #719acc;
+    border-radius:12px; box-shadow:0 1px 4px #142c431a; font-size:.8rem; font-family:inherit; cursor:pointer;
+}
+.view-guide-button span {
+    background:#1d58a7; color:white; width:23px; height:23px; border-radius:50%;
+    display:grid; place-items:center; font-size:1rem; font-weight:900; line-height:1;
+}
+.view-guide-button:hover { background:#deecff; }
+.view-guide-button:focus-visible, #view-guide-viewer :focus-visible { outline:3px solid #ed9700; outline-offset:1px; }
+@media (max-width:1450px) {
+    .view-guide-button b { display:none; }
+    .view-guide-button { padding:5px; border-radius:50%; }
+}
+#view-guide-viewer {
+    width:min(980px,96vw); max-width:96vw; margin:auto; max-height:92dvh; padding:0;
+    border:1px solid #819fc6; border-radius:16px; background:#f3f7fc; color:#0e2745;
+    box-shadow:0 18px 70px #081e4d55; overflow:hidden;
+}
+#view-guide-viewer[open] { display:flex; flex-direction:column; }
+#view-guide-viewer::backdrop { background:#0b203b99; }
+#view-guide-viewer > header {
+    display:flex; align-items:center; justify-content:space-between; gap:12px; padding:12px 18px;
+    color:white; background:#163f74; flex:none;
+}
+#view-guide-viewer h2 { margin:0; font-size:1.15rem; color:white; line-height:1.45; }
+#view-guide-viewer .secondary-btn { font-size:.86rem; padding:7px 12px; white-space:nowrap; color:#153d72; background:#fff; border:1px solid #9ab4d6; }
+.view-guide-body { padding:18px; overflow:auto; min-height:0; overscroll-behavior:contain; }
+.view-guide-body figure { margin:0; min-width:0; }
+.view-guide-frame { overflow:auto; max-height:53dvh; background:white; border:1px solid #bfd0e4; border-radius:10px; }
+.view-guide-frame img { display:block; width:100%; max-height:48dvh; object-fit:contain; cursor:zoom-in; }
+.view-guide-frame.expanded img { width:max(155%,980px); max-width:none; max-height:none; cursor:zoom-out; }
+.view-guide-body figcaption { display:flex; align-items:center; justify-content:space-between; gap:8px; margin:8px 0 14px; color:#425871; font-size:.83rem; }
+.view-guide-body ol { padding:0; margin:0; display:grid; grid-template-columns:repeat(auto-fit,minmax(min(242px,100%),1fr)); gap:10px; list-style:none; counter-reset:guide-step; }
+.view-guide-body li { padding:12px; background:white; border-radius:10px; border:1px solid #c7d7eb; counter-increment:guide-step; }
+.view-guide-body li::before {
+    content:counter(guide-step); display:inline-grid; place-items:center; margin-right:7px;
+    height:25px; width:25px; border-radius:50%; color:#fff; background:#166d66; font-size:.84rem; font-weight:800;
+}
+.view-guide-body li p { margin:8px 0 0; line-height:1.7; font-size:.92rem; color:#233c5f; }
+.view-guide-body .pi-help-detail { margin:14px 0 0; display:inline-block; }
+@media (max-width:620px), (max-height:470px) {
+    #view-guide-viewer > header { padding:8px 12px; }
+    #view-guide-viewer h2 { font-size:1rem; }
+    .view-guide-body { padding:10px; }
+    .view-guide-body figcaption { font-size:.78rem; }
 }

@@ -1437,73 +1437,161 @@ class MaintenanceApp {
     updateViewGuideSlot(viewName = this.currentView) {
         const slot = document.getElementById('view-guide-slot');
         if (!slot) return;
-        const guides = this.getViewGuideImages(viewName);
-        slot.innerHTML = guides.length ? guides.map((guide, index) => `
-            <button type="button" class="view-guide-thumb" title="${this.escapeHtml(guide.title)}" data-action="open-view-guide" data-view-name="${this.escapeHtml(viewName)}" data-guide-index="${index}">
-                <img src="${this.escapeHtml(guide.src)}" alt="${this.escapeHtml(guide.title)}">
-            </button>
-        `).join('') : '';
+        const guide = this.getViewGuideImages(viewName)[0];
+        if (!guide) return slot.replaceChildren();
+        if (slot.firstElementChild?.dataset.viewName === viewName) return;
+        slot.innerHTML = `<button type="button" class="view-guide-button" data-action="open-view-guide"
+            data-view-name="${this.escapeHtml(viewName)}" aria-haspopup="dialog"
+            title="${this.escapeHtml(guide.title)}" aria-label="${this.escapeHtml(guide.title)}">
+            <span aria-hidden="true">?</span><b>使い方</b>
+        </button>`;
     }
 
     getViewGuideImages(viewName = this.currentView) {
         const map = {
-            calendar: [{ src: 'assets/view-guide-calendar.svg', title: 'カレンダーの使い方' }],
-            todos: [{ src: 'assets/view-guide-todos.svg', title: 'ToDoリストの使い方' }],
-            dashboard: [{ src: 'assets/view-guide-dashboard.svg', title: 'ダッシュボードの見方' }],
-            history: [{ src: 'assets/view-guide-history.svg', title: '履歴・検索の使い方' }],
-            guides: [{ src: 'assets/view-guide-history.svg', title: '手順書検索の使い方' }],
-            machines: [{ src: 'assets/view-guide-calendar.svg', title: 'メンテ管理の見方' }]
+            calendar: { title: 'カレンダーの使い方', src: 'assets/view-guide-calendar-day.webp',
+                alt: '日表示で入荷予定・メンテ予定・メモが並ぶ例', steps: [
+                    ['表示期間を選ぶ', '「月・週・日」を押して切り替えます。左右の矢印で前後に移動し、「今日」で戻ります。'],
+                    ['その日の作業を開く', '日付で予定の一覧、「早・遅・深」で連絡帳、「＋登録」で突発対応を開けます。'],
+                    ['入荷や点検を記録する', '部品が届いたら入荷予定から「入荷処理」を選びます。点検が終わったら該当する予定を押し、完了を記録します。']
+                ] },
+            todos: { title: 'ToDoリストの使い方', src: 'assets/view-guide-todos.svg',
+                alt: '未着手・処理中・完了の列に並ぶカードの例', steps: [
+                    ['担当を選ぶ', '「現在の作業者」で担当を選びます。「全員」でほかの人の作業も確認できます。'],
+                    ['作業の状態を変える', 'カードを開いて進捗を変更します。期限のある作業は日付と時刻も確認します。'],
+                    ['対応漏れを確認する', '「期限切れのみ」で締切を過ぎた作業を絞り込みます。依頼の状況は「依頼ダッシュボード」で確認できます。']
+                ] },
+            dashboard: { title: 'ダッシュボードの見方', src: 'assets/view-guide-dashboard.svg',
+                alt: '今日の期限切れや依頼、重要連絡の件数', steps: [
+                    ['アラートを開く', '期限切れ、未実施の点検、在庫不足、納期超過などの数字を押すと、対象だけが開きます。'],
+                    ['今日の予定を確認する', 'ラインと担当者を絞り込み、点検の「完了を記録」から報告します。'],
+                    ['作業の進み具合を見る', '「未完了」「処理済」の件数を押すと、その内訳を確認できます。']
+                ] },
+            history: { title: 'メンテナンス履歴の探し方', src: 'assets/view-guide-history.svg',
+                alt: '完了記録と突発対応が並ぶ一覧の例', steps: [
+                    ['対象を絞る', '期間とラインを選び、上の検索対象を「この画面」にして設備名や作業内容を入力します。'],
+                    ['記録の内容を確認する', '対象の履歴から編集を開き、作業者、時間、使用部品、写真を確認します。'],
+                    ['同じ条件を再利用する', '「保存条件」で検索に名前を付けて保存すると、同じ部署で呼び出せます。']
+                ] },
+            guides: { title: '手順書の使い方', src: 'assets/view-guide-guides.svg',
+                alt: 'ラインやタグで絞り込んだ手順書カードの例', steps: [
+                    ['手順書を探す', 'ラインやタグを選びます。検索対象を「この画面」にして、機械や症状の名前を入れます。'],
+                    ['作業内容を読む', '目的のカードを開き、作業手順と写真を確認します。'],
+                    ['該当する手順書がないとき', '絞り込みを解除し、「全体」で類似の症状や過去の対応履歴を探せます。']
+                ] },
+            machines: { title: 'メンテ周期設定の使い方', src: 'assets/view-guide-machines.svg',
+                alt: '機械登録、周期設定、部品の管理の流れ', steps: [
+                    ['機械を登録する', '「新規機械登録」から名前、型式、ライン、装置区分を設定します。'],
+                    ['予定を設定する', '機械のカードを開き、作業内容と開始日を入力します。繰り返し行う作業には周期を設定します。'],
+                    ['予定を見直す', '「定期（単発含む）メンテリスト表示」で登録内容を確認します。カレンダーでも予定日を確認できます。']
+                ] },
+            analysis: { title: '部品管理の使い方', src: 'assets/view-guide-analysis.svg',
+                alt: '在庫一覧、発注リスト、入荷予定表、新規部品登録の使い分け', steps: [
+                    ['部品を探す', '部品名・型番・棚番で検索します。日々の増減は「入出庫を記録」で、新品・中古を分けて記録します。'],
+                    ['在庫一覧・棚卸', '「棚卸」で棚の実数を入力します。空欄は変更なし、0は在庫なしです。'],
+                    ['発注リスト', '仕入先に注文後、「発注を記録」で数量・発注者・予定日を入力します。社内のシステム発注番号は「0123」のような4桁です。'],
+                    ['入荷予定表', '届いた注文を選び「入荷処理」で今回届いた数を加えます。予定日が来ても在庫は自動で増えません。'],
+                    ['新規部品登録', '部品名と型番を入力します。まとめて登録するときは「部品・業者のExcel取込」を使います。']
+                ] },
+            worktime: { title: '作業時間集計の見方', src: 'assets/view-guide-worktime.svg',
+                alt: '作業時間を内訳別に表示したグラフ', steps: [
+                    ['期間とラインを選ぶ', '確認したい時期や設備に合わせて絞り込みます。'],
+                    ['集計の軸を切り替える', '担当ごとの負荷は「作業者別」、機械の種類ごとの負荷は「装置区分別」で確認します。'],
+                    ['差のある項目を確認する', '「グラフ化」で時間の大きい項目を探し、対応履歴や作業内容を確認します。']
+                ] },
+            ranking: { title: '異常頻度ランクの見方', src: 'assets/view-guide-ranking.svg',
+                alt: '繰り返し起きる不具合を順に並べた例', steps: [
+                    ['範囲を選ぶ', '期間とラインを指定して、件数を比較する範囲をそろえます。'],
+                    ['上位の内容を確認する', '同じ機械、箇所、原因に偏っていないか確認します。'],
+                    ['過去の処置を調べる', '上位の症状や型式を「全体」で検索し、対応履歴と手順書を見比べます。']
+                ] },
+            workers: { title: 'スキルマップの見方', src: 'assets/view-guide-workers.svg',
+                alt: '作業者と項目ごとの評価の例', steps: [
+                    ['評価を確認する', '作業者と作業項目が交わるマスで、評価を確認・変更します。'],
+                    ['教育が必要な項目を探す', '「リスク項目」で○がない作業、「属人化」で○が1人の作業を探せます。'],
+                    ['結果を共有する', '「全員表示」で一覧に戻し、必要な範囲を確認して「CSV出力」を押します。']
+                ] },
+            tips: { title: 'TIPSの使い方', src: 'assets/view-guide-tips.webp',
+                alt: '保全作業のグループと分岐、4枚の本文カードを表示したサークル', steps: [
+                    ['表示する人を選ぶ', '「基幹社員別の表示」で個人・共通・全員を切り替えます。個人を選んだ状態で「共通も表示」を使えます。'],
+                    ['本文だけのカードを追加する', 'サークルの分岐にある「＋」から本文を入力します。別の社員に渡すときはカードの移動か「グループの保存先を変更」を使います。'],
+                    ['書きかけの内容を戻す', '「下書きから再開」か画面上部の「下書き」を開きます。見つからないときは表示を「全員」に戻してください。']
+                ] },
+            fiveS: { title: '5S管理の使い方', src: 'assets/view-guide-five-s.webp',
+                alt: '連絡帳で5Sを付けた2件の記録と担当者の例', steps: [
+                    ['記録を集める', '連絡帳の対象行に5Sスタンプを付けると、この一覧に表示されます。'],
+                    ['作業を絞り込む', '期間やシフト、グループを選びます。「写真あり」「未完了ToDoのみ」も組み合わせられます。'],
+                    ['次の対応を決める', '各行の担当者を選び、「ToDo」から作業を依頼します。「連絡帳」で元の記録に戻れます。']
+                ] },
+            photos: { title: 'メディア管理の使い方', src: 'assets/view-guide-photos.webp',
+                alt: '写真の取り込みと絞り込み、出力方法を選ぶツールバー', steps: [
+                    ['素材を登録する', '「画像取込」や「貼付取込」で写真を追加します。動画と音声はそれぞれのボタンから開けます。'],
+                    ['編集する', '写真カードを開いて編集します。写真を見比べたり、図を作るときは「白紙」からも始められます。'],
+                    ['出力する', '出力する写真を選び、「注記を含めて出力」か「元画像のみ出力」を確認します。モザイクが必要な画像は出力結果でも位置を確認してください。']
+                ] },
+            outlookAssist: { title: 'Outlook入力補助の使い方', src: 'assets/view-guide-outlook.webp',
+                alt: '左で基幹社員を選び、中央で宛先や件名を入力する例', steps: [
+                    ['下書きの持ち主を選ぶ', '左の基幹社員一覧から名前を選び、編集する下書きページを確認します。'],
+                    ['メールの内容を作る', '宛先、件名、本文を入力します。複数の宛先は「;」か「,」で区切ります。'],
+                    ['Outlookに貼り付ける', '「全文コピー」でコピーし、Outlookで宛先と本文を確認して送信します。この画面から自動では送信されません。']
+                ] }
         };
-        Object.assign(map, {
-            machines: [{ src: 'assets/view-guide-machines.svg', title: 'メンテ・周期設定の使い方' }],
-            guides: [{ src: 'assets/view-guide-guides.svg', title: '手順書の使い方' }],
-            analysis: [{ src: 'assets/view-guide-analysis.svg', title: '部品管理の見方', alt: '在庫一覧・棚卸で棚の数を確認。発注リストは注文の記録、入荷予定表は届いた数の登録、新規部品登録は新しい部品の追加に使います。' }],
-            worktime: [{ src: 'assets/view-guide-worktime.svg', title: '作業時間集計の見方' }],
-            ranking: [{ src: 'assets/view-guide-ranking.svg', title: '異常頻度ランクの見方' }],
-            workers: [{ src: 'assets/view-guide-workers.svg', title: 'スキルマップの見方' }]
-        });
-        return map[viewName] || [];
+        return Object.hasOwn(map, viewName) ? [map[viewName]] : [];
     }
 
-    openViewGuideViewer(viewName = this.currentView, index = 0) {
-        const images = this.getViewGuideImages(viewName);
-        if (!images.length) return;
-        const safeIndex = Math.max(0, Math.min(images.length - 1, Number(index) || 0));
-        document.getElementById('view-guide-viewer')?.remove();
-        const parts = viewName === 'analysis';
-        document.body.insertAdjacentHTML('beforeend', `
-            <div id="view-guide-viewer" class="shift-guide-viewer" data-action="close-view-guide-if-backdrop">
-                <div class="shift-guide-viewer-card">
-                    <div class="shift-guide-viewer-header">
-                        <div>
-                            <span>使い方ガイド</span>
-                            <p>${this.escapeHtml(images[safeIndex].title)}</p>
-                        </div>
-                        <button type="button" data-action="close-view-guide" aria-label="閉じる"><i class="fa-solid fa-xmark"></i></button>
+    openViewGuideViewer(viewName = this.currentView) {
+        const guide = this.getViewGuideImages(viewName)[0];
+        if (!guide) return;
+        this.closeViewGuideViewer();
+        const viewer = document.createElement('dialog');
+        viewer.id = 'view-guide-viewer';
+        viewer.setAttribute('aria-labelledby', 'view-help-title');
+        viewer.innerHTML = `
+            <header>
+                <h2 id="view-help-title">${this.escapeHtml(guide.title)}</h2>
+                <button type="button" autofocus class="secondary-btn" data-action="close-view-guide">閉じる</button>
+            </header>
+            <div class="view-guide-body">
+                <figure>
+                    <div class="view-guide-frame" tabindex="0" aria-label="操作例の画像">
+                        <img src="${this.escapeHtml(guide.src)}" alt="${this.escapeHtml(guide.alt)}">
                     </div>
-                    <div class="shift-guide-viewer-stage${parts ? ' pi-help-stage' : ''}">
-                        <img src="${this.escapeHtml(images[safeIndex].src)}" alt="${this.escapeHtml(images[safeIndex].alt || images[safeIndex].title)}">
-                        ${parts ? `<dl class="pi-help-list">
-                            <dt>部品を探す</dt>
-                            <dd>部品名・型番・棚番で検索します。日々の増減は「入出庫を記録」を押します。</dd>
-                            <dt>在庫一覧・棚卸</dt>
-                            <dd>棚を数えたら「棚卸」で実際の数を入力します。空欄は変更なし、0 は在庫なしです。</dd>
-                            <dt>発注リスト</dt>
-                            <dd>不足分を調べ、仕入先に注文してから「発注を記録」を押します。</dd>
-                            <dt>入荷予定表</dt>
-                            <dd>届いた注文を選び、「入荷処理」で今回届いた数だけ在庫に加えます。</dd>
-                            <dt>新規部品登録</dt>
-                            <dd>部品名と型番を入力します。一覧表からまとめて登録するときは「Excel取込」を使います。</dd>
-                        </dl>` : ''}
-                    </div>
-                    ${parts ? '<a class="pi-help-detail" target="_blank" rel="noopener noreferrer" href="docs/parts-inventory.html">詳しい操作ガイドを開く <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i></a>' : ''}
-                </div>
-            </div>
-        `);
+                    <figcaption>
+                        <span>${this.escapeHtml(guide.alt)}</span>
+                        <button type="button" class="secondary-btn" aria-pressed="false" data-help-zoom>画像を拡大</button>
+                    </figcaption>
+                </figure>
+                <ol>${guide.steps.map(([heading, detail]) => `<li><b>${this.escapeHtml(heading)}</b><p>${this.escapeHtml(detail)}</p></li>`).join('')}</ol>
+                ${viewName === 'analysis' ? '<a class="pi-help-detail" target="_blank" rel="noopener noreferrer" href="docs/parts-inventory.html">詳しい操作ガイドを開く <i class="fa-solid fa-arrow-up-right-from-square"></i></a>' : ''}
+            </div>`;
+        const trigger = document.querySelector('#view-guide-slot button');
+        const frame = viewer.querySelector('.view-guide-frame');
+        const zoom = viewer.querySelector('[data-help-zoom]');
+        zoom.onclick = () => {
+            const large = frame.classList.toggle('expanded');
+            zoom.setAttribute('aria-pressed', String(large));
+            zoom.textContent = large ? '元に戻す' : '画像を拡大';
+            frame.scrollTop = frame.scrollLeft = 0;
+            if (large) frame.focus({ preventScroll: true });
+        };
+        frame.querySelector('img').onclick = () => zoom.click();
+        viewer.addEventListener('click', event => {
+            if (event.target !== viewer) return;
+            const rect = viewer.getBoundingClientRect();
+            if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) viewer.close();
+        });
+        viewer.addEventListener('close', () => {
+            viewer.remove();
+            if (trigger?.isConnected && !document.querySelector('dialog[open]')) trigger.focus({ preventScroll: true });
+        }, { once: true });
+        document.body.append(viewer);
+        viewer.showModal();
     }
 
     closeViewGuideViewer() {
-        document.getElementById('view-guide-viewer')?.remove();
+        const viewer = document.getElementById('view-guide-viewer');
+        viewer?.close();
+        viewer?.remove();
     }
 
     updateContextualHelp(viewName = this.currentView) {

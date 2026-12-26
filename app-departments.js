@@ -4,6 +4,7 @@
     class MaintenanceAppDepartmentMethods extends MaintenanceApp {
     // --- Department Management ---
     updateDepartmentUI() {
+        this.refreshEditDrafts?.();
         const el = document.getElementById('current-dept-display');
         const departments = store.data.departments || [];
         const current = departments.find(d => d.id === store.data.currentDepartmentId);

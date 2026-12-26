@@ -476,14 +476,17 @@
         `;
     }
 
-    getTodayActionSummary(now = new Date()) {
+    getTodayActionSummary(now = new Date(), wholeDepartment = false) {
         const todayStr = this.getLocalDateString(now);
         const yesterday = new Date(now);
         yesterday.setDate(yesterday.getDate() - 1);
         const throughDate = this.getLocalDateString(yesterday);
         const todos = store.activeData.localTodos || [];
-        const matches = item => this.matchesTodayWorkspaceFilter(item);
-        const pendingRequests = todos.filter(todo => todo.isRequest && this.isPendingKanbanTodo(todo) && matches(todo));
+        const pending = todos.filter(todo => this.isPendingKanbanTodo(todo));
+        const pendingRequests = pending.filter(todo => todo.isRequest);
+        const overdueRegular = pending.filter(todo => !todo.isRequest && this.getKanbanDeadlineStatus(todo, now) === 'overdue')
+            .sort((a, b) => this.getKanbanDeadline(a).overdueAt - this.getKanbanDeadline(b).overdueAt
+                || this.compareKanbanTodosForBoard(a, b));
         const overdueTodos = [], todayTodos = [], undatedTodos = [];
         const deadlines = pendingRequests.map(todo => ({ todo, ...this.getKanbanDeadline(todo) }));
         deadlines.sort((a, b) => (a.date ? a.overdueAt : Infinity) - (b.date ? b.overdueAt : Infinity)
@@ -494,21 +497,40 @@
             else if (date === todayStr) todayTodos.push(todo);
         }
         const cache = this.buildCalendarRenderCache();
-        const todayTasks = this.getScheduledTasksForDate(todayStr, cache).filter(matches);
+        const todayTasks = this.getScheduledTasksForDate(todayStr, cache);
         const overdueTasks = [];
         for (const task of this.getVisibleCalendarTasks()) {
-            if (!matches(task)) continue;
             for (const date of this.getUnfinishedTaskDatesThrough(task, throughDate, undefined, cache)) {
                 overdueTasks.push({ task, date });
             }
         }
         overdueTasks.sort((a, b) => a.date.localeCompare(b.date));
         const shiftTarget = this.getCurrentShiftNotebookTarget(now);
-        const importantRows = this.getDashboardImportantRows(todayStr, shiftTarget);
-        return { todayStr, shiftTarget, pendingRequests, overdueTodos, todayTodos, undatedTodos, todayTasks, overdueTasks, importantRows };
+        const importantRows = this.getDashboardImportantRows(todayStr, shiftTarget, true);
+        const summary = { todayStr, shiftTarget, pending, pendingRequests, overdueRegular, overdueTodos, todayTodos, undatedTodos, todayTasks, overdueTasks, importantRows };
+        return wholeDepartment ? summary : this.filterTodayPanel(summary);
     }
 
-    getDashboardImportantRows(todayStr, shiftTarget) {
+    // The worker and line dropdowns belong to 今日やること. A narrow or hidden
+    // panel must not suppress a department-wide alert or its deadline timer.
+    filterTodayPanel(summary) {
+        const filters = this.getTodayWorkspaceFilters?.();
+        if (!filters || (filters.line === 'all' && filters.worker === 'all')) return summary;
+        const included = new Map();
+        const matches = item => {
+            if (!included.has(item)) included.set(item, this.matchesTodayWorkspaceFilter(item));
+            return included.get(item);
+        };
+        const result = { ...summary };
+        for (const key of ['pending', 'pendingRequests', 'overdueRegular', 'overdueTodos', 'todayTodos', 'undatedTodos', 'todayTasks']) {
+            result[key] = summary[key].filter(matches);
+        }
+        result.overdueTasks = summary.overdueTasks.filter(item => matches(item.task));
+        result.importantRows = this.getDashboardImportantRows(summary.todayStr, summary.shiftTarget);
+        return result;
+    }
+
+    getDashboardImportantRows(todayStr, shiftTarget, wholeDepartment = false) {
         const importantRows = [];
         const collectDay = (dateStr, shifts, sharedShift) => {
             const day = store.activeData.shiftNotebooks?.[dateStr];
@@ -516,7 +538,7 @@
             const shared = Array.isArray(day.sharedRows) ? day.sharedRows : [];
             const notebooks = shifts.map(shift => ({ shift, ...this.getShiftNotebookRowsAndMembers(day[shift]) }));
             const addRows = (rows, members, shift, label, offset) => rows.forEach((row, index) => {
-                if (row?.important && this.matchesTodayWorkspaceFilter(row, members)) {
+                if (row?.important && (wholeDepartment || this.matchesTodayWorkspaceFilter(row, members))) {
                     importantRows.push({ dateStr, shift, label, row, index: offset + index });
                 }
             });
@@ -725,7 +747,7 @@
     openDashboardMemoDateInCalendar(dateStr) {
         const [year, month, day] = String(dateStr || '').split('-').map(Number);
         if (!year || !month || !day) return;
-        this.currentDate = new Date(year, month - 1, 1);
+        this.currentDate = new Date(year, month - 1, day);
         this.switchView('calendar', { force: true });
         this.renderCalendar();
         setTimeout(() => this.openDayQuickMenu(dateStr), 0);
@@ -891,14 +913,14 @@
         return { dateStr, shift, label: this.getShiftNotebookLabel(shift) };
     }
 
-    scheduleDashboardRefresh(now, pendingRequests) {
+    scheduleDashboardRefresh(now, pending) {
         clearTimeout(this._dashboardShiftTimer);
         if (this.currentView !== 'dashboard') return;
         const next = new Date(now);
         const hour = [5, 13, 21, 24].find(boundary => boundary > now.getHours());
         next.setHours(hour, 0, 0, 0);
         const nextJapanMidnight = (japanDayNumber(now) + 1) * DAY_MS - JAPAN_OFFSET_MS;
-        const refreshAt = Math.min(next.getTime(), nextJapanMidnight, this.getNextKanbanDeadlineChange(now, pendingRequests));
+        const refreshAt = Math.min(next.getTime(), nextJapanMidnight, this.getNextKanbanDeadlineChange(now, pending));
         this._dashboardShiftTimer = setTimeout(() => {
             if (this.currentView !== 'dashboard') return;
             const editor = document.getElementById('dashboard-memo-editor');
@@ -966,6 +988,7 @@
                 <details id="today-important-notices" class="today-scheduled-list" ${summary.importantRows.length ? 'open' : ''}>
                     <summary>重要連絡 ${summary.importantRows.length} 件</summary>
                 </details>
+                ${requestSection('today-overdue-regular', '期限切れのToDo', summary.overdueRegular, true)}
                 ${requestSection('today-due-requests', '本日締切の依頼', summary.todayTodos, true)}
                 ${requestSection('today-overdue-requests', '期限切れの依頼', summary.overdueTodos, true)}
                 ${requestSection('today-undated-requests', '期限なしの依頼', summary.undatedTodos, false)}
@@ -1045,32 +1068,28 @@
         const yestStr = this.getLocalDateString(yest);
         const recentHistory = store.activeData.history.filter(h => h.date === todayStr || h.date === yestStr);
         recentHistory.sort((a,b) => new Date(b.date) - new Date(a.date));
-        const actionSummary = this.getTodayActionSummary(todayDate);
+        const actionSummary = this.getTodayActionSummary(todayDate, true);
+        const todayPanel = this.filterTodayPanel(actionSummary);
         const todos = store.activeData.localTodos || [];
-        const activeTodos = todos.filter(todo => {
-            const status = todo.status || (todo.done ? 'done' : 'todo');
-            return !todo.archived && status !== 'done';
-        });
-        const doneTodos = todos.filter(todo => {
-            const status = todo.status || (todo.done ? 'done' : 'todo');
-            return !todo.archived && status === 'done';
-        });
+        const activeTodos = actionSummary.pending;
+        const doneTodos = todos.filter(todo => !todo.archived && !this.isPendingKanbanTodo(todo));
         const fiveSRows = typeof this.collectFiveSNotebookRows === 'function' ? this.collectFiveSNotebookRows('this_month') : [];
         const fiveSPendingRows = fiveSRows.filter(row => {
             const related = typeof this.getFiveSRowRelatedTodos === 'function' ? this.getFiveSRowRelatedTodos(row) : [];
-            return related.some(todo => !todo.archived && (todo.status || 'todo') !== 'done');
+            return related.some(todo => this.isPendingKanbanTodo(todo));
         });
         const lowStockParts = store.getLowStockParts();
         const orders = this.getPartOrderSummary(lowStockParts, todayStr);
         const alertItems = [
-            actionSummary.overdueTodos.length ? { key: 'danger', icon: 'fa-clock', label: `期限切れの依頼 ${actionSummary.overdueTodos.length}件` } : null,
-            actionSummary.overdueTasks.length ? { key: 'danger', icon: 'fa-calendar-days', label: `未実施の点検 ${actionSummary.overdueTasks.length}件` } : null,
-            lowStockParts.length ? { key: 'warn', icon: 'fa-box-open', label: `在庫不足 ${lowStockParts.length}件` } : null,
-            orders.short.length ? { key: 'danger', icon: 'fa-box-open', label: `入荷後も不足 ${orders.short.length}件` } : null,
-            orders.overdue.length ? { key: 'danger', icon: 'fa-truck', label: `部品の納期超過 ${orders.overdue.length}件` } : null,
-            times.dokatei.count ? { key: 'danger', icon: 'fa-bolt', label: `ドカ停 ${times.dokatei.count}件` } : null,
-            actionSummary.importantRows.length ? { key: 'warn', icon: 'fa-star', label: `重要連絡 ${actionSummary.importantRows.length}件` } : null
-        ].filter(Boolean);
+            ['today-overdue-regular', 'danger', 'fa-list-check', '期限切れのToDo', actionSummary.overdueRegular.length],
+            ['today-overdue-requests', 'danger', 'fa-clock', '期限切れの依頼', actionSummary.overdueTodos.length],
+            ['today-overdue-inspections', 'danger', 'fa-calendar-days', '未実施の点検', actionSummary.overdueTasks.length],
+            ['low', 'warn', 'fa-box-open', '在庫不足', lowStockParts.length],
+            ['short', 'danger', 'fa-box-open', '入荷後も不足', orders.short.length],
+            ['overdue', 'danger', 'fa-truck', '部品の納期超過', orders.overdue.length],
+            ['dokatei', 'danger', 'fa-bolt', 'ドカ停', times.dokatei.count],
+            ['today-important-notices', 'warn', 'fa-star', '重要連絡', actionSummary.importantRows.length]
+        ].filter(([, , , , count]) => count > 0);
 
         container.classList.add('dashboard-shell');
         container.style.display = 'grid';
@@ -1081,16 +1100,19 @@
         if (previousPie) Chart.getChart(previousPie)?.destroy();
         container.innerHTML = `
             ${this.getDashboardHiddenShelfHtml()}
-            ${this.getTodayActionPanelHtml(actionSummary)}
+            ${this.getTodayActionPanelHtml(todayPanel)}
             ${this.getTodayMemoDashboardCardHtml(todayStr)}
             <div class="dashboard-alert-strip" data-dashboard-card="alerts">
                 <div>
-                    <b><i class="fa-solid fa-bell"></i> 重要アラート</b>
+                    <b><i class="fa-solid fa-bell"></i> 重要アラート${todayPanel !== actionSummary ? '（部署全体）' : ''}</b>
                     <span>${alertItems.length ? '確認が必要な項目があります' : '現在、大きな注意項目はありません'}</span>
                 </div>
                 <div class="dashboard-alert-items">
-                    ${alertItems.length ? alertItems.map(item => `
-                        <span class="${item.key}"><i class="fa-solid ${item.icon}"></i>${item.label}</span>
+                    ${alertItems.length ? alertItems.map(([id, key, icon, label, count]) => `
+                        <button type="button" data-dashboard-alert="${id}" class="${key}" title="${label}の一覧を開く">
+                            <i class="fa-solid ${icon}" aria-hidden="true"></i>${label} ${count}件
+                            <i class="fa-solid fa-chevron-right" aria-hidden="true"></i>
+                        </button>
                     `).join('') : '<span class="ok"><i class="fa-solid fa-circle-check"></i> 異常なし</span>'}
                 </div>
             </div>
@@ -1101,19 +1123,19 @@
                     <span class="dashboard-period-chip">今日・今月</span>
                 </div>
                 <div class="dashboard-flow-steps">
-                    <button type="button" class="dashboard-flow-step dashboard-clickable" onclick="app.openCurrentShiftNotebookFromDashboard()">
+                    <button type="button" class="dashboard-flow-step dashboard-clickable" data-dashboard-alert="today-important-notices">
                         <span>連絡帳</span><b>${actionSummary.importantRows.length}</b><small>今日の重要連絡</small>
                     </button>
                     <i class="fa-solid fa-chevron-right"></i>
-                    <button type="button" class="dashboard-flow-step dashboard-clickable" onclick="app.switchView('todos'); app.changeKanbanTodoWorker('__all__')">
+                    <button type="button" class="dashboard-flow-step dashboard-clickable" data-dashboard-todos="active">
                         <span>ToDo</span><b>${activeTodos.length}</b><small>未完了</small>
                     </button>
                     <i class="fa-solid fa-chevron-right"></i>
-                    <button type="button" class="dashboard-flow-step dashboard-clickable" onclick="app.switchView('todos')">
+                    <button type="button" class="dashboard-flow-step dashboard-clickable" data-dashboard-todos="done">
                         <span>完了</span><b>${doneTodos.length}</b><small>処理済</small>
                     </button>
                     <i class="fa-solid fa-chevron-right"></i>
-                    <button type="button" class="dashboard-flow-step dashboard-clickable" onclick="app.switchView('fiveS')">
+                    <button type="button" class="dashboard-flow-step dashboard-clickable" data-dashboard-five-s>
                         <span>5S確認</span><b>${fiveSRows.length}</b><small>${fiveSPendingRows.length ? `未完了 ${fiveSPendingRows.length}件` : '今月履歴'}</small>
                     </button>
                 </div>
@@ -1340,11 +1362,33 @@
         `;
         this.renderPartOrderOverview(container.querySelector('.po-overview'), orders);
         this.applyDashboardHiddenCards(container);
-        this.renderTodayActionLists(actionSummary);
+        this.renderTodayActionLists(todayPanel);
+        const department = store.data.currentDepartmentId;
+        const fiveSLink = container.querySelector('[data-dashboard-five-s]');
+        if (fiveSLink) fiveSLink.onclick = () => {
+            if (department !== store.data.currentDepartmentId) return;
+            this.clearFiveSManagementFilters('this_month', false);
+            this.switchView('fiveS');
+        };
+        for (const link of container.querySelectorAll('[data-dashboard-alert], [data-dashboard-todos]')) {
+            link.onclick = () => {
+                if (department !== store.data.currentDepartmentId) return;
+                const id = link.dataset.dashboardAlert;
+                if (id === 'dokatei') return this.openDashboardTimeHistory(id);
+                if (['low', 'short', 'overdue'].includes(id)) return this.openLowStockParts(null, id);
+                if (!id) {
+                    const done = link.dataset.dashboardTodos === 'done';
+                    return this.openDashboardActionList('dashboard-todos', done ? '完了したToDo' : '未完了のToDo',
+                        { ...actionSummary, selectedTodos: done ? doneTodos : activeTodos });
+                }
+                const label = alertItems.find(item => item[0] === id)?.[3] || '今日の重要連絡';
+                this.openDashboardActionList(id, label, actionSummary);
+            };
+        }
         this.setupDashboardCardOrdering();
         this.autoResizeDashboardMemo();
         this.updateDashboardMemoSaveStatus();
-        this.scheduleDashboardRefresh(todayDate, actionSummary.pendingRequests);
+        this.scheduleDashboardRefresh(todayDate, actionSummary.pending);
 
         const canvas = container.querySelector('#dashboard-pie-chart');
         if (!canvas || totalTime <= 0) return;
@@ -1407,8 +1451,8 @@
         return {
             today: 'auto',
             memo: 'auto',
-            alerts: 'low',
-            flow: 'low',
+            alerts: 'auto',
+            flow: 'auto',
             recent: 'auto',
             time: 'auto',
             chart: 'auto',
@@ -1587,6 +1631,13 @@
         });
         this.updateDashboardLayoutModeButton();
         this.setupDashboardToolOutsideClose();
+        // Wrapping alerts, loading fonts and switching screens can change a card's
+        // height after the grid is first drawn. Re-measure the visible cards only.
+        if (typeof ResizeObserver === 'function') {
+            this._dashboardCardObserver ??= new ResizeObserver(() => this.scheduleDashboardCardRowSpans());
+            this._dashboardCardObserver.disconnect();
+            cards.forEach(card => this._dashboardCardObserver.observe(card));
+        }
         this.scheduleDashboardCardRowSpans();
     }
 
@@ -1606,17 +1657,23 @@
     }
 
     scheduleDashboardCardRowSpans() {
-        requestAnimationFrame(() => this.updateDashboardCardRowSpans());
+        if (this._dashboardSpanUpdate) return;
+        this._dashboardSpanUpdate = requestAnimationFrame(() => {
+            this._dashboardSpanUpdate = null;
+            this.updateDashboardCardRowSpans();
+        });
     }
 
     updateDashboardCardRowSpans() {
         const container = document.getElementById('dashboard-widgets');
-        if (!container) return;
+        if (!container?.clientWidth) return;
         const rowHeight = this.getDashboardGridRowHeight();
         const gap = Number.parseFloat(getComputedStyle(container).rowGap || '10') || 10;
-        Array.from(container.querySelectorAll('[data-dashboard-card]')).forEach(card => {
-            const span = Math.max(4, Math.ceil((card.offsetHeight + gap) / (rowHeight + gap)));
-            card.style.gridRowEnd = `span ${span}`;
+        const cards = Array.from(container.querySelectorAll('[data-dashboard-card]'));
+        const spans = cards.map(card => Math.max(4, Math.ceil((card.offsetHeight + gap) / (rowHeight + gap))));
+        cards.forEach((card, index) => {
+            const end = `span ${spans[index]}`;
+            if (card.style.gridRowEnd !== end) card.style.gridRowEnd = end;
         });
     }
 

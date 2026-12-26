@@ -394,7 +394,7 @@
         `;
     }
 
-    clearFiveSManagementFilters() {
+    clearFiveSManagementFilters(selectedPeriod = 'all', render = true) {
         const period = document.getElementById('fiveS-filter-period');
         const photos = document.getElementById('fiveS-filter-photos');
         const pending = document.getElementById('fiveS-filter-pending');
@@ -402,14 +402,14 @@
         const assignee = document.getElementById('fiveS-filter-assignee');
         const group = document.getElementById('fiveS-filter-group');
         const query = document.getElementById('fiveS-filter-query');
-        if (period) period.value = 'all';
+        if (period) period.value = selectedPeriod;
         if (photos) photos.checked = false;
         if (pending) pending.checked = false;
         if (shift) shift.value = 'all';
         if (assignee) assignee.value = 'all';
         if (group) group.value = '';
         if (query) query.value = '';
-        this.renderFiveSManagement();
+        if (render) this.renderFiveSManagement();
     }
 
     renderFiveSManagement() {

@@ -92,7 +92,12 @@
     async buildCompleteBackupJson(data, options) {
         const payload = typeof data === 'string' ? JSON.parse(data) : data;
         const entries = await this.collectCompleteBackupMediaEntries(payload.mainData || payload, options);
-        return JSON.stringify({ ...payload, embeddedMedia: { version: 1, entries } });
+        // A department transfer, initialization file or lightweight export must not carry private drafts.
+        const tipsDrafts = payload.mainData?.deptData && !options?.referencedOnly
+            && payload.type !== 'maintenance_initialization_json' && payload.imageExportMeta?.mode !== 'light'
+            ? await this.collectTipsDraftBackup?.() : null;
+        if (tipsDrafts) this.assertEmbeddedMediaReferences(this.getSeparateMediaReferenceKeys(tipsDrafts), entries.map(item => item.key));
+        return JSON.stringify({ ...payload, embeddedMedia: { version: 1, entries }, ...(tipsDrafts ? { tipsDrafts } : {}) });
     }
 
     inspectEmbeddedMedia(manifest) {
@@ -209,6 +214,12 @@
         }
         const mediaBackup = this.inspectEmbeddedMedia(imported?.embeddedMedia);
         const dataToLoad = imported.mainData || imported;
+        const drafts = imported.tipsDrafts ? this.inspectTipsDraftBackup(imported.tipsDrafts, imported.mainData) : [];
+        if (drafts.length) {
+            if (imported.type === 'single_department_backup' || imported.type === 'maintenance_initialization_json'
+                || imported.imageExportMeta?.mode === 'light') throw new Error('この形式ではTIPSの下書きを取り込めません。');
+            this.assertEmbeddedMediaReferences(this.getSeparateMediaReferenceKeys(imported.tipsDrafts), mediaBackup.entries.map(item => item.key));
+        }
         const incomingDepartments = imported.type === 'single_department_backup' ? [imported.data]
             : dataToLoad.deptData ? Object.values(dataToLoad.deptData) : [dataToLoad];
         let legacyReceipts = 0;
@@ -325,6 +336,7 @@
             isSingleDept: imported?.type === 'single_department_backup',
             isLegacyDepartment: !!legacyState,
             mediaBackup: { present: mediaBackup.present, count: mediaBackup.count, bytes: mediaBackup.bytes },
+            tipsDraftCount: drafts.length, tipsPartialCount: drafts.filter(d => d.entry.partial).length,
             incomingMediaReferenceKeys,
             backupSavedAt: dataToLoad.settings?.lastSuccessfulSaveAt || null,
             backupMode: imported.imageExportMeta?.mode || 'legacy',
@@ -396,6 +408,12 @@
                             ? `${preview.mediaBackup.count}件（約${this.formatExportBytes(preview.mediaBackup.bytes)}）を取込時に復元します。`
                             : 'このJSONには音声・動画の本体が含まれていません。旧形式の取込は続行できます。'}</p>
                     </div>
+                    ${preview.tipsDraftCount ? `<div class="admin-preview-note">
+                        <b>TIPSの下書き ${preview.tipsDraftCount}件</b>
+                        <p>登録済みのカードとは別に復元します。端末にある下書きは残し、同じ内容のものは重複させません。</p>
+                        ${preview.tipsPartialCount ? `<p>うち${preview.tipsPartialCount}件は保存済みの添付だけを含みます。</p>` : ''}
+                        <button type="button" id="restore-only-tips-drafts" class="secondary-btn">TIPSの下書きだけを復元</button>
+                    </div>` : ''}
                     <div class="admin-import-diff">
                         ${departments.length ? '<b>全部署の合計</b>' : preview.isLegacyDepartment ? '<b>対象部署の件数</b>' : ''}
                         <div class="admin-import-diff-head">
@@ -414,6 +432,39 @@
                     }).join('')}
                 </div>
             `;
+            const onlyDrafts = content.querySelector('#restore-only-tips-drafts');
+            if (onlyDrafts) onlyDrafts.onclick = async () => {
+                if (onlyDrafts.disabled || this._fullImportInProgress || this._draftImportInProgress) return;
+                if (store.storageLock || store.recoveryFile) return alert('保存状態から復元を選んでください。');
+                if (!confirm('現在の記録を置き換えず、同じ部署のTIPSの下書きだけを追加しますか？')) return;
+                this._draftImportInProgress = onlyDrafts.disabled = true;
+                try {
+                    const database = { data: store.data, DB_NAME: store.DB_NAME };
+                    await this.inspectProtectedCopy(preview.jsonText, preview.fileName);
+                    const source = JSON.parse(preview.jsonText);
+                    const manifest = source.tipsDrafts;
+                    const sameDepartments = () => {
+                        const names = data => new Map(data.departments.map(d => [String(d.id), d.name]));
+                        const incoming = names(source.mainData), current = names(store.data);
+                        return manifest.drafts.every(({ department }) => incoming.has(department)
+                            && current.has(department) && incoming.get(department) === current.get(department));
+                    };
+                    if (!sameDepartments()) throw new Error('部署名または部署IDが異なるため、下書きだけを追加できません。保存状態から別の管理帳に復元してください。');
+                    for (const key of this.getSeparateMediaReferenceKeys(manifest)) {
+                        if (!await store.loadMediaBlob(key)) throw new Error('参照する音声・動画がこの管理帳にありません。完全バックアップ全体から復元してください。');
+                    }
+                    const current = () => store.data === database.data && store.DB_NAME === database.DB_NAME
+                        && this.pendingFullImportPreview === preview && onlyDrafts.isConnected && sameDepartments();
+                    if (!current()) return;
+                    const restored = await this.restoreTipsDraftBackup(manifest, database);
+                    if (!current()) { await restored.rollback(); return; }
+                    if (this.currentView === 'tips') this.renderTips();
+                    this.showToast(`下書きを${restored.count}件追加しました（重複${restored.skipped}件）。`, 'success');
+                    this.pendingFullImportPreview = null;
+                    this.closeModal();
+                } catch (error) { alert(error.message || 'TIPSの下書きを復元できませんでした。'); }
+                finally { this._draftImportInProgress = onlyDrafts.disabled = false; }
+            };
             const footer = document.querySelector('.modal-footer');
             if (footer) {
                 footer.innerHTML = `
@@ -428,7 +479,7 @@
     async confirmFullImportFromPreview() {
         if (store.storageLock || store.recoveryFile) return alert('保護中または別フォルダーでの復旧中は、保存状態から復元を選んでください。');
         const preview = this.pendingFullImportPreview;
-        if (!preview || this._fullImportInProgress) return;
+        if (!preview || this._fullImportInProgress || this._draftImportInProgress) return;
         if ((preview.sourceRevision !== undefined && preview.sourceRevision !== store._saveRequestedRevision)
             || (preview.isLegacyDepartment && preview.incomingDeptId !== store.data.currentDepartmentId)) {
             const latest = this.getImportPreviewInfo(preview.jsonText, preview.fileName);
@@ -462,6 +513,7 @@
         const backupSaveRevision = store._saveRequestedRevision;
         let previousMedia = [];
         let mediaWritten = false;
+        let restoredDrafts = null;
         let imported = false;
         try {
             await this.inspectProtectedCopy(preview.jsonText, preview.fileName);
@@ -489,6 +541,11 @@
                 mediaWritten = true;
             }
             this.assertSafetyBackupSourceUnchanged(backupDataRef, backupSaveRevision);
+            if (incoming.tipsDrafts) {
+                restoredDrafts = await this.restoreTipsDraftBackup(incoming.tipsDrafts,
+                    { data: incoming.mainData, DB_NAME: store.DB_NAME });
+                this.assertSafetyBackupSourceUnchanged(backupDataRef, backupSaveRevision);
+            }
             if (!await store.importFromJSON(preview.jsonText, {
                 expectedDataRef: backupDataRef,
                 expectedRevision: backupSaveRevision,
@@ -511,6 +568,7 @@
                     incomingDeptName: preview.incomingDeptName,
                     incomingCounts: preview.incomingCounts,
                     currentCounts: preview.currentCounts,
+                    tipsAdded: restoredDrafts?.count || 0, tipsSkipped: restoredDrafts?.skipped || 0,
                     mediaCount: mediaRecords.length
                 }));
             } catch (error) {
@@ -525,6 +583,10 @@
                 return;
             }
             let rollbackError = null;
+            if (restoredDrafts) {
+                try { await restoredDrafts.rollback(); }
+                catch { alert('追加されたTIPSの下書きが残っている可能性があります。下書き一覧をご確認ください。'); }
+            }
             if (mediaWritten && !imported) {
                 try { await this.writeMediaRecords(previousMedia); }
                 catch (restoreError) { rollbackError = restoreError; }
@@ -570,6 +632,7 @@
                     </div>
                     <div class="admin-preview-note">
                         <b>読み込んだ内容</b>
+                        ${result.tipsAdded || result.tipsSkipped ? `<p>TIPSの下書き　復元 ${Number(result.tipsAdded)}件 ／ 重複を除外 ${Number(result.tipsSkipped)}件</p>` : ''}
                         <p>機械 ${result.incomingCounts?.machines || 0}件、履歴 ${result.incomingCounts?.history || 0}件、周期設定 ${result.incomingCounts?.tasks || 0}件、スキル評価 ${result.incomingCounts?.skillEvaluations || 0}件を読み込みました。</p>
                     </div>
                 </div>
@@ -662,11 +725,11 @@
                     <div class="backup-export-choices">
                         <button type="button" class="backup-export-choice recommended" onclick="app.exportOptimizedBackup('complete', '${scope}')">
                             <i class="fa-solid fa-box-archive"></i>
-                            <span><b>完全バックアップ <em id="backup-complete-size">計算中…</em></b><small>${scope === 'all' ? '復旧用。写真・ゴミ箱・元画像と、ブラウザー内の音声・動画本体を含みます。' : '写真・ゴミ箱・元画像を含みます。別保存の音声・動画本体は部署出力の対象外です。'}</small></span>
+                            <span><b>完全バックアップ <em id="backup-complete-size">計算中…</em></b><small>${scope === 'all' ? '復旧用。写真・ゴミ箱・元画像、音声・動画本体と、全部署・全員のTIPSの下書き（保存済みの添付を含む）を保管します。' : '写真・ゴミ箱・元画像を含みます。別保存の音声・動画本体とTIPSの下書きは部署出力の対象外です。'}</small></span>
                         </button>
                         <button type="button" class="backup-export-choice" onclick="app.exportOptimizedBackup('light', '${scope}')">
                             <i class="fa-solid fa-feather-pointed"></i>
-                            <span><b>軽量バックアップ <em id="backup-light-size">計算中…</em></b><small>容量優先。最近使用・ゴミ箱・編集用元画像と、別保存の音声・動画本体を除外します。</small></span>
+                            <span><b>軽量バックアップ <em id="backup-light-size">計算中…</em></b><small>容量優先。最近使用・ゴミ箱・編集用元画像、別保存の音声・動画本体とTIPSの下書きを除外します。</small></span>
                         </button>
                     </div>
                     ${scope === 'all' ? `
@@ -730,8 +793,9 @@
             const text = scope === 'dept'
                 ? store.exportCurrentDeptAsJSON({ optimizeImages: true, mode })
                 : store.exportAsJSON({ optimizeImages: true, mode });
+            const draftBytes = scope === 'all' && mode === 'complete' ? await this.estimateTipsDraftBytes?.() || 0 : 0;
             const element = document.getElementById(elementId);
-            if (element) element.textContent = `予想 ${this.formatExportBytes(new Blob([text]).size + (mode === 'complete' ? mediaBytes : 0))}`;
+            if (element) element.textContent = `予想 ${this.formatExportBytes(new Blob([text]).size + (mode === 'complete' ? mediaBytes + draftBytes : 0))}`;
         };
         try {
             await calculate('light', 'backup-light-size');

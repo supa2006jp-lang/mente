@@ -86,8 +86,12 @@
             const host = document.querySelector('.header-right'); if (!host) return;
             b = button(host, '', () => window.app.openEditDrafts()); b.id = 'edit-drafts-button';
         }
-        const n = listDrafts().length; b.textContent = '下書き ' + n + '件'; b.hidden = !n;
+        const tips = window.app?.listTipsInputDrafts?.().length || 0;
+        const n = listDrafts().length + tips;
+        b.textContent = '下書き ' + n + '件'; b.hidden = !n;
+        b.title = '入力途中の下書きを開く（現在のTIPS表示先 ' + tips + '件）';
     }
+    P.refreshEditDrafts = refreshDraftButton;
     P.startEditDraft = function (root, type) {
         if (!root || !names[type]) return;
         const old = controllers.get(root); if (old) this.endEditDraft(root);
@@ -215,7 +219,14 @@
     };
     P.openEditDrafts = function () {
         const d = dialog('入力途中の下書き');
-        el('p', '下書きはこのブラウザーだけに保存されます。保存済みの記録と照合してから保存してください。', d);
+        el('p', '下書きはこのブラウザーに保存されます。TIPSの下書きは全部署の完全バックアップにも含まれます。', d);
+        for (const draft of this.listTipsInputDrafts?.() || []) {
+            const row = el('div', '', d);
+            row.className = 'edit-safety-note tips-input-draft';
+            el('p', ['TIPS', draft.label, this.formatTipsDateTime(draft.entry.at)].join(' ／ '), row);
+            el('p', draft.entry.body.trim().slice(0, 120) || '本文未入力', row);
+            button(row, '開く', () => this.openTipsInputDraft(draft, d));
+        }
         for (const draft of listDrafts()) {
             const row = el('div', '', d); row.className = 'edit-safety-note';
             el('p', `${draft.departmentName} / ${names[draft.type]} / ${new Date(draft.at).toLocaleString('ja-JP')}`, row);

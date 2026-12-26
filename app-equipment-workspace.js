@@ -306,16 +306,34 @@
         const select = (key, label, values) => `<label>${label}<select id="today-filter-${key}" onchange="app.setTodayWorkspaceFilter('${key}',this.value)">${[['all', 'すべて'], ['__unset__', '未設定'], ...values.map(v => [v, v])].map(([value, text]) => `<option value="${esc(value)}" ${filters[key] === value ? 'selected' : ''}>${esc(text)}</option>`).join('')}</select></label>`;
         return `<div class="workspace-toolbar today-workspace-filters">${select('line', 'ライン', lines)}${select('worker', '担当者', workers)}<small>担当・ラインがない予定や連絡は「未設定」で確認できます。</small></div>`;
     };
-    P.renderTodayActionLists = function (summary) {
-        for (const stat of document.querySelectorAll('.today-action-stats [data-today-requests]')) {
+    // Keep the dashboard's exact selection, independently of board filters and hidden cards.
+    P.openDashboardActionList = function (id, title, summary) {
+        this.openKanbanPanel(title, '<div class="dashboard-action-results"></div>', 'dashboard-action-panel');
+        const panel = document.querySelector('#kt-panel-overlay .dashboard-action-results');
+        panel.dataset.section = id;
+        this.renderTodayActionLists(summary, panel);
+        const close = panel.parentElement.querySelector('.kt-modal-header button');
+        close.setAttribute('aria-label', '閉じる');
+        (panel.querySelector('.today-action-item') || close).focus();
+    };
+
+    P.renderTodayActionLists = function (summary, panel = null) {
+        const department = store.data.currentDepartmentId;
+        const open = fn => () => {
+            if (panel && this.closeKanbanTodoModal() === false) return;
+            if (department === store.data.currentDepartmentId) fn();
+        };
+        for (const stat of (panel || document).querySelectorAll('.today-action-stats [data-today-requests]')) {
             const requests = summary[stat.dataset.todayRequests];
             stat.onclick = () => this.openPendingTodoRequestPanel(requests, stat.querySelector('span').textContent);
         }
         const machines = new Map(store.getMachines(true).map(machine => [String(machine.id), machine.name]));
         const populate = (id, items, addRow) => {
-            const section = document.getElementById(id);
-            if (!section || !items.length) return;
-            section.addEventListener('toggle', () => this.scheduleDashboardCardRowSpans());
+            const section = panel ? (id === panel.dataset.section ? panel : null) : document.getElementById(id);
+            if (!section) return;
+            if (panel) node('p', items.length ? `対象 ${items.length}件` : '該当する項目はありません。', section);
+            else section.addEventListener('toggle', () => this.scheduleDashboardCardRowSpans());
+            if (!items.length) return;
             const list = node('div', null, section);
             list.className = 'today-action-list';
             const more = button(section, '続きを表示', () => append(true));
@@ -336,7 +354,7 @@
             append();
         };
         const addTask = (list, task, date, overdue) => {
-            const row = button(list, null, () => this.openCompletionFormFromList(task.id, date, task.machineId));
+            const row = button(list, null, open(() => this.openCompletionFormFromList(task.id, date, task.machineId)));
             row.className = 'today-action-item' + (overdue ? ' danger' : '');
             row.dataset.taskId = task.id;
             row.dataset.scheduledDate = date;
@@ -347,17 +365,29 @@
         populate('today-overdue-inspections', summary.overdueTasks, (list, { task, date }) => addTask(list, task, date, true));
         populate('today-scheduled-inspections', summary.todayTasks, (list, task) => addTask(list, task, summary.todayStr, false));
         const addRequest = (list, todo, overdue = false) => {
-            const row = button(list, null, () => this.openPendingTodoRequest(todo.id));
+            const row = button(list, null, open(() => {
+                if (todo.isRequest && !panel) this.openPendingTodoRequest(todo.id);
+                else this.openKanbanTodoFromSearch(todo.id);
+            }));
+            row.dataset.todoId = todo.id;
+            if (panel) {
+                const state = !this.isPendingKanbanTodo(todo) ? '完了' : todo.status === 'progress' ? '進行中' : '未着手';
+                const assignee = this.getKanbanTodoAssigneeLabel(todo, 3) || '担当未設定';
+                node('small', [todo.isRequest ? '依頼' : 'ToDo', state, assignee].join(' ／ '), row);
+            }
             row.className = 'today-action-item' + (overdue ? ' danger' : '');
             const { date, time } = this.getKanbanDeadline(todo);
             if (date) node('b', [date, time].filter(Boolean).join(' '), row);
             node('span', todo.title || '無題', row);
         };
+        populate('dashboard-todos', summary.selectedTodos || [], (list, todo) =>
+            addRequest(list, todo, this.getKanbanDeadlineStatus(todo) === 'overdue'));
+        populate('today-overdue-regular', summary.overdueRegular || [], (list, todo) => addRequest(list, todo, true));
         populate('today-overdue-requests', summary.overdueTodos, (list, todo) => addRequest(list, todo, true));
         populate('today-due-requests', summary.todayTodos, addRequest);
         populate('today-undated-requests', summary.undatedTodos, addRequest);
         populate('today-important-notices', summary.importantRows, (list, item) => {
-            const row = button(list, null, () => {
+            const row = button(list, null, open(() => {
                 const day = store.activeData.shiftNotebooks?.[item.dateStr];
                 const { rows } = this.getShiftNotebookRowsForShift(day, item.shift);
                 const index = rows[item.index] === item.row ? item.index
@@ -368,7 +398,7 @@
                     return;
                 }
                 this.openShiftNotebookModal(item.dateStr, item.shift, index);
-            });
+            }));
             row.className = 'today-action-item important';
             node('b', `${item.dateStr} ${item.label}`, row);
             node('span', item.row.text || '本文なし', row);

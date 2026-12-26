@@ -1,15 +1,53 @@
 (function () {
     const featureSources = {
-        fiveS: 'app-five-s-management.js?v=20261206-maintenance64',
-        search: 'app-unified-search.js?v=20261221-maintenance161',
+        fiveS: 'app-five-s-management.js?v=20261227-maintenance171',
+        search: 'app-unified-search.js?v=20261227-maintenance171',
         photoExport: 'app-photo-export.js?v=20261115-workspace6',
         notebook: 'app-shift-notebook-core.js?v=20261226-maintenance170',
         photos: 'app-photo-manager.js?v=20261217-maintenance145',
         camera: 'app-shift-photo-camera.js?v=20260906-avatar-stage72',
         reveal: 'app-shift-photo-reveal.js?v=20260906-avatar-stage72',
-        avatar: 'app-shift-avatar-conversation.js?v=20260906-avatar-stage72'
+        avatar: 'app-shift-avatar-conversation.js?v=20260906-avatar-stage72',
+        editSelection: 'app-photo-selection.js?v=20261226-maintenance170',
+        editAppearance: 'app-photo-appearance.js?v=20261217-maintenance136',
+        editDirectColor: 'app-photo-direct-color.js?v=20261226-maintenance168',
+        editImageEditWorkspace: 'app-image-edit-workspace.js?v=20261217-maintenance138',
+        editDrawingTools: 'app-photo-drawing-tools.js?v=20261226-maintenance170',
+        editDrawingPlus: 'app-photo-drawing-plus.js?v=20261226-maintenance168',
+        editAnnotations: 'app-photo-annotations.js?v=20261226-maintenance170',
+        editAnnotationEditor: 'app-photo-annotation-editor.js?v=20261226-maintenance170',
+        editPrecision: 'app-photo-precision.js?v=20261226-maintenance170',
+        editLensInk: 'app-photo-lens-ink.js?v=20261226-maintenance168',
+        editVertices: 'app-photo-vertices.js?v=20261226-maintenance168',
+        editLayout: 'app-photo-layout.js?v=20261226-maintenance170',
+        editShapeTools: 'app-photo-shape-tools.js?v=20261226-maintenance169',
+        editDrawingAssist: 'app-photo-drawing-assist.js?v=20261226-maintenance170',
+        editLensTools: 'app-photo-lens-tools.js?v=20261226-maintenance164',
+        editComparisonOutput: 'app-photo-comparison-output.js?v=20261226-maintenance170',
+        editGeometry: 'app-photo-geometry.js?v=20261226-maintenance169',
+        editInspection: 'app-photo-inspection.js?v=20261226-maintenance170',
+        editQuickControls: 'app-photo-quick-controls.js?v=20261226-maintenance170',
+        editComparisonTools: 'app-photo-comparison-tools.js?v=20261226-maintenance170',
+        editShapeEdit: 'app-photo-shape-edit.js?v=20261226-maintenance169',
+        editPathAssist: 'app-photo-path-assist.js?v=20261226-maintenance170',
+        editToolFinder: 'app-photo-tool-finder.js?v=20261226-maintenance170',
+        editInspectionPairs: 'app-photo-inspection-pairs.js?v=20261226-maintenance170',
+        editTransformMarks: 'app-photo-transform-marks.js?v=20261226-maintenance169',
+        editDetailSheet: 'app-photo-detail-sheet.js?v=20261226-maintenance170',
+        editRouteTools: 'app-photo-route-tools.js?v=20261226-maintenance170',
+        editReviewNotes: 'app-photo-review-notes.js?v=20261226-maintenance170',
+        editPathEdit: 'app-photo-path-edit.js?v=20261226-maintenance170',
+        editPivot: 'app-photo-pivot.js?v=20261226-maintenance170',
+        editSyncDraw: 'app-photo-sync-draw.js?v=20261226-maintenance170'
     };
-    const dependencies = { notebook: ['fiveS', 'search'], photos: ['photoExport'] };
+    // The notebook normalizes saved marks synchronously, even when no editor is open.
+    // Keep its transforms, clipping, paths and guides intact on read and re-save.
+    const markReaders = [
+        'editDrawingTools', 'editAnnotations', 'editDrawingAssist', 'editComparisonTools',
+        'editVertices', 'editGeometry', 'editPathAssist', 'editPathEdit', 'editReviewNotes'
+    ];
+    const editorFeatures = Object.keys(featureSources).filter(key => key.startsWith('edit'));
+    const dependencies = { notebook: ['fiveS', 'search', ...markReaders], photos: ['photoExport'] };
     const pending = {};
     const loaded = { notebook: false, photos: false, camera: false, reveal: false, avatar: false };
     let photoFeaturesReady = false;
@@ -20,7 +58,8 @@
         pending[feature] = new Promise((resolve, reject) => {
             const script = document.createElement('script');
             script.src = featureSources[feature];
-            script.async = true;
+            // Fetch independent editor extensions together, preserving their original execution order.
+            script.async = !feature.startsWith('edit');
             script.onload = () => {
                 Promise.all((dependencies[feature] || []).map(loadScript)).then(() => {
                     loaded[feature] = true;
@@ -43,11 +82,20 @@
     const loadNotebook = () => loadScript('notebook').then(() => {
         if (corePhotoEntrypointsWrapped) return;
         corePhotoEntrypointsWrapped = true;
+        for (const name of ['renderShiftPhotoCompareStoredMarksToCanvas', 'renderShiftPhotoCompareWrapToCanvas', 'drawShiftPhotoCompareMark']) {
+            const original = MaintenanceApp.prototype[name];
+            if (typeof original !== 'function') continue;
+            // These async exports can also be invoked from a thumbnail, without opening the editor.
+            MaintenanceApp.prototype[name] = function (...args) {
+                if (loadPhotoEditing.ready()) return original.apply(this, args);
+                return loadPhotoEditing().then(() => original.apply(this, args));
+            };
+        }
         for (const name of ['openShiftPhotoCompare', 'openShiftPhotoCompareWithPhotos']) {
             const original = MaintenanceApp.prototype[name];
             if (typeof original !== 'function') continue;
             MaintenanceApp.prototype[name] = function (...args) {
-                if (loaded.camera && loaded.reveal && loaded.avatar) return original.apply(this, args);
+                if (loadPhotoEffects.ready()) return original.apply(this, args);
                 return loadPhotoEffects().then(() => original.apply(this, args)).catch(error => {
                     console.error('Photo comparison load failed:', error);
                     this.showToast?.('写真比較を読み込めませんでした。もう一度お試しください。', 'error');
@@ -77,13 +125,17 @@
         }
     });
     const loadNotebookAndPhotos = () => loadNotebook().then(loadPhotos);
-    const loadPhotoEffects = () => loadNotebookAndPhotos().then(() => loadScript('camera'))
+    const loadPhotoEditing = () => Promise.all(editorFeatures.map(loadScript)).then(() => undefined);
+    loadPhotoEditing.ready = () => editorFeatures.every(key => loaded[key]);
+    const loadNotebookAndEditor = () => Promise.all([loadNotebook(), loadPhotoEditing()]);
+    loadNotebookAndEditor.ready = () => loaded.notebook && loadPhotoEditing.ready();
+    const loadPhotoEffects = () => Promise.all([loadNotebookAndPhotos(), loadPhotoEditing()]).then(() => loadScript('camera'))
         .then(() => loadScript('reveal')).then(() => loadScript('avatar'));
     loadNotebook.ready = () => loaded.notebook;
     loadPhotos.ready = () => photoFeaturesReady;
     loadNotebookAndPhotos.ready = () => loaded.notebook && photoFeaturesReady;
-    loadPhotoEffects.ready = () => loaded.notebook && photoFeaturesReady && loaded.camera && loaded.reveal && loaded.avatar;
-    window.maintenanceLazyFeatures = { loadNotebook, loadPhotos, loadPhotoEffects, loadZip: () => loadScript('photoExport') };
+    loadPhotoEffects.ready = () => loadNotebookAndEditor.ready() && photoFeaturesReady && loaded.camera && loaded.reveal && loaded.avatar;
+    window.maintenanceLazyFeatures = { loadNotebook, loadPhotos, loadPhotoEditing, loadPhotoEffects, loadZip: () => loadScript('photoExport') };
 
     let photoManagerNotebookEntrypointsWrapped = false;
     function wrapPhotoManagerNotebookEntrypoints() {
@@ -94,14 +146,17 @@
             'openPhotoManagerBlankEdit', 'openPhotoManagerBlankTemplate',
             'openPhotoManagerAudios', 'openPhotoManagerVideos', 'exportPhotoManagerItems',
             'downloadPhotoManagerItem', 'openImageSourceChoiceTransparencyPreview',
-            'reopenPhotoManagerTransparentImageForCutout'
+            'reopenPhotoManagerTransparentImageForCutout', 'renderPhotoManagerImageWithMarks'
         ]) {
             const entrypoint = MaintenanceApp.prototype[name];
             const original = entrypoint?.getLoadedImplementation?.() || entrypoint;
             if (typeof original !== 'function') continue;
+            const loader = ['openPhotoManagerAudios', 'openPhotoManagerVideos'].includes(name)
+                ? loadNotebook : loadNotebookAndEditor;
             MaintenanceApp.prototype[name] = function (...args) {
-                if (loaded.notebook) return original.apply(this, args);
-                return loadNotebook().then(() => original.apply(this, args)).catch(error => {
+                if (loader.ready()) return original.apply(this, args);
+                return loader().then(() => original.apply(this, args)).catch(error => {
+                    if (name === 'renderPhotoManagerImageWithMarks') throw error;
                     console.error(`${name} load failed:`, error);
                     this.showToast?.('関連機能を読み込めませんでした。もう一度お試しください。', 'error');
                     return null;

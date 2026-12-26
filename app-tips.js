@@ -71,7 +71,7 @@
         return `<span class="tips-owner-tag${name ? '' : ' shared'}"><i class="fa-solid fa-${name ? 'user' : 'users'}" aria-hidden="true"></i>${this.highlightTipsText(name || '共通', terms)}</span>`;
     };
 
-    // Text drafts stay on this device, separate from saved cards, attachments and exports.
+    // Keep editable drafts outside saved cards. Only an all-department complete backup carries them.
     // Each open editor owns one key. Never erase another tab's newer revision.
     const draftPrefix = 'maintenance_tips_draft_v1:';
     const draftPanel = () => document.getElementById('tips-compose-panel');
@@ -81,7 +81,7 @@
         tipBranch(note), tipChild(note), String(note.body || '')];
     const sameDraftSource = (entry, note) => !!note && JSON.stringify(entry.source) === JSON.stringify(draftSource(note));
 
-    // Keep draft attachments separate from the maintenance ledger and its exports.
+    // Draft attachments are stored separately from the ledger.
     // Keep the original photo store and keys so earlier drafts remain readable.
     // An immutable media key identifies a single file selection. Typing text
     // reuses that key without rewriting the attachments or another tab's revision.
@@ -203,7 +203,7 @@
         };
         // Structured cloning preserves File contents, but not custom recording durations.
         const durations = files._tipsLocalFiles.map(file => Number(file.tipsDuration) || 0);
-        draftPhotoRequest('put', media.id, { key, scope: draft.entry.scope, files, durations })
+        media.write = draftPhotoRequest('put', media.id, { key, scope: draft.entry.scope, files, durations })
             .then(() => finish(true), () => finish(false));
     }
 
@@ -261,7 +261,7 @@
         };
     }
 
-    function readTipsDrafts(app) {
+    function readTipsDrafts(app, { database, strict = false } = {}) {
         const drafts = [];
         try {
             for (let i = 0; i < localStorage.length; ++i) {
@@ -270,15 +270,218 @@
                 const raw = localStorage.getItem(key);
                 let entry;
                 try { entry = JSON.parse(raw); } catch { continue; }
-                if (entry?.scope !== draftScope() || !['form', 'add', 'edit', 'linked'].includes(entry.kind)
+                let location;
+                try { location = JSON.parse(entry.scope); } catch { continue; }
+                if (!Array.isArray(location) || location[0] !== (database?.DB_NAME || store.DB_NAME)) continue;
+                const department = String(location[1]);
+                if (database ? !Object.hasOwn(database.data.deptData, department) : entry.scope !== draftScope()) continue;
+                if (!['form', 'add', 'edit', 'linked'].includes(entry.kind)
                     || !['owner','group','branch','child','body','at'].every(k => typeof entry[k] === 'string')
                     || (entry.source && !Array.isArray(entry.source))
-                    || !visibleOwner(app, entry.owner, lookupOwner(app))) continue;
-                drafts.push({ key, raw, entry });
+                ) {
+                    if (strict) throw new Error('読み取れないTIPSの下書きがあります。');
+                    continue;
+                }
+                if (!database && !visibleOwner(app, entry.owner, lookupOwner(app))) continue;
+                drafts.push({ key, raw, entry, department });
             }
-        } catch { return []; }
+        } catch (error) {
+            if (strict) throw error;
+            return [];
+        }
         return drafts.sort((a, b) => b.entry.at.localeCompare(a.entry.at));
     }
+
+    // Complete backups only. Never use a key, database name or app property from the input file.
+    const draftFields = ['kind', 'at', 'owner', 'group', 'branch', 'child', 'body', 'source', 'links', 'linkSource',
+        'files', 'hasFiles', 'photos', 'photoSource', 'quality', 'partial'];
+    const portableEntry = entry => Object.fromEntries(draftFields.filter(k => entry[k] != null).map(k => [k, entry[k]]));
+    const invalidDraft = () => { throw new Error('TIPSの下書きまたは添付の形式が正しくありません。元のバックアップを確認してください。'); };
+    const draftFingerprint = (department, entry) => JSON.stringify([department, portableEntry(entry)]);
+
+    function validateDraftAttachment(file) {
+        if (!file || typeof file !== 'object' || Array.isArray(file)
+            || (file.name != null && typeof file.name !== 'string')
+            || (file.mediaKey != null && (typeof file.mediaKey !== 'string' || /^(?:maintenance_|image:)/.test(file.mediaKey)))
+            || (file.dataUrl != null && (typeof file.dataUrl !== 'string' || (file.dataUrl && !/^data:[^,]*,/i.test(file.dataUrl))))
+            || Object.keys(file).some(key => ['__proto__', 'prototype', 'constructor'].includes(key))) invalidDraft();
+    }
+
+    proto.inspectTipsDraftBackup = function (manifest, databaseData) {
+        if (manifest == null) return [];
+        if (manifest.version !== 1 || !Array.isArray(manifest.drafts) || !databaseData?.deptData) invalidDraft();
+        for (const draft of manifest.drafts) {
+            const entry = draft?.entry, files = draft?.files;
+            if (!entry || typeof draft.department !== 'string' || !Object.hasOwn(databaseData.deptData, draft.department)
+                || !['form','edit','add','linked'].includes(entry.kind) || !Number.isFinite(Date.parse(entry.at))
+                || !['at','owner','group','branch','child','body'].every(key => typeof entry[key] === 'string')
+                || ['hasFiles', 'files', 'partial'].some(k => entry[k] != null && typeof entry[k] !== 'boolean')
+                || (entry.source != null && (!Array.isArray(entry.source)
+                    || !entry.source.every(value => typeof value === 'string' || typeof value === 'number')))
+                || Object.keys(entry).some(key => !draftFields.includes(key))
+                || ['links', 'linkSource'].some(key => entry[key] && !Array.isArray(entry[key]))) invalidDraft();
+            if (!files) {
+                if (entry.files && !entry.partial) invalidDraft();
+                continue;
+            }
+            if (!entry.files || !draftFileLists.every(key => Array.isArray(files[key]))
+                || Object.keys(files).some(k => !draftFileLists.includes(k) && k !== '_tipsCloningSourceId')
+                || (files._tipsCloningSourceId != null && typeof files._tipsCloningSourceId !== 'string')) invalidDraft();
+            for (const local of files._tipsLocalFiles) {
+                if (!local || typeof local.name !== 'string' || typeof local.type !== 'string'
+                    || typeof local.bytes !== 'string' || !Number.isSafeInteger(local.size) || local.size < 0
+                    || (local.lastModified != null && !Number.isFinite(local.lastModified))
+                    || (local.duration != null && (!Number.isFinite(local.duration) || local.duration < 0))
+                    || local.bytes.length !== 4 * Math.ceil(local.size / 3)
+                    || !/^[A-Za-z0-9+/]*={0,2}$/.test(local.bytes)
+                    || local.bytes.length / 4 * 3 - (local.bytes.endsWith('==') ? 2 : local.bytes.endsWith('=') ? 1 : 0) !== local.size) invalidDraft();
+            }
+            for (const key of draftFileLists.slice(1, -1)) files[key].forEach(validateDraftAttachment);
+            for (const edit of files._tipsAttachmentEdits) {
+                if (!Number.isInteger(edit?.index) || edit.index < 0) invalidDraft();
+                validateDraftAttachment(edit.before);
+                if (edit.after) validateDraftAttachment(edit.after);
+            }
+        }
+        return manifest.drafts;
+    };
+
+    async function packDraftFiles(app, draft, estimate = false) {
+        const { key, entry } = draft;
+        const pending = pendingDraftFiles(draft);
+        const saved = pending ? { files: pending } : entry.media ? await draftPhotoRequest('get', entry.media) : null;
+        if (!pending && entry.media && (!saved?.files || saved.key !== key || saved.scope !== entry.scope)) {
+            throw new Error('TIPSの下書きの添付を読み取れません。下書きから再開し、添付をご確認ください。');
+        }
+        if (!saved) return null;
+        const files = draftAttachments(app, saved.files)?.files;
+        if (!files) return null;
+        const local = [];
+        for (const file of files._tipsLocalFiles) {
+            local.push({ name: file.name, type: file.type, size: file.size, lastModified: file.lastModified,
+                duration: Number(file.tipsDuration || saved.durations?.[local.length]) || 0,
+                bytes: estimate ? '' : await app.blobToBackupBase64(file) });
+        }
+        files._tipsLocalFiles = local;
+        return files;
+    }
+
+    proto.estimateTipsDraftBytes = async function () {
+        // Do not turn large recordings into base64 just to show the estimated size.
+        let bytes = 0;
+        for (const row of readTipsDrafts(this, { database: store, strict: true })) {
+            const files = await packDraftFiles(this, row, true);
+            const body = { department: row.department, entry: portableEntry(row.entry), ...(files ? { files } : {}) };
+            bytes += new Blob([JSON.stringify(body)]).size;
+            for (const item of files?._tipsLocalFiles || []) bytes += Math.ceil(item.size / 3) * 4;
+        }
+        return bytes;
+    };
+
+    proto.collectTipsDraftBackup = async function (database = store) {
+        const scan = () => readTipsDrafts(this, { database, strict: true });
+        const same = (a, b) => a.length === b.length && a.every((item, i) => item.key === b[i].key && item.raw === b[i].raw);
+        await Promise.all(scan().map(d => draftFiles.get(d.key)?.media?.write));
+        const rows = scan(), drafts = [];
+        for (const row of rows) {
+            const entry = portableEntry(row.entry);
+            const files = await packDraftFiles(this, row);
+            if (row.entry.photoPending && !pendingDraftFiles(row)) {
+                entry.photos = row.entry.durablePhotos;
+                entry.partial = true;
+            }
+            if (entry.files && !files) entry.partial = true;
+            drafts.push({ department: row.department, entry, ...(files ? { files } : {}) });
+        }
+        if (!same(rows, scan())) throw new Error('TIPSの下書きが変更されました。もう一度バックアップしてください。');
+        if (!drafts.length) return null;
+        const manifest = { version: 1, drafts };
+        this.inspectTipsDraftBackup(manifest, database.data);
+        if (drafts.some(d => d.entry.partial)) this.showToast?.('一部の下書きに未保存の添付があります。端末に残っている内容を保管します。', 'warning');
+        return manifest;
+    };
+
+    function unpackDraftFiles(packed) {
+        const files = Object.fromEntries(draftFileLists.map(key => [key, packed[key]]));
+        if (packed._tipsCloningSourceId) files._tipsCloningSourceId = packed._tipsCloningSourceId;
+        const durations = [];
+        files._tipsLocalFiles = packed._tipsLocalFiles.map(item => {
+            const parts = [];
+            for (let i = 0; i < item.bytes.length; i += 1048576) {
+                const binary = atob(item.bytes.slice(i, i + 1048576));
+                const bytes = new Uint8Array(binary.length);
+                for (let j = 0; j < binary.length; j++) bytes[j] = binary.charCodeAt(j);
+                parts.push(bytes);
+            }
+            durations.push(Number(item.duration) || 0);
+            return new File(parts, item.name, { type: item.type, lastModified: item.lastModified });
+        });
+        return { files, durations };
+    }
+
+    // Stage new drafts before replacing the ledger. A failed import may remove only its own unchanged additions.
+    proto.restoreTipsDraftBackup = async function (manifest, database = store) {
+        const drafts = this.inspectTipsDraftBackup(manifest, database.data);
+        const written = [];
+        const rollback = async () => {
+            for (const { key, raw, media } of written) {
+                const current = localStorage.getItem(key);
+                if (current != null && current !== raw) continue;
+                if (current === raw) localStorage.removeItem(key);
+                if (media) await draftPhotoRequest('delete', media);
+            }
+            this.refreshEditDrafts?.();
+        };
+        if (drafts.length) {
+            const existing = new Map();
+            for (const row of readTipsDrafts(this, { database, strict: true })) {
+                const hash = draftFingerprint(row.department, row.entry);
+                if (!existing.has(hash)) existing.set(hash, []);
+                existing.get(hash).push(row);
+            }
+            try {
+                for (const draft of drafts) {
+                    const { department, files } = draft;
+                    const entry = portableEntry(draft.entry);
+                    const matches = existing.get(draftFingerprint(department, entry)) || [];
+                    let duplicate = false;
+                    for (const candidate of matches) {
+                        const saved = await packDraftFiles(this, candidate).catch(() => null);
+                        if (localStorage.getItem(candidate.key) === candidate.raw
+                            && JSON.stringify(saved) === JSON.stringify(files || null)) {
+                            matches.splice(matches.indexOf(candidate), 1);
+                            duplicate = true;
+                            break;
+                        }
+                    }
+                    if (duplicate) continue;
+                    entry.scope = JSON.stringify([database.DB_NAME, database.data.departments?.find(d => String(d.id) === department)?.id ?? department]);
+                    const key = draftPrefix + newDraftId();
+                    if (localStorage.getItem(key) !== null) invalidDraft();
+                    if (files) entry.media = newDraftId();
+                    const raw = JSON.stringify(entry);
+                    written.push({ key, raw, media: entry.media });
+                    if (files) {
+                        const unpacked = unpackDraftFiles(files);
+                        await draftPhotoRequest('put', entry.media, { key, scope: entry.scope, ...unpacked });
+                        const saved = await draftPhotoRequest('get', entry.media);
+                        if (saved?.key !== key || saved.scope !== entry.scope
+                            || !draftFileLists.every(k => saved.files?.[k]?.length === files[k].length)
+                            || !files._tipsLocalFiles.every((item, index) => item.size === saved.files._tipsLocalFiles[index]?.size)) {
+                            throw new Error('添付の保存を確認できませんでした。');
+                        }
+                    }
+                    localStorage.setItem(key, raw);
+                    if (localStorage.getItem(key) !== raw) throw new Error('下書きの保存を確認できませんでした。');
+                }
+                this.refreshEditDrafts?.();
+            } catch (error) {
+                await rollback();
+                throw new Error('TIPSの下書きを復元できませんでした。保存先の空き容量もご確認ください。' + (error.message || ''));
+            }
+        }
+        return { count: written.length, skipped: drafts.length - written.length, rollback };
+    };
 
     // Move a draft only after the card write commits. Keep the user's own
     // unsaved destination, media revision and timestamp. Never rebase an edit
@@ -327,6 +530,7 @@
             if (localStorage.getItem(draft.key) === draft.raw) localStorage.removeItem(draft.key);
             discardDraftPhotos(draft);
             if (draftFiles.get(draft.key)?.raw === draft.raw) draftFiles.delete(draft.key);
+            window.app?.refreshEditDrafts?.();
             return true;
         } catch { return false; }
     }
@@ -374,6 +578,7 @@
             const raw = JSON.stringify(meta);
             localStorage.setItem(key, raw);
             host._tipsDraft = { key, raw, entry: meta };
+            if (!owned) app.refreshEditDrafts?.();
             if (entry.files && files) draftFiles.set(key, { data: store.data, raw, files, media, partial, host, draft: host._tipsDraft });
             else draftFiles.delete(key);
             if (payload) writeDraftPhotos(app, host, host._tipsDraft, media, payload.files);
@@ -479,6 +684,48 @@
         }
         return pendingDraftFiles(draft) ? '　添付あり（このタブのみ）' : entry.files ? '　追加中の添付は対象外' : '';
     }
+
+    proto.listTipsInputDrafts = function () {
+        if (!store.data?.deptData) return [];
+        return readTipsDrafts(this).map(draft => ({ ...draft,
+            label: [draft.entry.owner || '共通', draftPath(draft.entry)].join(' ／ ') + draftAttachmentLabel(draft) }));
+    };
+
+    proto.openTipsInputDraft = async function (draft, dialog) {
+        // Opening the common list on a fresh calendar does not load the TIPS editor.
+        // Wait for its data readers before changing the active form or leaving the dialog.
+        if (!dialog?.open || dialog.dataset.opening) return;
+        const data = store.data, scope = draftScope();
+        dialog.dataset.opening = '1';
+        try {
+            const features = window.maintenanceLazyFeatures;
+            if (features) await Promise.all([features.loadNotebook(), features.loadPhotos()]);
+        } catch {
+            return alert('TIPSを読み込めませんでした。下書きは残っています。もう一度お試しください。');
+        } finally { delete dialog.dataset.opening; }
+        if (!dialog.open || data !== store.data || scope !== draftScope()) return;
+        if (this._tipsSaveInProgress || this._tipsDeleteInProgress || this._safeEditBusy || this._modalSaveInProgress
+            || document.getElementById('kt-todo-modal-overlay') || !document.getElementById('modal-overlay')?.classList.contains('hidden')) {
+            return alert('編集中の入力画面を閉じてから、下書きを開いてください。');
+        }
+        const current = () => readTipsDrafts(this).find(d => d.key === draft.key && d.raw === draft.raw);
+        if (!current()) return alert('下書きか表示先が変わりました。下書き一覧を開き直してください。');
+        const active = draftPanel()?._tipsDraft;
+        const same = active?.key === draft.key && active.raw === draft.raw;
+        const dirty = this._tipsOwnerDepartment === store.data.currentDepartmentId
+            && (this.hasUnsavedTipsDraft() || this.isTipsBodyEditorDirty());
+        if (!same && dirty) {
+            if (!parkTipsEditor(this, true)) return;
+            this.clearTipsForm(true);
+        }
+        dialog.close();
+        this.switchView('tips');
+        if (same) return this.focusTipsBodyInput();
+        const fresh = current();
+        if (fresh && this.currentView === 'tips') {
+            return resumeWithPhotos(this, fresh, () => restoreTipsDraft(this, fresh));
+        }
+    };
 
     function renderTipsDrafts(app) {
         const panel = draftPanel();
@@ -1298,6 +1545,7 @@
         }
         const allNotes = this.ensureTipsState();
         this.renderTipsOwners(allNotes);
+        this.refreshEditDrafts?.();
         renderTipsSearchReturn(this);
         renderTipsDrafts(this);
         const notes = this.getOwnerTips(allNotes);
@@ -1339,6 +1587,7 @@
 
         const terms = this.getTipsSearchTerms(this.getTipsSearchQuery());
         const filters = this.getTipsFilters();
+        if (this.currentView === 'tips') this.refreshSearchConditionSummary?.();
         const now = new Date();
         const searchTargets = new Map();
         const filtered = (filters.sort === 'manual' ? this.getOwnerTips(manualCardOrder(this, allNotes)) : notes)
@@ -1513,6 +1762,57 @@
             favorites: document.getElementById('tips-favorites-only')?.getAttribute('aria-pressed') === 'true',
             sort: document.getElementById('tips-sort-select')?.value || 'createdDesc'
         };
+    };
+
+    proto.captureTipsSearch = function () {
+        return { ...this.getTipsFilters(), owner: ownerKey(this._tipsOwnerScope),
+            shared: withShared(this), query: this.getTipsSearchQuery() };
+    };
+
+    proto.restoreTipsSearch = function (preset) {
+        const data = preset.tips || {};
+        const fields = preset.fields || {};
+        const owner = data.owner ?? fields['tips-board-owner-filter'] ?? fields['tips-owner-filter'] ?? '';
+        const select = id => document.getElementById('tips-' + id);
+        const canSelect = (field, value) => Array.from(field.options).some(option => option.value === value);
+        if (this._tipsSaveInProgress || this._tipsDeleteInProgress || document.getElementById('tips-child-dialog')?.open) {
+            this.showToast('TIPSの操作が終わってから検索条件を呼び出してください。', 'warning');
+            return false;
+        }
+        this.renderTipsOwners(this.ensureTipsState());
+        if (!canSelect(select('owner-filter'), owner)) {
+            this.showToast('保存した表示先が見つからないため、検索条件を変更しませんでした。', 'warning');
+            return false;
+        }
+        // Use the same draft protection as the two owner selectors. Never broaden a missing owner to everyone.
+        this.switchTipsOwner({ value: owner });
+        if (ownerKey(this._tipsOwnerScope) !== owner) return false;
+        this.closeTipsFloatingViews();
+        this._tipsSelection = null;
+        this._tipsSharedFor = data.shared === true && this._tipsOwnerScope ? this._tipsOwnerScope : null;
+        const notes = this.getOwnerTips();
+        const unavailable = [];
+        const restore = (id, key, fallback) => {
+            const field = select(id);
+            const value = data[key] ?? fields[field.id] ?? fallback;
+            if (!canSelect(field, value)) unavailable.push(field.getAttribute('aria-label') || id);
+            field.value = canSelect(field, value) ? value : fallback;
+        };
+        this.renderTipsFilterOptions(notes);
+        restore('filter-group', 'group', '');
+        this.renderTipsFilterOptions(notes);
+        restore('filter-branch', 'branch', '');
+        restore('filter-attachment', 'attachment', 'all');
+        restore('filter-todo', 'todo', 'all');
+        restore('sort-select', 'sort', 'createdDesc');
+        select('search-input').value = String(data.query ?? fields['tips-search-input'] ?? preset.query ?? '');
+        select('favorites-only').setAttribute('aria-pressed', String((data.favorites ?? fields['tips-favorites-only']) === true));
+        this.renderTips();
+        if (unavailable.length) {
+            this.showToast('候補がなくなった条件を除いて復元しました（' + unavailable.join('・') + '）。', 'warning');
+            return false;
+        }
+        return true;
     };
 
     proto.matchesTipsAttachmentFilter = function (note = {}, filter = 'all') {
