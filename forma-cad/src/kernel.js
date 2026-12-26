@@ -140,6 +140,7 @@ import {selectedProfileFaces} from './sketch-solid-profile.js';
 import {refreshPartitionRegion} from './partition-history.js';
 import {snapGridCellProfile} from './grid-cell-profile.js';
 import {orthographicProjection} from './orthographic.js';
+import {createProjectionMemo} from './drawing-projection-groups.js';
 import {drawingThreadBodies} from './drawing-pipe-threads.js';
 import {trimSurface,surfaceTrimTool} from './trim-surface.js';
 import {trimInterior} from './trim-interior.js';
@@ -155,7 +156,7 @@ import {orthogonalProfileSweepPlan,orthogonalProfileSweep} from './orthogonal-pr
 import {orthogonalRoundedSweep} from './orthogonal-rounded-revolution.js';
 import {replayHistory,replayHistorySteps} from './history-replay.js';
 import {vertexBounds} from './template-placement.js';
-import {cachedBody,rememberBody} from './body-cache.js';
+import {cachedBody,rememberBody,bodyProjectionKey} from './body-cache.js';
 import {makeCoilJointSteps,makeCoilTestPiece,coilJointInfo} from './coil-joint.js';
 import {coilOnRim} from './coil-on-rim.js';
 import {fuseThread} from './thread-fuse.js';
@@ -388,6 +389,7 @@ if(f.hole&&f.operation==='cut'){const n=basisFor(f).n,margin=.001,sign=Math.sign
  if(f.mode==='thin'){const shapes=thinShapes(f.skipHoleWalls?{...r,holes:[]}:r,f.wall,f.side).map(s=>{const ps=s.extractPoints();return extrudeProfile({...r,outer:ps.shape.map(p=>[p.x,p.y]),holes:ps.holes.map(h=>h.map(p=>[p.x,p.y]))},f.depth);});return R.makeCompound(shapes).asShape3D();}return extrudeProfile(r,f.depth);
 }
 const bodyTokens=new WeakMap();
+const drawingProjectionMemo=createProjectionMemo();
 const printSupportPreviewCache=createPrintSupportCache(24_000_000,4);
 const printSupportBodyMeshes=createPrintSupportCache(12_000_000,6);
 
@@ -818,7 +820,10 @@ function* computeOperation(features,spec,onProgress,context={}){
    const project=shapes=>orthographicProjection(shapes,spec.targets,spec.sections,spec.views,spec.frontFrame,spec.silhouettes,
     includeHoles=>({holes:includeHoles||features.some(f=>f.spec?.profile===pipeProfile||f.outputs?.some(o=>o.threadSource?.spec.profile===pipeProfile))?
      drawingThreadEntries(features,bodies,spec.targets,kernelBodies):[],
-     shafts:drawingThreadShaftEntries(features,spec.targets,kernelBodies)}),onProgress,simplified,spec.progressive);
+     shafts:drawingThreadShaftEntries(features,spec.targets,kernelBodies)}),onProgress,simplified,spec.progressive,{
+      memo:drawingProjectionMemo,force:!!spec.refreshProjection,
+      identity:shape=>bodyProjectionKey(shape)??null
+     });
    if((spec.threadDisplay||spec.simplifyPipeThreads===true||spec.simplifyMetricThreads===true)&&spec.targets?.length){
     onProgress?.({stage:'図面用にねじの位置と寸法を調べています'});
     simplified=drawingThreadBodies(features,spec.targets,kernelBodies,spec,runOperation,onProgress);

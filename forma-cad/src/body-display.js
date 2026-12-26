@@ -33,6 +33,8 @@ export function createBodyDisplay({meshes,scene,host,hiddenBodies,getFeatures,ge
  function stopExploded(silent=false){if(!exploded)return;exploded=false;update();if(!silent)onChange();}
  function attach(mesh){
   if(mesh.userData.displayRaycast)return;
+  // Only exploded views shift the ray away from the projected mesh bounds.
+  mesh.userData.displayMoved=()=>!!(exploded&&!transformed&&offsets.has(mesh.userData.bodyId));
   const original=mesh.raycast;
   mesh.userData.displayRaycast=function(raycaster,hits){const pick=this.geometry.boundsTree?acceleratedRaycast:original;const offset=exploded&&!transformed?offsets.get(mesh.userData.bodyId):null;if(!offset)return pick.call(this,raycaster,hits);const previous=raycaster.ray;raycaster.ray=previous.clone();raycaster.ray.origin.sub(offset);try{return pick.call(this,raycaster,hits);}finally{raycaster.ray=previous;}};mesh.raycast=mesh.userData.displayRaycast;
  }

@@ -1,5 +1,5 @@
 import {cadPosition} from './cad-coordinates.js';
-const displayOnly=new Set(['name','historyGroup','groupId','groupNumber','groupHidden','textOutline','solidBoundaryLink','offsetLink']);
+const displayOnly=new Set(['name','historyGroup','groupId','groupNumber','groupHidden','textOutline','solidBoundaryLink','offsetLink','bodyColors','automaticBodyColors']);
 const shapeStep=f=>Object.fromEntries(Object.entries(f).filter(([key])=>!displayOnly.has(key)));
 // Track each live body's actual display dependencies. Appending sketches or
 // editing a different CAD body must not invalidate a legacy body's geometry.
@@ -48,6 +48,9 @@ export class LegacyDisplayCache{
   // longest first, so changing only the last operation takes one lookup.
   const seeds=[],lengths=new Map();
   for(const {output,stepCount} of this.rows.values()){
+   // A simplified plate is a complete display, never a CSG input for a
+   // different history (e.g. a later slot or an overlapping cut).
+   if(output.roundPlate)continue;
    const id=output.id,state=wanted.get(id);
    if(!state||!(stepCount>=2&&stepCount<state.steps.length))continue;
    if(!lengths.has(id))lengths.set(id,new Set());
@@ -57,7 +60,7 @@ export class LegacyDisplayCache{
    const {steps}=wanted.get(id);
    for(const length of [...options].sort((a,b)=>b-a)){
     const row=this.rows.get(JSON.stringify([id,steps.slice(0,length)]));
-    if(row){seeds.push({id,length,output:row.output});break;}
+    if(row&&!row.output.roundPlate){seeds.push({id,length,output:row.output});break;}
    }
   }
   return {features:steps,...(seeds.length?{seeds}:{})};
@@ -70,7 +73,9 @@ export class LegacyDisplayCache{
  store(records,features=[]){
   for(const {key,output,stepCount} of records){
    const bytes=output.vertices.length*8+output.triangles.length*4+(output.normals?.length||0)*4+key.length*2;
-   const old=this.rows.get(key);if(old)this.bytes-=old.bytes;
+   const old=this.rows.get(key);
+   if(old?.output.roundPlate&&!output.roundPlate)continue;
+   if(old)this.bytes-=old.bytes;
    this.rows.delete(key);this.rows.set(key,{output,bytes,stepCount});this.bytes+=bytes;
   }
   // Do not evict an unchanged live body to make room for an undo step.

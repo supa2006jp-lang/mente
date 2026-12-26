@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 export function installInteractionDetail({scene,meshes,canvas,canUse,host}){
- const label=document.createElement('label');label.style.cssText='font-size:12px;white-space:nowrap;display:flex;align-items:center;gap:5px';label.title='面数が多いボディは視点操作中だけ外形の枠で表示します。保存・出力する形状は変わりません。';label.innerHTML='<input id="interaction-detail-enabled" type="checkbox" checked>操作中は簡易表示';document.querySelector('.navigation').append(label);
+ const label=document.createElement('label');label.style.cssText='font-size:12px;white-space:nowrap;display:flex;align-items:center;gap:5px';label.title='視点を動かす間だけ、負荷に応じて解像度を下げたり、面数の多い部品を枠で表示したりします。止めると元に戻り、保存・出力する形状には影響しません。';label.innerHTML='<input id="interaction-detail-enabled" type="checkbox" checked>操作中は簡易表示';document.querySelector('.navigation').append(label);
  let down=null,saved=[],helpers=[],wheelTimer=null;
  function restore(){for(const [object,visible] of saved)object.visible=visible;saved=[];for(const helper of helpers){helper.geometry.dispose();helper.material.dispose();helper.removeFromParent();}helpers=[];delete host.dataset.interactionDetail;}
  // Capture at the window: the CAD Shift-orbit handler stops propagation on

@@ -16,10 +16,10 @@ export function workTimings({now=clock,limit=120,threshold=200}={}){
   if(!enabled)return ()=>{};
   const start=now(),version=revision;
   let done=false;
-  return (state='done')=>{
+  return (state='done',description=label)=>{
    if(done||!enabled||revision!==version)return;
    done=true;
-   record(label,Math.max(0,now()-start),state);
+   record(description,Math.max(0,now()-start),state);
   };
  }
  return {begin,record,clear,threshold,get enabled(){return enabled;},

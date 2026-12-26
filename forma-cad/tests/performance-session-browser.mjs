@@ -121,10 +121,10 @@ async function checkPendingMenu(){
  console.log('Commands available while analysing, no stale selection after switching files');
 }
 
-async function boot(){
+async function boot(deviceScaleFactor=1){
  if(ctx)await ctx.close();
  ctx=await chromium.launchPersistentContext(profile,{channel:process.env.FORMA_BROWSER||'chrome',
-  headless:true,viewport:{width:1440,height:920},acceptDownloads:true});
+  headless:true,deviceScaleFactor,viewport:{width:1440,height:920},acceptDownloads:true});
  page=ctx.pages()[0]||await ctx.newPage();
  page.setDefaultTimeout(24000);
  page.on('pageerror',e=>{errors.push(e.message);console.error(e.message);});
@@ -133,10 +133,15 @@ async function boot(){
  page.on('dialog',d=>d.accept(d.type()==='prompt'?'probe-copy':undefined));
  await page.addInitScript(()=>{
   window.showSaveFilePicker=undefined;
-  window.jobLog=[];window.detailLog=[];
+  window.jobLog=[];window.detailLog=[];window.hits=[];
   const Original=window.Worker;
   window.Worker=class extends Original{
-   constructor(url,options){super(url,options);this.path=String(url);}
+   constructor(url,options){
+    super(url,options);this.path=String(url);
+    if(this.path.includes('viewport-analysis-worker'))this.addEventListener('message',({data})=>{
+     if(data.result?.reused)window.hits.push(data.result.rims?'cylinders':'edges');
+    });
+   }
    postMessage(data,...rest){
     window.jobLog.push([this.path,data?.payload?.action||data?.spec?.type||'detail']);
     super.postMessage(data,...rest);
@@ -161,7 +166,8 @@ async function load(name,features=fixture('holes'),includeDrawing=false){
  await q('#file').setInputFiles({name,mimeType:'application/json',buffer});
  await q('#project-preview-open').waitFor({state:'visible'});
  await click('#project-preview-open');
- await page.waitForFunction(n=>document.querySelector('#project-file-name').textContent===n&&document.querySelector('#body-count').textContent==='1',name);
+ const n=features.filter(f=>f.operation==='new').length;
+ await page.waitForFunction(([name,n])=>document.querySelector('#project-file-name').textContent===name&&Number(document.querySelector('#body-count').textContent)===n,[name,n]);
  const solid=Math.round(performance.now()-start);
  await page.waitForFunction(()=>!document.getElementById('canvas-host').dataset.projectDetail);
  const ms=Math.round(performance.now()-start);
@@ -176,11 +182,86 @@ async function panel(){
 async function finishPanel(){
  await page.keyboard.press('Escape');await q('#workspace-speed').waitFor({state:'hidden'});
 }
+async function verifyMarkers(){
+ await q('#selection-mode').selectOption('auto');
+ await q('[data-view=top]').first().click();await q('#fit').click();await wait(460);
+ const r=await q('#canvas-host canvas').first().boundingBox();
+ const x=r.x+r.width/2,y=r.y+r.height/2;
+ const marker=q('#center-markers .center-marker:visible');
+ await page.mouse.move(x,y);await marker.waitFor({timeout:4000});
+ assert.match(await marker.getAttribute('aria-label'),/中心/);
+ const original=await marker.elementHandle();
+ await page.mouse.move(r.x+7,r.y+20);
+ await marker.waitFor({state:'hidden',timeout:4000});
+ await page.mouse.move(x,y);await marker.waitFor({timeout:4000});
+ assert.ok(await original.evaluate(el=>document.querySelector('#center-markers .center-marker')===el));
+ await marker.click();await wait(150);
+ assert.match(await q('#measurement-title').textContent(),/中心/);
+ await page.keyboard.press('Escape');
+ console.log('Centre marker reused and still picks the correct centre');
+}
+async function verifyInteraction(){
+ await page.keyboard.press('Escape');
+ await q('#print-support-dialog').waitFor({state:'hidden'});
+ // Cancel while a cold import is in flight and then retry with the same module.
+ for(const [name,button,dialog] of [['form-tool','#form-tool','#form-dialog'],['sculpt-editor','#forma-sculpt-toggle','#forma-sculpt']]){
+  await page.evaluate(button=>{
+   document.querySelector(button).click();
+   for(const type of ['keydown','keyup'])document.dispatchEvent(new KeyboardEvent(type,{key:'Escape',code:'Escape',bubbles:true,cancelable:true}));
+  },button);
+  await page.waitForFunction(name=>performance.getEntriesByType('resource').some(e=>e.name.includes('lazy-'+name+'-')),name);
+  await wait(150);
+  assert.equal(await q(dialog+'[open]').count(),0,name+' reopened after Escape');
+  await q(button+':enabled').first().waitFor({state:'attached'});
+  await click(button);await q(dialog+'[open]').waitFor();
+  assert.ok(used(name));
+  await page.keyboard.press('Escape');await q(dialog).waitFor({state:'hidden'});
+ }
+ console.log('Deferred form and sculpt can be cancelled and reopened');
+ await boot(2);
+ await page.setViewportSize({width:2050,height:1260});
+ await load('copies.forma.json',fixture('many'));
+ const host=q('#canvas-host');
+ await page.waitForFunction(()=>Number(document.querySelector('#canvas-host').dataset.groupedBodies)>=90);
+ results.grouped=Number(await host.getAttribute('data-grouped-bodies'));
+ const selector='#canvas-host canvas';
+ const initial=await q(selector).first().evaluate(c=>{
+  window.motionSamples=[];
+  new MutationObserver(()=>window.motionSamples.push({scale:c.dataset.motionResolution||'1',width:c.width,height:c.height})).observe(c,{attributes:true,attributeFilter:['data-motion-resolution']});
+  return {width:c.width,height:c.height};
+ });
+ const {x,y,width,height}=await q(selector).first().boundingBox();
+ await page.mouse.move(x+width*.55,y+height*.45);
+ const scroll=async()=>{
+  for(let i=0;i<12;i++){await page.mouse.wheel(0,i<6?-25:25);await wait(21);}
+ };
+ await scroll();
+ await page.waitForFunction(()=>window.motionSamples.some(s=>Number(s.scale)<1)&&window.motionSamples.at(-1)?.scale==='1');
+ const changes=await page.evaluate(()=>window.motionSamples);
+ assert.ok(changes.some(s=>s.width<initial.width&&s.height<initial.height));
+ assert.deepEqual(changes.at(-1),{scale:'1',...initial});
+ results.zoom=changes;
+ await q('#interaction-detail-enabled').evaluate(el=>{if(el.checked)el.click();});
+ await page.evaluate(()=>window.motionSamples=[]);
+ await scroll();await wait(300);
+ assert.deepEqual(await page.evaluate(()=>window.motionSamples),[]);
+ await q('#interaction-detail-enabled').evaluate(el=>{if(!el.checked)el.click();});
+ console.log('Repeated geometry and adaptive zoom OK',results.grouped,changes);
+ for(const [name,button,dialog] of [['assembly-dialog','#assembly-tool','#assembly-dialog'],['part-workshop-dialog','#ratchet-tool','#part-workshop-dialog']]){
+  await click(button);await q(dialog+'[open]').waitFor();assert.ok(used(name));
+  await page.keyboard.press('Escape');await q(dialog).waitFor({state:'hidden'});
+ }
+ console.log('Assembly and workshop command dialogs OK');
+}
 const used=name=>requests.some(f=>f?.startsWith('lazy-'+name+'-'));
 try{
  if(output)await fs.mkdir(output,{recursive:true});
  await boot();
- for(const name of ['manual-reader','print-profile-dialog','drawing-dialog','print-support-dialog'])assert.equal(used(name),false,name+' loaded on boot');
+ for(const name of ['manual-reader','print-profile-dialog','drawing-dialog','print-support-dialog',
+  'form-tool','assembly-dialog','part-workshop-dialog','sculpt-editor','svg-wrap-dialog','surface-relief-dialog','reference-trace-dialog'])
+  assert.equal(used(name),false,name+' loaded on boot');
+ results.startupScripts=await page.evaluate(()=>[...document.querySelectorAll('script[type=module][src],link[data-forma-shared]')].length);
+ assert.ok(results.startupScripts>=2&&results.startupScripts<=4,'unexpected initial module count '+results.startupScripts);
  results.initial=await load('first.forma.json');
  assert.equal(results.initial.reuse,'stored');
  const detail=await page.evaluate(()=>window.detailLog);
@@ -196,12 +277,17 @@ try{
  console.log(times);
  if(output)await q('#workspace-speed').screenshot({path:path.join(output,'times.png')});
  await finishPanel();
+ await page.waitForFunction(()=>document.querySelector('#canvas-host canvas').dataset.shaderWarm==='ready');
+ results.shader='ready';
  await checkExportWorker();
  await checkPendingMenu();
+ if(process.argv.includes('--extended'))await verifyMarkers();
  await boot(); // New Chrome process, same project with a different filename.
  results.reopen=await load('again.forma.json');
  assert.equal(results.reopen.reuse,'reused');
  assert.equal(results.reopen.faces,results.initial.faces);
+ await page.waitForFunction(()=>window.hits.includes('edges')&&window.hits.includes('cylinders'));
+ results.hits=await page.evaluate(()=>window.hits);console.log('Analysis reused',results.hits);
  await wait(500);
  const changed=fixture('holes').slice(0,3);changed[0].width=63;
  results.changed=await load('changed.forma.json',changed);
@@ -248,6 +334,10 @@ try{
  await click('#print-support-tool');await q('#print-support-dialog[open]').waitFor();assert.ok(used('print-support-dialog'));
  await q('#print-support-dialog button[data-manual=printSupport]').first().waitFor({state:'visible'});
  const jobs=await page.evaluate(()=>window.jobLog);
+ if(process.argv.includes('--extended')){
+  await verifyInteraction();
+  jobs.push(...await page.evaluate(()=>window.jobLog));
+ }
  for(const [url] of jobs)assert.equal(new URL(url).search,version,url);
  results.version=version;
  results.workerFiles=[...new Set(jobs.map(([url])=>new URL(url).pathname.split('/').at(-1)))];
@@ -255,7 +345,7 @@ try{
  console.log('lazy commands OK',JSON.stringify(results));
  if(output)await fs.writeFile(path.join(output,'session.json'),JSON.stringify(results,null,2));
 }catch(e){
- console.error('Failure',e.message.slice(0,520),await page?.evaluate(()=>({toast:document.querySelector('#toast')?.textContent,open:[...document.querySelectorAll('dialog[open]')].map(x=>x.id),jobs:window.jobLog?.slice(-4)})).catch(()=>{}));
+ console.error('Failure',e.message.slice(0,520),await page?.evaluate(()=>({grouped:document.querySelector("#canvas-host")?.dataset.groupedBodies,hits:window.hits,motion:window.motionSamples,toast:document.querySelector('#toast')?.textContent,open:[...document.querySelectorAll('dialog[open]')].map(x=>x.id),jobs:window.jobLog?.slice(-4)})).catch(()=>{}));
  if(output)await page?.screenshot({path:path.join(output,'error.png')}).catch(()=>{});
  throw e;
 }finally{

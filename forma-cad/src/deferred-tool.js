@@ -25,3 +25,35 @@ export function deferredTool(label,load,install,{notify=()=>{},context=()=>null}
  }
  return {run,cancel,get pending(){return pending;},get current(){return value;}};
 }
+
+// Commands register their buttons at startup. Only the interactive editor,
+// its preview geometry and pointer handlers wait for the first open.
+let opening;
+export function cancelEditorOpen(){
+ const current=opening;
+ if(!current)return false;
+ opening=null;current.cancel();return true;
+}
+export function lazyEditor(label,load,install,options){
+ const tool=deferredTool(label,load,install,options);
+ function cancel(){
+  if(opening===tool)opening=null;
+  tool.cancel();
+ }
+ function open(...args){
+  cancelEditorOpen();
+  if(tool.current)return tool.run('open',...args);
+  opening=tool;
+  const pending=tool.run('open',...args);
+  return pending.finally(()=>{if(opening===tool&&!tool.pending)opening=null;});
+ }
+ return {open,close(){cancel();return tool.current?.close?.();},
+  cancel(){cancel();return tool.current?.cancel?.();},
+  escape(){if(tool.pending){cancel();return true;}return tool.current?.escape?.()??false;},
+  get current(){return tool.current;},get active(){return tool.current?.active??false;},
+  get preview(){return tool.current?.preview;},get pending(){return tool.pending;},
+  sync(){tool.current?.sync?.();},update(){tool.current?.update?.();},
+  refresh(){tool.current?.refresh?.();},pick(event){return tool.current?.pick?.(event);},
+  cancelDrag(){return tool.current?.cancelDrag?.()??false;}
+ };
+}

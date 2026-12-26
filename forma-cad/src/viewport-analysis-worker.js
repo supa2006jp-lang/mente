@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import {analyzeRelated} from './related-analysis.js';
+import {cachedViewport} from './viewport-persistence.js';
 import {cadPosition,retainCadCoordinates} from './cad-coordinates.js';
 import {bodyEdges} from './body-edges.js';
 import {solidReferencePoints} from './reference-points.js';
@@ -54,9 +55,9 @@ export function analyzeViewport(payload){
    refs:faceted?[]:solidReferencePoints(g,outline)};
  }finally{outline?.dispose();g.dispose();}
 }
-if(typeof self!=='undefined'&&typeof document==='undefined')self.onmessage=({data:{id,payload}})=>{
+if(typeof self!=='undefined'&&typeof document==='undefined')self.onmessage=async({data:{id,payload}})=>{
  try{
-  const result=payload.related?analyzeRelated(payload.related):analyzeViewport(payload);
+  const result=payload.related?analyzeRelated(payload.related):await cachedViewport(payload,self.location.search,analyzeViewport);
   self.postMessage({id,result},[result.positions,result.native].filter(Boolean).map(a=>a.buffer));
  }catch(e){self.postMessage({id,error:e.message||String(e)});}
 };

@@ -16,13 +16,13 @@ export async function persistedJob(features,version,store=displayStore){
  };
  async function signature(items){
   const hashes=[];
-  for(const {slot,length,vertices,triangles,normals,precise} of items){
+  for(const {slot,length,vertices,triangles,normals,precise,roundPlate} of items){
    if(!Number.isInteger(slot)||!states[slot]||!Number.isInteger(length)||length<2||length>states[slot][1].steps.length||
     !(vertices instanceof Float32Array||vertices instanceof Float64Array)||vertices.length%3||
     !(triangles instanceof Uint16Array||triangles instanceof Uint32Array)||triangles.length%3||
     normals&&(!(normals instanceof Float32Array||normals instanceof Float64Array)||normals.length!==vertices.length))
     throw Error('Invalid display record');
-   const fields=[slot,length,precise];
+   const fields=[slot,length,precise,!!roundPlate];
    for(const a of [vertices,triangles,normals])if(a)fields.push(a.constructor.name,await fingerprint(a));
    hashes.push(fields);
   }
@@ -33,10 +33,10 @@ export async function persistedJob(features,version,store=displayStore){
   if(!data?.items?.length||data.items.length>features.length)return;
   if(await signature(data.items)!==data.check)return;
   const missing=new Set(states.map(([,s])=>s.key));
-  const records=data.items.map(({slot,length,vertices,triangles,normals,precise})=>{
+  const records=data.items.map(({slot,length,vertices,triangles,normals,precise,roundPlate})=>{
    const [id]=states[slot],key=prefix(slot,length);
    missing.delete(key);
-   return {key,stepCount:length,output:{id,vertices,triangles,...(normals?{normals}:{}),cadCoordinatePrecision:precise}};
+   return {key,stepCount:length,output:{id,vertices,triangles,...(normals?{normals}:{}),...(roundPlate?{roundPlate:true}:{}),cadCoordinatePrecision:precise}};
   });
   if(!missing.size)return records;
  }
@@ -52,7 +52,7 @@ export async function persistedJob(features,version,store=displayStore){
    const slot=states.findIndex(([bodyId])=>bodyId===id);
    if(slot<0||!Number.isFinite(size)||bytes+size>DISPLAY_BYTES/2||output.faceGroups||output.planarFaces||
       prefix(slot,length)!==record.key)continue;
-   items.unshift({slot,length,vertices,triangles,normals,precise:!!output.cadCoordinatePrecision});
+   items.unshift({slot,length,vertices,triangles,normals,precise:!!output.cadCoordinatePrecision,roundPlate:!!output.roundPlate});
    current.delete(record.key);bytes+=size;
   }
   if(current.size||!items.length)return;

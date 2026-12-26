@@ -1,4 +1,4 @@
-import {showSculpt} from '../chat/sculpt-editor.mjs';
+import {beginWork} from './work-timings.js';
 import {bindSculptCommand} from './sculpt-command.js';
 import {readSculptDraft,sculptDocumentKey} from '../chat/sculpt-draft.mjs';
 
@@ -20,24 +20,44 @@ async function draftStorage(key,value,write=false) {
 }
 
 export function installPublicSculpt(api) {
- let draft=null,revision=0,opened=false,restored=false;
+ let draft=null,revision=0,opened=false,restored=false,pending;
  const button=document.createElement('button');button.id='forma-sculpt-toggle';button.type='button';button.textContent='スカルプト';button.title='表面をなぞって変形・対称編集・マスク・レイヤー';button.setAttribute('aria-haspopup','dialog');api.anchor.append(button);
  bindSculptCommand(button,async initialTarget=>{
   if(opened)return;const snapshot=api.capture();
   if(!snapshot.ready||!snapshot.context.bodies.length){api.notify('スケッチを終了し、編集するソリッドを選んでください。');return;}
   opened=true;button.disabled=true;
+  const owner=pending=new AbortController(),{signal}=owner;
+  const current=()=>!signal.aborted&&api.isCurrent(snapshot);
+  document.addEventListener('click',e=>{
+   if(e.target.closest?.('.toolbar button,.command-toolbar button,#solid-actions [data-command]'))owner.abort();
+  },{capture:true,signal});
   try{
-   const key=await sculptDocumentKey(snapshot.document);
-   if(!api.isCurrent(snapshot))return;
-   if(!restored){try{draft=readSculptDraft(await draftStorage(key));}catch{api.notify('ブラウザー内のスカルプト下書きを読み込めませんでした。');}restored=true;}
+   const loading=beginWork('スカルプトの読込');
+   const [{showSculpt},key]=await Promise.all([import('../chat/sculpt-editor.mjs'),sculptDocumentKey(snapshot.document)])
+    .then(result=>{loading();return result;},error=>{loading('error');throw error;});
+   if(!current())return;
+   if(!restored){
+    try{
+     const value=await draftStorage(key);
+     if(!current())return;
+     draft=readSculptDraft(value);
+    }catch{
+     if(!current())return;
+     api.notify('ブラウザー内のスカルプト下書きを読み込めませんでした。');
+    }
+    restored=true;
+   }
+   owner.abort();pending=null;
    await showSculpt({snapshot,initialTarget,draft,run:api.run,cancel:api.cancel,isCurrent:()=>api.isCurrent(snapshot),
     onDraft:async value=>{if(!api.isCurrent(snapshot))return;draft=readSculptDraft(value);revision++;api.modified();await draftStorage(key,draft,true);},
     onCommit:async(next,source,isActive)=>{if(!api.isCurrent(source)||!isActive())throw Error('モデルが変更されたため確定を中止しました。');await api.commit(next,source,isActive);draft=null;revision++;try{await draftStorage(key,null,true);}catch{api.notify('確定しました。下書きの削除を保存できなかったため、モデルをファイルへ保存してください。');}}
    });
-  }catch(error){api.notify(error.message);}finally{opened=false;button.disabled=false;}
+  }catch(error){if(!pending||current())api.notify(error.message);}
+  finally{owner.abort();pending=null;opened=false;button.disabled=false;}
  });
  return {
-  restore(value){draft=readSculptDraft(value);revision++;restored=true;},
+  cancelOpen(){if(!pending||pending.signal.aborted)return false;pending.abort();return true;},
+  restore(value){pending?.abort();draft=readSculptDraft(value);revision++;restored=true;},
   capture(){return {draft:structuredClone(draft),revision};},
   isSnapshotCurrent(snapshot){return snapshot?.revision===revision;},
   get draft(){return draft;}

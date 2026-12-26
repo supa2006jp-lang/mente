@@ -1,5 +1,6 @@
 import {Matrix3,Vector2,Vector3,Raycaster} from 'three';
 import {nearbyPoints,nearAttribute} from './screen-locality.js';
+import {probeRect} from './hover-layout.js';
 import {allMeshHits,directEdgeHit,edgeCandidateKey,faceCandidateKey,faceCenterCandidate,screenEdgeCandidates} from './selection-candidates.js';
 import {screenVertexCandidates} from './vertex-points.js';
 import {bodySelectionLocked} from './selection-locks.js';
@@ -120,7 +121,7 @@ export function depthChoices(hits,edges,mode,features,radius,hidden){
 
 export function createSelectionProbe({canvas,camera,meshes,getFeatures,project,preferPlane}){
  function probe(event,{mode='auto',radii,through=false,add=false,bodyId,strokeCache}){
-  const rect=canvas.getBoundingClientRect(),{width,height}=rect;
+  const rect=probeRect(canvas,event),{width,height}=rect;
   const x=event.clientX-rect.left,y=event.clientY-rect.top;
   if(!width||!height||x<0||x>width||y<0||y>height)return [];
   const visible=[...meshes.values()].filter(m=>m.visible);
@@ -129,7 +130,7 @@ export function createSelectionProbe({canvas,camera,meshes,getFeatures,project,p
   camera.updateMatrixWorld(true);
   const ray=rayAt(camera,x/width*2-1,1-y/height*2);
   const underPointer=visible.length<16?visible:visible.filter(mesh=>{
-   if(mesh.userData.displayRaycast||mesh.isInstancedMesh||mesh.isSkinnedMesh)return true;
+   if(mesh.userData.displayRaycast&&mesh.userData.displayMoved?.()!==false||mesh.isInstancedMesh||mesh.isSkinnedMesh)return true;
    mesh.updateMatrixWorld(true);
    return nearAttribute(mesh.geometry?.attributes.position,mesh.matrixWorld,camera,width,height,x,y,.5);
   });

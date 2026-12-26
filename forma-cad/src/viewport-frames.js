@@ -14,6 +14,7 @@ export function cancelOverlayFrame(callback){overlays.delete(callback);}
 
 export function installViewportFrames({canvas,scene,render,release}){
  let frame=null,settleTimer=null,idleTimer=null,lost=false,suspended=false,full=false,cameraMoved=false,needsSettle=false;
+ let pointerOnly=true;
  const visible=()=>!document.hidden&&!lost&&!suspended;
  function invalidate(motion=false,settled=false){
   if(!visible())return;
@@ -21,6 +22,7 @@ export function installViewportFrames({canvas,scene,render,release}){
   if(settleTimer!==null){clearTimeout(settleTimer);settleTimer=null;}
   // A click, new geometry or other state change must never be downgraded to a
   // camera-only frame by a later pointer event in the same animation frame.
+  pointerOnly&&=motion==='pointer';
   full||=!motion;
   cameraMoved||=motion==='camera';
   needsSettle||=!settled;
@@ -30,13 +32,14 @@ export function installViewportFrames({canvas,scene,render,release}){
   frame=null;
   if(!visible())return;
   const motion=full?'full':cameraMoved?'camera':'hover';
-  full=false;cameraMoved=false;
+  const passive=pointerOnly&&!overlays.size;
+  pointerOnly=true;full=false;cameraMoved=false;
   painting=true;
   try{
    for(const update of [...overlays]){
     if(overlays.delete(update))update(time);
    }
-   render(motion);
+   render(motion,passive);
   }finally{painting=false;}
   // Camera damping and explicit scene updates schedule their own frames.
   // Only one trailing refresh is needed for overlays throttled to 90 ms.
@@ -64,7 +67,7 @@ export function installViewportFrames({canvas,scene,render,release}){
   // exits, clicks and commands that explicitly request a viewport update.
   if(move&&!event.buttons&&event.target?.closest?.('.workspace-tabs,.top-menu-rail,nav.toolbar'))return;
   if(event.target===canvas&&(event.type==='wheel'||move&&!(event.buttons&1))){
-   invalidate(move&&!event.buttons?'hover':'camera');
+   invalidate(move&&!event.buttons?'pointer':'camera');
   }else invalidate();
  }
  for(const name of input)window.addEventListener(name,onInput,{capture:true,passive:true});

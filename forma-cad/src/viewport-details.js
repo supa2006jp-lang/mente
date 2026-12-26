@@ -38,7 +38,7 @@ export async function prepareDetail(g,faceted,signal){
  try{
   const result=await analysis.run(()=>({payload:viewportSnapshot(g,{faceted})}),{signal,priority:true});
   if(signal.aborted||!matches(g,signature)){end('cancelled');return null;}
-  end();return result;
+  end('done',result.reused?'辺と基準点を再利用':undefined);return result;
  }catch{
   end(signal.aborted?'cancelled':'error');
   return null; // Local fallback for offline and unsupported workers.
@@ -62,45 +62,55 @@ export async function queryRelated(ctx,kind,signal){
 }
 const pending=new WeakMap();
 export const waitingForSelection=geometry=>pending.get(geometry);
-export function warmSelection(meshes,signal,detailsReady){
+export function warmSelection(meshes,signal,detailsReady,getPriority){
  if(signal.aborted||typeof Worker==='undefined')return;
  const items=[...meshes.values()].filter(m=>{
   const g=m.geometry;
   return m.visible&&count(g)>=256&&count(g)<=40000&&!g.userData.faceGroups?.length&&
    !matches(g,warmed.get(g));
- }).sort((a,b)=>count(b.geometry)-count(a.geometry)).slice(0,6);
+ });
  if(!items.length)return;
+ // The camera may still be fitted or rotated after the initial solids are
+ // mounted. Use the live camera when the worker can actually start.
  const painted=new Promise(resolve=>afterPaint(resolve));
+ const tasks=Promise.all([painted,detailsReady]).then(()=>{
+  if(signal.aborted)return;
+  const priority=getPriority?.();
+  const order=items.filter(m=>m.visible&&m.userData.renderDetailReady)
+   .map(mesh=>({mesh,score:priority?.(mesh)??0}))
+   .sort((a,b)=>a.score-b.score||count(b.mesh.geometry)-count(a.mesh.geometry));
+  return new Map(order.slice(0,6).map(({mesh})=>[mesh,analyze(mesh)]));
+ });
  for(const mesh of items){
-  const g=mesh.geometry;
-  const ready=async()=>{
-   await painted;
-   if(detailsReady)await detailsReady;
-   if(signal.aborted||!mesh.userData.renderDetailReady)return;
-   // Coordinate recovery can replace the temporary Float32 positions with
-   // native doubles. Start on the final geometry so the result stays valid.
-   if(mesh.userData.drawingCoordinatesReady)await mesh.userData.drawingCoordinatesReady;
-   if(signal.aborted||mesh.geometry!==g||!mesh.visible||matches(g,warmed.get(g)))return;
-   const signature=key(g);
-   let end;
-   try{
-    const result=await analysis.run(()=>{
-     end=beginWork('面と円筒の事前解析');
-     return {payload:viewportSnapshot(g,{warmOnly:true})};
-    },{signal});
-    if(!signal.aborted&&mesh.geometry===g&&matches(g,signature)){
-     installPatches(g,result.patches);
-     installRims(g,result.rims);
-     warmed.set(g,signature);
-     end();
-    }else end?.('cancelled');
-   }catch{
-    end?.(signal.aborted?'cancelled':'error');
-    // A pick still computes the exact answer when the warm-up is unavailable.
-   }
-  };
-  const job={signal};
-  job.done=ready().catch(()=>{}).finally(()=>{if(pending.get(g)===job)pending.delete(g);});
+  const g=mesh.geometry,job={signal};
+  job.done=tasks.then(work=>work?.get(mesh)).catch(()=>{}).finally(()=>{
+   if(pending.get(g)===job)pending.delete(g);
+  });
   pending.set(g,job);
+ }
+ async function analyze(mesh){
+  const g=mesh.geometry;
+  if(signal.aborted||!mesh.userData.renderDetailReady)return;
+  // Coordinate recovery can replace the temporary Float32 positions with
+  // native doubles. Start on the final geometry so the result stays valid.
+  if(mesh.userData.drawingCoordinatesReady)await mesh.userData.drawingCoordinatesReady;
+  if(signal.aborted||mesh.geometry!==g||!mesh.visible||matches(g,warmed.get(g)))return;
+  const signature=key(g);
+  let end;
+  try{
+   const result=await analysis.run(()=>{
+    end=beginWork('面と円筒の事前解析');
+    return {payload:viewportSnapshot(g,{warmOnly:true})};
+   },{signal});
+   if(!signal.aborted&&mesh.geometry===g&&matches(g,signature)){
+    installPatches(g,result.patches);
+    installRims(g,result.rims);
+    warmed.set(g,signature);
+    end('done',result.reused?'面と円筒の解析を再利用':undefined);
+   }else end?.('cancelled');
+  }catch{
+   end?.(signal.aborted?'cancelled':'error');
+   // A pick still computes the exact answer when the warm-up is unavailable.
+  }
  }
 }

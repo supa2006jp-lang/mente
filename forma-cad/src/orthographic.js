@@ -45,18 +45,42 @@ function visibleDimensionVertices(shape,visible){
  return Array.from(matches.values(),({point,model})=>({point,model}));
 }
 
-// Project the complete assembly so bodies also hide edges of other bodies.
-export function orthographicProjection(bodies,ids,sections=[],requested=[...defaultDrawingViews,'iso'],frontFrame,silhouettes=false,getThreads=()=>({}),onProgress,threadPlan,progressive=false){
+function drawingCompound(bodies,ids,frontFrame){
+ let shape=R.makeCompound(ids.map(id=>bodies.get(id).clone()));
+ try{
+  if(frontFrame){
+   validateFrame(frontFrame);
+   const {x,y,z,w}=new Quaternion().setFromRotationMatrix(frameMatrix({frame:frontFrame}).transpose());
+   const length=Math.hypot(x,y,z);
+   if(length>1e-12)shape=shape.rotate(360/Math.PI*Math.atan2(length,w),[0,0,0],[x/length,y/length,z/length]);
+  }
+  return shape;
+ }catch(error){shape.delete();throw error;}
+}
+function projectPaths(shape,normal,horizontal){
+ const camera=new R.ProjectionCamera([0,0,0],normal,horizontal);
+ try{
+  const p=R.drawProjection(shape,camera);
+  return {visible:p.visible.toSVGPaths().flat(Infinity),hidden:p.hidden.toSVGPaths().flat(Infinity),
+   viewBox:p.visible.toSVGViewBox(0).trim().split(/\s+/).map(Number)};
+ }finally{camera.delete();}
+}
+function projectionParts(bodies,ids,cache){
+ if(!cache||ids.length<2)return;
+ return ids.map(id=>{
+  const body=bodies.get(id),box=body.boundingBox;
+  try{return {id,bounds:box.bounds,key:cache.identity(body)};}
+  finally{box.delete();}
+ });
+}
+// Within a group project the whole compound so bodies hide one another.
+export function orthographicProjection(bodies,ids,sections=[],requested=[...defaultDrawingViews,'iso'],frontFrame,silhouettes=false,getThreads=()=>({}),onProgress,threadPlan,progressive=false,cache){
  if(!ids?.length)throw Error('図面にするボディがありません');
  if(ids.some(id=>!bodies.has(id)))throw Error('対象ボディが見つかりません');
- let compound=R.makeCompound(ids.map(id=>bodies.get(id).clone()));
+ const compound=drawingCompound(bodies,ids,frontFrame);
  try{
- if(frontFrame){
-  validateFrame(frontFrame);
-  const {x,y,z,w}=new Quaternion().setFromRotationMatrix(frameMatrix({frame:frontFrame}).transpose());
-  const length=Math.hypot(x,y,z);
-  if(length>1e-12)compound=compound.rotate(360/Math.PI*Math.atan2(length,w),[0,0,0],[x/length,y/length,z/length]);
- }
+ let parts;
+ try{parts=projectionParts(bodies,ids,cache);}catch{/* Identical to a cold projection. */}
  onProgress?.({stage:'図面の外形寸法を調べています'});
  const box=compound.boundingBox;let bounds;try{bounds=box.bounds;}finally{box.delete();}
  const mesh=(silhouettes||threadPlan?.threads.length)&&requested.length?compound.mesh({tolerance:.01,angularTolerance:.08}):null;
@@ -75,7 +99,18 @@ export function orthographicProjection(bodies,ids,sections=[],requested=[...defa
  const views={};for(const [index,name] of names.entries()){
  onProgress?.({stage:(name==='iso'?'斜め図':drawingProjections[name].title+'図')+'の輪郭と隠れ線を計算しています（'+(index+1)+' / '+names.length+'）'});
  const {normal,horizontal}=name==='iso'?drawingIsometricProjection:drawingProjections[name];
- const camera=new R.ProjectionCamera([0,0,0],normal,horizontal);try{const p=R.drawProjection(compound,camera);views[name]={visible:p.visible.toSVGPaths().flat(Infinity),hidden:p.hidden.toSVGPaths().flat(Infinity),viewBox:p.visible.toSVGViewBox(0).trim().split(/\s+/).map(Number)};}finally{camera.delete();}
+ if(parts){
+  try{
+   const result=cache.memo.project(parts,name,frontFrame,group=>{
+    if(group.length===ids.length)return projectPaths(compound,normal,horizontal);
+    const local=drawingCompound(bodies,group.map(p=>p.id),frontFrame);
+    try{return projectPaths(local,normal,horizontal);}finally{local.delete();}
+   },cache.force);
+   views[name]=result.view;
+   onProgress?.({projectionReuse:{name,reused:result.reused,rebuilt:result.rebuilt,groups:result.groups}});
+  }catch{ /* Retry the full view on an invalid group or a kernel failure. */ }
+ }
+ views[name]??=projectPaths(compound,normal,horizontal);
  if(interim){
   const preview=progressView(views[name],name,false);
   if(preview)onProgress({preview});

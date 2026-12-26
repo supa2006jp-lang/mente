@@ -90,7 +90,7 @@ export function installDrawing({getProjectName=()=>'',getMesh=()=>null,getBodyNa
  const outputStem=page=>$('drawing-name').value.trim()?page.fileStem:drawingFileStem(getProjectName(),$('drawing-revision').value);
  const pdfPreview=installDrawingPDFPreview({download:exportDrawingPDF,onIssue:focusPDFIssue,onEdit:editPDFPage,
   onMove:movePDFPageItem,onPageOrder:changePDFPageOrder,onFit:fitPDFPreviewPage,viewLabel:pdfViewLabel});
- const worker=new KernelClient(),dialog=document.createElement('dialog');dialog.id='drawing-dialog';dialog.innerHTML=`<div class="drawing-heading"><h2>三面図</h2><button type="button" id="drawing-close" aria-label="閉じる">×</button></div>
+ const worker=new KernelClient(undefined,{idleTimeoutMs:120000}),dialog=document.createElement('dialog');dialog.id='drawing-dialog';dialog.innerHTML=`<div class="drawing-heading"><h2>三面図</h2><button type="button" id="drawing-close" aria-label="閉じる">×</button></div>
  <div class="drawing-controls"><label>対象<select id="drawing-target"><option value="visible">表示中の全ボディ</option><option value="selected">選択したボディ</option></select></label><label>縮尺<select id="drawing-scale">${scales.map(s=>'<option value="'+s+'"'+(s===1?' selected':'')+'>'+(s>=1?s+':1':'1:'+1/s)+'</option>').join('')}</select></label><label><input type="checkbox" id="drawing-hidden" checked>隠れ線（共通）</label>${threadPanelHTML}<button id="drawing-generate">三面図を再計算</button></div>
  ${productionPanelHTML}
  <div class="drawing-controls drawing-paper-controls"><label>用紙<select id="drawing-paper-size"><option value="auto">自動サイズ</option><option value="A4" selected>A4</option><option value="A3">A3</option></select></label><label>向き<select id="drawing-orientation"><option value="landscape">横</option><option value="portrait">縦</option></select></label><label><input id="drawing-frame" type="checkbox" checked>図枠</label>
@@ -506,13 +506,19 @@ export function installDrawing({getProjectName=()=>'',getMesh=()=>null,getBodyNa
    data=oldData;restore(before);render(false);
    status('図面の自動作成を取り消しました。'+error.message);
   }finally{
-   if(token===revision){worker.reset();busy=false;$('drawing-generate').disabled=false;controls();}
+   if(token===revision){cancelProjection();busy=false;$('drawing-generate').disabled=false;controls();}
   }
  }
+ // Keep completed projection data while editing. In-flight work is still
+ // terminated on cancel, another request or a document change.
+ function cancelProjection(){if(worker.pending.size)worker.reset();}
  let lastProjection=null;
  async function projectViews(token,parameters,{remember=false,force=false}={}){
   const parts=threadPanel.current(targets);
   const spec={type:'orthographic',targets,...parameters};
+  const reuseInfo={};
+  delete dialog.dataset.projectionReuse;
+  if(force)spec.refreshProjection=true;
   if(remember&&!data)spec.progressive=$('drawing-hidden').checked||Object.values(hiddenViews).some(Boolean)?true:'visible';
   if(parts.length)spec.threadDisplay={...threadPanel.forWorker(),timeout:0};
   const key=remember&&parts.length?JSON.stringify([source,spec]):null;
@@ -537,6 +543,11 @@ export function installDrawing({getProjectName=()=>'',getMesh=()=>null,getBodyNa
      try{showProgressView(viewportHost,progress.preview);}catch{ /* The final vector sheet is independent. */ }
     }
     if(progress.threadParts)threadPanel.report(progress);
+    if(progress.projectionReuse){
+     const {name,...stats}=progress.projectionReuse;
+     reuseInfo[name]=stats;
+     dialog.dataset.projectionReuse=JSON.stringify(reuseInfo);
+    }
     if(progress.stage){stage=progress.stage;showProgress();}
    });
    if(token===revision&&dialog.open&&key&&!Object.keys(result.sectionErrors||{}).length){
@@ -567,7 +578,7 @@ export function installDrawing({getProjectName=()=>'',getMesh=()=>null,getBodyNa
    data={...previous,views:{...previous.views,...result.views}};
    return true;
   }finally{
-   if(token===revision){worker.reset();busy=false;$('drawing-generate').disabled=false;controls();}
+   if(token===revision){cancelProjection();busy=false;$('drawing-generate').disabled=false;controls();}
   }
  }
  const presets=installDrawingPresets($('drawing-layout-help'),{read:()=>({...options(),...backgrounds,dimensionFontSize,commentSize,commentFont,commentColor,dimensionColors,printPalette,uniqueOverallDimensions,showLayoutLabel:$('drawing-layout-label').checked,hidden:$('drawing-hidden').checked}),apply:applyPreset,canUse:()=>!!data&&!busy});
@@ -2019,7 +2030,7 @@ export function installDrawing({getProjectName=()=>'',getMesh=()=>null,getBodyNa
   overflowList.hidden=reviewList.hidden=conflictList.hidden=true;status(error.message);
  }}
  async function generate({refresh=false,targetsChanged=false,recordEdit=false,force=false}={}){
-  busy=true;const token=++revision;worker.reset();threadPanel.start();data=null;sheet=null;overviewSheet=null;picking=null;action=null;selection=null;
+  busy=true;const token=++revision;cancelProjection();threadPanel.start();data=null;sheet=null;overviewSheet=null;picking=null;action=null;selection=null;
   $('drawing-preview').replaceChildren();overflowList.hidden=reviewList.hidden=conflictList.hidden=true;$('drawing-svg').disabled=$('drawing-pdf').disabled=true;controls();
   targets=($('drawing-target').value==='selected'?selected:visible).slice();
   if(!targets.length){busy=false;controls();status('対象ボディがありません。閉じてボディを選択してください');return;}
@@ -2074,7 +2085,7 @@ export function installDrawing({getProjectName=()=>'',getMesh=()=>null,getBodyNa
     status('簡略化できなかった部品があります。「要確認」から理由と位置を確認できます。');
    return !!sheet;
   }catch(e){if(token===revision){viewportHost.querySelector('[data-progress-sheet]')?.remove();status(e.message);}}
-  finally{if(token===revision){worker.reset();$('drawing-generate').disabled=false;busy=false;controls();}}
+  finally{if(token===revision){cancelProjection();$('drawing-generate').disabled=false;busy=false;controls();}}
  }
  async function changeFrontFrame(next){
   if(!data||busy||drag||sameDrawingFront(frontFrame,next))return;
@@ -2115,7 +2126,7 @@ export function installDrawing({getProjectName=()=>'',getMesh=()=>null,getBodyNa
    data=oldData;restore(previous);render(false);
    status(error.message||'向きを変更できませんでした');
   }finally{
-   if(token===revision){worker.reset();busy=false;$('drawing-generate').disabled=false;controls();}
+   if(token===revision){cancelProjection();busy=false;$('drawing-generate').disabled=false;controls();}
   }
  }
  $('drawing-front-face').onclick=()=>{if(frontFace)changeFrontFrame(drawingFrontFrame(frontFace.frame.n));};
@@ -2295,7 +2306,7 @@ export function installDrawing({getProjectName=()=>'',getMesh=()=>null,getBodyNa
  $('drawing-close').onclick=()=>dialog.close();
  dialog.addEventListener('close',()=>{
   if(data&&sheet&&!busy&&editingPage<0)previousDrawing={source,snapshot:drawingChangeSnapshot(data,sheet,productionState())};
-  viewport.cancel();clearTransient();persist();revision++;busy=false;worker.reset();$('drawing-generate').disabled=false;
+  viewport.cancel();clearTransient();persist();revision++;busy=false;cancelProjection();$('drawing-generate').disabled=false;
  });
  $('drawing-scale').onchange=()=>changeCommonScale(Number($('drawing-scale').value));
  $('drawing-layout-label').onchange=()=>render();
@@ -2634,7 +2645,7 @@ export function installDrawing({getProjectName=()=>'',getMesh=()=>null,getBodyNa
    $('drawing-section-position').value=section.coordinate;
    render(false);status('断面を変更できません。'+error.message);
   }finally{
-   if(token===revision){worker.reset();busy=false;$('drawing-generate').disabled=false;controls();}
+   if(token===revision){cancelProjection();busy=false;$('drawing-generate').disabled=false;controls();}
   }
  }
  $('drawing-cut-angle').onchange=()=>{
@@ -2750,7 +2761,7 @@ export function installDrawing({getProjectName=()=>'',getMesh=()=>null,getBodyNa
    if(token!==revision||!dialog.open)return;
    render(false);status('断面を追加できません。'+error.message);
   }finally{
-   if(token===revision){worker.reset();busy=false;$('drawing-generate').disabled=false;controls();}
+   if(token===revision){cancelProjection();busy=false;$('drawing-generate').disabled=false;controls();}
   }
  }
  $('drawing-detail-add').onclick=()=>{
@@ -3936,7 +3947,7 @@ export function installDrawing({getProjectName=()=>'',getMesh=()=>null,getBodyNa
   if(d){restorePaperDrag(d);if(host.hasPointerCapture(d.pointerId))host.releasePointerCapture(d.pointerId);}
   picking=null;action=null;selection=null;extraTarget='';suppressClick=false;$('drawing-layout-mode').checked=false;if(d)render(false);controls();$('drawing-preview').style.cursor='';$('drawing-preview').querySelector('[data-action-preview]')?.remove();
  }
- function cancel(){pdfPreview.close();if(!dialog.open&&!drag&&!picking&&!action&&!selection)return;clearTransient();++revision;busy=false;worker.reset();$('drawing-generate').disabled=false;if(dialog.open)dialog.close();}
+ function cancel(){pdfPreview.close();if(!dialog.open&&!drag&&!picking&&!action&&!selection)return;clearTransient();++revision;busy=false;cancelProjection();$('drawing-generate').disabled=false;if(dialog.open)dialog.close();}
  return {cancel,escape:()=>dialog.open&&inlineScales.close(true),openForPDF:openDrawing,
   async openForPrintSet(){if(await openDrawing())reviewPrintSet();},
   getState:()=>saved?structuredClone(saved):null,loadState:value=>{const parsed=readDrawingState(value);if(dialog.open)dialog.close();previousDrawing=autoComparison=null;saved=parsed;undo=[];redo=[];selection=null;data=null;sheet=null;overviewSheet=null;restore(saved);}};

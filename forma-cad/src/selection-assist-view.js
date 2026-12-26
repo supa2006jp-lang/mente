@@ -3,7 +3,7 @@ import {cadFaceGroup,cadFaceGeometry} from './face-selection.js';
 import {cylindricalSelection} from './cylindrical-selection.js';
 import {planarFace} from './frames.js';
 import {regionFaceGeometry} from './regions.js';
-import {roundPointMaterial} from './round-point-material.js';
+import {highlightMaterials} from './highlight-materials.js';
 import {waitingForSelection} from './viewport-details.js';
 
 const vec=p=>p.isVector3?p:new THREE.Vector3(...p);
@@ -27,9 +27,10 @@ export function lensPoint(anchor,pointer,rect,diameter){
 
 export function createSelectionView({scene,host,canvas,renderer,camera,meshes,getFeatures,render,renderHighlight=render}){
  let mark=null,ref=null,ghost=false,lens=null;
- const ghosts=new Map();
+ const ghosts=new Map(),highlights=highlightMaterials();
+ globalThis.addEventListener?.('pagehide',event=>{if(!event.persisted)highlights.dispose();});
  function remove(){
-  if(mark){scene.remove(mark);mark.geometry.dispose();mark.material.dispose();mark=null;renderHighlight();}
+  if(mark){scene.remove(mark);mark.geometry.dispose();mark=null;renderHighlight();}
   ref=null;delete host.dataset.pickPreview;
  }
  function show(c,behind=false){
@@ -42,7 +43,7 @@ export function createSelectionView({scene,host,canvas,renderer,camera,meshes,ge
    if(ref?.waiting!==waiting||ref.mesh!==mesh){
     remove();
     const g=new THREE.BufferGeometry().setFromPoints([hit.point]);
-    mark=new THREE.Points(g,roundPointMaterial({color:0x24c9f2,size:9,sizeAttenuation:false,depthTest:false,depthWrite:false}));
+    mark=new THREE.Points(g,highlights.get('pending'));
     mark.renderOrder=115;mark.raycast=()=>{};mark.userData.viewportHighlight=true;
     scene.add(mark);host.dataset.pickPreview='pending-face';
     const ticket=ref={waiting,mesh,current:c};
@@ -66,16 +67,14 @@ export function createSelectionView({scene,host,canvas,renderer,camera,meshes,ge
    if(c.kind==='point'&&ref.point.equals(hit.point))return;
   }
   remove();
-  const common={depthWrite:false,depthTest:!behind,transparent:true};
   let ranges;
   try{
    if(c.kind==='point'){
     const g=new THREE.BufferGeometry().setFromPoints([hit.point]);
-    mark=new THREE.Points(g,roundPointMaterial({color:0x00af64,size:13,sizeAttenuation:false,depthTest:false,depthWrite:false}));
+    mark=new THREE.Points(g,highlights.get('point'));
    }else if(c.kind==='edge'){
     const points=(hit.curve||hit.arc||hit.circle)?.points?.map(vec)||[hit.a,hit.b];
-    mark=new THREE.Line(new THREE.BufferGeometry().setFromPoints(points),
-     new THREE.LineBasicMaterial({color:0xff8000,depthTest:false,depthWrite:false}));
+    mark=new THREE.Line(new THREE.BufferGeometry().setFromPoints(points),highlights.get('edge'));
    }else{
     let g;
     if(c.kind==='body')g=mesh.geometry.clone();
@@ -92,8 +91,7 @@ export function createSelectionView({scene,host,canvas,renderer,camera,meshes,ge
       }
      }
     }
-    mark=new THREE.Mesh(g,new THREE.MeshBasicMaterial({...common,color:0x24c9f2,
-     opacity:behind?.63:.36,side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-3,polygonOffsetUnits:-3}));
+    mark=new THREE.Mesh(g,highlights.get(behind?'behind':'face'));
     mark.matrixAutoUpdate=false;mark.matrix.copy(mesh.matrixWorld);
    }
   }catch{return;}

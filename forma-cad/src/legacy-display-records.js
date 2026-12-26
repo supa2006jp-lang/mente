@@ -12,9 +12,13 @@ function seedHistory(features,seeds){
   return {kind:'cadop',id:f.id,remove:[],outputs:[displayOutput(start.output)]};
  });
 }
-export function legacyDisplayRecords({features,seeds},onStep){
+export function legacyDisplayRecords({features,seeds},onStep,postpone){
  const records=new Map(),final=legacyBodyStates(features);
  let bodies,bytes=0;
+ const last=new Map();
+ if(postpone)features.forEach((f,i)=>{
+  if(f.operation==='cut'||f.operation==='join')last.set(f.target,i);
+ });
  function capture(id,state,body){
   const output=rebuiltBodyRecord(id,body,{packed:true}),key=state.key;
   const size=(output.vertices.length+output.triangles.length+(output.normals?.length||0))*8+key.length*2;
@@ -29,6 +33,7 @@ export function legacyDisplayRecords({features,seeds},onStep){
  try{
   bodies=rebuild(seedHistory(features,seeds),{onLegacyStep:(index,id,body)=>{
    onStep?.(index,id);
+   if(postpone){if(last.get(id)>index)postpone(index,id,body);return;}
    const state=legacyBodyStates(features.slice(0,index+1)).get(id);
    if(!state?.legacy)return;
    if(final.get(id)?.key===state.key)return;
