@@ -39,6 +39,7 @@ export const manuals=Object.assign(Object.create(null),...manualGroups.map(([,pa
 const aliases={
  start:'editor',
  choose:'measurement',
+ selectionAssist:'selection-assist-panel selection-assist-open',
  view:'fit viewport-navigation-toggle',
  fitSelection:'fit-selection',
  commands:'advanced-tools',
@@ -199,6 +200,7 @@ export function manualKey(id){
 // A new user may know the result they want but not its CAD name.
 // Exact everyday phrases take priority over a partial title such as 保存した視点.
 const intentions={
+ selectionAssist:'選択補助 ルーペ 5倍ルーペ 長押し 奥を選択 透過選択 裏面を選択 外周だけ 内周だけ 同じ長さの辺 区間の終点を選ぶ 同じ半径の円弧 選択を戻す 選択感度',
  thread:'管用平行ねじ 管用平行ネジ 管用ねじ Gねじ Gネジ BSPP JISB0202 ISO228-1 メネジ めねじ 雌ねじ オネジ 雄ねじ 自動プル ボルトが入らない ボルトがはまらない ねじが入らない ねじがきつい',
  start:'はじめて 初めて 初心者 入門 最初 何から始める 板を作る 板を作りたい 直方体 四角い板',
  view:'見失った モデルが消えた 全体を見たい 拡大 ズーム 見る向きを変える 視点を変えたい',

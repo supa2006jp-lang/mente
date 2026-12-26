@@ -12,11 +12,12 @@ export function allMeshHits(raycaster,meshes){const sides=new Map(),first=raycas
 export function screenEdgeCandidates(meshes,camera,width,height,x,y,tolerance=10){const candidates=[];camera.updateMatrixWorld(true);const project=p=>{const q=p.clone().project(camera);return {x:(q.x+1)*width/2,y:(1-q.y)*height/2,z:q.z};};for(const mesh of meshes){if(!mesh.visible)continue;mesh.updateMatrixWorld(true);const geometry=mesh.children[0]?.geometry,attr=cadPosition(geometry);if(!attr)continue;const chains=smoothEdgeChains(geometry);for(let i=0;i<attr.count;i+=2){const a=new THREE.Vector3().fromBufferAttribute(attr,i).applyMatrix4(mesh.matrixWorld),b=new THREE.Vector3().fromBufferAttribute(attr,i+1).applyMatrix4(mesh.matrixWorld),p=project(a),q=project(b);if(p.z<-1||p.z>1||q.z<-1||q.z>1)continue;const dx=q.x-p.x,dy=q.y-p.y,len=dx*dx+dy*dy;if(len<.01)continue;const t=Math.max(0,Math.min(1,((x-p.x)*dx+(y-p.y)*dy)/len)),offsetX=x-p.x-dx*t,offsetY=y-p.y-dy*t,distance=Math.hypot(offsetX,offsetY);if(distance>tolerance)continue;const point=a.clone().lerp(b,t);candidates.push({mesh,a,b,point,distance,offsetX,offsetY,depth:point.clone().project(camera).z,circle:geometry.userData.circularEdges?.get(i),arc:chains.has(i)?undefined:geometry.userData.arcEdges?.get(i),curve:chains.get(i)});}}return candidates.sort((a,b)=>Math.abs(a.distance-b.distance)>.25?a.distance-b.distance:a.depth-b.depth);}
 
 // The full 10 CSS px search is useful for Tab, edge tools and empty background.
-// On a surface only the painted line (4 px wide) should win a direct click.
-export function directEdgeHit(candidates,faceHit,visible){
+// On a surface default to the painted stroke. A lens scales the radius down
+// to model viewport pixels, and explicit edge picking keeps a wider target.
+export function directEdgeHit(candidates,faceHit,visible,radius=2){
  if(!faceHit)return candidates.find(visible)??null;
  if(faceHit.planePreferred)return null;
- const edge=candidates.find(c=>c.mesh===faceHit.object&&c.distance<=2&&visible(c));
+ const edge=candidates.find(c=>c.mesh===faceHit.object&&c.distance<=radius&&visible(c));
  if(!edge||edge.distance<.001)return edge??null;
  // On a narrow strip, reserve the middle half for the face. A second
  // segment on the same side (e.g. a tessellated circle) is not a strip.

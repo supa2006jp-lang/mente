@@ -331,11 +331,11 @@ export function createSolidPreview({scene,host,render,selectionLayers=()=>[]}){
   host.dataset.solidPattern=JSON.stringify(entries.map(e=>({uv:e.uv,invalid:!!e.error})));
   scene.add(group);render();
  }
- function loop({hits,label},margin){
+ function loop({hits,label,group:isGroup=false},margin){
   clear();
   const points=[];
   for(const h of hits){
-   const path=(h.curve||h.arc)?.points?.map(vec)||[h.a,h.b];
+   const path=(h.curve||h.arc||h.circle)?.points?.map(vec)||[h.a,h.b];
    for(let i=1;i<path.length;i++)points.push(path[i-1],path[i]);
   }
   const r=Math.max(.025,Math.min(.42,(margin||.3)*.57));
@@ -351,7 +351,7 @@ export function createSolidPreview({scene,host,render,selectionLayers=()=>[]}){
     color:0xff8515,depthWrite:false,depthTest:false,transparent:true}));
    lines.raycast=()=>{};lines.renderOrder=1301;group.add(lines);
   }
-  caption.textContent=label+'を一周　'+hits.length+' 本';caption.hidden=false;
+  caption.textContent=label+(isGroup?'':'を一周')+'　'+hits.length+' 本';caption.hidden=false;
   host.dataset.solidPreview='loop';scene.add(group);render();
  }
  function target(settings,t){

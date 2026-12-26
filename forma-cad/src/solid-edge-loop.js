@@ -4,12 +4,12 @@ import {smoothEdgeChains} from './smooth-edge-chains.js';
 
 const tol=.0001;
 const key=v=>v.toArray().map(c=>Math.round(c/tol)).join(',');
-const vector=p=>new Vector3(...p);
+const vector=p=>p.isVector3?p.clone():new Vector3(...p);
 const other=(record,end)=>record.a===end?record.b:record.a;
 
 // Build a graph of the same selectable edges used by the viewport. A fitted
 // arc is one edge, not a string of independent short machining references.
-function wire(mesh){
+export function edgeWire(mesh){
  const g=mesh.children[0]?.geometry,p=g&&cadPosition(g);
  if(!p)return [];
  mesh.updateMatrixWorld(true);
@@ -36,7 +36,7 @@ function wire(mesh){
  }
  return edges;
 }
-function matches(edge,picked){
+export function matchesWireEdge(edge,picked){
  const path=picked.arc||picked.curve;
  if(path)return (edge.hit.arc||edge.hit.curve)?.key===path.key;
  if(edge.hit.arc||edge.hit.curve)return false;
@@ -56,7 +56,7 @@ function planeLabel(normal,origin,bounds){
 
 export function closedEdgeLoops(mesh,picked){
  if(!mesh?.visible||!picked||picked.circle||picked.curve?.closed)return [];
- const edges=wire(mesh),first=edges.find(e=>matches(e,picked));
+ const edges=edgeWire(mesh),first=edges.find(e=>matchesWireEdge(e,picked));
  if(!first)return [];
  const origin=first.a.v,base=first.b.v.clone().sub(origin).normalize();
  const normals=[];

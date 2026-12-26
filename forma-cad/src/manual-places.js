@@ -2,6 +2,7 @@
 // | for UI variants. @ = workshop field, : = action, ~ = local data-id.
 // "entry" goes to a command without invoking it; "scene" is a viewport pick.
 const places={
+ selectionAssist:'scene scene selection-through|selection-assist-open|scene [data-related=outer]|[data-related=equal-size]|solid-actions|scene [data-related=start-path]|solid-actions|scene undo-selection|selection-assist-open|scene',
  start:'new-rect sketch-dim-0|scene finish-sketch-tool viewport-depth|solid-tool save',
  makeTag:'new-rect viewport-depth|solid-tool hole-diameter|cut-tool text-sketch-text|new-text text-sketch-extrude|viewport-operation save',
  makeTray:'new-rect viewport-depth|solid-tool [data-mode=face]|selection-mode cad-thickness|shell-tool section-toggle save',

@@ -10,6 +10,7 @@ import {sourceAtPoint} from './solid-source.js';
 import {solidActionStyle} from './solid-action-style.js';
 import {mm} from './hole-layout.js';
 import {closedEdgeLoops} from './solid-edge-loop.js';
+import {matchingEdges,faceEdgeGroups,edgeRoutes} from './selection-edge-groups.js';
 import {targetKind} from './solid-navigation.js';
 import {printBedPlacement} from './opposite-face-placement.js';
 import {fitTarget,fitTool} from './solid-fit.js';
@@ -197,6 +198,45 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
    row.append(el);
   }
   shortcuts.append(row);
+ }
+ function edgeGroupButtons(ctx){
+  if(ctx.ids.length!==1)return;
+  const mesh=ctx.meshes.get(ctx.ids[0]);
+  if(!mesh?.visible)return;
+  function add(id,label,hits,title){
+   if(!hits.length)return;
+   const el=button(label+'（'+hits.length+'本）',()=>{
+    if(!isCurrent(ctx)){update();return;}
+    preview.clear();selectRelated(ctx,'group',false,hits);
+   });
+   el.dataset.related=id;el.title=title||label;
+   el.onpointerenter=el.onfocus=()=>{if(isCurrent(ctx))preview.loop({hits,label,group:true},ctx.margin);};
+   el.onpointerleave=el.onblur=()=>preview.clear();
+   shortcuts.append(el);
+  }
+  if(ctx.plane&&ctx.face?.outer){
+   const {outer,inner,both}=faceEdgeGroups(mesh,ctx.face);
+   add('outer','外周だけ',outer,'この面の外側の輪郭を選択');
+   add('inner','内周だけ',inner,'この面にあるすべての穴・開口の縁を選択');
+   add('both','外周と内周',both,'この面の外周と開口の縁をまとめて選択');
+  }else if(ctx.edges.length===1){
+   const e=ctx.edges[0];
+   const matches=matchingEdges(mesh,e);
+   if(matches.length>1)add('equal-size',e.arc?'同じ半径の円弧':e.circle?'同じ直径の円周':'同じ長さの辺',matches,'この部品で同じ寸法の辺を一括選択');
+   if(!e.circle&&!e.curve?.closed){
+    const start=button('区間の終点を選ぶ',()=>{
+     if(!isCurrent(ctx)){update();return;}
+     preview.clear();selectRelated(ctx,'start-path');
+    });
+    start.dataset.related='start-path';start.title='今の辺から次に選ぶ辺まで、つながった辺をまとめて選択';
+    shortcuts.append(start);
+   }
+  }else if(ctx.edges.length===2){
+   const routes=edgeRoutes(mesh,...ctx.edges);
+   routes.forEach(({hits,length},i)=>{
+    if(hits.length>2)add('path-'+i,'区間 '+(i+1)+'・'+mm(length)+' mm',hits,'選んだ2辺を含む連続した区間を選択');
+   });
+  }
  }
  function execute(item){
   if(item.reason||!isCurrent(current)||item.button?.disabled||item.button?.getAttribute?.('aria-disabled')==='true'){
@@ -613,6 +653,7 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
    section.dataset.feature='section';section.title='穴の中心を通る断面と底の厚みを確認します。';
    (tools||shortcuts).append(section);
   }
+  if(c.plane||c.edges.length)edgeGroupButtons(c);
   if(!target&&c.edges.length===1&&!c.edges[0].circle)loopButtons(c);
   if(!target&&c.edges.length===1&&!c.edges[0].circle&&!c.edges[0].curve&&!c.edges[0].arc)
    related('parallel','この部品の平行な辺を選択');
