@@ -156,7 +156,7 @@ export function buildSnapReferences(features,bodies,basis,offset){
    }
    ring=[];
   }
-  if(outline.length)solids.push({outline,rings});
+  if(outline.length)solids.push({bodyId:mesh.userData.bodyId,outline,rings});
  }
  return {points,anchors,lines,circles,solids,matches,...patterns(sources)};
 }

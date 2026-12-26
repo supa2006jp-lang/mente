@@ -148,12 +148,74 @@ export async function verifySketchInference({page,out,project,tool,wait,design,b
   near(curve.points.at(-1)[0],3,.025);near(curve.points.at(-1)[1],0,.025);
   console.log('PASS polygon radius, across flats, odd polygon and tangent arc');
  }
+ async function caseSymmetry(){
+  const guide=q('rectangle-symmetry-guide'),active=()=>guide.evaluate(n=>n.classList.contains('snapped'));
+  const width=q('sketch-dim-0'),height=q('sketch-dim-1');
+  async function marker(x,y,z=0){
+   await guide.waitFor({state:'visible',timeout:4000});
+   const box=await guide.locator('.opposite > path').boundingBox();
+   const tip=await project(new THREE.Vector3(x,y,z));
+   near(box.x+box.width/2,tip.x,.35);near(box.y+box.height/2,tip.y,.35);
+   assert.equal(await page.evaluate(p=>document.elementFromPoint(p.x,p.y)?.tagName,tip),'CANVAS');
+  }
+  await start('rect');await targets(null);
+  assert.ok(!await guide.isVisible());await click(-15,-10);
+  await marker(15,10);assert.equal(await active(),false);await capture('opposite');
+  await hover(5,3);await marker(15,10);assert.notEqual((await state('far')).kind,'symmetry');
+  await hover(15.14,10.11);await check('opposite corner','symmetry');
+  assert.ok(await active());near(await width.inputValue(),30);near(await height.inputValue(),20);
+  await capture('symmetric');
+  await page.keyboard.down('Alt');await wait(140);assert.ok(!await guide.isVisible());
+  assert.notEqual((await state('Alt')).kind,'symmetry');
+  await page.keyboard.up('Alt');await wait(150);await check('restored','symmetry');
+  await click(15.14,10.11);assert.ok(!await guide.isVisible());
+  const f=await saved('symmetric');near(f.x,0);near(f.y,0);near(f.width,30);near(f.height,20);
+
+  // A real top face away from the origin. Both margins must agree even
+  // with a fractional start and nearby dimension/grid attractions.
+  const part={...block,x:6,y:-3,width:40,height:30};
+  await design([part]);await q('selection-mode').selectOption('face');
+  const face=await project(new THREE.Vector3(8,-1,15));await mouse.click(face.x,face.y);
+  const picker=q('selection-candidates');await picker.waitFor({timeout:5000});
+  if(await picker.locator('[data-toggle]').getAttribute('aria-expanded')==='false')await picker.locator('[data-toggle]').click();
+  await picker.locator('[data-kind=face]').first().click();await picker.locator('[data-close]').click();
+  await tool('new-rect');await page.waitForFunction(()=>document.getElementById('canvas-host').dataset.sketchViewAlignment==='1');
+  await settings(false);await wait(320);
+  const a=await project(new THREE.Vector3(-6.125,-11.375,15));
+  await mouse.click(a.x,a.y);await wait(220);await marker(18.125,5.375,15);
+  near(await width.inputValue(),24.25);near(await height.inputValue(),16.75);
+  await capture('face-guide');
+  const b=await project(new THREE.Vector3(18.125,5.375,15));
+  await mouse.move(b.x-1,b.y+1);await wait(180);await check('selected face','symmetry');
+  await mouse.click(b.x-1,b.y+1);const g=await saved('face-symmetric');
+  near(g.x,6);near(g.y,-3);near(g.z,15);
+  const dims=[g.width,g.height].sort((u,v)=>u-v);near(dims[0],16.75);near(dims[1],24.25);
+  await q('selection-mode').selectOption('auto');
+
+  await start('rect');await click(8.375,6.125);
+  await marker(-8.375,-6.125);near(await width.inputValue(),16.75);near(await height.inputValue(),12.25);
+  await page.keyboard.press('Enter');await wait(240);assert.ok(!await guide.isVisible());
+  const enter=await saved('enter');near(enter.x,0);near(enter.y,0);near(enter.width,16.75);near(enter.height,12.25);
+  await start('rect');await click(-10,-10);await mouse.wheel(0,-100);await wait(450);await marker(10,10);
+  await hover(10.11,9.92);await check('zoom and grid','symmetry');
+  await page.keyboard.press('Escape');assert.ok(!await guide.isVisible());
+  await start('rect');await targets({symmetry:false});await click(-15,-10);await hover(15.1,10.1);
+  assert.ok(!await guide.isVisible());assert.notEqual((await state('disabled')).kind,'symmetry');
+  await targets({symmetry:true});await hover(15.1,10.1);await check('enabled','symmetry');
+  await width.fill('28.125');await hover(15.12,10.1);near(await width.inputValue(),28.125);
+  assert.ok(!await guide.isVisible());assert.notEqual((await state('typed')).kind,'symmetry');
+  await click(15.12,10.1);near((await saved('typed')).width,28.125);
+  await start('rect');await click(-22,-5);await hover(3,4);assert.ok(!await guide.isVisible());
+  await start('center-rect');await click(-10,-10);await hover(5,3);assert.ok(!await guide.isVisible());
+  await page.keyboard.press('Escape');assert.ok(!await guide.isVisible());
+  console.log('PASS opposite corner on a solid and selected face, manual dimensions, Alt and opt-out');
+ }
  async function caseLayout(){
   await start('circle');const original=page.viewportSize();
   await page.setViewportSize({width:820,height:800});await wait(350);
   await settings(true);await capture('compact');
   await q('sketch-snap-targets').click({timeout:6000});const dialog=q('sketch-snap-options');
-  await dialog.waitFor();assert.equal(await dialog.locator('input[type=checkbox]').count(),14);
+  await dialog.waitFor();assert.equal(await dialog.locator('input[type=checkbox]').count(),15);
   const toggle=q('snap-target-center'),enabled=await toggle.isChecked();
   await toggle.setChecked(!enabled);await page.keyboard.press('Tab');
   assert.ok(await dialog.evaluate(n=>n.contains(document.activeElement)));
@@ -169,7 +231,7 @@ export async function verifySketchInference({page,out,project,tool,wait,design,b
   await dialog.locator('footer [data-dismiss]').click();await settings(false);
   console.log('PASS compact settings, focus, cancel');
  }
- const cases={margin:caseMargin,steps:caseSteps,shapes:caseShapes,lines:caseLines,rows:caseRows,polygon:casePolygon,layout:caseLayout};
+ const cases={margin:caseMargin,steps:caseSteps,shapes:caseShapes,lines:caseLines,rows:caseRows,polygon:casePolygon,symmetry:caseSymmetry,layout:caseLayout};
  const only=process.argv.find(a=>a.startsWith('--smart='))?.slice(8);
  for(const [name,run] of Object.entries(cases)){
   if(only&&!only.split(',').includes(name))continue;

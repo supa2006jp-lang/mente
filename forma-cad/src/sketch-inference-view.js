@@ -1,7 +1,39 @@
 const ns='http://www.w3.org/2000/svg';
-const symbol={align:'┼',normal:'⊥',parallel:'∥',quadrant:'⊕',circleEdge:'○',tangent:'◉',tangentLine:'◉',margin:'↔',spacing:'↔'};
+const symbol={align:'┼',normal:'⊥',parallel:'∥',quadrant:'⊕',circleEdge:'○',tangent:'◉',tangentLine:'◉',margin:'↔',spacing:'↔',symmetry:'◇'};
 export const inferenceSymbol=kind=>symbol[kind];
 const rounded=v=>Math.round(v*10)/10;
+
+// A destination visible from the first click, independent of hover feedback.
+// Share the dimension layer, so the marker also follows pans and zooms.
+export function createRectangleSymmetryGuide(svg){
+ const group=document.createElementNS(ns,'g');
+ group.id='rectangle-symmetry-guide';group.setAttribute('hidden','');
+ group.innerHTML=`<path class="halo"/><path class="diagonal"/>
+  <g class="pivot"><circle r="5"/><path d="M-3 0H3M0 -3V3"/></g>
+  <g class="opposite"><path d="M0 -8L8 0L0 8L-8 0Z"/><circle r="2.5"/>
+   <g class="tag"><rect width="52" height="21" rx="5" y="-10.5"/><text x="26" y="4" text-anchor="middle">点対称</text></g>
+  </g>`;
+ svg.append(group);
+ const [halo,line,pivot,target]=group.children,tag=target.querySelector('.tag');
+ let last='';
+ return (start,tip,active,width,height)=>{
+  if(!tip||tip.x<0||tip.x>width||tip.y<0||tip.y>height){
+   if(last){group.setAttribute('hidden','');last='';}
+   return;
+  }
+  const x=rounded(tip.x),y=rounded(tip.y);
+  const d='M'+rounded(start.x)+' '+rounded(start.y)+'L'+x+' '+y;
+  const left=x>width-75||x>75&&x<start.x,dy=y<16?14:y>height-16?-14:0;
+  const key=[d,left,dy,active].join('/');
+  if(last===key)return;
+  last=key;
+  group.removeAttribute('hidden');group.classList.toggle('snapped',active);
+  for(const p of [halo,line])p.setAttribute('d',d);
+  pivot.setAttribute('transform','translate('+rounded((start.x+tip.x)/2)+' '+rounded((start.y+tip.y)/2)+')');
+  target.setAttribute('transform','translate('+x+' '+y+')');
+  tag.setAttribute('transform','translate('+(left?-66:14)+' '+dy+')');
+ };
+}
 
 export function createInferenceView(host,project){
  const layer=document.createElementNS(ns,'svg'),label=document.createElement('span');

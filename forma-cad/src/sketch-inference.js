@@ -127,7 +127,7 @@ function directions({lines},hit,start,distance,limit,offer,scale){
 
 // All geometry uses coordinates on the current sketch plane. The caller
 // supplies the orthographic metric so the same tolerances work on any face.
-export function inferenceCandidates({refs,hit,start=null,profile,options,distance,locked=[],previous=null,angle=null}){
+export function inferenceCandidates({refs,hit,start=null,profile,options,distance,locked=[],previous=null,angle=null,symmetry=null}){
  const {targets,margin,strength}=options;
  const {pixels,release,scale}=snapThresholds(strength);
  const line=profile==='line'&&!!start,limit=pixels*release;
@@ -144,9 +144,13 @@ export function inferenceCandidates({refs,hit,start=null,profile,options,distanc
   }
   // Single guides compete by cursor distance. A nearby horizontal offset
   // must not displace an exact parallel or normal direction.
-  const rank=extra.sliding?1.25:kind==='spacing'||kind==='quadrant'||kind==='tangent'?0:extra.both?1:2;
+  const rank=kind==='symmetry'?-1:extra.sliding?1.25:kind==='spacing'||kind==='quadrant'||kind==='tangent'?0:extra.both?1:2;
   result.push({kind,uv:p,id,guides,label,distance:d,priority:rank+(d/pixels)*.45-(held?.55:0),...extra});
  };
+ if(targets.symmetry&&profile==='rect'&&start&&symmetry&&!locked.some(Boolean)){
+  const {center,uv}=symmetry;
+  offer('symmetry',uv,'面の中心で点対称',[[start,center],[center,uv]],'rect');
+ }
  if(targets.circle)onCircles(refs,hit,start,line,distance,limit,offer);
  // Circles and regular polygons share the centre-first sketch tool.
  // A wall offset or a row of centres locates the centre, not the radius.

@@ -7,7 +7,7 @@ export const snapStrengths={
 export const snapGroups=[
  ['点と境界',{endpoint:'端点・点',midpoint:'中点',center:'中心',intersection:'交点',boundary:'ソリッドの辺',extension:'辺の延長'}],
  ['位置と向き',{grid:'グリッド',align:'水平・垂直合わせ',margin:'外周からの距離',direction:'平行・直角',circle:'円の上下左右・接線',spacing:'等間隔'}],
- ['大きさ',{size:'寸法の刻み',equal:'同じ寸法'}]
+ ['大きさと対称',{size:'寸法の刻み',equal:'同じ寸法',symmetry:'長方形の点対称'}]
 ];
 export function normalizeSnapOptions(input={}){
  const value=input??{},targets={};
