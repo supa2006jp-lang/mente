@@ -87,6 +87,7 @@ const places={
  selection:'=スケッチ|=ソリッド =部品名 =選択を一覧に保存 =部品ファイルを読み込む',
  paste:'=元の位置 =画面で配置 =X|=貼り付けを確定',
  parts:'=フォルダーに保存 =フォルダーを開く =今の作業を1パッケージで保存',
+ speed:'[data-sort] [data-sort] [data-persist] [data-remove]',
  capacity:'=再集計 =重い部品を詳しく =軽量保存',
  updates:'here =更新を確認 =安定版を別タブで開く',
  history:'machining-history-current machining-history-impact machining-history-preview machining-history-apply',

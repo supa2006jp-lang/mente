@@ -1,0 +1,9 @@
+import {getPrintProfile,setPrintProfile,defaultPrintProfile} from './project-session.js';
+
+export function printProfileDialog(dialog,api){
+ const print=dialog('プロジェクトの印刷条件','<div class="hub-row"><button data-preset="PLA">A1 mini・PLA・0.4</button><button data-preset="PETG">A1 mini・PETG・0.6</button></div><form data-form><div class="hub-grid"><label>プリンター<input name="printer"></label><label>材料<select name="material">'+['PLA','PETG','ABS','ASA','TPU','その他'].map(x=>'<option>'+x+'</option>').join('')+'</select></label>'+[['nozzleDiameter','ノズル径',.1,2],['layerHeight','積層ピッチ',.02,1],['minWall','確認する最小肉厚',.1,20],['clearance','すき間の目安',0,5],['bedX','造形範囲 X',20,2000],['bedY','造形範囲 Y',20,2000],['bedZ','造形範囲 Z',20,2000]].map(([key,label,min,max])=>'<label>'+label+'（mm）<input name="'+key+'" type="number" min="'+min+'" max="'+max+'" step="any" required></label>').join('')+'</div><p class="hub-note">印刷チェック・配置・出力・AIへの設計条件で共有します。作成済みの寸法は変更しません。</p><p data-error role="status"></p><button type="submit">条件を保存</button></form>');print.id='workspace-print-profile';const form=print.querySelector('form');
+ function fill(p){for(const [key,value]of Object.entries({...p,bedX:p.bed[0],bedY:p.bed[1],bedZ:p.bed[2]}))if(form.elements.namedItem(key))form.elements.namedItem(key).value=value;}
+ for(const b of print.querySelectorAll('[data-preset]'))b.onclick=()=>fill({...defaultPrintProfile(),material:b.dataset.preset,nozzleDiameter:b.dataset.preset==='PLA'?.4:.6,layerHeight:b.dataset.preset==='PLA'?.2:.24,minWall:b.dataset.preset==='PLA'?.8:1.2});
+ form.onsubmit=e=>{e.preventDefault();try{const p=Object.fromEntries(new FormData(form));for(const k of ['nozzleDiameter','layerHeight','minWall','clearance'])p[k]=Number(p[k]);p.bed=['bedX','bedY','bedZ'].map(k=>Number(p[k]));setPrintProfile(p);api.modified();print.close();}catch(e){print.querySelector('[data-error]').textContent=e.message;}};
+ return {open(){fill(getPrintProfile());print.showModal();}};
+}

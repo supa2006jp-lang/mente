@@ -1,3 +1,5 @@
+import {releaseSearch} from './asset-url.js';
+import {faceShortcut} from './print-support-shortcut.js';
 import {installSupportGoals} from './print-support-goals.js';
 import {installSurfaceTools} from './print-support-surface-tools.js';
 import {installFinishing} from './print-support-finishing-view.js';
@@ -124,7 +126,7 @@ export function createPrintSupportDialog({supportExportName=()=>undefined,getCon
   entry.append(swatch,label);$('rib-policy-legend').append(entry);
  }
  $('rib-print-policies').onchange=()=>controls();
- const quick=document.createElement('button');quick.id='print-support-selected-face';quick.type='button';quick.textContent='この下面に連結リブサポート';quick.hidden=true;quick.style.cssText='pointer-events:auto;width:100%;margin-top:6px;background:#e2f7fb;color:#17475a;border-color:#79b1c8';document.getElementById('measurement').append(quick);
+ const quick=faceShortcut();
  let original=null,history=null,editing=null,id=null,selectedFaces=[],selectionBusy=false,revision=0,timer=null,inflight=false,busy=false,picking=false,cached=null,preview=null,hidden=[],fitted=false,exportFocus=false;
  let trialBusy=false,excludedRibs=[],excludedRibBlockers=[],ribPicking=false,lastFailure=null,materialInvalid=false,restoredBatch=null;
  const ribUndo=[],ribRedo=[];
@@ -767,7 +769,7 @@ export function createPrintSupportDialog({supportExportName=()=>undefined,getCon
    const ids=[...new Set([input.target,...(result?.analysis.printSupport.baseBodyIds||[])])],fields=readAllFields();
    if(batching())for(const key of Object.keys(fields))if(input[key]!==undefined)fields[key]=typeof input[key]==='boolean'?input[key]:String(input[key]);
    const context=printSupportFailureContext({features:requestHistory===history?original:requestHistory,history:requestHistory,input,fields,featureId:editing?.id||null,
-    phase,calculation,analysis:result?.analysis.printSupport||null,bodyNames:Object.fromEntries(ids.map(id=>[id,bodyName(id)])),build:new URL(import.meta.url).searchParams.get('v')||'development'});
+    phase,calculation,analysis:result?.analysis.printSupport||null,bodyNames:Object.fromEntries(ids.map(id=>[id,bodyName(id)])),build:new URLSearchParams(releaseSearch()).get('v')||'development'});
    const record=recordFailure(context,error);
    if(record){
     lastFailure=record;failurePanel.hidden=false;showFailureDetails(record);

@@ -1,5 +1,5 @@
-import {manualBindings,manualKey,manuals} from './manual-catalog.js';
-import {bookIcon,openManual} from './manual-reader.js';
+import {manualBindings,manualKey,manualTitles} from './manual-links.js';
+import {bookIcon,openManual} from './manual-launcher.js';
 import {configureManual,bindManualPanel} from './manual-context.js';
 import {manualStyle} from './manual-style.js';
 
@@ -17,7 +17,7 @@ const modes={
 const menuIds=new Set([...manualBindings.keys()].filter(id=>/-dialog$|-panel$/.test(id)));
 for(const id of [
  'tools-dialog','part-workshop-dialog','editor','extrude-distance','forma-sculpt','workspace-commands',
- 'workspace-capacity','workspace-print-profile','workspace-parts','workspace-fit','workspace-updates',
+ 'workspace-capacity','workspace-speed','workspace-print-profile','workspace-parts','workspace-fit','workspace-updates',
  'reference-photo-crop','reference-photo-fit','drawing-pdf-preview','favorite-command-menu',
  'dimension-expression-editor','extrusion-outline-review','history-reference-repair','project-load-preview',
  'project-library','export-repair-review','export-repair-history','rib-support-entry','rib-layout-history-repair',
@@ -33,7 +33,7 @@ function manualButton(resolve,caption){
  function sync(){
   const key=resolve();
   if(button.dataset.manual===key)return key;
-  const title=manuals[key].title;
+  const title=manualTitles[key];
   button.dataset.manual=key;
   button.title=title+'のマニュアルを開く';
   button.setAttribute('aria-label',button.title);

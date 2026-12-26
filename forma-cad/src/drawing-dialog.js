@@ -1,3 +1,4 @@
+import {assetUrl} from './asset-url.js';
 import {installDrawingWorkshop,appendDrawingReports,numberInspectionDimensions,workshopGuide} from './drawing-workshop.js';
 import {reversedCutWindow} from './drawing-window.js';
 import {followProductionDimensions,followProductionLeaders} from './drawing-production-references.js';
@@ -2482,8 +2483,7 @@ export function installDrawing({getProjectName=()=>'',getMesh=()=>null,getBodyNa
   }
  }
  async function drawingPDFData(pages,palette){
-  const url=new URL('drawing-pdf-engine.js',import.meta.url);
-  url.search=new URL(import.meta.url).search;
+  const url=assetUrl('drawing-pdf-engine.js');
   const first=pages[0],orientation=page=>page.width>=page.height?'landscape':'portrait';
   const labels=new Map(),parser=new DOMParser();
   function prepare(page){

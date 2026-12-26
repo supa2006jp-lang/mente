@@ -1,9 +1,10 @@
+import {assetUrl} from './asset-url.js';
 import {Zip,ZipPassThrough} from 'three/addons/libs/fflate.module.js';
 const pause=()=>new Promise(r=>setTimeout(r,0));
 export async function packCandidatePlate(parts,options,{signal,isCurrent=()=>true}={}){
  if(signal?.aborted||!isCurrent())throw Error('保存を中止しました。');
  if(typeof Worker==='undefined'){await pause();const {packColor3mf}=await import('./color-3mf.js');return packColor3mf(parts,options).data;}
- return new Promise((resolve,reject)=>{const url=new URL('./rib-candidate-pack-worker.js',import.meta.url);url.search=new URL(import.meta.url).search;const worker=new Worker(url,{type:'module'});let done=false;const finish=(error,data)=>{if(done)return;done=true;signal?.removeEventListener('abort',abort);worker.terminate();if(error)reject(error);else if(!isCurrent())reject(Error('条件が変わったため保存を中止しました。'));else resolve(data);},abort=()=>finish(Error('保存を中止しました。'));signal?.addEventListener('abort',abort,{once:true});worker.onmessage=({data})=>finish(data.error?Error(data.error):null,data.data);worker.onerror=e=>finish(Error(e.message||'3MFの作成に失敗しました。'));const clean=parts.map(({brep,source,...part})=>part);try{worker.postMessage({parts:clean,options});}catch(e){finish(e);}if(signal?.aborted)abort();});
+ return new Promise((resolve,reject)=>{const url=assetUrl('./rib-candidate-pack-worker.js');const worker=new Worker(url,{type:'module'});let done=false;const finish=(error,data)=>{if(done)return;done=true;signal?.removeEventListener('abort',abort);worker.terminate();if(error)reject(error);else if(!isCurrent())reject(Error('条件が変わったため保存を中止しました。'));else resolve(data);},abort=()=>finish(Error('保存を中止しました。'));signal?.addEventListener('abort',abort,{once:true});worker.onmessage=({data})=>finish(data.error?Error(data.error):null,data.data);worker.onerror=e=>finish(Error(e.message||'3MFの作成に失敗しました。'));const clean=parts.map(({brep,source,...part})=>part);try{worker.postMessage({parts:clean,options});}catch(e){finish(e);}if(signal?.aborted)abort();});
 }
 export function streamingArchive({sink,signal,isCurrent=()=>true,collect='bytes',progress=()=>{}}={}){
  const chunks=[],pending=[];let error=null,finished=false,bytes=0,closed=false;

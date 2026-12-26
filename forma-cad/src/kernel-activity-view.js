@@ -1,5 +1,6 @@
 import {hingeCommandName} from './tool-catalog.js';
 import {subscribeKernelActivity} from './kernel-client.js';
+import {workLog} from './work-timings.js';
 const names={sculpt:'スカルプトの確定',sculptPreview:'スカルプトのプレビュー',printSupport:'連結リブサポートの作成',assemblyMate:'部品の位置合わせ・固定',assemblyInfo:'位置合わせの基準面',assemblyRelease:'固定の解除',join:'結合・切り取り',fillet:'フィレット',chamfer:'面取り',replay:'履歴の再計算',compactProject:'保存データの整理',extrusionBatch:'押し出し',barrierPreparedPreview:'バリア押し出しのプレビュー・確定準備',extrusion:'押し出し',move:'移動／回転',shell:'シェル',enclose:'囲み形成',coilJoint:'コイル接合',stepImport:'STEP読込',coil:'コイル',revolve:'回転体',pipe:'パイプ',loft:'ロフト',thread:'ねじ',offset:'オフセット平面',circular:'円形状パターン',rectangular:'矩形状パターン',printLayout:'印刷配置',qrCode:'QRコード'};
 Object.assign(names,{offsetHinge:hingeCommandName,stlMeshes:'STL出力',threadDisplayMeshes:'ねじの軽量表示'});
 Object.assign(names,{legacyDisplayRebuild:'保存モデルの形状を再構築',repairProjectDisplay:'保存モデルの表示を確認'});
@@ -40,7 +41,17 @@ export function installKernelActivityView({host,onFailure,onSuccess,getBodyName,
   try{if(!panel.matches(':popover-open'))panel.showPopover();}catch{}
   if(!timer)timer=setInterval(render,1000);
  }
+ const timers=new Map();
  subscribeKernelActivity(event=>{
+  if(event.spec&&event.state==='started'){
+   const preview=event.spec.type==='preview',op=preview?event.spec.operation:event.spec;
+   const name=op?.type==='drawingCoordinates'?'作図用の精密な座標':names[op?.type]||'形状計算';
+   timers.set(key(event),workLog.begin(preview?name+'のプレビュー':name));
+  }else if(['completed','error','cancelled'].includes(event.state)){
+   const id=key(event);
+   timers.get(id)?.(event.state==='completed'?'done':event.state);
+   timers.delete(id);
+  }
   if(event.state==='deferred'||['drawingCoordinates','printLayoutInfo','geometryHistoryTrace','assemblyAudit','assemblyAuditPair'].includes(event.spec?.type)||!event.spec)return;
   const id=key(event);
   if(['completed','error','cancelled'].includes(event.state)){remember({...jobs.get(id),...event});jobs.delete(id);if(['machiningValueTrial','repairProjectDisplay','legacyDisplayRebuild'].includes(event.spec.type)){render();return;}if(event.state==='error'&&(event.error?.code!=='timeout'||event.started))onFailure?.(event.error,event.spec,event.features);if(event.state==='completed')onSuccess?.(event);}

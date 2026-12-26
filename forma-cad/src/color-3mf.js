@@ -8,6 +8,9 @@ import {inspectStlMesh} from './stl-mesh-health.js';
 import {repairMeshOverlaps} from './stl-overlap-repair.js';
 import {pack3mf,pack3mfAsync,xmlAttribute} from './pack-3mf.js';
 import {bambuA1MiniProject} from './bambu-a1-mini-project.js';
+import {canOffload,exportWork} from './export-jobs.js';
+import {featureEnabled} from './feature-switches.js';
+import {checkColorParts} from './export-mesh-check.js';
 
 export function colorMeshSnapshot(mesh,name,splitColor,{readOnly=false}={}){
  const geometry=mesh.geometry,position=cadPosition(geometry),index=geometry.index;
@@ -64,10 +67,19 @@ function repairColorParts(entries,selection){
  }
 }
 
-export async function prepareColor3mfParts(parts,{remesh,repair,isCurrent=()=>true}={}){
+export async function prepareColor3mfParts(parts,{remesh,repair,isCurrent=()=>true,onReuse}={}){
  if(!parts.length)throw Error('表示中のソリッドがありません');
  const checkCurrent=()=>{if(!isCurrent())throw Error('モデルが変更されたため3MF出力を中止しました。');};
  const entries=[];
+ let checks;
+ if(canOffload(parts)){
+  checkCurrent();
+  const inputs=parts.map(({vertices,triangles,colors})=>({vertices,triangles,colors}));
+  const reuse=featureEnabled('exportReuse');
+  const result=await exportWork('3MFの面の検査','index',{parts:inputs,reuse},()=>checkColorParts(inputs,reuse),isCurrent);
+  checks=result.results;
+  onReuse?.(result.reused);
+ }
  let lastYield=performance.now();
  for(const [key,part] of parts.entries()){
   if(performance.now()-lastYield>50){
@@ -75,7 +87,11 @@ export async function prepareColor3mfParts(parts,{remesh,repair,isCurrent=()=>tr
    lastYield=performance.now();
   }
   checkCurrent();
-  try{entries.push({key,part,...inspectIndexed3mfMesh(part)});}catch(error){entries.push({key,part,error});}
+  if(checks){
+   const check=checks[key];
+   if(check.error)check.error=Object.assign(Error(check.error.message),{code:check.error.code});
+   entries.push({key,part,...check});
+  }else try{entries.push({key,part,...inspectIndexed3mfMesh(part)});}catch(error){entries.push({key,part,error});}
  }
  if(entries.some(entry=>entry.error)){
   // Explicit filament volumes must stay independently closed, even where two
@@ -278,9 +294,15 @@ export function packColor3mf(parts,options){
  return {data:pack3mf(model,config),colorCount};
 }
 
-export async function packColor3mfAsync(parts,options){
- const {model,config,colorCount}=colorModel(parts,options);
- return {data:await pack3mfAsync(model,config,options?.isCurrent,options?.asBlob),colorCount};
+export async function packColor3mfAsync(parts,options={}){
+ const {isCurrent,...settings}=options;
+ const local=async()=>{
+  const {model,config,colorCount}=colorModel(parts,options);
+  return {data:await pack3mfAsync(model,config,isCurrent,options.asBlob),colorCount};
+ };
+ if(!canOffload(parts))return local();
+ const data=parts.map(({exportRepair,brep,sourceRanges,brushBaseColors,...part})=>part);
+ return exportWork('色付き3MFの変換と圧縮','3mf',{parts:data,options:settings},local,isCurrent);
 }
 
 export async function createColor3mf(parts,options){

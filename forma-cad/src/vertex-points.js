@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import {cadPosition} from './cad-coordinates.js';
+import {nearbyPoints,nearAttribute} from './screen-locality.js';
 const cached=new WeakMap(),key=p=>p.toArray().map(v=>Math.round(v*1e4)).join(',');
 // Use displayed boundary edges, never the interior vertices of tessellation triangles.
 export function solidVertexPoints(edges){
@@ -25,12 +26,14 @@ export function solidVertexPoints(edges){
  cached.set(edges,{position:p,version:p.version,points:result});return result;
 }
 export function screenVertexCandidates(meshes,camera,width,height,x,y,tolerance=14){
- const out=[];camera.updateMatrixWorld(true);
+ const out=[],point=new THREE.Vector3(),p=new THREE.Vector3();camera.updateMatrixWorld(true);
  for(const mesh of meshes){if(!mesh.visible)continue;mesh.updateMatrixWorld(true);
-  for(const local of solidVertexPoints(mesh.children[0]?.geometry)){
-   const point=new THREE.Vector3(...local).applyMatrix4(mesh.matrixWorld),p=point.clone().project(camera);if(p.z< -1||p.z>1||Math.abs(p.x)>1||Math.abs(p.y)>1)continue;
+  const edges=mesh.children[0]?.geometry;
+  if(meshes.length>=16&&!nearAttribute(cadPosition(edges),mesh.matrixWorld,camera,width,height,x,y,tolerance))continue;
+  for(const local of nearbyPoints(solidVertexPoints(edges),camera,width,height,x,y,tolerance,mesh.matrixWorld)){
+   point.fromArray(local).applyMatrix4(mesh.matrixWorld);p.copy(point).project(camera);if(p.z< -1||p.z>1||Math.abs(p.x)>1||Math.abs(p.y)>1)continue;
    const distance=Math.hypot((p.x+1)*width/2-x,(1-p.y)*height/2-y);if(distance>tolerance)continue;
-   out.push({mesh,point,distance,depth:p.z,reference:{point:point.toArray(),normal:[0,0,1],name:'ソリッド',kind:'vertex',bodyId:mesh.userData.bodyId}});
+   out.push({mesh,point:point.clone(),distance,depth:p.z,reference:{point:point.toArray(),normal:[0,0,1],name:'ソリッド',kind:'vertex',bodyId:mesh.userData.bodyId}});
   }
  }
  return out.sort((a,b)=>Math.abs(a.distance-b.distance)>.25?a.distance-b.distance:a.depth-b.depth);

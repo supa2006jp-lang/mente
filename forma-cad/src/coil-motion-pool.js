@@ -1,3 +1,4 @@
+import {assetUrl} from './asset-url.js';
 const infrastructureError=message=>Object.assign(Error(message),{coilWorkerUnavailable:true});
 
 // At most four short-lived engines. Small jobs and low-memory devices retain
@@ -30,7 +31,7 @@ export async function parallelCoilMotion(task,onProgress,{count=coilMotionWorker
   const body=task.body.serialize(),lid=task.lid.serialize(),size=body.length+lid.length;
   if(size>16*1024*1024)return undefined;
   const capacity=Math.min(size>4*1024*1024?2:4,Math.floor(count),task.samples.length);
-  const url=new URL('coil-motion-worker.js',import.meta.url);url.search=new URL(import.meta.url).search;
+  const url=assetUrl('coil-motion-worker.js');
   return await new Promise((resolve,reject)=>{
    const checks=new Array(task.samples.length);let next=0,done=0,settled=false;
    const fail=error=>{if(!settled){settled=true;reject(error);}};

@@ -1,5 +1,7 @@
 import {actionGroups,solidHoles,holeAtPoint,solidCommands,matchSolidCommands,missingActionHint} from './solid-actions.js';
 import {selectionInfo} from './solid-selection-info.js';
+import {afterPaint} from './after-paint.js';
+import {measureWork} from './work-timings.js';
 import {featureTools,copySettings} from './solid-feature-tools.js';
 import {machiningPresets,presetDescription,presetSettings} from './solid-presets.js';
 import {commandPreferences,recommend,selectionPriority,commandHint} from './solid-suggestions.js';
@@ -73,7 +75,7 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
  function same(a,b){
   return a&&b&&a.key===b.key&&a.history===b.history&&a.size===b.size&&a.count===b.count&&a.sketchReady===b.sketchReady&&
    a.ids.length===b.ids.length&&a.ids.every((id,i)=>id===b.ids[i])&&
-   a.available.every((id,i)=>id===b.available[i]);
+   a.available.length===b.available.length&&a.available.every((id,i)=>id===b.available[i]);
  }
  const isCurrent=c=>!!same(c,getContext());
  const flatView=()=>view.mode==='all'||view.simple&&expanded;
@@ -168,14 +170,38 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
    el=>openEditor(item,el,{editor:ops.byDiameter}),'深さ・貫通・座ぐりの違う穴も、径だけをまとめて変更できます。');
   return group.childElementCount?group:null;
  }
- function related(kind,label){
-  let count;
-  try{count=selectRelated(current,kind,true);}catch{return;}
+ let cancelRelated;
+ function queueRelated(ctx,kind,label){
+  // The ordinary commands must be usable before the optional scene-wide
+  // search. Keep the existing buttons in place when the count arrives.
+  const controller=new AbortController(),{signal}=controller;
+  const active=()=>!signal.aborted&&!panel.hidden&&same(ctx,current)&&isCurrent(ctx);
+  const stop=afterPaint(async()=>{
+   if(!active())return;
+   let hits;
+   try{hits=await measureWork(kind==='parallel'?'平行な辺の検索':'同じ高さの面の検索',
+    ()=>selectRelated(ctx,kind,true,null,signal));}catch{return;}
+   if(!active())return;
+   const before=shortcuts.childElementCount;
+   related(ctx,kind,label,hits);
+   if(shortcuts.childElementCount===before)return;
+   if(category||search.value.trim())drawList();
+   else{
+    shortcuts.hidden=false;
+    counter.textContent=(parseInt(counter.textContent,10)+1)+'件';
+    const selection=categoryButtons.get('select');
+    if(selection)selection.hidden=false;
+   }
+  },doc.defaultView);
+  cancelRelated=()=>{controller.abort();stop();};
+ }
+ function related(ctx,kind,label,hits){
+  const count=hits.length;
   if(count<2)return;
   const el=button(label,()=>{
-   if(!isCurrent(current)){update();return;}
+   if(!isCurrent(ctx)){update();return;}
    preview.clear();
-   try{selectRelated(current,kind);}
+   try{selectRelated(ctx,kind,false,hits);}
    catch(error){hint.textContent=describeError(error);}
   });
   el.dataset.related=kind;
@@ -584,6 +610,7 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
   }
  }
  function showQuick(c){
+  cancelRelated?.();
   quick.replaceChildren();origin.replaceChildren();shortcuts.replaceChildren();
   showTargets(c);
   const threads=actions.filter(a=>a.thread);
@@ -656,14 +683,15 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
   if(c.plane||c.edges.length)edgeGroupButtons(c);
   if(!target&&c.edges.length===1&&!c.edges[0].circle)loopButtons(c);
   if(!target&&c.edges.length===1&&!c.edges[0].circle&&!c.edges[0].curve&&!c.edges[0].arc)
-   related('parallel','この部品の平行な辺を選択');
-  if(!target&&c.plane)related('coplanar','同じ高さ・向きの面を選択');
+   queueRelated(c,'parallel','この部品の平行な辺を選択');
+  else if(!target&&c.plane)queueRelated(c,'coplanar','同じ高さ・向きの面を選択');
  }
  function update(){
   const ctx=getContext();
   if(!ctx||!panel.hidden)dock.update(ctx);
   if(!ctx){
    if(!panel.hidden){
+    cancelRelated?.();
     panel.hidden=true;close();current=null;aimed=null;holes=[];actions=[];source=focus=null;editors.clear();
     quick.replaceChildren();origin.replaceChildren();shortcuts.replaceChildren();list.replaceChildren();top.replaceChildren();targets.replaceChildren();
    }
@@ -678,7 +706,9 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
   if(aimed?.key!==ctx.key)aimed=null;
   panel.hidden=true;close();current=ctx;source=null;editors.clear();
   holes=solidHoles(ctx.history,ctx.ids,unavailable).filter(h=>!h.reason);
-  collect(ctx);showQuick(ctx);panel.hidden=false;recommendations();drawList();dock.update(ctx);
+  measureWork('選択メニューの表示',()=>{
+   collect(ctx);showQuick(ctx);panel.hidden=false;recommendations();drawList();dock.update(ctx);
+  });
  }
  function aim(key,id){
   aimed={key,id};current=null;

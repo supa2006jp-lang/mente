@@ -1,4 +1,5 @@
 import {Matrix3,Vector2,Vector3,Raycaster} from 'three';
+import {nearbyPoints,nearAttribute} from './screen-locality.js';
 import {allMeshHits,directEdgeHit,edgeCandidateKey,faceCandidateKey,faceCenterCandidate,screenEdgeCandidates} from './selection-candidates.js';
 import {screenVertexCandidates} from './vertex-points.js';
 import {bodySelectionLocked} from './selection-locks.js';
@@ -54,13 +55,19 @@ function pointHits({meshes,camera,width,height,x,y,radius,front,features,vertice
   const distance=Math.hypot((p.x+1)*width/2-x,(1-p.y)*height/2-y);
   if(distance<=radius)hits.push({mesh,point,distance,depth:p.z,reference});
  }
+ const local=new Vector3(),p=new Vector3(),normalMatrix=new Matrix3();
  for(const mesh of meshes){
-  const normalMatrix=new Matrix3().getNormalMatrix(mesh.matrixWorld);
-  for(const ref of mesh.userData.references||[]){
+  let ready=false;
+  for(const ref of nearbyPoints(mesh.userData.references,camera,width,height,x,y,radius,mesh.matrixWorld)){
    if(!['midpoint','center'].includes(ref.kind))continue;
-   const point=new Vector3(...ref.point).applyMatrix4(mesh.matrixWorld);
+   local.fromArray(ref.point).applyMatrix4(mesh.matrixWorld);
+   p.copy(local).project(camera);
+   if(p.z< -1||p.z>1)continue;
+   const distance=Math.hypot((p.x+1)*width/2-x,(1-p.y)*height/2-y);
+   if(distance>radius)continue;
+   if(!ready){normalMatrix.getNormalMatrix(mesh.matrixWorld);ready=true;}
    const normal=new Vector3(...ref.normal).applyNormalMatrix(normalMatrix).toArray();
-   add(mesh,point,{...ref,bodyId:mesh.userData.bodyId,point:point.toArray(),normal});
+   hits.push({mesh,point:local.clone(),distance,depth:p.z,reference:{...ref,bodyId:mesh.userData.bodyId,point:local.toArray(),normal}});
   }
  }
  if(front){
@@ -121,10 +128,15 @@ export function createSelectionProbe({canvas,camera,meshes,getFeatures,project,p
   if(!targets.length)return [];
   camera.updateMatrixWorld(true);
   const ray=rayAt(camera,x/width*2-1,1-y/height*2);
+  const underPointer=visible.length<16?visible:visible.filter(mesh=>{
+   if(mesh.userData.displayRaycast||mesh.isInstancedMesh||mesh.isSkinnedMesh)return true;
+   mesh.updateMatrixWorld(true);
+   return nearAttribute(mesh.geometry?.attributes.position,mesh.matrixWorld,camera,width,height,x,y,.5);
+  });
   const features=getFeatures(),shown=p=>seenAt(camera,visible,p);
   const edges=()=>screenEdgeCandidates(targets,camera,width,height,x,y,radii.edge,strokeCache);
   if(through){
-   const hits=allMeshHits(ray,visible);
+   const hits=allMeshHits(ray,underPointer);
    if(mode==='point'){
     const pts=pointHits({meshes:targets,camera,width,height,x,y,radius:radii.point,features});
     const hidden=hiddenAtDepth(pts,camera,shown);
@@ -134,7 +146,7 @@ export function createSelectionProbe({canvas,camera,meshes,getFeatures,project,p
    return depthChoices(hits,lines,mode,features,radii.auto,hiddenAtDepth(lines,camera,shown))
     .filter(c=>!bodySelectionLocked(c.bodyId));
   }
-  let front=ray.intersectObjects(visible,false)[0];
+  let front=ray.intersectObjects(underPointer,false)[0];
   if(front&&!targets.includes(front.object)&&mode!=='edge')return [];
   if(mode==='body')return front?[{...faceChoice(front),kind:'body'}]:[];
   if(mode==='point'){

@@ -2,7 +2,7 @@ import {selectionScope} from './selection-locks.js';
 import {relatedTools} from './selection-related-tools.js';
 import {repairPlan,confirmRepair,showRepair} from './selection-repair.js';
 import {currentSelection} from './selection-session.js';
-import {openManual} from './manual-reader.js';
+import {openManual} from './manual-launcher.js';
 import {hitShape,matchingTable,mirrorSelection,filterMatchingEdges,tangentChain,centreFor} from './selection-derived.js';
 import {orientedFaces,surfaceOf} from './selection-surfaces.js';
 import {saveSelectionGroup,savedSelectionGroups,deleteSelectionGroup,selectionGroupRevision} from './selection-group-store.js';

@@ -1,5 +1,5 @@
 import {createProjectLibraryStore} from './project-library-store.js';
-import {encodeProjectDocument} from './project-codec.js';
+import {encodeProjectDocument} from './document-jobs.js';
 
 export function installProjectDrafts({anchor,getSnapshot,restore,notify}){
  const store=createProjectLibraryStore({databaseName:'forma-cad-project-drafts-v1'});
@@ -54,7 +54,7 @@ export function installProjectDrafts({anchor,getSnapshot,restore,notify}){
   latest=null;
   enqueue(async()=>{
    const {document,name,compressed,id:entryId,replaceId}=snapshot;
-   const encoded=await encodeProjectDocument(document,{compress:true});
+   const encoded=await encodeProjectDocument(document,{compress:true,draft:true});
    await store.write({id:entryId,name,compressed,savedAt:snapshot.savedAt,featureCount:document.features.length,bytes:encoded.bytes},encoded.text,{replaceId});
    if(last?.snapshot?.savedAt===snapshot.savedAt){
     indicator.hidden=false;

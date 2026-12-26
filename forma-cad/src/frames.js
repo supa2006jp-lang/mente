@@ -43,6 +43,18 @@ function inside(q,ring){
 function onPatch(q,patch){
  return inside(q,patch.boundary)&&!patch.cutouts.some(h=>inside(q,h));
 }
+// Geometry snapshots from the viewport worker use the same coordinate frame,
+// orientation and polygon tests as an interactive pick. Never cache a face ID.
+export function preparedPatches(g){
+ return meshPatches(g,cadPosition(g),g.index).map(p=>({...p,n:p.n.toArray()}));
+}
+export function installPatches(g,records){
+ const patches=meshPatches(g,cadPosition(g),g.index);
+ for(const patch of records){
+  if(patches.length>=6)break;
+  patches.push({...patch,n:new THREE.Vector3(...patch.n)});
+ }
+}
 const copyRing=ring=>ring.map(point=>point.slice());
 export function planarFace(geometry,triangle,{includeTriangles=false}={}){
  const p=cadPosition(geometry),ix=geometry.index,count=ix?ix.count:p.count;
@@ -60,6 +72,9 @@ export function planarFace(geometry,triangle,{includeTriangles=false}={}){
   outer:copyRing(patch.outer),holes:patch.holes.map(copyRing),area:patch.area,sourceIds:[]
  });
  if(hit)return face(hit);
+ // Keep ranges on cached faces even when the first caller only needs the
+ // contour. Highlighting and the coplanar command use the same patch.
+ const rangesNeeded=includeTriangles||!!patches;
  const paths=[],segments=p.array instanceof Float64Array?[]:null,triangles=[];
  const ps=[new THREE.Vector3(),new THREE.Vector3(),new THREE.Vector3()],normal=new THREE.Vector3(),side=new THREE.Vector3();
  for(let i=0;i<count;i+=3){
@@ -71,7 +86,7 @@ export function planarFace(geometry,triangle,{includeTriangles=false}={}){
   const path=projected.map(q=>({X:Math.round(q[0]*scale),Y:Math.round(q[1]*scale)}));
   if(!Clipper.Clipper.Orientation(path))path.reverse();
   paths.push(path);
-  if(includeTriangles)triangles.push({start:i,center:{X:Math.round(projected.reduce((sum,q)=>sum+q[0],0)*scale/3),Y:Math.round(projected.reduce((sum,q)=>sum+q[1],0)*scale/3)}});
+  if(rangesNeeded)triangles.push({start:i,center:{X:Math.round(projected.reduce((sum,q)=>sum+q[0],0)*scale/3),Y:Math.round(projected.reduce((sum,q)=>sum+q[1],0)*scale/3)}});
  }
  const union=new Clipper.Clipper();union.AddPaths(orderTrianglePaths(paths),Clipper.PolyType.ptSubject,true);let merged=[];union.Execute(Clipper.ClipType.ctUnion,merged,Clipper.PolyFillType.pftNonZero,Clipper.PolyFillType.pftNonZero);
  // Close only sub-micron mesh seams; preserve actual openings and disconnected faces.
@@ -90,7 +105,7 @@ export function planarFace(geometry,triangle,{includeTriangles=false}={}){
  const outer=boundary.path.map(restore),holes=cutouts.filter(h=>Math.abs(Clipper.Clipper.Area(h.path))>scale*scale*1e-6).map(h=>h.path.map(restore));
  const area=r=>Math.abs(r.reduce((s,p,i)=>s+p[0]*r[(i+1)%r.length][1]-p[1]*r[(i+1)%r.length][0],0)/2);
  const patch={n,offset,boundary,cutouts,outer,holes,area:area(outer)-holes.reduce((s,h)=>s+area(h),0)};
- if(includeTriangles){
+ if(rangesNeeded){
   const ranges=patch.triangleRanges=[];
   for(const {start,center} of triangles){
    if(!onPatch(center,patch))continue;

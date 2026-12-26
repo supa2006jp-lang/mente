@@ -1,4 +1,5 @@
 import {cadPosition} from './cad-coordinates.js';
+import {nearAttribute,nearbyPoints} from './screen-locality.js';
 import {bodySelectionLocked} from './selection-locks.js';
 import * as THREE from 'three';
 import {basisFor,planarFace,worldPoint} from './frames.js';
@@ -16,8 +17,8 @@ const screenSegments=new WeakMap();
 // Each exact hit still goes through the normal visibility and distance test.
 function nearbySegments(cache,mesh,attr,camera,width,height,x,y,tolerance){
  const cell=48,cols=Math.floor(width/cell)+1,rows=Math.floor(height/cell)+1;
- const matrix=camera.projectionMatrix.clone().multiply(camera.matrixWorldInverse).multiply(mesh.matrixWorld);
  let entry=cache.get(mesh);
+ const matrix=(entry?.scratch||new THREE.Matrix4()).multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse).multiply(mesh.matrixWorld);
  const version=attr.version??attr.data?.version;
  if(!entry||entry.attr!==attr||entry.version!==version||entry.array!==attr.array||entry.count!==attr.count||
     !matrix.equals(entry.matrix)||
@@ -43,7 +44,7 @@ function nearbySegments(cache,mesh,attr,camera,width,height,x,y,tolerance){
     bins.get(k).push(i);
    }
   }
-  entry={attr,version,array:attr.array,count:attr.count,matrix,width,height,pad,bins,large};cache.set(mesh,entry);
+  entry={attr,version,array:attr.array,count:attr.count,matrix:matrix.clone(),scratch:matrix,width,height,pad,bins,large};cache.set(mesh,entry);
  }
  const ids=entry.bins.get(Math.floor(y/cell)*cols+Math.floor(x/cell))||[];
  return entry.large.length?[...ids,...entry.large].sort((a,b)=>a-b):ids;
@@ -51,20 +52,22 @@ function nearbySegments(cache,mesh,attr,camera,width,height,x,y,tolerance){
 export function screenEdgeCandidates(meshes,camera,width,height,x,y,tolerance=10,strokeCache){
  const candidates=[];camera.updateMatrixWorld(true);
  const inView=x>=0&&x<=width&&y>=0&&y<=height&&width>0&&height>0;
- const project=p=>{const q=p.clone().project(camera);return {x:(q.x+1)*width/2,y:(1-q.y)*height/2,z:q.z};};
+ const a=new THREE.Vector3(),b=new THREE.Vector3(),p=new THREE.Vector3(),q=new THREE.Vector3();
+ const project=(world,out)=>{out.copy(world).project(camera);out.x=(out.x+1)*width/2;out.y=(1-out.y)*height/2;};
  for(const mesh of meshes){
   if(!mesh.visible)continue;
   mesh.updateMatrixWorld(true);
   const geometry=mesh.children[0]?.geometry,attr=cadPosition(geometry);
   if(!attr)continue;
+  if(inView&&meshes.length>=16&&!nearAttribute(attr,mesh.matrixWorld,camera,width,height,x,y,tolerance))continue;
   const ids=inView&&(attr.count>128||meshes.length>=16)
    ?nearbySegments(strokeCache||screenSegments,mesh,attr,camera,width,height,x,y,tolerance):null;
   if(ids&&!ids.length)continue;
   const chains=smoothEdgeChains(geometry);
-  const at=i=>new THREE.Vector3().fromBufferAttribute(attr,i).applyMatrix4(mesh.matrixWorld);
   for(let j=0;j<(ids?ids.length:attr.count/2);j++){
    const i=ids?ids[j]:j*2;
-   const a=at(i),b=at(i+1),p=project(a),q=project(b);
+   a.fromBufferAttribute(attr,i).applyMatrix4(mesh.matrixWorld);b.fromBufferAttribute(attr,i+1).applyMatrix4(mesh.matrixWorld);
+   project(a,p);project(b,q);
    if(p.z< -1||p.z>1||q.z< -1||q.z>1)continue;
    const dx=q.x-p.x,dy=q.y-p.y,len=dx*dx+dy*dy;
    if(len<.01)continue;
@@ -72,7 +75,7 @@ export function screenEdgeCandidates(meshes,camera,width,height,x,y,tolerance=10
    const offsetX=x-p.x-dx*t,offsetY=y-p.y-dy*t,distance=Math.hypot(offsetX,offsetY);
    if(distance>tolerance)continue;
    const point=a.clone().lerp(b,t);
-   candidates.push({mesh,a,b,point,distance,offsetX,offsetY,depth:point.clone().project(camera).z,
+   candidates.push({mesh,a:a.clone(),b:b.clone(),point,distance,offsetX,offsetY,depth:point.clone().project(camera).z,
     circle:geometry.userData.circularEdges?.get(i),arc:chains.has(i)?undefined:geometry.userData.arcEdges?.get(i),curve:chains.get(i)});
   }
  }
@@ -107,7 +110,9 @@ export function screenMidpointCandidates(meshes,camera,width,height,x,y,edges=[]
   if(!mesh.visible)continue;
   mesh.updateMatrixWorld(true);
   const id=mesh.userData.bodyId,near=nearEdges.get(id);
-  for(const ref of mesh.userData.references||[]){
+  const references=mesh.userData.references||[];
+  // A long edge can nominate its midpoint far outside the search radius.
+  for(const ref of near?references:nearbyPoints(references,camera,width,height,x,y,tolerance,mesh.matrixWorld)){
    if(ref.kind!=='midpoint')continue;
    world.fromArray(ref.point).applyMatrix4(mesh.matrixWorld);p.copy(world).project(camera);
    if(p.z<-1||p.z>1||Math.abs(p.x)>1||Math.abs(p.y)>1)continue;

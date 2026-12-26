@@ -1,0 +1,1 @@
+function c(e=import.meta.url,t=globalThis.document){let r=new URL(e);if(r.search)return r.search;let s=t?.querySelector?.('script[src^="app.js?"],script[src*="/app.js?"]');return s?.src?new URL(s.src,e).search:""}function n(e,t=import.meta.url){let r=new URL(e,t);return r.search=c(t),r}export{c as a,n as b};

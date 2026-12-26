@@ -1,7 +1,8 @@
+import {assetUrl} from './asset-url.js';
 import {KernelClient} from './kernel-client.js';
 import {sketchAnalysisBodies} from './sketch-region-analysis.js';
 export function createSketchRegionClient(){
- const client=new KernelClient(()=>{const url=new URL('sketch-analysis-worker.js',import.meta.url);url.search=new URL(import.meta.url).search;return new Worker(url,{type:'module'});});let cached=null,pending=null,revision=0;
+ const client=new KernelClient(()=>{const url=assetUrl('sketch-analysis-worker.js');return new Worker(url,{type:'module'});});let cached=null,pending=null,revision=0;
  const signature=(features,meshes)=>JSON.stringify([features.filter(f=>f.kind==='sketch'),[...meshes].filter(([,m])=>m.visible).map(([id,m])=>{m.updateWorldMatrix(true,false);return [id,m.geometry.uuid,m.matrixWorld.elements];})]);
  function cancel(){revision++;client.reset();pending=null;}
  function read(features,meshes){const key=signature(features,meshes);return cached?.key===key?cached.result:null;}

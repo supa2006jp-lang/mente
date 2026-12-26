@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "node node_modules/esbuild-wasm/bin/esbuild src/app.js src/kernel-worker.js src/sketch-analysis-worker.js src/model-rebuild-worker.js src/sculpt-worker.js src/print-inspection-worker.js src/rib-gcode-worker.js --bundle --minify --format=esm --outdir=dist --external:node:module && node scripts/copy-kernel.mjs",
+    "build": "node scripts/copy-kernel.mjs",
     "start": "node server.mjs",
     "test": "node --test tests/*.test.js",
     "test:commands": "node scripts/check-commands.mjs",

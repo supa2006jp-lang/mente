@@ -4,6 +4,7 @@ import {cylindricalSelection} from './cylindrical-selection.js';
 import {planarFace} from './frames.js';
 import {regionFaceGeometry} from './regions.js';
 import {roundPointMaterial} from './round-point-material.js';
+import {waitingForSelection} from './viewport-details.js';
 
 const vec=p=>p.isVector3?p:new THREE.Vector3(...p);
 const clamp=(n,min,max)=>Math.max(min,Math.min(max,n));
@@ -34,6 +35,30 @@ export function createSelectionView({scene,host,canvas,renderer,camera,meshes,ge
  function show(c,behind=false){
   const hit=c?.hit,mesh=hit?.mesh||hit?.object;
   if(!mesh||c.kind==='body'&&!behind){remove();return;}
+  // A hover must not repeat a pending polygon union or cylinder fit on the UI
+  // thread. Keep a single moving indicator until the exact contour is ready.
+  const waiting=c.kind==='face'&&!behind&&!lens&&hit.point&&waitingForSelection(mesh.geometry);
+  if(waiting&&!waiting.signal.aborted){
+   if(ref?.waiting!==waiting||ref.mesh!==mesh){
+    remove();
+    const g=new THREE.BufferGeometry().setFromPoints([hit.point]);
+    mark=new THREE.Points(g,roundPointMaterial({color:0x24c9f2,size:9,sizeAttenuation:false,depthTest:false,depthWrite:false}));
+    mark.renderOrder=115;mark.raycast=()=>{};mark.userData.viewportHighlight=true;
+    scene.add(mark);host.dataset.pickPreview='pending-face';
+    const ticket=ref={waiting,mesh,current:c};
+    waiting.done.then(()=>{
+     if(ref!==ticket)return;
+     remove();
+     if(!waiting.signal.aborted&&mesh.visible&&meshes.get(mesh.userData.bodyId)===mesh)show(ticket.current);
+    });
+   }else{
+    ref.current=c;
+    const p=mark.geometry.attributes.position;
+    p.setXYZ(0,hit.point.x,hit.point.y,hit.point.z);p.needsUpdate=true;
+    mark.frustumCulled=false;
+   }
+   renderHighlight();return;
+  }
   if(ref&&ref.kind===c.kind&&ref.mesh===mesh&&ref.geometry===mesh.geometry&&ref.behind===behind){
    if(c.kind==='body')return;
    if(c.kind==='face'&&(ref.faceIndex===hit.faceIndex||ref.ranges?.some(r=>hit.faceIndex*3>=r.start&&hit.faceIndex*3<r.start+r.count)))return;

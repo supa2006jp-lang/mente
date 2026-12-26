@@ -1,0 +1,40 @@
+import {encodeProjectDocument as encode,decodeProjectDocument as decode} from './project-codec.js';
+import {versionedWorker,jobWorker} from './job-worker.js';
+import {displayStore,optionalStore} from './display-store.js';
+import {measureWork} from './work-timings.js';
+
+// Keep a large draft compression from delaying a foreground file operation.
+const client=()=>jobWorker(()=>versionedWorker('document-worker.js'),{timeout:180000,idle:45000});
+const drafts=client(),files=client();
+const supported=()=>typeof window!=='undefined'&&typeof Worker==='function';
+async function perform(worker,payload,local){
+ try{return await worker.run(()=>({payload}));}
+ catch(e){
+  if(e.workerResponse)throw e; // Do not retry invalid or over-limit files.
+  return local();
+ }
+}
+export function decodeProjectDocument(text,options){
+ const background=supported()&&typeof text==='string'&&(text.length>=131072||text.includes('"brep"')||text.includes('"forma-cad-compressed"'));
+ return measureWork('ファイルの展開と読込',()=>background
+  ?perform(files,{action:'decode',text,options},()=>decode(text,options)):decode(text,options));
+}
+export function encodeProjectDocument(document,{draft=false,...options}={}){
+ return measureWork(draft?'下書きの自動保存':options.compress?'軽量保存の準備':'ファイル保存の準備',async()=>{
+  if(!supported()||options.documentOnly)return encode(document,options);
+  const {pendingPreview,...settings}=options;
+  const preview=await pendingPreview;
+  const data=preview?{...document,preview}:document;
+  return perform(draft?drafts:files,{action:'encode',document:data,options:settings},()=>encode(data,settings));
+ });
+}
+export async function displayVerification(key){
+ if(!key)return null;
+ const read=await optionalStore(()=>displayStore.read(key));
+ if(!read)return null;
+ return {verified:read.data?.verified===key,remember:result=>{
+  // Never elide a warning or assume a repaired mesh was already saved.
+  if(result.records?.length===0&&result.warnings?.length===0)
+   return optionalStore(()=>displayStore.write(key,read.revision,{verified:key},512));
+ }};
+}

@@ -1,7 +1,19 @@
-const encoder=new TextEncoder();
+import {fingerprint} from './display-store.js';
+async function numericKey(data){
+ if(!data)return null;
+ // Keep exact doubles for ordinary coordinates. Never coerce invalid or
+ // non-numeric arrays into valid mesh indices while looking for a hit.
+ if(Array.isArray(data)){
+  if(data.length<256||!data.every(Number.isFinite))return ['array',data];
+  data=Float64Array.from(data);
+ }
+ if(ArrayBuffer.isView(data))return [data.constructor.name,data.byteLength,await fingerprint(data)];
+ return ['other',data];
+}
 export async function exportGeometryKey(body,options={}){
- const bytes=encoder.encode(JSON.stringify({engine:2,...options,id:body.id,brep:body.brep||null,vertices:body.vertices,triangles:body.triangles,colors:body.colors,color:body.color}));
- return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),n=>n.toString(16).padStart(2,'0')).join('');
+ const vertices=await numericKey(body.vertices),triangles=await numericKey(body.triangles);
+ const brep=body.brep?await fingerprint(body.brep):null;
+ return fingerprint(JSON.stringify({engine:3,...options,id:body.id,brep,vertices,triangles,colors:body.colors,color:body.color}));
 }
 // Estimate the structured clone directly, without serialising large arrays of
 // coordinates to a second, often much larger, JSON string.

@@ -89,7 +89,7 @@ function arrangeSupport(support){
  const pick=disclosure(support,'selection','選択'),tools=disclosure(support,'tools','補助ツール');
  const id=name=>document.getElementById(name);
  menuGroup(tools.panel,'設計・組立',['dimension-sets-open','model-notes-open','parts-report-open','shared-design-library-open','linked-copies-open','machining-recipes-open','motion-review-open','completion-criteria-open'].map(id));
- menuGroup(tools.panel,'表示・確認',[id('focus-workspace-open'),id('view-bookmarks-open'),id('batch-visibility-open'),id('surface-compare-open'),support.querySelector('[data-size]')]);
+ menuGroup(tools.panel,'表示・確認',[id('focus-workspace-open'),id('view-bookmarks-open'),id('batch-visibility-open'),id('surface-compare-open'),support.querySelector('[data-size]'),id('workspace-speed-open')]);
  const management=menuGroup(tools.panel,'印刷・ファイル',[support.querySelector('[data-profile]'),...['workspace-fit-open','variant-batch-open','workspace-parts-open','workspace-updates-open','export-repair-history-open'].map(id)]);
  // Additional support commands may be installed by the chat build or a feature.
  function groupNewCommands(){

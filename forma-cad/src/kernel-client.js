@@ -1,3 +1,4 @@
+import {assetUrl} from './asset-url.js';
 import {LayoutCheckpoints} from './rib-layout-checkpoints.js';
 import {cadErrorAdvice} from './cad-error-advice.js';
 import {compactExtrusionRequest} from './kernel-transfer.js';
@@ -70,7 +71,7 @@ export function kernelTimeout(features,spec){
  return support?180000:90000;
 }
 export class KernelClient {
- constructor(factory=()=>{const url=new URL('kernel-worker.js',import.meta.url);url.search=new URL(import.meta.url).search;return new Worker(url,{type:'module'});},{filletTrialTimeout=4000,idleTimeoutMs=30000}={}){this.idleTimeoutMs=idleTimeoutMs;this.idleTimer=null;this.layoutCheckpoints=new LayoutCheckpoints();this.factory=factory;this.filletTrialTimeout=filletTrialTimeout;this.worker=null;this.pending=new Map();this.next=0;this.active=null;liveClients.add(new WeakRef(this));}
+ constructor(factory=()=>{const url=assetUrl('kernel-worker.js');return new Worker(url,{type:'module'});},{filletTrialTimeout=4000,idleTimeoutMs=30000}={}){this.idleTimeoutMs=idleTimeoutMs;this.idleTimer=null;this.layoutCheckpoints=new LayoutCheckpoints();this.factory=factory;this.filletTrialTimeout=filletTrialTimeout;this.worker=null;this.pending=new Map();this.next=0;this.active=null;liveClients.add(new WeakRef(this));}
  // Worker heaps (including OpenCascade WASM) cannot shrink in place. A
  // complete model is supplied with the next request, so restart on demand.
  releaseIfIdle(){
