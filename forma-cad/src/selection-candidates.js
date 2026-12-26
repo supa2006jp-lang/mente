@@ -9,7 +9,67 @@ const rounded=v=>Math.round(v*1e4)/1e4;
 export function edgeCandidateKey(hit){const curve=hit.arc||hit.circle,body=hit.mesh.userData.bodyId;if(hit.curve)return body+':curve:'+hit.curve.key;if(hit.arc)return body+':arc:'+hit.arc.key;if(hit.circle)return body+':circle:'+curve.center.map(rounded).join(',')+':'+rounded(curve.radius);return body+':edge:'+ [hit.a.toArray().map(rounded).join(','),hit.b.toArray().map(rounded).join(',')].sort().join('|');}
 export function faceCandidateKey(hit,features=[]){const g=hit.object.geometry,body=hit.object.userData.bodyId,group=cadFaceGroup(g,hit.faceIndex);if(group)return cadFaceKey(body,group);const n=hit.face.normal;for(const f of [...features].reverse()){if(f.kind==='extrusion'&&f.id===body&&f.profile==='circle'){const axis=basisFor(f).n;if(Math.abs(n.dot(axis))<.05){const delta=hit.point.clone().sub(new THREE.Vector3(f.x,f.y,f.z)),radius=delta.addScaledVector(axis,-delta.dot(axis)).length(),r=f.diameter/2;for(const expected of f.mode==='thin'?[r+(f.side==='outside'?f.wall:f.side==='center'?f.wall/2:0),r-(f.side==='inside'?f.wall:f.side==='center'?f.wall/2:0)]:[r])if(Math.abs(radius-expected)<Math.max(.002,expected*.003))return body+':cylinder:'+rounded(expected);}}}return body+':plane:'+n.toArray().map(rounded).join(',')+':'+rounded(n.dot(hit.point));}
 export function allMeshHits(raycaster,meshes){const sides=new Map(),first=raycaster.firstHitOnly;try{raycaster.firstHitOnly=false;for(const mesh of meshes)for(const material of [].concat(mesh.material)){if(!sides.has(material))sides.set(material,material.side);material.side=THREE.DoubleSide;}return raycaster.intersectObjects(meshes,false);}finally{for(const [material,side]of sides)material.side=side;raycaster.firstHitOnly=first;}}
-export function screenEdgeCandidates(meshes,camera,width,height,x,y,tolerance=10){const candidates=[];camera.updateMatrixWorld(true);const project=p=>{const q=p.clone().project(camera);return {x:(q.x+1)*width/2,y:(1-q.y)*height/2,z:q.z};};for(const mesh of meshes){if(!mesh.visible)continue;mesh.updateMatrixWorld(true);const geometry=mesh.children[0]?.geometry,attr=cadPosition(geometry);if(!attr)continue;const chains=smoothEdgeChains(geometry);for(let i=0;i<attr.count;i+=2){const a=new THREE.Vector3().fromBufferAttribute(attr,i).applyMatrix4(mesh.matrixWorld),b=new THREE.Vector3().fromBufferAttribute(attr,i+1).applyMatrix4(mesh.matrixWorld),p=project(a),q=project(b);if(p.z<-1||p.z>1||q.z<-1||q.z>1)continue;const dx=q.x-p.x,dy=q.y-p.y,len=dx*dx+dy*dy;if(len<.01)continue;const t=Math.max(0,Math.min(1,((x-p.x)*dx+(y-p.y)*dy)/len)),offsetX=x-p.x-dx*t,offsetY=y-p.y-dy*t,distance=Math.hypot(offsetX,offsetY);if(distance>tolerance)continue;const point=a.clone().lerp(b,t);candidates.push({mesh,a,b,point,distance,offsetX,offsetY,depth:point.clone().project(camera).z,circle:geometry.userData.circularEdges?.get(i),arc:chains.has(i)?undefined:geometry.userData.arcEdges?.get(i),curve:chains.get(i)});}}return candidates.sort((a,b)=>Math.abs(a.distance-b.distance)>.25?a.distance-b.distance:a.depth-b.depth);}
+// Build this coarse screen index only for the duration of a paint stroke.
+// Each exact hit still goes through the normal visibility and distance test.
+function nearbySegments(cache,mesh,attr,camera,width,height,x,y,tolerance){
+ const cell=48,cols=Math.floor(width/cell)+1,rows=Math.floor(height/cell)+1;
+ const matrix=camera.projectionMatrix.clone().multiply(camera.matrixWorldInverse).multiply(mesh.matrixWorld);
+ let entry=cache.get(mesh);
+ if(!entry||entry.attr!==attr||entry.version!==attr.version||!matrix.equals(entry.matrix)||
+    entry.width!==width||entry.height!==height||entry.pad<tolerance){
+  const bins=new Map(),large=[],a=new THREE.Vector3(),b=new THREE.Vector3();
+  const project=(v,i)=>{
+   v.fromBufferAttribute(attr,i).applyMatrix4(matrix);
+   v.x=(v.x+1)*width/2;v.y=(1-v.y)*height/2;
+  };
+  const pad=tolerance+.001;
+  for(let i=0;i<attr.count;i+=2){
+   project(a,i);project(b,i+1);
+   if(a.z< -1||a.z>1||b.z< -1||b.z>1)continue;
+   const left=Math.max(0,Math.floor((Math.min(a.x,b.x)-pad)/cell));
+   const right=Math.min(cols-1,Math.floor((Math.max(a.x,b.x)+pad)/cell));
+   const top=Math.max(0,Math.floor((Math.min(a.y,b.y)-pad)/cell));
+   const bottom=Math.min(rows-1,Math.floor((Math.max(a.y,b.y)+pad)/cell));
+   if(left>right||top>bottom)continue;
+   if((right-left+1)*(bottom-top+1)>64){large.push(i);continue;}
+   for(let r=top;r<=bottom;r++)for(let c=left;c<=right;c++){
+    const k=r*cols+c;
+    if(!bins.has(k))bins.set(k,[]);
+    bins.get(k).push(i);
+   }
+  }
+  entry={attr,version:attr.version,matrix,width,height,pad,bins,large};cache.set(mesh,entry);
+ }
+ const ids=entry.bins.get(Math.floor(y/cell)*cols+Math.floor(x/cell))||[];
+ return entry.large.length?[...ids,...entry.large].sort((a,b)=>a-b):ids;
+}
+export function screenEdgeCandidates(meshes,camera,width,height,x,y,tolerance=10,strokeCache){
+ const candidates=[];camera.updateMatrixWorld(true);
+ const project=p=>{const q=p.clone().project(camera);return {x:(q.x+1)*width/2,y:(1-q.y)*height/2,z:q.z};};
+ for(const mesh of meshes){
+  if(!mesh.visible)continue;
+  mesh.updateMatrixWorld(true);
+  const geometry=mesh.children[0]?.geometry,attr=cadPosition(geometry);
+  if(!attr)continue;
+  const chains=smoothEdgeChains(geometry);
+  const ids=strokeCache&&attr.count>128?nearbySegments(strokeCache,mesh,attr,camera,width,height,x,y,tolerance):null;
+  const at=i=>new THREE.Vector3().fromBufferAttribute(attr,i).applyMatrix4(mesh.matrixWorld);
+  for(let j=0;j<(ids?ids.length:attr.count/2);j++){
+   const i=ids?ids[j]:j*2;
+   const a=at(i),b=at(i+1),p=project(a),q=project(b);
+   if(p.z< -1||p.z>1||q.z< -1||q.z>1)continue;
+   const dx=q.x-p.x,dy=q.y-p.y,len=dx*dx+dy*dy;
+   if(len<.01)continue;
+   const t=Math.max(0,Math.min(1,((x-p.x)*dx+(y-p.y)*dy)/len));
+   const offsetX=x-p.x-dx*t,offsetY=y-p.y-dy*t,distance=Math.hypot(offsetX,offsetY);
+   if(distance>tolerance)continue;
+   const point=a.clone().lerp(b,t);
+   candidates.push({mesh,a,b,point,distance,offsetX,offsetY,depth:point.clone().project(camera).z,
+    circle:geometry.userData.circularEdges?.get(i),arc:chains.has(i)?undefined:geometry.userData.arcEdges?.get(i),curve:chains.get(i)});
+  }
+ }
+ return candidates.sort((a,b)=>Math.abs(a.distance-b.distance)>.25?a.distance-b.distance:a.depth-b.depth);
+}
 
 // The full 10 CSS px search is useful for Tab, edge tools and empty background.
 // On a surface default to the painted stroke. A lens scales the radius down

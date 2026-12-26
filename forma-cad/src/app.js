@@ -1781,6 +1781,7 @@ function handleToolEscape(e){
  performToolEscape();
 }
 function performToolEscape(){
+ if(selectionAssist?.escape())return;
  const snapDialog=$('sketch-snap-options');if(snapDialog?.open){snapDialog.close();return;}
  if(closeTopMenu()||solidWorkflow.escape()||solidActions?.escape())return;
  if(splitDrag){endSplitDrag({pointerId:splitDrag.id,type:'pointercancel'});return;}
@@ -2506,7 +2507,7 @@ async function readProjectDocument(text){
  try{supportFailure=printSupportFailureFromDocument(documentData);}catch(error){supportFailureWarning=error.message;}
  const progressive=needsProgressiveProjectDisplay(validated);
  const repair=!progressive&&validated.some(f=>(f.cadResult?.outputs||f.outputs||[]).some(o=>o.brep))?await kernelClient.run(validated,{type:'repairProjectDisplay',prepareSave:'reuse'}):{records:[],warnings:[]};
- const next=importBodyAppearance(applyProjectDisplayRepairs(validated,repair.records),documentData.modelInfo);await legacyRebuild.prepare(next);return {next,preparedSave:repair.compacted,dimensions:resolveDimensionRules(documentData.namedDimensions,readEngineeringState(documentData.engineeringState).dimensionRules),drawingData:readDrawingState(documentData.drawing),measurementData:readMeasurementState(documentData.measurements),preview:repair.records.length?null:documentData.preview,compressed,progressive,displayRepair:{count:repair.records.length,warnings:repair.warnings},supportFailure,supportFailureWarning,sculptDraft:readPublicSculptDraft(documentData),projectSessionData:{ribViewState:documentData.ribViewState,ribSearches:documentData.ribSearches,engineeringState:readEngineeringState(documentData.engineeringState),usabilityState:readUsabilityState(documentData.usabilityState),workflowState:documentData.workflowState,exportRepairHistory:documentData.exportRepairHistory,fitCalibrations:documentData.fitCalibrations,ribCalibrations:readRibCalibrations(documentData.ribCalibrations),ribPresets:readRibPresets(documentData.ribPresets),ribTrials:readRibTrials(documentData.ribTrials),printProfile:readPrintProfile(documentData.printProfile||documentData.chatWorkspace?.printSettings),chatWorkspace:documentData.chatWorkspace,chatHistory:documentData.chatHistory}};
+ const next=importBodyAppearance(applyProjectDisplayRepairs(validated,repair.records),documentData.modelInfo);await legacyRebuild.prepare(next);return {next,preparedSave:repair.compacted,dimensions:resolveDimensionRules(documentData.namedDimensions,readEngineeringState(documentData.engineeringState).dimensionRules),drawingData:readDrawingState(documentData.drawing),measurementData:readMeasurementState(documentData.measurements),preview:repair.records.length?null:documentData.preview,compressed,progressive,displayRepair:{count:repair.records.length,warnings:repair.warnings},supportFailure,supportFailureWarning,sculptDraft:readPublicSculptDraft(documentData),projectSessionData:{selectionGroups:documentData.selectionGroups,ribViewState:documentData.ribViewState,ribSearches:documentData.ribSearches,engineeringState:readEngineeringState(documentData.engineeringState),usabilityState:readUsabilityState(documentData.usabilityState),workflowState:documentData.workflowState,exportRepairHistory:documentData.exportRepairHistory,fitCalibrations:documentData.fitCalibrations,ribCalibrations:readRibCalibrations(documentData.ribCalibrations),ribPresets:readRibPresets(documentData.ribPresets),ribTrials:readRibTrials(documentData.ribTrials),printProfile:readPrintProfile(documentData.printProfile||documentData.chatWorkspace?.printSettings),chatWorkspace:documentData.chatWorkspace,chatHistory:documentData.chatHistory}};
 }
 const projectLibrary=createProjectLibrary({parse:readProjectDocument,onChoose:item=>projectLoadPreview.show(item),getRevision:()=>toolCancelRevision,getModified:()=>modified});
 $('load-images').onclick=()=>{projectLoadPreview.cancel();projectLibrary.open();};
@@ -3120,7 +3121,7 @@ function commitBodySelection(previous){previous=new Set([...previous].filter(id=
  host.dataset.selectedBodyCount=String(previous.size);$('measurement').hidden=!previous.size;$('measurement-title').textContent=previous.size+' ボディを選択';$('measurement-length').textContent=previous.size===1?bodyDisplayName(selectedBody):'ボディ全体';$('measurement-angle').textContent='Ctrl＋クリックで追加・解除 / Deleteで削除';$('status').textContent=previous.size+' ボディを選択';
 }
 function selectionBodyIds(){return [...new Set([...selectedBodies,...selectedFaces.map(f=>f.bodyId),...selectedEdges.map(e=>e.bodyId),selectedFace?.bodyId,selectedSurface?.bodyId])].filter(id=>meshes.get(id)?.visible&&!bodySelectionLocked(id));}
-function setSelectionMode(value){selectionAssist?.reset();const bodyIds=value==='body'&&stage==='model'&&!sketch&&!pendingExtrude?selectionBodyIds():[];patternCenter=null;selectionPicker?.close();if(value==='edge')bodyDisplay?.stopExploded();selectionMode=value;clearEdgeSelection();clearFaceSelection();selectedFace=null;selectedSurface=null;selectedBody=null;chosenRegion=null;fragmentSelection=null;hoverEdge=null;edgeSelectionMode=value==='edge';$('measurement').hidden=true;host.dataset.selectionMode=value;updateCenterMarkers();if(bodyIds.length)commitBodySelection(new Set(bodyIds));}
+function setSelectionMode(value){selectionAssist?.reset({keepMirror:['edge','face','auto'].includes(value)});const bodyIds=value==='body'&&stage==='model'&&!sketch&&!pendingExtrude?selectionBodyIds():[];patternCenter=null;selectionPicker?.close();if(value==='edge')bodyDisplay?.stopExploded();selectionMode=value;clearEdgeSelection();clearFaceSelection();selectedFace=null;selectedSurface=null;selectedBody=null;chosenRegion=null;fragmentSelection=null;hoverEdge=null;edgeSelectionMode=value==='edge';$('measurement').hidden=true;host.dataset.selectionMode=value;updateCenterMarkers();if(bodyIds.length)commitBodySelection(new Set(bodyIds));}
 $('selection-mode').onchange=e=>setSelectionMode(e.target.value);
 let edgeSelectionPreview=null,compartmentPreview=null,shownCompartmentFaces=[];
 interiorEdgeTool=createInteriorEdgeTool({onPreview:showEdgeSelectionPreview,onFillet:openSelectedEdgeFillet,container:$('measurement'),getFeatures:()=>features,getSelectedEdge:()=>selectedEdges.length===1?selectedEdges[0]:null,getSelectedFaces:()=>selectedFaces.map(({bodyId,point,normal})=>({bodyId,point,normal})),isBodyVisible:id=>meshes.get(id)?.visible,getSelectionKey:()=>JSON.stringify([[...selectedBodies],selectedFaces.map(f=>[f.bodyId,f.key,f.geometry?.uuid,f.point]),selectedFace?.id,selectedSurface?.faceId,selectedEdges.map(e=>[e.bodyId,e.point])]),notify,onSelect:(edges,analysis,mode)=>{
@@ -4324,7 +4325,7 @@ function clearEdgeSelection(){showEdgeSelectionPreview([]);delete host.dataset.i
 function findScreenEdge(event,bodies=meshes,faceHit=null){
  if(bodyDisplay?.exploded)return null;
  return directScreenEdge({bodies,camera,event,rect:renderer.domElement.getBoundingClientRect(),
-  radii:selectionAssist?.radii()??pickRadii(),getFace:typeof faceHit==='function'?faceHit:()=>faceHit});
+  radii:selectionAssist?.radii(event)??pickRadii(),getFace:typeof faceHit==='function'?faceHit:()=>faceHit});
 }
 // Only narrow the direct hit area when a face competes with the edge.
 // Axis tools and operations that request an edge keep the larger target.
@@ -5085,8 +5086,14 @@ boxSelection=installBoxSelection(renderer.domElement,host,{
   const addSketches=hits=>{selectedSketchSegments=retained;for(const [id,indices]of hits){if(!selectedSketchSegments.has(id))selectedSketchSegments.set(id,new Set());for(const i of indices)selectedSketchSegments.get(id).add(i);}if(selectedSketchSegments.size)showSketchSelection();};
   down=null;hoverEdge=null;
   if(selectionMode==='body'){const ids=bodyDisplay?bodyDisplay.withDisplay(()=>rangeBodyIds(features,[...meshes.values()].filter(m=>!bodySelectionLocked(m.userData.bodyId)),camera,host.clientWidth,host.clientHeight,rect)):rangeBodyIds(features,[...meshes.values()].filter(m=>!bodySelectionLocked(m.userData.bodyId)),camera,host.clientWidth,host.clientHeight,rect);chooseBodyRange(ids,rect.add);addSketches(rangeSketchHits(visibleSketchFeatures(),camera,host.clientWidth,host.clientHeight,rect));return;}
-  if(selectionMode==='edge'){const hits=rangeEdgeHits([...meshes.values()].filter(m=>!bodySelectionLocked(m.userData.bodyId)),camera,host.clientWidth,host.clientHeight,rect);if(!rect.add)clearEdgeSelection();for(const hit of hits)chooseEdgeHit(hit,true,false);return;}
-  const hits=bodyDisplay?bodyDisplay.withDisplay(()=>rangeFaceHits(features,[...meshes.values()].filter(m=>!bodySelectionLocked(m.userData.bodyId)),camera,host.clientWidth,host.clientHeight,rect)):rangeFaceHits(features,[...meshes.values()].filter(m=>!bodySelectionLocked(m.userData.bodyId)),camera,host.clientWidth,host.clientHeight,rect);if(bodyDisplay?.exploded)for(const hit of hits)hit.point.sub(bodyDisplay.offset(hit.object.userData.bodyId));const sketchHits=rangeSketchHits(visibleSketchFeatures(),camera,host.clientWidth,host.clientHeight,rect);if(selectionMode==='auto'&&sketchHits.size&&(stage==='sketch'||!hits.length)){if(!rect.add){clearEdgeSelection();clearFaceSelection();selectedFace=null;selectedSurface=null;chosenRegion=null;}for(const [id,indices] of sketchHits){if(!selectedSketchSegments.has(id))selectedSketchSegments.set(id,new Set());for(const i of indices)selectedSketchSegments.get(id).add(i);}selected=null;dropPreview();showSketchSelection();return;}if(!rect.add)clearSketchSelection();
+  if(!sketch)rect.scope=selectionAssist?.rangeScope;
+  if(selectionMode==='edge'){
+   const hits=rangeEdgeHits([...meshes.values()],camera,host.clientWidth,host.clientHeight,rect);
+   if(!rect.add)clearEdgeSelection();
+   for(const hit of hits)chooseEdgeHit(hit,true,false);
+   requestViewportRender();return;
+  }
+  const hits=bodyDisplay?bodyDisplay.withDisplay(()=>rangeFaceHits(features,[...meshes.values()],camera,host.clientWidth,host.clientHeight,rect)):rangeFaceHits(features,[...meshes.values()],camera,host.clientWidth,host.clientHeight,rect);if(bodyDisplay?.exploded)for(const hit of hits)hit.point.sub(bodyDisplay.offset(hit.object.userData.bodyId));const sketchHits=rangeSketchHits(visibleSketchFeatures(),camera,host.clientWidth,host.clientHeight,rect);if(selectionMode==='auto'&&sketchHits.size&&(stage==='sketch'||!hits.length)){if(!rect.add){clearEdgeSelection();clearFaceSelection();selectedFace=null;selectedSurface=null;chosenRegion=null;}for(const [id,indices] of sketchHits){if(!selectedSketchSegments.has(id))selectedSketchSegments.set(id,new Set());for(const i of indices)selectedSketchSegments.get(id).add(i);}selected=null;dropPreview();showSketchSelection();return;}if(!rect.add)clearSketchSelection();
   if(!rect.add){clearEdgeSelection();clearFaceSelection();selectedFace=null;selectedSurface=null;chosenRegion=null;$('measurement').hidden=true;}
   await chooseFaceRange(hits,rect.add);if(features!==original)return;if(selectionMode==='auto')addSketches(sketchHits);
   $('status').textContent=selectedFaces.length+' 面を選択 · 全コマンド → プレス／プル';notify(selectedFaces.length?'範囲内の '+selectedFaces.length+' 面を選択しました':'選択範囲に対象の面がありません');
@@ -7856,7 +7863,9 @@ for(const method of ['intersectObject','intersectObjects']){const original=rayca
 window.addEventListener('forma-workflow-restored',()=>{workflowDocumentEpoch++;hiddenBodies.clear();for(const id of workflowState().hiddenBodies)if(meshes.has(id))hiddenBodies.add(id);for(const [id,m]of meshes)m.visible=!hiddenBodies.has(id);bodyDisplay?.rebuild();sectionControl?.refresh();renderTree();});
 window.addEventListener('forma-workflow-settings',()=>{modified=true;renderProjectSaveStatus();});
 window.addEventListener('forma-export-repair-change',()=>{modified=true;renderProjectSaveStatus();});
-window.addEventListener('forma-project-settings',event=>{if(!event.detail.restoring){modified=true;renderProjectSaveStatus();}});
+const flagProjectEdit=()=>{modified=true;renderProjectSaveStatus();};
+window.addEventListener('forma-project-settings',event=>{if(!event.detail.restoring)flagProjectEdit();});
+window.addEventListener('forma-selection-groups-changed',flagProjectEdit);
 
 installAdvancedWorkspace({source:()=>features,notify,
  snapshot:()=>projectSaveSnapshot({documentOnly:true}),
@@ -7918,7 +7927,7 @@ function setupSelectionAssist(){
   host,canvas:renderer.domElement,renderer,scene,camera,meshes,render:requestViewportRender,project:screenPoint,
   getFeatures:()=>features,getMode:()=>selectionMode,preferPlane:()=>faceSelectionFeedback?.preferPlane,
   getState:()=>({point:patternCenter,faces:selectedFaces,edges:selectedEdges,bodies:selectedBodies}),
-  ready,notify,choose,markEdge,restore,closeCandidates,allowed:id=>!solidActionUnavailable(id),
+  ready,notify,bodyName:bodyDisplayName,choose,markEdge,restore,closeCandidates,allowed:id=>!solidActionUnavailable(id),
   overSketch:event=>selectionMode==='auto'&&regionList.length>0&&!!pickProfileRegion(event),
   cancelBox:()=>{boxSelection?.cancel();down=null;clearTimeout(pendingEdgeHover);},
   pathPreview:route=>{

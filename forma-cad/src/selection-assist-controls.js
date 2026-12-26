@@ -1,3 +1,4 @@
+import {selectionToolStyle} from './selection-tool-style.js';
 const css=`
 #selection-assist-open {font:inherit;white-space:nowrap;line-height:1.2;border:1px solid #567383;background:#243948;color:#e5f5fb;border-radius:5px;min-height:27px;padding:3px 7px}
 #selection-assist-open[aria-expanded=true],#selection-assist-open:hover {background:#146780;color:white}
@@ -36,7 +37,7 @@ const sensitivityHelp={
  wide:'辺から4 px以内を優先。辺が狙いにくいときに。'
 };
 export function selectionControls({host,onChange,onThrough,onUndo}){
- const style=document.createElement('style');style.textContent=css;document.head.append(style);
+ const style=document.createElement('style');style.textContent=css+selectionToolStyle;document.head.append(style);
  const doc=document,modes=doc.querySelector('#workspace-support [data-modes]')||doc.querySelector('.top-menu-selection [data-modes]');
  const launch=doc.createElement('button');launch.id='selection-assist-open';launch.type='button';
  launch.textContent='選択補助 ▾';launch.setAttribute('aria-expanded','false');launch.setAttribute('aria-controls','selection-assist-panel');
@@ -49,8 +50,7 @@ export function selectionControls({host,onChange,onThrough,onUndo}){
  <button type="button" class="pick-action" id="undo-selection" disabled>選択を1つ戻す <kbd>Backspace</kbd></button>
  <div class="pick-legend"><b style="--mark:#13bce5">面 <kbd>F</kbd></b><b style="--mark:#ff8515">辺 <kbd>G</kbd></b><b style="--mark:#00a96b">点</b></div>
  <p>F・G・H は押している間だけ有効です。奥の候補は Tab で切り替えられます。</p>
- <strong>5倍ルーペ</strong>
- <p>立体の上で左ボタンを長押しし、拡大した中で狙いを合わせて離します。Esc で中止できます。</p>`;
+ <p><b>5倍ルーペ</b>　立体の上で左ボタンを長押し。狙って離すと選択、Esc で中止します。</p>`;
  doc.body.append(panel);
  const state=doc.createElement('div');state.id='selection-assist-state';state.hidden=true;state.setAttribute('role','status');host.append(state);
  const q=s=>panel.querySelector(s);
@@ -67,7 +67,8 @@ export function selectionControls({host,onChange,onThrough,onUndo}){
  function position(){
   const anchor=launch.getClientRects().length?launch:doc.querySelector('[data-top-menu="selection"]');
   const box=(anchor||launch).getBoundingClientRect();
-  panel.style.left=Math.max(8,Math.min(innerWidth-panel.offsetWidth-8,box.left))+'px';
+  const right=innerWidth-panel.offsetWidth-8;
+  panel.style.left=Math.max(8,panel.hasAttribute('data-inspecting')?right:Math.min(right,box.left))+'px';
   panel.style.top=Math.max(8,Math.min(innerHeight-panel.offsetHeight-8,box.bottom+6))+'px';
  }
  launch.popoverTargetElement=panel;
@@ -81,6 +82,7 @@ export function selectionControls({host,onChange,onThrough,onUndo}){
  through.onclick=()=>{panel.hidePopover();onThrough();};
  undo.onclick=()=>{panel.hidePopover();onUndo();};
  return {
+  panel,launch,position,
   setUndo:enabled=>{undo.disabled=!enabled;},
   get sensitivity(){return sensitivity.value;},
   status(message,temporary,depth){

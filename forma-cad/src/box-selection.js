@@ -2,6 +2,7 @@ import {bodySelectionLocked} from './selection-locks.js';
 import * as THREE from 'three';
 import {accelerateMeshPicking} from './mesh-picking.js';
 import {cylindricalSelection} from './cylindrical-selection.js';
+import {surfaceTable,faceHit} from './selection-surfaces.js';
 
 export function installBoxSelection(canvas,host,{enabled,getControls,onSelect,pointMode=()=>false,resolvePoint,onPoint}){
  const box=document.createElement('div');
@@ -84,7 +85,64 @@ export function clipTriangle(points,rect){
  return polygon;
 }
 
+// In explicit depth modes use the very same face ownership as click/brush
+// selection. Comparing the hit's face rather than its distance to a triangle
+// prevents grazing rays from choosing the back of a thin part.
+function scopedFaceHits(meshes,camera,width,height,rect){
+ const hits=[],shown=meshes.filter(m=>m.visible),through=rect.scope==='through';
+ const ray=new THREE.Raycaster(),ndc=new THREE.Vector2();
+ ray.firstHitOnly=true;
+ for(const mesh of shown){
+  mesh.updateWorldMatrix(true,false);
+  if(!through)accelerateMeshPicking(mesh);
+ }
+ const inside=p=>p.x>=rect.left&&p.x<=rect.right&&p.y>=rect.top&&p.y<=rect.bottom;
+ for(const mesh of shown){
+  if(bodySelectionLocked(mesh.userData.bodyId))continue;
+  const table=surfaceTable(mesh);
+  const project=p=>{
+   p.applyMatrix4(mesh.matrixWorld).project(camera);
+   return {x:(p.x+1)*width/2,y:(1-p.y)*height/2,z:p.z};
+  };
+  face: for(const f of table.faces){
+   let hit=null;
+   for(const i of f.indices){
+    const t=table.triangle(i),points=[project(t.a),project(t.b),project(t.c)];
+    if(points.some(q=>q.z< -1||q.z>1)){
+     if(!rect.crossing)continue face;
+     continue;
+    }
+    if(!rect.crossing&&!points.every(inside))continue face;
+    if(hit)continue;
+    const polygon=rect.crossing?clipTriangle(points,rect):points;
+    if(!polygon.length)continue;
+    if(through){
+     hit=faceHit(mesh,f);hit.point.applyMatrix4(mesh.matrixWorld);
+    }else{
+     const area=polygon.reduce((s,a,j)=>{const b=polygon[(j+1)%polygon.length];return s+a.x*b.y-a.y*b.x;},0);
+     if(Math.abs(area)<1e-7)continue;
+     const mid=polygon.reduce((v,p)=>v.add(p),new THREE.Vector2()).divideScalar(polygon.length);
+     const probe=p=>{
+      ray.setFromCamera(ndc.set(p.x/width*2-1,1-p.y/height*2),camera);
+      const first=ray.intersectObjects(shown,false)[0];
+      if(first?.object===mesh&&table.faceByTriangle[first.faceIndex]===f)hit=first;
+      return !!hit;
+     };
+     // A boss can cover a face's centre while leaving just the rim exposed.
+     if(!probe(mid))polygon.some((p,j)=>{
+      const b=polygon[(j+1)%polygon.length];
+      return probe(mid.clone().lerp(p,.995))||probe(mid.clone().lerp({x:(p.x+b.x)/2,y:(p.y+b.y)/2},.995));
+     });
+    }
+    if(hit&&rect.crossing)break;
+   }
+   if(hit)hits.push(hit);
+  }
+ }
+ return hits;
+}
 export function rangeFaceHits(features,meshes,camera,width,height,rect){
+ if(rect.scope==='visible'||rect.scope==='through')return scopedFaceHits(meshes,camera,width,height,rect);
  const visible=meshes.filter(m=>m.visible&&!bodySelectionLocked(m.userData.bodyId)),hits=[],ray=new THREE.Raycaster(),project=p=>{const q=p.clone().project(camera);return {x:(q.x+1)*width/2,y:(1-q.y)*height/2,z:q.z};};
  ray.firstHitOnly=true;for(const mesh of visible)accelerateMeshPicking(mesh);
  for(const mesh of visible){

@@ -2,7 +2,7 @@ import {Vector3} from 'three';
 
 const vec=p=>new Vector3(...p);
 const empty=()=>({kind:'empty',items:[]});
-function snapshot(s){
+export function selectionSnapshot(s){
  if(s.point)return {kind:'point',items:[{...s.point}]};
  if(s.bodies.size)return {kind:'body',items:[...s.bodies]};
  if(s.edges.length)return {kind:'edge',items:[...s.edges]};
@@ -49,7 +49,7 @@ export function createSelectionUndo({getState,getFeatures,meshes,allowed,restore
   const stamp=[s.point,s.edges,s.edges.length,s.edges.at(-1),s.faces,s.faces.length,s.bodies,s.bodies.size];
   if(last&&last.every((v,i)=>stamp[i]===v))return;
   last=stamp;
-  const item=snapshot(s);
+  const item=selectionSnapshot(s);
   if(identity(item)===identity(stack.at(-1)))return;
   if(!item.items.length&&!stack.at(-1)?.items.length)return;
   stack.push(item);

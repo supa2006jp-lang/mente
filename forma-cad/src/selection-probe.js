@@ -13,6 +13,13 @@ export function pickRadii(name,zoom=1){
  const p=Object.hasOwn(selectionRadii,name)?selectionRadii[name]:selectionRadii.standard;
  return {auto:p.auto/zoom,edge:p.edge/zoom,point:p.point/zoom};
 }
+// Retain the current side of the face/edge boundary during tiny motions.
+// The common hit test still protects the centre of thin strips.
+export function steadyRadii(base,previous,event){
+ if(!previous||!event||Math.hypot(previous.x-event.clientX,previous.y-event.clientY)>1.6)return base;
+ const direction=previous.kind==='edge'?1:previous.kind==='face'?-1:0;
+ return {...base,auto:base.auto+direction*Math.min(.6,.32*base.auto)};
+}
 const rayAt=(camera,x,y)=>{
  const ray=new Raycaster();ray.firstHitOnly=true;
  ray.setFromCamera(new Vector2(x,y),camera);
@@ -105,7 +112,7 @@ export function depthChoices(hits,edges,mode,features,radius,hidden){
 }
 
 export function createSelectionProbe({canvas,camera,meshes,getFeatures,project,preferPlane}){
- function probe(event,{mode='auto',radii,through=false,add=false,bodyId}){
+ function probe(event,{mode='auto',radii,through=false,add=false,bodyId,strokeCache}){
   const rect=canvas.getBoundingClientRect(),{width,height}=rect;
   const x=event.clientX-rect.left,y=event.clientY-rect.top;
   if(!width||!height||x<0||x>width||y<0||y>height)return [];
@@ -115,7 +122,7 @@ export function createSelectionProbe({canvas,camera,meshes,getFeatures,project,p
   camera.updateMatrixWorld(true);
   const ray=rayAt(camera,x/width*2-1,1-y/height*2);
   const features=getFeatures(),shown=p=>seenAt(camera,visible,p);
-  const edges=()=>screenEdgeCandidates(targets,camera,width,height,x,y,radii.edge);
+  const edges=()=>screenEdgeCandidates(targets,camera,width,height,x,y,radii.edge,strokeCache);
   if(through){
    const hits=allMeshHits(ray,visible);
    if(mode==='point'){

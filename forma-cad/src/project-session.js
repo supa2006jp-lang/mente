@@ -7,6 +7,7 @@ import {engineeringState,restoreEngineeringState,engineeringRevision} from './en
 import {usabilityState,restoreUsabilityState,usabilityRevision} from './usability-state.js';
 import {exportRepairHistory,restoreExportRepairHistory,repairHistoryRevision} from './export-repair-state.js';
 import {workflowState,restoreWorkflowState,workflowRevision} from './workflow-state.js';
+import {restoreSelectionGroups,savedSelectionGroups,selectionGroupRevision} from './selection-group-store.js';
 import {savedCalibrations,restoreCalibrations} from './fit-calibration.js';
 import {portableWorkshopCheckpoint} from '../chat/workshop-checkpoint.mjs';
 import {readSculptDraft} from '../chat/sculpt-draft.mjs';
@@ -23,6 +24,7 @@ export const getPrintProfile=()=>structuredClone(profile);
 export function setPrintProfile(value,{silent=false}={}){profile=readPrintProfile(value);revision++;if(!silent)announce();return getPrintProfile();}
 let restoringRibs=false;
 export function restoreProjectSession(data={}){
+ restoreSelectionGroups(data.selectionGroups);
  restoreRibViewState(data.ribViewState);restoreProjectSearches(data.ribSearches);restoreEngineeringState(data.engineeringState);restoreUsabilityState(data.usabilityState);restoreWorkflowState(data.workflowState);restoreExportRepairHistory(data.exportRepairHistory);restoreCalibrations(data.fitCalibrations);
  // These setters also notify their own panels. Report the restore once, after
  // all settings are ready, without scheduling a draft for an unedited file.
@@ -35,12 +37,14 @@ export function restoreProjectSession(data={}){
  profile=readPrintProfile(data.printProfile||data.chatWorkspace?.printSettings);metadata={...(data.chatHistory?{chatHistory:structuredClone(data.chatHistory)}:{}),...(data.chatWorkspace?{chatWorkspace:structuredClone(data.chatWorkspace)}:{})};revision++;announce(true);
 }
 export function projectSessionFields(draft,{chat=false}={}){
- const result={ribViewState:ribViewState(),ribSearches:savedProjectSearches(),engineeringState:engineeringState(),usabilityState:usabilityState(),printProfile:getPrintProfile(),fitCalibrations:savedCalibrations(),ribCalibrations:savedRibCalibrations(),ribPresets:savedRibPresets(),ribTrials:savedRibTrials(),exportRepairHistory:exportRepairHistory(),workflowState:workflowState()};if(chat)return result;
+ const result={ribViewState:ribViewState(),ribSearches:savedProjectSearches(),engineeringState:engineeringState(),usabilityState:usabilityState(),printProfile:getPrintProfile(),fitCalibrations:savedCalibrations(),ribCalibrations:savedRibCalibrations(),ribPresets:savedRibPresets(),ribTrials:savedRibTrials(),exportRepairHistory:exportRepairHistory(),workflowState:workflowState()};
+ const groups=savedSelectionGroups();if(groups.length)result.selectionGroups=groups;
+ if(chat)return result;
  result.sculptDraft=draft||null;if(metadata.chatHistory)result.chatHistory=metadata.chatHistory;
  if(metadata.chatWorkspace){if(!cached||cached.revision!==revision||cached.draft!==draft)cached={revision,draft,workspace:{...metadata.chatWorkspace,sculptDraft:result.sculptDraft,printSettings:{...metadata.chatWorkspace.printSettings,...profile,notes:metadata.chatWorkspace.printSettings?.notes||''}}};result.chatWorkspace=cached.workspace;}
  return result;
 }
-export const projectSessionRevision=()=>revision+ribViewRevision()+projectSearchRevision()+ribTrialRevision()+ribPresetRevision()+ribCalibrationRevision()+repairHistoryRevision()+workflowRevision()+usabilityRevision()+engineeringRevision();
+export const projectSessionRevision=()=>revision+ribViewRevision()+projectSearchRevision()+ribTrialRevision()+ribPresetRevision()+ribCalibrationRevision()+repairHistoryRevision()+workflowRevision()+usabilityRevision()+engineeringRevision()+selectionGroupRevision();
 
 export async function portableProjectSessionFields(draft,before,after,options){await flushProjectSearches();const fields=projectSessionFields(draft,options);fields.ribSearches=await portableProjectSearches(before,after);if(fields.chatWorkspace)fields.chatWorkspace=await portableWorkshopCheckpoint(fields.chatWorkspace,before,after);return fields;}
 

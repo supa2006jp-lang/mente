@@ -37,6 +37,9 @@ function collect(mesh,include){
  return [...records.values()].filter(r=>r.group!=null);
 }
 
+export function selectableEdges(mesh){
+ return collect(mesh,()=>0).map(r=>r.hit);
+}
 export function matchingEdges(mesh,picked){
  if(!picked||picked.curve||!mesh?.visible)return [];
  const type=picked.arc?'arc':picked.circle?'circle':null;

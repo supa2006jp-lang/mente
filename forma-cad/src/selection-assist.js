@@ -1,4 +1,7 @@
-import {createSelectionProbe,pickRadii} from './selection-probe.js';
+import {createSelectionProbe,pickRadii,steadyRadii} from './selection-probe.js';
+import {selectionSession,currentSelection,strokeResult} from './selection-session.js';
+import {installSelectionPanel} from './selection-tool-panel.js';
+import {createGroupOverlay} from './selection-overlay.js';
 import {createSelectionView,lensZoom} from './selection-assist-view.js';
 import {selectionControls} from './selection-assist-controls.js';
 import {createSelectionUndo} from './selection-undo.js';
@@ -23,19 +26,29 @@ export function installSelectionAssist(api){
   endPath();pin=!pin;index=0;api.closeCandidates();refresh();
  },onUndo:()=>void back()});
  const history=createSelectionUndo({...api,changed:ui.setUndo});
- const radii=()=>pickRadii(ui.sensitivity,lens?lensZoom:1);
+ let previous,tools;
+ const radii=e=>{
+  const base=pickRadii(ui.sensitivity,lens?lensZoom:1);
+  return tools?.steady&&!lens&&!depth()&&!temporary()&&getMode()==='auto'&&e&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&!e.shiftKey?
+   steadyRadii(base,previous,e):base;
+ };
+ const overlay=createGroupOverlay(api);
+ const session=selectionSession(api,{probe,overlay,view,radii,reset,
+  automatic:()=>tools.automatic,mirror:(kind,hits)=>tools.mirror(kind,hits)});
+ tools=installSelectionPanel(api,ui,{session,overlay,updateMode:status});
  function status(){
   const type=temporary(),deep=depth();
   const text=lens?'5倍ルーペ　左ボタンを離して選択　Esc で中止':
    path?'つながった終点の辺をクリック'+(path.routes.length>1?'　Tab で経路を切替 '+(index+1)+'/'+path.routes.length:'')+'　Esc で中止':
    deep?'奥を選択'+(options.length>1?'　Tab で切替 '+(index+1)+'/'+options.length:'')+'　Esc で中止':
-   type?(type==='face'?'面だけ　F':'辺だけ　G')+' を離すと元に戻ります':'';
+   type?(type==='face'?'面だけ　F':'辺だけ　G')+' を離すと元に戻ります':
+   tools?.automatic?'対称選択　対応する面・辺も選択　Esc で終了':'';
   const mark=text+type+deep;
   if(shown!==mark){shown=mark;ui.status(text,type,deep);}
   view.through(deep);
  }
  function clear(){
-  view.remove();api.markEdge(null);options=[];
+  view.remove();api.markEdge(null);options=[];previous=null;
   if(path){api.pathPreview(null);path.routes=[];path.key=null;}
  }
  function endPath(){
@@ -48,11 +61,19 @@ export function installSelectionAssist(api){
   if(lens){lens=false;view.closeLens();}
   if(frame!==null){cancelAnimationFrame(frame);frame=null;}
  }
- function reset(){
+ function reset({keepMirror=false}={}){
+  session.close();tools?.hidePreview();
+  if(!keepMirror&&tools?.automatic)tools.mirrorFlag(false);
   const active=held||pin||deepKey||lens||path;
   stopPress();endPath();held='';pin=deepKey=false;index=0;
   if(active)api.cancelBox();
   clear();status();render();
+ }
+ function escape(){
+  if(ui.panel.matches(':popover-open')){ui.panel.hidePopover();return true;}
+  if(session.active){session.cancel();return true;}
+  if(tools.automatic){reset();return true;}
+  return false;
  }
  async function back(){
   if(!ready())return;
@@ -79,9 +100,10 @@ export function installSelectionAssist(api){
   const pos=lens?view.lensPosition(e):e,selected=mode(),deep=depth();
   if(!cycle&&!path&&(lastMode!==selected||!deep||!options.length))index=0;
   lastMode=selected;
-  options=probe(pos,{mode:selected,radii:radii(),through:deep,bodyId:path?.id,add:e.ctrlKey||e.metaKey});
+  options=probe(pos,{mode:selected,radii:radii(pos),through:deep,bodyId:path?.id,add:e.ctrlKey||e.metaKey});
   if(!path&&index>=options.length)index=0;
   const current=options[path?0:index];
+  previous=!lens&&!deep&&selected==='auto'&&current?{kind:current.kind,x:e.clientX,y:e.clientY}:null;
   if(path)route(current?.hit);
   api.markEdge(current?.kind==='edge'?current.hit:null);
   view.show(current,deep);
@@ -127,16 +149,29 @@ export function installSelectionAssist(api){
   }
   pin=false;index=0;
   clear();status();api.closeCandidates();
-  Promise.resolve(choose(current,!!(event.ctrlKey||event.metaKey||event.shiftKey))).catch(error=>notify(error.message));
+  const add=!!(event.ctrlKey||event.metaKey||event.shiftKey);
+  if(tools.automatic&&['edge','face'].includes(current.kind)){
+   try{
+    const {kind,hit}=current,prev=currentSelection(api);
+    const {hits,missing}=tools.mirror(kind,[hit]);
+    const next=add&&prev.kind===kind?strokeResult(prev.hits,hits,kind,'pair'):hits;
+    Promise.resolve(api.restore(next.length?kind:'empty',next)).catch(e=>notify(e.message));
+    if(missing)notify('対応する対称箇所が見つかりません。指定した箇所だけ選びました。');
+   }catch(e){notify(e.message);}
+   return;
+  }
+  Promise.resolve(choose(current,add)).catch(error=>notify(error.message));
  }
  function click(e){
-  if(!ready()||(!path&&!depth()&&!held&&getMode()!=='point'))return false;
+  if(!ready()||session.active||(!path&&!depth()&&!held&&getMode()!=='point'&&!tools.automatic))return false;
+  if(tools.automatic&&!held&&!depth()&&(e.altKey||getMode()==='body'||api.overSketch(e)))return false;
   const candidate=update(e,true);
   commit(candidate,e);
   return true;
  }
  function hover(e){
   if(!ready()){view.remove();return false;}
+  if(session.active){session.hover(e);return true;}
   if(lens)return true;
   if(!pointer||Math.hypot(e.clientX-pointer.clientX,e.clientY-pointer.clientY)>2)index=0;
   if(!temporary()&&!depth()&&api.overSketch(e)){pointer=e;clear();return true;}
@@ -145,13 +180,13 @@ export function installSelectionAssist(api){
  // Keep standard model clicks in the primary handler so the candidate list,
  // sketch choices, hole editing and Ctrl selections remain available.
  function vertexAt(e,edge){
-  if(edge.circle||edge.distance>radii().auto||!ready()||getMode()!=='auto'||e.ctrlKey||e.metaKey||e.shiftKey||e.altKey)return false;
-  const c=probe(e,{mode:'auto',radii:radii()})[0];
+  if(edge.circle||edge.distance>radii(e).auto||!ready()||getMode()!=='auto'||e.ctrlKey||e.metaKey||e.shiftKey||e.altKey)return false;
+  const c=probe(e,{mode:'auto',radii:radii(e)})[0];
   if(c?.kind!=='point')return false;
   choose(c,false);return true;
  }
  function start(e){
-  if(e.button!==0||e.altKey||e.shiftKey||e.ctrlKey||e.metaKey||e.pointerType==='touch'||!ready()||path)return;
+  if(e.button!==0||e.altKey||e.shiftKey||e.ctrlKey||e.metaKey||e.pointerType==='touch'||!ready()||path||session.active)return;
   stopPress();
   const anchor={clientX:e.clientX,clientY:e.clientY},id=e.pointerId;
   press={anchor,id,timer:setTimeout(()=>{
@@ -198,8 +233,8 @@ export function installSelectionAssist(api){
   stopPress();clear();
  },{capture:true,passive:false});
  window.addEventListener('keydown',e=>{
-  if(e.defaultPrevented||editable(e))return;
-  if(e.key==='Escape'&&(press||held||depth()||path)){consume(e);reset();return;}
+  if(e.defaultPrevented||editable(e)||session.active)return;
+  if(e.key==='Escape'&&(press||held||depth()||path||tools.automatic)){consume(e);reset();return;}
   if(!ready()||e.ctrlKey||e.altKey||e.metaKey)return;
   if(e.key==='Tab'&&(depth()||path)){consume(e);cycle(e.shiftKey?-1:1);return;}
   if(e.repeat||e.shiftKey)return;
@@ -223,11 +258,12 @@ export function installSelectionAssist(api){
    revision=model;pointer=null;reset();
   }
   if(!ready()){
-   if(press||held||depth()||path||host.dataset.pickPreview)reset();
+   if(press||held||depth()||path||host.dataset.pickPreview||session.active||tools.automatic)reset();
    return;
   }
   if(path&&(!path.mesh.visible||api.getState().edges[0]!==path.start||!api.allowed(path.id)))reset();
-  history.sync();
+  if(!session.active)history.sync();
+  tools.sync();
   const pose=api.camera.matrixWorld.elements;
   if(originalPose&&pose.some((v,i)=>v!==originalPose[i])&&!lens){
    if(host.dataset.pickPreview)clear();
@@ -235,6 +271,7 @@ export function installSelectionAssist(api){
   }
   if(!originalPose||pose.some((v,i)=>v!==originalPose[i]))originalPose=pose.slice();
  }
- return {sync,hover,click,vertexAt,startPath,reset,radii,mode,withDepth:view.withDepth,
-  get active(){return !!(held||depth()||path||lens);}};
+ return {sync,hover,click,vertexAt,startPath,reset,escape,radii,mode,withDepth:view.withDepth,
+  get rangeScope(){return tools.rangeScope;},
+  get active(){return !!(held||depth()||path||lens||session.active||tools.automatic);}};
 }

@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import {defaults} from '../src/geometry.js';
 import {verifySelectionAssist} from './selection-assist-browser.mjs';
+import {verifySelectionTools} from './selection-toolkit-browser.mjs';
 
 const remote=process.argv.slice(2).find(a=>/^https?:/.test(a));
 const only=process.argv.find(a=>a.startsWith('--only='))?.slice(7).split(',');
@@ -115,6 +116,7 @@ async function verify(scenario){
   const testBore=(id,x,y)=>({...box,id,name:'丸穴 '+id,profile:'circle',hole:true,target:'b',operation:'cut',diameter:4,depth:-6,x,y,z:10});
   const snapPlate=()=>sample(box,testBore('first',-14,-7),testBore('second',8,11));
   if(scenario.startsWith('assist-'))await verifySelectionAssist(scenario,{page,q,screen,loadPlate,topView,escape,save,box,sample,testBore,capture,menu,tool});
+  if(scenario.startsWith('assist-'))await verifySelectionTools(scenario,{page,q,screen,loadPlate,topView,escape,save,box,sample,testBore,capture,menu,tool});
   if(scenario==='face-hit'){
    const host=q('#canvas-host'),mode=q('#selection-mode');
    const pick=async(tag,[x,y],expected,selection='auto')=>{
@@ -1305,5 +1307,6 @@ try{
  scenarios.push('brief-menu','brief-snap','brief-move','brief-drag');
   scenarios.push('flat-menu','flat-priority','flat-dovetail','flat-stop','face-hit');
   scenarios.push('assist-input','assist-depth','assist-edges','assist-lens');
+  scenarios.push('assist-session','assist-groups','assist-relations','assist-visibility','assist-shapes');
  for(const scenario of only||scenarios){assert.ok(scenarios.includes(scenario),scenario);await verify(scenario);}
 }finally{if(!remote)await new Promise(r=>server.close(r));}
