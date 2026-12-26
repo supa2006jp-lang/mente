@@ -2154,6 +2154,13 @@
             } else {
                 activeFiltersArea.innerHTML = '';
             }
+            if (this._calendarHistory) {
+                activeFiltersArea.insertAdjacentHTML('afterbegin', `<div class="history-return-banner calendar-history-return">
+                    <span>カレンダーから一時表示中</span>
+                    <button type="button" class="secondary-btn" onclick="app.returnFromCalendarHistory(false)">元の履歴条件に戻す</button>
+                    <button type="button" class="secondary-btn" onclick="app.returnFromCalendarHistory(true)">カレンダーへ戻る</button>
+                </div>`);
+            }
         }
 
         if (document.getElementById('hist-filter-line')) this.refreshRecordLineFilters();
@@ -2718,12 +2725,13 @@
     }
 
     getHistoryLaborRate() {
+        this.refreshDepartmentPreferences?.();
         return this.laborRate ?? 3500;
     }
 
     syncLaborRateInputs(value) {
         const rate = MaintenanceStore.parseLaborRate(value) ?? this.getHistoryLaborRate();
-        if (rate !== this.laborRate) localStorage.setItem('maintenance_labor_rate', String(rate));
+        if (rate !== this.laborRate) this.writePreference(this.departmentPreferenceKey('maintenance_labor_rate'), rate);
         this.laborRate = rate;
         ['history-labor-rate', 'analysis-labor-rate'].forEach(id => {
             const input = document.getElementById(id);
@@ -3123,11 +3131,54 @@
         if (render) this.renderHistory('');
     }
 
+    // Calendar totals are a temporary lens. Never replace the user's history period in storage.
+    beginCalendarHistory(start, end) {
+        const scope = this.periodStorageScope();
+        if (this._calendarHistory?.scope !== scope) {
+            const controls = Array.from(document.querySelectorAll('#view-history [id^="hist-filter-"]'))
+                .filter(node => node.matches('select,input')).map(node => [node.id, node.type === 'checkbox' ? node.checked : node.value]);
+            const state = {};
+            for (const key of ['modelFilter', 'workerFilter', 'machineCategoryFilter', 'historyMissingDetailFilter',
+                'historyRecurrenceFrequencyFilter', 'historyReturnContext']) state[key] = this[key];
+            this._calendarHistory = { scope, controls, state, query: this._viewSearchQueries?.history || '' };
+        }
+        this._calendarHistory.dates = { since: '', start, end };
+    }
+
+    endCalendarHistory() {
+        const saved = this._calendarHistory;
+        this._calendarHistory = null;
+        if (!saved || saved.scope !== this.periodStorageScope()) return;
+        Object.assign(this, saved.state);
+        this._viewSearchQueries.history = saved.query;
+        const input = document.getElementById('global-search');
+        if (input && this.currentView === 'history') input.value = saved.query;
+        this.updateHistoryPeriodOptions();
+        for (const [id, value] of saved.controls) {
+            const node = document.getElementById(id);
+            if (!node) continue;
+            if (node.type === 'checkbox') node.checked = value;
+            else if (node.tagName !== 'SELECT' || Array.from(node.options).some(o => o.value === value)) node.value = value;
+        }
+    }
+
+    returnFromCalendarHistory(toCalendar) {
+        this.endCalendarHistory();
+        if (toCalendar) {
+            this.switchView('calendar');
+            document.getElementById('current-month-display')?.focus?.({ preventScroll: true });
+        } else {
+            this.renderHistory();
+            this.refreshSearchConditionSummary?.();
+            document.getElementById('hist-filter-period')?.focus();
+        }
+    }
+
     openHistoryStatFilter(type = 'suddenBundle') {
         const range = this.calendarSpanRange();
         const start = this.getLocalDateString(range.start), end = this.getLocalDateString(range.end);
 
-        this.setPeriodDateState({ start, end }, 'history');
+        this.beginCalendarHistory(start, end);
         this.updateHistoryPeriodOptions();
 
         const globalSearch = document.getElementById('global-search');
@@ -3280,6 +3331,7 @@
     }
 
     filterHistoryByPeriod(history, period, view = this.currentView || 'history') {
+        if (view === 'worktime') period = this.validWorkTimePeriod?.(period) || period;
         if (!period || period === 'all') return history;
 
         const todayVal = new Date();
@@ -3377,8 +3429,9 @@
 
         filters.forEach(filter => {
             const view = this.getPeriodView(filter);
-            const savedWorkTimePeriod = filter === wtFilter ? localStorage.getItem(this.getWorkTimePeriodStorageKey?.() || 'worktime_filter_period') : null;
-            const currentVal = savedWorkTimePeriod || filter.value;
+            const currentVal = filter === wtFilter
+                ? this.validWorkTimePeriod(this.readPreference(this.getWorkTimePeriodStorageKey()))
+                : filter.value;
             const customDate = this.getPeriodDateState(view).since;
             const customLabel = customDate ? `指定日以降 (${customDate})` : '指定日以降...';
             
@@ -3403,7 +3456,7 @@
                 filter.appendChild(opt);
             });
             // デフォルトは「先月と今月」。作業時間集計は保存済み期間を優先して復元する。
-            if (!currentVal) {
+            if (!currentVal || (filter === wtFilter && !Array.from(filter.options).some(o => o.value === currentVal))) {
                 filter.value = 'last_this_month';
             } else {
                 filter.value = currentVal;
@@ -3454,6 +3507,7 @@
 
     getPeriodDateState(view = this.currentView || 'history') {
         const department = this.periodStorageScope();
+        if (view === 'history' && this._calendarHistory?.scope === department) return { ...this._calendarHistory.dates };
         this._periodDatesByDepartment ||= Object.create(null);
         if (!this._periodDatesByDepartment[department]) {
             let saved = null, legacy = {};
@@ -3474,6 +3528,7 @@
     }
 
     setPeriodDateState(value, view = this.currentView || 'history') {
+        if (view === 'history') this._calendarHistory = null;
         const next = { ...this.getPeriodDateState(view) };
         for (const key of ['since','start','end']) if (Object.prototype.hasOwnProperty.call(value, key)) {
             const date = value[key] ? this.normalizePeriodDateInput(value[key]) : '';

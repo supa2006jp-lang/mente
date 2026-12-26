@@ -97,9 +97,10 @@
             && payload.type !== 'maintenance_initialization_json' && payload.imageExportMeta?.mode !== 'light';
         const tipsDrafts = includeDrafts && await this.collectTipsDraftBackup?.();
         const editDrafts = includeDrafts && this.collectEditDraftBackup?.();
+        const workspacePreferences = includeDrafts ? this.collectWorkspacePreferences?.() : undefined;
         if (tipsDrafts) this.assertEmbeddedMediaReferences(this.getSeparateMediaReferenceKeys(tipsDrafts), entries.map(item => item.key));
         return JSON.stringify({ ...payload, embeddedMedia: { version: 1, entries },
-            tipsDrafts: tipsDrafts || undefined, editDrafts: editDrafts || undefined });
+            tipsDrafts: tipsDrafts || undefined, editDrafts: editDrafts || undefined, workspacePreferences });
     }
 
     inspectEmbeddedMedia(manifest) {
@@ -343,6 +344,9 @@
             mediaBackup: { present: mediaBackup.present, count: mediaBackup.count, bytes: mediaBackup.bytes },
             tipsDraftCount: drafts.length, tipsPartialCount: drafts.filter(d => d.entry.partial).length,
             editDraftCount: edits.length,
+            workspacePreferences: imported.mainData?.deptData && mediaBackup.present && imported.type !== 'single_department_backup'
+                && imported.type !== 'maintenance_initialization_json' && imported.imageExportMeta?.mode !== 'light'
+                ? this.inspectWorkspacePreferences?.(imported.workspacePreferences, imported.mainData) : null,
             incomingMediaReferenceKeys,
             backupSavedAt: dataToLoad.settings?.lastSuccessfulSaveAt || null,
             backupMode: imported.imageExportMeta?.mode || 'legacy',
@@ -414,6 +418,7 @@
                             ? `${preview.mediaBackup.count}件（約${this.formatExportBytes(preview.mediaBackup.bytes)}）を取込時に復元します。`
                             : 'このJSONには音声・動画の本体が含まれていません。旧形式の取込は続行できます。'}</p>
                     </div>
+                    <div id="workspace-import-settings"></div>
                     ${preview.editDraftCount ? `<div class="admin-preview-note">
                         <b>入力途中の下書き ${preview.editDraftCount}件</b>
                         <p>ToDo・突発対応・完了報告・履歴編集が対象です。以前の下書きは残し、同じ内容は除外します。</p>
@@ -443,6 +448,7 @@
                     }).join('')}
                 </div>
             `;
+            this.setupWorkspaceImport?.(content.querySelector('#workspace-import-settings'), preview);
             for (const onlyDrafts of content.querySelectorAll('#restore-only-edit-drafts, #restore-only-tips-drafts')) {
                 onlyDrafts.onclick = async () => {
                     const tips = onlyDrafts.id === 'restore-only-tips-drafts';
@@ -505,6 +511,7 @@
             }
         }
         const importBtn = document.querySelector('.modal-footer .danger-btn');
+        const workspaceChoices = preview.readWorkspaceChoices?.() || {};
         if (preview.deptNameMismatch) {
             const mismatchOk = confirm(`部署名が違います。\n\n現在: ${preview.currentDeptName}\n取込ファイル: ${preview.incomingDeptName}\n\nこのまま全データ取込を続行しますか？`);
             if (!mismatchOk) return;
@@ -527,7 +534,7 @@
         const backupSaveRevision = store._saveRequestedRevision;
         let previousMedia = [];
         let mediaWritten = false;
-        let restoredDrafts = null;
+        let restoredDrafts = null, restoredSettings = null;
         let imported = false;
         try {
             await this.inspectProtectedCopy(preview.jsonText, preview.fileName);
@@ -560,6 +567,8 @@
                     { data: incoming.mainData, DB_NAME: store.DB_NAME });
                 this.assertSafetyBackupSourceUnchanged(backupDataRef, backupSaveRevision);
             }
+            restoredSettings = this.restoreWorkspacePreferences?.(preview.workspacePreferences,
+                {data:incoming.mainData, DB_NAME:store.DB_NAME}, workspaceChoices);
             if (!await store.importFromJSON(preview.jsonText, {
                 expectedDataRef: backupDataRef,
                 expectedRevision: backupSaveRevision,
@@ -582,6 +591,7 @@
                     incomingDeptName: preview.incomingDeptName,
                     incomingCounts: preview.incomingCounts,
                     currentCounts: preview.currentCounts,
+                    settings: restoredSettings ? this.describeWorkspaceRestore(restoredSettings) : undefined,
                     tipsAdded: restoredDrafts?.tips?.count || 0, tipsSkipped: restoredDrafts?.tips?.skipped || 0,
                     editsAdded: restoredDrafts?.edits?.count || 0, editsSkipped: restoredDrafts?.edits?.skipped || 0,
                     mediaCount: mediaRecords.length
@@ -598,6 +608,8 @@
                 return;
             }
             let rollbackError = null;
+            try { restoredSettings?.rollback(); }
+            catch { alert('画面設定を元に戻せませんでした。現在の検索条件とカード配置をご確認ください。'); }
             if (restoredDrafts) {
                 try { await restoredDrafts.rollback(); }
                 catch { alert('追加された下書きが残っている可能性があります。下書き一覧をご確認ください。'); }
@@ -647,6 +659,7 @@
                     </div>
                     <div class="admin-preview-note">
                         <b>読み込んだ内容</b>
+                        ${result.settings ? '<p>' + this.escapeHtml(result.settings) + '</p>' : ''}
                         ${result.tipsAdded || result.tipsSkipped ? `<p>TIPSの下書き　復元 ${Number(result.tipsAdded)}件 ／ 重複を除外 ${Number(result.tipsSkipped)}件</p>` : ''}
                         ${result.editsAdded || result.editsSkipped ? `<p>入力途中の下書き　復元 ${Number(result.editsAdded)}件 ／ 重複を除外 ${Number(result.editsSkipped)}件</p>` : ''}
                         <p>機械 ${result.incomingCounts?.machines || 0}件、履歴 ${result.incomingCounts?.history || 0}件、周期設定 ${result.incomingCounts?.tasks || 0}件、スキル評価 ${result.incomingCounts?.skillEvaluations || 0}件を読み込みました。</p>
@@ -751,6 +764,7 @@
                     ${scope === 'all' ? `
                         <div class="backup-cleanup-panel">
                             <b>完全バックアップの二重保存</b>
+                            <p>全部署の完全版には、名前を付けて保存した検索条件とダッシュボードのカード配置も含まれます。別のPCで取り込むときに、引き継ぐ設定を選べます。</p>
                             <p>最初にフォルダーを選びます。次に内容が変わったときは、前回分を previous.json に退避して照合し、最新分を latest.json に保存します。軽量版は別名でダウンロードします。</p>
                             <p>保存中は一時退避のための空き容量も必要です。日付別の完全バックアップは右上の保存状態から設定できます。</p>
                             <p>PCリンク動画と外部URL動画は参照先のファイル・URLが別途必要です。</p>

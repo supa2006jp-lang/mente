@@ -366,7 +366,12 @@
         return this.indexCalendarTodos(day).get(day) || [];
     }
 
-    async openCalendarTodo(entry, returnToDay) {
+    openCalendarTodo(entry, returnToDay) {
+        return this.openDeadlineTodo(entry, 'calendar', returnToDay);
+    }
+
+    async openDeadlineTodo(entry, view, returnToDay) {
+        const dashboard = view === 'dashboard';
         const department = store.activeData;
         const origin = document.activeElement;
         try {
@@ -375,12 +380,14 @@
             this.showToast('ToDoを読み込めませんでした。もう一度お試しください。', 'error');
             return;
         }
-        if (department !== store.activeData || this.currentView !== 'calendar' || !this.calendarShowTodos
+        if (department !== store.activeData || this.currentView !== view || (!dashboard && !this.calendarShowTodos)
             || document.getElementById('kt-todo-modal-overlay')) return;
         const matches = (department.localTodos || []).filter(row => String(row.id) === String(entry.todo.id));
         if (matches.length !== 1 || matches[0] !== entry.todo || !this.isPendingKanbanTodo(entry.todo)
-            || this.getKanbanDeadline(entry.todo).date !== entry.date) {
+            || this.getKanbanDeadline(entry.todo).date !== entry.date
+            || (dashboard && (entry.todo.isRequest || this.getKanbanDeadlineStatus(entry.todo) !== 'today'))) {
             this.showToast('対象のToDoが変更されました。表示を確認してください。', 'warning');
+            if (dashboard) return this.renderDashboard();
             this.renderCalendar();
             document.querySelector('#modal-overlay:not(.hidden) #modal-content')?.refreshCalendarDay?.();
             return;
@@ -390,9 +397,16 @@
         } else if (!document.getElementById('modal-overlay')?.classList.contains('hidden')) return;
         this.openKanbanTodoModal(entry.todo.status || 'todo', entry.todo.id);
         const modal = document.getElementById('kt-todo-modal-overlay');
-        if (modal) modal._calendarReturn = () => {
-            if (this.currentView !== 'calendar' || department !== store.activeData) return;
+        if (modal) modal._deadlineReturn = () => {
+            if (this.currentView !== view || department !== store.activeData) return;
             this.updateTodoRequestCountBadge();
+            if (dashboard) {
+                this.renderDashboard();
+                const section = document.getElementById('today-due-regular');
+                const next = [...(section?.querySelectorAll('[data-todo-id]') || [])].find(row => row.dataset.todoId === String(entry.todo.id));
+                (next || section?.querySelector('summary') || document.querySelector('.today-action-head button'))?.focus({preventScroll:true});
+                return;
+            }
             this.renderCalendar();
             if (returnToDay) returnToDay();
             else {
@@ -475,6 +489,8 @@
     }
 
     renderCalendar() {
+        // Always generate for the actual month, never for a month the user merely browsed.
+        if (this.currentView === 'calendar') this.syncKanbanRecurringTodos?.();
         this.renderCalendarMoveFeedback();
         const year = this.currentDate.getFullYear();
         const month = this.currentDate.getMonth();

@@ -132,7 +132,30 @@
         return [...groups.values()];
     }
 
-    getPartConsumptionByUnit(part, partIndex) {
+    getPartObservationRange(period = 'all', today = this.getLocalDateString()) {
+        // Civil dates, including the first and last day. Never extrapolate from a future entry.
+        const [year, month, day] = today.split('-').map(Number);
+        const date = (m, d) => new Date(Date.UTC(year, m - 1, d)).toISOString().slice(0, 10);
+        let start = '', end = today;
+        switch (period) {
+            case 'today': start = today; break;
+            case 'yesterday': start = end = date(month, day - 1); break;
+            case 'yesterday_today': start = date(month, day - 1); break;
+            case 'this_month': start = date(month, 1); break;
+            case 'last_month': start = date(month - 1, 1); end = date(month, 0); break;
+            case 'last_this_month': start = date(month - 1, 1); break;
+            case 'custom': start = this.getPeriodDateState('analysis').since; break;
+            case 'custom_range': ({start, end} = this.getPeriodDateState('analysis')); break;
+            default: {
+                const fy = month < 4 ? year - 1 : year;
+                const y = period === 'fiscal_year' ? fy : period === 'last_fiscal_year' ? fy - 1 : /^\d{4}$/.test(period) ? Number(period) : 0;
+                if (y) { start = y + '-04-01'; end = (y + 1) + '-03-31'; }
+            }
+        }
+        return { start: start || '', end: end && end < today ? end : today };
+    }
+
+    getPartConsumptionByUnit(part, partIndex, range = this.getPartObservationRange()) {
         const cardUnit = this.normalizeImportedPartUnit(part.unit);
         const groups = new Map();
         const groupFor = (unit, used = false) => {
@@ -147,20 +170,49 @@
             const group = groupFor(factor === null ? sourceUnit : cardUnit, record.stockCondition === 'used');
             const count = record.count * (factor ?? 1);
             group.totalUsed += count;
-            if (count > 0 && group.price === null && record.price !== null) group.price = record.price / (factor ?? 1);
-            if (record.date && count > 0) group.byDate.set(record.date, (group.byDate.get(record.date) || 0) + count);
+            const valid = record.date && record.date >= range.start && record.date <= range.end;
+            if (!valid || !(count > 0) || !Number.isFinite(count)) continue;
+            if (group.price === null && record.price != null) group.price = record.price / (factor ?? 1);
+            group.byDate.set(record.date, (group.byDate.get(record.date) || 0) + count);
         }
         return [...groups.values()].map(({ unit, used, totalUsed, byDate, price }) => {
             const dates = [...byDate.keys()].sort();
-            let dailyRate = null;
-            if (dates.length >= 2) {
-                const days = (Date.parse(dates[dates.length - 1]) - Date.parse(dates[0])) / 86400000;
-                dailyRate = [...byDate.values()].reduce((sum, count) => sum + count, 0) / days;
-            }
-            if (used) return { unit, totalUsed, dailyRate, stockCondition: 'used', price: 0 };
+            const start = range.start || dates[0], end = range.end;
+            const days = start && start <= end ? (Date.parse(end) - Date.parse(start)) / 86400000 + 1 : 0;
+            const usedDays = dates.length;
+            const quantity = [...byDate.values()].reduce((sum, count) => sum + count, 0);
+            const dailyRate = days >= 7 && usedDays >= 2 ? quantity / days : null;
+            // Reliability measures the coverage of observations. Repeated rows on one date are one use day.
+            const spread = usedDays ? (Date.parse(dates[usedDays - 1]) - Date.parse(dates[0])) / 86400000 : 0;
+            const confidence = dailyRate === null ? '計測中'
+                : days >= 90 && usedDays >= 6 && spread >= 60 ? '高'
+                : days >= 30 && usedDays >= 3 && spread >= 14 ? '中' : '低';
+            const result = { unit, totalUsed, dailyRate, observation: { start, end, days, usedDays, quantity, confidence } };
+            if (used) return { ...result, stockCondition: 'used', price: 0 };
             const standardPrice = this.getHistoryPartPrice({ name: part.name, model: part.model, unit }, partIndex).price;
-            return { unit, totalUsed, dailyRate, price: standardPrice ?? price };
+            return { ...result, price: standardPrice ?? price };
         });
+    }
+
+    getPartEstimateHtml(usage) {
+        const entries = usage.filter(entry => entry.totalUsed > 0);
+        if (!entries.length) return '';
+        const label = entry => (usage.length > 1 ? (entry.stockCondition === 'used' ? '中古 ' : '新品 ') + this.escapeHtml(entry.unit) + '　' : '');
+        const badges = entries.map(entry => {
+            const { confidence } = entry.observation;
+            return `<b data-level="${confidence}">${label(entry)}${confidence === '計測中' ? confidence : '信頼度 ' + confidence}</b>`;
+        });
+        const lines = entries.map(entry => {
+            const { start, end, days, usedDays, quantity } = entry.observation;
+            const span = days ? this.escapeHtml(start + ' 〜 ' + end) + '（' + days + '日間）' : '対象日なし';
+            return `<p>${label(entry)}${span}<br>使用 ${usedDays}日・計 ${quantity.toLocaleString('ja-JP', {maximumFractionDigits:3})}${this.escapeHtml(entry.unit)}</p>`;
+        });
+        return `<details class="pi-estimate"><summary>${badges.join(' ')} 算出根拠</summary>
+            ${lines.join('')}
+            <p>期間内の使用数 ÷ 経過日数 × 365日。累計では最初の使用日から数え、今日より先の記録は除きます。</p>
+            <p>7日間以上かつ使用が2日以上で推定を開始します。信頼度は記録の多さと使用日の広がりの目安です。</p>
+            <p>中は集計30日以上・使用3日以上・初回から最終使用まで14日以上。高は集計90日以上・使用6日以上・初回から最終使用まで60日以上。その他は低です。</p>
+        </details>`;
     }
 
     getPartConsumptionPaceHtml(usage) {
@@ -332,6 +384,7 @@
             }
         }
 
+        const observationRange = this.getPartObservationRange(period);
         const stockTag = (state, icon, label) =>
             `<b class="pi-stock-tag" data-state="${state}"><i class="fa-solid fa-${icon}" aria-hidden="true"></i>${label}</b>`;
         parts
@@ -342,7 +395,7 @@
             const card = document.createElement('div');
             card.className = 'card pi-part-card' + (searchTerms.length ? ' search-match' : '');
             
-            const usage = this.getPartConsumptionByUnit(part, partIndex);
+            const usage = this.getPartConsumptionByUnit(part, partIndex, observationRange);
             const { price, unit: displayUnit } = usage[0];
             const supplier = master?.supplier || '-';
             const shelf = master?.shelf || '';
@@ -433,6 +486,7 @@
                     <div><div>年間推定消費量</div><div>${yearlyEst}</div></div>
                     <div><div>年間推定コスト</div><div>${yearlyCost}</div></div>
                 </div>
+                ${this.getPartEstimateHtml(usage)}
                 <div class="pi-card-bottom">
                     <button type="button" class="pi-archive" data-part-name="${escapedName}" data-part-model="${escapedModel}" onclick="app.archivePart(this.dataset.partName, this.dataset.partModel)" title="アーカイブへ送る" aria-label="${escapedName} ${escapedModel} を一覧から外す（アーカイブ）"><i class="fa-solid fa-box-archive" aria-hidden="true"></i> 一覧から外す</button>
                 </div>
@@ -487,6 +541,11 @@
         const overdueRegular = pending.filter(todo => !todo.isRequest && this.getKanbanDeadlineStatus(todo, now) === 'overdue')
             .sort((a, b) => this.getKanbanDeadline(a).overdueAt - this.getKanbanDeadline(b).overdueAt
                 || this.compareKanbanTodosForBoard(a, b));
+        const todayRegular = pending.filter(todo => !todo.isRequest && this.getKanbanDeadlineStatus(todo, now) === 'today')
+            .sort((a, b) => this.getKanbanDeadline(a).overdueAt - this.getKanbanDeadline(b).overdueAt
+                || this.compareKanbanTodosForBoard(a, b));
+        // A purchase has a purchaser but no maintenance line or assignee. Keep these department-wide.
+        const arrivals = this.getCalendarDeliveries?.(todayStr) || [];
         const overdueTodos = [], todayTodos = [], undatedTodos = [];
         const deadlines = pendingRequests.map(todo => ({ todo, ...this.getKanbanDeadline(todo) }));
         deadlines.sort((a, b) => (a.date ? a.overdueAt : Infinity) - (b.date ? b.overdueAt : Infinity)
@@ -507,7 +566,7 @@
         overdueTasks.sort((a, b) => a.date.localeCompare(b.date));
         const shiftTarget = this.getCurrentShiftNotebookTarget(now);
         const importantRows = this.getDashboardImportantRows(todayStr, shiftTarget, true);
-        const summary = { todayStr, shiftTarget, pending, pendingRequests, overdueRegular, overdueTodos, todayTodos, undatedTodos, todayTasks, overdueTasks, importantRows };
+        const summary = { todayStr, shiftTarget, pending, pendingRequests, todayRegular, arrivals, overdueRegular, overdueTodos, todayTodos, undatedTodos, todayTasks, overdueTasks, importantRows };
         return wholeDepartment ? summary : this.filterTodayPanel(summary);
     }
 
@@ -522,7 +581,7 @@
             return included.get(item);
         };
         const result = { ...summary };
-        for (const key of ['pending', 'pendingRequests', 'overdueRegular', 'overdueTodos', 'todayTodos', 'undatedTodos', 'todayTasks']) {
+        for (const key of ['pending', 'pendingRequests', 'todayRegular', 'overdueRegular', 'overdueTodos', 'todayTodos', 'undatedTodos', 'todayTasks']) {
             result[key] = summary[key].filter(matches);
         }
         result.overdueTasks = summary.overdueTasks.filter(item => matches(item.task));
@@ -571,7 +630,7 @@
     getDashboardHiddenCards() {
         const defaults = this.getDashboardCardDefaultOrder();
         try {
-            const saved = JSON.parse(localStorage.getItem('dashboard_hidden_cards') || '[]');
+            const saved = JSON.parse(localStorage.getItem(this.backupStatusKey('dashboard_hidden_cards')) || '[]');
             return Array.isArray(saved) ? saved.filter(key => defaults.includes(key)) : [];
         } catch {
             return [];
@@ -581,19 +640,19 @@
     saveDashboardHiddenCards(hidden) {
         const defaults = this.getDashboardCardDefaultOrder();
         const clean = [...new Set(hidden || [])].filter(key => defaults.includes(key));
-        localStorage.setItem('dashboard_hidden_cards', JSON.stringify(clean));
+        localStorage.setItem(this.backupStatusKey('dashboard_hidden_cards'), JSON.stringify(clean));
     }
 
     getDashboardHiddenRestoreState() {
         try {
-            return JSON.parse(localStorage.getItem('dashboard_hidden_card_restore_state') || '{}') || {};
+            return JSON.parse(localStorage.getItem(this.backupStatusKey('dashboard_hidden_card_restore_state')) || '{}') || {};
         } catch {
             return {};
         }
     }
 
     saveDashboardHiddenRestoreState(state) {
-        localStorage.setItem('dashboard_hidden_card_restore_state', JSON.stringify(state || {}));
+        localStorage.setItem(this.backupStatusKey('dashboard_hidden_card_restore_state'), JSON.stringify(state || {}));
     }
 
     rememberDashboardHiddenCardState(key) {
@@ -613,17 +672,17 @@
         const saved = state[key];
         if (!saved) return;
         if (Array.isArray(saved.order)) {
-            localStorage.setItem('dashboard_card_order', JSON.stringify(saved.order));
+            localStorage.setItem(this.backupStatusKey('dashboard_card_order'), JSON.stringify(saved.order));
         }
         if (saved.size) {
             const sizes = this.getDashboardCardSizes();
             sizes[key] = saved.size;
-            localStorage.setItem('dashboard_card_sizes', JSON.stringify(sizes));
+            localStorage.setItem(this.backupStatusKey('dashboard_card_sizes'), JSON.stringify(sizes));
         }
         if (saved.height) {
             const heights = this.getDashboardCardHeights();
             heights[key] = saved.height;
-            localStorage.setItem('dashboard_card_heights', JSON.stringify(heights));
+            localStorage.setItem(this.backupStatusKey('dashboard_card_heights'), JSON.stringify(heights));
         }
         const layout = this.getDashboardCardLayout();
         if (saved.layout) {
@@ -989,6 +1048,8 @@
                     <summary>重要連絡 ${summary.importantRows.length} 件</summary>
                 </details>
                 ${requestSection('today-overdue-regular', '期限切れのToDo', summary.overdueRegular, true)}
+                ${requestSection('today-due-regular', '本日締切のToDo', summary.todayRegular || [], true)}
+                ${requestSection('today-arrivals', '本日入荷予定（部署共通）', summary.arrivals || [], true)}
                 ${requestSection('today-due-requests', '本日締切の依頼', summary.todayTodos, true)}
                 ${requestSection('today-overdue-requests', '期限切れの依頼', summary.overdueTodos, true)}
                 ${requestSection('today-undated-requests', '期限なしの依頼', summary.undatedTodos, false)}
@@ -1482,11 +1543,11 @@
         const defaults = this.getDashboardCardDefaultOrder();
         let saved = [];
         try {
-            saved = JSON.parse(localStorage.getItem('dashboard_card_order') || '[]');
+            saved = JSON.parse(localStorage.getItem(this.backupStatusKey('dashboard_card_order')) || '[]');
         } catch {
             saved = [];
         }
-        const clean = saved.filter(key => defaults.includes(key));
+        const clean = [...new Set(Array.isArray(saved) ? saved.filter(key => defaults.includes(key)) : [])];
         return [...clean, ...defaults.filter(key => !clean.includes(key))];
     }
 
@@ -1494,7 +1555,7 @@
         const defaults = this.getDashboardCardDefaultSizes();
         let saved = {};
         try {
-            saved = JSON.parse(localStorage.getItem('dashboard_card_sizes') || '{}') || {};
+            saved = JSON.parse(localStorage.getItem(this.backupStatusKey('dashboard_card_sizes')) || '{}') || {};
         } catch {
             saved = {};
         }
@@ -1509,7 +1570,7 @@
         const defaults = this.getDashboardCardDefaultHeights();
         let saved = {};
         try {
-            saved = JSON.parse(localStorage.getItem('dashboard_card_heights') || '{}') || {};
+            saved = JSON.parse(localStorage.getItem(this.backupStatusKey('dashboard_card_heights')) || '{}') || {};
         } catch {
             saved = {};
         }
@@ -1538,12 +1599,12 @@
 
     resetDashboardLayout() {
         if (!confirm('ダッシュボードの配置・幅・高さを初期状態に戻しますか？')) return;
-        localStorage.removeItem('dashboard_card_layout');
-        localStorage.removeItem('dashboard_card_sizes');
-        localStorage.removeItem('dashboard_card_heights');
-        localStorage.removeItem('dashboard_card_order');
-        localStorage.removeItem('dashboard_hidden_cards');
-        localStorage.removeItem('dashboard_hidden_card_restore_state');
+        localStorage.removeItem(this.backupStatusKey('dashboard_card_layout'));
+        localStorage.removeItem(this.backupStatusKey('dashboard_card_sizes'));
+        localStorage.removeItem(this.backupStatusKey('dashboard_card_heights'));
+        localStorage.removeItem(this.backupStatusKey('dashboard_card_order'));
+        localStorage.removeItem(this.backupStatusKey('dashboard_hidden_cards'));
+        localStorage.removeItem(this.backupStatusKey('dashboard_hidden_card_restore_state'));
         this.renderDashboard();
         this.showToast?.('ダッシュボード配置を初期化しました');
     }
@@ -1567,7 +1628,7 @@
     getDashboardCardLayout() {
         let saved = {};
         try {
-            saved = JSON.parse(localStorage.getItem('dashboard_card_layout') || '{}') || {};
+            saved = JSON.parse(localStorage.getItem(this.backupStatusKey('dashboard_card_layout')) || '{}') || {};
         } catch {
             saved = {};
         }
@@ -1588,7 +1649,7 @@
     }
 
     saveDashboardCardLayout(layout) {
-        localStorage.setItem('dashboard_card_layout', JSON.stringify(layout || {}));
+        localStorage.setItem(this.backupStatusKey('dashboard_card_layout'), JSON.stringify(layout || {}));
     }
 
     setupDashboardCardOrdering() {
@@ -1771,7 +1832,7 @@
         if (!key || !['s', 'm', 'l', 'xl'].includes(size)) return;
         const sizes = this.getDashboardCardSizes();
         sizes[key] = size;
-        localStorage.setItem('dashboard_card_sizes', JSON.stringify(sizes));
+        localStorage.setItem(this.backupStatusKey('dashboard_card_sizes'), JSON.stringify(sizes));
         this.dashboardOpenToolCardKey = key;
         const layout = this.getDashboardCardLayout();
         if (layout[key]) {
@@ -1787,7 +1848,7 @@
         if (!key || !['low', 'auto', 'high'].includes(height)) return;
         const heights = this.getDashboardCardHeights();
         heights[key] = height;
-        localStorage.setItem('dashboard_card_heights', JSON.stringify(heights));
+        localStorage.setItem(this.backupStatusKey('dashboard_card_heights'), JSON.stringify(heights));
         this.dashboardOpenToolCardKey = key;
         this.renderDashboard();
         this.showToast?.('カード高さを保存しました');
@@ -1801,8 +1862,8 @@
         const heights = this.getDashboardCardHeights();
         sizes[key] = defaultSizes[key] || 'm';
         heights[key] = defaultHeights[key] || 'auto';
-        localStorage.setItem('dashboard_card_sizes', JSON.stringify(sizes));
-        localStorage.setItem('dashboard_card_heights', JSON.stringify(heights));
+        localStorage.setItem(this.backupStatusKey('dashboard_card_sizes'), JSON.stringify(sizes));
+        localStorage.setItem(this.backupStatusKey('dashboard_card_heights'), JSON.stringify(heights));
         this.dashboardOpenToolCardKey = key;
         this.renderDashboard();
         this.showToast?.('このカードの幅と高さを初期化しました');

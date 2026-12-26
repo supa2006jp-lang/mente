@@ -74,7 +74,8 @@
         const media = app.inspectEmbeddedMedia(parsed.embeddedMedia);
         checkMediaKeys(media.entries);
         const partial = preview.backupMode === 'light' || (!media.present && preview.incomingMediaReferenceKeys.length);
-        return { name, data, summary, partial: !!partial, manifest: parsed.embeddedMedia, mediaCount: media.count, tipsDrafts: parsed.tipsDrafts, editDrafts: parsed.editDrafts };
+        return { name, data, summary, partial: !!partial, manifest: parsed.embeddedMedia, mediaCount: media.count, tipsDrafts: parsed.tipsDrafts, editDrafts: parsed.editDrafts,
+            workspacePreferences: !partial ? preview.workspacePreferences : null };
     }
 
     function prepareCopy(backup) {
@@ -98,7 +99,7 @@
         rememberWorkingFolder(null);
     }
 
-    async function restoreSeparateDatabase(app, backup, empty = false) {
+    async function restoreSeparateDatabase(app, backup, empty = false, choices = {}) {
         const next = prepareCopy(backup);
         const media = app.decodeEmbeddedMedia(backup.manifest);
         await app.ensureMediaRestoreCapacity(media, []);
@@ -129,15 +130,21 @@
             const display = MaintenanceStore.countsOnlySummary(summary);
             const entry = { name: next.DB_NAME, time: new Date().toISOString(), summary: display, empty };
             const additions = (backup.tipsDrafts || backup.editDrafts) && await app.restoreBackupDrafts(backup, next);
-            try { changeDatabase(next.DB_NAME, entry); }
-            catch (error) { await additions?.rollback(); throw error; }
+            let settings;
+            try {
+                settings = app.restoreWorkspacePreferences?.(backup.workspacePreferences,next,choices);
+                changeDatabase(next.DB_NAME, entry);
+            } catch (error) {
+                try { settings?.rollback(); } finally { await additions?.rollback(); }
+                throw error;
+            }
             next.rememberGoodState(summary);
             store.recordStorageEvent(empty ? '別の管理帳を新規作成' : '別の保存領域に復元・再照合済み', null, { current: summary.total });
             return entry;
         } finally { db.close(); }
     }
 
-    async function restoreWorkingFile(app, backup, parent) {
+    async function restoreWorkingFile(app, backup, parent, choices = {}) {
         const next = prepareCopy(backup);
         const records = app.decodeEmbeddedMedia(backup.manifest);
         const folder = '管理帳_復旧_' + stamp() + '_' + token().slice(0, 8);
@@ -154,6 +161,7 @@
                 if (drafts) packed.tipsDrafts = drafts;
                 const edits = app.collectEditDraftBackup?.(next);
                 if (edits) packed.editDrafts = edits;
+                packed.workspacePreferences = app.collectWorkspacePreferences?.(next);
                 const text = JSON.stringify(packed);
                 const result = await saveBackupPair(app, target, text, { working: true });
                 target = result.target;
@@ -162,8 +170,14 @@
             }
         };
         const additions = (backup.tipsDrafts || backup.editDrafts) && await app.restoreBackupDrafts(backup, next);
-        try { await file.save(next.data); }
-        catch (error) { await additions?.rollback(); throw error; }
+        let settings;
+        try {
+            settings = app.restoreWorkspacePreferences?.(backup.workspacePreferences,next,choices);
+            await file.save(next.data);
+        } catch (error) {
+            try { settings?.rollback(); } finally { await additions?.rollback(); }
+            throw error;
+        }
         return { next, file };
     }
 
@@ -1010,12 +1024,13 @@
             if (backup.editDrafts?.drafts.length) node(preview, 'p', `入力途中の下書き ${backup.editDrafts.drafts.length}件も復元します。`);
             if (backup.partial) node(preview, 'p', '軽量版または旧形式です。省略された画像・音声・動画は復元できません。', 'recovery-error');
             node(preview, 'p', 'ファイルにある時点まで戻します。それ以降の入力や、外部リンク先の動画本体は含まれません。');
+            const readChoices = app.mountWorkspaceRestoreChoices?.(preview, backup.workspacePreferences);
             const actions = node(preview, 'div', null, 'recovery-actions');
             button(actions, 'この内容で復元', () => run(async () => {
                 if (!confirm(`${backup.name} を別の保存領域に復元します。切り替えると未保存の入力は失われます。続けますか？`)) return;
                 message.textContent = '復元中です。確認が終わるまで画面を閉じないでください。';
                 if (recheck) await recheck();
-                try { await restoreSeparateDatabase(app, backup); }
+                try { await restoreSeparateDatabase(app, backup, false, readChoices?.()); }
                 catch (error) {
                     throw new Error(`${errorText(error)}\n元のファイルを残しています。接続できない場合は「別フォルダーで復旧」を使えます。`);
                 }
@@ -1028,7 +1043,7 @@
                     const parent = await window.showDirectoryPicker({ mode: 'readwrite', id: 'maintenance-recovery' });
                     message.textContent = '作業用のファイルを保存・照合しています…';
                     if (recheck) await recheck();
-                    const result = await restoreWorkingFile(app, backup, parent);
+                    const result = await restoreWorkingFile(app, backup, parent, readChoices?.());
                     await store.waitForSaveQueueIdle();
                     activateWorkingFile(result);
                     dismiss(dlg);

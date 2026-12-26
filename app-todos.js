@@ -257,7 +257,8 @@
         });
 
         const validWorkerIds = new Set(['__all__', ...d.localTodoWorkers.map(w => w.id)]);
-        const savedWorker = localStorage.getItem('kanbanTodoWorkerId');
+        this.refreshDepartmentPreferences?.();
+        const savedWorker = this.readPreference(this.departmentPreferenceKey('kanbanTodoWorkerId'));
         this.kanbanTodoWorkerId = validWorkerIds.has(this.kanbanTodoWorkerId)
             ? this.kanbanTodoWorkerId
             : (validWorkerIds.has(savedWorker) ? savedWorker : d.localTodoWorkers[0]?.id || '__all__');
@@ -302,14 +303,13 @@
                 + d.localTodoWorkers.map(w => `<option value="${this.escapeHtml(w.id)}" ${w.id === this.kanbanTodoWorkerId ? 'selected' : ''}>${this.escapeHtml(w.name)}</option>`).join('');
         }
         document.getElementById('kt-overdue-only-btn')?.classList.toggle('active', this.kanbanOverdueOnly);
+        document.getElementById('kt-overdue-only-btn')?.setAttribute('aria-pressed', String(!!this.kanbanOverdueOnly));
         const priorityFilter = document.getElementById('kt-priority-filter');
         if (priorityFilter) priorityFilter.value = this.kanbanTodoPriorityFilter || 'all';
-        if (this.kanbanRequesterOnly === undefined) {
-            this.kanbanRequesterOnly = localStorage.getItem('kanban_requester_only') === 'true';
-        }
         const requesterOnlyBtn = document.getElementById('kt-requester-only-btn');
         if (requesterOnlyBtn) {
             requesterOnlyBtn.classList.toggle('active', !!this.kanbanRequesterOnly);
+            requesterOnlyBtn.setAttribute('aria-pressed', String(!!this.kanbanRequesterOnly));
             requesterOnlyBtn.innerHTML = this.kanbanRequesterOnly
                 ? '<i class="fa-solid fa-paper-plane"></i> 依頼中のみ'
                 : '<i class="fa-regular fa-paper-plane"></i> 依頼中';
@@ -324,8 +324,18 @@
                 const priorityLabel = { high: '高', medium: '中', low: '低' }[this.kanbanTodoPriorityFilter] || this.kanbanTodoPriorityFilter;
                 filters.push(`<i class="fa-solid fa-filter"></i> 優先度 ${priorityLabel} のみ`);
             }
+            if (this.kanbanTodoWorkerId !== '__all__') filters.unshift('担当者 ' + this.escapeHtml(this.getKanbanTodoWorkerName(this.kanbanTodoWorkerId)));
             filterBanner.hidden = filters.length === 0;
             filterBanner.innerHTML = filters.join('<span class="kt-filter-sep"></span>');
+            if (this.kanbanTodoWorkerId !== '__all__' || this.kanbanOverdueOnly || this.kanbanRequesterOnly
+                || (this.kanbanTodoPriorityFilter || 'all') !== 'all') {
+                const clear = document.createElement('button');
+                clear.id = 'kt-clear-filters'; clear.type = 'button'; clear.className = 'secondary-btn';
+                clear.textContent = '全員・全条件に戻す';
+                clear.onclick = () => { this.resetBoardFilters(); workerSelect?.focus(); };
+                filterBanner.append(clear);
+            }
+            this.refreshSearchConditionSummary?.();
         }
         const shell = document.querySelector('.kt-board-shell');
         shell?.classList.toggle('kt-compact-cards', !!this.kanbanTodoCompactCards);
@@ -450,22 +460,39 @@
         this.adjustKanbanTodoFit();
     }
 
+    saveBoardFilters() {
+        for (const [key, value] of [
+            ['kanbanTodoWorkerId', this.kanbanTodoWorkerId ?? '__all__'],
+            ['kanban_todo_priority_filter', this.kanbanTodoPriorityFilter || 'all'],
+            ['kanban_overdue_only', !!this.kanbanOverdueOnly],
+            ['kanban_requester_only', !!this.kanbanRequesterOnly]
+        ]) this.writePreference(this.departmentPreferenceKey(key), value);
+    }
+
+    resetBoardFilters(render = true) {
+        this.kanbanTodoWorkerId = '__all__';
+        this.kanbanOverdueOnly = this.kanbanRequesterOnly = false;
+        this.kanbanTodoPriorityFilter = 'all';
+        this.saveBoardFilters();
+        if (render) this.renderKanbanLocalTodos();
+    }
+
     toggleKanbanOverdueOnly(force = null) {
         this.kanbanOverdueOnly = force === null ? !this.kanbanOverdueOnly : !!force;
-        localStorage.setItem('kanban_overdue_only', String(this.kanbanOverdueOnly));
+        this.writePreference(this.departmentPreferenceKey('kanban_overdue_only'), String(this.kanbanOverdueOnly));
         document.getElementById('kt-overdue-only-btn')?.classList.toggle('active', this.kanbanOverdueOnly);
         this.renderKanbanLocalTodos();
     }
 
     toggleKanbanRequesterOnly(force = null) {
         this.kanbanRequesterOnly = force === null ? !this.kanbanRequesterOnly : !!force;
-        localStorage.setItem('kanban_requester_only', String(!!this.kanbanRequesterOnly));
+        this.writePreference(this.departmentPreferenceKey('kanban_requester_only'), String(!!this.kanbanRequesterOnly));
         this.renderKanbanLocalTodos();
     }
 
     changeKanbanTodoPriorityFilter(priority = 'all') {
         this.kanbanTodoPriorityFilter = ['all', 'high', 'medium', 'low'].includes(priority) ? priority : 'all';
-        localStorage.setItem('kanban_todo_priority_filter', this.kanbanTodoPriorityFilter);
+        this.writePreference(this.departmentPreferenceKey('kanban_todo_priority_filter'), this.kanbanTodoPriorityFilter);
         this.renderKanbanLocalTodos();
     }
 
@@ -537,10 +564,12 @@
         this._recurringTodoSaves ??= new Map();
         if (this._recurringTodoSaves.has(department)) return this._recurringTodoSaves.get(department);
         const month = this.getLocalDateString(now).slice(0, 7);
+        if (store.storageLock) return;
+        const activeLedger = store.DB_NAME;
         const plan = this.getKanbanRecurringPlan(store.activeData.localTodos || [], month);
         if (!plan.repairs.length && !plan.additions.length) return;
         const save = store.runAtomicSaveBatch(() => {
-            if (store.data.currentDepartmentId !== department) return false;
+            if (store.data.currentDepartmentId !== department || activeLedger !== store.DB_NAME) return false;
             const todos = store.activeData.localTodos;
             const { repairs, additions } = this.getKanbanRecurringPlan(todos, month);
             const deadline = (date, time) => date && time ? `${date}T${time}` : date;
@@ -568,7 +597,11 @@
             this.showToast?.(`定期ToDoを保存できませんでした。${error.message}`, 'warning');
             return false;
         }).finally(() => this._recurringTodoSaves.delete(department)).then(changed => {
-            if (changed && store.data.currentDepartmentId === department) {
+            if (changed && store.data.currentDepartmentId === department && activeLedger === store.DB_NAME) {
+                if (this.currentView === 'calendar') {
+                    this.renderCalendar();
+                    document.querySelector('#modal-overlay:not(.hidden) #modal-content')?.refreshCalendarDay?.();
+                }
                 if (this.currentView === 'todos') this.renderKanbanLocalTodos();
                 if (this.currentView === 'dashboard') this.renderDashboard();
             }
@@ -1132,7 +1165,7 @@
     changeKanbanTodoWorker(workerId) {
         const d = this.ensureKanbanTodoState();
         this.kanbanTodoWorkerId = d.localTodoWorkers.some(worker => worker.id === workerId) ? workerId : '__all__';
-        localStorage.setItem('kanbanTodoWorkerId', this.kanbanTodoWorkerId);
+        this.writePreference(this.departmentPreferenceKey('kanbanTodoWorkerId'), this.kanbanTodoWorkerId);
         this.renderKanbanLocalTodos();
     }
 
@@ -1559,7 +1592,7 @@
         this.copySavedKanbanFeedbackToEditor(feedbackTodo);
         this.finishEditDraft?.(modal);
         this.closeKanbanTodoModal();
-        if (modal?._calendarReturn) return;
+        if (modal?._deadlineReturn) return;
         if (modal?._tipsSource) {
             modal._tipsCreated?.();
             this.showToast?.(modal._tipsEdit ? '関連ToDoを更新しました。' : 'ToDoに登録しました。', 'success');
@@ -1579,7 +1612,7 @@
         if (todoModal?.open) todoModal.close();
         todoModal?.remove();
         document.getElementById('kt-panel-overlay')?.remove();
-        todoModal?._calendarReturn?.();
+        todoModal?._deadlineReturn?.();
     }
 
     deleteKanbanTodoFromModal() {
@@ -1605,7 +1638,8 @@
             if (this.currentView === 'calendar') {
                 this.renderCalendar();
                 document.querySelector('#modal-overlay:not(.hidden) #modal-content')?.refreshCalendarDay?.();
-            } else this.renderKanbanLocalTodos();
+            } else if (this.currentView === 'dashboard') this.renderDashboard();
+            else this.renderKanbanLocalTodos();
         };
         const offerUndo = () => this.showUndoNotice(`${todo.title || '無題'}を削除しました`, async () => {
             const saved = await this.commitFormEdit(null, () => {

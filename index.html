@@ -3,7 +3,7 @@
 <head>
     <meta name="referrer" content="strict-origin-when-cross-origin">
     <meta charset="UTF-8">
-    <meta name="maintenance-build" content="20261227-maintenance173">
+    <meta name="maintenance-build" content="20261227-maintenance174">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
     <meta http-equiv="Pragma" content="no-cache">
@@ -15,7 +15,7 @@
     <!-- FontAwesome -->
     <link rel="stylesheet" href="all.min.css?v=6.5.1-embedded3">
     <link rel="stylesheet" href="style.css?v=20261226-maintenance167">
-    <link rel="stylesheet" href="workspace-improvements.css?v=20261227-maintenance173">
+    <link rel="stylesheet" href="workspace-improvements.css?v=20261227-maintenance174">
     <link rel="stylesheet" href="part-orders.css?v=20261217-maintenance140">
     <link rel="stylesheet" href="part-inventory.css?v=20261217-maintenance142">
     <!-- Chart.js -->
@@ -328,7 +328,7 @@
                                     <span class="kt-offline"><span></span>LOCAL</span>
                                 </div>
                                 <div class="kt-worker-controls">
-                                    <select id="kt-worker-select" onchange="app.changeKanbanTodoWorker(this.value)"></select>
+                                    <select aria-label="現在の作業者" id="kt-worker-select" onchange="app.changeKanbanTodoWorker(this.value)"></select>
                                     <button type="button" onclick="app.openKanbanWorkerPanel()" title="作業員管理">?</button>
                                 </div>
                             </div>
@@ -340,6 +340,12 @@
                                 <button type="button" onclick="app.openKanbanLogPanel()">ログ履歴</button>
                                 <button type="button" onclick="app.toggleKanbanTodoHistory(true)">過去履歴</button>
                                 <button type="button" onclick="app.openKanbanRequestDashboard()">依頼ダッシュボード</button>
+                                <select id="kt-priority-filter" class="kt-priority-filter" aria-label="優先度で絞り込み" onchange="app.changeKanbanTodoPriorityFilter(this.value)">
+                                    <option value="all">優先度 すべて</option>
+                                    <option value="high">優先度 高</option>
+                                    <option value="medium">優先度 中</option>
+                                    <option value="low">優先度 低</option>
+                                </select>
                                 <button type="button" id="kt-overdue-only-btn" onclick="app.toggleKanbanOverdueOnly()">期限切れのみ</button>
                                 <button type="button" id="kt-requester-only-btn" onclick="app.toggleKanbanRequesterOnly()" title="自分が依頼した未完了ToDoだけ表示">
                                     <i class="fa-regular fa-paper-plane"></i> 依頼中
@@ -480,8 +486,8 @@
                             <option value="standard">色: 標準</option>
                             <option value="strong">色: 濃い</option>
                         </select>
-                        <label class="history-labor-rate-box history-collapsible-filter" title="作業時間から人件費を計算する単価です">
-                            <span><i class="fa-solid fa-user-clock"></i> 人件費</span>
+                        <label class="history-labor-rate-box history-collapsible-filter" title="この管理帳・部署の人件費単価。メンテナンス履歴と装置別コストに共通です">
+                            <span><i class="fa-solid fa-user-clock"></i> 部署の人件費</span>
                             <input type="number" id="history-labor-rate" value="3500" min="0" step="100" onblur="this.value = app.getHistoryLaborRate()" oninput="app.updateHistoryLaborRate(this.value)">
                             <em>円/h</em>
                         </label>
@@ -506,6 +512,7 @@
                     <div id="hist-filter-summary"></div>
                     <div id="hist-bulk-bar" class="history-bulk-bar" hidden></div>
 
+                    <div class="history-table-viewport">
                     <table class="data-table history-data-table">
                         <thead>
                             <tr>
@@ -537,6 +544,7 @@
                         </thead>
                         <tbody id="history-list-body"></tbody>
                     </table>
+                    </div>
                 </section>
 
                 <section id="view-fiveS" class="view">
@@ -982,7 +990,7 @@
                             </div>
                             <span class="pi-range-label" id="pi-range-label">使用実績の集計</span>
                             <div id="cost-labor-rate-box" style="display:none; align-items:center; gap:8px; background:white; padding:4px 12px; border-radius:99px; border:1px solid var(--border);">
-                                <label style="font-size:0.7rem; color:var(--text-light); font-weight:800; white-space:nowrap;">人件費単価:</label>
+                                <label for="analysis-labor-rate" title="この管理帳・部署のメンテナンス履歴と共通です" style="font-size:0.7rem; color:var(--text-light); font-weight:800; white-space:nowrap;">部署の人件費単価</label>
                                 <input type="number" id="analysis-labor-rate" value="3500" min="0" step="100" onblur="this.value = app.getHistoryLaborRate()" style="width:70px; border:none; font-weight:800; color:var(--primary); outline:none;" oninput="app.updateAnalysisLaborRate(this.value);">
                                 <span style="font-size:0.7rem; color:var(--text-light);">円/h</span>
                             </div>
@@ -1259,29 +1267,29 @@
     <script src="assets/vendor/kuroshiro/1.2.0/kuroshiro.min.js"></script>
     <script src="assets/vendor/kuroshiro-analyzer-kuromoji/1.1.0/kuroshiro-analyzer-kuromoji.min.js"></script>
     <script src="store.js?v=20261226-maintenance162"></script>
-    <script src="app.js?v=20261227-maintenance173"></script>
+    <script src="app.js?v=20261227-maintenance174"></script>
     <script src="app-storage-protection.js?v=20261214-maintenance104"></script>
     <script src="app-settings.js?v=20261213-maintenance89"></script>
-    <script src="app-todos.js?v=20261227-maintenance173"></script>
+    <script src="app-todos.js?v=20261227-maintenance174"></script>
     <script src="app-shift-notebook-settings.js"></script>
-    <script src="app-calendar.js?v=20261227-maintenance173"></script>
+    <script src="app-calendar.js?v=20261227-maintenance174"></script>
     <script src="app-calendar-details.js?v=20261227-maintenance173"></script>
     <script src="app-shift-notebook-editor.js?v=20261129-ledger6"></script>
     <script src="app-calendar-support.js?v=20261227-maintenance171"></script>
-    <script src="app-departments.js?v=20261227-maintenance171"></script>
+    <script src="app-departments.js?v=20261227-maintenance174"></script>
     <script src="app-machines.js?v=20261227-maintenance173"></script>
     <script src="app-maintenance-forms.js?v=20261221-maintenance161"></script>
-    <script src="app-history.js?v=20261227-maintenance173"></script>
-    <script src="app-analysis-dashboard.js?v=20261227-maintenance171"></script>
+    <script src="app-history.js?v=20261227-maintenance174"></script>
+    <script src="app-analysis-dashboard.js?v=20261227-maintenance174"></script>
     <script src="app-ranking-guides.js?v=20261206-maintenance67"></script>
     <script src="app-tips.js?v=20261227-maintenance171"></script>
     <script src="app-skills.js?v=20261211-maintenance72"></script>
     <script src="app-outlook-assist.js?v=20261114-fix123"></script>
-    <script src="app-worktime.js?v=20261206-maintenance66"></script>
+    <script src="app-worktime.js?v=20261227-maintenance174"></script>
     <script src="app-archives.js?v=20261213-maintenance95"></script>
     <script src="app-hard-delete.js?v=20261205-maintenance59"></script>
-    <script src="app-persistence.js?v=20261227-maintenance173"></script>
-    <script src="app-recovery.js?v=20261227-maintenance173"></script>
+    <script src="app-persistence.js?v=20261227-maintenance174"></script>
+    <script src="app-recovery.js?v=20261227-maintenance174"></script>
     <script src="app-recovery-diagnostics.js?v=20261214-maintenance104"></script>
     <script src="app-csv.js?v=20261213-maintenance89"></script>
     <script src="app-parts-catalog.js?v=20261216-maintenance133"></script>
@@ -1294,11 +1302,11 @@
     <script src="assets/vendor/ffmpeg/0.11.6/ffmpeg.min.js"></script>
     <script src="app-dom-actions.js"></script>
     <script src="app-edit-safety.js?v=20261227-maintenance173"></script>
-    <script src="app-equipment-workspace.js?v=20261227-maintenance171"></script>
+    <script src="app-equipment-workspace.js?v=20261227-maintenance174"></script>
     <script src="app-record-assist.js?v=20261213-maintenance89"></script>
     <script src="app-worktime-evidence.js?v=20261206-maintenance66"></script>
-    <script src="app-search-presets.js?v=20261227-maintenance173"></script>
-    <script src="app-boot.js?v=20261227-maintenance173"></script>
+    <script src="app-search-presets.js?v=20261227-maintenance174"></script>
+    <script src="app-boot.js?v=20261227-maintenance174"></script>
 </body>
 </html>
 

@@ -2,8 +2,8 @@
     'use strict';
     const P = MaintenanceApp.prototype;
     // Primary ledgers keep the original keys, including pre-v4 saved selections.
-    const ledgerKey = name => store.DB_NAME && store.DB_NAME !== store.primaryDatabase
-        ? 'maintenance-search-ledger:' + JSON.stringify([store.DB_NAME, name]) : name;
+    const ledgerKey = (name, database = store.DB_NAME) => database && database !== store.primaryDatabase
+        ? 'maintenance-search-ledger:' + JSON.stringify([database, name]) : name;
     const targetKey = 'unified_search_target_types_v4';
     const additions = { order: '発注', supplier: '業者一覧', machine: '機械台帳', fiveS: '5S管理' };
     P.unifiedSearchTargets = Object.freeze({
@@ -31,12 +31,28 @@
     P.saveUnifiedSearchTargetTypes = function (types = this.getUnifiedSearchTargetTypes()) {
         try { localStorage.setItem(ledgerKey(targetKey), JSON.stringify(types)); } catch (_) {}
     };
-    const key = () => ledgerKey('maintenance-search-presets-v1:' + store.data.currentDepartmentId);
+    const key = (department = store.data.currentDepartmentId, database = store.DB_NAME) =>
+        ledgerKey('maintenance-search-presets-v1:' + department, database);
     const validView = name => !!document.getElementById('view-' + name);
     P.orderSearchBasis = function () {
         return document.getElementById('order-search-basis')?.value === 'delivery' ? 'delivery' : 'ordered';
     };
-    const filterControls = view => [...(document.getElementById('view-' + view)?.querySelectorAll('select[id*="filter"], input[id*="filter"], input[id$="-search"], select[id*="group-by"]') || [])];
+    const mediaIds = ['source', 'period', 'mark-filter', 'compression-filter', 'format-filter', 'circle-filter', 'tag-filter', 'sort', 'query'];
+    const mediaControls = () => mediaIds.map(id => document.getElementById('photo-manager-' + id)).filter(Boolean);
+    P.restoreMediaFilters = function (fields, alpha = '') {
+        this.updatePhotoManagerTagFilterOptions?.();
+        this._photoManagerAlphaFilterMode = ['transparent', 'candidate'].includes(alpha) ? alpha : '';
+        for (const control of mediaControls()) {
+            const value = fields?.[control.id];
+            if (control.tagName === 'SELECT') {
+                const option = Array.from(control.options).find(o => o.value === value);
+                control.value = option?.value ?? control.options[0]?.value ?? '';
+            } else control.value = typeof value === 'string' ? value : '';
+        }
+        this._photoManagerPage = 0;
+        this.updatePhotoManagerToolbarActiveState?.();
+    };
+    const filterControls = view => view === 'photos' ? mediaControls() : [...(document.getElementById('view-' + view)?.querySelectorAll('select[id*="filter"], input[id*="filter"], input[id$="-search"], select[id*="group-by"]') || [])];
     const viewProps = {
         calendar: ['calLineFilter'],
         history: ['customStartDate', 'customEndDate', 'modelFilter', 'workerFilter', 'machineCategoryFilter', 'historyMissingDetailFilter', 'historyRecurrenceFrequencyFilter'],
@@ -62,6 +78,249 @@
         this._viewSearchDates[this.currentView] = [this.customStartDate, this.customEndDate];
         [this.customStartDate, this.customEndDate] = this._viewSearchDates[view] || [null, null];
     };
+
+    // Complete backups transfer only explicit, named searches and dashboard placement.
+    // No storage keys, active filters, transient search text, or workstation identifiers travel with them.
+    const cardFields = {
+        order: 'dashboard_card_order', sizes: 'dashboard_card_sizes', heights: 'dashboard_card_heights',
+        layout: 'dashboard_card_layout', hidden: 'dashboard_hidden_cards', restore: 'dashboard_hidden_card_restore_state'
+    };
+    const object = value => !!value && typeof value === 'object' && !Array.isArray(value);
+    function requireSetting(test) {
+        if (!test) throw new Error('画面設定の形式を確認できません。');
+    }
+    function pickValues(value, names) {
+        if (value == null) return {};
+        requireSetting(object(value));
+        return Object.fromEntries(names.filter(name => Object.hasOwn(value, name)).map(name => {
+            const item = value[name];
+            requireSetting(item == null || typeof item === 'boolean' || Number.isFinite(item)
+                || (typeof item === 'string' && item.length <= 10000));
+            return [name, item];
+        }));
+    }
+    function portableSearch(preset) {
+        const {name, view, scope} = preset;
+        requireSetting(typeof name === 'string' && name.trim() && name.length <= 80
+            && typeof view === 'string' && (Object.hasOwn(viewProps, view) || ['tips','photos','outlookAssist'].includes(view))
+            && ['all','view'].includes(scope) && typeof preset.query === 'string' && preset.query.length <= 10000);
+        const out = {name, view, scope, query:preset.query, fields:{}, props:{}, targetVersion:4,
+            targets:readTargets(preset.targets, preset.targetVersion),
+            dates:pickValues(preset.dates, ['since','start','end'])};
+        for (const value of Object.values(out.dates)) requireSetting(!value || MaintenanceStore.validOrderDay(value));
+        requireSetting(!out.dates.start || !out.dates.end || out.dates.start <= out.dates.end);
+        if (scope === 'all') {
+            out.orderBasis = preset.orderBasis === 'delivery' ? 'delivery' : 'ordered';
+            out.period = typeof preset.period === 'string' && preset.period.length <= 32 ? preset.period : 'all';
+            return out;
+        }
+        // Some controls are lazy-loaded. Values are applied only to the view's actual filter controls.
+        const fieldNames = Object.keys(preset.fields || {}).filter(id => /^[a-z0-9_-]{1,120}$/i.test(id) &&
+            (/filter|-search$|group-by/.test(id) || (view === 'photos' && mediaIds.some(k => id === 'photo-manager-' + k))));
+        out.fields = pickValues(preset.fields,fieldNames);
+        const groups = {todayWorkspaceFilters:['line','worker'], machineMaintenanceListFilters:['status','kind','line']};
+        const names = viewProps[view] || [];
+        out.props = pickValues(preset.props,names.filter(n => !Object.hasOwn(groups,n) && n !== 'historyRecurrenceFrequencyFilter'));
+        if (view === 'history') {
+            const group = preset.props?.historyRecurrenceFrequencyFilter;
+            if (group != null) requireSetting(Array.isArray(group.ids) && group.ids.every(id => typeof id === 'string' || Number.isFinite(id)));
+            out.props.historyRecurrenceFrequencyFilter = group ? { ...pickValues(group,['label','kind']), ids:group.ids.map(String) } : null;
+        }
+        for (const name of names) if (Object.hasOwn(groups,name) && preset.props?.[name] != null)
+            out.props[name] = pickValues(preset.props[name],groups[name]);
+        if (view === 'calendar' && preset.calendar) out.calendar = pickValues(preset.calendar,['span','date']);
+        if (view === 'tips' && preset.tips) out.tips = pickValues(preset.tips,
+            ['group','branch','attachment','todo','favorites','sort','owner','shared','query']);
+        if (view === 'history') out.historyMatch = historyMatch(preset.historyMatch);
+        if (view === 'photos') out.mediaAlpha = ['candidate','transparent'].includes(preset.mediaAlpha) ? preset.mediaAlpha : '';
+        return out;
+    }
+    function portableDashboard(app, value) {
+        requireSetting(object(value) && Object.keys(cardFields).some(k => Object.hasOwn(value,k)));
+        const cards = app.getDashboardCardDefaultOrder();
+        const known = list => {
+            requireSetting(Array.isArray(list) && list.every(k => cards.includes(k)));
+            return [...new Set(list)];
+        };
+        const ensure = (v, allowed) => { requireSetting(allowed.includes(v)); return v; };
+        const size = v => ensure(v,['s','m','l','xl']);
+        const height = v => ensure(v,['low','auto','high']);
+        const position = v => {
+            requireSetting(Number.isInteger(v?.col) && v.col >= 1 && v.col <= app.getDashboardGridColumns()
+                && Number.isInteger(v.row) && v.row >= 1 && v.row <= app.getDashboardMaxGridRow());
+            return {col:v.col,row:v.row};
+        };
+        const perCard = (entries, fn) => {
+            requireSetting(object(entries));
+            return Object.fromEntries(cards.filter(k => Object.hasOwn(entries,k)).map(k => [k,fn(entries[k])]));
+        };
+        return {
+            order: known(value.order || []), hidden: known(value.hidden || []),
+            sizes: perCard(value.sizes || {},size), heights: perCard(value.heights || {},height),
+            layout: perCard(value.layout || {},position), restore: perCard(value.restore || {},item => ({
+                order:known(item.order),size:size(item.size),height:height(item.height),layout:item.layout ? position(item.layout) : null
+            }))
+        };
+    }
+    P.inspectWorkspacePreferences = function (value, data) {
+        if (!value) return null;
+        try {
+            requireSetting(value.version === 1 && Array.isArray(value.searches) && Array.isArray(data?.departments));
+            const names = new Map(data.departments.map(d => [String(d.id),d.name]));
+            const seen = new Set();
+            let count = 0;
+            const searches = value.searches.map(({department, presets}) => {
+                requireSetting(names.has(department) && !seen.has(department) && Array.isArray(presets) && presets.length <= 30);
+                seen.add(department);
+                count += presets.length;
+                return {department, name:names.get(department), presets:presets.map(portableSearch)};
+            });
+            const dashboard = value.dashboard && portableDashboard(this,value.dashboard);
+            return count || dashboard ? {version:1,searches,count,dashboard} : null;
+        } catch { return {invalid:true}; }
+    };
+    P.collectWorkspacePreferences = function (db = store) {
+        const read = name => {
+            try { return JSON.parse(localStorage.getItem(name) || 'null'); } catch { return null; }
+        };
+        const searches = [];
+        for (const dept of db.data.departments || []) {
+            const saved = read(key(dept.id,db.DB_NAME));
+            if (!Array.isArray(saved)) continue;
+            const presets = [];
+            for (const item of saved.slice(0,30)) {
+                try { presets.push(portableSearch(item)); } catch { /* Ignore unusable old conditions. */ }
+            }
+            if (presets.length) searches.push({department:String(dept.id),presets});
+        }
+        let dashboard;
+        const cards = Object.fromEntries(Object.entries(cardFields).map(([name,id]) => [name,read(this.backupStatusKey(id,db.DB_NAME))]));
+        if (Object.values(cards).some(Boolean)) {
+            try { dashboard = portableDashboard(this,cards); } catch { /* Never block a records backup on a damaged local layout. */ }
+        }
+        return searches.length || dashboard ? {version:1,searches,dashboard} : undefined;
+    };
+    P.mountWorkspaceRestoreChoices = function (parent, settings) {
+        if (!settings) return () => ({});
+        const box = document.createElement('fieldset');
+        box.className = 'workspace-restore';
+        const heading = document.createElement('legend');
+        heading.textContent = '設定の引き継ぎ（任意）';
+        box.append(heading);
+        parent.append(box);
+        if (settings.invalid) {
+            box.append('設定の形式を確認できません。記録だけを取り込めます。');
+            return () => ({});
+        }
+        const option = (kind, label, detail) => {
+            const row = document.createElement('label'), input = document.createElement('input');
+            input.type = 'checkbox';
+            input.name = 'restore-workspace-' + kind;
+            const hint = document.createElement('small');
+            hint.textContent = detail;
+            row.append(input, label, hint);
+            box.append(row);
+            return input;
+        };
+        const searches = settings.count && option('searches','保存した検索条件を追加（' + settings.count + '件）',
+            '部署ごとに最大30件。同名の条件は上書きしません。');
+        const dashboard = settings.dashboard && option('dashboard','ダッシュボードのカード配置を復元',
+            'この管理帳の位置・大きさ・表示順・非表示設定を置き換えます。');
+        return () => ({searches:!!searches?.checked,dashboard:!!dashboard?.checked});
+    };
+
+    P.restoreWorkspacePreferences = function (settings, db, choices = {}) {
+        if (!choices.searches && !choices.dashboard) return null;
+        if (!settings || settings.invalid || settings.version !== 1) throw new Error('引き継げる画面設定がありません。');
+        const changes = [];
+        const plan = (name, value) => changes.push({name, before:localStorage.getItem(name), after:JSON.stringify(value)});
+        let count = 0, skipped = 0;
+        if (choices.searches) {
+            for (const entry of settings.searches) {
+                if (!db.data.departments.some(d => String(d.id) === entry.department && d.name === entry.name))
+                    throw new Error('検索条件の部署名または部署IDが異なります。同じ管理帳を選ぶか、保存状態から別の管理帳に復元してください。');
+                const name = key(entry.department,db.DB_NAME);
+                let current;
+                try { current = JSON.parse(localStorage.getItem(name) || '[]'); } catch {}
+                if (!Array.isArray(current)) throw new Error('現在の検索条件を読み取れないため、設定を変更しませんでした。');
+                const before = current.length;
+                for (const item of entry.presets) {
+                    if (current.length >= 30 || current.some(p => p?.name === item.name)) { skipped++; continue; }
+                    current.push(item);
+                    count++;
+                }
+                if (before !== current.length) plan(name,current);
+            }
+        }
+        const dashboard = !!(choices.dashboard && settings.dashboard);
+        if (dashboard) for (const [field, id] of Object.entries(cardFields)) {
+            plan(this.backupStatusKey(id,db.DB_NAME),settings.dashboard[field]);
+        }
+        const applied = [];
+        const rollback = () => {
+            for (const {name, before, after} of applied.reverse()) {
+                if (localStorage.getItem(name) !== after) continue;
+                if (before === null) localStorage.removeItem(name);
+                else localStorage.setItem(name,before);
+            }
+            applied.length = 0;
+        };
+        try {
+            for (const change of changes) {
+                if (change.before === change.after) continue;
+                if (localStorage.getItem(change.name) !== change.before) throw new Error('設定が変更されました。');
+                localStorage.setItem(change.name,change.after);
+                applied.push(change);
+                if (localStorage.getItem(change.name) !== change.after) throw new Error('保存内容が一致しません。');
+            }
+        } catch {
+            rollback();
+            throw new Error('画面設定を保存できませんでした。端末の空き容量や他のタブでの変更を確認してください。');
+        }
+        return {count, skipped, dashboard, rollback};
+    };
+    P.describeWorkspaceRestore = function (result) {
+        return [result.count || result.skipped ? '検索条件を' + result.count + '件追加（同名・上限で除外 ' + result.skipped + '件）' : '',
+            result.dashboard ? 'カード配置を復元' : ''].filter(Boolean).join(' ／ ');
+    };
+    P.setupWorkspaceImport = function (container, preview) {
+        const settings = preview.workspacePreferences;
+        if (!settings) return;
+        const choices = this.mountWorkspaceRestoreChoices(container, settings);
+        preview.readWorkspaceChoices = choices;
+        if (settings.invalid) return;
+        const box = container.querySelector('.workspace-restore');
+        const only = document.createElement('button');
+        only.type = 'button';
+        only.className = 'secondary-btn';
+        only.id = 'restore-only-workspace';
+        only.textContent = '選んだ設定だけを復元';
+        box.append(only);
+        const update = () => { const c = choices(); only.disabled = !c.searches && !c.dashboard; };
+        box.addEventListener('change',update);
+        update();
+        only.onclick = async () => {
+            if (only.disabled || this._fullImportInProgress || this._draftImportInProgress) return;
+            if (store.storageLock || store.recoveryFile) return alert('保存状態から復元を選んでください。');
+            const selected = choices();
+            if (!confirm('記録や下書きを変更せず、選んだ設定だけをこの管理帳に復元しますか？')) return;
+            const data = store.data, DB_NAME = store.DB_NAME;
+            this._draftImportInProgress = only.disabled = true;
+            try {
+                await this.inspectProtectedCopy(preview.jsonText,preview.fileName);
+                if (data !== store.data || DB_NAME !== store.DB_NAME || this.pendingFullImportPreview !== preview
+                    || !only.isConnected || store.storageLock || store.recoveryFile) return;
+                const result = this.restoreWorkspacePreferences(settings,{data,DB_NAME},selected);
+                this.pendingFullImportPreview = null;
+                this.closeModal();
+                this.refreshNamedSearchOptions();
+                if (result.dashboard && this.currentView === 'dashboard') this.renderDashboard();
+                this.showToast(this.describeWorkspaceRestore(result),'success');
+            } catch (error) { alert(error.message || '設定を復元できませんでした。'); }
+            finally { this._draftImportInProgress = false; update(); }
+        };
+    };
+
     P.getNamedSearches = function () {
         try { const saved = JSON.parse(localStorage.getItem(key()) || '[]'); return Array.isArray(saved) ? saved.filter(p => p && typeof p.name === 'string' && validView(p.view)).slice(0, 30) : []; }
         catch (_) { return []; }
@@ -74,6 +333,7 @@
         const calendar = scope === 'view' && this.currentView === 'calendar'
             ? { span: this.calendarSpan, date: this.getLocalDateString(this.currentDate) } : null;
         return { name: String(name || '').trim().slice(0, 80), view: this.currentView, scope, fields, ...(tips ? { tips } : {}), ...(calendar ? { calendar } : {}),
+            ...(scope === 'view' && this.currentView === 'photos' ? { mediaAlpha: this._photoManagerAlphaFilterMode || '' } : {}),
             ...(scope === 'view' && this.currentView === 'history' ? { historyMatch: historyMatch(this.historyReturnContext) } : {}),
             query: document.getElementById(scope === 'all' ? 'notebook-search' : 'global-search')?.value || '',
             period: document.getElementById('notebook-search-period')?.value || 'all',
@@ -112,6 +372,7 @@
             const department = store.data.currentDepartmentId;
             const scope = preset.scope === 'all' ? 'all' : 'view';
             if (scope === 'view') {
+                if (preset.view === 'history') this.endCalendarHistory();
                 this.switchView(preset.view);
                 if (this.currentView !== preset.view || (preset.view === 'tips' && !this.restoreTipsSearch(preset))) return;
                 if (preset.view === 'analysis') this.partQuickState = 'all';
@@ -134,11 +395,16 @@
                 this.setPeriodDateState(preset.dates, scope === 'all' ? 'all' : preset.view);
                 this.updateHistoryPeriodOptions();
             }
-            for (const field of scope === 'view' && preset.view !== 'tips' ? filterControls(preset.view) : []) {
+            if (scope === 'view' && preset.view === 'photos') this.restoreMediaFilters(preset.fields, preset.mediaAlpha);
+            for (const field of scope === 'view' && !['tips','photos'].includes(preset.view) ? filterControls(preset.view) : []) {
                 if (!Object.prototype.hasOwnProperty.call(preset.fields || {}, field.id)) continue;
                 const value = preset.fields[field.id];
                 if (field.type === 'checkbox') field.checked = !!value;
                 else if (field.tagName !== 'SELECT' || [...field.options].some(o => o.value === String(value))) field.value = String(value);
+            }
+            if (scope === 'view' && preset.view === 'todos') {
+                this.ensureKanbanTodoState();
+                this.saveBoardFilters();
             }
             if (scope === 'view' && preset.view === 'worktime') { this.saveWorkTimePeriodSelection(); this.saveWorkTimeGroupSelection(); this.updateWorkTimeGroupUI(this.workTimeGroupBy); }
             document.getElementById('search-scope').value = scope;
@@ -242,10 +508,14 @@
             if (tips.favorites) conditions.push('お気に入りのみ');
             if (tips.sort !== 'createdDesc') conditions.push('並び順：' + document.getElementById('tips-sort-select').selectedOptions[0].textContent);
         }
+        if (!all && this.currentView === 'photos' && this._photoManagerAlphaFilterMode) {
+            conditions.push(this._photoManagerAlphaFilterMode === 'transparent' ? '透過画像' : '透過候補');
+        }
         const controls = all ? [document.getElementById('notebook-search-period')] : filterControls(this.currentView);
         for (const field of controls) {
             if (!field || field.disabled || /group-by/.test(field.id)
                 || (!all && this.currentView === 'tips' && !field.id.startsWith('tips-filter-'))) continue;
+            if (field.id === 'photo-manager-sort' && field.selectedIndex === 0) continue;
             if (field.type === 'checkbox') { if (field.checked) conditions.push(field.closest('label')?.textContent.trim() || field.id); }
             else if (field.value && field.value !== 'all') {
                 conditions.push(field.tagName === 'SELECT' ? field.selectedOptions[0]?.textContent || field.value : field.value);

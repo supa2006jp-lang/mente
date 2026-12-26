@@ -63,6 +63,30 @@
         localStorage.removeItem(legacyOpenedKey);
     }
 
+    // Keep only a short change marker locally. Search terms, excerpts, sort and filters
+    // are presentation details, not part of the underlying record.
+    function revisionFor(values) {
+        const text = JSON.stringify(values);
+        let a = 2166136261, b = 5381;
+        for (let i = 0; i < text.length; i++) {
+            const c = text.charCodeAt(i);
+            a = Math.imul(a ^ c, 16777619);
+            b = Math.imul(b, 33) ^ c;
+        }
+        return [text.length, a >>> 0, b >>> 0].map(n => n.toString(36)).join('.');
+    }
+
+    function notebookRevision(hit) {
+        const row = hit.row;
+        if (!row) return revisionFor(hit.members || []);
+        // Saving another row can populate html, empty arrays and false flags for legacy text.
+        // Compare the row's own content, not defaults or the members of the enclosing shift.
+        const body = String(row.text || row.html || row.content || '').replace(/\r\n?/g, '\n');
+        const photos = Array.isArray(row.photos) ? row.photos.map(p => [p?.id || '', p?.caption || '']) : [];
+        return revisionFor([body, hit.tag || '通常', hit.group || '未設定', !!row.important, !!row.fiveS,
+            row.fiveSAssigneeId || '', photos]);
+    }
+
     const extraKinds = {
         order: ['発注', 'fa-cart-shopping', '発注リスト'],
         supplier: ['業者一覧', 'fa-address-book', '業者を確認'],
@@ -198,7 +222,7 @@
             this.showToast('連絡帳の行が変更されたため、検索結果を更新しました。');
             return;
         }
-        this.markUnifiedSearchResultOpened(this.getNotebookSearchResultKey(result));
+        this.markUnifiedSearchResultOpened(this.getNotebookSearchResultKey(result), notebookRevision(result));
         this.rememberUnifiedSearchReturn(query, period);
         this.closeModal();
         this.openShiftNotebookModal(dateStr, shift, index, query);
@@ -246,40 +270,77 @@
         return controls.filter(input => input.checked).map(input => input.value);
     }
 
-    getOpenedUnifiedSearchKeys() {
+    readOpenedSearch() {
+        const opened = new Map();
         try {
             const storageKey = openedKeyFor();
             if (localStorage.getItem(storageKey) === null) migrateOpenedSearchResults();
             const saved = JSON.parse(localStorage.getItem(storageKey) || '[]');
-            const keys = new Set();
             let owners;
-            for (const key of Array.isArray(saved) ? saved : []) {
-                const legacy = typeof key === 'string' && /^task:([\s\S]+):(\d{4}-\d{2}-\d{2})$/.exec(key);
-                if (!legacy) { keys.add(key); continue; }
+            for (const entry of Array.isArray(saved) ? saved.slice(-500) : []) {
+                const [key, revision] = Array.isArray(entry) ? entry : [entry, ''];
+                if (!key || typeof key !== 'string' || typeof revision !== 'string') continue;
+                const legacy = /^task:([\s\S]+):(\d{4}-\d{2}-\d{2})$/.exec(key);
+                if (!legacy) { opened.set(key, revision); continue; }
                 owners ??= this.getScheduledTaskOwners();
                 const owner = owners.get(legacy[1]);
-                if (owner != null) keys.add(taskResultKey(owner, legacy[1], legacy[2]));
+                if (owner != null) opened.set(taskResultKey(owner, legacy[1], legacy[2]), revision);
             }
-            if (owners) {
-                try { localStorage.setItem(storageKey, JSON.stringify([...keys])); } catch (_) {}
-            }
-            return keys;
-        } catch (_) {
-            return new Set();
-        }
+            if (owners) this.saveOpenedSearch(opened);
+        } catch { /* Browsing is available without device storage. */ }
+        return opened;
     }
 
-    markUnifiedSearchResultOpened(key = '') {
-        if (!key) return;
-        const opened = this.getOpenedUnifiedSearchKeys();
-        opened.add(String(key));
+    saveOpenedSearch(opened) {
         try {
-            localStorage.setItem(openedKeyFor(), JSON.stringify(Array.from(opened).slice(-500)));
-        } catch (_) {}
+            localStorage.setItem(openedKeyFor(), JSON.stringify(Array.from(opened).slice(-500)
+                .map(([key, rev]) => rev ? [key, rev] : key)));
+        } catch { /* The search results remain usable when storage is full. */ }
+    }
+
+    getOpenedUnifiedSearchKeys(results) {
+        const opened = this.readOpenedSearch();
+        if (results) {
+            const revisions = new Map();
+            const tips = results.some(hit => hit.type === 'tips')
+                ? new Map((store.activeData.tipsNotes || []).map(note => [note?.id, note])) : null;
+            let changed = false;
+            for (const hit of results) {
+                const key = hit.resultKey;
+                if (!key) continue;
+                let revision = hit.revision;
+                if (hit.type === 'fiveS' || hit.type === 'notebook') revision = notebookRevision(hit);
+                if (hit.type === 'tips') {
+                    const note = tips.get(hit.id);
+                    revision = revisionFor([hit.title, hit.updatedAt, note?.body, note?.title, note?.tags]);
+                }
+                revision ||= revisionFor([hit.date, hit.title, hit.text, hit.sub]);
+                revisions.set(key, revision);
+                if (!opened.has(key) || opened.get(key) === revision) continue;
+                // Existing versions only saved keys. Establish their baseline on first encounter.
+                if (!opened.get(key)) opened.set(key, revision);
+                else opened.delete(key);
+                changed = true;
+            }
+            this._searchRevisions = { scope: openedKeyFor(), revisions };
+            if (changed) this.saveOpenedSearch(opened);
+        }
+        return new Set(opened.keys());
+    }
+
+    markUnifiedSearchResultOpened(key = '', revision = '') {
+        if (!key) return;
+        const opened = this.readOpenedSearch();
+        const lookup = this._searchRevisions;
+        if (!revision && lookup?.scope === openedKeyFor()) revision = lookup.revisions.get(String(key)) || '';
+        opened.delete(String(key));
+        opened.set(String(key), revision);
+        this.saveOpenedSearch(opened);
         document.querySelectorAll(`.notebook-search-result[data-result-key="${CSS.escape(String(key))}"]`).forEach(item => {
             item.classList.add('opened');
             item.querySelector('.unified-search-opened-badge')?.classList.remove('hidden');
         });
+        if (document.getElementById('search-unopened-only')?.checked) this.applyUnifiedSearchFilters();
     }
 
     resetUnifiedSearchOpenedMarks() {
@@ -289,6 +350,7 @@
         } catch (_) {}
         document.querySelectorAll('.notebook-search-result.opened').forEach(item => item.classList.remove('opened'));
         document.querySelectorAll('.unified-search-opened-badge').forEach(badge => badge.classList.add('hidden'));
+        this.applyUnifiedSearchFilters();
     }
 
     rememberAndOpenUnifiedSearchResult(key = '', query = '', period = 'all', action = '') {
@@ -309,6 +371,7 @@
             query,
             period,
             orderBasis: this.orderSearchBasis(),
+            unopened: !!document.getElementById('search-unopened-only')?.checked,
             types: this.getUnifiedSearchTargetTypes(),
             activeTab: document.querySelector('.notebook-search-tabs button.active')?.dataset.searchTab || 'all',
             sort: document.querySelector('.notebook-search-sort button.active')?.dataset.sortMode || 'date',
@@ -395,6 +458,9 @@
             const details = hits.filter(field => field.label !== '部品名' && field.label !== '型番');
             results.push({
                 type: 'part', typeLabel: '部品', resultKey: 'part:' + key, name, model,
+                revision: revisionFor([name, model, master?.stock, master?.usedStock, master?.price, master?.minStock,
+                    master?.unit, master?.supplier, master?.shelf, master?.manufacturer, master?.useLocation, master?.remarks,
+                    master?.targetStock, supplier.search, Array.isArray(master?.seeds) ? master.seeds.map(seed => [seed?.name, seed?.model]) : []]),
                 departmentId: store.data.currentDepartmentId,
                 title: model ? `${name} ［${model}］` : name,
                 snippet: (supplier.mismatch ? '【仕入先要確認】' : '') + this.getUnifiedSearchSnippet(details.map(field => field.label + '：' + field.value).join(' / ')
@@ -420,6 +486,12 @@
             const hits = entries.filter(entry => terms.some(term => contains(entry, term)));
             const snippet = (hits.length ? hits : entries).map(([key, value]) => key + '：' + value).join(' / ');
             results.push({ type, typeLabel: extraKinds[type][0], departmentId, ...data,
+                revision: revisionFor(type === 'order' ? [
+                    data.source.date, data.source.name, data.source.model, data.source.supplier, data.source.contact,
+                    data.source.orderedBy, data.source.systemOrderNumber, data.source.quantity, data.source.unit,
+                    data.source.received, data.source.cancelledOn, data.source.dueDate, data.source.memo,
+                    data.source.deliveryPlan?.map(line => [line.dueDate, line.quantity])
+                ] : fields),
                 snippet: this.getUnifiedSearchSnippet(snippet, query), matchLabels: hits.slice(0, 6).map(([key]) => key) });
         };
         const byDelivery = orderBasis === 'delivery';
@@ -553,7 +625,7 @@
             ].filter(Boolean).join('\n');
             results.push({
                 type: 'history',
-                resultKey: `history:${h.id}`,
+                resultKey: `history:${h.id}`, revision: revisionFor([fields, typeLabel, title, body, h.updatedAt]),
                 typeLabel,
                 date: h.date || '',
                 title,
@@ -587,7 +659,7 @@
             if (!this.matchesSearchTerms(searchable, terms)) return;
             results.push({
                 type: 'guide',
-                resultKey: `guide:${h.id}`,
+                resultKey: `guide:${h.id}`, revision: revisionFor([h.date, title, text, guide.updatedAt]),
                 typeLabel: '手順書',
                 date: h.date || '',
                 title,
@@ -627,7 +699,7 @@
                 const representative = !range.start && !range.end && !requestedDate;
                 results.push({
                     type: 'task',
-                    resultKey: taskResultKey(task.machineId, task.id, date),
+                    resultKey: taskResultKey(task.machineId, task.id, date), revision: revisionFor([details, task.workers]),
                     typeLabel: '定期メンテ',
                     date,
                     title: task.content || '定期メンテ',
@@ -682,7 +754,7 @@
             if (commentMatches) matchLabels.unshift('完了コメント');
             results.push({
                 type: 'todo',
-                resultKey: `todo:${todo.id}`,
+                resultKey: `todo:${todo.id}`, revision: revisionFor([searchable, todo.priority === 'normal' ? 'medium' : (todo.priority || 'medium')]),
                 typeLabel: todo.isRequest ? 'ToDo依頼' : 'ToDo',
                 date,
                 title: todo.title || '無題のToDo',
@@ -856,7 +928,7 @@
             ? restoreState.types
             : this.getSavedUnifiedSearchTargetTypes();
         const guideGapCount = this.collectGuideGapResults(period).length;
-        const openedKeys = this.getOpenedUnifiedSearchKeys();
+        const openedKeys = this.getOpenedUnifiedSearchKeys(results);
         const icons = {
             history: 'fa-clock-rotate-left', guide: 'fa-book-open', notebook: 'fa-address-book', todo: 'fa-list-check',
             memo: 'fa-note-sticky', task: 'fa-wrench', part: 'fa-box-open', tips: 'fa-note-sticky'
@@ -970,6 +1042,7 @@
                         <span>並び替え</span>
                         <button type="button" data-sort-mode="date" onclick="app.sortUnifiedSearchResults('date', this)">日付順</button>
                         <button type="button" data-sort-mode="type" class="active" onclick="app.sortUnifiedSearchResults('type', this)">種類順</button>
+                        <label class="search-unopened-toggle"><input type="checkbox" id="search-unopened-only"> 未確認のみ</label>
                         <button type="button" class="unified-search-reset-opened-btn" onclick="app.resetUnifiedSearchOpenedMarks()"><i class="fa-solid fa-rotate-left"></i> 確認済みリセット</button>
                     </div>
                 </div>
@@ -1010,6 +1083,12 @@
                 <p class="unified-search-excluded" hidden>表示できる結果がありません。「検索対象」を開いて種類を選んでください。</p>
                 <div class="notebook-search-results">${resultHtml}</div>
             `;
+            const unopened = content.querySelector('#search-unopened-only');
+            unopened.checked = !!(restoreState?.query === query && restoreState.period === period && restoreState.unopened);
+            unopened.onchange = () => {
+                this.applyUnifiedSearchFilters();
+                content.querySelector('.notebook-search-results').scrollTop = 0;
+            };
             const picker = content.querySelector('#search-results-order-basis');
             picker.value = basis;
             picker.onchange = () => {
@@ -1105,22 +1184,35 @@
             const input = label.querySelector('input');
             label.classList.toggle('active', !!input?.checked);
         });
+        const unopened = !!document.getElementById('search-unopened-only')?.checked;
+        const counts = new Map();
         let matching = 0, visible = 0;
         const items = document.querySelectorAll('.notebook-search-result[data-search-type]');
         items.forEach(item => {
             const type = item.dataset.searchType || '';
             const typeAllowed = selectedTypes.has(type);
             const tabAllowed = activeTab === 'all' || activeTab === type;
-            item.hidden = !typeAllowed || !tabAllowed;
-            if (typeAllowed) matching++;
+            const include = !unopened || !item.classList.contains('opened');
+            item.hidden = !typeAllowed || !tabAllowed || !include;
+            if (include) counts.set(type, (counts.get(type) || 0) + 1);
+            if (typeAllowed && include) matching++;
             if (!item.hidden) visible++;
+        });
+        document.querySelectorAll('.notebook-search-tabs [data-search-tab]').forEach(tab => {
+            const count = tab.querySelector('b');
+            if (count && tab.dataset.searchTab !== 'all') count.textContent = counts.get(tab.dataset.searchTab) || 0;
         });
         const allCount = document.querySelector('.notebook-search-tabs [data-search-tab="all"] b');
         if (allCount) allCount.textContent = matching;
         const count = document.querySelector('.notebook-search-summary [data-hit-count]');
         if (count) count.textContent = visible === items.length ? `${visible}件` : `${visible}件 / 全${items.length}件`;
         const hint = document.querySelector('.unified-search-excluded');
-        if (hint) hint.hidden = !items.length || visible > 0;
+        if (hint) {
+            hint.hidden = !items.length || visible > 0;
+            hint.textContent = unopened && selectedTypes.size
+                ? 'この条件の未確認の結果はありません。「未確認のみ」を外すと確認済みの結果も表示します。'
+                : '表示できる結果がありません。「検索対象」を開いて種類を選んでください。';
+        }
         this.updateUnifiedSearchResultGroupHeaders();
     }
 

@@ -2542,8 +2542,9 @@ test('duplicate part registration, daily consumption, deleted workers and CSV bu
 
     await t.test('split lines and aliases on one day remain unmeasured until a different day has positive usage', async () => {
         const result = await run(async () => {
+            const ago = n => { const d = new Date(); d.setDate(d.getDate() - n); return app.getLocalDateString(d); };
             const part = { name: '軸受', model: 'B1', unit: '個', count: 2, price: 800 };
-            const record = { id: 'one', machineId: 'm', machineCategory: '加工', lineNo: '1', date: '2026-01-02', workTime: 15,
+            const record = { id: 'one', machineId: 'm', machineCategory: '加工', lineNo: '1', date: ago(9), workTime: 15,
                 workers: ['中村'], errorContent: '軸受を交換', isSudden: true, replacedParts: [part] };
             await store.runAtomicSaveBatch(() => { store.activeData.history = [record]; });
             app.switchView('analysis'); app.analysisMode = 'parts';
@@ -2560,11 +2561,11 @@ test('duplicate part registration, daily consumption, deleted workers and CSV bu
             app.addPartRow({ name: '旧軸受', model: 'X1', unit: '個', count: 1, price: 800 }, true);
             await app.saveModalData('edit-history');
             await store.runAtomicSaveBatch(() => {
-                store.activeData.history.push({ ...record, id: 'zero', date: '2026-01-07', replacedParts: [{ ...part, count: 0 }] });
+                store.activeData.history.push({ ...record, id: 'zero', date: ago(5), replacedParts: [{ ...part, count: 0 }] });
             });
             const split = await metrics();
             await store.runAtomicSaveBatch(() => {
-                store.activeData.history.push({ ...record, id: 'two', date: '2026-01-12', replacedParts: [{ ...part, count: 3 }] });
+                store.activeData.history.push({ ...record, id: 'two', date: ago(0), replacedParts: [{ ...part, count: 3 }] });
             });
             return { combined, split, counts: store.activeData.history[0].replacedParts.map(p => p.count), twoDays: await metrics() };
         });
@@ -2747,13 +2748,14 @@ test('registered CSV worker names, monthly maintenance dates, substitute units a
 
     await t.test('incompatible substitute units have separate quantities, observation days and prices', async () => {
         const result = await run(async () => {
+            const ago = n => { const d = new Date(); d.setDate(d.getDate() - n); return app.getLocalDateString(d); };
             const old = { name: 'グリスカートリッジ', model: 'OLD', unit: '個', stock: 5, price: 800, priceRaw: '800' };
             const next = { name: '補充グリス', model: 'NEW', unit: 'g', stock: 1200, price: 2, priceRaw: '2' };
             const usage = (id, date, part, count, unit = part.unit, price = null) => ({ id, date, machineId: 'm', isSudden: true,
                 errorContent: '補充', replacedParts: [{ name: part.name, model: part.model, count, unit, price }] });
             await store.runAtomicSaveBatch(() => {
                 Object.assign(store.activeData, { partsMaster: [old, next], partStockMovements: [],
-                    history: [usage('old1', '2026-11-01', old, 2), usage('new1', '2026-11-11', next, 100)] });
+                    history: [usage('old1', ago(20), old, 2), usage('new1', ago(10), next, 100)] });
             });
             app.switchView('analysis'); app.analysisMode = 'parts';
             document.getElementById('analysis-filter-period').value = 'all';
@@ -2769,12 +2771,12 @@ test('registered CSV worker names, monthly maintenance dates, substitute units a
             };
             const first = metrics();
             await store.runAtomicSaveBatch(() => {
-                store.activeData.history.push(usage('old2', '2026-11-11', old, 1), usage('new2', '2026-11-21', next, 0.1, 'kg', 2000));
+                store.activeData.history.push(usage('old2', ago(10), old, 1), usage('new2', ago(0), next, 0.1, 'kg', 2000));
             });
             return { first, later: metrics(), stock: store.activeData.partsMaster.map(p => p.stock), moves: store.activeData.partStockMovements.length };
         });
         assert.deepEqual(result.first, [['100 g', '2 個'], ['g　計測中...', '個　計測中...'], ['g　-', '個　-']]);
-        assert.deepEqual(result.later, [['200 g', '3 個'], ['7,300 g', '109.5 個'], ['g　¥14,600', '個　¥87,600']]);
+        assert.deepEqual(result.later, [['200 g', '3 個'], ['6,636.364 g', '52.143 個'], ['g　¥13,273', '個　¥41,714']]);
         assert.deepEqual(result.stock, [5, 1200]); assert.equal(result.moves, 0);
     });
 
@@ -4757,7 +4759,7 @@ test('maintenance stock returns, recurrence links, worktime drill-down and zero 
             field.blur();
             const cost = app.calculateHistoryCost(store.activeData.history[0]);
             return [document.getElementById('history-labor-rate').value, document.getElementById('analysis-labor-rate').value,
-                localStorage.getItem('maintenance_labor_rate'), cost.labor, cost.parts, cost.total];
+                localStorage.getItem(app.departmentPreferenceKey('maintenance_labor_rate')), cost.labor, cost.parts, cost.total];
         }, view, value);
         const zero = ['0', '0', '0', 0, 200, 200];
         assert.deepEqual(await change('history', '0'), zero);
@@ -8689,10 +8691,11 @@ test('maintenance ledger: filtered notebook deletion, stock consumption, quality
         const seal = { name: 'パッキン', model: '旧1' };
         const grease = { name: '旧グリス', model: '旧2' };
         const spare = { name: '予備部品', model: 'B' };
+        const [start, end] = await run(() => { const ago = n => { const d = new Date(); d.setDate(d.getDate() - n); return app.getLocalDateString(d); }; return [ago(9), ago(0)]; });
         await seed({ partsMaster: [master('オイルシール', 'S1', '個', [seal]), master('グリス', 'G1', 'g', [grease]), master(spare.name, spare.model, '個')],
             history: [
-                { ...record, id: 'first-use', date: '2026-10-01', replacedParts: [{ ...seal, qty: 2 }, { ...grease, count: 0.25, unit: 'kg' }, { ...spare, count: 1 }] },
-                { ...record, id: 'second-use', date: '2026-10-11', replacedParts: [{ ...seal, count: 3 }, { ...grease, count: 750, unit: 'g' }] },
+                { ...record, id: 'first-use', date: start, replacedParts: [{ ...seal, qty: 2 }, { ...grease, count: 0.25, unit: 'kg' }, { ...spare, count: 1 }] },
+                { ...record, id: 'second-use', date: end, replacedParts: [{ ...seal, count: 3 }, { ...grease, count: 750, unit: 'g' }] },
                 { ...record, id: 'guide', date: '2026-10-20', isManualGuide: true, replacedParts: [{ ...seal, count: 90 }] }
             ] });
         const result = await run(() => {
@@ -13638,7 +13641,7 @@ test('maintenance ledger: chart record links, usage prices, partial history cost
             await store.runAtomicSaveBatch(() => { usedPart.price = 0; });
             return { before, after, free: read(), saved: [saved.date, saved.replacedParts[0].count, saved.replacedParts[0].price], stock: master.stock };
         }, today);
-        assert.deepEqual(result.before, ['2 個', '¥10,429']);
+        assert.deepEqual(result.before, ['2 個', '¥4,867']);
         assert.deepEqual(result.after, result.before);
         assert.deepEqual(result.free, ['2 個', '¥0']);
         assert.deepEqual(result.saved, [today, 0, 10000]);
@@ -41839,4 +41842,371 @@ test('photo refinements: shift notebook persists editable shapes, linked lines a
     });
     near(await check(),x+7,'linked after reload',.1);
     await saveReload();near(await check(),x+7,'second save',.1);
+});
+
+test('Workspace actions: separate ledgers cannot inherit a custom period, hidden ToDos or an hourly rate', async t => {
+    const { run, page } = await startWorkspaceScenario(t);
+    await run(() => {
+        app.switchView('worktime');
+        app.setPeriodDateState({ start: '2024-03-01', end: '2024-03-31' }, 'worktime');
+        app.updateHistoryPeriodOptions();
+        document.getElementById('worktime-filter-period').value = 'custom_range';
+        app.saveWorkTimePeriodSelection();
+        app.updateHistoryLaborRate(5120);
+        app.switchView('todos');
+        app.changeKanbanTodoPriorityFilter('high');
+        app.toggleKanbanOverdueOnly(true);
+        app.toggleKanbanRequesterOnly(true);
+    });
+    const read = () => run(() => {
+        app.switchView('worktime');
+        const period = document.getElementById('worktime-filter-period').value;
+        const dates = app.getPeriodDateState('worktime');
+        const old = app.filterHistoryByPeriod([{date:'2006-11-17'}], period, 'worktime');
+        app.switchView('todos');
+        return [period, dates.start, old.length, app.getHistoryLaborRate(), app.kanbanOverdueOnly,
+            app.kanbanRequesterOnly, app.kanbanTodoPriorityFilter];
+    });
+    await reloadApp(page, 'settings stay in this ledger');
+    await run(async () => { await maintenanceLazyFeatures.loadNotebook(); await maintenanceLazyFeatures.loadPhotos(); });
+    assert.deepEqual(await read(), ['custom_range', '2024-03-01', 0, 5120, true, true, 'high']);
+    await freshFixtureLedger(page);
+    assert.deepEqual(await read(), ['last_this_month', '', 0, 3500, false, false, 'all']);
+    assert.deepEqual(await run(() => {
+        localStorage.setItem(app.getWorkTimePeriodStorageKey(), 'custom_range');
+        app.switchView('worktime');
+        const p = document.getElementById('worktime-filter-period').value;
+        return [p, app.filterHistoryByPeriod([{date:'1999-01-01'}], 'custom_range', 'worktime').length];
+    }), ['last_this_month', 0]);
+});
+
+test('Workspace actions: monthly tasks appear on a cold calendar exactly once without opening another view', async t => {
+    const { run, page } = await startWorkspaceScenario(t, false);
+    await run(async () => {
+        const now = new Date();
+        const prev = app.getLocalDateString(new Date(now.getFullYear(),now.getMonth()-1,14));
+        await store.runAtomicSaveBatch(() => {
+            store.activeData.localTodos.push({ id:'qa-monthly', title:'月次の通常点検', isRecurring:true, deadlineDate:prev,
+                deadline:prev, assignedTo:['all'], status:'done', done:true, completedAt:prev, createdAt:prev });
+        });
+        await store.waitForSaveQueueIdle();
+    });
+    for (const pass of [1,2]) {
+        await reloadApp(page, 'calendar-only start '+pass);
+        assert.deepEqual(await run(async () => {
+            app.renderCalendar(); app.renderCalendar();
+            await app._recurringTodoSaves?.get(store.data.currentDepartmentId);
+            await store.waitForSaveQueueIdle();
+            const month = app.getLocalDateString().slice(0,7);
+            const fromRoot = store.activeData.localTodos.filter(row=>row.sourceRecurringId === 'qa-monthly');
+            return [app.currentView, fromRoot.map(row=>row.deadlineDate), (app.indexCalendarTodos().get(month+'-14') || []).length,
+                !!document.querySelector('.calendar-todo')];
+        }), ['calendar', [await run(()=>app.getLocalDateString().slice(0,7)+'-14')], 1, true]);
+    }
+});
+
+test('Workspace actions: calendar drill-down is temporary and restores the original history view and dates', async t => {
+    const { run, page } = await startWorkspaceScenario(t);
+    const a = await run(() => {
+        const q = id => document.getElementById(id);
+        app.switchView('history'); q('search-scope').value='view'; app.updateSearchScope();
+        app.setPeriodDateState({start:'2026-01-01',end:'2026-03-31'},'history'); app.updateHistoryPeriodOptions();
+        q('hist-filter-period').value='custom_range'; q('hist-filter-photos').checked=true;
+        q('global-search').value='回転'; app.workerFilter='鈴木';
+        app.switchView('calendar'); app.selectCalendarSpan('day'); app.showCalendarDate(new Date(2026,11,15));
+        app.openHistoryStatFilter('dokatei');
+        const read = () => [app.getPeriodDateState('history').start, q('hist-filter-type').value,
+            q('hist-filter-photos').checked, q('global-search').value, app.workerFilter];
+        const during=read();
+        app.switchView('calendar'); app.switchView('history');
+        return [during,read()];
+    });
+    assert.deepEqual(a,[['2026-12-15','dokatei',false,'',null],['2026-01-01','',true,'回転','鈴木']]);
+    await run(()=>{app.switchView('calendar'); app.openHistoryStatFilter('suddenBundle');});
+    await reloadApp(page, 'earlier history period survives navigation');
+    assert.equal(await run(()=>app.getPeriodDateState('history').start),'2026-01-01');
+});
+
+test('Workspace actions: media preset restores source, date, query, marks, sort and transparency', async t => {
+    const { run } = await startWorkspaceScenario(t);
+    assert.deepEqual(await run(async () => {
+        const field = id => document.getElementById('photo-manager-'+id);
+        document.getElementById('search-scope').value='view'; app.updateSearchScope(); app.switchView('photos');
+        const media = arr => ['source','period','sort','query','mark-filter'].map((id,i)=>{
+            if (arr) field(id).value=arr[i]; return field(id).value;
+        });
+        const saved=media(['part','this_month','size_desc','ポンプ','marked']);
+        app._photoManagerAlphaFilterMode='transparent';app.renderPhotoManager();app.saveNamedSearch('部品の写真');
+        media(['all','all','date_desc','','all']); app._photoManagerAlphaFilterMode=''; app.renderPhotoManager();
+        app.switchView('calendar'); await app.applyNamedSearch('部品の写真');
+        return [app.currentView,media(),app._photoManagerAlphaFilterMode];
+    }), ['photos',['part','this_month','size_desc','ポンプ','marked'],'transparent']);
+});
+
+test('Workspace actions: unread results use the record revision, not the search query or delivery basis', async t => {
+    const { run } = await startWorkspaceScenario(t);
+    const out = await run(async () => {
+        const d = store.activeData, q = id=>document.getElementById(id);
+        d.partOrders=[{id:'sample',date:'2026-12-01',name:'確認用パッキン',unit:'個',quantity:4,received:0,
+            systemOrderNumber:'0028',dueDate:'2026-12-15',deliveryPlan:[{dueDate:'2026-12-15',quantity:4}]}];
+        d.memos={'2026-12-01':'確認用 特別の内容'};
+        const open = async (query='確認用') => { await app.openShiftNotebookSearchResults(query, 'all'); };
+        const item = type => document.querySelector('.notebook-search-result[data-search-type="'+type+'"]');
+        const read = type=>item(type)?.classList.contains('opened');
+        const result = [];
+        await open();
+        item('order').querySelector('.notebook-search-open').click();
+        if (!q('modal-overlay').classList.contains('hidden')) app.closeModal();
+        q('order-search-basis').value='delivery'; await open('0028');
+        result.push(read('order'));
+        await open(); q('search-unopened-only').click();
+        result.push(item('order').hidden,!item('memo').hidden,document.querySelector('[data-search-tab="all"] b').textContent);
+        app.rememberUnifiedSearchReturn('確認用','all');app.closeModal();await app.reopenUnifiedSearchReturn();
+        result.push(q('search-unopened-only')?.checked,item('order').hidden);
+        d.partOrders[0].deliveryPlan[0].dueDate='2027-01-14';
+        await open();result.push(read('order'));
+        app.markUnifiedSearchResultOpened(item('memo').dataset.resultKey);await open('特別');
+        result.push(read('memo')); d.memos['2026-12-01']+=' 更新'; await open('特別');result.push(read('memo'));
+        app.markUnifiedSearchResultOpened(item('memo').dataset.resultKey);q('search-unopened-only').click();
+        result.push(item('memo').hidden,!document.querySelector('.unified-search-excluded').hidden);
+        window.confirm=()=>true;app.resetUnifiedSearchOpenedMarks();result.push(item('memo').hidden);
+        d.partsMaster=[{name:'確認用ボルト', model:'X10', remarks:'棚の左'}];
+        await open('確認用ボルト');app.markUnifiedSearchResultOpened(item('part').dataset.resultKey);
+        await open('棚の左');result.push(read('part'));
+        d.partsMaster[0].remarks='棚の右';await open('確認用ボルト');result.push(read('part'));
+        return result;
+    });
+    assert.deepEqual(out,[true,true,true,'1',true,true,false,true,false,true,true,false,true,false]);
+});
+
+test('Workspace actions: wage, worker and board settings survive department changes, including zero and clear', async t => {
+    const { run } = await startWorkspaceScenario(t);
+    const out = await run(async () => {
+        const first=store.data.currentDepartmentId;
+        const snapshot=()=>[app.getHistoryLaborRate(),document.getElementById('analysis-labor-rate').value,app.kanbanOverdueOnly,app.kanbanTodoPriorityFilter];
+        app.updateHistoryLaborRate(0);
+        app.switchView('todos'); document.getElementById('kt-overdue-only-btn').click();
+        const select=document.getElementById('kt-priority-filter');select.value='low';select.dispatchEvent(new Event('change'));
+        store.data.departments.push({ id:'second', name:'二課' });
+        store.data.deptData.second=structuredClone(store.activeData);
+        await app.persistDepartmentSelection('second');
+        const n=snapshot(); app.updateAnalysisLaborRate(4980);
+        await app.persistDepartmentSelection(first); app.renderKanbanLocalTodos();
+        const a=snapshot(); document.getElementById('kt-clear-filters').click();
+        await app.persistDepartmentSelection('second');const b=snapshot();
+        await app.persistDepartmentSelection(first);
+        return [n,a,b,snapshot(),app.kanbanTodoWorkerId];
+    });
+    assert.deepEqual(out,[[3500,'3500',false,'all'],[0,'0',true,'low'],[4980,'4980',false,'all'],[0,'0',false,'all'],'__all__']);
+});
+
+test('Workspace actions: today lets users finish a due ToDo and receive just the scheduled installment', async t => {
+    const {run, page}=await startWorkspaceScenario(t);
+    const actual=await run(() => {
+        const d=store.activeData, date=n=>{ const x=new Date();x.setDate(x.getDate()+n);return app.getLocalDateString(x); };
+        const todo={id:'td1',title:'鍵を返却',deadlineDate:date(0),status:'todo',assignedTo:[],priority:'normal'};
+        d.localTodos=[todo,{...todo,id:'td2',isRequest:true},{...todo,id:'td3',status:'done'},{...todo,id:'td4',deadlineDate:date(1)}];
+        const part={name:'テスト軸受',model:'AB',unit:'個'};
+        d.partsMaster=[{...part,stock:7,usedStock:1}];
+        const order={...part,id:'ordA',quantity:5,date:date(-1),received:0,dueDate:date(0),systemOrderNumber:'0123',
+            deliveryPlan:[{dueDate:date(0),quantity:2},{dueDate:date(1),quantity:3}]};
+        d.partOrders=[order,{...order,id:'ordB',received:5},{...order,id:'ordC',cancelledOn:date(0)}];
+        d.partStockMovements=[];
+        window.prompt=()=>'';window.confirm=()=>true;
+        app.switchView('dashboard');app.renderDashboard();
+        const rows=[...document.querySelectorAll('#today-due-regular [data-todo-id]')];
+        const shipments=[...document.querySelectorAll('#today-arrivals .today-arrival')];
+        rows[0]?.click();
+        return [rows.map(el=>el.dataset.todoId),shipments.map(el=>el.dataset.orderId),shipments[0]?.textContent.includes('本日分 2個'),
+            shipments[0]?.textContent.includes('0123'),d.partsMaster[0].stock];
+    });
+    assert.deepEqual(actual,[['td1'],['ordA'],true,true,7]);
+    await page.waitFor("document.getElementById('kt-task-status')",'today ToDo modal');
+    const done=await run(async()=>{
+        document.getElementById('kt-task-status').value='done';
+        await app.saveKanbanTodoFromModal();
+        const d=store.activeData;
+        document.querySelector('#today-arrivals .po-row-actions .primary-btn').click();
+        return [app.currentView,d.localTodos.find(t=>t.id==='td1').status,document.querySelectorAll('#today-due-regular [data-todo-id]').length];
+    });
+    assert.deepEqual(done,['dashboard','done',0]);
+    await page.waitFor("document.querySelector('#part-order-dialog input[name=quantity]')",'today receipt form');
+    const saved=await run(async()=>{
+        const form=document.querySelector('#part-order-dialog form');
+        [...form.querySelectorAll('button')].find(el=>el.textContent.includes('この予定日の残りすべて')).click();
+        const quantity=form.querySelector('[name=quantity]').value;
+        const before=store.activeData.partsMaster[0].stock;
+        await form.onsubmit(new Event('submit',{cancelable:true}));
+        const d=store.activeData;
+        return [quantity,before,d.partsMaster[0].stock,d.partsMaster[0].usedStock,d.partStockMovements.length,
+            d.partOrders.find(o=>o.id==='ordA').received,document.querySelectorAll('#today-arrivals .today-arrival').length,app.currentView];
+    });
+    assert.deepEqual(saved,['2',7,9,1,1,2,0,'dashboard']);
+});
+
+test('Workspace actions: part estimates count elapsed days inclusively, skip future/zero rows and expose evidence', async t => {
+    const {run}=await startWorkspaceScenario(t);
+    const value=await run(()=>{
+        const now='2024-03-31', part={name:'ばね',model:'Z',unit:'個',price:240};
+        const stats=(dates,range=app.getPartObservationRange('all',now))=>{
+            const records=dates.map(d=>({date:d,count:1,unit:part.unit,price:part.price}));
+            records.push({date:'2024-04-01',count:5,unit:'個'},{date:'2023-04-01',count:0,unit:'個'});
+            const [sample]=app.getPartConsumptionByUnit({...part,records},null,range);
+            const o=sample.observation;
+            return [o.days,o.usedDays,o.quantity,o.confidence,sample.dailyRate===null?null:Math.round(sample.dailyRate*365)];
+        };
+        const adjacent=['2024-03-30',now];
+        const results=[stats(adjacent),stats([...adjacent,now]),stats(['2024-03-25',now]),
+            stats(['2024-03-01','2024-03-20',now]),stats(['2024-01-01','2024-01-19','2024-02-01','2024-02-12','2024-03-10',now]),
+            stats(['2024-02-01','2024-02-06','2024-03-10'],app.getPartObservationRange('last_month',now))];
+        app.setPeriodDateState({start:'2024-03-01',end:'2024-12-01'},'analysis');
+        results.push(stats(adjacent,app.getPartObservationRange('custom_range',now)),app.getPartObservationRange('2023',now));
+        const d=store.activeData;d.partsMaster=[part];
+        d.history=adjacent.map((date,i)=>({date,id:'mt'+i,replacedParts:[{...part,count:1}]}));
+        app.switchView('analysis');app.analysisMode='parts';
+        app.setPeriodDateState({start:'2024-03-01',end:now},'analysis');
+        app.updateHistoryPeriodOptions();document.getElementById('analysis-filter-period').value='custom_range';app.renderAnalysis();
+        const card=document.querySelector('#analysis-container .pi-part-card');
+        results.push(card.querySelector('.pi-estimate summary').textContent.includes('信頼度 低'),
+            card.querySelector('.pi-estimate').textContent.includes('31日間'),card.querySelector('.pi-part-metrics').textContent.includes('23.548 個'));
+        return results;
+    });
+    assert.deepEqual(value,[[2,2,2,'計測中',null],[2,2,3,'計測中',null],[7,2,2,'低',104],[31,3,3,'中',35],[91,6,6,'高',24],
+        [29,2,2,'低',25],[31,2,2,'低',24],{start:'2023-04-01',end:'2024-03-31'},true,true,true]);
+});
+
+test('Workspace actions: only the checked preferences move, without replacing records or existing names', async t => {
+    const {run}=await startWorkspaceScenario(t);
+    const out=await run(async()=>{
+        window.confirm=()=>true;
+        const warnings=[];window.alert=t=>warnings.push(t);
+        const q=s=>document.querySelector(s),id=store.data.currentDepartmentId;
+        store.activeData.machines=[{id:'original',name:'バックアップ側'}];
+        const key='maintenance-search-presets-v1:'+id;
+        q('#search-scope').value='all';q('#notebook-search').value='検索語';
+        app.saveNamedSearch('朝の確認');app.saveNamedSearch('昼の確認');
+        app.saveDashboardCardLayout({stock:{col:8,row:3},memo:{col:1,row:4}});
+        localStorage.setItem('dashboard_card_sizes',JSON.stringify({stock:'xl'}));
+        localStorage.setItem('dashboard_card_heights',JSON.stringify({stock:'high'}));
+        localStorage.setItem('dashboard_card_order',JSON.stringify(['stock','today']));
+        app.rememberDashboardHiddenCardState('memo');app.saveDashboardHiddenCards(['memo']);
+        const base=store.exportAsJSON({mode:'complete',optimizeImages:true});
+        const complete=await app.buildCompleteBackupJson(base);
+        const skip=async (data,opt)=>!!JSON.parse(await app.buildCompleteBackupJson(data,opt)).workspacePreferences;
+        const otherTypes=[await skip(base,{referencedOnly:true}),await skip({...JSON.parse(base),type:'maintenance_initialization_json'}),
+            await skip({...JSON.parse(base),type:'single_department_backup'}),await skip({...JSON.parse(base),imageExportMeta:{mode:'light'}})];
+        store.activeData.machines[0].name='このPCの設備';
+        const oldData=JSON.stringify(store.data);
+        localStorage.setItem(key,JSON.stringify([{...app.getNamedSearches()[0],query:'別の内容'}]));
+        app.saveDashboardCardLayout({stock:{col:1,row:10}});
+        app.saveDashboardHiddenCards([]);
+        for (const key of ['dashboard_card_order','dashboard_card_sizes','dashboard_card_heights','dashboard_hidden_card_restore_state']) localStorage.removeItem(key);
+        const open=()=>app.openImportPreviewModal(app.getImportPreviewInfo(complete,'移行.json'));
+        open();
+        const before=[...document.querySelectorAll('.workspace-restore input')].map(el=>el.checked);
+        const disabled=q('#restore-only-workspace').disabled;
+        q('[name=restore-workspace-searches]').click();
+        await q('#restore-only-workspace').onclick();
+        const after=[app.getNamedSearches().map(p=>p.query),app.getDashboardCardLayout().stock.row,app.getDashboardHiddenCards()];
+        open();
+        q('[name=restore-workspace-dashboard]').click();
+        await q('#restore-only-workspace').onclick();
+        return [otherTypes,before,disabled,after,app.getDashboardCardLayout().stock,app.getDashboardHiddenCards(),
+            app.getDashboardCardOrder()[0],app.getDashboardCardHeights().stock,app.getDashboardCardSizes().stock,
+            app.getDashboardHiddenRestoreState().memo?.layout,oldData===JSON.stringify(store.data),warnings];
+    });
+    assert.deepEqual(out,[[false,false,false,false],[false,false],true,[['別の内容','検索語'],10,[]],{col:8,row:3},
+        ['memo'],'stock','high','xl',{col:1,row:4},true,[]]);
+});
+
+test('Workspace actions: preferences are bound to the right department, invalid input and quota failures leave controls intact',async t=>{
+    const {run}=await startWorkspaceScenario(t);
+    const out=await run(async()=>{
+        const id=store.data.currentDepartmentId, db={DB_NAME:'isolated',data:structuredClone(store.data)};
+        document.getElementById('search-scope').value='all';
+        document.getElementById('notebook-search').value='固有の語';
+        app.saveNamedSearch('朝');
+        app.saveDashboardCardLayout({stock:{col:5,row:1}});
+        const raw=app.collectWorkspacePreferences();
+        const backup=app.inspectWorkspacePreferences(raw,store.data);
+        const invalid=item=>app.inspectWorkspacePreferences(item,store.data)?.invalid;
+        const choices={searches:true,dashboard:true};
+        const list=()=>Object.keys(localStorage).filter(k=>k.includes('isolated')).sort();
+        const broken=[invalid({...raw,version:10}),invalid({...raw,searches:[{department:'wrong',presets:[]}]}),
+            invalid({...raw,dashboard:{layout:{stock:{col:300,row:-7}}}}),!app.inspectWorkspacePreferences(undefined,store.data)];
+        const errors=[];
+        const department=db.data.departments.find(d=>d.id===id),old=department.name;department.name='別の部署';
+        try {app.restoreWorkspacePreferences(backup,db,choices);} catch(e){errors.push(e.message.includes('部署'));}
+        department.name=old;
+        const setter=Storage.prototype.setItem;
+        Storage.prototype.setItem=function(k,v) {
+            if(k==='dashboard_card_heights:isolated')throw Error('storage full');return setter.call(this,k,v);
+        };
+        try {app.restoreWorkspacePreferences(backup,db,choices);} catch(e){errors.push(e.message.includes('空き容量'));}
+        finally {Storage.prototype.setItem=setter;}
+        const after=list();
+        const applied=app.restoreWorkspacePreferences(backup,db,choices);
+        const repeat=app.restoreWorkspacePreferences(backup,db,choices);
+        const transferred=app.collectWorkspacePreferences(db);
+        applied.rollback();
+        return [broken,errors,after,applied.count,repeat.skipped,transferred.searches[0].presets[0].query,
+            transferred.dashboard.layout.stock,list(),app.getDashboardCardLayout().stock,app.getNamedSearches().length];
+    });
+    assert.deepEqual(out,[[true,true,true,true],[true,true],[],1,1,'固有の語',{col:5,row:1},[],{col:5,row:1},1]);
+});
+
+test('Workspace actions: opt-in settings roll back with failed full imports and survive a real import and restart', async t => {
+    const {run,page}=await startWorkspaceScenario(t);
+    assert.deepEqual(await run(async()=>{
+        window.confirm=()=>true;const alerts=[];window.alert=s=>alerts.push(s);
+        store.activeData.machines=[{id:'m',name:'設備１'}];await store.save();await store.waitForSaveQueueIdle();
+        const q=s=>document.querySelector(s);
+        q('#search-scope').value='all';q('#notebook-search').value='朝の仕分け';app.saveNamedSearch('朝');
+        app.saveDashboardCardLayout({stock:{col:4,row:13}});
+        const full=await app.buildCompleteBackupJson(store.exportAsJSON({mode:'complete',optimizeImages:true}));
+        app.saveDashboardCardLayout({stock:{col:1,row:2}});
+        app.writeNamedSearches([]);
+        app.requireDangerConfirm=()=>true;app.downloadJsonText=()=>{};
+        const open=()=>{
+            app.openImportPreviewModal(app.getImportPreviewInfo(full,'新PC.json'));
+            for(const box of document.querySelectorAll('.workspace-restore input')) box.click();
+        };
+        open();
+        const save=store.importFromJSON;
+        store.importFromJSON=async()=>false;
+        try {await app.confirmFullImportFromPreview();} finally {store.importFromJSON=save;}
+        open();
+        return [app.getNamedSearches().length,app.getDashboardCardLayout().stock.row,alerts.some(s=>s.includes('主データを保存できませんでした'))];
+    }),[0,2,true]);
+    const origin=await page.evaluate('performance.timeOrigin');
+    await run(()=>{void app.confirmFullImportFromPreview();});
+    await page.waitFor('performance.timeOrigin !== '+origin+" && window.app && document.getElementById('modal-container')?.dataset.modalType === 'full-import-result'",'full import with settings');
+    assert.deepEqual(await run(()=>[app.getNamedSearches()[0]?.query,app.getDashboardCardLayout().stock.row,
+        document.getElementById('modal-content').textContent.includes('カード配置を復元')]),['朝の仕分け',13,true]);
+});
+
+test('Workspace actions: recovery copies saved media and board searches to a separate ledger only with opt-in',async t=>{
+    const {run,page}=await startWorkspaceScenario(t);
+    const checks=await run(async()=>{
+        const q=s=>document.querySelector(s);
+        store.activeData.machines=[{id:'m',name:'移行テスト'}];await store.save();await store.waitForSaveQueueIdle();
+        app.switchView('photos');q('#search-scope').value='view';q('#photo-manager-query').value='荷下ろし';app.saveNamedSearch('写真');
+        app.switchView('todos');q('#search-scope').value='view';app.changeKanbanTodoPriorityFilter('medium');app.saveNamedSearch('中優先度');
+        app.saveDashboardCardLayout({today:{col:1,row:1}});
+        const full=await app.buildCompleteBackupJson(store.exportAsJSON({mode:'complete',optimizeImages:true}));
+        const parsed=maintenanceRecovery.parseBackup(app,full,'移行.json');
+        const plain=await maintenanceRecovery.restoreSeparateDatabase(app,parsed);
+        const empty=app.collectWorkspacePreferences({DB_NAME:plain.name,data:parsed.data});
+        app.saveDashboardCardLayout({memo:{col:6,row:2}});
+        await maintenanceRecovery.restoreSeparateDatabase(app,parsed,false,{dashboard:true,searches:true});
+        return [!empty,app.getDashboardCardLayout(),parsed.workspacePreferences.count];
+    });
+    assert.deepEqual(checks,[true,{memo:{col:6,row:2}},2]);
+    await reloadApp(page,'separate ledger with named filters');
+    assert.deepEqual(await run(async()=>{
+        await app.applyNamedSearch('中優先度');
+        const result=[store.DB_NAME!==store.primaryDatabase,app.currentView,app.kanbanTodoPriorityFilter,app.getDashboardCardLayout()];
+        await app.applyNamedSearch('写真');
+        return [...result,app.currentView,document.getElementById('photo-manager-query').value];
+    }),[true,'todos','medium',{today:{col:1,row:1}},'photos','荷下ろし']);
 });

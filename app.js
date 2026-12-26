@@ -26,14 +26,13 @@ class MaintenanceApp {
         this.expandedCompactMemos = new Set();
         this.machineSort = 'rank'; // 'rank' or 'cost' or 'name' or 'newest'
         this.analysisMode = 'parts'; // 'parts' or 'machines'
-        this.laborRate = MaintenanceStore.parseLaborRate(localStorage.getItem('maintenance_labor_rate')) ?? 3500;
+        this.laborRate = 3500;
         this.costFilter = 'all'; // 'all', 'periodic', 'sudden'
         this.workTimeDrillDownCategory = null; // Filter worktime by category (Drill-down)
         this.dashboardPeriod = 'yesterday_today'; // Default dashboard view range
         this.excludePeriodicInTrend = false; // Whether to exclude periodic maintenance from trend chart
-        this.kanbanOverdueOnly = localStorage.getItem('kanban_overdue_only') === 'true';
+        this.refreshDepartmentPreferences();
         this.kanbanTodoCompactCards = localStorage.getItem('kanban_todo_compact_cards') === 'true';
-        this.kanbanTodoPriorityFilter = localStorage.getItem('kanban_todo_priority_filter') || 'all';
         this._shiftNotebookImportantOnly = localStorage.getItem('shift_notebook_important_only') === 'true';
         this._shiftNotebookHideChecked = localStorage.getItem('shift_notebook_hide_checked') === 'true';
         this._shiftNotebookCompactRows = localStorage.getItem('shift_notebook_compact_rows') === 'true';
@@ -321,8 +320,62 @@ class MaintenanceApp {
         this.cleanupExpiredShiftNotebookPhotos?.();
     }
 
-    backupStatusKey(key) {
-        return store.DB_NAME && store.DB_NAME !== store.primaryDatabase ? key + ':' + store.DB_NAME : key;
+    departmentPreferenceKey(name) {
+        return 'maintenance-pref-v1:' + JSON.stringify([store.DB_NAME, String(store.data.currentDepartmentId), name]);
+    }
+
+    readPreference(key) {
+        try { return localStorage.getItem(key); } catch { return null; }
+    }
+
+    writePreference(key, value) {
+        try { localStorage.setItem(key, String(value)); return true; }
+        catch {
+            this.showToast?.('設定を保存できませんでした。端末の空き容量を確認してください。', 'warning');
+            return false;
+        }
+    }
+
+    refreshDepartmentPreferences() {
+        // The recovery screen can navigate while the ledger is still unavailable.
+        if (!store.DB_NAME || store.data?.currentDepartmentId == null) return;
+        const scope = this.departmentPreferenceKey('');
+        if (scope === this._preferenceScope) return;
+        const switching = !!this._preferenceScope;
+        this._preferenceScope = scope;
+        // Old device-wide keys have no owner. Assign them once to the ledger used at upgrade.
+        const migration = 'maintenance-pref-original-scope-v1';
+        if (!store.recoveryFile && !store.storageLock && this.readPreference(migration) == null) {
+            this.writePreference(migration, scope);
+        }
+        const takeLegacy = this.readPreference(migration) === scope;
+        const get = name => {
+            const key = this.departmentPreferenceKey(name);
+            const scoped = this.readPreference(key);
+            if (scoped != null || !takeLegacy) return scoped;
+            const legacy = this.readPreference(name);
+            if (legacy != null) this.writePreference(key, legacy);
+            return legacy;
+        };
+        get('worktime_filter_period');
+        get('worktime_group_by');
+        this._workTimeGroupReady = false;
+        this.workTimeGroupBy = 'worker';
+        this.kanbanTodoWorkerId = get('kanbanTodoWorkerId') ?? undefined;
+        this.kanbanOverdueOnly = get('kanban_overdue_only') === 'true';
+        this.kanbanRequesterOnly = get('kanban_requester_only') === 'true';
+        const priority = get('kanban_todo_priority_filter');
+        this.kanbanTodoPriorityFilter = ['high', 'medium', 'low'].includes(priority) ? priority : 'all';
+        this.laborRate = MaintenanceStore.parseLaborRate(get('maintenance_labor_rate')) ?? 3500;
+        if (switching) {
+            this._todoBoardOrigin = null;
+            this._jumpHistory = [];
+            this.syncLaborRateInputs(this.laborRate);
+        }
+    }
+
+    backupStatusKey(key, database = store.DB_NAME) {
+        return database && database !== store.primaryDatabase ? key + ':' + database : key;
     }
 
     setupSaveStatusIndicator() {
@@ -1259,7 +1312,7 @@ class MaintenanceApp {
         const filterClear = document.getElementById('view-filter-clear');
         if (filterClear) filterClear.hidden = !new Set([
             'calendar', 'history', 'machines', 'fiveS', 'analysis', 'dashboard',
-            'ranking', 'workers', 'worktime', 'guides', 'tips'
+            'ranking', 'workers', 'worktime', 'guides', 'tips', 'todos', 'photos'
         ]).has(viewName);
     }
 
@@ -1284,6 +1337,8 @@ class MaintenanceApp {
             const control = document.getElementById(id);
             if (control) control.value = value;
         }
+        if (viewName === 'todos') this.resetBoardFilters(false);
+        if (viewName === 'photos') this.restoreMediaFilters({});
         if (viewName === 'tips') document.getElementById('tips-favorites-only')?.setAttribute('aria-pressed', 'false');
         if (viewName === 'fiveS') {
             for (const id of ['fiveS-filter-photos', 'fiveS-filter-pending']) {
@@ -1365,6 +1420,7 @@ class MaintenanceApp {
 
     switchView(viewName, options = {}) {
         if (!viewName) return;
+        this.refreshDepartmentPreferences();
         if (this.currentView === viewName && !options.force) return;
         if (this.currentView === 'todos' && viewName !== 'todos') this._todoBoardOrigin = null;
         const currentSearch = document.getElementById('global-search');
@@ -1372,6 +1428,7 @@ class MaintenanceApp {
             this._viewSearchQueries ||= Object.create(null);
             this._viewSearchQueries[this.currentView] = currentSearch.value;
         }
+        if (this.currentView === 'history' && viewName !== 'history') this.endCalendarHistory?.();
         this.updateSidebarCurrentShiftLink?.();
         
         // Update Nav UI
@@ -1803,10 +1860,7 @@ class MaintenanceApp {
         if (dPeriod) dPeriod.value = 'this_month';
         const wtPeriod = document.getElementById('worktime-filter-period');
         if (wtPeriod) {
-            const savedWorkTimePeriod = localStorage.getItem(this.getWorkTimePeriodStorageKey?.() || 'worktime_filter_period');
-            const validWorkTimePeriods = Array.from(wtPeriod.options).map(opt => opt.value);
-            wtPeriod.value = validWorkTimePeriods.includes(savedWorkTimePeriod) ? savedWorkTimePeriod : 'last_this_month';
-            if (!savedWorkTimePeriod) this.saveWorkTimePeriodSelection?.();
+            this.initializeWorkTimePeriodSelect();
         }
 
         // Reset Guides View Filters

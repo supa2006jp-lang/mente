@@ -51,11 +51,11 @@
     }
 
     getWorkTimePeriodStorageKey() {
-        return 'worktime_filter_period';
+        return this.departmentPreferenceKey('worktime_filter_period');
     }
 
     getWorkTimeGroupStorageKey() {
-        return 'worktime_group_by';
+        return this.departmentPreferenceKey('worktime_group_by');
     }
 
     queueWorkTimeRestoreNotice() {
@@ -68,20 +68,29 @@
         }, 3600);
     }
 
+    validWorkTimePeriod(period) {
+        if (period === 'custom_range' || period === 'custom') {
+            const { since, start, end } = this.getPeriodDateState('worktime');
+            if (period === 'custom' ? !since : (!start || !end || start > end)) return 'last_this_month';
+        }
+        return period || 'last_this_month';
+    }
+
     initializeWorkTimePeriodSelect() {
         const periodSelect = document.getElementById('worktime-filter-period');
         if (!periodSelect) return;
 
         const validValues = Array.from(periodSelect.options).map(opt => opt.value);
-        const savedPeriod = localStorage.getItem(this.getWorkTimePeriodStorageKey());
-        const initialPeriod = validValues.includes(savedPeriod) ? savedPeriod : 'last_this_month';
+        const savedPeriod = this.readPreference(this.getWorkTimePeriodStorageKey());
+        const initialPeriod = this.validWorkTimePeriod(validValues.includes(savedPeriod) ? savedPeriod : null);
         if (periodSelect.value !== initialPeriod && validValues.includes(initialPeriod)) {
             periodSelect.value = initialPeriod;
         }
-        if (!savedPeriod && validValues.includes(initialPeriod)) {
-            localStorage.setItem(this.getWorkTimePeriodStorageKey(), initialPeriod);
+        if (initialPeriod !== savedPeriod && validValues.includes(initialPeriod)) {
+            this.writePreference(this.getWorkTimePeriodStorageKey(), initialPeriod);
+            if (savedPeriod) this.showToast('前回の集計期間は使えないため、先月と今月を表示します。', 'info');
         }
-        if (periodSelect.dataset.worktimePeriodReady !== 'true' && validValues.includes(savedPeriod)) {
+        if (periodSelect.dataset.worktimePeriodReady !== 'true' && savedPeriod === initialPeriod) {
             this.queueWorkTimeRestoreNotice();
         }
         periodSelect.dataset.worktimePeriodReady = 'true';
@@ -89,7 +98,7 @@
 
     initializeWorkTimeGroupSelection() {
         if (this._workTimeGroupReady) return;
-        const savedGroup = localStorage.getItem(this.getWorkTimeGroupStorageKey());
+        const savedGroup = this.readPreference(this.getWorkTimeGroupStorageKey());
         const group = ['worker', 'category'].includes(savedGroup) ? savedGroup : (this.workTimeGroupBy || 'worker');
         this.workTimeGroupBy = group;
         this.updateWorkTimeGroupUI(group);
@@ -99,11 +108,11 @@
 
     saveWorkTimePeriodSelection() {
         const period = document.getElementById('worktime-filter-period')?.value;
-        if (period) localStorage.setItem(this.getWorkTimePeriodStorageKey(), period);
+        if (period) this.writePreference(this.getWorkTimePeriodStorageKey(), this.validWorkTimePeriod(period));
     }
 
     saveWorkTimeGroupSelection() {
-        localStorage.setItem(this.getWorkTimeGroupStorageKey(), this.workTimeGroupBy || 'worker');
+        this.writePreference(this.getWorkTimeGroupStorageKey(), this.workTimeGroupBy || 'worker');
     }
 
     updateWorkTimeGroupUI(mode) {
@@ -138,7 +147,7 @@
         this.workTimeSearchQuery = '';
         this.workTimeDrillDownCategory = null;
         this.excludePeriodicInTrend = false;
-        localStorage.setItem(this.getWorkTimeGroupStorageKey(), 'worker');
+        this.writePreference(this.getWorkTimeGroupStorageKey(), 'worker');
         this.setWorkTimeGroup('worker');
     }
 

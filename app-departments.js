@@ -13,6 +13,7 @@
 
     async persistDepartmentSelection(id, name = '') {
         await store.save({ departmentChange: { id, name } });
+        this.refreshDepartmentPreferences?.();
         this.updateDepartmentUI();
         await store.waitForSaveQueueIdle();
     }

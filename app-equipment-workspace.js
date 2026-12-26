@@ -364,13 +364,14 @@
         };
         populate('today-overdue-inspections', summary.overdueTasks, (list, { task, date }) => addTask(list, task, date, true));
         populate('today-scheduled-inspections', summary.todayTasks, (list, task) => addTask(list, task, summary.todayStr, false));
-        const addRequest = (list, todo, overdue = false) => {
+        const addRequest = (list, todo, overdue = false, listKind = '') => {
             const row = button(list, null, open(() => {
-                if (todo.isRequest && !panel) this.openPendingTodoRequest(todo.id);
+                if (listKind === 'today') this.openDeadlineTodo({ todo, date: summary.todayStr }, 'dashboard');
+                else if (todo.isRequest && !panel) this.openPendingTodoRequest(todo.id);
                 else this.openKanbanTodoFromSearch(todo.id);
             }));
             row.dataset.todoId = todo.id;
-            if (panel) {
+            if (panel || listKind === 'today') {
                 const state = !this.isPendingKanbanTodo(todo) ? '完了' : todo.status === 'progress' ? '進行中' : '未着手';
                 const assignee = this.getKanbanTodoAssigneeLabel(todo, 3) || '担当未設定';
                 node('small', [todo.isRequest ? '依頼' : 'ToDo', state, assignee].join(' ／ '), row);
@@ -384,6 +385,21 @@
             addRequest(list, todo, this.getKanbanDeadlineStatus(todo) === 'overdue'));
         populate('today-overdue-regular', summary.overdueRegular || [], (list, todo) => addRequest(list, todo, true));
         populate('today-overdue-requests', summary.overdueTodos, (list, todo) => addRequest(list, todo, true));
+        populate('today-due-regular', summary.todayRegular || [], (list, todo) => addRequest(list, todo, false, 'today'));
+        populate('today-arrivals', summary.arrivals || [], (list, { order, dueDate, remaining }) => {
+            const row = node('article', null, list);
+            row.className = 'today-arrival';
+            row.dataset.orderId = order.id;
+            const title = node('div', null, row);
+            node('strong', [order.name, order.model].filter(Boolean).join('　'), title);
+            node('b', '本日分 ' + Number(remaining).toLocaleString('ja-JP', { maximumFractionDigits: 3 }) + (order.unit || '個'), title);
+            node('small', [order.supplier, order.systemOrderNumber ? 'システム発注番号 ' + order.systemOrderNumber : '#' + order.id,
+                order.orderedBy && '発注者 ' + order.orderedBy].filter(Boolean).join(' ／ '), row);
+            this.appendCalendarDeliveryActions(row, order, dueDate, department, message => {
+                if (this.currentView === 'dashboard' && department === store.data.currentDepartmentId) this.renderDashboard();
+                this.showToast(message, 'success');
+            });
+        });
         populate('today-due-requests', summary.todayTodos, addRequest);
         populate('today-undated-requests', summary.undatedTodos, addRequest);
         populate('today-important-notices', summary.importantRows, (list, item) => {
