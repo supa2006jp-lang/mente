@@ -26,15 +26,17 @@ export function createRectangleSymmetryGuide(svg,edgeIndex=null){
  const group=document.createElementNS(ns,'g');
  group.id=edge?'rectangle-edge-symmetry-'+edgeIndex:'rectangle-symmetry-guide';
  group.classList.add('rectangle-symmetry-guide');group.classList.toggle('edge',edge);group.setAttribute('hidden','');
- group.innerHTML=`<path class="halo"/><path class="diagonal"/>
+ group.innerHTML=`<g class="edge-normal" hidden><path class="under"/><path class="normal"/><circle r="3.4"/></g>
+  <path class="halo"/><path class="diagonal"/>
   <g class="pivot"><circle r="5"/><path d="M-3 0H3M0 -3V3"/></g>
   <g class="opposite"><path d="M0 -8L8 0L0 8L-8 0Z"/><circle r="2.5"/>
    <g class="tag"><rect width="${tagWidth}" height="21" rx="5" y="-10.5"/><text x="${tagWidth/2}" y="4" text-anchor="middle">${edge?'辺の点対称':'点対称'}</text></g>
   </g>`;
  svg.append(group);
- const [halo,line,pivot,target]=group.children,tag=target.querySelector('.tag');
+ const [guide,halo,line,pivot,target]=group.children,tag=target.querySelector('.tag');
+ const [under,normal,foot]=guide.children;
  let last='';
- return (start,tip,active,width,height,placed=[])=>{
+ return (start,tip,active,width,height,placed=[],side=null)=>{
   if(!tip||tip.x<0||tip.x>width||tip.y<0||tip.y>height){
    if(last){group.setAttribute('hidden','');last='';}
    return;
@@ -42,10 +44,21 @@ export function createRectangleSymmetryGuide(svg,edgeIndex=null){
   const x=rounded(tip.x),y=rounded(tip.y);
   const d='M'+rounded(start.x)+' '+rounded(start.y)+'L'+x+' '+y;
   const [dx,dy]=active?[0,0]:captionOffset(x,y,start.x,width,height,tagWidth,placed);
-  const key=[d,dx,dy,active].join('/');
+  // The normal, rim diagonal and pivot are projected from the original
+  // geometry on every view change. None of them depends on cursor height.
+  const span=side?.end?Math.hypot(side.end.x-side.foot.x,side.end.y-side.foot.y):0;
+  const perpendicular=span>8?'M'+rounded(side.foot.x)+' '+rounded(side.foot.y)+'L'+rounded(side.end.x)+' '+rounded(side.end.y):'';
+  const key=[d,dx,dy,active,perpendicular,side?.rim].join('/');
   if(last===key)return;
   last=key;
   group.removeAttribute('hidden');group.classList.toggle('snapped',active);
+  group.classList.toggle('rim',!!side?.rim);
+  guide.toggleAttribute('hidden',!perpendicular);
+  if(perpendicular){
+   for(const path of [under,normal])path.setAttribute('d',perpendicular);
+   foot.toggleAttribute('hidden',!side.rim||span<14);
+   foot.setAttribute('cx',rounded(side.foot.x));foot.setAttribute('cy',rounded(side.foot.y));
+  }
   for(const p of [halo,line])p.setAttribute('d',d);
   pivot.setAttribute('transform','translate('+rounded((start.x+tip.x)/2)+' '+rounded((start.y+tip.y)/2)+')');
   target.setAttribute('transform','translate('+x+' '+y+')');

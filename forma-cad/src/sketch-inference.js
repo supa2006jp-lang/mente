@@ -167,7 +167,7 @@ export function inferenceCandidates({refs,hit,start=null,profile,options,distanc
   }
   // Single guides compete by cursor distance. A nearby horizontal offset
   // must not displace an exact parallel or normal direction.
-  const rank=kind==='symmetry'?-2:kind==='edgeSymmetry'?-.5:extra.sliding?1.25:kind==='spacing'||kind==='quadrant'||kind==='tangent'?0:extra.both?1:2;
+  const rank=kind==='symmetry'||extra.rimCorner?-2:kind==='edgeSymmetry'?-.5:extra.sliding?1.25:kind==='spacing'||kind==='quadrant'||kind==='tangent'?0:extra.both?1:2;
   result.push({kind,uv:p,id,guides,label,distance:d,priority:rank+(d/pixels)*.45-(held?.55:0),...extra});
  };
  if(targets.symmetry&&profile==='rect'&&start&&symmetry&&!locked.some(Boolean)){
@@ -175,11 +175,21 @@ export function inferenceCandidates({refs,hit,start=null,profile,options,distanc
   offer('symmetry',uv,'面の中心で点対称',[[start,center],[center,uv]],'rect');
  }
  if(targets.edgeSymmetry&&profile==='rect'&&start)for(const [edgeIndex,edge] of edgeSymmetries.entries()){
-  const {uv,center,axes,margin}=edge;
+  const {uv,center,axes,margin,rim}=edge;
   if(axes.some(i=>locked[i]))continue;
+  const suffix=margin>1e-5?' · 両端 '+mm(margin):'';
   const band=pixels*(previous==='edgeSymmetry:'+edgeIndex?release:1);
-  const {point,fixed}=edgeAlignment(start,edge,hit,locked.some(Boolean)?null:contact,distance,band);
-  const label='辺の点対称'+(margin>1e-5?' · 両端 '+mm(margin):'');
+  const typed=locked.some(Boolean);
+  const {point,fixed}=edgeAlignment(start,edge,hit,typed?null:contact,distance,band);
+  if(rim&&!typed){
+   // When a grid or wall contact is the same corner, retain its full
+   // tolerance and avoid a duplicate sliding candidate in the Tab cycle.
+   const same=length(sub(point,rim.uv))<1e-6;
+   offer('edgeSymmetry',rim.uv,'辺の点対称'+suffix,[[start,rim.center],[rim.center,rim.uv]],'rim'+edgeIndex,
+    {axes:[0,1],edgeIndex,rimCorner:true,sliding:false,fixed:fixed&&same});
+   if(same)continue;
+  }
+  const label=(rim?'辺の両端をそろえる':'辺の点対称')+suffix;
   offer('edgeSymmetry',point,label,[[start,center],[center,uv],[uv,point]],edgeIndex,{axes,edgeIndex,fixed,sliding:true});
  }
  if(targets.circle)onCircles(refs,hit,start,line,distance,limit,offer);

@@ -9,7 +9,7 @@ function clean(path){
  return Clipper.Clipper.CleanPolygon(polygon,2).map(({X,Y})=>new THREE.Vector2(...original.get(X+','+Y)));
 }
 const edges=ring=>ring.map((a,i)=>[a,ring[(i+1)%ring.length]]);
-function contained(rect,face){
+export function containsRimRectangle(rect,face){
  const clip=new Clipper.Clipper(),out=[];
  clip.AddPath(encode(rect),Clipper.PolyType.ptSubject,true);
  clip.AddPaths([face.outer,...face.holes].map(encode),Clipper.PolyType.ptClip,true);
@@ -46,7 +46,7 @@ export function rimBand(face,point){
    const corners=[a,b,b.clone().add(offset),a.clone().add(offset)];
    if(h<0)corners.reverse();
    const outer=corners.map(q=>q.toArray());
-   if(!contained(outer,face))continue;
+   if(!containsRimRectangle(outer,face))continue;
    best={width,length,outer};
   }
   if(best)return {id:'rim-'+crypto.randomUUID(),plane:face.plane,frame:face.frame,offset:face.offset,

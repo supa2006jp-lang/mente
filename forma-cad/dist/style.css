@@ -444,6 +444,9 @@
 .rectangle-symmetry-guide.edge{color:#1263ad}
 .rectangle-symmetry-guide.edge .tag rect{fill:#edf8ff}
 .rectangle-symmetry-guide.edge .tag text{fill:#064c89}
+.rectangle-symmetry-guide .edge-normal .under{stroke:white;stroke-width:3;opacity:.75}
+.rectangle-symmetry-guide .edge-normal .normal{stroke-width:1.5;stroke-dasharray:4 4}
+.rectangle-symmetry-guide.rim .diagonal{stroke-width:1.9;stroke-dasharray:6 4}
 .rectangle-symmetry-guide.snapped{color:#047e70}
 .rectangle-symmetry-guide.snapped :is(.tag,.diagonal,.halo){display:none}
 

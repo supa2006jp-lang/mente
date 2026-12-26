@@ -225,14 +225,26 @@ export async function verifySketchInference({page,out,project,tool,wait,design,b
   await q('reference-plane').selectOption('XY');await tool('new-rect');
   await page.waitForFunction(()=>document.getElementById('canvas-host').dataset.sketchViewAlignment==='1');
   await targets(null);await tool('fit');await wait(350);
-  await click(40,40);await wait(1750);await capture('edge-start');
-  await atMarker(edge,10,40);await atMarker(face,10,0);
+  await click(40,40);
+  // The first click alone fixes a real diagonal, no cursor approach needed.
+  await atMarker(edge,10,38);await atMarker(face,10,0);
+  near(await width.inputValue(),30);near(await height.inputValue(),2);
+  near(await q('width').inputValue(),30);near(await q('height').inputValue(),2);
+  assert.ok(await edge.locator('.edge-normal').isVisible());
+  const pivot=await edge.locator('.pivot circle').boundingBox(),center=await xy(25,39);
+  near(pivot.x+pivot.width/2,center.x,.35);near(pivot.y+pivot.height/2,center.y,.35);
+  await wait(2450);await capture('edge-start');
   assert.equal(await edge.locator('.tag text').textContent(),'辺の点対称');
+  await hover(12.4,33);await atMarker(edge,10,38);await capture('edge-away');
+  assert.equal(await edge.evaluate(n=>n.classList.contains('snapped')),false);
+  await hover(10.1,33);await atMarker(edge,10,38);await check('only the width aligned','edgeSymmetry');
+  assert.equal(await edge.evaluate(n=>n.classList.contains('snapped')),false);
   await hover(10.13,38.11);await capture('edge-locked');await check('edge and inner wall','edgeSymmetry');
+  assert.equal(await edge.evaluate(n=>n.classList.contains('snapped')),true);
   assert.equal(JSON.parse(await host.getAttribute('data-snap-highlight')).segments.length,2);
   assert.match(await q('sketch-smart-note').innerText(),/両端 10 mm/);
   near(await width.inputValue(),30);near(await height.inputValue(),2);
-  await atMarker(edge,10,40);
+  await atMarker(edge,10,38);
   await page.keyboard.down('Alt');await wait(170);assert.ok(!await edge.isVisible());
   await page.keyboard.up('Alt');await wait(170);await check('edge restored','edgeSymmetry');
   await hover(10.13,.11);await check('face priority','symmetry');
@@ -243,7 +255,8 @@ export async function verifySketchInference({page,out,project,tool,wait,design,b
   const box={...block,width:50};
   await startOnFace([box,{...box,id:'pocket',name:'内側',width:44.75,height:34.75,z:3,depth:13,operation:'cut',target:box.id}],0,19);
   const a=await project(new THREE.Vector3(15.375,20,15));await mouse.click(a.x,a.y);await wait(180);
-  await atMarker(edge,-15.375,20,15);await atMarker(face,-15.375,-20,15);
+  await atMarker(edge,-15.375,17.375,15);await atMarker(face,-15.375,-20,15);
+  near(await width.inputValue(),30.75);near(await height.inputValue(),2.625);
   const b=await project(new THREE.Vector3(-15.375,17.375,15));
   await mouse.move(b.x+1,b.y-1);await wait(180);await check('off-grid inner wall','edgeSymmetry');
   await mouse.click(b.x+1,b.y-1);const pocket=await saved('edge-wall');
@@ -251,6 +264,13 @@ export async function verifySketchInference({page,out,project,tool,wait,design,b
   const sizes=[pocket.width,pocket.height].sort((a,b)=>a-b);near(sizes[0],2.625);near(sizes[1],30.75);
   await q('selection-mode').selectOption('auto');
 
+  await design([tray,{...tray,id:'inner',name:'内側',width:46,height:36,z:-12,depth:13,operation:'cut',target:tray.id}]);
+  await q('reference-plane').selectOption('XY');await tool('new-rect');
+  await page.waitForFunction(()=>document.getElementById('canvas-host').dataset.sketchViewAlignment==='1');
+  await settings(false);await tool('fit');await wait(350);
+  await click(10,38);await atMarker(edge,40,40);
+  await page.keyboard.press('Enter');await wait(200);
+  const reverse=await saved('edge-reverse');near(reverse.x,25);near(reverse.y,39);near(reverse.width,30);near(reverse.height,2);
   await start('rect');await click(20,10);await atMarker(edge,20,-10);
   await hover(14.87,-10.12);await check('vertical side','edgeSymmetry');
   near(await width.inputValue(),5);near(await height.inputValue(),20);

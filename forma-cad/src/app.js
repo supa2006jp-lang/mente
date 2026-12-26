@@ -1999,7 +1999,7 @@ function snapSketchSize(point,event,refs){
  const matches=snapSettings.value.targets.equal?refs.matches:{};
  if(profile==='rect'){
   const locked=rectDimensionLocks.map((value,i)=>value||activeInference?.axes?.includes(i));
-  const sliding=kind==='align'||kind==='edgeSymmetry'&&!activeInference?.fixed;
+  const sliding=kind==='align'||kind==='edgeSymmetry'&&activeInference?.sliding&&!activeInference.fixed;
   const result=rectangleSizeSnap({...options,kind:sliding?'free':kind,basis:sketchBasis,locked,centered:centerRectangle,
    previous,matches:[matches.width,matches.height]});
   if(result.axes.length){
@@ -2338,10 +2338,13 @@ renderer.domElement.addEventListener('pointerup',e=>{
  if(interiorEdgeTool?.pickAdjustment(camera,renderer.domElement.getBoundingClientRect(),e.clientX,e.clientY))return;
  if(threadMateController?.active){threadMateController.pick(e);return;}if($('tools-dialog').open){if(!offsetPlanePreview?.interacting)pickCommandReference(e).catch(error=>{if($('tools-dialog').open)$('cad-error').textContent=appErrorMessage(error);});return;}if(holeActive){pickHolePoint(e);return;}if(!sketch&&['model','sketch'].includes(stage)&&!pendingExtrude&&!extrusionBusy&&sketchConstraintsController?.pickPoint(e))return;if(!sketch&&['model','sketch'].includes(stage)&&!pendingExtrude&&!extrusionBusy&&!e.ctrlKey&&!e.metaKey&&(stage==='sketch'||selectionMode==='auto')&&pickSketchVertex(e))return;if(!sketch&&stage==='sketch'&&pickSketchEdge(e))return;if(sketch){const hit=planePoint(e);if(!hit)return;if($('profile').value==='point'){placeSketchPoint(hit);return;}if($('profile').value==='spline'){if(closeConnectedSpline(hit))return;if(splineEditor?.nearStart(e)){closeSpline();return;}if(splinePoints.length>=200){notify('フィット点は200点までです');return;}const next=[hit.dot(sketchBasis.u),hit.dot(sketchBasis.v)];if(splinePoints.some(p=>Math.hypot(p[0]-next[0],p[1]-next[1])<1e-7)){notify('同じ位置には点を追加できません');return;}splinePoints.push(next);if(connectedSketch&&!connectedSketch.root)connectedSketch.root=hit.clone();updateSplinePreview();draftTouched=false;$('status').textContent=splinePoints.length+' 点を配置 · 右クリックで曲線・直線切替 / Enterで確定 / Escで中止';return;}if(!firstPoint){firstPoint=hit;lineVerticalIsV=Math.abs(sketchViewUp(camera,sketchBasis).dot(sketchBasis.v))>.5;if(connectedSketch&&!connectedSketch.root)connectedSketch.root=hit.clone();chainStart=hit.clone();chainCount=0;lastDrawPoint=null;sketchMarker=new THREE.Points(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3()]),roundPointMaterial({color:0x087ba0,size:8,sizeAttenuation:false,depthTest:false}));sketchMarker.position.copy(hit);sketchMarker.renderOrder=10;scene.add(sketchMarker);$('place-line').disabled=false;$('line-dimensions-hint').textContent='終点をクリック、または長さ・角度を入力';showSnap(hit);
   rectangleGuide=beginRectangleGuide(hit);
-  if(availableRectangleGuide()){
-   // Show the proposed width and height immediately, including on Enter.
-   // Further pointer movement resumes the ordinary two-corner preview.
-   lastDrawPoint=sketchWorld(rectangleGuide.face.uv);
+  const sides=availableRectangleEdges();
+  // Prefer the diagonal across a real rim. At a corner with two possible
+  // sides, leave both guides visible and keep the existing face default.
+  const initial=(sides.length===1?sides[0].rim:null)??availableRectangleGuide();
+  if(initial){
+   lastDrawPoint=sketchWorld(initial.uv);
+   if(initial===sides[0]?.rim)updateDraw(lastDrawPoint);
    inferenceView.clear();
   }
  }else placeEndpoint(hit);return;}
@@ -5228,14 +5231,23 @@ function updateSketchDimensions(){
  const guide=rect?availableRectangleGuide():null;
  const tip=guide?screenPoint(sketchWorld(guide.uv)):null;
  const isSymmetric=!!guide&&activeInference?.kind==='symmetry';
- const atTarget=tip&&Math.hypot(finish.x-tip.x,finish.y-tip.y)<1e-5;
  const edgeSnap=activeInference?.kind==='edgeSymmetry'?activeInference:null;
- const edgeTips=rect?availableRectangleEdges().map(edge=>edge.axes.some(i=>rectDimensionLocks[i])?null:screenPoint(sketchWorld(edge.uv))):[];
+ const guides=rect?availableRectangleEdges().map(edge=>{
+  if(edge.axes.some(i=>rectDimensionLocks[i]))return null;
+  const project=p=>screenPoint(sketchWorld(p));
+  const rim=!rectDimensionLocks.some(Boolean)&&edge.rim;
+  return {tip:project(rim?rim.uv:edge.uv),foot:project(edge.uv),
+   end:edge.normalEnd?project(edge.normalEnd):null,rim:!!rim};
+ }):[];
  const w=host.clientWidth,h=host.clientHeight;
- const tips=[tip,...edgeTips].filter(p=>p&&p.x>=0&&p.x<=w&&p.y>=0&&p.y<=h);
+ const tips=[tip,...guides.map(g=>g?.tip)].filter(p=>p&&p.x>=0&&p.x<=w&&p.y>=0&&p.y<=h);
+ const atTarget=tips.some(p=>Math.hypot(finish.x-p.x,finish.y-p.y)<1e-5);
  const occupied=tips.map(p=>({x:p.x-8,y:p.y,width:16}));
  drawRectangleSymmetry(start,tip,isSymmetric,w,h,occupied);
- drawEdgeSymmetries.forEach((draw,i)=>draw(start,edgeTips[i],edgeSnap?.edgeIndex===i,w,h,occupied));
+ drawEdgeSymmetries.forEach((draw,i)=>{
+  const g=guides[i],matched=edgeSnap?.edgeIndex===i&&(!g?.rim||edgeSnap.rimCorner);
+  draw(start,g?.tip,!!matched,w,h,occupied,g);
+ });
  const layout=!rect&&!lastDrawPoint?[start]:[...points,...tips];
  const positions=dimensionPositions(layout,sizes,w,h);
  for(let i=0;i<2;i++){const input=$('sketch-dim-'+i),locked=rect?rectDimensionLocks[i]:$(i?'lock-angle':'lock-length').checked;

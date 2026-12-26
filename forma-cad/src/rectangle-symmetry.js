@@ -1,4 +1,5 @@
 import {pointInRing,ringArea} from './regions.js';
+import {containsRimRectangle} from './rim-band.js';
 
 // The selected face and the section contours are in sketch-plane coordinates.
 // Use the same outer extents as the face grid. Off-centre holes must not move
@@ -50,11 +51,58 @@ function edgeGuides(start,loop){
  return edges;
 }
 
+// Trace a normal from the chosen side into the material, stopping at the
+// first contour. A deeper pocket must not win through a nearer wall.
+function firstCrossing(p,unit,inward,loops){
+ let best=null;
+ for(const loop of loops)for(let i=0,j=loop.length-1;i<loop.length;j=i++){
+  const a=loop[j],b=loop[i],dx=b[0]-a[0],dy=b[1]-a[1];
+  const span=dx*unit[0]+dy*unit[1];
+  if(Math.abs(span)<tolerance)continue;
+  const t=((p[0]-a[0])*unit[0]+(p[1]-a[1])*unit[1])/span;
+  if(t< -1e-8||t>1+1e-8)continue;
+  const depth=(a[0]+dx*t-p[0])*inward[0]+(a[1]+dy*t-p[1])*inward[1];
+  if(depth<=tolerance||best&&depth>=best.depth)continue;
+  best={loop,depth,parallel:Math.abs(dx*inward[0]+dy*inward[1])<=tolerance};
+ }
+ return best;
+}
+
+// Fix the opposite corner ONCE, at the first click. On a rim the centre
+// lies halfway across the material, not on the outside of the tray.
+function completeEdgeGuide(start,edge,source,loops,orientation){
+ const {unit,uv,center}=edge;
+ const inward=[-unit[1]*orientation,unit[0]*orientation];
+ const hit=firstCrossing(uv,unit,inward,loops);
+ if(!hit)return;
+ const across=(p,t)=>p.map((v,i)=>v+inward[i]*hit.depth*t);
+ edge.normalEnd=across(uv,1);
+ // Only pair a real inner contour with its exterior. Detached outlines,
+ // the far side of a plain plate and small unrelated holes are not rims.
+ if(!hit.parallel||hit.depth>=Math.hypot(edge.b[0]-edge.a[0],edge.b[1]-edge.a[1]))return;
+ if((source===loops[0])===(hit.loop===loops[0]))return;
+ for(const p of [start,center]){
+  const other=firstCrossing(p,unit,inward,loops);
+  if(!other?.parallel||other.loop!==hit.loop||Math.abs(other.depth-hit.depth)>tolerance)return;
+ }
+ const pivot=across(center,.5),opposite=pivot.map((v,i)=>2*v-start[i]);
+ if(opposite.some((v,i)=>Math.abs(v-start[i])<.1||Math.abs(v-start[i])>10000))return;
+ // A cutout between the three normals still interrupts the band. Inset
+ // by two contour units to ignore rounding of a shared, rotated boundary.
+ const inset=2*tolerance/hit.depth;
+ const band=[across(start,inset),across(uv,inset),across(uv,1-inset),across(start,1-inset)];
+ if(!containsRimRectangle(band,{outer:loops[0],holes:loops.slice(1)}))return;
+ edge.rim={center:pivot,uv:opposite};
+}
+
 function guides(start,bodyId,face,loops){
  const edges=[];
  for(const loop of loops){
   edges.push(...edgeGuides(start,loop));
-  if(edges.length)break;
+  if(!edges.length)continue;
+  const orientation=(ringArea(loop)>0?1:-1)*(loop===loops[0]?1:-1);
+  for(const edge of edges)completeEdgeGuide(start,edge,loop,loops,orientation);
+  break;
  }
  return face||edges.length?{bodyId,face,edges}:null;
 }

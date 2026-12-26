@@ -21,15 +21,66 @@ test('the start edge and whole face give distinct targets even for a thin wall o
   const {face,edges}=rectangleGuides([40,40],options);
   assert.deepEqual(face.uv,[10,0]);assert.equal(edges.length,1);
   assert.deepEqual(edges[0].center,[25,40]);assert.deepEqual(edges[0].uv,[10,40]);
+  assert.deepEqual(edges[0].rim,{center:[25,39],uv:[10,38]});
+  assert.deepEqual(rectangleGuides([10,38],options).edges[0].rim,{center:[25,39],uv:[40,40]});
   assert.equal(edges[0].margin,10);assert.deepEqual(edges[0].axes,[0]);
   const innerGuide=rectangleGuides([2,32.375],options).edges[0];
   assert.deepEqual(innerGuide.uv,[2,7.625]);assert.deepEqual(innerGuide.axes,[1]);
+  assert.deepEqual(innerGuide.rim,{center:[1,20],uv:[0,7.625]});
   assert.deepEqual(rectangleGuides(innerGuide.uv,options).edges[0].uv,[2,32.375]);
   assert.equal(rectangleGuides([40,39],options).edges.length,0);
   assert.equal(rectangleGuides([25,40],options),null);
   assert.equal(rectangleGuides([25,20],options),null);
   assert.equal(rectangleGuides([51,40],options),null);
   assert.deepEqual(rectangleGuides([50,40],options).edges.map(e=>e.uv).sort(),[[0,40],[50,0]]);
+ }
+});
+
+test('a rim guide is a fixed 180-degree rotation of the start, even with no pointer or grid contact',()=>{
+ const refs={anchors:[],lines:[],patterns:[],solids:[],circles:[]};
+ const start=[40.125,40],outer=rect(0,0,50,40),inner=rect(2.375,2.375,47.625,37.625);
+ const {edges,face}=rectangleGuides(start,{face:{outer:outer.toReversed(),holes:[inner]}});
+ const before=JSON.stringify(edges);
+ assert.deepEqual(edges[0].rim,{center:[25,38.8125],uv:[9.875,37.625]});
+ const distance=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1])*10;
+ const infer=(hit,extra={})=>inferenceCandidates({refs,start,hit,distance,options:normalizeSnapOptions(),
+  profile:'rect',edgeSymmetries:edges,symmetry:face,...extra});
+ assert.equal(infer([12.375,33]).length,0);
+ assert.equal(infer([9.87,33])[0].sliding,true);
+ const corner=infer([10,37.77])[0];
+ assert.ok(corner.rimCorner);assert.equal(corner.sliding,false);
+ assert.deepEqual(corner.uv,[9.875,37.625]);assert.deepEqual(corner.axes,[0,1]);
+ assert.deepEqual(corner.guides,[[start,[25,38.8125]],[[25,38.8125],corner.uv]]);
+ const crossing=infer([10.375,38.125],{contact:{uv:corner.uv}});
+ assert.equal(crossing.length,1);assert.ok(crossing[0].rimCorner);
+ assert.equal(infer([9.88,0])[0].kind,'symmetry');
+ assert.ok(!infer([10,37.77],{locked:[false,true]}).some(c=>c.rimCorner));
+ assert.equal(infer([10,37.77],{options:normalizeSnapOptions({targets:{edgeSymmetry:false}})}).length,0);
+ assert.equal(JSON.stringify(edges),before);
+});
+
+test('a distant outside edge, a small opening or a step cannot stand in for the other side of a rim',()=>{
+ const outer=rect(0,0,50,40);
+ for(const holes of [[],[rect(5,5,15,37)],[rect(4,4,46,30),rect(8,33,13,39)],
+  [rect(2,2,48,38),rect(14,38.25,16,39.75)],
+  [[[5,5],[45,5],[45,33],[5,36]]]]){
+  const edge=rectangleGuides([40,40],{face:{outer,holes}}).edges[0];
+  assert.equal(edge.rim,undefined);
+  assert.deepEqual(edge.uv,[10,40]);
+ }
+ const small=rectangleGuides([23,22],{face:{outer,holes:[rect(22,18,28,22)]}});
+ assert.equal(small.edges[0].rim,undefined);
+});
+
+test('fixed rim corners are invariant under view-independent rotation, section offset and winding',()=>{
+ for(const angle of [.12,.785,-1.23,2.55]){
+  const c=Math.cos(angle),s=Math.sin(angle),project=([x,y])=>[57+c*x-s*y,-65+s*x+c*y];
+  const outer=rect(0,0,50,40).map(project),inner=rect(2,2,48,38).map(project);
+  const start=project([40,40]),target=project([10,38]);
+  for(const options of [{face:{outer,holes:[inner]}},{solids:[{rings:[loop(outer),loop(inner.toReversed())]}]}]){
+   const {rim}=rectangleGuides(start,options).edges[0];
+   for(let i=0;i<2;i++){near(rim.uv[i],target[i]);near(rim.center[i],(start[i]+target[i])/2);}
+  }
  }
 });
 
