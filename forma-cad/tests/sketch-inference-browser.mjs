@@ -148,16 +148,26 @@ export async function verifySketchInference({page,out,project,tool,wait,design,b
   near(curve.points.at(-1)[0],3,.025);near(curve.points.at(-1)[1],0,.025);
   console.log('PASS polygon radius, across flats, odd polygon and tangent arc');
  }
+ async function atMarker(guide,x,y,z=0){
+  await guide.waitFor({state:'visible',timeout:4000});
+  const box=await guide.locator('.opposite > path').boundingBox();
+  const tip=await project(new THREE.Vector3(x,y,z));
+  near(box.x+box.width/2,tip.x,.35);near(box.y+box.height/2,tip.y,.35);
+  assert.equal(await page.evaluate(p=>document.elementFromPoint(p.x,p.y)?.tagName,tip),'CANVAS');
+ }
+ async function startOnFace(parts,x,y){
+  await design(parts);await q('selection-mode').selectOption('face');
+  const face=await project(new THREE.Vector3(x,y,15));await mouse.click(face.x,face.y);
+  const picker=q('selection-candidates');await picker.waitFor({timeout:5000});
+  if(await picker.locator('[data-toggle]').getAttribute('aria-expanded')==='false')await picker.locator('[data-toggle]').click();
+  await picker.locator('[data-kind=face]').first().click();await picker.locator('[data-close]').click();
+  await tool('new-rect');await page.waitForFunction(()=>document.getElementById('canvas-host').dataset.sketchViewAlignment==='1');
+  await settings(false);await wait(320);
+ }
  async function caseSymmetry(){
   const guide=q('rectangle-symmetry-guide'),active=()=>guide.evaluate(n=>n.classList.contains('snapped'));
   const width=q('sketch-dim-0'),height=q('sketch-dim-1');
-  async function marker(x,y,z=0){
-   await guide.waitFor({state:'visible',timeout:4000});
-   const box=await guide.locator('.opposite > path').boundingBox();
-   const tip=await project(new THREE.Vector3(x,y,z));
-   near(box.x+box.width/2,tip.x,.35);near(box.y+box.height/2,tip.y,.35);
-   assert.equal(await page.evaluate(p=>document.elementFromPoint(p.x,p.y)?.tagName,tip),'CANVAS');
-  }
+  const marker=(...args)=>atMarker(guide,...args);
   await start('rect');await targets(null);
   assert.ok(!await guide.isVisible());await click(-15,-10);
   await marker(15,10);assert.equal(await active(),false);await capture('opposite');
@@ -174,13 +184,7 @@ export async function verifySketchInference({page,out,project,tool,wait,design,b
   // A real top face away from the origin. Both margins must agree even
   // with a fractional start and nearby dimension/grid attractions.
   const part={...block,x:6,y:-3,width:40,height:30};
-  await design([part]);await q('selection-mode').selectOption('face');
-  const face=await project(new THREE.Vector3(8,-1,15));await mouse.click(face.x,face.y);
-  const picker=q('selection-candidates');await picker.waitFor({timeout:5000});
-  if(await picker.locator('[data-toggle]').getAttribute('aria-expanded')==='false')await picker.locator('[data-toggle]').click();
-  await picker.locator('[data-kind=face]').first().click();await picker.locator('[data-close]').click();
-  await tool('new-rect');await page.waitForFunction(()=>document.getElementById('canvas-host').dataset.sketchViewAlignment==='1');
-  await settings(false);await wait(320);
+  await startOnFace([part],8,-1);
   const a=await project(new THREE.Vector3(-6.125,-11.375,15));
   await mouse.click(a.x,a.y);await wait(220);await marker(18.125,5.375,15);
   near(await width.inputValue(),24.25);near(await height.inputValue(),16.75);
@@ -210,12 +214,75 @@ export async function verifySketchInference({page,out,project,tool,wait,design,b
   await page.keyboard.press('Escape');assert.ok(!await guide.isVisible());
   console.log('PASS opposite corner on a solid and selected face, manual dimensions, Alt and opt-out');
  }
+ async function caseEdge(){
+  const edge=q('rectangle-edge-symmetry-0'),face=q('rectangle-symmetry-guide');
+  const width=q('sketch-dim-0'),height=q('sketch-dim-1');
+  // A 50 x 40 tray with a 2 mm wall. The two guides share the same
+  // X coordinate. The lower edge of the wall is a real solid boundary.
+  await page.keyboard.press('Escape');
+  const tray={...block,x:25,y:20,width:50,height:40,z:-15};
+  await design([tray,{...tray,id:'cut',name:'内側',width:46,height:36,z:-12,depth:13,operation:'cut',target:tray.id}]);
+  await q('reference-plane').selectOption('XY');await tool('new-rect');
+  await page.waitForFunction(()=>document.getElementById('canvas-host').dataset.sketchViewAlignment==='1');
+  await targets(null);await tool('fit');await wait(350);
+  await click(40,40);await wait(1750);await capture('edge-start');
+  await atMarker(edge,10,40);await atMarker(face,10,0);
+  assert.equal(await edge.locator('.tag text').textContent(),'辺の点対称');
+  await hover(10.13,38.11);await capture('edge-locked');await check('edge and inner wall','edgeSymmetry');
+  assert.equal(JSON.parse(await host.getAttribute('data-snap-highlight')).segments.length,2);
+  assert.match(await q('sketch-smart-note').innerText(),/両端 10 mm/);
+  near(await width.inputValue(),30);near(await height.inputValue(),2);
+  await atMarker(edge,10,40);
+  await page.keyboard.down('Alt');await wait(170);assert.ok(!await edge.isVisible());
+  await page.keyboard.up('Alt');await wait(170);await check('edge restored','edgeSymmetry');
+  await hover(10.13,.11);await check('face priority','symmetry');
+  await click(10.13,38.11);assert.ok(!await edge.isVisible());
+  const f=await saved('edge');near(f.x,25);near(f.y,39);near(f.width,30);near(f.height,2);
+
+  // Selected top face with off-grid margins and a non-integer inner wall.
+  const box={...block,width:50};
+  await startOnFace([box,{...box,id:'pocket',name:'内側',width:44.75,height:34.75,z:3,depth:13,operation:'cut',target:box.id}],0,19);
+  const a=await project(new THREE.Vector3(15.375,20,15));await mouse.click(a.x,a.y);await wait(180);
+  await atMarker(edge,-15.375,20,15);await atMarker(face,-15.375,-20,15);
+  const b=await project(new THREE.Vector3(-15.375,17.375,15));
+  await mouse.move(b.x+1,b.y-1);await wait(180);await check('off-grid inner wall','edgeSymmetry');
+  await mouse.click(b.x+1,b.y-1);const pocket=await saved('edge-wall');
+  near(pocket.x,0);near(pocket.y,18.6875);near(pocket.z,15);
+  const sizes=[pocket.width,pocket.height].sort((a,b)=>a-b);near(sizes[0],2.625);near(sizes[1],30.75);
+  await q('selection-mode').selectOption('auto');
+
+  await start('rect');await click(20,10);await atMarker(edge,20,-10);
+  await hover(14.87,-10.12);await check('vertical side','edgeSymmetry');
+  near(await width.inputValue(),5);near(await height.inputValue(),20);
+  await targets({edgeSymmetry:false});await hover(14.87,-10.12);
+  assert.ok(!await edge.isVisible());await atMarker(face,-20,-10);
+  await targets({edgeSymmetry:true,symmetry:false});await hover(14.87,-10.12);
+  await atMarker(edge,20,-10);assert.ok(!await face.isVisible());
+  await width.fill('3.125');await hover(14.9,-10.12);
+  await check('locked independent size','edgeSymmetry');near(await width.inputValue(),3.125);
+  await height.fill('19.5');await hover(14.9,-10.12);assert.ok(!await edge.isVisible());
+  await click(14.9,-10.12);const g=await saved('edge-typed');near(g.width,3.125);near(g.height,19.5);
+  await start('rect');await targets(null);await click(12,11);assert.ok(!await edge.isVisible());
+  await start('rect');await click(-20,20);assert.equal(await page.locator('.rectangle-symmetry-guide.edge:visible').count(),2);
+  await start('center-rect');await click(20,10);assert.ok(!await edge.isVisible());
+  await page.keyboard.press('Escape');assert.ok(!await edge.isVisible());
+  // Both captions remain readable on a strip narrower than a line of text.
+  await design([{...block,width:60,height:2}]);
+  await q('reference-plane').selectOption('XY');await tool('new-rect');
+  await page.waitForFunction(()=>document.getElementById('canvas-host').dataset.sketchViewAlignment==='1');
+  await settings(false);await tool('fit');await wait(350);
+  await click(20,1);await atMarker(edge,-20,1);await atMarker(face,-20,-1);
+  const r=await edge.locator('.tag').boundingBox(),s=await face.locator('.tag').boundingBox();
+  assert.ok(r.x+r.width<s.x||s.x+s.width<r.x||r.y+r.height<s.y||s.y+s.height<r.y);
+  await capture('edge-strip');await page.keyboard.press('Escape');
+  console.log('PASS start-edge symmetry, thin wall, whole face, vertical edge, Alt, settings and typed dimensions');
+ }
  async function caseLayout(){
   await start('circle');const original=page.viewportSize();
   await page.setViewportSize({width:820,height:800});await wait(350);
   await settings(true);await capture('compact');
   await q('sketch-snap-targets').click({timeout:6000});const dialog=q('sketch-snap-options');
-  await dialog.waitFor();assert.equal(await dialog.locator('input[type=checkbox]').count(),15);
+  await dialog.waitFor();assert.equal(await dialog.locator('input[type=checkbox]').count(),16);
   const toggle=q('snap-target-center'),enabled=await toggle.isChecked();
   await toggle.setChecked(!enabled);await page.keyboard.press('Tab');
   assert.ok(await dialog.evaluate(n=>n.contains(document.activeElement)));
@@ -231,7 +298,7 @@ export async function verifySketchInference({page,out,project,tool,wait,design,b
   await dialog.locator('footer [data-dismiss]').click();await settings(false);
   console.log('PASS compact settings, focus, cancel');
  }
- const cases={margin:caseMargin,steps:caseSteps,shapes:caseShapes,lines:caseLines,rows:caseRows,polygon:casePolygon,symmetry:caseSymmetry,layout:caseLayout};
+ const cases={margin:caseMargin,steps:caseSteps,shapes:caseShapes,lines:caseLines,rows:caseRows,polygon:casePolygon,symmetry:caseSymmetry,edge:caseEdge,layout:caseLayout};
  const only=process.argv.find(a=>a.startsWith('--smart='))?.slice(8);
  for(const [name,run] of Object.entries(cases)){
   if(only&&!only.split(',').includes(name))continue;

@@ -7,13 +7,83 @@ import {createSnapReferenceCache} from '../src/sketch-snap-references.js';
 import {normalizeSnapOptions} from '../src/sketch-snap-options.js';
 import {inferenceCandidates} from '../src/sketch-inference.js';
 import {rectangleSizeSnap} from '../src/rectangle-size-snap.js';
-import {rectangleSymmetry} from '../src/rectangle-symmetry.js';
+import {rectangleGuides,rectangleSymmetry} from '../src/rectangle-symmetry.js';
 
 const rect=(l,b,r,t)=>[[l,b],[r,b],[r,t],[l,t]];
 const loop=points=>points.map((a,i)=>[a,points[(i+1)%points.length]]);
 const near=(a,b,tol=1e-7)=>assert.ok(Math.abs(a-b)<tol,a+' != '+b);
 const face={bodyId:'face',outer:rect(4,10,44,40),holes:[rect(10,18,16,24)]};
 const solid={bodyId:'other',rings:[loop(rect(-50,-40,50,60))]};
+
+test('the start edge and whole face give distinct targets even for a thin wall or inner lip',()=>{
+ const outer=rect(0,0,50,40),inner=rect(2,2,48,38);
+ for(const options of [{face:{outer,holes:[inner]}},{solids:[{rings:[loop(outer),loop(inner.toReversed())]}]}]){
+  const {face,edges}=rectangleGuides([40,40],options);
+  assert.deepEqual(face.uv,[10,0]);assert.equal(edges.length,1);
+  assert.deepEqual(edges[0].center,[25,40]);assert.deepEqual(edges[0].uv,[10,40]);
+  assert.equal(edges[0].margin,10);assert.deepEqual(edges[0].axes,[0]);
+  const innerGuide=rectangleGuides([2,32.375],options).edges[0];
+  assert.deepEqual(innerGuide.uv,[2,7.625]);assert.deepEqual(innerGuide.axes,[1]);
+  assert.deepEqual(rectangleGuides(innerGuide.uv,options).edges[0].uv,[2,32.375]);
+  assert.equal(rectangleGuides([40,39],options).edges.length,0);
+  assert.equal(rectangleGuides([25,40],options),null);
+  assert.equal(rectangleGuides([25,20],options),null);
+  assert.equal(rectangleGuides([51,40],options),null);
+  assert.deepEqual(rectangleGuides([50,40],options).edges.map(e=>e.uv).sort(),[[0,40],[50,0]]);
+ }
+});
+
+test('a seam or redundant vertex does not shorten a side, while a notch and arcs do',()=>{
+ const outline=[[38,40],[20,40],[0,40],[0,0],[50,0],[50,40],[45,40],[40,40]];
+ for(const outer of [outline,outline.toReversed(),[...outline,outline[0]]]){
+  for(const x of [40,38,41.125]){
+   const edges=rectangleGuides([x,40],{face:{outer}}).edges;
+   assert.equal(edges.length,1);assert.deepEqual(edges[0].uv,[50-x,40]);
+  }
+ }
+ const outer=[[0,0],[50,0],[50,40],[30,40],[30,33],[20,33],[20,40],[0,40]];
+ const g=rectangleGuides([47,40],{face:{outer}});
+ assert.deepEqual(g.edges[0].uv,[33,40]);assert.equal(g.edges[0].margin,3);
+ const pocket=rectangleGuides([10,19],{face:{...face,holes:[...face.holes,rect(36,30,40,34)]}});
+ assert.equal(pocket.face,null);assert.deepEqual(pocket.edges[0].uv,[10,23]);
+ const rim=Array.from({length:64},(_,i)=>[10*Math.cos(i*Math.PI/32),10*Math.sin(i*Math.PI/32)]);
+ assert.equal(rectangleGuides(rim[7],{face:{outer:rim}}).edges.length,0);
+});
+
+test('edge slide holds equal margins and intersects finite boundaries without forcing the short dimension to zero',()=>{
+ const start=[40.125,40],{edges,face}=rectangleGuides(start,{face:{outer:rect(0,0,50,40)}});
+ const refs={anchors:[],lines:[],patterns:[],solids:[],circles:[]};
+ const distance=(a,b)=>10*Math.hypot(a[0]-b[0],a[1]-b[1]);
+ const infer=(hit,extra={})=>inferenceCandidates({refs,profile:'rect',options:normalizeSnapOptions(),distance,start,
+  hit,edgeSymmetries:edges,symmetry:face,...extra})[0];
+ const first=infer([10.09,37.93]);
+ assert.equal(first.kind,'edgeSymmetry');assert.deepEqual(first.axes,[0]);assert.deepEqual(first.uv,[9.875,37.93]);
+ assert.equal(first.fixed,false);assert.match(first.label,/両端 9.875 mm/);
+ const contact={uv:[10.09,37.875],edge:[[2,37.875],[48,37.875]]};
+ const wall=infer([10.09,37.93],{contact});
+ assert.deepEqual(wall.uv,[9.875,37.875]);assert.ok(wall.fixed);
+ assert.deepEqual(infer([10.09,37.93],{contact:{...contact,edge:[[11,37.875],[48,37.875]]}}).uv,first.uv);
+ assert.deepEqual(infer([10.09,39.66],{contact:{uv:[9.875,40]}}).uv,[9.875,39.66]);
+ assert.equal(infer([10.09,.14],{previous:first.id}).kind,'symmetry');
+ assert.equal(infer([10.62,38],{previous:first.id}).kind,'edgeSymmetry');
+ assert.equal(infer([10.62,38]),undefined);assert.equal(infer([11,38],{previous:first.id}),undefined);
+ assert.equal(infer([10.09,38],{locked:[false,true]}).kind,'edgeSymmetry');
+ for(const extra of [{locked:[true,false]},{profile:'line'},{options:normalizeSnapOptions({targets:{edgeSymmetry:false}})}]){
+  assert.equal(infer([10.09,38],extra),undefined);
+ }
+});
+
+test('an inclined edge has an actual reflected point and a normal, independent of the face target',()=>{
+ const start=[2,1],frame={outer:[[0,0],[10,5],[0,12]]};
+ const {edges,face}=rectangleGuides(start,{face:frame});
+ assert.equal(face,null);near(edges[0].uv[0],8);near(edges[0].uv[1],4);
+ const refs={anchors:[],lines:[],patterns:[],solids:[],circles:[]};
+ const infer=hit=>inferenceCandidates({refs,profile:'rect',options:normalizeSnapOptions(),start,hit,
+  distance:(a,b)=>10*Math.hypot(a[0]-b[0],a[1]-b[1]),edgeSymmetries:edges})[0];
+ assert.deepEqual(infer([8.1,4.08]).uv,[8,4]);
+ const normal=infer([7.2,6.1]);near(normal.uv[0],7);near(normal.uv[1],6);
+ assert.deepEqual(normal.axes,[0,1]);
+});
 
 test('a selected face wins over the world origin, neighbouring bodies and asymmetric holes',()=>{
  const start=[9.125,16.875],s=rectangleSymmetry(start,{face,solids:[solid]});

@@ -125,9 +125,32 @@ function directions({lines},hit,start,distance,limit,offer,scale){
  }
 }
 
+// The reflected point is on the starting edge. Keep its station along that
+// edge while the opposite rectangle corner moves in the normal direction.
+// A second, nearby boundary may supply the other dimension (e.g. a wall).
+function edgeAlignment(start,edge,hit,contact,distance,band){
+ const {unit,uv,axes}=edge;
+ const offset=p=>dot(sub(p,uv),unit);
+ const projected=plus(hit,unit,-offset(hit));
+ if(axes.length===2&&distance(hit,uv)<=band)return {point:uv,fixed:true};
+ if(contact){
+  let p=null;
+  if(Math.abs(offset(contact.uv))<1e-6)p=contact.uv;
+  else if(contact.edge){
+   const [a,b]=contact.edge,span=sub(b,a),den=dot(span,unit);
+   const t=Math.abs(den)>1e-9?-offset(a)/den:-1;
+   if(t>=0&&t<=1)p=plus(a,span,t);
+  }
+  // The starting edge itself would pin a horizontal/vertical rectangle
+  // to zero height/width and prevent drawing a narrow strip.
+  if(p&&p.every((v,i)=>Math.abs(v-start[i])>=.1)&&distance(p,hit)<=band*1.42)return {point:p,fixed:true};
+ }
+ return {point:projected,fixed:false};
+}
+
 // All geometry uses coordinates on the current sketch plane. The caller
 // supplies the orthographic metric so the same tolerances work on any face.
-export function inferenceCandidates({refs,hit,start=null,profile,options,distance,locked=[],previous=null,angle=null,symmetry=null}){
+export function inferenceCandidates({refs,hit,start=null,profile,options,distance,locked=[],previous=null,angle=null,symmetry=null,edgeSymmetries=[],contact=null}){
  const {targets,margin,strength}=options;
  const {pixels,release,scale}=snapThresholds(strength);
  const line=profile==='line'&&!!start,limit=pixels*release;
@@ -135,7 +158,7 @@ export function inferenceCandidates({refs,hit,start=null,profile,options,distanc
  const offer=(kind,p,label,guides,key,extra={})=>{
   const id=kind+':'+key,held=previous===id;
   const d=distance(p,hit),band=pixels*(held?release:1);
-  if(!Number.isFinite(d)||d>band*(extra.both?1.42:1)+1e-8)return;
+  if(!Number.isFinite(d)||d>band*(extra.both||extra.fixed?1.42:1)+1e-8)return;
   if(extra.both&&guides.some(([a,b])=>distance(plus(hit,sub(a,b),dot(sub(p,hit),sub(a,b))/(dot(sub(a,b),sub(a,b))||1)),hit)>band+1e-8))return;
   if(start&&length(sub(p,start))<1e-6)return;
   if(direction){
@@ -144,12 +167,20 @@ export function inferenceCandidates({refs,hit,start=null,profile,options,distanc
   }
   // Single guides compete by cursor distance. A nearby horizontal offset
   // must not displace an exact parallel or normal direction.
-  const rank=kind==='symmetry'?-1:extra.sliding?1.25:kind==='spacing'||kind==='quadrant'||kind==='tangent'?0:extra.both?1:2;
+  const rank=kind==='symmetry'?-2:kind==='edgeSymmetry'?-.5:extra.sliding?1.25:kind==='spacing'||kind==='quadrant'||kind==='tangent'?0:extra.both?1:2;
   result.push({kind,uv:p,id,guides,label,distance:d,priority:rank+(d/pixels)*.45-(held?.55:0),...extra});
  };
  if(targets.symmetry&&profile==='rect'&&start&&symmetry&&!locked.some(Boolean)){
   const {center,uv}=symmetry;
   offer('symmetry',uv,'面の中心で点対称',[[start,center],[center,uv]],'rect');
+ }
+ if(targets.edgeSymmetry&&profile==='rect'&&start)for(const [edgeIndex,edge] of edgeSymmetries.entries()){
+  const {uv,center,axes,margin}=edge;
+  if(axes.some(i=>locked[i]))continue;
+  const band=pixels*(previous==='edgeSymmetry:'+edgeIndex?release:1);
+  const {point,fixed}=edgeAlignment(start,edge,hit,locked.some(Boolean)?null:contact,distance,band);
+  const label='辺の点対称'+(margin>1e-5?' · 両端 '+mm(margin):'');
+  offer('edgeSymmetry',point,label,[[start,center],[center,uv],[uv,point]],edgeIndex,{axes,edgeIndex,fixed,sliding:true});
  }
  if(targets.circle)onCircles(refs,hit,start,line,distance,limit,offer);
  // Circles and regular polygons share the centre-first sketch tool.

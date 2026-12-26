@@ -435,14 +435,17 @@
 #solid-face-menu{position:fixed;z-index:1000;min-width:240px;max-width:calc(100vw - 16px);padding:6px;background:#fff;color:#173a4f;border:1px solid #84aabd;border-radius:6px;box-shadow:0 4px 14px #173a4f33}#solid-face-menu .solid-face-menu-title{padding:6px 10px;font-size:12px;color:#607889}#solid-face-menu button{display:block;width:100%;padding:10px;text-align:left;border:0;border-radius:3px;background:#e8f7ff;color:#155971;font-size:14px}#solid-face-menu button:hover,#solid-face-menu button:focus-visible{background:#ccecf8;outline:2px solid #168eaa;outline-offset:-2px}
 
 #sketch-dimensions svg [hidden]{display:none}
-#rectangle-symmetry-guide{color:#6c37b7;pointer-events:none;stroke:currentColor;stroke-width:1.8;fill:white;stroke-linejoin:round}
-#rectangle-symmetry-guide .halo{stroke:white;stroke-width:3;opacity:.8}
-#rectangle-symmetry-guide .diagonal{stroke-width:1.5;stroke-dasharray:6 5}
-#rectangle-symmetry-guide .opposite circle{fill:currentColor;stroke:none}
-#rectangle-symmetry-guide .tag rect{fill:#f8f3ff;stroke-width:1}
-#rectangle-symmetry-guide .tag text{fill:#53218f;stroke:none;font-size:12px;font-weight:600}
-#rectangle-symmetry-guide.snapped{color:#047e70}
-#rectangle-symmetry-guide.snapped :is(.tag,.diagonal,.halo){display:none}
+.rectangle-symmetry-guide{color:#6c37b7;pointer-events:none;stroke:currentColor;stroke-width:1.8;fill:white;stroke-linejoin:round}
+.rectangle-symmetry-guide .halo{stroke:white;stroke-width:3;opacity:.8}
+.rectangle-symmetry-guide .diagonal{stroke-width:1.5;stroke-dasharray:6 5}
+.rectangle-symmetry-guide .opposite circle{fill:currentColor;stroke:none}
+.rectangle-symmetry-guide .tag rect{fill:#f8f3ff;stroke-width:1}
+.rectangle-symmetry-guide .tag text{fill:#53218f;stroke:none;font-size:12px;font-weight:600}
+.rectangle-symmetry-guide.edge{color:#1263ad}
+.rectangle-symmetry-guide.edge .tag rect{fill:#edf8ff}
+.rectangle-symmetry-guide.edge .tag text{fill:#064c89}
+.rectangle-symmetry-guide.snapped{color:#047e70}
+.rectangle-symmetry-guide.snapped :is(.tag,.diagonal,.halo){display:none}
 
 #sketch-notice {
  position:absolute; top:var(--sketch-notice-top,8px); left:50%; translate:-50% 0; z-index:40;
