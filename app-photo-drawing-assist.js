@@ -290,6 +290,31 @@
                 return states;
             },result?'寸法線を追加しました　'+label(result,ref.unit):'基準を保存しました。次の寸法線から自動計算します',!!result);
         });
+        // A fast tap after dragging the scale may deliver touchend without a click.
+        // Keep scrolling native and only accept a short tap on the original control.
+        for (const control of [calibrate,measure,back,clear,apply]) {
+            let start=null;
+            control.addEventListener('touchstart',e=>{
+                start=!control.disabled && e.touches.length===1 ? e.touches[0] : null;
+            },{passive:true});
+            control.addEventListener('touchmove',e=>{
+                const p=e.touches[0];
+                if(start && (e.touches.length!==1 || p.identifier!==start.identifier ||
+                    Math.hypot(p.clientX-start.clientX,p.clientY-start.clientY)>10))start=null;
+            },{passive:true});
+            control.addEventListener('touchcancel',()=>{start=null;},{passive:true});
+            control.addEventListener('touchend',e=>{
+                const from=start;
+                start=null;
+                if(!from || control.disabled || drag || !e.cancelable || e.touches.length || e.changedTouches.length!==1)return;
+                const p=e.changedTouches[0];
+                if(p.identifier!==from.identifier || Math.hypot(p.clientX-from.clientX,p.clientY-from.clientY)>10 ||
+                    !control.contains(document.elementFromPoint(p.clientX,p.clientY)))return;
+                e.preventDefault();
+                control.focus({preventScroll:true});
+                control.click();
+            },{passive:false});
+        }
         function world([x,y]){const r=view.scene.photo;return [r.x+x*r.width,r.y+y*r.height];}
         function relative([x,y]){const r=view.scene.photo;return [clamp((x-r.x)/r.width,0,1),clamp((y-r.y)/r.height,0,1)];}
         function setMode(key){if(drag)return;mode=key;active=0;view.draw();}

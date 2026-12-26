@@ -20626,6 +20626,47 @@ test('photo drawing extensions: precision tools, measurement and comparison', { 
         await show('measure');await actOn('clear-scale');
         assert.ok((await marks()).every(m=>!m.autoMeasure&&m.mode!=='photoGuide'));
     });
+    await t.test('a quick tap after calibration measures once even when the browser drops the native click',async()=>{
+        await reset();await show('measure');await waitScene();
+        const touch=(type,x,y)=>page.send('Input.dispatchTouchEvent',{type,
+            touchPoints:x==null?[]:[{id:5,x,y,radiusX:3,radiusY:3,force:.8}]});
+        const draw=async(y,dx)=>{
+            const r=await bounds(studio);
+            await touch('touchStart',r.x+r.w*.2,r.y+r.h*y);
+            await touch('touchMove',r.x+r.w*(.2+dx),r.y+r.h*y);
+            await touch('touchEnd');await settle();
+        };
+        const tap=async(name,away=false)=>{
+            const r=await bounds(act(name));
+            await touch('touchStart',r.cx,r.cy);
+            if(away)await touch('touchMove',r.cx,r.y-25);
+            await touch('touchEnd');await settle();
+        };
+        const pressed=()=>run(s=>document.querySelector(s).getAttribute('aria-pressed'),act('measure'));
+        await page.send('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:2});
+        await run(()=>{
+            window.testCalibratedTap=e=>{
+                if(e.isTrusted && e.target.closest('[data-anno-action="measure"],[data-anno-action="apply"]')){
+                    e.preventDefault();e.stopImmediatePropagation();
+                }
+            };
+            window.addEventListener('click',window.testCalibratedTap,true);
+        });
+        try {
+            await draw(.28,.4);
+            assert.equal(await enabled('measure'),true);
+            await tap('measure',true);assert.equal(await pressed(),'false');
+            await tap('measure');assert.equal(await pressed(),'true');
+            await draw(.71,.2);await tap('apply');
+            const result=await marks();
+            assert.equal(result.filter(m=>m.mode==='dimension').length,1);
+            assert.equal(result.filter(m=>m.mode==='photoGuide').length,1);
+            near(+result.find(m=>m.mode==='dimension').text.split(' ')[1],50,'touch measurement',1);
+        } finally {
+            await run(()=>{window.removeEventListener('click',window.testCalibratedTap,true);delete window.testCalibratedTap;});
+            await page.send('Emulation.setTouchEmulationEnabled',{enabled:false});
+        }
+    });
     await t.test('reopen a saved version with a protected area, scale and magnifier, then double-click the window',async()=>{
         const guides={mode:'photoGuide',zones:[[.1,.22,.4,.57]],scale:{a:[.2,.35],b:[.7,.35],unit:'cm',length:57.5}};
         await reset([ink,guides]);
