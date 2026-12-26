@@ -1559,6 +1559,7 @@
         this.copySavedKanbanFeedbackToEditor(feedbackTodo);
         this.finishEditDraft?.(modal);
         this.closeKanbanTodoModal();
+        if (modal?._calendarReturn) return;
         if (modal?._tipsSource) {
             modal._tipsCreated?.();
             this.showToast?.(modal._tipsEdit ? '関連ToDoを更新しました。' : 'ToDoに登録しました。', 'success');
@@ -1578,6 +1579,7 @@
         if (todoModal?.open) todoModal.close();
         todoModal?.remove();
         document.getElementById('kt-panel-overlay')?.remove();
+        todoModal?._calendarReturn?.();
     }
 
     deleteKanbanTodoFromModal() {
@@ -1600,7 +1602,10 @@
                 if (row) this.copyShiftTodoFeedback(todo, department, row.html, 'editor');
             }
             this.updateTodoRequestCountBadge();
-            this.renderKanbanLocalTodos();
+            if (this.currentView === 'calendar') {
+                this.renderCalendar();
+                document.querySelector('#modal-overlay:not(.hidden) #modal-content')?.refreshCalendarDay?.();
+            } else this.renderKanbanLocalTodos();
         };
         const offerUndo = () => this.showUndoNotice(`${todo.title || '無題'}を削除しました`, async () => {
             const saved = await this.commitFormEdit(null, () => {

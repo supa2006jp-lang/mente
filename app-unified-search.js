@@ -1,7 +1,8 @@
 (function () {
     if (typeof MaintenanceApp === 'undefined') return;
     const legacyOpenedKey = 'unified_search_opened_keys';
-    const openedKeyFor = (id = store.data.currentDepartmentId) => legacyOpenedKey + ':' + id;
+    const openedKeyFor = (id = store.data.currentDepartmentId) => store.DB_NAME && store.DB_NAME !== store.primaryDatabase
+        ? 'unified_search_opened_ledger:' + JSON.stringify([store.DB_NAME, id]) : legacyOpenedKey + ':' + id;
 
     const taskResultKey = (machineId, taskId, date) => 'task:' + JSON.stringify([String(machineId ?? ''), String(taskId), date]);
 
@@ -20,6 +21,7 @@
     }
 
     function migrateOpenedSearchResults() {
+        if (store.DB_NAME && store.DB_NAME !== store.primaryDatabase) return;
         const raw = localStorage.getItem(legacyOpenedKey);
         if (raw === null) return;
         const saved = JSON.parse(raw);
@@ -306,6 +308,7 @@
         this._unifiedSearchReturn = {
             query,
             period,
+            orderBasis: this.orderSearchBasis(),
             types: this.getUnifiedSearchTargetTypes(),
             activeTab: document.querySelector('.notebook-search-tabs button.active')?.dataset.searchTab || 'all',
             sort: document.querySelector('.notebook-search-sort button.active')?.dataset.sortMode || 'date',
@@ -402,7 +405,7 @@
         return results;
     }
 
-    collectWorkspaceResults(query, period, range, results) {
+    collectWorkspaceResults(query, period, range, results, orderBasis = 'ordered') {
         const departmentId = store.data.currentDepartmentId;
         const normalize = MaintenanceStore.normalizePartText;
         const terms = normalize(query).split(/\s+/).filter(Boolean);
@@ -419,20 +422,28 @@
             results.push({ type, typeLabel: extraKinds[type][0], departmentId, ...data,
                 snippet: this.getUnifiedSearchSnippet(snippet, query), matchLabels: hits.slice(0, 6).map(([key]) => key) });
         };
+        const byDelivery = orderBasis === 'delivery';
         for (const order of store.activeData.partOrders || []) {
-            if (!order?.id || !this.matchesNotebookSearchPeriod(order.date, period, range)) continue;
+            if (!order?.id) continue;
+            // Count an order once. Only dated, outstanding portions belong in the arrival range.
+            const arrivals = byDelivery ? MaintenanceStore.partDeliveryPlan(order)
+                .filter(row => row.dueDate && this.matchesNotebookSearchPeriod(row.dueDate, period, range)) : [];
+            if (byDelivery ? !arrivals.length : !this.matchesNotebookSearchPeriod(order.date, period, range)) continue;
             const { label, remaining, overdue } = MaintenanceStore.partOrderStatus(order);
             const number = '#' + String(order.id).replace(/^po-/, '');
             const system = order.systemOrderNumber ? 'システム発注番号 ' + order.systemOrderNumber : '';
             const status = label + (overdue ? '・納期超過' : '');
-            const dates = (order.deliveryPlan ? MaintenanceStore.partDeliveryPlan(order).map(entry => entry.dueDate)
+            const dates = (byDelivery ? arrivals.map(entry => entry.dueDate)
+                : order.deliveryPlan ? MaintenanceStore.partDeliveryPlan(order).map(entry => entry.dueDate)
                 : [order.dueDate]).filter(Boolean).join(' ');
             match('order', {
                 'システム発注番号': order.systemOrderNumber, '注文番号': number + ' ' + order.id, '部品名': order.name, '型番': order.model,
                 '発注者': order.orderedBy, '仕入先': order.supplier, '連絡先': order.contact, '発注日': order.date, '入荷予定': dates, '状態': status
-            }, { id: order.id, source: order, resultKey: 'order:' + order.id, date: order.date,
+            }, { id: order.id, source: order, resultKey: 'order:' + order.id, date: byDelivery ? arrivals[0].dueDate : order.date,
                 title: [system || number, order.name, order.model].filter(Boolean).join('　'),
-                sub: [system && number, status, remaining ? '未入荷 ' + remaining + (order.unit || '') : '',
+                sub: [byDelivery && '入荷予定 ' + arrivals.map(row => row.dueDate + ' ' + row.quantity + (order.unit || '個')).join('、'),
+                    byDelivery && '発注日 ' + order.date, system && number, status,
+                    remaining ? (byDelivery ? '未入荷合計 ' : '未入荷 ') + remaining + (order.unit || '') : '',
                     order.supplier, order.orderedBy && '発注者 ' + order.orderedBy].filter(Boolean).join(' / ') });
         }
         // Directories are current reference data and have no transaction date, just like the parts master.
@@ -483,7 +494,7 @@
         this.openEquipmentWorkspace(hit.id);
     }
 
-    collectUnifiedSearchResults(query, period = 'all') {
+    collectUnifiedSearchResults(query, period = 'all', orderBasis = this.orderSearchBasis()) {
         const terms = this.getSearchTerms(query);
         const historyTerms = this.getHistorySearchTerms(query);
         const results = this.collectPartSearchResults(query, period);
@@ -499,7 +510,7 @@
         const historyMachine = h => this.getHistoryMachine(h, machineById.get(this.getHistoryMachineId(h, owners)) || null, owners);
         const latestGuides = this.getCurrentHistoryGuideIndex(owners);
 
-        const onFiveS = this.collectWorkspaceResults(query, period, range, results);
+        const onFiveS = this.collectWorkspaceResults(query, period, range, results, orderBasis);
         this.collectShiftNotebookSearchResults(query, period, onFiveS).forEach(result => {
             const item = { ...result, departmentId: store.data.currentDepartmentId, type: 'notebook', typeLabel: '連絡帳', date: result.dateStr };
             item.resultKey = this.getNotebookSearchResultKey(item);
@@ -828,7 +839,13 @@
         }
 
         const range = this.getNotebookSearchDateRange(period);
-        const results = this.collectUnifiedSearchResults(query, period);
+        const basisSelect = document.getElementById('order-search-basis');
+        const saved = this._restoreUnifiedSearchState;
+        if (basisSelect && saved?.query === query && saved.period === period && saved.orderBasis) {
+            basisSelect.value = saved.orderBasis === 'delivery' ? 'delivery' : 'ordered';
+        }
+        const basis = this.orderSearchBasis();
+        const results = this.collectUnifiedSearchResults(query, period, basis);
         const typeCounts = results.reduce((acc, result) => {
             acc[result.type] = (acc[result.type] || 0) + 1;
             return acc;
@@ -966,9 +983,16 @@
                                     ${label}${type === 'tips' ? this.escapeHtml(this.tipsScopeLabel()) : ''}<b>${typeCounts[type] || 0}</b>
                                 </label>
                             `).join('')}
-                            <small>発注は発注日で絞り込みます。部品マスター・業者一覧・機械台帳は期間にかかわらず検索します。</small>
+                            <small>発注は${basis === 'delivery' ? '期間内の入荷予定日（未入荷分のみ、予定日未定を除く）' : '発注日'}で絞り込みます。部品マスター・業者一覧・機械台帳は期間にかかわらず検索します。</small>
                         </div>
                     </details>
+                    <label class="order-basis-picker">発注の期間
+                        <select id="search-results-order-basis">
+                            <option value="ordered">発注日</option>
+                            <option value="delivery">入荷予定日</option>
+                        </select>
+                        ${basis === 'delivery' ? '<small>未入荷・日付ありのみ</small>' : ''}
+                    </label>
                     <button type="button" class="secondary-btn unified-search-gap-btn">
                         <i class="fa-solid fa-clipboard-question"></i> 手順書未整備 <b>${guideGapCount}</b>
                     </button>
@@ -986,6 +1010,17 @@
                 <p class="unified-search-excluded" hidden>表示できる結果がありません。「検索対象」を開いて種類を選んでください。</p>
                 <div class="notebook-search-results">${resultHtml}</div>
             `;
+            const picker = content.querySelector('#search-results-order-basis');
+            picker.value = basis;
+            picker.onchange = () => {
+                basisSelect.value = picker.value;
+                this.rememberUnifiedSearchReturn(query, period);
+                this._restoreUnifiedSearchState = { ...this._unifiedSearchReturn, scrollTop: 0 };
+                this._unifiedSearchReturn = null;
+                this.openShiftNotebookSearchResults(query, period);
+                this.refreshSearchConditionSummary();
+                document.getElementById('search-results-order-basis')?.focus();
+            };
             for (const button of content.querySelectorAll('button[data-notebook-result]')) {
                 const result = results[Number(button.dataset.notebookResult)];
                 button.onclick = () => this.openNotebookSearchResult(result, query, period, button);

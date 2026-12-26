@@ -91,6 +91,47 @@
 .header-search-workspace :is(.search-bar, .notebook-search-bar) { transition-property:background-color,border-color,box-shadow; }
 .header-search-workspace .search-bar input, .header-search-workspace .notebook-search-bar input { flex: 1; min-width: 0 !important; height: 26px; padding: 0; font-size: .8rem; }
 .header-search-workspace .notebook-search-bar select { flex: 0 0 82px; width: 82px; min-width: 0; height: 25px; padding: 2px 5px; }
+.header-search-workspace #order-search-basis { flex-basis: 96px; width: 96px; }
+.order-basis-picker { display: inline-flex; align-items: center; gap: .4rem; flex-wrap: wrap; font-size: .8rem; font-weight: 700; margin: 0; }
+.order-basis-picker select { width: auto; min-height: 32px; padding: .2rem .4rem; background: white; color: #113c66; border: 1px solid #8ca9ca; border-radius: 8px; }
+.order-basis-picker small { color: #475569; font-size: .72rem; }
+:is(#order-search-basis, #search-results-order-basis):has(option[value="delivery"]:checked) { background: #dcfce7; color: #065f46; font-weight: 800; }
+@media (max-width: 600px) {
+    .header-search-workspace:not(.is-collapsed) #search-workspace-toggle { position:absolute; top:5px; left:5px; }
+    .header-search-workspace .search-workspace-controls::before { content:''; flex:0 0 82px; }
+    .header-search-workspace .notebook-search-bar { gap:3px; padding-left:7px; }
+    .header-search-workspace .notebook-search-bar > i { display:none; }
+    .header-search-workspace #order-search-basis { flex-basis:86px; width:86px; padding-inline:1px; }
+    .header-search-workspace #notebook-search-period { flex-basis:76px; width:76px; padding-inline:1px; }
+    .notebook-search-result.order .notebook-search-meta { flex-wrap:wrap; gap:6px; }
+    .notebook-search-result.order .notebook-search-meta > div:not(.notebook-search-actions) {
+        order:1; flex-basis:100%; line-height:1.6; min-width:0;
+    }
+    .notebook-search-result.order .notebook-search-actions { margin-left:auto; }
+}
+.top-header .header-right:has(#edit-drafts-button) { gap:7px; }
+.top-header #edit-drafts-button { flex:none; font-size:.77rem; padding:7px 9px; min-height:34px; white-space:nowrap; }
+@media (max-width:580px) {
+    .top-header #edit-drafts-button { white-space:normal; width:53px; line-height:1.4; padding:4px; }
+    .top-header .header-right #app-save-status { min-width:0; padding-inline:5px; column-gap:5px; }
+}
+dialog.draft-manager { margin:auto; color:#163150; line-height:1.65; font-size:.91rem; overflow-wrap:anywhere; }
+dialog.draft-manager header, .draft-manager .draft-transfer { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+dialog.draft-manager header { justify-content:space-between; border-bottom:1px solid #d7e1ed; padding-bottom:10px; }
+dialog.draft-manager header h3 { font-size:1.06rem; }
+dialog.draft-manager button { height:auto; margin:0; font-size:.85rem; padding:.47rem .74rem; }
+.draft-manager .draft-transfer { margin:14px 0; }
+.draft-manager .draft-transfer button { flex:none; }
+.draft-manager .draft-transfer p { flex:1 1 230px; }
+.draft-manager > p { font-size:.82rem; color:#425776; }
+.draft-manager .draft-empty { background:#f2f6fa; border-radius:9px; margin-top:16px; padding:16px; text-align:center; }
+.draft-manager .edit-safety-note p:first-child { font-weight:750; }
+.draft-manager .edit-safety-note button { margin:8px 6px 0 0; }
+.draft-manager .edit-safety-note button:first-of-type { color:white; background:#1558ac; border-color:#1558ac; }
+@media(max-width:460px) {
+    dialog.edit-safety-dialog.draft-manager { padding:14px; }
+    .draft-manager .draft-transfer button { width:100%; }
+}
 .header-search-workspace #notebook-search-btn { width: 26px; height: 26px; }
 .header-search-workspace .header-filter-clear { height: 30px; padding: 3px 7px; }
 .header-search-workspace .saved-search-controls { flex: 0 0 auto; min-width: 0; }
@@ -3113,6 +3154,40 @@
 }
 
 /* 月・週・日の切替。週と日は、同じ日付ごとの操作を縦に配置する。 */
+/* ToDo deadlines stay distinct from maintenance and receiving actions. */
+#cal-todo-toggle {
+    display:inline-flex; align-items:center; gap:5px; min-height:32px; padding:4px 9px;
+    font:inherit; font-weight:750; font-size:.78rem; background:#f1f5f9; color:#475569;
+    border:1px solid #94a3b8; border-radius:9px; cursor:pointer; white-space:nowrap;
+}
+#cal-todo-toggle span { font-size:.68rem; border-radius:4px; padding:1px 4px; background:#52637b; color:white; }
+#cal-todo-toggle[aria-pressed=true], .calendar-label.todo { color:#553090; background:#eee9ff; border-color:#ae92e0; }
+#cal-todo-toggle[aria-pressed=true] span { background:#6941a4; }
+#view-calendar .calendar-todo {
+    --todo-fg:#53258b; --todo-bg:#f3edff; --todo-edge:#b998e8;
+    color:var(--todo-fg); border:1px solid var(--todo-edge); background:var(--todo-bg); cursor:pointer;
+}
+#view-calendar .calendar-todo.is-overdue { --todo-fg:#a42128; --todo-bg:#fff0ee; --todo-edge:#e28585; }
+#view-calendar .calendar-todo-card {
+    text-align:left; display:flex; flex-direction:column; align-items:stretch; gap:1px;
+    flex-shrink:0; min-width:0; width:100%; padding:4px 7px; font:inherit; font-size:.75rem;
+    line-height:1.45; border-radius:7px; border-left:4px solid var(--todo-fg);
+}
+.calendar-todo-card strong { font-size:.72rem; word-break:keep-all; text-wrap:balance; overflow-wrap:anywhere; }
+.calendar-todo-card span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:650; }
+.calendar-vertical .calendar-todo-card span { white-space:normal; overflow-wrap:anywhere; }
+#view-calendar .calendar-todo .compact-event-circle { background:var(--todo-fg); color:#fff; }
+#view-calendar .calendar-todo:hover, .calendar-day-todo:hover { filter:brightness(.95); }
+.calendar-day-todo {
+    display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:4px 12px;
+    margin:6px 0; width:100%; min-width:0; padding:10px 12px; border-radius:10px; border:1px solid #baa6de;
+    border-left:4px solid #7653af; background:#f9f7ff; color:#382452; text-align:left; overflow-wrap:anywhere;
+    font:inherit; cursor:pointer;
+}
+.calendar-day-todo > :not(i) { grid-column:1; justify-self:start; }
+.calendar-day-todo i { grid-column:2; grid-row:1/4; }
+.calendar-day-todo small { color:#50496b; }
+:is(#cal-todo-toggle,.calendar-todo,.calendar-day-todo):focus-visible { outline:3px solid #1855ac; outline-offset:1px; }
 .calendar-span-toolbar {
     display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px;
     margin:-5px 0 9px; min-width:0; max-width:100%;

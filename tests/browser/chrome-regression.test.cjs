@@ -40386,6 +40386,454 @@ async function startWorkspaceScenario(t, loadBooks = true) {
     return { ...harness, run };
 }
 
+test('Workspace safety: isolate draft, query, target, date and opened state between ledgers, keeping legacy records', async t => {
+    const { page, run } = await startWorkspaceScenario(t);
+    assert.deepEqual(await run(() => {
+        app.openKanbanTodoModal('todo');
+        const title = document.getElementById('kt-task-title');
+        title.value = '既存の下書き';
+        title.dispatchEvent(new Event('input', { bubbles: true }));
+        app.closeKanbanTodoModal();
+        const key = Object.keys(localStorage).find(k => k.startsWith('maintenance-edit-draft-v1:'));
+        const old = JSON.parse(localStorage.getItem(key));
+        delete old.database;
+        localStorage.setItem(key, JSON.stringify(old));
+        document.getElementById('notebook-search').value = '管理帳１';
+        app.saveNamedSearch('既存の条件');
+        app.saveUnifiedSearchTargetTypes(['part']);
+        app.setPeriodDateState({ start: '2020-07-01' }, 'all');
+        localStorage.setItem('unified_search_opened_keys:' + store.data.currentDepartmentId, '["order:x"]');
+        return [app.getNamedSearches()[0].query, app.collectEditDraftBackup().drafts.length,
+            app.getSavedUnifiedSearchTargetTypes(), app.getOpenedUnifiedSearchKeys().has('order:x')];
+    }), ['管理帳１', 1, ['part'], true]);
+    await freshFixtureLedger(page);
+    assert.deepEqual(await run(() => {
+        app.openKanbanTodoModal('todo');
+        const leaked = document.querySelector('.edit-safety-note').textContent.includes('下書きを復元');
+        app.closeKanbanTodoModal();
+        return [app.getNamedSearches().length, app.collectEditDraftBackup(), leaked,
+            app.getPeriodDateState('all').start, app.getSavedUnifiedSearchTargetTypes().length,
+            app.getOpenedUnifiedSearchKeys().has('order:x')];
+    }), [0, null, false, '', 12, false]);
+});
+
+test('Workspace safety: another department draft uses a saved switch, redraws the calendar and reopens exactly once', async t => {
+    const { run, page } = await startWorkspaceScenario(t);
+    const origin = await run(async () => {
+        const first = store.data.currentDepartmentId;
+        app.selectCalendarSpan('week');
+        store.activeData.memos = { [app.getLocalDateString()]: '第一の予定' };
+        store.data.departments.push({ id: 'dep-b', name: '第二部署' });
+        const other = store.data.deptData['dep-b'] = structuredClone(store.activeData);
+        other.memos = { [app.getLocalDateString()]: '第二の予定' };
+        await app.persistDepartmentSelection('dep-b');
+        for (const name of ['選択する下書き','別の下書き']) {
+            app.openKanbanTodoModal('todo');
+            const field = document.getElementById('kt-task-title');
+            field.value = name;
+            field.dispatchEvent(new Event('input', { bubbles: true }));
+            app.closeKanbanTodoModal();
+        }
+        await app.persistDepartmentSelection(first);
+        app.renderCalendar();
+        app.openEditDrafts();
+        const button = [...document.querySelectorAll('.edit-safety-dialog .edit-safety-note')]
+            .find(row => row.innerText.includes('選択する下書き')).querySelector('button');
+        window.confirm = () => false;
+        await button.onclick();
+        if (store.data.currentDepartmentId !== first) throw Error('cancelled switch');
+        const write = app.persistDepartmentSelection;
+        window.confirm = () => true;
+        window.alert = () => {};
+        app.persistDepartmentSelection = async () => { throw Error('simulated write failure'); };
+        try { await button.onclick(); } finally { app.persistDepartmentSelection = write; }
+        if (store.data.currentDepartmentId !== first || app.collectEditDraftBackup().drafts.length !== 2) throw Error('failed switch');
+        button.click();
+        return performance.timeOrigin;
+    });
+    await page.waitFor('performance.timeOrigin !== ' + origin + ' && !!document.querySelector("#kt-task-title")', 'resume after department switch');
+    assert.deepEqual(await run(() => {
+        const body = document.getElementById('calendar-days').innerText;
+        [...document.querySelectorAll('.edit-safety-note button')].find(b => b.textContent === '下書きを復元').click();
+        return [store.data.currentDepartmentId, body.includes('第一の予定'), body.includes('第二の予定'),
+            document.getElementById('kt-task-title').value];
+    }), ['dep-b', false, true, '選択する下書き']);
+    await reloadApp(page, 'ordinary second reload');
+    assert.deepEqual(await run(() => [store.data.currentDepartmentId, !!document.querySelector('#kt-task-title')]), ['dep-b', false]);
+});
+
+test('Workspace safety: four summary links and calendar presets agree on the exact week, day, month and line', async t => {
+    const { run } = await startWorkspaceScenario(t);
+    const actual = await run(async () => {
+        const q = id => document.getElementById(id);
+        const dates = ['2026-12-02','2026-12-28','2027-01-01','2027-01-02','2027-01-03','2026-12-28'];
+        const data = store.activeData;
+        data.machines = [{ id: 'A', name: '包装', lineNo: '4' }, { id: 'B', name: '供給', lineNo: '3' }];
+        data.tasks = dates.map((startDate,i) => ({ id:'task'+i, machineId: i === 5 ? 'B' : 'A', content: '確認'+i, periodDays: 0, startDate }));
+        data.history = dates.flatMap((date,i) => {
+            const machineId = i === 5 ? 'B' : 'A';
+            return [{ id: 'incident'+i, date, machineId, isDokatei: true, workTime: 12, errorContent: '点検待ち' },
+                { id: 'finished'+i, date, machineId, taskId: 'closed'+i, taskContent: '給油' }];
+        });
+        app.updateDataLists();
+        q('search-scope').value = 'view'; app.updateSearchScope();
+        const result = [];
+        for (const span of ['week','day','month']) {
+            app.switchView('calendar');
+            app.calLineFilter = '4';
+            app.selectCalendarSpan(span);
+            app.showCalendarDate(new Date(2026,11,28));
+            app.saveNamedSearch(span);
+            app.calLineFilter = 'all';
+            app.selectCalendarSpan('month');
+            app.showCalendarDate(new Date(2028,2,14));
+            app.switchView('dashboard');
+            await app.applyNamedSearch(span);
+            const stats = ['remaining','done','sudden-count','dokatei-count'];
+            const counts = stats.map(id => Number(q('cal-stat-'+id).textContent));
+            const rows = [];
+            for (const key of stats) {
+                q('cal-stat-'+key).closest('.clickable-stat').click();
+                if (app.currentView === 'machines') {
+                    const cells = [...q('machines-list').querySelectorAll('tbody tr')];
+                    rows.push(cells.map(row => key === 'remaining' ? row.querySelector('.maintenance-next-due').textContent
+                        : row.cells[0].textContent).sort());
+                } else rows.push(app.getFilteredHistoryContext('').filtered.map(h => h.date).sort());
+                app.switchView('calendar');
+            }
+            result.push([app.calendarSpan, app.calLineFilter, app.getLocalDateString(app.currentDate), counts, rows]);
+        }
+        return result;
+    });
+    for (const [index, dates] of [['2026-12-28','2027-01-01','2027-01-02'], ['2026-12-28'], ['2026-12-02','2026-12-28']].entries()) {
+        assert.deepEqual(actual[index], [['week','day','month'][index], '4', '2026-12-28', Array(4).fill(dates.length), Array(4).fill(dates)]);
+    }
+});
+
+test('Workspace safety: IME conversion is not an Enter command or an unfinished view search', async t => {
+    const { run } = await startWorkspaceScenario(t);
+    const result = await run(() => {
+        const scope = document.getElementById('search-scope');
+        const terms = [];
+        app.openShiftNotebookSearchResults = query => terms.push(query);
+        const all = document.getElementById('notebook-search');
+        const enter = opts => all.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, ...opts }));
+        all.value = 'てんけ';
+        all.dispatchEvent(new CompositionEvent('compositionstart'));
+        enter({}); enter({ isComposing: true });
+        all.value = '点検';
+        all.dispatchEvent(new CompositionEvent('compositionend'));
+        enter({ keyCode: 229 }); enter({ isComposing: true }); enter({});
+        scope.value = 'view'; app.updateSearchScope();
+        const local = document.getElementById('global-search');
+        local.value = 'あ';
+        local.dispatchEvent(new InputEvent('input', { bubbles: true, isComposing: true }));
+        const initial = app.currentView;
+        local.dispatchEvent(new CompositionEvent('compositionstart'));
+        local.dispatchEvent(new Event('input'));
+        const pending = app.currentView;
+        local.value = '圧力';
+        local.dispatchEvent(new CompositionEvent('compositionend'));
+        return [terms, initial, pending, app.currentView, local.value];
+    });
+    assert.deepEqual(result, [['点検'], 'calendar', 'calendar', 'history', '圧力']);
+});
+
+test('Workspace safety: dashboard clears both selectors, blank global searches cannot replace valid ones', async t => {
+    const { run } = await startWorkspaceScenario(t);
+    assert.deepEqual(await run(async () => {
+        const q = id => document.getElementById(id);
+        app.switchView('dashboard');
+        q('search-scope').value = 'view'; app.updateSearchScope();
+        app.setTodayWorkspaceFilter('line','__unset__');
+        app.setTodayWorkspaceFilter('worker','__unset__');
+        const stored = app.saveNamedSearch('未設定');
+        q('view-filter-clear').click();
+        const filters = () => [q('today-filter-line').value, q('today-filter-worker').value];
+        const after = filters();
+        await app.applyNamedSearch('未設定');
+        const restored = filters();
+        q('search-scope').value = 'all'; app.updateSearchScope();
+        q('notebook-search').value = '手配';
+        app.saveNamedSearch('手配');
+        q('notebook-search').value = '　 ';
+        const create = app.saveNamedSearch('空'), update = app.updateNamedSearch('手配');
+        const saved = app.getNamedSearches();
+        const terms = [];
+        app.openShiftNotebookSearchResults = query => terms.push(query);
+        app.writeNamedSearches([...saved,{ ...saved[1], name:'旧検索',query:'' }]);
+        await app.applyNamedSearch('旧検索');
+        return [stored, after, restored, create, update, saved.length, saved[1].query, terms];
+    }), [true, ['all','all'], ['__unset__','__unset__'], false, false, 2, '手配', []]);
+});
+
+test('Workspace safety: four draft types round-trip, standalone legacy input and full backup without double import', async t => {
+    const { run } = await startWorkspaceScenario(t);
+    const first = await run(async () => {
+        const d = store.activeData;
+        window.confirm = () => true;
+        window.alert = message => { throw Error(message); };
+        const enter = (id, value) => {
+            const input = document.getElementById(id);
+            input.value = value;
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+        };
+        d.machines = [{id:'m', name:'計量器',lineNo:'4'}];
+        d.tasks = [{id:'t',machineId:'m',content:'点検',periodDays:0,startDate:'2027-01-01'}];
+        d.history = [{id:'h',date:'2026-12-08',machineId:'m',isSudden:true,errorContent:'始動せず'}];
+        app.updateDataLists();
+        app.openSuddenRecordModal('2026-12-10'); await Promise.resolve();
+        const canvas = document.createElement('canvas'); canvas.width = canvas.height = 2;
+        app._tempPhotos = [canvas.toDataURL()];
+        app.addPartRow({ name:'パッキン', count:2, model:'S', unit:'個', stockCondition:'used' }, true);
+        enter('s-content','急停止'); app.requestCloseModal();
+        app.openCompletionForm('t','2027-01-01','2027-01-01','m'); await Promise.resolve();
+        enter('c-notes','給油を確認'); app.requestCloseModal();
+        app.openHistoryEditForm('h'); await Promise.resolve();
+        enter('e-symptom','電源を確認'); app.requestCloseModal();
+        app.openKanbanTodoModal('todo'); enter('kt-task-title','再確認'); app.closeKanbanTodoModal();
+        const exportText = mode => app.buildCompleteBackupJson(store.exportAsJSON({ optimizeImages:true, mode }));
+        const full = await exportText('complete');
+        const file = JSON.parse(full);
+        const preview = app.getImportPreviewInfo(full,'complete.json');
+        const light = JSON.parse(await exportText('light'));
+        const dept = JSON.parse(await app.buildCompleteBackupJson(store.exportCurrentDeptAsJSON({ optimizeImages:true, mode:'complete' })));
+        const raw = file.editDrafts.drafts.find(item => item.type === 'todo');
+        delete raw.at; delete raw.departmentName;
+        raw.key = 'existing-data';
+        localStorage.setItem(raw.key,'unchanged');
+        for (const key of Object.keys(localStorage)) if (key.startsWith('maintenance-edit-draft-v1:')) localStorage.removeItem(key);
+        app.openEditDrafts();
+        const input = document.querySelector('.edit-safety-dialog[open] input[type=file]');
+        const files = new DataTransfer();
+        files.items.add(new File([JSON.stringify(raw)],'maintenance-draft.json',{type:'application/json'}));
+        input.files = files.files; await input.onchange();
+        const only = app.collectEditDraftBackup()?.drafts.length;
+        document.querySelector('.edit-safety-dialog[open]').close();
+        app.openImportPreviewModal(preview);
+        await document.getElementById('restore-only-edit-drafts').onclick();
+        const restored = app.collectEditDraftBackup();
+        const sudden = restored.drafts.find(item => item.type === 'sudden');
+        const result = app.restoreEditDraftBackup(restored);
+        return [preview.editDraftCount, !!light.editDrafts, !!dept.editDrafts, only, restored.drafts.length,
+            localStorage.getItem('existing-data'), result.count, result.skipped, sudden.state.photos.length,
+            sudden.state.parts[0].stockCondition, d.history[0].errorContent, d.localTodos?.length || 0];
+    });
+    assert.deepEqual(first, [4,false,false,1,4,'unchanged',0,4,1,'used','始動せず',0]);
+    assert.deepEqual(await run(async () => {
+        const result = [];
+        for (const [kind, id] of [['突発対応','s-content'],['完了報告','c-notes'],['履歴の編集','e-symptom'],['ToDo','kt-task-title']]) {
+            app.openEditDrafts();
+            const row = [...document.querySelectorAll('.edit-safety-dialog[open] .edit-safety-note')].find(r => r.innerText.includes(kind));
+            await row.querySelector('button').onclick();
+            await Promise.resolve();
+            [...document.querySelectorAll('.edit-safety-note button')].find(b => b.textContent === '下書きを復元').click();
+            result.push(document.getElementById(id).value);
+            if (kind === 'ToDo') app.closeKanbanTodoModal();
+            else app.requestCloseModal();
+        }
+        result.push(app.collectEditDraftBackup().drafts.length);
+        return result;
+    }), ['急停止','給油を確認','電源を確認','再確認',4]);
+});
+
+test('Workspace safety: reopening a draft keeps one copy and an older dialog cannot delete another tab’s edit', async t => {
+    const { run } = await startWorkspaceScenario(t);
+    assert.deepEqual(await run(async () => {
+        const title = () => document.getElementById('kt-task-title');
+        const report = [];
+        const row = () => document.querySelector('dialog[open] .edit-safety-note');
+        app.openKanbanTodoModal('todo');
+        title().value = '棚の確認';
+        title().dispatchEvent(new Event('input', {bubbles:true}));
+        app.closeKanbanTodoModal();
+        for (let index = 0; index < 3; index++) {
+            app.openEditDrafts();
+            await row().querySelector('button').onclick();
+            const buttons = document.querySelectorAll('.edit-safety-note button');
+            [...buttons].find(button => button.textContent === '下書きを復元').click();
+            if (title().value !== '棚の確認') throw Error('draft fields');
+            app.closeKanbanTodoModal();
+            report.push(app.collectEditDraftBackup().drafts.length);
+        }
+        const key = Object.keys(localStorage).find(k => k.startsWith('maintenance-edit-draft-v1:'));
+        app.openEditDrafts();
+        const replacement = JSON.parse(localStorage.getItem(key));
+        replacement.state.fields.find(f => f.key === 'id:kt-task-title').value = '他の画面で変更';
+        localStorage.setItem(key, JSON.stringify(replacement));
+        window.confirm = () => true;
+        window.alert = message => report.push(message.includes('変更'));
+        [...row().querySelectorAll('button')].find(button => button.textContent === '削除').click();
+        report.push(localStorage.getItem(key) === JSON.stringify(replacement));
+        return report;
+    }), [1,1,1,true,true]);
+});
+
+test('Workspace safety: failed draft imports roll back only their additions and reject cross-department and invalid fields', async t => {
+    const { run } = await startWorkspaceScenario(t);
+    const result = await run(async () => {
+        app.openKanbanTodoModal('todo');
+        const field = document.getElementById('kt-task-title');
+        field.value = '既存'; field.dispatchEvent(new Event('input',{bubbles:true}));
+        app.closeKanbanTodoModal();
+        const make = title => {
+            const row = app.collectEditDraftBackup().drafts[0];
+            row.state.fields.find(f => f.key === 'id:kt-task-title').value = title;
+            return row;
+        };
+        const incoming = {version:1,drafts:[make('追加１'),make('追加２')]};
+        let n = 0, errors = 0;
+        const set = Storage.prototype.setItem;
+        Storage.prototype.setItem = function (k,v) {
+            if (k.startsWith('maintenance-edit-draft-v1:') && ++n === 2) throw Error('storage full');
+            return set.call(this,k,v);
+        };
+        try { app.restoreEditDraftBackup(incoming); } catch { errors++; } finally { Storage.prototype.setItem = set; }
+        const afterFail = app.collectEditDraftBackup().drafts.length;
+        const wrong = make('wrong');
+        wrong.state.fields.find(f=>f.key==='id:kt-task-id').value = 'different';
+        for (const invalid of [wrong, {...wrong,department:'missing',state:make('bad').state},
+            {...make('x'),departmentName:'別部署'}, {...make('y'),type:'unknown'}]) {
+            try { app.restoreEditDraftBackup({version:1,drafts:[invalid]}); } catch { errors++; }
+        }
+        const isolated = { data:store.data, DB_NAME:'isolated' };
+        const added = await app.restoreBackupDrafts({ editDrafts:incoming }, isolated);
+        const separate = app.collectEditDraftBackup(isolated).drafts.length;
+        await added.rollback();
+        return [errors, afterFail, separate, app.collectEditDraftBackup(isolated), app.collectEditDraftBackup().drafts.length];
+    });
+    assert.deepEqual(result,[5,1,2,null,1]);
+});
+
+test('Workspace safety: complete import keeps the original ledger on failure and reopens drafts after reload', async t => {
+    const { run,page } = await startWorkspaceScenario(t);
+    assert.deepEqual(await run(async () => {
+        window.confirm = () => true;
+        const warnings = [];
+        window.alert = msg => warnings.push(msg);
+        store.activeData.machines = [{ id:'test', name:'試験機' }];
+        await store.save(); await store.waitForSaveQueueIdle();
+        app.openKanbanTodoModal('todo');
+        const field = document.getElementById('kt-task-title');
+        field.value = '購入前の確認';
+        field.dispatchEvent(new Event('input',{bubbles:true}));
+        app.closeKanbanTodoModal();
+        const full = await app.buildCompleteBackupJson(store.exportAsJSON({ mode:'complete',optimizeImages:true }));
+        for (const key of Object.keys(localStorage)) if (key.startsWith('maintenance-edit-draft-v1:')) localStorage.removeItem(key);
+        app.requireDangerConfirm = () => true;
+        app.downloadJsonText = () => {};
+        app.openImportPreviewModal(app.getImportPreviewInfo(full,'copy.json'));
+        const write = store.importFromJSON;
+        store.importFromJSON = async () => false;
+        try { await app.confirmFullImportFromPreview(); } finally { store.importFromJSON = write; }
+        app.openImportPreviewModal(app.getImportPreviewInfo(full,'copy.json'));
+        return [app.collectEditDraftBackup(),warnings.some(msg => msg.includes('主データを保存できませんでした'))];
+    }), [null,true]);
+    const origin = await page.evaluate('performance.timeOrigin');
+    await run(() => { void app.confirmFullImportFromPreview(); });
+    await page.waitFor('performance.timeOrigin !== ' + origin + " && window.app && document.getElementById('modal-container')?.dataset.modalType === 'full-import-result'", 'draft import complete');
+    assert.deepEqual(await run(() => {
+        const data = app.collectEditDraftBackup().drafts;
+        return [data.length,data[0].state.fields.find(f=>f.key==='id:kt-task-title').value,store.activeData.localTodos?.length || 0];
+    }), [1,'購入前の確認',0]);
+});
+
+test('Workspace safety: ToDo deadlines open from the grid, compact and day lists, move on save and disappear on completion', async t => {
+    const { run,page } = await startWorkspaceScenario(t, false);
+    const day = '2021-07-09', next = '2021-07-10';
+    assert.deepEqual(await run(async (day,next) => {
+        const d = store.activeData;
+        const todo = {id:'active',title:'温度を連絡',status:'progress',priority:'high',deadlineDate:day,
+            deadlineTime:'11:20',assignedTo:[],description:'確認',isRequest:false};
+        d.localTodos = [todo, {...todo,id:'old',archived:true}, {...todo,id:'done',status:'done'},
+            {...todo,id:'no-date',deadlineDate:''}, {...todo,id:'later',title:'追記',deadlineTime:'13:00',isRequest:true}];
+        d.machines = [{id:'m',name:'充填機',lineNo:'3'}];
+        app.calLineFilter = '3';
+        app.calendarCompactMode = false;
+        app.updateDataLists();
+        app.selectCalendarSpan('week'); app.showCalendarDate(new Date(day+'T12:00:00'));
+        const q = s => document.querySelector(s);
+        const row = q('.calendar-todo');
+        row.click();
+        const group = [...document.querySelectorAll('.calendar-day-todo strong')].map(n=>n.textContent);
+        app.closeModal();
+        app.openCalendarAgenda();
+        q('.calendar-agenda-kinds [data-kind="todo"]').click();
+        const input = q('.calendar-agenda-search input');
+        input.value = '温度'; input.dispatchEvent(new Event('input'));
+        const label = q('.calendar-agenda-scope strong').textContent;
+        q('.calendar-agenda-day').click();
+        const highlight = q('.calendar-day-todo.calendar-current-match')?.innerText.includes('温度');
+        app.closeModal();
+        d.localTodos = d.localTodos.filter(r=>r.id!=='later');
+        app.calendarCompactMode = true; app.renderCalendar();
+        q('.calendar-todo.compact-event-chip').click();
+        return [row.classList.contains('is-overdue'),group,label,highlight,q('#cal-stat-remaining').textContent];
+    },day,next), [true,['温度を連絡','追記'],'1日分・1件',true,'0']);
+    await page.waitFor("document.getElementById('kt-task-title')?.value === '温度を連絡'",'calendar linked edit');
+    assert.deepEqual(await run(async next => {
+        const q = s=>document.querySelector(s);
+        q('#kt-task-deadline-date').value = next;
+        await app.saveKanbanTodoFromModal();
+        const moved = q('.calendar-todo').closest('.day-cell').querySelector('.day-number').dataset.date;
+        q('#cal-todo-toggle').click();
+        return [moved,app.currentView,q('#cal-todo-toggle').getAttribute('aria-pressed'),!!q('.calendar-todo')];
+    },next),[next,'calendar','false',false]);
+    await reloadApp(page,'remember visibility');
+    assert.deepEqual(await run(next => {
+        app.selectCalendarSpan('day');app.showCalendarDate(new Date(next+'T12:00:00'));
+        const q=s=>document.querySelector(s), hidden = !q('.calendar-todo');
+        q('#cal-todo-toggle').click(); q('.day-number').click();
+        q('.calendar-day-todo').click();
+        return [hidden, q('#cal-todo-toggle').getAttribute('aria-pressed')];
+    },next),[true,'true']);
+    await page.waitFor("!!document.getElementById('kt-task-status')",'edit from day details');
+    assert.deepEqual(await run(async()=>{
+        window.prompt = () => '対応済み';
+        document.getElementById('kt-task-status').value='done';
+        await app.saveKanbanTodoFromModal();
+        return [store.activeData.localTodos[0].status, !!document.querySelector('.calendar-todo,.calendar-day-todo')];
+    }), ['done', false]);
+});
+
+test('Workspace safety: search by arrival limits pending installments, keeps other types and survives saved searches', async t => {
+    const { run } = await startWorkspaceScenario(t);
+    const report = await run(async () => {
+        const q = s => document.querySelector(s);
+        const d = store.activeData, previous = app.getNotebookSearchDateRange('last_month');
+        const now = app.getNotebookSearchDateRange('this_month');
+        const split = { id:'po-split', name:'シール', model:'X',unit:'個', systemOrderNumber:'0028',
+            date:previous.start, dueDate:previous.end,quantity:6,received:0,deliveryPlan:[
+                {dueDate:previous.end,quantity:1},{dueDate:now.start,quantity:2},{dueDate:now.end,quantity:3}] };
+        d.partOrders = [split,{...split,id:'cancelled',cancelledOn:previous.end},
+            {...split,id:'done',received:6},{...split,id:'undated',deliveryPlan:null,dueDate:''}];
+        d.partSuppliers = [{id:'supplier',name:'試験0028'}];
+        const counts = () => ['order','supplier'].map(type => document.querySelectorAll('article[data-search-type="'+type+'"]').length);
+        const pick = value => {
+            const menu=q('#search-results-order-basis');menu.value=value;menu.dispatchEvent(new Event('change',{bubbles:true}));
+        };
+        q('#notebook-search').value='００２８';
+        q('#notebook-search-period').value='this_month';
+        app.openShiftNotebookSearchResults('００２８','this_month');
+        const before = counts();
+        pick('delivery');
+        const after=counts();
+        const hit=q('article[data-search-type="order"] .notebook-search-members').textContent;
+        const dates = [now.start+' 2個',now.end+' 3個',previous.end+' 1個'].map(s=>hit.includes(s));
+        q('.notebook-search-tabs [data-search-tab="order"]').click();
+        pick('ordered');
+        const empty = counts(); pick('delivery');
+        const tab = q('.notebook-search-tabs .active').dataset.searchTab;
+        app.closeModal();
+        app.saveNamedSearch('入荷予定日');
+        q('#order-search-basis').value='ordered';
+        q('#notebook-search-period').value='all';
+        await app.applyNamedSearch('入荷予定日');
+        return [before,after,dates,empty,tab,app.orderSearchBasis(),q('#notebook-search-period').value,counts()];
+    });
+    assert.deepEqual(report,[[0,1],[1,1],[true,true,false],[0,1],'order','delivery','this_month',[1,1]]);
+});
+
 test('Workspace release: ordinary deadlines, request states and exact ToDo drill-downs', async t => {
     const { run } = await startWorkspaceScenario(t);
     const actual = await run(() => {

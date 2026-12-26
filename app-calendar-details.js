@@ -24,7 +24,7 @@
 
     // The day view and the month must search the same fields. Keep the position
     // within each section, not a record ID (older equipment can share task IDs).
-    calendarAgendaEntries(date, scheduled, deliveries, history, memo, machineFor = item => this.getHistoryMachine(item), today = this.getLocalDateString()) {
+    calendarAgendaEntries(date, scheduled, deliveries, history, memo, machineFor = item => this.getHistoryMachine(item), today = this.getLocalDateString(), todos = []) {
         const entries = [];
         const label = this.calendarDayLabel(date);
         const add = (kind, index, tag, name, info, extra = '', late = false) => {
@@ -44,6 +44,8 @@
             add('delivery', i, '入荷', `${part}　${remaining}${order.unit || '個'}`, info,
                 [order.id, order.orderNumber, '入荷予定 未入荷', overdue && '納期超過'].filter(Boolean).join(' '), overdue);
         });
+        todos.forEach((item, i) => add('todo', i, 'ToDo', item.title, item.info,
+            item.late ? 'ToDo 期限切れ' : 'ToDo 期限', item.late));
         history.forEach((record, i) => {
             const workers = Array.isArray(record.workers) ? record.workers.join('、') : record.workers;
             add('history', i, this.calendarRecordLabel(record), this.getHistoryDisplayText(record),
@@ -133,6 +135,7 @@
         const cache = this.buildCalendarRenderCache();
         this.indexCalendarScheduledTasks(year, month, cache);
         const arrivals = this.indexCalendarDeliveries(`${year}-${String(month + 1).padStart(2, '0')}-`);
+        const todos = this.indexCalendarTodos(`${year}-${String(month + 1).padStart(2, '0')}-`);
         const machines = new Map(store.getMachines(true).map(machine => [String(machine.id), machine]));
         const owners = this.getScheduledTaskOwners();
         const machineFor = (item, recorded) => recorded ? this.getHistoryMachineFromMap(item, machines, owners)
@@ -144,7 +147,7 @@
             const history = (cache.historyByDate.get(date) || []).filter(item =>
                 !item.isManualGuide && this.matchesCalendarLineFilter(item, machineFor(item, true)));
             const memo = String(store.activeData.memos?.[date] ?? '');
-            const entries = this.calendarAgendaEntries(date, scheduled, arrivals.get(date) || [], history, memo, machineFor, today);
+            const entries = this.calendarAgendaEntries(date, scheduled, arrivals.get(date) || [], history, memo, machineFor, today, todos.get(date));
             if (entries.length) days.push({ date, label: this.calendarDayLabel(date), entries });
         }
         return days;
@@ -188,7 +191,9 @@
         let days = this.getCalendarAgendaDays(year, month);
         let today = this.getLocalDateString();
         const categories = { all: 'すべて', plan: '予定', delivery: '入荷', history: '記録', memo: 'メモ' };
-        let selected = saved.selected || 'all';
+        const hasTodos = days.some(day => day.entries.some(item => item.kind === 'todo'));
+        if (hasTodos) categories.todo = 'ToDo';
+        let selected = saved.selected === 'late' || Object.hasOwn(categories, saved.selected) ? saved.selected : 'all';
         this.openModal('calendar-agenda', `${year}年${month + 1}月の一覧`, () => {
             const body = document.getElementById('modal-content');
             const tools = document.createElement('div');
@@ -203,7 +208,7 @@
                         `<button type="button" data-kind="${key}">${label} <b></b></button>`).join('')}
                 </div>
                 <div class="calendar-agenda-scope">
-                    <span>${this.escapeHtml(this.calendarLineCaption())}${line && line !== 'all' ? '（入荷・メモは部署共通）' : ''}</span>
+                    <span>${this.escapeHtml(this.calendarLineCaption())}${line && line !== 'all' ? (hasTodos ? '（入荷・ToDo・メモは部署共通）' : '（入荷・メモは部署共通）') : ''}</span>
                     <strong role="status"></strong>
                 </div>`;
             body.before(tools);
@@ -224,7 +229,7 @@
             late.type = 'button';
             late.className = 'calendar-agenda-late';
             late.dataset.kind = 'late';
-            late.title = '期限切れの予定と納期超過の入荷をまとめて表示';
+            late.title = '期限切れの予定・ToDoと納期超過の入荷をまとめて表示';
             late.innerHTML = '期限切れ・納期超過 <b></b>件';
             footer.prepend(late);
             const kinds = [...tools.querySelectorAll('[data-kind]'), late];
@@ -238,7 +243,7 @@
                     const prefix = Array.from(text.slice(0, hit.start)).slice(-4).join('');
                     return '…' + this.escapeHtml(prefix + text.slice(hit.start));
                 };
-                const totals = { all: 0, plan: 0, delivery: 0, history: 0, memo: 0, late: 0 };
+                const totals = { all: 0, plan: 0, delivery: 0, history: 0, memo: 0, todo: 0, late: 0 };
                 const results = document.createDocumentFragment();
                 let count = 0;
                 for (const { date, label, entries } of days) {
@@ -261,7 +266,7 @@
                     const other = matches.find(item => item.kind !== matches[0].kind);
                     const previews = other ? [matches[0], other] : matches.slice(0, 2);
                     const titles = previews.map(item => {
-                        const tag = item.late ? (item.kind === 'delivery' ? '納期超過' : '期限切れ') : item.tag;
+                        const tag = item.late ? (item.kind === 'delivery' ? '納期超過' : item.kind === 'todo' ? 'ToDo 期限切れ' : '期限切れ') : item.tag;
                         return `<span class="calendar-agenda-preview"><span class="calendar-label ${item.late ? 'late' : item.kind}">${tag}</span>
                             <span>${preview(item.name)}${item.info ? `<small>${preview(item.info)}</small>` : ''}</span></span>`;
                     });
@@ -348,18 +353,19 @@
         };
     }
 
-    revealCalendarAgendaMatches(date, state, scheduled, deliveries, history, memo) {
+    revealCalendarAgendaMatches(date, state, scheduled, deliveries, history, memo, todos = []) {
         if (state?.date !== date || (state.selected === 'all' && !state.query.trim())) return;
         const body = document.getElementById('modal-content');
         const cards = {
             plan: body.querySelectorAll('.calendar-day-task'),
             delivery: body.querySelectorAll('.calendar-delivery-item'),
+            todo: body.querySelectorAll('.calendar-day-todo'),
             history: body.querySelectorAll('.calendar-day-record'),
             memo: body.querySelectorAll('.calendar-day-note')
         };
         const test = this.calendarAgendaFilter(state.query);
         const words = this.calendarAgendaWords(state.query);
-        const matches = this.calendarAgendaEntries(date, scheduled, deliveries, history, memo)
+        const matches = this.calendarAgendaEntries(date, scheduled, deliveries, history, memo, undefined, undefined, todos)
             .filter(entry => this.calendarAgendaIncludes(entry, state.selected) && test(entry, date))
             .map(entry => cards[entry.kind][entry.index]).filter(Boolean);
         const controls = document.createElement('div');
@@ -805,12 +811,29 @@
         this.openCalendarDayDetails(dateStr, false, type);
     }
 
+    calendarTodoCards(todos) {
+        return todos.map(({ late, title, info }) => `<button type="button" class="calendar-day-todo">
+            <span class="calendar-label ${late ? 'late' : 'todo'}">${late ? 'ToDo 期限切れ' : 'ToDo'}</span>
+            <strong>${this.escapeHtml(title)}</strong>
+            <small>${this.escapeHtml(info)}</small>
+            <i class="fa-solid fa-chevron-right" aria-hidden="true"></i>
+        </button>`).join('');
+    }
+
+    bindCalendarTodos(content, todos, reopen) {
+        if (!todos.length) return;
+        content.querySelectorAll('.calendar-day-todo').forEach((button, i) => {
+            button.onclick = () => this.openCalendarTodo(todos[i], reopen);
+        });
+    }
+
     openCalendarDayDetails(dateStr, deliveriesOnly = false, category = '') {
         const titles = {
             sudden: '突発対応', dokatei: 'ドカ停', nonProductionStop: '非生産停止', done: '完了済みメンテ',
-            planned: '定期メンテ予定', oneOffPlanned: '単発メンテ予定'
+            planned: '定期メンテ予定', oneOffPlanned: '単発メンテ予定', todo: 'ToDo期限'
         };
         const deliveries = category ? [] : this.getCalendarDeliveries(dateStr);
+        const todos = !deliveriesOnly && (!category || category === 'todo') ? this.calendarTodosFor(dateStr) : [];
         const cards = [];
         if (!deliveriesOnly) {
             for (const task of this.getScheduledTasksForDate(dateStr)) {
@@ -836,13 +859,17 @@
             }
         }
         const title = deliveriesOnly ? '入荷予定' : titles[category] || '予定一覧';
+        const count = cards.length + deliveries.length + todos.length;
         const modalType = category ? 'compact-calendar-details' : 'calendar-day-details';
-        this.openModal(modalType, `${this.calendarDayLabel(dateStr)}　${title} ${cards.length + deliveries.length}件`, () => {
+        this.openModal(modalType, `${this.calendarDayLabel(dateStr)}　${title} ${count}件`, () => {
             const content = document.getElementById('modal-content');
             this.registerCalendarDayRefresh(content, () => this.openCalendarDayDetails(dateStr, deliveriesOnly, category));
-            content.innerHTML = cards.length || deliveries.length
-                ? `<div class="compact-detail-list">${cards.join('')}</div>`
+            content.innerHTML = count
+                ? `<div class="compact-detail-list">${this.calendarTodoCards(todos)}${cards.join('')}</div>`
                 : '<p class="calendar-day-empty">表示できる項目はありません。</p>';
+            this.bindCalendarTodos(content, todos, () => {
+                if (category !== 'todo' || this.calendarTodosFor(dateStr).length) this.openCalendarDayDetails(dateStr, deliveriesOnly, category);
+            });
             const memo = content.querySelector?.('button.compact-detail-card.memo');
             if (memo) memo.onclick = () => {
                 this.closeModal();

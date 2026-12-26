@@ -46,6 +46,18 @@
             observer.observe(days);
         }
 
+        const todoToggle = document.getElementById('cal-todo-toggle');
+        this.calendarShowTodos = true;
+        const todoKey = this.backupStatusKey('maintenance_calendar_todos_v1');
+        try { this.calendarShowTodos = localStorage.getItem(todoKey) !== 'off'; } catch { /* Use the default. */ }
+        if (todoToggle) {
+            todoToggle.onclick = () => {
+                this.calendarShowTodos = !this.calendarShowTodos;
+                try { localStorage.setItem(todoKey, this.calendarShowTodos ? 'on' : 'off'); } catch { /* This tab only. */ }
+                this.renderCalendar();
+            };
+        }
+
         const compactBtn = document.getElementById('calendar-compact-toggle');
         if (compactBtn) {
             const syncCompact = () => {
@@ -151,6 +163,18 @@
         // Use local dates, including weeks that span two months or years.
         return Array.from({ length: count }, (_, i) => new Date(y, m, start + i))
             .filter(date => date.getFullYear() >= 1000 && date.getFullYear() <= 9999);
+    }
+
+    // Share the actual visible dates, including cross-year weeks, with every summary link.
+    calendarSpanRange() {
+        const mode = this.calendarSpan || 'month';
+        const days = this.calendarSpanDates();
+        const start = days[0], end = days[days.length - 1];
+        const stamp = (date, withYear) => (withYear ? date.getFullYear() + '年' : '') + (date.getMonth() + 1) + '月' + date.getDate() + '日';
+        const caption = mode === 'week' ? stamp(start, true) + '〜' + stamp(end, start.getFullYear() !== end.getFullYear())
+            : mode === 'day' ? stamp(start, true) + '（' + '日月火水木金土'[start.getDay()] + '）'
+            : start.getFullYear() + '年' + (start.getMonth() + 1) + '月';
+        return { days, start, end, caption };
     }
 
     moveCalendarSpan(step) {
@@ -319,6 +343,93 @@
         return this.indexCalendarDeliveries(day).get(day) || [];
     }
 
+    indexCalendarTodos(prefix = '') {
+        const days = new Map();
+        if (this.calendarShowTodos === false) return days;
+        const now = Date.now();
+        for (const todo of store.activeData.localTodos || []) {
+            if (todo?.id == null || todo.id === '' || !this.isPendingKanbanTodo(todo)) continue;
+            const { date, time, overdueAt } = this.getKanbanDeadline(todo);
+            if (!date || !date.startsWith(prefix)) continue;
+            const workers = (Array.isArray(todo.assignedTo) ? todo.assignedTo : [])
+                .filter(id => !todo.rejectedBy?.includes(id)).map(id => this.getKanbanTodoWorkerName(id));
+            const info = [time, todo.isRequest && '依頼', todo.status === 'progress' ? '処理中' : '未処理',
+                workers.join('、') || '担当未設定'].filter(Boolean).join(' ／ ');
+            if (!days.has(date)) days.set(date, []);
+            days.get(date).push({ todo, date, time, info, late: now >= overdueAt, title: todo.title || '無題のToDo' });
+        }
+        for (const rows of days.values()) rows.sort((a, b) => this.compareKanbanTodosForBoard(a.todo, b.todo));
+        return days;
+    }
+
+    calendarTodosFor(day) {
+        return this.indexCalendarTodos(day).get(day) || [];
+    }
+
+    async openCalendarTodo(entry, returnToDay) {
+        const department = store.activeData;
+        const origin = document.activeElement;
+        try {
+            await Promise.all([window.maintenanceLazyFeatures?.loadNotebook(), window.maintenanceLazyFeatures?.loadPhotos()]);
+        } catch {
+            this.showToast('ToDoを読み込めませんでした。もう一度お試しください。', 'error');
+            return;
+        }
+        if (department !== store.activeData || this.currentView !== 'calendar' || !this.calendarShowTodos
+            || document.getElementById('kt-todo-modal-overlay')) return;
+        const matches = (department.localTodos || []).filter(row => String(row.id) === String(entry.todo.id));
+        if (matches.length !== 1 || matches[0] !== entry.todo || !this.isPendingKanbanTodo(entry.todo)
+            || this.getKanbanDeadline(entry.todo).date !== entry.date) {
+            this.showToast('対象のToDoが変更されました。表示を確認してください。', 'warning');
+            this.renderCalendar();
+            document.querySelector('#modal-overlay:not(.hidden) #modal-content')?.refreshCalendarDay?.();
+            return;
+        }
+        if (returnToDay) {
+            if (!origin?.isConnected || !this.requestCloseModal()) return;
+        } else if (!document.getElementById('modal-overlay')?.classList.contains('hidden')) return;
+        this.openKanbanTodoModal(entry.todo.status || 'todo', entry.todo.id);
+        const modal = document.getElementById('kt-todo-modal-overlay');
+        if (modal) modal._calendarReturn = () => {
+            if (this.currentView !== 'calendar' || department !== store.activeData) return;
+            this.updateTodoRequestCountBadge();
+            this.renderCalendar();
+            if (returnToDay) returnToDay();
+            else {
+                const cell = document.querySelector(`.day-number[data-date="${entry.date}"]`);
+                (cell?.closest('.day-cell')?.querySelector('.calendar-todo') || cell)?.focus({ preventScroll: true });
+            }
+        };
+    }
+
+    renderCalendarTodoBadge(container, day, rows) {
+        if (!rows?.length) return;
+        const first = rows[0], count = rows.length;
+        const badge = document.createElement('button');
+        badge.type = 'button';
+        badge.className = 'calendar-todo' + (first.late ? ' is-overdue' : '')
+            + (this.calendarCompactMode ? ' compact-event-chip' : ' calendar-todo-card');
+        badge.title = rows.map(row => [row.late ? '期限切れ' : 'ToDo', row.title, row.info].join('　')).join('\n');
+        badge.setAttribute('aria-label', day + ' ToDo ' + count + '件 ' + badge.title);
+        badge.setAttribute('aria-haspopup', 'dialog');
+        if (this.calendarCompactMode) {
+            badge.innerHTML = '<span class="compact-event-circle">To</span><span class="compact-event-count">×'
+                + count + (first.late ? '！' : '') + '</span>';
+        } else {
+            const label = document.createElement('strong');
+            label.textContent = (first.late ? 'ToDo 期限切れ' : 'ToDo') + (count > 1 ? ' ' + count + '件' : '');
+            const title = document.createElement('span');
+            title.textContent = [first.time, first.title].filter(Boolean).join(' ');
+            badge.append(label, title);
+        }
+        badge.onclick = event => {
+            event.stopPropagation();
+            if (count === 1) this.openCalendarTodo(first);
+            else this.openCalendarDayDetails(day, false, 'todo');
+        };
+        container.append(badge);
+    }
+
     renderCalendarDeliveryBadge(container, day, entries) {
         if (!entries?.length) return;
         const late = entries[0].overdue;
@@ -369,11 +480,7 @@
         const month = this.currentDate.getMonth();
         const mode = this.calendarSpan || 'month';
         const narrow = mode !== 'month';
-        const days = this.calendarSpanDates();
-        const start = days[0], end = days[days.length - 1];
-        const stamp = (date, withYear) => (withYear ? date.getFullYear() + '年' : '') + (date.getMonth() + 1) + '月' + date.getDate() + '日';
-        const caption = mode === 'week' ? stamp(start, true) + '〜' + stamp(end, start.getFullYear() !== end.getFullYear())
-            : mode === 'day' ? stamp(start, true) + '（' + '日月火水木金土'[start.getDay()] + '）' : '';
+        const { days, start, end, caption } = this.calendarSpanRange();
         const periodLabel = document.getElementById('calendar-span-label');
         if (periodLabel) {
             periodLabel.hidden = !narrow;
@@ -408,6 +515,12 @@
             calendarView.classList.add('calendar-season-bg', `calendar-season-${month + 1}`, `calendar-bg-mode-${this.getCalendarBackgroundMode()}`);
         }
         this.renderCalendarLegend();
+        const showTodos = this.calendarShowTodos !== false;
+        const toggle = document.getElementById('cal-todo-toggle');
+        if (toggle) {
+            toggle.setAttribute('aria-pressed', String(showTodos));
+            toggle.querySelector('span').textContent = showTodos ? 'ON' : 'OFF';
+        }
 
         const calContainer = document.getElementById('calendar-days');
         if (!calContainer) return;
@@ -430,6 +543,19 @@
             if (end.getMonth() !== start.getMonth()) this.indexCalendarScheduledTasks(end.getFullYear(), end.getMonth());
             // Reuse the same pass over split orders for the grid and the all-month alerts.
             const deliveries = this.indexCalendarDeliveries();
+            const todoDays = this.indexCalendarTodos();
+            if (this._calendarDeadlineTimer) clearTimeout(this._calendarDeadlineTimer);
+            if (todoDays.size) {
+                const now = new Date();
+                const next = this.getNextKanbanDeadlineChange(now, store.activeData.localTodos);
+                if (next < new Date(now).setHours(24, 0, 0, 0)) {
+                    this._calendarDeadlineTimer = setTimeout(() => {
+                        if (this.currentView !== 'calendar') return;
+                        this.renderCalendar();
+                        document.querySelector('#modal-overlay:not(.hidden) #modal-content')?.refreshCalendarDay?.();
+                    }, Math.max(1, next - now.getTime()));
+                }
+            }
         
         // Blank cells before first day
         for (let i = 0; i < firstDay; i++) {
@@ -523,6 +649,7 @@
             const memoValue = memoData[dateStr];
 
             this.renderCalendarDeliveryBadge(eventsContainer, dateStr, deliveries.get(dateStr));
+                this.renderCalendarTodoBadge(eventsContainer, dateStr, todoDays.get(dateStr));
             if (this.calendarCompactMode) {
                 eventsContainer.classList.add('compact-events');
                 this.renderCompactCalendarItems(eventsContainer, dateStr, dateHistory, dateScheduled, memoValue, targetDate, today);

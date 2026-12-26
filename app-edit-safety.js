@@ -17,12 +17,17 @@
         const d = el('dialog', '', document.body); d.className = 'edit-safety-dialog';
         el('h3', title, d); button(d, '閉じる', () => d.close()); d.addEventListener('close', () => d.remove()); d.showModal(); return d;
     }
-    function listDrafts() {
+    // Untagged drafts predate ledger separation. Only the original ledger can see them.
+    function inLedger(draft, database = store) {
+        return (draft.database ?? database.primaryDatabase ?? store.primaryDatabase) === database.DB_NAME;
+    }
+    const resumeKey = 'maintenance-open-draft-after-switch-v1';
+    function listDrafts(database = store) {
         const result = [];
         try {
             for (let i = 0; i < localStorage.length; i++) {
                 const key = localStorage.key(i); if (!key?.startsWith(prefix)) continue;
-                try { const d = JSON.parse(localStorage.getItem(key)); if (d?.version === 1 && names[d.type] && d.state && typeof d.department === 'string') result.push({ ...d, key }); } catch (_) {}
+                try { const d = JSON.parse(localStorage.getItem(key)); if (d?.version === 1 && inLedger(d, database) && Object.hasOwn(names, d.type) && d.state && typeof d.department === 'string') result.push({ ...d, key }); } catch (_) {}
             }
         } catch (_) {}
         return result.sort((a, b) => b.at - a.at);
@@ -61,17 +66,173 @@
             ...(c.shiftSource ? { shiftSource: c.shiftSource } : {})
         };
     }
+    // Use the same portable record for a single draft and for full-ledger backups.
+    // The local storage key and database identity never come from the imported file.
+    function portableDraft({ type, entity, department, departmentName, at, baseSavedAt, state }) {
+        return { version: 1, type, entity, department, departmentName, at: at ?? Date.now(), baseSavedAt: baseSavedAt ?? null, state };
+    }
+    const draftKey = () => prefix + writer + ':' + Math.random().toString(36).slice(2);
+    const fingerprint = d => JSON.stringify([d.department, d.type, d.entity, d.state]);
+    // A picker or input form may stay open while another tab edits this draft.
+    function currentDraftRaw(draft) {
+        try {
+            const raw = localStorage.getItem(draft.key);
+            const saved = raw && JSON.parse(raw);
+            return saved && inLedger(saved) && saved.at === draft.at && fingerprint(saved) === fingerprint(draft) ? raw : null;
+        } catch { return null; }
+    }
+    function discardDraft(draft) {
+        if (!confirm('この下書きを削除しますか？保存済みの記録は残ります。')) return false;
+        if (!currentDraftRaw(draft)) {
+            alert('下書きが変更されています。下書き一覧を開き直してください。');
+            return false;
+        }
+        localStorage.removeItem(draft.key);
+        refreshDraftButton();
+        return true;
+    }
+    const record = value => value != null && typeof value === 'object' && !Array.isArray(value);
+    const text = value => typeof value === 'string';
+    const identifier = value => (text(value) && value.length > 0) || Number.isFinite(value);
+    function checkDraft(ok) {
+        if (!ok) throw new Error('入力途中の下書きの形式が正しくありません。元のファイルを確認してください。');
+    }
+    function validPhoto(photo) {
+        const image = text(photo) ? photo : photo?.src;
+        if (image) return store.isImageDataUrl(image) && /^[a-z0-9+/]+={0,2}$/i.test(image.slice(image.indexOf(',') + 1));
+        return record(photo) && (identifier(photo.photoManagerId)
+            || (photo.source === 'photoManager' && identifier(photo.id))
+            || (photo.source === 'photoManagerVideo' && identifier(photo.videoId)));
+    }
+    function validateDraft(d) {
+        checkDraft(record(d) && d.version === 1 && text(d.type) && Object.hasOwn(names, d.type)
+            && text(d.department) && d.department && text(d.entity) && record(d.state)
+            && (d.departmentName == null || text(d.departmentName))
+            && (d.at == null || (Number.isFinite(d.at) && Number.isFinite(new Date(d.at).getTime()))));
+        const s = d.state;
+        const keys = new Set();
+        checkDraft(Array.isArray(s.fields) && Array.isArray(s.parts) && Array.isArray(s.photos));
+        for (const field of s.fields) {
+            checkDraft(record(field) && text(field.key) && !keys.has(field.key)
+                && (text(field.value) || typeof field.value === 'boolean' || (Array.isArray(field.value) && field.value.every(text))));
+            keys.add(field.key);
+        }
+        const identity = { todo: 'kt-task-id', complete: 'c-task-id', 'edit-history': 'e-h-id' }[d.type];
+        if (identity) checkDraft(draftField(d, identity) === d.entity);
+        if (d.type === 'complete' || d.type === 'edit-history') checkDraft(!!d.entity);
+        if (d.type === 'sudden') checkDraft(!d.entity);
+        const required = { todo: 'kt-task-title', complete: 'c-date', sudden: 's-content', 'edit-history': 'e-symptom' };
+        checkDraft(text(draftField(d, required[d.type])));
+        checkDraft(s.photos.every(validPhoto) && s.parts.every(part => record(part) && text(part.name)
+            && ['model', 'unit', 'priceMode', 'stockCondition'].every(k => part[k] == null || text(part[k]))
+            && ['count', 'price'].every(k => part[k] == null || text(part[k]) || Number.isFinite(part[k]))));
+        if (s.tipsSource != null) checkDraft(d.type === 'todo' && !d.entity && identifier(s.tipsSource.id));
+        if (s.shiftSource != null) checkDraft(d.type === 'sudden' && String(s.shiftSource.departmentId) === d.department
+            && text(s.shiftSource.dateStr) && MaintenanceStore.validOrderDay(s.shiftSource.dateStr)
+            && ['early', 'late', 'night', 'sharedRows'].includes(s.shiftSource.bucket) && identifier(s.shiftSource.rowId));
+        return portableDraft(d);
+    }
+    P.inspectEditDraftBackup = function (manifest, data) {
+        if (manifest == null) return [];
+        checkDraft(manifest.version === 1 && Array.isArray(manifest.drafts) && record(data?.deptData));
+        return manifest.drafts.map(raw => {
+            const draft = validateDraft(raw);
+            const dept = data.departments?.find(d => String(d.id) === draft.department);
+            if (!dept || !Object.hasOwn(data.deptData, draft.department)
+                || (draft.departmentName && draft.departmentName !== dept.name)) {
+                throw new Error('下書きの部署名または部署IDが一致しません。取り込み先の管理帳と部署を確認してください。');
+            }
+            draft.departmentName = dept.name;
+            return draft;
+        });
+    };
+    P.collectEditDraftBackup = function (database = store) {
+        const departments = new Map(database.data.departments.map(d => [String(d.id), d.name]));
+        const drafts = listDrafts(database).filter(d => departments.has(d.department))
+            .map(d => portableDraft({ ...d, departmentName: departments.get(d.department) }));
+        if (!drafts.length) return null;
+        const manifest = { version: 1, drafts };
+        this.inspectEditDraftBackup(manifest, database.data);
+        return manifest;
+    };
+    P.restoreEditDraftBackup = function (manifest, database = store) {
+        const drafts = this.inspectEditDraftBackup(manifest, database.data);
+        const existing = new Set(listDrafts(database).map(fingerprint));
+        const additions = [];
+        const rollback = () => {
+            for (const [key, raw] of additions) if (localStorage.getItem(key) === raw) localStorage.removeItem(key);
+            refreshDraftButton();
+        };
+        try {
+            for (const draft of drafts) {
+                const signature = fingerprint(draft);
+                if (existing.has(signature)) continue;
+                const key = draftKey(), raw = JSON.stringify({ ...draft, database: database.DB_NAME });
+                if (localStorage.getItem(key) != null) throw new Error('下書きの保存先が重複しました。');
+                localStorage.setItem(key, raw);
+                additions.push([key, raw]);
+                if (localStorage.getItem(key) !== raw) throw new Error('書き込みを確認できませんでした。');
+                existing.add(signature);
+            }
+        } catch (error) {
+            rollback();
+            throw new Error('下書きを追加できませんでした。端末の空き容量を確認してください。' + error.message);
+        }
+        refreshDraftButton();
+        return { count: additions.length, skipped: drafts.length - additions.length, rollback };
+    };
+    P.restoreBackupDrafts = async function (payload, database) {
+        const tips = payload.tipsDrafts && await this.restoreTipsDraftBackup(payload.tipsDrafts, database);
+        try {
+            const edits = payload.editDrafts && this.restoreEditDraftBackup(payload.editDrafts, database);
+            return { tips, edits, async rollback() {
+                try { edits?.rollback(); } finally { await tips?.rollback(); }
+            } };
+        } catch (error) {
+            await tips?.rollback();
+            throw error;
+        }
+    };
+    P.importEditDraftFile = function (raw, dialog) {
+        if (this._fullImportInProgress || this._draftImportInProgress || store.storageLock || store.recoveryFile) {
+            throw new Error('保存状態を確認してから、通常の管理帳で下書きを取り込んでください。');
+        }
+        // Legacy downloads from the input form include the department ID but no name or timestamp.
+        const manifest = { version: 1, drafts: [raw] };
+        const [draft] = this.inspectEditDraftBackup(manifest, store.data);
+        const sample = ['kt-task-title', 'e-symptom', 's-content', 'c-notes', 'c-scheduled-date']
+            .map(id => draftField(draft, id)).find(value => text(value) && value.trim());
+        if (!confirm([draft.departmentName + ' ／ ' + names[draft.type], sample?.slice(0, 100),
+            !raw.departmentName && '旧形式のため部署IDだけで照合しました。取り込み先を確認してください。',
+            'この管理帳に下書きだけを追加しますか？ 登録済みの記録は変更しません。'].filter(Boolean).join('\n'))) return;
+        const added = this.restoreEditDraftBackup(manifest);
+        dialog?.close();
+        this.openEditDrafts();
+        this.showToast(added.count ? '下書きを追加しました。「開く」から復元できます。' : '同じ下書きがあるため追加していません。', 'info');
+        return added;
+    };
     function saveDraft(c) {
         if (!c || c.saving || c.finished || !c.root.isConnected) return true;
         try {
             const state = capture(c), serialized = JSON.stringify(state);
+            // A restored draft already has a durable copy until the form changes.
+            if (!c.key && c.originDraft && serialized === c.originDraft.state) {
+                const unchanged = localStorage.getItem(c.originDraft.key) === c.originDraft.raw;
+                if (c.last !== serialized || c.durable !== unchanged) {
+                    c.status.textContent = unchanged ? '下書きを復元しました。変更すると自動保存します。'
+                        : '元の下書きが変更されました。この画面の内容を残すにはファイルに出力してください。';
+                    c.durable = unchanged;
+                    c.last = serialized;
+                }
+                return unchanged;
+            }
             if (serialized === c.initial) {
                 if (c.key) localStorage.removeItem(c.key);
                 c.last = ''; c.durable = false; c.status.textContent = '入力すると下書きを保存します。'; refreshDraftButton(); return true;
             }
             if (serialized === c.last && c.durable && localStorage.getItem(c.key)) return true;
-            const d = { version: 1, type: c.type, entity: c.entity, department: c.department, departmentName: c.departmentName, at: Date.now(), baseSavedAt: c.baseSavedAt, state };
-            c.key ||= prefix + writer + ':' + Math.random().toString(36).slice(2);
+            const d = { version: 1, database: c.database, type: c.type, entity: c.entity, department: c.department, departmentName: c.departmentName, at: Date.now(), baseSavedAt: c.baseSavedAt, state };
+            c.key ||= draftKey();
             localStorage.setItem(c.key, JSON.stringify(d));
             c.last = serialized; c.durable = true;
             c.status.textContent = '下書き保存済み。このブラウザーで再開できます。';
@@ -88,8 +249,8 @@
         }
         const tips = window.app?.listTipsInputDrafts?.().length || 0;
         const n = listDrafts().length + tips;
-        b.textContent = '下書き ' + n + '件'; b.hidden = !n;
-        b.title = '入力途中の下書きを開く（現在のTIPS表示先 ' + tips + '件）';
+        b.textContent = n ? '下書き ' + n + '件' : '下書き'; b.hidden = false;
+        b.title = '入力途中の下書きを開く・ファイルから復元（現在のTIPS表示先 ' + tips + '件）';
     }
     P.refreshEditDrafts = refreshDraftButton;
     P.startEditDraft = function (root, type) {
@@ -100,7 +261,7 @@
         const note = el('div'); note.className = 'edit-safety-note'; note.setAttribute('role', 'status');
         const host = root.querySelector('.kt-todo-modal,#modal-content') || root; host.prepend(note);
         const status = el('span', '入力途中の内容をこのブラウザーに下書き保存します。', note);
-        const c = { root, type, entity, department, departmentName: store.data.departments?.find(d => String(d.id) === department)?.name || department, baseSavedAt: store.lastSuccessfulSaveAt, status };
+        const c = { root, type, database: store.DB_NAME, entity, department, departmentName: store.data.departments?.find(d => String(d.id) === department)?.name || department, baseSavedAt: store.lastSuccessfulSaveAt, status };
         if (type === 'todo' && !entity && root._tipsSource) c.tipsSource = root._tipsSource;
         if (type === 'sudden' && this._pendingShiftSuddenRegistration) {
             const { departmentId, dateStr, bucket, rowId } = this._pendingShiftSuddenRegistration;
@@ -111,7 +272,7 @@
         c.timer = setInterval(c.listener, 1000); // Also capture photo rotations and programmatic field changes.
         const planned = root.querySelector('#c-scheduled-date');
         const requested = this._draftToRestore;
-        const matches = draft => draft && draft.type === type && draft.entity === entity && draft.department === department
+        const matches = draft => draft && inLedger(draft) && inLedger(c) && draft.type === type && draft.entity === entity && draft.department === department
             && (type !== 'todo' || JSON.stringify(draft.state.tipsSource) === JSON.stringify(c.tipsSource))
             && (type !== 'sudden' || sameShiftSource(draft.state.shiftSource, c.shiftSource))
             && (type !== 'complete' || String(this.findScheduledTask(entity, draftField(draft, 'c-machine-id'))?.machineId ?? '') === root.querySelector('#c-machine-id')?.value)
@@ -126,6 +287,11 @@
             const restore = button(note, '下書きを復元', () => {
                 if (!matches(existing)) {
                     status.textContent = `この下書きの対象は予定日 ${draftScheduledDate(existing)} です。`;
+                    return;
+                }
+                const raw = currentDraftRaw(existing.linkedDraft || existing);
+                if (!raw) {
+                    status.textContent = '下書きが変更されています。下書き一覧を開き直してください。';
                     return;
                 }
                 c.saving = true;
@@ -191,15 +357,16 @@
                         this._tempPhotos.forEach((photo, index) => this.appendHistoryPhotoPreview(preview, photo, 80, index));
                     }
                 }
-                c.originDraft = { key: existing.key, raw: localStorage.getItem(existing.key) };
+                c.originDraft = { key: existing.key, raw, state: JSON.stringify(capture(c)) };
+                c.key = null;
                 c.last = ''; c.finished = false; c.saving = false; restore.remove(); discard.remove(); saveDraft(c);
             });
             const discard = button(note, 'この下書きを削除', () => {
-                if (!confirm('この下書きを削除しますか？保存済みの記録は残ります。')) return;
-                localStorage.removeItem(existing.key); restore.remove(); discard.remove(); status.textContent = '入力すると新しい下書きを保存します。'; refreshDraftButton();
+                if (!discardDraft(existing.linkedDraft || existing)) return;
+                restore.remove(); discard.remove(); status.textContent = '入力すると新しい下書きを保存します。';
             });
         }
-        button(note, '下書きをファイルに出力', () => download({ version: 1, type, department, entity, state: capture(c) }, 'maintenance-draft.json'));
+        button(note, '下書きをファイルに出力', () => download(portableDraft({ ...c, state: capture(c) }), 'maintenance-draft.json'));
     };
     P.hasDurableEditDraft = function (root) { const c = controllers.get(root); return !!c && saveDraft(c) && !!c.durable; };
     P.canCloseEditDraft = function (root) {
@@ -219,15 +386,40 @@
     };
     P.openEditDrafts = function () {
         const d = dialog('入力途中の下書き');
-        el('p', '下書きはこのブラウザーに保存されます。TIPSの下書きは全部署の完全バックアップにも含まれます。', d);
-        for (const draft of this.listTipsInputDrafts?.() || []) {
+        d.classList.add('draft-manager');
+        const heading = el('header');
+        heading.append(d.querySelector('h3'), d.querySelector('button')); d.append(heading);
+        const transfer = el('div', '', d);
+        transfer.className = 'draft-transfer';
+        const input = el('input', '', d);
+        input.type = 'file'; input.accept = '.json'; input.hidden = true; input.id = 'edit-draft-file';
+        button(transfer, '下書きファイルを取り込む', () => input.click()).className = 'primary-btn';
+        el('p', 'ToDo・突発対応・完了報告・履歴編集の下書きを、登録済みの記録を変えずに追加します。', transfer);
+        el('p', '下書きはこのブラウザーの管理帳ごとに保存されます。全部署の完全バックアップから戻す場合は、メニューの「取込」を選びます。', d);
+        const tipsDrafts = this.listTipsInputDrafts?.() || [];
+        const editDrafts = listDrafts();
+        if (!tipsDrafts.length && !editDrafts.length) el('p', '表示できる下書きはありません。', d).className = 'draft-empty';
+        input.onchange = async () => {
+            const file = input.files[0];
+            if (!file) return;
+            const database = store.DB_NAME, data = store.data;
+            try {
+                const raw = JSON.parse((await file.text()).replace(/^\uFEFF/, ''));
+                if (database !== store.DB_NAME || data !== store.data || !d.open) return;
+                if (raw?.mainData) throw new Error('全部署のバックアップは左下の「取込」で選択してください。');
+                this.importEditDraftFile(raw, d);
+            } catch (error) {
+                alert(error instanceof SyntaxError ? '下書きのJSONファイルを選択してください。' : error.message);
+            } finally { input.value = ''; }
+        };
+        for (const draft of tipsDrafts) {
             const row = el('div', '', d);
             row.className = 'edit-safety-note tips-input-draft';
             el('p', ['TIPS', draft.label, this.formatTipsDateTime(draft.entry.at)].join(' ／ '), row);
             el('p', draft.entry.body.trim().slice(0, 120) || '本文未入力', row);
             button(row, '開く', () => this.openTipsInputDraft(draft, d));
         }
-        for (const draft of listDrafts()) {
+        for (const draft of editDrafts) {
             const row = el('div', '', d); row.className = 'edit-safety-note';
             el('p', `${draft.departmentName} / ${names[draft.type]} / ${new Date(draft.at).toLocaleString('ja-JP')}`, row);
             const source = draft.type === 'sudden' ? draft.state.shiftSource : null;
@@ -241,53 +433,102 @@
             } else {
                 el('p', String(draft.state.fields?.find(f => ['id:kt-task-title','id:e-symptom','id:s-content'].includes(f.key))?.value || '').slice(0, 120), row);
             }
-            button(row, '開く', async () => {
-                if (this._safeEditBusy || this._modalSaveInProgress) return;
-                if (!document.getElementById('modal-overlay')?.classList.contains('hidden') || document.getElementById('kt-todo-modal-overlay')) {
-                    alert('編集中の入力画面を閉じてから、下書きを開いてください。'); return;
-                }
-                if (!store.data.deptData?.[draft.department]) { alert('元の部署がありません。下書きをファイルへ出力して確認してください。'); return; }
-                const dept = store.data.deptData[draft.department];
-                if (draft.type === 'complete' && !this.findScheduledTask(draft.entity, draftField(draft, 'c-machine-id'), dept.tasks || [])) {
-                    alert('元の機械と予定を特定できません。下書きをファイルへ出力して確認してください。'); return;
-                }
-                if (draft.entity && draft.type !== 'complete' && !((draft.type === 'todo' ? dept.localTodos : dept.history) || []).some(r => String(r.id) === draft.entity)) {
-                    alert('元の記録が削除されています。下書きをファイルへ出力して確認してください。'); return;
-                }
-                await window.maintenanceLazyFeatures?.loadNotebook();
-                await window.maintenanceLazyFeatures?.loadPhotos();
-                const sourceRow = source && this.getShiftSuddenSourceRow(source, draft.department);
-                let requested = draft;
-                if (source && !sourceRow) {
-                    if (!confirm('元の連絡帳の行が見つかりません。連絡帳と関連付けずに、この下書きを開きますか？')) return;
-                    requested = { ...draft, state: { ...draft.state, shiftSource: null } };
-                }
-                store.data.currentDepartmentId = draft.department; this.updateDepartmentUI(); this.updateDataLists();
-                const registered = sourceRow && this.getShiftSuddenHistory(sourceRow.suddenHistoryId);
-                d.close();
-                if (registered) {
-                    this._draftToRestore = null;
-                    this.openHistoryEditForm(registered.id);
-                    this.showToast?.('連絡帳の行に登録済みの履歴を開きました。下書きは保持されています。', 'info');
-                    return;
-                }
-                this._draftToRestore = requested;
-                if (draft.type === 'todo') this.openKanbanTodoModal('todo', draft.entity, false, false,
-                    draft.state.tipsSource ? { source: draft.state.tipsSource } : null);
-                else if (draft.type === 'edit-history') this.openHistoryEditForm(draft.entity);
-                else if (draft.type === 'complete') {
-                    this.openCompletionForm(draft.entity, draftScheduledDate(draft), draftField(draft, 'c-date'), draftField(draft, 'c-machine-id'));
-                }
-                else if (sourceRow) this.openSuddenRecordModal(source.dateStr, { shiftSource: source, content: sourceRow.text || this.stripShiftNoteHtml(sourceRow.html || '') });
-                else this.openSuddenRecordModal();
-            });
-            button(row, 'ファイルに出力', () => download(draft, 'maintenance-draft.json'));
-            button(row, '削除', () => { if (confirm('この下書きを削除しますか？')) { localStorage.removeItem(draft.key); row.remove(); refreshDraftButton(); } });
+            button(row, '開く', () => this.openSavedEditDraft(draft, d));
+            button(row, 'ファイルに出力', () => download(portableDraft({ ...draft, departmentName: store.data.departments.find(dep => String(dep.id) === draft.department)?.name || draft.departmentName }), 'maintenance-draft.json'));
+            button(row, '削除', () => { if (discardDraft(draft)) row.remove(); });
         }
+    };
+    P.resumeDraftAfterSwitch = function () {
+        let target;
+        try {
+            const raw = sessionStorage.getItem(resumeKey);
+            if (!raw) return;
+            sessionStorage.removeItem(resumeKey);
+            target = JSON.parse(raw);
+        } catch { return; }
+        if (target?.database !== store.DB_NAME || String(store.data.currentDepartmentId) !== target.department
+            || !(Date.now() - target.time < 120000)) return;
+        const draft = listDrafts().find(item => item.key === target.key && item.at === target.at);
+        if (draft) return this.openSavedEditDraft(draft);
+        this.showToast('下書きが変更されています。下書き一覧を確認してください。', 'warning');
+    };
+    P.openSavedEditDraft = async function (draft, d) {
+        const source = draft.type === 'sudden' ? draft.state.shiftSource : null;
+        if (this._safeEditBusy || this._modalSaveInProgress) return;
+        if (!document.getElementById('modal-overlay')?.classList.contains('hidden') || document.getElementById('kt-todo-modal-overlay')) {
+            alert('編集中の入力画面を閉じてから、下書きを開いてください。'); return;
+        }
+        if (!currentDraftRaw(draft)) {
+            alert('下書きが変更されました。下書き一覧を開き直してください。'); return;
+        }
+        if (!Object.hasOwn(store.data.deptData || {}, draft.department)) { alert('元の部署がありません。下書きをファイルへ出力して確認してください。'); return; }
+        const dept = store.data.deptData[draft.department];
+        if (draft.type === 'complete' && !this.findScheduledTask(draft.entity, draftField(draft, 'c-machine-id'), dept.tasks || [])) {
+            alert('元の機械と予定を特定できません。下書きをファイルへ出力して確認してください。'); return;
+        }
+        if (draft.entity && draft.type !== 'complete' && !((draft.type === 'todo' ? dept.localTodos : dept.history) || []).some(r => String(r.id) === draft.entity)) {
+            alert('元の記録が削除されています。下書きをファイルへ出力して確認してください。'); return;
+        }
+        if (String(store.data.currentDepartmentId) !== draft.department) {
+            const to = store.data.departments.find(dep => String(dep.id) === draft.department);
+            if (!to || !confirm(`「${to.name}」に部署を切り替えて下書きを開きますか？`)) return;
+            this._modalSaveInProgress = true;
+            try {
+                // Use the regular persisted switch. Carry just the chosen key across reload.
+                if (!store.recoveryFile) sessionStorage.setItem(resumeKey, JSON.stringify({
+                    database: store.DB_NAME, department: draft.department, time: Date.now(), key: draft.key, at: draft.at
+                }));
+                await this.persistDepartmentSelection(to.id);
+            } catch (error) {
+                try { sessionStorage.removeItem(resumeKey); } catch { /* storage unavailable */ }
+                alert('部署を切り替えられませんでした。下書きは残っています。' + error.message);
+                return;
+            } finally { this._modalSaveInProgress = false; }
+            if (!store.recoveryFile) { location.reload(); return; }
+            // A temporary working file is only attached to this tab.
+            this._viewSearchQueries = Object.create(null);
+            this._unifiedSearchReturn = null;
+            this.calLineFilter = 'all';
+            this.updateDataLists();
+            this.switchView('calendar', { force: true });
+            this.updateTodoRequestCountBadge();
+        }
+        try {
+            await window.maintenanceLazyFeatures?.loadNotebook();
+            await window.maintenanceLazyFeatures?.loadPhotos();
+        } catch {
+            alert('入力画面を読み込めませんでした。下書き一覧からもう一度開いてください。'); return;
+        }
+        if ((d && !d.open) || !inLedger(draft) || String(store.data.currentDepartmentId) !== draft.department
+            || this._modalSaveInProgress || document.getElementById('kt-todo-modal-overlay')
+            || !document.getElementById('modal-overlay')?.classList.contains('hidden')) return;
+        const sourceRow = source && this.getShiftSuddenSourceRow(source, draft.department);
+        let requested = draft;
+        if (source && !sourceRow) {
+            if (!confirm('元の連絡帳の行が見つかりません。連絡帳と関連付けずに、この下書きを開きますか？')) return;
+            requested = { ...draft, linkedDraft: draft, state: { ...draft.state, shiftSource: null } };
+        }
+        const registered = sourceRow && this.getShiftSuddenHistory(sourceRow.suddenHistoryId);
+        d?.close();
+        if (registered) {
+            this._draftToRestore = null;
+            this.openHistoryEditForm(registered.id);
+            this.showToast?.('連絡帳の行に登録済みの履歴を開きました。下書きは保持されています。', 'info');
+            return;
+        }
+        this._draftToRestore = requested;
+        if (draft.type === 'todo') this.openKanbanTodoModal('todo', draft.entity, false, false,
+            draft.state.tipsSource ? { source: draft.state.tipsSource } : null);
+        else if (draft.type === 'edit-history') this.openHistoryEditForm(draft.entity);
+        else if (draft.type === 'complete') {
+            this.openCompletionForm(draft.entity, draftScheduledDate(draft), draftField(draft, 'c-date'), draftField(draft, 'c-machine-id'));
+        }
+        else if (sourceRow) this.openSuddenRecordModal(source.dateStr, { shiftSource: source, content: sourceRow.text || this.stripShiftNoteHtml(sourceRow.html || '') });
+        else this.openSuddenRecordModal();
     };
     P.assertEditDepartment = function (root) {
         const c = controllers.get(root);
-        if (c && c.department !== String(store.data.currentDepartmentId)) throw new Error('入力中に部署が切り替わりました。元の部署の下書きから再開してください。');
+        if (c && (!inLedger(c) || c.department !== String(store.data.currentDepartmentId))) throw new Error('入力中に部署が切り替わりました。元の部署の下書きから再開してください。');
     };
     P.setEditSaving = function (root, saving) {
         if (!root) return;

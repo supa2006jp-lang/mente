@@ -544,13 +544,13 @@
         } else this.switchView('machines');
     }
 
-    getCompletedMaintenanceReportRows(query, filters, machineMap, year, month) {
-        const start = this.getLocalDateString(new Date(year, month, 1));
-        const end = this.getLocalDateString(new Date(year, month + 1, 0));
+    getCompletedMaintenanceReportRows(query, filters, machineMap, year, month, range) {
+        const start = this.getLocalDateString(range?.start || new Date(year, month, 1));
+        const end = this.getLocalDateString(range?.end || new Date(year, month + 1, 0));
         const owners = this.getScheduledTaskOwners();
         const findTask = MaintenanceStore.scheduledTaskLookup(store.activeData.tasks || []);
         return (store.activeData.history || [])
-            .filter(h => h.date >= start && h.date <= end && this.isPlannedHistory(h))
+            .filter(h => !h.isManualGuide && h.date >= start && h.date <= end && this.isPlannedHistory(h))
             .sort((a, b) => b.date.localeCompare(a.date) || String(b.scheduledDate || '').localeCompare(String(a.scheduledDate || '')))
             .flatMap(record => {
                 const machine = this.getHistoryMachineFromMap(record, machineMap, owners);
@@ -579,15 +579,21 @@
             });
     }
 
-    getMachineMaintenancePlanRows(query, listFilters, machineMap, viewYear, viewMonth) {
+    getMachineMaintenancePlanRows(query, listFilters, machineMap, viewYear, viewMonth, range) {
         const histories = store.activeData.history || [];
         const todayStr = this.getLocalDateString();
         const showOccurrences = listFilters.status === 'calendarRemaining';
         const datesByTask = new Map();
         const cache = this.buildCalendarRenderCache();
         if (showOccurrences) {
-            this.indexCalendarScheduledTasks(viewYear, viewMonth, cache);
+            const first = range?.start || new Date(viewYear, viewMonth, 1);
+            this.indexCalendarScheduledTasks(first.getFullYear(), first.getMonth(), cache);
+            if (range && first.getMonth() !== range.end.getMonth()) {
+                this.indexCalendarScheduledTasks(range.end.getFullYear(), range.end.getMonth(), cache);
+            }
+            const start = this.getLocalDateString(first), end = range ? this.getLocalDateString(range.end) : '';
             for (const [date, tasks] of cache.scheduledByDate) {
+                if (range && (date < start || date > end)) continue;
                 for (const task of tasks) {
                     if (!datesByTask.has(task)) datesByTask.set(task, []);
                     datesByTask.get(task).push(date);
@@ -717,9 +723,10 @@
         const viewYear = this.currentDate?.getFullYear?.() || new Date().getFullYear();
         const viewMonth = this.currentDate?.getMonth?.() ?? new Date().getMonth();
         const completed = listFilters.status === 'calendarCompleted';
+        const range = completed || listFilters.status === 'calendarRemaining' ? this.calendarSpanRange() : null;
         const tableRows = completed
-            ? this.getCompletedMaintenanceReportRows(query, listFilters, machineMap, viewYear, viewMonth)
-            : this.getMachineMaintenancePlanRows(query, listFilters, machineMap, viewYear, viewMonth);
+            ? this.getCompletedMaintenanceReportRows(query, listFilters, machineMap, viewYear, viewMonth, range)
+            : this.getMachineMaintenancePlanRows(query, listFilters, machineMap, viewYear, viewMonth, range);
         const headings = completed ? ['実施日', '予定日', '装置', 'メンテ内容', '種別', '作業者', '操作']
             : ['装置', 'メンテ内容', '周期', '開始日', listFilters.status === 'calendarRemaining' ? '予定日' : '次回予定', '直近実績', '実績', '操作'];
         const lines = machines.map(m => m.lineNo);
@@ -738,7 +745,7 @@
         container.innerHTML = `
             <div class="machine-maintenance-list-head">
                 <div>
-                    <b>${completed ? `${viewYear}年${viewMonth + 1}月の完了報告` : listFilters.status === 'calendarRemaining' ? `${viewYear}年${viewMonth + 1}月の残り` : 'メンテリスト'}</b>
+                    <b>${range ? range.caption + (completed ? 'の完了報告' : 'の残り') : 'メンテリスト'}</b>
                     <span>${tableRows.length}件</span>
                 </div>
                 ${completed ? '' : '<small>完了ボタンでメンテナンス完了報告を開きます。</small>'}
@@ -746,8 +753,8 @@
             <div class="machine-maintenance-filter-bar">
                 <select onchange="app.setMachineMaintenanceListFilter('status', this.value)" title="状態で絞り込み">
                     <option value="all" ${listFilters.status === 'all' ? 'selected' : ''}>全状態</option>
-                    <option value="calendarRemaining" ${listFilters.status === 'calendarRemaining' ? 'selected' : ''}>表示月の残り</option>
-                    <option value="calendarCompleted" ${listFilters.status === 'calendarCompleted' ? 'selected' : ''}>表示月の完了</option>
+                    <option value="calendarRemaining" ${listFilters.status === 'calendarRemaining' ? 'selected' : ''}>表示期間の残り</option>
+                    <option value="calendarCompleted" ${listFilters.status === 'calendarCompleted' ? 'selected' : ''}>表示期間の完了</option>
                     <option value="overdue" ${listFilters.status === 'overdue' ? 'selected' : ''}>期限切れのみ</option>
                     <option value="active" ${listFilters.status === 'active' ? 'selected' : ''}>未完了のみ</option>
                 </select>

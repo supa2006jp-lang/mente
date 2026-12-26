@@ -1,6 +1,9 @@
 (function () {
     'use strict';
     const P = MaintenanceApp.prototype;
+    // Primary ledgers keep the original keys, including pre-v4 saved selections.
+    const ledgerKey = name => store.DB_NAME && store.DB_NAME !== store.primaryDatabase
+        ? 'maintenance-search-ledger:' + JSON.stringify([store.DB_NAME, name]) : name;
     const targetKey = 'unified_search_target_types_v4';
     const additions = { order: '発注', supplier: '業者一覧', machine: '機械台帳', fiveS: '5S管理' };
     P.unifiedSearchTargets = Object.freeze({
@@ -19,17 +22,20 @@
     P.getSavedUnifiedSearchTargetTypes = function () {
         try {
             for (const [key, version] of [[targetKey, 4], ['unified_search_target_types_v3', 3], ['unified_search_target_types_v2', 2], ['unified_search_target_types', 1]]) {
-                const raw = localStorage.getItem(key);
+                const raw = localStorage.getItem(ledgerKey(key));
                 if (raw != null) return readTargets(JSON.parse(raw), version);
             }
         } catch (_) { /* use all types if this browser cannot read a saved selection */ }
         return allTargets.slice();
     };
     P.saveUnifiedSearchTargetTypes = function (types = this.getUnifiedSearchTargetTypes()) {
-        try { localStorage.setItem(targetKey, JSON.stringify(types)); } catch (_) {}
+        try { localStorage.setItem(ledgerKey(targetKey), JSON.stringify(types)); } catch (_) {}
     };
-    const key = () => 'maintenance-search-presets-v1:' + store.data.currentDepartmentId;
+    const key = () => ledgerKey('maintenance-search-presets-v1:' + store.data.currentDepartmentId);
     const validView = name => !!document.getElementById('view-' + name);
+    P.orderSearchBasis = function () {
+        return document.getElementById('order-search-basis')?.value === 'delivery' ? 'delivery' : 'ordered';
+    };
     const filterControls = view => [...(document.getElementById('view-' + view)?.querySelectorAll('select[id*="filter"], input[id*="filter"], input[id$="-search"], select[id*="group-by"]') || [])];
     const viewProps = {
         calendar: ['calLineFilter'],
@@ -65,17 +71,29 @@
         const fields = {};
         const tips = scope === 'view' && this.currentView === 'tips' ? this.captureTipsSearch() : null;
         if (scope === 'view' && !tips) for (const field of filterControls(this.currentView)) fields[field.id] = field.type === 'checkbox' ? field.checked : field.value;
-        return { name: String(name || '').trim().slice(0, 80), view: this.currentView, scope, fields, ...(tips ? { tips } : {}),
+        const calendar = scope === 'view' && this.currentView === 'calendar'
+            ? { span: this.calendarSpan, date: this.getLocalDateString(this.currentDate) } : null;
+        return { name: String(name || '').trim().slice(0, 80), view: this.currentView, scope, fields, ...(tips ? { tips } : {}), ...(calendar ? { calendar } : {}),
             ...(scope === 'view' && this.currentView === 'history' ? { historyMatch: historyMatch(this.historyReturnContext) } : {}),
             query: document.getElementById(scope === 'all' ? 'notebook-search' : 'global-search')?.value || '',
             period: document.getElementById('notebook-search-period')?.value || 'all',
+            ...(scope === 'all' ? { orderBasis: this.orderSearchBasis() } : {}),
             targetVersion: 4, targets: this.getSavedUnifiedSearchTargetTypes(),
             dates: this.getPeriodDateState(scope === 'all' ? 'all' : this.currentView),
             props: Object.fromEntries((scope === 'view' ? viewProps[this.currentView] || [] : []).map(p => [p, clone(this[p])])) };
     };
+    function validSearch(app, preset) {
+        // Screen-specific filters can be useful on their own. A global search needs a term.
+        if (preset.scope !== 'all' || String(preset.query || '').trim()) return true;
+        app.showToast('全体検索にはキーワードが必要です。入力してから保存・更新してください。', 'warning');
+        app.setSearchWorkspaceCollapsed(false);
+        document.getElementById('notebook-search')?.focus();
+        return false;
+    }
     P.saveNamedSearch = function (name) {
         const preset = this.captureNamedSearch(name);
         if (!preset.name) { this.showToast('検索条件の名前を入力してください。', 'warning'); return false; }
+        if (!validSearch(this, preset)) return false;
         const saved = this.getNamedSearches();
         if (saved.some(p => p.name === preset.name)) { this.showToast('同じ名前があるため保存していません。別の名前を入力してください。', 'warning'); return false; }
         if (saved.length >= 30) { this.showToast('保存できる検索条件は30件です。不要な条件を削除してください。', 'warning'); return false; }
@@ -86,10 +104,12 @@
     P.applyNamedSearch = async function (name) {
         const preset = this.getNamedSearches().find(p => p.name === name);
         if (!preset) return this.showToast('保存した検索条件を選択してください。', 'warning');
-        const department = store.data.currentDepartmentId;
+        if (!validSearch(this, preset)) return false;
+        const savedAt = key();
         try {
             await window.maintenanceLazyFeatures.loadNotebook(); await window.maintenanceLazyFeatures.loadPhotos();
-            if (department !== store.data.currentDepartmentId) return;
+            if (savedAt !== key()) return;
+            const department = store.data.currentDepartmentId;
             const scope = preset.scope === 'all' ? 'all' : 'view';
             if (scope === 'view') {
                 this.switchView(preset.view);
@@ -102,6 +122,13 @@
                 // Apply the same whitelist to older presets, which stored every view's state.
                 for (const p of viewProps[preset.view] || []) if (Object.prototype.hasOwnProperty.call(preset.props || {}, p)) this[p] = clone(preset.props[p]);
                 if (preset.view === 'dashboard') this._todayWorkspaceDepartment = department;
+                if (preset.view === 'calendar' && preset.calendar) {
+                    const { span, date } = preset.calendar;
+                    if (['month', 'week', 'day'].includes(span)) this.calendarSpan = span;
+                    if (typeof date === 'string' && MaintenanceStore.validOrderDay(date)) {
+                        this.currentDate = new Date(date + 'T00:00:00');
+                    }
+                }
             }
             if (preset.dates) {
                 this.setPeriodDateState(preset.dates, scope === 'all' ? 'all' : preset.view);
@@ -120,6 +147,7 @@
             const period = document.getElementById('notebook-search-period');
             if (preset.scope === 'all') {
                 period.value = preset.period || 'all';
+                document.getElementById('order-search-basis').value = preset.orderBasis === 'delivery' ? 'delivery' : 'ordered';
                 if (Array.isArray(preset.targets) && (preset.targets.length || preset.targetVersion >= 2)) {
                     this.saveUnifiedSearchTargetTypes(readTargets(preset.targets, preset.targetVersion));
                 }
@@ -141,7 +169,9 @@
     P.updateNamedSearch = function (name) {
         const saved = this.getNamedSearches(), index = saved.findIndex(p => p.name === name);
         if (index < 0) { this.showToast('更新する検索条件を選択してください。', 'warning'); return false; }
-        saved[index] = this.captureNamedSearch(name);
+        const next = this.captureNamedSearch(name);
+        if (!validSearch(this, next)) return false;
+        saved[index] = next;
         if (!this.writeNamedSearches(saved, name)) return false;
         this.showToast('今の検索条件で更新しました。', 'success'); return true;
     };
@@ -222,6 +252,7 @@
             }
         }
         if (all) {
+            if (this.orderSearchBasis() === 'delivery') conditions.push('発注：入荷予定日');
             const targets = this.getSavedUnifiedSearchTargetTypes?.();
             if (targets && targets.length < allTargets.length) conditions.push('検索対象の種類を限定');
         }
@@ -293,7 +324,7 @@
             action('rename', '名前を変更', () => this.renameNamedSearch(select.value, name.value)),
             action('delete', '削除', () => this.deleteNamedSearch(select.value)),
             action('undo', '削除を取り消す', () => this.undoDeleteNamedSearch()));
-        const note = document.createElement('small'); note.textContent = 'この端末・部署ごとに、検索語・期間・絞り込み条件を保存します。'; panel.append(note);
+        const note = document.createElement('small'); note.textContent = 'この端末の管理帳・部署ごとに保存します。全体検索はキーワードが必要です。カレンダーは「この画面」で表示形式と日付も保存できます。'; panel.append(note);
         details.append(panel); group.append(label);
         const bar = document.createElement('div'); bar.className = 'header-search-workspace';
         document.querySelector('.top-header').after(bar);

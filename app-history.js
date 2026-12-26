@@ -155,6 +155,7 @@
         const scheduled = this.getScheduledTasksForDate(dateStr).filter(item => this.matchesCalendarLineFilter(item));
         const history = this.getHistoryForDate(dateStr).filter(item => this.matchesCalendarLineFilter(item));
         const deliveries = this.getCalendarDeliveries(dateStr);
+        const todos = this.calendarTodosFor(dateStr);
         const memo = String(store.activeData.memos?.[dateStr] ?? '');
         const late = dateStr < this.getLocalDateString();
         const line = this.calendarLineCaption();
@@ -197,6 +198,10 @@
                     <h4>メンテナンス予定 <span>${plans.length}件</span></h4>
                     ${plans.join('') || '<p class="calendar-day-empty">予定はありません。</p>'}
                 </section>
+                ${todos.length ? `<section data-section="todo">
+                    <h4>ToDo期限 <span>${todos.length}件</span></h4>
+                    ${this.calendarTodoCards(todos)}
+                </section>` : ''}
                 <section data-section="history">
                     <h4>作業記録 <span>${records.length}件</span></h4>
                     ${records.join('') || '<p class="calendar-day-empty">記録はありません。</p>'}
@@ -207,6 +212,7 @@
                     <button type="button" class="secondary-btn calendar-day-note-edit"><i class="fa-solid fa-note-sticky" aria-hidden="true"></i>
                         ${memo.trim() ? 'メモを編集' : 'メモを追加'}</button>
                 </section>`;
+            this.bindCalendarTodos(content, todos, () => this.openDayQuickMenu(dateStr, calendarList));
             content.querySelectorAll('.calendar-day-task .primary-btn').forEach((button, index) => {
                 this.addCalendarMoveButton(button, scheduled[index], dateStr, (target, notice) => {
                     if (!button.isConnected || content.closest('#modal-overlay.hidden')) return;
@@ -242,7 +248,7 @@
                     <button type="button" class="calendar-day-locate">この日を表示</button>
                     <button type="button" data-offset="1">翌日 <i class="fa-solid fa-chevron-right" aria-hidden="true"></i></button>
                 </div>
-                <span>${escape(line)}${this.calLineFilter && this.calLineFilter !== 'all' ? '（入荷・メモは部署共通）' : ''}</span>`;
+                <span>${escape(line)}${this.calLineFilter && this.calLineFilter !== 'all' ? (todos.length ? '（入荷・ToDo・メモは部署共通）' : '（入荷・メモは部署共通）') : ''}</span>`;
             content.before(tools);
             for (const button of tools.querySelectorAll('[data-offset]')) {
                 const neighbor = this.getCalendarMemoNeighborInfo(dateStr, Number(button.dataset.offset));
@@ -277,7 +283,7 @@
             footer.appendChild(sudden);
             document.getElementById('modal-save-btn').classList.add('hidden');
         });
-        this.revealCalendarAgendaMatches(dateStr, calendarList, scheduled, deliveries, history, memo);
+        this.revealCalendarAgendaMatches(dateStr, calendarList, scheduled, deliveries, history, memo, todos);
     }
 
     async deleteDayMemo(date) {
@@ -3118,11 +3124,8 @@
     }
 
     openHistoryStatFilter(type = 'suddenBundle') {
-        const year = this.currentDate?.getFullYear?.() || new Date().getFullYear();
-        const monthIndex = this.currentDate?.getMonth?.() ?? new Date().getMonth();
-        const start = `${year}-${String(monthIndex + 1).padStart(2, '0')}-01`;
-        const endDate = new Date(year, monthIndex + 1, 0).getDate();
-        const end = `${year}-${String(monthIndex + 1).padStart(2, '0')}-${String(endDate).padStart(2, '0')}`;
+        const range = this.calendarSpanRange();
+        const start = this.getLocalDateString(range.start), end = this.getLocalDateString(range.end);
 
         this.setPeriodDateState({ start, end }, 'history');
         this.updateHistoryPeriodOptions();
@@ -3443,14 +3446,21 @@
             || this.currentView || 'history';
     }
 
+    periodStorageScope() {
+        const id = typeof store === 'undefined' ? 'default' : String(store.data?.currentDepartmentId || 'default');
+        return typeof store !== 'undefined' && store.DB_NAME && store.DB_NAME !== store.primaryDatabase
+            ? JSON.stringify([store.DB_NAME, id]) : id;
+    }
+
     getPeriodDateState(view = this.currentView || 'history') {
-        const department = typeof store === 'undefined' ? 'default' : String(store.data?.currentDepartmentId || 'default');
+        const department = this.periodStorageScope();
         this._periodDatesByDepartment ||= Object.create(null);
         if (!this._periodDatesByDepartment[department]) {
             let saved = null, legacy = {};
             try {
                 saved = JSON.parse(localStorage.getItem('maintenance-period-dates-v1:' + department) || 'null');
-                legacy = { since: localStorage.getItem('customStartDate') || '', start: localStorage.getItem('customRangeStart') || '', end: localStorage.getItem('customRangeEnd') || '' };
+                if (typeof store === 'undefined' || !store.DB_NAME || store.DB_NAME === store.primaryDatabase)
+                    legacy = { since: localStorage.getItem('customStartDate') || '', start: localStorage.getItem('customRangeStart') || '', end: localStorage.getItem('customRangeEnd') || '' };
             } catch (_) {}
             const state = Object.create(null);
             for (const name of ['history','worktime','analysis','ranking','dashboard','fiveS','calendar','machines','guides','all','compare-a','compare-b']) {
@@ -3471,7 +3481,7 @@
             next[key] = date;
         }
         if (next.start && next.end && next.start > next.end) throw new Error('終了日は開始日以降を指定してください。');
-        const department = typeof store === 'undefined' ? 'default' : String(store.data?.currentDepartmentId || 'default');
+        const department = this.periodStorageScope();
         this._periodDatesByDepartment[department][view] = next;
         try { localStorage.setItem('maintenance-period-dates-v1:' + department, JSON.stringify(this._periodDatesByDepartment[department])); }
         catch (_) { this.showToast?.('期間は適用しましたが、端末に保存できませんでした。', 'warning'); }

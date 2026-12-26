@@ -3,7 +3,7 @@
 <head>
     <meta name="referrer" content="strict-origin-when-cross-origin">
     <meta charset="UTF-8">
-    <meta name="maintenance-build" content="20261227-maintenance172">
+    <meta name="maintenance-build" content="20261227-maintenance173">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
     <meta http-equiv="Pragma" content="no-cache">
@@ -15,7 +15,7 @@
     <!-- FontAwesome -->
     <link rel="stylesheet" href="all.min.css?v=6.5.1-embedded3">
     <link rel="stylesheet" href="style.css?v=20261226-maintenance167">
-    <link rel="stylesheet" href="workspace-improvements.css?v=20261227-maintenance172">
+    <link rel="stylesheet" href="workspace-improvements.css?v=20261227-maintenance173">
     <link rel="stylesheet" href="part-orders.css?v=20261217-maintenance140">
     <link rel="stylesheet" href="part-inventory.css?v=20261217-maintenance142">
     <!-- Chart.js -->
@@ -240,6 +240,10 @@
                             <option value="this_year">今年</option>
                             <option value="last_year">昨年</option>
                         </select>
+                        <select id="order-search-basis" title="発注を絞り込む日付（他の検索対象には影響しません）" aria-label="発注の検索基準">
+                            <option value="ordered">発注日</option>
+                            <option value="delivery">入荷予定日</option>
+                        </select>
                         <button type="button" id="notebook-search-btn" aria-label="全体検索を実行" title="履歴・手順書・連絡帳・ToDo・メモ・定期メンテ・部品・TIPS・発注・業者一覧・機械台帳・5S管理を検索"><i class="fa-solid fa-magnifying-glass"></i></button>
                     </div>
                     <button id="calendar-compact-toggle" class="compact-mode-btn" title="カレンダーのセル表示をコンパクトに切り替え">
@@ -266,7 +270,7 @@
                             <button class="calendar-nav-btn" id="cal-next" type="button" aria-label="次の月" title="次の月"><i class="fa-solid fa-chevron-right" aria-hidden="true"></i></button>
                         </div>
                         <button class="calendar-nav-btn" id="cal-today" type="button" title="今日の日付に移動">今日</button>
-                        <button class="calendar-nav-btn" id="cal-agenda" type="button" title="表示月の予定、入荷、記録、メモを検索" aria-haspopup="dialog"><i class="fa-solid fa-list" aria-hidden="true"></i>月一覧</button>
+                        <button class="calendar-nav-btn" id="cal-agenda" type="button" title="表示月の予定、入荷、ToDo、記録、メモを検索" aria-haspopup="dialog"><i class="fa-solid fa-list" aria-hidden="true"></i>月一覧</button>
                         <select id="cal-filter-line" aria-label="カレンダーのライン絞り込み" title="ラインを絞り込む" onchange="app.calLineFilter=this.value; app.renderCalendar();">
                             <option value="all">全ライン</option>
                         </select>
@@ -286,6 +290,9 @@
                             <button type="button" data-cal-span="week" aria-pressed="false" aria-label="週表示" title="週表示">週</button>
                             <button type="button" data-cal-span="day" aria-pressed="false" aria-label="日表示" title="日表示">日</button>
                         </div>
+                        <button type="button" id="cal-todo-toggle" aria-pressed="true" title="部署内の未完了ToDoを期限日に表示・非表示">
+                            <i class="fa-solid fa-list-check" aria-hidden="true"></i> ToDo期限 <span>ON</span>
+                        </button>
                         <output id="calendar-span-label" aria-live="polite" hidden></output>
                     </div>
                     <dialog id="calendar-month-picker" aria-labelledby="cal-picker-title">
@@ -1252,19 +1259,19 @@
     <script src="assets/vendor/kuroshiro/1.2.0/kuroshiro.min.js"></script>
     <script src="assets/vendor/kuroshiro-analyzer-kuromoji/1.1.0/kuroshiro-analyzer-kuromoji.min.js"></script>
     <script src="store.js?v=20261226-maintenance162"></script>
-    <script src="app.js?v=20261227-maintenance171"></script>
+    <script src="app.js?v=20261227-maintenance173"></script>
     <script src="app-storage-protection.js?v=20261214-maintenance104"></script>
     <script src="app-settings.js?v=20261213-maintenance89"></script>
-    <script src="app-todos.js?v=20261226-maintenance167"></script>
+    <script src="app-todos.js?v=20261227-maintenance173"></script>
     <script src="app-shift-notebook-settings.js"></script>
-    <script src="app-calendar.js?v=20261227-maintenance171"></script>
-    <script src="app-calendar-details.js?v=20261227-maintenance171"></script>
+    <script src="app-calendar.js?v=20261227-maintenance173"></script>
+    <script src="app-calendar-details.js?v=20261227-maintenance173"></script>
     <script src="app-shift-notebook-editor.js?v=20261129-ledger6"></script>
     <script src="app-calendar-support.js?v=20261227-maintenance171"></script>
     <script src="app-departments.js?v=20261227-maintenance171"></script>
-    <script src="app-machines.js?v=20261215-maintenance113"></script>
+    <script src="app-machines.js?v=20261227-maintenance173"></script>
     <script src="app-maintenance-forms.js?v=20261221-maintenance161"></script>
-    <script src="app-history.js?v=20261216-maintenance126"></script>
+    <script src="app-history.js?v=20261227-maintenance173"></script>
     <script src="app-analysis-dashboard.js?v=20261227-maintenance171"></script>
     <script src="app-ranking-guides.js?v=20261206-maintenance67"></script>
     <script src="app-tips.js?v=20261227-maintenance171"></script>
@@ -1273,8 +1280,8 @@
     <script src="app-worktime.js?v=20261206-maintenance66"></script>
     <script src="app-archives.js?v=20261213-maintenance95"></script>
     <script src="app-hard-delete.js?v=20261205-maintenance59"></script>
-    <script src="app-persistence.js?v=20261227-maintenance171"></script>
-    <script src="app-recovery.js?v=20261227-maintenance171"></script>
+    <script src="app-persistence.js?v=20261227-maintenance173"></script>
+    <script src="app-recovery.js?v=20261227-maintenance173"></script>
     <script src="app-recovery-diagnostics.js?v=20261214-maintenance104"></script>
     <script src="app-csv.js?v=20261213-maintenance89"></script>
     <script src="app-parts-catalog.js?v=20261216-maintenance133"></script>
@@ -1286,12 +1293,12 @@
     <script src="app-misc-analysis.js?v=20261216-maintenance129"></script>
     <script src="assets/vendor/ffmpeg/0.11.6/ffmpeg.min.js"></script>
     <script src="app-dom-actions.js"></script>
-    <script src="app-edit-safety.js?v=20261227-maintenance171"></script>
+    <script src="app-edit-safety.js?v=20261227-maintenance173"></script>
     <script src="app-equipment-workspace.js?v=20261227-maintenance171"></script>
     <script src="app-record-assist.js?v=20261213-maintenance89"></script>
     <script src="app-worktime-evidence.js?v=20261206-maintenance66"></script>
-    <script src="app-search-presets.js?v=20261227-maintenance171"></script>
-    <script src="app-boot.js?v=20261227-maintenance172"></script>
+    <script src="app-search-presets.js?v=20261227-maintenance173"></script>
+    <script src="app-boot.js?v=20261227-maintenance173"></script>
 </body>
 </html>
 

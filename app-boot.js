@@ -1,7 +1,7 @@
 (function () {
     const featureSources = {
         fiveS: 'app-five-s-management.js?v=20261227-maintenance171',
-        search: 'app-unified-search.js?v=20261227-maintenance171',
+        search: 'app-unified-search.js?v=20261227-maintenance173',
         photoExport: 'app-photo-export.js?v=20261115-workspace6',
         notebook: 'app-shift-notebook-core.js?v=20261227-maintenance172',
         photos: 'app-photo-manager.js?v=20261217-maintenance145',
@@ -654,6 +654,7 @@
                 }
             }
             window.maintenanceRecovery?.started(window.app);
+            window.app.resumeDraftAfterSwitch?.();
             try { setupPartsGuideReturn(window.app); }
             catch (error) { console.warn('部品管理のガイドからの移動を準備できませんでした。', error); }
         };

@@ -1113,7 +1113,10 @@ class MaintenanceApp {
 
         const searchIn = document.getElementById('global-search');
         if (searchIn) {
-            searchIn.addEventListener('input', (e) => {
+            // Do not change views (and blur the IME) while converting Japanese text.
+            let composing = false;
+            const apply = e => {
+                if (composing || e.isComposing) return;
                 const query = e.target.value.toLowerCase();
                 this._viewSearchQueries ||= Object.create(null);
                 this._viewSearchQueries[this.currentView] = e.target.value;
@@ -1122,7 +1125,10 @@ class MaintenanceApp {
                     this.switchView('history');
                 }
                 this.runGlobalSearchForCurrentView(query);
-            });
+            };
+            searchIn.addEventListener('compositionstart', () => { composing = true; });
+            searchIn.addEventListener('compositionend', e => { composing = false; apply(e); });
+            searchIn.addEventListener('input', apply);
         }
 
         const searchClear = document.getElementById('search-clear');
@@ -1145,7 +1151,11 @@ class MaintenanceApp {
         const notebookSearch = document.getElementById('notebook-search');
         const notebookSearchBtn = document.getElementById('notebook-search-btn');
         if (notebookSearch) {
+            let composing = false;
+            notebookSearch.addEventListener('compositionstart', () => { composing = true; });
+            notebookSearch.addEventListener('compositionend', () => { composing = false; });
             notebookSearch.addEventListener('keydown', (e) => {
+                if (composing || e.isComposing || e.keyCode === 229) return;
                 if (e.key === 'Enter') this.openShiftNotebookSearchResults(notebookSearch.value, document.getElementById('notebook-search-period')?.value || 'all');
             });
         }
@@ -1264,7 +1274,7 @@ class MaintenanceApp {
             history: { 'hist-filter-period': 'last_this_month', 'hist-filter-machine': '', 'hist-filter-line': 'all', 'hist-filter-type': '' },
             fiveS: { 'fiveS-filter-period': 'all', 'fiveS-filter-shift': 'all', 'fiveS-filter-group': '', 'fiveS-filter-query': '' },
             analysis: { 'analysis-filter-period': 'last_this_month', 'analysis-filter-line': 'all' },
-            dashboard: { 'dashboard-filter-period': 'this_month' },
+            dashboard: { 'dashboard-filter-period': 'yesterday_today' },
             ranking: { 'ranking-filter-period': 'last_this_month', 'ranking-filter-line': 'all' },
             worktime: { 'worktime-filter-period': 'last_this_month', 'worktime-filter-line': 'all', 'worktime-search': '' },
             guides: { 'guides-filter-line': 'all' },
@@ -1318,8 +1328,11 @@ class MaintenanceApp {
             this.workTimeDrillDownCategory = null;
             this.workTimeSearchQuery = '';
             this.saveWorkTimePeriodSelection?.();
-        } else if (viewName === 'dashboard') this.dashboardPeriod = 'yesterday_today';
-        else if (viewName === 'calendar') this.calLineFilter = 'all';
+        } else if (viewName === 'dashboard') {
+            this.dashboardPeriod = 'yesterday_today';
+            this.customStartDate = this.customEndDate = null;
+            Object.assign(this.getTodayWorkspaceFilters(), { line: 'all', worker: 'all' });
+        } else if (viewName === 'calendar') this.calLineFilter = 'all';
         this.renderView(viewName);
         this.showToast?.('この画面の検索・絞り込みをクリアしました', 'info');
     }
@@ -1452,8 +1465,11 @@ class MaintenanceApp {
             calendar: { title: 'カレンダーの使い方', src: 'assets/view-guide-calendar-day.webp',
                 alt: '日表示で入荷予定・メンテ予定・メモが並ぶ例', steps: [
                     ['表示期間を選ぶ', '「月・週・日」を押して切り替えます。左右の矢印で前後に移動し、「今日」で戻ります。'],
+                    ['表示を保存する', '検索対象を「この画面」にして「保存条件」を開くと、日付・表示期間・ラインをまとめて保存できます。'],
+                    ['ToDoの期限を見る', '「ToDo期限」で表示を切り替えます。部署内の未完了分が対象です。マスのToDoを押して内容を開きます。'],
                     ['その日の作業を開く', '日付で予定の一覧、「早・遅・深」で連絡帳、「＋登録」で突発対応を開けます。'],
-                    ['入荷や点検を記録する', '部品が届いたら入荷予定から「入荷処理」を選びます。点検が終わったら該当する予定を押し、完了を記録します。']
+                    ['入荷や点検を記録する', '部品が届いたら入荷予定から「入荷処理」を選びます。点検が終わったら該当する予定を押し、完了を記録します。'],
+                    ['途中の入力を戻す', '上部の「下書き」で、保存した内容を開くか下書きファイルを取り込めます。登録前に内容と部署を確認してください。']
                 ] },
             todos: { title: 'ToDoリストの使い方', src: 'assets/view-guide-todos.svg',
                 alt: '未着手・処理中・完了の列に並ぶカードの例', steps: [
@@ -1464,7 +1480,7 @@ class MaintenanceApp {
             dashboard: { title: 'ダッシュボードの見方', src: 'assets/view-guide-dashboard.svg',
                 alt: '今日の期限切れや依頼、重要連絡の件数', steps: [
                     ['アラートを開く', '期限切れ、未実施の点検、在庫不足、納期超過などの数字を押すと、対象だけが開きます。'],
-                    ['今日の予定を確認する', 'ラインと担当者を絞り込み、点検の「完了を記録」から報告します。'],
+                    ['今日の予定を確認する', 'ラインと担当者を絞り込み、点検の「完了を記録」から報告します。「条件クリア」でラインと担当者を「すべて」に戻せます。'],
                     ['作業の進み具合を見る', '「未完了」「処理済」の件数を押すと、その内訳を確認できます。']
                 ] },
             history: { title: 'メンテナンス履歴の探し方', src: 'assets/view-guide-history.svg',
@@ -1491,6 +1507,7 @@ class MaintenanceApp {
                     ['在庫一覧・棚卸', '「棚卸」で棚の実数を入力します。空欄は変更なし、0は在庫なしです。'],
                     ['発注リスト', '仕入先に注文後、「発注を記録」で数量・発注者・予定日を入力します。社内のシステム発注番号は「0123」のような4桁です。'],
                     ['入荷予定表', '届いた注文を選び「入荷処理」で今回届いた数を加えます。予定日が来ても在庫は自動で増えません。'],
+                    ['発注を期間で探す', '全体検索の「発注日」を「入荷予定日」に切り替えると、指定期間に届く未入荷分を確認できます。分納は予定日と数量が注文ごとにまとまります。'],
                     ['新規部品登録', '部品名と型番を入力します。まとめて登録するときは「部品・業者のExcel取込」を使います。']
                 ] },
             worktime: { title: '作業時間集計の見方', src: 'assets/view-guide-worktime.svg',
