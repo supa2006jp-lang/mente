@@ -124,6 +124,7 @@ import {snapSketchLineAxis} from './sketch-axis-snap.js';
 import {snapSketchLinePerpendicular} from './sketch-perpendicular-snap.js';
 import {snapSketchLineToGrid} from './sketch-grid-line-snap.js';
 import {rectangleSizeSnap} from './rectangle-size-snap.js';
+import {radialSizeSnap} from './sketch-size-snap.js';
 import {snappedBoundaryEdge} from './sketch-boundary-snap.js';
 import {createSketchNumberTabs} from './sketch-number-tabs.js';
 import {edgeBodyRevolveOptions} from './edge-body-revolve.js';
@@ -1831,8 +1832,12 @@ let lastSketchPointer=null;
 let sketchBasis,sketchOrigin,lastDrawPoint=null,snapMarker=null,sketchGrid=null,sketchGridKey="",connectedSketch=null;
 const solidBoundaryFillLabel=document.createElement('label');solidBoundaryFillLabel.hidden=true;solidBoundaryFillLabel.className='line-angle-snap-option';solidBoundaryFillLabel.title='描いた線と同じ平面のソリッド境界を利用し、小さい閉領域の不足部分だけを通常のスケッチ線として取り込みます。取り込んだ線は元ソリッドの変更には追従しません';solidBoundaryFillLabel.innerHTML='<input id="solid-boundary-fill-toggle" type="checkbox" checked> ソリッド境界で自動的に囲む';$('sketch-banner').append(solidBoundaryFillLabel);solidBoundaryFillLabel.querySelector('input').onchange=()=>{solidBoundaryFill?.clear();if(sketch&&firstPoint&&lastDrawPoint)previewEndpoint(lastDrawPoint);};
 const lineAngleSnapLabel=document.createElement('label');lineAngleSnapLabel.className='line-angle-snap-option';lineAngleSnapLabel.hidden=true;lineAngleSnapLabel.innerHTML='<input id="line-angle-snap" type="checkbox" checked>角度吸着 <select id="line-angle-step" aria-label="線分の吸着刻み"><option value="5">5°</option><option value="15" selected>15°</option><option value="30">30°</option><option value="45">45°</option></select>（Altで一時解除）';$('sketch-banner').append(lineAngleSnapLabel);
-function refreshLineAngleSnap(altKey=lastSketchPointer?.altKey||false){if(!sketch||!firstPoint||!['line','rect'].includes($('profile').value)||arcDrag||!lastSketchPointer)return;const hit=planePoint({...lastSketchPointer,altKey});if(hit)previewEndpoint(hit);}
-$('line-angle-snap').onchange=()=>refreshLineAngleSnap();$('line-angle-step').onchange=()=>refreshLineAngleSnap();for(const type of ['keydown','keyup'])window.addEventListener(type,e=>{if(e.key==='Alt')refreshLineAngleSnap(e.altKey);});
+function refreshSketchSnap(altKey=lastSketchPointer?.altKey||false){
+ if(!sketch||!firstPoint||!['line','rect','circle'].includes($('profile').value)||arcDrag||polygonMode||!lastSketchPointer)return;
+ const hit=planePoint({...lastSketchPointer,altKey});
+ if(hit)previewEndpoint(hit);
+}
+$('line-angle-snap').onchange=()=>refreshSketchSnap();$('line-angle-step').onchange=()=>refreshSketchSnap();for(const type of ['keydown','keyup'])window.addEventListener(type,e=>{if(e.key==='Alt')refreshSketchSnap(e.altKey);});
 const lineSymmetryControls=document.createElement('span');
 lineSymmetryControls.id='line-symmetry-controls';lineSymmetryControls.hidden=true;
 lineSymmetryControls.setAttribute('role','group');lineSymmetryControls.setAttribute('aria-label','始点を通る軸で対称に作図');
@@ -1895,8 +1900,8 @@ function refreshGrid(){
  const matrix=new THREE.Matrix4().makeBasis(basis.u,basis.n.clone().negate(),basis.v);grid.applyMatrix4(matrix);
  const origin=new THREE.Vector3(f.x,f.y,f.z);grid.position.copy(basis.n).multiplyScalar(origin.dot(basis.n)-.03);grid.userData.plane=f.plane;host.dataset.gridOffset=String(origin.dot(basis.n));grid.visible=visible;scene.add(grid);applyGridVisibility();
 }
-$('snap-step').onchange=()=>{refreshGrid();nutPocketController?.refreshGrid();if(sketch&&firstPoint&&['line','rect'].includes($('profile').value))refreshLineAngleSnap();else if(sketch&&lastDrawPoint)previewEndpoint(lastDrawPoint);};
-$('snap-enabled').onchange=()=>{if(snapMarker)snapMarker.visible=$('snap-enabled').checked;refreshLineAngleSnap();};
+$('snap-step').onchange=()=>{refreshGrid();nutPocketController?.refreshGrid();if(sketch&&firstPoint&&['line','rect','circle'].includes($('profile').value))refreshSketchSnap();else if(sketch&&lastDrawPoint)previewEndpoint(lastDrawPoint);};
+$('snap-enabled').onchange=()=>{if(snapMarker)snapMarker.visible=$('snap-enabled').checked;refreshSketchSnap();};
 $('plane').addEventListener('change',()=>{if($('plane').value!=='CUSTOM'){activeFrame=null;gridPlane=$('plane').value;}refreshGrid();});
 
 const sketchSnapCycle=createSketchSnapCycle(),sketchSnapFeedback=createSketchSnapFeedback(scene,host);let sketchGridSegmentsCache=null;
@@ -1918,13 +1923,34 @@ function sketchEdgeExtension(hit,offset,origin=null,direction=null){
  const viewDirection=camera.getWorldDirection(new THREE.Vector3());
  return sketchBoundarySnap.extension(bodies,sketchBasis,offset,hit,screenPoint,{boundaries,origin,direction,viewDirection,sourceVisible:p=>gridBoundaryPointVisible(p,camera,bodies)});
 }
-function snapRectanglePoint(point,event){
+function snapSketchSize(point,event){
  delete host.dataset.rectSnap;
- if(!sketch||!firstPoint||$('profile').value!=='rect')return point;
- const result=rectangleSizeSnap({start:firstPoint,point,basis:sketchBasis,project:screenPoint,kind:host.dataset.snapKind,
-  edge:snappedBoundaryEdge(point),locked:rectDimensionLocks,centered:centerRectangle,enabled:$('snap-enabled').checked,altKey:event.altKey});
- if(result.axes.length)host.dataset.rectSnap=result.axes.join(',');
- return result.point;
+ delete host.dataset.sizeSnap;
+ if(!sketch||!firstPoint||arcDrag)return point;
+ const profile=$('profile').value;
+ if(!['rect','line','circle'].includes(profile)||polygonMode)return point;
+ const options={start:firstPoint,point,project:screenPoint,kind:host.dataset.snapKind,edge:snappedBoundaryEdge(point),
+  enabled:$('snap-enabled').checked,altKey:event.altKey};
+ if(profile==='rect'){
+  const result=rectangleSizeSnap({...options,basis:sketchBasis,locked:rectDimensionLocks,centered:centerRectangle});
+  if(result.axes.length)host.dataset.rectSnap=result.axes.join(',');
+  return result.point;
+ }
+ const diameter=profile==='circle',angleLocked=!diameter&&$('lock-angle').checked;
+ const locked=diameter?circleDiameterLocked:$('lock-length').checked;
+ // Compare projected distances along the actual line when its angle is fixed.
+ if(angleLocked&&!locked&&options.kind==='free'&&$('live-angle').value&&Math.abs(Number($('live-angle').value))<=360){
+  options.point=constrainedPoint(point);
+ }
+ const snapped=radialSizeSnap({...options,diameter,angleLocked,locked});
+ if(snapped)host.dataset.sizeSnap=diameter?'diameter':'length';
+ return snapped??point;
+}
+function currentSizeSnap(){
+ if(!sketch||!firstPoint||!lastDrawPoint||arcDrag||polygonMode)return '';
+ if(host.dataset.sizeSnap==='diameter'&&$('profile').value==='circle'&&!circleDiameterLocked)return '直径';
+ if(host.dataset.sizeSnap==='length'&&$('profile').value==='line'&&!$('lock-length').checked)return '長さ';
+ return '';
 }
 function snapToGrid(hit,event={}){
  const pointer=screenPoint(hit),offset=sketchOrigin.dot(sketchBasis.n),context={points:[],crossings:[]},lockedAngle=$('profile').value==='line'&&firstPoint&&$('lock-angle').checked&&!$('lock-length').checked?Number($('live-angle').value):null,direction=lockedAngle!==null&&Number.isFinite(lockedAngle)?sketchBasis.u.clone().multiplyScalar(Math.cos(lockedAngle*Math.PI/180)).addScaledVector(sketchBasis.v,Math.sin(lockedAngle*Math.PI/180)):null,options={origin:direction?firstPoint:null,direction,accept:p=>gridBoundaryPointVisible(p,camera,[...meshes.values()])};
@@ -1941,7 +1967,7 @@ function snapToGrid(hit,event={}){
   clearSketchSnapChoice();
   const feedback=kind==='edgeExtension'?context.extension:context.gridLine;
   if(feedback)sketchSnapFeedback.show(feedback,sketchBasis.n);
-  return snapRectanglePoint(automatic,event);
+  return snapSketchSize(automatic,event);
  }
  const distance=p=>{const q=screenPoint(p);return Math.hypot(q.x-pointer.x,q.y-pointer.y);},extras=[...context.points.filter(c=>options.accept(c.point)),...context.crossings];
  if(context.extension)extras.push(context.extension);
@@ -1950,8 +1976,8 @@ function snapToGrid(hit,event={}){
  const preferred=extras.find(c=>c.kind===kind&&c.point.distanceToSquared(automatic)<1e-12)||{point:automatic,kind,distance:distance(automatic)},key=JSON.stringify([sketchBasis.u.toArray(),sketchBasis.v.toArray(),offset,firstPoint?.toArray(),$('profile').value,$('snap-enabled').checked,gridStep,camera.quaternion.toArray(),camera.zoom]);
  const chosen=sketchSnapCycle.resolve(kind==='free'?extras:[preferred,...extras.sort((a,b)=>a.distance-b.distance)],pointer,features,key);
  host.dataset.snapCandidates=JSON.stringify(sketchSnapCycle.items.map(c=>({kind:c.kind,point:c.point.toArray()})));host.dataset.snapCandidateIndex=String(sketchSnapCycle.index);sketchSnapFeedback.show(chosen,sketchBasis.n);
- if(chosen){host.dataset.snapKind=chosen.kind;return snapRectanglePoint(chosen.point,event).clone();}
- return snapRectanglePoint(automatic,event);
+ if(chosen){host.dataset.snapKind=chosen.kind;return snapSketchSize(chosen.point,event).clone();}
+ return snapSketchSize(automatic,event);
 }
 
 
@@ -2035,12 +2061,17 @@ function automaticSketchSnap(hit,event={},context=null){
 function showSnap(hit,basis=sketchBasis){
  if(sketch)sketchBannerPoint=hit;
  const kind=host.dataset.snapKind||'grid',labels={gridLine:'＋ グリッド線',gridSketch:'× グリッドとスケッチ線の交点',gridBoundary:'× グリッドとソリッドの交点',edgeExtension:'× ソリッドの辺を延長した交点',perpendicularBoundary:'⊥ ソリッド境界へ垂直',perpendicularSketch:'⊥ スケッチ線へ垂直',axis:'⊥ '+(host.dataset.sketchSnapAxis||'作図')+'軸へ垂直',angle:'∠ '+(host.dataset.sketchSnapAngle||'0')+'°（'+sketchAngleStep($('line-angle-step').value)+'°吸着）',endpoint:'□ 端点',midpoint:'△ 中点',center:'⊙ 中心',point:'● スケッチ点',circumference:'◯ 円周',boundary:'◇ ソリッド境界',referenceBoundary:'◇ フィレット前の境界',grid:'＋ 交点',free:'自由位置',intersection:'× 交点'},icons={gridLine:'+',gridSketch:'×',gridBoundary:'×',edgeExtension:'×',perpendicularBoundary:'⊥',perpendicularSketch:'⊥',axis:'⊥',angle:'∠',endpoint:'□',midpoint:'△',center:'⊙',point:'●',circumference:'◯',boundary:'◇',referenceBoundary:'◇',grid:'+',free:'○',intersection:'×'};const p=hit.clone().project(camera);$('snap-icon').hidden=kind==='free'||kind==='grid'&&!$('snap-enabled').checked;$('snap-icon').textContent=icons[kind];$('snap-icon').style.color=['gridLine','gridSketch','gridBoundary','edgeExtension','angle','axis','perpendicularBoundary','perpendicularSketch'].includes(kind)?'#087f5b':'';$('snap-icon').style.left=((p.x+1)/2*host.clientWidth)+'px';$('snap-icon').style.top=((-p.y+1)/2*host.clientHeight)+'px';$('snap-readout').hidden=false;$('snap-readout').textContent=labels[kind]+' '+fmt(hit.dot(basis.u))+' , '+fmt(hit.dot(basis.v))+' mm · グリッド '+gridStep+' mm'+(sketchSnapCycle.items.length>1?' ／ 候補 '+(sketchSnapCycle.index+1)+'/'+sketchSnapCycle.items.length+' · Tabで切替（Shiftで逆順）':'');
- if(sketch&&firstPoint&&$('profile').value==='rect'&&host.dataset.rectSnap){
+ const size=currentSizeSnap();
+ if(size){
+  const fixed=size==='長さ'&&$('lock-angle').checked;
+   const detail=fixed?'角度を固定':$('snap-readout').textContent.replace(/^自由位置 /,'');
+   $('snap-readout').textContent=size+'を1 mm単位で吸着（Altで解除）　'+detail;
+ }else if(sketch&&firstPoint&&$('profile').value==='rect'&&host.dataset.rectSnap){
   const snapped=host.dataset.rectSnap.split(',').filter(i=>!rectDimensionLocks[i]).map(i=>i==='0'?'幅':'高さ');
   if(snapped.length)$('snap-readout').textContent=snapped.join('・')+'を1 mm単位で吸着（Altで解除）　'+$('snap-readout').textContent;
  }
 }
-function finishSketch(message=true){if(sketch&&$('profile').value==='point')boxSelection?.cancel();splineDisplayFeature=null;splineEditor?.closeSimplify();clearSketchSnapChoice();lineConstruction=false;constructionToggle.hidden=true;solidBoundaryFillLabel.hidden=true;solidBoundaryFill?.clear({forget:true});delete host.dataset.drawingConstruction;lastSketchPointer=null;sketchBannerPoint=null;delete host.dataset.sketchSnapAngle;delete host.dataset.sketchSnapAxis;connectedSketch=null;updateConnectedSketchUI();splineEditor?.cancelDrag();splineEditor?.closeMenu();pendingDrawingFace=sketchWorkingFace=null;$('sketch-dimensions').hidden=true;$('center-rectangle-guides').setAttribute('hidden','');$('center-rectangle-origin').setAttribute('hidden','');polygonMode=false;channelMode=false;channelReverse=false;channelDirection.hidden=true;channelEditDirection.hidden=true;channelResize?.hide();channelArrow?.hide();restoreChannelSource();$('profile').querySelector('[value=rect]').textContent='長方形';$('polygon-dimensions').hidden=true;clearArcDrag();$('circle-dimensions').hidden=true;if(!sketch)return;if(sketchPan){const id=sketchPan.id;sketchPan=null;if(renderer.domElement.hasPointerCapture(id))renderer.domElement.releasePointerCapture(id);}$('snap-icon').hidden=true;if(splinePreview){disposeObject(splinePreview);splinePreview=null;}delete host.dataset.splinePreviewPoints;sketch=false;firstPoint=null;lastDrawPoint=null;chainStart=null;chainCount=0;controls.enabled=true;$('sketch-banner').hidden=true;$('line-dimensions').hidden=true;$('snap-readout').hidden=true;host.style.cursor='';for(const marker of [sketchMarker,snapMarker])if(marker)disposeObject(marker);sketchMarker=null;snapMarker=null;if(message)notifySketchFinished(sketchSession());}
+function finishSketch(message=true){if(sketch&&$('profile').value==='point')boxSelection?.cancel();splineDisplayFeature=null;splineEditor?.closeSimplify();clearSketchSnapChoice();lineConstruction=false;constructionToggle.hidden=true;solidBoundaryFillLabel.hidden=true;solidBoundaryFill?.clear({forget:true});delete host.dataset.drawingConstruction;lastSketchPointer=null;delete host.dataset.sizeSnap;sketchBannerPoint=null;delete host.dataset.sketchSnapAngle;delete host.dataset.sketchSnapAxis;connectedSketch=null;updateConnectedSketchUI();splineEditor?.cancelDrag();splineEditor?.closeMenu();pendingDrawingFace=sketchWorkingFace=null;$('sketch-dimensions').hidden=true;$('center-rectangle-guides').setAttribute('hidden','');$('center-rectangle-origin').setAttribute('hidden','');polygonMode=false;channelMode=false;channelReverse=false;channelDirection.hidden=true;channelEditDirection.hidden=true;channelResize?.hide();channelArrow?.hide();restoreChannelSource();$('profile').querySelector('[value=rect]').textContent='長方形';$('polygon-dimensions').hidden=true;clearArcDrag();$('circle-dimensions').hidden=true;if(!sketch)return;if(sketchPan){const id=sketchPan.id;sketchPan=null;if(renderer.domElement.hasPointerCapture(id))renderer.domElement.releasePointerCapture(id);}$('snap-icon').hidden=true;if(splinePreview){disposeObject(splinePreview);splinePreview=null;}delete host.dataset.splinePreviewPoints;sketch=false;firstPoint=null;lastDrawPoint=null;chainStart=null;chainCount=0;controls.enabled=true;$('sketch-banner').hidden=true;$('line-dimensions').hidden=true;$('snap-readout').hidden=true;host.style.cursor='';for(const marker of [sketchMarker,snapMarker])if(marker)disposeObject(marker);sketchMarker=null;snapMarker=null;if(message)notifySketchFinished(sketchSession());}
 function stopLineDrawing(){if(stage!=='sketch'||$('profile').value!=='line')return false;$('cancel').click();$('status').textContent='線分の作図を終了しました。確定済みの線は残ります';return true;}
 $('end-sketch').onclick=()=>{if(!stopLineDrawing())finishSketch();};
 $('draw').onclick=()=>{dimensionMeasure?.close();const wasSketchStage=stage==='sketch',workingFace=pendingDrawingFace||sketchWorkingFace,previousZoom=camera.zoom;
@@ -2073,7 +2104,7 @@ function updateDraw(point){
  }else{$('width').value=precise(Math.max(.1,Math.abs(du)*(centerRectangle?2:1)));$('height').value=precise(Math.max(.1,Math.abs(dv)*(centerRectangle?2:1)));$('angle').value=0;}}
  for(const k of ['x','y','z'])$(k).value=precise(center[k]);syncFields();
 }
-function previewEndpoint(hit){try{lastDrawPoint=hit.clone();const p=constrainedPoint(hit);if(firstPoint)updateDraw(p);showSnap(p);if(firstPoint&&$('profile').value==='line'&&($('lock-length').checked||$('lock-angle').checked)&&host.dataset.snapKind!=='gridLine'){$('snap-readout').textContent='寸法を固定（交点吸着より優先）';if(snapMarker)snapMarker.visible=false;}$('dimension-error').textContent='';$('circle-dimension-error').textContent='';return p;}catch(e){$('dimension-error').textContent=appErrorMessage(e);$('circle-dimension-error').textContent=appErrorMessage(e);return null;}}
+function previewEndpoint(hit){try{lastDrawPoint=hit.clone();const p=constrainedPoint(hit);if(firstPoint)updateDraw(p);showSnap(p);if(firstPoint&&$('profile').value==='line'&&($('lock-length').checked||$('lock-angle').checked)&&host.dataset.snapKind!=='gridLine'){if(!currentSizeSnap())$('snap-readout').textContent='寸法を固定（交点吸着より優先）';if(snapMarker)snapMarker.visible=false;}$('dimension-error').textContent='';$('circle-dimension-error').textContent='';return p;}catch(e){$('dimension-error').textContent=appErrorMessage(e);$('circle-dimension-error').textContent=appErrorMessage(e);return null;}}
 function placeEndpoint(hit){
  const p=previewEndpoint(hit);if(!p)return;const delta=p.clone().sub(firstPoint);if(delta.length()<($('profile').value==='circle'?.049999:$('profile').value==='rect'&&centerRectangle?.049999:.1)||($('profile').value==='rect'&&(Math.abs(delta.dot(sketchBasis.u))<(centerRectangle?.05:.1)||Math.abs(delta.dot(sketchBasis.v))<(centerRectangle?.05:.1)))){notify('始点から離れた終点を指定してください');return;}
  const repeatRectangle=$('profile').value==='rect',repeatChannel=channelMode,continuous=$('profile').value==='line'&&$('continuous-line').checked;
@@ -2093,7 +2124,12 @@ function placeEndpoint(hit){
 }
 for(const part of ['length','angle']){
  $('live-'+part).addEventListener('input',()=>{if(part==='angle'&&connectedSketch)delete connectedSketch.autoLineAngle;$('lock-'+part).checked=true;if(firstPoint)previewEndpoint(lastDrawPoint||firstPoint.clone().addScaledVector(sketchBasis.u,50));});
- $('lock-'+part).addEventListener('change',()=>{if(part==='angle'&&connectedSketch)delete connectedSketch.autoLineAngle;if(firstPoint)previewEndpoint(lastDrawPoint||firstPoint.clone().addScaledVector(sketchBasis.u,50));});
+ $('lock-'+part).addEventListener('change',()=>{
+  if(part==='angle'&&connectedSketch)delete connectedSketch.autoLineAngle;
+  if(!firstPoint)return;
+  if(!$('lock-'+part).checked&&lastSketchPointer&&lastDrawPoint)refreshSketchSnap();
+  else previewEndpoint(lastDrawPoint||firstPoint.clone().addScaledVector(sketchBasis.u,50));
+ });
 }
 $('line-dimensions').onsubmit=e=>{e.preventDefault();if(!firstPoint)return;$('lock-length').checked=true;$('lock-angle').checked=true;placeEndpoint(lastDrawPoint||firstPoint.clone().addScaledVector(sketchBasis.u,50));};
 renderer.domElement.addEventListener('wheel',e=>{
@@ -4177,7 +4213,12 @@ edgeRadiusSearch.hidden=true;
 edgeRadiusSearch.onclick=()=>{if(selectedEdges.length>1&&openSelectedEdgeFillet())filletRadiusTool.start();};
 $('edge-chamfer').after(edgeRadiusSearch);
 
-function updateCircleInput(){const panel=polygonMode?$('polygon-dimensions'):$('circle-dimensions');$('polygon-dimensions').hidden=!polygonMode||!sketch||!firstPoint;$('circle-dimensions').hidden=polygonMode||!sketch||!firstPoint||$('profile').value!=='circle';panel.hidden=!(sketch&&firstPoint&&$('profile').value==='circle');if(panel.hidden)return;const point=screenPoint(firstPoint);panel.style.left=Math.max(8,Math.min(host.clientWidth-panel.offsetWidth-8,point.x+28))+'px';panel.style.top=Math.max(8,Math.min(host.clientHeight-panel.offsetHeight-8,point.y+24))+'px';}
+function updateCircleInput(){const panel=polygonMode?$('polygon-dimensions'):$('circle-dimensions');$('polygon-dimensions').hidden=!polygonMode||!sketch||!firstPoint;$('circle-dimensions').hidden=polygonMode||!sketch||!firstPoint||$('profile').value!=='circle';panel.hidden=!(sketch&&firstPoint&&$('profile').value==='circle');const snapped=currentSizeSnap()==='直径';
+ $('circle-dimensions').classList.toggle('size-snapped',snapped);
+ if(panel.hidden)return;
+ const hint=snapped?'直径を1 mm単位で吸着中。Altで解除できます。':'';
+ if(!polygonMode&&$('live-diameter').title!==hint)$('live-diameter').title=hint;
+ const point=screenPoint(firstPoint);panel.style.left=Math.max(8,Math.min(host.clientWidth-panel.offsetWidth-8,point.x+28))+'px';panel.style.top=Math.max(8,Math.min(host.clientHeight-panel.offsetHeight-8,point.y+24))+'px';}
 function previewCircleInput(){if(!firstPoint)return;previewEndpoint(lastDrawPoint||firstPoint.clone().addScaledVector(sketchBasis.u,Number($('live-diameter').value)/2||15));}
 installDirectDimensionInput(()=>{
  if($('tools-dialog').open)return $('cad-fields').querySelector('input[type="number"]:not(:disabled)');
@@ -4188,7 +4229,11 @@ installDirectDimensionInput(()=>{
 });
 $('live-diameter').addEventListener('focus',()=>{circleDiameterLocked=true;$('lock-diameter').checked=true;previewCircleInput();});
 $('live-diameter').addEventListener('input',()=>{circleDiameterLocked=true;$('lock-diameter').checked=true;previewCircleInput();});
-$('lock-diameter').onchange=()=>{circleDiameterLocked=$('lock-diameter').checked;previewCircleInput();};
+$('lock-diameter').onchange=()=>{
+ circleDiameterLocked=$('lock-diameter').checked;
+ if(!circleDiameterLocked&&lastSketchPointer&&lastDrawPoint)refreshSketchSnap();
+ else previewCircleInput();
+};
 $('circle-dimensions').onsubmit=e=>{e.preventDefault();if(!firstPoint)return;circleDiameterLocked=true;$('lock-diameter').checked=true;placeEndpoint(lastDrawPoint||firstPoint.clone().addScaledVector(sketchBasis.u,15));};
 window.addEventListener('keydown',e=>{if(e.key!=='Tab'||e.ctrlKey||e.altKey||e.metaKey||!sketch||!firstPoint)return;const profile=$('profile').value,ids=polygonMode?['polygon-radius','polygon-sides']:profile==='circle'?['live-diameter']:['line','rect'].includes(profile)?['sketch-dim-0','sketch-dim-1']:[];if(!ids.length)return;e.preventDefault();e.stopPropagation();updateCircleInput();updateSketchDimensions();const i=ids.indexOf(document.activeElement.id),next=i<0?(e.shiftKey?ids.length-1:0):(i+(e.shiftKey?-1:1)+ids.length)%ids.length,input=$(ids[next]);input.focus();input.select();},{capture:true});
 
@@ -5008,10 +5053,15 @@ function updateSketchDimensions(){
  const points=rect?[start,corner,finish,screenPoint(drawingStart.clone().addScaledVector(sketchBasis.v,dv*(centerRectangle?2:1))),start]:[start,finish];const sizes=[0,1].map(i=>{const f=$('sketch-dim-'+i).parentElement;return {width:f.offsetWidth,height:f.offsetHeight};});const positions=dimensionPositions(points,sizes,host.clientWidth,host.clientHeight);
  for(let i=0;i<2;i++){const input=$('sketch-dim-'+i),locked=rect?rectDimensionLocks[i]:$(i?'lock-angle':'lock-length').checked;
  $('sketch-dim-label-'+i).textContent=rect?(i?'高さ mm':'幅 mm'):(i?'角度 °':'長さ mm');
- const snapped=rect&&!locked&&host.dataset.rectSnap?.split(',').includes(String(i));
- input.parentElement.classList.toggle('rect-size-snapped',!!snapped);
+ const snapped=!locked&&(rect?host.dataset.rectSnap?.split(',').includes(String(i)):i===0&&currentSizeSnap()==='長さ');
+ input.parentElement.classList.toggle('size-snapped',!!snapped);
  input.title=snapped?'1 mm単位に吸着中。Altで解除できます。':'';
- if(document.activeElement!==input&&!locked)input.value=Number(values[i].toFixed(2));
+ // Typing locks the dimension. After unlocking, reflect the snapped
+ // length even if the floating input still has keyboard focus.
+ if(!locked&&(document.activeElement!==input||snapped)){
+  const value=String(Number(values[i].toFixed(2)));
+  if(input.value!==value)input.value=value;
+ }
  const field=input.parentElement;const active=document.activeElement;const waiting=active===input||(i===0&&!active?.matches('input,textarea,select'));field.classList.toggle('input-ready',waiting);field.classList.toggle('locked',locked);field.style.left=positions[i][0]+'px';field.style.top=positions[i][1]+'px';}
  const axis=rect?[0,1].find(i=>$('sketch-dim-'+i).parentElement.classList.contains('input-ready')):-1;
  rectangleEdges(points,axis??-1);

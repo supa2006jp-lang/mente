@@ -1,3 +1,5 @@
+import {wholeMillimetres,withinSizeSnap} from './sketch-size-snap.js';
+
 // Snap dimensions relative to the start point, not to the world origin.
 // A boundary contact is allowed to slide only along the same straight edge.
 export function rectangleSizeSnap({start,point,basis,project,kind,edge,locked=[],centered=false,enabled=true,altKey=false}){
@@ -8,8 +10,8 @@ export function rectangleSizeSnap({start,point,basis,project,kind,edge,locked=[]
  const result=point.clone(),factor=centered?2:1,delta=point.clone().sub(start);
  for(const [i,axis] of [basis.u,basis.v].entries()){
   if(locked[i])continue;
-  const value=delta.dot(axis)*factor,whole=Math.sign(value)*Math.round(Math.abs(value));
-  if(!whole||Math.abs(whole)>10000||Math.abs(whole-value)>.25)continue;
+  const value=delta.dot(axis)*factor,whole=wholeMillimetres(value);
+  if(whole===null)continue;
   const candidate=result.clone().addScaledVector(axis,(whole-value)/factor);
   // Clean only sub-micron projection noise on the fixed coordinate.
   // Larger offsets perpendicular to the edge must remain untouched.
@@ -19,8 +21,7 @@ export function rectangleSizeSnap({start,point,basis,project,kind,edge,locked=[]
    const t=candidate.clone().sub(edge[0]).dot(line)/line.lengthSq();
    if(t<0||t>1)continue;
   }
-  const a=project(result),b=project(candidate);
-  if(Math.hypot(b.x-a.x,b.y-a.y)>6)continue;
+  if(!withinSizeSnap(result,candidate,project))continue;
   result.copy(candidate);axes.push(i);
  }
  return {point:axes.length?result:point,axes};

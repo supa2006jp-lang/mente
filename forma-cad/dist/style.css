@@ -1142,6 +1142,6 @@ button.form-control-point.invalid { background:#bc2634; }
 #drawing-model-link canvas:active{cursor:grabbing}
 #drawing-model-link small{display:block;padding:4px 8px 8px;font-size:12px;line-height:1.4;color:#ffdaaa;overflow-wrap:anywhere}
 #drawing-link-model[aria-pressed=true]{color:#e5fbff;background:#126582}
-#sketch-dimensions .rect-size-snapped{box-shadow:0 0 0 2px #087d60,0 2px 6px #1f3f4830}
-#sketch-dimensions .rect-size-snapped [id^=sketch-dim-label]{color:#006c53}
-#sketch-dimensions .rect-size-snapped [id^=sketch-dim-label]::before{content:'✓ ';font-weight:bold}
+#sketch-dimensions .size-snapped,#circle-dimensions.size-snapped{box-shadow:0 0 0 2px #087d60,0 2px 6px #1f3f4830}
+#sketch-dimensions .size-snapped [id^=sketch-dim-label],#circle-dimensions.size-snapped label[for=live-diameter]{color:#006c53}
+#sketch-dimensions .size-snapped [id^=sketch-dim-label]::before,#circle-dimensions.size-snapped label[for=live-diameter]::before{content:'✓ ';font-weight:bold}

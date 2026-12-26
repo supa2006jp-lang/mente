@@ -4,7 +4,17 @@ const root=path.resolve('dist'),out='.sites-runtime/sketch-angle-snap';await fs.
 async function point(uv,plane='XY'){const b=await page.locator('#canvas-host canvas').boundingBox(),a=JSON.parse(await host.getAttribute('data-camera-state')),cam=new THREE.OrthographicCamera(-100*b.width/b.height,100*b.width/b.height,100,-100,.1,100000);cam.position.fromArray(a);cam.quaternion.fromArray(a,3);cam.zoom=a[7];cam.updateProjectionMatrix();cam.updateMatrixWorld();const basis=basisFor({plane}),p=basis.u.multiplyScalar(uv[0]).addScaledVector(basis.v,uv[1]).project(cam);return {x:b.x+(p.x+1)*b.width/2,y:b.y+(1-p.y)*b.height/2};}
 async function move(uv,plane='XY',click=false){const p=await point(uv,plane);await page.mouse[click?'click':'move'](p.x,p.y);}
 async function clear(){await page.keyboard.press('Escape');await page.locator('#clear').click();await page.waitForFunction(()=>document.getElementById('feature-count').textContent==='0');}
-async function start(plane='XY'){await page.locator('#new-line').click();await page.locator('#plane').selectOption(plane);for(const axis of ['x','y','z'])await page.locator('#'+axis).fill('0');await page.locator('#draw').click();await setDrawingControl(page,'#continuous-line','uncheck');await page.locator('#snap-enabled').uncheck();await setDrawingControl(page,'#line-angle-snap','check');await page.waitForTimeout(80);}
+async function start(plane='XY'){
+ // Re-selecting the same plane exits an existing sketch group.
+ const ref=page.locator('#reference-plane');
+ if(await ref.inputValue()!==plane)await ref.selectOption(plane);
+ await page.locator('#new-line').click();
+ await page.waitForFunction(()=>document.getElementById('canvas-host').dataset.sketchViewAlignment==='1');
+ await setDrawingControl(page,'#continuous-line','uncheck');
+ await page.locator('#snap-enabled').uncheck();
+ await setDrawingControl(page,'#line-angle-snap','check');
+ await page.waitForTimeout(80);
+}
 async function save(){const [event]=await Promise.all([page.waitForEvent('download'),page.locator('#save').click()]);return JSON.parse(await fs.readFile(await event.path(),'utf8'));}
 const end=(start,angle,length=40)=>[start[0]+length*Math.cos(angle*Math.PI/180),start[1]+length*Math.sin(angle*Math.PI/180)];
 try{await page.addInitScript(()=>window.showSaveFilePicker=undefined);await page.goto('http://127.0.0.1:'+server.address().port+'/');await page.waitForFunction(()=>document.querySelector('#status')?.textContent.includes('閉じた'));await clear();
@@ -25,6 +35,15 @@ try{await page.addInitScript(()=>window.showSaveFilePicker=undefined);await page
   await move(grid,plane,true);await page.keyboard.press('Escape');const saved=(await save()).features.at(-1),basis=basisFor({plane}),tip=new THREE.Vector3(saved.x,saved.y,saved.z).addScaledVector(basis.u,saved.width/2*Math.cos(saved.angle*Math.PI/180)).addScaledVector(basis.v,saved.width/2*Math.sin(saved.angle*Math.PI/180));near(tip.dot(basis.u),10);near(tip.dot(basis.v),0);await clear();
  }
  // A real corner keeps its exact position even when the line is almost 15°.
- const target=[4,-1],fixtureStart=[-6,-3.82],fixture={...defaults,id:'corner',name:'四角',kind:'sketch',profile:'rect',width:10,height:10,x:target[0]+5,y:target[1]+5,z:0};await page.locator('#file').setInputFiles({name:'corner.forma.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify({format:'forma-cad',version:1,features:[fixture]}))});await page.locator('#project-preview-open').click();await page.locator('#sketches .row-label').first().click();await start();await move(fixtureStart,'XY',true);await move(target);assert.equal(await host.getAttribute('data-snap-kind'),'endpoint');const raw=Math.atan2(target[1]-fixtureStart[1],target[0]-fixtureStart[0])*180/Math.PI;near(Number(await page.locator('#angle').inputValue()),raw);await move(target,'XY',true);await page.keyboard.press('Escape');lines=(await save()).features;const line=lines.at(-1);near(line.x+line.width/2*Math.cos(line.angle*Math.PI/180),target[0]);near(line.y+line.width/2*Math.sin(line.angle*Math.PI/180),target[1]);assert.deepEqual(errors,[]);
+ const target=[4,-1],fixtureStart=[-6,-3.82],fixture={...defaults,id:'corner',name:'四角',kind:'sketch',profile:'rect',width:10,height:10,x:target[0]+5,y:target[1]+5,z:0};await page.locator('#file').setInputFiles({name:'corner.forma.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify({format:'forma-cad',version:1,features:[fixture]}))});await page.locator('#project-preview-open').click();
+ await page.locator('#reference-plane').selectOption('XY');
+ await page.locator('#sketches .row-label').first().click();
+ await start();
+ assert.equal(await page.locator('#sketches .eye[aria-pressed=true]').count(),1);
+ // Fit both test points inside the canvas, clear of the lower toolbar.
+ const rect=await host.boundingBox();
+ await page.mouse.move(rect.x+rect.width/2,rect.y+rect.height/2);
+ for(let i=0;i<5;i++){await page.mouse.wheel(0,100);await page.waitForTimeout(80);}
+ await move(fixtureStart,'XY',true);await move(target);assert.equal(await host.getAttribute('data-snap-kind'),'endpoint');const raw=Math.atan2(target[1]-fixtureStart[1],target[0]-fixtureStart[0])*180/Math.PI;near(Number(await page.locator('#angle').inputValue()),raw);await move(target,'XY',true);await page.keyboard.press('Escape');lines=(await save()).features;const line=lines.at(-1);near(line.x+line.width/2*Math.cos(line.angle*Math.PI/180),target[0]);near(line.y+line.width/2*Math.sin(line.angle*Math.PI/180),target[1]);assert.deepEqual(errors,[]);
  const proof={pass:true,xyXzYz:true,angleReadout:true,previewEqualsSaved:true,altImmediate:true,toggleImmediate:true,numericPriority:true,continuousLine:true,allAngleSteps:true,gridWithAngle:true,gridToggleImmediate:true,gridStepImmediate:true,gridWithAlt:true,gridSavedEndpoint:true,endpointPriority:true,errors};await fs.writeFile(out+'/browser-proof.json',JSON.stringify(proof,null,2));console.log(JSON.stringify(proof));
 }catch(e){await page.screenshot({path:out+'/failure.png'});console.error(errors);throw e;}finally{await browser.close();await new Promise(r=>server.close(r));}

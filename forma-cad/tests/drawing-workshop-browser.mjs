@@ -97,6 +97,89 @@ async function verify(){
   const exact=(a,b)=>assert.ok(Math.abs(a-b)<.001,a+' != '+b);
   async function project(point){const r=await page.locator('#canvas-host canvas').boundingBox(),s=JSON.parse(await page.locator('#canvas-host').getAttribute('data-camera-state'));const c=new THREE.OrthographicCamera(-100*r.width/r.height,100*r.width/r.height,100,-100,.1,100000);c.position.fromArray(s);c.quaternion.fromArray(s,3);c.zoom=s[7];c.updateProjectionMatrix();c.updateMatrixWorld(true);const p=point.clone().project(c);return {x:r.x+(p.x+1)*r.width/2,y:r.y+(1-p.y)*r.height/2};}
 
+  if(['sizes','all'].includes(scenario)){
+   const host=q('#canvas-host'),length=q('#sketch-dim-0'),angle=q('#sketch-dim-1'),diameter=q('#live-diameter');
+   const xy=(x,y)=>project(new THREE.Vector3(x,y,0));
+   const from=async(profile,x=-7.3,y=-6.2)=>{
+    await design([block]);await q('#reference-plane').selectOption('XY');await tool('new-'+profile);
+    await page.waitForFunction(()=>document.getElementById('canvas-host').dataset.sketchViewAlignment==='1');
+    await wait(200);const p=await xy(x,y);await page.mouse.click(p.x,p.y);return p;
+   };
+   const end=async(x,y)=>{const p=await xy(x,y);await page.mouse.move(p.x,p.y);await wait(120);return p;};
+   const report=async(tag,input,expected,kind)=>{
+    const size=await input.inputValue(),snap=await host.getAttribute('data-size-snap');
+    console.log(tag,size,snap,await q('#snap-readout').textContent());
+    exact(size,expected);assert.equal(snap,kind);
+    assert.equal(await input.evaluate(n=>!!n.closest('.size-snapped')),true);
+    assert.match(await q('#snap-readout').textContent(),/1 mm単位で吸着/);
+   };
+   const saved=async(tag,endpoint)=>{
+    if(endpoint)await page.mouse.click(endpoint.x,endpoint.y);
+    await wait(240);
+    const doc=JSON.parse(await fs.readFile(await save('save',tag+'.forma'),'utf8'));
+    await page.keyboard.press('Escape');await wait(160);
+    return doc.features.at(-1);
+   };
+   const release=async(input,expected)=>{
+    await page.keyboard.down('Alt');await wait(100);
+    const size=Number(await input.inputValue());console.log('Alt',size);
+    assert.ok(Math.abs(size-expected)<.075,expected+' vs '+size);
+    assert.equal(await input.evaluate(n=>!!n.closest('.size-snapped')),false);
+    await page.keyboard.up('Alt');await wait(110);
+   };
+   const crop=async(tag,point,x,y,width,height)=>page.screenshot({path:out+'/'+tag+'.png',
+    clip:{x:Math.round(point.x+x),y:Math.round(point.y+y),width,height}});
+   const centre=await from('circle');const rim=await end(-7.3,2.38);
+   await report('diameter',diameter,17,'diameter');await capture('circle-17');await crop('diameter',centre,-115,-115,390,310);
+   await release(diameter,17.16);exact(await diameter.inputValue(),17);
+   await q('#snap-enabled').evaluate(n=>n.click());await wait(130);
+   assert.ok(Math.abs(Number(await diameter.inputValue())-17.16)<.075);
+   await q('#snap-enabled').evaluate(n=>n.click());await wait(130);
+   exact(await diameter.inputValue(),17);
+   const circle=await saved('circle',rim);
+   assert.equal(circle.profile,'circle');exact(circle.diameter,17);
+   await from('circle');await end(-7.3,2.38);
+   await diameter.fill('17.125');await wait(90);
+   assert.equal(await q('#circle-dimensions').evaluate(n=>n.classList.contains('size-snapped')),false);
+   await q('#lock-diameter').uncheck();await wait(100);
+   await report('unlocked diameter',diameter,17,'diameter');
+   await diameter.fill('17.125');await diameter.press('Enter');
+   exact((await saved('manual-circle')).diameter,17.125);
+
+   await from('line');const tip=await end(-7.3+17.16*Math.cos(Math.PI/6),2.38);
+   await report('angled line',length,17,'length');exact(await angle.inputValue(),30);
+   await capture('line-17');await crop('length',tip,-180,-52,375,182);
+   await release(length,17.16);
+   exact(await length.inputValue(),17);
+   const line=await saved('line',tip);
+   assert.equal(line.profile,'line');exact(line.width,17);exact(line.angle,30);
+   await from('line');await end(-7.3,10.96);
+   await angle.fill('37');await page.mouse.move(tip.x,tip.y);await wait(120);
+   await report('locked angle',length,17,'length');exact(await angle.inputValue(),37);
+   await length.fill('17.125');await wait(90);
+   assert.equal(await length.evaluate(n=>!!n.closest('.size-snapped')),false);
+   await q('#lock-length').evaluate(n=>n.click());await wait(100);
+   await report('unlocked length',length,17,'length');exact(await angle.inputValue(),37);
+   await length.fill('17.125');await length.press('Enter');const typed=await saved('manual-line');
+   exact(typed.width,17.125);exact(typed.angle,37);
+   // Each cursor slides along the same right edge without losing contact.
+   await from('circle',17,-15);const edgePoint=await end(20,-7);
+   await report('circle on edge',diameter,17,'diameter');
+   assert.equal(await host.getAttribute('data-snap-kind'),'boundary');
+   exact((await saved('edge-circle',edgePoint)).diameter,17);
+   await from('line',14.5,-11);const contact=await end(20,5.25);
+   await report('line on edge',length,17,'length');
+   assert.equal(await host.getAttribute('data-snap-kind'),'boundary');
+   const edgeLine=await saved('edge-line',contact);
+   exact(edgeLine.width,17);exact(edgeLine.x+edgeLine.width/2*Math.cos(edgeLine.angle*Math.PI/180),20);
+   // The exact grid hit remains stronger than integer length snapping.
+   await from('line',-7.16,10);const grid=await end(10,10);
+   assert.match(await host.getAttribute('data-snap-kind'),/^grid/);
+   assert.equal(await host.getAttribute('data-size-snap'),null);
+   const anchored=await saved('anchored-line',grid);
+   exact(anchored.x+anchored.width/2,10);assert.ok(Math.abs(anchored.width-17.16)<.03);
+   console.log('PASS circle and line dimensions');
+  }
   if(['snap','all'].includes(scenario)){
    await design([block]);await q('#reference-plane').selectOption('XY');await tool('new-rect');
    await page.waitForFunction(()=>document.getElementById('canvas-host').dataset.sketchViewAlignment==='1');
@@ -223,7 +306,7 @@ async function verify(){
   assert.deepEqual(errors,[]);
  }catch(error){
   await capture('failure').catch(()=>{});
-  console.error('error',error.message,await q('#drawing-status').textContent().catch(()=>''));throw error;
+  console.error('error',error.message,await q('#drawing-status').textContent({timeout:1000}).catch(()=>''));throw error;
  }finally{await browser.close();}
 }
 try{await verify();}finally{server.close();}
