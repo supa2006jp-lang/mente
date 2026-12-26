@@ -3582,7 +3582,7 @@
         try {
             const parsedMarks = JSON.parse(value || '[]');
             if (!Array.isArray(parsedMarks)) return [];
-            const marks = this.expandShiftPhotoCompareMarkImageRefs(parsedMarks).filter(m => m?.mode !== 'registration');
+            const marks = this.expandShiftPhotoCompareMarkImageRefs(parsedMarks).filter(m => m?.mode !== 'registration' && m?.mode !== 'photoGuide');
             // Undoing a colour or width edit must preserve unset motion endpoints.
             const endValue = (value, min, max) => {
                 const n = this.getShiftPhotoCompareAnimationNumber(value);
@@ -3742,7 +3742,7 @@
                 currentPage: Math.max(0, Math.min(98, Math.round(Number(mark.currentPage) || 0))),
                 points: this.getShiftPhotoComparePathPoints(mark.points),
                 freehandSourcePoints: this.getShiftPhotoComparePathPoints(mark.freehandSourcePoints)
-            })), parsedMarks.find(m => m?.mode === 'registration'));
+            })), parsedMarks.find(m => m?.mode === 'registration'), parsedMarks.find(m => m?.mode === 'photoGuide'));
         } catch {
             return [];
         }
@@ -5352,6 +5352,7 @@
     }
 
     getShiftPhotoCompareMarkHtml(mark = {}) {
+        if (mark.mode === 'photoGuide') return this.photoGuideHTML(mark);
         if (mark.mode === 'registration') return this.photoRegistrationHTML(mark);
         const mode = ['circle', 'triangle', 'arrow', 'dimension', 'rect', 'table', 'text', 'boxedText', 'callout', 'number', 'xmark', 'freehand', 'polyline', 'mosaic', 'image', 'video'].includes(mark.mode) ? mark.mode : 'circle';
         const x = Number.isFinite(Number(mark.x)) ? Number(mark.x) : 0;
@@ -6177,7 +6178,7 @@
             currentPage: Math.max(0, Math.min(98, Math.round(Number(mark.dataset.currentPage) || 0))),
             points: this.parseShiftPhotoCompareFreehandPoints(mark.dataset.points || '[]'),
             freehandSourcePoints: this.parseShiftPhotoCompareFreehandPoints(mark.dataset.freehandSourcePoints || '[]')
-        })), this.photoRegistration(wrap));
+        })), this.photoRegistration(wrap), this.photoGuideState?.(wrap));
     }
 
     addShiftPhotoCompareImageCoordinates(marks = [], wrap, imageWrap = wrap) {
@@ -6187,7 +6188,7 @@
         const imageLeft = imageRect.left - wrapRect.left;
         const imageTop = imageRect.top - wrapRect.top;
         return marks.map(mark => {
-            if (mark.mode === 'registration') return mark;
+            if (mark.mode === 'registration' || mark.mode === 'photoGuide') return mark;
             const next = {
                 ...mark,
                 imageDisplayWidth: imageRect.width,
@@ -6411,6 +6412,7 @@
         if (context?._imageComparison || context?._applyingImageSnapshot) return;
         if (!context || !Number.isFinite(photoIndex)) return;
         const photo = context.photos?.[photoIndex];
+        this.updatePhotoMeasurements?.(wrap);
         this.syncPhotoAnnotations?.(wrap);
         let marks = this.readShiftPhotoCompareMarksFromWrap(wrap);
         marks = this.addShiftPhotoCompareImageCoordinates(marks, wrap);
@@ -25754,6 +25756,7 @@
                 this.pushShiftPhotoCompareUndo();
                 this._shiftPhotoCompareTextEditingMark = mark;
             }
+            if (mark.dataset.mode==='dimension') delete mark.dataset.autoMeasure;
             this.applyShiftPhotoCompareSettingsToSelectedMark({ text });
         }
         this._shiftPhotoCompareSampleText = text;
@@ -34576,7 +34579,7 @@
     getShiftPhotoCompareDirectMarkAtEvent(event, container) {
         const mark = event?.target?.closest?.('.shift-photo-compare-mark');
         if (!mark || !container?.contains?.(mark)) return null;
-        if (mark.dataset.shapeVertices && !event.target.closest('button,[data-corner]')) {
+        if ((mark.dataset.shapeVertices || mark.dataset.arcSweep) && !event.target.closest('button,[data-corner]')) {
             const hit = this.findPhotoDrawingAt(event, container, false);
             return hit === mark ? mark : null;
         }
@@ -38105,6 +38108,11 @@
 
     snapShiftPhotoComparePosition(pos, wrap, excludeMarks = [], drag = null) {
         if (!pos || !wrap) return pos;
+        if (this._photoGeometrySnap) {
+            const r=this.getShiftPhotoCompareMarkLayerRect(wrap);
+            const match=this.snapPhotoPixel(wrap,{x:r.left+pos.x*r.width/100,y:r.top+pos.y*r.height/100},excludeMarks);
+            if (match) return match.percent;
+        }
         if (!this.isShiftPhotoCompareSnapGuideEnabled()) {
             this.clearShiftPhotoCompareSnapGuides();
             return {
@@ -38302,7 +38310,9 @@
         const model = this.getPhotoSelectionModel([mark]);
         this.trackPhotoSelectionEdit(event, model, 'endpoint', (e, dx, dy) => {
             const item = model.states[0];
-            const x = endpoints[editingEnd].x + dx - fixed.x, y = endpoints[editingEnd].y + dy - fixed.y;
+            const point={x:endpoints[editingEnd].x+dx,y:endpoints[editingEnd].y+dy};
+            const snap=this.snapPhotoPixel?.(wrap,point,[mark],e.altKey||e.shiftKey)||point;
+            const x = snap.x - fixed.x, y = snap.y - fixed.y;
             const angle = Math.atan2(y, x);
             const direction = e.shiftKey ? Math.round(angle / (Math.PI / 4)) * Math.PI / 4 : angle;
             const length = Math.max(24 * 0.7, Math.hypot(x, y));
@@ -38613,6 +38623,7 @@
         // Snapshots and sync ignore the provisional mark until the entire gesture is complete.
         this.pushShiftPhotoCompareUndo();
         delete mark.dataset.drawingPreview;
+        if (mark.dataset.mode === 'dimension' && this.photoGuideState?.(wrap)?.scale) mark.dataset.autoMeasure='1';
         this._shiftPhotoCompareLastPlacementToolKey = this.getShiftPhotoComparePlacementToolKey(mark.dataset.mode);
         this.finishShiftPhotoComparePlacement(wrap, mark);
     }
@@ -39602,7 +39613,8 @@
         if (!rect?.width || !rect.height) return;
         const mark = this.addShiftPhotoCompareMark(event, wrap, { preview: true });
         if (!mark) return;
-        const start = { x: event.clientX, y: event.clientY };
+        const initialPoint = { x: event.clientX, y: event.clientY };
+        const start = this.snapPhotoPixel?.(wrap,initialPoint,[mark],event.altKey) || initialPoint;
         const fixedSize = event.altKey || (mode === 'triangle' && !this.isShiftPhotoCompareSolidTool(mode)) || mode === 'xmark';
         const initial = {
             size: Number(mark.dataset.size), angle: Number(mark.dataset.angle),
@@ -39611,15 +39623,17 @@
         let resized = false;
         const update = e => {
             // Alt keeps the established drag-to-place gesture for a fixed-size stamp.
+            const end = { x:e.clientX, y:e.clientY };
+            const aligned = !fixedSize && this.snapPhotoPixel?.(wrap,end,[mark],e.altKey||e.shiftKey);
             const geometry = !fixedSize && this.getShiftPhotoCompareDragGeometry(mode, start,
-                { x: e.clientX, y: e.clientY }, initial.size, e.shiftKey);
+                aligned || end, initial.size, e.shiftKey);
             if (!geometry) {
                 if (resized) this.applyShiftPhotoCompareSettingsToMark(mark, initial);
                 resized = false;
                 this.positionShiftPhotoCompareMark(mark, fixedSize ? e : event, wrap);
                 return;
             }
-            if (!resized) this.clearShiftPhotoCompareSnapGuides();
+            if (!resized && !aligned) this.clearShiftPhotoCompareSnapGuides();
             resized = true;
             mark.style.left = Math.max(0, Math.min(100, (geometry.x - rect.left) * 100 / rect.width)) + '%';
             mark.style.top = Math.max(0, Math.min(100, (geometry.y - rect.top) * 100 / rect.height)) + '%';
@@ -44146,7 +44160,7 @@
         ctx.lineCap = 'round';
         ctx.shadowColor = outlineEnabled ? outerOutlineColor : 'transparent';
         ctx.shadowBlur = outlineEnabled && pass !== 'fill' ? Math.max(4, size * 0.05) : 0;
-        const solidSymbol = mark.dataset.fillWithBorder === '1'
+        const solidSymbol = !mark.dataset.arcSweep && mark.dataset.fillWithBorder === '1'
             && (!mark.dataset.fillPattern || mark.dataset.fillPattern === 'solid')
             && ['circle', 'triangle', 'rect'].includes(mode);
         const shapeVertices = this.photoVertices?.(mark.dataset);
@@ -44194,7 +44208,9 @@
             ctx.setLineDash([]);
             if (customLineCap) ctx.lineCap = 'round';
         };
-        if (mode === 'circle') {
+        if (mode === 'circle' && mark.dataset.arcSweep) {
+            drawOutlinedStroke(() => this.tracePhotoArc(ctx, size, Number(mark.dataset.arcSweep)));
+        } else if (mode === 'circle') {
             const drawCircle = () => {
                 ctx.beginPath();
                 ctx.arc(0, 0, size / 2, 0, Math.PI * 2);

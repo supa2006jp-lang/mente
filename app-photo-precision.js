@@ -132,19 +132,40 @@
         light.onchange = () => { difference = null; schedule(); };
         const stats = node(settings, 'span', '', 'pa-diff-stats');
         const help = hint(body, '');
+        const updateRegistration = record => {
+            const wrap = pair[1], layer = wrap.querySelector('.shift-photo-compare-mark-layer');
+            layer.querySelector('.photo-registration')?.remove();
+            if (record) layer.insertAdjacentHTML('beforeend', app.photoRegistrationHTML(record));
+            app.renderPhotoRegistration(layer);
+            // A calibration made before a different scale is unsafe to reuse.
+            const before=images[1].registration?.matrix||[1,0];
+            const after=record?.matrix||[1,0];
+            if(app.photoGuideState(wrap)?.scale && Math.abs(Math.hypot(...before.slice(0,2))-Math.hypot(...after.slice(0,2)))>.00001) {
+                app.savePhotoGuide(wrap,{scale:null});
+                for(const m of layer.querySelectorAll('[data-auto-measure]'))delete m.dataset.autoMeasure;
+            }
+            return {wrap};
+        };
         const save = record => {
             if (blocked || drag || hasMasks()) return;
-            commit(() => {
-                const wrap = pair[1], layer = wrap.querySelector('.shift-photo-compare-mark-layer');
-                layer.querySelector('.photo-registration')?.remove();
-                if (record) layer.insertAdjacentHTML('beforeend', app.photoRegistrationHTML(record));
-                app.renderPhotoRegistration(layer);
-                return [{ wrap }];
-            }, record ? photoName(pair[1]) + 'の位置を合わせました' : '写真の位置を元に戻しました');
+            commit(() => [updateRegistration(record)], record ? photoName(pair[1]) + 'の位置を合わせました' : '写真の位置を元に戻しました');
         };
         const reset = button(actions, '補正を解除', () => save(null), 'reset');
         const apply = primary('この位置で適用', () => { if (solved) save(solved); });
         const hasMasks = () => [...pair, global].some(w => w?.querySelector(markSelector + '[data-mode="mosaic"]'));
+        const output = app.installPhotoComparisonOutput(ui,{
+            viewer,canvas,settings,schedule,updateRegistration,hasMasks,
+            state:()=>({pair,images,solved,mode,blocked,comparison,difference,value:+ranges[mode]?.el.value,
+                tint:+tint.value,brightness:light.checked,stats:stats.textContent,
+                fit:images&&images[0].img&&images[1].img?fitted(images[0].img.naturalHeight/images[0].img.naturalWidth,
+                    images[1].img.naturalHeight/images[1].img.naturalWidth):null}),
+            hold(active){
+                base.disabled=target.disabled=active;
+                for(const [id,tab]of Object.entries(tabs))tab.disabled=blocked||(active&&id!==mode);
+                apply.disabled=!solved||active;reset.disabled=blocked||active;
+                apply.hidden=active;
+            }
+        });
         function schedule() {
             if (!frame) frame = requestAnimationFrame(() => { frame = 0; showComparison(); });
         }
@@ -169,6 +190,7 @@
                 ctx.beginPath(); ctx.rect(0, 0, x, h); ctx.clip();
                 ctx.fillRect(0, 0, w, h); ctx.drawImage(left, 0, 0);
                 ctx.restore();
+                output.paint();
                 if (v > 0 && v < 100) {
                     for (const [width, color] of [[4, '#102033'], [2, '#fff']]) {
                         ctx.fillStyle = color; ctx.fillRect(x - width * f / 2, 0, width * f, h);
@@ -212,6 +234,7 @@
                 ctx.fillStyle = 'rgba(4,13,28,.32)'; ctx.fillRect(0, 0, w, h);
                 ctx.drawImage(layer, 0, 0);
                 stats.textContent = shared ? '共通範囲の約 ' + (changed * 100 / shared).toFixed(1) + '% を強調' : '重なる範囲がありません';
+                output.paint();
             }
         }
         function paintPins() {
@@ -241,6 +264,7 @@
         function draw() {
             loupe.hidden = true;
             const picking = mode === 'points';
+            output.modeChanged(mode,blocked);
             for (const [key, tab] of Object.entries(tabs)) {
                 tab.disabled = blocked;
                 tab.setAttribute('aria-pressed', String(key === mode));
@@ -281,12 +305,15 @@
                 guide.textContent = mode === 'wipe' ? '左　' + l + '　｜　右　' + r + '　境界を左右にドラッグ' :
                     mode === 'blend' ? r + ' に ' + l + ' を重ねて確認' : l + ' との色の差を ' + r + ' に表示';
                 canvas.setAttribute('aria-label', guide.textContent);
-                help.textContent = mode === 'diff' ? '感度を上げると小さな差も表示します。照明・影・位置ずれも含む目安です。強調色は保存されません。' :
-                    '比較は確認用です。4点を指定して「この位置で適用」を押すと、写真の補正だけを保存します。';
+                help.textContent = mode === 'diff' ? '影や照明、位置のずれも含む目安です。自動囲みの候補は押して除外できます。' :
+                    mode==='wipe'?'「比較に描画」で注釈を追加できます。描画中も中央のつまみで境界を移動できます。':
+                    '目印を4点指定して「この位置で適用」を押すと補正が保存されます。';
+                if(solved&&app.photoGuideState(pair[1])?.scale)help.textContent+=' 倍率を変更すると寸法の基準を解除します。';
                 showComparison();
             }
         }
         function load(changed) {
+            output.clear();
             if (base.value === target.value) (changed === base ? target : base).selectedIndex = (+changed.value + 1) % wraps.length;
             pair = [wraps[+base.value], wraps[+target.value]];
             points = []; focus = -1; drag = comparison = difference = null;
@@ -388,6 +415,7 @@
             points = drag.before; focus = drag.focus; drag = null; draw();
         }
         keyboard(e => {
+            if (output.key(e)) return true;
             if (drag && e.key === 'Escape') { cancel(); return true; }
             if (drag || blocked || mode !== 'points' || focus < 0 || e.ctrlKey || e.metaKey || e.altKey ||
                 !/^Arrow(Left|Right|Up|Down)$/.test(e.key) || !e.target.matches('canvas,[data-anno-action^="pin-"]')) return false;
@@ -400,19 +428,19 @@
         });
         let sliding;
         canvas.onpointerdown = e => {
-            if (mode !== 'wipe' || e.button || sliding != null || blocked) return;
+            if (e.button || sliding != null || blocked || output.down(e) || mode !== 'wipe') return;
             e.preventDefault();
             sliding = e.pointerId; canvas.setPointerCapture(sliding);
             canvas.onpointermove(e);
         };
         canvas.onpointermove = e => {
-            if (e.pointerId !== sliding || mode !== 'wipe') return;
+            if (output.move(e) || e.pointerId !== sliding || mode !== 'wipe') return;
             const rect = canvas.getBoundingClientRect();
             ranges.wipe.el.value = Math.round(100 * clamp((e.clientX - rect.left) / rect.width));
             schedule();
         };
         canvas.onpointerup = canvas.onpointercancel = canvas.onlostpointercapture = e => {
-            if (e.pointerId !== sliding) return;
+            if (output.up(e) || e.pointerId !== sliding) return;
             if (e.type === 'pointerup') canvas.onpointermove(e);
             sliding = null;
         };
@@ -423,7 +451,7 @@
         const imgs = wraps.map(w => w.querySelector(':scope > img')).filter(Boolean);
         imgs.forEach(img => img.addEventListener('load', refresh));
         return () => {
-            clearTimeout(hideTimer); cancelAnimationFrame(frame);
+            output.dispose();clearTimeout(hideTimer); cancelAnimationFrame(frame);
             imgs.forEach(img => img.removeEventListener('load', refresh));
         };
     };

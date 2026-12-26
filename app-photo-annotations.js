@@ -28,12 +28,27 @@
         const result = [];
         let remaining = 24000;
         for (const s of strokes.slice(0, 160)) {
-            if (!s || !['pen', 'line', 'arrow', 'circle', 'rect'].includes(s.tool) || !color(s.color) ||
+            if (!s || !['pen', 'line', 'arrow', 'circle', 'rect', 'triangle', 'text', 'number'].includes(s.tool) || !color(s.color) ||
                 !Array.isArray(s.xy) || s.xy.length < 4 || s.xy.length % 2 || s.xy.length > remaining ||
                 !s.xy.every(Number.isFinite)) continue;
             remaining -= s.xy.length;
-            result.push({ tool: s.tool, color: s.color, width: clamp(num(s.width, .02), .002, .15),
-                both: s.both === true, xy: s.xy.map(v => round(clamp(v, 0, 1))) });
+            const item = { tool: s.tool, color: s.color, width: clamp(num(s.width, .02), .002, .15),
+                both: s.both === true, xy: s.xy.map(v => round(clamp(v, 0, 1))) };
+            if (s.fill === true && ['rect','circle','triangle','pen'].includes(s.tool)) item.fill = true;
+            if (s.tool === 'text' || s.tool === 'number') {
+                item.text = noteOf(s.text).slice(0,60) || (s.tool === 'number' ? '1' : '文字');
+            }
+            if (Array.isArray(s.cuts)) {
+                const cuts=[];
+                for(const c of s.cuts.slice(0,48)) {
+                    if(!Array.isArray(c?.xy)||c.xy.length<4||c.xy.length%2||c.xy.length>remaining||
+                        !c.xy.every(Number.isFinite)||!Number.isFinite(c.width))continue;
+                    remaining-=c.xy.length;
+                    cuts.push({xy:c.xy.map(v=>round(clamp(v,-2,3))),width:clamp(c.width,.001,.8)});
+                }
+                if(cuts.length)item.cuts=cuts;
+            }
+            result.push(item);
         }
         return result;
     }
@@ -43,13 +58,18 @@
         if (lines.includes(d.mode) && num(d.lineAlpha, 100) < 100) out.lineAlpha = clamp(Math.round(num(d.lineAlpha)), 0, 100);
         if (solid.includes(d.mode)) {
             const vertices = this.photoVertices?.(d);
-            if (vertices) out.shapeVertices = JSON.stringify(vertices);
+            if (vertices) {
+                out.shapeVertices = JSON.stringify(vertices);
+                if (d.polygon === '1') out.polygon = '1';
+            }
+            if (d.mode === 'circle' && Math.abs(num(d.arcSweep)) >= 10) out.arcSweep = clamp(num(d.arcSweep), -355, 355);
             if (num(d.fillAlpha, 100) < 100) out.fillAlpha = clamp(Math.round(num(d.fillAlpha)), 0, 100);
             if (num(d.lensZoom) && d.lensInk) {
                 const strokes = strokesOf(d.lensInk);
                 if (strokes.length) out.lensInk = JSON.stringify(strokes);
             }
         }
+        if (d.mode === 'dimension' && d.autoMeasure === '1') out.autoMeasure = '1';
         if (d.mode === 'arrow' && num(d.curve)) out.curve = round(clamp(num(d.curve), -1.5, 1.5));
         if (id(d.copyGroup) && this.canLinkPhotoShape(d)) out.copyGroup = d.copyGroup;
         if (d.mode === 'number' && noteOf(d.numberNote)) out.numberNote = noteOf(d.numberNote);
@@ -75,7 +95,9 @@
         const record = registration(data.matrix);
         return record ? '<i hidden class="photo-registration" data-mode="registration" data-matrix="[' + record.matrix.join(',') + ']"></i>' : '';
     };
-    P.withPhotoRegistration = function (marks, data) {
+    P.withPhotoRegistration = function (marks, data, guides) {
+        const guide = guides && this.normalizePhotoGuide?.(guides);
+        if (guide) marks.push(guide);
         const record = registration(data?.matrix);
         if (record) marks.push(record);
         return marks;
@@ -142,11 +164,15 @@
         const xy = s.xy, x = xy[0] * box.w, y = xy[1] * box.h;
         const u = xy[xy.length - 2] * box.w, v = xy[xy.length - 1] * box.h;
         const ctx = new Path2D();
-        if (s.tool === 'rect') ctx.rect(x, y, u - x, v - y);
+        if (s.tool === 'rect' || s.tool === 'text' || s.tool === 'number') ctx.rect(x, y, u - x, v - y);
+        else if (s.tool === 'triangle') {
+            ctx.moveTo((x+u)/2,Math.min(y,v));ctx.lineTo(u,Math.max(y,v));ctx.lineTo(x,Math.max(y,v));ctx.closePath();
+        }
         else if (s.tool === 'circle') ctx.ellipse((x + u) / 2, (y + v) / 2, Math.abs(u - x) / 2, Math.abs(v - y) / 2, 0, 0, 2 * Math.PI);
         else {
             ctx.moveTo(x, y);
             for (let i = 2; i < xy.length; i += 2) ctx.lineTo(xy[i] * box.w, xy[i + 1] * box.h);
+            if (s.tool === 'pen' && s.fill) ctx.closePath();
             if (s.tool === 'arrow') {
                 const angle = Math.atan2(v - y, u - x);
                 const head = Math.min(Math.hypot(v - y, u - x) * .46, s.width * Math.min(box.w, box.h) * 4.5);
@@ -171,9 +197,7 @@
         ctx.lineJoin = ctx.lineCap = 'round';
         for (const s of strokes) {
             if (onSource && !s.both) continue;
-            ctx.strokeStyle = s.color;
-            ctx.lineWidth = s.width * Math.min(box.w, box.h);
-            ctx.stroke(this.photoInkPath(box, s));
+            this.paintPhotoLensStroke(ctx,box,s);
         }
         ctx.restore();
     };
@@ -249,7 +273,7 @@
         const alpha = d.lineAlpha != null || d.fillAlpha != null;
         const simple = !arrow && !solid.includes(d.mode);
         let old = mark.querySelector(':scope > .photo-custom-ink');
-        if (simple || (!alpha && !curve && !app.photoVertices?.(d))) {
+        if (simple || (!alpha && !curve && !d.arcSweep && !app.photoVertices?.(d))) {
             old?.remove();
             paints.delete(mark);
             if (simple && d.lineAlpha != null && !d.highlighter) {
@@ -262,7 +286,7 @@
             'innerOutlineWidth','outerOutlineColor','innerOutlineColor','fillWithBorder','fillPattern','fillPatternScale',
             'fillPatternLineWidth','fillPatternOpacity','fillPatternBackground','fillSvgSrc','fillSvgZoom','fillSvgOffsetX',
             'fillSvgOffsetY','fillSvgRotation','fillSvgOpacity','fillSvgFlipX','fillSvgFlipY','fillSvgFit','fillSvgMaskMode',
-            'fillSvgInverted','dashed','arrowHeadHidden','lineAlpha','fillAlpha','curve','shapeVertices'].map(k => d[k]).join('|');
+            'fillSvgInverted','dashed','arrowHeadHidden','lineAlpha','fillAlpha','curve','shapeVertices','arcSweep'].map(k => d[k]).join('|');
         if (old && paints.get(mark) === key) return;
         paints.set(mark, key);
         const size = num(d.size, 56), sx = num(d.stretch, 1), sy = num(d.stretchY, 1);
@@ -306,7 +330,7 @@
         grip.style.transform = 'translate(-50%,-50%) scaleY(' + (1 / sy) + ') rotate(' + (-num(d.angle)) + 'deg)';
     }
     P.renderPhotoAnnotationMarks = function (layer) {
-        for (const m of layer.querySelectorAll('.shift-photo-compare-mark:is([data-line-alpha],[data-fill-alpha],[data-shape-vertices],[data-curve],[data-mode="arrow"],[data-copy-group]),.shift-photo-compare-mark:has(> .photo-custom-ink),.photo-appearance-ghost')) {
+        for (const m of layer.querySelectorAll('.shift-photo-compare-mark:is([data-line-alpha],[data-fill-alpha],[data-shape-vertices],[data-arc-sweep],[data-curve],[data-mode="arrow"],[data-copy-group]),.shift-photo-compare-mark:has(> .photo-custom-ink),.photo-appearance-ghost')) {
             paintCustom(this, m);
             curveHandle(this, m);
             if (m.dataset.copyGroup && !poses.has(m)) remember(m);
@@ -317,7 +341,7 @@
         !d.numberLegend && d.regionComment !== '1';
     P.canLinkPhotoShape = function (d) { return canCopy(d) && !num(d.lensZoom); };
     const poses = new WeakMap();
-    const pose = m => [m.style.left, m.style.top, ...['size', 'angle', 'stretch', 'stretchY', 'curve', 'points', 'shapeVertices'].map(k => m.dataset[k])].join('/');
+    const pose = m => [m.style.left, m.style.top, ...['size', 'angle', 'stretch', 'stretchY', 'curve', 'points', 'shapeVertices','arcSweep','polygon'].map(k => m.dataset[k])].join('/');
     const remember = m => poses.set(m, pose(m));
     function space(app, wrap) {
         const b = app.getShiftPhotoCompareMarkLayerRect(wrap);
@@ -344,7 +368,11 @@
             const p = to.point(from.relative({ x: parseFloat(source.style.left), y: parseFloat(source.style.top) }));
             target.style.left = p.x + '%';
             target.style.top = p.y + '%';
-            if (d.mode === target.dataset.mode && ['rect','triangle'].includes(d.mode)) {
+            if (d.mode === target.dataset.mode && solid.includes(d.mode)) {
+                for (const key of ['arcSweep','polygon']) {
+                    if (d[key]) target.dataset[key] = d[key];
+                    else delete target.dataset[key];
+                }
                 if (d.shapeVertices) target.dataset.shapeVertices = d.shapeVertices;
                 else delete target.dataset.shapeVertices;
             }

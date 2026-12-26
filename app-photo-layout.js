@@ -13,7 +13,7 @@
 
     const labels = ['text','boxedText','callout','number'];
     const relevant = m => labels.includes(m.dataset.mode) || m.dataset.lensZoom;
-    function entries({ app, global, selected, markSelector }, wrap, scene, ctx, only = false, fixed = false) {
+    function entries({ app, global, selected, markSelector, wraps }, wrap, scene, ctx, only = false, fixed = false, zones) {
         const { bounds, photo, projection } = scene;
         const items = [];
         const add = (mark, shared) => {
@@ -40,6 +40,21 @@
         };
         scene.marks.forEach(m => add(m,false));
         if (global && global !== wrap) global.querySelectorAll(markSelector).forEach(m => add(m,true));
+        const protect = (list,r) => {
+            for(const [l,t,right,bottom] of list||[]){
+                const x=r.x+l*r.width, y=r.y+t*r.height;
+                const box={x,y,w:(right-l)*r.width,h:(bottom-t)*r.height};
+                if (x+box.w>0 && y+box.h>0 && x<bounds.width && y<bounds.height)
+                    items.push({protected:true,boxes:[box]});
+            }
+        };
+        protect(zones||app.photoGuideState(wrap)?.zones,photo);
+        for(const other of wrap===global ? (wraps||[]) : [global]){
+            const blocks=other && app.photoGuideState(other)?.zones;
+            if (!blocks?.length)continue;
+            const rect=other===global?other.getBoundingClientRect():app.getShiftPhotoCompareDisplayImageRect(other);
+            if(rect)protect(blocks,{x:rect.left-bounds.left,y:rect.top-bounds.top,width:rect.width,height:rect.height});
+        }
         return items;
     }
     function collisionCount(plan, gap) {
@@ -120,7 +135,7 @@
                 let left = 0;
                 for (const obstacle of other) {
                     if (!conflict({boxes},obstacle,gap)) continue;
-                    if (!prior.includes(obstacle) || ++left >= prior.length || left > best?.left) return;
+                    if (obstacle.protected || !prior.includes(obstacle) || ++left >= prior.length || left > best?.left) return;
                 }
                 if (!best || left < best.left || (left === best.left && distance < best.distance)) best = { boxes, dx, dy, distance, left };
             }
@@ -144,7 +159,7 @@
         const { app, wraps, global, selected, body, commit, primary, say, node, row, button, select, check, hint,
             names, markSelector, wrapOf, photoName, stateOf } = ui;
         const overlap = summaries(ui,5);
-        const scopes = Array.from(overlap.keys());
+        const scopes = [...wraps,...(global && (overlap.has(global)||app.photoGuideState(global)?.zones) ? [global] : [])];
         if (!scopes.length) {
             hint(body, '文字・吹き出し・番号・拡大窓を入れると、重なって読みにくい注釈の移動先を提案します。');
             return;
@@ -162,38 +177,88 @@
         const current = button(options, '元の配置', () => display(false), 'layout-before');
         const proposed = button(options, '配置案', () => display(true), 'layout-after');
         const summary = node(options,'strong','','pa-instruction');
+        const protect = row(body);
+        const pen = button(protect,'隠さない範囲を指定',()=>{
+            defining=!defining;pen.setAttribute('aria-pressed',String(defining));
+            pen.textContent=defining?'指定を終了':'隠さない範囲を指定';
+            canvas.classList.toggle('zone-drawing',defining);
+            if(defining) say('写真上をドラッグして、文字や拡大窓を置かない範囲を囲みます。');
+            else say('橙色の保護範囲は写真には写りません。');
+        },'protect');
+        pen.setAttribute('aria-pressed','false');
+        const pop = button(protect,'1つ戻す',()=>{zones.pop();update();},'zone-back');
+        const discard = button(protect,'範囲クリア',()=>{zones=[];update();},'zone-clear');
+        const count = node(protect,'span','','pa-hint');
         const stage = node(body, 'div', null, 'pa-pad pa-layout');
         const canvas = node(stage, 'canvas');
         canvas.setAttribute('aria-label','配置のプレビュー');
         const ctx = canvas.getContext('2d');
         const info = hint(body, '');
         hint(body, '水色の枠が移動する注釈です。拡大窓は窓だけを移動します。ロック中・グループ・連動中の注釈はそのままです。');
-        let wrap, scene, plan, changes, old, next, seq = 0, showing;
+        let wrap, scene, plan, changes, old, next, seq = 0, showing, zones=[], original='[]', defining=false, drag;
+        const dirty=()=>JSON.stringify(zones)!==original;
+        const point=e=>{
+            const r=canvas.getBoundingClientRect();
+            return [clip((e.clientX-r.left)/r.width,0,1),clip((e.clientY-r.top)/r.height,0,1)];
+        };
+        function zone(p,q){
+            return [Math.min(p[0],q[0]),Math.min(p[1],q[1]),Math.max(p[0],q[0]),Math.max(p[1],q[1])];
+        }
+        canvas.onpointerdown=e=>{
+            if(!defining||drag||!next||e.button)return;
+            if(zones.length>=24)return say('保護範囲は24件までです。');
+            e.preventDefault();canvas.setPointerCapture(e.pointerId);
+            drag={id:e.pointerId,p:point(e),q:point(e)};
+        };
+        canvas.onpointermove=e=>{
+            if(e.pointerId!==drag?.id)return;
+            drag.q=point(e);display(showing);
+        };
+        canvas.onpointerup=e=>{
+            if(e.pointerId!==drag?.id)return;
+            const z=zone(drag.p,point(e));drag=null;
+            if((z[2]-z[0])*canvas.clientWidth<4||(z[3]-z[1])*canvas.clientHeight<4){display(showing);return;}
+            zones.push(z);update();
+        };
+        canvas.onpointercancel=canvas.onlostpointercapture=e=>{
+            if(e.pointerId===drag?.id){drag=null;display(showing);}
+        };
+        ui.keyboard(e=>{if(e.key==='Escape'&&drag){drag=null;display(showing);return true;}return false;});
         const apply = primary('配置案を適用', () => {
-            if (!changes?.size || !next || !showing) return;
+            if (drag || !next || (!dirty() && !(showing && changes?.size))) return;
             if (Array.from(changes.keys()).some(m => !m.isConnected || app.isShiftPhotoCompareMarkLocked(m))) return update();
             commit(() => {
                 const states = [];
-                for (const [mark, patch] of changes) {
+                if(dirty()){app.savePhotoGuide(wrap,{zones});states.push({wrap});}
+                if(showing) for (const [mark, patch] of changes) {
                     Object.assign(mark.style, patch.style || {});
                     Object.assign(mark.dataset, patch.data || {});
                     states.push(stateOf(mark));
                 }
                 return states;
-            }, changes.size + '件の注釈を移動しました');
+            }, showing&&changes.size ? changes.size + '件の注釈を移動しました' : '隠さない範囲を更新しました');
         });
         function display(after) {
             showing = after;
             proposed.setAttribute('aria-pressed',String(after));
             current.setAttribute('aria-pressed',String(!after));
             const pad = after ? next : old;
-            apply.disabled = !after || !next || !changes?.size;
+            apply.disabled = !!drag || !next || (!dirty() && !(after && changes?.size));
+            apply.textContent = !dirty() ? '配置案を適用' : after && changes?.size ? '範囲と配置を適用' : '範囲だけ保存';
+            pop.disabled=discard.disabled=!zones.length||!!drag;chooser.disabled=dirty()||!!drag;
+            count.textContent='保護範囲 '+zones.length+'件';
             if (!pad) return;
             canvas.width = pad.width; canvas.height = pad.height;
             canvas.style.setProperty('--pad-ratio', String(pad.width/pad.height));
             ctx.drawImage(pad,0,0);
             const { photo } = scene;
             const scale = pad.width / photo.width, px = pad.width / (canvas.clientWidth || 400);
+            ctx.save();
+            for(const z of drag?[...zones,zone(drag.p,drag.q)]:zones){
+                const x=z[0]*pad.width, y=z[1]*pad.height, w=(z[2]-z[0])*pad.width, h=(z[3]-z[1])*pad.height;
+                ctx.fillStyle='rgba(245,158,11,.20)';ctx.fillRect(x,y,w,h);ctx.lineWidth=2*px;ctx.strokeStyle='#f59e0b';ctx.strokeRect(x,y,w,h);
+            }
+            ctx.restore();
             ctx.setLineDash([6*px,3*px]);
             for (const { boxes, dx, dy } of plan.moved) {
                 for (const b of boxes) {
@@ -206,13 +271,17 @@
         }
         async function update() {
             const id = ++seq;
-            wrap = scopes[+chooser.value]; scene = app.photoReviewScene(wrap);
+            if (wrap !== scopes[+chooser.value]) {
+                wrap=scopes[+chooser.value];
+                zones=(app.photoGuideState(wrap)?.zones||[]).slice();original=JSON.stringify(zones);
+            }
+            scene = app.photoReviewScene(wrap);
             apply.disabled = current.disabled = proposed.disabled = true;
             canvas.hidden = true; old = next = null;
             summary.textContent = ''; info.textContent = '';
             if (!scene) return say('写真が読み込まれてから開いてください。');
             const { photo,bounds } = scene;
-            const items = entries(ui,wrap,scene,ctx,only.checked,fixed.checked);
+            const items = entries(ui,wrap,scene,ctx,only.checked,fixed.checked,zones);
             plan = app.photoLayoutPlan(items,photo,[0,5,12][+gap.value]);
             changes = new Map();
             const descriptions = [];
@@ -241,7 +310,7 @@
                 canvas.hidden = false;
                 current.disabled = proposed.disabled = !changes.size;
                 display(!!changes.size);
-                say(!plan.before ? '注釈の重なりはありません。' : !changes.size ? '安全に移動できる空きがありません。間隔や固定を見直してください。' :
+                say(!plan.before ? zones.length?'保護範囲を避けています。橙色の枠は画像に写りません。':'注釈の重なりはありません。' : !changes.size ? '安全に移動できる空きがありません。間隔や固定を見直してください。' :
                     changes.size + '件を移動' + (plan.after ? ' ・ ' + plan.after + '組は重なりが残ります' : ''));
             } catch { if (id === seq) say('配置を確認できませんでした。写真の読み込みをご確認ください。'); }
         }

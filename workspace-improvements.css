@@ -2749,3 +2749,75 @@
     content: ""; position: absolute; top: 2px; right: 2px; width: 6px; height: 6px;
     border-radius: 50%; background: #fbbf24; box-shadow: 0 0 0 1px #172033; pointer-events: none;
 }
+
+/* Photo comparison: additional shape, protection, measurement and export controls. */
+.photo-annotations .pa-tabs { grid-template-columns: repeat(6,minmax(0,1fr)); gap: 4px; }
+.photo-annotations .pa-tabs button { min-height: 32px; font-size: 13px; }
+.photo-annotations .pa-field input[type=number] {
+    min-width:0; width:78px; max-width:100%; padding:5px 6px; font:inherit;
+    font-variant-numeric:tabular-nums; color:var(--pa-text); background:var(--pa-control,#17283c);
+    border:1px solid var(--pa-line,#52657a); border-radius:7px;
+}
+.photo-new-actions { display:grid; gap:6px; padding-top:7px; border-top:1px solid #52657a; }
+.photo-new-actions .photo-option input[type=checkbox] { width:18px; height:18px; accent-color:#0d9488; }
+.photo-annotations .pa-pad.pa-studio canvas { box-shadow:none; border-radius:3px; }
+.photo-annotations .pa-pad.pa-layout canvas.zone-drawing { cursor:crosshair; touch-action:none; outline:2px solid #f59e0b; }
+.photo-annotations .pa-check [data-photo-geometry] { accent-color:#14b8a6; }
+.photo-annotations .pa-field:has([aria-label="頂点を選択"]) { gap:4px; }
+@media (max-width:750px) {
+    .photo-annotations .pa-tabs { grid-template-columns: repeat(4,minmax(0,1fr)); }
+    .photo-annotations .pa-tabs button { min-height:31px; font-size:clamp(10px,3vw,12px); padding:4px 1px; }
+    .photo-annotations .pa-field input[type=number] { width:70px; }
+}
+@media (max-height:530px) and (min-width:540px) {
+    .photo-annotations .pa-tabs { grid-template-columns:repeat(6,minmax(0,1fr)); gap:3px; }
+    .photo-annotations .pa-tabs button { min-height:26px; padding:1px; font-size:11px; }
+    .photo-annotations:is([data-panel=measure],[data-panel=shape],[data-panel=repeat]) .pa-body {
+        display:grid; grid-template-columns:minmax(0,1fr) minmax(254px,45%); grid-auto-rows:max-content;
+        align-content:start; align-items:start; gap:6px 10px;
+    }
+    .photo-annotations:is([data-panel=measure],[data-panel=shape],[data-panel=repeat]) .pa-body > :is(.pa-hint,.pa-row) { grid-column:2; }
+    .photo-annotations .pa-body > .pa-pad { grid-row:1 / span 12; }
+}
+
+.photo-annotations .pa-ink-palette { padding:8px 10px; border:1px solid #456079; border-radius:10px; }
+.photo-annotations button.pa-ink-swatch { width:31px; min-height:31px; height:31px; padding:0; border-radius:50%; color:white; text-shadow:0 1px 2px #000; border:2px solid #9db0c5; }
+.photo-annotations button.pa-ink-swatch[aria-pressed=true] { outline:2px solid #2dd4bf; outline-offset:1px; }
+.photo-annotations input[aria-label=色番号] { width:98px; }
+.photo-annotations input[aria-label=窓の文字] { width:min(20em,55vw); }
+.photo-annotations[data-panel=ink] .pa-row { gap:6px; }
+.photo-annotations[data-panel=ink] .pa-row > button { padding-inline:9px; }
+.photo-annotations[data-panel=ink] .pa-row > button[data-anno-action=clear] { color:#fb9393; }
+
+.photo-annotations .pa-comparison-tools {
+    display:grid; gap:8px; background:#101d31; border:1px solid #3b5169; border-radius:10px; padding:9px; min-width:0;
+}
+.photo-annotations .pa-comparison-tools .pa-row { gap:6px; }
+.photo-annotations .pa-comparison-tools [data-region] { min-width:38px; padding:4px 7px; font-variant-numeric:tabular-nums; }
+.photo-annotations .pa-comparison-tools [data-anno-action=comparison-export] { margin-left:auto; }
+.photo-annotations .pa-viewer.pa-marking canvas { cursor:crosshair; touch-action:none; }
+.photo-annotations input[aria-label=画像の説明] { width:min(250px,57vw); }
+.photo-annotations[data-panel=align] .pa-body, .photo-annotations[data-panel=ink] .pa-body { gap:10px; }
+@media (min-width:760px) and (min-height:531px) {
+    .photo-annotations[data-panel=ink] .pa-pad canvas { width:min(100%,40dvh * var(--pad-ratio)); max-height:40dvh; }
+    .photo-annotations[data-panel=align] .pa-viewer canvas { width:min(100%,43dvh * var(--pad-ratio)); max-height:43dvh; }
+}
+@media (max-height:530px) and (min-width:540px){
+    .photo-annotations .pa-body > .pa-comparison-tools { grid-column:2; padding:5px; }
+    .photo-annotations .pa-comparison-tools input[aria-label=画像の説明] { max-width:28vw; }
+}
+
+@media (max-width:525px), (max-width:1100px) and (max-height:540px) {
+    .image-draw-tools:has(.photo-shape-add) { grid-template-columns:repeat(8,minmax(0,1fr)); }
+    .image-draw-tools .photo-draw-extras .photo-shape-add { grid-column:span 2; flex-direction:row; gap:3px; }
+}
+@media (max-width:380px) {
+    .image-draw-tools .photo-draw-extras button[data-mark-mode=lensDraw] { font-size:9px; padding:0; }
+}
+@media (min-width:526px) and (max-width:630px) and (min-height:541px) {
+    .image-draw-tools:has(.photo-shape-add) .image-draw-solid button { width:30px; }
+    .image-draw-tools:has(.photo-shape-add) .photo-draw-extras button { min-width:35px; padding:0 1px; }
+}
+@media (max-width:700px) and (max-height:540px) {
+    .image-draw-tools:has(.photo-shape-add) button[data-mark-mode] { flex-direction:column; gap:1px; }
+}

@@ -798,7 +798,7 @@
         const marks = Array.from(layer.querySelectorAll(markSelector)).filter(m => !m.dataset.drawingPreview);
         const masks = sharedMasks(layer, r => projected(r, bounds));
         for (const m of marks) if (m.dataset.mode === 'mosaic') masks.push(geometry(m, projection));
-        const render = async (region, changes = new Map(), includeShared = true) => {
+        const render = async (region, changes = new Map(), includeShared = true, renderOptions = {}) => {
             const pad = document.createElement('canvas');
             const scale = 1540 / Math.max(region.width, region.height);
             pad.width = Math.max(1, Math.round(region.width * scale));
@@ -806,9 +806,11 @@
             const ctx = pad.getContext('2d');
             ctx.scale(pad.width / region.width, pad.height / region.height);
             ctx.translate(-region.x, -region.y);
-            ctx.fillStyle = '#334155';
-            ctx.fillRect(region.x, region.y, region.width, region.height);
-            if (image) ctx.drawImage(image, photo.x, photo.y, photo.width, photo.height);
+            if (!renderOptions.inkOnly) {
+                ctx.fillStyle = '#334155';
+                ctx.fillRect(region.x, region.y, region.width, region.height);
+                if (image) ctx.drawImage(image, photo.x, photo.y, photo.width, photo.height);
+            }
             const grid = layer.closest('.shift-photo-compare-grid');
             if (!localLayer(layer)) {
                 for (const w of grid?.querySelectorAll('.shift-photo-compare-image-wrap') || []) {
@@ -833,7 +835,7 @@
                 return clone;
             }).filter(m => m && m.dataset.mode !== 'mosaic');
             const options = { videoFrameMode: 'placeholder' };
-            const rest = image ? await this.photoEffectMarks(ctx, list, projection, image, photo, masks, options) : list;
+            const rest = image ? await this.photoEffectMarks(ctx, list, projection, renderOptions.image || image, photo, masks, options) : list;
             for (const m of rest) await this.drawShiftPhotoCompareLayerMark(ctx, m, projection, options);
             const shared = includeShared && localLayer(layer) && grid?.querySelector('.shift-photo-compare-global-layer');
             if (shared) {
@@ -950,7 +952,7 @@
         if (d.mode === mode || !isShape(mode)) return;
         if (d.mode === 'triangle') mark.querySelector('.shift-photo-triangle-main')?.closest('svg')?.remove();
         if (d.mode === 'rect') mark.querySelector('.shift-photo-rect-dashes')?.remove();
-        delete d.shapeVertices;
+        delete d.shapeVertices; delete d.polygon; delete d.arcSweep;
         mark.classList.replace(d.mode, mode);
         d.mode = mode;
         if (mode === 'triangle') {
@@ -993,7 +995,7 @@
             size, angle: num(data.angle), stretch: source.w * factor / size, stretchY: source.h * factor / size
         });
         target.dataset.fitPhoto = '1';
-        for (const key of [...lensGeometry, 'shapeVertices']) {
+        for (const key of [...lensGeometry, 'shapeVertices', 'polygon']) {
             if (data[key]) target.dataset[key] = data[key];
             else delete target.dataset[key];
         }
@@ -1149,6 +1151,7 @@
             <div class="photo-shape-options" role="group" aria-label="塗りつぶしを変更">
                 <button type="button" data-fill="0"><i class="fa-regular fa-square"></i>枠線のみ</button>
                 <button type="button" data-fill="1"><i class="fa-solid fa-square"></i>塗りつぶし</button>
+                <button type="button" data-op="edit-arc">円弧を編集</button>
                 <button type="button" data-op="vertices"><i class="fa-solid fa-draw-polygon"></i>頂点編集</button>
             </div>
             <section>
@@ -1310,6 +1313,7 @@
             for (const btn of panel.querySelectorAll('[data-fill]')) {
                 btn.setAttribute('aria-pressed', String(selection.every(m => (m.dataset.fillWithBorder || '0') === btn.dataset.fill)));
             }
+            op('edit-arc').hidden = !single || !d.arcSweep;
             op('vertices').hidden = !single || !['rect','triangle'].includes(d.mode);
             panel.querySelector('section').hidden = !local;
             op('lens').setAttribute('aria-pressed', String(!!d.lensZoom));
@@ -1396,6 +1400,7 @@
             const mark = selection[0], d = mark.dataset, layer = mark.closest(layerSelector);
             const bounds = layer.getBoundingClientRect();
             const { photo } = localPhoto(app, layer, bounds);
+            if (op === 'edit-arc') { close(); context.openAnnotation('shape'); return; }
             if (op === 'vertices') { close(); context.openAnnotation('vertices'); return; }
             if (op && !photo) return;
             if (op === 'place' || op === 'size') return beginPosition(mark);
@@ -1666,12 +1671,13 @@
             else previewPosition(area.lens.x + dx * amount, area.lens.y + dy * amount, area);
         };
         const lensState = ({ lensX, lensY, lensWidth, lensHeight, focus }) => ({ lensX, lensY, lensWidth, lensHeight, focus });
-        const dragFrame = (e, key, area) => {
+        const dragFrame = (e, key, area, editOnTap = false) => {
             const { lens, photo } = area, [sx, sy] = grips[key] || [0, 0];
             const c = Math.cos(lens.angle), s = Math.sin(lens.angle);
             const draft = placing, origin = lensState(draft);
             const move = p => {
                 const dx = p.clientX - e.clientX, dy = p.clientY - e.clientY;
+                if (Math.hypot(dx, dy) >= (e.pointerType === 'touch' ? 7 : 3)) editOnTap = false;
                 Object.assign(draft, origin);
                 if (!key) {
                     // Keep the point under the finger stationary relative to the window.
@@ -1698,7 +1704,14 @@
             };
             app.trackShiftPhotoCompareDrawing(e, wrapOf(draft.mark), {
                 move,
-                finish: p => { move(p); delete draft.abort; },
+                finish: p => {
+                    move(p);
+                    delete draft.abort;
+                    if (!editOnTap || placing !== draft) return;
+                    finishPosition(false);
+                    app.selectShiftPhotoCompareMark(draft.mark);
+                    context.openAnnotation('ink');
+                },
                 cancel: () => {
                     delete draft.abort;
                     if (placing === draft) { Object.assign(draft, origin); redraw(); }
@@ -1780,12 +1793,15 @@
             } else if (btn.dataset.dir) nudge(btn.dataset.dir, e.shiftKey);
             else finishPosition(btn.dataset.place === 'ok', true);
         });
-        const placeAtPointer = e => {
+        const placeAtPointer = (e, editOnTap) => {
             e.preventDefault();
             e.stopImmediatePropagation();
             const area = placementBounds();
             if (!area) return finishPosition(false);
-            if (frame.contains(e.target)) return dragFrame(e, placing.panning ? null : e.target.dataset.lensGrip, area);
+            if (frame.contains(e.target) || editOnTap) {
+                const grip = placing.panning ? null : e.target.dataset.lensGrip;
+                return dragFrame(e, grip, area, editOnTap && !grip);
+            }
             const { bounds, photo } = area;
             const x = e.clientX - bounds.left - photo.x, y = e.clientY - bounds.top - photo.y;
             if (x < 0 || y < 0 || x > photo.width || y > photo.height) {
@@ -1826,7 +1842,11 @@
                 move,
                 finish: p => {
                     move(p);
-                    if (!before) return beginPosition(mark);
+                    if (!before) {
+                        beginPosition(mark);
+                        if (placing?.mark === mark) placing.tap = {x:p.clientX, y:p.clientY, time:performance.now()};
+                        return;
+                    }
                     if (Math.hypot(d.lensX - start.x, d.lensY - start.y) > .00001) {
                         app.commitPhotoSelectionEdit({ states: [{ mark, wrap: wrapOf(mark) }] }, before);
                     }
@@ -1838,8 +1858,14 @@
             if (e.button !== 0 || !editable(app, context) || context.cancelDrawing || context.directColor
                 || app._shiftPhotoCompareEyedropperTarget || app._shiftPhotoCompareMarkMode !== 'move') return;
             if (placing) {
+                const tap = placing.tap;
+                delete placing.tap;
                 if (controls.contains(e.target)) return;
-                if (e.target.closest('.shift-photo-compare-grid') && overlay.contains(e.target)) return placeAtPointer(e);
+                if (e.target.closest('.shift-photo-compare-grid') && overlay.contains(e.target)) {
+                    const editOnTap = tap && !placing.panning && performance.now() - tap.time < 410 &&
+                        Math.hypot(e.clientX - tap.x, e.clientY - tap.y) < (e.pointerType === 'touch' ? 20 : 9);
+                    return placeAtPointer(e, editOnTap);
+                }
                 finishPosition(false);
             }
             if (trigger.contains(e.target) || panel.contains(e.target)) return;
@@ -1873,6 +1899,7 @@
                 finishStyle(e.key === 'Enter');
                 return;
             }
+            if (placing) delete placing.tap;
             if (placing && !editable(app, context)) finishPosition(false);
             if (placing && !e.isComposing) {
                 const arrow = Object.hasOwn(directions, e.key);
@@ -1941,7 +1968,7 @@
                 if (!localLayer(layer) && (type === 'childList' || target.dataset.mode === 'mosaic')) {
                     grid.querySelectorAll('.shift-photo-compare-mark-layer:has([data-lens-zoom])').forEach(queue);
                 }
-                if (layer.querySelector('[data-lens-zoom],[data-spotlight],[data-highlighter],[data-arrow-target],.photo-drawing-effects,.photo-registration,[data-line-alpha],[data-fill-alpha],[data-curve],[data-shape-vertices],.photo-custom-ink,[data-mode="arrow"],[data-copy-group]') ||
+                if (layer.querySelector('[data-lens-zoom],[data-spotlight],[data-highlighter],[data-arrow-target],.photo-drawing-effects,.photo-registration,[data-line-alpha],[data-fill-alpha],[data-curve],[data-shape-vertices],[data-arc-sweep],.photo-custom-ink,[data-mode="arrow"],[data-copy-group]') ||
                     layer.parentElement?.querySelector(':scope > .photo-aligned-base')) queue(layer);
             }
         });
@@ -1950,7 +1977,7 @@
                 'class', 'style', 'data-points', 'data-lens-zoom', 'data-lens-x', 'data-lens-y', 'data-lens-width', 'data-lens-height', 'data-spotlight',
                 'data-lens-color', 'data-lens-stroke', 'data-lens-round', 'data-lens-shadow', 'data-lens-leader',
                 'data-lens-caption', 'data-lens-caption-side', 'data-highlighter', 'data-arrow-target', 'data-mode', 'data-color', 'data-size', 'data-angle', 'data-stroke',
-                'data-stretch', 'data-stretch-y', 'data-shape-vertices', 'data-lens-ink', 'data-line-alpha', 'data-fill-alpha', 'data-curve', 'data-dashed',
+                'data-stretch', 'data-stretch-y', 'data-shape-vertices', 'data-arc-sweep', 'data-lens-ink', 'data-line-alpha', 'data-fill-alpha', 'data-curve', 'data-dashed',
                 'data-inner-outline', 'data-outline', 'data-fill-pattern', 'data-fill-with-border', 'data-arrow-head-hidden', 'data-copy-group'
             ] });
             grid.addEventListener('load', e => {

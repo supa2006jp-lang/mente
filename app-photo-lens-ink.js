@@ -1,7 +1,7 @@
 (function () {
     'use strict';
     const P = MaintenanceApp.prototype;
-    const tools = { select: '選択', pen: 'ペン', line: '直線', arrow: '矢印', circle: '丸', rect: '四角' };
+    const tools = { select: '選択', pen: 'ペン', line: '直線', arrow: '矢印', circle: '丸', rect: '四角', triangle: '三角', text:'文字', number:'番号', eraser:'部分消し' };
     const widths = [.009, .019, .037];
     function bounds(xy) {
         const lo = [1, 1], hi = [0, 0];
@@ -33,7 +33,7 @@
                 coords = xy.map((v,i) => limit(origin[i % 2] + (v - origin[i % 2]) * scale[i % 2]));
             }
         }
-        return { ...stroke, xy: coords };
+        return { ...stroke, xy: coords, ...this.photoInkTransformCuts?.(stroke,coords) };
     };
 
     P.photoInkEditor = function (ui) {
@@ -52,18 +52,28 @@
         const controls = row(body), buttons = {};
         const color = node(controls, 'input'); color.type = 'color'; color.setAttribute('aria-label','線の色');
         const size = select(controls, '太さ', ['細', '中', '太'], 1);
+        const width = app.photoNumericField(ui,controls,'線幅 %',1.9,.2,15,.1);
+        width.title='拡大窓の短い辺に対する割合';
+        const palette=app.photoLensPalette(ui,controls,color=>setStyle({color}),true);
+        const details=row(body);
+        const fill=check(details,'塗りつぶす',false);
+        const text=node(node(details,'label','内容','pa-field'),'input');
+        text.type='text';text.maxLength=60;text.setAttribute('aria-label','窓の文字');
+        const number=app.photoNumericField(ui,details,'番号',1,1,9999);
+        const rubber=app.photoNumericField(ui,details,'消し幅 %',7,1,40,.5);
         const stage = node(body, 'div', null, 'pa-pad');
         const canvas = node(stage, 'canvas');
         canvas.tabIndex = 0;
         canvas.setAttribute('aria-label','拡大窓の描画面');
         const ctx = canvas.getContext('2d');
         const description = hint(body, '');
-        const defaults = { color: '#ef2929', width: .019, both: false };
+        const defaults = { color: '#ef2929', width: .019, both: false, fill:false };
+        let label='確認', serial=1;
         let base, box, mark, tool, index, strokes, original, history, future, locked, drag, hover, cycle = [];
         for (const [value, title] of Object.entries(tools)) {
             buttons[value] = button(controls, title, () => {
                 if (drag) return;
-                tool = value; index = -1; cycle = []; refresh();
+                tool = value; index = -1; cycle = []; palette.stop(); refresh();
                 if (tool === 'select') canvas.focus({ preventScroll: true });
             }, 'ink-' + value);
         }
@@ -92,7 +102,7 @@
         function edit(next, selection = index) {
             if (locked || drag) return;
             const result = app.photoLensStrokes(next);
-            if (result.length !== next.length) { refresh(); return say('この窓の描画上限に達しました。不要な線を削除してください。'); }
+            if (result.length !== next.length || result.some((s,i)=>(s.cuts?.length||0)!==(next[i].cuts?.length||0))) { refresh(); return say('この窓の描画上限に達しました。不要な線を削除してください。'); }
             if (JSON.stringify(strokes) !== JSON.stringify(result)) {
                 history.push(snapshot());
                 if (history.length > 80) history.shift();
@@ -105,6 +115,19 @@
             if (index >= 0) edit(strokes.map((s,i) => i === index ? { ...s, ...change } : s));
             else { Object.assign(defaults, change); refresh(); }
         }
+        width.onchange=()=>{
+            width.value=minmax(width.valueAsNumber||.2,.2,15);
+            setStyle({width:Math.round(+width.value*1000)/100000});
+        };
+        fill.onchange=()=>setStyle({fill:fill.checked});
+        text.onchange=()=>{
+            const v=text.value.trim().slice(0,60)||'文字';
+            if(index>=0)setStyle({text:v});else {label=v;text.value=v;}
+        };
+        number.onchange=()=>{
+            const v=Math.round(minmax(number.valueAsNumber||1,1,9999));
+            if(index>=0)setStyle({text:String(v)});else {serial=v;number.value=v;}
+        };
         size.onchange = () => setStyle({ width: widths[+size.value] });
         color.onchange = () => setStyle({ color: color.value });
         both.onchange = () => setStyle({ both: both.checked });
@@ -120,7 +143,14 @@
             let list = strokes;
             if (drag?.stroke) list = drag.drawing ? [...strokes, drag.stroke] :
                 strokes.map((s, i) => i === index ? drag.stroke : s);
+            if(drag?.cut)list=drag.preview||strokes;
             app.paintPhotoLensInk(ctx, box, list);
+            if(drag?.cut){
+                ctx.save();ctx.strokeStyle='#0f172a';ctx.lineWidth=2*factor();
+                const xy=drag.cut.xy;
+                ctx.beginPath();ctx.arc(xy.at(-2)*box.w,xy.at(-1)*box.h,drag.cut.width*Math.min(box.w,box.h)/2,0,Math.PI*2);
+                ctx.stroke();ctx.strokeStyle='#fff';ctx.lineWidth=factor();ctx.stroke();ctx.restore();
+            }
             if (index < 0 || !list[index] || tool !== 'select') return;
             const s = list[index], f = factor(), path = app.photoInkPath(box, s);
             ctx.save();
@@ -151,7 +181,16 @@
             size.value = active.width < .014 ? 0 : active.width < .028 ? 1 : 2;
             color.value = active.color;
             both.checked = active.both;
-            both.disabled = color.disabled = size.disabled = locked || !!drag || (picking && index < 0);
+            const kind=picking?active.tool:tool;
+            const disabled=locked||!!drag||(picking&&index<0)||tool==='eraser';
+            both.disabled=color.disabled=size.disabled=width.disabled=fill.disabled=text.disabled=number.disabled=disabled;
+            width.value=+(active.width*100).toFixed(3);
+            fill.checked=!!active.fill;fill.parentElement.hidden=!['pen','rect','circle','triangle'].includes(kind);
+            text.parentElement.hidden=kind!=='text';number.parentElement.hidden=kind!=='number';
+            text.value=kind==='text'&&picking?active.text:label;number.value=kind==='number'&&picking?active.text:serial;
+            rubber.parentElement.hidden=tool!=='eraser';rubber.disabled=!!drag||locked;
+            details.hidden=Array.from(details.children).every(el=>el.hidden);
+            palette.refresh(active.color,disabled);
             remove.disabled = locked || !!drag || index < 0;
             undo.disabled = locked || !!drag || !history.length;
             redo.disabled = locked || !!drag || !future.length;
@@ -160,7 +199,8 @@
             chooser.disabled = !!drag || (dirty && lenses.length > 1);
             apply.disabled = locked || !!drag || !dirty;
             canvas.style.cursor = picking ? 'default' : 'crosshair';
-            description.textContent = picking ?
+            description.textContent = tool==='eraser'?'なぞった部分だけを消します。元写真は変わりません。消し幅は窓の短辺に対する割合です。':
+                ['number','text'].includes(tool)?'内容を入力して写真を押すか、ドラッグで大きさを指定します。番号は置くたびに進みます。':picking ?
                 '線をドラッグで移動、白い点で変形。重なった線はTabで切り替え。矢印キーで微調整、Deleteで削除できます。' :
                 '描いた線は「選択」で1本ずつ編集できます。' + (both.checked ? 'これから描く線は元写真にも表示します。' : 'これから描く線は拡大窓だけに表示します。');
             say(locked ? 'ロックを解除してから編集してください。' : (index >= 0 ? (index + 1) + '番の' + tools[active.tool] + 'を選択中 ・ ' : '') +
@@ -182,6 +222,7 @@
             canvas.classList.toggle('round', box.mode === 'circle');
             canvas.style.setProperty('--pad-ratio', String(base.width / base.height));
             strokes = app.photoLensStrokes(mark.dataset.lensInk);
+            serial=Math.min(9999,1+Math.max(0,...strokes.filter(s=>s.tool==='number').map(s=>parseInt(s.text)||0)));
             original = JSON.stringify(strokes);
             tool = strokes.length ? 'select' : 'pen';
             history = []; future = []; cycle = []; index = -1; drag = hover = null;
@@ -196,9 +237,10 @@
             ctx.save(); ctx.lineJoin = ctx.lineCap = 'round';
             for (let i = strokes.length - 1; i >= 0; i--) {
                 const s = strokes[i], path = app.photoInkPath(box, s);
+                if(app.photoInkErasedAt(ctx,box,s,x,y))continue;
                 ctx.lineWidth = s.width * Math.min(box.w, box.h) + f * (touch ? 23 : 14);
                 if (ctx.isPointInStroke(path, x, y)) edges.push(i);
-                else if (['circle','rect'].includes(s.tool) && ctx.isPointInPath(path,x,y)) inside.push(i);
+                else if ((s.fill||['circle','rect','triangle','text','number'].includes(s.tool)) && ctx.isPointInPath(path,x,y)) inside.push(i);
             }
             ctx.restore();
             return [...edges, ...inside];
@@ -219,13 +261,24 @@
             if (box.mode === 'circle' && Math.hypot(p[0] - .5, p[1] - .5) > .5) return;
             canvas.focus({ preventScroll: true });
             hover = p;
-            if (tool === 'select') {
+            if(palette.sampling){
+                ctx.clearRect(0,0,canvas.width,canvas.height);ctx.drawImage(base,0,0);app.paintPhotoLensInk(ctx,box,strokes);
+                palette.sample(ctx,p[0]*box.w,p[1]*box.h);paint();return;
+            }
+            if(tool==='eraser'){
+                drag={id:e.pointerId,cut:{xy:[...p,...p],width:minmax(rubber.valueAsNumber||7,1,40)/100}};
+                drag.preview=app.photoEraseLensInk(ctx,box,strokes,drag.cut);
+            } else if (tool === 'select') {
                 const grip = gripAt(p,touch);
                 cycle = hit(p, touch);
                 if (grip < 0 && !cycle.includes(index)) index = cycle[0] ?? -1;
                 if (index < 0) return refresh();
                 drag = { id: e.pointerId, start: p, grip, stroke: strokes[index] };
-            } else drag = { id: e.pointerId, drawing: true, stroke: { ...defaults, tool, xy: [...p, ...p] } };
+            } else {
+                const caption=tool==='text'?label:tool==='number'?String(serial):'';
+                drag={id:e.pointerId,drawing:true,start:p,stroke:{...defaults,tool,text:caption,
+                    xy:caption?app.photoLensLabelBox(tool,caption,p,box):[...p,...p]}};
+            }
             canvas.setPointerCapture(e.pointerId);
             refresh();
         };
@@ -240,12 +293,22 @@
                 return;
             }
             if (e.pointerId !== drag.id) return;
-            if (!drag.drawing) {
+            if (drag.cut) {
+                const xy=drag.cut.xy;
+                if(Math.hypot(p[0]-xy.at(-2),p[1]-xy.at(-1))>.003&&xy.length<1400){
+                    xy.push(...p);
+                    drag.preview=app.photoEraseLensInk(ctx,box,strokes,drag.cut);
+                }
+            } else if (!drag.drawing) {
                 drag.stroke = app.photoInkTransform(strokes[index], drag.grip, p.map((v,k) => v - drag.start[k]));
             } else {
                 const xy = drag.stroke.xy;
                 if (tool === 'pen') {
                     if (Math.hypot(p[0] - xy.at(-2), p[1] - xy.at(-1)) >= .001 && xy.length < 4000) xy.push(...p);
+                } else if(tool==='number'||tool==='text') {
+                    const start=drag.start;
+                    if(Math.abs(p[0]-start[0])*box.w>8*factor()&&Math.abs(p[1]-start[1])*box.h>8*factor())
+                        drag.stroke.xy=[Math.min(p[0],start[0]),Math.min(p[1],start[1]),Math.max(p[0],start[0]),Math.max(p[1],start[1])];
                 } else { xy[2] = p[0]; xy[3] = p[1]; }
             }
             paint();
@@ -253,9 +316,11 @@
         canvas.onpointerup = e => {
             if (e.pointerId !== drag?.id) return;
             canvas.onpointermove(e);
-            const { stroke, drawing } = drag;
+            const { stroke, drawing, preview } = drag;
             drag = null;
+            if(preview)return edit(preview,-1);
             if (drawing) {
+                if(stroke.tool==='number')serial=Math.min(9999,serial+1);
                 const { xy } = stroke;
                 if (xy.length === 4 && xy[0] === xy[2] && xy[1] === xy[3]) xy[2] += xy[0] < .5 ? .0001 : -.0001;
                 edit([...strokes, stroke], -1);
@@ -267,6 +332,7 @@
         };
         keyboard(e => {
             if (drag && e.key === 'Escape') { drag = null; refresh(); return true; }
+            if(palette.sampling&&e.key==='Escape'){palette.stop();refresh();return true;}
             if (!base || drag || locked || tool !== 'select' || e.target !== canvas || e.ctrlKey || e.metaKey || e.altKey) return false;
             if (e.key === 'Tab') {
                 const under = hover ? hit(hover, false) : cycle;

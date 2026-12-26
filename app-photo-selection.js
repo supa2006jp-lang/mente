@@ -547,7 +547,12 @@
             const stroke = Math.max(1, size * (mark.dataset.highlighter ? .16 : .04) * (Number(mark.dataset.stroke) || 1));
             let d = Infinity;
             const corners = this.photoVertices?.(mark.dataset);
-            if (corners) {
+            if (mark.dataset.arcSweep) {
+                const theta=(Number(mark.dataset.angle)||0)*Math.PI/180;
+                const dx=px-box.left-box.width/2,dy=py-box.top-box.height/2;
+                d=this.photoArcDistance(mark.dataset,dx*Math.cos(theta)+dy*Math.sin(theta),dy*Math.cos(theta)-dx*Math.sin(theta),
+                    size*(Number(mark.dataset.stretch)||1),size*(Number(mark.dataset.stretchY)||1));
+            } else if (corners) {
                 const theta = (Number(mark.dataset.angle) || 0) * Math.PI / 180;
                 const dx = px - box.left - box.width / 2, dy = py - box.top - box.height / 2;
                 const hit = this.photoPolygonHit(corners, dx * Math.cos(theta) + dy * Math.sin(theta),

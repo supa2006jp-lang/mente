@@ -6,25 +6,37 @@
         rect: [[-.5, -.5],[.5, -.5],[.5, .5],[-.5, .5]]
     };
     const cross = (a, b, c) => (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    // A straight section may contain an added handle. Backtracking, zero
+    // length edges, non-adjacent touches and self-intersections are invalid.
     function simple(v) {
         const n = v.length;
+        if (n < 3 || n > 120) return false;
+        const between = (a,b,p) => p.every((x,i) => Math.min(a[i],b[i]) <= x && x <= Math.max(a[i],b[i]));
+        let area = 0;
         for (let i = 0; i < n; i++) {
-            if (Math.abs(cross(v[i], v[(i + 1) % n], v[(i + 2) % n])) < .0001) return false;
+            const a = v[i], b = v[(i+1)%n], next = v[(i+2)%n];
+            if (Math.hypot(a[0]-b[0],a[1]-b[1]) < .00001) return false;
+            if (!cross(a,b,next) && !between(a,next,b)) return false;
+            area += a[0]*b[1]-a[1]*b[0];
+            for (let j = i+2; j < n; j++) {
+                if (!i && j === n-1) continue;
+                const c = v[j], d = v[(j+1)%n];
+                if (Math.max(a[0],b[0]) < Math.min(c[0],d[0]) || Math.max(c[0],d[0]) < Math.min(a[0],b[0]) ||
+                    Math.max(a[1],b[1]) < Math.min(c[1],d[1]) || Math.max(c[1],d[1]) < Math.min(a[1],b[1])) continue;
+                if (cross(a,b,c)*cross(a,b,d) <= 0 && cross(c,d,a)*cross(c,d,b) <= 0) return false;
+            }
         }
-        if (n === 3) return true;
-        const crosses = (a, b, c, d) => cross(a,b,c) * cross(a,b,d) <= 0 && cross(c,d,a) * cross(c,d,b) <= 0;
-        const [a,b,c,d] = v;
-        return !crosses(a,b,c,d) && !crosses(a,d,b,c);
+        return Math.abs(area) > .00001;
     }
     // Persist coordinates in the mark's unrotated, unit-size coordinate system.
     // Scaling and rotating the mark therefore never rewrite its vertices.
     P.photoVertices = function (d) {
         if (!d || !['triangle','rect'].includes(d.mode) || !d.shapeVertices) return null;
         let v = d.shapeVertices;
-        if (typeof v === 'string' && v.length < 512) {
+        if (typeof v === 'string' && v.length <= 5800) {
             try { v = JSON.parse(v); } catch { return null; }
         }
-        return Array.isArray(v) && v.length === shapes[d.mode].length && v.every(a =>
+        return Array.isArray(v) && (d.polygon === '1' ? v.length <= 120 : v.length === shapes[d.mode].length) && v.every(a =>
             Array.isArray(a) && a.length === 2 && a.every(x => Number.isFinite(x) && Math.abs(x) <= .5)) && simple(v) ? v : null;
     };
     P.photoPolygonHit = function (vertices, x, y, width, height) {
@@ -69,7 +81,7 @@
             return;
         }
         const bar = row(body);
-        const chooser = select(bar, '図形', marks.map((m,i) => photoName(wrapOf(m)) + ' ・ ' + names[m.dataset.mode] +
+        const chooser = select(bar, '図形', marks.map((m,i) => photoName(wrapOf(m)) + ' ・ ' + (m.dataset.polygon ? '多角形' : names[m.dataset.mode]) +
             ' ' + (i + 1) + (app.isShiftPhotoCompareMarkLocked(m) ? '（ロック中）' : '')), Math.max(0, marks.findIndex(m => selected.includes(m))));
         const fit = button(bar, '全体を見る', () => { full = !full; background(); }, 'vertex-fit');
         const undo = button(bar, '戻す', () => { if (history.length) { future.push(snapshot()); restore(history.pop()); } }, 'undo');
@@ -78,13 +90,30 @@
             if (locked || drag) return;
             remember(); vertices = initial(null); standard = true; paint();
         }, 'vertex-reset');
-        hint(body, '白い点をドラッグして角を移動します。下の番号を選んで矢印キーでも調整できます（Shiftで10画素）。');
+        hint(body, '白い点をドラッグ、矢印キーで微調整。辺を押すと頂点を追加できます。');
         const stage = node(body, 'div', null, 'pa-pad pa-vertices');
         const canvas = node(stage, 'canvas');
         canvas.tabIndex = 0; canvas.setAttribute('aria-label', '図形の頂点を編集');
         const ctx = canvas.getContext('2d');
         const toolbar = row(body);
         const grips = Array.from({length:4}, (_,i) => button(toolbar, '頂点 ' + (i + 1), () => { active = i; paint(); }, 'vertex-' + i));
+        const list = select(toolbar,'頂点を選択',[]);
+        list.onchange = () => { active = +list.value; paint(); };
+        const extra = button(toolbar,'頂点追加', () => insert(active,.5),'vertex-add');
+        const remove = button(toolbar,'頂点削除', () => {
+            if (locked || drag || vertices.length <= 3) return;
+            const next = vertices.filter((_,i) => i !== active);
+            if (!app.photoVertexPose(next,box,+mark.dataset.size)) return say('削除すると辺が交差します。');
+            remember(); vertices = next; standard = false; active %= vertices.length; paint();
+        },'vertex-delete');
+        function insert(i,t) {
+            if (locked || drag || vertices.length >= 120) return;
+            const a = vertices[i], b = vertices[(i+1)%vertices.length];
+            const next = vertices.slice();
+            next.splice(i+1,0,a.map((x,k)=>x + t*(b[k]-x)));
+            if (!app.photoVertexPose(next,box,+mark.dataset.size)) return say('この辺には追加できません。');
+            remember(); vertices = next; active = i+1; standard = false; paint();
+        }
         const position = node(toolbar, 'span', '', 'pa-hint');
         let mark, scene, box, vertices, original, standard, active, full, area, base, seq = 0, locked, drag, history, future;
         const initial = points => (points || shapes[mark.dataset.mode]).map(([x,y]) => [x * box.w, y * box.h]);
@@ -98,10 +127,11 @@
             const p = pose();
             if (!p) return;
             commit(() => {
-                if (standard) delete mark.dataset.shapeVertices;
+                if (standard) { delete mark.dataset.shapeVertices; delete mark.dataset.polygon; }
                 else {
                     app.applyShiftPhotoCompareSettingsToMark(mark, { size: p.size, stretch: p.stretch, stretchY: p.stretchY });
                     mark.dataset.shapeVertices = p.shapeVertices;
+                    if (vertices.length !== shapes[mark.dataset.mode].length) mark.dataset.polygon = '1';
                     mark.style.left = p.x * 100 / scene.bounds.width + '%';
                     mark.style.top = p.y * 100 / scene.bounds.height + '%';
                     mark.dataset.fitPhoto = '1';
@@ -135,19 +165,30 @@
             ctx.save(); ctx.lineWidth = f * 1.6; ctx.setLineDash([5 * f,4 * f]); ctx.strokeStyle = '#f8fafc'; ctx.stroke(path); ctx.restore();
             ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.font = 'bold ' + f * 12 + 'px sans-serif';
             coords.forEach(([x,y],i) => {
+                if (vertices.length > 14 && active !== i) {
+                    ctx.beginPath(); ctx.arc(x,y,4*f,0,Math.PI*2);ctx.fillStyle='#fff';ctx.fill();
+                    ctx.strokeStyle='#073145';ctx.lineWidth=f;ctx.stroke();return;
+                }
                 ctx.beginPath(); ctx.arc(x,y,(active === i ? 12 : 10) * f,0,Math.PI * 2);
                 ctx.fillStyle = active === i ? '#5eead4' : '#fff'; ctx.fill();
                 ctx.strokeStyle = '#073145'; ctx.lineWidth = 2 * f; ctx.stroke();
                 ctx.fillStyle = '#0a2033'; ctx.fillText(String(i+1),x,y);
             });
-            grips.forEach((b,i) => { b.hidden = i >= vertices.length; b.disabled = !!drag; b.setAttribute('aria-pressed', String(active === i)); });
+            extra.disabled = locked || !!drag || vertices.length >= 120;
+            remove.disabled = locked || !!drag || vertices.length <= 3;
+            if (list.options.length !== vertices.length) {
+                list.replaceChildren(...vertices.map((_,i) => new Option('頂点 '+(i+1),String(i))));
+            }
+            list.value = String(active); list.disabled = !!drag;
+            list.parentElement.hidden = vertices.length <= 4;
+            grips.forEach((b,i) => { b.hidden = vertices.length > 4 || i >= vertices.length; b.disabled = !!drag; b.setAttribute('aria-pressed', String(active === i)); });
             position.textContent = 'X ' + Math.round(cx - scene.photo.x) + '　Y ' + Math.round(cy - scene.photo.y);
             apply.disabled = locked || !!drag || !dirty || !valid;
             chooser.disabled = !!drag || dirty;
             undo.disabled = !!drag || !history.length; redo.disabled = !!drag || !future.length;
             fit.disabled = !!drag; reset.disabled = locked || !!drag || (!dirty && !mark.dataset.shapeVertices) || standard;
             say(locked ? 'ロックを解除してから編集してください。' : !valid ? '辺を交差させず、頂点を離してください。' :
-                '頂点 ' + (active + 1) + ' を選択中' + (mark.dataset.copyGroup || mark.dataset.lensGroup ? ' ・ 連動先にも反映' : ''));
+                (drag?.snap ? drag.snap + 'に吸着 ・ ' : '') + '頂点 ' + (active + 1) + ' を選択中' + (mark.dataset.copyGroup || mark.dataset.lensGroup ? ' ・ 連動先にも反映' : ''));
         }
         async function background() {
             const id = ++seq;
@@ -200,7 +241,17 @@
         canvas.onpointerdown = e => {
             if (!scene || locked || drag || e.button) return;
             const i = near(e);
-            if (i < 0) return;
+            if (i < 0) {
+                const p = point(e); let nearest = 10 * area.width / canvas.clientWidth, hit;
+                for (let j=0;j<vertices.length;j++) {
+                    const a = world(vertices[j],box), b = world(vertices[(j+1)%vertices.length],box);
+                    const dx=b[0]-a[0],dy=b[1]-a[1],t=((p[0]-a[0])*dx+(p[1]-a[1])*dy)/(dx*dx+dy*dy||1);
+                    const d = Math.hypot(a[0]+t*dx-p[0],a[1]+t*dy-p[1]);
+                    if (t > 0 && t < 1 && d < nearest) { hit=[j,t]; nearest=d; }
+                }
+                if (hit) insert(...hit);
+                return;
+            }
             e.preventDefault(); canvas.setPointerCapture(e.pointerId); canvas.focus({ preventScroll: true });
             active = i;
             drag = { id: e.pointerId, before: snapshot(), p: point(e), origin: world(vertices[i], box) };
@@ -214,7 +265,10 @@
             if (Math.hypot(p[0]-drag.p[0], p[1]-drag.p[1]) < .001) {
                 vertices = drag.before.vertices; standard = drag.before.standard;
             } else {
-                vertices = moved(p.map((v,k) => drag.origin[k] + v - drag.p[k]));
+                const pt = p.map((v,k) => drag.origin[k] + v - drag.p[k]);
+                const snapped = !e.altKey && app.snapPhotoScenePoint?.(scene,pt,[mark],9*area.width/canvas.clientWidth);
+                vertices = moved(snapped || pt);
+                drag.snap = snapped?.label;
                 standard = false;
             }
             paint();
@@ -236,6 +290,7 @@
             if ((e.ctrlKey || e.metaKey) && /^(z|y)$/i.test(e.key)) {
                 (e.shiftKey || e.key.toLowerCase() === 'y' ? redo : undo).click(); return true;
             }
+            if (e.key === 'Delete' && e.target.tagName !== 'SELECT') { remove.click(); return true; }
             if (!e.target.matches('canvas,[data-anno-action^="vertex-"]') || !/^Arrow(Up|Down|Left|Right)$/.test(e.key)) return false;
             const [x,y] = world(vertices[active], box), step = e.shiftKey ? 10 : 1;
             const next = moved([x + step * ((e.key === 'ArrowRight') - (e.key === 'ArrowLeft')),

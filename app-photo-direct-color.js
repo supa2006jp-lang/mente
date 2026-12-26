@@ -301,8 +301,9 @@
     function polygonHit(mark, x, y) {
         const d = mark.dataset, p = localPoint(mark, x, y), size = Number(d.size) || 56;
         const corners = P.photoVertices(d);
-        if (!corners) return null;
-        const hit = P.photoPolygonHit(corners, p.x, p.y, size, size);
+        if (!corners && !d.arcSweep) return null;
+        const hit = d.arcSweep ? { distance:P.photoArcDistance(d,p.x,p.y,size,size) } :
+            P.photoPolygonHit(corners, p.x, p.y, size, size);
         const distance = hit.distance - Math.max(1, size * .04 * (Number(d.stroke) || 1));
         if (hit.inside && solidShape(d) && d.fillAlpha !== '0') return solidInk();
         if (d.lineAlpha === '0') return null;
@@ -313,7 +314,7 @@
         return null;
     }
     function markHit(ctx, mark, x, y, fragment) {
-        if (mark.dataset.shapeVertices) return polygonHit(mark, x, y);
+        if (mark.dataset.shapeVertices || mark.dataset.arcSweep) return polygonHit(mark, x, y);
         switch (mark.dataset.mode) {
             case 'text': case 'number': return textHit(ctx, mark, x, y);
             case 'boxedText': case 'callout':
@@ -375,6 +376,10 @@
             + (mark.dataset.innerOutline === '1' ? Number(mark.dataset.innerOutlineWidth) || 0 : 0);
         if (mark.dataset.curve) return bendDistance(mark, x, y) <= edge + 10 + Number(mark.dataset.size) * .04 * Number(mark.dataset.stroke);
         const pad = edge + 10 / Math.max(0.05, Math.min(Number(mark.dataset.stretch) || 1, Number(mark.dataset.stretchY) || 1));
+        if (mark.dataset.arcSweep) {
+            const size = Number(mark.dataset.size) || 56;
+            return P.photoArcDistance(mark.dataset,p.x,p.y,size,size) <= pad + size*.04*(+mark.dataset.stroke||1);
+        }
         if (mark.dataset.shapeVertices) {
             const v = P.photoVertices(mark.dataset), size = Number(mark.dataset.size) || 56;
             if (!v) return false;

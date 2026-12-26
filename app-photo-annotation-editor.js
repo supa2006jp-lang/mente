@@ -11,7 +11,7 @@
         !c._disposed && !c._applyingImageSnapshot && !c._imageComparison && !app._shiftPhotoCompareAnimationState?.playing;
     const names = { circle: '丸', rect: '四角', triangle: '三角', arrow: '矢印', dimension: '寸法', xmark: 'バツ',
         freehand: 'ペン', polyline: '折れ線', text: '文字', boxedText: '枠付き文字', callout: '吹き出し', number: '番号' };
-    const tabs = { align: '位置合わせ', ink: '窓に描画', vertices: '頂点編集', layout: '配置調整', copy: '写真間コピー', sets: '描画セット', style: '線・透明度', notes: '番号一覧' };
+    const tabs = { align: '位置合わせ', ink: '窓に描画', vertices: '頂点編集', layout: '配置調整', shape: '図形追加', repeat: '連続複製', measure: '寸法測定', copy: '写真間コピー', sets: '描画セット', style: '線・透明度', notes: '番号一覧' };
     function node(parent, tag, text, cls) {
         const el = document.createElement(tag);
         if (cls) el.className = cls;
@@ -101,7 +101,7 @@
         const host = overlay.querySelector('.image-edit-common-tools') || overlay.querySelector('.photo-draw-extras');
         const trigger = button(host, '', () => context.openAnnotation(), 'open', 'photo-annotation-trigger');
         trigger.innerHTML = '<i class="fa-solid fa-layer-group" aria-hidden="true"></i><span>比較・注釈</span><small>注釈</small>';
-        trigger.title = '位置合わせ・左右比較・変化を強調・拡大窓に描画・頂点編集・配置調整・写真間コピー・描画セット・透明度・番号一覧';
+        trigger.title = '位置合わせ・左右比較・変化を強調・拡大窓に描画・頂点編集・自動囲み・配置調整・多角形・自由塗り・円弧矢印・連続複製・寸法測定・写真間コピー・描画セット・透明度・番号一覧';
         trigger.setAttribute('aria-label','比較・注釈');
         trigger.setAttribute('aria-haspopup','dialog');
         const appearancePanel = overlay.querySelector('#photo-appearance');
@@ -170,7 +170,8 @@
                 node, row, button, select, check, hint, photoName, wrapOf, stateOf, markSelector, minmax, names,
                 keyboard(fn) { handleKey = fn; } };
             cleanup = ({ align: app.photoPrecisionEditor, ink: app.photoInkEditor, vertices: app.photoVertexEditor,
-                layout: app.photoLayoutEditor, copy: copyTools, sets: setTools, style: appearance, notes: numbers })[key](ui);
+                layout: app.photoLayoutEditor, shape: app.photoShapeStudio, repeat: app.photoRepeatEditor,
+                measure: app.photoMeasureEditor, copy: copyTools, sets: setTools, style: appearance, notes: numbers })[key](ui);
         };
         for (const [key, label] of Object.entries(tabs)) {
             buttons[key] = button(nav, label, () => { if (current !== key) render(key); });
@@ -185,7 +186,7 @@
             selected = app.getShiftPhotoCompareSelectedMarks().filter(m => grid.contains(m) && m.matches(markSelector));
             const first = selected[0]?.dataset;
             contextText.textContent = selected.length ? photoName(wrapOf(selected[0])) + ' ・ ' + selected.length + '件選択中' : wraps.length + '枚';
-            if (!key) key = first?.lensZoom ? 'ink' : first?.mode === 'number' || first?.numberLegend ? 'notes' :
+            if (!key) key = first?.lensZoom ? 'ink' : first?.arcSweep ? 'shape' : first?.mode === 'dimension' ? 'measure' : first?.polygon ? 'vertices' : first?.mode === 'number' || first?.numberLegend ? 'notes' :
                 first && !['text','boxedText','callout'].includes(first.mode) ? 'style' :
                 wraps.length > 1 ? (first ? 'copy' : 'align') : 'sets';
             checkLayout();
@@ -213,6 +214,7 @@
         }, { signal, capture: true });
         signal.addEventListener('abort', () => { cleanup?.(); cleanup = null; close(); dialog.remove(); trigger.remove(); delete context.openAnnotation; });
         bendControls(app, overlay, context, signal);
+        app.initializePhotoAssist164(overlay, context, signal);
     };
 
     function hintOnly(parent, text) { hint(parent, text); }
