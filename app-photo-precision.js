@@ -98,6 +98,7 @@
         let mode = ['wipe','diff'].includes(ui.context._comparisonView) ? ui.context._comparisonView : 'points';
         let points = [], focus = -1, pair, images, blocked, solved, solvedBase, drag, count = 2;
         const order=['左上','右上','右下','左下'];
+        let shortcut=ui.context._comparisonShortcut;
         let frame = 0, hideTimer = 0, comparison, difference;
         for (const [key, label] of Object.entries({ points: '目印を指定', blend: '重ねる', wipe: '左右比較', diff: '変化を強調' })) {
             tabs[key] = button(menu, label, () => { if (!drag) { mode = key; draw(); } }, 'view-' + key);
@@ -106,6 +107,15 @@
         const flat=button(methods,'2点で合わせる',()=>changeKind(2),'align-two');
         const perspective=button(methods,'台形補正（四隅）',()=>changeKind(4),'align-four');
         const rectify=select(methods,'補正方法',['両方を正面に整える','基準の四隅に合わせる']);
+        const follow=check(methods,'図形も追従',false);
+        const status=node(methods,'span','','pa-hint');
+        follow.setAttribute('aria-label','図形も追従');
+        follow.onchange=draw;
+        const plan=(scene,index,record)=>app.photoTransformPlan(scene,images[index].img,record,images[index].registration);
+        const projected=(scene,index)=>{
+            const record=index?solved:solvedBase;
+            return follow.checked&&record?plan(scene,index,record).changes:new Map();
+        };
         rectify.onchange=()=>{comparison=difference=null;draw();};
         function changeKind(n) {
             if(n===count||drag||blocked)return;
@@ -117,6 +127,7 @@
                     }
                 }catch{return say('台形補正には端末から読み込んだ写真を使ってください。');}
             }
+            follow.checked=n===4;
             count=n;points=[];focus=-1;comparison=difference=null;output.clear();draw();
         }
         const guide = hint(body, '');
@@ -161,9 +172,11 @@
         const help = hint(body, '');
         const updateRegistration = (record,index=1) => {
             const wrap = pair[index], layer = wrap.querySelector('.shift-photo-compare-mark-layer');
+            const changes=follow.checked?plan(app.photoReviewScene(wrap),index,record).changes:null;
             layer.querySelector('.photo-registration')?.remove();
             if (record) layer.insertAdjacentHTML('beforeend', app.photoRegistrationHTML(record));
             app.renderPhotoRegistration(layer);
+            if(changes?.size)app.applyPhotoTransformPlan(wrap,changes);
             // A calibration made before a different scale is unsafe to reuse.
             const before=images[index].registration?.matrix||[1,0];
             const after=record?.matrix||[1,0];
@@ -186,7 +199,7 @@
         const apply = primary('この位置で適用', () => { if (solved) save(solved); });
         const hasMasks = () => [...pair, global].some(w => w?.querySelector(markSelector + '[data-mode="mosaic"]'));
         const output = app.installPhotoComparisonOutput(ui,{
-            viewer,canvas,settings,schedule,updateRegistration,applyPosition,hasMasks,
+            viewer,canvas,settings,schedule,updateRegistration,applyPosition,hasMasks,projected,
             invalidate(){difference=null;},ensureDifference,guide,
             state:()=>({pair,images,solved,solvedBase,mode,blocked,comparison,difference,value:+ranges[mode]?.el.value,
                 tint:+tint.value,brightness:light.checked,stats:stats.textContent,sensitivity:+ranges.diff.el.value,
@@ -259,6 +272,12 @@
                 output.paint();
             }
             output.overlay();
+            if(shortcut&&mode==='diff'){
+                const dest=shortcut==='batch'?'comparison-batch':'comparison-tools';
+                shortcut=null;
+                const action=body.querySelector('[data-anno-action="'+dest+'"]');
+                action?.click();action?.scrollIntoView({block:'nearest'});
+            }
         }
         function paintPins() {
             panes.forEach(({ canvas: c, title, holder }, j) => {
@@ -315,6 +334,7 @@
             solved = solvedBase = null; say('');
             if (blocked) return;
             const { img, registration } = images[1];
+            status.textContent='';
             if(count===4&&points.length===8){
                 const ref=images[0].img;
                 const match=app.photoPerspectivePair(points,ref.naturalHeight/ref.naturalWidth,img.naturalHeight/img.naturalWidth,
@@ -337,13 +357,21 @@
                 const j = Math.floor(points.length / 2), step = points.length % 2 + 1;
                 guide.textContent = j < 2 ? photoName(pair[j]) + 'で ' + step + '点目' + (j ? '（基準の' + step + 'と同じ場所）' : '') + 'を押してください' :
                     '4点を調整できます。「重ねる」「左右比較」「変化を強調」で補正案を確認できます。';
-                help.textContent = '離れた目印を同じ順で2点ずつ指定。目印はドラッグか矢印キーで1画素ずつ移動できます（Shiftで10画素）。適用後も図形は今の位置に残ります。';
+                help.textContent = '離れた目印を同じ順で2点ずつ指定。目印はドラッグか矢印キーで1画素ずつ移動できます（Shiftで10画素）。';
                 if(count===4){
                     const side=Math.floor(points.length/4),k=points.length%4;
                     guide.textContent=side<2?photoName(pair[side])+' の '+(k+1)+'点目（'+order[k]+'）を押してください':
                         '四隅をドラッグで調整し、重ねる・左右比較・変化を強調で確認できます。';
-                    help.textContent='同じ平面の左上 → 右上 → 右下 → 左下を2枚とも指定します。図形は元の位置に残ります。補正する写真の寸法基準は解除されます。';
+                    help.textContent='同じ平面の左上 → 右上 → 右下 → 左下を2枚とも指定します。補正する写真の寸法基準は解除されます。';
                 }
+                if(follow.checked){
+                    help.textContent+=' 図形は写真に合わせて変形し、文字・画像は中心を移動します。共通レイヤーは固定です。';
+                    if(solved&&!drag){
+                        const plans=[solvedBase,solved].map((record,i)=>record&&plan(app.photoReviewScene(pair[i]),i,record)).filter(Boolean);
+                        const total=plans.reduce((n,p)=>n+p.changes.size,0),skipped=plans.reduce((n,p)=>n+p.skipped,0);
+                        status.textContent='追従 '+total+'件'+(skipped?' ・ ロックや範囲外など '+skipped+'件は固定':'');
+                    }
+                }else help.textContent+=' 図形は元の位置に残ります。';
                 pins.forEach((b,i)=>{
                     b.hidden=i>=count*2;b.disabled=!points[i];b.setAttribute('aria-pressed',String(i===focus));
                     b.textContent=(i<count?'基準 ':'補正 ')+(count===4?order[i%4]:1+i%2);
@@ -372,6 +400,7 @@
             points = []; focus = -1; drag = comparison = difference = null;
             const masks = hasMasks();
             images = pair.map(w => ({ img: w.querySelector(':scope > img'), registration: app.photoRegistration(w) }));
+            follow.checked=count===4||images.some(s=>s.registration?.matrix?.length===9);
             blocked = masks || images.some(({ img }) => !img?.naturalWidth);
             guide.textContent = masks ? 'モザイクの範囲を保つため、位置合わせ・比較はモザイクを入れる前に行ってください。' : '写真を読み込んでいます。';
             if (!blocked) images.forEach((s, i) => {
@@ -502,7 +531,9 @@
         base.onchange = () => load(base);
         target.onchange = () => load(target);
         load();
-        const refresh = () => { if (blocked) load(); };
+        const startFour=!!ui.context._startPerspective;
+        if(startFour&&!blocked)changeKind(4);
+        const refresh = () => { if (blocked) {load();if(startFour&&!blocked)changeKind(4);} };
         const imgs = wraps.map(w => w.querySelector(':scope > img')).filter(Boolean);
         imgs.forEach(img => img.addEventListener('load', refresh));
         return () => {

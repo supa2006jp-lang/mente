@@ -11,7 +11,8 @@
         !c._disposed && !c._applyingImageSnapshot && !c._imageComparison && !app._shiftPhotoCompareAnimationState?.playing;
     const names = { circle: '丸', rect: '四角', triangle: '三角', arrow: '矢印', dimension: '寸法', xmark: 'バツ',
         freehand: 'ペン', polyline: '折れ線', text: '文字', boxedText: '枠付き文字', callout: '吹き出し', number: '番号' };
-    const tabs = { align: '位置合わせ', ink: '窓に描画', vertices: '頂点編集', layout: '配置調整', shape: '図形追加', contour: '輪郭・角丸', leaders: '引き出し矢印', repeat: '連続複製', measure: '寸法測定', copy: '写真間コピー', sets: '描画セット', style: '線・透明度', notes: '番号一覧', favorites: 'お気に入り' };
+    const tabs = { align: '位置合わせ', ink: '窓に描画', vertices: '頂点編集', layout: '配置調整', shape: '図形追加', contour: '輪郭・角丸', leaders: '引き出し矢印', repeat: '連続複製', measure: '寸法測定', copy: '写真間コピー', sets: '描画セット', style: '線・透明度', notes: '番号一覧', favorites: 'お気に入り',
+        unify:'サイズ統一', combine:'合体・型抜き', redraw:'線の修正', crop:'自由切抜き', sync:'同期拡大', metrics:'寸法比較', sheet:'部位比較' };
     function node(parent, tag, text, cls) {
         const el = document.createElement(tag);
         if (cls) el.className = cls;
@@ -137,6 +138,27 @@
         const say = text => { status.textContent = text; };
         const buttons = {};
         let selected, wraps, global, current, cleanup, handleKey;
+        // Chromium can suppress the synthetic click on a quick tap after
+        // dragging on a touch-action:none canvas. Accept one stationary tap
+        // on the same enabled control, never a scroll or a second finger.
+        let press=null;
+        dialog.addEventListener('touchstart',e=>{
+            const el=e.target.closest('button[data-anno-action],button[data-anno-tab]');
+            press=el&&!el.disabled&&current!=='measure'&&e.touches.length===1?
+                {el,pt:e.touches[0],time:e.timeStamp}:null;
+        },{passive:true});
+        const sameTap=(pt,first)=>pt?.identifier===first.identifier&&Math.hypot(pt.clientX-first.clientX,pt.clientY-first.clientY)<=10;
+        dialog.addEventListener('touchmove',e=>{
+            if(press&&(e.touches.length!==1||!sameTap(e.touches[0],press.pt)))press=null;
+        },{passive:true});
+        dialog.addEventListener('touchcancel',()=>{press=null;},{passive:true});
+        dialog.addEventListener('touchend',e=>{
+            const tap=press;press=null;
+            if(!tap||!dialog.open||tap.el.disabled||!e.cancelable||e.touches.length||e.changedTouches.length!==1||e.timeStamp-tap.time>650)return;
+            const p=e.changedTouches[0];
+            if(!sameTap(p,tap.pt)||!tap.el.contains(document.elementFromPoint(p.clientX,p.clientY)))return;
+            e.preventDefault();tap.el.focus({preventScroll:true});tap.el.click();
+        },{passive:false});
         const done = (before, states, message, select = []) => {
             if (!states?.length || !active(app, context)) return say('変更できる対象がありません。');
             close();
@@ -160,6 +182,7 @@
             cleanup = handleKey = null;
             current = key;
             for (const [name, b] of Object.entries(buttons)) b.setAttribute('aria-pressed', String(name === key));
+            if (nav.scrollHeight>nav.clientHeight) buttons[key].scrollIntoView({block:'nearest',inline:'nearest'});
             body.replaceChildren();
             body.scrollTop = 0;
             actions.replaceChildren();
@@ -171,7 +194,9 @@
                 keyboard(fn) { handleKey = fn; } };
             cleanup = ({ align: app.photoPrecisionEditor, ink: app.photoInkEditor, vertices: app.photoVertexEditor,
                 layout: app.photoLayoutEditor, shape: app.photoShapeStudio, contour: app.photoContourEditor, leaders: app.photoLeaderEditor, repeat: app.photoRepeatEditor,
-                measure: app.photoMeasureEditor, copy: copyTools, sets: setTools, style: appearance, notes: numbers, favorites: app.photoFavoriteEditor })[key](ui);
+                measure: app.photoMeasureEditor, copy: copyTools, sets: setTools, style: appearance, notes: numbers, favorites: app.photoFavoriteEditor,
+                unify:app.photoUnifyEditor, combine:app.photoBooleanEditor, redraw:app.photoRedrawEditor, crop:app.photoClipEditor,
+                sync:app.photoSyncEditor, metrics:app.photoMetricEditor, sheet:app.photoSheetEditor })[key](ui);
         };
         for (const [key, label] of Object.entries(tabs)) {
             buttons[key] = button(nav, label, () => { if (current !== key) render(key); });
@@ -186,6 +211,8 @@
             selected = app.getShiftPhotoCompareSelectedMarks().filter(m => grid.contains(m) && m.matches(markSelector));
             const first = selected[0]?.dataset;
             contextText.textContent = selected.length ? photoName(wrapOf(selected[0])) + ' ・ ' + selected.length + '件選択中' : wraps.length + '枚';
+            if (!key && first?.mode === 'image') key='crop';
+            if (!key && first?.mode === 'freehand') key='redraw';
             if (!key) key = first?.lensZoom ? 'ink' : first?.arcSweep ? 'shape' : first?.leaderId || first?.leaderFor ? 'leaders' : first?.mode === 'dimension' || first?.measureKind ? 'measure' : first?.extraContours || first?.cornerRound ? 'contour' : first?.polygon ? 'vertices' : first?.mode === 'number' || first?.numberLegend ? 'notes' :
                 first && !['text','boxedText','callout'].includes(first.mode) ? 'style' :
                 wraps.length > 1 ? (first ? 'copy' : 'align') : 'sets';
@@ -199,7 +226,7 @@
         for (const type of ['pointerdown','pointerup','wheel','input','change','paste']) dialog.addEventListener(type, e => e.stopPropagation());
         // Keep the photograph's global shortcuts out of the modal editor.
         window.addEventListener('keydown', e => {
-            if (!dialog.open || e.isComposing) return;
+            if (!dialog.open || e.isComposing || overlay.querySelector('.photo-tool-finder[open]')) return;
             if (handleKey?.(e)) e.preventDefault();
             else if (e.key === 'Escape') { e.preventDefault(); close(); }
             else if (e.key === 'Enter' && current === 'sets' && e.target.tagName === 'INPUT' && e.target.type === 'text') {
@@ -215,6 +242,7 @@
         signal.addEventListener('abort', () => { cleanup?.(); cleanup = null; close(); dialog.remove(); trigger.remove(); delete context.openAnnotation; });
         bendControls(app, overlay, context, signal);
         app.initializePhotoAssist164(overlay, context, signal);
+        app.installPhotoFinder(overlay,context,signal,header,tabs);
     };
 
     function hintOnly(parent, text) { hint(parent, text); }

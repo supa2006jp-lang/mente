@@ -102,6 +102,88 @@
     };
 
 
+    P.photoReviewArea=function(box,w,h) {
+        if(!box||!(w>0&&h>0)||![box.x,box.y,box.right,box.bottom].every(Number.isFinite)||
+            box.right<=box.x||box.bottom<=box.y)return null;
+        const width=(box.right-box.x)*w,height=(box.bottom-box.y)*h;
+        const span=Math.max(width,height*1.5,Math.min(w,h)*.11)*1.48;
+        const a=Math.min(w,span),b=Math.min(h,span/1.5);
+        return {x:clamp((box.x+box.right)*w/2-a/2,0,w-a),y:clamp((box.y+box.bottom)*h/2-b/2,0,h-b),w:a,h:b};
+    };
+    function reviewPanel(ui,api,parent,regionList,toggle,schedule){
+        const {app,button,row,node}=ui;
+        const box=node(parent,'section',null,'pa-review');
+        box.hidden=true;
+        const top=row(box),views=node(box,'div',null,'pa-review-pair'),bottom=row(box);
+        const status=node(top,'strong');
+        status.setAttribute('role','status');
+        const fold=button(top,'拡大を閉じる',()=>{expanded=!expanded;update();schedule();},'review-fold');
+        const previous=button(bottom,'前へ',()=>step(-1),'review-back');
+        const following=button(bottom,'次へ',()=>step(1),'review-next');
+        const done=button(bottom,'確認済み',()=>{if(checked.has(index))checked.delete(index);else checked.add(index);update();},'review-done');
+        const pending=button(bottom,'未確認へ',()=>step(1,true),'review-open');
+        const include=button(bottom,'出力に含める',()=>toggle(index),'review-include');
+        const tips=node(box,'small','確認済みはこの検出結果の進捗です。印を残すかどうかは「出力に含める」で選びます。');
+        const panes=['変更前','変更後'].map(text=>{
+            const item=node(views,'div');node(item,'span',text);
+            const c=node(item,'canvas');c.width=600;c.height=400;c.setAttribute('aria-label',text+'の変化箇所');return c;
+        });
+        let index=0,expanded=true;
+        const checked=new Set();
+        function step(direction,skip=false){
+            const {regions}=regionList();if(!regions.length)return;
+            for(let i=1;i<=regions.length;i++){
+                index=(index+direction+regions.length)%regions.length;
+                if(!skip||!checked.has(index))break;
+            }
+            expanded=true;update();schedule();
+        }
+        function reset(){
+            index=0;checked.clear();box.hidden=true;expanded=true;
+            for(const c of panes)c.getContext('2d').clearRect(0,0,c.width,c.height);
+        }
+        function update(){
+            const {regions,enabled,excluded,saving}=regionList(),s=api.state(),n=regions.length;
+            box.hidden=!enabled||s.mode!=='diff'||!s.comparison||!n;
+            if(box.hidden)return;
+            if(index>=n)index=0;
+            box.dataset.current=String(index);
+            status.textContent='候補 '+(index+1)+' / '+n+'　確認済み '+checked.size+' / '+n;
+            for(const control of parent.querySelectorAll('button[data-region]')){
+                const i=+control.dataset.region;
+                control.setAttribute('aria-current',String(expanded&&i===index));
+                control.dataset.reviewed=String(checked.has(i));
+                control.setAttribute('aria-label','候補 '+(i+1)+(checked.has(i)?' 確認済み':' 未確認')+
+                    (excluded.has(i)?' 出力しない':' 出力に含める'));
+            }
+            const yes=checked.has(index),keep=!excluded.has(index);
+            done.setAttribute('aria-pressed',String(yes));done.textContent=(yes?'✓ ':'')+'確認済み';
+            include.setAttribute('aria-pressed',String(keep));include.textContent=(keep?'✓ ':'')+'出力に含める';
+            pending.disabled=saving||checked.size===n;
+            previous.disabled=following.disabled=saving||n<2;done.disabled=include.disabled=saving;
+            fold.textContent=expanded?'拡大を閉じる':'1件ずつ拡大';fold.setAttribute('aria-expanded',String(expanded));
+            views.hidden=bottom.hidden=tips.hidden=!expanded;
+            if(!expanded)return;
+            const region=regions[index],{width:w,height:h}=s.comparison[1],r=app.photoReviewArea(region,w,h);
+            for(const [i,c]of panes.entries()){
+                const ctx=c.getContext('2d'),k=Math.min(c.width/r.w,c.height/r.h);
+                const ox=(c.width-r.w*k)/2,oy=(c.height-r.h*k)/2;
+                ctx.fillStyle='#081224';ctx.fillRect(0,0,c.width,c.height);ctx.imageSmoothingQuality='high';
+                ctx.drawImage(s.comparison[i],r.x,r.y,r.w,r.h,ox,oy,r.w*k,r.h*k);
+                const dims=[ox+(region.x*w-r.x)*k,oy+(region.y*h-r.y)*k,(region.right-region.x)*w*k,(region.bottom-region.y)*h*k];
+                ctx.strokeStyle='#081224';ctx.lineWidth=5;ctx.strokeRect(...dims);
+                ctx.strokeStyle=i?'#fde047':'#5eead4';ctx.lineWidth=2.5;ctx.strokeRect(...dims);
+            }
+        }
+        return {box,reset,update,get active(){return expanded&&!box.hidden?index:-1;},
+            select(i){if(i>=0&&i<regionList().regions.length)index=i;},
+            key(e){
+                if(box.hidden||!expanded||!box.contains(e.target)||regionList().saving)return false;
+                if(['ArrowLeft','ArrowRight'].includes(e.key)){step(e.key==='ArrowLeft'?-1:1);return true;}
+                return false;
+            }};
+    }
+
     P.installPhotoComparisonOutput=function(ui,api) {
         const {app,body,primary,button,node,row,select,check,say,commit,photoName,stateOf}=ui;
         const {canvas,viewer,settings,state,hold,hasMasks,schedule}=api;
@@ -156,12 +238,14 @@
         const tools=['circle','rect','arrow','line','pen','triangle'];
         let mode,enabled=false,armed=false,strokes=[],future=[],drag,regions=[],map,threshold,filter;
         let excluded=new Set(),history=[],saving=false,closed=false;
+        const review=reviewPanel(ui,api,group,()=>({regions,enabled,excluded,saving}),toggle,schedule);
+        stamps.before(review.box);
         const inspection=app.installPhotoDetailControls(ui,{...api,group,bar,refresh});
         for(const type of ['input','change'])settings.addEventListener(type,()=>{preview.hidden=true;});
         const width=()=>[.0035,.0065,.012][+weight.value];
         function dropDrafts() {
             strokes=[];future=[];regions=[];map=null;excluded=new Set();history=[];drag=null;
-            stamps.replaceChildren();
+            review.reset();stamps.replaceChildren();
         }
         function clear(){
             dropDrafts();enabled=armed=false;
@@ -200,6 +284,7 @@
         function refresh() {
             if(group.hidden)return;
             const s=state(),diff=mode==='diff',list=chosen();
+            review.update();
             const pending=enabled&&(strokes.length>0||regions.length>0||!!drag);
             const details=inspection.update({enabled,saving,busy:!!drag});
             hold(pending||saving||details.drag);
@@ -240,7 +325,7 @@
             map=s.difference;threshold=level;filter=detail.value;
             regions=app.photoChangeRegions(map,canvas.width,canvas.height,level,+filter);
             excluded=new Set();history=[];future=[];
-            stamps.replaceChildren();
+            review.reset();stamps.replaceChildren();
             if(regions.length) {
                 button(stamps,'すべて',()=>toggle(-1),'region-all');
                 button(stamps,'全解除',()=>toggle(-2),'region-none');
@@ -252,6 +337,7 @@
             refresh();
         }
         function toggle(i){
+            review.select(i);
             history.push(new Set(excluded));future=[];
             if(i===-1)excluded.clear();
             else if(i===-2)excluded=new Set(regions.map((_,k)=>k));
@@ -293,6 +379,10 @@
                 ctx.save();ctx.textBaseline='middle';ctx.textAlign='center';ctx.font='bold '+12*factor+'px sans-serif';
                 regions.forEach((r,i)=>{
                     const x=clamp(r.x*w,12*factor,w-12*factor),y=clamp(r.y*h,12*factor,h-12*factor);
+                    if(i===review.active){
+                        ctx.strokeStyle='#fde047';ctx.lineWidth=2*factor;ctx.setLineDash([5*factor,3*factor]);
+                        ctx.strokeRect(r.x*w,r.y*h,(r.right-r.x)*w,(r.bottom-r.y)*h);ctx.setLineDash([]);
+                    }
                     ctx.fillStyle=excluded.has(i)?'#475569':'#065e5b';
                     ctx.strokeStyle=excluded.has(i)?'#94a3b8':'#99f6e4';ctx.lineWidth=1.6*factor;
                     ctx.beginPath();ctx.arc(x,y,11*factor,0,2*Math.PI);ctx.fill();ctx.stroke();
@@ -354,7 +444,7 @@
             drag=null;refresh();schedule();return true;
         }
         function key(e){
-            if(inspection.key(e))return true;
+            if(inspection.key(e)||review.key(e))return true;
             if(!enabled||e.target.matches('input,textarea,select'))return false;
             if(e.key==='Escape'&&drag){drag=null;refresh();schedule();return true;}
             if((e.ctrlKey||e.metaKey)&&/^[zy]$/i.test(e.key)){step(e.shiftKey||e.key.toLowerCase()==='y');return true;}
@@ -405,7 +495,7 @@
                     const scene=app.photoReviewScene(wrap);
                     if(!scene||closed||hasMasks())throw Error('写真の状態が変わりました。');
                     const r=i?frame:s.fit;
-                    const panel=await scene.render(scene.photo,new Map(),true,{inkOnly:true,image:i?s.comparison[1]:s.solvedBase?app.photoAlignedImage(s.images[0].img,s.solvedBase,1540):scene.image});
+                    const panel=await scene.render(scene.photo,api.projected(scene,i),true,{inkOnly:true,image:i?s.comparison[1]:s.solvedBase?app.photoAlignedImage(s.images[0].img,s.solvedBase,1540):scene.image});
                     for(const dest of destinations)dest.getContext('2d').drawImage(panel,r.x*w,r.y*h,r.w*w,r.h*h);
                     panel.width=panel.height=1;
                 }
@@ -454,7 +544,7 @@
                         if(!wipe&&!i)continue;
                         const scene=app.photoReviewScene(wrap);
                         if(!scene||closed||hasMasks())return;
-                        const overlay=await scene.render(scene.photo,new Map(),true,{inkOnly:true,image:i?s.comparison[1]:s.solvedBase?app.photoAlignedImage(s.images[0].img,s.solvedBase,1540):scene.image});
+                        const overlay=await scene.render(scene.photo,api.projected(scene,i),true,{inkOnly:true,image:i?s.comparison[1]:s.solvedBase?app.photoAlignedImage(s.images[0].img,s.solvedBase,1540):scene.image});
                         const r=i?frame:s.fit;
                         g.save();g.beginPath();
                         g.rect(wipe&&i?split:0,0,wipe?i?w-split:split:w,h);g.clip();

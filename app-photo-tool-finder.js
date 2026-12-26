@@ -1,0 +1,133 @@
+(function () {
+    'use strict';
+    const P = MaintenanceApp.prototype;
+    const synonyms = {
+        move:'選択 動かす 移す 重なり つかむ 長押し', freehand:'ぺん なぞる 手書き フリーハンド 線 筆',
+        highlight:'マーカー ハイライト', polyline:'折れ線 ライン 直線', arrow:'矢じり 指す やじるし', circle:'まる 円 楕円 だ円',
+        rect:'長方形 正方形 四角形 しかく',triangle:'三角形 さんかく',solidCircle:'塗りつぶし 円 まる',solidRect:'塗りつぶし 長方形 しかく',
+        solidTriangle:'塗りつぶし 三角形 さんかく', dimension:'寸法 計測 距離 寸法線 長さ', text:'テキスト 一言', boxedText:'枠つき テキスト',
+        callout:'吹き出し コメント ふきだし',number:'連番 ピン 数字',clipboard:'ペースト 貼り付け はりつけ クリップボード Ctrl+V',
+        direct:'強制変換 ふち 縁 ふちどり 文字の中 外縁 内縁 色変更 色を変える 直接 色塗り',
+        palette:'色変更 スポイト 塗り 色を変える カラー パレット',
+        lensDraw:'拡大レンズ 拡大吹き出し 拡大窓 ズーム',ink:'拡大窓の中 拡大窓を編集',
+        contour:'丸み かどまる 角を丸く くり抜き 穴 消す 削る 削り 描き足す 描き足し',freeFill:'自由塗り 塗りつぶし フリーハンド',
+        polygon:'角を追加 多角形',arc:'円弧 曲線',vertices:'頂点 点を追加 形を変える 変形',
+        leaders:'引出線 引き出し線 矢印 折れ 曲がり角 折れ曲がる 経由点 説明文',repeat:'連続コピー 並べる 格子 円周 配列',
+        measure:'ものさし 基準 寸法 測定 すんぽう そくてい 面積 角度 直径 長さ 距離 測る 計測',layout:'重なり 避ける 隠さない 保護範囲',
+        lasso:'投げなわ 囲む 複数選択',inkCut:'ペン 消しゴム 部分消し',precision:'十字 指 スマホ タッチ ずらす',snap:'スナップ 吸着',
+        align:'重ねる 基準 合わせ 補正',wipe:'左右 スライド 比べる 境界 拡大窓で比較',diff:'差分 自動囲み 変更 箇所 検出範囲 違い 除外 確認済み 次の変化',
+        copy:'写真間 同じ位置 コピー 連動',sets:'セット 定型 登録 テンプレート',style:'線幅 不透明度 透過 濃さ 線の太さ 曲線',
+        notes:'番号 説明 凡例',favorites:'お気に入り よく使う 星 ツールバー',
+        unify:'大きさ 同じ 揃える そろえる 幅 高さ 角度 統一 まとめて',
+        combine:'合成 くり抜き 穴 引き算 図形 まとめる 重なる部分 結合 型抜き 共通部分',
+        redraw:'ペン 部分修正 書き直す 描き直す 書き直し 線の一部 部分描き直し', crop:'画像 貼り付け 切り抜き 背景 トリミング 透明',
+        sync:'同期ズーム 同時拡大 連動ズーム パン 移動 2枚',metrics:'面積 直径 長さ 変化量 変化率 寸法差 測定値 前後',
+        sheet:'拡大窓 対比表 一覧 比較シート 部位 部分 出力 PNG 保存', rectify:'四隅 4隅 4点 斜め 歪み 台形補正 追従',
+        edgePen:'境界 輪郭に沿うペン 自動なぞり 輪郭抽出 縁をなぞる ふち 輪郭吸着 部品',
+        review:'確認済み 自動囲み 変化箇所 順番 確認 差分 次へ 未確認',batch:'3枚 説明 比較画像 一括出力 まとめる PNG 保存'
+    };
+    const normalize = text=>String(text).normalize('NFKC').toLowerCase()
+        .replace(/[ァ-ヶ]/g,c=>String.fromCharCode(c.charCodeAt(0)-96)).trim();
+    P.filterPhotoTools = function(tools,query) {
+        const parts=normalize(query).split(/[\s　・]+/).filter(Boolean);
+        return Object.entries(tools).filter(([key])=>key!=='finder').map(([key,name])=>{
+            const label=normalize(name),words=label+' '+normalize(synonyms[key]||'');
+            if(!parts.every(q=>words.includes(q)))return null;
+            const score=parts.reduce((n,q)=>n+(label===q?30:label.startsWith(q)?12:label.includes(q)?8:1),0);
+            return {key,name,score};
+        }).filter(Boolean).sort((a,b)=>b.score-a.score);
+    };
+    P.installPhotoFinder=function(overlay,context,signal,header,tabs) {
+        const thisApp=this,editor=header.closest('dialog'), assist=overlay.querySelector('#photo-assist');
+        const el=(parent,tag,text,cls)=>{
+            const element=document.createElement(tag);
+            if(tag==='button')element.type='button';
+            if(cls)element.className=cls;
+            if(text)element.textContent=text;
+            parent.append(element);return element;
+        };
+        const finder=el(overlay,'dialog',null,'photo-tool-finder');
+        finder.setAttribute('aria-label','描画の機能検索');
+        const bar=el(finder,'div',null,'ptf-head');
+        el(bar,'strong','機能を検索');
+        const dismiss=el(bar,'button','×');dismiss.setAttribute('aria-label','検索を閉じる');
+        dismiss.onclick=()=>finder.close();
+        const field=el(finder,'input');
+        Object.assign(field,{type:'search',maxLength:64,placeholder:'例　ふち、角丸、距離、切り抜き',autocomplete:'off'});
+        field.setAttribute('aria-label','機能名や操作で検索');
+        const feedback=el(finder,'small');feedback.setAttribute('role','status');
+        const results=el(finder,'div',null,'ptf-list');
+        const shortcuts={direct:'縁・強制変換',review:'変化箇所を順に確認',rectify:'台形補正と追従',batch:'3枚を一括出力',edgePen:'輪郭ペン'};
+        const open=()=>{
+            if(finder.open||context._closing||context._saving||context.cancelDrawing||context._imageComparison)return;
+            if(assist?.matches(':popover-open'))assist.hidePopover();
+            field.value='';find();finder.showModal();field.focus({preventScroll:true});
+        };
+        function launch(key) {
+            finder.close();
+            if(editor.open&&tabs[key]){
+                const tab=editor.querySelector('[data-anno-tab="'+key+'"]');
+                tab.click();tab.focus();return;
+            }
+            if(editor.open)editor.close();
+            if(key==='direct'||key==='palette'){
+                thisApp.toggleShiftPhotoComparePickerPalette(true);
+                if(key==='direct'&&!context.directColor)thisApp.togglePhotoDirectColor();
+                return;
+            }
+            if(key==='rectify'||key==='batch'||key==='review'){
+                if(key==='rectify')context._startPerspective=true;
+                else {context._comparisonView='diff';context._comparisonShortcut=key;}
+                context.openAnnotation('align');
+                delete context._comparisonView;delete context._startPerspective;
+                delete context._comparisonShortcut;
+                return;
+            }
+            if(key==='edgePen'){context._startEdge=true;context.openAnnotation('redraw');delete context._startEdge;return;}
+            if(key==='shape'||key==='favorites'){context.openAnnotation(key);return;}
+            context.runPhotoTool?.(key);
+        }
+        const find=()=>{
+            const items=this.filterPhotoTools({...tabs,...shortcuts,...context.availablePhotoTools},field.value);
+            results.replaceChildren();results.scrollTop=0;
+            for(const {key,name} of items){
+                const b=el(results,'button',name);b.dataset.findTool=key;
+                const match=typeof synonyms[key]==='string'&&normalize(field.value)&&!normalize(name).includes(normalize(field.value))?
+                    synonyms[key].split(' ').find(s=>normalize(s).includes(normalize(field.value))):null;
+                if(match)el(b,'small',match);
+                b.onclick=()=>launch(key);
+            }
+            feedback.textContent=items.length ? items.length+'件　↑ ↓ で移動、Enter で開く' : '一致する機能がありません。短い言葉でも探せます。';
+        };
+        field.oninput=find;
+        const links=[el(header,'button','検索','photo-find-trigger')];
+        const assistHead=assist?.querySelector('header');
+        if(assistHead)links.push(el(assistHead,'button','機能検索','photo-find-trigger'));
+        for(const b of links){
+            b.title='描画の機能を探す（/）';b.setAttribute('aria-haspopup','dialog');b.onclick=open;
+            b.parentElement.querySelector('[data-close],.pa-close')?.before(b);
+        }
+        context.showPhotoFinder=open;
+        for(const type of ['click','pointerdown','pointerup','wheel','input','paste'])finder.addEventListener(type,e=>e.stopPropagation());
+        window.addEventListener('keydown',e=>{
+            if(finder.open){
+                e.stopImmediatePropagation();
+                if(e.isComposing)return;
+                const buttons=Array.from(results.children);
+                if(e.key==='Escape'){e.preventDefault();finder.close();}
+                else if(e.key==='Enter'&&e.target===field){e.preventDefault();buttons[0]?.click();}
+                else if(e.key==='ArrowDown'||e.key==='ArrowUp'){
+                    e.preventDefault();const i=buttons.indexOf(e.target);
+                    const j=e.key==='ArrowDown'?i+1:i<0?buttons.length-1:i-1;
+                    (buttons[j]||field).focus();
+                }
+                return;
+            }
+            if(e.key!=='/'||e.repeat||e.ctrlKey||e.shiftKey||e.metaKey||e.altKey||e.isComposing||
+               e.target.closest?.('input,select,textarea,[contenteditable="true"]')||
+               document.querySelector('dialog[open]:not(.photo-annotations)')||!overlay.getClientRects().length)return;
+            e.preventDefault();e.stopImmediatePropagation();open();
+        },{signal,capture:true});
+        signal.addEventListener('abort',()=>{finder.remove();links.forEach(b=>b.remove());delete context.showPhotoFinder;});
+    };
+})();

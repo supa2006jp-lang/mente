@@ -139,6 +139,7 @@
             items[key]=button(bar,text,()=>{ if(key!==mode) {mode=key;reset();} },'shape-'+key);
             items[key].hidden=!!editing && key!=='arc';
         }
+        if(!editing)button(bar,'輪郭ペン',()=>{context._startEdge=true;ui.render('redraw');delete context._startEdge;},'shape-edge');
         if(!editing&&selected.length===1&&['rect','triangle'].includes(selected[0].dataset.mode))
             button(bar,'選択中の輪郭・角丸を編集',()=>ui.render('contour'),'edit-contour');
         const options=row(body);

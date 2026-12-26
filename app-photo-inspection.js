@@ -32,18 +32,29 @@
         for(const m of all)if(m.dataset.leaderId)labels.set(m.dataset.leaderId,m);
         for(const m of all){
             const d=m.dataset;
-            if(!d.leaderFor||d.mode!=='arrow')continue;
+            if(!d.leaderFor||!['arrow','polyline'].includes(d.mode))continue;
             const label=labels.get(d.leaderFor);
             if(!label||d.arrowTarget){
                 if(removeOrphans)delete d.leaderFor;
                 continue;
             }
             const box=labelBox(label,rect);
-            const signature=()=>[m.style.left,m.style.top,d.size,d.stretch,d.angle].join('|');
+            const signature=()=>[m.style.left,m.style.top,d.size,d.stretch,d.angle,d.points].join('|');
             const key=[rect.width,rect.height,box.x-rect.left,box.y-rect.top,box.width,box.height,box.angle,d.leaderFor].join('|');
             const prev=links.get(m);
             if(prev?.key===key&&prev.signature===signature())continue;
             if(this.isShiftPhotoCompareMarkLocked(m))continue;
+            if(d.mode==='polyline'){
+                const pts=this.parseShiftPhotoCompareFreehandPoints(d.points);
+                if(pts.length<2)continue;
+                const tip=[rect.left+pts[1].x*rect.width/100,rect.top+pts[1].y*rect.height/100];
+                const [x,y]=this.photoLeaderTail(box,tip,+d.size||24);
+                const first={x:clamp((x-rect.left)*100/rect.width,0,100),y:clamp((y-rect.top)*100/rect.height,0,100)};
+                if(Math.hypot(pts[0].x-first.x,pts[0].y-first.y)>.001)
+                    this.updateShiftPhotoCompareFreehandMark(m,[first,...pts.slice(1)]);
+                links.set(m,{key,signature:signature()});
+                continue;
+            }
             const end=this.getShiftPhotoCompareArrowEndpointPixels(m,layer)?.end;
             if(!end)continue;
             const fixed=prev?.signature===signature()?prev.fixed:[(end.x-rect.left)/rect.width,(end.y-rect.top)/rect.height];
@@ -65,14 +76,31 @@
         const source=select(bar,'説明文',list.map((m,i)=>ui.photoName(wrapOf(m))+' ・ '+(m.dataset.text||ui.names[m.dataset.mode]).slice(0,24)+' '+(i+1)),
             Math.max(0,list.findIndex(m=>selected.includes(m)||m.dataset.leaderId&&selected.some(a=>a.dataset.leaderFor===m.dataset.leaderId))));
         const pick=select(bar,'矢先',[]);
-        const remove=button(bar,'選んだ矢印を削除',()=>{if(active>=0){points.splice(active,1);active=Math.min(active,points.length-1);view.draw();}},'leader-remove');
-        const reset=button(bar,'最初に戻す',()=>{points=initial.slice();active=points.length-1;view.draw();},'leader-reset');
+        let corner=-1;
+        const bend=button(bar,'折れ点を追加',()=>{
+            const entry=points[active],r=view.scene.photo,tip=entry.point,via=(entry.via||[]).slice();
+            const [a,b]=via.at(-1)||[box.x,box.y],dx=tip[0]-a,dy=tip[1]-b;
+            let next=[tip[0],b];
+            if(Math.min(Math.abs(dx),Math.abs(dy))<24*view.unit||distance(next,[box.x,box.y])<(box.width||32)*.65){
+                next=[a+.5*dx-.3*dy,b+.5*dy+.3*dx];
+                if(next[0]<r.x||next[0]>r.x+r.width||next[1]<r.y||next[1]>r.y+r.height)
+                    next=[a+.5*dx+.3*dy,b+.5*dy-.3*dx];
+            }
+            corner=via.length;
+            via.push([clamp(next[0],r.x,r.x+r.width),clamp(next[1],r.y,r.y+r.height)]);
+            points[active]={...entry,via};view.draw();c.focus({preventScroll:true});
+        },'leader-bend');
+        const straight=button(bar,'直線に戻す',()=>{
+            points[active]={...points[active],via:[]};corner=-1;view.draw();
+        },'leader-straight');
+        const remove=button(bar,'選んだ矢印を削除',()=>{if(active>=0){points.splice(active,1);corner=-1;active=Math.min(active,points.length-1);view.draw();}},'leader-remove');
+        const reset=button(bar,'最初に戻す',()=>{points=initial.slice();corner=-1;active=points.length-1;view.draw();},'leader-reset');
         const options=row(body);
         const ink=node(node(options,'label','色','pa-field'),'input');
         ink.type='color';ink.setAttribute('aria-label','矢印の色');
         const width=app.photoNumericField(ui,options,'線の太さ',1,.35,3,.05);
         const style=ui.check(options,'既存の矢印にも色と太さを適用',false);
-        hint(body,'指したい場所を順に押して追加します。丸い先端をドラッグして調整できます。説明文を移動すると矢印の根元が追従します。');
+        hint(body,'指したい場所を押して矢印を追加します。「折れ点を追加」で曲げ、四角い点をドラッグして文字や部品を避けます。矢先は丸い点で調整できます。');
         let mark,wrap,box,linked,points,initial,active,drag,locked;
         const view=app.photoStudioCanvas(ui,'説明から矢印を伸ばす先を指定',paint);
         const c=view.canvas;
@@ -81,13 +109,23 @@
             const bounds=view.scene.bounds;
             commit(()=>{
                 const states=[stateOf(mark)];
+                const all=Array.from(wrap.querySelectorAll(markSelector));
+                const data=app.readShiftPhotoCompareMarksFromWrap(wrap);
                 if(points.length)mark.dataset.leaderId ||= store.generateId();
                 else delete mark.dataset.leaderId;
                 for(const m of linked)if(!points.some(p=>p.mark===m))m.remove();
                 for(const p of points){
                     const [x,y]=p.point;
-                    const m=p.mark||app.newPhotoAnnotation(wrap,{mode:'arrow',x:50,y:50,size:24,fitPhoto:true,
-                        stroke:weight(),outline:true,outerOutlineWidth:2,color:ink.value});
+                    const via=p.via||[],mode=via.length?'polyline':'arrow';
+                    const start=app.photoLeaderTail(box,via[0]||p.point,+p.mark?.dataset.size||24);
+                    const path=[start,...via,p.point].map(([u,v])=>({x:clamp(u*100/bounds.width,0,100),y:clamp(v*100/bounds.height,0,100)}));
+                    let m=p.mark;
+                    if(!m||m.dataset.mode!==mode){
+                        const prior=m?data[all.indexOf(m)]:{size:24,stroke:weight(),outline:true,outerOutlineWidth:2,color:ink.value};
+                        m=app.newPhotoAnnotation(wrap,{...prior,mode,x:50,y:50,fitPhoto:true,angle:0,stretch:1,stretchY:1,
+                            points:via.length?path:[],polylineEndArrow:!!via.length,curve:0,wrapWidth:bounds.width,wrapHeight:bounds.height});
+                        if(m&&p.mark)p.mark.replaceWith(m);
+                    }
                     if(!m)continue;
                     if(style.checked&&p.mark){
                         app.applyShiftPhotoCompareSettingsToMark(m,{stroke:weight(),color:ink.value});
@@ -95,8 +133,9 @@
                     }
                     m.dataset.leaderFor=mark.dataset.leaderId;
                     m.dataset.fitPhoto='1';
-                    const start=app.photoLeaderTail(box,p.point,+m.dataset.size||24);
-                    app.updateShiftPhotoCompareArrowFromEndpoints(m,wrap,{x:start[0]+bounds.left,y:start[1]+bounds.top},
+                    if(via.length){
+                        m.dataset.polylineEndArrow='1';app.updateShiftPhotoCompareFreehandMark(m,path);
+                    }else app.updateShiftPhotoCompareArrowFromEndpoints(m,wrap,{x:start[0]+bounds.left,y:start[1]+bounds.top},
                         {x:x+bounds.left,y:y+bounds.top});
                     links.delete(m);states.push(stateOf(m));
                 }
@@ -107,7 +146,10 @@
         const weight=()=>clamp(width.valueAsNumber||1,.35,3);
         function paint({ctx,unit}){
             const dirty=!!(style.checked&&linked.length)||points.length!==initial.length||points.some((p,i)=>p!==initial[i]);
-            const ok=points.every(p=>distance(p.point,[box.x,box.y])>=(+p.mark?.dataset.size||24)*.7);
+            const ok=points.every(p=>[...(p.via||[]),p.point].every((v,i)=>
+                distance(v,i?p.via[i-1]:[box.x,box.y])>=(i?6*unit:(+p.mark?.dataset.size||24)*.7)));
+            bend.disabled=locked||!!drag||active<0||(points[active]?.via?.length||0)>=6;
+            straight.disabled=locked||!!drag||!points[active]?.via?.length;
             apply.disabled=locked||!!drag||!dirty||!ok;
             reset.disabled=locked||!!drag||!dirty;remove.disabled=locked||!!drag||active<0;
             source.disabled=!!drag||dirty;pick.disabled=!!drag||!points.length;
@@ -115,20 +157,25 @@
             if(pick.options.length!==points.length)pick.replaceChildren(...points.map((_,i)=>new Option('矢印 '+(i+1),i)));
             pick.value=String(active);
             points.forEach((p,i)=>{
-                const size=+p.mark?.dataset.size||24,tip=p.point,[x,y]=app.photoLeaderTail(box,tip,size);
+                const size=+p.mark?.dataset.size||24,tip=p.point,via=p.via||[];
+                const tail=app.photoLeaderTail(box,via[0]||tip,size),[x,y]=via.at(-1)||tail;
                 const a=Math.atan2(tip[1]-y,tip[0]-x),current=p.mark&&!style.checked;
                 ctx.save();ctx.strokeStyle=current?p.mark.dataset.color:ink.value;
                 ctx.lineWidth=Math.max(1.6*unit,(current?+p.mark.dataset.stroke:weight())*size*.08);
-                ctx.beginPath();ctx.moveTo(x,y);ctx.lineTo(...tip);
+                ctx.beginPath();ctx.moveTo(...tail);via.forEach(v=>ctx.lineTo(...v));ctx.lineTo(...tip);
                 for(const s of [-1,1]){
                     ctx.moveTo(...tip);ctx.lineTo(tip[0]-10*unit*Math.cos(a+.56*s),tip[1]-10*unit*Math.sin(a+.56*s));
                 }
                 ctx.stroke();
+                via.forEach(([u,v],j)=>{
+                    ctx.save();ctx.fillStyle=i===active&&j===corner?'#fde047':'#5eead4';ctx.strokeStyle='#0f172a';ctx.lineWidth=1.5*unit;
+                    ctx.fillRect(u-6*unit,v-6*unit,12*unit,12*unit);ctx.strokeRect(u-6*unit,v-6*unit,12*unit,12*unit);ctx.restore();
+                });
                 ctx.beginPath();ctx.arc(...tip,9*unit,0,Math.PI*2);ctx.fillStyle=i===active?'#5eead4':'#fff';ctx.fill();
                 ctx.strokeStyle='#082f49';ctx.lineWidth=unit*1.6;ctx.stroke();ctx.fillStyle='#082f49';ctx.font='bold '+unit*11+'px sans-serif';
                 ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(String(i+1),...tip);ctx.restore();
             });
-            say(locked?'説明文と矢印のロックを解除してから編集してください。':!ok?'矢先を説明文からもう少し離してください。':
+            say(locked?'説明文と矢印のロックを解除してから編集してください。':!ok?'矢先と折れ点を説明文や隣の点からもう少し離してください。':
                 '矢印 '+points.length+' / 24 本'+(active>=0?' ・ '+(active+1)+' 本目を選択中':''));
         }
         function load(){
@@ -143,33 +190,57 @@
             const bounds=view.scene.bounds;
             box=labelBox(mark,{left:0,top:0,width:bounds.width,height:bounds.height});
             initial=linked.map(m=>{
+                if(m.dataset.mode==='polyline'){
+                    const path=app.parseShiftPhotoCompareFreehandPoints(m.dataset.points).map(p=>[p.x*bounds.width/100,p.y*bounds.height/100]);
+                    if(path.length>=2)return {mark:m,point:path.at(-1),via:path.slice(1,-1)};
+                }
                 const {end}=app.getShiftPhotoCompareArrowEndpointPixels(m,wrap);
                 return {mark:m,point:[end.x-bounds.left,end.y-bounds.top]};
             });
-            points=initial.slice();active=points.length-1;
+            points=initial.slice();corner=-1;active=points.findIndex(p=>selected.includes(p.mark));
+            if(active<0)active=points.length-1;
         }
-        const update=p=>{points[active]={...points[active],point:p};view.draw();};
+        const update=p=>{
+            if(corner>=0){
+                const via=points[active].via.slice();via[corner]=p;points[active]={...points[active],via};
+            }else points[active]={...points[active],point:p};
+            view.draw();
+        };
         c.onpointerdown=e=>{
             if(!view.ready||locked||e.button||drag)return;
-            const p=view.project(e),dist=points.map(q=>distance(q.point,p)/view.unit),i=dist.indexOf(Math.min(...dist));
-            const near=i>=0&&dist[i]<(e.pointerType==='touch'?18:11);
+            const p=view.project(e);
+            const hit=points.flatMap((q,i)=>[q.point,...(q.via||[])].map((v,j)=>({i,j:j-1,d:distance(v,p)/view.unit})))
+                .sort((a,b)=>a.d-b.d)[0];
+            const near=hit&&hit.d<(e.pointerType==='touch'?18:11);
             if(!near&&points.length>=24)return say('矢印は24本までです。');
             e.preventDefault();c.setPointerCapture(e.pointerId);c.focus({preventScroll:true});
-            drag={id:e.pointerId,before:points.slice(),active};active=near?i:points.length;
+            drag={id:e.pointerId,before:points.slice(),active,corner,origin:p};active=near?hit.i:points.length;corner=near?hit.j:-1;
             if(near)view.draw();else update(p);
         };
         c.onpointermove=e=>{if(drag?.id===e.pointerId)update(view.project(e));};
-        c.onpointerup=e=>{if(drag?.id===e.pointerId){drag=null;view.draw();}};
-        c.onpointercancel=c.onlostpointercapture=e=>{if(drag?.id===e.pointerId){points=drag.before;active=drag.active;drag=null;view.draw();}};
+        c.onpointerup=e=>{
+            if(drag?.id!==e.pointerId)return;
+            const p=view.project(e),shift=distance(drag.origin,p)>view.unit;
+            drag=null;
+            if(shift)update(p);else view.draw();
+        };
+        c.onpointercancel=c.onlostpointercapture=e=>{if(drag?.id===e.pointerId){points=drag.before;active=drag.active;corner=drag.corner;drag=null;view.draw();}};
         keyboard(e=>{
             if(drag||e.target!==c||active<0||locked)return false;
-            if(e.key==='Delete'){remove.click();return true;}
+            if(e.key==='Delete'){
+                if(corner<0)remove.click();
+                else{
+                    const via=points[active].via.slice();via.splice(corner,1);
+                    points[active]={...points[active],via};corner=-1;view.draw();
+                }
+                return true;
+            }
             if(!/^Arrow(Up|Down|Left|Right)$/.test(e.key))return false;
-            const [x,y]=points[active].point,r=view.scene.photo,d=(e.shiftKey?10:1)*view.unit;
+            const [x,y]=points[active].via?.[corner]||points[active].point,r=view.scene.photo,d=(e.shiftKey?10:1)*view.unit;
             update([clamp(x+((e.key==='ArrowRight')-(e.key==='ArrowLeft'))*d,r.x,r.x+r.width),
                 clamp(y+((e.key==='ArrowDown')-(e.key==='ArrowUp'))*d,r.y,r.y+r.height)]);return true;
         });
-        pick.onchange=()=>{active=+pick.value;view.draw();};
+        pick.onchange=()=>{active=+pick.value;corner=-1;view.draw();};
         ink.oninput=width.oninput=style.onchange=()=>view.draw();
         source.onchange=load;load();return view.dispose;
     };

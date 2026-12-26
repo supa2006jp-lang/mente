@@ -68,10 +68,12 @@
     // the left. Inner contours then have the opposite winding. This edits
     // only the annotation, never the photograph or other marks under it.
     P.photoEditContours = function (rings, pen, cut=false) {
-        if(!Array.isArray(rings)||!rings.length||rings.length>25||!Array.isArray(pen)||pen.length>120)return null;
+        if(!Array.isArray(rings)||!rings.length||rings.length>25||!Array.isArray(pen))return null;
+        const other=Array.isArray(pen[0]?.[0])?pen:[pen];
+        if(!other.length||other.length>25)return null;
         const good=r=>Array.isArray(r)&&r.length>=3&&r.length<=120&&r.every(p=>Array.isArray(p)&&p.length===2&&p.every(Number.isFinite));
-        if(!rings.every(good)||!good(pen)||rings.flat().length>640)return null;
-        const size=Math.max(1,...rings.concat([pen]).flat(2).map(Math.abs));
+        if(!rings.every(good)||!other.every(good)||rings.flat().length>640||other.flat().length>640)return null;
+        const size=Math.max(1,...rings.concat(other).flat(2).map(Math.abs));
         const eps=size*1e-8;
         const contains=(r,x,y)=>{
             let hit=false;
@@ -82,8 +84,10 @@
             return hit;
         };
         const region=(x,y)=>{
-            if(contains(pen,x,y)) return !cut;
-            let hit=false;
+            let hit=false,mask=false;
+            for(const r of other)if(contains(r,x,y))mask=!mask;
+            if(cut!=='intersection'&&mask)return !cut;
+            if(cut==='intersection'&&!mask)return false;
             for(const r of rings)if(contains(r,x,y))hit=!hit;
             return hit;
         };
@@ -91,7 +95,7 @@
             const b=r[(i+1)%r.length],v=diff(b,a);
             return {a,b,v,len:Math.hypot(...v),t:[0,1]};
         }).filter(e=>e.len>eps);
-        const existing=rings.flatMap(edges),stroke=edges(pen);
+        const existing=rings.flatMap(edges),stroke=other.flatMap(edges);
         const split=(e,t)=>{ if(t>0&&t<1)e.t.push(t); };
         const project=(e,p)=>((p[0]-e.a[0])*e.v[0]+(p[1]-e.a[1])*e.v[1])/(e.len*e.len);
         for(const a of existing)for(const b of stroke){

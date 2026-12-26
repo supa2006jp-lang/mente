@@ -247,7 +247,7 @@
     P.photoMeasureEditor=function (ui) {
         const {app,selected,wraps,body,row,select,button,check,hint,wrapOf,photoName,primary,say,commit,stateOf,keyboard}=ui;
         if(!wraps.length)return hint(body,'写真を開いてください。');
-        const top=row(body), target=select(top,'測定する写真',wraps.map(photoName),Math.max(0,wraps.indexOf(selected[0]&&wrapOf(selected[0]))));
+        const top=row(body), target=select(top,'測定する写真',wraps.map(photoName),Math.max(0,wraps.indexOf(ui.context._measureTarget||(selected[0]&&wrapOf(selected[0])))));
         const size=app.photoNumericField(ui,top,'基準の長さ',100,.0001,1e7,.01);
         const unit=select(top,'単位',unitNames);
         const controls=row(body);

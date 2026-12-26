@@ -10,7 +10,8 @@
         lensDraw:'拡大窓',ink:'窓に描画',polygon:'多角形',freeFill:'自由塗り',arc:'円弧矢印',contour:'輪郭・角丸',
         vertices:'頂点編集',leaders:'引き出し矢印',repeat:'連続複製',measure:'寸法測定',layout:'配置調整',
         lasso:'投げ縄',inkCut:'部分消し',loupe:'精密ルーペ',precision:'精密カーソル',snap:'図形に吸着',
-        align:'位置合わせ',wipe:'左右比較',diff:'変化を強調',copy:'写真間コピー',sets:'描画セット',style:'線・透明度',notes:'番号一覧'
+        align:'位置合わせ',wipe:'左右比較',diff:'変化を強調',copy:'写真間コピー',sets:'描画セット',style:'線・透明度',notes:'番号一覧',
+        unify:'サイズ統一',combine:'合体・型抜き',redraw:'線の修正',crop:'自由切抜き',sync:'同期拡大',metrics:'寸法比較',sheet:'部位比較',edgePen:'輪郭ペン',finder:'機能検索'
     };
     const defaults=['move','arrow','solidCircle','freeFill','lensDraw','measure','palette','precision'];
     const controls={
@@ -18,7 +19,7 @@
         solidCircle:'[data-solid-shape="circle"]',solidRect:'[data-solid-shape="rect"]',solidTriangle:'[data-solid-shape="triangle"]',
         highlight:'[data-highlighter="1"][data-mark-mode]',loupe:'[data-loupe]'
     };
-    const tabs=['ink','contour','vertices','leaders','repeat','measure','layout','align','copy','sets','style','notes'];
+    const tabs=['ink','contour','vertices','leaders','repeat','measure','layout','align','copy','sets','style','notes','unify','combine','redraw','crop','sync','metrics','sheet'];
     const offsetKey='photo-drawing-touch-offset';
     const storeGet=k=>{try{return localStorage.getItem(k);}catch{return null;}};
     const storeSet=(k,s)=>{try{localStorage.setItem(k,s);return true;}catch{return false;}};
@@ -116,6 +117,8 @@
         };
         const run=id=>{
             if(context.cancelDrawing||context._imageComparison||context._saving||context._closing)return;
+            if(id==='edgePen'){context._startEdge=true;context.openAnnotation('redraw');delete context._startEdge;return;}
+            if(id==='finder')return context.showPhotoFinder?.();
             if(id==='precision')return togglePrecision();
             if(id==='snap'){app.setPhotoGeometrySnap(!app._photoGeometrySnap);return update();}
             const shape={polygon:'polygon',freeFill:'contour',arc:'arc'}[id];
@@ -126,6 +129,9 @@
             if(!el||el.disabled)return app.showShiftPhotoCompareActionMessage('この画面では利用できません。');
             el.click();update();
         };
+        context.runPhotoTool=run;
+        context.availablePhotoTools=favorites;
+        signal.addEventListener('abort',()=>{delete context.runPhotoTool;delete context.availablePhotoTools;});
         context.photoFavorites=app.photoFavoriteIds(storeGet(key));
         context.refreshFavorites=update;
         context.drawFavorites=()=>{

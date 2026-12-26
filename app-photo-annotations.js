@@ -73,7 +73,7 @@
             }
         }
         if (['text','boxedText','callout'].includes(d.mode) && id(d.leaderId)) out.leaderId = d.leaderId;
-        if (d.mode === 'arrow' && id(d.leaderFor) && !id(d.arrowTarget)) out.leaderFor = d.leaderFor;
+        if (['arrow','polyline'].includes(d.mode) && id(d.leaderFor) && !id(d.arrowTarget)) out.leaderFor = d.leaderFor;
         if (['area','angle','diameter'].includes(d.measureKind) &&
             ({ area:'rect', angle:'polyline', diameter:'circle' })[d.measureKind] === d.mode) {
             out.measureKind = d.measureKind;
@@ -363,6 +363,9 @@
     const poses = new WeakMap();
     const pose = m => [m.style.left, m.style.top, ...['size', 'angle', 'stretch', 'stretchY', 'curve', 'points', 'shapeVertices','extraContours','cornerRound','arcSweep','polygon'].map(k => m.dataset[k])].join('/');
     const remember = m => poses.set(m, pose(m));
+    P.rememberPhotoRegistrationMarks = function (layer) {
+        for(const mark of layer.querySelectorAll(markSelector+'[data-copy-group]'))remember(mark);
+    };
     function space(app, wrap) {
         const b = app.getShiftPhotoCompareMarkLayerRect(wrap);
         if (!b?.width || !b.height) return null;

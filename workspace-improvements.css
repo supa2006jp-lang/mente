@@ -2906,3 +2906,102 @@
 }
 
 .photo-plain-view .photo-measure-readings { visibility:hidden; }
+
+/* Drawing tools, short screens and the keyboard-accessible tool finder. */
+.photo-annotations .pa-tabs { max-height: min(23dvh,146px); overflow-y:auto; overscroll-behavior:contain; scrollbar-width:thin; }
+.photo-annotations .pa-tabs button { white-space:normal; min-width:0; }
+.photo-annotations header .photo-find-trigger, .photo-assist-panel header .photo-find-trigger {
+    display:inline-flex; justify-content:center; align-items:center; flex:0 0 auto; width:auto; margin-left:auto;
+    font-size:13px; min-height:32px; padding:4px 10px; color:#a7f3d0; background:#134e4a; border:1px solid #207a75; border-radius:8px;
+}
+.photo-annotations header .pa-close { margin-left:0; flex-shrink:0; }
+.photo-annotations header span { min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.photo-annotations header strong { flex-shrink:0; }
+.photo-tool-finder { margin:auto; width:min(620px,95vw); max-width:96vw; max-height:86dvh; padding:16px;
+    border:1px solid #3c536c; border-radius:16px; box-sizing:border-box; background:#101e33; color:#f1f5f9; box-shadow:0 15px 65px #020617aa; }
+.photo-tool-finder[open] { display:grid; grid-template-rows:auto auto auto minmax(0,1fr); gap:9px; }
+.photo-tool-finder::backdrop { background:#030b1aab; }
+.ptf-head { display:flex; align-items:center; justify-content:space-between; font-size:17px; }
+.photo-tool-finder input, .photo-tool-finder button { padding:8px 11px; color:inherit; background:#22334a; border-radius:9px; border:1px solid #405775; min-height:38px; cursor:pointer; font-size:14px; }
+.photo-tool-finder input { background:#0a1424; width:100%; min-width:0; cursor:text; font-size:16px; }
+.photo-tool-finder input::placeholder { color:#a9bdd2; }
+.photo-tool-finder .ptf-head button { padding:1px; width:36px; font-size:21px; }
+.photo-tool-finder :focus-visible { outline:2px solid #5eead4; outline-offset:-2px; }
+.photo-tool-finder small { font-size:12px; color:#b6cadd; }
+.ptf-list { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(122px,100%),1fr)); gap:6px; overflow:auto; align-content:start; overscroll-behavior:contain; }
+.ptf-list button { padding:8px 5px; min-width:0; white-space:normal; overflow-wrap:anywhere; }
+.ptf-list button:hover, .ptf-list button:focus, .photo-tool-finder input:focus ~ .ptf-list button:first-child { background:#134e4a; color:#e3fff7; border-color:#2dd4bf; }
+.ptf-list button small { display:block; }
+.photo-annotations .pa-flat-preview { width:100%; min-width:0; border-radius:10px; background:#081120; padding:4px; }
+.photo-annotations .pa-flat-preview canvas { display:block; height:auto; width:auto; max-width:100%; max-height:44dvh; margin:auto; }
+.photo-annotations .pa-muted { color:#99acbb; font-size:12px; }
+.photo-annotations .pa-option-box { padding:8px; border:1px solid #385069; border-radius:9px; background:#101e33; }
+.photo-annotations .pa-check input { flex:none; }
+.photo-annotations .pa-pick-list { display:flex; gap:7px; flex-wrap:wrap; min-width:0; max-height:130px; overflow:auto; }
+.photo-annotations .pa-pick-list label { border:1px solid #38516b; border-radius:8px; padding:7px; }
+.photo-annotations .pa-pick-list label:has(:checked) { border-color:#2dd4bf; background:#123f43; }
+.photo-annotations .pa-color-dot { width:14px; height:14px; flex:0 0 14px; border:1px solid #94a3b8; border-radius:50%; }
+@media (max-width:750px) {
+    .photo-annotations .pa-tabs { grid-template-columns:repeat(4,minmax(0,1fr)); max-height:min(20dvh,151px); }
+    .photo-annotations .pa-field, .photo-annotations .pa-field select { min-width:0; max-width:100%; }
+    .photo-annotations .pa-row>button { max-width:100%; white-space:normal; }
+    .photo-annotations header .photo-find-trigger { padding:3px 8px; }
+}
+@media (max-height:530px) {
+    .photo-annotations .pa-tabs { max-height:19dvh; padding-bottom:3px; }
+    .photo-annotations .pa-pick-list { max-height:88px; }
+}
+@media (max-height:530px) and (min-width:540px) {
+    .photo-annotations .pa-tabs { grid-template-columns:repeat(7,minmax(0,1fr)); }
+}
+
+.photo-annotations .pa-clip canvas { background:conic-gradient(#8495ac 25%,#e2e8f0 0 50%,#8495ac 0 75%,#e2e8f0 0) 0/20px 20px; }
+.photo-annotations .pa-clip canvas[hidden] { display:none; }
+
+.photo-annotations .pa-pair-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
+.photo-annotations .pa-pair-view { background:#0b1528; padding:9px; border-radius:12px; min-width:0; display:flex; flex-direction:column; gap:8px; }
+.photo-annotations .pa-pair-view .pa-row,.photo-annotations .pa-metric-value { justify-content:space-between; font-size:14px; flex-wrap:wrap; }
+.photo-annotations .pa-pair-view:nth-child(1) strong { color:#5eead4; }
+.photo-annotations .pa-pair-view:nth-child(2) strong { color:#fcd34d; }
+.photo-annotations .pa-pair-pad { display:grid; place-items:center; flex:auto; background:#050c1a; }
+.photo-annotations .pa-pair-pad canvas { display:block; width:min(100%, 40dvh * var(--pair-ratio,1)); height:auto; max-width:100%; cursor:crosshair; }
+.photo-annotations[data-panel=sync] .pa-pair-pad canvas { cursor:grab; touch-action:none; user-select:none; }
+.photo-annotations[data-panel=sync] .pa-pair-pad canvas.is-dragging { cursor:grabbing; }
+.photo-annotations[data-panel=sync] input[type=range] { flex:1 1 96px; max-width:220px; }
+.photo-annotations .pa-metric-value,.photo-annotations .pa-metric-result { display:flex; align-items:center; gap:9px; }
+.photo-annotations .pa-metric-result { justify-content:center; flex-wrap:wrap; background:#10333a; color:#dcfcf9; border:1px solid #277476; padding:13px; border-radius:9px; }
+.photo-annotations .pa-metric-result strong { font-size:17px; }
+@media(max-width:620px) and (orientation:portrait) {
+    .photo-annotations .pa-pair-grid { grid-template-columns:1fr; gap:8px; }
+    .photo-annotations .pa-pair-pad canvas { width:min(100%,24dvh * var(--pair-ratio,1)); }
+    .photo-annotations .pa-pair-view { padding:6px; gap:5px; }
+}
+@media(max-height:530px) and (min-width:540px) {
+    .photo-annotations:is([data-panel=redraw],[data-panel=crop],[data-panel=leaders],[data-panel=contour]) .pa-body {
+        display:grid; grid-template-columns:minmax(0,1fr) minmax(257px,42%); align-items:start; grid-auto-rows:max-content; gap:6px 11px;
+    }
+    .photo-annotations:is([data-panel=redraw],[data-panel=crop],[data-panel=leaders],[data-panel=contour]) .pa-body > :is(.pa-hint,.pa-row) { grid-column:2; }
+}
+
+.photo-annotations .pa-sheet-list { display:grid; gap:6px; max-height:28dvh; overflow:auto; }
+.photo-annotations .pa-sheet-list>.pa-row { border-radius:9px; padding:6px; background:#0a182b; }
+.photo-annotations .pa-sheet-list input[type=text] { flex:1 1 124px; width:124px; }
+.photo-annotations .pa-sheet-list select { max-width:min(145px,26vw); }
+.photo-annotations .pa-sheet-list .pa-field { gap:4px; }
+.photo-annotations .pa-sheet-preview canvas { display:block; width:min(100%,960px); margin:auto; height:auto; }
+.photo-annotations .pa-sheet-list button { min-width:36px; padding:5px; }
+@media(max-width:620px) {
+    .photo-annotations .pa-sheet-list>.pa-row { gap:6px; }
+    .photo-annotations .pa-sheet-list .pa-field { order:2; flex-basis:47%; }
+    .photo-annotations .pa-sheet-list select { flex:1; max-width:80%; }
+}
+
+.photo-annotations .pa-review { min-width:0; background:#0c1b2d; border:1px solid #415371; padding:9px; border-radius:9px; display:grid; gap:7px; }
+.photo-annotations .pa-review>.pa-row:first-child { justify-content:space-between; }
+.photo-annotations .pa-review-pair { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
+.photo-annotations .pa-review-pair div { display:grid; place-items:center; background:#081224; min-width:0; font-size:13px; }
+.photo-annotations .pa-review-pair canvas { display:block; width:min(100%,41dvh); max-width:100%; height:auto; }
+.photo-annotations [data-region][aria-current=true] { outline:2px solid #facc15; outline-offset:1px; }
+.photo-annotations .pa-review [data-anno-action=review-done][aria-pressed=true] { background:#0f6346; }
+
+.photo-annotations [data-region][data-reviewed=true]::after { content:"済"; font-size:11px; margin-left:4px; color:#a7f3d0; }

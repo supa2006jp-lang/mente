@@ -27,6 +27,12 @@
     P.composePhotoTransform=function(next,previous){
         return this.photoProjectiveRecord(product(homogeneous(next),homogeneous(previous)));
     };
+    // Marks are already in the current display plane. Apply only the delta
+    // between the previous registration and the newly composed map.
+    P.photoRelativeTransform=function(next,previous){
+        const inv=inverse(homogeneous(previous));
+        return inv&&this.photoProjectiveRecord(product(homogeneous(next),inv))?.matrix;
+    };
     P.photoProjectPoint=function(matrix,x,y){
         const [a,b,c,d,e,f,g,h,i]=homogeneous(matrix),z=g*x+h*y+i;
         return Math.abs(z)<1e-8?null:[(a*x+b*y+c)/z,(d*x+e*y+f)/z];
