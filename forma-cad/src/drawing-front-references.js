@@ -48,6 +48,9 @@ function baseMoves(before,after){
 
 function moveSection(section,before,after,moves,views){
  if(section.review)return section;
+ // Rotating the view can change which way a stepped cut turns. Do not
+ // silently replace it with a single straight line in the new projection.
+ if(section.steps||section.orientation==='angled')return review(section);
  const source=drawingProjections[section.view];
  const normal=toWorld(before,section.orientation==='vertical'?source.horizontal:source.vertical);
  const choices=new Set([moves.get(section.view)?.view,...views,...drawingProjectionNames]);

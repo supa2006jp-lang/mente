@@ -59,7 +59,17 @@ export function decoratedDrawingViews(frames,scale,dimensions,options,{titleView
  const inherited=drawingDetailDimensions(layout,options.details,options.detailDimensionSources??dimensions,!!options.pageViews);
  for(const d of [...dimensions,...inherited]){const v=layout[d.view],p=dimensionPlacement(d,{layout});if(!v||!p)continue;include(d.view,p.box,.7);for(const b of [...p.main,...p.extensions])include(d.view,b,2);if(d.kind==='angle'){const c=point(v,d.vertex),at=point(v,d.at),r=Math.max(4,Math.hypot(at[0]-c[0],at[1]-c[1]));include(d.view,{x:c[0]-r,y:c[1]-r,width:r*2,height:r*2},1);}else if(['radius','diameter'].includes(d.kind)){const c=point(v,d.center),at=point(v,d.at),length=Math.hypot(at[0]-c[0],at[1]-c[1])||1,r=d.radius*v.scale,u=[(at[0]-c[0])/length,(at[1]-c[1])/length];points(d.view,[c,at,[c[0]+u[0]*r,c[1]+u[1]*r],[c[0]-u[0]*r,c[1]-u[1]*r]],2);}}
  for(const m of options.markers||[]){const v=layout[m.view];if(!v||[m.center??m.a,m.b].filter(Boolean).some(p=>drawingPointOmitted(v,p)))continue;if(m.kind==='center'){const c=point(v,m.center),r=m.radius*v.scale+3;include(m.view,{x:c[0]-r,y:c[1]-r,width:r*2,height:r*2});}else points(m.view,[point(v,m.a),point(v,m.b)],4);}
- for(const s of options.sections||[]){const v=layout[s.view];if(s.review||!v)continue;include(s.view,{x:-3,y:-8,width:v.width+14,height:v.height+17});}
+ // Include both arrowheads and the two letters at every cut angle.
+ for(const s of options.sections||[]){
+  const v=layout[s.view];if(s.review||!v)continue;
+  const x=s.orientation==='horizontal'?7.5:10,y=s.orientation==='vertical'?8:10;
+  include(s.view,{x:-x,y:-y,width:v.width+2*x,height:v.height+2*y});
+  // A neighbouring section label must not occupy the bottom thickness
+  // or the depth dimension of the preceding view after packing.
+  const section=layout[s.id];
+  if(section&&dimensions.some(d=>d.view.startsWith('section-')&&!d.hidden))
+   include(s.id,{x:-2,y:-9,width:section.width+4,height:section.height+11});
+ }
  for(const d of options.details||[]){const v=layout[d.view];if(d.review||!v)continue;const c=point(v,d.center),r=d.radius*v.scale;include(d.view,{x:c[0]-r,y:c[1]-r,width:2*r+13,height:2*r});}
  for(const note of options.leaders||[]){
   const annotation=drawingLeaderLayout(note,layout[note.view]);

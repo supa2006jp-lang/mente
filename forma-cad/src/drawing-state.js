@@ -1,3 +1,5 @@
+import {validDrawingChangeSnapshot} from './drawing-changes.js';
+import {validCutPath} from './drawing-cut-path.js';
 import {validThreadDisplay} from './drawing-thread-settings.js';
 import {pipeThreadSizes} from './pipe-thread.js';
 import {canOverrideDrawingDimensionValue,dimensionValue,isCircularDimensionKind,validDimensionColor,validDrawingDimensionDisplayValue} from './drawing-dimensions.js';
@@ -24,6 +26,7 @@ export function drawingSignature(features){let a=2166136261,b=5381;for(const c o
 export function readDrawingState(value){if(value==null)return null;const fail=()=>{throw Error('図面編集データが不正です');};if(value.version!==1||typeof value.signature!=='string'||!Array.isArray(value.dimensions)||value.dimensions.length>500)fail();
  const s=structuredClone(value);if(!validDrawingScale(s.scale)||typeof s.hidden!=='boolean'||typeof s.comment!=='string'||s.comment.length>2000||!Array.isArray(s.targets)||s.targets.some(id=>typeof id!=='string')||!['visible','selected'].includes(s.targetMode))fail();
  const o=s.options;if(!o||!['auto','A4','A3'].includes(o.paper)||!['landscape','portrait'].includes(o.orientation)||typeof o.frame!=='boolean')fail();if(o.viewPriority!==undefined&&!['balanced','front'].includes(o.viewPriority)||o.isoMode!==undefined&&!['full','small','hidden'].includes(o.isoMode))fail();if(o.layout!==undefined&&!['projection','compact'].includes(o.layout))fail();for(const key of ['name','material','date'])if(typeof o[key]!=='string'||o[key].length>100)fail();
+ if(o.comparison!==undefined&&!validDrawingChangeSnapshot(o.comparison))fail();
  for(const key of ['simplifyPipeThreads','simplifyMetricThreads'])if(o[key]!==undefined&&typeof o[key]!=='boolean')fail();
  if(o.threadDisplay!==undefined&&!validThreadDisplay(o.threadDisplay))fail();
  if(o.revision!==undefined&&(typeof o.revision!=='string'||o.revision.length>20))fail();
@@ -98,7 +101,7 @@ export function readDrawingState(value){if(value==null)return null;const fail=()
   }
  }
  const sections=o.sections||[],details=o.details||[],markers=o.markers||[];if(!Array.isArray(sections)||sections.length>8||!Array.isArray(details)||details.length>8||!Array.isArray(markers)||markers.length>200)fail();
- const viewNames=new Set(drawingProjectionNames),ids=new Set();for(const section of sections){if(!extraId(section.id)||!section.id.startsWith('section-')||ids.has(section.id)||!viewNames.has(section.view)||!['vertical','horizontal'].includes(section.orientation)||!Number.isFinite(section.coordinate)||Math.abs(section.coordinate)>1e6||typeof section.reverse!=='boolean'||!validReview(section))fail();ids.add(section.id);}
+ const viewNames=new Set(drawingProjectionNames),ids=new Set();for(const section of sections){if(!extraId(section.id)||!section.id.startsWith('section-')||ids.has(section.id)||!drawingProjectionNames.includes(section.view)||!validCutPath(section)||typeof section.reverse!=='boolean'||!validReview(section))fail();ids.add(section.id);}
  for(const id of ids)viewNames.add(id);
  for(const detail of details){
   if(!extraId(detail.id)||!detail.id.startsWith('detail-')||ids.has(detail.id)||!viewNames.has(detail.view)||!point(detail.center)||
@@ -160,6 +163,7 @@ export function readDrawingState(value){if(value==null)return null;const fail=()
     !viewNames.has(note.view)||!point(note.anchor)||!point(note.at)||typeof note.text!=='string'||!note.text.trim()||
     note.text.length>maxDrawingLeaderText||!validReview(note)||!validDrawingThreadReference(note.threadRef,true))fail();
    if(note.threadRef?.end==='side'&&!(Number.isFinite(note.threadAt)&&note.threadAt>=0&&note.threadAt<=1))fail();
+   if(note.autoChamfer!==undefined&&(typeof note.autoChamfer!=='string'||!/^C\d{1,8}(?:\.\d{1,4})?$/.test(note.autoChamfer)))fail();
    leaderIds.add(note.id);
   }
  }
@@ -212,6 +216,11 @@ export function readDrawingState(value){if(value==null)return null;const fail=()
    !drawingThreadRimKinds.includes(d.threadRim)||d.nominalDiameter===undefined))fail();
   if(d.threadRef===undefined&&d.threadRim!==undefined)fail();
   if(d.tolerance!==undefined&&(!Number.isFinite(d.tolerance)||d.tolerance<0||d.tolerance>1e6))fail();
+  if(d.deviations!==undefined&&(d.tolerance!==undefined||!d.deviations||Array.isArray(d.deviations)||
+   ![d.deviations.upper,d.deviations.lower].every(v=>Number.isFinite(v)&&Math.abs(v)<=1e6)||
+   d.deviations.upper<d.deviations.lower))fail();
+  if(d.diameterSymbol!==undefined&&(typeof d.diameterSymbol!=='boolean'||!['horizontal','vertical','aligned'].includes(d.kind)))fail();
+  if(d.measurement!==undefined&&(typeof d.measurement!=='string'||d.measurement.length>24))fail();
   if(d.note!==undefined&&(typeof d.note!=='string'||d.note.length>60||/[\u0000-\u001f]/.test(d.note)))fail();
   if(['lineColor','textColor'].some(key=>d[key]!==undefined&&!validDimensionColor(d[key])))fail();
   if(d.count!=null||d.centers!=null){

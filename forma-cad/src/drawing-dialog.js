@@ -1,3 +1,12 @@
+import {followProductionDimensions,followProductionLeaders} from './drawing-production-references.js';
+import {productionLayout} from './drawing-production-layout.js';
+import {productionCandidates,placeProductionItems} from './drawing-production.js';
+import {productionCuts} from './drawing-production-cuts.js';
+import {productionPanelHTML,installProductionPanel} from './drawing-production-panel.js';
+import {drawingChangeSnapshot} from './drawing-changes.js';
+import {showProgressView} from './drawing-progress-projection.js';
+import {cutFromPoints} from './drawing-cut-path.js';
+import {cutModes,cutButtons,cutAngleField,cutHint,snapCutPick,dragCutPick,drawCutPreview,pivotCutAngle} from './drawing-cut-controls.js';
 import {installThreadPanel,threadPanelHTML} from './drawing-thread-panel.js';
 import {threadDisplayKey} from './drawing-thread-settings.js';
 import {circles,viewPoints,insideView,withDetails,snapDimension} from './drawing-annotations.js';
@@ -80,6 +89,7 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
   onMove:movePDFPageItem,onPageOrder:changePDFPageOrder,onFit:fitPDFPreviewPage,viewLabel:pdfViewLabel});
  const worker=new KernelClient(),dialog=document.createElement('dialog');dialog.id='drawing-dialog';dialog.innerHTML=`<div class="drawing-heading"><h2>三面図</h2><button type="button" id="drawing-close" aria-label="閉じる">×</button></div>
  <div class="drawing-controls"><label>対象<select id="drawing-target"><option value="visible">表示中の全ボディ</option><option value="selected">選択したボディ</option></select></label><label>縮尺<select id="drawing-scale">${scales.map(s=>'<option value="'+s+'"'+(s===1?' selected':'')+'>'+(s>=1?s+':1':'1:'+1/s)+'</option>').join('')}</select></label><label><input type="checkbox" id="drawing-hidden" checked>隠れ線（共通）</label>${threadPanelHTML}<button id="drawing-generate">三面図を再計算</button></div>
+ ${productionPanelHTML}
  <div class="drawing-controls drawing-paper-controls"><label>用紙<select id="drawing-paper-size"><option value="auto">自動サイズ</option><option value="A4" selected>A4</option><option value="A3">A3</option></select></label><label>向き<select id="drawing-orientation"><option value="landscape">横</option><option value="portrait">縦</option></select></label><label><input id="drawing-frame" type="checkbox" checked>図枠</label>
  <label><input id="drawing-layout-label" type="checkbox" checked>FORMA CAD 表記</label>
  <button id="drawing-fit">用紙に収める</button><button id="drawing-auto-layout" title="用紙内で図を大きく配置し、残った余白で図の間隔を広げます">大きく自動配置</button><button id="drawing-arrange">配置をリセット</button><label><input id="drawing-projection-lock" type="checkbox">第三角法の配置をロック</label><label title="TOPとFRONTは左右、FRONTとRIGHTは上下の移動が連動します"><input id="drawing-link-projections" type="checkbox">TOP・FRONT・RIGHTを連動</label><label title="TOP・FRONT・RIGHTのどれかを拡縮すると、3面が同じ縮尺になります"><input id="drawing-link-scales" type="checkbox">縮尺も連動</label><label><input id="drawing-layout-mode" type="checkbox" checked title="寸法は斜めにもドラッグできます。Shiftを押すと寸法線に沿ったずれを抑えます。">配置をドラッグ</label></div>
@@ -92,8 +102,8 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
   <small id="drawing-dimension-hint"></small>
   <button id="drawing-dimension-add">寸法線を追加</button><button id="drawing-dimension-overall">全体寸法を追加</button><button id="drawing-dimension-undo">最後の寸法を削除</button><button id="drawing-dimension-clear">寸法を全削除</button><button id="drawing-dimension-cancel" hidden>寸法追加を中止</button>
  </div>
- <div class="drawing-controls"><button id="drawing-center-add">中心マーク</button><button id="drawing-center-line">中心線（２点）</button><button id="drawing-centers-all">円の中心を一括表示</button><label>切断線<select id="drawing-section-orientation"><option value="vertical">縦</option><option value="horizontal">横</option></select></label><button id="drawing-section-add">断面図を追加</button><label>詳細図の新規倍率 (倍)<input id="drawing-detail-factor" type="number" min="1" max="${maxDrawingScale}" step="${drawingScaleStep}" value="2"></label><button id="drawing-detail-add">拡大詳細図を追加</button><label><input id="drawing-snap" type="checkbox" checked>配置・寸法線の吸着（Altで解除）</label></div>
- <div id="drawing-extra-editor" class="drawing-controls" hidden><label>断面・詳細図<select id="drawing-extra-target"></select></label><button id="drawing-section-reverse">見る方向を反転</button><label id="drawing-section-position-label">切断位置 (mm)<input id="drawing-section-position" type="number" step="0.1"></label><label id="drawing-detail-factor-label" hidden>選択した詳細図の倍率 (倍)<input id="drawing-detail-factor-edit" type="number" min="1" max="${maxDrawingScale}" step="${drawingScaleStep}"></label><button id="drawing-extra-delete">この図を削除</button><span>切断線は直接ドラッグ、図の配置は「配置をドラッグ」で変更できます</span></div>
+ <div class="drawing-controls"><button id="drawing-center-add">中心マーク</button><button id="drawing-center-line">中心線（２点）</button><button id="drawing-centers-all">円の中心を一括表示</button><label>切断線<select id="drawing-section-orientation"><option value="vertical">縦</option><option value="horizontal">横</option>${cutModes}</select></label><button id="drawing-section-add">断面図を追加</button>${cutButtons}<label>詳細図の新規倍率 (倍)<input id="drawing-detail-factor" type="number" min="1" max="${maxDrawingScale}" step="${drawingScaleStep}" value="2"></label><button id="drawing-detail-add">拡大詳細図を追加</button><label><input id="drawing-snap" type="checkbox" checked>配置・寸法線の吸着（Altで解除）</label></div>
+ <div id="drawing-extra-editor" class="drawing-controls" hidden><label>断面・詳細図<select id="drawing-extra-target"></select></label><button id="drawing-section-reverse">見る方向を反転</button>${cutAngleField}<label id="drawing-section-position-label">切断位置 (mm)<input id="drawing-section-position" type="number" step="any"></label><label id="drawing-detail-factor-label" hidden>選択した詳細図の倍率 (倍)<input id="drawing-detail-factor-edit" type="number" min="1" max="${maxDrawingScale}" step="${drawingScaleStep}"></label><button id="drawing-extra-delete">この図を削除</button><span>切断線は直接ドラッグ、図の配置は「配置をドラッグ」で変更できます</span></div>
  <div class="drawing-controls"><button id="drawing-undo" disabled>元に戻す</button><button id="drawing-redo" disabled>やり直す</button><span>寸法・コメントをクリックして編集（Ctrl+Z / Ctrl+Y）</span></div><div id="drawing-editor" hidden class="drawing-controls"><strong id="drawing-editor-title"></strong><label id="drawing-precision-label">小数点以下<select id="drawing-precision"><option value="auto">自動（最大３桁）</option>${[0,1,2,3,4,5,6].map(n=>`<option value="${n}">${n}桁</option>`).join('')}</select></label><label id="drawing-font-label">文字サイズ (mm)<input id="drawing-font" type="number" min="1.5" max="10" step="0.1"></label><button id="drawing-edit-comment">本文を編集</button><button id="drawing-delete-selection">選択項目を削除</button><button id="drawing-deselect">編集を終了</button></div><label class="drawing-comment-label">コメント<textarea id="drawing-comment" rows="2" maxlength="2000" placeholder="材質・加工の注意事項など（改行できます）"></textarea></label><p id="drawing-status" role="status"></p><div id="drawing-preview"></div><div class="drawing-actions"><span id="drawing-paper"></span><button id="drawing-svg" disabled>SVG保存</button><button id="drawing-pdf" disabled>PDF保存</button></div>`;
  document.body.append(dialog);const $=id=>dialog.querySelector('#'+id);let saved=null,data=null,sheet=null,revision=0,features=[],visible=[],selected=[],dimensions=[],positions={},picking=null,source='',targets=[],overflow=false,drag=null,selection=null,commentSize=3.5,undo=[],redo=[],replaying=false,suppressClick=false,sections=[],details=[],markers=[],extraTarget='',action=null,busy=false,layoutKind='projection';
  const viewportHost=$('drawing-preview');viewportHost.tabIndex=0;viewportHost.setAttribute('aria-label','図面。ホイールで拡大、ホイール押し込みまたはSpace＋ドラッグで移動');
@@ -125,7 +135,10 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
  $('drawing-font-label').insertAdjacentHTML('afterend',
   '<label id="drawing-comment-width-label" hidden>折り返し幅 (mm)<input id="drawing-comment-width" type="number" min="'+minCommentWidth+'" max="'+maxCommentWidth+'" step="0.1" placeholder="自動" title="図上のコメント右端をドラッグしても変更できます"></label>'+
   '<button id="drawing-comment-width-auto" type="button" hidden>自動幅に戻す</button>'+
+  '<label id="drawing-tolerance-mode-label" hidden>公差<select id="drawing-tolerance-mode"><option value="same">± 同じ値</option><option value="separate">上下別に指定</option></select></label>'+
   '<label id="drawing-dimension-tolerance-label" hidden>± 公差<input id="drawing-dimension-tolerance" type="number" min="0" max="1000000" step="any" placeholder="例 0.1"></label>'+
+  '<label id="drawing-upper-label" hidden>上の許容差<input id="drawing-upper" type="number" min="-1000000" max="1000000" step="any" placeholder="例 0.2"></label>'+
+  '<label id="drawing-lower-label" hidden>下の許容差<input id="drawing-lower" type="number" min="-1000000" max="1000000" step="any" placeholder="例 -0.1"></label>'+
   '<label id="drawing-dimension-note-label" hidden>加工指示<input id="drawing-dimension-note" maxlength="60" placeholder="例 貫通、深さ 5 mm"></label>'+
   '<label id="drawing-leader-edit-label" hidden>注記本文<textarea id="drawing-leader-edit" rows="2" maxlength="'+maxDrawingLeaderText+'"></textarea></label>'+
   '<label id="drawing-dimension-pin-label" hidden><input id="drawing-dimension-pin" type="checkbox">寸法の位置を固定</label>'+
@@ -309,6 +322,7 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
  }
  const status=t=>{if(!drag?.moved)$('drawing-status').textContent=t;},options=()=>({viewSelection,viewPriority:$('drawing-view-priority').value,isoMode:$('drawing-iso-mode').value,layout:layoutKind,paper:$('drawing-paper-size').value,orientation:$('drawing-orientation').value,frame:$('drawing-frame').checked,name:$('drawing-name').value,...($('drawing-revision').value?{revision:$('drawing-revision').value}:{}),material:$('drawing-material').value,date:$('drawing-date').value,commentSize,positions,sections,details,markers,
   ...threadPanel.options(),
+  ...(pinnedComparison?{comparison:pinnedComparison}:{}),
   ...($('drawing-layout-label').checked?{}:{showLayoutLabel:false}),
   ...(layoutKind==='projection'?{projectionLocked}:{}),
   ...(linkedProjections?{linkedProjections}:{}),
@@ -362,10 +376,138 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
   pdf:pages=>drawingPDFData(pages,printPalette),stem:()=>outputStem(sheet),
   name:()=>$('drawing-name').value.trim(),status
  });
+ let pinnedComparison=null,previousDrawing=null,autoComparison=null;
+ const productionPanel=installProductionPanel(dialog,{
+  manualCut(){
+   const field=$('drawing-section-orientation');
+   if(!field.getClientRects().length)dialog.querySelector('[data-guide-view="detail"]')?.click();
+   workspace.reveal(field);field.focus();
+   status('縦・横・斜め・段付きのいずれかを選び、「断面図を追加」を押します。');
+  },
+  cut:insertSection,add:addProductionItems,generate:makeProductionDrawing,
+  pin(pin){
+   if(!sheet||busy)return;
+   pinnedComparison=pin?drawingChangeSnapshot(data,sheet,productionState()):null;
+   autoComparison=null;controls();persist();
+   status(pin?'比較基準を設定しました。作業ファイルを保存すると、開き直しても比較できます。':'比較基準を解除しました。');
+  },
+  focus(index){
+   if(!sheet||busy)return;
+   const target=dimensionPlacement(dimensions[index],sheet);
+   if(target){selection={type:'dimension',index};editor();viewport.focus(target.box);}
+  }
+ });
+ function productionState(){
+  const reason=editingPage>=0?'全体の図面に戻ると使えます。':picking||action?'点の指定を完了するか、キャンセルしてください。':'';
+  return {data,sheet,sections,dimensions,leaders,frontFrame,name:$('drawing-name').value,revision:$('drawing-revision').value,
+   comparison:pinnedComparison??autoComparison,pinned:!!pinnedComparison,reason,ready:!!sheet&&!!data&&!busy&&!drag&&!reason};
+ }
+ function placeSuggestions(items){
+  const result=placeProductionItems(items,sheet,dimensions,leaders,{
+   fontSize:dimensionFontSize!==standardDimensionFont?dimensionFontSize:undefined,
+   hitsLinework:drawingLineworkTest(viewportHost.querySelector('svg'),sheet),
+  });
+  dimensions=[...dimensions,...result.dimensions];leaders=[...leaders,...result.leaders];
+  return result;
+ }
+ function reportSuggestions(result,prefix=''){
+  if(!sheet||overflow)return;
+  const messages=[];
+  if(result.dimensions.length)messages.push('寸法 '+result.dimensions.length+'件');
+  if(result.leaders.length)messages.push('注記 '+result.leaders.length+'件');
+  status(prefix+(messages.length?messages.join('・')+'を追加しました。':'新たに追加する寸法や注記はありません。')+
+   (result.skipped?'上限のため '+result.skipped+' 件は未追加です。':'')+
+   (result.unresolved?'文字や線の重なりを確認してください。':''));
+ }
+ function addProductionItems(items){
+  if(!productionState().ready||!items.length)return;
+  const previous={dimensions,leaders,positions,autoIsoScale,layoutKind,scale:Number($('drawing-scale').value),paper:$('drawing-paper-size').value};
+  try{
+   selection=null;
+   const result=placeSuggestions(items);
+   if(result.unresolved&&layoutKind==='compact'&&applyAutomaticLayout(false)&&sheet){
+    const fixed=dimensions.slice(0,previous.dimensions.length);
+    const reflow=arrangeDrawingDimensions(dimensions.slice(fixed.length),sheet,fixed,{
+     allowAnchorChanges:false,hitsLinework:drawingLineworkTest(viewportHost.querySelector('svg'),sheet),
+    });
+    dimensions=[...fixed,...reflow.dimensions];result.unresolved=reflow.unresolved.length;
+   }
+   render();
+   if(!sheet)throw Error($('drawing-status').textContent);
+   reportSuggestions(result);
+  }catch(error){
+   ({dimensions,leaders,positions,autoIsoScale,layoutKind}=previous);
+   setScale(previous.scale);$('drawing-paper-size').value=previous.paper;
+   render(false);status('寸法や注記を追加できません。'+error.message);
+  }
+ }
+ async function makeProductionDrawing(){
+  if(!productionState().ready)return;
+  persist();
+  const before=structuredClone(saved),oldData=data,token=++revision;
+  const names=[...new Set([...defaultDrawingViews,...viewSelection])];
+  const missing=names.filter(n=>!data.views[n]);
+  const available=sections.some(s=>!s.review&&data.views[s.id]);
+  const next={...data,views:{...data.views}};
+  let section=null,message='';
+  busy=true;selection=null;controls();$('drawing-generate').disabled=true;
+  $('drawing-svg').disabled=$('drawing-pdf').disabled=true;
+  status('三面図、断面、寸法、ねじ注記をまとめています…');
+  try{
+   const project=(views,sections)=>projectViews(token,{views,sections,frontFrame,silhouettes:!!drawingBackgroundColor(backgrounds)});
+   if(missing.length){
+    const extra=await project(missing,[]);
+    if(token!==revision||!dialog.open)return;
+    Object.assign(next.views,extra.views);
+   }
+   if(!available&&sections.length<8){
+    const pick=productionCuts(next,names)[0];
+    if(pick){
+     const item={...pick.cut,id:'section-'+crypto.randomUUID()};
+     const extra=await project([],[item]);
+     if(token!==revision||!dialog.open)return;
+     if(extra.views[item.id]){section=item;next.views[item.id]=extra.views[item.id];message='断面を追加。';}
+     else message='断面を作成できなかったので、手動で切断位置を選んでください。';
+    }else message='中心の候補がないため断面は省略しました。';
+   }
+   data=next;
+   if(section){sections=[...sections,section];extraTarget=section.id;}
+   setViewSelection(names);
+   const newSheet=!before.dimensions.length&&!leaders.length&&!details.length&&!markers.length&&!dimensionPoints.length&&!comments.length&&!mainComment&&!holeTable&&!Object.keys(viewLocks).length;
+   if(newSheet&&!viewScales.iso&&(section||available))setIsoMode('hidden');
+   const title=$('drawing-name');
+   if(!title.value.trim())title.value=(getProjectName()||features.find(f=>targets.includes(f.id))?.name||'部品図').slice(0,80);
+   $('drawing-frame').checked=true;
+   const balanced=newSheet?productionLayout(data,options()):null;
+   if(balanced){
+    positions=balanced.positions;layoutKind='compact';autoIsoScale=undefined;
+    setScale(balanced.scale);$('drawing-paper-size').value=balanced.paper;
+    if(!viewTitlePositions.top)viewTitlePositions={...viewTitlePositions,top:{offset:[-21,-8]}};
+    render(false);
+   }else if(newSheet||section||missing.length){
+    if(!applyAutomaticLayout(false))throw Error($('drawing-status').textContent);
+   }else render(false);
+   if(!sheet)throw Error($('drawing-status').textContent);
+   const candidates=productionCandidates(data,sheet,productionState()).filter(item=>!item.optional);
+   const result=placeSuggestions(candidates);
+   if(!balanced&&(candidates.length||section)&&!applyAutomaticLayout(false))throw Error($('drawing-status').textContent);
+   if(!sheet)throw Error($('drawing-status').textContent);
+   render();
+   if(!sheet)throw Error($('drawing-status').textContent);
+   reportSuggestions(result,message);
+  }catch(error){
+   if(token!==revision||!dialog.open)return;
+   data=oldData;restore(before);render(false);
+   status('図面の自動作成を取り消しました。'+error.message);
+  }finally{
+   if(token===revision){worker.reset();busy=false;$('drawing-generate').disabled=false;controls();}
+  }
+ }
  let lastProjection=null;
  async function projectViews(token,parameters,{remember=false,force=false}={}){
   const parts=threadPanel.current(targets);
   const spec={type:'orthographic',targets,...parameters};
+  if(remember&&!data)spec.progressive=$('drawing-hidden').checked||Object.values(hiddenViews).some(Boolean)?true:'visible';
   if(parts.length)spec.threadDisplay={...threadPanel.forWorker(),timeout:0};
   const key=remember&&parts.length?JSON.stringify([source,spec]):null;
   if(!force&&key&&key===lastProjection?.key)return structuredClone(lastProjection.result);
@@ -385,6 +527,9 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
   try{
    const result=await worker.request({features,spec},300000,progress=>{
     if(token!==revision||!dialog.open)return;
+    if(progress.preview&&!data&&remember){
+     try{showProgressView(viewportHost,progress.preview);}catch{ /* The final vector sheet is independent. */ }
+    }
     if(progress.threadParts)threadPanel.report(progress);
     if(progress.stage){stage=progress.stage;showProgress();}
    });
@@ -882,7 +1027,7 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
   selectDrawingComment(id);render();$('drawing-comment').focus();
  };
  $('drawing-comment-remove').onclick=()=>{if(busy)return;removeDrawingComment(activeComment);selection=null;render();};
- function applyAutomaticLayout(){if(!data)return false;try{const result=optimizeDrawingLayout(data,{scale:Number($('drawing-scale').value),dimensions,comment:mainComment,options:options(),isoOnRight:true,spreadViews:true,preferProjectionOrder:true});positions=result.positions;dimensions=result.dimensions;autoIsoScale=result.autoIsoScale;layoutKind='compact';setScale(result.scale);$('drawing-paper-size').value=result.paper;picking=null;action=null;selection=null;render(true,{reflowDimensions:true});if(!overflow)status('用紙内で図を大きく自動配置しました。縮尺 '+drawingScaleLabel(result.scale)+'。元に戻すで取消できます');return true;}catch(error){status('自動配置できません：'+error.message);return false;}}
+ function applyAutomaticLayout(commit=true){if(!data)return false;try{const result=optimizeDrawingLayout(data,{scale:Number($('drawing-scale').value),dimensions,comment:mainComment,options:options(),isoOnRight:true,spreadViews:true,preferProjectionOrder:true});positions=result.positions;dimensions=result.dimensions;autoIsoScale=result.autoIsoScale;layoutKind='compact';setScale(result.scale);$('drawing-paper-size').value=result.paper;picking=null;action=null;selection=null;render(commit,{reflowDimensions:true});if(commit&&!overflow)status('用紙内で図を大きく自動配置しました。縮尺 '+drawingScaleLabel(result.scale)+'。元に戻すで取消できます');return true;}catch(error){status('自動配置できません：'+error.message);return false;}}
  function persist(){
   if(!data)return;
   details=pruneDetailDimensionPlacements(details,dimensions);
@@ -973,7 +1118,15 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
   $('drawing-leader-edit').readOnly=!!leader?.threadRef;
   $('drawing-font').value=comment?currentCommentStyle().size:d?.fontSize??standardDimensionFont;
   $('drawing-precision').value=d?.precision??'auto';
-  $('drawing-dimension-tolerance-label').hidden=$('drawing-dimension-note-label').hidden=!d;
+  $('drawing-tolerance-mode-label').hidden=$('drawing-dimension-note-label').hidden=!d;
+  $('drawing-tolerance-mode').value=d?.deviations?'separate':'same';
+  $('drawing-dimension-tolerance-label').hidden=!d||!!d.deviations;
+  for(const side of ['upper','lower']){
+   const label=$('drawing-'+side+'-label');
+   label.hidden=!d?.deviations;
+   label.firstChild.textContent=(side==='upper'?'上':'下')+'の許容差 ('+(d?.kind==='angle'?'°':'mm')+')';
+   $('drawing-'+side).value=d?.deviations?.[side]??'';
+  }
   $('drawing-dimension-tolerance-label').firstChild.textContent=d?.kind==='angle'?'± 公差 (°)':'± 公差 (mm)';
   $('drawing-dimension-tolerance').value=d?.tolerance??'';
   $('drawing-dimension-note').value=d?.note??'';
@@ -1137,10 +1290,32 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
   if(!d||busy||d.displayValue===undefined)return;
   delete d.displayValue;render();
  };
+ $('drawing-tolerance-mode').onchange=()=>{
+  const d=selection?.type==='dimension'&&dimensions[selection.index];
+  if(!d||busy)return;
+  if($('drawing-tolerance-mode').value==='separate'){
+   const n=d.tolerance??0;
+   d.deviations={upper:n,lower:-n};delete d.tolerance;
+  }else{
+   if(d.deviations)d.tolerance=Math.max(Math.abs(d.deviations.upper),Math.abs(d.deviations.lower));
+   delete d.deviations;
+  }
+  render();
+ };
+ $('drawing-upper').onchange=$('drawing-lower').onchange=()=>{
+  const d=selection?.type==='dimension'&&dimensions[selection.index];
+  if(!d?.deviations||busy)return;
+  const [upper,lower]=['drawing-upper','drawing-lower'].map(id=>$(id).valueAsNumber);
+  if(![upper,lower].every(n=>Number.isFinite(n)&&Math.abs(n)<=1e6)||upper<lower){
+   editor();status('上の許容差には下の許容差以上の数値を入れてください。下側を小さくする場合はマイナスを付けます。');return;
+  }
+  d.deviations={upper,lower};render();
+ };
  $('drawing-dimension-tolerance').onchange=()=>{
   const d=selection?.type==='dimension'&&dimensions[selection.index],input=$('drawing-dimension-tolerance');
   if(!d||busy)return;
   if(input.validity.badInput||!input.validity.valid){editor();return;}
+  delete d.deviations;
   if(input.value==='')delete d.tolerance;
   else d.tolerance=input.valueAsNumber;
   render();
@@ -1211,6 +1386,10 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
   e.stopPropagation();
   if(activateHoleKey(e)||e.target.matches('input,textarea,select,[contenteditable="true"]'))return;
   const key=e.key.toLowerCase();
+  if(action?.kind==='section'&&action.points?.length){
+   if(e.key==='Enter'&&!$('drawing-cut-finish').hidden){e.preventDefault();$('drawing-cut-finish').click();return;}
+   if(e.key==='Backspace'){e.preventDefault();$('drawing-cut-back').click();return;}
+  }
   if((e.ctrlKey||e.metaKey)&&['z','y'].includes(key)){
    e.preventDefault();
    $(key==='y'||e.shiftKey?'drawing-redo':'drawing-undo').click();
@@ -1223,6 +1402,7 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
   const canAnnotate=editable&&leaders.length<maxDrawingLeaders&&drawingProjectionNames.some(view=>
    threadHoles(view).length||sheet?.layout[view]&&data?.views[view]?.threadSpans?.length);
   threadPanel.sync($('drawing-target').value==='selected'?selected:visible,data,sheet,busy,canAnnotate);
+  productionPanel.sync(productionState());
   syncDimensionHint();
   syncPreviewBackground();syncCommentTargets();syncViewScales();syncPageAssignments();syncPageEditor();syncPageScales();
   syncScaleInput(scaleText,Number($('drawing-scale').value));
@@ -1316,6 +1496,7 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
   for(const input of [...viewChecks,isoCheck])input.disabled=!ready;
   for(const id of ['drawing-view-priority','drawing-iso-mode','drawing-fit','drawing-arrange','drawing-auto-layout'])$(id).disabled=!ready;
   for(const id of ['drawing-dimension-overall','drawing-section-add'])$(id).disabled=!ready||!viewSelection.length;
+  $('drawing-section-orientation').disabled=!ready;updateCutTools();
   $('drawing-dimension-auto').disabled=!ready||!dimensionViews('aligned').length;
   for(const input of typeInputs){input.checked=typeKeys(input.dataset.autoType).every(key=>autoDimensionTypesEnabled.includes(key));input.disabled=!ready;}
   $('drawing-auto-group').checked=groupRepeatedDimensions;$('drawing-auto-group').disabled=!ready;
@@ -1859,6 +2040,10 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
     }
     dimensionPoints=reconcileDrawingHolePoints(dimensionPoints,followHoleCenter);
     dimensions=reconcileDrawingDimensions(withDetails(data,details),dimensions,dimensionReferences,{targetsChanged,resolveHoleCenter:followHoleCenter});
+    if(!targetsChanged){
+     dimensions=followProductionDimensions(data,dimensions,sections,frontFrame,undefined,dimensionReferences);
+     leaders=followProductionLeaders(data,leaders);
+    }
    }
    dimensions=restoreAdjustedThreadDimensions(withDetails(data,details).views,dimensions);
    const scale=Number($('drawing-scale').value),settings=options();
@@ -1867,7 +2052,7 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
    if(refresh){
     const needsReview=dimensions.filter(d=>d.review).length;
     const wasReplaying=replaying;replaying=wasReplaying||!recordEdit;
-    try{render(true,{reflowDimensions:overall.rebuilt>0});}finally{replaying=wasReplaying;}
+    try{render(true,{reflowDimensions:overall.rebuilt>0||dimensions.some(d=>typeof d.feature==='string'&&d.feature.startsWith('production-'))});}finally{replaying=wasReplaying;}
     if(sheet&&!overflow)status('図面を更新しました。引き継いだ寸法 '+(dimensions.length-needsReview)+' 件'+(needsReview?' ／ 要確認 '+needsReview+' 件':''));
    }else if(saved||!applyAutomaticLayout()){
     render(true,{reflowDimensions:overall.rebuilt>0});
@@ -1878,7 +2063,7 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
    else if(sheet&&!overflow&&result.threadParts?.some(p=>p.reason))
     status('簡略化できなかった部品があります。「要確認」から理由と位置を確認できます。');
    return !!sheet;
-  }catch(e){if(token===revision)status(e.message);}
+  }catch(e){if(token===revision){viewportHost.querySelector('[data-progress-sheet]')?.remove();status(e.message);}}
   finally{if(token===revision){worker.reset();$('drawing-generate').disabled=false;busy=false;controls();}}
  }
  async function changeFrontFrame(next){
@@ -2098,7 +2283,10 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
   }
  };
  $('drawing-close').onclick=()=>dialog.close();
- dialog.addEventListener('close',()=>{viewport.cancel();clearTransient();persist();revision++;busy=false;worker.reset();$('drawing-generate').disabled=false;});
+ dialog.addEventListener('close',()=>{
+  if(data&&sheet&&!busy&&editingPage<0)previousDrawing={source,snapshot:drawingChangeSnapshot(data,sheet,productionState())};
+  viewport.cancel();clearTransient();persist();revision++;busy=false;worker.reset();$('drawing-generate').disabled=false;
+ });
  $('drawing-scale').onchange=()=>changeCommonScale(Number($('drawing-scale').value));
  $('drawing-layout-label').onchange=()=>render();
  for(const id of ['drawing-hidden','drawing-paper-size','drawing-orientation','drawing-frame','drawing-date'])$(id).onchange=()=>{
@@ -2384,6 +2572,10 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
   const section=sections.find(s=>s.id===extraTarget),detail=details.find(d=>d.id===extraTarget);
   const sectionPosition=$('drawing-section-position'),detailFactor=$('drawing-detail-factor-edit');
   $('drawing-section-reverse').hidden=$('drawing-section-position-label').hidden=!section;
+  $('drawing-cut-angle-label').hidden=section?.orientation!=='angled';
+  if(section?.orientation==='angled'&&document.activeElement!==$('drawing-cut-angle'))
+   $('drawing-cut-angle').value=Number(section.angle.toFixed(6));
+  $('drawing-cut-angle').disabled=busy||!!section?.review;
   $('drawing-detail-factor-label').hidden=!detail;
   if(section&&document.activeElement!==sectionPosition)sectionPosition.value=Number(section.coordinate.toFixed(4));
   if(detail&&document.activeElement!==detailFactor)detailFactor.value=detail.factor;
@@ -2403,7 +2595,7 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
  async function editSection(section,changes){
   if(!data||busy||!section)return;
   const oldData=data,next={...section,...changes};
-  if(!section.review&&next.coordinate===section.coordinate&&next.reverse===section.reverse)return;
+  if(!section.review&&next.coordinate===section.coordinate&&next.reverse===section.reverse&&next.orientation===section.orientation&&next.angle===section.angle&&next.steps===section.steps)return;
   const token=++revision;
   busy=true;picking=null;action=null;selection=null;controls();
   $('drawing-svg').disabled=$('drawing-generate').disabled=true;
@@ -2417,7 +2609,13 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
    if(!section.review){
     ({dimensions,details,markers,leaders,dimensionPoints}=followSectionEdit(oldData,updated,section,next,{dimensions,details,markers,leaders,dimensionPoints}));
    }
-   sections=sections.map(item=>item.id===section.id?next:item);data=updated;render();
+   sections=sections.map(item=>item.id===section.id?next:item);data=updated;
+   if(!section.review){
+    dimensions=followProductionDimensions(data,dimensions,sections,frontFrame,section.id);
+    leaders=followProductionLeaders(data,leaders);
+   }
+   render(false);
+   if(!(overflow&&layoutKind==='compact'&&applyAutomaticLayout()))render();
   }catch(error){
    if(token!==revision||!dialog.open)return;
    $('drawing-section-position').value=section.coordinate;
@@ -2426,6 +2624,14 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
    if(token===revision){worker.reset();busy=false;$('drawing-generate').disabled=false;controls();}
   }
  }
+ $('drawing-cut-angle').onchange=()=>{
+  const section=sections.find(s=>s.id===extraTarget),input=$('drawing-cut-angle');
+  if(!section||section.orientation!=='angled'||busy)return;
+  if(!input.validity.valid||!Number.isFinite(input.valueAsNumber)){
+   input.value=section.angle;status('切断角度は0度以上、180度未満で指定します。');return;
+  }
+  editSection(section,pivotCutAngle(section,viewData(section.view).viewBox,input.valueAsNumber));
+ };
  $('drawing-section-reverse').onclick=()=>{
   const section=sections.find(s=>s.id===extraTarget);
   if(section)editSection(section,{reverse:!section.reverse});
@@ -2463,7 +2669,7 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
  };
  const beginAction=(kind,parameters={})=>{if(!data||busy)return;picking=null;selection=null;action={kind,...parameters};render();status({
   center:'円・円弧をクリックすると中心マークを追加します',line:'中心線を通す点を２点選択してください',
-  section:'正投影図に切断線を置いてください。円の中心・端点に吸着します',
+  section:cutHint($('drawing-section-orientation').value),
   detail:'拡大したい部分の中心をクリックし、次に範囲の半径を指定してください',
   holes:'正投影図で穴位置表の基準点をクリックしてください。右が＋X、上が＋Yです',
   leader:parameters.thread?'おねじは側面をクリックすると自動配置します。ねじ穴は入口、次に文字の位置をクリックします':'図の中で矢印が指す箇所をクリックしてください',
@@ -2473,7 +2679,7 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
   if(!item.review||busy)return;
   if(editingPage>=0)editPDFPage(-1);
   if(!names().length){status('参照先を選べる図を表示してください');return;}
-  if(kind==='section')$('drawing-section-orientation').value=item.orientation;
+  if(kind==='section')$('drawing-section-orientation').value=(item.steps?'step-':'')+item.orientation;
   if(kind==='leader')$('drawing-leader-input').value=item.text;
   beginAction(kind,{replace:item,...(kind==='leader'&&item.threadRef?{thread:true}:{})});
   viewportHost.scrollIntoView({block:'nearest'});
@@ -2485,6 +2691,52 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
   return items.map(item=>item.id===previous.id?replacement:item);
  }
  $('drawing-center-add').onclick=()=>beginAction('center');$('drawing-center-line').onclick=()=>beginAction('line');$('drawing-section-add').onclick=()=>beginAction('section');
+ function updateCutTools(){
+  const count=action?.kind==='section'?action.points?.length??0:0;
+  $('drawing-cut-back').hidden=!count;
+  $('drawing-cut-finish').hidden=action?.kind!=='section'||!$('drawing-section-orientation').value.startsWith('step-');
+  $('drawing-cut-finish').disabled=busy||count<2;
+ }
+ $('drawing-section-orientation').onchange=()=>{
+  if(action?.kind==='section')beginAction('section',{replace:action.replace});
+ };
+ $('drawing-cut-back').onclick=()=>{
+  if(action?.kind!=='section'||!action.points?.length)return;
+  action.points.pop();
+  if(!action.points.length)delete action.view;
+  render(false);status(cutHint($('drawing-section-orientation').value,action.points.length));
+ };
+ $('drawing-cut-finish').onclick=()=>{
+  if(action?.kind!=='section'||busy)return;
+  try{finishCut(action);}catch(error){status(error.message);}
+ };
+ function finishCut(state){
+  const mode=$('drawing-section-orientation').value;
+  const next=cutFromPoints(state.view,mode,state.points,state.replace?.reverse??false);
+  if(state.replace)editSection(state.replace,{...next,angle:next.angle,steps:next.steps,review:undefined});
+  else insertSection(next);
+ }
+ async function insertSection(next){
+  if(!data||busy||sections.length>=8)return;
+  const item={...next,id:'section-'+crypto.randomUUID()},token=++revision;
+  busy=true;action=null;picking=null;selection=null;controls();$('drawing-generate').disabled=true;
+  status('指定した位置で断面図を作成しています…');
+  try{
+   const result=await projectViews(token,{views:[],sections:[item],frontFrame,silhouettes:!!drawingBackgroundColor(backgrounds)});
+   if(token!==revision||!dialog.open)return;
+   if(!result.views[item.id])throw Error(result.sectionErrors?.[item.id]||'断面を計算できません');
+   data={...data,views:{...data.views,[item.id]:result.views[item.id]}};
+   sections=[...sections,item];extraTarget=item.id;
+   if(layoutKind==='compact'||!Object.keys(positions).length){
+    if(!applyAutomaticLayout())render();
+   }else render();
+  }catch(error){
+   if(token!==revision||!dialog.open)return;
+   render(false);status('断面を追加できません。'+error.message);
+  }finally{
+   if(token===revision){worker.reset();busy=false;$('drawing-generate').disabled=false;controls();}
+  }
+ }
  $('drawing-detail-add').onclick=()=>{
   const input=$('drawing-detail-factor');
   if(!validDrawingDetailFactor(input.valueAsNumber)){status(detailFactorError);input.focus();return;}
@@ -2568,11 +2820,21 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
     if(!state.replace&&sections.length>=8)throw Error('断面図は８個までです');
     const view=hitView(e,true);if(!view)throw Error('正投影図の内側をクリックしてください');
     const p=local(view,paperPoint(e));if(drawingPointOmitted(sheet.layout[view],p))throw Error('省略範囲の外に切断線を置いてください');
-    const orientation=$('drawing-section-orientation').value,axis=orientation==='vertical'?0:1;
-    const next={view,orientation,coordinate:snapCut(view,axis,p[axis],e.altKey),reverse:state.replace?.reverse??false};
-    if(state.replace){editSection(state.replace,{...next,review:undefined});return;}
-    const id='section-'+crypto.randomUUID();
-    sections.push({id,...next});extraTarget=id;action=null;generate();return;
+    if(state.view&&state.view!==view)throw Error('同じ図の中で次の点を選んでください。');
+    const mode=$('drawing-section-orientation').value,frame=sheet.layout[view];
+    const free=e.altKey||!$('drawing-snap').checked;
+    const point=snapCutPick(viewData(view),frame,p,free);
+    if(mode==='vertical'||mode==='horizontal'){
+     const axis=mode==='vertical'?0:1;
+     const picked=[...point];picked[axis]=snapCut(view,axis,p[axis],free);
+     finishCut({...state,view,points:[picked]});return;
+    }
+    const points=[...(state.points??[]),point];
+    if(points.length>=2){
+     cutFromPoints(view,mode,points);
+     if(mode==='angled'){finishCut({...state,view,points});return;}
+    }
+    state.points=points;state.view=view;updateCutTools();status(cutHint(mode,points.length));return;
    }
    if(state.kind==='detail'){
     if(!state.replace&&details.length>=8)throw Error('詳細図は８個までです');
@@ -2610,7 +2872,16 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
   });
   return;
  }
- if(action.kind==='leader'&&action.anchor){const a=map(action.view,action.anchor),p=paperPoint(e);attrs={x1:a[0],y1:a[1],x2:p[0],y2:p[1]};}else if(action.kind==='detail'&&action.center){const c=map(action.view,action.center),p=paperPoint(e);attrs={cx:c[0],cy:c[1],r:Math.hypot(p[0]-c[0],p[1]-c[1])};}else if(action.kind==='section'){const name=hitView(e,true);if(!name)return;const v=sheet.layout[name],axis=$('drawing-section-orientation').value==='vertical'?0:1,p=local(name,paperPoint(e)),coord=snapCut(name,axis,p[axis],e.altKey),q=map(name,axis===0?[coord,v.by]:[v.bx,coord]);attrs=axis===0?{x1:q[0],x2:q[0],y1:v.y,y2:v.y+v.height}:{x1:v.x,x2:v.x+v.width,y1:q[1],y2:q[1]};}else return;const node=document.createElementNS('http://www.w3.org/2000/svg',attrs.r!==undefined?'circle':'line');for(const [key,val] of Object.entries({...attrs,'data-action-preview':'true',fill:'none',stroke:'#0095b6','stroke-width':.4,'stroke-dasharray':'2 1','pointer-events':'none'}))node.setAttribute(key,val);svg.append(node);}
+ if(action.kind==='leader'&&action.anchor){const a=map(action.view,action.anchor),p=paperPoint(e);attrs={x1:a[0],y1:a[1],x2:p[0],y2:p[1]};}else if(action.kind==='detail'&&action.center){const c=map(action.view,action.center),p=paperPoint(e);attrs={cx:c[0],cy:c[1],r:Math.hypot(p[0]-c[0],p[1]-c[1])};}else if(action.kind==='section'){
+  const name=hitView(e,true);if(!name||action.view&&action.view!==name)return;
+  const v=sheet.layout[name],mode=$('drawing-section-orientation').value,view=viewData(name);
+  const p=local(name,paperPoint(e)),free=e.altKey||!$('drawing-snap').checked;
+  const point=[...snapCutPick(view,v,p,free)];
+  if(['vertical','horizontal'].includes(mode)){
+   const axis=mode==='vertical'?0:1;point[axis]=snapCut(name,axis,p[axis],free);
+  }
+  drawCutPreview(svg,mode,action.points??[],point,view,v);return;
+ }else return;const node=document.createElementNS('http://www.w3.org/2000/svg',attrs.r!==undefined?'circle':'line');for(const [key,val] of Object.entries({...attrs,'data-action-preview':'true',fill:'none',stroke:'#0095b6','stroke-width':.4,'stroke-dasharray':'2 1','pointer-events':'none'}))node.setAttribute(key,val);svg.append(node);}
 
  function map(name,p){return drawingPaperPoint(sheet.layout[name],p);}
  function local(name,p){return drawingModelPoint(sheet.layout[name],p);}
@@ -3037,7 +3308,7 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
   const {ready,firstLine,replace,...draft}=picking;
   if(dimensions.length>=500&&replace===undefined)throw Error('寸法は500個まで追加できます');
   const at=local(draft.view,paperPoint(e)),d=applyDimensionFont({...draft,at}),old=dimensions[replace];
-  if(old)for(const key of ['precision','displayValue','fontSize','note','tolerance','lineColor','textColor','pinned','alongOffset']){
+  if(old)for(const key of ['precision','displayValue','fontSize','note','tolerance','deviations','diameterSymbol','lineColor','textColor','pinned','alongOffset']){
    if(old[key]!==undefined)d[key]=old[key];
   }
   const scale=sheet.layout[d.view].scale;
@@ -3507,8 +3778,8 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
    $('drawing-comment-width').value=commentWidths[drag.note.id]??'';
    render(false);
   }else if(drag.type==='section'){
-   const section=sections.find(s=>s.id===drag.id),pos=local(section.view,p),axis=section.orientation==='vertical'?0:1;
-   section.coordinate=snapCut(section.view,axis,pos[axis],e.altKey);render(false);
+   const section=sections.find(s=>s.id===drag.id),pos=local(section.view,p);
+   section.coordinate=dragCutPick(section,viewData(section.view),sheet.layout[section.view],pos,e.altKey||!$('drawing-snap').checked,drag.origin);render(false);
   }else if(drag.type==='leader'){
    const note=leaders.find(item=>item.id===drag.id),start=map(note.view,drag.origin);
    note.at=local(note.view,[start[0]+dx,start[1]+dy]);render(false);
@@ -3556,6 +3827,7 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
   finishPaperDrag(type==='pointerup');
  });
  function restore(s){
+  pinnedComparison=s?.options.comparison??null;
   // A pre-existing dimension may reference an actual helical edge.
   threadPanel.restore(s?.options);
   $('drawing-layout-label').checked=s?.options.showLayoutLabel??true;
@@ -3605,6 +3877,8 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
   presets.reload();selection=null;frontFace=getFrontFace();
   features=structuredClone(getFeatures());visible=getVisible();selected=getSelected().filter(id=>visible.includes(id));
   source=drawingSignature(features);
+  productionPanel.reset();
+  if(previousDrawing&&previousDrawing.source!==source)autoComparison=previousDrawing.snapshot;
   if(lastProjection&&lastProjection.source!==source)lastProjection=null;
   threadPanel.setup(features,visible);
   restore(saved);
@@ -3627,5 +3901,5 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
  function cancel(){pdfPreview.close();if(!dialog.open&&!drag&&!picking&&!action&&!selection)return;clearTransient();++revision;busy=false;worker.reset();$('drawing-generate').disabled=false;if(dialog.open)dialog.close();}
  return {cancel,escape:()=>dialog.open&&inlineScales.close(true),openForPDF:openDrawing,
   async openForPrintSet(){if(await openDrawing())reviewPrintSet();},
-  getState:()=>saved?structuredClone(saved):null,loadState:value=>{const parsed=readDrawingState(value);if(dialog.open)dialog.close();saved=parsed;undo=[];redo=[];selection=null;data=null;sheet=null;overviewSheet=null;restore(saved);}};
+  getState:()=>saved?structuredClone(saved):null,loadState:value=>{const parsed=readDrawingState(value);if(dialog.open)dialog.close();previousDrawing=autoComparison=null;saved=parsed;undo=[];redo=[];selection=null;data=null;sheet=null;overviewSheet=null;restore(saved);}};
 }

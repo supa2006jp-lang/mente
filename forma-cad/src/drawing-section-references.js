@@ -59,7 +59,7 @@ function projectAnnotation(item,transform){
 // A section keeps its view ID. On reversal its camera mirrors one sheet coordinate.
 export function followSectionEdit(previous,current,before,after,{dimensions,details,markers,leaders,dimensionPoints=[]}){
  const axis=drawingProjections[before.view][before.orientation==='vertical'?'horizontal':'vertical'];
- const mirror=before.reverse===after.reverse?-1:axis[2]?1:0;
+ const mirror=before.reverse===after.reverse?-1:before.orientation!=='angled'&&axis[2]?1:0;
  const transform=p=>p.map((v,i)=>i===mirror?-v:v);
  const affected=new Set([before.id]);
  const nextDetails=details.map(d=>{

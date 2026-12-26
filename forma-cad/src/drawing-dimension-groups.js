@@ -15,7 +15,7 @@ export function groupDrawingDimensions(dimensions,views={}){
   const refs=thread?drawingThreadDimensionRefs(dimension):[];
   const eligible=isCircularDimensionKind(kind)&&!dimension.review&&(!thread||rim);
   const group=eligible?result.find(d=>{
-   if(d.review||d.view!==view||d.kind!==kind||!near(d.radius,dimension.radius)||!styleKeys.every(key=>d[key]===dimension[key]))return false;
+   if(d.review||d.view!==view||d.kind!==kind||!near(d.radius,dimension.radius)||d.deviations?.upper!==dimension.deviations?.upper||d.deviations?.lower!==dimension.deviations?.lower||!styleKeys.every(key=>d[key]===dimension[key]))return false;
    const existing=d.centers??[d.center];
    if(existing.length+members.length>200||members.some(p=>existing.some(q=>samePoint(p,q))))return false;
    if(!thread)return true;

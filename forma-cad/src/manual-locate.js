@@ -8,6 +8,7 @@ const clean=value=>(value||'').replace(/\s+/g,' ').trim();
 const special={
  search:'[data-search]',capacity:'[data-size]',printProfile:'[data-profile]',save:'save',choose:'[data-mode=body]',
  thread:'direct-thread',freeScrew:'direct-thread',drawingThreads:'drawing-tool',drawingHoles:'drawing-tool',drawingSize:'drawing-tool',
+ drawingProduction:'drawing-tool',drawingCuts:'drawing-tool',drawingChanges:'drawing-tool',
  paint:'body-four-colors',hingeLock:'offsetHinge-tool',formula:'named-dimensions-open',
  pdf:'drawing-pdf-preview-open|drawing-tool',ribFoot:'reinforcement-rib-tool',ribCompare:'rib-auto-layout-tool',
  ribMove:'rib-auto-layout-tool',crop:'reference-image-crop|reference-image-tool',trace:'reference-image-trace|reference-image-tool',

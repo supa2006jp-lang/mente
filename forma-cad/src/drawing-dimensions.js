@@ -15,8 +15,11 @@ export function dimensionLabel(d){
  const value=numberLabel(d);
  const quantity=d.count>1?d.count+'×':'';
  const nominal=d.kind==='thread'?(d.adjustedDiameter===undefined?(d.pipeSize?'G '+d.pipeSize:'M'+value):adjustedDrawingThreadLabel(value,d.nominalDiameter,d.pipeSize)):d.repeat?d.repeat.count+'×'+(d.precision==null?Number(d.repeat.pitch.toFixed(3)):d.repeat.pitch.toFixed(d.precision))+' = '+value:
-  (['diameter','radius'].includes(d.kind)?(d.kind==='diameter'?'Ø':'R'):'')+value+(d.kind==='angle'?'°':'');
- const tolerance=d.tolerance===undefined?'':' ±'+d.tolerance+(d.kind==='angle'?'°':'');
+  (d.diameterSymbol?'Ø':['diameter','radius'].includes(d.kind)?(d.kind==='diameter'?'Ø':'R'):'')+value+(d.kind==='angle'?'°':'');
+ const unit=d.kind==='angle'?'°':'';
+ const signed=n=>(n>0?'+':n<0?'−':'')+Math.abs(n)+unit;
+ const tolerance=d.deviations?' '+signed(d.deviations.upper)+' / '+signed(d.deviations.lower):
+  d.tolerance===undefined?'':' ±'+d.tolerance+unit;
  return quantity+nominal+tolerance+(d.note?' '+d.note:'');
 }
 export function dimensionLabelWidth(label,font){

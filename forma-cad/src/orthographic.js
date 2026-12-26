@@ -1,3 +1,4 @@
+import {progressOutline,progressView} from './drawing-progress-projection.js';
 import {projectThreadDetail} from './drawing-thread-projection.js';
 import {sectionProjection} from './drawing-section.js';
 import {defaultDrawingViewOrder,defaultDrawingViews,drawingIsometricProjection,drawingProjections,projectDrawingIsometric} from './drawing-view-preferences.js';
@@ -45,7 +46,7 @@ function visibleDimensionVertices(shape,visible){
 }
 
 // Project the complete assembly so bodies also hide edges of other bodies.
-export function orthographicProjection(bodies,ids,sections=[],requested=[...defaultDrawingViews,'iso'],frontFrame,silhouettes=false,getThreads=()=>({}),onProgress,threadPlan){
+export function orthographicProjection(bodies,ids,sections=[],requested=[...defaultDrawingViews,'iso'],frontFrame,silhouettes=false,getThreads=()=>({}),onProgress,threadPlan,progressive=false){
  if(!ids?.length)throw Error('図面にするボディがありません');
  if(ids.some(id=>!bodies.has(id)))throw Error('対象ボディが見つかりません');
  let compound=R.makeCompound(ids.map(id=>bodies.get(id).clone()));
@@ -60,15 +61,34 @@ export function orthographicProjection(bodies,ids,sections=[],requested=[...defa
  const box=compound.boundingBox;let bounds;try{bounds=box.bounds;}finally{box.delete();}
  const mesh=(silhouettes||threadPlan?.threads.length)&&requested.length?compound.mesh({tolerance:.01,angularTolerance:.08}):null;
  const names=[...defaultDrawingViewOrder,'iso'].filter(name=>requested.includes(name));
+ const interim=progressive&&onProgress&&names.length;
+ if(interim){
+  onProgress({stage:'外形を先に表示しています'});
+  try{
+   const rough=mesh??compound.mesh({tolerance:.15,angularTolerance:.28});
+   for(const name of names){
+    const preview=progressOutline(rough,name);
+    if(preview)onProgress({preview});
+   }
+  }catch{ /* A failed draft should never prevent the exact drawing. */ }
+ }
  const views={};for(const [index,name] of names.entries()){
  onProgress?.({stage:(name==='iso'?'斜め図':drawingProjections[name].title+'図')+'の輪郭と隠れ線を計算しています（'+(index+1)+' / '+names.length+'）'});
  const {normal,horizontal}=name==='iso'?drawingIsometricProjection:drawingProjections[name];
  const camera=new R.ProjectionCamera([0,0,0],normal,horizontal);try{const p=R.drawProjection(compound,camera);views[name]={visible:p.visible.toSVGPaths().flat(Infinity),hidden:p.hidden.toSVGPaths().flat(Infinity),viewBox:p.visible.toSVGViewBox(0).trim().split(/\s+/).map(Number)};}finally{camera.delete();}
+ if(interim){
+  const preview=progressView(views[name],name,false);
+  if(preview)onProgress({preview});
+ }
  if(name==='iso')views[name].dimensionVertices=visibleDimensionVertices(compound,views[name].visible);
  if(mesh&&silhouettes){
   onProgress?.({stage:(name==='iso'?'斜め図':drawingProjections[name].title+'図')+'の背景を計算しています'});
   views[name].silhouette=drawingSilhouette(mesh,normal,horizontal);
  }
+ }
+ if(interim&&progressive!=='visible')for(const name of names){
+  const preview=progressView(views[name],name,true);
+  if(preview?.paths.length)onProgress({preview});
  }
  if(names.length)onProgress?.({stage:'図面の穴径とねじ注記を確認しています'});
  const flatViews=Object.keys(views).filter(name=>drawingProjections[name]);

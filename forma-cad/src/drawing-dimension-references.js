@@ -110,6 +110,20 @@ function followThreadDimension(d,view){
 }
 function followLocation(d,{round,follow},reference,box){
  const axis=d.kind==='horizontal'?0:1,side=1-axis;
+ // Production hole ordinates use the actual centre as the witness, not
+ // the far edge of the bounding box used by an overall coordinate chain.
+ if(d.feature==='production-holes'){
+  const old=reference?.circles?.filter(c=>samePoint(c.center,d.b))??[];
+  const hits=old.length?old.map(follow):round.filter(c=>samePoint(c.center,d.b));
+  if(!hits.length||hits.some(h=>!h||!samePoint(h.center,hits[0]?.center)))return null;
+  const b=hits[0].center,a=[...b];a[axis]=box[axis];
+  const at=translate(d.at,midpoint(d.a,d.b),midpoint(a,b)),prev=reference?.box;
+  if(prev&&(d.at[side]<prev[side]||d.at[side]>prev[side]+prev[side+2])){
+   const high=d.at[side]>prev[side];
+   at[side]=d.at[side]+box[side]-prev[side]+(high?box[side+2]-prev[side+2]:0);
+  }
+  return {...d,a,b,at,...(d.pdfPlacement?{pdfPlacement:{...d.pdfPlacement,at:translate(d.pdfPlacement.at,d.at,at)}}:{})};
+ }
  const match=(p,isFirst)=>{
   if(isFirst&&near(p[axis],(reference?.box??box)[axis]))return box[axis];
   if(!reference?.circles)return round.some(c=>near(c.center[axis],p[axis]))?p[axis]:null;
@@ -187,7 +201,7 @@ export function reconcileDrawingDimensions(data,dimensions,references,{targetsCh
    }
    else if(d.kind==='angle')updated=unchangedAngle(d,view)?d:null;
    else if(d.feature==='pitch')updated=followPitch(d,context(d.view,view,reference),reference);
-   else if(d.automatic&&d.feature!=='profile-edge')updated=followLocation(d,context(d.view,view,reference),reference,box);
+   else if(d.automatic&&!['profile-edge','production-section','production-flat'].includes(d.feature))updated=followLocation(d,context(d.view,view,reference),reference,box);
    else{
     const shape=context(d.view,view,reference);
     const endpoint=key=>{

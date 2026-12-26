@@ -1,3 +1,4 @@
+import {cutAxes} from './drawing-cut-path.js';
 // Orthogonal dimensions always retain their measured values.
 export const defaultDrawingViews=['top','front','right'];
 export const drawingProjections={
@@ -14,6 +15,12 @@ export const projectDrawingIsometric=([x,y,z])=>[(x+y)/Math.SQRT2,(x-y-2*z)/Math
 
 export function drawingSectionPlane(section){
  const projection=drawingProjections[section.view];
+ if(section.orientation==='angled'){
+  const {along,across}=cutAxes(section),keep=section.reverse?-1:1;
+  const vector=([u,v])=>projection.horizontal.map((a,i)=>u*a+v*projection.vertical[i]);
+  const direction=vector(across).map(n=>-keep*n),horizontal=vector(along).map(n=>-keep*n);
+  return {axis:null,coordinate:section.coordinate,keep,direction,horizontal,vertical:projection.normal.map(n=>-n)};
+ }
  const normal=section.orientation==='vertical'?projection.horizontal:projection.vertical;
  const axis=normal.findIndex(value=>value!==0);
  const coordinate=section.coordinate*normal[axis],keep=normal[axis]*(section.reverse?-1:1);

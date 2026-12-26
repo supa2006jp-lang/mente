@@ -818,7 +818,7 @@ function* computeOperation(features,spec,onProgress,context={}){
    const project=shapes=>orthographicProjection(shapes,spec.targets,spec.sections,spec.views,spec.frontFrame,spec.silhouettes,
     includeHoles=>({holes:includeHoles||features.some(f=>f.spec?.profile===pipeProfile||f.outputs?.some(o=>o.threadSource?.spec.profile===pipeProfile))?
      drawingThreadEntries(features,bodies,spec.targets,kernelBodies):[],
-     shafts:drawingThreadShaftEntries(features,spec.targets,kernelBodies)}),onProgress,simplified);
+     shafts:drawingThreadShaftEntries(features,spec.targets,kernelBodies)}),onProgress,simplified,spec.progressive);
    if((spec.threadDisplay||spec.simplifyPipeThreads===true||spec.simplifyMetricThreads===true)&&spec.targets?.length){
     onProgress?.({stage:'図面用にねじの位置と寸法を調べています'});
     simplified=drawingThreadBodies(features,spec.targets,kernelBodies,spec,runOperation,onProgress);

@@ -87,7 +87,7 @@ export const panelGuides={
  'qr-code-dialog':guide('余白・印刷の注意','大きさとノズル径を指定し、URLや文字を入力します。読み取れるかプレビューで確認します。','quiet','form>details'),
  'print-layout-dialog':guide('向き・モデルへの反映','表示中の部品をプレートに並べます。端の余白と部品の間隔を決め、各プレートを確認します。','',
   '#print-layout-form>p:not([id]),#print-layout-orientations,#print-layout-apply-model,#print-layout-copy-model,#print-layout-placement-tools>p'),
- 'drawing-dialog':guide('個別調整・注記・印刷','部品と縮尺を選び、図面を作成します。用紙に収めてから、必要な寸法やコメントを追加します。',
+ 'drawing-dialog':guide('個別調整・注記・印刷','「製作用図面を自動作成」で三面図と主要寸法をまとめます。必要な寸法は「寸法不足チェック」で追加できます。',
   'projection-lock link-projections link-scales layout-mode comment-repeat layout-label',
   '#drawing-hidden-views,#drawing-view-scales,#drawing-alignment,#drawing-presets,#drawing-layout-help,#drawing-dimension-list,.drawing-comment-style,.drawing-material-actions,#drawing-material-preset,#drawing-material-status,#drawing-settings>.drawing-controls:has(#drawing-view-priority,#drawing-break-axis,#drawing-dimension-font,#drawing-center-add,#drawing-preview-background,#drawing-print-palette),#drawing-dimension-group,#drawing-dimension-point-add,#drawing-hole-start,#drawing-thread-leader-start,#drawing-leader-start,#drawing-hole-relink,#drawing-hole-remove-row',
   {'.drawing-paper-controls':'用紙と配置','.drawing-controls:has(#drawing-name)':'図面に記載する情報','.drawing-controls:has(#drawing-dimension-add)':'寸法の追加'}),

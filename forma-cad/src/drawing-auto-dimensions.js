@@ -129,7 +129,7 @@ function visibleOverallAxis(d,sheet){
 
 export function hideDuplicateOverallDimensions(dimensions,sheet){
  const keep=new Map(),axes=dimensions.map(d=>visibleOverallAxis(d,sheet));
- const canHide=d=>d.automatic&&!d.pinned&&!d.note&&!d.tolerance&&d.precision===undefined;
+ const canHide=d=>d.automatic&&!d.pinned&&!d.note&&d.tolerance===undefined&&!d.deviations&&d.precision===undefined;
  for(const [index,d] of dimensions.entries()){
   const axis=axes[index];
   if(axis===undefined)continue;
@@ -233,7 +233,7 @@ function isOverallDimension(d){
 }
 
 const plainAutomaticOverall=d=>d.automatic===true&&isOverallDimension(d)&&!d.pinned&&!d.unplaced&&!d.note&&
- !d.feature&&d.repeat==null&&d.tolerance===undefined&&d.displayValue===undefined&&d.manualEndpoints===undefined;
+ !d.feature&&d.repeat==null&&d.tolerance===undefined&&!d.deviations&&d.displayValue===undefined&&d.manualEndpoints===undefined;
 
 function isCurrentOverall(data,d){
  const view=data.views[d.view];

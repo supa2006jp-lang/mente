@@ -144,13 +144,13 @@ export function projectThreadDetail(view,plan,projection,frame,mesh,section){
   const tangent=axis.clone().cross(near),cross=project(tangent),out=project(near);
   const start=t.fromTop?0:t.tipChamfer,stop=length-(t.fromTop?t.tipChamfer:0);
   const polar=(z,angle,r=major)=>plus(plus(plus(p,a,z),out,r*Math.cos(angle)),cross,r*Math.sin(angle));
-  const within=point=>!section||point[2]<=-section.keep*section.coordinate+.0001;
+  const within=point=>!section||point[2]<=section.limit(point)+.0001;
   const cut=point=>!within(point)||!inside(point);
-  if(section&&Math.min(p[2],end[2])-major> -section.keep*section.coordinate+.0001)continue;
+  if(section&&Math.min(p[2],end[2])-major>section.max+.0001)continue;
   const half=[0,1].map(i=>major*Math.sqrt(Math.max(0,1-a[i]*a[i])));
   regions.push({bodyId,box:[Math.min(p[0],end[0])-half[0],Math.min(p[1],end[1])-half[1],
    Math.max(p[0],end[0])+half[0],Math.max(p[1],end[1])+half[1]]});
-  const centralCut=section&&Math.abs(a[2])<1e-6&&Math.abs(p[2]+section.keep*section.coordinate)<.001;
+  const centralCut=section&&Math.abs(a[2])<1e-6&&Math.abs(p[2]-section.limit(p))<.001;
   let exposed=false;
   if(!axial&&!internal&&!section&&Math.abs(a[2])<1e-6){
    // Store visible intervals so clicking an occluding plate cannot label a
