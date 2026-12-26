@@ -115,6 +115,10 @@ function placeSheetComments(text,options,{layout,holeBox,width,height,fixedPaper
  return rows.map(note=>placed.get(note.id));
 }
 
+import {revisionCloudSVG} from './drawing-reports.js';
+import {windowLineSVG} from './drawing-window.js';
+import {croppedPath} from './drawing-vectors.js';
+
 export function drawingSheet(data,scale=1,hidden=true,dimensions=[],comment='',options={}){
  options={paper:'A4',orientation:'landscape',...options};data=withDetails(data,options.details);
  options.holeTable=resolveDrawingHoleTable(options.holeTable,data.views);
@@ -207,9 +211,9 @@ export function drawingSheet(data,scale=1,hidden=true,dimensions=[],comment='',o
   }).join('');
   const geometry=underlay?
    '<path data-drawing-silhouette="'+name+'" d="'+esc(v.silhouette)+'" fill="white" fill-rule="evenodd" pointer-events="none"/>':
-   (v.triangles?'<path data-hatch="true" d="'+hatchPaths(v.triangles,s)+'" stroke="#777" stroke-width="'+(.15/s)+'"/>':'')+
+   (v.triangles?'<path data-hatch="true" d="'+croppedPath(hatchPaths(v.triangles,s),v.windowMask)+'" stroke="#777" stroke-width="'+(.15/s)+'"/>':'')+
    (showsHidden(name)?'<g data-hidden="true" stroke="#666666" stroke-width="'+(.18/s)+'" stroke-dasharray="'+(2/s)+' '+(1/s)+'">'+paths('hidden')+'</g>':'')+
-   '<g stroke="#111111" stroke-width="'+(.3/s)+'">'+paths('visible')+'</g>'+threadStrokes;
+   '<g stroke="#111111" stroke-width="'+(.3/s)+'">'+paths('visible')+'</g>'+threadStrokes+windowLineSVG(v,s);
   const outline=clip&&!underlay?'<circle cx="'+clip.center[0]+'" cy="'+clip.center[1]+'" r="'+clip.radius+'" stroke="#777" stroke-width="'+(.15/s)+'"/>':'';
   const body=layoutView.break?splitViewGeometry(layerName,layoutView,geometry):
    clip?'<defs><clipPath id="'+clipId+'"><circle cx="'+clip.center[0]+'" cy="'+clip.center[1]+'" r="'+clip.radius+'"/></clipPath></defs><g clip-path="url(#'+clipId+')">'+geometry+'</g>'+outline:
@@ -247,7 +251,7 @@ export function drawingSheet(data,scale=1,hidden=true,dimensions=[],comment='',o
   return view?dimensionSVG(d,view,view.scale,index,options.dimensionColors,{inherited}):'';
  };
  const dimensionGraphics=inheritedDimensions.map((d,i)=>renderDimension(d,i,true)).join('')+dimensions.map((d,i)=>renderDimension(d,i)).join('');
- const svg='<svg xmlns="http://www.w3.org/2000/svg" width="'+width+'mm" height="'+height+'mm" viewBox="0 0 '+width+' '+height+'" data-layout="'+(options.layout==='compact'?'compact':'projection')+'"><rect data-paper-background="true" width="'+width+'" height="'+height+'" fill="'+paperColor+'"/>'+backgrounds+silhouettes+'<g font-family="Helvetica,Arial,sans-serif" fill="#111111">'+header+dimensionGraphics+viewsSVG+annotationSVG(options,layout)+drawingLeadersSVG(leaders,layout)+drawingHoleMarkersSVG(options.holeTable,layout[options.holeTable?.view])+commentSVG+drawingHoleTableSVG(options.holeTable,holeBox)+(options.frame?'':text(15,height-8,data.bodyCount+' BODY / '+(Object.keys(layout).some(showsHidden)?'DASHED: HIDDEN EDGES':'VISIBLE EDGES ONLY'),3))+frame+(options.pageCount>1?text(options.frame?15:width-15,height-7,options.pageNumber+' / '+options.pageCount,2.8,(options.frame?'':'text-anchor="end" ')+'data-page-number="true"'):'')+'</g></svg>';
+ const svg='<svg xmlns="http://www.w3.org/2000/svg" width="'+width+'mm" height="'+height+'mm" viewBox="0 0 '+width+' '+height+'" data-layout="'+(options.layout==='compact'?'compact':'projection')+'"><rect data-paper-background="true" width="'+width+'" height="'+height+'" fill="'+paperColor+'"/>'+backgrounds+silhouettes+'<g font-family="Helvetica,Arial,sans-serif" fill="#111111">'+header+dimensionGraphics+viewsSVG+annotationSVG(options,layout)+revisionCloudSVG(options.revisions,layout)+drawingLeadersSVG(leaders,layout)+drawingHoleMarkersSVG(options.holeTable,layout[options.holeTable?.view])+commentSVG+drawingHoleTableSVG(options.holeTable,holeBox)+(options.frame?'':text(15,height-8,data.bodyCount+' BODY / '+(Object.keys(layout).some(showsHidden)?'DASHED: HIDDEN EDGES':'VISIBLE EDGES ONLY'),3))+frame+(options.pageCount>1?text(options.frame?15:width-15,height-7,options.pageNumber+' / '+options.pageCount,2.8,(options.frame?'':'text-anchor="end" ')+'data-page-number="true"'):'')+'</g></svg>';
  return {svg,fileStem:drawingFileStem(options.name,options.revision),width,height,layout,dimensions,inheritedDimensions,viewTitles,viewTitleWidth,viewLocks,note,notes,holeBox,holeTable:options.holeTable,leaderLabels,titleBlock,contentBottom,headerBox,
   isometricOutline:layout.iso?drawingIsometricOutline(data.bounds):undefined};
 }

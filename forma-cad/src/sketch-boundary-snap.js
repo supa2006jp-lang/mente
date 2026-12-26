@@ -6,8 +6,10 @@ import {cadPosition} from './cad-coordinates.js';
 
 // Measure attraction in pixels, so zooming never changes the usable distance.
 // The projected closest point is lifted back onto the actual sketch section.
+const contactEdges=new WeakMap();
+export const snappedBoundaryEdge=point=>contactEdges.get(point);
 export function closestBoundaryPoint(segments,hit,project,{tolerance=8,origin=null,direction=null}={}){
- const cursor=project(hit);let best=null,distance=tolerance;
+ const cursor=project(hit);let best=null,distance=tolerance,edge;
  for(const [a,b] of segments){
   const pa=project(a),pb=project(b),dx=pb.x-pa.x,dy=pb.y-pa.y,length2=dx*dx+dy*dy;
   if(length2<1e-12)continue;
@@ -24,8 +26,9 @@ export function closestBoundaryPoint(segments,hit,project,{tolerance=8,origin=nu
    point=a.clone().lerp(b,t);
   }
   const p=project(point),d=Math.hypot(p.x-cursor.x,p.y-cursor.y);
-  if(d<distance){distance=d;best=point;}
+  if(d<distance){distance=d;best=point;edge=[a,b];}
  }
+ if(best)contactEdges.set(best,edge);
  return best;
 }
 

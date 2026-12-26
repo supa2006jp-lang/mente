@@ -13,6 +13,7 @@ export function visible(element){
 }
 export const commandOwners={
  ribFoot:['reinforcementRibSupport','ribAuto'],hingeLock:['offsetHinge'],drawingSize:['drawing'],drawingThreads:['drawing'],drawingHoles:['drawing'],
+ drawingWindows:['drawing'],drawingDatum:['drawing'],drawingInspection:['drawing'],drawingLog:['drawing'],drawingOutput:['drawing'],
  drawingProduction:['drawing'],drawingCuts:['drawing'],drawingChanges:['drawing'],
  paint:['fourColors'],freeScrew:['thread'],thread:['freeScrew'],sketchMirror:['mirror'],ribMove:['ribAuto'],
  ribCompare:['ribAuto'],repairHistory:['repair'],finishSketch:['sketch'],

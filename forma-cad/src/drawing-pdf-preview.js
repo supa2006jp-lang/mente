@@ -25,7 +25,8 @@ export function installDrawingPDFPreview({download,onIssue,onEdit,onMove,onPageO
  let pages=[],issues=[],palette='screen',index=0,saving=false,blocked=false,revision=0,highlight=null,notice='';
  const viewport=drawingViewport({dialog,host:q('host'),minus:q('minus'),plus:q('plus'),fit:q('fit'),
   percent:q('percent'),expand:q('expand'),canNavigate:()=>!saving});
- const pageList=installDrawingPDFPageList(q('pages'),{viewLabel,selectPage,moveItem,changeOrder,canEdit:()=>!saving});
+ const editablePages=()=>pages.filter(page=>!page.report);
+ const pageList=installDrawingPDFPageList(q('pages'),{viewLabel,selectPage,moveItem,changeOrder,canEdit:()=>!saving&&!pages[index]?.report});
  function showStatus(){
   const page=pages[index];
   const scales=Object.values(page.layout).map(view=>view.scale);
@@ -51,6 +52,8 @@ export function installDrawingPDFPreview({download,onIssue,onEdit,onMove,onPageO
    viewport.focus(highlight.box);
   }
   q('page').value=String(index);
+  q('edit').hidden=!!page.report||editablePages().length<2||!onEdit;
+  q('pages').hidden=!!page.report;
   q('prev').disabled=index===0;q('next').disabled=index===pages.length-1;
   q('fit-page').hidden=!onFit||!issues.some(issue=>issue.kind==='layout'&&issue.pageIndex===index);
   pageList.setCurrent(index);showStatus();
@@ -68,21 +71,21 @@ export function installDrawingPDFPreview({download,onIssue,onEdit,onMove,onPageO
   index=to;highlight=null;notice=next.notice??'';
   showIssues();
   q('edit').hidden=pages.length<2||!onEdit;
-  q('page').replaceChildren(...pages.map((page,i)=>new Option((i+1)+' / '+pages.length,String(i))));
-  pageList.render(pages,palette);
+  q('page').replaceChildren(...pages.map((page,i)=>new Option((i+1)+' / '+pages.length+(page.report?' '+page.report:''),String(i))));
+  pageList.render(editablePages(),palette);
   show();
  }
  function moveItem(item,from,to){
   if(saving||!onMove||from===to)return;
   try{
-   update(onMove(item,to,pages),to);
+   update(onMove(item,to,editablePages()),to);
    pageList.focus(to);
   }catch(error){notice=error.message;showStatus();}
  }
  function changeOrder(kind,from,to){
   if(saving)return;
   try{
-   const next=onPageOrder(kind,from,to,pages);
+   const next=onPageOrder(kind,from,to,editablePages());
    update(next,next.index);
    pageList.focus(next.index);
   }catch(error){notice=error.message;showStatus();}

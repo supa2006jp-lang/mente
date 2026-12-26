@@ -1,3 +1,4 @@
+import {combineCutWindow,validCutWindow} from './drawing-window.js';
 import {clearSectionSeams} from './drawing-section-material.js';
 import {projectThreadDetail} from './drawing-thread-projection.js';
 import * as R from 'replicad';
@@ -72,7 +73,7 @@ function profileTool(s,bounds,plane){
 }
 
 export function sectionProjection(compound,bounds,s,silhouettes=false,threadPlan,frontFrame){
- if(!validCutPath(s))throw Error('切断線の角度または段の位置を確認してください。');
+ if(!validCutPath(s)||!validCutWindow(s.window))throw Error('切断線の角度または段の位置を確認してください。');
  const plane=drawingSectionPlane(s),{axis,coordinate,keep,direction,horizontal:x,vertical:y}=plane;
  const special=s.orientation==='angled'||s.steps?.length;
  if(!special&&(coordinate<=bounds[0][axis]+1e-6||coordinate>=bounds[1][axis]-1e-6))throw Error('切断線をソリッドの内側に置いてください');
@@ -91,6 +92,15 @@ export function sectionProjection(compound,bounds,s,silhouettes=false,threadPlan
  projectThreadDetail(view,threadPlan,{normal:direction,horizontal:x},frontFrame,mesh,{keep,coordinate,limit,max:profile?Math.max(...profile.depths):-keep*coordinate});
  view.plane={horizontal:x,vertical:y,direction};
  if(!view.triangles.length)throw Error('切断線が材質に交差していません。位置を変更してください');
+ if(s.window){
+  const source=R.drawProjection(compound,camera);
+  const exterior={visible:source.visible.toSVGPaths().flat(Infinity),hidden:source.hidden.toSVGPaths().flat(Infinity),
+   viewBox:source.visible.toSVGViewBox(0).trim().split(/\s+/).map(Number)};
+  const wholeMesh=(silhouettes||threadPlan?.threads?.length)?compound.mesh({tolerance:.015,angularTolerance:.1}):null;
+  if(silhouettes)exterior.silhouette=drawingSilhouette(wholeMesh,direction,x);
+  projectThreadDetail(exterior,threadPlan,{normal:direction,horizontal:x},frontFrame,wholeMesh);
+  return combineCutWindow(view,exterior,s.window);
+ }
  return view;
  }finally{cut?.delete();camera.delete();cutter.delete();}
 }

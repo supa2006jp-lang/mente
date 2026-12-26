@@ -3,7 +3,7 @@ import {dimensionPlacement,drawingDimensionConflicts} from './drawing-dimension-
 import {dimensionLabel} from './drawing-dimensions.js';
 import {drawingProjections} from './drawing-view-preferences.js';
 
-export const drawingSheetItems='[data-view],[data-dimension],[data-detail-dimension],[data-comment],[data-marker],[data-section],[data-detail],[data-hole-table],[data-hole-labels],[data-leader]';
+export const drawingSheetItems='[data-view],[data-dimension],[data-detail-dimension],[data-comment],[data-marker],[data-section],[data-detail],[data-hole-table],[data-hole-labels],[data-leader],[data-revision-cloud]';
 
 export function drawingSheetOverflow(svg,sheet){
  const issues=[];
@@ -71,6 +71,7 @@ function pageItemName(element,indices){
  if(detail)return '詳細範囲';
  if(holeTable)return '穴位置表';
  if(holeLabels)return '穴の番号・基準点';
+ if(element.hasAttribute('data-revision-cloud'))return '変更雲 '+(Number(element.dataset.revisionCloud)+1);
  return '矢印付き注記';
 }
 

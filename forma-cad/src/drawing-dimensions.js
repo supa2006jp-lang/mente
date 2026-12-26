@@ -20,7 +20,10 @@ export function dimensionLabel(d){
  const signed=n=>(n>0?'+':n<0?'−':'')+Math.abs(n)+unit;
  const tolerance=d.deviations?' '+signed(d.deviations.upper)+' / '+signed(d.deviations.lower):
   d.tolerance===undefined?'':' ±'+d.tolerance+unit;
- return quantity+nominal+tolerance+(d.note?' '+d.note:'');
+ const label=quantity+nominal+tolerance+(d.note?' '+d.note:'');
+ const number=d.inspectionNo;
+ const prefix=number?(number<=20?String.fromCharCode(0x245f+number):'['+number+']')+' ':'';
+ return prefix+(d.referenceOnly?'('+label+')':label);
 }
 export function dimensionLabelWidth(label,font){
  return [...label].reduce((width,char)=>width+(char.codePointAt(0)>0xff?1:.6)*font,2);
@@ -38,7 +41,7 @@ function dimensionText(d,x,y,color){
 function dimensionGroup(d,index,paths,colors,geometry,inherited){
  const [x,y]=geometry.at;
  const target=inherited?'data-detail-dimension="'+escapeDrawingText(d.view)+'" data-detail-dimension-index="'+index+'" pointer-events="none"':'data-dimension="'+index+'"';
- return '<g '+target+(geometry.outside?' data-dimension-outside="true"':'')+(d.review?' data-dimension-review="true" stroke-dasharray="2 1"':'')+
+ return '<g '+target+(d.inspectionNo?' data-inspection="'+d.inspectionNo+'"':'')+(geometry.outside?' data-dimension-outside="true"':'')+(d.review?' data-dimension-review="true" stroke-dasharray="2 1"':'')+
   ' stroke="'+colors.line+'" stroke-width=".18" fill="none">'+paths+dimensionText(d,x,y,colors.text)+'</g>';
 }
 export function dimensionValue(d){

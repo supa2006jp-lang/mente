@@ -1,3 +1,5 @@
+import {installDrawingWorkshop,appendDrawingReports,numberInspectionDimensions,workshopGuide} from './drawing-workshop.js';
+import {reversedCutWindow} from './drawing-window.js';
 import {followProductionDimensions,followProductionLeaders} from './drawing-production-references.js';
 import {productionLayout} from './drawing-production-layout.js';
 import {productionCandidates,placeProductionItems} from './drawing-production.js';
@@ -82,7 +84,7 @@ function rememberDrawingColors(changes){
 }
 const colorInputs=(scope)=>colorFields.map(([,id,label])=>'<label>'+label+
  '<input type="color" id="drawing-'+scope+'-'+id+'-color"></label>').join('');
-export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,getSelected,getFrontFace=()=>null,download,exportPDF,exportPrintSet,canExportPrintSet=()=>false,onChange=()=>{}}){
+export function installDrawing({getProjectName=()=>'',getMesh=()=>null,getBodyName=id=>id,getFeatures,getVisible,getSelected,getFrontFace=()=>null,download,exportPDF,exportPrintSet,canExportPrintSet=()=>false,onChange=()=>{}}){
  // Preserve an explicit part title and revision. Otherwise inherit the latest Save As name.
  const outputStem=page=>$('drawing-name').value.trim()?page.fileStem:drawingFileStem(getProjectName(),$('drawing-revision').value);
  const pdfPreview=installDrawingPDFPreview({download:exportDrawingPDF,onIssue:focusPDFIssue,onEdit:editPDFPage,
@@ -242,6 +244,8 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
  let viewSelection=[...defaultDrawingViews],lastVisibleIsoMode='full';
  let frontFace=null,frontFrame,autoDimensionViews={},autoDimensionTypesEnabled=[...autoDimensionKeys],groupRepeatedDimensions=true,dimensionList,dimensionFontSize=standardDimensionFont;
  let uniqueOverallDimensions=false;
+ let inspection=false,revisions=[];
+ const reviewClouds=id=>{revisions=revisions.map(r=>r.view&&(!id||r.view===id)?{...r,review:true}:r);};
  let hiddenViews={},dimensionReferences={},dimensionColors={};
  let commentColor=defaultDrawingCommentColor,commentFont='',requestedCommentFonts='';
  const defaultBreakPercent=70;
@@ -322,6 +326,7 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
  }
  const status=t=>{if(!drag?.moved)$('drawing-status').textContent=t;},options=()=>({viewSelection,viewPriority:$('drawing-view-priority').value,isoMode:$('drawing-iso-mode').value,layout:layoutKind,paper:$('drawing-paper-size').value,orientation:$('drawing-orientation').value,frame:$('drawing-frame').checked,name:$('drawing-name').value,...($('drawing-revision').value?{revision:$('drawing-revision').value}:{}),material:$('drawing-material').value,date:$('drawing-date').value,commentSize,positions,sections,details,markers,
   ...threadPanel.options(),
+  ...(inspection?{inspection}:{}),...(revisions.length?{revisions}:{}),
   ...(pinnedComparison?{comparison:pinnedComparison}:{}),
   ...($('drawing-layout-label').checked?{}:{showLayoutLabel:false}),
   ...(layoutKind==='projection'?{projectionLocked}:{}),
@@ -1032,7 +1037,7 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
   if(!data)return;
   details=pruneDetailDimensionPlacements(details,dimensions);
   dimensionReferences=captureDrawingReferences(withDetails(data,details),dimensions,dimensionReferences);
-  const next={version:1,signature:source,targetMode:$('drawing-target').value,targets,scale:Number($('drawing-scale').value),hidden:$('drawing-hidden').checked,comment:mainComment,dimensions:structuredClone(dimensions),options:structuredClone(options()),
+  const next={version:1,signature:source,targetMode:$('drawing-target').value,targets,scale:Number($('drawing-scale').value),hidden:$('drawing-hidden').checked,comment:mainComment,dimensions:structuredClone(dimensions.map(({inspectionNo,...d})=>d)),options:structuredClone(options()),
    ...(dimensionPoints.length?{dimensionPoints:structuredClone(dimensionPoints)}:{})};
   if(JSON.stringify(next)!==JSON.stringify(saved)){
    if(saved&&!replaying&&saved.signature===source){undo.push(structuredClone(saved));if(undo.length>100)undo.shift();redo=[];}
@@ -1096,6 +1101,7 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
   const leader=selection?.type==='leader'?leaders.find(note=>note.id===selection.id):null;
   if(selection?.type==='dimension'&&!d)selection=null;
   $('drawing-editor').hidden=!selection;
+  workshop.editor(d);
   if(!selection)return;
   const active=viewportHost.querySelector(leader?'[data-leader="'+selection.id+'"]':marker?'[data-marker="'+selection.id+'"]':
    point?'[data-dimension-point="'+selection.id+'"]':comment?'[data-comment="'+(selection.id==='comment'||!selection.id?'true':selection.id)+'"]':'[data-dimension="'+selection.index+'"]');
@@ -1403,6 +1409,7 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
    threadHoles(view).length||sheet?.layout[view]&&data?.views[view]?.threadSpans?.length);
   threadPanel.sync($('drawing-target').value==='selected'?selected:visible,data,sheet,busy,canAnnotate);
   productionPanel.sync(productionState());
+  workshop.sync();
   syncDimensionHint();
   syncPreviewBackground();syncCommentTargets();syncViewScales();syncPageAssignments();syncPageEditor();syncPageScales();
   syncScaleInput(scaleText,Number($('drawing-scale').value));
@@ -1958,6 +1965,7 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
   else {layoutKind='projection';positions={};}
  }
  try{
+  dimensions=numberInspectionDimensions(inspection,data,dimensions,options());
   const makeSheet=()=>drawingSheet(data,Number($('drawing-scale').value),$('drawing-hidden').checked,dimensions,mainComment,options());
   overviewSheet=makeSheet();
   if(reflowDimensions){
@@ -2020,6 +2028,7 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
    if(refresh&&!targetsChanged){
     for(const {view} of dimensions)if((view==='iso'||drawingProjectionNames.includes(view))&&!views.includes(view))views.push(view);
    }
+   if(refresh)reviewClouds();
    if(refresh)for(const item of dimensionPoints){
     const view=holeSourceView(item.view);
     if(item.holeRef&&drawingProjectionNames.includes(view)&&!views.includes(view))views.push(view);
@@ -2085,7 +2094,7 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
    ({dimensions,dimensionPoints,sections,details,markers,leaders,holeTable}=followDrawingFrontChange(state,plan,result,
     view=>drawingHoleCandidates(result.views[view],view,features,targets,next)));
    leaders=reconcileDrawingThreadLeaders(leaders,result.views);
-   frontFrame=next;data={...result,sectionErrors:{}};dimensionReferences={};
+   reviewClouds();frontFrame=next;data={...result,sectionErrors:{}};dimensionReferences={};
    const remap=settings=>remapDrawingViewSettings(settings,plan.moves);
    hiddenViews=remap(hiddenViews);viewScales=remap(viewScales);positions=remap(positions);
    pdfPositions=remap(pdfPositions);pdfViewScales=remap(pdfViewScales);
@@ -2383,7 +2392,7 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
    const pageIndex=Math.max(0,pages.findIndex(page=>page.layout[review.view]));
    issues.push({kind:'reference',pageIndex,label:review.label+'（参照先を要確認）',review});
   }
-  return {pages,issues};
+  return {pages:appendDrawingReports(pages,options(),data,dimensions,overviewSheet),issues};
  }
  function movePDFPageItem(item,index,pages){
   const assignment=pdfLayout==='manual'?currentPageAssignments():drawingPDFPageAssignments(pages);
@@ -2500,11 +2509,12 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
   return pdf.output('arraybuffer');
  }
  async function exportDrawingPDF(pages,palette){
-  const filename=outputStem(pages[0])+'.pdf';
+  const filename=(pages[0].report?pages[0].fileStem:outputStem(pages[0]))+'.pdf';
   download(await drawingPDFData(pages,palette),filename,'application/pdf');
  }
  function drawingPDFRows(pages){
   return pages.map((page,index)=>{
+   if(page.report)return {label:(index+1)+' ページ',detail:page.report};
    const dimensionCount=page.dimensions.filter(d=>page.layout[d.view]&&drawingDimensionVisible(d,page.layout[d.view])).length;
    const items=[...Object.keys(page.layout).map(viewLabel),
     ...(dimensionCount?['寸法 '+dimensionCount+' 件']:[]),
@@ -2556,6 +2566,7 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
  };
 
  function clearViewAnnotations(id){
+  reviewClouds(id);
   delete viewLocks[id];delete pdfViewLocks[id];delete viewTitlePositions[id];delete pdfViewTitlePositions[id];
   leaders=leaders.filter(note=>note.view!==id);dimensions=dimensions.filter(d=>d.view!==id);
   dimensionPoints=dimensionPoints.filter(point=>point.view!==id);markers=markers.filter(m=>m.view!==id);
@@ -2595,7 +2606,8 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
  async function editSection(section,changes){
   if(!data||busy||!section)return;
   const oldData=data,next={...section,...changes};
-  if(!section.review&&next.coordinate===section.coordinate&&next.reverse===section.reverse&&next.orientation===section.orientation&&next.angle===section.angle&&next.steps===section.steps)return;
+  if(next.reverse!==section.reverse&&section.window&&!Object.hasOwn(changes,'window'))next.window=reversedCutWindow(section);
+  if(!section.review&&next.window===section.window&&next.coordinate===section.coordinate&&next.reverse===section.reverse&&next.orientation===section.orientation&&next.angle===section.angle&&next.steps===section.steps)return;
   const token=++revision;
   busy=true;picking=null;action=null;selection=null;controls();
   $('drawing-svg').disabled=$('drawing-generate').disabled=true;
@@ -2607,6 +2619,7 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
    const updated={...oldData,views:{...oldData.views,[next.id]:result.views[next.id]},sectionErrors:{...oldData.sectionErrors}};
    delete updated.sectionErrors[next.id];
    if(!section.review){
+    if(section.reverse!==next.reverse||section.angle!==next.angle)reviewClouds(section.id);
     ({dimensions,details,markers,leaders,dimensionPoints}=followSectionEdit(oldData,updated,section,next,{dimensions,details,markers,leaders,dimensionPoints}));
    }
    sections=sections.map(item=>item.id===section.id?next:item);data=updated;
@@ -2669,6 +2682,9 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
  };
  const beginAction=(kind,parameters={})=>{if(!data||busy)return;picking=null;selection=null;action={kind,...parameters};render();status({
   center:'円・円弧をクリックすると中心マークを追加します',line:'中心線を通す点を２点選択してください',
+  datum:'寸法を測り始める水平か垂直な輪郭線をクリックしてください。',
+  window:'選んだ図で、部分断面にする円の中心と外周を順にクリックしてください。',
+  cloud:'変更箇所の片隅と、反対側の隅を順にクリックして囲みます。',
   section:cutHint($('drawing-section-orientation').value),
   detail:'拡大したい部分の中心をクリックし、次に範囲の半径を指定してください',
   holes:'正投影図で穴位置表の基準点をクリックしてください。右が＋X、上が＋Yです',
@@ -2793,6 +2809,9 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
  function actionClick(e){
   try{
    const state=action;
+   if(['window','cloud','datum'].includes(state.kind)){
+    workshop.pick(state,{hit:hitView(e),point:paperPoint(e),locate:local,geometry:viewData,line:state.kind==='datum'?nearest(e,'line'):null});return;
+   }
    if(state.kind==='dimensionPoint'){placeDimensionPoint(e);return;}
    if(state.kind==='leader'){clickLeader(e);return;}
    if(state.kind==='holes'){clickHoleTable(e);return;}
@@ -2856,6 +2875,9 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
   }catch(error){status(error.message);}
  }
  function actionPreview(e){const svg=$('drawing-preview').querySelector('svg');svg.querySelector('[data-action-preview]')?.remove();if(!action)return;let attrs;
+ if(['window','cloud','datum'].includes(action.kind)){
+  workshopGuide(action,svg,paperPoint(e),map,action.kind==='datum'?nearest(e,'line'):null);return;
+ }
  if(action.kind==='dimensionPoint'){
   const existing=e.target.closest('[data-dimension-point]');
   if(existing){
@@ -3827,6 +3849,8 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
   finishPaperDrag(type==='pointerup');
  });
  function restore(s){
+  inspection=!!s?.options.inspection;
+  revisions=structuredClone(s?.options.revisions??[]);
   pinnedComparison=s?.options.comparison??null;
   // A pre-existing dimension may reference an actual helical edge.
   threadPanel.restore(s?.options);
@@ -3864,6 +3888,20 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
    status(d.hidden?'非表示の寸法 '+(index+1)+' を薄く仮表示しています。SVG・PDFには出ません':placement?'寸法 '+(index+1)+'（'+dimensionLabel(d)+'）を選択しました':'この寸法のビューを表示すると図中で確認できます');}
  });
  const workspace=installDrawingWorkspace(dialog,inlineScales.element);
+ const workshop=installDrawingWorkshop(dialog,{
+  read:()=>({...productionState(),features,targets,getName:getBodyName,threads:threadPanel.forWorker(),hidden:$('drawing-hidden').checked,
+   index:selection?.type==='dimension'?selection.index:-1,options:options(),stem:sheet?outputStem(sheet):'図面'}),
+  getMesh,download,status,viewLabel:pdfViewLabel,reveal:workspace.reveal,preview:(pages,issues)=>pdfPreview.open(pages,printPalette,issues),
+  start:beginAction,cancel:cancelPick,insert:insertSection,add:addProductionItems,
+  editCut:(view,changes)=>editSection(sections.find(s=>s.id===view),changes),
+  dimensions(next){dimensions=next;render(true,{reflowDimensions:true});},
+  inspection(value){inspection=value;render(true,{reflowDimensions:true});},
+  history(next){if(next.length>100)throw Error('改訂履歴は100件までです。');revisions=next;action=null;selection=null;render();},
+  focus(index){
+   const p=dimensionPlacement(dimensions[index],sheet);
+   if(p){selection={type:'dimension',index};editor();viewport.focus(p.box);}
+  },
+ });
  dialog.append(snapLabel);
  dialog.addEventListener('click',event=>{
   if(!inlineScales.element.contains(event.target))inlineScales.close();
@@ -3877,7 +3915,7 @@ export function installDrawing({getProjectName=()=>'',getFeatures,getVisible,get
   presets.reload();selection=null;frontFace=getFrontFace();
   features=structuredClone(getFeatures());visible=getVisible();selected=getSelected().filter(id=>visible.includes(id));
   source=drawingSignature(features);
-  productionPanel.reset();
+  productionPanel.reset();workshop.reset();
   if(previousDrawing&&previousDrawing.source!==source)autoComparison=previousDrawing.snapshot;
   if(lastProjection&&lastProjection.source!==source)lastProjection=null;
   threadPanel.setup(features,visible);

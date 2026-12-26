@@ -13,7 +13,8 @@ function drawingViewTitleLabel(name,view,options,showScale){
  let label=drawingProjections[name]?.label??'ISOMETRIC';
  if(section>=0){
   const letter=String.fromCharCode(65+section);
-  label='断面 '+letter+'–'+letter;
+  const kind=options.sections[section].window?.kind;
+  label=(kind==='local'?'部分断面 ':kind?'半断面 ':'断面 ')+letter+'–'+letter;
  }else if(detail>=0){
   label='詳細 D'+(detail+1);
  }

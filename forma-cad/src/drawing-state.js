@@ -23,9 +23,13 @@ const validReview=item=>item.review===undefined||typeof item.review==='boolean';
 const validDimensionPlacement=placement=>point(placement?.at)&&
  (placement.alongOffset===undefined||Number.isFinite(placement.alongOffset)&&Math.abs(placement.alongOffset)<=1e6);
 export function drawingSignature(features){let a=2166136261,b=5381;for(const c of JSON.stringify(features)){a=Math.imul(a^c.charCodeAt(0),16777619);b=Math.imul(b,33)^c.charCodeAt(0);}return (a>>>0).toString(16)+(b>>>0).toString(16);}
+import {validRevision} from './drawing-reports.js';
+import {validCutWindow} from './drawing-window.js';
 export function readDrawingState(value){if(value==null)return null;const fail=()=>{throw Error('図面編集データが不正です');};if(value.version!==1||typeof value.signature!=='string'||!Array.isArray(value.dimensions)||value.dimensions.length>500)fail();
  const s=structuredClone(value);if(!validDrawingScale(s.scale)||typeof s.hidden!=='boolean'||typeof s.comment!=='string'||s.comment.length>2000||!Array.isArray(s.targets)||s.targets.some(id=>typeof id!=='string')||!['visible','selected'].includes(s.targetMode))fail();
  const o=s.options;if(!o||!['auto','A4','A3'].includes(o.paper)||!['landscape','portrait'].includes(o.orientation)||typeof o.frame!=='boolean')fail();if(o.viewPriority!==undefined&&!['balanced','front'].includes(o.viewPriority)||o.isoMode!==undefined&&!['full','small','hidden'].includes(o.isoMode))fail();if(o.layout!==undefined&&!['projection','compact'].includes(o.layout))fail();for(const key of ['name','material','date'])if(typeof o[key]!=='string'||o[key].length>100)fail();
+ if(o.inspection!==undefined&&typeof o.inspection!=='boolean')fail();
+ if(o.revisions!==undefined&&(!Array.isArray(o.revisions)||o.revisions.length>100||!o.revisions.every(validRevision)))fail();
  if(o.comparison!==undefined&&!validDrawingChangeSnapshot(o.comparison))fail();
  for(const key of ['simplifyPipeThreads','simplifyMetricThreads'])if(o[key]!==undefined&&typeof o[key]!=='boolean')fail();
  if(o.threadDisplay!==undefined&&!validThreadDisplay(o.threadDisplay))fail();
@@ -101,7 +105,7 @@ export function readDrawingState(value){if(value==null)return null;const fail=()
   }
  }
  const sections=o.sections||[],details=o.details||[],markers=o.markers||[];if(!Array.isArray(sections)||sections.length>8||!Array.isArray(details)||details.length>8||!Array.isArray(markers)||markers.length>200)fail();
- const viewNames=new Set(drawingProjectionNames),ids=new Set();for(const section of sections){if(!extraId(section.id)||!section.id.startsWith('section-')||ids.has(section.id)||!drawingProjectionNames.includes(section.view)||!validCutPath(section)||typeof section.reverse!=='boolean'||!validReview(section))fail();ids.add(section.id);}
+ const viewNames=new Set(drawingProjectionNames),ids=new Set();for(const section of sections){if(!extraId(section.id)||!section.id.startsWith('section-')||ids.has(section.id)||!drawingProjectionNames.includes(section.view)||!validCutPath(section)||!validCutWindow(section.window)||typeof section.reverse!=='boolean'||!validReview(section))fail();ids.add(section.id);}
  for(const id of ids)viewNames.add(id);
  for(const detail of details){
   if(!extraId(detail.id)||!detail.id.startsWith('detail-')||ids.has(detail.id)||!viewNames.has(detail.view)||!point(detail.center)||
@@ -183,6 +187,8 @@ export function readDrawingState(value){if(value==null)return null;const fail=()
  for(const m of markers){if(typeof m.id!=='string'||!/^marker-[a-zA-Z0-9-]{1,60}$/.test(m.id)||!viewNames.has(m.view)||!['line','center'].includes(m.kind)||!validReview(m))fail();if(m.kind==='line'){if(!point(m.a)||!point(m.b))fail();}else if(!point(m.center)||!Number.isFinite(m.radius)||m.radius<=0||m.radius>1e6)fail();}
  if(!o.positions||typeof o.positions!=='object'||Array.isArray(o.positions))fail();for(const [key,p] of Object.entries(o.positions))if(![...drawingProjectionNames,'iso','comment','holeTable',...ids,...commentIds].includes(key)||!point(p))fail();
  for(const d of s.dimensions){
+  if(d.referenceOnly!==undefined&&typeof d.referenceOnly!=='boolean')fail();
+  delete d.inspectionNo;
   if(d.precision!=null&&(!Number.isInteger(d.precision)||d.precision<0||d.precision>6))fail();
   if(d.fontSize!=null&&(!Number.isFinite(d.fontSize)||d.fontSize<1.5||d.fontSize>10))fail();
   if(!['horizontal','vertical','aligned','diameter','radius','thread','angle'].includes(d.kind)||!point(d.at))fail();
